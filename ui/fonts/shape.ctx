@@ -9,7 +9,10 @@
 // order, with HarfBuzz's guess of script and language, so clusters never go down, which is what the
 // core's caret and wrapping step by.
 //
-// Shaped runs are cached by (sized face, text) in two generations, ZGF's clock: a run is looked up
+// A font made with OpenType features (a style, library.ctx) shapes every run, a fallback face's
+// too, with its features, passed to hb_shape as hb_feature_t over the whole text.
+//
+// Shaped runs are cached by (sized face, style, text) in two generations, ZGF's clock: a run is looked up
 // in the current generation, then in the old one (and copied into the current one on a hit, so a
 // line still in use survives the next sweep); when the current generation is full it becomes the
 // old one and the old one is dropped. ZGF keeps 256 runs a generation for each font; here one cache
@@ -23,8 +26,9 @@ namespace ui_fonts {
     // shapes a few hundred bytes at a time.
     const MAX_TEXT: usize = 1048576
 
-    // A cached run: its key's hash, the sized face, and where its text and glyphs are kept.
-    struct Run { hash: u64, size: u32, text_at: u32, text_len: u32, glyph_at: u32, glyph_count: u32 }
+    // A cached run: its key's hash, the sized face, the style it was shaped with (0: none), and
+    // where its text and glyphs are kept.
+    struct Run { hash: u64, size: u32, style: u32, text_at: u32, text_len: u32, glyph_at: u32, glyph_count: u32 }
     // One generation. `slots` holds run indexes plus one, by hash, with linear probing; it is twice
     // as long as `runs`, so a probe always meets an empty slot.
     struct RunCache {
@@ -57,23 +61,25 @@ namespace ui_fonts {
         lib.stats.forgotten = lib.stats.forgotten + 1
     }
 
-    // FNV-1a over the sized face and the bytes.
-    fn hash_run { size: u32, text: []u8 } -> u64 {
+    // FNV-1a over the sized face, the style (a run of none hashes as before styles were) and the
+    // bytes.
+    fn hash_run { size: u32, style: u32, text: []u8 } -> u64 {
         let mut h: u64 = 14695981039346656037
         h = (h ^ @as(u64, size)) *% 1099511628211
+        if style != 0 { h = (h ^ @as(u64, style)) *% 1099511628211 }
         for b in text { h = (h ^ @as(u64, b)) *% 1099511628211 }
         return h
     }
 
-    // The run of sized face `size` and exactly these bytes, or null.
-    fn find_run { cache: RunCache, hash: u64, size: u32, text: []u8 } -> ?Run {
+    // The run of sized face `size`, style `style` and exactly these bytes, or null.
+    fn find_run { cache: RunCache, hash: u64, size: u32, style: u32, text: []u8 } -> ?Run {
         let slots = cache.slots.len
         let mut slot = @as(usize, hash % @as(u64, slots))
         for _ in 0..slots {
             let k = cache.slots[slot]
             if k == 0 { return null }
             let r = cache.runs[@as(usize, k - 1)]
-            if r.hash == hash and r.size == size and @as(usize, r.text_len) == text.len {
+            if r.hash == hash and r.size == size and r.style == style and @as(usize, r.text_len) == text.len {
                 let at = @as(usize, r.text_at)
                 if slice::eq_bytes{ a = cache.text[at..at + text.len], b = text } { return r }
             }
@@ -82,10 +88,10 @@ namespace ui_fonts {
         return null
     }
 
-    // Keeps the first `count` glyphs of the scratch buffer as the run of `size` and `text`, retiring
+    // Keeps the first `count` glyphs of the scratch buffer as the run of `size`, `style` and `text`, retiring
     // the current generation when it has no room. A run that would not fit an empty generation is
     // not kept, and counted.
-    fn keep_run { mut lib: Library, hash: u64, size: u32, text: []u8, count: usize } {
+    fn keep_run { mut lib: Library, hash: u64, size: u32, style: u32, text: []u8, count: usize } {
         if count > lib.cur.glyphs.len or text.len > lib.cur.text.len {
             lib.stats.uncached = lib.stats.uncached + 1
             return
@@ -105,7 +111,7 @@ namespace ui_fonts {
         slice::copy(u8){ dst = lib.cur.text[text_at..text_at + text.len], src = text }
         slice::copy(ui::Shaped){ dst = lib.cur.glyphs[glyph_at..glyph_at + count], src = lib.scratch[..count] }
         let index = lib.cur.count
-        lib.cur.runs[@as(usize, index)] = Run{ hash, size, text_at = @as(u32, text_at), text_len = @as(u32, text.len), glyph_at = @as(u32, glyph_at), glyph_count = @as(u32, count) }
+        lib.cur.runs[@as(usize, index)] = Run{ hash, size, style, text_at = @as(u32, text_at), text_len = @as(u32, text.len), glyph_at = @as(u32, glyph_at), glyph_count = @as(u32, count) }
         lib.cur.count = index + 1
         lib.cur.text_used = @as(u32, text_at + text.len)
         lib.cur.glyph_used = @as(u32, glyph_at + count)
@@ -122,7 +128,7 @@ namespace ui_fonts {
         return n
     }
 
-    // The provider's `shape`: `text` in the face `handle` names at `pixels`, into `out`. The count
+    // The provider's `shape`: `text` in the face or style `handle` names at `pixels`, into `out`. The count
     // written; when the text has more glyphs than `out` holds, `out` is filled and the core shapes the
     // rest again from where it cut. Nothing for a handle, size or text that is refused (counted).
     fn shape_text { mut lib: Library, handle: u32, pixels: u32, text: []u8, out: []mut ui::Shaped } -> usize {
@@ -132,27 +138,38 @@ namespace ui_fonts {
             return 0
         }
         let size = find_sized{ &lib, handle, pixels } ifnull { return 0 }
-        let face = find_face{ lib, id = handle } ifnull { return 0 }
+        let named = find_named{ lib, handle } ifnull { return 0 }
+        let face = named.face
         let id = lib.sizes[size].id
-        let hash = hash_run{ size = id, text }
-        if let r = find_run{ cache = lib.cur, hash, size = id, text } {
+        // The style's features, copied out of the library, which shaping changes.
+        let mut features: [MAX_FEATURES]HbFeature
+        let mut count: usize = 0
+        let mut style: u32 = 0
+        if named.styled {
+            let s = lib.styles[named.style]
+            features = s.features
+            count = @as(usize, s.count)
+            style = s.id
+        }
+        let hash = hash_run{ size = id, style, text }
+        if let r = find_run{ cache = lib.cur, hash, size = id, style, text } {
             lib.stats.hits = lib.stats.hits + 1
             let at = @as(usize, r.glyph_at)
             return copy_glyphs{ glyphs = lib.cur.glyphs[at..at + @as(usize, r.glyph_count)], out }
         }
-        if let r = find_run{ cache = lib.old, hash, size = id, text } {
+        if let r = find_run{ cache = lib.old, hash, size = id, style, text } {
             // Promoted: copied out of the old generation before keep_run may drop it.
             lib.stats.hits = lib.stats.hits + 1
             let at = @as(usize, r.glyph_at)
             let n = @as(usize, r.glyph_count)
             slice::copy(ui::Shaped){ dst = lib.scratch[..n], src = lib.old.glyphs[at..at + n] }
-            keep_run{ &lib, hash, size = id, text, count = n }
+            keep_run{ &lib, hash, size = id, style, text, count = n }
             return copy_glyphs{ glyphs = lib.scratch[..n], out }
         }
         lib.stats.misses = lib.stats.misses + 1
         let cut_before = lib.stats.truncated
-        let n = shape_runs{ &lib, face, size, pixels, text }
-        if lib.stats.truncated == cut_before { keep_run{ &lib, hash, size = id, text, count = n } }
+        let n = shape_runs{ &lib, face, size, pixels, text, features = features[..count] }
+        if lib.stats.truncated == cut_before { keep_run{ &lib, hash, size = id, style, text, count = n } }
         return copy_glyphs{ glyphs = lib.scratch[..n], out }
     }
 
@@ -167,9 +184,9 @@ namespace ui_fonts {
     }
 
     // Shapes `text` into the scratch buffer: runs split by the face that covers each character, each
-    // shaped with its face's variant at `pixels` (the face asked for is face slot `face`, sized `size`).
-    // The glyphs written.
-    fn shape_runs { mut lib: Library, face: usize, size: usize, pixels: u32, text: []u8 } -> usize {
+    // shaped with its face's variant at `pixels` (the face asked for is face slot `face`, sized `size`)
+    // and `features`. The glyphs written.
+    fn shape_runs { mut lib: Library, face: usize, size: usize, pixels: u32, text: []u8, features: []HbFeature } -> usize {
         let mut chain: [MAX_FALLBACKS + 1]usize
         chain[0] = face
         let mut count: usize = 1
@@ -190,13 +207,13 @@ namespace ui_fonts {
             if d.code == ui::BAD_CHAR and d.len == 1 { lib.stats.invalid = lib.stats.invalid + 1 }
             let k = if count > 1 { pick_face{ &lib, chain, count, code = d.code } } else { 0 }
             if at > 0 and k != run_face {
-                n = shape_one{ &lib, chain, size, pixels, k = run_face, text, start = run_start, end = at, n }
+                n = shape_one{ &lib, chain, size, pixels, k = run_face, text, start = run_start, end = at, n, features }
                 run_start = at
             }
             run_face = k
             at = at + @as(usize, d.len)
         }
-        return shape_one{ &lib, chain, size, pixels, k = run_face, text, start = run_start, end = text.len, n }
+        return shape_one{ &lib, chain, size, pixels, k = run_face, text, start = run_start, end = text.len, n, features }
     }
 
     // The sized face a glyph shaped with sized face slot `size` of face slot `face` names, which
@@ -212,10 +229,11 @@ namespace ui_fonts {
         return lib.sizes[size].id
     }
 
-    // Shapes bytes [start, end) of `text` with face `chain[k]` at `pixels`, appending to the scratch
+    // Shapes bytes [start, end) of `text` with face `chain[k]` at `pixels` and `features` (none: HarfBuzz's
+    // defaults alone, as hb_shape takes no features), appending to the scratch
     // buffer after its first `n` glyphs. A fallback whose size cannot be made shapes with the face
     // asked for (`size`). The glyphs in the scratch buffer after it.
-    fn shape_one { mut lib: Library, chain: [MAX_FALLBACKS + 1]usize, size: usize, pixels: u32, k: usize, text: []u8, start: usize, end: usize, n: usize } -> usize {
+    fn shape_one { mut lib: Library, chain: [MAX_FALLBACKS + 1]usize, size: usize, pixels: u32, k: usize, text: []u8, start: usize, end: usize, n: usize, features: []HbFeature } -> usize {
         if end <= start { return n }
         let mut s = size
         if k > 0 {
@@ -228,7 +246,11 @@ namespace ui_fonts {
         hb_buffer_add_utf8{ &lib.fonts, buffer, text = text.ptr, text_length = @as(i32, text.len), item_offset = @as(u32, start), item_length = @as(i32, end - start) }
         hb_buffer_guess_segment_properties{ &lib.fonts, buffer }
         hb_buffer_set_direction{ &lib.fonts, buffer, direction = DIRECTION_LTR }
-        hb_shape{ &lib.fonts, font, buffer, features = null, num_features = 0 }
+        if features.len == 0 {
+            hb_shape{ &lib.fonts, font, buffer, features = null, num_features = 0 }
+        } else {
+            hb_shape{ &lib.fonts, font, buffer, features = features.ptr, num_features = @as(u32, features.len) }
+        }
         lib.stats.shaped = lib.stats.shaped + 1
         let glyphs = get_glyphs{ fonts = &lib.fonts, buffer }
         let mut out = n

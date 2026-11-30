@@ -31,6 +31,13 @@
 // variant at that one size whatever size it was shaped at, so the staged level's glyph cache, keyed
 // by (sized face, glyph), holds one entry a glyph. `rasterize` says what it made in the bitmap's
 // `field` and `spread`; the staged level scales the field to the text's size.
+//
+// A font may carry OpenType features (`make_font_with`, `describe_face_with`: plan section 2.7,
+// "Features"), lining or tabular figures (`lnum`, `tnum`) for instance: HarfBuzz shapes its text
+// with them, so it may come back as other glyphs of the same face. Its handle is a style's, not
+// the face's: the run cache keys a run by the style too, so a face's text with features and
+// without never share a run; the sized variants, and so the glyph cache, are the face's, shared,
+// since a glyph id names one glyph of the face whatever feature picked it.
 
 use std::{alloc, math as libm, slice}
 
@@ -88,6 +95,18 @@ namespace ui_fonts {
     // file, which the blob owns. id 0: free. `field` is the pixel size a distance-field face
     // rasterises at and `spread` its spread; both 0 for a coverage face.
     struct FaceSlot { id: u32, ft: ?*mut FtFace, hb: ?*mut HbFace, blob: ?*mut HbBlob, units_per_em: u32, glyph_count: u32, field: u32 = 0, spread: u32 = 0 }
+    // An OpenType feature a font shapes with: its tag (`make_tag{ name = "lnum" }`) and its value,
+    // 1 on and 0 off, or the alternate's number for a feature that has several (`salt`, `cv01`).
+    struct Feature { tag: u32, value: u32 = 1 }
+
+    // The features one font may carry, and the fonts with features a library holds at once.
+    const MAX_FEATURES: usize = 4
+    const MAX_STYLES: usize = 8
+
+    // A font made with features (a style): the face it shapes, and its first `count` features as
+    // HarfBuzz takes them. id 0: free. Its id is a handle, as a face's is, given from the same
+    // counter, so a handle names a face or a style and never both, and is never given again.
+    struct StyleSlot { id: u32, face: u32, features: [MAX_FEATURES]HbFeature, count: u32 }
     // A sized variant of face `face` at `pixels`. ascent, descent and height are in device pixels. id 0: free.
     struct SizeSlot { id: u32, face: u32, pixels: u32, ft: ?*mut FtSize, hb: ?*mut HbFont, ascent: f32, descent: f32, height: f32 }
 
@@ -112,6 +131,7 @@ namespace ui_fonts {
         bad_size: u64 = 0,          // a pixel size of 0 or past MAX_PIXELS, or a text past MAX_TEXT bytes
         sizes_full: u64 = 0,        // sizes asked for with the size table full
         fallbacks_full: u64 = 0,    // fallbacks added past MAX_FALLBACKS
+        styles_refused: u64 = 0,    // fonts with features refused: past MAX_FEATURES, a tag of 0, or MAX_STYLES alive
     }
 
     // FreeType and HarfBuzz objects this library made and has not released.
@@ -125,6 +145,7 @@ namespace ui_fonts {
         faces: []mut FaceSlot, next_face: u32,
         sizes: []mut SizeSlot, next_size: u32,
         fallbacks: [MAX_FALLBACKS]u32, fallback_count: u32,     // face ids, in the order added
+        styles: [MAX_STYLES]StyleSlot,      // the fonts made with features
         cur: RunCache, old: RunCache,       // the run cache's two generations (shape.ctx)
         scratch: []mut ui::Shaped,          // one shaping call's glyphs
         name: []mut u8,                     // add_face_file's path with its NUL, MAX_PATH bytes
@@ -152,10 +173,11 @@ namespace ui_fonts {
             return alloc::out_of_memory
         }
         _ = hb_buffer_set_user_data{ &fonts, buffer, key = &fonts.buffer_key, data = null, destroy = count_buffer_freed, replace = 1 }
+        let mut styles: [MAX_STYLES]StyleSlot
         return Library{
             fonts, layout = LAYOUT, ft = library, buffer,
             faces, next_face = 1, sizes, next_size = 1,
-            fallbacks = [0, 0, 0, 0, 0, 0, 0, 0], fallback_count = 0,
+            fallbacks = [0, 0, 0, 0, 0, 0, 0, 0], fallback_count = 0, styles,
             cur, old, scratch, name,
             stats = Stats{ .. },
             live = Live{ ft_libraries = 1, hb_buffers = 1, .. },
@@ -414,12 +436,19 @@ namespace ui_fonts {
         return if count > 1 { 1 } else { 0 }
     }
 
-    // Releases a face slot and every sized variant of it, HarfBuzz's objects before the FreeType
-    // face, and the blob, which owns the bytes FreeType reads (a copy, or the file's mapping), last.
+    // Releases a face slot, every sized variant and style of it, HarfBuzz's objects before the
+    // FreeType face, and the blob, which owns the bytes FreeType reads (a copy, or the file's
+    // mapping), last.
     fn drop_face { mut lib: Library, index: usize } {
         let id = lib.faces[index].id
         for i in 0..lib.sizes.len {
             if lib.sizes[i].id != 0 and lib.sizes[i].face == id { drop_size{ &lib, index = i } }
+        }
+        for i in 0..MAX_STYLES {
+            if lib.styles[i].id != 0 and lib.styles[i].face == id {
+                let mut free: StyleSlot
+                lib.styles[i] = free
+            }
         }
         if let hb = lib.faces[index].hb {
             hb_face_destroy{ &lib.fonts, face = hb }
@@ -482,8 +511,8 @@ namespace ui_fonts {
     }
 
     // Releases `face`: its sized variants, its FreeType and HarfBuzz objects and its copy of the
-    // bytes or its file's mapping. It is no longer a fallback, and the run cache is emptied. Its handle and its sized
-    // faces' ids name nothing from then on (they are never given out again). Call it between frames,
+    // bytes or its file's mapping, and its styles (fonts made with features). It is no longer a
+    // fallback, and the run cache is emptied. Its handle, its styles' and its sized faces' ids name nothing from then on (they are never given out again). Call it between frames,
     // once nothing draws text in it.
     fn release_face { mut lib: Library, face: Face } {
         let index = find_face{ lib, id = face.id } ifnull {
@@ -609,7 +638,7 @@ namespace ui_fonts {
     // The face slot named by `handle` at `pixels`, sized, or null (counted) for a handle that names no
     // face or a size out of range.
     fn find_sized { mut lib: Library, handle: u32, pixels: u32 } -> ?usize {
-        let face = find_face{ lib, id = handle } ifnull {
+        let named = find_named{ lib, handle } ifnull {
             lib.stats.unknown = lib.stats.unknown + 1
             return null
         }
@@ -617,7 +646,77 @@ namespace ui_fonts {
             lib.stats.bad_size = lib.stats.bad_size + 1
             return null
         }
-        return get_size{ &lib, face, pixels }
+        return get_size{ &lib, face = named.face, pixels }
+    }
+
+    // ---- features
+
+    // What a handle names: the face slot it shapes, and whether it is a style's (`styled`), then
+    // the style slot whose features it shapes with.
+    struct Named { face: usize, styled: bool, style: usize }
+
+    // The face or style `handle` names, or null when it names neither, or a style of a face gone.
+    fn find_named { lib: Library, handle: u32 } -> ?Named {
+        if let face = find_face{ lib, id = handle } { return Named{ face, styled = false, style = 0 } }
+        if handle == 0 { return null }
+        for s at i in lib.styles[..] {
+            if s.id == handle {
+                let face = find_face{ lib, id = s.face } ifnull { return null }
+                return Named{ face, styled = true, style = i }
+            }
+        }
+        return null
+    }
+
+    // The OpenType tag of a feature's name (HarfBuzz's hb_tag_from_string): its bytes big-endian,
+    // a name shorter than four padded with spaces; 0, which no feature is, for an empty name or
+    // one longer than four bytes.
+    fn make_tag { name: []u8 } -> u32 {
+        if name.len == 0 or name.len > 4 { return 0 }
+        let mut tag: u32 = 0
+        for i in 0..4 {
+            let b: u8 = if i < name.len { name[i] } else { ' ' }
+            tag = (tag << 8) | @as(u32, b)
+        }
+        return tag
+    }
+
+    // The handle that shapes `face` with `features`: the face's own for none, else a style's (the
+    // same style for the same face and features, in the same order, made once). Null when the face
+    // is not alive (counted in `unknown`), and, counted in `styles_refused`, for more than
+    // MAX_FEATURES features, a tag of 0, or MAX_STYLES styles alive.
+    fn find_styled { mut lib: Library, face: Face, features: []Feature } -> ?u32 {
+        if find_face{ lib, id = face.id } == null {
+            lib.stats.unknown = lib.stats.unknown + 1
+            return null
+        }
+        if features.len == 0 { return face.id }
+        if features.len > MAX_FEATURES {
+            lib.stats.styles_refused = lib.stats.styles_refused + 1
+            return null
+        }
+        let mut want: [MAX_FEATURES]HbFeature
+        for f at i in features {
+            if f.tag == 0 {
+                lib.stats.styles_refused = lib.stats.styles_refused + 1
+                return null
+            }
+            want[i] = HbFeature{ tag = f.tag, value = f.value, start = 0, end = FEATURE_GLOBAL_END }
+        }
+        let count = @as(u32, features.len)
+        let mut free: ?usize = null
+        for s at i in lib.styles[..] {
+            if s.id != 0 and s.face == face.id and s.count == count and s.features == want { return s.id }
+            if s.id == 0 and free == null { free = i }
+        }
+        let slot = free ifnull {
+            lib.stats.styles_refused = lib.stats.styles_refused + 1
+            return null
+        }
+        let id = lib.next_face
+        lib.next_face = lib.next_face + 1
+        lib.styles[slot] = StyleSlot{ id, face = face.id, features = want, count }
+        return id
     }
 
     // ---- the core's side
@@ -634,6 +733,23 @@ namespace ui_fonts {
     // table is full.
     fn make_font { mut lib: Library, mut ui: ui::Ui, face: Face } -> ?ui::Font {
         let def = describe_face{ lib, face } ifnull { return null }
+        return ui::add_font{ &ui, font = def }
+    }
+
+    // describe_face for `face` shaped with OpenType `features` (`make_tag` names each): its text
+    // shapes as HarfBuzz picks glyphs with them (lining figures for `lnum`, figures of one width for
+    // `tnum`); a feature the face lacks changes nothing. With no features it is describe_face. Two
+    // calls with the same face and features name the same style. Null when `face` is not alive or
+    // the features are refused (`find_styled`).
+    fn describe_face_with { mut lib: Library, face: Face, features: []Feature } -> ?ui::FontDef {
+        let handle = find_styled{ &lib, face, features } ifnull { return null }
+        return ui::FontDef{ kind = ui::FontKind::outline{ handle }, encoding = ui::Encoding::utf8, height = 0.0, ascent = 0.0 }
+    }
+
+    // make_font for `face` shaped with OpenType `features` (describe_face_with). Null when the face
+    // is not alive, the features are refused or the font table is full.
+    fn make_font_with { mut lib: Library, mut ui: ui::Ui, face: Face, features: []Feature } -> ?ui::Font {
+        let def = describe_face_with{ &lib, face, features } ifnull { return null }
         return ui::add_font{ &ui, font = def }
     }
 

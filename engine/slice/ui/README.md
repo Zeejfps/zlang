@@ -10,7 +10,8 @@ back as `Actions`, which the shell puts into the next tick's `game::Input` where
 ```
 struct Screen { ui: ui::Ui, lib: ui_fonts::Library, staged: ui_stage::Staged, faces: Faces, art: Art, pages, time: f64, last: Sample, unclean: u32,
                 place: [64]u8, place_len: usize, place_since: f64 }   // the location last shown and when it changed
-struct Faces { body: ui::Font, bold: ui::Font, title: ui::Font, field: ui::Font }   // field: the title face as a distance field
+struct Faces { body: ui::Font, bold: ui::Font, title: ui::Font, field: ui::Font,   // field: the title face as a distance field
+               keys: ui::Font, figures: ui::Font }                                  // bold with lnum (key caps), body with lnum + tnum (the clock)
 struct Art { pictures: [13]Picture, uploaded: u32 }                                  // art.ctx: frames.txt's pictures, by `Frame`
 struct Picture { nine: ui::Nine, pad: ui::Insets, rgba: []u8, listed: bool }
 struct View { hud: game::Hud, toast: ?game::Toast = null, tick: u64, alpha: f32, carrying: bool = false, notice: []u8 = "", width: u32, height: u32,
@@ -115,12 +116,12 @@ A picture's outer texels are its soft shadow: the visible band is inside the ele
 | a choice | `choice_normal`, `choice_hovered`, `choice_pressed` | 6 units past the text column each side, at least 30 tall, 3 apart; its number on a `keycap` at the row's pad, the text (body 17) beside it |
 | inventory (left, centred, 300 wide) | `panel` | "Inventory" (field, 24, shadow 0.6), "Tab" on a `keycap` (`inventory/close`), a `divider`, a row a stack: an amber diamond, the name (body 16), the count (bold 16, accent) right |
 | toast (centred 202 down) | `toast` | body 17, wrapped at 60 % of the width, centred |
-| quest complete (centred 150 down) | `banner`, at its picture's own height (80) | "QUEST COMPLETE" (label) under the top rule, the quest's title (field, 30, outline 1 unit #0B0806 at 92 %, amber glow 0.22 x size at 35 %) |
+| quest complete (centred 150 down) | `banner`, at its picture's own height (80) | "QUEST COMPLETE" (label) under the top rule, the quest's title (field, 30, outline 1 unit #0B0806 at 92 %, amber glow #F0B65C 0.15 x size at 20 %) |
 | prompt (centred 54 under the centre) | `toast` | the key on a `keycap`, the action (body 17) |
-| controls hint (bottom, 20 up) | none: on the world | each key on a `keycap` ("W A S D", "Shift", "Space", ...), its label (body 13) beside it, 18 between items |
-| key caps | `keycap` | bold 13, #2B1D12, centred on the face (not the lip); never taller than the picture, wider for a longer name |
+| controls hint (bottom, 20 up) | none: on the world | each key on a `keycap` ("W A S D", "Shift", "Space", ...), its label (body 13, soft shadow) beside it, 18 between items |
+| key caps | `keycap` | bold 13 with lining figures (`Faces.keys`), #2B1D12, centred on the face (not the lip) by the ink of capitals and figures, within a pixel at 1080 and 1440 lines; never taller than the picture, wider for a longer name |
 | crosshair | `crosshair_dot`, and on a target the four `reticle_*` 11 units out | each at its own size, tinted white idle, accent on a target |
-| location, clock (top left) | none: on the world | the location (field, 19, title colour, soft shadow), the clock (body 14, #DED4C2) |
+| location, clock (top left) | none: on the world | the location (field, 19, title colour, soft shadow), the clock (body 14 with lining figures of one width, `Faces.figures`, #DED4C2, soft shadow) |
 | notice ("Click to play") | `toast` | field, 24 |
 
 Colours are STYLE.md's palette (sRGB bytes, straight alpha): text #F2EADB, dim #B9AE9A, accent
@@ -130,15 +131,23 @@ their pictures.
 ### Fonts and effects
 In `engine/third_party/alegreya-5026800/` (SIL OFL 1.1; UI_STATUS.md, Decisions), added from their
 files (`ui_fonts::add_face_file`, mapped, never read whole), paths from the repository's root:
-`AlegreyaSans-Medium.ttf` (body: `Faces.body`, the theme's font), `AlegreyaSans-Bold.ttf` (key caps,
-counts: `Faces.bold`), `AlegreyaSC-Bold.ttf` twice: as coverage (`Faces.title`: the 12-unit label
+`AlegreyaSans-Medium.ttf` (body: `Faces.body`, the theme's font; `Faces.figures`, the same face
+with OpenType `lnum` and `tnum`, for the clock), `AlegreyaSans-Bold.ttf` (counts: `Faces.bold`; key
+caps: `Faces.keys`, with `lnum`, since Alegreya's default figures are old-style and sit low on a cap:
+`ui_fonts::make_font_with`), `AlegreyaSC-Bold.ttf` twice: as coverage (`Faces.title`: the 12-unit label
 caps "QUEST" and "QUEST COMPLETE", sharpest that small) and as a distance field
 (`Faces.field`, `ui_fonts::add_sdf_face_file`, 64-pixel fields: every title). Body text is coverage
 (sharpest at small sizes). Effects (`TextStyle.effect`), only on field text: the soft shadow
 (#0B0806, a glow of radius 0.9 units moved 1 unit down; strength 1 on the world, 0.6 for titles in a
 panel) and the banner's outline and glow. The clock and the hint's labels, body text on the world,
-keep the twice-drawn shadow (a copy in #0B0806 at 85 % a unit down and right): an effect needs a
-field face. The location title was looked at both ways at 1080 lines (twice-drawn coverage, and the
+stay coverage (sharpest at 13 to 14 units) and get the soft shadow from a distance-field copy of
+the body face drawn under them (`Faces.shadow`, and `Faces.shadow_figures` with the clock's
+features: `AlegreyaSans-Medium.ttf` added again by `add_sdf_face_file`), its fill clear, the shadow
+its glow; shaped and measured as the coverage face is, it registers with the text: measured at
+1080 lines, 0 px across and 0.3 to 0.5 px lower (the coverage glyphs are hinted onto the grid),
+under a blur of 1.35 px. The field reaches 16 x size / 64 px (5 px at 13 units, 1080 lines), the
+shadow's offset and blur need 2.9. Drawn all in the field face instead, the letters are softer;
+the pair is kept. The location title was looked at both ways at 1080 lines (twice-drawn coverage, and the
 field with the soft shadow): both read over sky and cliff; the field's is kept, as STYLE.md asks.
 
 ### Motion
@@ -151,7 +160,7 @@ at its end, so a settled picture never depends on the frames before it (`tests/u
 |---|---|---|
 | the toast | sampled from the Toast row's `since` | slides down 12 units and fades in over 0.25 s (cubic out, quad out) |
 | the toast and the banner leaving | sampled from `until` | fade out over the last 0.75 s (quad in). Not motion: the toast's own lifetime, so it is sampled without the Ui (`ui::tween::sample_f32`) and a settled frame near the end shows it fading as the World says; `hud/toast`'s `value` is the opacity |
-| the banner | sampled from `since` | grows from 0.6 of its size past it and settles over 0.5 s (back out), fades in over 0.2 s; its glow breathes (55 % to 100 % of its strength, 1.8 s a breath) while motion is on, full strength off |
+| the banner | sampled from `since` | grows from 0.6 of its size past it and settles over 0.5 s (back out), fades in over 0.2 s; its glow's alpha breathes between 16 % and 24 % (1.8 s a breath) while motion is on, 20 % off |
 | the dialogue | kept, under `dialogue`'s `open` | slides up 16 units and fades in over 0.22 s (cubic out) each time it opens |
 | the inventory | kept, under `inventory`'s `open` | the same from 16 units left |
 | a choice | kept, under the choice's id | `choice_hovered` and the brighter text fade in over 0.12 s under the pointer and out after it |

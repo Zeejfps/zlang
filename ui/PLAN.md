@@ -79,7 +79,7 @@ Nothing in the repository was modified (`git status` is clean), and nothing was 
 | A font rasteriser or shaper written in ctxlang | FreeType and HarfBuzz do both, and ZGF uses them. |
 | Bidirectional reordering (ZGF's `Bidi.cs`) | No program in this plan shows right-to-left text. A line that is wholly right-to-left still shapes correctly, because HarfBuzz orders the run; a line that mixes directions is not reordered. The port would be `Bidi.cs` (371 lines) and `ShapeBidi` in the font package, plus caret mapping in the text field. |
 | Finding system fonts and fallbacks automatically (ZGF's `SystemFallbackFonts`) | The owner's rule is that the program loads the fonts it wants. The program registers its fallback fonts the same way, in the order to try them. |
-| Synthetic bold, OpenType feature selection | No widget asks for either. Bold is a bold face the program registers. |
+| Synthetic bold | No widget asks for it. Bold is a bold face the program registers. (OpenType features are selected per font: section 2.7, "Features".) |
 | Inline display of an IME composition | Committed text arrives and the OS candidate window is placed at the caret. Drawing the composition inside the field is a second editing path (its own caret and underline) with no program here that needs it. |
 | Docking, rich text and markdown, web view, multi-line editor, selectable text | No consumer: neither developer tools nor any KOTOR screen needs them. |
 | Blur shadows (ZGF's `DrawBoxShadow`) | A fifth instance kind: one more pipeline, instance buffer and upload in each GPU backend, one more kind for the batcher to interleave under every popup, and nothing kotor's renderer could draw. Popups and dialogs are set off by a border and a scrim. ZGF's shadow shader exists to port if the owner wants it. |
@@ -899,6 +899,7 @@ namespace ui_fonts {
     fn add_face { mut lib: Library, data: []u8, index: u32 } -> !Face          // bytes the program holds, copied
     fn add_fallback { mut lib: Library, face: Face }                      // tried in this order when a face lacks a character
     fn make_font { mut lib: Library, mut ui: ui::Ui, face: Face } -> ?ui::Font     // registers FontKind::outline with the core
+    fn make_font_with { mut lib: Library, mut ui: ui::Ui, face: Face, features: []Feature } -> ?ui::Font   // the same, shaped with OpenType features
     fn get_provider { lib: *mut Library } -> ui::TextProvider
     fn release_face { mut lib: Library, face: Face }
     fn close { mut lib: Library }
@@ -914,7 +915,8 @@ namespace ui_fonts {
 | `ShapeWithFallback`: the line split into runs by which face covers each character (`FT_Get_Char_Index`), each run shaped by its face | The same, over the faces the program gave `add_fallback`. |
 | `ShapeBidi`, `Bidi.cs` | Excluded (section 1.2). |
 | `SystemFallbackFonts`, `SystemFonts/*` | Excluded (section 1.2). |
-| Emboldened variants, `FontFeatureSet` | Excluded (section 1.2). |
+| Emboldened variants | Excluded (section 1.2). |
+| `FontFeatureSet` | `make_font_with`: a font's features, given when it is made (below, "Features"). |
 | `GetMetrics`: ascender, descender, line height of the sized face | `metrics`. |
 
 - The core measures a run by shaping it and summing the advances, and rounds the sum up; a text field
@@ -931,6 +933,18 @@ namespace ui_fonts {
   of three C structs. Their offsets depend on the size of C's `long` (4 bytes on Windows, 8 elsewhere),
   so the mirrors are per platform, chosen in `build.ctx` as kotor chooses its backend directory. The
   probe's offsets came from a C program compiled against the installed headers.
+
+**Features.** A font may be made with OpenType features (`make_font_with`, `describe_face_with`;
+`Feature{ tag, value }`, `make_tag{ name = "lnum" }`, at most `MAX_FEATURES` a font): a game's key
+caps want lining figures (`lnum`) of a face whose default figures are old-style, a clock tabular
+ones (`tnum`). The font names a style of the face, a handle of its own (`MAX_STYLES` alive, the same
+face and features one style), and every run of its text, a fallback's too, goes to `hb_shape` with
+the features as `hb_feature_t`s over the whole text. The run cache keys a run by (sized face, style,
+text), so a face's text with and without features never share a run; the sized variants, and so the
+staged level's glyph cache, stay the face's, since a glyph id names one glyph whatever picked it. A
+font with no features is the face's own handle and shapes, hashes and caches exactly as before.
+`ui/tests/fonts/features.ctx` checks it on a face with old-style figures (`UI_OLDSTYLE_FONT`, else
+the platform's: Constantia on Windows).
 
 **Distance fields: the second provider.** Two kinds of outline face live side by side behind the one
 `TextProvider` seam. A **coverage** face (above) is hinted and rasterised at each size: the sharpest

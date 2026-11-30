@@ -20,9 +20,9 @@
 // Every piece is a node with a stable path and its text (README.md, Paths). Three kinds of piece
 // are buttons the pointer presses (`ui::press`, answered from the last frame's regions): the
 // dialogue's choices, the hint's "Tab items" and the inventory's "Tab"; what they did comes back
-// as `Actions`. Body text over the world (the clock, the hint's labels) is drawn twice, a dark copy
-// a unit down and right under it: it is a coverage face, and a distance field's soft shadow is
-// drawn by a field face only (README.md, Look).
+// as `Actions`. Body text over the world (the clock, the hint's labels) is coverage, sharpest
+// small; its soft shadow is drawn under it by the same face as a distance field (`add_world_text`),
+// since an effect is a field face's only (README.md, Look).
 
 use std::{slice, math as libm}
 
@@ -37,8 +37,10 @@ namespace gui {
     const HINT_SIZE: f32 = 13.0             // the controls hint's labels
     const KEY_SIZE: f32 = 13.0              // a key cap's letters
     // A key cap centres its letters' line box on its face, and the line box reaches further above the
-    // capitals than below them: its top pad grows by this so the capitals sit in the face's middle.
-    const KEY_NUDGE: f32 = 3.0
+    // capitals than below them: its top pad grows by this so the capitals and the lining figures
+    // sit in the face's middle by their ink (STYLE.md, Type; measured: within a pixel at 1080 and
+    // 1440 lines, the face's lip below not counted).
+    const KEY_NUDGE: f32 = 1.5
     const TITLE: f32 = 24.0                 // the speaker, "Inventory", the notice
     const QUEST_TITLE: f32 = 21.0
     const PLACE: f32 = 19.0                 // the location
@@ -48,7 +50,7 @@ namespace gui {
     const BANNER_ROOM: f32 = 8.0            // the banner's room past its title, each side, beyond the pad
     const BANNER_LABEL_TOP: f32 = 18.0      // the label's line box, down from the banner's top
     const BANNER_TITLE_TOP: f32 = 25.0      // the title's
-    const SHADOW: f32 = 1.0                 // a shadow's offset (down; the twice-drawn one also right)
+    const SHADOW: f32 = 1.0                 // a soft shadow's offset, down
     const SHADOW_BLUR: f32 = 0.9            // the soft shadow's blur
     const QUEST_WIDTH: f32 = 300.0
     const DIALOGUE_WIDTH: f32 = 860.0       // at most; less on a narrow screen
@@ -76,7 +78,7 @@ namespace gui {
     const BANNER_FROM: f32 = 0.6            // from this share of its size
     const BANNER_FADE: f32 = 0.2            // fading in this long
     const BREATH: f32 = 1.8                 // its glow breathes once in this long
-    const BREATH_LOW: f32 = 0.55            // to this share of its strength at the least
+    const BREATH_SWING: f32 = 0.04          // its alpha swings this far either side of GLOW_ALPHA (16 % to 24 %)
     const OPEN_TIME: f32 = 0.22             // a panel opens (slides and fades in) this long
     const OPEN_SLIDE: f32 = 16.0            // from this far down (the dialogue) or left (the inventory)
     const HOVER_TIME: f32 = 0.12            // a choice's hovered frame and text colour come and go this long
@@ -91,7 +93,6 @@ namespace gui {
     const KEY_INK: ui::Color = ui::Color{ r = 43, g = 29, b = 18, a = 255 }        // #2B1D12, a key cap's letters
     const CHOICE_TEXT: ui::Color = ui::Color{ r = 226, g = 218, b = 203, a = 255 } // a choice not under the pointer
     const SHADOW_INK: ui::Color = ui::Color{ r = 11, g = 8, b = 6, a = 255 }       // #0B0806
-    const SHADE: ui::Color = ui::Color{ r = 11, g = 8, b = 6, a = 217 }            // #0B0806 at 85 %: the twice-drawn shadow
     const WHITE: ui::Color = ui::Color{ r = 255, g = 255, b = 255, a = 255 }
 
     // `c` with its alpha times `k` (0 to 1).
@@ -188,19 +189,24 @@ namespace gui {
         ui::end{ &ui, scope = el }
     }
 
-    // Text drawn straight over the world: a dark copy SHADOW units down and right, then the text.
-    fn add_world_text { mut ui: ui::Ui, text: []u8, style: ui::TextStyle } {
+    // Text drawn straight over the world (STYLE.md, Effects): first its soft shadow, the same text
+    // in `shadow` (the text's face, with its features, as a distance field: shaped and measured as
+    // the coverage face is, so the two register) with a clear fill and the shadow as its glow, at
+    // the text's place; then the text, crisp, in its own coverage face.
+    fn add_world_text { mut ui: ui::Ui, text: []u8, style: ui::TextStyle, shadow: ui::Font } {
         let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ .. } }
         let mut dark = style
-        dark.color = fade{ c = SHADE, k = @as(f32, (style.color ifnull TEXT).a) / 255.0 }
-        let under = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ place = ui::Place{ x = SHADOW, y = SHADOW, .. }, .. } }
+        dark.font = shadow
+        dark.color = ui::Color{ a = 0, .. }
+        dark.effect = make_shadow{ strength = @as(f32, (style.color ifnull TEXT).a) / 255.0 }
+        let under = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ place = ui::Place{ .. }, .. } }
         ui::add_text{ &ui, text, style = dark, box = ui::Box{ .. } }
         ui::end{ &ui, scope = under }
         ui::add_text{ &ui, text, style, box = ui::Box{ .. } }
         ui::end{ &ui, scope = el }
     }
 
-    // A key cap (`keycap`): the key's name in dark bold letters centred on its face, never taller
+    // A key cap (`keycap`): the key's name in dark bold letters (lining figures) centred on its face, never taller
     // than its picture and at least as wide; wider for a longer name. `id` makes it a hit region
     // (a button's), NO_ID none.
     fn add_key_cap { mut ui: ui::Ui, faces: Faces, art: Art, key: []u8, id: ui::Id } {
@@ -210,7 +216,7 @@ namespace gui {
             height = ui::fix{ size = @as(f32, p.nine.region.height) * p.nine.texel },
             padding = ui::Insets{ left = p.pad.left, top = p.pad.top + KEY_NUDGE, right = p.pad.right, bottom = p.pad.bottom }, align_x = ui::Align::center, align_y = ui::Align::center, nine = p.nine, ..
         } }
-        ui::add_text{ &ui, text = key, style = ui::TextStyle{ font = faces.bold, size = KEY_SIZE, color = KEY_INK, .. }, box = ui::Box{ .. } }
+        ui::add_text{ &ui, text = key, style = ui::TextStyle{ font = faces.keys, size = KEY_SIZE, color = KEY_INK, .. }, box = ui::Box{ .. } }
         ui::end{ &ui, scope = el }
     }
 
@@ -228,7 +234,7 @@ namespace gui {
         if clock.len > 0 {
             let id = ui::make_id{ ui, name = "clock" }
             let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ .. } }
-            add_world_text{ &ui, text = clock, style = ui::TextStyle{ font = faces.body, size = SMALL, color = SUBLINE, .. } }
+            add_world_text{ &ui, text = clock, style = ui::TextStyle{ font = faces.figures, size = SMALL, color = SUBLINE, .. }, shadow = faces.shadow_figures }
             ui::end{ &ui, scope = el }
             ui::describe_text{ &ui, id, role = ui::Role::label, label = "clock", value = 0.0, flags = 0, text = clock }
         }
@@ -344,17 +350,17 @@ namespace gui {
     // Effects). Drawn at its picture's own height, never stretched down; its width follows the
     // title. Its node is `hud/toast` with the toast's whole text. It grows from BANNER_FROM past
     // its size and settles (back_out) as it fades in, and its glow breathes while it shows: all
-    // sampled from the toast's times, the breath only while motion is on (off: full strength).
+    // sampled from the toast's times, the breath only while motion is on (off: GLOW_ALPHA, still).
 
     fn show_banner { mut ui: ui::Ui, faces: Faces, art: Art, text: []u8, title: []u8, times: ToastTimes } {
         let shown = ui::sample_f32{ &ui, tween = ui::Tween{ from = 0.0, to = 1.0, start = times.since, duration = BANNER_FADE, ease = ui::Ease::quad_out, .. }, at = times.now }
         let scale = ui::sample_f32{ &ui, tween = ui::Tween{ from = BANNER_FROM, to = 1.0, start = times.since, duration = BANNER_IN, ease = ui::Ease::back_out, .. }, at = times.now }
         let k = shown * find_toast_left{ times }
         if k <= 0.0 { return }
-        let mut breath: f32 = 1.0
+        let mut breath: f32 = 0.0
         if ui::has_motion{ ui } {
             let phase = @as(f32, times.now - times.since) / BREATH
-            breath = BREATH_LOW + (1.0 - BREATH_LOW) * (0.5 + 0.5 * libm::cosf{ x = phase * 6.2831855 })
+            breath = libm::cosf{ x = phase * 6.2831855 }
             ui::set_animating{ &ui }
         }
         let p = get_picture{ art, frame = Frame::banner }
@@ -376,18 +382,23 @@ namespace gui {
         } }
         ui::add_text{ &ui, text = "QUEST COMPLETE", style = ui::TextStyle{ font = faces.title, size = LABEL, color = ACCENT, .. }, box = ui::Box{ .. } }
         ui::end{ &ui, scope = label }
-        ui::add_text{ &ui, text = title, style = ui::TextStyle{ font = faces.field, size = BANNER_TITLE, color = TITLE_INK, effect = make_banner_effect{ glow = breath }, .. }, box = ui::Box{ .. } }
+        ui::add_text{ &ui, text = title, style = ui::TextStyle{ font = faces.field, size = BANNER_TITLE, color = TITLE_INK, effect = make_banner_effect{ breath }, .. }, box = ui::Box{ .. } }
         ui::end{ &ui, scope = panel }
         ui::describe_text{ &ui, id, role = ui::Role::label, label = "toast", value = k, flags = 0, text }
         ui::end{ &ui, scope = band }
     }
 
     // The banner title's look (STYLE.md, Effects): a 1-unit outline of the shadow's ink at 92 % and
-    // an amber glow 0.22 of the size across at 35 %, its strength times `glow`.
-    fn make_banner_effect { glow: f32 } -> ui::TextEffect {
+    // an amber glow (#F0B65C) GLOW_RADIUS of the size across at GLOW_ALPHA, its alpha moved by
+    // `breath` (-1 to 1) times BREATH_SWING: never above 25 %. A wider or stronger glow mixes with
+    // the dark plaque into a brown haze (STYLE.md: seen at 0.22 x size, 35 %).
+    const GLOW_RADIUS: f32 = 0.15
+    const GLOW_ALPHA: f32 = 0.2
+
+    fn make_banner_effect { breath: f32 } -> ui::TextEffect {
         return ui::TextEffect{
             outline = 1.0, outline_color = fade{ c = SHADOW_INK, k = 0.92 },
-            glow = BANNER_TITLE * 0.22, glow_color = fade{ c = ACCENT, k = 0.35 * glow }, ..
+            glow = BANNER_TITLE * GLOW_RADIUS, glow_color = fade{ c = ACCENT, k = GLOW_ALPHA + BREATH_SWING * @clamp(breath, -1.0, 1.0) }, ..
         }
     }
 
@@ -485,7 +496,7 @@ namespace gui {
             add_key_cap{ &ui, faces, art, key = HINT_CAPS[i], id = ui::NO_ID }
             // Nudged down as the cap's letters are, so the label sits on their line.
             let label = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ padding = ui::Insets{ top = KEY_NUDGE, .. }, .. } }
-            add_world_text{ &ui, text = HINT_LABELS[i], style = ui::TextStyle{ font = faces.body, size = HINT_SIZE, color = TEXT, .. } }
+            add_world_text{ &ui, text = HINT_LABELS[i], style = ui::TextStyle{ font = faces.body, size = HINT_SIZE, color = TEXT, .. }, shadow = faces.shadow }
             ui::end{ &ui, scope = label }
             ui::end{ &ui, scope = pair }
             if button { ui::describe_text{ &ui, id = pair_id, role = ui::Role::button, label = "inventory", value = 0.0, flags, text = "Tab items" } }

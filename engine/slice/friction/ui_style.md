@@ -107,3 +107,25 @@ Entry form: **Area** · what happened · workaround · suggested real fix.
 - **Suggested real fix:** none in `ui/core` (it stays std-only and file-free); a small `ui_art` package
   beside `ui/fonts` that reads a frames.txt-like line into a `Nine` and its pad would be shared by
   the game, the gallery and tools.
+
+## 11. Body text needs a second face for its soft shadow
+- **Area:** ui library (effects) and the game.
+- **What happened:** a soft shadow is an effect, and an effect is a distance-field face's only, but
+  small body text is sharpest as coverage. The game adds the body face again as a field (and a
+  second style of it with the clock's `lnum` and `tnum`, which must match or the layers don't
+  register) and draws the text twice: the field copy with a clear fill and the shadow as its glow,
+  then the coverage text over it. They register to 0 px across and 0.3 to 0.5 px down (hinting).
+- **Workaround:** `add_world_text` (hud.ctx) with `Faces.shadow` and `Faces.shadow_figures`.
+- **Suggested real fix:** a `TextStyle.shadow_font` (or the provider naming a field twin of a
+  coverage face, features included) so the core draws the effect pass from the field and the fill
+  from the coverage face in one text command.
+
+## 12. Features are per font, so every feature set is another font
+- **Area:** ui library (fonts).
+- **What happened:** lining figures on key caps and tabular lining figures on the clock are two
+  more `ui::Font`s (and two more for their shadow copies); the game's font table went from 4 to 8
+  of its 8 slots.
+- **Workaround:** `ui_fonts::make_font_with` per feature set; the Ui's `fonts` capacity raised by
+  whoever adds one.
+- **Suggested real fix:** none needed at this scale; if a program wants features per run of text,
+  `TextStyle.features` keyed into the run cache as the style is now.

@@ -146,6 +146,7 @@ One per line; `//` starts a comment. Every tick a command runs is a real tick (l
 | `pace NAME M/S` | a route walker's speed from now (its Route restarted here) |
 | `ui press PATH` | presses the UI's widget at PATH as a pointer would (to its centre, the left button down, up, through the Ui's events, a UI frame after each), then one tick with what it did as its Input (a choice is `press N`'s input, the inventory's buttons `press tab`'s). Fails naming the path when no such widget is shown, when it is disabled, when it is not a button, when another widget covers its centre, or when the press did nothing |
 | `ui hover PATH` | the pointer to the widget's centre (a choice highlights; for a `shot`) |
+| `ui hold PATH` | the pointer to the widget's centre and the left button held down (a choice shows `choice_pressed`; for a `shot`); never released, so a script's last look at the UI |
 | `ui list [PREFIX]` | prints every node of the UI (or those whose path starts with PREFIX), one a line in the order they are drawn: `tick T: ui PATH ROLE [X Y W H] FLAGS "TEXT"`, the rectangle in pixels, the flags `selected` (under the pointer; the crosshair on a target), `pressed`, `disabled`; then their count and the size. How an agent finds the UI: paths in engine/slice/ui/README.md, Paths |
 | `ui text PATH` | prints the node's text |
 
