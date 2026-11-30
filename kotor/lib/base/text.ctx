@@ -237,7 +237,7 @@ namespace text {
 
     // A digit's value in base up to 16, or 99 for anything else.
     fn digit_value { c: u8 } -> u64 {
-        if c >= '0' and c <= '9' { return @as(u64, c - '0') }
+        if c >= '0' and c <= '9' { return c - '0' }
         if c >= 'a' and c <= 'f' { return @as(u64, c - 'a') + 10 }
         if c >= 'A' and c <= 'F' { return @as(u64, c - 'A') + 10 }
         return 99

@@ -21,7 +21,7 @@ namespace chargen {
 
     // Whether the class's feat table has the feat (any <class>_list but 4).
     fn class_lists_feat { row: *rules::FeatRow, class: i32 } -> bool {
-        let l = row.list[@as(usize, class)]
+        let l = row.list[class]
         return l >= 0 and l <= 3
     }
 
@@ -50,7 +50,7 @@ namespace chargen {
     fn holds { list: []u16, id: i32 } -> bool {
         let mut i: usize = 0
         while i < list.len {
-            if @as(i32, list[i]) == id { return true }
+            if list[i] == id { return true }
             i = i + 1
         }
         return false
@@ -65,19 +65,19 @@ namespace chargen {
         tables: *rules::Tables, class: i32, c: *rules::Creature, regular: bool, bonus: bool,
         out: *mut [MAX_FEAT_CHAINS]FeatChain,
     } -> usize {
-        if class < 0 or class >= @as(i32, rules::NUM_CLASS_ROWS) { return 0 }
+        if class < 0 or class >= rules::NUM_CLASS_ROWS { return 0 }
         let mut order: [MAX_SORTED]i32
         let n = sort_feats{ tables, out = &order }
         let mut count: usize = 0
         let mut i: usize = 0
         while i < n and count < MAX_FEAT_CHAINS {
             let root = order[i]
-            let row = &tables.feats[@as(usize, root)]
+            let row = &tables.feats[root]
             if feat_tier{ row } != 0 { break }
             i = i + 1
             let known = rules::has_feat{ c, feat = root }
             if not known and not class_lists_feat{ row, class } { continue }
-            let l = row.list[@as(usize, class)]
+            let l = row.list[class]
             let granted_known = l == 3 and known
             let fits = (regular and (l == 0 or l == 1)) or (bonus and (l == 1 or l == 2))
             if not granted_known and not fits { continue }
@@ -86,7 +86,7 @@ namespace chargen {
             let mut j = i
             while j < n and (next < 0 or last < 0) {
                 let id = order[j]
-                let fr = &tables.feats[@as(usize, id)]
+                let fr = &tables.feats[id]
                 if fr.prereq[0] == root and (rules::has_feat{ c, feat = id } or class_lists_feat{ row = fr, class }) {
                     if fr.prereq[1] < 0 { next = id } else { last = id }
                 }
@@ -108,7 +108,7 @@ namespace chargen {
         let mut i: usize = 0
         while i < n and count < MAX_FEAT_CHAINS {
             let root = order[i]
-            if feat_tier{ row = &tables.feats[@as(usize, root)] } != 0 { break }
+            if feat_tier{ row = &tables.feats[root] } != 0 { break }
             i = i + 1
             if not holds{ list = known, id = root } { continue }
             let mut next: i32 = -1
@@ -116,7 +116,7 @@ namespace chargen {
             let mut j = i
             while j < n and (next < 0 or last < 0) {
                 let id = order[j]
-                let fr = &tables.feats[@as(usize, id)]
+                let fr = &tables.feats[id]
                 if fr.prereq[0] == root and holds{ list = known, id } {
                     if fr.prereq[1] < 0 { next = id } else { last = id }
                 }

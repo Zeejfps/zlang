@@ -20,11 +20,11 @@ namespace hud {
         let text = world::object_text_of{ w = &w, id }
         if text != 0 { return world::string_by_strref{ w = &w, strref = text } }
         if h.refusal > 0.0 and h.refusal_reason > 0 and h.refusal_reason < 7 {
-            return world::string_by_strref{ w = &w, strref = REASON_TEXT[@as(usize, h.refusal_reason)] }
+            return world::string_by_strref{ w = &w, strref = REASON_TEXT[h.refusal_reason] }
         }
         let k = h.hover_slot
-        if k >= 0 and k < 3 and h.lists[@as(usize, k)].count > 0 {
-            let l = &h.lists[@as(usize, k)]
+        if k >= 0 and k < 3 and h.lists[k].count > 0 {
+            let l = &h.lists[k]
             let e = l.entries[l.selected]
             // A grenade is named by its item; a droid's utility by its ability.
             if e.item != obj::INVALID and e.strref == 0 { return name_of{ w = &w, id = e.item } }
@@ -104,7 +104,7 @@ namespace hud {
             c.border.tinted = not e.usable
             c.border.color = render::Color{ r = 1.0, g = 1.0, b = 1.0, a = 0.25 }
         }
-        if h.hover_slot == @as(i32, k) { show_slot_description{ &h, &g, &w } }
+        if h.hover_slot == k { show_slot_description{ &h, &g, &w } }
     }
 
     // Builds the block for a new target: its name, its health and the slots' lists.
@@ -374,7 +374,7 @@ namespace hud {
         h.reticle = r
         if w.log.trace and w.clock.frame % 4 == 0 {
             world::prefix{ &w }
-            io::print_fmt{ io = &w.io, text = @fmt("reticle {} {} side {} at {} {} turns {} (point {} {} front {})\n", o.tag, MARKS[@as(usize, r.mark)], r.side, r.x, r.y, r.turns, a.x, a.y, a.front) }
+            io::print_fmt{ io = &w.io, text = @fmt("reticle {} {} side {} at {} {} turns {} (point {} {} front {})\n", o.tag, MARKS[r.mark], r.side, r.x, r.y, r.turns, a.x, a.y, a.front) }
         }
     }
 
@@ -382,7 +382,7 @@ namespace hud {
     fn draw_reticle { mut h: Hud, mut g: gui::Gui, mut w: world::World, mut dev: gpu::Device, mut frame: render::Frame } {
         let r = h.reticle
         if not r.shown or w.target == obj::INVALID { return }
-        let img = gui::resolve_img{ &g, fs = &w.fs, &dev, name = MARKS[@as(usize, r.mark)] }
+        let img = gui::resolve_img{ &g, fs = &w.fs, &dev, name = MARKS[r.mark] }
         if not img.ok { return }
         render::begin_ui{ &frame, width = h.projector.w, height = h.projector.h, target = null }
         let mut q = render::make_quad{ rect = render::Rect{ x = r.x, y = r.y, w = r.side, h = r.side }, color = render::white{} }
@@ -478,7 +478,7 @@ namespace hud {
     fn run_default_act { mut h: Hud, mut w: world::World, act: Act, target: u32, item: u32, spell: i32 } {
         let leader = party::leader{ w = &w }
         if act == Act::attack and not attack_order_goes{ &h, w = &w, attacker = leader, target } { return }
-        if act == Act::bash and world::offer_tutorial{ &w, id = world::TUT_BASH, who = leader, target, n = if target_is_door{ w = &w, id = target } { 1 } else { 0 } } { return }
+        if act == Act::bash and world::offer_tutorial{ &w, id = world::TUT_BASH, who = leader, target, n = @as(_, target_is_door{ w = &w, id = target }) } { return }
         run_act{ &w, act, target, item, spell, queue = adds_to_queue{ act } }
     }
 

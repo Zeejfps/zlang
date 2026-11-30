@@ -126,7 +126,7 @@ namespace ncs {
         if not slice::eq_bytes{ a = bytes[..8], b = "NCS V1.0" } { return bad_magic }
         if bytes[8] != 0x42 { return bad_marker{ byte = bytes[8] } }
         let said = be_u32{ b = bytes, at = 9 }
-        if check_size and @as(usize, said) != bytes.len { return bad_size{ said, size = bytes.len } }
+        if check_size and said != bytes.len { return bad_size{ said, size = bytes.len } }
     }
 
     // Whether opcode `op` takes type byte `ty`: the full set the format defines, so a file the

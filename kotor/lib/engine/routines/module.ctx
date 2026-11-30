@@ -7,7 +7,7 @@ use std::io
 namespace rt_mod {
     fn run { mut w: world::World, mut vm: nwvm::Vm, routine: u16, argc: u8 } -> !bool {
         if routine == nwscript::StartNewModule { try start_new_module{ &w, &vm, argc } }
-        else if routine == nwscript::GetLoadFromSaveGame { try nwvm::push_int{ &vm, v = if w.restoring { 1 } else { 0 } } }
+        else if routine == nwscript::GetLoadFromSaveGame { try nwvm::push_int{ &vm, v = @as(_, w.restoring) } }
         else if routine == nwscript::GetModuleFileName { try get_module_file_name{ &w, &vm } }
         else if routine == nwscript::SetReturnStrref { try set_return_strref{ &vm, argc } }
         else if routine == nwscript::AddJournalQuestEntry { try add_journal_quest_entry{ &w, &vm, argc } }

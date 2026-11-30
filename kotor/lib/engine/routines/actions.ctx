@@ -119,7 +119,7 @@ namespace rt_act {
         a.params[2] = actions::Param::float{ v = range }
         a.params[3] = actions::Param::object{ id = target }
         a.params[4] = actions::Param::float{ v = timeout }
-        a.params[5] = actions::Param::int{ v = if force { 1 } else { 0 } }
+        a.params[5] = actions::Param::int{ v = @as(_, force) }
         _ = actions::add{ &w, id = self_of{ vm = &vm }, action = a, force = false }
     }
 
@@ -136,7 +136,7 @@ namespace rt_act {
         a.params[1] = actions::Param::int{ v = run }
         a.params[2] = actions::Param::float{ v = 0.1 }
         a.params[4] = actions::Param::float{ v = timeout }
-        a.params[5] = actions::Param::int{ v = if force { 1 } else { 0 } }
+        a.params[5] = actions::Param::int{ v = @as(_, force) }
         _ = actions::add{ &w, id = self_of{ vm = &vm }, action = a, force = true }
     }
 
@@ -210,9 +210,9 @@ namespace rt_act {
         let with = try nwarg::object{ &vm, routine, argc, i = 0 }
         let dialog = try nwarg::string{ &vm, routine, argc, i = 1 }
         let mut i: usize = 2
-        let count = @as(usize, nwscript::ROUTINES[@as(usize, routine)].count)
+        let count = @as(usize, nwscript::ROUTINES[routine].count)
         while i < count {
-            match nwscript::PARAMS[@as(usize, nwscript::ROUTINES[@as(usize, routine)].first) + i].kind {
+            match nwscript::PARAMS[@as(usize, nwscript::ROUTINES[routine].first) + i].kind {
                 int => { _ = try nwarg::int{ &vm, routine, argc, i } }
                 string => { _ = try nwarg::string{ &vm, routine, argc, i } }
                 else => {}
@@ -262,7 +262,7 @@ namespace rt_act {
         let door = try nwarg::object{ &vm, routine, argc, i = 0 }
         let action = try nwarg::int{ &vm, routine, argc, i = 1 }
         let yes = door_possible{ &w, who = self_of{ vm = &vm }, door, action }
-        try nwvm::push_int{ &vm, v = if yes { 1 } else { 0 } }
+        try nwvm::push_int{ &vm, v = @as(_, yes) }
     }
 
     // void DoDoorAction(object oTargetDoor, int nDoorAction): open queues OPENDOOR, bash an attack on
@@ -340,8 +340,8 @@ namespace rt_act {
             let mode = if c.in_combat { "d20" } else { "take-20" }
             let verdict = if check.success { "unlocked" } else { "failed" }
             world::prefix{ &w }
-            io::print_fmt{ io = &w.io, text = @fmt("security: {} on {} ({}): ranks {} key-ability {} feat {} spike {} + {} {} = {} against DC {}: {}\n", me.tag, t.tag, t.id, f.c.skills[@as(usize, sk)],
-                f.c.stats.abil_mod[@as(usize, w.rules.skills[@as(usize, sk)].key_ability)], rules::skill_feat_bonus{ c = &f.c, skill = sk }, spike_bonus,
+            io::print_fmt{ io = &w.io, text = @fmt("security: {} on {} ({}): ranks {} key-ability {} feat {} spike {} + {} {} = {} against DC {}: {}\n", me.tag, t.tag, t.id, f.c.skills[sk],
+                f.c.stats.abil_mod[w.rules.skills[sk].key_ability], rules::skill_feat_bonus{ c = &f.c, skill = sk }, spike_bonus,
                 mode, check.roll, check.total, check.dc, verdict) }
         }
         doors::say_roll{ &w, me, target = t, check, in_combat = c.in_combat }
@@ -434,7 +434,7 @@ namespace rt_act {
         let mut found = false
         let mut dc: i32 = 0
         let mut k: usize = 0
-        while k < @as(usize, tf.c.nfx) {
+        while k < tf.c.nfx {
             let e = tf.c.fx[k]
             k = k + 1
             if e.kind > rules::fx::POISON { break }

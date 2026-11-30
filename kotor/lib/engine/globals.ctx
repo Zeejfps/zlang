@@ -55,7 +55,7 @@ namespace globals {
     }
     fn set_boolean { g: *Globals, name: []u8, value: bool } {
         let v = find{ g, name, kind = Type::boolean } ifnull { return }
-        v.number = if value { 1 } else { 0 }
+        v.number = @as(_, value)
     }
     fn number { g: *Globals, name: []u8 } -> i32 {
         let v = find{ g, name, kind = Type::number } ifnull { return 0 }

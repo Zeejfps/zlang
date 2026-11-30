@@ -72,7 +72,7 @@ namespace values {
         if v is none { return 0 }
         let slot = list::pop{ list = &s.free }
         if slot != null {
-            list::items{ list = s.kept }[@as(usize, slot)] = v
+            list::items{ list = s.kept }[slot] = v
             return KEPT | slot
         }
         list::push{ list = &s.kept, item = v } iferr { return 0 }
@@ -82,8 +82,8 @@ namespace values {
     fn release { mut s: Store, handle: u32 } {
         if handle & KEPT == 0 { return }
         let i = handle & (KEPT - 1)
-        if @as(usize, i) >= s.kept.len { return }
-        list::items{ list = s.kept }[@as(usize, i)] = Value::none
+        if i >= s.kept.len { return }
+        list::items{ list = s.kept }[i] = Value::none
         list::push{ list = &s.free, item = i } iferr {}
     }
 

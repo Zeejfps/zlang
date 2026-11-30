@@ -245,7 +245,7 @@ namespace gffw {
     fn hash_label { key: Label } -> u64 {
         let mut h: u64 = 14695981039346656037
         let mut i: usize = 0
-        while i < @as(usize, key.len) {
+        while i < key.len {
             h = (h ^ @as(u64, key.chars[i])) *% 1099511628211
             i = i + 1
         }
@@ -255,7 +255,7 @@ namespace gffw {
     fn eq_label { a: Label, b: Label } -> bool {
         if a.len != b.len { return false }
         let mut i: usize = 0
-        while i < @as(usize, a.len) {
+        while i < a.len {
             if a.chars[i] != b.chars[i] { return false }
             i = i + 1
         }
@@ -381,7 +381,7 @@ namespace gffw {
         // When each struct is created: before its first field, and no later than the next one.
         let created = try temp_u32{ &t, n = n_s, fill = n_f }
         f = 0
-        while f < @as(usize, n_f) {
+        while f < n_f {
             let o = s_new[owner[f_old[f]]]
             if @trunc(u32, f) < created[o] { created[o] = @trunc(u32, f) }
             f = f + 1
@@ -396,14 +396,14 @@ namespace gffw {
         // Struct 0 exists already.
         let mut next: u32 = 1
         f = 0
-        while f <= @as(usize, n_f) {
-            while next < n_s and (f == @as(usize, n_f) or created[next] <= @trunc(u32, f)) {
+        while f <= n_f {
+            while next < n_s and (f == n_f or created[next] <= @trunc(u32, f)) {
                 let old = s_old[next]
                 let l = if parent[old] == NONE { NONE } else { f_new[parent[old]] }
                 _ = try add_struct_raw{ &b, id = doc.structs[old].id, list = l, pos = pos[old] }
                 next = next + 1
             }
-            if f == @as(usize, n_f) { break }
+            if f == n_f { break }
             let old = f_old[f]
             let o = s_new[owner[old]]
             let label = gff::label_of{ doc, f = old }
@@ -422,7 +422,7 @@ namespace gffw {
     fn finish(S) { mut b: Builder(S), layout: Layout } -> !alloc::Bytes {
         let ns = b.structs.len
         let nf = b.fields.len
-        if @as(usize, layout.late) > nf { return too_big }
+        if layout.late > nf { return too_big }
         let nb = nf - @as(usize, layout.late)
         let structs = list::items{ list = b.structs }
         let fields = list::items{ list = b.fields }
@@ -689,7 +689,7 @@ namespace gffw {
         try list::reserve{ list = &out, extra = @as(usize, n) + 1 }
         at.* = @trunc(u32, out.len)
         let mut k: usize = 0
-        while k < @as(usize, n) {
+        while k < n {
             out.items[out.len] = out.items[a + k]
             out.len = out.len + 1
             k = k + 1

@@ -48,7 +48,7 @@ namespace galaxy {
         gui::play_sound{ &g, n = 4 }
         // Planets show when available and can be clicked when selectable.
         let mut row: i32 = 0
-        while row < party::PLANETS and @as(usize, row) < twoda::rows{ t = s.table } {
+        while row < party::PLANETS and row < twoda::rows{ t = s.table } {
             let tag = tag_of{ s = &s, row }
             if tag.len > 0 {
                 gui::set_visible{ &g, panel = s.panel, tag, visible = party::planet_flag{ w = &w, planet = row, bit = party::PLANET_AVAILABLE_SHIFT } }
@@ -78,7 +78,7 @@ namespace galaxy {
 
     // Whether the row is a planet with a button that can be chosen.
     fn selectable { s: *State, w: *world::World, row: i32 } -> bool {
-        if row < 0 or row >= party::PLANETS or @as(usize, row) >= twoda::rows{ t = s.table } { return false }
+        if row < 0 or row >= party::PLANETS or row >= twoda::rows{ t = s.table } { return false }
         if tag_of{ s, row }.len == 0 { return false }
         return party::planet_flag{ w, planet = row, bit = party::PLANET_AVAILABLE_SHIFT } and party::planet_flag{ w, planet = row, bit = party::PLANET_SELECTABLE_SHIFT }
     }
@@ -135,7 +135,7 @@ namespace galaxy {
         }
         // A planet button.
         let mut row: i32 = 0
-        while row < party::PLANETS and @as(usize, row) < twoda::rows{ t = s.table } {
+        while row < party::PLANETS and row < twoda::rows{ t = s.table } {
             if slice::eq_bytes{ a = ev.tag, b = tag_of{ s = &s, row } } and selectable{ s = &s, w = &w, row } {
                 s.selected = row
                 gui::play_sound{ &g, n = 1 }

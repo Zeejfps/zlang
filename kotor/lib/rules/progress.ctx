@@ -79,7 +79,7 @@ namespace rules {
     fn xp_to_reach_level { tables: *Tables, level: i32 } -> i32 {
         if level <= 1 { return 0 }
         if level > LEVEL_CAP { return 2147483647 }
-        return tables.xp_level[@as(usize, level - 1)]
+        return tables.xp_level[level - 1]
     }
 
     // The highest level the XP pays for (1..20): the party level of GetKillXPValue and the
@@ -193,7 +193,7 @@ namespace rules {
             let m = @as(f32, @as(f64, bonus) * h * @as(f64, party_size) + 1.0)
             value = @as(f32, @as(f64, value) * @as(f64, m))
         }
-        return ceil_to_i32{ x = @as(f64, value) }
+        return ceil_to_i32{ x = value }
     }
 
     // AwardKillXP's gate: nothing for a party member, a victim that is already dying, or one the
@@ -237,7 +237,7 @@ namespace rules {
 
     // The skill the class's priority list puts at 1-based `position` (skills.2da <class>_reco).
     fn skill_at_priority { tables: *Tables, class: i32, position: i32 } -> i32 {
-        if class < 0 or class >= @as(i32, NUM_CLASS_ROWS) { return -1 }
+        if class < 0 or class >= NUM_CLASS_ROWS { return -1 }
         let cx = @as(usize, class)
         let mut fallback: i32 = -1
         let mut counted: i32 = -1
@@ -260,7 +260,7 @@ namespace rules {
     // The feat the class's priority list puts at `position` (feat.2da <class>_recom), over the
     // feats that have an entry in the class table (valid and not "not available", list != 4).
     fn feat_at_priority { tables: *Tables, class: i32, position: i32 } -> i32 {
-        if class < 0 or class >= @as(i32, NUM_CLASS_ROWS) { return -1 }
+        if class < 0 or class >= NUM_CLASS_ROWS { return -1 }
         let cx = @as(usize, class)
         let mut fallback: i32 = -1
         let mut counted: i32 = -1
@@ -282,7 +282,7 @@ namespace rules {
 
     // Skill points per rank: 1 for a class skill, 2 across classes.
     fn skill_cost { tables: *Tables, class: i32, skill: i32 } -> i32 {
-        if class < 0 or class >= @as(i32, NUM_CLASS_ROWS) or skill < 0 or skill >= @as(i32, NUM_SKILLS) { return 2 }
+        if class < 0 or class >= NUM_CLASS_ROWS or skill < 0 or skill >= NUM_SKILLS { return 2 }
         return if tables.skills[skill].class_skill[class] { 1 } else { 2 }
     }
 
@@ -312,7 +312,7 @@ namespace rules {
 
     fn feat_counts_for_level { tables: *Tables, class: i32, class_level: i32 } -> FeatCounts {
         let row = get_class{ tables, row = class } ifnull { return FeatCounts{ general = 0, bonus = 0 } }
-        if class_level < 1 or class_level > @as(i32, MAX_LEVEL) { return FeatCounts{ general = 0, bonus = 0 } }
+        if class_level < 1 or class_level > MAX_LEVEL { return FeatCounts{ general = 0, bonus = 0 } }
         let l = @as(usize, class_level - 1)
         return FeatCounts{ general = row.feat_reg[l], bonus = row.feat_bon[l] }
     }
@@ -320,8 +320,8 @@ namespace rules {
     // classpowergain.2da: Force powers the class gives at `class_level` (0 for non-Force classes).
     fn powers_to_gain { tables: *Tables, class: i32, class_level: i32 } -> i32 {
         let row = get_class{ tables, row = class } ifnull { return 0 }
-        if not row.caster or class_level < 1 or class_level > @as(i32, MAX_LEVEL) { return 0 }
-        return row.power_gain[@as(usize, class_level - 1)]
+        if not row.caster or class_level < 1 or class_level > MAX_LEVEL { return 0 }
+        return row.power_gain[class_level - 1]
     }
 
     // ---- feats (6)
@@ -333,7 +333,7 @@ namespace rules {
     fn feat_selectable_as { tables: *Tables, class: i32, feat: i32 } -> SelectableAs {
         let none = SelectableAs{ general = false, bonus = false }
         let row = get_feat{ tables, row = feat } ifnull { return none }
-        if not row.valid or class < 0 or class >= @as(i32, NUM_CLASS_ROWS) { return none }
+        if not row.valid or class < 0 or class >= NUM_CLASS_ROWS { return none }
         let l = row.list[class]
         if l == 0 { return SelectableAs{ general = true, bonus = false } }
         if l == 1 { return SelectableAs{ general = true, bonus = true } }
@@ -345,7 +345,7 @@ namespace rules {
     fn knows_or_picks_feat { c: *Creature, pending: *LevelRecord, feat: i32 } -> bool {
         if has_feat{ c, feat } { return true }
         let mut i: usize = 0
-        while i < @as(usize, pending.nfeats) and i < MAX_LEVEL_FEATS {
+        while i < pending.nfeats and i < MAX_LEVEL_FEATS {
             if pending.feats[i] == feat { return true }
             i = i + 1
         }
@@ -366,7 +366,7 @@ namespace rules {
     fn meets_feat_requirements { tables: *Tables, c: *Creature, feat: i32, class: i32, class_level: i32, pending: *LevelRecord } -> bool {
         let row = get_feat{ tables, row = feat } ifnull { return false }
         if not row.valid { return false }
-        if class >= 0 and class < @as(i32, NUM_CLASS_ROWS) {
+        if class >= 0 and class < NUM_CLASS_ROWS {
             let cx = @as(usize, class)
             if row.list[cx] == 3 and row.granted[cx] > total_level{ c } { return false }
         }
@@ -393,7 +393,7 @@ namespace rules {
             if knows_or_picks_feat{ c, pending, feat = need } { met = true }
         }
         if named and not met { return false }
-        if row.req_skill >= 0 and row.req_skill < @as(i32, NUM_SKILLS) {
+        if row.req_skill >= 0 and row.req_skill < NUM_SKILLS {
             let sk = &tables.skills[row.req_skill]
             if not sk.untrained and c.skills[row.req_skill] <= 0 { return false }
         }
@@ -417,7 +417,7 @@ namespace rules {
         let mut g = general
         let mut b = bonus
         let mut used = [false; MAX_LEVEL_FEATS]
-        let n = if pending.nfeats > @as(i32, MAX_LEVEL_FEATS) { MAX_LEVEL_FEATS } else { @as(usize, pending.nfeats) }
+        let n = if pending.nfeats > MAX_LEVEL_FEATS { MAX_LEVEL_FEATS } else { @as(usize, pending.nfeats) }
         let mut i: usize = 0
         while i < n {
             let s = feat_selectable_as{ tables, class, feat = pending.feats[i] }
@@ -475,7 +475,7 @@ namespace rules {
     // equal to the level) straight to the creature, as AutoLevelUp does before it chooses.
     // Returns how many were new.
     fn grant_class_feats { tables: *Tables, mut c: Creature, class: i32, class_level: i32 } -> i32 {
-        if class < 0 or class >= @as(i32, NUM_CLASS_ROWS) { return 0 }
+        if class < 0 or class >= NUM_CLASS_ROWS { return 0 }
         let cx = @as(usize, class)
         let mut added = 0
         let mut f: usize = 0
@@ -566,7 +566,7 @@ namespace rules {
     // Whether the class's skill table lists the skill (FUN_005be070's second test): every class
     // lists all eight.
     fn class_has_skill { tables: *Tables, class: i32, skill: i32 } -> bool {
-        if class < 0 or class >= @as(i32, NUM_CLASS_ROWS) or skill < 0 or skill >= @as(i32, NUM_SKILLS) { return false }
+        if class < 0 or class >= NUM_CLASS_ROWS or skill < 0 or skill >= NUM_SKILLS { return false }
         return tables.classes[class].valid and tables.skills[skill].valid
     }
 
@@ -581,7 +581,7 @@ namespace rules {
 
     fn class_slot_of { c: *Creature, class: i32 } -> i32 {
         let mut i: usize = 0
-        while i < @as(usize, c.nclasses) {
+        while i < c.nclasses {
             if c.classes[i].class == class { return @as(i32, i) }
             i = i + 1
         }
@@ -603,7 +603,7 @@ namespace rules {
         let old_max_fp = c.stats.max_fp
 
         // 1 history
-        if c.nhistory < @as(i32, MAX_LEVELS) {
+        if c.nhistory < MAX_LEVELS {
             c.history[c.nhistory] = rec
             c.nhistory = c.nhistory + 1
         }
@@ -634,7 +634,7 @@ namespace rules {
         }
         c.skill_points = rec.skill_left
         // 6 feats and powers (a player character learns powers only in a Force class)
-        let nf = if rec.nfeats > @as(i32, MAX_LEVEL_FEATS) { MAX_LEVEL_FEATS } else { @as(usize, rec.nfeats) }
+        let nf = if rec.nfeats > MAX_LEVEL_FEATS { MAX_LEVEL_FEATS } else { @as(usize, rec.nfeats) }
         let mut f: usize = 0
         while f < nf {
             grant_feat{ c = &c, feat = rec.feats[f] }
@@ -642,7 +642,7 @@ namespace rules {
         }
         _ = grant_class_feats{ tables, c = &c, class = rec.class, class_level = new_level }
         if not c.is_pc or is_force_class{ tables, class = rec.class } {
-            let np = if rec.npowers > @as(i32, MAX_LEVEL_POWERS) { MAX_LEVEL_POWERS } else { @as(usize, rec.npowers) }
+            let np = if rec.npowers > MAX_LEVEL_POWERS { MAX_LEVEL_POWERS } else { @as(usize, rec.npowers) }
             let mut p: usize = 0
             while p < np {
                 if get_spell{ tables, row = rec.powers[p] } != null { learn_power{ c = &c, spell = rec.powers[p] } }
@@ -671,7 +671,7 @@ namespace rules {
         let row = get_class{ tables, row = class } ifnull { return false }
         if not has_class{ c = &c, class } and c.nclasses >= MAX_LEVEL_CLASSES { return false }
         let n = class_level{ c = &c, class } + 1
-        if n > @as(i32, MAX_LEVEL) { return false }
+        if n > MAX_LEVEL { return false }
         let level_before = total_level{ c = &c }
         let mut r: LevelRecord
         r.class = class
@@ -682,7 +682,7 @@ namespace rules {
         // skills, along the priority list
         let mut left = skill_points_for_level{ tables, c = &c, class, class_level = n }
         let mut pos: i32 = 1
-        while left > 0 and pos <= @as(i32, NUM_SKILLS) {
+        while left > 0 and pos <= NUM_SKILLS {
             let sk = skill_at_priority{ tables, class, position = pos }
             pos = pos + 1
             if sk < 0 { continue }
@@ -707,7 +707,7 @@ namespace rules {
         let fc = feat_counts_for_level{ tables, class, class_level = n }
         let mut to_pick = fc.general + fc.bonus
         pos = 1
-        while to_pick > 0 and pos <= @as(i32, tables.feats.len) and r.nfeats < @as(i32, MAX_LEVEL_FEATS) {
+        while to_pick > 0 and pos <= tables.feats.len and r.nfeats < MAX_LEVEL_FEATS {
             let ft = feat_at_priority{ tables, class, position = pos }
             pos = pos + 1
             if ft < 0 { continue }
@@ -723,7 +723,7 @@ namespace rules {
             let want = powers_to_gain{ tables, class, class_level = n }
             let light = c.good_evil > 40
             pos = 1
-            while r.npowers < want and r.npowers < @as(i32, MAX_LEVEL_POWERS) and pos <= @as(i32, tables.spells.len) {
+            while r.npowers < want and r.npowers < MAX_LEVEL_POWERS and pos <= tables.spells.len {
                 let sp = power_at_priority{ tables, light, position = pos }
                 pos = pos + 1
                 if sp < 0 { continue }
@@ -748,7 +748,7 @@ namespace rules {
     fn auto_level_up { tables: *Tables, mut c: Creature, alive: bool } -> AutoLevelResult {
         let mut out = AutoLevelResult{ levels = 0, heal_to_full = false, fp_gained = 0 }
         while c.nclasses >= 1 and can_level_up{ tables, c = &c, alive } {
-            let class = c.classes[@as(usize, c.nclasses - 1)].class
+            let class = c.classes[c.nclasses - 1].class
             let mut rec: LevelRecord
             if not prepare_auto_level{ tables, c = &c, class, rec = &rec } { break }
             let lr = apply_level_up{ tables, c = &c, rec, alive }
@@ -819,7 +819,7 @@ namespace rules {
     // traps.2da's SetDC, at least 1.
     fn set_trap_check { tables: *Tables, c: *Creature, set_dc: i32, in_combat: bool, mut rng: Rng } -> SkillCheck {
         let rank = skill_rank{ tables, c, skill = skill::DEMOLITIONS, vs = Versus{ .. }, base_only = false }
-        let bonus = if c.skills[@as(usize, skill::DEMOLITIONS)] > 4 { 2 } else { 0 }
+        let bonus = if c.skills[skill::DEMOLITIONS] > 4 { 2 } else { 0 }
         let roll = skill_roll{ in_combat, rng = &rng }
         let dc = @max(set_dc, 1)
         return make_check{ total = rank + bonus + roll, roll, dc }

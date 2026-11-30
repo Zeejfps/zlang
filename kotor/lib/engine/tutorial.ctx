@@ -53,7 +53,7 @@ namespace world {
     // Whether tutorial `id` is set in a shown set (PT_TUT_WND_SHOWN, CGuiInGame +0xba8): bit n of byte n / 8.
     fn is_tutorial_in { shown: [6]u8, id: i32 } -> bool {
         if id < 0 or id >= TUT_ROWS { return true }
-        return (shown[@as(usize, id / 8)] & @trunc(u8, 1 << @as(u32, id % 8))) != 0
+        return (shown[id / 8] & @trunc(u8, 1 << @as(u32, id % 8))) != 0
     }
 
     fn add_tutorial_to { mut shown: [6]u8, id: i32 } {

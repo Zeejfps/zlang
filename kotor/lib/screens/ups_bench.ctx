@@ -196,19 +196,19 @@ namespace ups {
         let mut c: i32 = 1
         while c <= 4 {
             let n = collect{ &s, w = &w, category = c }
-            let tag = CAT_TAGS[@as(usize, c - 1)]
+            let tag = CAT_TAGS[c - 1]
             // CSWGuiUpgradeSelect::OnPanelAdded (0x006c4520) leaves the button enabled (it still
             // hilights; OnCategory opens nothing for it), dims its text and flips the visible bit of
             // the category's picture: a category the party has nothing for shows no picture, so
             // nobody takes it for a button that answers.
             gui::set_text_color{ &g, panel = s.sel, tag, color = if n > 0 { gui::color_menu{} } else { gui::color_disabled{} } }
-            gui::set_visible{ &g, panel = s.sel, tag = CAT_ICON_LABELS[@as(usize, c - 1)], visible = n > 0 }
+            gui::set_visible{ &g, panel = s.sel, tag = CAT_ICON_LABELS[c - 1], visible = n > 0 }
             if n > 0 and first < 0 { first = c }
             c = c + 1
         }
         if first > 0 {
             s.hot = first
-            gui::set_focus{ &g, panel = s.sel, tag = CAT_TAGS[@as(usize, first - 1)] }
+            gui::set_focus{ &g, panel = s.sel, tag = CAT_TAGS[first - 1] }
         }
     }
 
@@ -331,8 +331,8 @@ namespace ups {
     }
 
     fn pick_row { mut s: State, mut g: gui::Gui, mut w: world::World, mut dev: gpu::Device, row: i32 } -> ! {
-        if row < 0 or @as(usize, row) >= s.nlisted { return }
-        let l = s.listed[@as(usize, row)]
+        if row < 0 or row >= s.nlisted { return }
+        let l = s.listed[row]
         try take_item{ &s, &g, &w, &dev, item = l.item, owner = l.owner, slot = l.slot }
     }
 
@@ -500,7 +500,7 @@ namespace ups {
             preview = preview_of_row{ &s, &w, row = @as(usize, slot.row) }
         } else if slot.kind == KIND_TYPED and slot.fixed >= 0 {
             // An empty slot shows its type's own picture, dim when the party has no such upgrade.
-            if slot.type_ >= 1 and slot.type_ <= 9 { generic = SLOT_ICON[@as(usize, slot.type_)] }
+            if slot.type_ >= 1 and slot.type_ <= 9 { generic = SLOT_ICON[slot.type_] }
             if generic.len == 0 or not gui::resolve_img{ &g, fs = &w.fs, &dev, name = generic }.ok {
                 generic = ""
                 preview = preview_of_row{ &s, &w, row = @as(usize, slot.fixed) }
@@ -537,10 +537,10 @@ namespace ups {
     fn slot_property_text { mut s: State, mut w: world::World, mut b: utf8::Builder(heap::Heap), row: i32 } -> ! {
         let ri = items::rules_item_of{ w = &w, id = s.item } ifnull { return }
         let mut k: usize = 0
-        while k < @as(usize, ri.nprops) {
+        while k < ri.nprops {
             let p = ri.props[k]
             k = k + 1
-            if @as(i32, p.upgrade) != row { continue }
+            if p.upgrade != row { continue }
             let mark = b.bytes.len
             if mark > 0 { try utf8::push{ &b, s = utf8::String{ bytes = "\n" } } }
             if not (try items::push_property{ &b, &w, p }) { b.bytes.len = mark }
@@ -558,7 +558,7 @@ namespace ups {
             let name = if it != obj::INVALID { items::name_of{ w = &w, id = it } } else if slot.kind == KIND_COLOUR { world::string_by_strref{ w = &w, strref = STR_COLOUR_CRYSTAL } } else { world::string_by_strref{ w = &w, strref = STR_POWER_CRYSTAL } }
             return try gui::set_text{ &g, panel, tag = "LBL_LSSLOTNAME", text = name }
         }
-        let strref: u32 = if slot.type_ >= 1 and slot.type_ <= 9 { SLOT_NAME_STR[@as(usize, slot.type_)] } else { 0 }
+        let strref: u32 = if slot.type_ >= 1 and slot.type_ <= 9 { SLOT_NAME_STR[slot.type_] } else { 0 }
         try gui::set_text{ &g, panel, tag = "LBL_SLOTNAME", text = if strref != 0 { world::string_by_strref{ w = &w, strref } } else { "" } }
         try gui::set_text{ &g, panel, tag = "LBL_UPGRADES", text = world::string_by_strref{ w = &w, strref = STR_UPGRADES } }
         // The count box: how many of the slot's upgrade the party holds (asm 0x006c3d43-0x006c3d88).
@@ -637,7 +637,7 @@ namespace ups {
             if now >= 0 { add_choice{ &s, c = CHOICE_KEEP } }
             let mut r: usize = 0
             while r < COLOURS {
-                if @as(i32, r) != now and (crystal_available{ s = &s, w = &w, row = r } or s.col_give[r]) { add_choice{ &s, c = @as(i32, r) } }
+                if r != now and (crystal_available{ s = &s, w = &w, row = r } or s.col_give[r]) { add_choice{ &s, c = @as(i32, r) } }
                 r = r + 1
             }
         } else {

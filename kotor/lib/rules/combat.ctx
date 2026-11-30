@@ -249,8 +249,8 @@ namespace rules {
             is_off_hand = [false; MAX_ATTACKS], weapon_type = [0; MAX_ATTACKS],
         }
         let mut i: usize = 0
-        while i < @as(usize, out.total) and i < MAX_ATTACKS {
-            let is_off = @as(i32, i) >= on_hand
+        while i < out.total and i < MAX_ATTACKS {
+            let is_off = i >= on_hand
             out.is_off_hand[i] = is_off
             out.weapon_type[i] = combat_get_weapon_type{ c, on_hand, index = @as(i32, i), off_hand = is_off }
             i = i + 1

@@ -350,7 +350,7 @@ namespace rt_fx {
         let h = try nwarg::engine{ &vm, routine, argc, i = 0, kind = nwvm::EngineType::effect }
         let mut g = values::effect{ s = &w.values, handle = h }
         let mut i: usize = 0
-        while i < @as(usize, g.len) {
+        while i < g.len {
             rules::fx::set_subtype{ e = &g.items[i], sub = subtype }
             i = i + 1
         }
@@ -392,12 +392,12 @@ namespace rt_fx {
         }
         let mut g = values::effect{ s = &w.values, handle = h }
         let mut i: usize = 0
-        while i < @as(usize, g.len) {
+        while i < g.len {
             let kind = g.items[i].kind
             let rs = race_slot{ kind }
             let als = align_slot{ kind }
-            if want_race >= 0 and rs >= 0 { g.items[i].ints[@as(usize, rs)] = want_race }
-            if want_align != 0 and als >= 0 { g.items[i].ints[@as(usize, als)] = want_align }
+            if want_race >= 0 and rs >= 0 { g.items[i].ints[rs] = want_race }
+            if want_align != 0 and als >= 0 { g.items[i].ints[als] = want_align }
             i = i + 1
         }
         try push_group{ &w, &vm, g }
@@ -416,7 +416,7 @@ namespace rt_fx {
         let mut linked = rules::fx::link_groups{ child = rules::fx::make_group{ e = rules::fx::make_icon{ icon } }, parent = g }
         let id = g.items[0].id
         let mut i: usize = 0
-        while i < @as(usize, linked.len) {
+        while i < linked.len {
             linked.items[i].id = id
             i = i + 1
         }
@@ -440,7 +440,7 @@ namespace rt_fx {
             return try push_no_effect{ &vm }
         }
         let mut i: usize = if first { 0 } else { c.fx_cursor }
-        while i < @as(usize, f.c.nfx) {
+        while i < f.c.nfx {
             let at = i
             i = i + 1
             if not f.c.fx[at].exposed { continue }
@@ -455,7 +455,7 @@ namespace rt_fx {
     fn get_is_effect_valid { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
         let h = try nwarg::engine{ &vm, routine = nwscript::GetIsEffectValid, argc, i = 0, kind = nwvm::EngineType::effect }
         let g = values::effect{ s = &w.values, handle = h }
-        try nwvm::push_int{ &vm, v = if g.len > 0 and g.items[0].kind != rules::fx::INVALID { 1 } else { 0 } }
+        try nwvm::push_int{ &vm, v = @as(_, g.len > 0 and g.items[0].kind != rules::fx::INVALID) }
     }
 
     // int GetEffectType(effect eEffect): EFFECT_TYPE_*, 0 for the kinds the script list lacks.
@@ -508,7 +508,7 @@ namespace rt_fx {
         if spell >= 0 {
             if let f = fighter_of{ &w, id } {
                 let mut i: usize = 0
-                while i < @as(usize, f.c.nfx) {
+                while i < f.c.nfx {
                     if f.c.fx[i].spell_id == spell { found = 1 }
                     i = i + 1
                 }
@@ -561,7 +561,7 @@ namespace rt_fx {
         let mut immune = 0
         if let f = fighter_of{ &w, id } {
             let mut i: usize = 0
-            while i < @as(usize, g.len) {
+            while i < g.len {
                 if rules::immune_to_effect{ tables = w.rules, c = &f.c, e = &g.items[i], vs = rules::Versus{ .. } } != 0 { immune = 1 }
                 i = i + 1
             }
@@ -586,7 +586,7 @@ namespace rt_fx {
         // cursor move it back.
         let mut before: usize = 0
         let mut i: usize = 0
-        while i < c.fx_cursor and i < @as(usize, f.c.nfx) {
+        while i < c.fx_cursor and i < f.c.nfx {
             if f.c.fx[i].id == eid { before = before + 1 }
             i = i + 1
         }
@@ -635,7 +635,7 @@ namespace rt_fx {
             // A beam leaf shows as a beam from the effector to the target for the effect's duration.
             let mut leaf: i32 = 0
             while leaf < g.len {
-                let item = g.items[@as(usize, leaf)]
+                let item = g.items[leaf]
                 leaf = leaf + 1
                 if item.kind == rules::fx::LIGHTSABER_THROW and not res.refused { fight::start_saber_throw{ &w, id = target } }
                 if item.kind == rules::fx::BEAM and not res.refused {
@@ -669,7 +669,7 @@ namespace rt_fx {
         let g = values::effect{ s = &w.values, handle = h }
         let l = values::location{ s = &w.values, handle = lh }
         let mut i: usize = 0
-        while i < @as(usize, g.len) {
+        while i < g.len {
             if g.items[i].kind == rules::fx::VISUALEFFECT {
                 fight::visual_effect{ &w, effect = g.items[i].ints[0], target = obj::INVALID, source = nwvm::self_object{ vm }, position = l.position }
             }
@@ -682,7 +682,7 @@ namespace rt_fx {
     fn apply_plain { mut w: world::World, o: *mut obj::Object, g: *rules::EffectGroup, creator: u32 } {
         if o.kind != obj::Kind::door and o.kind != obj::Kind::placeable { return }
         let mut i: usize = 0
-        while i < @as(usize, g.len) {
+        while i < g.len {
             let e = &g.items[i]
             i = i + 1
             if e.kind == rules::fx::HEAL and e.ints[1] == 0 { heal{ o, amount = e.ints[0] } }

@@ -155,7 +155,7 @@ namespace store_panel {
             return try pick{ &s, &g, &w, user = 0 }
         }
         gui::list_select{ &g, panel, tag, row = select }
-        try pick{ &s, &g, &w, user = @as(i64, order[@as(usize, select)]) }
+        try pick{ &s, &g, &w, user = order[select] }
     }
 
     // The ids the page lists, sorted; how many.

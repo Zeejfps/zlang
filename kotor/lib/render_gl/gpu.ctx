@@ -315,7 +315,7 @@ namespace gpu {
     // window's drawable size (call it when that changes); smaller, `present` scales it up to the
     // window with its aspect kept.
     fn resize { mut dev: Device, width: u32, height: u32 } -> ! {
-        if @as(i32, width) == dev.screen.width and @as(i32, height) == dev.screen.height { return }
+        if width == dev.screen.width and height == dev.screen.height { return }
         gl::free_target{ gl = &dev.gl, t = dev.screen }
         free_ms{ gl = &dev.gl, ms = &dev.screen_ms }
         if dev.fx_made {
@@ -407,7 +407,7 @@ namespace gpu {
     // V-sync on or off. False when the driver refuses (the setting is then unchanged).
     fn set_vsync { mut dev: Device, mut sdl: sdl::Sdl, on: bool } -> bool {
         if dev.config.hidden { return true }
-        sdl::set_swap_interval{ &sdl, interval = if on { 1 } else { 0 } } iferr { return false }
+        sdl::set_swap_interval{ &sdl, interval = @as(_, on) } iferr { return false }
         return true
     }
 
@@ -471,9 +471,9 @@ namespace gpu {
         }
         let mut k: usize = 0
         while k + 3 < pixels.len {
-            pixels[k] = lut[@as(usize, pixels[k])]
-            pixels[k + 1] = lut[@as(usize, pixels[k + 1])]
-            pixels[k + 2] = lut[@as(usize, pixels[k + 2])]
+            pixels[k] = lut[pixels[k]]
+            pixels[k + 1] = lut[pixels[k + 1]]
+            pixels[k + 2] = lut[pixels[k + 2]]
             k = k + 4
         }
     }
@@ -779,7 +779,7 @@ namespace gpu {
     // The slot a handle names if it is live with the same generation, or NO_SLOT.
     fn slot_of { id: u32, len: usize } -> u32 {
         let low = id & 0xFFFFF
-        if low == 0 or @as(usize, low) > len { return NO_SLOT }
+        if low == 0 or low > len { return NO_SLOT }
         return low - 1
     }
 
@@ -965,7 +965,7 @@ namespace gpu {
     fn create_mesh { mut dev: Device, desc: render::MeshDesc, vertices: []u8, indices: []u16 } -> !render::Mesh {
         let vbytes = render::layout_size{ layout = desc.layout, vertex_count = desc.vertex_count }
         if vertices.len < vbytes { return bad_data{ need = vbytes, got = vertices.len } }
-        if indices.len < @as(usize, desc.index_count) { return bad_data{ need = @as(usize, desc.index_count), got = indices.len } }
+        if indices.len < desc.index_count { return bad_data{ need = desc.index_count, got = indices.len } }
         let mut index = NO_SLOT
         let mut s: usize = 0
         while s < dev.meshes.len {
@@ -1284,7 +1284,7 @@ namespace gpu {
     }
 
     fn set_flag { mut dev: Device, cap: u32, on: bool, mut cached: i32 } {
-        let want: i32 = if on { 1 } else { 0 }
+        let want: i32 = @as(_, on)
         if cached == want { return }
         if on { dev.gl.enable{ cap } } else { dev.gl.disable{ cap } }
         cached = want
@@ -1320,7 +1320,7 @@ namespace gpu {
         let mut cached = dev.state.depth_test
         set_flag{ &dev, cap = gl::DEPTH_TEST, on = test, &cached }
         dev.state.depth_test = cached
-        let want: i32 = if write { 1 } else { 0 }
+        let want: i32 = @as(_, write)
         if dev.state.depth_write != want {
             dev.gl.depth_mask{ flag = if write { gl::TRUE } else { gl::FALSE } }
             dev.state.depth_write = want
@@ -1619,7 +1619,7 @@ namespace gpu {
     // Punch-through after opaque, then by diffuse texture, lightmap and mesh.
     fn opaque_key { dev: Device, draw: render::Draw } -> u64 {
         let m = draw.material
-        let punch: u64 = if m.blend == render::Blend::punch { 1 } else { 0 }
+        let punch: u64 = @as(_, m.blend == render::Blend::punch)
         let diffuse: u64 = if m.diffuse != null { @as(u64, m.diffuse.id & 0xFFFFF) } else { 0 }
         let lightmap: u64 = if m.lightmap != null { @as(u64, m.lightmap.id & 0xFFFFF) } else { 0 }
         let mesh = @as(u64, draw.mesh.id & 0xFFFFF)
@@ -1731,11 +1731,11 @@ namespace gpu {
         let env = if env_cube == 1 { 1 } else if env_flat == 1 { 2 } else { 0 }
         let has_bump = material_map{ &dev, t = m.bumpmap, unit = 4, cube = false }
         dev.gl.uniform4i{ location = dev.cur.maps, v0 = has_diffuse, v1 = has_lightmap, v2 = env, v3 = has_bump }
-        dev.gl.uniform4i{ location = dev.cur.mode, v0 = @as(i32, m.blend), v1 = if m.lit { 1 } else { 0 }, v2 = if m.fog { 1 } else { 0 }, v3 = 0 }
+        dev.gl.uniform4i{ location = dev.cur.mode, v0 = @as(i32, m.blend), v1 = @as(_, m.lit), v2 = @as(_, m.fog), v3 = 0 }
         dev.gl.uniform4f{ location = dev.cur.color, v0 = m.color.r, v1 = m.color.g, v2 = m.color.b, v3 = m.color.a }
         dev.gl.uniform4f{ location = dev.cur.selfillum, v0 = m.selfillum.x, v1 = m.selfillum.y, v2 = m.selfillum.z, v3 = m.env_amount }
         dev.gl.uniform4f{ location = dev.cur.uv, v0 = m.uv_scale.x, v1 = m.uv_scale.y, v2 = m.uv_offset.x, v3 = m.uv_offset.y }
-        dev.gl.uniform1i{ location = dev.cur.uv_cell, v0 = if m.uv_cell { 1 } else { 0 } }
+        dev.gl.uniform1i{ location = dev.cur.uv_cell, v0 = @as(_, m.uv_cell) }
         if m.lit and has_lightmap == 0 {
             set_lights{ &dev, frame, at = math::mat4::transform_point{ m = draw.transform, p = draw.center }, reach = draw.radius }
         } else {
@@ -1849,7 +1849,7 @@ namespace gpu {
         dev.gl.uniform4i{ location = dev.cur_particle.emit, v0 = facing, v1 = @as(i32, em.grid_x), v2 = @as(i32, em.grid_y), v3 = 0 }
         dev.gl.uniform4f{ location = dev.cur_particle.axis, v0 = em.axis.x, v1 = em.axis.y, v2 = em.axis.z, v3 = 0.0 }
         let cover = dev.in_fx and coverage_wanted{ samples = dev.samples, e = dev.enhance, blend = em.blend }
-        dev.gl.uniform4i{ location = dev.cur_particle.mode, v0 = @as(i32, em.blend), v1 = if em.fog { 1 } else { 0 }, v2 = textured, v3 = if cover { 1 } else { 0 } }
+        dev.gl.uniform4i{ location = dev.cur_particle.mode, v0 = @as(i32, em.blend), v1 = @as(_, em.fog), v2 = textured, v3 = @as(_, cover) }
         if dev.in_fx {
             dev.gl.uniform1f{ location = dev.cur_particle.gain, v0 = emissive_gain{ e = dev.enhance } * 1.5 }
             set_coverage{ &dev, punch = em.blend == render::Blend::punch }

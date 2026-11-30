@@ -167,7 +167,7 @@ fn write_mixed { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut heap: arena::Are
     let mut pending_frames: usize = 0
     let mut n: usize = 0
     let mut t: f64 = 0.0
-    while mix::is_playing{ m, h } and @as(u64, n) < limit and n + 1024 <= frames_mem.len / 2 {
+    while mix::is_playing{ m, h } and n < limit and n + 1024 <= frames_mem.len / 2 {
         if opts.orbit > 0.0 { mix::set_position{ m, h, position = orbit_at{ r = opts.orbit, t } } }
         if opts.feed { try push_feed{ m, h, src, pending = pending[..], &pending_frames } }
         let t0 = sdl::counter{ &sdl }

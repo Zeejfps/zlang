@@ -101,8 +101,8 @@ namespace mg {
                 let mut d: i32 = -RACER_SLEW
                 while d <= RACER_SLEW {
                     let j = @as(i32, c) + d
-                    if j >= 0 and j < @as(i32, RACER_COLS) {
-                        let v = best[@as(usize, j)] + 0.05 * @as(f32, if d < 0 { -d } else { d })
+                    if j >= 0 and j < RACER_COLS {
+                        let v = best[j] + 0.05 * @as(f32, if d < 0 { -d } else { d })
                         if v < m {
                             m = v
                             if k == 0 { first[c] = j }
@@ -118,8 +118,8 @@ namespace mg {
         // the first moment's offset is where the path from here goes first; aim a few moments on for a smooth line
         let mut now = @as(i32, libm::floorf{ x = run.offset.x + 0.5 }) + 20
         if now < 0 { now = 0 }
-        if now >= @as(i32, RACER_COLS) { now = @as(i32, RACER_COLS) - 1 }
-        let target = @as(f32, first[@as(usize, now)] - 20)
+        if now >= RACER_COLS { now = @as(i32, RACER_COLS) - 1 }
+        let target = @as(f32, first[now] - 20)
         let want = math::clamp{ x = (target - run.offset.x) * 2.0 - run.velocity.x * 0.02, lo = -1.0, hi = 1.0 }
         return Input{ x = want, y = 0.0, fire, aim_x = 0.0, aim_y = 0.0 }
     }

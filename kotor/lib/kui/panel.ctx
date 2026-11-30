@@ -25,7 +25,7 @@ namespace kui {
         let mut st = ui::load_state{ &ui, id = kit.open.state }
         if st.f[1] == 0.0 {
             st.f[1] = 1.0
-            if keys and panel.focus >= 0 and @as(usize, panel.focus) < panel.controls.len {
+            if keys and panel.focus >= 0 and panel.focus < panel.controls.len {
                 let c = list::at{ list = panel.controls, i = @as(usize, panel.focus) }
                 if gui::is_interactive{ c } and (c.flags & gui::F_HILIGHT) != 0 {
                     let mut name: [72]u8
@@ -108,7 +108,7 @@ namespace kui {
         for i in 0..count {
             let c = list::at{ list = panel.controls, i }
             if (c.flags & gui::F_VISIBLE) != 0 and (c.flags & gui::F_INTERNAL) == 0 { draw_control{ &ui, &kit, panel, index = i } }
-            if panel.overlay_from > 0 and i + 1 == @as(usize, panel.overlay_from) {
+            if panel.overlay_from > 0 and i + 1 == panel.overlay_from {
                 add_slot{ &ui, kit, panel, index = i, slot = if c.id >= 0 { @as(u32, c.id) } else { 0 } }
             }
         }

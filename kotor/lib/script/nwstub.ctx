@@ -151,7 +151,7 @@ namespace nwstub {
             return no_routine{ routine }
         }
         let r = nwscript::ROUTINES[routine]
-        let n = if @as(usize, argc) < @as(usize, r.count) { @as(usize, argc) } else { @as(usize, r.count) }
+        let n = if argc < r.count { @as(usize, argc) } else { @as(usize, r.count) }
         let mut i: usize = 0
         while i < n {
             match nwscript::PARAMS[@as(usize, r.first) + i].kind {
@@ -197,7 +197,7 @@ namespace nwstub {
             location => { Arg::engine{ handle = try nwarg::engine{ &vm, routine, argc, i, kind = nwvm::EngineType::location } } }
             talent => { Arg::engine{ handle = try nwarg::engine{ &vm, routine, argc, i, kind = nwvm::EngineType::talent } } }
             action => {
-                if i >= @as(usize, argc) { return nwarg::no_default{ routine, i } }
+                if i >= argc { return nwarg::no_default{ routine, i } }
                 let s = try nwvm::pop_situation(arena::Arena){ &vm, realloc = arena::alloc, heap = stub.heap }
                 if stub.actions.len < stub.limit {
                     try list::push{ list = &stub.actions, item = s }
@@ -288,7 +288,7 @@ namespace nwstub {
         }
         // A lookup by position (nNth, nIndex): the first few are there.
         let mut i: usize = 0
-        while i < @as(usize, r.count) and i < MAX_ARGS {
+        while i < r.count and i < MAX_ARGS {
             let p = nwscript::PARAMS[@as(usize, r.first) + i]
             if p.kind == nwscript::Type::int and (slice::eq_bytes{ a = p.name, b = "nNth" } or slice::eq_bytes{ a = p.name, b = "nIndex" }) {
                 if arg_int{ a = args[i] } > NTH { return nwvm::OBJECT_INVALID }

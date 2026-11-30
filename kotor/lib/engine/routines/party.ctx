@@ -42,7 +42,7 @@ namespace rt_party {
         return true
     }
 
-    fn flag { b: bool } -> i32 { return if b { 1 } else { 0 } }
+    fn flag { b: bool } -> i32 { return @as(_, b) }
 
     // void AddToParty(object oPC, object oPartyLeader), void RemoveFromParty(object oPC): NWN's
     // multiplayer party, "only for two PCs" (nwscript.nss). There is one player character and its
@@ -65,18 +65,18 @@ namespace rt_party {
     // fires for Trask when he leads.
     fn get_is_pc { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
         let id = try nwarg::object{ &vm, routine = nwscript::GetIsPC, argc, i = 0 }
-        try nwvm::push_int{ &vm, v = if id == w.pc and world::is_valid{ w = &w, id } { 1 } else { 0 } }
+        try nwvm::push_int{ &vm, v = @as(_, id == w.pc and world::is_valid{ w = &w, id }) }
     }
 
     fn get_party_member_by_index { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
         let i = try nwarg::int{ &vm, routine = nwscript::GetPartyMemberByIndex, argc, i = 0 }
-        let id = if i >= 0 and @as(usize, i) < w.party.count { w.party.members[@as(usize, i)] } else { obj::INVALID }
+        let id = if i >= 0 and i < w.party.count { w.party.members[i] } else { obj::INVALID }
         try nwvm::push_object{ &vm, id = if world::is_valid{ w = &w, id } { id } else { obj::INVALID } }
     }
 
     fn is_object_party_member { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
         let id = try nwarg::object{ &vm, routine = nwscript::IsObjectPartyMember, argc, i = 0 }
-        try nwvm::push_int{ &vm, v = if party::is_member{ w = &w, id } and world::is_valid{ w = &w, id } { 1 } else { 0 } }
+        try nwvm::push_int{ &vm, v = @as(_, party::is_member{ w = &w, id } and world::is_valid{ w = &w, id }) }
     }
 
     // ---- joining the party
@@ -85,7 +85,7 @@ namespace rt_party {
     // own credits go to the shared purse (MergeCreatureIntoParty; its items stay with it until the
     // party inventory is shared).
     fn join_party_side { mut w: world::World, o: *mut obj::Object, c: *mut obj::Creature } {
-        party::add_gold{ &w, n = @as(i64, c.gold) }
+        party::add_gold{ &w, n = c.gold }
         c.gold = 0
         let pc = world::object{ w = &w, id = w.pc } ifnull { return }
         o.faction = pc.faction
@@ -153,7 +153,7 @@ namespace rt_party {
         let n = try nwarg::int{ &vm, routine, argc, i = 0 }
         let template = try nwarg::string{ &vm, routine, argc, i = 1 }
         let mut ok = false
-        if party::valid_slot{ n } and template.len > 0 and not w.party.available[@as(usize, n)] {
+        if party::valid_slot{ n } and template.len > 0 and not w.party.available[n] {
             let found = world::read_gff{ &w, name = template, kind = restype::Type::utc } iferr { null }
             if let doc = found {
                 let s = @as(usize, n)
@@ -172,8 +172,8 @@ namespace rt_party {
     fn remove_available_npc { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
         let n = try nwarg::int{ &vm, routine = nwscript::RemoveAvailableNPC, argc, i = 0 }
         let mut ok = false
-        if party::valid_slot{ n } and w.party.available[@as(usize, n)] {
-            w.party.available[@as(usize, n)] = false
+        if party::valid_slot{ n } and w.party.available[n] {
+            w.party.available[n] = false
             ok = true
         }
         try nwvm::push_int{ &vm, v = flag{ b = ok } }
@@ -182,13 +182,13 @@ namespace rt_party {
     // int IsAvailableCreature(int nNPC)
     fn is_available_creature { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
         let n = try nwarg::int{ &vm, routine = nwscript::IsAvailableCreature, argc, i = 0 }
-        try nwvm::push_int{ &vm, v = flag{ b = party::valid_slot{ n } and w.party.available[@as(usize, n)] } }
+        try nwvm::push_int{ &vm, v = flag{ b = party::valid_slot{ n } and w.party.available[n] } }
     }
 
     // int GetNPCSelectability(int nNPC): -1 for a slot that is not available (0x005637c0).
     fn get_npc_selectability { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
         let n = try nwarg::int{ &vm, routine = nwscript::GetNPCSelectability, argc, i = 0 }
-        let v = if party::valid_slot{ n } and w.party.available[@as(usize, n)] { flag{ b = w.party.selectable[@as(usize, n)] } } else { -1 }
+        let v = if party::valid_slot{ n } and w.party.available[n] { flag{ b = w.party.selectable[n] } } else { -1 }
         try nwvm::push_int{ &vm, v }
     }
 
@@ -196,7 +196,7 @@ namespace rt_party {
     fn set_npc_selectability { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
         let n = try nwarg::int{ &vm, routine = nwscript::SetNPCSelectability, argc, i = 0 }
         let on = try nwarg::int{ &vm, routine = nwscript::SetNPCSelectability, argc, i = 1 }
-        if party::valid_slot{ n } and w.party.available[@as(usize, n)] { w.party.selectable[@as(usize, n)] = on != 0 }
+        if party::valid_slot{ n } and w.party.available[n] { w.party.selectable[n] = on != 0 }
     }
 
     // void SaveNPCState(int nNPC): the creature's state is written to AVAILNPC<n> when saves
@@ -223,9 +223,9 @@ namespace rt_party {
     fn switch_player { mut w: world::World, n: i32 } -> !bool {
         party::prune{ &w }
         let cur = w.party.controlled
-        if n == cur or n < -1 or n >= @as(i32, party::SLOTS) { return false }
+        if n == cur or n < -1 or n >= party::SLOTS { return false }
         if n < 0 and not save::has_parked_player{ w = &w } { return false }
-        if n >= 0 and not w.party.available[@as(usize, n)] { return false }
+        if n >= 0 and not w.party.available[n] { return false }
         let from = world::object{ w = &w, id = w.player } ifnull { return false }
         let at = from.position
         let facing = from.orientation
@@ -246,7 +246,7 @@ namespace rt_party {
         } else {
             try save::save_npc{ &w, slot = @as(usize, cur) }
             if let fc = obj::creature{ o = from } { fc.is_pc = false }
-            w.party.npcs[@as(usize, cur)] = obj::INVALID
+            w.party.npcs[cur] = obj::INVALID
         }
         // Every other member is kept and despawned.
         let mem = party::members{ w = &w }
@@ -258,7 +258,7 @@ namespace rt_party {
             let slot = party::slot_of{ w = &w, id }
             if slot >= 0 {
                 try save::save_npc{ &w, slot = @as(usize, slot) }
-                w.party.npcs[@as(usize, slot)] = obj::INVALID
+                w.party.npcs[slot] = obj::INVALID
             }
             world::destroy{ &w, id }
         }
@@ -273,7 +273,7 @@ namespace rt_party {
         world::destroy{ &w, id = old }
         if n < 0 {
             next = (try save::pc_from_store{ &w, at, facing }) ifnull { return false }
-            w.party.npcs[@as(usize, cur)] = obj::INVALID
+            w.party.npcs[cur] = obj::INVALID
         }
         let no = world::object{ w = &w, id = next } ifnull { return false }
         let nc = obj::creature{ o = no } ifnull { return false }
@@ -318,10 +318,10 @@ namespace rt_party {
         let routine = nwscript::SetAvailableNPCId
         let n = try nwarg::int{ &vm, routine, argc, i = 0 }
         let id = try nwarg::object{ &vm, routine, argc, i = 1 }
-        if not party::valid_slot{ n } or not w.party.available[@as(usize, n)] { return }
+        if not party::valid_slot{ n } or not w.party.available[n] { return }
         let o = world::object{ w = &w, id } ifnull { return }
         if obj::creature{ o } == null { return }
-        w.party.npcs[@as(usize, n)] = id
+        w.party.npcs[n] = id
     }
 
     // The creature of an available slot, put in the area at `l` (GetNPCObject then the placing of
@@ -381,7 +381,7 @@ namespace rt_party {
         let f = fight::of{ o } ifnull { return }
         if not f.loaded { return }
         let share = rules::npc_percent_xp{ tables = w.rules, row = n }
-        let give = rules::catch_up_xp{ tables = w.rules, xp = f.c.xp, joining = w.party.joining_xp[@as(usize, n)], pool = w.party.xp_pool, percent_xp = share }
+        let give = rules::catch_up_xp{ tables = w.rules, xp = f.c.xp, joining = w.party.joining_xp[n], pool = w.party.xp_pool, percent_xp = share }
         if give <= 0 { return }
         _ = rules::add_experience{ tables = w.rules, c = &f.c, xp = give, percent_xp = share }
         c.xp = @as(u32, f.c.xp)
@@ -452,8 +452,8 @@ namespace rt_party {
         let n = try nwarg::int{ &vm, routine = nwscript::RemovePartyMember, argc, i = 0 }
         party::prune{ &w }
         let mut ok = false
-        if w.party.controlled < 0 and party::valid_slot{ n } and w.party.available[@as(usize, n)] {
-            let id = w.party.npcs[@as(usize, n)]
+        if w.party.controlled < 0 and party::valid_slot{ n } and w.party.available[n] {
+            let id = w.party.npcs[n]
             if party::is_member{ w = &w, id } {
                 release_member{ &w, id }
                 ok = true
@@ -500,7 +500,7 @@ namespace rt_party {
     fn dismiss_member { mut w: world::World, n: i32 } {
         party::prune{ &w }
         if not party::valid_slot{ n } { return }
-        let id = w.party.npcs[@as(usize, n)]
+        let id = w.party.npcs[n]
         if party::is_member{ w = &w, id } { release_member{ &w, id } }
     }
 }

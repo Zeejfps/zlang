@@ -191,7 +191,7 @@ fn run {
         }
     }
     let size = gpu::screen_size{ dev }
-    if o.headless and (@as(i32, size.width) != width or @as(i32, size.height) != height) {
+    if o.headless and (size.width != width or size.height != height) {
         io::print_fmt{ &io, text = @fmt("uispike: the screen is {}x{}, not the {}x{} asked for\n", size.width, size.height, width, height) }
         return 1
     }
@@ -201,7 +201,7 @@ fn run {
     }
 
     if o.headless {
-        while spike.frames < @as(u32, o.frames) {
+        while spike.frames < o.frames {
             try draw_frame{ &spike, &io, ui = &gui, dt = STEP_DT }
         }
     } else {
@@ -243,7 +243,7 @@ fn run {
     if let path = o.against { if not compare_picture{ &io, &fs, &dev, &heap, path } { failed = true } }
     if o.headless and not check_host_slot{ &io, &dev, &frame, &heap } { failed = true }
     gpu::free_texture{ &dev, t = render::Texture{ id = picture.image.id } }
-    return if failed { 1 } else { 0 }
+    return @as(i32, failed)
 }
 
 // The gallery's picture, as demo_gl's: 64 by 48 texels drawn in code, a diagonal blend from blue to orange under a

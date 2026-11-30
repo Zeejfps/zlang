@@ -24,7 +24,7 @@ namespace rt_vars {
         let mut v = false
         let o = world::object{ w = &w, id }
         if o != null { v = obj::local_bool{ l = o.locals, index } }
-        try nwvm::push_int{ &vm, v = if v { 1 } else { 0 } }
+        try nwvm::push_int{ &vm, v = @as(_, v) }
     }
 
     // void SetLocalBoolean(object oObject, int nIndex, int nValue)
@@ -60,7 +60,7 @@ namespace rt_vars {
 
     fn get_global_boolean { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
         let name = try nwarg::string{ &vm, routine = nwscript::GetGlobalBoolean, argc, i = 0 }
-        try nwvm::push_int{ &vm, v = if globals::boolean{ g = &w.globals, name } { 1 } else { 0 } }
+        try nwvm::push_int{ &vm, v = @as(_, globals::boolean{ g = &w.globals, name }) }
     }
 
     fn set_global_boolean { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {

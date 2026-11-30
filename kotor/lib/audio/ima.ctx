@@ -74,7 +74,7 @@ namespace ima {
 
     // One 4-bit code: the IMA predictor's step, with the shifts the reference encoder uses.
     fn step { mut ch: Channel, code: u8 } -> i16 {
-        let s = STEP[@as(usize, ch.index)]
+        let s = STEP[ch.index]
         let mut diff = s >> 3
         if (code & 4) != 0 { diff = diff + s }
         if (code & 2) != 0 { diff = diff + (s >> 1) }

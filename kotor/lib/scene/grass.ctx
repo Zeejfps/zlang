@@ -50,7 +50,7 @@ namespace grass {
         let area = 0.5 * libm::sqrtf{ x = cx * cx + cy * cy + cz * cz }
         let want = area * density
         let whole = libm::floorf{ x = want }
-        let extra: usize = if unit{ s = &chance } < want - whole { 1 } else { 0 }
+        let extra: usize = @as(_, unit{ s = &chance } < want - whole)
         return @as(usize, whole) + extra
     }
 
@@ -85,10 +85,10 @@ namespace grass {
                     let mat = m.materials[f]
                     let face = m.faces[f]
                     f = f + 1
-                    if @as(usize, mat) >= walk.grass.len or not walk.grass[@as(usize, mat)] { continue }
-                    let a = m.vertices[@as(usize, face[0])]
-                    let b = m.vertices[@as(usize, face[1])]
-                    let c = m.vertices[@as(usize, face[2])]
+                    if mat >= walk.grass.len or not walk.grass[mat] { continue }
+                    let a = m.vertices[face[0]]
+                    let b = m.vertices[face[1]]
+                    let c = m.vertices[face[2]]
                     let seed: u32 = (@as(u32, r) * 7919 + @as(u32, f)) *% 2654435761 +% 12345
                     let n = tufts_on{ a, b, c, density = grass.density, seed }
                     if pass == 0 {

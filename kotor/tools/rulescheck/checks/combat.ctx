@@ -68,7 +68,7 @@ namespace check {
     }
 
     fn cb_eq { mut io: Io, mut r: Report, name: []u8, got: i32, want: i32 } {
-        expect_eq{ &io, &r, name, got = @as(i64, got), want = @as(i64, want) }
+        expect_eq{ &io, &r, name, got = got, want = want }
     }
 
     fn cb_modifier { tables: *rules::Tables, a: *rules::Creature, def: *rules::Creature, sit: *rules::AttackSituation, idx: i32, feat: i32 } -> rules::AttackModifier {
@@ -119,7 +119,7 @@ namespace check {
     fn cb_effects_of { fxs: *rules::CombatEffects, kind: i32, to_attacker: bool } -> i32 {
         let mut n = 0
         let mut i: usize = 0
-        while i < @as(usize, fxs.len) {
+        while i < fxs.len {
             if fxs.items[i].effect.kind == kind and fxs.items[i].to_attacker == to_attacker { n = n + 1 }
             i = i + 1
         }
@@ -128,7 +128,7 @@ namespace check {
 
     fn cb_find_effect { fxs: *rules::CombatEffects, kind: i32, to_attacker: bool } -> rules::Effect {
         let mut i: usize = 0
-        while i < @as(usize, fxs.len) {
+        while i < fxs.len {
             if fxs.items[i].effect.kind == kind and fxs.items[i].to_attacker == to_attacker { return fxs.items[i].effect }
             i = i + 1
         }
@@ -1091,7 +1091,7 @@ namespace check {
         // the aura and resistance children are the wearer's own (OnApplyForceShield)
         let mut kids = 0
         let mut q: usize = 0
-        while q < @as(usize, s.nfx) {
+        while q < s.nfx {
             if s.fx[q].id == 101 and s.fx[q].kind != rules::fx::FORCE_SHIELD and s.fx[q].creator == CB_WEARER { kids = kids + 1 }
             q = q + 1
         }
@@ -1292,7 +1292,7 @@ namespace check {
     }
 
     fn cb_flag { b: bool } -> i32 {
-        return if b { 1 } else { 0 }
+        return @as(_, b)
     }
 
     // The first effect of a kind a resolved attack makes (a blank invalid effect when none).
@@ -1731,8 +1731,8 @@ namespace check {
         io::print_fmt{ &io, text = @fmt("combat census: unarmed attacks on the dummy: {} hits; attack modifier {}..{}, defense {}..{}, damage {}..{} (mean x100 {}), up to {} attacks\n",
             st.hits, st.mod_min, st.mod_max, st.def_min, st.def_max, st.dmg_min, st.dmg_max,
             if st.hits > 0 { st.dmg_sum * 100 / @as(i64, st.hits) } else { 0 }, st.on_hand_max) }
-        expect_eq{ &io, &r, name = "combat census: creatures with anomalies", got = @as(i64, st.anomalies), want = 0 }
-        expect_eq{ &io, &r, name = "combat census: unreadable templates", got = @as(i64, st.parse_failed), want = 0 }
+        expect_eq{ &io, &r, name = "combat census: creatures with anomalies", got = st.anomalies, want = 0 }
+        expect_eq{ &io, &r, name = "combat census: unreadable templates", got = st.parse_failed, want = 0 }
         expect_true{ &io, &r, name = "combat census: read some", cond = st.n > 100 }
     }
 

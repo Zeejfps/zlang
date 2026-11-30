@@ -202,12 +202,12 @@ namespace ups {
     fn powered_item { w: *world::World, item: u32 } -> bool {
         let io = world::object{ w, id = item } ifnull { return false }
         let it = obj::item{ o = io } ifnull { return false }
-        return (twoda::get_int{ t = w.tables.baseitems, row = @as(usize, it.base), column = "powereditem" } ifnull 0) != 0
+        return (twoda::get_int{ t = w.tables.baseitems, row = it.base, column = "powereditem" } ifnull 0) != 0
     }
 
     // Where the item is: on the rig's rotatehook, else at the origin turned by the panel.
     fn item_transform { v: *View } -> math::Mat4 {
-        if v.hook >= 0 { return math::mat4::mul{ a = v.rig.instance, b = v.rig.pose.world[@as(usize, v.hook)] } }
+        if v.hook >= 0 { return math::mat4::mul{ a = v.rig.instance, b = v.rig.pose.world[v.hook] } }
         return math::mat4::from_rotation_translation{
             r = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, angle = v.roll },
             t = math::vec3::zero{},

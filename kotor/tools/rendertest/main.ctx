@@ -756,7 +756,7 @@ fn draw_bastila {
         let hook = mdl_anim::hook_transform{ model = body, pose = body_pose, name = mdl_anim::HOOK_HEAD } ifnull { math::mat4::identity{} }
         let body_box = kmodels::bounds{ model = body, pose = body_pose, parts = body_parts, instance = math::mat4::identity{}, box = math::aabb::empty{}, palette }
         let box = kmodels::bounds{ model = head, pose = head_pose, parts = head_parts, instance = hook, box = body_box, palette }
-        let mut view = render::make_view{ camera = ortho_camera{ box, r = view_rotation{ which = if k == 2 { 1 } else { 0 } }, aspect = w / @as(f32, HEIGHT) } }
+        let mut view = render::make_view{ camera = ortho_camera{ box, r = view_rotation{ which = @as(_, k == 2) }, aspect = w / @as(f32, HEIGHT) } }
         view.viewport = render::rect{ x = @as(f32, k) * w, y = 0.0, w, h = @as(f32, HEIGHT) }
         view.clear_color = render::rgba{ r = 0.15, g = 0.15, b = 0.18, a = 1.0 }
         view.ambient = v3{ x = 0.4, y = 0.4, z = 0.42 }
@@ -1014,7 +1014,7 @@ fn draw_inside {
         if mesh.aabb == null { continue }
         let w = pose.world[mesh.node]
         let mut v: usize = 0
-        while v < @as(usize, mesh.vertex_count) {
+        while v < mesh.vertex_count {
             walk = math::aabb::extend{ b = walk, p = math::mat4::transform_point{ m = w, p = v3{ x = mesh.positions[v * 3], y = mesh.positions[v * 3 + 1], z = mesh.positions[v * 3 + 2] } } }
             v = v + 1
         }

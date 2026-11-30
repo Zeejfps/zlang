@@ -147,7 +147,7 @@ namespace character_panel {
         let mut more = false
         if let f = hud::ruled_of{ w = &w, id } {
             let mut i: usize = 0
-            while i < @as(usize, f.c.nfx) {
+            while i < f.c.nfx {
                 let e = &f.c.fx[i]
                 i = i + 1
                 if e.kind != rules::fx::ICON { continue }
@@ -173,7 +173,7 @@ namespace character_panel {
         while n <= 10 {
             let at = hud::tag_n{ into = tag[..], prefix = "LBL_GOOD", n }
             let mut img = gui::Img{ .. }
-            if n <= shown and rows[n - 1] >= 0 and @as(usize, rows[n - 1]) < twoda::rows{ t } {
+            if n <= shown and rows[n - 1] >= 0 and rows[n - 1] < twoda::rows{ t } {
                 let name = rules::cell_text{ t, row = @as(usize, rows[n - 1]), col = "iconresref" }
                 if name.len > 0 { img = gui::resolve_img{ &g, fs = &w.fs, &dev, name } }
             }

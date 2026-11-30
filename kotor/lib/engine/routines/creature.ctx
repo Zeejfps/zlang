@@ -65,7 +65,7 @@ namespace rt_crea {
             nwscript::SetListenPattern => { try set_listen_pattern{ &w, &vm, argc } }
             nwscript::SetListening => { try set_listening{ &w, &vm, argc } }
             nwscript::GetNearestCreature => { try get_nearest_creature{ &w, &vm, argc } }
-            nwscript::GetSoloMode => { try nwvm::push_int{ &vm, v = if w.party.solo { 1 } else { 0 } } }
+            nwscript::GetSoloMode => { try nwvm::push_int{ &vm, v = @as(_, w.party.solo) } }
             nwscript::AdjustAlignment => { try adjust_alignment{ &w, &vm, argc } }
             nwscript::SetGoodEvilValue => { try set_good_evil_value{ &w, &vm, argc } }
             nwscript::GiveXPToCreature => { try give_xp_to_creature{ &w, &vm, argc } }
@@ -81,7 +81,7 @@ namespace rt_crea {
         return obj::creature{ o }
     }
 
-    fn flag { b: bool } -> i32 { return if b { 1 } else { 0 } }
+    fn flag { b: bool } -> i32 { return @as(_, b) }
 
     // The creature's rules state once it has been read (stats, feats, powers, effects); null for a
     // creature that never had one.
@@ -182,14 +182,14 @@ namespace rt_crea {
         if let f = rules_of{ c } {
             v = rules_class_stat{ w = &w, f, routine, n, none }
         } else if routine == nwscript::GetClassByPosition {
-            if n >= 1 and n <= 3 and c.class_levels[@as(usize, n - 1)] > 0 { v = @as(i32, c.classes[@as(usize, n - 1)]) }
+            if n >= 1 and n <= 3 and c.class_levels[n - 1] > 0 { v = @as(i32, c.classes[n - 1]) }
         } else if routine == nwscript::GetLevelByPosition {
-            if n >= 1 and n <= 3 { v = @as(i32, c.class_levels[@as(usize, n - 1)]) }
+            if n >= 1 and n <= 3 { v = @as(i32, c.class_levels[n - 1]) }
         } else if routine == nwscript::GetLevelByClass {
             let mut k: usize = 0
             v = 0
             while k < 3 {
-                if c.class_levels[k] > 0 and @as(i32, c.classes[k]) == n { v = v + @as(i32, c.class_levels[k]) }
+                if c.class_levels[k] > 0 and c.classes[k] == n { v = v + @as(i32, c.class_levels[k]) }
                 k = k + 1
             }
         } else if routine == nwscript::GetSkillRank {
@@ -200,18 +200,18 @@ namespace rt_crea {
 
     fn rules_class_stat { w: *world::World, f: *fight::Fighter, routine: u16, n: i32, none: i32 } -> i32 {
         if routine == nwscript::GetClassByPosition {
-            if n >= 1 and n <= f.c.nclasses and n <= 3 and f.c.classes[@as(usize, n - 1)].level > 0 { return f.c.classes[@as(usize, n - 1)].class }
+            if n >= 1 and n <= f.c.nclasses and n <= 3 and f.c.classes[n - 1].level > 0 { return f.c.classes[n - 1].class }
             return none
         }
         if routine == nwscript::GetLevelByPosition {
-            if n >= 1 and n <= f.c.nclasses and n <= 3 { return f.c.classes[@as(usize, n - 1)].level }
+            if n >= 1 and n <= f.c.nclasses and n <= 3 { return f.c.classes[n - 1].level }
             return 0
         }
         if routine == nwscript::GetLevelByClass { return rules::class_level{ c = &f.c, class = n } }
         if routine == nwscript::GetSkillRank {
             // skills.2da: the ranks, the effects, the key ability, the feat line; 0 for an untrained
             // skill that needs training, -1 for no such skill.
-            if n < 0 or n >= @as(i32, rules::NUM_SKILLS) { return -1 }
+            if n < 0 or n >= rules::NUM_SKILLS { return -1 }
             return rules::skill_rank{ tables = w.rules, c = &f.c, skill = n, vs = rules::Versus{ .. }, base_only = false }
         }
         if routine == nwscript::GetHasSkill { return flag{ b = rt_talent::has_skill{ w, f, skill = n } } }
@@ -234,8 +234,8 @@ namespace rt_crea {
 
     fn ability_score { c: *obj::Creature, kind: i32 } -> i32 {
         if kind < 0 or kind >= 6 { return 0 }
-        if let f = rules_of{ c } { return f.c.stats.abil[@as(usize, kind)] }
-        return @as(i32, c.abilities[@as(usize, kind)])
+        if let f = rules_of{ c } { return f.c.stats.abil[kind] }
+        return @as(i32, c.abilities[kind])
     }
 
     // int GetAbilityModifier(int nAbility, object oCreature = OBJECT_SELF)
@@ -250,7 +250,7 @@ namespace rt_crea {
             return try nwvm::push_int{ &vm, v = 0 }
         }
         if let f = rules_of{ c } {
-            return try nwvm::push_int{ &vm, v = f.c.stats.abil_mod[@as(usize, kind)] }
+            return try nwvm::push_int{ &vm, v = f.c.stats.abil_mod[kind] }
         }
         try nwvm::push_int{ &vm, v = rules::ability_modifier{ score = ability_score{ c, kind } } }
     }
@@ -488,7 +488,7 @@ namespace rt_crea {
         let id = try nwarg::object{ &vm, routine, argc, i = 0 }
         let faction = try nwarg::int{ &vm, routine, argc, i = 1 }
         let o = world::object{ w = &w, id } ifnull { return }
-        if obj::creature{ o } == null or faction < 0 or faction >= @as(i32, STANDARD_FACTIONS) { return }
+        if obj::creature{ o } == null or faction < 0 or faction >= STANDARD_FACTIONS { return }
         o.faction = @as(u32, faction)
     }
 
@@ -584,7 +584,7 @@ namespace rt_crea {
         let a = creature_of{ w = &w, id = change } ifnull { return }
         let b = creature_of{ w = &w, id = match_with } ifnull { return }
         a.head = if b.head >= 0 { b.head }
-            else { twoda::get_int{ t = w.tables.appearance, row = @as(usize, b.appearance), column = "normalhead" } ifnull -1 }
+            else { twoda::get_int{ t = w.tables.appearance, row = b.appearance, column = "normalhead" } ifnull -1 }
     }
 
     // ---- listening
@@ -601,12 +601,12 @@ namespace rt_crea {
         let n = if pattern.len < 32 { pattern.len } else { 32 }
         let mut slot: usize = @as(usize, c.listen_count)
         let mut k: usize = 0
-        while k < @as(usize, c.listen_count) {
-            if @as(usize, c.listen_len[k]) == n and ci::eq{ a = c.listen_text[k][0..n], b = pattern[0..n] } { slot = k }
+        while k < c.listen_count {
+            if c.listen_len[k] == n and ci::eq{ a = c.listen_text[k][0..n], b = pattern[0..n] } { slot = k }
             k = k + 1
         }
         if slot >= 4 { slot = 3 }
-        if slot == @as(usize, c.listen_count) { c.listen_count = c.listen_count + 1 }
+        if slot == c.listen_count { c.listen_count = c.listen_count + 1 }
         k = 0
         while k < n {
             c.listen_text[slot][k] = pattern[k]
@@ -747,7 +747,7 @@ namespace rt_crea {
     // (effects are not kept: rt_fx, HOOK(rules)).
     fn meets { w: *world::World, repute: ?twoda::Table, from: *obj::Object, o: *obj::Object, c: *obj::Creature, t: i32, v: i32 } -> bool {
         match t {
-            nwconst::CREATURE_TYPE_RACIAL_TYPE => { return @as(i32, c.race) == v }
+            nwconst::CREATURE_TYPE_RACIAL_TYPE => { return c.race == v }
             nwconst::CREATURE_TYPE_PLAYER_CHAR => {
                 let pc = o.id == w.player or c.is_pc
                 return if v == nwconst::PLAYER_CHAR_IS_PC { pc } else { not pc }
@@ -755,7 +755,7 @@ namespace rt_crea {
             nwconst::CREATURE_TYPE_CLASS => {
                 let mut k: usize = 0
                 while k < 3 {
-                    if c.class_levels[k] > 0 and @as(i32, c.classes[k]) == v { return true }
+                    if c.class_levels[k] > 0 and c.classes[k] == v { return true }
                     k = k + 1
                 }
                 return false

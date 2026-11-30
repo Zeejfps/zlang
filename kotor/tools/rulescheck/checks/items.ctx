@@ -62,7 +62,7 @@ namespace check {
     }
 
     fn items_add_prop { mut it: rules::Item, name: i32, subtype: i32, cost_value: i32 } {
-        it.props[@as(usize, it.nprops)] = rules::Prop{
+        it.props[it.nprops] = rules::Prop{
             name = @as(u16, name), subtype = @as(u16, subtype), cost_table = 0, cost_value = @as(u16, cost_value),
             param1 = 255, param1_value = 0, upgrade = 255, uses_per_day = 255,
         }
@@ -100,38 +100,38 @@ namespace check {
     fn items_digest { c: *rules::Creature } -> i64 {
         let s = &c.stats
         let mut d: i64 = 7
-        d = items_mix{ d, v = @as(i64, c.nfx) }
-        d = items_mix{ d, v = @as(i64, s.level) }
+        d = items_mix{ d, v = c.nfx }
+        d = items_mix{ d, v = s.level }
         let mut i: usize = 0
         while i < 6 {
-            d = items_mix{ d, v = @as(i64, s.abil[i]) }
-            d = items_mix{ d, v = @as(i64, s.abil_mod[i]) }
+            d = items_mix{ d, v = s.abil[i] }
+            d = items_mix{ d, v = s.abil_mod[i] }
             i = i + 1
         }
-        d = items_mix{ d, v = @as(i64, s.bab) }
+        d = items_mix{ d, v = s.bab }
         i = 0
         while i < 3 {
-            d = items_mix{ d, v = @as(i64, s.save_base[i]) }
-            d = items_mix{ d, v = @as(i64, s.save_effect[i]) }
+            d = items_mix{ d, v = s.save_base[i] }
+            d = items_mix{ d, v = s.save_effect[i] }
             i = i + 1
         }
-        d = items_mix{ d, v = @as(i64, s.max_hp) }
-        d = items_mix{ d, v = @as(i64, s.max_fp) }
+        d = items_mix{ d, v = s.max_hp }
+        d = items_mix{ d, v = s.max_fp }
         i = 0
         while i < rules::NUM_SKILLS {
-            d = items_mix{ d, v = @as(i64, s.skill[i]) }
+            d = items_mix{ d, v = s.skill[i] }
             i = i + 1
         }
-        d = items_mix{ d, v = @as(i64, s.ac_natural) }
-        d = items_mix{ d, v = @as(i64, s.ac_armour) }
-        d = items_mix{ d, v = @as(i64, s.ac_shield) }
-        d = items_mix{ d, v = @as(i64, s.ac_deflection) }
-        d = items_mix{ d, v = @as(i64, s.ac_dodge) }
-        d = items_mix{ d, v = @as(i64, s.force_resistance) }
-        d = items_mix{ d, v = @as(i64, s.state) }
+        d = items_mix{ d, v = s.ac_natural }
+        d = items_mix{ d, v = s.ac_armour }
+        d = items_mix{ d, v = s.ac_shield }
+        d = items_mix{ d, v = s.ac_deflection }
+        d = items_mix{ d, v = s.ac_dodge }
+        d = items_mix{ d, v = s.force_resistance }
+        d = items_mix{ d, v = s.state }
         i = 0
         while i < rules::NUM_SLOTS {
-            d = items_mix{ d, v = if c.equip[i].used { 1 } else { 0 } }
+            d = items_mix{ d, v = @as(_, c.equip[i].used) }
             i = i + 1
         }
         return d
@@ -141,7 +141,7 @@ namespace check {
     fn items_nth_effect { c: *rules::Creature, kind: i32, n: i32 } -> ?*rules::Effect {
         let mut seen = 0
         let mut i: usize = 0
-        while i < @as(usize, c.nfx) {
+        while i < c.nfx {
             if c.fx[i].kind == kind {
                 if seen == n { return &c.fx[i] }
                 seen = seen + 1
@@ -155,7 +155,7 @@ namespace check {
     fn items_count_creator { c: *rules::Creature, creator: u32 } -> i32 {
         let mut n = 0
         let mut i: usize = 0
-        while i < @as(usize, c.nfx) {
+        while i < c.nfx {
             if c.fx[i].creator == creator { n = n + 1 }
             i = i + 1
         }
@@ -165,7 +165,7 @@ namespace check {
     fn items_count_events { ev: *rules::Events, kind: i32 } -> i32 {
         let mut n = 0
         let mut i: usize = 0
-        while i < @as(usize, ev.len) {
+        while i < ev.len {
             if ev.items[i].kind == kind { n = n + 1 }
             i = i + 1
         }
@@ -253,11 +253,11 @@ namespace check {
         let mut any_gated = false
         let mut sum_built = 0
         let mut i: usize = 0
-        while i < @as(usize, item.nprops) {
+        while i < item.nprops {
             let p = &item.props[i]
             i = i + 1
             let name = @as(i32, p.name)
-            if name < 0 or @as(usize, name) >= IT_TYPES {
+            if name < 0 or name >= IT_TYPES {
                 st.bad_effects = st.bad_effects + 1
                 io::print_fmt{ &io, text = @fmt("  uti {}: property type {} out of range\n", resref::write{ r = label, _ }, name) }
                 continue
@@ -273,7 +273,7 @@ namespace check {
                 if cv < 16 { st.hist[t][cv] = st.hist[t][cv] + 1 }
             }
             if name == rules::ip::DAMAGE_IMMUNITY and p.cost_table != 5 { st.bad_cost_table = st.bad_cost_table + 1 }
-            if name == rules::ip::BONUS_FEATS and p.subtype < 256 { st.feats9[@as(usize, p.subtype)] = st.feats9[@as(usize, p.subtype)] + 1 }
+            if name == rules::ip::BONUS_FEATS and p.subtype < 256 { st.feats9[p.subtype] = st.feats9[p.subtype] + 1 }
             if p.upgrade != rules::ip::NATIVE {
                 st.gated[t] = st.gated[t] + 1
                 any_gated = true
@@ -294,7 +294,7 @@ namespace check {
                 }
             }
             let mut k: usize = 0
-            while k < @as(usize, one.len) {
+            while k < one.len {
                 let e = &one.items[k]
                 k = k + 1
                 if e.kind <= 0 or e.kind >= rules::fx::TYPE_COUNT or e.dur != rules::dur::EQUIPPED or e.creator != IT_ID {
@@ -302,7 +302,7 @@ namespace check {
                     io::print_fmt{ &io, text = @fmt("  uti {}: property {} built a bad effect (kind {} dur {})\n", resref::write{ r = label, _ }, name, e.kind, e.dur) }
                 }
                 let ai = items_amount_index{ kind = e.kind }
-                if ai >= 0 and e.ints[@as(usize, ai)] <= 0 {
+                if ai >= 0 and e.ints[ai] <= 0 {
                     // CostValue 0 is row 0 of every cost table ("Random", value 0): the data itself
                     // asks for nothing, and the apply handler drops the effect. Any other row that
                     // yields nothing is a lookup that failed.
@@ -312,7 +312,7 @@ namespace check {
                         st.zero[t] = st.zero[t] + 1
                         if st.printed < 12 {
                             st.printed = st.printed + 1
-                            io::print_fmt{ &io, text = @fmt("  uti {}: property {} subtype {} cost {} gives amount {}\n", resref::write{ r = label, _ }, name, p.subtype, p.cost_value, e.ints[@as(usize, ai)]) }
+                            io::print_fmt{ &io, text = @fmt("  uti {}: property {} subtype {} cost {} gives amount {}\n", resref::write{ r = label, _ }, name, p.subtype, p.cost_value, e.ints[ai]) }
                         }
                     }
                 }
@@ -330,7 +330,7 @@ namespace check {
         if all.len > st.max_effects { st.max_effects = all.len }
         st.lost = st.lost + all.lost
         let mut k: usize = 0
-        while k < @as(usize, all.len) {
+        while k < all.len {
             let e = &all.items[k]
             k = k + 1
             if e.id < rules::ITEM_FX_ID_BASE or e.exposed or e.sub != 0 {

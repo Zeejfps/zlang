@@ -332,7 +332,7 @@ namespace equip_panel {
             let state = items::row_state{ w = &w, who = s.who, item = id, index }
             if s.hide_unequippable and state == items::REFUSED { continue }
             let row = try items::add_row{ &g, &w, &dev, panel, tag = "LB_ITEMS", id, equipped = false, rows = items::ENTRY }
-            if row >= 0 and @as(usize, row) < MAX_ROWS { s.states[@as(usize, row)] = state }
+            if row >= 0 and row < MAX_ROWS { s.states[row] = state }
             if state != items::FITS { gui::list_set_frame{ &g, panel, tag = "LB_ITEMS", row, frame = gui::FRAME_REFUSED } }
         }
         if s.selecting { gui::list_select{ &g, panel, tag = "LB_ITEMS", row = select } }
@@ -393,8 +393,8 @@ namespace equip_panel {
     // The item id (or 0, "None") a list row stands for.
     fn row_user { mut g: gui::Gui, panel: u32, row: i32 } -> i64 {
         let c = gui::find_control{ &g, panel, tag = "LB_ITEMS" } ifnull { return NO_PICK }
-        if row < 0 or row >= @as(i32, c.row_count) { return NO_PICK }
-        return c.rows[@as(usize, row)].user
+        if row < 0 or row >= c.row_count { return NO_PICK }
+        return c.rows[row].user
     }
 
     // A row was pointed at or chosen: its description, then either the item on (a preview that
@@ -424,8 +424,8 @@ namespace equip_panel {
 
     // What the list marked for a row when it was built.
     fn row_state_of { s: *State, row: i32 } -> u8 {
-        if row < 0 or @as(usize, row) >= MAX_ROWS { return items::FITS }
-        return s.states[@as(usize, row)]
+        if row < 0 or row >= MAX_ROWS { return items::FITS }
+        return s.states[row]
     }
 
     // Remembers what is worn, to put it back on Cancel.
@@ -505,7 +505,7 @@ namespace equip_panel {
         if s.picked != NO_PICK and row_state_of{ &s, row = s.picked_row } == items::FITS {
             if s.picked == 0 {
                 if c.equipped[index] != obj::INVALID { _ = items::unequip{ &w, who = s.who, index } }
-            } else if c.equipped[index] != @as(u32, s.picked) and s.shown != s.picked {
+            } else if c.equipped[index] != s.picked and s.shown != s.picked {
                 let swap = items::equip{ &w, who = s.who, item = @as(u32, s.picked), index }
                 if swap.equipped == obj::INVALID { return false }
             }

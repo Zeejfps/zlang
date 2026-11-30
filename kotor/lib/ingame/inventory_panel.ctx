@@ -208,8 +208,8 @@ namespace inventory_panel {
 
     fn row_user { mut g: gui::Gui, panel: u32, row: i32 } -> i64 {
         let c = gui::find_control{ &g, panel, tag = "LB_ITEMS" } ifnull { return 0 }
-        if row < 0 or row >= @as(i32, c.row_count) { return 0 }
-        return c.rows[@as(usize, row)].user
+        if row < 0 or row >= c.row_count { return 0 }
+        return c.rows[row].user
     }
 
     // A row was chosen: its description, and whether its click would use the item (the use button's colour, update).

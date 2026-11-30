@@ -267,7 +267,7 @@ namespace frontend {
             gui::set_value{ &g, panel, tag = "SLI_MOVIE", value = s.movie }
         } else if screen == SCR_SOUND_ADV {
             gui::set_checked{ &g, panel, tag = "CB_FORCESOFTWARE", on = s.force_software }
-            try show_choice{ &g, panel, tag = "BTN_EAX", which = CH_EAX, v = if s.eax { 1 } else { 0 } }
+            try show_choice{ &g, panel, tag = "BTN_EAX", which = CH_EAX, v = @as(_, s.eax) }
         } else if screen == SCR_KEYMAP {
             try open_keymap{ &fe, &g, &fs, panel }
         } else if screen == SCR_MOUSE {

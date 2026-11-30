@@ -11,9 +11,9 @@ namespace tmpl {
     // inserted from the cheapest, InsertItemByCost).
     fn read_store { mut w: world::World, o: *mut obj::Object, st: *mut obj::Store, doc: *gff::Doc, s: u32 } -> ! {
         try read_common{ &w, o, doc, s, name_label = "LocName" }
-        st.markup = @trunc(i32, number{ doc, s, label = "MarkUp", default = @as(i64, st.markup) })
-        st.markdown = @trunc(i32, number{ doc, s, label = "MarkDown", default = @as(i64, st.markdown) })
-        st.buy_sell = @trunc(u8, number{ doc, s, label = "BuySellFlag", default = @as(i64, st.buy_sell) })
+        st.markup = @trunc(i32, number{ doc, s, label = "MarkUp", default = st.markup })
+        st.markdown = @trunc(i32, number{ doc, s, label = "MarkDown", default = st.markdown })
+        st.buy_sell = @trunc(u8, number{ doc, s, label = "BuySellFlag", default = st.buy_sell })
         script{ doc, s, o, label = "OnOpenStore", slot = obj::Slot::open_store }
         let entries = gff::get_list{ doc = doc.*, s, label = "ItemList" } ifnull { return }
         discard_items{ &w, l = &st.stock }

@@ -11,7 +11,7 @@ namespace animname {
     const ROW_BASE: u32 = 0x100000
 
     fn is_row { id: u32 } -> bool { return id >= ROW_BASE }
-    fn row_of { id: u32 } -> usize { return @as(usize, (id - ROW_BASE) & 0xFFFF) }
+    fn row_of { id: u32 } -> usize { return (id - ROW_BASE) & 0xFFFF }
 
     const TABLE: [55]Entry = [
         Entry{ id = 10000, name = "pause1", looping = true },
@@ -158,10 +158,10 @@ namespace animname {
         let ids: [33]u32 = [10000, 10052, 10030, 10032, 10033, 10038, 10039, 10040, 10041, 10042,
             10059, 10060, 10057, 10058, 10120, 10121, 10122, 10123, 10124, 10118, 10118, 10023,
             10137, 10139, 10151, 10152, 10006, 10154, 10155, 10160, 10156, 10163, 10164]
-        if constant >= 0 and constant < 33 { return ids[@as(usize, constant)] }
+        if constant >= 0 and constant < 33 { return ids[constant] }
         let high: [21]u32 = [10053, 10054, 10055, 10056, 10034, 10035, 10029, 10028, 10044, 10044,
             10044, 10000, 10070, 10125, 10126, 10127, 10150, 10129, 10130, 10142, 10159]
-        if constant >= 100 and constant <= 120 { return high[@as(usize, constant - 100)] }
+        if constant >= 100 and constant <= 120 { return high[constant - 100] }
         return 10000
     }
 }

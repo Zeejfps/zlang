@@ -130,7 +130,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } 
     io::print_fmt{ &io, text = @fmt("instructions: {} in {} ms: {} million instructions per second\n",
         vm.total, @as(u64, seconds * 1000.0), @as(u64, rate * 10.0) / 10) }
     io::flush{ &io }
-    return if report.scripts.vm + report.actions.vm > 0 { 1 } else { 0 }
+    return @as(_, report.scripts.vm + report.actions.vm > 0)
 }
 
 // --execute: every script the paths name, decoded and kept, for the stub's ExecuteScript.
@@ -260,7 +260,7 @@ fn load_situation {
             else if tag == nwvm::OBJECT { nwvm::SavedCell::object{ id = v } }
             else if tag == nwvm::STRING {
                 let at = r.pos
-                if not le::fits{ data, at, want = @as(usize, v) } { return bad_situation{ at } }
+                if not le::fits{ data, at, want = v } { return bad_situation{ at } }
                 r.pos = at + @as(usize, v)
                 nwvm::SavedCell::string{ s = data[at..at + @as(usize, v)] }
             }

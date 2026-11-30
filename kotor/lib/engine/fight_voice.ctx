@@ -25,7 +25,7 @@ namespace fight {
     fn bark { mut w: world::World, id: u32, first: u32, count: u32, chance_in: u32, quiet: bool } {
         let o = world::object{ w = &w, id } ifnull { return }
         let c = obj::creature{ o } ifnull { return }
-        if c.soundset == 0 or c.soundset == 0xFFFFFFFF or @as(usize, c.soundset) >= twoda::rows{ t = w.tables.soundset } { return }
+        if c.soundset == 0 or c.soundset == 0xFFFFFFFF or c.soundset >= twoda::rows{ t = w.tables.soundset } { return }
         let f = c.fighter ifnull { return }
         if quiet and f.voice_ms > 0 { return }
         let h = voice_hash{ w = &w, id, salt = first }

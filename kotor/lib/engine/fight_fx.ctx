@@ -35,7 +35,7 @@ namespace fight {
     fn ammo_of { w: *world::World, item: u32 } -> i32 {
         let io = world::object{ w, id = item } ifnull { return 0 }
         let it = obj::item{ o = io } ifnull { return 0 }
-        return twoda::get_int{ t = w.tables.baseitems, row = @as(usize, it.base), column = "ammunitiontype" } ifnull 0
+        return twoda::get_int{ t = w.tables.baseitems, row = it.base, column = "ammunitiontype" } ifnull 0
     }
 
     // Plays a sound resource at a point (the mixer finds it by name).
@@ -160,7 +160,7 @@ namespace fight {
 
     // The creature's appearancesndset.2da row (appearance.soundapptype), -1 if it has none.
     fn sound_type_of { w: *world::World, c: *obj::Creature } -> i32 {
-        return twoda::get_int{ t = w.tables.appearance, row = @as(usize, c.appearance), column = "soundapptype" } ifnull -1
+        return twoda::get_int{ t = w.tables.appearance, row = c.appearance, column = "soundapptype" } ifnull -1
     }
 
     // weaponsounds.2da's column for the material a hit lands on, then 0 or 1 at random (rand() % 2),
@@ -212,7 +212,7 @@ namespace fight {
         let item = c.equipped[obj::SLOT_RIGHT_WEAPON]
         if let io = world::object{ w, id = item } {
             if let it = obj::item{ o = io } {
-                return @as(usize, twoda::get_int{ t = w.tables.baseitems, row = @as(usize, it.base), column = "weaponmattype" } ifnull 0)
+                return @as(usize, twoda::get_int{ t = w.tables.baseitems, row = it.base, column = "weaponmattype" } ifnull 0)
             }
         }
         let st = sound_type_of{ w, c }
@@ -268,10 +268,10 @@ namespace fight {
     fn surface_at { w: *world::World, at: math::Vec3 } -> u32 {
         let f = walkmap::floor{ m = &w.walk, x = at.x, y = at.y, z = at.z } ifnull { return 0 }
         let rooms = list::items{ list = w.walk.rooms }
-        if f.room < 0 or @as(usize, f.room) >= rooms.len { return 0 }
-        let mesh = rooms[@as(usize, f.room)].mesh ifnull { return 0 }
-        if @as(usize, f.face) >= mesh.materials.len { return 0 }
-        return mesh.materials[@as(usize, f.face)]
+        if f.room < 0 or f.room >= rooms.len { return 0 }
+        let mesh = rooms[f.room].mesh ifnull { return 0 }
+        if f.face >= mesh.materials.len { return 0 }
+        return mesh.materials[f.face]
     }
 
     // An event of a creature's animation (the model's own: `Swingshort`, `Swinglong`, `Swingtwirl`

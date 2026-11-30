@@ -130,7 +130,7 @@ namespace test_items {
             io::print_fmt{ io = &w.io, text = @fmt("fx {}: {} effects\n", o.tag, f.c.nfx) }
             let now = clock::now_ms{ c = w.clock }
             let mut k: usize = 0
-            while k < @as(usize, f.c.nfx) {
+            while k < f.c.nfx {
                 let e = f.c.fx[k]
                 k = k + 1
                 io::print_fmt{ io = &w.io, text = @fmt("  fx kind {} dur {} sub {} seconds {} ints {} {} {} {} creator {} spell {} (now {} ms)\n", e.kind, e.dur, e.sub, e.duration, e.ints[0], e.ints[1], e.ints[2], e.ints[3], e.creator, e.spell_id, now) }
@@ -180,7 +180,7 @@ namespace test_items {
             if like.len > 0 {
                 row = -1
                 let mut k: usize = 0
-                while k < @as(usize, c.row_count) and row < 0 {
+                while k < c.row_count and row < 0 {
                     if ingame::has_part{ s = c.rows[k].text, part = like } { row = @as(i32, k) }
                     k = k + 1
                 }

@@ -127,10 +127,10 @@ namespace rules {
     // GetPropertyByType: the first active property of a type, or null.
     fn find_property { item: *Item, name: i32 } -> ?*Prop {
         let mut i: usize = 0
-        while i < @as(usize, item.nprops) {
+        while i < item.nprops {
             let p = &item.props[i]
             i = i + 1
-            if @as(i32, p.name) == name and prop_active{ item, p } { return p }
+            if p.name == name and prop_active{ item, p } { return p }
         }
         return null
     }
@@ -142,10 +142,10 @@ namespace rules {
     // An active property of a type with this subtype (a cast-spell property for spell 129, say).
     fn has_property_subtype { item: *Item, name: i32, subtype: i32 } -> bool {
         let mut i: usize = 0
-        while i < @as(usize, item.nprops) {
+        while i < item.nprops {
             let p = &item.props[i]
             i = i + 1
-            if @as(i32, p.name) == name and @as(i32, p.subtype) == subtype and prop_active{ item, p } { return true }
+            if p.name == name and p.subtype == subtype and prop_active{ item, p } { return true }
         }
         return false
     }
@@ -220,8 +220,8 @@ namespace rules {
     }
 
     fn push_fx { mut out: PropFx, e: Effect } {
-        if @as(usize, out.len) >= PROP_FX_MAX { return }
-        out.items[@as(usize, out.len)] = e
+        if out.len >= PROP_FX_MAX { return }
+        out.items[out.len] = e
         out.len = out.len + 1
     }
 
@@ -433,7 +433,7 @@ namespace rules {
 
         // creator = the item, no spell
         let mut i: usize = 0
-        while i < @as(usize, out.len) {
+        while i < out.len {
             out.items[i].creator = creator
             out.items[i].spell_id = -1
             i = i + 1
@@ -457,18 +457,18 @@ namespace rules {
         out.lost = 0
         let mut one: PropFx
         let mut i: usize = 0
-        while i < @as(usize, item.nprops) {
+        while i < item.nprops {
             let p = &item.props[i]
             i = i + 1
-            if is_usable_property{ name = @as(i32, p.name) } or not prop_active{ item, p } { continue }
+            if is_usable_property{ name = p.name } or not prop_active{ item, p } { continue }
             build_property_effects{ tables, item, p, slot, creator, out = &one }
             let mut k: usize = 0
-            while k < @as(usize, one.len) {
-                if @as(usize, out.len) >= ITEM_FX_MAX {
+            while k < one.len {
+                if out.len >= ITEM_FX_MAX {
                     out.lost = out.lost + 1
                 } else {
-                    out.items[@as(usize, out.len)] = one.items[k]
-                    out.items[@as(usize, out.len)].id = item_effect_id{ creator, k = @as(usize, out.len) }
+                    out.items[out.len] = one.items[k]
+                    out.items[out.len].id = item_effect_id{ creator, k = @as(usize, out.len) }
                     out.len = out.len + 1
                 }
                 k = k + 1
@@ -496,12 +496,12 @@ namespace rules {
     fn weapon_on_hit_properties { item: *Item } -> OnHitList {
         let mut out: OnHitList
         let mut i: usize = 0
-        while i < @as(usize, item.nprops) {
+        while i < item.nprops {
             let p = &item.props[i]
             i = i + 1
-            if @as(i32, p.name) != ip::ON_HIT or not prop_active{ item, p } { continue }
-            if @as(usize, out.len) < MAX_ONHIT {
-                out.items[@as(usize, out.len)] = p.*
+            if p.name != ip::ON_HIT or not prop_active{ item, p } { continue }
+            if out.len < MAX_ONHIT {
+                out.items[out.len] = p.*
                 out.len = out.len + 1
             }
         }
@@ -524,7 +524,7 @@ namespace rules {
     fn weapon_enhancement { tables: *Tables, item: *Item } -> i32 {
         let mut best = 0
         let mut i: usize = 0
-        while i < @as(usize, item.nprops) {
+        while i < item.nprops {
             let p = &item.props[i]
             i = i + 1
             let name = @as(i32, p.name)

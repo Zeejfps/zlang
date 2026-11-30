@@ -287,8 +287,8 @@ namespace selfslots {
         let mut alpha: f32 = 1.0
         if s.message > 0.0 and s.reason > 0 and s.reason < 7 {
             if s.message * 0.4 < 1.0 { alpha = s.message * 0.4 }
-            _ = utf8::push_fmt{ &b, text = @fmt("{}", world::string_by_strref{ w = &w, strref = REASON_TEXT[@as(usize, s.reason)] }) }
-        } else if s.hover >= 0 and s.slots[@as(usize, s.hover)].count > 0 {
+            _ = utf8::push_fmt{ &b, text = @fmt("{}", world::string_by_strref{ w = &w, strref = REASON_TEXT[s.reason] }) }
+        } else if s.hover >= 0 and s.slots[s.hover].count > 0 {
             let k = @as(usize, s.hover)
             let sl = &s.slots[k]
             let e = sl.entries[index_of{ sl, id = sl.selected }]

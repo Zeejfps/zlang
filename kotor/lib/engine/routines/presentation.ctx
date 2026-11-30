@@ -51,14 +51,14 @@ namespace rt_pres {
             // ---- screens that are not built yet: a note for the presentation, state for the getters
             nwscript::PlayVisualAreaEffect => { try play_visual_area_effect{ &w, &vm, argc } }
             nwscript::StartCreditSequence => { try start_credit_sequence{ &w, &vm, argc } }
-            nwscript::IsCreditSequenceInProgress => { try nwvm::push_int{ &vm, v = if w.credits_running { 1 } else { 0 } } }
+            nwscript::IsCreditSequenceInProgress => { try nwvm::push_int{ &vm, v = @as(_, w.credits_running) } }
             nwscript::QueueMovie => { try queue_movie{ &w, &vm, argc } }
             nwscript::PlayMovieQueue => { try play_movie_queue{ &w, &vm, argc } }
             nwscript::SetMusicVolume => { try set_music_volume{ &w, &vm, argc } }
             nwscript::DisplayFeedBackText => { try display_feedback_text{ &w, &vm, argc } }
             nwscript::GetSubScreenID => { try nwvm::push_int{ &vm, v = w.subscreen } }
             nwscript::SetButtonMashCheck => { try set_button_mash_check{ &w, &vm, argc } }
-            nwscript::GetButtonMashCheck => { try nwvm::push_int{ &vm, v = if w.button_mash { 1 } else { 0 } } }
+            nwscript::GetButtonMashCheck => { try nwvm::push_int{ &vm, v = @as(_, w.button_mash) } }
             else => { return false }
         }
         return true

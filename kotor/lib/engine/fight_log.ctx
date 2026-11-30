@@ -141,7 +141,7 @@ namespace fight_log {
     }
 
     fn copies_for { w: *world::World, id: u32 } -> i32 {
-        return if reaches_player{ w, id } { 1 } else { 0 }
+        return @as(_, reaches_player{ w, id })
     }
 
     // ---- posting
@@ -190,7 +190,7 @@ namespace fight_log {
         let words: [11]u32 = [1422, 1440, 1441, 1442, 1443, 1444, 1445, 1446, 1447, 1448, 41902]
         let mut k: u32 = 0
         while k < 11 {
-            if (flags & (@as(i32, 8) << k)) != 0 { return words[@as(usize, k)] }
+            if (flags & (@as(i32, 8) << k)) != 0 { return words[k] }
             k = k + 1
         }
         return 0
@@ -286,7 +286,7 @@ namespace fight_log {
         // The target's immunity, resistance and reduction messages of the hit (the attack record's list).
         let mut n: i32 = 0
         while n < imp.nnotes {
-            post_numbered{ &w, about = imp.target, e = imp.notes[@as(usize, n)], copies }
+            post_numbered{ &w, about = imp.target, e = imp.notes[n], copies }
             n = n + 1
         }
     }
@@ -381,8 +381,8 @@ namespace fight_log {
 
     // The name of a feat (feat.2da NAME) or nothing.
     fn feat_name { w: *world::World, feat: i32 } -> []u8 {
-        if feat <= 0 or @as(usize, feat) >= w.rules.feats.len { return "" }
-        return world::string_by_strref{ w, strref = @as(u32, w.rules.feats[@as(usize, feat)].name) }
+        if feat <= 0 or feat >= w.rules.feats.len { return "" }
+        return world::string_by_strref{ w, strref = @as(u32, w.rules.feats[feat].name) }
     }
 
     // Case 0x14: "Attack Breakdown: Mainhand <total> = roll <d20> + base <bab> + ..." with a part for

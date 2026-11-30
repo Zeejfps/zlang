@@ -263,7 +263,7 @@ fn scan { mut io: Io, mut fs: Fs, mut g: gui::Gui, mut tally: Tally, name: []u8 
             if not known{ label } { note_unknown{ &tally, label } }
             if slice::eq_bytes{ a = label, b = "CONTROLTYPE" } {
                 let v = gff::get_number{ doc, s = @as(u32, s), label = "CONTROLTYPE" } ifnull { 0 }
-                if v >= 0 and v < 16 { tally.kinds[@as(usize, v)] = tally.kinds[@as(usize, v)] + 1 }
+                if v >= 0 and v < 16 { tally.kinds[v] = tally.kinds[v] + 1 }
                 tally.controls = tally.controls + 1
             }
             i = i + 1

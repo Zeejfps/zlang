@@ -72,7 +72,7 @@ namespace xfer {
         let o = world::object{ w = &w, id = item } ifnull { return false }
         let it = obj::item{ o } ifnull { return false }
         if rt_item::is_credits{ w = &w, base = it.base } {
-            notices::credits_changed{ &w, who = to, n = @as(i64, it.stack) }
+            notices::credits_changed{ &w, who = to, n = it.stack }
         } else {
             notices::item_gained{ &w, who = to, item }
         }

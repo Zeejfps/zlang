@@ -605,7 +605,7 @@ namespace mdl {
         if n.name_index >= names.len { return malformed{ what = "node name index", at } }
         n.name = names[n.name_index]
         n.parent = parent
-        let parent_at: usize = if parent >= 0 { pending[@as(usize, parent)].at } else { 0 }
+        let parent_at: usize = if parent >= 0 { pending[parent].at } else { 0 }
         if u32_at{ d, at = at + 12 } != parent_at { note{ &p, what = "parent pointer", at = at + 12 } }
         n.position = vec3_at{ d, at = at + 16 }
         n.orientation = quat_wxyz_at{ d, at = at + 28 }
@@ -1294,7 +1294,7 @@ namespace mdl {
         s.inverse_bind = inverse_bind
         i = 0
         while i < s.bones.len {
-            if @as(usize, s.bones[i]) >= slots and s.weights[i] > 0.0 {
+            if s.bones[i] >= slots and s.weights[i] > 0.0 {
                 return malformed{ what = "skin weight on a bone slot the bone map lacks", at = at + 16 }
             }
             i = i + 1
@@ -1308,7 +1308,7 @@ namespace mdl {
         if s.bone_map.len != nodes.len { note{ &p, what = "bone map length is not the node count", at = 0 } }
         let mut i: usize = 0
         while i < s.bone_nodes.len {
-            if @as(usize, s.bone_nodes[i]) >= nodes.len { return malformed{ what = "bone beyond the tree", at = 0 } }
+            if s.bone_nodes[i] >= nodes.len { return malformed{ what = "bone beyond the tree", at = 0 } }
             i = i + 1
         }
     }
@@ -1350,7 +1350,7 @@ namespace mdl {
         claim{ &p, at, size = 40, what = "aabb node" }
         let me = out.len
         let face = i32_at{ d, at = at + 32 }
-        if face >= 0 and @as(usize, face) >= faces { return malformed{ what = "aabb face index", at = at + 32 } }
+        if face >= 0 and face >= faces { return malformed{ what = "aabb face index", at = at + 32 } }
         try list::push{ list = &out, item = AabbNode{
             min = vec3_at{ d, at }, max = vec3_at{ d, at = at + 12 }, left = -1, right = -1, face, plane = u32_at{ d, at = at + 36 },
         } }

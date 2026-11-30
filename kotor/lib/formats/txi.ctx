@@ -255,7 +255,7 @@ namespace txi {
     // flipbook, and the data size is then the whole of it. (This belongs with the TPC reader in
     // lib/tex once there is one.)
     fn size_tpc_pixels { data: []u8 } -> !TpcPixels {
-        if data.len < TPC_HEADER_SIZE { return tpc_truncated{ need = @as(u64, TPC_HEADER_SIZE), size = data.len } }
+        if data.len < TPC_HEADER_SIZE { return tpc_truncated{ need = TPC_HEADER_SIZE, size = data.len } }
         let size = try le::get_u32{ data, at = 0 }
         let w = @as(u64, try le::get_u16{ data, at = 8 })
         let h = @as(u64, try le::get_u16{ data, at = 10 })
@@ -267,7 +267,7 @@ namespace txi {
         }
         let faces: u64 = if h == 6 * w { 6 } else { 1 }
         let standard = faces * chain_bytes{ w, h = h / faces, encoding, compressed, mips }
-        if compressed and @as(u64, size) > standard { return TpcPixels{ kind = TpcKind::flipbook, bytes = @as(u64, size) } }
+        if compressed and size > standard { return TpcPixels{ kind = TpcKind::flipbook, bytes = size } }
         let kind = if faces == 6 { TpcKind::cube } else { TpcKind::plain }
         return TpcPixels{ kind, bytes = standard }
     }

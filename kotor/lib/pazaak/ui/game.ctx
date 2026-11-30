@@ -47,20 +47,20 @@ namespace pazaak {
             let side = if who == 0 { m.g.player } else { m.g.opponent }
             let mut i: usize = 0
             while i < TABLE_SIZE {
-                h = mix_bits{ h, v = @as(i64, side.table[i].id * 2 + (if side.table[i].flipped { 1 } else { 0 })) }
+                h = mix_bits{ h, v = side.table[i].id * 2 + (if side.table[i].flipped { 1 } else { 0 }) }
                 i = i + 1
             }
             i = 0
             while i < HAND_SIZE {
-                h = mix_bits{ h, v = @as(i64, side.hand[i].id * 2 + (if side.hand[i].flipped { 1 } else { 0 })) }
+                h = mix_bits{ h, v = side.hand[i].id * 2 + (if side.hand[i].flipped { 1 } else { 0 }) }
                 i = i + 1
             }
-            h = mix_bits{ h, v = @as(i64, side.sets) }
-            h = mix_bits{ h, v = if side.standing { 1 } else { 0 } }
+            h = mix_bits{ h, v = side.sets }
+            h = mix_bits{ h, v = @as(_, side.standing) }
             who = who + 1
         }
-        h = mix_bits{ h, v = @as(i64, @as(u8, m.phase)) }
-        h = mix_bits{ h, v = if can_choose{ m } { 1 } else { 0 } }
+        h = mix_bits{ h, v = @as(u8, m.phase) }
+        h = mix_bits{ h, v = @as(_, can_choose{ m }) }
         return h
     }
 
@@ -108,12 +108,12 @@ namespace pazaak {
         while k < 3 {
             let pb = tag_of{ into = t1[..], prefix = "LBL_PLRSCORE", a = k, b = 0, two = false }
             let nb = tag_of{ into = t2[..], prefix = "LBL_NPCSCORE", a = k, b = 0, two = false }
-            if @as(i32, k) < m.g.player.sets and win.ok {
+            if k < m.g.player.sets and win.ok {
                 gui::set_picture{ &g, panel, tag = pb, texture = win.tex, w = win.w, h = win.h }
             } else {
                 gui::clear_picture{ &g, panel, tag = pb }
             }
-            if @as(i32, k) < m.g.opponent.sets and win.ok {
+            if k < m.g.opponent.sets and win.ok {
                 gui::set_picture{ &g, panel, tag = nb, texture = win.tex, w = win.w, h = win.h }
             } else {
                 gui::clear_picture{ &g, panel, tag = nb }

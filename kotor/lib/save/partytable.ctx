@@ -44,7 +44,7 @@ namespace save {
         try put_gff_value{ &b, owner = root, label = "PT_PLAYEDSECONDS", value = gff::Value::dword{ v = played_seconds } }
         // The engine writes PT_CONTROLLED_NPC; the GFF writer cuts labels to 16 characters.
         try put_gff_value{ &b, owner = root, label = "PT_CONTROLLED_NP", value = gff::Value::int{ v = w.party.controlled } }
-        try put_gff_value{ &b, owner = root, label = "PT_SOLOMODE", value = gff::Value::byte{ v = if w.party.solo { 1 } else { 0 } } }
+        try put_gff_value{ &b, owner = root, label = "PT_SOLOMODE", value = gff::Value::byte{ v = @as(_, w.party.solo) } }
         try put_gff_value{ &b, owner = root, label = "PT_CHEAT_USED", value = gff::Value::byte{ v = 0 } }
         try put_gff_value{ &b, owner = root, label = "PT_NUM_MEMBERS", value = gff::Value::byte{ v = @trunc(u8, n_listed) } }
 
@@ -53,7 +53,7 @@ namespace save {
         while k < n_listed {
             let e = try gffw::add_element{ &b, list = members, id = 0 }
             try put_gff_value{ &b, owner = e, label = "PT_MEMBER_ID", value = gff::Value::int{ v = listed[k] } }
-            try put_gff_value{ &b, owner = e, label = "PT_IS_LEADER", value = gff::Value::byte{ v = if listed[k] == leader { 1 } else { 0 } } }
+            try put_gff_value{ &b, owner = e, label = "PT_IS_LEADER", value = gff::Value::byte{ v = @as(_, listed[k] == leader) } }
             k = k + 1
         }
 
@@ -61,8 +61,8 @@ namespace save {
         k = 0
         while k < PT_SLOTS {
             let e = try gffw::add_element{ &b, list = avail, id = 0 }
-            try put_gff_value{ &b, owner = e, label = "PT_NPC_AVAIL", value = gff::Value::byte{ v = if w.party.available[k] { 1 } else { 0 } } }
-            try put_gff_value{ &b, owner = e, label = "PT_NPC_SELECT", value = gff::Value::byte{ v = if w.party.selectable[k] { 1 } else { 0 } } }
+            try put_gff_value{ &b, owner = e, label = "PT_NPC_AVAIL", value = gff::Value::byte{ v = @as(_, w.party.available[k]) } }
+            try put_gff_value{ &b, owner = e, label = "PT_NPC_SELECT", value = gff::Value::byte{ v = @as(_, w.party.selectable[k]) } }
             // Ours: the blueprint of a companion that is available but was never put in the world (Juhani after her
             // redemption, a companion a script added); AVAILNPC<n> exists only for the spawned ones, so without this the
             // party screen would list the portrait and fail to make the creature after a load.
@@ -116,7 +116,7 @@ namespace save {
                 let e = try gffw::add_element{ &b, list = fb, id = 0 }
                 try put_gff_value{ &b, owner = e, label = "PT_FB_MSG_MSG", value = gff::Value::exostring{ v = msglog::text{ log = &w.messages, i = k } } }
                 try put_gff_value{ &b, owner = e, label = "PT_FB_MSG_TYPE", value = gff::Value::dword{ v = 0x80 } }
-                try put_gff_value{ &b, owner = e, label = "PT_FB_MSG_COLOR", value = gff::Value::byte{ v = if kind == msglog::RED { 1 } else { 0 } } }
+                try put_gff_value{ &b, owner = e, label = "PT_FB_MSG_COLOR", value = gff::Value::byte{ v = @as(_, kind == msglog::RED) } }
             }
             k = k + 1
         }
@@ -183,7 +183,7 @@ namespace save {
         w.party.solo = (gff::get_number{ doc = doc.*, s = gff::ROOT, label = "PT_SOLOMODE" } ifnull 0) != 0
         // The slot SwitchPlayerCharacter made the player's character (the player in the save is that creature).
         w.party.controlled = @trunc(i32, gff::get_number{ doc = doc.*, s = gff::ROOT, label = "PT_CONTROLLED_NP" } ifnull -1)
-        if w.party.controlled >= @as(i32, party::SLOTS) { w.party.controlled = -1 }
+        if w.party.controlled >= party::SLOTS { w.party.controlled = -1 }
 
         let avail = gff::get_list{ doc = doc.*, s = gff::ROOT, label = "PT_AVAIL_NPCS" } ifnull none
         let mut slot: usize = 0
@@ -290,7 +290,7 @@ namespace save {
         while k < members.len and w.party.saved_count < 3 {
             let id = gff::get_number{ doc = doc.*, s = members[k], label = "PT_MEMBER_ID" } ifnull -1
             k = k + 1
-            if id < 0 or id >= @as(i64, PT_SLOTS) { continue }
+            if id < 0 or id >= PT_SLOTS { continue }
             let s = @as(i32, id)
             w.party.saved_slots[w.party.saved_count] = s
             w.party.saved_count = w.party.saved_count + 1

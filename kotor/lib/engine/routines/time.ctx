@@ -72,7 +72,7 @@ namespace rt_time {
 
     // int GetIsDay / GetIsNight / GetIsDawn / GetIsDusk
     fn get_is_phase { mut w: world::World, mut vm: nwvm::Vm, phase: i32 } -> ! {
-        try nwvm::push_int{ &vm, v = if phase_now{ w = &w } == phase { 1 } else { 0 } }
+        try nwvm::push_int{ &vm, v = @as(_, phase_now{ w = &w } == phase) }
     }
 
     // void SetTime(int nHour, int nMinute, int nSecond, int nMillisecond): the engine's
@@ -86,7 +86,7 @@ namespace rt_time {
         let second = try nwarg::int{ &vm, routine, argc, i = 2 }
         let ms = try nwarg::int{ &vm, routine, argc, i = 3 }
         if hour < 0 or minute < 0 or second < 0 or ms < 0 { return }
-        move_clock{ c = &w.clock, hour = @as(i64, hour), minute = @as(i64, minute), second = @as(i64, second), ms = @as(i64, ms) }
+        move_clock{ c = &w.clock, hour = hour, minute = minute, second = second, ms = ms }
     }
 
     // Days since year 0 of a date, 12 months of 28 days (ConvertDateToDayIndex 0x004adca0: a year

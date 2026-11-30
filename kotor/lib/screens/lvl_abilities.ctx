@@ -57,7 +57,7 @@ namespace lvl {
         }
         let row = chargen::ability_row_of{ tag = ev.tag }
         if ev.kind == gui::EventKind::hilight and row >= 0 {
-            if s.ab_focus != @as(usize, row) {
+            if s.ab_focus != row {
                 s.ab_focus = @as(usize, row)
                 try show_ability_focus{ &s, &g }
             }
@@ -65,7 +65,7 @@ namespace lvl {
             if row >= 0 and slice::eq_bytes{ a = ev.tag[4..], b = "PLUS_BTN" } {
                 s.ab_focus = @as(usize, row)
                 if s.ab_points > 0 {
-                    s.ab[@as(usize, row)] = s.ab[@as(usize, row)] + 1
+                    s.ab[row] = s.ab[row] + 1
                     s.ab_points = s.ab_points - 1
                 }
                 try refresh_abilities{ &s, &g }
@@ -83,7 +83,7 @@ namespace lvl {
                     let primary = rules::get_class{ tables = w.rules, row = s.class } ifnull { return }
                     let mut r: usize = 0
                     while r < 6 {
-                        if chargen::UI_STAT[r] == @as(usize, primary.primary) {
+                        if chargen::UI_STAT[r] == primary.primary {
                             s.ab[r] = s.ab[r] + 1
                             s.ab_points = 0
                             s.ab_focus = r

@@ -184,12 +184,12 @@ namespace rt_core {
         let s = try nwarg::string{ &vm, routine, argc, i = 0 }
         let start = try nwarg::int{ &vm, routine, argc, i = 1 }
         let count = try nwarg::int{ &vm, routine, argc, i = 2 }
-        if start < 0 or @as(usize, start) >= s.len or count == 0 {
+        if start < 0 or start >= s.len or count == 0 {
             return try nwvm::push_string{ &vm, s = "" }
         }
         let from = @as(usize, start)
         let rest = s.len - from
-        let take = if count < 0 or @as(usize, count) > rest { rest } else { @as(usize, count) }
+        let take = if count < 0 or count > rest { rest } else { @as(usize, count) }
         try nwvm::push_string{ &vm, s = s[from..from + take] }
     }
 
@@ -250,7 +250,7 @@ namespace rt_core {
         let dest = try nwarg::string{ &vm, routine, argc, i = 0 }
         let ins = try nwarg::string{ &vm, routine, argc, i = 1 }
         let pos = try nwarg::int{ &vm, routine, argc, i = 2 }
-        if ins.len == 0 or pos < 0 or @as(usize, pos) >= dest.len {
+        if ins.len == 0 or pos < 0 or pos >= dest.len {
             return try nwvm::push_string{ &vm, s = dest }
         }
         let at = @as(usize, pos)
@@ -380,11 +380,11 @@ namespace rt_core {
             let mut j: usize = 0
             while j < count {
                 let at = (top - @as(i32, j)) + point
-                out[1 + j] = if at >= 0 and at < ilen { dig[@as(usize, at)] } else { 0 }
+                out[1 + j] = if at >= 0 and at < ilen { dig[at] } else { 0 }
                 j = j + 1
             }
             let drop = point - dec - 1
-            if drop >= 0 and drop < ilen and dig[@as(usize, drop)] >= 5 {
+            if drop >= 0 and drop < ilen and dig[drop] >= 5 {
                 let mut p = count
                 while true {
                     if out[p] == 9 {
@@ -413,7 +413,7 @@ namespace rt_core {
                 }
             }
         }
-        let pad = if @as(usize, wd) > n { @as(usize, wd) - n } else { 0 }
+        let pad = if wd > n { @as(usize, wd) - n } else { 0 }
         let mut used: usize = 0
         while used < pad {
             into[used] = ' '
@@ -524,7 +524,7 @@ namespace rt_core {
         let base = try nwarg::float{ &vm, routine, argc, i = 0 }
         let exponent = try nwarg::float{ &vm, routine, argc, i = 1 }
         let mut y: f64 = 0.0
-        if base != 0.0 or exponent >= 0.0 { y = libm::pow{ x = @as(f64, base), y = @as(f64, exponent) } }
+        if base != 0.0 or exponent >= 0.0 { y = libm::pow{ x = base, y = exponent } }
         try nwvm::push_float{ &vm, v = to_f32{ x = y } }
     }
 

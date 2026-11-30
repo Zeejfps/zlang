@@ -71,7 +71,7 @@ namespace save {
                 // The leaves of the group, each as an EffectList entry (save/rules.ctx put_effect).
                 let list = try gffw::put_list{ &b, owner, label = "EffectList" }
                 let mut i: usize = 0
-                while i < @as(usize, g.len) {
+                while i < g.len {
                     let el = try gffw::add_element{ &b, list, id = 2 }
                     try put_effect{ &b, owner = el, e = &g.items[i] }
                     i = i + 1
@@ -168,8 +168,8 @@ namespace save {
                 let list = gff::get_list{ doc = doc.*, s, label = "EffectList" }
                 if list != null {
                     let mut i: usize = 0
-                    while i < list.len and @as(usize, g.len) < rules::GROUP_MAX {
-                        g.items[@as(usize, g.len)] = read_effect{ doc, s = list[i] }
+                    while i < list.len and g.len < rules::GROUP_MAX {
+                        g.items[g.len] = read_effect{ doc, s = list[i] }
                         g.len = g.len + 1
                         i = i + 1
                     }
@@ -290,7 +290,7 @@ namespace save {
                 // Script); a spell row out of the table drops the event.
                 let data = gff::get_struct{ doc = doc.*, s = e, label = "EventData" } ifnull { continue }
                 let spell = @trunc(i32, number_at{ doc, s = data, label = "SpellId", default = -1 })
-                if spell < 0 or @as(usize, spell) >= twoda::rows{ t = w.tables.spells } { continue }
+                if spell < 0 or spell >= twoda::rows{ t = w.tables.spells } { continue }
                 let object = @trunc(u32, number_at{ doc, s = data, label = "TargetId", default = 0x7F000000 })
                 let at = math::Vec3{ x = float_at{ doc, s = data, label = "TargetPosX" }, y = float_at{ doc, s = data, label = "TargetPosY" }, z = float_at{ doc, s = data, label = "TargetPosZ" } }
                 events::post{ &w, delay_ms = due, caller, target, payload = events::Payload::spell_impact{ spell, object, at } }

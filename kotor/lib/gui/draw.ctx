@@ -257,8 +257,8 @@ namespace gui {
         x: i32, y: i32, w: i32, h: i32, clip: render::Rect,
     } {
         if text.len == 0 { return }
-        if t.font < 0 or @as(usize, t.font) >= g.fonts.len { return }
-        let font = list::items{ list = g.fonts }[@as(usize, t.font)].font
+        if t.font < 0 or t.font >= g.fonts.len { return }
+        let font = list::items{ list = g.fonts }[t.font].font
         let n = layout{ font, text, width = w, lines = g.lines }
         draw_lines{ &frame, font, text, lines = g.lines, count = n, x, y, w, h, align = t.align, color, clip }
     }
@@ -547,8 +547,8 @@ namespace gui {
         let mut r = TextScroll{ on = false, line_h = 0, text_h = 0, steps = 1, page = 1, step = 0, top = c.padding }
         if not c.text_mode or c.row_count == 0 or c.proto < 0 { return r }
         let pc = list::at{ list = p.controls, i = @as(usize, c.proto) }
-        if pc.text.font < 0 or @as(usize, pc.text.font) >= g.fonts.len { return r }
-        let font = list::items{ list = g.fonts }[@as(usize, pc.text.font)].font
+        if pc.text.font < 0 or pc.text.font >= g.fonts.len { return r }
+        let font = list::items{ list = g.fonts }[pc.text.font].font
         let n = layout{ font, text = c.rows[0].text, width = l.aw - 2 * c.padding, lines = g.lines }
         r.line_h = lines_height{ font, count = 1 }
         if r.line_h <= 0 { return r }
@@ -633,7 +633,7 @@ namespace gui {
         }
         if c.proto < 0 { return }
         let pc = list::at{ list = p.controls, i = @as(usize, c.proto) }
-        let row = c.rows[@as(usize, idx)]
+        let row = c.rows[idx]
         let selected = c.selected_row == idx
         let hover = c.hover_row == idx
         // The rows of an item list are buttons: only the one under the pointer is hilighted (the

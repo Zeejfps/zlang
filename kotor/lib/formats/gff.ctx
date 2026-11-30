@@ -267,7 +267,7 @@ namespace gff {
         if offset % 4 != 0 { return bad_offset{ at = offset } }
         let n = le::get_u32{ data = r.lindices, at = offset } iferr { return bad_offset{ at = offset } }
         if not le::fits{ data = r.lindices, at = @as(usize, offset) + 4, want = 4 * @as(usize, n) } { return bad_offset{ at = offset } }
-        if @as(u64, r.nelements) + 1 + @as(u64, n) > @as(u64, doc.elements.len) { return bad_offset{ at = offset } }
+        if @as(u64, r.nelements) + 1 + @as(u64, n) > doc.elements.len { return bad_offset{ at = offset } }
         let start = r.nelements
         doc.fields[f].aux = start
         doc.elements[start] = n
@@ -296,7 +296,7 @@ namespace gff {
         while i < count {
             if p + 8 > body.len { return false }
             let n = le::get_u32{ data = body, at = p + 4 } iferr { return false }
-            if @as(usize, n) > body.len - p - 8 { return false }
+            if n > body.len - p - 8 { return false }
             p = p + 8 + n
             i = i + 1
         }

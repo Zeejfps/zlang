@@ -11,7 +11,7 @@ namespace save {
     type Builder = gffw::Builder(arena::Arena)
 
     fn put_byte { mut b: Builder, owner: u32, label: []u8, v: u8 } -> ! { _ = try gffw::add_value{ &b, owner, label, value = gff::Value::byte{ v } } }
-    fn put_bool { mut b: Builder, owner: u32, label: []u8, v: bool } -> ! { try put_byte{ &b, owner, label, v = if v { 1 } else { 0 } } }
+    fn put_bool { mut b: Builder, owner: u32, label: []u8, v: bool } -> ! { try put_byte{ &b, owner, label, v = @as(_, v) } }
     fn put_word { mut b: Builder, owner: u32, label: []u8, v: u32 } -> ! { _ = try gffw::add_value{ &b, owner, label, value = gff::Value::word{ v = @trunc(u16, v) } } }
     fn put_short { mut b: Builder, owner: u32, label: []u8, v: i32 } -> ! { _ = try gffw::add_value{ &b, owner, label, value = gff::Value::short{ v = @trunc(i16, v) } } }
     fn put_dword { mut b: Builder, owner: u32, label: []u8, v: u32 } -> ! { _ = try gffw::add_value{ &b, owner, label, value = gff::Value::dword{ v } } }
@@ -177,7 +177,7 @@ namespace save {
         try put_bool{ &b, owner = s, label = "Listening", v = c.listening }
         let exprs = try gffw::put_list{ &b, owner = s, label = "ExpressionList" }
         let mut x: usize = 0
-        while x < @as(usize, c.listen_count) and x < 4 {
+        while x < c.listen_count and x < 4 {
             let e = try gffw::add_element{ &b, list = exprs, id = 0 }
             try put_int{ &b, owner = e, label = "ExpressionId", v = c.listen_number[x] }
             try put_string{ &b, owner = e, label = "ExpressionString", v = c.listen_text[x][0..@as(usize, c.listen_len[x])] }
@@ -276,14 +276,14 @@ namespace save {
             try put_dword{ &b, owner = s, label = "Upgrades", v = ri.upgrades }
             let props = try gffw::put_list{ &b, owner = s, label = "PropertiesList" }
             let mut k: usize = 0
-            while k < @as(usize, ri.nprops) and k < rules::MAX_PROPS {
+            while k < ri.nprops and k < rules::MAX_PROPS {
                 let p = ri.props[k]
                 k = k + 1
                 let e = try gffw::add_element{ &b, list = props, id = 0 }
-                try put_word{ &b, owner = e, label = "PropertyName", v = @as(u32, p.name) }
-                try put_word{ &b, owner = e, label = "Subtype", v = @as(u32, p.subtype) }
+                try put_word{ &b, owner = e, label = "PropertyName", v = p.name }
+                try put_word{ &b, owner = e, label = "Subtype", v = p.subtype }
                 try put_byte{ &b, owner = e, label = "CostTable", v = @trunc(u8, p.cost_table) }
-                try put_word{ &b, owner = e, label = "CostValue", v = @as(u32, p.cost_value) }
+                try put_word{ &b, owner = e, label = "CostValue", v = p.cost_value }
                 try put_byte{ &b, owner = e, label = "Param1", v = @trunc(u8, p.param1) }
                 try put_byte{ &b, owner = e, label = "Param1Value", v = @trunc(u8, p.param1_value) }
                 try put_byte{ &b, owner = e, label = "UpgradeType", v = @trunc(u8, p.upgrade) }
@@ -507,7 +507,7 @@ namespace save {
             i = i + 1
             let e = try gffw::add_element{ &b, list, id = 0 }
             try put_dword{ &b, owner = e, label = "ActionId", v = @as(u32, a.kind) }
-            try put_word{ &b, owner = e, label = "GroupActionId", v = @as(u32, a.group) }
+            try put_word{ &b, owner = e, label = "GroupActionId", v = a.group }
             let params = try gffw::put_list{ &b, owner = e, label = "Paramaters" }
             let mut n: u32 = 0
             let mut k: usize = 0

@@ -52,7 +52,7 @@ namespace lvl {
         }
         let row = chargen::skill_row_of{ tag = ev.tag }
         if ev.kind == gui::EventKind::hilight and row >= 0 {
-            if s.sk_focus != @as(usize, row) {
+            if s.sk_focus != row {
                 s.sk_focus = @as(usize, row)
                 try show_skill_focus{ &s, &g }
             }

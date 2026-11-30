@@ -19,7 +19,7 @@ namespace save {
                     let e = try gffw::add_element{ &b, list = reps, id = 0 }
                     _ = try gffw::add_value{ &b, owner = e, label = "FactionID1", value = gff::Value::dword{ v = @as(u32, j) } }
                     _ = try gffw::add_value{ &b, owner = e, label = "FactionID2", value = gff::Value::dword{ v = @as(u32, i) } }
-                    _ = try gffw::add_value{ &b, owner = e, label = "FactionRep", value = gff::Value::dword{ v = @as(u32, w.repute[i][j]) } }
+                    _ = try gffw::add_value{ &b, owner = e, label = "FactionRep", value = gff::Value::dword{ v = w.repute[i][j] } }
                 }
                 j = j + 1
             }
@@ -42,8 +42,8 @@ namespace save {
             let row = gff::get_number{ doc = doc, s = reps[k], label = "FactionID2" } ifnull -1
             let rep = gff::get_number{ doc = doc, s = reps[k], label = "FactionRep" } ifnull 50
             k = k + 1
-            if row < 0 or col < 0 or row >= @as(i64, w.repute_rows) or col >= @as(i64, w.repute_rows) { continue }
-            w.repute[@as(usize, row)][@as(usize, col)] = @trunc(u8, @clamp(rep, 0, 100))
+            if row < 0 or col < 0 or row >= w.repute_rows or col >= w.repute_rows { continue }
+            w.repute[row][col] = @trunc(u8, @clamp(rep, 0, 100))
         }
     }
 }

@@ -28,7 +28,7 @@ fn node_distance { x: mdl_anim::NodeState, y: mdl_anim::NodeState } -> f32 {
 fn is_driven { talk: mdl_anim::Binding, node: usize } -> bool {
     let mut k: usize = 0
     while k < talk.targets.len {
-        if talk.targets[k] >= 0 and @as(usize, talk.targets[k]) == node { return true }
+        if talk.targets[k] >= 0 and talk.targets[k] == node { return true }
         k = k + 1
     }
     return false
@@ -144,7 +144,7 @@ fn open_time { track: *lipsync::Track } -> f32 {
     let mut best: f32 = -1.0
     let mut rank: u32 = 0
     let mut i: usize = 0
-    while i < @as(usize, track.lip.count) {
+    while i < track.lip.count {
         let k = lip::get_key{ l = track.lip, i }
         i = i + 1
         let r: u32 = if k.shape == lip::Shape::ah { 3 } else if k.shape == lip::Shape::oh { 2 } else if k.shape != lip::Shape::ee { 1 } else { 0 }
@@ -162,7 +162,7 @@ struct Pair { found: bool, a: lip::Key, b: lip::Key }
 fn find_pair { track: *lipsync::Track } -> Pair {
     let none = lip::Key{ time = 0.0, shape = lip::Shape::ee }
     let mut i: usize = 1
-    while i < @as(usize, track.lip.count) {
+    while i < track.lip.count {
         let a = lip::get_key{ l = track.lip, i = i - 1 }
         let b = lip::get_key{ l = track.lip, i }
         if a.shape != b.shape and b.time - a.time > 0.01 { return Pair{ found = true, a, b } }

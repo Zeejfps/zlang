@@ -60,7 +60,7 @@ namespace abilities_panel {
         // The tab that is showing is lit, the others are the menu blue.
         let mut k: usize = 0
         while k < 3 {
-            let color = if @as(i32, k) == s.tab { gui::color_hilight{} } else { gui::color_menu{} }
+            let color = if k == s.tab { gui::color_hilight{} } else { gui::color_menu{} }
             gui::set_text_color{ &g, panel, tag = TAB_TAGS[k], color }
             k = k + 1
         }
@@ -130,9 +130,9 @@ namespace abilities_panel {
         try chargen::fill_chain_cells{ &g, fs = &w.fs, &dev, panel, tag = "LB_ABILITY", t, column = if feats { "icon" } else { "iconresref" }, chains = chains[..n] }
         gui::list_set_cell_styles{ &g, panel, tag = "LB_ABILITY", style = gui::CELL_PLAIN }
         if n == 0 { return -1 }
-        let want = s.focus[@as(usize, s.tab)]
+        let want = s.focus[s.tab]
         if want < 0 or not gui::list_focus_cell{ &g, panel, tag = "LB_ABILITY", user = want } {
-            _ = gui::list_focus_cell{ &g, panel, tag = "LB_ABILITY", user = @as(i64, chains[0].cell[0]) }
+            _ = gui::list_focus_cell{ &g, panel, tag = "LB_ABILITY", user = chains[0].cell[0] }
         }
         return gui::list_focused_cell{ &g, panel, tag = "LB_ABILITY" }
     }
@@ -271,7 +271,7 @@ namespace abilities_panel {
         }
         if ev.kind == gui::EventKind::row_selected and slice::eq_bytes{ a = ev.tag, b = "LB_ABILITY" } {
             if ev.user < 0 { return true }
-            if s.tab != TAB_SKILLS { s.focus[@as(usize, s.tab)] = ev.user }
+            if s.tab != TAB_SKILLS { s.focus[s.tab] = ev.user }
             let known = sheet::known_of{ &w, id = s.who }
             let v = sheet::read{ &w, id = s.who, known }
             show_detail{ &g, &w, panel, tab = s.tab, row = @as(usize, ev.user), known, v } iferr err{ error } {

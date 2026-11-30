@@ -358,10 +358,10 @@ namespace hud {
         let it = obj::item{ o = io } ifnull { return false }
         let ri = it.rules ifnull { return false }
         let mut k: usize = 0
-        while k < @as(usize, ri.nprops) {
+        while k < ri.nprops {
             let p = ri.props[k]
             k = k + 1
-            if @as(i32, p.name) == rules::ip::CAST_SPELL and rules::prop_active{ item = ri, p = &p } { return rt_talent::uses_left{ it, pr = &p } }
+            if p.name == rules::ip::CAST_SPELL and rules::prop_active{ item = ri, p = &p } { return rt_talent::uses_left{ it, pr = &p } }
         }
         return false
     }
@@ -726,7 +726,7 @@ namespace hud {
         let mut ranged = false
         if let io = world::object{ w, id = lc.equipped[obj::SLOT_RIGHT_WEAPON] } {
             if let it = obj::item{ o = io } {
-                ranged = (twoda::get_int{ t = w.tables.baseitems, row = @as(usize, it.base), column = "rangedweapon" } ifnull 0) != 0
+                ranged = (twoda::get_int{ t = w.tables.baseitems, row = it.base, column = "rangedweapon" } ifnull 0) != 0
             }
         }
         let mut l = empty_list{}

@@ -100,7 +100,7 @@ namespace archive_check {
             return
         }
         let n = erf::index_size{ n = hd.count }
-        if n > @as(usize, size) {
+        if n > size {
             st.failed = st.failed + 1
             io::print_fmt{ &io, text = @fmt("erf FAIL {}: index past the end\n", path) }
             return
@@ -160,7 +160,7 @@ namespace archive_check {
             size = size + entries[i].size
             i = i + 1
         }
-        if size != @as(u64, total) or built.len > data.len {
+        if size != total or built.len > data.len {
             st.failed = st.failed + 1
             io::print_fmt{ &io, text = @fmt("erf FAIL {}: rebuilt {} bytes, the file has {}\n", what, size, total) }
             return

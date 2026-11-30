@@ -154,7 +154,7 @@ namespace tex {
             }
         }
 
-        if data_size != 0 and mips == 1 and @as(usize, data_size) > level_size{ format, width, height } {
+        if data_size != 0 and mips == 1 and data_size > level_size{ format, width, height } {
             // A flipbook: DataSize counts every frame, each with a full chain of its own.
             let end = TPC_HEADER + @as(usize, data_size)
             if end > bytes.len { return truncated{ need = end, have = bytes.len } }
@@ -168,7 +168,7 @@ namespace tex {
             let fh = height / numy
             let levels = full_levels{ width = fw, height = fh }
             let frames = @as(usize, numx * numy) * chain_size{ format, width = fw, height = fh, levels }
-            if frames != @as(usize, data_size) { return bad_frames{ data_size, frames } }
+            if frames != data_size { return bad_frames{ data_size, frames } }
             return Texture{
                 format, kind = Kind::flipbook, width = fw, height = fh, levels, images = numx * numy,
                 frames_x = numx, frames_y = numy, data = bytes[TPC_HEADER..end], txi, alpha_mean,
@@ -484,8 +484,8 @@ namespace tex {
                         let right = x0 + (x % cw + 1) % cw
                         let down = y0 + (y % ch + ch - 1) % ch
                         let up = y0 + (y % ch + 1) % ch
-                        let sx = (@as(f32, src[@as(usize, y * w + right)]) - @as(f32, src[@as(usize, y * w + left)])) / 510.0
-                        let sy = (@as(f32, src[@as(usize, up * w + x)]) - @as(f32, src[@as(usize, down * w + x)])) / 510.0
+                        let sx = (@as(f32, src[y * w + right]) - @as(f32, src[y * w + left])) / 510.0
+                        let sy = (@as(f32, src[up * w + x]) - @as(f32, src[down * w + x])) / 510.0
                         let n = math::vec3::normalize{ v = math::Vec3{ x = -sx * scale, y = -sy * scale, z = 1.0 } }
                         let o = at + @as(usize, (y * w + x) * 4)
                         data[o] = unit_byte{ v = n.x }
@@ -674,13 +674,13 @@ namespace tex {
                     if a0 > a1 {
                         let mut i: u32 = 1
                         while i <= 6 {
-                            alphas[@as(usize, 1 + i)] = @trunc(u8, ((7 - i) * a0 + i * a1 + 3) / 7)
+                            alphas[1 + i] = @trunc(u8, ((7 - i) * a0 + i * a1 + 3) / 7)
                             i = i + 1
                         }
                     } else {
                         let mut i: u32 = 1
                         while i <= 4 {
-                            alphas[@as(usize, 1 + i)] = @trunc(u8, ((5 - i) * a0 + i * a1 + 2) / 5)
+                            alphas[1 + i] = @trunc(u8, ((5 - i) * a0 + i * a1 + 2) / 5)
                             i = i + 1
                         }
                         alphas[6] = 0
@@ -704,7 +704,7 @@ namespace tex {
                         out[o] = palette[c]
                         out[o + 1] = palette[c + 1]
                         out[o + 2] = palette[c + 2]
-                        out[o + 3] = if dxt5 { alphas[@as(usize, (abits >> (3 * texel)) & 7)] } else { 255 }
+                        out[o + 3] = if dxt5 { alphas[(abits >> (3 * texel)) & 7] } else { 255 }
                         i = i + 1
                     }
                     j = j + 1

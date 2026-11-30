@@ -89,8 +89,8 @@ namespace dlg {
         while i < d.starting.len {
             let link = d.starting[i]
             i = i + 1
-            if @as(usize, link.index) >= d.entries.len { continue }
-            let n = &d.entries[@as(usize, link.index)]
+            if link.index >= d.entries.len { continue }
+            let n = &d.entries[link.index]
             if n.speaker.len != 0 or n.links.len != 0 { continue }
             if not resref::is_empty{ r = link.active } {
                 let r = scripts::run{ &w, &vm, name = link.active, self } ifnull { continue }

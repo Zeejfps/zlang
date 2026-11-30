@@ -93,7 +93,7 @@ namespace scene {
             v.lit = false
             if not v.alive or sc.field.state != 1 { continue }
             // Only what is drawn (scene::draw's test): the rest is lit when it comes into view.
-            if v.room >= 0 and @as(usize, v.room) < rooms.len and not rooms[@as(usize, v.room)].visible { continue }
+            if v.room >= 0 and v.room < rooms.len and not rooms[v.room].visible { continue }
             let o = world::object{ w = &w, id = v.id } ifnull { continue }
             let at = math::Vec3{ x = o.position.x, y = o.position.y, z = o.position.z + 1.0 }
             let mut cube = render::flat_ambient{ color = sc.ambient }
@@ -150,8 +150,8 @@ namespace scene {
         let mut total: f32 = 0.0
         let mut k: u32 = 0
         while k < 4 {
-            let dx: i32 = if (k & 1) != 0 { 1 } else { 0 }
-            let dy: i32 = if (k & 2) != 0 { 1 } else { 0 }
+            let dx: i32 = @as(_, (k & 1) != 0)
+            let dy: i32 = @as(_, (k & 2) != 0)
             let ix = @as(i32, x0) + dx
             let iy = @as(i32, y0) + dy
             let wx = if dx == 1 { fx } else { 1.0 - fx }
@@ -350,7 +350,7 @@ namespace scene {
                 iz = iz + step_z
                 next_z = next_z + delta_z
             }
-            if ix < 0 or iy < 0 or iz < 0 or ix >= @as(i32, f.nx) or iy >= @as(i32, f.ny) or iz >= @as(i32, f.nz) { break }
+            if ix < 0 or iy < 0 or iz < 0 or ix >= f.nx or iy >= f.ny or iz >= f.nz { break }
         }
         return best
     }
@@ -458,7 +458,7 @@ namespace scene {
             let i1 = @as(usize, mesh.indices[k + 1])
             let i2 = @as(usize, mesh.indices[k + 2])
             k = k + 3
-            if i0 >= @as(usize, mesh.vertex_count) or i1 >= @as(usize, mesh.vertex_count) or i2 >= @as(usize, mesh.vertex_count) { continue }
+            if i0 >= mesh.vertex_count or i1 >= mesh.vertex_count or i2 >= mesh.vertex_count { continue }
             let a = vertex{ mesh, m, i = i0 }
             let b = vertex{ mesh, m, i = i1 }
             let c = vertex{ mesh, m, i = i2 }
@@ -551,7 +551,7 @@ namespace scene {
                             if pass == 0 {
                                 f.starts[c] = f.starts[c] + 1
                             } else {
-                                f.items[@as(usize, f.starts[c])] = @as(u32, i)
+                                f.items[f.starts[c]] = @as(u32, i)
                                 f.starts[c] = f.starts[c] + 1
                             }
                             x = x + 1
@@ -583,7 +583,7 @@ namespace scene {
     fn cell_of { v: f32, cell: f32, n: u32 } -> u32 {
         let c = @as(i32, libm::floorf{ x = v / cell })
         if c < 0 { return 0 }
-        if c >= @as(i32, n) { return n - 1 }
+        if c >= n { return n - 1 }
         return @as(u32, c)
     }
 

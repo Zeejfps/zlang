@@ -101,7 +101,7 @@ fn run {
         r.tunnel_neg = math::Vec3{ x = -20.0, y = 0.0, z = 0.0 }
     }
     r.input.x = steer
-    io::print_fmt{ &io, text = @fmt("{} objects, {} rails; the player's rail is {} s long\n", r.count, r.rails.len, if r.objs[0].rail >= 0 { r.rails[@as(usize, r.objs[0].rail)].length } else { 0.0 }) }
+    io::print_fmt{ &io, text = @fmt("{} objects, {} rails; the player's rail is {} s long\n", r.count, r.rails.len, if r.objs[0].rail >= 0 { r.rails[r.objs[0].rail].length } else { 0.0 }) }
     let dt: f32 = 1.0 / 30.0
     let mut t: f32 = 0.0
     let mut next_report: f32 = 0.0

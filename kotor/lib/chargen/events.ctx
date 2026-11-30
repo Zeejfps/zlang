@@ -57,7 +57,7 @@ namespace chargen {
         let s = @as(usize, slot)
         let gender = try gui::tlk_text{ &g, strref = if SLOT_GENDER[s] == 1 { 647 } else { 646 } }
         defer gui::free_string{ &g, s = gender }
-        let class = try gui::tlk_text{ &g, strref = @as(u32, st.tables.classes[@as(usize, SLOT_CLASS[s])].name) }
+        let class = try gui::tlk_text{ &g, strref = @as(u32, st.tables.classes[SLOT_CLASS[s]].name) }
         defer gui::free_string{ &g, s = class }
         let mut buf: [96]u8
         let mut n = frontend::copy_into{ dst = buf[..], src = gender }

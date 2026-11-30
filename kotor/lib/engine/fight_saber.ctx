@@ -30,8 +30,8 @@ namespace fight {
             k = k + 1
             let to = world::object{ w = &w, id = tid } ifnull { continue }
             ms = ms + doors::distance_2d{ a = here, b = to.position } * SABER_MS_PER_M
-            s.target[@as(usize, s.count)] = tid
-            s.hit_ms[@as(usize, s.count)] = @as(i32, ms)
+            s.target[s.count] = tid
+            s.hit_ms[s.count] = @as(i32, ms)
             s.count = s.count + 1
             here = to.position
         }

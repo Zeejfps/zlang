@@ -26,7 +26,7 @@ namespace chargen {
             i = i + 1
         }
         try gui::set_text{ &g, panel, tag = "LBL_NAME", text = "" }
-        let name = try gui::tlk_text{ &g, strref = @as(u32, st.tables.classes[@as(usize, st.ch.class)].name) }
+        let name = try gui::tlk_text{ &g, strref = @as(u32, st.tables.classes[st.ch.class].name) }
         defer gui::free_string{ &g, s = name }
         try gui::set_text{ &g, panel, tag = "LBL_CLASS", text = name }
         clear_summary{ &g, panel }

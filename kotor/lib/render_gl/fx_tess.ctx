@@ -87,7 +87,7 @@ namespace gpu {
             let mut sum = math::vec3::zero{}
             let mut k = start
             while k < end {
-                sum = math::vec3::add{ a = sum, b = vertex_vec3{ bytes = vertices, layout = l, offset = l.normal, i = @as(usize, dev.sort[k].index) } }
+                sum = math::vec3::add{ a = sum, b = vertex_vec3{ bytes = vertices, layout = l, offset = l.normal, i = dev.sort[k].index } }
                 k = k + 1
             }
             let len = math::vec3::length{ v = sum }

@@ -135,7 +135,7 @@ namespace save {
         while k < w.party.saved_count {
             let slot = w.party.saved_slots[k]
             k = k + 1
-            if slot < 0 or slot >= @as(i32, party::SLOTS) { continue }
+            if slot < 0 or slot >= party::SLOTS { continue }
             let s = @as(usize, slot)
             let mut id = obj::INVALID
             let fresh = not world::is_valid{ w = &w, id = w.party.npcs[s] }
@@ -174,7 +174,7 @@ namespace save {
             _ = party::add{ &w, id }
         }
         if w.party.saved_leader >= 0 {
-            let lead = w.party.npcs[@as(usize, w.party.saved_leader)]
+            let lead = w.party.npcs[w.party.saved_leader]
             if world::is_valid{ w = &w, id = lead } {
                 party::set_leader{ &w, id = lead }
                 w.pc = lead

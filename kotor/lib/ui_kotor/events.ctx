@@ -82,8 +82,8 @@ namespace ui_kotor {
         if keycode == sdl::key::of_scancode{ scancode = SCANCODE_PAGEUP } { return ui::Key::page_up }
         if keycode == sdl::key::of_scancode{ scancode = SCANCODE_PAGEDOWN } { return ui::Key::page_down }
         if keycode == sdl::key::SPACE { return ui::Key::space }
-        if keycode >= 'a' and keycode <= 'z' { return LETTER_KEYS[@as(usize, keycode - 'a')] }
-        if keycode >= '0' and keycode <= '9' { return DIGIT_KEYS[@as(usize, keycode - '0')] }
+        if keycode >= 'a' and keycode <= 'z' { return LETTER_KEYS[keycode - 'a'] }
+        if keycode >= '0' and keycode <= '9' { return DIGIT_KEYS[keycode - '0'] }
         if keycode == sdl::key::of_scancode{ scancode = SCANCODE_APPLICATION } { return ui::Key::menu }
         if keycode == sdl::key::of_scancode{ scancode = SCANCODE_INSERT } { return ui::Key::insert }
         if keycode == '-' or keycode == sdl::key::of_scancode{ scancode = SCANCODE_KP_MINUS } { return ui::Key::minus }

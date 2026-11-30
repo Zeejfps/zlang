@@ -22,7 +22,7 @@ namespace gui {
     fn tutorial_page { t: twoda::Table, id: i32, page: i32 } -> ?u32 {
         if id < 0 or page < 0 or page >= TUT_PAGES { return null }
         let names = ["message0", "message1", "message2"]
-        let v = twoda::get_int{ t, row = @as(usize, id), column = names[@as(usize, page)] } ifnull { return null }
+        let v = twoda::get_int{ t, row = @as(usize, id), column = names[page] } ifnull { return null }
         return @as(u32, v)
     }
 

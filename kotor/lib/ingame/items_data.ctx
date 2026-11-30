@@ -55,7 +55,7 @@ namespace items {
     // A baseitems.2da number of the item's base item; `fallback` for anything else.
     fn base_int { w: *world::World, id: u32, column: []u8, fallback: i32 } -> i32 {
         let it = item_of{ w, id } ifnull { return fallback }
-        return twoda::get_int{ t = w.tables.baseitems, row = @as(usize, it.base), column } ifnull fallback
+        return twoda::get_int{ t = w.tables.baseitems, row = it.base, column } ifnull fallback
     }
 
     // The slots (as masks) the item can be worn in; 0 for anything that is not equipable.
@@ -330,7 +330,7 @@ namespace items {
     fn attack_bonus_of { w: *world::World, who: u32, item: u32, off_hand: bool } -> i32 {
         if let f = hud::ruled_of{ w, id = who } { return attack_with{ w, f, off_hand } }
         let level = hud::level_of{ w, id = who }
-        let k: usize = if is_ranged{ w, id = item } { 1 } else { 0 }
+        let k: usize = @as(_, is_ranged{ w, id = item })
         return level + ability_mod{ w, who, k }
     }
 
@@ -411,7 +411,7 @@ namespace items {
         let mut grp_up: [16]bool = [false; 16]
         let mut ngrp: usize = 0
         let mut i: usize = 0
-        while i < @as(usize, f.c.nfx) {
+        while i < f.c.nfx {
             let e = &f.c.fx[i]
             i = i + 1
             let is_up = e.kind == rules::fx::DAMAGE_INCREASE

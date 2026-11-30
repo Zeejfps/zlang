@@ -64,8 +64,8 @@ namespace test_map {
             let dx = text::scan_f32{ s = text::next_word{ &words } ifnull "0" } ifnull 0.0
             let dy = text::scan_f32{ s = text::next_word{ &words } ifnull "0" } ifnull 0.0
             let ids = party::members{ w = &w }
-            if i < 0 or @as(usize, i) >= ids.len { return true }
-            let o = world::object{ w = &w, id = ids[@as(usize, i)] } ifnull { return true }
+            if i < 0 or i >= ids.len { return true }
+            let o = world::object{ w = &w, id = ids[i] } ifnull { return true }
             o.position.x = o.position.x + dx
             o.position.y = o.position.y + dy
             return true
@@ -95,11 +95,11 @@ namespace test_map {
     fn mark_available { mut w: world::World, word: []u8 } {
         let n = text::scan_int{ s = word } ifnull -1
         if n < 0 or n >= 9 { return }
-        w.party.available[@as(usize, n)] = true
-        w.party.selectable[@as(usize, n)] = true
+        w.party.available[n] = true
+        w.party.selectable[n] = true
         // The blueprint the party screen spawns the companion from (AddAvailableNPCByTemplate keeps it).
-        if resref::is_empty{ r = w.party.templates[@as(usize, n)] } {
-            w.party.templates[@as(usize, n)] = resref::truncate{ name = partysel_panel::TEMPLATES[@as(usize, n)] }
+        if resref::is_empty{ r = w.party.templates[n] } {
+            w.party.templates[n] = resref::truncate{ name = partysel_panel::TEMPLATES[n] }
         }
     }
 

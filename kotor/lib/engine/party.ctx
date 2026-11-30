@@ -76,7 +76,7 @@ namespace party {
         w.party.gold = @trunc(i32, if total < 0 { 0 } else if total > MAX_GOLD { MAX_GOLD } else { total })
     }
 
-    fn valid_slot { n: i32 } -> bool { return n >= 0 and n < @as(i32, SLOTS) }
+    fn valid_slot { n: i32 } -> bool { return n >= 0 and n < SLOTS }
 
     // The NPC slot whose creature is `id` (-1 for none).
     fn slot_of { w: *world::World, id: u32 } -> i32 {
@@ -188,7 +188,7 @@ namespace party {
         let o = world::object{ w = &w, id } ifnull { return }
         let c = obj::creature{ o } ifnull { return }
         if c.gold > 0 {
-            add_gold{ &w, n = @as(i64, c.gold) }
+            add_gold{ &w, n = c.gold }
             c.gold = 0
         }
         let own = list::items{ list = c.inventory }

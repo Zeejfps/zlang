@@ -190,7 +190,7 @@ namespace partysel_panel {
         let mut buf: [8]u8
         let left = MAX_COMPANIONS - picked_count{ &s }
         gui::set_text{ &g, panel = s.panel, tag = "LBL_COUNT", text = hud::tag_n{ into = buf[..], prefix = "", n = @as(usize, if left < 0 { 0 } else { left }) } } iferr {}
-        let remove = s.hilit >= 0 and s.selected[@as(usize, s.hilit)]
+        let remove = s.hilit >= 0 and s.selected[s.hilit]
         gui::set_strref{ &g, panel = s.panel, tag = "BTN_ACCEPT", strref = if remove { 38456 } else { 38455 } } iferr {}
     }
 
@@ -229,7 +229,7 @@ namespace partysel_panel {
         s.from_script = from_script
         let mut n: usize = 0
         while n < SLOTS {
-            s.forced[n] = (force1 >= 0 and @as(usize, force1) == n) or (force2 >= 0 and @as(usize, force2) == n)
+            s.forced[n] = (force1 >= 0 and force1 == n) or (force2 >= 0 and force2 == n)
             s.selected[n] = (not from_script and in_party{ w = &w, n }) or s.forced[n]
             n = n + 1
         }

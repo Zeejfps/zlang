@@ -54,7 +54,7 @@ namespace frontend {
 
     fn fx_get { s: Settings, row: usize } -> i32 {
         return match row {
-            0 => { if s.fx_original { 1 } else { 0 } }
+            0 => { @as(i32, s.fx_original) }
             1 => { s.fx_bloom }
             2 => { s.fx_room_light }
             3 => { s.fx_shadows }
@@ -62,13 +62,13 @@ namespace frontend {
             5 => { s.fx_lightmaps }
             6 => { s.fx_dof }
             7 => { s.fx_reflections }
-            8 => { if s.fx_shafts { 1 } else { 0 } }
-            9 => { if s.fx_fog { 1 } else { 0 } }
-            10 => { if s.fx_grade { 1 } else { 0 } }
+            8 => { @as(i32, s.fx_shafts) }
+            9 => { @as(i32, s.fx_fog) }
+            10 => { @as(i32, s.fx_grade) }
             11 => { s.fx_edges }
-            12 => { if s.fx_foliage { 1 } else { 0 } }
+            12 => { @as(i32, s.fx_foliage) }
             13 => { s.fx_tessellation }
-            else => { if s.fx_timing { 1 } else { 0 } }
+            else => { @as(i32, s.fx_timing) }
         }
     }
 

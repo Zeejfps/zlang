@@ -237,7 +237,7 @@ namespace preview3d {
         mut models: mdl_cache::Cache, mut mats: material::Cache, appearance: i32, head: i32,
     } -> ! {
         let t = preview.appearance_2da
-        if appearance < 0 or @as(usize, appearance) >= twoda::rows{ t } { return no_appearance }
+        if appearance < 0 or appearance >= twoda::rows{ t } { return no_appearance }
         let row = @as(usize, appearance)
         let is_b = ci::eq{ a = cell{ t, row, column = "modeltype" }, b = "b" }
         let mut body_name = ""
@@ -262,7 +262,7 @@ namespace preview3d {
                 let normal = twoda::get_int{ t, row, column = "normalhead" }
                 if normal != null { head_row = normal }
             }
-            if head_row >= 0 and @as(usize, head_row) < twoda::rows{ t = preview.heads_2da } {
+            if head_row >= 0 and head_row < twoda::rows{ t = preview.heads_2da } {
                 head_name = cell{ t = preview.heads_2da, row = @as(usize, head_row), column = "head" }
             }
         }

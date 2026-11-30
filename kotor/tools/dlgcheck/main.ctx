@@ -161,7 +161,7 @@ fn check_node { mut w: world::World, n: *dlg::Node, t: *mut Totals } {
 
 fn check_one { mut w: world::World, d: *dlg::Dialog, name: resref::ResRef, module: []u8, t: *mut Totals } {
     let ct = d.conversation_type
-    if ct >= 0 and ct <= 2 { t.types[@as(usize, ct)] = t.types[@as(usize, ct)] + 1 }
+    if ct >= 0 and ct <= 2 { t.types[ct] = t.types[ct] + 1 }
     if d.animated_cut { t.animated = t.animated + 1 }
     if not resref::is_empty{ r = d.ambient_track } { io::print_fmt{ io = &w.io, text = @fmt("{} has AmbientTrack {} (module '{}')\n", resref::write{ r = name, _ }, resref::write{ r = d.ambient_track, _ }, module) } }
     script_ok{ &w, name = d.end_script, t }
@@ -178,7 +178,7 @@ fn check_one { mut w: world::World, d: *dlg::Dialog, name: resref::ResRef, modul
     while i < d.entries.len {
         let n = &d.entries[i]
         check_node{ &w, n, t }
-        if n.camera_angle < 8 { t.angles[@as(usize, n.camera_angle)] = t.angles[@as(usize, n.camera_angle)] + 1 }
+        if n.camera_angle < 8 { t.angles[n.camera_angle] = t.angles[n.camera_angle] + 1 }
         if n.wait_flags & dlg::WAIT_EXPLICIT_DELAY != 0 { t.explicit_delay = t.explicit_delay + 1 }
         // Empty and non-empty replies together (the engine aborts when both pass).
         let mut empty: usize = 0

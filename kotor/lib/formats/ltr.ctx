@@ -32,7 +32,7 @@ namespace ltr {
     fn parse { data: []u8 } -> !Table {
         if data.len < 9 or not slice::eq_bytes{ a = data[..8], b = "LTR V1.0" } { return bad_magic }
         let n = @as(u64, data[8])
-        if @as(u64, data.len) != 9 + 12 * n * (1 + n + n * n) { return bad_size{ size = data.len, letters = data[8] } }
+        if data.len != 9 + 12 * n * (1 + n + n * n) { return bad_size{ size = data.len, letters = data[8] } }
         return Table{ letters = @as(usize, n), data = data[9..] }
     }
 
@@ -119,7 +119,7 @@ namespace ltr {
                 let ctx = get_triples{ t, a = @as(usize, into[len - 2]), b = @as(usize, into[len - 1]) }
                 let p = roll{ &rng }
                 let r = roll_rand{ &rng } % 12
-                if @as(usize, r) <= len or len == limit - 1 {
+                if r <= len or len == limit - 1 {
                     // Try to end the name here.
                     let k = pick{ b = ctx, part = Part::end, roll = p } ifnull {
                         fails = fails + 1
@@ -129,7 +129,7 @@ namespace ltr {
                     len = len + 1
                     let mut i: usize = 0
                     while i < len {
-                        into[i] = char_of{ i = @as(usize, into[i]) }
+                        into[i] = char_of{ i = into[i] }
                         i = i + 1
                     }
                     into[0] = ascii::to_upper{ c = into[0] }

@@ -181,7 +181,7 @@ namespace mg_game {
                 }
                 if host >= 0 {
                     let mut name = f.banks[b].gun_model
-                    let at = try add_item{ &stage, &sc, &w, &dev, name = resref::bytes{ r = &name }, object = mg::id_of{ n }, kind = ItemKind::gun, rotating = stage.items[@as(usize, host)].rotating }
+                    let at = try add_item{ &stage, &sc, &w, &dev, name = resref::bytes{ r = &name }, object = mg::id_of{ n }, kind = ItemKind::gun, rotating = stage.items[host].rotating }
                     if let gi = at {
                         stage.items[gi].bank = @as(i32, b)
                         stage.items[gi].parent = host
@@ -211,7 +211,7 @@ namespace mg_game {
     fn bullet_item { mut stage: Stage, mut sc: scene::Scene, mut w: world::World, mut dev: gpu::Device, slot: usize, name: resref::ResRef } -> !?usize {
         let mut i: usize = 0
         while i < stage.count {
-            if stage.items[i].kind == ItemKind::bullet and stage.items[i].slot == @as(i32, slot) and resref::eq{ a = stage.items[i].name, b = name } { return i }
+            if stage.items[i].kind == ItemKind::bullet and stage.items[i].slot == slot and resref::eq{ a = stage.items[i].name, b = name } { return i }
             i = i + 1
         }
         let mut copy = name
@@ -258,11 +258,11 @@ namespace mg_game {
                 let n = mg::slot_of{ run, id = it.object } ifnull { continue }
                 it.instance = mg::part_matrix{ run, n, rotating = it.rotating }
             } else if it.kind == ItemKind::gun {
-                let parent = &stage.items[@as(usize, it.parent)]
+                let parent = &stage.items[it.parent]
                 let pp = scene::part_at{ sc, i = parent.part }
-                it.instance = math::mat4::mul{ a = parent.instance, b = pp.pose.world[@as(usize, it.node)] }
+                it.instance = math::mat4::mul{ a = parent.instance, b = pp.pose.world[it.node] }
             } else {
-                it.instance = bullet_matrix{ b = &run.bullets[@as(usize, it.slot)] }
+                it.instance = bullet_matrix{ b = &run.bullets[it.slot] }
             }
         }
     }
@@ -316,7 +316,7 @@ namespace mg_game {
                 render::add_emitter{ &frame, emitter = render::Emitter{
                     view, texture = em.texture, blend = look.blend, grid_x = emitter.x_grid, grid_y = emitter.y_grid,
                     facing = look.facing, axis = look.axis, transform = node_world, first = 0, count = 0, effect = true,
-                    fog = true, sort = @as(i32, emitter.render_order),
+                    fog = true, sort = emitter.render_order,
                 }, particles = em.out[..@as(usize, n)] }
             }
         }
@@ -386,7 +386,7 @@ namespace mg_game {
             let bl = run.bullets[s]
             let mut k: usize = 0
             while k < stage.count {
-                if stage.items[k].kind == ItemKind::bullet and stage.items[k].slot == @as(i32, s) { stage.items[k].visible = false }
+                if stage.items[k].kind == ItemKind::bullet and stage.items[k].slot == s { stage.items[k].visible = false }
                 k = k + 1
             }
             if bl.live and not resref::is_empty{ r = bl.model } {

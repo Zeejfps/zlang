@@ -192,7 +192,7 @@ namespace dlg {
         // the original's check is off by one there).
         i = 0
         while i < d.starting.len {
-            if @as(usize, d.starting[i].index) >= d.entries.len { return bad_link }
+            if d.starting[i].index >= d.entries.len { return bad_link }
             i = i + 1
         }
         i = 0
@@ -200,7 +200,7 @@ namespace dlg {
             let ls = d.entries[i].links
             let mut k: usize = 0
             while k < ls.len {
-                if @as(usize, ls[k].index) >= d.replies.len { return bad_link }
+                if ls[k].index >= d.replies.len { return bad_link }
                 k = k + 1
             }
             i = i + 1
@@ -210,7 +210,7 @@ namespace dlg {
             let ls = d.replies[i].links
             let mut k: usize = 0
             while k < ls.len {
-                if @as(usize, ls[k].index) > d.entries.len { return bad_link }
+                if ls[k].index > d.entries.len { return bad_link }
                 k = k + 1
             }
             i = i + 1

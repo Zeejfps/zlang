@@ -231,8 +231,8 @@ namespace bwm {
             let face = i32_at{ bytes, at = at + 24 }
             let left = i32_at{ bytes, at = at + 36 }
             let right = i32_at{ bytes, at = at + 40 }
-            let leaf_ok = face >= 0 and @as(usize, face) < nf
-            let interior_ok = face == -1 and left >= 0 and @as(usize, left) < nn and right >= 0 and @as(usize, right) < nn
+            let leaf_ok = face >= 0 and face < nf
+            let interior_ok = face == -1 and left >= 0 and left < nn and right >= 0 and right < nn
             if not leaf_ok and not interior_ok { return bad_index{ table = Table::nodes, row = @as(u32, i) } }
             // The stored boxes are replaced below, by refitting or rebuilding.
             nodes[i] = Node{
@@ -255,7 +255,7 @@ namespace bwm {
             let mut k: usize = 0
             while k < 3 {
                 let a = i32_at{ bytes, at = adjacency_off + i * 12 + k * 4 }
-                if a < -1 or (a >= 0 and @as(usize, a) >= 3 * nw) { return bad_index{ table = Table::adjacency, row = @as(u32, i) } }
+                if a < -1 or (a >= 0 and a >= 3 * nw) { return bad_index{ table = Table::adjacency, row = @as(u32, i) } }
                 adjacency[i][k] = a
                 k = k + 1
             }
@@ -270,7 +270,7 @@ namespace bwm {
         while i < ne {
             let edge = i32_at{ bytes, at = perimeter_off + i * 8 }
             let transition = i32_at{ bytes, at = perimeter_off + i * 8 + 4 }
-            if edge < 0 or @as(usize, edge) >= 3 * nf or transition < -1 { return bad_index{ table = Table::perimeter, row = @as(u32, i) } }
+            if edge < 0 or edge >= 3 * nf or transition < -1 { return bad_index{ table = Table::perimeter, row = @as(u32, i) } }
             perimeter[i] = Perimeter{ edge = @as(u32, edge), transition }
             // An edge listed twice keeps its first row.
             if edge_perimeter[edge] == -1 { edge_perimeter[edge] = @as(i32, i) }
@@ -426,7 +426,7 @@ namespace bwm {
         let mut lo: i64 = 0
         let mut hi = @as(i64, items.len) - 1
         while lo < hi {
-            let pivot = along{ v = centers[items[@as(usize, (lo + hi) / 2)]], axis }
+            let pivot = along{ v = centers[items[(lo + hi) / 2]], axis }
             let mut i = lo
             let mut j = hi
             while i <= j {
@@ -579,7 +579,7 @@ namespace bwm {
             let mut f: usize = 0
             while f < w.faces.len {
                 let t = hit_face{ w, face = f, ray, max_t = best_t, stops }
-                if t != null and (not found or t < best_t or @as(u32, f) < best_face) {
+                if t != null and (not found or t < best_t or f < best_face) {
                     best_face = @as(u32, f)
                     best_t = t
                     found = true

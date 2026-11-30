@@ -20,7 +20,7 @@ namespace paths {
     }
 
     fn point_at { w: *world::World, g: pth::Graph, i: u32, near_z: f32 } -> math::Vec3 {
-        let p = g.points[@as(usize, i)]
+        let p = g.points[i]
         let mut z = near_z
         let f = walkmap::floor{ m = &w.walk, x = p.x, y = p.y, z = near_z + 2.0 }
         if f != null { z = f.z }
@@ -86,7 +86,7 @@ namespace paths {
                 let b = @as(u32, best)
                 let p = point_at{ w = &w, g, i = b, near_z = at.z }
                 if (if goal { clear_from_goal{ w = &w, a = at, b = p } } else { clear{ w = &w, a = at, b = p } }) { return b }
-                tried[@as(usize, best)] = true
+                tried[best] = true
             }
             k = k + 1
         }
@@ -237,8 +237,8 @@ namespace paths {
         list::push{ list = chain, item = node } iferr { return false }
         let depth = chain.len
         if node == st.goal { return true }
-        let p = st.g.points[@as(usize, node)]
-        let q = st.g.points[@as(usize, st.goal)]
+        let p = st.g.points[node]
+        let q = st.g.points[st.goal]
         let h = libm::sqrtf{ x = (p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y) }
         let k = @as(usize, node)
         if h > left or (st.best_g[k] < FAR and (st.best_g[k] < cost or left <= st.best_left[k])) {
@@ -259,10 +259,10 @@ namespace paths {
         while j < links.len and count < 32 {
             let b = links[j]
             j = j + 1
-            if b == node or @as(usize, b) >= st.g.points.len { continue }
-            let pb = st.g.points[@as(usize, b)]
+            if b == node or b >= st.g.points.len { continue }
+            let pb = st.g.points[b]
             if walkmap::placeable_near{ m = &w.walk, ax = p.x, ay = p.y, bx = pb.x, by = pb.y } {
-                if meets_placeable{ w = &w, g = st.g, zs = st.zs, a = k, b = @as(usize, b), near_z = st.near_z } { continue }
+                if meets_placeable{ w = &w, g = st.g, zs = st.zs, a = k, b = b, near_z = st.near_z } { continue }
             }
             let c = link_cost{ w = &w, mover = st.mover, a = p, b = pb, z = st.near_z }
             let hb = libm::sqrtf{ x = (pb.x - q.x) * (pb.x - q.x) + (pb.y - q.y) * (pb.y - q.y) }

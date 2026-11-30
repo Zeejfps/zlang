@@ -26,7 +26,7 @@ namespace chargen {
         let t = &st.tut
         if not t.on or not t.allowed or t.box.panel != 0 or id < 0 or id >= 43 { return }
         let bit = @trunc(u8, 1 << @as(u32, id % 8))
-        if (t.shown[@as(usize, id / 8)] & bit) != 0 { return }
+        if (t.shown[id / 8] & bit) != 0 { return }
         if t.table == null {
             let bytes = res::load{ &fs, rm = g.rm, name = "tutorial", kind = restype::Type::twoda, realloc = heap::alloc, heap = st.heap } iferr { null }
             let b = bytes ifnull { return }
@@ -37,7 +37,7 @@ namespace chargen {
         let b = gui::open_tutorial_box{ &g, &fs, &dev, t = table, id } iferr { return }
         if b.panel == 0 { return }
         t.box = b
-        t.shown[@as(usize, id / 8)] = t.shown[@as(usize, id / 8)] | bit
+        t.shown[id / 8] = t.shown[id / 8] | bit
     }
 
     // The box's events: OK, Enter or Escape turn the page, or close it after the last (no action follows

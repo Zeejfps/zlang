@@ -113,7 +113,7 @@ namespace journal_panel {
             return true
         }
         if slice::eq_bytes{ a = ev.tag, b = "BTN_SORT" } {
-            let list: usize = if s.completed { 1 } else { 0 }
+            let list: usize = @as(_, s.completed)
             s.sort[list] = (s.sort[list] + 1) % SORT_COUNT
             gui::play_sound{ &g, n = 1 }
             refill{ &s, &g, &w, panel } iferr err{ error } {
@@ -256,12 +256,12 @@ namespace journal_panel {
 
     // The title "<list> - <sort>" and the two buttons that offer the other list and the next sort.
     fn set_titles { mut s: State, mut g: gui::Gui, mut w: world::World, panel: u32 } -> ! {
-        let list: usize = if s.completed { 1 } else { 0 }
+        let list: usize = @as(_, s.completed)
         let sort = s.sort[list]
         let here = world::string_by_strref{ w = &w, strref = if s.completed { COMPLETED_STRREF } else { ACTIVE_STRREF } }
         let there = if s.completed { ACTIVE_STRREF } else { COMPLETED_STRREF }
-        let sort_name = world::string_by_strref{ w = &w, strref = SORT_NAMES[@as(usize, sort)] }
-        let next_name = world::string_by_strref{ w = &w, strref = SORT_NAMES[@as(usize, (sort + 1) % SORT_COUNT)] }
+        let sort_name = world::string_by_strref{ w = &w, strref = SORT_NAMES[sort] }
+        let next_name = world::string_by_strref{ w = &w, strref = SORT_NAMES[(sort + 1) % SORT_COUNT] }
         let sort_word = world::string_by_strref{ w = &w, strref = SORT_STRREF }
         let mut b = utf8::Builder(heap::Heap){ bytes = list::new(u8, heap::Heap){ realloc = heap::alloc, heap = w.heap } }
         defer list::free{ list = &b.bytes }
@@ -277,20 +277,20 @@ namespace journal_panel {
     // entry its state names. Looking at a quest ends its being new.
     fn show_quest { mut s: State, mut g: gui::Gui, mut w: world::World, panel: u32, row: i32 } -> ! {
         let jrl = s.jrl ifnull { return }
-        if row < 0 or @as(usize, row) >= s.view.count {
+        if row < 0 or row >= s.view.count {
             return try journal::show_text{ &g, panel, tag = "LBL_ITEM_DESCRIPTION", text = "" }
         }
-        let r = s.view.rows[@as(usize, row)]
+        let r = s.view.rows[row]
         s.seen[r.quest] = true
         let mut b = utf8::Builder(heap::Heap){ bytes = list::new(u8, heap::Heap){ realloc = heap::alloc, heap = w.heap } }
         defer list::free{ list = &b.bytes }
-        if r.planet >= 0 and @as(usize, r.planet) < s.planet_count {
-            let p = try text_of{ &g, strref = s.planets[@as(usize, r.planet)] }
+        if r.planet >= 0 and r.planet < s.planet_count {
+            let p = try text_of{ &g, strref = s.planets[r.planet] }
             defer gui::free_string{ &g, s = p }
             if p.len > 0 { try utf8::push_fmt{ &b, text = @fmt("{}:\n", p) } }
         }
         if r.entry != NO_ENTRY {
-            let t = try text_of{ &g, strref = jrl.entries[@as(usize, r.entry)].text }
+            let t = try text_of{ &g, strref = jrl.entries[r.entry].text }
             defer gui::free_string{ &g, s = t }
             try utf8::push_fmt{ &b, text = @fmt("{}", t) }
         }

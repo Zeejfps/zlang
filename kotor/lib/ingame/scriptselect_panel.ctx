@@ -99,7 +99,7 @@ namespace scriptselect_panel {
 
     // The description of row `row` in LB_DESC (empty for none).
     fn show_row { mut s: State, mut g: gui::Gui, mut w: world::World, row: i32 } -> ! {
-        let text = if row >= 0 and @as(usize, row) < s.count { sheet::tlk_text{ w = &w, strref = s.desc[@as(usize, row)] } } else { "" }
+        let text = if row >= 0 and row < s.count { sheet::tlk_text{ w = &w, strref = s.desc[row] } } else { "" }
         try gui::set_list_text{ &g, panel = s.panel, tag = DESC, text }
     }
 
@@ -115,12 +115,12 @@ namespace scriptselect_panel {
     // Row `row` is chosen: its aistate becomes the creature's AI state (HandleInputEvent 0x006e9bc0),
     // and the panel closes. A row that does not exist changes nothing.
     fn choose { mut s: State, mut g: gui::Gui, mut w: world::World, row: i32 } {
-        if row >= 0 and @as(usize, row) < s.count {
+        if row >= 0 and row < s.count {
             if let c = hud::creature_of{ w = &w, id = s.who } {
                 if w.log.combat {
-                    io::print_fmt{ io = &w.io, text = @fmt("ai style: {} {} -> {}\n", hud::name_of{ w = &w, id = s.who }, c.ai_style, s.aistate[@as(usize, row)]) }
+                    io::print_fmt{ io = &w.io, text = @fmt("ai style: {} {} -> {}\n", hud::name_of{ w = &w, id = s.who }, c.ai_style, s.aistate[row]) }
                 }
-                c.ai_style = s.aistate[@as(usize, row)]
+                c.ai_style = s.aistate[row]
             }
         }
         close{ &s, &g, &w }

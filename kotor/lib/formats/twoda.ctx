@@ -152,7 +152,7 @@ namespace twoda {
         p = p + 4
         let labels_at = p
         let mut r: usize = 0
-        while r < @as(usize, nrows) {
+        while r < nrows {
             p = skip_name{ data, p } ifnull { return truncated }
             r = r + 1
         }

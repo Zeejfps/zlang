@@ -31,8 +31,8 @@ namespace ctl {
     }
 
     fn set_style { mut ctl: Control, t: twoda::Table, row: u32 } {
-        ctl.min_turn = twoda::get_float{ t, row = @as(usize, row), column = "minturnrate" } ifnull 150.0
-        ctl.max_turn = twoda::get_float{ t, row = @as(usize, row), column = "maxturnrate" } ifnull 1500.0
+        ctl.min_turn = twoda::get_float{ t, row = row, column = "minturnrate" } ifnull 150.0
+        ctl.max_turn = twoda::get_float{ t, row = row, column = "maxturnrate" } ifnull 1500.0
     }
 
     // Gives up a creature the keys were moving: standing, unless an action has it now.

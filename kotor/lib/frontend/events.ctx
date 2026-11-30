@@ -33,7 +33,7 @@ namespace frontend {
                 r = r + 1
             }
             if best < 0 { break }
-            taken[@as(usize, best)] = true
+            taken[best] = true
             let row = @as(usize, best)
             let strref = @as(u32, twoda::get_int{ t, row, column = "strrefname" } ifnull 0)
             let title = try gui::tlk_text{ &g, strref }
@@ -56,8 +56,8 @@ namespace frontend {
         defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = fe.heap, mem = bytes, count = 0 }
         let t = twoda::parse{ data = bytes, realloc = heap::alloc, heap = fe.heap } iferr { return 0 }
         defer twoda::free{ t, realloc = heap::alloc, heap = fe.heap }
-        if row < 0 or @as(usize, row) >= twoda::rows{ t } { return 0 }
-        return copy_into{ dst = into, src = t.labels[@as(usize, row)] }
+        if row < 0 or row >= twoda::rows{ t } { return 0 }
+        return copy_into{ dst = into, src = t.labels[row] }
     }
 
     // ---- Load Game and Save Game (saveload.gui)
@@ -157,8 +157,8 @@ namespace frontend {
 
     // Shows the details of the highlighted save: area, time, party and the screenshot.
     fn show_save { mut fe: Front, mut g: gui::Gui, mut fs: Fs, mut dev: gpu::Device, panel: u32, row: i32, for_save: bool } -> ! {
-        if row < 0 or @as(usize, row) >= fe.saves.count { return }
-        let e = fe.saves.entries[@as(usize, row)]
+        if row < 0 or row >= fe.saves.count { return }
+        let e = fe.saves.entries[row]
         gui::set_enabled{ &g, panel, tag = "BTN_SAVELOAD", enabled = for_save or not e.corrupt }
         // The original's Delete is never disabled; ours is for the install's saves, which it must
         // not remove. New Slot keeps it, as in the original: 1592 is asked, and nothing is there.
@@ -227,8 +227,8 @@ namespace frontend {
     // Continue with load?" (32155) and loads on Yes.
     fn begin_load { mut fe: Front, mut g: gui::Gui, mut fs: Fs, mut dev: gpu::Device, row: i32 } -> Outcome {
         let out = load_outcome{ &fe, row }
-        if row < 0 or @as(usize, row) >= fe.saves.count { return out }
-        let e = fe.saves.entries[@as(usize, row)]
+        if row < 0 or row >= fe.saves.count { return out }
+        let e = fe.saves.entries[row]
         if e.corrupt or e.new_slot { return out }
         if not fe.in_game { return out }
         if fe.depth >= 10 { return Outcome::running }
@@ -242,8 +242,8 @@ namespace frontend {
     }
 
     fn load_outcome { fe: *Front, row: i32 } -> Outcome {
-        if row < 0 or @as(usize, row) >= fe.saves.count { return Outcome::running }
-        let e = fe.saves.entries[@as(usize, row)]
+        if row < 0 or row >= fe.saves.count { return Outcome::running }
+        let e = fe.saves.entries[row]
         if e.corrupt or e.new_slot { return Outcome::running }
         return Outcome::load_game{ folder = e.path, folder_len = e.path_len }
     }
@@ -275,8 +275,8 @@ namespace frontend {
     // "Are you sure you want to overwrite the save game?" (1591); Yes asks for the name starting
     // with the save's own, and the game is then written over that save (save::save_over).
     fn begin_save_name { mut fe: Front, mut g: gui::Gui, mut fs: Fs, mut dev: gpu::Device, row: i32 } {
-        if row < 0 or @as(usize, row) >= fe.saves.count { return }
-        let e = fe.saves.entries[@as(usize, row)]
+        if row < 0 or row >= fe.saves.count { return }
+        let e = fe.saves.entries[row]
         if e.new_slot {
             make_default_name{ &fe }
             fe.pick_slot = -1
@@ -302,7 +302,7 @@ namespace frontend {
     // this saved game?" (1592) for the row whose details are shown, the hilighted one.
     fn ask_delete { mut fe: Front, mut g: gui::Gui, mut fs: Fs, mut dev: gpu::Device } -> ! {
         let row = fe.shown_row
-        if row < 0 or @as(usize, row) >= fe.saves.count or not fe.saves.entries[@as(usize, row)].ours { return }
+        if row < 0 or row >= fe.saves.count or not fe.saves.entries[row].ours { return }
         if fe.depth >= 10 { return }
         let text = try gui::tlk_text{ &g, strref = 1592 }
         defer gui::free_string{ &g, s = text }
@@ -321,8 +321,8 @@ namespace frontend {
         if under.screen != SCR_LOAD and under.screen != SCR_SAVE { return }
         let row = fe.pick_delete
         fe.pick_delete = -1
-        if row < 0 or @as(usize, row) >= fe.saves.count { return }
-        let e = fe.saves.entries[@as(usize, row)]
+        if row < 0 or row >= fe.saves.count { return }
+        let e = fe.saves.entries[row]
         if not e.new_slot {
             _ = delete_save{ &fs, scratch = &g.cache.scratch, own = fe.own_saves[..fe.own_saves_len], install = fe.saves_dir[..fe.saves_dir_len], e = &e }
         }
@@ -588,7 +588,7 @@ namespace frontend {
             fe.display_pending = true
         } else if slice::eq_bytes{ a = base, b = "BTN_EAX" } {
             s.eax = not s.eax
-            try show_choice{ &g, panel, tag = "BTN_EAX", which = CH_EAX, v = if s.eax { 1 } else { 0 } }
+            try show_choice{ &g, panel, tag = "BTN_EAX", which = CH_EAX, v = @as(_, s.eax) }
         }
     }
 
@@ -766,8 +766,8 @@ namespace frontend {
         if screen == SCR_RESOLUTION {
             if ev.kind == gui::EventKind::row_activated or (ev.kind == gui::EventKind::activate and tag_is{ ev, tag = "BTN_OK" }) {
                 let row = gui::list_selected{ &g, panel, tag = "LB_RESOLUTIONS" }
-                if row >= 0 and @as(usize, row) < fe.row_count {
-                    let m = fe.rows[@as(usize, row)]
+                if row >= 0 and row < fe.row_count {
+                    let m = fe.rows[row]
                     fe.settings.width = m.width
                     fe.settings.height = m.height
                     // The refresh rate is a full-screen choice; the other modes follow the display's.

@@ -102,7 +102,7 @@ namespace ingame {
         ui.menu_panel = panel
         ui.top_panel = bar
         place_bar{ &ui, panel = bar }
-        gui::set_focus{ &ui.g, panel = bar, tag = TAB_TAGS[@as(usize, n)] }
+        gui::set_focus{ &ui.g, panel = bar, tag = TAB_TAGS[n] }
         fill_panel{ &ui, &w, &dev, n, panel }
         // Menus pause the game (gameloop.md 6): the clock stops, the world still ticks.
         clock::set_pause{ c = &w.clock, bit = clock::PAUSE_MENU, on = true }

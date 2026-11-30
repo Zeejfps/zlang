@@ -43,7 +43,7 @@ namespace dlgview {
             }
             match node {
                 some{ value } => {
-                    let m = part.pose.world[@as(usize, value)]
+                    let m = part.pose.world[value]
                     let local = math::mat4::get_translation{ m }
                     // A cutscene's stunt body is drawn at the origin and its animation carries it through the
                     // area: the head hook is already where the eyes are (the object's place is where the
@@ -122,7 +122,7 @@ namespace dlgview {
     // The pull-back of the speaker's animation (dialoganimations.2da cu_pb_range) for a close-up.
     fn pull_back_of { w: *world::World, number: u32 } -> f32 {
         if number < 10000 { return 0.0 }
-        return twoda::get_float{ t = w.tables.dialoganimations, row = @as(usize, number - 10000), column = "cu_pb_range" } ifnull 0.0
+        return twoda::get_float{ t = w.tables.dialoganimations, row = number - 10000, column = "cu_pb_range" } ifnull 0.0
     }
 
     // What the line asks the camera for (9.1): the cutscene's camera model first, whatever the

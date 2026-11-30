@@ -90,8 +90,8 @@ namespace walkmap {
     }
 
     fn set_active { mut m: Map, index: i32, active: bool } {
-        if index < 0 or @as(usize, index) >= m.placed.len { return }
-        list::items{ list = m.placed }[@as(usize, index)].active = active
+        if index < 0 or index >= m.placed.len { return }
+        list::items{ list = m.placed }[index].active = active
     }
 
     // The highest walkable floor under (x, y) no higher than z + STEP_UP, searching the rooms in
@@ -254,7 +254,7 @@ namespace walkmap {
             let mut inside = false
             let mut k: usize = 0
             while k < near_count {
-                let box = boxes[@as(usize, near[k])]
+                let box = boxes[near[k]]
                 if x >= box.lo.x - BOX_SLACK and x <= box.hi.x + BOX_SLACK and y >= box.lo.y - BOX_SLACK and y <= box.hi.y + BOX_SLACK { inside = true }
                 k = k + 1
             }
@@ -265,7 +265,7 @@ namespace walkmap {
                 let z = if found != null { found.z } else { hint }
                 k = 0
                 while k < near_count {
-                    if over_blocking_face{ w = &placed[@as(usize, near[k])].mesh, walkable = m.walkable, x, y, z, mesh_lo = boxes[@as(usize, near[k])].lo.z, mesh_hi = boxes[@as(usize, near[k])].hi.z } { return true }
+                    if over_blocking_face{ w = &placed[near[k]].mesh, walkable = m.walkable, x, y, z, mesh_lo = boxes[near[k]].lo.z, mesh_hi = boxes[near[k]].hi.z } { return true }
                     k = k + 1
                 }
             }
@@ -312,8 +312,8 @@ namespace walkmap {
             if off {
                 // The floor face under the last good point, and its border the walk crosses.
                 let f = floor{ m, x = good.x, y = good.y, z = good.z } ifnull { return null }
-                let mesh = list::items{ list = m.rooms }[@as(usize, f.room)].mesh ifnull { return null }
-                return crossed_edge{ c = bwm::face_corners{ w = mesh, face = @as(usize, f.face) }, a = good, b = p }
+                let mesh = list::items{ list = m.rooms }[f.room].mesh ifnull { return null }
+                return crossed_edge{ c = bwm::face_corners{ w = mesh, face = f.face }, a = good, b = p }
             }
             let here = math::Vec3{ x = p.x, y = p.y, z = fz }
             if blocked{ m, x = p.x, y = p.y, z = here.z } {
@@ -411,7 +411,7 @@ namespace walkmap {
         let mut inside: [48]bool
         let mut k0: usize = 0
         while k0 < near_count {
-            inside[k0] = leave and not too_many and over_blocking_face{ w = &placed[@as(usize, near[k0])].mesh, walkable = m.walkable, x = from.x, y = from.y, z = from.z, mesh_lo = boxes[@as(usize, near[k0])].lo.z, mesh_hi = boxes[@as(usize, near[k0])].hi.z }
+            inside[k0] = leave and not too_many and over_blocking_face{ w = &placed[near[k0]].mesh, walkable = m.walkable, x = from.x, y = from.y, z = from.z, mesh_lo = boxes[near[k0]].lo.z, mesh_hi = boxes[near[k0]].hi.z }
             k0 = k0 + 1
         }
         let mut z = from.z
@@ -433,7 +433,7 @@ namespace walkmap {
             } else {
                 let mut k: usize = 0
                 while k < near_count {
-                    if over_blocking_face{ w = &placed[@as(usize, near[k])].mesh, walkable = m.walkable, x, y, z = here_z, mesh_lo = boxes[@as(usize, near[k])].lo.z, mesh_hi = boxes[@as(usize, near[k])].hi.z } {
+                    if over_blocking_face{ w = &placed[near[k]].mesh, walkable = m.walkable, x, y, z = here_z, mesh_lo = boxes[near[k]].lo.z, mesh_hi = boxes[near[k]].hi.z } {
                         if not inside[k] { return null }
                     } else {
                         inside[k] = false

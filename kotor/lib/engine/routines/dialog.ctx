@@ -11,7 +11,7 @@ namespace rt_dlg {
         else if routine == nwscript::ActionPauseConversation { try pause_conversation{ &w, &vm } }
         else if routine == nwscript::ActionResumeConversation { try resume_conversation{ &w, &vm } }
         else if routine == nwscript::GetIsInConversation { try get_is_in_conversation{ &w, &vm, argc } }
-        else if routine == nwscript::GetIsConversationActive { try nwvm::push_int{ &vm, v = if w.conversation.pending or w.conversation.active { 1 } else { 0 } } }
+        else if routine == nwscript::GetIsConversationActive { try nwvm::push_int{ &vm, v = @as(_, w.conversation.pending or w.conversation.active) } }
         else if routine == nwscript::GetLastConversation { try get_last_conversation{ &w, &vm } }
         else if routine == nwscript::EventConversation { try event_conversation{ &w, &vm } }
         else if routine == nwscript::BarkString { try bark_string{ &w, &vm, argc } }
@@ -48,7 +48,7 @@ namespace rt_dlg {
         let other = try nwarg::object{ &vm, routine, argc, i = 1 }
         let me = self_of{ vm = &vm }
         let ok = dlg::begin{ &w, &vm, self = me, name, other_arg = other }
-        try nwvm::push_int{ &vm, v = if ok { 1 } else { 0 } }
+        try nwvm::push_int{ &vm, v = @as(_, ok) }
     }
 
     // void ActionPauseConversation(): at once, on a commandable, living OBJECT_SELF (4.10).
@@ -67,7 +67,7 @@ namespace rt_dlg {
     // int GetIsInConversation(object oObject)
     fn get_is_in_conversation { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
         let id = try nwarg::object{ &vm, routine = nwscript::GetIsInConversation, argc, i = 0 }
-        try nwvm::push_int{ &vm, v = if dlg::is_participant{ s = &w.conversation, id } { 1 } else { 0 } }
+        try nwvm::push_int{ &vm, v = @as(_, dlg::is_participant{ s = &w.conversation, id }) }
     }
 
     // string GetLastConversation()
@@ -132,7 +132,7 @@ namespace rt_dlg {
                 if not seen.seen and d >= 10.0 { continue }
             } else if not seen.heard { continue }
             let mut k: usize = 0
-            while k < @as(usize, c.listen_count) {
+            while k < c.listen_count {
                 let pattern = c.listen_text[k][0..@as(usize, c.listen_len[k])]
                 k = k + 1
                 if not glob{ pattern, text } { continue }

@@ -256,7 +256,7 @@ namespace rules {
     // SANCTUARY effect.
     fn combat_is_hidden_from { atk: *Creature, def: *Creature } -> bool {
         let mut i: usize = 0
-        while i < @as(usize, atk.nfx) {
+        while i < atk.nfx {
             let e = &atk.fx[i]
             i = i + 1
             if e.kind != fx::INVISIBILITY { continue }
@@ -335,7 +335,7 @@ namespace rules {
         let mut deflect = def.stats.ac_deflection_bonus
         let mut shield_down = 0
         let mut i: usize = 0
-        while i < @as(usize, def.nfx) {
+        while i < def.nfx {
             let e = &def.fx[i]
             i = i + 1
             let up = e.kind == fx::AC_INCREASE
@@ -432,7 +432,7 @@ namespace rules {
         }
         r.bab = def.stats.bab
         let mut i: usize = 0
-        while i < @as(usize, def.nfx) {
+        while i < def.nfx {
             let e = &def.fx[i]
             i = i + 1
             // a script's constructor stores the amount in int0, an item property in int1 (int0 is

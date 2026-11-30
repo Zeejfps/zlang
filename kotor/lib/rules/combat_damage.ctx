@@ -121,7 +121,7 @@ namespace rules {
         let mut nup: usize = 0
         let mut ndn: usize = 0
         let mut i: usize = 0
-        while i < @as(usize, atk.nfx) {
+        while i < atk.nfx {
             let e = &atk.fx[i]
             i = i + 1
             let is_up = e.kind == fx::DAMAGE_INCREASE
@@ -465,8 +465,8 @@ namespace rules {
     struct CombatEffects { len: i32, items: [MAX_COMBAT_FX]CombatEffect }
 
     fn combat_push_effect { mut out: CombatEffects, to_attacker: bool, e: Effect } {
-        if @as(usize, out.len) >= MAX_COMBAT_FX { return }
-        out.items[@as(usize, out.len)] = CombatEffect{ to_attacker, effect = e }
+        if out.len >= MAX_COMBAT_FX { return }
+        out.items[out.len] = CombatEffect{ to_attacker, effect = e }
         out.len = out.len + 1
     }
 
@@ -486,7 +486,7 @@ namespace rules {
                 e.ints[3] = 1
                 e.ints[4] = 1
                 fx::set_creator{ e = &e, creator, spell_id = -1 }
-                out.items[@as(usize, out.len)] = e
+                out.items[out.len] = e
                 out.len = out.len + 1
             }
             s = s + 1
@@ -529,8 +529,8 @@ namespace rules {
         let mut rounds = 0
         if param1 == 1 {
             let t_dur = raw_table{ tables, which = Tab::iprp_onhitdur }
-            chance = cell_int{ t = t_dur, row = @as(usize, p.param1_value), col = "effectchance", dflt = 0 }
-            rounds = cell_int{ t = t_dur, row = @as(usize, p.param1_value), col = "durationrounds", dflt = 0 }
+            chance = cell_int{ t = t_dur, row = p.param1_value, col = "effectchance", dflt = 0 }
+            rounds = cell_int{ t = t_dur, row = p.param1_value, col = "durationrounds", dflt = 0 }
         }
         let t_dc = raw_table{ tables, which = Tab::iprp_onhitdc }
         let dc = cell_int{ t = t_dc, row = @as(usize, p.cost_value), col = "value", dflt = 20 }
@@ -569,11 +569,11 @@ namespace rules {
         } else if sub == 5 {
             e = fx::make_slow{}
         } else if sub == 6 {
-            e = fx::make_ability_decrease{ ability = @as(i32, p.param1_value), amount = 1 }
+            e = fx::make_ability_decrease{ ability = p.param1_value, amount = 1 }
         } else if sub == 7 {
-            e = fx::make_poison{ poison_row = @as(i32, p.param1_value) }
+            e = fx::make_poison{ poison_row = p.param1_value }
         } else {
-            if sub == 8 and (not vs.valid or vs.race != @as(i32, p.param1_value)) { return }
+            if sub == 8 and (not vs.valid or vs.race != p.param1_value) { return }
             e = fx::make_death{ spectacular = false, feedback = true }
         }
         if sub <= 5 {
@@ -631,7 +631,7 @@ namespace rules {
                 fx::set_creator{ e = &s, creator = sit.attacker_id, spell_id = -1 }
                 if immune_to_effect{ tables, c = &def, e = &s, vs } == 0 {
                     out.stun_tried = true
-                    let dc = atk.stats.level + atk.stats.abil_mod[@as(usize, ability)]
+                    let dc = atk.stats.level + atk.stats.abil_mod[ability]
                     out.stun_save = saving_throw{ c = &def, which = save::FORT, dc, save_type = 0, vs, force_power = false, rng = &rng }
                     if out.stun_save.result == 0 { combat_push_effect{ out = &out.effects, to_attacker = false, e = s } }
                 }
@@ -653,7 +653,7 @@ namespace rules {
             if weapon != null {
                 let list = weapon_on_hit_properties{ item = weapon }
                 let mut k: usize = 0
-                while k < @as(usize, list.len) {
+                while k < list.len {
                     combat_roll_on_hit_property{ tables, &rng, def = &def, creator = sit.attacker_id, p = list.items[k], vs, out = &out.effects }
                     k = k + 1
                 }

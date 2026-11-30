@@ -49,7 +49,7 @@ namespace dlgview {
             return
         }
         let p = scene::part_at{ sc = &sc, i = v.camera_model.part }
-        let world_m = p.pose.world[@as(usize, v.camera_model.node)]
+        let world_m = p.pose.world[v.camera_model.node]
         let fov = if v.fov > 0.0 { v.fov } else { dlgcam::FOV }
         v.rig = dlgcam::node_rig{ world = world_m, fov }
         v.have_rig = true

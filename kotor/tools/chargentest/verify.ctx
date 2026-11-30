@@ -76,8 +76,8 @@ fn verify_player { mut io: Io, mut fs: Fs, heap: *mut heap::Heap, rm: res::Manag
     check{ &io, &r, what = "class level", got = c.classes[0].level, want = 1 }
     check{ &io, &r, what = "level history records", got = c.nhistory, want = 1 }
     check{ &io, &r, what = "race (human)", got = c.race, want = 6 }
-    check{ &io, &r, what = "is the player", got = if c.is_pc and c.pc_rules { 1 } else { 0 }, want = 1 }
-    check{ &io, &r, what = "class is soldier, scout or scoundrel", got = if class >= 0 and class <= 2 { 1 } else { 0 }, want = 1 }
+    check{ &io, &r, what = "is the player", got = @as(_, c.is_pc and c.pc_rules), want = 1 }
+    check{ &io, &r, what = "class is soldier, scout or scoundrel", got = @as(_, class >= 0 and class <= 2), want = 1 }
     check{ &io, &r, what = "experience", got = c.xp, want = 0 }
     check{ &io, &r, what = "good-evil", got = c.good_evil, want = 50 }
     let portrait = @as(i32, gff::get_number{ doc, s = gff::ROOT, label = "PortraitId" } ifnull -1)
@@ -89,13 +89,13 @@ fn verify_player { mut io: Io, mut fs: Fs, heap: *mut heap::Heap, rm: res::Manag
     let sound = @as(i32, gff::get_number{ doc, s = gff::ROOT, label = "SoundSetFile" } ifnull -1)
     check{ &io, &r, what = "sound set", got = sound, want = if c.gender == 1 { 83 } else { 85 } }
     let first = gff::get_locstring{ doc, s = gff::ROOT, label = "FirstName" } ifnull gff::LocString{ strref = -1, count = 0, body = slice::empty(u8){} }
-    check{ &io, &r, what = "name given", got = if first.count > 0 { 1 } else { 0 }, want = 1 }
+    check{ &io, &r, what = "name given", got = @as(_, first.count > 0), want = 1 }
 
     io::print_fmt{ &io, text = @fmt(" abilities\n") }
     let mut spent: i32 = 0
     let mut i: usize = 0
     while i < 6 {
-        check{ &io, &r, what = "score within 8..18", got = if c.abil[i] >= 8 and c.abil[i] <= 18 { 1 } else { 0 }, want = 1 }
+        check{ &io, &r, what = "score within 8..18", got = @as(_, c.abil[i] >= 8 and c.abil[i] <= 18), want = 1 }
         spent = spent + buy_cost{ score = c.abil[i] }
         i = i + 1
     }
@@ -179,7 +179,7 @@ fn verify_player { mut io: Io, mut fs: Fs, heap: *mut heap::Heap, rm: res::Manag
             check{ &io, &r, what = "recommended skill ranks", got = c.skills[k], want = want[k] }
             k = k + 1
         }
-        check{ &io, &r, what = "recommended feat", got = if rules::has_feat{ c = &c, feat = quick_feat[cx] } { 1 } else { 0 }, want = 1 }
+        check{ &io, &r, what = "recommended feat", got = @as(_, rules::has_feat{ c = &c, feat = quick_feat[cx] }), want = 1 }
         let sc: [6]i32 = [16, 14, 14, 10, 12, 10]
         let sct: [6]i32 = [12, 16, 12, 14, 12, 10]
         let scd: [6]i32 = [10, 16, 10, 14, 12, 14]

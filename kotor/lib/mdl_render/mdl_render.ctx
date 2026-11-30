@@ -158,7 +158,7 @@ namespace mdl_render {
             s.bones = skin.bones
         }
         let dangly = mesh.dangly
-        if dangly != null and dangly.constraints.len == @as(usize, mesh.vertex_count) { s.constraints = dangly.constraints }
+        if dangly != null and dangly.constraints.len == mesh.vertex_count { s.constraints = dangly.constraints }
         return s
     }
 

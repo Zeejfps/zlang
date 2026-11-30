@@ -380,7 +380,7 @@ namespace ingame {
             io::print_fmt{ io = &w.io, text = @fmt("fx {} {}: {} effects, now {} {} (clock {} min per hour, rules day {} ms)\n", id, o.tag, f.c.nfx, now.day, now.ms, w.clock.min_per_hour, w.rules.settings.ms_per_day) }
             let mut k: i32 = 0
             while k < f.c.nfx {
-                let e = &f.c.fx[@as(usize, k)]
+                let e = &f.c.fx[k]
                 k = k + 1
                 io::print_fmt{ io = &w.io, text = @fmt("  fx kind {} dur {} {} s expires {} {} creator {} spell {} ints {} {} {}\n", e.kind, e.dur, e.duration, e.expire.day, e.expire.ms, e.creator, e.spell_id, e.ints[0], e.ints[1], e.ints[2]) }
             }
@@ -558,7 +558,7 @@ namespace ingame {
 
     // An SDL keycode by the name scripts use; 0 for an unknown one.
     fn key_code { name: []u8 } -> i32 {
-        if name.len == 1 { return @as(i32, ascii::to_lower{ c = name[0] }) }
+        if name.len == 1 { return ascii::to_lower{ c = name[0] } }
         if ci::eq{ a = name, b = "escape" } { return sdl::key::ESCAPE }
         if ci::eq{ a = name, b = "return" } { return sdl::key::RETURN }
         if ci::eq{ a = name, b = "space" } { return sdl::key::SPACE }

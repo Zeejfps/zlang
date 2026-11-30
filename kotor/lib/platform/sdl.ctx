@@ -368,8 +368,8 @@ namespace sdl {
         match ev {
             key{ down, repeat, scancode, keycode, mods } => {
                 raw = RawEvent{ key = KeyboardEvent{
-                    kind = if down { KEYDOWN } else { KEYUP }, timestamp = 0, window_id = 0, state = if down { 1 } else { 0 },
-                    repeat = if repeat { 1 } else { 0 }, padding2 = 0, padding3 = 0, keysym = Keysym{ scancode, sym = keycode, mods, unused = 0 },
+                    kind = if down { KEYDOWN } else { KEYUP }, timestamp = 0, window_id = 0, state = @as(_, down),
+                    repeat = @as(_, repeat), padding2 = 0, padding3 = 0, keysym = Keysym{ scancode, sym = keycode, mods, unused = 0 },
                 } }
             }
             mouse_motion{ x, y, dx, dy, buttons } => {
@@ -380,7 +380,7 @@ namespace sdl {
             mouse_button{ down, button, clicks, x, y } => {
                 raw = RawEvent{ button = MouseButtonEvent{
                     kind = if down { MOUSEBUTTONDOWN } else { MOUSEBUTTONUP }, timestamp = 0, window_id = 0, which = 0,
-                    button, state = if down { 1 } else { 0 }, clicks, padding1 = 0, x, y,
+                    button, state = @as(_, down), clicks, padding1 = 0, x, y,
                 } }
             }
             mouse_wheel{ dx, dy } => {
@@ -620,12 +620,12 @@ namespace sdl {
     // window of the app, in any mode, and holds it across mode switches, focus changes and minimising.
     fn hide_cursor { mut sdl: Sdl } { _ = SDL_ShowCursor{ &sdl, toggle = 0 } }
 
-    fn show_cursor { mut sdl: Sdl, on: bool } { _ = SDL_ShowCursor{ &sdl, toggle = if on { 1 } else { 0 } } }
+    fn show_cursor { mut sdl: Sdl, on: bool } { _ = SDL_ShowCursor{ &sdl, toggle = @as(_, on) } }
 
     // A colour cursor from `rgba` (width x height, top row first; SDL copies it), its hot spot at hot_x, hot_y;
     // null when SDL can't make one.
     fn make_cursor { mut sdl: Sdl, rgba: []mut u8, width: i32, height: i32, hot_x: i32, hot_y: i32 } -> ?*mut Cursor {
-        if width <= 0 or height <= 0 or rgba.len < @as(usize, width * height * 4) { return null }
+        if width <= 0 or height <= 0 or rgba.len < width * height * 4 { return null }
         let surface = SDL_CreateRGBSurfaceWithFormatFrom{ &sdl, pixels = rgba.ptr, width, height, depth = 32, pitch = width * 4, format = PIXELFORMAT_RGBA32 } ifnull { return null }
         defer SDL_FreeSurface{ &sdl, surface }
         return SDL_CreateColorCursor{ &sdl, surface, hot_x, hot_y }
@@ -636,7 +636,7 @@ namespace sdl {
 
     // Relative mode hides the cursor and reports only motion, for mouse look.
     fn set_relative_mouse { mut sdl: Sdl, on: bool } -> ! {
-        if SDL_SetRelativeMouseMode{ &sdl, enabled = if on { 1 } else { 0 } } != 0 {
+        if SDL_SetRelativeMouseMode{ &sdl, enabled = @as(_, on) } != 0 {
             return failed{ call = "SDL_SetRelativeMouseMode" }
         }
     }
@@ -684,7 +684,7 @@ namespace sdl {
     fn close_audio { mut sdl: Sdl, out: AudioOut } { SDL_CloseAudioDevice{ &sdl, dev = out.device } }
 
     fn pause_audio { mut sdl: Sdl, out: AudioOut, paused: bool } {
-        SDL_PauseAudioDevice{ &sdl, dev = out.device, pause_on = if paused { 1 } else { 0 } }
+        SDL_PauseAudioDevice{ &sdl, dev = out.device, pause_on = @as(_, paused) }
     }
 
     // Appends interleaved frames to what the device will play.

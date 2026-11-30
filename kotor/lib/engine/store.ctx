@@ -26,8 +26,8 @@ namespace store {
 
     // The multiplier ChangeItemCost left on a base item row (1.0 until it ran).
     fn cost_multiplier { w: *world::World, base: u32 } -> f64 {
-        if @as(usize, base) >= w.party.cost_mult.len { return 1.0 }
-        return @as(f64, w.party.cost_mult[@as(usize, base)])
+        if base >= w.party.cost_mult.len { return 1.0 }
+        return @as(f64, w.party.cost_mult[base])
     }
 
     fn data_of { w: *world::World, store: u32 } -> ?*mut obj::Store {
@@ -106,7 +106,7 @@ namespace store {
         let price = sell_price{ w = &w, store, item }
         let unit = xfer::take_one{ &w, item }
         if unit == obj::INVALID { return -1 }
-        party::add_gold{ &w, n = @as(i64, price) }
+        party::add_gold{ &w, n = price }
         // The unit leaves the party's list now: the store keeps it by id.
         let pc = world::object{ w = &w, id = w.player } ifnull { return price }
         _ = rt_item::remove_from_inventory{ &w, o = pc, item = unit }

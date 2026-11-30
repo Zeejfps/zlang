@@ -117,7 +117,7 @@ namespace test_screens {
             let f = levelup::fighter_of{ w = &w, id = party::leader{ w = &w } } ifnull { return true }
             let class = @as(i32, text::scan_decimal{ s = args })
             if f.c.nclasses < rules::MAX_LEVEL_CLASSES {
-                f.c.classes[@as(usize, f.c.nclasses)] = rules::ClassSlot{ class, level = 0 }
+                f.c.classes[f.c.nclasses] = rules::ClassSlot{ class, level = 0 }
                 f.c.nclasses = f.c.nclasses + 1
             }
         } else if ci::eq{ a = cmd, b = "bench" } {
@@ -208,7 +208,7 @@ namespace test_screens {
                 f.c.abil[0], f.c.abil[1], f.c.abil[2], f.c.abil[3], f.c.abil[4], f.c.abil[5]) }
             let mut k: i32 = 0
             while k < f.c.nclasses {
-                io::print_fmt{ io = &w.io, text = @fmt(" {}x{}", f.c.classes[@as(usize, k)].class, f.c.classes[@as(usize, k)].level) }
+                io::print_fmt{ io = &w.io, text = @fmt(" {}x{}", f.c.classes[k].class, f.c.classes[k].level) }
                 k = k + 1
             }
             io::print_fmt{ io = &w.io, text = @fmt(" skills") }

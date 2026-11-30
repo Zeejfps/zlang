@@ -26,9 +26,9 @@ fn expect { mut io: Io, mut failed: i32, what: []u8, got: i32, want: i32 } {
     }
 }
 
-fn flag { b: bool } -> i32 { return if b { 1 } else { 0 } }
+fn flag { b: bool } -> i32 { return @as(_, b) }
 
-fn result_id { r: pazaak::SetResult } -> i32 { return @as(i32, @as(u8, r)) }
+fn result_id { r: pazaak::SetResult } -> i32 { return @as(u8, r) }
 
 // One step of the AI with `me` as the opponent and `them` as the player, in `state`.
 fn ai_from { me: pazaak::Side, them: pazaak::Side, state: i32 } -> pazaak::Game {
@@ -144,7 +144,7 @@ fn run_selftest { mut io: Io } -> i32 {
     k = 0
     while k < 40 {
         let c = pazaak::take_main_card{ g = &deck_game }
-        counts[@as(usize, c.id)] = counts[@as(usize, c.id)] + 1
+        counts[c.id] = counts[c.id] + 1
         k = k + 1
     }
     let mut ok = true

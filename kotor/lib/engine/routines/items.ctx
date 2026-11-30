@@ -84,10 +84,10 @@ namespace rt_item {
         let it = obj::item{ o = io } ifnull { return 0 }
         let ri = it.rules ifnull { return 0 }
         let mut k: usize = 0
-        while k < @as(usize, ri.nprops) {
+        while k < ri.nprops {
             let p = ri.props[k]
             k = k + 1
-            if @as(i32, p.name) == rules::ip::THIEVES_TOOLS and rules::prop_active{ item = ri, p = &p } { return @as(i32, p.cost_value) }
+            if p.name == rules::ip::THIEVES_TOOLS and rules::prop_active{ item = ri, p = &p } { return p.cost_value }
         }
         return 0
     }
@@ -113,10 +113,10 @@ namespace rt_item {
         let it = obj::item{ o = io } ifnull { return -1 }
         let ri = it.rules ifnull { return -1 }
         let mut k: usize = 0
-        while k < @as(usize, ri.nprops) {
+        while k < ri.nprops {
             let p = ri.props[k]
             k = k + 1
-            if @as(i32, p.name) == rules::ip::CAST_SPELL and rules::prop_active{ item = ri, p = &p } {
+            if p.name == rules::ip::CAST_SPELL and rules::prop_active{ item = ri, p = &p } {
                 // The item test (0x00616520) refuses an item whose first power is spent for now.
                 if is_recharging{ w, it, at = k - 1, p = &p } { return -1 }
                 return @as(i32, p.subtype)
@@ -202,7 +202,7 @@ namespace rt_item {
         let it = obj::item{ o = io } ifnull { return }
         let holder = world::object{ w = &w, id = it.possessor } ifnull { return }
         if holder.destroyed { return }          // going too (a module being left)
-        if it.equipped_slot >= 0 and it.equipped_slot < @as(i32, obj::EQUIP_SLOTS) {
+        if it.equipped_slot >= 0 and it.equipped_slot < obj::EQUIP_SLOTS {
             _ = equip::unequip_item{ &w, id = holder.id, slot = @as(usize, it.equipped_slot) }
         }
         _ = remove_from_inventory{ &w, o = holder, item }
@@ -220,10 +220,10 @@ namespace rt_item {
         let it = obj::item{ o = io } ifnull { return }
         let ri = it.rules ifnull { return }
         let mut k: usize = 0
-        while k < @as(usize, ri.nprops) {
+        while k < ri.nprops {
             let p = ri.props[k]
             k = k + 1
-            if @as(i32, p.name) != rules::ip::CAST_SPELL or @as(i32, p.subtype) != spell or not rules::prop_active{ item = ri, p = &p } { continue }
+            if p.name != rules::ip::CAST_SPELL or p.subtype != spell or not rules::prop_active{ item = ri, p = &p } { continue }
             if p.cost_value == 1 {
                 if it.stack > 1 {
                     it.stack = it.stack - 1
@@ -259,12 +259,12 @@ namespace rt_item {
         if kind == 25 or kind == 45 or kind == 47 { return false }
         let mut last_spent = false
         let mut k: usize = 0
-        while k < @as(usize, ri.nprops) {
+        while k < ri.nprops {
             let p = ri.props[k]
             k = k + 1
-            if not rules::is_usable_property{ name = @as(i32, p.name) } { continue }
-            let charged = @as(i32, p.name) == rules::ip::CAST_SPELL and p.cost_value >= 2 and p.cost_value <= 6
-            let payable = charged and it.charges >= @as(u32, 7 - p.cost_value)
+            if not rules::is_usable_property{ name = p.name } { continue }
+            let charged = p.name == rules::ip::CAST_SPELL and p.cost_value >= 2 and p.cost_value <= 6
+            let payable = charged and it.charges >= 7 - p.cost_value
             if payable { return false }
             last_spent = charged
         }
@@ -377,10 +377,10 @@ namespace rt_item {
         let c = obj::creature{ o } ifnull {
             return try nwvm::push_object{ &vm, id = obj::INVALID }
         }
-        if slot < 0 or slot >= @as(i32, obj::EQUIP_SLOTS) {
+        if slot < 0 or slot >= obj::EQUIP_SLOTS {
             return try nwvm::push_object{ &vm, id = obj::INVALID }
         }
-        let item = c.equipped[@as(usize, slot)]
+        let item = c.equipped[slot]
         try nwvm::push_object{ &vm, id = if world::is_valid{ w = &w, id = item } { item } else { obj::INVALID } }
     }
 
@@ -396,7 +396,7 @@ namespace rt_item {
     fn item_type_of { w: *world::World, id: u32 } -> i32 {
         let io = world::object{ w, id } ifnull { return 0 }
         let it = obj::item{ o = io } ifnull { return 0 }
-        return twoda::get_int{ t = w.tables.baseitems, row = @as(usize, it.base), column = "itemtype" } ifnull 0
+        return twoda::get_int{ t = w.tables.baseitems, row = it.base, column = "itemtype" } ifnull 0
     }
 
     fn is_credits { w: *world::World, base: u32 } -> bool {
@@ -437,7 +437,7 @@ namespace rt_item {
         let it = obj::item{ o } ifnull { return }
         let most = max_stack{ w = &w, base = it.base }
         let before = it.stack
-        it.stack = if n < 1 { 1 } else if @as(u32, n) > most { most } else { @as(u32, n) }
+        it.stack = if n < 1 { 1 } else if n > most { most } else { @as(u32, n) }
         // A changed stack is an item received or lost to the status summary, whoever holds it (0x00546630: feedback
         // 50 or 51 to the holding creature, the event with no party test).
         if it.stack == before { return }
@@ -457,14 +457,14 @@ namespace rt_item {
         let o = world::object{ w = &w, id } ifnull { return obj::INVALID }
         let it = obj::item{ o } ifnull { return id }
         let most = max_stack{ w = &w, base = it.base }
-        it.stack = if @as(u32, stack) > most { most } else { @as(u32, stack) }
+        it.stack = if stack > most { most } else { @as(u32, stack) }
         let party_holder = target == w.player or party::is_member{ w = &w, id = target }
         if is_credits{ w = &w, base = it.base } {
             // The party's credits are the purse (party-items-saves.md 3.6).
             if party_holder {
-                party::add_gold{ &w, n = @as(i64, it.stack) }
+                party::add_gold{ &w, n = it.stack }
             } else if let c = obj::creature{ o = holder } {
-                c.gold = add_gold{ have = c.gold, n = @as(i64, it.stack) }
+                c.gold = add_gold{ have = c.gold, n = it.stack }
             }
             world::destroy{ &w, id }
             return obj::INVALID
@@ -520,7 +520,7 @@ namespace rt_item {
             notices::item_gained{ &w, who = target, item = id }
             if notices::is_party{ w = &w, id = target } { xfer::mark_new{ &w, item = id } }
         } else if stack > 0 and template.len >= 11 and ci::eq{ a = template[..11], b = "g_i_credits" } {
-            notices::credits_changed{ &w, who = target, n = @as(i64, stack) }
+            notices::credits_changed{ &w, who = target, n = stack }
         }
         try nwvm::push_object{ &vm, id }
     }
@@ -530,7 +530,7 @@ namespace rt_item {
     fn add_gold { have: u32, n: i64 } -> u32 {
         let total = @as(i64, have) + n
         if total < 0 { return 0 }
-        if total > @as(i64, MAX_GOLD) { return MAX_GOLD }
+        if total > MAX_GOLD { return MAX_GOLD }
         return @trunc(u32, total)
     }
 
@@ -542,12 +542,12 @@ namespace rt_item {
         let c = obj::creature{ o } ifnull { return }
         // The party has one purse (party-items-saves.md, 3.6); anyone else keeps their own.
         if party::is_member{ w = &w, id } {
-            party::add_gold{ &w, n = @as(i64, n) }
-            notices::credits_changed{ &w, who = id, n = @as(i64, n) }       // the feedback line
+            party::add_gold{ &w, n = n }
+            notices::credits_changed{ &w, who = id, n = n }       // the feedback line
             if n > 0 { notices::summary{ &w, kind = notices::SUMMARY_CREDITS, value = n } }     // 0x0053e690
             return
         }
-        c.gold = add_gold{ have = c.gold, n = @as(i64, n) }
+        c.gold = add_gold{ have = c.gold, n = n }
     }
 
     // void TakeGoldFromCreature(int nAmount, object oCreatureToTakeFrom, int bDestroy = FALSE):
@@ -562,7 +562,7 @@ namespace rt_item {
         let c = obj::creature{ o } ifnull { return }
         let shared = party::is_member{ w = &w, id }
         let have: u32 = if shared { @as(u32, w.party.gold) } else { c.gold }
-        let amount: u32 = if n < 1 { 0 } else if @as(u32, n) > have { have } else { @as(u32, n) }
+        let amount: u32 = if n < 1 { 0 } else if n > have { have } else { @as(u32, n) }
         if amount == 0 { return }
         if shared {
             party::add_gold{ &w, n = 0 - @as(i64, amount) }
@@ -575,10 +575,10 @@ namespace rt_item {
         let caller = world::object{ w = &w, id = me } ifnull { return }
         if let cc = obj::creature{ o = caller } {
             if party::is_member{ w = &w, id = me } {
-                party::add_gold{ &w, n = @as(i64, amount) }
-                notices::credits_changed{ &w, who = me, n = @as(i64, amount) }
+                party::add_gold{ &w, n = amount }
+                notices::credits_changed{ &w, who = me, n = amount }
             } else {
-                cc.gold = add_gold{ have = cc.gold, n = @as(i64, amount) }
+                cc.gold = add_gold{ have = cc.gold, n = amount }
             }
         } else if obj::placeable{ o = caller } != null {
             _ = create_item{ &w, template = "g_i_credits001", target = me, stack = @as(i32, amount) }
@@ -620,7 +620,7 @@ namespace rt_item {
         let slot = try nwarg::int{ &vm, routine, argc, i = 1 }
         let instant = try nwarg::int{ &vm, routine, argc, i = 2 }
         let me = nwvm::self_object{ vm }
-        if slot < 0 or slot >= @as(i32, obj::EQUIP_SLOTS) or not world::is_valid{ w = &w, id = item } { return }
+        if slot < 0 or slot >= obj::EQUIP_SLOTS or not world::is_valid{ w = &w, id = item } { return }
         if equip::slot_of_item{ w = &w, id = me, item } == slot { return }
         let mut a = actions::make{ kind = actions::Kind::equip_item }
         a.params[0] = actions::Param::object{ id = item }
@@ -677,7 +677,7 @@ namespace rt_item {
         let row = base_row_of{ w = &w, item = id } ifnull {
             return try nwvm::push_int{ &vm, v = 0 }
         }
-        try nwvm::push_int{ &vm, v = if row.ranged { 1 } else { 0 } }
+        try nwvm::push_int{ &vm, v = @as(_, row.ranged) }
     }
 
     // int GetItemHasItemProperty(object oItem, int nProperty): an active property of that type.
@@ -732,7 +732,7 @@ namespace rt_item {
         let mult = try nwarg::float{ &vm, routine, argc, i = 1 }
         let doc = try world::read_gff{ &w, name = template, kind = restype::Type::uti } ifnull { return }
         let base = gff::get_number{ doc, s = gff::ROOT, label = "BaseItem" } ifnull { return }
-        if base < 0 or base >= @as(i64, w.party.cost_mult.len) { return }
-        w.party.cost_mult[@as(usize, base)] = mult
+        if base < 0 or base >= w.party.cost_mult.len { return }
+        w.party.cost_mult[base] = mult
     }
 }

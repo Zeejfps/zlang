@@ -12,7 +12,7 @@ namespace rules {
         let b = @as(u32, feat) & 31
         if ((c.feats[w] >> b) & 1) != 0 { return true }
         let mut i: usize = 0
-        while i < @as(usize, c.nfx) {
+        while i < c.nfx {
             if c.fx[i].kind == fx::BONUS_FEAT and c.fx[i].ints[0] == feat { return true }
             i = i + 1
         }
@@ -59,7 +59,7 @@ namespace rules {
     fn total_level { c: *Creature } -> i32 {
         let mut n = 0
         let mut i: usize = 0
-        while i < @as(usize, c.nclasses) {
+        while i < c.nclasses {
             n = n + c.classes[i].level
             i = i + 1
         }
@@ -68,7 +68,7 @@ namespace rules {
 
     fn class_level { c: *Creature, class: i32 } -> i32 {
         let mut i: usize = 0
-        while i < @as(usize, c.nclasses) {
+        while i < c.nclasses {
             if c.classes[i].class == class { return c.classes[i].level }
             i = i + 1
         }
@@ -77,7 +77,7 @@ namespace rules {
 
     fn has_class { c: *Creature, class: i32 } -> bool {
         let mut i: usize = 0
-        while i < @as(usize, c.nclasses) {
+        while i < c.nclasses {
             if c.classes[i].class == class { return true }
             i = i + 1
         }
@@ -106,13 +106,13 @@ namespace rules {
     fn base_attack_bonus { tables: *Tables, c: *Creature } -> i32 {
         let mut total = 0
         let mut i: usize = 0
-        while i < @as(usize, c.nclasses) {
+        while i < c.nclasses {
             let row = get_class{ tables, row = c.classes[i].class } ifnull {
                 i = i + 1
                 continue
             }
             let l = level_row{ level = c.classes[i].level, rows = MAX_LEVEL }
-            if l >= 0 { total = total + row.bab[@as(usize, l)] }
+            if l >= 0 { total = total + row.bab[l] }
             i = i + 1
         }
         return total
@@ -122,7 +122,7 @@ namespace rules {
     fn base_save { tables: *Tables, c: *Creature, which: usize } -> i32 {
         let mut total = 0
         let mut i: usize = 0
-        while i < @as(usize, c.nclasses) {
+        while i < c.nclasses {
             let row = get_class{ tables, row = c.classes[i].class } ifnull {
                 i = i + 1
                 continue
@@ -162,7 +162,7 @@ namespace rules {
         if c.pc_rules {
             let mut total = 0
             let mut i: usize = 0
-            while i < @as(usize, c.nhistory) {
+            while i < c.nhistory {
                 let mut per = c.history[i].hp + con_mod
                 if per < 1 { per = 1 }
                 total = total + per + tough
@@ -189,9 +189,9 @@ namespace rules {
         let mut total = 0
         if c.pc_rules {
             if c.nclasses < 1 { return 0 }
-            if not is_force_class{ tables, class = c.classes[@as(usize, c.nclasses - 1)].class } { return 0 }
+            if not is_force_class{ tables, class = c.classes[c.nclasses - 1].class } { return 0 }
             let mut i: usize = 0
-            while i < @as(usize, c.nhistory) {
+            while i < c.nhistory {
                 if c.history[i].fp != 0 {
                     let mut per = wis_mod + c.history[i].fp + cha_mod
                     if per < 1 { per = 1 }
@@ -235,7 +235,7 @@ namespace rules {
     // CSWSCreatureStats::GetSkillRank (0x005aa570): ranks + effects + key ability + feat line,
     // 0 for a skill that needs training and has none. `base_only` returns just the ranks.
     fn skill_rank { tables: *Tables, c: *Creature, skill: i32, vs: Versus, base_only: bool } -> i32 {
-        if skill < 0 or skill >= @as(i32, NUM_SKILLS) { return 0 }
+        if skill < 0 or skill >= NUM_SKILLS { return 0 }
         let si = @as(usize, skill)
         let ranks = c.skills[si]
         if base_only { return ranks }
@@ -244,7 +244,7 @@ namespace rules {
         let mut r = ranks
         r = r + net{ b = effect_bonus{ c, q = BonusQuery{ category = cat::SKILL, a = skill, b = 0, hand = -1, vs } } }
         let key = row.key_ability
-        let mut key_mod = c.stats.abil_mod[@as(usize, key)]
+        let mut key_mod = c.stats.abil_mod[key]
         // DEX only counts when it is negative while the creature is helpless.
         if key == abil::DEX and is_debilitated{ c } and key_mod > 0 { key_mod = 0 }
         r = r + key_mod
@@ -286,7 +286,7 @@ namespace rules {
     fn equipped_item { c: *Creature, mask: u32 } -> ?*Item {
         let i = slot_index{ mask }
         if i < 0 { return null }
-        let cell = &c.equip[@as(usize, i)]
+        let cell = &c.equip[i]
         if not cell.used { return null }
         return &cell.item
     }
@@ -355,7 +355,7 @@ namespace rules {
         let mut haste = 0
         let mut speed_up = 0.0
         let mut speed_down = 0.0
-        while i < @as(usize, c.nfx) {
+        while i < c.nfx {
             let e = &c.fx[i]
             i = i + 1
             if e.kind == fx::HASTE { haste = haste + 1 }
@@ -388,7 +388,7 @@ namespace rules {
         if c.stats.extra_attacks > 2 { c.stats.extra_attacks = 2 }
         let mut fr_down = 0
         i = 0
-        while i < @as(usize, c.nfx) {
+        while i < c.nfx {
             if c.fx[i].kind == fx::FORCE_RESISTANCE_DECREASE and c.fx[i].ints[0] > fr_down { fr_down = c.fx[i].ints[0] }
             i = i + 1
         }
@@ -432,7 +432,7 @@ namespace rules {
         // armour class
         let mut class_ac = 0
         i = 0
-        while i < @as(usize, c.nclasses) {
+        while i < c.nclasses {
             let row = get_class{ tables, row = c.classes[i].class } ifnull {
                 i = i + 1
                 continue

@@ -53,52 +53,52 @@ namespace check {
         if c.nclasses == 0 { note_anomaly{ &io, &st, copy, what = "no class", value = 0 } }
         if c.nclasses > 1 { st.multiclass = st.multiclass + 1 }
         let mut i: usize = 0
-        while i < @as(usize, c.nclasses) {
+        while i < c.nclasses {
             let cl = c.classes[i].class
             if cl < 0 or cl >= 9 {
-                note_anomaly{ &io, &st, copy, what = "class row", value = @as(i64, cl) }
+                note_anomaly{ &io, &st, copy, what = "class row", value = cl }
             } else {
-                st.classes[@as(usize, cl)] = st.classes[@as(usize, cl)] + 1
+                st.classes[cl] = st.classes[cl] + 1
                 if cl >= 3 and cl <= 5 { st.jedi = st.jedi + 1 }
             }
             i = i + 1
         }
         if c.race == rules::race::DROID { st.droids = st.droids + 1 }
-        if s.level > 30 or s.level < 0 { note_anomaly{ &io, &st, copy, what = "level", value = @as(i64, s.level) } }
+        if s.level > 30 or s.level < 0 { note_anomaly{ &io, &st, copy, what = "level", value = s.level } }
         if s.level > st.max_level { st.max_level = s.level }
         st.level_sum = st.level_sum + @as(i64, s.level)
 
         let mut a: usize = 0
         while a < 6 {
-            if s.abil[a] < 3 or s.abil[a] > 60 { note_anomaly{ &io, &st, copy, what = "ability score", value = @as(i64, s.abil[a]) } }
-            if s.abil_mod[a] < -4 or s.abil_mod[a] > 25 { note_anomaly{ &io, &st, copy, what = "ability modifier", value = @as(i64, s.abil_mod[a]) } }
+            if s.abil[a] < 3 or s.abil[a] > 60 { note_anomaly{ &io, &st, copy, what = "ability score", value = s.abil[a] } }
+            if s.abil_mod[a] < -4 or s.abil_mod[a] > 25 { note_anomaly{ &io, &st, copy, what = "ability modifier", value = s.abil_mod[a] } }
             a = a + 1
         }
-        if s.bab < 0 or s.bab > s.level { note_anomaly{ &io, &st, copy, what = "base attack bonus", value = @as(i64, s.bab) } }
+        if s.bab < 0 or s.bab > s.level { note_anomaly{ &io, &st, copy, what = "base attack bonus", value = s.bab } }
         if s.bab > st.bab_max { st.bab_max = s.bab }
         let mut w: usize = 0
         while w < 3 {
             let v = s.save_base[w]
-            if v < -5 or v > 150 { note_anomaly{ &io, &st, copy, what = "save", value = @as(i64, v) } }
+            if v < -5 or v > 150 { note_anomaly{ &io, &st, copy, what = "save", value = v } }
             if w == 0 {
                 if v < st.fort_min { st.fort_min = v }
                 if v > st.fort_max { st.fort_max = v }
             }
             w = w + 1
         }
-        if s.max_hp < 1 or s.max_hp > 5000 { note_anomaly{ &io, &st, copy, what = "max hit points", value = @as(i64, s.max_hp) } }
+        if s.max_hp < 1 or s.max_hp > 5000 { note_anomaly{ &io, &st, copy, what = "max hit points", value = s.max_hp } }
         if s.max_hp < st.hp_min { st.hp_min = s.max_hp }
         if s.max_hp > st.hp_max { st.hp_max = s.max_hp }
-        if s.max_fp < 0 or s.max_fp > 1500 { note_anomaly{ &io, &st, copy, what = "max force points", value = @as(i64, s.max_fp) } }
+        if s.max_fp < 0 or s.max_fp > 1500 { note_anomaly{ &io, &st, copy, what = "max force points", value = s.max_fp } }
         if s.max_fp > st.fp_max { st.fp_max = s.max_fp }
         let ac = 10 + s.ac_class + s.ac_natural + s.ac_armour + s.ac_shield + s.ac_deflection + s.ac_dodge
-        if ac < 5 or ac > 70 { note_anomaly{ &io, &st, copy, what = "armour class", value = @as(i64, ac) } }
+        if ac < 5 or ac > 70 { note_anomaly{ &io, &st, copy, what = "armour class", value = ac } }
         if ac < st.ac_min { st.ac_min = ac }
         if ac > st.ac_max { st.ac_max = ac }
         if not (s.speed_factor >= 0.125 and s.speed_factor <= 1.5) { note_anomaly{ &io, &st, copy, what = "speed factor", value = 0 } }
         let mut k: usize = 0
         while k < rules::NUM_SKILLS {
-            if s.skill[k] < -20 or s.skill[k] > 127 { note_anomaly{ &io, &st, copy, what = "skill rank", value = @as(i64, s.skill[k]) } }
+            if s.skill[k] < -20 or s.skill[k] > 127 { note_anomaly{ &io, &st, copy, what = "skill rank", value = s.skill[k] } }
             k = k + 1
         }
     }
@@ -123,7 +123,7 @@ namespace check {
         io::print_fmt{ &io, text = @fmt("census: multiclass {} droids {} max level {} mean level x100 {} max BAB {}\n",
             st.multiclass, st.droids, st.max_level, if st.copies > 0 { st.level_sum * 100 / @as(i64, st.copies) } else { 0 }, st.bab_max) }
         io::print_fmt{ &io, text = @fmt("census: max HP {}..{}, max FP up to {}, AC {}..{}, fortitude {}..{}\n", st.hp_min, st.hp_max, st.fp_max, st.ac_min, st.ac_max, st.fort_min, st.fort_max) }
-        expect_eq{ &io, &r, name = "census: creatures with anomalies", got = @as(i64, st.anomalies), want = 0 }
-        expect_eq{ &io, &r, name = "census: unparsable creature templates", got = @as(i64, st.parse_failed), want = 0 }
+        expect_eq{ &io, &r, name = "census: creatures with anomalies", got = st.anomalies, want = 0 }
+        expect_eq{ &io, &r, name = "census: unparsable creature templates", got = st.parse_failed, want = 0 }
     }
 }

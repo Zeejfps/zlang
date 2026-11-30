@@ -74,7 +74,7 @@ namespace resref {
 
     // Whether `r` names the same resource as `name`, in any case.
     fn matches { r: ResRef, name: []u8 } -> bool {
-        if name.len != @as(usize, r.len) { return false }
+        if name.len != r.len { return false }
         for i in 0..name.len {
             if r.chars[i] != ascii::to_lower{ c = name[i] } { return false }
         }

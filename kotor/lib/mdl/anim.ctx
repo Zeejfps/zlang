@@ -178,11 +178,11 @@ namespace mdl_anim {
     // torso's turn. Call it once after making the attachment's pose.
     fn hold_shared { model: *mdl::Model, pose: Pose, parent: *mdl::Model, hook: []u8 } {
         let h = mdl::find_node{ model = parent, name = hook } ifnull { return }
-        let mut a = parent.nodes[@as(usize, h)].parent
+        let mut a = parent.nodes[h].parent
         while a >= 0 {
-            let up = parent.nodes[@as(usize, a)]
+            let up = parent.nodes[a]
             let mine = mdl::find_node{ model, name = up.name }
-            if mine != null { pose.held[@as(usize, mine)] = true }
+            if mine != null { pose.held[mine] = true }
             a = up.parent
         }
     }
@@ -192,8 +192,8 @@ namespace mdl_anim {
         if root == 0 { return true }
         let mut n = @as(i32, node)
         while n >= 0 {
-            if @as(u32, n) == root { return true }
-            n = model.nodes[@as(usize, n)].parent
+            if n == root { return true }
+            n = model.nodes[n].parent
         }
         return false
     }
@@ -210,7 +210,7 @@ namespace mdl_anim {
         let mut i: usize = 0
         while i < a.nodes.len {
             let target = binding.targets[i]
-            if target >= 0 and not pose.held[@as(usize, target)] {
+            if target >= 0 and not pose.held[target] {
                 apply_node{ model, node = @as(usize, target), cs = a.nodes[i].controllers, time, weight, scale = binding.scale, pose }
             }
             i = i + 1

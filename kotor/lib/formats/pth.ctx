@@ -37,7 +37,7 @@ namespace pth {
         let mut i: usize = 0
         while i < links.len {
             let d = gff::get_dword{ doc, s = links[i], label = "Destination" } ifnull { return bad_schema{ point = @trunc(u32, i) } }
-            if @as(usize, d) >= points.len { return bad_link{ point = @trunc(u32, i) } }
+            if d >= points.len { return bad_link{ point = @trunc(u32, i) } }
             ls[i] = d
             i = i + 1
         }
@@ -49,7 +49,7 @@ namespace pth {
             let first = gff::get_dword{ doc, s, label = "First_Conection" } ifnull { return bad_schema{ point = p } }
             let x = gff::get_float{ doc, s, label = "X" } ifnull { return bad_schema{ point = p } }
             let y = gff::get_float{ doc, s, label = "Y" } ifnull { return bad_schema{ point = p } }
-            if @as(u64, first) + @as(u64, count) > @as(u64, links.len) { return bad_link{ point = p } }
+            if @as(u64, first) + @as(u64, count) > links.len { return bad_link{ point = p } }
             ps[i] = Point{ x, y, first, count }
             i = i + 1
         }
@@ -78,6 +78,6 @@ namespace pth {
             next = next + g.points[i].count
             i = i + 1
         }
-        return @as(usize, next) == g.links.len
+        return next == g.links.len
     }
 }

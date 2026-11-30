@@ -42,15 +42,15 @@ namespace rules {
     struct IdList { len: i32, ids: [ID_LIST_MAX]i32 }
 
     fn push_id { mut list: IdList, id: i32 } {
-        if list.len >= @as(i32, ID_LIST_MAX) { return }
-        list.ids[@as(usize, list.len)] = id
+        if list.len >= ID_LIST_MAX { return }
+        list.ids[list.len] = id
         list.len = list.len + 1
     }
 
     fn has_id { list: *IdList, id: i32 } -> bool {
         let mut i: i32 = 0
         while i < list.len {
-            if list.ids[@as(usize, i)] == id { return true }
+            if list.ids[i] == id { return true }
             i = i + 1
         }
         return false
@@ -260,7 +260,7 @@ namespace rules {
     fn resist_force { tables: *Tables, target: *Creature, spell: i32, caster_level: i32, mut rng: Rng } -> i32 {
         let row = get_spell{ tables, row = spell } ifnull { return resist::NONE }
         let mut i: usize = 0
-        while i < @as(usize, target.nfx) {
+        while i < target.nfx {
             let e = &target.fx[i]
             i = i + 1
             if e.kind == fx::SPELL_IMMUNITY and (e.ints[0] == spell or e.ints[0] == -1) {
@@ -283,7 +283,7 @@ namespace rules {
     // (FUN_0059b650 at 0x0059b650).
     fn power_class_level { row: *SpellRow, class: i32 } -> i32 {
         if class >= 0 and class <= 2 { return 255 }
-        if class >= 3 and class <= 5 { return row.learn[@as(usize, class)] }
+        if class >= 3 and class <= 5 { return row.learn[class] }
         return row.innate
     }
 
@@ -309,7 +309,7 @@ namespace rules {
         if not row.valid or (row.user_type != 1 and row.user_type != 5) { return false }
         if knows_power{ c, spell } { return false }
         let mut i: usize = 0
-        while i < @as(usize, pending.npowers) {
+        while i < pending.npowers {
             if pending.powers[i] == spell { return false }
             i = i + 1
         }
@@ -320,13 +320,13 @@ namespace rules {
     // Every prerequisite spell known or picked in the pending record.
     fn power_prerequisites_met { c: *Creature, row: *SpellRow, pending: *LevelRecord } -> bool {
         let mut p: usize = 0
-        while p < @as(usize, row.nprereq) and p < 4 {
+        while p < row.nprereq and p < 4 {
             let need = row.prereq[p]
             p = p + 1
             if knows_power{ c, spell = need } { continue }
             let mut found = false
             let mut i: usize = 0
-            while i < @as(usize, pending.npowers) {
+            while i < pending.npowers {
                 if pending.powers[i] == need { found = true }
                 i = i + 1
             }

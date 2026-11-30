@@ -96,7 +96,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut sdl: sdl::Sd
     let elapsed = seconds_since{ &sdl, start }
     report{ &io, &sdl, c, opts, elapsed }
     io::flush{ &io }
-    return if c.failed > 0 or c.mismatched > 0 { 1 } else { 0 }
+    return @as(_, c.failed > 0 or c.mismatched > 0)
 }
 
 fn oom { mut io: Io } -> i32 {

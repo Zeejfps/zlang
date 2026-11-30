@@ -133,8 +133,8 @@ namespace display {
     // render smaller than the desktop (a lower resolution on a bigger screen).
     fn render_size_for { s: frontend::Settings, drawable: render::Size } -> render::Size {
         if s.window_mode != 2 { return drawable }
-        let w = if s.width > 0 and @as(u32, s.width) < drawable.width { @as(u32, s.width) } else { drawable.width }
-        let h = if s.height > 0 and @as(u32, s.height) < drawable.height { @as(u32, s.height) } else { drawable.height }
+        let w = if s.width > 0 and s.width < drawable.width { @as(u32, s.width) } else { drawable.width }
+        let h = if s.height > 0 and s.height < drawable.height { @as(u32, s.height) } else { drawable.height }
         return render::Size{ width = w, height = h }
     }
 

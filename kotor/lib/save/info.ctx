@@ -32,7 +32,7 @@ namespace save {
         try put_gff_value{ &b, owner = root, label = "AREANAME", value = gff::Value::exostring{ v = info.area_name } }
         try put_gff_value{ &b, owner = root, label = "LASTMODULE", value = gff::Value::exostring{ v = info.last_module } }
         try put_gff_value{ &b, owner = root, label = "TIMEPLAYED", value = gff::Value::dword{ v = info.time_played } }
-        try put_gff_value{ &b, owner = root, label = "CHEATUSED", value = gff::Value::byte{ v = if info.cheat_used { 1 } else { 0 } } }
+        try put_gff_value{ &b, owner = root, label = "CHEATUSED", value = gff::Value::byte{ v = @as(_, info.cheat_used) } }
         if info.autosave {
             try put_gff_value{ &b, owner = root, label = "PCAUTOSAVE", value = gff::Value::byte{ v = 1 } }
         } else {

@@ -24,7 +24,7 @@ fn main { mut io: Io, mut mem: Mem, mut threads: Threads } -> i32 {
     }
     io::print_fmt{ &io, text = @fmt("{} passed, {} failed\n", t.passed, t.failed) }
     io::flush{ &io }
-    return if t.failed > 0 { 1 } else { 0 }
+    return @as(_, t.failed > 0)
 }
 
 fn expect { mut io: Io, mut t: Tally, ok: bool, what: []u8 } {

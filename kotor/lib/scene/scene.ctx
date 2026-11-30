@@ -399,8 +399,8 @@ namespace scene {
         let mut i: usize = 0
         while i < rooms.len {
             rooms[i].visible = true
-            if room >= 0 and @as(usize, room) < rooms.len and v != null and @as(usize, room) != i {
-                let mut from = rooms[@as(usize, room)].name
+            if room >= 0 and room < rooms.len and v != null and room != i {
+                let mut from = rooms[room].name
                 let mut to = rooms[i].name
                 rooms[i].visible = vis::sees{ v, from = resref::bytes{ r = &from }, to = resref::bytes{ r = &to } }
             }
@@ -615,7 +615,7 @@ namespace scene {
             let v = visuals[i]
             i = i + 1
             if not v.alive { continue }
-            if v.room >= 0 and @as(usize, v.room) < rooms.len and not rooms[@as(usize, v.room)].visible { continue }
+            if v.room >= 0 and v.room < rooms.len and not rooms[v.room].visible { continue }
             let mut found = world::object{ w, id = v.id }
             if found == null { found = corpses::object_of{ w, id = v.id } }
             let o = found ifnull { continue }
@@ -638,7 +638,7 @@ namespace scene {
             let r = &refs[i]
             i = i + 1
             let room = rooms[r.room]
-            let base = if r.parent_ref >= 0 { refs[@as(usize, r.parent_ref)].transform } else { math::mat4::translation{ t = room.position } }
+            let base = if r.parent_ref >= 0 { refs[r.parent_ref].transform } else { math::mat4::translation{ t = room.position } }
             let parent = part_at{ sc = &sc, i = r.parent }
             r.transform = math::mat4::mul{ a = base, b = parent.pose.world[r.node] }
             if not room.visible { continue }

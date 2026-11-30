@@ -158,7 +158,7 @@ namespace perception {
             i = i + 1
             if mesh == null { continue }
             if let hit = bwm::cast_ray{ w = mesh, ray, max_t = len, stops = blocks[..] } {
-                return Block{ what = 1, index = i - 1, face = hit.face, material = mesh.materials[@as(usize, hit.face)], t = hit.t }
+                return Block{ what = 1, index = i - 1, face = hit.face, material = mesh.materials[hit.face], t = hit.t }
             }
         }
         let placed = placed_block{ w, from, to, ray, len, solids, ignore }

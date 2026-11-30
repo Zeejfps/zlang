@@ -152,6 +152,6 @@ namespace dlg {
     fn gender_of { w: *world::World, id: u32 } -> u32 {
         let o = world::object{ w, id } ifnull { return 0 }
         let c = obj::creature{ o } ifnull { return 0 }
-        return if c.gender == 1 { 1 } else { 0 }
+        return @as(_, c.gender == 1)
     }
 }

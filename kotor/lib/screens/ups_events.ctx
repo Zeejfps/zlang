@@ -14,7 +14,7 @@ namespace ups {
             s.ask = ASK_NOTHING
             if ask == ASK_REEQUIP and a == msgbox::Answer::cancel {
                 // Undo the install the question was about.
-                remove_row{ &s, row = @as(usize, row) }
+                remove_row{ &s, row = row }
                 fill_bench{ &s, &g, &w, &dev } iferr err{ error } { io::print_fmt{ io = &w.io, text = @fmt("kotor: upgrade bench: {}\n", error) } }
             }
             return true
@@ -140,9 +140,9 @@ namespace ups {
                 let old = if s.colour_new >= 0 { s.colour_new } else { s.colour_now }
                 // The old crystal goes back to the party, the new one comes out of its stock.
                 if old >= 0 {
-                    if s.col_consume[@as(usize, old)] { s.col_consume[@as(usize, old)] = false } else { s.col_give[@as(usize, old)] = true }
+                    if s.col_consume[old] { s.col_consume[old] = false } else { s.col_give[old] = true }
                 }
-                if s.col_give[@as(usize, row)] { s.col_give[@as(usize, row)] = false } else { s.col_consume[@as(usize, row)] = true }
+                if s.col_give[row] { s.col_give[row] = false } else { s.col_consume[row] = true }
                 s.colour_new = if row == s.colour_now { -1 } else { row }
                 swap_saber{ &s, &w }
             } else {

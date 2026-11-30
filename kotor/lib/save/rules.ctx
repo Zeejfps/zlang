@@ -35,7 +35,7 @@ namespace save {
         // learns every listed power whichever class lists it).
         let classes = try gffw::put_list{ &b, owner = s, label = "ClassList" }
         k = 0
-        while k < @as(usize, c.nclasses) and k < rules::MAX_CLASSES {
+        while k < c.nclasses and k < rules::MAX_CLASSES {
             let slot = c.classes[k]
             k = k + 1
             if slot.class < 0 { continue }
@@ -66,7 +66,7 @@ namespace save {
         let feats = try gffw::put_list{ &b, owner = s, label = "FeatList" }
         let mut feat: i32 = 0
         while feat < 256 {
-            let word = c.feats[@as(usize, feat >> 5)]
+            let word = c.feats[feat >> 5]
             if (word >> @trunc(u32, feat & 31)) & 1 != 0 {
                 let e = try gffw::add_element{ &b, list = feats, id = 1 }
                 try put_word{ &b, owner = e, label = "Feat", v = @trunc(u32, feat) }
@@ -77,7 +77,7 @@ namespace save {
         if c.nhistory > 0 {
             let levels = try gffw::put_list{ &b, owner = s, label = "LvlStatList" }
             k = 0
-            while k < @as(usize, c.nhistory) and k < rules::MAX_LEVELS {
+            while k < c.nhistory and k < rules::MAX_LEVELS {
                 let r = c.history[k]
                 k = k + 1
                 let e = try gffw::add_element{ &b, list = levels, id = 0 }
@@ -95,7 +95,7 @@ namespace save {
                 }
                 let hf = try gffw::put_list{ &b, owner = e, label = "FeatList" }
                 j = 0
-                while j < @as(usize, r.nfeats) and j < rules::MAX_LEVEL_FEATS {
+                while j < r.nfeats and j < rules::MAX_LEVEL_FEATS {
                     let fe = try gffw::add_element{ &b, list = hf, id = 0 }
                     try put_word{ &b, owner = fe, label = "Feat", v = @trunc(u32, r.feats[j]) }
                     j = j + 1
@@ -106,7 +106,7 @@ namespace save {
         // back by themselves (equip while loading, the engine's own bookkeeping).
         let list = try gffw::put_list{ &b, owner = s, label = "EffectList" }
         k = 0
-        while k < @as(usize, c.nfx) {
+        while k < c.nfx {
             let e = c.fx[k]
             k = k + 1
             if e.dur == rules::dur::EQUIPPED or e.dur == rules::dur::INNATE { continue }
@@ -129,7 +129,7 @@ namespace save {
         try put_dword{ &b, owner, label = "CreatorId", v = e.creator }
         try put_dword{ &b, owner, label = "SpellId", v = @trunc(u32, e.spell_id) }
         try put_int{ &b, owner, label = "CasterLevel", v = e.caster_level }
-        try put_int{ &b, owner, label = "IsExposed", v = if e.exposed { 1 } else { 0 } }
+        try put_int{ &b, owner, label = "IsExposed", v = @as(_, e.exposed) }
         try put_int{ &b, owner, label = "NumIntegers", v = 8 }
         let ints = try gffw::put_list{ &b, owner, label = "IntList" }
         let mut i: usize = 0
@@ -194,11 +194,11 @@ namespace save {
     fn read_effect_list { doc: *gff::Doc, s: u32, mut c: rules::Creature } {
         let list = gff::get_list{ doc = doc.*, s, label = "EffectList" } ifnull { return }
         let mut i: usize = 0
-        while i < list.len and @as(usize, c.nfx) < rules::MAX_FX {
+        while i < list.len and c.nfx < rules::MAX_FX {
             let e = read_effect{ doc, s = list[i] }
             i = i + 1
             if e.dur == rules::dur::EQUIPPED or e.dur == rules::dur::INNATE { continue }
-            c.fx[@as(usize, c.nfx)] = e
+            c.fx[c.nfx] = e
             c.nfx = c.nfx + 1
         }
     }

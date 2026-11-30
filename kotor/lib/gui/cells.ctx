@@ -70,7 +70,7 @@ namespace gui {
     fn list_set_cell_style { mut g: Gui, panel: u32, tag: []u8, user: i64, style: u8 } {
         let c = find_control{ &g, panel, tag } ifnull { return }
         let i = find_cell{ c, user }
-        if i >= 0 { c.cells[@as(usize, i)].style = style }
+        if i >= 0 { c.cells[i].style = style }
     }
 
     // Gives every cell style `style` (0x006cd2e0), as the panels do before styling the cells they know.
@@ -116,7 +116,7 @@ namespace gui {
     }
 
     fn cell_user { c: *Control, row: i32, k: i32 } -> i64 {
-        if row < 0 or row >= @as(i32, c.row_count) or k < 0 or k >= @as(i32, CELLS_PER_ROW) { return -1 }
+        if row < 0 or row >= c.row_count or k < 0 or k >= CELLS_PER_ROW { return -1 }
         let i = @as(usize, row) * CELLS_PER_ROW + @as(usize, k)
         if i >= c.cells.len { return -1 }
         return c.cells[i].user
@@ -124,9 +124,9 @@ namespace gui {
 
     // What an event about row `row` carries: the focused cell's value in a cell list, else the row's.
     fn focused_user { c: *Control, row: i32 } -> i64 {
-        if row < 0 or row >= @as(i32, c.row_count) { return -1 }
+        if row < 0 or row >= c.row_count { return -1 }
         if c.cell_art.on { return cell_user{ c, row, k = c.cell_focus } }
-        return c.rows[@as(usize, row)].user
+        return c.rows[row].user
     }
 
     // Cell `k` of a row at (x, y, w, h) (the row's SetExtent, 0x006cce30): an h-by-h square at the
@@ -146,7 +146,7 @@ namespace gui {
     // square holds it, edges included; cell 0 when none does.
     fn cell_at { c: *Control, row: i32, x: i32, y: i32, w: i32, h: i32, px: i32, py: i32 } -> i32 {
         let mut k: i32 = 0
-        while k < @as(i32, CELLS_PER_ROW) {
+        while k < CELLS_PER_ROW {
             if cell_user{ c, row, k } < 0 { return 0 }
             let b = cell_box{ x, y, w, h, k }
             if px >= b.x and px <= b.x + b.w and py >= b.y and py <= b.y + b.h { return k }
@@ -195,7 +195,7 @@ namespace gui {
     } {
         let art = c.cell_art
         let mut k: i32 = 0
-        while k < @as(i32, CELLS_PER_ROW) {
+        while k < CELLS_PER_ROW {
             let i = @as(usize, idx) * CELLS_PER_ROW + @as(usize, k)
             if i < c.cells.len and c.cells[i].user >= 0 {
                 let cell = c.cells[i]
@@ -209,13 +209,13 @@ namespace gui {
                 let mut fb = art.frame
                 fb.tinted = true
                 fb.color = look.color
-                fb.pulsing = if focused { 1 } else { 0 }
+                fb.pulsing = @as(_, focused)
                 draw_border{ &g, &frame, b = fb, x = b.x, y = b.y, w = b.w, h = b.h, alpha = alpha * look.frame, clip, override = Img{ .. } }
             }
             k = k + 1
         }
         k = 1
-        while k < @as(i32, CELLS_PER_ROW) {
+        while k < CELLS_PER_ROW {
             let i = @as(usize, idx) * CELLS_PER_ROW + @as(usize, k)
             if i < c.cells.len and c.cells[i].user >= 0 {
                 let look = cell_look{ style = c.cells[i].style, focused = false }

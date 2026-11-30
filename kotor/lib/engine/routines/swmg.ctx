@@ -18,9 +18,9 @@ namespace rt_swmg {
             ints = [0; 5], floats = [0.0; 5], objs = [0; 5], strs = ["", "", "", "", ""],
             vecs = [nwvm::Vector{ x = 0.0, y = 0.0, z = 0.0 }; 5],
         }
-        let r = nwscript::ROUTINES[@as(usize, routine)]
+        let r = nwscript::ROUTINES[routine]
         let mut i: usize = 0
-        while i < @as(usize, r.count) and i < 5 {
+        while i < r.count and i < 5 {
             match nwscript::PARAMS[@as(usize, r.first) + i].kind {
                 int => { a.ints[i] = try nwarg::int{ &vm, routine, argc, i } }
                 float => { a.floats[i] = try nwarg::float{ &vm, routine, argc, i } }
@@ -36,7 +36,7 @@ namespace rt_swmg {
 
     // The result a routine gives when there is no minigame: zero of its type.
     fn push_default { mut vm: nwvm::Vm, routine: u16 } -> ! {
-        match nwscript::ROUTINES[@as(usize, routine)].ret {
+        match nwscript::ROUTINES[routine].ret {
             int => { try nwvm::push_int{ &vm, v = 0 } }
             float => { try nwvm::push_float{ &vm, v = 0.0 } }
             string => { try nwvm::push_string{ &vm, s = "" } }
@@ -50,7 +50,7 @@ namespace rt_swmg {
 
     fn vec3_of { v: nwvm::Vector } -> math::Vec3 { return math::Vec3{ x = v.x, y = v.y, z = v.z } }
 
-    fn flag { b: bool } -> i32 { return if b { 1 } else { 0 } }
+    fn flag { b: bool } -> i32 { return @as(_, b) }
 
     // The registry slot of an object id.
     fn slot { run: *mg::Run, id: u32 } -> ?usize { return mg::slot_of{ run, id } }
@@ -66,8 +66,8 @@ namespace rt_swmg {
 
     fn bank_of { run: *mg::Run, id: u32, index: i32 } -> ?*mut mg::Bank {
         let f = follower{ run, id } ifnull { return null }
-        if index < 0 or @as(usize, index) >= f.bank_count { return null }
-        return &f.banks[@as(usize, index)]
+        if index < 0 or index >= f.bank_count { return null }
+        return &f.banks[index]
     }
 
     fn run { mut w: world::World, mut vm: nwvm::Vm, routine: u16, argc: u8 } -> !bool {
@@ -91,12 +91,12 @@ namespace rt_swmg {
             nwscript::SWMG_GetEnemyCount => { try nwvm::push_int{ &vm, v = @as(i32, run.area.enemies.len) } }
             nwscript::SWMG_GetEnemy => {
                 let i = a.ints[0]
-                try nwvm::push_object{ &vm, id = if i >= 0 and @as(usize, i) < run.area.enemies.len { mg::id_of{ n = 1 + @as(usize, i) } } else { obj::INVALID } }
+                try nwvm::push_object{ &vm, id = if i >= 0 and i < run.area.enemies.len { mg::id_of{ n = 1 + @as(usize, i) } } else { obj::INVALID } }
             }
             nwscript::SWMG_GetObstacleCount => { try nwvm::push_int{ &vm, v = @as(i32, run.area.obstacles.len) } }
             nwscript::SWMG_GetObstacle => {
                 let i = a.ints[0]
-                try nwvm::push_object{ &vm, id = if i >= 0 and @as(usize, i) < run.area.obstacles.len { mg::id_of{ n = 1 + run.area.enemies.len + @as(usize, i) } } else { obj::INVALID } }
+                try nwvm::push_object{ &vm, id = if i >= 0 and i < run.area.obstacles.len { mg::id_of{ n = 1 + run.area.enemies.len + @as(usize, i) } } else { obj::INVALID } }
             }
             nwscript::SWMG_GetObjectByName => {
                 let mut found = obj::INVALID

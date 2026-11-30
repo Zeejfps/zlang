@@ -38,7 +38,7 @@ namespace rt_talent {
         return true
     }
 
-    fn flag { b: bool } -> i32 { return if b { 1 } else { 0 } }
+    fn flag { b: bool } -> i32 { return @as(_, b) }
 
     // ---- the values
 
@@ -120,7 +120,7 @@ namespace rt_talent {
 
     fn has_force_class { w: *world::World, f: *fight::Fighter } -> bool {
         let mut k: usize = 0
-        while k < @as(usize, f.c.nclasses) and k < rules::MAX_CLASSES {
+        while k < f.c.nclasses and k < rules::MAX_CLASSES {
             if f.c.classes[k].level > 0 and rules::is_force_class{ tables = w.rules, class = f.c.classes[k].class } { return true }
             k = k + 1
         }
@@ -129,9 +129,9 @@ namespace rt_talent {
 
     // A skill is had when it has ranks or may be used untrained.
     fn has_skill { w: *world::World, f: *fight::Fighter, skill: i32 } -> bool {
-        if skill < 0 or skill >= @as(i32, rules::NUM_SKILLS) { return false }
+        if skill < 0 or skill >= rules::NUM_SKILLS { return false }
         let rank = rules::skill_rank{ tables = w.rules, c = &f.c, skill, vs = rules::Versus{ .. }, base_only = false }
-        return rank > 0 or w.rules.skills[@as(usize, skill)].untrained
+        return rank > 0 or w.rules.skills[skill].untrained
     }
 
     // ---- items that cast
@@ -186,11 +186,11 @@ namespace rt_talent {
         let it = obj::item{ o = io } ifnull { return }
         let ri = it.rules ifnull { return }
         let mut k: usize = 0
-        while k < @as(usize, ri.nprops) {
+        while k < ri.nprops {
             let index = k
             let pr = &ri.props[k]
             k = k + 1
-            if @as(i32, pr.name) != rules::ip::CAST_SPELL or not rules::prop_active{ item = ri, p = pr } { continue }
+            if pr.name != rules::ip::CAST_SPELL or not rules::prop_active{ item = ri, p = pr } { continue }
             if not uses_left{ it, pr } { continue }
             let s = @as(i32, pr.subtype)
             let row = rules::get_spell{ tables = w.rules, row = s } ifnull { continue }

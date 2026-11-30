@@ -7,7 +7,7 @@ namespace rt_mg {
 
     fn run { mut w: world::World, mut vm: nwvm::Vm, routine: u16, argc: u8 } -> !bool {
         if routine == nwscript::PlayPazaak { try play_pazaak{ &w, &vm, argc } }
-        else if routine == nwscript::GetLastPazaakResult { try nwvm::push_int{ &vm, v = if w.party.pazaak_won { 1 } else { 0 } } }
+        else if routine == nwscript::GetLastPazaakResult { try nwvm::push_int{ &vm, v = @as(_, w.party.pazaak_won) } }
         else { return false }
         return true
     }

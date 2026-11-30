@@ -27,7 +27,7 @@ namespace gui {
         }
         let mut id: i32 = -1
         let mut tag = ""
-        if ci >= 0 and @as(usize, ci) < p.controls.len {
+        if ci >= 0 and ci < p.controls.len {
             let c = list::at{ list = p.controls, i = @as(usize, ci) }
             id = c.id
             tag = c.tag
@@ -74,8 +74,8 @@ namespace gui {
     // ---- sounds (guisounds.2da row indices)
 
     fn play_sound { mut g: Gui, n: i32 } {
-        if n < 0 or n >= @as(i32, SOUNDS) { return }
-        let s = g.sounds[@as(usize, n)]
+        if n < 0 or n >= SOUNDS { return }
+        let s = g.sounds[n]
         if not s.ok { return }
         let m = g.mixer ifnull { return }
         let mut p = mix::sound_2d{ group = mix::Group::sfx, volume = g.sound_volume }
@@ -170,10 +170,10 @@ namespace gui {
     // Gives `ci` the panel's focus (hilights it and its ancestors, un-hilights the old one). A
     // control that lost its hilight when the pointer left the panel gets it back.
     fn set_focus_index { mut g: Gui, p: *mut Panel, ci: i32, sound: bool } {
-        let valid = ci >= 0 and @as(usize, ci) < p.controls.len
+        let valid = ci >= 0 and ci < p.controls.len
         if p.focus == ci and valid and (list::at{ list = p.controls, i = @as(usize, ci) }.flags & F_HILIGHT) != 0 { return }
         if p.focus == ci and not valid { return }
-        if p.focus != ci and p.focus >= 0 and @as(usize, p.focus) < p.controls.len {
+        if p.focus != ci and p.focus >= 0 and p.focus < p.controls.len {
             let old = list::at{ list = p.controls, i = @as(usize, p.focus) }
             apply_hilight{ c = old, on = false }
             hilight_ancestors{ p, ci = p.focus, on = false }
@@ -192,7 +192,7 @@ namespace gui {
 
     // Takes the focus off every control of a panel (the pointer left them all).
     fn drop_hilight { mut g: Gui, p: *mut Panel } {
-        if p.focus >= 0 and @as(usize, p.focus) < p.controls.len {
+        if p.focus >= 0 and p.focus < p.controls.len {
             let old = list::at{ list = p.controls, i = @as(usize, p.focus) }
             if (old.flags & F_HILIGHT) != 0 {
                 apply_hilight{ c = old, on = false }
@@ -213,7 +213,7 @@ namespace gui {
             let s = row_slot{ l, padding = c.padding, k }
             if ry >= s.y and ry < s.y + s.h {
                 let idx = c.first_row + k
-                if idx < @as(i32, c.row_count) { return idx }
+                if idx < c.row_count { return idx }
                 return -1
             }
             k = k + 1
@@ -254,8 +254,8 @@ namespace gui {
                 if r != c.hover_row and not c.inert_rows {
                     c.hover_row = r
                     if r >= 0 { play_sound{ &g, n = c.hover_sound } }
-                    if r >= 0 and c.click_rows and c.rows[@as(usize, r)].enabled {
-                        push_event{ &g, kind = EventKind::row_hover, p = hp, ci = g.hover.control, value = r, row = r, user = c.rows[@as(usize, r)].user }
+                    if r >= 0 and c.click_rows and c.rows[r].enabled {
+                        push_event{ &g, kind = EventKind::row_hover, p = hp, ci = g.hover.control, value = r, row = r, user = c.rows[r].user }
                     }
                 }
             }
@@ -266,7 +266,7 @@ namespace gui {
 
     fn set_selected_row { mut g: Gui, p: *mut Panel, ci: i32, row: i32 } {
         let c = list::at{ list = p.controls, i = @as(usize, ci) }
-        if row < 0 or row >= @as(i32, c.row_count) { return }
+        if row < 0 or row >= c.row_count { return }
         c.selected_row = row
         ensure_row_visible{ p, c }
         push_event{ &g, kind = EventKind::row_selected, p, ci, value = row, row, user = focused_user{ c, row } }
@@ -400,7 +400,7 @@ namespace gui {
                         g.press_on_selected = g.press_on_selected and k == c.cell_focus
                         c.cell_focus = k
                     }
-                    if r >= 0 and c.rows[@as(usize, r)].enabled and not c.inert_rows { set_selected_row{ &g, p, ci = h.control, row = r } }
+                    if r >= 0 and c.rows[r].enabled and not c.inert_rows { set_selected_row{ &g, p, ci = h.control, row = r } }
                 }
             }
         }
@@ -449,7 +449,7 @@ namespace gui {
     fn toggle_check { mut g: Gui, p: *mut Panel, ci: i32 } {
         let c = list::at{ list = p.controls, i = @as(usize, ci) }
         c.flags = c.flags ^ F_CHECKED
-        push_event{ &g, kind = EventKind::value_changed, p, ci, value = if (c.flags & F_CHECKED) != 0 { 1 } else { 0 }, row = -1, user = 0 }
+        push_event{ &g, kind = EventKind::value_changed, p, ci, value = @as(_, (c.flags & F_CHECKED) != 0), row = -1, user = 0 }
     }
 
     // Activates control `ci` (a click released on it, or Enter): its click sound, a check box's
@@ -462,7 +462,7 @@ namespace gui {
             if c.kind == Kind::check { toggle_check{ &g, p, ci } }
         }
         if c.kind == Kind::list {
-            if c.selected_row >= 0 and c.selected_row < @as(i32, c.row_count) {
+            if c.selected_row >= 0 and c.selected_row < c.row_count {
                 play_sound{ &g, n = c.click_sound }
                 push_event{ &g, kind = EventKind::row_activated, p, ci, value = c.selected_row, row = c.selected_row, user = focused_user{ c, row = c.selected_row } }
             }
@@ -636,7 +636,7 @@ namespace gui {
             let cl = cell_list_of{ p }
             if cl >= 0 {
                 let c = list::at{ list = p.controls, i = @as(usize, cl) }
-                if c.selected_row >= 0 and c.selected_row < @as(i32, c.row_count) {
+                if c.selected_row >= 0 and c.selected_row < c.row_count {
                     push_event{ &g, kind = EventKind::cell_enter, p, ci = cl, value = 0, row = c.selected_row, user = focused_user{ c, row = c.selected_row } }
                 }
                 if p.focus >= 0 and p.focus != cl { activate{ &g, p, ci = p.focus } }
@@ -684,7 +684,7 @@ namespace gui {
         while k < bytes.len {
             let ch = bytes[k]
             // The engine refuses control characters and _ / \ in names.
-            if ch >= 32 and ch != '_' and ch != '/' and ch != '\\' and (c.max_chars < 0 or @as(i32, c.text.text.len) < c.max_chars) {
+            if ch >= 32 and ch != '_' and ch != '/' and ch != '\\' and (c.max_chars < 0 or c.text.text.len < c.max_chars) {
                 let n = c.text.text.len
                 let mut buf: [256]u8
                 if n < 250 {

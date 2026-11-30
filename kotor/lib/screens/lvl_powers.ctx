@@ -37,7 +37,7 @@ namespace lvl {
     fn power_index { s: *State, spell: i64 } -> i32 {
         let mut i: usize = 0
         while i < s.pcount {
-            if @as(i64, s.prows[i].id) == spell { return @as(i32, i) }
+            if s.prows[i].id == spell { return @as(i32, i) }
             i = i + 1
         }
         return -1
@@ -96,7 +96,7 @@ namespace lvl {
         try chargen::fill_chain_cells{ &g, fs = &w.fs, &dev, panel = s.step, tag = "LB_POWERS", t = w.tables.spells, column = "iconresref", chains = chains[..n] }
         // The focus starts on the first row's first cell (0x006cdd10).
         s.psel = if s.pcount > 0 { 0 } else { -1 }
-        if s.psel >= 0 { _ = gui::list_focus_cell{ &g, panel = s.step, tag = "LB_POWERS", user = @as(i64, s.prows[0].id) } }
+        if s.psel >= 0 { _ = gui::list_focus_cell{ &g, panel = s.step, tag = "LB_POWERS", user = s.prows[0].id } }
         restyle_power_cells{ &s, &g, f }
         try refresh_power_counts{ &s, &g }
         try show_power{ &s, &g, &w }
@@ -110,7 +110,7 @@ namespace lvl {
         while i < s.pcount {
             let pr = s.prows[i]
             let style = if pr.state == FS_SELECTABLE and power_kept_for_pc{ f, spell = pr.id } { gui::CELL_LOCKED } else { chargen::feat_cell_style{ state = pr.state } }
-            gui::list_set_cell_style{ &g, panel = s.step, tag = "LB_POWERS", user = @as(i64, pr.id), style }
+            gui::list_set_cell_style{ &g, panel = s.step, tag = "LB_POWERS", user = pr.id, style }
             i = i + 1
         }
     }
@@ -122,9 +122,9 @@ namespace lvl {
     // The focused power's name and description, and the Select button (0x006f1460): "Add Power"
     // or "Remove Power" (38455 / 38456, a space, 42488), dim for a known or unreachable power.
     fn show_power { mut s: State, mut g: gui::Gui, mut w: world::World } -> ! {
-        if s.psel < 0 or @as(usize, s.psel) >= s.pcount { return }
+        if s.psel < 0 or s.psel >= s.pcount { return }
         let panel = s.step
-        let pr = s.prows[@as(usize, s.psel)]
+        let pr = s.prows[s.psel]
         let row = rules::get_spell{ tables = w.rules, row = pr.id } ifnull { return }
         try gui::set_strref{ &g, panel, tag = "LBL_POWER", strref = @as(u32, row.name) }
         let desc = twoda::get_int{ t = w.tables.spells, row = @as(usize, pr.id), column = "spelldesc" } ifnull 0
@@ -144,9 +144,9 @@ namespace lvl {
 
     // Adds or removes the focused power, with the original's refusals (0x006f2030).
     fn toggle_power { mut s: State, mut g: gui::Gui, mut w: world::World, mut dev: gpu::Device } -> ! {
-        if s.psel < 0 or @as(usize, s.psel) >= s.pcount { return }
+        if s.psel < 0 or s.psel >= s.pcount { return }
         let f = creature_of{ w = &w, id = s.who } ifnull { return }
-        let pr = s.prows[@as(usize, s.psel)]
+        let pr = s.prows[s.psel]
         if pr.state == FS_KNOWN {
             return try say{ &s, &g, &w, &dev, strref = 42185, ask = ASK_INFO }
         }
@@ -195,7 +195,7 @@ namespace lvl {
         while j < s.pnchosen {
             let row = rules::get_spell{ tables = w.rules, row = s.pchosen[j] } ifnull { return }
             let mut p: usize = 0
-            while p < @as(usize, row.nprereq) and p < 4 {
+            while p < row.nprereq and p < 4 {
                 if row.prereq[p] == spell {
                     drop_power{ &s, w, f, spell = s.pchosen[j] }
                     return
@@ -215,7 +215,7 @@ namespace lvl {
         s.pnchosen = 0
         s.ppicks = s.opts.powers
         let mut i: usize = 0
-        while i < @as(usize, rec.npowers) and s.pnchosen < 8 and s.ppicks > 0 {
+        while i < rec.npowers and s.pnchosen < 8 and s.ppicks > 0 {
             s.pchosen[s.pnchosen] = rec.powers[i]
             s.pnchosen = s.pnchosen + 1
             s.ppicks = s.ppicks - 1

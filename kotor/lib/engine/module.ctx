@@ -209,7 +209,7 @@ namespace modload {
         a.listen_mod = @trunc(i32, tmpl::number{ doc, s, label = "ModListenCheck", default = 0 })
         a.stealth_xp_enabled = tmpl::flag{ doc, s, label = "StealthXPEnabled", default = false }
         a.stealth_xp_max = @trunc(i32, tmpl::number{ doc, s, label = "StealthXPMax", default = 0 })
-        a.stealth_xp_current = @trunc(i32, tmpl::number{ doc, s, label = "StealthXPCurrent", default = @as(i64, a.stealth_xp_max) })
+        a.stealth_xp_current = @trunc(i32, tmpl::number{ doc, s, label = "StealthXPCurrent", default = a.stealth_xp_max })
         a.stealth_xp_decrement = @trunc(i32, tmpl::number{ doc, s, label = "StealthXPLoss", default = 0 })
         // the four minigame areas carry a MiniGame struct (docs/design/minigames.md)
         a.minigame = null
@@ -267,13 +267,13 @@ namespace modload {
                 a.ambient_day_volume = @trunc(i32, tmpl::number{ doc, s = props, label = "AmbientSndDayVol", default = 0 })
                 a.ambient_night_volume = @trunc(i32, tmpl::number{ doc, s = props, label = "AmbientSndNitVol", default = 0 })
                 a.env_audio = @trunc(i32, tmpl::number{ doc, s = props, label = "EnvAudio", default = 0 })
-                a.restrict_mode = @trunc(u32, tmpl::number{ doc, s = props, label = "RestrictMode", default = @as(i64, a.restrict_mode) })
+                a.restrict_mode = @trunc(u32, tmpl::number{ doc, s = props, label = "RestrictMode", default = a.restrict_mode })
                 // The stealth XP pool as saved (LoadProperties 0x00507490: the current amount
                 // never above the maximum).
-                a.stealth_xp_max = @trunc(i32, tmpl::number{ doc, s = props, label = "StealthXPMax", default = @as(i64, a.stealth_xp_max) })
+                a.stealth_xp_max = @trunc(i32, tmpl::number{ doc, s = props, label = "StealthXPMax", default = a.stealth_xp_max })
                 let current = @trunc(i32, tmpl::number{ doc, s = props, label = "StealthXPCurrent", default = @as(i64, a.stealth_xp_max) })
                 a.stealth_xp_current = if current > a.stealth_xp_max { a.stealth_xp_max } else { current }
-                a.stealth_xp_decrement = @trunc(i32, tmpl::number{ doc, s = props, label = "StealthXPLoss", default = @as(i64, a.stealth_xp_decrement) })
+                a.stealth_xp_decrement = @trunc(i32, tmpl::number{ doc, s = props, label = "StealthXPLoss", default = a.stealth_xp_decrement })
                 a.stealth_xp_enabled = tmpl::flag{ doc, s = props, label = "StealthXPEnabled", default = a.stealth_xp_enabled }
             }
         }
@@ -501,7 +501,7 @@ namespace modload {
         w.pc = o.id
         w.player = o.id
         // SwitchPlayerCharacter had made a companion the player's character: the save's player is that slot's creature.
-        if w.party.controlled >= 0 { w.party.npcs[@as(usize, w.party.controlled)] = o.id }
+        if w.party.controlled >= 0 { w.party.npcs[w.party.controlled] = o.id }
         save::read_actions{ &w, doc, s, id = o.id }
     }
 

@@ -308,8 +308,8 @@ namespace mix {
     // "Voices"): when the group already plays its MaxPlaying sounds, an Interrupt group stops the one
     // of them started last, and otherwise the new sound isn't played. A fading voice no longer counts.
     fn admit { mut m: Mixer, p: Params } -> ! {
-        if @as(usize, p.play_group) >= LIMITS { return }
-        let lim = m.limits[@as(usize, p.play_group)]
+        if p.play_group >= LIMITS { return }
+        let lim = m.limits[p.play_group]
         if lim.max_playing == 255 { return }
         let mut count: u32 = 0
         let mut newest: ?usize = null
@@ -323,7 +323,7 @@ namespace mix {
             }
             i = i + 1
         }
-        if count < @as(u32, lim.max_playing) { return }
+        if count < lim.max_playing { return }
         let last = newest ifnull { return }
         if not lim.interrupt or not p.may_interrupt {
             m.stats.held = m.stats.held + 1
@@ -347,8 +347,8 @@ namespace mix {
     fn set_group_limit { mut m: Mixer, group: u8, max_playing: u8, interrupt: bool } {
         mutex::lock{ mutex = &m.lock }
         defer mutex::unlock{ mutex = &m.lock }
-        if @as(usize, group) >= LIMITS { return }
-        m.limits[@as(usize, group)] = Limit{ max_playing, interrupt }
+        if group >= LIMITS { return }
+        m.limits[group] = Limit{ max_playing, interrupt }
     }
 
     fn take_voice { mut m: Mixer, p: Params } -> !usize {
@@ -477,7 +477,7 @@ namespace mix {
 
     // The voice a handle names, if its sound still plays.
     fn voice_of { m: *Mixer, h: Handle } -> ?*mut Voice {
-        if h.id == 0 or @as(usize, h.slot) >= m.voices.len { return null }
+        if h.id == 0 or h.slot >= m.voices.len { return null }
         let v = &m.voices[h.slot]
         if not v.active or v.id != h.id { return null }
         return v
@@ -739,7 +739,7 @@ namespace mix {
                 let v = &m.voices[k]
                 if v.active {
                     mix_voice{ &m, v, frames = n }
-                    if v.active and v.ended and (v.pos >> 32) >= @as(u64, v.stop_at) { end_voice{ &m, slot = k } }
+                    if v.active and v.ended and (v.pos >> 32) >= v.stop_at { end_voice{ &m, slot = k } }
                     if v.active and v.fading and v.fade <= 0.0 { end_voice{ &m, slot = k } }
                 }
                 k = k + 1
@@ -849,16 +849,16 @@ namespace mix {
         let acc = m.acc[..2 * frames].ptr
         let mut i: usize = 0
         while i < frames {
-            if not v.ended and (v.pos >> 32) + 2 >= @as(u64, v.have) {
+            if not v.ended and (v.pos >> 32) + 2 >= v.have {
                 pull{ &m, v }
-                if not v.ended and (v.pos >> 32) + 2 >= @as(u64, v.have) { break }      // a feed ran dry
+                if not v.ended and (v.pos >> 32) + 2 >= v.have { break }      // a feed ran dry
             }
             // Frames until the window runs out (base + 2 must stay inside), or the sound ends.
             let limit: u64 = if v.ended { v.stop_at } else { v.have - 2 }
             let base_now = v.pos >> 32
             if base_now >= limit { break }
             let left = ((limit << 32) - v.pos + step - 1) / step
-            let run: usize = if left < @as(u64, frames - i) { @as(usize, left) } else { frames - i }
+            let run: usize = if left < frames - i { @as(usize, left) } else { frames - i }
             let w = v.window[..].ptr
             let mut pos = v.pos
             let end = i + run

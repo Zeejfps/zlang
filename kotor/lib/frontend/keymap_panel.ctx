@@ -91,7 +91,7 @@ namespace frontend {
             if twoda::get_int{ t, row, column = flags[i] } == 1 { classes = classes | (@as(u32, 1) << @trunc(u32, i)) }
             i = i + 1
         }
-        let code = @as(i32, now.codes[@as(usize, slot)])
+        let code = @as(i32, now.codes[slot])
         k.entries[k.count] = KeyEntry{
             slot, page = twoda::get_int{ t, row, column = "Page" } ifnull 0, sort = twoda::get_int{ t, row, column = "SortPos" } ifnull -1,
             strref = @as(u32, twoda::get_int{ t, row, column = "ActionStrRef" } ifnull 0), locked = forced, classes,
@@ -119,7 +119,7 @@ namespace frontend {
         let tags = ["BTN_Filter_Move", "BTN_Filter_Game", "BTN_Filter_Mini"]
         let mut i: usize = 0
         while i < 3 {
-            gui::set_text_color{ &g, panel, tag = tags[i], color = if @as(i32, i) == page { gui::color_hilight{} } else { gui::color_menu{} } }
+            gui::set_text_color{ &g, panel, tag = tags[i], color = if i == page { gui::color_hilight{} } else { gui::color_menu{} } }
             i = i + 1
         }
     }
@@ -135,11 +135,11 @@ namespace frontend {
             let mut i: usize = 0
             while i < k.count {
                 let e = k.entries[i]
-                if not taken[i] and e.page == k.page and (best < 0 or e.sort < k.entries[@as(usize, best)].sort) { best = @as(i32, i) }
+                if not taken[i] and e.page == k.page and (best < 0 or e.sort < k.entries[best].sort) { best = @as(i32, i) }
                 i = i + 1
             }
             if best < 0 { break }
-            taken[@as(usize, best)] = true
+            taken[best] = true
             try add_row{ k, &g, panel, at = @as(usize, best) }
         }
     }
@@ -160,12 +160,12 @@ namespace frontend {
         if plain.len > 0 {
             try gui::list_set_aside{ &g, panel, tag = KEY_LIST, row = r, text = plain }
         } else {
-            let strref = if e.pending > 0 and e.pending < CODE_COUNT and k.names[@as(usize, e.pending)] != 0 { k.names[@as(usize, e.pending)] } else { STRREF_NONE_SET }
+            let strref = if e.pending > 0 and e.pending < CODE_COUNT and k.names[e.pending] != 0 { k.names[e.pending] } else { STRREF_NONE_SET }
             let key = try gui::tlk_text{ &g, strref }
             defer gui::free_string{ &g, s = key }
             try gui::list_set_aside{ &g, panel, tag = KEY_LIST, row = r, text = key }
         }
-        let frame = if k.waiting == @as(i32, at) { gui::FRAME_WAITING } else if e.locked { gui::FRAME_LOCKED } else if e.changed { gui::FRAME_MARKED } else { gui::FRAME_FILE }
+        let frame = if k.waiting == at { gui::FRAME_WAITING } else if e.locked { gui::FRAME_LOCKED } else if e.changed { gui::FRAME_MARKED } else { gui::FRAME_FILE }
         gui::list_set_frame{ &g, panel, tag = KEY_LIST, row = r, frame }
         gui::list_set_enabled{ &g, panel, tag = KEY_LIST, row = r, enabled = not e.locked }
     }
@@ -174,7 +174,7 @@ namespace frontend {
     fn keymap_event { mut fe: Front, mut g: gui::Gui, mut fs: Fs, mut dev: gpu::Device, ev: gui::Event } {
         if ev.kind == gui::EventKind::row_activated {
             let at = ev.user
-            if at < 0 or at >= @as(i64, fe.keys.count) or fe.keys.entries[@as(usize, at)].locked { return }
+            if at < 0 or at >= fe.keys.count or fe.keys.entries[at].locked { return }
             fe.keys.waiting = @as(i32, at)
             fill_keymap{ &fe, &g } iferr {}
             return
@@ -194,7 +194,7 @@ namespace frontend {
             let mut i: usize = 0
             while i < k.count {
                 if not k.entries[i].locked {
-                    let d = @as(i32, k.defaults.codes[@as(usize, k.entries[i].slot)])
+                    let d = @as(i32, k.defaults.codes[k.entries[i].slot])
                     k.entries[i].pending = d
                     k.entries[i].changed = k.entries[i].current != d
                 }
@@ -209,7 +209,7 @@ namespace frontend {
             let mut i: usize = 0
             while i < fe.keys.count {
                 let e = fe.keys.entries[i]
-                if not e.locked and e.changed { fe.settings.keymap.codes[@as(usize, e.slot)] = @trunc(i16, e.pending) }
+                if not e.locked and e.changed { fe.settings.keymap.codes[e.slot] = @trunc(i16, e.pending) }
                 i = i + 1
             }
             fe.keys.waiting = -1
@@ -235,7 +235,7 @@ namespace frontend {
             fill_keymap{ &fe, &g } iferr {}
             return true
         }
-        if code <= 0 or code >= CODE_COUNT or not fe.keys.bindable[@as(usize, code)] { return true }
+        if code <= 0 or code >= CODE_COUNT or not fe.keys.bindable[code] { return true }
         assign_key{ k = &fe.keys, at = @as(usize, at), code }
         fe.keys.waiting = -1
         gui::play_sound{ &g, n = 0 }

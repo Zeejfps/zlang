@@ -366,7 +366,7 @@ namespace fmt_small {
             }
         }
         // The table's own shape, and the lookup rules at the edges.
-        if @as(u64, t.strings_at) != 20 + 40 * @as(u64, t.count) {
+        if t.strings_at != 20 + 40 * @as(u64, t.count) {
             failed = failed + 1
             io::print_fmt{ &io, text = @fmt("tlk FAIL {}: the entry table ends at {}, the strings start at {}\n", path, 20 + 40 * @as(u64, t.count), t.strings_at) }
         }

@@ -15,7 +15,7 @@ namespace rt_perc {
         return true
     }
 
-    fn push_bool { mut vm: nwvm::Vm, b: bool } -> ! { try nwvm::push_int{ &vm, v = if b { 1 } else { 0 } } }
+    fn push_bool { mut vm: nwvm::Vm, b: bool } -> ! { try nwvm::push_int{ &vm, v = @as(_, b) } }
 
     // int GetObjectSeen(object oTarget, object oSource = OBJECT_SELF), GetObjectHeard likewise.
     fn seen_or_heard { mut w: world::World, mut vm: nwvm::Vm, argc: u8, routine: u16, heard: bool } -> ! {

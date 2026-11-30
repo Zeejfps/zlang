@@ -105,7 +105,7 @@ namespace frontend {
             let mut buf: [12]u8
             let key = slot_label{ slot, into = buf[..] }
             let v = get_int{ data, section = "Keymapping", key, fallback = -1 }
-            if v >= 0 and v < CODE_COUNT { km.codes[@as(usize, slot)] = @trunc(i16, v) }
+            if v >= 0 and v < CODE_COUNT { km.codes[slot] = @trunc(i16, v) }
             slot = slot + 1
         }
         return km
@@ -116,7 +116,7 @@ namespace frontend {
         try utf8::push_fmt{ &b, text = @fmt("\n[Keymapping]\n") }
         let mut slot: i32 = 0
         while slot < 80 {
-            let c = km.codes[@as(usize, slot)]
+            let c = km.codes[slot]
             if c >= 0 {
                 let mut buf: [12]u8
                 let key = slot_label{ slot, into = buf[..] }
@@ -142,7 +142,7 @@ namespace frontend {
             if let row = twoda::find_row{ t, label } {
                 let disabled = (twoda::get_int{ t, row, column = "Disabled" } ifnull 0) != 0
                 let code = twoda::get_int{ t, row, column = "Language0" } ifnull 0
-                if not disabled and code > 0 and code < CODE_COUNT { km.codes[@as(usize, slot)] = @trunc(i16, code) }
+                if not disabled and code > 0 and code < CODE_COUNT { km.codes[slot] = @trunc(i16, code) }
             }
             slot = slot + 1
         }
@@ -153,10 +153,10 @@ namespace frontend {
     // Ours (the user's choice, docs/mechanics/controls.md): strafe on A / D, the camera on Z / C, where the
     // 2DA has strafe on Z / C and the camera on A / D.
     fn apply_swap { mut km: Keymap } {
-        km.codes[@as(usize, ACT_STRAFE_LEFT)] = CODE_A
-        km.codes[@as(usize, ACT_STRAFE_RIGHT)] = CODE_D
-        km.codes[@as(usize, ACT_CAMERA_LEFT)] = CODE_Z
-        km.codes[@as(usize, ACT_CAMERA_RIGHT)] = CODE_C
+        km.codes[ACT_STRAFE_LEFT] = CODE_A
+        km.codes[ACT_STRAFE_RIGHT] = CODE_D
+        km.codes[ACT_CAMERA_LEFT] = CODE_Z
+        km.codes[ACT_CAMERA_RIGHT] = CODE_C
     }
 
     // `raw`'s entries where it gives them, the defaults' elsewhere.
@@ -173,8 +173,8 @@ namespace frontend {
     // True when `keycode` (SDL's) is the key bound to `slot`.
     fn key_is { km: Keymap, slot: i32, keycode: i32 } -> bool {
         if slot < 0 or slot >= 80 { return false }
-        let c = km.codes[@as(usize, slot)]
-        return c > 0 and @as(i32, c) == code_of_keycode{ keycode }
+        let c = km.codes[slot]
+        return c > 0 and c == code_of_keycode{ keycode }
     }
 
     // The game's key code of an SDL keycode (DirectInput's key, as bindablekeys.2da lists them), 0 for

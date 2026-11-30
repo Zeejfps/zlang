@@ -185,8 +185,8 @@ namespace wav {
         if d.len >= 3 and slice::eq_bytes{ a = d[0..3], b = "ID3" } { return true }
         let h = mp3::read_header{ b = d } ifnull { return false }
         if h.size == 0 { return false }
-        if @as(usize, h.size) == d.len { return true }
-        return @as(usize, h.size) < d.len and mp3::read_header{ b = d[h.size..] } != null
+        if h.size == d.len { return true }
+        return h.size < d.len and mp3::read_header{ b = d[h.size..] } != null
     }
 
     // The MPEG stream in d[at..]: past an ID3v2 tag at its start, and short of an ID3v1 tag at

@@ -83,8 +83,8 @@ namespace gui {
 
     // The loaded font in `slot`, or an empty one.
     fn font_of { mut g: Gui, slot: i32 } -> render::Font {
-        if slot < 0 or @as(usize, slot) >= g.fonts.len { return empty_font{} }
-        return list::items{ list = g.fonts }[@as(usize, slot)].font
+        if slot < 0 or slot >= g.fonts.len { return empty_font{} }
+        return list::items{ list = g.fonts }[slot].font
     }
 
     // ---- structs
@@ -356,7 +356,7 @@ namespace gui {
         while m < all.len {
             if all[m].parent >= 0 {
                 let up = find_by_id{ p, id = all[m].parent }
-                if up >= 0 and all[@as(usize, up)].kind == Kind::proto { all[@as(usize, up)].flags = all[@as(usize, up)].flags | F_NO_HIT }
+                if up >= 0 and all[up].kind == Kind::proto { all[up].flags = all[up].flags | F_NO_HIT }
             }
             m = m + 1
         }
@@ -422,7 +422,7 @@ namespace gui {
             free_string{ &g, s = cs[i].text.buf }
             free_string{ &g, s = cs[i].tooltip_buf }
             let mut r: usize = 0
-            while r < @as(usize, cs[i].row_count) {
+            while r < cs[i].row_count {
                 free_string{ &g, s = cs[i].rows[r].text }
                 free_string{ &g, s = cs[i].rows[r].aside }
                 r = r + 1

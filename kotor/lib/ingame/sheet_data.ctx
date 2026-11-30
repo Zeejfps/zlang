@@ -366,7 +366,7 @@ namespace sheet {
             a = a + 1
         }
         let mut i: usize = 0
-        while i < @as(usize, f.c.nclasses) and i < rules::MAX_CLASSES {
+        while i < f.c.nclasses and i < rules::MAX_CLASSES {
             let slot = f.c.classes[i]
             i = i + 1
             if slot.class < 0 or slot.level < 1 or s.nclasses >= 3 { continue }
@@ -384,7 +384,7 @@ namespace sheet {
         s.defense = rules::armor_class_sheet{ tables = w.rules, c = &f.c }
         let mut sv: i32 = 1
         while sv <= 3 {
-            s.save[@as(usize, sv - 1)] = rules::save_value{ c = &f.c, which = sv }
+            s.save[sv - 1] = rules::save_value{ c = &f.c, which = sv }
             sv = sv + 1
         }
 

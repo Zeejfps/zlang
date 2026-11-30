@@ -71,7 +71,7 @@ namespace kui {
             let want = list::at{ list = panel.controls, i = cur }.moveto[dir]
             if want < 0 { return null }
             let found = gui::find_by_id{ p = panel, id = want }
-            if found < 0 or @as(usize, found) == index { return null }
+            if found < 0 or found == index { return null }
             let t = list::at{ list = panel.controls, i = @as(usize, found) }
             if gui::is_interactive{ c = t } {
                 let mut name: [72]u8
@@ -209,7 +209,7 @@ namespace kui {
                 out.changed = true
             }
         }
-        out.value = if (c.flags & gui::F_CHECKED) != 0 { 1 } else { 0 }
+        out.value = @as(_, (c.flags & gui::F_CHECKED) != 0)
         return out
     }
 

@@ -136,8 +136,8 @@ namespace dlgpanel {
         let pw = g.ui_w - 2 * MARGIN
         let inner = pw - 2 * BARK_PAD
         let mut th: i32 = 0
-        if lb.text.font >= 0 and @as(usize, lb.text.font) < g.fonts.len {
-            let font = list::items{ list = g.fonts }[@as(usize, lb.text.font)].font
+        if lb.text.font >= 0 and lb.text.font < g.fonts.len {
+            let font = list::items{ list = g.fonts }[lb.text.font].font
             let n = gui::layout{ font, text = lb.text.text, width = inner, lines = g.lines }
             th = gui::lines_height{ font, count = n }
         }

@@ -52,7 +52,7 @@ namespace gff_check {
         count_types{ st = &st, doc }
         if copy.kind == @as(u16, restype::Type::pth) { check_paths{ &io, p = &st.pth, &scratch, doc, copy } }
         let save = ci::find{ s = copy.path, needle = "/saves/" } != null or ci::find{ s = copy.path, needle = "\\saves\\" } != null
-        let source: usize = if save { 1 } else { 0 }
+        let source: usize = @as(_, save)
         let tag = doc.tag
 
         // The engine's layout, and the semantic round trip through it.

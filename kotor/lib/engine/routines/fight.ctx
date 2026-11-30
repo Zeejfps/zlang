@@ -59,8 +59,8 @@ namespace rt_fight {
         let mut any = false
         let mut s: u32 = 0
         while s < 15 {
-            if (types >> s) & 1 != 0 and f.damage_types[@as(usize, s)] > 0 {
-                total = total + f.damage_types[@as(usize, s)]
+            if (types >> s) & 1 != 0 and f.damage_types[s] > 0 {
+                total = total + f.damage_types[s]
                 any = true
             }
             s = s + 1
@@ -73,7 +73,7 @@ namespace rt_fight {
         let o = world::object{ w = &w, id = nwvm::self_object{ vm } } ifnull {
             return try nwvm::push_int{ &vm, v = 0 }
         }
-        try nwvm::push_int{ &vm, v = if o.ctx.last_spell_harmful { 1 } else { 0 } }
+        try nwvm::push_int{ &vm, v = @as(_, o.ctx.last_spell_harmful) }
     }
 
     // event EventSpellCastAt(object oCaster, int nSpell, int bHarmful = TRUE): signalled to a
@@ -104,7 +104,7 @@ namespace rt_fight {
             let o = all[i]
             i = i + 1
             if o.destroyed or o.kind != obj::Kind::creature or o.area != w.area { continue }
-            if @as(i32, o.faction) != from { continue }
+            if o.faction != from { continue }
             o.faction = @as(u32, to)
             fight::stop_fighting{ &w, id = o.id, others = true }
         }

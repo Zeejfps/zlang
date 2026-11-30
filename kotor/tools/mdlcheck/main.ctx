@@ -322,7 +322,7 @@ fn check_model { mut r: Report, mut t: Totals, mut scratch: Heap, label: []u8, m
     while i < model.nodes.len {
         let n = model.nodes[i]
         let local = math::mat4::from_rotation_translation{ r = n.orientation, t = n.position }
-        bind[i] = if n.parent >= 0 { math::mat4::mul{ a = bind[@as(usize, n.parent)], b = local } } else { local }
+        bind[i] = if n.parent >= 0 { math::mat4::mul{ a = bind[n.parent], b = local } } else { local }
         count_controllers{ &r, &t, label, cs = n.controllers, flags = n.flags, length = -1.0 }
         i = i + 1
     }
@@ -516,7 +516,7 @@ fn check_skin { mut r: Report, label: []u8, name: []u8, m: mdl::Mesh, skin: mdl:
         if math::abs{ x = w[0] + w[1] + w[2] + w[3] - 1.0 } > 0.01 { bad_sum = bad_sum + 1 }
         let mut k: usize = 0
         while k < 4 {
-            if w[k] > 0.0 and @as(usize, skin.bones[4 * v + k]) >= slots { bad_slot = bad_slot + 1 }
+            if w[k] > 0.0 and skin.bones[4 * v + k] >= slots { bad_slot = bad_slot + 1 }
             k = k + 1
         }
         v = v + 1
@@ -551,8 +551,8 @@ fn check_aabb { mut r: Report, mut scratch: Heap, label: []u8, name: []u8, m: md
         let n = tree.nodes[i]
         if n.face >= 0 {
             leaves = leaves + 1
-            let f = m.faces[@as(usize, n.face)]
-            seen[@as(usize, n.face)] = seen[@as(usize, n.face)] + 1
+            let f = m.faces[n.face]
+            seen[n.face] = seen[n.face] + 1
             let mut k: usize = 0
             let mut missed = false
             while k < 3 and m.positions.len > 0 {
@@ -570,7 +570,7 @@ fn check_aabb { mut r: Report, mut scratch: Heap, label: []u8, name: []u8, m: md
             while side < 2 {
                 let ci = if side == 0 { n.left } else { n.right }
                 if ci >= 0 {
-                    let c = tree.nodes[@as(usize, ci)]
+                    let c = tree.nodes[ci]
                     if c.min.x < n.min.x - 0.001 or c.min.y < n.min.y - 0.001 or c.min.z < n.min.z - 0.001 or
                         c.max.x > n.max.x + 0.001 or c.max.y > n.max.y + 0.001 or c.max.z > n.max.z + 0.001 {
                         outside = outside + 1

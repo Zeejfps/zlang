@@ -157,11 +157,11 @@ namespace dlg {
         if not s.active { return null }
         if s.line.serial == 0 { return null }
         if s.line.reply {
-            if @as(usize, s.line.node) >= s.d.replies.len { return null }
-            return &s.d.replies[@as(usize, s.line.node)]
+            if s.line.node >= s.d.replies.len { return null }
+            return &s.d.replies[s.line.node]
         }
-        if @as(usize, s.line.node) >= s.d.entries.len { return null }
-        return &s.d.entries[@as(usize, s.line.node)]
+        if s.line.node >= s.d.entries.len { return null }
+        return &s.d.entries[s.line.node]
     }
 
     // The reply node a choice names.
@@ -169,9 +169,9 @@ namespace dlg {
         if not s.active or s.entry < 0 or i >= s.choices.count { return null }
         let link = s.choices.links[i]
         if link == NO_INDEX { return null }
-        let e = &s.d.entries[@as(usize, s.entry)]
-        if @as(usize, link) >= e.links.len { return null }
-        let target = @as(usize, e.links[@as(usize, link)].index)
+        let e = &s.d.entries[s.entry]
+        if link >= e.links.len { return null }
+        let target = @as(usize, e.links[link].index)
         if target >= s.d.replies.len { return null }
         return &s.d.replies[target]
     }

@@ -72,7 +72,7 @@ namespace pazaak {
         while i < MAIN_DECK_SIZE {
             let r = @as(usize, rand_below{ &g.rng, n })
             g.main[i] = left[r]
-            left[r] = left[@as(usize, n - 1)]
+            left[r] = left[n - 1]
             n = n - 1
             i = i + 1
         }
@@ -82,7 +82,7 @@ namespace pazaak {
     // The next card of the main deck, shuffling a new deck when it has run out.
     fn take_main_card { mut g: Game } -> Card {
         if g.top < 0 { shuffle_main_deck{ &g } }
-        let c = g.main[@as(usize, g.top)]
+        let c = g.main[g.top]
         g.top = g.top - 1
         return c
     }
@@ -97,8 +97,8 @@ namespace pazaak {
         while i < HAND_SIZE {
             let r = @as(usize, rand_below{ rng = &rng, n })
             side.hand[i] = left[r]
-            left[r] = left[@as(usize, n - 1)]
-            left[@as(usize, n - 1)] = Card{ .. }
+            left[r] = left[n - 1]
+            left[n - 1] = Card{ .. }
             n = n - 1
             i = i + 1
         }
@@ -109,7 +109,7 @@ namespace pazaak {
         let mut cs: [10]Card = [Card{ .. }; 10]
         let mut i: usize = 0
         while i < SIDE_DECK_SIZE {
-            if ids[i] >= 0 and ids[i] < @as(i32, SIDE_KINDS) { cs[i] = make_card{ id = ids[i] } }
+            if ids[i] >= 0 and ids[i] < SIDE_KINDS { cs[i] = make_card{ id = ids[i] } }
             i = i + 1
         }
         return cs

@@ -64,7 +64,7 @@ namespace vfx {
     // kinds of engine-coded effect).
     fn aura_texture { code: i32 } -> []u8 {
         if code < 1401 or code > 1426 { return "" }
-        return AURA_TEXTURES[@as(usize, code - 1401)]
+        return AURA_TEXTURES[code - 1401]
     }
 
     // A column of a visualeffects.2da row as an engine-coded effect's code, 0 for `****`.
@@ -233,7 +233,7 @@ namespace vfx {
             if not a.live or not a.shown or not newest_aura{ v, a } { continue }
             let vis = list::at{ list = sc.visuals, i = a.visual }
             if not vis.alive { continue }
-            if vis.room >= 0 and @as(usize, vis.room) < rooms.len and not rooms[@as(usize, vis.room)].visible { continue }
+            if vis.room >= 0 and vis.room < rooms.len and not rooms[vis.room].visible { continue }
             let mats = [aura_material{ a, time = v.time }; AURA_MESHES]
             let mut k: usize = 0
             while k < a.count {

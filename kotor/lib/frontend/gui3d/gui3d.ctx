@@ -204,7 +204,7 @@ namespace gui3d {
         // is white) shows its texture at full brightness. The seam adds it after the texture
         // instead, so such a surface goes white; draw it unlit, which is the same picture.
         i = @as(usize, first_draw)
-        while i < @as(usize, frame.draw_count) {
+        while i < frame.draw_count {
             let s = frame.draws[i].material.selfillum
             if s.x >= 0.999 and s.y >= 0.999 and s.z >= 0.999 {
                 frame.draws[i].material.selfillum = math::vec3::zero{}
@@ -226,7 +226,7 @@ namespace gui3d {
             render::add_emitter{ &frame, emitter = render::Emitter{
                 view = vi, texture = em.texture, blend = look.blend, grid_x = e.x_grid, grid_y = e.y_grid,
                 facing = look.facing, axis = look.axis, transform = node_world, first = 0, count = 0, effect = true,
-                fog = true, sort = @as(i32, e.render_order),
+                fog = true, sort = e.render_order,
             }, particles = em.out[..@as(usize, n)] }
             scene.particles = scene.particles + n
         }

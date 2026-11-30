@@ -40,9 +40,9 @@ namespace objsound {
     fn own_row_of { w: *world::World, o: *obj::Object } -> ?usize {
         let mut row: ?i32 = null
         if let d = obj::door{ o } {
-            row = twoda::get_int{ t = w.tables.genericdoors, row = @as(usize, d.appearance), column = "soundapptype" }
+            row = twoda::get_int{ t = w.tables.genericdoors, row = d.appearance, column = "soundapptype" }
         } else if let p = obj::placeable{ o } {
-            row = twoda::get_int{ t = w.tables.placeables, row = @as(usize, p.appearance), column = "soundapptype" }
+            row = twoda::get_int{ t = w.tables.placeables, row = p.appearance, column = "soundapptype" }
         }
         let r = row ifnull { return null }
         if r < 0 { return null }

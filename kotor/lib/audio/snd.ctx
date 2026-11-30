@@ -128,7 +128,7 @@ namespace snd {
                 let got = ima::decode_block{ block, channels = ch, into = s.buf[..] }
                 // The last block is padded: stop at the length `fact` gives.
                 let left = s.info.frames - s.frames
-                let keep: usize = if @as(u64, got) > left { @as(usize, left) } else { got }
+                let keep: usize = if got > left { @as(usize, left) } else { got }
                 s.buf_len = keep * ch
             }
             return true

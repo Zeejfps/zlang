@@ -27,7 +27,7 @@ namespace lvl {
         if s.open { return }
         let f = creature_of{ w = &w, id = who } ifnull { return }
         if f.c.nclasses < 1 or not levelup::can_level{ w = &w, id = who } { return }
-        let class = f.c.classes[@as(usize, f.c.nclasses - 1)].class
+        let class = f.c.classes[f.c.nclasses - 1].class
         if not rules::level_up_options{ tables = w.rules, c = &f.c, class, out = &s.opts } { return }
         s.who = who
         s.class = class
@@ -151,7 +151,7 @@ namespace lvl {
     }
 
     fn step_taken { mut s: State, mut g: gui::Gui, mut w: world::World, step: i32 } {
-        s.done[@as(usize, step)] = true
+        s.done[step] = true
         refresh_main{ &s, &g, &w } iferr {}
         refresh_steps{ &s, &g }
     }

@@ -32,7 +32,7 @@ namespace chargen {
                 let mut at = n
                 let mut k: usize = 0
                 while k < n {
-                    let e = power_code{ row = &tables.spells[@as(usize, out[k])] }
+                    let e = power_code{ row = &tables.spells[out[k]] }
                     let before = power_tier{ code = c } < power_tier{ code = e } or
                         (power_tier{ code = c } == power_tier{ code = e } and
                             (power_kind{ code = e } < power_kind{ code = c } or
@@ -70,7 +70,7 @@ namespace chargen {
         let mut i: usize = 0
         while i < n and count < MAX_FEAT_CHAINS {
             let root = order[i]
-            let rc = power_code{ row = &tables.spells[@as(usize, root)] }
+            let rc = power_code{ row = &tables.spells[root] }
             if power_tier{ code = rc } != 0 { break }
             i = i + 1
             if not all and not holds{ list = known, id = root } { continue }
@@ -79,7 +79,7 @@ namespace chargen {
             let mut j = i
             while j < n and (next < 0 or last < 0) {
                 let id = order[j]
-                let c = power_code{ row = &tables.spells[@as(usize, id)] }
+                let c = power_code{ row = &tables.spells[id] }
                 if (all or holds{ list = usable, id }) and power_kind{ code = c } == power_kind{ code = rc } and power_line{ code = c } == power_line{ code = rc } {
                     if power_tier{ code = c } == 1 { next = id } else if power_tier{ code = c } == 2 { last = id }
                 }

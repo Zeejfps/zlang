@@ -213,7 +213,7 @@ namespace scene {
                 f = f + 1
                 let mut k: usize = 0
                 while k < 3 {
-                    let z = mesh.vertices[@as(usize, face[k])].z
+                    let z = mesh.vertices[face[k]].z
                     lo = math::min{ a = lo, b = z }
                     hi = math::max{ a = hi, b = z }
                     k = k + 1

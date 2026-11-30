@@ -60,7 +60,7 @@ namespace tlk {
         let count = try le::get_u32{ data, at = 12 }
         let strings_at = try le::get_u32{ data, at = 16 }
         let table_end = @as(usize, count) * ENTRY_SIZE + HEADER_SIZE ifoverflow { return truncated }
-        if table_end > data.len or @as(usize, strings_at) > data.len { return truncated }
+        if table_end > data.len or strings_at > data.len { return truncated }
         return Table{ data, owned = slice::empty(u8){}, language, count, strings_at }
     }
 

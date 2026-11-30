@@ -129,10 +129,10 @@ namespace ups {
         let it = items::item_of{ w, id = item } ifnull { return CAT_NONE }
         let ri = it.rules ifnull { return CAT_NONE }
         let mut k: usize = 0
-        while k < @as(usize, ri.nprops) {
+        while k < ri.nprops {
             let tag = ri.props[k].upgrade
             k = k + 1
-            if tag == 255 or @as(usize, tag) >= twoda::rows{ t = s.upgrade_t } { continue }
+            if tag == 255 or tag >= twoda::rows{ t = s.upgrade_t } { continue }
             let t = type_of_row{ s, row = @as(usize, tag) }
             if t == 0 { return CAT_LIGHTSABER }
             if t >= 1 and t <= 3 { return CAT_MELEE }

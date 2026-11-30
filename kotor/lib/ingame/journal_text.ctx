@@ -25,8 +25,8 @@ namespace journal {
         let c = list::at{ list = p.controls, i = @as(usize, ci) }
         if c.proto < 0 { return r }
         let pc = list::at{ list = p.controls, i = @as(usize, c.proto) }
-        if pc.text.font < 0 or @as(usize, pc.text.font) >= g.fonts.len { return r }
-        let font = list::items{ list = g.fonts }[@as(usize, pc.text.font)].font
+        if pc.text.font < 0 or pc.text.font >= g.fonts.len { return r }
+        let font = list::items{ list = g.fonts }[pc.text.font].font
         let l = gui::list_layout{ p, c }
         let area = gui::text_area{ b = pc.border, x = 0, y = 0, w = l.aw - 2 * c.padding, h = l.row_h }
         let line_h = gui::lines_height{ font, count = 1 }
@@ -50,7 +50,7 @@ namespace journal {
         let r = wrap_of{ &g, panel, tag }
         let mut n: usize = 0
         if r.font >= 0 {
-            let font = list::items{ list = g.fonts }[@as(usize, r.font)].font
+            let font = list::items{ list = g.fonts }[r.font].font
             n = gui::layout{ font, text, width = r.row_w, lines = g.lines }
         }
         let mut k: usize = 0

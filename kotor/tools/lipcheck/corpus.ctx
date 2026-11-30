@@ -81,9 +81,9 @@ fn visit_lip { st: *mut CorpusStats, hs: []Head, copy: corpus::Copy, data: []u8 
         // The first head at every key time and the middle of every stretch.
         if n == 1 {
             let mut i: usize = 0
-            while i < @as(usize, l.count) {
+            while i < l.count {
                 let key = lip::get_key{ l, i }
-                let next = if i + 1 < @as(usize, l.count) { lip::get_key{ l, i = i + 1 }.time } else { key.time }
+                let next = if i + 1 < l.count { lip::get_key{ l, i = i + 1 }.time } else { key.time }
                 let mut j: u32 = 0
                 while j < 2 {
                     let t = if j == 0 { key.time } else { (key.time + next) / 2.0 }
@@ -139,7 +139,7 @@ fn survey { mut io: Io, mut fs: Fs, mut heap: heap::Heap, mut cache: mdl_cache::
         let is_head = ci::eq{ a = kind, b = "b" }
         if is_head {
             let hr = twoda::get_int{ t = app, row = r, column = "normalhead" } ifnull { continue }
-            if hr < 0 or @as(usize, hr) >= twoda::rows{ t = heads } { continue }
+            if hr < 0 or hr >= twoda::rows{ t = heads } { continue }
             name = cell{ t = heads, row = @as(usize, hr), column = "head" }
         } else if ci::eq{ a = kind, b = "f" } {
             name = cell{ t = app, row = r, column = "modela" }

@@ -240,7 +240,7 @@ namespace kui {
         }
         let mut id: i32 = -1
         let mut tag: []u8 = ""
-        if index >= 0 and @as(usize, index) < p.controls.len {
+        if index >= 0 and index < p.controls.len {
             let c = list::at{ list = p.controls, i = @as(usize, index) }
             id = c.id
             tag = c.tag

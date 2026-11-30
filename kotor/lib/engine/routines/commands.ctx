@@ -120,6 +120,6 @@ namespace rt_cmd {
     fn get_commandable { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
         let id = try nwarg::object{ &vm, routine = nwscript::GetCommandable, argc, i = 0 }
         let o = world::object{ w = &w, id }
-        try nwvm::push_int{ &vm, v = if o != null and o.commandable { 1 } else { 0 } }
+        try nwvm::push_int{ &vm, v = @as(_, o != null and o.commandable) }
     }
 }

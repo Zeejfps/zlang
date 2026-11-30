@@ -170,7 +170,7 @@ fn sweep_one { mut w: world::World, mut vm: nwvm::Vm, name: resref::ResRef, modu
     while i < w.conversation.d.starting.len {
         let link = w.conversation.d.starting[i]
         i = i + 1
-        if @as(usize, link.index) >= ne { t.link_errors = t.link_errors + 1; continue }
+        if link.index >= ne { t.link_errors = t.link_errors + 1; continue }
         try_link{ &w, &vm, &t, link }
         try list::push{ list = &todo, item = link.index << 1 }
     }
@@ -184,7 +184,7 @@ fn sweep_one { mut w: world::World, mut vm: nwvm::Vm, name: resref::ResRef, modu
             seen_e[idx] = true
             reached_e = reached_e + 1
             if not dlg::speaker_available{ &w, entry = idx } {
-                if bad_speakers < 3 { bad_tags[@as(usize, bad_speakers)] = idx }
+                if bad_speakers < 3 { bad_tags[bad_speakers] = idx }
                 bad_speakers = bad_speakers + 1
             }
             run_node_script{ &w, &vm, &t, name = w.conversation.d.entries[idx].script, what = "entry" }
@@ -193,7 +193,7 @@ fn sweep_one { mut w: world::World, mut vm: nwvm::Vm, name: resref::ResRef, modu
             while k < links.len {
                 let link = links[k]
                 k = k + 1
-                if @as(usize, link.index) >= nr { t.link_errors = t.link_errors + 1; continue }
+                if link.index >= nr { t.link_errors = t.link_errors + 1; continue }
                 try_link{ &w, &vm, &t, link }
                 try list::push{ list = &todo, item = (link.index << 1) | 1 }
             }
@@ -207,7 +207,7 @@ fn sweep_one { mut w: world::World, mut vm: nwvm::Vm, name: resref::ResRef, modu
             while k < links.len {
                 let link = links[k]
                 k = k + 1
-                if @as(usize, link.index) >= ne { t.link_errors = t.link_errors + 1; continue }
+                if link.index >= ne { t.link_errors = t.link_errors + 1; continue }
                 try_link{ &w, &vm, &t, link }
                 try list::push{ list = &todo, item = link.index << 1 }
             }
@@ -223,7 +223,7 @@ fn sweep_one { mut w: world::World, mut vm: nwvm::Vm, name: resref::ResRef, modu
     let mut who: [96]u8 = [0; 96]
     let mut who_len: usize = 0
     i = 0
-    while i < 3 and i < @as(usize, bad_speakers) {
+    while i < 3 and i < bad_speakers {
         let tag = w.conversation.d.entries[bad_tags[i]].speaker
         if i > 0 and who_len < 96 {
             who[who_len] = ','

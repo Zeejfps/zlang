@@ -572,34 +572,34 @@ namespace rules {
     // ---- lookups
 
     fn raw_table { tables: *Tables, which: Tab } -> twoda::Table {
-        return tables.raw[@as(usize, @as(u8, which))].t
+        return tables.raw[@as(u8, which)].t
     }
 
     // The row of a table by name, or null for an unknown index.
     fn get_baseitem { tables: *Tables, row: i32 } -> ?*BaseItemRow {
-        if row < 0 or @as(usize, row) >= tables.baseitems.len { return null }
-        return &tables.baseitems[@as(usize, row)]
+        if row < 0 or row >= tables.baseitems.len { return null }
+        return &tables.baseitems[row]
     }
 
     fn get_feat { tables: *Tables, row: i32 } -> ?*FeatRow {
-        if row < 0 or @as(usize, row) >= tables.feats.len { return null }
-        return &tables.feats[@as(usize, row)]
+        if row < 0 or row >= tables.feats.len { return null }
+        return &tables.feats[row]
     }
 
     fn get_spell { tables: *Tables, row: i32 } -> ?*SpellRow {
-        if row < 0 or @as(usize, row) >= tables.spells.len { return null }
-        return &tables.spells[@as(usize, row)]
+        if row < 0 or row >= tables.spells.len { return null }
+        return &tables.spells[row]
     }
 
     fn get_class { tables: *Tables, row: i32 } -> ?*ClassRow {
-        if row < 0 or @as(usize, row) >= NUM_CLASS_ROWS { return null }
-        if not tables.classes[@as(usize, row)].valid { return null }
-        return &tables.classes[@as(usize, row)]
+        if row < 0 or row >= NUM_CLASS_ROWS { return null }
+        if not tables.classes[row].valid { return null }
+        return &tables.classes[row]
     }
 
     // appearance.2da's size category (creaturesize.2da row), medium when unknown.
     fn size_of_appearance { tables: *Tables, appearance: i32 } -> i32 {
-        if appearance < 0 or @as(usize, appearance) >= tables.appearance_size.len { return 3 }
-        return tables.appearance_size[@as(usize, appearance)]
+        if appearance < 0 or appearance >= tables.appearance_size.len { return 3 }
+        return tables.appearance_size[appearance]
     }
 }

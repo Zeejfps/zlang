@@ -159,6 +159,6 @@ namespace check {
             st.fort_wrong, st.reflex_wrong, st.will_wrong, st.hp_wrong, st.fp_wrong, st.ac_wrong) }
         io::print_fmt{ &io, text = @fmt("saved: combat info wrong: attacks {} attack modifier {} threat width {} multiplier {} weapon dice {} force resistance {}\n",
             st.attacks_wrong, st.attack_mod_wrong, st.crit_wrong, st.mult_wrong, st.dice_wrong, st.resist_wrong) }
-        expect_eq{ &io, &r, name = "saved: computed totals differing from the saved ones", got = @as(i64, st.fort_wrong + st.reflex_wrong + st.will_wrong + st.hp_wrong + st.fp_wrong + st.ac_wrong + st.attacks_wrong + st.attack_mod_wrong + st.crit_wrong + st.mult_wrong + st.dice_wrong + st.resist_wrong), want = 0 }
+        expect_eq{ &io, &r, name = "saved: computed totals differing from the saved ones", got = st.fort_wrong + st.reflex_wrong + st.will_wrong + st.hp_wrong + st.fp_wrong + st.ac_wrong + st.attacks_wrong + st.attack_mod_wrong + st.crit_wrong + st.mult_wrong + st.dice_wrong + st.resist_wrong, want = 0 }
     }
 }

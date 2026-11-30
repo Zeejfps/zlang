@@ -94,7 +94,7 @@ namespace rules {
     }
 
     fn source_key { e: *Effect, kind: i32 } -> i64 {
-        if kind == 2 { return @as(i64, e.creator) }
+        if kind == 2 { return e.creator }
         return @as(i64, e.spell_id)
     }
 
@@ -104,7 +104,7 @@ namespace rules {
         let mut plus: Sum
         let mut minus: Sum
         let mut i: usize = 0
-        while i < @as(usize, c.nfx) {
+        while i < c.nfx {
             let e = &c.fx[i]
             i = i + 1
             let mut sign = 0
@@ -165,7 +165,7 @@ namespace rules {
     // GetEffectImmunity: an IMMUNITY effect for all types (0) or this one, against this party.
     fn has_immunity { c: *Creature, kind: i32, vs: Versus } -> bool {
         let mut i: usize = 0
-        while i < @as(usize, c.nfx) {
+        while i < c.nfx {
             let e = &c.fx[i]
             i = i + 1
             if e.kind != fx::IMMUNITY { continue }
@@ -205,7 +205,7 @@ namespace rules {
         let mut best_down: [5]i32
         let mut dodge = 0
         let mut i: usize = 0
-        while i < @as(usize, c.nfx) {
+        while i < c.nfx {
             let e = &c.fx[i]
             i = i + 1
             let up = e.kind == fx::AC_INCREASE
@@ -217,9 +217,9 @@ namespace rules {
             if t == 0 {
                 dodge = if up { dodge + amount } else { dodge - amount }
             } else if up {
-                if amount > best_up[@as(usize, t)] { best_up[@as(usize, t)] = amount }
+                if amount > best_up[t] { best_up[t] = amount }
             } else {
-                if amount > best_down[@as(usize, t)] { best_down[@as(usize, t)] = amount }
+                if amount > best_down[t] { best_down[t] = amount }
             }
         }
         return AcPieces{
@@ -240,7 +240,7 @@ namespace rules {
     fn active_state { c: *Creature } -> i32 {
         let mut s = 0
         let mut i: usize = 0
-        while i < @as(usize, c.nfx) {
+        while i < c.nfx {
             let e = &c.fx[i]
             i = i + 1
             if e.kind == fx::SETSTATE and e.ints[0] > s { s = e.ints[0] }
@@ -270,7 +270,7 @@ namespace rules {
     fn count_effects { c: *Creature, kind: i32 } -> i32 {
         let mut n = 0
         let mut i: usize = 0
-        while i < @as(usize, c.nfx) {
+        while i < c.nfx {
             if c.fx[i].kind == kind { n = n + 1 }
             i = i + 1
         }

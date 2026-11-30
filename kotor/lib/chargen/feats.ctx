@@ -31,7 +31,7 @@ namespace chargen {
     fn feat_index { st: *State, feat: i64 } -> i32 {
         let mut i: usize = 0
         while i < st.fcount {
-            if @as(i64, st.frows[i].feat) == feat { return @as(i32, i) }
+            if st.frows[i].feat == feat { return @as(i32, i) }
             i = i + 1
         }
         return -1
@@ -93,7 +93,7 @@ namespace chargen {
         try fill_chain_cells{ &g, &fs, &dev, panel, tag = "LB_FEATS", t = st.data.feat.t, column = "icon", chains = chains[..n] }
         // The focus starts on the first row's first cell.
         st.fsel = if st.fcount > 0 { 0 } else { -1 }
-        if st.fsel >= 0 { _ = gui::list_focus_cell{ &g, panel, tag = "LB_FEATS", user = @as(i64, st.frows[0].feat) } }
+        if st.fsel >= 0 { _ = gui::list_focus_cell{ &g, panel, tag = "LB_FEATS", user = st.frows[0].feat } }
         restyle_feat_cells{ st, &g, panel }
         try refresh_feat_counts{ st, &g, panel }
         try show_feat{ st, &g, panel }
@@ -104,7 +104,7 @@ namespace chargen {
     fn restyle_feat_cells { st: *mut State, mut g: gui::Gui, panel: u32 } {
         let mut i: usize = 0
         while i < st.fcount {
-            gui::list_set_cell_style{ &g, panel, tag = "LB_FEATS", user = @as(i64, st.frows[i].feat), style = feat_cell_style{ state = st.frows[i].state } }
+            gui::list_set_cell_style{ &g, panel, tag = "LB_FEATS", user = st.frows[i].feat, style = feat_cell_style{ state = st.frows[i].state } }
             i = i + 1
         }
     }
@@ -115,8 +115,8 @@ namespace chargen {
 
     // The selected row's name, description and what the Add button says.
     fn show_feat { st: *mut State, mut g: gui::Gui, panel: u32 } -> ! {
-        if st.fsel < 0 or @as(usize, st.fsel) >= st.fcount { return }
-        let fr = st.frows[@as(usize, st.fsel)]
+        if st.fsel < 0 or st.fsel >= st.fcount { return }
+        let fr = st.frows[st.fsel]
         let name_row = rules::get_feat{ tables = st.tables, row = fr.feat } ifnull { return }
         try gui::set_strref{ &g, panel, tag = "LBL_NAME", strref = @as(u32, name_row.name) }
         let desc = twoda::get_int{ t = st.data.feat.t, row = @as(usize, fr.feat), column = "description" } ifnull 0
@@ -136,7 +136,7 @@ namespace chargen {
 
     // Add or remove the selected row's feat, with the original's messages.
     fn toggle_feat { st: *mut State, mut g: gui::Gui, mut fs: Fs, mut dev: gpu::Device, panel: u32 } -> ! {
-        if st.fsel < 0 or @as(usize, st.fsel) >= st.fcount { return }
+        if st.fsel < 0 or st.fsel >= st.fcount { return }
         let i = @as(usize, st.fsel)
         let fr = st.frows[i]
         if fr.state == FS_GRANTED {
@@ -189,7 +189,7 @@ namespace chargen {
             let mut m: usize = 0
             while m < st.fnchosen {
                 if m != j {
-                    without.feats[@as(usize, without.nfeats)] = st.fchosen[m]
+                    without.feats[without.nfeats] = st.fchosen[m]
                     without.nfeats = without.nfeats + 1
                 }
                 m = m + 1
@@ -213,7 +213,7 @@ namespace chargen {
         let counts = rules::feat_counts_for_level{ tables = st.tables, class = st.ch.class, class_level = 1 }
         st.fpicks = counts.general + counts.bonus
         let mut i: usize = 0
-        while i < @as(usize, rec.nfeats) and st.fnchosen < 8 {
+        while i < rec.nfeats and st.fnchosen < 8 {
             st.fchosen[st.fnchosen] = rec.feats[i]
             st.fnchosen = st.fnchosen + 1
             st.fpicks = st.fpicks - 1

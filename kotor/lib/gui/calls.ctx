@@ -57,7 +57,7 @@ namespace gui {
                 slice::copy(u8){ dst = buf[pre.len..pre.len + stem.len], src = stem }
                 buf[pre.len + stem.len] = if up == 0 { 'u' } else { 'd' }
                 let n = pre.len + stem.len + 1
-                g.cursors[@as(usize, id * 2 + up)].tex = resolve_img{ &g, &fs, &dev, name = buf[..n] }
+                g.cursors[id * 2 + up].tex = resolve_img{ &g, &fs, &dev, name = buf[..n] }
                 up = up + 1
             }
             id = id + 1
@@ -364,7 +364,7 @@ namespace gui {
         let c = list::at{ list = p.controls, i = @as(usize, i) }
         let l = list_layout{ p, c }
         let k = row - c.first_row
-        if k < 0 or k >= l.visible or row >= @as(i32, c.row_count) { return null }
+        if k < 0 or k >= l.visible or row >= c.row_count { return null }
         let s = row_slot{ l, padding = c.padding, k }
         return rect_of{ x = p.sx + l.ax + c.padding, y = p.sy + l.ay + s.y, w = l.aw - 2 * c.padding, h = s.h }
     }
@@ -482,8 +482,8 @@ namespace gui {
         // when the text still does not fit.
         c.bar_off = true
         let pc = list::at{ list = p.controls, i = @as(usize, c.proto) }
-        if pc.text.font < 0 or @as(usize, pc.text.font) >= g.fonts.len { return }
-        let font = list::items{ list = g.fonts }[@as(usize, pc.text.font)].font
+        if pc.text.font < 0 or pc.text.font >= g.fonts.len { return }
+        let font = list::items{ list = g.fonts }[pc.text.font].font
         let line = lines_height{ font, count = 1 }
         let mut fits = message_fits{ &g, p, c, font }
         while not fits and line > 0 and (p.w < 440 or p.h < 280) {
@@ -499,7 +499,7 @@ namespace gui {
                 let mut i: usize = 0
                 while i < cs.len {
                     if cs[i].kind == Kind::button and (cs[i].flags & F_INTERNAL) == 0 { cs[i].y = cs[i].y + line }
-                    else if @as(i32, i) == c.scrollbar { cs[i].h = cs[i].h + line }
+                    else if i == c.scrollbar { cs[i].h = cs[i].h + line }
                     i = i + 1
                 }
                 fits = message_fits{ &g, p, c, font }
@@ -525,7 +525,7 @@ namespace gui {
         let mut i: usize = 0
         while i < cs.len {
             if i == li { cs[i].w = cs[i].w + by }
-            else if @as(i32, i) == bar { cs[i].x = cs[i].x + by }
+            else if i == bar { cs[i].x = cs[i].x + by }
             else if (cs[i].flags & F_INTERNAL) == 0 and cs[i].parent < 0 and cs[i].kind != Kind::proto { cs[i].x = cs[i].x + by / 2 }
             i = i + 1
         }
@@ -534,16 +534,16 @@ namespace gui {
     // How many lines the control's text takes at `width` pixels (0 for no text or font).
     fn count_lines { mut g: Gui, panel: u32, tag: []u8, width: i32 } -> usize {
         let c = find_control{ &g, panel, tag } ifnull { return 0 }
-        if c.text.text.len == 0 or c.text.font < 0 or @as(usize, c.text.font) >= g.fonts.len { return 0 }
-        let font = list::items{ list = g.fonts }[@as(usize, c.text.font)].font
+        if c.text.text.len == 0 or c.text.font < 0 or c.text.font >= g.fonts.len { return 0 }
+        let font = list::items{ list = g.fonts }[c.text.font].font
         return layout{ font, text = c.text.text, width, lines = g.lines }
     }
 
     // How tall the control's text is at its own width: its lines times its font's height (0 for no text or font).
     fn text_height { mut g: Gui, panel: u32, tag: []u8 } -> i32 {
         let c = find_control{ &g, panel, tag } ifnull { return 0 }
-        if c.text.text.len == 0 or c.text.font < 0 or @as(usize, c.text.font) >= g.fonts.len { return 0 }
-        let font = list::items{ list = g.fonts }[@as(usize, c.text.font)].font
+        if c.text.text.len == 0 or c.text.font < 0 or c.text.font >= g.fonts.len { return 0 }
+        let font = list::items{ list = g.fonts }[c.text.font].font
         let n = layout{ font, text = c.text.text, width = c.w, lines = g.lines }
         return lines_height{ font, count = n }
     }
@@ -613,7 +613,7 @@ namespace gui {
     fn list_clear { mut g: Gui, panel: u32, tag: []u8 } {
         let c = find_control{ &g, panel, tag } ifnull { return }
         let mut r: usize = 0
-        while r < @as(usize, c.row_count) {
+        while r < c.row_count {
             free_string{ &g, s = c.rows[r].text }
             free_string{ &g, s = c.rows[r].aside }
             r = r + 1
@@ -635,12 +635,12 @@ namespace gui {
     // Appends a row showing `text`; `user` is the owner's value for it. Returns its index.
     fn list_add { mut g: Gui, panel: u32, tag: []u8, text: []u8, user: i64 } -> !i32 {
         let c = find_control{ &g, panel, tag } ifnull { return -1 }
-        if @as(usize, c.row_count) >= c.rows.len {
+        if c.row_count >= c.rows.len {
             let n = if c.rows.len == 0 { 16 } else { c.rows.len * 2 }
             c.rows = try alloc::resize(Row, heap::Heap){ realloc = heap::alloc, heap = g.heap, mem = c.rows, count = n }
         }
         let copy = try copy_string{ &g, s = text }
-        c.rows[@as(usize, c.row_count)] = Row{ text = copy, user, color = white_color{}, has_color = false, icon = Img{ .. }, enabled = true, checked = false, frame = 0, hex = Img{ .. }, count = 0, aside = slice::empty(u8){} }
+        c.rows[c.row_count] = Row{ text = copy, user, color = white_color{}, has_color = false, icon = Img{ .. }, enabled = true, checked = false, frame = 0, hex = Img{ .. }, count = 0, aside = slice::empty(u8){} }
         c.row_count = c.row_count + 1
         return @as(i32, c.row_count) - 1
     }
@@ -648,25 +648,25 @@ namespace gui {
     // Gives row `row` a second text, drawn right-aligned in it (copied).
     fn list_set_aside { mut g: Gui, panel: u32, tag: []u8, row: i32, text: []u8 } -> ! {
         let c = find_control{ &g, panel, tag } ifnull { return }
-        if row < 0 or row >= @as(i32, c.row_count) { return }
+        if row < 0 or row >= c.row_count { return }
         let copy = try copy_string{ &g, s = text }
-        free_string{ &g, s = c.rows[@as(usize, row)].aside }
-        c.rows[@as(usize, row)].aside = copy
+        free_string{ &g, s = c.rows[row].aside }
+        c.rows[row].aside = copy
     }
 
     fn list_set_color { mut g: Gui, panel: u32, tag: []u8, row: i32, color: render::Color } {
         let c = find_control{ &g, panel, tag } ifnull { return }
-        if row < 0 or row >= @as(i32, c.row_count) { return }
-        c.rows[@as(usize, row)].color = color
-        c.rows[@as(usize, row)].has_color = true
+        if row < 0 or row >= c.row_count { return }
+        c.rows[row].color = color
+        c.rows[row].has_color = true
     }
 
     // How an item row's frames are tinted (FRAME_*): the original's item entry paints its frame, hilight frame
     // and icon frame in the menu blue / yellow, or magenta for a new item, or red for one that cannot be worn.
     fn list_set_frame { mut g: Gui, panel: u32, tag: []u8, row: i32, frame: u8 } {
         let c = find_control{ &g, panel, tag } ifnull { return }
-        if row < 0 or row >= @as(i32, c.row_count) { return }
-        c.rows[@as(usize, row)].frame = frame
+        if row < 0 or row >= c.row_count { return }
+        c.rows[row].frame = frame
     }
 
     // The alpha of the normal frame of the list's item rows (0 hides it; the hilight frame is not touched).
@@ -679,36 +679,36 @@ namespace gui {
     // `count`, printed in the icon box's corner when 2 or more (CSWGuiItemEntry::SetItem 0x006b6710).
     fn list_set_entry { mut g: Gui, mut fs: Fs, mut dev: gpu::Device, panel: u32, tag: []u8, row: i32, count: i32 } {
         let c = find_control{ &g, panel, tag } ifnull { return }
-        if row < 0 or row >= @as(i32, c.row_count) { return }
+        if row < 0 or row >= c.row_count { return }
         c.entry_rows = true
         if c.entry_font < 0 { c.entry_font = font_slot{ &g, &fs, &dev, name = "fnt_d16x16" } }
         let name = if count < 2 { "lbl_hex_3" } else if count < 100 { "lbl_hex_6" } else { "lbl_hex_7" }
-        c.rows[@as(usize, row)].hex = resolve_img{ &g, &fs, &dev, name }
-        c.rows[@as(usize, row)].count = count
+        c.rows[row].hex = resolve_img{ &g, &fs, &dev, name }
+        c.rows[row].count = count
     }
 
     fn list_set_icon { mut g: Gui, panel: u32, tag: []u8, row: i32, texture: render::Texture, w: f32, h: f32 } {
         let c = find_control{ &g, panel, tag } ifnull { return }
-        if row < 0 or row >= @as(i32, c.row_count) { return }
-        c.rows[@as(usize, row)].icon = Img{ tex = texture, w, h, ok = true, additive = false }
+        if row < 0 or row >= c.row_count { return }
+        c.rows[row].icon = Img{ tex = texture, w, h, ok = true, additive = false }
     }
 
     fn list_set_checked { mut g: Gui, panel: u32, tag: []u8, row: i32, checked: bool } {
         let c = find_control{ &g, panel, tag } ifnull { return }
-        if row < 0 or row >= @as(i32, c.row_count) { return }
-        c.rows[@as(usize, row)].checked = checked
+        if row < 0 or row >= c.row_count { return }
+        c.rows[row].checked = checked
     }
 
     fn list_is_checked { mut g: Gui, panel: u32, tag: []u8, row: i32 } -> bool {
         let c = find_control{ &g, panel, tag } ifnull { return false }
-        if row < 0 or row >= @as(i32, c.row_count) { return false }
-        return c.rows[@as(usize, row)].checked
+        if row < 0 or row >= c.row_count { return false }
+        return c.rows[row].checked
     }
 
     fn list_set_enabled { mut g: Gui, panel: u32, tag: []u8, row: i32, enabled: bool } {
         let c = find_control{ &g, panel, tag } ifnull { return }
-        if row < 0 or row >= @as(i32, c.row_count) { return }
-        c.rows[@as(usize, row)].enabled = enabled
+        if row < 0 or row >= c.row_count { return }
+        c.rows[row].enabled = enabled
     }
 
     // Selects a row (no event); -1 clears.
@@ -717,7 +717,7 @@ namespace gui {
         let i = find_by_tag{ p, tag }
         if i < 0 { return }
         let c = list::at{ list = p.controls, i = @as(usize, i) }
-        c.selected_row = if row < @as(i32, c.row_count) { row } else { -1 }
+        c.selected_row = if row < c.row_count { row } else { -1 }
         if c.selected_row >= 0 { ensure_row_visible{ p, c } }
     }
 
@@ -757,7 +757,7 @@ namespace gui {
     fn draw_tooltip { mut g: Gui, mut frame: render::Frame, screen: render::Rect } {
         if g.tooltip_ref.panel == 0 { return }
         let p = panel_of{ &g, r = g.tooltip_ref } ifnull { return }
-        if g.tooltip_ref.control < 0 or @as(usize, g.tooltip_ref.control) >= p.controls.len { return }
+        if g.tooltip_ref.control < 0 or g.tooltip_ref.control >= p.controls.len { return }
         let c = list::at{ list = p.controls, i = @as(usize, g.tooltip_ref.control) }
         if c.tooltip.len == 0 or g.fonts.len == 0 { return }
         // The small dialog font when loaded, else the first one.

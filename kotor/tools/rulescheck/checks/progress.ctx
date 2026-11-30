@@ -60,7 +60,7 @@ namespace check {
         ]
         let mut l: i32 = 1
         while l <= 20 {
-            expect_eq{ &io, &r, name = "xp_to_reach_level 1..20", got = rules::xp_to_reach_level{ tables, level = l }, want = want[@as(usize, l - 1)] }
+            expect_eq{ &io, &r, name = "xp_to_reach_level 1..20", got = rules::xp_to_reach_level{ tables, level = l }, want = want[l - 1] }
             l = l + 1
         }
         expect_true{ &io, &r, name = "no XP reaches level 21", cond = rules::xp_to_reach_level{ tables, level = 21 } > 190000 }
@@ -200,7 +200,7 @@ namespace check {
         let mut armour = rules::make_item{}
         armour.base_item = 38
         c.equip[1] = rules::Equipped{ used = true, id = 5, item = armour }
-        expect_eq{ &io, &r, name = "armour mask", got = @as(i64, rules::equipped_type_mask{ tables, c = &c }), want = 1 }
+        expect_eq{ &io, &r, name = "armour mask", got = rules::equipped_type_mask{ tables, c = &c }, want = 1 }
         expect_eq{ &io, &r, name = "cast: Speed Burst in armour", got = rules::can_cast_spell{ tables, c = &c, spell = PG_SPEED_BURST, alive = true, from_item = false }, want = rules::cast::FORBIDDEN_EQUIPMENT }
         expect_eq{ &io, &r, name = "cast: Lightning in armour", got = rules::can_cast_spell{ tables, c = &c, spell = PG_LIGHTNING, alive = true, from_item = false }, want = rules::cast::FORBIDDEN_EQUIPMENT }
         expect_eq{ &io, &r, name = "cast: Push in armour", got = rules::can_cast_spell{ tables, c = &c, spell = push, alive = true, from_item = false }, want = rules::cast::OK }
@@ -210,7 +210,7 @@ namespace check {
         let mut robe = rules::make_item{}
         robe.base_item = 35
         c.equip[1] = rules::Equipped{ used = true, id = 5, item = robe }
-        expect_eq{ &io, &r, name = "robe mask", got = @as(i64, rules::equipped_type_mask{ tables, c = &c }), want = 0 }
+        expect_eq{ &io, &r, name = "robe mask", got = rules::equipped_type_mask{ tables, c = &c }, want = 0 }
         expect_eq{ &io, &r, name = "cast: Speed Burst in a robe", got = rules::can_cast_spell{ tables, c = &c, spell = PG_SPEED_BURST, alive = true, from_item = false }, want = rules::cast::OK }
 
         // Lightsaber (base item 8, itemtype 41, mask 0x40) in the right hand (storage cell 4)
@@ -218,11 +218,11 @@ namespace check {
         let mut saber = rules::make_item{}
         saber.base_item = 8
         c.equip[4] = rules::Equipped{ used = true, id = 6, item = saber }
-        expect_eq{ &io, &r, name = "saber mask", got = @as(i64, rules::equipped_type_mask{ tables, c = &c }), want = 0x40 }
+        expect_eq{ &io, &r, name = "saber mask", got = rules::equipped_type_mask{ tables, c = &c }, want = 0x40 }
         expect_eq{ &io, &r, name = "cast: Lightsaber Throw with a saber", got = rules::can_cast_spell{ tables, c = &c, spell = PG_SABER_THROW, alive = true, from_item = false }, want = rules::cast::OK }
         expect_eq{ &io, &r, name = "cast: Lightning with a saber (forbids only armour)", got = rules::can_cast_spell{ tables, c = &c, spell = PG_LIGHTNING, alive = true, from_item = false }, want = rules::cast::OK }
         c.equip[1] = rules::Equipped{ used = true, id = 5, item = armour }
-        expect_eq{ &io, &r, name = "armour and saber mask", got = @as(i64, rules::equipped_type_mask{ tables, c = &c }), want = 0x41 }
+        expect_eq{ &io, &r, name = "armour and saber mask", got = rules::equipped_type_mask{ tables, c = &c }, want = 0x41 }
         expect_eq{ &io, &r, name = "cast: Lightning in armour with a saber", got = rules::can_cast_spell{ tables, c = &c, spell = PG_LIGHTNING, alive = true, from_item = false }, want = rules::cast::FORBIDDEN_EQUIPMENT }
         c.equip[1] = rules::Equipped{ used = false, id = rules::OBJECT_INVALID, item = rules::make_item{} }
         c.equip[4] = rules::Equipped{ used = false, id = rules::OBJECT_INVALID, item = rules::make_item{} }
@@ -274,7 +274,7 @@ namespace check {
         t.stats.force_resistance = 0
         let mut g4 = rules::seed_rng{ seed = 12345 }
         expect_eq{ &io, &r, name = "resist: FR 0 resists nothing", got = rules::resist_force{ tables, target = &t, spell = PG_PUSH, caster_level = -100, rng = &g4 }, want = rules::resist::NONE }
-        expect_eq{ &io, &r, name = "resist: FR 0 rolls nothing", got = @as(i64, g4.state), want = 12345 }
+        expect_eq{ &io, &r, name = "resist: FR 0 rolls nothing", got = g4.state, want = 12345 }
         // spell immunity: the named power, or every power (-1)
         t.fx[0] = rules::fx::make_spell_immunity{ spell = PG_PUSH }
         t.nfx = 1
@@ -432,7 +432,7 @@ namespace check {
         expect_eq{ &io, &r, name = "guardian level 1: FP full after leveling", got = first.fp_gained, want = 47 }
         expect_eq{ &io, &r, name = "guardian level 1: current FP", got = c.fp, want = 47 }
         // 4 skill points (2/2 + 0, times 4), all into Treat Injury (class skill, max rank 4)
-        expect_eq{ &io, &r, name = "guardian level 1: Treat Injury ranks", got = c.skills[@as(usize, rules::skill::TREAT_INJURY)], want = 4 }
+        expect_eq{ &io, &r, name = "guardian level 1: Treat Injury ranks", got = c.skills[rules::skill::TREAT_INJURY], want = 4 }
         expect_eq{ &io, &r, name = "guardian level 1: no points left", got = c.skill_points, want = 0 }
         expect_eq{ &io, &r, name = "guardian level 1: two powers", got = pg_count_bits{ words = c.powers }, want = 2 }
         expect_true{ &io, &r, name = "guardian level 1: Stun and Push", cond = rules::knows_power{ c = &c, spell = PG_STUN } and rules::knows_power{ c = &c, spell = PG_PUSH } }
@@ -469,12 +469,12 @@ namespace check {
         // powers: 2 at level 1, then 1 per level
         expect_eq{ &io, &r, name = "guardian 10: powers", got = pg_count_bits{ words = c.powers }, want = 11 }
         // skills: 4 + 9 x 1 points, every one into Treat Injury (max rank level + 3 = 13)
-        expect_eq{ &io, &r, name = "guardian 10: Treat Injury ranks", got = c.skills[@as(usize, rules::skill::TREAT_INJURY)], want = 13 }
+        expect_eq{ &io, &r, name = "guardian 10: Treat Injury ranks", got = c.skills[rules::skill::TREAT_INJURY], want = 13 }
         expect_eq{ &io, &r, name = "guardian 10: points left", got = c.skill_points, want = 0 }
         let mut other: i32 = 0
         let mut k: usize = 0
         while k < rules::NUM_SKILLS {
-            if k != @as(usize, rules::skill::TREAT_INJURY) { other = other + c.skills[k] }
+            if k != rules::skill::TREAT_INJURY { other = other + c.skills[k] }
             k = k + 1
         }
         expect_eq{ &io, &r, name = "guardian 10: no other skill", got = other, want = 0 }
@@ -588,10 +588,10 @@ namespace check {
 
     fn pg_skill_checks { mut io: Io, mut r: Report, tables: *rules::Tables } {
         let mut c = pg_new_pc{}
-        c.skills[@as(usize, rules::skill::SECURITY)] = 5
-        c.skills[@as(usize, rules::skill::DEMOLITIONS)] = 6
-        c.skills[@as(usize, rules::skill::TREAT_INJURY)] = 4
-        c.skills[@as(usize, rules::skill::AWARENESS)] = 3
+        c.skills[rules::skill::SECURITY] = 5
+        c.skills[rules::skill::DEMOLITIONS] = 6
+        c.skills[rules::skill::TREAT_INJURY] = 4
+        c.skills[rules::skill::AWARENESS] = 3
         rules::recompute{ tables, c = &c }
         // Security is a WIS skill (+2): rank 5 + 2 = 7, plus the spike's bonus and 20 outside combat
         let mut g = rules::seed_rng{ seed = 7 }
@@ -601,7 +601,7 @@ namespace check {
         expect_true{ &io, &r, name = "open lock: a +2 spike makes 29", cond = b.success and b.total == 29 }
         let z = rules::open_lock_check{ tables, c = &c, lock_dc = 0, spike_bonus = 0, in_combat = false, rng = &g }
         expect_eq{ &io, &r, name = "open lock: a DC of 0 is 1", got = z.dc, want = 1 }
-        expect_eq{ &io, &r, name = "out of combat nothing is rolled", got = @as(i64, g.state), want = 7 }
+        expect_eq{ &io, &r, name = "out of combat nothing is rolled", got = g.state, want = 7 }
         // in combat a d20
         let mut probe = rules::seed_rng{ seed = 7 }
         let die = rules::roll_dice{ rng = &probe, count = 1, sides = 20 }
@@ -612,18 +612,18 @@ namespace check {
         expect_true{ &io, &r, name = "disarm: 6 + 20 = 26 meets DC 26", cond = d1.success and d1.total == 26 }
         let d2 = rules::disarm_trap_check{ tables, c = &c, disarm_dc = 27, own_trap = false, in_combat = false, rng = &g }
         expect_true{ &io, &r, name = "disarm: DC 27 fails", cond = not d2.success }
-        c.skills[@as(usize, rules::skill::DEMOLITIONS)] = 40
+        c.skills[rules::skill::DEMOLITIONS] = 40
         rules::recompute{ tables, c = &c }
         let d3 = rules::disarm_trap_check{ tables, c = &c, disarm_dc = 36, own_trap = false, in_combat = false, rng = &g }
         expect_true{ &io, &r, name = "disarm: a DC above 35 is impossible", cond = not d3.success }
         let d4 = rules::disarm_trap_check{ tables, c = &c, disarm_dc = 99, own_trap = true, in_combat = false, rng = &g }
         expect_true{ &io, &r, name = "disarm: the setter always succeeds", cond = d4.success and d4.auto }
-        c.skills[@as(usize, rules::skill::DEMOLITIONS)] = 6
+        c.skills[rules::skill::DEMOLITIONS] = 6
         rules::recompute{ tables, c = &c }
         // set trap: +2 for base ranks above 4
         let s1 = rules::set_trap_check{ tables, c = &c, set_dc = 28, in_combat = false, rng = &g }
         expect_true{ &io, &r, name = "set trap: 6 + 2 + 20 = 28", cond = s1.success and s1.total == 28 }
-        c.skills[@as(usize, rules::skill::DEMOLITIONS)] = 4
+        c.skills[rules::skill::DEMOLITIONS] = 4
         rules::recompute{ tables, c = &c }
         let s2 = rules::set_trap_check{ tables, c = &c, set_dc = 25, in_combat = false, rng = &g }
         expect_true{ &io, &r, name = "set trap: 4 ranks get no bonus: 4 + 20 = 24", cond = not s2.success and s2.total == 24 }
@@ -670,7 +670,7 @@ namespace check {
 
     fn pg_last_class { c: *rules::Creature } -> i32 {
         if c.nclasses < 1 { return -1 }
-        return c.classes[@as(usize, c.nclasses - 1)].class
+        return c.classes[c.nclasses - 1].class
     }
 
     fn pg_check_template { mut io: Io, mut st: PgSweep, tables: *rules::Tables, name: resref::ResRef, c: *rules::Creature } {
@@ -680,7 +680,7 @@ namespace check {
         // Force points and powers of the Jedi classes
         let mut jclass: i32 = -1
         let mut i: usize = 0
-        while i < @as(usize, c.nclasses) {
+        while i < c.nclasses {
             let k = c.classes[i].class
             if k >= rules::cls::JEDI_GUARDIAN and k <= rules::cls::JEDI_SENTINEL and jclass < 0 { jclass = k }
             i = i + 1
@@ -710,7 +710,7 @@ namespace check {
                 }
                 if not rules::power_prerequisites_met{ c, row, pending = &none } {
                     st.prereq_missing = st.prereq_missing + 1
-                    st.missing_by_spell[@as(usize, id)] = st.missing_by_spell[@as(usize, id)] + 1
+                    st.missing_by_spell[id] = st.missing_by_spell[id] + 1
                 }
                 let need = rules::power_class_level{ row, class = jclass }
                 if level < need { st.level_over_now = st.level_over_now + 1 }
@@ -720,7 +720,7 @@ namespace check {
         // the feats against the prerequisites
         let last = pg_last_class{ c }
         if last >= 0 {
-            let cl = c.classes[@as(usize, c.nclasses - 1)].level
+            let cl = c.classes[c.nclasses - 1].level
             let mut f: i32 = 0
             while f < 256 {
                 let id = f

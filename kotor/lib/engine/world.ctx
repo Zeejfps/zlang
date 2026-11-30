@@ -247,9 +247,9 @@ namespace world {
     // player (faction 0), so the player's row about `from` stands for it.
     fn standing { w: *World, from: u32, toward: u32 } -> i32 {
         if from == toward { return 100 }
-        if @as(usize, from) >= w.repute_rows or @as(usize, toward) >= w.repute_rows { return 50 }
-        if toward == 0 { return @as(i32, w.repute[0][@as(usize, from)]) }
-        return @as(i32, w.repute[@as(usize, from)][@as(usize, toward)])
+        if from >= w.repute_rows or toward >= w.repute_rows { return 50 }
+        if toward == 0 { return w.repute[0][from] }
+        return @as(i32, w.repute[from][toward])
     }
 
     fn load_tables { mut fs: Fs, heap: *mut heap::Heap, rm: res::Manager } -> !Tables {

@@ -196,7 +196,7 @@ namespace vfx {
         let model = twoda::get_string{ t = w.tables.ammunitiontypes, row, column = if power { "model1" } else { "model0" } } ifnull ""
         if model.len == 0 { return }
         // The weapon's muzzle: the bullet hook of the weapon in that hand, else of the other.
-        let mut which: usize = if hand == 1 { 1 } else { 0 }
+        let mut which: usize = @as(_, hand == 1)
         if scene::hook_of{ sc = &sc, w = &w, id = attacker, hook = "bullethook", which } == null { which = 0 }
         let from = hook_point{ sc = &sc, w = &w, id = attacker, hook = "bullethook", which, fallback = 1.2 }
         let mark = hook_point{ sc = &sc, w = &w, id = target, hook = "impact_bolt", which = 0, fallback = 1.2 }

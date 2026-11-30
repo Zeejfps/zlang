@@ -549,11 +549,11 @@ namespace obj {
     }
     fn local_number { l: Locals, index: i32 } -> i32 {
         if index < 0 or index >= 8 { return 0 }
-        return @as(i32, l.numbers[@as(usize, index)])
+        return @as(i32, l.numbers[index])
     }
     fn set_local_number { mut l: Locals, index: i32, value: i32 } {
         if index < 0 or index >= 8 { return }
-        l.numbers[@as(usize, index)] = @trunc(u8, value)
+        l.numbers[index] = @trunc(u8, value)
     }
 
     // ---- the id table

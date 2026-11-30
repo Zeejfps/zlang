@@ -439,7 +439,7 @@ namespace visual {
     // A mine plays `default` (its marks at alpha 0) until the party knows of it, then `detect` (the
     // marks fade in, lit red): the original's animations 10143 and 10144 (re/movement.md 7.1).
     fn animate_mine { mut sc: scene::Scene, mut w: world::World, v: *mut scene::Visual, shown: bool } {
-        let state: u32 = if shown { 1 } else { 0 }
+        let state: u32 = @as(_, shown)
         if v.state == state { return }
         v.state = state
         _ = scene::play{ &sc, &w, part = v.first, name = if shown { "detect" } else { "default" }, looping = not shown, speed = 1.0, transition = 0.0 }
@@ -555,8 +555,8 @@ namespace visual {
         if let ao = world::object{ w, id = w.area } {
             if let a = obj::area{ o = ao } { opacity = @as(f32, a.shadow_opacity) / 255.0 }
         }
-        if sc.volume_light >= 0 and @as(u32, sc.volume_light) < frame.light_count {
-            let l = frame.lights[@as(u32, sc.volume_light)]
+        if sc.volume_light >= 0 and sc.volume_light < frame.light_count {
+            let l = frame.lights[sc.volume_light]
             if math::vec3::distance{ a = l.position, b = o.position } < l.radius and l.position.z > o.position.z + 0.5 {
                 return render::Shadow{ draw = 0, light = l.position, directional = false, reach = l.radius, strength = opacity }
             }
@@ -595,7 +595,7 @@ namespace visual {
         }
         if kept >= 0 and best_s < kept_s * 1.25 { best = kept }
         sc.volume_light = best
-        if best >= 0 { sc.volume_at = frame.lights[@as(u32, best)].position }
+        if best >= 0 { sc.volume_at = frame.lights[best].position }
     }
 
     // How far a shadow from the sun reaches past its caster: the floor under it and a wall beside it.

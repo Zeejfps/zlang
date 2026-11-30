@@ -122,7 +122,7 @@ namespace loading {
             return
         }
         if shots {
-            play::screenshot_numbered{ &w, &dev, dir = opts.loading_dir, letter = 'l', number = @as(u64, l.frames) } iferr err{ error } {
+            play::screenshot_numbered{ &w, &dev, dir = opts.loading_dir, letter = 'l', number = l.frames } iferr err{ error } {
                 io::print_fmt{ io = &w.io, text = @fmt("kotor: loading screen: picture: {}\n", error) }
             }
         }

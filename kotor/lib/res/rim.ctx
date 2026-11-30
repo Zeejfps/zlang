@@ -37,7 +37,7 @@ namespace rim {
             let kind = try le::get_u32{ data = keys, at = k + 16 }
             let offset = try le::get_u32{ data = keys, at = k + 24 }
             let len = try le::get_u32{ data = keys, at = k + 28 }
-            if kind > 65535 or @as(u64, offset) + @as(u64, len) > @as(u64, size) {
+            if kind > 65535 or @as(u64, offset) + @as(u64, len) > size {
                 _ = alloc::resize(res::Member, S){ realloc, &heap, mem = out, count = 0 }
                 return bad_table
             }

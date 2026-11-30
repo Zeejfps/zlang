@@ -19,7 +19,7 @@ namespace kui {
         let mut r = gui::TextScroll{ on = false, line_h = 0, text_h = 0, steps = 1, page = 1, step = 0, top = c.padding }
         if not c.text_mode or c.row_count == 0 or c.proto < 0 { return r }
         let pc = list::at{ list = panel.controls, i = @as(usize, c.proto) }
-        if pc.text.font < 0 or @as(usize, pc.text.font) >= MAX_FONTS or not kit.fonts[pc.text.font].ok { return r }
+        if pc.text.font < 0 or pc.text.font >= MAX_FONTS or not kit.fonts[pc.text.font].ok { return r }
         let font = kit.fonts[pc.text.font].source
         let n = gui::layout{ font, text = c.rows[0].text, width = l.aw - 2 * c.padding, lines = kit.lines }
         r.line_h = gui::lines_height{ font, count = 1 }
@@ -83,7 +83,7 @@ namespace kui {
     }
 
     fn select_row { panel: *mut gui::Panel, c: *mut gui::Control, row: i32, mut out: Outcome } {
-        if row < 0 or row >= @as(i32, c.row_count) { return }
+        if row < 0 or row >= c.row_count { return }
         c.selected_row = row
         gui::ensure_row_visible{ p = panel, c }
         out.row_selected = row
@@ -138,7 +138,7 @@ namespace kui {
                 if r >= 0 and c.rows[r].enabled and not c.inert_rows { select_row{ panel, c, row = r, out = &out } }
             }
             ui::store_state{ &ui, id = it.id, values = st }
-        } else if it.held and st.i[0] == @as(i64, gui::PART_THUMB) {
+        } else if it.held and st.i[0] == gui::PART_THUMB {
             // The thumb follows the pointer from where it was pressed: the positions past the first spread over the
             // track the thumb does not cover, rounded (counted from 1, as the original's position is).
             let l = gui::list_layout{ p = panel, c }

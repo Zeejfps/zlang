@@ -36,7 +36,7 @@ namespace gpu {
         if not dev.timer.recording { return }
         let r = dev.timer.at
         let n = dev.timer.used[r]
-        if @as(usize, n) >= TIMER_SLOTS { return }
+        if n >= TIMER_SLOTS { return }
         let slot = @as(usize, r) * TIMER_SLOTS + @as(usize, n)
         dev.gl.query_counter{ id = dev.timer.ids[slot], target = gl::TIMESTAMP }
         dev.timer.names[slot] = name

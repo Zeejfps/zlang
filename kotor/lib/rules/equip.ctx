@@ -74,7 +74,7 @@ namespace rules {
     fn has_feat_or_bonus { c: *Creature, feat: i32 } -> bool {
         if has_feat{ c, feat } { return true }
         let mut i: usize = 0
-        while i < @as(usize, c.nfx) {
+        while i < c.nfx {
             if c.fx[i].kind == fx::BONUS_FEAT and c.fx[i].ints[0] == feat { return true }
             i = i + 1
         }
@@ -102,10 +102,10 @@ namespace rules {
         if has_feat_or_bonus{ c, feat = feat::PROFICIENCY_ALL } { return true }
         let group = alignment_group{ good_evil = c.good_evil }
         let mut i: usize = 0
-        while i < @as(usize, item.nprops) {
+        while i < item.nprops {
             let p = &item.props[i]
             i = i + 1
-            if @as(i32, p.name) == ip::LIMIT_ALIGNMENT and prop_active{ item, p } and @as(i32, p.subtype) != group { return false }
+            if p.name == ip::LIMIT_ALIGNMENT and prop_active{ item, p } and p.subtype != group { return false }
         }
         return true
     }
@@ -116,13 +116,13 @@ namespace rules {
         if not has_property{ item, name = ip::LIMIT_CLASS } { return true }
         if has_feat_or_bonus{ c, feat = feat::PROFICIENCY_ALL } { return true }
         let mut i: usize = 0
-        while i < @as(usize, item.nprops) {
+        while i < item.nprops {
             let p = &item.props[i]
             i = i + 1
-            if @as(i32, p.name) != ip::LIMIT_CLASS or not prop_active{ item, p } { continue }
+            if p.name != ip::LIMIT_CLASS or not prop_active{ item, p } { continue }
             let mut k: usize = 0
-            while k < @as(usize, c.nclasses) and k < MAX_CLASSES {
-                if c.classes[k].class == @as(i32, p.subtype) { return true }
+            while k < c.nclasses and k < MAX_CLASSES {
+                if c.classes[k].class == p.subtype { return true }
                 k = k + 1
             }
         }
@@ -134,10 +134,10 @@ namespace rules {
         if not has_property{ item, name = ip::LIMIT_FEAT } { return true }
         if has_feat_or_bonus{ c, feat = feat::PROFICIENCY_ALL } { return true }
         let mut i: usize = 0
-        while i < @as(usize, item.nprops) {
+        while i < item.nprops {
             let p = &item.props[i]
             i = i + 1
-            if @as(i32, p.name) == ip::LIMIT_FEAT and prop_active{ item, p } and not has_feat_or_bonus{ c, feat = @as(i32, p.subtype) } { return false }
+            if p.name == ip::LIMIT_FEAT and prop_active{ item, p } and not has_feat_or_bonus{ c, feat = p.subtype } { return false }
         }
         return true
     }
@@ -155,10 +155,10 @@ namespace rules {
         if sub >= 0 and sub < 32 and ((@trunc(u32, bi.deny_subrace) >> @as(u32, sub)) & 1) != 0 { return false }
         if not has_property{ item, name = ip::LIMIT_RACE } { return true }
         let mut i: usize = 0
-        while i < @as(usize, item.nprops) {
+        while i < item.nprops {
             let p = &item.props[i]
             i = i + 1
-            if @as(i32, p.name) == ip::LIMIT_RACE and prop_active{ item, p } and @as(i32, p.subtype) == c.race { return true }
+            if p.name == ip::LIMIT_RACE and prop_active{ item, p } and p.subtype == c.race { return true }
         }
         return false
     }
@@ -234,7 +234,7 @@ namespace rules {
         } else {
             let index = slot_index{ mask = slot }
             if index < 0 { return deny_equip{ slot, feedback = 0 } }
-            if c.equip[@as(usize, index)].used { how = place::SWAP }
+            if c.equip[index].used { how = place::SWAP }
         }
         if (bi.equip_slots & at) == 0 { return deny_equip{ slot = at, feedback = 0 } }
         return EquipCheck{ ok = true, slot = at, how, feedback = if how != place::PLAIN { eqmsg::SWAPPED } else { 0 } }
@@ -251,7 +251,7 @@ namespace rules {
         if a.model_variation != b.model_variation or a.body_variation != b.body_variation or a.texture_var != b.texture_var { return false }
         if not resref::eq{ a = a.resref, b = b.resref } { return false }
         let mut i: usize = 0
-        while i < @as(usize, a.nprops) {
+        while i < a.nprops {
             let p = &a.props[i]
             let q = &b.props[i]
             if p.name != q.name or p.subtype != q.subtype or p.cost_table != q.cost_table or p.cost_value != q.cost_value { return false }
@@ -290,7 +290,7 @@ namespace rules {
         item_effects{ tables, item, slot, creator = id, out = &fxs }
         let mut applied = 0
         let mut i: usize = 0
-        while i < @as(usize, fxs.len) {
+        while i < fxs.len {
             let r = apply_effect{ env, c = &c, e = fxs.items[i], rng = &rng, ev = &ev }
             if r.kept { applied = applied + 1 }
             i = i + 1
@@ -353,7 +353,7 @@ namespace rules {
             if cell.used {
                 // the item itself leaving one slot for another is not "displaced"
                 if cell.id != id {
-                    r.displaced[@as(usize, r.ndisplaced)] = cell
+                    r.displaced[r.ndisplaced] = cell
                     r.ndisplaced = r.ndisplaced + 1
                 }
                 unequip_cell{ tables, c = &c, index = out_index[k], ev = &ev }
@@ -381,7 +381,7 @@ namespace rules {
         let mut r = UnequipResult{ ok = false, id = OBJECT_INVALID, item = make_item{}, moved_left = false }
         let index = slot_index{ mask = slot }
         if index < 0 { return r }
-        let cell = c.equip[@as(usize, index)]
+        let cell = c.equip[index]
         if not cell.used { return r }
         let left_index = @as(usize, slot_index{ mask = slot::LEFT })
         let mut move_left = false

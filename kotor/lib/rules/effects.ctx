@@ -54,18 +54,18 @@ namespace rules {
     fn emit { mut ev: Events, kind: i32, a: i32, b: i32, who: u32 } {
         let vital = kind == ev::CLEAR_ACTIONS or kind == ev::COMMANDABLE or kind == ev::COMBAT_ROUND_ABORT or kind == ev::STATE
         let room = if vital { EVENTS_MAX } else { EVENTS_MAX - EVENTS_VITAL_ROOM }
-        if @as(usize, ev.len) >= room {
+        if ev.len >= room {
             ev.lost = ev.lost + 1
             return
         }
-        ev.items[@as(usize, ev.len)] = Event{ kind, a, b, c = 0, who }
+        ev.items[ev.len] = Event{ kind, a, b, c = 0, who }
         ev.len = ev.len + 1
     }
 
     // A numbered feedback message with two numbers (ev::FEEDBACK, a = `id`).
     fn emit_feedback { mut ev: Events, id: i32, b: i32, c: i32 } {
         emit{ ev = &ev, kind = ev::FEEDBACK, a = id, b, who = OBJECT_INVALID }
-        if ev.len > 0 and ev.items[@as(usize, ev.len - 1)].kind == ev::FEEDBACK and ev.items[@as(usize, ev.len - 1)].a == id { ev.items[@as(usize, ev.len - 1)].c = c }
+        if ev.len > 0 and ev.items[ev.len - 1].kind == ev::FEEDBACK and ev.items[ev.len - 1].a == id { ev.items[ev.len - 1].c = c }
     }
 
     // DoDamageImmunity's feedback (0x3e) when an immunity took something off a hit of `flags`.
@@ -110,7 +110,7 @@ namespace rules {
     fn immunity_table { c: *Creature } -> [15]i32 {
         let mut table = [0; 15]
         let mut i: usize = 0
-        while i < @as(usize, c.nfx) {
+        while i < c.nfx {
             let e = &c.fx[i]
             i = i + 1
             let up = e.kind == fx::DAMAGE_IMMUNITY_INCREASE
@@ -164,7 +164,7 @@ namespace rules {
         let mut best_amount = 0
         let mut vulnerable = false
         let mut i: usize = 0
-        while i < @as(usize, c.nfx) {
+        while i < c.nfx {
             let e = &c.fx[i]
             if e.kind == fx::DAMAGE_RESISTANCE {
                 if (e.ints[0] & flags) != 0 and e.ints[1] > best_amount {
@@ -180,7 +180,7 @@ namespace rules {
         // type is a vulnerability), not by what it absorbed; when that reaches the limit it
         // absorbs what limit is left and goes (0x004d0e40).
         let mut absorbed = best_amount
-        let limit = c.fx[@as(usize, best)].ints[2]
+        let limit = c.fx[best].ints[2]
         let drain = if vulnerable { 2 * amount } else { amount }
         let mut left = 0
         if limit > 0 {
@@ -189,7 +189,7 @@ namespace rules {
                 if not simulate { remove_spent{ c = &c, index = @as(usize, best), ev = &ev } }
             } else {
                 left = limit - drain
-                if not simulate { c.fx[@as(usize, best)].ints[2] = left }
+                if not simulate { c.fx[best].ints[2] = left }
             }
         }
         if absorbed > amount { absorbed = amount }
@@ -208,7 +208,7 @@ namespace rules {
         let mut best = -1
         let mut best_amount = 0
         let mut i: usize = 0
-        while i < @as(usize, c.nfx) {
+        while i < c.nfx {
             let e = &c.fx[i]
             if e.kind == fx::DAMAGE_REDUCTION and e.ints[0] > best_amount {
                 best = @as(i32, i)
@@ -217,7 +217,7 @@ namespace rules {
             i = i + 1
         }
         if best < 0 { return amount }
-        let e = &c.fx[@as(usize, best)]
+        let e = &c.fx[best]
         if power >= e.ints[1] { return amount }
         let mut absorbed = best_amount
         let limit = e.ints[2]
@@ -228,7 +228,7 @@ namespace rules {
                 if not simulate { remove_one{ c = &c, index = @as(usize, best), ev = &ev } }
             } else {
                 left = limit - amount
-                if not simulate { c.fx[@as(usize, best)].ints[2] = left }
+                if not simulate { c.fx[best].ints[2] = left }
             }
         }
         if absorbed > amount { absorbed = amount }
@@ -256,7 +256,7 @@ namespace rules {
     fn absorb_temp_hp { mut c: Creature, damage: i32, mut ev: Events } -> i32 {
         let mut left = damage
         let mut i: usize = 0
-        while i < @as(usize, c.nfx) and left > 0 {
+        while i < c.nfx and left > 0 {
             if c.fx[i].kind == fx::TEMPORARY_HITPOINTS {
                 let have = c.fx[i].ints[0]
                 if have <= left {
@@ -341,7 +341,7 @@ namespace rules {
     // Removes the effect at `index`, running its removal hooks (temporary points given back, the
     // visuals and icon taken off) and closing the gap. The caller recomputes.
     fn remove_one { mut c: Creature, index: usize, mut ev: Events } {
-        if index >= @as(usize, c.nfx) { return }
+        if index >= c.nfx { return }
         let e = c.fx[index]
         if e.kind == fx::TEMPORARY_HITPOINTS {
             c.temp_hp = c.temp_hp - e.ints[0]
@@ -356,7 +356,7 @@ namespace rules {
         if e.kind == fx::DISGUISE { emit{ ev = &ev, kind = ev::APPEARANCE, a = 0, b = 0, who = e.creator } }
         emit{ ev = &ev, kind = ev::EFFECT_ENDED, a = e.kind, b = 0, who = e.creator }
         let mut i = index
-        while i + 1 < @as(usize, c.nfx) {
+        while i + 1 < c.nfx {
             c.fx[i] = c.fx[i + 1]
             i = i + 1
         }
@@ -367,7 +367,7 @@ namespace rules {
     // its id goes with it (an energy shield's aura, icon and shield record). An effect without an
     // id (made by hand, never applied through a group) goes alone.
     fn remove_spent { mut c: Creature, index: usize, mut ev: Events } {
-        if index >= @as(usize, c.nfx) { return }
+        if index >= c.nfx { return }
         let id = c.fx[index].id
         if id == 0 {
             remove_one{ c = &c, index, ev = &ev }
@@ -379,7 +379,7 @@ namespace rules {
     // Inserts after the last effect of the same or a lower type (the engine's order). Returns
     // false when the list is full.
     fn insert_sorted { mut c: Creature, e: Effect } -> bool {
-        if @as(usize, c.nfx) >= MAX_FX { return false }
+        if c.nfx >= MAX_FX { return false }
         let mut at: usize = @as(usize, c.nfx)
         while at > 0 and c.fx[at - 1].kind > e.kind { at = at - 1 }
         let mut i = @as(usize, c.nfx)
@@ -499,7 +499,7 @@ namespace rules {
                 emit{ ev = &ev, kind = ev::RESURRECT, a = 1, b = 0, who = e.creator }
                 // drop the temporary dying effects
                 let mut i: usize = 0
-                while i < @as(usize, c.nfx) {
+                while i < c.nfx {
                     if c.fx[i].kind == fx::HP_CHANGE_WHEN_DYING and c.fx[i].dur == dur::TEMPORARY {
                         remove_one{ c = &c, index = i, ev = &ev }
                         continue
@@ -571,7 +571,7 @@ namespace rules {
             return ApplyResult{ .. }
         }
         if e.kind == fx::VISUALEFFECT {
-            emit{ ev = &ev, kind = ev::VISUAL_ON, a = e.ints[0], b = if e.dur == dur::INSTANT { 1 } else { 0 }, who = e.creator }
+            emit{ ev = &ev, kind = ev::VISUAL_ON, a = e.ints[0], b = @as(_, e.dur == dur::INSTANT), who = e.creator }
             if e.dur == dur::INSTANT { return ApplyResult{ .. } }
         }
         if e.kind == fx::ICON {
@@ -616,7 +616,7 @@ namespace rules {
     // removefxondeath.2da lists (a misleading name: they are the ones kept - disguise and beam).
     fn strip_effects_on_death { tables: *Tables, mut c: Creature, mut ev: Events } {
         let mut i: usize = 0
-        while i < @as(usize, c.nfx) {
+        while i < c.nfx {
             let d = c.fx[i].dur
             let k = c.fx[i].kind
             if d == dur::EQUIPPED or d == dur::INNATE or k == fx::DISGUISE or k == fx::BEAM {
@@ -702,7 +702,7 @@ namespace rules {
         let mut real_refused = false
         let mut feedback = 0
         let mut i: usize = 0
-        while i < @as(usize, g.len) {
+        while i < g.len {
             let r = apply_leaf{ env, c = &c, e0 = g.items[i], rng = &rng, ev = &ev }
             if r.kept { any_kept = true }
             if r.kept and not is_cosmetic{ kind = g.items[i].kind } { real_kept = true }
@@ -725,7 +725,7 @@ namespace rules {
     fn remove_by_id_quiet { mut c: Creature, id: u64, mut ev: Events } -> i32 {
         let mut n = 0
         let mut i: usize = 0
-        while i < @as(usize, c.nfx) {
+        while i < c.nfx {
             if c.fx[i].id == id {
                 remove_one{ c = &c, index = i, ev = &ev }
                 n = n + 1
@@ -750,7 +750,7 @@ namespace rules {
         let before = take_snapshot{ c = &c }
         let mut n = 0
         let mut i: usize = 0
-        while i < @as(usize, c.nfx) {
+        while i < c.nfx {
             let e = &c.fx[i]
             if (e.kind == fx::INVISIBILITY and e.ints[0] == 1) or e.kind == fx::SANCTUARY {
                 if e.id != 0 {
@@ -773,7 +773,7 @@ namespace rules {
         let before = take_snapshot{ c = &c }
         let mut n = 0
         let mut i: usize = 0
-        while i < @as(usize, c.nfx) {
+        while i < c.nfx {
             if c.fx[i].creator == creator and (only_dur < 0 or c.fx[i].dur == only_dur) {
                 remove_one{ c = &c, index = i, ev = &ev }
                 n = n + 1
@@ -794,7 +794,7 @@ namespace rules {
     fn clear_effects_except { tables: *Tables, mut c: Creature, keep_creator: u32, mut ev: Events } {
         let before = take_snapshot{ c = &c }
         let mut i: usize = 0
-        while i < @as(usize, c.nfx) {
+        while i < c.nfx {
             let d = c.fx[i].dur
             if d == dur::EQUIPPED or d == dur::INNATE or c.fx[i].creator == keep_creator {
                 i = i + 1
@@ -814,14 +814,14 @@ namespace rules {
         let mpd = tables.settings.ms_per_day
         let before = take_snapshot{ c = &c }
         let mut i: usize = 0
-        while i < @as(usize, c.nfx) {
+        while i < c.nfx {
             let e = &c.fx[i]
             if e.kind == fx::REGENERATE {
                 let alive = env.hp > 0
                 let for_fp = e.ints[4] == 0x36
                 let hurt = if for_fp { c.fp < c.stats.max_fp } else { env.hp < c.stats.max_hp + c.temp_hp }
                 let stamp = Time{ day = @as(u32, e.ints[2]), ms = @as(u32, e.ints[3]) }
-                if alive and hurt and time_diff_ms{ a = env.now, b = stamp, ms_per_day = mpd } > @as(i64, e.ints[1]) {
+                if alive and hurt and time_diff_ms{ a = env.now, b = stamp, ms_per_day = mpd } > e.ints[1] {
                     if for_fp {
                         let t = c.fp + e.ints[0]
                         c.fp = @min(t, c.stats.max_fp)

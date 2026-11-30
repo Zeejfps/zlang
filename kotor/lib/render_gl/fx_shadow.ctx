@@ -348,9 +348,9 @@ namespace gpu {
                 k = k + 1
             }
             if best_track >= 0 {
-                pick_track[@as(u32, best_track)] = true
+                pick_track[best_track] = true
             } else if best_fresh >= 0 {
-                pick_fresh[@as(u32, best_fresh)] = true
+                pick_fresh[best_fresh] = true
             } else {
                 break
             }
@@ -382,7 +382,7 @@ namespace gpu {
                 if slot >= 0 {
                     let mut nt = fresh[k]
                     nt.chosen = true
-                    track[@as(u32, slot)] = nt
+                    track[slot] = nt
                 }
             }
             k = k + 1
@@ -566,7 +566,7 @@ namespace gpu {
         dev.gl.uniform4i{ location = loc.mode, v0 = @as(i32, m.blend), v1 = has_diffuse, v2 = 0, v3 = 0 }
         if cut {
             dev.gl.uniform4f{ location = loc.uv, v0 = m.uv_scale.x, v1 = m.uv_scale.y, v2 = m.uv_offset.x, v3 = m.uv_offset.y }
-            dev.gl.uniform1i{ location = loc.uv_cell, v0 = if m.uv_cell { 1 } else { 0 } }
+            dev.gl.uniform1i{ location = loc.uv_cell, v0 = @as(_, m.uv_cell) }
         }
         let first = if draw.first < mesh.index_count { draw.first } else { mesh.index_count }
         let count = if draw.count == 0 or first + draw.count > mesh.index_count { mesh.index_count - first } else { draw.count }
@@ -583,7 +583,7 @@ namespace gpu {
         let loc = dev.cur
         use_program{ &dev, program = loc.id }
         let quality: i32 = if dev.enhance.shadows >= 2 { 2 } else { 1 }
-        let sun: i32 = if on and s.sun { 1 } else { 0 }
+        let sun: i32 = @as(_, on and s.sun)
         let points: i32 = if on { @as(i32, s.points) } else { 0 }
         dev.gl.uniform4i{ location = loc.shadow_on, v0 = sun, v1 = points, v2 = quality, v3 = 0 }
         if not on or s.size == 0 { return }

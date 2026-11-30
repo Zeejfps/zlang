@@ -16,7 +16,7 @@ namespace kui {
     // Lays out and paints `text` in the design rectangle (x, y, w, h) by the text's font and alignment.
     fn paint_text_in { mut ui: ui::Ui, mut kit: Kit, g: Grid, t: gui::Text, text: []u8, color: render::Color, x: i32, y: i32, w: i32, h: i32 } {
         if text.len == 0 { return }
-        if t.font < 0 or @as(usize, t.font) >= MAX_FONTS { return }
+        if t.font < 0 or t.font >= MAX_FONTS { return }
         let entry = kit.fonts[t.font]
         if not entry.ok { return }
         let count = gui::layout{ font = entry.source, text, width = w, lines = kit.lines }
@@ -81,7 +81,7 @@ namespace kui {
         let mut pen_ours: f32 = 0.0
         let top_theirs = @as(f32, ly) * g.sy
         for c in text {
-            if @as(usize, c) >= font.glyphs.len { continue }
+            if c >= font.glyphs.len { continue }
             let gl = font.glyphs[c]
             let gw = (gl.u1 - gl.u0) * font.texture_width
             let gh = (gl.v0 - gl.v1) * font.texture_height

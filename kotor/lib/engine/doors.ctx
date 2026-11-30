@@ -49,9 +49,9 @@ namespace doors {
     // The placeable's use hook (0x00584c20) nearer to `from`, in area space; the first when it is the only one, null
     // when its walkmesh has none. The z is the placeable's own, which the move's floor lookup follows.
     fn nearest_hook { w: *world::World, p: *obj::Placeable, from: math::Vec3 } -> ?math::Vec3 {
-        if p.walk < 0 or @as(usize, p.walk) >= w.walk.placed.len { return null }
+        if p.walk < 0 or p.walk >= w.walk.placed.len { return null }
         let placed = list::items{ list = w.walk.placed }
-        let mesh = &placed[@as(usize, p.walk)].mesh
+        let mesh = &placed[p.walk].mesh
         let first = bwm::hook_point{ w = mesh.*, hook = 0 } ifnull { return null }
         let second = bwm::hook_point{ w = mesh.*, hook = 1 } ifnull { return first }
         if distance_2d{ a = from, b = second } < distance_2d{ a = from, b = first } { return second }

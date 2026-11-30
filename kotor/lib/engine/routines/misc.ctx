@@ -104,7 +104,7 @@ namespace rt_misc {
         return true
     }
 
-    fn flag { b: bool } -> i32 { return if b { 1 } else { 0 } }
+    fn flag { b: bool } -> i32 { return @as(_, b) }
 
     // `id` if it is an object that is there, else OBJECT_INVALID.
     fn live_or_invalid { w: *world::World, id: u32 } -> u32 {
@@ -283,9 +283,9 @@ namespace rt_misc {
 
     fn standing_cell { w: *world::World, from: u32, toward: u32 } -> ?StandingCell {
         if from == toward { return null }
-        if @as(usize, from) >= w.repute_rows or @as(usize, toward) >= w.repute_rows { return null }
-        if toward == 0 { return StandingCell{ row = 0, col = @as(usize, from) } }
-        return StandingCell{ row = @as(usize, from), col = @as(usize, toward) }
+        if from >= w.repute_rows or toward >= w.repute_rows { return null }
+        if toward == 0 { return StandingCell{ row = 0, col = from } }
+        return StandingCell{ row = from, col = toward }
     }
 
     // void AdjustReputation(object oTarget, object oSourceFactionMember, int nAdjustment): how the
@@ -317,7 +317,7 @@ namespace rt_misc {
             let o = all[i]
             i = i + 1
             if o.destroyed or o.kind != obj::Kind::creature or o.area != area { continue }
-            if o.faction == @as(u32, from) { o.faction = @as(u32, to) }
+            if o.faction == from { o.faction = @as(u32, to) }
         }
     }
 
@@ -471,10 +471,10 @@ namespace rt_misc {
         if old != null {
             if let oc = obj::creature{ o = old } {
                 old_creature = true
-                if it.equipped_slot >= 0 and it.equipped_slot < @as(i32, obj::EQUIP_SLOTS) {
+                if it.equipped_slot >= 0 and it.equipped_slot < obj::EQUIP_SLOTS {
                     // Taken off (the rules lose its effects), into the inventory it leaves next.
                     if not equip::unequip_item{ &w, id = from, slot = @as(usize, it.equipped_slot) } {
-                        oc.equipped[@as(usize, it.equipped_slot)] = obj::INVALID
+                        oc.equipped[it.equipped_slot] = obj::INVALID
                     }
                 }
             }
@@ -495,9 +495,9 @@ namespace rt_misc {
         if rt_item::is_credits{ w = &w, base = it.base } {
             if let receiver = obj::creature{ o = target } {
                 if party::is_member{ w = &w, id = to } {
-                    party::add_gold{ &w, n = @as(i64, it.stack) }
+                    party::add_gold{ &w, n = it.stack }
                 } else {
-                    receiver.gold = rt_item::add_gold{ have = receiver.gold, n = @as(i64, it.stack) }
+                    receiver.gold = rt_item::add_gold{ have = receiver.gold, n = it.stack }
                 }
                 world::destroy{ &w, id = item }
                 announce_move{ &w, item, from, to, old_is_creature = old_creature }

@@ -28,7 +28,7 @@ namespace rules {
     fn read_shield_row { tables: *Tables, row: i32, appearance: i32 } -> ShieldRow {
         let t = raw_table{ tables, which = Tab::forceshields }
         let mut out: ShieldRow
-        if row < 0 or @as(usize, row) >= twoda::rows{ t } { return out }
+        if row < 0 or row >= twoda::rows{ t } { return out }
         let r = @as(usize, row)
         let apps = ["appearance_01", "appearance_02", "appearance_03", "appearance_04"]
         let auras = ["visualeffect_01", "visualeffect_02", "visualeffect_03", "visualeffect_04"]
@@ -56,7 +56,7 @@ namespace rules {
     // (a droid's weakest shield) therefore looks like no shield to all three.
     fn force_shield_row { c: *Creature } -> i32 {
         let mut i: usize = 0
-        while i < @as(usize, c.nfx) {
+        while i < c.nfx {
             if c.fx[i].kind == fx::FORCE_SHIELD { return c.fx[i].ints[0] }
             i = i + 1
         }
@@ -110,7 +110,7 @@ namespace rules {
         // list yet, so this is always an earlier one.
         if has_force_shield{ c = &c } {
             let mut i: usize = 0
-            while i < @as(usize, c.nfx) {
+            while i < c.nfx {
                 if c.fx[i].kind == fx::FORCE_SHIELD {
                     _ = remove_by_id_quiet{ c = &c, id = c.fx[i].id, ev = &ev }
                     break

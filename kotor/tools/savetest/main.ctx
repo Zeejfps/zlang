@@ -521,8 +521,8 @@ fn test_globals { mut io: Io, mut fs: Fs, mut heap: heap::Heap, mut r: Report, m
 // members (NPC slots, in order) with the leader among them (-1: the PC leads).
 fn party_matches { w: *world::World, doc: *gff::Doc } -> bool {
     let root = gff::ROOT
-    if @as(i64, w.party.gold) != (gff::get_number{ doc = doc.*, s = root, label = "PT_GOLD" } ifnull -1) { return false }
-    if @as(i64, w.party.xp_pool) != (gff::get_number{ doc = doc.*, s = root, label = "PT_XP_POOL" } ifnull -1) { return false }
+    if w.party.gold != (gff::get_number{ doc = doc.*, s = root, label = "PT_GOLD" } ifnull -1) { return false }
+    if w.party.xp_pool != (gff::get_number{ doc = doc.*, s = root, label = "PT_XP_POOL" } ifnull -1) { return false }
     if w.party.solo != ((gff::get_number{ doc = doc.*, s = root, label = "PT_SOLOMODE" } ifnull 0) != 0) { return false }
     let avail = gff::get_list{ doc = doc.*, s = root, label = "PT_AVAIL_NPCS" } ifnull slice::empty(u32){}
     if avail.len != 9 { return false }
@@ -533,12 +533,12 @@ fn party_matches { w: *world::World, doc: *gff::Doc } -> bool {
         k = k + 1
     }
     let members = gff::get_list{ doc = doc.*, s = root, label = "PT_MEMBERS" } ifnull slice::empty(u32){}
-    if w.party.saved_count != members.len or @as(i64, members.len) != (gff::get_number{ doc = doc.*, s = root, label = "PT_NUM_MEMBERS" } ifnull -1) { return false }
+    if w.party.saved_count != members.len or members.len != (gff::get_number{ doc = doc.*, s = root, label = "PT_NUM_MEMBERS" } ifnull -1) { return false }
     let mut leader: i32 = -1
     k = 0
     while k < members.len {
         let id = gff::get_number{ doc = doc.*, s = members[k], label = "PT_MEMBER_ID" } ifnull -1
-        if @as(i64, w.party.saved_slots[k]) != id { return false }
+        if w.party.saved_slots[k] != id { return false }
         if (gff::get_number{ doc = doc.*, s = members[k], label = "PT_IS_LEADER" } ifnull 0) != 0 { leader = w.party.saved_slots[k] }
         k = k + 1
     }

@@ -50,10 +50,10 @@ namespace corpses {
         }
         list::push{ list = &w.corpses, item = world::Corpse{ o, bag, fade_from = NEVER, gone_at = NEVER, shape = slice::empty(math::Vec3){}, shape_count = 0 } } iferr { return false }
         // 0x006056b0: write at the write index; when it meets the read index the oldest goes.
-        w.corpse_ring[@as(usize, w.ring_write)] = id
+        w.corpse_ring[w.ring_write] = id
         w.ring_write = @trunc(u8, (@as(usize, w.ring_write) + 1) % RING)
         if w.ring_read == w.ring_write {
-            let old = w.corpse_ring[@as(usize, w.ring_read)]
+            let old = w.corpse_ring[w.ring_read]
             if let k = find{ w = &w, id = old } {
                 let all = list::items{ list = w.corpses }
                 all[k].fade_from = now + EVICT_WAIT_MS
@@ -63,7 +63,7 @@ namespace corpses {
                     io::print_fmt{ io = &w.io, text = @fmt("corpse {} fades, bag {} shows\n", old, all[k].bag) }
                 }
             }
-            w.corpse_ring[@as(usize, w.ring_read)] = obj::INVALID
+            w.corpse_ring[w.ring_read] = obj::INVALID
             w.ring_read = @trunc(u8, (@as(usize, w.ring_read) + 1) % RING)
         }
         if w.log.objects {

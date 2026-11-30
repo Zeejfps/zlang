@@ -92,10 +92,10 @@ namespace tmpl {
     // is read next and held to it (a template load clamps it: the Leviathan's cell doors say CurrentHP 60 of HP 20), and
     // Hardness becomes a permanent damage resistance against every type that takes its amount off each hit (FUN_00589d40).
     fn read_object_hp { o: *mut obj::Object, doc: *gff::Doc, s: u32 } {
-        o.hp_max = @trunc(i32, number{ doc, s, label = "HP", default = @as(i64, o.hp_max) })
-        o.hp = @trunc(i32, number{ doc, s, label = "CurrentHP", default = @as(i64, o.hp_max) })
+        o.hp_max = @trunc(i32, number{ doc, s, label = "HP", default = o.hp_max })
+        o.hp = @trunc(i32, number{ doc, s, label = "CurrentHP", default = o.hp_max })
         if o.hp > o.hp_max { o.hp = o.hp_max }
-        o.hardness = @trunc(i32, number{ doc, s, label = "Hardness", default = @as(i64, o.hardness) })
+        o.hardness = @trunc(i32, number{ doc, s, label = "Hardness", default = o.hardness })
     }
 
     fn read_common { mut w: world::World, o: *mut obj::Object, doc: *gff::Doc, s: u32, name_label: []u8 } -> ! {
@@ -111,7 +111,7 @@ namespace tmpl {
         if conv != null { o.conversation = resref::truncate{ name = conv } }
         o.plot = flag{ doc, s, label = "Plot", default = o.plot }
         o.min_one_hp = flag{ doc, s, label = "Min1HP", default = o.min_one_hp }
-        o.faction = @trunc(u32, number{ doc, s, label = "Faction", default = number{ doc, s, label = "FactionID", default = @as(i64, o.faction) } })
+        o.faction = @trunc(u32, number{ doc, s, label = "Faction", default = number{ doc, s, label = "FactionID", default = o.faction } })
         o.commandable = flag{ doc, s, label = "Commandable", default = o.commandable }
         // GetTrapBaseType: the traps.2da row of a trap the blueprint sets (TrapFlag).
         if gff::get_number{ doc = doc.*, s, label = "TrapFlag" } != null {
@@ -153,19 +153,19 @@ namespace tmpl {
 
     fn read_creature { mut w: world::World, o: *mut obj::Object, c: *mut obj::Creature, doc: *gff::Doc, s: u32 } -> ! {
         try read_common{ &w, o, doc, s, name_label = "FirstName" }
-        c.appearance = @trunc(u32, number{ doc, s, label = "Appearance_Type", default = @as(i64, c.appearance) })
-        c.gender = @trunc(u32, number{ doc, s, label = "Gender", default = @as(i64, c.gender) })
-        c.race = @trunc(u32, number{ doc, s, label = "Race", default = @as(i64, c.race) })
-        c.subrace = @trunc(u32, number{ doc, s, label = "SubraceIndex", default = @as(i64, c.subrace) })
-        c.portrait = @trunc(u32, number{ doc, s, label = "PortraitId", default = @as(i64, c.portrait) })
-        c.soundset = @trunc(u32, number{ doc, s, label = "SoundSetFile", default = @as(i64, c.soundset) })
-        c.body_variation = @trunc(u8, number{ doc, s, label = "BodyVariation", default = @as(i64, c.body_variation) })
-        c.texture_variation = @trunc(u8, number{ doc, s, label = "TextureVar", default = @as(i64, c.texture_variation) })
-        c.good_evil = @trunc(u32, number{ doc, s, label = "GoodEvil", default = @as(i64, c.good_evil) })
-        c.perception_range = @trunc(u32, number{ doc, s, label = "PerceptionRange", default = @as(i64, c.perception_range) })
+        c.appearance = @trunc(u32, number{ doc, s, label = "Appearance_Type", default = c.appearance })
+        c.gender = @trunc(u32, number{ doc, s, label = "Gender", default = c.gender })
+        c.race = @trunc(u32, number{ doc, s, label = "Race", default = c.race })
+        c.subrace = @trunc(u32, number{ doc, s, label = "SubraceIndex", default = c.subrace })
+        c.portrait = @trunc(u32, number{ doc, s, label = "PortraitId", default = c.portrait })
+        c.soundset = @trunc(u32, number{ doc, s, label = "SoundSetFile", default = c.soundset })
+        c.body_variation = @trunc(u8, number{ doc, s, label = "BodyVariation", default = c.body_variation })
+        c.texture_variation = @trunc(u8, number{ doc, s, label = "TextureVar", default = c.texture_variation })
+        c.good_evil = @trunc(u32, number{ doc, s, label = "GoodEvil", default = c.good_evil })
+        c.perception_range = @trunc(u32, number{ doc, s, label = "PerceptionRange", default = c.perception_range })
         c.is_pc = flag{ doc, s, label = "IsPC", default = c.is_pc }
         // The Scripts button's AI style (ReadStatsFromGff: INT "AIState" into stats +0x13a, the old value as the default).
-        c.ai_style = @trunc(i32, number{ doc, s, label = "AIState", default = @as(i64, c.ai_style) })
+        c.ai_style = @trunc(i32, number{ doc, s, label = "AIState", default = c.ai_style })
         c.spawn_fired = flag{ doc, s, label = "CreatnScrptFird", default = c.spawn_fired }
         // A saved creature comes back hiding if it was (LoadCreature 0x00500350 sets the mode).
         c.stealth = flag{ doc, s, label = "StealthMode", default = c.stealth }
@@ -193,12 +193,12 @@ namespace tmpl {
         let labels = ["Str", "Dex", "Con", "Int", "Wis", "Cha"]
         let mut k: usize = 0
         while k < 6 {
-            c.abilities[k] = @trunc(u8, number{ doc, s, label = labels[k], default = @as(i64, c.abilities[k]) })
+            c.abilities[k] = @trunc(u8, number{ doc, s, label = labels[k], default = c.abilities[k] })
             k = k + 1
         }
         let hp = number{ doc, s, label = "HitPoints", default = @as(i64, o.hp_max) }
         o.hp_max = @trunc(i32, number{ doc, s, label = "MaxHitPoints", default = hp })
-        o.hp = @trunc(i32, number{ doc, s, label = "CurrentHitPoints", default = @as(i64, o.hp_max) })
+        o.hp = @trunc(i32, number{ doc, s, label = "CurrentHitPoints", default = o.hp_max })
         let classes = gff::get_list{ doc = doc.*, s, label = "ClassList" } ifnull slice::empty(u32){}
         let mut levels: u32 = 0
         k = 0
@@ -238,7 +238,7 @@ namespace tmpl {
             let slot = slot_of_bit{ bits = gff::struct_id{ doc = doc.*, s = e } }
             if slot < 0 { continue }
             let item = item_of{ &w, doc, s = e, label = "EquippedRes", possessor = o.id } ifnull { continue }
-            c.equipped[@as(usize, slot)] = item
+            c.equipped[slot] = item
             let io = world::object{ w = &w, id = item }
             if io != null {
                 if let it = obj::item{ o = io } { it.equipped_slot = slot }
@@ -342,12 +342,12 @@ namespace tmpl {
 
     fn read_item { mut w: world::World, o: *mut obj::Object, i: *mut obj::Item, doc: *gff::Doc, s: u32 } -> ! {
         try read_common{ &w, o, doc, s, name_label = "LocalizedName" }
-        i.base = @trunc(u32, number{ doc, s, label = "BaseItem", default = @as(i64, i.base) })
-        i.model_variation = @trunc(u32, number{ doc, s, label = "ModelVariation", default = @as(i64, i.model_variation) })
-        i.body_variation = @trunc(u32, number{ doc, s, label = "BodyVariation", default = @as(i64, i.body_variation) })
-        i.texture_variation = @trunc(u32, number{ doc, s, label = "TextureVar", default = @as(i64, i.texture_variation) })
-        i.stack = @trunc(u32, number{ doc, s, label = "StackSize", default = @as(i64, i.stack) })
-        i.charges = @trunc(u32, number{ doc, s, label = "Charges", default = @as(i64, i.charges) })
+        i.base = @trunc(u32, number{ doc, s, label = "BaseItem", default = i.base })
+        i.model_variation = @trunc(u32, number{ doc, s, label = "ModelVariation", default = i.model_variation })
+        i.body_variation = @trunc(u32, number{ doc, s, label = "BodyVariation", default = i.body_variation })
+        i.texture_variation = @trunc(u32, number{ doc, s, label = "TextureVar", default = i.texture_variation })
+        i.stack = @trunc(u32, number{ doc, s, label = "StackSize", default = i.stack })
+        i.charges = @trunc(u32, number{ doc, s, label = "Charges", default = i.charges })
         i.identified = flag{ doc, s, label = "Identified", default = i.identified }
         i.fresh = flag{ doc, s, label = "NewItem", default = i.fresh }
         try fight::read_item{ &w, i, doc, s }
@@ -359,12 +359,12 @@ namespace tmpl {
         try read_common{ &w, o, doc, s, name_label = "LocName" }
         // KOTOR's doors name their genericdoors.2da row in GenericType (Appearance is NWN's tileset
         // door, 0 in every UTD).
-        d.appearance = @trunc(u32, number{ doc, s, label = "GenericType", default = number{ doc, s, label = "Appearance", default = @as(i64, d.appearance) } })
+        d.appearance = @trunc(u32, number{ doc, s, label = "GenericType", default = number{ doc, s, label = "Appearance", default = d.appearance } })
         d.locked = flag{ doc, s, label = "Locked", default = d.locked }
         d.lockable = flag{ doc, s, label = "Lockable", default = d.lockable }
         d.key_required = flag{ doc, s, label = "KeyRequired", default = d.key_required }
-        d.open_dc = @trunc(u32, number{ doc, s, label = "OpenLockDC", default = @as(i64, d.open_dc) })
-        d.close_dc = @trunc(u32, number{ doc, s, label = "CloseLockDC", default = @as(i64, d.close_dc) })
+        d.open_dc = @trunc(u32, number{ doc, s, label = "OpenLockDC", default = d.open_dc })
+        d.close_dc = @trunc(u32, number{ doc, s, label = "CloseLockDC", default = d.close_dc })
         d.auto_remove_key = flag{ doc, s, label = "AutoRemoveKey", default = d.auto_remove_key }
         d.static = flag{ doc, s, label = "Static", default = d.static }
         // A static door cannot be hurt either (LoadDoor sets its plot flag).
@@ -412,7 +412,7 @@ namespace tmpl {
         }
         let m = gff::get_resref{ doc = doc.*, s, label = "LinkedToModule" }
         if m != null { module.* = resref::truncate{ name = m } }
-        flags.* = @trunc(u8, number{ doc, s, label = "LinkedToFlags", default = @as(i64, flags.*) })
+        flags.* = @trunc(u8, number{ doc, s, label = "LinkedToFlags", default = flags.* })
         try read_name{ &w, doc, s, label = "TransitionDestin", into = name }
     }
 
@@ -420,7 +420,7 @@ namespace tmpl {
 
     fn read_placeable { mut w: world::World, o: *mut obj::Object, p: *mut obj::Placeable, doc: *gff::Doc, s: u32 } -> ! {
         try read_common{ &w, o, doc, s, name_label = "LocName" }
-        p.appearance = @trunc(u32, number{ doc, s, label = "Appearance", default = @as(i64, p.appearance) })
+        p.appearance = @trunc(u32, number{ doc, s, label = "Appearance", default = p.appearance })
         p.useable = flag{ doc, s, label = "Useable", default = p.useable }
         p.has_inventory = flag{ doc, s, label = "HasInventory", default = p.has_inventory }
         p.party_interact = flag{ doc, s, label = "PartyInteract", default = p.party_interact }
@@ -428,8 +428,8 @@ namespace tmpl {
         p.locked = flag{ doc, s, label = "Locked", default = p.locked }
         p.lockable = flag{ doc, s, label = "Lockable", default = p.lockable }
         p.key_required = flag{ doc, s, label = "KeyRequired", default = p.key_required }
-        p.open_dc = @trunc(u32, number{ doc, s, label = "OpenLockDC", default = @as(i64, p.open_dc) })
-        p.close_dc = @trunc(u32, number{ doc, s, label = "CloseLockDC", default = @as(i64, p.close_dc) })
+        p.open_dc = @trunc(u32, number{ doc, s, label = "OpenLockDC", default = p.open_dc })
+        p.close_dc = @trunc(u32, number{ doc, s, label = "CloseLockDC", default = p.close_dc })
         p.auto_remove_key = flag{ doc, s, label = "AutoRemoveKey", default = p.auto_remove_key }
         let key = gff::get_string{ doc = doc.*, s, label = "KeyName" }
         if key != null {
@@ -470,7 +470,7 @@ namespace tmpl {
 
     fn read_trigger { mut w: world::World, o: *mut obj::Object, t: *mut obj::Trigger, doc: *gff::Doc, s: u32 } -> ! {
         try read_common{ &w, o, doc, s, name_label = "LocalizedName" }
-        t.trigger_type = @trunc(u32, number{ doc, s, label = "Type", default = @as(i64, t.trigger_type) })
+        t.trigger_type = @trunc(u32, number{ doc, s, label = "Type", default = t.trigger_type })
         try read_link{ &w, doc, s, linked_to = &t.linked_to, module = &t.linked_to_module, flags = &t.linked_flags, name = &t.transition_name }
         script{ doc, s, o, label = "ScriptHeartbeat", slot = obj::Slot::heartbeat }
         script{ doc, s, o, label = "ScriptOnEnter", slot = obj::Slot::enter }
@@ -521,8 +521,8 @@ namespace tmpl {
         try read_common{ &w, o, doc, s, name_label = "LocalizedName" }
         e.active = flag{ doc, s, label = "Active", default = e.active }
         e.player_only = flag{ doc, s, label = "PlayerOnly", default = e.player_only }
-        e.max_creatures = @trunc(u32, number{ doc, s, label = "MaxCreatures", default = @as(i64, e.max_creatures) })
-        e.rec_creatures = @trunc(u32, number{ doc, s, label = "RecCreatures", default = @as(i64, e.rec_creatures) })
+        e.max_creatures = @trunc(u32, number{ doc, s, label = "MaxCreatures", default = e.max_creatures })
+        e.rec_creatures = @trunc(u32, number{ doc, s, label = "RecCreatures", default = e.rec_creatures })
         script{ doc, s, o, label = "OnEntered", slot = obj::Slot::enter }
         script{ doc, s, o, label = "OnExit", slot = obj::Slot::exit }
         script{ doc, s, o, label = "OnExhausted", slot = obj::Slot::exhausted }
@@ -582,17 +582,17 @@ namespace tmpl {
         snd.positional = flag{ doc, s, label = "Positional", default = snd.positional }
         snd.random = flag{ doc, s, label = "Random", default = snd.random }
         snd.random_position = flag{ doc, s, label = "RandomPosition", default = snd.random_position }
-        snd.interval = @trunc(u32, number{ doc, s, label = "Interval", default = @as(i64, snd.interval) })
-        snd.interval_variation = @trunc(u32, number{ doc, s, label = "IntervalVrtn", default = @as(i64, snd.interval_variation) })
-        snd.volume = @trunc(u32, number{ doc, s, label = "Volume", default = @as(i64, snd.volume) })
-        snd.volume_variation = @trunc(u32, number{ doc, s, label = "VolumeVrtn", default = @as(i64, snd.volume_variation) })
+        snd.interval = @trunc(u32, number{ doc, s, label = "Interval", default = snd.interval })
+        snd.interval_variation = @trunc(u32, number{ doc, s, label = "IntervalVrtn", default = snd.interval_variation })
+        snd.volume = @trunc(u32, number{ doc, s, label = "Volume", default = snd.volume })
+        snd.volume_variation = @trunc(u32, number{ doc, s, label = "VolumeVrtn", default = snd.volume_variation })
         snd.pitch_variation = real{ doc, s, label = "PitchVariation", default = snd.pitch_variation }
         snd.elevation = real{ doc, s, label = "Elevation", default = snd.elevation }
         snd.min_distance = real{ doc, s, label = "MinDistance", default = snd.min_distance }
         snd.max_distance = real{ doc, s, label = "MaxDistance", default = snd.max_distance }
         snd.random_range_x = real{ doc, s, label = "RandomRangeX", default = snd.random_range_x }
         snd.random_range_y = real{ doc, s, label = "RandomRangeY", default = snd.random_range_y }
-        snd.priority = @trunc(u32, number{ doc, s, label = "Priority", default = @as(i64, snd.priority) })
+        snd.priority = @trunc(u32, number{ doc, s, label = "Priority", default = snd.priority })
         let list = gff::get_list{ doc = doc.*, s, label = "Sounds" } ifnull { return }
         let names = try alloc::make(resref::ResRef, heap::Heap){ realloc = heap::alloc, heap = w.heap, count = list.len }
         let mut i: usize = 0

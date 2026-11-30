@@ -58,7 +58,7 @@ namespace pazaak {
             }
             i = i + 1
         }
-        if index >= 0 { s.hand[@as(usize, index)].flipped = flipped }
+        if index >= 0 { s.hand[index].flipped = flipped }
         return Pick{ total = best, index, flipped }
     }
 

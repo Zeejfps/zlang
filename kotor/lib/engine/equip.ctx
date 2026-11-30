@@ -168,7 +168,7 @@ namespace equip {
         let placed = slot_of_mask{ mask = res.slot } ifnull { slot }
         // Whatever the rules took out of the way, and wherever the item was before.
         let mut d: usize = 0
-        while d < @as(usize, res.ndisplaced) {
+        while d < res.ndisplaced {
             put_back{ &w, o, c, id = res.displaced[d].id }
             d = d + 1
         }
@@ -213,7 +213,7 @@ namespace equip {
     }
 
     fn base_slots { w: *world::World, base: u32 } -> i32 {
-        return twoda::get_int{ t = w.tables.baseitems, row = @as(usize, base), column = "equipableslots" } ifnull 0
+        return twoda::get_int{ t = w.tables.baseitems, row = base, column = "equipableslots" } ifnull 0
     }
 
     // ---- unequipping
@@ -291,7 +291,7 @@ namespace equip {
         let slot = actions::int_param{ a, i = 1 }
         if slot < 0 or helpless{ w = &w, id } { return actions::Status::failed }
         let item = actions::object_param{ a, i = 0 }
-        let on = if let o = world::object{ w = &w, id } { if let c = obj::creature{ o } { c.equipped[@as(usize, slot)] == item } else { false } } else { false }
+        let on = if let o = world::object{ w = &w, id } { if let c = obj::creature{ o } { c.equipped[slot] == item } else { false } } else { false }
         if not on and not equip_item{ &w, id, item, slot = @as(usize, slot) } { return actions::Status::failed }
         return hold{ w = &w, a }
     }
@@ -313,7 +313,7 @@ namespace equip {
 
     fn holding { w: *world::World, a: *mut actions::Action } -> actions::Status {
         let elapsed = clock::elapsed_since{ now = clock::now_ms{ c = w.clock }, then = a.started }
-        if elapsed < @as(u64, @as(u32, actions::int_param{ a, i = 3 })) { return actions::Status::running }
+        if elapsed < @as(u32, actions::int_param{ a, i = 3 }) { return actions::Status::running }
         return actions::Status::done
     }
 
@@ -374,7 +374,7 @@ namespace equip {
                 actions::add_front{ &w, id, action = face }
                 let mut move = actions::make{ kind = actions::Kind::move_to_point }
                 move.params[0] = actions::Param::vector{ v = at }
-                move.params[1] = actions::Param::int{ v = if doors::distance_2d{ a = o.position, b = at } > 2.0 { 1 } else { 0 } }
+                move.params[1] = actions::Param::int{ v = @as(_, doors::distance_2d{ a = o.position, b = at } > 2.0) }
                 move.params[2] = actions::Param::float{ v = 0.5 }
                 actions::add_front{ &w, id, action = move }
                 a.params = [actions::Param::none; 8]

@@ -252,7 +252,7 @@ namespace gpu {
     }
 
     fn upload_canvas_items(T) { mut dev: Device, kind: usize, items: []mut T, count: u32 } {
-        let n = if @as(usize, count) < items.len { count } else { @as(u32, items.len) }
+        let n = if count < items.len { count } else { @as(u32, items.len) }
         if n == 0 { return }
         let p = hold_canvas_room{ &dev, kind, n }
         let bytes = @as(i64, n) * @as(i64, p.stride)
@@ -261,7 +261,7 @@ namespace gpu {
 
     // Image instances with their V flipped for textures stored bottom row first, a scratch's worth at a time.
     fn upload_flipped_images { mut dev: Device, items: []mut ui_stage::ImageInstance, count: u32 } {
-        let n = if @as(usize, count) < items.len { @as(usize, count) } else { items.len }
+        let n = if count < items.len { @as(usize, count) } else { items.len }
         if n == 0 or dev.canvas.flipped.len == 0 { return }
         let p = hold_canvas_room{ &dev, kind = 2, n = @as(u32, n) }
         let room = dev.canvas.flipped.len
@@ -331,7 +331,7 @@ namespace gpu {
     // first in the atlas and in the texture alike.
     fn upload_canvas_atlas { mut dev: Device, atlas: ui_stage::Atlas, whole: bool } {
         if atlas.width == 0 or atlas.height == 0 { return }
-        if @as(u64, atlas.pixels.len) < @as(u64, atlas.width) * @as(u64, atlas.height) { return }
+        if atlas.pixels.len < @as(u64, atlas.width) * @as(u64, atlas.height) { return }
         let c = dev.canvas
         let fresh = not c.has_atlas or c.atlas_version != atlas.version or c.atlas_width != atlas.width or c.atlas_height != atlas.height
         bind_unit{ &dev, unit = 0, target = gl::TEXTURE_2D, name = c.atlas }
@@ -361,8 +361,8 @@ namespace gpu {
     // One staged pass (render::add_staged) into the step's target, its canvas anchored at the target's top left.
     fn draw_staged { mut dev: Device, step: render::Step } -> ! {
         let staged = step.staged ifnull { return }
-        if step.first >= staged.pass_count or @as(usize, step.first) >= staged.passes.len { return }
-        let pass = staged.passes[@as(usize, step.first)]
+        if step.first >= staged.pass_count or step.first >= staged.passes.len { return }
+        let pass = staged.passes[step.first]
         upload_staged{ &dev, staged }
         let b = try bind_target{ &dev, target = step.target }
         let w = if staged.width > 1 { staged.width } else { 1 }
@@ -382,7 +382,7 @@ namespace gpu {
         let mut blend_set: i32 = -1
         let end = @as(usize, pass.first) + @as(usize, pass.count)
         let mut i = @as(usize, pass.first)
-        while i < end and i < @as(usize, staged.draw_count) and i < staged.draws.len {
+        while i < end and i < staged.draw_count and i < staged.draws.len {
             let d = staged.draws[i]
             i = i + 1
             if d.count == 0 { continue }
@@ -399,7 +399,7 @@ namespace gpu {
             use_program{ &dev, program = dev.canvas.kinds[kind].program }
             bind_vao{ &dev, vao = dev.canvas.kinds[kind].vao }
             if kind == 1 or kind == 2 { bind_unit{ &dev, unit = 0, target = gl::TEXTURE_2D, name = texture } }
-            let blend: i32 = if kind == 2 and d.blend == ui::Blend::additive { 1 } else { 0 }
+            let blend: i32 = @as(_, kind == 2 and d.blend == ui::Blend::additive)
             if blend != blend_set {
                 let dst = if blend == 1 { gl::ONE } else { gl::ONE_MINUS_SRC_ALPHA }
                 dev.gl.blend_func_separate{ sfactor_rgb = gl::SRC_ALPHA, dfactor_rgb = dst, sfactor_alpha = gl::ONE, dfactor_alpha = gl::ONE_MINUS_SRC_ALPHA }

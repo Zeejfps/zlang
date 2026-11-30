@@ -14,7 +14,7 @@ namespace rules {
     fn remove_mastery { tables: *Tables, mut c: Creature, kind: i32, mut ev: Events } -> bool {
         let mut found = false
         let mut i: usize = 0
-        while i < @as(usize, c.nfx) {
+        while i < c.nfx {
             if c.fx[i].kind == kind {
                 found = true
                 _ = remove_effect_id{ tables, c = &c, id = c.fx[i].id, ev = &ev }
@@ -33,7 +33,7 @@ namespace rules {
         g.items[0] = fx::make_effect{ kind = marker_kind }
         g.len = 1
         let mut i: usize = 0
-        while i < @as(usize, c.nclasses) and @as(usize, g.len) < GROUP_MAX - 2 {
+        while i < c.nclasses and g.len < GROUP_MAX - 2 {
             let class = c.classes[i].class
             i = i + 1
             if light {
@@ -42,24 +42,24 @@ namespace rules {
                 if class == cls::JEDI_CONSULAR { a = abil::CHA }
                 if class == cls::JEDI_SENTINEL { a = abil::CON }
                 if a >= 0 {
-                    g.items[@as(usize, g.len)] = fx::make_ability_increase{ ability = a, amount = 3 }
+                    g.items[g.len] = fx::make_ability_increase{ ability = a, amount = 3 }
                     g.len = g.len + 1
                 }
             } else if class == cls::JEDI_GUARDIAN {
-                g.items[@as(usize, g.len)] = fx::make_damage_change{ kind = fx::DAMAGE_INCREASE, amount = 8, types = dmg::BLUDGEONING | dmg::PIERCING }
-                g.items[@as(usize, g.len)].ints[5] = 1
+                g.items[g.len] = fx::make_damage_change{ kind = fx::DAMAGE_INCREASE, amount = 8, types = dmg::BLUDGEONING | dmg::PIERCING }
+                g.items[g.len].ints[5] = 1
                 g.items[@as(usize, g.len) + 1] = fx::make_damage_change{ kind = fx::DAMAGE_INCREASE, amount = 8, types = dmg::BLUDGEONING | dmg::PIERCING }
                 g.items[@as(usize, g.len) + 1].ints[5] = 2
                 g.len = g.len + 2
             } else if class == cls::JEDI_SENTINEL {
-                g.items[@as(usize, g.len)] = fx::make_immunity{ immunity = imm::POISON }
+                g.items[g.len] = fx::make_immunity{ immunity = imm::POISON }
                 g.len = g.len + 1
             }
         }
-        g.items[@as(usize, g.len)] = fx::make_icon{ icon = if light { 60 } else { 61 } }
+        g.items[g.len] = fx::make_icon{ icon = if light { 60 } else { 61 } }
         g.len = g.len + 1
         let mut k: usize = 0
-        while k < @as(usize, g.len) {
+        while k < g.len {
             g.items[k].id = id
             g.items[k].dur = dur::INNATE
             g.items[k].sub = 0

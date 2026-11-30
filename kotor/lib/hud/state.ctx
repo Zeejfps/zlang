@@ -102,7 +102,7 @@ namespace hud {
     // The portrait texture's resref for a creature: portraits.2da's baseresref for its row.
     fn portrait_of { w: *world::World, id: u32 } -> []u8 {
         let c = creature_of{ w, id } ifnull { return "" }
-        return twoda::get_string{ t = w.tables.portraits, row = @as(usize, c.portrait), column = "baseresref" } ifnull ""
+        return twoda::get_string{ t = w.tables.portraits, row = c.portrait, column = "baseresref" } ifnull ""
     }
 
     // Writes `prefix` then the decimal `n` into `into` and returns the used part: control tags

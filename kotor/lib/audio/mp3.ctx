@@ -409,7 +409,7 @@ namespace mp3 {
                 let mut w: usize = 0
                 while w < 3 {
                     let q = gain - 8 * @as(i32, g.subblock_gain[w]) - @as(i32, shift * sf.short[band * 3 + w])
-                    let scale = POW2Q[@as(usize, q + POW2Q_ZERO)]
+                    let scale = POW2Q[q + POW2Q_ZERO]
                     let stop = i + width
                     while i < stop {
                         xr[i] = scale * expand{ v = ix[i] }
@@ -423,7 +423,7 @@ namespace mp3 {
             let mut band: usize = 0
             while band < 22 and i < nonzero {
                 let q = gain - @as(i32, shift * (sf.long[band] + g.preflag * PRETAB[band]))
-                let scale = POW2Q[@as(usize, q + POW2Q_ZERO)]
+                let scale = POW2Q[q + POW2Q_ZERO]
                 let stop: usize = SFB_LONG[rate][band + 1]
                 while i < stop {
                     xr[i] = scale * expand{ v = ix[i] }
@@ -740,12 +740,12 @@ namespace mp3 {
         if h.layer != 3 { return not_layer3 }
         if h.version != 1 { return not_mpeg1 }
         if h.bitrate == 0 { return free_format }
-        if f.len < @as(usize, h.size) { return truncated }
+        if f.len < h.size { return truncated }
         if h.mode == 1 and (h.mode_ext & 1) != 0 { return intensity_stereo }
         let channels: usize = h.channels
         let head: usize = if h.crc { 6 } else { 4 }
         let side_len: usize = if channels == 1 { 17 } else { 32 }
-        if @as(usize, h.size) < head + side_len { return truncated }
+        if h.size < head + side_len { return truncated }
         if not d.started {
             d.started = true
             if is_info{ f, h } { return 0 }
@@ -879,7 +879,7 @@ namespace mp3 {
             // q = 4 e + r with r in 0..3
             let r = ((q % 4) + 4) % 4
             let e = (q - r) / 4
-            t[i] = @as(f32, scale_by_pow2{ x = quarter[@as(usize, r)], e })
+            t[i] = @as(f32, scale_by_pow2{ x = quarter[r], e })
             i = i + 1
         }
         return t
@@ -903,7 +903,7 @@ namespace mp3 {
         while i < 36 {
             let mut k: i64 = 0
             while k < 18 {
-                t[@as(usize, i * 18 + k)] = @as(f32, compute_cos{ n = (2 * i + 19) * (2 * k + 1), d = 72 })
+                t[i * 18 + k] = @as(f32, compute_cos{ n = (2 * i + 19) * (2 * k + 1), d = 72 })
                 k = k + 1
             }
             i = i + 1
@@ -917,7 +917,7 @@ namespace mp3 {
         while i < 12 {
             let mut k: i64 = 0
             while k < 6 {
-                t[@as(usize, i * 6 + k)] = @as(f32, compute_cos{ n = (2 * i + 7) * (2 * k + 1), d = 24 })
+                t[i * 6 + k] = @as(f32, compute_cos{ n = (2 * i + 7) * (2 * k + 1), d = 24 })
                 k = k + 1
             }
             i = i + 1
@@ -950,7 +950,7 @@ namespace mp3 {
         let mut t: [12]f32
         let mut i: i64 = 0
         while i < 12 {
-            t[@as(usize, i)] = @as(f32, half_sine{ i, n = 12 })
+            t[i] = @as(f32, half_sine{ i, n = 12 })
             i = i + 1
         }
         return t
@@ -962,7 +962,7 @@ namespace mp3 {
         while j < 8 {
             let mut k: i64 = 0
             while k < 8 {
-                t[@as(usize, j * 8 + k)] = @as(f32, compute_cos{ n = j * (2 * k + 1), d = 16 })
+                t[j * 8 + k] = @as(f32, compute_cos{ n = j * (2 * k + 1), d = 16 })
                 k = k + 1
             }
             j = j + 1
@@ -976,7 +976,7 @@ namespace mp3 {
         while h <= 16 {
             let mut k: i64 = 0
             while k < h {
-                t[@as(usize, h + k)] = @as(f32, 0.5 / compute_cos{ n = 2 * k + 1, d = 4 * h })
+                t[h + k] = @as(f32, 0.5 / compute_cos{ n = 2 * k + 1, d = 4 * h })
                 k = k + 1
             }
             h = h * 2

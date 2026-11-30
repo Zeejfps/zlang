@@ -382,7 +382,7 @@ namespace res {
         let src = source_by_id{ rm, id = loc.source } ifnull { return stale }
         let m = src.members[loc.member]
         if offset >= m.size { return 0 }
-        let want = if into.len > @as(usize, m.size - offset) { @as(usize, m.size - offset) } else { into.len }
+        let want = if into.len > m.size - offset { @as(usize, m.size - offset) } else { into.len }
         if src.class == Class::dir {
             let mut buf: [4096]u8
             let p = path::join_into{ dir = src.path, name = name_of{ src, i = m.file }, into = buf[..] } ifnull { return path_too_long }

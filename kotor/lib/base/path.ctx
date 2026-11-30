@@ -9,7 +9,7 @@ namespace path {
     // `dir`, a `/` unless `dir` is empty or already ends in one, and `name`, into memory from
     // `realloc`.
     fn join(S) { realloc: alloc::Fn(S), mut heap: S, dir: []u8, name: []u8 } -> !alloc::Bytes {
-        let sep: usize = if dir.len > 0 and dir[dir.len - 1] != '/' and dir[dir.len - 1] != '\\' { 1 } else { 0 }
+        let sep: usize = @as(_, dir.len > 0 and dir[dir.len - 1] != '/' and dir[dir.len - 1] != '\\')
         let out = try alloc::make(u8, S){ realloc, &heap, count = dir.len + sep + name.len }
         slice::copy(u8){ dst = out[..dir.len], src = dir }
         if sep == 1 { out[dir.len] = '/' }
@@ -19,7 +19,7 @@ namespace path {
 
     // The same into a caller's buffer; null if it doesn't fit.
     fn join_into { dir: []u8, name: []u8, into: []mut u8 } -> ?[]mut u8 {
-        let sep: usize = if dir.len > 0 and dir[dir.len - 1] != '/' and dir[dir.len - 1] != '\\' { 1 } else { 0 }
+        let sep: usize = @as(_, dir.len > 0 and dir[dir.len - 1] != '/' and dir[dir.len - 1] != '\\')
         let n = dir.len + sep + name.len
         if n > into.len { return null }
         slice::copy(u8){ dst = into[..dir.len], src = dir }

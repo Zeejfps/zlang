@@ -62,7 +62,7 @@ namespace rt_combat {
         return obj::creature{ o }
     }
 
-    fn flag { b: bool } -> i32 { return if b { 1 } else { 0 } }
+    fn flag { b: bool } -> i32 { return @as(_, b) }
 
     // `id` if it is an object that is there, else OBJECT_INVALID.
     fn live_or_invalid { w: *world::World, id: u32 } -> u32 {
@@ -182,7 +182,7 @@ namespace rt_combat {
     const NATURAL: i32 = 0x1C000
 
     fn base_slots { w: *world::World, base: u32 } -> i32 {
-        return twoda::get_int{ t = w.tables.baseitems, row = @as(usize, base), column = "equipableslots" } ifnull 0
+        return twoda::get_int{ t = w.tables.baseitems, row = base, column = "equipableslots" } ifnull 0
     }
 
     // What kind of weapon a base item is: held in a hand, WeaponType set, and RangedWeapon for
@@ -338,7 +338,7 @@ namespace rt_combat {
         let restrict = try nwarg::int{ &vm, routine = nwscript::SetPlayerRestrictMode, argc, i = 0 }
         let ao = world::object{ w = &w, id = w.area } ifnull { return }
         let a = obj::area{ o = ao } ifnull { return }
-        let mode: u32 = if restrict != 0 { 1 } else { 0 }
+        let mode: u32 = @as(_, restrict != 0)
         // Restricting the player takes the party out of stealth (0x00506b90).
         let was = a.restrict_mode
         a.restrict_mode = mode
@@ -454,10 +454,10 @@ namespace rt_combat {
             }
             return try nwvm::push_int{ &vm, v = 1 }
         }
-        if n < 0 or n >= @as(i32, party::SLOTS) {
+        if n < 0 or n >= party::SLOTS {
             return try nwvm::push_int{ &vm, v = 0 }
         }
-        let id = w.party.npcs[@as(usize, n)]
+        let id = w.party.npcs[n]
         if not (world::is_valid{ w = &w, id } and party::is_member{ w = &w, id }) {
             return try nwvm::push_int{ &vm, v = 0 }
         }
@@ -470,8 +470,8 @@ namespace rt_combat {
     fn is_npc_party_member { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
         let n = try nwarg::int{ &vm, routine = nwscript::IsNPCPartyMember, argc, i = 0 }
         let mut yes = false
-        if n >= 0 and n < @as(i32, party::SLOTS) {
-            let id = w.party.npcs[@as(usize, n)]
+        if n >= 0 and n < party::SLOTS {
+            let id = w.party.npcs[n]
             yes = world::is_valid{ w = &w, id } and party::is_member{ w = &w, id }
         }
         try nwvm::push_int{ &vm, v = flag{ b = yes } }

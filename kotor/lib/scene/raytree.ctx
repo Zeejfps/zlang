@@ -97,7 +97,7 @@ namespace scene {
             i = i + 1
             let mut k: usize = 0
             while k < 3 {
-                let p = wv[@as(usize, indices[t + k])]
+                let p = wv[indices[t + k]]
                 lo = math::vec3::min{ a = lo, b = p }
                 hi = math::vec3::max{ a = hi, b = p }
                 k = k + 1
@@ -141,11 +141,11 @@ namespace scene {
         while sp > 0 {
             sp = sp - 1
             let at = stack[sp]
-            let n = tree.nodes[@as(usize, at)]
+            let n = tree.nodes[at]
             if math::ray::intersect_aabb{ ray, box = n.box, max_t = best.t } == null { continue }
             if n.count > 0 {
                 let mut j: usize = 0
-                while j < @as(usize, n.count) {
+                while j < n.count {
                     let t = @as(usize, tree.order[@as(usize, n.first) + j]) * 3
                     j = j + 1
                     let a = corner{ mesh, m = tree.world, i = mesh.indices[t] }

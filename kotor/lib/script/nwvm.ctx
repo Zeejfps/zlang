@@ -205,7 +205,7 @@ namespace nwvm {
             if x.op == Op::jmp or x.op == Op::jsr or x.op == Op::jz or x.op == Op::jnz
                 or x.op == Op::store_state or x.op == Op::store_stateall {
                 let target = @as(i64, program.at[i]) + @as(i64, @trunc(i32, x.a))
-                if target < 0 or target >= @as(i64, len) { return bad_target{ at = program.at[i] } }
+                if target < 0 or target >= len { return bad_target{ at = program.at[i] } }
                 let found = index_of{ program, at = @as(u32, target) } ifnull { return bad_target{ at = program.at[i] } }
                 program.ins[i].a = found
             }
@@ -649,7 +649,7 @@ namespace nwvm {
                 jz => {
                     if sp < 1 or (t + (sp - 1)).* != INT { vm.count = count; return bad_operands{ &vm, program, ip = cur, sp, deep = 0, deep_n = 0, top = INT, top_n = 1 } }
                     sp = sp -% 1
-                    if (v + sp).i == 0 { ip = @as(usize, x.a) }
+                    if (v + sp).i == 0 { ip = x.a }
                 }
                 action => {
                     vm.sp = @as(u32, sp)
@@ -686,14 +686,14 @@ namespace nwvm {
                 equal_ii => {
                     if sp >= 2 and (t + (sp - 1)).* == INT and (t + (sp - 2)).* == INT {
                         sp = sp -% 1
-                        (v + (sp - 1)).i = if (v + (sp - 1)).i == (v + sp).i { 1 } else { 0 }
+                        (v + (sp - 1)).i = @as(_, (v + (sp - 1)).i == (v + sp).i)
                     } else {
                         vm.sp = @as(u32, sp)
                         vm.count = count
                         let same = compare{ &vm, program, engine, ip = cur, n = 1 } ifnull { return false }
                         sp = @as(usize, vm.sp)
                         (t + sp).* = INT
-                        (v + sp).i = if same { 1 } else { 0 }
+                        (v + sp).i = @as(_, same)
                         sp = sp +% 1
                     }
                 }
@@ -736,7 +736,7 @@ namespace nwvm {
                 cptopbp => {
                     let n = @as(usize, x.b)
                     let src = @as(i64, vm.bp) + @as(i64, x.c)
-                    if src < 0 or src + @as(i64, n) > @as(i64, sp) {
+                    if src < 0 or src + @as(i64, n) > sp {
                         vm.count = count
                         return trap{ &vm, program, ip = cur, sp, kind = FaultKind::bad_offset }
                     }
@@ -753,12 +753,12 @@ namespace nwvm {
                 logand => {
                     if sp < 2 or (t + (sp - 1)).* != INT or (t + (sp - 2)).* != INT { vm.count = count; return bad_operands{ &vm, program, ip = cur, sp, deep = INT, deep_n = 1, top = INT, top_n = 1 } }
                     sp = sp -% 1
-                    (v + (sp - 1)).i = if (v + (sp - 1)).i != 0 and (v + sp).i != 0 { 1 } else { 0 }
+                    (v + (sp - 1)).i = @as(_, (v + (sp - 1)).i != 0 and (v + sp).i != 0)
                 }
                 logor => {
                     if sp < 2 or (t + (sp - 1)).* != INT or (t + (sp - 2)).* != INT { vm.count = count; return bad_operands{ &vm, program, ip = cur, sp, deep = INT, deep_n = 1, top = INT, top_n = 1 } }
                     sp = sp -% 1
-                    (v + (sp - 1)).i = if (v + (sp - 1)).i != 0 or (v + sp).i != 0 { 1 } else { 0 }
+                    (v + (sp - 1)).i = @as(_, (v + (sp - 1)).i != 0 or (v + sp).i != 0)
                 }
                 neg_i => {
                     if sp < 1 or (t + (sp - 1)).* != INT { vm.count = count; return bad_operands{ &vm, program, ip = cur, sp, deep = 0, deep_n = 0, top = INT, top_n = 1 } }
@@ -767,16 +767,16 @@ namespace nwvm {
                 gt_ii => {
                     if sp < 2 or (t + (sp - 1)).* != INT or (t + (sp - 2)).* != INT { vm.count = count; return bad_operands{ &vm, program, ip = cur, sp, deep = INT, deep_n = 1, top = INT, top_n = 1 } }
                     sp = sp -% 1
-                    (v + (sp - 1)).i = if (v + (sp - 1)).i > (v + sp).i { 1 } else { 0 }
+                    (v + (sp - 1)).i = @as(_, (v + (sp - 1)).i > (v + sp).i)
                 }
                 not_i => {
                     if sp < 1 or (t + (sp - 1)).* != INT { vm.count = count; return bad_operands{ &vm, program, ip = cur, sp, deep = 0, deep_n = 0, top = INT, top_n = 1 } }
-                    (v + (sp - 1)).i = if (v + (sp - 1)).i == 0 { 1 } else { 0 }
+                    (v + (sp - 1)).i = @as(_, (v + (sp - 1)).i == 0)
                 }
                 nequal_ii => {
                     if sp >= 2 and (t + (sp - 1)).* == INT and (t + (sp - 2)).* == INT {
                         sp = sp -% 1
-                        (v + (sp - 1)).i = if (v + (sp - 1)).i != (v + sp).i { 1 } else { 0 }
+                        (v + (sp - 1)).i = @as(_, (v + (sp - 1)).i != (v + sp).i)
                     } else {
                         vm.sp = @as(u32, sp)
                         vm.count = count
@@ -790,7 +790,7 @@ namespace nwvm {
                 lt_ii => {
                     if sp < 2 or (t + (sp - 1)).* != INT or (t + (sp - 2)).* != INT { vm.count = count; return bad_operands{ &vm, program, ip = cur, sp, deep = INT, deep_n = 1, top = INT, top_n = 1 } }
                     sp = sp -% 1
-                    (v + (sp - 1)).i = if (v + (sp - 1)).i < (v + sp).i { 1 } else { 0 }
+                    (v + (sp - 1)).i = @as(_, (v + (sp - 1)).i < (v + sp).i)
                 }
                 add_ss => {
                     if sp < 2 or (t + (sp - 1)).* != STRING or (t + (sp - 2)).* != STRING { vm.count = count; return bad_operands{ &vm, program, ip = cur, sp, deep = STRING, deep_n = 1, top = STRING, top_n = 1 } }
@@ -805,17 +805,17 @@ namespace nwvm {
                 jnz => {
                     if sp < 1 or (t + (sp - 1)).* != INT { vm.count = count; return bad_operands{ &vm, program, ip = cur, sp, deep = 0, deep_n = 0, top = INT, top_n = 1 } }
                     sp = sp -% 1
-                    if (v + sp).i != 0 { ip = @as(usize, x.a) }
+                    if (v + sp).i != 0 { ip = x.a }
                 }
                 leq_ii => {
                     if sp < 2 or (t + (sp - 1)).* != INT or (t + (sp - 2)).* != INT { vm.count = count; return bad_operands{ &vm, program, ip = cur, sp, deep = INT, deep_n = 1, top = INT, top_n = 1 } }
                     sp = sp -% 1
-                    (v + (sp - 1)).i = if (v + (sp - 1)).i <= (v + sp).i { 1 } else { 0 }
+                    (v + (sp - 1)).i = @as(_, (v + (sp - 1)).i <= (v + sp).i)
                 }
                 geq_ii => {
                     if sp < 2 or (t + (sp - 1)).* != INT or (t + (sp - 2)).* != INT { vm.count = count; return bad_operands{ &vm, program, ip = cur, sp, deep = INT, deep_n = 1, top = INT, top_n = 1 } }
                     sp = sp -% 1
-                    (v + (sp - 1)).i = if (v + (sp - 1)).i >= (v + sp).i { 1 } else { 0 }
+                    (v + (sp - 1)).i = @as(_, (v + (sp - 1)).i >= (v + sp).i)
                 }
                 add_ii => {
                     if sp < 2 or (t + (sp - 1)).* != INT or (t + (sp - 2)).* != INT { vm.count = count; return bad_operands{ &vm, program, ip = cur, sp, deep = INT, deep_n = 1, top = INT, top_n = 1 } }
@@ -841,7 +841,7 @@ namespace nwvm {
                 cpdownbp => {
                     let n = @as(usize, x.b)
                     let dst = @as(i64, vm.bp) + @as(i64, x.c)
-                    if n > sp or dst < 0 or dst + @as(i64, n) > @as(i64, sp) {
+                    if n > sp or dst < 0 or dst + @as(i64, n) > sp {
                         vm.count = count
                         return trap{ &vm, program, ip = cur, sp, kind = if n > sp { FaultKind::underflow } else { FaultKind::bad_offset } }
                     }
@@ -902,19 +902,19 @@ namespace nwvm {
                     if sp < 2 or (t + (sp - 1)).* != FLOAT or (t + (sp - 2)).* != FLOAT { vm.count = count; return bad_operands{ &vm, program, ip = cur, sp, deep = FLOAT, deep_n = 1, top = FLOAT, top_n = 1 } }
                     sp = sp -% 1
                     (t + (sp - 1)).* = INT
-                    (v + (sp - 1)).i = if (v + (sp - 1)).f > (v + sp).f { 1 } else { 0 }
+                    (v + (sp - 1)).i = @as(_, (v + (sp - 1)).f > (v + sp).f)
                 }
                 lt_ff => {
                     if sp < 2 or (t + (sp - 1)).* != FLOAT or (t + (sp - 2)).* != FLOAT { vm.count = count; return bad_operands{ &vm, program, ip = cur, sp, deep = FLOAT, deep_n = 1, top = FLOAT, top_n = 1 } }
                     sp = sp -% 1
                     (t + (sp - 1)).* = INT
-                    (v + (sp - 1)).i = if (v + (sp - 1)).f < (v + sp).f { 1 } else { 0 }
+                    (v + (sp - 1)).i = @as(_, (v + (sp - 1)).f < (v + sp).f)
                 }
                 leq_ff => {
                     if sp < 2 or (t + (sp - 1)).* != FLOAT or (t + (sp - 2)).* != FLOAT { vm.count = count; return bad_operands{ &vm, program, ip = cur, sp, deep = FLOAT, deep_n = 1, top = FLOAT, top_n = 1 } }
                     sp = sp -% 1
                     (t + (sp - 1)).* = INT
-                    (v + (sp - 1)).i = if (v + (sp - 1)).f <= (v + sp).f { 1 } else { 0 }
+                    (v + (sp - 1)).i = @as(_, (v + (sp - 1)).f <= (v + sp).f)
                 }
                 equal => {
                     vm.sp = @as(u32, sp)
@@ -923,7 +923,7 @@ namespace nwvm {
                     sp = @as(usize, vm.sp)
                     if sp >= cap { return trap{ &vm, program, ip = cur, sp, kind = FaultKind::stack_full } }
                     (t + sp).* = INT
-                    (v + sp).i = if same { 1 } else { 0 }
+                    (v + sp).i = @as(_, same)
                     sp = sp +% 1
                 }
                 nequal => {
@@ -1012,7 +1012,7 @@ namespace nwvm {
                     if sp < 2 or (t + (sp - 1)).* != FLOAT or (t + (sp - 2)).* != FLOAT { vm.count = count; return bad_operands{ &vm, program, ip = cur, sp, deep = FLOAT, deep_n = 1, top = FLOAT, top_n = 1 } }
                     sp = sp -% 1
                     (t + (sp - 1)).* = INT
-                    (v + (sp - 1)).i = if (v + (sp - 1)).f >= (v + sp).f { 1 } else { 0 }
+                    (v + (sp - 1)).i = @as(_, (v + (sp - 1)).f >= (v + sp).f)
                 }
                 mod_ii => {
                     if sp < 2 or (t + (sp - 1)).* != INT or (t + (sp - 2)).* != INT { vm.count = count; return bad_operands{ &vm, program, ip = cur, sp, deep = INT, deep_n = 1, top = INT, top_n = 1 } }
@@ -1066,13 +1066,13 @@ namespace nwvm {
                 incibp => {
                     // Only an int cell changes: the engine skips any other.
                     let at = @as(i64, vm.bp) + @as(i64, x.c)
-                    if at < 0 or at >= @as(i64, sp) { vm.count = count; return trap{ &vm, program, ip = cur, sp, kind = FaultKind::bad_offset } }
+                    if at < 0 or at >= sp { vm.count = count; return trap{ &vm, program, ip = cur, sp, kind = FaultKind::bad_offset } }
                     let i = @as(usize, at)
                     if (t + i).* == INT { (v + i).i = (v + i).i +% 1 }
                 }
                 decibp => {
                     let at = @as(i64, vm.bp) + @as(i64, x.c)
-                    if at < 0 or at >= @as(i64, sp) { vm.count = count; return trap{ &vm, program, ip = cur, sp, kind = FaultKind::bad_offset } }
+                    if at < 0 or at >= sp { vm.count = count; return trap{ &vm, program, ip = cur, sp, kind = FaultKind::bad_offset } }
                     let i = @as(usize, at)
                     if (t + i).* == INT { (v + i).i = (v + i).i -% 1 }
                 }
@@ -1237,12 +1237,12 @@ namespace nwvm {
     // A slot holding `s`, or null if every slot is live.
     fn new_string { mut vm: Vm, s: []u8 } -> ?u32 {
         if s.len == 0 { return 0 }
-        if vm.nfree == 0 and vm.nstr >= @as(u32, vm.strs.len) { collect{ &vm } }
+        if vm.nfree == 0 and vm.nstr >= vm.strs.len { collect{ &vm } }
         let mut slot: u32 = 0
         if vm.nfree > 0 {
             vm.nfree = vm.nfree - 1
             slot = vm.free[vm.nfree]
-        } else if vm.nstr < @as(u32, vm.strs.len) {
+        } else if vm.nstr < vm.strs.len {
             slot = vm.nstr
             vm.nstr = vm.nstr + 1
         } else {
@@ -1362,7 +1362,7 @@ namespace nwvm {
 
     fn push { mut vm: Vm, tag: u8, c: Cell } -> ! {
         let i = vm.sp
-        if @as(usize, i) >= vm.types.len {
+        if i >= vm.types.len {
             note{ &vm, kind = FaultKind::stack_full, want = 0, found = 0 }
             return stack_full
         }
@@ -1391,7 +1391,7 @@ namespace nwvm {
 
     // Pushes a copy of `s`.
     fn push_string { mut vm: Vm, s: []u8 } -> ! {
-        if @as(usize, vm.sp) >= vm.types.len {
+        if vm.sp >= vm.types.len {
             note{ &vm, kind = FaultKind::stack_full, want = 0, found = 0 }
             return stack_full
         }
@@ -1530,7 +1530,7 @@ namespace nwvm {
         reset{ &vm }
         vm.result = null
         let n = situation.types.len
-        if n > vm.types.len or situation.bp > @as(u32, n) {
+        if n > vm.types.len or situation.bp > n {
             vm.fault = Fault{ .. }
             vm.fault.kind = if n > vm.types.len { FaultKind::stack_full } else { FaultKind::bad_state }
             vm.fault.script = situation.program.name
@@ -1608,7 +1608,7 @@ namespace nwvm {
         let c = situation.vals[i]
         if tag == INT { return SavedCell::int{ v = c.i } }
         if tag == FLOAT { return SavedCell::float{ v = c.f } }
-        if tag == STRING { return SavedCell::string{ s = record{ text = situation.text, at = @as(usize, c.u) } } }
+        if tag == STRING { return SavedCell::string{ s = record{ text = situation.text, at = c.u } } }
         if tag == OBJECT { return SavedCell::object{ id = c.u } }
         return SavedCell::engine{ kind = @as(EngineType, tag - EFFECT), handle = c.u }
     }
@@ -1621,7 +1621,7 @@ namespace nwvm {
         let resume = index_of{ program = program.*, at = instruction_ptr + ncs::HEADER_SIZE } ifnull {
             return bad_resume{ ptr = instruction_ptr }
         }
-        if @as(usize, base_pointer) > cells.len { return bad_state }
+        if base_pointer > cells.len { return bad_state }
         let n = cells.len
         let mut text_len: usize = 0
         let mut k: usize = 0

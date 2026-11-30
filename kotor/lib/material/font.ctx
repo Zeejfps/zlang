@@ -62,7 +62,7 @@ namespace font {
             let key = word{ line, n = 0 }
             if ci::eq{ a = key, b = "numchars" } {
                 m.count = @as(u32, math::max{ a = number{ line }, b = 0.0 })
-                if @as(usize, m.count) > glyphs.len { return too_many_glyphs{ n = m.count } }
+                if m.count > glyphs.len { return too_many_glyphs{ n = m.count } }
             } else if ci::eq{ a = key, b = "fontheight" } {
                 m.height = number{ line } * 100.0
             } else if ci::eq{ a = key, b = "baselineheight" } {
@@ -75,7 +75,7 @@ namespace font {
                 let mut k: u32 = 0
                 while k < n {
                     let row = next_line{ &cur } ifnull { break }
-                    if @as(usize, k) < glyphs.len {
+                    if k < glyphs.len {
                         let u = math::clamp{ x = parse{ w = word{ line = row, n = 0 } }, lo = 0.0, hi = 1.0 }
                         let v = math::clamp{ x = parse{ w = word{ line = row, n = 1 } }, lo = 0.0, hi = 1.0 }
                         if upper {

@@ -153,7 +153,7 @@ namespace dlgpanel {
         rc.y = 0
         rc.w = pw
         rc.h = REPLIES_H
-        if rc.scrollbar >= 0 and @as(usize, rc.scrollbar) < pn.controls.len {
+        if rc.scrollbar >= 0 and rc.scrollbar < pn.controls.len {
             let sb = list::at{ list = pn.controls, i = @as(usize, rc.scrollbar) }
             sb.x = 0
             sb.y = 0
@@ -184,8 +184,8 @@ namespace dlgpanel {
         let pw = g.ui_w - 2 * MARGIN
         let mut h = p.bar - TOP_MARGIN - 5
         let lm = gui::find_control{ &g, panel = p.last, tag = "LBL_MESSAGE" } ifnull { return }
-        if lm.text.font >= 0 and @as(usize, lm.text.font) < g.fonts.len {
-            let font = list::items{ list = g.fonts }[@as(usize, lm.text.font)].font
+        if lm.text.font >= 0 and lm.text.font < g.fonts.len {
+            let font = list::items{ list = g.fonts }[lm.text.font].font
             let n = gui::layout{ font, text = lm.text.text, width = pw, lines = g.lines }
             let th = gui::lines_height{ font, count = n }
             // A taller line grows the top bar (FUN_006a7ae0).
@@ -374,8 +374,8 @@ namespace dlgpanel {
         // A line taller than the panel grows it upward, and the bottom bar with it.
         p.extra = 0
         let lm = gui::find_control{ &g, panel = p.main, tag = "LBL_MESSAGE" } ifnull { return }
-        if lm.text.font >= 0 and @as(usize, lm.text.font) < g.fonts.len {
-            let font = list::items{ list = g.fonts }[@as(usize, lm.text.font)].font
+        if lm.text.font >= 0 and lm.text.font < g.fonts.len {
+            let font = list::items{ list = g.fonts }[lm.text.font].font
             let n = gui::layout{ font, text = lm.text.text, width = g.ui_w - 2 * MARGIN, lines = g.lines }
             let over = gui::lines_height{ font, count = n } - PANEL_H
             if over > 0 { p.extra = @min(over, MAX_EXTRA) }
@@ -432,7 +432,7 @@ namespace dlgpanel {
             i = i + 1
         }
         if p.selected >= 0 {
-            gui::list_select{ &g, panel = p.main, tag = "LB_REPLIES", row = p.reply_first[@as(usize, p.selected)] }
+            gui::list_select{ &g, panel = p.main, tag = "LB_REPLIES", row = p.reply_first[p.selected] }
         }
         p.shown = SHOWN_REPLIES
         show_what_is_set{ &p, &g }
@@ -477,11 +477,11 @@ namespace dlgpanel {
         len = len + take
         p.reply_first[index] = @as(i32, c.row_count)
         let user = @as(i64, index)
-        if font_slot < 0 or @as(usize, font_slot) >= g.fonts.len {
+        if font_slot < 0 or font_slot >= g.fonts.len {
             _ = try gui::list_add{ &g, panel = p.main, tag = "LB_REPLIES", text = buf[..len], user }
             return
         }
-        let font = list::items{ list = g.fonts }[@as(usize, font_slot)].font
+        let font = list::items{ list = g.fonts }[font_slot].font
         let n = gui::layout{ font, text = buf[..len], width, lines = g.lines }
         if n == 0 {
             _ = try gui::list_add{ &g, panel = p.main, tag = "LB_REPLIES", text = buf[..len], user }
@@ -505,7 +505,7 @@ namespace dlgpanel {
         }
         if not p.reply_enabled[index] {
             let mut r = @as(usize, p.reply_first[index])
-            while r < @as(usize, c.row_count) and c.rows[r].user == user {
+            while r < c.row_count and c.rows[r].user == user {
                 c.rows[r].enabled = false
                 r = r + 1
             }

@@ -623,7 +623,7 @@ namespace walkcheck {
             if constant != 4 { add{ &t, c = Class::node_constant, entry, a = @as(i64, i), b = constant } }
             let p = nodes[i].plane
             if p != 0 and p != 1 and p != 2 and p != 4 and p != 8 and p != 16 and p != 32 { add{ &t, c = Class::plane_value, entry, a = @as(i64, i), b = p } }
-            if nodes[i].face < 0 and (@as(usize, nodes[i].left) <= i or @as(usize, nodes[i].right) <= i) { acyclic = false }
+            if nodes[i].face < 0 and (nodes[i].left <= i or nodes[i].right <= i) { acyclic = false }
             i = i + 1
         }
 
@@ -639,7 +639,7 @@ namespace walkcheck {
             let node = nodes[k]
             let b = node.box
             if parent[k] >= 0 {
-                let pb = nodes[@as(usize, parent[k])].box
+                let pb = nodes[parent[k]].box
                 if b.min.x < pb.min.x - 0.00001 or b.min.y < pb.min.y - 0.00001 or b.min.z < pb.min.z - 0.00001 or
                     b.max.x > pb.max.x + 0.00001 or b.max.y > pb.max.y + 0.00001 or b.max.z > pb.max.z + 0.00001 {
                     add{ &t, c = Class::child_outside_parent, entry, a = @as(i64, k), b = 0 }
@@ -733,13 +733,13 @@ namespace walkcheck {
                 }
                 seen[f] = true
             } else {
-                let ok = node.face == -1 and @as(i64, node.left) == @as(i64, i) + 1 and @as(i64, node.right) > @as(i64, i) and
-                    @as(i64, node.right) < @as(i64, n) and node.plane != 0
+                let ok = node.face == -1 and node.left == @as(i64, i) + 1 and node.right > i and
+                    node.right < n and node.plane != 0
                 if not ok {
                     add{ &t, c = class, entry, a = @as(i64, i), b = 0 }
                     return
                 }
-                let u = math::aabb::merge{ a = w.nodes[@as(usize, node.left)].box, b = w.nodes[@as(usize, node.right)].box }
+                let u = math::aabb::merge{ a = w.nodes[node.left].box, b = w.nodes[node.right].box }
                 if not near_box{ a = u, b = node.box, tol = 0.0 } {
                     add{ &t, c = class, entry, a = @as(i64, i), b = 0 }
                     return
@@ -770,7 +770,7 @@ namespace walkcheck {
                     let g = to / 3
                     let j = to % 3
                     if g == f { add{ &t, c = Class::adjacency_self, entry, a = @as(i64, f), b = @as(i64, k) } }
-                    if @as(i64, w.adjacency[g][j]) != @as(i64, 3 * f + k) { add{ &t, c = Class::adjacency_asymmetric, entry, a = @as(i64, f), b = @as(i64, k) } }
+                    if w.adjacency[g][j] != 3 * f + k { add{ &t, c = Class::adjacency_asymmetric, entry, a = @as(i64, f), b = @as(i64, k) } }
                     let mine = bwm::edge_vertices{ w, edge = 3 * f + k }
                     let theirs = bwm::edge_vertices{ w, edge = to }
                     if mine[0] != theirs[1] or mine[1] != theirs[0] { add{ &t, c = Class::adjacency_vertices, entry, a = @as(i64, f), b = @as(i64, k) } }
@@ -1077,7 +1077,7 @@ namespace walkcheck {
                 let info = describe{ c = @as(Class, @as(u32, i)) }
                 let n = t.counts[i]
                 if info.failure == failures and (n > 0 or info.expect > 0) {
-                    let differs = info.expect >= 0 and @as(i64, n) != info.expect
+                    let differs = info.expect >= 0 and n != info.expect
                     if differs { s.surprises = s.surprises + 1 }
                     let tag = if differs { "DIFF" } else { "    " }
                     print_fmt{ c = &con, text = @fmt("{} {:>8} {}", tag, n, info.text) }

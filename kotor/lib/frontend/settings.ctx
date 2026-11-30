@@ -70,7 +70,7 @@ namespace frontend {
     }
 
     fn get_bool { data: []u8, section: []u8, key: []u8, fallback: bool } -> bool {
-        return get_int{ data, section, key, fallback = if fallback { 1 } else { 0 } } != 0
+        return get_int{ data, section, key, fallback = @as(_, fallback) } != 0
     }
 
     fn get_float { data: []u8, section: []u8, key: []u8, fallback: f32 } -> f32 {

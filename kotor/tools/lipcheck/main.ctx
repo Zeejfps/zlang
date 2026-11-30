@@ -101,7 +101,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } 
     }
     io::print_fmt{ &io, text = @fmt("{} checks, {} failed\n", rep.checks, rep.failed) }
     io::flush{ &io }
-    return if rep.failed > 0 { 1 } else { 0 }
+    return @as(_, rep.failed > 0)
 }
 
 fn wants { opts: Options, what: []u8 } -> bool {
@@ -196,7 +196,7 @@ fn load_head { mut fs: Fs, mut cache: mdl_cache::Cache, mut heap: arena::Arena, 
 fn print_keys { mut io: Io, track: *lipsync::Track } {
     io::print_fmt{ &io, text = @fmt("line: {} keys, {} s:", track.lip.count, track.lip.length) }
     let mut i: usize = 0
-    while i < @as(usize, track.lip.count) {
+    while i < track.lip.count {
         let k = lip::get_key{ l = track.lip, i }
         io::print_fmt{ &io, text = @fmt(" {}@{}", @as(u32, k.shape), @as(u32, k.time * 1000.0 + 0.5)) }
         i = i + 1

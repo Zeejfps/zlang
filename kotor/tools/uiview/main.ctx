@@ -256,7 +256,7 @@ fn run {
     }
     let messages = gpu::messages{ dev }
     if messages.len > 0 { io::print_fmt{ &io, text = @fmt("uiview: GL said:\n{}\n", messages) } }
-    return if failed { 1 } else { 0 }
+    return @as(i32, failed)
 }
 
 // ---- one panel both ways
@@ -307,7 +307,7 @@ fn compare_panel { mut io: Io, mut fs: Fs, mut heap: arena::Arena, mut t: Tool, 
                 slice::copy(u8){ dst = b[..label.len], src = label }
                 b[label.len] = '0' + @trunc(u8, (r / 10) % 10)
                 b[label.len + 1] = '0' + @trunc(u8, r % 10)
-                _ = gui::list_add{ g = t.g, panel = id, tag = ctl.tag, text = b[..label.len + 2], user = @as(i64, r) } iferr { 0 }
+                _ = gui::list_add{ g = t.g, panel = id, tag = ctl.tag, text = b[..label.len + 2], user = r } iferr { 0 }
             }
             if v.rows > 1 { gui::list_select{ g = t.g, panel = id, tag = ctl.tag, row = 1 } }
             if v.text.len > 0 and slice::eq_bytes{ a = ctl.tag, b = v.text } { gui::set_list_text{ g = t.g, panel = id, tag = ctl.tag, text = LONG_TEXT } iferr {} }
@@ -578,7 +578,7 @@ fn find_kind { p: *mut gui::Panel, grid: gui::Grid, x: i32, y: i32 } -> usize {
         let y0 = @as(f32, p.sy + c.y) * grid.sy - 1.0
         let x1 = @as(f32, p.sx + c.x + c.w) * grid.sx + 1.0
         let y1 = @as(f32, p.sy + c.y + c.h) * grid.sy + 1.0
-        if fx >= x0 and fx < x1 and fy >= y0 and fy < y1 { return @as(usize, @as(u8, c.kind)) }
+        if fx >= x0 and fx < x1 and fy >= y0 and fy < y1 { return @as(u8, c.kind) }
     }
     let px0 = @as(f32, p.sx) * grid.sx - 1.0
     let py0 = @as(f32, p.sy) * grid.sy - 1.0

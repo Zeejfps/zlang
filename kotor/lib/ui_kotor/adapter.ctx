@@ -37,8 +37,8 @@ namespace ui_kotor {
 
     // The slot pass `pass` ends at, or null when it ends at none (the last pass never does).
     fn get_slot { staged: *ui_stage::Staged, pass: u32 } -> ?Slot {
-        if pass >= staged.pass_count or @as(usize, pass) >= staged.passes.len { return null }
-        let p = staged.passes[@as(usize, pass)]
+        if pass >= staged.pass_count or pass >= staged.passes.len { return null }
+        let p = staged.passes[pass]
         if not p.host { return null }
         let r = p.rect
         return Slot{ slot = p.slot, viewport = render::Rect{ x = @as(f32, r.x), y = @as(f32, r.y), w = @as(f32, r.w), h = @as(f32, r.h) } }
@@ -51,7 +51,7 @@ namespace ui_kotor {
     }
 
     fn clamp_size { v: u32 } -> i32 {
-        return if v > @as(u32, ui::MAX_PIXELS) { ui::MAX_PIXELS } else { @as(i32, v) }
+        return if v > ui::MAX_PIXELS { ui::MAX_PIXELS } else { @as(i32, v) }
     }
 
     // A texture as an image the library draws: its id is the texture's, its size the texture's in texels.

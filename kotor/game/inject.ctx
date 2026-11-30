@@ -22,7 +22,7 @@ namespace inject {
 
     // An SDL keycode by the name scripts use; 0 for an unknown one.
     fn key_of { name: []u8 } -> i32 {
-        if name.len == 1 { return @as(i32, ascii::to_lower{ c = name[0] }) }
+        if name.len == 1 { return ascii::to_lower{ c = name[0] } }
         if ci::eq{ a = name, b = "escape" } or ci::eq{ a = name, b = "esc" } { return sdl::key::ESCAPE }
         if ci::eq{ a = name, b = "return" } or ci::eq{ a = name, b = "enter" } { return sdl::key::RETURN }
         if ci::eq{ a = name, b = "space" } { return sdl::key::SPACE }

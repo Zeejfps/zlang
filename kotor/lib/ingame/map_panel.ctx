@@ -78,15 +78,15 @@ namespace map_panel {
             s.notes[s.note_count] = o.id
             s.note_count = s.note_count + 1
         }
-        if s.note_at >= @as(i32, s.note_count) { s.note_at = NO_NOTE }
+        if s.note_at >= s.note_count { s.note_at = NO_NOTE }
         if s.note_at == NO_NOTE and s.note_count > 0 { s.note_at = 0 }
     }
 
     // The selected note's text in LBL_MapNote (empty with no notes).
     fn show_note { mut s: State, mut g: gui::Gui, w: *world::World, panel: u32 } {
         let mut text = ""
-        if s.note_at >= 0 and @as(usize, s.note_at) < s.note_count {
-            let o = world::object{ w, id = s.notes[@as(usize, s.note_at)] }
+        if s.note_at >= 0 and s.note_at < s.note_count {
+            let o = world::object{ w, id = s.notes[s.note_at] }
             if o != null {
                 let wp = obj::waypoint{ o }
                 if wp != null { text = note_text{ w, wp } }
@@ -336,7 +336,7 @@ namespace map_panel {
             let mut i: usize = 0
             while i < s.note_count {
                 let o = world::object{ w = &w, id = s.notes[i] }
-                let selected = @as(i32, i) == s.note_at
+                let selected = i == s.note_at
                 i = i + 1
                 if o == null { continue }
                 let at = hud::map_point{ info = s.info, x = o.position.x, y = o.position.y }

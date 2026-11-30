@@ -183,9 +183,9 @@ namespace pazaak {
         let mut i: usize = 0
         while i < SIDE_DECK_SIZE {
             let c = side_deck[i]
-            if c >= 0 and c < @as(i32, SIDE_KINDS) and s.left[@as(usize, c)] > 0 {
+            if c >= 0 and c < SIDE_KINDS and s.left[c] > 0 {
                 s.chosen[i] = c
-                s.left[@as(usize, c)] = s.left[@as(usize, c)] - 1
+                s.left[c] = s.left[c] - 1
             }
             i = i + 1
         }

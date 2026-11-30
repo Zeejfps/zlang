@@ -82,13 +82,13 @@ namespace test_sheet {
         else if ci::eq{ a = key, b = "security" } {
             // The Security skill's ranks (rules.md 5.1), for the lock-picking tests.
             let f = c.fighter ifnull { return false }
-            f.c.skills[@as(usize, rules::skill::SECURITY)] = n
+            f.c.skills[rules::skill::SECURITY] = n
         }
         else if skill_by_name{ name = key } >= 0 {
             // `ui stat computer 4`: ranks of any skill (computer, demolitions, stealth, awareness, persuade,
             // repair, security, treat).
             let f = c.fighter ifnull { return false }
-            f.c.skills[@as(usize, skill_by_name{ name = key })] = n
+            f.c.skills[skill_by_name{ name = key }] = n
         }
         else if ci::eq{ a = key, b = "class2" } { c.classes[1] = @as(u32, n) }
         else if ci::eq{ a = key, b = "level2" } { c.class_levels[1] = @as(u32, n) }

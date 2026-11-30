@@ -70,7 +70,7 @@ namespace ssf {
         if not slice::eq_bytes{ a = data[4..8], b = "V1.1" } { return bad_version }
         let offset = try le::get_u32{ data, at = 8 }
         // No count in the header: the table runs to the end of the file.
-        if offset < 12 or @as(usize, offset) > data.len or (data.len - @as(usize, offset)) % 4 != 0 {
+        if offset < 12 or offset > data.len or (data.len - @as(usize, offset)) % 4 != 0 {
             return bad_table{ offset, size = data.len }
         }
         let entries = (data.len - @as(usize, offset)) / 4
@@ -86,8 +86,8 @@ namespace ssf {
     // The StrRef of slot k (1..28), as the engine reads it: null for k outside 1..28 (which the
     // engine rejects) and for NONE.
     fn get { set: SoundSet, k: u32 } -> ?u32 {
-        if k == 0 or k > @as(u32, SLOTS) { return null }
-        let r = set.strrefs[@as(usize, k - 1)]
+        if k == 0 or k > SLOTS { return null }
+        let r = set.strrefs[k - 1]
         if r == NONE { return null }
         return r
     }

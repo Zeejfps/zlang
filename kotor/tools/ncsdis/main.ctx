@@ -258,7 +258,7 @@ fn disassemble { mut t: Text, mut why: Text, mut heap: arena::Arena, data: []u8,
 fn decode_all { data: []u8, mut instrs: Instrs, mut at: u32 } -> ! {
     try ncs::check_header{ bytes = data, check_size = true }
     at = ncs::HEADER_SIZE
-    while @as(usize, at) < data.len {
+    while at < data.len {
         let raw = try ncs::decode{ code = data, at, store_stateall = false }
         try list::push{ list = &instrs, item = raw }
         at = at + raw.size
@@ -354,10 +354,10 @@ fn write_args { mut t: Text, i: ncs::Raw, items: []ncs::Raw, kinds: []u8, names:
     if op == ncs::CONST and i.ty == ncs::T_FLOAT { return utf8::push_f64{ b = &t, n = i.f } }
     if op == ncs::ACTION {
         try utf8::push_fmt{ b = &t, text = @fmt("{} {}", i.a, i.b) }
-        if not names or i.a >= @as(i32, nwscript::COUNT) { return }
+        if not names or i.a >= nwscript::COUNT { return }
         try pad{ &t, to = start + 10 }
         try put{ &t, bytes = "; " }
-        return put{ &t, bytes = nwscript::ROUTINES[@as(usize, i.a)].name }
+        return put{ &t, bytes = nwscript::ROUTINES[i.a].name }
     }
     if op == ncs::STORE_STATE {
         try utf8::push_fmt{ b = &t, text = @fmt("{} {}", i.a, i.b) }
@@ -436,11 +436,11 @@ fn resume_point { i: ncs::Raw } -> i64 {
 }
 
 fn in_file { marks: []u8, target: i64 } -> bool {
-    return target >= 0 and target < @as(i64, marks.len)
+    return target >= 0 and target < marks.len
 }
 
 fn is_start { starts: []u8, target: i64 } -> bool {
-    return in_file{ marks = starts, target } and starts[@as(usize, target)] != 0
+    return in_file{ marks = starts, target } and starts[target] != 0
 }
 
 // Gives `target` the label `kind` unless it has one.
@@ -453,7 +453,7 @@ fn mark { kinds: []mut u8, target: i64, kind: u8 } {
 // The label of `target`. Outside the file there is no mark, so it is found again the way the marks
 // were made.
 fn label_of { kinds: []u8, items: []ncs::Raw, target: i64 } -> u8 {
-    if in_file{ marks = kinds, target } { return kinds[@as(usize, target)] }
+    if in_file{ marks = kinds, target } { return kinds[target] }
     let mut k: usize = 0
     while k < items.len {
         if items[k].op == ncs::JSR and jump_target{ i = items[k] } == target { return SUB }

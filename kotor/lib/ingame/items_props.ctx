@@ -74,17 +74,17 @@ namespace items {
 
         if let table = twoda::get_string{ t = defs, row, column = "subtyperesref" } {
             if let t = sheet::table_of{ &w, name = table } {
-                if try push_row_name{ b = &word, &w, t, row = @as(usize, p.subtype) } {
+                if try push_row_name{ b = &word, &w, t, row = p.subtype } {
                     try add_part{ &b, start, text = utf8::view{ b = word }.bytes }
                 }
             }
         }
 
         let costs = rules::raw_table{ tables = w.rules, which = rules::Tab::iprp_costtable }
-        if let table = twoda::get_string{ t = costs, row = @as(usize, p.cost_table), column = "name" } {
+        if let table = twoda::get_string{ t = costs, row = p.cost_table, column = "name" } {
             if let t = sheet::table_of{ &w, name = table } {
                 list::clear{ list = &word.bytes }
-                if try push_row_name{ b = &word, &w, t, row = @as(usize, p.cost_value) } {
+                if try push_row_name{ b = &word, &w, t, row = p.cost_value } {
                     let cost = utf8::view{ b = word }.bytes
                     if p.cost_table == COST_CHARGE {
                         try utf8::push_fmt{ b = &part, text = @fmt("({})", cost) }
@@ -101,11 +101,11 @@ namespace items {
         if p.param1 != NO_PARAM {
             let params = rules::raw_table{ tables = w.rules, which = rules::Tab::iprp_paramtable }
             let label = twoda::get_int{ t = params, row = @as(usize, p.param1), column = "name" } ifnull -1
-            if let table = twoda::get_string{ t = params, row = @as(usize, p.param1), column = "tableresref" } {
+            if let table = twoda::get_string{ t = params, row = p.param1, column = "tableresref" } {
                 if let t = sheet::table_of{ &w, name = table } {
                     list::clear{ list = &word.bytes }
                     list::clear{ list = &part.bytes }
-                    if try push_row_name{ b = &word, &w, t, row = @as(usize, p.param1_value) } {
+                    if try push_row_name{ b = &word, &w, t, row = p.param1_value } {
                         let value = utf8::view{ b = word }.bytes
                         if label >= 0 {
                             try utf8::push_fmt{ b = &part, text = @fmt("({}: {})", world::string_by_strref{ w = &w, strref = @as(u32, label) }, value) }
@@ -126,7 +126,7 @@ namespace items {
         let ri = rules_item_of{ w = &w, id } ifnull { return }
         let mut k: usize = 0
         let mut any = false
-        while k < @as(usize, ri.nprops) {
+        while k < ri.nprops {
             let p = ri.props[k]
             k = k + 1
             if not rules::prop_active{ item = ri, p = &p } { continue }

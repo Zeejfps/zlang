@@ -59,7 +59,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut sdl: sdl::Sd
         return 1
     }
     io::flush{ &io }
-    return if failed { 1 } else { 0 }
+    return @as(_, failed)
 }
 
 fn run { mut io: Io, mut fs: Fs, mut proc: Proc, mut sdl: sdl::Sdl, mut heap: arena::Arena, o: Options, args: Args } -> !bool {

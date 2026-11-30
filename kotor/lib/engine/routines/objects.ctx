@@ -74,7 +74,7 @@ namespace rt_obj {
 
     fn get_is_object_valid { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
         let id = try nwarg::object{ &vm, routine = nwscript::GetIsObjectValid, argc, i = 0 }
-        try nwvm::push_int{ &vm, v = if world::is_valid{ w = &w, id } { 1 } else { 0 } }
+        try nwvm::push_int{ &vm, v = @as(_, world::is_valid{ w = &w, id }) }
     }
 
     fn get_tag { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
@@ -192,7 +192,7 @@ namespace rt_obj {
         // pending event, and the module's load script makes them again with SpawnAvailableNPC, which must not hand
         // back the doomed object.
         let slot = party::slot_of{ w = &w, id }
-        if slot >= 0 { w.party.npcs[@as(usize, slot)] = obj::INVALID }
+        if slot >= 0 { w.party.npcs[slot] = obj::INVALID }
         let ms = if delay > 0.0 { @as(u64, delay * 1000.0) } else { 0 }
         events::post{ &w, delay_ms = ms, caller = nwvm::self_object{ vm }, target = id, payload = events::Payload::destroy{ death = false } }
     }
@@ -525,13 +525,13 @@ namespace rt_obj {
         let id = try nwarg::object{ &vm, routine, argc, i = 0 }
         let mut v: i32 = 0
         if let t = trap_of{ w = &w, id } {
-            v = if routine == nwscript::GetTrapDisarmable { if t.disarmable { 1 } else { 0 } }
-                else if routine == nwscript::GetTrapDetectable { if t.detectable { 1 } else { 0 } }
-                else if routine == nwscript::GetTrapFlagged { if t.flagged { 1 } else { 0 } }
-                else if routine == nwscript::GetTrapOneShot { if t.one_shot { 1 } else { 0 } }
+            v = if routine == nwscript::GetTrapDisarmable { @as(i32, t.disarmable) }
+                else if routine == nwscript::GetTrapDetectable { @as(i32, t.detectable) }
+                else if routine == nwscript::GetTrapFlagged { @as(i32, t.flagged) }
+                else if routine == nwscript::GetTrapOneShot { @as(i32, t.one_shot) }
                 else if routine == nwscript::GetTrapDisarmDC { t.disarm_dc }
                 else if routine == nwscript::GetTrapDetectDC { t.detect_dc }
-                else { if t.armed { 1 } else { 0 } }
+                else { @as(i32, t.armed) }
         }
         try nwvm::push_int{ &vm, v }
     }

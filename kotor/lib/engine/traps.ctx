@@ -48,7 +48,7 @@ namespace traps {
         t.flagged = flag{ doc, s, label = "TrapFlagged", default = t.flagged }
         t.auto_remove_key = flag{ doc, s, label = "AutoRemoveKey", default = t.auto_remove_key }
         if t.base == 255 { t.base = -1 }        // the BYTE's "none"
-        if t.base >= 0 and @as(usize, t.base) < twoda::rows{ t = table } {
+        if t.base >= 0 and t.base < twoda::rows{ t = table } {
             t.detect_dc = twoda::get_int{ t = table, row = @as(usize, t.base), column = "detectdcmod" } ifnull 0
             t.disarm_dc = twoda::get_int{ t = table, row = @as(usize, t.base), column = "disarmdcmod" } ifnull 0
         }
@@ -128,7 +128,7 @@ namespace traps {
 
     // The traps.2da cell of a trap type ("" for none).
     fn cell { w: *world::World, row: i32, column: []u8 } -> []u8 {
-        if row < 0 or @as(usize, row) >= twoda::rows{ t = w.tables.traps } { return "" }
+        if row < 0 or row >= twoda::rows{ t = w.tables.traps } { return "" }
         return twoda::get_string{ t = w.tables.traps, row = @as(usize, row), column } ifnull ""
     }
 
@@ -221,7 +221,7 @@ namespace traps {
                 let k = template[i + 7]
                 i = i + 9
                 if k >= 48 and k <= 51 {
-                    match holes[@as(usize, k - 48)] {
+                    match holes[k - 48] {
                         text{ s } => { _ = utf8::push_fmt{ &b, text = @fmt("{}", s) } }
                         number{ n } => { _ = utf8::push_fmt{ &b, text = @fmt("{}", n) } }
                     }

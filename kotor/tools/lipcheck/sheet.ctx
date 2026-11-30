@@ -75,7 +75,7 @@ fn extend_posed { mut box: math::Aabb, model: *mdl::Model, pose: mdl_anim::Pose 
         let skin = mesh.skin
         let slots = mdl_anim::skin_palette{ model, mesh, pose, out = palette[..] }
         let mut v: usize = 0
-        while v < @as(usize, mesh.vertex_count) {
+        while v < mesh.vertex_count {
             let p = math::Vec3{ x = mesh.positions[3 * v], y = mesh.positions[3 * v + 1], z = mesh.positions[3 * v + 2] }
             let mut q = p
             if skin != null and slots > 0 and skin.weights.len > 0 {

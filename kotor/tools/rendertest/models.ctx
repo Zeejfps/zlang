@@ -75,7 +75,7 @@ namespace kmodels {
             let n = mdl_anim::skin_palette{ model, mesh, pose, out = palette }
             let skin = mesh.skin
             let mut v: usize = 0
-            while v < @as(usize, mesh.vertex_count) {
+            while v < mesh.vertex_count {
                 let mut p = math::Vec3{ x = mesh.positions[v * 3], y = mesh.positions[v * 3 + 1], z = mesh.positions[v * 3 + 2] }
                 if skin != null and n > 0 {
                     let mut q = math::vec3::zero{}

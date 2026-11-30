@@ -235,7 +235,7 @@ namespace mg {
 
     fn rail_of { run: *Run, o: *Obj } -> ?*Rail {
         if o.rail < 0 { return null }
-        return &run.rails[@as(usize, o.rail)]
+        return &run.rails[o.rail]
     }
 
     // The follower's transform: its model's origin in the area, then the hook's place on its rail.

@@ -88,7 +88,7 @@ namespace scene {
             gui3d::add_rows{ &frame, emitter = render::Emitter{
                 view, texture = em.texture, blend = look.blend, grid_x = ex.x_grid, grid_y = ex.y_grid,
                 facing = look.facing, axis = look.axis, transform = world, first = 0, count = 0, effect = true,
-                fog = true, sort = @as(i32, ex.render_order),
+                fog = true, sort = ex.render_order,
             }, em, e = ex, n }
         }
     }

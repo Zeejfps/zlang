@@ -20,7 +20,7 @@ namespace chargen {
     fn random_name_into_box { st: *mut State, mut g: gui::Gui, mut fs: Fs, panel: u32 } -> ! {
         let mut buf: [48]u8
         let n = random_name{ &fs, rm = g.rm, heap = st.heap, gender = st.ch.gender, rng = &st.rng, into = buf[..] }
-        let mut len = if n > @as(usize, NAME_LIMIT) { @as(usize, NAME_LIMIT) } else { n }
+        let mut len = if n > NAME_LIMIT { @as(usize, NAME_LIMIT) } else { n }
         while len > 0 and buf[len - 1] == ' ' { len = len - 1 }
         try gui::set_text{ &g, panel, tag = "NAME_BOX_EDIT", text = buf[..len] }
     }

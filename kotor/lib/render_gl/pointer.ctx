@@ -54,12 +54,12 @@ namespace gpu {
             let k = pointer_cursor{ &dev, &sdl, p, scale }
             if k < 0 { on = false }
             else if k != dev.pointer.current {
-                let c = dev.pointer.cursors[@as(usize, k)].cursor ifnull { return }
+                let c = dev.pointer.cursors[k].cursor ifnull { return }
                 sdl::SDL_SetCursor{ &sdl, cursor = c }
                 dev.pointer.current = k
             }
         }
-        let state: i32 = if on { 1 } else { 0 }
+        let state: i32 = @as(_, on)
         if state != dev.pointer.shown {
             sdl::show_cursor{ &sdl, on }
             dev.pointer.shown = state

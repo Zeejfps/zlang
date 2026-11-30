@@ -227,7 +227,7 @@ namespace gui3d {
         let n = @as(u32, b * em.timer) % (@as(u32, b) + 1)
         em.timer = 0.0
         let mut k: u32 = 0
-        while k < n and @as(usize, em.live) < em.puffs.len {
+        while k < n and em.live < em.puffs.len {
             spawn{ &em, e, props }
             k = k + 1
         }
@@ -250,7 +250,7 @@ namespace gui3d {
         let on_path = props.x_size == 0.0 and props.y_size == 0.0
         let to_local = math::mat4::inverse_affine{ m = world }
         let mut i: u32 = 0
-        while i < n and @as(usize, em.live) < em.puffs.len {
+        while i < n and em.live < em.puffs.len {
             spawn{ &em, e, props }
             if on_path {
                 // The emitter's only particle goes where the way starts.

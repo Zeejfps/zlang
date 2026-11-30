@@ -67,7 +67,7 @@ namespace lip {
         let keys = data[HEADER_SIZE..]
         let mut prev: f32 = 0.0
         let mut i: usize = 0
-        while i < @as(usize, count) {
+        while i < count {
             let t = try le::get_f32{ data = keys, at = KEY_SIZE * i }
             let shape = keys[KEY_SIZE * i + 4]
             if shape > 15 { return bad_shape{ key = @trunc(u32, i), shape } }
