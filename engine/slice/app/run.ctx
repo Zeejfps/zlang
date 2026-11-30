@@ -120,8 +120,17 @@ namespace app {
 
         let mut run = if opts.script is some{ value = path } { try read_script{ &fs, path, heap = &recs } } else { new_runner{ file = "" } }
         defer free_runner{ &run }
+        // The game's UI (engine/slice/ui): its fonts, its Ui and its staged list, made once. It
+        // needs no renderer, so a script's `ui` commands and `expect ui*` build its frames headless
+        // without a GPU (at --size, motion off); the window's are at its size, motion on.
+        let mut ui_mem = mem
+        let screen = try gui::make{ &fonts, mem = &ui_mem }
+        defer gui::free{ screen, mem = &ui_mem }
+        run.ui = UiHost{ screen, width = opts.width, height = opts.height, motion = not opts.headless }
         if opts.headless and not has_shots{ run } and opts.shot == null and opts.bench == null {
-            return try run_headless{ &io, &fs, mem, &clock, &world, &sync, &trace, &run, gfx = null, opts, &scratch, &frames }
+            let code = try run_headless{ &io, &fs, mem, &clock, &world, &sync, &trace, &run, gfx = null, opts, &scratch, &frames }
+            print_ui_unclean{ &io, screen = screen.* }
+            return code
         }
         // A script drives the window: a test, nobody plays it, and some test it runs measures the
         // frames shown. On top, so no other window covers it whole: Windows slows a covered
@@ -133,7 +142,7 @@ namespace app {
             debug_view = opts.debug_view, occlusion = opts.occlusion, shadows = opts.shadows, blas_budget = opts.blas_budget, gi = opts.gi, aa = opts.aa, reactive = opts.reactive,
             upload_budget = opts.upload_budget, ..
         } }
-        let result = run_drawn{ &io, &fs, mem, &clock, &sdl, &threads, &fonts, &world, &sync, &trace, &run, &r, &h, opts, set, manifests, &scratch, &frames, t_start }
+        let result = run_drawn{ &io, &fs, mem, &clock, &sdl, &threads, screen, &world, &sync, &trace, &run, &r, &h, opts, set, manifests, &scratch, &frames, t_start }
         render::destroy{ &r }
         let v = render::count_validation_errors{ r }
         if v.on { io::print_fmt{ &io, text = @fmt("validation: {} errors, {} warnings\n", v.errors, v.warnings) } }
@@ -144,7 +153,7 @@ namespace app {
 
     // The run with a renderer: its meshes uploaded, then the headless or the windowed loop.
     fn run_drawn {
-        mut io: Io, mut fs: Fs, mem: Mem, mut clock: Clock, mut sdl: sdl::Sdl, mut threads: Threads, mut fonts: ui_fonts::Fonts, mut world: game::World, mut sync: Sync, mut trace: Trace,
+        mut io: Io, mut fs: Fs, mem: Mem, mut clock: Clock, mut sdl: sdl::Sdl, mut threads: Threads, screen: *mut gui::Screen, mut world: game::World, mut sync: Sync, mut trace: Trace,
         mut run: Runner, mut r: render::Renderer, mut h: heap::Heap, opts: Options, set: data::RecordSet, manifests: data::RecordSet,
         mut scratch: arena::Arena, mut frames: arena::Arena, t_start: u64,
     } -> !i32 {
@@ -199,13 +208,9 @@ namespace app {
         // From the program's start (records, terrain store, physics ring, renderer, models, the
         // view): the start-up check's number (tests/world/flicker.sh).
         io::print_fmt{ &io, text = @fmt("slice: playable {:.1} ms after the start\n", ms_between{ a = t_start, b = clock::read_monotonic{ &clock } }) }
-        // The game's UI (engine/slice/ui): its fonts, its Ui and its staged list, made once.
-        let mut ui_mem = mem
-        let screen = try gui::make{ &fonts, mem = &ui_mem }
-        defer gui::free{ screen, mem = &ui_mem }
         let gfx = Gfx{ r = &r, assets = &assets, screen, no_hud = opts.no_hud, headless = opts.headless, cracks = opts.no_hud and opts.debug_view == render::DebugView::albedo }
         let result = run_drawn_loop{ &io, &fs, mem, &clock, &sdl, &world, &sync, &trace, &run, gfx, opts, &scratch, &frames }
-        if screen.unclean > 0 { io::print_fmt{ &io, text = @fmt("slice: UI: {} frames dropped a shape or reported a problem\n", screen.unclean) } }
+        print_ui_unclean{ &io, screen = screen.* }
         view::print_view_stats{ &io, vs = vs.* }
         let ms_end = stream::get_stats{ m = vs.manager }
         io::print_fmt{ &io, text = @fmt("view: start: playable after {} frames; whole after {} frames, {:.1} ms from the start (0: never); after it {} loads, {} evictions\n",
@@ -235,6 +240,11 @@ namespace app {
     }
 
     fn ms_between { a: u64, b: u64 } -> f64 { return @as(f64, b - a) / 1000000.0 }
+
+    // The UI's frames that dropped a shape or reported a problem, when there were any.
+    fn print_ui_unclean { mut io: Io, screen: gui::Screen } {
+        if screen.unclean > 0 { io::print_fmt{ &io, text = @fmt("slice: UI: {} frames dropped a shape or reported a problem\n", screen.unclean) } }
+    }
 
     // The median of the frame times (a sorted copy).
     fn find_median_time { times: []f64, heap: *mut heap::Heap } -> f64 {
@@ -370,7 +380,8 @@ namespace app {
         // The skinned actors' measures (view/skin.ctx): printed with the shot.
         view::ask_skin_probe{ assets = gfx.assets.* }
         let built = try view::build_frame{ world, assets = gfx.assets.*, land, alpha = 1.0, look = view::Look{ .. }, size = render::output_size{ r = gfx.r.* }, scratch = &frames }
-        let frame = try add_ui{ &clock, gfx, frame = built, world, alpha = 1.0, notice = "", scratch = &frames }
+        // Motion off: the settled shot never depends on the frames drawn before it.
+        let frame = (try add_ui{ &clock, gfx, frame = built, world, alpha = 1.0, notice = "", events = slice::empty(ui::Event){}, motion = false, scratch = &frames }).frame
         try render::draw_frame{ r = gfx.r, frame }
         // Until the RT scene has every mesh (the BLAS budget's queue empty): shots don't depend on it.
         while not render::is_scene_ready{ r = gfx.r.* } { try render::draw_frame{ r = gfx.r, frame } }
@@ -398,7 +409,7 @@ namespace app {
             try view::step_view_stream{ r = gfx.r, &clock, assets = gfx.assets.*, world, land, alpha = 1.0, look = view::Look{ .. } }
             view::ask_skin_probe{ assets = gfx.assets.* }
             let built = try view::build_frame{ world, assets = gfx.assets.*, land, alpha = 1.0, look = view::Look{ .. }, size = render::output_size{ r = gfx.r.* }, scratch = &frames }
-            let frame = try add_ui{ &clock, gfx, frame = built, world, alpha = 1.0, notice = "", scratch = &frames }
+            let frame = (try add_ui{ &clock, gfx, frame = built, world, alpha = 1.0, notice = "", events = slice::empty(ui::Event){}, motion = true, scratch = &frames }).frame
             try render::draw_frame{ r = gfx.r, frame }
             arena::reset{ heap = &frames }
             try view::print_skin_probe{ &io, &clock, assets = gfx.assets.*, world, land, alpha = 1.0, look = view::Look{ .. }, scratch = &frames }
@@ -432,7 +443,7 @@ namespace app {
             arena::reset{ heap = &frames }
             let built = try view::build_frame{ world, assets = gfx.assets.*, land, alpha = 1.0, look = view::Look{ .. }, size, scratch = &frames }
             let c2 = clock::read_monotonic{ &clock }
-            let frame = try add_ui{ &clock, gfx, frame = built, world, alpha = 1.0, notice = "", scratch = &frames }
+            let frame = (try add_ui{ &clock, gfx, frame = built, world, alpha = 1.0, notice = "", events = slice::empty(ui::Event){}, motion = true, scratch = &frames }).frame
             try render::draw_frame{ r = gfx.r, frame }
             if i >= BENCH_WARMUP {
                 if not gfx.no_hud { gui::add_sample{ cost = &ui_cost, sample = gfx.screen.last } }
@@ -456,19 +467,25 @@ namespace app {
         print_cull_stats{ &io, stats = render::read_stats{ r = gfx.r } }
     }
 
+    // A built frame with the UI over it, and what the UI's widgets did in it.
+    struct UiFrame { frame: render::Frame, actions: gui::Actions }
+
     // The game's UI over a built frame: the HUD from the World, and `notice` mid-screen ("" for
-    // none); the frame as it is with --no-hud. Its text is copied into the UI.
-    fn add_ui { mut clock: Clock, gfx: Gfx, frame: render::Frame, world: game::World, alpha: f32, notice: []u8, scratch: *mut arena::Arena } -> !render::Frame {
-        if gfx.no_hud { return frame }
+    // none), the pointer's `events` given to it first; `motion` off for a settled shot. The frame
+    // as it is with --no-hud (the events dropped). Its text is copied into the UI.
+    fn add_ui {
+        mut clock: Clock, gfx: Gfx, frame: render::Frame, world: game::World, alpha: f32, notice: []u8, events: []ui::Event, motion: bool, scratch: *mut arena::Arena,
+    } -> !UiFrame {
+        if gfx.no_hud { return UiFrame{ frame, actions = gui::Actions{ .. } } }
         let hud = try game::describe_hud{ world, heap = scratch }
         let size = render::output_size{ r = gfx.r.* }
-        let staged = gui::draw_screen{ screen = gfx.screen, &clock, view = gui::View{
+        let drawn = gui::draw_screen{ screen = gfx.screen, &clock, view = gui::View{
             hud, toast = data::get_row{ table = world.now.toasts, id = world.session }, tick = game::find_tick{ world }, alpha = @clamp(alpha, 0.0, 1.0),
-            carrying = view::find_carried{ world } != null, notice, width = size.width, height = size.height,
+            carrying = view::find_carried{ world } != null, notice, width = size.width, height = size.height, events, motion,
         } }
         let mut out = frame
-        out.ui = staged
-        return out
+        out.ui = drawn.staged
+        return UiFrame{ frame = out, actions = drawn.actions }
     }
 
     // The UI's CPU a frame, averaged over the frames counted.
@@ -584,6 +601,13 @@ namespace app {
     // it, the frame shows it on the game clock (README.md, Decisions). With a script, the script
     // gives each tick's input instead of the keys and mouse (its `mouse_rate` through the mouse's
     // path), and the program ends with it. --frame-trace and `frames` measure what frames show.
+    //
+    // The pointer (UI_STATUS.md, Decisions): while a dialogue or the inventory is open the mouse is
+    // the UI's: freed (the cursor shown, no mouse look), its moves and left button given to the UI
+    // as pointer events, and what the UI's widgets did (gui::Actions) goes into the next tick's
+    // Input where the keys go (add_actions). When the panel closes the mouse is captured again,
+    // its warp dropped (capture_mouse), so the look doesn't jump. A script's window takes no real
+    // mouse: its `ui` commands press widgets through the same pointer events (ui_drive.ctx).
     fn run_window {
         mut io: Io, mut fs: Fs, mem: Mem, mut clock: Clock, mut sdl: sdl::Sdl, mut world: game::World, mut sync: Sync, mut trace: Trace,
         mut run: Runner, gfx: Gfx, opts: Options, mut scratch: arena::Arena, mut frames: arena::Arena,
@@ -618,6 +642,8 @@ namespace app {
         // shown while it has it but not the mouse (README.md, Decisions).
         let mut focused = true
         let click_to_play = find_session_message{ world, field = "click_to_play" }
+        // The mouse was freed for an open panel: captured again when it closes.
+        let mut freed = false
         let mut stats = Stats{ count = 0, sum = 0.0, max = 0.0, max_at = 0, min = 1.0e9, min_at = 0, ticks = 0.0, build = 0.0, draw = 0.0, paced_min = 1.0e9, paced_max = 0.0 }
         // GPU time per pass, over the frames after warm-up.
         let mut gpu_times = render::PassTotals{ .. }
@@ -639,15 +665,54 @@ namespace app {
             if input.focus_lost { focused = false }
             if input.focus_gained { focused = true }
             if input.focus_lost and input.mouse_captured { try plat::release_mouse{ &sdl, &input } }
-            if input.buttons_pressed != 0 and not input.mouse_captured and not scripted { try plat::capture_mouse{ &sdl, &input } }
+            if input.focus_lost { freed = false }
+            // A dialogue or the inventory open: the mouse is the UI's; closed, captured again.
+            let panel = has_open_panel{ world }
+            let mut left_window = false
+            if panel and focused and not scripted {
+                if input.mouse_captured { try plat::release_mouse{ &sdl, &input } }
+                freed = true
+            }
+            if not panel and freed {
+                freed = false
+                if focused and not input.mouse_captured {
+                    try plat::capture_mouse{ &sdl, &input }
+                    left_window = true
+                }
+            }
+            if input.buttons_pressed != 0 and not input.mouse_captured and not scripted and not panel { try plat::capture_mouse{ &sdl, &input } }
+            // The pointer's events for the UI: device pixels, the left button (SDL's button 1, the
+            // Ui's 0). None while the mouse is captured, and none from the real mouse with a script.
+            let mut events: [4]ui::Event
+            let mut event_count: usize = 0
+            if not scripted and focused and not input.mouse_captured {
+                if input.mouse_moved {
+                    events[event_count] = ui::Event::pointer_move{ x = input.mouse_x, y = input.mouse_y }
+                    event_count = event_count + 1
+                }
+                if (input.buttons_pressed & 1) != 0 {
+                    events[event_count] = ui::Event::pointer_button{ button = 0, down = true, clicks = 1 }
+                    event_count = event_count + 1
+                }
+                if (input.buttons_released & 1) != 0 {
+                    events[event_count] = ui::Event::pointer_button{ button = 0, down = false, clicks = 1 }
+                    event_count = event_count + 1
+                }
+            }
+            if left_window {
+                events[event_count] = ui::Event::pointer_leave
+                event_count = event_count + 1
+            }
             if input.pressed[sdl::scan::F1 + 10] { try render::set_fullscreen{ r = gfx.r, on = not render::is_fullscreen{ r = gfx.r.* } } }
             if input.pressed[sdl::scan::ESCAPE] {
                 if scripted or not has_open_panel{ world } { break }
                 presses.back = true
             }
-            // Gameplay input only while the mouse is captured (a click captures it).
+            // Gameplay input only while the mouse is captured (a click captures it), or while a panel
+            // has it; mouse look only while it is captured.
             let playing = input.mouse_captured and not scripted
-            if playing {
+            let keys_on = playing or (panel and focused and not scripted)
+            if keys_on {
                 if input.pressed[sdl::scan::E] { presses.interact = true }
                 if input.pressed[sdl::scan::TAB] { presses.inventory = true }
                 if input.pressed[sdl::scan::SPACE] { presses.jump = true }
@@ -699,7 +764,12 @@ namespace app {
             let pitch_before = look_pitch
             look_pitch = clamp_look_pitch{ world, pending = look_pitch + turn_pitch }
             let kept_pitch = look_pitch - pitch_before
-            let keys = if playing { read_keys{ &sdl } } else { Keys{ .. } }
+            let keys = if keys_on { read_keys{ &sdl } } else { Keys{ .. } }
+            // A script's `ui` commands build the UI at the window's size, motion on.
+            if run.ui is some{ value = host } {
+                let size = render::output_size{ r = gfx.r.* }
+                run.ui = UiHost{ screen = host.screen, width = size.width, height = size.height, motion = true }
+            }
             let t0 = plat::read_seconds{ &sdl, clock = start }
             let mut ticks: u32 = 0
             let mut finished = false
@@ -743,8 +813,10 @@ namespace app {
             try view::step_view_stream{ r = gfx.r, &clock, assets = gfx.assets.*, world, land = sync.land, alpha, look }
             let built = try view::build_frame{ world, assets = gfx.assets.*, land = sync.land, alpha, look, size, scratch = &frames }
             // The window has the focus but not the mouse: the first click captures it, say so.
-            let notice = if focused and not input.mouse_captured and not scripted { game::find_message{ defs = world.defs, id = click_to_play } } else { "" }
-            let frame = try add_ui{ &clock, gfx, frame = built, world, alpha, notice, scratch = &frames }
+            let notice = if focused and not input.mouse_captured and not scripted and not panel { game::find_message{ defs = world.defs, id = click_to_play } } else { "" }
+            let shown = try add_ui{ &clock, gfx, frame = built, world, alpha, notice, events = events[..event_count], motion = true, scratch = &frames }
+            let frame = shown.frame
+            add_actions{ &presses, actions = shown.actions }
             let t2 = plat::read_seconds{ &sdl, clock = start }
             // Smoothness (frames.ctx): a script's segment, the trace's line. A segment's end set
             // during this frame's ticks leaves this frame out: the ticks after it (a teleport) are
