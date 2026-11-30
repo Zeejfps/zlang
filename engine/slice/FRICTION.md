@@ -9,39 +9,40 @@ Entry form: **Area** · what happened · fix or workaround (where it lives) · s
 Most important first, over the whole log.
 
 1. **424, 428, 462, 413, 378, 456 (139, 265 again)**: once the world streamed, settled shots stopped being pixel-identical from run to run. One cause was a write-after-write race in the renderer's upload pass that only synchronization validation could see (plain validation was clean); a residual of up to 19 levels on 0.27 % of pixels is still not found. Tables a shader reads must be ordered by content, never by arrival, and tests need sync validation.
-2. **452, 390, 394**: "wire streaming into the view" was one brief; three agents ran out of context on it (one resumed with a full context died without a report). Narrow briefs with one proof file and a written hand-over fixed it, two hours late.
-3. **453 (272 again), 355, 359, 377, 435, 447, 454, 458**: every agent built in one checkout: half-edited files broke others' builds, content changed between the two halves of a comparison, a shader rebuild killed running games (two hung unkillable), an agent killed others' runs by image name, and windowed timings were measured under three other programs' GPU load. Wants a worktree and a derived cache per agent, and a lock for timed runs.
-4. **448, 392, 450**: the last streaming hitches were not streaming: one `vkAllocateMemory` per texture stalled a frame for 20 to 34 ms, and a big mesh was placed on the frame thread. The view's trace had to name each frame's slowest renderer call before anyone found them.
-5. **315, 340, 314, 364, 336**: tasks in ctxlang: a task handle can't live in the struct it serves, a capability reached through a struct lends the whole struct, a task per array element lends the whole array, and a builder thread's queue scanned inline never saw new jobs (suspected codegen). Every package with a worker hit one of them.
-6. **320**: PLAN's "async reads: IoRing" measured wrong for buffered files: IoRing's submit blocks 9 to 11 ms when the file is cached. A worker thread behind the seam took its place.
-7. **388, 323, 436**: the residency manager's first walks thrashed (14 035 loads for 1.5 km), then overshot its budget (a built asset grew after it was admitted; nothing was evictable under a small budget). Found only by measured walks with controls, not by unit tests.
-8. **461, 445, 446**: open at the end: two 23 ms frames on the windowed tour, traced on the last morning to ticks that plan four residents' paths at once (12:00 and 13:00), and one agent's report of silent start-up crashes that did not reproduce in 30 headless starts.
-9. **391, 343, 309**: the far terrain's colour was baked from a look-dev table, not from the textures the near ground uses, so near and far disagreed (11 levels mean) until an agent compared them side by side.
-10. **459, 393**: tests written for a still world met a living one: walkers crossed a TAA flicker test's view and a pop test's shot. Still-scene tests need a way to hold the actors.
-11. **308, 324, 327, 335, 366, 370, 397, 398, 404, 407, 411, 417, 430 (18 again)**: heredoc and sed edits broke on apostrophes, backslashes and `\n` in nearly every agent's work, thirteen more times; one emptied FRICTION.md mid-write.
-12. **371, 372, 403**: Box3D's sleep state is hidden state (loads and promotions disagreed with the run that went on until rest became data), its height-field triangles are not the terrain's bilinear surface, and a resting body's velocity is a signed zero.
-13. **255, 243**: the cabin was built without the Interior volume PLAN requires and nothing checked (no content rule, no leak check); GI leaked outdoor light and fog in, and fast turns flashed tinted probe tiles, found by a person play-testing, not by a test.
-14. **31**: seams between Box3D height fields: three tries failed; fixed only by patching Box3D.
-15. **30**: Box3D height fields are Y up; the rotated field made rays miss 127 in 200 and the character flicker between grounded and airborne.
-16. **195**: `smoothness` failed in the suite on every run since e7061e2e: Windows paces a fully covered window at its 15.6 ms timer tick, and later windows opened behind another app's maximized window. Scripted windowed runs now stay on top.
-17. **228, 243, 261, 260**: temporal passes were tested only on settled shots (move, stop, compare); none looked at a frame mid-turn. `shot_now` and the cabin-turn line test frames in motion; anything that accumulates needs a settle rule and a motion test.
-18. **272 (192, 218, 239, 247, 249, 250), 283, 290**: parallel renderer agents share one exe, one `run_all.sh`, one SPIR-V directory and seam files: locked exes, broken builds for an hour, the other's shaders and GPU load in measurements. `SLICE_EXE` and `SLICE_LOGS` now give each its own exe and logs; the checkout, the index, the content and the shot folders are still shared: another session's commit changed the cabin under a pixel-identity check, and another agent's staged renames sat in the index at commit time. Wants worktrees.
-19. **139, 265**: atomic-append order made results differ between runs: coplanar depth ties (0.2 % of pixels; a 10-bit meshlet key fixed it) and radiance-cache insertions racing (bimodal shots once TAA jittered; worked around, not found). PIPELINE.md named no tie-break for either.
-20. **185, 222, 271**: the rock set's occlusion was all zero and every test passed (0 is in range); it darkened the colour the slice was tuned with. The data tests pinned counts and weren't even run. Tests must check properties, not ranges or sizes.
-21. **8**: no reflection: every component is listed in six places; a missed line silently drops it from saves. Fixed: a component is one struct and one attribute, the rest is generated (291–304).
-22. **38, 39, 82**: Vulkan typed by hand with no validation layers: wrong enum values, `s_type`s and hazards are silent.
-23. **199, 256, 223–226**: PLAN's one-sentence rules left the most open: the viewmodel (warp, lighting, shadows, motion vectors), portals (where they live, shape, open vs closed, state or definition), GI (clipmap sizes, cache contents, screen probes' prior, what a point at an opening uses).
-24. **40, 89**: frame pacing slipped for whole runs (fence-braked CPU), and after a stall wall deltas read near zero; present-wait and `render::pace_delta` fix the first, render reporting vblanks per present would fix the second.
-25. **88**: mouse look sampled on wall time while positions move on the game clock: 223 of 719 frames judder. DESIGN.md's Frame loop doesn't name the look's clock.
-26. **177**: a TLAS refit over rows that changed BLAS gave other shadows (up to 97 % of pixels) with no validation message.
-27. **248**: slangc's `int2 % int` gave unsigned remainders for negative components, silently; found only by a seam statistic.
-28. **237, 192**: a panic with the validation layer on left `slice_gi.exe` unkillable, holding the exe; the linker can't replace a running exe.
-29. **264**: jittered point-light shadow rays: no light size on the seam, and cm-scale occluders' penumbrae smeared under TAA; excluded after two attempts.
-30. **29, 113, 141, 150, 172, 193, 201, 238, 262, 275**: heredoc and sed edits broke on apostrophes, `\n` and mixed CRLF/LF in nearly every agent's step.
-31. **9**: `try` with a local heap is rejected; two agents restructured `main` around it.
-32. **10**: the literal-order check refuses two getters or two allocations in one literal; two agents hit it.
-33. **27, 96**: ctxc doesn't relink after a linked C archive changes: a fix looks like it did nothing.
-34. **21**: std lists panic on a size-0 type, the natural form of a tag component.
+2. **463, 465 (388, 436 again)**: the first person to play the living world by hand, at 1920x1080, saw the terrain flicker between high and low detail all the time, and the start take 28 s: every streaming test had run at 1280x720, where the view's held set filled its budget exactly. The selection split a node only when its children were resident but the view held only what it drew, so the nodes it split through were evicted and reloaded, 82 000 times on a 3-minute tour. Tests must run at the sizes people play at, and a budget needs room to spare that a test measures.
+3. **452, 390, 394**: "wire streaming into the view" was one brief; three agents ran out of context on it (one resumed with a full context died without a report). Narrow briefs with one proof file and a written hand-over fixed it, two hours late.
+4. **453 (272 again), 355, 359, 377, 435, 447, 454, 458**: every agent built in one checkout: half-edited files broke others' builds, content changed between the two halves of a comparison, a shader rebuild killed running games (two hung unkillable), an agent killed others' runs by image name, and windowed timings were measured under three other programs' GPU load. Wants a worktree and a derived cache per agent, and a lock for timed runs.
+5. **448, 392, 450**: the last streaming hitches were not streaming: one `vkAllocateMemory` per texture stalled a frame for 20 to 34 ms, and a big mesh was placed on the frame thread. The view's trace had to name each frame's slowest renderer call before anyone found them.
+6. **315, 340, 314, 364, 336**: tasks in ctxlang: a task handle can't live in the struct it serves, a capability reached through a struct lends the whole struct, a task per array element lends the whole array, and a builder thread's queue scanned inline never saw new jobs (suspected codegen). Every package with a worker hit one of them.
+7. **320**: PLAN's "async reads: IoRing" measured wrong for buffered files: IoRing's submit blocks 9 to 11 ms when the file is cached. A worker thread behind the seam took its place.
+8. **388, 323, 436**: the residency manager's first walks thrashed (14 035 loads for 1.5 km), then overshot its budget (a built asset grew after it was admitted; nothing was evictable under a small budget). Found only by measured walks with controls, not by unit tests.
+9. **461, 445, 446**: open at the end: two 23 ms frames on the windowed tour, traced on the last morning to ticks that plan four residents' paths at once (12:00 and 13:00), and one agent's report of silent start-up crashes that did not reproduce in 30 headless starts.
+10. **391, 343, 309**: the far terrain's colour was baked from a look-dev table, not from the textures the near ground uses, so near and far disagreed (11 levels mean) until an agent compared them side by side.
+11. **459, 393**: tests written for a still world met a living one: walkers crossed a TAA flicker test's view and a pop test's shot. Still-scene tests need a way to hold the actors.
+12. **308, 324, 327, 335, 366, 370, 397, 398, 404, 407, 411, 417, 430 (18 again)**: heredoc and sed edits broke on apostrophes, backslashes and `\n` in nearly every agent's work, thirteen more times; one emptied FRICTION.md mid-write.
+13. **371, 372, 403**: Box3D's sleep state is hidden state (loads and promotions disagreed with the run that went on until rest became data), its height-field triangles are not the terrain's bilinear surface, and a resting body's velocity is a signed zero.
+14. **255, 243**: the cabin was built without the Interior volume PLAN requires and nothing checked (no content rule, no leak check); GI leaked outdoor light and fog in, and fast turns flashed tinted probe tiles, found by a person play-testing, not by a test.
+15. **31**: seams between Box3D height fields: three tries failed; fixed only by patching Box3D.
+16. **30**: Box3D height fields are Y up; the rotated field made rays miss 127 in 200 and the character flicker between grounded and airborne.
+17. **195**: `smoothness` failed in the suite on every run since e7061e2e: Windows paces a fully covered window at its 15.6 ms timer tick, and later windows opened behind another app's maximized window. Scripted windowed runs now stay on top.
+18. **228, 243, 261, 260**: temporal passes were tested only on settled shots (move, stop, compare); none looked at a frame mid-turn. `shot_now` and the cabin-turn line test frames in motion; anything that accumulates needs a settle rule and a motion test.
+19. **272 (192, 218, 239, 247, 249, 250), 283, 290**: parallel renderer agents share one exe, one `run_all.sh`, one SPIR-V directory and seam files: locked exes, broken builds for an hour, the other's shaders and GPU load in measurements. `SLICE_EXE` and `SLICE_LOGS` now give each its own exe and logs; the checkout, the index, the content and the shot folders are still shared: another session's commit changed the cabin under a pixel-identity check, and another agent's staged renames sat in the index at commit time. Wants worktrees.
+20. **139, 265**: atomic-append order made results differ between runs: coplanar depth ties (0.2 % of pixels; a 10-bit meshlet key fixed it) and radiance-cache insertions racing (bimodal shots once TAA jittered; worked around, not found). PIPELINE.md named no tie-break for either.
+21. **185, 222, 271**: the rock set's occlusion was all zero and every test passed (0 is in range); it darkened the colour the slice was tuned with. The data tests pinned counts and weren't even run. Tests must check properties, not ranges or sizes.
+22. **8**: no reflection: every component is listed in six places; a missed line silently drops it from saves. Fixed: a component is one struct and one attribute, the rest is generated (291–304).
+23. **38, 39, 82**: Vulkan typed by hand with no validation layers: wrong enum values, `s_type`s and hazards are silent.
+24. **199, 256, 223–226**: PLAN's one-sentence rules left the most open: the viewmodel (warp, lighting, shadows, motion vectors), portals (where they live, shape, open vs closed, state or definition), GI (clipmap sizes, cache contents, screen probes' prior, what a point at an opening uses).
+25. **40, 89**: frame pacing slipped for whole runs (fence-braked CPU), and after a stall wall deltas read near zero; present-wait and `render::pace_delta` fix the first, render reporting vblanks per present would fix the second.
+26. **88**: mouse look sampled on wall time while positions move on the game clock: 223 of 719 frames judder. DESIGN.md's Frame loop doesn't name the look's clock.
+27. **177**: a TLAS refit over rows that changed BLAS gave other shadows (up to 97 % of pixels) with no validation message.
+28. **248**: slangc's `int2 % int` gave unsigned remainders for negative components, silently; found only by a seam statistic.
+29. **237, 192**: a panic with the validation layer on left `slice_gi.exe` unkillable, holding the exe; the linker can't replace a running exe.
+30. **264**: jittered point-light shadow rays: no light size on the seam, and cm-scale occluders' penumbrae smeared under TAA; excluded after two attempts.
+31. **29, 113, 141, 150, 172, 193, 201, 238, 262, 275**: heredoc and sed edits broke on apostrophes, `\n` and mixed CRLF/LF in nearly every agent's step.
+32. **9**: `try` with a local heap is rejected; two agents restructured `main` around it.
+33. **10**: the literal-order check refuses two getters or two allocations in one literal; two agents hit it.
+34. **27, 96**: ctxc doesn't relink after a linked C archive changes: a fix looks like it did nothing.
+35. **21**: std lists panic on a size-0 type, the natural form of a tag component.
 
 ## By area
 
@@ -49,7 +50,7 @@ Most important first, over the whole log.
 |---|---|---|
 | ctxlang | 58 | 4–20, 83, 84, 94, 97–100, 108, 109, 114, 116, 118, 131, 132, 157, 158, 161, 236, 246, 298, 299, 307, 314–318, 333, 336–338, 340, 345, 356, 363–365, 406, 409, 419, 449 |
 | std | 15 | 21–26, 85, 107, 162, 163, 292, 293, 300, 321, 322 |
-| toolchain | 71 | 1, 2, 3, 27–29, 92, 95, 96, 113, 115, 134, 135, 140, 141, 150, 164, 172, 184, 192, 193, 195, 201, 202, 218, 221, 237, 238, 262, 275, 276, 285, 289, 291, 294, 297, 301, 305, 308, 319, 324, 327, 335, 353, 355, 359, 362, 366, 370, 377, 394–398, 404, 407, 411, 416, 417, 421, 429, 430, 435, 440, 447, 453–455, 457, 458 |
+| toolchain | 72 | 1, 2, 3, 27–29, 92, 95, 96, 113, 115, 134, 135, 140, 141, 150, 164, 172, 184, 192, 193, 195, 201, 202, 218, 221, 237, 238, 262, 275, 276, 285, 289, 291, 294, 297, 301, 305, 308, 319, 324, 327, 335, 353, 355, 359, 362, 366, 370, 377, 394–398, 404, 407, 411, 416, 417, 421, 429, 430, 435, 440, 447, 453–455, 457, 458, 466 |
 | Box3D | 12 | 30–37, 86, 90, 371, 372 |
 | Vulkan | 20 | 38–40, 81, 82, 89, 120, 121, 138, 173, 178, 179, 197, 198, 209, 219, 286, 328, 424, 448 |
 | Slang | 12 | 41, 119, 137, 145–148, 196, 208, 248, 254, 282 |
@@ -61,9 +62,9 @@ Most important first, over the whole log.
 | Codex | 3 | 127, 357, 361 |
 | FSR | 1 | 268 |
 | assets | 20 | 128, 170, 185, 188, 190, 191, 222, 252, 259, 284, 343, 348, 354, 360, 386, 391, 405, 418, 444, 451 |
-| plan | 227 | 42–80, 87, 88, 91, 105, 106, 112, 117, 122, 123, 136, 139, 142–144, 149, 151, 153–156, 159, 160, 165–169, 171, 174, 176, 177, 180–183, 186, 187, 194, 199, 200, 203–207, 210–217, 220, 223–235, 239, 240, 242–245, 247, 249–251, 253, 255–258, 260, 261, 263–267, 269–272, 273, 274, 277, 278, 280, 281, 283, 287, 288, 290, 295, 296, 302–304, 309–313, 320, 323, 325, 326, 329–332, 334, 339, 341, 342, 344, 349, 350, 358, 367–369, 373–376, 378–385, 387–390, 392, 393, 399–403, 408, 410, 412–415, 420, 422, 423, 425–428, 431–434, 436–439, 441–443, 445, 446, 450, 452, 456, 459–461, 462 |
+| plan | 232 | 42–80, 87, 88, 91, 105, 106, 112, 117, 122, 123, 136, 139, 142–144, 149, 151, 153–156, 159, 160, 165–169, 171, 174, 176, 177, 180–183, 186, 187, 194, 199, 200, 203–207, 210–217, 220, 223–235, 239, 240, 242–245, 247, 249–251, 253, 255–258, 260, 261, 263–267, 269–272, 273, 274, 277, 278, 280, 281, 283, 287, 288, 290, 295, 296, 302–304, 309–313, 320, 323, 325, 326, 329–332, 334, 339, 341, 342, 344, 349, 350, 358, 367–369, 373–376, 378–385, 387–390, 392, 393, 399–403, 408, 410, 412–415, 420, 422, 423, 425–428, 431–434, 436–439, 441–443, 445, 446, 450, 452, 456, 459–461, 462, 463–465, 467, 468 |
 
-Entries naming two areas sit under the first. Entries 1–3 are the manager's and keep their numbers. Entries 92–272 (render pipeline) sit together in their own section, in topic-file order. Entries 273–290 (the forward renderer's removal) follow it. Entries 291–305 (components declared once) follow those. Entries 306–462 (the living world: streaming, levels, navigation, the art team, animation) follow in topic-file order.
+Entries naming two areas sit under the first. Entries 1–3 are the manager's and keep their numbers. Entries 92–272 (render pipeline) sit together in their own section, in topic-file order. Entries 273–290 (the forward renderer's removal) follow it. Entries 291–305 (components declared once) follow those. Entries 306–462 (the living world: streaming, levels, navigation, the art team, animation) follow in topic-file order; 463–468 (the terrain flicker at 1080p, played by hand) after them.
 
 # ctxlang
 
@@ -3293,9 +3294,61 @@ Entries 92–272, from the pipeline topic files in merge order; areas are mixed 
 - **Area:** plan (GI, determinism). **What happened (second pass, open):** under heavy GPU load (two gi_det.sh runs at once plus view2's two windowed games) settled playthrough shots differ between runs far more than item 5's residual: every shot, max 10 to 178 levels, 70 to 97 % of pixels (base 02_outpost_mara: mean 4.0, regional 10 to 20 levels in its left third, not noise); the far shots (Redbrook, crossroads) differ by 30 levels on 0.022 % in some runs. Simulation is identical (final.dump byte-equal) and no content changed under the runs (derived data untouched since the build). Ruled out: synchronization validation over the far shots (fix exe, 0 SYNC-HAZARD, 0 errors); exposure (adapt_exposure reads the slot whose fence was waited: deterministic); the radiance cache's insert against lookup (a new slot reads normal.w = 0, the same as a miss; sums are integer atomics; eviction clears the entry; only a full bucket is order-dependent); hash keys fed by rows (none: rows only index tables, `self_instance` compares). Tried: TLAS static rows sorted by place, mesh content and transform (groups.ctx write_static_rt_rows, heap sort): no measurable change under the same load (play 10 / 71 to 83 %, far 30 / 0.022 %): reverted, not proven. Not found in the time box: what in a frame follows GPU timing this strongly; next candidates: something read before its fence (a host read of a buffer the GPU still writes under load: stats, read-backs, culling feedback used by the view's LOD or the stream's priorities), the depth key's 10-bit collisions (k mod 1024, ties then follow the atomic visible-list order), the transparent sort's tie on the instance row. **Fix or workaround:** none. **Suggested real fix:** run gi_det.sh on a free GPU against itself, and with `--gi off` and `--aa off` under load, to split GI, TAA and raster; then GPU-assisted validation on a loaded run.
 - Source: world_gi_det.md 6.
 
+## 463. The view's terrain thrashed at 1920x1080: its held set grew with the output's height past a budget tuned at 1280x720
+- **Area:** plan (Terrain LOD, Assets: residency).
+- **What happened:** the user played at 1920x1080 and the terrain flickered between high and low resolution all the time; the run's line: 83 105 loads, 82 562 evictions, 6 880 over-budget reports, the start never whole (4 000 frames, 27.8 s). Reproduced headless and windowed. The cause, measured, in two parts:
+  - The selection's screen-space error is in pixels of the output, so the nodes wanted grow with its height (about with its square): at 720 lines 145 nodes drawn and a held set of 245 MB, the 256 MiB budget full with nothing spare (it was tuned there); at 1080 the plan wanted more than the budget.
+  - The selection splits a node only when its four children are ready, so every node it splits through must stay resident; the view held only what it drew (and, near the budget, not the drawn nodes' ancestors: `tight`), and never the level-1 node all of whose cells are near cells (it is neither drawn nor an ancestor of a drawn node). Over the budget those were evicted, the coarse parent drew again over the near cells (the near terrain's textures swapped for a level-2 node's far colour), its children were wanted again, loaded, split, and evicted again. 10 563 evictions of a node the frame drew or split through, 63 752 flips on the flicker tour.
+- **Fix or workaround:** the planned selection (`render/terrain_lod.ctx`): a plan from the eye alone, within a count of node slots fitted to the budget (`find_plan_slots`: stated unit costs, so the plan is a function of the eye), hysteresis (a planned split merges below 0.75 of the threshold), the walk drawing it as far as it is ready (a merge keeps the children until the parent is back; at most 4 nodes switch a frame); the view holds the plan and everything the walk drew or split through; a node the manager evicted this frame isn't drawn (its state checked). The error target is 1 px at 720 lines at every output size (`ERROR_LINES`), and the view budget 384 MiB (terrain 352): the 720-line plan (164 slots, about 234 MiB) has a fifth of its slots spare. `--view-guard off` keeps the old selection and holds: the flicker check's control.
+- **Suggested real fix:** none beyond this. Every streaming test ran at 1280x720; tests must run at the sizes people play at (`flicker.sh` runs 1080 and 1440).
+- Source: world_flicker.md 1.
+
+
+## 464. Back and forth over a cell border swapped three cells' detail each crossing
+- **Area:** plan (Terrain LOD: the near terrain).
+- **What happened:** with the guard, standing, turning and walking had 0 flips, but walking back and forth over the cell border x = 0 flipped 6 cells a crossing: the near ring (3 x 3 cells at full detail) followed the camera's cell exactly, so three cells swapped between the near terrain's textures and their far colour at each crossing.
+- **Fix or workaround:** the near ring's centre follows the camera's cell only once the eye is 16 m past the centre cell's border (`update_near_centre`); at once after a cut and for a shot (the shot rule). The cells it keeps drawn are within the kept cells' 32 m margin, so their meshes exist; the scatter groups' detail follows the same centre.
+- **Then the road:** at 30 m/s past a cell's corner, a cell entered the centre's ring and left it 1.3 s later (2 flips on the road at both sizes). A cell drawn by the near terrain now stays drawn while it is kept (within the 32 m margin: `is_near_held_on`), so it leaves by the margin, not by the ring it entered by; under budget pressure `free_kept_near_cells` may still free it (one step to its far node, never back). One flip was left on one of two runs: a cell the road passes by its corner at 30 m/s came to full detail and left it 239 frames and 50 m later, a transition and not a flicker; the metric's flip now needs the eye within 32 m of where it was at the first change too (`FLIP_REACH`), which standing, turning and back-and-forth all are.
+- **Suggested real fix:** none.
+- Source: world_flicker.md 2.
+
+
+## 465. The start waited for the whole view, and windowed it counts frames at the display's rate
+- **Area:** plan (Assets: streaming at start).
+- **What happened:** the start drew frames until the whole view had streamed in (`settle_view_stream`, at most 4 000 frames). Windowed, each frame waits for a vblank; at 1080 the view never settled (entry 1), so the start ran its 4 000 frames: 27.8 s.
+- **Fix or workaround:** the start waits for what the player stands in: the near cells drawn, the near ring's scatter and statics, nothing drawn missing (the kept levels at least) (`settle_view_start`); the far terrain refines during play. Playable after 1.0 s of view (1.8 s from the program's start) at 1080 and 1440; the view whole at about 1.8 s of view. Guard off keeps the old start (the control: 29.6 s).
+- **Suggested real fix:** none.
+- Source: world_flicker.md 3.
+
+
+## 466. Backslashes in heredocs, again
+- **Area:** toolchain.
+- **What happened:** Python edits sent through the Bash tool's heredoc (`<<'PYEOF'`) turned `\\n` into a newline in two `@fmt` strings (FRICTION 18, 430 again).
+- **Fix or workaround:** edit scripts written as files, then run; the two lines fixed by hand.
+- **And:** editing `flicker.sh` while a run of it was going broke that run halfway (`syntax error near unexpected token`): bash reads a script as it runs it. Copy a test script before running it when you'll edit it meanwhile.
+- **Suggested real fix:** none for the engine.
+- Source: world_flicker.md 4.
+
+
+## 467. A unit's GPU cost is two numbers: as built and after compaction
+- **Area:** plan (Assets: budgets).
+- **What happened:** a node's mesh is accounted at its BLAS's build size (1.04 MiB with the far colour) until the BLAS is compacted a few frames later (0.69 MiB). The plan's costs must be stated (a measured running cost would make the plan, and shots, depend on what loaded before), and the as-built cost would waste a third of the budget.
+- **Fix or workaround:** `NODE_COST` is the compacted cost (0.75 MiB), `PLAN_HEADROOM` (32 MiB) covers nodes not compacted yet (the start's peak is 12 MB over its steady held set), and a unit over its as-built bound is counted (`cost_overruns`, 0 required).
+- **Suggested real fix:** `render::find_mesh_bytes` could report the compacted size it will have (the build gives a bound), or the renderer could say whether a mesh's BLAS is compacted yet.
+- Source: world_flicker.md 5.
+
+
+## 468. A bigger budget broke two of view_stream.sh's checks that assumed the cache was full from the start
+- **Area:** plan (Testing).
+- **What happened:** with the terrain's budget at 352 MiB, `view_stream road`'s leak check (the GPU total back at the outpost within 2 % of the start's) saw 305 MB grow to 325 MB, and `view_stream road controls`' eviction-off run peaked at 336 MB, under the new budget. Neither was a leak or a working control: at 256 MiB the cache was full when the start was primed, so it couldn't grow; at 352 it fills during the road, by design, and the shots' sites want less than 352.
+- **Fix or workaround:** the leak check compares the GPU total less the view's cache (its manager's resident bytes nobody holds: 305 MB at the start, 271 MB at the end); the eviction-off control runs at the old 288 MiB, under which the sites don't fit.
+- **Also seen that day:** windowed frame-time lines at their 2x-the-median limit failed by a hair (worst 14.2 and 14.8 ms against 14.0): scattered frames of two vblanks with nothing slow in them. The road run back to back with the guard and with the old behaviour (`--view-guard off`, 288 MiB) measured the same (worst 13.8 against 14.0 ms, 16 against 21 frames over 1.5x): the machine's, not the change's.
+- **Suggested real fix:** a leak check measures what is held, not what is resident; a control's input is chosen to fail by a margin that a budget change can't erase (state it beside the control).
+- Source: world_flicker.md 6.
+
 # Merged up to
 
-Topic-file entries up to these numbers are merged; append later ones as new numbered entries from 463.
+Topic-file entries up to these numbers are merged; append later ones as new numbered entries from 469.
 
 - `box3d.md`: 10
 - `components.md`: 14
@@ -3343,3 +3396,4 @@ Topic-file entries up to these numbers are merged; append later ones as new numb
 - `world_polish.md`: 11
 - `world_texpool.md`: 4
 - `world_manager.md`: 10
+- `world_flicker.md`: 6
