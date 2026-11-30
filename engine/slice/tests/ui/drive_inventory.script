@@ -1,0 +1,17 @@
+// The inventory opened and closed by widget path (tests/ui/drive.sh), from tests/state_start.delta
+// (the lantern held): the hint's "Tab items" opens it, its "Tab" closes it, its line read by path.
+//   bash engine/slice/run.sh --headless --state engine/slice/tests/state_start.delta --script engine/slice/tests/ui/drive_inventory.script
+step 10
+expect no_inventory
+expect no_ui inventory/title
+ui press hud/hint/inventory
+expect inventory
+expect ui_text inventory/title Inventory
+expect ui_count inventory/item_ 1
+ui text inventory/item_1
+expect ui_text inventory/item_1 Mara's lantern
+ui list
+ui press inventory/close
+expect no_inventory
+expect no_ui inventory/title
+step 5

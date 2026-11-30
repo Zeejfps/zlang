@@ -91,6 +91,9 @@ namespace app {
         watch_last: game::SimLevel,
         watch_worst: u8,
         watch_changes: u32,
+        // The game's UI the `ui` commands and `expect ui*` build frames of (ui_drive.ctx); null
+        // before the shell made it.
+        ui: ?UiHost,
     }
 
     // ---- reading
@@ -119,7 +122,7 @@ namespace app {
             file, lines = slice::empty(Line){}, at = 0, line = Line{ number = 0, text = "" }, active = Active::none, ticked = false,
             keys = Keys{ .. }, look_yaw = 0.0, look_pitch = 0.0, mark = null, measure = null, idle = null, memory_mark = null,
             mouse_yaw = 0.0, mouse_pitch = 0.0, mouse_paced = false, track = [data::NONE, data::NONE], frames_begin = null, frames_end = null, notice = data::NONE,
-            watch = data::NONE, watch_last = game::SimLevel::data_low, watch_worst = 0, watch_changes = 0,
+            watch = data::NONE, watch_last = game::SimLevel::data_low, watch_worst = 0, watch_changes = 0, ui = null,
         }
     }
 
@@ -681,6 +684,10 @@ namespace app {
         }
         if cmd == "anim" or cmd == "aim" or cmd == "pace" {
             try run_anim_line{ &io, &world, &run, line, words = words[..n] }
+            return Outcome::next
+        }
+        if cmd == "ui" {
+            try run_ui_line{ &io, world, &run, line, words = words[..n], scratch }
             return Outcome::next
         }
         if cmd == "expect" {

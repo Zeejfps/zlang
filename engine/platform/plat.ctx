@@ -125,12 +125,19 @@ namespace plat {
         input.drop_motion = true
     }
 
-    // Turns relative mode off: the cursor is free and shown again.
+    // Turns relative mode off: the cursor is free and shown again. `mouse_x` and `mouse_y` are
+    // where it is now, so a UI under it knows before it moves.
     fn release_mouse { mut sdl: sdl::Sdl, mut input: Input } -> ! {
         try set_relative_mouse{ &sdl, on = false }
         sdl::SDL_FlushEvent{ &sdl, kind = sdl::MOUSEMOTION }
         input.mouse_captured = false
         input.drop_motion = false
+        let mut x: i32 = 0
+        let mut y: i32 = 0
+        _ = sdl::SDL_GetMouseState{ &sdl, x = &x, y = &y }
+        input.mouse_x = x
+        input.mouse_y = y
+        input.mouse_moved = true
     }
 
     // ---- input
@@ -144,6 +151,7 @@ namespace plat {
         height: i32,
         mouse_dx: f32,                             // relative motion in pixels, summed
         mouse_dy: f32,
+        mouse_moved: bool,                         // the cursor's position changed (a motion or button event, or release_mouse)
         wheel: f32,
         pressed: [sdl::NUM_SCANCODES]bool,         // went down this frame (no repeats)
         buttons_pressed: u32,                      // bit (button - 1) for each mouse button that went down
@@ -155,6 +163,8 @@ namespace plat {
         // Kept across pumps (the rest starts empty each call):
         mouse_captured: bool,                      // relative mode, as capture_mouse / release_mouse set it
         drop_motion: bool,                         // the next motion event is a capture's warp: dropped
+        mouse_x: i32,                              // the cursor's last position in the window, device pixels
+        mouse_y: i32,                              // (y down); meaningful while the mouse is not captured
     }
 
     // Drains SDL's queue into `input`, which starts empty each call.
@@ -163,6 +173,7 @@ namespace plat {
         input.resized = false
         input.mouse_dx = 0.0
         input.mouse_dy = 0.0
+        input.mouse_moved = false
         input.wheel = 0.0
         input.buttons_pressed = 0
         input.buttons_released = 0
@@ -187,6 +198,9 @@ namespace plat {
                     }
                 }
                 mouse_motion{ x, y, dx, dy, buttons } => {
+                    input.mouse_x = x
+                    input.mouse_y = y
+                    input.mouse_moved = true
                     if input.drop_motion {
                         input.drop_motion = false
                     } else {
@@ -206,6 +220,11 @@ namespace plat {
                 minimized => { input.minimized = true }
                 restored => { input.restored = true }
                 mouse_button{ down, button, clicks, x, y } => {
+                    if x != input.mouse_x or y != input.mouse_y {
+                        input.mouse_x = x
+                        input.mouse_y = y
+                        input.mouse_moved = true
+                    }
                     if button >= 1 and button <= 32 {
                         let bit = @as(u32, 1) << @as(u32, button - 1)
                         if down { input.buttons_pressed = input.buttons_pressed | bit }

@@ -1,0 +1,289 @@
+// The script's `ui` commands and `expect ui*` lines (README.md, Script commands): the game's UI
+// driven by widget path and read back, the way an agent or a test sees it (engine/PLAN.md, LLM
+// access; ui/'s own test driver, ui/test/driver.ctx, is where the press's steps come from).
+//
+// Each command builds a UI frame from the World as it is (gui::build_screen: the HUD of the last
+// tick, alpha 1, no notice) and reads its nodes (`ui::find_node`, paths in engine/slice/ui/README.md).
+// The Screen needs no renderer, so headless the frames are built without a GPU, at --size, motion
+// off; in the window at its size, motion on. `ui press` is a pointer's press through the Ui's own
+// events (`ui::push_event`): the pointer to the widget's centre, the left button down, then up, a
+// frame after each; what the widgets did (gui::Actions) goes into the presses where the keys go
+// (add_actions), and one tick runs with them as its Input. So `ui press dialogue/choice_1` makes the
+// tick `press 1` makes. The UI never writes the World.
+
+use std::{Io, arena, fmt, io}
+
+namespace app {
+    // Where a script's UI frames are built: the shell's Screen, at the output's size (pixels),
+    // motion on or off.
+    struct UiHost { screen: *mut gui::Screen, width: u32, height: u32, motion: bool }
+
+    // One UI frame from the World now, `events` given to it first. What its widgets did.
+    fn build_ui { host: UiHost, world: game::World, scratch: *mut arena::Arena } -> !gui::Actions {
+        let mark = arena::mark{ heap = scratch.* }
+        let hud = try game::describe_hud{ world, heap = scratch }
+        let actions = gui::build_screen{ screen = host.screen, view = gui::View{
+            hud, toast = data::get_row{ table = world.now.toasts, id = world.session }, tick = game::find_tick{ world }, alpha = 1.0,
+            carrying = view::find_carried{ world } != null, width = host.width, height = host.height, motion = host.motion, ..
+        } }
+        arena::restore{ heap = scratch, to = mark }
+        return actions
+    }
+
+    // The two actions together: what either did.
+    fn join_actions { a: gui::Actions, b: gui::Actions } -> gui::Actions {
+        return gui::Actions{ choice = if b.choice != 0 { b.choice } else { a.choice }, toggle_inventory = a.toggle_inventory or b.toggle_inventory, back = a.back or b.back }
+    }
+
+    fn has_action { a: gui::Actions } -> bool { return a.choice != 0 or a.toggle_inventory or a.back }
+
+    // A line that failed on a widget: `script FILE:LINE: ui PATH: WHAT (line: ...)`.
+    fn fail_ui { mut io: Io, run: Runner, line: Line, path: []u8, what: []u8 } -> error(script_failed) {
+        say_where{ &io, run, line }
+        io::print_fmt{ &io, text = @fmt("ui {}: {} (line: {})\n", path, what, line.text) }
+        return script_failed{ line = line.number }
+    }
+
+    fn name_role { role: ui::Role } -> []u8 {
+        return match role {
+            label => "label", button => "button", image => "image", panel => "panel", row => "row", column => "column",
+            checkbox => "checkbox", slider => "slider", progress => "progress", separator => "separator", list => "list",
+            else => "other",
+        }
+    }
+
+    fn write_rect(E: error) { put: fmt::Put(E), r: ui::Rect } -> E! {
+        return @fmt(put, "[{} {} {} {}]", r.x, r.y, r.w, r.h)
+    }
+
+    // The node's flags as words after its rectangle: " selected" (a button under the pointer, the
+    // crosshair on a target), " pressed" (held), " disabled"; nothing for none.
+    fn write_flags(E: error) { put: fmt::Put(E), flags: u8 } -> E! {
+        if (flags & ui::NODE_SELECTED) != 0 { try @fmt(put, " selected") }
+        if (flags & ui::NODE_PRESSED) != 0 { try @fmt(put, " pressed") }
+        if (flags & ui::NODE_DISABLED) != 0 { try @fmt(put, " disabled") }
+    }
+
+    // Whether `path` starts with `prefix`.
+    fn has_prefix { path: []u8, prefix: []u8 } -> bool {
+        return path.len >= prefix.len and path[..prefix.len] == prefix
+    }
+
+    // ---- ui press / hover / list / text
+
+    fn run_ui_line { mut io: Io, world: game::World, mut run: Runner, line: Line, words: [][]u8, scratch: *mut arena::Arena } -> ! {
+        let n = words.len
+        if n < 2 { return fail_line{ &io, run, line, what = "usage: ui press|hover|text PATH | ui list [PREFIX]" } }
+        let host = run.ui ifnull { return fail_line{ &io, run, line, what = "no UI in this run" } }
+        let verb = words[1]
+        if verb == "list" {
+            if n > 3 { return fail_line{ &io, run, line, what = "usage: ui list [PREFIX]" } }
+            let prefix: []u8 = if n == 3 { words[2] } else { "" }
+            _ = try build_ui{ host, world, scratch }
+            let gui_ui = host.screen.ui
+            let tick = game::find_tick{ world }
+            let mut listed: u32 = 0
+            for i in 0..ui::get_node_count{ ui = gui_ui } {
+                let node = ui::get_node{ ui = gui_ui, index = i } ifnull { break }
+                if not has_prefix{ path = node.path, prefix } { continue }
+                io::print_fmt{ &io, text = @fmt("tick {}: ui {} {} {}{} \"{}\"\n", tick, node.path, name_role{ role = node.role }, write_rect{ r = node.rect, _ }, write_flags{ flags = node.flags, _ }, node.text) }
+                listed = listed + 1
+            }
+            io::print_fmt{ &io, text = @fmt("tick {}: ui list {}: {} nodes at {}x{}\n", tick, prefix, listed, host.width, host.height) }
+            return
+        }
+        if n != 3 { return fail_line{ &io, run, line, what = "usage: ui press|hover|text PATH" } }
+        let path = words[2]
+        if verb == "text" {
+            _ = try build_ui{ host, world, scratch }
+            let node = gui::find_node{ screen = host.screen.*, path } ifnull { return fail_ui{ &io, run, line, path, what = "no widget at this path is shown" } }
+            io::print_fmt{ &io, text = @fmt("tick {}: ui text {}: {}\n", game::find_tick{ world }, node.path, node.text) }
+            return
+        }
+        if verb == "hover" {
+            _ = try build_ui{ host, world, scratch }
+            let at = try find_ui_center{ &io, run, line, host, path }
+            _ = ui_test::move_pointer{ ui = &host.screen.ui, x = at.x, y = at.y }
+            _ = try build_ui{ host, world, scratch }
+            io::print_fmt{ &io, text = @fmt("tick {}: ui hover {} at ({}, {})\n", game::find_tick{ world }, path, at.x, at.y) }
+            return
+        }
+        if verb == "press" {
+            let actions = try press_ui{ &io, world, run, line, host, path, scratch }
+            let keys = run.keys
+            let mut presses = Presses{ .. }
+            add_actions{ &presses, actions }
+            run.active = Active::once{ input = take_input{ &run, keys, presses }, used = false, teleport = false }
+            io::print_fmt{ &io, text = @fmt("tick {}: ui press {}: choice {}, inventory {}, back {}\n", game::find_tick{ world }, path, actions.choice, actions.toggle_inventory, actions.back) }
+            return
+        }
+        return fail_line{ &io, run, line, what = "usage: ui press|hover|text PATH | ui list [PREFIX]" }
+    }
+
+    // The centre pixel of the widget at `path` in the last frame, which must be shown, enabled, a
+    // button, and on top there (nothing covers its centre: ui_test::find_center).
+    fn find_ui_center { mut io: Io, run: Runner, line: Line, host: UiHost, path: []u8 } -> !ui::Point {
+        let node = gui::find_node{ screen = host.screen.*, path } ifnull { return fail_ui{ &io, run, line, path, what = "no widget at this path is shown" } }
+        if (node.flags & ui::NODE_DISABLED) != 0 { return fail_ui{ &io, run, line, path, what = "the widget is disabled" } }
+        if node.role != ui::Role::button {
+            say_where{ &io, run, line }
+            io::print_fmt{ &io, text = @fmt("ui {}: not a pressable widget (a {}) (line: {})\n", path, name_role{ role = node.role }, line.text) }
+            return script_failed{ line = line.number }
+        }
+        return ui_test::find_center{ ui = host.screen.ui, path } ifnull { return fail_ui{ &io, run, line, path, what = "its centre is covered by another widget or off the screen" } }
+    }
+
+    // A pointer's press of the widget at `path`, as ui_test::click does it: a frame of the World as
+    // it is, then the pointer over the widget's centre and a frame (hovered), the left button down
+    // and a frame (pressed), up and a frame (clicked). What the widgets did over those frames.
+    fn press_ui { mut io: Io, world: game::World, run: Runner, line: Line, host: UiHost, path: []u8, scratch: *mut arena::Arena } -> !gui::Actions {
+        let mut actions = try build_ui{ host, world, scratch }
+        let at = try find_ui_center{ &io, run, line, host, path }
+        _ = ui_test::move_pointer{ ui = &host.screen.ui, x = at.x, y = at.y }
+        actions = join_actions{ a = actions, b = try build_ui{ host, world, scratch } }
+        if ui_test::find_center{ ui = host.screen.ui, path } == null { return fail_ui{ &io, run, line, path, what = "the widget went away under the pointer" } }
+        _ = ui_test::push_button{ ui = &host.screen.ui, button = 0, down = true, clicks = 1 }
+        actions = join_actions{ a = actions, b = try build_ui{ host, world, scratch } }
+        _ = ui_test::push_button{ ui = &host.screen.ui, button = 0, down = false, clicks = 1 }
+        actions = join_actions{ a = actions, b = try build_ui{ host, world, scratch } }
+        if not has_action{ a = actions } { return fail_ui{ &io, run, line, path, what = "pressed, it did nothing" } }
+        return actions
+    }
+
+    // ---- expect ui ...
+
+    // The `expect ui*` lines; false for any other expect.
+    fn check_ui_expect { mut io: Io, world: game::World, run: Runner, line: Line, words: [][]u8, scratch: *mut arena::Arena } -> !bool {
+        let what = words[1]
+        let n = words.len
+        let known = what == "ui" or what == "no_ui" or what == "ui_text" or what == "ui_count" or what == "ui_inside" or what == "ui_fits"
+        if not known { return false }
+        let host = run.ui ifnull { return fail_line{ &io, run, line, what = "no UI in this run" } }
+        if n < 3 { return fail_line{ &io, run, line, what = "usage: expect ui|no_ui|ui_inside|ui_fits PATH | ui_text PATH TEXT | ui_count PREFIX N" } }
+        let path = words[2]
+        _ = try build_ui{ host, world, scratch }
+        let gui_ui = host.screen.ui
+        if what == "ui_count" {
+            if n != 4 { return fail_line{ &io, run, line, what = "usage: expect ui_count PREFIX N" } }
+            let want = parse_i32{ s = words[3] } ifnull { return fail_line{ &io, run, line, what = "N is an integer" } }
+            let mut got: i32 = 0
+            for i in 0..ui::get_node_count{ ui = gui_ui } {
+                let node = ui::get_node{ ui = gui_ui, index = i } ifnull { break }
+                if has_prefix{ path = node.path, prefix = path } { got = got + 1 }
+            }
+            if got != want { return fail_expect_i{ &io, run, line, actual = got } }
+            return true
+        }
+        let found = ui::find_node{ ui = gui_ui, path }
+        if what == "no_ui" {
+            if n != 3 { return fail_line{ &io, run, line, what = "usage: expect no_ui PATH" } }
+            if found is some{ value = node } {
+                say_where{ &io, run, line }
+                io::print_fmt{ &io, text = @fmt("expect failed: {} (actual: shown at {}, \"{}\")\n", find_rest{ text = line.text, skip = 1 }, write_rect{ r = node.rect, _ }, node.text) }
+                return script_failed{ line = line.number }
+            }
+            return true
+        }
+        let node = found ifnull { return fail_expect_t{ &io, run, line, actual = "not shown" } }
+        if what == "ui" {
+            if n != 3 { return fail_line{ &io, run, line, what = "usage: expect ui PATH" } }
+            return true
+        }
+        if what == "ui_text" {
+            if n < 4 { return fail_line{ &io, run, line, what = "usage: expect ui_text PATH TEXT" } }
+            let want = find_rest{ text = line.text, skip = 3 }
+            if node.text != want {
+                say_where{ &io, run, line }
+                io::print_fmt{ &io, text = @fmt("expect failed: {} (actual \"{}\")\n", find_rest{ text = line.text, skip = 1 }, node.text) }
+                return script_failed{ line = line.number }
+            }
+            return true
+        }
+        if n != 3 { return fail_line{ &io, run, line, what = "usage: expect ui_inside|ui_fits PATH" } }
+        if what == "ui_inside" {
+            let problem = find_outside{ ui = gui_ui, node }
+            if problem.len > 0 {
+                say_where{ &io, run, line }
+                io::print_fmt{ &io, text = @fmt("expect failed: {} (actual {} {} at {}x{})\n", find_rest{ text = line.text, skip = 1 }, write_rect{ r = node.rect, _ }, problem, host.width, host.height) }
+                return script_failed{ line = line.number }
+            }
+            return true
+        }
+        let cut = find_cut_text{ ui = gui_ui, node }
+        if cut.len > 0 {
+            say_where{ &io, run, line }
+            io::print_fmt{ &io, text = @fmt("expect failed: {} (actual {}: \"{}\")\n", find_rest{ text = line.text, skip = 1 }, cut, node.text) }
+            return script_failed{ line = line.number }
+        }
+        return true
+    }
+
+    // ---- overflow, from the last frame's element tree
+    //
+    // ui/ has no public query for "is this node inside its panel" or "was this text cut": both are
+    // read from the frame's element tree (`ui.tree.elements`, solved by the layout and kept until the
+    // next begin_frame) and the text lines (`ui.layout.lines`). friction/ui_drive.md has the entry.
+
+    fn contains_rect { outer: ui::Rect, inner: ui::Rect } -> bool {
+        return inner.x >= outer.x and inner.y >= outer.y
+            and @as(i64, inner.x) + @as(i64, inner.w) <= @as(i64, outer.x) + @as(i64, outer.w)
+            and @as(i64, inner.y) + @as(i64, inner.h) <= @as(i64, outer.y) + @as(i64, outer.h)
+    }
+
+    fn get_element_rect { e: ui::tree::Element } -> ui::Rect { return ui::Rect{ x = e.x, y = e.y, w = e.w, h = e.h } }
+
+    // The index of the last element with `id` in the last frame's tree, or null.
+    fn find_element { ui: ui::Ui, id: ui::Id } -> ?u32 {
+        let mut found: ?u32 = null
+        for i in 0..@as(usize, ui.tree.count) { if ui.tree.elements[i].id == id { found = @as(u32, i) } }
+        return found
+    }
+
+    // Whether element `i` is element `top` or inside it.
+    fn is_inside_element { ui: ui::Ui, i: u32, top: u32 } -> bool {
+        let mut at = i
+        while at != ui::tree::NONE {
+            if at == top { return true }
+            at = ui.tree.elements[@as(usize, at)].parent
+        }
+        return false
+    }
+
+    // What is wrong with the node's place: "" when its rectangle has an area, lies inside the
+    // screen and inside the nearest panel around it (an element with a fill or a 9-slice).
+    fn find_outside { ui: ui::Ui, node: ui::Node } -> []u8 {
+        if node.rect.w <= 0 or node.rect.h <= 0 { return "has no area" }
+        if not contains_rect{ outer = ui::Rect{ x = 0, y = 0, w = ui.info.width, h = ui.info.height }, inner = node.rect } { return "is not inside the screen" }
+        let own = find_element{ ui, id = node.id } ifnull { return "has no element" }
+        let mut at = ui.tree.elements[@as(usize, own)].parent
+        while at != ui::tree::NONE {
+            let e = ui.tree.elements[@as(usize, at)]
+            if e.style.fill.a > 0 or e.nine != null {
+                if not contains_rect{ outer = get_element_rect{ e }, inner = node.rect } { return "is not inside its panel" }
+                return ""
+            }
+            at = e.parent
+        }
+        return ""
+    }
+
+    // What cut the node's text: "" when every text element in it shows all its text (no dots, no
+    // lost lines, no line wider than its room) and lies inside the node's rectangle.
+    fn find_cut_text { ui: ui::Ui, node: ui::Node } -> []u8 {
+        let own = find_element{ ui, id = node.id } ifnull { return "has no element" }
+        for i in @as(usize, own)..@as(usize, ui.tree.count) {
+            let e = ui.tree.elements[i]
+            if e.kind != ui::tree::Kind::text or not is_inside_element{ ui, i = @as(u32, i), top = own } { continue }
+            if e.dots { return "cut short with dots" }
+            if e.line_count == 0 { return "lost its lines" }
+            if e.wrap {
+                let last = ui.layout.lines[@as(usize, e.first_line + e.line_count - 1)]
+                if last.end < e.text.len { return "lost lines past its room" }
+            } else if e.content_w > e.w - e.padding.left - e.padding.right {
+                return "wider than its room"
+            }
+            if not contains_rect{ outer = node.rect, inner = get_element_rect{ e } } { return "spills out of the widget" }
+        }
+        return ""
+    }
+}

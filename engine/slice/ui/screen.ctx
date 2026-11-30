@@ -1,14 +1,19 @@
 // The game's UI (namespace gui; README.md): a `Screen` owns a ui::Ui, the font library with the
 // game's three faces, and the staged draw list the renderer draws as `render::Frame.ui`. Each drawn
 // frame, `draw_screen` builds the HUD (hud.ctx) from `game::Hud` and the few things the old HUD
-// read beside it, and stages it. The Screen needs no renderer: it draws no image of its own, and
-// its glyphs go to the renderer through the Staged's atlas.
+// read beside it, and stages it; `build_screen` builds without staging (a script's frames). The
+// Screen needs no renderer: it draws no image of its own, and its glyphs go to the renderer
+// through the Staged's atlas.
+//
+// Input: the frame's pointer events (device pixels) go in through `View.events`; what the widgets
+// did comes out as `Actions`, which the shell turns into the next tick's `game::Input` exactly
+// where the keys go (UI_STATUS.md, Decisions). The UI never writes the World.
 //
 // Units (engine/slice/UI_STATUS.md, Decisions): a logical unit is 1/720 of the output's height,
 // `FrameInfo.scale = height / 720`, so the layout is the same at every size and the text sizes in
 // hud.ctx (even numbers of units) are whole pixels at 720, 1080 and 1440 lines.
 
-use std::{Clock, Mem, alloc, arena, clock, mem}
+use std::{Clock, Mem, alloc, arena, clock, mem, slice}
 
 namespace gui {
     // The faces (engine/third_party/alegreya-5026800, VERSIONS.md), from the repository's root, as
@@ -46,11 +51,24 @@ namespace gui {
         unclean: u32,           // frames the Ui, its draw list or staging dropped something from, or reported a problem in
     }
 
+    // What the widgets did this frame, for the next tick's game::Input: a dialogue choice pressed
+    // (its number, 0 none: `Input.choice`), the inventory's button pressed (`toggle_inventory`),
+    // a leave pressed (`back`). No widget sets `back`: the dialogue has no leave button in its look
+    // (Esc leaves), and adding one is the restyle's (UI_STATUS.md, step 7); the field is the place
+    // such a widget reports to.
+    struct Actions { choice: i32 = 0, toggle_inventory: bool = false, back: bool = false }
+
+    // A drawn frame: the staged list (`render::Frame.ui`, valid until the next build) and what its
+    // widgets did.
+    struct Drawn { staged: *ui_stage::Staged, actions: Actions }
+
     // What a frame of the HUD is built from. `hud` is the view model (game::describe_hud); `toast`
     // the session's Toast row, whose ticks time the toast's fade; `tick` and `alpha` the game clock
     // (the frame's blend between the last tick and this one); `carrying` whether a light is carried
     // (the hint goes compact); `notice` a line over the middle of the screen ("" for none: the
-    // shell's "Click to play"); `width` and `height` the output in pixels.
+    // shell's "Click to play"); `width` and `height` the output in pixels; `events` the pointer's
+    // events since the last frame (device pixels, `ui::Event`); `motion` whether tweens run (off:
+    // every tween at its end, `ui::set_motion`: a settled shot and a script's frames headless).
     struct View {
         hud: game::Hud,
         toast: ?game::Toast = null,
@@ -58,6 +76,8 @@ namespace gui {
         carrying: bool = false,
         notice: []u8 = "",
         width: u32, height: u32,
+        events: []ui::Event = slice::empty(ui::Event){},
+        motion: bool = true,
     }
 
     // A Screen with the game's faces, in memory of its own. Fails when a face's file is missing or
@@ -99,29 +119,41 @@ namespace gui {
         mem::release{ &mem, pages }
     }
 
-    // Builds the HUD for `view` and stages it: the result is `render::Frame.ui`, valid until the
+    // Builds the HUD for `view` and stages it: `staged` is `render::Frame.ui`, valid until the
     // next call. The Ui's time is the game's, (tick + alpha) x TICK: a frame repeated at one game
     // time (a settled shot) is the same frame. The cost is `screen.last`.
-    fn draw_screen { mut screen: Screen, mut clock: Clock, view: View } -> *ui_stage::Staged {
+    fn draw_screen { mut screen: Screen, mut clock: Clock, view: View } -> Drawn {
         let t0 = clock::read_monotonic{ &clock }
-        let now = (@as(f64, view.tick) + @as(f64, view.alpha)) * @as(f64, game::TICK)
-        // The Ui adds each frame's dt to its time: a load goes back in time, which is no step.
-        let dt = if now > screen.time { @as(f32, now - screen.time) } else { 0.0 }
-        screen.time = now
-        let height = @max(view.height, 1)
-        ui::begin_frame{ ui = &screen.ui, frame = ui::FrameInfo{
-            width = @as(i32, view.width), height = @as(i32, height), scale = @as(f32, height) / LINES, dt,
-        } }
-        show_hud{ ui = &screen.ui, faces = screen.faces, view }
-        ui::end_frame{ ui = &screen.ui }
-        _ = ui::take_requests{ ui = &screen.ui }
+        let before = screen.unclean
+        let actions = build_screen{ &screen, view }
         let t1 = clock::read_monotonic{ &clock }
         ui_stage::stage{ out = &screen.staged, list = &screen.ui.draw, provider = ui_fonts::get_provider{ lib = &screen.lib } }
         let t2 = clock::read_monotonic{ &clock }
         let s = screen.ui.stats
-        if s.dropped != 0 or s.problems != 0 or screen.ui.draw.dropped != 0 or screen.staged.dropped != 0 { screen.unclean = screen.unclean + 1 }
+        if screen.staged.dropped != 0 and screen.unclean == before { screen.unclean = screen.unclean + 1 }
         screen.last = Sample{ build_ns = t1 - t0, stage_ns = t2 - t1, shapes = s.shapes, glyphs = screen.staged.glyph_count }
-        return &screen.staged
+        return Drawn{ staged = &screen.staged, actions }
+    }
+
+    // One frame of the HUD for `view`, not staged: its events pushed first, then the widgets,
+    // layout and emit. Its nodes are what `find_node` reads after. Returns what the widgets did.
+    fn build_screen { mut screen: Screen, view: View } -> Actions {
+        let now = (@as(f64, view.tick) + @as(f64, view.alpha)) * @as(f64, game::TICK)
+        // The Ui adds each frame's dt to its time: a load goes back in time, which is no step.
+        let dt = if now > screen.time { @as(f32, now - screen.time) } else { 0.0 }
+        screen.time = now
+        for event in view.events { _ = ui::push_event{ ui = &screen.ui, event } }
+        let height = @max(view.height, 1)
+        ui::set_motion{ ui = &screen.ui, on = view.motion }
+        ui::begin_frame{ ui = &screen.ui, frame = ui::FrameInfo{
+            width = @as(i32, view.width), height = @as(i32, height), scale = @as(f32, height) / LINES, dt,
+        } }
+        let actions = show_hud{ ui = &screen.ui, faces = screen.faces, view }
+        ui::end_frame{ ui = &screen.ui }
+        _ = ui::take_requests{ ui = &screen.ui }
+        let s = screen.ui.stats
+        if s.dropped != 0 or s.problems != 0 or screen.ui.draw.dropped != 0 { screen.unclean = screen.unclean + 1 }
+        return actions
     }
 
     fn add_sample { mut cost: Cost, sample: Sample } {

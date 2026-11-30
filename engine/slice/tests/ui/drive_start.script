@@ -1,0 +1,18 @@
+// The quest's start by widget path (tests/ui/drive.sh): beside Mara by `near`, talk, the three
+// offers read by path, the second pressed by path. drive.sh runs it again with `press 2` for the
+// `ui press` line (the same dump: the UI makes the key's input) and with `choice_1` (another dump).
+//   bash engine/slice/run.sh --headless --script engine/slice/tests/ui/drive_start.script
+step 5
+near mara 2
+step 5
+face mara
+step 1
+press e
+expect talking
+expect ui_count dialogue/choice 3
+expect ui_text dialogue/choice_1 I'll bring it back.
+expect ui_text dialogue/choice_2 What's down there?
+expect ui_text dialogue/choice_3 Not my problem.
+expect no_ui dialogue/choice_4
+ui press dialogue/choice_2
+step 10

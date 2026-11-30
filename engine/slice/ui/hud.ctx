@@ -9,7 +9,10 @@
 //   bottom       dialogue panel while talking, else the controls hint
 //   centre       the notice ("Click to play"), over everything
 //
-// Every piece is a node with a stable path and its text (README.md, Paths). Text straight over the
+// Every piece is a node with a stable path and its text (README.md, Paths). Three kinds of piece
+// are buttons the pointer presses (`ui::press`, answered from the last frame's regions): the
+// dialogue's choices (highlighted under the pointer), the hint's "Tab items" and the inventory's
+// "Tab"; what they did comes back as `Actions`. Text straight over the
 // world (location, clock, hint) is drawn twice, a dark copy a unit down and right under it: the
 // old HUD's drop shadow. Why twice and not `TextEffect`'s shadow: that is drawn by a distance-field
 // face only, and the Vulkan glyph shader has no distance-field branch; and a backing panel would
@@ -64,8 +67,22 @@ namespace gui {
     const HINT_COMPACT: []u8 = "WASD move  Shift run  Space jump  E use  Tab items"
     const CHOICE_NAMES: [9][]u8 = ["choice_1", "choice_2", "choice_3", "choice_4", "choice_5", "choice_6", "choice_7", "choice_8", "choice_9"]
 
-    fn show_hud { mut ui: ui::Ui, faces: Faces, view: View } {
+    // The choice row's fill under the pointer, and while the button is held.
+    const HOVER: f32 = 0.12
+    const HELD: f32 = 0.22
+
+    // How the HUD's buttons are pressed: the left button, no keyboard focus (the keys are the
+    // game's, not the Ui's).
+    const PRESS: ui::PressOpts = ui::PressOpts{ focusable = false, .. }
+
+    // The node flags of a button: hovered is NODE_SELECTED, held NODE_PRESSED.
+    fn find_button_flags { it: ui::Interaction } -> u8 {
+        return (if it.hovered { ui::NODE_SELECTED } else { 0 }) | (if it.held { ui::NODE_PRESSED } else { 0 })
+    }
+
+    fn show_hud { mut ui: ui::Ui, faces: Faces, view: View } -> Actions {
         let hud = view.hud
+        let mut actions = Actions{ .. }
         let top = ui::push_id{ &ui, name = "hud" }
         show_place{ &ui, faces, location = hud.location, clock = hud.clock }
         show_quest{ &ui, faces, title = hud.quest_title, objective = hud.objective }
@@ -73,12 +90,13 @@ namespace gui {
         if not hud.talking {
             show_crosshair{ &ui, on = hud.highlight != data::NONE }
             show_prompt{ &ui, faces, text = hud.prompt }
-            show_hint{ &ui, faces, compact = view.carrying }
+            if show_hint{ &ui, faces, compact = view.carrying } { actions.toggle_inventory = true }
         }
         ui::end{ &ui, scope = top }
-        if hud.talking { show_dialogue{ &ui, faces, speaker = hud.speaker, line = hud.line, choices = hud.choices } }
-        if hud.inventory_open { show_inventory{ &ui, faces, lines = hud.inventory } }
+        if hud.talking { actions.choice = show_dialogue{ &ui, faces, speaker = hud.speaker, line = hud.line, choices = hud.choices } }
+        if hud.inventory_open { if show_inventory{ &ui, faces, lines = hud.inventory } { actions.toggle_inventory = true } }
         if view.notice.len > 0 { show_notice{ &ui, faces, text = view.notice } }
+        return actions
     }
 
     // ---- the parts every piece is made of
@@ -287,22 +305,40 @@ namespace gui {
         ui::end{ &ui, scope = region }
     }
 
-    // ---- bottom, while no dialogue is open: the controls, keys in the accent colour
+    // ---- bottom, while no dialogue is open: the controls, keys in the accent colour. "Tab items"
+    // is a button (`hud/hint/inventory`): pressed, it toggles the inventory as Tab does. True when
+    // it was pressed this frame.
 
-    fn show_hint { mut ui: ui::Ui, faces: Faces, compact: bool } {
+    // The hint's entry that is a button: Tab.
+    const HINT_INVENTORY: usize = 4
+
+    fn show_hint { mut ui: ui::Ui, faces: Faces, compact: bool } -> bool {
         let n: usize = if compact { 5 } else { 7 }
         let region = begin_region{ &ui, align_x = if compact { ui::Align::start } else { ui::Align::center }, align_y = ui::Align::end, padding = ui::inset{ by = MARGIN } }
         let id = ui::make_id{ ui, name = "hint" }
         let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ gap = 18.0, .. } }
+        let scope = ui::push_id{ &ui, name = "hint" }
+        let mut pressed = false
         for i in 0..n {
-            let pair = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ gap = 5.0, .. } }
+            let button = i == HINT_INVENTORY
+            let pair_id = if button { ui::make_id{ ui, name = "inventory" } } else { ui::NO_ID }
+            let mut flags: u8 = 0
+            if button {
+                let it = ui::press{ &ui, id = pair_id, opts = PRESS }
+                pressed = it.clicked
+                flags = find_button_flags{ it }
+            }
+            let pair = ui::begin_element{ &ui, id = pair_id, axis = ui::Axis::row, box = ui::Box{ gap = 5.0, .. } }
             add_world_text{ &ui, text = HINT_KEYS[i], style = ui::TextStyle{ font = faces.bold, size = SMALL, color = fade{ c = ACCENT, k = 0.9 }, .. } }
             add_world_text{ &ui, text = HINT_LABELS[i], style = ui::TextStyle{ font = faces.body, size = SMALL, color = fade{ c = DIM, k = 0.9 }, .. } }
             ui::end{ &ui, scope = pair }
+            if button { ui::describe_text{ &ui, id = pair_id, role = ui::Role::button, label = "inventory", value = 0.0, flags, text = "Tab items" } }
         }
+        ui::end{ &ui, scope = scope }
         ui::end{ &ui, scope = row }
         ui::describe_text{ &ui, id, role = ui::Role::label, label = "hint", value = 0.0, flags = 0, text = if compact { HINT_COMPACT } else { HINT_TEXT } }
         ui::end{ &ui, scope = region }
+        return pressed
     }
 
     // ---- bottom, while talking: the speaker, the line wrapped, a divider, then the choices with
@@ -322,7 +358,8 @@ namespace gui {
         return KeyText{ key = "", rest = text }
     }
 
-    fn show_dialogue { mut ui: ui::Ui, faces: Faces, speaker: []u8, line: []u8, choices: [][]u8 } {
+    // The number of the choice pressed this frame, 0 for none.
+    fn show_dialogue { mut ui: ui::Ui, faces: Faces, speaker: []u8, line: []u8, choices: [][]u8 } -> i32 {
         let screen_w = @as(f32, ui.info.width) / ui::get_scale{ ui }
         let region = begin_region{ &ui, align_x = ui::Align::center, align_y = ui::Align::end, padding = ui::Insets{ left = MARGIN, right = MARGIN, top = MARGIN, bottom = MARGIN * 1.5 } }
         let scope = ui::push_id{ &ui, name = "dialogue" }
@@ -343,19 +380,25 @@ namespace gui {
         let space = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ top = 4.0, bottom = 4.0, .. }, .. } }
         add_divider{ &ui }
         ui::end{ &ui, scope = space }
+        let mut picked: i32 = 0
         for c at i in choices {
             if i >= CHOICE_NAMES.len { break }
             let split = split_number{ text = c }
             let id = ui::make_id{ ui, name = CHOICE_NAMES[i] }
-            let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 10.0, padding = ui::Insets{ top = 1.0, bottom = 1.0, .. }, .. } }
+            let it = ui::press{ &ui, id, opts = PRESS }
+            if it.clicked { picked = @as(i32, i + 1) }
+            let flags = find_button_flags{ it }
+            let shade = if it.held { fade{ c = ACCENT, k = HELD } } else if it.hovered { fade{ c = ACCENT, k = HOVER } } else { ui::Color{ a = 0, .. } }
+            let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 10.0, padding = ui::Insets{ top = 1.0, bottom = 1.0, .. }, fill = shade, .. } }
             if split.key.len > 0 { add_key_cap{ &ui, faces, key = split.key } }
             ui::add_text{ &ui, text = split.rest, style = ui::TextStyle{ font = faces.body, size = BODY, color = TEXT, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
             ui::end{ &ui, scope = row }
-            ui::describe_text{ &ui, id, role = ui::Role::button, label = CHOICE_NAMES[i], value = @as(f32, i + 1), flags = 0, text = split.rest }
+            ui::describe_text{ &ui, id, role = ui::Role::button, label = CHOICE_NAMES[i], value = @as(f32, i + 1), flags, text = split.rest }
         }
         ui::end{ &ui, scope = panel }
         ui::end{ &ui, scope = scope }
         ui::end{ &ui, scope = region }
+        return picked
     }
 
     // ---- left, centred (Tab): the inventory, a line a stack, counts right-aligned
@@ -388,7 +431,8 @@ namespace gui {
         return out[..len]
     }
 
-    fn show_inventory { mut ui: ui::Ui, faces: Faces, lines: [][]u8 } {
+    // "Tab" in the title row is the close button (`inventory/close`). True when it was pressed.
+    fn show_inventory { mut ui: ui::Ui, faces: Faces, lines: [][]u8 } -> bool {
         let region = begin_region{ &ui, align_x = ui::Align::start, align_y = ui::Align::center, padding = ui::inset{ by = MARGIN } }
         let scope = ui::push_id{ &ui, name = "inventory" }
         let panel = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = make_panel_box{
@@ -401,7 +445,12 @@ namespace gui {
         ui::end{ &ui, scope = t }
         ui::describe_text{ &ui, id = title_id, role = ui::Role::label, label = "title", value = 0.0, flags = 0, text = "Inventory" }
         add_spring{ &ui }
+        let close_id = ui::make_id{ ui, name = "close" }
+        let it = ui::press{ &ui, id = close_id, opts = PRESS }
+        let close = ui::begin_element{ &ui, id = close_id, axis = ui::Axis::row, box = ui::Box{ .. } }
         ui::add_text{ &ui, text = "Tab", style = ui::TextStyle{ font = faces.body, size = SMALL, color = DIM, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = close }
+        ui::describe_text{ &ui, id = close_id, role = ui::Role::button, label = "close", value = 0.0, flags = find_button_flags{ it }, text = "Tab" }
         ui::end{ &ui, scope = head }
         add_divider{ &ui }
         if lines.len == 0 {
@@ -430,6 +479,7 @@ namespace gui {
         ui::end{ &ui, scope = panel }
         ui::end{ &ui, scope = scope }
         ui::end{ &ui, scope = region }
+        return it.clicked
     }
 
     // ---- centre, over everything: the notice ("Click to play") on a panel
