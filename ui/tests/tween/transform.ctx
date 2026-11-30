@@ -420,3 +420,127 @@ fn survives_the_extremes { mut t: Test, mut mem: Mem } -> ! {
         @expect(&t, n.clean)
     }
 }
+
+// ---- a text's effect (emit::map_effect)
+//
+// The text "Banner" in the tests' font at 14, padded 10, inside an element with the transform
+// under test, its TextStyle's effect EFFECT_UNDER_TEST: an outline 2 wide, a glow 3.5 wide moved
+// (1.5, -2). At UI scale 1 a logical unit is a pixel, so untransformed the list holds these
+// numbers. Each check below was seen to fail with map_effect (ui/core/transform.ctx) broken for
+// its property alone: the outline, the glow, glow_x and glow_y each left unscaled, the outline's
+// and the glow's colour each left untinted, and every effect dropped when the map is nothing
+// (`if not m.moved { return TextEffect{ .. } }`); and the size check with map_text_size giving
+// back the size unscaled.
+
+const EFFECT_INK: ui::Color = ui::Color{ r = 236, g = 232, b = 220, a = 255 }
+const EFFECT_LINE: ui::Color = ui::Color{ r = 150, g = 30, b = 20, a = 255 }
+const EFFECT_GLOW: ui::Color = ui::Color{ r = 255, g = 180, b = 40, a = 220 }
+const EFFECT_UNDER_TEST: ui::TextEffect = ui::TextEffect{
+    outline = 2.0, outline_color = EFFECT_LINE, glow = 3.5, glow_color = EFFECT_GLOW, glow_x = 1.5, glow_y = -2.0,
+}
+
+fn show_effect_text { mut ui: ui::Ui, transform: ?ui::Transform } {
+    let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ padding = ui::inset{ by = 10.0 }, .. } }
+    let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ transform, .. } }
+    ui::add_text{ &ui, text = "Banner", box = ui::Box{ .. }, style = ui::TextStyle{ color = EFFECT_INK, effect = EFFECT_UNDER_TEST, .. } }
+    ui::end{ &ui, scope = el }
+    ui::end{ &ui, scope = col }
+}
+
+// What the frame's one text command holds; `found` false when it has none.
+struct TextSeen { found: bool = false, size: i32 = 0, color: ui::Color = ui::Color{ .. }, effect: ui::TextEffect = ui::TextEffect{ .. } }
+
+fn find_text { list: ui::DrawList } -> TextSeen {
+    for cmd in list.cmds[..@as(usize, list.count)] {
+        if cmd is text{ size, color, effect } { return TextSeen{ found = true, size, color, effect } }
+    }
+    return TextSeen{ .. }
+}
+
+// The text "Banner" drawn under `transform` at UI scale 1, after one frame; `clean` whether the
+// frame was.
+fn draw_effect_text { mut heap: arena::Arena, transform: ?ui::Transform } -> !EffectFrame {
+    let mut gui = try make_ui{ &heap, states = 16 }
+    let mut d = try make_tween_driver{ &heap, scale = 1.0 }
+    ui_test::step_frame{ &d, ui = &gui, show = show_effect_text{ transform, _ } }
+    return EffectFrame{ seen = find_text{ list = gui.draw }, clean = d.unclean == 0 }
+}
+
+struct EffectFrame { seen: TextSeen, clean: bool }
+
+// The same frame's draw list, as the dump.
+fn dump_effect_text { mut heap: arena::Arena, transform: ?ui::Transform, out: []mut u8 } -> ![]u8 {
+    let mut gui = try make_ui{ &heap, states = 16 }
+    let mut d = try make_tween_driver{ &heap, scale = 1.0 }
+    ui_test::step_frame{ &d, ui = &gui, show = show_effect_text{ transform, _ } }
+    let mut sink = ui_rec::make_sink{ bytes = out }
+    try ui_rec::write_list{ &sink, list = &gui.draw }
+    if sink.lost != 0 or d.unclean != 0 { return "lost or unclean" }
+    return ui_rec::get_text{ sink }
+}
+
+// Scaled 2 about its centre, the text is twice its size and its effect twice as wide and twice as
+// far: outline 4, glow 7 moved (3, -4), exactly (a doubled float is exact).
+#test
+fn doubles_a_text_effect_under_scale_2 { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let plain = try draw_effect_text{ &heap, transform = null }
+    let grown = try draw_effect_text{ &heap, transform = ui::Transform{ scale = 2.0, .. } }
+    // both frames are clean and draw the text
+    @require(&t, plain.clean and grown.clean and plain.seen.found and grown.seen.found)
+    let p = plain.seen
+    let g = grown.seen
+    // untransformed, the list holds the declared numbers (UI scale 1) and the text is 14 pixels
+    @expect(&t, p.effect == EFFECT_UNDER_TEST and p.size == 14)
+    // the text size doubles
+    @expect(&t, g.size == 28)
+    // the outline doubles
+    @expect(&t, g.effect.outline == 4.0)
+    // the glow doubles
+    @expect(&t, g.effect.glow == 7.0)
+    // the glow's offset doubles, across and down
+    @expect(&t, g.effect.glow_x == 3.0)
+    @expect(&t, g.effect.glow_y == -4.0)
+    // a scale moves no colour
+    @expect(&t, g.effect.outline_color == EFFECT_LINE and g.effect.glow_color == EFFECT_GLOW and g.color == EFFECT_INK)
+}
+
+// Tinted (255, 128, 0, 200), the effect's colours are tinted as the fill is, (c * t + 127) / 255 a
+// channel, and its widths and offset stay as declared.
+#test
+fn tints_a_text_effect { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let tint = ui::Color{ r = 255, g = 128, b = 0, a = 200 }
+    let tinted = try draw_effect_text{ &heap, transform = ui::Transform{ tint, .. } }
+    // the frame is clean and draws the text
+    @require(&t, tinted.clean and tinted.seen.found)
+    let e = tinted.seen.effect
+    // the outline's colour is tinted: (150, 15, 0, 200)
+    @expect(&t, e.outline_color == ui::tint_color{ c = EFFECT_LINE, tint } and e.outline_color == ui::Color{ r = 150, g = 15, b = 0, a = 200 })
+    // the glow's colour is tinted: (255, 90, 0, 173)
+    @expect(&t, e.glow_color == ui::tint_color{ c = EFFECT_GLOW, tint } and e.glow_color == ui::Color{ r = 255, g = 90, b = 0, a = 173 })
+    // the fill is tinted alike
+    @expect(&t, tinted.seen.color == ui::tint_color{ c = EFFECT_INK, tint })
+    // a tint moves no length
+    @expect(&t, e.outline == 2.0 and e.glow == 3.5 and e.glow_x == 1.5 and e.glow_y == -2.0 and tinted.seen.size == 14)
+}
+
+// A transform of nothing draws the effect text's bytes as none does,
+// and its effect is the declared one. The bytes check cannot be failed through map_effect alone:
+// with no transform and with one of nothing the map is the same nothing, so a broken map_effect
+// breaks both dumps alike; the declared-effect check is what catches that (every effect dropped
+// when the map is nothing failed it). The bytes check fails when an identity is mapped as a move
+// through a step that is not exact (the identity test above says which).
+#test
+fn keeps_a_text_effect_under_an_identity_transform { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let a = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 16384 }
+    let b = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 16384 }
+    let none = try dump_effect_text{ &heap, transform = null, out = a }
+    let same = try dump_effect_text{ &heap, transform = ui::Transform{ .. }, out = b }
+    // the dumps are byte for byte the same
+    @expect(&t, none != "lost or unclean" and same == none)
+    let seen = try draw_effect_text{ &heap, transform = ui::Transform{ .. } }
+    // under the identity, the effect is the declared one and the text 14 pixels
+    @expect(&t, seen.clean and seen.seen.found and seen.seen.effect == EFFECT_UNDER_TEST and seen.seen.size == 14)
+}
