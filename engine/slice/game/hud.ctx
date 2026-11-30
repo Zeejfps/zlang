@@ -97,13 +97,18 @@ namespace game {
     }
 
     // The title of the quest whose completion the toast announces: the toast is a message, and
-    // that message is a done stage's (content/quests). "" for any other toast, or none.
+    // that message is a done stage's after a stage the quest was under way at (one with an
+    // objective, not done: content/quests). The intro's lone done stage, a one-shot trigger whose
+    // message is guidance, is no completion. "" for any other toast, or none.
     fn find_completed { world: World } -> []u8 {
         let t = data::get_row{ table = world.now.toasts, id = world.session } ifnull { return "" }
         if t.kind != ToastKind::message { return "" }
         for q in list::items{ list = world.defs.quests } {
             for s in q.stages {
-                if s.done and s.message == t.subject { return q.title }
+                if not s.done or s.message != t.subject { continue }
+                for before in q.stages {
+                    if not before.done and before.stage < s.stage { return q.title }
+                }
             }
         }
         return ""

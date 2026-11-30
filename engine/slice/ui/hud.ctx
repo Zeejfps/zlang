@@ -24,7 +24,7 @@
 // a unit down and right under it: it is a coverage face, and a distance field's soft shadow is
 // drawn by a field face only (README.md, Look).
 
-use std::slice
+use std::{slice, math as libm}
 
 namespace gui {
     // ---- sizes, logical units (STYLE.md, Type and Spacing)
@@ -61,9 +61,22 @@ namespace gui {
     const ROW_HEIGHT: f32 = 26.0            // an inventory row, at least
     const RETICLE_OUT: f32 = 11.0           // the reticle corners' centres from the crosshair's
 
-    // The toast's fade, in ticks: in over its first 12, out over its last 45.
-    const TOAST_IN: f32 = 12.0
-    const TOAST_OUT: f32 = 45.0
+    // ---- motion (README.md, Look): seconds and units. What the World timestamps (the toast's and
+    // the banner's ticks) is sampled from tick + alpha; what only the view knows (a panel opened,
+    // a choice under the pointer) is a kept tween under its id. Motion off (a settled shot, a
+    // script's frames headless) puts each entrance at its end.
+
+    const TOAST_IN: f32 = 0.25              // the toast fades in and slides down this long
+    const TOAST_SLIDE: f32 = 12.0           // from this far up
+    const TOAST_OUT: f32 = 0.75             // and fades out over the last of its time
+    const BANNER_IN: f32 = 0.5              // the banner grows past its size and settles (back_out)
+    const BANNER_FROM: f32 = 0.6            // from this share of its size
+    const BANNER_FADE: f32 = 0.2            // fading in this long
+    const BREATH: f32 = 1.8                 // its glow breathes once in this long
+    const BREATH_LOW: f32 = 0.55            // to this share of its strength at the least
+    const OPEN_TIME: f32 = 0.22             // a panel opens (slides and fades in) this long
+    const OPEN_SLIDE: f32 = 16.0            // from this far down (the dialogue) or left (the inventory)
+    const HOVER_TIME: f32 = 0.12            // a choice's hovered frame and text colour come and go this long
 
     // ---- colours (STYLE.md, Palette): sRGB bytes, straight alpha
 
@@ -244,32 +257,46 @@ namespace gui {
         ui::end{ &ui, scope = region }
     }
 
-    // ---- top-centre: the toast on its frame, fading in over 12 ticks and out over its last 45:
-    // a pure function of its row's ticks and the frame's alpha
+    // ---- top-centre: the toast on its frame. It slides down and fades in from its row's `since`,
+    // and fades out before its `until`: sampled tweens of the game's time (tick + alpha), so a frame
+    // at one time is one picture. The entrance goes through the Ui (motion off: at its end); the
+    // fade-out does not, because it is the toast's own lifetime, not motion: a settled frame near
+    // the end shows it fading as the World says (`value` is the opacity).
 
-    // How shown the toast is, 0 to 1.
-    fn find_toast_fade { toast: game::Toast, tick: u64, alpha: f32 } -> f32 {
-        let now = @as(f32, tick) + alpha
-        let shown = (now - @as(f32, toast.since)) / TOAST_IN
-        let left = (@as(f32, toast.until) - now) / TOAST_OUT
-        return @clamp(@min(shown, left), 0.0, 1.0)
+    // A toast's times in seconds of game time: when it began and ends, and now.
+    struct ToastTimes { since: f64, until: f64, now: f64 }
+
+    fn find_toast_times { toast: game::Toast, tick: u64, alpha: f32 } -> ToastTimes {
+        let s = @as(f64, game::TICK)
+        return ToastTimes{ since = @as(f64, toast.since) * s, until = @as(f64, toast.until) * s, now = (@as(f64, tick) + @as(f64, alpha)) * s }
+    }
+
+    // How far the toast has faded out, 1 (not yet) to 0 (gone): a pure function of the times.
+    fn find_toast_left { times: ToastTimes } -> f32 {
+        return ui::tween::sample_f32{ tween = ui::Tween{ from = 1.0, to = 0.0, start = times.until - @as(f64, TOAST_OUT), duration = TOAST_OUT, ease = ui::Ease::quad_in, .. }, at = times.now }
     }
 
     fn show_toast { mut ui: ui::Ui, faces: Faces, art: Art, view: View } {
         let text = view.hud.toast
         if text.len == 0 { return }
         let toast = view.toast ifnull { return }
-        let k = find_toast_fade{ toast, tick = view.tick, alpha = view.alpha }
-        if k <= 0.0 { return }
+        let times = find_toast_times{ toast, tick = view.tick, alpha = view.alpha }
+        if times.now >= times.until { return }
         if view.hud.completed.len > 0 {
-            show_banner{ &ui, faces, art, text, title = view.hud.completed, k }
+            show_banner{ &ui, faces, art, text, title = view.hud.completed, times }
             return
         }
+        let shown = ui::sample_f32{ &ui, tween = ui::Tween{ from = 0.0, to = 1.0, start = times.since, duration = TOAST_IN, ease = ui::Ease::quad_out, .. }, at = times.now }
+        let slide = ui::sample_f32{ &ui, tween = ui::Tween{ from = -TOAST_SLIDE, to = 0.0, start = times.since, duration = TOAST_IN, ease = ui::Ease::cubic_out, .. }, at = times.now }
+        let k = shown * find_toast_left{ times }
+        if k <= 0.0 { return }
         let p = get_picture{ art, frame = Frame::toast }
         let screen_w = @as(f32, view.width) / ui::get_scale{ ui }
         let band = begin_band{ &ui, anchor = 0.0, centre = TOAST_CENTRE, reach = TOAST_CENTRE }
         let id = ui::make_id{ ui, name = "toast" }
-        let panel = ui::begin_element{ &ui, id, axis = ui::Axis::column, box = ui::Box{ padding = p.pad, nine = p.nine, opacity = k, .. } }
+        let panel = ui::begin_element{ &ui, id, axis = ui::Axis::column, box = ui::Box{
+            padding = p.pad, nine = p.nine, opacity = k, transform = ui::Transform{ y = slide, .. }, ..
+        } }
         ui::add_text{ &ui, text, style = ui::TextStyle{ font = faces.body, size = BODY, color = TEXT, wrap = true, align = ui::Align::center, .. },
             box = ui::Box{ width = ui::Size{ kind = ui::SizeKind::fit, max = screen_w * TOAST_SHARE, .. }, .. } }
         ui::end{ &ui, scope = panel }
@@ -280,9 +307,21 @@ namespace gui {
     // ---- top-centre, for a quest's completion: the `banner` plaque in place of the toast, "QUEST
     // COMPLETE" small over the quest's title large (the field face, outlined and glowing: STYLE.md,
     // Effects). Drawn at its picture's own height, never stretched down; its width follows the
-    // title. Its node is `hud/toast` with the toast's whole text.
+    // title. Its node is `hud/toast` with the toast's whole text. It grows from BANNER_FROM past
+    // its size and settles (back_out) as it fades in, and its glow breathes while it shows: all
+    // sampled from the toast's times, the breath only while motion is on (off: full strength).
 
-    fn show_banner { mut ui: ui::Ui, faces: Faces, art: Art, text: []u8, title: []u8, k: f32 } {
+    fn show_banner { mut ui: ui::Ui, faces: Faces, art: Art, text: []u8, title: []u8, times: ToastTimes } {
+        let shown = ui::sample_f32{ &ui, tween = ui::Tween{ from = 0.0, to = 1.0, start = times.since, duration = BANNER_FADE, ease = ui::Ease::quad_out, .. }, at = times.now }
+        let scale = ui::sample_f32{ &ui, tween = ui::Tween{ from = BANNER_FROM, to = 1.0, start = times.since, duration = BANNER_IN, ease = ui::Ease::back_out, .. }, at = times.now }
+        let k = shown * find_toast_left{ times }
+        if k <= 0.0 { return }
+        let mut breath: f32 = 1.0
+        if ui::has_motion{ ui } {
+            let phase = @as(f32, times.now - times.since) / BREATH
+            breath = BREATH_LOW + (1.0 - BREATH_LOW) * (0.5 + 0.5 * libm::cosf{ x = phase * 6.2831855 })
+            ui::set_animating{ &ui }
+        }
         let p = get_picture{ art, frame = Frame::banner }
         let width = @as(f32, p.nine.region.width) * p.nine.texel
         let height = @as(f32, p.nine.region.height) * p.nine.texel
@@ -295,14 +334,14 @@ namespace gui {
         let panel = ui::begin_element{ &ui, id, axis = ui::Axis::column, box = ui::Box{
             width = ui::Size{ kind = ui::SizeKind::fit, min = width, .. }, height = ui::fix{ size = height },
             padding = ui::Insets{ left = room, right = p.pad.right + BANNER_ROOM, top = BANNER_TITLE_TOP, .. },
-            align_x = ui::Align::center, nine = p.nine, opacity = k, ..
+            align_x = ui::Align::center, nine = p.nine, opacity = k, transform = ui::Transform{ scale, .. }, ..
         } }
         let label = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
             width = ui::take{ part = 1.0 }, place = ui::Place{ y = BANNER_LABEL_TOP, .. }, align_x = ui::Align::center, ..
         } }
         ui::add_text{ &ui, text = "QUEST COMPLETE", style = ui::TextStyle{ font = faces.title, size = LABEL, color = ACCENT, .. }, box = ui::Box{ .. } }
         ui::end{ &ui, scope = label }
-        ui::add_text{ &ui, text = title, style = ui::TextStyle{ font = faces.field, size = BANNER_TITLE, color = TITLE_INK, effect = make_banner_effect{ glow = 1.0 }, .. }, box = ui::Box{ .. } }
+        ui::add_text{ &ui, text = title, style = ui::TextStyle{ font = faces.field, size = BANNER_TITLE, color = TITLE_INK, effect = make_banner_effect{ glow = breath }, .. }, box = ui::Box{ .. } }
         ui::end{ &ui, scope = panel }
         ui::describe_text{ &ui, id, role = ui::Role::label, label = "toast", value = k, flags = 0, text }
         ui::end{ &ui, scope = band }
@@ -443,12 +482,14 @@ namespace gui {
         let p = get_picture{ art, frame = Frame::panel }
         let region = begin_region{ &ui, align_x = ui::Align::center, align_y = ui::Align::end, padding = ui::inset{ by = MARGIN } }
         let scope = ui::push_id{ &ui, name = "dialogue" }
+        // Opening: it slides up and fades in, a kept tween (only the view knows when it opened).
+        let open = ui::animate_f32{ &ui, id = ui::make_id{ ui, name = "open" }, target = 1.0, from = 0.0, duration = OPEN_TIME, ease = ui::Ease::cubic_out }
         // The panel's padding reaches CHOICE_OUT less far in than the pad, so the choice rows can;
         // the text column keeps the pad with CHOICE_OUT of its own.
         let panel = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{
             width = ui::fix{ size = @min(DIALOGUE_WIDTH, screen_w - MARGIN * 2.0) },
             padding = ui::Insets{ left = p.pad.left - CHOICE_OUT, top = p.pad.top, right = p.pad.right - CHOICE_OUT, bottom = p.pad.bottom },
-            nine = p.nine, ..
+            nine = p.nine, opacity = open, transform = ui::Transform{ y = (1.0 - open) * OPEN_SLIDE, .. }, ..
         } }
         let text_pad = ui::Insets{ left = CHOICE_OUT, right = CHOICE_OUT, .. }
         let speaker_id = ui::make_id{ ui, name = "speaker" }
@@ -480,18 +521,28 @@ namespace gui {
         return picked
     }
 
-    // A choice's row: its frame by its state (`choice_normal`, under the pointer `choice_hovered`,
-    // held `choice_pressed`), at least CHOICE_HEIGHT tall, the key cap at its left pad and the text
-    // wrapped beside it.
+    // A choice's row on `choice_normal`, at least CHOICE_HEIGHT tall, the key cap at its left pad
+    // and the text wrapped beside it. Under the pointer `choice_hovered` fades in over it and the
+    // text brightens, and both fade back when it leaves (kept tweens under the row's id); held,
+    // `choice_pressed` is over it at once.
     fn add_choice { mut ui: ui::Ui, faces: Faces, art: Art, id: ui::Id, it: ui::Interaction, key: []u8, text: []u8 } {
-        let frame = if it.held and it.hovered { Frame::choice_pressed } else if it.hovered { Frame::choice_hovered } else { Frame::choice_normal }
-        let p = get_picture{ art, frame }
+        let normal = get_picture{ art, frame = Frame::choice_normal }
+        let hover = ui::animate_f32{ &ui, id, target = if it.hovered { 1.0 } else { 0.0 }, from = null, duration = HOVER_TIME, ease = ui::Ease::quad_out }
+        let color = ui::animate_color{ &ui, id, target = if it.hovered { TEXT } else { CHOICE_TEXT }, from = null, duration = HOVER_TIME, ease = ui::Ease::quad_out }
+        let held = it.held and it.hovered
         let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
             width = ui::GROW, height = ui::Size{ kind = ui::SizeKind::fit, min = CHOICE_HEIGHT, .. },
-            padding = p.pad, gap = 9.0, align_y = ui::Align::center, nine = p.nine, ..
+            padding = normal.pad, gap = 9.0, align_y = ui::Align::center, nine = normal.nine, ..
         } }
+        if held or hover > 0.0 {
+            // Placed, so out of the flow: its `take` is the row's whole size, padding included.
+            let over = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+                width = ui::take{ part = 1.0 }, height = ui::take{ part = 1.0 }, place = ui::Place{ .. },
+                nine = get_nine{ art, frame = if held { Frame::choice_pressed } else { Frame::choice_hovered } }, opacity = if held { 1.0 } else { hover }, ..
+            } }
+            ui::end{ &ui, scope = over }
+        }
         if key.len > 0 { add_key_cap{ &ui, faces, art, key, id = ui::NO_ID } }
-        let color = if it.hovered { TEXT } else { CHOICE_TEXT }
         ui::add_text{ &ui, text, style = ui::TextStyle{ font = faces.body, size = BODY, color, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
         ui::end{ &ui, scope = row }
     }
@@ -550,10 +601,12 @@ namespace gui {
         let p = get_picture{ art, frame = Frame::panel }
         let region = begin_region{ &ui, align_x = ui::Align::start, align_y = ui::Align::center, padding = ui::inset{ by = MARGIN } }
         let scope = ui::push_id{ &ui, name = "inventory" }
+        // Opening: it slides in from the left and fades in, a kept tween.
+        let open = ui::animate_f32{ &ui, id = ui::make_id{ ui, name = "open" }, target = 1.0, from = 0.0, duration = OPEN_TIME, ease = ui::Ease::cubic_out }
         let panel = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{
             width = ui::fix{ size = INVENTORY_WIDTH },
             padding = ui::Insets{ left = p.pad.left - DIVIDER_OUT, top = p.pad.top, right = p.pad.right - DIVIDER_OUT, bottom = p.pad.bottom },
-            nine = p.nine, ..
+            nine = p.nine, opacity = open, transform = ui::Transform{ x = -(1.0 - open) * OPEN_SLIDE, .. }, ..
         } }
         let text_pad = ui::Insets{ left = DIVIDER_OUT, right = DIVIDER_OUT, .. }
         let head = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, padding = text_pad, align_y = ui::Align::center, .. } }
