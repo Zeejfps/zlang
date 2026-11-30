@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Compiles the shaders to SPIR-V in engine/shaders/spv (git-ignored):
-#   engine/shaders/NAME.slang      -> spv/NAME.STAGE.spv       (the post and HUD passes)
+#   engine/shaders/NAME.slang      -> spv/NAME.STAGE.spv       (the post and UI passes)
 #   engine/shaders/vis/NAME.slang  -> spv/vis/NAME.STAGE.spv   (the visibility pipeline's passes)
 # by entry point: vs_main -> vert, fs_main -> frag, cs_main -> comp, ts_main -> task
 # (amplification), ms_main -> mesh.

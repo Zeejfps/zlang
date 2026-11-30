@@ -6,7 +6,7 @@
 //   per frame: let frame = try view::build_frame{ world = w, assets, land, alpha, look, size, scratch = &frame_arena }
 //              try render::draw_frame{ &r, frame }; arena::reset{ &frame_arena }
 
-use std::{arena, list, math as libm, slice}
+use std::{arena, list, math as libm}
 
 namespace view {
     // Mouse motion not yet consumed by a tick, so looking around is smooth at any frame rate.
@@ -87,8 +87,6 @@ namespace view {
             instances = try list::take{ list = &instances },
             lights = try list::take{ list = &lights },
             palettes = try list::take{ list = &palettes },
-            // The HUD is the shell's UI (engine/slice/ui, gui), drawn as render::Frame.ui.
-            hud = slice::empty(render::HudItem){},
             viewmodel = render::Viewmodel{ fov_y = VIEWMODEL_FOV_Y, depth_scale = VIEWMODEL_DEPTH },
             interiors = try find_interiors{ world, scratch },
             ..

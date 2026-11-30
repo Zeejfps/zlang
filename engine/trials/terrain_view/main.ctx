@@ -295,7 +295,7 @@ fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, gpu: render::G
             camera = render::Camera{ pos = fly.pos, rot = render::look_rotation{ yaw = fly.yaw, pitch = fly.pitch }, fov_y = 1.0, near = 0.1, far = 2000.0 },
             sun = look.sun, fog = look.fog,
             exposure = look.exposure,
-            instances = list::items{ list = instances }, lights = slice::empty(render::PointLight){}, hud = slice::empty(render::HudItem){},
+            instances = list::items{ list = instances }, lights = slice::empty(render::PointLight){},
             ..
         }
         try render::draw_frame{ &r, frame }

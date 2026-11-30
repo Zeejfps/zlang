@@ -230,13 +230,13 @@ fn print_times { mut io: Io, totals: render::PassTotals } {
     io::print_fmt{ &io, text = @fmt("ui_demo: ui pass {:.4} ms (mean of {} frames), frame {:.4} ms\n", ui_ms, ui_frames, frame_ms) }
 }
 
-// The 3D frame under the UI: no instances, lights or HUD items; the camera and sun as any.
+// The 3D frame under the UI: no instances or lights; the camera and sun as any.
 fn make_frame { staged: *ui_stage::Staged } -> render::Frame {
     return render::Frame{
         camera = render::Camera{ pos = world::make_pos{ cx = 0, cy = 0, x = 0.0, y = 0.0, z = 2.0 }, rot = render::look_rotation{ yaw = 0.0, pitch = 0.0 }, .. },
         sun = render::Sun{ direction = math::Vec3{ x = 0.3, y = 0.2, z = 0.9 }, color = render::Color{ r = 1.0, g = 1.0, b = 1.0, a = 1.0 }, .. },
         fog = render::Fog{ color = render::Color{ r = 0.5, g = 0.5, b = 0.5, a = 1.0 }, .. },
-        instances = slice::empty(render::Instance){}, lights = slice::empty(render::PointLight){}, hud = slice::empty(render::HudItem){},
+        instances = slice::empty(render::Instance){}, lights = slice::empty(render::PointLight){},
         ui = staged, ..
     }
 }

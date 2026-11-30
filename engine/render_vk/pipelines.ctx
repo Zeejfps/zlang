@@ -1,14 +1,13 @@
-// Shader modules from the compiled SPIR-V, and the graphics pipelines of the post and HUD passes
-// with their descriptor set (the visibility pipeline's passes have their own: vis/vis.ctx; the UI
+// Shader modules from the compiled SPIR-V, and the graphics pipeline of the post pass with its
+// descriptor set (the visibility pipeline's passes have their own: vis/vis.ctx; the UI
 // pass makes its pipelines here too, with its own layout and vertex input: ui.ctx).
 //
-// The post and HUD passes' descriptor set 0 (engine/shaders/common.slang's bindings):
+// The post pass's descriptor set 0 (engine/shaders/common.slang's bindings):
 //   0  uniform buffer   rvk::Globals           (per frame in flight)
 //   3  sampled image    `hdr`, the frame's linear picture, read by the tonemap pass
-//   6  sampled image    the HUD font atlas (R8), read by the HUD pass with Load
 // Bindings 1 and 2 (the instance and cell tables) are only the visibility set's; 4 and 5 held the
-// removed forward renderer's shadow atlas. The live bindings keep their numbers (PIPELINE.md,
-// Scene on the GPU). No push constants.
+// removed forward renderer's shadow atlas; 6 held the removed HUD pass's font atlas and is free.
+// The live bindings keep their numbers (PIPELINE.md, Scene on the GPU). No push constants.
 
 use std::{Fs, alloc, fs, heap, slice}
 
@@ -16,13 +15,12 @@ namespace rvk {
     error shader_unreadable{ path: []u8 }
     error shader_not_spirv{ name: []u8 }
 
-    const BINDINGS: u32 = 3
+    const BINDINGS: u32 = 2
 
     struct Pipelines {
         set_layout: u64 = 0,
         layout: u64 = 0,
         tonemap: u64 = 0,
-        hud: u64 = 0,
     }
 
     // `dir`/`name`, in `into`.
@@ -57,10 +55,9 @@ namespace rvk {
 
     fn create_layouts { mut vkc: vk::Vk, d: *Device, mut p: Pipelines } -> ! {
         let all = vk::SHADER_STAGE_VERTEX | vk::SHADER_STAGE_FRAGMENT
-        let bindings: [3]vk::DescriptorSetLayoutBinding = [
+        let bindings: [2]vk::DescriptorSetLayoutBinding = [
             vk::DescriptorSetLayoutBinding{ binding = 0, descriptor_type = vk::DESCRIPTOR_TYPE_UNIFORM_BUFFER, stage_flags = all, .. },
             vk::DescriptorSetLayoutBinding{ binding = 3, descriptor_type = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, stage_flags = all, .. },
-            vk::DescriptorSetLayoutBinding{ binding = 6, descriptor_type = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, stage_flags = all, .. },
         ]
         let sinfo = vk::DescriptorSetLayoutCreateInfo{ binding_count = BINDINGS, bindings = &bindings[0], .. }
         try vk::check{ call = "vkCreateDescriptorSetLayout", result = vk::vkCreateDescriptorSetLayout{ vk = &vkc, device = d.device, create_info = &sinfo, allocator = null, layout = &p.set_layout } }
@@ -68,17 +65,13 @@ namespace rvk {
         try vk::check{ call = "vkCreatePipelineLayout", result = vk::vkCreatePipelineLayout{ vk = &vkc, device = d.device, create_info = &linfo, allocator = null, layout = &p.layout } }
     }
 
-    // A pipeline's vertex input: none (a fullscreen triangle from the vertex index), or the HUD's
-    // vertices (hud.ctx's HudVertex).
-    enum VertexKind: u8 { none, hud }
-
     // What differs between the passes' pipelines: each draws into one colour target, no depth.
     struct PipelineDesc {
         vs: u64,
         fs: u64,
         color_format: i32,
-        vertices: VertexKind = VertexKind::none,
-        // A vertex input of the caller's (the UI pass's instanced kinds, ui.ctx) instead of `vertices`'s.
+        // The vertex input: none (a fullscreen triangle from the vertex index), or the caller's (the
+        // UI pass's instanced kinds, ui.ctx).
         input: ?*vk::PipelineVertexInputStateCreateInfo = null,
         blend: bool = false,                       // premultiplied by alpha: src alpha, 1 - src alpha
         additive: bool = false,                    // with `blend`: the colour's destination factor 1 (the UI's additive images)
@@ -89,19 +82,7 @@ namespace rvk {
             vk::PipelineShaderStageCreateInfo{ stage = vk::SHADER_STAGE_VERTEX, module = desc.vs, name = "vs_main", .. },
             vk::PipelineShaderStageCreateInfo{ stage = vk::SHADER_STAGE_FRAGMENT, module = desc.fs, name = "fs_main", .. },
         ]
-        let hud_binding = vk::VertexInputBindingDescription{ binding = 0, stride = @as(u32, @size_of(HudVertex)), .. }
-        let hud_attributes: [3]vk::VertexInputAttributeDescription = [
-            vk::VertexInputAttributeDescription{ location = 0, format = vk::FORMAT_R32G32_SFLOAT, offset = @as(u32, @offset_of(HudVertex, x)), .. },
-            vk::VertexInputAttributeDescription{ location = 1, format = vk::FORMAT_R32G32_SFLOAT, offset = @as(u32, @offset_of(HudVertex, u)), .. },
-            vk::VertexInputAttributeDescription{ location = 2, format = vk::FORMAT_R8G8B8A8_UNORM, offset = @as(u32, @offset_of(HudVertex, color)), .. },
-        ]
-        let mut vertex_input = match desc.vertices {
-            hud => vk::PipelineVertexInputStateCreateInfo{
-                vertex_binding_description_count = 1, vertex_binding_descriptions = &hud_binding,
-                vertex_attribute_description_count = 3, vertex_attribute_descriptions = &hud_attributes[0], ..
-            },
-            none => vk::PipelineVertexInputStateCreateInfo{ .. },
-        }
+        let mut vertex_input = vk::PipelineVertexInputStateCreateInfo{ .. }
         if let given = desc.input { vertex_input = given.* }
         let assembly = vk::PipelineInputAssemblyStateCreateInfo{ .. }
         let viewport = vk::PipelineViewportStateCreateInfo{ .. }
@@ -136,12 +117,12 @@ namespace rvk {
         return pipeline
     }
 
-    // The layouts and the post and HUD pipelines, from the .spv files in `dir`.
+    // The layouts and the post pipeline, from the .spv files in `dir`.
     fn create_pipelines { mut vkc: vk::Vk, mut fs: Fs, mut heap: heap::Heap, d: *Device, dir: []u8 } -> !Pipelines {
         let mut p = Pipelines{ .. }
         try create_layouts{ &vkc, d, &p }
-        let names: [4][]u8 = ["tonemap.vert.spv", "tonemap.frag.spv", "hud.vert.spv", "hud.frag.spv"]
-        let mut modules: [4]u64
+        let names: [2][]u8 = ["tonemap.vert.spv", "tonemap.frag.spv"]
+        let mut modules: [2]u64
         defer for m in modules { if m != 0 { vk::vkDestroyShaderModule{ vk = &vkc, device = d.device, module = m, allocator = null } } }
         for name at i in names {
             modules[i] = try load_shader{ &vkc, &fs, &heap, d, dir, name }
@@ -149,16 +130,11 @@ namespace rvk {
         p.tonemap = try create_pipeline{ &vkc, d, layout = p.layout, desc = PipelineDesc{
             vs = modules[0], fs = modules[1], color_format = LDR_FORMAT, ..
         } }
-        p.hud = try create_pipeline{ &vkc, d, layout = p.layout, desc = PipelineDesc{
-            vs = modules[2], fs = modules[3], color_format = LDR_FORMAT, vertices = VertexKind::hud, blend = true, ..
-        } }
         return p
     }
 
     fn destroy_pipelines { mut vkc: vk::Vk, d: *Device, p: Pipelines } {
-        for pl in [p.tonemap, p.hud] {
-            if pl != 0 { vk::vkDestroyPipeline{ vk = &vkc, device = d.device, pipeline = pl, allocator = null } }
-        }
+        if p.tonemap != 0 { vk::vkDestroyPipeline{ vk = &vkc, device = d.device, pipeline = p.tonemap, allocator = null } }
         if p.layout != 0 { vk::vkDestroyPipelineLayout{ vk = &vkc, device = d.device, layout = p.layout, allocator = null } }
         if p.set_layout != 0 { vk::vkDestroyDescriptorSetLayout{ vk = &vkc, device = d.device, layout = p.set_layout, allocator = null } }
     }

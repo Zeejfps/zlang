@@ -7,7 +7,7 @@
 // fine shadow near the camera) and a tall post (26 m, behind the camera) whose shadow runs 33 m, across the
 // ground in front of it. The camera looks north and down at them from 4 m up: the ground lit and
 // shadowed, the casters' sunlit faces, faces turned from the sun, and the horizon. No lights, fog,
-// HUD or viewmodel. The default sun puts every face at least 0.1 from grazing (|n . sun|), so a
+// panel or viewmodel. The default sun puts every face at least 0.1 from grazing (|n . sun|), so a
 // turn of a degree or two changes no face's class: --check-sun-skew measures the shadows.
 // --check-sun-shadow (with --debug-view sun_shadow and --shot FILE, headless) classes each pixel
 // of the shot by its colour (lighting.slang's sun_shadow view: lit and sky light grey, shadowed
