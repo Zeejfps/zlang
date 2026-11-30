@@ -691,8 +691,12 @@ namespace ui_stage {
         fill: u32, color_top: u32, color_right: u32, color_bottom: u32, color_left: u32,
         clip: u32,
     }
-    // canvas_glyph: i_rect, i_atlasUV (u, v, w, h), i_color, i_clipIndex, i_rotation.
-    struct GlyphInstance { x: f32, y: f32, w: f32, h: f32, u: f32, v: f32, uw: f32, vh: f32, color: u32, clip: u32, angle: f32 }
+    // canvas_glyph: i_rect, i_atlasUV (u, v, w, h), i_color, i_clipIndex, i_rotation; then a distance-field
+    // glyph's i_field (field, outline, glow), i_glowOffset, i_outlineColor, i_glowColor, all 0 for coverage (section 2.7).
+    struct GlyphInstance {
+        x: f32, y: f32, w: f32, h: f32, u: f32, v: f32, uw: f32, vh: f32, color: u32, clip: u32, angle: f32,
+        field: f32 = 0.0, outline: f32 = 0.0, glow: f32 = 0.0, glow_x: f32 = 0.0, glow_y: f32 = 0.0, outline_color: u32 = 0, glow_color: u32 = 0,
+    }
     // canvas_image: i_rect, i_srcUV (u, v, w, h), i_tint, i_clipIndex, i_rotation, i_cornerRadius (tl, tr, br, bl).
     struct ImageInstance {
         x: f32, y: f32, w: f32, h: f32, u: f32, v: f32, uw: f32, vh: f32, tint: u32, clip: u32, angle: f32,
@@ -811,6 +815,7 @@ Deliberate changes, each with its reason:
 | `canvas_rect.frag` flips `gl_FragCoord.y` under `#ifdef VULKAN` | Vulkan counts `gl_FragCoord.y` from the top; the shader assumes the bottom. | Same probe. |
 | Explicit `layout(location = N)` on the values passed from vertex to fragment shader | SPIR-V matches them by location. The probe relied on `glslc` numbering them in declaration order, which holds today but is fragile. | Design intent. |
 | Additive blend is a state of the draw | ZGF has one blend mode. kotor's art needs additive. No shader changes. | Design intent. |
+| `canvas_glyph` gains a distance-field branch (fill, outline and glow in one pass) and four instance attributes, each section marked `distance field (ui)` | Titles and banners whose size and glow animate (section 2.7, "Distance fields"). A glyph whose `field` is 0 takes the old path, unchanged. | `ui/tests/shots`: every coverage picture is the same, and `sdf.ctx` draws the new branch. |
 | The shadow shader is not ported | Section 1.2. | |
 
 `ui/tools/build_shaders` (a script) validates each file as OpenGL GLSL, compiles it to SPIR-V with
@@ -925,6 +930,100 @@ namespace ui_fonts {
   of three C structs. Their offsets depend on the size of C's `long` (4 bytes on Windows, 8 elsewhere),
   so the mirrors are per platform, chosen in `build.ctx` as kotor chooses its backend directory. The
   probe's offsets came from a C program compiled against the installed headers.
+
+**Distance fields: the second provider.** Two kinds of outline face live side by side behind the one
+`TextProvider` seam. A **coverage** face (above) is hinted and rasterised at each size: the sharpest
+text below about 16 pixels, and what every widget uses. A **distance-field** (SDF) face is for large,
+animated, outlined or glowing text, a game's titles and banners: one atlas entry a glyph for every
+size. Its fields are FreeType's own (`FT_RENDER_MODE_SDF`, since 2.11): no new library.
+
+```
+namespace ui_fonts {
+    struct SdfOpts { pixels: u32 = 64, spread: u32 = 16 }       // the size a field is made at; its reach each side, in those pixels
+    fn add_sdf_face_file { mut lib: Library, path: []u8, index: u32, sdf: SdfOpts } -> !Face    // bad_field when out of range
+    fn add_sdf_face { mut lib: Library, data: []u8, index: u32, sdf: SdfOpts } -> !Face
+    fn is_sdf_face { lib: Library, face: Face } -> bool
+}
+namespace ui {
+    struct GlyphBitmap { pixels: []mut u8, width: u32, height: u32, left: i32, top: i32, field: u32 = 0, spread: f32 = 0.0 }
+    struct TextEffect {                                          // pixels in the list, logical units in a TextStyle
+        outline: f32 = 0.0, outline_color: Color = Color{ a = 0, .. },
+        glow: f32 = 0.0, glow_color: Color = Color{ a = 0, .. }, glow_x: f32 = 0.0, glow_y: f32 = 0.0,    // offset y down
+    }
+    // Cmd::text gains `effect: TextEffect`; TextStyle gains `effect` (default: none).
+    fn paint_text_effect { mut ui: Ui, font: Font, size: i32, x: i32, y: i32, text: []u8, color: Color, effect: TextEffect }
+    namespace draw { fn add_text_effect { mut list: DrawList, font: Font, size: i32, x: i32, y: i32, text: []u8, color: Color, clip: u16, effect: TextEffect } }
+}
+```
+
+- **The face.** A face added as a field is shaped by HarfBuzz and measured exactly as the same file
+  added as a coverage face: at the text's size, with the same sized variants, so the same text lays
+  out the same through either (`ui/tests/fonts/sdf.ctx` checks glyphs, advances, offsets, clusters,
+  line metrics and measured widths equal at 11 to 96 pixels). Only rasterising differs: a glyph of a
+  field face is loaded unhinted (`FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP`) at `SdfOpts.pixels` and
+  rendered with `FT_Render_Glyph(FT_RENDER_MODE_SDF)` after setting the `sdf` module's `spread`
+  property (one for the library, so it is set before each field). A `Shaped` of a field face names
+  the sized variant at `SdfOpts.pixels` whatever size it was shaped at, so the staged level's glyph
+  cache, keyed by (sized face, glyph) as before, holds one entry a glyph: the cache key needs no new
+  part. The ink differs from the hinted coverage glyph's by what hinting moves: measured on Segoe UI,
+  a field's distances are within 0.25 pixels of the bar the coverage bitmap of 'I' gives (mean 0.02),
+  and 'H' at 48 pixels has its ink edges within 0.41 pixels of the coverage glyph's (its top, hinted
+  onto a row).
+- **Where the "it is a field" flag travels: in the bitmap.** `rasterize` says what it made
+  (`GlyphBitmap.field`, the size; `spread`), the cache entry keeps it, and the staged glyph's `field`
+  (its reach in pixels, 0 for coverage) tells the shader. So it is a property of the glyph, not of the
+  font or the text: a field face's fallback faces stay coverage or fields as they were added, one text
+  mixes both, `FontDef` and the core are unchanged, and a provider that is not ui_fonts can make
+  fields by filling two fields of the bitmap.
+- **Where the look travels: in the text command.** `Cmd::text` carries a `TextEffect` (an outline:
+  width and colour; a glow or soft shadow: radius, colour, offset), so it is chosen per text and per
+  frame without registering another font, and animates by changing a number. Considered and refused:
+  the effect in the face or `FontDef` (a font a look, which cannot animate); a side table of effects
+  indexed from the command (a second table to size, fill and dump for a value the command has room
+  for: the image variant is larger, so `Cmd` did not grow). A union variant's field cannot have a
+  default, so the four places that build a `Cmd::text` name it (`TextEffect{ .. }`). Emit fades the
+  effect's colours with the element's opacity, and draws a text whose fill is clear when its effect
+  has ink. Coverage glyphs and glyph tables ignore the effect: they draw the fill alone.
+- **Staging.** A field made at `field` pixels is drawn at `k = size / field`: its quad is the
+  field's bitmap times k, its bearings times k, from the pixel the pen rounds to on the baseline, as a
+  coverage glyph's bitmap is put, so the two faces give a glyph the same origin. That quad is the one
+  not on whole pixels: the field is resampled, not shown texel for pixel. Its reach is `spread * k`
+  pixels, and the effect is held to it when staged (the outline first, then the glow's offset, then its
+  radius), so a glow fades out inside the quad and never ends at its edge. A text with an effect is
+  staged in two passes: first its field glyphs with the effect and a clear fill, then every glyph's
+  fill; one pass a glyph would draw a glyph's outline or glow over the fill of the glyph before it
+  wherever glyphs sit closer than their effect reaches. Fields share the one R8 atlas with coverage:
+  it is already linearly filtered, and a coverage glyph, put texel for pixel, samples the same.
+- **The instance and the shader.** `GlyphInstance` keeps its fields and order and gains `field`,
+  `outline`, `glow` (location 6, a vec3), `glow_x`, `glow_y` (7, a vec2: canvas pixels, y up),
+  `outline_color` (8) and `glow_color` (9), all 0 for a coverage glyph. The fragment shader's
+  distance-field branch, taken when `field > 0`: the distance in pixels is `(texel * 255 / 128 - 1) *
+  field`; the edge is one screen pixel wide whatever the scale or turn, its width the length of the
+  distance's screen-space derivative; fill over outline over glow, premultiplied in one pass, then
+  out as straight alpha, so the draw's blend is the coverage glyph's. The glow samples the field moved
+  by its offset (turned into the glyph's own frame in the vertex shader, so a shadow falls the same
+  way however the glyph is turned), held inside the glyph's own texels. The derivative is taken before
+  any discard. The coverage branch is unchanged, and every existing picture with it.
+- **Measured** (`ui/tests/shots/sdf.ctx`, Segoe UI, `ui/out/sdf-gl.png`): a field line against the
+  coverage line at the same size differs by a mean of 22.9, 19.2, 24.5 and 5.2 levels (of 255, over
+  the pixels either inks) at 16, 24, 48 and 96 pixels; at 48 most of it is hinting, which moves the
+  coverage glyphs' x-height and baseline onto rows. A control with the edge threshold 8 levels off
+  (0.75 pixels at 48) measures 54.4 and 58.1. The test asserts 32 at 48 and up.
+- **Limits.** Above about twice `SdfOpts.pixels` (128 pixels with the defaults) corners round off:
+  a field is a single distance, and bilinear filtering between texels cuts a sharp corner by about a
+  texel of the field. Below about 16 pixels a field is softer than hinted coverage, which is why small
+  text stays coverage. A feature thinner than a field texel is lost. An effect reaches no further than
+  `spread * size / pixels` (16 pixels at 64 with the defaults). The glows of neighbouring glyphs are
+  blended over each other, not merged, so where two overlap the glow is a little denser. FreeType's
+  `sdf` renderer cannot handle a self-intersecting contour (FreeType's own note at the `spread`
+  property): a font with overlapping contours, as some variable fonts have, can show artefacts there;
+  its `bsdf` renderer, which works from a coverage bitmap, would avoid them at some cost in accuracy,
+  and is not used because the faces this serves (static TrueType) measure as above with `sdf`.
+- **MSDF is not built.** A multi-channel field keeps corners sharp at any magnification, but FreeType
+  does not make one (it would be a new library, msdfgen, against the decision to use FreeType's own
+  fields), it needs a three-channel atlas where every glyph now shares one R8 atlas, and the corners
+  it saves are only lost past twice the field's size, beyond the 96-pixel titles this serves; a
+  larger `SdfOpts.pixels` buys the same for a title drawn larger.
 
 **Glyph tables (`bitmap`): games, and tests.**
 
