@@ -129,7 +129,7 @@ namespace gui {
         if not hud.talking {
             show_crosshair{ &ui, art, on = hud.highlight != data::NONE }
             show_prompt{ &ui, faces, art, text = hud.prompt }
-            if show_hint{ &ui, faces, art, compact = view.carrying } { actions.toggle_inventory = true }
+            if view.hints { if show_hint{ &ui, faces, art, compact = view.carrying } { actions.toggle_inventory = true } }
         }
         ui::end{ &ui, scope = top }
         if hud.talking { actions.choice = show_dialogue{ &ui, faces, art, speaker = hud.speaker, line = hud.line, choices = hud.choices } }

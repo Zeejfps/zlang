@@ -8,7 +8,8 @@ namespace app {
     // The renderer, the uploaded meshes and the game's UI (gui), when there are any (windowed, or
     // headless with shots). `no_hud`: frames without the UI (--no-hud).
     // `headless`: no window, so no frame is drawn but for shots (`shot_now` draws one).
-    struct Gfx { r: *mut render::Renderer, assets: *mut view::Assets, screen: *mut gui::Screen, no_hud: bool = false, headless: bool = false, cracks: bool = false }
+    // `front`: the menu (front.ctx), while it is on.
+    struct Gfx { r: *mut render::Renderer, assets: *mut view::Assets, screen: *mut gui::Screen, no_hud: bool = false, headless: bool = false, cracks: bool = false, front: ?*mut Front = null }
 
     // F5 / F9 (GAME.md, Controls) and F12.
     const QUICK_SAVE: []u8 = "engine/slice/saves/quick.delta"
@@ -36,11 +37,116 @@ namespace app {
         mut h: heap::Heap, mut recs: arena::Arena, mut scratch: arena::Arena, mut frames: arena::Arena, opts: Options,
     } -> !i32 {
         let t_start = clock::read_monotonic{ &clock }
+        let mut o = opts
+        let mut run = if o.script is some{ value = path } { try read_script{ &fs, path, heap = &recs } } else { new_runner{ file = "" } }
+        defer free_runner{ &run }
+        // The game's UI (engine/slice/ui): its fonts, its Ui and its staged list, made once. It
+        // needs no renderer, so a script's `ui` commands and `expect ui*` build its frames headless
+        // without a GPU (at --size, motion off); the window's are at its size, motion on.
+        let mut ui_mem = mem
+        let screen = try gui::make{ &fonts, &fs, content = o.content, mem = &ui_mem }
+        defer gui::free{ screen, mem = &ui_mem }
+        run.ui = UiHost{ screen, width = o.width, height = o.height, motion = not o.headless }
+        // The front end (front.ctx): its settings set the window, and the newest save is the
+        // state the World loads with (Continue's).
+        let mut front = Front{ on = o.menu, t0 = t_start, .. }
+        if front.on {
+            front.menu.settings = read_settings{ &fs, heap = &scratch }
+            scan_slots{ &fs, slots = &front.menu.slots, heap = &scratch }
+            front.menu.now = clock::read_wall{ &clock } / 1000000000
+            if not o.size_set {
+                o.fullscreen = front.menu.settings.fullscreen
+                o.width = SIZE_WIDTHS[@as(usize, front.menu.settings.size)]
+                o.height = SIZE_HEIGHTS[@as(usize, front.menu.settings.size)]
+            }
+            let newest = find_newest{ slots = front.menu.slots }
+            if newest >= 0 {
+                o.state = SLOT_FILES[@as(usize, newest)]
+                front.loaded = newest
+            } else {
+                front.loaded = NEW_GAME
+            }
+        }
+        let mut boot_input: plat::Input
+        boot_input.mouse_captured = false
+        boot_input.drop_motion = false
+        boot_input.mouse_x = 0
+        boot_input.mouse_y = 0
+        if o.headless and not has_shots{ run } and o.shot == null and o.bench == null {
+            let code = try run_session{ &io, &fs, mem, &clock, &sdl, physics, &threads, &h, &recs, &scratch, &frames, opts = o, &run, screen, r = null, &front, input = &boot_input, t_start }
+            print_ui_unclean{ &io, screen = screen.* }
+            return code
+        }
+        // A script drives the window: a test, nobody plays it, and some test it runs measures the
+        // frames shown. On top, so no other window covers it whole: Windows slows a covered
+        // window's frames to 64 Hz (engine/render/README.md, Pacing), and a window started by a
+        // background process opens behind the one in use, without the focus.
+        // The renderer comes before the World: the window (and with the menu, the title) shows
+        // while the World loads.
+        let on_top = o.script != null and not o.headless
+        let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{
+            width = o.width, height = o.height, headless = o.headless, title = TITLE, fullscreen = o.fullscreen, on_top,
+            debug_view = o.debug_view, occlusion = o.occlusion, shadows = o.shadows, blas_budget = o.blas_budget, gi = o.gi, aa = o.aa, reactive = o.reactive,
+            upload_budget = o.upload_budget, ..
+        } }
+        let result = run_rendered{ &io, &fs, mem, &clock, &sdl, physics, &threads, &h, &recs, &scratch, &frames, opts = o, &run, screen, &r, &front, input = &boot_input, t_start }
+        render::destroy{ &r }
+        let v = render::count_validation_errors{ r }
+        if v.on { io::print_fmt{ &io, text = @fmt("validation: {} errors, {} warnings\n", v.errors, v.warnings) } }
+        let code = result iferr err{ error } { return error }
+        if code == 0 and v.errors > 0 { return 3 }
+        return code
+    }
+
+    // With the renderer: the UI's art and glyphs, the title, then the session.
+    fn run_rendered {
+        mut io: Io, mut fs: Fs, mem: Mem, mut clock: Clock, mut sdl: sdl::Sdl, physics: phys::Physics, mut threads: Threads, mut h: heap::Heap,
+        mut recs: arena::Arena, mut scratch: arena::Arena, mut frames: arena::Arena, opts: Options, mut run: Runner, screen: *mut gui::Screen,
+        mut r: render::Renderer, mut front: Front, mut input: plat::Input, t_start: u64,
+    } -> !i32 {
+        // The UI's pictures as this renderer's images (gui::upload_art); they go with it.
+        try gui::upload_art{ screen, &r }
+        if front.on { try apply_settings{ &r, s = front.menu.settings, window = false } }
+        // Every glyph the HUD can show, rasterised now at the output's size (gui::warm_glyphs), so no
+        // frame in play pays for one; a resize warms the new size at its first frame.
+        let out_size = render::output_size{ r }
+        // The distance fields come from their cache (gui's fields.ctx: derived data) where it has
+        // them; what was rasterised is written back for the next run.
+        gui::load_fields{ screen, &fs }
+        if front.on { screen.ui_scale = UI_SCALES[@as(usize, front.menu.settings.ui_scale)] }
+        gui::warm_glyphs{ screen, &clock, width = out_size.width, height = gui::find_lines{ screen = screen.*, height = out_size.height } }
+        let warmth = screen.warmth
+        let wrote = gui::save_fields{ screen, &fs } iferr err{ error } {
+            io::print_fmt{ &io, text = @fmt("slice: UI field cache not written: {}\n", error) }
+            false
+        }
+        io::print_fmt{ &io, text = @fmt("slice: UI glyphs warmed at {}x{} in {:.1} ms: {} coverage in {:.1} ms; distance fields: {} from the cache, {} rasterised ({:.1} ms); field cache {} ({} fields){}; atlas {}x{}, {} rows used\n",
+            out_size.width, out_size.height, @as(f64, warmth.coverage_ns + warmth.fields_ns) / 1000000.0, warmth.coverage, @as(f64, warmth.coverage_ns) / 1000000.0,
+            warmth.cached, warmth.fields, @as(f64, warmth.fields_ns) / 1000000.0, gui::name_status{ status = screen.fields.status }, screen.fields.count,
+            if wrote { ", written" } else { "" },
+            screen.staged.atlas.width, screen.staged.atlas.height, gui::find_atlas_rows{ screen = screen.* }) }
+        // The title, before anything of the World loads.
+        try pump_boot{ &io, &fs, &sdl, &clock, screen, &r, &front, &input, heap = &frames }
+        if front.quit { return 0 }
+        return try run_session{ &io, &fs, mem, &clock, &sdl, physics, &threads, &h, &recs, &scratch, &frames, opts, &run, screen, r = &r, &front, &input, t_start }
+    }
+
+    // The World and its streaming, then the run: headless without a renderer, else drawn. With
+    // the menu, the title is drawn between the load's steps (pump_boot).
+    fn run_session {
+        mut io: Io, mut fs: Fs, mem: Mem, mut clock: Clock, mut sdl: sdl::Sdl, physics: phys::Physics, mut threads: Threads, mut h: heap::Heap,
+        mut recs: arena::Arena, mut scratch: arena::Arena, mut frames: arena::Arena, opts: Options, mut run: Runner, screen: *mut gui::Screen,
+        r: ?*mut render::Renderer, mut front: Front, mut input: plat::Input, t_start: u64,
+    } -> !i32 {
+        // The load's own start: the start-up line times its steps from here (t_start, the
+        // program's, is before the renderer and the title).
+        let t_load = clock::read_monotonic{ &clock }
         // Records: the content, the derived world's index and scatter rules; the cell manifests
         // in a set of their own.
         let set = try terrain::load_world_records{ &fs, heap = &recs, content = opts.content, derived = opts.terrain }
         let manifests = try terrain::load_manifests{ &fs, heap = &recs, path = opts.manifests }
         let t_records = clock::read_monotonic{ &clock }
+        if r is some{ value = rr } { try pump_boot{ &io, &fs, &sdl, &clock, screen, r = rr, &front, &input, heap = &frames } }
 
         // The read seam (engine/stream): a worker thread, or the tests' sync and scrambled backends.
         let reader = try alloc::new(stream::Reader, heap::Heap){ realloc = heap::alloc, heap = &h, value = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{
@@ -96,8 +202,14 @@ namespace app {
         }
         if opts.state is some{ value = path } {
             let report = game::load_state{ &world, &fs, path, scratch = &scratch } iferr err{ error } {
-                _ = terrain::close_store{ &land } iferr {}
-                return error
+                // The menu's Continue save: a save that doesn't load leaves the new game's start.
+                if not front.on {
+                    _ = terrain::close_store{ &land } iferr {}
+                    return error
+                }
+                io::print_fmt{ &io, text = @fmt("slice: save {} not loaded: {}\n", path, error) }
+                front.loaded = NEW_GAME
+                game::LoadReport{ dropped = 0, dropped_ids = [data::NONE; 8], unused = 0 }
             }
             io::print_fmt{ &io, text = @fmt("slice: state {} (dropped {}, unused {})\n", path, report.dropped, report.unused) }
             print_dropped{ &io, world, report }
@@ -107,6 +219,8 @@ namespace app {
         let mut sync = try new_sync{ &io, physics, heap = &h, clock, fs, &world, land, ring, config = SyncConfig{ log_waits = true, trace_path = opts.stream_trace } }
         defer close_reporting{ &io, &sync }
         try open_navigation{ &io, &fs, &sync, &world, terrain_dir = opts.terrain, recs = &recs }
+        if r is some{ value = rr } { try pump_boot{ &io, &fs, &sdl, &clock, screen, r = rr, &front, &input, heap = &frames } }
+        if front.quit { return 0 }
         let t_physics = clock::read_monotonic{ &clock }
         let mut trace = new_trace{ heap = &h }
         defer free_trace{ &trace }
@@ -115,76 +229,30 @@ namespace app {
             data::count_records{ set }, data::count_rows{ table = world.now.instances }, sync.land.terrain.fields.len, list::items{ list = sync.ring.attached }.len,
             terrain_view_count{ sync }, sync.statics, sync.moving.len, sync.ring.held_out, sync.pw.origin_cx, sync.pw.origin_cy, game::find_tick{ world }) }
         io::print_fmt{ &io, text = @fmt("slice: start-up {:.1} ms: records {:.1}, terrain store {:.1}, world {:.1}, physics ring {:.1} ({} reads waited)\n",
-            ms_between{ a = t_start, b = t_physics }, ms_between{ a = t_start, b = t_records }, ms_between{ a = t_records, b = t_store },
+            ms_between{ a = t_load, b = t_physics }, ms_between{ a = t_load, b = t_records }, ms_between{ a = t_records, b = t_store },
             ms_between{ a = t_store, b = t_world }, ms_between{ a = t_world, b = t_physics }, stream::get_stats{ m = sync.land.manager }.waits) }
 
-        let mut run = if opts.script is some{ value = path } { try read_script{ &fs, path, heap = &recs } } else { new_runner{ file = "" } }
-        defer free_runner{ &run }
-        // The game's UI (engine/slice/ui): its fonts, its Ui and its staged list, made once. It
-        // needs no renderer, so a script's `ui` commands and `expect ui*` build its frames headless
-        // without a GPU (at --size, motion off); the window's are at its size, motion on.
-        let mut ui_mem = mem
-        let screen = try gui::make{ &fonts, &fs, content = opts.content, mem = &ui_mem }
-        defer gui::free{ screen, mem = &ui_mem }
-        run.ui = UiHost{ screen, width = opts.width, height = opts.height, motion = not opts.headless }
-        if opts.headless and not has_shots{ run } and opts.shot == null and opts.bench == null {
-            let code = try run_headless{ &io, &fs, mem, &clock, &world, &sync, &trace, &run, gfx = null, opts, &scratch, &frames }
-            print_ui_unclean{ &io, screen = screen.* }
-            return code
+        let rr = r ifnull {
+            return try run_headless{ &io, &fs, mem, &clock, &world, &sync, &trace, &run, gfx = null, opts, &scratch, &frames }
         }
-        // A script drives the window: a test, nobody plays it, and some test it runs measures the
-        // frames shown. On top, so no other window covers it whole: Windows slows a covered
-        // window's frames to 64 Hz (engine/render/README.md, Pacing), and a window started by a
-        // background process opens behind the one in use, without the focus.
-        let on_top = opts.script != null and not opts.headless
-        let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{
-            width = opts.width, height = opts.height, headless = opts.headless, title = TITLE, fullscreen = opts.fullscreen, on_top,
-            debug_view = opts.debug_view, occlusion = opts.occlusion, shadows = opts.shadows, blas_budget = opts.blas_budget, gi = opts.gi, aa = opts.aa, reactive = opts.reactive,
-            upload_budget = opts.upload_budget, ..
-        } }
-        // The UI's pictures as this renderer's images (gui::upload_art); they go with it.
-        gui::upload_art{ screen, &r } iferr err{ error } {
-            render::destroy{ &r }
-            return error
-        }
-        // Every glyph the HUD can show, rasterised now at the output's size (gui::warm_glyphs), so no
-        // frame in play pays for one; a resize warms the new size at its first frame.
-        let out_size = render::output_size{ r }
-        // The distance fields come from their cache (gui's fields.ctx: derived data) where it has
-        // them; what was rasterised is written back for the next run.
-        gui::load_fields{ screen, &fs }
-        gui::warm_glyphs{ screen, &clock, width = out_size.width, height = out_size.height }
-        let warmth = screen.warmth
-        let wrote = gui::save_fields{ screen, &fs } iferr err{ error } {
-            io::print_fmt{ &io, text = @fmt("slice: UI field cache not written: {}\n", error) }
-            false
-        }
-        io::print_fmt{ &io, text = @fmt("slice: UI glyphs warmed at {}x{} in {:.1} ms: {} coverage in {:.1} ms; distance fields: {} from the cache, {} rasterised ({:.1} ms); field cache {} ({} fields){}; atlas {}x{}, {} rows used\n",
-            out_size.width, out_size.height, @as(f64, warmth.coverage_ns + warmth.fields_ns) / 1000000.0, warmth.coverage, @as(f64, warmth.coverage_ns) / 1000000.0,
-            warmth.cached, warmth.fields, @as(f64, warmth.fields_ns) / 1000000.0, gui::name_status{ status = screen.fields.status }, screen.fields.count,
-            if wrote { ", written" } else { "" },
-            screen.staged.atlas.width, screen.staged.atlas.height, gui::find_atlas_rows{ screen = screen.* }) }
-        let result = run_drawn{ &io, &fs, mem, &clock, &sdl, &threads, screen, &world, &sync, &trace, &run, &r, &h, opts, set, manifests, &scratch, &frames, t_start }
-        render::destroy{ &r }
-        let v = render::count_validation_errors{ r }
-        if v.on { io::print_fmt{ &io, text = @fmt("validation: {} errors, {} warnings\n", v.errors, v.warnings) } }
-        let code = result iferr err{ error } { return error }
-        if code == 0 and v.errors > 0 { return 3 }
-        return code
+        return try run_drawn{ &io, &fs, mem, &clock, &sdl, &threads, screen, &world, &sync, &trace, &run, r = rr, &h, opts, set, manifests, &scratch, &frames, t_start, &front, &input }
     }
 
     // The run with a renderer: its meshes uploaded, then the headless or the windowed loop.
     fn run_drawn {
         mut io: Io, mut fs: Fs, mem: Mem, mut clock: Clock, mut sdl: sdl::Sdl, mut threads: Threads, screen: *mut gui::Screen, mut world: game::World, mut sync: Sync, mut trace: Trace,
         mut run: Runner, mut r: render::Renderer, mut h: heap::Heap, opts: Options, set: data::RecordSet, manifests: data::RecordSet,
-        mut scratch: arena::Arena, mut frames: arena::Arena, t_start: u64,
+        mut scratch: arena::Arena, mut frames: arena::Arena, t_start: u64, mut front: Front, mut input: plat::Input,
     } -> !i32 {
+        try pump_boot{ &io, &fs, &sdl, &clock, screen, &r, &front, &input, heap = &frames }
         // The records' GLB models (a record without one: its primitive parts), loaded once; the
         // terrain, scatter and static entities stream with the camera (view/stream.ctx), built on
         // the view's builder thread.
         let sources = view::Sources{ content_dir = opts.content, streamed = true, .. }
         let mut assets = try view::load_assets{ &r, &fs, &io, &clock, world, land = sync.land, sources, manifests, heap = &h }
         defer view::free_assets{ &assets }
+        try pump_boot{ &io, &fs, &sdl, &clock, screen, &r, &front, &input, heap = &frames }
+        if front.quit { return 0 }
         let view_builder = try view::new_view_builder{ heap = &h }
         defer view::free_view_builder{ heap = &h, builder = view_builder }
         // Two builder threads: a near cell's 100 ms job doesn't hold the far nodes' up.
@@ -222,15 +290,16 @@ namespace app {
         defer view::free_model_stream{ ms = models }
         assets.models = models
         let t_view = clock::read_monotonic{ &clock }
-        let primed = try view::settle_view_start{ &r, &clock, assets, world, land = sync.land, scratch = &frames, most = 4000 }
+        // With the menu the view streams in behind the title (run_window), so nothing waits here.
+        let primed = if front.on { 0 } else { try view::settle_view_start{ &r, &clock, assets, world, land = sync.land, scratch = &frames, most = 4000 } }
         view::reset_view_stats{ vs }
         view::reset_model_stats{ assets }
         io::print_fmt{ &io, text = @fmt("view: stream: {} frames until the start was playable (guard {}), {:.1} ms; {} jobs; skirts {:.1} m\n",
             primed, if vs.config.guard { "on" } else { "off" }, @as(f64, clock::read_monotonic{ &clock } - t_view) / 1000000.0, vs.stats.jobs, vs.skirt) }
         // From the program's start (records, terrain store, physics ring, renderer, models, the
         // view): the start-up check's number (tests/world/flicker.sh).
-        io::print_fmt{ &io, text = @fmt("slice: playable {:.1} ms after the start\n", ms_between{ a = t_start, b = clock::read_monotonic{ &clock } }) }
-        let gfx = Gfx{ r = &r, assets = &assets, screen, no_hud = opts.no_hud, headless = opts.headless, cracks = opts.no_hud and opts.debug_view == render::DebugView::albedo }
+        if not front.on { io::print_fmt{ &io, text = @fmt("slice: playable {:.1} ms after the start\n", ms_between{ a = t_start, b = clock::read_monotonic{ &clock } }) } }
+        let gfx = Gfx{ r = &r, assets = &assets, screen, no_hud = opts.no_hud, headless = opts.headless, cracks = opts.no_hud and opts.debug_view == render::DebugView::albedo, front = if front.on { &front } else { null } }
         let result = run_drawn_loop{ &io, &fs, mem, &clock, &sdl, &world, &sync, &trace, &run, gfx, opts, &scratch, &frames }
         print_ui_unclean{ &io, screen = screen.* }
         view::print_view_stats{ &io, vs = vs.* }
@@ -501,9 +570,16 @@ namespace app {
         if gfx.no_hud { return UiFrame{ frame, actions = gui::Actions{ .. } } }
         let hud = try game::describe_hud{ world, heap = scratch }
         let size = render::output_size{ r = gfx.r.* }
+        let mut hints = true
+        let mut moving = motion
+        if gfx.front is some{ value = f } {
+            gfx.screen.ui_scale = UI_SCALES[@as(usize, f.menu.settings.ui_scale)]
+            hints = f.menu.settings.hints
+            moving = motion and f.menu.settings.motion
+        }
         let drawn = gui::draw_screen{ screen = gfx.screen, &clock, view = gui::View{
             hud, toast = data::get_row{ table = world.now.toasts, id = world.session }, tick = game::find_tick{ world }, alpha = @clamp(alpha, 0.0, 1.0),
-            carrying = view::find_carried{ world } != null, notice, width = size.width, height = size.height, events, motion,
+            carrying = view::find_carried{ world } != null, notice, width = size.width, height = size.height, events, motion = moving, hints,
         } }
         let mut out = frame
         out.ui = drawn.staged
@@ -619,6 +695,37 @@ namespace app {
     // Frame times; and the longest CPU parts of a frame: ticks, building the frame, draw_frame.
     struct Stats { count: u32, sum: f64, max: f64, max_at: u32, min: f64, min_at: u32, ticks: f64, build: f64, draw: f64, paced_min: f64, paced_max: f64 }
 
+    // A frame of the menu in the window: the World stopped and drawn as it stands (its view
+    // streams on, so the preloaded place is ready when the player picks), the page over it, then
+    // the pick. A pick made on the title before the World existed (`pending`) is done first.
+    // Returns true to end the program.
+    fn run_front_frame {
+        mut io: Io, mut fs: Fs, mut clock: Clock, mut world: game::World, mut sync: Sync, mut trace: Trace, gfx: Gfx, mut front: Front,
+        input: plat::Input, events: []ui::Event, mut presses: Presses, mut scratch: arena::Arena, mut frames: arena::Arena,
+    } -> !bool {
+        if front.pending.command != Command::none {
+            let pending = front.pending
+            front.pending = Step{ .. }
+            if try run_front_step{ &io, &fs, &clock, &world, &sync, &trace, r = gfx.r, &front, step = pending, &presses, scratch = &scratch } { return true }
+        }
+        arena::reset{ heap = &frames }
+        let size = render::output_size{ r = gfx.r.* }
+        try view::step_view_stream{ r = gfx.r, &clock, assets = gfx.assets.*, world, land = sync.land, alpha = 1.0, look = view::Look{ .. } }
+        let mut playable = false
+        if gfx.assets.stream is some{ value = vs } { playable = view::is_view_playable{ vs = vs.*, r = gfx.r.* } }
+        note_loading{ &io, &clock, &front, playable }
+        let built = try view::build_frame{ world, assets = gfx.assets.*, land = sync.land, alpha = 1.0, look = view::Look{ .. }, size, scratch = &frames }
+        let shown = try draw_front{ &clock, screen = gfx.screen, &front, input, events, size, heap = &frames }
+        let mut frame = built
+        frame.ui = shown.staged
+        try render::draw_frame{ r = gfx.r, frame }
+        let keys = if front.opened { MenuKeys{ .. } } else { read_menu_keys{ input } }
+        front.opened = false
+        let step = step_menu{ menu = &front.menu, keys, actions = shown.actions }
+        if step.command == Command::none { return false }
+        return try run_front_step{ &io, &fs, &clock, &world, &sync, &trace, r = gfx.r, &front, step, &presses, scratch = &scratch }
+    }
+
     // Fixed 60 Hz ticks from an accumulator fed by render::pace_delta; a frame each loop, blended
     // by the leftover. Mouse motion goes into the look not yet ticked: the next tick's Input takes
     // it, the frame shows it on the game clock (README.md, Decisions). With a script, the script
@@ -640,7 +747,8 @@ namespace app {
         let mut input: plat::Input
         input.mouse_captured = false
         input.drop_motion = false
-        if not scripted { try plat::capture_mouse{ &sdl, &input } }
+        let front_ptr = gfx.front
+        if not scripted and front_ptr == null { try plat::capture_mouse{ &sdl, &input } }
         let start = plat::start_clock{ &sdl }
         let mut last = plat::read_seconds{ &sdl, clock = start }
         let mut acc: f64 = 0.0
@@ -681,7 +789,10 @@ namespace app {
             last = now
             let builds = sync.builds
             let mut stalled = false
-            if input.quit { break }
+            if input.quit {
+                if front_ptr is some{ value = f } { if f.played { _ = save_slot{ &io, &fs, &clock, world, slot = AUTO_SLOT, scratch = &scratch } } }
+                break
+            }
             if input.resized {
                 try render::resize{ r = gfx.r, width = @as(u32, @max(input.width, 1)), height = @as(u32, @max(input.height, 1)) }
             }
@@ -689,8 +800,10 @@ namespace app {
             if input.focus_gained { focused = true }
             if input.focus_lost and input.mouse_captured { try plat::release_mouse{ &sdl, &input } }
             if input.focus_lost { freed = false }
-            // A dialogue or the inventory open: the mouse is the UI's; closed, captured again.
-            let panel = has_open_panel{ world }
+            // A dialogue, the inventory or the menu open: the mouse is the UI's; closed, captured again.
+            let mut menu_open = false
+            if front_ptr is some{ value = f } { menu_open = f.active }
+            let panel = has_open_panel{ world } or menu_open
             let mut left_window = false
             if panel and focused and not scripted {
                 if input.mouse_captured { try plat::release_mouse{ &sdl, &input } }
@@ -727,22 +840,39 @@ namespace app {
                 event_count = event_count + 1
             }
             if input.pressed[sdl::scan::F1 + 10] { try render::set_fullscreen{ r = gfx.r, on = not render::is_fullscreen{ r = gfx.r.* } } }
-            if input.pressed[sdl::scan::ESCAPE] {
-                if scripted or not has_open_panel{ world } { break }
-                presses.back = true
+            if input.pressed[sdl::scan::ESCAPE] and not menu_open {
+                if front_ptr is some{ value = f } {
+                    if has_open_panel{ world } { presses.back = true } else {
+                        f.active = true
+                        open_page{ menu = &f.menu, page = gui::MenuPage::pause }
+                        f.opened = true
+                    }
+                } else {
+                    if scripted or not has_open_panel{ world } { break }
+                    presses.back = true
+                }
             }
             // Gameplay input only while the mouse is captured (a click captures it), or while a panel
             // has it; mouse look only while it is captured.
             let playing = input.mouse_captured and not scripted
-            let keys_on = playing or (panel and focused and not scripted)
+            let keys_on = playing or (panel and not menu_open and focused and not scripted)
             if keys_on {
                 if input.pressed[sdl::scan::E] { presses.interact = true }
                 if input.pressed[sdl::scan::TAB] { presses.inventory = true }
                 if input.pressed[sdl::scan::SPACE] { presses.jump = true }
                 for k in 0..4 { if input.pressed[sdl::scan::N1 + @as(i32, k)] { presses.choice = @as(i32, k) + 1 } }
             }
-            if input.pressed[sdl::scan::F1 + 4] { presses.notice = quick_save{ &io, &fs, world, path = QUICK_SAVE, scratch = &scratch } }
-            if input.pressed[sdl::scan::F1 + 8] {
+            if input.pressed[sdl::scan::F1 + 4] and not menu_open {
+                if front_ptr is some{ value = f } {
+                    presses.notice = save_slot{ &io, &fs, &clock, world, slot = QUICK_SLOT, scratch = &scratch }
+                    f.played = false
+                    f.loaded = NOT_LOADED
+                } else {
+                    presses.notice = quick_save{ &io, &fs, world, path = QUICK_SAVE, scratch = &scratch }
+                }
+            }
+            if input.pressed[sdl::scan::F1 + 8] and not menu_open {
+                if front_ptr is some{ value = f } { f.loaded = NOT_LOADED }
                 presses.notice = quick_load{ &io, &fs, &world, &sync, &trace, path = QUICK_SAVE, scratch = &scratch }
                 acc = 0.0
             }
@@ -754,6 +884,19 @@ namespace app {
                 stalled = true
             }
             arena::reset{ heap = &scratch }
+
+            if front_ptr is some{ value = f } {
+                if f.active {
+                    let quit = try run_front_frame{ &io, &fs, &clock, &world, &sync, &trace, gfx, front = f, input, events = events[..event_count], &presses, &scratch, &frames }
+                    if quit { break }
+                    // Nothing pressed in the menu reaches the game; a save's notice does.
+                    presses = Presses{ notice = presses.notice, .. }
+                    acc = 0.0
+                    resync = RESYNC_FRAMES
+                    count = count + 1
+                    continue
+                }
+            }
 
             let interval = render::frame_interval{ r = gfx.r.* }
             let wall = if resync > 0 and interval > 0.0 { interval } else { @min(raw, MAX_FRAME_SECONDS) }
@@ -779,8 +922,14 @@ namespace app {
                 motion_x = -run.mouse_yaw * secs / MOUSE_SENSITIVITY
                 motion_y = -run.mouse_pitch * secs / MOUSE_SENSITIVITY
             }
-            let turn_yaw = -motion_x * MOUSE_SENSITIVITY
-            let turn_pitch = -motion_y * MOUSE_SENSITIVITY
+            let mut sensitivity: f32 = 1.0
+            let mut pitch_sign: f32 = 1.0
+            if front_ptr is some{ value = f } {
+                sensitivity = f.menu.settings.sensitivity
+                if f.menu.settings.invert { pitch_sign = -1.0 }
+            }
+            let turn_yaw = -motion_x * MOUSE_SENSITIVITY * sensitivity
+            let turn_pitch = -motion_y * MOUSE_SENSITIVITY * sensitivity * pitch_sign
             look_yaw = look_yaw + turn_yaw
             // Past the pitch limit the motion is dropped (input.ctx), so the frame shows only what
             // was kept of this frame's turn.
@@ -820,6 +969,7 @@ namespace app {
                 ticks = ticks + 1
             }
             if acc >= tick_seconds { acc = 0.0 }
+            if ticks > 0 { if front_ptr is some{ value = f } { f.played = true } }
             let alpha = @as(f32, acc / tick_seconds)
             let t1 = plat::read_seconds{ &sdl, clock = start }
             // A load (F9, a script's) or a screenshot stops the world: the game clock doesn't run

@@ -18,11 +18,14 @@ namespace gui {
     enum Frame: u8 {
         panel, toast, banner, choice_normal, choice_hovered, choice_pressed, keycap, divider,
         crosshair_dot, reticle_tl, reticle_tr, reticle_bl, reticle_br,
+        // The front end's (menu.ctx; STYLE.md, The menus).
+        backdrop_sky, backdrop_land, backdrop_near, lantern_glow, vignette, emblem, title_rule, menu_normal, menu_hovered, menu_pressed, slot_normal, slot_hovered, slot_selected, tab_normal, tab_hovered, tab_selected, arrow_left, arrow_right, slider_track, slider_fill, slider_knob, toggle_off, toggle_on, progress_track, progress_fill, dropdown_box, dropdown_hovered, dropdown_list, chevron_down,
     }
-    const FRAME_COUNT: usize = 13
-    const FRAME_NAMES: [13][]u8 = [
+    const FRAME_COUNT: usize = 42
+    const FRAME_NAMES: [42][]u8 = [
         "panel", "toast", "banner", "choice_normal", "choice_hovered", "choice_pressed", "keycap", "divider",
         "crosshair_dot", "reticle_tl", "reticle_tr", "reticle_bl", "reticle_br",
+        "backdrop_sky", "backdrop_land", "backdrop_near", "lantern_glow", "vignette", "emblem", "title_rule", "menu_normal", "menu_hovered", "menu_pressed", "slot_normal", "slot_hovered", "slot_selected", "tab_normal", "tab_hovered", "tab_selected", "arrow_left", "arrow_right", "slider_track", "slider_fill", "slider_knob", "toggle_off", "toggle_on", "progress_track", "progress_fill", "dropdown_box", "dropdown_hovered", "dropdown_list", "chevron_down",
     ]
 
     // frames.txt beside the content's other folders.
@@ -33,7 +36,9 @@ namespace gui {
     // first) for the renderer, and whether frames.txt listed it.
     struct Picture { nine: ui::Nine = ui::Nine{ .. }, pad: ui::Insets = ui::Insets{ .. }, rgba: []u8 = "", listed: bool = false }
 
-    struct Art { pictures: [13]Picture, uploaded: u32 }
+    // `lantern_x`, `lantern_y`: the lamp's centre in backdrop_near's texels (frames.txt's
+    // `# lantern_at X Y` line), where the title page draws the flickering glow.
+    struct Art { pictures: [42]Picture, uploaded: u32, lantern_x: f32 = 0.0, lantern_y: f32 = 0.0 }
 
     error bad_frames{ line: usize, why: []u8 }      // a line of frames.txt that isn't 13 fields of the right kinds
     error missing_frame{ name: []u8 }               // a picture the HUD draws that frames.txt doesn't list
@@ -50,7 +55,7 @@ namespace gui {
     // The pictures frames.txt in `content` lists, decoded into `heap`. Fails on a malformed line,
     // a picture the HUD needs that isn't listed, or a file that is missing or isn't 8-bit RGBA.
     fn read_art { mut fs: Fs, content: []u8, heap: *mut arena::Arena } -> !Art {
-        let mut art = Art{ pictures = [Picture{ .. }; 13], uploaded = 0 }
+        let mut art = Art{ pictures = [Picture{ .. }; 42], uploaded = 0, .. }
         let path = try join_path{ heap, head = content, tail = FRAMES_FILE }
         let text = try fs::read_all{ &fs, realloc = arena::alloc, heap, path }
         let mut at: usize = 0
@@ -63,6 +68,11 @@ namespace gui {
             line_no = line_no + 1
             let mut fields: [13][]u8 = [""; 13]
             let count = split_fields{ line, out = &fields }
+            if count == 4 and fields[0] == "#" and fields[1] == "lantern_at" {
+                art.lantern_x = read_length{ s = fields[2] } ifnull { return bad_frames{ line = line_no, why = "lantern_at's X is not a positive number" } }
+                art.lantern_y = read_length{ s = fields[3] } ifnull { return bad_frames{ line = line_no, why = "lantern_at's Y is not a positive number" } }
+                continue
+            }
             if count == 0 or fields[0][0] == '#' { continue }
             if count != 13 { return bad_frames{ line = line_no, why = "expected 13 fields: name file left top right bottom texel edges center pad_left pad_top pad_right pad_bottom" } }
             let frame = find_frame{ name = fields[0] } ifnull { continue }

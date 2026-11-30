@@ -53,6 +53,7 @@ namespace rvk {
         headless: bool,
         vsync: bool,
         window: ?plat::Window,
+        shown: bool = false,                       // the window was shown, with the first frame (seam.ctx draw_frame)
         dev: Device,
         swap: Swapchain,
         pipes: Pipelines,
@@ -119,6 +120,7 @@ namespace rvk {
             let w = try plat::open_window{ sdl = &g, title = config.title, width = @as(i32, config.width), height = @as(i32, config.height), on_top = config.on_top }
             window = w
             if config.fullscreen {
+                plat::fit_display{ sdl = &g, window = w }
                 plat::set_fullscreen{ sdl = &g, window = w, on = true } iferr err{ error } {
                     plat::close_window{ sdl = &g, window = w }
                     return error
@@ -157,7 +159,7 @@ namespace rvk {
             interval = 0.0, refresh = 0.0, frame_started = 0.0, frames_timed = 0, span_start = 0.0, span_frames = 0,
             timed_frames = 0, pass_times = [render::PassTime{ name = "", ms = 0.0 }; 32], pass_count = 0, pass_frame = 0,
             materials, material_slots, material_count = 1, texture_count = 1, max_sway = 0.0,
-            ui = UiPass{ images = slice::empty(UiImage){}, .. },
+            ui = UiPass{ images = slice::empty(UiImage){}, .. }, ..
         }
         try setup{ &b, &fs, shader_dir = config.shader_dir }
         return b

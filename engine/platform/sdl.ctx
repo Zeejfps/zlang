@@ -46,6 +46,7 @@ namespace sdl {
     extern fn SDL_SetWindowFullscreen { mut sdl: Sdl, window: *mut Window, flags: u32 } -> i32
     extern fn SDL_MinimizeWindow { mut sdl: Sdl, window: *mut Window }
     extern fn SDL_RestoreWindow { mut sdl: Sdl, window: *mut Window }
+    extern fn SDL_ShowWindow { mut sdl: Sdl, window: *mut Window }
     extern fn SDL_SetWindowAlwaysOnTop { mut sdl: Sdl, window: *mut Window, on_top: i32 }      // SDL_bool
 
     // ---- displays

@@ -1,0 +1,227 @@
+// The front end in the shell (README.md, Menus): the title drawn before the World exists
+// (`pump_boot`, between the load's steps), and in the window's loop the menu's frames over the
+// stopped World (`run_front_frame`) and what its choices do to the World (`run_front_step`).
+//
+// Fast start: the renderer and the Screen are made first and the title is drawn at once; the
+// records, the terrain store, the World and physics load after it, the newest save applied as it
+// loads (Continue's), the models after them, and the view streams at that place while the title
+// is up, so the pick that was preloaded starts at once. Any other pick (New Game over a save, a
+// load) changes the World and shows the loading page until the view is playable again.
+
+use std::{Clock, Fs, Io, arena, clock, io, slice, utf8}
+
+namespace app {
+    // While the menu is on: its state, whether it shows (`active`: the World doesn't tick), the slot
+    // the World holds unchanged since it was loaded (`loaded`: -1 the new game's start, -2 neither),
+    // whether ticks ran since (`played`), a pick made before the World existed (`pending`), the
+    // loading page's frames (`waited`), the program's start (ns) and whether it was told when the
+    // game first became playable.
+    struct Front {
+        on: bool = false,
+        menu: Menu = Menu{ .. },
+        active: bool = true,
+        loaded: i32 = -2,
+        played: bool = false,
+        pending: Step = Step{ .. },
+        quit: bool = false,
+        waited: u32 = 0,
+        loading: bool = false,
+        t0: u64 = 0,
+        told: bool = false,
+        // The menu opened this frame (Esc in play): that key is not the menu's too, so its Esc
+        // doesn't close it again at once.
+        opened: bool = false,
+        rows: [12]gui::MenuRow = [gui::MenuRow{ label = "", .. }; 12],
+    }
+
+    const NOT_LOADED: i32 = -2
+    const NEW_GAME: i32 = -1
+    // The loading page's bar: frames of streaming it counts to (the measured start takes about 100).
+    const LOADING_FRAMES: f32 = 100.0
+
+    // Whether the page draws the title's backdrop (else the live frame under a scrim).
+    fn has_backdrop { menu: Menu } -> bool {
+        if menu.page == gui::MenuPage::title or menu.page == gui::MenuPage::loading { return true }
+        if menu.page == gui::MenuPage::load or menu.page == gui::MenuPage::settings { return menu.from == gui::MenuPage::title }
+        return false
+    }
+
+    // Builds and stages the page at `size`.
+    fn draw_front {
+        mut clock: Clock, screen: *mut gui::Screen, mut front: Front, input: plat::Input, events: []ui::Event, size: render::Size, heap: *mut arena::Arena,
+    } -> !gui::MenuDrawn {
+        front.menu.status = if front.menu.ready { "" } else { "Loading the valley..." }
+        screen.ui_scale = UI_SCALES[@as(usize, front.menu.settings.ui_scale)]
+        let mut v = try make_menu_view{ menu = front.menu, rows = front.rows[..], heap }
+        v.width = size.width
+        v.height = size.height
+        v.events = events
+        v.motion = front.menu.settings.motion
+        v.time = @as(f64, clock::read_monotonic{ &clock } - front.t0) / 1000000000.0
+        v.backdrop = has_backdrop{ menu = front.menu }
+        if not input.mouse_captured and size.width > 0 and size.height > 0 {
+            v.pointer_x = @clamp(@as(f32, input.mouse_x) / @as(f32, size.width) * 2.0 - 1.0, -1.0, 1.0)
+            v.pointer_y = @clamp(@as(f32, input.mouse_y) / @as(f32, size.height) * 2.0 - 1.0, -1.0, 1.0)
+        }
+        return gui::draw_menu{ screen, &clock, view = v }
+    }
+
+    // The pointer's events for a menu frame, from a pump's input (device pixels, the left button).
+    struct Pointer { list: [4]ui::Event, count: usize }
+
+    fn collect_pointer { input: plat::Input } -> Pointer {
+        let mut p = Pointer{ list = [ui::Event::pointer_leave; 4], count = 0 }
+        if input.mouse_captured { return p }
+        if input.mouse_moved { p.list[p.count] = ui::Event::pointer_move{ x = input.mouse_x, y = input.mouse_y }; p.count = p.count + 1 }
+        if (input.buttons_pressed & 1) != 0 { p.list[p.count] = ui::Event::pointer_button{ button = 0, down = true, clicks = 1 }; p.count = p.count + 1 }
+        if (input.buttons_released & 1) != 0 { p.list[p.count] = ui::Event::pointer_button{ button = 0, down = false, clicks = 1 }; p.count = p.count + 1 }
+        return p
+    }
+
+    // A frame with nothing in the world: what the title is drawn over before the World exists
+    // (the backdrop covers it).
+    fn make_empty_frame { ui: *ui_stage::Staged } -> render::Frame {
+        return render::Frame{
+            camera = render::Camera{ pos = world::Pos{ cx = 0, cy = 0, x = 0.0, y = 0.0, z = 10.0 }, rot = render::look_rotation{ yaw = 0.0, pitch = 0.0 }, .. },
+            sun = render::Sun{ direction = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, color = render::Color{ r = 1.0, g = 1.0, b = 1.0, a = 1.0 }, .. },
+            fog = render::Fog{ color = render::color_from_srgb{ r = 40, g = 30, b = 40 }, .. },
+            instances = slice::empty(render::Instance){}, lights = slice::empty(render::PointLight){}, ui, ..
+        }
+    }
+
+    // One frame of the title before the World exists: events, the page, a pick. A pick that needs
+    // the World waits in `pending` (the loading page shows); Quit sets `quit`.
+    fn pump_boot {
+        mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut clock: Clock, screen: *mut gui::Screen, mut r: render::Renderer, mut front: Front, mut input: plat::Input, mut heap: arena::Arena,
+    } -> ! {
+        if not front.on { return }
+        plat::pump_events{ &sdl, &input }
+        if input.quit { front.quit = true; return }
+        if input.resized { try render::resize{ &r, width = @as(u32, @max(input.width, 1)), height = @as(u32, @max(input.height, 1)) } }
+        let mark = arena::mark{ heap }
+        defer arena::restore{ heap = &heap, to = mark }
+        let pointer = collect_pointer{ input }
+        let shown = try draw_front{ &clock, screen, &front, input, events = pointer.list[..pointer.count], size = render::output_size{ r }, heap = &heap }
+        try render::draw_frame{ &r, frame = make_empty_frame{ ui = shown.staged } }
+        if not front.told {
+            front.told = true
+            io::print_fmt{ &io, text = @fmt("slice: title shown {:.1} ms after the start\n", @as(f64, clock::read_monotonic{ &clock } - front.t0) / 1000000.0) }
+        }
+        if front.pending.command != Command::none { return }
+        let step = step_menu{ menu = &front.menu, keys = read_menu_keys{ input }, actions = shown.actions }
+        match step.command {
+            quit => { front.quit = true }
+            settings => { try change_settings{ &io, &fs, &r, &front, heap = &heap } }
+            continue_game => { front.pending = step; show_loading{ &front } }
+            new_game => { front.pending = step; show_loading{ &front } }
+            load_slot => { front.pending = step; show_loading{ &front } }
+            else => {}
+        }
+    }
+
+    fn show_loading { mut front: Front } {
+        front.menu.page = gui::MenuPage::loading
+        front.menu.progress = 0.0
+        front.menu.stage = "Loading the valley"
+        front.waited = 0
+        front.loading = true
+    }
+
+    fn change_settings { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut front: Front, heap: *mut arena::Arena } -> ! {
+        try apply_settings{ &r, s = front.menu.settings, window = true }
+        write_settings{ &fs, s = front.menu.settings, heap } iferr err{ error } {
+            io::print_fmt{ &io, text = @fmt("slice: settings not written: {}\n", error) }
+        }
+    }
+
+    // The World back at the new game's start (the records' state, an empty delta), physics and the
+    // trace rebuilt as a load does.
+    fn start_new_game { mut io: Io, mut world: game::World, mut sync: Sync, mut trace: Trace, scratch: *mut arena::Arena } -> ! {
+        let mark = arena::mark{ heap = scratch.* }
+        defer arena::restore{ heap = scratch, to = mark }
+        let mut b = utf8::builder{ realloc = arena::alloc, heap = scratch }
+        try utf8::push_fmt{ &b, text = @fmt("header {} schema = {} runtime_ids = 0 {}\n", "{", game::SCHEMA, "}") }
+        _ = try game::apply_delta_text{ &world, file = "new game", text = utf8::view{ b }.bytes, heap = scratch }
+        try rebuild_sync{ &io, &sync, &world }
+        try watch_world{ &trace, world, sync }
+        io::print_fmt{ &io, text = @fmt("tick {}: new game\n", game::find_tick{ world }) }
+    }
+
+    // What a pick does once the World exists. Returns true to end the program.
+    fn run_front_step {
+        mut io: Io, mut fs: Fs, mut clock: Clock, mut world: game::World, mut sync: Sync, mut trace: Trace, mut r: render::Renderer, mut front: Front, step: Step,
+        mut presses: Presses, scratch: *mut arena::Arena,
+    } -> !bool {
+        match step.command {
+            quit => {
+                if front.played { _ = save_slot{ &io, &fs, &clock, world, slot = AUTO_SLOT, scratch } }
+                return true
+            }
+            settings => { try change_settings{ &io, &fs, &r, &front, heap = scratch } }
+            resume => { front.active = false }
+            to_title => {
+                if front.played {
+                    _ = save_slot{ &io, &fs, &clock, world, slot = AUTO_SLOT, scratch }
+                    front.loaded = AUTO_SLOT
+                    front.played = false
+                }
+                scan_slots{ &fs, slots = &front.menu.slots, heap = scratch }
+                front.menu.now = clock::read_wall{ &clock } / 1000000000
+                open_page{ menu = &front.menu, page = gui::MenuPage::title }
+            }
+            save_slot => {
+                presses.notice = save_slot{ &io, &fs, &clock, world, slot = step.slot, scratch }
+                scan_slots{ &fs, slots = &front.menu.slots, heap = scratch }
+                front.menu.now = clock::read_wall{ &clock } / 1000000000
+                front.loaded = NOT_LOADED
+                front.played = false
+                open_page{ menu = &front.menu, page = gui::MenuPage::pause }
+            }
+            continue_game => {
+                let newest = find_newest{ slots = front.menu.slots }
+                if newest >= 0 { try load_slot{ &io, &fs, &world, &sync, &trace, &front, slot = newest, scratch } }
+                show_loading{ &front }
+            }
+            new_game => {
+                if front.loaded != NEW_GAME or front.played {
+                    try start_new_game{ &io, &world, &sync, &trace, scratch }
+                    front.loaded = NEW_GAME
+                    front.played = false
+                }
+                show_loading{ &front }
+            }
+            load_slot => {
+                try load_slot{ &io, &fs, &world, &sync, &trace, &front, slot = step.slot, scratch }
+                show_loading{ &front }
+            }
+            else => {}
+        }
+        return false
+    }
+
+    // The save in `slot`, unless the World already holds it unchanged.
+    fn load_slot { mut io: Io, mut fs: Fs, mut world: game::World, mut sync: Sync, mut trace: Trace, mut front: Front, slot: i32, scratch: *mut arena::Arena } -> ! {
+        if front.loaded == slot and not front.played { return }
+        try load_game{ &io, &fs, &world, &sync, &trace, path = SLOT_FILES[@as(usize, slot)], scratch }
+        front.loaded = slot
+        front.played = false
+    }
+
+    // The loading page's frame: the bar follows the view's streaming; once the view is playable
+    // the game starts (the menu closes).
+    fn note_loading { mut io: Io, mut clock: Clock, mut front: Front, playable: bool } {
+        if playable and not front.menu.ready {
+            front.menu.ready = true
+            io::print_fmt{ &io, text = @fmt("slice: playable {:.1} ms after the start\n", @as(f64, clock::read_monotonic{ &clock } - front.t0) / 1000000.0) }
+        }
+        if not front.loading { return }
+        front.waited = front.waited + 1
+        front.menu.progress = @min(0.95, @as(f32, front.waited) / LOADING_FRAMES)
+        front.menu.stage = "Streaming the valley"
+        if playable {
+            front.loading = false
+            front.active = false
+            front.menu.progress = 1.0
+        }
+    }
+}

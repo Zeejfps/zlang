@@ -53,3 +53,85 @@ The look of the HUD's frames, type and colour. Sits beside the 3D art's [STYLE.m
 5. Text panels keep at least 76 % fill. Body text is never drawn straight onto the world without a shadow. Amber is for accents and titles, never body text.
 6. One light, from the top left. No baked scene light, no gradients across a stretched centre, no saturated colour beyond the ribbon's ochre and the flame.
 7. Check every change with `preview.py`: look at both sizes, crop into the corners and the text, and look at the contact sheet and the stretch sheets.
+
+## Main menu and screen kit
+
+`make_art.py` also makes the title landscape and menu kit. `preview_menu.py` composes
+the title, load, settings, loading and pause screens with the real Alegreya fonts and
+`preview.draw_nine`'s game sampler. Outputs stay in `out/ui_art/menu/{1080,1440}/`;
+`--round NAME` retains a visual iteration, and `--screenshot PATH` selects the pause
+plate. The default pause plate can come from the shared checkout when screenshots
+are absent from this worktree. It is a real game capture, not newly rendered scenery.
+
+The landscape uses broad scripted silhouettes, with restrained indigo, dusty mauve,
+rose and amber dusk colours. This atmospheric sky is a full-screen painting, never a
+stretched frame centre. All metal still follows the existing brass/ink palette and
+top-left light. No noise or downloaded/hand-painted art is used. The five village
+windows and the hanging lantern are the only luminous scenery accents.
+
+| Picture | Purpose and appearance |
+|---|---|
+| `backdrop_sky` | Opaque 1280 x 720; indigo-violet dusk, amber-rose horizon at 62%, nine faint stars and two soft underlit cloud ribbons. |
+| `backdrop_land` | Alpha 1920 x 1080; hazy distant mesas, middle cliffs, warm valley floor/dry wash and a dark near rise. Redbrook has five low houses, five windows and a braced water tower. The left 40% is deliberately quiet and darker. |
+| `backdrop_near` | Alpha 1920 x 1080; bottom rocks and scrub, a weathered right-hand post with iron straps, bracket, suspension and hooded lantern. Most of the layer is clear. |
+| `lantern_glow` | Alpha 256 x 256; smooth radial falloff from flame core `#FFD58A` through `#F0B65C` to transparent, maximum alpha 46%. Modulate alpha for a restrained flicker. |
+| `vignette` | Alpha 512 x 288; `#0B0806`, clear centre, smoothly darkened edges/corners (up to 83%). Title and pause overlay. |
+| `emblem` | 112 x 112; brass ring, cardinal flame studs and small hooded lantern. Native size 56 x 56 units. |
+| `title_rule` | 320 x 24; long brass rule with flame diamonds and studs entirely in the two end caps. The centre is uniform; no centre ornament is stretched. Native height 12 units. |
+| `menu_normal` | 112 x 88; completely transparent. Text carries the idle row. |
+| `menu_hovered` | Same size; faint amber wash, left-cap flame diamond and bright ink-rimmed brass underline. Text begins 24 units in. Native height 44 units. |
+| `menu_pressed` | Same size; dark inset wash, upper shadow, subdued diamond and sunk brass underline. |
+| `slot_normal` | 96 x 80; smoked ledger card, 88% central fill and a thin brass edge. Stretch to about 560 x 72 units. |
+| `slot_hovered` | Same size; brighter upper/left brass edge and 93% warm brown fill. |
+| `slot_selected` | Same size; bright band plus the flame-core selection bar on the left. |
+| `tab_normal` | 80 x 72; faint dark face, no distracting border. Native height 36 units. |
+| `tab_hovered` | Same size; quiet amber wash and bottom brass line. |
+| `tab_selected` | Same size; brass top/side edges, open bottom, opaque smoked face. Place flush against the panel's content edge and omit that edge under the selected tab. |
+| `arrow_left`, `arrow_right` | 48 x 48; ink-rimmed brass chevrons. Native size 24 units. Baked brass: draw white/untinted. |
+| `slider_track` | 96 x 24; dark inset groove, brass end ferrules. Native height 12 units, horizontal stretch only. |
+| `slider_fill` | Same size; amber fill with a thin flame-core upper edge, uniform middle. Overlay from the same origin at the filled width. |
+| `slider_knob` | 44 x 44; bevelled octagonal brass thumb with diamond inset. Native size 22 units, centred over the fill endpoint. |
+| `toggle_off`, `toggle_on` | 88 x 48; dark/amber groove, brass thumb at left/right. Native size 44 x 24 units; draw intact. |
+| `progress_track` | 96 x 28; longer brass-capped dark groove. Native height 14 units. |
+| `progress_fill` | Same size; steady lantern-amber light, uniform horizontal middle. Draw over track at the progress fraction's width; omit entirely at zero. |
+
+### Drawing contract
+
+- All entries use `texel 0.5`, straight-alpha 8-bit RGBA and the existing sRGB blend convention.
+  `frames.txt` is the authority for source-texel borders and logical-unit content pads.
+  All backdrop/glow/vignette entries have borders `0 0 0 0`; scenery is cover-fit,
+  not drawn at `source size * texel`. Vignette fills the viewport.
+- Sky, land and near share a 16:9 composition. Land and near extend beyond the useful
+  composition: use the central 94% (source rectangle `57.6,32.4` to `1862.4,1047.6`)
+  to reserve 3% on each edge for parallax. Equivalently scale their full cover rect by
+  `1 / 0.94` about its centre. Continue the opaque lower terrain beyond the crop.
+  Avoid important cropping at other aspect ratios by applying the same cover mapping
+  to both layers and the lantern anchor.
+- Lantern glass centre is **(1580, 530) source texels** in `backdrop_near`, origin top left.
+  The generated `# lantern_at 1580 530` comment sits immediately above `lantern_glow`.
+  Transform this point by the near layer's cover/overscan transform and its parallax
+  translation. The preview glow has a 256-source-texel footprint under that same
+  transform. Do not give it an independent parallax offset; alpha flicker is enough.
+- Title-rule, menu-row and groove frames stretch horizontally. Use their native
+  heights; a Continue row can be taller for its sub-line. Slots and tabs use nine-slice
+  edges. Every varying cap remains clear of its cut; stretch centres are uniform.
+- The wordmark preview breaks “The Lost Lantern” into two 64-unit Alegreya SC Bold
+  lines to keep the left column calm. It uses `#F6C878` with the established soft
+  world shadow. Menu labels use the same face at 26 units; body/date lines use
+  Alegreya Sans Medium. No glyphs are baked into the pictures.
+
+### Reproduction and colour bleed
+
+Dependencies remain NumPy and Pillow. `Canvas` retains the original HUD recipes.
+Its separable Gaussian now uses NumPy's native convolution, reducing the complete
+38-picture generator from about 38 seconds (13 original pictures alone) to about
+17 seconds on the working machine. All 13 original pixel arrays were compared exactly.
+The writer preserves an existing PNG's bytes when its regenerated RGBA bytes match;
+this prevents different Pillow/zlib versions recompressing unchanged art differently.
+Changed images are always regenerated, and every recipe executes on every run.
+
+The new `Raster` helper draws at 2x (3x for small bevelled icons), reduces with
+premultiplied-alpha filtering, then extends transparent RGB using a neighbour pyramid
+and `uiart.bleed` at the immediate edge. Large clear regions therefore have meaningful
+edge colours without running 64 full-resolution bleed passes. Atmospheric edge blur
+also runs in premultiplied alpha, avoiding dark fringes against the horizon.

@@ -14,11 +14,13 @@ namespace plat {
     // Starts SDL's video (and events) and opens a resizable window for Vulkan, centred. Windows is
     // told first that the engine handles each monitor's scaling itself, so sizes are pixels.
     // `on_top`: above every window that isn't itself on top, with the focus or without.
+    // It opens hidden: the renderer shows it with its first frame (`show_window`), so nobody sees
+    // an empty window while Vulkan starts, nor a window turning fullscreen.
     fn open_window { mut sdl: sdl::Sdl, title: cstr, width: i32, height: i32, on_top: bool } -> !Window {
         if not sdl::check_layout{} { return failed{ call = "sdl::check_layout" } }
         _ = sdl::SDL_SetHint{ &sdl, name = "SDL_WINDOWS_DPI_AWARENESS", value = "permonitorv2" }
         if sdl::SDL_InitSubSystem{ &sdl, flags = sdl::INIT_VIDEO } != 0 { return failed{ call = "SDL_InitSubSystem" } }
-        let flags = sdl::WINDOW_VULKAN | sdl::WINDOW_SHOWN | sdl::WINDOW_RESIZABLE | sdl::WINDOW_ALLOW_HIGHDPI
+        let flags = sdl::WINDOW_VULKAN | sdl::WINDOW_HIDDEN | sdl::WINDOW_RESIZABLE | sdl::WINDOW_ALLOW_HIGHDPI
         let handle = sdl::SDL_CreateWindow{
             &sdl, title, x = sdl::WINDOWPOS_CENTERED, y = sdl::WINDOWPOS_CENTERED, w = width, h = height, flags,
         } ifnull {
@@ -31,6 +33,10 @@ namespace plat {
         // afterwards, it is on top with or without the focus.
         if on_top { sdl::SDL_SetWindowAlwaysOnTop{ &sdl, window = handle, on_top = 1 } }
         return Window{ handle }
+    }
+
+    fn show_window { mut sdl: sdl::Sdl, window: Window } {
+        sdl::SDL_ShowWindow{ &sdl, window = window.handle }
     }
 
     fn close_window { mut sdl: sdl::Sdl, window: Window } {
@@ -77,6 +83,17 @@ namespace plat {
         if sdl::SDL_GetCurrentDisplayMode{ &sdl, display_index = index, mode = &mode } != 0 { return null }
         if mode.refresh_rate <= 0 { return null }
         return 1.0 / @as(f64, mode.refresh_rate)
+    }
+
+    // Sizes the window to its display's current mode: what borderless fullscreen will be. A hidden
+    // window gets its fullscreen size only when shown, so the renderer, which makes its swapchain
+    // before it shows the window, sizes it first and its first frame is at the size it is shown at.
+    fn fit_display { mut sdl: sdl::Sdl, window: Window } {
+        let index = sdl::SDL_GetWindowDisplayIndex{ &sdl, window = window.handle }
+        if index < 0 { return }
+        let mut mode: sdl::DisplayMode
+        if sdl::SDL_GetCurrentDisplayMode{ &sdl, display_index = index, mode = &mode } != 0 { return }
+        if mode.w > 0 and mode.h > 0 { sdl::SDL_SetWindowSize{ &sdl, window = window.handle, w = mode.w, h = mode.h } }
     }
 
     // Gives the CPU away for about `ms` milliseconds (the OS's timer decides how long exactly).

@@ -1,0 +1,722 @@
+// The front end's screens (README.md, Menus): the title, load and save, settings, loading, pause
+// and confirm pages as ui/ widgets on the art of assets_src/ui/STYLE.md, built from a `MenuView`
+// the shell fills (app/menu.ctx) and answering with `MenuActions`. Like the HUD, it writes
+// nothing: the shell owns the page, the selection and the settings, and acts on what was clicked.
+//
+//   title     the backdrop (sky, valley, foreground lantern; a parallax drift after the pointer and
+//             a flickering glow), the emblem and the wordmark top left, the rows under them, the
+//             key hint bottom left and a status line bottom right
+//   loading   the backdrop, the place, its clock, the bar and the stage bottom centre
+//   pause     the live frame under a scrim and the vignette, a panel of rows on the left
+//   load/save a panel of slot rows (over the backdrop from the title, over the scrim in play)
+//   settings  a panel: tabs, a row a setting (a picker, a toggle or a slider), Defaults and Back
+//   confirm   a small panel with a question and two buttons, over whatever page asked
+//
+// Selection: the keyboard's selection is the shell's (`MenuView.selected`, an index over the rows
+// then the buttons); the row under the pointer is `MenuActions.hovered`, which the shell makes the
+// selection when the pointer moves. The selected row draws `menu_hovered` (`slot_hovered`, a
+// highlighted settings row), held under the pointer `menu_pressed`.
+//
+// Paths (ui::find_node): `menu/<page>/row_N` (N from 1), `menu/<page>/button_N`, `menu/<page>/tab_N`,
+// `menu/<page>/title`, `menu/loading/stage`, `menu/title/status`; a row's text is its label, its
+// `value` its setting's value (a picker's index, a toggle's 0 or 1, a slider's amount).
+
+use std::{Clock, clock, slice, math as libm}
+
+namespace gui {
+    // ---- sizes, logical units
+
+    const WORDMARK: f32 = 56.0              // "The Lost Lantern"
+    const MENU_TEXT: f32 = 26.0             // a title or pause row
+    const MENU_ROW: f32 = 44.0              // a row's height, at least
+    const MENU_WIDTH: f32 = 360.0           // the title's rows
+    const MENU_LEFT: f32 = 84.0             // the title's column from the left edge
+    const MENU_TOP: f32 = 64.0              // and from the top
+    const PAUSE_WIDTH: f32 = 340.0
+    const SLOT_WIDTH: f32 = 600.0           // the load and save panel
+    const SLOT_ROW: f32 = 64.0
+    const SETTINGS_WIDTH: f32 = 680.0
+    const SETTING_ROW: f32 = 40.0
+    // The settings page's rows take the room of the longest tab's, so the panel (its tabs and its
+    // buttons) stays put whichever tab shows.
+    const SETTINGS_ROWS: f32 = 3.0
+    const CONTROL_WIDTH: f32 = 260.0        // a setting's control column
+    const BUTTON_TEXT: f32 = 21.0           // a footer button's text
+    const BUTTON_ROW: f32 = 38.0
+    const BUTTON_WIDTH: f32 = 150.0
+    const CONFIRM_WIDTH: f32 = 440.0
+    const TAB_TEXT: f32 = 17.0
+    const PLACE_TITLE: f32 = 34.0           // the loading page's place
+    const BAR_WIDTH: f32 = 440.0
+    const PARALLAX_LAND: f32 = 8.0          // how far the valley drifts after the pointer (units)
+    const PARALLAX_NEAR: f32 = 18.0         // and the foreground
+    const OVERSCAN: f32 = 1.064            // the drifting layers are drawn this much past the cover (their 3 % gutters each side)
+    const GLOW_SIZE: f32 = 1.0             // the lantern's glow, a share of its picture at the cover's scale
+    const SCRIM: ui::Color = ui::Color{ r = 11, g = 8, b = 6, a = 120 }     // over the live frame (pause)
+    const SCRIM_TITLE: ui::Color = ui::Color{ r = 11, g = 8, b = 6, a = 90 } // over the backdrop under a panel
+
+    enum MenuPage: u8 { title, loading, pause, load, save, settings, confirm }
+    const PAGE_NAMES: [7][]u8 = ["title", "loading", "pause", "load", "save", "settings", "confirm"]
+
+    // How a row shows its value: a plain row (a menu item), a save slot, or a setting's control.
+    enum RowKind: u8 { item, slot, pick, toggle, slider, dropdown }
+
+    // One row. `sub` the line under the label (Continue's save, a slot's place and clock); `when` a
+    // slot's age, right; `value` the setting's text (a picker's) and `amount` its position (a
+    // toggle's 0 or 1, a slider's 0 to 1); `enabled` false greys it (no press).
+    struct MenuRow {
+        label: []u8, sub: []u8 = "", when: []u8 = "", kind: RowKind = RowKind::item,
+        value: []u8 = "", amount: f32 = 0.0, index: i32 = 0, enabled: bool = true, empty: bool = false,
+    }
+
+    // A page of the front end. `selected` indexes the rows, then the buttons (-1: none); `tabs` and
+    // `tab` the settings' categories; `title` the panel's title; `status` the title page's line
+    // bottom right; `place`, `clock`, `progress` (0 to 1) and `stage` the loading page's; `line`
+    // the confirm page's question's second line; `backdrop` whether the title's backdrop is drawn
+    // under the page (else the live frame is under it); `under` the page drawn dimmed under a
+    // confirm. `pointer_x` and `pointer_y` the pointer from the screen's centre, -1 to 1 (the
+    // parallax). `time` seconds of wall time the front end has run (the glow's flicker).
+    struct MenuView {
+        page: MenuPage,
+        width: u32, height: u32,
+        events: []ui::Event = slice::empty(ui::Event){},
+        motion: bool = true,
+        time: f64 = 0.0,
+        rows: []MenuRow = slice::empty(MenuRow){},
+        buttons: [][]u8 = slice::empty([]u8){},
+        selected: i32 = 0,
+        tabs: [][]u8 = slice::empty([]u8){},
+        tab: i32 = 0,
+        title: []u8 = "",
+        line: []u8 = "",
+        status: []u8 = "",
+        place: []u8 = "", clock: []u8 = "", progress: f32 = 0.0, stage: []u8 = "",
+        backdrop: bool = true,
+        pointer_x: f32 = 0.0, pointer_y: f32 = 0.0,
+        hint: []u8 = "",
+        // An open dropdown: its row (-1 none), its options and the one the keys are on.
+        open_row: i32 = -1,
+        options: [][]u8 = slice::empty([]u8){},
+        option: i32 = 0,
+    }
+
+    // What the pointer did this frame: the row or button under it (an index as `selected`, -1
+    // none), the one clicked, a picker's arrow clicked (`step` -1 or 1 on `clicked`), a slider set
+    // (`amount` 0 to 1 on `clicked`, -1 none), a tab clicked (-1 none).
+    // An open dropdown's option under the pointer (`option_hovered`) and the one clicked (`option`), -1
+    // none; a click anywhere else while one is open (`dismissed`) closes it.
+    struct MenuActions { hovered: i32 = -1, clicked: i32 = -1, step: i32 = 0, amount: f32 = -1.0, tab: i32 = -1, option_hovered: i32 = -1, option: i32 = -1, dismissed: bool = false }
+
+    // Builds a page and stages it, as draw_screen does the HUD's.
+    fn draw_menu { mut screen: Screen, mut clock: Clock, view: MenuView } -> MenuDrawn {
+        let lines = find_lines{ screen, height = view.height }
+        if lines != screen.warmth.height { warm_glyphs{ &screen, &clock, width = view.width, height = lines } }
+        let t0 = clock::read_monotonic{ &clock }
+        let before = screen.unclean
+        let actions = build_menu{ &screen, view }
+        let t1 = clock::read_monotonic{ &clock }
+        let provider = get_stage_provider{ screen = &screen }
+        ui_stage::stage{ out = &screen.staged, list = &screen.ui.draw, provider }
+        let t2 = clock::read_monotonic{ &clock }
+        if screen.staged.dropped != 0 and screen.unclean == before { screen.unclean = screen.unclean + 1 }
+        screen.dropped = screen.dropped + @as(u64, screen.staged.dropped)
+        screen.last = Sample{ build_ns = t1 - t0, stage_ns = t2 - t1, shapes = screen.ui.stats.shapes, glyphs = screen.staged.glyph_count,
+            atlas_width = screen.staged.atlas.width, atlas_height = screen.staged.atlas.height, growths = screen.staged.atlas.version - screen.warmth.version,
+            late = screen.lib.stats.rasterized - screen.warmth.rasterized, dropped = screen.dropped }
+        return MenuDrawn{ staged = &screen.staged, actions }
+    }
+
+    struct MenuDrawn { staged: *ui_stage::Staged, actions: MenuActions }
+
+    // A page, not staged (a script's frames, the tests): its events, widgets, layout and emit.
+    fn build_menu { mut screen: Screen, view: MenuView } -> MenuActions {
+        // The front end runs on wall time (the world may not exist, or is stopped).
+        let dt = if view.time > screen.time { @as(f32, view.time - screen.time) } else { 0.0 }
+        screen.time = view.time
+        for event in view.events { _ = ui::push_event{ ui = &screen.ui, event } }
+        let height = @max(view.height, 1)
+        ui::set_motion{ ui = &screen.ui, on = view.motion }
+        ui::begin_frame{ ui = &screen.ui, frame = ui::FrameInfo{ width = @as(i32, view.width), height = @as(i32, height), scale = @as(f32, height) * screen.ui_scale / LINES, dt } }
+        let actions = show_menu{ ui = &screen.ui, faces = screen.faces, art = screen.art, view }
+        ui::end_frame{ ui = &screen.ui }
+        _ = ui::take_requests{ ui = &screen.ui }
+        let s = screen.ui.stats
+        if s.dropped != 0 or s.problems != 0 or screen.ui.draw.dropped != 0 { screen.unclean = screen.unclean + 1 }
+        return actions
+    }
+
+    fn show_menu { mut ui: ui::Ui, faces: Faces, art: Art, view: MenuView } -> MenuActions {
+        let mut actions = MenuActions{ .. }
+        if view.backdrop { show_backdrop{ &ui, art, view } } else { show_scrim{ &ui, art, color = SCRIM } }
+        let top = ui::push_id{ &ui, name = "menu" }
+        let scope = ui::push_id{ &ui, name = PAGE_NAMES[@as(usize, view.page)] }
+        match view.page {
+            title => { show_title_page{ &ui, faces, art, view, &actions } }
+            loading => { show_loading_page{ &ui, faces, art, view } }
+            pause => { show_pause_page{ &ui, faces, art, view, &actions } }
+            load => { show_slots_page{ &ui, faces, art, view, &actions } }
+            save => { show_slots_page{ &ui, faces, art, view, &actions } }
+            settings => { show_settings_page{ &ui, faces, art, view, &actions } }
+            confirm => { show_confirm_page{ &ui, faces, art, view, &actions } }
+        }
+        ui::end{ &ui, scope }
+        ui::end{ &ui, scope = top }
+        return actions
+    }
+
+    // ---- the backdrop
+
+    // The title's painting, cover-fit: the sky still, the valley and the foreground drifting a few
+    // units against the pointer (the foreground more), the lantern's glow flickering over its
+    // lamp, the vignette over all.
+    fn show_backdrop { mut ui: ui::Ui, art: Art, view: MenuView } {
+        let sw = @as(f32, ui.info.width) / ui::get_scale{ ui }
+        let sh = @as(f32, ui.info.height) / ui::get_scale{ ui }   // 720 units at 100 %, more at a smaller UI scale
+        _ = add_cover{ &ui, art, frame = Frame::backdrop_sky, sw, sh, over = 1.0, dx = 0.0, dy = 0.0 }
+        let px = if view.motion { view.pointer_x } else { 0.0 }
+        let py = if view.motion { view.pointer_y } else { 0.0 }
+        _ = add_cover{ &ui, art, frame = Frame::backdrop_land, sw, sh, over = OVERSCAN, dx = -px * PARALLAX_LAND, dy = -py * PARALLAX_LAND * 0.5 }
+        let near = add_cover{ &ui, art, frame = Frame::backdrop_near, sw, sh, over = OVERSCAN, dx = -px * PARALLAX_NEAR, dy = -py * PARALLAX_NEAR * 0.5 }
+        // The glow: centred on the lamp, its alpha a slow breath and a quick flutter.
+        let g = get_picture{ art, frame = Frame::lantern_glow }
+        let t = @as(f32, view.time)
+        let flicker = if view.motion { 0.82 + 0.10 * libm::sinf{ x = t * 2.3 } + 0.06 * libm::sinf{ x = t * 7.9 + 1.3 } + 0.03 * libm::sinf{ x = t * 17.0 } } else { 0.9 }
+        let gw = @as(f32, g.nine.region.width) * near.k * GLOW_SIZE * (0.97 + 0.03 * flicker)
+        let gh = @as(f32, g.nine.region.height) * near.k * GLOW_SIZE * (0.97 + 0.03 * flicker)
+        let cx = near.x + art.lantern_x * near.k
+        let cy = near.y + art.lantern_y * near.k
+        let glow = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            width = ui::fix{ size = gw }, height = ui::fix{ size = gh }, place = ui::Place{ x = cx - gw * 0.5, y = cy - gh * 0.5, .. }, nine = g.nine, opacity = flicker, ..
+        } }
+        ui::end{ &ui, scope = glow }
+        if view.motion { ui::set_animating{ &ui } }
+        show_scrim{ &ui, art, color = ui::Color{ a = 0, .. } }
+    }
+
+    // Where a cover-fit picture went: its top left and units a texel.
+    struct Cover { x: f32, y: f32, k: f32 }
+
+    // A picture over the whole screen, scaled to cover it (`over` past that), centred and moved by
+    // (dx, dy) units.
+    fn add_cover { mut ui: ui::Ui, art: Art, frame: Frame, sw: f32, sh: f32, over: f32, dx: f32, dy: f32 } -> Cover {
+        let p = get_picture{ art, frame }
+        let iw = @as(f32, @max(p.nine.region.width, 1))
+        let ih = @as(f32, @max(p.nine.region.height, 1))
+        let k = @max(sw / iw, sh / ih) * over
+        let x = (sw - iw * k) * 0.5 + dx
+        let y = (sh - ih * k) * 0.5 + dy
+        let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            width = ui::fix{ size = iw * k }, height = ui::fix{ size = ih * k }, place = ui::Place{ x, y, .. }, nine = p.nine, ..
+        } }
+        ui::end{ &ui, scope = el }
+        return Cover{ x, y, k }
+    }
+
+    // A flat fill over the screen (none when clear), then the vignette.
+    fn show_scrim { mut ui: ui::Ui, art: Art, color: ui::Color } {
+        if color.a > 0 {
+            let fill = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+                width = ui::take{ part = 1.0 }, height = ui::take{ part = 1.0 }, place = ui::Place{ .. }, fill = color, ..
+            } }
+            ui::end{ &ui, scope = fill }
+        }
+        let v = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            width = ui::take{ part = 1.0 }, height = ui::take{ part = 1.0 }, place = ui::Place{ .. }, nine = get_nine{ art, frame = Frame::vignette }, ..
+        } }
+        ui::end{ &ui, scope = v }
+    }
+
+    // ---- the title
+
+    fn show_title_page { mut ui: ui::Ui, faces: Faces, art: Art, view: MenuView, mut actions: MenuActions } {
+        let region = begin_region{ &ui, align_x = ui::Align::start, align_y = ui::Align::start, padding = ui::Insets{ left = MENU_LEFT, top = MENU_TOP, .. } }
+        let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ .. } }
+        add_own_size{ &ui, art, frame = Frame::emblem }
+        let mark_id = ui::make_id{ ui, name = "title" }
+        let mark = ui::begin_element{ &ui, id = mark_id, axis = ui::Axis::row, box = ui::Box{ padding = ui::Insets{ top = 6.0, .. }, .. } }
+        ui::add_text{ &ui, text = view.title, style = ui::TextStyle{ font = faces.field, size = WORDMARK, color = TITLE_INK,
+            effect = ui::TextEffect{ glow = 2.4, glow_color = fade{ c = SHADOW_INK, k = 0.85 }, glow_y = 2.0, .. }, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = mark }
+        ui::describe_text{ &ui, id = mark_id, role = ui::Role::label, label = "title", value = 0.0, flags = 0, text = view.title }
+        add_rule{ &ui, art, width = MENU_WIDTH, above = 4.0, below = 18.0 }
+        add_menu_rows{ &ui, faces, art, view, width = MENU_WIDTH, &actions }
+        ui::end{ &ui, scope = col }
+        ui::end{ &ui, scope = region }
+        if view.hint.len > 0 { show_menu_hint{ &ui, faces, art, text = view.hint } }
+        if view.status.len > 0 {
+            let r = begin_region{ &ui, align_x = ui::Align::end, align_y = ui::Align::end, padding = ui::inset{ by = MARGIN + 8.0 } }
+            let id = ui::make_id{ ui, name = "status" }
+            let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ .. } }
+            add_world_text{ &ui, text = view.status, style = ui::TextStyle{ font = faces.body, size = SMALL, color = DIM, .. }, shadow = faces.shadow }
+            ui::end{ &ui, scope = el }
+            ui::describe_text{ &ui, id, role = ui::Role::label, label = "status", value = 0.0, flags = 0, text = view.status }
+            ui::end{ &ui, scope = r }
+        }
+    }
+
+    // The rows of the title or the pause page, `width` wide, on menu_*; a row's sub-line under it.
+    fn add_menu_rows { mut ui: ui::Ui, faces: Faces, art: Art, view: MenuView, width: f32, mut actions: MenuActions } {
+        let rows = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::fix{ size = width }, gap = 4.0, .. } }
+        for r at i in view.rows {
+            let id = ui::make_id{ ui, name = ROW_NAMES[i] }
+            let it = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, enabled = r.enabled, .. } }
+            note_press{ &actions, it, index = @as(i32, i) }
+            let on = view.selected == @as(i32, i) and r.enabled
+            let p = get_picture{ art, frame = Frame::menu_normal }
+            let row = ui::begin_element{ &ui, id, axis = ui::Axis::column, box = ui::Box{
+                width = ui::GROW, height = ui::Size{ kind = ui::SizeKind::fit, min = MENU_ROW, .. }, padding = p.pad, align_y = ui::Align::center, nine = p.nine, ..
+            } }
+            add_row_light{ &ui, art, id, on, held = it.held and it.hovered, normal = Frame::menu_normal, hovered = Frame::menu_hovered, pressed = Frame::menu_pressed }
+            let color = if not r.enabled { fade{ c = DIM, k = 0.55 } } else if on { TITLE_INK } else { TEXT }
+            ui::add_text{ &ui, text = r.label, style = ui::TextStyle{ font = faces.field, size = MENU_TEXT, color, effect = make_shadow{ strength = 0.8 }, .. }, box = ui::Box{ .. } }
+            if r.sub.len > 0 {
+                ui::add_text{ &ui, text = r.sub, style = ui::TextStyle{ font = faces.body, size = OBJECTIVE, color = DIM, .. }, box = ui::Box{ .. } }
+            }
+            ui::end{ &ui, scope = row }
+            ui::describe_text{ &ui, id, role = ui::Role::button, label = ROW_NAMES[i], value = 0.0, flags = find_row_flags{ it, on }, text = r.label }
+        }
+        ui::end{ &ui, scope = rows }
+    }
+
+    const ROW_NAMES: [12][]u8 = ["row_1", "row_2", "row_3", "row_4", "row_5", "row_6", "row_7", "row_8", "row_9", "row_10", "row_11", "row_12"]
+    const BUTTON_NAMES: [4][]u8 = ["button_1", "button_2", "button_3", "button_4"]
+    const TAB_NAMES: [6][]u8 = ["tab_1", "tab_2", "tab_3", "tab_4", "tab_5", "tab_6"]
+
+    // A row's highlight: the hovered picture fades in over the row while it is the selection
+    // (a kept tween under its id), the pressed one at once while it is held.
+    fn add_row_light { mut ui: ui::Ui, art: Art, id: ui::Id, on: bool, held: bool, normal: Frame, hovered: Frame, pressed: Frame } {
+        let light = ui::animate_f32{ &ui, id, target = if on { 1.0 } else { 0.0 }, from = null, duration = HOVER_TIME, ease = ui::Ease::quad_out }
+        if not held and light <= 0.0 { return }
+        let over = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            width = ui::take{ part = 1.0 }, height = ui::take{ part = 1.0 }, place = ui::Place{ .. },
+            nine = get_nine{ art, frame = if held { pressed } else { hovered } }, opacity = if held { 1.0 } else { light }, ..
+        } }
+        ui::end{ &ui, scope = over }
+    }
+
+    fn find_row_flags { it: ui::Interaction, on: bool } -> u8 {
+        return (if on { ui::NODE_SELECTED } else { 0 }) | (if it.held { ui::NODE_PRESSED } else { 0 })
+    }
+
+    fn note_press { mut actions: MenuActions, it: ui::Interaction, index: i32 } {
+        if it.hovered { actions.hovered = index }
+        if it.clicked { actions.clicked = index }
+    }
+
+    // A picture at its own size (texels x texel).
+    fn add_own_size { mut ui: ui::Ui, art: Art, frame: Frame } {
+        let p = get_picture{ art, frame }
+        let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            width = ui::fix{ size = @as(f32, p.nine.region.width) * p.nine.texel }, height = ui::fix{ size = @as(f32, p.nine.region.height) * p.nine.texel }, nine = p.nine, ..
+        } }
+        ui::end{ &ui, scope = el }
+    }
+
+    // The title rule, `width` wide at its picture's height.
+    fn add_rule { mut ui: ui::Ui, art: Art, width: f32, above: f32, below: f32 } {
+        let p = get_picture{ art, frame = Frame::title_rule }
+        let band = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ padding = ui::Insets{ top = above, bottom = below, .. }, .. } }
+        let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            width = ui::fix{ size = width }, height = ui::fix{ size = @as(f32, p.nine.region.height) * p.nine.texel }, nine = p.nine, ..
+        } }
+        ui::end{ &ui, scope = el }
+        ui::end{ &ui, scope = band }
+    }
+
+    // Key caps and labels along the bottom left: "Enter|select  Esc|back" (a cap, its label, two
+    // spaces to the next).
+    fn show_menu_hint { mut ui: ui::Ui, faces: Faces, art: Art, text: []u8 } {
+        let region = begin_region{ &ui, align_x = ui::Align::start, align_y = ui::Align::end, padding = ui::Insets{ left = MENU_LEFT, bottom = MARGIN + 8.0, .. } }
+        let row = ui::begin_element{ &ui, id = ui::make_id{ ui, name = "hint" }, axis = ui::Axis::row, box = ui::Box{ gap = 6.0, align_y = ui::Align::center, .. } }
+        let mut at: usize = 0
+        while at < text.len {
+            let mut bar = at
+            while bar < text.len and text[bar] != '|' { bar = bar + 1 }
+            let mut end = bar
+            while end < text.len and not (text[end] == ' ' and end + 1 < text.len and text[end + 1] == ' ') { end = end + 1 }
+            add_key_cap{ &ui, faces, art, key = text[at..bar], id = ui::NO_ID }
+            if bar + 1 < end {
+                add_world_text{ &ui, text = text[bar + 1..end], style = ui::TextStyle{ font = faces.body, size = HINT_SIZE, color = TEXT, .. }, shadow = faces.shadow }
+            }
+            if end < text.len { add_gap{ &ui, width = 12.0 } }
+            at = end + 2
+        }
+        ui::end{ &ui, scope = row }
+        ui::end{ &ui, scope = region }
+    }
+
+    fn add_gap { mut ui: ui::Ui, width: f32 } {
+        let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = width }, .. } }
+        ui::end{ &ui, scope = el }
+    }
+
+    // ---- loading
+
+    fn show_loading_page { mut ui: ui::Ui, faces: Faces, art: Art, view: MenuView } {
+        let region = begin_region{ &ui, align_x = ui::Align::center, align_y = ui::Align::end, padding = ui::Insets{ bottom = 64.0, .. } }
+        let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::fix{ size = BAR_WIDTH }, align_x = ui::Align::center, gap = 4.0, .. } }
+        if view.place.len > 0 {
+            let el = ui::begin_element{ &ui, id = ui::make_id{ ui, name = "place" }, axis = ui::Axis::row, box = ui::Box{ .. } }
+            ui::add_text{ &ui, text = view.place, style = make_title_style{ faces, size = PLACE_TITLE, color = TITLE_INK, shadow = 1.0 }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = el }
+        }
+        if view.clock.len > 0 {
+            let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ padding = ui::Insets{ bottom = 10.0, .. }, .. } }
+            add_world_text{ &ui, text = view.clock, style = ui::TextStyle{ font = faces.figures, size = SMALL, color = SUBLINE, .. }, shadow = faces.shadow_figures }
+            ui::end{ &ui, scope = el }
+        }
+        add_bar{ &ui, art, width = BAR_WIDTH, amount = view.progress }
+        let id = ui::make_id{ ui, name = "stage" }
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ padding = ui::Insets{ top = 6.0, .. }, .. } }
+        add_world_text{ &ui, text = view.stage, style = ui::TextStyle{ font = faces.body, size = HINT_SIZE, color = DIM, .. }, shadow = faces.shadow }
+        ui::end{ &ui, scope = el }
+        ui::describe_text{ &ui, id, role = ui::Role::progress, label = "stage", value = view.progress, flags = 0, text = view.stage }
+        ui::end{ &ui, scope = col }
+        ui::end{ &ui, scope = region }
+    }
+
+    // The progress bar: the track, the fill over its left `amount` (at least its end caps).
+    fn add_bar { mut ui: ui::Ui, art: Art, width: f32, amount: f32 } {
+        let track = get_picture{ art, frame = Frame::progress_track }
+        let fill = get_picture{ art, frame = Frame::progress_fill }
+        let h = @as(f32, track.nine.region.height) * track.nine.texel
+        let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = width }, height = ui::fix{ size = h }, nine = track.nine, .. } }
+        let caps = @as(f32, fill.nine.left + fill.nine.right) * fill.nine.texel
+        let a = @clamp(amount, 0.0, 1.0)
+        if a > 0.0 {
+            let f = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+                width = ui::fix{ size = @max(caps, width * a) }, height = ui::fix{ size = h }, place = ui::Place{ .. }, nine = fill.nine, ..
+            } }
+            ui::end{ &ui, scope = f }
+        }
+        ui::end{ &ui, scope = el }
+    }
+
+    // ---- pause
+
+    fn show_pause_page { mut ui: ui::Ui, faces: Faces, art: Art, view: MenuView, mut actions: MenuActions } {
+        let p = get_picture{ art, frame = Frame::panel }
+        let region = begin_region{ &ui, align_x = ui::Align::start, align_y = ui::Align::center, padding = ui::Insets{ left = MENU_LEFT, .. } }
+        let open = ui::animate_f32{ &ui, id = ui::make_id{ ui, name = "open" }, target = 1.0, from = 0.0, duration = OPEN_TIME, ease = ui::Ease::cubic_out }
+        let panel = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{
+            width = ui::fix{ size = PAUSE_WIDTH + 40.0 }, padding = ui::Insets{ left = p.pad.left - 6.0, top = p.pad.top, right = p.pad.right - 6.0, bottom = p.pad.bottom },
+            nine = p.nine, opacity = open, transform = ui::Transform{ x = (open - 1.0) * OPEN_SLIDE, .. }, ..
+        } }
+        add_panel_title{ &ui, faces, text = view.title }
+        add_divider{ &ui, art, out = 6.0, above = 6.0, below = 8.0 }
+        add_menu_rows{ &ui, faces, art, view, width = PAUSE_WIDTH + 40.0 - p.pad.left - p.pad.right + 12.0, &actions }
+        ui::end{ &ui, scope = panel }
+        ui::end{ &ui, scope = region }
+        if view.hint.len > 0 { show_menu_hint{ &ui, faces, art, text = view.hint } }
+    }
+
+    fn add_panel_title { mut ui: ui::Ui, faces: Faces, text: []u8 } {
+        let id = ui::make_id{ ui, name = "title" }
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ padding = ui::Insets{ left = 6.0, right = 6.0, .. }, .. } }
+        ui::add_text{ &ui, text, style = make_title_style{ faces, size = TITLE, color = TITLE_INK, shadow = 0.6 }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = el }
+        ui::describe_text{ &ui, id, role = ui::Role::label, label = "title", value = 0.0, flags = 0, text }
+    }
+
+    // A centred panel `width` wide (less on a narrow screen), sliding up as it opens.
+    fn begin_centred_panel { mut ui: ui::Ui, art: Art, width: f32 } -> [2]ui::Scope {
+        let sw = @as(f32, ui.info.width) / ui::get_scale{ ui }
+        let p = get_picture{ art, frame = Frame::panel }
+        let region = begin_region{ &ui, align_x = ui::Align::center, align_y = ui::Align::center, padding = ui::inset{ by = MARGIN } }
+        let open = ui::animate_f32{ &ui, id = ui::make_id{ ui, name = "open" }, target = 1.0, from = 0.0, duration = OPEN_TIME, ease = ui::Ease::cubic_out }
+        let panel = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{
+            width = ui::fix{ size = @min(width, sw - MARGIN * 2.0) }, padding = ui::Insets{ left = p.pad.left - 6.0, top = p.pad.top, right = p.pad.right - 6.0, bottom = p.pad.bottom },
+            nine = p.nine, opacity = open, transform = ui::Transform{ y = (1.0 - open) * OPEN_SLIDE, .. }, ..
+        } }
+        return [region, panel]
+    }
+
+    fn end_centred_panel { mut ui: ui::Ui, scopes: [2]ui::Scope } {
+        ui::end{ &ui, scope = scopes[1] }
+        ui::end{ &ui, scope = scopes[0] }
+    }
+
+    // The footer's buttons, right-aligned; their indices follow the rows'.
+    fn add_buttons { mut ui: ui::Ui, faces: Faces, art: Art, view: MenuView, align: ui::Align, mut actions: MenuActions } {
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, align_x = align, gap = 8.0, padding = ui::Insets{ top = 10.0, .. }, .. } }
+        let first = @as(i32, view.rows.len)
+        for b at i in view.buttons {
+            if i >= BUTTON_NAMES.len { break }
+            let index = first + @as(i32, i)
+            let id = ui::make_id{ ui, name = BUTTON_NAMES[i] }
+            let it = ui::press{ &ui, id, opts = PRESS }
+            note_press{ &actions, it, index }
+            let on = view.selected == index
+            let p = get_picture{ art, frame = Frame::menu_normal }
+            let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+                width = ui::Size{ kind = ui::SizeKind::fit, min = BUTTON_WIDTH, .. }, height = ui::Size{ kind = ui::SizeKind::fit, min = BUTTON_ROW, .. },
+                padding = p.pad, align_x = ui::Align::center, align_y = ui::Align::center, nine = p.nine, ..
+            } }
+            add_row_light{ &ui, art, id, on, held = it.held and it.hovered, normal = Frame::menu_normal, hovered = Frame::menu_hovered, pressed = Frame::menu_pressed }
+            ui::add_text{ &ui, text = b, style = ui::TextStyle{ font = faces.field, size = BUTTON_TEXT, color = if on { TITLE_INK } else { TEXT }, .. }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = el }
+            ui::describe_text{ &ui, id, role = ui::Role::button, label = BUTTON_NAMES[i], value = 0.0, flags = find_row_flags{ it, on }, text = b }
+        }
+        ui::end{ &ui, scope = row }
+    }
+
+    // ---- load and save
+
+    fn show_slots_page { mut ui: ui::Ui, faces: Faces, art: Art, view: MenuView, mut actions: MenuActions } {
+        if view.backdrop { show_scrim{ &ui, art, color = SCRIM_TITLE } }
+        let s = begin_centred_panel{ &ui, art, width = SLOT_WIDTH }
+        add_panel_title{ &ui, faces, text = view.title }
+        add_divider{ &ui, art, out = 6.0, above = 6.0, below = 8.0 }
+        let rows = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, gap = 6.0, .. } }
+        for r at i in view.rows {
+            if i >= ROW_NAMES.len { break }
+            let id = ui::make_id{ ui, name = ROW_NAMES[i] }
+            let it = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, enabled = r.enabled, .. } }
+            note_press{ &actions, it, index = @as(i32, i) }
+            let on = view.selected == @as(i32, i)
+            add_slot{ &ui, faces, art, id, it, on, row = r }
+            ui::describe_text{ &ui, id, role = ui::Role::button, label = ROW_NAMES[i], value = if r.empty { 0.0 } else { 1.0 }, flags = find_row_flags{ it, on }, text = r.label }
+        }
+        ui::end{ &ui, scope = rows }
+        add_buttons{ &ui, faces, art, view, align = ui::Align::end, &actions }
+        end_centred_panel{ &ui, scopes = s }
+        if view.hint.len > 0 { show_menu_hint{ &ui, faces, art, text = view.hint } }
+    }
+
+    // A save slot's row: the label (dim when empty) and its sub-line left, its age right.
+    fn add_slot { mut ui: ui::Ui, faces: Faces, art: Art, id: ui::Id, it: ui::Interaction, on: bool, row: MenuRow } {
+        let p = get_picture{ art, frame = Frame::slot_normal }
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            width = ui::GROW, height = ui::Size{ kind = ui::SizeKind::fit, min = SLOT_ROW, .. }, padding = p.pad, gap = 12.0, align_y = ui::Align::center, nine = p.nine, ..
+        } }
+        add_row_light{ &ui, art, id, on, held = it.held and it.hovered, normal = Frame::slot_normal, hovered = Frame::slot_hovered, pressed = Frame::slot_selected }
+        let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, gap = 2.0, .. } }
+        let ink = if row.empty or not row.enabled { DIM } else if on { TITLE_INK } else { TEXT }
+        ui::add_text{ &ui, text = row.label, style = ui::TextStyle{ font = faces.body, size = BODY, color = ink, .. }, box = ui::Box{ .. } }
+        if row.sub.len > 0 { ui::add_text{ &ui, text = row.sub, style = ui::TextStyle{ font = faces.body, size = OBJECTIVE, color = DIM, .. }, box = ui::Box{ .. } } }
+        ui::end{ &ui, scope = col }
+        if row.when.len > 0 { ui::add_text{ &ui, text = row.when, style = ui::TextStyle{ font = faces.body, size = SMALL, color = DIM, .. }, box = ui::Box{ .. } } }
+        ui::end{ &ui, scope = el }
+    }
+
+    // ---- settings
+
+    fn show_settings_page { mut ui: ui::Ui, faces: Faces, art: Art, view: MenuView, mut actions: MenuActions } {
+        if view.backdrop { show_scrim{ &ui, art, color = SCRIM_TITLE } }
+        let s = begin_centred_panel{ &ui, art, width = SETTINGS_WIDTH }
+        add_panel_title{ &ui, faces, text = view.title }
+        // The tabs, joined to the rows below by the selected one's open bottom.
+        let tabs = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 4.0, padding = ui::Insets{ top = 8.0, left = 6.0, right = 6.0, .. }, .. } }
+        for t at i in view.tabs {
+            if i >= TAB_NAMES.len { break }
+            let id = ui::make_id{ ui, name = TAB_NAMES[i] }
+            let it = ui::press{ &ui, id, opts = PRESS }
+            if it.clicked { actions.tab = @as(i32, i) }
+            let on = view.tab == @as(i32, i)
+            let frame = if on { Frame::tab_selected } else if it.hovered { Frame::tab_hovered } else { Frame::tab_normal }
+            let p = get_picture{ art, frame }
+            let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ padding = p.pad, align_y = ui::Align::center, nine = p.nine, .. } }
+            ui::add_text{ &ui, text = t, style = ui::TextStyle{ font = faces.body, size = TAB_TEXT, color = if on { TITLE_INK } else { DIM }, .. }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = el }
+            ui::describe_text{ &ui, id, role = ui::Role::tab, label = TAB_NAMES[i], value = 0.0, flags = if on { ui::NODE_SELECTED } else { 0 }, text = t }
+        }
+        ui::end{ &ui, scope = tabs }
+        add_divider{ &ui, art, out = 6.0, above = 0.0, below = 8.0 }
+        let rows = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = SETTINGS_ROWS * SETTING_ROW + (SETTINGS_ROWS - 1.0) * 2.0 }, gap = 2.0, .. } }
+        for r at i in view.rows {
+            if i >= ROW_NAMES.len { break }
+            let id = ui::make_id{ ui, name = ROW_NAMES[i] }
+            let it = ui::press{ &ui, id, opts = PRESS }
+            if it.hovered { actions.hovered = @as(i32, i) }
+            let on = view.selected == @as(i32, i)
+            add_setting{ &ui, faces, art, id, it, on, row = r, index = @as(i32, i), &actions }
+            ui::describe_text{ &ui, id, role = find_setting_role{ kind = r.kind }, label = ROW_NAMES[i], value = if r.kind == RowKind::pick { @as(f32, r.index) } else { r.amount }, flags = find_row_flags{ it, on }, text = r.label }
+        }
+        ui::end{ &ui, scope = rows }
+        add_buttons{ &ui, faces, art, view, align = ui::Align::end, &actions }
+        end_centred_panel{ &ui, scopes = s }
+        if view.open_row >= 0 and @as(usize, view.open_row) < view.rows.len { show_dropdown{ &ui, faces, art, view, &actions } }
+        if view.hint.len > 0 { show_menu_hint{ &ui, faces, art, text = view.hint } }
+    }
+
+    const OPTION_NAMES: [8][]u8 = ["option_1", "option_2", "option_3", "option_4", "option_5", "option_6", "option_7", "option_8"]
+    const OPTION_ROW: f32 = 32.0
+
+    // The open dropdown's list, over everything, under its row's box (where the last frame put it):
+    // an option a row on `dropdown_list`, the current one marked, the one the keys or the pointer
+    // are on lit. A click outside it closes it.
+    fn show_dropdown { mut ui: ui::Ui, faces: Faces, art: Art, view: MenuView, mut actions: MenuActions } {
+        let scale = ui::get_scale{ ui }
+        // The box's id is made under its row's id (add_setting), so look it up through the row.
+        let row_scope = ui::push_id{ &ui, name = ROW_NAMES[@as(usize, view.open_row)] }
+        let box_id = ui::make_id{ ui, name = "dropdown" }
+        ui::end{ &ui, scope = row_scope }
+        let r = ui::get_rect{ ui, id = box_id } ifnull { return }
+        // A full-screen catcher under the list: a click on it dismisses.
+        let catch_id = ui::make_id{ ui, name = "dismiss" }
+        let cit = ui::press{ &ui, id = catch_id, opts = PRESS }
+        if cit.clicked { actions.dismissed = true }
+        let catcher = ui::begin_element{ &ui, id = catch_id, axis = ui::Axis::row, box = ui::Box{
+            width = ui::take{ part = 1.0 }, height = ui::take{ part = 1.0 }, place = ui::Place{ .. }, ..
+        } }
+        ui::end{ &ui, scope = catcher }
+        let p = get_picture{ art, frame = Frame::dropdown_list }
+        let list = ui::begin_element{ &ui, id = ui::make_id{ ui, name = "list" }, axis = ui::Axis::column, box = ui::Box{
+            width = ui::fix{ size = @as(f32, r.w) / scale }, padding = p.pad, gap = 1.0,
+            place = ui::Place{ x = @as(f32, r.x) / scale, y = @as(f32, r.y + r.h) / scale + 2.0, .. }, nine = p.nine, ..
+        } }
+        let current = view.rows[@as(usize, view.open_row)].index
+        for o at i in view.options {
+            if i >= OPTION_NAMES.len { break }
+            let id = ui::make_id{ ui, name = OPTION_NAMES[i] }
+            let it = ui::press{ &ui, id, opts = PRESS }
+            if it.hovered { actions.option_hovered = @as(i32, i) }
+            if it.clicked { actions.option = @as(i32, i) }
+            let on = view.option == @as(i32, i)
+            let c = get_picture{ art, frame = Frame::choice_normal }
+            let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+                width = ui::GROW, height = ui::Size{ kind = ui::SizeKind::fit, min = OPTION_ROW, .. }, padding = c.pad, align_y = ui::Align::center, ..
+            } }
+            add_row_light{ &ui, art, id, on, held = it.held and it.hovered, normal = Frame::choice_normal, hovered = Frame::choice_hovered, pressed = Frame::choice_pressed }
+            let mark = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 16.0 }, .. } }
+            if @as(i32, i) == current { ui::add_text{ &ui, text = "*", style = ui::TextStyle{ font = faces.bold, size = ROW_TEXT, color = ACCENT, .. }, box = ui::Box{ .. } } }
+            ui::end{ &ui, scope = mark }
+            ui::add_text{ &ui, text = o, style = ui::TextStyle{ font = faces.body, size = BODY, color = if on { TITLE_INK } else { TEXT }, .. }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = el }
+            ui::describe_text{ &ui, id, role = ui::Role::menu_item, label = OPTION_NAMES[i], value = @as(f32, i), flags = find_row_flags{ it, on }, text = o }
+        }
+        ui::end{ &ui, scope = list }
+    }
+
+    fn find_setting_role { kind: RowKind } -> ui::Role {
+        return match kind { toggle => ui::Role::checkbox, slider => ui::Role::slider, else => ui::Role::combo }
+    }
+
+    // A setting's row: its label left, its control in a column on the right. A click on a picker's
+    // arrow steps it; on a toggle flips it; on the slider's track sets it where the pointer is.
+    fn add_setting { mut ui: ui::Ui, faces: Faces, art: Art, id: ui::Id, it: ui::Interaction, on: bool, row: MenuRow, index: i32, mut actions: MenuActions } {
+        let p = get_picture{ art, frame = Frame::choice_normal }
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            width = ui::GROW, height = ui::Size{ kind = ui::SizeKind::fit, min = SETTING_ROW, .. }, padding = p.pad, align_y = ui::Align::center, nine = p.nine, ..
+        } }
+        add_row_light{ &ui, art, id, on, held = false, normal = Frame::choice_normal, hovered = Frame::choice_hovered, pressed = Frame::choice_pressed }
+        let label = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 4.0, .. }, .. } }
+        ui::add_text{ &ui, text = row.label, style = ui::TextStyle{ font = faces.body, size = BODY, color = if on { TEXT } else { CHOICE_TEXT }, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = label }
+        // The control's own ids (arrows, the slider, the dropdown's box) are under the row's name, so
+        // rows don't share them (show_dropdown finds its box the same way).
+        let ids = ui::push_id{ &ui, name = ROW_NAMES[@as(usize, index)] }
+        let ctl = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = CONTROL_WIDTH }, align_y = ui::Align::center, gap = 6.0, .. } }
+        match row.kind {
+            pick => {
+                if add_arrow{ &ui, art, name = "less", frame = Frame::arrow_left, on } { actions.clicked = index; actions.step = -1 }
+                let v = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, align_x = ui::Align::center, .. } }
+                ui::add_text{ &ui, text = row.value, style = ui::TextStyle{ font = faces.body, size = BODY, color = if on { TITLE_INK } else { TEXT }, .. }, box = ui::Box{ .. } }
+                ui::end{ &ui, scope = v }
+                if add_arrow{ &ui, art, name = "more", frame = Frame::arrow_right, on } { actions.clicked = index; actions.step = 1 }
+            }
+            toggle => {
+                let v = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, align_x = ui::Align::end, padding = ui::Insets{ right = 8.0, .. }, .. } }
+                ui::add_text{ &ui, text = row.value, style = ui::TextStyle{ font = faces.body, size = OBJECTIVE, color = DIM, .. }, box = ui::Box{ .. } }
+                ui::end{ &ui, scope = v }
+                add_own_size{ &ui, art, frame = if row.amount > 0.5 { Frame::toggle_on } else { Frame::toggle_off } }
+                if it.clicked { actions.clicked = index; actions.step = 1 }
+            }
+            slider => {
+                let set = add_slider{ &ui, art, amount = row.amount }
+                if set >= 0.0 { actions.clicked = index; actions.amount = set }
+                let v = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 44.0 }, align_x = ui::Align::end, .. } }
+                ui::add_text{ &ui, text = row.value, style = ui::TextStyle{ font = faces.figures, size = SMALL, color = if on { TITLE_INK } else { TEXT }, .. }, box = ui::Box{ .. } }
+                ui::end{ &ui, scope = v }
+            }
+            dropdown => {
+                // The box shows the value and a chevron; clicked, it opens the list (show_dropdown).
+                                let frame = if on { Frame::dropdown_hovered } else { Frame::dropdown_box }
+                let b = get_picture{ art, frame }
+                let box_id = ui::make_id{ ui, name = "dropdown" }
+                let bit = ui::press{ &ui, id = box_id, opts = PRESS }
+                if bit.clicked or it.clicked { actions.clicked = index }
+                let bx = ui::begin_element{ &ui, id = box_id, axis = ui::Axis::row, box = ui::Box{
+                    width = ui::GROW, height = ui::Size{ kind = ui::SizeKind::fit, min = 30.0, .. }, padding = b.pad, align_y = ui::Align::center, nine = b.nine, ..
+                } }
+                let v = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, .. } }
+                ui::add_text{ &ui, text = row.value, style = ui::TextStyle{ font = faces.body, size = BODY, color = if on { TITLE_INK } else { TEXT }, .. }, box = ui::Box{ .. } }
+                ui::end{ &ui, scope = v }
+                add_own_size{ &ui, art, frame = Frame::chevron_down }
+                ui::end{ &ui, scope = bx }
+            }
+            else => {}
+        }
+        ui::end{ &ui, scope = ctl }
+        ui::end{ &ui, scope = ids }
+        ui::end{ &ui, scope = el }
+    }
+
+    // A picker's arrow, tinted brighter on the selected row and under the pointer; whether it was
+    // clicked.
+    fn add_arrow { mut ui: ui::Ui, art: Art, name: []u8, frame: Frame, on: bool } -> bool {
+        let p = get_picture{ art, frame }
+        let id = ui::make_id{ ui, name }
+        let it = ui::press{ &ui, id, opts = PRESS }
+        let tint = if it.hovered { WHITE } else if on { WHITE } else { ui::Color{ r = 220, g = 210, b = 195, a = 230 } }
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            width = ui::fix{ size = @as(f32, p.nine.region.width) * p.nine.texel }, height = ui::fix{ size = @as(f32, p.nine.region.height) * p.nine.texel }, nine = p.nine,
+            transform = ui::Transform{ tint, .. }, hit_outset = ui::inset{ by = 6.0 }, ..
+        } }
+        ui::end{ &ui, scope = el }
+        return it.clicked
+    }
+
+    // The slider: the track, its fill to `amount`, the knob; pressed or dragged on, the amount
+    // under the pointer (else -1).
+    fn add_slider { mut ui: ui::Ui, art: Art, amount: f32 } -> f32 {
+        let track = get_picture{ art, frame = Frame::slider_track }
+        let fill = get_picture{ art, frame = Frame::slider_fill }
+        let knob = get_picture{ art, frame = Frame::slider_knob }
+        let id = ui::make_id{ ui, name = "slider" }
+        let it = ui::press{ &ui, id, opts = PRESS }
+        let mut set: f32 = -1.0
+        if it.held {
+            if ui::get_rect{ ui, id } is some{ value = r } {
+                let x = ui::get_pointer{ ui }.x
+                set = @clamp(@as(f32, x - r.x) / @as(f32, @max(r.w, 1)), 0.0, 1.0)
+            }
+        }
+        let shown = if set >= 0.0 { set } else { @clamp(amount, 0.0, 1.0) }
+        let kh = @as(f32, knob.nine.region.height) * knob.nine.texel
+        let kw = @as(f32, knob.nine.region.width) * knob.nine.texel
+        let th = @as(f32, track.nine.region.height) * track.nine.texel
+        // The hit region is the whole band the knob moves in, knob high.
+        let band = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = kh }, align_y = ui::Align::center, .. } }
+        let t = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = th }, nine = track.nine, .. } }
+        let caps = @as(f32, fill.nine.left + fill.nine.right) * fill.nine.texel
+        let f = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            width = ui::Size{ kind = ui::SizeKind::part, value = shown, min = caps, .. }, height = ui::fix{ size = th }, place = ui::Place{ .. }, nine = fill.nine, ..
+        } }
+        ui::end{ &ui, scope = f }
+        let k = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            width = ui::fix{ size = kw }, height = ui::fix{ size = kh }, place = ui::Place{ anchor_x = shown, x = -kw * 0.5, y = (th - kh) * 0.5, .. }, nine = knob.nine, ..
+        } }
+        ui::end{ &ui, scope = k }
+        ui::end{ &ui, scope = t }
+        ui::end{ &ui, scope = band }
+        return set
+    }
+
+    // ---- confirm
+
+    fn show_confirm_page { mut ui: ui::Ui, faces: Faces, art: Art, view: MenuView, mut actions: MenuActions } {
+        show_scrim{ &ui, art, color = SCRIM }
+        let s = begin_centred_panel{ &ui, art, width = CONFIRM_WIDTH }
+        let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, align_x = ui::Align::center, gap = 4.0, padding = ui::Insets{ top = 4.0, .. }, .. } }
+        add_panel_title{ &ui, faces, text = view.title }
+        if view.line.len > 0 {
+            let el = ui::begin_element{ &ui, id = ui::make_id{ ui, name = "line" }, axis = ui::Axis::row, box = ui::Box{ .. } }
+            ui::add_text{ &ui, text = view.line, style = ui::TextStyle{ font = faces.body, size = OBJECTIVE, color = DIM, .. }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = el }
+        }
+        ui::end{ &ui, scope = col }
+        add_buttons{ &ui, faces, art, view, align = ui::Align::center, &actions }
+        end_centred_panel{ &ui, scopes = s }
+    }
+}

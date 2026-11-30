@@ -128,7 +128,17 @@ namespace render {
     fn set_static_instances { mut r: Renderer, instances: []Instance } -> ! { return rvk::set_static_instances{ b = &r, instances } }
 
     // Draws one frame, and presents it in a window.
-    fn draw_frame { mut r: Renderer, frame: Frame } -> ! { return rvk::draw_frame{ b = &r, frame } }
+    // The window opens hidden (plat::open_window) and shows once its first frame is presented.
+    fn draw_frame { mut r: Renderer, frame: Frame } -> ! {
+        try rvk::draw_frame{ b = &r, frame }
+        if not r.shown {
+            if r.window is some{ value = w } {
+                let mut g = r.gpu
+                plat::show_window{ sdl = &g, window = w }
+            }
+            r.shown = true
+        }
+    }
 
     // The last frame's pixels, RGBA8 sRGB, top row first; valid until the next renderer call.
     fn read_pixels { mut r: Renderer } -> !Pixels { return rvk::read_pixels{ b = &r } }
@@ -212,6 +222,14 @@ namespace render {
     // The depth-pyramid tests on or off (Config.occlusion); off draws everything
     // in the frustum and facing the camera in phase 1.
     fn set_occlusion { mut r: Renderer, on: bool } { r.vis.occlusion = on }
+
+    // The settings a player changes in play (the slice's settings page), from the next frame on.
+    // Each pass's resources exist whatever Config said, so these only switch work on or off:
+    // TAA (Config.aa taa or off; off drops its history, so turning it back on starts it afresh),
+    // GI (Config.gi.on; off is the unoccluded sky light, exposure 1) and the shadow rays.
+    fn set_aa { mut r: Renderer, on: bool } { r.vis.taa.on = on; r.vis.taa.reference = false }
+    fn set_gi { mut r: Renderer, on: bool } { r.vis.gi.config.on = on }
+    fn set_shadows { mut r: Renderer, shadows: Shadows } { r.vis.shadows = shadows }
 
     // Whether the RT scene has every uploaded mesh in it (no BLAS waiting for the per-frame
     // budget): a shot or a test that must not depend on the budget draws frames until it is.

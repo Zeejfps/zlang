@@ -151,9 +151,9 @@ def blur(m, sigma_texels):
     k = np.exp(-0.5 * (np.arange(-r, r + 1) / s) ** 2)
     k /= k.sum()
     p = np.pad(m, ((0, 0), (r, r)), mode='edge')
-    m = sum(k[i] * p[:, i:i + m.shape[1]] for i in range(2 * r + 1))
+    m = np.apply_along_axis(lambda row: np.convolve(row, k, mode='valid'), 1, p)
     p = np.pad(m, ((r, r), (0, 0)), mode='edge')
-    m = sum(k[i] * p[i:i + m.shape[0], :] for i in range(2 * r + 1))
+    m = np.apply_along_axis(lambda col: np.convolve(col, k, mode='valid'), 0, p)
     return m
 
 
@@ -196,3 +196,85 @@ def flame(c, cx, cy, rx, ry, glow=0.0):
     c.over(P['ink'], outline(c.diamond(cx, cy, rx, ry), 0.9))
     c.over(P['amber'], c.diamond(cx, cy, rx, ry))
     c.over(P['flame'], c.diamond(cx, cy - ry * 0.12, rx * 0.45, ry * 0.5))
+
+
+# ---------------------------------------------------------------- menu raster kit
+class Raster:
+    """Fast script-painted scenery and small hard-edged ornaments, at 2 samples/texel.
+
+    Pillow handles coverage; to_image bleeds straight-alpha RGB after reduction.
+    Existing Canvas and its output are deliberately independent of this path.
+    """
+    def __init__(self, w, h, ss=2):
+        self.w, self.h, self.ss = w, h, ss
+        self.im = Image.new('RGBA', (w * ss, h * ss))
+        self.draw = ImageDraw.Draw(self.im)
+
+    def poly(self, pts, colour):
+        self.draw.polygon([(round(x*self.ss), round(y*self.ss)) for x, y in pts], fill=colour)
+
+    def rect(self, box, colour):
+        x0, y0, x1, y1 = box
+        self.draw.rectangle((round(x0*self.ss), round(y0*self.ss),
+                             round(x1*self.ss)-1, round(y1*self.ss)-1), fill=colour)
+
+    def line(self, pts, colour, width=2):
+        self.draw.line([(round(x*self.ss), round(y*self.ss)) for x, y in pts],
+                       fill=colour, width=max(1, round(width*self.ss)), joint='curve')
+
+    def ellipse(self, box, colour, width=0):
+        box = tuple(round(v*self.ss) for v in box)
+        if width:
+            self.draw.ellipse(box, outline=colour, width=round(width*self.ss))
+        else:
+            self.draw.ellipse(box, fill=colour)
+
+    def plate(self, box, fill='#B4843F', rim=2):
+        x0, y0, x1, y1 = box
+        self.rect(box, '#140D08')
+        self.rect((x0+rim, y0+rim, x1-rim, y1-rim), fill)
+        self.line([(x0+rim,y1-rim-1), (x0+rim,y0+rim), (x1-rim-1,y0+rim)], '#EDC57E', 1.5)
+        self.line([(x1-rim-1,y0+rim+2), (x1-rim-1,y1-rim-1), (x0+rim,y1-rim-1)], '#5C3F1A', 2)
+
+    def diamond(self, x, y, rx=5, ry=7):
+        self.poly([(x,y-ry-2),(x+rx+2,y),(x,y+ry+2),(x-rx-2,y)], '#140D08')
+        self.poly([(x,y-ry),(x+rx,y),(x,y+ry),(x-rx,y)], '#F0B65C')
+        self.poly([(x,y-ry*.6),(x+rx*.4,y),(x,y+ry*.4),(x-rx*.4,y)], '#FFD58A')
+
+    def to_image(self):
+        im = self.im.resize((self.w, self.h), Image.Resampling.LANCZOS)
+        return raster_bleed(im)
+
+
+def raster_bleed(im):
+    """Full transparent-field colour extension using a small-to-large neighbour pyramid.
+
+    Full-screen alpha layers have enormous empty interiors. Fill these at coarse scales,
+    then use the original bleed on a thin native-resolution boundary. Only alpha-zero RGB
+    changes; opaque paint and antialiased coverage remain untouched.
+    """
+    a = np.asarray(im, dtype=np.uint8).copy()
+    solid = a[..., 3] > 0
+    if solid.all() or not solid.any():
+        return im
+    # Premultiplied box reduction carries the nearest available surface colours up
+    # the pyramid; coarse fill only supplies texels with no native solid neighbour.
+    levels = [im]
+    while max(levels[-1].size) > 8:
+        w, h = levels[-1].size
+        levels.append(levels[-1].resize((max(1,w//2),max(1,h//2)), Image.Resampling.BOX))
+    coarse = levels[-1]
+    ar = np.asarray(coarse).copy()
+    rgb = bleed(ar[..., :3].astype(np.float32)/255, ar[...,3]>0, rounds=16)
+    filled = Image.fromarray(np.uint8(np.clip(rgb*255+.5,0,255)), 'RGB')
+    for level in reversed(levels[:-1]):
+        native = np.asarray(level)
+        up = np.asarray(filled.resize(level.size, Image.Resampling.NEAREST)).copy()
+        keep = native[...,3]>0
+        up[keep] = native[keep,:3]
+        filled = Image.fromarray(up, 'RGB')
+    a[~solid,:3] = np.asarray(filled)[~solid]
+    # Immediate edge pixels use exactly the HUD's neighbour averaging convention.
+    rgb = bleed(a[...,:3].astype(np.float32)/255, solid, rounds=2)
+    a[...,:3] = np.uint8(np.clip(rgb*255+.5,0,255))
+    return Image.fromarray(a, 'RGBA')

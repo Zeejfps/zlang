@@ -1,0 +1,658 @@
+// The front end (README.md, Menus): the title, pause, load and save, settings, loading and confirm
+// pages (ui/menu.ctx draws them), their state, the settings and their file, and the save slots.
+// The shell (run.ctx) owns a `Front` while the menu is on (a window without --script, --state or
+// --frames, or --menu): it feeds it keys and the pointer's actions (`step_menu`) and acts on the
+// `Step` that comes back (play, load, save, quit), which only the shell can do.
+//
+// Saves: five slots in engine/slice/saves/ (SLOT_FILES): the autosave (written when the player
+// quits), the quick save (F5 / F9) and slots 1 to 3. Each delta has a summary beside it
+// (`.meta`: when it was saved, the place, the game clock), so the load page lists them before the
+// World exists. A delta without one shows "Saved game".
+
+use std::{Clock, Fs, Io, arena, clock, fs, io, slice, utf8}
+
+namespace app {
+    const SETTINGS_FILE: []u8 = "engine/slice/saves/settings.txt"
+    const SLOT_COUNT: usize = 5
+    const SLOT_FILES: [5][]u8 = ["engine/slice/saves/auto.delta", "engine/slice/saves/quick.delta", "engine/slice/saves/slot_1.delta", "engine/slice/saves/slot_2.delta", "engine/slice/saves/slot_3.delta"]
+    const META_FILES: [5][]u8 = ["engine/slice/saves/auto.meta", "engine/slice/saves/quick.meta", "engine/slice/saves/slot_1.meta", "engine/slice/saves/slot_2.meta", "engine/slice/saves/slot_3.meta"]
+    const SLOT_NAMES: [5][]u8 = ["Autosave", "Quick save", "Slot 1", "Slot 2", "Slot 3"]
+    const AUTO_SLOT: i32 = 0
+    const QUICK_SLOT: i32 = 1
+    const FIRST_SAVE_SLOT: i32 = 2          // the save page offers slots 1 to 3
+    const TEXT_ROOM: usize = 48
+
+    // ---- settings
+
+    const SIZE_COUNT: usize = 4
+    const SIZE_WIDTHS: [4]u32 = [1280, 1600, 1920, 2560]
+    const SIZE_HEIGHTS: [4]u32 = [720, 900, 1080, 1440]
+    const SIZE_NAMES: [4][]u8 = ["1280 x 720", "1600 x 900", "1920 x 1080", "2560 x 1440"]
+    const MODE_NAMES: [2][]u8 = ["Windowed", "Fullscreen"]
+    const AA_NAMES: [2][]u8 = ["TAA", "Off"]
+    const SHADOW_NAMES: [2][]u8 = ["Ray traced", "Off"]
+    const UI_SCALE_COUNT: usize = 6
+    const UI_SCALES: [6]f32 = [0.75, 0.9, 1.0, 1.1, 1.25, 1.5]
+    const UI_SCALE_NAMES: [6][]u8 = ["75%", "90%", "100%", "110%", "125%", "150%"]
+    const UI_SCALE_DEFAULT: u32 = 2
+    const SENSITIVITY_MIN: f32 = 0.25
+    const SENSITIVITY_MAX: f32 = 3.0
+    const SENSITIVITY_STEP: f32 = 0.25
+
+    // What the player chose; the file holds one `name value` line each.
+    struct Settings {
+        fullscreen: bool = false,
+        size: u32 = 0,                  // SIZE_*'s index
+        aa: bool = true,
+        gi: bool = true,
+        shadows: bool = true,
+        sensitivity: f32 = 1.0,         // times MOUSE_SENSITIVITY
+        invert: bool = false,
+        motion: bool = true,
+        hints: bool = true,
+        ui_scale: u32 = 2,              // UI_SCALES' index (UI_SCALE_DEFAULT: 100 %)
+    }
+
+    enum Setting: u8 { window_mode, window_size, aa, gi, shadows, sensitivity, invert, motion, hints, ui_scale }
+    const TAB_TITLES: [4][]u8 = ["Display", "Graphics", "Controls", "Interface"]
+    const TAB_FIRST: [4]usize = [0, 2, 5, 7]
+    const TAB_COUNT: [4]usize = [2, 3, 2, 3]
+    // The rows in tab order; SETTING_LABELS is by the enum.
+    const SETTING_ORDER: [10]Setting = [Setting::window_mode, Setting::window_size, Setting::aa, Setting::gi, Setting::shadows, Setting::sensitivity, Setting::invert, Setting::ui_scale, Setting::motion, Setting::hints]
+    const SETTING_LABELS: [10][]u8 = ["Window mode", "Window size", "Anti-aliasing", "Global illumination", "Shadows", "Mouse sensitivity", "Invert look", "Interface motion", "Control hints", "UI scale"]
+
+    // The settings file's, or the defaults where it has none (a line it doesn't know is skipped).
+    fn read_settings { mut fs: Fs, heap: *mut arena::Arena } -> Settings {
+        let mut s = Settings{ .. }
+        let mark = arena::mark{ heap = heap.* }
+        defer arena::restore{ heap, to = mark }
+        let text = fs::read_all{ &fs, realloc = arena::alloc, heap, path = SETTINGS_FILE } iferr { return s }
+        let mut at: usize = 0
+        while at < text.len {
+            let mut end = at
+            while end < text.len and text[end] != '\n' { end = end + 1 }
+            let mut line: []u8 = text[at..end]
+            at = end + 1
+            if line.len > 0 and line[line.len - 1] == '\r' { line = line[..line.len - 1] }
+            let mut sp: usize = 0
+            while sp < line.len and line[sp] != ' ' { sp = sp + 1 }
+            if sp >= line.len { continue }
+            let key = line[..sp]
+            let value = line[sp + 1..]
+            let on = value == "on"
+            if key == "fullscreen" { s.fullscreen = on }
+            if key == "size" { if utf8::parse_i64{ s = utf8::String{ bytes = value } } is some{ value = n } { if n >= 0 and n < @as(i64, SIZE_COUNT) { s.size = @as(u32, n) } } }
+            if key == "aa" { s.aa = on }
+            if key == "gi" { s.gi = on }
+            if key == "shadows" { s.shadows = on }
+            if key == "sensitivity" { if utf8::parse_f32{ s = utf8::String{ bytes = value } } is some{ value = v } { s.sensitivity = @clamp(v, SENSITIVITY_MIN, SENSITIVITY_MAX) } }
+            if key == "invert" { s.invert = on }
+            if key == "motion" { s.motion = on }
+            if key == "hints" { s.hints = on }
+            if key == "ui_scale" { if utf8::parse_i64{ s = utf8::String{ bytes = value } } is some{ value = n } { if n >= 0 and n < @as(i64, UI_SCALE_COUNT) { s.ui_scale = @as(u32, n) } } }
+        }
+        return s
+    }
+
+    fn write_settings { mut fs: Fs, s: Settings, heap: *mut arena::Arena } -> ! {
+        let mark = arena::mark{ heap = heap.* }
+        defer arena::restore{ heap, to = mark }
+        let mut b = utf8::builder{ realloc = arena::alloc, heap }
+        try utf8::push_fmt{ &b, text = @fmt("fullscreen {}\nsize {}\naa {}\ngi {}\nshadows {}\nsensitivity {:.2}\ninvert {}\nmotion {}\nhints {}\nui_scale {}\n",
+            name_on{ on = s.fullscreen }, s.size, name_on{ on = s.aa }, name_on{ on = s.gi }, name_on{ on = s.shadows }, s.sensitivity,
+            name_on{ on = s.invert }, name_on{ on = s.motion }, name_on{ on = s.hints }, s.ui_scale) }
+        make_parent_dirs{ &fs, path = SETTINGS_FILE }
+        _ = try fs::write_all{ &fs, path = SETTINGS_FILE, bytes = utf8::view{ b }.bytes }
+    }
+
+    fn name_on { on: bool } -> []u8 { return if on { "on" } else { "off" } }
+
+    // The index of the size nearest `width` x `height` (by height).
+    fn find_size { height: u32 } -> u32 {
+        let mut best: u32 = 0
+        for h at i in SIZE_HEIGHTS { if h <= height { best = @as(u32, i) } }
+        return best
+    }
+
+    // The renderer's side of the settings, from now on: the window, AA, GI, shadows.
+    fn apply_settings { mut r: render::Renderer, s: Settings, window: bool } -> ! {
+        if window {
+            if render::is_fullscreen{ r } != s.fullscreen { try render::set_fullscreen{ &r, on = s.fullscreen } }
+            if not s.fullscreen {
+                let i = @as(usize, s.size)
+                let size = render::output_size{ r }
+                if size.width != SIZE_WIDTHS[i] or size.height != SIZE_HEIGHTS[i] { try render::set_window_size{ &r, width = SIZE_WIDTHS[i], height = SIZE_HEIGHTS[i] } }
+            }
+        }
+        render::set_aa{ &r, on = s.aa }
+        render::set_gi{ &r, on = s.gi }
+        render::set_shadows{ &r, shadows = if s.shadows { render::Shadows::ray } else { render::Shadows::off } }
+    }
+
+    // ---- save slots
+
+    struct Slot {
+        exists: bool = false,
+        saved: i64 = 0,                 // seconds since 1970 (0: unknown)
+        place: [48]u8 = [0; 48], place_len: usize = 0,
+        clock: [48]u8 = [0; 48], clock_len: usize = 0,
+    }
+
+    fn get_place { slot: *Slot } -> []u8 { return slot.place[..slot.place_len] }
+    fn get_clock { slot: *Slot } -> []u8 { return slot.clock[..slot.clock_len] }
+
+    fn copy_text { mut into: [48]u8, text: []u8 } -> usize {
+        let n = @min(text.len, TEXT_ROOM)
+        slice::copy(u8){ dst = into[..n], src = text[..n] }
+        return n
+    }
+
+    // Which slots have a save, and their summaries.
+    fn scan_slots { mut fs: Fs, mut slots: [5]Slot, heap: *mut arena::Arena } {
+        let mark = arena::mark{ heap = heap.* }
+        defer arena::restore{ heap, to = mark }
+        for &s at i in slots {
+            s.exists = false
+            s.saved = 0
+            s.place_len = 0
+            s.clock_len = 0
+            if fs::size{ &fs, path = SLOT_FILES[i] } is err { continue }
+            s.exists = true
+            let text = fs::read_all{ &fs, realloc = arena::alloc, heap, path = META_FILES[i] } iferr { continue }
+            let mut at: usize = 0
+            while at < text.len {
+                let mut end = at
+                while end < text.len and text[end] != '\n' { end = end + 1 }
+                let mut line: []u8 = text[at..end]
+                at = end + 1
+                if line.len > 0 and line[line.len - 1] == '\r' { line = line[..line.len - 1] }
+                if line.len > 6 and line[..6] == "saved " { if utf8::parse_i64{ s = utf8::String{ bytes = line[6..] } } is some{ value = n } { s.saved = n } }
+                if line.len > 6 and line[..6] == "place " { s.place_len = copy_text{ into = &s.place, text = line[6..] } }
+                if line.len > 6 and line[..6] == "clock " { s.clock_len = copy_text{ into = &s.clock, text = line[6..] } }
+            }
+        }
+    }
+
+    // The newest save's slot (-1: none). A save without a summary counts as old.
+    fn find_newest { slots: [5]Slot } -> i32 {
+        let mut best: i32 = -1
+        for s at i in slots {
+            if not s.exists { continue }
+            if best < 0 or s.saved > slots[@as(usize, best)].saved { best = @as(i32, i) }
+        }
+        return best
+    }
+
+    // Writes slot `slot`'s delta and its summary; the notice saying what happened, as quick_save.
+    fn save_slot { mut io: Io, mut fs: Fs, mut clock: Clock, world: game::World, slot: i32, scratch: *mut arena::Arena } -> data::Id {
+        let i = @as(usize, slot)
+        let notice = quick_save{ &io, &fs, world, path = SLOT_FILES[i], scratch }
+        if notice != find_session_message{ world, field = "saved" } { return notice }
+        write_meta{ &fs, &clock, world, path = META_FILES[i], scratch } iferr err{ error } {
+            io::print_fmt{ &io, text = @fmt("slice: summary {} not written: {}\n", META_FILES[i], error) }
+        }
+        return notice
+    }
+
+    fn write_meta { mut fs: Fs, mut clock: Clock, world: game::World, path: []u8, scratch: *mut arena::Arena } -> ! {
+        let mark = arena::mark{ heap = scratch.* }
+        defer arena::restore{ heap = scratch, to = mark }
+        let hud = try game::describe_hud{ world, heap = scratch }
+        let mut b = utf8::builder{ realloc = arena::alloc, heap = scratch }
+        try utf8::push_fmt{ &b, text = @fmt("saved {}\nplace {}\nclock {}\n", clock::read_wall{ &clock } / 1000000000, hud.location, hud.clock) }
+        _ = try fs::write_all{ &fs, path, bytes = utf8::view{ b }.bytes }
+    }
+
+    // "just now", "12 minutes ago", "3 hours ago", "2 days ago"; "" when unknown.
+    fn describe_age { saved: i64, now: i64, heap: *mut arena::Arena } -> []u8 {
+        if saved <= 0 { return "" }
+        let s = @max(now - saved, 0)
+        let mut b = utf8::builder{ realloc = arena::alloc, heap }
+        if s < 60 { return "just now" }
+        if s < 3600 { utf8::push_fmt{ &b, text = @fmt("{} min ago", s / 60) } iferr { return "" } }
+        else if s < 86400 { utf8::push_fmt{ &b, text = @fmt("{} h ago", s / 3600) } iferr { return "" } }
+        else { utf8::push_fmt{ &b, text = @fmt("{} d ago", s / 86400) } iferr { return "" } }
+        return utf8::view{ b }.bytes
+    }
+
+    // ---- the state
+
+    enum TitleItem: u8 { continue_game, new_game, load, settings, quit }
+    enum PauseItem: u8 { resume, save, load, settings, to_title, quit }
+    const PAUSE_LABELS: [6][]u8 = ["Resume", "Save", "Load", "Settings", "Quit to Title", "Quit Game"]
+
+    // What the shell must do. `slot` for load_slot and save_slot.
+    enum Command: u8 { none, continue_game, new_game, load_slot, save_slot, resume, to_title, quit, settings }
+    struct Step { command: Command = Command::none, slot: i32 = -1 }
+
+    // The keys the front end reads this frame (went down; no repeats) and whether the pointer moved.
+    struct MenuKeys { up: bool = false, down: bool = false, left: bool = false, right: bool = false, enter: bool = false, back: bool = false, tab: bool = false, moved: bool = false }
+
+    struct Menu {
+        page: gui::MenuPage = gui::MenuPage::title,
+        from: gui::MenuPage = gui::MenuPage::title,     // where Back from load, save or settings goes
+        selected: i32 = 0,
+        tab: i32 = 0,
+        open_row: i32 = -1,                              // an open dropdown's row
+        option: i32 = 0,
+        confirm_slot: i32 = -1,
+        slots: [5]Slot = [Slot{ .. }; 5],
+        order: [5]i32 = [0, 1, 2, 3, 4],                // the load page's rows: newest first, then the empty
+        settings: Settings = Settings{ .. },
+        now: i64 = 0,                                    // wall seconds, for the slots' ages
+        ready: bool = false,                             // the World is loaded and its view playable
+        progress: f32 = 0.0,
+        stage: []u8 = "",
+        status: []u8 = "",
+    }
+
+    fn open_page { mut menu: Menu, page: gui::MenuPage } {
+        menu.page = page
+        menu.open_row = -1
+        menu.selected = if page == gui::MenuPage::save or page == gui::MenuPage::load { find_first_enabled{ menu = menu, page } } else { 0 }
+    }
+
+    // The load page's order: saved slots newest first, then the empty ones.
+    fn sort_slots { mut menu: Menu } {
+        let mut n: usize = 0
+        let mut taken: [5]bool = [false; 5]
+        while true {
+            let mut best: i32 = -1
+            for s at i in menu.slots {
+                if not s.exists or taken[i] { continue }
+                if best < 0 or s.saved > menu.slots[@as(usize, best)].saved { best = @as(i32, i) }
+            }
+            if best < 0 { break }
+            taken[@as(usize, best)] = true
+            menu.order[n] = best
+            n = n + 1
+        }
+        for i in 0..SLOT_COUNT { if not taken[i] { menu.order[n] = @as(i32, i); n = n + 1 } }
+    }
+
+    fn has_save { menu: Menu } -> bool { return find_newest{ slots = menu.slots } >= 0 }
+
+    // The title's rows: Continue only with a save.
+    fn list_title_items { menu: Menu, mut out: [5]TitleItem } -> usize {
+        let mut n: usize = 0
+        if has_save{ menu } { out[n] = TitleItem::continue_game; n = n + 1 }
+        out[n] = TitleItem::new_game
+        out[n + 1] = TitleItem::load
+        out[n + 2] = TitleItem::settings
+        out[n + 3] = TitleItem::quit
+        return n + 4
+    }
+
+    // Rows then buttons: how many the selection moves over on this page.
+    fn count_items { menu: Menu } -> i32 {
+        let mut items: [5]TitleItem
+        if menu.page == gui::MenuPage::title { return @as(i32, list_title_items{ menu, out = &items }) }
+        if menu.page == gui::MenuPage::pause { return 6 }
+        if menu.page == gui::MenuPage::load { return 6 }
+        if menu.page == gui::MenuPage::save { return 4 }
+        if menu.page == gui::MenuPage::settings { return @as(i32, TAB_COUNT[@as(usize, menu.tab)]) + 2 }
+        if menu.page == gui::MenuPage::confirm { return 2 }
+        return 0
+    }
+
+    fn is_enabled { menu: Menu, index: i32 } -> bool {
+        if menu.page == gui::MenuPage::load and index < 5 { return menu.slots[@as(usize, menu.order[@as(usize, index)])].exists }
+        return true
+    }
+
+    fn find_first_enabled { menu: Menu, page: gui::MenuPage } -> i32 {
+        let mut m = menu
+        m.page = page
+        let n = count_items{ menu = m }
+        let mut i: i32 = 0
+        while i < n {
+            if is_enabled{ menu = m, index = i } { return i }
+            i = i + 1
+        }
+        return 0
+    }
+
+    // Moves the selection by `by`, skipping what can't be chosen, wrapping.
+    fn move_selection { mut menu: Menu, by: i32 } {
+        let n = count_items{ menu = menu }
+        if n <= 0 { return }
+        let mut i = menu.selected
+        let mut k: i32 = 0
+        while k < n {
+            i = ((i + by) % n + n) % n
+            if is_enabled{ menu = menu, index = i } { menu.selected = i; return }
+            k = k + 1
+        }
+    }
+
+    // One frame of the front end: the pointer's actions and the keys. What the shell must do comes
+    // back; the rest (pages, selection, settings) changes here.
+    fn step_menu { mut menu: Menu, keys: MenuKeys, actions: gui::MenuActions } -> Step {
+        if menu.page == gui::MenuPage::loading { return Step{ .. } }
+        // An open dropdown takes every key and click.
+        if menu.open_row >= 0 {
+            let count = count_options{ menu = menu }
+            if keys.moved and actions.option_hovered >= 0 { menu.option = actions.option_hovered }
+            if keys.up { menu.option = (menu.option + count - 1) % count }
+            if keys.down { menu.option = (menu.option + 1) % count }
+            let mut pick: i32 = -1
+            if actions.option >= 0 { pick = actions.option }
+            if keys.enter { pick = menu.option }
+            if pick >= 0 {
+                let setting = get_setting{ menu = menu, row = menu.open_row }
+                menu.open_row = -1
+                set_choice{ s = &menu.settings, setting, value = pick }
+                return Step{ command = Command::settings, .. }
+            }
+            if keys.back or actions.dismissed { menu.open_row = -1 }
+            return Step{ .. }
+        }
+        if menu.page == gui::MenuPage::settings and actions.tab >= 0 { menu.tab = actions.tab; menu.selected = 0 }
+        if menu.page == gui::MenuPage::settings and keys.tab { menu.tab = (menu.tab + 1) % 4; menu.selected = 0 }
+        if keys.moved and actions.hovered >= 0 and is_enabled{ menu = menu, index = actions.hovered } { menu.selected = actions.hovered }
+        if keys.up { move_selection{ &menu, by = -1 } }
+        if keys.down { move_selection{ &menu, by = 1 } }
+        if actions.clicked >= 0 and is_enabled{ menu = menu, index = actions.clicked } {
+            menu.selected = actions.clicked
+            return activate{ &menu, index = actions.clicked, step = actions.step, amount = actions.amount }
+        }
+        if menu.page == gui::MenuPage::settings and (keys.left or keys.right) and menu.selected < @as(i32, TAB_COUNT[@as(usize, menu.tab)]) {
+            let setting = get_setting{ menu = menu, row = menu.selected }
+            change_setting{ s = &menu.settings, setting, by = if keys.left { -1 } else { 1 } }
+            return Step{ command = Command::settings, .. }
+        }
+        if keys.enter { return activate{ &menu, index = menu.selected, step = 0, amount = -1.0 } }
+        if keys.back { return go_back{ &menu } }
+        return Step{ .. }
+    }
+
+    fn go_back { mut menu: Menu } -> Step {
+        match menu.page {
+            pause => { return Step{ command = Command::resume, .. } }
+            load => { open_page{ &menu, page = menu.from } }
+            save => { open_page{ &menu, page = menu.from } }
+            settings => { open_page{ &menu, page = menu.from } }
+            confirm => { open_page{ &menu, page = gui::MenuPage::save } }
+            else => {}
+        }
+        return Step{ .. }
+    }
+
+    fn activate { mut menu: Menu, index: i32, step: i32, amount: f32 } -> Step {
+        match menu.page {
+            title => {
+                let mut items: [5]TitleItem
+                let n = list_title_items{ menu = menu, out = &items }
+                if index < 0 or index >= @as(i32, n) { return Step{ .. } }
+                match items[@as(usize, index)] {
+                    continue_game => { return Step{ command = Command::continue_game, .. } }
+                    new_game => { return Step{ command = Command::new_game, .. } }
+                    load => { menu.from = gui::MenuPage::title; sort_slots{ &menu }; open_page{ &menu, page = gui::MenuPage::load } }
+                    settings => { menu.from = gui::MenuPage::title; menu.tab = 0; open_page{ &menu, page = gui::MenuPage::settings } }
+                    quit => { return Step{ command = Command::quit, .. } }
+                }
+            }
+            pause => {
+                if index == @as(i32, PauseItem::resume) { return Step{ command = Command::resume, .. } }
+                if index == @as(i32, PauseItem::save) { menu.from = gui::MenuPage::pause; open_page{ &menu, page = gui::MenuPage::save } }
+                if index == @as(i32, PauseItem::load) { menu.from = gui::MenuPage::pause; sort_slots{ &menu }; open_page{ &menu, page = gui::MenuPage::load } }
+                if index == @as(i32, PauseItem::settings) { menu.from = gui::MenuPage::pause; menu.tab = 0; open_page{ &menu, page = gui::MenuPage::settings } }
+                if index == @as(i32, PauseItem::to_title) { return Step{ command = Command::to_title, .. } }
+                if index == @as(i32, PauseItem::quit) { return Step{ command = Command::quit, .. } }
+            }
+            load => {
+                if index == 5 { return go_back{ &menu } }
+                let slot = menu.order[@as(usize, index)]
+                if menu.slots[@as(usize, slot)].exists { return Step{ command = Command::load_slot, slot } }
+            }
+            save => {
+                if index == 3 { return go_back{ &menu } }
+                let slot = FIRST_SAVE_SLOT + index
+                if menu.slots[@as(usize, slot)].exists {
+                    menu.confirm_slot = slot
+                    menu.page = gui::MenuPage::confirm
+                    menu.selected = 1
+                    return Step{ .. }
+                }
+                return Step{ command = Command::save_slot, slot }
+            }
+            confirm => {
+                if index == 0 { open_page{ &menu, page = gui::MenuPage::save }; return Step{ .. } }
+                return Step{ command = Command::save_slot, slot = menu.confirm_slot }
+            }
+            settings => {
+                let rows = @as(i32, TAB_COUNT[@as(usize, menu.tab)])
+                if index == rows { menu.settings = Settings{ .. }; return Step{ command = Command::settings, .. } }
+                if index == rows + 1 { return go_back{ &menu } }
+                let setting = get_setting{ menu = menu, row = index }
+                match find_kind{ setting } {
+                    dropdown => {
+                        menu.open_row = index
+                        menu.option = get_choice{ s = menu.settings, setting }
+                        return Step{ .. }
+                    }
+                    slider => {
+                        if amount >= 0.0 {
+                            let v = SENSITIVITY_MIN + amount * (SENSITIVITY_MAX - SENSITIVITY_MIN)
+                            menu.settings.sensitivity = @as(f32, @round(i32, v / SENSITIVITY_STEP)) * SENSITIVITY_STEP
+                            return Step{ command = Command::settings, .. }
+                        }
+                        return Step{ .. }
+                    }
+                    else => {
+                        change_setting{ s = &menu.settings, setting, by = if step < 0 { -1 } else { 1 } }
+                        return Step{ command = Command::settings, .. }
+                    }
+                }
+            }
+            else => {}
+        }
+        return Step{ .. }
+    }
+
+    fn get_setting { menu: Menu, row: i32 } -> Setting {
+        return SETTING_ORDER[TAB_FIRST[@as(usize, menu.tab)] + @as(usize, row)]
+    }
+
+    fn find_kind { setting: Setting } -> gui::RowKind {
+        return match setting {
+            window_mode => gui::RowKind::dropdown,
+            window_size => gui::RowKind::dropdown,
+            aa => gui::RowKind::pick,
+            shadows => gui::RowKind::pick,
+            sensitivity => gui::RowKind::slider,
+            // On and off are pickers too (‹ On ›): every row reads the same way.
+            else => gui::RowKind::pick,
+        }
+    }
+
+    // A dropdown's options.
+    fn list_options { setting: Setting } -> [][]u8 {
+        if setting == Setting::window_mode { return MODE_NAMES[..] }
+        return SIZE_NAMES[..]
+    }
+
+    fn count_options { menu: Menu } -> i32 {
+        return @as(i32, list_options{ setting = get_setting{ menu, row = menu.open_row } }.len)
+    }
+
+    fn get_choice { s: Settings, setting: Setting } -> i32 {
+        if setting == Setting::window_mode { return if s.fullscreen { 1 } else { 0 } }
+        if setting == Setting::window_size { return @as(i32, s.size) }
+        return 0
+    }
+
+    fn set_choice { mut s: Settings, setting: Setting, value: i32 } {
+        if setting == Setting::window_mode { s.fullscreen = value == 1 }
+        // The size is the window's; fullscreen stays as it was (borderless at the desktop's size,
+        // the size takes effect when the window comes back).
+        if setting == Setting::window_size { s.size = @as(u32, @clamp(value, 0, @as(i32, SIZE_COUNT) - 1)) }
+    }
+
+    // A picker, toggle or slider moved by one (a dropdown by one option, from the keys).
+    fn change_setting { mut s: Settings, setting: Setting, by: i32 } {
+        match setting {
+            window_mode => { s.fullscreen = not s.fullscreen }
+            window_size => { set_choice{ &s, setting, value = @clamp(@as(i32, s.size) + by, 0, @as(i32, SIZE_COUNT) - 1) } }
+            aa => { s.aa = not s.aa }
+            gi => { s.gi = not s.gi }
+            shadows => { s.shadows = not s.shadows }
+            sensitivity => { s.sensitivity = @clamp(s.sensitivity + @as(f32, by) * SENSITIVITY_STEP, SENSITIVITY_MIN, SENSITIVITY_MAX) }
+            invert => { s.invert = not s.invert }
+            motion => { s.motion = not s.motion }
+            hints => { s.hints = not s.hints }
+            ui_scale => { s.ui_scale = @as(u32, @clamp(@as(i32, s.ui_scale) + by, 0, @as(i32, UI_SCALE_COUNT) - 1)) }
+        }
+    }
+
+    // ---- the view
+
+    const HINT_TITLE: []u8 = "Enter|select  Esc|back"
+    const HINT_PAUSE: []u8 = "Enter|select  Esc|resume"
+    const HINT_SETTINGS: []u8 = "Left Right|change  Tab|next tab  Esc|back"
+
+    // The page as menu.ctx draws it; its texts in `heap` (the frame's).
+    fn make_menu_view { menu: Menu, rows: []mut gui::MenuRow, heap: *mut arena::Arena } -> !gui::MenuView {
+        let mut v = gui::MenuView{ page = menu.page, width = 0, height = 0, selected = menu.selected, .. }
+        let mut n: usize = 0
+        match menu.page {
+            title => {
+                let mut items: [5]TitleItem
+                let count = list_title_items{ menu, out = &items }
+                for k in 0..count {
+                    let item = items[k]
+                    rows[n] = gui::MenuRow{ label = match item { continue_game => "Continue", new_game => "New Game", load => "Load", settings => "Settings", quit => "Quit" }, .. }
+                    if item == TitleItem::continue_game {
+                        let newest = find_newest{ slots = menu.slots }
+                        rows[n].sub = try describe_slot{ menu, slot = newest, heap, age = true }
+                    }
+                    n = n + 1
+                }
+                v.title = "The Lost Lantern"
+                v.hint = HINT_TITLE
+                v.status = menu.status
+            }
+            pause => {
+                for l in PAUSE_LABELS { rows[n] = gui::MenuRow{ label = l, .. }; n = n + 1 }
+                v.title = "Paused"
+                v.hint = HINT_PAUSE
+            }
+            load => {
+                for k in 0..SLOT_COUNT {
+                    let i = @as(usize, menu.order[k])
+                    rows[n] = try make_slot_row{ menu, slot = @as(i32, i), heap }
+                    n = n + 1
+                }
+                v.title = "Load"
+                v.buttons = BACK_BUTTON[..]
+                v.hint = HINT_TITLE
+            }
+            save => {
+                for k in 0..3 {
+                    rows[n] = try make_slot_row{ menu, slot = FIRST_SAVE_SLOT + @as(i32, k), heap }
+                    rows[n].enabled = true
+                    n = n + 1
+                }
+                v.title = "Save"
+                v.buttons = BACK_BUTTON[..]
+                v.hint = HINT_TITLE
+            }
+            confirm => {
+                let mut b = utf8::builder{ realloc = arena::alloc, heap }
+                try utf8::push_fmt{ &b, text = @fmt("Overwrite {}?", SLOT_NAMES[@as(usize, menu.confirm_slot)]) }
+                v.title = utf8::view{ b }.bytes
+                v.line = try describe_slot{ menu, slot = menu.confirm_slot, heap, age = true }
+                v.buttons = CONFIRM_BUTTONS[..]
+            }
+            settings => {
+                let t = @as(usize, menu.tab)
+                for k in 0..TAB_COUNT[t] {
+                    let setting = SETTING_ORDER[TAB_FIRST[t] + k]
+                    rows[n] = try make_setting_row{ s = menu.settings, setting, heap }
+                    n = n + 1
+                }
+                v.title = "Settings"
+                v.tabs = TAB_TITLES[..]
+                v.tab = menu.tab
+                v.buttons = SETTINGS_BUTTONS[..]
+                v.hint = HINT_SETTINGS
+                if menu.open_row >= 0 {
+                    v.open_row = menu.open_row
+                    v.options = list_options{ setting = get_setting{ menu, row = menu.open_row } }
+                    v.option = menu.option
+                }
+            }
+            loading => {
+                v.progress = menu.progress
+                v.stage = menu.stage
+            }
+        }
+        v.rows = rows[..n]
+        return v
+    }
+
+    const BACK_BUTTON: [1][]u8 = ["Back"]
+    const CONFIRM_BUTTONS: [2][]u8 = ["Cancel", "Overwrite"]
+    const SETTINGS_BUTTONS: [2][]u8 = ["Defaults", "Back"]
+
+    // "Redbrook - Day 1, 14:20 - 12 min ago" (the age only with `age`).
+    fn describe_slot { menu: Menu, slot: i32, heap: *mut arena::Arena, age: bool } -> ![]u8 {
+        if slot < 0 { return "" }
+        let s = &menu.slots[@as(usize, slot)]
+        if s.place_len == 0 { return if s.exists { "Saved game" } else { "" } }
+        let mut b = utf8::builder{ realloc = arena::alloc, heap }
+        try utf8::push_fmt{ &b, text = @fmt("{} - {}", get_place{ slot = s }, get_clock{ slot = s }) }
+        if age {
+            let a = describe_age{ saved = s.saved, now = menu.now, heap }
+            if a.len > 0 { try utf8::push_fmt{ &b, text = @fmt(" - {}", a) } }
+        }
+        return utf8::view{ b }.bytes
+    }
+
+    fn make_slot_row { menu: Menu, slot: i32, heap: *mut arena::Arena } -> !gui::MenuRow {
+        let s = menu.slots[@as(usize, slot)]
+        if not s.exists {
+            let mut b = utf8::builder{ realloc = arena::alloc, heap }
+            try utf8::push_fmt{ &b, text = @fmt("{} - Empty", SLOT_NAMES[@as(usize, slot)]) }
+            return gui::MenuRow{ label = utf8::view{ b }.bytes, kind = gui::RowKind::slot, empty = true, enabled = false, .. }
+        }
+        return gui::MenuRow{
+            label = SLOT_NAMES[@as(usize, slot)], sub = try describe_slot{ menu, slot, heap, age = false },
+            when = describe_age{ saved = s.saved, now = menu.now, heap }, kind = gui::RowKind::slot, ..
+        }
+    }
+
+    fn make_setting_row { s: Settings, setting: Setting, heap: *mut arena::Arena } -> !gui::MenuRow {
+        let i = @as(usize, setting)
+        let label = SETTING_LABELS[i]
+        let kind = find_kind{ setting }
+        if setting == Setting::sensitivity {
+            let mut b = utf8::builder{ realloc = arena::alloc, heap }
+            try utf8::push_fmt{ &b, text = @fmt("{:.2}x", s.sensitivity) }
+            return gui::MenuRow{ label, kind, value = utf8::view{ b }.bytes, amount = (s.sensitivity - SENSITIVITY_MIN) / (SENSITIVITY_MAX - SENSITIVITY_MIN), .. }
+        }
+        return match setting {
+            window_mode => gui::MenuRow{ label, kind, value = MODE_NAMES[if s.fullscreen { 1 } else { 0 }], index = if s.fullscreen { 1 } else { 0 }, .. },
+            window_size => gui::MenuRow{ label, kind, value = SIZE_NAMES[@as(usize, s.size)], index = @as(i32, s.size), .. },
+            aa => gui::MenuRow{ label, kind, value = AA_NAMES[if s.aa { 0 } else { 1 }], index = if s.aa { 0 } else { 1 }, .. },
+            gi => gui::MenuRow{ label, kind, value = if s.gi { "On" } else { "Off" }, index = if s.gi { 1 } else { 0 }, amount = if s.gi { 1.0 } else { 0.0 }, .. },
+            shadows => gui::MenuRow{ label, kind, value = SHADOW_NAMES[if s.shadows { 0 } else { 1 }], index = if s.shadows { 0 } else { 1 }, .. },
+            invert => gui::MenuRow{ label, kind, value = if s.invert { "On" } else { "Off" }, index = if s.invert { 1 } else { 0 }, amount = if s.invert { 1.0 } else { 0.0 }, .. },
+            motion => gui::MenuRow{ label, kind, value = if s.motion { "On" } else { "Reduced" }, index = if s.motion { 1 } else { 0 }, amount = if s.motion { 1.0 } else { 0.0 }, .. },
+            hints => gui::MenuRow{ label, kind, value = if s.hints { "On" } else { "Off" }, index = if s.hints { 1 } else { 0 }, amount = if s.hints { 1.0 } else { 0.0 }, .. },
+            ui_scale => gui::MenuRow{ label, kind, value = UI_SCALE_NAMES[@as(usize, s.ui_scale)], index = @as(i32, s.ui_scale), .. },
+            else => gui::MenuRow{ label, kind, .. },
+        }
+    }
+
+    // The keys from a pump's input.
+    fn read_menu_keys { input: plat::Input } -> MenuKeys {
+        let p = input.pressed
+        return MenuKeys{
+            up = p[sdl::scan::UP] or p[sdl::scan::W], down = p[sdl::scan::DOWN] or p[sdl::scan::S],
+            left = p[sdl::scan::LEFT] or p[sdl::scan::A], right = p[sdl::scan::RIGHT] or p[sdl::scan::D],
+            enter = p[sdl::scan::RETURN] or p[sdl::scan::KP_ENTER] or p[sdl::scan::SPACE], back = p[sdl::scan::ESCAPE], tab = p[sdl::scan::TAB],
+            moved = input.mouse_moved,
+        }
+    }
+}

@@ -37,7 +37,7 @@ namespace gui {
     const LINES: f32 = 720.0
     // Room for everything the Screen holds (the Ui's tables, the font library's, the Staged and its
     // atlas): reserved, committed as the arena reaches it.
-    const ROOM: usize = 64 << 20
+    const ROOM: usize = 192 << 20
 
     error no_room
 
@@ -90,6 +90,7 @@ namespace gui {
         warmth: Warmth,
         dropped: u64,           // glyphs (and other shapes) staging dropped since `make`
         fields: FieldCache,     // the distance fields as derived data (fields.ctx)
+        ui_scale: f32 = 1.0,    // the player's UI scale (the settings' Interface tab): a unit is ui_scale x height / 720
     }
 
     // What the widgets did this frame, for the next tick's game::Input: a dialogue choice pressed
@@ -119,6 +120,7 @@ namespace gui {
         width: u32, height: u32,
         events: []ui::Event = slice::empty(ui::Event){},
         motion: bool = true,
+        hints: bool = true,     // the controls hint (the settings' Control hints)
     }
 
     // A Screen with the game's faces and the art of `content` (content/ui/frames.txt and its
@@ -166,7 +168,7 @@ namespace gui {
         fill_pairs{ out = pairs }
         let screen = try alloc::new(Screen, arena::Arena){ realloc = arena::alloc, &heap, value = Screen{
             ui = gui, lib, staged, faces = Faces{ body, bold, title, field, keys, figures, shadow, shadow_figures }, art, pages, time = 0.0, last = Sample{ .. }, unclean = 0,
-            place = [0; 64], place_len = 0, place_since = -1000.0, warm, pairs, warmth = Warmth{ .. }, dropped = 0, fields,
+            place = [0; 64], place_len = 0, place_since = -1000.0, warm, pairs, warmth = Warmth{ .. }, dropped = 0, fields, ..
         } }
         // The provider points at the library where it now lives.
         ui::set_provider{ ui = &screen.ui, provider = ui_fonts::get_provider{ lib = &screen.lib } }
@@ -191,7 +193,8 @@ namespace gui {
     // next call. The Ui's time is the game's, (tick + alpha) x TICK: a frame repeated at one game
     // time (a settled shot) is the same frame. The cost is `screen.last`.
     fn draw_screen { mut screen: Screen, mut clock: Clock, view: View } -> Drawn {
-        if view.height != screen.warmth.height { warm_glyphs{ &screen, &clock, width = view.width, height = view.height } }
+        let lines = find_lines{ screen, height = view.height }
+        if lines != screen.warmth.height { warm_glyphs{ &screen, &clock, width = view.width, height = lines } }
         let t0 = clock::read_monotonic{ &clock }
         let before = screen.unclean
         let actions = build_screen{ &screen, view }
@@ -209,6 +212,12 @@ namespace gui {
             late = screen.lib.stats.rasterized - screen.warmth.rasterized, dropped = screen.dropped,
         }
         return Drawn{ staged = &screen.staged, actions }
+    }
+
+    // The output height the UI is laid out as: the real one times the UI scale. Glyphs are warmed
+    // for it (warm_glyphs' `height`), so a new scale warms at its first frame as a new height does.
+    fn find_lines { screen: Screen, height: u32 } -> u32 {
+        return @max(@round(u32, @as(f32, @max(height, 1)) * screen.ui_scale), 1)
     }
 
     // ---- warming the glyphs
@@ -308,7 +317,7 @@ namespace gui {
         let height = @max(view.height, 1)
         ui::set_motion{ ui = &screen.ui, on = view.motion }
         ui::begin_frame{ ui = &screen.ui, frame = ui::FrameInfo{
-            width = @as(i32, view.width), height = @as(i32, height), scale = @as(f32, height) / LINES, dt,
+            width = @as(i32, view.width), height = @as(i32, height), scale = @as(f32, height) * screen.ui_scale / LINES, dt,
         } }
         let actions = show_hud{ ui = &screen.ui, faces = screen.faces, art = screen.art, view, place_since = screen.place_since, now }
         ui::end_frame{ ui = &screen.ui }

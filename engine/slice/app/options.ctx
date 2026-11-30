@@ -1,7 +1,7 @@
 // The command line (DESIGN.md, Headless and LLM access):
 //
 //   slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE]
-//         [--dump FILE] [--content DIR] [--frame-trace FILE] [--bench N] [--debug-view NAME]
+//         [--dump FILE] [--content DIR] [--frame-trace FILE] [--bench N] [--menu] [--no-menu] [--debug-view NAME]
 //         [--aa off|taa|reference] [--no-reactive] [--no-occlusion] [--shadows ray|off] [--blas-budget N]
 //         [--no-hud] [--gi on|off] [--gi-probe-rays N] [--gi-probe-period N] [--gi-screen-spacing N]
 //         [--gi-screen-rays N] [--gi-settle N]
@@ -93,9 +93,16 @@ namespace app {
         model_prefetch: bool = true,
         model_force_lod: i32 = -1,
         model_force_model: []u8 = "",
+        // The front end (menu.ctx): the title screen first, the world loading behind it, the pause
+        // menu on Esc. On by default in a window without --script, --state, --frames, --shot or
+        // --dump (those are tests and tools); --menu forces it on, --no-menu off. Its settings
+        // (saves/settings.txt) set the window unless --size or --fullscreen did.
+        menu: bool = false,
+        menu_flag: ?bool = null,
+        size_set: bool = false,
     }
 
-    const USAGE: []u8 = "slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE] [--dump FILE] [--content DIR] [--frame-trace FILE] [--bench N] [--debug-view none|meshlets|instances|triangles|depth|phases|albedo|normals|roughness|metallic|emissive|motion|model|light_count|mip|reproject|sun_shadow|rt_primary|rt_depth_error|reactive|viewmodel|transparent_overdraw|gi|gi_probes|radiance_cache|screen_probes|gi_only|direct_only|taa_history_weight|taa_disocclusion|jitter] [--aa off|taa|reference] [--no-reactive] [--no-occlusion] [--shadows ray|off] [--blas-budget N] [--no-hud] [--gi on|off] [--gi-probe-rays N] [--gi-probe-period N] [--gi-screen-spacing N] [--gi-screen-rays N] [--gi-settle N] [--terrain DIR] [--manifests FILE] [--stream-io sync|async|scramble:SEED] [--stream-delay N] [--stream-budget-mb N] [--stream-trace FILE] [--no-prefetch] [--stream-nowait] [--view-budget-mb N] [--view-evict on|off] [--view-inline] [--view-trace FILE] [--upload-budget N] [--view-near on|off] [--view-skirts on|off] [--view-scatter on|off] [--view-node-stride N] [--view-error PX] [--view-guard on|off]"
+    const USAGE: []u8 = "slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE] [--dump FILE] [--content DIR] [--frame-trace FILE] [--bench N] [--menu] [--no-menu] [--debug-view none|meshlets|instances|triangles|depth|phases|albedo|normals|roughness|metallic|emissive|motion|model|light_count|mip|reproject|sun_shadow|rt_primary|rt_depth_error|reactive|viewmodel|transparent_overdraw|gi|gi_probes|radiance_cache|screen_probes|gi_only|direct_only|taa_history_weight|taa_disocclusion|jitter] [--aa off|taa|reference] [--no-reactive] [--no-occlusion] [--shadows ray|off] [--blas-budget N] [--no-hud] [--gi on|off] [--gi-probe-rays N] [--gi-probe-period N] [--gi-screen-spacing N] [--gi-screen-rays N] [--gi-settle N] [--terrain DIR] [--manifests FILE] [--stream-io sync|async|scramble:SEED] [--stream-delay N] [--stream-budget-mb N] [--stream-trace FILE] [--no-prefetch] [--stream-nowait] [--view-budget-mb N] [--view-evict on|off] [--view-inline] [--view-trace FILE] [--upload-budget N] [--view-near on|off] [--view-skirts on|off] [--view-scatter on|off] [--view-node-stride N] [--view-error PX] [--view-guard on|off]"
 
     fn parse_u32 { s: []u8 } -> ?u32 {
         if s.len == 0 or s.len > 9 { return null }
@@ -116,6 +123,11 @@ namespace app {
                 o.headless = true
             } else if a == "--fullscreen" {
                 o.fullscreen = true
+                o.size_set = true
+            } else if a == "--menu" {
+                o.menu_flag = true
+            } else if a == "--no-menu" {
+                o.menu_flag = false
             } else if a == "--no-occlusion" {
                 o.occlusion = false
             } else if a == "--shadows" or a == "--blas-budget" {
@@ -259,6 +271,7 @@ namespace app {
                     o.width = parse_u32{ s = v[..at] } ifnull { return bad_args{ why = "--size WxH" } }
                     o.height = parse_u32{ s = v[at + 1..] } ifnull { return bad_args{ why = "--size WxH" } }
                     if o.width == 0 or o.height == 0 { return bad_args{ why = "--size WxH" } }
+                    o.size_set = true
                 }
             } else {
                 return bad_args{ why = USAGE }
@@ -266,6 +279,8 @@ namespace app {
             i = i + 1
         }
         if o.bench != null and not o.headless { return bad_args{ why = "--bench N is headless: windowed, --frames N prints the GPU times" } }
+        o.menu = o.menu_flag ifnull (not o.headless and o.script == null and o.state == null and o.frames == null and o.shot == null and o.dump == null)
+        if o.menu and o.headless { return bad_args{ why = "--menu needs a window" } }
         return o
     }
 }

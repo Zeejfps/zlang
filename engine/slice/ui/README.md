@@ -206,3 +206,31 @@ a node's rectangle at rest is where it was without motion.
 - `screen.ctx`: `Screen`, `View`, `Actions`, `make`, `free`, `draw_screen`, `build_screen`, the cost.
 - `hud.ctx`: the pieces, their frames, sizes, colours and motion, the buttons.
 - `art.ctx`: `Art`, `read_art` (content/ui/frames.txt and its pictures), `upload_art`.
+
+## Menus
+The front end (`menu.ctx` here; `app/menu.ctx`, `app/front.ctx` in the shell): title, loading,
+pause, load, save, settings and confirm pages, built from a `MenuView` and answering `MenuActions`
+like the HUD. On by default in a window without `--script`, `--state`, `--frames`, `--shot` or
+`--dump`; `--menu` forces it on, `--no-menu` off.
+
+- **Fast start.** The renderer and the Screen come first and the title is drawn before anything of
+  the World loads (`slice: title shown X ms after the start`). The records, the store, the World
+  and physics load between title frames, the newest save applied as the World loads (Continue's);
+  the models after them; then the view streams in behind the title (`run_front_frame`), so the
+  preloaded pick plays at once (`slice: playable X ms after the start` when the view first is).
+  Any other pick changes the World and shows the loading page until the view is playable again.
+- **Saves:** `engine/slice/saves/` `auto`, `quick`, `slot_1` to `slot_3` (`.delta`), each with a
+  `.meta` summary (saved, place, clock) so the load page lists them without the World. Quit to Title,
+  Quit Game and closing the window write the autosave when ticks ran since the last save or load.
+  F5 writes the quick slot.
+- **Settings** (`saves/settings.txt`, `name value` lines): window mode and size (dropdowns), AA, GI,
+  shadows (live: `render::set_aa`, `set_gi`, `set_shadows`), mouse sensitivity, invert look,
+  interface motion, control hints. They set the window unless `--size` or `--fullscreen` did.
+- **Keys:** Up/Down or W/S move, Enter/Space choose, Esc back (in play: the pause page), Left/Right
+  change a setting, Tab the next settings tab; the pointer hovers and clicks.
+- **Paths:** `menu/<page>/row_N`, `button_N`, `tab_N`, `title`, `option_N` (an open dropdown),
+  `menu/loading/stage` (its `value` the bar), `menu/title/status`.
+- **Art** (frames.txt): `backdrop_sky`, `backdrop_land`, `backdrop_near` (cover-fit; the last two
+  drift after the pointer), `lantern_glow` at `# lantern_at X Y`, `vignette`, `emblem`, `title_rule`,
+  `menu_*`, `slot_*`, `tab_*`, `arrow_*`, `slider_*`, `toggle_*`, `progress_*`, `dropdown_*`,
+  `chevron_down`.

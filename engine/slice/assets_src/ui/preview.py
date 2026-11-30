@@ -464,10 +464,12 @@ SCENES = [('explore', SHOTS_A, scene_explore), ('dialogue', SHOTS_A, scene_dialo
 
 
 def contact_sheet(frames):
-    """Every picture at 4x (nearest) on a checkerboard, named."""
+    """Every small frame at 4x on a checkerboard; scenery has preview_menu.py."""
     pad, zoom = 24, 4
     tiles = []
     for name, fr in frames.items():
+        if name.startswith('backdrop_') or name in ('lantern_glow', 'vignette'):
+            continue
         im = Image.fromarray(np.clip(fr['img'] * 255 + 0.5, 0, 255).astype(np.uint8), 'RGBA')
         im = im.resize((im.width * zoom, im.height * zoom), Image.NEAREST)
         tiles.append((name, fr, im))
