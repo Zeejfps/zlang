@@ -6,9 +6,9 @@ The overnight build on branch `living-world` (from `game_engine` at 97156a65). C
 | # | Stage | State | Verified by |
 |---|-------|-------|-------------|
 | 0 | Baseline in the worktree | **done** | `bash engine/slice/tests/run_all.sh`: 61 PASS, 1 FAIL ("data tests": the unreferenced `content/models/cabin.glb`, from before this branch); fixed by removing the file: data tests 81 of 81 |
-| 1 | A bigger world and streaming | in progress: terrain (312e4c6a), engine/stream (a9ff9101), renderer primitives (3961927d) verified; the game's switch to the streamed world running | `tests/world/terrain.sh` 13 PASS, `stream.sh` 8 PASS, `render_stream.sh` 6 PASS (its 7th, the game smoke, reruns once the game builds again) |
-| 2 | Simulation levels and activation | not started | |
-| 3 | Navigation | not started | |
+| 1 | A bigger world and streaming | **simulation side done** (terrain 312e4c6a, engine/stream a9ff9101, renderer primitives 3961927d, the game streamed 357b788f); the view's streaming (terrain to the horizon, GPU residency) in progress | `tests/world/terrain.sh` 13 PASS, `stream.sh` 8, `render_stream.sh` 6 of 7 (the 7th compares with the old world: being replaced), `streaming.sh` 7; `run_all.sh` 136 PASS, 4 FAIL: the two golden lines (the pass is now in view: refreshed when the view is final), `budgeted BLAS builds` (9 pixels of one shot: with the view agent), and render_stream's 7th |
+| 2 | Simulation levels and activation | in progress | |
+| 3 | Navigation | **package done** (d01beca9): navmesh tiles, cell graph, world graph, HPA* routes, snapping, scenario points; wired into the game in stage 4 | `tests/world/nav.sh` 18 PASS |
 | 4 | The living world | not started | |
 | 5 | Animation runtime | not started | |
 | 6 | Polish and playability | not started | |
@@ -25,6 +25,9 @@ The overnight build on branch `living-world` (from `game_engine` at 97156a65). C
 - **Async reads: a worker thread, not IoRing** (engine/stream/README.md). Why: with the file in the Windows cache IoRing's submit call blocks 9 to 11 ms, like a synchronous read; a worker's submit costs 4 to 8 us; std's tasks check the memory lending. IoRing would pay only for unbuffered reads of 4 KiB-aligned archives.
 - **Far terrain: skirts and CPU quadtree selection**, not CDLOD morphing on a GPU quadtree. Why: plain geometry is replayable by the resolve, motion vectors and BLAS builds; selection costs 3 us.
 - **Renderer table space is reused through free lists**, not compaction. Why: meshlets and RT indices hold global vertex indices; compaction would rewrite them and rebuild BLASes.
+- **Navmesh generator: our own span-based one**, not a Recast port (engine/nav/README.md). Why: exact shape spans and clearance, heights from the ground itself, a tenth of Recast's size, multi-floor columns for the mine's roof and the cabin's door.
+- **The collision ring is 3x3 cells around the physics origin cell.** Why: the origin is saved data, so the ring depends on simulation state alone and a load rebuilds the same ring; the origin shift's 16 m margin is its hysteresis.
+- **LODs are derived by the simplifier, never modelled** (assets_src/PIPELINE.md). Why: one source to edit.
 - **World tests are one file per topic** (`tests/world/*.sh`). Why: parallel agents each own a file; `run_all.sh` was one 1151-line file every agent edited (FRICTION 272).
 
 ## Metrics
@@ -32,6 +35,9 @@ The overnight build on branch `living-world` (from `game_engine` at 97156a65). C
 - **Terrain:** 256 cells, 341 quadtree node tiles, 1279 KTX2 files, 191.8 MB; full build 13 s, 37 ms up to date; heights 12.6 to 332.4 m stored over 0..384 m; the valley within 3.4 mm of the committed tiles away from the new road; roads 1504 m, steepest 11.5 degrees; Redbrook 1014 m from the outpost; 16 144 scatter instances.
 - **engine/stream (synthetic 16x16 world):** resident peak 47 of 48 MiB walking and at 25 m/s; at most 6.25 MB handed over per update (bound 6.29 MB); manager update with 5 000 assets 6 us; warm reads: worker 6.7 GiB/s with a 4 us submit, IoRing's submit blocks 10 ms; cold reads on this disk (G: is a hard disk) 58 to 147 MiB/s.
 - **Renderer primitives (render_demo):** uploads at most 2 MiB a frame; windowed churn median 6.86 ms, worst 9.87 ms (1.44x), none over 1.75x; GPU memory back to the baseline after frees; RT depth equals raster on 100 % of pixels after churn; a 257x257 cell's meshlets build in 52 ms of CPU (off the frame); far terrain: 28 to 31 nodes drawn of 341, selection 3 us, 0 cracks with skirts (30 and 8 without), pop worst 0.004 % of pixels.
+- **The game streamed, headless (`streaming.sh`):** start-up 135 ms (records 32, terrain store 19, physics ring 83); ring 3x3 cells in physics, tiles held for 5x5; per cell 198 KB of tiles and a 337 KB Box3D field; resident peak 24.6 MB under a 24 MiB budget over a 15 473-tick walk (outpost, Redbrook, the corners, back; the quest completes after); a tick's own work at most 0.37 ms walking, 0.76 ms running, 0.68 ms at 30 m/s (limit 8); stream waits 0 at every speed, 4 for teleports to the corners; whole headless ticks block up to 51 ms on the builder thread (headless ticks outrun it: the windowed figure is measured with the view); dumps identical under sync, async and 3 scrambled read orders; heap after a load at the same place +1.1 %.
+- **Navigation (`nav.sh`):** 223 ms a tile, 11.5 s for 256 tiles on 8 workers, 0.85 s up to date; 1712 rectangles and 94 KB a tile, 24 MB in all; the outpost to Redbrook 1063 m (road records 1045 m), coarse route 243 us; a path across the world in one A* 4 ms, near 0.09 ms; 2000 snapped points all on walkable ground, clearance at least 0.355 m; a ring of 25 tiles 3.1 MB.
+- **Assets (`assets.sh`):** 19 models, 77 694 triangles, 3 rig files: 0 errors, 9 known defects listed, 4 named exceptions; 19 known-bad controls each fail with their own rule.
 ### Stage sites (for GAME.md)
 - Outpost (0,0) (40,30) z 13.73; pass (1,0) (0,78); waystone (1,0) (102,78) z 42.98; crossroads (3,2) (36,2) z 37.95; watchtower (4,3) (76,108) z 67.70; Redbrook (5,5) (112,112) z 39.26, pad radius 34 m; quarry (4,-2) (91,98) z 78.68 by the branch road.
 
