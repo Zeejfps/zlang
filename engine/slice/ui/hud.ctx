@@ -39,7 +39,12 @@ namespace gui {
     const TITLE: f32 = 24.0                 // the speaker, "Inventory", the notice
     const QUEST_TITLE: f32 = 21.0
     const PLACE: f32 = 19.0                 // the location
-    const LABEL: f32 = 12.0                 // "QUEST"
+    const LABEL: f32 = 12.0                 // "QUEST", "QUEST COMPLETE"
+    const BANNER_TITLE: f32 = 30.0          // the banner's quest title
+    const BANNER_CENTRE: f32 = 150.0        // the banner's centre, down from the top
+    const BANNER_ROOM: f32 = 8.0            // the banner's room past its title, each side, beyond the pad
+    const BANNER_LABEL_TOP: f32 = 18.0      // the label's line box, down from the banner's top
+    const BANNER_TITLE_TOP: f32 = 25.0      // the title's
     const SHADOW: f32 = 1.0                 // a shadow's offset (down; the twice-drawn one also right)
     const SHADOW_BLUR: f32 = 0.9            // the soft shadow's blur
     const QUEST_WIDTH: f32 = 300.0
@@ -256,6 +261,10 @@ namespace gui {
         let toast = view.toast ifnull { return }
         let k = find_toast_fade{ toast, tick = view.tick, alpha = view.alpha }
         if k <= 0.0 { return }
+        if view.hud.completed.len > 0 {
+            show_banner{ &ui, faces, art, text, title = view.hud.completed, k }
+            return
+        }
         let p = get_picture{ art, frame = Frame::toast }
         let screen_w = @as(f32, view.width) / ui::get_scale{ ui }
         let band = begin_band{ &ui, anchor = 0.0, centre = TOAST_CENTRE, reach = TOAST_CENTRE }
@@ -266,6 +275,46 @@ namespace gui {
         ui::end{ &ui, scope = panel }
         ui::describe_text{ &ui, id, role = ui::Role::label, label = "toast", value = k, flags = 0, text }
         ui::end{ &ui, scope = band }
+    }
+
+    // ---- top-centre, for a quest's completion: the `banner` plaque in place of the toast, "QUEST
+    // COMPLETE" small over the quest's title large (the field face, outlined and glowing: STYLE.md,
+    // Effects). Drawn at its picture's own height, never stretched down; its width follows the
+    // title. Its node is `hud/toast` with the toast's whole text.
+
+    fn show_banner { mut ui: ui::Ui, faces: Faces, art: Art, text: []u8, title: []u8, k: f32 } {
+        let p = get_picture{ art, frame = Frame::banner }
+        let width = @as(f32, p.nine.region.width) * p.nine.texel
+        let height = @as(f32, p.nine.region.height) * p.nine.texel
+        let band = begin_band{ &ui, anchor = 0.0, centre = BANNER_CENTRE, reach = BANNER_CENTRE }
+        let id = ui::make_id{ ui, name = "toast" }
+        // The pads across. Down, the plaque is its picture's height whatever the text needs: the
+        // label sits under the top rule and the title's line from BANNER_TITLE_TOP, each placed
+        // by its line box (the title's ascent would push a flowed label up onto the rule).
+        let room = p.pad.left + BANNER_ROOM
+        let panel = ui::begin_element{ &ui, id, axis = ui::Axis::column, box = ui::Box{
+            width = ui::Size{ kind = ui::SizeKind::fit, min = width, .. }, height = ui::fix{ size = height },
+            padding = ui::Insets{ left = room, right = p.pad.right + BANNER_ROOM, top = BANNER_TITLE_TOP, .. },
+            align_x = ui::Align::center, nine = p.nine, opacity = k, ..
+        } }
+        let label = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            width = ui::take{ part = 1.0 }, place = ui::Place{ y = BANNER_LABEL_TOP, .. }, align_x = ui::Align::center, ..
+        } }
+        ui::add_text{ &ui, text = "QUEST COMPLETE", style = ui::TextStyle{ font = faces.title, size = LABEL, color = ACCENT, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = label }
+        ui::add_text{ &ui, text = title, style = ui::TextStyle{ font = faces.field, size = BANNER_TITLE, color = TITLE_INK, effect = make_banner_effect{ glow = 1.0 }, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = panel }
+        ui::describe_text{ &ui, id, role = ui::Role::label, label = "toast", value = k, flags = 0, text }
+        ui::end{ &ui, scope = band }
+    }
+
+    // The banner title's look (STYLE.md, Effects): a 1-unit outline of the shadow's ink at 92 % and
+    // an amber glow 0.22 of the size across at 35 %, its strength times `glow`.
+    fn make_banner_effect { glow: f32 } -> ui::TextEffect {
+        return ui::TextEffect{
+            outline = 1.0, outline_color = fade{ c = SHADOW_INK, k = 0.92 },
+            glow = BANNER_TITLE * 0.22, glow_color = fade{ c = ACCENT, k = 0.35 * glow }, ..
+        }
     }
 
     // ---- centre: the crosshair's dot, and on a target the four reticle corners, each picture at

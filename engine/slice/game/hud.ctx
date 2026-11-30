@@ -12,6 +12,7 @@ namespace game {
         quest_title: []u8,          // the tracked quest; "" when none is active
         objective: []u8,
         toast: []u8,                // "" when none shows
+        completed: []u8,            // the title of the quest the toast says is complete (its message is a done stage's); "" otherwise
         talking: bool,
         speaker: []u8,
         line: []u8,
@@ -24,7 +25,7 @@ namespace game {
     fn describe_hud { world: World, heap: *mut arena::Arena } -> !Hud {
         let mut hud = Hud{
             location = world.defs.world_title, clock = try describe_clock{ world, heap }, prompt = "", highlight = data::NONE,
-            quest_title = "", objective = "", toast = "",
+            quest_title = "", objective = "", toast = "", completed = "",
             talking = false, speaker = "", line = "", choices = slice::empty([]u8){},
             inventory_open = false, inventory = slice::empty([]u8){},
         }
@@ -36,6 +37,7 @@ namespace game {
         }
         try describe_quest{ world, &hud }
         hud.toast = try describe_toast{ world, heap }
+        hud.completed = find_completed{ world }
         if data::get_row{ table = world.now.talks, id = world.player } is some{ value = talk } {
             try describe_talk{ world, talk, &hud, heap }
         } else if find_target{ world } is some{ value = target } {
@@ -92,6 +94,19 @@ namespace game {
         try write_counted{ &b, title = find_title{ world, def = t.subject }, count = t.count }
         let text = try list::take{ list = &b.bytes }
         return text
+    }
+
+    // The title of the quest whose completion the toast announces: the toast is a message, and
+    // that message is a done stage's (content/quests). "" for any other toast, or none.
+    fn find_completed { world: World } -> []u8 {
+        let t = data::get_row{ table = world.now.toasts, id = world.session } ifnull { return "" }
+        if t.kind != ToastKind::message { return "" }
+        for q in list::items{ list = world.defs.quests } {
+            for s in q.stages {
+                if s.done and s.message == t.subject { return q.title }
+            }
+        }
+        return ""
     }
 
     fn describe_prompt { world: World, target: data::Id, heap: *mut arena::Arena } -> ![]u8 {
