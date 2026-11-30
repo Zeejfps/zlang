@@ -12,7 +12,7 @@ Most important first, over the whole log.
 2. **463, 465 (388, 436 again)**: the first person to play the living world by hand, at 1920x1080, saw the terrain flicker between high and low detail all the time, and the start take 28 s: every streaming test had run at 1280x720, where the view's held set filled its budget exactly. The selection split a node only when its children were resident but the view held only what it drew, so the nodes it split through were evicted and reloaded, 82 000 times on a 3-minute tour. Tests must run at the sizes people play at, and a budget needs room to spare that a test measures.
 3. **452, 390, 394**: "wire streaming into the view" was one brief; three agents ran out of context on it (one resumed with a full context died without a report). Narrow briefs with one proof file and a written hand-over fixed it, two hours late.
 4. **453 (272 again), 355, 359, 377, 435, 447, 454, 458**: every agent built in one checkout: half-edited files broke others' builds, content changed between the two halves of a comparison, a shader rebuild killed running games (two hung unkillable), an agent killed others' runs by image name, and windowed timings were measured under three other programs' GPU load. Wants a worktree and a derived cache per agent, and a lock for timed runs.
-5. **448, 392, 450**: the last streaming hitches were not streaming: one `vkAllocateMemory` per texture stalled a frame for 20 to 34 ms, and a big mesh was placed on the frame thread. The view's trace had to name each frame's slowest renderer call before anyone found them.
+5. **448, 450**: the last streaming hitches were not streaming: one `vkAllocateMemory` per texture stalled a frame for 20 to 34 ms, and a big mesh was placed on the frame thread. The view's trace had to name each frame's slowest renderer call before anyone found them.
 6. **315, 340, 314, 364, 336**: tasks in ctxlang: a task handle can't live in the struct it serves, a capability reached through a struct lends the whole struct, a task per array element lends the whole array, and a builder thread's queue scanned inline never saw new jobs (suspected codegen). Every package with a worker hit one of them.
 7. **320**: PLAN's "async reads: IoRing" measured wrong for buffered files: IoRing's submit blocks 9 to 11 ms when the file is cached. A worker thread behind the seam took its place.
 8. **388, 323, 436**: the residency manager's first walks thrashed (14 035 loads for 1.5 km), then overshot its budget (a built asset grew after it was admitted; nothing was evictable under a small budget). Found only by measured walks with controls, not by unit tests.
@@ -29,30 +29,29 @@ Most important first, over the whole log.
 19. **272 (192, 218, 239, 247, 249, 250), 283, 290**: parallel renderer agents share one exe, one `run_all.sh`, one SPIR-V directory and seam files: locked exes, broken builds for an hour, the other's shaders and GPU load in measurements. `SLICE_EXE` and `SLICE_LOGS` now give each its own exe and logs; the checkout, the index, the content and the shot folders are still shared: another session's commit changed the cabin under a pixel-identity check, and another agent's staged renames sat in the index at commit time. Wants worktrees.
 20. **139, 265**: atomic-append order made results differ between runs: coplanar depth ties (0.2 % of pixels; a 10-bit meshlet key fixed it) and radiance-cache insertions racing (bimodal shots once TAA jittered; worked around, not found). PIPELINE.md named no tie-break for either.
 21. **185, 222, 271**: the rock set's occlusion was all zero and every test passed (0 is in range); it darkened the colour the slice was tuned with. The data tests pinned counts and weren't even run. Tests must check properties, not ranges or sizes.
-22. **8**: no reflection: every component is listed in six places; a missed line silently drops it from saves. Fixed: a component is one struct and one attribute, the rest is generated (291–304).
-23. **38, 39, 82**: Vulkan typed by hand with no validation layers: wrong enum values, `s_type`s and hazards are silent.
-24. **199, 256, 223–226**: PLAN's one-sentence rules left the most open: the viewmodel (warp, lighting, shadows, motion vectors), portals (where they live, shape, open vs closed, state or definition), GI (clipmap sizes, cache contents, screen probes' prior, what a point at an opening uses).
-25. **40, 89**: frame pacing slipped for whole runs (fence-braked CPU), and after a stall wall deltas read near zero; present-wait and `render::pace_delta` fix the first, render reporting vblanks per present would fix the second.
-26. **88**: mouse look sampled on wall time while positions move on the game clock: 223 of 719 frames judder. DESIGN.md's Frame loop doesn't name the look's clock.
-27. **177**: a TLAS refit over rows that changed BLAS gave other shadows (up to 97 % of pixels) with no validation message.
-28. **248**: slangc's `int2 % int` gave unsigned remainders for negative components, silently; found only by a seam statistic.
-29. **237, 192**: a panic with the validation layer on left `slice_gi.exe` unkillable, holding the exe; the linker can't replace a running exe.
-30. **264**: jittered point-light shadow rays: no light size on the seam, and cm-scale occluders' penumbrae smeared under TAA; excluded after two attempts.
-31. **29, 113, 141, 150, 172, 193, 201, 238, 262, 275**: heredoc and sed edits broke on apostrophes, `\n` and mixed CRLF/LF in nearly every agent's step.
-32. **9**: `try` with a local heap is rejected; two agents restructured `main` around it.
-33. **10**: the literal-order check refuses two getters or two allocations in one literal; two agents hit it.
-34. **27, 96**: ctxc doesn't relink after a linked C archive changes: a fix looks like it did nothing.
-35. **21**: std lists panic on a size-0 type, the natural form of a tag component.
+22. **38, 39, 82**: Vulkan typed by hand with no validation layers: wrong enum values, `s_type`s and hazards are silent.
+23. **199, 256, 223–226**: PLAN's one-sentence rules left the most open: the viewmodel (warp, lighting, shadows, motion vectors), portals (where they live, shape, open vs closed, state or definition), GI (clipmap sizes, cache contents, screen probes' prior, what a point at an opening uses).
+24. **40, 89**: frame pacing slipped for whole runs (fence-braked CPU), and after a stall wall deltas read near zero; present-wait and `render::pace_delta` fix the first, render reporting vblanks per present would fix the second.
+25. **88**: mouse look sampled on wall time while positions move on the game clock: 223 of 719 frames judder. DESIGN.md's Frame loop doesn't name the look's clock.
+26. **177**: a TLAS refit over rows that changed BLAS gave other shadows (up to 97 % of pixels) with no validation message.
+27. **248**: slangc's `int2 % int` gave unsigned remainders for negative components, silently; found only by a seam statistic.
+28. **237, 192**: a panic with the validation layer on left `slice_gi.exe` unkillable, holding the exe; the linker can't replace a running exe.
+29. **264**: jittered point-light shadow rays: no light size on the seam, and cm-scale occluders' penumbrae smeared under TAA; excluded after two attempts.
+30. **29, 113, 141, 150, 172, 193, 201, 238, 262, 275**: heredoc and sed edits broke on apostrophes, `\n` and mixed CRLF/LF in nearly every agent's step.
+31. **9**: `try` with a local heap is rejected; two agents restructured `main` around it.
+32. **10**: the literal-order check refuses two getters or two allocations in one literal; two agents hit it.
+33. **27, 96**: ctxc doesn't relink after a linked C archive changes: a fix looks like it did nothing.
+34. **21**: std lists panic on a size-0 type, the natural form of a tag component.
 
 ## By area
 
 | Area | Count | Entries |
 |---|---|---|
-| ctxlang | 58 | 4–20, 83, 84, 94, 97–100, 108, 109, 114, 116, 118, 131, 132, 157, 158, 161, 236, 246, 298, 299, 307, 314–318, 333, 336–338, 340, 345, 356, 363–365, 406, 409, 419, 449 |
-| std | 15 | 21–26, 85, 107, 162, 163, 292, 293, 300, 321, 322 |
-| toolchain | 72 | 1, 2, 3, 27–29, 92, 95, 96, 113, 115, 134, 135, 140, 141, 150, 164, 172, 184, 192, 193, 195, 201, 202, 218, 221, 237, 238, 262, 275, 276, 285, 289, 291, 294, 297, 301, 305, 308, 319, 324, 327, 335, 353, 355, 359, 362, 366, 370, 377, 394–398, 404, 407, 411, 416, 417, 421, 429, 430, 435, 440, 447, 453–455, 457, 458, 466 |
+| ctxlang | 47 | 4–6, 9–11, 13–20, 83, 84, 94, 97, 98, 108, 114, 116, 118, 131, 132, 236, 246, 298, 314–318, 333, 336–338, 340, 345, 356, 363–365, 406, 409, 419, 449 |
+| std | 14 | 21–25, 85, 107, 162, 163, 292, 293, 300, 321, 322 |
+| toolchain | 71 | 1–3, 27–29, 92, 95, 96, 113, 115, 134, 135, 141, 150, 164, 172, 184, 192, 193, 195, 201, 202, 218, 221, 237, 238, 262, 275, 276, 285, 289, 291, 294, 297, 301, 305, 308, 319, 324, 327, 335, 353, 355, 359, 362, 366, 370, 377, 394–398, 404, 407, 411, 416, 417, 421, 429, 430, 435, 440, 447, 453–455, 457, 458, 466 |
 | Box3D | 12 | 30–37, 86, 90, 371, 372 |
-| Vulkan | 20 | 38–40, 81, 82, 89, 120, 121, 138, 173, 178, 179, 197, 198, 209, 219, 286, 328, 424, 448 |
+| Vulkan | 19 | 38–40, 81, 82, 89, 120, 138, 173, 178, 179, 197, 198, 209, 219, 286, 328, 424, 448 |
 | Slang | 12 | 41, 119, 137, 145–148, 196, 208, 248, 254, 282 |
 | RT | 3 | 175, 241, 279 |
 | meshoptimizer | 4 | 93, 101, 102, 152 |
@@ -62,7 +61,7 @@ Most important first, over the whole log.
 | Codex | 3 | 127, 357, 361 |
 | FSR | 1 | 268 |
 | assets | 20 | 128, 170, 185, 188, 190, 191, 222, 252, 259, 284, 343, 348, 354, 360, 386, 391, 405, 418, 444, 451 |
-| plan | 232 | 42–80, 87, 88, 91, 105, 106, 112, 117, 122, 123, 136, 139, 142–144, 149, 151, 153–156, 159, 160, 165–169, 171, 174, 176, 177, 180–183, 186, 187, 194, 199, 200, 203–207, 210–217, 220, 223–235, 239, 240, 242–245, 247, 249–251, 253, 255–258, 260, 261, 263–267, 269–272, 273, 274, 277, 278, 280, 281, 283, 287, 288, 290, 295, 296, 302–304, 309–313, 320, 323, 325, 326, 329–332, 334, 339, 341, 342, 344, 349, 350, 358, 367–369, 373–376, 378–385, 387–390, 392, 393, 399–403, 408, 410, 412–415, 420, 422, 423, 425–428, 431–434, 436–439, 441–443, 445, 446, 450, 452, 456, 459–461, 462, 463–465, 467, 468 |
+| plan | 225 | 42–80, 87, 88, 91, 105, 106, 112, 117, 122, 123, 136, 139, 142, 143, 151, 154–156, 160, 165–169, 171, 176, 177, 180–183, 186, 187, 194, 199, 200, 203–207, 210–217, 220, 223–235, 239, 240, 242–245, 247, 249–251, 253, 255–258, 260, 261, 263–267, 269–274, 277, 278, 280, 281, 283, 287, 288, 290, 295, 296, 302–304, 309–313, 320, 323, 325, 326, 329–332, 334, 339, 341, 342, 344, 349, 350, 358, 367–369, 373–376, 378–385, 387–390, 393, 399–403, 408, 410, 412–415, 420, 422, 423, 425–428, 431–434, 436–438, 441–443, 445, 446, 450, 452, 456, 459–465, 467, 468 |
 
 Entries naming two areas sit under the first. Entries 1–3 are the manager's and keep their numbers. Entries 92–272 (render pipeline) sit together in their own section, in topic-file order. Entries 273–290 (the forward renderer's removal) follow it. Entries 291–305 (components declared once) follow those. Entries 306–462 (the living world: streaming, levels, navigation, the art team, animation) follow in topic-file order; 463–468 (the terrain flicker at 1080p, played by hand) after them.
 
@@ -89,21 +88,6 @@ Entries naming two areas sit under the first. Entries 1–3 are the manager's an
 - **Suggested real fix:** none; the error was good.
 - Source: data.md 5.
 
-## 7. A `#write` fn per sink
-- **Area:** ctxlang.
-- **What happened:** for IDs to print as `#1001` everywhere (stdout, stderr, builders, error payloads) `data` needs three `#write` fns, one per sink type (`utf8::Builder(S)`, `Io`, `io::Stderr`). A writer for a type isn't shared across sinks.
-- **Fix or workaround:** the three fns, each one line over `format_id` (`engine/data/id.ctx`).
-- **Suggested real fix:** a writer form that writes to any sink through one generic text-sink interface (a `#write` fn over a `fmt::Sink` capability std's sinks all accept).
-- Source: data.md 6.
-
-## 8. Every component is listed in six places (no reflection)
-- **Area:** ctxlang (no reflection), plan.
-- **What happened:** each component needs a codec (read fn, write fn, codec fn: 10–15 lines) and a line in the world's `new`, `free`, `destroy_entity`, `diff_world`, `apply_world`, `dump_world`, `equal_worlds`. A missing line in `diff_world` silently drops that component from saves; in `destroy_entity` it leaves orphan rows. Consts can't hold fn values, so a codec is a fn returning a `Codec` struct, not a const.
-- **Fix or workaround:** was written by hand (`engine/trials/data_demo`, `engine/slice/game/schema.ctx`). **Fixed** (d5b73367 and 1c517764): a component is a struct marked `#data::component{ kind }`, and `engine/data_gen`, run by the build programs, writes its codec, its table in the State and every per-state function; the layout hash and the migration stub with it (entries 291–304; `engine/data/README.md`, Define a component).
-- **Suggested real fix:** a generator (`build::gen_file` + `build::declarations`) that reads the component structs and writes the codecs (field name = struct field name, type → `get_*`/`put_*`) and the per-world table list once. Field renames then need a migration hook, which the generator also stubs.
-- **Correction:** this entry said the generator tools were "on other branches". They were not: `build::declarations` and `build::gen_file` are in this branch's std (`ctxlang/std/build.ctx`, `ctxlang/std/build/declarations.ctx`; spec §19, rules 13 to 16), with a working example in `ctxlang/examples/gen`. Only the ECS generator built on them (`lib/ecs_gen`) is on the `ecs` branch. Nothing blocked the fix when this was written.
-- Source: data.md 7.
-
 ## 9. `try` with a local heap: "an error that may hold the address of local `h`"
 - **Area:** ctxlang (escape check).
 - **What happened:** with `let mut h = heap::new{ &mem }`, `try load_test_world{ heap = &h, ... }` in a `#test` fn, and `try game::load_world{ heap = &h, ... }` in a stub `main`, are rejected: the inferred error set of `load_world` may point into its arguments (data's errors point into the records arena), and the check can't tell `recs` from `heap`.
@@ -126,13 +110,6 @@ Entries naming two areas sit under the first. Entries 1–3 are the manager's an
 - **Fix or workaround:** as described (`engine/phys/character.ctx`, `engine/phys/phys.ctx` overlap).
 - **Suggested real fix:** a generic callback type (`extern fn(T){ ..., context: *mut T }`) checked at the registration call, or a documented idiom in spec §18.
 - Source: box3d.md 8.
-
-## 12. No non-ASCII in string literals
-- **Area:** ctxlang.
-- **What happened:** `"heights must be 257 × 257"` is a compile error ("non-ASCII character '×' in literal; use a \x escape"), while comments take UTF-8.
-- **Fix or workaround:** wrote `x` (`engine/phys`). **Fixed** in ctxlang (UTF-8 string literals): a literal holds any UTF-8 text, `"257 × 257"` included, and `\u{...}` writes a character by code point; only invisible characters are refused.
-- **Suggested real fix:** allow UTF-8 in literals of type `[]u8`/`strlit` (they are bytes either way), or say so in quickref's Printing and text.
-- Source: box3d.md 10.
 
 ## 13. An extern union can't be a field default
 - **Area:** ctxlang.
@@ -244,13 +221,6 @@ Entries naming two areas sit under the first. Entries 1–3 are the manager's an
 - **Fix or workaround:** `try list::take{ list = &b.bytes }` (the game package's idiom; `engine/trials/view_demo`).
 - **Suggested real fix:** a `utf8::view_bytes`, or quickref naming the idiom for "builder → []u8".
 - Source: view.md 3.
-
-## 26. No f64 floor or round in engine math
-- **Area:** std, plan.
-- **What happened:** snapping the shadow cascades to texels is done in f64 world meters; `engine/base/math.ctx` hid std's `math` and declared only f32 `floorf`/`ceilf` and a few f64 functions, not `floor`.
-- **Fix or workaround:** `@round(i64, x / step)` (a fixed grid, which is all snapping needs; `engine/render_vk/shadow.ctx`). **Fixed** in ctxlang (`use`, and std as a namespace): engine/base/math.ctx declares no libm, and a file reaches all of std's, `libm::floor` among them, through `use std::math as libm`.
-- **Suggested real fix:** add `floor`, `ceil` and `round` (f64) to `engine/base/math.ctx` beside the others.
-- Source: render.md 13.
 
 ## 85. `heap::count_live` doesn't see a C library's memory
 - **Area:** std, Box3D.
@@ -444,7 +414,7 @@ Entries naming two areas sit under the first. Entries 1–3 are the manager's an
 - **Area:** plan.
 - **What happened:** PLAN (Versioning) says a save that references a removed record drops it and logs its ID. A delta change's own entity is checked (`resolve_delta` drops it and lists the ID). An ID *inside* a component (`owner = #2009`) that authored data lost isn't something `data` can see: it doesn't know which fields are references.
 - **Fix or workaround:** none in `data`; a codec can check its references against the record set.
-- **Suggested real fix:** mark reference fields in the schema (with the generator of entry 8) so the loader checks them generically.
+- **Suggested real fix:** mark reference fields in the schema (with the component generator, `engine/data_gen`) so the loader checks them generically.
 - Source: data.md 11.
 
 ## 44. Floats: f32 components through an f64 value
@@ -786,20 +756,6 @@ Entries 92–272, from the pipeline topic files in merge order; areas are mixed 
 - **Suggested real fix:** a strided view type in std (`slice::Strided(T)` built from a slice and a field, `slice::field(V, pos){ s }`), checked where it is made, that a C binding can turn into pointer + stride.
 - Source: pipeline_meshopt.md 7.
 
-## 99. `match` arms of `@fmt` calls: "branches have different types: ! and !"
-- **Area:** ctxlang.
-- **What happened:** `_ = match f { a{ .. } => @fmt(&io, ...), b{ .. } => @fmt(&io, ...) }` fails with `branches have different types: ! and !`: each arm's inferred error set differs, but both print as `!`.
-- **Fix or workaround:** each arm a block, `a{ .. } => { _ = @fmt(&io, ...) }`, and the match a statement.
-- **Suggested real fix:** join the arms' error sets (as a fn's inferred set does), or at least name the sets in the message.
-- Source: pipeline_meshopt.md 8.
-
-## 100. `@fmt` doesn't print a plain union
-- **Area:** ctxlang.
-- **What happened:** the checks return `?checks::Failure` (a tagged union). `@fmt(&io, "{}", found)` is "no writer of checks::Failure", though an error's payload of the same shape prints from its parts.
-- **Fix or workaround:** a hand-written `print_failure` with one `@fmt` per variant (main.ctx).
-- **Suggested real fix:** `@fmt` holes print structs and unions from their parts, as error payloads already do.
-- Source: pipeline_meshopt.md 9.
-
 ## 101. Meshlet bounds leave out zero-area triangles; the shape generators make many
 - **Area:** meshoptimizer, plan.
 - **What happened:** the check "every meshlet vertex lies inside its bounding sphere" failed on the sphere (a vertex at 0.51 from a center with radius 0.44). `meshopt_computeClusterBounds` skips triangles whose cross product is exactly 0, and `render::make_sphere` / `make_capsule` emit such triangles at the poles (a row of coincident vertices) and, for the sphere, a doubled equator row (`length = 0`). The bounds are right for culling; the brief's check was too strict.
@@ -855,13 +811,6 @@ Entries 92–272, from the pipeline topic files in merge order; areas are mixed 
 - **Fix or workaround:** the tests match an error into a plain `Failure{ name, list, index, detail }` and compare that with `==`.
 - **Suggested real fix:** literal sub-patterns (`E{ field == "x" }` or `E{ field = "x" }` meaning compare), or the quickref says patterns only bind.
 - Source: pipeline_gltf.md 6.
-
-## 109. An enum has no `@fmt` writer
-- **Area:** ctxlang, std.
-- **What happened:** `@fmt(&io, "{}", t.kind)` is "no writer of gltf::ImageKind to Io: convert it with @as", while an enum inside an error payload prints as `Kind::char`.
-- **Fix or workaround:** small `match` fns giving names (`filter_name`, `ktx2::name_of`).
-- **Suggested real fix:** std writers print an enum's variant name in holes too, as payload printing does (with entry 100, one rule for all values).
-- Source: pipeline_gltf.md 7.
 
 ## 110. KTX2's DFD details are not in the spec's prose
 - **Area:** KTX2.
@@ -939,13 +888,6 @@ Entries 92–272, from the pipeline topic files in merge order; areas are mixed 
 - **Fix or workaround:** the callback ignores the loader's general-type warnings (its errors count); README, Validation, says so.
 - **Suggested real fix:** none in the engine.
 - Source: pipeline_foundation.md 8.
-
-## 121. Depth-only pipeline with the full mesh vertex input
-- **Area:** Vulkan.
-- **What happened:** the shadow pipeline used the mesh vertex input (position, normal, colour) with a vertex shader reading only the position: WARNING-Shader-OutputNotConsumed for locations 1 and 2.
-- **Fix or workaround:** `VertexKind::position` (one attribute) for depth-only pipelines.
-- **Suggested real fix:** done.
-- Source: pipeline_foundation.md 9.
 
 ## 122. PIPELINE.md's GPU timings leave sampling unsaid
 - **Area:** plan.
@@ -1073,13 +1015,6 @@ Entries 92–272, from the pipeline topic files in merge order; areas are mixed 
 - **Suggested real fix:** PIPELINE.md, Frame: name the tie-break as part of the ID target's contract; a 64-bit visibility buffer (depth << 32 | stable key, image atomics) would be exact without the depth bits, at the price of the hardware depth test.
 - Source: pipeline_gpu_driven.md 3.
 
-## 140. shaders/build.sh found entry points in a comment
-- **Area:** toolchain.
-- **What happened:** `engine/shaders/build.sh` picks a file's stages by grepping for entry names anywhere in it; a comment in `resolve.slang` naming the forward path's fragment entry made it compile a stage that doesn't exist (`no function found matching entry point name`).
-- **Fix or workaround:** the grep wants the name followed by `(`.
-- **Suggested real fix:** done (`build.sh`); slangc's `-reflection-json` would list entry points without guessing.
-- Source: pipeline_gpu_driven.md 4.
-
 ## 141. Heredoc edit scripts break on apostrophes and `\n` (again)
 - **Area:** toolchain (agent environment).
 - **What happened:** entry 29 again: a quoted heredoc (`<<'PY'`) holding Python with apostrophes in triple-quoted strings sometimes failed with "unexpected EOF while looking for matching `''", and `\n` in one reached Python as a newline (as entry 113), breaking a ctxlang string literal.
@@ -1100,13 +1035,6 @@ Entries 92–272, from the pipeline topic files in merge order; areas are mixed 
 - **Fix or workaround:** the per-frame fill writes the statics' rows into the frame slot's table too; the visibility path copies only the frame's own rows into its GPU table.
 - **Suggested real fix:** step 4's RT sun shadows retire the shadow pass and that work; until then a few microseconds for the slice's 144 statics.
 - Source: pipeline_gpu_driven.md 7.
-
-## 144. Phase 1 with an object reprojection can't place
-- **Area:** plan.
-- **What happened:** PIPELINE.md didn't say what phase 1 does with an object behind last frame's camera (a turn) or off its screen.
-- **Fix or workaround:** behind (or crossing its near plane): drawn in phase 1 (unknown counts as visible); off screen: occluded, phase 2 decides.
-- **Suggested real fix:** done (PIPELINE.md, Frame, Phase 1).
-- Source: pipeline_gpu_driven.md 8.
 
 ## 145. spirv-val rejects slangc's `SV_CullPrimitive`
 - **Area:** Slang, Vulkan.
@@ -1136,13 +1064,6 @@ Entries 92–272, from the pipeline topic files in merge order; areas are mixed 
 - **Suggested real fix:** `#pragma once` in common.slang (a frozen forward file: left alone).
 - Source: pipeline_materials.md 4.
 
-## 149. An f16 UV is up to a texel off on a 2048 atlas
-- **Area:** plan.
-- **What happened:** PIPELINE.md's vertex had "uv f16x2"; f16 is exact only to 1/2048 near 1.0, so a 2048-texel atlas's UV lands up to a texel off, a 4096 one two texels. GLB characters use such atlases.
-- **Fix or workaround:** the vertex keeps 32 bytes with an octahedral normal (2 x snorm16, under 0.01 degrees of error) and UV as 2 x f32; 4 bytes spare.
-- **Suggested real fix:** done (PIPELINE.md, Scene on the GPU).
-- Source: pipeline_materials.md 5.
-
 ## 150. Heredoc edit scripts break on apostrophes and `\r\n` (again)
 - **Area:** toolchain (agent environment).
 - **What happened:** entries 29 and 141 again: a Bash heredoc holding a Python edit failed ("unexpected EOF while looking for matching `''") when the replaced text had apostrophes (ctxlang comments are full of them), and `\r\n` escapes in another reached Python as real line breaks.
@@ -1163,13 +1084,6 @@ Entries 92–272, from the pipeline topic files in merge order; areas are mixed 
 - **Fix or workaround:** `optimize_vertex_cache` per section (its run of the index list), then `optimize_vertex_fetch` over the whole mesh (vertices shared), then meshlets per section.
 - **Suggested real fix:** none; noted in scene.ctx.
 - Source: pipeline_materials.md 8.
-
-## 153. `deform_vertex` has no material
-- **Area:** plan.
-- **What happened:** PIPELINE.md's `deform_vertex(position, vertex data, instance, time)` has no material, but whether and how far a vertex sways is the material's (a foliage model and its parameters); culling needs the same number.
-- **Fix or workaround:** `deform_vertex(position, vertex, instance, material, time)`; the meshlet record names its material, the mesh a `MESH_DEFORMS` flag, and culling pads by the sway.
-- **Suggested real fix:** done (PIPELINE.md, Frame).
-- Source: pipeline_materials.md 9.
 
 ## 154. Tiles sorted by shading model gain nothing at five models
 - **Area:** plan.
@@ -1192,40 +1106,12 @@ Entries 92–272, from the pipeline topic files in merge order; areas are mixed 
 - **Suggested real fix:** none; the check's content is in PIPELINE.md.
 - Source: pipeline_materials.md 12.
 
-## 157. `[]mut []mut u8` doesn't convert to `[][]u8`
-- **Area:** ctxlang.
-- **What happened:** generated texture levels are owned as `[]mut []mut u8`; `render::TextureData.levels` is `[][]u8`, and the nested slice's mutability doesn't convert ("expected [][]u8").
-- **Fix or workaround:** `@slice(@cast(*[]u8, levels.data.ptr), levels.count)` in render_demo's textures.ctx (an unchecked cast for a read-only view). **Fixed** in ctxlang (read-only narrowing, spec §11, Widening, rule 2): a `mut` drops at any level while every level outside it is read-only, so `[]mut []mut u8` is a `[][]u8`; textures.ctx passes `levels.data` as it is.
-- **Suggested real fix:** let `[]mut []mut T` convert to `[][]T` (read-only all the way down is always safe).
-- Source: pipeline_materials.md 13.
-
-## 158. `mut` on a `[]mut` parameter: 19 errors for one habit
-- **Area:** ctxlang.
-- **What happened:** helpers writing into a slice's elements were declared `mut data: []mut u8`; every call passing `&data` failed twice ("`data` is not a mutable place", "expected *mut []mut u8, got *[]mut u8").
-- **Fix or workaround:** drop the `mut`: a `[]mut u8` already lets the callee write the elements. **Fixed** in ctxlang (the message): passing `&data` of a place that isn't mutable, or the slice itself, to a `mut` field of `[]mut` type is one error, "`data` is a `mut` parameter: the caller passes `&buf`, and `fill` may replace the slice. To write only its elements, drop `mut`: a `[]mut u8` already lets `fill` write them."
-- **Suggested real fix:** the error could say "a []mut slice's elements are writable without `mut`; `mut` is for replacing the slice".
-- Source: pipeline_materials.md 14.
-
-## 159. Sections that leave indices out or overlap were undefined
-- **Area:** plan.
-- **What happened:** the brief's sections ("empty = the whole mesh with the default material") don't say what gaps or overlaps mean; the forward path (which ignores sections) would draw triangles the visibility path doesn't.
-- **Fix or workaround:** sections must be in order, back to back, whole triangles, covering every index; anything else fails `upload_mesh` with `bad_mesh{ why }`.
-- **Suggested real fix:** done (render/README.md).
-- Source: pipeline_materials.md 15.
-
 ## 160. Nothing kept last frame's picture for the reproject check
 - **Area:** plan.
 - **What happened:** the reproject check needs the previous frame's picture; TAA's history isn't in yet.
 - **Fix or workaround:** two RGBA16F history images at output size, alternating by frame slot (slot i writes its own, reads the other), written only while the reproject view is on; TAA takes them over.
 - **Suggested real fix:** none; PIPELINE.md, Frame names them.
 - Source: pipeline_materials.md 16.
-
-## 161. `![]mut u8` doesn't narrow to `![]u8`
-- **Area:** ctxlang.
-- **What happened:** `fn make_model_path { ... } -> ![]u8 { ...; return list::take{ list = &b.bytes } }` is "expected ![]u8, got ![]mut u8": a plain `[]mut u8` converts to `[]u8`, wrapped in `!` it doesn't. Three places.
-- **Fix or workaround:** `let path: []u8 = try list::take{ ... }` then `return path`. **Fixed** in ctxlang (read-only narrowing, spec §11, Widening, rule 2): a `![]mut u8` is a `![]u8`, its set widening at once; looks.ctx and looks_test.ctx return `list::take{ ... }` directly.
-- **Suggested real fix:** apply the read-only narrowing of `T` to `!T` and `?T` results.
-- Source: pipeline_records.md 1.
 
 ## 162. `arena::mark` takes the arena, `arena::restore` a pointer
 - **Area:** std.
@@ -1310,13 +1196,6 @@ Entries 92–272, from the pipeline topic files in merge order; areas are mixed 
 - **Fix or workaround:** `vk_rt.ctx` declares the C struct twice, once per member filled (`GeometryTriangles`, `GeometryInstances` padded to the union's 64 bytes), both checked at 96 bytes by `check_rt_layout`.
 - **Suggested real fix:** ctxlang: let an extern union declare a default variant (`= triangles{ .. }`).
 - Source: pipeline_rt.md 3.
-
-## 174. Swaying foliage would shadow itself against its rest-pose BLAS
-- **Area:** plan.
-- **What happened:** PIPELINE.md said foliage shadows sway once RT traces "the deformed BLAS", but PLAN uses opaque proxies and the brief puts undeformed geometry in the BLAS: a swaying leaf's drawn point is up to its sway from its rest pose, so its shadow ray hits its own leaf.
-- **Fix or workaround:** rest pose in the BLAS; swaying sections are non-opaque, and a shadow ray from a swaying receiver ignores its own instance's candidates nearer than twice the largest sway. Foliage shadows don't sway.
-- **Suggested real fix:** done (PIPELINE.md, RT scene).
-- Source: pipeline_rt.md 4.
 
 ## 175. RT shadows show the shadow terminator staircase
 - **Area:** RT.
@@ -2188,13 +2067,6 @@ Entries 92–272, from the pipeline topic files in merge order; areas are mixed 
 - **Suggested real fix:** a fn type that admits a result pointing into any of its fields.
 - Source: components.md 8.
 
-## 299. `![]mut T` doesn't widen to `![]T`
-- **Area:** ctxlang.
-- **What happened:** `return list::take{ list = &b.bytes }` in a fn returning `![]u8` is "expected ![]u8, got ![]mut u8"; `let out = try list::take{ ... }` then `return out` compiles.
-- **Fix or workaround:** the `let` and `try` (save_test.ctx), as world.ctx already did. **Fixed** in ctxlang (read-only narrowing, as 161): save_test.ctx and world.ctx return `list::take{ ... }` directly.
-- **Suggested real fix:** the same widening inside `!` and `?`.
-- Source: components.md 9.
-
 ## 300. `test::dir` is the test file's directory
 - **Area:** std (`test`).
 - **What happened:** a helper that loads content shared by tests in two directories (component_probe's own and `round_trip/`'s, which the control also compiles) can't find it alone.
@@ -2245,13 +2117,6 @@ Entries 92–272, from the pipeline topic files in merge order; areas are mixed 
 - **Fix or workaround:** a second, small KTX2 writer in `engine/trials/terrain_tool/tiles.ctx` (one uncompressed level: R16, R8, RG8, RGBA8 sRGB; orientation and writer keys). `ktx validate` passes on all four kinds (tests/world/terrain.sh).
 - **Suggested real fix:** `ktx2::Format::r16_unorm` (vk 70, typeSize 2), and a `keys: []KeyValue` field on `write`; then the tool's writer goes.
 - Source: world_terrain.md 1.
-
-## 307. `[]mut []mut T` doesn't pass as `[][]T`
-- **Area:** ctxlang.
-- **What happened:** the roads' centrelines are a `[]mut []mut valley::V2` (allocated, then filled); a read-only parameter `lines: [][]valley::V2` refuses it ("expected [][]valley::V2, got [][]mut valley::V2"). The outer level converts, the inner doesn't.
-- **Fix or workaround:** the parameters say `[][]mut valley::V2` though they only read.
-- **Suggested real fix:** let a `[]mut T` convert to `[]T` at any depth of slices for a read-only parameter (the callee can't write through either level).
-- Source: world_terrain.md 2.
 
 ## 308. Python heredoc edits turned `\n` in ctxlang strings into newlines
 - **Area:** toolchain.
@@ -2852,18 +2717,6 @@ Entries 92–272, from the pipeline topic files in merge order; areas are mixed 
 - **Suggested real fix:** none beyond this.
 - Source: world_view_stream.md 14.
 
-## 392. Road hitches: what is the view's and what is not
-- **Area:** plan (measuring), Vulkan.
-- **What happened:** the frame trace has no per-frame CPU split of draw_frame and only the first 16 GPU passes. The view trace (`--view-trace`) now has per frame: `interval_ms` (wall time between updates: the frame time), `apply_ms` and `slow_part` (the slowest renderer call applying a finished job, named), `gpu_frame_ms` and the longest GPU pass (two frames behind), BLAS built and triangles, TLAS instances, pending upload bytes.
-- Found, four windowed road runs (1280x720, validated, 2026-11-30 03:00-04:00, other agents drawing at times):
-  - Near cell's upload frame 10.7 ms (1.5x): the 8 MiB a frame copied on the frame thread into staging from cache-cold builder memory (about 0.45 ms a MiB). **Fixed:** the default upload budget 2 MiB (render_vk/vis/stream.ctx), render_demo's measured setting.
-  - Once a run, `render::queue_texture` stalls the frame thread: a near cell's index map (4.2 MB) 33.7 ms (view_stream.sh run A, frame 12810), a far colour (129 x 129, 88 KB) 20.4 / 28.5 ms (tick 3327 in two runs, not in a third; other calls 0.26 ms): `copy_job_bytes` measured at most 0.2 ms, so the time is in material.ctx's `queue_vis_texture`: vkCreateImage + vkAllocateMemory (one dedicated allocation per texture) + view. **Not mine:** sub-allocate texture memory from large blocks (as the BLAS pool does), material.ctx create_texture_image.
-  - GPU frames with `gi_screen_trace` 10 to 13.5 ms or `gi_cache` 7.6 ms (normally 0.3 to 1.4): GI (topic gi_det) or another process's GPU work.
-  - 13 to 17 ms frames (once 37, once 53 ms) with no view work (update 0.05 ms), GPU 1.3 to 1.7 ms, ticks 0.1 ms, the next frames 3 to 5 ms: draw_frame waiting outside the frame's work (present wait / the compositor, frame.ctx), 1 to 4 a run.
-  - Not causes: BLAS builds (blas 0.2 to 0.7 ms GPU in the stream-in frames), TLAS (tlas column flat), the stream manager's confirm_resident (no slow part named), descriptor updates.
-- **Suggested real fix:** pooled texture memory; per-frame CPU timers inside draw_frame (frame.ctx) in the frame trace, and all GPU passes in it, not the first 16.
-- Source: world_view_stream.md 15.
-
 ## 393. The in-motion pop line measured TAA on the near grass, not streaming or the selection
 - **Area:** plan (test design).
 - **What happened:** x = 90's 0.85 / 1.35 / 1.09 % of pixels over 32 (three runs): the view trace at the shot's tick has 9 of 9 near cells, 0 waiting, 0 jobs, 145 nodes for 12 ticks before. The differing pixels are grass texture within 10 m (TAA history and the frame's interpolated camera, up to a tick behind the tick's pose). The stride-16 control gave the same numbers (0.99 % at 90, 0.03 elsewhere): the shown and settled frames at one pose select the same nodes, so a coarser mesh can't show in this comparison; even uploads starved (`--upload-budget 65536`, 6 of 9 near cells at x = 128) didn't, because the far colour now matches the near ground.
@@ -3127,13 +2980,6 @@ Entries 92–272, from the pipeline topic files in merge order; areas are mixed 
 - **Fix or workaround:** one `npc` definition per named person (living.rec #3108..#310d), each with its title ("Baker Nell") and dialogue; `npc_villager` keeps a generic one.
 - **Suggested real fix:** none needed for the slice; a placement-level `dialogue` override would save a definition per person in a bigger world.
 - Source: world_polish.md 2.
-
-## 439. `frames` segments had no median or over-1.5x count
-- **Area:** plan
-- **What happened:** the run's frame-time line (median, worst, frames over 1.5x) existed only for the whole run (run.ctx); a script's `frames` segment printed mean and max only, so per-segment limits could not be stated.
-- **Fix or workaround:** app/frames.ctx: each segment keeps its raw frame times and prints `frames NAME: frame time median .. worst .. over 1.5x ..; trace frames A..B` (the frame trace's numbering, so a spike maps to its trace row).
-- **Suggested real fix:** done (app/frames.ctx, run.ctx's `report_segment` call takes the heap).
-- Source: world_polish.md 3.
 
 ## 440. `goto` a fast walker ends metres away
 - **Area:** toolchain (script)
