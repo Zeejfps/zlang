@@ -183,7 +183,7 @@ fn dumps { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args, trees: bool } -> i3
         let mut diags = diag::new{ &heap }
         let lexed = lexer::lex{ text, file = 0, &heap, &diags }
         let mut out = utf8::builder{ realloc = arena::alloc, &heap }
-        _ = @fmt(&out, "file {}\n", utf8::String{ bytes = path })
+        _ = utf8::push_fmt{ b = &out, text = @fmt("file {}\n", path) }
         if trees {
             let f = parser::parse{ text, file = 0, tokens = lexed.tokens, api = parser::is_api{ path }, &heap, &diags }
             tree::file{ &out, &heap, text, f, diags }
@@ -436,7 +436,7 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
         io::write{ &io, to = io::Stream::out, bytes = utf8::view{ b = text }.bytes }
         if n == 0 {
             let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-            try! @fmt(&b, "ctxc where: nothing in the program is named `{}`", utf8::String{ bytes = out })
+            try! utf8::push_fmt{ &b, text = @fmt("ctxc where: nothing in the program is named `{}`", out) }
             io::eprintln{ &io, s = utf8::view{ b } }
             return 1
         }
@@ -526,7 +526,7 @@ fn first_api { mut io: Io, mut fs: Fs, mut heap: arena::Arena, c: check::Checker
     let path = drive::join{ &heap, a = folder, b = "api.ctx" }
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
     if count == 0 {
-        try! @fmt(&b, "ctxc api: nothing outside `{}` names a declaration of its files", utf8::String{ bytes = folder })
+        try! utf8::push_fmt{ &b, text = @fmt("ctxc api: nothing outside `{}` names a declaration of its files", folder) }
         io::eprintln{ &io, s = utf8::view{ b } }
         return 1
     }
@@ -566,7 +566,7 @@ fn first_api { mut io: Io, mut fs: Fs, mut heap: arena::Arena, c: check::Checker
         cannot{ &io, path, what = utf8::from_literal{ "cannot write" } }
         return 1
     }
-    try! @fmt(&b, "wrote {}: {} declaration{}", utf8::String{ bytes = path }, count, utf8::String{ bytes = if count == 1 { "" } else { "s" } })
+    try! utf8::push_fmt{ &b, text = @fmt("wrote {}: {} declaration{}", path, count, if count == 1 { "" } else { "s" }) }
     io::println{ &io, s = utf8::view{ b } }
     return 0
 }
@@ -906,10 +906,10 @@ fn report { mut io: Io, path: []u8, text: []u8, at: usize, problem: ir_read::Pro
     let mut buf: [256]u8
     let mut heap = arena::new{ buf = buf[..] }
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-    _ = @fmt(&b, ":{}:{}: error: ", line, col)
+    _ = utf8::push_fmt{ &b, text = @fmt(":{}:{}: error: ", line, col) }
     match problem {
         expected{ c } => {
-            _ = @fmt(&b, "expected '{}'", utf8::write_char{ c, _ })
+            _ = utf8::push_fmt{ &b, text = @fmt("expected '{}'", utf8::write_char{ c, _ }) }
         }
         expected_int => {
             _ = utf8::push{ &b, s = utf8::from_literal{ "expected an integer" } }

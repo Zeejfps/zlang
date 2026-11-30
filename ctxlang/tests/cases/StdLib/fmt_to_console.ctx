@@ -1,5 +1,5 @@
-// std's writers onto an Io (standard output) and an io::Stderr; a []mut u8 takes the
-// []u8 one, and bytes go as they are.
+// Io's sink fns onto standard output and standard error (print_fmt, eprint_fmt); a []mut u8
+// is written as a []u8 is, and bytes go as they are.
 
 use std::{Io, io, utf8}
 
@@ -8,12 +8,11 @@ fn main { mut io: Io } {
     let s: utf8::String = utf8::from_literal{ "café" }
     let mut buf: [3]u8 = ['a', 'b', 'c']
     let m: []mut u8 = buf[..]
-    _ = @fmt(&io, "{} {} {} {} {} {} {} {}\n", n, -5, true, 1.5, s, m, @as(f32, 0.1), @as(usize, 9))
-    let mut err = io::to_stderr{ &io }
-    _ = @fmt(&err, "warning: {} of {}\n", 3, @as(u16, 4))
+    io::print_fmt{ &io, text = @fmt("{} {} {} {} {} {} {} {}\n", n, -5, true, 1.5, s.bytes, m, @as(f32, 0.1), @as(usize, 9)) }
+    io::eprint_fmt{ &io, text = @fmt("warning: {} of {}\n", 3, @as(u16, 4)) }
     let raw: []u8 = "\xff"
     let cs: cstr = "hi"
-    _ = @fmt(&io, "{}|{}\n", raw.len, cs)
+    io::print_fmt{ &io, text = @fmt("{}|{}\n", raw.len, cs) }
 }
 
 //# stdout:

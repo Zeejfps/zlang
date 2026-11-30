@@ -4,7 +4,7 @@
 // the two can be compared line by line. TXI is read both as standalone resources and from the end
 // of every TPC. dialog.tlk is a file, not a resource: check_tlk fetches every StrRef in it.
 
-use std::{Fs, Io, arena, heap, slice}
+use std::{Fs, Io, arena, heap, slice, io}
 
 namespace fmt_small {
     struct Count { copies: u64, failed: u64 }
@@ -69,19 +69,19 @@ namespace fmt_small {
 
     // Prints the results; returns how many copies failed.
     fn report { mut io: Io, st: Stats } -> u64 {
-        _ = @fmt(&io, "ssf: {} copies, {} failures; {} with 40 entries, {} with 49; {} filled slots\n",
-            st.ssf.copies, st.ssf.failed, st.ssf.copies - st.ssf.failed - st.ssf_long, st.ssf_long, st.ssf_filled)
-        _ = @fmt(&io, "lip: {} copies, {} failures; {} keys; first key t=0 shape 0 and last key t=length shape 0: {}\n",
-            st.lip.copies, st.lip.failed, st.lip_keys, st.lip_rest)
-        _ = @fmt(&io, "ltr: {} copies, {} failures\n", st.ltr.copies, st.ltr.failed)
-        _ = @fmt(&io, "lyt: {} copies, {} failures; {} room lines ({} ****), {} tracks, {} obstacles, {} door hooks\n",
-            st.lyt.copies, st.lyt.failed, st.lyt_rooms, st.lyt_blanked, st.lyt_tracks, st.lyt_obstacles, st.lyt_hooks)
-        _ = @fmt(&io, "vis: {} copies, {} failures; {} entries, {} visible-room lines, {} count mismatches\n",
-            st.vis.copies, st.vis.failed, st.vis_entries, st.vis_names, st.vis_mismatches)
-        _ = @fmt(&io, "txi: {} standalone parsed, {} failures; {} appended to TPCs parsed; {} fonts, {} with numchars glyph lines\n",
-            st.txi.copies, st.txi.failed, st.tpc_text, st.fonts, st.fonts_ok)
-        _ = @fmt(&io, "tpc: {} copies, {} failures; {} cube maps ({} with `cube 1`), {} flipbooks ({} cycle, frames filling the data)\n",
-            st.tpc.copies, st.tpc.failed, st.tpc_cube, st.tpc_cube_txi, st.tpc_flipbook, st.tpc_flipbook_txi)
+        io::print_fmt{ &io, text = @fmt("ssf: {} copies, {} failures; {} with 40 entries, {} with 49; {} filled slots\n",
+            st.ssf.copies, st.ssf.failed, st.ssf.copies - st.ssf.failed - st.ssf_long, st.ssf_long, st.ssf_filled) }
+        io::print_fmt{ &io, text = @fmt("lip: {} copies, {} failures; {} keys; first key t=0 shape 0 and last key t=length shape 0: {}\n",
+            st.lip.copies, st.lip.failed, st.lip_keys, st.lip_rest) }
+        io::print_fmt{ &io, text = @fmt("ltr: {} copies, {} failures\n", st.ltr.copies, st.ltr.failed) }
+        io::print_fmt{ &io, text = @fmt("lyt: {} copies, {} failures; {} room lines ({} ****), {} tracks, {} obstacles, {} door hooks\n",
+            st.lyt.copies, st.lyt.failed, st.lyt_rooms, st.lyt_blanked, st.lyt_tracks, st.lyt_obstacles, st.lyt_hooks) }
+        io::print_fmt{ &io, text = @fmt("vis: {} copies, {} failures; {} entries, {} visible-room lines, {} count mismatches\n",
+            st.vis.copies, st.vis.failed, st.vis_entries, st.vis_names, st.vis_mismatches) }
+        io::print_fmt{ &io, text = @fmt("txi: {} standalone parsed, {} failures; {} appended to TPCs parsed; {} fonts, {} with numchars glyph lines\n",
+            st.txi.copies, st.txi.failed, st.tpc_text, st.fonts, st.fonts_ok) }
+        io::print_fmt{ &io, text = @fmt("tpc: {} copies, {} failures; {} cube maps ({} with `cube 1`), {} flipbooks ({} cycle, frames filling the data)\n",
+            st.tpc.copies, st.tpc.failed, st.tpc_cube, st.tpc_cube_txi, st.tpc_flipbook, st.tpc_flipbook_txi) }
         return st.ssf.failed + st.lip.failed + st.ltr.failed + st.lyt.failed + st.vis.failed + st.txi.failed + st.tpc.failed
     }
 
@@ -91,7 +91,7 @@ namespace fmt_small {
         st.ssf.copies = st.ssf.copies + 1
         let set = ssf::parse{ data } iferr err{ error } {
             st.ssf.failed = st.ssf.failed + 1
-            _ = @fmt(&io, "ssf FAIL {}: {}\n", copy, error)
+            io::print_fmt{ &io, text = @fmt("ssf FAIL {}: {}\n", fmtout::put_copy{ c = copy, _ }, error) }
             return
         }
         if set.entries == 49 { st.ssf_long = st.ssf_long + 1 }
@@ -106,7 +106,7 @@ namespace fmt_small {
         st.lip.copies = st.lip.copies + 1
         let l = lip::parse{ data } iferr err{ error } {
             st.lip.failed = st.lip.failed + 1
-            _ = @fmt(&io, "lip FAIL {}: {}\n", copy, error)
+            io::print_fmt{ &io, text = @fmt("lip FAIL {}: {}\n", fmtout::put_copy{ c = copy, _ }, error) }
             return
         }
         st.lip_keys = st.lip_keys + l.count
@@ -123,7 +123,7 @@ namespace fmt_small {
         st.ltr.copies = st.ltr.copies + 1
         let t = ltr::parse{ data } iferr err{ error } {
             st.ltr.failed = st.ltr.failed + 1
-            _ = @fmt(&io, "ltr FAIL {}: {}\n", copy, error)
+            io::print_fmt{ &io, text = @fmt("ltr FAIL {}: {}\n", fmtout::put_copy{ c = copy, _ }, error) }
             return
         }
         let n = t.letters
@@ -140,7 +140,7 @@ namespace fmt_small {
                     let v = ltr::get_value{ b, part = @as(ltr::Part, part), i }
                     if not (v >= 0.0 and v <= 1.0001) {
                         st.ltr.failed = st.ltr.failed + 1
-                        _ = @fmt(&io, "ltr FAIL {}: block {} array {} letter {} is {}\n", copy, k, part, i, v)
+                        io::print_fmt{ &io, text = @fmt("ltr FAIL {}: block {} array {} letter {} is {}\n", fmtout::put_copy{ c = copy, _ }, k, part, i, v) }
                         return
                     }
                     i = i + 1
@@ -151,15 +151,15 @@ namespace fmt_small {
         }
         if verbose {
             let mut rng = ltr::seed_rng{ seed = 1 }
-            _ = @fmt(&io, "ltr {}: {} letters; names:", copy, n)
+            io::print_fmt{ &io, text = @fmt("ltr {}: {} letters; names:", fmtout::put_copy{ c = copy, _ }, n) }
             let mut i: usize = 0
             while i < 5 {
                 let mut buf: [32]u8
                 let name = ltr::generate{ t, &rng, max_len = 0, into = buf[..] }
-                _ = @fmt(&io, " {}", name)
+                io::print_fmt{ &io, text = @fmt(" {}", name) }
                 i = i + 1
             }
-            _ = @fmt(&io, "\n")
+            io::print_fmt{ &io, text = @fmt("\n") }
         }
     }
 
@@ -167,7 +167,7 @@ namespace fmt_small {
         st.lyt.copies = st.lyt.copies + 1
         let l = lyt::parse{ data, realloc = arena::alloc, heap = &scratch } iferr err{ error } {
             st.lyt.failed = st.lyt.failed + 1
-            _ = @fmt(&io, "lyt FAIL {}: {}\n", copy, error)
+            io::print_fmt{ &io, text = @fmt("lyt FAIL {}: {}\n", fmtout::put_copy{ c = copy, _ }, error) }
             return
         }
         st.lyt_rooms = st.lyt_rooms + l.rooms.len + l.blanked
@@ -182,7 +182,7 @@ namespace fmt_small {
         st.vis.copies = st.vis.copies + 1
         let v = vis::parse{ data, realloc = arena::alloc, heap = &scratch } iferr err{ error } {
             st.vis.failed = st.vis.failed + 1
-            _ = @fmt(&io, "vis FAIL {}: {}\n", copy, error)
+            io::print_fmt{ &io, text = @fmt("vis FAIL {}: {}\n", fmtout::put_copy{ c = copy, _ }, error) }
             return
         }
         st.vis_entries = st.vis_entries + v.entries.len
@@ -194,9 +194,9 @@ namespace fmt_small {
             let e = v.entries[i]
             i = i + 1
             match e.declared {
-                null => { _ = @fmt(&io, "vis {}: {} has no count ({} names follow)\n", copy, e.room, e.count) }
+                null => { io::print_fmt{ &io, text = @fmt("vis {}: {} has no count ({} names follow)\n", fmtout::put_copy{ c = copy, _ }, resref::write{ r = e.room, _ }, e.count) } }
                 some{ value } => {
-                    if value != e.count { _ = @fmt(&io, "vis {}: {} declares {}, {} names follow\n", copy, e.room, value, e.count) }
+                    if value != e.count { io::print_fmt{ &io, text = @fmt("vis {}: {} declares {}, {} names follow\n", fmtout::put_copy{ c = copy, _ }, resref::write{ r = e.room, _ }, value, e.count) } }
                 }
             }
         }
@@ -206,7 +206,7 @@ namespace fmt_small {
     // parser takes any text).
     fn check_txi { mut io: Io, mut st: Stats, mut scratch: arena::Arena, copy: corpus::Copy, data: []u8, verbose: bool } -> ?txi::Txi {
         let t = txi::parse{ data, realloc = arena::alloc, heap = &scratch } iferr err{ error } {
-            _ = @fmt(&io, "txi FAIL {}: {}\n", copy, error)
+            io::print_fmt{ &io, text = @fmt("txi FAIL {}: {}\n", fmtout::put_copy{ c = copy, _ }, error) }
             return null
         }
         if t.numchars > 0 {
@@ -215,14 +215,14 @@ namespace fmt_small {
             if t.upperleftcoords.len == n and t.lowerrightcoords.len == n {
                 st.fonts_ok = st.fonts_ok + 1
             } else {
-                _ = @fmt(&io, "txi {}: numchars {}, but {} upper-left and {} lower-right corners\n",
-                    copy, t.numchars, t.upperleftcoords.len, t.lowerrightcoords.len)
+                io::print_fmt{ &io, text = @fmt("txi {}: numchars {}, but {} upper-left and {} lower-right corners\n",
+                    fmtout::put_copy{ c = copy, _ }, t.numchars, t.upperleftcoords.len, t.lowerrightcoords.len) }
             }
             if verbose and n > 65 {
                 let a = t.upperleftcoords[65]
                 let b = t.lowerrightcoords[65]
-                _ = @fmt(&io, "txi {}: font, {} glyphs, height {}, 'A' from ({}, {}) to ({}, {})\n",
-                    copy, t.numchars, t.fontheight, a.u, a.v, b.u, b.v)
+                io::print_fmt{ &io, text = @fmt("txi {}: font, {} glyphs, height {}, 'A' from ({}, {}) to ({}, {})\n",
+                    fmtout::put_copy{ c = copy, _ }, t.numchars, t.fontheight, a.u, a.v, b.u, b.v) }
             }
         }
         return t
@@ -234,12 +234,12 @@ namespace fmt_small {
         st.tpc.copies = st.tpc.copies + 1
         let px = txi::size_tpc_pixels{ data } iferr err{ error } {
             st.tpc.failed = st.tpc.failed + 1
-            _ = @fmt(&io, "tpc FAIL {}: {}\n", copy, error)
+            io::print_fmt{ &io, text = @fmt("tpc FAIL {}: {}\n", fmtout::put_copy{ c = copy, _ }, error) }
             return
         }
         let text = txi::find_in_tpc{ data } iferr err{ error } {
             st.tpc.failed = st.tpc.failed + 1
-            _ = @fmt(&io, "tpc FAIL {}: {}\n", copy, error)
+            io::print_fmt{ &io, text = @fmt("tpc FAIL {}: {}\n", fmtout::put_copy{ c = copy, _ }, error) }
             return
         }
         // All of the tail, not just up to a NUL, must be text.
@@ -249,7 +249,7 @@ namespace fmt_small {
             let c = tail[i]
             if not (c == '\t' or c == '\r' or c == '\n' or (c >= 32 and c < 127)) {
                 st.tpc.failed = st.tpc.failed + 1
-                _ = @fmt(&io, "tpc FAIL {}: byte {} of the {} after the pixel data is {}\n", copy, i, tail.len, c)
+                io::print_fmt{ &io, text = @fmt("tpc FAIL {}: byte {} of the {} after the pixel data is {}\n", fmtout::put_copy{ c = copy, _ }, i, tail.len, c) }
                 return
             }
             i = i + 1
@@ -269,7 +269,7 @@ namespace fmt_small {
                 st.tpc_cube_txi = st.tpc_cube_txi + 1
             } else {
                 st.tpc.failed = st.tpc.failed + 1
-                _ = @fmt(&io, "tpc FAIL {}: a cube map whose TXI doesn't say `cube 1`\n", copy)
+                io::print_fmt{ &io, text = @fmt("tpc FAIL {}: a cube map whose TXI doesn't say `cube 1`\n", fmtout::put_copy{ c = copy, _ }) }
             }
         }
         if px.kind == txi::TpcKind::flipbook {
@@ -277,7 +277,7 @@ namespace fmt_small {
                 st.tpc_flipbook_txi = st.tpc_flipbook_txi + 1
             } else {
                 st.tpc.failed = st.tpc.failed + 1
-                _ = @fmt(&io, "tpc FAIL {}: a flipbook whose TXI frames (numx {}, numy {}) don't fill its data\n", copy, t.numx, t.numy)
+                io::print_fmt{ &io, text = @fmt("tpc FAIL {}: a flipbook whose TXI frames (numx {}, numy {}) don't fill its data\n", fmtout::put_copy{ c = copy, _ }, t.numx, t.numy) }
             }
         }
     }
@@ -309,16 +309,16 @@ namespace fmt_small {
     // reports, and checks the lookup rules at the edges. Returns how many failures.
     fn check_tlk { mut io: Io, mut fs: Fs, mut h: heap::Heap, game: []u8, verbose: bool } -> u64 {
         let found = res::find_in{ &fs, h = &h, dir = game, name = "dialog.tlk" } iferr err{ error } {
-            _ = @fmt(&io, "tlk FAIL: looking for dialog.tlk: {}\n", error)
+            io::print_fmt{ &io, text = @fmt("tlk FAIL: looking for dialog.tlk: {}\n", error) }
             return 1
         }
         let path = found ifnull {
-            _ = @fmt(&io, "tlk FAIL: no dialog.tlk in {}\n", game)
+            io::print_fmt{ &io, text = @fmt("tlk FAIL: no dialog.tlk in {}\n", game) }
             return 1
         }
         defer res::free_bytes{ h = &h, b = path }
         let t = tlk::load{ &fs, realloc = heap::alloc, heap = &h, path } iferr err{ error } {
-            _ = @fmt(&io, "tlk FAIL {}: {}\n", path, error)
+            io::print_fmt{ &io, text = @fmt("tlk FAIL {}: {}\n", path, error) }
             return 1
         }
         defer tlk::free{ t, realloc = heap::alloc, heap = &h }
@@ -340,7 +340,7 @@ namespace fmt_small {
             s = s + 1
             let got = tlk::get{ t, strref = r } iferr err{ error } {
                 failed = failed + 1
-                _ = @fmt(&io, "tlk FAIL {}: {}\n", path, error)
+                io::print_fmt{ &io, text = @fmt("tlk FAIL {}: {}\n", path, error) }
                 continue
             }
             let e = got ifnull {
@@ -368,34 +368,34 @@ namespace fmt_small {
         // The table's own shape, and the lookup rules at the edges.
         if @as(u64, t.strings_at) != 20 + 40 * @as(u64, t.count) {
             failed = failed + 1
-            _ = @fmt(&io, "tlk FAIL {}: the entry table ends at {}, the strings start at {}\n", path, 20 + 40 * @as(u64, t.count), t.strings_at)
+            io::print_fmt{ &io, text = @fmt("tlk FAIL {}: the entry table ends at {}, the strings start at {}\n", path, 20 + 40 * @as(u64, t.count), t.strings_at) }
         }
         let none = (tlk::get{ t, strref = tlk::NONE } iferr { return failed + 1 }) ifnull { return failed + 1 }
         if none.text.len != 0 or not resref::is_empty{ r = none.sound } {
             failed = failed + 1
-            _ = @fmt(&io, "tlk FAIL: StrRef 0xFFFFFFFF isn't empty\n")
+            io::print_fmt{ &io, text = @fmt("tlk FAIL: StrRef 0xFFFFFFFF isn't empty\n") }
         }
         if (tlk::get{ t, strref = t.count } iferr null) != null {
             failed = failed + 1
-            _ = @fmt(&io, "tlk FAIL: StrRef {} (the count) is in the table\n", t.count)
+            io::print_fmt{ &io, text = @fmt("tlk FAIL: StrRef {} (the count) is in the table\n", t.count) }
         }
         let first = tlk::get_text{ t, strref = 0 } iferr { return failed + 1 }
         let alias = tlk::get_text{ t, strref = 0x01000000 } iferr { return failed + 1 }
         if not slice::eq_bytes{ a = first, b = alias } {
             failed = failed + 1
-            _ = @fmt(&io, "tlk FAIL: StrRef 0x01000000 isn't StrRef 0 with the top byte dropped\n")
+            io::print_fmt{ &io, text = @fmt("tlk FAIL: StrRef 0x01000000 isn't StrRef 0 with the top byte dropped\n") }
         }
-        _ = @fmt(&io, "tlk: {}, language {}, {} entries, {} failures; flags 0x0007 {}, 0x0006 {}, 0x8000 holes {}, other {}\n",
-            path, t.language, t.count, failed, full, voice, holes, other)
-        _ = @fmt(&io, "tlk: {} texts ({} bytes, longest {}, {} with a line break, {} with other bytes than printable ASCII and LF); {} sound resrefs; StrRef 0 is \"{}\"\n",
-            texts, bytes, longest, breaks, high, sounds, first)
+        io::print_fmt{ &io, text = @fmt("tlk: {}, language {}, {} entries, {} failures; flags 0x0007 {}, 0x0006 {}, 0x8000 holes {}, other {}\n",
+            path, t.language, t.count, failed, full, voice, holes, other) }
+        io::print_fmt{ &io, text = @fmt("tlk: {} texts ({} bytes, longest {}, {} with a line break, {} with other bytes than printable ASCII and LF); {} sound resrefs; StrRef 0 is \"{}\"\n",
+            texts, bytes, longest, breaks, high, sounds, first) }
         if verbose {
             // 36865: Bastila's death cry, which has a sound.
             let samples: [4]u32 = [1, 2, 36865, 49264]
             let mut i: usize = 0
             while i < samples.len {
                 let e = (tlk::get{ t, strref = samples[i] } iferr { return failed + 1 }) ifnull { return failed + 1 }
-                _ = @fmt(&io, "tlk {}: flags {}, sound '{}': {}\n", samples[i], e.flags, e.sound, e.text)
+                io::print_fmt{ &io, text = @fmt("tlk {}: flags {}, sound '{}': {}\n", samples[i], e.flags, resref::write{ r = e.sound, _ }, e.text) }
                 i = i + 1
             }
         }

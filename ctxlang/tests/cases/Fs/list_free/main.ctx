@@ -1,5 +1,5 @@
 
-use std::{Args, Fs, Io, alloc, arena, fs}
+use std::{Args, Fs, Io, alloc, arena, fs, io}
 
 struct Counted { a: arena::Arena, live: usize }
 fn counted { mut heap: Counted, mem: alloc::Bytes, new: usize, align: usize } -> ?alloc::Bytes {
@@ -14,12 +14,12 @@ fn main { mut io: Io, mut fs: Fs, args: Args } -> i32 {
 
     let mut c = Counted{ a = heap, live = 0 }
     let names = fs::list{ &fs, heap = &c, realloc = counted, path = args[0] } iferr { return 1 }
-    _ = @fmt(&io, "{} {} {}\n", names.len, names[0], c.live)
+    io::print_fmt{ &io, text = @fmt("{} {} {}\n", names.len, names[0], c.live) }
     fs::list_free{ heap = &c, realloc = counted, names }
     let none = fs::list{ &fs, heap = &c, realloc = counted, path = args[1] } iferr { return 2 }
-    _ = @fmt(&io, "{} {}\n", none.len, c.live)
+    io::print_fmt{ &io, text = @fmt("{} {}\n", none.len, c.live) }
     fs::list_free{ heap = &c, realloc = counted, names = none }
-    _ = @fmt(&io, "{}\n", c.live)
+    io::print_fmt{ &io, text = @fmt("{}\n", c.live) }
     return 0
 
 }

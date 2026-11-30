@@ -1,15 +1,15 @@
 
-use std::{Args, Io, io}
+use std::{Args, Io, fmt}
 
+// A writer of the program's own, generic over the put's errors (spec §13, Formatting, rule 9),
+// which code in another unit names at a hole: each fn of the program is in a unit of its own,
+// and so is each instance of a generic one. Its errors are the put's, so it adds none to
+// the @fmt it is written by.
+//
 namespace out {
-    #write
-    fn text { mut io: Io, s: strlit } { io::write{ &io, to = io::Stream::out, bytes = s.bytes } }
-    #write
-    fn number { mut io: Io, n: i64 } { io::print_i64{ &io, n } }
-    #write
-    fn word { mut io: Io, n: i32 } { io::print_i64{ &io, n } }
-    #write
-    fn yes { mut io: Io, n: bool } { io::print_bool{ &io, n } }
+    fn write_sum(E: error) { put: fmt::Put(E), a: i64, b: i64 } -> E! {
+        return @fmt(put, "{}", a + b)
+    }
 }
 
 fn main { mut io: Io, args: Args } -> i32 {

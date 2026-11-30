@@ -4,7 +4,7 @@
 // local, a generic function, a `?`, a function value and a bind of one, with a widened
 // error and with a dropped field.
 
-use std::Io
+use std::{Io, io}
 
 struct Big { a: i64, b: i64, c: i64, d: i64, e: i64 }
 struct H { f: fn{ mut a: i64 } -> i64 }
@@ -27,48 +27,48 @@ fn each_big { mut b: Big, f: &fn{ mut b: Big } -> i64 } -> i64 {
 }
 fn show { mut io: Io, r: !i64 } {
     match r {
-        ok{ value } => { _ = @fmt(&io, "ok {}\n", value) }
-        err{ error } => { _ = @fmt(&io, "err {}\n", error) }
+        ok{ value } => { io::print_fmt{ &io, text = @fmt("ok {}\n", value) } }
+        err{ error } => { io::print_fmt{ &io, text = @fmt("err {}\n", error) } }
     }
 }
 
 fn main { mut io: Io } {
     let mut x: i64 = 5
     let f: fn{ mut a: i64 } -> i64 = tens
-    _ = @fmt(&io, "{} ", f{ a = &x })
+    io::print_fmt{ &io, text = @fmt("{} ", f{ a = &x }) }
     x = 7
-    _ = @fmt(&io, "{}\n", f{ a = &x })
-    _ = @fmt(&io, "{} {}\n", each{ a = &x, f = tens }, each{ a = &x, f = add{ k = 1, _ } })
+    io::print_fmt{ &io, text = @fmt("{}\n", f{ a = &x }) }
+    io::print_fmt{ &io, text = @fmt("{} {}\n", each{ a = &x, f = tens }, each{ a = &x, f = add{ k = 1, _ } }) }
     let h = H{ f = tens }
     let g: &fn{ mut a: i64 } -> i64 = add{ k = 2, _ }
-    _ = @fmt(&io, "{} {}\n", h.f{ a = &x }, g{ a = &x })
+    io::print_fmt{ &io, text = @fmt("{} {}\n", h.f{ a = &x }, g{ a = &x }) }
     let mut big = Big{ a = 1, b = 2, c = 3, d = 4, e = 5 }
     let t: fn{ mut b: Big } -> i64 = total
-    _ = @fmt(&io, "{} {} {}\n", t{ b = &big }, each_big{ b = &big, f = total }, big.e)
+    io::print_fmt{ &io, text = @fmt("{} {} {}\n", t{ b = &big }, each_big{ b = &big, f = total }, big.e) }
     let s: fn{ mut x: i64, y: i64 } -> i64 = second(i64)
     let si: fn{ x: i64, mut y: i64 } -> i64 = second
-    _ = @fmt(&io, "{} {}\n", s{ x = &x, y = 3 }, si{ x = 1, y = &x })
+    io::print_fmt{ &io, text = @fmt("{} {}\n", s{ x = &x, y = 3 }, si{ x = 1, y = &x }) }
     let p: fn{ mut a: i64 } -> !i64 = positive
     show{ &io, r = p{ a = &x } }
     let mut m: i64 = -3
     show{ &io, r = p{ a = &m } }
     let d: fn{ mut a: i64, extra: u8 } -> i64 = tens
     let o: ?fn{ mut a: i64 } -> i64 = tens
-    if o != null { _ = @fmt(&io, "{} {}\n", d{ a = &m, extra = 1 }, o{ a = &m }) }
+    if o != null { io::print_fmt{ &io, text = @fmt("{} {}\n", d{ a = &m, extra = 1 }, o{ a = &m }) } }
     let v: fn{ a: i64 } -> i64 = tens
     let w: fn{ mut a: i64 } -> i64 = v
     let kv: fn{ k: i64, a: i64 } -> i64 = add
     let kb: &fn{ mut a: i64, extra: u8 } -> i64 = kv{ k = 100, _ }
     let pv = positive
     let pw: fn{ mut a: i64, extra: u8 } -> !i64 = pv
-    _ = @fmt(&io, "{} {} ", w{ a = &x }, kb{ a = &x, extra = 0 })
+    io::print_fmt{ &io, text = @fmt("{} {} ", w{ a = &x }, kb{ a = &x, extra = 0 }) }
     show{ &io, r = pw{ a = &m, extra = 0 } }
     let mut n: i64 = 0
     let both: fn{ mut n: i64, mut a: i64 } = step
     both{ &n, a = &x }
     let sb: &fn{ mut a: i64 } = step{ &n, _ }
     sb{ a = &x }
-    _ = @fmt(&io, "{} {}\n", n, x)
+    io::print_fmt{ &io, text = @fmt("{} {}\n", n, x) }
 }
 
 //# stdout:

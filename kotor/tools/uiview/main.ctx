@@ -84,10 +84,10 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } 
     let mut heap = arena::new{ buf = pages }
     let mut h = heap::new{ &mem }
     let code = run{ &io, &fs, &sdl, &heap, &h, scratch, o } iferr err{ error } {
-        _ = @fmt(&io, "uiview: failed: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("uiview: failed: {}\n", error) }
         match error {
-            gpu::shader_failed{ log } => { _ = @fmt(&io, "{}\n", log) }
-            sdl::failed => { _ = @fmt(&io, "SDL: {}\n", sdl::last_error{ &sdl }) }
+            gpu::shader_failed{ log } => { io::print_fmt{ &io, text = @fmt("{}\n", log) } }
+            sdl::failed => { io::print_fmt{ &io, text = @fmt("SDL: {}\n", sdl::last_error{ &sdl }) } }
             else => {}
         }
         io::flush{ &io }
@@ -223,8 +223,8 @@ fn run {
         let c = compare_panel{ &io, &fs, &heap, &t, name = o.name, v, write = true } ifnull { return 1 }
         print_counts{ &io, name = o.name, scale = o.scale, c }
         for note in t.notes[..c.listed] {
-            _ = @fmt(&io, "  differs at {},{} ({}): lib/gui {} {} {}, kui {} {} {}\n", note.x, note.y, get_kind_name{ kind = note.kind },
-                note.theirs[0], note.theirs[1], note.theirs[2], note.ours[0], note.ours[1], note.ours[2])
+            io::print_fmt{ &io, text = @fmt("  differs at {},{} ({}): lib/gui {} {} {}, kui {} {} {}\n", note.x, note.y, get_kind_name{ kind = note.kind },
+                note.theirs[0], note.theirs[1], note.theirs[2], note.ours[0], note.ours[1], note.ours[2]) }
         }
         if c.stray != 0 { failed = true }
         if c.other != 0 and o.tints { failed = true }
@@ -234,11 +234,11 @@ fn run {
             let mut rounded = v
             rounded.tints = true
             let r = compare_panel{ &io, &fs, &heap, &t, name = o.name, v = rounded, write = false } ifnull { return 1 }
-            _ = @fmt(&io, "  with the table's tints rounded to the 8 bits a channel a ui::Color holds: {} pixels differ outside text", r.other)
+            io::print_fmt{ &io, text = @fmt("  with the table's tints rounded to the 8 bits a channel a ui::Color holds: {} pixels differ outside text", r.other) }
             if r.other == 0 {
-                _ = @fmt(&io, ", so each of the {} is a tint's precision: lib/gui multiplies by the file's float, kui by the nearest of 255 steps\n", c.other)
+                io::print_fmt{ &io, text = @fmt(", so each of the {} is a tint's precision: lib/gui multiplies by the file's float, kui by the nearest of 255 steps\n", c.other) }
             } else {
-                _ = @fmt(&io, " (the largest difference in a channel is {})\n", r.worst_other)
+                io::print_fmt{ &io, text = @fmt(" (the largest difference in a channel is {})\n", r.worst_other) }
                 failed = true
             }
         }
@@ -247,15 +247,15 @@ fn run {
         }
     }
     if t.unclean != 0 {
-        _ = @fmt(&io, "uiview: {} ui frames were not well formed\n", t.unclean)
+        io::print_fmt{ &io, text = @fmt("uiview: {} ui frames were not well formed\n", t.unclean) }
         failed = true
     }
     if dev.canvas.dropped != 0 {
-        _ = @fmt(&io, "uiview: the renderer skipped {} draws of images it does not have\n", dev.canvas.dropped)
+        io::print_fmt{ &io, text = @fmt("uiview: the renderer skipped {} draws of images it does not have\n", dev.canvas.dropped) }
         failed = true
     }
     let messages = gpu::messages{ dev }
-    if messages.len > 0 { _ = @fmt(&io, "uiview: GL said:\n{}\n", messages) }
+    if messages.len > 0 { io::print_fmt{ &io, text = @fmt("uiview: GL said:\n{}\n", messages) } }
     return if failed { 1 } else { 0 }
 }
 
@@ -273,7 +273,7 @@ const LONG_TEXT: []u8 = "Determines how difficult combat is. On Easy your enemie
 fn compare_panel { mut io: Io, mut fs: Fs, mut heap: arena::Arena, mut t: Tool, name: []u8, v: Variant, write: bool } -> ?Counts {
     let o = t.o
     let id = gui::open{ g = t.g, &fs, dev = t.dev, name, mode = pick_mode{ name }, modal = false } iferr err{ error } {
-        _ = @fmt(&io, "{}: {}\n", name, error)
+        io::print_fmt{ &io, text = @fmt("{}: {}\n", name, error) }
         return null
     }
     defer close_panel{ &t, id }
@@ -284,7 +284,7 @@ fn compare_panel { mut io: Io, mut fs: Fs, mut heap: arena::Arena, mut t: Tool, 
     let w = ui::round_pixels{ v = @as(f32, design_w) * o.scale }
     let hgt = ui::round_pixels{ v = @as(f32, design_h) * o.scale }
     if w < 1 or hgt < 1 or @as(usize, w) * @as(usize, hgt) > MAX_PIXELS {
-        _ = @fmt(&io, "{}: a screen of {}x{} is more than this tool draws\n", name, w, hgt)
+        io::print_fmt{ &io, text = @fmt("{}: a screen of {}x{} is more than this tool draws\n", name, w, hgt) }
         return null
     }
     gpu::resize{ dev = t.dev, width = @as(u32, w), height = @as(u32, hgt) } iferr { return null }
@@ -292,7 +292,7 @@ fn compare_panel { mut io: Io, mut fs: Fs, mut heap: arena::Arena, mut t: Tool, 
     gui::ensure_backdrop{ g = t.g, &fs, dev = t.dev, kind = 0 }
     gui::set_cursor_visible{ g = t.g, visible = false }
     let mut c = Counts{ width = @as(u32, w), height = @as(u32, hgt), .. }
-    if o.list > 0 { _ = @fmt(&io, "{}: the panel is {}x{} at {},{} of the GUI's {}x{} pixels\n", name, p.w, p.h, p.sx, p.sy, t.g.ui_w, t.g.ui_h) }
+    if o.list > 0 { io::print_fmt{ &io, text = @fmt("{}: the panel is {}x{} at {},{} of the GUI's {}x{} pixels\n", name, p.w, p.h, p.sx, p.sy, t.g.ui_w, t.g.ui_h) } }
 
     // Dress it.
     let mut view_index: i32 = -1
@@ -343,7 +343,7 @@ fn compare_panel { mut io: Io, mut fs: Fs, mut heap: arena::Arena, mut t: Tool, 
     // lib/gui hilights through its own input, kui through the library's; each way gets the same pointer, and the
     // table is put back between them so neither sees the other's marks.
     let ok = draw_four{ &io, &t, id, p, pointer, viewport, n } iferr err{ error } {
-        _ = @fmt(&io, "{}: drawing failed: {}\n", name, error)
+        io::print_fmt{ &io, text = @fmt("{}: drawing failed: {}\n", name, error) }
         return null
     }
     if not ok { return null }
@@ -487,15 +487,15 @@ fn draw_kui { mut io: Io, mut t: Tool, p: *mut gui::Panel, measure: bool } -> ! 
         if t.ui.stats.dropped != 0 or t.ui.stats.problems != 0 or t.ui.draw.dropped != 0 {
             t.unclean = t.unclean + 1
             if t.unclean == 1 {
-                _ = @fmt(&io, "uiview: a ui frame of {}: {} dropped, {} problems ({} duplicate ids), {} shapes dropped\n",
-                    resref::bytes{ r = &p.name }, t.ui.stats.dropped, t.ui.stats.problems, t.ui.stats.duplicate_ids, t.ui.draw.dropped)
+                io::print_fmt{ &io, text = @fmt("uiview: a ui frame of {}: {} dropped, {} problems ({} duplicate ids), {} shapes dropped\n",
+                    resref::bytes{ r = &p.name }, t.ui.stats.dropped, t.ui.stats.problems, t.ui.stats.duplicate_ids, t.ui.draw.dropped) }
             }
         }
     }
     ui_stage::stage{ out = t.staged, list = &t.ui.draw, provider = null }
     if t.staged.dropped != 0 {
         t.unclean = t.unclean + 1
-        _ = @fmt(&io, "uiview: staging {} dropped {}\n", resref::bytes{ r = &p.name }, t.staged.dropped)
+        io::print_fmt{ &io, text = @fmt("uiview: staging {} dropped {}\n", resref::bytes{ r = &p.name }, t.staged.dropped) }
     }
     render::begin_frame{ frame = t.frame, time = 0.0 }
     clear_screen{ &t }
@@ -607,46 +607,46 @@ fn get_kind_name { kind: usize } -> []u8 {
 fn put_fixed { mut io: Io, v: f32, digits: u32 } {
     let mut buf: [48]u8
     let n = ui::format_fixed{ v, digits, trim = true, into = buf[..] }
-    _ = @fmt(&io, "{}", buf[..n])
+    io::print_fmt{ &io, text = @fmt("{}", buf[..n]) }
 }
 
 fn print_counts { mut io: Io, name: []u8, scale: f32, c: Counts } {
     let pixels = @as(u64, c.width) * @as(u64, c.height)
-    _ = @fmt(&io, "{} at scale ", name)
+    io::print_fmt{ &io, text = @fmt("{} at scale ", name) }
     put_fixed{ &io, v = scale, digits = 2 }
-    _ = @fmt(&io, " ({}x{}, {} pixels)\n", c.width, c.height, pixels)
-    _ = @fmt(&io, "  borders, fills and pictures: {} pixels differ", c.other)
+    io::print_fmt{ &io, text = @fmt(" ({}x{}, {} pixels)\n", c.width, c.height, pixels) }
+    io::print_fmt{ &io, text = @fmt("  borders, fills and pictures: {} pixels differ", c.other) }
     if c.other != 0 {
-        _ = @fmt(&io, " (the largest difference in a channel is {});", c.worst_other)
+        io::print_fmt{ &io, text = @fmt(" (the largest difference in a channel is {});", c.worst_other) }
         for k in 0..16 {
-            if c.kinds[k] != 0 { _ = @fmt(&io, " {} in {},", c.kinds[k], get_kind_name{ kind = k }) }
+            if c.kinds[k] != 0 { io::print_fmt{ &io, text = @fmt(" {} in {},", c.kinds[k], get_kind_name{ kind = k }) } }
         }
     }
-    _ = @fmt(&io, "\n  text: {} pixels differ", c.text)
-    if c.text != 0 { _ = @fmt(&io, " (the largest difference in a channel is {})", c.worst_text) }
-    _ = @fmt(&io, "\n")
-    if c.stray != 0 { _ = @fmt(&io, "  {} pixels differ in the full pictures alone and are no text\n", c.stray) }
+    io::print_fmt{ &io, text = @fmt("\n  text: {} pixels differ", c.text) }
+    if c.text != 0 { io::print_fmt{ &io, text = @fmt(" (the largest difference in a channel is {})", c.worst_text) } }
+    io::print_fmt{ &io, text = @fmt("\n") }
+    if c.stray != 0 { io::print_fmt{ &io, text = @fmt("  {} pixels differ in the full pictures alone and are no text\n", c.stray) } }
     let s = c.stats
     if s.glyphs > 0 {
-        _ = @fmt(&io, "  text as kui painted it: {} lines, {} glyphs, {} of them between device pixels in lib/gui;\n", s.lines, s.glyphs, s.off_grid)
-        _ = @fmt(&io, "    a glyph lies at most ")
+        io::print_fmt{ &io, text = @fmt("  text as kui painted it: {} lines, {} glyphs, {} of them between device pixels in lib/gui;\n", s.lines, s.glyphs, s.off_grid) }
+        io::print_fmt{ &io, text = @fmt("    a glyph lies at most ") }
         put_fixed{ &io, v = s.max_dx, digits = 3 }
-        _ = @fmt(&io, " px across and ")
+        io::print_fmt{ &io, text = @fmt(" px across and ") }
         put_fixed{ &io, v = s.max_dy, digits = 3 }
-        _ = @fmt(&io, " px down from lib/gui's (on average ")
+        io::print_fmt{ &io, text = @fmt(" px down from lib/gui's (on average ") }
         put_fixed{ &io, v = s.sum_dx / @as(f32, s.glyphs), digits = 3 }
-        _ = @fmt(&io, " and ")
+        io::print_fmt{ &io, text = @fmt(" and ") }
         put_fixed{ &io, v = s.sum_dy / @as(f32, s.glyphs), digits = 3 }
-        _ = @fmt(&io, "), and is at most ")
+        io::print_fmt{ &io, text = @fmt("), and is at most ") }
         put_fixed{ &io, v = s.max_dw, digits = 3 }
-        _ = @fmt(&io, " px wider or narrower and ")
+        io::print_fmt{ &io, text = @fmt(" px wider or narrower and ") }
         put_fixed{ &io, v = s.max_dh, digits = 3 }
-        _ = @fmt(&io, " px taller or shorter\n")
-        _ = @fmt(&io, "    every line is broken by lib/gui's own layout, so each ends where lib/gui ends it; {} of {} lines are wider in pixels than their rectangle, the widest by ", s.over_box, s.lines)
+        io::print_fmt{ &io, text = @fmt(" px taller or shorter\n") }
+        io::print_fmt{ &io, text = @fmt("    every line is broken by lib/gui's own layout, so each ends where lib/gui ends it; {} of {} lines are wider in pixels than their rectangle, the widest by ", s.over_box, s.lines) }
         put_fixed{ &io, v = s.max_over, digits = 3 }
-        _ = @fmt(&io, " px (lib/gui: {})\n", s.over_box_theirs)
+        io::print_fmt{ &io, text = @fmt(" px (lib/gui: {})\n", s.over_box_theirs) }
     }
-    if c.rows_skipped != 0 { _ = @fmt(&io, "  {} lists have rows kui does not draw (item entries, cell rows)\n", c.rows_skipped) }
+    if c.rows_skipped != 0 { io::print_fmt{ &io, text = @fmt("  {} lists have rows kui does not draw (item entries, cell rows)\n", c.rows_skipped) } }
 }
 
 // ---- the sweep
@@ -681,13 +681,13 @@ fn sweep_panels { mut io: Io, mut fs: Fs, mut heap: arena::Arena, mut t: Tool, f
         if c.lists > 0 { _ = measure_panel{ &io, &fs, &heap, &t, tally = &rows, name, v = Variant{ rows = 12, .. }, what = "with 12 rows in each list" } }
         if c.views > 0 { _ = measure_panel{ &io, &fs, &heap, &t, tally = &views, name, v = Variant{ view = "*", .. }, what = "with a 3D view in its slot" } }
     }
-    _ = @fmt(&io, "\nthe sweep at scale ")
+    io::print_fmt{ &io, text = @fmt("\nthe sweep at scale ") }
     put_fixed{ &io, v = t.o.scale, digits = 2 }
-    _ = @fmt(&io, ": {} .gui files\n", plain.panels)
+    io::print_fmt{ &io, text = @fmt(": {} .gui files\n", plain.panels) }
     print_tally{ &io, what = "as loaded", tally = plain }
     print_tally{ &io, what = "panels with list boxes, 12 rows in each list, the second selected", tally = rows }
     print_tally{ &io, what = "panels with a control a 3D view stands in, a view in its host slot", tally = views }
-    if skipped != 0 { _ = @fmt(&io, "  {} lists had rows kui does not draw\n", skipped) }
+    if skipped != 0 { io::print_fmt{ &io, text = @fmt("  {} lists had rows kui does not draw\n", skipped) } }
 }
 
 // One panel one way into `tally`: compared as loaded and, when something but text differs, again with the table's
@@ -722,16 +722,16 @@ fn measure_panel { mut io: Io, mut fs: Fs, mut heap: arena::Arena, mut t: Tool, 
     tally.other_worst = ui::pick_max_i32{ a = tally.other_worst, b = r.worst_other }
     tally.other_pixels = tally.other_pixels + r.other + r.stray
     tally.tint_pixels = tally.tint_pixels + (if c.other > r.other { c.other - r.other } else { 0 })
-    _ = @fmt(&io, "{} {}: {} pixels differ outside text with the tints rounded ({} as loaded; largest {}):", name, what, r.other + r.stray, c.other, r.worst_other)
+    io::print_fmt{ &io, text = @fmt("{} {}: {} pixels differ outside text with the tints rounded ({} as loaded; largest {}):", name, what, r.other + r.stray, c.other, r.worst_other) }
     let mut mask: u32 = if r.between != 0 { @as(u32, 1) << 15 } else { 0 }
     for k in 0..16 {
         if r.kinds[k] != 0 {
             tally.kinds[k] = tally.kinds[k] + 1
             mask = mask | (@as(u32, 1) << @as(u32, k))
-            _ = @fmt(&io, " {} in {},", r.kinds[k], get_kind_name{ kind = k })
+            io::print_fmt{ &io, text = @fmt(" {} in {},", r.kinds[k], get_kind_name{ kind = k }) }
         }
     }
-    _ = @fmt(&io, " {} pictures between pixels, text {}\n", r.between / 4, c.text)
+    io::print_fmt{ &io, text = @fmt(" {} pictures between pixels, text {}\n", r.between / 4, c.text) }
     let mut at = tally.group_count
     for i in 0..tally.group_count {
         if tally.groups[i].mask == mask { at = i }
@@ -752,22 +752,22 @@ fn measure_panel { mut io: Io, mut fs: Fs, mut heap: arena::Arena, mut t: Tool, 
 }
 
 fn print_tally { mut io: Io, what: []u8, tally: Tally } {
-    _ = @fmt(&io, "  {}: {} panels\n", what, tally.panels)
-    _ = @fmt(&io, "    {} match exactly outside text\n", tally.exact)
-    _ = @fmt(&io, "    {} differ only by the precision of a tint ({} pixels, by at most {} in a channel: lib/gui's float tints against 8 bits a channel)\n", tally.tints, tally.tint_pixels, tally.tint_worst)
-    _ = @fmt(&io, "    {} differ otherwise ({} pixels with the tints rounded, by at most {} in a channel), by where the pixels lie:\n", tally.differ, tally.other_pixels, tally.other_worst)
-    if tally.failed != 0 { _ = @fmt(&io, "    {} could not be opened or drawn\n", tally.failed) }
+    io::print_fmt{ &io, text = @fmt("  {}: {} panels\n", what, tally.panels) }
+    io::print_fmt{ &io, text = @fmt("    {} match exactly outside text\n", tally.exact) }
+    io::print_fmt{ &io, text = @fmt("    {} differ only by the precision of a tint ({} pixels, by at most {} in a channel: lib/gui's float tints against 8 bits a channel)\n", tally.tints, tally.tint_pixels, tally.tint_worst) }
+    io::print_fmt{ &io, text = @fmt("    {} differ otherwise ({} pixels with the tints rounded, by at most {} in a channel), by where the pixels lie:\n", tally.differ, tally.other_pixels, tally.other_worst) }
+    if tally.failed != 0 { io::print_fmt{ &io, text = @fmt("    {} could not be opened or drawn\n", tally.failed) } }
     for i in 0..tally.group_count {
         let gr = tally.groups[i]
-        _ = @fmt(&io, "      {} in", gr.panels)
+        io::print_fmt{ &io, text = @fmt("      {} in", gr.panels) }
         for k in 0..16 {
-            if (gr.mask & (@as(u32, 1) << @as(u32, k))) != 0 { _ = @fmt(&io, " {},", get_kind_name{ kind = k }) }
+            if (gr.mask & (@as(u32, 1) << @as(u32, k))) != 0 { io::print_fmt{ &io, text = @fmt(" {},", get_kind_name{ kind = k }) } }
         }
-        _ = @fmt(&io, " e.g.")
-        for k in 0..ui::pick_min_u32{ a = gr.panels, b = 6 } { _ = @fmt(&io, " {}", gr.names[k]) }
-        _ = @fmt(&io, "\n")
+        io::print_fmt{ &io, text = @fmt(" e.g.") }
+        for k in 0..ui::pick_min_u32{ a = gr.panels, b = 6 } { io::print_fmt{ &io, text = @fmt(" {}", gr.names[k]) } }
+        io::print_fmt{ &io, text = @fmt("\n") }
     }
-    _ = @fmt(&io, "    text: {} pixels differ in all; in {} of the {} panels above that match or differ by tints alone, no text pixel differs\n", tally.text_pixels, tally.text_exact, tally.exact + tally.tints)
+    io::print_fmt{ &io, text = @fmt("    text: {} pixels differ in all; in {} of the {} panels above that match or differ by tints alone, no text pixel differs\n", tally.text_pixels, tally.text_exact, tally.exact + tally.tints) }
 }
 
 // ---- the Gameplay options screen written against kui, and its scripted run
@@ -892,7 +892,7 @@ fn expect { mut io: Io, mut s: Script, ok: bool, what: []u8 } {
     s.checks = s.checks + 1
     if ok { return }
     s.failed = s.failed + 1
-    _ = @fmt(&io, "  FAIL ({} route, frame {}): {}\n", if s.replay { "replay" } else { "immediate" }, s.frame, what)
+    io::print_fmt{ &io, text = @fmt("  FAIL ({} route, frame {}): {}\n", if s.replay { "replay" } else { "immediate" }, s.frame, what) }
 }
 
 // Whether control `tag` is lit in the table (lib/gui's F_HILIGHT, which kui writes as it lights controls).
@@ -981,7 +981,7 @@ fn run_route { mut io: Io, mut s: Script } {
     let down1 = find_moveto{ s, tag = "CB_AUTOSAVE", dir = 1 }
     let down2 = find_moveto{ s, tag = down1, dir = 1 }
     let up1 = find_moveto{ s, tag = down2, dir = 0 }
-    _ = @fmt(&io, "  {} route: MOVETO in the file: CB_AUTOSAVE down {}, {} down {}, {} up {}\n", route, down1, down1, down2, down2, up1)
+    io::print_fmt{ &io, text = @fmt("  {} route: MOVETO in the file: CB_AUTOSAVE down {}, {} down {}, {} up {}\n", route, down1, down1, down2, down2, up1) }
     expect{ &io, &s, ok = down1.len > 0 and down2.len > 0 and up1.len > 0, what = "the file links CB_AUTOSAVE down twice and back up" }
     push_key{ &s, key = ui::Key::down }
     step_frame{ &s }
@@ -1047,13 +1047,13 @@ fn run_route { mut io: Io, mut s: Script } {
     step_frame{ &s }
     expect{ &io, &s, ok = s.game.action == Action::close, what = "Escape: close, in the frame the key arrives" }
     expect{ &io, &s, ok = s.unclean == 0, what = "every frame was well formed" }
-    _ = @fmt(&io, "  {} route: {} frames, {} checks, {} failed\n", route, s.frame, s.checks, s.failed)
+    io::print_fmt{ &io, text = @fmt("  {} route: {} frames, {} checks, {} failed\n", route, s.frame, s.checks, s.failed) }
 }
 
 // The scripted run of the Gameplay options screen, on the immediate route (the screen's own code) and on the
 // replay route, each on a Ui and a kit of its own; then the two routes' pictures compared. True when every check held.
 fn run_script { mut io: Io, mut fs: Fs, mut heap: arena::Arena, mut t: Tool } -> !bool {
-    _ = @fmt(&io, "the scripted run of optgameplay through kui\n")
+    io::print_fmt{ &io, text = @fmt("the scripted run of optgameplay through kui\n") }
     let size = gpu::screen_size{ dev = t.dev.* }
     let info = ui_kotor::make_frame_info{ size, scale = t.o.scale, dt = 0.0166667 }
     let mut failed: u32 = 0
@@ -1086,9 +1086,9 @@ fn run_script { mut io: Io, mut fs: Fs, mut heap: arena::Arena, mut t: Tool } ->
     for at in 0..n {
         if t.kui_bare[at] != t.kui_full[at] { differ = differ + 1 }
     }
-    _ = @fmt(&io, "  the screen's own code and the replay draw the same picture: {} of {} bytes differ\n", differ, n)
+    io::print_fmt{ &io, text = @fmt("  the screen's own code and the replay draw the same picture: {} of {} bytes differ\n", differ, n) }
     if differ != 0 { failed = failed + 1 }
-    _ = @fmt(&io, "the scripted run: {}\n", if failed == 0 { "every check held" } else { "FAILED" })
+    io::print_fmt{ &io, text = @fmt("the scripted run: {}\n", if failed == 0 { "every check held" } else { "FAILED" }) }
     return failed == 0
 }
 
@@ -1121,10 +1121,10 @@ fn save_picture { mut io: Io, mut fs: Fs, mut heap: arena::Arena, o: Options, na
     let mark = arena::mark{ heap }
     defer arena::restore{ &heap, to = mark }
     png::save{ &fs, realloc = arena::alloc, &heap, path, image = png::Image{ width, height, rgba }, alpha = false, bottom_up = false } iferr err{ error } {
-        _ = @fmt(&io, "{}: save failed: {}\n", path, error)
+        io::print_fmt{ &io, text = @fmt("{}: save failed: {}\n", path, error) }
         return
     }
-    _ = @fmt(&io, "wrote {} ({}x{})\n", path, width, height)
+    io::print_fmt{ &io, text = @fmt("wrote {} ({}x{})\n", path, width, height) }
 }
 
 // `a` then `b`, with a slash between them when `a` is a directory and `b` a name.

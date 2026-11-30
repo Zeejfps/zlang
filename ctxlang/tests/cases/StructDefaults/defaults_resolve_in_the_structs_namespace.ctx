@@ -1,5 +1,5 @@
 
-use std::Io
+use std::{Io, io}
 
 namespace game {
     const START: i32 = 100
@@ -8,7 +8,7 @@ namespace game {
 const START: i32 = 0
 fn main { mut io: Io } {
     let r = game::Run{ .. }
-    _ = @fmt(&io, "{}\n", r.score)
+    io::print_fmt{ &io, text = @fmt("{}\n", r.score) }
 }
 
 //# stdout:

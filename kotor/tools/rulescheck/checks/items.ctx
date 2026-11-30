@@ -9,7 +9,7 @@
 // (c) the CanEquipItem cases of the doc's data notes (4.3).
 // A clean run prints the per-property table and one summary line; a failure prints a line.
 
-use std::{Fs, Io, alloc, arena, heap, slice}
+use std::{Fs, Io, alloc, arena, heap, slice, io}
 
 namespace check {
     const IT_TYPES: usize = 64
@@ -179,7 +179,7 @@ namespace check {
             return
         }
         r.failed = r.failed + 1
-        _ = @fmt(&io, "FAIL {}: kind {} ints {} {} (want {} {} {})\n", name, e.kind, e.ints[0], e.ints[1], kind, i0, i1)
+        io::print_fmt{ &io, text = @fmt("FAIL {}: kind {} ints {} {} (want {} {} {})\n", name, e.kind, e.ints[0], e.ints[1], kind, i0, i1) }
     }
 
     // The effects of the item's first property, as the builder makes them.
@@ -242,7 +242,7 @@ namespace check {
             st.bad_base = st.bad_base + 1
             if st.printed < 12 {
                 st.printed = st.printed + 1
-                _ = @fmt(&io, "  uti {}: base item {} is not in baseitems.2da\n", label, item.base_item)
+                io::print_fmt{ &io, text = @fmt("  uti {}: base item {} is not in baseitems.2da\n", resref::write{ r = label, _ }, item.base_item) }
             }
         }
         if listed > rules::MAX_PROPS { st.over_cap = st.over_cap + 1 }
@@ -259,7 +259,7 @@ namespace check {
             let name = @as(i32, p.name)
             if name < 0 or @as(usize, name) >= IT_TYPES {
                 st.bad_effects = st.bad_effects + 1
-                _ = @fmt(&io, "  uti {}: property type {} out of range\n", label, name)
+                io::print_fmt{ &io, text = @fmt("  uti {}: property type {} out of range\n", resref::write{ r = label, _ }, name) }
                 continue
             }
             let t = @as(usize, name)
@@ -290,7 +290,7 @@ namespace check {
                 st.silent[t] = st.silent[t] + 1
                 if st.printed < 12 {
                     st.printed = st.printed + 1
-                    _ = @fmt(&io, "  uti {}: property {} subtype {} cost {} built nothing\n", label, name, p.subtype, p.cost_value)
+                    io::print_fmt{ &io, text = @fmt("  uti {}: property {} subtype {} cost {} built nothing\n", resref::write{ r = label, _ }, name, p.subtype, p.cost_value) }
                 }
             }
             let mut k: usize = 0
@@ -299,7 +299,7 @@ namespace check {
                 k = k + 1
                 if e.kind <= 0 or e.kind >= rules::fx::TYPE_COUNT or e.dur != rules::dur::EQUIPPED or e.creator != IT_ID {
                     st.bad_effects = st.bad_effects + 1
-                    _ = @fmt(&io, "  uti {}: property {} built a bad effect (kind {} dur {})\n", label, name, e.kind, e.dur)
+                    io::print_fmt{ &io, text = @fmt("  uti {}: property {} built a bad effect (kind {} dur {})\n", resref::write{ r = label, _ }, name, e.kind, e.dur) }
                 }
                 let ai = items_amount_index{ kind = e.kind }
                 if ai >= 0 and e.ints[@as(usize, ai)] <= 0 {
@@ -312,7 +312,7 @@ namespace check {
                         st.zero[t] = st.zero[t] + 1
                         if st.printed < 12 {
                             st.printed = st.printed + 1
-                            _ = @fmt(&io, "  uti {}: property {} subtype {} cost {} gives amount {}\n", label, name, p.subtype, p.cost_value, e.ints[@as(usize, ai)])
+                            io::print_fmt{ &io, text = @fmt("  uti {}: property {} subtype {} cost {} gives amount {}\n", resref::write{ r = label, _ }, name, p.subtype, p.cost_value, e.ints[@as(usize, ai)]) }
                         }
                     }
                 }
@@ -325,7 +325,7 @@ namespace check {
         rules::item_effects{ tables, item, slot, creator = IT_ID, out = &all }
         if all.len + all.lost != sum_built {
             st.bad_effects = st.bad_effects + 1
-            _ = @fmt(&io, "  uti {}: item_effects made {} (+{} lost), the parts {}\n", label, all.len, all.lost, sum_built)
+            io::print_fmt{ &io, text = @fmt("  uti {}: item_effects made {} (+{} lost), the parts {}\n", resref::write{ r = label, _ }, all.len, all.lost, sum_built) }
         }
         if all.len > st.max_effects { st.max_effects = all.len }
         st.lost = st.lost + all.lost
@@ -335,7 +335,7 @@ namespace check {
             k = k + 1
             if e.id < rules::ITEM_FX_ID_BASE or e.exposed or e.sub != 0 {
                 st.bad_effects = st.bad_effects + 1
-                _ = @fmt(&io, "  uti {}: effect {} has id {} exposed {} sub {}\n", label, k, e.id, e.exposed, e.sub)
+                io::print_fmt{ &io, text = @fmt("  uti {}: effect {} has id {} exposed {} sub {}\n", resref::write{ r = label, _ }, k, e.id, e.exposed, e.sub) }
             }
         }
     }
@@ -377,13 +377,13 @@ namespace check {
     }
 
     fn items_print_table { mut io: Io, st: *ItemStats, tables: *rules::Tables } {
-        _ = @fmt(&io, "  type name                      UTIs props gated off built silent zero\n")
+        io::print_fmt{ &io, text = @fmt("  type name                      UTIs props gated off built silent zero\n") }
         let t = rules::raw_table{ tables, which = rules::Tab::itempropdef }
         let mut k: usize = 0
         while k < IT_TYPES {
             if st.props[k] > 0 {
                 let label = rules::cell_text{ t, row = k, col = "label" }
-                _ = @fmt(&io, "  {} {} items {} props {} gated {} off {} built {} silent {} zero {}\n", k, label, st.items[k], st.props[k], st.gated[k], st.inactive[k], st.built[k], st.silent[k], st.zero[k])
+                io::print_fmt{ &io, text = @fmt("  {} {} items {} props {} gated {} off {} built {} silent {} zero {}\n", k, label, st.items[k], st.props[k], st.gated[k], st.inactive[k], st.built[k], st.silent[k], st.zero[k]) }
             }
             k = k + 1
         }
@@ -393,13 +393,13 @@ namespace check {
         let mut k: usize = 0
         while k < IT_TYPES {
             if st.props[k] > 0 and items_in_histogram{ name = @as(i32, k) } {
-                _ = @fmt(&io, "  cost values of type {}:", k)
+                io::print_fmt{ &io, text = @fmt("  cost values of type {}:", k) }
                 let mut v: usize = 0
                 while v < 16 {
-                    if st.hist[k][v] > 0 { _ = @fmt(&io, " {}x{}", v, st.hist[k][v]) }
+                    if st.hist[k][v] > 0 { io::print_fmt{ &io, text = @fmt(" {}x{}", v, st.hist[k][v]) } }
                     v = v + 1
                 }
-                _ = @fmt(&io, "\n")
+                io::print_fmt{ &io, text = @fmt("\n") }
             }
             k = k + 1
         }
@@ -445,17 +445,17 @@ namespace check {
             return
         }
 
-        _ = @fmt(&io, "items: {} UTIs, {} with an upgrade-gated property, most properties on one {}, most effects from one {}\n", st.uti, st.with_gated, st.max_props, st.max_effects)
+        io::print_fmt{ &io, text = @fmt("items: {} UTIs, {} with an upgrade-gated property, most properties on one {}, most effects from one {}\n", st.uti, st.with_gated, st.max_props, st.max_effects) }
         items_print_table{ &io, st = &st, tables }
         items_print_histogram{ &io, st = &st }
-        _ = @fmt(&io, "  BonusFeats grant feats:")
+        io::print_fmt{ &io, text = @fmt("  BonusFeats grant feats:") }
         let mut fk: usize = 0
         while fk < 256 {
-            if st.feats9[fk] > 0 { _ = @fmt(&io, " {}x{}", fk, st.feats9[fk]) }
+            if st.feats9[fk] > 0 { io::print_fmt{ &io, text = @fmt(" {}x{}", fk, st.feats9[fk]) } }
             fk = fk + 1
         }
-        _ = @fmt(&io, "\n  {} effects have a zero amount because the property's CostValue is 0 (the data's own; the apply handler drops them)\n", st.cost0)
-        _ = @fmt(&io, "equip survey ({} equippable): human with PROFICIENCY_ALL ok {} refused: class {} alignment {} race {} feat {} silent {}; droid ok {} (race refusals {}); wookiee ok {} (race refusals {})\n", sv.tried, sv.human_ok, sv.human_no[0], sv.human_no[1], sv.human_no[2], sv.human_no[3], sv.human_silent, sv.droid_ok, sv.droid_no_race, sv.wookiee_ok, sv.wookiee_no_race)
+        io::print_fmt{ &io, text = @fmt("\n  {} effects have a zero amount because the property's CostValue is 0 (the data's own; the apply handler drops them)\n", st.cost0) }
+        io::print_fmt{ &io, text = @fmt("equip survey ({} equippable): human with PROFICIENCY_ALL ok {} refused: class {} alignment {} race {} feat {} silent {}; droid ok {} (race refusals {}); wookiee ok {} (race refusals {})\n", sv.tried, sv.human_ok, sv.human_no[0], sv.human_no[1], sv.human_no[2], sv.human_no[3], sv.human_silent, sv.droid_ok, sv.droid_no_race, sv.wookiee_ok, sv.wookiee_no_race) }
 
         expect_eq{ &io, &r, name = "items: UTIs that do not parse", got = st.parse_failed, want = 0 }
         expect_eq{ &io, &r, name = "items: UTIs with a base item missing from baseitems.2da", got = st.bad_base, want = 0 }
@@ -872,7 +872,7 @@ namespace check {
             return
         }
         r.failed = r.failed + 1
-        _ = @fmt(&io, "FAIL {}: ok {} how {} slot {} (want {} {} {})\n", name, chk.ok, chk.how, chk.slot, ok, how, slot)
+        io::print_fmt{ &io, text = @fmt("FAIL {}: ok {} how {} slot {} (want {} {} {})\n", name, chk.ok, chk.how, chk.slot, ok, how, slot) }
     }
 
     // The weapon-hand table of 4.3 (CanEquipWeapon).

@@ -12,7 +12,7 @@ fn main { mut io: Io, mut mem: Mem, mut fs: Fs } -> i32 {
     check_resref{ &io, &t }
     check_heap{ &io, &mem, &t }
     check_find{ &io, &fs, &t }
-    _ = @fmt(&io, "basetest: {} checks, {} failed\n", t.run, t.failed)
+    io::print_fmt{ &io, text = @fmt("basetest: {} checks, {} failed\n", t.run, t.failed) }
     io::flush{ &io }
     return if t.failed == 0 { 0 } else { 1 }
 }
@@ -21,7 +21,7 @@ fn expect { mut io: Io, mut t: Tally, ok: bool, what: strlit } {
     t.run = t.run + 1
     if not ok {
         t.failed = t.failed + 1
-        _ = @fmt(&io, "FAIL: {}\n", what)
+        io::print_fmt{ &io, text = @fmt("FAIL: {}\n", what) }
     }
 }
 

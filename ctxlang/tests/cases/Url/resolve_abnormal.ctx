@@ -4,7 +4,7 @@
 // what isn't in §5.4: a base with an empty path, a reference with an empty query, and a path
 // that would begin with "//" without an authority, which begins "/.//" instead.
 
-use std::{Io, arena, url, utf8}
+use std::{Io, arena, url, utf8, io}
 
 fn show { mut io: Io, base: url::Url, reference: []u8 } {
     let mut buf: [128]u8
@@ -12,11 +12,11 @@ fn show { mut io: Io, base: url::Url, reference: []u8 } {
     let mut heap = arena::new{ buf = mem[..] }
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
     let u = url::resolve{ base, reference, into = buf[..] } iferr err{ error } {
-        _ = @fmt(&io, "\"{}\" -> {}\n", reference, error)
+        io::print_fmt{ &io, text = @fmt("\"{}\" -> {}\n", reference, error) }
         return
     }
-    try! @fmt(&b, "{}", u)
-    _ = @fmt(&io, "\"{}\" = \"{}\" (path \"{}\")\n", reference, utf8::view{ b }, u.path)
+    try! utf8::push_fmt{ &b, text = @fmt("{}", url::push_url{ u, _ }) }
+    io::print_fmt{ &io, text = @fmt("\"{}\" = \"{}\" (path \"{}\")\n", reference, utf8::view{ b }.bytes, u.path) }
 }
 
 fn main { mut io: Io } {

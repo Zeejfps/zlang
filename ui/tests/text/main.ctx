@@ -257,13 +257,13 @@ fn dump_wrap { mut sink: ui_rec::Sink, mut cache: ui::text::Cache, list: ui::Dra
                label: []u8, size: i32, text: []u8, width: i32 } -> ! {
     let mut lines: [32]ui::text::Line
     let w = ui::text::wrap_text{ &cache, list, provider, font, size, text, width, lines = lines[..] }
-    try @fmt(&sink, "{} {} size={} width={} lines={} rest={} widest={}\n", label, ui_rec::write_quoted{ s = text, _ }, size,
-        width, w.lines, w.rest, w.width)
+    ui_rec::write_fmt{ &sink, text = @fmt("{} {} size={} width={} lines={} rest={} widest={}\n", label, ui_rec::write_quoted{ s = text, _ }, size,
+        width, w.lines, w.rest, w.width) }
     let mut i: usize = 0
     while i < @as(usize, w.lines) {
         let l = lines[i]
         let kept = text[@as(usize, l.start)..@as(usize, l.end)]
-        try @fmt(&sink, "  {} [{},{}) {} {}\n", i, l.start, l.end, l.width, ui_rec::write_quoted{ s = kept, _ })
+        ui_rec::write_fmt{ &sink, text = @fmt("  {} [{},{}) {} {}\n", i, l.start, l.end, l.width, ui_rec::write_quoted{ s = kept, _ }) }
         i = i + 1
     }
 }
@@ -294,8 +294,8 @@ fn dump_fit { mut sink: ui_rec::Sink, mut cache: ui::text::Cache, list: ui::Draw
     let fit = ui::text::fit_ellipsis{ &cache, list, provider, font, size = 16, text, width }
     let mut buf: [128]u8
     let n = ui::text::copy_ellipsized{ text, fit, into = buf[..] }
-    try @fmt(&sink, "{} {} width={} len={} width={} dots={} {}\n", label, ui_rec::write_quoted{ s = text, _ }, width,
-        fit.len, fit.width, fit.dots, ui_rec::write_quoted{ s = buf[..n], _ })
+    ui_rec::write_fmt{ &sink, text = @fmt("{} {} width={} len={} width={} dots={} {}\n", label, ui_rec::write_quoted{ s = text, _ }, width,
+        fit.len, fit.width, fit.dots, ui_rec::write_quoted{ s = buf[..n], _ }) }
 }
 
 fn write_fits { mut sink: ui_rec::Sink, mut cache: ui::text::Cache, list: ui::DrawList, font: ui::Font, outline: ui::Font,
@@ -317,43 +317,43 @@ fn write_fits { mut sink: ui_rec::Sink, mut cache: ui::text::Cache, list: ui::Dr
 // the middle of a unit does, the x of each index and the index nearest each x.
 fn dump_caret { mut sink: ui_rec::Sink, mut cache: ui::text::Cache, list: ui::DrawList, provider: ?ui::TextProvider, font: ui::Font,
                 label: []u8, text: []u8, mid: usize, xs: []i32 } -> ! {
-    try @fmt(&sink, "caret {} {} forward 0", label, ui_rec::write_quoted{ s = text, _ })
+    ui_rec::write_fmt{ &sink, text = @fmt("caret {} {} forward 0", label, ui_rec::write_quoted{ s = text, _ }) }
     let mut at: usize = 0
     let mut guard: usize = 0
     while guard <= text.len {
         let next = ui::text::step_caret{ &cache, list, provider, font, size = 16, text, index = at, forward = true }
         if next == at { break }
         at = next
-        try @fmt(&sink, " {}", at)
+        ui_rec::write_fmt{ &sink, text = @fmt(" {}", at) }
         guard = guard + 1
     }
-    try @fmt(&sink, " backward {}", text.len)
+    ui_rec::write_fmt{ &sink, text = @fmt(" backward {}", text.len) }
     at = text.len
     guard = 0
     while guard <= text.len {
         let next = ui::text::step_caret{ &cache, list, provider, font, size = 16, text, index = at, forward = false }
         if next == at { break }
         at = next
-        try @fmt(&sink, " {}", at)
+        ui_rec::write_fmt{ &sink, text = @fmt(" {}", at) }
         guard = guard + 1
     }
     let forward = ui::text::step_caret{ &cache, list, provider, font, size = 16, text, index = mid, forward = true }
     let backward = ui::text::step_caret{ &cache, list, provider, font, size = 16, text, index = mid, forward = false }
-    try @fmt(&sink, " mid {}: forward {} backward {} locate", mid, forward, backward)
+    ui_rec::write_fmt{ &sink, text = @fmt(" mid {}: forward {} backward {} locate", mid, forward, backward) }
     let mut i: usize = 0
     while i <= text.len {
         let x = ui::text::locate_caret{ &cache, list, provider, font, size = 16, text, index = i }
-        try @fmt(&sink, " {}={}", i, x)
+        ui_rec::write_fmt{ &sink, text = @fmt(" {}={}", i, x) }
         i = i + 1
     }
-    try @fmt(&sink, " pick")
+    ui_rec::write_fmt{ &sink, text = @fmt(" pick") }
     i = 0
     while i < xs.len {
         let index = ui::text::pick_index{ &cache, list, provider, font, size = 16, text, x = xs[i] }
-        try @fmt(&sink, " {}={}", xs[i], index)
+        ui_rec::write_fmt{ &sink, text = @fmt(" {}={}", xs[i], index) }
         i = i + 1
     }
-    try @fmt(&sink, "\n")
+    ui_rec::write_fmt{ &sink, text = @fmt("\n") }
 }
 
 fn write_carets { mut sink: ui_rec::Sink, mut cache: ui::text::Cache, list: ui::DrawList, font: ui::Font, bytes_font: ui::Font, outline: ui::Font,
@@ -797,12 +797,12 @@ fn shapes_outline_text_through_the_provider { mut t: Test, mut mem: Mem } -> ! {
 fn dump_glyphs { mut sink: ui_rec::Sink, font: ui::FontDef, size: i32, x: i32, y: i32, pen: f32, text: []u8 } -> ! {
     let mut out: [32]ui::Placed
     let n = ui::lay_glyphs{ font, size, x, y, pen, text, out = out[..] }
-    try @fmt(&sink, "glyphs {} size={} at={},{} pen={} count={}\n", ui_rec::write_quoted{ s = text, _ }, size, x, y, ui_rec::write_number{ v = pen, _ }, n)
+    ui_rec::write_fmt{ &sink, text = @fmt("glyphs {} size={} at={},{} pen={} count={}\n", ui_rec::write_quoted{ s = text, _ }, size, x, y, ui_rec::write_number{ v = pen, _ }, n) }
     let mut i: usize = 0
     while i < n {
         let p = out[i]
-        try @fmt(&sink, "  {} {},{} {}x{} uv={},{},{},{}\n", i, p.rect.x, p.rect.y, p.rect.w, p.rect.h,
-            ui_rec::write_number{ v = p.uv.u0, _ }, ui_rec::write_number{ v = p.uv.v0, _ }, ui_rec::write_number{ v = p.uv.u1, _ }, ui_rec::write_number{ v = p.uv.v1, _ })
+        ui_rec::write_fmt{ &sink, text = @fmt("  {} {},{} {}x{} uv={},{},{},{}\n", i, p.rect.x, p.rect.y, p.rect.w, p.rect.h,
+            ui_rec::write_number{ v = p.uv.u0, _ }, ui_rec::write_number{ v = p.uv.v0, _ }, ui_rec::write_number{ v = p.uv.u1, _ }, ui_rec::write_number{ v = p.uv.v1, _ }) }
         i = i + 1
     }
 }

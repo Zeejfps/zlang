@@ -2,6 +2,6 @@ use std::{arena, utf8}
 
 fn wr { mut b: i32 } -> ! { }
 fn w { mut b: utf8::Builder(arena::Arena) } -> ! {
-    return @fmt(&b, "{}", wr)  //~ error at 17: expected *mut i32, got *mut std::utf8::Builder(std::arena::Arena)
+    return utf8::push_fmt{ &b, text = @fmt("{}", wr) }  //~ error at 50: a function in a hole is a writer, which @fmt calls with its put: a `fmt::Writer(E)` with E = error(std::alloc::out_of_memory), and this is fn{ mut b: i32 } -> !
 }
 fn main {} {}

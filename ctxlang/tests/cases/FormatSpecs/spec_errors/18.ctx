@@ -1,4 +1,4 @@
-use std::{Io, utf8}
+use std::{Io, utf8, io}
 
 struct P { x: i32 }
 fn w { mut io: Io } -> ! { return }
@@ -7,5 +7,5 @@ fn main { mut io: Io } {
     let x = 1.5
     let s: utf8::String = utf8::from_literal{ "s" }
     let p = P{ x = 1 }
-    _ = @fmt(&io, "{:08}", s)  //~ error at 28: `{:08}` pads with zeros, which is for a number, and this argument is a std::utf8::String: drop the `0`
+    io::print_fmt{ &io, text = @fmt("{:08}", s.bytes) }  //~ error at 47: `{:08}` pads with zeros, which is for a number, and this argument is a []u8: drop the `0`
 }

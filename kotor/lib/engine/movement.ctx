@@ -2,7 +2,7 @@
 // (MOVETOPOINT and the approaches), placing objects on the floor, and the trigger bookkeeping
 // every move does (which volumes a creature left or entered).
 
-use std::{heap, list, math as libm}
+use std::{heap, list, math as libm, io}
 
 namespace movement {
     // A move gives up after this many blocked steps in a row (movement.md 3.4).
@@ -165,7 +165,7 @@ namespace movement {
             if not planned {
                 if w.log.actions {
                     world::prefix{ &w }
-                    _ = @fmt(&w.io, "move {}: no route from {} {} to {} {} (try {})\n", id, o.position.x, o.position.y, goal.x, goal.y, a.phase + 1)
+                    io::print_fmt{ io = &w.io, text = @fmt("move {}: no route from {} {} to {} {} (try {})\n", id, o.position.x, o.position.y, goal.x, goal.y, a.phase + 1) }
                 }
                 a.phase = a.phase + 1
                 if a.phase >= GIVE_UP {
@@ -257,7 +257,7 @@ namespace movement {
                 // way out, else Bastila's eight legs on Dantooine all fail at the first door.
                 if w.log.actions {
                     world::prefix{ &w }
-                    _ = @fmt(&w.io, "move {}: blocked at {} {} going to {} {} (goal {} {}, try {})\n", id, here.x, here.y, p.x, p.y, goal.x, goal.y, a.phase + 1)
+                    io::print_fmt{ io = &w.io, text = @fmt("move {}: blocked at {} {} going to {} {} (goal {} {}, try {})\n", id, here.x, here.y, p.x, p.y, goal.x, goal.y, a.phase + 1) }
                 }
                 c.path_next = c.path.len
                 if not door_blocks { a.phase = a.phase + 1 }
@@ -313,7 +313,7 @@ namespace movement {
         c.blocked_steps = c.blocked_steps + 1
         if w.log.actions {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "move {}: blocked by creature {} at {} {} (step {})\n", id, blocker, here.x, here.y, c.blocked_steps)
+            io::print_fmt{ io = &w.io, text = @fmt("move {}: blocked by creature {} at {} {} (step {})\n", id, blocker, here.x, here.y, c.blocked_steps) }
         }
         if c.blocked_steps >= GIVE_UP or blocker == target { return end_blocked{ &w, id } }
         let b = world::object{ w = &w, id = blocker } ifnull { return end_blocked{ &w, id } }

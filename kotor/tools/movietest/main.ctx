@@ -16,7 +16,7 @@
 //
 // NAME is a file in GAME/movies (`legal`, `01a`). Exit status 1 if it can't be opened.
 
-use std::{Args, Fs, Io, Mem, alloc, arena, c, fs, heap, io, mem, slice, utf8}
+use std::{Args, Fs, Io, Mem, alloc, arena, fs, heap, io, mem, slice, utf8}
 
 const WIDTH: i32 = 800
 const HEIGHT: i32 = 600
@@ -43,10 +43,10 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } 
     let mut heap = arena::new{ buf = pages }
     let mut h = heap::new{ &mem }
     run{ &io, &fs, &sdl, &heap, &h, o } iferr err{ error } {
-        _ = @fmt(&io, "movietest: failed: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("movietest: failed: {}\n", error) }
         match error {
-            gpu::shader_failed{ log } => { _ = @fmt(&io, "{}\n", log) }
-            sdl::failed => { _ = @fmt(&io, "SDL: {}\n", sdl::last_error{ &sdl }) }
+            gpu::shader_failed{ log } => { io::print_fmt{ &io, text = @fmt("{}\n", log) } }
+            sdl::failed => { io::print_fmt{ &io, text = @fmt("SDL: {}\n", sdl::last_error{ &sdl }) } }
             else => {}
         }
         io::flush{ &io }
@@ -71,7 +71,7 @@ fn run { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut heap: arena::Arena, mut 
 
     if o.show {
         let opened = audio::open{ &sdl, rate = 44100, latency_ms = 60 } iferr err{ error } {
-            _ = @fmt(&io, "no sound device ({}): playing silent\n", error)
+            io::print_fmt{ &io, text = @fmt("no sound device ({}): playing silent\n", error) }
             null
         }
         if opened != null {
@@ -95,7 +95,7 @@ fn play { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut dev: gpu::Device, mut f
     let sound_rate = p.movie.audio_rate
     let sound_channels = p.movie.audio_channels
     let duration = @as(f64, bink::duration_us{ header = head }) / 1000000.0
-    _ = @fmt(&io, "{}: {}x{}, {} frames at {}/{} fps = {} s, sound {} Hz x {}\n", o.name, head.width, head.height, head.frames, head.rate_num, head.rate_den, duration, sound_rate, sound_channels)
+    io::print_fmt{ &io, text = @fmt("{}: {}x{}, {} frames at {}/{} fps = {} s, sound {} Hz x {}\n", o.name, head.width, head.height, head.frames, head.rate_num, head.rate_den, duration, sound_rate, sound_channels) }
 
     let freq = sdl::counter_frequency{ &sdl }
     let mut last = sdl::counter{ &sdl }
@@ -123,12 +123,12 @@ fn play { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut dev: gpu::Device, mut f
         let state = movie::update{ &fs, &sdl, &dev, &p, output = adev, dt, audio_clock = not o.wall_clock }
         updates = updates + 1
         pump_sound{ &sdl, mixer, adev, show = o.show, seconds = dt, rate, &owed, scratch = scratch[..] } iferr {
-            _ = @fmt(&io, "sound device failed at {} s\n", p.time)
+            io::print_fmt{ &io, text = @fmt("sound device failed at {} s\n", p.time) }
         }
         // A line a second while it plays for real, to see a stuck clock.
         if o.show and now - progress >= freq {
             progress = now
-            _ = @fmt(&io, "  clock {} s, {} updates, {} frames shown\n", p.time, updates, p.stats.shown)
+            io::print_fmt{ &io, text = @fmt("  clock {} s, {} updates, {} frames shown\n", p.time, updates, p.stats.shown) }
             io::flush{ &io }
         }
 
@@ -157,15 +157,15 @@ fn play { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut dev: gpu::Device, mut f
     let failed = p.failed
     let failed_at = p.failed_at
     movie::close{ &fs, &dev, realloc = heap::alloc, heap = &h, &p }
-    _ = @fmt(&io, "frames: {} decoded, {} shown, {} dropped\n", stats.decoded, stats.shown, stats.dropped)
+    io::print_fmt{ &io, text = @fmt("frames: {} decoded, {} shown, {} dropped\n", stats.decoded, stats.shown, stats.dropped) }
     if sound_rate != 0 {
-        _ = @fmt(&io, "sound: {} frames fed = {} s of {} s, {} dropped\n", stats.audio_fed, @as(f64, stats.audio_fed) / @as(f64, sound_rate), duration, stats.audio_dropped)
+        io::print_fmt{ &io, text = @fmt("sound: {} frames fed = {} s of {} s, {} dropped\n", stats.audio_fed, @as(f64, stats.audio_fed) / @as(f64, sound_rate), duration, stats.audio_dropped) }
     } else {
-        _ = @fmt(&io, "sound: none\n")
+        io::print_fmt{ &io, text = @fmt("sound: none\n") }
     }
-    _ = @fmt(&io, "time: clock {} s in {} updates ({} s each); ended by itself: {}; skipped: {}; failed: {} at frame {}\n",
-        clock, updates, o.dt, ended, skipped, failed, failed_at)
-    _ = @fmt(&io, "memory: {} bytes live before open, {} after close\n", baseline, heap::count_live{ mem = h.mem }.bytes)
+    io::print_fmt{ &io, text = @fmt("time: clock {} s in {} updates ({} s each); ended by itself: {}; skipped: {}; failed: {} at frame {}\n",
+        clock, updates, o.dt, ended, skipped, failed, failed_at) }
+    io::print_fmt{ &io, text = @fmt("memory: {} bytes live before open, {} after close\n", baseline, heap::count_live{ mem = h.mem }.bytes) }
 }
 
 // Keeps the sound going: the device's queue topped up (--show), or, headless, the mixer rendered
@@ -201,7 +201,7 @@ fn save_screen { mut io: Io, mut fs: Fs, mut dev: gpu::Device, mut h: heap::Heap
     let path = buf[..at]
     let image = png::Image{ width = size.width, height = size.height, rgba = pixels }
     try png::save{ &fs, realloc = heap::alloc, heap = &h, path, image, alpha = false, bottom_up = false }
-    _ = @fmt(&io, "wrote {}\n", path)
+    io::print_fmt{ &io, text = @fmt("wrote {}\n", path) }
 }
 
 fn append { into: []mut u8, at: usize, s: []u8 } -> usize {
@@ -288,13 +288,6 @@ fn add_time { mut o: Options, text: []u8 } -> bool {
     o.at_text[o.at_count] = text
     o.at_count = o.at_count + 1
     return true
-}
-
-// ---- @fmt of C strings into standard output (the error message from SDL)
-
-namespace mt_out {
-    #write
-    fn put_cstring { mut io: Io, s: cstr } { io::write{ &io, to = io::Stream::out, bytes = c::bytes{ s } } }
 }
 
 fn usage { mut io: Io } -> ?Options {

@@ -14,7 +14,7 @@
 //    list is left (swapped or closed).
 //  - BTN_QUESTITEMS opens the plot items the leader carries (journal_items.ctx).
 
-use std::{alloc, arena, heap, list, slice, utf8}
+use std::{alloc, arena, heap, list, slice, utf8, io}
 
 namespace journal_panel {
     const COMPLETED_STRREF: u32 = 32177     // "Completed Quests"
@@ -83,7 +83,7 @@ namespace journal_panel {
         let jn = journal_of{ &s, w = &w }
         if jn.version == s.shown_version { return }
         refill{ &s, &g, &w, panel } iferr err{ error } {
-            _ = @fmt(&w.io, "kotor: journal: {}\n", error)
+            io::print_fmt{ io = &w.io, text = @fmt("kotor: journal: {}\n", error) }
         }
     }
 
@@ -92,7 +92,7 @@ namespace journal_panel {
     fn on_event { mut s: State, mut g: gui::Gui, mut w: world::World, mut dev: gpu::Device, panel: u32, ev: gui::Event } -> bool {
         if ev.kind == gui::EventKind::row_selected and slice::eq_bytes{ a = ev.tag, b = "LB_ITEMS" } {
             show_quest{ &s, &g, &w, panel, row = ev.row } iferr err{ error } {
-                _ = @fmt(&w.io, "kotor: journal: {}\n", error)
+                io::print_fmt{ io = &w.io, text = @fmt("kotor: journal: {}\n", error) }
             }
             return true
         }
@@ -102,13 +102,13 @@ namespace journal_panel {
             s.completed = not s.completed
             gui::play_sound{ &g, n = 0 }
             refill{ &s, &g, &w, panel } iferr err{ error } {
-                _ = @fmt(&w.io, "kotor: journal: {}\n", error)
+                io::print_fmt{ io = &w.io, text = @fmt("kotor: journal: {}\n", error) }
             }
             return true
         }
         if slice::eq_bytes{ a = ev.tag, b = "BTN_QUESTITEMS" } {
             open_items{ &s, &g, &w, &dev } iferr err{ error } {
-                _ = @fmt(&w.io, "kotor: quest items: {}\n", error)
+                io::print_fmt{ io = &w.io, text = @fmt("kotor: quest items: {}\n", error) }
             }
             return true
         }
@@ -117,7 +117,7 @@ namespace journal_panel {
             s.sort[list] = (s.sort[list] + 1) % SORT_COUNT
             gui::play_sound{ &g, n = 1 }
             refill{ &s, &g, &w, panel } iferr err{ error } {
-                _ = @fmt(&w.io, "kotor: journal: {}\n", error)
+                io::print_fmt{ io = &w.io, text = @fmt("kotor: journal: {}\n", error) }
             }
             return true
         }
@@ -265,11 +265,11 @@ namespace journal_panel {
         let sort_word = world::string_by_strref{ w = &w, strref = SORT_STRREF }
         let mut b = utf8::Builder(heap::Heap){ bytes = list::new(u8, heap::Heap){ realloc = heap::alloc, heap = w.heap } }
         defer list::free{ list = &b.bytes }
-        try @fmt(&b, "{} - {}", here, sort_name)
+        try utf8::push_fmt{ &b, text = @fmt("{} - {}", here, sort_name) }
         try gui::set_text{ &g, panel, tag = "LBL_TITLE", text = utf8::view{ b }.bytes }
         try gui::set_strref{ &g, panel, tag = "BTN_SWAPTEXT", strref = there }
         list::clear{ list = &b.bytes }
-        try @fmt(&b, "{} {}", sort_word, next_name)
+        try utf8::push_fmt{ &b, text = @fmt("{} {}", sort_word, next_name) }
         try gui::set_text{ &g, panel, tag = "BTN_SORT", text = utf8::view{ b }.bytes }
     }
 
@@ -287,12 +287,12 @@ namespace journal_panel {
         if r.planet >= 0 and @as(usize, r.planet) < s.planet_count {
             let p = try text_of{ &g, strref = s.planets[@as(usize, r.planet)] }
             defer gui::free_string{ &g, s = p }
-            if p.len > 0 { try @fmt(&b, "{}:\n", p) }
+            if p.len > 0 { try utf8::push_fmt{ &b, text = @fmt("{}:\n", p) } }
         }
         if r.entry != NO_ENTRY {
             let t = try text_of{ &g, strref = jrl.entries[@as(usize, r.entry)].text }
             defer gui::free_string{ &g, s = t }
-            try @fmt(&b, "{}", t)
+            try utf8::push_fmt{ &b, text = @fmt("{}", t) }
         }
         try journal::show_text{ &g, panel, tag = "LBL_ITEM_DESCRIPTION", text = utf8::view{ b }.bytes }
     }

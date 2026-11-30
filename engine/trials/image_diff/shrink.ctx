@@ -1,4 +1,4 @@
-use std::{Args, Fs, Io, alloc, heap}
+use std::{Args, Fs, Io, alloc, heap, io}
 
 // Thumbnails: `image_diff --shrink N IN.png OUT.png` writes IN shrunk by N (a box filter: each
 // output pixel the mean of an N x N block of input pixels, per channel, on the sRGB bytes,
@@ -36,18 +36,18 @@ fn shrink_image { img: png::Decoded, path: []u8, n: u32, mut heap: heap::Heap } 
 // --shrink N IN.png OUT.png: exit 0, or 2 for bad arguments (N not dividing IN's sides).
 fn run_shrink { mut io: Io, mut fs: Fs, mut heap: heap::Heap, args: Args } -> !i32 {
     if args.len != 4 {
-        _ = @fmt(&io, "image_diff --shrink N IN.png OUT.png\n")
+        io::print_fmt{ &io, text = @fmt("image_diff --shrink N IN.png OUT.png\n") }
         return 2
     }
     let n = parse_count{ s = args[1] } ifnull { return 2 }
     let img = try load{ &fs, &heap, path = args[2] }
     defer png::free_decoded(heap::Heap){ realloc = heap::alloc, &heap, image = img }
     let small = shrink_image{ img, path = args[2], n, &heap } iferr err{ error } {
-        _ = @fmt(&io, "image_diff: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("image_diff: {}\n", error) }
         return 2
     }
     defer png::free_decoded(heap::Heap){ realloc = heap::alloc, &heap, image = small }
     try png::save(heap::Heap){ &fs, realloc = heap::alloc, &heap, path = args[3], image = png::Image{ width = small.width, height = small.height, rgba = small.data }, alpha = false, bottom_up = false }
-    _ = @fmt(&io, "image_diff: wrote {} ({}x{}: {} shrunk by {})\n", args[3], small.width, small.height, args[2], n)
+    io::print_fmt{ &io, text = @fmt("image_diff: wrote {} ({}x{}: {} shrunk by {})\n", args[3], small.width, small.height, args[2], n) }
     return 0
 }

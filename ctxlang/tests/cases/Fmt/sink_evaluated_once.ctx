@@ -15,9 +15,9 @@ fn main { mut io: Io } {
 
     let mut bs = [utf8::builder{ realloc = arena::alloc, &heap }, utf8::builder{ realloc = arena::alloc, &heap }]
     let mut n: usize = 0
-    _ = @fmt(pick{ &bs, i = next{ &n } }, "{}{}{}", 1, 2, 3)
-    _ = @fmt(&bs[0], "[{}]", n)
-    _ = @fmt(&b, "{}{}", utf8::view{ b = bs[0] }, utf8::view{ b = bs[1] })
+    _ = utf8::push_fmt{ b = pick{ &bs, i = next{ &n } }, text = @fmt("{}{}{}", 1, 2, 3) }
+    _ = utf8::push_fmt{ b = &bs[0], text = @fmt("[{}]", n) }
+    _ = utf8::push_fmt{ &b, text = @fmt("{}{}", utf8::view{ b = bs[0] }.bytes, utf8::view{ b = bs[1] }.bytes) }
     io::println{ &io, s = utf8::view{ b } }
 }
 

@@ -268,7 +268,7 @@ namespace drive {
             if failed { return 1 }
             try! utf8::push{ b = &line, s = utf8::from_literal{ "check: no errors\n" } }
         } else {
-            try! @fmt(&line, "check: {} {}", es.len, utf8::String{ bytes = if es.len == 1 { "error" } else { "errors" } })
+            try! utf8::push_fmt{ b = &line, text = @fmt("check: {} {}", es.len, if es.len == 1 { "error" } else { "errors" }) }
             let names: [3]utf8::String = [utf8::from_literal{ "the order of a call's fields" }, utf8::from_literal{ "what tasks borrow" }, utf8::from_literal{ "consts computed by running code" }]
             let mut n: usize = 0
             for name at k in names {
@@ -279,7 +279,7 @@ namespace drive {
             }
             // What `--fix` would do, said where it wasn't asked for.
             let fixable = count_safe{ es }
-            if fixable > 0 and not fix { try! @fmt(&line, "; {} of them {} a fix that `ctxc check --fix` applies", fixable, utf8::String{ bytes = if fixable == 1 { "has" } else { "have" } }) }
+            if fixable > 0 and not fix { try! utf8::push_fmt{ b = &line, text = @fmt("; {} of them {} a fix that `ctxc check --fix` applies", fixable, if fixable == 1 { "has" } else { "have" }) } }
             try! utf8::push{ b = &line, s = utf8::from_literal{ "\n" } }
         }
         io::write{ &io, to = io::Stream::err, bytes = utf8::view{ b = line }.bytes }
@@ -595,20 +595,20 @@ namespace drive {
         let mut b = utf8::builder{ realloc = arena::alloc, &heap }
         if d.json {
             let applied = slice::eq_bytes{ a = word, b = "fixed" }
-            try! @fmt(&b, "{{\"type\":\"fix\",\"applied\":{},\"message\":{}", applied, utf8::push_json{ s = msg, _ })
-            if not applied { try! @fmt(&b, ",\"reason\":{}", utf8::push_json{ s = if why.len > 0 { why } else { "a dry run" }, _ }) }
+            try! utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"fix\",\"applied\":{},\"message\":{}", applied, utf8::write_json{ s = msg, _ }) }
+            if not applied { try! utf8::push_fmt{ &b, text = @fmt(",\"reason\":{}", utf8::write_json{ s = if why.len > 0 { why } else { "a dry run" }, _ }) } }
             try! utf8::push{ &b, s = utf8::from_literal{ ",\"edits\":[" } }
             for x at k in edits {
                 try! utf8::push{ &b, s = if k == 0 { utf8::from_literal{ "{" } } else { utf8::from_literal{ ",{" } } }
                 report::json_place{ out = &b, at = x.at }
-                try! @fmt(&b, ",\"text\":{}}}", utf8::push_json{ s = x.text, _ })
+                try! utf8::push_fmt{ &b, text = @fmt(",\"text\":{}}}", utf8::write_json{ s = x.text, _ }) }
             }
             try! utf8::push{ &b, s = utf8::from_literal{ "]}\n" } }
         } else {
             let first = edits[0]
-            try! @fmt(&b, "{}:{}:{}: {}: {}", utf8::String{ bytes = first.at.path }, first.at.line, first.at.col, utf8::String{ bytes = word }, utf8::String{ bytes = msg })
+            try! utf8::push_fmt{ &b, text = @fmt("{}:{}:{}: {}: {}", first.at.path, first.at.line, first.at.col, word, msg) }
             if why.len > 0 {
-                try! @fmt(&b, ": {}\n", utf8::String{ bytes = why })
+                try! utf8::push_fmt{ &b, text = @fmt(": {}\n", why) }
             } else {
                 try! utf8::push{ &b, s = utf8::from_literal{ "\n" } }
                 // The edits of one run of lines together: those whose lines start at one place.
@@ -653,7 +653,7 @@ namespace drive {
             let mut stop = end
             if stop > from and text[stop - 1] == '\r' { stop = stop - 1 }
             try! utf8::push{ &b, s = sign }
-            try! utf8::push_bytes{ &b, s = text[from..stop] }
+            try! utf8::push_bytes{ &b, bytes = text[from..stop] }
             try! utf8::push{ &b, s = utf8::from_literal{ "\n" } }
             from = end + 1
         }
@@ -1754,11 +1754,11 @@ namespace drive {
             let rel = declaring{ &io, &fs, &heap, d, origin, files, name = e.lacks } ifnull { continue }
             let file = place{ &heap, dir = origin.dir, rel }
             let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-            try! @fmt(&b, "{}: `{}` declares `namespace {}`, and ", utf8::String{ bytes = e.msg }, utf8::String{ bytes = file }, utf8::String{ bytes = e.lacks })
+            try! utf8::push_fmt{ &b, text = @fmt("{}: `{}` declares `namespace {}`, and ", e.msg, file, e.lacks) }
             match origin.kind {
                 build => {
                     let dir = parent{ path = rel }
-                    try! @fmt(&b, "isn't one of this executable's files: add its directory in build.ctx, with `build::add_sources{{ &b, exe, dir = \"{}\" }}`", utf8::String{ bytes = if dir.len == 0 { "." } else { dir } })
+                    try! utf8::push_fmt{ &b, text = @fmt("isn't one of this executable's files: add its directory in build.ctx, with `build::add_sources{{ &b, exe, dir = \"{}\" }}`", if dir.len == 0 { "." } else { dir }) }
                 }
                 dir => { try! utf8::push{ &b, s = utf8::from_literal{ "a directory's program is the files in it, not those below it: a build.ctx adds a directory, with `build::add_sources`" } } }
                 else => { try! utf8::push{ &b, s = utf8::from_literal{ "this program is one file: give ctxc the directory, for a program of every file in it" } } }
@@ -2179,7 +2179,7 @@ namespace drive {
             if k.framework {
                 if os != build::Os::macos {
                     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-                    try! @fmt(&b, "ctxc: `#c_link{{ lib = \"{}\", framework = true }}` names a macOS framework, which a program for {} can't link", utf8::String{ bytes = k.lib }, utf8::String{ bytes = os_name{ os } })
+                    try! utf8::push_fmt{ &b, text = @fmt("ctxc: `#c_link{{ lib = \"{}\", framework = true }}` names a macOS framework, which a program for {} can't link", k.lib, os_name{ os }) }
                     io::eprintln{ &io, s = utf8::view{ b } }
                     return null
                 }
@@ -2230,11 +2230,11 @@ namespace drive {
             if kind_of{ &fs, path = at } == 1 { return absolute{ &io, &fs, &heap, path = at } }
         }
         let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-        try! @fmt(&b, "ctxc: no archive {} for `#c_link{{ lib = \"{}\", archive = true }}`: looked in ", utf8::String{ bytes = name }, utf8::String{ bytes = k.lib })
-        if set.len == 0 { try! @fmt(&b, "CTX_LIB_PATH (not set); ") }
+        try! utf8::push_fmt{ &b, text = @fmt("ctxc: no archive {} for `#c_link{{ lib = \"{}\", archive = true }}`: looked in ", name, k.lib) }
+        if set.len == 0 { try! utf8::push_fmt{ &b, text = @fmt("CTX_LIB_PATH (not set); ") } }
         for p at n in list::items{ list = looked } {
-            if n > 0 { try! @fmt(&b, "; ") }
-            try! @fmt(&b, "{}", utf8::String{ bytes = p })
+            if n > 0 { try! utf8::push_fmt{ &b, text = @fmt("; ") } }
+            try! utf8::push_fmt{ &b, text = @fmt("{}", p) }
         }
         io::eprintln{ &io, s = utf8::view{ b } }
         return null

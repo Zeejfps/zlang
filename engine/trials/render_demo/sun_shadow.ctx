@@ -30,7 +30,7 @@
 // forward_removal_render_demo.md 3), 0.25 degrees 1.09 %, 0.5 2.62 %, 1 5.68 %; --shadows off
 // 12.39 %.
 
-use std::{Fs, Io, alloc, heap, math as libm, slice, utf8}
+use std::{Fs, Io, alloc, heap, math as libm, slice, utf8, io}
 
 namespace shadow_scene {
     const CX: i32 = 3
@@ -230,7 +230,7 @@ namespace shadow_scene {
         let stem = if shot.len > 4 and shot[shot.len - 4..] == ".png" { shot[..shot.len - 4] } else { shot }
         let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
         defer utf8::free{ b = &b }
-        try @fmt(&b, "{}_{}.png", stem, suffix)
+        try utf8::push_fmt{ &b, text = @fmt("{}_{}.png", stem, suffix) }
         try png::save(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path = utf8::view{ b }.bytes, image = png::Image{ width, height, rgba }, alpha = false, bottom_up = false }
     }
 
@@ -335,12 +335,12 @@ namespace shadow_scene {
         let elevation = libm::asinf{ x = lit_sun.z } * 180.0 / math::PI
         let mut azimuth = libm::atan2f{ y = lit_sun.x, x = lit_sun.y } * 180.0 / math::PI
         if azimuth < 0.0 { azimuth = azimuth + 360.0 }
-        _ = @fmt(&io, "sun shadow check: sun {:.2} degrees up, azimuth {:.2} (expected picture's turned {:.2}); expected lit {:.2} %, shadowed {:.2} %, facing away {:.2} %, sky {:.2} %; {:.2} % left out (within {} pixels of an edge); {} pixels compared, {} differ ({:.4} %",
-            elevation, azimuth, skew, lit, shadowed, away, find_percent{ n = shares[SKY], of = n }, out, EDGE, compared, differ, bad)
+        io::print_fmt{ &io, text = @fmt("sun shadow check: sun {:.2} degrees up, azimuth {:.2} (expected picture's turned {:.2}); expected lit {:.2} %, shadowed {:.2} %, facing away {:.2} %, sky {:.2} %; {:.2} % left out (within {} pixels of an edge); {} pixels compared, {} differ ({:.4} %",
+            elevation, azimuth, skew, lit, shadowed, away, find_percent{ n = shares[SKY], of = n }, out, EDGE, compared, differ, bad) }
         if differ > 0 {
-            _ = @fmt(&io, ": drawn lit {}, shadowed {}, facing away {}, none of those {}, within x {}..{}, y {}..{}", drawn[LIT], drawn[SHADOWED], drawn[AWAY], drawn[OTHER], x0, x1, y0, y1)
+            io::print_fmt{ &io, text = @fmt(": drawn lit {}, shadowed {}, facing away {}, none of those {}, within x {}..{}, y {}..{}", drawn[LIT], drawn[SHADOWED], drawn[AWAY], drawn[OTHER], x0, x1, y0, y1) }
         }
-        _ = @fmt(&io, "); limits: differ 0.1 %, lit 20 %, shadowed 3 %, facing away 1 % at least, left out 15 %: {}\n", if ok { "PASS" } else { "FAIL" })
+        io::print_fmt{ &io, text = @fmt("); limits: differ 0.1 %, lit 20 %, shadowed 3 %, facing away 1 % at least, left out 15 %: {}\n", if ok { "PASS" } else { "FAIL" }) }
         return ok
     }
 }

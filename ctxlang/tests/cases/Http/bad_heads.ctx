@@ -4,17 +4,17 @@
 // Host. Another HTTP version is unsupported_version, and a field past the caller's array
 // too_many_headers.
 
-use std::{Io, http}
+use std::{Io, http, io}
 
 fn request { mut io: Io, text: []u8 } {
     let mut fields: [8]http::Header
     let mut headers = fields[..]
     match http::parse_request_head{ buffer = text, &headers } {
         ok{ value } => {
-            if let head = value { _ = @fmt(&io, "request: {} fields\n", head.headers.len) } else { _ = @fmt(&io, "request: incomplete\n") }
+            if let head = value { io::print_fmt{ &io, text = @fmt("request: {} fields\n", head.headers.len) } } else { io::print_fmt{ &io, text = @fmt("request: incomplete\n") } }
         }
-        http::malformed{ at } => { _ = @fmt(&io, "request: malformed at {}\n", at) }
-        err{ error } => { _ = @fmt(&io, "request: {}\n", error) }
+        http::malformed{ at } => { io::print_fmt{ &io, text = @fmt("request: malformed at {}\n", at) } }
+        err{ error } => { io::print_fmt{ &io, text = @fmt("request: {}\n", error) } }
     }
 }
 
@@ -23,10 +23,10 @@ fn response { mut io: Io, text: []u8 } {
     let mut headers = fields[..]
     match http::parse_response_head{ buffer = text, &headers } {
         ok{ value } => {
-            if let head = value { _ = @fmt(&io, "response: {} \"{}\"\n", head.status, head.reason) } else { _ = @fmt(&io, "response: incomplete\n") }
+            if let head = value { io::print_fmt{ &io, text = @fmt("response: {} \"{}\"\n", head.status, head.reason) } } else { io::print_fmt{ &io, text = @fmt("response: incomplete\n") } }
         }
-        http::malformed{ at } => { _ = @fmt(&io, "response: malformed at {}\n", at) }
-        err{ error } => { _ = @fmt(&io, "response: {}\n", error) }
+        http::malformed{ at } => { io::print_fmt{ &io, text = @fmt("response: malformed at {}\n", at) } }
+        err{ error } => { io::print_fmt{ &io, text = @fmt("response: {}\n", error) } }
     }
 }
 

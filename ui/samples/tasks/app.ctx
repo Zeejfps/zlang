@@ -295,7 +295,7 @@ namespace tasks {
                 }
                 ui::add_menu_separator{ &ui }
                 let done = count_done{ app }
-                _ = @fmt(&ui, "Clear {} completed", done)
+                ui::write_fmt{ &ui, text = @fmt("Clear {} completed", done) }
                 let clear = ui::take_text{ &ui }
                 if ui::add_menu_item{ &ui, label = clear, opts = ui::Opts{ id = "Clear completed", enabled = done > 0, .. } } { clear_done{ &app } }
                 ui::add_menu_separator{ &ui }
@@ -385,7 +385,7 @@ namespace tasks {
             let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::end, .. }, .. } }
             ui::add_text{ &ui, text = "Tasks", style = ui::TextStyle{ size = t.font_size * 1.6, .. }, box = ui::Box{ .. } }
             ui::add_spacer{ &ui }
-            _ = @fmt(&ui, "{} of {} done", done, app.count)
+            ui::write_fmt{ &ui, text = @fmt("{} of {} done", done, app.count) }
             let summary = ui::take_text{ &ui }
             ui::add_text{ &ui, text = summary, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
             ui::describe{ &ui, id = ui::NO_ID, role = ui::Role::label, label = "done count", value = @as(f32, done), flags = 0 }
@@ -498,18 +498,18 @@ namespace tasks {
         // The note gives room up when the bar is short (dots); the counts never do.
         let style = ui::TextStyle{ color = t.text_muted, .. }
         match app.note {
-            pasted => { _ = @fmt(&ui, "Pasted {} {}", app.note_count, if app.note_count == 1 { "task" } else { "tasks" }) }
-            else => { _ = @fmt(&ui, "{}", get_note_text{ note = app.note }) }
+            pasted => { ui::write_fmt{ &ui, text = @fmt("Pasted {} {}", app.note_count, if app.note_count == 1 { "task" } else { "tasks" }) } }
+            else => { ui::write_fmt{ &ui, text = @fmt("{}", get_note_text{ note = app.note }) } }
         }
         let note = ui::take_text{ &ui }
         ui::add_text{ &ui, text = note, style = ui::TextStyle{ color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
         ui::describe_text{ &ui, id = ui::NO_ID, role = ui::Role::label, label = "status", value = 0.0, flags = 0, text = note }
         if app.zoom != ZOOM_NORMAL {
-            _ = @fmt(&ui, "Zoom {}", ZOOM_NAMES[@as(usize, app.zoom)])
+            ui::write_fmt{ &ui, text = @fmt("Zoom {}", ZOOM_NAMES[@as(usize, app.zoom)]) }
             let zoom = ui::take_text{ &ui }
             ui::add_text{ &ui, text = zoom, style, box = ui::Box{ .. } }
         }
-        _ = @fmt(&ui, "{} {}, {} done", app.count, if app.count == 1 { "task" } else { "tasks" }, count_done{ app })
+        ui::write_fmt{ &ui, text = @fmt("{} {}, {} done", app.count, if app.count == 1 { "task" } else { "tasks" }, count_done{ app }) }
         let counts = ui::take_text{ &ui }
         ui::add_text{ &ui, text = counts, style, box = ui::Box{ .. } }
         ui::end{ &ui, scope = bar }

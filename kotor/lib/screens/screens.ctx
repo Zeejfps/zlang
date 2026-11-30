@@ -7,7 +7,7 @@
 //   screens::update{ &s, &g, &w, &dev, events, dt }     every frame: the events, then a request
 //   screens::is_open{ &s }                              a screen is up (the world stands still)
 
-use std::heap
+use std::{heap, io}
 
 namespace screens {
     // What was asked for and not yet opened (opening needs the device, which notes do not carry).
@@ -120,23 +120,23 @@ namespace screens {
     fn open_request { mut s: State, mut g: gui::Gui, mut w: world::World, mut dev: gpu::Device, r: Request } {
         if r.kind == Kind::store {
             store_panel::begin{ s = &s.store, &g, &w, &dev, merchant = r.id } iferr err{ error } {
-                _ = @fmt(&w.io, "kotor: store: {}\n", error)
+                io::print_fmt{ io = &w.io, text = @fmt("kotor: store: {}\n", error) }
             }
         } else if r.kind == Kind::galaxy {
             galaxy::begin{ s = &s.galaxy, &g, &w, &dev, planet = r.n } iferr err{ error } {
-                _ = @fmt(&w.io, "kotor: galaxy map: {}\n", error)
+                io::print_fmt{ io = &w.io, text = @fmt("kotor: galaxy map: {}\n", error) }
             }
         } else if r.kind == Kind::upgrade {
             ups::begin{ s = &s.bench, &g, &w, &dev, item = r.id } iferr err{ error } {
-                _ = @fmt(&w.io, "kotor: upgrade bench: {}\n", error)
+                io::print_fmt{ io = &w.io, text = @fmt("kotor: upgrade bench: {}\n", error) }
             }
         } else if r.kind == Kind::level_up {
             lvl::begin{ s = &s.level, &g, &w, &dev, who = r.id } iferr err{ error } {
-                _ = @fmt(&w.io, "kotor: level up: {}\n", error)
+                io::print_fmt{ io = &w.io, text = @fmt("kotor: level up: {}\n", error) }
             }
         } else if r.kind == Kind::container {
             container_panel::begin{ s = &s.container, &g, &w, &dev, placeable = r.id } iferr err{ error } {
-                _ = @fmt(&w.io, "kotor: container: {}\n", error)
+                io::print_fmt{ io = &w.io, text = @fmt("kotor: container: {}\n", error) }
                 container::close{ &w, placeable = r.id, take_all = false }
             }
         }

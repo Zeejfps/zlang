@@ -73,7 +73,7 @@ namespace modules {
         for m at n in ms {
             if m.api == check::NONE {
                 let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-                try! @fmt(&b, "`{}` is inside module `{}`, whose api.ctx isn't one of the program's files: a build adds a module's folder whole", utf8::String{ bytes = files[firsts[n]].name }, utf8::String{ bytes = m.dir })
+                try! utf8::push_fmt{ &b, text = @fmt("`{}` is inside module `{}`, whose api.ctx isn't one of the program's files: a build adds a module's folder whole", files[firsts[n]].name, m.dir) }
                 diag::error{ &diags, span = source::Span{ file = firsts[n], start = 0, end = 0 }, msg = utf8::view{ b } }
             }
         }
@@ -106,20 +106,20 @@ namespace modules {
                 if path.len == 0 {
                     try! utf8::push{ &b, s = utf8::from_literal{ "`expose` names a nested module's folder, from this api.ctx's: `expose \"gff\"`" } }
                 } else if drive::kind_of{ &fs, path = drive::join{ &heap, a = target, b = "api.ctx" } } == 1 {
-                    try! @fmt(&b, "module `{}` has none of its files in this program", p)
+                    try! utf8::push_fmt{ &b, text = @fmt("module `{}` has none of its files in this program", p.bytes) }
                 } else if drive::kind_of{ &fs, path = target } == 2 {
-                    try! @fmt(&b, "`{}` is a folder without an api.ctx: `expose` re-exports a module's api", p)
+                    try! utf8::push_fmt{ &b, text = @fmt("`{}` is a folder without an api.ctx: `expose` re-exports a module's api", p.bytes) }
                 } else {
-                    try! @fmt(&b, "there is no folder `{}` beside this api.ctx", p)
+                    try! utf8::push_fmt{ &b, text = @fmt("there is no folder `{}` beside this api.ctx", p.bytes) }
                 }
                 diag::error{ &diags, span = at, msg = utf8::view{ b } }
                 continue
             }
             if mods[n].parent != m {
                 if n == m or not inside{ mods, n, m } {
-                    try! @fmt(&b, "`{}` isn't a module nested in this one: an api.ctx exposes a module inside its own folder", p)
+                    try! utf8::push_fmt{ &b, text = @fmt("`{}` isn't a module nested in this one: an api.ctx exposes a module inside its own folder", p.bytes) }
                 } else {
-                    try! @fmt(&b, "`{}` is inside module `{}`, nested in this one: that module's api.ctx exposes it, one boundary at a time", p, utf8::String{ bytes = mods[mods[n].parent].dir })
+                    try! utf8::push_fmt{ &b, text = @fmt("`{}` is inside module `{}`, nested in this one: that module's api.ctx exposes it, one boundary at a time", p.bytes, mods[mods[n].parent].dir) }
                 }
                 diag::error{ &diags, span = at, msg = utf8::view{ b } }
                 continue
@@ -127,7 +127,7 @@ namespace modules {
             let mut twice = false
             for y in list::items{ list = out } { if y.module == n { twice = true } }
             if twice {
-                try! @fmt(&b, "module `{}` is exposed twice", p)
+                try! utf8::push_fmt{ &b, text = @fmt("module `{}` is exposed twice", p.bytes) }
                 diag::error{ &diags, span = at, msg = utf8::view{ b } }
                 continue
             }
@@ -165,20 +165,20 @@ namespace modules {
             let same = if qualified { slice::eq_bytes{ a = x.qual, b = name } } else { slice::eq_bytes{ a = x.name.text, b = name } }
             if not same { continue }
             n = n + 1
-            try! @fmt(&out, "{}: {} {}; ", s{ b = place_of{ c, at = x.name.span } }, s{ b = kind_word{ c, x } }, s{ b = x.qual })
-            if x.module == check::NONE { try! utf8::push{ b = &out, s = utf8::from_literal{ "in no module" } } } else { try! @fmt(&out, "in module `{}`", s{ b = c.modules[x.module].dir }) }
-            if x.scope == check::NONE { try! utf8::push{ b = &out, s = utf8::from_literal{ ", visible everywhere" } } } else { try! @fmt(&out, ", visible inside module `{}`", s{ b = c.modules[x.scope].dir }) }
+            try! utf8::push_fmt{ b = &out, text = @fmt("{}: {} {}; ", s{ b = place_of{ c, at = x.name.span } }.bytes, s{ b = kind_word{ c, x } }.bytes, s{ b = x.qual }.bytes) }
+            if x.module == check::NONE { try! utf8::push{ b = &out, s = utf8::from_literal{ "in no module" } } } else { try! utf8::push_fmt{ b = &out, text = @fmt("in module `{}`", s{ b = c.modules[x.module].dir }.bytes) } }
+            if x.scope == check::NONE { try! utf8::push{ b = &out, s = utf8::from_literal{ ", visible everywhere" } } } else { try! utf8::push_fmt{ b = &out, text = @fmt(", visible inside module `{}`", s{ b = c.modules[x.scope].dir }.bytes) } }
             if (x.kind == check::Kind::record or x.kind == check::Kind::sum or x.kind == check::Kind::enumeration) and x.open != x.scope {
-                try! @fmt(&out, ", opaque outside module `{}`", s{ b = c.modules[x.open].dir })
+                try! utf8::push_fmt{ b = &out, text = @fmt(", opaque outside module `{}`", s{ b = c.modules[x.open].dir }.bytes) }
             }
-            if x.api != check::NONE { try! @fmt(&out, "; declared in {}", s{ b = place_of{ c, at = check::get_decl{ c, d = x.api }.name.span } }) }
+            if x.api != check::NONE { try! utf8::push_fmt{ b = &out, text = @fmt("; declared in {}", s{ b = place_of{ c, at = check::get_decl{ c, d = x.api }.name.span } }.bytes) } }
             for a in list::items{ list = c.restates } {
                 let r = check::get_decl{ c, d = a }
-                if r.api == this { try! @fmt(&out, "; restated in {}", s{ b = place_of{ c, at = r.name.span } }) }
+                if r.api == this { try! utf8::push_fmt{ b = &out, text = @fmt("; restated in {}", s{ b = place_of{ c, at = r.name.span } }.bytes) } }
             }
             for u in list::items{ list = c.use_names } {
                 if gives{ e = u.paths, d = this } or gives{ e = u.values, d = this } {
-                    try! @fmt(&out, "; named `{}` in {} through `use {}`", s{ b = u.name }, s{ b = place_of{ c, at = u.at } }, s{ b = u.path })
+                    try! utf8::push_fmt{ b = &out, text = @fmt("; named `{}` in {} through `use {}`", s{ b = u.name }.bytes, s{ b = place_of{ c, at = u.at } }.bytes, s{ b = u.path }.bytes) }
                 }
             }
             try! utf8::push{ b = &out, s = utf8::from_literal{ "\n" } }
@@ -188,19 +188,19 @@ namespace modules {
             let same = if qualified { slice::eq_bytes{ a = u.path, b = name } } else { slice::eq_bytes{ a = u.name, b = name } }
             if not same { continue }
             n = n + 1
-            try! @fmt(&out, "{}: use {}", s{ b = place_of{ c, at = u.at } }, s{ b = u.path })
-            if u.alias { try! @fmt(&out, " as {}", s{ b = u.name }) }
-            try! @fmt(&out, "; gives `{}` to this file alone, for ", s{ b = u.name })
+            try! utf8::push_fmt{ b = &out, text = @fmt("{}: use {}", s{ b = place_of{ c, at = u.at } }.bytes, s{ b = u.path }.bytes) }
+            if u.alias { try! utf8::push_fmt{ b = &out, text = @fmt(" as {}", s{ b = u.name }.bytes) } }
+            try! utf8::push_fmt{ b = &out, text = @fmt("; gives `{}` to this file alone, for ", s{ b = u.name }.bytes) }
             let mut both = false
             for e in [u.paths, u.values] {
                 let x = e ifnull { continue }
                 if both { try! utf8::push{ b = &out, s = utf8::from_literal{ " and " } } }
                 both = true
                 match x {
-                    space{ ns } => { try! @fmt(&out, "namespace {}", s{ b = check::get_space{ c, ns }.qual }) }
+                    space{ ns } => { try! utf8::push_fmt{ b = &out, text = @fmt("namespace {}", s{ b = check::get_space{ c, ns }.qual }.bytes) } }
                     decl{ i } => {
                         let y = check::get_decl{ c, d = i }
-                        try! @fmt(&out, "{} {} ({})", s{ b = kind_word{ c, x = y } }, s{ b = y.qual }, s{ b = place_of{ c, at = y.name.span } })
+                        try! utf8::push_fmt{ b = &out, text = @fmt("{} {} ({})", s{ b = kind_word{ c, x = y } }.bytes, s{ b = y.qual }.bytes, s{ b = place_of{ c, at = y.name.span } }.bytes) }
                     }
                     else => {}
                 }
@@ -234,7 +234,7 @@ namespace modules {
         let f = c.files[at.file]
         let p = source::position{ text = f.text, lines = f.lines, offset = at.start }
         let mut b = utf8::builder{ realloc = arena::alloc, heap = c.heap }
-        try! @fmt(&b, "{}:{}:{}", s{ b = f.name }, p.line, p.col)
+        try! utf8::push_fmt{ &b, text = @fmt("{}:{}:{}", s{ b = f.name }.bytes, p.line, p.col) }
         return utf8::view{ b }.bytes
     }
 
@@ -295,7 +295,7 @@ namespace modules {
             let parts = segments{ c, qual = check::get_space{ c, ns }.qual }
             for p at i in parts {
                 indent{ &out, depth = i }
-                try! @fmt(&out, "namespace {} {{\n", s{ b = p })
+                try! utf8::push_fmt{ b = &out, text = @fmt("namespace {} {{\n", s{ b = p }.bytes) }
             }
             for x in ds {
                 if check::get_decl{ c, d = x }.ns == ns { declaration{ &out, c, d = x, depth = parts.len, &moves } }
@@ -328,15 +328,15 @@ namespace modules {
         if ks.len == 0 { return }
         for k in list::items{ list = ks } {
             let u = list::items{ list = c.use_names }[k]
-            try! @fmt(&out, "use {}", s{ b = u.path })
-            if u.alias { try! @fmt(&out, " as {}", s{ b = u.name }) }
+            try! utf8::push_fmt{ b = &out, text = @fmt("use {}", s{ b = u.path }.bytes) }
+            if u.alias { try! utf8::push_fmt{ b = &out, text = @fmt(" as {}", s{ b = u.name }.bytes) } }
             try! utf8::push{ b = &out, s = utf8::from_literal{ "\n" } }
         }
         try! utf8::push{ b = &out, s = utf8::from_literal{ "\n" } }
     }
 
     // The text of declaration d that its api.ctx takes (declaration): a fn's signature and
-    // `#write` or `#comptime`, a capability with statics or C variables its fields, or else
+    // `#comptime`, a capability with statics or C variables its fields, or else
     // the whole of it.
     fn written { c: check::Checker, d: u32 } -> []source::Span {
         let x = check::get_decl{ c, d }
@@ -500,7 +500,7 @@ namespace modules {
                     if b.bytes.len > 0 { try! list::push{ list = &adds, item = Insert{ at = @as(usize, p.ty.span.end - start), text = utf8::view{ b }.bytes } } }
                 }
                 if let te = ret {
-                    if te.k is fail{ set } and set == null and not writer{ c, d } {
+                    if te.k is fail{ set } and set == null {
                         if let written = error_set{ c, d } {
                             try! list::push{ list = &adds, item = Insert{ at = @as(usize, te.span.start - start), text = written } }
                         }
@@ -515,7 +515,7 @@ namespace modules {
             }
             cap{ name, fields, includes } => {
                 let mut b = utf8::builder{ realloc = arena::alloc, heap = c.heap }
-                try! @fmt(&b, "capability {}", s{ b = name.text })
+                try! utf8::push_fmt{ &b, text = @fmt("capability {}", s{ b = name.text }.bytes) }
                 let mut parts = list::new([]u8){ realloc = arena::alloc, heap = c.heap }
                 for inc in includes { try! list::push{ list = &parts, item = text[inc.span.start..inc.span.end] } }
                 if let fs = fields { for g in fs { if not g.stat and not g.external { try! list::push{ list = &parts, item = text[g.span.start..g.span.end] } } } }
@@ -523,12 +523,12 @@ namespace modules {
                     try! utf8::push{ &b, s = utf8::from_literal{ " { " } }
                     for p at i in list::items{ list = parts } {
                         if i > 0 { try! utf8::push{ &b, s = utf8::from_literal{ ", " } } }
-                        try! utf8::push_bytes{ &b, s = p }
+                        try! utf8::push_bytes{ &b, bytes = p }
                     }
                     try! utf8::push{ &b, s = utf8::from_literal{ " }" } }
                 }
                 indent{ &out, depth }
-                try! utf8::push_bytes{ b = &out, s = utf8::view{ b }.bytes }
+                try! utf8::push_bytes{ b = &out, bytes = utf8::view{ b }.bytes }
                 try! utf8::push{ b = &out, s = utf8::from_literal{ "\n" } }
             }
             else => {}
@@ -553,11 +553,11 @@ namespace modules {
             }
             if next == adds.len { break }
             list::items{ list = done }[next] = true
-            try! utf8::push_bytes{ &b, s = s[at..adds[next].at] }
-            try! utf8::push_bytes{ &b, s = adds[next].text }
+            try! utf8::push_bytes{ &b, bytes = s[at..adds[next].at] }
+            try! utf8::push_bytes{ &b, bytes = adds[next].text }
             at = adds[next].at
         }
-        try! utf8::push_bytes{ &b, s = s[at..] }
+        try! utf8::push_bytes{ &b, bytes = s[at..] }
         return utf8::view{ b }.bytes
     }
 
@@ -600,15 +600,10 @@ namespace modules {
         return true
     }
 
-    // Whether attribute a is `#write` or `#comptime`, which an api.ctx's fn carries.
+    // Whether attribute a is `#comptime`, which an api.ctx's fn carries.
     fn is_hook { c: check::Checker, a: syntax::Attr, ns: u32 } -> bool {
         let w = check::compiler_attr{ c, a, ns } ifnull { return false }
-        return w == check::Attribute::write or w == check::Attribute::comptime
-    }
-
-    fn writer { c: check::Checker, d: u32 } -> bool {
-        for w in list::items{ list = c.writers } { if w == d { return true } }
-        return false
+        return w == check::Attribute::comptime
     }
 
     // The errors fn d is inferred to fail with, as a contract writes them (check::written_set);
@@ -642,7 +637,7 @@ namespace modules {
             while k < drop and k < line.len and line[k] == ' ' { k = k + 1 }
             line = line[k..]
             indent{ &out, depth = if line.len == 0 { 0 } else { depth } }
-            try! utf8::push_bytes{ b = &out, s = line }
+            try! utf8::push_bytes{ b = &out, bytes = line }
             try! utf8::push{ b = &out, s = utf8::from_literal{ "\n" } }
             if end >= text.len { break }
             start = end + 1

@@ -7,7 +7,7 @@ fn show { mut io: Io, pages: []u32 } {
     let mut sum: u32 = 0
     let mut i: usize = 0
     while i < pages.len { sum = sum + pages[i]; i = i + 1 }
-    _ = @fmt(&io, "{} {}\n", pages.len, sum)
+    io::print_fmt{ &io, text = @fmt("{} {}\n", pages.len, sum) }
 }
 
 const BASE: u32 = 100
@@ -21,8 +21,8 @@ fn main { mut io: Io } {
     show{ &io, pages = table{} }
     let n = nested{}
     show{ &io, pages = n[0] }
-    _ = @fmt(&io, "{} {}\n", n.len, n[2].len)
-    _ = @fmt(&io, "{} {}\n", WORDS.len, WORDS[2])
+    io::print_fmt{ &io, text = @fmt("{} {}\n", n.len, n[2].len) }
+    io::print_fmt{ &io, text = @fmt("{} {}\n", WORDS.len, WORDS[2]) }
     show{ &io, pages = ROWS[1] }
     show{ &io, pages = pick{ c = false } }
     show{ &io, pages = try! result{} }

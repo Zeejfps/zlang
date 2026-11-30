@@ -9,7 +9,7 @@
 // A creature in stealth mode is seen and heard only when the viewer wins stealth.ctx's contests
 // (party members never hide from each other).
 
-use std::{heap, list}
+use std::{heap, list, io}
 
 namespace perception {
     const FULL_PASS_MS: u64 = 4000
@@ -102,7 +102,7 @@ namespace perception {
         if hidden and w.log.actions and ((seen and not was_seen) or (heard and not was_heard)) {
             world::prefix{ &w }
             let how = if seen and not was_seen { "sees" } else { "hears" }
-            _ = @fmt(&w.io, "stealth: {} ({}) {} {} ({}) hiding\n", v.tag, viewer, how, t.tag, target)
+            io::print_fmt{ io = &w.io, text = @fmt("stealth: {} ({}) {} {} ({}) hiding\n", v.tag, viewer, how, t.tag, target) }
         }
         let mut e = events::script_event{ kind = events::PERCEPTION, object = target }
         e.ints[0] = change

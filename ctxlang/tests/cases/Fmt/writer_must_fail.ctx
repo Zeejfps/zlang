@@ -6,6 +6,6 @@ fn main { mut io: Io } {
     let mut mem: [4096]u8
     let mut heap = arena::new{ buf = mem[..] }
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-_ = @fmt(&b, "{}", w{ _ })  //~ error at 21: @fmt has no writer of &fn{ mut b: std::utf8::Builder(std::arena::Arena) } -> bool to std::utf8::Builder(std::arena::Arena)
+_ = utf8::push_fmt{ &b, text = @fmt("{}", w{ _ }) }  //~ error at 44: a function in a hole is a writer, which @fmt calls with its put: a `fmt::Writer(E)` with E = error(std::alloc::out_of_memory), and this is &fn{ mut b: std::utf8::Builder(std::arena::Arena) } -> bool
     io::println{ &io, s = utf8::view{ b } }
 }

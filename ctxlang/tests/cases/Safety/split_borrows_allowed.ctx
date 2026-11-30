@@ -52,7 +52,7 @@ fn at_n { mut e: E, mut xs: L } -> *mut i32 {
 fn top { mut e: E } { add{ &e, xs = &e.list } }
 
 fn show { mut io: Io, e: E } {
-    _ = @fmt(&io, "{} {} {} {} {} {} {}\n", e.n, e.list.len, e.list.cap, e.arr[1], e.sub.a, e.sub.l.len, e.sub.l.cap)
+    io::print_fmt{ &io, text = @fmt("{} {} {} {} {} {} {}\n", e.n, e.list.len, e.list.cap, e.arr[1], e.sub.a, e.sub.l.len, e.sub.l.cap) }
 }
 
 fn main { mut io: Io } {

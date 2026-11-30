@@ -10,7 +10,7 @@
 //| nested 1 s inside 0: deadline passed
 //| after: ok
 
-use std::{Io, Threads, task}
+use std::{Io, Threads, task, io}
 
 const ONE_SECOND: u64 = 1000000000
 
@@ -33,14 +33,14 @@ fn nested { mut threads: Threads, inner: u64, mut first: !, mut then: ! } -> ! {
 }
 
 fn main { mut io: Io, mut threads: Threads } {
-    _ = @fmt(&io, "0: {}\n", name{ r = task::run_within{ cancel = &threads, nanoseconds = 0, run = look{ &threads, _ } } })
-    _ = @fmt(&io, "1 s: {}\n", name{ r = task::run_within{ cancel = &threads, nanoseconds = ONE_SECOND, run = look{ &threads, _ } } })
+    io::print_fmt{ &io, text = @fmt("0: {}\n", name{ r = task::run_within{ cancel = &threads, nanoseconds = 0, run = look{ &threads, _ } } }) }
+    io::print_fmt{ &io, text = @fmt("1 s: {}\n", name{ r = task::run_within{ cancel = &threads, nanoseconds = ONE_SECOND, run = look{ &threads, _ } } }) }
     let mut first: ! = task::out_of_resources
     let mut then: ! = task::out_of_resources
     _ = task::run_within{ cancel = &threads, nanoseconds = ONE_SECOND, run = nested{ &threads, inner = 0, &first, &then, _ } }
-    _ = @fmt(&io, "nested 0 inside 1 s: {}\n", name{ r = first })
-    _ = @fmt(&io, "then the outer 1 s: {}\n", name{ r = then })
+    io::print_fmt{ &io, text = @fmt("nested 0 inside 1 s: {}\n", name{ r = first }) }
+    io::print_fmt{ &io, text = @fmt("then the outer 1 s: {}\n", name{ r = then }) }
     _ = task::run_within{ cancel = &threads, nanoseconds = 0, run = nested{ &threads, inner = ONE_SECOND, &first, &then, _ } }
-    _ = @fmt(&io, "nested 1 s inside 0: {}\n", name{ r = first })
-    _ = @fmt(&io, "after: {}\n", name{ r = look{ &threads } })
+    io::print_fmt{ &io, text = @fmt("nested 1 s inside 0: {}\n", name{ r = first }) }
+    io::print_fmt{ &io, text = @fmt("after: {}\n", name{ r = look{ &threads } }) }
 }

@@ -1,7 +1,7 @@
-// In any @fmt, to any sink: the parts' writers' errors join the @fmt's set, so this
-// match lists all of them.
+// In any @fmt, to any sink, an error's payload is written as derived text (§13, Formatting,
+// rule 11), while a value outside an error needs a writer named at its hole (rule 7).
 
-use std::Io
+use std::{Io, io}
 
 struct Point { x: i32, y: i32 }
 struct Empty {}
@@ -9,4 +9,4 @@ struct Line { a: Point, b: Point, tag: Tag }
 type Meters = distinct f32
 enum Tag: u8 { thin, thick = 7 }
 union Shape { none, dot{}, circle{ r: f64, at: Point } }
-fn main { mut io: Io } { _ = @fmt(&io, "{}", Point{ x = 1, y = 2 }) }  //~ error at 51: @fmt has no writer of Point to Io
+fn main { mut io: Io } { io::print_fmt{ &io, text = @fmt("{}", Point{ x = 1, y = 2 }) } }  //~ error at 69: @fmt doesn't write a Point itself: name a writer of it in the hole, a fn of a put and the value bound to it, or write `{:?}` for its derived text

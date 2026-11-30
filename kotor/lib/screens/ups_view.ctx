@@ -9,7 +9,7 @@
 // `neutral`. Armour is shown as the body of appearance row 137 its body variation picks, in its
 // texture. The view is drawn over 3D_MODEL_LS for a lightsaber and 3D_MODEL for the others.
 
-use std::{alloc, arena, ascii, heap, slice}
+use std::{alloc, arena, ascii, heap, slice, io}
 
 namespace ups {
     const VIEW_MODELS_MEMORY: usize = 16777216
@@ -150,7 +150,7 @@ namespace ups {
             animation = if hook >= 0 { "rotate" } else { "" }, warm_up = 0.0,
         }
         let mut rig = made iferr err{ error } {
-            _ = @fmt(&w.io, "kotor: upgrade bench: item view: {}\n", error)
+            io::print_fmt{ io = &w.io, text = @fmt("kotor: upgrade bench: item view: {}\n", error) }
             drop_parts{ heap, mem, keep, models, smem, ar }
             return null
         }
@@ -161,13 +161,13 @@ namespace ups {
             fs = &w.fs, &dev, heap = ar, rm = w.rm.*, models, mats = g.cache,
             name = n.model[..n.model_len], body_texture = n.texture[..n.texture_len], animation = anim, parent = null,
         } iferr err{ error } {
-            _ = @fmt(&w.io, "kotor: upgrade bench: item view: {}\n", error)
+            io::print_fmt{ io = &w.io, text = @fmt("kotor: upgrade bench: item view: {}\n", error) }
             null
         }
         if w.log.actions {
             let held: []u8 = if hook >= 0 { rotate[..rotate_len] } else { "turned by the panel" }
             let shown = if part != null { "shown" } else { "no model" }
-            _ = @fmt(&w.io, "upgrade bench: item view {} on {} ({}), {}\n", n.model[..n.model_len], camera[..camera_len], held, shown)
+            io::print_fmt{ io = &w.io, text = @fmt("upgrade bench: item view {} on {} ({}), {}\n", n.model[..n.model_len], camera[..camera_len], held, shown) }
         }
         return alloc::new(View, heap::Heap){ realloc = heap::alloc, heap, value = View{
             heap, mem, keep, models, smem, arena = ar, rig, part, hook, roll = 0.0, item = s.item,

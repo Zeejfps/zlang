@@ -1,6 +1,9 @@
 // The lighter-weight speech paths (docs/re/dialogue.md section 10): the one-liner that plays an
 // entry as a bark bubble, BarkString, and SpeakString. They post `bark` notes; dlgview shows the
 // bubble, plays the sound and moves the mouth.
+
+use std::io
+
 namespace dlg {
     // A bark of the node's text and sound from `speaker` (PlayOneLiner, 10.1).
     fn post_bark { mut w: world::World, speaker: u32, strref: u32, text: []u8, sound: resref::ResRef } {
@@ -8,7 +11,7 @@ namespace dlg {
         outbox::post{ out = &w.out, note = outbox::Note::bark{ speaker, strref, text = kept, sound } }
         if w.log.dialog {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "dialog bark {} \"{}\" sound={}\n", speaker, log_text{ w = &w, text }, sound)
+            io::print_fmt{ io = &w.io, text = @fmt("dialog bark {} \"{}\" sound={}\n", speaker, log_text{ w = &w, text }, resref::write{ r = sound, _ }) }
         }
     }
 
@@ -30,7 +33,7 @@ namespace dlg {
         }
         if w.log.dialog {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "dialog one-liner entry {}\n", entry)
+            io::print_fmt{ io = &w.io, text = @fmt("dialog one-liner entry {}\n", entry) }
         }
         apply_quest{ &w, n }
         run_script{ &w, &vm, name = n.script, what = "entry" }
@@ -52,7 +55,7 @@ namespace dlg {
         run_script{ &w, &vm, name = w.conversation.d.abort_script, what = "abort" }
         if w.log.dialog {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "dialog end {} (one-liner)\n", w.conversation.name)
+            io::print_fmt{ io = &w.io, text = @fmt("dialog end {} (one-liner)\n", resref::write{ r = w.conversation.name, _ }) }
         }
         clear{ &w, normal = true }
     }

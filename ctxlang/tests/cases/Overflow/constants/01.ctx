@@ -1,8 +1,8 @@
 
-use std::Io
+use std::{Io, io}
 
 const BIG: i64 = 9223372036854775807 + 1 ifoverflow -1
-fn main { mut io: Io } { _ = @fmt(&io, "{}\n", BIG) }
+fn main { mut io: Io } { io::print_fmt{ &io, text = @fmt("{}\n", BIG) } }
 
 //# stdout:
 //| -1

@@ -43,7 +43,7 @@ namespace notices {
         let mut i: usize = 0
         while i < template.len {
             if i + 9 <= template.len and slice::eq_bytes{ a = template[i..i + 9], b = "<CUSTOM0>" } {
-                _ = @fmt(&b, "{}", value)
+                _ = utf8::push_fmt{ &b, text = @fmt("{}", value) }
                 i = i + 9
                 continue
             }
@@ -81,7 +81,7 @@ namespace notices {
         if amount <= 0 { return }
         let mut b = utf8::Builder(heap::Heap){ bytes = list::new(u8, heap::Heap){ realloc = heap::alloc, heap = w.heap } }
         defer list::free{ list = &b.bytes }
-        _ = @fmt(&b, "{}", amount)
+        _ = utf8::push_fmt{ &b, text = @fmt("{}", amount) }
         say_with{ &w, strref = 42438, value = utf8::view{ b }.bytes }
         if icon { summary{ &w, kind = SUMMARY_XP, value = amount } }
     }
@@ -92,7 +92,7 @@ namespace notices {
         if n == 0 or not is_party{ w = &w, id = who } { return }
         let mut b = utf8::Builder(heap::Heap){ bytes = list::new(u8, heap::Heap){ realloc = heap::alloc, heap = w.heap } }
         defer list::free{ list = &b.bytes }
-        _ = @fmt(&b, "{}", if n < 0 { -n } else { n })
+        _ = utf8::push_fmt{ &b, text = @fmt("{}", if n < 0 { -n } else { n }) }
         say_with{ &w, strref = if n > 0 { 1493 } else { 1494 }, value = utf8::view{ b }.bytes }
     }
 }

@@ -3,21 +3,21 @@
 // line are skipped; values lose the spaces and tabs around them. A later HTTP/1.x is 1.1. A
 // head is null until its empty line has arrived.
 
-use std::{Io, http}
+use std::{Io, http, io}
 
 fn show { mut io: Io, text: []u8 } {
     let mut fields: [8]http::Header
     let mut headers = fields[..]
     let r = http::parse_request_head{ buffer = text, &headers } iferr err{ error } {
-        _ = @fmt(&io, "{}\n", error)
+        io::print_fmt{ &io, text = @fmt("{}\n", error) }
         return
     }
     let head = r ifnull {
-        _ = @fmt(&io, "incomplete\n")
+        io::print_fmt{ &io, text = @fmt("incomplete\n") }
         return
     }
-    _ = @fmt(&io, "{} \"{}\" {} size={} of {}\n", head.method, head.target, head.version, head.size, text.len)
-    for h in head.headers { _ = @fmt(&io, "  \"{}\" = \"{}\"\n", h.name, h.value) }
+    io::print_fmt{ &io, text = @fmt("{} \"{}\" {} size={} of {}\n", head.method, head.target, head.version, head.size, text.len) }
+    for h in head.headers { io::print_fmt{ &io, text = @fmt("  \"{}\" = \"{}\"\n", h.name, h.value) } }
 }
 
 fn main { mut io: Io } {

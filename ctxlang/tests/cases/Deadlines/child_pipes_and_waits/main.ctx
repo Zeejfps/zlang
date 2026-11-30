@@ -5,12 +5,12 @@ const LOTS: usize = 1048576
 
 fn show(T) { mut io: Io, r: !T, what: []u8 } {
     match r {
-        ok => { _ = @fmt(&io, "{}: ok\n", what) }
+        ok => { io::print_fmt{ &io, text = @fmt("{}: ok\n", what) } }
         err{ error } => {
             match error {
-                task::deadline_passed => { _ = @fmt(&io, "{}: deadline passed\n", what) }
-                task::cancelled => { _ = @fmt(&io, "{}: cancelled\n", what) }
-                else => { _ = @fmt(&io, "{}: failed\n", what) }
+                task::deadline_passed => { io::print_fmt{ &io, text = @fmt("{}: deadline passed\n", what) } }
+                task::cancelled => { io::print_fmt{ &io, text = @fmt("{}: cancelled\n", what) } }
+                else => { io::print_fmt{ &io, text = @fmt("{}: failed\n", what) } }
             }
         }
     }
@@ -57,7 +57,7 @@ fn main { mut io: Io, mut proc: Proc, mut mem: Mem, args: Args } -> i32 {
         if got == 0 { break }
         n = n + got
     }
-    _ = @fmt(&io, "read again: {}\n", buf[..n])
+    io::print_fmt{ &io, text = @fmt("read again: {}\n", buf[..n]) }
     _ = proc::wait{ &proc, child = &upper } iferr { return 2 }
 
     // A write to a child that doesn't read, a wait and a wait_for for one that sleeps.

@@ -8,7 +8,7 @@
 // (mount and unmount every module, checking the heap returns to where it was). Without --only,
 // all of them. -v prints a line for every failure and more detail. Exits 1 if anything failed.
 
-use std::{Args, Fs, Io, Mem, alloc, arena, crc32, heap, io, mem, slice, utf8}
+use std::{Args, Fs, Io, Mem, alloc, arena, crc32, heap, io, mem, slice, utf8, fmt}
 
 const DEFAULT_GAME: []u8 = "F:/Steam/steamapps/common/swkotor"
 
@@ -51,18 +51,18 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
             want = wanted{ opts, st, _ },
             visit = visit{ &io, st, &scratch, opts, _ },
         } iferr err{ error } {
-            _ = @fmt(&io, "fmtcheck: walking the install failed: {}\n", error)
+            io::print_fmt{ &io, text = @fmt("fmtcheck: walking the install failed: {}\n", error) }
             io::flush{ &io }
             return 1
         }
-        _ = @fmt(&io, "corpus: {} archives, {} resource copies, {} read ({} bytes)\n",
-            totals.archives, totals.copies, totals.visited, totals.bytes)
+        io::print_fmt{ &io, text = @fmt("corpus: {} archives, {} resource copies, {} read ({} bytes)\n",
+            totals.archives, totals.copies, totals.visited, totals.bytes) }
     }
     if opts.census { report_census{ &io, st } }
     if opts.twoda {
         let t = st.twoda
-        _ = @fmt(&io, "2da: {} copies, {} parsed, {} failures; {} cells; {} with NUL separators; {} with no rows; content sum {}\n",
-            t.copies, t.copies - t.failed, t.failed, t.cells, t.nul_separated, t.empty, out::hex{ n = t.sum, _ })
+        io::print_fmt{ &io, text = @fmt("2da: {} copies, {} parsed, {} failures; {} cells; {} with NUL separators; {} with no rows; content sum {}\n",
+            t.copies, t.copies - t.failed, t.failed, t.cells, t.nul_separated, t.empty, out::hex{ n = t.sum, _ }) }
         failures = failures + t.failed
     }
     if opts.gff { failures = failures + gff_check::report{ &io, st = st.gff, verbose = opts.verbose } }
@@ -72,7 +72,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
     }
     if opts.res { failures = failures + check_modules{ &io, &fs, &h, game = opts.game, verbose = opts.verbose } }
     if opts.erf { failures = failures + archive_check::run{ &io, &fs, &h, game = opts.game, verbose = opts.verbose } }
-    _ = @fmt(&io, "fmtcheck: {} failures\n", failures)
+    io::print_fmt{ &io, text = @fmt("fmtcheck: {} failures\n", failures) }
     io::flush{ &io }
     return if failures == 0 { 0 } else { 1 }
 }
@@ -98,7 +98,7 @@ fn parse_args { mut io: Io, args: Args } -> Options {
             else if slice::eq_bytes{ a = f, b = "res" } { o.res = true }
             else if slice::eq_bytes{ a = f, b = "erf" } { o.erf = true }
             else {
-                _ = @fmt(&io, "fmtcheck: unknown format {}\n", f)
+                io::print_fmt{ &io, text = @fmt("fmtcheck: unknown format {}\n", f) }
                 o.bad = true
             }
             i = i + 2
@@ -109,7 +109,7 @@ fn parse_args { mut io: Io, args: Args } -> Options {
             i = i + 1
             continue
         }
-        _ = @fmt(&io, "fmtcheck: unknown option {}\n", a)
+        io::print_fmt{ &io, text = @fmt("fmtcheck: unknown option {}\n", a) }
         o.bad = true
         i = i + 1
     }
@@ -147,7 +147,7 @@ fn visit { mut io: Io, st: *mut Stats, mut scratch: arena::Arena, opts: Options,
 }
 
 fn report_census { mut io: Io, st: *Stats } {
-    _ = @fmt(&io, "census: copies by type\n")
+    io::print_fmt{ &io, text = @fmt("census: copies by type\n") }
     let mut total: u64 = 0
     let mut types: u32 = 0
     let mut id: usize = 0
@@ -155,20 +155,20 @@ fn report_census { mut io: Io, st: *Stats } {
         let n = st.census[id]
         if n > 0 {
             let ext = restype::ext_of_id{ id = @trunc(u16, id) } ifnull "?"
-            _ = @fmt(&io, "  {} {}\t{}\n", id, ext, n)
+            io::print_fmt{ &io, text = @fmt("  {} {}\t{}\n", id, ext, n) }
             total = total + n
             types = types + 1
         }
         id = id + 1
     }
-    _ = @fmt(&io, "census: {} types, {} copies\n", types, total)
+    io::print_fmt{ &io, text = @fmt("census: {} types, {} copies\n", types, total) }
 }
 
 fn check_twoda { mut io: Io, t: *mut Twoda, mut scratch: arena::Arena, copy: corpus::Copy, data: []u8, verbose: bool } {
     t.copies = t.copies + 1
     let table = twoda::parse{ data, realloc = arena::alloc, heap = &scratch } iferr err{ error } {
         t.failed = t.failed + 1
-        _ = @fmt(&io, "2da FAIL {}: {}\n", copy, error)
+        io::print_fmt{ &io, text = @fmt("2da FAIL {}: {}\n", fmtout::put_copy{ c = copy, _ }, error) }
         return
     }
     t.cells = t.cells + table.cells.len
@@ -209,12 +209,12 @@ fn check_twoda { mut io: Io, t: *mut Twoda, mut scratch: arena::Arena, copy: cor
 // module changes). This program has one thread, so the process-wide count is this work's.
 fn check_modules { mut io: Io, mut fs: Fs, mut h: heap::Heap, game: []u8, verbose: bool } -> u64 {
     let mut rm = res::open{ &fs, heap = &h, game } iferr err{ error } {
-        _ = @fmt(&io, "res FAIL: open: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("res FAIL: open: {}\n", error) }
         return 1
     }
     defer res::close{ &fs, &rm }
     let names = corpus::list_dir{ &fs, h = &h, dir = rm.dirs.modules } iferr err{ error } {
-        _ = @fmt(&io, "res FAIL: listing modules: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("res FAIL: listing modules: {}\n", error) }
         return 1
     }
     defer corpus::free_names{ h = &h, names }
@@ -230,13 +230,13 @@ fn check_modules { mut io: Io, mut fs: Fs, mut h: heap::Heap, game: []u8, verbos
         if not ci::ends_with{ s = n, suffix = ".rim" } or ci::ends_with{ s = n, suffix = "_s.rim" } { continue }
         let name = n[..n.len - 4]
         res::mount_module{ &fs, &rm, name, save = "" } iferr err{ error } {
-            _ = @fmt(&io, "res FAIL: mount {}: {}\n", name, error)
+            io::print_fmt{ &io, text = @fmt("res FAIL: mount {}: {}\n", name, error) }
             failed = failed + 1
             continue
         }
         mounted = mounted + 1
         if res::find{ rm, name = "module", kind = restype::Type::ifo } == null {
-            _ = @fmt(&io, "res FAIL: {} has no module.ifo\n", name)
+            io::print_fmt{ &io, text = @fmt("res FAIL: {} has no module.ifo\n", name) }
             failed = failed + 1
         }
         res::unmount_module{ &fs, &rm }
@@ -244,20 +244,19 @@ fn check_modules { mut io: Io, mut fs: Fs, mut h: heap::Heap, game: []u8, verbos
         let expected = base ifnull live
         base = expected
         if live != expected {
-            _ = @fmt(&io, "res FAIL: {} left the heap at {} bytes, not {}\n", name, live, expected)
+            io::print_fmt{ &io, text = @fmt("res FAIL: {} left the heap at {} bytes, not {}\n", name, live, expected) }
             failed = failed + 1
         }
     }
     let counts = heap::count_live{ mem = h.mem }
-    _ = @fmt(&io, "res: {} modules mounted and unmounted, {} failures; heap {} bytes live, peak {}\n", mounted, failed, counts.bytes, counts.peak)
+    io::print_fmt{ &io, text = @fmt("res: {} modules mounted and unmounted, {} failures; heap {} bytes live, peak {}\n", mounted, failed, counts.bytes, counts.peak) }
     return failed
 }
 
 namespace fmtout {
-    // A copy, for messages: name.ext in path[:inner].
-    #write
-    fn put_copy { mut io: Io, c: corpus::Copy } {
-        _ = @fmt(&io, "{}.{} in {}", c.name, restype::ext_of_id{ id = c.kind } ifnull "?", c.path)
-        if c.inner.len > 0 { _ = @fmt(&io, ":{}", c.inner) }
+    // A copy, for messages: name.ext in path[:inner]. A writer: `fmtout::put_copy{ c, _ }`.
+    fn put_copy(E: error) { put: fmt::Put(E), c: corpus::Copy } -> E! {
+        try @fmt(put, "{}.{} in {}", resref::write{ r = c.name, _ }, restype::ext_of_id{ id = c.kind } ifnull "?", c.path)
+        if c.inner.len > 0 { try @fmt(put, ":{}", c.inner) }
     }
 }

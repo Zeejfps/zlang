@@ -1,6 +1,9 @@
 // Routines: changing modules, the module's identity, and the parts of the game that have no
 // system behind them yet (journal, galaxy map, autosave, party selection): those pop their
 // arguments, say what they were asked under `--log scripts`, and return the neutral value.
+
+use std::io
+
 namespace rt_mod {
     fn run { mut w: world::World, mut vm: nwvm::Vm, routine: u16, argc: u8 } -> !bool {
         if routine == nwscript::StartNewModule { try start_new_module{ &w, &vm, argc } }
@@ -62,7 +65,7 @@ namespace rt_mod {
         w.transition = t
         if w.log.module {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "StartNewModule {} at {}\n", name, waypoint)
+            io::print_fmt{ io = &w.io, text = @fmt("StartNewModule {} at {}\n", name, waypoint) }
         }
     }
 
@@ -98,7 +101,7 @@ namespace rt_mod {
         let changed = rt_misc::set_quest_state{ &w, tag = plot, state, allow_lower = allow_lower != 0, xp_icon = false }
         if w.log.scripts {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "journal: {} -> state {} ({})\n", plot, state, changed)
+            io::print_fmt{ io = &w.io, text = @fmt("journal: {} -> state {} ({})\n", plot, state, changed) }
         }
     }
 
@@ -108,7 +111,7 @@ namespace rt_mod {
         journal::remove{ j = &w.journal, tag = plot }
         if w.log.scripts {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "journal: {} removed\n", plot)
+            io::print_fmt{ io = &w.io, text = @fmt("journal: {} removed\n", plot) }
         }
     }
 

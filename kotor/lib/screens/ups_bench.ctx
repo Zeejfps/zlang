@@ -1,13 +1,13 @@
 // The bench panels: opening, the category and item lists, and the slots of one item.
 
-use std::{heap, list, slice, utf8}
+use std::{heap, list, slice, utf8, io}
 
 namespace ups {
     const CAT_TAGS: [_][]u8 = ["BTN_LIGHTSABER", "BTN_RANGED", "BTN_MELEE", "BTN_ARMOR"]
     const CAT_ICON_LABELS: [_][]u8 = ["LBL_LSABER", "LBL_RANGED", "LBL_MELEE", "LBL_ARMOR"]
 
     fn report { mut w: world::World, text: []u8 } {
-        _ = @fmt(&w.io, "kotor: upgrade bench: {}\n", text)
+        io::print_fmt{ io = &w.io, text = @fmt("kotor: upgrade bench: {}\n", text) }
     }
 
     // ---- opening and closing
@@ -144,7 +144,7 @@ namespace ups {
         if resref::is_empty{ r = w.party.templates[n] } { return obj::INVALID }
         let mut blueprint = w.party.templates[n]
         let made = tmpl::spawn{ &w, kind = obj::Kind::creature, template = resref::bytes{ r = &blueprint }, position = math::vec3::zero{}, orientation = math::Vec3{ x = 0.0, y = 1.0, z = 0.0 } } iferr err{ error } {
-            _ = @fmt(&w.io, "kotor: upgrade bench: companion {}: {}\n", n, error)
+            io::print_fmt{ io = &w.io, text = @fmt("kotor: upgrade bench: companion {}: {}\n", n, error) }
             return obj::INVALID
         }
         return made
@@ -159,7 +159,7 @@ namespace ups {
             s.borrowed[n] = obj::INVALID
             if world::is_valid{ w = &w, id } {
                 w.party.npcs[n] = id
-                save::save_npc{ &w, slot = n } iferr err{ error } { _ = @fmt(&w.io, "kotor: upgrade bench: {}\n", error) }
+                save::save_npc{ &w, slot = n } iferr err{ error } { io::print_fmt{ io = &w.io, text = @fmt("kotor: upgrade bench: {}\n", error) } }
                 w.party.npcs[n] = obj::INVALID
                 drop_creature{ &w, id }
             }

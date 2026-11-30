@@ -4,7 +4,7 @@
 // in a module state's GIT) are read through rules::read_creature, their equipped items are put on
 // with rules::equip, and our totals are compared with the saved ones.
 
-use std::{Fs, Io, alloc, arena, heap, slice}
+use std::{Fs, Io, alloc, arena, heap, slice, io}
 
 namespace check {
     struct SavedStats {
@@ -33,7 +33,7 @@ namespace check {
     fn mismatch { mut io: Io, mut st: SavedStats, copy: corpus::Copy, tag: []u8, field: []u8, got: i32, want: i32 } {
         if st.printed < 40 {
             st.printed = st.printed + 1
-            _ = @fmt(&io, "saved: {} {} in {}: computed {} saved {}\n", tag, field, copy.name, got, want)
+            io::print_fmt{ &io, text = @fmt("saved: {} {} in {}: computed {} saved {}\n", tag, field, resref::write{ r = copy.name, _ }, got, want) }
         }
     }
 
@@ -154,11 +154,11 @@ namespace check {
             fail{ &io, &r, name = "saved: walking the install failed", detail = 0 }
             return
         }
-        _ = @fmt(&io, "saved: {} creatures in saves, {} compared ({} skipped for saved effects)\n", st.creatures, st.compared, st.with_effects)
-        _ = @fmt(&io, "saved: wrong: fortitude {} reflex {} will {} max HP {} max FP {} armour class {}\n",
-            st.fort_wrong, st.reflex_wrong, st.will_wrong, st.hp_wrong, st.fp_wrong, st.ac_wrong)
-        _ = @fmt(&io, "saved: combat info wrong: attacks {} attack modifier {} threat width {} multiplier {} weapon dice {} force resistance {}\n",
-            st.attacks_wrong, st.attack_mod_wrong, st.crit_wrong, st.mult_wrong, st.dice_wrong, st.resist_wrong)
+        io::print_fmt{ &io, text = @fmt("saved: {} creatures in saves, {} compared ({} skipped for saved effects)\n", st.creatures, st.compared, st.with_effects) }
+        io::print_fmt{ &io, text = @fmt("saved: wrong: fortitude {} reflex {} will {} max HP {} max FP {} armour class {}\n",
+            st.fort_wrong, st.reflex_wrong, st.will_wrong, st.hp_wrong, st.fp_wrong, st.ac_wrong) }
+        io::print_fmt{ &io, text = @fmt("saved: combat info wrong: attacks {} attack modifier {} threat width {} multiplier {} weapon dice {} force resistance {}\n",
+            st.attacks_wrong, st.attack_mod_wrong, st.crit_wrong, st.mult_wrong, st.dice_wrong, st.resist_wrong) }
         expect_eq{ &io, &r, name = "saved: computed totals differing from the saved ones", got = @as(i64, st.fort_wrong + st.reflex_wrong + st.will_wrong + st.hp_wrong + st.fp_wrong + st.ac_wrong + st.attacks_wrong + st.attack_mod_wrong + st.crit_wrong + st.mult_wrong + st.dice_wrong + st.resist_wrong), want = 0 }
     }
 }

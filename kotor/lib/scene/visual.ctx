@@ -5,7 +5,7 @@
 // internal animation id (animname) picks the body's animation; a door's state picks
 // opening1/opened1/closing1/closed.
 
-use std::{ascii, list, map, slice}
+use std::{ascii, list, map, slice, io}
 
 namespace visual {
     error no_model{ name: []u8 }
@@ -196,7 +196,7 @@ namespace visual {
         if body_name.len == 0 { return null }
         let body_loaded = try scene::load_model{ &sc, &w, &dev, name = body_name, body_texture = texture[..texture_len], envmap, hide_null = false } ifnull {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "creature {} ({}): no model {}\n", o.id, o.tag, body_name)
+            io::print_fmt{ io = &w.io, text = @fmt("creature {} ({}): no model {}\n", o.id, o.tag, body_name) }
             return null
         }
         let body = try scene::add_part{ &sc, loaded = body_loaded, parent = -1, hook = "" }
@@ -283,7 +283,7 @@ namespace visual {
             }
         }
         world::prefix{ &w }
-        _ = @fmt(&w.io, "gait {} anim {} speed {} rate {} cycle {} s feet {} ground {} cycles/s at {} {} lead {} m/s {} m smooth {}\n", o.tag, o.animation, c.speed, rate, len, if len > 0.0 { rate / len } else { 0.0 }, ground, o.position.x, o.position.y, lead_speed, lead_dist, c.follow_speed)
+        io::print_fmt{ io = &w.io, text = @fmt("gait {} anim {} speed {} rate {} cycle {} s feet {} ground {} cycles/s at {} {} lead {} m/s {} m smooth {}\n", o.tag, o.animation, c.speed, rate, len, if len > 0.0 { rate / len } else { 0.0 }, ground, o.position.x, o.position.y, lead_speed, lead_dist, c.follow_speed) }
     }
 
     // The playback rate of animation `name` on a creature: its anim_speed, or for a walk or run cycle the cycles
@@ -473,7 +473,7 @@ namespace visual {
         if w.log.objects {
             let sep = if via.len > 0 { " then " } else { "" }
             world::prefix{ &w }
-            _ = @fmt(&w.io, "placeable {} {} plays {}{}{}\n", o.id, o.tag, via, sep, name)
+            io::print_fmt{ io = &w.io, text = @fmt("placeable {} {} plays {}{}{}\n", o.id, o.tag, via, sep, name) }
         }
         let looping = animname::loops{ id = anim } or anim == container::ANIM_OPEN or anim == container::ANIM_CLOSE or anim == ANIM_ON or anim == ANIM_OFF
         let lid = anim == container::ANIM_OPEN or from == container::ANIM_OPEN

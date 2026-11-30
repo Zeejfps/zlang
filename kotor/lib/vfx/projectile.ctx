@@ -2,6 +2,9 @@
 // client (0x00650b90) puts spells.2da's ProjModel at the thrower's node for ProjSpwnPoint and sends it to
 // the point on the path ProjType names, over the flight time the server reckoned; it is gone when the time
 // is up, and the impact script's own visual (the explosion) comes then.
+
+use std::io
+
 namespace vfx {
     // Gravity on a falling leg (m/s^2, 0x006d33c0's -9.81 for a leg of kind 2).
     const GRAVITY: f32 = 9.81
@@ -86,7 +89,7 @@ namespace vfx {
         }
         if w.log.combat {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "grenade path: {} legs, ground {} {} {}, target z {}\n", f.leg_count, f.legs[0].z, f.legs[1].z, f.legs[2].z, to.z)
+            io::print_fmt{ io = &w.io, text = @fmt("grenade path: {} legs, ground {} {} {}, target z {}\n", f.leg_count, f.legs[0].z, f.legs[1].z, f.legs[2].z, to.z) }
         }
         let flat = math::Vec3{ x = span.x, y = span.y, z = 0.0 }
         if math::vec3::length_sq{ v = flat } > 0.0001 { f.dir = math::vec3::normalize{ v = flat } }

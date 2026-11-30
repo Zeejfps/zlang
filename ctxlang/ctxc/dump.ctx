@@ -967,7 +967,7 @@ namespace decls {
                 let f = c.files[v.at.file]
                 let a = source::position{ text = f.text, lines = f.lines, offset = xs[i].from }
                 let b = source::position{ text = f.text, lines = f.lines, offset = xs[i].to }
-                try! @fmt(&out, "live {} {} {}:{}:{}-{}:{}\n", check::str{ s = v.name }, check::tstr{ c, t = v.ty }, check::str{ s = f.name }, a.line, a.col, b.line, b.col)
+                try! utf8::push_fmt{ b = &out, text = @fmt("live {} {} {}:{}:{}-{}:{}\n", v.name, check::tstr{ c, t = v.ty }.bytes, f.name, a.line, a.col, b.line, b.col) }
             }
             i = i + 1
         }
@@ -975,11 +975,11 @@ namespace decls {
 
     fn diagnostic { mut out: Out, c: check::Checker, d: diag::Diag } {
         if d.span.file == check::NO_FILE {
-            try! @fmt(&out, "error :1:1 ")
+            try! utf8::push_fmt{ b = &out, text = @fmt("error :1:1 ") }
         } else {
             let f = c.files[d.span.file]
             let p = source::position{ text = f.text, lines = f.lines, offset = d.span.start }
-            try! @fmt(&out, "error {}:{}:{} ", check::str{ s = f.name }, p.line, p.col)
+            try! utf8::push_fmt{ b = &out, text = @fmt("error {}:{}:{} ", f.name, p.line, p.col) }
         }
         let mut k: usize = 0
         while k < d.msg.bytes.len {
@@ -999,7 +999,7 @@ namespace decls {
                 space{ decls } => {
                     let ns = map::get{ m = c.space_of, key }
                     if ns != null {
-                        try! @fmt(&out, "namespace {}\n", check::str{ s = check::get_space{ c, ns }.qual })
+                        try! utf8::push_fmt{ b = &out, text = @fmt("namespace {}\n", check::get_space{ c, ns }.qual) }
                     }
                     list_decls{ &out, &c, file, xs = decls }
                 }
@@ -1020,7 +1020,7 @@ namespace decls {
         match d.kind {
             record => {
                 let word: utf8::String = if check::is_untagged{ c, d = i } { utf8::from_literal{ "extern union" } } else { utf8::from_literal{ "struct" } }
-                try! @fmt(&out, "{} {}", word, q)
+                try! utf8::push_fmt{ b = &out, text = @fmt("{} {}", word.bytes, q.bytes) }
                 try! tparams{ d, b = &out }
                 let t = check::types_of_decl{ &c, d = i }
                 let mut offs: []u64 = slice::empty(u64){}
@@ -1029,7 +1029,7 @@ namespace decls {
                     if o == null {
                         dump::put{ &out, s = utf8::from_literal{ " ?" } }
                     } else {
-                        try! @fmt(&out, " {} {}", o.layout.size, o.layout.align)
+                        try! utf8::push_fmt{ b = &out, text = @fmt(" {} {}", o.layout.size, o.layout.align) }
                         offs = o.offs
                     }
                 }
@@ -1037,14 +1037,14 @@ namespace decls {
                 let mut j: usize = 0
                 while j < d.fields.len {
                     let f = d.fields[j]
-                    try! @fmt(&out, "  {}: {}", check::str{ s = f.name }, check::tstr{ c, t = f.ty })
-                    if j < offs.len { try! @fmt(&out, " @{}", offs[j]) }
+                    try! utf8::push_fmt{ b = &out, text = @fmt("  {}: {}", f.name, check::tstr{ c, t = f.ty }.bytes) }
+                    if j < offs.len { try! utf8::push_fmt{ b = &out, text = @fmt(" @{}", offs[j]) } }
                     dump::put{ &out, s = utf8::from_literal{ "\n" } }
                     j = j + 1
                 }
             }
             sum => {
-                try! @fmt(&out, "union {}", q)
+                try! utf8::push_fmt{ b = &out, text = @fmt("union {}", q.bytes) }
                 try! tparams{ d, b = &out }
                 let t = check::types_of_decl{ &c, d = i }
                 let mut offs: [][]mut u64 = slice::empty([]mut u64){}
@@ -1053,7 +1053,7 @@ namespace decls {
                     if o == null {
                         dump::put{ &out, s = utf8::from_literal{ " ?" } }
                     } else {
-                        try! @fmt(&out, " {} {} {}", o.layout.size, o.layout.align, o.pay_off)
+                        try! utf8::push_fmt{ b = &out, text = @fmt(" {} {} {}", o.layout.size, o.layout.align, o.pay_off) }
                         offs = o.offs
                     }
                 }
@@ -1061,15 +1061,15 @@ namespace decls {
                 let mut j: usize = 0
                 while j < d.variants.len {
                     let v = d.variants[j]
-                    try! @fmt(&out, "  {}", check::str{ s = v.name })
+                    try! utf8::push_fmt{ b = &out, text = @fmt("  {}", v.name) }
                     let fs = v.fields
                     if fs != null {
                         dump::put{ &out, s = if fs.len == 0 { utf8::from_literal{ "{}" } } else { utf8::from_literal{ "{ " } } }
                         let mut k: usize = 0
                         while k < fs.len {
                             if k > 0 { dump::put{ &out, s = utf8::from_literal{ ", " } } }
-                            try! @fmt(&out, "{}: {}", check::str{ s = fs[k].name }, check::tstr{ c, t = fs[k].ty })
-                            if j < offs.len and k < offs[j].len { try! @fmt(&out, " @{}", offs[j][k]) }
+                            try! utf8::push_fmt{ b = &out, text = @fmt("{}: {}", fs[k].name, check::tstr{ c, t = fs[k].ty }.bytes) }
+                            if j < offs.len and k < offs[j].len { try! utf8::push_fmt{ b = &out, text = @fmt(" @{}", offs[j][k]) } }
                             k = k + 1
                         }
                         if fs.len > 0 { dump::put{ &out, s = utf8::from_literal{ " }" } } }
@@ -1079,28 +1079,28 @@ namespace decls {
                 }
             }
             enumeration => {
-                try! @fmt(&out, "enum {}: {}\n", q, check::tstr{ c, t = d.ty })
+                try! utf8::push_fmt{ b = &out, text = @fmt("enum {}: {}\n", q.bytes, check::tstr{ c, t = d.ty }.bytes) }
                 if d.syn.k is enumeration{ variants } {
                     let mut j: usize = 0
                     while j < variants.len and j < d.values.len {
-                        try! @fmt(&out, "  {} = {}\n", check::str{ s = variants[j].name.text }, d.values[j])
+                        try! utf8::push_fmt{ b = &out, text = @fmt("  {} = {}\n", variants[j].name.text, d.values[j]) }
                         j = j + 1
                     }
                 }
             }
             alias => {
                 if generic {
-                    try! @fmt(&out, "type {}", q)
+                    try! utf8::push_fmt{ b = &out, text = @fmt("type {}", q.bytes) }
                     try! tparams{ d, b = &out }
-                    try! @fmt(&out, "\n")
+                    try! utf8::push_fmt{ b = &out, text = @fmt("\n") }
                 } else if types::get{ s = c.ty, id = d.ty } is distinct{ base } {
-                    try! @fmt(&out, "type {} = distinct {}\n", q, check::tstr{ c, t = base })
+                    try! utf8::push_fmt{ b = &out, text = @fmt("type {} = distinct {}\n", q.bytes, check::tstr{ c, t = base }.bytes) }
                 } else {
-                    try! @fmt(&out, "type {} = {}\n", q, check::tstr{ c, t = d.ty })
+                    try! utf8::push_fmt{ b = &out, text = @fmt("type {} = {}\n", q.bytes, check::tstr{ c, t = d.ty }.bytes) }
                 }
             }
             constant => {
-                try! @fmt(&out, "const {}: {}\n", q, check::tstr{ c, t = d.ty })
+                try! utf8::push_fmt{ b = &out, text = @fmt("const {}: {}\n", q.bytes, check::tstr{ c, t = d.ty }.bytes) }
                 if d.syn.k is constant{ value } { expr{ &out, c, e = value, depth = 1 } }
                 let v = map::get{ m = c.values, key = i }
                 if v != null {
@@ -1110,37 +1110,37 @@ namespace decls {
                 }
             }
             func => {
-                try! @fmt(&out, "fn {}", q)
+                try! utf8::push_fmt{ b = &out, text = @fmt("fn {}", q.bytes) }
                 try! tparams{ d, b = &out }
-                try! @fmt(&out, " ")
+                try! utf8::push_fmt{ b = &out, text = @fmt(" ") }
                 try! sig{ c, d, b = &out }
-                try! @fmt(&out, "\n")
+                try! utf8::push_fmt{ b = &out, text = @fmt("\n") }
                 if d.syn.k is func{ body } { stmts{ &out, c, xs = body.stmts, depth = 1 } }
             }
             fault => {
-                try! @fmt(&out, "error {}", q)
+                try! utf8::push_fmt{ b = &out, text = @fmt("error {}", q.bytes) }
                 let fs = check::fault_fields{ c, d = i }
                 if fs != null { dump::put{ &out, s = if fs.len == 0 { utf8::from_literal{ "{}" } } else { utf8::from_literal{ "{ " } } } }
                 let all = d.fields
                 let mut j: usize = 0
                 while j < all.len {
                     if j > 0 { dump::put{ &out, s = utf8::from_literal{ ", " } } }
-                    try! @fmt(&out, "{}: {}", check::str{ s = all[j].name }, check::tstr{ c, t = all[j].ty })
+                    try! utf8::push_fmt{ b = &out, text = @fmt("{}: {}", all[j].name, check::tstr{ c, t = all[j].ty }.bytes) }
                     j = j + 1
                 }
                 if all.len > 0 { dump::put{ &out, s = utf8::from_literal{ " }" } } }
                 dump::put{ &out, s = utf8::from_literal{ "\n" } }
             }
             cap => {
-                try! @fmt(&out, "capability {}", q)
+                try! utf8::push_fmt{ b = &out, text = @fmt("capability {}", q.bytes) }
                 let o = check::struct_offsets{ &c, t = types::cap{ s = &c.ty, decl = i } }
-                if d.fields.len > 0 and o != null { try! @fmt(&out, " {} {}", o.layout.size, o.layout.align) }
+                if d.fields.len > 0 and o != null { try! utf8::push_fmt{ b = &out, text = @fmt(" {} {}", o.layout.size, o.layout.align) } }
                 dump::put{ &out, s = utf8::from_literal{ "\n" } }
                 let mut j: usize = 0
                 while j < d.fields.len {
                     let f = d.fields[j]
-                    try! @fmt(&out, "  {}: {}", check::str{ s = f.name }, check::tstr{ c, t = f.ty })
-                    if o != null and j < o.offs.len { try! @fmt(&out, " @{}", o.offs[j]) }
+                    try! utf8::push_fmt{ b = &out, text = @fmt("  {}: {}", f.name, check::tstr{ c, t = f.ty }.bytes) }
+                    if o != null and j < o.offs.len { try! utf8::push_fmt{ b = &out, text = @fmt(" @{}", o.offs[j]) } }
                     dump::put{ &out, s = utf8::from_literal{ "\n" } }
                     j = j + 1
                 }
@@ -1148,14 +1148,14 @@ namespace decls {
                 while j < d.vars.len {
                     let v = d.vars[j]
                     let kw = if v.stat { "static" } else { "extern" }
-                    try! @fmt(&out, "  {} {}: {}\n", check::str{ s = kw }, check::str{ s = v.name }, check::tstr{ c, t = v.ty })
+                    try! utf8::push_fmt{ b = &out, text = @fmt("  {} {}: {}\n", kw, v.name, check::tstr{ c, t = v.ty }.bytes) }
                     j = j + 1
                 }
             }
             external => {
-                try! @fmt(&out, "extern fn {} = {} ", q, check::str{ s = d.symbol })
+                try! utf8::push_fmt{ b = &out, text = @fmt("extern fn {} = {} ", q.bytes, d.symbol) }
                 try! sig{ c, d, b = &out }
-                try! @fmt(&out, "\n")
+                try! utf8::push_fmt{ b = &out, text = @fmt("\n") }
             }
         }
     }
@@ -1172,14 +1172,14 @@ namespace decls {
 
     fn line { mut out: Out, depth: u32, s: utf8::String } {
         indent{ &out, depth }
-        try! @fmt(&out, "{}\n", s)
+        try! utf8::push_fmt{ b = &out, text = @fmt("{}\n", s.bytes) }
     }
 
     // `word` or `word LABEL`
     fn labeled { mut out: Out, depth: u32, word: utf8::String, label: ?syntax::Name } {
         indent{ &out, depth }
         dump::put{ &out, s = word }
-        if label != null { try! @fmt(&out, " {}", check::str{ s = label.text }) }
+        if label != null { try! utf8::push_fmt{ b = &out, text = @fmt(" {}", label.text) } }
         dump::put{ &out, s = utf8::from_literal{ "\n" } }
     }
 
@@ -1190,12 +1190,12 @@ namespace decls {
             local{ mutable, name, init } => {
                 indent{ &out, depth }
                 let m: utf8::String = if mutable { utf8::from_literal{ "mut " } } else { utf8::from_literal{ "" } }
-                try! @fmt(&out, "let {}{}: {}\n", m, check::str{ s = name.text }, local_ty{ c, k = check::stmt_key{ s } })
+                try! utf8::push_fmt{ b = &out, text = @fmt("let {}{}: {}\n", m.bytes, name.text, local_ty{ c, k = check::stmt_key{ s } }.bytes) }
                 if init != null { expr{ &out, c, e = init, depth = d } }
             }
             let_else{ variant, binders, init, els_variant, els_binders, els } => {
                 indent{ &out, depth }
-                try! @fmt(&out, "letelse {}\n", check::str{ s = variant.text })
+                try! utf8::push_fmt{ b = &out, text = @fmt("letelse {}\n", variant.text) }
                 expr{ &out, c, e = init, depth = d }
                 binds{ &out, c, xs = binders, depth = d }
                 labeled{ &out, depth = d, word = utf8::from_literal{ "else" }, label = els_variant }
@@ -1229,10 +1229,10 @@ namespace decls {
                 labeled{ &out, depth, word = utf8::from_literal{ "for" }, label }
                 indent{ &out, depth = d }
                 let amp: utf8::String = if by_ref { utf8::from_literal{ "&" } } else { utf8::from_literal{ "" } }
-                try! @fmt(&out, "{}{}: {}\n", amp, check::str{ s = item.text }, local_ty{ c, k = check::name_key{ n = item } })
+                try! utf8::push_fmt{ b = &out, text = @fmt("{}{}: {}\n", amp.bytes, item.text, local_ty{ c, k = check::name_key{ n = item } }.bytes) }
                 if index != null {
                     indent{ &out, depth = d }
-                    try! @fmt(&out, "at {}: {}\n", check::str{ s = index.text }, local_ty{ c, k = check::name_key{ n = index } })
+                    try! utf8::push_fmt{ b = &out, text = @fmt("at {}: {}\n", index.text, local_ty{ c, k = check::name_key{ n = index } }.bytes) }
                 }
                 expr{ &out, c, e = iter, depth = d }
                 if upto != null { expr{ &out, c, e = upto, depth = d } }
@@ -1276,7 +1276,7 @@ namespace decls {
                 let x = check::get_var{ c, v }
                 indent{ &out, depth }
                 let amp: utf8::String = if x.indirect { utf8::from_literal{ "&" } } else { utf8::from_literal{ "" } }
-                try! @fmt(&out, "bind {}{}: {}\n", amp, check::str{ s = x.name }, check::tstr{ c, t = x.ty })
+                try! utf8::push_fmt{ b = &out, text = @fmt("bind {}{}: {}\n", amp.bytes, x.name, check::tstr{ c, t = x.ty }.bytes) }
             }
             i = i + 1
         }
@@ -1337,12 +1337,12 @@ namespace decls {
                 match s.k {
                     cond{ x } => {
                         indent{ &out, depth = d }
-                        try! @fmt(&out, "if {}\n", ty_at{ c, k })
+                        try! utf8::push_fmt{ b = &out, text = @fmt("if {}\n", ty_at{ c, k }.bytes) }
                         if_parts{ &out, c, x, depth = d + 1, value = true }
                     }
                     choose{ x } => {
                         indent{ &out, depth = d }
-                        try! @fmt(&out, "match {}\n", ty_at{ c, k })
+                        try! utf8::push_fmt{ b = &out, text = @fmt("match {}\n", ty_at{ c, k }.bytes) }
                         match_parts{ &out, c, x, depth = d + 1, value = true }
                     }
                     else => {}
@@ -1366,17 +1366,17 @@ namespace decls {
         indent{ &out, depth }
         match conv {
             some{ to } => {
-                try! @fmt(&out, "some {}\n", check::tstr{ c, t = to })
+                try! utf8::push_fmt{ b = &out, text = @fmt("some {}\n", check::tstr{ c, t = to }.bytes) }
                 return depth + 1
             }
             slice{ to } => {
-                try! @fmt(&out, "slice {}\n", check::tstr{ c, t = to })
+                try! utf8::push_fmt{ b = &out, text = @fmt("slice {}\n", check::tstr{ c, t = to }.bytes) }
                 return depth + 1
             }
             addr_slice{ ptr, to } => {
-                try! @fmt(&out, "slice {}\n", check::tstr{ c, t = to })
+                try! utf8::push_fmt{ b = &out, text = @fmt("slice {}\n", check::tstr{ c, t = to }.bytes) }
                 indent{ &out, depth = depth + 1 }
-                try! @fmt(&out, "addr {}\n", check::tstr{ c, t = ptr })
+                try! utf8::push_fmt{ b = &out, text = @fmt("addr {}\n", check::tstr{ c, t = ptr }.bytes) }
                 return depth + 2
             }
         }
@@ -1394,18 +1394,18 @@ namespace decls {
             if conv != null {
                 indent{ &out, depth = d }
                 match conv {
-                    some{ to } => { try! @fmt(&out, "some {}\n", check::tstr{ c, t = to }) }
-                    slice{ to } | addr_slice{ to } => { try! @fmt(&out, "slice {}\n", check::tstr{ c, t = to }) }
+                    some{ to } => { try! utf8::push_fmt{ b = &out, text = @fmt("some {}\n", check::tstr{ c, t = to }.bytes) } }
+                    slice{ to } | addr_slice{ to } => { try! utf8::push_fmt{ b = &out, text = @fmt("slice {}\n", check::tstr{ c, t = to }.bytes) } }
                 }
                 d = d + 1
             }
             if f.mutable {
                 indent{ &out, depth = d }
-                try! @fmt(&out, "addr {}\n", check::tstr{ c, t = f.arg })
+                try! utf8::push_fmt{ b = &out, text = @fmt("addr {}\n", check::tstr{ c, t = f.arg }.bytes) }
                 d = d + 1
             }
             indent{ &out, depth = d }
-            try! @fmt(&out, "path {}\n", check::tstr{ c, t = f.ty })
+            try! utf8::push_fmt{ b = &out, text = @fmt("path {}\n", check::tstr{ c, t = f.ty }.bytes) }
             i = i + 1
         }
     }
@@ -1423,7 +1423,7 @@ namespace decls {
         let mut two: ?syntax::Expr = null
         match e.k {
             field{ base, name } => {
-                try! @fmt(&out, "field {} {}\n", check::str{ s = name.text }, t)
+                try! utf8::push_fmt{ b = &out, text = @fmt("field {} {}\n", name.text, t.bytes) }
                 expr{ &out, c, e = base.*, depth = d + 1 }
                 return
             }
@@ -1439,7 +1439,7 @@ namespace decls {
             range{ base, lo, hi } => {
                 let l: utf8::String = if lo != null { utf8::from_literal{ "lo" } } else { utf8::from_literal{ "" } }
                 let h: utf8::String = if hi != null { utf8::from_literal{ "hi" } } else { utf8::from_literal{ "" } }
-                try! @fmt(&out, "range {}..{} {}\n", l, h, t)
+                try! utf8::push_fmt{ b = &out, text = @fmt("range {}..{} {}\n", l.bytes, h.bytes, t.bytes) }
                 expr{ &out, c, e = base.*, depth = d + 1 }
                 if lo != null { expr{ &out, c, e = lo.*, depth = d + 1 } }
                 if hi != null { expr{ &out, c, e = hi.*, depth = d + 1 } }
@@ -1450,17 +1450,17 @@ namespace decls {
                 one = x.*
             }
             ifx{ x } => {
-                try! @fmt(&out, "if {}\n", t)
+                try! utf8::push_fmt{ b = &out, text = @fmt("if {}\n", t.bytes) }
                 if_parts{ &out, c, x, depth = d + 1, value = true }
                 return
             }
             matchx{ x } => {
-                try! @fmt(&out, "match {}\n", t)
+                try! utf8::push_fmt{ b = &out, text = @fmt("match {}\n", t.bytes) }
                 match_parts{ &out, c, x, depth = d + 1, value = true }
                 return
             }
             overflow{ e = x, els } => {
-                try! @fmt(&out, "ifoverflow {}\n", t)
+                try! utf8::push_fmt{ b = &out, text = @fmt("ifoverflow {}\n", t.bytes) }
                 expr{ &out, c, e = x.*, depth = d + 1 }
                 line{ &out, depth = d + 1, s = utf8::from_literal{ "else" } }
                 block{ &out, c, b = els, depth = d + 2, value = true }
@@ -1481,7 +1481,7 @@ namespace decls {
                 one = elem.*
             }
             braced{ items } => {
-                try! @fmt(&out, "braced {}", t)
+                try! utf8::push_fmt{ b = &out, text = @fmt("braced {}", t.bytes) }
                 takes{ &out, c, e }
                 dump::put{ &out, s = utf8::from_literal{ "\n" } }
                 let mut i: usize = 0
@@ -1509,7 +1509,7 @@ namespace decls {
                 one = x.*
             }
             isx{ e = x, pats } => {
-                try! @fmt(&out, "is {}\n", t)
+                try! utf8::push_fmt{ b = &out, text = @fmt("is {}\n", t.bytes) }
                 expr{ &out, c, e = x.*, depth = d + 1 }
                 let mut i: usize = 0
                 while i < pats.len {
@@ -1523,28 +1523,26 @@ namespace decls {
                 return
             }
             binary{ op, a, b } => {
-                try! @fmt(&out, "binary {} {}\n", check::str{ s = parser::kind_text{ k = op } }, t)
+                try! utf8::push_fmt{ b = &out, text = @fmt("binary {} {}\n", parser::kind_text{ k = op }, t.bytes) }
                 expr{ &out, c, e = a.*, depth = d + 1 }
                 expr{ &out, c, e = b.*, depth = d + 1 }
                 return
             }
             builtin{ name, args } => {
-                try! @fmt(&out, "@{} {}\n", check::str{ s = name.text }, t)
+                try! utf8::push_fmt{ b = &out, text = @fmt("@{} {}\n", name.text, t.bytes) }
                 let mut i: usize = 0
                 while i < args.len {
                     expr{ &out, c, e = args[i], depth = d + 1 }
                     i = i + 1
                 }
-                // How an @fmt writes each piece of its format: a writer, or a utf8 push.
+                // How an @fmt writes each piece of its format (check.ctx, put_calls).
                 let ps = check::site_pieces{ c, e }
                 if ps != null {
                     i = 0
                     while i < ps.len {
                         indent{ &out, depth = d + 1 }
-                        try! @fmt(&out, "fmt {}", check::str{ s = ps[i].push })
-                        let w = ps[i].writer
-                        if w.decl != check::NONE { try! @fmt(&out, " {}", check::str{ s = check::get_decl{ c, d = w.decl }.qual }) }
-                        try! @fmt(&out, "\n")
+                        try! utf8::push_fmt{ b = &out, text = @fmt("fmt {}", ps[i].push) }
+                        try! utf8::push_fmt{ b = &out, text = @fmt("\n") }
                         i = i + 1
                     }
                 }
@@ -1552,7 +1550,7 @@ namespace decls {
             }
             else => {}
         }
-        try! @fmt(&out, "{} {}\n", head, t)
+        try! utf8::push_fmt{ b = &out, text = @fmt("{} {}\n", head.bytes, t.bytes) }
         let x = one
         if x != null { expr{ &out, c, e = x, depth = d + 1 } }
         let y = two
@@ -1573,7 +1571,7 @@ namespace decls {
         let mut i: usize = 0
         while i < fs.len {
             if i > 0 { dump::put{ &out, s = utf8::from_literal{ "," } } }
-            try! @fmt(&out, " {}{}: {}", if fs[i].mutable { "mut " } else { "" }, check::str{ s = fs[i].name }, check::tstr{ c, t = fs[i].ty })
+            try! utf8::push_fmt{ b = &out, text = @fmt(" {}{}: {}", if fs[i].mutable { "mut " } else { "" }, fs[i].name, check::tstr{ c, t = fs[i].ty }.bytes) }
             i = i + 1
         }
         dump::put{ &out, s = if fs.len > 0 { utf8::from_literal{ " }" } } else { utf8::from_literal{ "}" } } }
@@ -1583,12 +1581,12 @@ namespace decls {
         match v {
             int{ ty, negative, magnitude } => {
                 let sign: utf8::String = if negative { utf8::from_literal{ "-" } } else { utf8::from_literal{ "" } }
-                try! @fmt(&out, "{}{}:{}", sign, magnitude, check::tstr{ c, t = ty })
+                try! utf8::push_fmt{ b = &out, text = @fmt("{}{}:{}", sign.bytes, magnitude, check::tstr{ c, t = ty }.bytes) }
             }
             float{ ty, value } => {
                 let mut buf: [32]u8
                 let s = if ty == types::prim{ p = types::Prim::f32 } { utf8::fmt_f32{ n = @as(f32, value), into = buf[..] } } else { utf8::fmt_f64{ n = value, into = buf[..] } }
-                try! @fmt(&out, "{}:{}", s, check::tstr{ c, t = ty })
+                try! utf8::push_fmt{ b = &out, text = @fmt("{}:{}", s.bytes, check::tstr{ c, t = ty }.bytes) }
             }
             boolean{ value } => { dump::put{ &out, s = if value { utf8::from_literal{ "true" } } else { utf8::from_literal{ "false" } } } }
             nil => { dump::put{ &out, s = utf8::from_literal{ "null" } } }
@@ -1607,7 +1605,7 @@ namespace decls {
                 dump::put{ &out, s = utf8::from_literal{ "}" } }
             }
             variant{ index, fields } => {
-                try! @fmt(&out, "{}{{", index)
+                try! utf8::push_fmt{ b = &out, text = @fmt("{}{{", index) }
                 values{ &out, c, xs = fields }
                 dump::put{ &out, s = utf8::from_literal{ "}" } }
             }
@@ -1621,7 +1619,7 @@ namespace decls {
                 value{ &out, c, v = elem.* }
                 let mut n: u64 = 0
                 if types::get{ s = c.ty, id = ty } is array{ n = k } { n = k }
-                try! @fmt(&out, "; {}]", n)
+                try! utf8::push_fmt{ b = &out, text = @fmt("; {}]", n) }
             }
             view{ array } => {
                 dump::put{ &out, s = utf8::from_literal{ "view " } }
@@ -1650,7 +1648,7 @@ namespace decls {
             if ch >= 32 and ch <= 126 and ch != '"' and ch != '\\' {
                 dump::byte{ &out, c = ch }
             } else {
-                try! @fmt(&out, "\\x{}", utf8::push_hex{ n = ch, width = 2, zero = true, _ })
+                try! utf8::push_fmt{ b = &out, text = @fmt("\\x{:02x}", ch) }
             }
             i = i + 1
         }
@@ -1685,7 +1683,7 @@ namespace decls {
         while i < d.fields.len {
             let f = d.fields[i]
             let m: utf8::String = if f.mutable { utf8::from_literal{ "mut " } } else { utf8::from_literal{ "" } }
-            try @fmt(&b, "{}{}{}: ", check::str{ s = if i == 0 { " " } else { ", " } }, m, check::str{ s = f.name })
+            try utf8::push_fmt{ &b, text = @fmt("{}{}{}: ", if i == 0 { " " } else { ", " }, m.bytes, f.name) }
             try check::write_type{ c, t = f.ty, &b }
             i = i + 1
         }

@@ -11,7 +11,7 @@
 //   FRAME ui xp N                    gives the party N experience points
 //   FRAME ui describe RESREF...      prints the description of each item blueprint, property lines included
 
-use std::{list, utf8}
+use std::{list, utf8, io}
 
 namespace test_screens {
     fn run { mut ui: ingame::Ingame, mut w: world::World, mut dev: gpu::Device, cmd: []u8, args: []u8 } -> bool {
@@ -23,20 +23,20 @@ namespace test_screens {
             let up = @as(i32, text::scan_decimal{ s = text::next_word{ &words } ifnull "0" })
             let down = @as(i32, text::scan_decimal{ s = text::next_word{ &words } ifnull "0" })
             let id = tmpl::spawn{ &w, kind = obj::Kind::store, template = name, position = math::vec3::zero{}, orientation = math::Vec3{ x = 0.0, y = 1.0, z = 0.0 } } iferr err{ error } {
-                _ = @fmt(&w.io, "store {}: {}\n", name, error)
+                io::print_fmt{ io = &w.io, text = @fmt("store {}: {}\n", name, error) }
                 return true
             }
             outbox::post{ out = &w.out, note = outbox::Note::open_store{ store = id, customer = w.pc, markup = up, markdown = down } }
             if let st = store::data_of{ w = &w, store = id } {
-                _ = @fmt(&w.io, "store {} markup {} markdown {} flag {}\n", name, st.markup, st.markdown, st.buy_sell)
+                io::print_fmt{ io = &w.io, text = @fmt("store {} markup {} markdown {} flag {}\n", name, st.markup, st.markdown, st.buy_sell) }
                 let stock = list::items{ list = st.stock }
                 let mut k: usize = 0
                 while k < stock.len {
                     let it = items::item_of{ w = &w, id = stock[k] }
                     let tail = if it != null and it.infinite { " infinite" } else { "" }
-                    _ = @fmt(&w.io, "  {} {} value {} buy {} sell {}{}\n", stock[k], items::name_of{ w = &w, id = stock[k] },
+                    io::print_fmt{ io = &w.io, text = @fmt("  {} {} value {} buy {} sell {}{}\n", stock[k], items::name_of{ w = &w, id = stock[k] },
                         store::value_of{ w = &w, item = stock[k] }, store::buy_price{ w = &w, store = id, item = stock[k] },
-                        store::sell_price{ w = &w, store = id, item = stock[k] }, tail)
+                        store::sell_price{ w = &w, store = id, item = stock[k] }, tail) }
                     k = k + 1
                 }
             }
@@ -67,7 +67,7 @@ namespace test_screens {
                     }
                 }
             }
-            if not container::open{ &w, placeable = id, user = w.pc } { _ = @fmt(&w.io, "loot {} ({}): does not open\n", tag, id) }
+            if not container::open{ &w, placeable = id, user = w.pc } { io::print_fmt{ io = &w.io, text = @fmt("loot {} ({}): does not open\n", tag, id) } }
         } else if ci::eq{ a = cmd, b = "containers" } {
             let all = list::items{ list = w.objects.all }
             let mut k: usize = 0
@@ -76,16 +76,16 @@ namespace test_screens {
                 k = k + 1
                 if let p = obj::placeable{ o } {
                     if p.has_inventory {
-                        _ = @fmt(&w.io, "container {} tag {} items {} locked {} useable {} at {} {} {}\n", o.id, o.tag, p.inventory.len, p.locked, p.useable, o.position.x, o.position.y, o.position.z)
+                        io::print_fmt{ io = &w.io, text = @fmt("container {} tag {} items {} locked {} useable {} at {} {} {}\n", o.id, o.tag, p.inventory.len, p.locked, p.useable, o.position.x, o.position.y, o.position.z) }
                     }
                 }
             }
         } else if ci::eq{ a = cmd, b = "bag" } {
-            _ = @fmt(&w.io, "credits {}\n", w.party.gold)
+            io::print_fmt{ io = &w.io, text = @fmt("credits {}\n", w.party.gold) }
             let ids = list::items{ list = w.bag }
             let mut k: usize = 0
             while k < ids.len {
-                _ = @fmt(&w.io, "  {} {} x{}\n", ids[k], items::name_of{ w = &w, id = ids[k] }, items::stack_of{ w = &w, id = ids[k] })
+                io::print_fmt{ io = &w.io, text = @fmt("  {} {} x{}\n", ids[k], items::name_of{ w = &w, id = ids[k] }, items::stack_of{ w = &w, id = ids[k] }) }
                 k = k + 1
             }
         } else if ci::eq{ a = cmd, b = "describe" } {
@@ -95,7 +95,7 @@ namespace test_screens {
                 let id = tmpl::spawn_item{ &w, template = name, possessor = obj::INVALID } iferr { continue }
                 let mut b = items::new_text{ w = &w }
                 items::describe{ &w, &b, id } iferr {}
-                _ = @fmt(&w.io, "== {} ({})\n{}\n", name, items::name_of{ w = &w, id }, utf8::view{ b }.bytes)
+                io::print_fmt{ io = &w.io, text = @fmt("== {} ({})\n{}\n", name, items::name_of{ w = &w, id }, utf8::view{ b }.bytes) }
                 list::free{ list = &b.bytes }
                 world::destroy{ &w, id }
             }
@@ -104,7 +104,7 @@ namespace test_screens {
             if let n = text::next_word{ &words } {
                 if let o = world::object{ w = &w, id = leader } { o.hp = @trunc(i32, text::scan_decimal{ s = n }) }
             }
-            if let o = world::object{ w = &w, id = leader } { _ = @fmt(&w.io, "leader hp {} of {}\n", o.hp, o.hp_max) }
+            if let o = world::object{ w = &w, id = leader } { io::print_fmt{ io = &w.io, text = @fmt("leader hp {} of {}\n", o.hp, o.hp_max) } }
         } else if ci::eq{ a = cmd, b = "useitem" } {
             // The leader uses an item of the bag (made first, with the given stack, when it is a blueprint name).
             let name = text::next_word{ &words } ifnull { return true }
@@ -143,7 +143,7 @@ namespace test_screens {
                 let name = text::next_word{ &words } ifnull { break }
                 let id = tmpl::spawn_item{ &w, template = name, possessor = obj::INVALID } iferr { continue }
                 let cat = ups::category_of{ s = &sc, w = &w, item = id }
-                if cat != 0 { _ = @fmt(&w.io, "upgradeable {} category {}\n", name, cat) }
+                if cat != 0 { io::print_fmt{ io = &w.io, text = @fmt("upgradeable {} category {}\n", name, cat) } }
                 world::destroy{ &w, id }
             }
         } else if ci::eq{ a = cmd, b = "stockdrop" } {
@@ -167,7 +167,7 @@ namespace test_screens {
                 nth = nth + 1
                 if id == obj::INVALID { break }
                 if let st = store::data_of{ w = &w, store = id } {
-                    _ = @fmt(&w.io, "store {} ({}): {} items, markup {} markdown {} flag {}\n", tag, id, st.stock.len, st.markup, st.markdown, st.buy_sell)
+                    io::print_fmt{ io = &w.io, text = @fmt("store {} ({}): {} items, markup {} markdown {} flag {}\n", tag, id, st.stock.len, st.markup, st.markdown, st.buy_sell) }
                 }
             }
         } else if ci::eq{ a = cmd, b = "planets" } {
@@ -193,31 +193,31 @@ namespace test_screens {
             let mut m: usize = 0
             while m < members.len {
                 if let f = levelup::fighter_of{ w = &w, id = members[m] } {
-                    _ = @fmt(&w.io, "member {} {}: level {} xp {} hp {}\n", members[m], hud::name_of{ w = &w, id = members[m] }, rules::total_level{ c = &f.c }, f.c.xp, f.c.stats.max_hp)
+                    io::print_fmt{ io = &w.io, text = @fmt("member {} {}: level {} xp {} hp {}\n", members[m], hud::name_of{ w = &w, id = members[m] }, rules::total_level{ c = &f.c }, f.c.xp, f.c.stats.max_hp) }
                 }
                 m = m + 1
             }
         } else if ci::eq{ a = cmd, b = "levelup" } {
             outbox::post{ out = &w.out, note = outbox::Note::level_up{ who = party::leader{ w = &w } } }
         } else if ci::eq{ a = cmd, b = "autolevel" } {
-            _ = @fmt(&w.io, "autolevel: {} levels\n", levelup::auto_level{ &w, id = party::leader{ w = &w } })
+            io::print_fmt{ io = &w.io, text = @fmt("autolevel: {} levels\n", levelup::auto_level{ &w, id = party::leader{ w = &w } }) }
         } else if ci::eq{ a = cmd, b = "sheet" } {
             let f = levelup::fighter_of{ w = &w, id = party::leader{ w = &w } } ifnull { return true }
-            _ = @fmt(&w.io, "sheet: level {} xp {} hp {}/{} fp {} bab {} saves {} {} {} abil {} {} {} {} {} {} classes", rules::total_level{ c = &f.c }, f.c.xp,
+            io::print_fmt{ io = &w.io, text = @fmt("sheet: level {} xp {} hp {}/{} fp {} bab {} saves {} {} {} abil {} {} {} {} {} {} classes", rules::total_level{ c = &f.c }, f.c.xp,
                 f.c.stats.max_hp, f.c.stats.max_hp, f.c.stats.max_fp, f.c.stats.bab, f.c.stats.save_base[0], f.c.stats.save_base[1], f.c.stats.save_base[2],
-                f.c.abil[0], f.c.abil[1], f.c.abil[2], f.c.abil[3], f.c.abil[4], f.c.abil[5])
+                f.c.abil[0], f.c.abil[1], f.c.abil[2], f.c.abil[3], f.c.abil[4], f.c.abil[5]) }
             let mut k: i32 = 0
             while k < f.c.nclasses {
-                _ = @fmt(&w.io, " {}x{}", f.c.classes[@as(usize, k)].class, f.c.classes[@as(usize, k)].level)
+                io::print_fmt{ io = &w.io, text = @fmt(" {}x{}", f.c.classes[@as(usize, k)].class, f.c.classes[@as(usize, k)].level) }
                 k = k + 1
             }
-            _ = @fmt(&w.io, " skills")
+            io::print_fmt{ io = &w.io, text = @fmt(" skills") }
             let mut sk: usize = 0
             while sk < 8 {
-                _ = @fmt(&w.io, " {}", f.c.skills[sk])
+                io::print_fmt{ io = &w.io, text = @fmt(" {}", f.c.skills[sk]) }
                 sk = sk + 1
             }
-            _ = @fmt(&w.io, " skillpts {}\n", f.c.skill_points)
+            io::print_fmt{ io = &w.io, text = @fmt(" skillpts {}\n", f.c.skill_points) }
         } else if ci::eq{ a = cmd, b = "xp" } {
             rt_crea::give_party_xp{ &w, amount = @as(i32, text::scan_decimal{ s = args }) }
         } else {

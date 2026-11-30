@@ -1,12 +1,12 @@
 
-use std::Io
+use std::{Io, io}
 
-fn show { mut io: Io, n: i32 } { _ = @fmt(&io, "{} ", n) }
+fn show { mut io: Io, n: i32 } { io::print_fmt{ &io, text = @fmt("{} ", n) } }
 fn main { mut io: Io } {
     for i in 0..10 {
         if i % 2 == 0 { continue }                  // on to the next number
         if i > 7 { break }
-        _ = @fmt(&io, "{} ", i)
+        io::print_fmt{ &io, text = @fmt("{} ", i) }
     }
     let grid = [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
     rows:
@@ -14,7 +14,7 @@ fn main { mut io: Io } {
         for v in row {
             if v == 2 { continue rows }
             if v == 8 { break rows }
-            _ = @fmt(&io, "{}:{} ", r, v)
+            io::print_fmt{ &io, text = @fmt("{}:{} ", r, v) }
         }
     }
     outer: for i in 0..3 {
@@ -26,15 +26,15 @@ fn main { mut io: Io } {
         }
     }
     for i in 0..3 {
-        defer _ = @fmt(&io, "d{} ", i)              // a defer runs each turn
+        defer io::print_fmt{ &io, text = @fmt("d{} ", i) }              // a defer runs each turn
         if i == 1 { continue }
-        _ = @fmt(&io, "b{} ", i)
+        io::print_fmt{ &io, text = @fmt("b{} ", i) }
     }
     for i in 0..2 {
         let g = show{ &io, n = i, _ }               // a bind holds that turn's value
         g{}
     }
-    _ = @fmt(&io, "\n")
+    io::print_fmt{ &io, text = @fmt("\n") }
 }
 
 //# stdout escaped:

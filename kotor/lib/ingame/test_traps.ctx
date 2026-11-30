@@ -10,7 +10,7 @@
 //   FRAME ui clickobj ID [N]          the same, then press and release the left button there: the
 //                                     world's own pick decides what the click hits
 
-use std::list
+use std::{list, io}
 
 namespace test_traps {
     fn run { mut ui: ingame::Ingame, mut w: world::World, mut dev: gpu::Device, cmd: []u8, args: []u8 } -> bool {
@@ -46,16 +46,16 @@ namespace test_traps {
 
     fn point_at { mut ui: ingame::Ingame, mut w: world::World, mut dev: gpu::Device, id: u32, click: bool } {
         let o = world::object{ w = &w, id } ifnull {
-            _ = @fmt(&w.io, "ui obj {}: no such object\n", id)
+            io::print_fmt{ io = &w.io, text = @fmt("ui obj {}: no such object\n", id) }
             return
         }
         let b = hud::box_on_screen{ p = ui.hud.projector, o } ifnull {
-            _ = @fmt(&w.io, "ui obj {}: behind the camera\n", id)
+            io::print_fmt{ io = &w.io, text = @fmt("ui obj {}: behind the camera\n", id) }
             return
         }
         let wx = @as(i32, (b.x0 + b.x1) / 2.0 * ui.gui.scale)
         let wy = @as(i32, (b.y0 + b.y1) / 2.0 * ui.gui.scale)
-        _ = @fmt(&w.io, "ui obj {} ({}) at {} {}\n", id, o.tag, wx, wy)
+        io::print_fmt{ io = &w.io, text = @fmt("ui obj {} ({}) at {} {}\n", id, o.tag, wx, wy) }
         ingame::send{ &ui, &w, &dev, ev = sdl::Event::mouse_motion{ x = wx, y = wy, dx = 0, dy = 0, buttons = 0 } }
         if click {
             ingame::send{ &ui, &w, &dev, ev = sdl::Event::mouse_button{ down = true, button = sdl::BUTTON_LEFT, clicks = 1, x = wx, y = wy } }
@@ -74,11 +74,11 @@ namespace test_traps {
             let t = obj::trigger{ o } ifnull { continue }
             if t.trigger_type != traps::TRIGGER_TYPE { continue }
             let d = if leader == null { -1.0 } else { math::vec3::distance{ a = o.position, b = leader.position } }
-            _ = @fmt(&w.io, "mine {} {} base {} armed {} found {} flagged {} by {} faction {} at {} {} {} dist {} selectable {}",
+            io::print_fmt{ io = &w.io, text = @fmt("mine {} {} base {} armed {} found {} flagged {} by {} faction {} at {} {} {} dist {} selectable {}",
                 o.id, o.tag, t.trap.base, t.trap.armed, t.trap.detected, t.trap.flagged, t.trap.creator, o.faction,
-                o.position.x, o.position.y, o.position.z, d, hud::is_selectable{ w = &w, id = o.id })
-            if let b = hud::box_on_screen{ p = ui.hud.projector, o } { _ = @fmt(&w.io, " box {} {} {} {}", b.x0, b.y0, b.x1, b.y1) }
-            _ = @fmt(&w.io, "\n")
+                o.position.x, o.position.y, o.position.z, d, hud::is_selectable{ w = &w, id = o.id }) }
+            if let b = hud::box_on_screen{ p = ui.hud.projector, o } { io::print_fmt{ io = &w.io, text = @fmt(" box {} {} {} {}", b.x0, b.y0, b.x1, b.y1) } }
+            io::print_fmt{ io = &w.io, text = @fmt("\n") }
         }
     }
 }

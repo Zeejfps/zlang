@@ -1,6 +1,6 @@
 // Level up: opening the panels, the steps list, the numbers on maincg, and applying the level.
 
-use std::slice
+use std::{slice, io}
 
 namespace lvl {
     const STEP_TAGS: [_][]u8 = ["BTN_STEPNAME1", "BTN_STEPNAME2", "BTN_STEPNAME3", "BTN_STEPNAME4", "BTN_STEPNAME5"]
@@ -206,7 +206,7 @@ namespace lvl {
             let ask = s.ask
             msgbox::close{ &g, b = &s.box }
             s.ask = ASK_NOTHING
-            answered{ &s, &g, &w, &dev, ask, ok = a == msgbox::Answer::ok } iferr err{ error } { _ = @fmt(&w.io, "kotor: level up: {}\n", error) }
+            answered{ &s, &g, &w, &dev, ask, ok = a == msgbox::Answer::ok } iferr err{ error } { io::print_fmt{ io = &w.io, text = @fmt("kotor: level up: {}\n", error) } }
             return true
         }
         if s.popup != 0 and (ev.panel == s.popup or ev.panel == s.step) {
@@ -219,12 +219,12 @@ namespace lvl {
         }
         if ev.panel == s.step and s.step != 0 {
             if msgbox::is_open{ b = s.box } { return true }
-            step_event{ &s, &g, &w, &dev, ev } iferr err{ error } { _ = @fmt(&w.io, "kotor: level up: {}\n", error) }
+            step_event{ &s, &g, &w, &dev, ev } iferr err{ error } { io::print_fmt{ io = &w.io, text = @fmt("kotor: level up: {}\n", error) } }
             return true
         }
         if ev.panel == s.list and s.step == 0 {
             if msgbox::is_open{ b = s.box } { return true }
-            list_event{ &s, &g, &w, &dev, ev } iferr err{ error } { _ = @fmt(&w.io, "kotor: level up: {}\n", error) }
+            list_event{ &s, &g, &w, &dev, ev } iferr err{ error } { io::print_fmt{ io = &w.io, text = @fmt("kotor: level up: {}\n", error) } }
             return true
         }
         return ev.panel == s.main or ev.panel == s.list or ev.panel == s.step or (s.popup != 0 and ev.panel == s.popup)

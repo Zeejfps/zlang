@@ -10,7 +10,7 @@ namespace app {
         let mut mem: [64]u8
         let mut heap = arena::new{ buf = mem[..] }
         let mut b = std_utf8{ &heap }
-        @fmt(&b, "{} and {}", 42, true) iferr { return }
+        std::utf8::push_fmt{ &b, text = @fmt("{} and {}", 42, true) } iferr { return }
         io::println{ &io, s = view{ b } }
     }
 }

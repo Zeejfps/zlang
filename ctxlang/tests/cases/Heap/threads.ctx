@@ -2,7 +2,7 @@
 // each takes, checks, fills, resizes and frees thousands of blocks, and keeps some, which
 // another thread then checks and frees through its own Heap.
 
-use std::{Io, Mem, Threads, alloc, heap, slice, thread}
+use std::{Io, Mem, Threads, alloc, heap, slice, thread, io}
 
 const KEPT: usize = 100
 
@@ -57,11 +57,11 @@ fn main { mut io: Io, mut threads: Threads } -> ! {
     for i in 0..8 { try thread::spawn{ &threads, handle = &hs[i], run = churn{ mem = &threads, slot = &slots[i], seed = @as(u64, i) * 7919 + 1, _ } } }
     let mut bad: u64 = 0
     for i in 0..8 { bad = bad + thread::join{ &threads, handle = &hs[i] } }
-    _ = @fmt(&io, "churned: {} bad\n", bad)
+    io::print_fmt{ &io, text = @fmt("churned: {} bad\n", bad) }
     for i in 0..8 { try thread::spawn{ &threads, handle = &hs[i], run = release{ mem = &threads, slot = &slots[(i + 1) % 8], _ } } }
     bad = 0
     for i in 0..8 { bad = bad + thread::join{ &threads, handle = &hs[i] } }
-    _ = @fmt(&io, "released: {} bad\n", bad)
+    io::print_fmt{ &io, text = @fmt("released: {} bad\n", bad) }
 }
 
 //# stdout:

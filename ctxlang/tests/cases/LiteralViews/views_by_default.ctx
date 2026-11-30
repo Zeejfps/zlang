@@ -11,16 +11,16 @@ fn main { mut io: Io } {
     io::println_u64{ &io, n = pick{ c = true } + pick{ c = false } }
     let k: u32 = 2
     let word = match k { 1 => { "one" } else => { "three" } }
-    _ = @fmt(&io, "{} {}\n", word, if k == 1 { "a" } else { "bbbb" })
+    io::print_fmt{ &io, text = @fmt("{} {}\n", word, if k == 1 { "a" } else { "bbbb" }) }
     let pre = "gui_"
     let mut buf: [8]u8
     slice::copy{ dst = buf[..], src = pre }
-    _ = @fmt(&io, "{}\n", buf[..pre.len])
+    io::print_fmt{ &io, text = @fmt("{}\n", buf[..pre.len]) }
     let names = ["a", "bb", "ccc"]
     io::println_u64{ &io, n = names.len + names[2].len }
     let mut arr: [3]u8 = "abc"
     arr[0] = 'x'
-    _ = @fmt(&io, "{}\n", arr[..])
+    io::print_fmt{ &io, text = @fmt("{}\n", arr[..]) }
 }
 
 //# stdout:

@@ -1,7 +1,7 @@
 // §14: `&x` of a `for &x` points into what is gone over, and an element's copy holds
 // what the array's elements hold.
 
-use std::Io
+use std::{Io, io}
 
 fn first { xs: []*i32 } -> *i32 {
     for p in xs { return p }
@@ -14,7 +14,7 @@ fn fixed {} -> *i32 {
 fn main { mut io: Io } {
     let a = [7, 8]
     let ps: [1]*i32 = [&a[0]]
-    _ = @fmt(&io, "{} {}\n", first{ xs = ps[..] }.*, fixed{}.*)
+    io::print_fmt{ &io, text = @fmt("{} {}\n", first{ xs = ps[..] }.*, fixed{}.*) }
 }
 
 //# stdout:

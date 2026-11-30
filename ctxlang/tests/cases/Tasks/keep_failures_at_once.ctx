@@ -25,13 +25,13 @@ fn number_of { e: error } -> u64 {
 fn read_all { mut io: Io, mut threads: Threads, mut g: task::Group } {
     while true {
         let e = task::wait_failure{ &threads, group = &g } iferr { return } ifnull { break }
-        _ = @fmt(&io, " {}", number_of{ e })
+        io::print_fmt{ &io, text = @fmt(" {}", number_of{ e }) }
     }
     io::println{ &io, s = utf8::from_literal{ "" } }
 }
 
 fn show_all { mut io: Io, es: []error } {
-    for e in es { _ = @fmt(&io, " {}", number_of{ e }) }
+    for e in es { io::print_fmt{ &io, text = @fmt(" {}", number_of{ e }) } }
     io::println{ &io, s = utf8::from_literal{ "" } }
 }
 
@@ -45,11 +45,11 @@ fn one_at_a_time { mut io: Io, mut threads: Threads } {
         task::start_in{ &threads, group = &g, run = fail{ n = 2, _ } }
         task::start_in{ &threads, group = &g, run = fail{ n = 3, _ } }
         task::wait_all{ &threads, group = &g } iferr { io::println{ &io, s = utf8::from_literal{ "wait_all failed" } } }
-        _ = @fmt(&io, "read:")
+        io::print_fmt{ &io, text = @fmt("read:") }
         read_all{ &io, &threads, &g }
-        _ = @fmt(&io, "dropped: {}\n", task::count_dropped{ &threads, group = &g })
+        io::print_fmt{ &io, text = @fmt("dropped: {}\n", task::count_dropped{ &threads, group = &g }) }
     }
-    _ = @fmt(&io, "ran: {}\n", ran)
+    io::print_fmt{ &io, text = @fmt("ran: {}\n", ran) }
 }
 
 // All at once, into an arena's slice and into std's heap's, which is freed.
@@ -61,10 +61,10 @@ fn all_at_once { mut io: Io, mut threads: Threads } -> ! {
         task::start_in{ &threads, group = &g, run = fail{ n = 4, _ } }
         task::start_in{ &threads, group = &g, run = fail{ n = 5, _ } }
         let es = try task::wait_all_failures(arena::Arena){ &threads, group = &g, realloc = arena::alloc, heap = &a }
-        _ = @fmt(&io, "arena:")
+        io::print_fmt{ &io, text = @fmt("arena:") }
         show_all{ &io, es }
         let none = try task::wait_all_failures(arena::Arena){ &threads, group = &g, realloc = arena::alloc, heap = &a }
-        _ = @fmt(&io, "again: {}\n", none.len)
+        io::print_fmt{ &io, text = @fmt("again: {}\n", none.len) }
     }
     let mut h = heap::new{ mem = &threads }
     {
@@ -73,7 +73,7 @@ fn all_at_once { mut io: Io, mut threads: Threads } -> ! {
         task::start_in{ &threads, group = &g, run = fail{ n = 7, _ } }
         task::start_in{ &threads, group = &g, run = fail{ n = 8, _ } }
         let es = try task::wait_all_failures(heap::Heap){ &threads, group = &g, realloc = heap::alloc, heap = &h }
-        _ = @fmt(&io, "heap:")
+        io::print_fmt{ &io, text = @fmt("heap:") }
         show_all{ &io, es }
         _ = alloc::resize(error, heap::Heap){ realloc = heap::alloc, heap = &h, mem = es, count = 0 }
     }
@@ -88,9 +88,9 @@ fn past_the_most { mut io: Io, mut threads: Threads } {
             task::start_in{ &threads, group = &g, run = fail{ n, _ } }
             n = n + 1
         }
-        _ = @fmt(&io, "kept 2:")
+        io::print_fmt{ &io, text = @fmt("kept 2:") }
         read_all{ &io, &threads, &g }
-        _ = @fmt(&io, "dropped: {}\n", task::count_dropped{ &threads, group = &g })
+        io::print_fmt{ &io, text = @fmt("dropped: {}\n", task::count_dropped{ &threads, group = &g }) }
     }
     {
         let mut g = task::Group{ failures = task::Failures::keep, .. }
@@ -108,7 +108,7 @@ fn past_the_most { mut io: Io, mut threads: Threads } {
             last = number_of{ e }
             count = count + 1
         }
-        _ = @fmt(&io, "kept 0: {} held, {} to {}, {} dropped\n", count, first, last, task::count_dropped{ &threads, group = &g })
+        io::print_fmt{ &io, text = @fmt("kept 0: {} held, {} to {}, {} dropped\n", count, first, last, task::count_dropped{ &threads, group = &g }) }
     }
 }
 
@@ -118,11 +118,11 @@ fn wrap_and_grow { mut io: Io, mut threads: Threads } {
     task::start_in{ &threads, group = &g, run = fail{ n = 1, _ } }
     task::start_in{ &threads, group = &g, run = fail{ n = 2, _ } }
     task::start_in{ &threads, group = &g, run = fail{ n = 3, _ } }
-    _ = @fmt(&io, "took:")
+    io::print_fmt{ &io, text = @fmt("took:") }
     let mut i: u32 = 0
     while i < 2 {
         let e = task::wait_failure{ &threads, group = &g } iferr { return } ifnull { return }
-        _ = @fmt(&io, " {}", number_of{ e })
+        io::print_fmt{ &io, text = @fmt(" {}", number_of{ e }) }
         i = i + 1
     }
     io::println{ &io, s = utf8::from_literal{ "" } }
@@ -131,9 +131,9 @@ fn wrap_and_grow { mut io: Io, mut threads: Threads } {
         task::start_in{ &threads, group = &g, run = fail{ n, _ } }
         n = n + 1
     }
-    _ = @fmt(&io, "then:")
+    io::print_fmt{ &io, text = @fmt("then:") }
     read_all{ &io, &threads, &g }
-    _ = @fmt(&io, "dropped: {}\n", task::count_dropped{ &threads, group = &g })
+    io::print_fmt{ &io, text = @fmt("dropped: {}\n", task::count_dropped{ &threads, group = &g }) }
 }
 
 // cancel_all, and a scope's end, drop what is unread.
@@ -141,7 +141,7 @@ fn drop_unread { mut io: Io, mut threads: Threads } {
     let mut g = task::Group{ failures = task::Failures::keep, .. }
     task::start_in{ &threads, group = &g, run = fail{ n = 1, _ } }
     task::cancel_all{ &threads, group = &g }
-    _ = @fmt(&io, "after cancel_all:")
+    io::print_fmt{ &io, text = @fmt("after cancel_all:") }
     read_all{ &io, &threads, &g }
     task::start_in{ &threads, group = &g, run = fail{ n = 2, _ } }
     task::start_in{ &threads, group = &g, run = fail{ n = 3, _ } }
@@ -151,9 +151,9 @@ fn drop_unread { mut io: Io, mut threads: Threads } {
 fn check_heap { mut io: Io, threads: Threads, before: heap::Live, what: []u8 } {
     let now = heap::count_live{ mem = threads }
     if now.bytes == before.bytes and now.blocks == before.blocks {
-        _ = @fmt(&io, "{}: no leak\n", what)
+        io::print_fmt{ &io, text = @fmt("{}: no leak\n", what) }
     } else {
-        _ = @fmt(&io, "{}: {} bytes in {} blocks left\n", what, now.bytes - before.bytes, now.blocks - before.blocks)
+        io::print_fmt{ &io, text = @fmt("{}: {} bytes in {} blocks left\n", what, now.bytes - before.bytes, now.blocks - before.blocks) }
     }
 }
 

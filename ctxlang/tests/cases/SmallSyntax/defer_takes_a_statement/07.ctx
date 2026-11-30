@@ -12,4 +12,4 @@ fn run { mut io: Io, n: i32, k: K } -> !i32 {
     defer if try mk{ n }.x > 0 { }  //~ error at 14: cannot `try` in a defer: it may return
     return 0
 }
-fn main { mut io: Io } { _ = @fmt(&io, "{}\n", run{ &io, n = 1, k = K::a } iferr -1) }
+fn main { mut io: Io } { io::print_fmt{ &io, text = @fmt("{}\n", run{ &io, n = 1, k = K::a } iferr -1) } }

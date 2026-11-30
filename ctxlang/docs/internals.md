@@ -96,6 +96,7 @@ program asks for one (spec §19).
 | fn | `f_NAME`, after its qualified name | Global across units, `static` in a program of one; a name that isn't an identifier, or a long one, is cut and gets a hash. Types, consts and the rest are numbered within each unit (emit_c.ctx, "Units"). |
 | capability static (`static name: T`) | `s_` and its qualified name, a zeroed C global | emit_c.ctx: `static` in a program of one unit; with several, main's unit defines every one and the others declare those they use `extern`. A use is `(*(&s_NAME))`: IR `(deref (saddr N))`, so it is a place through a pointer, as the checker treats it (`Access::stat`). A `#thread_local` one is `_Thread_local` too, in a threaded program only (spec §15, Entry point, rule 8; IR `(threaded)`, whose C defines `CTX_THREADS`). |
 | `@atomic_load` and the rest, `@fence` | GCC's `__atomic_*_n`, `__atomic_fetch_add` and `_sub`, `__atomic_thread_fence` | IR `(atomic T OP ORDER [ARGS])`; operands in temporaries, in order. A compare and exchange gives the value found, and lowering makes it `null` or `some` (lower.ctx, `atomic`). |
+| `@fmt` (spec §13, Formatting) | calls of the put, one per piece, each until one fails | `@fmt(put, ...)` evaluates the put and the holes once, in order, then writes each piece through the put: the format's text as static bytes, a number's digits from std's `fmt` functions, called by path, into a buffer on the stack, a writer piece by calling it with the same put. A put that is a bind of a named fn, `write_out{ &io, _ }`, is called directly. An `@fmt` without a put is a writer: a bind of its holes to a hidden fn of the declaration it is in, which does the same with the put it is called with (lower.ctx, `fmt`). An `@fmt` given straight to a fn's writer field, `io::print_fmt{ &io, text = @fmt(...) }`, calls an instance of that fn for the `@fmt`, with the holes in the writer's place: in it, a call of the writer is the pieces through the put, and the writer passed on to another fn's writer field is that fn's instance for the same `@fmt` (`special_call`), so a sink fn costs what writing the pieces costs, as `@fmt(put, ...)` does. |
 | a start's `run` (spec §15, Tasks) | a bind's record with its size and the name of the fn it calls after the code, `ctx_task_rec` | IR `(tbind ...)` (lower.ctx, `task_record`); `@record_size` reads the size, `@record_copy` copies the record (`ctx_rec_copy`) and gives an entry thunk per result type (lower.ctx, `entering`), and `rt::task_name` names the task for a panic's report. |
 | stack overflow | check in each function prologue | `CTX_STACK_CHECK()`, before the function's frame of the call path, so that the panic's path is its caller's, without a `#stack_limit` static none: compares the frame address to the `#stack_limit` static, whose storage is the runtime's (`CTX_STACK_LIMIT`: a global, or in a threaded program the calling thread's TLS slot), which std's start sets (16 MB below its frame, or `CTX_STACK`) and `ctx_on_panic` sets to 0 before the panic fn runs; 0 checks nothing. Linked with a 256 MB stack on Windows and macOS; on Linux, std raises `RLIMIT_STACK` to 256 MB and runs itself again (std/os/linux). No sibling calls, so every call takes a frame. |
 
@@ -651,9 +652,8 @@ and why they are as they are.
    them: a zero value is a property of its bytes (§11, Initialization), which every allocation,
    static and struct holding one already has, and comparing names nothing inside it. `@as` on an
    opaque enum does name its values, and is an error.
-6. **Attributes**: a fn's half has `#write` and `#comptime`, which change how callers
-   use it, and its definition the same; the rest are the definition's. A `#write` fn is exempt
-   from stating its errors: its result is a bare `!` (§13), whose errors are its sink's.
+6. **Attributes**: a fn's half has `#comptime`, which changes how callers use it, and its
+   definition the same; the rest are the definition's.
 7. **An `extern fn` may be declared in `api.ctx`**: it is complete without a body. A
    capability with fields is made only inside its module, as statics are reached only there:
    otherwise a module adding to the namespace could make one.
@@ -701,11 +701,12 @@ The language's side is spec §10, std's namespace and `use`. This is how ctxc do
   reads to write an api.ctx's `use`s (modules.ctx, `uses_for`). `unused_uses`, after every other
   check, reports a `use` nothing named, in a file with no other error, with its removal as the
   fix (`use_removal`).
-- **std's own code** sees std's writers alone: `reaches`, which decides the writers code sees,
-  keeps std's code to std's (spec §10, std's namespace, rule 4). Lookup has no rule of std's:
-  the compiler's names are reserved (`reserved`, at each path declaration and each `use`), so
-  nothing the program declares can take one from std's code, and `compiler_attr` takes a
-  one-name attribute that is the universe's as the compiler's wherever it is written.
+- **std has no rule of its own.** Lookup treats std's code as the program's: the compiler's
+  names are reserved (`reserved`, at each path declaration and each `use`), so nothing the
+  program declares can take one from std's code, and `compiler_attr` takes a one-name attribute
+  that is the universe's as the compiler's wherever it is written. Nothing is found by type:
+  an `@fmt`'s pieces are written by the language or by a writer named at the hole (spec §13,
+  Formatting), so a library's `@fmt` means the same in every program.
 - **Build programs.** ctxc's lexer and parser (drive.ctx, `FRONT`) are files of the build program
   at its top level, numbered after std's and std/build's files and before the program's own:
   `std_files` ends before them and `Checker.own_from`, where the program's own files start,

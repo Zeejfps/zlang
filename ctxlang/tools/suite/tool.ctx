@@ -104,7 +104,7 @@ namespace tool {
             }
             err{ error } => {
                 let mut b = text{ &heap }
-                try! @fmt(&b, "{}", error)
+                try! utf8::push_fmt{ &b, text = @fmt("{}", error) }
                 ran = Ran{ started = false, code = 0, late = false, out = "", err = utf8::view{ b }.bytes }
             }
         }
@@ -235,7 +235,7 @@ namespace tool {
         try! list::push{ list = &argv, item = tmp }
         let r = run{ &fs, &proc, &heap, &scratch, argv = list::items{ list = argv }, env = s.cc_env, dir = "", input = "", seconds = 0 }
         if not r.started or r.code != 0 {
-            _ = @fmt(&io, "suite: the C compiler failed on {}.c:\n{}\n", name, r.err)
+            io::print_fmt{ &io, text = @fmt("suite: the C compiler failed on {}.c:\n{}\n", name, r.err) }
             return null
         }
         moved{ &fs, from = tmp, to = obj }
@@ -380,7 +380,7 @@ namespace tool {
         if r.code == 1 and not wrote { return Built::errors{ text = r.err } }
         if r.code != 0 or not wrote {
             let mut b = text{ &heap }
-            try! @fmt(&b, "ctxc build exited with {}:\n{}", r.code, r.err)
+            try! utf8::push_fmt{ &b, text = @fmt("ctxc build exited with {}:\n{}", r.code, r.err) }
             _ = fs::remove{ &fs, path = tmp_c } iferr {}
             return Built::failed{ why = utf8::view{ b }.bytes }
         }
@@ -422,9 +422,9 @@ namespace tool {
     // Writes s to path, a line for each value: `NAME<tab>VALUE`.
     fn save { mut fs: Fs, mut heap: Heap, s: Session, path: []u8 } -> bool {
         let mut b = text{ &heap }
-        try! @fmt(&b, "home\t{}\nos\t{}\nctxc\t{}\nrt\t{}\nkey\t{}\nrun\t{}\ncache\t{}\n", s.home, os_name{ os = s.os }, s.ctxc, s.rt, s.key, s.run, s.cache)
-        for w in s.cc { try! @fmt(&b, "cc\t{}\n", w) }
-        for w in s.cc_env { try! @fmt(&b, "cc_env\t{}\n", w) }
+        try! utf8::push_fmt{ &b, text = @fmt("home\t{}\nos\t{}\nctxc\t{}\nrt\t{}\nkey\t{}\nrun\t{}\ncache\t{}\n", s.home, os_name{ os = s.os }, s.ctxc, s.rt, s.key, s.run, s.cache) }
+        for w in s.cc { try! utf8::push_fmt{ &b, text = @fmt("cc\t{}\n", w) } }
+        for w in s.cc_env { try! utf8::push_fmt{ &b, text = @fmt("cc_env\t{}\n", w) } }
         return write_file{ &fs, path, bytes = utf8::view{ b }.bytes }
     }
 
@@ -480,7 +480,7 @@ namespace tool {
         let mut h = sha256::new{}
         sha256::add_field{ s = &h, bytes = s.rt }
         if not add_file{ &fs, &heap, &h, path = boot, name = boot_name } {
-            _ = @fmt(&io, "suite: no {}\n", boot)
+            io::print_fmt{ &io, text = @fmt("suite: no {}\n", boot) }
             return null
         }
         let seed = join{ &heap, a = dir, b = cat3{ &heap, a = "seed-", b = hex_of{ &heap, h }[..16], c = suffix } }
@@ -491,7 +491,7 @@ namespace tool {
             let tmp = join{ &heap, a = scratch.dir, b = "seed.c" }
             if not copy_tree{ &fs, &heap, from = boot, to = tmp } { return null }
             if let why = link{ &io, &fs, &proc, &heap, s, &scratch, tmp_c = tmp, exe = seed, name = "ctxc", flags = none[..], cflags = CFLAGS[..] } {
-                _ = @fmt(&io, "suite: the bootstrap didn't build: {}\n", why)
+                io::print_fmt{ &io, text = @fmt("suite: the bootstrap didn't build: {}\n", why) }
                 return null
             }
         }
@@ -516,7 +516,7 @@ namespace tool {
         _ = fs::remove{ &fs, path = tmp } iferr {}
         let r = ctxc_build{ &fs, &proc, &heap, s, &scratch, ctxc = seed, out_c = tmp, files = list::items{ list = files }, denied = none[..], places = none[..], dir = s.home, up = "", platform, env = none[..] }
         if not r.started or r.code != 0 {
-            _ = @fmt(&io, "suite: the bootstrap ctxc can't compile ctxc's source:\n{}\n", r.err)
+            io::print_fmt{ &io, text = @fmt("suite: the bootstrap ctxc can't compile ctxc's source:\n{}\n", r.err) }
             return null
         }
         let new = read_file{ &fs, &heap, path = tmp } ifnull { return null }
@@ -527,7 +527,7 @@ namespace tool {
             return seed
         }
         if let why = link{ &io, &fs, &proc, &heap, s, &scratch, tmp_c = tmp, exe, name = "ctxc", flags = none[..], cflags = CFLAGS[..] } {
-            _ = @fmt(&io, "suite: ctxc didn't build: {}\n", why)
+            io::print_fmt{ &io, text = @fmt("suite: ctxc didn't build: {}\n", why) }
             return null
         }
         return exe

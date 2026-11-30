@@ -11,7 +11,7 @@
 //   each loop iteration while loading::is_up{ ld }: loading::tick{ ld }, loading::draw_frame{ ... } for the scene's frame,
 //   and loading::hide{ ld } once loading::settled{ ... }.
 
-use std::{alloc, heap, list}
+use std::{alloc, heap, list, io}
 
 namespace loading {
     // The area is "ready" once the PC is placed (w.arrival) and this many ticks of the new area have run, so
@@ -70,14 +70,14 @@ namespace loading {
         l.fe.hint_game = @as(u32, w.load_hints[0])
         l.fe.hint_story = @as(u32, w.load_hints[1])
         l.panel = frontend::show_loading{ fe = &l.fe, g = &l.g, fs = &w.fs, dev = &dev, name, story, saving = false } iferr err{ error } {
-            _ = @fmt(&w.io, "kotor: loading screen: {}\n", error)
+            io::print_fmt{ io = &w.io, text = @fmt("kotor: loading screen: {}\n", error) }
             0
         }
         w.load_hints[0] = @trunc(u8, l.fe.hint_game)
         w.load_hints[1] = @trunc(u8, l.fe.hint_story)
         if w.log.module {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "loading screen up for {}\n", name)
+            io::print_fmt{ io = &w.io, text = @fmt("loading screen up for {}\n", name) }
         }
     }
 
@@ -118,12 +118,12 @@ namespace loading {
         gui::draw_backdrop_pass{ g = &l.g, &frame }
         gui::draw_panels{ g = &l.g, &frame }
         gpu::submit{ &dev, frame = &frame } iferr err{ error } {
-            _ = @fmt(&w.io, "kotor: loading screen: submit failed: {}\n", error)
+            io::print_fmt{ io = &w.io, text = @fmt("kotor: loading screen: submit failed: {}\n", error) }
             return
         }
         if shots {
             play::screenshot_numbered{ &w, &dev, dir = opts.loading_dir, letter = 'l', number = @as(u64, l.frames) } iferr err{ error } {
-                _ = @fmt(&w.io, "kotor: loading screen: picture: {}\n", error)
+                io::print_fmt{ io = &w.io, text = @fmt("kotor: loading screen: picture: {}\n", error) }
             }
         }
         if present and not opts.headless { gpu::present{ &dev, &sdl } }

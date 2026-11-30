@@ -84,7 +84,7 @@ namespace ui_check {
         let mut text: [1024]u8
         let mut heap = arena::new{ buf = text[..] }
         let mut reason = utf8::builder{ realloc = arena::alloc, &heap }
-        _ = @fmt(&reason, "{}{} (set {})", what, path, variable)
+        _ = utf8::push_fmt{ b = &reason, text = @fmt("{}{} (set {})", what, path, variable) }
         test::skip{ &t, why = utf8::view{ b = reason }.bytes }
     }
 }

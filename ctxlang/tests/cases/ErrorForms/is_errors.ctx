@@ -26,8 +26,8 @@ fn show { mut io: Io, r: !u64 } {
     let mut heap = arena::new{ buf = mem[..] }
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
     match r {
-        ok{ value }  => { _ = @fmt(&b, "ok {}", value) }
-        err{ error } => { _ = @fmt(&b, "err {}", error) }
+        ok{ value }  => { _ = utf8::push_fmt{ &b, text = @fmt("ok {}", value) } }
+        err{ error } => { _ = utf8::push_fmt{ &b, text = @fmt("err {}", error) } }
     }
     io::println{ &io, s = utf8::view{ b } }
 }
@@ -46,14 +46,14 @@ fn count { mut n: i32, s: []u8 } -> !u64 {
 fn main { mut io: Io } {
     let mut n: i32 = 0
     if count{ &n, s = "" } is parse::empty { io::println{ &io, s = utf8::from_literal{ "empty" } } }
-    if count{ &n, s = "1q" } is parse::bad_digit{ at } { _ = @fmt(&io, "bad at {}\n", at) }
+    if count{ &n, s = "1q" } is parse::bad_digit{ at } { io::print_fmt{ &io, text = @fmt("bad at {}\n", at) } }
     if count{ &n, s = "5" } is parse::empty | parse::too_big { io::println{ &io, s = utf8::from_literal{ "never" } } }
     let r = number{ s = "123456789" }
     if r is err{ error } {
         if error is parse::too_big | parse::empty { io::println{ &io, s = utf8::from_literal{ "too big or empty" } } }
         if not (error is parse::bad_digit) { io::println{ &io, s = utf8::from_literal{ "not a digit error" } } }
     }
-    _ = @fmt(&io, "{}\n", n)
+    io::print_fmt{ &io, text = @fmt("{}\n", n) }
 }
 
 //# stdout:

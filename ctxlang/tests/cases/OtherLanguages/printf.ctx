@@ -1,0 +1,9 @@
+// `printf(...)`, where no function has the name, says how to print formatted text: an @fmt
+// given to a sink fn (§13, Formatting, rule 8).
+
+use std::Io
+
+fn main { mut io: Io } {
+    let n: i32 = 3
+    printf("n = %d\n", n)  //~ error at 5: there is no `printf`: write `io::println_fmt{ &io, text = @fmt("x = {}", x) }`, with `mut io: Io` among the function's fields
+}

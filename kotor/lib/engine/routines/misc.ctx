@@ -8,7 +8,7 @@
 // Custom tokens (SetCustomToken) are kept in `w.tokens` (tokens.ctx) for the whole session, as
 // number and text; dialogue and GUI strings that say <CUSTOMnnn> read them with `tokens::get`.
 
-use std::{arena, list}
+use std::{arena, list, io}
 
 namespace rt_misc {
     // The calling object's event context (no object: the defaults).
@@ -417,7 +417,7 @@ namespace rt_misc {
             if amount > 0 {
                 if w.log.scripts {
                     world::prefix{ &w }
-                    _ = @fmt(&w.io, "journal xp: {} {} -> {}\n", tag, state, amount)
+                    io::print_fmt{ io = &w.io, text = @fmt("journal xp: {} {} -> {}\n", tag, state, amount) }
                 }
                 award_party_xp_told{ &w, amount, icon = xp_icon }
             }
@@ -486,7 +486,7 @@ namespace rt_misc {
         if party::holds{ w = &w, item } {
             if w.log.actions and from != w.player {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "item {} ({}) in the party's bag names {} as its possessor\n", item, io.tag, from)
+                io::print_fmt{ io = &w.io, text = @fmt("item {} ({}) in the party's bag names {} as its possessor\n", item, io.tag, from) }
             }
             if let po = world::object{ w = &w, id = w.player } { _ = rt_item::remove_from_inventory{ &w, o = po, item } }
         }
@@ -608,7 +608,7 @@ namespace rt_misc {
         let l = values::location{ s = &w.values, handle = h }
         let id = tmpl::spawn_item{ &w, template, possessor = obj::INVALID } iferr err{ error } {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "CreateItemOnFloor {}: {}\n", template, error)
+            io::print_fmt{ io = &w.io, text = @fmt("CreateItemOnFloor {}: {}\n", template, error) }
             return try nwvm::push_object{ &vm, id = obj::INVALID }
         }
         let o = world::object{ w = &w, id } ifnull {
@@ -728,7 +728,7 @@ namespace rt_misc {
         let me = nwvm::self_object{ vm }
         if w.log.actions {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "CutsceneAttack {} -> {} animation {} result {} damage {}\n", me, target, animation, result, damage)
+            io::print_fmt{ io = &w.io, text = @fmt("CutsceneAttack {} -> {} animation {} result {} damage {}\n", me, target, animation, result, damage) }
         }
         // The caster's round with the designer's result and damage (fight::attack_object).
         let mut a = actions::make{ kind = actions::Kind::attack_object }
@@ -759,7 +759,7 @@ namespace rt_misc {
         _ = try nwarg::int{ &vm, routine, argc, i = 2 }
         if w.log.actions {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "ActionCastFakeSpell {} by {} at {}: animation only\n", spell, me, target)
+            io::print_fmt{ io = &w.io, text = @fmt("ActionCastFakeSpell {} by {} at {}: animation only\n", spell, me, target) }
         }
         queue_cutscene_animation{ &w, me, target, at, animation = 62 }
     }

@@ -5,7 +5,7 @@ use std::{Io, Proc, io, os, rt}
 
 #panic
 fn caught { mut io: Io, mut proc: Proc, mut stack: rt::Stack, msg: []u8 } {
-    _ = @fmt(&io, "caught `{}` after {} calls, in {}\n", msg, rt::count_frames{ &stack }, rt::get_frame{ &stack, index = 0 }.name)
+    io::print_fmt{ &io, text = @fmt("caught `{}` after {} calls, in {}\n", msg, rt::count_frames{ &stack }, rt::get_frame{ &stack, index = 0 }.name) }
     io::flush{ &io }
     rt::write_path{ &io, &stack }
     os::exit{ &proc, code = 3 }

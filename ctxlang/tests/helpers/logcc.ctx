@@ -41,24 +41,23 @@ fn main { mut io: Io, mut fs: Fs, mut proc: Proc, mut mem: Mem, args: Args } -> 
 // ---- the compiler
 
 fn compile { mut io: Io, mut fs: Fs, mut proc: Proc, mut heap: Heap, args: Args } -> i32 {
-    let mut err = io::to_stderr{ &io }
     let dir = proc::env{ &proc, name = "LOGCC_DIR" } ifnull {
-        _ = @fmt(&err, "logcc: LOGCC_DIR isn't set\n")
+        io::eprint_fmt{ &io, text = @fmt("logcc: LOGCC_DIR isn't set\n") }
         return 70
     }
     let cc = proc::env{ &proc, name = "LOGCC_CC" } ifnull {
-        _ = @fmt(&err, "logcc: LOGCC_CC isn't set\n")
+        io::eprint_fmt{ &io, text = @fmt("logcc: LOGCC_CC isn't set\n") }
         return 70
     }
     let mut line = utf8::builder{ realloc = arena::alloc, &heap }
-    for i in 0..args.len { try! @fmt(&line, "{}{}", if i == 0 { "" } else { " " }, args[i]) }
-    try! @fmt(&line, "\n")
+    for i in 0..args.len { try! utf8::push_fmt{ b = &line, text = @fmt("{}{}", if i == 0 { "" } else { " " }, args[i]) } }
+    try! utf8::push_fmt{ b = &line, text = @fmt("\n") }
     // Another compiler may be making the directory, or a file of the same name, right now.
     _ = fs::make_dir{ &fs, path = dir } iferr {}
     let mut n: u64 = 0
     while true {
         let mut path = utf8::builder{ realloc = arena::alloc, &heap }
-        try! @fmt(&path, "{}/{:06}.txt", dir, n)
+        try! utf8::push_fmt{ b = &path, text = @fmt("{}/{:06}.txt", dir, n) }
         match fs::open{ &fs, path = utf8::view{ b = path }.bytes, mode = fs::Mode::create } {
             ok{ value } => {
                 _ = fs::write{ &fs, file = value, bytes = utf8::view{ b = line }.bytes } iferr { return 70 }
@@ -67,7 +66,7 @@ fn compile { mut io: Io, mut fs: Fs, mut proc: Proc, mut heap: Heap, args: Args 
             }
             fs::exists => { n = n + 1 }
             else => {
-                _ = @fmt(&err, "logcc: cannot write in {}\n", dir)
+                io::eprint_fmt{ &io, text = @fmt("logcc: cannot write in {}\n", dir) }
                 return 70
             }
         }
@@ -87,7 +86,7 @@ fn compile { mut io: Io, mut fs: Fs, mut proc: Proc, mut heap: Heap, args: Args 
     for i in 0..args.len { try! list::push{ list = &argv, item = args[i] } }
     let none: [0][]u8 = []
     let code = proc::run{ &proc, argv = list::items{ list = argv }, env = none[..] } iferr {
-        _ = @fmt(&err, "logcc: cannot run {}\n", cc)
+        io::eprint_fmt{ &io, text = @fmt("logcc: cannot run {}\n", cc) }
         return 70
     }
     return code
@@ -115,13 +114,13 @@ fn report { mut io: Io, mut fs: Fs, mut heap: Heap, args: Args } -> i32 {
     }
     let ns = list::items{ list = counts }
     if eq{ a = mode, b = "--logcc-count" } and ns.len > 0 {
-        for n in ns { _ = @fmt(&io, "{}\n", n) }
+        for n in ns { io::print_fmt{ &io, text = @fmt("{}\n", n) } }
     } else if eq{ a = mode, b = "--logcc-more" } and ns.len == 1 {
-        if ns[0] > limit { _ = @fmt(&io, "more than {}\n", limit) } else { _ = @fmt(&io, "{}\n", ns[0]) }
+        if ns[0] > limit { io::print_fmt{ &io, text = @fmt("more than {}\n", limit) } } else { io::print_fmt{ &io, text = @fmt("{}\n", ns[0]) } }
     } else if eq{ a = mode, b = "--logcc-equal" } and ns.len == 2 {
-        if ns[0] == ns[1] { _ = @fmt(&io, "equal\n") } else { _ = @fmt(&io, "{} and {}\n", ns[0], ns[1]) }
+        if ns[0] == ns[1] { io::print_fmt{ &io, text = @fmt("equal\n") } } else { io::print_fmt{ &io, text = @fmt("{} and {}\n", ns[0], ns[1]) } }
     } else if eq{ a = mode, b = "--logcc-all" } and ns.len == 2 {
-        if ns[0] > 0 and ns[0] == ns[1] { _ = @fmt(&io, "all of {}\n", ns[0]) } else { _ = @fmt(&io, "{} of {}\n", ns[1], ns[0]) }
+        if ns[0] > 0 and ns[0] == ns[1] { io::print_fmt{ &io, text = @fmt("all of {}\n", ns[0]) } } else { io::print_fmt{ &io, text = @fmt("{} of {}\n", ns[1], ns[0]) } }
     } else {
         return 64
     }
@@ -157,7 +156,7 @@ fn count { mut fs: Fs, mut heap: Heap, args: Args, from: usize, to: usize } -> ?
     }
     for name in names {
         let mut p = utf8::builder{ realloc = arena::alloc, &heap }
-        try! @fmt(&p, "{}/{}", dir, name)
+        try! utf8::push_fmt{ b = &p, text = @fmt("{}/{}", dir, name) }
         let bytes = fs::read_all(Heap){ &fs, &heap, realloc = arena::alloc, path = utf8::view{ b = p }.bytes } iferr { continue }
         let text: []u8 = bytes
         let mut start: usize = 0

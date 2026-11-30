@@ -1,7 +1,7 @@
 // A line's voice-over (docs/re/dialogue.md 7): one stream in the voice group, replaced only when
 // the next voiced line starts, so it plays on over the reply list and over unvoiced lines.
 
-use std::{alloc, fs, heap, slice}
+use std::{alloc, fs, heap, slice, io}
 
 namespace dlgview {
     // prioritygroups.2da rows of a conversation's streams (Non_Player_Chat, Looping_AreaWide_Ambients).
@@ -51,7 +51,7 @@ namespace dlgview {
         v.lip_elapsed = 0.0
         if w.log.dialog {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "dialog voice {} on {}\n", name, speaker)
+            io::print_fmt{ io = &w.io, text = @fmt("dialog voice {} on {}\n", resref::write{ r = name, _ }, speaker) }
         }
         return true
     }
@@ -99,7 +99,7 @@ namespace dlgview {
         v.ambient_bytes = bytes
         if w.log.dialog {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "dialog ambient track {} ({} bytes)\n", name, bytes.len)
+            io::print_fmt{ io = &w.io, text = @fmt("dialog ambient track {} ({} bytes)\n", resref::write{ r = name, _ }, bytes.len) }
         }
     }
 

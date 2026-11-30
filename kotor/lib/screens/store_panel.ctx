@@ -3,7 +3,7 @@
 // arithmetic and the moving are lib/engine/store.ctx's; this is the lists, the confirmations the
 // original asks and the sounds.
 
-use std::{list, slice, utf8}
+use std::{list, slice, utf8, io}
 
 namespace store_panel {
 
@@ -75,7 +75,7 @@ namespace store_panel {
             let ask = s.confirm.what
             let item = s.confirm.item
             msgbox::close{ &g, b = &s.confirm }
-            if a == msgbox::Answer::ok { run{ &s, &g, &w, &dev, ask, item } iferr err{ error } { _ = @fmt(&w.io, "kotor: store panel: {}\n", error) } }
+            if a == msgbox::Answer::ok { run{ &s, &g, &w, &dev, ask, item } iferr err{ error } { io::print_fmt{ io = &w.io, text = @fmt("kotor: store panel: {}\n", error) } } }
             return true
         }
         if msgbox::answer{ b = s.notice, ev } != msgbox::Answer::none {
@@ -91,21 +91,21 @@ namespace store_panel {
             if slice::eq_bytes{ a = ev.tag, b = "BTN_Cancel" } {
                 close_panel{ &s, &g }
             } else if slice::eq_bytes{ a = ev.tag, b = "BTN_Accept" } {
-                accept{ &s, &g, &w, &dev } iferr err{ error } { _ = @fmt(&w.io, "kotor: store panel: {}\n", error) }
+                accept{ &s, &g, &w, &dev } iferr err{ error } { io::print_fmt{ io = &w.io, text = @fmt("kotor: store panel: {}\n", error) } }
             } else if slice::eq_bytes{ a = ev.tag, b = "BTN_Examine" } {
                 s.selling = not s.selling
                 s.picked = obj::INVALID
-                fill_page{ &s, &g, &w, &dev } iferr err{ error } { _ = @fmt(&w.io, "kotor: store panel: {}\n", error) }
+                fill_page{ &s, &g, &w, &dev } iferr err{ error } { io::print_fmt{ io = &w.io, text = @fmt("kotor: store panel: {}\n", error) } }
             }
             return true
         }
         if ev.kind == gui::EventKind::row_selected and (slice::eq_bytes{ a = ev.tag, b = "LB_SHOPITEMS" } or slice::eq_bytes{ a = ev.tag, b = "LB_INVITEMS" }) {
-            pick{ &s, &g, &w, user = ev.user } iferr err{ error } { _ = @fmt(&w.io, "kotor: store panel: {}\n", error) }
+            pick{ &s, &g, &w, user = ev.user } iferr err{ error } { io::print_fmt{ io = &w.io, text = @fmt("kotor: store panel: {}\n", error) } }
             return true
         }
         if ev.kind == gui::EventKind::row_activated and (slice::eq_bytes{ a = ev.tag, b = "LB_SHOPITEMS" } or slice::eq_bytes{ a = ev.tag, b = "LB_INVITEMS" }) {
-            pick{ &s, &g, &w, user = ev.user } iferr err{ error } { _ = @fmt(&w.io, "kotor: store panel: {}\n", error) }
-            accept{ &s, &g, &w, &dev } iferr err{ error } { _ = @fmt(&w.io, "kotor: store panel: {}\n", error) }
+            pick{ &s, &g, &w, user = ev.user } iferr err{ error } { io::print_fmt{ io = &w.io, text = @fmt("kotor: store panel: {}\n", error) } }
+            accept{ &s, &g, &w, &dev } iferr err{ error } { io::print_fmt{ io = &w.io, text = @fmt("kotor: store panel: {}\n", error) } }
             return true
         }
         return true
@@ -130,7 +130,7 @@ namespace store_panel {
         let panel = s.panel
         let mut b = items::new_text{ w = &w }
         defer list::free{ list = &b.bytes }
-        try @fmt(&b, "{}", w.party.gold)
+        try utf8::push_fmt{ &b, text = @fmt("{}", w.party.gold) }
         try gui::set_text{ &g, panel, tag = "LBL_CREDITS_VALUE", text = utf8::view{ b }.bytes }
     }
 
@@ -206,14 +206,14 @@ namespace store_panel {
         let mut b = items::new_text{ w = &w }
         defer list::free{ list = &b.bytes }
         let price = if s.selling { store::sell_price{ w = &w, store = s.store, item = id } } else { store::buy_price{ w = &w, store = s.store, item = id } }
-        try @fmt(&b, "{}", price)
+        try utf8::push_fmt{ &b, text = @fmt("{}", price) }
         try gui::set_text{ &g, panel = p, tag = "LBL_COST_VALUE", text = utf8::view{ b }.bytes }
         list::clear{ list = &b.bytes }
         let it = items::item_of{ w = &w, id } ifnull { return }
         if not s.selling and it.infinite {
             try gui::set_strref{ &g, panel = p, tag = "LBL_STOCK_VALUE", strref = STR_INFINITE }
         } else {
-            try @fmt(&b, "{}", it.stack)
+            try utf8::push_fmt{ &b, text = @fmt("{}", it.stack) }
             try gui::set_text{ &g, panel = p, tag = "LBL_STOCK_VALUE", text = utf8::view{ b }.bytes }
         }
     }

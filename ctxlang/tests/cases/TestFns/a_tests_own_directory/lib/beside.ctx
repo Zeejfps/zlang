@@ -8,7 +8,7 @@ namespace beside {
         let pages = mem::pages{ &mem, size = 65536 } ifnull { return alloc::out_of_memory }
         let mut heap = arena::new{ buf = pages }
         let mut path = utf8::builder{ realloc = arena::alloc, &heap }
-        try @fmt(&path, "{}/{}", test::dir{ &t }, name)
+        try utf8::push_fmt{ b = &path, text = @fmt("{}/{}", test::dir{ &t }, name) }
         return try fs::read_all{ &fs, &heap, realloc = arena::alloc, path = utf8::view{ b = path }.bytes }
     }
 }

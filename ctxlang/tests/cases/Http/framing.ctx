@@ -4,14 +4,14 @@
 // request with neither has no body. HTTP/1.0 frames as 1.1 does, without chunked, which it
 // can't have.
 
-use std::{Io, http}
+use std::{Io, http, io}
 
 fn write_framing { mut io: Io, framing: http::Framing } {
     match framing {
-        none => { _ = @fmt(&io, "none\n") }
-        length{ n } => { _ = @fmt(&io, "length {}\n", n) }
-        chunked => { _ = @fmt(&io, "chunked\n") }
-        until_close => { _ = @fmt(&io, "until close\n") }
+        none => { io::print_fmt{ &io, text = @fmt("none\n") } }
+        length{ n } => { io::print_fmt{ &io, text = @fmt("length {}\n", n) } }
+        chunked => { io::print_fmt{ &io, text = @fmt("chunked\n") } }
+        until_close => { io::print_fmt{ &io, text = @fmt("until close\n") } }
     }
 }
 
@@ -19,7 +19,7 @@ fn response { mut io: Io, method: []u8, text: []u8 } {
     let mut array: [8]http::Header
     let mut headers = array[..]
     let head = try! http::parse_response_head{ buffer = text, &headers } ifnull { return }
-    _ = @fmt(&io, "{} {} {} \"{}\", {} of {} bytes: ", method, head.version, head.status, head.reason, head.size, text.len)
+    io::print_fmt{ &io, text = @fmt("{} {} {} \"{}\", {} of {} bytes: ", method, head.version, head.status, head.reason, head.size, text.len) }
     write_framing{ &io, framing = http::frame_response{ head, method } }
 }
 
@@ -27,7 +27,7 @@ fn request { mut io: Io, text: []u8 } {
     let mut array: [8]http::Header
     let mut headers = array[..]
     let head = try! http::parse_request_head{ buffer = text, &headers } ifnull { return }
-    _ = @fmt(&io, "{} {}: ", head.method, head.version)
+    io::print_fmt{ &io, text = @fmt("{} {}: ", head.method, head.version) }
     write_framing{ &io, framing = http::frame_request{ head } }
 }
 

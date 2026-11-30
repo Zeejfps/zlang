@@ -19,11 +19,11 @@ fn fails_after { mut threads: Threads, ns: u64 } -> ! {
 
 fn show(T) { mut io: Io, r: !T, what: []u8 } {
     match r {
-        ok => { _ = @fmt(&io, "{}: ok\n", what) }
+        ok => { io::print_fmt{ &io, text = @fmt("{}: ok\n", what) } }
         err{ error } => {
             match error {
-                task::cancelled => { _ = @fmt(&io, "{}: cancelled\n", what) }
-                else => { _ = @fmt(&io, "{}: failed\n", what) }
+                task::cancelled => { io::print_fmt{ &io, text = @fmt("{}: cancelled\n", what) } }
+                else => { io::print_fmt{ &io, text = @fmt("{}: failed\n", what) } }
             }
         }
     }
@@ -54,7 +54,7 @@ fn main { mut io: Io, mut proc: Proc, mut threads: Threads, args: Args } -> i32 
     let outs = drain{ &proc, pipe = out_pipe } iferr { 0 }
     let n = task::wait{ &threads, task = &errs } iferr { 0 }
     _ = proc::wait{ &proc, &child } iferr { 0 }
-    _ = @fmt(&io, "{} {}\n", outs, n)
+    io::print_fmt{ &io, text = @fmt("{} {}\n", outs, n) }
 
     let mut sleeper = proc::spawn{ &proc, argv = [args[0], "sleep", "30000", "0"], options } iferr { return 4 }
     let sout = sleeper.stdout ifnull { return 5 }

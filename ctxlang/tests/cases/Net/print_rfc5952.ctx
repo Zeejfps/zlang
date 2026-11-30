@@ -3,18 +3,18 @@
 // IPv4-mapped address with its dotted tail (§5); and v4 as dotted decimal. Each line is what
 // parse_ip reads, then what push_ip writes.
 
-use std::{Io, arena, net, utf8}
+use std::{Io, arena, net, utf8, io}
 
 fn show { mut io: Io, text: []u8 } {
     let mut mem: [512]u8
     let mut heap = arena::new{ buf = mem[..] }
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
     let ip = net::parse_ip{ text } iferr err{ error } {
-        _ = @fmt(&io, "{} -> {}\n", text, error)
+        io::print_fmt{ &io, text = @fmt("{} -> {}\n", text, error) }
         return
     }
-    try! @fmt(&b, "{}", ip)
-    _ = @fmt(&io, "{} -> {}\n", text, utf8::view{ b })
+    try! utf8::push_fmt{ &b, text = @fmt("{}", net::push_ip{ ip, _ }) }
+    io::print_fmt{ &io, text = @fmt("{} -> {}\n", text, utf8::view{ b }.bytes) }
 }
 
 fn main { mut io: Io } {

@@ -2,7 +2,7 @@
 // combat the bar at the bottom centre shows the queue of its attack actions and the Disengage
 // button, and the message bar at the top announces combat mode for a few seconds.
 
-use std::{list, slice}
+use std::{list, slice, io}
 
 namespace hud {
     const COMBAT_TAGS: [_][]u8 = [
@@ -26,7 +26,7 @@ namespace hud {
         let c = creature_of{ w = &w, id = party::leader{ w = &w } } ifnull { return }
         if not c.combat_mode and w.log.combat {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "combat mode on: {} (order)\n", party::leader{ w = &w })
+            io::print_fmt{ io = &w.io, text = @fmt("combat mode on: {} (order)\n", party::leader{ w = &w }) }
         }
         c.combat_mode = true
     }
@@ -97,7 +97,7 @@ namespace hud {
                     c.combat_mode = true
                     if w.log.combat {
                         world::prefix{ &w }
-                        _ = @fmt(&w.io, "combat mode on: {} (target {})\n", id, t)
+                        io::print_fmt{ io = &w.io, text = @fmt("combat mode on: {} (target {})\n", id, t) }
                     }
                 }
                 continue
@@ -114,7 +114,7 @@ namespace hud {
             h.sight_quiet = -1.0
             if w.log.combat {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "combat mode off: {}\n", id)
+                io::print_fmt{ io = &w.io, text = @fmt("combat mode off: {}\n", id) }
             }
         }
         // Last, the leader's own message is put up again every frame while it is in combat mode, unless it is
@@ -148,7 +148,7 @@ namespace hud {
         h.cmsg = strref
         if w.log.combat {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "combat message: {}\n", strref)
+            io::print_fmt{ io = &w.io, text = @fmt("combat message: {}\n", strref) }
         }
     }
 
@@ -303,7 +303,7 @@ namespace hud {
         h.zoom = -1.0
         if w.log.combat {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "combat mode off: {} (disengage)\n", leader)
+            io::print_fmt{ io = &w.io, text = @fmt("combat mode off: {} (disengage)\n", leader) }
         }
     }
 

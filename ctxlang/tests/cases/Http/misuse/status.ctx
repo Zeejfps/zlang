@@ -1,12 +1,12 @@
 // write_response_head panics for a status outside 100 to 599, which is a number the program
 // chose, not bytes it was given.
 
-use std::{Io, http}
+use std::{Io, http, io}
 
 fn main { mut io: Io } {
     let mut buf: [64]u8
     let n = try! http::write_response_head{ into = buf[..], status = 599, headers = [], framing = http::Framing::none, close = false }
-    _ = @fmt(&io, "{} bytes\n", n)
+    io::print_fmt{ &io, text = @fmt("{} bytes\n", n) }
     _ = http::write_response_head{ into = buf[..], status = 600, headers = [], framing = http::Framing::none, close = false }
 }
 

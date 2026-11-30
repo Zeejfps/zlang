@@ -7,7 +7,7 @@
 // step the leader took, and the sun's shadow edges crawled; a step moves an edge about one texel, once. Areas the ARE
 // calls interior or underground have none (the Star Map's ruins hold a large dim light that is no sun).
 
-use std::list
+use std::{list, io}
 
 namespace scene {
     const SUN_REACH: f32 = 100.0        // a shadow-casting light that reaches this far is a sun
@@ -30,8 +30,8 @@ namespace scene {
         if let ao = world::object{ w = &w, id = w.area } {
             if let a = obj::area{ o = ao } { flags = a.flags }
         }
-        _ = @fmt(&w.io, "  sun: area flags {}, state {}, on {}, light {}, direction {} {} {}, strength {}\n", flags, sc.sun_state, sun.on, sun.light,
-            sun.direction.x, sun.direction.y, sun.direction.z, sun.strength)
+        io::print_fmt{ io = &w.io, text = @fmt("  sun: area flags {}, state {}, on {}, light {}, direction {} {} {}, strength {}\n", flags, sc.sun_state, sun.on, sun.light,
+            sun.direction.x, sun.direction.y, sun.direction.z, sun.strength) }
     }
 
     // Tells the view which of the frame's lights is the sun (its shadows take that light away), once the rooms'

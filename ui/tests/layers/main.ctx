@@ -159,10 +159,10 @@ fn release_left { mut ui: ui::Ui } {
 
 // The frame as the goldens hold it: a title line, the draw list, then the hit regions.
 fn write_frame { mut sink: ui_rec::Sink, ui: ui::Ui, name: []u8 } -> ! {
-    try @fmt(&sink, "== {}\n", name)
+    ui_rec::write_fmt{ &sink, text = @fmt("== {}\n", name) }
     try ui_rec::write_list{ &sink, list = &ui.draw }
     for hit in ui.emit.hits[..@as(usize, ui.emit.hit_count)] {
-        try @fmt(&sink, "hit {} area {}\n", ui_rec::write_rect{ rect = hit.rect, _ }, ui_rec::write_rect{ rect = hit.area, _ })
+        ui_rec::write_fmt{ &sink, text = @fmt("hit {} area {}\n", ui_rec::write_rect{ rect = hit.rect, _ }, ui_rec::write_rect{ rect = hit.area, _ }) }
     }
 }
 

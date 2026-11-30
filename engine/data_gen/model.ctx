@@ -4,7 +4,7 @@
 // generator, so that the build reports them rather than generating code that fails to compile,
 // or a save that silently lacks a field.
 
-use std::{alloc, arena, build, list, slice, utf8}
+use std::{alloc, arena, build, list, slice, utf8, fmt}
 
 namespace data_gen {
     type Heap = arena::Arena
@@ -197,8 +197,8 @@ namespace data_gen {
         }
         let mut out = utf8::builder{ realloc = arena::alloc, heap }
         for at at i in order {
-            if i > 0 { try! @fmt(&out, ", ") }
-            try! @fmt(&out, "{}: {}", slots[at].field.name, slots[at].field.ty)
+            if i > 0 { try! utf8::push_fmt{ b = &out, text = @fmt(", ") } }
+            try! utf8::push_fmt{ b = &out, text = @fmt("{}: {}", slots[at].field.name, slots[at].field.ty) }
         }
         return utf8::view{ b = out }.bytes
     }
@@ -406,14 +406,14 @@ namespace data_gen {
 
     // ---- errors
 
-    fn fail { mut m: Model, d: build::Decl, msg: utf8::Fmt(Heap) } {
+    fn fail { mut m: Model, d: build::Decl, msg: fmt::Writer(alloc::Error) } {
         report{ &m, file = d.file, line = d.line, col = d.col, msg }
     }
 
-    fn report { mut m: Model, file: []u8, line: u32, col: u32, msg: utf8::Fmt(Heap) } {
+    fn report { mut m: Model, file: []u8, line: u32, col: u32, msg: fmt::Writer(alloc::Error) } {
         let mut b = utf8::builder{ realloc = arena::alloc, heap = m.heap }
-        try! @fmt(&b, "{}:{}:{}: error: ", file, line, col)
-        try! msg{ &b }
+        try! utf8::push_fmt{ &b, text = @fmt("{}:{}:{}: error: ", file, line, col) }
+        try! utf8::push_fmt{ &b, text = msg }
         try! list::push{ list = &m.errors, item = utf8::view{ b }.bytes }
     }
 }

@@ -243,27 +243,26 @@ namespace std {
             return n
         }
 
-        // An @fmt writer: the URL as text, from its parts, so a parsed URL is written as it was read.
-        // An authority is written from `authority`, not `host` and `port`.
-        #write
-        fn push_url(S) { mut b: utf8::Builder(S), u: Url } -> ! {
-            if u.scheme.len > 0 { try @fmt(&b, "{}:", u.scheme) }
+        // A writer (spec §13, Formatting), to name in an @fmt's hole as `url::push_url{ u, _ }`:
+        // the URL as text, from its parts, so a parsed URL is written as it was read. An authority
+        // is written from `authority`, not `host` and `port`.
+        fn push_url(E: error) { put: fmt::Put(E), u: Url } -> E! {
+            if u.scheme.len > 0 { try @fmt(put, "{}:", u.scheme) }
             if let a = u.authority {
-                try @fmt(&b, "//")
-                if let s = u.user { try @fmt(&b, "{}@", s) }
-                try @fmt(&b, "{}", a)
+                try put{ bytes = "//" }
+                if let s = u.user { try @fmt(put, "{}@", s) }
+                try put{ bytes = a }
             }
-            try @fmt(&b, "{}", u.path)
-            if let q = u.query { try @fmt(&b, "?{}", q) }
-            if let f = u.fragment { try @fmt(&b, "#{}", f) }
+            try put{ bytes = u.path }
+            if let q = u.query { try @fmt(put, "?{}", q) }
+            if let f = u.fragment { try @fmt(put, "#{}", f) }
         }
 
-        // A request line's target: the path, "/" if it is empty, and the query after a `?` if there
-        // is one. A writer to bind in an @fmt: url::push_target{ u, _ }.
-        fn push_target(S) { mut b: utf8::Builder(S), u: Url } -> ! {
-            if u.path.len == 0 { try @fmt(&b, "/") }
-            try @fmt(&b, "{}", u.path)
-            if let q = u.query { try @fmt(&b, "?{}", q) }
+        // A request line's target, a writer as push_url is: the path, "/" if it is empty, and the
+        // query after a `?` if there is one, `url::push_target{ u, _ }`.
+        fn push_target(E: error) { put: fmt::Put(E), u: Url } -> E! {
+            try put{ bytes = if u.path.len == 0 { "/" } else { u.path } }
+            if let q = u.query { try @fmt(put, "?{}", q) }
         }
 
         // ---- reading

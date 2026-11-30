@@ -1,5 +1,5 @@
 
-use std::Io
+use std::{Io, io}
 
 fn size_of { count: u32 } -> ?u32 {
     return count * 16 ifoverflow { return null }
@@ -18,7 +18,7 @@ fn count { xs: []i32 } -> i32 {
 
 fn main { mut io: Io } {
     let xs: [_]i32 = [3, 100000, 4]
-    _ = @fmt(&io, "{} {} {}\n", size_of{ count = 3 } ifnull 0, size_of{ count = 300000000 } == null, count{ xs = xs[..] })
+    io::print_fmt{ &io, text = @fmt("{} {} {}\n", size_of{ count = 3 } ifnull 0, size_of{ count = 300000000 } == null, count{ xs = xs[..] }) }
 }
 
 //# stdout:

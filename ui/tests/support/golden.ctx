@@ -126,7 +126,7 @@ namespace ui_check {
         let golden_len = join_path{ dir, name, suffix = ".txt", out = golden_buf[..] }
         let actual_len = join_path{ dir, name, suffix = ".actual.txt", out = actual_buf[..] }
         if golden_len == 0 or actual_len == 0 {
-            _ = @fmt(&io, "golden path too long: {}/{}\n", dir, name)
+            io::print_fmt{ &io, text = @fmt("golden path too long: {}/{}\n", dir, name) }
             io::flush{ &io }
             return false
         }
@@ -134,7 +134,7 @@ namespace ui_check {
         let actual_path = actual_buf[..actual_len]
         if update {
             if fs::write_all{ &fs, path = golden_path, bytes = actual } is err {
-                _ = @fmt(&io, "cannot write {}\n", golden_path)
+                io::print_fmt{ &io, text = @fmt("cannot write {}\n", golden_path) }
                 io::flush{ &io }
                 return false
             }
@@ -143,7 +143,7 @@ namespace ui_check {
         let golden = match read_text{ &fs, path = golden_path, into = scratch } {
             ok{ value } => { value }
             err => {
-                _ = @fmt(&io, "cannot read golden {} (run with `-- --update-goldens` to create it); the actual text is in {}\n", golden_path, actual_path)
+                io::print_fmt{ &io, text = @fmt("cannot read golden {} (run with `-- --update-goldens` to create it); the actual text is in {}\n", golden_path, actual_path) }
                 io::flush{ &io }
                 _ = fs::write_all{ &fs, path = actual_path, bytes = actual }
                 return false
@@ -157,8 +157,8 @@ namespace ui_check {
         let at = find_difference{ a = golden, b = actual }
         let g = find_line{ text = golden, at }
         let a = find_line{ text = actual, at }
-        _ = @fmt(&io, "{} differs from the golden at line {}\n  golden: {}\n  actual: {}\n  full actual output: {}\n", golden_path, g.number,
-            golden[g.start..g.end], actual[a.start..a.end], actual_path)
+        io::print_fmt{ &io, text = @fmt("{} differs from the golden at line {}\n  golden: {}\n  actual: {}\n  full actual output: {}\n", golden_path, g.number,
+            golden[g.start..g.end], actual[a.start..a.end], actual_path) }
         io::flush{ &io }
         _ = fs::write_all{ &fs, path = actual_path, bytes = actual }
         return false

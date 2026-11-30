@@ -19,10 +19,11 @@ namespace lower {
     const VERSION: u64 = 26
 
     // A function instance: a declaration and its generic arguments. The hidden fn of an @fmt
-    // without a sink is an instance too, under the declaration it is in: site is its Site,
+    // without a put is an instance too, under the declaration it is in: site is its Site,
     // NONE for any other. So is a widening thunk (widen), under the declaration whose file it
-    // goes in. The derived text fn of a type, for a site, has both site and entry, the type
-    // (showing), and the fn that gives a `!` fn's exit code has the site CODED (coding).
+    // goes in. The derived text fn of a type has the site TEXTS and the type as entry
+    // (text_of), an instance of a fn for an @fmt the site SPECIAL (special), and the fn that
+    // gives a `!` fn's exit code the site CODED (coding).
     struct Inst { decl: u32, targs: []Id, site: u32, widen: ?Widen, entry: Id }
 
     // A thunk of function type `to` (spec §5): it calls instance callee, or with callee NONE its
@@ -72,6 +73,15 @@ namespace lower {
         // a call there where every other such call is its value (braced); NO_KEY otherwise.
         computing: u64,
         call:      ?syntax::Expr,
+        // The put type each derived text fn takes (text_of), by its fn's id.
+        derived_puts: map::Map(u32, Id, Heap),
+        // Each fn instance for an  given to its writer field (special), by its fn's id; and
+        // while one is lowered, it (spec), the writer field's local (spec_var) and the holes'
+        // params (spec_vals).
+        specials:  map::Map(u32, Special, Heap),
+        spec:      ?Special,
+        spec_var:  u32,
+        spec_vals: []ir::Expr,
     }
 
     const NO_KEY: u64 = 18446744073709551615
@@ -188,6 +198,9 @@ namespace lower {
             traps = 0,
             computing = NO_KEY,
             call = null,
+            derived_puts = map::new(u32, Id){ realloc = arena::alloc, heap = c.heap, hash = map::hash_u32, eq = map::eq_u32 },
+            specials = map::new(u32, Special){ realloc = arena::alloc, heap = c.heap, hash = map::hash_u32, eq = map::eq_u32 },
+            spec = null, spec_var = NONE, spec_vals = slice::empty(ir::Expr){},
         }
     }
 
@@ -204,10 +217,12 @@ namespace lower {
                 widening{ &l, id = @as(u32, i), inst }
             } else if inst.site == DERIVED_EQ or inst.site == DERIVED_HASH {
                 deriving{ &l, id = @as(u32, i), inst }
+            } else if inst.site == SPECIAL {
+                special{ &l, id = @as(u32, i), inst }
+            } else if inst.site == TEXTS {
+                text_of{ &l, id = @as(u32, i), inst }
             } else if inst.site == CODED {
                 coding{ &l, id = @as(u32, i), inst }
-            } else if inst.site != NONE and inst.entry != NONE {
-                showing{ &l, id = @as(u32, i), inst }
             } else if inst.entry != NONE {
                 entering{ &l, id = @as(u32, i), inst }
             } else if inst.site != NONE {
@@ -615,7 +630,7 @@ namespace lower {
     fn inst_name { l: Lower, x: check::Decl, targs: []Id } -> []u8 {
         if targs.len == 0 { return x.qual }
         let mut b = message{ l }
-        try! @fmt(&b, "{}(", str{ s = x.qual })
+        try! utf8::push_fmt{ &b, text = @fmt("{}(", x.qual) }
         let mut i: usize = 0
         while i < targs.len {
             if i > 0 { try! utf8::push{ &b, s = utf8::from_literal{ ", " } } }
@@ -863,7 +878,7 @@ namespace lower {
                 try write_type{ l, t = elem, &b }
             }
             array{ n, elem } => {
-                try @fmt(&b, "[{}]", n)
+                try utf8::push_fmt{ &b, text = @fmt("[{}]", n) }
                 try write_type{ l, t = elem, &b }
             }
             opt{ elem } => {
@@ -877,7 +892,7 @@ namespace lower {
                 let mut i: usize = 0
                 while i < fields.len {
                     let f = fields[i]
-                    try @fmt(&b, "{}{}{}: ", str{ s = if i == 0 { " " } else { ", " } }, str{ s = if f.mutable { "mut " } else { "" } }, str{ s = f.name })
+                    try utf8::push_fmt{ &b, text = @fmt("{}{}{}: ", if i == 0 { " " } else { ", " }, if f.mutable { "mut " } else { "" }, f.name) }
                     try write_type{ l, t = f.ty, &b }
                     i = i + 1
                 }
@@ -1518,7 +1533,7 @@ namespace lower {
         let mut i: usize = 0
         while i < set.len {
             let mut b = message{ l }
-            try! @fmt(&b, "try! failed: {}", str{ s = check::get_decl{ c = l.c.*, d = set[i] }.qual })
+            try! utf8::push_fmt{ &b, text = @fmt("try! failed: {}", check::get_decl{ c = l.c.*, d = set[i] }.qual) }
             let mut st = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }
             try! list::push{ list = &st, item = ir::Stmt::panic{ pos, msg = utf8::view{ b }.bytes } }
             add_arm{ l, xs = &arms, pats = one_pat{ l, p = ir::Pat{ variant = @as(u32, i), binds = slice::empty(ir::Bind){} } }, body = ir::Block{ stmts = list::items{ list = st }, result = null } }
@@ -1697,7 +1712,7 @@ namespace lower {
             add_field{ xs = &ctx, f = types::Field{ name = "fn", mutable = false, ty = w.frm } }
             takes = sorted_fields{ l, fields = ff }
             cr = fr
-            try! @fmt(&b, "({})", str{ s = type_name{ l, t = w.frm } })
+            try! utf8::push_fmt{ &b, text = @fmt("({})", type_name{ l, t = w.frm }) }
         } else {
             let q = list::items{ list = l.queue }[w.callee]
             let x = check::get_decl{ c = l.c.*, d = q.decl }
@@ -1712,7 +1727,7 @@ namespace lower {
             }
             try! utf8::push{ &b, s = str{ s = inst_name{ l, x, targs = q.targs } } }
         }
-        try! @fmt(&b, " as {}", str{ s = type_name{ l, t = w.to } })
+        try! utf8::push_fmt{ &b, text = @fmt(" as {}", type_name{ l, t = w.to }) }
         let mut i: usize = 0
         while i < tf.len {
             if types::find_field{ fields = list::items{ list = ctx }, name = tf[i].name } == null { add_field{ xs = &ctx, f = tf[i] } }
@@ -1842,7 +1857,7 @@ namespace lower {
             try! list::push{ list = &body, item = ir::Stmt::assign{ place, value = call } }
         }
         let mut b = message{ l }
-        try! @fmt(&b, "task entry of {}", str{ s = type_name{ l, t = r } })
+        try! utf8::push_fmt{ &b, text = @fmt("task entry of {}", type_name{ l, t = r }) }
         return ir::Func{
             id, name = utf8::view{ b }.bytes, symbol = "", params = list::items{ list = params }, ret = tid{ &l, t = types::VOID },
             locals = list::items{ list = l.locals }, body = ir::Block{ stmts = list::items{ list = body }, result = null },
@@ -2304,6 +2319,7 @@ namespace lower {
 
     // A local, a context field or a binding, or a narrowed view of one (the payload of the ?T).
     fn var_ex { mut l: Lower, v: u32, at: source::Span } -> ir::Expr {
+        if l.spec != null and v == l.spec_var { return special_writer{ &l, v } }
         let x = check::get_var{ c = l.c.*, v }
         let t = T{ &l, t = x.ty }
         if x.kind == check::VarKind::narrow {
@@ -2696,7 +2712,7 @@ namespace lower {
         }
         let ty = tid{ &l, t = T{ &l, t = v.ty } }
         let mut b = utf8::builder{ realloc = arena::alloc, heap = l.heap }
-        try! @fmt(&b, "{}::{}", utf8::String{ bytes = check::get_decl{ c = l.c.*, d = v.owner }.qual }, utf8::String{ bytes = v.name })
+        try! utf8::push_fmt{ &b, text = @fmt("{}::{}", check::get_decl{ c = l.c.*, d = v.owner }.qual, v.name) }
         try! list::push{ list = &l.statics, item = ir::Static{ name = utf8::view{ b }.bytes, ty, local = check::thread_local{ c = l.c.*, v } } }
         try! list::push{ list = &l.static_owners, item = v.owner }
         try! list::push{ list = &l.static_names, item = v.name }
@@ -3060,6 +3076,9 @@ namespace lower {
             let fields = check::subst_fields{ c = l.c, fields = x.fields, decl, args = ts }
             let fid = fn_id{ &l, decl, targs = ts }
             let ty = if k == l.computing { tid{ &l, t = l.ret } } else { tid{ &l, t } }
+            if not bind and check::lent_fns{ c = l.c.*, d = decl }.len == 0 and k != l.computing {
+                if let sp = special_call{ &l, e, decl, ts, items, fields, ty } { return sp }
+            }
             let args = item_args{ &l, e, items, fields, ptrs = true }
             if bind { return mk{ ty, k = ir::ExprKind::bind{ callee = fid, args } } }
             let at = epos{ &l, e }
@@ -3067,6 +3086,7 @@ namespace lower {
             if lent.len > 0 { return mk{ ty, k = ir::ExprKind::call{ callee = fid, args = task_record{ &l, lent, args, at }, pos = at } } }
             return mk{ ty, k = ir::ExprKind::call{ callee = fid, args, pos = at } }
         }
+        if l.spec != null and not bind and r is local{ var } and var == l.spec_var { return special_writes{ &l, e, items, t } }
         let ft = T{ &l, t = check::type_of_expr{ c = l.c.*, e = callee } }
         let mut fields: []types::Field = slice::empty(types::Field){}
         if get{ l, t = ft } is func{ fields = fs, external } { fields = if external { fs } else { sorted_fields{ l, fields = fs } } }
@@ -3423,7 +3443,7 @@ namespace lower {
         let last = if hash { slot_ex{ ty = u64_ty, slot = acc } } else { mk{ ty = bool_ty, k = ir::ExprKind::boolean{ value = true } } }
         try! list::push{ list = &g.stmts, item = ir::Stmt::ret{ value = last } }
         let mut name = message{ l }
-        try! @fmt(&name, "{} of {}", if hash { "@hash" } else { "==" }, str{ s = type_name{ l, t } })
+        try! utf8::push_fmt{ b = &name, text = @fmt("{} of {}", if hash { "@hash" } else { "==" }, type_name{ l, t }) }
         return ir::Func{
             id, name = utf8::view{ b = name }.bytes, symbol = "", params = list::items{ list = params }, ret,
             locals = list::items{ list = l.locals }, body = ir::Block{ stmts = list::items{ list = g.stmts }, result = null },
@@ -3840,7 +3860,7 @@ namespace lower {
             i = i + 1
         }
         let mut b = message{ l }
-        try! @fmt(&b, "@as: no variant of {} has this value", str{ s = d.qual })
+        try! utf8::push_fmt{ &b, text = @fmt("@as: no variant of {} has this value", d.qual) }
         let panic = ir::Stmt::panic{ pos = epos{ &l, e }, msg = utf8::view{ b }.bytes }
         let mut ps = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }
         try! list::push{ list = &ps, item = panic }
@@ -3851,85 +3871,19 @@ namespace lower {
         return mk{ ty, k = ir::ExprKind::switchx{ scrut = box{ l, e = x }, cases = list::items{ list = out } } }
     }
 
-    // ---- @fmt: the writes it stands for, each in turn until one fails, whose error is the @fmt's
+    // ---- @fmt (spec §13, Formatting): its pieces through a put, each in turn until one fails
 
-    // An @fmt's sink, of type ty, a pointer: its expression e, read again for each piece if it
-    // is a name or a path of fields from one, which gives the same place, or else the value
-    // slot holds. at is where it is.
-    struct Sink { e: syntax::Expr, ty: Id, slot: u32, at: source::Span }
-
-    // What an @fmt's pieces are written with: its sink, each hole's value and its type, site
-    // si's, and rt, the @fmt's result.
-    struct Writes { s: Sink, vals: []ir::Expr, tys: []Id, si: u32, rt: Id }
-
-    // With a sink first, the sink and the holes are evaluated once, in order, into temporaries
-    // (a hole that is a local or a literal is read where it is written, which is the same),
-    // then each piece is written. Without one, the @fmt is a writer: a bind of the holes to a
-    // hidden fn (hidden), which writes the pieces into the sink it is called with.
+    // With a put first, the put and the holes are evaluated once, in order (fmt_put), then each
+    // piece is written through it. Without one, the @fmt is a writer: a bind of the holes to a
+    // hidden fn (hidden), which writes the pieces through the put it is called with.
     fn fmt { mut l: Lower, e: syntax::Expr, args: []syntax::Expr } -> ir::Expr {
         let si = map::get{ m = l.c.site_of, key = check::expr_key{ e } } ifnull { @panic("lower: an @fmt that wasn't checked") }
         let st = list::items{ list = l.c.sites }[@as(usize, si)]
         if st.value { return writer{ &l, e, st, si } }
-        let rt = types::prune{ s = l.c.ty, t = T{ &l, t = check::type_of_expr{ c = l.c.*, e } } }
-        let b = args[0]
-        let mut s = Sink{ e = b, ty = T{ &l, t = check::type_of_expr{ c = l.c.*, e = b } }, slot = NONE, at = check::expr_at{ e = b } }
-        let mut slots = list::new(u32){ realloc = arena::alloc, heap = l.heap }
-        let mut inits = list::new(ir::Expr){ realloc = arena::alloc, heap = l.heap }
-        let inner = match b.k { addr{ e = x } => { x.* } else => { b } }
-        if not check::simple_place{ e = inner } {
-            let init = ex{ &l, e = b }
-            s.slot = temp{ &l, ty = init.ty }
-            try! list::push{ list = &slots, item = s.slot }
-            try! list::push{ list = &inits, item = init }
-        }
-        let mut vals = list::new(ir::Expr){ realloc = arena::alloc, heap = l.heap }
-        let mut tys = list::new(Id){ realloc = arena::alloc, heap = l.heap }
-        let mut i: usize = 0
-        while i < st.holes.len {
-            let h = st.holes[i]
-            let t = after{ &l, e = h }
-            let mut v = conv{ &l, e = h, to = t }
-            if not (v.k is local | int | float | boolean | str | sbytes) {
-                let slot = temp{ &l, ty = v.ty }
-                try! list::push{ list = &slots, item = slot }
-                try! list::push{ list = &inits, item = v }
-                v = mk{ ty = v.ty, k = ir::ExprKind::local{ slot } }
-            }
-            try! list::push{ list = &vals, item = v }
-            try! list::push{ list = &tys, item = t }
-            i = i + 1
-        }
-        let w = Writes{ s, vals = list::items{ list = vals }, tys = list::items{ list = tys }, si, rt }
-        let mut r = pieces{ &l, w, ps = st.pieces }
-        let ss = list::items{ list = slots }
-        let xs = list::items{ list = inits }
-        let mut k = ss.len
-        while k > 0 {
-            k = k - 1
-            r = mk{ ty = r.ty, k = ir::ExprKind::with{ slot = ss[k], init = box{ l, e = xs[k] }, body = box{ l, e = r } } }
-        }
-        return r
+        return fmt_put{ &l, e, args, st }
     }
 
-    // The writes of pieces ps, each in turn until one fails, as a result of type w.rt.
-    fn pieces { mut l: Lower, w: Writes, ps: []check::Piece } -> ir::Expr {
-        let mut calls = list::new(ir::Expr){ realloc = arena::alloc, heap = l.heap }
-        let mut h: usize = 0
-        let mut i: usize = 0
-        while i < ps.len {
-            try! list::push{ list = &calls, item = push_call{ &l, w, p = ps[i], h } }
-            if ps[i].hole { h = h + 1 }
-            i = i + 1
-        }
-        let mut r = ok_of{ &l, rt = w.rt }
-        while i > 0 {
-            i = i - 1
-            r = then{ &l, a = list::items{ list = calls }[i], b = r, rt = w.rt }
-        }
-        return r
-    }
-
-    // A writer, an @fmt without a sink: a bind of its holes, evaluated now, to the hidden fn of
+    // A writer, an @fmt without a put: a bind of its holes, evaluated now, to the hidden fn of
     // site si in this instance.
     fn writer { mut l: Lower, e: syntax::Expr, st: check::Site, si: u32 } -> ir::Expr {
         let fid = site_fn{ &l, site = si }
@@ -3943,10 +3897,10 @@ namespace lower {
         return mk{ ty = tid{ &l, t = T{ &l, t = st.ty } }, k = ir::ExprKind::bind{ callee = fid, args = list::items{ list = args } } }
     }
 
-    // The hidden fn of an @fmt without a sink, under the declaration it is in, as one of its
-    // instances: a param for each hole, which the writer binds, and the sink, a `mut` param
-    // named as the writer's type names it. It writes the pieces and returns the result as the
-    // writer's type has it, whose `!` holds any error.
+    // The hidden fn of an @fmt without a put, under the declaration it is in, as one of its
+    // instances: a param for each hole, which the writer binds, and the put, a param
+    // named as the writer's type names it. It writes the pieces through the put and returns
+    // the result as the writer's type has it.
     fn hidden { mut l: Lower, id: u32, inst: Inst } -> ir::Func {
         let x = check::get_decl{ c = l.c.*, d = inst.decl }
         let st = list::items{ list = l.c.sites }[@as(usize, inst.site)]
@@ -3964,7 +3918,7 @@ namespace lower {
             let t = after{ &l, e = st.holes[i] }
             let ty = tid{ &l, t }
             let mut b = message{ l }
-            try! @fmt(&b, "{{{}}}", i)
+            try! utf8::push_fmt{ &b, text = @fmt("{{{}}}", i) }
             let name = utf8::view{ b }.bytes
             try! list::push{ list = &params, item = ir::Param{ name, mutable = false, ty } }
             try! list::push{ list = &l.locals, item = ir::Local{ name, ty } }
@@ -3972,37 +3926,26 @@ namespace lower {
             try! list::push{ list = &tys, item = t }
             i = i + 1
         }
+        // The put, the writer's one field, read-only, after the holes. Named after its instance,
+        // so that the C backend can tell apart those of instances of one generic fn.
         let f = fields[0]
-        let bt = T{ &l, t = f.ty }
-        let sink = types::ptr{ s = &l.c.ty, elem = bt, mutable = false }
-        try! list::push{ list = &params, item = ir::Param{ name = f.name, mutable = true, ty = tid{ &l, t = bt } } }
-        try! list::push{ list = &l.locals, item = ir::Local{ name = f.name, ty = tid{ &l, t = sink } } }
-        let none = syntax::Expr{ id = 0, span = st.at, at = st.at.start, k = syntax::ExprKind::error }
-        let s = Sink{ e = none, ty = sink, slot = @as(u32, st.holes.len), at = st.at }
-        let rt = types::res{ s = &l.c.ty, ok = types::VOID, errs = types::errs{ s = &l.c.ty, owner = check::SITE + inst.site, one = NONE } }
-        let w = Writes{ s, vals = list::items{ list = vals }, tys = list::items{ list = tys }, si = inst.site, rt }
-        let r = lift{ &l, x = pieces{ &l, w, ps = st.pieces }, frm = rt, to = ret }
-        let mut xs = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }
-        try! list::push{ list = &xs, item = ir::Stmt::ret{ value = r } }
-        // Named after its instance, so that the C backend can tell apart those of instances of
-        // one generic fn.
+        let pt = T{ &l, t = f.ty }
+        let pty = tid{ &l, t = pt }
+        try! list::push{ list = &params, item = ir::Param{ name = f.name, mutable = false, ty = pty } }
+        try! list::push{ list = &l.locals, item = ir::Local{ name = f.name, ty = pty } }
+        let func{ ret = pret } = get{ l, t = pt } else { @panic("lower: a writer's put that isn't a function") }
+        let p = Putting{ direct = false, value = slot_ex{ ty = pty, slot = @as(u32, st.holes.len) }, callee = NONE, args = slice::empty(ir::Arg){}, at = 0, ret = pret, src = pt }
+        let tx = Texts{ p, vals = list::items{ list = vals }, tys = list::items{ list = tys }, rt = pret, at = st.at }
+        let r = lift{ &l, x = text_pieces{ &l, w = tx, ps = st.pieces }, frm = pret, to = ret }
+        let mut body = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }
+        try! list::push{ list = &body, item = ir::Stmt::ret{ value = r } }
         let mut name = message{ l }
-        try! @fmt(&name, "{}@fmt", str{ s = inst_name{ l, x, targs = inst.targs } })
+        try! utf8::push_fmt{ b = &name, text = @fmt("{}@fmt", inst_name{ l, x, targs = inst.targs }) }
         return ir::Func{
             id, name = utf8::view{ b = name }.bytes, symbol = "", params = list::items{ list = params }, ret = tid{ &l, t = ret },
-            locals = list::items{ list = l.locals }, body = ir::Block{ stmts = list::items{ list = xs }, result = null },
+            locals = list::items{ list = l.locals }, body = ir::Block{ stmts = list::items{ list = body }, result = null },
             unit = unit_of{ l, x }, at = x.syn.span.start, file = file_of{ &l, x }, shown = ir::Shown::hidden,
         }
-    }
-
-    fn sink_ex { mut l: Lower, s: Sink } -> ir::Expr {
-        if s.slot == NONE { return ex{ &l, e = s.e } }
-        return mk{ ty = tid{ &l, t = s.ty }, k = ir::ExprKind::local{ slot = s.slot } }
-    }
-
-    // Hole h's value as a `to`.
-    fn hole_val { mut l: Lower, w: Writes, h: usize, to: Id } -> ir::Expr {
-        return coerce{ &l, x = w.vals[h], frm = w.tys[h], to = T{ &l, t = to }, at = w.s.at }
     }
 
     // `ok` of a bare `!` of type rt.
@@ -4030,33 +3973,6 @@ namespace lower {
     fn lift { mut l: Lower, x: ir::Expr, frm: Id, to: Id } -> ir::Expr {
         if norm{ &l, t = frm } == norm{ &l, t = to } { return x }
         return res_remap{ &l, x, frm = types::prune{ s = l.c.ty, t = frm }, to }
-    }
-
-    // The call piece p becomes, as a result of type w.rt: its writer's with the sink and the
-    // piece, an error's name and fields, or the hole's function with the sink. h is the hole's
-    // index, if it is one.
-    fn push_call { mut l: Lower, w: Writes, p: check::Piece, h: usize } -> ir::Expr {
-        let s = w.s
-        let rt = w.rt
-        if slice::eq_bytes{ a = p.push, b = "error" } { return error_write{ &l, w, h, text = p.writer } }
-        if slice::eq_bytes{ a = p.push, b = "shown" } { return shown{ &l, w, t = w.tys[h], v = w.vals[h], text = p.writer } }
-        if slice::eq_bytes{ a = p.push, b = "spec" } { return write_call{ &l, s, w = p.writer, v = with_spec{ &l, p, v = w.vals[h], t = w.tys[h] }, rt, at = p.at } }
-        if slice::eq_bytes{ a = p.push, b = "write" } {
-            if not p.hole { return text_write{ &l, s, w = p.writer, bytes = p.text, rt } }
-            let targs = T_all{ &l, ts = p.writer.targs }
-            let vt = types::subst{ s = &l.c.ty, t = check::value_field{ c = l.c.*, d = p.writer.decl }.ty, decl = p.writer.decl, args = targs }
-            return write_call{ &l, s, w = p.writer, v = hole_val{ &l, w, h, to = vt }, rt, at = p.at }
-        }
-        let ft = w.tys[h]
-        let mut fields: []types::Field = slice::empty(types::Field){}
-        let mut ret = types::VOID
-        if get{ l, t = ft } is func{ fields = fs, ret = r } { fields = sorted_fields{ l, fields = fs }; ret = r }
-        let ty = tid{ &l, t = ret }
-        let bx = coerce{ &l, x = sink_ex{ &l, s }, frm = s.ty, to = types::ptr{ s = &l.c.ty, elem = fields[0].ty, mutable = false }, at = s.at }
-        let mut out = list::new(ir::Arg){ realloc = arena::alloc, heap = l.heap }
-        add_arg{ xs = &out, a = ir::Arg{ index = 0, value = bx } }
-        let call = mk{ ty, k = ir::ExprKind::dcall{ callee = box{ l, e = w.vals[h] }, args = list::items{ list = out }, pos = pos{ &l, at = p.at } } }
-        return lift{ &l, x = call, frm = ret, to = rt }
     }
 
     // The value of a hole with a spec, as its writer takes it (§13, Formatting): one of std's
@@ -4115,68 +4031,563 @@ namespace lower {
         return mk{ ty = tid{ &l, t = wrap }, k = ir::ExprKind::record{ items = two_args{ l, a = inner, b = spec } } }
     }
 
-    // A call of writer w with the sink and v, of the type its value field has, as a result of
-    // type rt. A writer that returns nothing gives `ok` after it.
-    fn write_call { mut l: Lower, s: Sink, w: check::Writer, v: ir::Expr, rt: Id, at: source::Span } -> ir::Expr {
-        let targs = T_all{ &l, ts = w.targs }
-        let x = check::get_decl{ c = l.c.*, d = w.decl }
-        let fields = check::subst_fields{ c = l.c, fields = x.fields, decl = w.decl, args = targs }
-        let fid = fn_id{ &l, decl = w.decl, targs }
-        let bi: usize = if fields[0].mutable { 0 } else { 1 }
-        let mut out = list::new(ir::Arg){ realloc = arena::alloc, heap = l.heap }
-        let bv = coerce{ &l, x = sink_ex{ &l, s }, frm = s.ty, to = arg_type{ &l, f = fields[bi], ptrs = true }, at }
-        add_arg{ xs = &out, a = ir::Arg{ index = @as(u32, bi), value = bv } }
-        add_arg{ xs = &out, a = ir::Arg{ index = @as(u32, 1 - bi), value = v } }
-        let ret = types::subst{ s = &l.c.ty, t = x.ret, decl = w.decl, args = targs }
-        let call = mk{ ty = tid{ &l, t = ret }, k = ir::ExprKind::call{ callee = fid, args = list::items{ list = out }, pos = pos{ &l, at } } }
-        if types::prune{ s = l.c.ty, t = ret } == types::VOID {
-            let ty = tid{ &l, t = rt }
-            return mk{ ty, k = ir::ExprKind::seq{ first = box{ l, e = call }, then = box{ l, e = ok_of{ &l, rt } } } }
+    // ---- an @fmt that makes text (spec §13, Formatting): each piece's bytes through a put
+
+    // How a put is called: a function value (value, a local or a literal), or, where the put is
+    // a bind of a named fn, that fn called directly (direct): callee with its bound arguments,
+    // each a local or a literal, and the bytes as its param `at`. ret is what a call gives, and
+    // src the put's check type as a value: the bind's, for a direct one.
+    struct Putting { direct: bool, value: ir::Expr, callee: u32, args: []ir::Arg, at: u32, ret: Id, src: Id }
+
+    // What an @fmt's pieces are written with: the put, each hole's value and type, and rt, the
+    // result the pieces give.
+    struct Texts { p: Putting, vals: []ir::Expr, tys: []Id, rt: Id, at: source::Span }
+
+    // The derived text fns (text_of), whose instances have this site, with the put type each
+    // takes in Lower.derived_puts.
+    const TEXTS: u32 = 0xFFFFFFF8
+
+    // `@fmt(put, "format", args...)`: the put and the holes evaluated once, in order, into
+    // temporaries, then each piece through the put.
+    fn fmt_put { mut l: Lower, e: syntax::Expr, args: []syntax::Expr, st: check::Site } -> ir::Expr {
+        let rt = types::prune{ s = l.c.ty, t = T{ &l, t = check::type_of_expr{ c = l.c.*, e } } }
+        let mut slots = list::new(u32){ realloc = arena::alloc, heap = l.heap }
+        let mut inits = list::new(ir::Expr){ realloc = arena::alloc, heap = l.heap }
+        let p = putting{ &l, x = args[0], &slots, &inits }
+        let mut vals = list::new(ir::Expr){ realloc = arena::alloc, heap = l.heap }
+        let mut tys = list::new(Id){ realloc = arena::alloc, heap = l.heap }
+        for h in st.holes {
+            let t = after{ &l, e = h }
+            let v = hold_value{ &l, x = conv{ &l, e = h, to = t }, &slots, &inits }
+            try! list::push{ list = &vals, item = v }
+            try! list::push{ list = &tys, item = t }
         }
-        return lift{ &l, x = call, frm = ret, to = rt }
+        let w = Texts{ p, vals = list::items{ list = vals }, tys = list::items{ list = tys }, rt, at = st.at }
+        let mut r = text_pieces{ &l, w, ps = st.pieces }
+        let ss = list::items{ list = slots }
+        let xs = list::items{ list = inits }
+        let mut k = ss.len
+        while k > 0 {
+            k = k - 1
+            r = mk{ ty = r.ty, k = ir::ExprKind::with{ slot = ss[k], init = box{ l, e = xs[k] }, body = box{ l, e = r } } }
+        }
+        return r
     }
 
-    // Text as a strlit, written by w, the writer of a strlit to the sink.
-    fn text_write { mut l: Lower, s: Sink, w: check::Writer, bytes: []u8, rt: Id } -> ir::Expr {
-        let v = mk{ ty = tid{ &l, t = u8_slice{ &l } }, k = ir::ExprKind::sbytes{ bytes } }
-        return write_call{ &l, s, w, v, rt, at = s.at }
+    // v, or a temporary holding it, added to slots and inits, unless reading it again is the
+    // same: a local or a literal.
+    fn hold_value { mut l: Lower, x: ir::Expr, mut slots: list::List(u32, Heap), mut inits: list::List(ir::Expr, Heap) } -> ir::Expr {
+        if x.k is local | int | float | boolean | str | sbytes | capref { return x }
+        let slot = temp{ &l, ty = x.ty }
+        try! list::push{ list = &slots, item = slot }
+        try! list::push{ list = &inits, item = x }
+        return mk{ ty = x.ty, k = ir::ExprKind::local{ slot } }
     }
 
-    // An error in hole h, with writers: its name, as `fs::os`, and its payload, as
-    // `{ code = 5 }`, written by text, the writer of a strlit. Each field is written by the
-    // writer the checker found for its type, or from its parts if there is none (shown).
-    fn error_write { mut l: Lower, w: Writes, h: usize, text: check::Writer } -> ir::Expr {
-        let s = w.s
-        let rt = w.rt
-        let set = check::set_of{ c = l.c.*, t = w.tys[h] }
-        let ty = tid{ &l, t = rt }
+    // The put of an @fmt, x: a bind of a named fn is called directly, its arguments held;
+    // any other function value is held and called.
+    fn putting { mut l: Lower, x: syntax::Expr, mut slots: list::List(u32, Heap), mut inits: list::List(ir::Expr, Heap) } -> Putting {
+        let src = T{ &l, t = check::type_of_expr{ c = l.c.*, e = x } }
+        let v = ex{ &l, e = x }
+        let func{ ret } = get{ l, t = src } else { @panic("lower: an @fmt's put that isn't a function") }
+        if v.k is bind{ callee, args } {
+            let mut out = list::new(ir::Arg){ realloc = arena::alloc, heap = l.heap }
+            for a in args { add_arg{ xs = &out, a = ir::Arg{ index = a.index, value = hold_value{ &l, x = a.value, &slots, &inits } } } }
+            return Putting{ direct = true, value = v, callee, args = list::items{ list = out }, at = missing_index{ args }, ret, src }
+        }
+        return Putting{ direct = false, value = hold_value{ &l, x = v, &slots, &inits }, callee = NONE, args = slice::empty(ir::Arg){}, at = 0, ret, src }
+    }
+
+    // The one param of 0 to args.len that args don't give: a bind's left one.
+    fn missing_index { args: []ir::Arg } -> u32 {
+        let mut i: u32 = 0
+        while true {
+            let mut found = false
+            for a in args { if a.index == i { found = true } }
+            if not found { return i }
+            i = i + 1
+        }
+        return 0
+    }
+
+    // The put that the compiler's own writing goes through (rule 11): fn d of std's
+    // (io::write_err), called directly with each capability from nothing.
+    fn std_putting { mut l: Lower, d: u32 } -> Putting {
+        let x = check::get_decl{ c = l.c.*, d }
+        let mut args = list::new(ir::Arg){ realloc = arena::alloc, heap = l.heap }
+        let mut left = list::new(types::Field){ realloc = arena::alloc, heap = l.heap }
+        let mut at: u32 = 0
+        for f at i in x.fields {
+            if f.mutable {
+                add_arg{ xs = &args, a = ir::Arg{ index = @as(u32, i), value = mk{ ty = tid{ &l, t = arg_type{ &l, f, ptrs = true } }, k = ir::ExprKind::capref } } }
+            } else {
+                at = @as(u32, i)
+                add_field{ xs = &left, f }
+            }
+        }
+        let ret = types::prune{ s = l.c.ty, t = x.ret }
+        let src = types::func{ s = &l.c.ty, fields = list::items{ list = left }, ret, bound = true, external = false, keeps = slice::empty(types::Keep){}, thread = false }
+        let callee = fn_id{ &l, decl = d, targs = no_ids{} }
+        let v = mk{ ty = tid{ &l, t = src }, k = ir::ExprKind::bind{ callee, args = list::items{ list = args } } }
+        return Putting{ direct = true, value = v, callee, args = list::items{ list = args }, at, ret, src }
+    }
+
+    // A call of put p with bytes, a []u8, of type p.ret.
+    fn put_call { mut l: Lower, p: Putting, bytes: ir::Expr, at: source::Span } -> ir::Expr {
+        let ty = tid{ &l, t = p.ret }
+        if p.direct {
+            let mut out = list::new(ir::Arg){ realloc = arena::alloc, heap = l.heap }
+            let mut placed = false
+            for a in p.args {
+                if not placed and a.index > p.at {
+                    add_arg{ xs = &out, a = ir::Arg{ index = p.at, value = bytes } }
+                    placed = true
+                }
+                add_arg{ xs = &out, a }
+            }
+            if not placed { add_arg{ xs = &out, a = ir::Arg{ index = p.at, value = bytes } } }
+            return mk{ ty, k = ir::ExprKind::call{ callee = p.callee, args = list::items{ list = out }, pos = pos{ &l, at } } }
+        }
+        return mk{ ty, k = ir::ExprKind::dcall{ callee = box{ l, e = p.value }, args = one_arg{ l, v = bytes }, pos = pos{ &l, at } } }
+    }
+
+    // Put p as a function value, of type p.src: a direct one's bind, made here.
+    fn put_value { mut l: Lower, p: Putting } -> ir::Expr {
+        if p.direct { return mk{ ty = tid{ &l, t = p.src }, k = ir::ExprKind::bind{ callee = p.callee, args = p.args } } }
+        return p.value
+    }
+
+    // The pieces of an @fmt through w's put, each in turn until one fails, as a result of
+    // type w.rt.
+    fn text_pieces { mut l: Lower, w: Texts, ps: []check::Piece } -> ir::Expr {
+        let mut calls = list::new(ir::Expr){ realloc = arena::alloc, heap = l.heap }
+        let mut h: usize = 0
+        for p in ps {
+            try! list::push{ list = &calls, item = text_piece{ &l, w, p, h } }
+            if p.hole { h = h + 1 }
+        }
+        let xs = list::items{ list = calls }
+        let mut r = ok_of{ &l, rt = w.rt }
+        let mut i = xs.len
+        while i > 0 {
+            i = i - 1
+            r = then{ &l, a = xs[i], b = r, rt = w.rt }
+        }
+        return r
+    }
+
+    // Piece p, hole h if it is one, as a result of type w.rt: by the language (rule 5), as a
+    // writer piece (rule 6), or as derived text (rule 7a, and rule 11 for an @expect's side).
+    fn text_piece { mut l: Lower, w: Texts, p: check::Piece, h: usize } -> ir::Expr {
+        if not p.hole { return lift{ &l, x = put_call{ &l, p = w.p, bytes = mk{ ty = tid{ &l, t = u8_slice{ &l } }, k = ir::ExprKind::sbytes{ bytes = p.text } }, at = w.at }, frm = w.p.ret, to = w.rt } }
+        let v = w.vals[h]
+        let t = w.tys[h]
+        if slice::eq_bytes{ a = p.push, b = "writer" } { return writer_call{ &l, w, t, v, at = p.at } }
+        if slice::eq_bytes{ a = p.push, b = "derived" } { return derived_call{ &l, w, t, v } }
+        if slice::eq_bytes{ a = p.push, b = "side" } { return write_any{ &l, w, t, v } }
+        return write_rule5{ &l, w, kind = p.push, t, v, spec = p, at = p.at }
+    }
+
+    // v, a value of type t, as rule 5 writes it, or else as derived text.
+    fn write_any { mut l: Lower, w: Texts, t: Id, v: ir::Expr } -> ir::Expr {
+        let kind = check::written_as{ c = l.c.*, t }
+        if kind.len > 0 { return write_rule5{ &l, w, kind, t, v, spec = null, at = w.at } }
+        return derived_call{ &l, w, t, v }
+    }
+
+    // v, a value of type t that rule 5 writes as kind (check.ctx, written_as), with spec's
+    // spec if it has one: its bytes through the put, from std's fmt functions for a number.
+    fn write_rule5 { mut l: Lower, w: Texts, kind: []u8, t: Id, v: ir::Expr, spec: ?check::Piece, at: source::Span } -> ir::Expr {
+        let bytes_ty = u8_slice{ &l }
+        let b = types::undistinct{ s = l.c.ty, t }
+        let given = spec != null and spec.spec.given
+        if slice::eq_bytes{ a = kind, b = "fault" } { return fault_write{ &l, w, t = b, v } }
+        if slice::eq_bytes{ a = kind, b = "bytes" } {
+            let s = coerce{ &l, x = v, frm = b, to = bytes_ty, at }
+            let sp = spec ifnull { return lift{ &l, x = put_call{ &l, p = w.p, bytes = s, at }, frm = w.p.ret, to = w.rt } }
+            if not given { return lift{ &l, x = put_call{ &l, p = w.p, bytes = s, at }, frm = w.p.ret, to = w.rt } }
+            // Its padding, before and after: fmt::Text's spaces. The text is held, so that its
+            // bytes are read once.
+            let text = spec_record{ &l, p = sp, v = s, t = bytes_ty }
+            let slot = temp{ &l, ty = text.ty }
+            let tv = slot_ex{ ty = text.ty, slot }
+            let sbytes = mk{ ty = tid{ &l, t = bytes_ty }, k = ir::ExprKind::field{ base = box{ l, e = tv }, index = 0 } }
+            let before = std_call{ &l, space = "fmt", name = "spaces", a = Named{ name = "n", value = std_call{ &l, space = "fmt", name = "pad_before", a = Named{ name = "v", value = tv }, b = null, at } }, b = null, at }
+            let after_ = std_call{ &l, space = "fmt", name = "spaces", a = Named{ name = "n", value = std_call{ &l, space = "fmt", name = "pad_after", a = Named{ name = "v", value = tv }, b = null, at } }, b = null, at }
+            let one = lift{ &l, x = put_call{ &l, p = w.p, bytes = before, at }, frm = w.p.ret, to = w.rt }
+            let two = lift{ &l, x = put_call{ &l, p = w.p, bytes = sbytes, at }, frm = w.p.ret, to = w.rt }
+            let three = lift{ &l, x = put_call{ &l, p = w.p, bytes = after_, at }, frm = w.p.ret, to = w.rt }
+            let r = then{ &l, a = one, b = then{ &l, a = two, b = three, rt = w.rt }, rt = w.rt }
+            return mk{ ty = r.ty, k = ir::ExprKind::with{ slot, init = box{ l, e = text }, body = box{ l, e = r } } }
+        }
+        if slice::eq_bytes{ a = kind, b = "cstr" } {
+            let s = std_call{ &l, space = "c", name = "bytes", a = Named{ name = "s", value = v }, b = null, at }
+            return lift{ &l, x = put_call{ &l, p = w.p, bytes = s, at }, frm = w.p.ret, to = w.rt }
+        }
+        if slice::eq_bytes{ a = kind, b = "bool" } {
+            let yes = ir::Block{ stmts = slice::empty(ir::Stmt){}, result = box{ l, e = mk{ ty = tid{ &l, t = bytes_ty }, k = ir::ExprKind::sbytes{ bytes = "true" } } } }
+            let no = ir::Block{ stmts = slice::empty(ir::Stmt){}, result = box{ l, e = mk{ ty = tid{ &l, t = bytes_ty }, k = ir::ExprKind::sbytes{ bytes = "false" } } } }
+            let s = mk{ ty = tid{ &l, t = bytes_ty }, k = ir::ExprKind::ifx{ c = box{ l, e = v }, then = yes, els = no } }
+            return lift{ &l, x = put_call{ &l, p = w.p, bytes = s, at }, frm = w.p.ret, to = w.rt }
+        }
+        // A number: its text in a buffer of this function, then through the put.
+        let n: u64 = if given { 344 } else { 32 }
+        let arr = types::array{ s = &l.c.ty, n, elem = types::U8 }
+        let at_ty = tid{ &l, t = arr }
+        let buf = temp{ &l, ty = at_ty }
+        let mbytes = types::slice{ s = &l.c.ty, elem = types::U8, mutable = true }
+        let pa = mk{ ty = tid{ &l, t = types::ptr{ s = &l.c.ty, elem = arr, mutable = false } }, k = ir::ExprKind::addr{ place = box{ l, e = slot_ex{ ty = at_ty, slot = buf } } } }
+        let pu = mk{ ty = tid{ &l, t = types::ptr{ s = &l.c.ty, elem = types::U8, mutable = false } }, k = ir::ExprKind::cast{ e = box{ l, e = pa } } }
+        let into = to_slice{ &l, t = mbytes, p = pu, n }
+        let mut s = mk{ ty = 0, k = ir::ExprKind::nil }
+        if given and spec != null {
+            let sp = spec
+            let name = if slice::eq_bytes{ a = kind, b = "int" } { "format_int" } else if slice::eq_bytes{ a = kind, b = "uint" } { "format_uint" } else if slice::eq_bytes{ a = kind, b = "f64" } { "format_f64" } else { "format_f32" }
+            let rec = spec_record{ &l, p = sp, v, t = b }
+            s = std_call{ &l, space = "fmt", name, a = Named{ name = "v", value = rec }, b = Named{ name = "into", value = into }, at }
+        } else {
+            let name = if slice::eq_bytes{ a = kind, b = "int" } { "format_plain_i64" } else if slice::eq_bytes{ a = kind, b = "uint" } { "format_plain_u64" } else if slice::eq_bytes{ a = kind, b = "f64" } { "format_plain_f64" } else { "format_plain_f32" }
+            let to = if slice::eq_bytes{ a = kind, b = "int" } { types::prim{ p = types::Prim::i64 } } else if slice::eq_bytes{ a = kind, b = "uint" } { types::prim{ p = types::Prim::u64 } } else { b }
+            let nv = coerce{ &l, x = v, frm = b, to, at }
+            s = std_call{ &l, space = "fmt", name, a = Named{ name = "n", value = nv }, b = Named{ name = "into", value = into }, at }
+        }
+        let zero = mk{ ty = at_ty, k = ir::ExprKind::repeat{ elem = box{ l, e = mk{ ty = tid{ &l, t = types::U8 }, k = ir::ExprKind::int{ negative = false, value = 0 } } } } }
+        let call = lift{ &l, x = put_call{ &l, p = w.p, bytes = s, at }, frm = w.p.ret, to = w.rt }
+        return mk{ ty = call.ty, k = ir::ExprKind::with{ slot = buf, init = box{ l, e = zero }, body = box{ l, e = call } } }
+    }
+
+    // A field of a call of std's: its name and value.
+    struct Named { name: []u8, value: ir::Expr }
+
+    // A call of std's fn space::name, given a and b by their fields' names.
+    fn std_call { mut l: Lower, space: []u8, name: []u8, a: Named, b: ?Named, at: source::Span } -> ir::Expr {
+        let d = check::std_fn{ c = l.c.*, space, name }
+        if d == NONE { @panic("lower: a fn of std's that @fmt calls is missing") }
+        let x = check::get_decl{ c = l.c.*, d }
+        let mut out = list::new(ir::Arg){ realloc = arena::alloc, heap = l.heap }
+        for f at i in x.fields {
+            if slice::eq_bytes{ a = f.name, b = a.name } { add_arg{ xs = &out, a = ir::Arg{ index = @as(u32, i), value = a.value } } }
+            if let y = b {
+                if slice::eq_bytes{ a = f.name, b = y.name } { add_arg{ xs = &out, a = ir::Arg{ index = @as(u32, i), value = y.value } } }
+            }
+        }
+        return mk{ ty = tid{ &l, t = x.ret }, k = ir::ExprKind::call{ callee = fn_id{ &l, decl = d, targs = no_ids{} }, args = list::items{ list = out }, pos = pos{ &l, at } } }
+    }
+
+    // The fmt::Int, Uint, F64, F32 or Text that a hole with a spec gives std's fmt functions:
+    // its value, of type t, and its spec (with_spec).
+    fn spec_record { mut l: Lower, p: check::Piece, v: ir::Expr, t: Id } -> ir::Expr {
+        return with_spec{ &l, p, v, t }
+    }
+
+    // A writer piece, v of type t, called with the put: converted to `&fn{ put: P } -> E!`.
+    fn writer_call { mut l: Lower, w: Texts, t: Id, v: ir::Expr, at: source::Span } -> ir::Expr {
+        let mut fs = list::new(types::Field){ realloc = arena::alloc, heap = l.heap }
+        add_field{ xs = &fs, f = types::Field{ name = "put", mutable = false, ty = w.p.src } }
+        let wt = types::func{ s = &l.c.ty, fields = list::items{ list = fs }, ret = w.p.ret, bound = true, external = false, keeps = slice::empty(types::Keep){}, thread = false }
+        let f = coerce{ &l, x = v, frm = t, to = wt, at }
+        let rty = tid{ &l, t = w.p.ret }
+        let pv = put_value{ &l, p = w.p }
+        let call = mk{ ty = rty, k = ir::ExprKind::dcall{ callee = box{ l, e = f }, args = one_arg{ l, v = pv }, pos = pos{ &l, at } } }
+        return lift{ &l, x = call, frm = w.p.ret, to = w.rt }
+    }
+
+    // An error, v of error type t: its full name, and its payload as `{ field = value, ... }`,
+    // each field by rule 5 or as derived text (rule 11).
+    fn fault_write { mut l: Lower, w: Texts, t: Id, v: ir::Expr } -> ir::Expr {
+        let set = check::set_of{ c = l.c.*, t }
+        let ty = tid{ &l, t = w.rt }
+        let bytes_ty = tid{ &l, t = u8_slice{ &l } }
         let mut out = list::new(ir::Arm){ realloc = arena::alloc, heap = l.heap }
-        let mut i: usize = 0
-        while i < set.len {
-            let d = check::get_decl{ c = l.c.*, d = set[i] }
-            let fields = check::fault_fields{ c = l.c.*, d = set[i] } ifnull { slice::empty(types::Field){} }
-            let ws = map::get{ m = l.c.fault_writers, key = check::fault_key{ si = w.si, d = set[i] } } ifnull { @panic("lower: an error hole's fields without writers") }
+        for d at i in set {
+            let x = check::get_decl{ c = l.c.*, d }
+            let fields = check::fault_fields{ c = l.c.*, d } ifnull { slice::empty(types::Field){} }
             let mut bs = list::new(ir::Bind){ realloc = arena::alloc, heap = l.heap }
-            let mut r = text_write{ &l, s, w = text, bytes = d.qual, rt }
-            let mut k: usize = 0
-            while k < fields.len {
-                let f = fields[k]
+            let mut r = lift{ &l, x = put_call{ &l, p = w.p, bytes = mk{ ty = bytes_ty, k = ir::ExprKind::sbytes{ bytes = x.qual } }, at = w.at }, frm = w.p.ret, to = w.rt }
+            for f at k in fields {
                 let ft = tid{ &l, t = f.ty }
                 let slot = temp{ &l, ty = ft }
                 add_bind{ xs = &bs, b = ir::Bind{ slot, field = @as(u32, k), by_ref = false } }
                 let mut tb = message{ l }
-                try! @fmt(&tb, "{}{} = ", str{ s = if k == 0 { "{ " } else { ", " } }, str{ s = f.name })
-                r = then{ &l, a = r, b = text_write{ &l, s, w = text, bytes = utf8::view{ b = tb }.bytes, rt }, rt }
-                let v = mk{ ty = ft, k = ir::ExprKind::local{ slot } }
-                let piece = if ws[k].decl == NONE { shown{ &l, w, t = f.ty, v, text } } else { write_call{ &l, s, w = ws[k], v, rt, at = s.at } }
-                r = then{ &l, a = r, b = piece, rt }
-                k = k + 1
+                try! utf8::push_fmt{ b = &tb, text = @fmt("{}{} = ", str{ s = if k == 0 { "{ " } else { ", " } }.bytes, f.name) }
+                let name = lift{ &l, x = put_call{ &l, p = w.p, bytes = mk{ ty = bytes_ty, k = ir::ExprKind::sbytes{ bytes = utf8::view{ b = tb }.bytes } }, at = w.at }, frm = w.p.ret, to = w.rt }
+                r = then{ &l, a = r, b = name, rt = w.rt }
+                r = then{ &l, a = r, b = write_any{ &l, w, t = f.ty, v = mk{ ty = ft, k = ir::ExprKind::local{ slot } } }, rt = w.rt }
             }
-            if fields.len > 0 { r = then{ &l, a = r, b = text_write{ &l, s, w = text, bytes = " }", rt }, rt } }
+            if fields.len > 0 {
+                let close = lift{ &l, x = put_call{ &l, p = w.p, bytes = mk{ ty = bytes_ty, k = ir::ExprKind::sbytes{ bytes = " }" } }, at = w.at }, frm = w.p.ret, to = w.rt }
+                r = then{ &l, a = r, b = close, rt = w.rt }
+            }
             add_arm{ l, xs = &out, pats = one_pat{ l, p = ir::Pat{ variant = @as(u32, i), binds = list::items{ list = bs } } }, body = ir::Block{ stmts = slice::empty(ir::Stmt){}, result = box{ l, e = r } } }
-            i = i + 1
         }
-        return mk{ ty, k = ir::ExprKind::matchx{ scrut = box{ l, e = w.vals[h] }, through = false, arms = list::items{ list = out } } }
+        return mk{ ty, k = ir::ExprKind::matchx{ scrut = box{ l, e = v }, through = false, arms = list::items{ list = out } } }
+    }
+
+    // v, of type t, as derived text (rule 7a): a call of t's derived text fn with the put.
+    fn derived_call { mut l: Lower, w: Texts, t: Id, v: ir::Expr } -> ir::Expr {
+        let kind = check::written_as{ c = l.c.*, t }
+        if kind.len > 0 { return write_rule5{ &l, w, kind, t, v, spec = null, at = w.at } }
+        match get{ l, t = types::undistinct{ s = l.c.ty, t } } {
+            record | sum | enumeration | opt | array | slice => {}
+            func{ fields } => {
+                // A writer of this put, as a part: called with it.
+                if fields.len == 1 and not fields[0].mutable and norm{ &l, t = fields[0].ty } == norm{ &l, t = w.p.src } { return writer_call{ &l, w, t, v, at = w.at } }
+                return lift{ &l, x = put_call{ &l, p = w.p, bytes = mk{ ty = tid{ &l, t = u8_slice{ &l } }, k = ir::ExprKind::sbytes{ bytes = "_" } }, at = w.at }, frm = w.p.ret, to = w.rt }
+            }
+            else => {
+                return lift{ &l, x = put_call{ &l, p = w.p, bytes = mk{ ty = tid{ &l, t = u8_slice{ &l } }, k = ir::ExprKind::sbytes{ bytes = "_" } }, at = w.at }, frm = w.p.ret, to = w.rt }
+            }
+        }
+        let fid = text_of_id{ &l, put = w.p.src, t }
+        let rty = tid{ &l, t = w.p.ret }
+        let pv = put_value{ &l, p = w.p }
+        let call = mk{ ty = rty, k = ir::ExprKind::call{ callee = fid, args = two_args{ l, a = pv, b = v }, pos = pos{ &l, at = w.at } } }
+        return lift{ &l, x = call, frm = w.p.ret, to = w.rt }
+    }
+
+    // The derived text fn of type t through a put of type `put`, queued the first time it is
+    // needed: one for each pair of types in the program.
+    fn text_of_id { mut l: Lower, put: Id, t: Id } -> u32 {
+        let mut b = list::new(u8){ realloc = arena::alloc, heap = l.heap }
+        put_u32{ xs = &b, n = NONE }
+        put_u32{ xs = &b, n = TEXTS }
+        put_u32{ xs = &b, n = norm{ &l, t = put } }
+        put_u32{ xs = &b, n = norm{ &l, t } }
+        let key = list::items{ list = b }
+        let known = map::get{ m = l.fn_ids, key }
+        if known != null { return known }
+        let id = @as(u32, l.queue.len)
+        try! map::put{ m = &l.fn_ids, key, value = id }
+        try! map::put{ m = &l.derived_puts, key = id, value = put }
+        try! list::push{ list = &l.queue, item = Inst{ decl = l.decl, targs = no_ids{}, site = TEXTS, widen = null, entry = t } }
+        return id
+    }
+
+    // The derived text fn of a type: `fn{ put: P, v: T } -> E!`, which writes v through the put
+    // part by part (show_parts) and returns the first error.
+    fn text_of { mut l: Lower, id: u32, inst: Inst } -> ir::Func {
+        let d = check::get_decl{ c = l.c.*, d = inst.decl }
+        let put = map::get{ m = l.derived_puts, key = id } ifnull { @panic("lower: derived text without its put") }
+        l.decl = inst.decl
+        l.targs = no_ids{}
+        map::clear{ m = &l.slots }
+        l.locals = list::new(ir::Local){ realloc = arena::alloc, heap = l.heap }
+        let t = inst.entry
+        let func{ ret } = get{ l, t = put } else { @panic("lower: a put that isn't a function") }
+        l.ret = ret
+        let pty = tid{ &l, t = put }
+        let ty = tid{ &l, t }
+        let mut params = list::new(ir::Param){ realloc = arena::alloc, heap = l.heap }
+        try! list::push{ list = &params, item = ir::Param{ name = "put", mutable = false, ty = pty } }
+        try! list::push{ list = &params, item = ir::Param{ name = "v", mutable = false, ty } }
+        try! list::push{ list = &l.locals, item = ir::Local{ name = "put", ty = pty } }
+        try! list::push{ list = &l.locals, item = ir::Local{ name = "v", ty } }
+        let p = Putting{ direct = false, value = slot_ex{ ty = pty, slot = 0 }, callee = NONE, args = slice::empty(ir::Arg){}, at = 0, ret, src = put }
+        let tx = Texts{ p, vals = slice::empty(ir::Expr){}, tys = no_ids{}, rt = ret, at = d.syn.span }
+        let mut g = Showing{ stmts = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }, tx }
+        show_parts{ &l, &g, t, v = slot_ex{ ty, slot = 1 } }
+        try! list::push{ list = &g.stmts, item = ir::Stmt::ret{ value = ok_of{ &l, rt = ret } } }
+        let mut name = message{ l }
+        try! utf8::push_fmt{ b = &name, text = @fmt("text of {}", type_name{ l, t }) }
+        return ir::Func{
+            id, name = utf8::view{ b = name }.bytes, symbol = "", params = list::items{ list = params }, ret = tid{ &l, t = ret },
+            locals = list::items{ list = l.locals }, body = ir::Block{ stmts = list::items{ list = g.stmts }, result = null },
+            unit = unit_of{ l, x = d }, at = d.syn.span.start, file = file_of{ &l, x = d }, shown = ir::Shown::hidden,
+        }
+    }
+
+    // ---- an @fmt given straight to a fn: an instance of the fn for it (spec §13, Formatting)
+    //
+    // `io::print_fmt{ &io, text = @fmt("{} items\n", n) }` calls an instance of print_fmt for
+    // that @fmt, whose writer field is the @fmt's holes, given in its place as arguments: in
+    // its body, a call of the writer is the @fmt's pieces through the put it is given, a
+    // direct call of each where the put is a bind of a named fn (write_out{ &io, _ }), and the
+    // writer passed on to another fn's writer field is that fn's instance for the same @fmt.
+    // Any other use of it is the writer itself, the @fmt's hidden fn bound to the holes. So an
+    // @fmt passed to a sink fn costs what writing each piece costs, as `@fmt(put, ...)` does.
+
+    // The site of instances for an @fmt, special.
+    const SPECIAL: u32 = 0xFFFFFFF7
+
+    // An instance of a fn for an @fmt: its writer field (field), the @fmt's site (si) and the
+    // instance it is in, and the holes' types there (tys).
+    struct Special { field: u32, si: u32, site_decl: u32, site_targs: []Id, tys: []Id }
+
+    // A call e of fn decl, instance ts, whose writer field is given an @fmt that makes text, or
+    // the writer of the instance being lowered (passed on): a call of decl's instance for that
+    // @fmt, the holes in the writer's place, in the order the arguments are written. Null where
+    // the call has none, which is then an ordinary call.
+    fn special_call { mut l: Lower, e: syntax::Expr, decl: u32, ts: []Id, items: []syntax::Item, fields: []types::Field, ty: u32 } -> ?ir::Expr {
+        if map::get{ m = l.c.forwards, key = check::expr_key{ e } } != null { return null }
+        let x = check::get_decl{ c = l.c.*, d = decl }
+        if x.kind != check::Kind::func or map::get{ m = l.c.first_var, key = decl } == null { return null }
+        let mut found = items.len
+        let mut si: u32 = NONE
+        let mut on = false
+        for it at i in items {
+            if it.spread { continue }
+            let v = it.value
+            if nodes::get{ m = l.c.convs, key = check::expr_key{ e = v } } != null { continue }
+            if v.k is builtin{ name } and slice::eq_bytes{ a = name.text, b = "fmt" } {
+                let s = map::get{ m = l.c.site_of, key = check::expr_key{ e = v } } ifnull { continue }
+                let st = list::items{ list = l.c.sites }[@as(usize, s)]
+                if st.value {
+                    found = i
+                    si = s
+                    break
+                }
+            }
+            if l.spec != null and v.k is path and nodes::get{ m = l.c.refs, key = check::expr_key{ e = v } } is local{ var } and var == l.spec_var {
+                found = i
+                on = true
+                break
+            }
+        }
+        if found == items.len { return null }
+        let fi = @as(u32, field_pos{ fields, name = check::item_name{ c = l.c.*, it = items[found] } })
+        let mut sp = Special{ field = fi, si, site_decl = l.decl, site_targs = l.targs, tys = no_ids{} }
+        let mut holes: []syntax::Expr = slice::empty(syntax::Expr){}
+        if on {
+            let cur = l.spec ifnull { return null }
+            sp = Special{ field = fi, si = cur.si, site_decl = cur.site_decl, site_targs = cur.site_targs, tys = cur.tys }
+        } else {
+            holes = list::items{ list = l.c.sites }[@as(usize, si)].holes
+            let mut tys = list::new(Id){ realloc = arena::alloc, heap = l.heap }
+            for h in holes { try! list::push{ list = &tys, item = after{ &l, e = h } } }
+            sp.tys = list::items{ list = tys }
+        }
+        let n = @as(u32, sp.tys.len)
+        let fid = special_id{ &l, decl, targs = ts, sp }
+        let mut out = list::new(ir::Arg){ realloc = arena::alloc, heap = l.heap }
+        for it at i in items {
+            if it.spread { continue }
+            let f = @as(u32, field_pos{ fields, name = check::item_name{ c = l.c.*, it } })
+            if i == found {
+                if on {
+                    for v at j in l.spec_vals { add_arg{ xs = &out, a = ir::Arg{ index = fi + @as(u32, j), value = v } } }
+                } else {
+                    for h at j in holes { add_arg{ xs = &out, a = ir::Arg{ index = fi + @as(u32, j), value = conv{ &l, e = h, to = sp.tys[j] } } } }
+                }
+                continue
+            }
+            let v = conv{ &l, e = it.value, to = arg_type{ &l, f = fields[@as(usize, f)], ptrs = true } }
+            add_arg{ xs = &out, a = ir::Arg{ index = if f < fi { f } else { f + n - 1 }, value = v } }
+        }
+        return mk{ ty, k = ir::ExprKind::call{ callee = fid, args = list::items{ list = out }, pos = epos{ &l, e } } }
+    }
+
+    // The instance of fn decl, ts, for the @fmt sp says, queued the first time it is needed.
+    fn special_id { mut l: Lower, decl: u32, targs: []Id, sp: Special } -> u32 {
+        let mut b = list::new(u8){ realloc = arena::alloc, heap = l.heap }
+        for byte in inst_key{ &l, decl, targs } { try! list::push{ list = &b, item = byte } }
+        put_u32{ xs = &b, n = NONE }
+        put_u32{ xs = &b, n = SPECIAL }
+        put_u32{ xs = &b, n = sp.field }
+        put_u32{ xs = &b, n = sp.si }
+        for byte in inst_key{ &l, decl = sp.site_decl, targs = sp.site_targs } { try! list::push{ list = &b, item = byte } }
+        let key = list::items{ list = b }
+        let known = map::get{ m = l.fn_ids, key }
+        if known != null { return known }
+        let id = @as(u32, l.queue.len)
+        try! map::put{ m = &l.fn_ids, key, value = id }
+        try! map::put{ m = &l.specials, key = id, value = sp }
+        try! list::push{ list = &l.queue, item = Inst{ decl, targs, site = SPECIAL, widen = null, entry = NONE } }
+        return id
+    }
+
+    // An instance of a fn for an @fmt: the fn's params, with the holes in its writer's place,
+    // and its body, where the writer is the @fmt (special_writes, special_writer).
+    fn special { mut l: Lower, id: u32, inst: Inst } -> ir::Func {
+        let sp = map::get{ m = l.specials, key = id } ifnull { @panic("lower: an instance for an @fmt without its @fmt") }
+        let x = check::get_decl{ c = l.c.*, d = inst.decl }
+        l.decl = inst.decl
+        l.targs = inst.targs
+        map::clear{ m = &l.slots }
+        l.locals = list::new(ir::Local){ realloc = arena::alloc, heap = l.heap }
+        l.ret = T{ &l, t = x.ret }
+        let first = map::get{ m = l.c.first_var, key = inst.decl } ifnull { @panic("lower: an instance for an @fmt of a fn without fields") }
+        let mut params = list::new(ir::Param){ realloc = arena::alloc, heap = l.heap }
+        let mut vals = list::new(ir::Expr){ realloc = arena::alloc, heap = l.heap }
+        for f at i in x.fields {
+            if @as(u32, i) == sp.field {
+                for t at j in sp.tys {
+                    let ty = tid{ &l, t }
+                    let mut b = message{ l }
+                    try! utf8::push_fmt{ &b, text = @fmt("{{{}}}", j) }
+                    let name = utf8::view{ b }.bytes
+                    try! list::push{ list = &params, item = ir::Param{ name, mutable = false, ty } }
+                    try! list::push{ list = &vals, item = slot_ex{ ty, slot = @as(u32, l.locals.len) } }
+                    try! list::push{ list = &l.locals, item = ir::Local{ name, ty } }
+                }
+                continue
+            }
+            let t = tid{ &l, t = T{ &l, t = f.ty } }
+            try! list::push{ list = &params, item = ir::Param{ name = f.name, mutable = f.mutable, ty = t } }
+            _ = slot{ &l, v = first + @as(u32, i) }
+        }
+        l.spec = sp
+        l.spec_var = first + sp.field
+        l.spec_vals = list::items{ list = vals }
+        let mut body = ir::Block{ stmts = slice::empty(ir::Stmt){}, result = null }
+        if x.syn.k is func{ body = b } { body = block{ &l, b } }
+        l.spec = null
+        l.spec_var = NONE
+        l.spec_vals = slice::empty(ir::Expr){}
+        if check::void_result{ c = l.c.*, t = l.ret } {
+            let mut xs = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }
+            for s in body.stmts { try! list::push{ list = &xs, item = s } }
+            try! list::push{ list = &xs, item = ir::Stmt::ret{ value = ok_unit{ &l } } }
+            body = ir::Block{ stmts = list::items{ list = xs }, result = null }
+        }
+        return ir::Func{
+            id, name = inst_name{ l, x, targs = inst.targs }, symbol = "", params = list::items{ list = params }, ret = tid{ &l, t = l.ret },
+            locals = list::items{ list = l.locals }, body, unit = unit_of{ l, x }, at = x.syn.span.start,
+            file = file_of{ &l, x }, shown = ir::Shown::frame,
+        }
+    }
+
+    // A call of the writer in an instance for an @fmt, e, of type t: the @fmt's pieces through
+    // the put it is given, `put = X`.
+    fn special_writes { mut l: Lower, e: syntax::Expr, items: []syntax::Item, t: Id } -> ir::Expr {
+        let sp = l.spec ifnull { @panic("lower: a writer's call outside an instance for an @fmt") }
+        let st = list::items{ list = l.c.sites }[@as(usize, sp.si)]
+        let mut slots = list::new(u32){ realloc = arena::alloc, heap = l.heap }
+        let mut inits = list::new(ir::Expr){ realloc = arena::alloc, heap = l.heap }
+        let p = putting{ &l, x = items[0].value, &slots, &inits }
+        let rt = types::prune{ s = l.c.ty, t = T{ &l, t } }
+        let w = Texts{ p, vals = l.spec_vals, tys = sp.tys, rt, at = st.at }
+        let mut r = text_pieces{ &l, w, ps = st.pieces }
+        let ss = list::items{ list = slots }
+        let xs = list::items{ list = inits }
+        let mut k = ss.len
+        while k > 0 {
+            k = k - 1
+            r = mk{ ty = r.ty, k = ir::ExprKind::with{ slot = ss[k], init = box{ l, e = xs[k] }, body = box{ l, e = r } } }
+        }
+        _ = e
+        return r
+    }
+
+    // The writer in an instance for an @fmt, local v, used other than called: the @fmt's
+    // hidden fn bound to the holes.
+    fn special_writer { mut l: Lower, v: u32 } -> ir::Expr {
+        let sp = l.spec ifnull { @panic("lower: a writer outside an instance for an @fmt") }
+        let x = check::get_var{ c = l.c.*, v }
+        let ty = tid{ &l, t = T{ &l, t = x.ty } }
+        let mut b = list::new(u8){ realloc = arena::alloc, heap = l.heap }
+        for byte in inst_key{ &l, decl = sp.site_decl, targs = sp.site_targs } { try! list::push{ list = &b, item = byte } }
+        put_u32{ xs = &b, n = NONE }
+        put_u32{ xs = &b, n = sp.si }
+        let key = list::items{ list = b }
+        let mut fid = map::get{ m = l.fn_ids, key } ifnull { NONE }
+        if fid == NONE {
+            fid = @as(u32, l.queue.len)
+            try! map::put{ m = &l.fn_ids, key, value = fid }
+            try! list::push{ list = &l.queue, item = Inst{ decl = sp.site_decl, targs = sp.site_targs, site = sp.si, widen = null, entry = NONE } }
+        }
+        let mut args = list::new(ir::Arg){ realloc = arena::alloc, heap = l.heap }
+        for val at i in l.spec_vals { add_arg{ xs = &args, a = ir::Arg{ index = @as(u32, i), value = val } } }
+        return mk{ ty, k = ir::ExprKind::bind{ callee = fid, args = list::items{ list = args } } }
     }
 
     // ---- the exit code of a fn that returns `!` or `!i32` (spec §15, Entry point, rule 4)
@@ -4202,7 +4613,7 @@ namespace lower {
 
     // Fn d's exit code, as a function of d's own context: what d returns, or 0 for a bare `!`;
     // for an error 1, after d's site (check.ctx, exit_site) has written the error to standard
-    // error: through an `io::Stderr` over an Io from nothing, as the runtime supplies main's.
+    // error: through std's io::write_err with an Io from nothing, as the runtime supplies main's.
     fn coding { mut l: Lower, id: u32, inst: Inst } -> ir::Func {
         let x = check::get_decl{ c = l.c.*, d = inst.decl }
         let si = map::get{ m = l.c.exit_sites, key = inst.decl } ifnull { @panic("lower: a fn's exit code without its site") }
@@ -4249,44 +4660,24 @@ namespace lower {
         let mut err_binds = list::new(ir::Bind){ realloc = arena::alloc, heap = l.heap }
         add_bind{ xs = &err_binds, b = ir::Bind{ slot = e, field = 0, by_ref = false } }
         let mut failed = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }
-        let sink = stderr_sink{ &l, out = &failed, st }
         let mut vals = list::new(ir::Expr){ realloc = arena::alloc, heap = l.heap }
         let mut tys = list::new(Id){ realloc = arena::alloc, heap = l.heap }
         try! list::push{ list = &vals, item = slot_ex{ ty = et, slot = e } }
         try! list::push{ list = &tys, item = errs }
-        let w = Writes{ s = sink, vals = list::items{ list = vals }, tys = list::items{ list = tys }, si, rt = site_result{ &l, si } }
-        try! list::push{ list = &failed, item = ir::Stmt::eval{ e = pieces{ &l, w, ps = st.pieces } } }
+        let putter = std_putting{ &l, d = st.put_fn }
+        let tx = Texts{ p = putter, vals = list::items{ list = vals }, tys = list::items{ list = tys }, rt = putter.ret, at = st.at }
+        try! list::push{ list = &failed, item = ir::Stmt::eval{ e = text_pieces{ &l, w = tx, ps = st.pieces } } }
         try! list::push{ list = &failed, item = ir::Stmt::ret{ value = mk{ ty = i32t, k = ir::ExprKind::int{ negative = false, value = 1 } } } }
         add_arm{ l, xs = &arms, pats = one_pat{ l, p = ir::Pat{ variant = 1, binds = list::items{ list = err_binds } } }, body = ir::Block{ stmts = list::items{ list = failed }, result = null } }
 
         try! list::push{ list = &out, item = ir::Stmt::choose{ scrut = slot_ex{ ty = rty, slot = r }, through = false, arms = list::items{ list = arms } } }
         let mut name = message{ l }
-        try! @fmt(&name, "exit code of {}", str{ s = x.qual })
+        try! utf8::push_fmt{ b = &name, text = @fmt("exit code of {}", x.qual) }
         return ir::Func{
             id, name = utf8::view{ b = name }.bytes, symbol = "", params = list::items{ list = params }, ret = i32t,
             locals = list::items{ list = l.locals }, body = ir::Block{ stmts = list::items{ list = out }, result = null },
             unit = unit_of{ l, x }, at = x.syn.span.start, file = file_of{ &l, x }, shown = ir::Shown::hidden,
         }
-    }
-
-    // The result of site si's writes: a bare `!` whose errors are the site's own set.
-    fn site_result { mut l: Lower, si: u32 } -> Id {
-        return types::res{ s = &l.c.ty, ok = types::VOID, errs = types::errs{ s = &l.c.ty, owner = check::SITE + si, one = NONE } }
-    }
-
-    // A sink for site st, which writes to std's `io::Stderr`: one made in a local, over an Io
-    // from nothing, by statements added to out.
-    fn stderr_sink { mut l: Lower, mut out: list::List(ir::Stmt, Heap), st: check::Site } -> Sink {
-        let fields = check::get_decl{ c = l.c.*, d = check::record_decl{ c = l.c.*, t = st.sink } }.fields
-        let st_ty = tid{ &l, t = st.sink }
-        let io = mk{ ty = tid{ &l, t = fields[0].ty }, k = ir::ExprKind::capref }
-        let held = temp{ &l, ty = st_ty }
-        try! list::push{ list = &out, item = ir::Stmt::define{ slot = held, init = mk{ ty = st_ty, k = ir::ExprKind::record{ items = one_arg{ l, v = io } } } } }
-        let pt = types::ptr{ s = &l.c.ty, elem = st.sink, mutable = false }
-        let at = temp{ &l, ty = tid{ &l, t = pt } }
-        try! list::push{ list = &out, item = ir::Stmt::define{ slot = at, init = mk{ ty = tid{ &l, t = pt }, k = ir::ExprKind::addr{ place = box{ l, e = slot_ex{ ty = st_ty, slot = held } } } } } }
-        let none = syntax::Expr{ id = 0, span = st.at, at = st.at.start, k = syntax::ExprKind::error }
-        return Sink{ e = none, ty = pt, slot = at, at = st.at }
     }
 
     // ---- @expect (spec §13, Checks)
@@ -4361,9 +4752,9 @@ namespace lower {
         // If it didn't hold: the rest of the failure's line.
         let k = temp{ &l, ty = bool_ty }
         let mut failed = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }
-        let sink = stderr_sink{ &l, out = &failed, st }
-        let w = Writes{ s = sink, vals = list::items{ list = vals }, tys = list::items{ list = tys }, si, rt = site_result{ &l, si } }
-        try! list::push{ list = &failed, item = ir::Stmt::eval{ e = pieces{ &l, w, ps = st.pieces } } }
+        let putter = std_putting{ &l, d = st.put_fn }
+        let tx = Texts{ p = putter, vals = list::items{ list = vals }, tys = list::items{ list = tys }, rt = putter.ret, at = st.at }
+        try! list::push{ list = &failed, item = ir::Stmt::eval{ e = text_pieces{ &l, w = tx, ps = st.pieces } } }
         // Under the line, the calls that led to this function: test::write_callers{ &t }.
         let callers = check::std_fn{ c = l.c.*, space = "test", name = "write_callers" }
         if callers != NONE {
@@ -4511,94 +4902,14 @@ namespace lower {
         return mk{ ty, k = ir::ExprKind::record{ items = list::items{ list = items } } }
     }
 
-    // ---- a value's derived text (spec §13, Formatting, rule 10; check.ctx, shown_parts)
+    // ---- a value's derived text (spec §13, Formatting, rule 7a): text_of's parts
 
-    // The writer of a t to site si's sink that the site sees, or one without a decl: looked up
-    // with the distinct types as they are written, which lowering otherwise sees through.
-    fn shown_writer { mut l: Lower, si: u32, t: Id } -> check::Writer {
-        let st = list::items{ list = l.c.sites }[@as(usize, si)]
-        l.c.ty.erased = false
-        let found = check::writers_of{ c = l.c, b = T{ &l, t = st.sink }, t, ns = st.ns }
-        l.c.ty.erased = true
-        return found.one
-    }
+    // What a derived text fn is being written with: its statements, and how its put is called.
+    struct Showing { stmts: list::List(ir::Stmt, Heap), tx: Texts }
 
-    // v, a value of type t, written to w's sink, as a result of type w.rt: by the writer its
-    // site sees for a t, or without one from its parts, by t's derived text fn. A type with
-    // neither, as a pointer or a function, is `_`. text is the site's writer of text.
-    fn shown { mut l: Lower, w: Writes, t: Id, v: ir::Expr, text: check::Writer } -> ir::Expr {
-        let found = shown_writer{ &l, si = w.si, t }
-        if found.decl != NONE { return write_call{ &l, s = w.s, w = found, v, rt = w.rt, at = w.s.at } }
-        match get{ l, t } {
-            record | sum | enumeration | opt | array | slice => {}
-            else => { return text_write{ &l, s = w.s, w = text, bytes = "_", rt = w.rt } }
-        }
-        let st = list::items{ list = l.c.sites }[@as(usize, w.si)]
-        let to = types::ptr{ s = &l.c.ty, elem = T{ &l, t = st.sink }, mutable = false }
-        let b = coerce{ &l, x = sink_ex{ &l, s = w.s }, frm = w.s.ty, to, at = w.s.at }
-        let own = site_result{ &l, si = w.si }
-        let call = mk{ ty = tid{ &l, t = own }, k = ir::ExprKind::call{ callee = shown_id{ &l, si = w.si, t }, args = two_args{ l, a = b, b = v }, pos = pos{ &l, at = w.s.at } } }
-        return lift{ &l, x = call, frm = own, to = w.rt }
-    }
-
-    // The derived text fn of type t for site si, in the instance being lowered, queued the first
-    // time it is needed.
-    fn shown_id { mut l: Lower, si: u32, t: Id } -> u32 {
-        let mut b = list::new(u8){ realloc = arena::alloc, heap = l.heap }
-        let k = inst_key{ &l, decl = l.decl, targs = l.targs }
-        for byte in k { try! list::push{ list = &b, item = byte } }
-        put_u32{ xs = &b, n = NONE }         // no type's id, as a site's hidden fn has it
-        put_u32{ xs = &b, n = si }
-        put_u32{ xs = &b, n = norm{ &l, t } }
-        let key = list::items{ list = b }
-        let known = map::get{ m = l.fn_ids, key }
-        if known != null { return known }
-        let id = @as(u32, l.queue.len)
-        try! map::put{ m = &l.fn_ids, key, value = id }
-        try! list::push{ list = &l.queue, item = Inst{ decl = l.decl, targs = l.targs, site = si, widen = null, entry = t } }
-        return id
-    }
-
-    // What a derived text fn is being written with: its statements, its sink and site, and the
-    // site's writer of text.
-    struct Showing { stmts: list::List(ir::Stmt, Heap), w: Writes, text: check::Writer }
-
-    // The derived text fn of a type for a site: `fn{ mut b: B, v: T } -> !`, which writes v to
-    // the sink part by part and returns the first write's error. A struct is `Name{ f = v, ... }`,
-    // a union `Name::variant{ f = v, ... }`, an enum `Name::variant`, an optional its value or
-    // `null`, an array and a slice `[v, ...]`.
-    fn showing { mut l: Lower, id: u32, inst: Inst } -> ir::Func {
-        let d = check::get_decl{ c = l.c.*, d = inst.decl }
-        let st = list::items{ list = l.c.sites }[@as(usize, inst.site)]
-        l.decl = inst.decl
-        l.targs = inst.targs
-        map::clear{ m = &l.slots }
-        l.locals = list::new(ir::Local){ realloc = arena::alloc, heap = l.heap }
-        let t = inst.entry
-        let bt = T{ &l, t = st.sink }
-        let sink = types::ptr{ s = &l.c.ty, elem = bt, mutable = false }
-        let rt = site_result{ &l, si = inst.site }
-        l.ret = rt
-        let ty = tid{ &l, t }
-        let mut params = list::new(ir::Param){ realloc = arena::alloc, heap = l.heap }
-        try! list::push{ list = &params, item = ir::Param{ name = "b", mutable = true, ty = tid{ &l, t = bt } } }
-        try! list::push{ list = &params, item = ir::Param{ name = "v", mutable = false, ty } }
-        try! list::push{ list = &l.locals, item = ir::Local{ name = "b", ty = tid{ &l, t = sink } } }
-        try! list::push{ list = &l.locals, item = ir::Local{ name = "v", ty } }
-        let none = syntax::Expr{ id = 0, span = st.at, at = st.at.start, k = syntax::ExprKind::error }
-        let w = Writes{ s = Sink{ e = none, ty = sink, slot = 0, at = st.at }, vals = slice::empty(ir::Expr){}, tys = no_ids{}, si = inst.site, rt }
-        let text = shown_writer{ &l, si = inst.site, t = types::STRLIT }
-        if text.decl == NONE { @panic("lower: derived text for a sink without a writer of text") }
-        let mut g = Showing{ stmts = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }, w, text }
-        show_parts{ &l, &g, t, v = slot_ex{ ty, slot = 1 } }
-        try! list::push{ list = &g.stmts, item = ir::Stmt::ret{ value = ok_of{ &l, rt } } }
-        let mut name = message{ l }
-        try! @fmt(&name, "text of {}", str{ s = type_name{ l, t } })
-        return ir::Func{
-            id, name = utf8::view{ b = name }.bytes, symbol = "", params = list::items{ list = params }, ret = tid{ &l, t = rt },
-            locals = list::items{ list = l.locals }, body = ir::Block{ stmts = list::items{ list = g.stmts }, result = null },
-            unit = unit_of{ l, x = d }, at = d.syn.span.start, file = file_of{ &l, x = d }, shown = ir::Shown::hidden,
-        }
+    // A part of a value's derived text, v of type t: by rule 5, or as derived text (write_any).
+    fn part { mut l: Lower, g: Showing, t: Id, v: ir::Expr } -> ir::Expr {
+        return write_any{ &l, w = g.tx, t, v }
     }
 
     // One write, x, a result of the fn's type: `let r = x`, and `return r` if it is an error.
@@ -4615,7 +4926,7 @@ namespace lower {
 
     // Text, written as it is.
     fn show_text { mut l: Lower, mut g: Showing, bytes: []u8 } {
-        show_step{ &l, &g, x = text_write{ &l, s = g.w.s, w = g.text, bytes, rt = g.w.rt } }
+        show_step{ &l, &g, x = put_call{ &l, p = g.tx.p, bytes = mk{ ty = tid{ &l, t = u8_slice{ &l } }, k = ir::ExprKind::sbytes{ bytes } }, at = g.tx.at } }
     }
 
     // `{ f = v, ... }` after `before`, a type's or a variant's name, for fields read from
@@ -4624,18 +4935,18 @@ namespace lower {
     fn show_fields { mut l: Lower, mut g: Showing, before: []u8, fields: []types::Field, base: ?ir::Expr, slots: []u32, braces: bool } {
         if fields.len == 0 {
             let mut b = message{ l }
-            try! @fmt(&b, "{}{}", str{ s = before }, if braces { "{}" } else { "" })
+            try! utf8::push_fmt{ &b, text = @fmt("{}{}", before, if braces { "{}" } else { "" }) }
             show_text{ &l, &g, bytes = utf8::view{ b }.bytes }
             return
         }
         for f at i in fields {
             let mut b = message{ l }
-            if i == 0 { try! @fmt(&b, "{}{{ ", str{ s = before }) } else { try! utf8::push{ &b, s = utf8::from_literal{ ", " } } }
-            try! @fmt(&b, "{} = ", str{ s = f.name })
+            if i == 0 { try! utf8::push_fmt{ &b, text = @fmt("{}{{ ", before) } } else { try! utf8::push{ &b, s = utf8::from_literal{ ", " } } }
+            try! utf8::push_fmt{ &b, text = @fmt("{} = ", f.name) }
             show_text{ &l, &g, bytes = utf8::view{ b }.bytes }
             let ft = tid{ &l, t = f.ty }
             let v = if let whole = base { mk{ ty = ft, k = ir::ExprKind::field{ base = box{ l, e = whole }, index = @as(u32, i) } } } else { slot_ex{ ty = ft, slot = slots[i] } }
-            show_step{ &l, &g, x = shown{ &l, w = g.w, t = f.ty, v, text = g.text } }
+            show_step{ &l, &g, x = part{ &l, g, t = f.ty, v } }
         }
         show_text{ &l, &g, bytes = " }" }
     }
@@ -4663,8 +4974,8 @@ namespace lower {
                         try! list::push{ list = &slots, item = s }
                     }
                     let mut name = message{ l }
-                    try! @fmt(&name, "{}::{}", str{ s = check::get_decl{ c = l.c.*, d = decl }.qual }, str{ s = variant.name })
-                    let mut inner = Showing{ stmts = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }, w = g.w, text = g.text }
+                    try! utf8::push_fmt{ b = &name, text = @fmt("{}::{}", check::get_decl{ c = l.c.*, d = decl }.qual, variant.name) }
+                    let mut inner = Showing{ stmts = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }, tx = g.tx }
                     show_fields{ &l, g = &inner, before = utf8::view{ b = name }.bytes, fields, base = null, slots = list::items{ list = slots }, braces = variant.fields != null }
                     add_arm{ l, xs = &arms, pats = one_pat{ l, p = ir::Pat{ variant = @as(u32, i), binds = list::items{ list = binds } } }, body = ir::Block{ stmts = list::items{ list = inner.stmts }, result = null } }
                 }
@@ -4677,8 +4988,8 @@ namespace lower {
                 // Each variant by its value, then any other value, which `@as` can't make.
                 for i in 0..names.len + 1 {
                     let mut name = message{ l }
-                    try! @fmt(&name, "{}::{}", str{ s = e.qual }, str{ s = if i < names.len { names[i] } else { "_" } })
-                    let mut inner = Showing{ stmts = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }, w = g.w, text = g.text }
+                    try! utf8::push_fmt{ b = &name, text = @fmt("{}::{}", e.qual, if i < names.len { names[i] } else { "_" }) }
+                    let mut inner = Showing{ stmts = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }, tx = g.tx }
                     show_text{ &l, g = &inner, bytes = utf8::view{ b = name }.bytes }
                     let mut values = list::new(ir::Int){ realloc = arena::alloc, heap = l.heap }
                     if i < names.len { try! list::push{ list = &values, item = int_of{ v = e.values[i] } } }
@@ -4687,13 +4998,13 @@ namespace lower {
                 try! list::push{ list = &g.stmts, item = ir::Stmt::switch{ scrut = v, cases = list::items{ list = cases } } }
             }
             opt{ elem } => {
-                let mut null_case = Showing{ stmts = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }, w = g.w, text = g.text }
+                let mut null_case = Showing{ stmts = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }, tx = g.tx }
                 show_text{ &l, g = &null_case, bytes = "null" }
-                let mut value = Showing{ stmts = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }, w = g.w, text = g.text }
+                let mut value = Showing{ stmts = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }, tx = g.tx }
                 if get{ l, t = types::undistinct{ s = l.c.ty, t = elem } } is ptr {
                     show_text{ &l, g = &value, bytes = "_" }
                 } else {
-                    show_step{ &l, g = &value, x = shown{ &l, w = g.w, t = elem, v = payload_of{ &l, x = v, t = elem }, text = g.text } }
+                    show_step{ &l, g = &value, x = part{ &l, g, t = elem, v = payload_of{ &l, x = v, t = elem } } }
                 }
                 let c = mk{ ty = bool_ty, k = ir::ExprKind::isnull{ e = box{ l, e = v } } }
                 let then = ir::Block{ stmts = list::items{ list = null_case.stmts }, result = null }
@@ -4722,13 +5033,13 @@ namespace lower {
         let i = slot_ex{ ty = usize_ty, slot = si }
         let zero = mk{ ty = usize_ty, k = ir::ExprKind::int{ negative = false, value = 0 } }
         try! list::push{ list = &g.stmts, item = ir::Stmt::define{ slot = si, init = zero } }
-        let mut inner = Showing{ stmts = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }, w = g.w, text = g.text }
-        let mut comma = Showing{ stmts = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }, w = g.w, text = g.text }
+        let mut inner = Showing{ stmts = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }, tx = g.tx }
+        let mut comma = Showing{ stmts = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }, tx = g.tx }
         show_text{ &l, g = &comma, bytes = ", " }
         let later = mk{ ty = bool_ty, k = ir::ExprKind::cmp{ op = ir::CmpOp::gt, a = box{ l, e = i }, b = box{ l, e = zero } } }
         try! list::push{ list = &inner.stmts, item = ir::Stmt::cond{ c = later, then = ir::Block{ stmts = list::items{ list = comma.stmts }, result = null }, els = null } }
         let ev = if sliced { mk{ ty = et, k = ir::ExprKind::sindex{ base = box{ l, e = v }, i = box{ l, e = i }, pos = none } } } else { mk{ ty = et, k = ir::ExprKind::index{ base = box{ l, e = v }, i = box{ l, e = i }, pos = none } } }
-        show_step{ &l, g = &inner, x = shown{ &l, w = g.w, t = elem, v = ev, text = g.text } }
+        show_step{ &l, g = &inner, x = part{ &l, g, t = elem, v = ev } }
         let one = mk{ ty = usize_ty, k = ir::ExprKind::int{ negative = false, value = 1 } }
         let next = mk{ ty = usize_ty, k = ir::ExprKind::arith{ op = ir::ArithOp::add, a = box{ l, e = i }, b = box{ l, e = one }, pos = none, trap = ir::NO_TRAP } }
         try! list::push{ list = &inner.stmts, item = ir::Stmt::assign{ place = i, value = next } }

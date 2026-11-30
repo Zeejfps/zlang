@@ -1,11 +1,14 @@
-use std::{Io, arena, io, utf8}
+// The put's places and those the holes' bound functions hold are one call's (§3.1): a put and
+// a writer that both hold `&b` are two mut references.
 
-fn w { mut b: utf8::Builder(arena::Arena) } -> ! {}
+use std::{Io, arena, fmt, io, utf8}
+
+fn w(E: error) { put: fmt::Put(E), mut b: utf8::Builder(arena::Arena) } -> E! {}
 
 fn main { mut io: Io } {
     let mut mem: [4096]u8
     let mut heap = arena::new{ buf = mem[..] }
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-_ = @fmt(&b, "{}", w{ &b, _ })  //~ error at 5: `b` overlaps a place held by `w{ &b, _ }` //~ note at 11: `b` is given here //~ note at 20: `w{ &b, _ }`, which holds `b`, is here //~ error at 21: @fmt has no writer of &fn{} -> ! to std::utf8::Builder(std::arena::Arena)
+    _ = @fmt(utf8::push_bytes{ &b, _ }, "{}", w{ &b, _ })  //~ error at 9: `b` overlaps a place held by `w{ &b, _ }` //~ note at 14: `utf8::push_bytes{ &b, _ }`, which holds `b`, is here //~ note at 47: `w{ &b, _ }`, which holds `b`, is here
     io::println{ &io, s = utf8::view{ b } }
 }

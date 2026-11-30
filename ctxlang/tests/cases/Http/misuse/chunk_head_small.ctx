@@ -1,12 +1,12 @@
 // write_chunk_head panics when `into` is too small for the line: CHUNK_HEAD_MOST bytes always
 // suffice, so a shorter buffer is the caller's mistake, as url's are.
 
-use std::{Io, http}
+use std::{Io, http, io}
 
 fn main { mut io: Io } {
     let mut line: [http::CHUNK_HEAD_MOST]u8
     let n = http::write_chunk_head{ into = line[..4], size = 255 }
-    _ = @fmt(&io, "{}", line[..n])
+    io::print_fmt{ &io, text = @fmt("{}", line[..n]) }
     _ = http::write_chunk_head{ into = line[..4], size = 4096 }
 }
 

@@ -1,6 +1,6 @@
 // The items in an allocation of their size, which frees as one: nothing is left live.
 
-use std::{Io, Mem, alloc, arena, list}
+use std::{Io, Mem, alloc, arena, list, io}
 
 struct Counted { a: arena::Arena, live: usize }
 fn counted { mut heap: Counted, mem: alloc::Bytes, new: usize, align: usize } -> ?alloc::Bytes {
@@ -21,9 +21,9 @@ fn main { mut io: Io, mut mem: Mem } -> i32 {
     list::push{ list = &xs, item = 7 } iferr { return 5 }
     let before = c.live
     let items = list::take{ list = &xs } iferr { return 6 }
-    _ = @fmt(&io, "{} {} {} {} {}\n", before, c.live, items.len, items[4], xs.len)
+    io::print_fmt{ &io, text = @fmt("{} {} {} {} {}\n", before, c.live, items.len, items[4], xs.len) }
     _ = alloc::resize(u16, Counted){ realloc = counted, heap = &c, mem = items, count = 0 }
-    _ = @fmt(&io, "{}\n", c.live)
+    io::print_fmt{ &io, text = @fmt("{}\n", c.live) }
     return 0
 
 }

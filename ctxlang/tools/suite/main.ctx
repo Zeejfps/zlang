@@ -121,7 +121,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args } -> 
     let mut found = list::new(Found){ realloc = arena::alloc, &heap }
     let mut strays = strs{ &heap }
     if kind_of{ &fs, path = cases_dir } != 2 {
-        _ = @fmt(&io, "suite: no directory {}\n", cases_dir)
+        io::print_fmt{ &io, text = @fmt("suite: no directory {}\n", cases_dir) }
         return 1
     }
     find_cases{ &fs, &heap, dir = cases_dir, name = "", &found, &strays }
@@ -132,18 +132,18 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args } -> 
     }
     let cases = list::items{ list = picked }
     if o.list {
-        for c in cases { _ = @fmt(&io, "{}: {}\n", c.path, c.name) }
+        for c in cases { io::print_fmt{ &io, text = @fmt("{}: {}\n", c.path, c.name) } }
         return 0
     }
-    for s in list::items{ list = strays } { _ = @fmt(&io, "{}:1: fail: a file under the cases' directory that is no case: a case is a `.ctx` file or a directory with a CASE\n", s) }
+    for s in list::items{ list = strays } { io::print_fmt{ &io, text = @fmt("{}:1: fail: a file under the cases' directory that is no case: a case is a `.ctx` file or a directory with a CASE\n", s) } }
     if all.len == 0 {
-        _ = @fmt(&io, "cases: 0 run: no case under {}\n", cases_dir)
+        io::print_fmt{ &io, text = @fmt("cases: 0 run: no case under {}\n", cases_dir) }
         return 1
     }
     if cases.len == 0 {
         io::print{ &io, s = utf8::from_literal{ "cases: 0 run: no case's name contains" } }
-        for f at k in o.filters { _ = @fmt(&io, "{} `{}`", if k == 0 { "" } else { " or" }, f) }
-        _ = @fmt(&io, ", of {}\n", all.len)
+        for f at k in o.filters { io::print_fmt{ &io, text = @fmt("{} `{}`", if k == 0 { "" } else { " or" }, f) } }
+        io::print_fmt{ &io, text = @fmt(", of {}\n", all.len) }
         return 1
     }
 
@@ -224,10 +224,10 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args } -> 
     }
     if o.verbose {
         let rs = list::items{ list = interp.reasons }
-        for reason at n in rs { _ = @fmt(&io, "interp: cannot run {:>4}: {}\n", list::items{ list = interp.counts }[n], reason) }
+        for reason at n in rs { io::print_fmt{ &io, text = @fmt("interp: cannot run {:>4}: {}\n", list::items{ list = interp.counts }[n], reason) } }
     }
-    _ = @fmt(&io, "interp: {} programs the same, {} it cannot run, {} off\n", interp.same, interp.cannot, interp.off)
-    _ = @fmt(&io, "cases: {} run, {} passed ({} from the cache), {} failed, {} skipped, {} not selected\n", cases.len, passed, cached_n, failed, skipped, all.len - cases.len)
+    io::print_fmt{ &io, text = @fmt("interp: {} programs the same, {} it cannot run, {} off\n", interp.same, interp.cannot, interp.off) }
+    io::print_fmt{ &io, text = @fmt("cases: {} run, {} passed ({} from the cache), {} failed, {} skipped, {} not selected\n", cases.len, passed, cached_n, failed, skipped, all.len - cases.len) }
     return if failed == 0 and strays.len == 0 { 0 } else { 1 }
 }
 
@@ -293,23 +293,23 @@ fn write_corpus { mut io: Io, mut fs: Fs, mut proc: Proc, mut heap: Heap, home: 
         try! list::push{ list = &seen, item = key }
         written = written + 1
         let mut digits = text_of{ &heap }
-        try! @fmt(&digits, "{:04}", written)
+        try! utf8::push_fmt{ b = &digits, text = @fmt("{:04}", written) }
         let dir = join{ &heap, a = out, b = utf8::view{ b = digits }.bytes }
         let mut json = text_of{ &heap }
-        try! utf8::push_bytes{ b = &json, s = "{\"files\": [" }
+        try! utf8::push_bytes{ b = &json, bytes = "{\"files\": [" }
         for name at k in program.names {
             let to = join{ &heap, a = dir, b = name }
             if not made{ &fs, &heap, path = parent{ path = to } } or not copy_tree{ &fs, &heap, from = program.paths[k], to } {
-                _ = @fmt(&io, "suite: cannot write {}\n", to)
+                io::print_fmt{ &io, text = @fmt("suite: cannot write {}\n", to) }
                 return 3
             }
             let quoted = tool::quoted{ &heap, s = name }
-            try! @fmt(&json, "{}[\"{}\", \"{}\"]", if k == 0 { "" } else { ", " }, quoted, quoted)
+            try! utf8::push_fmt{ b = &json, text = @fmt("{}[\"{}\", \"{}\"]", if k == 0 { "" } else { ", " }, quoted, quoted) }
         }
-        try! utf8::push_bytes{ b = &json, s = "]}\n" }
+        try! utf8::push_bytes{ b = &json, bytes = "]}\n" }
         if not write_file{ &fs, path = join{ &heap, a = dir, b = "case.json" }, bytes = utf8::view{ b = json }.bytes } { return 3 }
     }
-    _ = @fmt(&io, "{} programs in {}\n", written, out)
+    io::print_fmt{ &io, text = @fmt("{} programs in {}\n", written, out) }
     return 0
 }
 
@@ -413,7 +413,7 @@ fn run_all { mut io: Io, mut fs: Fs, mut proc: Proc, mut heap: Heap, o: Options,
                 ok{ value } => { try! list::push{ list = &active, item = value } }
                 err{ error } => {
                     let mut b = text{ &heap }
-                    try! @fmt(&b, "{}:1: fail: {}: the runner's process for it didn't start: {}\n", c.path, c.name, error)
+                    try! utf8::push_fmt{ &b, text = @fmt("{}:1: fail: {}: the runner's process for it didn't start: {}\n", c.path, c.name, error) }
                     outcomes[next] = Outcome::failed{ lines = utf8::view{ b }.bytes, interp = "" }
                 }
             }
@@ -438,9 +438,9 @@ fn run_all { mut io: Io, mut fs: Fs, mut proc: Proc, mut heap: Heap, o: Options,
             let c = cases[printed]
             match outcomes[printed] {
                 failed{ lines } => { io::write{ &io, to = io::Stream::out, bytes = lines } }
-                skipped{ why } => { _ = @fmt(&io, "{}:1: skip: {}: {}\n", c.path, c.name, why) }
+                skipped{ why } => { io::print_fmt{ &io, text = @fmt("{}:1: skip: {}: {}\n", c.path, c.name, why) } }
                 passed{ cached } => {
-                    if o.verbose { _ = @fmt(&io, "{}:1: pass: {}{}\n", c.path, c.name, if cached { " (from the cache)" } else { "" }) }
+                    if o.verbose { io::print_fmt{ &io, text = @fmt("{}:1: pass: {}{}\n", c.path, c.name, if cached { " (from the cache)" } else { "" }) } }
                 }
                 pending => {}
             }
@@ -486,13 +486,13 @@ fn finish { mut fs: Fs, mut heap: Heap, c: Found, code: i32, result: []u8, log: 
             lines = all[@min(from, all.len)..]
             break
         }
-        if starts_with{ s = line, prefix = "interp " } { try! @fmt(&interp, "{}\n", line[7..]) }
+        if starts_with{ s = line, prefix = "interp " } { try! utf8::push_fmt{ b = &interp, text = @fmt("{}\n", line[7..]) } }
     }
     let ran = utf8::view{ b = interp }.bytes
     if text == null or (code != 0 and code != 1) or said.len > 0 or (code == 0) != (eq{ a = head, b = "pass" } or starts_with{ s = head, prefix = "skip " }) {
-        try! @fmt(&b, "{}:1: fail: {}: the runner's process for it ended with exit code {}", c.path, c.name, code)
-        try! @fmt(&b, "{}\n{}", if text == null { ", without a result" } else { "" }, lines)
-        if said.len > 0 { try! @fmt(&b, "  it wrote:\n{}{}", said, if said[said.len - 1] == '\n' { "" } else { "\n" }) }
+        try! utf8::push_fmt{ &b, text = @fmt("{}:1: fail: {}: the runner's process for it ended with exit code {}", c.path, c.name, code) }
+        try! utf8::push_fmt{ &b, text = @fmt("{}\n{}", if text == null { ", without a result" } else { "" }, lines) }
+        if said.len > 0 { try! utf8::push_fmt{ &b, text = @fmt("  it wrote:\n{}{}", said, if said[said.len - 1] == '\n' { "" } else { "\n" }) } }
         return Outcome::failed{ lines = utf8::view{ b }.bytes, interp = ran }
     }
     if starts_with{ s = head, prefix = "skip " } { return Outcome::skipped{ why = head[5..] } }

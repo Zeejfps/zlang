@@ -1,6 +1,6 @@
 // `if let &t = &p` changes the value inside the optional.
 
-use std::Io
+use std::{Io, io}
 
 struct Tlk { n: i32 }
 struct World { tlk: ?Tlk, count: i32 }
@@ -12,7 +12,7 @@ fn find { n: i32 } -> ?i32 {
 
 fn tick { mut io: Io, mut w: World } {
     if let &t = &w.tlk { bump{ &t } }
-    if let t = w.tlk { _ = @fmt(&io, "{}\n", t.n) } else { _ = @fmt(&io, "none\n") }
+    if let t = w.tlk { io::print_fmt{ &io, text = @fmt("{}\n", t.n) } } else { io::print_fmt{ &io, text = @fmt("none\n") } }
 }
 
 fn main { mut io: Io } {

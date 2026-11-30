@@ -4,7 +4,7 @@
 //
 //   let id = try tmpl::spawn{ &w, kind = obj::Kind::creature, template = "end_trask", position, orientation }
 
-use std::{alloc, heap, list, slice}
+use std::{alloc, heap, list, slice, io}
 
 namespace tmpl {
     error no_template{ name: []u8 }
@@ -36,7 +36,7 @@ namespace tmpl {
         world::set_orientation{ o, v = orientation }
         if w.log.objects {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "spawn {} {} tag={}\n", o.id, template, o.tag)
+            io::print_fmt{ io = &w.io, text = @fmt("spawn {} {} tag={}\n", o.id, template, o.tag) }
         }
         return o.id
     }

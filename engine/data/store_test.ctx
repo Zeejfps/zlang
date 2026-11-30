@@ -91,7 +91,7 @@ namespace data_tests {
         let mut a = try data::reserve_arena{ &mem, size = 16 << 20 }
         defer data::release_arena{ &mem, &a }
         let mut b = utf8::builder{ realloc = arena::alloc, heap = &a }
-        try @fmt(&b, "{}/testdata", test::dir{ &t })
+        try utf8::push_fmt{ &b, text = @fmt("{}/testdata", test::dir{ &t }) }
         let dir: []u8 = list::items{ list = b.bytes }
         let set = try data::load_records{ &fs, heap = &a, dir }
         // a.rec, then sub/b.rec; notes.txt is not a record file.

@@ -73,8 +73,8 @@ namespace game {
 
     // An item's title with its count after an x when there are several: "Old coin x5".
     fn write_counted { mut b: utf8::Builder(arena::Arena), title: []u8, count: i32 } -> ! {
-        try utf8::push_bytes{ &b, s = title }
-        if count > 1 { try @fmt(&b, " x{}", count) }
+        try utf8::push_bytes{ &b, bytes = title }
+        if count > 1 { try utf8::push_fmt{ &b, text = @fmt(" x{}", count) } }
     }
 
     fn describe_toast { world: World, heap: *mut arena::Arena } -> ![]u8 {
@@ -87,7 +87,7 @@ namespace game {
             handed_over => "Handed over: ",
             message => "",
         }
-        try utf8::push_bytes{ &b, s = verb }
+        try utf8::push_bytes{ &b, bytes = verb }
         try write_counted{ &b, title = find_title{ world, def = t.subject }, count = t.count }
         let text = try list::take{ list = &b.bytes }
         return text
@@ -98,9 +98,9 @@ namespace game {
         let def = find_entity_def{ defs = world.defs, id = inst.def } ifnull { return "" }
         let mut b = utf8::builder{ realloc = arena::alloc, heap }
         if def.kind == DefKind::npc {
-            try @fmt(&b, "[E] Talk to {}", def.title)
+            try utf8::push_fmt{ &b, text = @fmt("[E] Talk to {}", def.title) }
         } else {
-            try utf8::push_bytes{ &b, s = "[E] Pick up " }
+            try utf8::push_bytes{ &b, bytes = "[E] Pick up " }
             let count = (data::get_row{ table = world.now.stacks, id = target } ifnull Stack{ count = 1 }).count
             try write_counted{ &b, title = def.title, count }
         }
@@ -121,7 +121,7 @@ namespace game {
             if not check_cond{ world, cond = c.when } { continue }
             n = n + 1
             let mut b = utf8::builder{ realloc = arena::alloc, heap }
-            try @fmt(&b, "{}. {}", n, c.text)
+            try utf8::push_fmt{ &b, text = @fmt("{}. {}", n, c.text) }
             let text = try list::take{ list = &b.bytes }
             try list::push{ list = &lines, item = text }
         }

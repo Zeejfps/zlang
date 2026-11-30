@@ -11,7 +11,7 @@
 //   death::after_ui     after the interface's update: the box's answer, the fade's end, the HUD kept away
 //   death::abort        a load replaces the world while the sequence runs
 
-use std::math as libm
+use std::{math as libm, io}
 
 namespace death {
     const STRREF: u32 = 42351            // "Your entire party has been killed.\nReturn to Main Menu."
@@ -74,7 +74,7 @@ namespace death {
         outbox::post{ out = &w.out, note = outbox::Note::fade{ out = true, wait = FADE_WAIT, length = FADE_LENGTH, color = math::vec3::zero{} } }
         if w.log.combat {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "party wiped: slow motion, death camera, box, fade over {} s\n", FADE_WAIT + FADE_LENGTH)
+            io::print_fmt{ io = &w.io, text = @fmt("party wiped: slow motion, death camera, box, fade over {} s\n", FADE_WAIT + FADE_LENGTH) }
         }
     }
 
@@ -151,7 +151,7 @@ namespace death {
             msgbox::close{ g = &ui.gui, b = &d.box }
             if w.log.combat {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "party wipe over after {} s: to the main menu\n", d.elapsed)
+                io::print_fmt{ io = &w.io, text = @fmt("party wipe over after {} s: to the main menu\n", d.elapsed) }
             }
         }
     }

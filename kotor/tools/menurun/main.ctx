@@ -9,7 +9,7 @@
 // Options: --game DIR, --size WxH, --scale S (0 auto), --no-movies, --no-audio, --seconds N.
 // New Game, Load Game and Quit print what the engine would do and, for Quit, leave.
 
-use std::{Args, Fs, Io, Mem, alloc, arena, c, heap, io, mem, slice, utf8}
+use std::{Args, Fs, Io, Mem, alloc, arena, heap, io, mem, slice, utf8}
 
 const DEFAULT_GAME: []u8 = "F:/Steam/steamapps/common/swkotor"
 
@@ -22,10 +22,10 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } 
     let mut heap = arena::new{ buf = pages }
     let mut h = heap::new{ &mem }
     run{ &io, &fs, &sdl, &heap, &h, scratch, o } iferr err{ error } {
-        _ = @fmt(&io, "menurun: failed: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("menurun: failed: {}\n", error) }
         match error {
-            gpu::shader_failed{ log } => { _ = @fmt(&io, "{}\n", log) }
-            sdl::failed => { _ = @fmt(&io, "SDL: {}\n", sdl::last_error{ &sdl }) }
+            gpu::shader_failed{ log } => { io::print_fmt{ &io, text = @fmt("{}\n", log) } }
+            sdl::failed => { io::print_fmt{ &io, text = @fmt("SDL: {}\n", sdl::last_error{ &sdl }) } }
             else => {}
         }
         io::flush{ &io }
@@ -109,12 +109,12 @@ fn run {
         let out = frontend::step{ &fe, &g, &fs, &dev, &sdl, output = adev, mixer, dt }
         match out {
             running => {}
-            new_game{ module } => { _ = @fmt(&io, "new game in {}\n", resref::bytes{ r = &module }) }
-            load_game{ folder, folder_len } => { _ = @fmt(&io, "load game {}\n", folder[..folder_len]) }
+            new_game{ module } => { io::print_fmt{ &io, text = @fmt("new game in {}\n", resref::bytes{ r = &module }) } }
+            load_game{ folder, folder_len } => { io::print_fmt{ &io, text = @fmt("load game {}\n", folder[..folder_len]) } }
             quit => { running = false }
         }
         if frontend::take_display_change{ &fe } {
-            _ = @fmt(&io, "display: {}x{} gamma {}\n", fe.settings.width, fe.settings.height, fe.settings.gamma)
+            io::print_fmt{ &io, text = @fmt("display: {}x{} gamma {}\n", fe.settings.width, fe.settings.height, fe.settings.gamma) }
         }
         render::begin_frame{ &frame, time = @as(f32, @as(f64, now - start) / @as(f64, freq)) }
         frontend::draw{ &fe, &g, &frame, target = gpu::screen_size{ dev } }
@@ -122,9 +122,9 @@ fn run {
         gpu::present{ &dev, &sdl }
     }
     let a = adev
-    if a != null { _ = @fmt(&io, "audio underruns: {}\n", a.underruns) }
+    if a != null { io::print_fmt{ &io, text = @fmt("audio underruns: {}\n", a.underruns) } }
     let m = mixer
-    if m != null { _ = @fmt(&io, "mixer errors: {}\n", m.errors) }
+    if m != null { io::print_fmt{ &io, text = @fmt("mixer errors: {}\n", m.errors) } }
     frontend::leave{ &fe, &g, &dev, mixer }
     if a != null { audio::close{ &sdl, dev = a } }
 }
@@ -180,9 +180,4 @@ fn parse_args { mut io: Io, args: Args } -> ?Options {
 fn usage { mut io: Io } -> ?Options {
     io::eprintln{ &io, s = utf8::from_literal{ "usage: menurun [--game DIR] [--size WxH] [--scale S] [--no-movies] [--no-audio] [--seconds N]" } }
     return null
-}
-
-namespace mr_out {
-    #write
-    fn put_cstring { mut io: Io, s: cstr } { io::write{ &io, to = io::Stream::out, bytes = c::bytes{ s } } }
 }

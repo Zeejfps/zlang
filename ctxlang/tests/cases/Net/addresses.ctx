@@ -10,11 +10,11 @@ fn show { mut io: Io, text: []u8 } {
     let mut heap = arena::new{ buf = mem[..] }
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
     let address = net::parse_address{ text } iferr err{ error } {
-        _ = @fmt(&io, "{} -> {}\n", text, error)
+        io::print_fmt{ &io, text = @fmt("{} -> {}\n", text, error) }
         return
     }
-    try! @fmt(&b, "{}", address)
-    _ = @fmt(&io, "{} -> {} (port {})\n", text, utf8::view{ b }, address.port)
+    try! utf8::push_fmt{ &b, text = @fmt("{}", net::push_address{ address, _ }) }
+    io::print_fmt{ &io, text = @fmt("{} -> {} (port {})\n", text, utf8::view{ b }.bytes, address.port) }
     // What is written reads back as the same address.
     let again = net::parse_address{ text = utf8::view{ b }.bytes } iferr { @panic("doesn't read back") }
     if not net::eq_ip{ a = again.ip, b = address.ip } or again.port != address.port { @panic("reads back as another") }
@@ -24,8 +24,8 @@ fn write_ip { mut io: Io, ip: net::Ip } {
     let mut mem: [256]u8
     let mut heap = arena::new{ buf = mem[..] }
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-    try! @fmt(&b, "{}", ip)
-    _ = @fmt(&io, "{} loopback {}\n", utf8::view{ b }, net::is_loopback{ ip })
+    try! utf8::push_fmt{ &b, text = @fmt("{}", net::push_ip{ ip, _ }) }
+    io::print_fmt{ &io, text = @fmt("{} loopback {}\n", utf8::view{ b }.bytes, net::is_loopback{ ip }) }
 }
 
 fn main { mut io: Io } {
@@ -56,7 +56,7 @@ fn main { mut io: Io } {
     let mut mem: [256]u8
     let mut heap = arena::new{ buf = mem[..] }
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-    try! @fmt(&b, "{} and {}", a, c)
+    try! utf8::push_fmt{ &b, text = @fmt("{} and {}", net::push_address{ address = a, _ }, net::push_address{ address = c, _ }) }
     io::println{ &io, s = utf8::view{ b } }
 
     write_ip{ &io, ip = net::LOOPBACK_V4 }
@@ -72,9 +72,9 @@ fn main { mut io: Io } {
     let one = try! net::parse_ip{ text = "fe80::1%1" }
     let two = try! net::parse_ip{ text = "fe80::1%2" }
     let same = try! net::parse_ip{ text = "FE80:0::0001%1" }
-    _ = @fmt(&io, "{} {} {}\n", net::eq_ip{ a = one, b = two }, net::eq_ip{ a = one, b = same }, net::eq_ip{ a = net::LOOPBACK_V6, b = try! net::parse_ip{ text = "::1" } })
-    _ = @fmt(&io, "{} {}\n", net::eq_ip{ a = net::LOOPBACK_V4, b = try! net::parse_ip{ text = "::ffff:127.0.0.1" } }, net::eq_ip{ a = net::ANY_V4, b = try! net::parse_ip{ text = "0.0.0.0" } })
-    _ = @fmt(&io, "{} {}\n", a.ip is v4, a.port)
+    io::print_fmt{ &io, text = @fmt("{} {} {}\n", net::eq_ip{ a = one, b = two }, net::eq_ip{ a = one, b = same }, net::eq_ip{ a = net::LOOPBACK_V6, b = try! net::parse_ip{ text = "::1" } }) }
+    io::print_fmt{ &io, text = @fmt("{} {}\n", net::eq_ip{ a = net::LOOPBACK_V4, b = try! net::parse_ip{ text = "::ffff:127.0.0.1" } }, net::eq_ip{ a = net::ANY_V4, b = try! net::parse_ip{ text = "0.0.0.0" } }) }
+    io::print_fmt{ &io, text = @fmt("{} {}\n", a.ip is v4, a.port) }
 }
 
 //# stdout:

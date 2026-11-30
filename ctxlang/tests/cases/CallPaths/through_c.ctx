@@ -1,7 +1,7 @@
 // C code between two functions of the program has a line of its own, without a position:
 // here a callback called through its C function pointer, as a C library calls it.
 
-use std::Io
+use std::{Io, io}
 
 #c_callback
 fn check { n: i32 } -> i32 {
@@ -20,8 +20,8 @@ fn each { f: extern fn{ n: i32 } -> i32, count: i32 } -> i32 {
 }
 
 fn main { mut io: Io } {
-    _ = @fmt(&io, "{}\n", each{ f = check, count = 3 })
-    _ = @fmt(&io, "{}\n", each{ f = check, count = 4 })
+    io::print_fmt{ &io, text = @fmt("{}\n", each{ f = check, count = 3 }) }
+    io::print_fmt{ &io, text = @fmt("{}\n", each{ f = check, count = 4 }) }
 }
 
 //# stdout:
@@ -31,4 +31,4 @@ fn main { mut io: Io } {
 //|   at check (through_c.ctx:8:16)
 //|   at C code (no position)
 //|   at each (through_c.ctx:16:22)
-//|   at main (through_c.ctx:24:31)
+//|   at main (through_c.ctx:24:49)

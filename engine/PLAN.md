@@ -109,7 +109,7 @@ Why: a shim costs the same `objc_msgSend` plus one call. No speed gain, and it w
 
 Why Box3D:
 - C API. ctxlang calls it directly, no C++ shim.
-- Deterministic across thread counts and platforms: replays, tests, agent playtests.
+- Deterministic across thread counts: tests, repros, agent playtests (see Determinism).
 - Has our shapes: sphere, capsule, convex hull, triangle mesh, height field.
 - Continuous collision and contact events. Events fit "physics decides what happened".
 
@@ -122,7 +122,7 @@ Risk: alpha (0.1). Thin docs and tests.
 - **Vehicles:** tire joint built in; ground casts and drive are ours.
 - **Origin shift:** no API; moving every body costs 0.26 µs each and is deterministic.
 - **Axes:** Box3D is Y-up only. The physics seam swaps axes; nothing above it sees Y-up.
-- **Determinism:** bit-identical across runs and 1/4/8 threads on one machine. Cross-platform: unverified (see Open questions).
+- **Determinism:** bit-identical across runs and 1/4/8 threads on one machine. That is the scope we need (see Determinism).
 
 Jolt stays the fallback behind the seam.
 
@@ -524,6 +524,19 @@ Why: rules that live only in PLAN.md are broken by content without anyone notici
 - **Every metric proves it can fail:** each test also runs on a known-bad input and must fail there (precedent: the terrain seam test scores a drawn-in seam 1.94 against a limit of 1.25). The slice had tests that passed while measuring nothing.
 - **Temporal passes are tested in motion:** shots mid-turn and mid-walk compared with settled shots at the same pose, not only settled frames.
 - **Headless dumps are the determinism oracle:** rendering changes never change them.
+
+## Determinism
+**Required: same machine, same build.** Same starting state plus same inputs gives byte-identical results.
+
+- **What it buys:**
+  - the test oracle for unattended work: an identical dump proves a change kept behaviour
+  - reproducible bugs: a script that triggers one triggers it every time
+  - save/load proof: save, load and continue equals running straight through
+  - layer proofs: rendering and streaming timing never change simulation
+- **What it costs:** fixed tick; no wall clock or hash-order iteration in simulation; I/O timing never decides anything (the simulation waits for collision); GPU results never feed simulation.
+- **Not required: cross-platform determinism** (same results on Windows, Linux and macOS). See Out of scope.
+
+Why: single-player needs determinism only as a testing tool, and one machine gives all of it. Skyrim and Fallout aren't deterministic at all.
 - **Isolated builds:** each parallel worker (person or agent) builds to its own output, so no one locks another's files.
 - **Windowed timing tests keep their window on top** (a covered window is paced at 64 Hz by Windows).
 
@@ -544,11 +557,11 @@ Why: an agent can build content, playtest and debug the same way a person does.
 - **Direct3D 12.** Vulkan covers Windows at the same performance. Can return behind the seam if a concrete need appears.
 - **Intel Macs.** Apple has ended Intel support, and their GPUs are too weak for this class of game.
 - **PC GPUs without hardware ray tracing** (GTX 10/16, RX 5000). GI is ray-traced; a second software-trace path would double the GI work.
+- **Cross-platform determinism.** Single-player doesn't need it: same-machine determinism gives every testing benefit. It would cost compiler guarantees (no FMA contraction, fixed operation order) and our own math instead of libm. Revisit only if lockstep multiplayer or replays shared between machines become goals.
 
 ## Open questions
 - **Navmesh generation:** port Recast (C++, ~10k lines) to ctxlang, or write a simpler voxel-based generator of our own?
 - **Slang → Metal ray tracing** (biggest risk to one shader source): Slang lists RT acceleration structures as unsupported on Metal. Trial early. Fallback: hand-written MSL for the trace shaders?
-- **Determinism in ctxlang:** the compiler must guarantee no FMA contraction, fixed operation order, same SIMD paths on every platform. Language work.
 - **Virtual texturing:** revisit if terrain decals (roads) make per-pixel material cost too high.
 - **Grass in the visibility buffer:** vertex re-fetch for pixel-sized grass misses cache (measured 1.56× at medium density). Profile early; fallback is a forward grass pass.
 - Which third-person pieces besides vehicles?

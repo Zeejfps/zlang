@@ -9,7 +9,7 @@
 // the entry described. The Powers tab is hidden for a character with no Force class, and the tab
 // shown is kept between openings (as the original keeps it).
 
-use std::{slice, utf8}
+use std::{slice, utf8, io}
 
 namespace abilities_panel {
     const TAB_SKILLS: i32 = 0
@@ -253,7 +253,7 @@ namespace abilities_panel {
             while k < 3 {
                 if slice::eq_bytes{ a = ev.tag, b = TAB_TAGS[k] } {
                     s.tab = @as(i32, k)
-                    rebuild{ &s, &g, &w, &dev, panel } iferr err{ error } { _ = @fmt(&w.io, "kotor: abilities: {}\n", error) }
+                    rebuild{ &s, &g, &w, &dev, panel } iferr err{ error } { io::print_fmt{ io = &w.io, text = @fmt("kotor: abilities: {}\n", error) } }
                     return true
                 }
                 k = k + 1
@@ -264,7 +264,7 @@ namespace abilities_panel {
                 if count < 2 { return true }
                 ingame::change_leader{ &w, step = if slice::eq_bytes{ a = ev.tag, b = "BTN_CHARRIGHT" } { 1 } else { count - 1 } }
                 ingame::fill_change_buttons{ &g, &w, &dev, panel }
-                open{ &s, &g, &w, &dev, panel } iferr err{ error } { _ = @fmt(&w.io, "kotor: abilities: {}\n", error) }
+                open{ &s, &g, &w, &dev, panel } iferr err{ error } { io::print_fmt{ io = &w.io, text = @fmt("kotor: abilities: {}\n", error) } }
                 return true
             }
             return false
@@ -275,7 +275,7 @@ namespace abilities_panel {
             let known = sheet::known_of{ &w, id = s.who }
             let v = sheet::read{ &w, id = s.who, known }
             show_detail{ &g, &w, panel, tab = s.tab, row = @as(usize, ev.user), known, v } iferr err{ error } {
-                _ = @fmt(&w.io, "kotor: abilities: {}\n", error)
+                io::print_fmt{ io = &w.io, text = @fmt("kotor: abilities: {}\n", error) }
             }
             return true
         }

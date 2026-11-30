@@ -7,6 +7,9 @@
 // which. The offers live in the world so that every panel can make one.
 //
 //   if world::offer_tutorial{ &w, id = world::TUT_ATTACK, who, target, n = 0 } { return }
+
+use std::io
+
 namespace world {
     // tutorial.2da rows and who offers them.
     const TUT_COMBAT_FEAT: i32 = 0          // Use_Combat_Feat (0x00617dd0)
@@ -82,7 +85,7 @@ namespace world {
         w.tut.n = n
         if w.log.objects {
             prefix{ &w }
-            _ = @fmt(&w.io, "tutorial offered: {} ({} {} {})\n", id, who, target, n)
+            io::print_fmt{ io = &w.io, text = @fmt("tutorial offered: {} ({} {} {})\n", id, who, target, n) }
         }
         return true
     }

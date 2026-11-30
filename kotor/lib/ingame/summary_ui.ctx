@@ -5,7 +5,7 @@
 // conversation, menu, screen, fade or load), FlushStatusSummary (0x0062ef90) shows it as a pausing panel when
 // the "Status Summary" feedback option is on, or else only lights the HUD's notification icons.
 
-use std::{list, slice, utf8}
+use std::{list, slice, utf8, io}
 
 namespace ingame {
     // The data's flags (the panel's +0x64).
@@ -144,7 +144,7 @@ namespace ingame {
         }
         if w.log.scripts and (s.flags & SUM_PANEL) != 0 {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "status summary icons: flags {} credits {} xp {} stealth {} light {} dark {}\n", s.flags, s.credits, s.xp, s.stealth_xp, s.light, s.dark)
+            io::print_fmt{ io = &w.io, text = @fmt("status summary icons: flags {} credits {} xp {} stealth {} light {} dark {}\n", s.flags, s.credits, s.xp, s.stealth_xp, s.light, s.dark) }
         }
         play_summary_sounds{ &ui }
         if (s.flags & SUM_JOURNAL) != 0 { flash_summary_icon{ &ui, which = 0 } }
@@ -165,7 +165,7 @@ namespace ingame {
         let g = &ui.gui
         let id = gui::open{ g, fs = &w.fs, &dev, name = "statussummary", mode = gui::Mode::dialog, modal = true } iferr err{ error } {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "kotor: status summary: {}\n", error)
+            io::print_fmt{ io = &w.io, text = @fmt("kotor: status summary: {}\n", error) }
             clear_summary{ s = &ui.summary }
             return
         }
@@ -243,7 +243,7 @@ namespace ingame {
         gui::set_focus{ g, panel = id, tag = "BTN_OK" }
         if w.log.scripts {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "status summary: flags {} credits {} xp {} stealth {} light {} dark {}\n", s.flags, s.credits, s.xp, s.stealth_xp, s.light, s.dark)
+            io::print_fmt{ io = &w.io, text = @fmt("status summary: flags {} credits {} xp {} stealth {} light {} dark {}\n", s.flags, s.credits, s.xp, s.stealth_xp, s.light, s.dark) }
         }
         // Tutorial pop-up 14 is offered here too; tutorial pop-ups are not built yet.
         clear_summary{ s }
@@ -252,13 +252,13 @@ namespace ingame {
     // A description with dialog.tlk's `strref` (and `prefix` before it, 0 none), its <CUSTOM0> the number.
     fn set_summary_text { mut ui: Ingame, mut w: world::World, panel: u32, tag: []u8, prefix: u32, strref: u32, n: i32 } {
         ui.text.bytes.len = 0
-        if prefix != 0 { _ = @fmt(&ui.text, "{}", world::string_by_strref{ w = &w, strref = prefix }) }
+        if prefix != 0 { _ = utf8::push_fmt{ b = &ui.text, text = @fmt("{}", world::string_by_strref{ w = &w, strref = prefix }) } }
         let src = world::string_by_strref{ w = &w, strref }
         let token = "<CUSTOM0>"
         let mut at: usize = 0
         while at < src.len {
             if at + token.len <= src.len and slice::eq_bytes{ a = src[at..at + token.len], b = token } {
-                _ = @fmt(&ui.text, "{}", n)
+                _ = utf8::push_fmt{ b = &ui.text, text = @fmt("{}", n) }
                 at = at + token.len
             } else {
                 list::push{ list = &ui.text.bytes, item = src[at] } iferr {}

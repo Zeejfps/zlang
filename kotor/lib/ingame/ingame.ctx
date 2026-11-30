@@ -10,7 +10,7 @@
 //   ingame::update{ ui, &w, &dev, sc, camera, dt }                             // after the scene is synced
 //   ingame::draw{ ui, &w, &dev, &frame }                                       // after the scene, before submit
 
-use std::{alloc, heap, list, slice, utf8}
+use std::{alloc, heap, list, slice, utf8, io}
 
 namespace ingame {
     struct Ingame {
@@ -160,7 +160,7 @@ namespace ingame {
         let was_hidden = ui.hud_hidden
         hud::close{ h = &ui.hud, g = &ui.gui, &dev }
         let h = hud::open{ g = &ui.gui, &w, &dev } iferr err{ error } {
-            _ = @fmt(&w.io, "kotor: HUD: {}\n", error)
+            io::print_fmt{ io = &w.io, text = @fmt("kotor: HUD: {}\n", error) }
             return
         }
         ui.hud = h
@@ -634,7 +634,7 @@ namespace ingame {
             let mut at: usize = 0
             while at < raw.len {
                 if at + token.len <= raw.len and slice::eq_bytes{ a = raw[at..at + token.len], b = token } {
-                    _ = @fmt(&ui.text, "Space")
+                    _ = utf8::push_fmt{ b = &ui.text, text = @fmt("Space") }
                     at = at + token.len
                 } else {
                     list::push{ list = &ui.text.bytes, item = raw[at] } iferr {}
@@ -672,7 +672,7 @@ namespace ingame {
         ui.auto_paused = true
         if w.log.objects {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "auto-pause: {} (target {})\n", reason, w.target)
+            io::print_fmt{ io = &w.io, text = @fmt("auto-pause: {} (target {})\n", reason, w.target) }
         }
         set_player_pause{ &ui, &w, &dev, on = true }
     }
@@ -777,7 +777,7 @@ namespace ingame {
                 set_banner_reason{ &ui, &w, p = ui.pause_panel, reason = REASON_QUEUED }
                 if w.log.objects {
                     world::prefix{ &w }
-                    _ = @fmt(&w.io, "pause banner: {}\n", REASON_QUEUED)
+                    io::print_fmt{ io = &w.io, text = @fmt("pause banner: {}\n", REASON_QUEUED) }
                 }
             }
             ui.hud.queued_banner = false
@@ -839,7 +839,7 @@ namespace ingame {
             ui.psel_wait = false
             if ui.menu != NO_MENU { close_menu{ &ui, &w } }
             partysel_panel::open_modal{ s = &ui.menus.partysel, g = &ui.gui, &w, &dev, force1 = ui.psel_force1, force2 = ui.psel_force2, from_script = true, exit_script = ui.psel_exit } iferr err{ error } {
-                _ = @fmt(&w.io, "kotor: party selection: {}\n", error)
+                io::print_fmt{ io = &w.io, text = @fmt("kotor: party selection: {}\n", error) }
             }
         }
         partysel_panel::update{ s = &ui.menus.partysel, g = &ui.gui, &w, &dev, dt }

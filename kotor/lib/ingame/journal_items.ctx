@@ -3,7 +3,7 @@
 // panel; its events are not the framework's (they come from a panel other than the menu's), so the
 // journal's `update` reads them from the GUI (journal_panel.update).
 
-use std::{list, slice}
+use std::{list, slice, io}
 
 namespace journal_panel {
     const MAX_QUEST_ITEMS: usize = 64
@@ -84,7 +84,7 @@ namespace journal_panel {
             }
             if ev.kind == gui::EventKind::row_selected and slice::eq_bytes{ a = ev.tag, b = "LB_ITEMS" } {
                 show_item{ &s, &g, &w, row = ev.row } iferr err{ error } {
-                    _ = @fmt(&w.io, "kotor: quest items: {}\n", error)
+                    io::print_fmt{ io = &w.io, text = @fmt("kotor: quest items: {}\n", error) }
                 }
             }
         }

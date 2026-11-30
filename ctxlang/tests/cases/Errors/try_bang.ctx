@@ -27,8 +27,8 @@ fn unused { mut io: Io, r: !u64 } {
     let mut heap = arena::new{ buf = mem[..] }
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
     match r {
-        ok{ value }  => { _ = @fmt(&b, "ok {}", value) }
-        err{ error } => { _ = @fmt(&b, "err {}", error) }
+        ok{ value }  => { _ = utf8::push_fmt{ &b, text = @fmt("ok {}", value) } }
+        err{ error } => { _ = utf8::push_fmt{ &b, text = @fmt("err {}", error) } }
     }
     io::println{ &io, s = utf8::view{ b } }
 }

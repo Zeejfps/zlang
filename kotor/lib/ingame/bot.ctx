@@ -14,7 +14,7 @@
 //   FRAME ui bot tour            a route made of the area's own waypoints, doors, placeables, triggers and talkers (bot_tour.ctx)
 //   FRAME ui bot status          where the route stands
 
-use std::{list, slice}
+use std::{list, slice, io}
 
 namespace bot {
     const MAX_ROUTE: usize = 64
@@ -87,15 +87,15 @@ namespace bot {
             b.sight = on_word{ words = &words }
         } else if ci::eq{ a = what, b = "status" } {
             if b.tour.on {
-                _ = @fmt(&w.io, "bot: tour of {} stops, at {}", b.tour.count, b.tour.next)
+                io::print_fmt{ io = &w.io, text = @fmt("bot: tour of {} stops, at {}", b.tour.count, b.tour.next) }
                 if b.tour.next < b.tour.count {
-                    if let t = world::object{ w = &w, id = b.tour.ids[b.tour.next] } { _ = @fmt(&w.io, " ({} {} acted {} still {})", t.tag, @as(u32, t.kind), b.tour.acted, b.tour.still) }
+                    if let t = world::object{ w = &w, id = b.tour.ids[b.tour.next] } { io::print_fmt{ io = &w.io, text = @fmt(" ({} {} acted {} still {})", t.tag, @as(u32, t.kind), b.tour.acted, b.tour.still) } }
                 }
-                _ = @fmt(&w.io, "\n")
+                io::print_fmt{ io = &w.io, text = @fmt("\n") }
             }
-            _ = @fmt(&w.io, "bot: {} stops, at {}", b.count, b.next)
-            if b.next < b.count { _ = @fmt(&w.io, " ({})", b.route[b.next][..@as(usize, b.lens[b.next])]) }
-            _ = @fmt(&w.io, "\n")
+            io::print_fmt{ io = &w.io, text = @fmt("bot: {} stops, at {}", b.count, b.next) }
+            if b.next < b.count { io::print_fmt{ io = &w.io, text = @fmt(" ({})", b.route[b.next][..@as(usize, b.lens[b.next])]) } }
+            io::print_fmt{ io = &w.io, text = @fmt("\n") }
         }
     }
 
@@ -160,14 +160,14 @@ namespace bot {
                     b.foe_skips[b.foe_skip_n] = foe
                     b.foe_skip_n = b.foe_skip_n + 1
                 }
-                _ = @fmt(&w.io, "bot: cannot get at foe {}, leaves it\n", foe)
+                io::print_fmt{ io = &w.io, text = @fmt("bot: cannot get at foe {}, leaves it\n", foe) }
                 actions::clear_all{ &w, id = lead }
                 return
             }
             if b.foe_stalled > 0 and b.foe_stalled % 8 == 0 {
                 let door = nearest_closed_door{ w = &w, me }
                 if door != obj::INVALID {
-                    _ = @fmt(&w.io, "bot: no nearer to its foe {} for a while, opens door {}\n", foe, door)
+                    io::print_fmt{ io = &w.io, text = @fmt("bot: no nearer to its foe {} for a while, opens door {}\n", foe, door) }
                     if let dob = world::object{ w = &w, id = door } {
                         if dob.ext is door{ d } { if d.locked and b.unlock { d.locked = false } }
                     }
@@ -205,7 +205,7 @@ namespace bot {
                 b.waiting = 0
             }
             if b.waiting > STUCK_TICKS {
-                _ = @fmt(&w.io, "bot: stuck {} m from {} {}, skipped\n", dist, pt[0], pt[1])
+                io::print_fmt{ io = &w.io, text = @fmt("bot: stuck {} m from {} {}, skipped\n", dist, pt[0], pt[1]) }
                 advance{ &b }
                 return
             }
@@ -229,7 +229,7 @@ namespace bot {
         let nth = stop_nth{ stop }
         let tag = stop_tag{ stop }
         let t = world::object{ w = &w, id = world::object_by_tag{ w = &w, tag, nth } } ifnull {
-            _ = @fmt(&w.io, "bot: no object {}, skipped\n", tag)
+            io::print_fmt{ io = &w.io, text = @fmt("bot: no object {}, skipped\n", tag) }
             advance{ &b }
             return
         }
@@ -242,7 +242,7 @@ namespace bot {
             b.waiting = 0
         }
         if b.waiting > STUCK_TICKS {
-            _ = @fmt(&w.io, "bot: stuck {} m from {}, skipped\n", dist, tag)
+            io::print_fmt{ io = &w.io, text = @fmt("bot: stuck {} m from {}, skipped\n", dist, tag) }
             advance{ &b }
             return
         }
@@ -261,7 +261,7 @@ namespace bot {
                 b.last_dist = 0.0
                 let door = nearest_closed_door{ w = &w, me }
                 if door != obj::INVALID {
-                    _ = @fmt(&w.io, "bot: no nearer to {} for a while ({} m), opens door {}\n", tag, dist, door)
+                    io::print_fmt{ io = &w.io, text = @fmt("bot: no nearer to {} for a while ({} m), opens door {}\n", tag, dist, door) }
                     if let dob = world::object{ w = &w, id = door } {
                         if dob.ext is door{ d } { if d.locked and b.unlock { d.locked = false } }
                     }

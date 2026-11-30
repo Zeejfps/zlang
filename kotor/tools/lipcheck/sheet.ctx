@@ -2,7 +2,7 @@
 // times with the same camera, each tile a different mouth pose, laid out into one contact sheet
 // PNG. The camera is fitted once per head to its bind pose, so tiles can be compared by eye.
 
-use std::{Fs, Io, alloc, arena, fs, slice}
+use std::{Fs, Io, alloc, arena, fs, slice, io}
 
 struct Cam { view: math::Mat4, proj: math::Mat4, eye: math::Vec3 }
 
@@ -159,7 +159,7 @@ fn make_dir { mut fs: Fs, path: []u8 } {
 fn save_sheet { mut io: Io, mut fs: Fs, mut heap: arena::Arena, path: []u8, rgba: []u8, width: u32, height: u32 } -> ! {
     let image = png::Image{ width, height, rgba }
     try png::save{ &fs, realloc = arena::alloc, &heap, path, image, alpha = false, bottom_up = false }
-    _ = @fmt(&io, "wrote {} ({}x{})\n", path, width, height)
+    io::print_fmt{ &io, text = @fmt("wrote {} ({}x{})\n", path, width, height) }
 }
 
 // The mapping contact sheet of one head: 8 columns; rows 0-1 are shapes 0..15 sampled the way
@@ -197,7 +197,7 @@ fn render_line { mut io: Io, mut fs: Fs, mut dev: gpu::Device, mut frame: render
     let sheet_w = size * 4
     let sheet = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = sheet_w * size * 4 * 2 }
     let len = lipsync::length{ t = track }
-    _ = @fmt(&io, "{}: {} keys over {} s; tiles left to right, top to bottom:\n", h.name, track.lip.count, len)
+    io::print_fmt{ &io, text = @fmt("{}: {} keys over {} s; tiles left to right, top to bottom:\n", h.name, track.lip.count, len) }
     let mut i: usize = 0
     while i < 8 {
         let t = len * @as(f32, i) / 7.0
@@ -205,8 +205,8 @@ fn render_line { mut io: Io, mut fs: Fs, mut dev: gpu::Device, mut frame: render
         try draw_tile{ &dev, &frame, h, g, cam, into = tile }
         blit{ sheet, sheet_w, tile, size, col = i % 4, row = i / 4 }
         let b = lipsync::locate{ t = track, time = t }
-        _ = @fmt(&io, "  {} t={} shape {} ({}) -> {} ({}) at {}\n", i, fixed{ x = t, places = 3, _ },
-            @as(u32, b.from), shape_name{ s = b.from }, @as(u32, b.to), shape_name{ s = b.to }, fixed{ x = b.f, places = 2, _ })
+        io::print_fmt{ &io, text = @fmt("  {} t={} shape {} ({}) -> {} ({}) at {}\n", i, fixed{ x = t, places = 3, _ },
+            @as(u32, b.from), shape_name{ s = b.from }, @as(u32, b.to), shape_name{ s = b.to }, fixed{ x = b.f, places = 2, _ }) }
         i = i + 1
     }
     make_dir{ &fs, path = opts.out }

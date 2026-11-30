@@ -2,7 +2,7 @@
 // fns, rule 1). A call inside a generic fn is computed once for every place it is written, so
 // its type arguments there are the concrete ones of that place.
 
-use std::Io
+use std::{Io, io}
 
 #comptime
 fn pair(T) { a: T, b: T } -> [2]T { return [a, b] }
@@ -18,7 +18,7 @@ fn first(T) { x: T } -> i32 {
 fn main { mut io: Io } {
     let p = pair(u8){ a = 1, b = 2 }
     let q = pair(f64){ a = 0.5, b = 1.5 }
-    _ = @fmt(&io, "{} {} {} {}\n", p[1], q[0] + q[1], bytes_of(u32){ n = 3 }, first(bool){ x = true })
+    io::print_fmt{ &io, text = @fmt("{} {} {} {}\n", p[1], q[0] + q[1], bytes_of(u32){ n = 3 }, first(bool){ x = true }) }
 }
 
 //# stdout:

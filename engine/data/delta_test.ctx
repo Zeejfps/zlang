@@ -274,7 +274,7 @@ namespace data_tests {
         try data::write_delta{ &b, delta = &d }
         let text: []u8 = list::items{ list = b.bytes }
         let mut want = utf8::builder{ realloc = arena::alloc, heap = &a }
-        try @fmt(&want, "header {{ schema = 3 runtime_ids = 1 }}\nlayout health {{ hash = {} fields = \"hp: i32, max: i32\" }}\n", layouts[0].hash)
+        try utf8::push_fmt{ b = &want, text = @fmt("header {{ schema = 3 runtime_ids = 1 }}\nlayout health {{ hash = {} fields = \"hp: i32, max: i32\" }}\n", layouts[0].hash) }
         let head: []u8 = list::items{ list = want.bytes }
         @expect(&t, text.len > head.len and text[..head.len] == head)
         // Read back, written again: the same text, the same layout.
@@ -312,14 +312,14 @@ namespace data_tests {
         ]
         for line in bad {
             let mut b = utf8::builder{ realloc = arena::alloc, heap = &a }
-            try @fmt(&b, "header {{ schema = 3 runtime_ids = 0 }}\n")
+            try utf8::push_fmt{ &b, text = @fmt("header {{ schema = 3 runtime_ids = 0 }}\n") }
             let mut i: usize = 0
             while i < line.len {
                 if i + 4 <= line.len and line[i..i + 4] == "HASH" {
-                    try @fmt(&b, "{}", hash)
+                    try utf8::push_fmt{ &b, text = @fmt("{}", hash) }
                     i = i + 4
                 } else {
-                    try utf8::push_bytes{ &b, s = line[i..i + 1] }
+                    try utf8::push_bytes{ &b, bytes = line[i..i + 1] }
                     i = i + 1
                 }
             }

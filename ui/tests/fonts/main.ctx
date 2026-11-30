@@ -22,7 +22,7 @@
 // mapped while its face is alive, and is unmapped when it is released or the library closes. The
 // files these write go under ui/out.
 
-use std::{Fs, Io, Mem, Proc, Test, arena, fs, math as libm, target, test}
+use std::{Fs, Io, Mem, Proc, Test, arena, fs, math as libm, target, test, io, fmt}
 
 const EPS: f32 = 0.001
 
@@ -48,10 +48,10 @@ fn read_latin { mut t: Test, mut fs: Fs, mut proc: Proc, mut heap: arena::Arena 
 }
 
 // A number with up to two digits after the point (std prints 10.0 as 1e+01).
-fn write_number { mut io: Io, v: f32 } -> ! {
+fn write_number(E: error) { put: fmt::Put(E), v: f32 } -> E! {
     let mut text: [48]u8
     let n = ui::format_fixed{ v, digits = 2, trim = true, into = text[..] }
-    _ = @fmt(&io, "{}", text[..n])
+    return put{ bytes = text[..n] }
 }
 
 // ---- the tests
@@ -62,10 +62,10 @@ fn loads_a_face_past_the_start_up_check { mut t: Test, mut io: Io, mut fs: Fs, m
     let mut heap = ui_check::make_heap{ &mem }
     let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } }
     let version = ui_fonts::get_version{ &lib }
-    _ = @fmt(&io, "FreeType {}.{}.{}, HarfBuzz {}\n", version.major, version.minor, version.patch, ui_fonts::hb_version_string{ &fonts })
+    io::print_fmt{ &io, text = @fmt("FreeType {}.{}.{}, HarfBuzz {}\n", version.major, version.minor, version.patch, ui_fonts::hb_version_string{ &fonts }) }
     let face = try add_latin{ &t, &fs, &proc, &lib }
     let slot = ui_fonts::find_face{ lib, id = face.id } ifnull { return ui_fonts::closed }
-    _ = @fmt(&io, "face {}: {} units per em, {} glyphs; the mirrored fields check out\n", face.id, lib.faces[slot].units_per_em, lib.faces[slot].glyph_count)
+    io::print_fmt{ &io, text = @fmt("face {}: {} units per em, {} glyphs; the mirrored fields check out\n", face.id, lib.faces[slot].units_per_em, lib.faces[slot].glyph_count) }
     // a face loads and its mirrored FreeType fields pass the start-up check
     @expect(&t, face.id != 0)
 }
@@ -88,9 +88,9 @@ fn closes_every_freetype_and_harfbuzz_object { mut t: Test, mut io: Io, mut fs: 
     ui_fonts::close{ &lib }
     let freed = ui_fonts::count_freed{ &fonts }
     let live = lib.live
-    _ = @fmt(&io, "after close: {} libraries, {} faces, {} sizes, {} blobs, {} hb faces, {} hb fonts, {} buffers alive; HarfBuzz freed {} blobs and {} buffers in all\n",
+    io::print_fmt{ &io, text = @fmt("after close: {} libraries, {} faces, {} sizes, {} blobs, {} hb faces, {} hb fonts, {} buffers alive; HarfBuzz freed {} blobs and {} buffers in all\n",
         live.ft_libraries, live.ft_faces, live.ft_sizes, live.hb_blobs, live.hb_faces, live.hb_fonts, live.hb_buffers,
-        freed.blobs - freed_before.blobs, freed.buffers - freed_before.buffers)
+        freed.blobs - freed_before.blobs, freed.buffers - freed_before.buffers) }
     let none = live.ft_libraries == 0 and live.ft_faces == 0 and live.ft_sizes == 0 and live.hb_blobs == 0
         and live.hb_faces == 0 and live.hb_fonts == 0 and live.hb_buffers == 0
     // close releases every FreeType and HarfBuzz object the library made
@@ -150,7 +150,7 @@ fn refuses_bytes_that_are_not_a_font { mut t: Test, mut io: Io, mut fs: Fs, mut 
     @expect(&t, junk and empty)
     // a face index the file does not have is refused
     @expect(&t, index_ok)
-    _ = @fmt(&io, "a third of the font file: {}\n", if truncated { "refused" } else { "opened (FreeType loads tables lazily)" })
+    io::print_fmt{ &io, text = @fmt("a third of the font file: {}\n", if truncated { "refused" } else { "opened (FreeType loads tables lazily)" }) }
     // refused bytes leave nothing behind
     @expect(&t, lib.live.ft_faces == 0 and lib.live.hb_blobs == 0 and lib.live.hb_faces == 0)
     ui_fonts::close{ &lib }
@@ -188,8 +188,8 @@ fn adds_a_face_from_a_file_as_from_its_bytes { mut t: Test, mut io: Io, mut fs: 
     let b = ui_fonts::find_face{ lib, id = from_file.id }
     // both faces are alive
     @require(&t, a != null and b != null)
-    _ = @fmt(&io, "from bytes: {} units per em, {} glyphs; from the file: {} and {}\n",
-        lib.faces[a].units_per_em, lib.faces[a].glyph_count, lib.faces[b].units_per_em, lib.faces[b].glyph_count)
+    io::print_fmt{ &io, text = @fmt("from bytes: {} units per em, {} glyphs; from the file: {} and {}\n",
+        lib.faces[a].units_per_em, lib.faces[a].glyph_count, lib.faces[b].units_per_em, lib.faces[b].glyph_count) }
     // the face from the file has the tables of the face from the bytes
     @expect(&t, lib.faces[a].units_per_em == lib.faces[b].units_per_em and lib.faces[a].glyph_count == lib.faces[b].glyph_count)
     let provider = ui_fonts::get_provider{ lib = &lib }
@@ -211,7 +211,7 @@ fn adds_a_face_from_a_file_as_from_its_bytes { mut t: Test, mut io: Io, mut fs: 
     if cjk.found and n > 4 and (cjk.path[n - 4..] == ".ttc" or cjk.path[n - 4..] == ".TTC") {
         let first = ui_fonts::add_face_file{ &lib, path = cjk.path, index = 0 } iferr { ui_fonts::Face{ .. } }
         let second = ui_fonts::add_face_file{ &lib, path = cjk.path, index = 1 } iferr { ui_fonts::Face{ .. } }
-        _ = @fmt(&io, "faces 0 and 1 of the collection {}: {} and {}\n", cjk.path, first.id != 0, second.id != 0)
+        io::print_fmt{ &io, text = @fmt("faces 0 and 1 of the collection {}: {} and {}\n", cjk.path, first.id != 0, second.id != 0) }
         // faces 0 and 1 of a collection are added from its file by their index
         @expect(&t, first.id != 0 and second.id != 0)
     }
@@ -253,8 +253,8 @@ fn refuses_files_that_are_not_fonts { mut t: Test, mut io: Io, mut fs: Fs, mut m
     @expect(&t, no_path == Refusal::bad_path and nul == Refusal::bad_path and too_long == Refusal::bad_path)
     let after = lib.live
     let freed_after = ui_fonts::count_freed{ &fonts }
-    _ = @fmt(&io, "after the refusals: {} faces, {} blobs, {} hb faces alive (before: {}, {}, {}); HarfBuzz freed {} blobs\n",
-        after.ft_faces, after.hb_blobs, after.hb_faces, live.ft_faces, live.hb_blobs, live.hb_faces, freed_after.blobs - freed.blobs)
+    io::print_fmt{ &io, text = @fmt("after the refusals: {} faces, {} blobs, {} hb faces alive (before: {}, {}, {}); HarfBuzz freed {} blobs\n",
+        after.ft_faces, after.hb_blobs, after.hb_faces, live.ft_faces, live.hb_blobs, live.hb_faces, freed_after.blobs - freed.blobs) }
     // nothing is left behind: the live counters are where they were
     @expect(&t, after.ft_faces == live.ft_faces and after.hb_blobs == live.hb_blobs and after.hb_faces == live.hb_faces and after.ft_sizes == live.ft_sizes)
     // the files that opened and were refused by FreeType were released (their blobs freed)
@@ -275,9 +275,9 @@ fn name_refusal { mut io: Io, mut lib: ui_fonts::Library, path: []u8, index: u32
             else => { Refusal::other }
         }
         if path.len < 256 {
-            _ = @fmt(&io, "index {}: {}\n", index, error)
+            io::print_fmt{ &io, text = @fmt("index {}: {}\n", index, error) }
         } else {
-            _ = @fmt(&io, "a path of {} bytes, index {}: refused\n", path.len, index)
+            io::print_fmt{ &io, text = @fmt("a path of {} bytes, index {}: refused\n", path.len, index) }
         }
         return kind
     }
@@ -305,7 +305,7 @@ fn releases_a_files_mapping_with_its_face { mut t: Test, mut io: Io, mut fs: Fs,
     let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } }
     let freed = ui_fonts::count_freed{ &fonts }
     let face = ui_fonts::add_face_file{ &lib, path, index = 0 } iferr err{ error } {
-        _ = @fmt(&io, "{}: {}\n", path, error)
+        io::print_fmt{ &io, text = @fmt("{}: {}\n", path, error) }
         ui_fonts::Face{ .. }
     }
     // a file whose name is past ASCII is added
@@ -323,7 +323,7 @@ fn releases_a_files_mapping_with_its_face { mut t: Test, mut io: Io, mut fs: Fs,
     }
     let renamed = can_rename{ &fs, from = path, to = moved }
     if renamed { _ = fs::rename{ &fs, from = moved, to = path } }
-    _ = @fmt(&io, "while the face is alive the file {} be renamed\n", if renamed { "can" } else { "cannot" })
+    io::print_fmt{ &io, text = @fmt("while the face is alive the file {} be renamed\n", if renamed { "can" } else { "cannot" }) }
     ui_fonts::release_face{ &lib, face }
     // releasing the face frees its blob, which unmaps the file
     @expect(&t, ui_fonts::count_freed{ &fonts }.blobs == freed.blobs + 1)
@@ -332,7 +332,7 @@ fn releases_a_files_mapping_with_its_face { mut t: Test, mut io: Io, mut fs: Fs,
 
     // Closing the library unmaps a file whose face is alive, which may be deleted meanwhile.
     let again = ui_fonts::add_face_file{ &lib, path = moved, index = 0 } iferr err{ error } {
-        _ = @fmt(&io, "{}: {}\n", moved, error)
+        io::print_fmt{ &io, text = @fmt("{}: {}\n", moved, error) }
         ui_fonts::Face{ .. }
     }
     // the renamed file is added again
@@ -340,7 +340,7 @@ fn releases_a_files_mapping_with_its_face { mut t: Test, mut io: Io, mut fs: Fs,
     let deleted = can_remove{ &fs, path = moved }
     let mut big: [8]ui::Shaped
     let drawn = shape{ provider, face = again, pixels = 40, text = "Deleted", out = big[..] }
-    _ = @fmt(&io, "while the face is alive the file {} be deleted\n", if deleted { "can" } else { "cannot" })
+    io::print_fmt{ &io, text = @fmt("while the face is alive the file {} be deleted\n", if deleted { "can" } else { "cannot" }) }
     // the face still shapes, at a new size, after its file's name is deleted
     @expect(&t, drawn.len == 7)
     ui_fonts::close{ &lib }
@@ -397,7 +397,7 @@ fn rasterises_a_glyph_to_ink_on_the_baseline { mut t: Test, mut io: Io, mut fs: 
     let ok = provider.rasterize{ state = provider.state, face = a[0].face, glyph = a[0].glyph, out = &bitmap }
     let mut covered: u32 = 0
     for p in pixels[..@as(usize, bitmap.width * bitmap.height)] { if p > 127 { covered = covered + 1 } }
-    _ = @fmt(&io, "'A' at 32 px: {}x{}, left {}, top {}, {} covered pixels\n", bitmap.width, bitmap.height, bitmap.left, bitmap.top, covered)
+    io::print_fmt{ &io, text = @fmt("'A' at 32 px: {}x{}, left {}, top {}, {} covered pixels\n", bitmap.width, bitmap.height, bitmap.left, bitmap.top, covered) }
     // 'A' rasterises to a non-empty bitmap
     @expect(&t, ok and bitmap.width > 8 and bitmap.height > 12 and covered > 40)
     // 'A' stands on the baseline, its top above it
@@ -468,14 +468,14 @@ fn kerns_av_narrower_than_a_and_v_apart { mut t: Test, mut io: Io, mut fs: Fs, m
     let mut buf: [16]ui::Shaped
     let ii = sum_advances{ glyphs = shape{ provider, face, pixels = 32, text = "ii", out = buf[..] } }
     let ww = sum_advances{ glyphs = shape{ provider, face, pixels = 32, text = "WW", out = buf[..] } }
-    _ = @fmt(&io, "at 32 px: \"AV\" {}, 'A' {} + 'V' {}; \"ii\" {}, \"WW\" {}\n", write_number{ v = av, _ }, write_number{ v = a, _ },
-        write_number{ v = v, _ }, write_number{ v = ii, _ }, write_number{ v = ww, _ })
+    io::print_fmt{ &io, text = @fmt("at 32 px: \"AV\" {}, 'A' {} + 'V' {}; \"ii\" {}, \"WW\" {}\n", write_number{ v = av, _ }, write_number{ v = a, _ },
+        write_number{ v = v, _ }, write_number{ v = ii, _ }, write_number{ v = ww, _ }) }
     // "AV" is narrower than 'A' plus 'V' (kerning)
     @expect(&t, av + 0.5 < a + v)
     // the font is proportional: "WW" is much wider than "ii"
     @expect(&t, ww > ii * 2.0)
     let metrics = provider.metrics{ state = provider.state, handle = face.id, pixels = 32 }
-    _ = @fmt(&io, "line at 32 px: height {}, ascent {}\n", write_number{ v = metrics.height, _ }, write_number{ v = metrics.ascent, _ })
+    io::print_fmt{ &io, text = @fmt("line at 32 px: height {}, ascent {}\n", write_number{ v = metrics.height, _ }, write_number{ v = metrics.ascent, _ }) }
     // a sized face's line metrics are in range, the line box holding ascent and descent
     @expect(&t, metrics.ascent > 20.0 and metrics.ascent < 40.0 and metrics.height >= metrics.ascent + 4.0 and metrics.height < 56.0)
 }
@@ -532,7 +532,7 @@ fn answers_bad_input_and_counts_it { mut t: Test, mut io: Io, mut fs: Fs, mut me
     let bad: [12]u8 = [0xFF, 'a', 0xC3, 0x28, 0xE2, 0x82, 'b', 0xED, 0xA0, 0x80, 0xC3, 0xA9]
     let invalid = lib.stats.invalid
     let g = shape{ provider, face, pixels = 16, text = bad[..], out = out[..] }
-    _ = @fmt(&io, "12 bytes, 7 of them not UTF-8: {} glyphs, {} bytes counted invalid\n", g.len, lib.stats.invalid - invalid)
+    io::print_fmt{ &io, text = @fmt("12 bytes, 7 of them not UTF-8: {} glyphs, {} bytes counted invalid\n", g.len, lib.stats.invalid - invalid) }
     // bytes that are not UTF-8 shape, with clusters inside the text, and are counted
     @expect(&t, g.len > 0 and has_good_clusters{ glyphs = g, len = bad.len } and lib.stats.invalid > invalid)
     let bad_size = lib.stats.bad_size
@@ -593,7 +593,7 @@ fn steps_carets_and_wraps_in_whole_pixels { mut t: Test, mut io: Io, mut fs: Fs,
             index = next
             steps = steps + 1
         }
-        _ = @fmt(&io, "size {}: caret took {} steps over {} bytes, ends at {} of a measured {} (advances {})\n", size, steps, line.len, last, width, write_number{ v = sum, _ })
+        io::print_fmt{ &io, text = @fmt("size {}: caret took {} steps over {} bytes, ends at {} of a measured {} (advances {})\n", size, steps, line.len, last, width, write_number{ v = sum, _ }) }
         // caret offsets in a shaped string are whole pixels that never go down, stepping by clusters
         @expect(&t, monotonic and steps > 0 and steps < @as(u32, line.len))
         // the measured width is the advances rounded up, the last caret offset the advances rounded to the nearest pixel
@@ -621,7 +621,7 @@ fn steps_carets_and_wraps_in_whole_pixels { mut t: Test, mut io: Io, mut fs: Fs,
             if l.width > w + 2 or w > l.width + 2 { whole = false }
             if w > widest { widest = w }
         }
-        _ = @fmt(&io, "size {}: the paragraph wraps to {} lines at {}, the widest {}\n", size, wrapped.lines, limit, widest)
+        io::print_fmt{ &io, text = @fmt("size {}: the paragraph wraps to {} lines at {}, the widest {}\n", size, wrapped.lines, limit, widest) }
         // a paragraph wrapped in the real font has no line wider than the limit, in whole pixels
         @expect(&t, wrapped.lines >= 5 and @as(usize, wrapped.rest) == paragraph.len and fits)
         // each line's width is a whole number of pixels, and the widest is reported
@@ -748,8 +748,8 @@ fn holds_every_glyph_inside_the_line_box { mut t: Test, mut io: Io, mut fs: Fs, 
             let s = ui_fonts::find_sized{ &lib, handle = face.id, pixels = px } ifnull { return ui_fonts::closed }
             let sized = lib.sizes[s].ft ifnull { return ui_fonts::closed }
             let rounded = ui_fonts::get_size_metrics{ size = sized, layout = lib.layout }
-            _ = @fmt(&io, "line box at {} px: height {}, baseline {} (FreeType's {}); H {} rows, its middle {} half pixels below a {} pixel control's\n",
-                px, box.height, box.ascent, write_number{ v = rounded.ascender, _ }, h_rows, off2, control)
+            io::print_fmt{ &io, text = @fmt("line box at {} px: height {}, baseline {} (FreeType's {}); H {} rows, its middle {} half pixels below a {} pixel control's\n",
+                px, box.height, box.ascent, write_number{ v = rounded.ascender, _ }, h_rows, off2, control) }
         }
     }
     // line box: the baseline is the face's design ascender to the nearest pixel
@@ -778,7 +778,7 @@ fn falls_back_to_a_cjk_face { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem,
     let mut out: [64]ui::Shaped
     let missing = lib.stats.missing
     let alone = shape{ provider, face, pixels = 24, text = mixed, out = out[..] }
-    _ = @fmt(&io, "without a fallback: {} glyphs, {} of them missing\n", alone.len, lib.stats.missing - missing)
+    io::print_fmt{ &io, text = @fmt("without a fallback: {} glyphs, {} of them missing\n", alone.len, lib.stats.missing - missing) }
     let other = try add_cjk{ &t, &fs, &proc, &lib }
     ui_fonts::add_fallback{ &lib, face = other }
     let missing_after = lib.stats.missing
@@ -794,7 +794,7 @@ fn falls_back_to_a_cjk_face { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem,
         let wide = mixed[at] >= 0xE0
         if wide == (s.face == first) { cjk_ok = false }
     }
-    _ = @fmt(&io, "with the fallback: {} glyphs in {} runs from faces {} and {}\n", g.len, runs, first, second)
+    io::print_fmt{ &io, text = @fmt("with the fallback: {} glyphs in {} runs from faces {} and {}\n", g.len, runs, first, second) }
     // a line mixing Latin and CJK comes back as runs from two faces, each character from the face that has it
     @expect(&t, second != 0 and runs == 5 and cjk_ok)
     // no character is missing with the fallback, and the clusters hold
@@ -902,7 +902,7 @@ fn retires_runs_from_a_full_run_cache { mut t: Test, mut io: Io, mut fs: Fs, mut
     let reference = sum_advances{ glyphs = shape{ provider = full_provider, face = full_face, pixels = 16, text = long, out = bigger[..] } }
     if libm::fabsf{ x = whole - reference } > 0.01 { m_ok = false }
     if ui::text::measure_text{ &cache, list, provider, font = ui::Font{ index = 0 }, size = 16, text = long } != ui::text::ceil_width{ v = reference } { m_ok = false }
-    _ = @fmt(&io, "a long text measured in pieces: {}, shaped whole: {}\n", write_number{ v = whole, _ }, write_number{ v = reference, _ })
+    io::print_fmt{ &io, text = @fmt("a long text measured in pieces: {}, shaped whole: {}\n", write_number{ v = whole, _ }, write_number{ v = reference, _ }) }
     // the core shapes a text longer than its buffer in pieces, to the same width
     @expect(&t, m_ok)
     // 22 em dashes: 22 glyphs, which the scratch buffer holds, in 66 bytes, more than a generation

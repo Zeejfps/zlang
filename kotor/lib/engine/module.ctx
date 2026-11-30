@@ -6,7 +6,7 @@
 //
 //   try modload::enter{ &w, name = "end_m01aa" }
 
-use std::{alloc, arena, heap, list, map, slice}
+use std::{alloc, arena, heap, list, map, slice, io}
 
 namespace modload {
     error no_ifo{ module: []u8 }
@@ -38,7 +38,7 @@ namespace modload {
         slice::copy(u8){ dst = area_text, src = area_local }
         if w.log.module {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "module {}: area {}\n", name, area_text)
+            io::print_fmt{ io = &w.io, text = @fmt("module {}: area {}\n", name, area_text) }
         }
 
         let are = try world::read_gff{ &w, name = area_text, kind = restype::Type::are } ifnull { return no_area{ area = name } }
@@ -78,7 +78,7 @@ namespace modload {
         }
         if w.log.module {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "module {}: {} objects, {} rooms with walkmeshes\n", name, w.objects.all.len, w.walk.rooms.len)
+            io::print_fmt{ io = &w.io, text = @fmt("module {}: {} objects, {} rooms with walkmeshes\n", name, w.objects.all.len, w.walk.rooms.len) }
         }
 
         // The arrival (gameloop.md 5.5): the area's OnEnter for each GIT creature (a fresh module
@@ -241,7 +241,7 @@ namespace modload {
             if wok != null {
                 mesh = bwm::parse(arena::Arena){ realloc = arena::alloc, heap = w.mod_arena, bytes = wok } iferr err{ error } {
                     world::prefix{ &w }
-                    _ = @fmt(&w.io, "walkmesh {}: {}\n", room_name, error)
+                    io::print_fmt{ io = &w.io, text = @fmt("walkmesh {}: {}\n", room_name, error) }
                     null
                 }
             }
@@ -296,7 +296,7 @@ namespace modload {
             i = i + 1
             read_instance{ &w, doc, s, kind } iferr err{ error } {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "GIT {} entry {}: {}\n", label, i - 1, error)
+                io::print_fmt{ io = &w.io, text = @fmt("GIT {} entry {}: {}\n", label, i - 1, error) }
             }
         }
     }
@@ -395,7 +395,7 @@ namespace modload {
         if not world::is_valid{ w = &w, id = w.player } {
             w.player = make_default_player{ &w } iferr err{ error } {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "no player: {}\n", error)
+                io::print_fmt{ io = &w.io, text = @fmt("no player: {}\n", error) }
                 return
             }
         }
@@ -444,7 +444,7 @@ namespace modload {
         if from_save {
             save::restore_inventory{ &w } iferr err{ error } {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "restoring the inventory: {}\n", error)
+                io::print_fmt{ io = &w.io, text = @fmt("restoring the inventory: {}\n", error) }
             }
         }
         // The companions come back next to the player (RestoreParty, 3.3); not in a minigame,
@@ -456,7 +456,7 @@ namespace modload {
         if not minigame {
             save::restore_party{ &w, at_saved = from_save } iferr err{ error } {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "restoring the party: {}\n", error)
+                io::print_fmt{ io = &w.io, text = @fmt("restoring the party: {}\n", error) }
             }
         }
         // A party placed after a transition arrives out of stealth and out of solo mode; a loaded
@@ -472,7 +472,7 @@ namespace modload {
         if w.log.module {
             world::prefix{ &w }
             let p = world::object{ w = &w, id = w.pc }
-            if p != null { _ = @fmt(&w.io, "player {} placed at {} {} {}\n", w.pc, p.position.x, p.position.y, p.position.z) }
+            if p != null { io::print_fmt{ io = &w.io, text = @fmt("player {} placed at {} {} {}\n", w.pc, p.position.x, p.position.y, p.position.z) } }
         }
     }
 
@@ -637,7 +637,7 @@ namespace modload {
         outbox::post{ out = &w.out, note = outbox::Note::fade{ out = true, wait = 0.0, length = 0.5, color = math::vec3::zero{} } }
         if w.log.module {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "transition started by {} at {} ({})\n", actor, id, o.tag)
+            io::print_fmt{ io = &w.io, text = @fmt("transition started by {} at {} ({})\n", actor, id, o.tag) }
         }
     }
 
@@ -653,7 +653,7 @@ namespace modload {
         if w.log.module {
             world::prefix{ &w }
             let mut m = t.module
-            _ = @fmt(&w.io, "transition to {} at {}\n", resref::bytes{ r = &m }, t.waypoint[..t.waypoint_len])
+            io::print_fmt{ io = &w.io, text = @fmt("transition to {} at {}\n", resref::bytes{ r = &m }, t.waypoint[..t.waypoint_len]) }
         }
     }
 
@@ -671,7 +671,7 @@ namespace modload {
         if keep {
             save::save_module_state{ &w } iferr err{ error } {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "saving the module's state: {}\n", error)
+                io::print_fmt{ io = &w.io, text = @fmt("saving the module's state: {}\n", error) }
             }
             // The companions travel as AVAILNPC files (SavePlayerCharacters, party-items-saves.md 3.3). A minigame's
             // area spawns none of them (enter_area), so leaving it keeps what the module before it kept: the party
@@ -683,7 +683,7 @@ namespace modload {
             if not minigame {
                 save::keep_party{ &w } iferr err{ error } {
                     world::prefix{ &w }
-                    _ = @fmt(&w.io, "keeping the party: {}\n", error)
+                    io::print_fmt{ io = &w.io, text = @fmt("keeping the party: {}\n", error) }
                 }
             }
         }

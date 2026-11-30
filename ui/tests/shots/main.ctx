@@ -52,13 +52,13 @@ fn skip_without_gl_window { mut t: Test, mut sdl: ui_sdl::Sdl, mut heap: arena::
 // the context is OpenGL 4.1 is the tests' own check (ui_gl::open), not a reason to leave them out.
 fn can_open_gl_window { mut sdl: ui_sdl::Sdl, mut heap: arena::Arena, mut reason: utf8::Builder(arena::Arena) } -> bool {
     ui_sdl::init{ &sdl } iferr {
-        _ = @fmt(&reason, "no OpenGL window: SDL_Init: {}", c::bytes{ s = ui_sdl::get_last_error{ &sdl } })
+        _ = utf8::push_fmt{ b = &reason, text = @fmt("no OpenGL window: SDL_Init: {}", c::bytes{ s = ui_sdl::get_last_error{ &sdl } }) }
         return false
     }
     defer ui_sdl::quit{ &sdl }
     let mut host = ui_sdl::open_gl_window{ &sdl, realloc = arena::alloc, &heap, title = "ui shots probe",
         width = 64, height = 64, hidden = true, resizable = false, clipboard = 16 } iferr {
-        _ = @fmt(&reason, "no OpenGL window: {}", c::bytes{ s = ui_sdl::get_last_error{ &sdl } })
+        _ = utf8::push_fmt{ b = &reason, text = @fmt("no OpenGL window: {}", c::bytes{ s = ui_sdl::get_last_error{ &sdl } }) }
         return false
     }
     ui_sdl::close_window{ &sdl, &host }
@@ -76,10 +76,10 @@ fn get_out_dir { mut t: Test, mut proc: Proc, buf: []mut u8 } -> []u8 {
 // What OpenGL or SDL said when a picture could not be drawn, beside the error the test returns.
 fn say_gl_error { mut io: Io, mut sdl: ui_sdl::Sdl, error: error, log: []u8 } {
     match error {
-        ui_gl::compile_failed{ shader, log_len } => { _ = @fmt(&io, "{}:\n{}\n", shader, log[..log_len]) }
-        ui_gl::link_failed{ program, log_len } => { _ = @fmt(&io, "{}:\n{}\n", program, log[..log_len]) }
-        ui_gl::gl_failed{ code, what } => { _ = @fmt(&io, "{} after {}\n", ui_gl::name_gl_error{ code }, what) }
-        ui_sdl::failed => { _ = @fmt(&io, "SDL: {}\n", ui_sdl::get_last_error{ &sdl }) }
+        ui_gl::compile_failed{ shader, log_len } => { io::print_fmt{ &io, text = @fmt("{}:\n{}\n", shader, log[..log_len]) } }
+        ui_gl::link_failed{ program, log_len } => { io::print_fmt{ &io, text = @fmt("{}:\n{}\n", program, log[..log_len]) } }
+        ui_gl::gl_failed{ code, what } => { io::print_fmt{ &io, text = @fmt("{} after {}\n", ui_gl::name_gl_error{ code }, what) } }
+        ui_sdl::failed => { io::print_fmt{ &io, text = @fmt("SDL: {}\n", ui_sdl::get_last_error{ &sdl }) } }
         else => {}
     }
     io::flush{ &io }
@@ -108,8 +108,8 @@ fn shoot_conformance { mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut t: Test
     let mut dev = try ui_gl::open{ get_proc = ui_sdl::get_gl_proc{ &sdl, _ }, realloc = arena::alloc, &heap, options = ui_gl::Options{ .. }, log }
     defer ui_gl::close{ &dev }
     let base = if dev.base_instance != null { "yes" } else { "no" }
-    _ = @fmt(&io, "GL: {} ({}); base instance: {}\n", ui_gl::get_gl_string{ gl = &dev.gl, name = ui_gl::VERSION },
-        ui_gl::get_gl_string{ gl = &dev.gl, name = ui_gl::RENDERER }, base)
+    io::print_fmt{ &io, text = @fmt("GL: {} ({}); base instance: {}\n", ui_gl::get_gl_string{ gl = &dev.gl, name = ui_gl::VERSION },
+        ui_gl::get_gl_string{ gl = &dev.gl, name = ui_gl::RENDERER }, base) }
 
     let font = try ui_test::make_test_font{ realloc = arena::alloc, &heap }
     let images = try make_images{ &dev, &heap }
@@ -339,9 +339,9 @@ fn shoot {
     try ui_gl::make_target{ &dev, width, height }
     ui_gl::clear{ &dev, color = BG }
     try ui_gl::render{ &dev, staged = &staged }
-    _ = @fmt(&io, "scale {}: {}x{} pixels, {} draws ({} rect, {} glyph, {} image, {} shape instances), {} uploads, {} bytes, {} atlas bytes\n",
+    io::print_fmt{ &io, text = @fmt("scale {}: {}x{} pixels, {} draws ({} rect, {} glyph, {} image, {} shape instances), {} uploads, {} bytes, {} atlas bytes\n",
         name, width, height, dev.stats.draws, staged.rect_count, staged.glyph_count, staged.image_count, staged.shape_count,
-        dev.stats.uploads, dev.stats.upload_bytes, dev.stats.atlas_bytes)
+        dev.stats.uploads, dev.stats.upload_bytes, dev.stats.atlas_bytes) }
     // the device drew as many draws as were staged
     @expect(&t, dev.stats.draws == staged.draw_count)
     // the device skipped no draw
@@ -397,7 +397,7 @@ fn check_pixel { mut io: Io, mut t: Test, shot: Shot, scale: f32, x: f32, y: f32
     let b = shot.pixels[at + 2]
     let ok = is_near{ a = r, b = want.r, slack } and is_near{ a = g, b = want.g, slack } and is_near{ a = b, b = want.b, slack }
     if not ok {
-        _ = @fmt(&io, "{} at scale {}: at ({}, {}) pixel ({}, {}): got {} {} {}, want {} {} {}\n", what, scale, x, y, px, py, r, g, b, want.r, want.g, want.b)
+        io::print_fmt{ &io, text = @fmt("{} at scale {}: at ({}, {}) pixel ({}, {}): got {} {} {}, want {} {} {}\n", what, scale, x, y, px, py, r, g, b, want.r, want.g, want.b) }
         io::flush{ &io }
     }
     // the pixel is the colour `what` names, the line above says which and where
@@ -435,7 +435,7 @@ fn write_shot { mut io: Io, mut fs: Fs, mut heap: arena::Arena, shot: Shot, name
     let path = path_buf[..n]
     let image = png::Image{ width = shot.width, height = shot.height, rgba = shot.pixels }
     try png::save{ &fs, realloc = arena::alloc, &heap, path, image, alpha = true, bottom_up = false }
-    _ = @fmt(&io, "wrote {} ({}x{})\n", path, shot.width, shot.height)
+    io::print_fmt{ &io, text = @fmt("wrote {} ({}x{})\n", path, shot.width, shot.height) }
 }
 
 // The three scales one above another, on the background colour, in conformance-gl.png.

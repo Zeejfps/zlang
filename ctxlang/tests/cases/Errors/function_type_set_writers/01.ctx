@@ -1,20 +1,23 @@
-// A writer of a type that declares a set holds only its errors, and a function value
-// written by an @fmt adds its type's declared set, not any error.
+// A writer's type declares its set, the put's (§13, Formatting, rule 1): it fails with what its
+// put fails with, and a put of a narrower set is a put of the wider one. "12" goes in, and
+// " and " doesn't fit, which is the first failure, so the writer stops there.
 
-use std::{Io, io, utf8}
+use std::{Io, fmt, io, utf8}
 
 error a
 error b
-struct Q { n: u32 }
-#write
-fn write_q { mut io: Io, q: Q } -> error(b)! {
-    if q.n == 0 { return b }
-    io::print_u64{ &io, n = @as(u64, q.n) }
+struct Room { left: u32 }
+fn put_room { mut r: Room, bytes: []u8 } -> error(b)! {
+    if r.left < bytes.len { return b }
+    r.left = r.left - @as(u32, bytes.len)
 }
 fn main { mut io: Io } {
-    let w: &fn{ mut io: Io } -> error(a, b)! = @fmt("{}", Q{ n = 0 })
-    match w{ &io } { ok => {} a => {} b => { io::println{ &io, s = utf8::from_literal{ "b" } } } }
+    let w: fmt::Writer(error(a, b)) = @fmt("{} and {}", 12, 345)
+    let mut r = Room{ left = 6 }
+    match w{ put = put_room{ &r, _ } } { ok => {} a => {} b => { io::println{ &io, s = utf8::from_literal{ "b" } } } }
+    io::println_u64{ &io, n = r.left }
 }
 
 //# stdout:
 //| b
+//| 4

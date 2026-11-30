@@ -1,11 +1,11 @@
 // `~` never overflows, but ifoverflow covers what its operand covers.
 
-use std::Io
+use std::{Io, io}
 
 fn main { mut io: Io } {
     let a: u8 = 0
     let b: u8 = 200
-    _ = @fmt(&io, "{} {}\n", ~a * 2 ifoverflow 7, ~(b * 2) ifoverflow 9)
+    io::print_fmt{ &io, text = @fmt("{} {}\n", ~a * 2 ifoverflow 7, ~(b * 2) ifoverflow 9) }
 }
 
 //# stdout:

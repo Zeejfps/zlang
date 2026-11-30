@@ -19,7 +19,7 @@
 // the bleed's ground near the wall is redder than far from it; the furnace's `gi` view (the light
 // arriving, as written) against the analytic value.
 
-use std::{Fs, Io, alloc, fs, heap, math as libm, slice}
+use std::{Fs, Io, alloc, fs, heap, math as libm, slice, io}
 
 namespace gi_scene {
     const CX: i32 = 2
@@ -168,8 +168,8 @@ namespace gi_scene {
             if f90 == null and off <= 0.1 * math::abs{ x = change } { f90 = k - j + 1 }
             if f99 == null and off <= 0.01 * math::abs{ x = change } { f99 = k - j + 1 }
         }
-        _ = @fmt(&io, "gi trace: the light moved at frame {}: mean luminance {:.5} -> {:.5}; within 10 % of the change after {} frames, 1 % after {}\n",
-            jump, before, end, f90 ifnull 0, f99 ifnull 0)
+        io::print_fmt{ &io, text = @fmt("gi trace: the light moved at frame {}: mean luminance {:.5} -> {:.5}; within 10 % of the change after {} frames, 1 % after {}\n",
+            jump, before, end, f90 ifnull 0, f99 ifnull 0) }
     }
 
     fn build_scene { mut r: render::Renderer, mut h: heap::Heap, name: []u8 } -> !Scene {
@@ -309,14 +309,14 @@ namespace gi_scene {
     // --check-gi: the scene's measurement on the shot's pixels, one line; false when it fails.
     fn check_scene { mut io: Io, name: []u8, s: *Scene, px: render::Pixels } -> bool {
         let mean = find_mean_luminance{ px }
-        _ = @fmt(&io, "gi check: {}: mean luminance {:.5}\n", name, mean)
+        io::print_fmt{ &io, text = @fmt("gi check: {}: mean luminance {:.5}\n", name, mean) }
         if name == "gi_door" {
             let near = find_luminance{ c = sample_point{ s, px, x = 22.0, y = 22.99, z = 2.0 } }
             let mid = find_luminance{ c = sample_point{ s, px, x = 20.0, y = 22.99, z = 2.0 } }
             let far = find_luminance{ c = sample_point{ s, px, x = 18.0, y = 22.99, z = 2.0 } }
             let ok = near > mid and mid > far and far > 0.0005 and near > 2.0 * far
-            _ = @fmt(&io, "gi check: gi_door: the north wall's luminance 1 m from the door's wall {:.4}, 3 m {:.4}, 5 m {:.4} (falls off inward, the back at least 0.0005, the door side twice the back): {}\n",
-                near, mid, far, if ok { "PASS" } else { "FAIL" })
+            io::print_fmt{ &io, text = @fmt("gi check: gi_door: the north wall's luminance 1 m from the door's wall {:.4}, 3 m {:.4}, 5 m {:.4} (falls off inward, the back at least 0.0005, the door side twice the back): {}\n",
+                near, mid, far, if ok { "PASS" } else { "FAIL" }) }
             return ok
         }
         if name == "gi_bleed" {
@@ -325,8 +325,8 @@ namespace gi_scene {
             let rn = near.x / @max(near.y, 1e-5)
             let rf = far.x / @max(far.y, 1e-5)
             let ok = rn > rf * 1.08
-            _ = @fmt(&io, "gi check: gi_bleed: the ground's red / green 0.55 m from the red wall {:.3}, 4 m from it {:.3} (ratio {:.3}, limit 1.08): {}\n",
-                rn, rf, rn / @max(rf, 1e-5), if ok { "PASS" } else { "FAIL" })
+            io::print_fmt{ &io, text = @fmt("gi check: gi_bleed: the ground's red / green 0.55 m from the red wall {:.3}, 4 m from it {:.3} (ratio {:.3}, limit 1.08): {}\n",
+                rn, rf, rn / @max(rf, 1e-5), if ok { "PASS" } else { "FAIL" }) }
             return ok
         }
         if name == "gi_furnace" {
@@ -335,13 +335,13 @@ namespace gi_scene {
             let got = find_luminance{ c }
             let err = math::abs{ x = got - s.expected } / s.expected
             let ok = err <= 0.1
-            _ = @fmt(&io, "gi check: gi_furnace: the light arriving {:.4} against the analytic Le x share / (1 - albedo) = {:.4} x {:.4} / {:.2} = {:.4}: {:.1} % off (limit 10 %): {}\n",
-                got, FURNACE_LE, s.expected * (1.0 - FURNACE_ALBEDO) / FURNACE_LE, 1.0 - FURNACE_ALBEDO, s.expected, err * 100.0, if ok { "PASS" } else { "FAIL" })
+            io::print_fmt{ &io, text = @fmt("gi check: gi_furnace: the light arriving {:.4} against the analytic Le x share / (1 - albedo) = {:.4} x {:.4} / {:.2} = {:.4}: {:.1} % off (limit 10 %): {}\n",
+                got, FURNACE_LE, s.expected * (1.0 - FURNACE_ALBEDO) / FURNACE_LE, 1.0 - FURNACE_ALBEDO, s.expected, err * 100.0, if ok { "PASS" } else { "FAIL" }) }
             return ok
         }
         if name == "gi_wall" or name == "gi_wall_thick" {
             let face = find_luminance{ c = sample_point{ s, px, x = 29.89, y = 20.0, z = 1.5 } }
-            _ = @fmt(&io, "gi check: {}: the shaded face's luminance {:.5}\n", name, face)
+            io::print_fmt{ &io, text = @fmt("gi check: {}: the shaded face's luminance {:.5}\n", name, face) }
         }
         return true
     }
@@ -359,6 +359,6 @@ namespace gi_scene {
             let c = math::Vec3{ x = decode_channel{ c = image.data[i * channels] }, y = decode_channel{ c = image.data[i * channels + 1] }, z = decode_channel{ c = image.data[i * channels + 2] } }
             sum = sum + @as(f64, find_luminance{ c })
         }
-        _ = @fmt(&io, "measure: {}: mean luminance {:.5}\n", path, sum / @as(f64, @max(n, 1)))
+        io::print_fmt{ &io, text = @fmt("measure: {}: mean luminance {:.5}\n", path, sum / @as(f64, @max(n, 1))) }
     }
 }

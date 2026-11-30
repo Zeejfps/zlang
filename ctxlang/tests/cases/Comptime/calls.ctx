@@ -39,7 +39,7 @@ fn main { mut io: Io } {
     let b = units::from_ms{ TICK * 2 }
     let c = units::twice{ units::from_ms{ 3 } }
     let t = Timer{ .. }
-    _ = @fmt(&io, "{} {} {} {} {}\n", a.ns, b.ns, c.ns, SECOND.ns, t.every.ns)
+    io::print_fmt{ &io, text = @fmt("{} {} {} {} {}\n", a.ns, b.ns, c.ns, SECOND.ns, t.every.ns) }
     io::println_u64{ &io, n = units::sum{ a = 1, b = TICK } }
     io::println{ &io, s = utf8::from_literal{ "café" } }
 }

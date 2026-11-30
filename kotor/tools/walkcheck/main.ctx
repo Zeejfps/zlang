@@ -35,7 +35,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
     let mut h = heap::new{ &mem }
     let summary = run{ &io, &fs, &heap, &h, game, extract } iferr err{ error } {
         let mut con = walkcheck::Con{ io }
-        _ = @fmt(&con, "walkcheck: failed: {}\n", error)
+        walkcheck::print_fmt{ c = &con, text = @fmt("walkcheck: failed: {}\n", error) }
         io::flush{ &io }
         return 1
     }

@@ -343,7 +343,7 @@ namespace items {
     // A signed number as the equipment screen prints it: "+3", "0", "-1" (the original's "+%d" for
     // a positive one and "%d" for the rest, so zero has no sign).
     fn push_signed { mut b: utf8::Builder(heap::Heap), n: i32 } -> ! {
-        if n > 0 { try @fmt(&b, "+{}", n) } else { try @fmt(&b, "{}", n) }
+        if n > 0 { try utf8::push_fmt{ &b, text = @fmt("+{}", n) } } else { try utf8::push_fmt{ &b, text = @fmt("{}", n) } }
     }
 
     // The damage a hand does, lowest and highest, as the equipment screen counts it
@@ -473,7 +473,7 @@ namespace items {
     // The damage text of a hand, "3-8" (the original's "%d-%d"); returns whether it is boosted.
     fn push_damage { mut b: utf8::Builder(heap::Heap), w: *world::World, who: u32, item: u32, off_hand: bool } -> !bool {
         let r = damage_range{ w, who, item, off_hand }
-        try @fmt(&b, "{}-{}", r.lo, r.hi)
+        try utf8::push_fmt{ &b, text = @fmt("{}-{}", r.lo, r.hi) }
         return r.boosted
     }
 
@@ -513,11 +513,11 @@ namespace items {
         let dice = base_int{ w = &w, id, column = "numdice", fallback = 0 }
         let die = base_int{ w = &w, id, column = "dietoroll", fallback = 0 }
         if dice > 0 and die > 0 {
-            try @fmt(&b, "\n\nDamage: {}d{}", dice, die)
+            try utf8::push_fmt{ &b, text = @fmt("\n\nDamage: {}d{}", dice, die) }
         }
         let ac = base_int{ w = &w, id, column = "baseac", fallback = 0 }
         if ac > 0 and base_int{ w = &w, id, column = "modeltype", fallback = 0 } == 1 {
-            try @fmt(&b, "\n\nArmor bonus: +{}", ac)
+            try utf8::push_fmt{ &b, text = @fmt("\n\nArmor bonus: +{}", ac) }
         }
     }
 

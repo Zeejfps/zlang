@@ -1,6 +1,6 @@
 // `[_]T` in a let's or a const's type takes its length from the literal it holds.
 
-use std::{Io, utf8}
+use std::{Io, utf8, io}
 
 const NAMES: [_][]u8 = ["fn", "let", "match"]
 const TEXTS: [_]utf8::String = [utf8::from_literal{ "a" }, utf8::from_literal{ "bb" }]
@@ -9,7 +9,7 @@ fn main { mut io: Io } {
     let xs: [_]u32 = [1, 2, 3, 4]
     let mut s: [_]u8 = "abc"
     s[0] = 'x'
-    _ = @fmt(&io, "{} {} {} {} {} {}\n", NAMES.len, NAMES[2], TEXTS.len, GRID.len, xs.len, s[..])
+    io::print_fmt{ &io, text = @fmt("{} {} {} {} {} {}\n", NAMES.len, NAMES[2], TEXTS.len, GRID.len, xs.len, s[..]) }
 }
 
 //# stdout:

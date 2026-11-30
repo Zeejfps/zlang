@@ -3,7 +3,7 @@
 // finite and in the ranges the original data keeps (docs/formats/gff-templates.md, the value
 // columns). A copy that fails a check is named once; the totals say how many there were.
 
-use std::{Fs, Io, alloc, arena, heap}
+use std::{Fs, Io, alloc, arena, heap, io}
 
 namespace check {
     struct Census {
@@ -36,7 +36,7 @@ namespace check {
         st.anomalies = st.anomalies + 1
         if st.printed < 30 {
             st.printed = st.printed + 1
-            _ = @fmt(&io, "census: {} in {}: {}\n", what, copy.name, value)
+            io::print_fmt{ &io, text = @fmt("census: {} in {}: {}\n", what, resref::write{ r = copy.name, _ }, value) }
         }
     }
 
@@ -116,13 +116,13 @@ namespace check {
             fail{ &io, &r, name = "census: walking the install failed", detail = 0 }
             return
         }
-        _ = @fmt(&io, "census: {} creature templates ({} unparsable), {} anomalies\n", st.copies, st.parse_failed, st.anomalies)
-        _ = @fmt(&io, "census: classes")
-        _ = @fmt(&io, " soldier {} scout {} scoundrel {} guardian {} consular {} sentinel {} combat droid {} expert droid {} minion {}\n",
-            st.classes[0], st.classes[1], st.classes[2], st.classes[3], st.classes[4], st.classes[5], st.classes[6], st.classes[7], st.classes[8])
-        _ = @fmt(&io, "census: multiclass {} droids {} max level {} mean level x100 {} max BAB {}\n",
-            st.multiclass, st.droids, st.max_level, if st.copies > 0 { st.level_sum * 100 / @as(i64, st.copies) } else { 0 }, st.bab_max)
-        _ = @fmt(&io, "census: max HP {}..{}, max FP up to {}, AC {}..{}, fortitude {}..{}\n", st.hp_min, st.hp_max, st.fp_max, st.ac_min, st.ac_max, st.fort_min, st.fort_max)
+        io::print_fmt{ &io, text = @fmt("census: {} creature templates ({} unparsable), {} anomalies\n", st.copies, st.parse_failed, st.anomalies) }
+        io::print_fmt{ &io, text = @fmt("census: classes") }
+        io::print_fmt{ &io, text = @fmt(" soldier {} scout {} scoundrel {} guardian {} consular {} sentinel {} combat droid {} expert droid {} minion {}\n",
+            st.classes[0], st.classes[1], st.classes[2], st.classes[3], st.classes[4], st.classes[5], st.classes[6], st.classes[7], st.classes[8]) }
+        io::print_fmt{ &io, text = @fmt("census: multiclass {} droids {} max level {} mean level x100 {} max BAB {}\n",
+            st.multiclass, st.droids, st.max_level, if st.copies > 0 { st.level_sum * 100 / @as(i64, st.copies) } else { 0 }, st.bab_max) }
+        io::print_fmt{ &io, text = @fmt("census: max HP {}..{}, max FP up to {}, AC {}..{}, fortitude {}..{}\n", st.hp_min, st.hp_max, st.fp_max, st.ac_min, st.ac_max, st.fort_min, st.fort_max) }
         expect_eq{ &io, &r, name = "census: creatures with anomalies", got = @as(i64, st.anomalies), want = 0 }
         expect_eq{ &io, &r, name = "census: unparsable creature templates", got = @as(i64, st.parse_failed), want = 0 }
     }

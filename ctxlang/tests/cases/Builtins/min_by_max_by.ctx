@@ -1,7 +1,7 @@
 // §17, `cmp`: `min_by` and `max_by` take the order as a function, plain or bound, for a
 // type without one; the first argument where neither comes before the other.
 
-use std::{Io, cmp}
+use std::{Io, cmp, io}
 
 struct P { name: []u8, age: u8 }
 struct Near { to: i32 }
@@ -22,10 +22,10 @@ fn main { mut io: Io } {
     let ann = P{ name = "ann", age = 30 }
     let bob = P{ name = "bob", age = 30 }
     let cy = P{ name = "cy", age = 31 }
-    _ = @fmt(&io, "{} {} {} {}\n", cmp::min_by{ a = ann, b = bob, less = younger }.name, cmp::max_by{ a = ann, b = bob, less = younger }.name, cmp::min_by{ a = cy, b = bob, less = younger }.name, cmp::max_by{ a = ann, b = cy, less = younger }.name)
-    _ = @fmt(&io, "{} {}\n", oldest{ ps = [ann, cy, bob] }.name, FIRST.name)
+    io::print_fmt{ &io, text = @fmt("{} {} {} {}\n", cmp::min_by{ a = ann, b = bob, less = younger }.name, cmp::max_by{ a = ann, b = bob, less = younger }.name, cmp::min_by{ a = cy, b = bob, less = younger }.name, cmp::max_by{ a = ann, b = cy, less = younger }.name) }
+    io::print_fmt{ &io, text = @fmt("{} {}\n", oldest{ ps = [ann, cy, bob] }.name, FIRST.name) }
     let n = Near{ to = 10 }
-    _ = @fmt(&io, "{} {} {}\n", cmp::min_by{ a = 4, b = 13, less = nearer{ n, _ } }, cmp::max_by{ a = 4, b = 13, less = nearer{ n, _ } }, cmp::min_by{ a = 8, b = 12, less = nearer{ n, _ } })
+    io::print_fmt{ &io, text = @fmt("{} {} {}\n", cmp::min_by{ a = 4, b = 13, less = nearer{ n, _ } }, cmp::max_by{ a = 4, b = 13, less = nearer{ n, _ } }, cmp::min_by{ a = 8, b = 12, less = nearer{ n, _ } }) }
 }
 
 //# stdout:

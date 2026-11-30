@@ -179,8 +179,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut gpu: rend
     defer data::release_arena{ &mem, a = &recs }
     // Errors name records by bytes in the arena: report one before it is released.
     run{ &io, &fs, &mem, &sdl, gpu, &h, &recs, opts } iferr err{ error } {
-        let mut e = io::to_stderr{ &io }
-        _ = @fmt(&e, "error: {}\n", error)
+        io::eprint_fmt{ &io, text = @fmt("error: {}\n", error) }
         return 1
     }
     return 0
@@ -191,7 +190,7 @@ fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, gpu: render::G
     let loaded = try terrain::load_terrain(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, set }
     defer terrain::free_terrain(heap::Heap){ realloc = heap::alloc, heap = &h, loaded }
     let t = loaded.terrain
-    _ = @fmt(&io, "terrain_view: {} cells, {} scatter instances\n", t.fields.len, loaded.placements.len)
+    io::print_fmt{ &io, text = @fmt("terrain_view: {} cells, {} scatter instances\n", t.fields.len, loaded.placements.len) }
 
     let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{
         width = opts.width, height = opts.height, headless = opts.headless, title = "terrain_view", ..
@@ -238,7 +237,7 @@ fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, gpu: render::G
     }
     for m in list::items{ list = meshes } {
         let rec = data::find_record{ set, id = m.def } ifnull { continue }
-        _ = @fmt(&io, "terrain_view:   {} x {}\n", map::get{ m = counts, key = m.def } ifnull 0, rec.name)
+        io::print_fmt{ &io, text = @fmt("terrain_view:   {} x {}\n", map::get{ m = counts, key = m.def } ifnull 0, rec.name) }
     }
 
     let mut fly = try pick_view{ terrain = t, view = opts.view }
@@ -272,6 +271,6 @@ fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, gpu: render::G
     }
     if opts.shot is some{ value = path } {
         try render::save_screenshot{ &r, &fs, path }
-        _ = @fmt(&io, "terrain_view: wrote {} ({} view)\n", path, opts.view)
+        io::print_fmt{ &io, text = @fmt("terrain_view: wrote {} ({} view)\n", path, opts.view) }
     }
 }

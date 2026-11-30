@@ -280,13 +280,13 @@ namespace data {
     // take a save's layouts out by line.
     fn write_layout(S) { mut b: utf8::Builder(S), layout: Layout } -> ! {
         try check_name{ what = "a layout's component kind", text = layout.kind }
-        try utf8::push_bytes{ &b, s = "layout " }
-        try utf8::push_bytes{ &b, s = layout.kind }
-        try utf8::push_bytes{ &b, s = " { hash = " }
+        try utf8::push_bytes{ &b, bytes = "layout " }
+        try utf8::push_bytes{ &b, bytes = layout.kind }
+        try utf8::push_bytes{ &b, bytes = " { hash = " }
         try utf8::push_u64{ &b, n = layout.hash }
-        try utf8::push_bytes{ &b, s = " fields = " }
+        try utf8::push_bytes{ &b, bytes = " fields = " }
         try write_string{ &b, s = layout.fields }
-        try utf8::push_bytes{ &b, s = " }\n" }
+        try utf8::push_bytes{ &b, bytes = " }\n" }
     }
 
     fn is_change_before { a: Change, b: Change } -> bool {

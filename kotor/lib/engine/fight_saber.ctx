@@ -2,6 +2,9 @@
 // 0x004de600): the caster's saber flies to up to three targets in turn and back, hitting each one when
 // it arrives for one d6 per two levels of the caster, and always hitting. The handler schedules a
 // damage effect and the saber's impact visual per target at the time the saber reaches it.
+
+use std::io
+
 namespace fight {
     // The saber's speed in the air (ours: the original scales the whole trip to the power's cast time).
     const SABER_MS_PER_M: f32 = 75.0
@@ -74,7 +77,7 @@ namespace fight {
             _ = apply{ &w, target = tid, e }
             if w.log.combat {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "{}'s saber hits {} for {}\n", o.id, tid, amount)
+                io::print_fmt{ io = &w.io, text = @fmt("{}'s saber hits {} for {}\n", o.id, tid, amount) }
             }
         }
         if s.t_ms >= s.end_ms { s.active = false }

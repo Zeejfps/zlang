@@ -1,6 +1,8 @@
-// A writer to a sink of the program's own.
+// A sink of the program's own is an ordinary fn that takes a writer and gives it a put of its
+// own (§13, Formatting, rule 8): here one that fails once the line holds its pieces, so the
+// writer's errors are the put's, error(full), and it stops at the first.
 
-use std::{Io, arena, io, utf8}
+use std::{Io, arena, fmt, io, utf8}
 
 namespace out {
     error full
@@ -8,34 +10,30 @@ namespace out {
     fn line { mut heap: arena::Arena, cap: u32 } -> Line {
         return Line{ b = utf8::builder{ realloc = arena::alloc, &heap }, pieces = 0, cap }
     }
-    fn count { mut l: Line } -> ! {
+    // Each piece is counted; a line holds at most cap of them.
+    fn put { mut l: Line, bytes: []u8 } -> error(full)! {
         if l.pieces == l.cap { return full }
         l.pieces = l.pieces + 1
+        try! utf8::push_bytes{ b = &l.b, bytes }
     }
-    #write
-    fn text { mut l: Line, s: strlit } -> ! {
-        try count{ &l }
-        try! utf8::push{ b = &l.b, s = utf8::String{ bytes = s.bytes } }
-    }
-    #write
-    fn number { mut l: Line, n: i32 } -> ! {
-        try count{ &l }
-        try! utf8::push_i64{ b = &l.b, n }
-    }
-    #write
-    fn flag { v: bool, mut l: Line } {
-        try! utf8::push{ b = &l.b, s = if v { utf8::from_literal{ "yes" } } else { utf8::from_literal{ "no" } } }
+    fn line_fmt { mut l: Line, text: fmt::Writer(error(full)) } -> error(full)! {
+        return text{ put = put{ &l, _ } }
     }
 }
 
-fn emit { mut l: out::Line, w: &fn{ mut l: out::Line } -> ! } -> ! { return w{ &l } }
 fn main { mut io: Io } {
     let mut mem: [1024]u8
     let mut heap = arena::new{ buf = mem[..] }
     let mut line = out::line{ &heap, cap = 100 }
-    try! emit{ l = &line, w = @fmt("{} and {}", 4, false) }
+    try! out::line_fmt{ l = &line, text = @fmt("{} and {}", 4, false) }
     io::println{ &io, s = utf8::view{ b = line.b } }
+    let mut short = out::line{ &heap, cap = 2 }
+    match out::line_fmt{ l = &short, text = @fmt("{}{}{}", 1, 2, 3) } {
+        ok => {}
+        out::full => { io::print_fmt{ &io, text = @fmt("full after {}: {}\n", short.pieces, utf8::view{ b = short.b }.bytes) } }
+    }
 }
 
 //# stdout:
-//| 4 and no
+//| 4 and false
+//| full after 2: 12

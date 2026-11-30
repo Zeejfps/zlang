@@ -121,14 +121,14 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } 
     if code != 0 { return code }
 
     let seconds = @as(f64, report.ticks) / @as(f64, sdl::counter_frequency{ &sdl })
-    _ = @fmt(&io, "\nscripts: {} found, {} distinct run, {} failed to load\n", report.files, report.unique, report.failed)
+    io::print_fmt{ &io, text = @fmt("\nscripts: {} found, {} distinct run, {} failed to load\n", report.files, report.unique, report.failed) }
     summary{ &io, what = "script runs", t = report.scripts }
     summary{ &io, what = "action runs", t = report.actions }
-    _ = @fmt(&io, "dropped actions (over --actions): {}\n", stub.dropped)
-    _ = @fmt(&io, "routine calls: {}\n", stub.calls)
+    io::print_fmt{ &io, text = @fmt("dropped actions (over --actions): {}\n", stub.dropped) }
+    io::print_fmt{ &io, text = @fmt("routine calls: {}\n", stub.calls) }
     let rate = if seconds > 0.0 { @as(f64, vm.total) / seconds / 1000000.0 } else { 0.0 }
-    _ = @fmt(&io, "instructions: {} in {} ms: {} million instructions per second\n",
-        vm.total, @as(u64, seconds * 1000.0), @as(u64, rate * 10.0) / 10)
+    io::print_fmt{ &io, text = @fmt("instructions: {} in {} ms: {} million instructions per second\n",
+        vm.total, @as(u64, seconds * 1000.0), @as(u64, rate * 10.0) / 10) }
     io::flush{ &io }
     return if report.scripts.vm + report.actions.vm > 0 { 1 } else { 0 }
 }
@@ -185,7 +185,7 @@ fn from_paths {
             continue
         }
         let names = fs::list{ &fs, heap = &keep, realloc = arena::alloc, path = p } iferr err{ error } {
-            _ = @fmt(&io, "ncsrun: {}: {}\n", p, error)
+            io::print_fmt{ &io, text = @fmt("ncsrun: {}: {}\n", p, error) }
             return 1
         }
         let mut k: usize = 0
@@ -208,7 +208,7 @@ fn from_file {
     arena::reset{ heap = &work }
     report.files = report.files + 1
     let bytes = fs::read_all{ &fs, heap = &work, realloc = arena::alloc, path } iferr err{ error } {
-        _ = @fmt(&io, "{}: {}\n", path, error)
+        io::print_fmt{ &io, text = @fmt("{}: {}\n", path, error) }
         report.failed = report.failed + 1
         return
     }
@@ -228,7 +228,7 @@ fn from_situation {
     report.files = report.files + 1
     let name = script_name{ path }
     load_situation{ &io, &fs, &sdl, &vm, &work, &report, &stub, opts, path, name } iferr err{ error } {
-        _ = @fmt(&io, "{}: {}\n", path, error)
+        io::print_fmt{ &io, text = @fmt("{}: {}\n", path, error) }
         report.failed = report.failed + 1
     }
 }
@@ -281,7 +281,7 @@ fn load_situation {
         k = k + 1
     }
     report.unique = report.unique + 1
-    if opts.verbose { _ = @fmt(&io, "{}: {} cells, BP {}, resuming at {}\n", name, n, bp, ip) }
+    if opts.verbose { io::print_fmt{ &io, text = @fmt("{}: {} cells, BP {}, resuming at {}\n", name, n, bp, ip) } }
     let mut line: [512]u8
     let t0 = sdl::counter{ &sdl }
     let done = nwvm::resume{ &vm, situation = s, self = nwstub::SELF, engine = nwstub::call{ &stub, _ } }
@@ -310,7 +310,7 @@ fn from_game {
 } -> i32 {
     let mut h = heap::new{ &mem }
     let mut rm = res::open{ &fs, heap = &h, game = opts.game } iferr err{ error } {
-        _ = @fmt(&io, "ncsrun: can't open the game at {}: {}\n", opts.game, error)
+        io::print_fmt{ &io, text = @fmt("ncsrun: can't open the game at {}: {}\n", opts.game, error) }
         return 1
     }
     defer res::close{ &fs, &rm }
@@ -320,7 +320,7 @@ fn from_game {
     // <m>.mod.
     from_search{ &io, &fs, &sdl, &vm, &work, &report, &seen, &h, rm, &stub, opts, module = false } iferr { return out_of_memory{ &io } }
     let names = fs::list{ &fs, heap = &keep, realloc = arena::alloc, path = rm.dirs.modules } iferr err{ error } {
-        _ = @fmt(&io, "ncsrun: {}: {}\n", rm.dirs.modules, error)
+        io::print_fmt{ &io, text = @fmt("ncsrun: {}: {}\n", rm.dirs.modules, error) }
         return 1
     }
     let mut k: usize = 0
@@ -333,7 +333,7 @@ fn from_game {
         // modules/ lists each module up to three times (.rim, _s.rim, .mod): mount it once.
         if k >= 2 and same_module{ a = names[k - 2], b = module } { continue }
         res::mount_module{ &fs, &rm, name = module, save = "" } iferr err{ error } {
-            _ = @fmt(&io, "ncsrun: can't mount module {}: {}\n", module, error)
+            io::print_fmt{ &io, text = @fmt("ncsrun: can't mount module {}: {}\n", module, error) }
             continue
         }
         from_search{ &io, &fs, &sdl, &vm, &work, &report, &seen, &h, rm, &stub, opts, module = true } iferr { return out_of_memory{ &io } }
@@ -378,7 +378,7 @@ fn from_search {
         nwstub::clear{ &stub }
         arena::reset{ heap = &work }
         let bytes = res::read{ &fs, rm, loc = f.loc, realloc = arena::alloc, heap = &work } iferr err{ error } {
-            _ = @fmt(&io, "{}.ncs: {}\n", resref::bytes{ r = &f.name }, error)
+            io::print_fmt{ &io, text = @fmt("{}.ncs: {}\n", resref::bytes{ r = &f.name }, error) }
             report.failed = report.failed + 1
             continue
         }
@@ -397,13 +397,13 @@ fn run_script {
     mut stub: nwstub::Stub, opts: Options, name: []u8, bytes: []u8,
 } {
     let loaded = nwvm::load(arena::Arena){ realloc = arena::alloc, heap = &work, name, bytes } iferr err{ error } {
-        _ = @fmt(&io, "{}: {}\n", name, error)
+        io::print_fmt{ &io, text = @fmt("{}: {}\n", name, error) }
         report.failed = report.failed + 1
         return
     }
     // On the work arena, not the stack: the VM keeps the program after this returns.
     let program = alloc::new(nwvm::Program, arena::Arena){ realloc = arena::alloc, heap = &work, value = loaded } iferr {
-        _ = @fmt(&io, "{}: out of memory\n", name)
+        io::print_fmt{ &io, text = @fmt("{}: out of memory\n", name) }
         report.failed = report.failed + 1
         return
     }
@@ -413,7 +413,7 @@ fn run_script {
     while r < opts.repeat {
         r = r + 1
         nwstub::clear{ &stub }
-        if opts.verbose { _ = @fmt(&io, "{}:\n", name) }
+        if opts.verbose { io::print_fmt{ &io, text = @fmt("{}:\n", name) } }
         let t0 = sdl::counter{ &sdl }
         let ran = nwvm::run{ &vm, program, self = nwstub::SELF, engine = nwstub::call{ &stub, _ } }
         report.ticks = report.ticks + (sdl::counter{ &sdl } - t0)
@@ -424,7 +424,7 @@ fn run_script {
         // The actions it handed on, and theirs, oldest first.
         while true {
             let s = nwstub::next_action{ &stub } ifnull { break }
-            if opts.verbose { _ = @fmt(&io, "  action at {:08x}:\n", s.program.at[s.resume]) }
+            if opts.verbose { io::print_fmt{ &io, text = @fmt("  action at {:08x}:\n", s.program.at[s.resume]) } }
             let t1 = sdl::counter{ &sdl }
             let done = nwvm::resume{ &vm, situation = s, self = nwstub::SELF, engine = nwstub::call{ &stub, _ } }
             report.ticks = report.ticks + (sdl::counter{ &sdl } - t1)
@@ -450,7 +450,7 @@ fn tally { mut io: Io, mut t: Tally, mut shown: Tally, vm: nwvm::Vm, ok: bool, o
     t.runs = t.runs + 1
     if ok {
         t.ok = t.ok + 1
-        if opts.verbose { _ = @fmt(&io, "  ended normally\n") }
+        if opts.verbose { io::print_fmt{ &io, text = @fmt("  ended normally\n") } }
         return
     }
     let f = vm.fault
@@ -471,7 +471,7 @@ fn tally { mut io: Io, mut t: Tally, mut shown: Tally, vm: nwvm::Vm, ok: bool, o
     }
     if print {
         let text = nwvm::describe{ f, into = line }
-        _ = @fmt(&io, "  fault: {}\n", text)
+        io::print_fmt{ &io, text = @fmt("  fault: {}\n", text) }
     }
 }
 
@@ -479,21 +479,21 @@ fn tally { mut io: Io, mut t: Tally, mut shown: Tally, vm: nwvm::Vm, ok: bool, o
 // action, then `ok` and the int the run left (or `none`), or `fault` and the fault's kind.
 fn result { mut io: Io, name: []u8, what: []u8, vm: nwvm::Vm, ok: bool, value: ?i32 } {
     if not ok {
-        _ = @fmt(&io, "RESULT\t{}\t{}\tfault\t{}\n", name, what, nwvm::kind_id{ kind = vm.fault.kind })
+        io::print_fmt{ &io, text = @fmt("RESULT\t{}\t{}\tfault\t{}\n", name, what, nwvm::kind_id{ kind = vm.fault.kind }) }
     } else if value != null {
-        _ = @fmt(&io, "RESULT\t{}\t{}\tok\t{}\n", name, what, value)
+        io::print_fmt{ &io, text = @fmt("RESULT\t{}\t{}\tok\t{}\n", name, what, value) }
     } else {
-        _ = @fmt(&io, "RESULT\t{}\t{}\tok\tnone\n", name, what)
+        io::print_fmt{ &io, text = @fmt("RESULT\t{}\t{}\tok\tnone\n", name, what) }
     }
 }
 
 fn summary { mut io: Io, what: []u8, t: Tally } {
-    _ = @fmt(&io, "{}: {}: ended normally {}, VM faults {}, routine faults {}, out of budget {}\n",
-        what, t.runs, t.ok, t.vm, t.routine, t.budget)
+    io::print_fmt{ &io, text = @fmt("{}: {}: ended normally {}, VM faults {}, routine faults {}, out of budget {}\n",
+        what, t.runs, t.ok, t.vm, t.routine, t.budget) }
     let mut k: usize = 0
     while k < t.kinds.len {
         if t.kinds[k] > 0 {
-            _ = @fmt(&io, "    {}: {}\n", nwvm::kind_name{ kind = @as(nwvm::FaultKind, @as(u8, k)) }, t.kinds[k])
+            io::print_fmt{ &io, text = @fmt("    {}: {}\n", nwvm::kind_name{ kind = @as(nwvm::FaultKind, @as(u8, k)) }, t.kinds[k]) }
         }
         k = k + 1
     }
@@ -537,25 +537,4 @@ fn usage { mut io: Io } -> i32 {
 fn out_of_memory { mut io: Io } -> i32 {
     io::eprintln{ &io, s = utf8::from_literal{ "ncsrun: out of memory" } }
     return 1
-}
-
-namespace out {
-    #write
-    fn put_text { mut io: Io, s: strlit } { io::write{ &io, to = io::Stream::out, bytes = s.bytes } }
-    #write
-    fn put_bytes { mut io: Io, b: []u8 } { io::write{ &io, to = io::Stream::out, bytes = b } }
-    #write
-    fn put_mut_bytes { mut io: Io, b: []mut u8 } { io::write{ &io, to = io::Stream::out, bytes = b } }
-    #write
-    fn put_i32 { mut io: Io, n: i32 } { io::print_i64{ &io, n } }
-    #write
-    fn put_i64 { mut io: Io, n: i64 } { io::print_i64{ &io, n } }
-    #write
-    fn put_u32 { mut io: Io, n: u32 } { io::print_u64{ &io, n } }
-    #write
-    fn put_u64 { mut io: Io, n: u64 } { io::print_u64{ &io, n } }
-    #write
-    fn put_usize { mut io: Io, n: usize } { io::print_u64{ &io, n } }
-    #write
-    fn put_f64 { mut io: Io, n: f64 } { io::print_f64{ &io, n } }
 }

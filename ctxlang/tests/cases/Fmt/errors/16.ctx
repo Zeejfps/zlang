@@ -1,0 +1,9 @@
+// A struct of one field that the language writes, as a utf8::String is, has that field as its
+// safe fix (§13, Formatting, rule 7).
+
+use std::{Io, io, utf8}
+
+fn main { mut io: Io } {
+    let name = utf8::from_literal{ "ann" }
+    io::print_fmt{ &io, text = @fmt("hi {}\n", name) }  //~ error at 48: @fmt doesn't write a std::utf8::String itself, and it holds one field, `bytes`, which it does: write `name.bytes`, or name a writer of it, or write `{:?}` for its derived text
+}

@@ -1,6 +1,6 @@
 // The bench's events: clicking slots, choosing crystals, Assemble and Cancel.
 
-use std::{list, slice}
+use std::{list, slice, io}
 
 namespace ups {
     // One GUI event of this frame; true when it belonged to the bench.
@@ -15,7 +15,7 @@ namespace ups {
             if ask == ASK_REEQUIP and a == msgbox::Answer::cancel {
                 // Undo the install the question was about.
                 remove_row{ &s, row = @as(usize, row) }
-                fill_bench{ &s, &g, &w, &dev } iferr err{ error } { _ = @fmt(&w.io, "kotor: upgrade bench: {}\n", error) }
+                fill_bench{ &s, &g, &w, &dev } iferr err{ error } { io::print_fmt{ io = &w.io, text = @fmt("kotor: upgrade bench: {}\n", error) } }
             }
             return true
         }
@@ -25,11 +25,11 @@ namespace ups {
         let top = if s.mode == MODE_BENCH { s.bench } else if s.mode == MODE_ITEMS { s.list } else { s.sel }
         if ev.panel != top { return true }
         if s.mode == MODE_BENCH {
-            bench_event{ &s, &g, &w, &dev, ev } iferr err{ error } { _ = @fmt(&w.io, "kotor: upgrade bench: {}\n", error) }
+            bench_event{ &s, &g, &w, &dev, ev } iferr err{ error } { io::print_fmt{ io = &w.io, text = @fmt("kotor: upgrade bench: {}\n", error) } }
         } else if s.mode == MODE_ITEMS {
-            items_event{ &s, &g, &w, &dev, ev } iferr err{ error } { _ = @fmt(&w.io, "kotor: upgrade bench: {}\n", error) }
+            items_event{ &s, &g, &w, &dev, ev } iferr err{ error } { io::print_fmt{ io = &w.io, text = @fmt("kotor: upgrade bench: {}\n", error) } }
         } else {
-            categories_event{ &s, &g, &w, &dev, ev } iferr err{ error } { _ = @fmt(&w.io, "kotor: upgrade bench: {}\n", error) }
+            categories_event{ &s, &g, &w, &dev, ev } iferr err{ error } { io::print_fmt{ io = &w.io, text = @fmt("kotor: upgrade bench: {}\n", error) } }
         }
         return true
     }
@@ -182,7 +182,7 @@ namespace ups {
         s.item = fresh
         if w.log.actions {
             let o = world::object{ w = &w, id = fresh } ifnull { return }
-            _ = @fmt(&w.io, "upgrade bench: the saber is now {}\n", o.tag)
+            io::print_fmt{ io = &w.io, text = @fmt("upgrade bench: the saber is now {}\n", o.tag) }
         }
     }
 
@@ -193,7 +193,7 @@ namespace ups {
     fn leave_bench { mut s: State, mut g: gui::Gui, mut w: world::World, mut dev: gpu::Device, assemble: bool } -> ! {
         if w.log.actions {
             let how = if assemble { "assembled" } else { "cancelled" }
-            _ = @fmt(&w.io, "upgrade bench: {} {}, upgrades {} (were {})\n", items::name_of{ w = &w, id = s.item }, how, if assemble { s.bits } else { s.orig_bits }, s.orig_bits)
+            io::print_fmt{ io = &w.io, text = @fmt("upgrade bench: {} {}, upgrades {} (were {})\n", items::name_of{ w = &w, id = s.item }, how, if assemble { s.bits } else { s.orig_bits }, s.orig_bits) }
         }
         if assemble {
             settle{ &s, &g, &w }

@@ -4,7 +4,7 @@
 // requested size, not its padding; a block freed through another Heap leaves them; and 8
 // threads allocating, resizing and freeing at once leave them where they started.
 
-use std::{Io, Mem, Threads, heap, slice, thread}
+use std::{Io, Mem, Threads, heap, slice, thread, io}
 
 // Takes and frees blocks of sizes and alignments from `seed`, through a Heap of its own, and
 // leaves nothing behind.
@@ -25,7 +25,7 @@ fn churn { mut mem: Mem, seed: u64 } -> u64 {
 
 fn show { mut io: Io, mem: Mem, start: heap::Live, what: strlit } {
     let now = heap::count_live{ mem }
-    _ = @fmt(&io, "{}: {} bytes, {} blocks\n", what, now.bytes - start.bytes, now.blocks - start.blocks)
+    io::print_fmt{ &io, text = @fmt("{}: {} bytes, {} blocks\n", what, now.bytes - start.bytes, now.blocks - start.blocks) }
 }
 
 fn main { mut io: Io, mut threads: Threads } -> ! {
@@ -34,7 +34,7 @@ fn main { mut io: Io, mut threads: Threads } -> ! {
     let a = heap::alloc{ heap = &h, mem = slice::empty(u8){}, new = 100, align = 8 } ifnull slice::empty(u8){}
     show{ &io, mem = threads, start, what = "allocated 100" }
     let peak = heap::count_live{ mem = threads }.peak
-    _ = @fmt(&io, "peak covers it: {}\n", peak >= start.bytes + 100)
+    io::print_fmt{ &io, text = @fmt("peak covers it: {}\n", peak >= start.bytes + 100) }
     let b = heap::alloc{ heap = &h, mem = a, new = 250, align = 8 } ifnull slice::empty(u8){}
     show{ &io, mem = threads, start, what = "grown to 250" }
     let c = heap::alloc{ heap = &h, mem = b, new = 40, align = 8 } ifnull slice::empty(u8){}
@@ -43,7 +43,7 @@ fn main { mut io: Io, mut threads: Threads } -> ! {
     show{ &io, mem = threads, start, what = "and 100 aligned to 4096" }
     let bigger = heap::alloc{ heap = &h, mem = big, new = 300, align = 4096 } ifnull slice::empty(u8){}
     show{ &io, mem = threads, start, what = "grown to 300" }
-    _ = @fmt(&io, "peak no lower: {}\n", heap::count_live{ mem = threads }.peak >= start.bytes + 340)
+    io::print_fmt{ &io, text = @fmt("peak no lower: {}\n", heap::count_live{ mem = threads }.peak >= start.bytes + 340) }
 
     // Freed through another Heap, as any Heap may.
     let mut other = heap::new{ mem = &threads }
@@ -59,7 +59,7 @@ fn main { mut io: Io, mut threads: Threads } -> ! {
     for i in 0..8 { try thread::spawn{ &threads, handle = &hs[i], run = churn{ mem = &threads, seed = @as(u64, i) * 7919 + 1, _ } } }
     let mut failed: u64 = 0
     for i in 0..8 { failed = failed + thread::join{ &threads, handle = &hs[i] } }
-    _ = @fmt(&io, "threads failed: {}\n", failed)
+    io::print_fmt{ &io, text = @fmt("threads failed: {}\n", failed) }
     show{ &io, mem = threads, start, what = "after 8 threads" }
 }
 

@@ -7,7 +7,7 @@
 //   FRAME ui fspawn TEMPLATE TAG DIST [DEG]  a creature from the blueprint, tagged TAG, DIST metres from the leader, DEG degrees left of its facing
 //   FRAME ui feat ROW[,ROW...]              the leader gains these feats
 
-use std::math as libm
+use std::{math as libm, io}
 
 namespace test_force {
     fn run { mut ui: ingame::Ingame, mut w: world::World, mut dev: gpu::Device, cmd: []u8, args: []u8 } -> bool {
@@ -51,20 +51,20 @@ namespace test_force {
             let tag = text::next_word{ &words } ifnull ""
             let id = if tag.len == 0 { party::leader{ w = &w } } else { world::object_by_tag{ w = &w, tag, nth = 0 } }
             let f = hud::ruled_of{ w = &w, id } ifnull {
-                _ = @fmt(&w.io, "rules: {} has no rules creature\n", id)
+                io::print_fmt{ io = &w.io, text = @fmt("rules: {} has no rules creature\n", id) }
                 return true
             }
-            _ = @fmt(&w.io, "rules {}: race {} classes {}/{} {}/{} abil {} {} {} {} {} {} fp {}/{} (temp {}) dc {} caster level {} fr {} ac {} fort {} ref {} will {}\n",
+            io::print_fmt{ io = &w.io, text = @fmt("rules {}: race {} classes {}/{} {}/{} abil {} {} {} {} {} {} fp {}/{} (temp {}) dc {} caster level {} fr {} ac {} fort {} ref {} will {}\n",
                 id, f.c.race, f.c.classes[0].class, f.c.classes[0].level, f.c.classes[1].class, f.c.classes[1].level,
                 f.c.stats.abil[0], f.c.stats.abil[1], f.c.stats.abil[2], f.c.stats.abil[3], f.c.stats.abil[4], f.c.stats.abil[5],
                 f.c.fp, f.c.stats.max_fp, f.c.temp_fp, rules::force_power_dc{ c = &f.c },
                 rules::caster_level{ tables = w.rules, c = &f.c, spell = 23, override_level = -1, from_class = true },
-                f.c.stats.force_resistance, f.c.stats.speed_factor, f.c.stats.save_base[0], f.c.stats.save_base[1], f.c.stats.save_base[2])
+                f.c.stats.force_resistance, f.c.stats.speed_factor, f.c.stats.save_base[0], f.c.stats.save_base[1], f.c.stats.save_base[2]) }
             let o = world::object{ w = &w, id } ifnull { return true }
-            _ = @fmt(&w.io, "  state {} ai_mask {} commandable {} hp {}/{} effects {} anim {} gear {}\n", f.c.stats.state, f.c.stats.ai_mask, o.commandable, o.hp, o.hp_max, f.c.nfx, o.animation, rules::equipped_type_mask{ tables = w.rules, c = &f.c })
+            io::print_fmt{ io = &w.io, text = @fmt("  state {} ai_mask {} commandable {} hp {}/{} effects {} anim {} gear {}\n", f.c.stats.state, f.c.stats.ai_mask, o.commandable, o.hp, o.hp_max, f.c.nfx, o.animation, rules::equipped_type_mask{ tables = w.rules, c = &f.c }) }
             // Alignment: 0 dark .. 100 light, the rules' value and the engine's copy (scripts read one, the sheet the other).
             let c = obj::creature{ o } ifnull { return true }
-            _ = @fmt(&w.io, "  align {} (engine copy {}) xp {}\n", f.c.good_evil, c.good_evil, f.c.xp)
+            io::print_fmt{ io = &w.io, text = @fmt("  align {} (engine copy {}) xp {}\n", f.c.good_evil, c.good_evil, f.c.xp) }
             return true
         }
         if ci::eq{ a = cmd, b = "play" } {
@@ -83,7 +83,7 @@ namespace test_force {
             let tag = text::next_word{ &words } ifnull { return true }
             let p = gui::find_panel{ g = &ui.gui, id = ui.hud.panel } ifnull { return true }
             let c = gui::find_control{ g = &ui.gui, panel = ui.hud.panel, tag } ifnull {
-                _ = @fmt(&w.io, "fclick: no control {}\n", tag)
+                io::print_fmt{ io = &w.io, text = @fmt("fclick: no control {}\n", tag) }
                 return true
             }
             let x = p.sx + c.x + c.w / 2
@@ -91,7 +91,7 @@ namespace test_force {
             ingame::send{ &ui, &w, &dev, ev = sdl::Event::mouse_motion{ x, y, dx = 0, dy = 0, buttons = 0 } }
             ingame::send{ &ui, &w, &dev, ev = sdl::Event::mouse_button{ down = true, button = sdl::BUTTON_LEFT, clicks = 1, x, y } }
             ingame::send{ &ui, &w, &dev, ev = sdl::Event::mouse_button{ down = false, button = sdl::BUTTON_LEFT, clicks = 1, x, y } }
-            _ = @fmt(&w.io, "fclick: {} at {} {}\n", tag, x, y)
+            io::print_fmt{ io = &w.io, text = @fmt("fclick: {} at {} {}\n", tag, x, y) }
             return true
         }
         if ci::eq{ a = cmd, b = "feat" } {
@@ -131,13 +131,13 @@ namespace test_force {
         c.good_evil = @as(u32, f.c.good_evil)
         let first = rules::take_first_level{ tables = w.rules, c = &f.c, class }
         if not first.ok {
-            _ = @fmt(&w.io, "jedi: the first level in class {} was refused\n", class)
+            io::print_fmt{ io = &w.io, text = @fmt("jedi: the first level in class {} was refused\n", class) }
             return
         }
         if level > 1 {
             f.c.xp = rules::xp_to_reach_level{ tables = w.rules, level }
             let res = rules::auto_level_up{ tables = w.rules, c = &f.c, alive = true }
-            _ = @fmt(&w.io, "jedi: {} levels more\n", res.levels)
+            io::print_fmt{ io = &w.io, text = @fmt("jedi: {} levels more\n", res.levels) }
         }
         // The engine's own copies of what the rules hold.
         c.xp = @as(u32, f.c.xp)
@@ -201,12 +201,12 @@ namespace test_force {
         let at = math::vec3::add_scaled{ a = lo.position, b = dir, s = dist }
         let face = math::vec3::negate{ v = lo.orientation }
         let id = tmpl::spawn{ &w, kind = obj::Kind::creature, template, position = at, orientation = face } iferr {
-            _ = @fmt(&w.io, "spawn: no creature {}\n", template)
+            io::print_fmt{ io = &w.io, text = @fmt("spawn: no creature {}\n", template) }
             return
         }
         let o = world::object{ w = &w, id } ifnull { return }
         world::set_tag{ &w, o, tag } iferr {}
         movement::place{ &w, id, at }
-        _ = @fmt(&w.io, "spawn: {} as {} at {} {} {}\n", template, id, at.x, at.y, at.z)
+        io::print_fmt{ io = &w.io, text = @fmt("spawn: {} as {} at {} {} {}\n", template, id, at.x, at.y, at.z) }
     }
 }

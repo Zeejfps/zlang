@@ -23,7 +23,7 @@
 // The walkable set is surfacemat.2da's `walk` column as bwm.md section 8 gives it; the library
 // leaves the table to the engine.
 
-use std::{Fs, Io, alloc, arena, ascii, fmt, fs, io, slice, utf8}
+use std::{Fs, Io, alloc, arena, ascii, fmt, fs, io, slice}
 
 namespace walkcheck {
     error bad_manifest{ line: u32 }
@@ -347,7 +347,7 @@ namespace walkcheck {
         if not slice::eq_bytes{ a = e.container, b = "models.bif" } { add{ &t, c = Class::outside_models_bif, entry, a = 0, b = 0 } }
         let w = bwm::parse{ realloc = arena::alloc, &heap, bytes } iferr err{ error } {
             add{ &t, c = Class::parse_failed, entry, a = 0, b = 0 }
-            _ = @fmt(&con, "parse failed: {}/{}.{}: {}\n", e.container, e.resref, e.ext, error)
+            print_fmt{ c = &con, text = @fmt("parse failed: {}/{}.{}: {}\n", e.container, e.resref, e.ext, error) }
             return
         }
         s.parsed = s.parsed + 1
@@ -1061,17 +1061,17 @@ namespace walkcheck {
     }
 
     fn report_counts { mut con: Con, mut s: Summary, t: Tally, entries: []Entry, from: strlit } {
-        _ = @fmt(&con, "walkcheck: {} walkmeshes from {} (wok {}, pwk {}, dwk {}), {} parsed\n", s.files, from, s.kinds[0], s.kinds[1], s.kinds[2], s.parsed)
-        _ = @fmt(&con, "  empty (no vertices): wok {}, pwk {}, dwk {}\n", s.empty[0], s.empty[1], s.empty[2])
-        _ = @fmt(&con, "  faces {} (walkable, in WOKs: {}), stored AABB nodes {}\n", s.faces, s.walkable_faces, s.stored_nodes)
-        _ = @fmt(&con, "  perimeter edges {} ({} with a transition), loops {}\n", s.perimeter_edges, s.transitions, s.loops)
-        _ = @fmt(&con, "  queries: {} walkable-face centroids, {} rays down, {} PWK/DWK placed\n", s.samples, s.rays, s.placed)
-        _ = @fmt(&con, "  damaged copies: {} parsed without a panic, {} rejected with an error, {} queried and placed\n",
-            s.damaged, s.damaged_rejected, s.damaged - s.damaged_rejected)
+        print_fmt{ c = &con, text = @fmt("walkcheck: {} walkmeshes from {} (wok {}, pwk {}, dwk {}), {} parsed\n", s.files, from, s.kinds[0], s.kinds[1], s.kinds[2], s.parsed) }
+        print_fmt{ c = &con, text = @fmt("  empty (no vertices): wok {}, pwk {}, dwk {}\n", s.empty[0], s.empty[1], s.empty[2]) }
+        print_fmt{ c = &con, text = @fmt("  faces {} (walkable, in WOKs: {}), stored AABB nodes {}\n", s.faces, s.walkable_faces, s.stored_nodes) }
+        print_fmt{ c = &con, text = @fmt("  perimeter edges {} ({} with a transition), loops {}\n", s.perimeter_edges, s.transitions, s.loops) }
+        print_fmt{ c = &con, text = @fmt("  queries: {} walkable-face centroids, {} rays down, {} PWK/DWK placed\n", s.samples, s.rays, s.placed) }
+        print_fmt{ c = &con, text = @fmt("  damaged copies: {} parsed without a panic, {} rejected with an error, {} queried and placed\n",
+            s.damaged, s.damaged_rejected, s.damaged - s.damaged_rejected) }
         let mut pass: u32 = 0
         while pass < 2 {
             let failures = pass == 0
-            if failures { _ = @fmt(&con, "\n== failure classes (count, bwm.md's count)\n") } else { _ = @fmt(&con, "\n== tallies (count, bwm.md's count)\n") }
+            if failures { print_fmt{ c = &con, text = @fmt("\n== failure classes (count, bwm.md's count)\n") } } else { print_fmt{ c = &con, text = @fmt("\n== tallies (count, bwm.md's count)\n") } }
             let mut i: usize = 0
             while i < CLASS_COUNT {
                 let info = describe{ c = @as(Class, @as(u32, i)) }
@@ -1080,76 +1080,34 @@ namespace walkcheck {
                     let differs = info.expect >= 0 and @as(i64, n) != info.expect
                     if differs { s.surprises = s.surprises + 1 }
                     let tag = if differs { "DIFF" } else { "    " }
-                    _ = @fmt(&con, "{} {:>8} {}", tag, n, info.text)
-                    if info.expect >= 0 { _ = @fmt(&con, " (bwm.md: {})", info.expect) }
+                    print_fmt{ c = &con, text = @fmt("{} {:>8} {}", tag, n, info.text) }
+                    if info.expect >= 0 { print_fmt{ c = &con, text = @fmt(" (bwm.md: {})", info.expect) } }
                     if t.seen[i] {
                         let ex = t.examples[i]
                         let e = entries[ex.entry]
-                        _ = @fmt(&con, "   e.g. {}/{}.{}", e.container, e.resref, e.ext)
-                        if info.a.len > 0 { _ = @fmt(&con, " {} {}", info.a, ex.a) }
-                        if info.b.len > 0 { _ = @fmt(&con, " {} {}", info.b, ex.b) }
+                        print_fmt{ c = &con, text = @fmt("   e.g. {}/{}.{}", e.container, e.resref, e.ext) }
+                        if info.a.len > 0 { print_fmt{ c = &con, text = @fmt(" {} {}", info.a, ex.a) } }
+                        if info.b.len > 0 { print_fmt{ c = &con, text = @fmt(" {} {}", info.b, ex.b) } }
                     }
-                    _ = @fmt(&con, "\n")
+                    print_fmt{ c = &con, text = @fmt("\n") }
                 }
                 i = i + 1
             }
             pass = pass + 1
         }
         if s.surprises == 0 {
-            _ = @fmt(&con, "\nwalkcheck: every count is bwm.md's\n")
+            print_fmt{ c = &con, text = @fmt("\nwalkcheck: every count is bwm.md's\n") }
         } else {
-            _ = @fmt(&con, "\nwalkcheck: {} counts differ from bwm.md\n", s.surprises)
+            print_fmt{ c = &con, text = @fmt("\nwalkcheck: {} counts differ from bwm.md\n", s.surprises) }
         }
     }
 
-    // ---- @fmt into standard output, through a sink of our own so that a program that also
-    // writes to Io directly (as tools do, with writers of their own) has no two writers for one
-    // type (spec 13, Formatting).
+    // ---- the console the checks print to: standard output, through print_fmt
 
     struct Con { io: Io }
 
-    #write
-    fn put_text { mut c: Con, s: strlit } { io::write{ io = &c.io, to = io::Stream::out, bytes = s.bytes } }
-    #write
-    fn put_bytes { mut c: Con, b: []u8 } { io::write{ io = &c.io, to = io::Stream::out, bytes = b } }
-    #write
-    fn put_string { mut c: Con, s: utf8::String } { io::write{ io = &c.io, to = io::Stream::out, bytes = s.bytes } }
-    #write
-    fn put_bool { mut c: Con, b: bool } { io::print_bool{ io = &c.io, n = b } }
-    #write
-    fn put_i32 { mut c: Con, n: i32 } { io::print_i64{ io = &c.io, n } }
-    #write
-    fn put_i64 { mut c: Con, n: i64 } { io::print_i64{ io = &c.io, n } }
-    #write
-    fn put_u32 { mut c: Con, n: u32 } { io::print_u64{ io = &c.io, n } }
-    #write
-    fn put_u64 { mut c: Con, n: u64 } { io::print_u64{ io = &c.io, n } }
-    #write
-    fn put_usize { mut c: Con, n: usize } { io::print_u64{ io = &c.io, n } }
-    #write
-    fn put_f32 { mut c: Con, n: f32 } { io::print_f32{ io = &c.io, n } }
-    #write
-    fn put_f64 { mut c: Con, n: f64 } { io::print_f64{ io = &c.io, n } }
-    // A hole with a spec, as `{:>8}`.
-    #write
-    fn put_spec_uint { mut c: Con, v: fmt::Uint } {
-        let mut buf: [fmt::LONGEST]u8
-        io::write{ io = &c.io, to = io::Stream::out, bytes = fmt::format_uint{ v, into = buf[..] } }
-    }
-    #write
-    fn put_table { mut c: Con, t: bwm::Table } {
-        let name = match t {
-            header => { "header" }
-            vertices => { "vertices" }
-            faces => { "faces" }
-            materials => { "materials" }
-            normals => { "normals" }
-            distances => { "distances" }
-            nodes => { "nodes" }
-            adjacency => { "adjacency" }
-            perimeter => { "perimeter" }
-            loops => { "loops" }
-        }
-        io::write{ io = &c.io, to = io::Stream::out, bytes = name }
+    // An @fmt's text to standard output, through the console (spec §13, Formatting).
+    fn print_fmt { mut c: Con, text: fmt::Writer(error()) } {
+        io::print_fmt{ io = &c.io, text }
     }
 }

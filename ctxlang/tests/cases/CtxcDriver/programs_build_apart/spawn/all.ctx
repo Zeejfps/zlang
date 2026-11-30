@@ -1,4 +1,4 @@
-use std::{Args, Io, Proc, arena, ascii, list, proc}
+use std::{Args, Io, Proc, arena, ascii, list, proc, io}
 
 // Starts `ctxc run .` (ctxc is args[0]) in each directory after it, all at once, then waits
 // for each in turn and prints `DIR: exit CODE, wrote TEXT`, TEXT being its standard output
@@ -11,7 +11,7 @@ fn main { mut io: Io, mut proc: Proc, args: Args } -> i32 {
     for i in 1..args.len {
         let argv: [3][]u8 = [args[0], "run", "."]
         let child = proc::spawn{ &proc, argv = argv[..], options = proc::Options{ dir = args[i], stdout = proc::Stdio::pipe, .. } } iferr {
-            _ = @fmt(&io, "{}: ctxc didn't start\n", args[i])
+            io::print_fmt{ &io, text = @fmt("{}: ctxc didn't start\n", args[i]) }
             return 1
         }
         try! list::push{ list = &running, item = child }
@@ -28,7 +28,7 @@ fn main { mut io: Io, mut proc: Proc, args: Args } -> i32 {
         }
         let code = proc::wait{ &proc, &child } iferr { -1 }
         while n > 0 and ascii::is_space{ c = text[n - 1] } { n = n - 1 }
-        _ = @fmt(&io, "{}: exit {}, wrote {}\n", args[i], code, text[..n])
+        io::print_fmt{ &io, text = @fmt("{}: exit {}, wrote {}\n", args[i], code, text[..n]) }
     }
     return 0
 }

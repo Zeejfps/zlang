@@ -4,28 +4,28 @@
 // `into` is head_too_large, at every size short of it; bytes that can't be in a head are
 // malformed at the offset where they would have gone.
 
-use std::{Io, http, slice}
+use std::{Io, http, slice, io}
 
 fn write_framing { mut io: Io, framing: http::Framing } {
     match framing {
-        none => { _ = @fmt(&io, "none") }
-        length{ n } => { _ = @fmt(&io, "length {}", n) }
-        chunked => { _ = @fmt(&io, "chunked") }
-        until_close => { _ = @fmt(&io, "until close") }
+        none => { io::print_fmt{ &io, text = @fmt("none") } }
+        length{ n } => { io::print_fmt{ &io, text = @fmt("length {}", n) } }
+        chunked => { io::print_fmt{ &io, text = @fmt("chunked") } }
+        until_close => { io::print_fmt{ &io, text = @fmt("until close") } }
     }
 }
 
 fn round_trip_request { mut io: Io, method: []u8, target: []u8, host: []u8, headers: []http::Header, framing: http::Framing, close: bool } {
     let mut buf: [512]u8
     let n = try! http::write_request_head{ into = buf[..], method, target, host, headers, framing, close }
-    _ = @fmt(&io, "{}", buf[..n])
+    io::print_fmt{ &io, text = @fmt("{}", buf[..n]) }
     let mut array: [8]http::Header
     let mut fields = array[..]
     let head = try! http::parse_request_head{ buffer = buf[..n], headers = &fields } ifnull { @panic("incomplete") }
     if head.size != n or not slice::eq_bytes{ a = head.method, b = method } or not slice::eq_bytes{ a = head.target, b = target } { @panic("read back differently") }
-    _ = @fmt(&io, "-> {} fields, ", head.headers.len)
+    io::print_fmt{ &io, text = @fmt("-> {} fields, ", head.headers.len) }
     write_framing{ &io, framing = http::frame_request{ head } }
-    _ = @fmt(&io, "\n")
+    io::print_fmt{ &io, text = @fmt("\n") }
     // Every shorter buffer is too small.
     for k in 0..n {
         if not (http::write_request_head{ into = buf[..k], method, target, host, headers, framing, close } is http::head_too_large) { @panic("fit in less") }
@@ -35,14 +35,14 @@ fn round_trip_request { mut io: Io, method: []u8, target: []u8, host: []u8, head
 fn round_trip_response { mut io: Io, status: u16, headers: []http::Header, framing: http::Framing, close: bool } {
     let mut buf: [512]u8
     let n = try! http::write_response_head{ into = buf[..], status, headers, framing, close }
-    _ = @fmt(&io, "{}", buf[..n])
+    io::print_fmt{ &io, text = @fmt("{}", buf[..n]) }
     let mut array: [8]http::Header
     let mut fields = array[..]
     let head = try! http::parse_response_head{ buffer = buf[..n], headers = &fields } ifnull { @panic("incomplete") }
     if head.size != n or head.status != status { @panic("read back differently") }
-    _ = @fmt(&io, "-> {} fields, ", head.headers.len)
+    io::print_fmt{ &io, text = @fmt("-> {} fields, ", head.headers.len) }
     write_framing{ &io, framing = http::frame_response{ head, method = "GET" } }
-    _ = @fmt(&io, "\n")
+    io::print_fmt{ &io, text = @fmt("\n") }
     for k in 0..n {
         if not (http::write_response_head{ into = buf[..k], status, headers, framing, close } is http::head_too_large) { @panic("fit in less") }
     }
@@ -51,9 +51,9 @@ fn round_trip_response { mut io: Io, status: u16, headers: []http::Header, frami
 fn refuse { mut io: Io, method: []u8, target: []u8, host: []u8, headers: []http::Header } {
     let mut buf: [512]u8
     match http::write_request_head{ into = buf[..], method, target, host, headers, framing = http::Framing::none, close = false } {
-        ok => { _ = @fmt(&io, "written\n") }
-        http::malformed{ at } => { _ = @fmt(&io, "malformed at {}\n", at) }
-        http::head_too_large => { _ = @fmt(&io, "too large\n") }
+        ok => { io::print_fmt{ &io, text = @fmt("written\n") } }
+        http::malformed{ at } => { io::print_fmt{ &io, text = @fmt("malformed at {}\n", at) } }
+        http::head_too_large => { io::print_fmt{ &io, text = @fmt("too large\n") } }
     }
 }
 

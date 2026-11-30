@@ -1,0 +1,25 @@
+// A writer whose holes hold no places stores nothing when a sink fn calls it, so what the
+// sink fn returns holds nothing of what the writer holds (§14, Escape check): `keep` returns
+// what `note_fmt` returns, while the writer holds the local `buf`.
+
+use std::{Io, fmt, io}
+
+struct Log { last: []u8, lines: u32 }
+fn note_fmt { mut log: Log, mut io: Io, text: fmt::Writer(error()) } -> []u8 {
+    io::print_fmt{ &io, text }
+    log.lines = log.lines + 1
+    return log.last
+}
+fn keep { mut log: Log, mut io: Io } -> []u8 {
+    let buf: [3]u8 = ['a', 'b', 'c']
+    return note_fmt{ &log, &io, text = @fmt("{} {}\n", buf[..], log.lines) }
+}
+fn main { mut io: Io } {
+    let mut log = Log{ last = "none", lines = 0 }
+    let last = keep{ &log, &io }
+    io::print_fmt{ &io, text = @fmt("{} {}\n", last, log.lines) }
+}
+
+//# stdout:
+//| abc 0
+//| none 1

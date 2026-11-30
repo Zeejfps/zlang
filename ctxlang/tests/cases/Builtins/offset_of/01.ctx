@@ -1,6 +1,6 @@
 // C's offsetof: a folded const, so it may be a const's value; an extern union's are 0.
 
-use std::Io
+use std::{Io, io}
 
 struct Event { kind: u32, time: u64, x: i16, y: i16, b: u8 }
 struct Pair(T) { a: u8, b: T }
@@ -9,9 +9,9 @@ const TIME: usize = @offset_of(Event, time)
 const SIZES: [2]usize = [@offset_of(Event, y), @offset_of(Pair(u64), b)]
 
 fn main { mut io: Io } {
-    _ = @fmt(&io, "{} {} {} {} {}\n", TIME, SIZES[0], SIZES[1], @offset_of(Event, b), @offset_of(Bits, f))
+    io::print_fmt{ &io, text = @fmt("{} {} {} {} {}\n", TIME, SIZES[0], SIZES[1], @offset_of(Event, b), @offset_of(Bits, f)) }
     let x = @offset_of(Pair(u16), b) + @size_of(Event)
-    _ = @fmt(&io, "{}\n", x)
+    io::print_fmt{ &io, text = @fmt("{}\n", x) }
 }
 
 //# stdout:

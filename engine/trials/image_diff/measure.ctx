@@ -17,7 +17,7 @@
 // --sharpness prints the mean luminance gradient (|dx| + |dy|) of each within the mask and A's
 // against B's, --min-sharpness RATIO limits it.
 
-use std::{Args, Fs, Io, alloc, heap}
+use std::{Args, Fs, Io, alloc, heap, io}
 
 // A pixel's luminance (0..255) in an 8-bit RGB(A) image.
 fn find_luma8 { data: []u8, stride: usize, p: usize } -> f64 {
@@ -65,7 +65,7 @@ fn run_flicker { mut io: Io, mut fs: Fs, mut heap: heap::Heap, args: Args } -> !
     }
     let paths = args[first..]
     if paths.len < 3 {
-        _ = @fmt(&io, "image_diff --flicker [--edges-from E.png] [--edge-step S] F1.png F2.png F3.png ...: at least 3 frames\n")
+        io::print_fmt{ &io, text = @fmt("image_diff --flicker [--edges-from E.png] [--edge-step S] F1.png F2.png F3.png ...: at least 3 frames\n") }
         return 2
     }
     let f0 = try load{ &fs, &heap, path = paths[0] }
@@ -79,7 +79,7 @@ fn run_flicker { mut io: Io, mut fs: Fs, mut heap: heap::Heap, args: Args } -> !
         defer png::free_decoded(heap::Heap){ realloc = heap::alloc, &heap, image = e }
         if e.width != w or e.height != h {
             png::free_decoded(heap::Heap){ realloc = heap::alloc, &heap, image = f0 }
-            _ = @fmt(&io, "image_diff: {} is not {}x{}: FAIL\n", path, w, h)
+            io::print_fmt{ &io, text = @fmt("image_diff: {} is not {}x{}: FAIL\n", path, w, h) }
             return 1
         }
         mark_luma_edges{ img = e, edge, step_at }
@@ -106,7 +106,7 @@ fn run_flicker { mut io: Io, mut fs: Fs, mut heap: heap::Heap, args: Args } -> !
         let f = try load{ &fs, &heap, path = paths[k] }
         defer png::free_decoded(heap::Heap){ realloc = heap::alloc, &heap, image = f }
         if f.width != w or f.height != h {
-            _ = @fmt(&io, "image_diff: {} is not {}x{}: FAIL\n", paths[k], w, h)
+            io::print_fmt{ &io, text = @fmt("image_diff: {} is not {}x{}: FAIL\n", paths[k], w, h) }
             return 1
         }
         let s = png::bytes_per_pixel{ format = f.format }
@@ -123,8 +123,8 @@ fn run_flicker { mut io: Io, mut fs: Fs, mut heap: heap::Heap, args: Args } -> !
     let steps = @as(f64, paths.len - 2)
     let edge_mean = edge_sum / @max(@as(f64, edge_count) * steps, 1.0)
     let all_mean = all_sum / @max(@as(f64, pixels) * steps, 1.0)
-    _ = @fmt(&io, "image_diff: flicker over {} frames: {} edge pixels ({:.2}%), mean second difference on edges {:.4}, everywhere {:.4}\n",
-        paths.len, edge_count, @as(f64, edge_count) * 100.0 / @as(f64, @max(pixels, 1)), edge_mean, all_mean)
+    io::print_fmt{ &io, text = @fmt("image_diff: flicker over {} frames: {} edge pixels ({:.2}%), mean second difference on edges {:.4}, everywhere {:.4}\n",
+        paths.len, edge_count, @as(f64, edge_count) * 100.0 / @as(f64, @max(pixels, 1)), edge_mean, all_mean) }
     return 0
 }
 
@@ -135,7 +135,7 @@ fn parse_count { s: []u8 } -> ?u32 {
 
 fn run_crop { mut io: Io, mut fs: Fs, mut heap: heap::Heap, args: Args } -> !i32 {
     if args.len < 8 {
-        _ = @fmt(&io, "image_diff --crop X Y W H SCALE OUT.png A.png [B.png ...]\n")
+        io::print_fmt{ &io, text = @fmt("image_diff --crop X Y W H SCALE OUT.png A.png [B.png ...]\n") }
         return 2
     }
     let x = parse_count{ s = args[1] } ifnull { return 2 }
@@ -173,7 +173,7 @@ fn run_crop { mut io: Io, mut fs: Fs, mut heap: heap::Heap, args: Args } -> !i32
         }
     }
     try png::save(heap::Heap){ &fs, realloc = heap::alloc, &heap, path = out_path, image = png::Image{ width = ow, height = oh, rgba = out }, alpha = false, bottom_up = false }
-    _ = @fmt(&io, "image_diff: wrote {} ({}x{})\n", out_path, ow, oh)
+    io::print_fmt{ &io, text = @fmt("image_diff: wrote {} ({}x{})\n", out_path, ow, oh) }
     return 0
 }
 

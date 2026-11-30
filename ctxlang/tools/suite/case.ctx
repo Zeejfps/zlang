@@ -373,8 +373,8 @@ namespace case {
                     if t.len > 0 and t[t.len - 1] == '\r' { t = t[..t.len - 1] }
                     if not starts_with{ s = t, prefix = "//|" } { break }
                     if t.len > 3 and t[3] != ' ' { problem{ &p, line, text = "a block's line is `//| ` and its text, or `//|` alone for an empty line" } }
-                    try! utf8::push_bytes{ b = &block, s = if t.len > 4 { t[4..] } else { "" } }
-                    try! utf8::push_bytes{ b = &block, s = "\n" }
+                    try! utf8::push_bytes{ b = &block, bytes = if t.len > 4 { t[4..] } else { "" } }
+                    try! utf8::push_bytes{ b = &block, bytes = "\n" }
                     lines = lines + 1
                     from = e + 1
                     line = line + 1

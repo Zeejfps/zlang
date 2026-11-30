@@ -306,6 +306,6 @@ namespace frontend {
     fn play_time { mut b: utf8::Builder(heap::Heap), seconds: u32 } -> ! {
         let h = seconds / 3600
         let m = (seconds / 60) % 60
-        try @fmt(&b, "{}h {}m", h, m)
+        try utf8::push_fmt{ &b, text = @fmt("{}h {}m", h, m) }
     }
 }

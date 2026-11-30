@@ -30,7 +30,7 @@ namespace tool {
 
     fn make_path(S) { realloc: alloc::Fn(S), heap: *mut S, dir: []u8, name: []u8, suffix: []u8 } -> !utf8::Builder(S) {
         let mut b = utf8::builder(S){ realloc, heap }
-        try @fmt(&b, "{}/{}{}", dir, name, suffix)
+        try utf8::push_fmt{ &b, text = @fmt("{}/{}{}", dir, name, suffix) }
         return b
     }
 

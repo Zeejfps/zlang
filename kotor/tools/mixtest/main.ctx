@@ -19,10 +19,10 @@ fn main { mut io: Io, mut mem: Mem, mut threads: Threads } -> i32 {
     let mut heap = arena::new{ buf = pages }
     let mut t = Tally{ passed = 0, failed = 0 }
     run{ &io, &heap, &t, &threads } iferr err{ error } {
-        _ = @fmt(&io, "mixtest: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("mixtest: {}\n", error) }
         t.failed = t.failed + 1
     }
-    _ = @fmt(&io, "{} passed, {} failed\n", t.passed, t.failed)
+    io::print_fmt{ &io, text = @fmt("{} passed, {} failed\n", t.passed, t.failed) }
     io::flush{ &io }
     return if t.failed > 0 { 1 } else { 0 }
 }
@@ -32,7 +32,7 @@ fn expect { mut io: Io, mut t: Tally, ok: bool, what: []u8 } {
         t.passed = t.passed + 1
     } else {
         t.failed = t.failed + 1
-        _ = @fmt(&io, "FAIL {}\n", what)
+        io::print_fmt{ &io, text = @fmt("FAIL {}\n", what) }
     }
 }
 

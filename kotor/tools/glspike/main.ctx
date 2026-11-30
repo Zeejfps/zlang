@@ -16,7 +16,7 @@
 // queue, and without --headless shows the scene turning in the window, printing the input events
 // it gets, until Escape, the close button, or the time is up. It exits 1 if any step fails.
 
-use std::{Args, Fs, Io, Mem, alloc, arena, c, fs, io, mem, slice, utf8}
+use std::{Args, Fs, Io, Mem, alloc, arena, fs, io, mem, slice, utf8}
 
 error bad_layout                   // sdl.ctx's structs aren't SDL's size on this target
 error bad_event{ step: u32 }       // check_events got something other than it should have
@@ -35,10 +35,10 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } 
     let mut heap = arena::new{ buf = pages }
     let mut log: [8192]u8
     run{ &io, &fs, &sdl, &heap, opts, log = log[..] } iferr err{ error } {
-        _ = @fmt(&io, "glspike: failed: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("glspike: failed: {}\n", error) }
         match error {
-            gl::compile_failed{ log_len } | gl::link_failed{ log_len } => { _ = @fmt(&io, "{}\n", log[..log_len]) }
-            sdl::failed => { _ = @fmt(&io, "SDL: {}\n", sdl::last_error{ &sdl }) }
+            gl::compile_failed{ log_len } | gl::link_failed{ log_len } => { io::print_fmt{ &io, text = @fmt("{}\n", log[..log_len]) } }
+            sdl::failed => { io::print_fmt{ &io, text = @fmt("SDL: {}\n", sdl::last_error{ &sdl }) } }
             else => {}
         }
         io::flush{ &io }
@@ -53,7 +53,7 @@ fn run { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut heap: arena::Arena, opts
     defer sdl::quit{ &sdl }
     let mut version: sdl::Version
     sdl::SDL_GetVersion{ &sdl, version = &version }
-    _ = @fmt(&io, "SDL {}.{}.{}\n", version.major, version.minor, version.patch)
+    io::print_fmt{ &io, text = @fmt("SDL {}.{}.{}\n", version.major, version.minor, version.patch) }
 
     let win = try sdl::open_gl_window{
         &sdl, title = "glspike", width = WIDTH, height = HEIGHT, major = 4, minor = 1,
@@ -71,7 +71,7 @@ fn run { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut heap: arena::Arena, opts
         gl::start_debug{ &gl, &debug, log = &debug_log }
     }
     let state = if found != null { "on" } else { "absent" }
-    _ = @fmt(&io, "KHR_debug: {}\n", state)
+    io::print_fmt{ &io, text = @fmt("KHR_debug: {}\n", state) }
 
     let scene = try make_scene{ &gl, log }
     defer free_scene{ &gl, scene }
@@ -89,7 +89,7 @@ fn run { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut heap: arena::Arena, opts
     gl.delete_queries{ n = 1, ids = &query }
     try gl::check{ &gl, what = "draw_frame" }
     print_debug{ &io, log = &debug_log }
-    _ = @fmt(&io, "frame: {} us on the GPU\n", gpu_ns / 1000)
+    io::print_fmt{ &io, text = @fmt("frame: {} us on the GPU\n", gpu_ns / 1000) }
     try screenshot{ &io, &fs, &gl, &heap, t = scene.target, path = opts.out }
     try gl::check{ &gl, what = "screenshot" }
     print_debug{ &io, log = &debug_log }
@@ -107,29 +107,29 @@ fn run { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut heap: arena::Arena, opts
 
 // What the context is: version, renderer, profile, framebuffer, and the extensions the game needs.
 fn describe { mut io: Io, mut gl: gl::Gl, mut sdl: sdl::Sdl } {
-    _ = @fmt(&io, "GL_VERSION: {}\n", gl::string{ &gl, name = gl::VERSION })
-    _ = @fmt(&io, "GL_RENDERER: {}\n", gl::string{ &gl, name = gl::RENDERER })
-    _ = @fmt(&io, "GL_VENDOR: {}\n", gl::string{ &gl, name = gl::VENDOR })
-    _ = @fmt(&io, "GLSL: {}\n", gl::string{ &gl, name = gl::SHADING_LANGUAGE_VERSION })
+    io::print_fmt{ &io, text = @fmt("GL_VERSION: {}\n", gl::string{ &gl, name = gl::VERSION }) }
+    io::print_fmt{ &io, text = @fmt("GL_RENDERER: {}\n", gl::string{ &gl, name = gl::RENDERER }) }
+    io::print_fmt{ &io, text = @fmt("GL_VENDOR: {}\n", gl::string{ &gl, name = gl::VENDOR }) }
+    io::print_fmt{ &io, text = @fmt("GLSL: {}\n", gl::string{ &gl, name = gl::SHADING_LANGUAGE_VERSION }) }
     let profile = gl::get_int{ &gl, pname = gl::CONTEXT_PROFILE_MASK }
     let flags = gl::get_int{ &gl, pname = gl::CONTEXT_FLAGS }
     let kind = if (profile & gl::CONTEXT_CORE_PROFILE_BIT) != 0 { "core" } else { "compatibility" }
-    _ = @fmt(&io, "context: {}.{}, {} profile, forward-compatible {}, debug {}\n",
+    io::print_fmt{ &io, text = @fmt("context: {}.{}, {} profile, forward-compatible {}, debug {}\n",
         gl::get_int{ &gl, pname = gl::MAJOR_VERSION }, gl::get_int{ &gl, pname = gl::MINOR_VERSION },
         kind,
-        (flags & gl::CONTEXT_FLAG_FORWARD_COMPATIBLE_BIT) != 0, (flags & gl::CONTEXT_FLAG_DEBUG_BIT) != 0)
-    _ = @fmt(&io, "default framebuffer: depth {}, stencil {}, double-buffered {}\n",
+        (flags & gl::CONTEXT_FLAG_FORWARD_COMPATIBLE_BIT) != 0, (flags & gl::CONTEXT_FLAG_DEBUG_BIT) != 0) }
+    io::print_fmt{ &io, text = @fmt("default framebuffer: depth {}, stencil {}, double-buffered {}\n",
         sdl::gl_attribute{ &sdl, attr = sdl::GlAttr::depth_size },
         sdl::gl_attribute{ &sdl, attr = sdl::GlAttr::stencil_size },
-        sdl::gl_attribute{ &sdl, attr = sdl::GlAttr::doublebuffer })
-    _ = @fmt(&io, "extensions: {}; S3TC {}, anisotropic filtering {}\n",
+        sdl::gl_attribute{ &sdl, attr = sdl::GlAttr::doublebuffer }) }
+    io::print_fmt{ &io, text = @fmt("extensions: {}; S3TC {}, anisotropic filtering {}\n",
         gl::get_int{ &gl, pname = gl::NUM_EXTENSIONS },
         gl::has_extension{ &gl, name = "GL_EXT_texture_compression_s3tc" },
-        has_anisotropy{ &gl })
-    _ = @fmt(&io, "limits: texture {}, cube map {}, texture units {}, uniform block {} bytes, UBO offset alignment {}\n",
+        has_anisotropy{ &gl }) }
+    io::print_fmt{ &io, text = @fmt("limits: texture {}, cube map {}, texture units {}, uniform block {} bytes, UBO offset alignment {}\n",
         gl::get_int{ &gl, pname = gl::MAX_TEXTURE_SIZE }, gl::get_int{ &gl, pname = gl::MAX_CUBE_MAP_TEXTURE_SIZE },
         gl::get_int{ &gl, pname = gl::MAX_COMBINED_TEXTURE_IMAGE_UNITS }, gl::get_int{ &gl, pname = gl::MAX_UNIFORM_BLOCK_SIZE },
-        gl::get_int{ &gl, pname = gl::UNIFORM_BUFFER_OFFSET_ALIGNMENT })
+        gl::get_int{ &gl, pname = gl::UNIFORM_BUFFER_OFFSET_ALIGNMENT }) }
 }
 
 fn has_anisotropy { mut gl: gl::Gl } -> bool {
@@ -138,8 +138,8 @@ fn has_anisotropy { mut gl: gl::Gl } -> bool {
 }
 
 fn print_debug { mut io: Io, log: *mut gl::DebugLog } {
-    if log.used > 0 { _ = @fmt(&io, "{}", log.text[..log.used]) }
-    if log.dropped > 0 { _ = @fmt(&io, "({} more GL debug messages dropped)\n", log.dropped) }
+    if log.used > 0 { io::print_fmt{ &io, text = @fmt("{}", log.text[..log.used]) } }
+    if log.dropped > 0 { io::print_fmt{ &io, text = @fmt("({} more GL debug messages dropped)\n", log.dropped) } }
     log.used = 0
     log.dropped = 0
 }
@@ -511,7 +511,7 @@ fn screenshot { mut io: Io, mut fs: Fs, mut gl: gl::Gl, mut heap: arena::Arena, 
     try png::save{ &fs, realloc = arena::alloc, &heap, path, image, alpha = false, bottom_up = true }
     // The middle pixel, as a quick check that something was drawn.
     let mid = (@as(usize, t.height / 2) * @as(usize, t.width) + @as(usize, t.width / 2)) * 4
-    _ = @fmt(&io, "wrote {} ({}x{}); middle pixel {} {} {}\n", path, t.width, t.height, pixels[mid], pixels[mid + 1], pixels[mid + 2])
+    io::print_fmt{ &io, text = @fmt("wrote {} ({}x{}); middle pixel {} {} {}\n", path, t.width, t.height, pixels[mid], pixels[mid + 1], pixels[mid + 2]) }
 }
 
 // Makes the directory `path` is in, if it isn't there.
@@ -577,13 +577,13 @@ fn check_events { mut io: Io, mut sdl: sdl::Sdl, win: sdl::GlWindow } -> ! {
         step = step + 1
     }
     let how = if resized { "a resize from SDL" } else { "no resize from SDL (hidden window)" }
-    _ = @fmt(&io, "events: {}; pushed key, text, button and wheel read back\n", how)
+    io::print_fmt{ &io, text = @fmt("events: {}; pushed key, text, button and wheel read back\n", how) }
 }
 
 // Shows the scene turning in the window until Escape, the close button, or `seconds` pass,
 // printing the input it gets. R toggles relative mouse mode, T text input.
 fn show { mut io: Io, mut sdl: sdl::Sdl, mut gl: gl::Gl, win: sdl::GlWindow, scene: Scene, seconds: f64 } -> ! {
-    sdl::set_swap_interval{ &sdl, interval = 1 } iferr { _ = @fmt(&io, "no vsync: {}\n", sdl::last_error{ &sdl }) }
+    sdl::set_swap_interval{ &sdl, interval = 1 } iferr { io::print_fmt{ &io, text = @fmt("no vsync: {}\n", sdl::last_error{ &sdl }) } }
     let freq = sdl::counter_frequency{ &sdl }
     let start = sdl::counter{ &sdl }
     let mut frames: u32 = 0
@@ -596,39 +596,39 @@ fn show { mut io: Io, mut sdl: sdl::Sdl, mut gl: gl::Gl, win: sdl::GlWindow, sce
             let e = sdl::poll{ &sdl } ifnull { break }
             match e {
                 quit | close => {
-                    _ = @fmt(&io, "event: close\n")
+                    io::print_fmt{ &io, text = @fmt("event: close\n") }
                     break run
                 }
                 key{ down, repeat, scancode, keycode, mods } => {
                     if down and not repeat {
-                        _ = @fmt(&io, "event: key {} (scancode {}, keycode {}, mods {})\n", sdl::SDL_GetKeyName{ &sdl, key = keycode }, scancode, keycode, mods)
+                        io::print_fmt{ &io, text = @fmt("event: key {} (scancode {}, keycode {}, mods {})\n", sdl::SDL_GetKeyName{ &sdl, key = keycode }, scancode, keycode, mods) }
                     }
                     if down and keycode == sdl::key::ESCAPE { break run }
                     if down and not repeat and scancode == sdl::scan::R {
                         let on = not sdl::relative_mouse{ &sdl }
                         sdl::set_relative_mouse{ &sdl, on } iferr {}
-                        _ = @fmt(&io, "relative mouse: {}\n", on)
+                        io::print_fmt{ &io, text = @fmt("relative mouse: {}\n", on) }
                     }
                     if down and not repeat and scancode == sdl::scan::T {
                         text_on = not text_on
                         sdl::set_text_input{ &sdl, on = text_on }
-                        _ = @fmt(&io, "text input: {}\n", text_on)
+                        io::print_fmt{ &io, text = @fmt("text input: {}\n", text_on) }
                     }
                 }
-                text{ bytes, len } => { _ = @fmt(&io, "event: text \"{}\"\n", bytes[..len]) }
+                text{ bytes, len } => { io::print_fmt{ &io, text = @fmt("event: text \"{}\"\n", bytes[..len]) } }
                 mouse_motion => { motions = motions + 1 }
                 mouse_button{ down, button, clicks, x, y } => {
                     let how = if down { "down" } else { "up" }
-                    _ = @fmt(&io, "event: mouse button {} {} x{} at {},{}\n", button, how, clicks, x, y)
+                    io::print_fmt{ &io, text = @fmt("event: mouse button {} {} x{} at {},{}\n", button, how, clicks, x, y) }
                 }
-                mouse_wheel{ dx, dy } => { _ = @fmt(&io, "event: wheel {} {}\n", dx, dy) }
-                resized{ width, height } => { _ = @fmt(&io, "event: resized to {}x{}\n", width, height) }
+                mouse_wheel{ dx, dy } => { io::print_fmt{ &io, text = @fmt("event: wheel {} {}\n", dx, dy) } }
+                resized{ width, height } => { io::print_fmt{ &io, text = @fmt("event: resized to {}x{}\n", width, height) } }
                 focus{ gained } => {
                     let how = if gained { "gained" } else { "lost" }
-                    _ = @fmt(&io, "event: focus {}\n", how)
+                    io::print_fmt{ &io, text = @fmt("event: focus {}\n", how) }
                 }
-                minimized => { _ = @fmt(&io, "event: minimized\n") }
-                restored => { _ = @fmt(&io, "event: restored\n") }
+                minimized => { io::print_fmt{ &io, text = @fmt("event: minimized\n") } }
+                restored => { io::print_fmt{ &io, text = @fmt("event: restored\n") } }
                 exposed | other => {}
             }
         }
@@ -641,7 +641,7 @@ fn show { mut io: Io, mut sdl: sdl::Sdl, mut gl: gl::Gl, win: sdl::GlWindow, sce
         frames = frames + 1
     }
     let elapsed = @as(f64, sdl::counter{ &sdl } - start) / @as(f64, freq)
-    _ = @fmt(&io, "window: {} frames in {} s, {} mouse motions\n", frames, elapsed, motions)
+    io::print_fmt{ &io, text = @fmt("window: {} frames in {} s, {} mouse motions\n", frames, elapsed, motions) }
     if sdl::relative_mouse{ &sdl } { sdl::set_relative_mouse{ &sdl, on = false } iferr {} }
     try gl::check{ &gl, what = "show" }
 }
@@ -650,12 +650,12 @@ fn show { mut io: Io, mut sdl: sdl::Sdl, mut gl: gl::Gl, win: sdl::GlWindow, sce
 // `beep`), and waits for the queue to drain.
 fn check_audio { mut io: Io, mut sdl: sdl::Sdl, beep: bool } {
     if sdl::SDL_InitSubSystem{ &sdl, flags = sdl::INIT_AUDIO } != 0 {
-        _ = @fmt(&io, "audio: no audio ({})\n", sdl::last_error{ &sdl })
+        io::print_fmt{ &io, text = @fmt("audio: no audio ({})\n", sdl::last_error{ &sdl }) }
         return
     }
     defer sdl::SDL_QuitSubSystem{ &sdl, flags = sdl::INIT_AUDIO }
     let out = sdl::open_audio{ &sdl, freq = 44100, channels = 2, samples = 1024 } iferr {
-        _ = @fmt(&io, "audio: no device ({})\n", sdl::last_error{ &sdl })
+        io::print_fmt{ &io, text = @fmt("audio: no device ({})\n", sdl::last_error{ &sdl }) }
         return
     }
     defer sdl::close_audio{ &sdl, out }
@@ -671,7 +671,7 @@ fn check_audio { mut io: Io, mut sdl: sdl::Sdl, beep: bool } {
         }
     }
     sdl::queue_audio{ &sdl, out, frames = frames[..] } iferr {
-        _ = @fmt(&io, "audio: queueing failed ({})\n", sdl::last_error{ &sdl })
+        io::print_fmt{ &io, text = @fmt("audio: queueing failed ({})\n", sdl::last_error{ &sdl }) }
         return
     }
     let queued = sdl::queued_audio{ &sdl, out }
@@ -679,8 +679,8 @@ fn check_audio { mut io: Io, mut sdl: sdl::Sdl, beep: bool } {
     let start = sdl::ticks{ &sdl }
     while sdl::queued_audio{ &sdl, out } > 0 and sdl::ticks{ &sdl } - start < 2000 { sdl::delay{ &sdl, ms = 5 } }
     let left = sdl::queued_audio{ &sdl, out }
-    _ = @fmt(&io, "audio: {} at {} Hz, {} channels, {}-frame buffer; queued {} bytes, {} left after {} ms\n",
-        driver, out.freq, out.channels, out.samples, queued, left, sdl::ticks{ &sdl } - start)
+    io::print_fmt{ &io, text = @fmt("audio: {} at {} Hz, {} channels, {}-frame buffer; queued {} bytes, {} left after {} ms\n",
+        driver, out.freq, out.channels, out.samples, queued, left, sdl::ticks{ &sdl } - start) }
 }
 
 // ---- textures, made here
@@ -968,39 +968,4 @@ fn parse_args { mut io: Io, args: Args } -> ?Options {
 fn usage { mut io: Io } -> ?Options {
     io::eprintln{ &io, s = utf8::from_literal{ "usage: glspike [--headless] [--out PATH] [--seconds N] [--no-audio] [--beep]" } }
     return null
-}
-
-// ---- @fmt into standard output: each hole's type has a writer here (spec §13, Formatting)
-
-namespace out {
-    #write
-    fn put_text { mut io: Io, s: strlit } { io::write{ &io, to = io::Stream::out, bytes = s.bytes } }
-    #write
-    fn put_string { mut io: Io, s: utf8::String } { io::print{ &io, s } }
-    #write
-    fn put_bytes { mut io: Io, b: []u8 } { io::write{ &io, to = io::Stream::out, bytes = b } }
-    #write
-    fn put_mut_bytes { mut io: Io, b: []mut u8 } { io::write{ &io, to = io::Stream::out, bytes = b } }
-    #write
-    fn put_cstring { mut io: Io, s: cstr } { io::write{ &io, to = io::Stream::out, bytes = c::bytes{ s } } }
-    #write
-    fn put_bool { mut io: Io, b: bool } { io::print_bool{ &io, n = b } }
-    #write
-    fn put_i32 { mut io: Io, n: i32 } { io::print_i64{ &io, n } }
-    #write
-    fn put_i64 { mut io: Io, n: i64 } { io::print_i64{ &io, n } }
-    #write
-    fn put_u8 { mut io: Io, n: u8 } { io::print_u64{ &io, n } }
-    #write
-    fn put_u16 { mut io: Io, n: u16 } { io::print_u64{ &io, n } }
-    #write
-    fn put_u32 { mut io: Io, n: u32 } { io::print_u64{ &io, n } }
-    #write
-    fn put_u64 { mut io: Io, n: u64 } { io::print_u64{ &io, n } }
-    #write
-    fn put_usize { mut io: Io, n: usize } { io::print_u64{ &io, n } }
-    #write
-    fn put_f32 { mut io: Io, n: f32 } { io::print_f32{ &io, n } }
-    #write
-    fn put_f64 { mut io: Io, n: f64 } { io::print_f64{ &io, n } }
 }

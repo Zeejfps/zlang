@@ -6,7 +6,7 @@
 //   events::post{ &w, delay_ms = 0, caller = self, target = area, payload = events::Payload::script{
 //       e = events::script_event{ kind = events::OBJECT_ENTER, object = creature } } }
 
-use std::{heap, list}
+use std::{heap, list, io}
 
 namespace events {
     // Script event types (CSWSSCRIPTEVENT_EVENTTYPE_ON_*, objects.md).
@@ -165,7 +165,7 @@ namespace events {
             situation{ s } => {
                 if w.log.events {
                     world::prefix{ &w }
-                    _ = @fmt(&w.io, "event situation {} -> {}\n", s.program.name, ev.target)
+                    io::print_fmt{ io = &w.io, text = @fmt("event situation {} -> {}\n", s.program.name, ev.target) }
                 }
                 scripts::resume{ &w, &vm, situation = s, self = ev.target }
                 scripts::free_situation{ &w, s }
@@ -204,7 +204,7 @@ namespace events {
         let slot = slot_for{ kind = o.kind, event = e.kind } ifnull {
             if w.log.events {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "event {} to {}: no slot\n", e.kind, id)
+                io::print_fmt{ io = &w.io, text = @fmt("event {} to {}: no slot\n", e.kind, id) }
             }
             return
         }
@@ -240,7 +240,7 @@ namespace events {
         }
         if w.log.events {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "event {} to {} ({}) from {}\n", e.kind, id, o.tag, caller)
+            io::print_fmt{ io = &w.io, text = @fmt("event {} to {} ({}) from {}\n", e.kind, id, o.tag, caller) }
         }
         // A click on a transition door, or the PC entering a transition trigger, starts the
         // transition handshake (gameloop.md 5.1, 5.2); a transition door runs no OnClick.

@@ -3,15 +3,15 @@
 // `authority` keeps both as written, as a Host field would carry them. A v4 address in brackets,
 // IPvFuture, a bare `%` and a broken address are bad_url, at offsets in the whole text.
 
-use std::{Io, net, url}
+use std::{Io, net, url, io}
 
 fn show { mut io: Io, text: []u8 } {
     let u = url::parse{ text } iferr err{ error } {
-        _ = @fmt(&io, "{} -> {}\n", text, error)
+        io::print_fmt{ &io, text = @fmt("{} -> {}\n", text, error) }
         return
     }
     let port = u.port ifnull 0
-    _ = @fmt(&io, "{} -> host \"{}\" zone \"{}\" port {} authority \"{}\"\n", text, u.host, u.zone, port, u.authority ifnull "-")
+    io::print_fmt{ &io, text = @fmt("{} -> host \"{}\" zone \"{}\" port {} authority \"{}\"\n", text, u.host, u.zone, port, u.authority ifnull "-") }
     // The host reads back as net's address.
     let ip = net::parse_ip{ text = u.host } iferr { @panic("host isn't an address") }
     if not (ip is v6) { @panic("host isn't v6") }

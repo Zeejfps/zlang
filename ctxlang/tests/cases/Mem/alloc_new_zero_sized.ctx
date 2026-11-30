@@ -11,7 +11,7 @@ fn main { mut io: Io, mut mem: Mem } -> i32 {
 
 }
 
-//# panic: std/alloc.ctx:45:35: panic: alloc::new: T is zero-sized
+//# panic: std/alloc.ctx:49:35: panic: alloc::new: T is zero-sized
 //# path:
-//|   at std::alloc::new(Empty, std::arena::Arena) (std/alloc.ctx:45:35)
+//|   at std::alloc::new(Empty, std::arena::Arena) (std/alloc.ctx:49:35)
 //|   at main (alloc_new_zero_sized.ctx:9:19)

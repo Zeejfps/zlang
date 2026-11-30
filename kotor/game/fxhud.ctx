@@ -1,7 +1,7 @@
 // The GPU Timing option of the Enhanced Graphics panel (docs/design/enhanced-render.md): the time the GPU spent on
 // each pass of the picture, drawn over everything at the top right, and written to the log with each screenshot.
 
-use std::{alloc, heap, slice}
+use std::{alloc, heap, slice, io}
 
 namespace fxhud {
     struct Hud { font: ?render::Font = null, glyphs: []mut render::Glyph = slice::empty(render::Glyph){}, tried: bool = false }
@@ -85,13 +85,13 @@ namespace fxhud {
         let t = gpu::get_timings{ dev }
         if t.count == 0 { return }
         let st = gpu::get_stats{ dev }
-        _ = @fmt(&w.io, "  ui: {} quads in {} draws\n", st.quads, st.ui_draws)
-        _ = @fmt(&w.io, "  gpu: {} ms in all:", t.total)
+        io::print_fmt{ io = &w.io, text = @fmt("  ui: {} quads in {} draws\n", st.quads, st.ui_draws) }
+        io::print_fmt{ io = &w.io, text = @fmt("  gpu: {} ms in all:", t.total) }
         let mut i: u32 = 0
         while i < t.count {
-            _ = @fmt(&w.io, " {} {}", t.names[i], t.ms[i])
+            io::print_fmt{ io = &w.io, text = @fmt(" {} {}", t.names[i], t.ms[i]) }
             i = i + 1
         }
-        _ = @fmt(&w.io, "\n")
+        io::print_fmt{ io = &w.io, text = @fmt("\n") }
     }
 }

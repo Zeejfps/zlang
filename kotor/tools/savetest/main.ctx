@@ -35,12 +35,12 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
     let mut module_arena = arena::new{ buf = module_pages }
     let mut scratch = arena::new{ buf = scratch_pages }
     let mut rm = res::open{ &fs, heap = &h, game } iferr err{ error } {
-        _ = @fmt(&io, "savetest: no game data at {}: {}\n", game, error)
+        io::print_fmt{ &io, text = @fmt("savetest: no game data at {}: {}\n", game, error) }
         io::flush{ &io }
         return 1
     }
     let failures = run{ &io, &fs, &h, &rm, &module_arena, &scratch, save_dir, out_dir } iferr err{ error } {
-        _ = @fmt(&io, "savetest: failed: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("savetest: failed: {}\n", error) }
         io::flush{ &io }
         return 1
     }
@@ -60,7 +60,7 @@ fn run {
     try test_party{ &io, &fs, &h, &r, w, save_dir, out_dir }
     try test_screenshot{ &io, &fs, &h, &r, save_dir, out_dir }
     test_clock{ &io, &r, w }
-    _ = @fmt(&io, "savetest: {} checks, {} failed\n", r.checks, r.failures)
+    io::print_fmt{ &io, text = @fmt("savetest: {} checks, {} failed\n", r.checks, r.failures) }
     return r.failures
 }
 
@@ -87,7 +87,7 @@ fn check { mut io: Io, mut r: Report, ok: bool, what: []u8 } {
     r.checks = r.checks + 1
     if not ok {
         r.failures = r.failures + 1
-        _ = @fmt(&io, "FAIL: {}\n", what)
+        io::print_fmt{ &io, text = @fmt("FAIL: {}\n", what) }
     }
 }
 
@@ -183,7 +183,7 @@ fn count_differences { mut io: Io, a: *gff::Doc, sa: u32, b: *gff::Doc, sb: u32,
 
 fn note_difference { mut io: Io, mut shown: u32, parent: []u8, label: []u8 } {
     shown = shown + 1
-    if shown <= 12 { _ = @fmt(&io, "  differs: {}/{}\n", parent, label) }
+    if shown <= 12 { io::print_fmt{ &io, text = @fmt("  differs: {}/{}\n", parent, label) } }
 }
 
 fn is_skipped { skip: [][]u8, label: []u8 } -> bool {
@@ -241,7 +241,7 @@ fn test_info { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, save_di
     let data = try read_file{ &fs, &h, dir = save_dir, name = "savenfo.res" }
     let doc = try gff::parse{ data, realloc = heap::alloc, heap = &h }
     let info = save::read_info{ doc = &doc }
-    _ = @fmt(&io, "savenfo: \"{}\" module {} played {}s name \"{}\" portraits {} hints {} {}\n", info.area_name, info.last_module, info.time_played, info.save_name, info.portrait_count, info.gameplay_hint, info.story_hint)
+    io::print_fmt{ &io, text = @fmt("savenfo: \"{}\" module {} played {}s name \"{}\" portraits {} hints {} {}\n", info.area_name, info.last_module, info.time_played, info.save_name, info.portrait_count, info.gameplay_hint, info.story_hint) }
     // The install's saves are the player's own and change as they play, so the expected values
     // come from the files: each field as its own label and type hold it, and the time played is
     // the party table's PT_PLAYEDSECONDS (DoSaveGame writes both from the same clock).
@@ -400,7 +400,7 @@ fn test_globals { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, mut 
     let n_number = save::count_globals{ all, kind = globals::Type::number }
     let n_loc = save::count_globals{ all, kind = globals::Type::location }
     let n_str = save::count_globals{ all, kind = globals::Type::string }
-    _ = @fmt(&io, "globals: catalogue {} booleans, {} numbers, {} locations, {} strings; file has {} / {} / {} / {}\n", n_bool, n_number, n_loc, n_str, list_len{ doc = &doc, s = gff::ROOT, label = "CatBoolean" }, list_len{ doc = &doc, s = gff::ROOT, label = "CatNumber" }, list_len{ doc = &doc, s = gff::ROOT, label = "CatLocation" }, list_len{ doc = &doc, s = gff::ROOT, label = "CatString" })
+    io::print_fmt{ &io, text = @fmt("globals: catalogue {} booleans, {} numbers, {} locations, {} strings; file has {} / {} / {} / {}\n", n_bool, n_number, n_loc, n_str, list_len{ doc = &doc, s = gff::ROOT, label = "CatBoolean" }, list_len{ doc = &doc, s = gff::ROOT, label = "CatNumber" }, list_len{ doc = &doc, s = gff::ROOT, label = "CatLocation" }, list_len{ doc = &doc, s = gff::ROOT, label = "CatString" }) }
     let unknown = names_missing{ g, doc = &doc, label = "CatBoolean" } + names_missing{ g, doc = &doc, label = "CatNumber" }
         + names_missing{ g, doc = &doc, label = "CatLocation" } + names_missing{ g, doc = &doc, label = "CatString" }
     check{ &io, &r, ok = unknown == 0, what = "globals: every saved name is in the catalogue" }
@@ -425,7 +425,7 @@ fn test_globals { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, mut 
         if file_numbers[k] != 0 { expected = expected + 1 }
         k = k + 1
     }
-    _ = @fmt(&io, "globals: after loading the install's save {} booleans and numbers are non-default (the file's packed values set {})\n", count_set{ g, numeric = true }, expected)
+    io::print_fmt{ &io, text = @fmt("globals: after loading the install's save {} booleans and numbers are non-default (the file's packed values set {})\n", count_set{ g, numeric = true }, expected) }
     check{ &io, &r, ok = count_set{ g, numeric = true } == expected, what = "globals: the install's save loads with as many booleans and numbers set as its packed values say" }
     check{ &io, &r, ok = locations_and_strings_differing{ g, doc = &doc } == 0, what = "globals: the install's locations and strings load as stored" }
 
@@ -435,7 +435,7 @@ fn test_globals { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, mut 
     let back_doc = try gff::parse{ data = back, realloc = heap::alloc, heap = &h }
     let mut shown: u32 = 0
     let differing = count_differences{ &io, a = &doc, sa = gff::ROOT, b = &back_doc, sb = gff::ROOT, parent = "globals", skip = slice::empty([]u8){}, &shown }
-    _ = @fmt(&io, "globals: written back, {} fields differ from the install's\n", differing)
+    io::print_fmt{ &io, text = @fmt("globals: written back, {} fields differ from the install's\n", differing) }
     check{ &io, &r, ok = differing == 0, what = "globals: the install's file written back, every value as it was" }
     check{ &io, &r, ok = slice::eq_bytes{ a = back, b = data }, what = "globals: the install's file written back byte for byte" }
 
@@ -463,7 +463,7 @@ fn test_globals { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, mut 
     let bytes = try save::write_globals{ realloc = heap::alloc, heap = &h, g }
     try write_file{ &fs, &h, dir = out_dir, name = "GLOBALVARS.res", bytes }
     let doc2 = try gff::parse{ data = bytes, realloc = heap::alloc, heap = &h }
-    _ = @fmt(&io, "globals: wrote {} bytes (the install's file is {})\n", bytes.len, data.len)
+    io::print_fmt{ &io, text = @fmt("globals: wrote {} bytes (the install's file is {})\n", bytes.len, data.len) }
     check{ &io, &r, ok = same_shape{ a = &doc, b = &doc2 }, what = "globals: same fields as the install's, in order" }
     check{ &io, &r, ok = list_len{ doc = &doc2, s = gff::ROOT, label = "CatBoolean" } == n_bool and list_len{ doc = &doc2, s = gff::ROOT, label = "CatNumber" } == n_number
         and list_len{ doc = &doc2, s = gff::ROOT, label = "CatLocation" } == n_loc and list_len{ doc = &doc2, s = gff::ROOT, label = "ValString" } == n_str, what = "globals: list sizes" }
@@ -511,7 +511,7 @@ fn test_globals { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, mut 
     check{ &io, &r, ok = bad == 0, what = "globals: round trip" }
     check{ &io, &r, ok = globals::number{ g = &g2, name = n0.name } == -5 and globals::number{ g = &g2, name = n2.name } == -128 and globals::boolean{ g = &g2, name = blast.name }
         and slice::eq_bytes{ a = globals::string{ g = &g2, name = s0.name }, b = "hello, save" }, what = "globals: values by name" }
-    _ = @fmt(&io, "globals: round trip differs in {} of {}\n", bad, g.all.len)
+    io::print_fmt{ &io, text = @fmt("globals: round trip differs in {} of {}\n", bad, g.all.len) }
 }
 
 // ---- PARTYTABLE.res
@@ -549,7 +549,7 @@ fn test_party { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, mut w:
     let data = try read_file{ &fs, &h, dir = save_dir, name = "PARTYTABLE.res" }
     let doc = try gff::parse{ data, realloc = heap::alloc, heap = &h }
     try save::read_party_table{ &w, doc = &doc }
-    _ = @fmt(&io, "party: gold {} solo {} member slots {} leader slot {}\n", w.party.gold, w.party.solo, w.party.saved_count, w.party.saved_leader)
+    io::print_fmt{ &io, text = @fmt("party: gold {} solo {} member slots {} leader slot {}\n", w.party.gold, w.party.solo, w.party.saved_count, w.party.saved_leader) }
     check{ &io, &r, ok = party_matches{ w = &w, doc = &doc }, what = "party: read the install's table" }
 
     // The loader spawns each listed slot's creature and puts the party together, the leader first
@@ -574,7 +574,7 @@ fn test_party { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, mut w:
     let bytes = try save::write_party_table{ realloc = heap::alloc, heap = &h, w = &w, played_seconds = played }
     try write_file{ &fs, &h, dir = out_dir, name = "PARTYTABLE.res", bytes }
     let doc2 = try gff::parse{ data = bytes, realloc = heap::alloc, heap = &h }
-    _ = @fmt(&io, "party: wrote {} bytes (the install's file is {}, with its message logs)\n", bytes.len, data.len)
+    io::print_fmt{ &io, text = @fmt("party: wrote {} bytes (the install's file is {}, with its message logs)\n", bytes.len, data.len) }
     check{ &io, &r, ok = same_shape{ a = &doc, b = &doc2 }, what = "party: same fields as the install's, in order" }
     let items = twoda::rows{ t = w.tables.baseitems }
     check{ &io, &r, ok = list_len{ doc = &doc2, s = gff::ROOT, label = "PT_COST_MULT_LIS" } == items and items == list_len{ doc = &doc, s = gff::ROOT, label = "PT_COST_MULT_LIS" }, what = "party: one cost multiplier per baseitems row, as the install's" }
@@ -591,7 +591,7 @@ fn test_party { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, mut w:
         if ta.len > 0 { same_fb = slice::eq_bytes{ a = ta, b = tb } and ca == cb }
         fi = fi + 1
     }
-    _ = @fmt(&io, "party: {} feedback and {} dialogue lines kept\n", fb_b.len, list_len{ doc = &doc2, s = gff::ROOT, label = "PT_DLG_MSG_LIST" })
+    io::print_fmt{ &io, text = @fmt("party: {} feedback and {} dialogue lines kept\n", fb_b.len, list_len{ doc = &doc2, s = gff::ROOT, label = "PT_DLG_MSG_LIST" }) }
     check{ &io, &r, ok = same_fb and list_len{ doc = &doc2, s = gff::ROOT, label = "PT_DLG_MSG_LIST" } == list_len{ doc = &doc, s = gff::ROOT, label = "PT_DLG_MSG_LIST" }, what = "party: the message logs round-trip" }
     check{ &io, &r, ok = list_len{ doc = &doc2, s = gff::ROOT, label = "PT_AVAIL_NPCS" } == 9 and list_len{ doc = &doc2, s = gff::ROOT, label = "PT_PAZSIDELIST" } == 10 and list_len{ doc = &doc2, s = gff::ROOT, label = "PT_MEMBERS" } == w.party.saved_count, what = "party: list sizes" }
     let cards = gff::get_list{ doc = doc2, s = gff::ROOT, label = "PT_PAZAAKCARDS" } ifnull slice::empty(u32){}
@@ -601,7 +601,7 @@ fn test_party { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, mut w:
     // galaxy map, pazaak, the tutorial bits, the logs, the cost multipliers, the journal.
     let mut shown: u32 = 0
     let differing = count_differences{ &io, a = &doc, sa = gff::ROOT, b = &doc2, sb = gff::ROOT, parent = "party", skip = slice::empty([]u8){}, &shown }
-    _ = @fmt(&io, "party: written back, {} fields differ from the install's\n", differing)
+    io::print_fmt{ &io, text = @fmt("party: written back, {} fields differ from the install's\n", differing) }
     check{ &io, &r, ok = differing == 0, what = "party: the install's table written back, every field as it was" }
     check{ &io, &r, ok = slice::eq_bytes{ a = bytes, b = data }, what = "party: the install's table written back byte for byte" }
 

@@ -8,6 +8,9 @@
 // returning false for routines it doesn't have. To add a category, add its `run` to
 // `categories`; to add a routine, add it to its category's `run` (see engine.md for the
 // checklist).
+
+use std::io
+
 namespace routines {
     // A category file's `run`.
     type Category = fn{ mut w: world::World, mut vm: nwvm::Vm, routine: u16, argc: u8 } -> !bool
@@ -57,7 +60,7 @@ namespace routines {
         if w.stats.unbalanced[k] { return }
         w.stats.unbalanced[k] = true
         world::prefix{ &w }
-        _ = @fmt(&w.io, "BUG: routine {} left {} stack cells, wanted {}\n", r.name, @as(i64, vm.sp) - @as(i64, sp), want - @as(i64, sp))
+        io::print_fmt{ io = &w.io, text = @fmt("BUG: routine {} left {} stack cells, wanted {}\n", r.name, @as(i64, vm.sp) - @as(i64, sp), want - @as(i64, sp)) }
     }
 
     fn cells_of { t: nwscript::Type } -> u32 {
@@ -102,18 +105,18 @@ namespace routines {
         world::prefix{ &w }
         let mark = if done { "" } else { " (missing)" }
         if vm.sp == 0 or r.ret == nwscript::Type::void {
-            _ = @fmt(&w.io, "routine {}/{}{}\n", r.name, argc, mark)
+            io::print_fmt{ io = &w.io, text = @fmt("routine {}/{}{}\n", r.name, argc, mark) }
             return
         }
         let top = vm.sp - 1
         let t = vm.types[@as(usize, top)]
         let v = vm.vals[@as(usize, top)]
-        if t == nwvm::INT { _ = @fmt(&w.io, "routine {}/{} -> {}{}\n", r.name, argc, v.i, mark) }
-        else if t == nwvm::FLOAT { _ = @fmt(&w.io, "routine {}/{} -> {}{}\n", r.name, argc, v.f, mark) }
-        else if t == nwvm::OBJECT { _ = @fmt(&w.io, "routine {}/{} -> object {}{}\n", r.name, argc, v.u, mark) }
+        if t == nwvm::INT { io::print_fmt{ io = &w.io, text = @fmt("routine {}/{} -> {}{}\n", r.name, argc, v.i, mark) } }
+        else if t == nwvm::FLOAT { io::print_fmt{ io = &w.io, text = @fmt("routine {}/{} -> {}{}\n", r.name, argc, v.f, mark) } }
+        else if t == nwvm::OBJECT { io::print_fmt{ io = &w.io, text = @fmt("routine {}/{} -> object {}{}\n", r.name, argc, v.u, mark) } }
         else if t == nwvm::STRING {
             let s = vm.strs[@as(usize, v.u)]
-            _ = @fmt(&w.io, "routine {}/{} -> \"{}\"{}\n", r.name, argc, s, mark)
-        } else { _ = @fmt(&w.io, "routine {}/{} -> handle {}{}\n", r.name, argc, v.u, mark) }
+            io::print_fmt{ io = &w.io, text = @fmt("routine {}/{} -> \"{}\"{}\n", r.name, argc, s, mark) }
+        } else { io::print_fmt{ io = &w.io, text = @fmt("routine {}/{} -> handle {}{}\n", r.name, argc, v.u, mark) } }
     }
 }

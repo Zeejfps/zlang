@@ -14,7 +14,7 @@
 // the mixed line is missing when the fallback is there; text sits where the core says it does (ink
 // under the measured width, none past it).
 
-use std::{Fs, Io, Mem, Proc, Test, alloc, arena, slice}
+use std::{Fs, Io, Mem, Proc, Test, alloc, arena, slice, io}
 
 const TEXT_WIDTH: f32 = 520.0
 const TEXT_HEIGHT: f32 = 452.0
@@ -31,8 +31,8 @@ fn draws_text_in_an_outline_font { mut t: Test, mut io: Io, mut fs: Fs, mut mem:
     let latin_path = ui_check::get_latin_font{ &t, &fs, &proc }
     let cjk = ui_check::find_cjk_font{ &fs, &proc }
     let italic = ui_check::find_italic_font{ &fs, &proc }
-    _ = @fmt(&io, "text: font {}; fallback {}{}; italic {}{}\n", latin_path, cjk.path, if cjk.found { "" } else { " (absent)" },
-        italic.path, if italic.found { "" } else { " (absent)" })
+    io::print_fmt{ &io, text = @fmt("text: font {}; fallback {}{}; italic {}{}\n", latin_path, cjk.path, if cjk.found { "" } else { " (absent)" },
+        italic.path, if italic.found { "" } else { " (absent)" }) }
     let mut log: [16384]u8
     let mut out_buf: [1024]u8
     run_text{ &io, &fs, &sdl, &fonts, &t, &heap, latin = latin_path, cjk = if cjk.found { cjk.path } else { null },
@@ -94,8 +94,8 @@ fn run_text { mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts:
     place_shot{ into = pixels, width, top = 0, shot = one }
     place_shot{ into = pixels, width, top = one.height, shot = half }
     try write_shot{ &io, &fs, &heap, shot = Shot{ pixels, width, height }, name = "text-gl", out_dir }
-    _ = @fmt(&io, "text: {} runs shaped, {} cache hits, {} glyphs rasterised, {} missing, {} too big, {} unknown\n",
-        lib.stats.shaped, lib.stats.hits, lib.stats.rasterized, lib.stats.missing, lib.stats.too_big, lib.stats.unknown)
+    io::print_fmt{ &io, text = @fmt("text: {} runs shaped, {} cache hits, {} glyphs rasterised, {} missing, {} too big, {} unknown\n",
+        lib.stats.shaped, lib.stats.hits, lib.stats.rasterized, lib.stats.missing, lib.stats.too_big, lib.stats.unknown) }
 }
 
 // A length in logical units as whole pixels at scale `s`, by the rule the core converts by.
@@ -186,8 +186,8 @@ fn shoot_text_scale {
     try ui_gl::make_target{ &dev, width, height }
     ui_gl::clear{ &dev, color = BG }
     try ui_gl::render{ &dev, staged = &staged }
-    _ = @fmt(&io, "{}: {}x{} pixels, {} draws, {} glyph instances, atlas {}x{}, {} atlas bytes uploaded\n",
-        name, width, height, dev.stats.draws, staged.glyph_count, staged.atlas.width, staged.atlas.height, dev.stats.atlas_bytes)
+    io::print_fmt{ &io, text = @fmt("{}: {}x{} pixels, {} draws, {} glyph instances, atlas {}x{}, {} atlas bytes uploaded\n",
+        name, width, height, dev.stats.draws, staged.glyph_count, staged.atlas.width, staged.atlas.height, dev.stats.atlas_bytes) }
     // text: the device drew what was staged
     @expect(&t, dev.stats.draws == staged.draw_count and dev.stats.dropped == 0)
     // text: the first frame uploads the glyphs
@@ -243,5 +243,5 @@ fn check_text_ink { mut io: Io, mut t: Test, mut cache: ui::text::Cache, list: u
     }
     // text: the first line's ink lies within its measured width
     @expect(&t, inside > 100 and past == 0)
-    if past > 0 { _ = @fmt(&io, "  {} lit pixels past the measured width\n", past) }
+    if past > 0 { io::print_fmt{ &io, text = @fmt("  {} lit pixels past the measured width\n", past) } }
 }

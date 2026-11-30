@@ -1,12 +1,12 @@
 // lipcheck's checks of lipsync::apply on one head, and on LIPs made to be awkward.
 
-use std::{Io, math as libm, slice}
+use std::{Io, math as libm, slice, io}
 
 fn expect { mut io: Io, mut rep: Report, ok: bool, head: []u8, what: []u8, value: f32 } {
     rep.checks = rep.checks + 1
     if not ok { rep.failed = rep.failed + 1 }
     let tag = if ok { "PASS" } else { "FAIL" }
-    _ = @fmt(&io, "{} {}: {} ({})\n", tag, head, what, fixed{ x = value, places = 5, _ })
+    io::print_fmt{ &io, text = @fmt("{} {}: {} ({})\n", tag, head, what, fixed{ x = value, places = 5, _ }) }
 }
 
 // How far two node states are apart: the largest of any position, scale or orientation
@@ -80,7 +80,7 @@ fn mouth_at { h: Head, talk: mdl_anim::Binding, track: *lipsync::Track, t: f32 }
 // The checks on one head, against the line `track`.
 fn check_head { mut io: Io, mut rep: Report, h: Head, track: *lipsync::Track } {
     let talk = h.talk ifnull {
-        _ = @fmt(&io, "SKIP {}: no talk animation along its chain; the caller skips lip sync\n", h.name)
+        io::print_fmt{ &io, text = @fmt("SKIP {}: no talk animation along its chain; the caller skips lip sync\n", h.name) }
         return
     }
     let len = lipsync::length{ t = track }

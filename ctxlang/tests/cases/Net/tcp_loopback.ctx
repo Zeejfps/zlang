@@ -55,8 +55,8 @@ fn show_ip { mut io: Io, what: []u8, ip: net::Ip } {
     let mut mem: [128]u8
     let mut heap = arena::new{ buf = mem[..] }
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-    try! @fmt(&b, "{}", ip)
-    _ = @fmt(&io, "{} {}\n", what, utf8::view{ b })
+    try! utf8::push_fmt{ &b, text = @fmt("{}", net::push_ip{ ip, _ }) }
+    io::print_fmt{ &io, text = @fmt("{} {}\n", what, utf8::view{ b }.bytes) }
 }
 
 fn echo_both_ways { mut io: Io, mut net: Net, mut mem: Mem, mut threads: Threads } -> i32 {
@@ -98,10 +98,10 @@ fn echo_both_ways { mut io: Io, mut net: Net, mut mem: Mem, mut threads: Threads
     task::wait{ &threads, task = &sender } iferr { return 7 }
     task::wait{ &threads, task = &server } iferr { return 7 }
     if got != SIZE or not slice::eq_bytes{ a = out, b = back } { return 8 }
-    _ = @fmt(&io, "echoed {} bytes both ways at once\n", got)
+    io::print_fmt{ &io, text = @fmt("echoed {} bytes both ways at once\n", got) }
 
-    _ = @fmt(&io, "the server saw the client's address: {}\n", same{ a = seen.peer, b = mine })
-    _ = @fmt(&io, "the client saw the listener's address: {}\n", same{ a = theirs, b = at } and same{ a = seen.local, b = at })
+    io::print_fmt{ &io, text = @fmt("the server saw the client's address: {}\n", same{ a = seen.peer, b = mine }) }
+    io::print_fmt{ &io, text = @fmt("the client saw the listener's address: {}\n", same{ a = theirs, b = at } and same{ a = seen.local, b = at }) }
     return 0
 }
 
@@ -110,7 +110,7 @@ fn refused { mut io: Io, mut net: Net } -> i32 {
     let at = net::listener_address{ &net, listener = gone } iferr { return 10 }
     net::close_listener{ &net, listener = gone }
     let s = net::connect{ &net, address = at } iferr err{ error } {
-        _ = @fmt(&io, "closed port: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("closed port: {}\n", error) }
         return 0
     }
     net::close{ &net, socket = s }
@@ -122,7 +122,7 @@ fn in_use { mut io: Io, mut net: Net } -> i32 {
     defer net::close_listener{ &net, listener = first }
     let at = net::listener_address{ &net, listener = first } iferr { return 12 }
     let second = net::listen{ &net, address = at, backlog = 0 } iferr err{ error } {
-        _ = @fmt(&io, "listening twice: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("listening twice: {}\n", error) }
         return 0
     }
     net::close_listener{ &net, listener = second }

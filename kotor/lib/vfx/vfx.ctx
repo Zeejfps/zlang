@@ -14,7 +14,7 @@
 // one point to another over a time, which a miss lets fly on past its target) and arc (a thrown
 // grenade: legs of a fall under gravity, projectile.ctx).
 
-use std::{alloc, arena, slice}
+use std::{alloc, arena, slice, io}
 
 namespace vfx {
     const MAX_FX: usize = 128
@@ -197,7 +197,7 @@ namespace vfx {
         v.started = v.started + 1
         if w.log.trace {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "vfx {} ({}) life {} at {} {} {}\n", model.name, slot, f.life, f.matrix.m[12], f.matrix.m[13], f.matrix.m[14])
+            io::print_fmt{ io = &w.io, text = @fmt("vfx {} ({}) life {} at {} {} {}\n", model.name, slot, f.life, f.matrix.m[12], f.matrix.m[13], f.matrix.m[14]) }
         }
     }
 

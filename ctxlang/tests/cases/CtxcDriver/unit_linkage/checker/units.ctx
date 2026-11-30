@@ -31,7 +31,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
         for n in names {
             if n.len < 2 or not same{ a = n[n.len - 2..], b = ".c" } { continue }
             let mut path = utf8::builder{ realloc = arena::alloc, &heap }
-            try! @fmt(&path, "{}/{}", dir, n)
+            try! utf8::push_fmt{ b = &path, text = @fmt("{}/{}", dir, n) }
             let bytes = fs::read_all(Heap){ &fs, &heap, realloc = arena::alloc, path = utf8::view{ b = path }.bytes } iferr { continue }
             if is_unit{ text = bytes, unit } {
                 text = bytes
@@ -39,11 +39,11 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
             }
         }
         if found != 1 {
-            _ = @fmt(&io, "{} {}: {} units of that name\n", unit, name, found)
+            io::print_fmt{ &io, text = @fmt("{} {}: {} units of that name\n", unit, name, found) }
             continue
         }
         let mut symbol = utf8::builder{ realloc = arena::alloc, &heap }
-        try! @fmt(&symbol, " f_a__{}(", name)
+        try! utf8::push_fmt{ b = &symbol, text = @fmt(" f_a__{}(", name) }
         let mut defined: []u8 = ""
         let mut declared = false
         let mut start: usize = 0
@@ -66,7 +66,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
             }
         }
         if defined.len == 0 { defined = if declared { "not defined, declared extern" } else { "not defined" } }
-        _ = @fmt(&io, "{} {}: {}\n", unit, name, defined)
+        io::print_fmt{ &io, text = @fmt("{} {}: {}\n", unit, name, defined) }
     }
     return 0
 }

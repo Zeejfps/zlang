@@ -5,7 +5,7 @@
 //   _ = scripts::run_slot{ &w, &vm, id, slot = obj::Slot::heartbeat }     // -> ?i32
 //   _ = scripts::run{ &w, &vm, name = "k_pend_area01", self = area }
 
-use std::{alloc, arena, heap, list, map, slice}
+use std::{alloc, arena, heap, list, map, slice, io}
 
 namespace scripts {
     struct Cache {
@@ -34,7 +34,7 @@ namespace scripts {
         if have != null { return list::items{ list = w.scripts.programs }[have] }
         let p = load{ &w, name } iferr err{ error } {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "script {}: {}\n", name, error)
+            io::print_fmt{ io = &w.io, text = @fmt("script {}: {}\n", resref::write{ r = name, _ }, error) }
             null
         }
         list::push{ list = &w.scripts.programs, item = p } iferr { return p }
@@ -65,7 +65,7 @@ namespace scripts {
         w.stats.script_runs = w.stats.script_runs + 1
         if w.log.scripts {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "script {} self={}\n", p.name, self)
+            io::print_fmt{ io = &w.io, text = @fmt("script {} self={}\n", p.name, self) }
         }
         let r = nwvm::run{ &vm, program = p, self, engine = routines::call{ &w, _ } } iferr {
             report_fault{ &w, vm = &vm }
@@ -90,7 +90,7 @@ namespace scripts {
         w.stats.script_runs = w.stats.script_runs + 1
         if w.log.scripts {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "resume {} self={}\n", situation.program.name, self)
+            io::print_fmt{ io = &w.io, text = @fmt("resume {} self={}\n", situation.program.name, self) }
         }
         nwvm::resume{ &vm, situation = situation.*, self, engine = routines::call{ &w, _ } } iferr { report_fault{ &w, vm = &vm } }
         values::end_run{ s = &w.values }
@@ -115,6 +115,6 @@ namespace scripts {
         let mut buf: [512]u8
         let line = nwvm::describe{ f = vm.fault, into = buf[..] }
         world::prefix{ &w }
-        _ = @fmt(&w.io, "fault: {}\n", line)
+        io::print_fmt{ io = &w.io, text = @fmt("fault: {}\n", line) }
     }
 }

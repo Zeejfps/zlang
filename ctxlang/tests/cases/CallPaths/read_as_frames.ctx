@@ -1,13 +1,13 @@
 // The path is std's to read at any time, not only in a panic: `rt::count_frames` and
 // `rt::get_frame` give the calls in progress, the function that asks first.
 
-use std::{Io, rt}
+use std::{Io, rt, io}
 
 fn show { mut io: Io, mut stack: rt::Stack } {
     let n = rt::count_frames{ &stack }
     for i in 0..n {
         let f = rt::get_frame{ &stack, index = i }
-        _ = @fmt(&io, "{} {}:{}:{}\n", f.name, f.file, f.line, f.col)
+        io::print_fmt{ &io, text = @fmt("{} {}:{}:{}\n", f.name, f.file, f.line, f.col) }
     }
 }
 

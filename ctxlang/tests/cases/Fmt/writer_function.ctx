@@ -1,24 +1,31 @@
+// A writer of a type of the program's own is a fn of a put and the value, named in the hole
+// with everything but its put bound (§13, Formatting, rule 6), and it writes through the put
+// it is given: other writers, and the language's text and specs.
 
-use std::{Io, arena, io, utf8}
+use std::{Io, arena, fmt, io, utf8}
 
 struct Date { y: u32, m: u32, d: u32 }
-fn write_iso { mut b: utf8::Builder(arena::Arena), d: Date } -> ! {
-    return @fmt(&b, "{}-{}-{}", utf8::push_uint{ n = d.y, width = 4, zero = true, _ }, two{ n = d.m, _ }, two{ n = d.d, _ })
+
+fn write_iso(E: error) { put: fmt::Put(E), d: Date } -> E! {
+    return @fmt(put, "{:04}-{}-{}", d.y, two{ n = d.m, _ }, two{ n = d.d, _ })
 }
-fn write_us { mut out: utf8::Builder(arena::Arena), d: Date, sep: u8 } -> ! {
-    return @fmt(&out, "{}{}{}{}{}", two{ n = d.m, _ }, utf8::write_char{ c = sep, _ }, two{ n = d.d, _ }, utf8::write_char{ c = sep, _ }, d.y)
+
+fn write_us(E: error) { put: fmt::Put(E), d: Date, sep: u8 } -> E! {
+    return @fmt(put, "{}{}{}{}{}", two{ n = d.m, _ }, utf8::write_char{ c = sep, _ }, two{ n = d.d, _ }, utf8::write_char{ c = sep, _ }, d.y)
 }
-fn two { mut b: utf8::Builder(arena::Arena), n: u32 } -> ! { return utf8::push_uint{ &b, n, width = 2, zero = true } }
+
+fn two(E: error) { put: fmt::Put(E), n: u32 } -> E! { return @fmt(put, "{:02}", n) }
 
 fn main { mut io: Io } {
     let mut mem: [4096]u8
     let mut heap = arena::new{ buf = mem[..] }
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-
     let d = Date{ y = 2026, m = 9, d = 30 }
-    _ = @fmt(&b, "due {}, or {}", write_iso{ d, _ }, write_us{ d, sep = '/', _ })
+    _ = utf8::push_fmt{ &b, text = @fmt("due {}, or {}", write_iso{ d, _ }, write_us{ d, sep = '/', _ }) }
     io::println{ &io, s = utf8::view{ b } }
+    io::print_fmt{ &io, text = @fmt("and to the console: {}\n", write_iso{ d, _ }) }
 }
 
 //# stdout:
 //| due 2026-09-30, or 09/30/2026
+//| and to the console: 2026-09-30

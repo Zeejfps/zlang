@@ -1,6 +1,6 @@
 // The C library's rand, whose state wraps.
 
-use std::Io
+use std::{Io, io}
 
 fn rng { mut state: u32 } -> u32 {
     state = state *% 214013 +% 2531011
@@ -8,7 +8,7 @@ fn rng { mut state: u32 } -> u32 {
 }
 fn main { mut io: Io } {
     let mut s: u32 = 1
-    _ = @fmt(&io, "{} {} {}\n", rng{ state = &s }, rng{ state = &s }, rng{ state = &s })
+    io::print_fmt{ &io, text = @fmt("{} {} {}\n", rng{ state = &s }, rng{ state = &s }, rng{ state = &s }) }
 }
 
 //# stdout:

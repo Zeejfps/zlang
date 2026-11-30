@@ -4,7 +4,7 @@
 // point price and pool, the feats the class grants, the portrait's body), so a slip in either
 // side shows. Every check prints one line; the command fails the run if one does not hold.
 
-use std::{Fs, Io, fs, heap, slice}
+use std::{Fs, Io, fs, heap, slice, io}
 
 struct Report { ok: i32, bad: i32 }
 
@@ -13,10 +13,10 @@ error verify_failed{ bad: i32 }
 fn check { mut io: Io, mut r: Report, what: []u8, got: i32, want: i32 } {
     if got == want {
         r.ok = r.ok + 1
-        _ = @fmt(&io, "  ok    {} = {}\n", what, got)
+        io::print_fmt{ &io, text = @fmt("  ok    {} = {}\n", what, got) }
     } else {
         r.bad = r.bad + 1
-        _ = @fmt(&io, "  FAIL  {} = {}, expected {}\n", what, got, want)
+        io::print_fmt{ &io, text = @fmt("  FAIL  {} = {}, expected {}\n", what, got, want) }
     }
 }
 
@@ -46,7 +46,7 @@ fn buy_cost { score: i32 } -> i32 {
 }
 
 fn verify_player { mut io: Io, mut fs: Fs, h: *mut heap::Heap, rm: res::Manager, path: []u8, quick: bool } -> !i32 {
-    _ = @fmt(&io, "verify {}\n", path)
+    io::print_fmt{ &io, text = @fmt("verify {}\n", path) }
     let bytes = try fs::read_all(heap::Heap){ fs = &fs, heap = h, realloc = heap::alloc, path }
     let doc = try gff::parse{ data = bytes, realloc = heap::alloc, heap = &h.* }
     let mut tables: rules::Tables
@@ -71,7 +71,7 @@ fn verify_player { mut io: Io, mut fs: Fs, h: *mut heap::Heap, rm: res::Manager,
     let ac_code = twoda::get_string{ t = classes, row = cx, column = "armorclasscolumn" } ifnull ""
     let mut col: [32]u8
 
-    _ = @fmt(&io, " identity\n")
+    io::print_fmt{ &io, text = @fmt(" identity\n") }
     check{ &io, &r, what = "classes", got = c.nclasses, want = 1 }
     check{ &io, &r, what = "class level", got = c.classes[0].level, want = 1 }
     check{ &io, &r, what = "level history records", got = c.nhistory, want = 1 }
@@ -91,7 +91,7 @@ fn verify_player { mut io: Io, mut fs: Fs, h: *mut heap::Heap, rm: res::Manager,
     let first = gff::get_locstring{ doc, s = gff::ROOT, label = "FirstName" } ifnull gff::LocString{ strref = -1, count = 0, body = slice::empty(u8){} }
     check{ &io, &r, what = "name given", got = if first.count > 0 { 1 } else { 0 }, want = 1 }
 
-    _ = @fmt(&io, " abilities\n")
+    io::print_fmt{ &io, text = @fmt(" abilities\n") }
     let mut spent: i32 = 0
     let mut i: usize = 0
     while i < 6 {
@@ -101,7 +101,7 @@ fn verify_player { mut io: Io, mut fs: Fs, h: *mut heap::Heap, rm: res::Manager,
     }
     check{ &io, &r, what = "ability points spent", got = spent, want = 30 }
 
-    _ = @fmt(&io, " derived (rules against the tables)\n")
+    io::print_fmt{ &io, text = @fmt(" derived (rules against the tables)\n") }
     let hit_die = num{ t = classes, row = cx, col = "hitdie" }
     let con = modifier{ score = c.abil[2] }
     let dex = modifier{ score = c.abil[1] }
@@ -120,7 +120,7 @@ fn verify_player { mut io: Io, mut fs: Fs, h: *mut heap::Heap, rm: res::Manager,
     check{ &io, &r, what = "defense bonus of the class", got = c.stats.ac_class, want = ac_class }
     check{ &io, &r, what = "defense", got = rules::armor_class_sheet{ tables = &tables, c = &c }, want = 10 + dex + ac_class }
 
-    _ = @fmt(&io, " skills\n")
+    io::print_fmt{ &io, text = @fmt(" skills\n") }
     let base = num{ t = classes, row = cx, col = "skillpointbase" }
     let mut pool = (base / 2 + intel) * 4
     if pool < 4 { pool = 4 }
@@ -139,7 +139,7 @@ fn verify_player { mut io: Io, mut fs: Fs, h: *mut heap::Heap, rm: res::Manager,
     }
     check{ &io, &r, what = "skill points spent plus kept", got = cost_total + c.skill_points, want = pool }
 
-    _ = @fmt(&io, " feats\n")
+    io::print_fmt{ &io, text = @fmt(" feats\n") }
     let mut granted_missing: i32 = 0
     let mut extra: i32 = 0
     let mut bad_extra: i32 = 0
@@ -168,7 +168,7 @@ fn verify_player { mut io: Io, mut fs: Fs, h: *mut heap::Heap, rm: res::Manager,
     if quick {
         // Quick Character is the class's recommended build: its scores, the skills of its priority
         // list bought to the cap in order, and the first feat of its priority list (docs/re/chargen.md C.4).
-        _ = @fmt(&io, " quick build\n")
+        io::print_fmt{ &io, text = @fmt(" quick build\n") }
         let soldier_skills: [8]i32 = [0, 0, 0, 0, 0, 0, 0, 4]
         let scout_skills: [8]i32 = [4, 4, 0, 4, 0, 4, 0, 4]
         let scoundrel_skills: [8]i32 = [0, 4, 4, 4, 0, 2, 4, 2]
@@ -190,6 +190,6 @@ fn verify_player { mut io: Io, mut fs: Fs, h: *mut heap::Heap, rm: res::Manager,
             a = a + 1
         }
     }
-    _ = @fmt(&io, "verify: {} checks hold, {} do not\n", r.ok, r.bad)
+    io::print_fmt{ &io, text = @fmt("verify: {} checks hold, {} do not\n", r.ok, r.bad) }
     return r.bad
 }

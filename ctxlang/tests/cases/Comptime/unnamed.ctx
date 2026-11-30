@@ -21,7 +21,7 @@ fn main { mut io: Io } {
         \\one
         \\two
     }
-    _ = @fmt(&io, "{} {} {}\n", a.ns, b.ns, c.ns)
+    io::print_fmt{ &io, text = @fmt("{} {} {}\n", a.ns, b.ns, c.ns) }
     io::println{ &io, s = text }
 }
 

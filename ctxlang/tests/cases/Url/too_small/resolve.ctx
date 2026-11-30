@@ -1,20 +1,20 @@
 // resolve panics when `into` is too small: the length of the base's text, plus the
 // reference's, plus 2 always suffice.
 
-use std::{Io, url}
+use std::{Io, url, io}
 
 fn main { mut io: Io } {
     let base = try! url::parse{ text = "http://a/b/c" }
     let mut buf: [16]u8
     let u = try! url::resolve{ base, reference = "d", into = buf[..12] }
-    _ = @fmt(&io, "{}\n", u.path)
+    io::print_fmt{ &io, text = @fmt("{}\n", u.path) }
     _ = url::resolve{ base, reference = "de", into = buf[..12] }
 }
 
 //# stdout:
 //| /b/d
-//# panic: std/url.ctx:392:39: panic: url::resolve: into is too small
+//# panic: std/url.ctx:391:39: panic: url::resolve: into is too small
 //# path:
-//|   at std::url::write_bytes (std/url.ctx:392:39)
+//|   at std::url::write_bytes (std/url.ctx:391:39)
 //|   at std::url::resolve (std/url.ctx:158:32)
 //|   at main (resolve.ctx:11:21)

@@ -117,7 +117,7 @@ fn replaced { mut heap: Heap, s: []u8, from: []u8, to: []u8 } -> []u8 {
     let mut i: usize = 0
     while i < s.len {
         if i + from.len <= s.len and slice::eq_bytes{ a = s[i..i + from.len], b = from } {
-            try! utf8::push_bytes{ &b, s = to }
+            try! utf8::push_bytes{ &b, bytes = to }
             i = i + from.len
         } else {
             try! list::push{ list = &b.bytes, item = s[i] }

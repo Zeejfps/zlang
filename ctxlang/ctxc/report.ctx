@@ -135,16 +135,16 @@ namespace report {
         // How many more isn't known: a body is checked twice, and an error that was dropped
         // twice was counted twice.
         if dropped and not as_json {
-            try! @fmt(&out, "ctxc: more than {} errors: these are the first {}, and `ctxc check` reports every one\n", diag::CAP, diag::CAP)
+            try! utf8::push_fmt{ b = &out, text = @fmt("ctxc: more than {} errors: these are the first {}, and `ctxc check` reports every one\n", diag::CAP, diag::CAP) }
         }
         io::write{ &io, to = io::Stream::err, bytes = utf8::view{ b = out }.bytes }
     }
 
     // "PATH:LINE:COL: error: MESSAGE", and "  PATH:LINE:COL: note: MESSAGE" for each note.
     fn text { mut out: utf8::Builder(Heap), e: Entry } {
-        try! @fmt(&out, "{}:{}:{}: error: {}\n", utf8::String{ bytes = e.at.path }, e.at.line, e.at.col, utf8::String{ bytes = e.msg })
+        try! utf8::push_fmt{ b = &out, text = @fmt("{}:{}:{}: error: {}\n", e.at.path, e.at.line, e.at.col, e.msg) }
         for n in e.notes {
-            try! @fmt(&out, "  {}:{}:{}: note: {}\n", utf8::String{ bytes = n.at.path }, n.at.line, n.at.col, utf8::String{ bytes = n.msg })
+            try! utf8::push_fmt{ b = &out, text = @fmt("  {}:{}:{}: note: {}\n", n.at.path, n.at.line, n.at.col, n.msg) }
         }
     }
 
@@ -156,19 +156,19 @@ namespace report {
     fn json { mut out: utf8::Builder(Heap), e: Entry } {
         try! utf8::push{ b = &out, s = utf8::from_literal{ "{\"type\":\"diagnostic\",\"severity\":\"error\"," } }
         json_place{ &out, at = e.at }
-        try! @fmt(&out, ",\"message\":{},\"notes\":[", utf8::push_json{ s = e.msg, _ })
+        try! utf8::push_fmt{ b = &out, text = @fmt(",\"message\":{},\"notes\":[", utf8::write_json{ s = e.msg, _ }) }
         for n at i in e.notes {
             try! utf8::push{ b = &out, s = if i == 0 { utf8::from_literal{ "{" } } else { utf8::from_literal{ ",{" } } }
             json_place{ &out, at = n.at }
-            try! @fmt(&out, ",\"message\":{}}}", utf8::push_json{ s = n.msg, _ })
+            try! utf8::push_fmt{ b = &out, text = @fmt(",\"message\":{}}}", utf8::write_json{ s = n.msg, _ }) }
         }
         try! utf8::push{ b = &out, s = utf8::from_literal{ "],\"fixes\":[" } }
         for f at i in e.fixes {
-            try! @fmt(&out, "{}{{\"safe\":{},\"message\":{},\"edits\":[", utf8::String{ bytes = if i == 0 { "" } else { "," } }, f.safe, utf8::push_json{ s = f.msg, _ })
+            try! utf8::push_fmt{ b = &out, text = @fmt("{}{{\"safe\":{},\"message\":{},\"edits\":[", if i == 0 { "" } else { "," }, f.safe, utf8::write_json{ s = f.msg, _ }) }
             for x at k in f.edits {
                 try! utf8::push{ b = &out, s = if k == 0 { utf8::from_literal{ "{" } } else { utf8::from_literal{ ",{" } } }
                 json_place{ &out, at = x.at }
-                try! @fmt(&out, ",\"text\":{}}}", utf8::push_json{ s = x.text, _ })
+                try! utf8::push_fmt{ b = &out, text = @fmt(",\"text\":{}}}", utf8::write_json{ s = x.text, _ }) }
             }
             try! utf8::push{ b = &out, s = utf8::from_literal{ "]}" } }
         }
@@ -177,7 +177,7 @@ namespace report {
 
     // `"file":"a.ctx","line":4,"column":12,"end_line":4,"end_column":14`
     fn json_place { mut out: utf8::Builder(Heap), at: Place } {
-        try! @fmt(&out, "\"file\":{},\"line\":{},\"column\":{},\"end_line\":{},\"end_column\":{}", utf8::push_json{ s = at.path, _ }, at.line, at.col, at.end_line, at.end_col)
+        try! utf8::push_fmt{ b = &out, text = @fmt("\"file\":{},\"line\":{},\"column\":{},\"end_line\":{},\"end_column\":{}", utf8::write_json{ s = at.path, _ }, at.line, at.col, at.end_line, at.end_col) }
     }
 
     // The record that ends a command's diagnostics as JSON, on standard error: how many
@@ -188,7 +188,7 @@ namespace report {
     //   {"type":"summary","errors":2,"more":false,"waiting":["order","tasks","consts"]}
     fn summary { mut io: Io, mut heap: Heap, errors: usize, dropped: bool, waiting: u8 } {
         let mut out = utf8::builder{ realloc = arena::alloc, &heap }
-        try! @fmt(&out, "{{\"type\":\"summary\",\"errors\":{},\"more\":{},\"waiting\":[", errors, dropped)
+        try! utf8::push_fmt{ b = &out, text = @fmt("{{\"type\":\"summary\",\"errors\":{},\"more\":{},\"waiting\":[", errors, dropped) }
         let names: [3]utf8::String = [utf8::from_literal{ "\"order\"" }, utf8::from_literal{ "\"tasks\"" }, utf8::from_literal{ "\"consts\"" }]
         let mut n: usize = 0
         for name at k in names {

@@ -50,7 +50,7 @@ namespace std {
         // its end, as it was when the test build was made. A file in it is `DIR/NAME`:
         //
         //   let mut path = utf8::builder{ realloc = arena::alloc, &heap }
-        //   try @fmt(&path, "{}/rows.2da", test::dir{ &t })
+        //   try utf8::push_fmt{ b = &path, text = @fmt("{}/rows.2da", test::dir{ &t }) }
         //   let data = try fs::read_all{ &fs, &heap, realloc = arena::alloc, path = utf8::view{ b = path }.bytes }
         fn dir { mut t: Test } -> []u8 {
             return t.dir
@@ -281,7 +281,7 @@ namespace std {
                         try! utf8::push{ &b, s = utf8::from_literal{ "}\n" } }
                         io::write{ &io, to = io::Stream::out, bytes = utf8::view{ b }.bytes }
                     } else {
-                        _ = @fmt(&io, "{}:{}: {}\n", c.file, c.line, c.name)
+                        io::print_fmt{ &io, text = @fmt("{}:{}: {}\n", c.file, c.line, c.name) }
                     }
                 }
                 return 0
@@ -292,23 +292,23 @@ namespace std {
                     try! utf8::push{ &b, s = utf8::from_literal{ "the program has no `#test` fn" } }
                 } else {
                     try! utf8::push{ &b, s = utf8::from_literal{ "no test's name contains" } }
-                    for f at k in o.filters { try! @fmt(&b, "{} `{}`", if k == 0 { "" } else { " or" }, f) }
-                    try! @fmt(&b, ", of {}", count)
+                    for f at k in o.filters { try! utf8::push_fmt{ &b, text = @fmt("{} `{}`", if k == 0 { "" } else { " or" }, f) } }
+                    try! utf8::push_fmt{ &b, text = @fmt(", of {}", count) }
                 }
                 if o.json {
                     let mut r = utf8::builder{ realloc = arena::alloc, &heap }
-                    try! @fmt(&r, "{{\"type\":\"tests\",\"run\":0,\"passed\":0,\"failed\":0,\"skipped\":0,\"not_selected\":{},\"checks\":0,\"reason\":{}}}\n", count, utf8::push_json{ s = utf8::view{ b }.bytes, _ })
+                    try! utf8::push_fmt{ b = &r, text = @fmt("{{\"type\":\"tests\",\"run\":0,\"passed\":0,\"failed\":0,\"skipped\":0,\"not_selected\":{},\"checks\":0,\"reason\":{}}}\n", count, utf8::write_json{ s = utf8::view{ b }.bytes, _ }) }
                     io::write{ &io, to = io::Stream::out, bytes = utf8::view{ b = r }.bytes }
                 } else {
-                    _ = @fmt(&io, "tests: 0 run: {}\n", utf8::view{ b })
+                    io::print_fmt{ &io, text = @fmt("tests: 0 run: {}\n", utf8::view{ b }.bytes) }
                 }
                 return 1
             }
             let n = run_all{ &io, &fs, &proc, &heap, o, tests, case, passed = t.args }
             if o.json {
-                _ = @fmt(&io, "{{\"type\":\"tests\",\"run\":{},\"passed\":{},\"failed\":{},\"skipped\":{},\"not_selected\":{},\"checks\":{}}}\n", tests.len, tests.len - n.failed - n.skipped, n.failed, n.skipped, count - tests.len, n.checks)
+                io::print_fmt{ &io, text = @fmt("{{\"type\":\"tests\",\"run\":{},\"passed\":{},\"failed\":{},\"skipped\":{},\"not_selected\":{},\"checks\":{}}}\n", tests.len, tests.len - n.failed - n.skipped, n.failed, n.skipped, count - tests.len, n.checks) }
             } else {
-                _ = @fmt(&io, "tests: {} run, {} passed, {} failed, {} skipped, {} not selected, {} checks\n", tests.len, tests.len - n.failed - n.skipped, n.failed, n.skipped, count - tests.len, n.checks)
+                io::print_fmt{ &io, text = @fmt("tests: {} run, {} passed, {} failed, {} skipped, {} not selected, {} checks\n", tests.len, tests.len - n.failed - n.skipped, n.failed, n.skipped, count - tests.len, n.checks) }
             }
             return if n.failed == 0 and (n.skipped == 0 or not o.no_skips) { 0 } else { 1 }
         }
@@ -318,7 +318,7 @@ namespace std {
         // `{"type":"test","name":"cfg_tests::reads","file":"cfg/cfg_test.ctx","line":4`: how a
         // test's record starts.
         fn json_head { mut b: utf8::Builder(Heap), c: Case } {
-            try! @fmt(&b, "{{\"type\":\"test\",\"name\":{},\"file\":{},\"line\":{}", utf8::push_json{ s = c.name, _ }, utf8::push_json{ s = c.file, _ }, c.line)
+            try! utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"test\",\"name\":{},\"file\":{},\"line\":{}", utf8::write_json{ s = c.name, _ }, utf8::write_json{ s = c.file, _ }, c.line) }
         }
 
         // Test c's record, a line: its outcome, `pass`, `fail` or `skip`, and how many checks it
@@ -331,21 +331,21 @@ namespace std {
             json_head{ &b, c }
             match outcome {
                 pending => {}
-                passed{ checks } => { try! @fmt(&b, ",\"outcome\":\"pass\",\"checks\":{}", checks) }
+                passed{ checks } => { try! utf8::push_fmt{ &b, text = @fmt(",\"outcome\":\"pass\",\"checks\":{}", checks) } }
                 skipped{ line, checks } => {
                     let mut head = utf8::builder{ realloc = arena::alloc, &heap }
-                    try! @fmt(&head, ": skip: {}: ", c.name)
+                    try! utf8::push_fmt{ b = &head, text = @fmt(": skip: {}: ", c.name) }
                     let mark = utf8::view{ b = head }.bytes
                     let text = line[..line_end{ s = line, from = 0 }]
                     let at = find{ s = text, part = mark }
                     let why = if let k = at { text[k + mark.len..] } else { text }
-                    try! @fmt(&b, ",\"outcome\":\"skip\",\"checks\":{},\"reason\":{}", checks, utf8::push_json{ s = why, _ })
+                    try! utf8::push_fmt{ &b, text = @fmt(",\"outcome\":\"skip\",\"checks\":{},\"reason\":{}", checks, utf8::write_json{ s = why, _ }) }
                 }
                 failed{ lines, checks } => {
                     let mut head = utf8::builder{ realloc = arena::alloc, &heap }
-                    try! @fmt(&head, ": fail: {}: ", c.name)
+                    try! utf8::push_fmt{ b = &head, text = @fmt(": fail: {}: ", c.name) }
                     let mark = utf8::view{ b = head }.bytes
-                    try! @fmt(&b, ",\"outcome\":\"fail\",\"checks\":{},\"failures\":[", checks)
+                    try! utf8::push_fmt{ &b, text = @fmt(",\"outcome\":\"fail\",\"checks\":{},\"failures\":[", checks) }
                     let mut n: usize = 0
                     let mut from: usize = 0
                     while from < lines.len {
@@ -355,7 +355,7 @@ namespace std {
                         let k = find{ s = text, part = mark } ifnull { continue }
                         let p = where_of{ s = text[..k] }
                         if n > 0 { try! utf8::push{ &b, s = utf8::from_literal{ "," } } }
-                        try! @fmt(&b, "{{\"file\":{},\"line\":{},\"message\":{}", utf8::push_json{ s = p.file, _ }, p.line, utf8::push_json{ s = text[k + mark.len..], _ })
+                        try! utf8::push_fmt{ &b, text = @fmt("{{\"file\":{},\"line\":{},\"message\":{}", utf8::write_json{ s = p.file, _ }, p.line, utf8::write_json{ s = text[k + mark.len..], _ }) }
                         from = json_path{ &b, lines, from }
                         try! utf8::push{ &b, s = utf8::from_literal{ "}" } }
                         n = n + 1
@@ -419,7 +419,7 @@ namespace std {
                 if slice::eq_bytes{ a = w, b = "  ... " } {
                     let mut k: usize = 0
                     while k < rest.len and ascii::is_digit{ c = rest[k] } { k = k + 1 }
-                    try! @fmt(&b, "{{\"kind\":\"omitted\",\"count\":{}}}", utf8::parse_u64{ s = utf8::String{ bytes = rest[..k] } } ifnull { 0 })
+                    try! utf8::push_fmt{ &b, text = @fmt("{{\"kind\":\"omitted\",\"count\":{}}}", utf8::parse_u64{ s = utf8::String{ bytes = rest[..k] } } ifnull { 0 }) }
                 } else if slice::eq_bytes{ a = rest, b = "C code (no position)" } {
                     try! utf8::push{ &b, s = utf8::from_literal{ "{\"kind\":\"c_code\"}" } }
                 } else {
@@ -444,7 +444,7 @@ namespace std {
                         }
                     }
                     let started = slice::eq_bytes{ a = w, b = "  started at " } or slice::eq_bytes{ a = w, b = "  started from " }
-                    try! @fmt(&b, "{{\"kind\":{},\"function\":{},\"file\":{},\"line\":{},\"column\":{}}}", utf8::push_json{ s = if started { "start" } else { "call" }, _ }, utf8::push_json{ s = name, _ }, utf8::push_json{ s = file, _ }, line, col)
+                    try! utf8::push_fmt{ &b, text = @fmt("{{\"kind\":{},\"function\":{},\"file\":{},\"line\":{},\"column\":{}}}", utf8::write_json{ s = if started { "start" } else { "call" }, _ }, utf8::write_json{ s = name, _ }, utf8::write_json{ s = file, _ }, line, col) }
                 }
                 n = n + 1
                 at = end + 1
@@ -539,7 +539,7 @@ namespace std {
                     let c = case{ index = tests[next] }
                     if c.skips {
                         let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-                        _ = @fmt(&b, "{}:{}: skip: {}: {}\n", c.file, c.line, c.name, c.why)
+                        _ = utf8::push_fmt{ &b, text = @fmt("{}:{}: skip: {}: {}\n", c.file, c.line, c.name, c.why) }
                         outcomes[next] = Outcome::skipped{ line = utf8::view{ b }.bytes, checks = 0 }
                         next = next + 1
                         continue
@@ -548,7 +548,7 @@ namespace std {
                         ok{ value } => { try! list::push{ list = &active, item = Running{ slot = next, child = value.child, path = value.path, began = clock } } }
                         err{ error } => {
                             let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-                            _ = @fmt(&b, "{}:{}: fail: {}: its process didn't start: {}\n", c.file, c.line, c.name, error)
+                            _ = utf8::push_fmt{ &b, text = @fmt("{}:{}: fail: {}: its process didn't start: {}\n", c.file, c.line, c.name, error) }
                             outcomes[next] = Outcome::failed{ lines = utf8::view{ b }.bytes, checks = 0 }
                         }
                     }
@@ -593,7 +593,7 @@ namespace std {
                         }
                         passed{ checks } => {
                             n.checks = n.checks + checks
-                            if o.verbose and not o.json { _ = @fmt(&io, "{}:{}: pass: {}\n", c.file, c.line, c.name) }
+                            if o.verbose and not o.json { io::print_fmt{ &io, text = @fmt("{}:{}: pass: {}\n", c.file, c.line, c.name) } }
                         }
                         pending => {}
                     }
@@ -621,8 +621,8 @@ namespace std {
             let mut again: u64 = 0
             while true {
                 let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-                try! @fmt(&b, "{}.{}", exe, number)
-                if again > 0 { try! @fmt(&b, ".{}", again) }
+                try! utf8::push_fmt{ &b, text = @fmt("{}.{}", exe, number) }
+                if again > 0 { try! utf8::push_fmt{ &b, text = @fmt(".{}", again) } }
                 try! utf8::push{ &b, s = utf8::from_literal{ ".out" } }
                 let path = utf8::view{ b }.bytes
                 let file = match fs::open{ &fs, path, mode = fs::Mode::create } {
@@ -663,7 +663,7 @@ namespace std {
             let mut reported = false
             if not late {
                 let mut report = utf8::builder{ realloc = arena::alloc, &heap }
-                try! @fmt(&report, "{}:{}: checks: {}: ", c.file, c.line, c.name)
+                try! utf8::push_fmt{ b = &report, text = @fmt("{}:{}: checks: {}: ", c.file, c.line, c.name) }
                 let head = utf8::view{ b = report }.bytes
                 let at = last_line{ s = out }
                 if out.len > 0 and out[out.len - 1] == '\n' and out.len - at > head.len and slice::eq_bytes{ a = out[at..at + head.len], b = head } {
@@ -677,12 +677,12 @@ namespace std {
             if code == 0 and reported and not c.panics { return Outcome::passed{ checks } }
             let mut b = utf8::builder{ realloc = arena::alloc, &heap }
             let mut mark = utf8::builder{ realloc = arena::alloc, &heap }
-            try! @fmt(&mark, ": fail: {}: ", c.name)
+            try! utf8::push_fmt{ b = &mark, text = @fmt(": fail: {}: ", c.name) }
             let named = utf8::view{ b = mark }.bytes
             // A skip's line is the last the test wrote: `skip` ends the process after it.
             if code == SKIPPED and not late {
                 let mut skip = utf8::builder{ realloc = arena::alloc, &heap }
-                try! @fmt(&skip, "{}:{}: skip: {}: ", c.file, c.line, c.name)
+                try! utf8::push_fmt{ b = &skip, text = @fmt("{}:{}: skip: {}: ", c.file, c.line, c.name) }
                 let head = utf8::view{ b = skip }.bytes
                 let at = last_line{ s = out }
                 if out.len > 0 and out[out.len - 1] == '\n' and out.len - at >= head.len and slice::eq_bytes{ a = out[at..at + head.len], b = head } {
@@ -709,22 +709,22 @@ namespace std {
                 let line = out[from..end]
                 if panic_at != null and panic_at == from {
                     let at = find{ s = line, part = ": panic" } ifnull { 0 }
-                    try! @fmt(&b, "{}{}{}\n", line[..at], named, line[at + 2..])
+                    try! utf8::push_fmt{ &b, text = @fmt("{}{}{}\n", line[..at], named, line[at + 2..]) }
                     says = true
                 } else {
-                    try! @fmt(&b, "{}\n", line)
+                    try! utf8::push_fmt{ &b, text = @fmt("{}\n", line) }
                     if find{ s = line, part = named } != null { says = true }
                 }
                 from = end + 1
             }
             if late {
-                try! @fmt(&b, "{}:{}{}timed out after {} s\n", c.file, c.line, named, timeout)
+                try! utf8::push_fmt{ &b, text = @fmt("{}:{}{}timed out after {} s\n", c.file, c.line, named, timeout) }
             } else if c.panics and panic_at != null {
-                try! @fmt(&b, "{}:{}{}its panic's message doesn't contain `{}`\n", c.file, c.line, named, c.message)
+                try! utf8::push_fmt{ &b, text = @fmt("{}:{}{}its panic's message doesn't contain `{}`\n", c.file, c.line, named, c.message) }
             } else if c.panics and code == 0 {
-                try! @fmt(&b, "{}:{}{}it didn't panic: a panic with `{}` was expected\n", c.file, c.line, named, c.message)
+                try! utf8::push_fmt{ &b, text = @fmt("{}:{}{}it didn't panic: a panic with `{}` was expected\n", c.file, c.line, named, c.message) }
             } else if not says {
-                try! @fmt(&b, "{}:{}{}its process ended with exit code {}\n", c.file, c.line, named, code)
+                try! utf8::push_fmt{ &b, text = @fmt("{}:{}{}its process ended with exit code {}\n", c.file, c.line, named, code) }
             }
             return Outcome::failed{ lines = utf8::view{ b }.bytes, checks }
         }

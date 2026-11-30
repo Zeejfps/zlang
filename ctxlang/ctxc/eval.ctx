@@ -420,9 +420,9 @@ namespace eval {
     fn too_deep { mut m: M, name: []u8, full: bool } {
         let mut b = builder{ heap = m.heap }
         if full {
-            try! @fmt(&b, "too deep: the {} MiB stack is full, at {}", STACK_SIZE / 1048576, str{ s = name })
+            try! utf8::push_fmt{ &b, text = @fmt("too deep: the {} MiB stack is full, at {}", STACK_SIZE / 1048576, name) }
         } else {
-            try! @fmt(&b, "too deep: {} nested calls, at {}", m.depth, str{ s = name })
+            try! utf8::push_fmt{ &b, text = @fmt("too deep: {} nested calls, at {}", m.depth, name) }
         }
         fail{ &m, msg = utf8::view{ b }.bytes }
         m.why = Why::deep
@@ -430,7 +430,7 @@ namespace eval {
 
     fn no_return { mut m: M, name: []u8 } {
         let mut b = builder{ heap = m.heap }
-        try! @fmt(&b, "{} reached its end without returning a value", str{ s = name })
+        try! utf8::push_fmt{ &b, text = @fmt("{} reached its end without returning a value", name) }
         fail{ &m, msg = utf8::view{ b }.bytes }
     }
 
@@ -763,7 +763,7 @@ namespace eval {
             }
             cvar{ id } => {
                 let mut b = builder{ heap = m.heap }
-                try! @fmt(&b, "C variable {} (C's `{}`) is not supported by interp", str{ s = m.p.vars[id].name }, str{ s = m.p.vars[id].symbol })
+                try! utf8::push_fmt{ &b, text = @fmt("C variable {} (C's `{}`) is not supported by interp", m.p.vars[id].name, m.p.vars[id].symbol) }
                 fail{ &m, msg = utf8::view{ b }.bytes }
                 return halt
             }
@@ -1158,7 +1158,7 @@ namespace eval {
         let mut b = builder{ heap = m.heap }
         try! utf8::push{ &b, s = utf8::from_literal{ "index " } }
         try! push_index{ &b, i, signed }
-        try! @fmt(&b, " out of bounds for length {}", n)
+        try! utf8::push_fmt{ &b, text = @fmt(" out of bounds for length {}", n) }
         panic_at{ &m, pos, msg = utf8::view{ b }.bytes }
         return halt
     }
@@ -1171,8 +1171,8 @@ namespace eval {
 
     // An index or a bound in a panic's message: signed if its type is.
     fn push_index { mut b: utf8::Builder(Heap), i: u64, signed: bool } -> ! {
-        if signed { return @fmt(&b, "{}", @trunc(i64, i)) }
-        return @fmt(&b, "{}", i)
+        if signed { return utf8::push_fmt{ &b, text = @fmt("{}", @trunc(i64, i)) } }
+        return utf8::push_fmt{ &b, text = @fmt("{}", i) }
     }
 
     // S[LO..HI], as ctx_range checks it.
@@ -1188,7 +1188,7 @@ namespace eval {
             try! push_index{ &b, i = l, signed = signed_int{ m, t = lo.ty } }
             try! utf8::push{ &b, s = utf8::from_literal{ ".." } }
             try! push_index{ &b, i = h, signed = hi != null and signed_int{ m, t = hi.*.ty } }
-            try! @fmt(&b, " out of bounds for length {}", n)
+            try! utf8::push_fmt{ &b, text = @fmt(" out of bounds for length {}", n) }
             panic_at{ &m, pos, msg = utf8::view{ b }.bytes }
             return halt
         }
@@ -1459,7 +1459,7 @@ namespace eval {
     fn code_at { mut m: M, a: Addr } -> !Code {
         if a >> SHIFT != @as(u64, CODE) or (a & MASK) >= @as(u64, m.codes.len) {
             let mut b = builder{ heap = m.heap }
-            try! @fmt(&b, "a call through {}, which isn't a function", utf8::write_hex{ n = a, _ })
+            try! utf8::push_fmt{ &b, text = @fmt("a call through {}, which isn't a function", utf8::write_hex{ n = a, _ }) }
             fail{ &m, msg = utf8::view{ b }.bytes }
             return halt
         }
@@ -1699,7 +1699,7 @@ namespace eval {
                 let len = try load{ &m, a = into + 8, n = 8 }
                 if @as(u64, k) > len {
                     let mut b = builder{ heap = m.heap }
-                    try! @fmt(&b, "{} characters do not fit in a buffer of {}", k, len)
+                    try! utf8::push_fmt{ &b, text = @fmt("{} characters do not fit in a buffer of {}", k, len) }
                     panic_nopos{ &m, msg = utf8::view{ b }.bytes }
                     return halt
                 }
@@ -1716,7 +1716,7 @@ namespace eval {
                 let len = try load{ &m, a = into + 8, n = 8 }
                 if @as(u64, k) > len {
                     let mut b = builder{ heap = m.heap }
-                    try! @fmt(&b, "{} characters do not fit in a buffer of {}", k, len)
+                    try! utf8::push_fmt{ &b, text = @fmt("{} characters do not fit in a buffer of {}", k, len) }
                     panic_nopos{ &m, msg = utf8::view{ b }.bytes }
                     return halt
                 }
@@ -1738,7 +1738,7 @@ namespace eval {
             }
         }
         let mut b = builder{ heap = m.heap }
-        try! @fmt(&b, "extern fn {} (C's `{}`) is not supported by interp", str{ s = f.name }, str{ s = f.symbol })
+        try! utf8::push_fmt{ &b, text = @fmt("extern fn {} (C's `{}`) is not supported by interp", f.name, f.symbol) }
         fail{ &m, msg = utf8::view{ b }.bytes }
         m.why = Why::external{ name = f.name }
         return halt
@@ -1982,7 +1982,7 @@ namespace eval {
             let name = try arg_bytes{ &m, f, base, name = "name" }
             if m.names.len > 0 {
                 let mut b = builder{ heap = m.heap }
-                try! @fmt(&b, "{}", name[..if name.len > 63 { 63 } else { name.len }])
+                try! utf8::push_fmt{ &b, text = @fmt("{}", name[..if name.len > 63 { 63 } else { name.len }]) }
                 list::items{ list = m.names }[m.names.len - 1] = utf8::view{ b }.bytes
             }
             return
@@ -2046,7 +2046,7 @@ namespace eval {
     // Stops the run: interp can't do `what`.
     fn unsupported { mut m: M, what: []u8 } {
         let mut b = builder{ heap = m.heap }
-        try! @fmt(&b, "{} is not supported by interp", str{ s = what })
+        try! utf8::push_fmt{ &b, text = @fmt("{} is not supported by interp", what) }
         fail{ &m, msg = utf8::view{ b }.bytes }
         m.why = Why::external{ name = what }
     }
@@ -2055,7 +2055,7 @@ namespace eval {
     fn arg_at { mut m: M, f: ir::Func, base: usize, name: []u8 } -> !Addr {
         let k = by_name{ params = f.params, name } ifnull {
             let mut b = builder{ heap = m.heap }
-            try! @fmt(&b, "extern fn {} (C's `{}`) is not supported by interp", str{ s = f.name }, str{ s = f.symbol })
+            try! utf8::push_fmt{ &b, text = @fmt("extern fn {} (C's `{}`) is not supported by interp", f.name, f.symbol) }
             fail{ &m, msg = utf8::view{ b }.bytes }
             m.why = Why::external{ name = f.name }
             return halt
@@ -2096,7 +2096,7 @@ namespace eval {
         let mut file = m.name
         if pos.file < m.p.files.len and m.p.files[pos.file].len > 0 { file = m.p.files[pos.file] }
         let mut b = builder{ heap = m.heap }
-        try! @fmt(&b, "{}:{}:{}: panic: {}", str{ s = file }, pos.line, pos.col, str{ s = msg })
+        try! utf8::push_fmt{ &b, text = @fmt("{}:{}:{}: panic: {}", file, pos.line, pos.col, msg) }
         m.stop = Outcome::panic{ text = utf8::view{ b }.bytes }
         m.why = Why::panic{ pos, msg }
     }
@@ -2104,7 +2104,7 @@ namespace eval {
     // "PROGRAM: panic: MSG", as ctx_panic_nopos writes it.
     fn panic_nopos { mut m: M, msg: []u8 } {
         let mut b = builder{ heap = m.heap }
-        try! @fmt(&b, "{}: panic: {}", str{ s = m.name }, str{ s = msg })
+        try! utf8::push_fmt{ &b, text = @fmt("{}: panic: {}", m.name, msg) }
         m.stop = Outcome::panic{ text = utf8::view{ b }.bytes }
         m.why = Why::panic{ pos = null, msg }
     }
@@ -2220,12 +2220,12 @@ namespace eval {
         if signed{ p = cp } {
             let n = @trunc(i64, b)
             if n < 0 or n >= @as(i64, w) {
-                try! @fmt(&b2, "shift count {} out of range for a {}-bit integer", n, w)
+                try! utf8::push_fmt{ b = &b2, text = @fmt("shift count {} out of range for a {}-bit integer", n, w) }
                 panic_at{ &m, pos, msg = utf8::view{ b = b2 }.bytes }
                 return halt
             }
         } else if b >= w {
-            try! @fmt(&b2, "shift count {} out of range for a {}-bit integer", b, w)
+            try! utf8::push_fmt{ b = &b2, text = @fmt("shift count {} out of range for a {}-bit integer", b, w) }
             panic_at{ &m, pos, msg = utf8::view{ b = b2 }.bytes }
             return halt
         }
@@ -2308,7 +2308,7 @@ namespace eval {
             }
             if trapping{ &m } { return halt }
             let mut text: [32]u8
-            try! @fmt(&b, "@as: {} is not representable in {}", utf8::fmt_f64{ n = d, into = text[..] }, prim_name{ p = to })
+            try! utf8::push_fmt{ &b, text = @fmt("@as: {} is not representable in {}", utf8::fmt_f64{ n = d, into = text[..] }.bytes, prim_name{ p = to }.bytes) }
             panic_at{ &m, pos, msg = utf8::view{ b }.bytes }
             return halt
         }
@@ -2326,7 +2326,7 @@ namespace eval {
             }
             if x < lo or x > hi {
                 if trapping{ &m } { return halt }
-                try! @fmt(&b, "@as: {} is not representable in {}", x, prim_name{ p = to })
+                try! utf8::push_fmt{ &b, text = @fmt("@as: {} is not representable in {}", x, prim_name{ p = to }.bytes) }
                 panic_at{ &m, pos, msg = utf8::view{ b }.bytes }
                 return halt
             }
@@ -2334,7 +2334,7 @@ namespace eval {
         }
         if v > max_of{ p = to } {
             if trapping{ &m } { return halt }
-            try! @fmt(&b, "@as: {} is not representable in {}", v, prim_name{ p = to })
+            try! utf8::push_fmt{ &b, text = @fmt("@as: {} is not representable in {}", v, prim_name{ p = to }.bytes) }
             panic_at{ &m, pos, msg = utf8::view{ b }.bytes }
             return halt
         }
@@ -2521,7 +2521,7 @@ namespace eval {
             if off <= len and n <= len - off { return g.bytes[@as(usize, off)..@as(usize, off + n)] }
         }
         let mut b = builder{ heap = m.heap }
-        try! @fmt(&b, "invalid memory access: {} bytes at {}", n, utf8::write_hex{ n = a, _ })
+        try! utf8::push_fmt{ &b, text = @fmt("invalid memory access: {} bytes at {}", n, utf8::write_hex{ n = a, _ }) }
         fail{ &m, msg = utf8::view{ b }.bytes }
         return halt
     }
@@ -2531,7 +2531,7 @@ namespace eval {
         let bytes = try at{ &m, a, n }
         if n > 0 and not list::items{ list = m.regions }[@as(usize, a >> SHIFT)].writable {
             let mut b = builder{ heap = m.heap }
-            try! @fmt(&b, "a write to read-only memory at {}", utf8::write_hex{ n = a, _ })
+            try! utf8::push_fmt{ &b, text = @fmt("a write to read-only memory at {}", utf8::write_hex{ n = a, _ }) }
             fail{ &m, msg = utf8::view{ b }.bytes }
             return halt
         }

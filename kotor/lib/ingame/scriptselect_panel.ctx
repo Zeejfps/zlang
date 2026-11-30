@@ -18,7 +18,7 @@
 //   update{ s, g, w, dev }            every frame: takes the panel's events from the GUI
 //   close{ s, g, w }                  take it away (also when the sheet goes away under it)
 
-use std::slice
+use std::{slice, io}
 
 namespace scriptselect_panel {
     const MAX_ROWS: usize = 8
@@ -118,7 +118,7 @@ namespace scriptselect_panel {
         if row >= 0 and @as(usize, row) < s.count {
             if let c = hud::creature_of{ w = &w, id = s.who } {
                 if w.log.combat {
-                    _ = @fmt(&w.io, "ai style: {} {} -> {}\n", hud::name_of{ w = &w, id = s.who }, c.ai_style, s.aistate[@as(usize, row)])
+                    io::print_fmt{ io = &w.io, text = @fmt("ai style: {} {} -> {}\n", hud::name_of{ w = &w, id = s.who }, c.ai_style, s.aistate[@as(usize, row)]) }
                 }
                 c.ai_style = s.aistate[@as(usize, row)]
             }
@@ -152,7 +152,7 @@ namespace scriptselect_panel {
                 if ev.kind == gui::EventKind::row_selected {
                     if let c = gui::find_control{ &g, panel = s.panel, tag = LIST } { c.hover_row = ev.row }
                 }
-                show_row{ &s, &g, &w, row = ev.row } iferr err{ error } { _ = @fmt(&w.io, "kotor: script select: {}\n", error) }
+                show_row{ &s, &g, &w, row = ev.row } iferr err{ error } { io::print_fmt{ io = &w.io, text = @fmt("kotor: script select: {}\n", error) } }
             }
         }
     }

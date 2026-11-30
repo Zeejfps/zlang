@@ -10,7 +10,7 @@ namespace slice_terrain_tests {
 
     fn load_valley { mut t: Test, mut fs: Fs, mut h: heap::Heap, recs: *mut arena::Arena } -> !Valley {
         let mut b = utf8::builder{ realloc = arena::alloc, heap = recs }
-        try @fmt(&b, "{}/../content/terrain", test::dir{ &t })
+        try utf8::push_fmt{ &b, text = @fmt("{}/../content/terrain", test::dir{ &t }) }
         let dir: []u8 = try list::take{ list = &b.bytes }
         let set = try data::load_records{ &fs, heap = recs, dir }
         let loaded = try terrain::load_terrain(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, set }

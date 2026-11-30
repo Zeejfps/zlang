@@ -1,7 +1,7 @@
 // Doors and placeables being used (docs/re/actions.md 1.4, 3.5, 3.6): the approach pattern
 // (walk to the use point, then act), opening and closing doors, using placeables.
 
-use std::{heap, list, math as libm, slice, utf8}
+use std::{heap, list, math as libm, slice, utf8, io}
 
 namespace doors {
     // How close the actor stands to act (ours, from GetUseRange: radius + 0.75).
@@ -343,7 +343,7 @@ namespace doors {
         world::set_object_text{ &w, id = target, strref = TEXT_LOCKED }
         if w.log.objects {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "locked {}: feedback {}, text {}\n", target, FEEDBACK_LOCKED, TEXT_LOCKED)
+            io::print_fmt{ io = &w.io, text = @fmt("locked {}: feedback {}, text {}\n", target, FEEDBACK_LOCKED, TEXT_LOCKED) }
         }
     }
 
@@ -378,15 +378,15 @@ namespace doors {
             if i + 9 <= template.len and template[i] == 60 and template[i + 8] == 62 and slice::eq_bytes{ a = template[i..i + 7], b = "<CUSTOM" } {
                 let hole = template[i + 7]
                 i = i + 9
-                if hole == 48 { _ = @fmt(&b, "{}", name_text{ w = &w, o = me }) }
-                else if hole == 49 { _ = @fmt(&b, "{}", world::string_by_strref{ w = &w, strref = if check.success { 1392 } else { 1393 } }) }
-                else if hole == 50 { if what != 0xFFFFFFFF { _ = @fmt(&b, "{}", world::string_by_strref{ w = &w, strref = what }) } }
-                else if hole == 51 { _ = @fmt(&b, "{}", check.roll + rank) }
-                else if hole == 52 { _ = @fmt(&b, "{}", check.roll) }
-                else if hole == 53 { if rank < 0 { _ = @fmt(&b, "-") } else { _ = @fmt(&b, "+") } }
-                else if hole == 54 { _ = @fmt(&b, "{}", world::string_by_strref{ w = &w, strref = skill }) }
-                else if hole == 55 { _ = @fmt(&b, "{}", if rank < 0 { 0 - rank } else { rank }) }
-                else if hole == 56 { _ = @fmt(&b, "{}", check.dc) }
+                if hole == 48 { _ = utf8::push_fmt{ &b, text = @fmt("{}", name_text{ w = &w, o = me }) } }
+                else if hole == 49 { _ = utf8::push_fmt{ &b, text = @fmt("{}", world::string_by_strref{ w = &w, strref = if check.success { 1392 } else { 1393 } }) } }
+                else if hole == 50 { if what != 0xFFFFFFFF { _ = utf8::push_fmt{ &b, text = @fmt("{}", world::string_by_strref{ w = &w, strref = what }) } } }
+                else if hole == 51 { _ = utf8::push_fmt{ &b, text = @fmt("{}", check.roll + rank) } }
+                else if hole == 52 { _ = utf8::push_fmt{ &b, text = @fmt("{}", check.roll) } }
+                else if hole == 53 { if rank < 0 { _ = utf8::push_fmt{ &b, text = @fmt("-") } } else { _ = utf8::push_fmt{ &b, text = @fmt("+") } } }
+                else if hole == 54 { _ = utf8::push_fmt{ &b, text = @fmt("{}", world::string_by_strref{ w = &w, strref = skill }) } }
+                else if hole == 55 { _ = utf8::push_fmt{ &b, text = @fmt("{}", if rank < 0 { 0 - rank } else { rank }) } }
+                else if hole == 56 { _ = utf8::push_fmt{ &b, text = @fmt("{}", check.dc) } }
                 continue
             }
             _ = list::push{ list = &b.bytes, item = template[i] }
@@ -439,7 +439,7 @@ namespace doors {
         o.dirty = o.dirty | obj::DIRTY_ANIMATION
         if w.log.objects {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "door {} ({}) -> {}\n", id, o.tag, @as(u32, state))
+            io::print_fmt{ io = &w.io, text = @fmt("door {} ({}) -> {}\n", id, o.tag, @as(u32, state)) }
         }
     }
 }

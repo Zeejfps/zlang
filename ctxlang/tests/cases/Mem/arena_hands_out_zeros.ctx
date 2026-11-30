@@ -1,7 +1,7 @@
 // §11 Initialization: memory a program hasn't written is zero, even where the arena
 // handed it out before a reset or a restore, and past what a resize keeps.
 
-use std::{Io, Mem, alloc, arena, slice}
+use std::{Io, Mem, alloc, arena, slice, io}
 
 fn main { mut io: Io, mut mem: Mem } -> i32 {
 
@@ -19,7 +19,7 @@ fn main { mut io: Io, mut mem: Mem } -> i32 {
     d[0] = 5
     d[1] = 6
     d = alloc::resize(u32, arena::Arena){ realloc = arena::alloc, &heap, mem = d, count = 6 } iferr { return 5 }
-    _ = @fmt(&io, "{} {} {} {} {} {} {}\n", b[0], b[7], d[0], d[1], d[2], d[5], heap.used)
+    io::print_fmt{ &io, text = @fmt("{} {} {} {} {} {} {}\n", b[0], b[7], d[0], d[1], d[2], d[5], heap.used) }
     return 0
 
 }

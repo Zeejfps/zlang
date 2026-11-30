@@ -2,7 +2,7 @@
 // through real physics. Rays ahead find walls and the walk steers around them; where it makes no
 // progress it strafes out for a while; after the timeout the script fails, saying where it stuck.
 
-use std::{Io, math as libm}
+use std::{Io, math as libm, io}
 
 namespace app {
     // `goto`'s defaults.
@@ -77,11 +77,11 @@ namespace app {
         if dist <= w.distance { return null }
         if w.k >= w.timeout {
             say_where{ &io, run, line = run.line }
-            _ = @fmt(&io, "goto timed out after {} ticks: stuck at ", w.timeout)
+            io::print_fmt{ &io, text = @fmt("goto timed out after {} ticks: stuck at ", w.timeout) }
             print_pos{ &io, p = feet }
-            _ = @fmt(&io, ", {:.2} m from ", dist)
+            io::print_fmt{ &io, text = @fmt(", {:.2} m from ", dist) }
             print_pos{ &io, p = w.target }
-            _ = @fmt(&io, " (unstuck tries {}; line: {})\n", w.unstucks, run.line.text)
+            io::print_fmt{ &io, text = @fmt(" (unstuck tries {}; line: {})\n", w.unstucks, run.line.text) }
             return script_failed{ line = run.line.number }
         }
         if dist < w.best - 0.25 {

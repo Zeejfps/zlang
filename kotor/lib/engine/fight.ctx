@@ -7,7 +7,7 @@
 //   ATTACKOBJECT (actions::Kind::attack_object) -> fight::attack_object
 //   fight::apply{ &w, target, e = effect }          // an effect (scripts, attacks), events drained
 
-use std::{alloc, heap, list, math as libm}
+use std::{alloc, heap, list, math as libm, io}
 
 namespace fight {
     const ROUND_MS: i32 = 3000                  // a combat round (3.1)
@@ -398,7 +398,7 @@ namespace fight {
         } else if k == rules::ev::FEEDBACK {
             if w.log.combat {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "feedback {} ({}, {}) to {}\n", e.a, e.b, e.c, id)
+                io::print_fmt{ io = &w.io, text = @fmt("feedback {} ({}, {}) to {}\n", e.a, e.b, e.c, id) }
             }
             // Damage mitigation outside a weapon hit (OnApplyDamage's non-combat damage): to the damaged
             // creature's player (the attacker's copy needs the damage's creator, which the rules' event
@@ -436,7 +436,7 @@ namespace fight {
         fight_log::damaged{ &w, target = id, amount, slots, who, line = not f.quiet_damage }
         if w.log.combat {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "{} takes {} damage from {}: {}/{}\n", id, amount, who, o.hp, o.hp_max)
+            io::print_fmt{ io = &w.io, text = @fmt("{} takes {} damage from {}: {}/{}\n", id, amount, who, o.hp, o.hp_max) }
         }
         if who != obj::INVALID and who != id {
             o.ctx.last_damager = who
@@ -502,7 +502,7 @@ namespace fight {
             // module's OnPlayerDeath runs (GetLastPlayerDied, 8.2).
             if w.log.combat {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "{} is down\n", id)
+                io::print_fmt{ io = &w.io, text = @fmt("{} is down\n", id) }
             }
             if let mo = world::object{ w = &w, id = w.module } {
                 mo.ctx.last_player_died = id
@@ -526,7 +526,7 @@ namespace fight {
         if back.hp > rules::DEATH_HP { back.hp = rules::DEATH_HP }
         if w.log.combat {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "{} ({}) dies, killed by {}\n", id, back.tag, killer)
+            io::print_fmt{ io = &w.io, text = @fmt("{} ({}) dies, killed by {}\n", id, back.tag, killer) }
         }
         award_kill_xp{ &w, victim = id, killer }
         // The corpse of a creature no player controls joins the Neutral standard faction (0x005bfa70),
@@ -550,7 +550,7 @@ namespace fight {
         fight_log::damaged{ &w, target = id, amount, slots, who, line = true }
         if w.log.combat {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "{} ({}) takes {} damage from {}: {}/{}\n", id, o.tag, amount, who, o.hp, o.hp_max)
+            io::print_fmt{ io = &w.io, text = @fmt("{} ({}) takes {} damage from {}: {}/{}\n", id, o.tag, amount, who, o.hp, o.hp_max) }
         }
         events::post{ &w, delay_ms = 0, caller = who, target = id, payload = events::Payload::script{ e = events::script_event{ kind = events::DAMAGED, object = who } } }
         if o.hp >= 1 { return }
@@ -617,7 +617,7 @@ namespace fight {
         }
         if w.log.combat {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "{} XP for killing {}\n", xp, victim)
+            io::print_fmt{ io = &w.io, text = @fmt("{} XP for killing {}\n", xp, victim) }
         }
         fight_log::killed{ &w, victim, killer, xp }
     }
@@ -1054,7 +1054,7 @@ namespace fight {
             world::prefix{ &w }
             let role = if master { "master" } else { "slave" }
             let other_tag: []u8 = if let t = world::object{ w = &w, id = target } { t.tag } else { "" }
-            _ = @fmt(&w.io, "{} ({}) engages {} ({}) as {}\n", id, o.tag, target, other_tag, role)
+            io::print_fmt{ io = &w.io, text = @fmt("{} ({}) engages {} ({}) as {}\n", id, o.tag, target, other_tag, role) }
         }
     }
 
@@ -1408,7 +1408,7 @@ namespace fight {
                     _ = apply{ &w, target = id, e = ce.effect }
                     if w.log.combat {
                         world::prefix{ &w }
-                        _ = @fmt(&w.io, "  feat {} on {}: defense -{} for 3 s\n", res.roll.combat_feat, id, rules::combat_get_self_penalty{ feat = res.roll.combat_feat, ranged = res.roll.ranged })
+                        io::print_fmt{ io = &w.io, text = @fmt("  feat {} on {}: defense -{} for 3 s\n", res.roll.combat_feat, id, rules::combat_get_self_penalty{ feat = res.roll.combat_feat, ranged = res.roll.ranged }) }
                     }
                 }
                 imp.nfx = kept.len
@@ -1422,8 +1422,8 @@ namespace fight {
                 c.last_attack_result = res.roll.result
                 if w.log.combat {
                     world::prefix{ &w }
-                    _ = @fmt(&w.io, "  attack {}: d20 {} total {} vs {} result {} damage {} at {} ms feat {} threat {} special {} bonus {} stun {} {}\n", attack, res.roll.d20, res.roll.attack_total, res.roll.attack_total + res.roll.missed_by, res.roll.result, res.damage.total, times[k],
-                        res.roll.combat_feat, res.roll.threat_range, rules::combat_get_special_modifier{ feat = res.roll.combat_feat }, res.damage.special_bonus, res.stun_tried, res.stun_save.result)
+                    io::print_fmt{ io = &w.io, text = @fmt("  attack {}: d20 {} total {} vs {} result {} damage {} at {} ms feat {} threat {} special {} bonus {} stun {} {}\n", attack, res.roll.d20, res.roll.attack_total, res.roll.attack_total + res.roll.missed_by, res.roll.result, res.damage.total, times[k],
+                        res.roll.combat_feat, res.roll.threat_range, rules::combat_get_special_modifier{ feat = res.roll.combat_feat }, res.damage.special_bonus, res.stun_tried, res.stun_save.result) }
                 }
             }
             f.round.impacts[k] = imp
@@ -1460,7 +1460,7 @@ namespace fight {
                     p.react_ms = 0
                     if w.log.combat {
                         world::prefix{ &w }
-                        _ = @fmt(&w.io, "{} answers with animation {}\n", target, answer)
+                        io::print_fmt{ io = &w.io, text = @fmt("{} answers with animation {}\n", target, answer) }
                     }
                 }
             }
@@ -1468,7 +1468,7 @@ namespace fight {
         if not forced.on { bark{ &w, id, first = VOICE_ATTACK, count = 3, chance_in = 2, quiet = true } }
         if w.log.combat {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "{} attacks {}: {} attacks, animation {}\n", id, target, attack, row)
+            io::print_fmt{ io = &w.io, text = @fmt("{} attacks {}: {} attacks, animation {}\n", id, target, attack, row) }
         }
     }
 
@@ -1626,7 +1626,7 @@ namespace fight {
         if w.log.combat {
             world::prefix{ &w }
             let state = if target_alive { "alive" } else { "gone" }
-            _ = @fmt(&w.io, "{} ends its round (target {} {})\n", id, target, state)
+            io::print_fmt{ io = &w.io, text = @fmt("{} ends its round (target {} {})\n", id, target, state) }
         }
         // The leader runs no OnEndRound (3.5 step 7): it asks for the end-of-round auto-pause while
         // in combat mode (step 8: its client creature's +0x440 bit 0) and the engine continues its fight (0x005b6980).
@@ -1667,7 +1667,7 @@ namespace fight {
             }
             if w.log.combat {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "{} stands down\n", id)
+                io::print_fmt{ io = &w.io, text = @fmt("{} stands down\n", id) }
             }
             return
         }
@@ -1689,7 +1689,7 @@ namespace fight {
         if w.target == target or w.target == obj::INVALID { w.target = next }
         if w.log.combat {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "{} turns on {}\n", id, next)
+            io::print_fmt{ io = &w.io, text = @fmt("{} turns on {}\n", id, next) }
         }
         if turned or o.actions.len > 0 { return }
         let mut a = actions::make{ kind = actions::Kind::attack_object }
@@ -1705,7 +1705,7 @@ namespace fight {
         let tc = obj::creature{ o = t } ifnull { return }
         if tc.attempted_target != id or tc.clicked_target == obj::INVALID or tc.clicked_target == id { return }
         world::prefix{ &w }
-        _ = @fmt(&w.io, "{} not paired with {}: its clicked target is {}\n", id, target, tc.clicked_target)
+        io::print_fmt{ io = &w.io, text = @fmt("{} not paired with {}: its clicked target is {}\n", id, target, tc.clicked_target) }
     }
 
     // The continuation schedules an attack on `target`: the player's clicked target (+0x510) is done with when it
@@ -2048,7 +2048,7 @@ namespace fight {
                 }
                 if w.log.combat {
                     world::prefix{ &w }
-                    _ = @fmt(&w.io, "{} gets up\n", id)
+                    io::print_fmt{ io = &w.io, text = @fmt("{} gets up\n", id) }
                 }
             }
             // Unless solo mode is on (gameloop.md 6.7), a member more than 40 m from the leader goes
@@ -2061,7 +2061,7 @@ namespace fight {
                         place_free{ &w, id, near = spot }
                         if w.log.combat {
                             world::prefix{ &w }
-                            _ = @fmt(&w.io, "{} back to formation\n", id)
+                            io::print_fmt{ io = &w.io, text = @fmt("{} back to formation\n", id) }
                         }
                     }
                 }
@@ -2098,7 +2098,7 @@ namespace fight {
         movement::place{ &w, id, at = best }
         if w.log.combat {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "{} placed at {} {}\n", id, best.x, best.y)
+            io::print_fmt{ io = &w.io, text = @fmt("{} placed at {} {}\n", id, best.x, best.y) }
         }
     }
 
@@ -2201,7 +2201,7 @@ namespace fight {
                 if reason != rules::cast::OK and reason != rules::cast::ENTANGLED {
                     if w.log.combat {
                         world::prefix{ &w }
-                        _ = @fmt(&w.io, "{} cannot cast {}: reason {}\n", id, spell, reason)
+                        io::print_fmt{ io = &w.io, text = @fmt("{} cannot cast {}: reason {}\n", id, spell, reason) }
                     }
                     return actions::Status::failed
                 }
@@ -2246,7 +2246,7 @@ namespace fight {
             a.started = now
             if w.log.combat {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "{} conjures {} at {}\n", id, spell, target)
+                io::print_fmt{ io = &w.io, text = @fmt("{} conjures {} at {}\n", id, spell, target) }
             }
         }
         let times = rules::spell_phase_times{ tables = w.rules, spell }
@@ -2270,13 +2270,13 @@ namespace fight {
                 if start.reason != rules::cast::OK and start.reason != rules::cast::ENTANGLED {
                     if w.log.combat {
                         world::prefix{ &w }
-                        _ = @fmt(&w.io, "{} cannot pay for {}: reason {}\n", id, spell, start.reason)
+                        io::print_fmt{ io = &w.io, text = @fmt("{} cannot pay for {}: reason {}\n", id, spell, start.reason) }
                     }
                     return actions::Status::failed
                 }
                 if w.log.combat and start.paid {
                     world::prefix{ &w }
-                    _ = @fmt(&w.io, "{} pays {} Force points for {} ({} left)\n", id, rules::force_point_cost{ tables = w.rules, c = &f.c, spell }, spell, f.c.fp)
+                    io::print_fmt{ io = &w.io, text = @fmt("{} pays {} Force points for {} ({} left)\n", id, rules::force_point_cost{ tables = w.rules, c = &f.c, spell }, spell, f.c.fp) }
                 }
                 if start.interrupted { return actions::Status::failed }
             }
@@ -2288,7 +2288,7 @@ namespace fight {
             spell_visuals{ &w, id, spell, cast = true }
             if w.log.combat {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "{} casts {} at {}\n", id, spell, target)
+                io::print_fmt{ io = &w.io, text = @fmt("{} casts {} at {}\n", id, spell, target) }
             }
             // A Force power lands as the cast animation starts (an item's ability a moment later, below).
             if not by_item { fire{ &w, &vm, id, spell, target, at } }
@@ -2466,7 +2466,7 @@ namespace fight {
         }
         if w.log.combat {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "{} throws {} at {} {} {}: lands in {} ms\n", id, spell, at.x, at.y, at.z, ms)
+            io::print_fmt{ io = &w.io, text = @fmt("{} throws {} at {} {} {}: lands in {} ms\n", id, spell, at.x, at.y, at.z, ms) }
         }
         events::post{ &w, delay_ms = ms, caller = id, target = id, payload = events::Payload::spell_impact{ spell, object = target, at } }
     }
@@ -2591,7 +2591,7 @@ namespace fight {
         }
         if w.log.combat {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "{} leaves a body bag {} with {} items\n", id, bag_id, n)
+            io::print_fmt{ io = &w.io, text = @fmt("{} leaves a body bag {} with {} items\n", id, bag_id, n) }
         }
     }
 
@@ -2657,7 +2657,7 @@ namespace fight {
         if w.log.combat {
             let how = if c.moving { "moving" } else { "still" }
             world::prefix{ &w }
-            _ = @fmt(&w.io, "{} flourishes its weapon (stance {}, {})\n", id, s, how)
+            io::print_fmt{ io = &w.io, text = @fmt("{} flourishes its weapon (stance {}, {})\n", id, s, how) }
         }
         if c.moving { return }
         let rows: [3]i32 = [132, 173, 214]

@@ -1,5 +1,5 @@
 
-use std::Io
+use std::{Io, io}
 
 struct Tlk { n: i32 }
 struct World { tlk: ?Tlk, count: i32 }
@@ -11,14 +11,14 @@ fn find { n: i32 } -> ?i32 {
 
 fn tick { mut io: Io, mut w: World } {
     if w.count > 5 {
-        _ = @fmt(&io, "big\n")
+        io::print_fmt{ &io, text = @fmt("big\n") }
     } else if let t = w.tlk {
-        _ = @fmt(&io, "{}\n", t.n)
+        io::print_fmt{ &io, text = @fmt("{}\n", t.n) }
     } else if let v = find{ n = w.count + 4 } {
-        _ = @fmt(&io, "found {}\n", v)
+        io::print_fmt{ &io, text = @fmt("found {}\n", v) }
     }
     let n = if let t = w.tlk { t.n } else if let v = find{ n = w.count } { v } else { 42 }
-    _ = @fmt(&io, "{}\n", n)
+    io::print_fmt{ &io, text = @fmt("{}\n", n) }
 }
 
 fn main { mut io: Io } {

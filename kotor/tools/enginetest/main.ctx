@@ -37,12 +37,12 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
     let mut module_arena = arena::new{ buf = module_pages }
     let mut scratch = arena::new{ buf = scratch_pages }
     let mut rm = res::open{ &fs, heap = &h, game } iferr err{ error } {
-        _ = @fmt(&io, "enginetest: no game data at {}: {}\n", game, error)
+        io::print_fmt{ &io, text = @fmt("enginetest: no game data at {}: {}\n", game, error) }
         io::flush{ &io }
         return 1
     }
     run{ &io, &fs, &h, &rm, &module_arena, &scratch, module, game, frames, dt, log, report, seed, replies } iferr err{ error } {
-        _ = @fmt(&io, "enginetest: failed: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("enginetest: failed: {}\n", error) }
         io::flush{ &io }
         return 1
     }

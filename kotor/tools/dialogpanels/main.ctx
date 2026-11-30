@@ -36,10 +36,10 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } 
     let mut heap = arena::new{ buf = pages }
     let mut h = heap::new{ &mem }
     run{ &io, &fs, &sdl, &heap, &h, scratch, o } iferr err{ error } {
-        _ = @fmt(&io, "dialogpanels: failed: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("dialogpanels: failed: {}\n", error) }
         match error {
-            gpu::shader_failed{ log } => { _ = @fmt(&io, "{}\n", log) }
-            sdl::failed => { _ = @fmt(&io, "SDL: {}\n", sdl::last_error{ &sdl }) }
+            gpu::shader_failed{ log } => { io::print_fmt{ &io, text = @fmt("{}\n", log) } }
+            sdl::failed => { io::print_fmt{ &io, text = @fmt("SDL: {}\n", sdl::last_error{ &sdl }) } }
             else => {}
         }
         io::flush{ &io }
@@ -156,7 +156,7 @@ fn run {
     try dlgpanel::show_bark{ &p, &g, &fs, &dev, text = BARK }
     dlgpanel::update{ &p, &g, dt = 0.033 }
     try shot{ &io, &fs, &dev, &heap, &frame, &g, p, rig, name = "bark.png" }
-    _ = @fmt(&io, "bark running {} (len {} -> {} s)\n", dlgpanel::bark_running{ p }, BARK.len, @as(f32, BARK.len) * 0.11 + 1.0)
+    io::print_fmt{ &io, text = @fmt("bark running {} (len {} -> {} s)\n", dlgpanel::bark_running{ p }, BARK.len, @as(f32, BARK.len) * 0.11 + 1.0) }
     dlgpanel::stop_bark{ &p, &g }
     dlgpanel::update{ &p, &g, dt = 0.033 }
 
@@ -167,20 +167,20 @@ fn run {
     dlgpanel::update{ &p, &g, dt = 0.033 }
     dlgpanel::start_fade{ &p, out = true, delay = 0.0, length = 1.0, color = math::Vec3{ x = 0.0, y = 0.0, z = 0.0 } }
     dlgpanel::update{ &p, &g, dt = 0.4 }
-    _ = @fmt(&io, "fade alpha {} running {}\n", dlgpanel::fade_alpha{ p }, dlgpanel::fade_running{ p })
+    io::print_fmt{ &io, text = @fmt("fade alpha {} running {}\n", dlgpanel::fade_alpha{ p }, dlgpanel::fade_running{ p }) }
     try shot{ &io, &fs, &dev, &heap, &frame, &g, p, rig, name = "fade.png" }
     dlgpanel::update{ &p, &g, dt = 0.6 }
-    _ = @fmt(&io, "fade alpha {} running {} (after 1.0 s)\n", dlgpanel::fade_alpha{ p }, dlgpanel::fade_running{ p })
+    io::print_fmt{ &io, text = @fmt("fade alpha {} running {} (after 1.0 s)\n", dlgpanel::fade_alpha{ p }, dlgpanel::fade_running{ p }) }
     dlgpanel::clear_fade{ &p }
     end_scene{ &p, &g }
     p.bars_instant = false
     try dlgpanel::open{ &p, &g, &fs, &dev, computer = false, computer_type = 0 }
     try dlgpanel::set_line{ &p, &g, speaker = "Carth", text = SHORT_LINE }
     dlgpanel::update{ &p, &g, dt = 0.2 }
-    _ = @fmt(&io, "bars after 0.2 s: top {}/{} bottom {}/{} arrived {}\n", p.top_h, p.top_target, p.bottom_y, p.bottom_target, dlgpanel::bars_arrived{ p })
+    io::print_fmt{ &io, text = @fmt("bars after 0.2 s: top {}/{} bottom {}/{} arrived {}\n", p.top_h, p.top_target, p.bottom_y, p.bottom_target, dlgpanel::bars_arrived{ p }) }
     try shot{ &io, &fs, &dev, &heap, &frame, &g, p, rig, name = "bars_mid.png" }
     dlgpanel::update{ &p, &g, dt = 0.4 }
-    _ = @fmt(&io, "bars after 0.6 s: top {}/{} bottom {}/{} arrived {}\n", p.top_h, p.top_target, p.bottom_y, p.bottom_target, dlgpanel::bars_arrived{ p })
+    io::print_fmt{ &io, text = @fmt("bars after 0.6 s: top {}/{} bottom {}/{} arrived {}\n", p.top_h, p.top_target, p.bottom_y, p.bottom_target, dlgpanel::bars_arrived{ p }) }
     end_scene{ &p, &g }
     p.bars_instant = true
 
@@ -254,7 +254,7 @@ fn expect { mut io: Io, what: []u8, pk: dlgpanel::Pick, want: []u8 } -> bool {
     let mut buf: [16]u8
     let got = pick_text{ pk, buf = buf[..] }
     let ok = slice::eq_bytes{ a = got, b = want }
-    _ = @fmt(&io, "  {} {}: {} (want {})\n", if ok { "ok  " } else { "FAIL" }, what, got, want)
+    io::print_fmt{ &io, text = @fmt("  {} {}: {} (want {})\n", if ok { "ok  " } else { "FAIL" }, what, got, want) }
     return ok
 }
 
@@ -263,11 +263,11 @@ fn check_picks { mut io: Io, mut fs: Fs, mut dev: gpu::Device, mut sdl: sdl::Sdl
     try set_size{ &fs, &dev, &g, &p, width = 800, height = 600 }
     try check_cinematic{ &io, &fs, &dev, &sdl, &g, &p, &bad }
     try check_computer{ &io, &fs, &dev, &g, &p, &bad }
-    _ = @fmt(&io, "{} checks failed\n", bad)
+    io::print_fmt{ &io, text = @fmt("{} checks failed\n", bad) }
 }
 
 fn check_cinematic { mut io: Io, mut fs: Fs, mut dev: gpu::Device, mut sdl: sdl::Sdl, mut g: gui::Gui, mut p: dlgpanel::Panels, mut bad: u32 } -> ! {
-        _ = @fmt(&io, "picks, cinematic panel with 4 replies (4th disabled)\n")
+        io::print_fmt{ &io, text = @fmt("picks, cinematic panel with 4 replies (4th disabled)\n") }
         gui::clear_events{ &g }
         p.bars_instant = true
         try dlgpanel::open{ &p, &g, &fs, &dev, computer = false, computer_type = 0 }
@@ -283,7 +283,7 @@ fn check_cinematic { mut io: Io, mut fs: Fs, mut dev: gpu::Device, mut sdl: sdl:
         if not expect{ &io, what = "nothing happened", pk = dlgpanel::poll{ &p, &g }, want = "none" } { bad = bad + 1 }
         try show_replies{ &p, &g, &fs, &dev, &sdl }
         // The wrapped third reply takes several rows: row 3 or 4 is its continuation.
-        _ = @fmt(&io, "  rows: {}, replies: {}, selected {}\n", gui::list_count{ &g, panel = p.main, tag = "LB_REPLIES" }, p.reply_count, p.selected)
+        io::print_fmt{ &io, text = @fmt("  rows: {}, replies: {}, selected {}\n", gui::list_count{ &g, panel = p.main, tag = "LB_REPLIES" }, p.reply_count, p.selected) }
         // Enter with replies: the selected one (the first).
         _ = press_key{ &p, &g, keycode = sdl::key::RETURN }
         if not expect{ &io, what = "Enter, replies", pk = dlgpanel::poll{ &p, &g }, want = "reply 1" } { bad = bad + 1 }
@@ -314,17 +314,17 @@ fn check_cinematic { mut io: Io, mut fs: Fs, mut dev: gpu::Device, mut sdl: sdl:
         if not expect{ &io, what = "click disabled reply 4", pk = dlgpanel::poll{ &p, &g }, want = "none" } { bad = bad + 1 }
         // The events are gone from the GUI's queue.
         let left = gui::take_events{ &g }
-        _ = @fmt(&io, "  events left in the gui queue: {}\n", left.len)
+        io::print_fmt{ &io, text = @fmt("  events left in the gui queue: {}\n", left.len) }
         let mut ei: usize = 0
         while ei < left.len {
-            _ = @fmt(&io, "    kind {} panel {} (main {}, last {}) tag {}\n", @as(u32, left[ei].kind), left[ei].panel, p.main, p.last, left[ei].tag)
+            io::print_fmt{ &io, text = @fmt("    kind {} panel {} (main {}, last {}) tag {}\n", @as(u32, left[ei].kind), left[ei].panel, p.main, p.last, left[ei].tag) }
             ei = ei + 1
         }
         end_scene{ &p, &g }
 }
 
 fn check_computer { mut io: Io, mut fs: Fs, mut dev: gpu::Device, mut g: gui::Gui, mut p: dlgpanel::Panels, mut bad: u32 } -> ! {
-        _ = @fmt(&io, "picks, computer panel with 3 replies\n")
+        io::print_fmt{ &io, text = @fmt("picks, computer panel with 3 replies\n") }
         try dlgpanel::open{ &p, &g, &fs, &dev, computer = true, computer_type = 1 }
         try dlgpanel::set_line{ &p, &g, speaker = "", text = COMP_LINE }
         _ = press_key{ &p, &g, keycode = sdl::key::RETURN }
@@ -383,7 +383,7 @@ fn save_screen { mut io: Io, mut fs: Fs, mut dev: gpu::Device, mut heap: arena::
     let path = join{ into = path_buf[..], a = dir, b = name }
     let image = png::Image{ width = size.width, height = size.height, rgba = pixels }
     try png::save{ &fs, realloc = arena::alloc, &heap, path, image, alpha = false, bottom_up = false }
-    _ = @fmt(&io, "wrote {} ({}x{})\n", path, size.width, size.height)
+    io::print_fmt{ &io, text = @fmt("wrote {} ({}x{})\n", path, size.width, size.height) }
 }
 
 fn join { into: []mut u8, a: []u8, b: []u8 } -> []u8 {

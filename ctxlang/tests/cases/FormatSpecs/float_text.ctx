@@ -6,11 +6,11 @@ use std::{Io, io, math, utf8}
 // A float's text: the shortest digits that read back as it, plainly from 1e-4 up to 1e16.
 fn main { mut io: Io } {
     let fs: [18]f32 = [100.0, 1200.0, 0.5, 0.1, 16777216.0, 1e10, 9.999999e15, 1e16, 3.4028235e38, 0.001, 0.0001, 0.00001, 1.1754944e-38, 1e-45, 123456.79, -0.0, 0.0, -2.5e-7]
-    for f in fs[..] { _ = @fmt(&io, "{} ", f) }
-    _ = @fmt(&io, "\n")
+    for f in fs[..] { io::print_fmt{ &io, text = @fmt("{} ", f) } }
+    io::print_fmt{ &io, text = @fmt("\n") }
     let ds: [16]f64 = [100.0, 1200.0, 0.5, 0.1, 16777217.0, 1e15, 9999999999999998.0, 1e16, 1.7976931348623157e308, 0.001, 0.0001, 0.00001, 5e-324, 123456.789, -0.0, 1e22]
-    for d in ds[..] { _ = @fmt(&io, "{} ", d) }
-    _ = @fmt(&io, "\n{} {} {} {} {} {}\n", math::INF, -math::INF, math::NAN, math::INF_F32, -math::INF_F32, math::NAN_F32)
+    for d in ds[..] { io::print_fmt{ &io, text = @fmt("{} ", d) } }
+    io::print_fmt{ &io, text = @fmt("\n{} {} {} {} {} {}\n", math::INF, -math::INF, math::NAN, math::INF_F32, -math::INF_F32, math::NAN_F32) }
     // The same text through io's prints and into a buffer.
     io::print_f32{ &io, n = 100.0 }
     io::put_char{ &io, c = ' ' }
@@ -23,7 +23,7 @@ fn main { mut io: Io } {
         let text = utf8::fmt_f32{ n = f, into = buf[..] }
         if (utf8::parse_f32{ s = text } ifnull 99.0) == f { same = same + 1 }
     }
-    _ = @fmt(&io, "{} of {} read back\n", same, fs.len)
+    io::print_fmt{ &io, text = @fmt("{} of {} read back\n", same, fs.len) }
 }
 
 //# stdout escaped:

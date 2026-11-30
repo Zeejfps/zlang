@@ -12,4 +12,4 @@ fn run { mut io: Io, n: i32, k: K } -> !i32 {
     while n > 0 { defer break }  //~ error at 19: a deferred body can't leave: `defer` takes a call, an assignment, `_ = e`, an `if`, a `match`, a loop or a block //~ error at 25: `break` outside a loop in this defer
     return 0
 }
-fn main { mut io: Io } { _ = @fmt(&io, "{}\n", run{ &io, n = 1, k = K::a } iferr -1) }
+fn main { mut io: Io } { io::print_fmt{ &io, text = @fmt("{}\n", run{ &io, n = 1, k = K::a } iferr -1) } }

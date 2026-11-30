@@ -50,7 +50,7 @@
 //
 // Exit status 1 if any check failed.
 
-use std::{Args, Fs, Io, Mem, alloc, arena, c, heap, io, list, math as libm, mem, slice, utf8}
+use std::{Args, Fs, Io, Mem, alloc, arena, c, heap, io, list, math as libm, mem, slice, utf8, fmt}
 
 const DEFAULT_GAME: []u8 = "F:/Steam/steamapps/common/swkotor"
 
@@ -95,11 +95,11 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } 
     let mut h = heap::new{ &mem }
     let mut rep = Report{ checks = 0, failed = 0 }
     run{ &io, &fs, &sdl, &heap, &h, tex_scratch, &rep, opts } iferr err{ error } {
-        _ = @fmt(&io, "lipcheck: failed: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("lipcheck: failed: {}\n", error) }
         io::flush{ &io }
         return 1
     }
-    _ = @fmt(&io, "{} checks, {} failed\n", rep.checks, rep.failed)
+    io::print_fmt{ &io, text = @fmt("{} checks, {} failed\n", rep.checks, rep.failed) }
     io::flush{ &io }
     return if rep.failed > 0 { 1 } else { 0 }
 }
@@ -153,10 +153,10 @@ fn run {
     if wants{ opts, what = "mapping" } or wants{ opts, what = "sheet" } {
         // Not `try`: the error could hold addresses of locals here (track), which the escape check refuses.
         render_all{ &io, &fs, &sdl, &heap, &h, tex_scratch, rm, opts, hs, track = &track } iferr err{ error } {
-            _ = @fmt(&io, "lipcheck: drawing failed: {}\n", error)
+            io::print_fmt{ &io, text = @fmt("lipcheck: drawing failed: {}\n", error) }
             match error {
-                gpu::shader_failed{ log } => { _ = @fmt(&io, "{}\n", log) }
-                sdl::failed => { _ = @fmt(&io, "SDL: {}\n", c::bytes{ s = sdl::last_error{ &sdl } }) }
+                gpu::shader_failed{ log } => { io::print_fmt{ &io, text = @fmt("{}\n", log) } }
+                sdl::failed => { io::print_fmt{ &io, text = @fmt("SDL: {}\n", c::bytes{ s = sdl::last_error{ &sdl } }) } }
                 else => {}
             }
             rep.failed = rep.failed + 1
@@ -194,19 +194,19 @@ fn load_head { mut fs: Fs, mut cache: mdl_cache::Cache, mut heap: arena::Arena, 
 
 // The line's keys, as shape@milliseconds.
 fn print_keys { mut io: Io, track: *lipsync::Track } {
-    _ = @fmt(&io, "line: {} keys, {} s:", track.lip.count, track.lip.length)
+    io::print_fmt{ &io, text = @fmt("line: {} keys, {} s:", track.lip.count, track.lip.length) }
     let mut i: usize = 0
     while i < @as(usize, track.lip.count) {
         let k = lip::get_key{ l = track.lip, i }
-        _ = @fmt(&io, " {}@{}", @as(u32, k.shape), @as(u32, k.time * 1000.0 + 0.5))
+        io::print_fmt{ &io, text = @fmt(" {}@{}", @as(u32, k.shape), @as(u32, k.time * 1000.0 + 0.5)) }
         i = i + 1
     }
-    _ = @fmt(&io, "\n")
+    io::print_fmt{ &io, text = @fmt("\n") }
 }
 
 fn describe { mut io: Io, h: Head } {
     let talk = h.talk ifnull {
-        _ = @fmt(&io, "{}: no talk animation along its chain\n", h.name)
+        io::print_fmt{ &io, text = @fmt("{}: no talk animation along its chain\n", h.name) }
         return
     }
     let mut driven: usize = 0
@@ -215,7 +215,7 @@ fn describe { mut io: Io, h: Head } {
         if talk.targets[k] >= 0 { driven = driven + 1 }
         k = k + 1
     }
-    _ = @fmt(&io, "{}: talk from {}, {} s, {} of {} animation nodes drive this model\n", h.name, h.owner, talk.animation.length, driven, talk.targets.len)
+    io::print_fmt{ &io, text = @fmt("{}: talk from {}, {} s, {} of {} animation nodes drive this model\n", h.name, h.owner, talk.animation.length, driven, talk.targets.len) }
     jaw_table{ &io, h, talk }
     rest_table{ &io, h, talk }
 }
@@ -241,7 +241,7 @@ fn rest_table { mut io: Io, h: Head, talk: mdl_anim::Binding } {
             }
             i = i + 1
         }
-        _ = @fmt(&io, "  rest face {}: farthest from bind {} by {}\n", label, h.model.nodes[at].name, fixed{ x = worst, places = 4, _ })
+        io::print_fmt{ &io, text = @fmt("  rest face {}: farthest from bind {} by {}\n", label, h.model.nodes[at].name, fixed{ x = worst, places = 4, _ }) }
         m = m + 1
     }
 }
@@ -255,15 +255,15 @@ fn jaw_table { mut io: Io, h: Head, talk: mdl_anim::Binding } {
     while m < 2 {
         let mapping = if m == 0 { lipsync::Mapping::ratio } else { lipsync::Mapping::frame }
         let label = if m == 0 { "(s+1)/16" } else { "s/30    " }
-        _ = @fmt(&io, "  jaw {}:", label)
+        io::print_fmt{ &io, text = @fmt("  jaw {}:", label) }
         let mut s: u32 = 0
         while s < 16 {
             show_shape{ h, talk, shape = @as(lip::Shape, @trunc(u8, s)), mapping }
             let a = angle_deg{ a = rest, b = h.work.nodes[jaw].orientation }
-            _ = @fmt(&io, " {}", fixed{ x = a, places = 1, _ })
+            io::print_fmt{ &io, text = @fmt(" {}", fixed{ x = a, places = 1, _ }) }
             s = s + 1
         }
-        _ = @fmt(&io, "\n")
+        io::print_fmt{ &io, text = @fmt("\n") }
         m = m + 1
     }
 }
@@ -288,11 +288,8 @@ fn angle_deg { a: math::Quat, b: math::Quat } -> f32 {
 }
 
 // A number with `places` decimals ("-0.123"), "nan" if it isn't finite.
-fn fixed { mut io: Io, x: f32, places: u32 } -> ! {
-    if not (x - x == 0.0) {
-        io::write{ &io, to = io::Stream::out, bytes = "nan" }
-        return
-    }
+fn fixed(E: error) { put: fmt::Put(E), x: f32, places: u32 } -> E! {
+    if not (x - x == 0.0) { return put{ bytes = "nan" } }
     let mut scale: f32 = 1.0
     let mut p: u32 = 0
     while p < places {
@@ -303,10 +300,10 @@ fn fixed { mut io: Io, x: f32, places: u32 } -> ! {
     let n = @as(u64, math::min{ a = a * scale + 0.5, b = 1.0e18 })
     let whole = n / @as(u64, scale)
     let mut frac = n % @as(u64, scale)
-    if x < 0.0 and n > 0 { io::write{ &io, to = io::Stream::out, bytes = "-" } }
-    io::print_u64{ &io, n = whole }
+    if x < 0.0 and n > 0 { try put{ bytes = "-" } }
+    try @fmt(put, "{}", whole)
     if places > 0 {
-        io::write{ &io, to = io::Stream::out, bytes = "." }
+        try put{ bytes = "." }
         let mut digits: [8]u8
         let mut d: usize = @as(usize, places)
         while d > 0 {
@@ -314,7 +311,7 @@ fn fixed { mut io: Io, x: f32, places: u32 } -> ! {
             digits[d] = @trunc(u8, '0' + frac % 10)
             frac = frac / 10
         }
-        io::write{ &io, to = io::Stream::out, bytes = digits[..@as(usize, places)] }
+        try put{ bytes = digits[..@as(usize, places)] }
     }
 }
 

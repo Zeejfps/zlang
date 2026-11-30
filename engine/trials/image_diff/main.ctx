@@ -1,4 +1,4 @@
-use std::{Args, Fs, Io, Mem, alloc, fs, heap}
+use std::{Args, Fs, Io, Mem, alloc, fs, heap, io}
 
 // Compares two PNGs of the same size (8-bit RGB or RGBA): the mean absolute difference per
 // channel, the largest difference of any channel, and the share of pixels whose largest channel
@@ -124,14 +124,14 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
     if args.len > 0 and args[0] == "--crop" { return try run_crop{ &io, &fs, heap = &h, args } }
     if args.len > 0 and args[0] == "--shrink" { return try run_shrink{ &io, &fs, heap = &h, args } }
     let opts = parse_options{ args } iferr err{ error } {
-        _ = @fmt(&io, "{}\n", error)
+        io::print_fmt{ &io, text = @fmt("{}\n", error) }
         return 2
     }
     let mut a = try load{ &fs, heap = &h, path = opts.a }
     if opts.shrink_first is some{ value = n } {
         let small = shrink_image{ img = a, path = opts.a, n, heap = &h } iferr err{ error } {
             png::free_decoded(heap::Heap){ realloc = heap::alloc, heap = &h, image = a }
-            _ = @fmt(&io, "image_diff: {}\n", error)
+            io::print_fmt{ &io, text = @fmt("image_diff: {}\n", error) }
             return 2
         }
         png::free_decoded(heap::Heap){ realloc = heap::alloc, heap = &h, image = a }
@@ -141,7 +141,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
     let b = try load{ &fs, heap = &h, path = opts.b }
     defer png::free_decoded(heap::Heap){ realloc = heap::alloc, heap = &h, image = b }
     if a.width != b.width or a.height != b.height {
-        _ = @fmt(&io, "image_diff: {} is {}x{}, {} is {}x{}: FAIL\n", opts.a, a.width, a.height, opts.b, b.width, b.height)
+        io::print_fmt{ &io, text = @fmt("image_diff: {} is {}x{}, {} is {}x{}: FAIL\n", opts.a, a.width, a.height, opts.b, b.width, b.height) }
         return 1
     }
     let pixels = @as(usize, a.width) * @as(usize, a.height)
@@ -164,7 +164,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
         let m = try load{ &fs, heap = &h, path }
         defer png::free_decoded(heap::Heap){ realloc = heap::alloc, heap = &h, image = m }
         if m.width != a.width or m.height != a.height {
-            _ = @fmt(&io, "image_diff: mask {} is not {}x{}: FAIL\n", path, a.width, a.height)
+            io::print_fmt{ &io, text = @fmt("image_diff: mask {} is not {}x{}: FAIL\n", path, a.width, a.height) }
             return 1
         }
         let sm = png::bytes_per_pixel{ format = m.format }
@@ -243,7 +243,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
         let share = trail_sum * 100.0 / @max(light_sum, 1.0)
         let limit = opts.max_trail ifnull 100.0
         if share > limit { ok = false }
-        _ = @fmt(&io, "image_diff: trail: {:.3}% of {}'s light beyond {}'s over {} (limit {:.3}%)\n", share, opts.a, opts.b, opts.threshold, limit)
+        io::print_fmt{ &io, text = @fmt("image_diff: trail: {:.3}% of {}'s light beyond {}'s over {} (limit {:.3}%)\n", share, opts.a, opts.b, opts.threshold, limit) }
     }
     if opts.sharpness {
         let ga = find_sharpness{ img = a, marked = inside }
@@ -251,17 +251,17 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
         let ratio = ga / @max(gb, 1e-6)
         let limit = opts.min_sharpness ifnull 0.0
         if ratio < limit { ok = false }
-        _ = @fmt(&io, "image_diff: sharpness (mean luminance gradient): {:.3} against {:.3}, {:.3} of it (limit {:.3})\n", ga, gb, ratio, limit)
+        io::print_fmt{ &io, text = @fmt("image_diff: sharpness (mean luminance gradient): {:.3} against {:.3}, {:.3} of it (limit {:.3})\n", ga, gb, ratio, limit) }
     }
     if opts.mask_magenta {
-        _ = @fmt(&io, "image_diff: {:.3}% of pixels masked (magenta in {})\n", @as(f64, masked - edge_masked) * 100.0 / @as(f64, @max(pixels, 1)), opts.a)
+        io::print_fmt{ &io, text = @fmt("image_diff: {:.3}% of pixels masked (magenta in {})\n", @as(f64, masked - edge_masked) * 100.0 / @as(f64, @max(pixels, 1)), opts.a) }
     }
     if opts.mask_edges is some{ value = reach } {
-        _ = @fmt(&io, "image_diff: {:.3}% of pixels masked (within {} of an edge)\n", @as(f64, edge_masked) * 100.0 / @as(f64, @max(pixels, 1)), reach)
+        io::print_fmt{ &io, text = @fmt("image_diff: {:.3}% of pixels masked (within {} of an edge)\n", @as(f64, edge_masked) * 100.0 / @as(f64, @max(pixels, 1)), reach) }
     }
-    _ = @fmt(&io, "image_diff: {} vs {}: {}x{}, mean {:.4}, max {}, {:.3}% of pixels over {} (limits mean {:.4}, max {}, {:.3}%): {}\n",
+    io::print_fmt{ &io, text = @fmt("image_diff: {} vs {}: {}x{}, mean {:.4}, max {}, {:.3}% of pixels over {} (limits mean {:.4}, max {}, {:.3}%): {}\n",
         opts.a, opts.b, a.width, a.height, mean, largest, percent, opts.threshold, opts.max_mean, opts.max_diff, opts.max_over,
-        if ok { "PASS" } else { "FAIL" })
+        if ok { "PASS" } else { "FAIL" }) }
     if opts.diff is some{ value = path } {
         try png::save(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path, image = png::Image{ width = a.width, height = a.height, rgba = out }, alpha = false, bottom_up = false }
     }

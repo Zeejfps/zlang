@@ -11,7 +11,7 @@
 // conflict left in the file is one error, and one of its sides is lexed (`conflict`). The last
 // token is always an eof token. Error positions are where the token starts, as in ctxi.
 
-use std::{arena, ascii, list, slice, utf8}
+use std::{arena, ascii, list, slice, utf8, fmt}
 
 namespace tok {
     // Token kinds. Keywords are in the order of KEYWORDS, and operators in the order of OPS, so a
@@ -438,19 +438,19 @@ namespace lexer {
             unterminated => { return utf8::from_literal{ "unterminated literal" } }
             bad_hex => { return utf8::from_literal{ "\\x needs two hex digits" } }
             bad_unicode => { return utf8::from_literal{ "\\u needs a character's code in braces, 1 to 6 hex digits, as \\u{20AC}" } }
-            surrogate{ c } => { _ = @fmt(&b, "\\u{{{}}} is a surrogate, not a character: a literal holds UTF-8, which has none", upper_hex{ n = c, width = 1, _ }) }
-            past_max{ c } => { _ = @fmt(&b, "\\u{{{}}} is past U+10FFFF, the last character", upper_hex{ n = c, width = 1, _ }) }
-            wide_char{ c } => { _ = @fmt(&b, "a character literal is one byte, an ASCII character or a \\x escape, and \\u{{{}}} is more than one: write it in a string literal", upper_hex{ n = c, width = 1, _ }) }
+            surrogate{ c } => { _ = utf8::push_fmt{ &b, text = @fmt("\\u{{{:X}}} is a surrogate, not a character: a literal holds UTF-8, which has none", c) } }
+            past_max{ c } => { _ = utf8::push_fmt{ &b, text = @fmt("\\u{{{:X}}} is past U+10FFFF, the last character", c) } }
+            wide_char{ c } => { _ = utf8::push_fmt{ &b, text = @fmt("a character literal is one byte, an ASCII character or a \\x escape, and \\u{{{:X}}} is more than one: write it in a string literal", c) } }
             not_one_char => { return utf8::from_literal{ "a character literal holds exactly one character" } }
             bad_utf8 => { return utf8::from_literal{ "invalid UTF-8" } }
             non_ascii{ at } => {
                 if utf8::seq_len{ bytes = text, i = at } == 0 { return utf8::from_literal{ "invalid UTF-8" } }
-                _ = @fmt(&b, "a character literal is one byte, an ASCII character or a \\x escape, and {} is more than one: write it in a string literal", show_char{ text, at, _ })
+                _ = utf8::push_fmt{ &b, text = @fmt("a character literal is one byte, an ASCII character or a \\x escape, and {} is more than one: write it in a string literal", show_char{ text, at, _ }) }
             }
             unknown_escape{ at } => {
                 let n = utf8::seq_len{ bytes = text, i = at }
                 if n == 0 { return utf8::from_literal{ "invalid UTF-8" } }
-                _ = @fmt(&b, "unknown escape \\{}", utf8::String{ bytes = text[at..at + n] })
+                _ = utf8::push_fmt{ &b, text = @fmt("unknown escape \\{}", text[at..at + n]) }
             }
         }
         return utf8::view{ b }
@@ -468,37 +468,23 @@ namespace lexer {
         }
         lx.pos = start + n
         let mut b = utf8::builder{ realloc = arena::alloc, heap = lx.heap }
-        _ = @fmt(&b, "unexpected character {}", show_char{ text, at = start, _ })
+        _ = utf8::push_fmt{ &b, text = @fmt("unexpected character {}", show_char{ text, at = start, _ }) }
         fail{ &lx, start, msg = utf8::view{ b } }
     }
 
     // A character in a message, as ctxi's show_char: 'c', '\xNN' for an ASCII control character,
     // and the code point after a non-ASCII one, which may be invisible. It must be valid UTF-8.
     // A writer for @fmt: `show_char{ text, at, _ }`.
-    fn show_char { mut b: utf8::Builder(arena::Arena), text: []u8, at: usize } -> ! {
+    fn show_char(E: error) { put: fmt::Put(E), text: []u8, at: usize } -> E! {
         let c = text[at]
-        if c < 32 or c == 127 { return @fmt(&b, "'\\x{}'", utf8::push_hex{ n = c, width = 2, zero = true, _ }) }
-        if c == '\\' { return @fmt(&b, "'\\\\'") }
-        if c < 128 { return @fmt(&b, "'{}'", utf8::write_char{ c, _ }) }
+        if c < 32 or c == 127 { return @fmt(put, "'\\x{:02x}'", c) }
+        if c == '\\' { return put{ bytes = "'\\\\'" } }
+        if c < 128 {
+            let one: [1]u8 = [c]
+            return @fmt(put, "'{}'", one[..])
+        }
         let s = utf8::String{ bytes = text[at..at + utf8::seq_len{ bytes = text, i = at }] }
-        return @fmt(&b, "'{}' (U+{})", s, upper_hex{ n = utf8::decode{ s, i = 0 }.c, width = 4, _ })
-    }
-
-    // n in uppercase hex, with at least `width` digits.
-    fn upper_hex { mut b: utf8::Builder(arena::Arena), n: u32, width: usize } -> ! {
-        let mut digits: [8]u8
-        let mut k: usize = 0
-        let mut v = n
-        while v > 0 or k < width {
-            let d = @trunc(u8, v % 16)
-            digits[k] = if d < 10 { '0' + d } else { 'A' + d - 10 }
-            v = v / 16
-            k = k + 1
-        }
-        while k > 0 {
-            k = k - 1
-            try utf8::push_char{ &b, c = digits[k] }
-        }
+        return @fmt(put, "'{}' (U+{:04X})", s.bytes, utf8::decode{ s, i = 0 }.c)
     }
 
     // ---- merge conflicts
@@ -564,7 +550,7 @@ namespace lexer {
                         lx.skip_from = middle
                         lx.skip_to = next_line{ text, i }
                         let mut b = utf8::builder{ realloc = arena::alloc, heap = lx.heap }
-                        try! @fmt(&b, "unresolved merge conflict, to the `>>>>>>>` at line {}: keep one side and delete the marker lines (the first side was checked, and the rest skipped)", line_of{ text, i })
+                        try! utf8::push_fmt{ &b, text = @fmt("unresolved merge conflict, to the `>>>>>>>` at line {}: keep one side and delete the marker lines (the first side was checked, and the rest skipped)", line_of{ text, i }) }
                         report{ &lx, start, end = start + 7, msg = utf8::view{ b } }
                         return
                     }
@@ -658,11 +644,11 @@ namespace lexer {
         if not invisible{ c } { return }
         let mut b = utf8::builder{ realloc = arena::alloc, heap = lx.heap }
         let what: utf8::String = match place { quoted => { utf8::from_literal{ "string literal" } } raw => { utf8::from_literal{ "multi-line literal" } } comment => { utf8::from_literal{ "comment" } } }
-        _ = @fmt(&b, "{} holds U+{}, a character that can't be seen or that looks like a space: ", what, upper_hex{ n = c, width = 4, _ })
+        _ = utf8::push_fmt{ &b, text = @fmt("{} holds U+{:04X}, a character that can't be seen or that looks like a space: ", what.bytes, c) }
         if place == Place::quoted {
             let mut fix = utf8::builder{ realloc = arena::alloc, heap = lx.heap }
-            _ = @fmt(&fix, "\\u{{{}}}", upper_hex{ n = c, width = 1, _ })
-            _ = @fmt(&b, "write it as `{}`", utf8::view{ b = fix })
+            _ = utf8::push_fmt{ b = &fix, text = @fmt("\\u{{{:X}}}", c) }
+            _ = utf8::push_fmt{ &b, text = @fmt("write it as `{}`", utf8::view{ b = fix }.bytes) }
             diag::fix_one{ diags = lx.diags, safe = true, msg = utf8::from_literal{ "write the character as its escape" }, span = span{ lx, start = at, end = at + n }, text = utf8::view{ b = fix }.bytes }
         } else if place == Place::raw {
             _ = utf8::push{ &b, s = utf8::from_literal{ "remove it, as a multi-line literal has no escapes" } }

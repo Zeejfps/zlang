@@ -300,12 +300,12 @@ namespace site {
                 else => "",
             }
             if entity.len > 0 {
-                try utf8::push_bytes{ &b, s = text[from..i] }
+                try utf8::push_bytes{ &b, bytes = text[from..i] }
                 try utf8::push{ &b, s = utf8::of{ chars = entity } }
                 from = i + 1
             }
         }
-        try utf8::push_bytes{ &b, s = text[from..] }
+        try utf8::push_bytes{ &b, bytes = text[from..] }
     }
 
     // The counters as JSON. Each is read on its own, so they needn't agree to the request.
@@ -315,13 +315,13 @@ namespace site {
         let mut b = utf8::builder(arena::Arena){ realloc = arena::alloc, &heap }
         let s = &site.stats
         let up = clock::read_monotonic{ &clock } - site.started_ns
-        try @fmt(&b, "{{\"connections\": {{\"accepted\": {}, \"open\": {}, \"refused\": {}, \"failed\": {}, \"dropped\": {}}}, ",
+        try utf8::push_fmt{ &b, text = @fmt("{{\"connections\": {{\"accepted\": {}, \"open\": {}, \"refused\": {}, \"failed\": {}, \"dropped\": {}}}, ",
             @atomic_load_relaxed(&s.accepted), @atomic_load_relaxed(&s.open), @atomic_load_relaxed(&s.refused),
-            @atomic_load_relaxed(&s.failed), @atomic_load_relaxed(&s.dropped))
-        try @fmt(&b, "\"requests\": {{\"total\": {}, \"2xx\": {}, \"3xx\": {}, \"4xx\": {}, \"5xx\": {}}}, ",
+            @atomic_load_relaxed(&s.failed), @atomic_load_relaxed(&s.dropped)) }
+        try utf8::push_fmt{ &b, text = @fmt("\"requests\": {{\"total\": {}, \"2xx\": {}, \"3xx\": {}, \"4xx\": {}, \"5xx\": {}}}, ",
             @atomic_load_relaxed(&s.requests), @atomic_load_relaxed(&s.status_2xx), @atomic_load_relaxed(&s.status_3xx),
-            @atomic_load_relaxed(&s.status_4xx), @atomic_load_relaxed(&s.status_5xx))
-        try @fmt(&b, "\"bytes_sent\": {}, \"uptime_seconds\": {}.{:03}}}\n", @atomic_load_relaxed(&s.bytes), up / 1000000000, up / 1000000 % 1000)
+            @atomic_load_relaxed(&s.status_4xx), @atomic_load_relaxed(&s.status_5xx)) }
+        try utf8::push_fmt{ &b, text = @fmt("\"bytes_sent\": {}, \"uptime_seconds\": {}.{:03}}}\n", @atomic_load_relaxed(&s.bytes), up / 1000000000, up / 1000000 % 1000) }
         return send_head{ &net, &clock, site, exchange, &sent, status = 200, content_type = "application/json", extra = [], body = http::Body::bytes{ bytes = utf8::view{ b }.bytes } }
     }
 }

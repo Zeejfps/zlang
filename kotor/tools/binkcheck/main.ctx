@@ -22,7 +22,7 @@
 // Exit status 1 if a movie fails to decode, or with --ref if a frame isn't exact or a sample is
 // off by more than 1.
 
-use std::{Args, Fs, Io, Mem, Proc, alloc, arena, ascii, fs, io, mem, proc, slice, utf8}
+use std::{Args, Fs, Io, Mem, Proc, alloc, arena, ascii, fs, io, mem, proc, slice, utf8, fmt}
 
 struct Options { game: []u8, reference: bool, keep: bool, frames: u32, fuzz: bool, seed: u64, first_movie: usize }
 
@@ -54,7 +54,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut sdl: sdl::Sd
     }
     let mut heap = arena::new{ buf = pages }
     let failed = run{ &io, &fs, &proc, &sdl, &heap, o, args } iferr err{ error } {
-        _ = @fmt(&io, "binkcheck: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("binkcheck: {}\n", error) }
         io::flush{ &io }
         return 1
     }
@@ -109,25 +109,25 @@ fn run { mut io: Io, mut fs: Fs, mut proc: Proc, mut sdl: sdl::Sdl, mut heap: ar
         let mut size = [0, 0]
         let mut rng = o.seed + i
         let ok = check{ &io, &fs, &proc, &sdl, &heap, tables = &tables, path = text{ t = path }, stem, o, &r, &size, &rng } iferr err{ error } {
-            _ = @fmt(&io, "{}: FAIL after {} frames: {}\n", stem, r.frames, error)
+            io::print_fmt{ &io, text = @fmt("{}: FAIL after {} frames: {}\n", stem, r.frames, error) }
             failures = failures + 1
             continue
         }
         if not ok { failures = failures + 1 }
         let ms = ticks_ms{ t = r.ticks, freq } / @as(f64, if r.frames > 0 { r.frames } else { 1 })
         let max_ms = ticks_ms{ t = r.max_ticks, freq }
-        _ = @fmt(&io, "{}: {}x{}, {} frames, {} ms/frame (max {}), {} samples", stem, size[0], size[1], r.frames,
-            fixed{ v = ms, _ }, fixed{ v = max_ms, _ }, r.samples)
+        io::print_fmt{ &io, text = @fmt("{}: {}x{}, {} frames, {} ms/frame (max {}), {} samples", stem, size[0], size[1], r.frames,
+            fixed{ v = ms, _ }, fixed{ v = max_ms, _ }, r.samples) }
         if o.reference {
-            _ = @fmt(&io, "; video {}/{} exact", r.exact, r.compared)
+            io::print_fmt{ &io, text = @fmt("; video {}/{} exact", r.exact, r.compared) }
             if r.exact < r.compared {
-                _ = @fmt(&io, " (PSNR min {} mean {})", fixed{ v = r.min_psnr, _ }, fixed{ v = r.sum_psnr / @as(f64, r.compared - r.exact), _ })
+                io::print_fmt{ &io, text = @fmt(" (PSNR min {} mean {})", fixed{ v = r.min_psnr, _ }, fixed{ v = r.sum_psnr / @as(f64, r.compared - r.exact), _ }) }
             }
-            _ = @fmt(&io, "; audio {} compared, {} differ, max {}", r.audio_compared, r.audio_differ, r.audio_max)
+            io::print_fmt{ &io, text = @fmt("; audio {} compared, {} differ, max {}", r.audio_compared, r.audio_differ, r.audio_max) }
         }
-        if o.fuzz { _ = @fmt(&io, "; fuzz: {} corrupted packets, {} errors", r.fuzzed, r.fuzz_errors) }
-        if not ok { _ = @fmt(&io, "  FAIL") }
-        _ = @fmt(&io, "\n")
+        if o.fuzz { io::print_fmt{ &io, text = @fmt("; fuzz: {} corrupted packets, {} errors", r.fuzzed, r.fuzz_errors) } }
+        if not ok { io::print_fmt{ &io, text = @fmt("  FAIL") } }
+        io::print_fmt{ &io, text = @fmt("\n") }
         io::flush{ &io }
         total.frames = total.frames + r.frames
         total.ticks = total.ticks + r.ticks
@@ -144,16 +144,16 @@ fn run { mut io: Io, mut fs: Fs, mut proc: Proc, mut sdl: sdl::Sdl, mut heap: ar
         total.fuzz_errors = total.fuzz_errors + r.fuzz_errors
     }
     let mean = ticks_ms{ t = total.ticks, freq } / @as(f64, if total.frames > 0 { total.frames } else { 1 })
-    _ = @fmt(&io, "\n{} movies, {} failed; {} frames, {} samples; {} s decoding, {} ms/frame on average, slowest frame {} ms (640x480: {} ms)\n",
+    io::print_fmt{ &io, text = @fmt("\n{} movies, {} failed; {} frames, {} samples; {} s decoding, {} ms/frame on average, slowest frame {} ms (640x480: {} ms)\n",
         checked, failures, total.frames, total.samples, fixed{ v = ticks_ms{ t = total.ticks, freq } / 1000.0, _ },
-        fixed{ v = mean, _ }, fixed{ v = ticks_ms{ t = total.max_ticks, freq }, _ }, fixed{ v = ticks_ms{ t = worst_480, freq }, _ })
+        fixed{ v = mean, _ }, fixed{ v = ticks_ms{ t = total.max_ticks, freq }, _ }, fixed{ v = ticks_ms{ t = worst_480, freq }, _ }) }
     if o.reference {
-        _ = @fmt(&io, "reference: {}/{} frames exact", total.exact, total.compared)
-        if total.exact < total.compared { _ = @fmt(&io, " (min PSNR {})", fixed{ v = total.min_psnr, _ }) }
-        _ = @fmt(&io, "; audio: {} samples compared, {} differ, max difference {}\n", total.audio_compared, total.audio_differ, total.audio_max)
+        io::print_fmt{ &io, text = @fmt("reference: {}/{} frames exact", total.exact, total.compared) }
+        if total.exact < total.compared { io::print_fmt{ &io, text = @fmt(" (min PSNR {})", fixed{ v = total.min_psnr, _ }) } }
+        io::print_fmt{ &io, text = @fmt("; audio: {} samples compared, {} differ, max difference {}\n", total.audio_compared, total.audio_differ, total.audio_max) }
     }
     if o.fuzz {
-        _ = @fmt(&io, "fuzz: {} corrupted packets decoded, {} gave errors, no panics\n", total.fuzzed, total.fuzz_errors)
+        io::print_fmt{ &io, text = @fmt("fuzz: {} corrupted packets decoded, {} gave errors, no panics\n", total.fuzzed, total.fuzz_errors) }
     }
     return failures > 0
 }
@@ -250,7 +250,7 @@ fn check { mut io: Io, mut fs: Fs, mut proc: Proc, mut sdl: sdl::Sdl, mut heap: 
                     if psnr < r.min_psnr { r.min_psnr = psnr }
                     r.sum_psnr = r.sum_psnr + psnr
                     if r.compared - r.exact <= 3 {
-                        _ = @fmt(&io, "  frame {} differs: PSNR {}\n", frame.number, fixed{ v = psnr, _ })
+                        io::print_fmt{ &io, text = @fmt("  frame {} differs: PSNR {}\n", frame.number, fixed{ v = psnr, _ }) }
                     }
                 }
             }
@@ -277,7 +277,7 @@ fn check { mut io: Io, mut fs: Fs, mut proc: Proc, mut sdl: sdl::Sdl, mut heap: 
         }
     }
     if not o.reference { return true }
-    if r.compared < r.frames and o.frames == 0 { _ = @fmt(&io, "  the reference has only {} frames\n", r.compared) }
+    if r.compared < r.frames and o.frames == 0 { io::print_fmt{ &io, text = @fmt("  the reference has only {} frames\n", r.compared) } }
     return r.exact == r.compared and r.compared > 0 and r.audio_max <= 1
 }
 
@@ -480,30 +480,11 @@ fn usage { mut io: Io } -> ?Options {
 }
 
 // A number with two decimals.
-fn fixed { mut io: Io, v: f64 } -> ! {
+fn fixed(E: error) { put: fmt::Put(E), v: f64 } -> E! {
     let hundredths = @as(i64, v * 100.0 + if v < 0.0 { -0.5 } else { 0.5 })
     let whole = hundredths / 100
     let mut frac = hundredths % 100
     if frac < 0 { frac = -frac }
-    if hundredths < 0 and whole == 0 { io::write{ &io, to = io::Stream::out, bytes = "-" } }
-    io::print_i64{ &io, n = whole }
-    io::write{ &io, to = io::Stream::out, bytes = if frac < 10 { ".0" } else { "." } }
-    io::print_i64{ &io, n = frac }
-}
-
-// ---- @fmt into standard output
-
-namespace out {
-    #write
-    fn put_text { mut io: Io, s: strlit } { io::write{ &io, to = io::Stream::out, bytes = s.bytes } }
-    #write
-    fn put_bytes { mut io: Io, b: []u8 } { io::write{ &io, to = io::Stream::out, bytes = b } }
-    #write
-    fn put_u32 { mut io: Io, n: u32 } { io::print_u64{ &io, n } }
-    #write
-    fn put_i32 { mut io: Io, n: i32 } { io::print_i64{ &io, n } }
-    #write
-    fn put_u64 { mut io: Io, n: u64 } { io::print_u64{ &io, n } }
-    #write
-    fn put_usize { mut io: Io, n: usize } { io::print_u64{ &io, n } }
+    if hundredths < 0 and whole == 0 { try put{ bytes = "-" } }
+    return @fmt(put, "{}{}{}", whole, if frac < 10 { ".0" } else { "." }, frac)
 }

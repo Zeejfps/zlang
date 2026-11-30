@@ -2,7 +2,7 @@
 // namespace `comptime`, an `error write` and an `enum setting` are legal, and leave the
 // compiler's attributes alone (§10, Name lookup, rule 9).
 
-use std::{Io, arena, io, utf8}
+use std::{Io, arena, fmt, io, utf8}
 
 namespace comptime { fn two {} -> i32 { return 2 } }
 namespace test { const N: i32 = 1 }
@@ -12,9 +12,8 @@ enum setting: u8 { low, high }
 #comptime
 fn five {} -> i32 { return 5 }
 
-#write
-fn put(S) { mut b: utf8::Builder(S), s: setting } -> ! {
-    try utf8::push_u64{ &b, n = @as(u64, s) }
+fn put(E: error) { put: fmt::Put(E), s: setting } -> E! {
+    return @fmt(put, "{}", @as(u64, s))
 }
 
 fn fails { n: i32 } -> !i32 {
@@ -27,7 +26,7 @@ fn main { mut io: Io } {
     let mut mem: [64]u8
     let mut heap = arena::new{ buf = mem[..] }
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-    try! @fmt(&b, "{} {}", n, setting::high)
+    try! utf8::push_fmt{ &b, text = @fmt("{} {}", n, put{ s = setting::high, _ }) }
     io::println{ &io, s = utf8::view{ b } }
 }
 

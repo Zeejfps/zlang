@@ -9,7 +9,7 @@ fn main { mut io: Io } {
     let raw: []u8 = "ok\xffé!"
     let mut buf: [2]u8 = ['h', 'i']
     let m: []mut u8 = buf[..]
-    try! @fmt(&b, "[{}] [{}]", raw, m)
+    try! utf8::push_fmt{ &b, text = @fmt("[{}] [{}]", raw, m) }
     io::println{ &io, s = utf8::view{ b } }
 }
 

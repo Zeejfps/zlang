@@ -1,7 +1,7 @@
 // A program's own declaration of one of the C library's math functions runs while
 // compiling too: it is the same C function. Another extern fn still stops a const.
 
-use std::Io
+use std::{Io, io}
 
 namespace cm {
     #pure
@@ -13,7 +13,7 @@ namespace cm {
 const C: f64 = cm::cos{ x = 0.0 }
 const R: f32 = cm::root{ x = 6.25 }
 fn main { mut io: Io } {
-    _ = @fmt(&io, "{} {}\n", C, R)
+    io::print_fmt{ &io, text = @fmt("{} {}\n", C, R) }
 }
 
 //# stdout:

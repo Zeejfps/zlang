@@ -114,9 +114,9 @@ namespace gallery {
         }
         ui::add_separator{ &ui, opts = ui::Opts{ .. } }
         if page.entered_len > 0 {
-            _ = @fmt(&ui, "Entered: {}", page.entered[..page.entered_len])
+            ui::write_fmt{ &ui, text = @fmt("Entered: {}", page.entered[..page.entered_len]) }
         } else {
-            _ = @fmt(&ui, "Press Enter in the name field")
+            ui::write_fmt{ &ui, text = @fmt("Press Enter in the name field") }
         }
         let text = ui::take_text{ &ui }
         ui::add_label{ &ui, text, opts = ui::Opts{ .. } }
@@ -128,7 +128,7 @@ namespace gallery {
         let mut long = ui::TextBuf{ bytes = page.long[..], len = page.long_len }
         _ = ui::add_text_field{ &ui, label = "long", text = &long, rules = ui::TextRules{ .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
         page.long_len = long.len
-        _ = @fmt(&ui, "{} of {} bytes used", page.long_len, page.long.len)
+        ui::write_fmt{ &ui, text = @fmt("{} of {} bytes used", page.long_len, page.long.len) }
         let text = ui::take_text{ &ui }
         ui::add_label{ &ui, text, opts = ui::Opts{ enabled = false, .. } }
         ui::end{ &ui, scope = panel }
@@ -151,7 +151,7 @@ namespace gallery {
             _ = ui::add_number{ &ui, label = "scale", value = &page.scale, range = ui::Range{ min = 0.5, max = 4.0, step = 0.25, digits = 2 }, opts = ui::Opts{ enabled = false, .. } }
             ui::end{ &ui, scope = row }
         }
-        _ = @fmt(&ui, "Count {:.0}, price {:.2}", page.count, page.price)
+        ui::write_fmt{ &ui, text = @fmt("Count {:.0}, price {:.2}", page.count, page.price) }
         let text = ui::take_text{ &ui }
         ui::add_label{ &ui, text, opts = ui::Opts{ .. } }
         ui::end{ &ui, scope = panel }

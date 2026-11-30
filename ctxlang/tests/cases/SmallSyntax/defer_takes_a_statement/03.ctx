@@ -12,4 +12,4 @@ fn run { mut io: Io, n: i32, k: K } -> !i32 {
     defer return 1  //~ error at 5: a deferred body can't leave: `defer` takes a call, an assignment, `_ = e`, an `if`, a `match`, a loop or a block //~ error at 11: cannot `return` from a defer
     return 0
 }
-fn main { mut io: Io } { _ = @fmt(&io, "{}\n", run{ &io, n = 1, k = K::a } iferr -1) }
+fn main { mut io: Io } { io::print_fmt{ &io, text = @fmt("{}\n", run{ &io, n = 1, k = K::a } iferr -1) } }

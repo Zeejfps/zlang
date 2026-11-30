@@ -11,7 +11,7 @@
 // alignment bar are the creature's ICON effects. The Scripts button opens the AI style panel
 // (scriptselect_panel.ctx) for the character shown.
 
-use std::{slice, utf8}
+use std::{slice, utf8, io}
 
 namespace character_panel {
     // BTN_3DCHAR repeats every 0.1 s, the first time 0.1 s after the press, and each step turns
@@ -99,9 +99,9 @@ namespace character_panel {
         // The attack bonus has no label in the file (labels take no tooltip either); the button over
         // the character carries it.
         if v.attack >= 0 {
-            try @fmt(&b, "Attack bonus +{}", v.attack)
+            try utf8::push_fmt{ &b, text = @fmt("Attack bonus +{}", v.attack) }
         } else {
-            try @fmt(&b, "Attack bonus {}", v.attack)
+            try utf8::push_fmt{ &b, text = @fmt("Attack bonus {}", v.attack) }
         }
         try gui::set_tooltip{ &g, panel, tag = "BTN_3DCHAR", text = utf8::view{ b }.bytes }
         utf8::clear{ &b }
@@ -224,7 +224,7 @@ namespace character_panel {
             if count < 2 { return true }
             ingame::change_leader{ &w, step = if slice::eq_bytes{ a = ev.tag, b = "BTN_CHARRIGHT" } { 1 } else { count - 1 } }
             ingame::fill_change_buttons{ &g, &w, &dev, panel }
-            open{ &s, &g, &w, &dev, panel } iferr err{ error } { _ = @fmt(&w.io, "kotor: character sheet: {}\n", error) }
+            open{ &s, &g, &w, &dev, panel } iferr err{ error } { io::print_fmt{ io = &w.io, text = @fmt("kotor: character sheet: {}\n", error) } }
             return true
         }
         // Level Up asks for the level-up panels (lib/screens, through the outbox as ShowLevelUpGUI
@@ -235,13 +235,13 @@ namespace character_panel {
         }
         if slice::eq_bytes{ a = ev.tag, b = "BTN_AUTO" } {
             _ = levelup::auto_level{ &w, id = party::leader{ w = &w } }
-            open{ &s, &g, &w, &dev, panel } iferr err{ error } { _ = @fmt(&w.io, "kotor: character sheet: {}\n", error) }
+            open{ &s, &g, &w, &dev, panel } iferr err{ error } { io::print_fmt{ io = &w.io, text = @fmt("kotor: character sheet: {}\n", error) } }
             return true
         }
         // Scripts: the AI style of the character shown (script select, modal; re/gui.md event 0x29).
         if slice::eq_bytes{ a = ev.tag, b = "BTN_SCRIPTS" } {
             scriptselect_panel::open_modal{ s = &s.script, g = &g, w = &w, dev = &dev, who = s.who } iferr err{ error } {
-                _ = @fmt(&w.io, "kotor: script select: {}\n", error)
+                io::print_fmt{ io = &w.io, text = @fmt("kotor: script select: {}\n", error) }
             }
             return true
         }

@@ -139,8 +139,8 @@ namespace data_tests {
         let mut a = try data::reserve_arena{ &mem, size = 1 << 20 }
         defer data::release_arena{ &mem, &a }
         let mut b = utf8::builder{ realloc = arena::alloc, heap = &a }
-        try utf8::push_bytes{ &b, s = "x #1 { v = " }
-        for _ in 0..200 { try utf8::push_bytes{ &b, s = "[" } }
+        try utf8::push_bytes{ &b, bytes = "x #1 { v = " }
+        for _ in 0..200 { try utf8::push_bytes{ &b, bytes = "[" } }
         let text: []u8 = list::items{ list = b.bytes }
         @expect(&t, syntax_of{ &mem, text } == At{ line = 1, column = 75 })
     }

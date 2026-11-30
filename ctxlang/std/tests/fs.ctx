@@ -9,7 +9,7 @@ namespace fs_tests {
         let pages = mem::pages{ &mem, size = 65536 } ifnull { return alloc::out_of_memory }
         let mut heap = arena::new{ buf = pages }
         let mut path = utf8::builder{ realloc = arena::alloc, &heap }
-        try @fmt(&path, "{}/words.txt", test::dir{ &t })
+        try utf8::push_fmt{ b = &path, text = @fmt("{}/words.txt", test::dir{ &t }) }
         let words = utf8::view{ b = path }.bytes
         @expect(&t, fs::is_absolute{ path = words })
         let text: []u8 = try fs::read_all{ &fs, &heap, realloc = arena::alloc, path = words }
@@ -22,7 +22,7 @@ namespace fs_tests {
         let pages = mem::pages{ &mem, size = 65536 } ifnull { return alloc::out_of_memory }
         let mut heap = arena::new{ buf = pages }
         let mut path = utf8::builder{ realloc = arena::alloc, &heap }
-        try @fmt(&path, "{}/no_such_file.txt", test::dir{ &t })
+        try utf8::push_fmt{ b = &path, text = @fmt("{}/no_such_file.txt", test::dir{ &t }) }
         @expect(&t, fs::size{ &fs, path = utf8::view{ b = path }.bytes } is fs::not_found)
     }
 }

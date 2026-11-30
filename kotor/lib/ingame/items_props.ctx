@@ -87,9 +87,9 @@ namespace items {
                 if try push_row_name{ b = &word, &w, t, row = @as(usize, p.cost_value) } {
                     let cost = utf8::view{ b = word }.bytes
                     if p.cost_table == COST_CHARGE {
-                        try @fmt(&part, "({})", cost)
+                        try utf8::push_fmt{ b = &part, text = @fmt("({})", cost) }
                     } else if p.cost_table == COST_MELEE and is_plain_number{ s = cost } {
-                        try @fmt(&part, "+{}", cost)
+                        try utf8::push_fmt{ b = &part, text = @fmt("+{}", cost) }
                     } else {
                         try utf8::push{ b = &part, s = utf8::String{ bytes = cost } }
                     }
@@ -108,9 +108,9 @@ namespace items {
                     if try push_row_name{ b = &word, &w, t, row = @as(usize, p.param1_value) } {
                         let value = utf8::view{ b = word }.bytes
                         if label >= 0 {
-                            try @fmt(&part, "({}: {})", world::string_by_strref{ w = &w, strref = @as(u32, label) }, value)
+                            try utf8::push_fmt{ b = &part, text = @fmt("({}: {})", world::string_by_strref{ w = &w, strref = @as(u32, label) }, value) }
                         } else {
-                            try @fmt(&part, "({})", value)
+                            try utf8::push_fmt{ b = &part, text = @fmt("({})", value) }
                         }
                         try add_part{ &b, start, text = utf8::view{ b = part }.bytes }
                     }

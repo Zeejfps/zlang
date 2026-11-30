@@ -1,0 +1,13 @@
+// A value the language doesn't write is an error that names every fn of the program whose
+// context is a put and that type, as a writer piece at the hole, and picks none (§13,
+// Formatting, rule 7).
+
+use std::{Io, fmt, io}
+
+struct Point { x: i32, y: i32 }
+fn write_point(E: error) { put: fmt::Put(E), p: Point } -> E! { return @fmt(put, "({}, {})", p.x, p.y) }
+fn write_polar(E: error) { put: fmt::Put(E), p: Point } -> E! { return @fmt(put, "<{}>", p.x * p.x + p.y * p.y) }
+fn main { mut io: Io } {
+    let p = Point{ x = 1, y = 2 }
+    io::print_fmt{ &io, text = @fmt("{}\n", p) }  //~ error at 45: @fmt doesn't write a Point itself: name a writer of it in the hole, a fn of a put and the value bound to it: `write_point{ p, _ }` or `write_polar{ p, _ }`, or write `{:?}` for its derived text
+}

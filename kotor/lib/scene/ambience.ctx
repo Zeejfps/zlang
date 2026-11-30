@@ -7,7 +7,7 @@
 //   ambience::start_area{ &amb, &w }
 //   each frame: ambience::take{ &amb, &w, note } for each outbox note; ambience::update{ &amb, &w, eye, forward, dt }
 
-use std::{alloc, fs, heap, list, map, slice}
+use std::{alloc, fs, heap, list, map, slice, io}
 
 namespace ambience {
     // A placed sound object's player.
@@ -194,13 +194,13 @@ namespace ambience {
             if e.group {
                 let mut old_name = name_of{ a = &a, tag = e.old_tag }
                 let what = if e.stolen { "interrupted" } else { "held back by" }
-                _ = @fmt(&w.io, "sound group: {} {} {} (its play group full)\n", resref::bytes{ r = &new_name }, what, resref::bytes{ r = &old_name })
+                io::print_fmt{ io = &w.io, text = @fmt("sound group: {} {} {} (its play group full)\n", resref::bytes{ r = &new_name }, what, resref::bytes{ r = &old_name }) }
             } else if e.stolen {
                 let mut old_name = name_of{ a = &a, tag = e.old_tag }
-                _ = @fmt(&w.io, "sound steal: {} (priority {}) took the voice of {} (priority {}, looping {}, {} s in)\n", resref::bytes{ r = &new_name }, e.priority,
-                    resref::bytes{ r = &old_name }, e.old_priority, e.old_looping, e.old_played)
+                io::print_fmt{ io = &w.io, text = @fmt("sound steal: {} (priority {}) took the voice of {} (priority {}, looping {}, {} s in)\n", resref::bytes{ r = &new_name }, e.priority,
+                    resref::bytes{ r = &old_name }, e.old_priority, e.old_looping, e.old_played) }
             } else {
-                _ = @fmt(&w.io, "sound refused: {} (priority {}): no voice\n", resref::bytes{ r = &new_name }, e.priority)
+                io::print_fmt{ io = &w.io, text = @fmt("sound refused: {} (priority {}): no voice\n", resref::bytes{ r = &new_name }, e.priority) }
             }
         }
     }
@@ -332,7 +332,7 @@ namespace ambience {
         a.started = a.started + 1
         if w.log.module {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "music {} ({} bytes)\n", name, a.music_bytes.len)
+            io::print_fmt{ io = &w.io, text = @fmt("music {} ({} bytes)\n", name, a.music_bytes.len) }
         }
     }
 
@@ -404,7 +404,7 @@ namespace ambience {
             a.battle = true
             if w.log.module {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "battle music on\n")
+                io::print_fmt{ io = &w.io, text = @fmt("battle music on\n") }
             }
             change_music{ &a, &w, row = area.music_battle }
             return
@@ -413,7 +413,7 @@ namespace ambience {
         a.battle = false
         if w.log.module {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "battle music off\n")
+            io::print_fmt{ io = &w.io, text = @fmt("battle music off\n") }
         }
         change_music{ &a, &w, row = if a.bg_off { 0 } else { background_row{ area } } }
         play_stinger{ &a, &w, row = area.music_battle }
@@ -446,7 +446,7 @@ namespace ambience {
         a.started = a.started + 1
         if w.log.module {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "stinger {} ({} bytes)\n", name, a.stinger_bytes.len)
+            io::print_fmt{ io = &w.io, text = @fmt("stinger {} ({} bytes)\n", name, a.stinger_bytes.len) }
         }
     }
 
@@ -631,7 +631,7 @@ namespace ambience {
                     world::prefix{ &w }
                     let mut shown = name
                     let missing = if bytes.len == 0 { " (missing)" } else { "" }
-                    _ = @fmt(&w.io, "sound play {} row {}{}\n", resref::bytes{ r = &shown }, group, missing)
+                    io::print_fmt{ io = &w.io, text = @fmt("sound play {} row {}{}\n", resref::bytes{ r = &shown }, group, missing) }
                 }
                 if bytes.len == 0 { return }
                 let kind = volume_group{ row = @as(u32, group) }
@@ -755,7 +755,7 @@ namespace ambience {
         if w.log.sound {
             world::prefix{ &w }
             let mut name = s.sounds[index]
-            _ = @fmt(&w.io, "sound object {}: {} row {} volume {} positional {} looping {}\n", o.id, resref::bytes{ r = &name }, s.priority, p.volume, s.positional, looping)
+            io::print_fmt{ io = &w.io, text = @fmt("sound object {}: {} row {} volume {} positional {} looping {}\n", o.id, resref::bytes{ r = &name }, s.priority, p.volume, s.positional, looping) }
         }
         let h = mix::play{ m = a.m, bytes, p } iferr { return none }
         a.started = a.started + 1

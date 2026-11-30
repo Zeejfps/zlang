@@ -2,6 +2,6 @@ use std::{arena, utf8}
 
 struct S { a: i32 }
 fn w { mut b: utf8::Builder(arena::Arena) } -> ! {
-    return @fmt(&b, "{}", S{ a = 1 })  //~ error at 28: @fmt has no writer of S to std::utf8::Builder(std::arena::Arena)
+    return utf8::push_fmt{ &b, text = @fmt("{}", S{ a = 1 }) }  //~ error at 51: @fmt doesn't write a S itself, and it holds one field, `a`, which it does: write `S{ a = 1 }.a`, or name a writer of it, or write `{:?}` for its derived text
 }
 fn main {} {}

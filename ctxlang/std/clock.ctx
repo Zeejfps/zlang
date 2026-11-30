@@ -6,7 +6,7 @@
 //       work{}
 //       let took = clock::read_monotonic{ &clock } - began          // nanoseconds
 //       let t = clock::to_utc{ unix_ns = clock::read_wall{ &clock } }
-//       _ = @fmt(&io, "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z took {} ns\n", t.year, t.month, t.day, t.hour, t.minute, t.second, took)
+//       io::print_fmt{ &io, text = @fmt("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z took {} ns\n", t.year, t.month, t.day, t.hour, t.minute, t.second, took) }
 //   }
 //
 // The monotonic clock never goes back and doesn't follow changes to the system's time, so the

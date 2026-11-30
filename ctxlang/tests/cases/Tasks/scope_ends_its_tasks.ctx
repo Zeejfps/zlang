@@ -22,11 +22,11 @@ fn fails_after { mut threads: Threads, ns: u64 } -> ! {
 
 fn show(T) { mut io: Io, r: !T, what: []u8 } {
     match r {
-        ok => { _ = @fmt(&io, "{}: ok\n", what) }
+        ok => { io::print_fmt{ &io, text = @fmt("{}: ok\n", what) } }
         err{ error } => {
             match error {
-                task::cancelled => { _ = @fmt(&io, "{}: cancelled\n", what) }
-                else => { _ = @fmt(&io, "{}: failed\n", what) }
+                task::cancelled => { io::print_fmt{ &io, text = @fmt("{}: cancelled\n", what) } }
+                else => { io::print_fmt{ &io, text = @fmt("{}: failed\n", what) } }
             }
         }
     }

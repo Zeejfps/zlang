@@ -1,7 +1,7 @@
 // Routines: finding objects and asking where they are (tags, validity, position, facing,
 // distance, area, type, name), locations, making and destroying objects.
 
-use std::{list, math as libm}
+use std::{list, math as libm, io}
 
 namespace rt_obj {
     fn run { mut w: world::World, mut vm: nwvm::Vm, routine: u16, argc: u8 } -> !bool {
@@ -210,7 +210,7 @@ namespace rt_obj {
         }
         let id = tmpl::spawn{ &w, kind, template, position = l.position, orientation = obj::direction_of{ degrees = l.facing } } iferr err{ error } {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "CreateObject {}: {}\n", template, error)
+            io::print_fmt{ io = &w.io, text = @fmt("CreateObject {}: {}\n", template, error) }
             return try nwvm::push_object{ &vm, id = obj::INVALID }
         }
         let o = world::object{ w = &w, id }

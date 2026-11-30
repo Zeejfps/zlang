@@ -20,7 +20,7 @@ fn main { mut io: Io, mut mem: Mem } -> i32 {
     ui_rec::write_list{ &sink, list = &list } iferr { return 1 }
     let want = "frame 640x480\nclip 1 8,8 100x40\nrect 10,10 50x20 fill=FF0000FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=1\ntext 12,12 font=0 size=16 000000FF clip=1 \"kotor\"\n"
     if not slice::eq_bytes{ a = ui_rec::get_text{ sink }, b = want } {
-        _ = @fmt(&io, "FAIL: the dump differs:\n{}\n", ui_rec::get_text{ sink })
+        io::print_fmt{ &io, text = @fmt("FAIL: the dump differs:\n{}\n", ui_rec::get_text{ sink }) }
         failed = failed + 1
     }
 
@@ -28,10 +28,10 @@ fn main { mut io: Io, mut mem: Mem } -> i32 {
     let a = math::lerp{ a = 0.0, b = 8.0, t = 0.5 }
     let b = libm::sqrtf{ x = 16.0 }
     if a != 4.0 or b != 4.0 {
-        _ = @fmt(&io, "FAIL: kotor math {} std math {}\n", @as(i32, a), @as(i32, b))
+        io::print_fmt{ &io, text = @fmt("FAIL: kotor math {} std math {}\n", @as(i32, a), @as(i32, b)) }
         failed = failed + 1
     }
-    _ = @fmt(&io, "uicompat: {} failed\n", failed)
+    io::print_fmt{ &io, text = @fmt("uicompat: {} failed\n", failed) }
     io::flush{ &io }
     return if failed == 0 { 0 } else { 1 }
 }

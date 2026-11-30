@@ -1,28 +1,28 @@
-// std: fmt. What an `@fmt` hole with a spec is written from (§13, Formatting).
+// std: fmt. What an `@fmt` makes, and the functions it writes numbers with (§13, Formatting).
 //
-//   _ = @fmt(&io, "{:<16}{:>8}  {:08x}  {:.3}\n", name, count, flags, ratio)
+//   io::print_fmt{ &io, text = @fmt("{:<16}{:>8}  {:08x}  {:.3}\n", name, count, flags, ratio) }
 //
-// A spec is `{:[<>^][0][width][.precision][x|X|b|o]}`. The compiler checks it against the
-// argument's type and hands the sink's writer the value with its spec: an `Int` for a signed
-// integer, a `Uint` for an unsigned one or for any integer's bits in another base, an `F64`
-// or `F32`, and a `Text` for a string (a literal, a `[]u8`, a `utf8::String`). std's sinks
-// have these writers (`utf8::Builder`, `Io`, `io::Stderr`). A sink of a program's own gets
-// specs with five `#write` fns, each one call of the functions here:
+// `@fmt("format", args...)` is a `Writer(E)`: text waiting for a put, which a sink fn gives it.
+// `@fmt(put, "format", args...)` writes through the put at once. A writer of a type of the
+// program's own is a fn of a put and the value, written once for every sink:
 //
-//   #write
-//   fn put_int { mut s: Sink, v: fmt::Int } {
-//       let mut buf: [fmt::LONGEST]u8
-//       put{ &s, bytes = fmt::format_int{ v, into = buf[..] } }
+//   fn write_id(E: error) { put: fmt::Put(E), id: Id } -> E! {
+//       return @fmt(put, "{}#{}", kind_name{ id.kind }, id.n)
 //   }
-//   #write
-//   fn put_text { mut s: Sink, v: fmt::Text } {
-//       put{ &s, bytes = fmt::spaces{ n = fmt::pad_before{ v } } }
-//       put{ &s, bytes = v.s }
-//       put{ &s, bytes = fmt::spaces{ n = fmt::pad_after{ v } } }
-//   }
+//
+// The rest are the compiler's: it writes each integer, float and string itself, through these
+// functions, which it calls by path (a hole with a spec through the format_ ones, with the
+// value in an Int, Uint, F64, F32 or Text and its Spec).
 
 namespace std {
     namespace fmt {
+        // Where an @fmt's bytes go: each piece's, in order.
+        type Put(E: error) = &fn{ bytes: []u8 } -> E!
+
+        // Text that an @fmt makes, waiting for a put: called with one, it writes each piece
+        // through it and stops at the first failure.
+        type Writer(E: error) = &fn{ put: Put(E) } -> E! from put
+
         // Where padding goes: `natural` is a number's right and a text's left.
         enum Align: u8 { natural, left, right, center }
 
@@ -36,7 +36,7 @@ namespace std {
             upper: bool,        // `X`: the digits A to F
         }
 
-        // A value with its spec: what a spec's hole gives the sink's writer.
+        // A value with its spec: what a hole with a spec gives the format_ functions.
         struct Int { n: i64, spec: Spec }
         struct Uint { n: u64, spec: Spec }
         struct F64 { x: f64, spec: Spec }
@@ -50,6 +50,48 @@ namespace std {
         const LONGEST: usize = 344
 
         const BLANK: [255]u8 = [' '; 255]
+
+        // A hole without a spec: n's decimal digits, or a float's shortest text that reads back,
+        // written into `into`, which holds PLAIN bytes: an integer's at its end, from the last
+        // digit back, so that nothing is copied, and a float's at its start.
+        const PLAIN: usize = 32
+
+        fn format_plain_i64 { n: i64, into: []mut u8 } -> []u8 {
+            let mut k = into.len
+            let mut v = n
+            if v > 0 { v = -v }                     // work in negatives so i64's minimum fits
+            while true {
+                k = k - 1
+                into[k] = '0' + @as(u8, -(v % 10))
+                v = v / 10
+                if v == 0 { break }
+            }
+            if n < 0 {
+                k = k - 1
+                into[k] = '-'
+            }
+            return into[k..]
+        }
+
+        fn format_plain_u64 { n: u64, into: []mut u8 } -> []u8 {
+            let mut k = into.len
+            let mut v = n
+            while true {
+                k = k - 1
+                into[k] = '0' + @trunc(u8, v % 10)
+                v = v / 10
+                if v == 0 { break }
+            }
+            return into[k..]
+        }
+
+        fn format_plain_f64 { n: f64, into: []mut u8 } -> []u8 {
+            return into[..ascii::f64_digits{ n, into }]
+        }
+
+        fn format_plain_f32 { n: f32, into: []mut u8 } -> []u8 {
+            return into[..ascii::f32_digits{ n, into }]
+        }
 
         // n spaces, at most WIDEST: static bytes, for a text's padding.
         fn spaces { n: usize } -> []u8 {

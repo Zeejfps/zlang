@@ -8,7 +8,7 @@ fn main { mut io: Io } {
 
     let name = utf8::of{ chars = "café" }
     let small: u8 = 7
-    _ = @fmt(&b, "{} {} {} {} {} {}|{}|{{}}|{}", -3, small, 1.5, true, name, @as(f32, 0.5), utf8::write_char{ c = 'A', _ }, "lit")
+    _ = utf8::push_fmt{ &b, text = @fmt("{} {} {} {} {} {}|{}|{{}}|{}", -3, small, 1.5, true, name.bytes, @as(f32, 0.5), utf8::write_char{ c = 'A', _ }, "lit") }
     io::println{ &io, s = utf8::view{ b } }
 }
 

@@ -1,7 +1,7 @@
 // lipcheck's corpus parts: every LIP in the install through the parser and through lipsync::apply,
 // and which models of appearance.2da can talk at all.
 
-use std::{Fs, Io, alloc, heap, list, math as libm}
+use std::{Fs, Io, alloc, heap, list, math as libm, io}
 
 struct CorpusStats {
     copies: u64,
@@ -24,13 +24,13 @@ fn corpus_check { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut rep: Report, op
         copies = 0, parse_failed = 0, not_rest = 0, applies = 0, nan = 0, first_bad = [resref::empty{}, resref::empty{}, resref::empty{}], bad_count = 0,
     } }
     let totals = try corpus::each{ &fs, h = &h, game = opts.game, want = wants_lip, visit = visit_lip{ st, hs, _ } }
-    _ = @fmt(&io, "corpus: {} archives, {} LIP copies, {} applies on {} heads\n", totals.archives, st.copies, st.applies, hs.len)
+    io::print_fmt{ &io, text = @fmt("corpus: {} archives, {} LIP copies, {} applies on {} heads\n", totals.archives, st.copies, st.applies, hs.len) }
     expect{ &io, &rep, ok = st.parse_failed == 0, head = "all", what = "every LIP copy parses (failures)", value = @as(f32, st.parse_failed) }
     expect{ &io, &rep, ok = st.not_rest == 0, head = "all", what = "every LIP starts and ends at (0, rest) / (length, rest) (violations)", value = @as(f32, st.not_rest) }
     expect{ &io, &rep, ok = st.nan == 0, head = "all", what = "apply never makes a NaN (bad poses)", value = @as(f32, st.nan) }
     let mut i: usize = 0
     while i < st.bad_count and i < 3 {
-        _ = @fmt(&io, "  first offender {}: {}\n", i, st.first_bad[i])
+        io::print_fmt{ &io, text = @fmt("  first offender {}: {}\n", i, resref::write{ r = st.first_bad[i], _ }) }
         i = i + 1
     }
 }
@@ -128,7 +128,7 @@ fn survey { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut cache: mdl_cache::Cac
     let mut seen = list::new([]u8, heap::Heap){ realloc = heap::alloc, heap = &h }
     let mut st = Survey{ heads_with = 0, heads_without = 0, bodies_with = 0, bodies_without = 0, missing = 0 }
     let mut lines: u32 = 0
-    _ = @fmt(&io, "survey: models without a talk animation along their chain (label of the first appearance row using them)\n")
+    io::print_fmt{ &io, text = @fmt("survey: models without a talk animation along their chain (label of the first appearance row using them)\n") }
     let mut row: usize = 0
     while row < twoda::rows{ t = app } {
         let kind = cell{ t = app, row, column = "modeltype" }
@@ -159,7 +159,7 @@ fn survey { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut cache: mdl_cache::Cac
         try list::push{ list = &seen, item = name }
         let model = mdl_cache::get{ &fs, &cache, name } ifnull {
             st.missing = st.missing + 1
-            _ = @fmt(&io, "  not found: {} ({})\n", name, label)
+            io::print_fmt{ &io, text = @fmt("  not found: {} ({})\n", name, label) }
             continue
         }
         let found = mdl_anim::find{ model, name = "talk", lookup = mdl_cache::get{ &fs, &cache, _ } }
@@ -171,11 +171,11 @@ fn survey { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut cache: mdl_cache::Cac
                 let what = if is_head { "head" } else { "body" }
                 // Four to a line, to keep the output short.
                 let sep = if lines % 4 == 0 { "\n  " } else { "  " }
-                _ = @fmt(&io, "{}{} {}({})", sep, what, name, label)
+                io::print_fmt{ &io, text = @fmt("{}{} {}({})", sep, what, name, label) }
                 lines = lines + 1
             }
         }
     }
-    _ = @fmt(&io, "\nsurvey: heads {} with talk, {} without; whole-creature models {} with, {} without; {} models not found\n",
-        st.heads_with, st.heads_without, st.bodies_with, st.bodies_without, st.missing)
+    io::print_fmt{ &io, text = @fmt("\nsurvey: heads {} with talk, {} without; whole-creature models {} with, {} without; {} models not found\n",
+        st.heads_with, st.heads_without, st.bodies_with, st.bodies_without, st.missing) }
 }

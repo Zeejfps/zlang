@@ -33,7 +33,7 @@ namespace comptime {
     fn value { mut c: check::Checker, d: u32, e: syntax::Expr } -> ?check::Val {
         let name = check::get_decl{ c, d }.qual
         let mut w = check::message{ c }
-        try! @fmt(&w, "const `{}`", check::str{ s = name })
+        try! utf8::push_fmt{ b = &w, text = @fmt("const `{}`", name) }
         let what = utf8::view{ b = w }.bytes
         let at = check::expr_at{ e }
         let p = lower::alone{ &c, d } ifnull { return null }
@@ -56,7 +56,7 @@ namespace comptime {
     fn call { mut c: check::Checker, f: u32, e: syntax::Expr } -> ?check::Val {
         let x = check::get_decl{ c, d = f }
         let mut w = check::message{ c }
-        try! @fmt(&w, "`{}`", check::str{ s = x.qual })
+        try! utf8::push_fmt{ b = &w, text = @fmt("`{}`", x.qual) }
         let what = utf8::view{ b = w }.bytes
         let at = check::expr_at{ e }
         let braced{ callee, items } = e.k else { return null }
@@ -67,7 +67,7 @@ namespace comptime {
         for t in targs {
             if types::has_params{ s = c.ty, t = types::prune{ s = c.ty, t } } {
                 let mut b = check::message{ c }
-                try! @fmt(&b, "{} is #comptime, so a call of it is computed once while compiling, and this one depends on a generic parameter of the function it is in", check::str{ s = x.qual })
+                try! utf8::push_fmt{ &b, text = @fmt("{} is #comptime, so a call of it is computed once while compiling, and this one depends on a generic parameter of the function it is in", x.qual) }
                 check::error{ &c, at, msg = utf8::view{ b } }
                 return null
             }
@@ -162,7 +162,7 @@ namespace comptime {
         }
         if tag == 1 {
             let mut b = check::message{ c }
-            try! @fmt(&b, "{}{} ", check::str{ s = r.what }, check::str{ s = failed })
+            try! utf8::push_fmt{ &b, text = @fmt("{}{} ", r.what, failed) }
             try! error_text{ &c, &r, t = errs, a = a + u.offs[1][0], &b }
             check::error{ &c, at = r.at, msg = utf8::view{ b } }
             return null
@@ -178,7 +178,7 @@ namespace comptime {
         let name = check::get_decl{ c, d = f }.qual
         if check::has_id{ xs = list::items{ list = c.ct_lowering }, n = f } {
             let mut b = check::message{ c }
-            try! @fmt(&b, "this call needs `{}` to run while compiling, and running `{}` needs this call's value", check::str{ s = name }, check::str{ s = name })
+            try! utf8::push_fmt{ &b, text = @fmt("this call needs `{}` to run while compiling, and running `{}` needs this call's value", name, name) }
             check::error{ &c, at, msg = utf8::view{ b } }
             return null
         }
@@ -235,7 +235,7 @@ namespace comptime {
         if fields.len == 0 { return }
         let mut i: usize = 0
         while i < fields.len {
-            try @fmt(&b, "{}{} = ", check::str{ s = if i == 0 { "{ " } else { ", " } }, check::str{ s = fields[i].name })
+            try utf8::push_fmt{ &b, text = @fmt("{}{} = ", check::str{ s = if i == 0 { "{ " } else { ", " } }.bytes, fields[i].name) }
             try field_text{ &c, &r, t = fields[i].ty, a = a + u.offs[index][i], &b }
             i = i + 1
         }
@@ -250,7 +250,7 @@ namespace comptime {
         if p != null {
             let v = scalar{ &r, ty, p, a } ifnull { return utf8::push{ &b, s = utf8::from_literal{ "_" } } }
             match v {
-                int{ negative, magnitude } => { return @fmt(&b, "{}{}", check::str{ s = if negative { "-" } else { "" } }, magnitude) }
+                int{ negative, magnitude } => { return utf8::push_fmt{ &b, text = @fmt("{}{}", if negative { "-" } else { "" }, magnitude) } }
                 float{ value } => {
                     if p == types::Prim::f32 { return utf8::push_f32{ &b, n = @as(f32, value) } }
                     return utf8::push_f64{ &b, n = value }
@@ -267,24 +267,24 @@ namespace comptime {
         let mut b = check::message{ c }
         match m.why {
             panic{ pos, msg } => {
-                try! @fmt(&b, "panicked while compiling: {}", check::str{ s = msg })
+                try! utf8::push_fmt{ &b, text = @fmt("panicked while compiling: {}", msg) }
                 if pos != null {
                     let file = if pos.file < p.files.len { p.files[pos.file] } else { "" }
                     if slice::eq_bytes{ a = file, b = c.files[at.file].name } {
-                        try! @fmt(&b, ", at {}:{}", pos.line, pos.col)
+                        try! utf8::push_fmt{ &b, text = @fmt(", at {}:{}", pos.line, pos.col) }
                     } else {
-                        try! @fmt(&b, ", at {}:{}:{}", check::str{ s = file }, pos.line, pos.col)
+                        try! utf8::push_fmt{ &b, text = @fmt(", at {}:{}:{}", file, pos.line, pos.col) }
                     }
                 }
             }
-            fuel => { try! @fmt(&b, "ran out of fuel while compiling: it took more than {} steps", c.fuel) }
+            fuel => { try! utf8::push_fmt{ &b, text = @fmt("ran out of fuel while compiling: it took more than {} steps", c.fuel) } }
             deep => {
                 let text = failure{ m }
                 let rest = if text.len > 10 and slice::eq_bytes{ a = text[..10], b = "too deep: " } { text[10..] } else { text }
-                try! @fmt(&b, "recursed too deeply while compiling: {}", check::str{ s = rest })
+                try! utf8::push_fmt{ &b, text = @fmt("recursed too deeply while compiling: {}", rest) }
             }
-            external{ name = f } => { try! @fmt(&b, "calls extern fn `{}`, which can't run while compiling", check::str{ s = f }) }
-            none => { try! @fmt(&b, "couldn't be computed while compiling: {}", check::str{ s = failure{ m } }) }
+            external{ name = f } => { try! utf8::push_fmt{ &b, text = @fmt("calls extern fn `{}`, which can't run while compiling", f) } }
+            none => { try! utf8::push_fmt{ &b, text = @fmt("couldn't be computed while compiling: {}", failure{ m }) } }
         }
         report{ &c, at, what, msg = utf8::view{ b } }
     }
@@ -300,7 +300,7 @@ namespace comptime {
     // "WHAT MSG" at at: "const `NAME` MSG" or "string literal MSG".
     fn report { mut c: check::Checker, at: source::Span, what: []u8, msg: utf8::String } {
         let mut b = check::message{ c }
-        try! @fmt(&b, "{} {}", check::str{ s = what }, msg)
+        try! utf8::push_fmt{ &b, text = @fmt("{} {}", what, msg.bytes) }
         check::error{ &c, at, msg = utf8::view{ b } }
     }
 
@@ -383,7 +383,7 @@ namespace comptime {
             func => { return cannot{ &c, r, what = "a function value: it would point to memory that doesn't outlive compiling" } }
             else => {
                 let mut b = check::message{ c }
-                try! @fmt(&b, "a value of type {}", check::tstr{ c, t = ty })
+                try! utf8::push_fmt{ &b, text = @fmt("a value of type {}", check::tstr{ c, t = ty }.bytes) }
                 return cannot{ &c, r, what = utf8::view{ b }.bytes }
             }
         }
@@ -439,7 +439,7 @@ namespace comptime {
     fn pointer { mut c: check::Checker, r: Reader, t: Id, p: eval::Addr } -> ?check::Val {
         if eval::literal_rest{ m = r.m.*, a = p } != null {
             let mut b = check::message{ c }
-            try! @fmt(&b, "a {} into a literal: only a []u8 or a *u8 can point into one", check::tstr{ c, t })
+            try! utf8::push_fmt{ &b, text = @fmt("a {} into a literal: only a []u8 or a *u8 can point into one", check::tstr{ c, t }.bytes) }
             return cannot{ &c, r, what = utf8::view{ b }.bytes }
         }
         let region = p >> eval::SHIFT
@@ -454,14 +454,14 @@ namespace comptime {
             what = "a pointer to the heap"
         }
         let mut b = check::message{ c }
-        try! @fmt(&b, "{}: it would point to memory that doesn't outlive compiling", check::str{ s = what })
+        try! utf8::push_fmt{ &b, text = @fmt("{}: it would point to memory that doesn't outlive compiling", what) }
         return cannot{ &c, r, what = utf8::view{ b }.bytes }
     }
 
     // Null, after reporting "const `NAME` can't hold WHAT", or "string literal can't ...".
     fn cannot { mut c: check::Checker, r: Reader, what: []u8 } -> ?check::Val {
         let mut b = check::message{ c }
-        try! @fmt(&b, "can't hold {}", check::str{ s = what })
+        try! utf8::push_fmt{ &b, text = @fmt("can't hold {}", what) }
         report{ &c, at = r.at, what = r.what, msg = utf8::view{ b } }
         return null
     }
@@ -470,21 +470,21 @@ namespace comptime {
     // can set to anything, names no variant of t.
     fn no_variant { mut c: check::Checker, r: Reader, t: Id, tag: u64 } -> ?check::Val {
         let mut b = check::message{ c }
-        try! @fmt(&b, "a {} with tag {}: it has no such variant", check::tstr{ c, t }, tag)
+        try! utf8::push_fmt{ &b, text = @fmt("a {} with tag {}: it has no such variant", check::tstr{ c, t }.bytes, tag) }
         return cannot{ &c, r, what = utf8::view{ b }.bytes }
     }
 
     // Null, after reporting that a value of type t can't be read back: ctxc has no layout for it.
     fn unknown { mut c: check::Checker, r: Reader, t: Id } -> ?check::Val {
         let mut b = check::message{ c }
-        try! @fmt(&b, "a value of type {}, whose layout isn't known", check::tstr{ c, t })
+        try! utf8::push_fmt{ &b, text = @fmt("a value of type {}, whose layout isn't known", check::tstr{ c, t }.bytes) }
         return cannot{ &c, r, what = utf8::view{ b }.bytes }
     }
 
     // Null, after reporting why the result's memory couldn't be read, as the interpreter says.
     fn unread { mut c: check::Checker, r: Reader } -> ?check::Val {
         let mut b = check::message{ c }
-        try! @fmt(&b, "couldn't be computed while compiling: {}", check::str{ s = failure{ m = r.m.* } })
+        try! utf8::push_fmt{ &b, text = @fmt("couldn't be computed while compiling: {}", failure{ m = r.m.* }) }
         report{ &c, at = r.at, what = r.what, msg = utf8::view{ b } }
         return null
     }

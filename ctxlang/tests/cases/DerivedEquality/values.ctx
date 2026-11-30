@@ -2,7 +2,7 @@
 // their contents; a NaN inside is unequal to itself. Equal values hash alike, and a
 // const's `==` and `@hash` are the run time's.
 
-use std::{Io, math, utf8}
+use std::{Io, math, utf8, io}
 
 struct P { x: i32, y: i32 }
 struct Name { text: []u8, tag: u8, at: ?P }
@@ -21,45 +21,45 @@ fn p { x: i32, y: i32 } -> P { return P{ x, y } }
 fn main { mut io: Io } {
     let a = p{ x = 1, y = 2 }
     let b = p{ x = 1, y = 3 }
-    _ = @fmt(&io, "{} {} {} {} {}\n", a == a, a == b, a != b, SAME, p{ x = 1, y = 2 } == a)
+    io::print_fmt{ &io, text = @fmt("{} {} {} {} {}\n", a == a, a == b, a != b, SAME, p{ x = 1, y = 2 } == a) }
     let mut buf: [3]u8 = "abc"
     let n1 = Name{ text = "abc", tag = 1, at = a }
     let n2 = Name{ text = buf[..], tag = 1, at = a }
     let n3 = Name{ text = "abd", tag = 1, at = a }
     let n4 = Name{ text = "abc", tag = 1, at = null }
-    _ = @fmt(&io, "{} {} {} {}\n", n1 == n2, n1 == n3, n1 == n4, n4 == n4)
+    io::print_fmt{ &io, text = @fmt("{} {} {} {}\n", n1 == n2, n1 == n3, n1 == n4, n4 == n4) }
     let pts: [2]P = [a, b]
     let s1 = Shape::poly{ pts = pts[..], name = n1 }
     let s2 = Shape::poly{ pts = pts[..1], name = n1 }
     let l1 = Shape::line{ a, b }
     let l2 = Shape::line{ a, b }
     let d: Shape = Shape::dot
-    _ = @fmt(&io, "{} {} {} {} {} {}\n", s1 == s1, s1 == s2, l1 == l2, l1 == d, d == Shape::dot, l1 != s1)
+    io::print_fmt{ &io, text = @fmt("{} {} {} {} {} {}\n", s1 == s1, s1 == s2, l1 == l2, l1 == d, d == Shape::dot, l1 != s1) }
     let m1 = Mixed{ c = Color::red, ok = true, w = [1, 2, 3], f = 1.5 }
     let mut m2 = m1
-    _ = @fmt(&io, "{} ", m1 == m2)
+    io::print_fmt{ &io, text = @fmt("{} ", m1 == m2) }
     m2.w[2] = 9
-    _ = @fmt(&io, "{} ", m1 == m2)
+    io::print_fmt{ &io, text = @fmt("{} ", m1 == m2) }
     m2 = m1
     m2.f = math::NAN_F32
-    _ = @fmt(&io, "{} {}\n", m1 == m2, m2 == m2)
+    io::print_fmt{ &io, text = @fmt("{} {}\n", m1 == m2, m2 == m2) }
     let leaf = Tree{ v = 1, kids = [] }
     let leaves: [2]Tree = [leaf, leaf]
     let t1 = Tree{ v = 0, kids = leaves[..] }
     let t2 = Tree{ v = 0, kids = leaves[..1] }
-    _ = @fmt(&io, "{} {} {}\n", t1 == t1, t1 == t2, leaf == leaf)
+    io::print_fmt{ &io, text = @fmt("{} {} {}\n", t1 == t1, t1 == t2, leaf == leaf) }
     let o1: ?P = a
     let o2: ?P = null
     let arr: [2]P = [a, b]
     let text: []u8 = "abc"
-    _ = @fmt(&io, "{} {} {} {} {} {}\n", o1 == a, o2 == a, o1 == o2, arr == pts, text == buf[..], "abc" == text)
+    io::print_fmt{ &io, text = @fmt("{} {} {} {} {} {}\n", o1 == a, o2 == a, o1 == o2, arr == pts, text == buf[..], "abc" == text) }
     // hashes: equal values hash alike
     let k1 = Key{ id = @as(Id, 7), name = utf8::from_literal{ "seven" } }
     let k2 = Key{ id = @as(Id, 7), name = utf8::of{ chars = "seven" } }
-    _ = @fmt(&io, "{} {} {} {}\n", @hash(k1) == @hash(k2), @hash(a) == H, @hash(a) == @hash(b), @hash(n1) == @hash(n2))
-    _ = @fmt(&io, "{} {} {} {}\n", @hash(s1) == @hash(s1), @hash(s1) == @hash(s2), @hash(t1) == @hash(t1), @hash(o2) == @hash(o1))
-    _ = @fmt(&io, "{} {} {}\n", @hash(7) == @hash(7), @hash(text) == @hash(buf[..]), @hash(Color::red) == @hash(Color::green))
-    _ = @fmt(&io, "{} {}\n", @hash(a), @hash(text))
+    io::print_fmt{ &io, text = @fmt("{} {} {} {}\n", @hash(k1) == @hash(k2), @hash(a) == H, @hash(a) == @hash(b), @hash(n1) == @hash(n2)) }
+    io::print_fmt{ &io, text = @fmt("{} {} {} {}\n", @hash(s1) == @hash(s1), @hash(s1) == @hash(s2), @hash(t1) == @hash(t1), @hash(o2) == @hash(o1)) }
+    io::print_fmt{ &io, text = @fmt("{} {} {}\n", @hash(7) == @hash(7), @hash(text) == @hash(buf[..]), @hash(Color::red) == @hash(Color::green)) }
+    io::print_fmt{ &io, text = @fmt("{} {}\n", @hash(a), @hash(text)) }
 }
 
 //# stdout:

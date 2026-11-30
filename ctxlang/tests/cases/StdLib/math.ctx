@@ -1,10 +1,10 @@
 
-use std::{Io, math}
+use std::{Io, math, io}
 
 fn main { mut io: Io } {
-    _ = @fmt(&io, "{} {} {}\n", math::sqrt{ x = 2.0 }, math::floorf{ x = 2.5 }, math::atan2{ y = 1.0, x = 1.0 } * 4.0 == math::PI)
-    _ = @fmt(&io, "{} {} {}\n", math::powf{ x = 2.0, y = 10.0 }, math::fmod{ x = -7.0, y = 2.0 }, math::round{ x = -2.5 })
-    _ = @fmt(&io, "{} {} {} {}\n", math::is_nan{ x = 0.0 / 0.0 }, math::is_inf{ x = -1.0 / 0.0 }, math::is_finite{ x = 1.0 / 0.0 }, math::is_nan{ x = math::PI_F32 })
+    io::print_fmt{ &io, text = @fmt("{} {} {}\n", math::sqrt{ x = 2.0 }, math::floorf{ x = 2.5 }, math::atan2{ y = 1.0, x = 1.0 } * 4.0 == math::PI) }
+    io::print_fmt{ &io, text = @fmt("{} {} {}\n", math::powf{ x = 2.0, y = 10.0 }, math::fmod{ x = -7.0, y = 2.0 }, math::round{ x = -2.5 }) }
+    io::print_fmt{ &io, text = @fmt("{} {} {} {}\n", math::is_nan{ x = 0.0 / 0.0 }, math::is_inf{ x = -1.0 / 0.0 }, math::is_finite{ x = 1.0 / 0.0 }, math::is_nan{ x = math::PI_F32 }) }
 }
 
 //# stdout:

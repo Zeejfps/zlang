@@ -1,7 +1,7 @@
 // Trial items: origin shift (PLAN.md, Physics: "can its local frame's origin shift cheaply?")
 // and determinism (PLAN.md: "deterministic across thread counts and platforms").
 
-use std::{Clock, Io, Mem, alloc, clock, heap}
+use std::{Clock, Io, Mem, alloc, clock, heap, io}
 
 namespace trial {
     // Two cells of hills at (cx, cy) and (cx + 1, cy), and `count` bodies over both, spread out.
@@ -52,8 +52,8 @@ namespace trial {
     }
 
     fn run_origin_shift { mut io: Io, mut clock: Clock, mut mem: Mem, physics: phys::Physics } -> !bool {
-        _ = @fmt(&io, "\n== Origin shift (large worlds)\n")
-        _ = @fmt(&io, "  Box3D has no origin-shift call. Its alternative is a double-precision build (BOX3D_DOUBLE_PRECISION: b3Pos becomes doubles, ABI changes); phys stays single precision and moves every body by whole cells.\n")
+        io::print_fmt{ &io, text = @fmt("\n== Origin shift (large worlds)\n") }
+        io::print_fmt{ &io, text = @fmt("  Box3D has no origin-shift call. Its alternative is a double-precision build (BOX3D_DOUBLE_PRECISION: b3Pos becomes doubles, ABI changes); phys stays single precision and moves every body by whole cells.\n") }
         let count: u64 = 80
         let mut h = heap::new{ &mem }
 
@@ -85,9 +85,9 @@ namespace trial {
                 worst_resting = @max(worst_resting, d)
             }
         }
-        _ = @fmt(&io, "  shift by one cell (128 m) at tick 120 of 240, {} bodies + 2 height fields: {:.3} ms ({:.2} us a body); positions across the shift moved {:.7} m\n", count, rb.shift_ms, rb.shift_ms * 1000.0 / @as(f64, count + 2), rb.jump)
-        _ = @fmt(&io, "  2 s later, against the unshifted run: resting bodies differ by at most {:.6} m; the {} still rolling on the hills by up to {:.4} m (float rounding of the moved coordinates, grown by rolling)\n", worst_resting, moving, worst_moving)
-        _ = @fmt(&io, "  the shifted run again, 4 workers: hash {:016x} vs {:016x}: {}; unshifted {:016x}\n", rb2.hash, rb.hash, if rb.hash == rb2.hash { "identical" } else { "different" }, ra.hash)
+        io::print_fmt{ &io, text = @fmt("  shift by one cell (128 m) at tick 120 of 240, {} bodies + 2 height fields: {:.3} ms ({:.2} us a body); positions across the shift moved {:.7} m\n", count, rb.shift_ms, rb.shift_ms * 1000.0 / @as(f64, count + 2), rb.jump) }
+        io::print_fmt{ &io, text = @fmt("  2 s later, against the unshifted run: resting bodies differ by at most {:.6} m; the {} still rolling on the hills by up to {:.4} m (float rounding of the moved coordinates, grown by rolling)\n", worst_resting, moving, worst_moving) }
+        io::print_fmt{ &io, text = @fmt("  the shifted run again, 4 workers: hash {:016x} vs {:016x}: {}; unshifted {:016x}\n", rb2.hash, rb.hash, if rb.hash == rb2.hash { "identical" } else { "different" }, ra.hash) }
         let mut ok = report{ &io, item = "origin.shift", pass = rb.jump < 0.0001 and rb.shift_ms < 2.0 and rb.hash == rb2.hash and worst_resting < 0.001, why = "the shift moved bodies, was slow, or isn't deterministic" }
 
         // C: the same scene 128 km away (cells (1000, -1000) and (1001, -1000)), origin there: relative
@@ -108,7 +108,7 @@ namespace trial {
         }
         let ha = hash_bodies{ w = &a2, count, cx = 0, cy = 0 }
         let hc = hash_bodies{ w = &c, count, cx = 1000, cy = -1000 }
-        _ = @fmt(&io, "  the same scene at cell (1000, -1000), 128 km out: state hash {:016x}, at the origin {:016x}: {}\n", hc, ha, if ha == hc { "identical" } else { "different" })
+        io::print_fmt{ &io, text = @fmt("  the same scene at cell (1000, -1000), 128 km out: state hash {:016x}, at the origin {:016x}: {}\n", hc, ha, if ha == hc { "identical" } else { "different" }) }
         ok = report{ &io, item = "origin.far_cells", pass = ha == hc, why = "a far scene ran differently from the same scene at the origin" } and ok
         return ok
     }
@@ -143,7 +143,7 @@ namespace trial {
     }
 
     fn run_determinism { mut io: Io, mut clock: Clock, mut mem: Mem, physics: phys::Physics } -> !bool {
-        _ = @fmt(&io, "\n== Determinism\n")
+        io::print_fmt{ &io, text = @fmt("\n== Determinism\n") }
         let count: u64 = 200
         let mut hashes: [4]u64
         let mut times: [4]f64
@@ -160,8 +160,8 @@ namespace trial {
             times[k] = elapsed_ms{ &clock, start = t0 } / 300.0
             hashes[k] = hash_bodies{ &w, count, cx = 0, cy = 0 }
         }
-        _ = @fmt(&io, "  200 colliding bodies, 300 ticks: state hash, 1 worker: {:016x} and again {:016x}; 4 workers {:016x}; 8 workers {:016x}\n", hashes[0], hashes[1], hashes[2], hashes[3])
-        _ = @fmt(&io, "  ms a tick: 1 worker {:.3}, 4 workers {:.3}, 8 workers {:.3}\n", times[0], times[2], times[3])
+        io::print_fmt{ &io, text = @fmt("  200 colliding bodies, 300 ticks: state hash, 1 worker: {:016x} and again {:016x}; 4 workers {:016x}; 8 workers {:016x}\n", hashes[0], hashes[1], hashes[2], hashes[3]) }
+        io::print_fmt{ &io, text = @fmt("  ms a tick: 1 worker {:.3}, 4 workers {:.3}, 8 workers {:.3}\n", times[0], times[2], times[3]) }
         let mut ok = report{ &io, item = "determinism.repeat", pass = hashes[0] == hashes[1], why = "two runs of the same scene differ" }
         ok = report{ &io, item = "determinism.threads", pass = hashes[0] == hashes[2] and hashes[0] == hashes[3], why = "the state depends on the worker count" } and ok
         return ok

@@ -15,6 +15,9 @@
 // Not drawn (no stock script applies them, or their models are missing): 1500 (the camera push of
 // rows 1020 and 1022, whose only uses in k_inc_force are commented out), 1100 and 900-902 (models
 // absent), 1800 outside stealth (stealth_look.ctx draws it for a hiding creature).
+
+use std::io
+
 namespace vfx {
     const MAX_BLURS: usize = 8
 
@@ -99,7 +102,7 @@ namespace vfx {
         if live == 0 and object == w.pc { v.blur_on = true }
         if w.log.trace {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "vfx speed blur record on {} ({} live), blur {}\n", object, live + 1, v.blur_on)
+            io::print_fmt{ io = &w.io, text = @fmt("vfx speed blur record on {} ({} live), blur {}\n", object, live + 1, v.blur_on) }
         }
     }
 

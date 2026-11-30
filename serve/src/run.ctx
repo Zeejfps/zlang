@@ -7,14 +7,13 @@ use std::{Args, Clock, Fs, Io, Mem, Net, Stop, Threads, arena, clock, fs, http, 
 const JOURNAL_SIZE: usize = 1048576
 
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut net: Net, mut threads: Threads, mut stop: Stop, mut clock: Clock, args: Args } -> i32 {
-    let mut err = io::to_stderr{ &io }
     let options = parse_options{ args } iferr err{ error } {
-        if error is bad_usage{ why } { _ = @fmt(&err, "serve: {}\n", why) }
-        _ = @fmt(&err, "{}", USAGE)
+        if error is bad_usage{ why } { io::eprint_fmt{ &io, text = @fmt("serve: {}\n", why) } }
+        io::eprint_fmt{ &io, text = @fmt("{}", USAGE) }
         return 2
     }
     if not (fs::size{ &fs, path = options.root } is fs::is_directory) {
-        _ = @fmt(&err, "serve: {} is no directory\n", options.root)
+        io::eprint_fmt{ &io, text = @fmt("serve: {} is no directory\n", options.root) }
         return 1
     }
     let listener = net::listen{ &net, address = options.address, backlog = 0 } iferr err{ error } {
@@ -22,14 +21,14 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut net: Net, mut threads: Threa
         let mut buf: [128]u8
         let mut heap = arena::new{ buf = buf[..] }
         let mut b = utf8::builder(arena::Arena){ realloc = arena::alloc, &heap }
-        _ = @fmt(&b, "{}", options.address)
-        _ = @fmt(&err, "serve: can't listen on {}: {}\n", utf8::view{ b }.bytes, error)
+        _ = utf8::push_fmt{ &b, text = @fmt("{}", net::push_address{ address = options.address, _ }) }
+        io::eprint_fmt{ &io, text = @fmt("serve: can't listen on {}: {}\n", utf8::view{ b }.bytes, error) }
         return 1
     }
     defer net::close_listener{ &net, listener }
     let at = net::listener_address{ &net, listener } iferr { options.address }
     let buffers = mem::pages{ &mem, size = 2 * JOURNAL_SIZE } ifnull {
-        _ = @fmt(&err, "serve: no memory for the log\n")
+        io::eprint_fmt{ &io, text = @fmt("serve: no memory for the log\n") }
         return 1
     }
     let mut site = site::Site{
@@ -42,7 +41,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut net: Net, mut threads: Threa
     }
     let r = run{ &io, &fs, &mem, &net, &threads, &stop, &clock, listener, at, site = &site, batch = buffers[JOURNAL_SIZE..], grace_ns = options.grace_ns }
     if r is err{ error } {
-        _ = @fmt(&err, "serve: {}\n", error)
+        io::eprint_fmt{ &io, text = @fmt("serve: {}\n", error) }
         return 1
     }
     return 0
@@ -62,15 +61,15 @@ fn say { mut clock: Clock, site: *mut site::Site, write: &fn{ mut b: utf8::Build
 }
 
 fn write_serving { mut b: utf8::Builder(arena::Arena), root: []u8, at: net::Address } -> ! {
-    try @fmt(&b, "serving {} at http://{}/", root, at)
+    try utf8::push_fmt{ &b, text = @fmt("serving {} at http://{}/", root, net::push_address{ address = at, _ }) }
 }
 
 fn write_count { mut b: utf8::Builder(arena::Arena), text: []u8, n: u64, rest: []u8 } -> ! {
-    try @fmt(&b, "{}{}{}", text, n, rest)
+    try utf8::push_fmt{ &b, text = @fmt("{}{}{}", text, n, rest) }
 }
 
 fn write_failure { mut b: utf8::Builder(arena::Arena), failure: error } -> ! {
-    try @fmt(&b, "a connection failed: {}", failure)
+    try utf8::push_fmt{ &b, text = @fmt("a connection failed: {}", failure) }
 }
 
 // Serves until the program is asked to stop, then stops gracefully. The group and the tasks'

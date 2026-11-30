@@ -27,7 +27,7 @@
 //
 // Exit code 64 for arguments it doesn't know, 65 for a file it can't read.
 
-use std::{Args, Fs, Io, Mem, Proc, arena, fs, mem, proc, slice}
+use std::{Args, Fs, Io, Mem, Proc, arena, fs, mem, proc, slice, io}
 
 type Heap = arena::Arena
 
@@ -41,12 +41,12 @@ fn main { mut io: Io, mut fs: Fs, mut proc: Proc, mut mem: Mem, args: Args } -> 
         let a = fs::read_all(Heap){ &fs, &heap, realloc = arena::alloc, path = args[1] } iferr { return 65 }
         let b = fs::read_all(Heap){ &fs, &heap, realloc = arena::alloc, path = args[2] } iferr { return 65 }
         if a.len > 0 and slice::eq_bytes{ a, b } {
-            _ = @fmt(&io, "same\n")
+            io::print_fmt{ &io, text = @fmt("same\n") }
             return 0
         }
         let mut at: usize = 0
         while at < a.len and at < b.len and a[at] == b[at] { at = at + 1 }
-        _ = @fmt(&io, "differ at byte {}: {} is {} bytes, {} is {}\n", at, args[1], a.len, args[2], b.len)
+        io::print_fmt{ &io, text = @fmt("differ at byte {}: {} is {} bytes, {} is {}\n", at, args[1], a.len, args[2], b.len) }
         return 0
     }
     if is{ what, name = "count" } and args.len >= 3 {
@@ -56,19 +56,19 @@ fn main { mut io: Io, mut fs: Fs, mut proc: Proc, mut mem: Mem, args: Args } -> 
         if is{ what = args[2], name = "within" } {
             if args.len < 6 { return 64 }
             let from = find{ text, part = args[3], from = 0 } ifnull {
-                _ = @fmt(&io, "no START\n")
+                io::print_fmt{ &io, text = @fmt("no START\n") }
                 return 1
             }
             let to = if args[4].len == 0 { text.len } else {
                 find{ text, part = args[4], from = from + args[3].len } ifnull {
-                    _ = @fmt(&io, "no END\n")
+                    io::print_fmt{ &io, text = @fmt("no END\n") }
                     return 1
                 }
             }
             text = text[from..to + args[4].len]
             first = 5
         }
-        for i in first..args.len { _ = @fmt(&io, "{}\n", count{ text, pattern = args[i] }) }
+        for i in first..args.len { io::print_fmt{ &io, text = @fmt("{}\n", count{ text, pattern = args[i] }) } }
         return 0
     }
     return 64

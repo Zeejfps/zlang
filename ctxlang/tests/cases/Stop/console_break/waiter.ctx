@@ -14,7 +14,7 @@ fn name_of { r: stop::Reason } -> []u8 {
 }
 
 fn say { mut io: Io, s: []u8 } {
-    _ = @fmt(&io, "{}\n", s)
+    io::print_fmt{ &io, text = @fmt("{}\n", s) }
     io::flush{ &io }
 }
 
@@ -23,9 +23,9 @@ fn wait_once { mut io: Io, mut stop: Stop } -> ! {
     if before == null { say{ &io, s = "not asked yet" } }
     say{ &io, s = "ready" }
     let reason = try stop::wait{ &stop }
-    _ = @fmt(&io, "asked: {}\n", name_of{ r = reason })
+    io::print_fmt{ &io, text = @fmt("asked: {}\n", name_of{ r = reason }) }
     let again = try stop::wait_for{ &stop, nanoseconds = 0 } ifnull { return }
-    _ = @fmt(&io, "still asked: {}\n", name_of{ r = again })
+    io::print_fmt{ &io, text = @fmt("still asked: {}\n", name_of{ r = again }) }
     io::flush{ &io }
 }
 
@@ -38,8 +38,8 @@ fn wait_in_tasks { mut io: Io, mut stop: Stop, mut threads: Threads } -> ! {
     try task::start_concurrent{ &threads, task = &first, run = waiter{ &stop, _ } }
     thread::sleep{ &threads, nanoseconds = 50000000 }
     match task::cancel{ &threads, task = &first } {
-        ok{ value } => { _ = @fmt(&io, "first wait: {}\n", name_of{ r = value }) }
-        err{ error } => { _ = @fmt(&io, "first wait: {}\n", error) }
+        ok{ value } => { io::print_fmt{ &io, text = @fmt("first wait: {}\n", name_of{ r = value }) } }
+        err{ error } => { io::print_fmt{ &io, text = @fmt("first wait: {}\n", error) } }
     }
     let timed = try stop::wait_for{ &stop, nanoseconds = 20000000 }
     if timed == null { say{ &io, s = "a timed wait: not asked" } }
@@ -48,7 +48,7 @@ fn wait_in_tasks { mut io: Io, mut stop: Stop, mut threads: Threads } -> ! {
     if not task::wait_for{ &threads, task = &second, nanoseconds = 200000000 } { say{ &io, s = "second wait: still waiting" } }
     say{ &io, s = "ready" }
     let reason = try task::wait{ &threads, task = &second }
-    _ = @fmt(&io, "second wait: {}\n", name_of{ r = reason })
+    io::print_fmt{ &io, text = @fmt("second wait: {}\n", name_of{ r = reason }) }
     io::flush{ &io }
 }
 

@@ -1,8 +1,8 @@
-use std::Io
+use std::{Io, io}
 
 fn main { mut io: Io } {
     let mut a = [1, 2, 3]
     let s = a[..]
     let hi: i64 = 4
-    _ = @fmt(&io, "{}", s[..hi].len)  //~ panic at 26: range 0..4 out of bounds for length 3
+    io::print_fmt{ &io, text = @fmt("{}", s[..hi].len) }  //~ panic at 44: range 0..4 out of bounds for length 3
 }

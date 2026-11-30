@@ -1,7 +1,7 @@
 // What the view takes from the world besides a conversation (docs/re/dialogue.md 9.6, 10.1): the
 // outbox's global fades and barks, and the input that belongs to the panels.
 
-use std::{alloc, heap, slice}
+use std::{alloc, heap, slice, io}
 
 namespace dlgview {
     // One outbox note, if it is a fade or a bark.
@@ -10,7 +10,7 @@ namespace dlgview {
             fade{ out, wait, length, color } => {
                 if w.log.dialog {
                     world::prefix{ &w }
-                    _ = @fmt(&w.io, "dialog fade out {} after {} s over {} s\n", out, wait, length)
+                    io::print_fmt{ io = &w.io, text = @fmt("dialog fade out {} after {} s over {} s\n", out, wait, length) }
                 }
                 dlgpanel::start_fade{ p = &v.panels, out, delay = wait, length, color }
                 v.panels.fade_node = false

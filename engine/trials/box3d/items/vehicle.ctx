@@ -3,7 +3,7 @@
 // chassis; the game casts for the ground under each wheel every tick and drives with forces.
 // A four-wheel car on phys's terrain, with b3 calls for the wheels.
 
-use std::{Io, Mem, heap}
+use std::{Io, Mem, heap, io}
 
 namespace trial {
     struct Wheel { mount: b3::Vec3, joint: b3::JointId, ground: b3::BodyId, touching: bool }
@@ -56,9 +56,9 @@ namespace trial {
     }
 
     fn run_vehicle { mut io: Io, mut mem: Mem, physics: phys::Physics } -> !bool {
-        _ = @fmt(&io, "\n== Vehicles\n")
-        _ = @fmt(&io, "  built in: the tire joint (suspension spring + bump stop, lateral and rolling tire friction, brake, rolling resistance) and the wheel joint (a body per wheel: suspension, spin motor, steering).\n")
-        _ = @fmt(&io, "  not built in: wheel ground casts, engine, gears, differential, steering input: the game's (Box3D's own wagon sample does the same in ~900 lines of C).\n")
+        io::print_fmt{ &io, text = @fmt("\n== Vehicles\n") }
+        io::print_fmt{ &io, text = @fmt("  built in: the tire joint (suspension spring + bump stop, lateral and rolling tire friction, brake, rolling resistance) and the wheel joint (a body per wheel: suspension, spin motor, steering).\n") }
+        io::print_fmt{ &io, text = @fmt("  not built in: wheel ground casts, engine, gears, differential, steering input: the game's (Box3D's own wagon sample does the same in ~900 lines of C).\n") }
         let mut h = heap::new{ &mem }
         let mut w = phys::new_world{ physics, heap = &h, origin_cx = 0, origin_cy = 0, workers = 1 }
         defer phys::free_world{ &w }
@@ -94,8 +94,8 @@ namespace trial {
         let wy = @as(f32, s.pos.cy) * world::CELL_SIZE + s.pos.y
         let clearance = s.pos.z - terrain_z{ t, x = wx, y = wy }
         let compression = b3::b3TireJoint_GetSuspensionLength{ box3d = &w.physics, jointId = wheels[0].joint }
-        _ = @fmt(&io, "  1200 kg car, 4 tire joints on ray casts, 4 kN for 4 s on hills: moved {:.1} m along x, {:.2} m sideways; speed {:.1} m/s; chassis up >= {:.3}; centre {:.2} m above the ground; all wheels down {}/300 ticks; front-left suspension {:.3} m\n",
-            moved.x, moved.y, math::vec3::length{ v = s.linear_velocity }, min_up, clearance, touching_ticks, compression)
+        io::print_fmt{ &io, text = @fmt("  1200 kg car, 4 tire joints on ray casts, 4 kN for 4 s on hills: moved {:.1} m along x, {:.2} m sideways; speed {:.1} m/s; chassis up >= {:.3}; centre {:.2} m above the ground; all wheels down {}/300 ticks; front-left suspension {:.3} m\n",
+            moved.x, moved.y, math::vec3::length{ v = s.linear_velocity }, min_up, clearance, touching_ticks, compression) }
         let ok = moved.x > 15.0 and math::abs{ x = moved.y } < 3.0 and min_up > 0.9 and clearance > 0.4 and clearance < 1.6 and touching_ticks > 280
         return report{ &io, item = "vehicle.drive", pass = ok, why = "the car didn't drive straight, tipped, or lost its wheels" }
     }

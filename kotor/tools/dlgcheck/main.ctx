@@ -54,12 +54,12 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
     let mut module_arena = arena::new{ buf = module_pages }
     let mut scratch = arena::new{ buf = scratch_pages }
     let mut rm = res::open{ &fs, heap = &h, game } iferr err{ error } {
-        _ = @fmt(&io, "dlgcheck: no game data at {}: {}\n", game, error)
+        io::print_fmt{ &io, text = @fmt("dlgcheck: no game data at {}: {}\n", game, error) }
         io::flush{ &io }
         return 1
     }
     run{ &io, &fs, &h, &rm, &module_arena, &scratch, game, only } iferr err{ error } {
-        _ = @fmt(&io, "dlgcheck: failed: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("dlgcheck: failed: {}\n", error) }
         io::flush{ &io }
         return 1
     }
@@ -94,13 +94,13 @@ fn run { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut rm: res::Manager, mut mo
     } else {
         try mount_and_check{ w, &fs, &rm, name = only, &seen, &t }
     }
-    _ = @fmt(&w.io, "dialogues read: {} ({} failed)\n", t.dialogs, t.failed)
-    _ = @fmt(&w.io, "ConversationType 0: {}, 1 (computer): {}, 2 (always a conversation): {}; AnimatedCut: {}\n", t.types[0], t.types[1], t.types[2], t.animated)
-    _ = @fmt(&w.io, "entries {}, replies {}, links {}, starting links {}\n", t.entries, t.replies, t.links, t.starting)
-    _ = @fmt(&w.io, "starting entries that play as barks: {}; entries offering empty and non-empty replies together: {}\n", t.one_liners, t.mixed)
-    _ = @fmt(&w.io, "entry camera angles 0..6: {} {} {} {} {} {} {}\n", t.angles[0], t.angles[1], t.angles[2], t.angles[3], t.angles[4], t.angles[5], t.angles[6])
-    _ = @fmt(&w.io, "scripts named {} (missing {}); sounds named {} (missing {}); texts {} (absent from dialog.tlk {}); entries with explicit Delay {}\n",
-        t.scripts, t.scripts_missing, t.sounds, t.sounds_missing, t.texts, t.texts_missing, t.explicit_delay)
+    io::print_fmt{ io = &w.io, text = @fmt("dialogues read: {} ({} failed)\n", t.dialogs, t.failed) }
+    io::print_fmt{ io = &w.io, text = @fmt("ConversationType 0: {}, 1 (computer): {}, 2 (always a conversation): {}; AnimatedCut: {}\n", t.types[0], t.types[1], t.types[2], t.animated) }
+    io::print_fmt{ io = &w.io, text = @fmt("entries {}, replies {}, links {}, starting links {}\n", t.entries, t.replies, t.links, t.starting) }
+    io::print_fmt{ io = &w.io, text = @fmt("starting entries that play as barks: {}; entries offering empty and non-empty replies together: {}\n", t.one_liners, t.mixed) }
+    io::print_fmt{ io = &w.io, text = @fmt("entry camera angles 0..6: {} {} {} {} {} {} {}\n", t.angles[0], t.angles[1], t.angles[2], t.angles[3], t.angles[4], t.angles[5], t.angles[6]) }
+    io::print_fmt{ io = &w.io, text = @fmt("scripts named {} (missing {}); sounds named {} (missing {}); texts {} (absent from dialog.tlk {}); entries with explicit Delay {}\n",
+        t.scripts, t.scripts_missing, t.sounds, t.sounds_missing, t.texts, t.texts_missing, t.explicit_delay) }
 }
 
 fn mount_and_check { mut w: world::World, mut fs: Fs, mut rm: res::Manager, name: []u8, seen: *mut map::Map(u64, u8, heap::Heap), t: *mut Totals } -> ! {
@@ -122,7 +122,7 @@ fn check_all { mut w: world::World, module: []u8, seen: *mut map::Map(u64, u8, h
         t.dialogs = t.dialogs + 1
         let mut d = dlg::load{ &w, name } iferr err{ error } {
             t.failed = t.failed + 1
-            _ = @fmt(&w.io, "{}: {}\n", name, error)
+            io::print_fmt{ io = &w.io, text = @fmt("{}: {}\n", resref::write{ r = name, _ }, error) }
             continue
         }
         check_one{ &w, d = &d, name, module, t }
@@ -163,7 +163,7 @@ fn check_one { mut w: world::World, d: *dlg::Dialog, name: resref::ResRef, modul
     let ct = d.conversation_type
     if ct >= 0 and ct <= 2 { t.types[@as(usize, ct)] = t.types[@as(usize, ct)] + 1 }
     if d.animated_cut { t.animated = t.animated + 1 }
-    if not resref::is_empty{ r = d.ambient_track } { _ = @fmt(&w.io, "{} has AmbientTrack {} (module '{}')\n", name, d.ambient_track, module) }
+    if not resref::is_empty{ r = d.ambient_track } { io::print_fmt{ io = &w.io, text = @fmt("{} has AmbientTrack {} (module '{}')\n", resref::write{ r = name, _ }, resref::write{ r = d.ambient_track, _ }, module) } }
     script_ok{ &w, name = d.end_script, t }
     script_ok{ &w, name = d.abort_script, t }
     t.entries = t.entries + @trunc(u32, d.entries.len)

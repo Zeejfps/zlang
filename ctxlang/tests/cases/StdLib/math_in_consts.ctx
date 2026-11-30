@@ -2,7 +2,7 @@
 // gives the bits the program's call gives: every function of std's `math`, for f64 and
 // f32, over zeros, negatives, tiny and huge values, the infinities and NaN.
 
-use std::{Io, math}
+use std::{Io, math, io}
 
 const XS: [_]f64 = [0.0, -0.0, 1.0, -1.0, 0.5, -2.5, 3.0, 0.1, 1e-300, 1e300, 123456789.125, 1e22, math::INF, -math::INF, math::NAN]
 const N: usize = 15
@@ -69,12 +69,12 @@ fn main { mut io: Io } {
             if ROWSF[i][k] != nowf[i][k] { differ = differ + 1 }
         }
     }
-    _ = @fmt(&io, "{} of {} differ\n", differ, N * 56)
-    _ = @fmt(&io, "{} {} {} {} {}\n", ROOT2, WINDOW[0], WINDOW[1], WINDOW[2], WINDOW[3])
-    _ = @fmt(&io, "{} {}\n", NO_ROOT, math::f64_to_bits{ x = NO_ROOT } == math::f64_to_bits{ x = math::sqrt{ x = minus_one{} } })
+    io::print_fmt{ &io, text = @fmt("{} of {} differ\n", differ, N * 56) }
+    io::print_fmt{ &io, text = @fmt("{} {} {} {} {}\n", ROOT2, WINDOW[0], WINDOW[1], WINDOW[2], WINDOW[3]) }
+    io::print_fmt{ &io, text = @fmt("{} {}\n", NO_ROOT, math::f64_to_bits{ x = NO_ROOT } == math::f64_to_bits{ x = math::sqrt{ x = minus_one{} } }) }
     // Exact ones, whose values every C library agrees on: floor, ceil, round, trunc and fabs of -2.5.
-    _ = @fmt(&io, "{} {} {} {} {}\n", math::f64_from_bits{ bits = ROWS[5][19] }, math::f64_from_bits{ bits = ROWS[5][20] }, math::f64_from_bits{ bits = ROWS[5][21] }, math::f64_from_bits{ bits = ROWS[5][22] }, math::f64_from_bits{ bits = ROWS[5][23] })
-    _ = @fmt(&io, "{} {} {}\n", math::f64_from_bits{ bits = ROWS[12][0] }, math::f64_from_bits{ bits = ROWS[13][23] }, math::f32_from_bits{ bits = ROWSF[6][0] } == math::sqrtf{ x = 3.0 })
+    io::print_fmt{ &io, text = @fmt("{} {} {} {} {}\n", math::f64_from_bits{ bits = ROWS[5][19] }, math::f64_from_bits{ bits = ROWS[5][20] }, math::f64_from_bits{ bits = ROWS[5][21] }, math::f64_from_bits{ bits = ROWS[5][22] }, math::f64_from_bits{ bits = ROWS[5][23] }) }
+    io::print_fmt{ &io, text = @fmt("{} {} {}\n", math::f64_from_bits{ bits = ROWS[12][0] }, math::f64_from_bits{ bits = ROWS[13][23] }, math::f32_from_bits{ bits = ROWSF[6][0] } == math::sqrtf{ x = 3.0 }) }
 }
 
 //# stdout:

@@ -129,7 +129,7 @@ namespace ktx2_tests {
         for name at i in names {
             let mut p = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
             defer utf8::free{ b = &p }
-            try @fmt(&p, "{}/testdata/{}", dir, name)
+            try utf8::push_fmt{ b = &p, text = @fmt("{}/testdata/{}", dir, name) }
             let bytes = try fs::read_all(heap::Heap){ &fs, heap = &h, realloc = heap::alloc, path = utf8::view{ b = p }.bytes }
             defer gltf::release(u8, heap::Heap){ realloc = heap::alloc, heap = &h, s = bytes }
             let tex = try ktx2::parse{ bytes }

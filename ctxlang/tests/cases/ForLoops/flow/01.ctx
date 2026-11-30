@@ -1,7 +1,7 @@
 // A `for` may run no turn: it ends no path, and assigns nothing for sure. Narrowing, a
 // handle's scope and shadowing work in its body as in a `while`'s.
 
-use std::{Io, Threads, task}
+use std::{Io, Threads, task, io}
 
 fn work { n: i32 } -> i32 { return n * 2 }
 fn known { xs: []?i32 } -> i32 {
@@ -21,15 +21,15 @@ fn first { xs: []i32 } -> i32 {
 fn main { mut io: Io, mut threads: Threads } {
     let i = 100
     let x = 7
-    for i in 0..2 { _ = @fmt(&io, "{} ", i) }
-    for x at i in [x, x + 1] { _ = @fmt(&io, "{}:{} ", i, x) }
+    for i in 0..2 { io::print_fmt{ &io, text = @fmt("{} ", i) } }
+    for x at i in [x, x + 1] { io::print_fmt{ &io, text = @fmt("{}:{} ", i, x) } }
     let mut total = 0
     for n in 0..3 {
         let mut t: task::Task(i32)
         task::start{ &threads, task = &t, run = work{ n, _ } }
         total = total + task::wait{ &threads, task = &t }
     }
-    _ = @fmt(&io, "{} {} {} {} {}\n", i, x, known{ xs = [1, null, 3] }, first{ xs = [] }, total)
+    io::print_fmt{ &io, text = @fmt("{} {} {} {} {}\n", i, x, known{ xs = [1, null, 3] }, first{ xs = [] }, total) }
 }
 
 //# stdout:

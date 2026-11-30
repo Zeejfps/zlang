@@ -3,6 +3,9 @@
 // frame after one is taken the tutorial is marked shown in the game (PT_TUT_WND_SHOWN) and the box
 // opens over everything, pausing the game unless the player has. After its last page it closes, the
 // pause it made ends, and the action that offered it is done (hud::redo_tutorial).
+
+use std::io
+
 namespace ingame {
     struct TutorialBox { b: gui::TutorialBox = gui::TutorialBox{ .. }, paused_it: bool = false, who: u32 = obj::INVALID, target: u32 = obj::INVALID, n: i32 = 0 }
 
@@ -30,7 +33,7 @@ namespace ingame {
         }
         if w.log.objects {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "tutorial shown: {} page 0 strref {}\n", id, gui::tutorial_page{ t = w.tables.tutorial, id, page = 0 } ifnull 0)
+            io::print_fmt{ io = &w.io, text = @fmt("tutorial shown: {} page 0 strref {}\n", id, gui::tutorial_page{ t = w.tables.tutorial, id, page = 0 } ifnull 0) }
         }
     }
 
@@ -55,7 +58,7 @@ namespace ingame {
         if t.paused_it { clock::set_pause{ c = &w.clock, bit = clock::PAUSE_PLAYER, on = false } }
         if w.log.objects {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "tutorial closed: {}\n", t.b.id)
+            io::print_fmt{ io = &w.io, text = @fmt("tutorial closed: {}\n", t.b.id) }
         }
         hud::redo_tutorial{ h = &ui.hud, g = &ui.gui, &w, id = t.b.id, who = t.who, target = t.target, n = t.n }
         // 0x27's close (0x006aa620): the map's Return to Base again.

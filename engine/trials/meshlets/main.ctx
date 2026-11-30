@@ -37,9 +37,9 @@ fn main { mut io: Io, mut mem: Mem, mut clock: Clock } -> !i32 {
         let ms = @as(f64, clock::read_monotonic{ &clock } - t0) / 1e6
         let fill = checks::measure_fill{ m, options }
         let found = try checks::check_meshlets(heap::Heap){ realloc = heap::alloc, heap = &h, vertices, indices, m, options }
-        _ = @fmt(&io, "{:<12} {:>7} triangles {:>5} meshlets  fill {:.1}% triangles {:.1}% vertices  {:.2} ms  {}\n",
+        io::print_fmt{ &io, text = @fmt("{:<12} {:>7} triangles {:>5} meshlets  fill {:.1}% triangles {:.1}% vertices  {:.2} ms  {}\n",
             tm.name, indices.len / 3, m.meshlets.len, fill.triangles * 100.0, fill.vertices * 100.0, ms,
-            if found == null { "pass" } else { "FAIL" })
+            if found == null { "pass" } else { "FAIL" }) }
         if found != null {
             print_failure{ &io, name = tm.name, f = found }
             failures = failures + 1
@@ -58,8 +58,8 @@ fn main { mut io: Io, mut mem: Mem, mut clock: Clock } -> !i32 {
     let ms = @as(f64, clock::read_monotonic{ &clock } - t0) / 1e6
     let found = checks::check_simplify{ vertices = sphere.vertices, indices = sphere.indices, simplified = s, target, radius = 1.0, target_error = 0.01 }
     let deviation = checks::measure_deviation{ vertices = sphere.vertices, indices = sphere.indices, simplified = s.indices, radius = 1.0 }
-    _ = @fmt(&io, "{:<12} {:>7} -> {} triangles, error {:.4}, measured {:.4} (target 0.01)  {:.2} ms  {}\n",
-        "simplify", sphere.indices.len / 3, s.indices.len / 3, s.error, deviation, ms, if found == null { "pass" } else { "FAIL" })
+    io::print_fmt{ &io, text = @fmt("{:<12} {:>7} -> {} triangles, error {:.4}, measured {:.4} (target 0.01)  {:.2} ms  {}\n",
+        "simplify", sphere.indices.len / 3, s.indices.len / 3, s.error, deviation, ms, if found == null { "pass" } else { "FAIL" }) }
     if found != null {
         print_failure{ &io, name = "simplify", f = found }
         failures = failures + 1
@@ -68,7 +68,7 @@ fn main { mut io: Io, mut mem: Mem, mut clock: Clock } -> !i32 {
 
     for tm in meshes { render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = tm.mesh } }
     if failures > 0 {
-        _ = @fmt(&io, "{} FAILED\n", failures)
+        io::print_fmt{ &io, text = @fmt("{} FAILED\n", failures) }
         return 1
     }
     io::println{ &io, s = utf8::from_literal{ "ALL PASS" } }
@@ -77,17 +77,17 @@ fn main { mut io: Io, mut mem: Mem, mut clock: Clock } -> !i32 {
 
 fn print_failure { mut io: Io, name: []u8, f: checks::Failure } {
     match f {
-        missing_triangle{ at } => { _ = @fmt(&io, "  {}: the source triangle at index {} is in no meshlet\n", name, at) }
-        repeated_triangle{ meshlet, triangle } => { _ = @fmt(&io, "  {}: meshlet {} triangle {} repeats a source triangle\n", name, meshlet, triangle) }
-        foreign_triangle{ meshlet, triangle } => { _ = @fmt(&io, "  {}: meshlet {} triangle {} is not in the source\n", name, meshlet, triangle) }
-        over_limit{ meshlet, vertices, triangles } => { _ = @fmt(&io, "  {}: meshlet {} has {} vertices, {} triangles\n", name, meshlet, vertices, triangles) }
-        bad_range{ meshlet } => { _ = @fmt(&io, "  {}: meshlet {} reaches past its arrays\n", name, meshlet) }
-        local_index{ meshlet, triangle, local } => { _ = @fmt(&io, "  {}: meshlet {} triangle {} has local index {}\n", name, meshlet, triangle, local) }
-        outside_sphere{ meshlet, vertex, distance, radius } => { _ = @fmt(&io, "  {}: meshlet {} vertex {} at {} is outside radius {}\n", name, meshlet, vertex, distance, radius) }
-        cone_not_finite{ meshlet } => { _ = @fmt(&io, "  {}: meshlet {} has bounds that aren't finite\n", name, meshlet) }
-        bounds_count{ meshlets, bounds } => { _ = @fmt(&io, "  {}: {} meshlets, {} bounds\n", name, meshlets, bounds) }
-        not_halved{ indices, target } => { _ = @fmt(&io, "  {}: {} indices left, target {}\n", name, indices, target) }
-        over_error{ error, target } => { _ = @fmt(&io, "  {}: error {} over target {}\n", name, error, target) }
-        off_surface{ deviation, allowed } => { _ = @fmt(&io, "  {}: deviation {} over allowed {}\n", name, deviation, allowed) }
+        missing_triangle{ at } => { io::print_fmt{ &io, text = @fmt("  {}: the source triangle at index {} is in no meshlet\n", name, at) } }
+        repeated_triangle{ meshlet, triangle } => { io::print_fmt{ &io, text = @fmt("  {}: meshlet {} triangle {} repeats a source triangle\n", name, meshlet, triangle) } }
+        foreign_triangle{ meshlet, triangle } => { io::print_fmt{ &io, text = @fmt("  {}: meshlet {} triangle {} is not in the source\n", name, meshlet, triangle) } }
+        over_limit{ meshlet, vertices, triangles } => { io::print_fmt{ &io, text = @fmt("  {}: meshlet {} has {} vertices, {} triangles\n", name, meshlet, vertices, triangles) } }
+        bad_range{ meshlet } => { io::print_fmt{ &io, text = @fmt("  {}: meshlet {} reaches past its arrays\n", name, meshlet) } }
+        local_index{ meshlet, triangle, local } => { io::print_fmt{ &io, text = @fmt("  {}: meshlet {} triangle {} has local index {}\n", name, meshlet, triangle, local) } }
+        outside_sphere{ meshlet, vertex, distance, radius } => { io::print_fmt{ &io, text = @fmt("  {}: meshlet {} vertex {} at {} is outside radius {}\n", name, meshlet, vertex, distance, radius) } }
+        cone_not_finite{ meshlet } => { io::print_fmt{ &io, text = @fmt("  {}: meshlet {} has bounds that aren't finite\n", name, meshlet) } }
+        bounds_count{ meshlets, bounds } => { io::print_fmt{ &io, text = @fmt("  {}: {} meshlets, {} bounds\n", name, meshlets, bounds) } }
+        not_halved{ indices, target } => { io::print_fmt{ &io, text = @fmt("  {}: {} indices left, target {}\n", name, indices, target) } }
+        over_error{ error, target } => { io::print_fmt{ &io, text = @fmt("  {}: error {} over target {}\n", name, error, target) } }
+        off_surface{ deviation, allowed } => { io::print_fmt{ &io, text = @fmt("  {}: deviation {} over allowed {}\n", name, deviation, allowed) } }
     }
 }

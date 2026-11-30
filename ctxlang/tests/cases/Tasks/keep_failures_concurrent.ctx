@@ -42,14 +42,14 @@ fn in_order { mut io: Io, mut threads: Threads } -> ! {
         try task::start_concurrent_in{ &threads, group = &g, run = fail_after{ &threads, ms = 20, n = 1, _ } }
         try task::start_concurrent_in{ &threads, group = &g, run = nap{ &threads, ms = 400, &ended, _ } }
         try task::start_concurrent_in{ &threads, group = &g, run = fail_after{ &threads, ms = 150, n = 2, _ } }
-        _ = @fmt(&io, "in order:")
+        io::print_fmt{ &io, text = @fmt("in order:") }
         while true {
             let e = try task::wait_failure{ &threads, group = &g } ifnull { break }
-            _ = @fmt(&io, " {}", name_of{ e })
+            io::print_fmt{ &io, text = @fmt(" {}", name_of{ e }) }
         }
         io::println{ &io, s = utf8::from_literal{ "" } }
     }
-    _ = @fmt(&io, "the nap ended: {}\n", ended)
+    io::print_fmt{ &io, text = @fmt("the nap ended: {}\n", ended) }
 }
 
 // A task that owns a keep group, and reads its failures between starts: how many it read.
@@ -96,7 +96,7 @@ fn deadlines { mut io: Io, mut threads: Threads } -> ! {
         match r {
             ok{ value } => {
                 let e = value ifnull { io::println{ &io, s = utf8::from_literal{ "deadline: null" } }; break }
-                _ = @fmt(&io, "deadline: failure {}\n", name_of{ e })
+                io::print_fmt{ &io, text = @fmt("deadline: failure {}\n", name_of{ e }) }
             }
             err{ error } => {
                 match error {
@@ -107,8 +107,8 @@ fn deadlines { mut io: Io, mut threads: Threads } -> ! {
             }
         }
     }
-    _ = @fmt(&io, "deadline: in time {}\n", os::now{ &threads } - began < SECOND)
-    _ = @fmt(&io, "deadline: group running {}\n", not task::wait_all_for{ &threads, group = &g, nanoseconds = 0 })
+    io::print_fmt{ &io, text = @fmt("deadline: in time {}\n", os::now{ &threads } - began < SECOND) }
+    io::print_fmt{ &io, text = @fmt("deadline: group running {}\n", not task::wait_all_for{ &threads, group = &g, nanoseconds = 0 }) }
     task::cancel_all{ &threads, group = &g }
 }
 
@@ -129,9 +129,9 @@ fn collector { mut threads: Threads } -> !u64 {
 fn check_heap { mut io: Io, threads: Threads, before: heap::Live, what: []u8 } {
     let now = heap::count_live{ mem = threads }
     if now.bytes == before.bytes and now.blocks == before.blocks {
-        _ = @fmt(&io, "{}: no leak\n", what)
+        io::print_fmt{ &io, text = @fmt("{}: no leak\n", what) }
     } else {
-        _ = @fmt(&io, "{}: {} bytes in {} blocks left\n", what, now.bytes - before.bytes, now.blocks - before.blocks)
+        io::print_fmt{ &io, text = @fmt("{}: {} bytes in {} blocks left\n", what, now.bytes - before.bytes, now.blocks - before.blocks) }
     }
 }
 
@@ -142,7 +142,7 @@ fn main { mut io: Io, mut threads: Threads } -> i32 {
 
     let mut rep: task::Task(!u64)
     task::start_concurrent{ &threads, task = &rep, run = reporter{ &threads, _ } } iferr { return 2 }
-    _ = @fmt(&io, "reporter read: {}\n", task::wait{ &threads, task = &rep } iferr { 0 })
+    io::print_fmt{ &io, text = @fmt("reporter read: {}\n", task::wait{ &threads, task = &rep } iferr { 0 }) }
     check_heap{ &io, threads, before, what = "reporter" }
 
     let mut r: task::Task(!bool)
@@ -165,7 +165,7 @@ fn main { mut io: Io, mut threads: Threads } -> i32 {
     let mut c: task::Task(!u64)
     task::start_concurrent{ &threads, task = &c, run = collector{ &threads, _ } } iferr { return 5 }
     thread::sleep{ &threads, nanoseconds = 50 * MILLISECOND }
-    _ = @fmt(&io, "collector: {}\n", task::cancel{ &threads, task = &c } iferr { 0 })
+    io::print_fmt{ &io, text = @fmt("collector: {}\n", task::cancel{ &threads, task = &c } iferr { 0 }) }
     check_heap{ &io, threads, before, what = "collector" }
     return 0
 }

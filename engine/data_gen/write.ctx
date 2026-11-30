@@ -4,7 +4,7 @@
 // the components' namespace, so the types and defaults copied as written name what they name
 // there.
 
-use std::{alloc, arena, list, utf8}
+use std::{alloc, arena, list, utf8, fmt}
 
 namespace data_gen {
     // The text so far, and how many namespaces deep it is.
@@ -165,14 +165,14 @@ namespace data_gen {
         let f = s.field
         let mut b = utf8::builder{ realloc = arena::alloc, heap = m.heap }
         if s.enumeration is some{ value } {
-            try! @fmt(&b, "try get_{}", m.enums.items[value].helper)
+            try! utf8::push_fmt{ &b, text = @fmt("try get_{}", m.enums.items[value].helper) }
         } else {
-            try! @fmt(&b, "try data::get_{}", s.accessor)
+            try! utf8::push_fmt{ &b, text = @fmt("try data::get_{}", s.accessor) }
         }
         if f.value.len == 0 {
-            try! @fmt(&b, "{{ rec, field = \"{}\" }}", f.name)
+            try! utf8::push_fmt{ &b, text = @fmt("{{ rec, field = \"{}\" }}", f.name) }
         } else {
-            try! @fmt(&b, "_or{{ rec, field = \"{}\", default = {} }}", f.name, f.value)
+            try! utf8::push_fmt{ &b, text = @fmt("_or{{ rec, field = \"{}\", default = {} }}", f.name, f.value) }
         }
         return utf8::view{ b }.bytes
     }
@@ -183,9 +183,9 @@ namespace data_gen {
         let mut b = utf8::builder{ realloc = arena::alloc, heap = m.heap }
         if s.enumeration is some{ value } {
             let h = m.enums.items[value].helper
-            try! @fmt(&b, "data::put_string{{ &b, field = \"{}\", v = name_{}{{ {} = row.{} }} }}", f.name, h, h, f.name)
+            try! utf8::push_fmt{ &b, text = @fmt("data::put_string{{ &b, field = \"{}\", v = name_{}{{ {} = row.{} }} }}", f.name, h, h, f.name) }
         } else {
-            try! @fmt(&b, "data::put_{}{{ &b, field = \"{}\", v = row.{} }}", s.accessor, f.name, f.name)
+            try! utf8::push_fmt{ &b, text = @fmt("data::put_{}{{ &b, field = \"{}\", v = row.{} }}", s.accessor, f.name, f.name) }
         }
         return utf8::view{ b }.bytes
     }
@@ -391,19 +391,19 @@ namespace data_gen {
 
     fn line { mut out: Out, at: usize, s: []u8 } {
         if s.len > 0 { indent{ &out, at } }
-        try! utf8::push_bytes{ b = &out.b, s }
-        try! utf8::push_bytes{ b = &out.b, s = "\n" }
+        try! utf8::push_bytes{ b = &out.b, bytes = s }
+        try! utf8::push_bytes{ b = &out.b, bytes = "\n" }
     }
 
-    fn linef { mut out: Out, at: usize, text: utf8::Fmt(Heap) } {
+    fn linef { mut out: Out, at: usize, text: fmt::Writer(alloc::Error) } {
         indent{ &out, at }
-        try! text{ b = &out.b }
-        try! utf8::push_bytes{ b = &out.b, s = "\n" }
+        try! utf8::push_fmt{ b = &out.b, text }
+        try! utf8::push_bytes{ b = &out.b, bytes = "\n" }
     }
 
     fn indent { mut out: Out, at: usize } {
         for _ in 0..(out.base + at) * 4 {
-            try! utf8::push_bytes{ b = &out.b, s = " " }
+            try! utf8::push_bytes{ b = &out.b, bytes = " " }
         }
     }
 

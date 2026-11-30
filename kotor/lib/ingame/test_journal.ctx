@@ -14,7 +14,7 @@
 //
 // A quest added or moved while its list is open shows at once; one added is "new" until looked at.
 
-use std::list
+use std::{list, io}
 
 namespace test_journal {
     fn run { mut ui: ingame::Ingame, mut w: world::World, mut dev: gpu::Device, cmd: []u8, args: []u8 } -> bool {
@@ -37,7 +37,7 @@ namespace test_journal {
 
     fn run_journal { mut ui: ingame::Ingame, mut w: world::World, args: []u8 } {
         ensure_loaded{ &ui, &w } iferr err{ error } {
-            _ = @fmt(&w.io, "journal: global.jrl: {}\n", error)
+            io::print_fmt{ io = &w.io, text = @fmt("journal: global.jrl: {}\n", error) }
             return
         }
         let jrl = ui.menus.journal.jrl ifnull { return }
@@ -53,7 +53,7 @@ namespace test_journal {
         } else if ci::eq{ a = sub, b = "complete" } {
             let tag = text::next_word{ &words } ifnull { return }
             let cat = journal::find_category{ jrl, tag } ifnull {
-                _ = @fmt(&w.io, "journal: no quest {}\n", tag)
+                io::print_fmt{ io = &w.io, text = @fmt("journal: no quest {}\n", tag) }
                 return
             }
             let mut k: usize = 0
@@ -94,11 +94,11 @@ namespace test_journal {
                 _ = list::push{ list = &c.inventory, item = o.id }
                 given = given + 1
             }
-            _ = @fmt(&w.io, "journal: {} plot items given to {}\n", given, hud::name_of{ w = &w, id = ids[0] })
+            io::print_fmt{ io = &w.io, text = @fmt("journal: {} plot items given to {}\n", given, hud::name_of{ w = &w, id = ids[0] }) }
         } else if ci::eq{ a = sub, b = "list" } {
             let mut i: usize = 0
             while i < jn.count {
-                _ = @fmt(&w.io, "journal: {} state {} new {}\n", journal::tag_at{ j = jn, i }, jn.quests[i].state, jn.quests[i].new)
+                io::print_fmt{ io = &w.io, text = @fmt("journal: {} state {} new {}\n", journal::tag_at{ j = jn, i }, jn.quests[i].state, jn.quests[i].new) }
                 i = i + 1
             }
         }

@@ -10,11 +10,11 @@ fn main { mut io: Io } {
     let mut heap = arena::new{ buf = mem[..] }
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
     let local = try! net::parse_address{ text = "10.1.2.3:9" }
-    try! @fmt(&b, "{} {}", SERVER, local)
+    try! utf8::push_fmt{ &b, text = @fmt("{} {}", net::push_address{ address = SERVER, _ }, net::push_address{ address = local, _ }) }
     io::println{ &io, s = utf8::view{ b } }
     match net::parse_address{ text = "10.1.2.3" } {
         ok => {}
-        net::bad_address{ at } => { _ = @fmt(&io, "at {}\n", at) }
+        net::bad_address{ at } => { io::print_fmt{ &io, text = @fmt("at {}\n", at) } }
     }
 }
 

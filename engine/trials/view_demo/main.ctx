@@ -70,8 +70,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut gpu: rende
     defer data::release_arena{ &mem, a = &scratch }
     // Errors name records by bytes in the arenas: report one before they are released.
     run{ &io, &fs, &mem, &clock, gpu, &h, &recs, &scratch, opts } iferr err{ error } {
-        let mut e = io::to_stderr{ &io }
-        _ = @fmt(&e, "view_demo: FAIL: {}\n", error)
+        io::eprint_fmt{ &io, text = @fmt("view_demo: FAIL: {}\n", error) }
         return 1
     }
     return 0
@@ -98,12 +97,12 @@ fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, gpu: render::Gp
     let sources = view::Sources{ .. }
     let mut assets = try view::load_assets{ &r, &fs, &io, &clock, world = play.world, land, sources, heap = &h }
     defer view::free_assets{ &assets }
-    _ = @fmt(&io, "view_demo: {} mesh records, {} glow meshes, {} static instances; {}x{}\n",
-        assets.meshes.len, assets.glows.len, assets.statics.len, opts.width, opts.height)
+    io::print_fmt{ &io, text = @fmt("view_demo: {} mesh records, {} glow meshes, {} static instances; {}x{}\n",
+        assets.meshes.len, assets.glows.len, assets.statics.len, opts.width, opts.height) }
     let mut shots = Shots{ written = 0, only = opts.only, out_dir }
     try play_shots{ &io, &fs, &r, &play, assets, land, &scratch, &shots }
     if shots.written == 0 { return bad_args{ why = "--only names no shot" } }
-    _ = @fmt(&io, "view_demo: wrote {} shot(s) to {}\n", shots.written, out_dir)
+    io::print_fmt{ &io, text = @fmt("view_demo: wrote {} shot(s) to {}\n", shots.written, out_dir) }
 }
 
 // Draws the frame of the world as it is and writes out/NAME.png (unless --only names another).
@@ -119,11 +118,11 @@ fn take_shot {
     try render::draw_frame{ &r, frame }
     try render::draw_frame{ &r, frame }
     let mut b = utf8::builder{ realloc = arena::alloc, heap = &scratch }
-    try @fmt(&b, "{}/{}.png", shots.out_dir, name)
+    try utf8::push_fmt{ &b, text = @fmt("{}/{}.png", shots.out_dir, name) }
     let path: []u8 = try list::take{ list = &b.bytes }
     try render::save_screenshot{ &r, &fs, path }
-    _ = @fmt(&io, "  {:<11} tick {:>5}  {} instances, {} lights, {} HUD items, exposure {:.2}  -> {}\n",
-        name, game::find_tick{ world = play.world }, frame.instances.len, frame.lights.len, frame.hud.len, frame.exposure, path)
+    io::print_fmt{ &io, text = @fmt("  {:<11} tick {:>5}  {} instances, {} lights, {} HUD items, exposure {:.2}  -> {}\n",
+        name, game::find_tick{ world = play.world }, frame.instances.len, frame.lights.len, frame.hud.len, frame.exposure, path) }
     arena::restore{ heap = &scratch, to = mark }
     shots.written = shots.written + 1
 }

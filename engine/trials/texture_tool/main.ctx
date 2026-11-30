@@ -125,21 +125,21 @@ namespace tool {
         defer utf8::free(heap::Heap){ b = &b }
         for k in 0..10 {
             let name = if k < 9 { recipes[k].name } else { NOISE_NAME }
-            try @fmt(&b, "{} {}\n", name, format_hex{ key = keys[k], out = hex[..] })
+            try utf8::push_fmt{ &b, text = @fmt("{} {}\n", name, format_hex{ key = keys[k], out = hex[..] }) }
             if not todo[k] {
-                try @fmt(&io, "{:<14} up to date\n", name)
+                io::print_fmt{ &io, text = @fmt("{:<14} up to date\n", name) }
                 continue
             }
             let r = reports[k]
             if k < 9 {
-                try @fmt(&io, "{:<14} {:>6.2} s  {:>8} bytes  PSNR color {:.2}  normal {:.2}  orm {:.2} {:.2} {:.2} {:.2} dB  mean linear ({:.3}, {:.3}, {:.3})\n",
-                    name, @as(f64, r.ns) / 1e9, r.bytes, r.psnr_color, r.psnr_normal, r.psnr_orm[0], r.psnr_orm[1], r.psnr_orm[2], r.psnr_orm[3], r.mean[0], r.mean[1], r.mean[2])
+                io::print_fmt{ &io, text = @fmt("{:<14} {:>6.2} s  {:>8} bytes  PSNR color {:.2}  normal {:.2}  orm {:.2} {:.2} {:.2} {:.2} dB  mean linear ({:.3}, {:.3}, {:.3})\n",
+                    name, @as(f64, r.ns) / 1e9, r.bytes, r.psnr_color, r.psnr_normal, r.psnr_orm[0], r.psnr_orm[1], r.psnr_orm[2], r.psnr_orm[3], r.mean[0], r.mean[1], r.mean[2]) }
             } else {
-                try @fmt(&io, "{:<14} {:>6.2} s  {:>8} bytes\n", name, @as(f64, r.ns) / 1e9, r.bytes)
+                io::print_fmt{ &io, text = @fmt("{:<14} {:>6.2} s  {:>8} bytes\n", name, @as(f64, r.ns) / 1e9, r.bytes) }
             }
         }
         _ = try fs::write_all{ &fs, path = manifest_path, bytes = utf8::view(heap::Heap){ b }.bytes }
-        try @fmt(&io, "total {:.2} s (wall) -> {}\n", @as(f64, total) / 1e9, opt.out_dir)
+        io::print_fmt{ &io, text = @fmt("total {:.2} s (wall) -> {}\n", @as(f64, total) / 1e9, opt.out_dir) }
         return 0
     }
 

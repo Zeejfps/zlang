@@ -13,7 +13,7 @@
 // (`render::Material.inflate` is the 2 cm; the texture a flipbook atlas, its cell advanced by the
 // clock). `update` finds the parts and their world matrices (it has the world, `draw` has not).
 
-use std::{list, map}
+use std::{list, map, io}
 
 namespace vfx {
     const MAX_AURAS: usize = 16
@@ -115,7 +115,7 @@ namespace vfx {
         if w.log.trace {
             let how = if hold != 0 { "held" } else { "timed" }
             world::prefix{ &w }
-            _ = @fmt(&w.io, "vfx aura {} (code {}, {}x{} at {} fps) on {} {}\n", name, code, a.cols, a.rows, a.fps, object, how)
+            io::print_fmt{ io = &w.io, text = @fmt("vfx aura {} (code {}, {}x{} at {} fps) on {} {}\n", name, code, a.cols, a.rows, a.fps, object, how) }
         }
         place_aura{ sc = &sc, w = &w, a }
     }
@@ -130,7 +130,7 @@ namespace vfx {
                 a.live = false
                 if w.log.trace {
                     world::prefix{ &w }
-                    _ = @fmt(&w.io, "vfx aura on {} ended after {} s\n", object, a.age)
+                    io::print_fmt{ io = &w.io, text = @fmt("vfx aura on {} ended after {} s\n", object, a.age) }
                 }
             }
         }

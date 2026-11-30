@@ -1,7 +1,7 @@
 // Binds, `mut` fields, a generic function, a bare `!`, and functions that convert
 // themselves or each other while their sets are inferred.
 
-use std::{Io, utf8}
+use std::{Io, utf8, io}
 
 error empty
 error too_big{ n: i32 }
@@ -20,7 +20,7 @@ fn first(T) { xs: []T } -> !T {
 
 fn say { mut io: Io, text: []u8 } -> ! {
     if text.len == 0 { return empty }
-    _ = @fmt(&io, "say {}\n", utf8::of{ chars = text })
+    io::print_fmt{ &io, text = @fmt("say {}\n", utf8::of{ chars = text }.bytes) }
 }
 
 fn walk { n: u32 } -> !u32 {
@@ -43,11 +43,11 @@ fn up_again { n: u32 } -> !u32 {
 
 fn report { mut io: Io, r: !i32 } {
     match r {
-        ok{ value } => { _ = @fmt(&io, "ok {}\n", value) }
+        ok{ value } => { io::print_fmt{ &io, text = @fmt("ok {}\n", value) } }
         err{ error } => {
             match error {
-                too_big{ n } => { _ = @fmt(&io, "too big {}\n", n) }
-                else => { _ = @fmt(&io, "err {}\n", error) }
+                too_big{ n } => { io::print_fmt{ &io, text = @fmt("too big {}\n", n) } }
+                else => { io::print_fmt{ &io, text = @fmt("err {}\n", error) } }
             }
         }
     }
@@ -77,18 +77,18 @@ fn main { mut io: Io } {
     let fj: fn{ xs: []i32 } -> !i32 = first
     report{ &io, r = fj{ xs = xs[1..] } }
     let s: fn{ mut io: Io, text: []u8 } -> ! = say
-    s{ &io, text = "hi" } iferr { _ = @fmt(&io, "say failed\n") }
-    s{ &io, text = "" } iferr err{ error } { _ = @fmt(&io, "say failed: {}\n", error) }
+    s{ &io, text = "hi" } iferr { io::print_fmt{ &io, text = @fmt("say failed\n") } }
+    s{ &io, text = "" } iferr err{ error } { io::print_fmt{ &io, text = @fmt("say failed: {}\n", error) } }
     let w: fn{ n: u32 } -> !u32 = walk
-    _ = @fmt(&io, "walk {}\n", w{ n = 3 } iferr 0)
+    io::print_fmt{ &io, text = @fmt("walk {}\n", w{ n = 3 } iferr 0) }
     match w{ n = 9 } {
-        ok{ value } => { _ = @fmt(&io, "walk {}\n", value) }
-        err{ error } => { _ = @fmt(&io, "walk err {}\n", error) }
+        ok{ value } => { io::print_fmt{ &io, text = @fmt("walk {}\n", value) } }
+        err{ error } => { io::print_fmt{ &io, text = @fmt("walk err {}\n", error) } }
     }
     let d: fn{ n: u32 } -> !u32 = down
     match d{ n = 3 } {
-        ok{ value } => { _ = @fmt(&io, "down {}\n", value) }
-        err{ error } => { _ = @fmt(&io, "down err {}\n", error) }
+        ok{ value } => { io::print_fmt{ &io, text = @fmt("down {}\n", value) } }
+        err{ error } => { io::print_fmt{ &io, text = @fmt("down err {}\n", error) } }
     }
 }
 

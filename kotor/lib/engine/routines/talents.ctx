@@ -13,7 +13,7 @@
 // attack_object (params: 0 target, 1 passive, 2 the feat), a power or item ability a cast_spell
 // (params: 0 spell, 1 target, 2 location, 3 cheat, 4 instant, 5 feat talent, 6 item).
 
-use std::{arena, list}
+use std::{arena, list, io}
 
 namespace rt_talent {
     fn run { mut w: world::World, mut vm: nwvm::Vm, routine: u16, argc: u8 } -> !bool {
@@ -332,7 +332,7 @@ namespace rt_talent {
         let t = find_talent{ &w, id, category, best, ex_type, ex_id }
         if w.log.routines {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "  talent wanted by {}: category {} best {} -> kind {} id {}\n", id, category, best, t.kind, t.id)
+            io::print_fmt{ io = &w.io, text = @fmt("  talent wanted by {}: category {} best {} -> kind {} id {}\n", id, category, best, t.kind, t.id) }
         }
         if t.kind == -1 {
             return try nwvm::push_engine{ &vm, kind = nwvm::EngineType::talent, handle = 0 }
@@ -382,7 +382,7 @@ namespace rt_talent {
         let has = has_talent{ &w, id, t }
         if w.log.routines {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "  has talent asked of {}: kind {} id {} -> {}\n", id, t.kind, t.id, has)
+            io::print_fmt{ io = &w.io, text = @fmt("  has talent asked of {}: kind {} id {} -> {}\n", id, t.kind, t.id, has) }
         }
         try nwvm::push_int{ &vm, v = flag{ b = has } }
     }
@@ -450,7 +450,7 @@ namespace rt_talent {
                 if not rules::has_enough_force_points{ tables = w.rules, c = &f.c, spell } {
                     if w.log.actions or w.log.combat {
                         world::prefix{ &w }
-                        _ = @fmt(&w.io, "{} cannot order {}: not enough Force points ({})\n", me, spell, f.c.fp + f.c.temp_fp)
+                        io::print_fmt{ io = &w.io, text = @fmt("{} cannot order {}: not enough Force points ({})\n", me, spell, f.c.fp + f.c.temp_fp) }
                     }
                     return
                 }
@@ -494,14 +494,14 @@ namespace rt_talent {
                 queue_feat_attack{ &w, me, feat, target }
             } else if w.log.actions {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "feat {} used by {}: only the combat feats do anything yet\n", feat, me)
+                io::print_fmt{ io = &w.io, text = @fmt("feat {} used by {}: only the combat feats do anything yet\n", feat, me) }
             }
         } else if t.id == rules::skill::STEALTH {
             // A skill talent is UseSkill: Stealth toggles stealth mode (actions.md 3.13).
             stealth::toggle{ &w, id = me }
         } else if w.log.actions {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "skill {} used by {}: skill use is not implemented\n", t.id, me)
+            io::print_fmt{ io = &w.io, text = @fmt("skill {} used by {}: skill use is not implemented\n", t.id, me) }
         }
     }
 

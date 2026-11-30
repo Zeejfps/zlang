@@ -2,7 +2,7 @@
 // that hang over the selected object, and the reticle around it. The block's controls are in the
 // HUD file at (0, 0); each frame they are moved as a whole to the object's head.
 
-use std::{list, math as libm, slice}
+use std::{list, math as libm, slice, io}
 
 namespace hud {
     const BLOCK_W: i32 = 200
@@ -374,7 +374,7 @@ namespace hud {
         h.reticle = r
         if w.log.trace and w.clock.frame % 4 == 0 {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "reticle {} {} side {} at {} {} turns {} (point {} {} front {})\n", o.tag, MARKS[@as(usize, r.mark)], r.side, r.x, r.y, r.turns, a.x, a.y, a.front)
+            io::print_fmt{ io = &w.io, text = @fmt("reticle {} {} side {} at {} {} turns {} (point {} {} front {})\n", o.tag, MARKS[@as(usize, r.mark)], r.side, r.x, r.y, r.turns, a.x, a.y, a.front) }
         }
     }
 
@@ -439,7 +439,7 @@ namespace hud {
             }
             if w.log.combat {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "refused: {} slot {} spell {} reason {} \"{}\"\n", party::leader{ w = &w }, k, e.id, e.reason, block_name{ &h, &w, id = w.target })
+                io::print_fmt{ io = &w.io, text = @fmt("refused: {} slot {} spell {} reason {} \"{}\"\n", party::leader{ w = &w }, k, e.id, e.reason, block_name{ &h, &w, id = w.target }) }
             }
             gui::play_sound{ &g, n = 2 }
             return true

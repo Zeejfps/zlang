@@ -4,7 +4,7 @@
 // trap kit. Only triggers carry traps in the shipped data (no door or placeable blueprint has
 // TrapFlag set), so only triggers have one here.
 
-use std::{alloc, heap, list, math as libm, slice, utf8}
+use std::{alloc, heap, list, math as libm, slice, utf8, io}
 
 namespace traps {
     // A trigger's Type for a trap.
@@ -222,8 +222,8 @@ namespace traps {
                 i = i + 9
                 if k >= 48 and k <= 51 {
                     match holes[@as(usize, k - 48)] {
-                        text{ s } => { _ = @fmt(&b, "{}", s) }
-                        number{ n } => { _ = @fmt(&b, "{}", n) }
+                        text{ s } => { _ = utf8::push_fmt{ &b, text = @fmt("{}", s) } }
+                        number{ n } => { _ = utf8::push_fmt{ &b, text = @fmt("{}", n) } }
                     }
                 }
                 continue
@@ -285,7 +285,7 @@ namespace traps {
             let position = o.position
             if w.log.events {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "trap {} ({}) disarmed by {} with its key\n", id, o.tag, who)
+                io::print_fmt{ io = &w.io, text = @fmt("trap {} ({}) disarmed by {} with its key\n", id, o.tag, who) }
             }
             _ = scripts::run_slot{ &w, &vm, id, slot = obj::Slot::disarm }
             remove{ &w, id, base, position, exploded = false }
@@ -308,7 +308,7 @@ namespace traps {
         let name = trap_script{ w = &w, o, base }
         if w.log.events {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "trap {} ({}) set off by {}: {}\n", id, o.tag, who, resref::bytes{ r = &name })
+            io::print_fmt{ io = &w.io, text = @fmt("trap {} ({}) set off by {}: {}\n", id, o.tag, who, resref::bytes{ r = &name }) }
         }
         doors::tell{ &w, who, strref = FEEDBACK_TRIGGERED }
         if not resref::is_empty{ r = name } { _ = scripts::run{ &w, &vm, name, self = id } }
@@ -441,7 +441,7 @@ namespace traps {
         let what = if kind == actions::Kind::disable_trap { NAME_DISABLE } else if kind == actions::Kind::recover_trap { NAME_RECOVER } else if kind == actions::Kind::examine_trap { NAME_EXAMINE } else { NAME_NONE }
         if w.log.actions {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "demolitions: {} works ({}) on {} ({}): {} against DC {} (own {}): {}\n", me.tag, @as(u32, kind), target, o.tag, check.total, check.dc, own, check.success)
+            io::print_fmt{ io = &w.io, text = @fmt("demolitions: {} works ({}) on {} ({}): {} against DC {} (own {}): {}\n", me.tag, @as(u32, kind), target, o.tag, check.total, check.dc, own, check.success) }
         }
         doors::say_skill_roll{ &w, me, target = o, check, in_combat = c.in_combat, what, skill = NAME_DEMOLITIONS }
         let base = trap.base
@@ -585,7 +585,7 @@ namespace traps {
         let check = rules::set_trap_check{ tables = w.rules, c = &f.c, set_dc, in_combat = c.in_combat, rng = &w.dice }
         if w.log.actions {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "demolitions: {} sets a mine (row {}): {} against DC {}: {}\n", me.tag, row, check.total, check.dc, check.success)
+            io::print_fmt{ io = &w.io, text = @fmt("demolitions: {} sets a mine (row {}): {} against DC {}: {}\n", me.tag, row, check.total, check.dc, check.success) }
         }
         doors::say_skill_roll{ &w, me, target = me, check, in_combat = c.in_combat, what = NAME_SET, skill = NAME_DEMOLITIONS }
         // Every attempt, laid or not, takes off the setter's normal invisibility and sanctuary; its
@@ -642,7 +642,7 @@ namespace traps {
         }
         if w.log.objects {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "mine {} laid by {} (row {}) at {} {} {}\n", o.id, setter, row, at.x, at.y, at.z)
+            io::print_fmt{ io = &w.io, text = @fmt("mine {} laid by {} (row {}) at {} {} {}\n", o.id, setter, row, at.x, at.y, at.z) }
         }
         return o.id
     }

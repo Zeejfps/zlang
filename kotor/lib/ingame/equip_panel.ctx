@@ -20,7 +20,7 @@
 // BTN_BACK is this file's exit button but the framework only knows BTN_EXIT, so the control is
 // renamed: BTN_EXIT ("Close") in the slot view, BTN_BACK ("Cancel") in selection mode.
 
-use std::{list, slice, utf8}
+use std::{list, slice, utf8, io}
 
 namespace equip_panel {
     const NO_PICK: i64 = -1
@@ -157,7 +157,7 @@ namespace equip_panel {
 
     // A failure of the work an event started is not the player's business: say it on the log.
     fn report { mut w: world::World, what: !bool } {
-        _ = what iferr err{ error } { _ = @fmt(&w.io, "kotor: equip panel: {}\n", error) }
+        _ = what iferr err{ error } { io::print_fmt{ io = &w.io, text = @fmt("kotor: equip panel: {}\n", error) } }
     }
 
     // ---- the controls
@@ -263,7 +263,7 @@ namespace equip_panel {
         try items::push_vitality{ &b, hp = v.hp, hp_max = v.hp_max }
         try gui::set_text{ &g, panel, tag = "LBL_VITALITY", text = utf8::view{ b }.bytes }
         list::clear{ list = &b.bytes }
-        try @fmt(&b, "{}", items::defense_of{ w = &w, who = s.who })
+        try utf8::push_fmt{ &b, text = @fmt("{}", items::defense_of{ w = &w, who = s.who }) }
         try gui::set_text{ &g, panel, tag = "LBL_DEF", text = utf8::view{ b }.bytes }
         let hands: [2]usize = [obj::SLOT_LEFT_WEAPON, obj::SLOT_RIGHT_WEAPON]
         let damage_tags = ["LBL_ATKL", "LBL_ATKR"]

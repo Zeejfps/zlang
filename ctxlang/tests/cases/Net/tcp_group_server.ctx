@@ -166,12 +166,12 @@ fn main { mut io: Io, mut net: Net, mut mem: Mem, mut threads: Threads } -> i32 
         thread::sleep{ &threads, nanoseconds = 1000000 }
         waited = waited + 1
     }
-    _ = @fmt(&io, "a reset connection's handler failed alone: {} failed, with reset {}\n", @atomic_load(&server.failed), @atomic_load(&server.resets) == 1)
+    io::print_fmt{ &io, text = @fmt("a reset connection's handler failed alone: {} failed, with reset {}\n", @atomic_load(&server.failed), @atomic_load(&server.resets) == 1) }
     let mut echoing: usize = 0
     for socket in sockets[..] {
         if ask_again{ &net, socket } iferr { false } { echoing = echoing + 1 }
     }
-    _ = @fmt(&io, "the others still echo: {}\n", echoing)
+    io::print_fmt{ &io, text = @fmt("the others still echo: {}\n", echoing) }
 
     // Stop the server.
     match task::cancel{ &threads, task = &accepting } {
@@ -183,8 +183,8 @@ fn main { mut io: Io, mut net: Net, mut mem: Mem, mut threads: Threads } -> i32 
             }
         }
     }
-    _ = @fmt(&io, "handlers ended: {}\n", @atomic_load(&server.ended))
-    _ = @fmt(&io, "handlers that served: {}\n", @atomic_load(&server.served))
+    io::print_fmt{ &io, text = @fmt("handlers ended: {}\n", @atomic_load(&server.ended)) }
+    io::print_fmt{ &io, text = @fmt("handlers that served: {}\n", @atomic_load(&server.served)) }
 
     let mut closed: usize = 0
     for socket in sockets[..] {
@@ -198,6 +198,6 @@ fn main { mut io: Io, mut net: Net, mut mem: Mem, mut threads: Threads } -> i32 
         if n == 0 { closed = closed + 1 }
         net::close{ &net, socket }
     }
-    _ = @fmt(&io, "clients whose connection ended: {}\n", closed)
+    io::print_fmt{ &io, text = @fmt("clients whose connection ended: {}\n", closed) }
     return 0
 }

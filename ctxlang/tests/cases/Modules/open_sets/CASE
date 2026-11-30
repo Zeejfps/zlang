@@ -20,13 +20,13 @@
 //|     fn parse { text: []u8 } -> error(bad_line)!u32
 //| }
 //# write main.ctx:
-//| use std::{Fs, Io, fs}
+//| use std::{Fs, Io, fs, io}
 //|
 //| fn main { mut io: Io, mut fs: Fs } {
 //|     match cfg::count{ &fs, path = "missing.ctx" } {
-//|         ok => { _ = @fmt(&io, "found\n") }
-//|         fs::not_found => { _ = @fmt(&io, "not found\n") }
-//|         else => { _ = @fmt(&io, "another error\n") }
+//|         ok => { io::print_fmt{ &io, text = @fmt("found\n") } }
+//|         fs::not_found => { io::print_fmt{ &io, text = @fmt("not found\n") } }
+//|         else => { io::print_fmt{ &io, text = @fmt("another error\n") } }
 //|     }
 //| }
 //# program: main.ctx lib/cfg/api.ctx lib/cfg/read.ctx

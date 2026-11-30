@@ -188,7 +188,7 @@ fn show_list_scene { mut ui: ui::Ui, mut s: DataScene } {
             s.activations = s.activations + 1
         }
         if row.context { s.context = @as(i64, i) }
-        _ = @fmt(&ui, "Item {}", i)
+        ui::write_fmt{ &ui, text = @fmt("Item {}", i) }
         let text = ui::take_text{ &ui }
         ui::add_label{ &ui, text, opts = ui::Opts{ .. } }
         ui::end{ &ui, scope = row.scope }
@@ -263,11 +263,11 @@ fn show_table_scene { mut ui: ui::Ui, mut s: DataScene } {
         if i == 2 {
             ui::add_cell_text{ &ui, &row, text = "A name far too long for its column" }
         } else {
-            _ = @fmt(&ui, "file{}.txt", i)
+            ui::write_fmt{ &ui, text = @fmt("file{}.txt", i) }
             let name = ui::take_text{ &ui }
             ui::add_cell_text{ &ui, &row, text = name }
         }
-        _ = @fmt(&ui, "{} KB", i * 3)
+        ui::write_fmt{ &ui, text = @fmt("{} KB", i * 3) }
         let size = ui::take_text{ &ui }
         ui::add_cell_text{ &ui, &row, text = size }
         ui::add_cell_text{ &ui, &row, text = "text" }

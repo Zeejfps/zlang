@@ -1,5 +1,5 @@
 // A program whose every error says what to write.
-use std::Io
+use std::{Io, io}
 struct Movie { n: i32 }
 struct Opts { depth: i32 = 3, wide: bool = false, name: []u8 }
 enum Kind: u8 { small, big }
@@ -58,6 +58,6 @@ fn main { mut io: Io } {
     let mut seen: ?i32 = 6
     bump{ &seen }
     none{}
-    _ = @fmt(&io, "{} {} {} {} {}\n", movie.n, o.depth, pick{ kp = &kd }, via{ heap = &movie, q = &nums[0], i = 2 }, total)
-    _ = @fmt(&io, "{} {} {}\n", wide, movie.n, seen ifnull 0)
+    io::print_fmt{ &io, text = @fmt("{} {} {} {} {}\n", movie.n, o.depth, pick{ kp = &kd }, via{ heap = &movie, q = &nums[0], i = 2 }, total) }
+    io::print_fmt{ &io, text = @fmt("{} {} {}\n", wide, movie.n, seen ifnull 0) }
 }

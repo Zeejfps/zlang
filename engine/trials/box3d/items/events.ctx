@@ -1,7 +1,7 @@
 // Trial items: events (contact begin/end, sensor overlaps, moved bodies) and the phys seam's
 // whole API on a cell with negative coordinates.
 
-use std::{Io, Mem, heap}
+use std::{Io, Mem, heap, io}
 
 namespace trial {
     fn count_events { events: []phys::Event, sensor: u64, visitor: u64 } -> [2]u32 {
@@ -17,8 +17,8 @@ namespace trial {
     }
 
     fn run_events { mut io: Io, mut mem: Mem, physics: phys::Physics } -> !bool {
-        _ = @fmt(&io, "\n== Events\n")
-        _ = @fmt(&io, "  Box3D: contact begin/end (opt-in per shape) and hit events (approach speed over a threshold), sensor begin/end (opt-in on the sensor and on visitors; convex visitors only), body move events (every body the step moved, with a fell-asleep flag), joint events (force or torque over a threshold).\n")
+        io::print_fmt{ &io, text = @fmt("\n== Events\n") }
+        io::print_fmt{ &io, text = @fmt("  Box3D: contact begin/end (opt-in per shape) and hit events (approach speed over a threshold), sensor begin/end (opt-in on the sensor and on visitors; convex visitors only), body move events (every body the step moved, with a fell-asleep flag), joint events (force or torque over a threshold).\n") }
         let mut h = heap::new{ &mem }
         let mut w = phys::new_world{ physics, heap = &h, origin_cx = 0, origin_cy = 0, workers = 1 }
         defer phys::free_world{ &w }
@@ -61,9 +61,9 @@ namespace trial {
         // Free fall from z 10 (r 0.3, 56.5 kg): its bottom meets the sensor's top (7 m) after 2.7 m,
         // 0.742 s (tick 44); its top clears the bottom (5 m) after 5.3 m, 1.039 s (tick 62); it
         // lands after 9.7 m, 1.406 s (tick 84), at 13.8 m/s: 780 N s.
-        _ = @fmt(&io, "  sensor: enter at tick {} (free fall: 44), leave at tick {} (62); landing contact_begin with id {} (the terrain: 0) at tick {} (84), impulse {:.1} N s (m v = 780); events in order: {}\n",
-            enter_tick, leave_tick, land_with, land_tick, land_impulse, ordered)
-        _ = @fmt(&io, "  moved: sphere reported in {} ticks, fell asleep at tick {}; resting box reported after 2 s: {} times\n", moved_5, asleep_tick, moved_6_late)
+        io::print_fmt{ &io, text = @fmt("  sensor: enter at tick {} (free fall: 44), leave at tick {} (62); landing contact_begin with id {} (the terrain: 0) at tick {} (84), impulse {:.1} N s (m v = 780); events in order: {}\n",
+            enter_tick, leave_tick, land_with, land_tick, land_impulse, ordered) }
+        io::print_fmt{ &io, text = @fmt("  moved: sphere reported in {} ticks, fell asleep at tick {}; resting box reported after 2 s: {} times\n", moved_5, asleep_tick, moved_6_late) }
         let mut ok = report{ &io, item = "events.sensor", pass = enter_tick >= 43 and enter_tick <= 46 and leave_tick >= 61 and leave_tick <= 64, why = "sensor enter/leave missing or late" }
         ok = report{ &io, item = "events.contact", pass = land_tick >= 83 and land_tick <= 86 and land_with == phys::NO_ID and land_impulse > 700.0 and land_impulse < 900.0 and ordered, why = "landing contact missing, without impulse, or out of order" } and ok
         ok = report{ &io, item = "events.moved", pass = moved_5 > 80 and asleep_tick > 0 and moved_6_late == 0, why = "moved bodies list wrong" } and ok
@@ -72,7 +72,7 @@ namespace trial {
 
     // Every phys function once, on cells (-3, -2) and (-2, -2).
     fn run_seam { mut io: Io, mut mem: Mem, physics: phys::Physics } -> !bool {
-        _ = @fmt(&io, "\n== The phys seam (cells (-3, -2) and (-2, -2))\n")
+        io::print_fmt{ &io, text = @fmt("\n== The phys seam (cells (-3, -2) and (-2, -2))\n") }
         let mut h = heap::new{ &mem }
         let mut w = phys::new_world{ physics, heap = &h, origin_cx = -3, origin_cy = -2, workers = 1 }
         defer phys::free_world{ &w }
@@ -99,16 +99,16 @@ namespace trial {
         try phys::add_sensor_box{ &w, id = 20, pos = pos{ cx = -2, cy = -2, x = 4.0, y = 10.0, z = -39.0 }, rot = still, half = vec{ x = 1.0, y = 3.0, z = 1.5 } }
 
         checks = checks + 1
-        if phys::add_body{ &w, def = phys::BodyDef{ id = 1, shape = phys::Shape::sphere{ radius = 1.0 }, pos = pos{ cx = -3, cy = -2, x = 1.0, y = 1.0, z = 0.0 }, .. } } is phys::duplicate_id { } else { fails = fails + 1; _ = @fmt(&io, "  duplicate id accepted\n") }
+        if phys::add_body{ &w, def = phys::BodyDef{ id = 1, shape = phys::Shape::sphere{ radius = 1.0 }, pos = pos{ cx = -3, cy = -2, x = 1.0, y = 1.0, z = 0.0 }, .. } } is phys::duplicate_id { } else { fails = fails + 1; io::print_fmt{ &io, text = @fmt("  duplicate id accepted\n") } }
         checks = checks + 1
         if not phys::has_body{ w, id = 4 } { fails = fails + 1 }
 
         // The box falls onto the terrain: read back in cell (-3, -2).
         for _ in 0..90 { try phys::step{ &w } }
         let b1 = phys::read_body{ &w, id = 1 } ifnull { return report{ &io, item = "seam.api", pass = false, why = "box lost" } }
-        _ = @fmt(&io, "  box at cell ({}, {}) x {:.3} y {:.3} z {:.4} (rests at -39.5)\n", b1.pos.cx, b1.pos.cy, b1.pos.x, b1.pos.y, b1.pos.z)
+        io::print_fmt{ &io, text = @fmt("  box at cell ({}, {}) x {:.3} y {:.3} z {:.4} (rests at -39.5)\n", b1.pos.cx, b1.pos.cy, b1.pos.x, b1.pos.y, b1.pos.z) }
         checks = checks + 1
-        if b1.pos.cx != -3 or b1.pos.cy != -2 or math::abs{ x = b1.pos.z + 39.5 } > 0.02 or math::abs{ x = b1.pos.x - 120.0 } > 0.01 { fails = fails + 1; _ = @fmt(&io, "  box not where it should be\n") }
+        if b1.pos.cx != -3 or b1.pos.cy != -2 or math::abs{ x = b1.pos.z + 39.5 } > 0.02 or math::abs{ x = b1.pos.x - 120.0 } > 0.01 { fails = fails + 1; io::print_fmt{ &io, text = @fmt("  box not where it should be\n") } }
 
         // Kinematic platform: driven 3 m along +x over 1 s; it carries no one but must follow.
         for k in 0..60 {
@@ -116,7 +116,7 @@ namespace trial {
             try phys::step{ &w }
         }
         let p10 = phys::read_body{ &w, id = 10 } ifnull { return report{ &io, item = "seam.api", pass = false, why = "platform lost" } }
-        _ = @fmt(&io, "  kinematic platform: x {:.3} (target 33.0)\n", p10.pos.x)
+        io::print_fmt{ &io, text = @fmt("  kinematic platform: x {:.3} (target 33.0)\n", p10.pos.x) }
         checks = checks + 1
         if math::abs{ x = p10.pos.x - 33.0 } > 0.01 { fails = fails + 1 }
 
@@ -127,7 +127,7 @@ namespace trial {
         try phys::step{ &w }
         let s2 = phys::read_body{ &w, id = 2 } ifnull { return report{ &io, item = "seam.api", pass = false, why = "sphere lost" } }
         let s3 = phys::read_body{ &w, id = 3 } ifnull { return report{ &io, item = "seam.api", pass = false, why = "capsule lost" } }
-        _ = @fmt(&io, "  impulse up: sphere vz {:.2} m/s; capsule (30 kg) vy {:.2} m/s\n", s2.linear_velocity.z, s3.linear_velocity.y)
+        io::print_fmt{ &io, text = @fmt("  impulse up: sphere vz {:.2} m/s; capsule (30 kg) vy {:.2} m/s\n", s2.linear_velocity.z, s3.linear_velocity.y) }
         checks = checks + 1
         if s2.linear_velocity.z < 0.5 or s3.linear_velocity.y < 3.0 { fails = fails + 1 }
         try phys::teleport_body{ &w, id = 1, pos = pos{ cx = -2, cy = -2, x = 4.0, y = 10.0, z = -36.0 }, rot = still }
@@ -147,7 +147,7 @@ namespace trial {
             if n[1] > 0 { left = true }
         }
         let b1b = phys::read_body{ &w, id = 1 } ifnull { return report{ &io, item = "seam.api", pass = false, why = "box lost" } }
-        _ = @fmt(&io, "  after the shift to (-2, -2): box at cell ({}, {}) x {:.3} z {:.4}; sensor enter {}, still inside (no leave) {}\n", b1b.pos.cx, b1b.pos.cy, b1b.pos.x, b1b.pos.z, entered, not left)
+        io::print_fmt{ &io, text = @fmt("  after the shift to (-2, -2): box at cell ({}, {}) x {:.3} z {:.4}; sensor enter {}, still inside (no leave) {}\n", b1b.pos.cx, b1b.pos.cy, b1b.pos.x, b1b.pos.z, entered, not left) }
         checks = checks + 1
         if b1b.pos.cx != -2 or math::abs{ x = b1b.pos.z + 39.5 } > 0.02 or not entered or left { fails = fails + 1 }
 
@@ -162,16 +162,16 @@ namespace trial {
         let ramp_mat = if hm is some{ value } { value.material } else { 0 }
         let pillar = if hs is some{ value } { value.id } else { 0 }
         let pillar_d = if hs is some{ value } { value.distance } else { 0.0 }
-        _ = @fmt(&io, "  rays: wall top z {:.3} (-36) material {}; ramp z {:.3} (-39.0) material {}; sideways hits id {} (11) at {:.3} m (9.5); straight up: {}\n", wall_z, wall_mat, ramp_z, ramp_mat, pillar, pillar_d, if hn == null { "miss" } else { "hit" })
+        io::print_fmt{ &io, text = @fmt("  rays: wall top z {:.3} (-36) material {}; ramp z {:.3} (-39.0) material {}; sideways hits id {} (11) at {:.3} m (9.5); straight up: {}\n", wall_z, wall_mat, ramp_z, ramp_mat, pillar, pillar_d, if hn == null { "miss" } else { "hit" }) }
         checks = checks + 1
         if math::abs{ x = wall_z + 36.0 } > 0.01 or wall_mat != 7 or math::abs{ x = ramp_z + 39.0 } > 0.01 or ramp_mat != 9 or pillar != 11 or math::abs{ x = pillar_d - 9.5 } > 0.01 or hn != null { fails = fails + 1 }
 
         // Overlap: around the sphere and capsule.
         let mut found: [8]u64
         let n = phys::overlap_sphere{ &w, center = pos{ cx = -3, cy = -2, x = 12.0, y = 10.0, z = -39.0 }, radius = 3.0, into = found[..] }
-        _ = @fmt(&io, "  overlap r 3 around (12, 10): {} ids:", n)
-        for k in 0..n { _ = @fmt(&io, " {}", found[k]) }
-        _ = @fmt(&io, "\n")
+        io::print_fmt{ &io, text = @fmt("  overlap r 3 around (12, 10): {} ids:", n) }
+        for k in 0..n { io::print_fmt{ &io, text = @fmt(" {}", found[k]) } }
+        io::print_fmt{ &io, text = @fmt("\n") }
 
         // Character walks into the wall's cell, onto the mesh ramp.
         let mut c = phys::Character{ pos = pos{ cx = -3, cy = -2, x = 55.0, y = 62.0, z = -40.0 }, .. }
@@ -179,7 +179,7 @@ namespace trial {
             phys::move_character{ &w, &c, wish_velocity = vec{ x = 3.0, y = 0.0, z = 0.0 }, jump = false, dt = phys::TICK }
             try phys::step{ &w }
         }
-        _ = @fmt(&io, "  character on the mesh ramp: cell ({}, {}) x {:.3} z {:.3} (ramp there {:.3}) grounded {}\n", c.pos.cx, c.pos.cy, c.pos.x, c.pos.z, -40.0 + (c.pos.x - 60.0) * 0.25, c.grounded)
+        io::print_fmt{ &io, text = @fmt("  character on the mesh ramp: cell ({}, {}) x {:.3} z {:.3} (ramp there {:.3}) grounded {}\n", c.pos.cx, c.pos.cy, c.pos.x, c.pos.z, -40.0 + (c.pos.x - 60.0) * 0.25, c.grounded) }
         checks = checks + 1
         if not c.grounded or c.pos.x < 61.0 or math::abs{ x = c.pos.z - (-40.0 + (c.pos.x - 60.0) * 0.25) } > 0.03 { fails = fails + 1 }
 
@@ -200,13 +200,13 @@ namespace trial {
         try phys::remove_heightfield{ &w, cx = -2, cy = -2 }
         let gone = phys::cast_ray{ &w, from = pos{ cx = -2, cy = -2, x = 60.0, y = 60.0, z = -20.0 }, dir = vec{ x = 0.0, y = 0.0, z = -1.0 }, max = 50.0 }
         let kept = phys::cast_ray{ &w, from = pos{ cx = -3, cy = -2, x = 60.0, y = 100.0, z = -20.0 }, dir = vec{ x = 0.0, y = 0.0, z = -1.0 }, max = 50.0 }
-        _ = @fmt(&io, "  removed cell (-2, -2)'s field: a ray there {}; on (-3, -2) {}\n", if gone == null { "misses" } else { "hits" }, if kept == null { "misses" } else { "hits" })
+        io::print_fmt{ &io, text = @fmt("  removed cell (-2, -2)'s field: a ray there {}; on (-3, -2) {}\n", if gone == null { "misses" } else { "hits" }, if kept == null { "misses" } else { "hits" }) }
         checks = checks + 1
         if gone != null or kept == null { fails = fails + 1 }
         checks = checks + 1
         if phys::remove_heightfield{ &w, cx = -2, cy = -2 } is phys::unknown_cell { } else { fails = fails + 1 }
-        _ = @fmt(&io, "  Box3D memory {} KiB, awake {}, last step {:.3} ms\n", phys::count_bytes{ &w } / 1024, phys::count_awake{ &w }, phys::read_step_ms{ &w })
-        _ = @fmt(&io, "  {} checks, {} failed\n", checks, fails)
+        io::print_fmt{ &io, text = @fmt("  Box3D memory {} KiB, awake {}, last step {:.3} ms\n", phys::count_bytes{ &w } / 1024, phys::count_awake{ &w }, phys::read_step_ms{ &w }) }
+        io::print_fmt{ &io, text = @fmt("  {} checks, {} failed\n", checks, fails) }
         return report{ &io, item = "seam.api", pass = fails == 0 and n == 2 and found[0] == 2 and found[1] == 3, why = "a phys call misbehaved" }
     }
 }

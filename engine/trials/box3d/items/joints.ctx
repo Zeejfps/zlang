@@ -2,7 +2,7 @@
 // A five-body mini ragdoll (pelvis, torso, head, thigh, shin) on b3 directly, in Box3D's own
 // frame (Y up), tumbling onto the ground for 5 s.
 
-use std::{Io, math as libm}
+use std::{Io, math as libm, io}
 
 namespace trial {
     fn v3 { x: f32, y: f32, z: f32 } -> b3::Vec3 { return b3::Vec3{ x, y, z } }
@@ -46,8 +46,8 @@ namespace trial {
     }
 
     fn run_ragdoll { mut io: Io, mut box3d: b3::Box3d } -> bool {
-        _ = @fmt(&io, "\n== Ragdoll joints\n")
-        _ = @fmt(&io, "  joint types in this Box3D: spherical (cone + twist limits, spring, motor), revolute (limits, spring, motor), prismatic, distance, weld, wheel, motor, mover, pogo, parallel, motion lock, filter, tire\n")
+        io::print_fmt{ &io, text = @fmt("\n== Ragdoll joints\n") }
+        io::print_fmt{ &io, text = @fmt("  joint types in this Box3D: spherical (cone + twist limits, spring, motor), revolute (limits, spring, motor), prismatic, distance, weld, wheel, motor, mover, pogo, parallel, motion lock, filter, tire\n") }
         let four = tumble_ragdoll{ &io, &box3d, substeps = 4 }
         let eight = tumble_ragdoll{ &io, &box3d, substeps = 8 }
         return report{ &io, item = "ragdoll.limits_stable", pass = four and eight, why = "a limit was overshot at rest, a joint came apart, or it didn't settle" }
@@ -152,11 +152,11 @@ namespace trial {
             lowest = @min(lowest, b3::b3Body_GetPosition{ &box3d, bodyId = b }.y)
         }
         let deg = 180.0 / math::PI
-        _ = @fmt(&io, "  5 bodies, 3 spherical (cone 29/40/57 deg, twist 20/34/17 deg) + 1 revolute knee (-115..0 deg), 5 s tumble, {} sub-steps:\n", substeps)
-        _ = @fmt(&io, "    during the impact: cone overshoot {:.2} deg, twist {:.2} deg, knee {:.2} deg, joint gap {:.4} m, peak speed {:.2} m/s\n",
-            @max(cone_over, 0.0) * deg, @max(twist_over, 0.0) * deg, @max(knee_over, 0.0) * deg, separation, peak_speed)
-        _ = @fmt(&io, "    at rest (5 s): worst limit overshoot {:.3} deg, joint gap {:.5} m, speed {:.4} m/s, lowest body y {:.3}; finite {}\n",
-            @max(rest_over, 0.0) * deg, rest_gap, end_speed, lowest, finite)
+        io::print_fmt{ &io, text = @fmt("  5 bodies, 3 spherical (cone 29/40/57 deg, twist 20/34/17 deg) + 1 revolute knee (-115..0 deg), 5 s tumble, {} sub-steps:\n", substeps) }
+        io::print_fmt{ &io, text = @fmt("    during the impact: cone overshoot {:.2} deg, twist {:.2} deg, knee {:.2} deg, joint gap {:.4} m, peak speed {:.2} m/s\n",
+            @max(cone_over, 0.0) * deg, @max(twist_over, 0.0) * deg, @max(knee_over, 0.0) * deg, separation, peak_speed) }
+        io::print_fmt{ &io, text = @fmt("    at rest (5 s): worst limit overshoot {:.3} deg, joint gap {:.5} m, speed {:.4} m/s, lowest body y {:.3}; finite {}\n",
+            @max(rest_over, 0.0) * deg, rest_gap, end_speed, lowest, finite) }
         return finite and cone_over < 0.175 and twist_over < 0.175 and knee_over < 0.175 and separation < 0.1
             and rest_over < 0.01 and rest_gap < 0.005 and end_speed < 0.1 and lowest > 0.0
     }

@@ -1,11 +1,11 @@
 // A wrapping operator never overflows, but ifoverflow covers what its operands cover.
 
-use std::Io
+use std::{Io, io}
 
 fn main { mut io: Io } {
     let a: u8 = 250
     let b: u8 = 10
-    _ = @fmt(&io, "{} {}\n", (a +% b) * 30 ifoverflow 1, (a * b) +% 1 ifoverflow 2)
+    io::print_fmt{ &io, text = @fmt("{} {}\n", (a +% b) * 30 ifoverflow 1, (a * b) +% 1 ifoverflow 2) }
 }
 
 //# stdout:

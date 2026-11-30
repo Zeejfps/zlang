@@ -19,7 +19,7 @@ fn main { mut io: Io, mut mem: Mem } -> i32 {
         ok                    => { io::println{ &io, s = utf8::from_literal{ "ok" } } }
         alloc::out_of_memory  => { io::println{ &io, s = utf8::from_literal{ "out of memory" } } }
     }
-    _ = @fmt(&io, "{} {}\n", a.len, a[2])
+    io::print_fmt{ &io, text = @fmt("{} {}\n", a.len, a[2]) }
     a = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = a, count = 0 } iferr { return 2 }
     return 0
 }

@@ -4,7 +4,7 @@
 // creature's AI picking up again when it is over. The rules library only says what happened
 // (events); this is what the engine makes of it.
 
-use std::list
+use std::{list, io}
 
 namespace fight {
     // The visuals the original's SETSTATE_INTERNAL children carry (rules.md 1.10): VFX_DUR_STUN for
@@ -150,7 +150,7 @@ namespace fight {
         end_round{ &w, id, script = false }
         if w.log.combat {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "{} is thrown from {} {} to {} {}\n", id, o.position.x, o.position.y, end.x, end.y)
+            io::print_fmt{ io = &w.io, text = @fmt("{} is thrown from {} {} to {} {}\n", id, o.position.x, o.position.y, end.x, end.y) }
         }
     }
 

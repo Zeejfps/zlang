@@ -222,16 +222,16 @@ namespace frontend {
     }
 
     fn put_i { mut b: utf8::Builder(heap::Heap), key: strlit, v: i32 } -> ! {
-        try @fmt(&b, "{}={}\n", key, v)
+        try utf8::push_fmt{ &b, text = @fmt("{}={}\n", key, v) }
     }
 
     fn put_b { mut b: utf8::Builder(heap::Heap), key: strlit, v: bool } -> ! {
-        try @fmt(&b, "{}={}\n", key, if v { 1 } else { 0 })
+        try utf8::push_fmt{ &b, text = @fmt("{}={}\n", key, if v { 1 } else { 0 }) }
     }
 
     // The options file's text.
     fn write_settings { mut b: utf8::Builder(heap::Heap), s: Settings } -> ! {
-        try @fmt(&b, "; kotor options: written by the game's options screens\n[Graphics Options]\n")
+        try utf8::push_fmt{ &b, text = @fmt("; kotor options: written by the game's options screens\n[Graphics Options]\n") }
         try put_i{ &b, key = "Width", v = s.width }
         try put_i{ &b, key = "Height", v = s.height }
         try put_i{ &b, key = "FullScreen", v = s.window_mode }
@@ -246,11 +246,11 @@ namespace frontend {
         try put_i{ &b, key = "Anisotropy", v = s.anisotropy }
         try put_i{ &b, key = "Anti Aliasing", v = s.antialias }
         try put_i{ &b, key = "Texture Quality", v = s.texture_quality }
-        try @fmt(&b, "GUI Scale={}\n", s.gui_scale)
+        try utf8::push_fmt{ &b, text = @fmt("GUI Scale={}\n", s.gui_scale) }
         try put_i{ &b, key = "Frame Limit", v = s.frame_limit }
         try put_b{ &b, key = "AllowWindowedMode", v = s.allow_windowed }
         try put_b{ &b, key = "EnableHardwareMouse", v = s.hardware_mouse }
-        try @fmt(&b, "\n[Enhanced Graphics]\n")
+        try utf8::push_fmt{ &b, text = @fmt("\n[Enhanced Graphics]\n") }
         try put_b{ &b, key = "Original Look", v = s.fx_original }
         try put_i{ &b, key = "Bloom", v = s.fx_bloom }
         try put_i{ &b, key = "Room Light", v = s.fx_room_light }
@@ -266,16 +266,16 @@ namespace frontend {
         try put_b{ &b, key = "Foliage AA", v = s.fx_foliage }
         try put_i{ &b, key = "Tessellation", v = s.fx_tessellation }
         try put_b{ &b, key = "GPU Timing", v = s.fx_timing }
-        try @fmt(&b, "Exposure={}\n", s.fx_exposure)
-        try @fmt(&b, "\n[Sound Options]\n")
+        try utf8::push_fmt{ &b, text = @fmt("Exposure={}\n", s.fx_exposure) }
+        try utf8::push_fmt{ &b, text = @fmt("\n[Sound Options]\n") }
         try put_i{ &b, key = "Music Volume", v = s.music }
         try put_i{ &b, key = "Voiceover Volume", v = s.voice }
         try put_i{ &b, key = "Sound Effects Volume", v = s.effects }
         try put_i{ &b, key = "Movie Volume", v = s.movie }
         try put_b{ &b, key = "EAX", v = s.eax }
         try put_b{ &b, key = "Force Software", v = s.force_software }
-        try @fmt(&b, "2D3D Bias={}\n", s.bias_2d3d)
-        try @fmt(&b, "\n[Game Options]\n")
+        try utf8::push_fmt{ &b, text = @fmt("2D3D Bias={}\n", s.bias_2d3d) }
+        try utf8::push_fmt{ &b, text = @fmt("\n[Game Options]\n") }
         try put_i{ &b, key = "Difficulty Level", v = s.difficulty }
         try put_i{ &b, key = "Mouse Sensitivity", v = s.mouse_sensitivity }
         try put_b{ &b, key = "Reverse Mouse Buttons", v = s.reverse_buttons }
@@ -293,19 +293,19 @@ namespace frontend {
         try put_b{ &b, key = "Hide InGame GUI", v = s.hide_ingame_gui }
         try put_b{ &b, key = "Use Small Fonts", v = s.small_fonts }
         try put_b{ &b, key = "Hide Unequippable", v = s.hide_unequippable }
-        try @fmt(&b, "\n[Autopause Options]\n")
+        try utf8::push_fmt{ &b, text = @fmt("\n[Autopause Options]\n") }
         try put_b{ &b, key = "End Of Combat Round", v = s.pause_end_round }
         try put_b{ &b, key = "Enemy Sighted", v = s.pause_enemy_sighted }
         try put_b{ &b, key = "Mine Sighted", v = s.pause_mine_sighted }
         try put_b{ &b, key = "Party Killed", v = s.pause_party_killed }
         try put_b{ &b, key = "Action Menu", v = s.pause_action_menu }
         try put_b{ &b, key = "New Target Selected", v = s.pause_triggers }
-        try @fmt(&b, "\n[Movies]\n")
+        try utf8::push_fmt{ &b, text = @fmt("\n[Movies]\n") }
         try put_b{ &b, key = "Disable Movies", v = s.disable_movies }
-        try @fmt(&b, "\n[Movies Shown]\n")
+        try utf8::push_fmt{ &b, text = @fmt("\n[Movies Shown]\n") }
         let mut i: usize = 0
         while i < 64 {
-            if s.movies_seen[i] { try @fmt(&b, "Movie {}=1\n", i) }
+            if s.movies_seen[i] { try utf8::push_fmt{ &b, text = @fmt("Movie {}=1\n", i) } }
             i = i + 1
         }
         try write_keymap{ &b, km = s.keymap }

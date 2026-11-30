@@ -1,5 +1,5 @@
 
-use std::Io
+use std::{Io, io}
 
 struct W { open: bool, n: i32 }
 union K { a, b }
@@ -23,9 +23,9 @@ fn main { mut io: Io } {
         * 2
     let o = opt{ n = 0 }
         ifnull 9
-    _ = @fmt(&io, "{} {} {} {} {}\n", total, m, o, both{ a = true, b = n
+    io::print_fmt{ &io, text = @fmt("{} {} {} {} {}\n", total, m, o, both{ a = true, b = n
         > 2 }, w{ n }
-        .n)
+        .n) }
 }
 
 //# stdout:

@@ -1,6 +1,6 @@
 // `convert`: any PNG to a KTX2, and `pattern`: the cross-encoder test's source image.
 
-use std::{Args, Clock, Fs, Io, Mem, alloc, clock, fs, heap, math as libm}
+use std::{Args, Clock, Fs, Io, Mem, alloc, clock, fs, heap, math as libm, io}
 
 namespace tool {
     // The PNG as a float image: gray to (g, g, g, 1), RGB with alpha 1. `normal`: red and
@@ -74,11 +74,11 @@ namespace tool {
             codec = bcn::Codec::bc4
             format = ktx2::Format::bc4_unorm
         } else {
-            try @fmt(&io, "convert: --format must be bc7, bc7_srgb, bc5 or bc4\n")
+            io::print_fmt{ &io, text = @fmt("convert: --format must be bc7, bc7_srgb, bc5 or bc4\n") }
             return 2
         }
         if normal and codec != bcn::Codec::bc5 {
-            try @fmt(&io, "convert: --normal goes with --format bc5\n")
+            io::print_fmt{ &io, text = @fmt("convert: --normal goes with --format bc5\n") }
             return 2
         }
         let t0 = clock::read_monotonic{ &clock }
@@ -111,8 +111,8 @@ namespace tool {
         let mask: u32 = match codec { bc7 => if alpha { 15 } else { 7 }, bc5 => 3, bc4 => 1 }
         let psnr = bcn::measure_psnr{ a = rgba, b = back, mask }
         let ns = clock::read_monotonic{ &clock } - t0
-        try @fmt(&io, "{} -> {}: {} x {}, {} levels, {} {} bytes, PSNR {:.2} dB, {:.2} s\n",
-            in_path, out_path, image.width, image.height, chain.len, format_name, size, psnr, @as(f64, ns) / 1e9)
+        io::print_fmt{ &io, text = @fmt("{} -> {}: {} x {}, {} levels, {} {} bytes, PSNR {:.2} dB, {:.2} s\n",
+            in_path, out_path, image.width, image.height, chain.len, format_name, size, psnr, @as(f64, ns) / 1e9) }
         return 0
     }
 

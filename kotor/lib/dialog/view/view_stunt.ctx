@@ -1,7 +1,7 @@
 // A cutscene's own models (docs/re/dialogue.md 2.7, 9.4): the camera model the game camera rides
 // on, and the stunt models that stand in for participants while the conversation runs.
 
-use std::{list, map, slice}
+use std::{list, map, slice, io}
 
 namespace dlgview {
     // Loads the camera model as a scene part of its own (not an object's visual) and finds its
@@ -16,7 +16,7 @@ namespace dlgview {
         v.camera_model = CameraModel{ loaded = true, part, node, model }
         if w.log.dialog {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "dialog camera model {} (hook node {})\n", name, node)
+            io::print_fmt{ io = &w.io, text = @fmt("dialog camera model {} (hook node {})\n", resref::write{ r = name, _ }, node) }
         }
     }
 
@@ -32,7 +32,7 @@ namespace dlgview {
         let ok = scene::play{ &sc, &w, part = v.camera_model.part, name, looping = animname::loops_in{ w = &w, id = number }, speed = 1.0, transition = 0.0 }
         if ok and w.log.dialog {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "dialog camera animation {} ({})\n", number, name)
+            io::print_fmt{ io = &w.io, text = @fmt("dialog camera animation {} ({})\n", number, name) }
         }
         return ok
     }
@@ -91,7 +91,7 @@ namespace dlgview {
         v.swap_count = v.swap_count + 1
         if w.log.dialog {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "dialog stunt model {} on {}\n", model, id)
+            io::print_fmt{ io = &w.io, text = @fmt("dialog stunt model {} on {}\n", resref::write{ r = model, _ }, id) }
         }
         return true
     }

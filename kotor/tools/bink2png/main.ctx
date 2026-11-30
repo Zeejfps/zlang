@@ -21,7 +21,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
     }
     let mut heap = arena::new{ buf = pages }
     run{ &io, &fs, &heap, o } iferr err{ error } {
-        _ = @fmt(&io, "bink2png: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("bink2png: {}\n", error) }
         io::flush{ &io }
         return 1
     }
@@ -50,8 +50,8 @@ fn run { mut io: Io, mut fs: Fs, mut heap: arena::Arena, o: Options } -> ! {
     let mut movie = try bink::open{ &fs, realloc = arena::alloc, &heap, path, tables = &tables }
     let h = movie.header
     let revision = [h.revision]
-    _ = @fmt(&io, "{}: BIK{} {}x{}, {} frames at {}/{} fps, audio {} Hz x {}\n",
-        path, revision[..], h.width, h.height, h.frames, h.rate_num, h.rate_den, movie.audio_rate, movie.audio_channels)
+    io::print_fmt{ &io, text = @fmt("{}: BIK{} {}x{}, {} frames at {}/{} fps, audio {} Hz x {}\n",
+        path, revision[..], h.width, h.height, h.frames, h.rate_num, h.rate_den, movie.audio_rate, movie.audio_channels) }
     let rgba = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 4 * @as(usize, h.width) * @as(usize, h.height) }
     let mut yuv_file: ?fs::File = null
     if o.yuv.len > 0 { yuv_file = try fs::open{ &fs, path = o.yuv, mode = fs::Mode::write } }
@@ -79,14 +79,14 @@ fn run { mut io: Io, mut fs: Fs, mut heap: arena::Arena, o: Options } -> ! {
             let png_path = text{ t = pp }
             try png::save{ &fs, realloc = arena::alloc, &heap, path = png_path,
                 image = png::Image{ width = h.width, height = h.height, rgba }, alpha = false, bottom_up = false }
-            _ = @fmt(&io, "{}\n", png_path)
+            io::print_fmt{ &io, text = @fmt("{}\n", png_path) }
         }
         written = written + 1
     }
     let yf = yuv_file
     if yf != null {
         try fs::close{ &fs, file = yf }
-        _ = @fmt(&io, "{}: {} frames\n", o.yuv, written)
+        io::print_fmt{ &io, text = @fmt("{}: {} frames\n", o.yuv, written) }
     }
     bink::close{ &fs, realloc = arena::alloc, &heap, m = &movie }
 }
@@ -223,27 +223,4 @@ fn number { s: []u8 } -> ?u32 {
 fn usage { mut io: Io } -> ?Options {
     io::eprintln{ &io, s = utf8::from_literal{ "usage: bink2png MOVIE [--from N] [--to M] [--out DIR] [--game DIR] [--yuv FILE]" } }
     return null
-}
-
-// ---- @fmt into standard output
-
-namespace out {
-    #write
-    fn put_text { mut io: Io, s: strlit } { io::write{ &io, to = io::Stream::out, bytes = s.bytes } }
-    #write
-    fn put_bytes { mut io: Io, b: []u8 } { io::write{ &io, to = io::Stream::out, bytes = b } }
-    #write
-    fn put_mut_bytes { mut io: Io, b: []mut u8 } { io::write{ &io, to = io::Stream::out, bytes = b } }
-    #write
-    fn put_u8 { mut io: Io, n: u8 } { io::print_u64{ &io, n } }
-    #write
-    fn put_char { mut io: Io, n: i32 } { io::print_i64{ &io, n } }
-    #write
-    fn put_u32 { mut io: Io, n: u32 } { io::print_u64{ &io, n } }
-    #write
-    fn put_u64 { mut io: Io, n: u64 } { io::print_u64{ &io, n } }
-    #write
-    fn put_usize { mut io: Io, n: usize } { io::print_u64{ &io, n } }
-    #write
-    fn put_i64 { mut io: Io, n: i64 } { io::print_i64{ &io, n } }
 }

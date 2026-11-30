@@ -11,7 +11,7 @@
 
 // ---- the fake outline provider: one glyph a byte, `pixels / 2` apart, each a box
 
-use std::{Fs, Io, Mem, Test, alloc, arena, fs, math as libm, slice}
+use std::{Fs, Io, Mem, Test, alloc, arena, fs, math as libm, slice, io}
 
 struct Fake { shapes: u32 = 0, rasters: u32 = 0 }
 
@@ -1045,7 +1045,7 @@ fn draws_overlapping_instances_in_paint_order { mut t: Test, mut io: Io, mut mem
     @expect(&t, ok_order)
     // random lists: the check met many overlapping pairs, and batching merged draws
     @expect(&t, pairs > 10000 and draws < instances)
-    _ = @fmt(&io, "random lists: 300 lists, {} instances in {} draws, {} overlapping pairs checked\n", instances, draws, pairs)
+    io::print_fmt{ &io, text = @fmt("random lists: 300 lists, {} instances in {} draws, {} overlapping pairs checked\n", instances, draws, pairs) }
 }
 
 // ---- the atlas, written to look at
@@ -1077,5 +1077,5 @@ fn stages_the_atlas_and_writes_it_as_a_png { mut t: Test, mut io: Io, mut fs: Fs
         slice::copy(u8){ dst = flipped[y * w..(y + 1) * w], src = staged.atlas.pixels[(h - 1 - y) * w..(h - y) * w] }
     }
     try png::save_gray8{ &fs, realloc = arena::alloc, &heap, path = atlas_png, width = staged.atlas.width, height = staged.atlas.height, pixels = flipped }
-    _ = @fmt(&io, "wrote {} ({}x{})\n", atlas_png, staged.atlas.width, staged.atlas.height)
+    io::print_fmt{ &io, text = @fmt("wrote {} ({}x{})\n", atlas_png, staged.atlas.width, staged.atlas.height) }
 }

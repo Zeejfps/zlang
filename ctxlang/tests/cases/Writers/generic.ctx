@@ -1,20 +1,20 @@
 // Each instance of a generic fn has its own hidden fn for the writer in it.
 
-use std::{Io, alloc, arena, io, utf8}
+use std::{Io, alloc, arena, fmt, io, utf8}
 
 struct Pool { a: arena::Arena }
 fn pool_alloc { mut heap: Pool, mem: alloc::Bytes, new: usize, align: usize } -> ?alloc::Bytes {
     return arena::alloc{ heap = &heap.a, mem, new, align }
 }
 fn show(S) { mut b: utf8::Builder(S), n: i32 } -> ! {
-    let w: utf8::Fmt(S) = @fmt("g{}", n)
-    return w{ &b }
+    let w: fmt::Writer(alloc::Error) = @fmt("g{}", n)
+    return utf8::push_fmt{ &b, text = w }
 }
 
 error bad{ code: i32, why: utf8::String }
-fn report { mut io: Io, mut heap: arena::Arena, msg: utf8::Fmt(arena::Arena) } {
+fn report { mut io: Io, mut heap: arena::Arena, msg: fmt::Writer(alloc::Error) } {
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-    msg{ &b } iferr { io::println{ &io, s = utf8::from_literal{ "failed" } } }
+    utf8::push_fmt{ &b, text = msg } iferr { io::println{ &io, s = utf8::from_literal{ "failed" } } }
     io::println{ &io, s = utf8::view{ b } }
 }
 fn next { mut n: i32 } -> i32 {

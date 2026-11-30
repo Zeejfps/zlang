@@ -16,15 +16,14 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut zstd: ktx2
     let mut h = heap::new{ &mem }
     let mut c = demo::Checks{ run = 0, failed = 0 }
     demo::run{ &io, &fs, &mem, &clock, &zstd, &h, &c, path = args[0] } iferr err{ error } {
-        let mut e = io::to_stderr{ &io }
-        _ = @fmt(&e, "error: {}\n", error)
+        io::eprint_fmt{ &io, text = @fmt("error: {}\n", error) }
         return 1
     }
     if c.failed > 0 {
-        _ = @fmt(&io, "FAILED: {} of {} checks\n", c.failed, c.run)
+        io::print_fmt{ &io, text = @fmt("FAILED: {} of {} checks\n", c.failed, c.run) }
         return 1
     }
-    _ = @fmt(&io, "{} checks\nALL PASS\n", c.run)
+    io::print_fmt{ &io, text = @fmt("{} checks\nALL PASS\n", c.run) }
     return 0
 }
 
@@ -37,7 +36,7 @@ namespace demo {
         c.run = c.run + 1
         if not ok {
             c.failed = c.failed + 1
-            _ = @fmt(&io, "FAIL: {}\n", what)
+            io::print_fmt{ &io, text = @fmt("FAIL: {}\n", what) }
         }
     }
 
@@ -56,7 +55,7 @@ namespace demo {
         }
         let mean_us = (clock::read_monotonic{ &clock } - start) / 100 / 1000
         let size = try fs::size{ &fs, path }
-        _ = @fmt(&io, "{}: {} bytes, loaded in {} us (mean of 100)\n", path, size, mean_us)
+        io::print_fmt{ &io, text = @fmt("{}: {} bytes, loaded in {} us (mean of 100)\n", path, size, mean_us) }
 
         try print_summary{ &io, model }
         try check_against_blender{ &io, &fs, &h, &c, model, path }
@@ -67,40 +66,40 @@ namespace demo {
     fn yes_no { b: bool } -> []u8 { return if b { "yes" } else { "no" } }
 
     fn print_summary { mut io: Io, model: gltf::Model } -> ! {
-        _ = @fmt(&io, "parts: {}\n", model.parts.len)
+        io::print_fmt{ &io, text = @fmt("parts: {}\n", model.parts.len) }
         for p at i in model.parts {
             let o = math::mat4::get_translation{ m = p.transform }
             let name: []u8 = p.name
             let extras: []u8 = p.extras
-            _ = @fmt(&io, "  part {} {:<12} parent {:>2} mesh {:>2} at ({:.3}, {:.3}, {:.3}){}{}\n", i, name,
+            io::print_fmt{ &io, text = @fmt("  part {} {:<12} parent {:>2} mesh {:>2} at ({:.3}, {:.3}, {:.3}){}{}\n", i, name,
                 if p.parent is some{ value } { @as(i64, value) } else { -1 },
                 if p.mesh is some{ value } { @as(i64, value) } else { -1 },
-                o.x, o.y, o.z, if extras.len > 0 { " extras " } else { "" }, extras)
+                o.x, o.y, o.z, if extras.len > 0 { " extras " } else { "" }, extras) }
         }
-        _ = @fmt(&io, "meshes: {}\n", model.meshes.len)
+        io::print_fmt{ &io, text = @fmt("meshes: {}\n", model.meshes.len) }
         for m at i in model.meshes {
             let name: []u8 = m.name
-            _ = @fmt(&io, "  mesh {} {}\n", i, name)
+            io::print_fmt{ &io, text = @fmt("  mesh {} {}\n", i, name) }
             for p at k in m.primitives {
-                _ = @fmt(&io, "    primitive {}: {} vertices, {} indices, normals {}, uvs {}, colors {}, tangents {}, material {}\n",
+                io::print_fmt{ &io, text = @fmt("    primitive {}: {} vertices, {} indices, normals {}, uvs {}, colors {}, tangents {}, material {}\n",
                     k, p.positions.len, p.indices.len, if p.flat_normals { "flat (generated)" } else { "from the file" },
                     yes_no{ b = p.uvs.len > 0 }, yes_no{ b = p.colors.len > 0 }, yes_no{ b = p.tangents.len > 0 },
-                    if p.material is some{ value } { @as(i64, value) } else { -1 })
-                _ = @fmt(&io, "      bounds (engine axes, mesh space) ({:.3}, {:.3}, {:.3}) .. ({:.3}, {:.3}, {:.3})\n",
-                    p.bounds.min.x, p.bounds.min.y, p.bounds.min.z, p.bounds.max.x, p.bounds.max.y, p.bounds.max.z)
+                    if p.material is some{ value } { @as(i64, value) } else { -1 }) }
+                io::print_fmt{ &io, text = @fmt("      bounds (engine axes, mesh space) ({:.3}, {:.3}, {:.3}) .. ({:.3}, {:.3}, {:.3})\n",
+                    p.bounds.min.x, p.bounds.min.y, p.bounds.min.z, p.bounds.max.x, p.bounds.max.y, p.bounds.max.z) }
             }
         }
-        _ = @fmt(&io, "materials: {}\n", model.materials.len)
+        io::print_fmt{ &io, text = @fmt("materials: {}\n", model.materials.len) }
         for m at i in model.materials {
             let name: []u8 = m.name
-            _ = @fmt(&io, "  material {} {:<8} base ({:.2}, {:.2}, {:.2}, {:.2}) metallic {:.2} roughness {:.2} base texture {} double-sided {}\n",
+            io::print_fmt{ &io, text = @fmt("  material {} {:<8} base ({:.2}, {:.2}, {:.2}, {:.2}) metallic {:.2} roughness {:.2} base texture {} double-sided {}\n",
                 i, name, m.base_color.x, m.base_color.y, m.base_color.z, m.base_color.w, m.metallic, m.roughness,
-                if m.base_color_texture is some{ value } { @as(i64, value.texture) } else { -1 }, yes_no{ b = m.double_sided })
+                if m.base_color_texture is some{ value } { @as(i64, value.texture) } else { -1 }, yes_no{ b = m.double_sided }) }
         }
-        _ = @fmt(&io, "textures: {}\n", model.textures.len)
+        io::print_fmt{ &io, text = @fmt("textures: {}\n", model.textures.len) }
         for t at i in model.textures {
             let uri: []u8 = t.uri
-            _ = @fmt(&io, "  texture {} {} ({}) min {} mip {} mag {} wrap {} {}\n", i, uri, if t.kind == gltf::ImageKind::png { "png" } else { "ktx2" }, filter_name{ f = t.sampler.min }, match t.sampler.mip { linear => "linear", nearest => "nearest", none => "none" }, filter_name{ f = t.sampler.mag }, wrap_name{ w = t.sampler.wrap_u }, wrap_name{ w = t.sampler.wrap_v })
+            io::print_fmt{ &io, text = @fmt("  texture {} {} ({}) min {} mip {} mag {} wrap {} {}\n", i, uri, if t.kind == gltf::ImageKind::png { "png" } else { "ktx2" }, filter_name{ f = t.sampler.min }, match t.sampler.mip { linear => "linear", nearest => "nearest", none => "none" }, filter_name{ f = t.sampler.mag }, wrap_name{ w = t.sampler.wrap_u }, wrap_name{ w = t.sampler.wrap_v }) }
         }
     }
 
@@ -142,7 +141,7 @@ namespace demo {
         if path.len < 4 { return no_expected_values{ path } }
         let mut p = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
         defer utf8::free{ b = &p }
-        try @fmt(&p, "{}.expected.json", path[..path.len - 4])
+        try utf8::push_fmt{ b = &p, text = @fmt("{}.expected.json", path[..path.len - 4]) }
         let text = fs::read_all(heap::Heap){ &fs, heap = &h, realloc = heap::alloc, path = utf8::view{ b = p }.bytes } iferr {
             return no_expected_values{ path }
         }
@@ -179,7 +178,7 @@ namespace demo {
                 check{ &io, &c, ok = same, what = "each part's transform is its Blender object's world matrix" }
                 if not same {
                     let m = part.transform.m
-                    _ = @fmt(&io, "  {}: got columns ({:.3} {:.3} {:.3}) ({:.3} {:.3} {:.3}) ({:.3} {:.3} {:.3}) ({:.3} {:.3} {:.3})\n", name, m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10], m[12], m[13], m[14])
+                    io::print_fmt{ &io, text = @fmt("  {}: got columns ({:.3} {:.3} {:.3}) ({:.3} {:.3} {:.3}) ({:.3} {:.3} {:.3}) ({:.3} {:.3} {:.3})\n", name, m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10], m[12], m[13], m[14]) }
                 }
                 if part.mesh is some{ value } {
                     try check_mesh{ &io, &c, model, part, mesh = value, doc, object = o, name }
@@ -249,10 +248,10 @@ namespace demo {
                 if near3{ a = w, b = vertex0 } { found = true }
             }
         }
-        _ = @fmt(&io, "  {} world bounds (engine axes) ({:.3}, {:.3}, {:.3}) .. ({:.3}, {:.3}, {:.3})\n", name, lo.x, lo.y, lo.z, hi.x, hi.y, hi.z)
+        io::print_fmt{ &io, text = @fmt("  {} world bounds (engine axes) ({:.3}, {:.3}, {:.3}) .. ({:.3}, {:.3}, {:.3})\n", name, lo.x, lo.y, lo.z, hi.x, hi.y, hi.z) }
         check{ &io, &c, ok = near3{ a = lo, b = want_min } and near3{ a = hi, b = want_max }, what = "each mesh's world bounds are Blender's" }
         check{ &io, &c, ok = found, what = "Blender's vertex 0 of each mesh is where Blender put it" }
-        if not found { _ = @fmt(&io, "  {}: no vertex at ({:.3}, {:.3}, {:.3})\n", name, vertex0.x, vertex0.y, vertex0.z) }
+        if not found { io::print_fmt{ &io, text = @fmt("  {}: no vertex at ({:.3}, {:.3}, {:.3})\n", name, vertex0.x, vertex0.y, vertex0.z) } }
         let mat_name: []u8 = match model.meshes[mesh].primitives[0].material {
             null => "",
             some{ value } => model.materials[value].name,
@@ -281,7 +280,7 @@ namespace demo {
                 }
             }
         }
-        _ = @fmt(&io, "winding: {} of {} triangles counter-clockwise seen from their normals' side\n", agree, triangles)
+        io::print_fmt{ &io, text = @fmt("winding: {} of {} triangles counter-clockwise seen from their normals' side\n", agree, triangles) }
         check{ &io, &c, ok = triangles > 0 and agree == triangles, what = "every triangle winds counter-clockwise from the front" }
     }
 
@@ -294,7 +293,7 @@ namespace demo {
         }
         let mut d = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
         defer utf8::free{ b = &d }
-        try @fmt(&d, "{}ktx2", path[..dir_end])
+        try utf8::push_fmt{ b = &d, text = @fmt("{}ktx2", path[..dir_end]) }
         fs::make_dir{ &fs, path = utf8::view{ b = d }.bytes } iferr err{ error } {
             if not (error is fs::exists) { return error }
         }
@@ -325,7 +324,7 @@ namespace demo {
                 defer release{ &h, s = file }
                 let mut name = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
                 defer utf8::free{ b = &name }
-                try @fmt(&name, "{}/{}{}.ktx2", utf8::view{ b = d }.bytes, ktx2::name_of{ format = f }, if packed { "_zstd" } else { "" })
+                try utf8::push_fmt{ b = &name, text = @fmt("{}/{}{}.ktx2", utf8::view{ b = d }.bytes, ktx2::name_of{ format = f }, if packed { "_zstd" } else { "" }) }
                 _ = try fs::write_all{ &fs, path = utf8::view{ b = name }.bytes, bytes = file }
                 let back = try fs::read_all(heap::Heap){ &fs, heap = &h, realloc = heap::alloc, path = utf8::view{ b = name }.bytes }
                 defer release{ &h, s = back }
@@ -342,7 +341,7 @@ namespace demo {
                 files = files + 1
             }
         }
-        _ = @fmt(&io, "ktx2: {} files written to {} and read back\n", files, utf8::view{ b = d }.bytes)
+        io::print_fmt{ &io, text = @fmt("ktx2: {} files written to {} and read back\n", files, utf8::view{ b = d }.bytes) }
     }
 }
 

@@ -382,7 +382,7 @@ namespace ui {
         let mut own: i32 = 0
         if shortcut.key != Key::none {
             _ = take_text{ &ui }
-            _ = @fmt(&ui, "{}", write_shortcut{ shortcut, _ })
+            write_fmt{ &ui, text = @fmt("{}", write_shortcut{ shortcut, _ }) }
             keys = take_text{ &ui }
             own = measure_text{ &ui, font = t.font, size = to_font_size{ ui, size = t.font_size }, text = keys }
         }

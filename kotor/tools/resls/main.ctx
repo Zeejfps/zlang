@@ -40,14 +40,14 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
     if opts.bad { return 2 }
     let mut h = heap::new{ &mem }
     let mut rm = res::open{ &fs, heap = &h, game = opts.game } iferr err{ error } {
-        _ = @fmt(&io, "resls: can't open the game at {}: {}\n", opts.game, error)
+        io::print_fmt{ &io, text = @fmt("resls: can't open the game at {}: {}\n", opts.game, error) }
         io::flush{ &io }
         return 1
     }
     defer res::close{ &fs, &rm }
     if opts.module.len > 0 {
         res::mount_module{ &fs, &rm, name = opts.module, save = opts.save } iferr err{ error } {
-            _ = @fmt(&io, "resls: can't mount module {}: {}\n", opts.module, error)
+            io::print_fmt{ &io, text = @fmt("resls: can't mount module {}: {}\n", opts.module, error) }
             io::flush{ &io }
             return 1
         }
@@ -87,7 +87,7 @@ fn parse_args { mut io: Io, args: Args } -> Options {
         } else if slice::eq_bytes{ a, b = "--type" } and has_value {
             o.kind = restype::of_ext{ ext = args[i + 1] }
             if o.kind == null {
-                _ = @fmt(&io, "resls: unknown type {}\n", args[i + 1])
+                io::print_fmt{ &io, text = @fmt("resls: unknown type {}\n", args[i + 1]) }
                 o.bad = true
             }
             i = i + 2
@@ -113,7 +113,7 @@ fn parse_args { mut io: Io, args: Args } -> Options {
             o.pattern = a
             i = i + 1
         } else {
-            _ = @fmt(&io, "resls: unknown option {}\n", a)
+            io::print_fmt{ &io, text = @fmt("resls: unknown option {}\n", a) }
             o.bad = true
             i = i + 1
         }
@@ -126,7 +126,7 @@ fn list_sources { mut io: Io, rm: res::Manager } {
     let mut i: usize = 0
     while i < items.len {
         let s = items[i]
-        _ = @fmt(&io, "{} {} {} members  {}\n", res::class_name{ class = s.class }, owner_name{ o = s.owner }, s.members.len, s.path)
+        io::print_fmt{ &io, text = @fmt("{} {} {} members  {}\n", res::class_name{ class = s.class }, owner_name{ o = s.owner }, s.members.len, s.path) }
         i = i + 1
     }
 }
@@ -143,7 +143,7 @@ fn list { mut io: Io, mut fs: Fs, mut h: heap::Heap, rm: res::Manager, opts: Opt
         t = t + 1
         if opts.kind != null and opts.kind != kind { continue }
         let found = res::list_type{ rm, kind, realloc = heap::alloc, heap = &h } iferr err{ error } {
-            _ = @fmt(&io, "resls: {}\n", error)
+            io::print_fmt{ &io, text = @fmt("resls: {}\n", error) }
             return 1
         }
         defer _ = alloc::resize(res::Found, heap::Heap){ realloc = heap::alloc, heap = &h, mem = found, count = 0 }
@@ -153,21 +153,21 @@ fn list { mut io: Io, mut fs: Fs, mut h: heap::Heap, rm: res::Manager, opts: Opt
             i = i + 1
             if not glob{ pat = opts.pattern, s = resref::bytes{ r = &f.name } } { continue }
             let file = res::member_file{ rm, loc = f.loc }
-            _ = @fmt(&io, "{}.{}\t{}\t{}\t{}", f.name, restype::ext{ t = kind }, f.loc.size, res::class_name{ class = f.loc.class }, res::source_path{ rm, loc = f.loc })
-            if file.len > 0 { _ = @fmt(&io, ":{}", file) }
+            io::print_fmt{ &io, text = @fmt("{}.{}\t{}\t{}\t{}", resref::write{ r = f.name, _ }, restype::ext{ t = kind }, f.loc.size, res::class_name{ class = f.loc.class }, res::source_path{ rm, loc = f.loc }) }
+            if file.len > 0 { io::print_fmt{ &io, text = @fmt(":{}", file) } }
             if opts.crc {
                 let data = res::read{ &fs, rm, loc = f.loc, realloc = heap::alloc, heap = &h } iferr err{ error } {
-                    _ = @fmt(&io, "\tERROR {}\n", error)
+                    io::print_fmt{ &io, text = @fmt("\tERROR {}\n", error) }
                     continue
                 }
-                _ = @fmt(&io, "\t{}", out::hex{ n = crc32::update{ crc = 0, bytes = data }, _ })
+                io::print_fmt{ &io, text = @fmt("\t{}", out::hex{ n = crc32::update{ crc = 0, bytes = data }, _ }) }
                 _ = heap::alloc{ heap = &h, mem = data, new = 0, align = 1 }
             }
-            _ = @fmt(&io, "\n")
+            io::print_fmt{ &io, text = @fmt("\n") }
             shown = shown + 1
         }
     }
-    _ = @fmt(&io, "{} resources\n", shown)
+    io::print_fmt{ &io, text = @fmt("{} resources\n", shown) }
     return 0
 }
 
@@ -178,43 +178,43 @@ fn get { mut io: Io, mut fs: Fs, mut h: heap::Heap, rm: res::Manager, opts: Opti
         let full = args[i]
         i = i + 1
         let dot = text::find_byte{ s = full, c = '.' } ifnull {
-            _ = @fmt(&io, "resls: {}: give NAME.EXT\n", full)
+            io::print_fmt{ &io, text = @fmt("resls: {}: give NAME.EXT\n", full) }
             failed = 1
             continue
         }
         let kind = restype::of_ext{ ext = full[dot + 1..] } ifnull {
-            _ = @fmt(&io, "resls: {}: unknown type\n", full)
+            io::print_fmt{ &io, text = @fmt("resls: {}: unknown type\n", full) }
             failed = 1
             continue
         }
         let data = res::load{ &fs, rm, name = full[..dot], kind, realloc = heap::alloc, heap = &h } iferr err{ error } {
-            _ = @fmt(&io, "resls: {}: {}\n", full, error)
+            io::print_fmt{ &io, text = @fmt("resls: {}: {}\n", full, error) }
             failed = 1
             continue
         }
         if data == null {
-            _ = @fmt(&io, "resls: {}: not found\n", full)
+            io::print_fmt{ &io, text = @fmt("resls: {}: not found\n", full) }
             failed = 1
             continue
         }
         defer _ = heap::alloc{ heap = &h, mem = data, new = 0, align = 1 }
         let out = if opts.out.len > 0 { opts.out } else { full }
         _ = fs::write_all{ &fs, path = out, bytes = data } iferr err{ error } {
-            _ = @fmt(&io, "resls: writing {}: {}\n", out, error)
+            io::print_fmt{ &io, text = @fmt("resls: writing {}: {}\n", out, error) }
             failed = 1
             continue
         }
-        _ = @fmt(&io, "{}: {} bytes\n", out, data.len)
+        io::print_fmt{ &io, text = @fmt("{}: {} bytes\n", out, data.len) }
     }
     return failed
 }
 
 fn show_texture { mut io: Io, rm: res::Manager, name: []u8 } -> i32 {
     let t = res::find_texture{ rm, name } ifnull {
-        _ = @fmt(&io, "{}: no texture\n", name)
+        io::print_fmt{ &io, text = @fmt("{}: no texture\n", name) }
         return 1
     }
-    _ = @fmt(&io, "{}.{}\t{}\t{}\t{}\n", name, restype::ext{ t = t.kind }, t.loc.size, res::class_name{ class = t.loc.class }, res::source_path{ rm, loc = t.loc })
+    io::print_fmt{ &io, text = @fmt("{}.{}\t{}\t{}\t{}\n", name, restype::ext{ t = t.kind }, t.loc.size, res::class_name{ class = t.loc.class }, res::source_path{ rm, loc = t.loc }) }
     return 0
 }
 

@@ -23,7 +23,7 @@
 //                          the albedo: sRGB-encoded) of the ground at the feet: the median level
 //                          along the bottom row under 1, the highest in the lower half under 3.
 
-use std::{Fs, Io, alloc, fs, heap, math as libm, slice}
+use std::{Fs, Io, alloc, fs, heap, math as libm, slice, io}
 
 namespace check {
     struct Gray { width: usize, height: usize, l: []mut f32 }
@@ -139,8 +139,8 @@ namespace check {
         }
         let control = try measure_seam{ g = Gray{ width = g.width, height = g.height, l = shifted }, heap }
         let ok = is_seam_ok{ m = real } and not is_seam_ok{ m = control }
-        _ = @fmt(&io, "terrain seam: border step / median step {:.3} (limit 1.25), strip difference {:.2} (the other columns' 99th percentile {:.2}); a 3-row seam drawn in: {:.3}, {:.2}: {}\n",
-            real.step_ratio, real.strip, real.strip_p99, control.step_ratio, control.strip, if ok { "PASS" } else { "FAIL" })
+        io::print_fmt{ &io, text = @fmt("terrain seam: border step / median step {:.3} (limit 1.25), strip difference {:.2} (the other columns' 99th percentile {:.2}); a 3-row seam drawn in: {:.3}, {:.2}: {}\n",
+            real.step_ratio, real.strip, real.strip_p99, control.step_ratio, control.strip, if ok { "PASS" } else { "FAIL" }) }
         return ok
     }
 
@@ -241,8 +241,8 @@ namespace check {
         let stairs = measure_axis_share{ g, ring }
         let limit = (smooth + stairs) * 0.5
         let ok = real < limit
-        _ = @fmt(&io, "terrain stairs: edge magnitude within 7.5 degrees of an axis {:.1} % (a smooth disc {:.1} %, a disc of {:.1}-pixel texels {:.1} %; limit {:.1} %): {}\n",
-            real * 100.0, smooth * 100.0, texel, stairs * 100.0, limit * 100.0, if ok { "PASS" } else { "FAIL" })
+        io::print_fmt{ &io, text = @fmt("terrain stairs: edge magnitude within 7.5 degrees of an axis {:.1} % (a smooth disc {:.1} %, a disc of {:.1}-pixel texels {:.1} %; limit {:.1} %): {}\n",
+            real * 100.0, smooth * 100.0, texel, stairs * 100.0, limit * 100.0, if ok { "PASS" } else { "FAIL" }) }
         return ok
     }
 
@@ -272,7 +272,7 @@ namespace check {
             for x in 0..w { highest = @max(highest, decode_level{ byte = image.data[(y * w + x) * bpp] }) }
         }
         let ok = bottom < 1.0 and highest < 3.0
-        _ = @fmt(&io, "mip level at the bottom row {:.2} (limit 1), highest in the lower half {:.2} (limit 3): {}\n", bottom, highest, if ok { "PASS" } else { "FAIL" })
+        io::print_fmt{ &io, text = @fmt("mip level at the bottom row {:.2} (limit 1), highest in the lower half {:.2} (limit 3): {}\n", bottom, highest, if ok { "PASS" } else { "FAIL" }) }
         return ok
     }
 }

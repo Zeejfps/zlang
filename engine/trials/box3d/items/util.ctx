@@ -1,6 +1,6 @@
 // Shared pieces of the Box3D trial: terrain heights, timing, reporting.
 
-use std::{Clock, Io, alloc, clock, heap, math as libm}
+use std::{Clock, Io, alloc, clock, heap, math as libm, io}
 
 namespace trial {
     // The worldspace's height range: 16-bit heights over 500 m, 7.6 mm a step.
@@ -56,9 +56,9 @@ namespace trial {
 
     fn report { mut io: Io, item: []u8, pass: bool, why: []u8 } -> bool {
         if pass {
-            _ = @fmt(&io, "PASS {}\n", item)
+            io::print_fmt{ &io, text = @fmt("PASS {}\n", item) }
         } else {
-            _ = @fmt(&io, "FAIL {}: {}\n", item, why)
+            io::print_fmt{ &io, text = @fmt("FAIL {}: {}\n", item, why) }
         }
         return pass
     }

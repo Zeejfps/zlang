@@ -6,7 +6,7 @@
 // corner rounding). Without PTH points or a route, the farthest clear point along the straight line (the original's
 // fallback, 4.3 step 6).
 
-use std::{alloc, arena, heap, list, math as libm}
+use std::{alloc, arena, heap, list, math as libm, io}
 
 namespace paths {
     // Whether a creature can walk straight from `a` to `b` on the walkmesh.
@@ -145,18 +145,18 @@ namespace paths {
             }
         }
         let s = nearest_point{ w = &w, g, at = start, goal = false } ifnull {
-            if w.log.actions { _ = @fmt(&w.io, "route: no clear path point near the start ({} points)\n", g.points.len) }
+            if w.log.actions { io::print_fmt{ io = &w.io, text = @fmt("route: no clear path point near the start ({} points)\n", g.points.len) } }
             return false
         }
         let t = nearest_point{ w = &w, g, at = goal, goal = true } ifnull {
-            if w.log.actions { _ = @fmt(&w.io, "route: no clear path point near the goal {} {} {} from {} {} {} ({} points)\n", goal.x, goal.y, goal.z, start.x, start.y, start.z, g.points.len) }
+            if w.log.actions { io::print_fmt{ io = &w.io, text = @fmt("route: no clear path point near the goal {} {} {} from {} {} {} ({} points)\n", goal.x, goal.y, goal.z, start.x, start.y, start.z, g.points.len) } }
             return false
         }
         let mut chain = list::new(u32, arena::Arena){ realloc = arena::alloc, heap = w.scratch }
         if s == t {
             list::push{ list = &chain, item = s } iferr { return false }
         } else if not search{ &w, id, g, s, t, d = movement::distance_2d{ a = start, b = goal }, near_z = start.z, chain = &chain } {
-            if w.log.actions { _ = @fmt(&w.io, "route: no way through the path points from {} to {}\n", s, t) }
+            if w.log.actions { io::print_fmt{ io = &w.io, text = @fmt("route: no way through the path points from {} to {}\n", s, t) } }
             return false
         }
         let ids = list::items{ list = chain }

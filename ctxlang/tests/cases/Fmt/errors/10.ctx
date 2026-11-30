@@ -7,6 +7,6 @@ fn main { mut io: Io } {
     let mut heap = arena::new{ buf = mem[..] }
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
 let mut n: i32 = 1
-    _ = @fmt(&n, "x")  //~ error at 14: @fmt has no writer to i32: no `#write` fn it sees has a sink of that type
+    _ = @fmt(&n, "x")  //~ error at 9: @fmt takes a put first, not a sink, and no fn takes an i32 and a `fmt::Writer`: declare a sink fn, `fn NAME { mut b: i32, text: fmt::Writer(E) }`, and call it with `text = @fmt(...)`
     io::println{ &io, s = utf8::view{ b } }
 }

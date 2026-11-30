@@ -8,7 +8,7 @@
 // whose creature is in the faction of the creature the message is about, in its area, within 30 m
 // of it; here: that creature is on the player's side and the leader is near it.
 
-use std::{heap, list, slice, utf8}
+use std::{heap, list, slice, utf8, io}
 
 namespace fight_log {
     // The Messages log's kind for combat lines that are not the red summary (msglog.ctx). The HUD's
@@ -68,7 +68,7 @@ namespace fight_log {
     fn remember_custom2_number { mut w: world::World, v: i32 } {
         let mut b = new_line{ w = &w }
         defer list::free{ list = &b.bytes }
-        _ = @fmt(&b, "{}", v)
+        _ = utf8::push_fmt{ &b, text = @fmt("{}", v) }
         remember_custom2{ &w, s = utf8::view{ b }.bytes }
     }
 
@@ -90,8 +90,8 @@ namespace fight_log {
                 i = i + 9
                 if k < 5 {
                     match holes[k] {
-                        text{ s } => { _ = @fmt(&b, "{}", s) }
-                        num{ v } => { _ = @fmt(&b, "{}", v) }
+                        text{ s } => { _ = utf8::push_fmt{ &b, text = @fmt("{}", s) } }
+                        num{ v } => { _ = utf8::push_fmt{ &b, text = @fmt("{}", v) } }
                         none => {}
                     }
                 }
@@ -108,7 +108,7 @@ namespace fight_log {
     }
 
     fn put_text { mut b: utf8::Builder(heap::Heap), s: []u8 } {
-        _ = @fmt(&b, "{}", s)
+        _ = utf8::push_fmt{ &b, text = @fmt("{}", s) }
     }
 
     // A flag word ("Critical Hit!") and the space the original puts after it.
@@ -156,7 +156,7 @@ namespace fight_log {
         if w.log.combat {
             world::prefix{ &w }
             let tag = if is_summary{ strref } { " (red)" } else { "" }
-            _ = @fmt(&w.io, "log{}: {}\n", tag, line[..n])
+            io::print_fmt{ io = &w.io, text = @fmt("log{}: {}\n", tag, line[..n]) }
         }
         let kept = outbox::keep_text{ out = &w.out, s = line[..n] }
         let mut c: i32 = 0
@@ -508,7 +508,7 @@ namespace fight_log {
         let mut head = new_line{ w }
         defer list::free{ list = &head.bytes }
         if d.critical and d.multiplier > 0 { put_part{ w, b = &head, strref = 42386, v = d.multiplier } }
-        _ = @fmt(&head, "{}", d.total)
+        _ = utf8::push_fmt{ b = &head, text = @fmt("{}", d.total) }
         expand_template{ w, &b, strref = T_DAMAGE, holes = [Hole::text{ s = utf8::view{ b = head }.bytes }, Hole::text{ s = utf8::view{ b = parts }.bytes }, Hole::none, Hole::none, Hole::none] }
     }
 

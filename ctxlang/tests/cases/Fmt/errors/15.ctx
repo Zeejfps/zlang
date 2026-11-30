@@ -1,0 +1,8 @@
+// `?` is a spec of its own and takes no other part (§13, Formatting, rule 7a).
+
+use std::{Io, io}
+
+struct Point { x: i32, y: i32 }
+fn main { mut io: Io } {
+    io::print_fmt{ &io, text = @fmt("{:>8?}\n", Point{ x = 1, y = 2 }) }  //~ error at 37: bad format spec `{:>8?}`: `?` writes the value's derived text, and is a spec of its own: write `{:?}`
+}

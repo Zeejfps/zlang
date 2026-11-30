@@ -2,7 +2,7 @@
 // binding in glfw.ctx, and fills it with a colour that fades, through the GL functions gl.ctx
 // looks up.
 
-use std::{Io, arena, c, io, utf8}
+use std::{Io, arena, c, io, utf8, fmt}
 
 // What the key callback records, for main to report.
 struct App { keys: i64 }
@@ -25,9 +25,9 @@ fn print_version { mut io: Io, mut gl: gl::Gl1_1 } {
 }
 
 // Pushes C string s, for an @fmt hole, or `?` if it isn't valid UTF-8.
-fn write_c { s: cstr, mut b: utf8::Builder(arena::Arena) } -> ! {
-    let text = utf8::from{ bytes = c::bytes{ s } } iferr { return utf8::push{ &b, s = utf8::from_literal{ "?" } } }
-    return utf8::push{ &b, s = text }
+fn write_c(E: error) { put: fmt::Put(E), s: cstr } -> E! {
+    let text = utf8::from{ bytes = c::bytes{ s } } iferr { return put{ bytes = "?" } }
+    return put{ bytes = text.bytes }
 }
 
 fn main { mut io: Io, mut glfw: glfw::Glfw } -> i32 {
@@ -60,8 +60,8 @@ fn main { mut io: Io, mut glfw: glfw::Glfw } -> i32 {
         let mut heap = arena::new{ buf = buf[..] }
         let mut b = utf8::builder{ realloc = arena::alloc, &heap }
         match error {
-            gl::too_old{ have, need } => { _ = @fmt(&b, "gl: the context's OpenGL is {}.{}; this needs {}.{}", have / 10, have % 10, need / 10, need % 10) }
-            gl::missing{ name } => { _ = @fmt(&b, "gl: {} didn't load", write_c{ s = name, _ }) }
+            gl::too_old{ have, need } => { _ = utf8::push_fmt{ &b, text = @fmt("gl: the context's OpenGL is {}.{}; this needs {}.{}", have / 10, have % 10, need / 10, need % 10) } }
+            gl::missing{ name } => { _ = utf8::push_fmt{ &b, text = @fmt("gl: {} didn't load", write_c{ s = name, _ }) } }
         }
         io::eprintln{ &io, s = utf8::view{ b } }
         return 1

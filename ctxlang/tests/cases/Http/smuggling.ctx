@@ -6,7 +6,7 @@
 // ignored; coding names have no case. Each line is the fields after "POST / HTTP/1.1\r\nHost:
 // h\r\n", which are 26 bytes.
 
-use std::{Io, http, slice}
+use std::{Io, http, slice, io}
 
 fn show { mut io: Io, fields: []u8 } {
     let mut text: [512]u8
@@ -21,14 +21,14 @@ fn show { mut io: Io, fields: []u8 } {
         ok{ value } => {
             let head = value ifnull { return }
             match http::frame_request{ head } {
-                none => { _ = @fmt(&io, "none\n") }
-                length{ n } => { _ = @fmt(&io, "length {}\n", n) }
-                chunked => { _ = @fmt(&io, "chunked\n") }
-                until_close => { _ = @fmt(&io, "until close\n") }
+                none => { io::print_fmt{ &io, text = @fmt("none\n") } }
+                length{ n } => { io::print_fmt{ &io, text = @fmt("length {}\n", n) } }
+                chunked => { io::print_fmt{ &io, text = @fmt("chunked\n") } }
+                until_close => { io::print_fmt{ &io, text = @fmt("until close\n") } }
             }
         }
-        http::malformed{ at } => { _ = @fmt(&io, "malformed at {}\n", at) }
-        err{ error } => { _ = @fmt(&io, "{}\n", error) }
+        http::malformed{ at } => { io::print_fmt{ &io, text = @fmt("malformed at {}\n", at) } }
+        err{ error } => { io::print_fmt{ &io, text = @fmt("{}\n", error) } }
     }
 }
 
@@ -76,15 +76,15 @@ fn main { mut io: Io } {
     let mut array: [8]http::Header
     let mut headers = array[..]
     match http::parse_request_head{ buffer = "POST / HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n", &headers } {
-        ok => { _ = @fmt(&io, "1.0: read\n") }
-        http::malformed{ at } => { _ = @fmt(&io, "1.0: malformed at {}\n", at) }
-        else => { _ = @fmt(&io, "1.0: another error\n") }
+        ok => { io::print_fmt{ &io, text = @fmt("1.0: read\n") } }
+        http::malformed{ at } => { io::print_fmt{ &io, text = @fmt("1.0: malformed at {}\n", at) } }
+        else => { io::print_fmt{ &io, text = @fmt("1.0: another error\n") } }
     }
     // A response's framing fields are checked as a request's are.
     match http::parse_response_head{ buffer = "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n", &headers } {
-        ok => { _ = @fmt(&io, "response: read\n") }
-        http::malformed{ at } => { _ = @fmt(&io, "response: malformed at {}\n", at) }
-        else => { _ = @fmt(&io, "response: another error\n") }
+        ok => { io::print_fmt{ &io, text = @fmt("response: read\n") } }
+        http::malformed{ at } => { io::print_fmt{ &io, text = @fmt("response: malformed at {}\n", at) } }
+        else => { io::print_fmt{ &io, text = @fmt("response: another error\n") } }
     }
 }
 

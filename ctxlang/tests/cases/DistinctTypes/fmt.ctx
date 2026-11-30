@@ -1,5 +1,7 @@
+// A distinct type over one the language writes is written as its base (§13, Formatting,
+// rule 5); one written another way names its writer in the hole.
 
-use std::Io
+use std::{Io, fmt, io}
 
 type Meters = distinct f64
 type Seconds = distinct f64
@@ -13,9 +15,8 @@ type Id(T) = distinct u32
 
 type Kg = distinct f64
 
-#write
-fn write_kg { mut io: Io, w: Kg } -> ! {
-    try @fmt(&io, "{}kg", @as(f64, w))
+fn write_kg(E: error) { put: fmt::Put(E), w: Kg } -> E! {
+    return @fmt(put, "{}kg", @as(f64, w))
 }
 
 fn main { mut io: Io } {
@@ -23,8 +24,10 @@ fn main { mut io: Io } {
     let u: UserId = 7
     let w: Kg = 3.0
     let a: Id(P) = 9
-    try! @fmt(&io, "{} {} {} {}\n", d, u, w, a)
+    let n = @as(Name, "x")
+    let f = @as(Flag, true)
+    io::print_fmt{ &io, text = @fmt("{} {} {} {} {} {} {:>4}\n", d, u, write_kg{ w, _ }, a, n, f, u) }
 }
 
 //# stdout:
-//| 2.5 7 3.0kg 9
+//| 2.5 7 3.0kg 9 x true    7

@@ -2177,10 +2177,21 @@ namespace emit {
             }
             with{ slot, init, body } => {
                 put{ &e, a = "({ " }
-                target{ &e, slot }
-                put{ &e, a = " = " }
-                expr{ &e, x = init.* }
-                put{ &e, a = "; " }
+                if is_zero_array{ x = init.* } {
+                    // A buffer of zeros, as an @fmt's for a number's digits: zeroed where it
+                    // is, without an array built and copied.
+                    put{ &e, a = "memset(&" }
+                    target{ &e, slot }
+                    put{ &e, a = ", 0, sizeof " }
+                    target{ &e, slot }
+                    put{ &e, a = ");" }
+                } else {
+                    target{ &e, slot }
+                    put{ &e, a = " = " }
+                    expr{ &e, x = init.* }
+                    put{ &e, a = ";" }
+                }
+                put{ &e, a = " " }
                 expr{ &e, x = body.* }
                 put{ &e, a = "; })" }
             }
@@ -2927,6 +2938,13 @@ namespace emit {
         }
         put{ &e, a = "})" }
         close_temps{ &e, tt }
+    }
+
+    // Whether x is `[0; N]`, an array of an integer's zeros.
+    fn is_zero_array { x: ir::Expr } -> bool {
+        let repeat{ elem } = x.k else { return false }
+        let int{ value } = elem.*.k else { return false }
+        return value == 0
     }
 
     // [x; N]: x once, copied N times. In a static initializer, a range designator does it.

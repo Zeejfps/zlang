@@ -2,7 +2,7 @@
 // functions of their arguments, except Random and the dice, which draw from the world's rng
 // (MSVC rand(), seeded: headless runs repeat).
 
-use std::{ascii, math as libm, slice}
+use std::{ascii, math as libm, slice, io}
 
 namespace rt_core {
     fn run { mut w: world::World, mut vm: nwvm::Vm, routine: u16, argc: u8 } -> !bool {
@@ -78,7 +78,7 @@ namespace rt_core {
         let s = try nwarg::string{ &vm, routine = nwscript::PrintString, argc, i = 0 }
         if w.log.scripts {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "print: {}\n", s)
+            io::print_fmt{ io = &w.io, text = @fmt("print: {}\n", s) }
         }
     }
 
@@ -86,7 +86,7 @@ namespace rt_core {
         let n = try nwarg::int{ &vm, routine = nwscript::PrintInteger, argc, i = 0 }
         if w.log.scripts {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "print: {}\n", n)
+            io::print_fmt{ io = &w.io, text = @fmt("print: {}\n", n) }
         }
     }
 
@@ -447,7 +447,7 @@ namespace rt_core {
             let mut buf: [96]u8
             let text = format_fixed{ into = buf[..], f, width, decimals }
             world::prefix{ &w }
-            _ = @fmt(&w.io, "print: {}\n", text)
+            io::print_fmt{ io = &w.io, text = @fmt("print: {}\n", text) }
         }
     }
 
@@ -456,7 +456,7 @@ namespace rt_core {
         let id = try nwarg::object{ &vm, routine = nwscript::PrintObject, argc, i = 0 }
         if w.log.scripts {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "print: object {}\n", id)
+            io::print_fmt{ io = &w.io, text = @fmt("print: object {}\n", id) }
         }
     }
 
@@ -468,7 +468,7 @@ namespace rt_core {
         if w.log.scripts {
             world::prefix{ &w }
             let head = if prepend != 0 { "PRINTVECTOR:" } else { "" }
-            _ = @fmt(&w.io, "print: {}({}, {}, {})\n", head, v.x, v.y, v.z)
+            io::print_fmt{ io = &w.io, text = @fmt("print: {}({}, {}, {})\n", head, v.x, v.y, v.z) }
         }
     }
 

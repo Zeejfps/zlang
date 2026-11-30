@@ -287,16 +287,16 @@ namespace selfslots {
         let mut alpha: f32 = 1.0
         if s.message > 0.0 and s.reason > 0 and s.reason < 7 {
             if s.message * 0.4 < 1.0 { alpha = s.message * 0.4 }
-            _ = @fmt(&b, "{}", world::string_by_strref{ w = &w, strref = REASON_TEXT[@as(usize, s.reason)] })
+            _ = utf8::push_fmt{ &b, text = @fmt("{}", world::string_by_strref{ w = &w, strref = REASON_TEXT[@as(usize, s.reason)] }) }
         } else if s.hover >= 0 and s.slots[@as(usize, s.hover)].count > 0 {
             let k = @as(usize, s.hover)
             let sl = &s.slots[k]
             let e = sl.entries[index_of{ sl, id = sl.selected }]
-            _ = @fmt(&b, "{}", entry_name{ &w, k, e })
+            _ = utf8::push_fmt{ &b, text = @fmt("{}", entry_name{ &w, k, e }) }
             if k != 0 {
-                _ = @fmt(&b, " ({})", world::string_by_strref{ w = &w, strref = 38005 })
+                _ = utf8::push_fmt{ &b, text = @fmt(" ({})", world::string_by_strref{ w = &w, strref = 38005 }) }
                 let stack = items::stack_of{ w = &w, id = e.id }
-                if stack > 1 { _ = @fmt(&b, " ({})", stack) }
+                if stack > 1 { _ = utf8::push_fmt{ &b, text = @fmt(" ({})", stack) } }
             }
         }
         set_description{ &s, &g, panel, text = utf8::view{ b }.bytes, alpha }

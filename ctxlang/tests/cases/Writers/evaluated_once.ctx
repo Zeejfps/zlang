@@ -1,12 +1,12 @@
 // The arguments are evaluated once, at the @fmt, in order, and copied: calling the writer
 // again writes the same. With a sink first they are evaluated before anything is written.
 
-use std::{Io, arena, io, utf8}
+use std::{Io, alloc, arena, fmt, io, utf8}
 
 error bad{ code: i32, why: utf8::String }
-fn report { mut io: Io, mut heap: arena::Arena, msg: utf8::Fmt(arena::Arena) } {
+fn report { mut io: Io, mut heap: arena::Arena, msg: fmt::Writer(alloc::Error) } {
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-    msg{ &b } iferr { io::println{ &io, s = utf8::from_literal{ "failed" } } }
+    utf8::push_fmt{ &b, text = msg } iferr { io::println{ &io, s = utf8::from_literal{ "failed" } } }
     io::println{ &io, s = utf8::view{ b } }
 }
 fn next { mut n: i32 } -> i32 {
@@ -18,12 +18,12 @@ fn main { mut io: Io } {
     let mut heap = arena::new{ buf = mem[..] }
 
     let mut n = 0
-    let w: utf8::Fmt(arena::Arena) = @fmt("{},{}", next{ &n }, next{ &n })
+    let w: fmt::Writer(alloc::Error) = @fmt("{},{}", next{ &n }, next{ &n })
     n = 10
     report{ &io, &heap, msg = w }
     report{ &io, &heap, msg = w }
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-    try! @fmt(&b, "{}{}", "abc", b.bytes.len)
+    try! utf8::push_fmt{ &b, text = @fmt("{}{}", "abc", b.bytes.len) }
     io::println{ &io, s = utf8::view{ b } }
 }
 

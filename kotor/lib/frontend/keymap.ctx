@@ -113,14 +113,14 @@ namespace frontend {
 
     // The entries a file gives, as [Keymapping] lines.
     fn write_keymap { mut b: utf8::Builder(heap::Heap), km: Keymap } -> ! {
-        try @fmt(&b, "\n[Keymapping]\n")
+        try utf8::push_fmt{ &b, text = @fmt("\n[Keymapping]\n") }
         let mut slot: i32 = 0
         while slot < 80 {
             let c = km.codes[@as(usize, slot)]
             if c >= 0 {
                 let mut buf: [12]u8
                 let key = slot_label{ slot, into = buf[..] }
-                try @fmt(&b, "{}={}\n", key, c)
+                try utf8::push_fmt{ &b, text = @fmt("{}={}\n", key, c) }
             }
             slot = slot + 1
         }

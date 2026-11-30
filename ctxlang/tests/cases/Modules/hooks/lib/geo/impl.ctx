@@ -1,17 +1,11 @@
-use std::{Io, arena, io, utf8}
+use std::{Io, fmt, io}
 
 namespace geo {
-    #write
-    fn write_size(S) { mut b: utf8::Builder(S), s: Size } -> ! { return @fmt(&b, "{}px", s.w) }
-    // Hidden: only code inside lib/geo sees this writer.
-    #write
-    fn write_point(S) { mut b: utf8::Builder(S), p: Point } -> ! { return @fmt(&b, "({}, {})", p.x, p.y) }
+    fn write_size(E: error) { put: fmt::Put(E), s: Size } -> E! { return @fmt(put, "{}px", s.w) }
+    // Hidden: only code inside lib/geo can name this writer.
+    fn write_point(E: error) { put: fmt::Put(E), p: Point } -> E! { return @fmt(put, "({}, {})", p.x, p.y) }
     fn point {} -> Point { return Point{ x = 1, y = 2 } }
     fn show { mut io: Io } {
-        let mut buf: [64]u8
-        let mut heap = arena::new{ buf = buf[..] }
-        let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-        _ = @fmt(&b, "{} {}", point{}, Size{ w = 4 })
-        io::println{ &io, s = utf8::view{ b } }
+        io::println_fmt{ &io, text = @fmt("{} {}", write_point{ p = point{}, _ }, write_size{ s = Size{ w = 4 }, _ }) }
     }
 }

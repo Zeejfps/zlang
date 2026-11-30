@@ -5,7 +5,7 @@
 //   crowd::push_aside{ &w, mover, other, from, to }                           an idle neutral moved off the step
 //   crowd::resolve{ &w, id, blocker, target, here }                           a detour spliced into the mover's path
 
-use std::{arena, list, math as libm}
+use std::{arena, list, math as libm, io}
 
 namespace crowd {
     // The detour keeps this much more than the two circles from the blocker (g_fAvoidanceMargin 0x007a2274).
@@ -142,7 +142,7 @@ namespace crowd {
         let p = spot ifnull { return false }
         if w.log.actions {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "crowd: {} pushes {} aside to {} {}\n", mover, other, p.x, p.y)
+            io::print_fmt{ io = &w.io, text = @fmt("crowd: {} pushes {} aside to {} {}\n", mover, other, p.x, p.y) }
         }
         movement::place{ &w, id = other, at = p }
         return true
@@ -244,7 +244,7 @@ namespace crowd {
         c3.path_next = 0
         if w.log.actions {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "crowd: {} walks round {} on side {} ({} corners)\n", id, blocker, if c3.avoid_side { 1 } else { 0 }, taken.count)
+            io::print_fmt{ io = &w.io, text = @fmt("crowd: {} walks round {} on side {} ({} corners)\n", id, blocker, if c3.avoid_side { 1 } else { 0 }, taken.count) }
         }
         if met != obj::INVALID {
             let m = world::object{ w = &w, id = met }
@@ -259,7 +259,7 @@ namespace crowd {
         o.ctx.found_enemy = enemy
         if w.log.actions {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "crowd: {} runs k_def_pathfail01 (enemy {})\n", id, enemy)
+            io::print_fmt{ io = &w.io, text = @fmt("crowd: {} runs k_def_pathfail01 (enemy {})\n", id, enemy) }
         }
         events::post{ &w, delay_ms = 0, caller = id, target = id, payload = events::Payload::run_script{ name = resref::truncate{ name = "k_def_pathfail01" } } }
     }

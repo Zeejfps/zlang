@@ -26,7 +26,7 @@
 //   --voices N       (with --mixed) N - 1 more looping copies, half of them 3D, and the time the
 //                    mixing took
 
-use std::{Args, Fs, Io, Mem, alloc, arena, c, fs, heap, io, math as libm, mem, slice, utf8}
+use std::{Args, Fs, Io, Mem, alloc, arena, fs, heap, io, math as libm, mem, slice, utf8}
 
 error bad_args
 error no_such_sound
@@ -57,9 +57,9 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } 
     let mut heap = arena::new{ buf = pages }
     let mut h = heap::new{ &mem }
     run{ &io, &fs, &sdl, &heap, &h, opts } iferr err{ error } {
-        _ = @fmt(&io, "sndplay: {}: {}\n", opts.path, error)
+        io::print_fmt{ &io, text = @fmt("sndplay: {}: {}\n", opts.path, error) }
         match error {
-            sdl::failed => { _ = @fmt(&io, "SDL: {}\n", sdl::last_error{ &sdl }) }
+            sdl::failed => { io::print_fmt{ &io, text = @fmt("SDL: {}\n", sdl::last_error{ &sdl }) } }
             else => {}
         }
         io::flush{ &io }
@@ -80,10 +80,10 @@ fn run { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut heap: arena::Arena, mut 
     let s = try snd::make{ realloc = arena::alloc, &heap }
     try snd::open{ s, bytes }
     let total = snd::count_frames{ s }
-    _ = @fmt(&io, "{}: {} Hz, {} channels, {} frames ({} s)\n",
-        codec_name{ c = s.info.codec }, s.info.rate, s.info.channels, total, snd::seconds{ s, frames = total })
+    io::print_fmt{ &io, text = @fmt("{}: {} Hz, {} channels, {} frames ({} s)\n",
+        codec_name{ c = s.info.codec }, s.info.rate, s.info.channels, total, snd::seconds{ s, frames = total }) }
     let xing = snd::read_xing{ s }
-    if xing != null { _ = @fmt(&io, "LAME tag: encoder delay {}, end padding {}\n", xing.delay, xing.padding) }
+    if xing != null { io::print_fmt{ &io, text = @fmt("LAME tag: encoder delay {}, end padding {}\n", xing.delay, xing.padding) } }
     let wav_out = opts.wav
     if wav_out != null {
         return try write_decoded{ &io, &fs, s, total, out = wav_out }
@@ -110,8 +110,8 @@ fn write_decoded { mut io: Io, mut fs: Fs, s: *mut snd::Stream, total: u64, out:
         _ = try fs::write{ &fs, file, bytes = slice::cast(i16, u8){ s = buf[..n * s.info.channels] } }
         got = got + n
     }
-    _ = @fmt(&io, "wrote {} frames to {}\n", got, out)
-    if got != total { _ = @fmt(&io, "warning: decoded {} frames, the headers say {}\n", got, total) }
+    io::print_fmt{ &io, text = @fmt("wrote {} frames to {}\n", got, out) }
+    if got != total { io::print_fmt{ &io, text = @fmt("warning: decoded {} frames, the headers say {}\n", got, total) } }
 }
 
 fn params_of { opts: Options } -> mix::Params {
@@ -183,8 +183,8 @@ fn write_mixed { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut heap: arena::Are
     _ = try fs::write{ &fs, file, bytes = head[..] }
     _ = try fs::write{ &fs, file, bytes = slice::cast(i16, u8){ s = frames_mem[..2 * n] } }
     let secs = @as(f64, ticks) / @as(f64, sdl::counter_frequency{ &sdl })
-    _ = @fmt(&io, "mixed {} frames at {} Hz into {}: {} voices, {} ms of mixing, {} x real-time\n", n, opts.rate, out,
-        opts.voices, secs * 1000.0, if secs > 0.0 { @as(f64, n) / @as(f64, opts.rate) / secs } else { 0.0 })
+    io::print_fmt{ &io, text = @fmt("mixed {} frames at {} Hz into {}: {} voices, {} ms of mixing, {} x real-time\n", n, opts.rate, out,
+        opts.voices, secs * 1000.0, if secs > 0.0 { @as(f64, n) / @as(f64, opts.rate) / secs } else { 0.0 }) }
 }
 
 // Keeps a feed voice's ring full from `src`, carrying what didn't fit in `pending`.
@@ -217,7 +217,7 @@ fn play { mut io: Io, mut sdl: sdl::Sdl, mut heap: arena::Arena, bytes: []u8, op
     let mut dev = try audio::open{ &sdl, rate = opts.rate, latency_ms = opts.latency }
     defer audio::close{ &sdl, &dev }
     let driver = sdl::SDL_GetCurrentAudioDriver{ &sdl } ifnull { "?" }
-    _ = @fmt(&io, "playing through {} at {} Hz, {} ms ahead\n", driver, dev.rate, opts.latency)
+    io::print_fmt{ &io, text = @fmt("playing through {} at {} Hz, {} ms ahead\n", driver, dev.rate, opts.latency) }
     io::flush{ &io }
     let m = try mix::make{ realloc = arena::alloc, &heap, rate = dev.rate, voices_2d = 24, voices_3d = 16 }
     let h = try mix::play{ m, bytes, p = params_of{ opts } }
@@ -233,7 +233,7 @@ fn play { mut io: Io, mut sdl: sdl::Sdl, mut heap: arena::Arena, bytes: []u8, op
         let now = sdl::ticks{ &sdl } - start
         if now - last_print >= 1000 {
             let heard = audio::heard{ &sdl, dev, m, h } ifnull { 0.0 }
-            _ = @fmt(&io, "  {} s heard, {} frames queued\n", heard, audio::queued{ &sdl, dev })
+            io::print_fmt{ &io, text = @fmt("  {} s heard, {} frames queued\n", heard, audio::queued{ &sdl, dev }) }
             io::flush{ &io }
             last_print = now
         }
@@ -241,7 +241,7 @@ fn play { mut io: Io, mut sdl: sdl::Sdl, mut heap: arena::Arena, bytes: []u8, op
     }
     // Let the queue play out.
     while audio::queued{ &sdl, dev } > 0 { sdl::delay{ &sdl, ms = 10 } }
-    _ = @fmt(&io, "done; underruns {}, stream errors {}\n", dev.underruns, m.errors)
+    io::print_fmt{ &io, text = @fmt("done; underruns {}, stream errors {}\n", dev.underruns, m.errors) }
 }
 
 fn has_path_chars { s: []u8 } -> bool {
@@ -260,7 +260,7 @@ fn load_by_name { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut heap: arena::Ar
     defer res::close{ &fs, &rm }
     let loc = res::find{ rm, name, kind = restype::Type::wav }
     if loc != null {
-        _ = @fmt(&io, "{}: {} {}\n", name, res::source_path{ rm, loc }, res::member_file{ rm, loc })
+        io::print_fmt{ &io, text = @fmt("{}: {} {}\n", name, res::source_path{ rm, loc }, res::member_file{ rm, loc }) }
         return try res::read{ &fs, rm, loc, realloc = arena::alloc, &heap }
     }
     let mut k = 0
@@ -274,7 +274,7 @@ fn load_by_name { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut heap: arena::Ar
         }
         match fs::read_all{ &fs, &heap, realloc = arena::alloc, path } {
             ok{ value } => {
-                _ = @fmt(&io, "{}: {}\n", name, path)
+                io::print_fmt{ &io, text = @fmt("{}: {}\n", name, path) }
                 return value
             }
             err => {}
@@ -357,9 +357,4 @@ fn number { a: []u8 } -> ?f64 {
 fn usage { mut io: Io } -> ?Options {
     io::eprintln{ &io, s = utf8::from_literal{ "usage: sndplay FILE [--wav OUT | --mixed OUT] [--rate HZ] [--volume V] [--pan P] [--pitch P] [--loop] [--orbit R] [--seconds S] [--latency MS] [--feed] [--voices N] [--game DIR]" } }
     return null
-}
-
-namespace cstrings {
-    #write
-    fn put_cstring { mut io: Io, s: cstr } { io::write{ &io, to = io::Stream::out, bytes = c::bytes{ s } } }
 }

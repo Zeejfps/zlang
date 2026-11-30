@@ -1,13 +1,13 @@
 // With an element known only at run time the array is a local, set each time the
 // literal runs.
 
-use std::Io
+use std::{Io, io}
 
 fn show { mut io: Io, pages: []u32 } {
     let mut sum: u32 = 0
     let mut i: usize = 0
     while i < pages.len { sum = sum + pages[i]; i = i + 1 }
-    _ = @fmt(&io, "{} {}\n", pages.len, sum)
+    io::print_fmt{ &io, text = @fmt("{} {}\n", pages.len, sum) }
 }
 
 fn main { mut io: Io } {

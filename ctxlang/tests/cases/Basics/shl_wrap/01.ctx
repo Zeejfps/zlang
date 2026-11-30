@@ -18,29 +18,29 @@ fn main { mut io: Io } {
     io::println_u64{ &io, n = c <<% n }
     io::println_i64{ &io, n = @as(i32, 0x40000001) <<% 1 }
     // Folded in a const as it runs.
-    _ = @fmt(&io, "{} {} {}\n", TOP, LOW, NONE)
+    io::print_fmt{ &io, text = @fmt("{} {} {}\n", TOP, LOW, NONE) }
     // One level with `<<` and `>>`, left to right: below `+`, above `&`.
-    _ = @fmt(&io, "{} {} {} {}\n", a <<% 1 + 1, a <<% 4 >> 4, a <<% 1 & 0xF, 1 | a <<% 7)
+    io::print_fmt{ &io, text = @fmt("{} {} {} {}\n", a <<% 1 + 1, a <<% 4 >> 4, a <<% 1 & 0xF, 1 | a <<% 7) }
     // The count has any integer type, and the result the left operand's.
     let k: u8 = 3
     let wide: u64 = a <<% k
-    _ = @fmt(&io, "{}\n", wide)
+    io::print_fmt{ &io, text = @fmt("{}\n", wide) }
     // A line may start with it.
     let h: u32 = 0xDEADBEEF
     let mixed = h
         <<% 5
-    _ = @fmt(&io, "{}\n", mixed ^ h)
+    io::print_fmt{ &io, text = @fmt("{}\n", mixed ^ h) }
     // A distinct type keeps its type.
     let w: Bits = 0x8001
     let twice: Bits = w <<% 1
-    _ = @fmt(&io, "{}\n", @as(u16, twice))
+    io::print_fmt{ &io, text = @fmt("{}\n", @as(u16, twice)) }
     // An `ifoverflow` covers its operands' arithmetic, and never the shift.
     let x: i32 = 2000000000
-    _ = @fmt(&io, "{} {}\n", (x + x) <<% 1 ifoverflow -1, (x + 1) <<% 4 ifoverflow -1)
+    io::print_fmt{ &io, text = @fmt("{} {}\n", (x + x) <<% 1 ifoverflow -1, (x + 1) <<% 4 ifoverflow -1) }
     // After a `.`, `*` is still a dereference: `p.*%2` is `p.* % 2`.
     let seven: i32 = 7
     let p = &seven
-    _ = @fmt(&io, "{} {}\n", p.*%2, p.* <<% 1)
+    io::print_fmt{ &io, text = @fmt("{} {}\n", p.*%2, p.* <<% 1) }
 }
 
 //# stdout:

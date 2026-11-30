@@ -60,7 +60,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut threads: Threads, args: Args
     let mut work = arena::new{ buf = work_pages }
     let mut keep = arena::new{ buf = keep_pages }
     let names = fs::list{ &fs, heap = &keep, realloc = arena::alloc, path = opts.dir } iferr err{ error } {
-        _ = @fmt(&io, "texcheck: {}: {}\n", opts.dir, error)
+        io::print_fmt{ &io, text = @fmt("texcheck: {}: {}\n", opts.dir, error) }
         io::flush{ &io }
         return 1
     }
@@ -175,7 +175,7 @@ fn check { mut io: Io, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut work:
     w = 0
     while w < WORKERS {
         task::wait{ &threads, task = &tasks[w] } iferr err{ error } {
-            _ = @fmt(&io, "texcheck: {}\n", error)
+            io::print_fmt{ &io, text = @fmt("texcheck: {}\n", error) }
             ok = false
         }
         add_stats{ into = &stats, s = parts[w].stats }
@@ -205,10 +205,10 @@ fn check { mut io: Io, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut work:
     arena::reset{ heap = &work }
     let image = png::Image{ width = @trunc(u32, sheet_w), height = @trunc(u32, sheet_h), rgba = sheet }
     png::save{ &fs, realloc = arena::alloc, heap = &work, path = opts.sheet, image, alpha = false, bottom_up = false } iferr err{ error } {
-        _ = @fmt(&io, "texcheck: {}: {}\n", opts.sheet, error)
+        io::print_fmt{ &io, text = @fmt("texcheck: {}: {}\n", opts.sheet, error) }
         return 1
     }
-    _ = @fmt(&io, "contact sheet: {} ({} textures, every {}th, {}x{})\n", opts.sheet, samples, opts.every, sheet_w, sheet_h)
+    io::print_fmt{ &io, text = @fmt("contact sheet: {} ({} textures, every {}th, {}x{})\n", opts.sheet, samples, opts.every, sheet_w, sheet_h) }
     return if stats.failures == 0 { 0 } else { 1 }
 }
 
@@ -225,7 +225,7 @@ fn check_part { mut fs: Fs, part: *mut Part, first: usize, opts: Options, names:
         let mut notes = utf8::builder(arena::Arena){ realloc = arena::alloc, heap = &part.log }
         check_file{ &fs, work = &part.work, stats = &part.stats, &notes, path, name, is_tpc = texture_kind{ name } == 1, cell, sheet, sheet_w } iferr err{ error } {
             part.stats.failures = part.stats.failures + 1
-            try @fmt(&notes, "FAIL {}: {}\n", name, error)
+            try utf8::push_fmt{ b = &notes, text = @fmt("FAIL {}: {}\n", name, error) }
         }
         let text = utf8::view(arena::Arena){ b = notes }.bytes
         if text.len > 0 {
@@ -361,7 +361,7 @@ fn check_file {
                     stats.alpha_checked = stats.alpha_checked + 1
                     if diff <= 0.02 { stats.alpha_close = stats.alpha_close + 1 }
                     if diff <= 0.005 { stats.alpha_tight = stats.alpha_tight + 1 }
-                    if diff > 0.02 { _ = @fmt(&notes, "note {}: AlphaMean {} but the top level's mean alpha is {}\n", name, t.alpha_mean, mean_alpha{ rgba }) }
+                    if diff > 0.02 { _ = utf8::push_fmt{ b = &notes, text = @fmt("note {}: AlphaMean {} but the top level's mean alpha is {}\n", name, t.alpha_mean, mean_alpha{ rgba }) } }
                 }
                 if cell != null { draw_cell{ sheet, sheet_w, cell, rgba, width = t.width, height = t.height } }
             }
@@ -439,53 +439,53 @@ fn read_texture { mut fs: Fs, mut work: arena::Arena, path: []u8, is_tpc: bool }
 
 fn report { mut io: Io, stats: Stats } {
     let s = stats
-    _ = @fmt(&io, "texcheck: {} files ({} tpc, {} tga), {} failures\n", s.files[0] + s.files[1], s.files[0], s.files[1], s.failures)
-    _ = @fmt(&io, "decoded: {} images, {} levels, {} texels; {} flipbook atlases\n", s.images, s.decoded, s.texels, s.atlases)
-    _ = @fmt(&io, "tpc format: dxt1 {}, dxt5 {}, rgba8 {}, rgb8 {}, grey8 {}   (tpc.md: 5311, 4511, 1495, 207, 12)\n",
-        s.format[0][3], s.format[0][4], s.format[0][2], s.format[0][1], s.format[0][0])
-    _ = @fmt(&io, "tpc kind: plain {}, cube {}, flipbook {}   (tpc.md: 11226, 189, 121)\n", s.kind[0][0], s.kind[0][1], s.kind[0][2])
-    _ = @fmt(&io, "tpc full mip chains: plain {}, cube {}, flipbook frames {}   (tpc.md: 8375 plain, 189 cube; a frame always has one)\n",
-        s.full_chains[0], s.full_chains[1], s.full_chains[2])
+    io::print_fmt{ &io, text = @fmt("texcheck: {} files ({} tpc, {} tga), {} failures\n", s.files[0] + s.files[1], s.files[0], s.files[1], s.failures) }
+    io::print_fmt{ &io, text = @fmt("decoded: {} images, {} levels, {} texels; {} flipbook atlases\n", s.images, s.decoded, s.texels, s.atlases) }
+    io::print_fmt{ &io, text = @fmt("tpc format: dxt1 {}, dxt5 {}, rgba8 {}, rgb8 {}, grey8 {}   (tpc.md: 5311, 4511, 1495, 207, 12)\n",
+        s.format[0][3], s.format[0][4], s.format[0][2], s.format[0][1], s.format[0][0]) }
+    io::print_fmt{ &io, text = @fmt("tpc kind: plain {}, cube {}, flipbook {}   (tpc.md: 11226, 189, 121)\n", s.kind[0][0], s.kind[0][1], s.kind[0][2]) }
+    io::print_fmt{ &io, text = @fmt("tpc full mip chains: plain {}, cube {}, flipbook frames {}   (tpc.md: 8375 plain, 189 cube; a frame always has one)\n",
+        s.full_chains[0], s.full_chains[1], s.full_chains[2]) }
     let kinds = ["plain", "cube", "flipbook"]
     let mut k: usize = 0
     while k < 3 {
-        _ = @fmt(&io, "tpc levels per image, {}:", kinds[k])
+        io::print_fmt{ &io, text = @fmt("tpc levels per image, {}:", kinds[k]) }
         let mut l: usize = 0
         while l < 20 {
-            if s.levels[k][l] > 0 { _ = @fmt(&io, " {}x{}", l, s.levels[k][l]) }
+            if s.levels[k][l] > 0 { io::print_fmt{ &io, text = @fmt(" {}x{}", l, s.levels[k][l]) } }
             l = l + 1
         }
-        _ = @fmt(&io, "\n")
+        io::print_fmt{ &io, text = @fmt("\n") }
         k = k + 1
     }
-    _ = @fmt(&io, "tpc with TXI text after the pixels: {}   (tpc.md: 6180)\n", s.txi[0])
-    _ = @fmt(&io, "tga format: grey8 {}, rgba8 {}   (tga.md: 14 grey, 5588 colour)\n", s.format[1][0], s.format[1][2])
-    _ = @fmt(&io, "tga kind: plain {}, flipbook {}   (tga.md: 14 water flipbooks)\n", s.kind[1][0], s.kind[1][2])
-    _ = @fmt(&io, "tga with a standalone TXI: {}   (tga.md: 5586 lightmaps + 14 water maps)\n", s.txi[1])
-    _ = @fmt(&io, "flipbook grids (numx x numy):")
+    io::print_fmt{ &io, text = @fmt("tpc with TXI text after the pixels: {}   (tpc.md: 6180)\n", s.txi[0]) }
+    io::print_fmt{ &io, text = @fmt("tga format: grey8 {}, rgba8 {}   (tga.md: 14 grey, 5588 colour)\n", s.format[1][0], s.format[1][2]) }
+    io::print_fmt{ &io, text = @fmt("tga kind: plain {}, flipbook {}   (tga.md: 14 water flipbooks)\n", s.kind[1][0], s.kind[1][2]) }
+    io::print_fmt{ &io, text = @fmt("tga with a standalone TXI: {}   (tga.md: 5586 lightmaps + 14 water maps)\n", s.txi[1]) }
+    io::print_fmt{ &io, text = @fmt("flipbook grids (numx x numy):") }
     let mut x: usize = 0
     while x <= 16 {
         let mut y: usize = 0
         while y <= 16 {
-            if s.grids[x][y] > 0 { _ = @fmt(&io, " {}x{} {}", x, y, s.grids[x][y]) }
+            if s.grids[x][y] > 0 { io::print_fmt{ &io, text = @fmt(" {}x{} {}", x, y, s.grids[x][y]) } }
             y = y + 1
         }
         x = x + 1
     }
-    if s.big_grids > 0 { _ = @fmt(&io, " larger {}", s.big_grids) }
-    _ = @fmt(&io, "\n")
+    if s.big_grids > 0 { io::print_fmt{ &io, text = @fmt(" larger {}", s.big_grids) } }
+    io::print_fmt{ &io, text = @fmt("\n") }
     print_sizes{ &io, what = "tpc", sizes = s.sizes[0], odd = s.odd_sizes[0] }
-    _ = @fmt(&io, "   (tpc.md: 64x64 2616, 128x128 2584, 256x256 2219, 32x32 1385, 512x512 1157)\n")
+    io::print_fmt{ &io, text = @fmt("   (tpc.md: 64x64 2616, 128x128 2584, 256x256 2219, 32x32 1385, 512x512 1157)\n") }
     print_sizes{ &io, what = "tga", sizes = s.sizes[1], odd = s.odd_sizes[1] }
-    _ = @fmt(&io, "   (tga.md lightmaps: 64x64 1355, 32x32 1247, 16x16 1122, 128x128 718, 8x8 675)\n")
-    _ = @fmt(&io, "AlphaMean vs decoded top level (tpa, gui, patch): {} checked, {} within 0.02, {} within 0.005   (tpc.md: 4948, 4948, 4847)\n",
-        s.alpha_checked, s.alpha_close, s.alpha_tight)
+    io::print_fmt{ &io, text = @fmt("   (tga.md lightmaps: 64x64 1355, 32x32 1247, 16x16 1122, 128x128 718, 8x8 675)\n") }
+    io::print_fmt{ &io, text = @fmt("AlphaMean vs decoded top level (tpa, gui, patch): {} checked, {} within 0.02, {} within 0.005   (tpc.md: 4948, 4948, 4847)\n",
+        s.alpha_checked, s.alpha_close, s.alpha_tight) }
 }
 
 // The commonest sizes, most first.
 fn print_sizes { mut io: Io, what: []u8, sizes: [16][16]u32, odd: u32 } {
     let mut left = sizes
-    _ = @fmt(&io, "{} sizes:", what)
+    io::print_fmt{ &io, text = @fmt("{} sizes:", what) }
     let mut shown = 0
     while shown < 12 {
         let mut best: u32 = 0
@@ -505,12 +505,12 @@ fn print_sizes { mut io: Io, what: []u8, sizes: [16][16]u32, odd: u32 } {
             w = w + 1
         }
         if best == 0 { break }
-        _ = @fmt(&io, " {}x{} {}", @as(u32, 1) << bw, @as(u32, 1) << bh, best)
+        io::print_fmt{ &io, text = @fmt(" {}x{} {}", @as(u32, 1) << bw, @as(u32, 1) << bh, best) }
         left[bw][bh] = 0
         shown = shown + 1
     }
-    if odd > 0 { _ = @fmt(&io, "; not powers of two {}", odd) }
-    _ = @fmt(&io, "\n")
+    if odd > 0 { io::print_fmt{ &io, text = @fmt("; not powers of two {}", odd) } }
+    io::print_fmt{ &io, text = @fmt("\n") }
 }
 
 // Whether the AlphaMean check applies: tpa, gui and patch.erf, whose header float belongs to their
@@ -592,7 +592,7 @@ fn write_pngs { mut io: Io, mut fs: Fs, mut work: arena::Arena, opts: Options, n
             let want = args[i + 1]
             arena::reset{ heap = &work }
             write_png{ &io, &fs, &work, dir = opts.dir, names, want, normal = opts.normal } iferr err{ error } {
-                _ = @fmt(&io, "texcheck: {}: {}\n", want, error)
+                io::print_fmt{ &io, text = @fmt("texcheck: {}: {}\n", want, error) }
                 status = 1
             }
             i = i + 1
@@ -611,9 +611,9 @@ fn write_png { mut io: Io, mut fs: Fs, mut work: arena::Arena, dir: []u8, names:
     let path = try join{ realloc = arena::alloc, heap = &work, dir, name }
     let mut t = (try read_texture{ &fs, &work, path, is_tpc = texture_kind{ name } == 1 }).t
     if normal > 0.0 and t.format == tex::Format::grey8 { t = try tex::height_to_normal{ realloc = arena::alloc, heap = &work, t, scale = normal } }
-    _ = @fmt(&io, "{}: {} {}, {}x{}, {} levels, {} images, grid {}x{}, {} bytes of TXI, AlphaMean {}\n",
+    io::print_fmt{ &io, text = @fmt("{}: {} {}, {}x{}, {} levels, {} images, grid {}x{}, {} bytes of TXI, AlphaMean {}\n",
         name, format_name{ f = t.format }, kind_name{ k = t.kind }, t.width, t.height, t.levels, t.images,
-        t.frames_x, t.frames_y, t.txi.len, t.alpha_mean)
+        t.frames_x, t.frames_y, t.txi.len, t.alpha_mean) }
     let mut width: usize = 0
     let mut height: usize = 0
     let mut rgba: []u8
@@ -646,7 +646,7 @@ fn write_png { mut io: Io, mut fs: Fs, mut work: arena::Arena, dir: []u8, names:
         image = png::Image{ width = @trunc(u32, width), height = @trunc(u32, height), rgba = flat },
         alpha = false, bottom_up,
     }
-    _ = @fmt(&io, "wrote {} ({}x{})\n", out, width, height)
+    io::print_fmt{ &io, text = @fmt("wrote {} ({}x{})\n", out, width, height) }
 }
 
 // The first texture file whose stem, or resref after the container's `__`, is `want`.
@@ -821,7 +821,7 @@ fn fuzz { mut io: Io, mut fs: Fs, mut work: arena::Arena, opts: Options, names: 
         arena::reset{ heap = &work }
         let path = join{ realloc = arena::alloc, heap = &work, dir = opts.dir, name } iferr { return 1 }
         let bytes = fs::read_all{ &fs, heap = &work, realloc = arena::alloc, path } iferr err{ error } {
-            _ = @fmt(&io, "texcheck: {}: {}\n", name, error)
+            io::print_fmt{ &io, text = @fmt("texcheck: {}: {}\n", name, error) }
             return 1
         }
         let copy = alloc::make(u8, arena::Arena){ realloc = arena::alloc, heap = &work, count = bytes.len } iferr { return 1 }
@@ -858,8 +858,8 @@ fn fuzz { mut io: Io, mut fs: Fs, mut work: arena::Arena, opts: Options, names: 
             v = v + 1
         }
     }
-    _ = @fmt(&io, "fuzz: {} files, {} damaged copies: {} read and decoded, {} rejected with an error, no panics\n",
-        files, accepted + rejected, accepted, rejected)
+    io::print_fmt{ &io, text = @fmt("fuzz: {} files, {} damaged copies: {} read and decoded, {} rejected with an error, no panics\n",
+        files, accepted + rejected, accepted, rejected) }
     return 0
 }
 
@@ -991,37 +991,4 @@ fn parse_args { mut io: Io, args: Args } -> ?Options {
 fn usage { mut io: Io } -> ?Options {
     io::eprintln{ &io, s = utf8::from_literal{ "usage: texcheck [DIR] [--sheet OUT.png] [--every N] | [DIR] [--normal SCALE] --png NAME [--png NAME ...] | [DIR] --fuzz N" } }
     return null
-}
-
-// ---- @fmt into standard output: each hole's type has a writer here (spec §13, Formatting)
-
-namespace out {
-    #write
-    fn put_text { mut io: Io, s: strlit } { io::write{ &io, to = io::Stream::out, bytes = s.bytes } }
-    #write
-    fn put_string { mut io: Io, s: utf8::String } { io::print{ &io, s } }
-    #write
-    fn put_bytes { mut io: Io, b: []u8 } { io::write{ &io, to = io::Stream::out, bytes = b } }
-    #write
-    fn put_mut_bytes { mut io: Io, b: []mut u8 } { io::write{ &io, to = io::Stream::out, bytes = b } }
-    #write
-    fn put_bool { mut io: Io, b: bool } { io::print_bool{ &io, n = b } }
-    #write
-    fn put_i32 { mut io: Io, n: i32 } { io::print_i64{ &io, n } }
-    #write
-    fn put_i64 { mut io: Io, n: i64 } { io::print_i64{ &io, n } }
-    #write
-    fn put_u8 { mut io: Io, n: u8 } { io::print_u64{ &io, n } }
-    #write
-    fn put_u16 { mut io: Io, n: u16 } { io::print_u64{ &io, n } }
-    #write
-    fn put_u32 { mut io: Io, n: u32 } { io::print_u64{ &io, n } }
-    #write
-    fn put_u64 { mut io: Io, n: u64 } { io::print_u64{ &io, n } }
-    #write
-    fn put_usize { mut io: Io, n: usize } { io::print_u64{ &io, n } }
-    #write
-    fn put_f32 { mut io: Io, n: f32 } { io::print_f32{ &io, n } }
-    #write
-    fn put_f64 { mut io: Io, n: f64 } { io::print_f64{ &io, n } }
 }

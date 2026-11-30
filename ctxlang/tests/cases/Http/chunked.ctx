@@ -4,7 +4,7 @@
 // digits in either case, extensions are ignored, trailers are checked and dropped, and a bare
 // LF ends a line. The encoder's pieces make a body the decoder reads back.
 
-use std::{Io, http, slice}
+use std::{Io, http, slice, io}
 
 // Feeds `input` to the decoder, appending the body to out[..n]: how much it used.
 fn feed { mut chunked: http::Chunked, input: []u8, mut out: [512]u8, mut n: usize } -> !usize {
@@ -56,10 +56,10 @@ fn show { mut io: Io, input: []u8 } {
     }
     if r is ok { r = used }
     if not same{ a = r0, b = r, x = first[..first_n], y = out[..n] } or (c.state is done) != (c0.state is done) { agree = false }
-    _ = @fmt(&io, "{}", if agree { "" } else { "SPLITS DISAGREE: " })
+    io::print_fmt{ &io, text = @fmt("{}", if agree { "" } else { "SPLITS DISAGREE: " }) }
     match r0 {
-        ok{ value } => { _ = @fmt(&io, "body \"{}\", used {} of {}, done {}\n", first[..first_n], value, input.len, c0.state is done) }
-        http::malformed{ at } => { _ = @fmt(&io, "malformed at {}\n", at) }
+        ok{ value } => { io::print_fmt{ &io, text = @fmt("body \"{}\", used {} of {}, done {}\n", first[..first_n], value, input.len, c0.state is done) } }
+        http::malformed{ at } => { io::print_fmt{ &io, text = @fmt("malformed at {}\n", at) } }
     }
 }
 
@@ -104,13 +104,13 @@ fn main { mut io: Io } {
     long[1] = ';'
     let mut c = http::Chunked{ .. }
     if http::decode{ chunked = &c, input = long[..5000] } is http::malformed{ at } {
-        _ = @fmt(&io, "a long extension: malformed at {}\n", at)
+        io::print_fmt{ &io, text = @fmt("a long extension: malformed at {}\n", at) }
     }
     c = http::Chunked{ .. }
     let head = "0\r\nX: "
     slice::copy(u8){ dst = long[..head.len], src = head }
     if http::decode{ chunked = &c, input = long[..] } is http::malformed{ at } {
-        _ = @fmt(&io, "long trailers: malformed at {}\n", at)
+        io::print_fmt{ &io, text = @fmt("long trailers: malformed at {}\n", at) }
     }
 
     // The encoder's pieces.
@@ -118,7 +118,7 @@ fn main { mut io: Io } {
     let sizes: [6]u64 = [1, 15, 16, 255, 4096, 18446744073709551615]
     for size in sizes {
         let n = http::write_chunk_head{ into = line[..], size }
-        _ = @fmt(&io, "{} -> \"{}\"\n", size, line[..n - 2])
+        io::print_fmt{ &io, text = @fmt("{} -> \"{}\"\n", size, line[..n - 2]) }
     }
     let text = "a body sent in pieces of every size"
     let mut body: [512]u8

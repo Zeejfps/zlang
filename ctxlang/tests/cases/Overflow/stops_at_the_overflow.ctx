@@ -1,6 +1,6 @@
 // The first tick has run when the * overflows; the second doesn't.
 
-use std::Io
+use std::{Io, io}
 
 fn tick { mut n: i32 } -> i32 {
     n = n + 1
@@ -10,9 +10,9 @@ fn tick { mut n: i32 } -> i32 {
 fn main { mut io: Io } {
     let mut n: i32 = 0
     let r = tick{ &n } * 1000000000 + tick{ &n } ifoverflow -1
-    _ = @fmt(&io, "{} {}\n", r, n)
+    io::print_fmt{ &io, text = @fmt("{} {}\n", r, n) }
     let s = tick{ &n } * 2 + tick{ &n } ifoverflow -1
-    _ = @fmt(&io, "{} {}\n", s, n)
+    io::print_fmt{ &io, text = @fmt("{} {}\n", s, n) }
 }
 
 //# stdout:

@@ -1,5 +1,5 @@
 
-use std::{Args, Fs, Io, Proc, fs, proc, slice}
+use std::{Args, Fs, Io, Proc, fs, proc, slice, io}
 
 fn stdio_of { name: []u8, file: fs::File } -> proc::Stdio {
     if slice::eq_bytes{ a = name, b = "ignore" } { return proc::Stdio::ignore }
@@ -18,7 +18,7 @@ fn drain { mut io: Io, mut proc: Proc, pipe: ?proc::Pipe, name: []u8 } -> bool {
         if k == 0 { break }
         n = n + k
     }
-    _ = @fmt(&io, "{} pipe: {}\n", name, got[..n])
+    io::print_fmt{ &io, text = @fmt("{} pipe: {}\n", name, got[..n]) }
     return true
 }
 
@@ -44,6 +44,6 @@ fn main { mut io: Io, mut fs: Fs, mut proc: Proc, args: Args } -> i32 {
     _ = fs::close{ &fs, file = input }
     _ = fs::close{ &fs, file = output }
     _ = fs::close{ &fs, file = error }
-    _ = @fmt(&io, "exit {}\n", code)
+    io::print_fmt{ &io, text = @fmt("exit {}\n", code) }
     return 0
 }

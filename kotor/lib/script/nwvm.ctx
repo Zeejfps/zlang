@@ -10,7 +10,7 @@
 // says what happened, where (script and file offset) and in which routine, and describe() puts
 // it in words.
 
-use std::{alloc, ascii, fmt, slice, utf8}
+use std::{alloc, ascii, fmt, slice}
 
 namespace nwvm {
     // ---- values
@@ -1665,37 +1665,20 @@ namespace nwvm {
 
     // ---- faults in words
 
-    // A fixed buffer that @fmt writes into, dropping what doesn't fit.
+    // A fixed buffer that @fmt writes into (text_fmt), dropping what doesn't fit.
     struct Text { buf: []mut u8, len: usize }
 
-    #write
-    fn text_bytes { mut t: Text, s: []u8 } {
+    // Bytes into t, as many as fit: text_fmt's put, which never fails.
+    fn text_bytes { mut t: Text, bytes: []u8 } -> error()! {
         let room = t.buf.len - t.len
-        let n = @min(s.len, room)
-        slice::copy(u8){ dst = t.buf[t.len..t.len + n], src = s[..n] }
+        let n = @min(bytes.len, room)
+        slice::copy(u8){ dst = t.buf[t.len..t.len + n], src = bytes[..n] }
         t.len = t.len + n
     }
 
-    #write
-    fn text_literal { mut t: Text, s: strlit } { text_bytes{ &t, s = s.bytes } }
-
-    #write
-    fn text_i64 { mut t: Text, n: i64 } {
-        let mut buf: [24]u8
-        text_bytes{ &t, s = utf8::fmt_i64{ n, into = buf[..] }.bytes }
-    }
-
-    #write
-    fn text_i32 { mut t: Text, n: i32 } { text_i64{ &t, n } }
-
-    #write
-    fn text_u32 { mut t: Text, n: u32 } { text_i64{ &t, n } }
-
-    // A hole with a spec, as `{:08x}`.
-    #write
-    fn text_spec_uint { mut t: Text, v: fmt::Uint } {
-        let mut buf: [fmt::LONGEST]u8
-        text_bytes{ &t, s = fmt::format_uint{ v, into = buf[..] } }
+    // An @fmt's text into t (spec §13, Formatting).
+    fn text_fmt { mut t: Text, text: fmt::Writer(error()) } {
+        _ = text{ put = text_bytes{ &t, _ } }
     }
 
     // A cell type's name.
@@ -1768,26 +1751,26 @@ namespace nwvm {
     // wrong type: wanted float, found string".
     fn describe { f: Fault, into: []mut u8 } -> []u8 {
         let mut t = Text{ buf = into, len = 0 }
-        _ = @fmt(&t, "{}", f.script)
+        text_fmt{ &t, text = @fmt("{}", f.script) }
         if f.op != 0 {
             let name = ncs::op_name{ op = f.op }
             let suffix: []u8 = if f.op == ncs::STORE_STATE { "" } else { ncs::type_suffix{ ty = f.ty } ifnull { "?" } }
-            _ = @fmt(&t, " @ {:08x} {}{}", f.offset, name, suffix)
+            text_fmt{ &t, text = @fmt(" @ {:08x} {}{}", f.offset, name, suffix) }
         }
         if f.routine >= 0 {
             let r = @as(usize, f.routine)
             let routine_name: []u8 = if r < nwscript::ROUTINES.len { nwscript::ROUTINES[r].name } else { "?" }
-            _ = @fmt(&t, " {} {} ({})", f.routine, f.argc, routine_name)
+            text_fmt{ &t, text = @fmt(" {} {} ({})", f.routine, f.argc, routine_name) }
         }
-        _ = @fmt(&t, ": {}", kind_name{ kind = f.kind })
+        text_fmt{ &t, text = @fmt(": {}", kind_name{ kind = f.kind }) }
         if f.kind == FaultKind::wrong_type {
-            _ = @fmt(&t, ": wanted {}, found {}", type_name{ tag = f.want }, type_name{ tag = f.found })
+            text_fmt{ &t, text = @fmt(": wanted {}, found {}", type_name{ tag = f.want }, type_name{ tag = f.found }) }
         } else if f.kind == FaultKind::not_comparable {
-            _ = @fmt(&t, ": {} and {}", type_name{ tag = f.want }, type_name{ tag = f.found })
+            text_fmt{ &t, text = @fmt(": {} and {}", type_name{ tag = f.want }, type_name{ tag = f.found }) }
         } else if f.kind == FaultKind::unbalanced {
-            _ = @fmt(&t, ": {} cells left", f.cells)
+            text_fmt{ &t, text = @fmt(": {} cells left", f.cells) }
         }
-        if f.why.len > 0 { _ = @fmt(&t, ": {}", f.why) }
+        if f.why.len > 0 { text_fmt{ &t, text = @fmt(": {}", f.why) } }
         return t.buf[..t.len]
     }
 }

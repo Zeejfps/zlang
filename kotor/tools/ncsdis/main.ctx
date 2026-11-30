@@ -17,7 +17,7 @@
 // if it doesn't decode. tools/py/ncsdis_corpus.py writes the same through ncsdis.py, so the two
 // files compare with cmp.
 
-use std::{Args, Fs, Io, Mem, alloc, arena, fs, heap, io, list, mem, slice, utf8}
+use std::{Args, Fs, Io, Mem, alloc, arena, fs, heap, io, list, mem, slice, utf8, fmt}
 
 type Text = utf8::Builder(arena::Arena)
 type Instrs = list::List(ncs::Raw, arena::Arena)
@@ -145,11 +145,11 @@ fn complain { mut io: Io, path: []u8, what: []u8 } -> i32 {
 
 fn corpus { mut io: Io, mut fs: Fs, mut keep: arena::Arena, mut work: arena::Arena, opts: Options } -> i32 {
     let names = fs::list{ &fs, heap = &keep, realloc = arena::alloc, path = opts.dir } iferr err{ error } {
-        _ = @fmt(&io, "ncsdis: {}: {}\n", opts.dir, error)
+        io::print_fmt{ &io, text = @fmt("ncsdis: {}: {}\n", opts.dir, error) }
         return 1
     }
     let file = fs::open{ &fs, path = opts.out, mode = fs::Mode::write } iferr err{ error } {
-        _ = @fmt(&io, "ncsdis: {}: {}\n", opts.out, error)
+        io::print_fmt{ &io, text = @fmt("ncsdis: {}: {}\n", opts.out, error) }
         return 1
     }
     defer _ = fs::close{ &fs, file }
@@ -164,7 +164,7 @@ fn corpus { mut io: Io, mut fs: Fs, mut keep: arena::Arena, mut work: arena::Are
         arena::reset{ heap = &work }
         let mut t = utf8::builder{ realloc = arena::alloc, heap = &work }
         let got = entry{ &fs, &work, &t, dir = opts.dir, name } iferr err{ error } {
-            _ = @fmt(&io, "ncsdis: {}: {}\n", name, error)
+            io::print_fmt{ &io, text = @fmt("ncsdis: {}: {}\n", name, error) }
             return 1
         }
         files = files + 1
@@ -174,12 +174,12 @@ fn corpus { mut io: Io, mut fs: Fs, mut keep: arena::Arena, mut work: arena::Are
             flagged = flagged + 1
         }
         _ = fs::write{ &fs, file, bytes = text{ t } } iferr err{ error } {
-            _ = @fmt(&io, "ncsdis: {}: {}\n", opts.out, error)
+            io::print_fmt{ &io, text = @fmt("ncsdis: {}: {}\n", opts.out, error) }
             return 1
         }
     }
-    _ = @fmt(&io, "ncsdis: {} files, {} didn't decode, {} with target errors; written to {}\n",
-        files, bad, flagged, opts.out)
+    io::print_fmt{ &io, text = @fmt("ncsdis: {} files, {} didn't decode, {} with target errors; written to {}\n",
+        files, bad, flagged, opts.out) }
     if bad > 0 or flagged > 0 { return 1 }
     return 0
 }
@@ -188,12 +188,12 @@ fn corpus { mut io: Io, mut fs: Fs, mut keep: arena::Arena, mut work: arena::Are
 // didn't decode.
 fn entry { mut fs: Fs, mut work: arena::Arena, mut t: Text, dir: []u8, name: []u8 } -> !?u32 {
     let mut path = utf8::builder{ realloc = arena::alloc, heap = &work }
-    try @fmt(&path, "{}/{}", dir, name)
+    try utf8::push_fmt{ b = &path, text = @fmt("{}/{}", dir, name) }
     let data = try fs::read_all{ &fs, heap = &work, realloc = arena::alloc, path = text{ t = path } }
-    try @fmt(&t, "=== {}\n", name)
+    try utf8::push_fmt{ b = &t, text = @fmt("=== {}\n", name) }
     let mut why = utf8::builder{ realloc = arena::alloc, heap = &work }
     let got = try disassemble{ &t, &why, heap = &work, data, names = true, raw = false }
-    if got == null { try @fmt(&t, "{}: {}\n", name, text{ t = why }) }
+    if got == null { try utf8::push_fmt{ b = &t, text = @fmt("{}: {}\n", name, text{ t = why }) } }
     return got
 }
 
@@ -238,14 +238,14 @@ fn disassemble { mut t: Text, mut why: Text, mut heap: arena::Arena, data: []u8,
         k = k + 1
     }
 
-    try @fmt(&t, "; NCS V1.0, {} bytes, {} instructions\n", data.len, items.len)
+    try utf8::push_fmt{ b = &t, text = @fmt("; NCS V1.0, {} bytes, {} instructions\n", data.len, items.len) }
     k = 0
     while k < items.len {
         let i = items[k]
         let kind = kinds[i.at]
         if kind != NO_LABEL {
             try write_label{ &t, kind, target = i.at }
-            try put{ &t, b = ":\n" }
+            try put{ &t, bytes = ":\n" }
         }
         try write_instr{ &t, data, i, items, kinds, names, raw }
         k = k + 1
@@ -268,107 +268,107 @@ fn decode_all { data: []u8, mut instrs: Instrs, mut at: u32 } -> ! {
 // ncsdis.py's NcsError text for a decode error.
 fn write_problem { mut t: Text, error: error, data: []u8, at: u32 } -> ! {
     match error {
-        ncs::too_short{ size } => { try @fmt(&t, "file is {} bytes, shorter than the 13-byte header", size) }
+        ncs::too_short{ size } => { try utf8::push_fmt{ b = &t, text = @fmt("file is {} bytes, shorter than the 13-byte header", size) } }
         ncs::bad_magic => {
-            try put{ &t, b = "bad magic " }
+            try put{ &t, bytes = "bad magic " }
             try write_repr{ &t, s = data[..8], bytes = true }
         }
         ncs::bad_marker{ byte } => {
-            try put{ &t, b = "byte 8 is 0x" }
+            try put{ &t, bytes = "byte 8 is 0x" }
             try put_hex{ &t, n = byte, digits = 2 }
-            try put{ &t, b = ", not 0x42" }
+            try put{ &t, bytes = ", not 0x42" }
         }
-        ncs::bad_size{ said, size } => { try @fmt(&t, "header says {} bytes, file is {}", said, size) }
+        ncs::bad_size{ said, size } => { try utf8::push_fmt{ b = &t, text = @fmt("header says {} bytes, file is {}", said, size) } }
         ncs::no_header => {
             try put_hex{ &t, n = at, digits = 8 }
-            try put{ &t, b = ": instruction header runs off the end" }
+            try put{ &t, bytes = ": instruction header runs off the end" }
         }
         ncs::unknown_opcode{ op } => {
             try put_hex{ &t, n = at, digits = 8 }
-            try put{ &t, b = ": unknown opcode 0x" }
+            try put{ &t, bytes = ": unknown opcode 0x" }
             try put_hex{ &t, n = op, digits = 2 }
         }
         ncs::bad_type{ op, ty } => {
             try put_hex{ &t, n = at, digits = 8 }
-            try @fmt(&t, ": {} with unexpected type byte 0x", ncs::op_name{ op })
+            try utf8::push_fmt{ b = &t, text = @fmt(": {} with unexpected type byte 0x", ncs::op_name{ op }) }
             try put_hex{ &t, n = ty, digits = 2 }
         }
         ncs::truncated{ op } => {
             try put_hex{ &t, n = at, digits = 8 }
-            try @fmt(&t, ": {} operands run off the end", ncs::op_name{ op })
+            try utf8::push_fmt{ b = &t, text = @fmt(": {} operands run off the end", ncs::op_name{ op }) }
         }
-        else => { try @fmt(&t, "{}", error) }
+        else => { try utf8::push_fmt{ b = &t, text = @fmt("{}", error) } }
     }
 }
 
 // One instruction's line: `{offset:08x}  {mnemonic:<16} {args}` without trailing spaces, after
 // its bytes with -x.
 fn write_instr { mut t: Text, data: []u8, i: ncs::Raw, items: []ncs::Raw, kinds: []u8, names: bool, raw: bool } -> ! {
-    try put{ &t, b = "    " }
+    try put{ &t, bytes = "    " }
     if raw {
         let start = t.bytes.len
         let mut k: u32 = 0
         while k < i.size {
-            if k > 0 { try put{ &t, b = " " } }
+            if k > 0 { try put{ &t, bytes = " " } }
             try put_hex{ &t, n = data[i.at + k], digits = 2 }
             k = k + 1
         }
         try pad{ &t, to = start + 30 }
-        try put{ &t, b = " " }
+        try put{ &t, bytes = " " }
     }
     let line = t.bytes.len
     try put_hex{ &t, n = i.at, digits = 8 }
-    try put{ &t, b = "  " }
+    try put{ &t, bytes = "  " }
     let m = t.bytes.len
-    try put{ &t, b = ncs::op_name{ op = i.op } }
+    try put{ &t, bytes = ncs::op_name{ op = i.op } }
     if i.op != ncs::STORE_STATE {                   // its type byte is the resume offset
         let suffix = ncs::type_suffix{ ty = i.ty }
         if suffix == null {
-            try put{ &t, b = "?" }
+            try put{ &t, bytes = "?" }
             try put_hex{ &t, n = i.ty, digits = 2 }
         } else {
-            try put{ &t, b = suffix }
+            try put{ &t, bytes = suffix }
         }
     }
     try pad{ &t, to = m + 16 }
-    try put{ &t, b = " " }
+    try put{ &t, bytes = " " }
     try write_args{ &t, i, items, kinds, names }
     while t.bytes.len > line and t.bytes.items[t.bytes.len - 1] == ' ' {
         t.bytes.len = t.bytes.len - 1
     }
-    try put{ &t, b = "\n" }
+    try put{ &t, bytes = "\n" }
 }
 
 fn write_args { mut t: Text, i: ncs::Raw, items: []ncs::Raw, kinds: []u8, names: bool } -> ! {
     let op = i.op
     let start = t.bytes.len
     if ncs::is_jump{ op } {
-        if i.a >= 0 { try put{ &t, b = "+" } }
-        try @fmt(&t, "{}", i.a)
+        if i.a >= 0 { try put{ &t, bytes = "+" } }
+        try utf8::push_fmt{ b = &t, text = @fmt("{}", i.a) }
         try pad{ &t, to = start + 10 }
-        try put{ &t, b = "; -> " }
+        try put{ &t, bytes = "; -> " }
         let target = jump_target{ i }
         return write_label{ &t, kind = label_of{ kinds, items, target }, target }
     }
     if op == ncs::CONST and i.ty == ncs::T_STRING { return write_repr{ &t, s = i.text, bytes = false } }
     if op == ncs::CONST and i.ty == ncs::T_FLOAT { return utf8::push_f64{ b = &t, n = i.f } }
     if op == ncs::ACTION {
-        try @fmt(&t, "{} {}", i.a, i.b)
+        try utf8::push_fmt{ b = &t, text = @fmt("{} {}", i.a, i.b) }
         if not names or i.a >= @as(i32, nwscript::COUNT) { return }
         try pad{ &t, to = start + 10 }
-        try put{ &t, b = "; " }
-        return put{ &t, b = nwscript::ROUTINES[@as(usize, i.a)].name }
+        try put{ &t, bytes = "; " }
+        return put{ &t, bytes = nwscript::ROUTINES[@as(usize, i.a)].name }
     }
     if op == ncs::STORE_STATE {
-        try @fmt(&t, "{} {}", i.a, i.b)
+        try utf8::push_fmt{ b = &t, text = @fmt("{} {}", i.a, i.b) }
         try pad{ &t, to = start + 10 }
-        try put{ &t, b = "; resume at " }
+        try put{ &t, bytes = "; resume at " }
         return write_hex8{ &t, v = resume_point{ i } }
     }
     let n = arg_count{ op, ty = i.ty }
-    if n >= 1 { try @fmt(&t, "{}", i.a) }
-    if n >= 2 { try @fmt(&t, " {}", i.b) }
-    if n >= 3 { try @fmt(&t, " {}", i.c) }
+    if n >= 1 { try utf8::push_fmt{ b = &t, text = @fmt("{}", i.a) } }
+    if n >= 2 { try utf8::push_fmt{ b = &t, text = @fmt(" {}", i.b) } }
+    if n >= 3 { try utf8::push_fmt{ b = &t, text = @fmt(" {}", i.c) } }
 }
 
 // How many of a, b and c an instruction other than a jump, ACTION, STORE_STATE, CONSTF or CONSTS
@@ -392,27 +392,27 @@ fn write_target_errors { mut t: Text, items: []ncs::Raw, starts: []u8 } -> !u32 
         if ncs::is_jump{ op = i.op } {
             let target = jump_target{ i }
             if not is_start{ starts, target } {
-                try put{ &t, b = "; ERROR " }
+                try put{ &t, bytes = "; ERROR " }
                 try put_hex{ &t, n = i.at, digits = 8 }
-                try @fmt(&t, ": {} target ", ncs::op_name{ op = i.op })
+                try utf8::push_fmt{ b = &t, text = @fmt(": {} target ", ncs::op_name{ op = i.op }) }
                 try write_hex8{ &t, v = target }
-                try put{ &t, b = " is not an instruction start\n" }
+                try put{ &t, bytes = " is not an instruction start\n" }
                 n = n + 1
             }
         } else if i.op == ncs::STORE_STATE {
             let target = resume_point{ i }
             if not is_start{ starts, target } {
-                try put{ &t, b = "; ERROR " }
+                try put{ &t, bytes = "; ERROR " }
                 try put_hex{ &t, n = i.at, digits = 8 }
-                try put{ &t, b = ": STORE_STATE resume point " }
+                try put{ &t, bytes = ": STORE_STATE resume point " }
                 try write_hex8{ &t, v = target }
-                try put{ &t, b = " is not an instruction start\n" }
+                try put{ &t, bytes = " is not an instruction start\n" }
                 n = n + 1
             }
             if k + 1 >= items.len or items[k + 1].op != ncs::JMP {
-                try put{ &t, b = "; ERROR " }
+                try put{ &t, bytes = "; ERROR " }
                 try put_hex{ &t, n = i.at, digits = 8 }
-                try put{ &t, b = ": STORE_STATE not followed by JMP\n" }
+                try put{ &t, bytes = ": STORE_STATE not followed by JMP\n" }
                 n = n + 1
             }
         }
@@ -471,11 +471,11 @@ fn label_of { kinds: []u8, items: []ncs::Raw, target: i64 } -> u8 {
 
 fn write_label { mut t: Text, kind: u8, target: i64 } -> ! {
     if kind == SUB {
-        try put{ &t, b = "sub_" }
+        try put{ &t, bytes = "sub_" }
     } else if kind == DEFERRED {
-        try put{ &t, b = "deferred_" }
+        try put{ &t, bytes = "deferred_" }
     } else {
-        try put{ &t, b = "loc_" }
+        try put{ &t, bytes = "loc_" }
     }
     try write_hex8{ &t, v = target }
 }
@@ -485,7 +485,7 @@ fn write_label { mut t: Text, kind: u8, target: i64 } -> ! {
 // `{v:08x}`: at least 8 characters, a negative number's `-` among them.
 fn write_hex8 { mut t: Text, v: i64 } -> ! {
     if v < 0 {
-        try put{ &t, b = "-" }
+        try put{ &t, bytes = "-" }
         return put_hex{ &t, n = @as(u64, -v), digits = 7 }
     }
     try put_hex{ &t, n = @as(u64, v), digits = 8 }
@@ -497,10 +497,10 @@ fn put_hex { mut t: Text, n: u64, digits: usize } -> ! {
     let s = utf8::fmt_hex{ n, into = buf[..] }
     let mut k = s.bytes.len
     while k < digits {
-        try put{ &t, b = "0" }
+        try put{ &t, bytes = "0" }
         k = k + 1
     }
-    try put{ &t, b = s.bytes }
+    try put{ &t, bytes = s.bytes }
 }
 
 // Python's repr() of `s`: of the bytes if `bytes` (b'...'), or else of the text they are as
@@ -508,7 +508,7 @@ fn put_hex { mut t: Text, n: u64, digits: usize } -> ! {
 fn write_repr { mut t: Text, s: []u8, bytes: bool } -> ! {
     let mut q: u8 = '\''
     if has{ s, c = '\'' } and not has{ s, c = '"' } { q = '"' }
-    if bytes { try put{ &t, b = "b" } }
+    if bytes { try put{ &t, bytes = "b" } }
     try put_byte{ &t, c = q }
     let mut k: usize = 0
     while k < s.len {
@@ -518,14 +518,14 @@ fn write_repr { mut t: Text, s: []u8, bytes: bool } -> ! {
             try put_byte{ &t, c = '\\' }
             try put_byte{ &t, c }
         } else if c == '\t' {
-            try put{ &t, b = "\\t" }
+            try put{ &t, bytes = "\\t" }
         } else if c == '\n' {
-            try put{ &t, b = "\\n" }
+            try put{ &t, bytes = "\\n" }
         } else if c == '\r' {
-            try put{ &t, b = "\\r" }
+            try put{ &t, bytes = "\\r" }
         } else if c < 0x20 or c == 0x7f or (c >= 0x80 and (bytes or c <= 0xa0 or c == 0xad)) {
             // Unprintable: C0 and C1 controls, and as text no-break space and soft hyphen too.
-            try put{ &t, b = "\\x" }
+            try put{ &t, bytes = "\\x" }
             try put_hex{ &t, n = c, digits = 2 }
         } else if c >= 0x80 {
             try put_byte{ &t, c = 0xc0 | (c >> 6) }
@@ -557,27 +557,19 @@ fn text { t: Text } -> []u8 {
     return list::items{ list = t.bytes }
 }
 
-// Bytes as they are, for @fmt holes of type []u8 (std has writers only for String and strlit).
-#write
-fn put { mut t: Text, b: []u8 } -> ! {
-    try list::reserve{ list = &t.bytes, extra = b.len }
-    slice::copy(u8){ dst = t.bytes.items[t.bytes.len..t.bytes.len + b.len], src = b }
-    t.bytes.len = t.bytes.len + b.len
+// Bytes as they are: the put of put_fmt.
+fn put { mut t: Text, bytes: []u8 } -> ! {
+    try list::reserve{ list = &t.bytes, extra = bytes.len }
+    slice::copy(u8){ dst = t.bytes.items[t.bytes.len..t.bytes.len + bytes.len], src = bytes }
+    t.bytes.len = t.bytes.len + bytes.len
+}
+
+// An @fmt's text into t, its bytes as they are (spec §13, Formatting).
+fn put_fmt { mut t: Text, text: fmt::Writer(alloc::Error) } -> alloc::Error! {
+    return text{ put = put{ &t, _ }, .. }
 }
 
 fn put_byte { mut t: Text, c: u8 } -> ! {
     try list::push{ list = &t.bytes, item = c }
 }
 
-// ---- @fmt into standard output, for the corpus run's messages
-
-#write
-fn out_text { mut io: Io, s: strlit } { io::write{ &io, to = io::Stream::out, bytes = s.bytes } }
-#write
-fn out_bytes { mut io: Io, b: []u8 } { io::write{ &io, to = io::Stream::out, bytes = b } }
-#write
-fn out_u32 { mut io: Io, n: u32 } { io::print_u64{ &io, n } }
-#write
-fn out_i64 { mut io: Io, n: i64 } { io::print_i64{ &io, n } }
-#write
-fn out_usize { mut io: Io, n: usize } { io::print_u64{ &io, n } }

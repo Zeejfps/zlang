@@ -16,6 +16,10 @@ namespace std {
         // The allocator returned null: what every typed allocation fails with.
         error out_of_memory
 
+        // The set of everything that allocates and fails only for want of memory, such as a
+        // Builder's pushes (utf8::push_fmt).
+        type Error = error(out_of_memory)
+
         // Typed wrapper: resizes `mem` to hold `count` items of T, with T's alignment. Fails with
         // out_of_memory, leaving `mem` as it was; resizing to 0 frees and never fails.
         fn resize(T, S) { realloc: Fn(S), mut heap: S, mem: []mut T, count: usize } -> ![]mut T {

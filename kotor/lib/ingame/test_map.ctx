@@ -14,6 +14,9 @@
 //                                script), F1 and F2 the forced slots (-1 for none)
 //
 // The map's Party Selection is reached through the map: `ui menu map`, then a click on the button.
+
+use std::io
+
 namespace test_map {
     fn run { mut ui: ingame::Ingame, mut w: world::World, mut dev: gpu::Device, cmd: []u8, args: []u8 } -> bool {
         let mut words = text::words{ s = args }
@@ -39,20 +42,20 @@ namespace test_map {
         }
         if ci::eq{ a = cmd, b = "where" } {
             let lo = world::object{ w = &w, id = party::leader{ w = &w } } ifnull { return true }
-            _ = @fmt(&w.io, "leader at {} {} {} facing {} {}\n", lo.position.x, lo.position.y, lo.position.z, lo.orientation.x, lo.orientation.y)
+            io::print_fmt{ io = &w.io, text = @fmt("leader at {} {} {} facing {} {}\n", lo.position.x, lo.position.y, lo.position.z, lo.orientation.x, lo.orientation.y) }
             let ids = party::members{ w = &w }
             let mut k: usize = 1
             while k < ids.len {
                 let m = world::object{ w = &w, id = ids[k] }
                 k = k + 1
-                if m != null { _ = @fmt(&w.io, "member at {} {} {}\n", m.position.x, m.position.y, m.position.z) }
+                if m != null { io::print_fmt{ io = &w.io, text = @fmt("member at {} {} {}\n", m.position.x, m.position.y, m.position.z) } }
             }
             let info = hud::load_map{ g = &ui.gui, &w, &dev, area = w.area }
             if info.present {
                 let at = hud::map_point{ info, x = lo.position.x, y = lo.position.y }
-                _ = @fmt(&w.io, "map picture {} x {}, leader at {} {} (axis {})\n", info.picture.w, info.picture.h, at.x, at.y, info.axis)
+                io::print_fmt{ io = &w.io, text = @fmt("map picture {} x {}, leader at {} {} (axis {})\n", info.picture.w, info.picture.h, at.x, at.y, info.axis) }
             } else {
-                _ = @fmt(&w.io, "no map for this area\n")
+                io::print_fmt{ io = &w.io, text = @fmt("no map for this area\n") }
             }
             return true
         }
@@ -83,7 +86,7 @@ namespace test_map {
         }
         if ci::eq{ a = cmd, b = "str" } {
             let n = text::scan_int{ s = text::next_word{ &words } ifnull "0" } ifnull 0
-            _ = @fmt(&w.io, "str {}: {}\n", n, world::string_by_strref{ w = &w, strref = @trunc(u32, n) })
+            io::print_fmt{ io = &w.io, text = @fmt("str {}: {}\n", n, world::string_by_strref{ w = &w, strref = @trunc(u32, n) }) }
             return true
         }
         return false

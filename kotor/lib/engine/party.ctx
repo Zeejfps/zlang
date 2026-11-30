@@ -4,7 +4,7 @@
 //
 //   let ids = party::members{ w = &w }         // leader first
 
-use std::{heap, list}
+use std::{heap, list, io}
 
 namespace party {
     // Party table NPC slots (KOTOR's nine companions, with room).
@@ -277,7 +277,7 @@ namespace party {
         _ = actions::add{ &w, id, action = actions::make{ kind = actions::Kind::rest }, force = false }
         if w.log.actions {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "rest {}: rests\n", id)
+            io::print_fmt{ io = &w.io, text = @fmt("rest {}: rests\n", id) }
         }
         return true
     }
@@ -285,7 +285,7 @@ namespace party {
     fn refuse_rest { mut w: world::World, id: u32, why: []u8 } -> bool {
         if w.log.actions {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "rest {}: refused ({})\n", id, why)
+            io::print_fmt{ io = &w.io, text = @fmt("rest {}: refused ({})\n", id, why) }
         }
         return false
     }

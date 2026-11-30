@@ -7,7 +7,7 @@
 // and sparks on the dark side, blue on the light, mist between) and the creature its pose;
 // T3-M4, HK-47 and Zaalbar have their own camera hooks (chargen-3d.md, FUN_006100f0).
 
-use std::{alloc, arena, ascii, heap, slice}
+use std::{alloc, arena, ascii, heap, slice, io}
 
 namespace lvl {
     const VIEW_MEMORY: usize = 33554432
@@ -127,7 +127,7 @@ namespace lvl {
             appearance_2da = w.tables.appearance, heads_2da = w.tables.heads,
             kind = preview3d::Kind::main, alignment = @as(i32, c.good_evil), camera_node, look,
         } iferr err{ error } {
-            _ = @fmt(&w.io, "kotor: creature view: {}\n", error)
+            io::print_fmt{ io = &w.io, text = @fmt("kotor: creature view: {}\n", error) }
             return null
         }
         let slot = alloc::new(preview3d::Preview, heap::Heap){ realloc = heap::alloc, heap, value = p } iferr { return null }

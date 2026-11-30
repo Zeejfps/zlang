@@ -178,7 +178,7 @@ fn show_windows { mut ui: ui::Ui, mut s: Desk } {
     if a.open {
         if ui::add_button{ &ui, label = "A1", opts } { s.a_clicks = s.a_clicks + 1 }
         for i in 0..s.rows {
-            _ = @fmt(&ui, "Row {}", i)
+            ui::write_fmt{ &ui, text = @fmt("Row {}", i) }
             let text = ui::take_text{ &ui }
             ui::add_label{ &ui, text, opts }
         }

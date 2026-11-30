@@ -1,14 +1,17 @@
-// A writer of a type that declares a set holds only its errors, and a function value
-// written by an @fmt adds its type's declared set, not any error.
+// A writer value in a hole is called with the outer @fmt's put (§13, Formatting, rule 6), so it
+// adds its type's set, the put's, not any error.
 
-use std::{Io, io, utf8}
+use std::{Io, alloc, arena, fmt, io, utf8}
 
-error a
-fn show { mut io: Io, w: &fn{ mut io: Io } -> error(a)! } -> error(a)! { try @fmt(&io, "x{}", w) }
+fn show { mut b: utf8::Builder(arena::Arena), w: fmt::Writer(alloc::Error) } -> alloc::Error! {
+    return utf8::push_fmt{ &b, text = @fmt("x{}", w) }
+}
 fn main { mut io: Io } {
-    let w: &fn{ mut io: Io } -> error(a)! = @fmt("y")
-    show{ &io, w } iferr {}
-    io::println{ &io, s = utf8::from_literal{ "" } }
+    let mut mem: [256]u8
+    let mut heap = arena::new{ buf = mem[..] }
+    let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+    match show{ &b, w = @fmt("y") } { ok => {} alloc::out_of_memory => {} }
+    io::println{ &io, s = utf8::view{ b } }
 }
 
 //# stdout:

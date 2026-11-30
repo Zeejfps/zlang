@@ -34,7 +34,7 @@ fn dropped { mut io: Io, n: i32 } {
 }
 fn main { mut io: Io } {
     for n in [1, 0, -1, -5] {
-        _ = @fmt(&io, "{} {} {} {} {}\n", both{ n }, next_line{ n }, bound{ n }, inside_out{ n }, parens{ n })
+        io::print_fmt{ &io, text = @fmt("{} {} {} {} {}\n", both{ n }, next_line{ n }, bound{ n }, inside_out{ n }, parens{ n }) }
         dropped{ &io, n }
     }
 }

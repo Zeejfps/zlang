@@ -3,35 +3,35 @@
 // is no port. `target` is the path and query, "/" when both are empty. A relative reference has
 // no scheme. Each line is the text, then the parts; push_url writes it back as it was.
 
-use std::{Io, arena, slice, url, utf8}
+use std::{Io, arena, slice, url, utf8, io}
 
 fn write_opt { mut io: Io, name: []u8, part: ?[]u8 } {
     if let p = part {
-        _ = @fmt(&io, " {}=\"{}\"", name, p)
+        io::print_fmt{ &io, text = @fmt(" {}=\"{}\"", name, p) }
     } else {
-        _ = @fmt(&io, " {}=null", name)
+        io::print_fmt{ &io, text = @fmt(" {}=null", name) }
     }
 }
 
 fn show { mut io: Io, text: []u8 } {
     let u = url::parse{ text } iferr err{ error } {
-        _ = @fmt(&io, "{} -> {}\n", text, error)
+        io::print_fmt{ &io, text = @fmt("{} -> {}\n", text, error) }
         return
     }
-    _ = @fmt(&io, "{}\n  scheme=\"{}\"", text, u.scheme)
+    io::print_fmt{ &io, text = @fmt("{}\n  scheme=\"{}\"", text, u.scheme) }
     write_opt{ &io, name = "user", part = u.user }
-    _ = @fmt(&io, " host=\"{}\" zone=\"{}\"", u.host, u.zone)
-    if let p = u.port { _ = @fmt(&io, " port={}", p) } else { _ = @fmt(&io, " port=null") }
+    io::print_fmt{ &io, text = @fmt(" host=\"{}\" zone=\"{}\"", u.host, u.zone) }
+    if let p = u.port { io::print_fmt{ &io, text = @fmt(" port={}", p) } } else { io::print_fmt{ &io, text = @fmt(" port=null") } }
     write_opt{ &io, name = "authority", part = u.authority }
-    _ = @fmt(&io, "\n  path=\"{}\"", u.path)
+    io::print_fmt{ &io, text = @fmt("\n  path=\"{}\"", u.path) }
     write_opt{ &io, name = "query", part = u.query }
     write_opt{ &io, name = "fragment", part = u.fragment }
-    _ = @fmt(&io, " target=\"{}\"\n", u.target)
+    io::print_fmt{ &io, text = @fmt(" target=\"{}\"\n", u.target) }
     let mut mem: [512]u8
     let mut heap = arena::new{ buf = mem[..] }
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-    try! @fmt(&b, "{}", u)
-    if not slice::eq_bytes{ a = utf8::view{ b }.bytes, b = text } { _ = @fmt(&io, "  written as {}\n", utf8::view{ b }) }
+    try! utf8::push_fmt{ &b, text = @fmt("{}", url::push_url{ u, _ }) }
+    if not slice::eq_bytes{ a = utf8::view{ b }.bytes, b = text } { io::print_fmt{ &io, text = @fmt("  written as {}\n", utf8::view{ b }.bytes) } }
 }
 
 fn main { mut io: Io } {

@@ -18,7 +18,7 @@ fn sum { n: i32 } -> !i32 {
     return x + y + try r.r + try (rr{ n }.r)        // no call: the whole of `r.r`
 }
 fn main { mut io: Io } {
-    _ = @fmt(&io, "{} {}\n", sum{ n = 2 } iferr -1, sum{ n = -2 } iferr -1)
+    io::print_fmt{ &io, text = @fmt("{} {}\n", sum{ n = 2 } iferr -1, sum{ n = -2 } iferr -1) }
     if try! mk{ n = 1 }.x == 1 { io::println{ &io, s = utf8::from_literal{ "cond" } } }
 }
 

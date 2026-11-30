@@ -713,9 +713,9 @@ fn leaves_strokes_for_shortcuts { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
 
     // How a shortcut is written.
     ui::begin_frame{ ui = &gui, frame = d.info }
-    _ = @fmt(&gui, "{}|{}|{}|{}|{}", ui::write_shortcut{ shortcut = ui::Shortcut{ key = ui::Key::n, mods = ui::MOD_CTRL | ui::MOD_SHIFT }, _ },
+    ui::write_fmt{ ui = &gui, text = @fmt("{}|{}|{}|{}|{}", ui::write_shortcut{ shortcut = ui::Shortcut{ key = ui::Key::n, mods = ui::MOD_CTRL | ui::MOD_SHIFT }, _ },
         ui::write_shortcut{ shortcut = ui::Shortcut{ key = ui::Key::f2, .. }, _ }, ui::write_shortcut{ shortcut = ui::Shortcut{ key = ui::Key::equals, mods = ui::MOD_CTRL }, _ },
-        ui::write_shortcut{ shortcut = ui::Shortcut{ key = ui::Key::up, mods = ui::MOD_ALT }, _ }, ui::write_shortcut{ shortcut = ui::Shortcut{ key = ui::Key::delete, .. }, _ })
+        ui::write_shortcut{ shortcut = ui::Shortcut{ key = ui::Key::up, mods = ui::MOD_ALT }, _ }, ui::write_shortcut{ shortcut = ui::Shortcut{ key = ui::Key::delete, .. }, _ }) }
     let written = ui::take_text{ ui = &gui }
     ui::end_frame{ ui = &gui }
     // shortcuts are written Ctrl+Shift+N, F2, Ctrl+=, Alt+Up, Del
@@ -1532,13 +1532,13 @@ fn write_frame { mut sink: ui_rec::Sink, ui: ui::Ui, app: App } {
     _ = ui_rec::write_list{ &sink, list = &ui.draw }
     for k in 0..ui::get_node_count{ ui } {
         let n = ui::get_node{ ui, index = k } ifnull ui::Node{ .. }
-        _ = @fmt(&sink, "node {} {} {}\n", n.path, ui_rec::write_rect{ rect = n.rect, _ }, @as(u8, n.role))
+        ui_rec::write_fmt{ &sink, text = @fmt("node {} {} {}\n", n.path, ui_rec::write_rect{ rect = n.rect, _ }, @as(u8, n.role)) }
     }
     for i in 0..app.count {
-        _ = @fmt(&sink, "{} flags {} clicks {} drag {},{}\n", app.spots[i].name, get_flags{ it = app.spots[i].it }, app.spots[i].clicks,
-            app.spots[i].it.drag_x, app.spots[i].it.drag_y)
+        ui_rec::write_fmt{ &sink, text = @fmt("{} flags {} clicks {} drag {},{}\n", app.spots[i].name, get_flags{ it = app.spots[i].it }, app.spots[i].clicks,
+            app.spots[i].it.drag_x, app.spots[i].it.drag_y) }
     }
-    _ = @fmt(&sink, "hot {} focus {}\n", @as(u64, ui.interact.hot), @as(u64, ui.focus.focused))
+    ui_rec::write_fmt{ &sink, text = @fmt("hot {} focus {}\n", @as(u64, ui.interact.hot), @as(u64, ui.focus.focused)) }
 }
 
 // ---- the pointer is device pixels

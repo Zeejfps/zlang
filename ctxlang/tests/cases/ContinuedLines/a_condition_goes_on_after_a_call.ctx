@@ -42,7 +42,7 @@ fn main { mut io: Io } {
               * 2] { io::println_i64{ &io, n = x } }
     let v = if ok{ n }
                and b { 1 } else { 2 }
-    _ = @fmt(&io, "{} {}\n", i, v)
+    io::print_fmt{ &io, text = @fmt("{} {}\n", i, v) }
 }
 
 //# stdout:

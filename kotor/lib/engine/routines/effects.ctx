@@ -7,6 +7,9 @@
 // (fight::Fighter.c.fx); GetFirstEffect/GetNextEffect walk it, RemoveEffect and ClearAllEffects
 // edit it. Doors and placeables, which have no rules creature, take only the instant kinds
 // (heal, damage, death), on their hit points.
+
+use std::io
+
 namespace rt_fx {
     fn run { mut w: world::World, mut vm: nwvm::Vm, routine: u16, argc: u8 } -> !bool {
         match routine {
@@ -642,12 +645,12 @@ namespace rt_fx {
             if w.log.combat {
                 world::prefix{ &w }
                 let outcome = if res.kept { "kept" } else if res.refused { "refused" } else { "done" }
-                _ = @fmt(&w.io, "effect {} ({} leaves, id {}, duration {} {} s, spell {}) on {}: {}\n", g.items[0].kind, g.len, g.items[0].id, kind, seconds, spell, target, outcome)
+                io::print_fmt{ io = &w.io, text = @fmt("effect {} ({} leaves, id {}, duration {} {} s, spell {}) on {}: {}\n", g.items[0].kind, g.len, g.items[0].id, kind, seconds, spell, target, outcome) }
             }
         } else {
             if w.log.combat {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "effect {} ({} leaves, id {}, duration {}) on {} without a rules creature (plot {}, hp {}/{})\n", g.items[0].kind, g.len, g.items[0].id, kind, target, o.plot, o.hp, o.hp_max)
+                io::print_fmt{ io = &w.io, text = @fmt("effect {} ({} leaves, id {}, duration {}) on {} without a rules creature (plot {}, hp {}/{})\n", g.items[0].kind, g.len, g.items[0].id, kind, target, o.plot, o.hp, o.hp_max) }
             }
             apply_plain{ &w, o, g = &g, creator }
         }

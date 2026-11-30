@@ -6,7 +6,7 @@
 // PLACEHOLDER: the list is the player character's own bag (items::carried); the original shows
 // the party's one inventory.
 
-use std::{list, slice, utf8}
+use std::{list, slice, utf8, io}
 
 namespace inventory_panel {
     const FILTERS: usize = 6
@@ -114,7 +114,7 @@ namespace inventory_panel {
 
     // A failure of the work an event started is not the player's business: say it on the log.
     fn report { mut w: world::World, what: !bool } {
-        _ = what iferr err{ error } { _ = @fmt(&w.io, "kotor: inventory panel: {}\n", error) }
+        _ = what iferr err{ error } { io::print_fmt{ io = &w.io, text = @fmt("kotor: inventory panel: {}\n", error) } }
     }
 
     // ---- the controls
@@ -127,10 +127,10 @@ namespace inventory_panel {
         try items::push_vitality{ &b, hp = v.hp, hp_max = v.hp_max }
         try gui::set_text{ &g, panel, tag = "LBL_VIT", text = utf8::view{ b }.bytes }
         list::clear{ list = &b.bytes }
-        try @fmt(&b, "{}", items::defense_of{ w = &w, who = s.who })
+        try utf8::push_fmt{ &b, text = @fmt("{}", items::defense_of{ w = &w, who = s.who }) }
         try gui::set_text{ &g, panel, tag = "LBL_DEF", text = utf8::view{ b }.bytes }
         list::clear{ list = &b.bytes }
-        try @fmt(&b, "{}", items::credits{ w = &w, who = s.who })
+        try utf8::push_fmt{ &b, text = @fmt("{}", items::credits{ w = &w, who = s.who }) }
         try gui::set_text{ &g, panel, tag = "LBL_CREDITS_VALUE", text = utf8::view{ b }.bytes }
     }
 
@@ -139,11 +139,11 @@ namespace inventory_panel {
         let mut b = items::new_text{ w = &w }
         defer list::free{ list = &b.bytes }
         let now = @as(usize, s.filter)
-        try @fmt(&b, "{} - {}", world::string_by_strref{ w = &w, strref = PARTY_INVENTORY }, world::string_by_strref{ w = &w, strref = FILTER_NAMES[now] })
+        try utf8::push_fmt{ &b, text = @fmt("{} - {}", world::string_by_strref{ w = &w, strref = PARTY_INVENTORY }, world::string_by_strref{ w = &w, strref = FILTER_NAMES[now] }) }
         try gui::set_text{ &g, panel, tag = "LBL_INV", text = utf8::view{ b }.bytes }
         list::clear{ list = &b.bytes }
         let next = (now + 1) % FILTERS
-        try @fmt(&b, "{} {}", world::string_by_strref{ w = &w, strref = SHOW }, world::string_by_strref{ w = &w, strref = FILTER_NAMES[next] })
+        try utf8::push_fmt{ &b, text = @fmt("{} {}", world::string_by_strref{ w = &w, strref = SHOW }, world::string_by_strref{ w = &w, strref = FILTER_NAMES[next] }) }
         try gui::set_text{ &g, panel, tag = "BTN_QUESTITEMS", text = utf8::view{ b }.bytes }
     }
 
@@ -245,7 +245,7 @@ namespace inventory_panel {
                 if f.item_ms > 0 {
                     if w.log.actions {
                         world::prefix{ &w }
-                        _ = @fmt(&w.io, "inventory: {} may use one item a round (42409, {} ms left)\n", s.who, f.item_ms)
+                        io::print_fmt{ io = &w.io, text = @fmt("inventory: {} may use one item a round (42409, {} ms left)\n", s.who, f.item_ms) }
                     }
                     s.box = items::notice{ &g, &w, &dev, strref = 42409 }
                     return false

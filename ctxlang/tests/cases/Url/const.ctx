@@ -17,7 +17,7 @@ fn main { mut io: Io } {
     let mut mem: [256]u8
     let mut heap = arena::new{ buf = mem[..] }
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-    try! @fmt(&b, "{} host {} port {} default {} space {}", HOME, HOME.host, HOME.port ifnull 0, PORT ifnull 0, SPACE)
+    try! utf8::push_fmt{ &b, text = @fmt("{} host {} port {} default {} space {}", url::push_url{ u = HOME, _ }, HOME.host, HOME.port ifnull 0, PORT ifnull 0, SPACE) }
     io::println{ &io, s = utf8::view{ b } }
 }
 

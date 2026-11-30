@@ -67,15 +67,15 @@ namespace tool {
         let mut b = utf8::builder(S){ realloc, heap }
         defer utf8::free(S){ &b }
         let f = r.finish
-        try @fmt(&b, "tool {} name {} seed {} version {} size {} relief {} ao {} {} bake {} detail {} zstd {}",
-            TOOL_VERSION, r.name, r.seed, r.version, SIZE, f.relief, f.ao_strength, f.ao_radius, f.bake, r.detail, zstd)
+        try utf8::push_fmt{ &b, text = @fmt("tool {} name {} seed {} version {} size {} relief {} ao {} {} bake {} detail {} zstd {}",
+            TOOL_VERSION, r.name, r.seed, r.version, SIZE, f.relief, f.ao_strength, f.ao_radius, f.bake, r.detail, zstd) }
         return hash_fnv{ bytes = utf8::view(S){ b }.bytes }
     }
 
     fn key_noise(S) { realloc: alloc::Fn(S), heap: *mut S, zstd: bool } -> !u64 {
         let mut b = utf8::builder(S){ realloc, heap }
         defer utf8::free(S){ &b }
-        try @fmt(&b, "tool {} name {} seed {} version {} size {} zstd {}", TOOL_VERSION, NOISE_NAME, NOISE_SEED, NOISE_VERSION, NOISE_SIZE, zstd)
+        try utf8::push_fmt{ &b, text = @fmt("tool {} name {} seed {} version {} size {} zstd {}", TOOL_VERSION, NOISE_NAME, NOISE_SEED, NOISE_VERSION, NOISE_SIZE, zstd) }
         return hash_fnv{ bytes = utf8::view(S){ b }.bytes }
     }
 }

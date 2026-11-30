@@ -10,7 +10,7 @@
 
 // Without that error, the call's two places are checked, and the const still waits.
 //# write a.ctx:
-//| use std::Io
+//| use std::{Io, io}
 //|
 //| struct P { x: i32, y: i32 }
 //| const LAST: u8 = pick{ at = 5 }
@@ -24,7 +24,7 @@
 //| fn main { mut io: Io } {
 //|     let mut p = P{ x = 1, y = 2 }
 //|     swap{ a = &p, b = &p }
-//|     _ = @fmt(&io, "{} {}\n", p.x, LAST)
+//|     io::print_fmt{ &io, text = @fmt("{} {}\n", p.x, LAST) }
 //| }
 //# $ ctxc check {dir}/a.ctx
 //# exit: 1
@@ -36,7 +36,7 @@
 
 // And then the const is computed.
 //# write a.ctx:
-//| use std::Io
+//| use std::{Io, io}
 //|
 //| struct P { x: i32, y: i32 }
 //| const LAST: u8 = pick{ at = 5 }
@@ -46,7 +46,7 @@
 //| }
 //| fn main { mut io: Io } {
 //|     let p = P{ x = 1, y = 2 }
-//|     _ = @fmt(&io, "{} {}\n", p.x, LAST)
+//|     io::print_fmt{ &io, text = @fmt("{} {}\n", p.x, LAST) }
 //| }
 //# $ ctxc check {dir}/a.ctx
 //# exit: 1

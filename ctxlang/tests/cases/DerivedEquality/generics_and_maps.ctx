@@ -1,7 +1,7 @@
 // A generic fn may compare and hash its parameter's values, and `map::make` keys a
 // map by a struct, a string, a union, bytes or a pointer's address.
 
-use std::{Io, Mem, arena, map, mem, utf8}
+use std::{Io, Mem, arena, map, mem, utf8, io}
 
 type Heap = arena::Arena
 struct Cell { x: i32, y: i32 }
@@ -26,27 +26,27 @@ fn main { mut io: Io, mut mem: Mem } {
     for i in 0..100 {
         try! map::put{ m = &seen, key = Cell{ x = i % 10, y = i / 10 }, value = i }
     }
-    _ = @fmt(&io, "{} {} {} {}\n", map::len{ m = seen }, map::get{ m = seen, key = Cell{ x = 3, y = 4 } } ifnull -1, map::has{ m = seen, key = Cell{ x = 10, y = 0 } }, map::remove{ m = &seen, key = Cell{ x = 0, y = 0 } } ifnull -1)
+    io::print_fmt{ &io, text = @fmt("{} {} {} {}\n", map::len{ m = seen }, map::get{ m = seen, key = Cell{ x = 3, y = 4 } } ifnull -1, map::has{ m = seen, key = Cell{ x = 10, y = 0 } }, map::remove{ m = &seen, key = Cell{ x = 0, y = 0 } } ifnull -1) }
     let mut ages = map::make(utf8::String, i64){ realloc = arena::alloc, &heap }
     try! map::put{ m = &ages, key = utf8::from_literal{ "ann" }, value = 42 }
     try! map::put{ m = &ages, key = utf8::from_literal{ "bob" }, value = 7 }
     try! map::put{ m = &ages, key = utf8::from_literal{ "ann" }, value = 43 }
     let mut name: [3]u8 = "bob"
-    _ = @fmt(&io, "{} {} {} {}\n", map::len{ m = ages }, map::get{ m = ages, key = utf8::from_literal{ "ann" } } ifnull -1, map::get{ m = ages, key = utf8::of{ chars = name[..] } } ifnull -1, map::has{ m = ages, key = utf8::from_literal{ "cy" } })
+    io::print_fmt{ &io, text = @fmt("{} {} {} {}\n", map::len{ m = ages }, map::get{ m = ages, key = utf8::from_literal{ "ann" } } ifnull -1, map::get{ m = ages, key = utf8::of{ chars = name[..] } } ifnull -1, map::has{ m = ages, key = utf8::from_literal{ "cy" } }) }
     let mut by_key = map::make(Key, u8){ realloc = arena::alloc, &heap }
     try! map::put{ m = &by_key, key = Key::none, value = 1 }
     try! map::put{ m = &by_key, key = Key::id{ n = 5 }, value = 2 }
     try! map::put{ m = &by_key, key = Key::named{ t = Tag{ name = "bob", kind = 1 } }, value = 3 }
-    _ = @fmt(&io, "{} {} {} {}\n", map::get{ m = by_key, key = Key::none } ifnull 0, map::get{ m = by_key, key = Key::id{ n = 5 } } ifnull 0, map::get{ m = by_key, key = Key::named{ t = Tag{ name = name[..], kind = 1 } } } ifnull 0, map::get{ m = by_key, key = Key::id{ n = 6 } } ifnull 0)
+    io::print_fmt{ &io, text = @fmt("{} {} {} {}\n", map::get{ m = by_key, key = Key::none } ifnull 0, map::get{ m = by_key, key = Key::id{ n = 5 } } ifnull 0, map::get{ m = by_key, key = Key::named{ t = Tag{ name = name[..], kind = 1 } } } ifnull 0, map::get{ m = by_key, key = Key::id{ n = 6 } } ifnull 0) }
     let mut bytes = map::make([]u8, u32){ realloc = arena::alloc, &heap }
     try! map::put{ m = &bytes, key = "fn", value = 1 }
     let mut ptrs = map::make(*Cell, u32){ realloc = arena::alloc, &heap }
     let c1 = Cell{ x = 1, y = 1 }
     let c2 = Cell{ x = 1, y = 1 }
     try! map::put{ m = &ptrs, key = &c1, value = 1 }
-    _ = @fmt(&io, "{} {} {}\n", map::get{ m = bytes, key = name[..2] } ifnull 0, map::has{ m = ptrs, key = &c1 }, map::has{ m = ptrs, key = &c2 })
+    io::print_fmt{ &io, text = @fmt("{} {} {}\n", map::get{ m = bytes, key = name[..2] } ifnull 0, map::has{ m = ptrs, key = &c1 }, map::has{ m = ptrs, key = &c2 }) }
     let cells: [2]Cell = [c1, Cell{ x = 2, y = 2 }]
-    _ = @fmt(&io, "{} {} {}\n", index_of{ xs = cells[..], x = Cell{ x = 2, y = 2 } } ifnull 99, index_of{ xs = "abc", x = 'c' } ifnull 99, both{ xs = cells[..], x = c2 } == @hash(c1))
+    io::print_fmt{ &io, text = @fmt("{} {} {}\n", index_of{ xs = cells[..], x = Cell{ x = 2, y = 2 } } ifnull 99, index_of{ xs = "abc", x = 'c' } ifnull 99, both{ xs = cells[..], x = c2 } == @hash(c1)) }
 }
 
 //# stdout:

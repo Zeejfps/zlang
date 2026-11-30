@@ -1,11 +1,11 @@
 
-use std::Io
+use std::{Io, io}
 
 fn show { mut io: Io, pages: []u32 } {
     let mut sum: u32 = 0
     let mut i: usize = 0
     while i < pages.len { sum = sum + pages[i]; i = i + 1 }
-    _ = @fmt(&io, "{} {}\n", pages.len, sum)
+    io::print_fmt{ &io, text = @fmt("{} {}\n", pages.len, sum) }
 }
 
 struct Book { pages: []u32 }

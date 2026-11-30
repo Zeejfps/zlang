@@ -23,7 +23,7 @@ namespace items {
         defer list::free{ list = &b.bytes }
         try utf8::push{ &b, s = utf8::String{ bytes = name_of{ w = &w, id } } }
         if equipped {
-            try @fmt(&b, " ({})", world::string_by_strref{ w = &w, strref = 32346 })
+            try utf8::push_fmt{ &b, text = @fmt(" ({})", world::string_by_strref{ w = &w, strref = 32346 }) }
         }
         let row = try gui::list_add{ &g, panel, tag, text = utf8::view{ b }.bytes, user = @as(i64, id) }
         if rows != PLAIN {
@@ -76,7 +76,7 @@ namespace items {
     // "current/max", or just "current" when that is too wide for the 56-pixel label (re/gui.md:
     // the original shortens the text when it does not fit; how is not known).
     fn push_vitality { mut b: utf8::Builder(heap::Heap), hp: i32, hp_max: i32 } -> ! {
-        if hp_max >= 1000 or hp >= 1000 or (hp_max >= 100 and hp >= 100) { try @fmt(&b, "{}", hp) } else { try @fmt(&b, "{}/{}", hp, hp_max) }
+        if hp_max >= 1000 or hp >= 1000 or (hp_max >= 100 and hp >= 100) { try utf8::push_fmt{ &b, text = @fmt("{}", hp) } } else { try utf8::push_fmt{ &b, text = @fmt("{}/{}", hp, hp_max) } }
     }
 
     // ---- refusals

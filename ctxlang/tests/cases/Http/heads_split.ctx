@@ -3,7 +3,7 @@
 // null, or the same error at the same offset, at every length, so a head is refused as soon as
 // the line that is wrong is whole, however its bytes came. Bytes after the head are left.
 
-use std::{Io, http}
+use std::{Io, http, io}
 
 fn try_request { text: []u8 } -> !?usize {
     let mut array: [8]http::Header
@@ -27,10 +27,10 @@ fn parse_either { text: []u8, request: bool } -> !?usize {
 fn describe { mut io: Io, r: !?usize } {
     match r {
         ok{ value } => {
-            if let n = value { _ = @fmt(&io, "{} bytes", n) } else { _ = @fmt(&io, "incomplete") }
+            if let n = value { io::print_fmt{ &io, text = @fmt("{} bytes", n) } } else { io::print_fmt{ &io, text = @fmt("incomplete") } }
         }
-        http::malformed{ at } => { _ = @fmt(&io, "malformed at {}", at) }
-        err{ error } => { _ = @fmt(&io, "{}", error) }
+        http::malformed{ at } => { io::print_fmt{ &io, text = @fmt("malformed at {}", at) } }
+        err{ error } => { io::print_fmt{ &io, text = @fmt("{}", error) } }
     }
 }
 
@@ -51,14 +51,14 @@ fn show { mut io: Io, text: []u8, request: bool } {
     for n in 0..text.len {
         let r = parse_either{ text = text[..n], request }
         if not agrees{ r, whole } {
-            _ = @fmt(&io, "DISAGREES at {}: ", n)
+            io::print_fmt{ &io, text = @fmt("DISAGREES at {}: ", n) }
             describe{ &io, r }
-            _ = @fmt(&io, "\n")
+            io::print_fmt{ &io, text = @fmt("\n") }
         }
         if first > text.len and not (r is ok{ value = v } and v == null) { first = n }
     }
     describe{ &io, r = whole }
-    if first <= text.len { _ = @fmt(&io, ", from {} bytes of {}\n", first, text.len) } else { _ = @fmt(&io, ", only whole, {} bytes\n", text.len) }
+    if first <= text.len { io::print_fmt{ &io, text = @fmt(", from {} bytes of {}\n", first, text.len) } } else { io::print_fmt{ &io, text = @fmt(", only whole, {} bytes\n", text.len) } }
 }
 
 fn main { mut io: Io } {

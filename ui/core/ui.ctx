@@ -31,7 +31,7 @@
 // Drawing is pixels: the `paint_*` calls, `ui::draw`, and everything the core answers with
 // (`get_rect`, `measure_text`, the pointer, `Interaction.drag_x`, a node's rectangle).
 
-use std::{alloc, fmt, slice, utf8}
+use std::{alloc, fmt, slice}
 
 namespace ui {
     // What the host says about a frame: the size of the surface in device pixels, how many device
@@ -402,11 +402,21 @@ namespace ui {
         return Span{ start = @as(u32, start), len = @as(u32, text.len) }
     }
 
-    // ---- the Ui as an @fmt sink: `_ = @fmt(&ui, "{} of {} done", done, count)`, then `take_text`
+    // ---- the Ui as an @fmt sink: `ui::write_fmt{ &ui, text = @fmt("{} of {} done", done, count) }`,
+    // then `take_text`
     //
     // The bytes go into the frame's arena. Text that does not fit is cut, and the cut is counted.
 
-    #write
+    // An @fmt's text into the frame's arena (ctxlang/docs/spec.md section 13, Formatting).
+    fn write_fmt { mut ui: Ui, text: fmt::Writer(error()) } {
+        _ = text{ put = put_bytes{ &ui, _ } }
+    }
+
+    // write_fmt's put, which never fails: what does not fit is cut, and counted.
+    fn put_bytes { mut ui: Ui, bytes: []u8 } -> error()! {
+        write_bytes{ &ui, s = bytes }
+    }
+
     fn write_bytes { mut ui: Ui, s: []u8 } {
         let start = @as(usize, ui.draw.text_len)
         let room = ui.draw.text.len - start
@@ -416,95 +426,14 @@ namespace ui {
         if n < s.len { report_drop{ &ui, kind = ProblemKind::text_full } }
     }
 
-    #write
-    fn write_literal { mut ui: Ui, s: strlit } { write_bytes{ &ui, s = s.bytes } }
-
-    #write
-    fn write_bool { mut ui: Ui, v: bool } { write_bytes{ &ui, s = if v { "true" } else { "false" } } }
-
-    #write
-    fn write_i64 { mut ui: Ui, n: i64 } {
-        let mut buf: [20]u8
-        write_bytes{ &ui, s = utf8::fmt_i64{ n, into = buf[..] }.bytes }
-    }
-
-    #write
-    fn write_u64 { mut ui: Ui, n: u64 } {
-        let mut buf: [20]u8
-        write_bytes{ &ui, s = utf8::fmt_u64{ n, into = buf[..] }.bytes }
-    }
-
-    #write
-    fn write_i32 { mut ui: Ui, n: i32 } { write_i64{ &ui, n } }
-    #write
-    fn write_u8 { mut ui: Ui, n: u8 } { write_u64{ &ui, n } }
-    #write
-    fn write_u16 { mut ui: Ui, n: u16 } { write_u64{ &ui, n } }
-    #write
-    fn write_u32 { mut ui: Ui, n: u32 } { write_u64{ &ui, n } }
-    #write
-    fn write_usize { mut ui: Ui, n: usize } { write_u64{ &ui, n } }
-    #write
-    fn write_i8 { mut ui: Ui, n: i8 } { write_i64{ &ui, n } }
-    #write
-    fn write_i16 { mut ui: Ui, n: i16 } { write_i64{ &ui, n } }
-
-    // A float in a hole without a spec is std's text of it (ctxlang/docs/spec.md section 13, Formatting,
-    // rule 9): the shortest digits that read back, plainly from 1e-4 up to 1e16 (`0.1`, `100.0`,
-    // `-2.5`), in exponent form outside that.
-    #write
-    fn write_f32 { mut ui: Ui, n: f32 } {
-        let mut buf: [fmt::LONGEST]u8
-        write_bytes{ &ui, s = fmt::format_f32{ v = fmt::F32{ x = n, spec = get_plain_spec{} }, into = buf[..] } }
-    }
-    #write
-    fn write_f64 { mut ui: Ui, n: f64 } {
-        let mut buf: [fmt::LONGEST]u8
-        write_bytes{ &ui, s = fmt::format_f64{ v = fmt::F64{ x = n, spec = get_plain_spec{} }, into = buf[..] } }
-    }
-
-    // A hole with a spec (`{:.1}`, `{:>6}`, `{:08x}`, `{:<12}`), as the spec rules of ctxlang/docs/spec.md
-    // section 13 (Formatting, rule 8) say: the language hands the sink the value with its spec.
-    #write
-    fn write_fmt_int { mut ui: Ui, v: fmt::Int } {
-        let mut buf: [fmt::LONGEST]u8
-        write_bytes{ &ui, s = fmt::format_int{ v, into = buf[..] } }
-    }
-    #write
-    fn write_fmt_uint { mut ui: Ui, v: fmt::Uint } {
-        let mut buf: [fmt::LONGEST]u8
-        write_bytes{ &ui, s = fmt::format_uint{ v, into = buf[..] } }
-    }
-    #write
-    fn write_fmt_f32 { mut ui: Ui, v: fmt::F32 } {
-        let mut buf: [fmt::LONGEST]u8
-        write_bytes{ &ui, s = fmt::format_f32{ v, into = buf[..] } }
-    }
-    #write
-    fn write_fmt_f64 { mut ui: Ui, v: fmt::F64 } {
-        let mut buf: [fmt::LONGEST]u8
-        write_bytes{ &ui, s = fmt::format_f64{ v, into = buf[..] } }
-    }
-    #write
-    fn write_fmt_text { mut ui: Ui, v: fmt::Text } {
-        write_bytes{ &ui, s = fmt::spaces{ n = fmt::pad_before{ v } } }
-        write_bytes{ &ui, s = v.s }
-        write_bytes{ &ui, s = fmt::spaces{ n = fmt::pad_after{ v } } }
-    }
-
-    // The spec of a hole that has none: what a float's plain text is formatted with.
-    fn get_plain_spec {} -> fmt::Spec {
-        return fmt::Spec{ width = 0, precision = -1, align = fmt::Align::natural, zero = false, base = 10, upper = false }
-    }
-
     // A decimal with a digit count known only at run time (a slider's `Range.digits`):
-    // `@fmt(&ui, "{} %", ui::write_fixed{ v, digits, _ })`, exactly `digits` digits after the point
-    // (at most 9), as `format_fixed` writes them. With a count the code knows, write the spec:
-    // `@fmt(&ui, "{:.1} %", v)`. It cannot fail: the result is only the shape @fmt needs.
-    fn write_fixed { mut ui: Ui, v: f32, digits: u32 } -> ! {
+    // `ui::write_fmt{ &ui, text = @fmt("{} %", ui::write_fixed{ v, digits, _ }) }`, exactly `digits`
+    // digits after the point (at most 9), as `format_fixed` writes them. With a count the code
+    // knows, write the spec: `@fmt("{:.1} %", v)`. A writer, which fails only as its put does.
+    fn write_fixed(E: error) { put: fmt::Put(E), v: f32, digits: u32 } -> E! {
         let mut buf: [48]u8
         let n = format_fixed{ v, digits, trim = false, into = buf[..] }
-        write_bytes{ &ui, s = buf[..n] }
+        return put{ bytes = buf[..n] }
     }
 
     // The text formatted into the Ui since the last take_text (or since a widget call kept text of

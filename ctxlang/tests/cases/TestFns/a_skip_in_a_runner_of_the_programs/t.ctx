@@ -20,7 +20,7 @@ fn runner { mut io: Io, mut t: Test, count: usize, case: &fn{ index: usize } -> 
     for i in 0..count {
         let c = case{ index = i }
         let code = test::run_here{ &t, c, index = i, run }
-        _ = @fmt(&io, "{} gave {}, skips {} `{}`\n", c.name, code, c.skips, c.why)
+        io::print_fmt{ &io, text = @fmt("{} gave {}, skips {} `{}`\n", c.name, code, c.skips, c.why) }
         if code != test::SKIPPED { failed = failed + code }
     }
     return failed * 10

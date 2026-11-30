@@ -1,9 +1,9 @@
 // A call's argument, an index and a nested ifoverflow are evaluated as usual.
 
-use std::Io
+use std::{Io, io}
 
 fn main { mut io: Io } {
     let a: i32 = 5
     let z: i32 = 0
-    _ = @fmt(&io, "{}\n", a / z ifoverflow 0)  //~ panic at 29: division by zero
+    io::print_fmt{ &io, text = @fmt("{}\n", a / z ifoverflow 0) }  //~ panic at 47: division by zero
 }

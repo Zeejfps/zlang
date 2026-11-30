@@ -1,5 +1,8 @@
 // What a new line or list of replies does to the scene (docs/re/dialogue.md 4.4, 4.6, 8.1): the
 // participants' animations, the shot, the voice, the panel text.
+
+use std::io
+
 namespace dlgview {
     // The default animations of a conversation (8.1): the speaker talks, the listener listens;
     // a creature under a fifth of its health does it hurt.
@@ -142,7 +145,7 @@ namespace dlgview {
         if is_pass_through{ w = &w, node, line } {
             if w.log.dialog {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "dialog view: line {} (continue, nothing shown)\n", line.serial)
+                io::print_fmt{ io = &w.io, text = @fmt("dialog view: line {} (continue, nothing shown)\n", line.serial) }
             }
             return
         }
@@ -169,7 +172,7 @@ namespace dlgview {
         }
         if w.log.dialog {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "dialog view: line {} camera mode {}\n", line.serial, @as(u32, v.mode))
+            io::print_fmt{ io = &w.io, text = @fmt("dialog view: line {} camera mode {}\n", line.serial, @as(u32, v.mode)) }
             // The staging of the line: how far apart the two stand and in which rooms (a speaker behind a wall or
             // a door, or across the area, is a script's staging that did not happen).
             let so = world::object{ w = &w, id = line.speaker }
@@ -179,7 +182,7 @@ namespace dlgview {
                 let sr = walkmap::room_at{ m = &w.walk, x = so.position.x, y = so.position.y, z = so.position.z + 0.5 }
                 let lr = walkmap::room_at{ m = &w.walk, x = lo.position.x, y = lo.position.y, z = lo.position.z + 0.5 }
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "dialog stage: {} and {} stand {} m apart (rooms {} and {})\n", so.tag, lo.tag, d, sr, lr)
+                io::print_fmt{ io = &w.io, text = @fmt("dialog stage: {} and {} stand {} m apart (rooms {} and {})\n", so.tag, lo.tag, d, sr, lr) }
             }
         }
     }

@@ -1,0 +1,57 @@
+// A writer of a program's own type is a fn of a put and the value, generic over the put's
+// errors (§13, Formatting, rule 9): written once, it serves every sink, std's and the
+// program's, and an `@fmt(put, ...)` that writes at once.
+
+use std::{Io, alloc, arena, fmt, io, utf8}
+
+namespace data {
+    struct Id { kind: u8, n: u32 }
+    fn kind_name { kind: u8 } -> []u8 { return if kind == 0 { "player" } else { "npc" } }
+    fn write_id(E: error) { put: fmt::Put(E), id: Id } -> E! {
+        return @fmt(put, "{}#{}", kind_name{ kind = id.kind }, id.n)
+    }
+}
+
+// A sink of the program's own: it counts the bytes, and fails past its limit.
+namespace count {
+    error too_long
+    struct Counter { n: usize, most: usize }
+    fn put { mut c: Counter, bytes: []u8 } -> error(too_long)! {
+        if c.n + bytes.len > c.most { return too_long }
+        c.n = c.n + bytes.len
+    }
+    fn count_fmt { mut c: Counter, text: fmt::Writer(error(too_long)) } -> error(too_long)! {
+        return text{ put = put{ &c, _ } }
+    }
+}
+
+fn main { mut io: Io } {
+    let id = data::Id{ kind = 0, n = 3 }
+    io::print_fmt{ &io, text = @fmt("spawned {}\n", data::write_id{ id, _ }) }
+    io::eprintln_fmt{ &io, text = @fmt("to stderr: {}", data::write_id{ id, _ }) }
+    let mut mem: [128]u8
+    let mut heap = arena::new{ buf = mem[..] }
+    let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+    match utf8::push_fmt{ &b, text = @fmt("built {}", data::write_id{ id = data::Id{ kind = 1, n = 12 }, _ }) } {
+        ok => {}
+        alloc::out_of_memory => { io::println{ &io, s = utf8::from_literal{ "out of memory" } } }
+    }
+    io::println{ &io, s = utf8::view{ b } }
+    let mut c = count::Counter{ n = 0, most = 8 }
+    try! count::count_fmt{ &c, text = @fmt("{}", data::write_id{ id, _ }) }
+    match count::count_fmt{ &c, text = @fmt("{}", data::write_id{ id, _ }) } {
+        ok => {}
+        count::too_long => { io::print_fmt{ &io, text = @fmt("counted {} of at most {}\n", c.n, c.most) } }
+    }
+    // Written through a put at once: Io's never fails, so its set is empty.
+    let r: error()! = @fmt(io::write_out{ &io, _ }, "direct {}\n", data::write_id{ id, _ })
+    _ = r
+}
+
+//# stdout:
+//| spawned player#3
+//| built npc#12
+//| counted 8 of at most 8
+//| direct player#3
+//# stderr:
+//| to stderr: player#3

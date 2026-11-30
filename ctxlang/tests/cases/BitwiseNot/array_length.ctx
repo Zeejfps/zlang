@@ -1,9 +1,9 @@
 
-use std::Io
+use std::{Io, io}
 
 fn main { mut io: Io } {
     let a: [~-4]u8 = [0; 3]
-    _ = @fmt(&io, "{}\n", a.len)
+    io::print_fmt{ &io, text = @fmt("{}\n", a.len) }
 }
 
 //# stdout:

@@ -18,7 +18,7 @@
 //
 //   kotor/tools/ctxc test ui/tests/sdl
 
-use std::{Io, Mem, Test, arena, slice}
+use std::{Io, Mem, Test, arena, slice, io}
 
 #test
 fn matches_the_sizes_of_sdl_events { mut t: Test } {
@@ -225,7 +225,7 @@ fn converts_keys_and_modifiers { mut t: Test, mut io: Io } -> ! {
     for code at i in CODES {
         if not is_key_event{ e = to_core_key{ code, mods = 0, down = true }, key = NAMED[i], mods = 0, down = true } {
             wrong = wrong + 1
-            _ = @fmt(&io, "  key code {} is not {}\n", code, ui::get_key_name{ key = NAMED[i] })
+            io::print_fmt{ &io, text = @fmt("  key code {} is not {}\n", code, ui::get_key_name{ key = NAMED[i] }) }
         }
     }
     // keys: each of the 76 keys a host sends comes from its SDL key code

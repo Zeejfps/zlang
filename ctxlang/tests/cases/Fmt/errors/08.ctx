@@ -6,6 +6,6 @@ fn main { mut io: Io } {
     let mut mem: [4096]u8
     let mut heap = arena::new{ buf = mem[..] }
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-_ = @fmt(&b, "{}", [1, 2])  //~ error at 20: @fmt has no writer of [2]i32 to std::utf8::Builder(std::arena::Arena)
+_ = utf8::push_fmt{ &b, text = @fmt("{}", [1, 2]) }  //~ error at 43: @fmt doesn't write a [2]i32 itself: name a writer of it in the hole, a fn of a put and the value bound to it, or write `{:?}` for its derived text
     io::println{ &io, s = utf8::view{ b } }
 }

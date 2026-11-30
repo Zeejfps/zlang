@@ -113,7 +113,7 @@ namespace gallery {
             ui::end{ &ui, scope = view }
         }
         ui::end{ &ui, scope = bar }
-        _ = @fmt(&ui, "Last picked: {}", page.last)
+        ui::write_fmt{ &ui, text = @fmt("Last picked: {}", page.last) }
         let text = ui::take_text{ &ui }
         ui::add_label{ &ui, text, opts }
         ui::end{ &ui, scope = panel }
@@ -276,7 +276,7 @@ namespace gallery {
             ui::end{ &ui, scope = bar }
             for i in 0..24 {
                 let key = ui::push_key{ &ui, key = @as(u64, i) }
-                _ = @fmt(&ui, "Task number {}", i + 1)
+                ui::write_fmt{ &ui, text = @fmt("Task number {}", i + 1) }
                 let text = ui::take_text{ &ui }
                 _ = ui::add_checkbox{ &ui, label = text, value = &page.done[i], opts = ui::Opts{ id = "done", .. } }
                 ui::end{ &ui, scope = key }

@@ -55,9 +55,9 @@ namespace data {
         let names = try fs::list{ &fs, realloc = arena::alloc, heap = set.heap, path = dir }
         for name in names {
             let mut b = utf8::builder{ realloc = arena::alloc, heap = set.heap }
-            try utf8::push_bytes{ &b, s = dir }
-            try utf8::push_bytes{ &b, s = "/" }
-            try utf8::push_bytes{ &b, s = name }
+            try utf8::push_bytes{ &b, bytes = dir }
+            try utf8::push_bytes{ &b, bytes = "/" }
+            try utf8::push_bytes{ &b, bytes = name }
             let path = try list::take{ list = &b.bytes }
             if ends_with{ s = name, suffix = ".rec" } {
                 let text = try fs::read_all{ &fs, realloc = arena::alloc, heap = set.heap, path }

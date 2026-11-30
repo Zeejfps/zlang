@@ -1,6 +1,6 @@
 // A const runs a `for`, and so does the interpreter (run_source compares both).
 
-use std::Io
+use std::{Io, io}
 
 fn tri { n: i32 } -> i32 {
     let mut t = 0
@@ -20,7 +20,7 @@ fn squares {} -> [4]i32 {
 const T: i32 = tri{ n = 10 }
 const D: i32 = dot{ a = [1, 2, 3], b = [4, 5, 6] }
 const S: [4]i32 = squares{}
-fn main { mut io: Io } { _ = @fmt(&io, "{} {} {}\n", T, D, S[3]) }
+fn main { mut io: Io } { io::print_fmt{ &io, text = @fmt("{} {} {}\n", T, D, S[3]) } }
 
 //# stdout:
 //| 55 32 9

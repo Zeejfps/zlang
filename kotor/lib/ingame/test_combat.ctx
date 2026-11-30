@@ -14,7 +14,7 @@
 //   FRAME ui hold TAG SECONDS      an order to wait for a creature, so nobody may push it aside (tools/crowd)
 //   FRAME ui gaps                  the closest pair of creatures near the leader, and every pair that overlaps
 
-use std::{list, math as libm}
+use std::{list, math as libm, io}
 
 namespace test_combat {
     fn run { mut ui: ingame::Ingame, mut w: world::World, mut dev: gpu::Device, cmd: []u8, args: []u8 } -> bool {
@@ -24,11 +24,11 @@ namespace test_combat {
             let nth = @as(i32, text::scan_decimal{ s = text::next_word{ &words } ifnull "0" })
             let id = world::object_by_tag{ w = &w, tag, nth }
             let o = world::object{ w = &w, id } ifnull {
-                _ = @fmt(&w.io, "clickon {}: no such object\n", tag)
+                io::print_fmt{ io = &w.io, text = @fmt("clickon {}: no such object\n", tag) }
                 return true
             }
             let b = hud::box_on_screen{ p = ui.hud.projector, o } ifnull {
-                _ = @fmt(&w.io, "clickon {}: not on the screen\n", tag)
+                io::print_fmt{ io = &w.io, text = @fmt("clickon {}: not on the screen\n", tag) }
                 return true
             }
             click_ui{ &ui, &w, &dev, x = @as(i32, (b.x0 + b.x1) / 2.0), y = @as(i32, (b.y0 + b.y1) / 2.0) }
@@ -52,7 +52,7 @@ namespace test_combat {
                     return true
                 }
             }
-            _ = @fmt(&w.io, "clicktag {}: not shown\n", tag)
+            io::print_fmt{ io = &w.io, text = @fmt("clicktag {}: not shown\n", tag) }
             return true
         }
         if ci::eq{ a = cmd, b = "slotpick" } {
@@ -80,14 +80,14 @@ namespace test_combat {
             let id = world::object_by_tag{ w = &w, tag = text::trim{ s = args }, nth = 0 }
             let o = world::object{ w = &w, id } ifnull { return true }
             let c = obj::creature{ o } ifnull { return true }
-            _ = @fmt(&w.io, "acts {} {} hp {} in_combat {} attack_target {} attempted {} commandable {} queue", id, o.tag, o.hp, c.in_combat, c.attack_target, c.attempted_target, o.commandable)
+            io::print_fmt{ io = &w.io, text = @fmt("acts {} {} hp {} in_combat {} attack_target {} attempted {} commandable {} queue", id, o.tag, o.hp, c.in_combat, c.attack_target, c.attempted_target, o.commandable) }
             let q = list::items{ list = o.actions }
             let mut i: usize = 0
             while i < q.len {
-                _ = @fmt(&w.io, " {}:{}", @as(u32, q[i].kind), actions::object_param{ a = &q[i], i = 0 })
+                io::print_fmt{ io = &w.io, text = @fmt(" {}:{}", @as(u32, q[i].kind), actions::object_param{ a = &q[i], i = 0 }) }
                 i = i + 1
             }
-            _ = @fmt(&w.io, "\n")
+            io::print_fmt{ io = &w.io, text = @fmt("\n") }
             return true
         }
         if ci::eq{ a = cmd, b = "foe" } {
@@ -101,13 +101,13 @@ namespace test_combat {
             let f = lo.orientation
             let at = math::Vec3{ x = lo.position.x + f.x * dist + f.y * side, y = lo.position.y + f.y * dist - f.x * side, z = lo.position.z }
             let id = tmpl::spawn{ &w, kind = obj::Kind::creature, template, position = at, orientation = math::Vec3{ x = -f.x, y = -f.y, z = 0.0 } } iferr {
-                _ = @fmt(&w.io, "spawn {}: failed\n", template)
+                io::print_fmt{ io = &w.io, text = @fmt("spawn {}: failed\n", template) }
                 return true
             }
             movement::place{ &w, id, at }
             if let o = world::object{ w = &w, id } {
                 o.ai_level = 1
-                _ = @fmt(&w.io, "spawn {} {} tag {} at {} {} hp {}\n", template, id, o.tag, o.position.x, o.position.y, o.hp)
+                io::print_fmt{ io = &w.io, text = @fmt("spawn {} {} tag {} at {} {} hp {}\n", template, id, o.tag, o.position.x, o.position.y, o.hp) }
             }
             return true
         }
@@ -165,7 +165,7 @@ namespace test_combat {
                     }
                     if g < -0.02 {
                         overlaps = overlaps + 1
-                        _ = @fmt(&w.io, "  overlap {} {} {} {}\n", a.tag, b.tag, g, a.id)
+                        io::print_fmt{ io = &w.io, text = @fmt("  overlap {} {} {} {}\n", a.tag, b.tag, g, a.id) }
                     }
                 }
                 i = i + 1
@@ -174,7 +174,7 @@ namespace test_combat {
             let mut nb = "-"
             if let ta = world::object{ w = &w, id = ba } { na = ta.tag }
             if let tb = world::object{ w = &w, id = bb } { nb = tb.tag }
-            _ = @fmt(&w.io, "gaps {} closest {} {} {} overlaps {}\n", n, best, na, nb, overlaps)
+            io::print_fmt{ io = &w.io, text = @fmt("gaps {} closest {} {} {} overlaps {}\n", n, best, na, nb, overlaps) }
             return true
         }
         if ci::eq{ a = cmd, b = "faction" } {
@@ -245,7 +245,7 @@ namespace test_combat {
             let n = @as(i32, text::scan_decimal{ s = text::next_word{ &words } ifnull "1" })
             let who = world::object_by_tag{ w = &w, tag, nth = 0 }
             let id = rt_item::create_item{ &w, template = name, target = who, stack = if n > 0 { n } else { 1 } }
-            _ = @fmt(&w.io, "giveto {} {}: item {}\n", tag, name, id)
+            io::print_fmt{ io = &w.io, text = @fmt("giveto {} {}: item {}\n", tag, name, id) }
             return true
         }
         if ci::eq{ a = cmd, b = "aistyle" } {
@@ -283,7 +283,7 @@ namespace test_combat {
         ingame::send{ &ui, &w, &dev, ev = sdl::Event::mouse_motion{ x = wx, y = wy, dx = 0, dy = 0, buttons = 0 } }
         ingame::send{ &ui, &w, &dev, ev = sdl::Event::mouse_button{ down = true, button = sdl::BUTTON_LEFT, clicks = 1, x = wx, y = wy } }
         ingame::send{ &ui, &w, &dev, ev = sdl::Event::mouse_button{ down = false, button = sdl::BUTTON_LEFT, clicks = 1, x = wx, y = wy } }
-        _ = @fmt(&w.io, "click {} {}\n", wx, wy)
+        io::print_fmt{ io = &w.io, text = @fmt("click {} {}\n", wx, wy) }
     }
 
     fn print_fight { mut ui: ingame::Ingame, mut w: world::World } {
@@ -297,11 +297,11 @@ namespace test_combat {
             let dy = t.position.y - o.position.y
             dist = libm::sqrtf{ x = dx * dx + dy * dy }
         }
-        _ = @fmt(&w.io, "fight leader {} hp {}/{} in_combat {} combat_mode {} bar {} target {} dist {} attack_target {} attempted {} clicked {} queue", leader, o.hp, o.hp_max, c.in_combat, c.combat_mode, ui.hud.combat, w.target, dist, c.attack_target, c.attempted_target, c.clicked_target)
+        io::print_fmt{ io = &w.io, text = @fmt("fight leader {} hp {}/{} in_combat {} combat_mode {} bar {} target {} dist {} attack_target {} attempted {} clicked {} queue", leader, o.hp, o.hp_max, c.in_combat, c.combat_mode, ui.hud.combat, w.target, dist, c.attack_target, c.attempted_target, c.clicked_target) }
         let q = list::items{ list = o.actions }
         let mut i: usize = 0
         while i < q.len {
-            _ = @fmt(&w.io, " {}:{}", @as(u32, q[i].kind), actions::int_param{ a = &q[i], i = 2 })
+            io::print_fmt{ io = &w.io, text = @fmt(" {}:{}", @as(u32, q[i].kind), actions::int_param{ a = &q[i], i = 2 }) }
             i = i + 1
         }
         // The orders waiting on the scheduled list and the queue's icons the combat bar shows (LBL_QUEUE0..3).
@@ -314,23 +314,23 @@ namespace test_combat {
             }
             n = n + 1
         }
-        _ = @fmt(&w.io, " waiting {} icons {}", hud::pending_fights{ w = &w, leader }, icons)
-        _ = @fmt(&w.io, " block")
+        io::print_fmt{ io = &w.io, text = @fmt(" waiting {} icons {}", hud::pending_fights{ w = &w, leader }, icons) }
+        io::print_fmt{ io = &w.io, text = @fmt(" block") }
         let mut k: usize = 0
         while k < 3 {
             let l = ui.hud.lists[k]
-            _ = @fmt(&w.io, " [")
+            io::print_fmt{ io = &w.io, text = @fmt(" [") }
             let mut e: usize = 0
             while e < l.count {
                 let en = l.entries[e]
                 let mark = if e == l.selected { "*" } else { "" }
-                _ = @fmt(&w.io, "{}{}:{}", mark, @as(u32, en.act), en.icon[..en.icon_len])
+                io::print_fmt{ io = &w.io, text = @fmt("{}{}:{}", mark, @as(u32, en.act), en.icon[..en.icon_len]) }
                 e = e + 1
-                if e < l.count { _ = @fmt(&w.io, " ") }
+                if e < l.count { io::print_fmt{ io = &w.io, text = @fmt(" ") } }
             }
-            _ = @fmt(&w.io, "]")
+            io::print_fmt{ io = &w.io, text = @fmt("]") }
             k = k + 1
         }
-        _ = @fmt(&w.io, "\n")
+        io::print_fmt{ io = &w.io, text = @fmt("\n") }
     }
 }

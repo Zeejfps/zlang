@@ -12,7 +12,7 @@
 // The framework handles the buttons every menu shares: BTN_EXIT and Escape close, BTN_CHANGE1 and
 // 2 change the leader (the panel is then opened again to refill), the tab bar switches menus.
 
-use std::slice
+use std::{slice, io}
 
 namespace ingame {
     const MENU_EQUIP: i32 = 0
@@ -92,7 +92,7 @@ namespace ingame {
             gui::play_sound{ g = &ui.gui, n = 4 }
         }
         let panel = gui::open{ g = &ui.gui, fs = &w.fs, &dev, name = menu_file{ n }, mode = gui::Mode::full_screen, modal = false } iferr err{ error } {
-            _ = @fmt(&w.io, "kotor: menu {}: {}\n", menu_file{ n }, error)
+            io::print_fmt{ io = &w.io, text = @fmt("kotor: menu {}: {}\n", menu_file{ n }, error) }
             return
         }
         gui::set_backdrop{ g = &ui.gui, fs = &w.fs, &dev, panel, kind = if n == MENU_MAP { 3 } else { 0 } }
@@ -141,7 +141,7 @@ namespace ingame {
     fn fill_panel { mut ui: Ingame, mut w: world::World, mut dev: gpu::Device, n: i32, panel: u32 } {
         fill_change_buttons{ g = &ui.gui, &w, &dev, panel }
         panel_open{ &ui, &w, &dev, n, panel } iferr err{ error } {
-            _ = @fmt(&w.io, "kotor: opening menu {}: {}\n", n, error)
+            io::print_fmt{ io = &w.io, text = @fmt("kotor: opening menu {}: {}\n", n, error) }
         }
     }
 

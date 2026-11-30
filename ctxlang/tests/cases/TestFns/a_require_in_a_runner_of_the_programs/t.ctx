@@ -1,4 +1,4 @@
-use std::{Io, Test, test}
+use std::{Io, Test, test, io}
 
 #test
 fn one { mut t: Test } { @require(&t, 1 == 1) }
@@ -17,7 +17,7 @@ fn runner { mut io: Io, mut t: Test, count: usize, case: &fn{ index: usize } -> 
     for i in 0..count {
         let c = case{ index = i }
         let code = test::run_here{ &t, c, index = i, run }
-        _ = @fmt(&io, "{} gave {}\n", c.name, code)
+        io::print_fmt{ &io, text = @fmt("{} gave {}\n", c.name, code) }
         failed = failed + code
     }
     return failed * 10

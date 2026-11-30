@@ -1,5 +1,5 @@
 // Errors with more than one way to go on: each has suggestions, and `--fix` applies none.
-use std::Io
+use std::{Io, io}
 struct Pair { a: i32, b: i32 }
 fn swap { mut a: i32, mut b: i32 } {
     let t = a
@@ -16,5 +16,5 @@ fn main { mut io: Io } {
     let ok = first{ xs = xs[..] } ifnull 0 == 3
     for i, v in xs[..] { _ = i + v }
     let fn = 2
-    _ = @fmt(&io, "{} {}\n", sum, ok)
+    io::print_fmt{ &io, text = @fmt("{} {}\n", sum, ok) }
 }

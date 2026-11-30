@@ -10,7 +10,7 @@
 //
 // A line that fails prints `script FILE:LINE: ...`; the driver then ends the run with exit code 1.
 
-use std::{Clock, Fs, Io, Mem, arena, fs, heap, list, math as libm, slice, utf8}
+use std::{Clock, Fs, Io, Mem, arena, fs, heap, list, math as libm, slice, utf8, io}
 
 namespace app {
     error script_failed{ line: usize }
@@ -190,12 +190,12 @@ namespace app {
     // ---- failing
 
     fn say_where { mut io: Io, run: Runner, line: Line } {
-        _ = @fmt(&io, "script {}:{}: ", run.file, line.number)
+        io::print_fmt{ &io, text = @fmt("script {}:{}: ", run.file, line.number) }
     }
 
     fn fail_line { mut io: Io, run: Runner, line: Line, what: []u8 } -> error(script_failed) {
         say_where{ &io, run, line }
-        _ = @fmt(&io, "{} (line: {})\n", what, line.text)
+        io::print_fmt{ &io, text = @fmt("{} (line: {})\n", what, line.text) }
         return script_failed{ line = line.number }
     }
 
@@ -216,7 +216,7 @@ namespace app {
     }
 
     fn print_pos { mut io: Io, p: world::Pos } {
-        _ = @fmt(&io, "({}, {}, {:.2}, {:.2}, {:.2})", p.cx, p.cy, p.x, p.y, p.z)
+        io::print_fmt{ &io, text = @fmt("({}, {}, {:.2}, {:.2}, {:.2})", p.cx, p.cy, p.x, p.y, p.z) }
     }
 
     // One tick's input from these keys and presses and the look not yet ticked (which it takes).
@@ -318,9 +318,9 @@ namespace app {
         match run.active {
             once{ input, used, teleport } => {
                 if teleport {
-                    _ = @fmt(&io, "tick {}: teleported to ", game::find_tick{ world })
+                    io::print_fmt{ &io, text = @fmt("tick {}: teleported to ", game::find_tick{ world }) }
                     print_pos{ &io, p = find_player_pos{ world } }
-                    _ = @fmt(&io, "\n")
+                    io::print_fmt{ &io, text = @fmt("\n") }
                 }
             }
             measure{ m } => {
@@ -367,9 +367,9 @@ namespace app {
             let mv = data::get_row{ table = world.now.movers, id = world.player }
             let grounded = if mv is some{ value = x } { x.grounded } else { false }
             let vz: f32 = if mv is some{ value = x } { x.velocity.z } else { 0.0 }
-            _ = @fmt(&io, "tick {}: at ", game::find_tick{ world })
+            io::print_fmt{ &io, text = @fmt("tick {}: at ", game::find_tick{ world }) }
             print_pos{ &io, p = now }
-            _ = @fmt(&io, " speed {:.3} vz {:.3} gap {:.4} grounded {} origin ({}, {})\n", speed, vz, gap, grounded, sync.pw.origin_cx, sync.pw.origin_cy)
+            io::print_fmt{ &io, text = @fmt(" speed {:.3} vz {:.3} gap {:.4} grounded {} origin ({}, {})\n", speed, vz, gap, grounded, sync.pw.origin_cx, sync.pw.origin_cy) }
         }
         m.last = now
         m.k = m.k + 1
@@ -378,8 +378,8 @@ namespace app {
     fn finish_measure { mut io: Io, world: game::World, mut run: Runner, m: Measuring } -> ! {
         let mut r = m.m
         if r.ticks > 0 { r.speed = measure_flat{ a = m.last, b = m.start } / (@as(f32, r.ticks) * game::TICK) }
-        _ = @fmt(&io, "tick {}: measured {} ticks: speed {:.3} m/s (min {:.3}, max {:.3}, steadiness {:.4}), apex {:.3} m, drift {:.4} m, ground gap {:.4}..{:.4} m\n",
-            game::find_tick{ world }, r.ticks, r.speed, r.speed_min, r.speed_max, r.steadiness, r.apex, r.drift, r.gap_min, r.gap_max)
+        io::print_fmt{ &io, text = @fmt("tick {}: measured {} ticks: speed {:.3} m/s (min {:.3}, max {:.3}, steadiness {:.4}), apex {:.3} m, drift {:.4} m, ground gap {:.4}..{:.4} m\n",
+            game::find_tick{ world }, r.ticks, r.speed, r.speed_min, r.speed_max, r.steadiness, r.apex, r.drift, r.gap_min, r.gap_max) }
         run.measure = r
     }
 
@@ -533,10 +533,10 @@ namespace app {
             make_parent_dirs{ &fs, path }
             if cmd == "dump" {
                 let lines = try game::dump_world{ world, &fs, path, scratch }
-                _ = @fmt(&io, "tick {}: dumped {} ({} lines)\n", tick, path, lines)
+                io::print_fmt{ &io, text = @fmt("tick {}: dumped {} ({} lines)\n", tick, path, lines) }
             } else {
                 let lines = try game::save_state{ world, &fs, path, scratch }
-                _ = @fmt(&io, "tick {}: saved {} ({} lines)\n", tick, path, lines)
+                io::print_fmt{ &io, text = @fmt("tick {}: saved {} ({} lines)\n", tick, path, lines) }
             }
             return Outcome::next
         }
@@ -547,25 +547,25 @@ namespace app {
             return Outcome::next
         }
         if cmd == "log" {
-            _ = @fmt(&io, "tick {}: log {}\n", tick, find_rest{ text = line.text, skip = 1 })
+            io::print_fmt{ &io, text = @fmt("tick {}: log {}\n", tick, find_rest{ text = line.text, skip = 1 }) }
             return Outcome::next
         }
         if cmd == "origin" {
-            _ = @fmt(&io, "tick {}: origin ({}, {})\n", tick, sync.pw.origin_cx, sync.pw.origin_cy)
+            io::print_fmt{ &io, text = @fmt("tick {}: origin ({}, {})\n", tick, sync.pw.origin_cx, sync.pw.origin_cy) }
             return Outcome::next
         }
         if cmd == "probe" {
             let feet = find_player_pos{ world }
-            _ = @fmt(&io, "tick {}: player at ", tick)
+            io::print_fmt{ &io, text = @fmt("tick {}: player at ", tick) }
             print_pos{ &io, p = feet }
             if data::get_row{ table = world.now.movers, id = world.player } is some{ value = m } {
-                _ = @fmt(&io, " velocity ({:.3}, {:.3}, {:.3}) grounded {} on {}", m.velocity.x, m.velocity.y, m.velocity.z, m.grounded, m.ground)
+                io::print_fmt{ &io, text = @fmt(" velocity ({:.3}, {:.3}, {:.3}) grounded {} on {}", m.velocity.x, m.velocity.y, m.velocity.z, m.grounded, data::write_id{ id = m.ground, _ }) }
             }
             if data::get_row{ table = world.now.players, id = world.player } is some{ value = p } {
-                _ = @fmt(&io, " yaw {:.1} pitch {:.1}", math::degrees{ radians = p.yaw }, math::degrees{ radians = p.pitch })
+                io::print_fmt{ &io, text = @fmt(" yaw {:.1} pitch {:.1}", math::degrees{ radians = p.yaw }, math::degrees{ radians = p.pitch }) }
             }
             let normal = world::sample_normal{ terrain = land.terrain, pos = feet }
-            _ = @fmt(&io, " ground {:.3} slope {:.1}\n", world::sample_height{ terrain = land.terrain, pos = feet }, math::degrees{ radians = libm::acosf{ x = math::clamp{ x = normal.z, lo = -1.0, hi = 1.0 } } })
+            io::print_fmt{ &io, text = @fmt(" ground {:.3} slope {:.1}\n", world::sample_height{ terrain = land.terrain, pos = feet }, math::degrees{ radians = libm::acosf{ x = math::clamp{ x = normal.z, lo = -1.0, hi = 1.0 } } }) }
             return Outcome::next
         }
         if cmd == "measure" or cmd == "trace" {
@@ -577,13 +577,13 @@ namespace app {
         if cmd == "mark" {
             free_runner{ &run }
             run.mark = try game::copy_state{ state = world.now, heap = world.heap }
-            _ = @fmt(&io, "tick {}: marked\n", tick)
+            io::print_fmt{ &io, text = @fmt("tick {}: marked\n", tick) }
             return Outcome::next
         }
         if cmd == "memory" {
             let live = heap::count_live{ mem }
             let box3d = phys::count_bytes{ w = &sync.pw }
-            _ = @fmt(&io, "tick {}: memory: heap {} bytes in {} blocks (peak {}), Box3D {} bytes, scratch arena at {} bytes\n", tick, live.bytes, live.blocks, live.peak, box3d, arena::mark{ heap = scratch.* })
+            io::print_fmt{ &io, text = @fmt("tick {}: memory: heap {} bytes in {} blocks (peak {}), Box3D {} bytes, scratch arena at {} bytes\n", tick, live.bytes, live.blocks, live.peak, box3d, arena::mark{ heap = scratch.* }) }
             if n == 2 and words[1] == "mark" { run.memory_mark = Memory{ heap = live.bytes, box3d } }
             return Outcome::next
         }
@@ -614,17 +614,17 @@ namespace app {
         let report = try game::load_state{ &world, &fs, path, scratch }
         try rebuild_sync{ &sync, &world, land }
         try watch_world{ &trace, world, sync }
-        _ = @fmt(&io, "tick {}: loaded {} (dropped {}, unused {}); physics rebuilt at origin ({}, {})\n",
-            game::find_tick{ world }, path, report.dropped, report.unused, sync.pw.origin_cx, sync.pw.origin_cy)
+        io::print_fmt{ &io, text = @fmt("tick {}: loaded {} (dropped {}, unused {}); physics rebuilt at origin ({}, {})\n",
+            game::find_tick{ world }, path, report.dropped, report.unused, sync.pw.origin_cx, sync.pw.origin_cy) }
         print_dropped{ &io, world, report }
     }
 
     fn print_dropped { mut io: Io, world: game::World, report: game::LoadReport } {
         if report.dropped == 0 { return }
-        _ = @fmt(&io, "tick {}: dropped changes of", game::find_tick{ world })
-        for i in 0..@min(report.dropped, 8) { _ = @fmt(&io, " {}", report.dropped_ids[i]) }
-        if report.dropped > 8 { _ = @fmt(&io, " and {} more", report.dropped - 8) }
-        _ = @fmt(&io, " (authored entities the records no longer have)\n")
+        io::print_fmt{ &io, text = @fmt("tick {}: dropped changes of", game::find_tick{ world }) }
+        for i in 0..@min(report.dropped, 8) { io::print_fmt{ &io, text = @fmt(" {}", data::write_id{ id = report.dropped_ids[i], _ }) } }
+        if report.dropped > 8 { io::print_fmt{ &io, text = @fmt(" and {} more", report.dropped - 8) } }
+        io::print_fmt{ &io, text = @fmt(" (authored entities the records no longer have)\n") }
     }
 
     // Makes every directory above `path` that is missing (errors are left to the write).

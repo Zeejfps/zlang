@@ -1,4 +1,4 @@
-use std::{Args, Fs, Io, Mem, Threads, arena, c, heap, io, mem, utf8}
+use std::{Args, Fs, Io, Mem, Threads, arena, heap, io, mem, utf8}
 
 // The game: start-up and the frame loop (docs/design/engine.md, "The frame").
 //
@@ -15,12 +15,12 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut threads: 
     let mut module_arena = arena::new{ buf = module_pages }
     let mut scratch = arena::new{ buf = scratch_pages }
     let mut rm = res::open{ &fs, heap = &h, game = opts.game } iferr err{ error } {
-        _ = @fmt(&io, "kotor: no game data at {}: {}\n", opts.game, error)
+        io::print_fmt{ &io, text = @fmt("kotor: no game data at {}: {}\n", opts.game, error) }
         io::flush{ &io }
         return 1
     }
     let code = run{ &io, &fs, &mem, &sdl, &threads, &h, &rm, &module_arena, &scratch, opts } iferr err{ error } {
-        _ = @fmt(&io, "kotor: failed: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("kotor: failed: {}\n", error) }
         io::flush{ &io }
         1
     }
@@ -42,7 +42,7 @@ fn run {
     elog::enable{ l = &w.log, list = opts.log }
     let tlk_path = try path::join(heap::Heap){ realloc = heap::alloc, heap = &h, dir = opts.game, name = "dialog.tlk" }
     w.tlk = tlk::load(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path = tlk_path } iferr err{ error } {
-        _ = @fmt(&io, "kotor: dialog.tlk: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("kotor: dialog.tlk: {}\n", error) }
         null
     }
     let mut vm = try nwvm::new(heap::Heap){ realloc = heap::alloc, heap = &h, limits = nwvm::LIMITS }
@@ -82,10 +82,4 @@ fn run {
         return 0
     }
     return try play::run{ &sdl, &threads, w, &vm, &mem, opts }
-}
-
-// @fmt of C strings (SDL's error text) to standard output; tools/common has the rest.
-namespace kotor_out {
-    #write
-    fn put_cstring { mut io: Io, s: cstr } { io::write{ &io, to = io::Stream::out, bytes = c::bytes{ s } } }
 }

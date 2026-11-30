@@ -309,8 +309,8 @@ namespace glb_tests {
     fn with_extra { mut h: heap::Heap, extra: []u8 } -> !gltf::Model {
         let mut j = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
         defer utf8::free{ b = &j }
-        try utf8::push_bytes{ b = &j, s = HEAD_TRIANGLE }
-        try utf8::push_bytes{ b = &j, s = extra }
+        try utf8::push_bytes{ b = &j, bytes = HEAD_TRIANGLE }
+        try utf8::push_bytes{ b = &j, bytes = extra }
         return fails_with_head{ &h, head = utf8::view{ b = j }.bytes }
     }
 
@@ -490,8 +490,8 @@ namespace glb_tests {
         let mut h = heap::new{ &mem }
         let mut j = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
         defer utf8::free{ b = &j }
-        try utf8::push_bytes{ b = &j, s = HEAD_TRIANGLE }
-        try utf8::push_bytes{ b = &j, s = "\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],\"buffers\":[{\"byteLength\":36},{\"uri\":\"more.bin\",\"byteLength\":4}]}" }
+        try utf8::push_bytes{ b = &j, bytes = HEAD_TRIANGLE }
+        try utf8::push_bytes{ b = &j, bytes = "\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],\"buffers\":[{\"byteLength\":36},{\"uri\":\"more.bin\",\"byteLength\":4}]}" }
         let mut b: kit::Bin
         kit::put_f32s{ &b, vs = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] }
         let bytes = try kit::glb_of{ &h, json = utf8::view{ b = j }.bytes, bin = b.data[..b.len] }

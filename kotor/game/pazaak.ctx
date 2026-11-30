@@ -3,7 +3,7 @@
 // this file fills them from the world (cards owned, gold, names) and writes the outcome back
 // (gold, the side deck, GetLastPazaakResult) before the script that asked for the game continues.
 
-use std::{alloc, heap}
+use std::{alloc, heap, io}
 
 namespace pz_game {
     // The cards a script gave: PlayPazaak's arguments, as the routine posted them.
@@ -68,7 +68,7 @@ namespace pz_game {
         }
         let verb = if result.won { "won" } else { "lost" }
         world::prefix{ &w }
-        _ = @fmt(&w.io, "pazaak: {}, wager {}, gold now {}\n", verb, result.wager, w.party.gold)
+        io::print_fmt{ io = &w.io, text = @fmt("pazaak: {}, wager {}, gold now {}\n", verb, result.wager, w.party.gold) }
         let mut full = true
         let mut i: usize = 0
         while i < 10 {

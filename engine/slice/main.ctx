@@ -11,8 +11,7 @@ use std::{Args, Clock, Fs, Io, Mem, heap, io}
 // builds and runs it. README.md has the controls and the script commands.
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut sdl: sdl::Sdl, mut gpu: render::Gpu, mut physics: phys::Physics, args: Args } -> !i32 {
     let opts = app::parse_options{ args } iferr err{ error } {
-        let mut e = io::to_stderr{ &io }
-        _ = @fmt(&e, "slice: {}\nusage: {}\n", error, app::USAGE)
+        io::eprint_fmt{ &io, text = @fmt("slice: {}\nusage: {}\n", error, app::USAGE) }
         return 2
     }
     let mut h = heap::new{ &mem }
@@ -24,8 +23,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut sdl: sdl::
     defer data::release_arena{ &mem, a = &frames }
     // Errors name records by bytes in the arenas: report one before they are released.
     let code = app::run_game{ &io, &fs, &mem, &clock, &sdl, gpu, physics, &h, &recs, &scratch, &frames, opts } iferr err{ error } {
-        let mut e = io::to_stderr{ &io }
-        _ = @fmt(&e, "slice: error: {}\n", error)
+        io::eprint_fmt{ &io, text = @fmt("slice: error: {}\n", error) }
         return 1
     }
     return code

@@ -18,7 +18,7 @@
 // round (spend_round). Not done: the module's OnEquipItem event, splitting one item off an equipped
 // stack.
 
-use std::list
+use std::{list, io}
 
 namespace equip {
     // The mask the rules use for an engine slot (1 << slot).
@@ -91,7 +91,7 @@ namespace equip {
     fn log_refusal { mut w: world::World, id: u32, item: u32, why: []u8 } {
         if not w.log.actions { return }
         world::prefix{ &w }
-        _ = @fmt(&w.io, "equip: {} cannot use item {}: {}\n", id, item, why)
+        io::print_fmt{ io = &w.io, text = @fmt("equip: {} cannot use item {}: {}\n", id, item, why) }
     }
 
     // Whether the rules would let the creature put the item in the slot with this mask: a pure
@@ -336,7 +336,7 @@ namespace equip {
         _ = actions::add{ &w, id, action = a, force = false }
         if w.log.actions {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "equip: {} spends 1.5 s of its round on slot {}\n", id, slot)
+            io::print_fmt{ io = &w.io, text = @fmt("equip: {} spends 1.5 s of its round on slot {}\n", id, slot) }
         }
     }
 

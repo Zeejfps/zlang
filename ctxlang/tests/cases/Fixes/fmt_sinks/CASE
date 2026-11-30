@@ -1,0 +1,48 @@
+// The old form of an @fmt with a sink first is an error whose fix is its sink fn's call (§13,
+// Formatting, rule 8; §21): Io's `print_fmt`, and a Builder's `push_fmt`, each the one fn that
+// takes the sink and a writer, with `_ = ` dropped where the fn returns nothing. A
+// `utf8::String` in a hole is written as its bytes (rule 7), and `ctxc check --fix` makes
+// both.
+//# write a.ctx:
+//| use std::{Io, arena, io, utf8}
+//|
+//| fn main { mut io: Io } {
+//|     let mut mem: [64]u8
+//|     let mut heap = arena::new{ buf = mem[..] }
+//|     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+//|     let name = utf8::from_literal{ "ann" }
+//|     try! @fmt(&b, "{} has {}", name.bytes, 3)
+//|     _ = @fmt(&io, "{}: {}\n", name, utf8::view{ b }.bytes)
+//| }
+//# $ ctxc check {dir}/a.ctx
+//# exit: 1
+//# stderr:
+//| {dir}/a.ctx:8:10: error: @fmt takes a put first, not a sink: an @fmt makes text, which a sink fn takes, so write `utf8::push_fmt{ &b, text = @fmt(...) }`
+//| {dir}/a.ctx:9:9: error: @fmt takes a put first, not a sink: an @fmt makes text, which a sink fn takes, so write `io::print_fmt{ &io, text = @fmt(...) }`
+//| check: 2 errors; not checked until the program has no other error: the order of a call's fields, what tasks borrow, consts computed by running code; 2 of them have a fix that `ctxc check --fix` applies
+//# $ ctxc check --fix {dir}/a.ctx
+//# stderr:
+//| {dir}/a.ctx:8:10: fixed: write `utf8::push_fmt{ &b, text = @fmt(...) }`
+//| -     try! @fmt(&b, "{} has {}", name.bytes, 3)
+//| +     try! utf8::push_fmt{ &b, text = @fmt("{} has {}", name.bytes, 3) }
+//| {dir}/a.ctx:9:5: fixed: write `io::print_fmt{ &io, text = @fmt(...) }`
+//| -     _ = @fmt(&io, "{}: {}\n", name, utf8::view{ b }.bytes)
+//| +     io::print_fmt{ &io, text = @fmt("{}: {}\n", name, utf8::view{ b }.bytes) }
+//| {dir}/a.ctx:9:53: fixed: write `name.bytes`
+//| -     io::print_fmt{ &io, text = @fmt("{}: {}\n", name, utf8::view{ b }.bytes) }
+//| +     io::print_fmt{ &io, text = @fmt("{}: {}\n", name.bytes, utf8::view{ b }.bytes) }
+//| check: no errors
+//# file a.ctx:
+//| use std::{Io, arena, io, utf8}
+//|
+//| fn main { mut io: Io } {
+//|     let mut mem: [64]u8
+//|     let mut heap = arena::new{ buf = mem[..] }
+//|     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+//|     let name = utf8::from_literal{ "ann" }
+//|     try! utf8::push_fmt{ &b, text = @fmt("{} has {}", name.bytes, 3) }
+//|     io::print_fmt{ &io, text = @fmt("{}: {}\n", name.bytes, utf8::view{ b }.bytes) }
+//| }
+//# $ ctxc run {dir}/a.ctx
+//# stdout:
+//| ann: ann has 3

@@ -27,34 +27,34 @@ namespace work {
     // Starts a failure's line: `FILE:LINE: fail: NAME: `.
     fn fail { mut r: Run, line: u32, what: []u8 } {
         r.failed = true
-        try! @fmt(&r.fails, "{}:{}: fail: {}: {}\n", r.c.file, line, r.c.name, what)
+        try! utf8::push_fmt{ b = &r.fails, text = @fmt("{}:{}: fail: {}: {}\n", r.c.file, line, r.c.name, what) }
     }
 
     // Adds one line of text to the last failure, after a heading.
     fn excerpt { mut r: Run, heading: []u8, line: []u8 } {
-        try! @fmt(&r.fails, "  {} | ", heading)
+        try! utf8::push_fmt{ b = &r.fails, text = @fmt("  {} | ", heading) }
         printable{ b = &r.fails, s = line }
-        try! utf8::push_bytes{ b = &r.fails, s = "\n" }
+        try! utf8::push_bytes{ b = &r.fails, bytes = "\n" }
     }
 
     // Adds text to the last failure, each line indented, under a heading.
     fn detail { mut r: Run, heading: []u8, body: []u8 } {
-        try! @fmt(&r.fails, "  {}\n", heading)
+        try! utf8::push_fmt{ b = &r.fails, text = @fmt("  {}\n", heading) }
         let mut from: usize = 0
         let mut lines: usize = 0
         while from < body.len {
             let end = line_end{ s = body, from }
             if lines == 60 {
-                try! @fmt(&r.fails, "    ... ({} bytes more)\n", body.len - from)
+                try! utf8::push_fmt{ b = &r.fails, text = @fmt("    ... ({} bytes more)\n", body.len - from) }
                 break
             }
-            try! utf8::push_bytes{ b = &r.fails, s = "    | " }
+            try! utf8::push_bytes{ b = &r.fails, bytes = "    | " }
             printable{ b = &r.fails, s = body[from..end] }
-            try! utf8::push_bytes{ b = &r.fails, s = "\n" }
+            try! utf8::push_bytes{ b = &r.fails, bytes = "\n" }
             lines = lines + 1
             from = end + 1
         }
-        if body.len > 0 and body[body.len - 1] != '\n' { try! utf8::push_bytes{ b = &r.fails, s = "    (no line break at the end)\n" } }
+        if body.len > 0 and body[body.len - 1] != '\n' { try! utf8::push_bytes{ b = &r.fails, bytes = "    (no line break at the end)\n" } }
     }
 
     // s with what a terminal wouldn't show as it is written as an escape: `\r`, `\t`, `\xNN`.
@@ -62,12 +62,12 @@ namespace work {
         let digits = "0123456789abcdef"
         for c in s {
             if c == '\r' {
-                try! utf8::push_bytes{ &b, s = "\\r" }
+                try! utf8::push_bytes{ &b, bytes = "\\r" }
             } else if c == '\t' {
-                try! utf8::push_bytes{ &b, s = "\\t" }
+                try! utf8::push_bytes{ &b, bytes = "\\t" }
             } else if c < 32 or c == 127 {
                 let x: [4]u8 = ['\\', 'x', digits[c >> 4], digits[c & 15]]
-                try! utf8::push_bytes{ &b, s = x[..] }
+                try! utf8::push_bytes{ &b, bytes = x[..] }
             } else {
                 try! list::push{ list = &b.bytes, item = c }
             }
@@ -89,7 +89,7 @@ namespace work {
         out = replaced{ &heap, s = out, from = "{ctxc}", to = r.s.ctxc }
         if has{ s = out, part = "{cc}" } {
             let mut cc = text{ &heap }
-            for w at i in r.s.cc { try! @fmt(&cc, "{}{}", if i == 0 { "" } else { " " }, w) }
+            for w at i in r.s.cc { try! utf8::push_fmt{ b = &cc, text = @fmt("{}{}", if i == 0 { "" } else { " " }, w) } }
             out = replaced{ &heap, s = out, from = "{cc}", to = utf8::view{ b = cc }.bytes }
         }
         // `{work:PATH}`: the directory ctxc builds the program at PATH in.
@@ -117,7 +117,7 @@ namespace work {
                     i = j
                     continue
                 }
-                try! utf8::push_bytes{ &b, s = s[i..j] }
+                try! utf8::push_bytes{ &b, bytes = s[i..j] }
                 i = j
                 continue
             }
@@ -236,7 +236,7 @@ namespace work {
                 if same{ want, got = actual } { return }
                 let n = first_difference{ a = want, b = actual }
                 let mut b = text{ &heap }
-                try! @fmt(&b, "{} differs at its line {}", name, n)
+                try! utf8::push_fmt{ &b, text = @fmt("{} differs at its line {}", name, n) }
                 fail{ &r, line = e.line, what = utf8::view{ b }.bytes }
                 excerpt{ &r, heading = "expected line:", line = line_of{ s = want, n } }
                 excerpt{ &r, heading = "actual line:  ", line = line_of{ s = actual, n } }
@@ -268,7 +268,7 @@ namespace work {
                     continue
                 }
                 let mut names = text{ &heap }
-                for n in names_in{ &fs, &heap, path } { try! @fmt(&names, "{}\n", n) }
+                for n in names_in{ &fs, &heap, path } { try! utf8::push_fmt{ b = &names, text = @fmt("{}\n", n) } }
                 check_text{ &r, &heap, e, name = cat3{ &heap, a = "the listing of `", b = e.path, c = "`" }, actual = utf8::view{ b = names }.bytes }
                 continue
             }
@@ -294,7 +294,7 @@ namespace work {
         let mut err = settled{ &heap, s = ran.err }
         if ran.late {
             let mut b = text{ &heap }
-            try! @fmt(&b, "{} was ended after {} s, still running", what, if step.timeout == 0 { tool::TIMEOUT } else { step.timeout })
+            try! utf8::push_fmt{ &b, text = @fmt("{} was ended after {} s, still running", what, if step.timeout == 0 { tool::TIMEOUT } else { step.timeout }) }
             fail{ &r, line = step.line, what = utf8::view{ b }.bytes }
             if out.len > 0 { detail{ &r, heading = "stdout:", body = out } }
             if err.len > 0 { detail{ &r, heading = "stderr:", body = err } }
@@ -303,7 +303,7 @@ namespace work {
         let want_code: i64 = step.exit ifnull { if panic != null { 134 } else { 0 } }
         if ran.code != want_code {
             let mut b = text{ &heap }
-            try! @fmt(&b, "{} exited with {}, not {}", what, ran.code, want_code)
+            try! utf8::push_fmt{ &b, text = @fmt("{} exited with {}, not {}", what, ran.code, want_code) }
             fail{ &r, line = if step.exit != null { step.exit_line } else if panic != null { panic_line } else { step.line }, what = utf8::view{ b }.bytes }
             if err.len > 0 { detail{ &r, heading = "stderr:", body = err } }
         }
@@ -332,7 +332,7 @@ namespace work {
             } else {
                 // The call path: the `path:` block, or one frame, `main` at the panic's position.
                 let mut b = text{ &heap }
-                if let at = find{ s = want, part = ": panic" } { try! @fmt(&b, "  at main ({})\n", want[..at]) }
+                if let at = find{ s = want, part = ": panic" } { try! utf8::push_fmt{ &b, text = @fmt("  at main ({})\n", want[..at]) } }
                 let stated = step.path ifnull { utf8::view{ b }.bytes }
                 let want_path = filled{ &r, &heap, s = stated }
                 let got_path = err[path..]
@@ -360,9 +360,9 @@ namespace work {
         let mut b = text{ &heap }
         for m in step.markers {
             if m.note {
-                try! @fmt(&b, "  {}:{}:{}: note: {}\n", m.file, m.line, m.col, m.text)
+                try! utf8::push_fmt{ &b, text = @fmt("  {}:{}:{}: note: {}\n", m.file, m.line, m.col, m.text) }
             } else if not m.panic {
-                try! @fmt(&b, "{}:{}:{}: error: {}\n", m.file, m.line, m.col, m.text)
+                try! utf8::push_fmt{ &b, text = @fmt("{}:{}:{}: error: {}\n", m.file, m.line, m.col, m.text) }
             }
         }
         return utf8::view{ b }.bytes
@@ -382,7 +382,7 @@ namespace work {
         if same{ want, got } { return }
         let n = first_difference{ a = want, b = got }
         let mut b = text{ &heap }
-        try! @fmt(&b, "ctxc's errors differ at line {} of them", n)
+        try! utf8::push_fmt{ &b, text = @fmt("ctxc's errors differ at line {} of them", n) }
         fail{ &r, line = errors_line{ step }, what = utf8::view{ b }.bytes }
         excerpt{ &r, heading = "expected:", line = line_of{ s = want, n } }
         excerpt{ &r, heading = "actual:  ", line = line_of{ s = got, n } }
@@ -438,7 +438,7 @@ namespace work {
         for m in step.markers {
             if m.panic {
                 let mut b = text{ &heap }
-                try! @fmt(&b, "{}:{}:{}: panic: {}", m.file, m.line, m.col, m.text)
+                try! utf8::push_fmt{ &b, text = @fmt("{}:{}:{}: panic: {}", m.file, m.line, m.col, m.text) }
                 return utf8::view{ b }.bytes
             }
         }
@@ -466,7 +466,7 @@ namespace work {
         check_ran{ &fs, &r, &heap, step, ran, what = "the program", panic = expected_panic{ &heap, step }, panic_line = panic_line{ step } }
         if not ran.started or ran.late { return }
         match step.interp {
-            off => { try! utf8::push_bytes{ b = &r.interp, s = "off\n" } }
+            off => { try! utf8::push_bytes{ b = &r.interp, bytes = "off\n" } }
             else => { interpreted{ &fs, &proc, &r, &heap, step, ran, args = list::items{ list = argv }[1..], env, dir } }
         }
         _ = before
@@ -543,7 +543,7 @@ namespace work {
         let refused = i.code == 1 and starts_with{ s = last, prefix = "ctxc interp: " }
         if refused {
             if step.interp == case::Interp::cannot {
-                try! @fmt(&r.interp, "cannot\t{}\n", reason{ &heap, message = last[13..] })
+                try! utf8::push_fmt{ b = &r.interp, text = @fmt("cannot\t{}\n", reason{ &heap, message = last[13..] }) }
             } else {
                 fail{ &r, line, what = "the interpreter can't run the program: if that is as it should be, say `//# interp: cannot run`" }
                 detail{ &r, heading = "it says:", body = cat{ &heap, a = last, b = "\n" } }
@@ -564,12 +564,12 @@ namespace work {
         // shell reports SIGILL, 132.
         let want_code: i32 = if r.s.os == build::Os::windows and ran.code == -1073741795 { 132 } else { ran.code }
         if eq{ a = i.out, b = ran.out } and eq{ a = got_err, b = want_err } and i.code == want_code {
-            try! utf8::push_bytes{ b = &r.interp, s = "same\n" }
+            try! utf8::push_bytes{ b = &r.interp, bytes = "same\n" }
             return
         }
         fail{ &r, line, what = "the interpreter differs from the compiled program" }
         let mut b = text{ &heap }
-        try! @fmt(&b, "compiled: exit {}; interpreted: exit {}", want_code, i.code)
+        try! utf8::push_fmt{ &b, text = @fmt("compiled: exit {}; interpreted: exit {}", want_code, i.code) }
         detail{ &r, heading = utf8::view{ b }.bytes, body = "" }
         if not eq{ a = i.out, b = ran.out } {
             detail{ &r, heading = "compiled stdout:", body = ran.out }
@@ -693,7 +693,7 @@ namespace work {
         try! list::push{ list = &env, item = cat{ &heap, a = "CTX_HOME=", b = r.s.home } }
         try! list::push{ list = &env, item = tool::CTXC_STACK }
         let mut cc = text{ &heap }
-        for w at i in r.s.cc { try! @fmt(&cc, "{}{}", if i == 0 { "" } else { " " }, w) }
+        for w at i in r.s.cc { try! utf8::push_fmt{ b = &cc, text = @fmt("{}{}", if i == 0 { "" } else { " " }, w) } }
         try! list::push{ list = &env, item = cat{ &heap, a = "CTX_CC=", b = utf8::view{ b = cc }.bytes } }
         let argv: [5][]u8 = [r.s.ctxc, "graph", ".", r.gen, listed]
         _ = made{ &fs, &heap, path = parent{ path = r.gen } }
@@ -723,7 +723,7 @@ namespace work {
             let exited = tool::Ran{ started = true, code = @as(i32, code), late = false, out = ran.out, err = ran.err }
             if step.exit == null and step.panic == null {
                 let mut b = text{ &heap }
-                try! @fmt(&b, "the build program exited with {}", code)
+                try! utf8::push_fmt{ &b, text = @fmt("the build program exited with {}", code) }
                 fail{ &r, line = step.line, what = utf8::view{ b }.bytes }
                 detail{ &r, heading = "stderr:", body = err }
                 return
@@ -733,7 +733,7 @@ namespace work {
         }
         if not eq{ a = first, b = "status\tok" } {
             let mut b = text{ &heap }
-            try! @fmt(&b, "`ctxc graph` failed ({})", ran.code)
+            try! utf8::push_fmt{ &b, text = @fmt("`ctxc graph` failed ({})", ran.code) }
             fail{ &r, line = step.line, what = utf8::view{ b }.bytes }
             detail{ &r, heading = "stderr:", body = err }
             return
@@ -826,10 +826,10 @@ namespace work {
         let mut b = text{ &heap }
         let mut i: usize = 0
         if path.len >= 2 and path[1] == ':' {
-            try! utf8::push_bytes{ &b, s = path[..2] }
+            try! utf8::push_bytes{ &b, bytes = path[..2] }
             i = 2
         }
-        if i < path.len and separates{ c = path[i] } { try! utf8::push_bytes{ &b, s = "/" } }
+        if i < path.len and separates{ c = path[i] } { try! utf8::push_bytes{ &b, bytes = "/" } }
         while i < path.len {
             while i < path.len and separates{ c = path[i] } { i = i + 1 }
             let start = i
@@ -843,8 +843,8 @@ namespace work {
             }
         }
         for part at k in list::items{ list = parts } {
-            if k > 0 { try! utf8::push_bytes{ &b, s = "/" } }
-            try! utf8::push_bytes{ &b, s = part }
+            if k > 0 { try! utf8::push_bytes{ &b, bytes = "/" } }
+            try! utf8::push_bytes{ &b, bytes = part }
         }
         return utf8::view{ b }.bytes
     }
@@ -911,11 +911,11 @@ namespace work {
             exes = list::new(Exe){ realloc = arena::alloc, &heap }, interp = text{ &heap }, work_dirs = strs{ &heap },
         }
         let mut status: []u8 = "pass"
-        if c.outside { try! utf8::push_bytes{ b = &r.interp, s = "outside\n" } }
+        if c.outside { try! utf8::push_bytes{ b = &r.interp, bytes = "outside\n" } }
         if c.problems.len > 0 {
             for p in c.problems {
                 r.failed = true
-                try! @fmt(&r.fails, "{}:{}: fail: {}: {}\n", p.file, p.line, c.name, p.text)
+                try! utf8::push_fmt{ b = &r.fails, text = @fmt("{}:{}: fail: {}: {}\n", p.file, p.line, c.name, p.text) }
             }
         } else if not on_this_platform{ &heap, c, os = s.os } {
             status = cat3{ &heap, a = "skip only on ", b = c.only, c = cat{ &heap, a = ": ", b = c.only_why } }
@@ -932,15 +932,15 @@ namespace work {
         }
         if r.failed { status = "fail" }
         let mut b = text{ &heap }
-        try! @fmt(&b, "{}\n", status)
+        try! utf8::push_fmt{ &b, text = @fmt("{}\n", status) }
         let interp = utf8::view{ b = r.interp }.bytes
         let mut from: usize = 0
         while from < interp.len {
             let end = line_end{ s = interp, from }
-            try! @fmt(&b, "interp {}\n", interp[from..end])
+            try! utf8::push_fmt{ &b, text = @fmt("interp {}\n", interp[from..end]) }
             from = end + 1
         }
-        try! @fmt(&b, "text\n{}", utf8::view{ b = r.fails }.bytes)
+        try! utf8::push_fmt{ &b, text = @fmt("text\n{}", utf8::view{ b = r.fails }.bytes) }
         if not write_file{ &fs, path = result, bytes = utf8::view{ b }.bytes } { return 3 }
         _ = fs::remove_dir{ &fs, path = scratch_dir } iferr {}
         return if r.failed { 1 } else { 0 }

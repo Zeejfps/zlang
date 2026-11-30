@@ -1,10 +1,10 @@
 
-use std::Io
+use std::{Io, io}
 
 fn main { mut io: Io } {
     let a: i32 = 50000
     let b: i64 = a * a ifoverflow @as(i64, 1) << 40
-    _ = @fmt(&io, "{}\n", b)
+    io::print_fmt{ &io, text = @fmt("{}\n", b) }
 }
 
 //# stdout:

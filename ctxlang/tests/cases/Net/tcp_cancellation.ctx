@@ -91,7 +91,7 @@ fn main { mut io: Io, mut net: Net, mut mem: Mem, mut threads: Threads } -> i32 
     _ = net::send{ &net, socket = server, bytes = "x" } iferr { return 5 }
     let x = receive_one{ &net, socket = client } iferr { return 5 }
     let xs: [1]u8 = [x]
-    _ = @fmt(&io, "receive again: {}\n", xs[..])
+    io::print_fmt{ &io, text = @fmt("receive again: {}\n", xs[..]) }
 
     // send, to a peer that doesn't read: it waits once the buffers are full
     let lots = mem::pages{ &mem, size = LOTS } ifnull { return 6 }
@@ -104,7 +104,7 @@ fn main { mut io: Io, mut net: Net, mut mem: Mem, mut threads: Threads } -> i32 
     _ = net::send{ &net, socket = server, bytes = "y" } iferr { return 7 }
     let y = receive_one{ &net, socket = client } iferr { return 7 }
     let ys: [1]u8 = [y]
-    _ = @fmt(&io, "receive after it: {}\n", ys[..])
+    io::print_fmt{ &io, text = @fmt("receive after it: {}\n", ys[..]) }
 
     // connect, to an address no host answers
     let mut c: task::Task(!net::Socket)

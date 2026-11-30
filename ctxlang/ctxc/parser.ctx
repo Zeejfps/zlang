@@ -16,7 +16,7 @@
 //   expression or a type belongs becomes an error node, and anywhere else the parser fails there
 //   without a message.
 
-use std::{alloc, arena, list, slice, utf8}
+use std::{alloc, arena, fmt, list, slice, utf8}
 
 namespace parser {
     // Deeper nesting of expressions, types or blocks is an error rather than a risk to the stack.
@@ -134,7 +134,7 @@ namespace parser {
             if not paren_fields and body_as_context{ p } {
                 let at = p.toks[p.i].span.start
                 fix{ &p, start = at, end = at, text = "{} ", safe = true, msg = utf8::from_literal{ "give the function its empty context" } }
-                failf{ &p, msg = @fmt("a function's context comes before its body: write `fn {} {{}} {{ ... }}`", utf8::String{ bytes = name.text }) }
+                failf{ &p, msg = @fmt("a function's context comes before its body: write `fn {} {{}} {{ ... }}`", name.text) }
             }
             let mut params: []syntax::Param = slice::empty(syntax::Param){}
             if paren_fields {
@@ -143,7 +143,7 @@ namespace parser {
                 // `fn f -> T`: a function without fields still has its braces.
                 let t = p.toks[p.i]
                 fix{ &p, start = t.span.start, end = t.span.start, text = "{} ", safe = true, msg = utf8::from_literal{ "give the function its empty context" } }
-                slipf{ &p, span = t.span, msg = @fmt("a function without fields still has its braces in ctxlang: write `fn {} {{}} -> ...`", utf8::String{ bytes = name.text }) }
+                slipf{ &p, span = t.span, msg = @fmt("a function without fields still has its braces in ctxlang: write `fn {} {{}} -> ...`", name.text) }
             } else {
                 params = ctx_fields{ &p, decl = true }
             }
@@ -152,14 +152,14 @@ namespace parser {
             let has_body = next_is{ p, k = tok::Kind::lbrace } and not nl{ p }
             if p.api and not p.bad and has_body {
                 // A fn of an api.ctx is its signature: the module's files define it.
-                slipf{ &p, span = p.toks[p.i].span, msg = @fmt("`fn {}` in an api.ctx has no body: a file of its module defines it, with this signature", utf8::String{ bytes = name.text }) }
+                slipf{ &p, span = p.toks[p.i].span, msg = @fmt("`fn {}` in an api.ctx has no body: a file of its module defines it, with this signature", name.text) }
             }
             // Outside an api.ctx, a fn without a body where its declaration ends, at a line's
             // end, is one error, and the parse goes on as if in an api.ctx (the checker drops it).
             let ends = next_is{ p, k = tok::Kind::eof }
             let bodiless = not has_body and not p.bad and name.text.len > 0 and not (ends and p.cut) and (nl{ p } or ends or next_is{ p, k = tok::Kind::rbrace })
             if not p.api and bodiless {
-                slipf{ &p, span = p.toks[name_at].span, msg = @fmt("`fn {}` has no body: only a module's api.ctx declares a fn without one", utf8::String{ bytes = name.text }) }
+                slipf{ &p, span = p.toks[name_at].span, msg = @fmt("`fn {}` has no body: only a module's api.ctx declares a fn without one", name.text) }
             }
             if (p.api and not has_body) or bodiless {
                 let at = prev_end{ p }
@@ -212,18 +212,20 @@ namespace parser {
             skip{ &p }
             let name_at = p.i
             let name = ident{ &p }
-            let tparams = tparams{ &p }
+            // `(T, E: error)`: an alias may take error sets, as a function may (§9).
+            let tps = fn_tparams{ &p }
+            let tparams = tps.names
             if not p.bad and name.text.len > 0 and not next_is{ p, k = tok::Kind::assign } and not (next_is{ p, k = tok::Kind::eof } and p.cut) and (nl{ p } or next_is{ p, k = tok::Kind::eof } or next_is{ p, k = tok::Kind::rbrace }) {
                 // `type Name`: an opaque type, which only an api.ctx declares.
                 if not p.api {
-                    slipf{ &p, span = p.toks[name_at].span, msg = @fmt("`type {}` without `= T` is an opaque type, which only a module's api.ctx declares", utf8::String{ bytes = name.text }) }
+                    slipf{ &p, span = p.toks[name_at].span, msg = @fmt("`type {}` without `= T` is an opaque type, which only a module's api.ctx declares", name.text) }
                 }
                 d = syntax::DeclKind::opaque{ name, tparams }
             } else {
                 expect{ &p, k = tok::Kind::assign }
                 let distinct = at_distinct{ p }
                 if distinct { skip{ &p } }
-                d = syntax::DeclKind::alias{ name, tparams, ty = type_expr{ &p }, distinct }
+                d = syntax::DeclKind::alias{ name, tparams, tsets = tps.sets, ty = type_expr{ &p }, distinct }
             }
         } else if k == tok::Kind::kw_const {
             skip{ &p }
@@ -299,7 +301,7 @@ namespace parser {
                 let open = p.i
                 skip{ &p }
                 if next_is{ p, k = tok::Kind::rbrace } {
-                    failf{ &p, msg = @fmt("a `use` group names what it gives, one name at least: `use {}::{{a, b}}`, or no `use` at all", utf8::String{ bytes = path_text{ p, names = list::items{ list = names } } }) }
+                    failf{ &p, msg = @fmt("a `use` group names what it gives, one name at least: `use {}::{{a, b}}`, or no `use` at all", utf8::String{ bytes = path_text{ p, names = list::items{ list = names } } }.bytes) }
                 }
                 while more{ p, close = tok::Kind::rbrace } {
                     try! list::push{ list = &entries, item = use_entry{ &p, base = list::items{ list = names } } }
@@ -362,7 +364,7 @@ namespace parser {
     // `use PATH::*`, at the `*`: there is no glob (spec §10, `use`, rule 7).
     fn glob { mut p: Parser, names: []syntax::Name } {
         let path = utf8::String{ bytes = path_text{ p, names } }
-        failf{ &p, msg = @fmt("a `use` names each declaration it gives: `use {}::*` would take in every name added to `{}` later; write `use {}::{{a, b}}`", path, path, path) }
+        failf{ &p, msg = @fmt("a `use` names each declaration it gives: `use {}::*` would take in every name added to `{}` later; write `use {}::{{a, b}}`", path.bytes, path.bytes, path.bytes) }
     }
 
     // A path's names, as `a::b`.
@@ -370,7 +372,7 @@ namespace parser {
         let mut b = message{ p }
         for n at i in names {
             if i > 0 { try! utf8::push{ &b, s = utf8::from_literal{ "::" } } }
-            try! utf8::push_bytes{ &b, s = n.text }
+            try! utf8::push_bytes{ &b, bytes = n.text }
         }
         return utf8::view{ b }.bytes
     }
@@ -435,10 +437,10 @@ namespace parser {
         let t = p.toks[p.i]
         let word = utf8::String{ bytes = text_of{ p, t } }
         if hides {
-            slipf{ &p, span = t.span, msg = @fmt("`{}` isn't ctxlang: a name is visible everywhere unless a module hides it; a folder with an api.ctx is a module, and what its api.ctx doesn't declare is hidden outside it", word) }
+            slipf{ &p, span = t.span, msg = @fmt("`{}` isn't ctxlang: a name is visible everywhere unless a module hides it; a folder with an api.ctx is a module, and what its api.ctx doesn't declare is hidden outside it", word.bytes) }
         } else {
             fix{ &p, start = t.span.start, end = p.toks[p.i + 1].span.start, text = "", safe = true, msg = utf8::from_literal{ "remove it" } }
-            slipf{ &p, span = t.span, msg = @fmt("`{}` isn't ctxlang: a name is visible everywhere unless a module hides it, and a module's api.ctx declares what code outside the module may name", word) }
+            slipf{ &p, span = t.span, msg = @fmt("`{}` isn't ctxlang: a name is visible everywhere unless a module hides it, and a module's api.ctx declares what code outside the module may name", word.bytes) }
         }
         skip{ &p }
     }
@@ -530,19 +532,19 @@ namespace parser {
         let gap = open > 0 and p.toks[open - 1].span.end == p.toks[open].span.start
         let brace: []u8 = if empty { "{" } else { "{ " }
         let mut first = message{ p }
-        try! @fmt(&first, "{}{}", if gap { " " } else { "" }, utf8::String{ bytes = brace })
+        try! utf8::push_fmt{ b = &first, text = @fmt("{}{}", if gap { " " } else { "" }, brace) }
         two[0] = diag::Edit{ span = p.toks[open].span, text = utf8::view{ b = first }.bytes }
         two[1] = diag::Edit{ span = p.toks[close].span, text = if empty { "}" } else { " }" } }
         diag::fix{ diags = p.diags, safe = true, msg = utf8::from_literal{ "write braces" }, edits = two }
         let n = utf8::String{ bytes = name.text }
         let span = tokens_span{ p, a = open, b = close }
         if empty {
-            slipf{ &p, span, msg = @fmt("a function's fields are in braces in ctxlang, and a function without any has empty ones: write `fn {} {{}}`", n) }
+            slipf{ &p, span, msg = @fmt("a function's fields are in braces in ctxlang, and a function without any has empty ones: write `fn {} {{}}`", n.bytes) }
         } else {
             let mut inner = message{ p }
             put_source{ p, b = &inner, lo = p.toks[open].span.end, hi = p.toks[close].span.start }
             let fs = utf8::String{ bytes = trimmed{ s = utf8::view{ b = inner }.bytes } }
-            slipf{ &p, span, msg = @fmt("a function's fields are in braces in ctxlang: write `fn {} {{ {} }}`", n, fs) }
+            slipf{ &p, span, msg = @fmt("a function's fields are in braces in ctxlang: write `fn {} {{ {} }}`", n.bytes, fs.bytes) }
         }
         return fields
     }
@@ -555,7 +557,7 @@ namespace parser {
         let none = slice::empty(syntax::Name){}
         if p.bad or not next_is{ p, k = tok::Kind::ident } or nl{ p } or not slice::eq_bytes{ a = text_of{ p, t = p.toks[p.i] }, b = word } { return none }
         if not after {
-            failf{ &p, msg = @fmt("`{}` names the fields a function's result may point into, so it follows the result: `-> T {} a`", utf8::String{ bytes = word }, utf8::String{ bytes = word }) }
+            failf{ &p, msg = @fmt("`{}` names the fields a function's result may point into, so it follows the result: `-> T {} a`", word, word) }
             return none
         }
         skip{ &p }
@@ -566,7 +568,7 @@ namespace parser {
         if next_is{ p, k = tok::Kind::comma } and kind{ p, ahead = 1 } == tok::Kind::ident and kind{ p, ahead = 2 } == tok::Kind::lbrace and slice::eq_bytes{ a = word, b = "from" } {
             let t = p.toks[p.i]
             fix{ &p, start = t.span.start, end = t.span.end, text = " and", safe = true, msg = utf8::from_literal{ "join the names with `and`" } }
-            slipf{ &p, span = t.span, msg = @fmt("the fields after `{}` are joined with `and`: `{} a and b`", utf8::String{ bytes = word }, utf8::String{ bytes = word }) }
+            slipf{ &p, span = t.span, msg = @fmt("the fields after `{}` are joined with `and`: `{} a and b`", word, word) }
             skip{ &p }
             try! list::push{ list = &xs, item = ident{ &p } }
             while accept{ &p, k = tok::Kind::kw_and } { try! list::push{ list = &xs, item = ident{ &p } } }
@@ -597,7 +599,7 @@ namespace parser {
         fix{ &p, start = name.span.end, end = name.span.end, text = ": u8", safe = false, msg = utf8::from_literal{ "an enum of u8" } }
         fix{ &p, start = keyword.span.start, end = keyword.span.end, text = "union", safe = false, msg = utf8::from_literal{ "a union whose variants have no payload" } }
         let n = utf8::String{ bytes = name.text }
-        slipf{ &p, span = open.span, msg = @fmt("an enum is an integer type, and names which: write `enum {}: u8 {{ ... }}`; a set whose values don't matter is a union, `union {} {{ ... }}`", n, n) }
+        slipf{ &p, span = open.span, msg = @fmt("an enum is an integer type, and names which: write `enum {}: u8 {{ ... }}`; a set whose values don't matter is a union, `union {} {{ ... }}`", n.bytes, n.bytes) }
         let u8 = made_name{ &p, at = name.span, text = "u8" }
         let segs = try! alloc::make(syntax::Seg, arena::Arena){ realloc = arena::alloc, heap = p.heap, count = 1 }
         segs[0] = syntax::Seg{ name = u8, targs = null, rest = false }
@@ -643,7 +645,7 @@ namespace parser {
         let at = if next_is{ p, k = tok::Kind::kw_mut } { p.i + 1 } else { p.i }
         if p.toks[at].kind != tok::Kind::ident or p.toks[at + 1].kind != tok::Kind::colon { return false }
         let mut b = message{ p }
-        try! @fmt(&b, "expected ',' before the next field, `{}`: fields are separated by commas, on one line or on several", utf8::String{ bytes = text_of{ p, t = p.toks[at] } })
+        try! utf8::push_fmt{ &b, text = @fmt("expected ',' before the next field, `{}`: fields are separated by commas, on one line or on several", text_of{ p, t = p.toks[at] }) }
         fix{ &p, start = prev_end{ p }, end = prev_end{ p }, text = ",", safe = true, msg = utf8::from_literal{ "add the comma" } }
         diag::error{ diags = p.diags, span = p.toks[p.i].span, msg = utf8::view{ b } }
         return true
@@ -786,7 +788,8 @@ namespace parser {
                 let set = box{ &p, value = syntax::TypeExpr{ id, span = span_from{ p, start }, k = t } }
                 skip{ &p }
                 let mut elem: ?*syntax::TypeExpr = null
-                if starts_type{ p } and not nl{ p } { elem = box{ &p, value = type_expr{ &p } } }
+                // `E! from put`: a contract follows, as after `!` alone.
+                if starts_type{ p } and not nl{ p } and not contract_next{ p } { elem = box{ &p, value = type_expr{ &p } } }
                 return syntax::TypeExpr{ id = new_id{ &p }, span = span_from{ p, start }, k = syntax::TypeKind::fail{ elem, set } }
             }
         } else if k == tok::Kind::error {
@@ -882,8 +885,8 @@ namespace parser {
                 diag::rewind{ diags = p.diags, to = seen }
                 let mut b = message{ p }
                 let op = utf8::String{ bytes = text_of{ p, t = p.toks[s] } }
-                try! @fmt(&b, "a condition can't go on with a line that starts with `{}`, which may begin a statement: end the line before with the `{}`, or put the condition in parentheses", op, op)
-                if not failed { try! @fmt(&b, "; if this line is a value of its own, put that in parentheses") }
+                try! utf8::push_fmt{ &b, text = @fmt("a condition can't go on with a line that starts with `{}`, which may begin a statement: end the line before with the `{}`, or put the condition in parentheses", op.bytes, op.bytes) }
+                if not failed { try! utf8::push_fmt{ &b, text = @fmt("; if this line is a value of its own, put that in parentheses") } }
                 diag::error{ diags = p.diags, span = p.toks[s].span, msg = utf8::view{ b } }
                 xs.items[xs.len - 1].k = syntax::StmtKind::error
                 if xs.len >= 2 { xs.items[xs.len - 2].k = syntax::StmtKind::error }
@@ -1033,7 +1036,7 @@ namespace parser {
         let ty: ?syntax::TypeExpr = if accept{ &p, k = tok::Kind::colon } { type_expr{ &p } } else { null }
         let init: ?syntax::Expr = if accept{ &p, k = tok::Kind::assign } { expr{ &p } } else { null }
         if ty == null and init == null {
-            failf_at{ &p, msg = @fmt("`let {}` needs a type or an initializer", utf8::String{ bytes = name.text }), t }
+            failf_at{ &p, msg = @fmt("`let {}` needs a type or an initializer", name.text), t }
         }
         if init != null and ty == null and not mutable and next_is{ p, k = tok::Kind::kw_else } {
             // `let variant = e else ...`
@@ -1085,14 +1088,14 @@ namespace parser {
         let grouped = value.k is binary | matchx | overflow | isx | ifx
         let mut b = message{ p }
         if grouped {
-            try! @fmt(&b, "= {} {} ({})", utf8::String{ bytes = raw{ p, span = place.span } }, opt, utf8::String{ bytes = raw{ p, span = value.span } })
+            try! utf8::push_fmt{ &b, text = @fmt("= {} {} ({})", raw{ p, span = place.span }, opt.bytes, raw{ p, span = value.span }) }
         } else {
-            try! @fmt(&b, "= {} {} {}", utf8::String{ bytes = raw{ p, span = place.span } }, opt, utf8::String{ bytes = raw{ p, span = value.span } })
+            try! utf8::push_fmt{ &b, text = @fmt("= {} {} {}", raw{ p, span = place.span }, opt.bytes, raw{ p, span = value.span }) }
         }
         let span = source::Span{ file = p.file, start = op.span.start, end = value.span.end }
         fix_span{ &p, span, text = utf8::view{ b }.bytes, safe = true, msg = utf8::from_literal{ "write the assignment" } }
         let both = source::Span{ file = p.file, start = op.span.start, end = eq.span.end }
-        slipf{ &p, span = both, msg = @fmt("there is no `{}=` in ctxlang: write `x = x {} n`", opt, opt) }
+        slipf{ &p, span = both, msg = @fmt("there is no `{}=` in ctxlang: write `x = x {} n`", opt.bytes, opt.bytes) }
         return syntax::StmtKind::assign{ place, value }
     }
 
@@ -1105,9 +1108,9 @@ namespace parser {
         let opt = utf8::String{ bytes = text_of{ p, t = op } }
         let mut b = message{ p }
         let before = if span.start > 0 and is_space{ c = p.text[span.start - 1] } { "" } else { " " }
-        try! @fmt(&b, "{}= {} {} 1", before, utf8::String{ bytes = raw{ p, span = place.span } }, opt)
+        try! utf8::push_fmt{ &b, text = @fmt("{}= {} {} 1", before, raw{ p, span = place.span }, opt.bytes) }
         fix_span{ &p, span, text = utf8::view{ b }.bytes, safe = true, msg = utf8::from_literal{ "write the assignment" } }
-        slipf{ &p, span, msg = @fmt("there is no `{}{}` in ctxlang: write `x = x {} 1`", opt, opt, opt) }
+        slipf{ &p, span, msg = @fmt("there is no `{}{}` in ctxlang: write `x = x {} 1`", opt.bytes, opt.bytes, opt.bytes) }
         let value = made_expr{ &p, span, k = syntax::ExprKind::int{ negative = false, value = 1 } }
         return syntax::StmtKind::assign{ place, value }
     }
@@ -1134,7 +1137,7 @@ namespace parser {
             if not by_ref and kind{ p, ahead = 1 } == tok::Kind::ident and item.text.len > 0 {
                 let second = p.toks[p.i + 1]
                 let mut b = message{ p }
-                try! @fmt(&b, "{} at {}", utf8::String{ bytes = text_of{ p, t = second } }, utf8::String{ bytes = item.text })
+                try! utf8::push_fmt{ &b, text = @fmt("{} at {}", text_of{ p, t = second }, item.text) }
                 fix{ &p, start = item.span.start, end = second.span.end, text = utf8::view{ b }.bytes, safe = false, msg = utf8::from_literal{ "take the first name for the index" } }
             }
             fail{ &p, msg = utf8::from_literal{ "a `for` names one element: write `for x at i in xs` for each element `x` and its index `i`" } }
@@ -1155,11 +1158,11 @@ namespace parser {
             let simple = one == tok::Kind::ident or one == tok::Kind::int
             if simple and kind{ p, ahead = 3 } == tok::Kind::rparen {
                 let mut b = message{ p }
-                try! @fmt(&b, "0..{}", utf8::String{ bytes = text_of{ p, t = p.toks[p.i + 2] } })
+                try! utf8::push_fmt{ &b, text = @fmt("0..{}", text_of{ p, t = p.toks[p.i + 2] }) }
                 fix{ &p, start = p.toks[p.i].span.start, end = p.toks[p.i + 3].span.end, text = utf8::view{ b }.bytes, safe = true, msg = utf8::from_literal{ "write the range" } }
             } else if simple and kind{ p, ahead = 3 } == tok::Kind::comma and (kind{ p, ahead = 4 } == tok::Kind::ident or kind{ p, ahead = 4 } == tok::Kind::int) and kind{ p, ahead = 5 } == tok::Kind::rparen {
                 let mut b = message{ p }
-                try! @fmt(&b, "{}..{}", utf8::String{ bytes = text_of{ p, t = p.toks[p.i + 2] } }, utf8::String{ bytes = text_of{ p, t = p.toks[p.i + 4] } })
+                try! utf8::push_fmt{ &b, text = @fmt("{}..{}", text_of{ p, t = p.toks[p.i + 2] }, text_of{ p, t = p.toks[p.i + 4] }) }
                 fix{ &p, start = p.toks[p.i].span.start, end = p.toks[p.i + 5].span.end, text = utf8::view{ b }.bytes, safe = true, msg = utf8::from_literal{ "write the range" } }
             }
             fail{ &p, msg = utf8::from_literal{ "a `for` counts over a range written `lo..hi`: write `for i in 0..n`" } }
@@ -1646,7 +1649,7 @@ namespace parser {
         if p.bad { return expr_from{ &p, start, k = syntax::ExprKind::error } }
         let span = source::Span{ file = p.file, start = c.span.start, end = b.span.end }
         let mut t = message{ p }
-        try! @fmt(&t, "if {} {{ {} }} else {{ {} }}", utf8::String{ bytes = raw{ p, span = c.span } }, utf8::String{ bytes = raw{ p, span = a.span } }, utf8::String{ bytes = raw{ p, span = b.span } })
+        try! utf8::push_fmt{ b = &t, text = @fmt("if {} {{ {} }} else {{ {} }}", raw{ p, span = c.span }, raw{ p, span = a.span }, raw{ p, span = b.span }) }
         fix_span{ &p, span, text = utf8::view{ b = t }.bytes, safe = true, msg = utf8::from_literal{ "write an `if`" } }
         slip{ &p, span = q.span, msg = utf8::from_literal{ "there is no `? :` in ctxlang, since `if` has a value: write `if c { a } else { b }`" } }
         return expr_from{ &p, start, k = syntax::ExprKind::error }
@@ -1905,13 +1908,13 @@ namespace parser {
         if p.bad { return }
         let leaf = last_operand{ p, e = left }
         let mut b = message{ p }
-        try! @fmt(&b, "`{}` takes all of `", utf8::String{ bytes = text_of{ p, t = op } })
+        try! utf8::push_fmt{ &b, text = @fmt("`{}` takes all of `", text_of{ p, t = op }) }
         put_source{ p, &b, lo = left.span.start, hi = left.span.end }
-        try! @fmt(&b, "` before it, which is never {}: write `", if op.kind == tok::Kind::kw_ifnull { "optional" } else { "a `!T`" })
+        try! utf8::push_fmt{ &b, text = @fmt("` before it, which is never {}: write `", if op.kind == tok::Kind::kw_ifnull { "optional" } else { "a `!T`" }) }
         put_source{ p, &b, lo = left.span.start, hi = leaf }
-        try! @fmt(&b, "(")
+        try! utf8::push_fmt{ &b, text = @fmt("(") }
         put_source{ p, &b, lo = leaf, hi = e.span.end }
-        try! @fmt(&b, ")`")
+        try! utf8::push_fmt{ &b, text = @fmt(")`") }
         diag::error{ diags = p.diags, span = op.span, msg = utf8::view{ b } }
     }
 
@@ -1941,29 +1944,29 @@ namespace parser {
         let mut b = message{ p }
         if ha.bare and not ha.block {
             // `l h r op b`: `(l h r) op b` or `l h (r op b)`
-            try! @fmt(&b, "`{}` beside `{}` needs parentheses: write `(", utf8::String{ bytes = text_of{ p, t = ha.last } }, utf8::String{ bytes = text_of{ p, t = op } })
+            try! utf8::push_fmt{ &b, text = @fmt("`{}` beside `{}` needs parentheses: write `(", text_of{ p, t = ha.last }, text_of{ p, t = op }) }
             put_source{ p, &b, lo, hi = a.span.end }
-            try! @fmt(&b, ")")
+            try! utf8::push_fmt{ &b, text = @fmt(")") }
             put_source{ p, &b, lo = a.span.end, hi }
-            try! @fmt(&b, "` or `")
+            try! utf8::push_fmt{ &b, text = @fmt("` or `") }
             put_source{ p, &b, lo, hi = ha.right_start }
-            try! @fmt(&b, "(")
+            try! utf8::push_fmt{ &b, text = @fmt("(") }
             put_source{ p, &b, lo = ha.right_start, hi }
-            try! @fmt(&b, ")`")
+            try! utf8::push_fmt{ &b, text = @fmt(")`") }
             parens{ &p, lo, hi = a.span.end, msg = utf8::from_literal{ "put the handler and what it handles in parentheses" } }
             parens{ &p, lo = ha.right_start, hi, msg = utf8::from_literal{ "put the handler's right side, to the end, in parentheses" } }
             diag::error{ diags = p.diags, span = ha.last.span, msg = utf8::view{ b } }
         } else if hb.bare {
             // `a op l h r`: `a op (l h r)` or `(a op l) h r`
-            try! @fmt(&b, "`{}` beside `{}` needs parentheses: write `", utf8::String{ bytes = text_of{ p, t = hb.first } }, utf8::String{ bytes = text_of{ p, t = op } })
+            try! utf8::push_fmt{ &b, text = @fmt("`{}` beside `{}` needs parentheses: write `", text_of{ p, t = hb.first }, text_of{ p, t = op }) }
             put_source{ p, &b, lo, hi = b_start }
-            try! @fmt(&b, "(")
+            try! utf8::push_fmt{ &b, text = @fmt("(") }
             put_source{ p, &b, lo = b_start, hi }
-            try! @fmt(&b, ")` or `(")
+            try! utf8::push_fmt{ &b, text = @fmt(")` or `(") }
             put_source{ p, &b, lo, hi = hb.left_end }
-            try! @fmt(&b, ")")
+            try! utf8::push_fmt{ &b, text = @fmt(")") }
             put_source{ p, &b, lo = hb.left_end, hi }
-            try! @fmt(&b, "`")
+            try! utf8::push_fmt{ &b, text = @fmt("`") }
             parens{ &p, lo = b_start, hi, msg = utf8::from_literal{ "put the handler and what it handles in parentheses" } }
             parens{ &p, lo, hi = hb.left_end, msg = utf8::from_literal{ "put what is before the handler in parentheses" } }
             diag::error{ diags = p.diags, span = hb.first.span, msg = utf8::view{ b } }
@@ -1986,10 +1989,10 @@ namespace parser {
             let mut k = i
             if is_space{ c = p.text[i] } {
                 while k < hi and is_space{ c = p.text[k] } { k = k + 1 }
-                try! @fmt(&b, " ")
+                try! utf8::push_fmt{ &b, text = @fmt(" ") }
             } else {
                 while k < hi and not is_space{ c = p.text[k] } { k = k + 1 }
-                try! @fmt(&b, "{}", utf8::String{ bytes = p.text[i..k] })
+                try! utf8::push_fmt{ &b, text = @fmt("{}", p.text[i..k]) }
             }
             i = k
         }
@@ -2100,9 +2103,9 @@ namespace parser {
             let span = source::Span{ file = p.file, start = t.span.start, end = x.span.end }
             let mut b = message{ p }
             if x.k is path {
-                try! @fmt(&b, "{}.*", utf8::String{ bytes = raw{ p, span = x.span } })
+                try! utf8::push_fmt{ &b, text = @fmt("{}.*", raw{ p, span = x.span }) }
             } else {
-                try! @fmt(&b, "({}).*", utf8::String{ bytes = raw{ p, span = x.span } })
+                try! utf8::push_fmt{ &b, text = @fmt("({}).*", raw{ p, span = x.span }) }
             }
             fix_span{ &p, span, text = utf8::view{ b }.bytes, safe = true, msg = utf8::from_literal{ "write `.*` after it" } }
             slip{ &p, span = t.span, msg = utf8::from_literal{ "the value a pointer points to is written after it in ctxlang: write `p.*`, not `*p`" } }
@@ -2234,7 +2237,7 @@ namespace parser {
         let parens = tokens_span{ p, a = open, b = close }
         if close == open + 1 and slice::eq_bytes{ a = name.text, b = "len" } {
             fix_span{ &p, span = parens, text = "", safe = true, msg = utf8::from_literal{ "drop the `()`" } }
-            slipf{ &p, span = parens, msg = @fmt("`len` is a field, not a method: write `{}.len`, without `()`", utf8::String{ bytes = raw{ p, span = base.span } }) }
+            slipf{ &p, span = parens, msg = @fmt("`len` is a field, not a method: write `{}.len`, without `()`", raw{ p, span = base.span }) }
             return e
         }
         // Anything else is the checker's error, which checks x too.
@@ -2416,7 +2419,11 @@ namespace parser {
             else => { utf8::from_literal{ "this one is an expression" } }
         }
         let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-        try! @fmt(&b, "a pun is a place that ends in a field's name, as `&g.rng` is for `rng`, and {}: write the field's name, as `name = {}`", why, shown)
+        try! utf8::push_fmt{ &b, text = @fmt("a pun is a place that ends in a field's name, as `&g.rng` is for `rng`, and {}: write the field's name, as `name = ", why.bytes) }
+        // The source's bytes as they are, which a message's JSON escapes (push_bytes would
+        // replace a byte that starts no UTF-8 sequence first).
+        try! utf8::push{ &b, s = shown }
+        try! utf8::push_bytes{ &b, bytes = "`" }
         return utf8::view{ b }
     }
 
@@ -2601,15 +2608,15 @@ namespace parser {
         if n == BUILTINS.len {
             let op = atomic_op{ name = name.text }
             if op.len == 0 {
-                failf_at{ &p, msg = @fmt("unknown builtin `@{}`", utf8::String{ bytes = name.text }), t }
+                failf_at{ &p, msg = @fmt("unknown builtin `@{}`", name.text), t }
             } else {
                 // An atomic with an order it can't have: name the ones it has.
                 let mut b = message{ p }
-                try! @fmt(&b, "unknown builtin `@{}`: `@{}` is sequentially consistent, and its other orders are", utf8::String{ bytes = name.text }, utf8::String{ bytes = op })
+                try! utf8::push_fmt{ &b, text = @fmt("unknown builtin `@{}`: `@{}` is sequentially consistent, and its other orders are", name.text, op) }
                 let mut first = true
                 for x in BUILTINS {
                     if x.name.len > op.len + 1 and slice::eq_bytes{ a = x.name[..op.len], b = op } and x.name[op.len] == '_' {
-                        try! @fmt(&b, "{} `@{}`", if first { "" } else { "," }, utf8::String{ bytes = x.name })
+                        try! utf8::push_fmt{ &b, text = @fmt("{} `@{}`", if first { "" } else { "," }, x.name) }
                         first = false
                     }
                 }
@@ -2619,7 +2626,7 @@ namespace parser {
         }
         let sig = BUILTINS[n]
         if not next_is{ p, k = tok::Kind::lparen } {
-            failf{ &p, msg = @fmt("expected '(' after @{}: {}", utf8::String{ bytes = name.text }, sig.usage) }
+            failf{ &p, msg = @fmt("expected '(' after @{}: {}", name.text, sig.usage.bytes) }
             return expr_from{ &p, start, k = syntax::ExprKind::error }
         }
         skip{ &p }
@@ -2636,7 +2643,7 @@ namespace parser {
             if not accept{ &p, k = tok::Kind::comma } { break }
         }
         if count < sig.types + sig.lo or not next_is{ p, k = tok::Kind::rparen } {
-            failf{ &p, msg = @fmt("wrong number of arguments: {}", sig.usage) }
+            failf{ &p, msg = @fmt("wrong number of arguments: {}", sig.usage.bytes) }
         }
         skip{ &p }
         let k = syntax::ExprKind::builtin{ name, targ, args = list::items{ list = args } }
@@ -2743,13 +2750,13 @@ namespace parser {
     }
 
     // fail and fail_at, with a message that msg writes: `failf{ &p, msg = @fmt("...", x) }`.
-    fn failf { mut p: Parser, msg: utf8::Fmt(arena::Arena) } {
+    fn failf { mut p: Parser, msg: fmt::Writer(alloc::Error) } {
         failf_at{ &p, msg, t = p.toks[p.i] }
     }
 
-    fn failf_at { mut p: Parser, msg: utf8::Fmt(arena::Arena), t: tok::Token } {
+    fn failf_at { mut p: Parser, msg: fmt::Writer(alloc::Error), t: tok::Token } {
         let mut b = message{ p }
-        try! msg{ &b }
+        try! utf8::push_fmt{ &b, text = msg }
         fail_at{ &p, msg = utf8::view{ b }, t }
     }
 
@@ -2793,9 +2800,9 @@ namespace parser {
         diag::error{ diags = p.diags, span, msg }
     }
 
-    fn slipf { mut p: Parser, span: source::Span, msg: utf8::Fmt(arena::Arena) } {
+    fn slipf { mut p: Parser, span: source::Span, msg: fmt::Writer(alloc::Error) } {
         let mut b = message{ p }
-        try! msg{ &b }
+        try! utf8::push_fmt{ &b, text = msg }
         slip{ &p, span, msg = utf8::view{ b } }
     }
 
@@ -2825,7 +2832,7 @@ namespace parser {
         let before = span.start > 0 and not is_space{ c = p.text[span.start - 1] }
         let after = span.end < p.text.len and not is_space{ c = p.text[span.end] }
         let mut b = message{ p }
-        try! @fmt(&b, "{}{}{}", if before { " " } else { "" }, utf8::String{ bytes = word }, if after { " " } else { "" })
+        try! utf8::push_fmt{ &b, text = @fmt("{}{}{}", if before { " " } else { "" }, word, if after { " " } else { "" }) }
         return utf8::view{ b }.bytes
     }
 
@@ -2866,7 +2873,7 @@ namespace parser {
         let span = tokens_span{ p, a = first, b = first + 1 }
         fix_span{ &p, span, text = spaced{ p, span, word }, safe = true, msg = utf8::from_literal{ "write the word" } }
         let x = utf8::String{ bytes = word }
-        slipf{ &p, span, msg = @fmt("`{}` is the word `{}` in ctxlang: write `a {} b`", utf8::String{ bytes = raw{ p, span } }, x, x) }
+        slipf{ &p, span, msg = @fmt("`{}` is the word `{}` in ctxlang: write `a {} b`", raw{ p, span }, x.bytes, x.bytes) }
         return tok::Token{ kind = k, nl = false, span }
     }
 
@@ -2891,7 +2898,7 @@ namespace parser {
     // and the builtin the parse goes on with.
     fn as_builtin { mut p: Parser, x: syntax::Expr, ty: syntax::TypeExpr, at: source::Span, span: source::Span, msg: utf8::String } -> syntax::Expr {
         let mut b = message{ p }
-        try! @fmt(&b, "@as({}, {})", utf8::String{ bytes = raw{ p, span = ty.span } }, utf8::String{ bytes = raw{ p, span = x.span } })
+        try! utf8::push_fmt{ &b, text = @fmt("@as({}, {})", raw{ p, span = ty.span }, raw{ p, span = x.span }) }
         fix_span{ &p, span, text = utf8::view{ b }.bytes, safe = true, msg = utf8::from_literal{ "write `@as`" } }
         slip{ &p, span = at, msg }
         let args = try! alloc::make(syntax::Expr, arena::Arena){ realloc = arena::alloc, heap = p.heap, count = 1 }
@@ -2916,7 +2923,7 @@ namespace parser {
     fn expected { mut p: Parser, what: utf8::String } {
         if p.bad { return }
         let mut b = message{ p }
-        try! @fmt(&b, "expected {}, found ", what)
+        try! utf8::push_fmt{ &b, text = @fmt("expected {}, found ", what.bytes) }
         expected_msg{ &p, msg = utf8::view{ b } }
     }
 
@@ -2926,9 +2933,9 @@ namespace parser {
         let t = p.toks[p.i]
         let mut b = message{ p }
         if t.kind == tok::Kind::eof {
-            try! @fmt(&b, "{}end of file", msg)
+            try! utf8::push_fmt{ &b, text = @fmt("{}end of file", msg.bytes) }
         } else {
-            try! @fmt(&b, "{}'{}'", msg, utf8::String{ bytes = text_of{ p, t } })
+            try! utf8::push_fmt{ &b, text = @fmt("{}'{}'", msg.bytes, text_of{ p, t }) }
         }
         fail{ &p, msg = utf8::view{ b } }
     }
@@ -2984,7 +2991,7 @@ namespace parser {
     fn expect { mut p: Parser, k: tok::Kind } {
         if accept{ &p, k } or p.bad { return }
         let mut b = message{ p }
-        try! @fmt(&b, "expected '{}', found ", utf8::String{ bytes = kind_text{ k } })
+        try! utf8::push_fmt{ &b, text = @fmt("expected '{}', found ", kind_text{ k }) }
         expected_msg{ &p, msg = utf8::view{ b } }
     }
 
@@ -3008,9 +3015,9 @@ namespace parser {
         if tok::is_keyword{ kind = kind{ p, ahead = 0 } } {
             let word = utf8::String{ bytes = text_of{ p, t = p.toks[p.i] } }
             let mut other = message{ p }
-        try! @fmt(&other, "{}_", word)
+        try! utf8::push_fmt{ b = &other, text = @fmt("{}_", word.bytes) }
         fix{ &p, start = p.toks[p.i].span.start, end = p.toks[p.i].span.end, text = utf8::view{ b = other }.bytes, safe = false, msg = utf8::from_literal{ "use another name, here and where it is used" } }
-        failf{ &p, msg = @fmt("expected a name, found '{}': `{}` is a keyword and can't be a name; use another, such as `{}_`", word, word, word) }
+        failf{ &p, msg = @fmt("expected a name, found '{}': `{}` is a keyword and can't be a name; use another, such as `{}_`", word.bytes, word.bytes, word.bytes) }
         } else {
             expected{ &p, what = utf8::from_literal{ "a name" } }
         }

@@ -1,0 +1,28 @@
+// `{:?}` writes any value's derived text (§13, Formatting, rule 7a): a struct, a union's
+// variants with and without payloads, an enum, an optional, an array, and parts inside parts,
+// each written by rule 5 or from its own parts.
+
+use std::{Io, io}
+
+namespace geo {
+    struct Point { x: i32, y: i32 }
+    struct Empty {}
+    union Shape { none, dot{}, circle{ r: f64, at: Point } }
+}
+enum Color: u8 { red, green }
+struct Tagged { name: []u8, color: Color, at: ?geo::Point, xs: [3]u8 }
+
+fn main { mut io: Io } {
+    let p = geo::Point{ x = 1, y = 2 }
+    io::print_fmt{ &io, text = @fmt("{:?} {:?}\n", p, geo::Empty{}) }
+    io::print_fmt{ &io, text = @fmt("{:?} {:?} {:?}\n", geo::Shape::none, geo::Shape::dot{}, geo::Shape::circle{ r = 1.5, at = p }) }
+    io::print_fmt{ &io, text = @fmt("{:?} {:?}\n", Color::green, Tagged{ name = "t", color = Color::red, at = null, xs = [1, 2, 3] }) }
+    let some: ?geo::Point = p
+    io::print_fmt{ &io, text = @fmt("{:?} {:?}\n", some, 42) }
+}
+
+//# stdout:
+//| geo::Point{ x = 1, y = 2 } geo::Empty{}
+//| geo::Shape::none geo::Shape::dot{} geo::Shape::circle{ r = 1.5, at = geo::Point{ x = 1, y = 2 } }
+//| Color::green Tagged{ name = t, color = Color::red, at = null, xs = [1, 2, 3] }
+//| geo::Point{ x = 1, y = 2 } 42

@@ -12,7 +12,7 @@ fn main { mut io: Io } -> i32 {
     check_quaternions{ &io, &n }
     check_projection{ &io, &n }
     check_queries{ &io, &n }
-    _ = @fmt(&io, "mathcheck: {} passed, {} failed\n", n.passed, n.failed)
+    io::print_fmt{ &io, text = @fmt("mathcheck: {} passed, {} failed\n", n.passed, n.failed) }
     io::flush{ &io }
     return if n.failed == 0 { 0 } else { 1 }
 }
@@ -22,7 +22,7 @@ fn expect { mut io: Io, mut n: Count, what: strlit, ok: bool } {
         n.passed = n.passed + 1
     } else {
         n.failed = n.failed + 1
-        _ = @fmt(&io, "FAIL: {}\n", what)
+        io::print_fmt{ &io, text = @fmt("FAIL: {}\n", what) }
     }
 }
 
@@ -172,13 +172,4 @@ fn check_queries { mut io: Io, mut n: Count } {
     expect{ &io, &n, what = "plane from counterclockwise points faces +Z", ok = near3{ a = pl.n, b = v3{ x = 0.0, y = 0.0, z = 1.0 } } and near{ a = pl.d, b = -1.0 } }
     let pt = math::plane::intersect_ray{ p = pl, ray = down, max_t = 100.0 } ifnull { -1.0 }
     expect{ &io, &n, what = "plane meets the ray at t 9", ok = near{ a = pt, b = 9.0 } }
-}
-
-// ---- @fmt into standard output
-
-namespace out {
-    #write
-    fn put_text { mut io: Io, s: strlit } { io::write{ &io, to = io::Stream::out, bytes = s.bytes } }
-    #write
-    fn put_u32 { mut io: Io, n: u32 } { io::print_u64{ &io, n } }
 }

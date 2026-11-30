@@ -7,6 +7,6 @@ fn main { mut io: Io } {
     let mut heap = arena::new{ buf = mem[..] }
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
 let bs: [1]utf8::Builder(arena::Arena) = [b]
-    _ = @fmt(&bs[0], "x")  //~ error at 15: `bs` is not a mutable place
+    _ = @fmt(&bs[0], "x")  //~ error at 9: @fmt takes a put first, not a sink: an @fmt makes text, which a sink fn takes, so write `utf8::push_fmt{ b = &bs[0], text = @fmt(...) }`
     io::println{ &io, s = utf8::view{ b } }
 }

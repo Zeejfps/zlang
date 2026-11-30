@@ -1,5 +1,5 @@
 
-use std::Io
+use std::{Io, io}
 
 enum Class: u8 { soldier, scout }
 const BASE: f32 = 0.5
@@ -18,7 +18,7 @@ const HERO: Stats = Stats{ str = 18, name = "hero", .. }
 fn show { mut io: Io, s: Stats } {
     let c: []u8 = if s.class == Class::scout { "scout" } else { "soldier" }
     let t: []u8 = if s.target == null { "none" } else { "some" }
-    _ = @fmt(&io, "{} {} {} {} {} {} {} {}\n", s.str, s.speed, c, t, s.name, s.at.x, s.at.y, s.level)
+    io::print_fmt{ &io, text = @fmt("{} {} {} {} {} {} {} {}\n", s.str, s.speed, c, t, s.name, s.at.x, s.at.y, s.level) }
 }
 fn main { mut io: Io } {
     show{ &io, s = Stats{ str = 10, .. } }

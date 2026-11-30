@@ -1,6 +1,6 @@
 // One error each: the handler's left side isn't checked as it stands.
 
-use std::Io
+use std::{Io, io}
 
 error bad
 fn f { n: i32 } -> !?i32 {
@@ -19,8 +19,8 @@ fn t { n: i32 } -> ?bool { if n == 0 { return null }; return n > 0 }
 
 fn run { n: i32 } -> !i32 { return n * 2 + (try f{ n } ifnull 100) ifoverflow -1 }
 fn main { mut io: Io } {
-    _ = @fmt(&io, "{} {} {}\n", run{ n = 4 } iferr 0, run{ n = 0 } iferr 0, run{ n = 2000000000 } iferr 0)
-    _ = @fmt(&io, "{}\n", run{ n = -1 } is bad)
+    io::print_fmt{ &io, text = @fmt("{} {} {}\n", run{ n = 4 } iferr 0, run{ n = 0 } iferr 0, run{ n = 2000000000 } iferr 0) }
+    io::print_fmt{ &io, text = @fmt("{}\n", run{ n = -1 } is bad) }
 }
 
 //# stdout:

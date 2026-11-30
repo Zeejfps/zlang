@@ -20,7 +20,7 @@
 // `finish_frame` last, after the frame is emitted and every other subsystem has finished, which is
 // where the requests are filled.
 
-use std::{alloc, slice}
+use std::{alloc, slice, fmt}
 
 namespace ui {
     // A place on the surface, in device pixels.
@@ -270,14 +270,14 @@ namespace ui {
     }
 
     // A shortcut as a menu shows it, in an @fmt hole: `Ctrl+Shift+N`, `F2`, `Alt+Up`
-    // (`@fmt(&ui, "{}", ui::write_shortcut{ shortcut, _ })`). Nothing for `Key::none`. It cannot
-    // fail: the result is only the shape @fmt needs.
-    fn write_shortcut { mut ui: Ui, shortcut: Shortcut } -> ! {
+    // (`@fmt("{}", ui::write_shortcut{ shortcut, _ })`). Nothing for `Key::none`. A writer, which
+    // fails only as its put does.
+    fn write_shortcut(E: error) { put: fmt::Put(E), shortcut: Shortcut } -> E! {
         if shortcut.key == Key::none { return }
-        if (shortcut.mods & MOD_CTRL) != 0 { write_bytes{ &ui, s = "Ctrl+" } }
-        if (shortcut.mods & MOD_ALT) != 0 { write_bytes{ &ui, s = "Alt+" } }
-        if (shortcut.mods & MOD_SHIFT) != 0 { write_bytes{ &ui, s = "Shift+" } }
-        write_bytes{ &ui, s = get_key_name{ key = shortcut.key } }
+        if (shortcut.mods & MOD_CTRL) != 0 { try put{ bytes = "Ctrl+" } }
+        if (shortcut.mods & MOD_ALT) != 0 { try put{ bytes = "Alt+" } }
+        if (shortcut.mods & MOD_SHIFT) != 0 { try put{ bytes = "Shift+" } }
+        return put{ bytes = get_key_name{ key = shortcut.key } }
     }
 
     // Whether the last frame left strokes that a shortcut may take: what a menu that is not shown

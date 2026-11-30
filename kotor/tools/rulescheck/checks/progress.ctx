@@ -9,7 +9,7 @@
 //  (c) a fresh character of each of the nine classes auto-levelled to 20 without a panic, with
 //      the totals of feats, powers and skill points compared with what the tables promise.
 
-use std::{Fs, Io, alloc, arena, heap}
+use std::{Fs, Io, alloc, arena, heap, io}
 
 namespace check {
     // spells.2da rows used below.
@@ -693,7 +693,7 @@ namespace check {
                 st.zero_fp = st.zero_fp + 1
                 if st.printed < 10 {
                     st.printed = st.printed + 1
-                    _ = @fmt(&io, "progress: Jedi template {} has {} max FP\n", name, c.stats.max_fp)
+                    io::print_fmt{ &io, text = @fmt("progress: Jedi template {} has {} max FP\n", resref::write{ r = name, _ }, c.stats.max_fp) }
                 }
             }
             let level = rules::total_level{ c }
@@ -763,7 +763,7 @@ namespace check {
             }
             if best_n == 0 { return }
             taken[best] = true
-            _ = @fmt(&io, "progress:   spell {} known without its prerequisites {} times\n", best, best_n)
+            io::print_fmt{ &io, text = @fmt("progress:   spell {} known without its prerequisites {} times\n", best, best_n) }
             shown = shown + 1
         }
     }
@@ -802,14 +802,14 @@ namespace check {
             fail{ &io, &r, name = "progress: walking the install failed", detail = 0 }
             return
         }
-        _ = @fmt(&io, "progress: {} creature template copies ({} unreadable), {} with a Jedi class ({} droids)\n", st.templates, st.unreadable, st.jedi, st.droid_jedi)
-        _ = @fmt(&io, "progress: Jedi templates with no Force points: {}\n", st.zero_fp)
-        _ = @fmt(&io, "progress: {} known powers on Jedi templates ({} not Force powers): prerequisites missing {}, level column above the level {}, above the level before {}\n",
-            st.powers, st.not_powers, st.prereq_missing, st.level_over_now, st.level_over_before)
+        io::print_fmt{ &io, text = @fmt("progress: {} creature template copies ({} unreadable), {} with a Jedi class ({} droids)\n", st.templates, st.unreadable, st.jedi, st.droid_jedi) }
+        io::print_fmt{ &io, text = @fmt("progress: Jedi templates with no Force points: {}\n", st.zero_fp) }
+        io::print_fmt{ &io, text = @fmt("progress: {} known powers on Jedi templates ({} not Force powers): prerequisites missing {}, level column above the level {}, above the level before {}\n",
+            st.powers, st.not_powers, st.prereq_missing, st.level_over_now, st.level_over_before) }
         pg_print_top_missing{ &io, &st }
-        _ = @fmt(&io, "progress: {} feats on templates: {} meet their requirements, {} do not (level {}, prerequisite feats {}, other {})\n",
-            st.feats, st.feats_ok, st.feats_bad, st.feats_bad_level, st.feats_bad_prereq, st.feats_bad_other)
-        _ = @fmt(&io, "progress: of those, on Jedi templates: {} feats, {} meet their requirements\n", st.jedi_feats, st.jedi_feats_ok)
+        io::print_fmt{ &io, text = @fmt("progress: {} feats on templates: {} meet their requirements, {} do not (level {}, prerequisite feats {}, other {})\n",
+            st.feats, st.feats_ok, st.feats_bad, st.feats_bad_level, st.feats_bad_prereq, st.feats_bad_other) }
+        io::print_fmt{ &io, text = @fmt("progress: of those, on Jedi templates: {} feats, {} meet their requirements\n", st.jedi_feats, st.jedi_feats_ok) }
         expect_true{ &io, &r, name = "progress: the install has Jedi templates", cond = st.jedi > 0 }
         expect_eq{ &io, &r, name = "progress: Jedi templates with no Force points", got = st.zero_fp, want = 0 }
         expect_eq{ &io, &r, name = "progress: unreadable templates", got = st.unreadable, want = 0 }
@@ -856,8 +856,8 @@ namespace check {
                 spent = spent + c.skills[s] * rules::skill_cost{ tables, class = k, skill = @as(i32, s) }
                 s = s + 1
             }
-            _ = @fmt(&io, "classes: class {}: {} feats (granted {} + chosen {} expected), {} powers ({}), skill points spent {} + {} left (of {}), HP {} FP {} BAB {}\n",
-                k, nfeats, granted[ku], chosen[ku], npowers, powers[ku], spent, c.skill_points, points[ku], c.stats.max_hp, c.stats.max_fp, c.stats.bab)
+            io::print_fmt{ &io, text = @fmt("classes: class {}: {} feats (granted {} + chosen {} expected), {} powers ({}), skill points spent {} + {} left (of {}), HP {} FP {} BAB {}\n",
+                k, nfeats, granted[ku], chosen[ku], npowers, powers[ku], spent, c.skill_points, points[ku], c.stats.max_hp, c.stats.max_fp, c.stats.bab) }
             expect_eq{ &io, &r, name = "classes: feats granted plus chosen", got = nfeats, want = granted[ku] + chosen[ku] }
             expect_eq{ &io, &r, name = "classes: powers", got = npowers, want = powers[ku] }
             expect_eq{ &io, &r, name = "classes: skill points accounted for", got = spent + c.skill_points, want = points[ku] }

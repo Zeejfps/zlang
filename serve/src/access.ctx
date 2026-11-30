@@ -129,7 +129,7 @@ namespace access {
 
     fn push_line(S) { mut b: utf8::Builder(S), line: Line } -> ! {
         try push_stamp{ &b, unix_ns = line.unix_ns }
-        try @fmt(&b, " {} ", line.peer)
+        try utf8::push_fmt{ &b, text = @fmt(" {} ", net::push_address{ address = line.peer, _ }) }
         if line.method.len == 0 {
             try utf8::push{ &b, s = utf8::from_literal{ "\"-\"" } }
         } else {
@@ -139,10 +139,10 @@ namespace access {
             let cut = line.target.len > TARGET_MOST
             try push_escaped{ &b, bytes = if cut { line.target[..TARGET_MOST] } else { line.target } }
             if cut { try utf8::push{ &b, s = utf8::from_literal{ "..." } } }
-            try @fmt(&b, " HTTP/1.{}\"", if line.version == 10 { 0 } else { 1 })
+            try utf8::push_fmt{ &b, text = @fmt(" HTTP/1.{}\"", if line.version == 10 { 0 } else { 1 }) }
         }
-        try @fmt(&b, " {} {} {}.{:03}ms", line.status, line.bytes, line.took_ns / 1000000, line.took_ns / 1000 % 1000)
-        if let failure = line.failure { try @fmt(&b, " failed: {}", failure) }
+        try utf8::push_fmt{ &b, text = @fmt(" {} {} {}.{:03}ms", line.status, line.bytes, line.took_ns / 1000000, line.took_ns / 1000 % 1000) }
+        if let failure = line.failure { try utf8::push_fmt{ &b, text = @fmt(" failed: {}", failure) } }
     }
 
     // `bytes` with those that would make a line ambiguous or unreadable as \xNN.
@@ -163,7 +163,7 @@ namespace access {
     // RFC 3339's UTC time to the millisecond: 2026-11-25T22:14:03.123Z.
     fn push_stamp(S) { mut b: utf8::Builder(S), unix_ns: i64 } -> ! {
         let t = clock::to_utc{ unix_ns }
-        try @fmt(&b, "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z", t.year, t.month, t.day, t.hour, t.minute, t.second, t.nanosecond / 1000000)
+        try utf8::push_fmt{ &b, text = @fmt("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z", t.year, t.month, t.day, t.hour, t.minute, t.second, t.nanosecond / 1000000) }
     }
 
     const DAYS: []u8 = "SunMonTueWedThuFriSat"

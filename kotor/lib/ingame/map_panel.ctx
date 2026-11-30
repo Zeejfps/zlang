@@ -11,7 +11,7 @@
 // Party Selection opens as a modal panel of its own on top of the menu; this panel polls its
 // events in `update` (partysel_panel::update), so it needs nothing from the framework.
 
-use std::{list, slice}
+use std::{list, slice, io}
 
 namespace map_panel {
     const MAX_NOTES: usize = 32
@@ -170,7 +170,7 @@ namespace map_panel {
     // PLACEHOLDER: the original's action (CSWGuiMap::OnReturnToBase 0x00692bc0) was not traced;
     // it should take the party to the Ebon Hawk.
     fn return_to_base { mut w: world::World } {
-        _ = @fmt(&w.io, "map: return to base (not available yet)\n")
+        io::print_fmt{ io = &w.io, text = @fmt("map: return to base (not available yet)\n") }
     }
 
     // ---- opening

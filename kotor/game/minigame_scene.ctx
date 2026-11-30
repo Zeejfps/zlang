@@ -7,7 +7,7 @@
 // `gunbank<id>` nodes; bullets take an item each when they are first fired (a few models, many
 // shots), and every item with emitters keeps its particles.
 
-use std::{alloc, arena, list, slice}
+use std::{alloc, arena, list, slice, io}
 
 namespace mg_game {
     const MAX_ITEMS: usize = 256
@@ -593,7 +593,7 @@ namespace mg_game {
             dlgview::draw{ v = &dview, frame = &frame }
             if stage.pause_panel != 0 { gui::draw_lone_panel{ &g, &frame, id = stage.pause_panel } }
             gpu::submit{ &dev, frame = &frame } iferr err{ error } {
-                _ = @fmt(&w.io, "kotor: submit failed: {}\n", error)
+                io::print_fmt{ io = &w.io, text = @fmt("kotor: submit failed: {}\n", error) }
                 return true
             }
         }

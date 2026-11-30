@@ -2,7 +2,7 @@
 // dying near the player: where it stands, the animation the world asks for, its hit points, its
 // target and its round. Pair it with --screenshot-at to read a fight frame by frame.
 
-use std::list
+use std::{list, io}
 
 namespace fight {
     const TRACE_EVERY: u64 = 6
@@ -37,11 +37,11 @@ namespace fight {
             let state = if c.dead { " dead" } else if f.dying_ms > 0 { " dying" } else if f.c.down { " down" } else { "" }
             let scripted = if f.round.cutscene { " cutscene" } else { "" }
             world::prefix{ &w }
-            _ = @fmt(&w.io, "trace {} {} at {} {} anim {} ({}) hp {}/{} target {} act {} round {}/{} fired {}/{}{}{}\n",
+            io::print_fmt{ io = &w.io, text = @fmt("trace {} {} at {} {} anim {} ({}) hp {}/{} target {} act {} round {}/{} fired {}/{}{}{}\n",
                 o.id, o.tag, o.position.x, o.position.y, o.animation, name, o.hp, o.hp_max, c.attack_target, front,
                 f.round.timer_ms, f.round.anim_ms, f.round.fired, f.round.count,
                 state,
-                scripted)
+                scripted) }
         }
     }
 }

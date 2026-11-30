@@ -8,21 +8,21 @@
 //| wait: terminate
 //| after: terminate
 
-use std::{Io, Stop, stop}
+use std::{Io, Stop, stop, io}
 
 fn show { mut io: Io, what: []u8, r: stop::Error!?stop::Reason } {
     match r {
         ok{ value } => {
             if let reason = value {
                 match reason {
-                    interrupt => { _ = @fmt(&io, "{}: interrupt\n", what) }
-                    terminate => { _ = @fmt(&io, "{}: terminate\n", what) }
+                    interrupt => { io::print_fmt{ &io, text = @fmt("{}: interrupt\n", what) } }
+                    terminate => { io::print_fmt{ &io, text = @fmt("{}: terminate\n", what) } }
                 }
             } else {
-                _ = @fmt(&io, "{}: not asked\n", what)
+                io::print_fmt{ &io, text = @fmt("{}: not asked\n", what) }
             }
         }
-        err{ error } => { _ = @fmt(&io, "{}: {}\n", what, error) }
+        err{ error } => { io::print_fmt{ &io, text = @fmt("{}: {}\n", what, error) } }
     }
 }
 

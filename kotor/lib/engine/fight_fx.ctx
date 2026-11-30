@@ -2,7 +2,7 @@
 // arrives, a hit's impact effect, the sounds of shots, swings and hits. Nothing here changes the
 // fight: the notes go to the outbox and lib/vfx and the mixer make something of them.
 
-use std::{list, math as libm}
+use std::{list, math as libm, io}
 
 namespace fight {
     // A bolt's flight takes about 23.8 ms per metre of distance (combat.md 3.3, ReaxnDelay; med).
@@ -43,7 +43,7 @@ namespace fight {
         if name.len == 0 or name.len > 16 { return }
         if w.log.trace {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "sound {} for {}\n", name, source)
+            io::print_fmt{ io = &w.io, text = @fmt("sound {} for {}\n", name, source) }
         }
         outbox::post{ out = &w.out, note = outbox::Note::play_sound{ name = resref::truncate{ name }, object = source, position = at, positional = true, group = outbox::GROUP_COMBAT } }
     }

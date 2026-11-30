@@ -6,7 +6,7 @@
 //   try scene::load_area{ &sc, w, &dev }
 //   each frame: scene::sync{ &sc, w, &dev, dt }; scene::draw{ &sc, w, &frame, view }
 
-use std::{alloc, arena, ascii, heap, list, map, slice}
+use std::{alloc, arena, ascii, heap, list, map, slice, io}
 
 namespace scene {
     // A model that didn't upload (its meshes or textures failed on the device); the payload-free
@@ -199,7 +199,7 @@ namespace scene {
                 mat.sort = mats[i].sort
                 if mat.diffuse == null and diffuse.len > 0 and w.log.objects {
                     world::prefix{ &w }
-                    _ = @fmt(&w.io, "model {}: no texture {}\n", name, diffuse)
+                    io::print_fmt{ io = &w.io, text = @fmt("model {}: no texture {}\n", name, diffuse) }
                 }
                 // A door's `trans` plane (texture NULL) is the transition marker the toolset shows;
                 // the game draws nothing there (ours: its alpha controller isn't always 0), nor
@@ -259,7 +259,7 @@ namespace scene {
             map::put{ m = &sc.missing_anims, key, value = 1 } iferr {}
             if w.log.trace {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "scene: no animation {} on {}\n", name, model.name)
+                io::print_fmt{ io = &w.io, text = @fmt("scene: no animation {} on {}\n", name, model.name) }
             }
             return null
         }
@@ -445,7 +445,7 @@ namespace scene {
             if have != null { index = have } else {
                 let made = visual::create{ &sc, &w, &dev, o } iferr err{ error } {
                     world::prefix{ &w }
-                    _ = @fmt(&w.io, "visual {} ({}): {}\n", o.id, o.tag, error)
+                    io::print_fmt{ io = &w.io, text = @fmt("visual {} ({}): {}\n", o.id, o.tag, error) }
                     null
                 }
                 if made == null {

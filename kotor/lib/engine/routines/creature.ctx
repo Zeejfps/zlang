@@ -4,7 +4,7 @@
 // search. The numbers are the rules creature's (fight::Fighter.c, lib/rules) once it has been read;
 // a creature without one answers from the placeholder fields on obj::Creature.
 
-use std::{arena, list}
+use std::{arena, list, io}
 
 namespace rt_crea {
     fn run { mut w: world::World, mut vm: nwvm::Vm, routine: u16, argc: u8 } -> !bool {
@@ -316,7 +316,7 @@ namespace rt_crea {
         let res = rules::saving_throw{ c = &f.c, which, dc, save_type, vs, force_power = power, rng = &w.dice }
         if w.log.combat {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "save {} of {} vs DC {}: d20 {} + {} + {} = {}\n", which, id, dc, res.roll, res.bonus, res.base, res.result)
+            io::print_fmt{ io = &w.io, text = @fmt("save {} of {} vs DC {}: d20 {} + {} + {} = {}\n", which, id, dc, res.roll, res.bonus, res.base, res.result) }
         }
         return res.result
     }

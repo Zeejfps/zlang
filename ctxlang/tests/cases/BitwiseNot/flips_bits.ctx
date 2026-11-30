@@ -1,12 +1,12 @@
 
-use std::Io
+use std::{Io, io}
 
 fn main { mut io: Io } {
     let a: u8 = 5
     let b: i32 = 5
     let z: u64 = 0
     let m: i64 = -1
-    _ = @fmt(&io, "{} {} {} {} {}\n", ~a, ~b, ~z, ~m, ~~a)
+    io::print_fmt{ &io, text = @fmt("{} {} {} {} {}\n", ~a, ~b, ~z, ~m, ~~a) }
 }
 
 //# stdout:

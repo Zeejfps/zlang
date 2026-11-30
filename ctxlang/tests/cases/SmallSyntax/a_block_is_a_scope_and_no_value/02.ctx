@@ -14,4 +14,4 @@ fn run { mut io: Io, n: i32, k: K } -> !i32 {
     return p.*
     return 0
 }
-fn main { mut io: Io } { _ = @fmt(&io, "{}\n", run{ &io, n = 1, k = K::a } iferr -1) }
+fn main { mut io: Io } { io::print_fmt{ &io, text = @fmt("{}\n", run{ &io, n = 1, k = K::a } iferr -1) } }

@@ -1,7 +1,7 @@
 // Integers, floats and a distinct type of one, through generic fns between, with all
 // four operators; in a const and at run time.
 
-use std::{Io, math}
+use std::{Io, math, io}
 
 type Meters = distinct f64
 struct Pair(A) { a: A, b: A }
@@ -36,14 +36,14 @@ fn main { mut io: Io } {
     let i: i32 = -9
     let u: u8 = 4
     // A literal takes the other argument's type, and an argument widens to the parameter's.
-    _ = @fmt(&io, "{} {} {} {}\n", least{ a = n, b = 3 }, most{ a = 1, b = n }, least{ a = i, b = u }, bound{ x = 12.5, lo = 0.0, hi = 1.0 })
+    io::print_fmt{ &io, text = @fmt("{} {} {} {}\n", least{ a = n, b = 3 }, most{ a = 1, b = n }, least{ a = i, b = u }, bound{ x = 12.5, lo = 0.0, hi = 1.0 }) }
     let m: Meters = 2.0
     let far = most{ a = m, b = 3.5 }
-    _ = @fmt(&io, "{} {} {}\n", @as(f64, far), K, F)
-    _ = @fmt(&io, "{} {} {} {}\n", sorted{ xs = [1, 2, 2, 5] }, sorted{ xs = [1.5, 0.5] }, sorted{ xs = "abc" }, sorted{ xs = [m, far, m] })
-    _ = @fmt(&io, "{} {} {}\n", ordered{ p = Pair{ a = u, b = u } }, ordered{ p = Pair{ a = 2.0, b = 1.0 } }, largest{ xs = [3, 9, -2] })
+    io::print_fmt{ &io, text = @fmt("{} {} {}\n", @as(f64, far), K, F) }
+    io::print_fmt{ &io, text = @fmt("{} {} {} {}\n", sorted{ xs = [1, 2, 2, 5] }, sorted{ xs = [1.5, 0.5] }, sorted{ xs = "abc" }, sorted{ xs = [m, far, m] }) }
+    io::print_fmt{ &io, text = @fmt("{} {} {}\n", ordered{ p = Pair{ a = u, b = u } }, ordered{ p = Pair{ a = 2.0, b = 1.0 } }, largest{ xs = [3, 9, -2] }) }
     // A NaN is neither below nor above anything.
-    _ = @fmt(&io, "{} {}\n", least{ a = 1.0, b = math::NAN }, sorted{ xs = [1.0, math::NAN] })
+    io::print_fmt{ &io, text = @fmt("{} {}\n", least{ a = 1.0, b = math::NAN }, sorted{ xs = [1.0, math::NAN] }) }
 }
 
 //# stdout:

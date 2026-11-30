@@ -1,10 +1,10 @@
 // A prefix operator, as `-` is: `~x + 1` is `(~x) + 1`, which is -x.
 
-use std::Io
+use std::{Io, io}
 
 fn main { mut io: Io } {
     let x: i32 = 9
-    _ = @fmt(&io, "{} {} {}\n", ~x + 1, -~x, ~(x + 1))
+    io::print_fmt{ &io, text = @fmt("{} {} {}\n", ~x + 1, -~x, ~(x + 1)) }
 }
 
 //# stdout:

@@ -5,7 +5,7 @@
 // dialogue log. Both lists are filled from the framework's `hud::MessageLog` and refilled whenever its
 // `total` has moved, and show the newest line (the last row) first.
 
-use std::{heap, list, slice, utf8}
+use std::{heap, list, slice, utf8, io}
 
 namespace messages_panel {
     // A feedback line the original draws in the combat colour (its saved message colour byte is 1):
@@ -35,7 +35,7 @@ namespace messages_panel {
     fn update { mut s: State, mut g: gui::Gui, mut w: world::World, mut dev: gpu::Device, panel: u32, dt: f32, log: *hud::MessageLog } {
         if log.total == s.seen_total { return }
         fill_lists{ &s, &g, panel, log } iferr err{ error } {
-            _ = @fmt(&w.io, "kotor: messages: {}\n", error)
+            io::print_fmt{ io = &w.io, text = @fmt("kotor: messages: {}\n", error) }
         }
     }
 
@@ -45,7 +45,7 @@ namespace messages_panel {
         if ev.kind != gui::EventKind::activate or not slice::eq_bytes{ a = ev.tag, b = "BTN_SHOW" } { return false }
         s.feedback = not s.feedback
         show_view{ &s, &g, &w, panel } iferr err{ error } {
-            _ = @fmt(&w.io, "kotor: messages: {}\n", error)
+            io::print_fmt{ io = &w.io, text = @fmt("kotor: messages: {}\n", error) }
         }
         return true
     }
@@ -64,7 +64,7 @@ namespace messages_panel {
         let view = world::string_by_strref{ w = &w, strref = if s.feedback { FEEDBACK_STRREF } else { DIALOG_STRREF } }
         let mut b = utf8::Builder(heap::Heap){ bytes = list::new(u8, heap::Heap){ realloc = heap::alloc, heap = w.heap } }
         defer list::free{ list = &b.bytes }
-        try @fmt(&b, "{} - {}", title, view)
+        try utf8::push_fmt{ &b, text = @fmt("{} - {}", title, view) }
         try gui::set_text{ &g, panel, tag = "LBL_MESSAGES", text = utf8::view{ b }.bytes }
     }
 

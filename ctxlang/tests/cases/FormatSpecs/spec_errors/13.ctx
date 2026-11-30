@@ -1,4 +1,4 @@
-use std::{Io, utf8}
+use std::{Io, utf8, io}
 
 struct P { x: i32 }
 fn w { mut io: Io } -> ! { return }
@@ -7,5 +7,5 @@ fn main { mut io: Io } {
     let x = 1.5
     let s: utf8::String = utf8::from_literal{ "s" }
     let p = P{ x = 1 }
-    _ = @fmt(&io, "{x}", n)  //~ error at 19: bad hole `{x}` in the format: a hole is `{}`, or with a spec after a colon `{:>8}`, `{:08x}` or `{:.3}`, and a function writes a value another way, as `utf8::write_char{ c, _ }`
+    io::print_fmt{ &io, text = @fmt("{x}", n) }  //~ error at 37: bad hole `{x}` in the format: a hole is `{}`, or with a spec after a colon `{:>8}`, `{:08x}` or `{:.3}`, and a function writes a value another way, as `utf8::write_char{ c, _ }`
 }

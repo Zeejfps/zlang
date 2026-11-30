@@ -1,7 +1,7 @@
-// A `#write` fn is a name like any other (spec §10, Modules): an @fmt sees the writers its
-// code could name (§13, Formatting, rule 4). lib/geo's api.ctx declares Size's, which code
-// outside uses; Point's is hidden, so only lib/geo writes a Point with it. A writer's result
-// is a bare `!`, whose errors are its sink's, so its declaration states no set (rule 5).
+// A writer is a fn like any other (spec §10, Modules; §13, Formatting, rule 9): code names it
+// at a hole, so it is seen as any fn is. lib/geo's api.ctx declares Size's, which code outside
+// uses; Point's is hidden, so only lib/geo writes a Point with it. A writer is generic over its
+// put's errors, so one writer serves every sink.
 //# program: main.ctx lib/geo/api.ctx lib/geo/impl.ctx
 //# stdout:
 //| 3px
@@ -9,4 +9,4 @@
 
 //# program: outside.ctx lib/geo/api.ctx lib/geo/impl.ctx
 //# errors:
-//| outside.ctx:7:34: error: @fmt has no writer of geo::Point to std::utf8::Builder(std::arena::Arena)
+//| outside.ctx:7:52: error: `geo::write_point` is inside module `lib/geo`, whose api.ctx doesn't declare it

@@ -13,7 +13,7 @@ needed; it is `ctxc` below.
 ## Shape of code
 
 ```ctx
-use std::{Io, Mem, alloc, arena, mem, slice}          // the std names this file uses (§10, `use`)
+use std::{Io, Mem, alloc, arena, io, mem, slice}      // the std names this file uses (§10, `use`)
 
 namespace wav {                                       // a namespace may span files (§10)
     error truncated{ at: usize }                      // errors are values (§8, Errors)
@@ -51,7 +51,7 @@ fn main { mut io: Io, mut mem: Mem } -> !i32 {        // capabilities come in th
     let bytes: []u8 = "RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x02\x00\x44\xAC\x00\x00"
     let f = try wav::read_format{ b = bytes }
     let copy = try wav::copy_bytes{ realloc = arena::alloc, &heap, b = bytes }
-    _ = @fmt(&io, "{} channels at {} Hz, {} bits; {} bytes\n", f.channels, f.rate, f.bits, copy.len)
+    io::print_fmt{ &io, text = @fmt("{} channels at {} Hz, {} bits; {} bytes\n", f.channels, f.rate, f.bits, copy.len) }
     return 0
 }
 ```
@@ -272,8 +272,8 @@ fn dispatch { mut st: State, op: u16 } -> ! {
 `main` (and a build program's `build`) may return `!` or `!i32` and `try` its way out: an error
 ends the program with exit code 1 after `error: wav::truncated{ at = 12 }` on standard error
 (§15, Entry point, rule 4). An error in an `@fmt` hole prints the same way; a payload field
-without a writer (a struct, a union, an enum, an optional, an array) prints from its parts,
-`Point{ x = 1, y = 2 }`, `Kind::char`, `null`, `[1, 2]` (§13, Formatting, rule 10).
+the language doesn't write (a struct, a union, an enum, an optional, an array) prints from its
+parts, `Point{ x = 1, y = 2 }`, `Kind::char`, `null`, `[1, 2]` (§13, Formatting, rules 10 and 11).
 
 ## Memory (§14; std alloc, arena, list, map)
 
@@ -357,15 +357,21 @@ caller frees); `task::count_dropped` counts those past the bound.
 ## Printing and text
 
 `io::println{ &io, s = utf8::from_literal{ "text" } }`, `io::print_i64{ &io, n }`.
-`_ = @fmt(&io, "x = {} y = {}\n", x, y)` (§13, Formatting) prints formatted text;
-`let mut err = io::to_stderr{ &io }`, then `@fmt(&err, ...)`, goes to standard error. Into a `utf8::Builder`
-(`utf8::builder{ realloc, &heap }`): `try @fmt(&b, ...)`, then `utf8::view{ b }`; `[]u8` holes
-are written as text. Strings don't concatenate with `+`: build them so. A hole takes a spec
-after a colon, `{:[<>^][0][width][.precision][x|X|b|o]}`: `{:<16}` and `{:>8}` pad a string or
-a number to a width, `{:08x}` is hex with zeros, `{:.3}` a float with three digits after the
-point; no wrapper type or writer for these. Floats print plainly where short (`100.0`, not
-`1e+02`). A program's own `#write` fns for a type replace std's; a sink of its own takes specs
-with writers of `fmt::Int`, `fmt::Uint`, `fmt::F64`, `fmt::F32` and `fmt::Text`
+`@fmt("x = {} y = {}\n", x, y)` (§13, Formatting) makes text, a `fmt::Writer`, which a sink fn
+takes: `io::print_fmt{ &io, text = @fmt("x = {} y = {}\n", x, y) }` prints it,
+`io::println_fmt` with a line break, and `io::eprint_fmt` and `io::eprintln_fmt` go to
+standard error. Into a `utf8::Builder` (`utf8::builder{ realloc, &heap }`):
+`try utf8::push_fmt{ &b, text = @fmt(...) }`, then `utf8::view{ b }`. The language writes
+integers, floats, `bool`, errors and text (`strlit`, `[]u8`, `cstr`); a `utf8::String` is
+`name.bytes`. Strings don't concatenate with `+`: build them so. A hole takes a spec after a
+colon, `{:[<>^][0][width][.precision][x|X|b|o]}`: `{:<16}` and `{:>8}` pad a string or a number
+to a width, `{:08x}` is hex with zeros, `{:.3}` a float with three digits after the point, for
+every sink. Floats print plainly where short (`100.0`, not `1e+02`). `{:?}` writes any value's
+derived text, `Point{ x = 1, y = 2 }`; anything else is written by a writer named at the hole,
+a fn of a put and the value, written once for every sink:
+`fn write_id(E: error) { put: fmt::Put(E), id: Id } -> E! { return @fmt(put, "#{}", id.n) }`,
+then `@fmt("spawned {}", write_id{ id, _ })`. A sink of a program's own is any fn that takes a
+`fmt::Writer(E)` and calls it with a put, `text{ put = my_put{ &log, _ } }`
 ([std/fmt.ctx](../std/fmt.ctx)).
 
 A string literal is a `[]u8`, a `strlit`, a `[N]u8` or a `cstr` (checked to hold no `\0`), as
@@ -610,16 +616,17 @@ From other languages. ctxc says what to write for each, in one error (§21, rule
 | `xs.push(7)` | `list::push{ list = &xs, item = 7 }`: there are no methods |
 | `io::println{ &io, ... }` where the fn has no `io` | add `mut io: Io` to the fn's fields and pass `&io` down (§15) |
 | `string`, `int`, `float`, `char` | `[]u8` or `utf8::String`, `i32`, `f32` or `f64`, `u8` |
-| `"a" + b` | `@fmt` into a `utf8::Builder` |
+| `"a" + b` | `utf8::push_fmt{ &b, text = @fmt(...) }` into a `utf8::Builder` |
 | `let mut x` at top level | a local of `main`, passed down: no globals (§1, rule 2) |
 
 ctxlang's own rules (the error says what to write, and `ctxc check --fix` writes the
-first five):
+first six):
 
 | Written | Write |
 |---|---|
 | `bump{ &count }` for a field `n` | `bump{ n = &count }`: a pun needs the field's name (§3, rule 6) |
-| `two{}` as a statement, `@fmt(&io, ...)` | `_ = two{}`, `_ = @fmt(&io, ...)` (§11, rule 6) |
+| `two{}` as a statement | `_ = two{}` (§11, rule 6) |
+| `@fmt(&io, ...)`, `@fmt(&b, ...)` | `io::print_fmt{ &io, text = @fmt(...) }`, `utf8::push_fmt{ &b, text = @fmt(...) }`: a sink is a fn (§13, Formatting, rule 8) |
 | `for i in range(n)`, `for i in 0..=n` | `for i in 0..n`, `for i in 0..n + 1` (§11, For) |
 | `q[i]` on a pointer | `(q + i).*`, unchecked; better, keep a slice (§12, Pointers) |
 | `fn read { bytes: []u8 } -> !Gff` in an `api.ctx` | `-> error(bad_magic)!Gff`: an api states its errors (§10, Modules, rule 5) |

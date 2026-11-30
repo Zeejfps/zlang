@@ -45,12 +45,12 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } 
     }
     let mut h = heap::new{ &mem }
     run{ &io, &fs, &sdl, &heap, &h, tex_scratch, preview_pages, opts } iferr err{ error } {
-        _ = @fmt(&io, "chargenview: failed: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("chargenview: failed: {}\n", error) }
         match error {
-            gpu::shader_failed{ log } => { _ = @fmt(&io, "{}\n", log) }
-            sdl::failed => { _ = @fmt(&io, "SDL: {}\n", c::bytes{ s = sdl::last_error{ &sdl } }) }
-            gui3d::no_model{ name } => { _ = @fmt(&io, "no model {}\n", name) }
-            gui3d::no_camera{ name } => { _ = @fmt(&io, "the light model has no node {}\n", name) }
+            gpu::shader_failed{ log } => { io::print_fmt{ &io, text = @fmt("{}\n", log) } }
+            sdl::failed => { io::print_fmt{ &io, text = @fmt("SDL: {}\n", c::bytes{ s = sdl::last_error{ &sdl } }) } }
+            gui3d::no_model{ name } => { io::print_fmt{ &io, text = @fmt("no model {}\n", name) } }
+            gui3d::no_camera{ name } => { io::print_fmt{ &io, text = @fmt("the light model has no node {}\n", name) } }
             else => {}
         }
         io::flush{ &io }
@@ -87,8 +87,8 @@ fn run {
         appearance = opts.appearance, head = opts.head, female = opts.female, kind = opts.kind, alignment = opts.alignment, seed = 1,
     }
     defer preview3d::free{ &preview, &dev }
-    _ = @fmt(&io, "appearance {}: {} textures ({} missing); light scene {} bytes, creature {} bytes\n",
-        opts.appearance, mats.loaded, mats.missing, preview.fixed.used, preview.creature.used)
+    io::print_fmt{ &io, text = @fmt("appearance {}: {} textures ({} missing); light scene {} bytes, creature {} bytes\n",
+        opts.appearance, mats.loaded, mats.missing, preview.fixed.used, preview.creature.used) }
 
     // set_appearance, `repeat` times, alternating the other appearance and the first one: the
     // creature's arena must not grow, nor the textures once they are loaded.
@@ -99,7 +99,7 @@ fn run {
         k = k + 1
     }
     if opts.change >= 0 {
-        _ = @fmt(&io, "after {} changes: creature arena {} bytes used, {} textures, {} meshes on the GPU\n", opts.repeat, preview.creature.used, mats.loaded, live_meshes{ dev })
+        io::print_fmt{ &io, text = @fmt("after {} changes: creature arena {} bytes used, {} textures, {} meshes on the GPU\n", opts.repeat, preview.creature.used, mats.loaded, live_meshes{ dev }) }
     }
     preview3d::turn{ &preview, radians = math::radians{ degrees = opts.turn_degrees } }
     let dt: f32 = 1.0 / 30.0
@@ -125,9 +125,9 @@ fn shoot {
     }
     try gpu::submit{ &dev, frame = &frame }
     let s = gpu::get_stats{ dev }
-    _ = @fmt(&io, "{} draws, {} triangles, {} particles, camera height {}\n", s.draws, s.triangles, s.particles, preview.camera_height)
+    io::print_fmt{ &io, text = @fmt("{} draws, {} triangles, {} particles, camera height {}\n", s.draws, s.triangles, s.particles, preview.camera_height) }
     let m = gpu::messages{ dev }
-    if m.len > 0 { _ = @fmt(&io, "{}", m) }
+    if m.len > 0 { io::print_fmt{ &io, text = @fmt("{}", m) } }
     let mut name_buf: [256]u8
     let name = file_name{ into = name_buf[..], opts }
     try save_crop{ &io, &fs, &dev, &heap, dir = opts.out, name, width = opts.size.width, height = opts.size.height }
@@ -191,7 +191,7 @@ fn save_crop { mut io: Io, mut fs: Fs, mut dev: gpu::Device, mut heap: arena::Ar
     }
     let image = png::Image{ width = @as(u32, w), height = @as(u32, h), rgba = out }
     try png::save{ &fs, realloc = arena::alloc, &heap, path, image, alpha = false, bottom_up = false }
-    _ = @fmt(&io, "wrote {} ({}x{})\n", path, w, h)
+    io::print_fmt{ &io, text = @fmt("wrote {} ({}x{})\n", path, w, h) }
 }
 
 // Makes `path` and the directories above it that are missing.

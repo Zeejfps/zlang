@@ -4,7 +4,7 @@
 // In combat mode the same struct is the combat camera (2.4): row 8, rigid, looking along its yaw.
 // Free look (2.5) and the shake (2.6) are here too.
 
-use std::{list, math as libm}
+use std::{list, math as libm, io}
 
 namespace cam {
     struct Style { distance: f32, pitch: f32, height: f32, fov: f32 }
@@ -559,10 +559,10 @@ namespace cam {
             if left > 0.02 { bad = bad + 1 }
             if near < 0.15 { tight = tight + 1 }
             if dist < shortest { shortest = dist }
-            _ = @fmt(&w.io, "probe yaw {} eye {} {} {} dist {} left {} near {}\n", yaw, eye.x, eye.y, eye.z, dist, left, near)
+            io::print_fmt{ io = &w.io, text = @fmt("probe yaw {} eye {} {} {} dist {} left {} near {}\n", yaw, eye.x, eye.y, eye.z, dist, left, near) }
             yaw = yaw + 10
         }
-        _ = @fmt(&w.io, "probe total {} of 36 yaws still cut by a wall, {} with a surface within 0.15 m of the eye, shortest {}\n", bad, tight, shortest)
+        io::print_fmt{ io = &w.io, text = @fmt("probe total {} of 36 yaws still cut by a wall, {} with a surface within 0.15 m of the eye, shortest {}\n", bad, tight, shortest) }
     }
 
     // The render camera for an aspect ratio, with the shake's offsets added to the view's yaw and pitch.

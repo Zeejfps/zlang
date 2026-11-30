@@ -20,7 +20,7 @@
 //   corpses::hides_bag{ w, bag }           whether a bag is hidden behind its corpse
 //   corpses::clear{ &w }                   the area goes: so do its bodies
 
-use std::{alloc, heap, list, slice}
+use std::{alloc, heap, list, slice, io}
 
 namespace corpses {
     const NEVER: u64 = 0xFFFFFFFFFFFFFFFF
@@ -60,7 +60,7 @@ namespace corpses {
                 all[k].gone_at = now + EVICT_WAIT_MS + FADE_MS
                 if w.log.objects {
                     world::prefix{ &w }
-                    _ = @fmt(&w.io, "corpse {} fades, bag {} shows\n", old, all[k].bag)
+                    io::print_fmt{ io = &w.io, text = @fmt("corpse {} fades, bag {} shows\n", old, all[k].bag) }
                 }
             }
             w.corpse_ring[@as(usize, w.ring_read)] = obj::INVALID
@@ -68,7 +68,7 @@ namespace corpses {
         }
         if w.log.objects {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "corpse {} {} kept, bag {}\n", id, o.tag, bag)
+            io::print_fmt{ io = &w.io, text = @fmt("corpse {} {} kept, bag {}\n", id, o.tag, bag) }
         }
         return true
     }

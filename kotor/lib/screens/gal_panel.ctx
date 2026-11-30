@@ -4,7 +4,7 @@
 // planet shows and whether it can be chosen are the party table's flags, set by scripts
 // (SetPlanetAvailable, SetPlanetSelectable).
 
-use std::slice
+use std::{slice, io}
 
 namespace galaxy {
     const SCRIPT: []u8 = "k_sup_galaxymap"
@@ -139,7 +139,7 @@ namespace galaxy {
             if slice::eq_bytes{ a = ev.tag, b = tag_of{ s = &s, row } } and selectable{ s = &s, w = &w, row } {
                 s.selected = row
                 gui::play_sound{ &g, n = 1 }
-                show_planet{ &s, &g, &w, &dev } iferr err{ error } { _ = @fmt(&w.io, "kotor: galaxy map: {}\n", error) }
+                show_planet{ &s, &g, &w, &dev } iferr err{ error } { io::print_fmt{ io = &w.io, text = @fmt("kotor: galaxy map: {}\n", error) } }
                 break
             }
             row = row + 1

@@ -1,4 +1,4 @@
-use std::{Args, Io}
+use std::{Args, Io, io}
 
 // Names colors, from an enum the build program generated (build.ctx): without arguments, every
 // color, and what a Paint holds, from a fn the build program generated from Paint's declaration;
@@ -7,7 +7,7 @@ fn main { mut io: Io, args: Args } -> i32 {
     if args.len == 0 {
         let mut i: usize = 0
         while i < color::ALL.len {
-            _ = @fmt(&io, "{} {}\n", i, color::name{ v = color::ALL[i] })
+            io::print_fmt{ &io, text = @fmt("{} {}\n", i, color::name{ v = color::ALL[i] }) }
             i = i + 1
         }
         fields::Paint{ &io }
@@ -16,10 +16,10 @@ fn main { mut io: Io, args: Args } -> i32 {
     let mut i: usize = 0
     while i < args.len {
         let c = color::parse{ s = args[i] } ifnull {
-            _ = @fmt(&io, "{}: not a color\n", args[i])
+            io::print_fmt{ &io, text = @fmt("{}: not a color\n", args[i]) }
             return 1
         }
-        _ = @fmt(&io, "{} is a color: {}\n", args[i], @as(u32, c))
+        io::print_fmt{ &io, text = @fmt("{} is a color: {}\n", args[i], @as(u32, c)) }
         i = i + 1
     }
     return 0

@@ -23,7 +23,7 @@ fn main { mut io: Io } {
     while i < 3 {
         match mixed{ which = i } {
             ok => {}
-            err{ error } => { _ = @fmt(&b, "{} ", error) }
+            err{ error } => { _ = utf8::push_fmt{ &b, text = @fmt("{} ", error) } }
         }
         i = i + 1
     }

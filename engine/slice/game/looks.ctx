@@ -88,7 +88,7 @@ namespace game {
     // Where a model's file is: `content_dir`/models/`model`, in `heap`.
     fn make_model_path { content_dir: []u8, model: []u8, heap: *mut arena::Arena } -> ![]u8 {
         let mut b = utf8::builder{ realloc = arena::alloc, heap }
-        try @fmt(&b, "{}/models/{}", content_dir, model)
+        try utf8::push_fmt{ &b, text = @fmt("{}/models/{}", content_dir, model) }
         let path: []u8 = try list::take{ list = &b.bytes }
         return path
     }

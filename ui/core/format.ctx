@@ -1,8 +1,8 @@
 // ui: number text into a caller's buffer, for what a format spec does not say: a digit count known
 // only at run time with the dump's trimmed form (`format_fixed`, over std's `fmt::format_f32`),
 // and the dump's uppercase hexadecimal and colours. A program formats numbers with `@fmt` and a
-// spec (`@fmt(&ui, "{:.1} %", v)`): the Ui is a sink with writers for every spec. The recorder
-// wraps these in `#write` functions of its own.
+// spec (`ui::write_fmt{ &ui, text = @fmt("{:.1} %", v) }`): the language writes every spec. The
+// recorder's writers (`ui_rec::write_number`) wrap these.
 //
 // All of them are infallible: text that does not fit `into` is cut at the end of the buffer, and
 // the result says how many bytes were written.

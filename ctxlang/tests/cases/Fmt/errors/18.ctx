@@ -1,0 +1,9 @@
+// An optional in a hole gives a value with `ifnull`, or is written with `{:?}` (§13,
+// Formatting, rule 7).
+
+use std::{Io, io}
+
+fn main { mut io: Io } {
+    let n: ?i32 = 3
+    io::print_fmt{ &io, text = @fmt("{}\n", n) }  //~ error at 45: @fmt doesn't write a ?i32 itself: name a writer of it in the hole, a fn of a put and the value bound to it, or write `{:?}` for its derived text; an optional gives a value with `ifnull`
+}

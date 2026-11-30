@@ -7,7 +7,7 @@
 //   dlg::update{ &w, &vm }                                                // each frame
 //   dlg::choose{ &w, &vm, choice = 0 }                                    // the player picks
 
-use std::{heap, list, math as libm}
+use std::{heap, list, math as libm, io}
 
 namespace dlg {
     // The cycle of camera angles an angle-0 node takes (9.1): stepped down by one per node sent.
@@ -37,8 +37,8 @@ namespace dlg {
         if w.log.dialog {
             world::prefix{ &w }
             match r {
-                some{ value } => { _ = @fmt(&w.io, "dialog {} script {} self={} -> {}\n", what, name, owner, value) }
-                null => { _ = @fmt(&w.io, "dialog {} script {} self={}\n", what, name, owner) }
+                some{ value } => { io::print_fmt{ io = &w.io, text = @fmt("dialog {} script {} self={} -> {}\n", what, resref::write{ r = name, _ }, owner, value) } }
+                null => { io::print_fmt{ io = &w.io, text = @fmt("dialog {} script {} self={}\n", what, resref::write{ r = name, _ }, owner) } }
             }
         }
         return r
@@ -129,7 +129,7 @@ namespace dlg {
         if resref::is_empty{ r = resname } { return false }
         let d = load{ &w, name = resname } iferr err{ error } {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "dialog {}: {}\n", resname, error)
+            io::print_fmt{ io = &w.io, text = @fmt("dialog {}: {}\n", resref::write{ r = resname, _ }, error) }
             return false
         }
         w.conversation.d = d
@@ -180,15 +180,15 @@ namespace dlg {
         if w.log.dialog {
             world::prefix{ &w }
             let kind = if w.conversation.d.animated_cut { " animated" } else { "" }
-            _ = @fmt(&w.io, "dialog start {} owner={} ({}) other={} type={} entries={} replies={}{}\n",
-                resname, owner, oo.tag, other, w.conversation.d.conversation_type, w.conversation.d.entries.len,
-                w.conversation.d.replies.len, kind)
+            io::print_fmt{ io = &w.io, text = @fmt("dialog start {} owner={} ({}) other={} type={} entries={} replies={}{}\n",
+                resref::write{ r = resname, _ }, owner, oo.tag, other, w.conversation.d.conversation_type, w.conversation.d.entries.len,
+                w.conversation.d.replies.len, kind) }
         }
         let first = starting_entry{ &w, &vm }
         if first < 0 {
             if w.log.dialog {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "dialog no starting entry passes\n")
+                io::print_fmt{ io = &w.io, text = @fmt("dialog no starting entry passes\n") }
             }
             finish{ &w, &vm, normal = false }
             return false
@@ -302,7 +302,7 @@ namespace dlg {
             if speaker == obj::INVALID {
                 if w.log.dialog {
                     world::prefix{ &w }
-                    _ = @fmt(&w.io, "dialog entry {}: speaker '{}' is not available\n", index, n.speaker)
+                    io::print_fmt{ io = &w.io, text = @fmt("dialog entry {}: speaker '{}' is not available\n", index, n.speaker) }
                 }
                 return false
             }
@@ -335,8 +335,8 @@ namespace dlg {
         if w.log.dialog {
             world::prefix{ &w }
             let text = text_of{ w = &w, n, gender = w.conversation.gender }
-            _ = @fmt(&w.io, "dialog entry {} speaker={} listener={} angle={} voice={} \"{}\"\n",
-                index, speaker, listener, angle, if has_voice { n.sound } else { resref::empty{} }, log_text{ w = &w, text })
+            io::print_fmt{ io = &w.io, text = @fmt("dialog entry {} speaker={} listener={} angle={} voice={} \"{}\"\n",
+                index, speaker, listener, angle, resref::write{ r = if has_voice { n.sound } else { resref::empty{} }, _ }, log_text{ w = &w, text }) }
         }
         if not w.conversation.d.animated_cut and w.conversation.d.conversation_type != TYPE_COMPUTER {
             face{ &w, id = listener, target = speaker }
@@ -411,7 +411,7 @@ namespace dlg {
         }
         if w.log.dialog {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "dialog video effect {} (noise {}, saturation {})\n", c.video_effect, c.video_noise, c.video_saturate)
+            io::print_fmt{ io = &w.io, text = @fmt("dialog video effect {} (noise {}, saturation {})\n", c.video_effect, c.video_noise, c.video_saturate) }
         }
     }
 
@@ -420,7 +420,7 @@ namespace dlg {
         let c = &w.conversation
         if c.video_effect != -2 and w.log.dialog {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "dialog video effect off\n")
+            io::print_fmt{ io = &w.io, text = @fmt("dialog video effect off\n") }
         }
         c.video_effect = -2
         c.video_noise = false
@@ -435,7 +435,7 @@ namespace dlg {
             let how = if changed { "changed" } else { "kept" }
             if w.log.dialog {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "dialog journal {} entry {} ({})\n", n.quest, n.quest_entry, how)
+                io::print_fmt{ io = &w.io, text = @fmt("dialog journal {} entry {} ({})\n", n.quest, n.quest_entry, how) }
             }
         }
         if n.plot_index >= 0 and n.plot_xp > 0.0 {
@@ -445,7 +445,7 @@ namespace dlg {
             let amount = (@as(i64, xp) * @as(i64, percent) + 99) / 100
             if w.log.dialog {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "dialog plot xp {} x {}: {}\n", n.plot_index, n.plot_xp, amount)
+                io::print_fmt{ io = &w.io, text = @fmt("dialog plot xp {} x {}: {}\n", n.plot_index, n.plot_xp, amount) }
             }
             if amount > 0 { rt_misc::award_party_xp_told{ &w, amount = @trunc(i32, amount), icon = true } }
         }
@@ -486,7 +486,7 @@ namespace dlg {
         }
         if empties != 0 and empties != np {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "dialog CONVERSATION ERROR: last conversation node contains either an end node or continue node (entry {})\n", entry)
+            io::print_fmt{ io = &w.io, text = @fmt("dialog CONVERSATION ERROR: last conversation node contains either an end node or continue node (entry {})\n", entry) }
             finish{ &w, &vm, normal = false }
             return
         }
@@ -541,18 +541,18 @@ namespace dlg {
         if w.log.dialog {
             world::prefix{ &w }
             let how = if ch.auto { " (auto)" } else { "" }
-            _ = @fmt(&w.io, "dialog replies {}{}:", ch.count, how)
+            io::print_fmt{ io = &w.io, text = @fmt("dialog replies {}{}:", ch.count, how) }
             let mut k: usize = 0
             while k < ch.count {
-                _ = @fmt(&w.io, " {}", ch.links[k])
+                io::print_fmt{ io = &w.io, text = @fmt(" {}", ch.links[k]) }
                 k = k + 1
             }
-            _ = @fmt(&w.io, "\n")
+            io::print_fmt{ io = &w.io, text = @fmt("\n") }
             k = 0
             while k < ch.count {
                 let rn = choice_node{ s = &w.conversation, i = k }
                 if rn != null and not ch.auto {
-                    _ = @fmt(&w.io, "dialog   [{}] \"{}\"\n", k, log_text{ w = &w, text = text_of{ w = &w, n = rn, gender = w.conversation.gender } })
+                    io::print_fmt{ io = &w.io, text = @fmt("dialog   [{}] \"{}\"\n", k, log_text{ w = &w, text = text_of{ w = &w, n = rn, gender = w.conversation.gender } }) }
                 }
                 k = k + 1
             }
@@ -607,7 +607,7 @@ namespace dlg {
         if w.log.dialog {
             world::prefix{ &w }
             let how = if spoken { " (continue)" } else { " (chosen)" }
-            _ = @fmt(&w.io, "dialog reply {} \"{}\"{}\n", node, log_text{ w = &w, text = text_of{ w = &w, n, gender = w.conversation.gender } }, how)
+            io::print_fmt{ io = &w.io, text = @fmt("dialog reply {} \"{}\"{}\n", node, log_text{ w = &w, text = text_of{ w = &w, n, gender = w.conversation.gender } }, how) }
         }
     }
 
@@ -726,7 +726,7 @@ namespace dlg {
         }
         if w.log.dialog {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "dialog scripted reply: no reply has '{}', taking the first\n", text)
+            io::print_fmt{ io = &w.io, text = @fmt("dialog scripted reply: no reply has '{}', taking the first\n", text) }
         }
         return 1
     }
@@ -748,8 +748,8 @@ namespace dlg {
         if not world::is_valid{ w = &w, id = w.conversation.owner } or not world::is_valid{ w = &w, id = w.conversation.other } {
             if w.log.dialog {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "dialog aborted: owner {} valid {} other {} valid {}\n", w.conversation.owner, world::is_valid{ w = &w, id = w.conversation.owner },
-                    w.conversation.other, world::is_valid{ w = &w, id = w.conversation.other })
+                io::print_fmt{ io = &w.io, text = @fmt("dialog aborted: owner {} valid {} other {} valid {}\n", w.conversation.owner, world::is_valid{ w = &w, id = w.conversation.owner },
+                    w.conversation.other, world::is_valid{ w = &w, id = w.conversation.other }) }
             }
             finish{ &w, &vm, normal = false }
             return
@@ -761,7 +761,7 @@ namespace dlg {
             w.conversation.pick = @as(i32, @min(want, w.conversation.choices.count)) - 1
             if w.log.dialog {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "dialog default reply {}\n", w.conversation.pick + 1)
+                io::print_fmt{ io = &w.io, text = @fmt("dialog default reply {}\n", w.conversation.pick + 1) }
             }
         }
         if w.conversation.pick < 0 and w.conversation.choices.open and w.conversation.scripted_pos < w.conversation.scripted_count {
@@ -773,7 +773,7 @@ namespace dlg {
             w.conversation.scripted_pos = w.conversation.scripted_pos + 1
             if w.log.dialog {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "dialog scripted reply {}\n", w.conversation.pick + 1)
+                io::print_fmt{ io = &w.io, text = @fmt("dialog scripted reply {}\n", w.conversation.pick + 1) }
             }
         }
         // The player's pick, made in the panels since the last pump.
@@ -841,8 +841,8 @@ namespace dlg {
         if w.log.dialog {
             world::prefix{ &w }
             let how = if normal { "normal" } else { "aborted" }
-            _ = @fmt(&w.io, "dialog end {} ({}), {} nodes shown, {} scripts run\n", w.conversation.name,
-                how, w.conversation.nodes_shown, w.conversation.scripts_run)
+            io::print_fmt{ io = &w.io, text = @fmt("dialog end {} ({}), {} nodes shown, {} scripts run\n", resref::write{ r = w.conversation.name, _ },
+                how, w.conversation.nodes_shown, w.conversation.scripts_run) }
         }
         clear{ &w, normal }
     }
@@ -854,7 +854,7 @@ namespace dlg {
         free{ &w, d = &w.conversation.d }
         if w.log.dialog {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "dialog heap live {} bytes after {}\n", heap::count_live{ mem = w.heap.mem }.bytes, w.conversation.name)
+            io::print_fmt{ io = &w.io, text = @fmt("dialog heap live {} bytes after {}\n", heap::count_live{ mem = w.heap.mem }.bytes, resref::write{ r = w.conversation.name, _ }) }
         }
         w.conversation.d = Dialog{ .. }
         w.conversation.active = false

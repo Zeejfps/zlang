@@ -74,9 +74,9 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts:
     let font = add_font{ &lib, path = opts.font, windows = FONT_WINDOWS[..], macos = FONT_MACOS[..], linux = FONT_LINUX[..] }
     let face = font.face ifnull {
         if font.missing {
-            _ = @fmt(&io, "tasks: no font found at {}. Pass --font PATH to a TrueType or OpenType file.\n", font.path)
+            io::print_fmt{ &io, text = @fmt("tasks: no font found at {}. Pass --font PATH to a TrueType or OpenType file.\n", font.path) }
         } else {
-            _ = @fmt(&io, "tasks: {} is not a font the library can read\n", font.path)
+            io::print_fmt{ &io, text = @fmt("tasks: {} is not a font the library can read\n", font.path) }
         }
         io::flush{ &io }
         return 1
@@ -84,24 +84,24 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts:
     let fallback = add_font{ &lib, path = opts.fallback, windows = FALLBACK_WINDOWS[..], macos = FALLBACK_MACOS[..], linux = FALLBACK_LINUX[..] }
     if fallback.face == null and opts.fallback != null {
         if fallback.missing {
-            _ = @fmt(&io, "tasks: no fallback font at {}\n", fallback.path)
+            io::print_fmt{ &io, text = @fmt("tasks: no fallback font at {}\n", fallback.path) }
         } else {
-            _ = @fmt(&io, "tasks: {} is not a font the library can read\n", fallback.path)
+            io::print_fmt{ &io, text = @fmt("tasks: {} is not a font the library can read\n", fallback.path) }
         }
         io::flush{ &io }
         return 1
     }
     if let extra = fallback.face { ui_fonts::add_fallback{ &lib, face = extra } }
-    _ = @fmt(&io, "tasks: font {}; fallback {}\n", font.path, if fallback.face != null { fallback.path } else { "none (characters the font lacks are not drawn)" })
+    io::print_fmt{ &io, text = @fmt("tasks: font {}; fallback {}\n", font.path, if fallback.face != null { fallback.path } else { "none (characters the font lacks are not drawn)" }) }
     io::flush{ &io }
     let mut log: [16384]u8
     let code = run{ &io, &fs, &sdl, &lib, face, &heap, opts, log = log[..] } iferr err{ error } {
-        _ = @fmt(&io, "tasks: failed: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("tasks: failed: {}\n", error) }
         match error {
-            ui_gl::compile_failed{ shader, log_len } => { _ = @fmt(&io, "{}:\n{}\n", shader, log[..log_len]) }
-            ui_gl::link_failed{ program, log_len } => { _ = @fmt(&io, "{}:\n{}\n", program, log[..log_len]) }
-            ui_gl::gl_failed{ code, what } => { _ = @fmt(&io, "{} after {}\n", ui_gl::name_gl_error{ code }, what) }
-            ui_sdl::failed => { _ = @fmt(&io, "SDL: {}\n", ui_sdl::get_last_error{ &sdl }) }
+            ui_gl::compile_failed{ shader, log_len } => { io::print_fmt{ &io, text = @fmt("{}:\n{}\n", shader, log[..log_len]) } }
+            ui_gl::link_failed{ program, log_len } => { io::print_fmt{ &io, text = @fmt("{}:\n{}\n", program, log[..log_len]) } }
+            ui_gl::gl_failed{ code, what } => { io::print_fmt{ &io, text = @fmt("{} after {}\n", ui_gl::name_gl_error{ code }, what) } }
+            ui_sdl::failed => { io::print_fmt{ &io, text = @fmt("SDL: {}\n", ui_sdl::get_last_error{ &sdl }) } }
             else => {}
         }
         io::flush{ &io }
@@ -127,7 +127,7 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
             continue
         }
         if i + 1 >= args.len {
-            _ = @fmt(&io, "tasks: {} needs a value or is not an option\n", a)
+            io::print_fmt{ &io, text = @fmt("tasks: {} needs a value or is not an option\n", a) }
             return null
         }
         let v = args[i + 1]
@@ -166,7 +166,7 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
             o.width = @as(f32, w)
             o.height = @as(f32, h)
         } else {
-            _ = @fmt(&io, "tasks: unknown option {}\n", a)
+            io::print_fmt{ &io, text = @fmt("tasks: unknown option {}\n", a) }
             return null
         }
     }
@@ -260,15 +260,15 @@ fn run {
     let mut script_failed: u32 = 0
     if let path = opts.script {
         let text = fs::read_all{ &fs, &heap, realloc = arena::alloc, path } iferr {
-            _ = @fmt(&io, "tasks: cannot read the script {}\n", path)
+            io::print_fmt{ &io, text = @fmt("tasks: cannot read the script {}\n", path) }
             return 1
         }
         // The clipboard the user had, to put back after the script's copies.
         let kept = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 65536 }
         let kept_len = keep_clipboard{ &shell, &sdl, into = kept }
         let result = ui_test::run_script{ &io, ui = &gui, text, dt = STEP_DT, host = take_action{ &shell, &sdl, &io, &fs, &heap, _ } }
-        _ = @fmt(&io, "tasks: script {}: {} lines, {} failed, {} frames{}\n", path, result.lines, result.failed, result.frames,
-            if result.stopped { ", stopped early" } else { "" })
+        io::print_fmt{ &io, text = @fmt("tasks: script {}: {} lines, {} failed, {} frames{}\n", path, result.lines, result.failed, result.frames,
+            if result.stopped { ", stopped early" } else { "" }) }
         script_failed = result.failed
         if kept_len > 0 { ui_sdl::set_clipboard{ &sdl, host = &shell.host, text = kept[..kept_len] } }
     } else {
@@ -279,8 +279,8 @@ fn run {
     }
     let s = lib.stats
     let refused = s.missing + s.too_big + s.unknown + s.sizes_full + s.bad_layout + s.failed + s.bad_bitmap + s.truncated + s.bad_size + s.fallbacks_full
-    _ = @fmt(&io, "tasks: {} frames, {} not well formed, {} shapes dropped in staging; fonts: {} glyphs rasterised, {} refused ({} missing)\n",
-        shell.frames, shell.unclean, shell.dropped, s.rasterized, refused, s.missing)
+    io::print_fmt{ &io, text = @fmt("tasks: {} frames, {} not well formed, {} shapes dropped in staging; fonts: {} glyphs rasterised, {} refused ({} missing)\n",
+        shell.frames, shell.unclean, shell.dropped, s.rasterized, refused, s.missing) }
     let ok = not shell.failed and shell.unclean == 0 and shell.dropped == 0 and script_failed == 0 and refused == 0
     return if ok { 0 } else { 1 }
 }
@@ -325,7 +325,7 @@ fn take_action {
         resize{ width, height } => { return resize_surface{ &shell, &sdl, &io, &ui, width, height } }
         idle{ seconds, least, most } => {
             let drawn = run_idle{ &shell, &sdl, &io, &ui, seconds }
-            _ = @fmt(&io, "tasks: idle for {} s: {} frames drawn (the line wants {} to {})\n", seconds, drawn, least, most)
+            io::print_fmt{ &io, text = @fmt("tasks: idle for {} s: {} frames drawn (the line wants {} to {})\n", seconds, drawn, least, most) }
             return drawn >= @as(u32, least) and drawn <= @as(u32, most)
         }
     }
@@ -336,7 +336,7 @@ fn take_action {
 fn resize_surface { mut shell: Shell, mut sdl: ui_sdl::Sdl, mut io: Io, mut ui: ui::Ui, width: i32, height: i32 } -> bool {
     if shell.headless {
         ui_gl::make_target{ dev = &shell.dev, width = @as(u32, width), height = @as(u32, height) } iferr {
-            _ = @fmt(&io, "tasks: cannot make a target of {}x{}\n", width, height)
+            io::print_fmt{ &io, text = @fmt("tasks: cannot make a target of {}x{}\n", width, height) }
             return false
         }
         shell.width = width
@@ -464,8 +464,8 @@ fn draw_frame { mut shell: Shell, mut sdl: ui_sdl::Sdl, mut io: Io, mut ui: ui::
     shell.background = ui.theme.background
     ui_gl::clear{ dev = &shell.dev, color = shell.background }
     ui_gl::render{ dev = &shell.dev, staged = &shell.staged } iferr err{ error } {
-        _ = @fmt(&io, "tasks: render failed: {}\n", error)
-        if error is ui_gl::gl_failed{ code, what } { _ = @fmt(&io, "{} after {}\n", ui_gl::name_gl_error{ code }, what) }
+        io::print_fmt{ &io, text = @fmt("tasks: render failed: {}\n", error) }
+        if error is ui_gl::gl_failed{ code, what } { io::print_fmt{ &io, text = @fmt("{} after {}\n", ui_gl::name_gl_error{ code }, what) } }
         shell.failed = true
         return false
     }
@@ -494,10 +494,10 @@ fn follow_monitor { mut shell: Shell, mut sdl: ui_sdl::Sdl, sizes: ui_sdl::Sizes
 
 // The first frame that was not well formed: what went wrong.
 fn report_problems { mut io: Io, ui: ui::Ui } {
-    _ = @fmt(&io, "tasks: frame {}: {} dropped, {} problems\n", ui.frame, ui.stats.dropped, ui.stats.problems)
+    io::print_fmt{ &io, text = @fmt("tasks: frame {}: {} dropped, {} problems\n", ui.frame, ui.stats.dropped, ui.stats.problems) }
     for i in 0..@as(usize, ui.problem_count) {
         let p = ui.problems[i]
-        _ = @fmt(&io, "  problem {} at {}\n", @as(u8, p.kind), ui::get_text{ ui, span = p.path })
+        io::print_fmt{ &io, text = @fmt("  problem {} at {}\n", @as(u8, p.kind), ui::get_text{ ui, span = p.path }) }
     }
 }
 
@@ -508,7 +508,7 @@ fn write_shot { mut shell: Shell, mut io: Io, mut fs: Fs, mut heap: arena::Arena
     if not shell.headless and shell.frames > 0 {
         ui_gl::clear{ dev = &shell.dev, color = shell.background }
         ui_gl::render{ dev = &shell.dev, staged = &shell.staged } iferr {
-            _ = @fmt(&io, "tasks: cannot draw the frame again for its picture\n")
+            io::print_fmt{ &io, text = @fmt("tasks: cannot draw the frame again for its picture\n") }
             return false
         }
     }
@@ -517,14 +517,14 @@ fn write_shot { mut shell: Shell, mut io: Io, mut fs: Fs, mut heap: arena::Arena
     if width == 0 or height == 0 { return false }
     let pixels = alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = @as(usize, width) * @as(usize, height) * 4 } iferr { return false }
     ui_gl::read_pixels{ dev = &shell.dev, into = pixels } iferr {
-        _ = @fmt(&io, "tasks: cannot read the frame's pixels\n")
+        io::print_fmt{ &io, text = @fmt("tasks: cannot read the frame's pixels\n") }
         return false
     }
     let image = png::Image{ width, height, rgba = pixels }
     png::save{ &fs, realloc = arena::alloc, &heap, path, image, alpha = true, bottom_up = false } iferr {
-        _ = @fmt(&io, "tasks: cannot write {}\n", path)
+        io::print_fmt{ &io, text = @fmt("tasks: cannot write {}\n", path) }
         return false
     }
-    _ = @fmt(&io, "tasks: wrote {} ({}x{})\n", path, width, height)
+    io::print_fmt{ &io, text = @fmt("tasks: wrote {} ({}x{})\n", path, width, height) }
     return true
 }

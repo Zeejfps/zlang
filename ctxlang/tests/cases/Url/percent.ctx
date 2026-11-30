@@ -3,21 +3,21 @@
 // but RFC 3986's unreserved ones, with upper-case digits, and what it writes decodes back to
 // what it was given. default_port and is_scheme match a scheme without case.
 
-use std::{Io, slice, url}
+use std::{Io, slice, url, io}
 
 fn decode { mut io: Io, text: []u8 } {
     let mut buf: [64]u8
     let n = url::decode_percent{ text, into = buf[..text.len] } iferr err{ error } {
-        _ = @fmt(&io, "decode \"{}\" -> {}\n", text, error)
+        io::print_fmt{ &io, text = @fmt("decode \"{}\" -> {}\n", text, error) }
         return
     }
-    _ = @fmt(&io, "decode \"{}\" = \"{}\" ({} bytes)\n", text, buf[..n], n)
+    io::print_fmt{ &io, text = @fmt("decode \"{}\" = \"{}\" ({} bytes)\n", text, buf[..n], n) }
 }
 
 fn encode { mut io: Io, text: []u8 } {
     let mut buf: [192]u8
     let n = url::encode_percent{ text, into = buf[..3 * text.len] }
-    _ = @fmt(&io, "encode \"{}\" = \"{}\"\n", text, buf[..n])
+    io::print_fmt{ &io, text = @fmt("encode \"{}\" = \"{}\"\n", text, buf[..n]) }
     let mut back: [64]u8
     let k = url::decode_percent{ text = buf[..n], into = back[..] } iferr { @panic("doesn't decode") }
     if not slice::eq_bytes{ a = back[..k], b = text } { @panic("decodes as another") }
@@ -25,9 +25,9 @@ fn encode { mut io: Io, text: []u8 } {
 
 fn port { mut io: Io, scheme: []u8 } {
     if let p = url::default_port{ scheme } {
-        _ = @fmt(&io, "{}: {}\n", scheme, p)
+        io::print_fmt{ &io, text = @fmt("{}: {}\n", scheme, p) }
     } else {
-        _ = @fmt(&io, "{}: none\n", scheme)
+        io::print_fmt{ &io, text = @fmt("{}: none\n", scheme) }
     }
 }
 
@@ -60,7 +60,7 @@ fn main { mut io: Io } {
     port{ &io, scheme = "ftp" }
     port{ &io, scheme = "" }
     port{ &io, scheme = "httpss" }
-    _ = @fmt(&io, "{} {} {}\n", url::is_scheme{ scheme = "HTTPS", name = "https" }, url::is_scheme{ scheme = "http", name = "https" }, url::is_scheme{ scheme = "ftp", name = "fto" })
+    io::print_fmt{ &io, text = @fmt("{} {} {}\n", url::is_scheme{ scheme = "HTTPS", name = "https" }, url::is_scheme{ scheme = "http", name = "https" }, url::is_scheme{ scheme = "ftp", name = "fto" }) }
 }
 
 //# stdout escaped:

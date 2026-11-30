@@ -1,4 +1,4 @@
-use std::{Io, utf8}
+use std::{Io, utf8, io}
 
 struct P { x: i32 }
 fn w { mut io: Io } -> ! { return }
@@ -7,5 +7,5 @@ fn main { mut io: Io } {
     let x = 1.5
     let s: utf8::String = utf8::from_literal{ "s" }
     let p = P{ x = 1 }
-    _ = @fmt(&io, "{:.2}", s)  //~ error at 28: `{:.2}` has a precision, which is a float's digits after the point, and this argument is a std::utf8::String: drop the precision
+    io::print_fmt{ &io, text = @fmt("{:.2}", s.bytes) }  //~ error at 47: `{:.2}` has a precision, which is a float's digits after the point, and this argument is a []u8: drop the precision
 }

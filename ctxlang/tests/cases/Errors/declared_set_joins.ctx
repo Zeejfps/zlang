@@ -1,19 +1,20 @@
-// A declared writer's errors join an @fmt's; branches of declared and inferred sets join
-// the widest; a declared function is a value, and generic, with its payloads renumbered.
+// A writer's errors are its put's (§13, Formatting, rule 1): one that fails itself takes a put
+// whose set holds its error. Branches of declared and inferred sets join the widest; a declared
+// function is a value, and generic, with its payloads renumbered.
 
-use std::{Io, io, utf8}
+use std::{Io, fmt, io, utf8}
 
 error a
 error b
 error c{ n: u64 }
 struct P { n: u32 }
-#write
-fn write_p { mut io: Io, p: P } -> error(a)! {
+fn write_p { put: fmt::Put(error(a, b)), p: P } -> error(a, b)! {
     if p.n == 0 { return a }
-    io::print_u64{ &io, n = @as(u64, p.n) }
+    return @fmt(put, "{}", p.n)
 }
+fn put_out { mut io: Io, bytes: []u8 } -> error(a, b)! { io::write{ &io, to = io::Stream::out, bytes } }
 fn f { mut io: Io, n: u32 } -> error(a, b)! {
-    try @fmt(&io, "{}\n", P{ n })
+    try @fmt(put_out{ &io, _ }, "{}\n", write_p{ p = P{ n }, _ })
 }
 fn da {} -> error(a)!u64 { return a }
 fn ib {} -> !u64 { return b }
@@ -38,7 +39,7 @@ fn main { mut io: Io } {
     io::println_u64{ &io, n = pick{ n = 2 } iferr 0 }
     match pick{ n = 1 } { ok => {} a => {} b => { io::println{ &io, s = utf8::from_literal{ "b" } } } }
     match twice(u8){ x = 3, fail = true } { ok => {} b => {} c{ n } => { io::println_u64{ &io, n } } }
-    match call{ g = cv } { ok => {} err{ error } => { _ = @fmt(&io, "{}\n", error) } }
+    match call{ g = cv } { ok => {} err{ error } => { io::print_fmt{ &io, text = @fmt("{}\n", error) } } }
 }
 
 //# stdout:

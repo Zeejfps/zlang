@@ -94,9 +94,9 @@ ends of its lines.
 // A defer's body is written at each exit.
 
 fn run { mut io: Io, a: i32 } {
-    defer _ = @fmt(&io, "{}\n", a * a ifoverflow -1)
+    defer io::print_fmt{ &io, text = @fmt("{}\n", a * a ifoverflow -1) }
     if a > 0 { return }
-    _ = @fmt(&io, "body\n")
+    io::print_fmt{ &io, text = @fmt("body\n") }
 }
 fn main { mut io: Io } {
     run{ &io, a = 70000 }

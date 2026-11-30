@@ -1,5 +1,5 @@
 
-use std::Io
+use std::{Io, io}
 
 struct Tlk { n: i32 }
 struct World { tlk: ?Tlk, count: i32 }
@@ -11,7 +11,7 @@ fn find { n: i32 } -> ?i32 {
 
 fn tick { mut io: Io, mut w: World } {
     let n = if let t = w.tlk { t.n } else { -5 }
-    _ = @fmt(&io, "{}\n", n)
+    io::print_fmt{ &io, text = @fmt("{}\n", n) }
 }
 
 fn main { mut io: Io } {

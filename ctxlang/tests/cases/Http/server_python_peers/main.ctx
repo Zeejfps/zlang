@@ -4,7 +4,7 @@
 // for the connection from that client port. The program starts the peer with both ports,
 // prints what it printed once it has ended, and stops the servers.
 
-use std::{Args, Io, Net, Proc, Threads, arena, http, mutex, net, proc, slice, task, thread, utf8}
+use std::{Args, Io, Net, Proc, Threads, arena, http, mutex, net, proc, slice, task, thread, utf8, io}
 
 error failed_here
 
@@ -133,15 +133,15 @@ fn connection { mut net: Net, mut threads: Threads, socket: net::Socket, limits:
     let mut heap = arena::new{ buf = said[..] }
     let mut b = utf8::builder(arena::Arena){ realloc = arena::alloc, &heap }
     let ending = http::serve_connection{ &net, &conn, &headers, limits, handle = answer_any{ &threads, endings, _ } } iferr err{ error } {
-        _ = @fmt(&b, "failed: {}", error)
+        _ = utf8::push_fmt{ &b, text = @fmt("failed: {}", error) }
         note_ending{ endings, port, text = utf8::view{ b }.bytes }
         return error
     }
     match ending {
-        peer_finished => { _ = @fmt(&b, "peer_finished") }
-        idle => { _ = @fmt(&b, "idle") }
-        closed => { _ = @fmt(&b, "closed") }
-        refused{ status, why } => { _ = @fmt(&b, "refused {}: {}", status, why) }
+        peer_finished => { _ = utf8::push_fmt{ &b, text = @fmt("peer_finished") } }
+        idle => { _ = utf8::push_fmt{ &b, text = @fmt("idle") } }
+        closed => { _ = utf8::push_fmt{ &b, text = @fmt("closed") } }
+        refused{ status, why } => { _ = utf8::push_fmt{ &b, text = @fmt("refused {}: {}", status, why) } }
     }
     note_ending{ endings, port, text = utf8::view{ b }.bytes }
 }
@@ -188,7 +188,7 @@ fn main { mut io: Io, mut net: Net, mut proc: Proc, mut threads: Threads, args: 
     let code = proc::wait{ &proc, &child } iferr { -1 }
     _ = task::cancel{ &threads, task = &plain }
     _ = task::cancel{ &threads, task = &limited }
-    _ = @fmt(&io, "{}", said[..n])
-    _ = @fmt(&io, "python ended: {}\n", code)
+    io::print_fmt{ &io, text = @fmt("{}", said[..n]) }
+    io::print_fmt{ &io, text = @fmt("python ended: {}\n", code) }
     return 0
 }

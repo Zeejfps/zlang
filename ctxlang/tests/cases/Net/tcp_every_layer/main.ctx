@@ -1,6 +1,6 @@
 // Every one of net's TCP calls, so that each layer's are checked and lowered.
 
-use std::{Io, Net, Threads, net, task}
+use std::{Io, Net, Threads, net, task, io}
 
 fn echo { mut net: Net, socket: net::Socket } -> ! {
     defer net::close{ &net, socket }
@@ -39,7 +39,7 @@ fn main { mut io: Io, mut net: Net, mut threads: Threads } -> i32 {
     let n = net::receive{ &net, socket = client, into = buf[..] } iferr { 0 }
     let mine = net::local_address{ &net, socket = client } iferr { return 11 }
     let theirs = net::peer_address{ &net, socket = client } iferr { return 12 }
-    _ = @fmt(&io, "{} {} {}\n", n, mine.port, theirs.port)
+    io::print_fmt{ &io, text = @fmt("{} {} {}\n", n, mine.port, theirs.port) }
     net::close{ &net, socket = client }
     net::close_listener{ &net, listener }
     return 0

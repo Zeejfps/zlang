@@ -6,8 +6,8 @@ fn main { mut io: Io } {
     let c = utf8::at{ s, i = 4 }
 }
 
-//# panic: std/utf8.ctx:766:62: panic: utf8: offset is not the start of a character
+//# panic: std/utf8.ctx:736:62: panic: utf8: offset is not the start of a character
 //# path:
-//|   at std::utf8::decode (std/utf8.ctx:766:62)
+//|   at std::utf8::decode (std/utf8.ctx:736:62)
 //|   at std::utf8::at (std/utf8.ctx:82:26)
 //|   at main (02.ctx:6:21)

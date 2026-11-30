@@ -24,7 +24,7 @@ fn main { mut io: Io, mut mem: Mem } -> i32 {
         for i in 0..b.len { sum = sum + b[i] }
         b[0] = 9
         for x in list::items{ list = xs } { sum = sum + x }
-        _ = @fmt(&io, "round {}: {}\n", round, sum)
+        io::print_fmt{ &io, text = @fmt("round {}: {}\n", round, sum) }
         mem::release{ &mem, pages = buf }
     }
 

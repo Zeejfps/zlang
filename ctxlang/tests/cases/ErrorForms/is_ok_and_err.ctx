@@ -25,8 +25,8 @@ fn show { mut io: Io, r: !u64 } {
     let mut heap = arena::new{ buf = mem[..] }
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
     match r {
-        ok{ value }  => { _ = @fmt(&b, "ok {}", value) }
-        err{ error } => { _ = @fmt(&b, "err {}", error) }
+        ok{ value }  => { _ = utf8::push_fmt{ &b, text = @fmt("ok {}", value) } }
+        err{ error } => { _ = utf8::push_fmt{ &b, text = @fmt("err {}", error) } }
     }
     io::println{ &io, s = utf8::view{ b } }
 }
@@ -41,9 +41,9 @@ fn get { s: []u8 } -> ?u64 {
 fn main { mut io: Io } {
     let a = number{ s = "12" }
     let b = number{ s = "1y" }
-    _ = @fmt(&io, "{} {} {} {}\n", a is ok, a is err, b is ok, not (b is ok))
-    if a is ok{ value = v } and v > 10 { _ = @fmt(&io, "value {}\n", v) }
-    if b is err{ error = e } { _ = @fmt(&io, "error {}\n", e) }
+    io::print_fmt{ &io, text = @fmt("{} {} {} {}\n", a is ok, a is err, b is ok, not (b is ok)) }
+    if a is ok{ value = v } and v > 10 { io::print_fmt{ &io, text = @fmt("value {}\n", v) } }
+    if b is err{ error = e } { io::print_fmt{ &io, text = @fmt("error {}\n", e) } }
     if act{ s = "3" } is ok { io::println{ &io, s = utf8::from_literal{ "bare ok" } } }
 }
 

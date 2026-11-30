@@ -12,7 +12,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
     let mut to: usize = 100000
     let mut h = heap::new{ &mem }
     let mut rm = res::open{ &fs, heap = &h, game } iferr err{ error } {
-        _ = @fmt(&io, "twodacat: can't open the game: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("twodacat: can't open the game: {}\n", error) }
         io::flush{ &io }
         return 1
     }
@@ -44,42 +44,42 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
 
 fn show_string { mut io: Io, mut fs: Fs, mut h: heap::Heap, n: u32 } {
     let table = tlk::load{ &fs, realloc = heap::alloc, heap = &h, path = "F:/Steam/steamapps/common/swkotor/dialog.tlk" } iferr err{ error } {
-        _ = @fmt(&io, "dialog.tlk: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("dialog.tlk: {}\n", error) }
         return
     }
     let text = tlk::get_text{ t = table, strref = n } iferr { "(none)" }
-    _ = @fmt(&io, "{}\t{}\n", n, text)
+    io::print_fmt{ &io, text = @fmt("{}\t{}\n", n, text) }
 }
 
 fn show { mut io: Io, mut fs: Fs, mut h: heap::Heap, rm: res::Manager, name: []u8, from: usize, to: usize } {
     let data = res::load{ &fs, rm, name, kind = restype::Type::twoda, realloc = heap::alloc, heap = &h } iferr err{ error } {
-        _ = @fmt(&io, "{}: {}\n", name, error)
+        io::print_fmt{ &io, text = @fmt("{}: {}\n", name, error) }
         return
     }
     if data == null {
-        _ = @fmt(&io, "{}: not found\n", name)
+        io::print_fmt{ &io, text = @fmt("{}: not found\n", name) }
         return
     }
     let t = twoda::parse{ data, realloc = heap::alloc, heap = &h } iferr err{ error } {
-        _ = @fmt(&io, "{}: {}\n", name, error)
+        io::print_fmt{ &io, text = @fmt("{}: {}\n", name, error) }
         return
     }
-    _ = @fmt(&io, "{} ({} rows)\n#\tlabel", name, twoda::rows{ t })
+    io::print_fmt{ &io, text = @fmt("{} ({} rows)\n#\tlabel", name, twoda::rows{ t }) }
     let mut c: usize = 0
     while c < t.columns.len {
-        _ = @fmt(&io, "\t{}", t.columns[c])
+        io::print_fmt{ &io, text = @fmt("\t{}", t.columns[c]) }
         c = c + 1
     }
-    _ = @fmt(&io, "\n")
+    io::print_fmt{ &io, text = @fmt("\n") }
     let mut r = from
     while r < twoda::rows{ t } and r <= to {
-        _ = @fmt(&io, "{}\t{}", r, t.labels[r])
+        io::print_fmt{ &io, text = @fmt("{}\t{}", r, t.labels[r]) }
         c = 0
         while c < t.columns.len {
-            _ = @fmt(&io, "\t{}", twoda::cell{ t, row = r, col = c })
+            io::print_fmt{ &io, text = @fmt("\t{}", twoda::cell{ t, row = r, col = c }) }
             c = c + 1
         }
-        _ = @fmt(&io, "\n")
+        io::print_fmt{ &io, text = @fmt("\n") }
         r = r + 1
     }
 }

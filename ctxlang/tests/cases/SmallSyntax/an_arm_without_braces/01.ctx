@@ -43,8 +43,8 @@ fn main { mut io: Io } {
         say{ &io, s = name{ k } }
     }
     let one = match K::b { a => 1, b => 2, c => 3, }
-    _ = @fmt(&io, "{} {}", total, one)
-    for n in [0, -1, 2, 3, -5, -9, 6, 500] { _ = @fmt(&io, " {}", sign{ n }) }
+    io::print_fmt{ &io, text = @fmt("{} {}", total, one) }
+    for n in [0, -1, 2, 3, -5, -9, 6, 500] { io::print_fmt{ &io, text = @fmt(" {}", sign{ n }) } }
     io::println{ &io, s = utf8::from_literal{ "" } }
 }
 

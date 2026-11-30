@@ -1,11 +1,11 @@
-// An @fmt without a sink keeps each hole's spec, and an inner one its own.
+// An @fmt without a put keeps each hole's spec, and an inner one its own.
 
-use std::{Io, Mem, arena, io, mem, utf8}
+use std::{Io, Mem, alloc, arena, fmt, io, mem, utf8}
 
 type Heap = arena::Arena
 
-fn report { mut b: utf8::Builder(Heap), msg: utf8::Fmt(Heap) } {
-    try! msg{ &b }
+fn report { mut b: utf8::Builder(Heap), msg: fmt::Writer(alloc::Error) } {
+    try! utf8::push_fmt{ &b, text = msg }
 }
 
 fn main { mut io: Io, mut mem: Mem } {

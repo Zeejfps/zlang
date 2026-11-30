@@ -10,10 +10,13 @@
 // Names are bytes, not identifiers: `-`, `+`, `!` and a space occur in the install. Nothing is
 // validated but the length.
 
-use std::ascii
+use std::{ascii, fmt}
 
 namespace resref {
     const MAX: usize = 16
+
+    // A writer (spec §13, Formatting), to name in an @fmt's hole: `resref::write{ r, _ }`.
+    fn write(E: error) { put: fmt::Put(E), r: ResRef } -> E! { return put{ bytes = bytes{ r = &r } } }
 
     struct ResRef { len: u8, chars: [16]u8 }
 

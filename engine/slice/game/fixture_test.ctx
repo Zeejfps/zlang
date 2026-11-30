@@ -12,7 +12,7 @@ namespace game_tests {
     // Panics (failing the test) if the content doesn't load.
     fn load_test_world { mut t: Test, mut fs: Fs, heap: *mut heap::Heap, recs: *mut arena::Arena } -> game::World {
         let mut b = utf8::builder{ realloc = arena::alloc, heap = recs }
-        try! @fmt(&b, "{}/../content", test::dir{ &t })
+        try! utf8::push_fmt{ &b, text = @fmt("{}/../content", test::dir{ &t }) }
         let dir = try! list::take{ list = &b.bytes }
         let mut world = try! game::load_world{ &fs, heap, recs, content_dir = dir, ground = measure_flat_ground }
         // The arrival toast (quests/intro.rec) has shown, in the baseline too: the tests watch the

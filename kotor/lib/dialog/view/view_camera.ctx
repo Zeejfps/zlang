@@ -2,7 +2,7 @@
 // framed shots rebuilt every frame from where the participants stand, the side of the line the
 // camera keeps to, the GIT's static cameras and the cutscene's camera model.
 
-use std::{list, map, math as libm}
+use std::{list, map, math as libm, io}
 
 namespace dlgview {
     // Whether the segment between two points meets a wall of the area.
@@ -255,12 +255,12 @@ namespace dlgview {
             v.log_shot = false
             let room = walkmap::room_under{ m = &w.walk, x = rig.eye.x, y = rig.eye.y }
             world::prefix{ &w }
-            _ = @fmt(&w.io, "dialog camera: mode {} angle {} static {} blocked {} eye {} {} {} forward {} {} {} fov {} room {}\n", @as(u32, v.mode), v.angle, v.static_id, v.blocked, rig.eye.x, rig.eye.y, rig.eye.z, rig.forward.x, rig.forward.y, rig.forward.z, rig.fov, room)
+            io::print_fmt{ io = &w.io, text = @fmt("dialog camera: mode {} angle {} static {} blocked {} eye {} {} {} forward {} {} {} fov {} room {}\n", @as(u32, v.mode), v.angle, v.static_id, v.blocked, rig.eye.x, rig.eye.y, rig.eye.z, rig.forward.x, rig.forward.y, rig.forward.z, rig.fov, room) }
             let se = eye_point{ w = &w, sc, id = v.speaker }
             let le = eye_point{ w = &w, sc, id = v.listener }
             if se != null and le != null {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "dialog camera: speaker eye {} {} {} listener eye {} {} {}\n", se.x, se.y, se.z, le.x, le.y, le.z)
+                io::print_fmt{ io = &w.io, text = @fmt("dialog camera: speaker eye {} {} {} listener eye {} {} {}\n", se.x, se.y, se.z, le.x, le.y, le.z) }
             }
         }
         if not v.overriding {

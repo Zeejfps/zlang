@@ -63,17 +63,17 @@ namespace gallery {
             if row.clicked { page.selected = @as(i64, i) }
             if row.activated { page.activated = @as(i64, i) }
             if row.context { page.context = @as(i64, i) }
-            _ = @fmt(&ui, "Item {}", i + 1)
+            ui::write_fmt{ &ui, text = @fmt("Item {}", i + 1) }
             let text = ui::take_text{ &ui }
             ui::add_label{ &ui, text, opts = ui::Opts{ .. } }
             ui::add_spacer{ &ui }
-            _ = @fmt(&ui, "{} KB", (i * 37) % 1000)
+            ui::write_fmt{ &ui, text = @fmt("{} KB", (i * 37) % 1000) }
             let size = ui::take_text{ &ui }
             ui::add_text{ &ui, text = size, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
             ui::end{ &ui, scope = row.scope }
         }
         ui::end{ &ui, scope = list.scope }
-        _ = @fmt(&ui, "Selected {}, activated {}, menu asked on {}", page.selected + 1, page.activated + 1, page.context + 1)
+        ui::write_fmt{ &ui, text = @fmt("Selected {}, activated {}, menu asked on {}", page.selected + 1, page.activated + 1, page.context + 1) }
         let text = ui::take_text{ &ui }
         ui::add_label{ &ui, text, opts = ui::Opts{ enabled = false, .. } }
         ui::end{ &ui, scope = panel }
@@ -155,14 +155,14 @@ namespace gallery {
         for i in table.first..table.last {
             let mut row = ui::begin_table_row{ &ui, table, index = i, selected = page.row == @as(i64, i) }
             if row.clicked { page.row = @as(i64, i) }
-            _ = @fmt(&ui, "{}:{}", 10 + i / 60 % 14, 10 + i % 50)
+            ui::write_fmt{ &ui, text = @fmt("{}:{}", 10 + i / 60 % 14, 10 + i % 50) }
             let time = ui::take_text{ &ui }
             ui::add_cell_text{ &ui, &row, text = time }
             ui::add_cell_text{ &ui, &row, text = if i % 3 == 0 { "renderer" } else if i % 3 == 1 { "audio" } else { "scripts" } }
             if i % 4 == 1 {
                 ui::add_cell_text{ &ui, &row, text = "A message long enough that its cell cuts it short with dots" }
             } else {
-                _ = @fmt(&ui, "Event {} handled", i)
+                ui::write_fmt{ &ui, text = @fmt("Event {} handled", i) }
                 let message = ui::take_text{ &ui }
                 ui::add_cell_text{ &ui, &row, text = message }
             }

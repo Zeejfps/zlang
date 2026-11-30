@@ -1,7 +1,7 @@
 // What had no equality and now compares: a distinct slice, a strlit, a ?T of a struct
 // with a T, and a ?[]u8 with a []u8.
 
-use std::Io
+use std::{Io, io}
 
 type Name = distinct []u8
 struct S { a: i32 }
@@ -12,8 +12,8 @@ fn main { mut io: Io } {
     let x: ?S = S{ a = 1 }
     let none: ?S = null
     let bytes: ?[]u8 = "ab"
-    _ = @fmt(&io, "{} {} {} {}\n", n == n, n != m, lit{ s = "a", t = "a" }, lit{ s = "a", t = "b" })
-    _ = @fmt(&io, "{} {} {} {} {}\n", x == S{ a = 1 }, x == S{ a = 2 }, none == S{ a = 1 }, bytes == "ab", bytes != "abc")
+    io::print_fmt{ &io, text = @fmt("{} {} {} {}\n", n == n, n != m, lit{ s = "a", t = "a" }, lit{ s = "a", t = "b" }) }
+    io::print_fmt{ &io, text = @fmt("{} {} {} {} {}\n", x == S{ a = 1 }, x == S{ a = 2 }, none == S{ a = 1 }, bytes == "ab", bytes != "abc") }
 }
 
 //# stdout:

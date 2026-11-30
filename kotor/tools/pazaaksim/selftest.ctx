@@ -21,7 +21,7 @@ fn side_with { table: [9]i32, hand: [4]i32 } -> pazaak::Side {
 
 fn expect { mut io: Io, mut failed: i32, what: []u8, got: i32, want: i32 } {
     if got != want {
-        _ = @fmt(&io, "FAIL {}: got {} want {}\n", what, got, want)
+        io::print_fmt{ &io, text = @fmt("FAIL {}: got {} want {}\n", what, got, want) }
         failed = failed + 1
     }
 }
@@ -154,6 +154,6 @@ fn run_selftest { mut io: Io } -> i32 {
         k = k + 1
     }
     expect{ &io, &failed, what = "the main deck is four of each", got = flag{ b = ok }, want = 1 }
-    if failed == 0 { io::println{ &io, s = utf8::from_literal{ "selftest: all passed" } } } else { _ = @fmt(&io, "selftest: {} failed\n", failed) }
+    if failed == 0 { io::println{ &io, s = utf8::from_literal{ "selftest: all passed" } } } else { io::print_fmt{ &io, text = @fmt("selftest: {} failed\n", failed) } }
     return failed
 }

@@ -12,4 +12,4 @@ fn run { mut io: Io, n: i32, k: K } -> !i32 {
     match k { a => defer say{ &io, s = utf8::from_literal{ "x" } }, else => {} }  //~ error at 20: a match arm without braces is an expression or one statement, and not a `let` or a `defer`, which need a block: write `=> { ... }` //~ error at 5: match isn't exhaustive: missing b, c
     return 0
 }
-fn main { mut io: Io } { _ = @fmt(&io, "{}\n", run{ &io, n = 1, k = K::a } iferr -1) }
+fn main { mut io: Io } { io::print_fmt{ &io, text = @fmt("{}\n", run{ &io, n = 1, k = K::a } iferr -1) } }

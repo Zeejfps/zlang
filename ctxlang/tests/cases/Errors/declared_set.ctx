@@ -53,7 +53,7 @@ fn main { mut io: Io } {
 fn show_set { mut io: Io, r: p::Error!u64 } {
     match r {
         ok => {}
-        err{ error } => { _ = @fmt(&io, "{}\n", error) }
+        err{ error } => { io::print_fmt{ &io, text = @fmt("{}\n", error) } }
     }
 }
 

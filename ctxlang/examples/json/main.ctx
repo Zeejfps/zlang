@@ -73,7 +73,7 @@ fn report { mut io: Io, path: []u8, text: []u8, problem: parser::Problem, at: us
     let mut buf: [48]u8
     let mut heap = arena::new{ buf = buf[..] }
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-    _ = @fmt(&b, ":{}:{}: ", line, col)
+    _ = utf8::push_fmt{ &b, text = @fmt(":{}:{}: ", line, col) }
     io::eprint{ &io, s = utf8::view{ b } }
     describe{ &io, problem }
 }

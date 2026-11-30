@@ -1,0 +1,57 @@
+// Each piece of an @fmt is written in exactly one of three ways (§13, Formatting, rules 5 to
+// 7a), the same to every sink: text and the compiler's types by the language, a writer by
+// calling it with the same put, and any value by its derived text with `{:?}`.
+
+use std::{Io, arena, fmt, io, utf8}
+
+error bad{ at: usize }
+type Meters = distinct f64
+type Code = distinct u8
+type Name = distinct []u8
+struct Point { x: i32, y: i32 }
+
+fn write_point(E: error) { put: fmt::Put(E), p: Point } -> E! {
+    return @fmt(put, "({}, {})", p.x, p.y)
+}
+
+fn main { mut io: Io } {
+    let lit: strlit = "strlit"
+    let bytes: []u8 = "bytes"
+    let mut buf: [3]u8 = ['m', 'u', 't']
+    let c: cstr = "cstr"
+    let a: i8 = -8
+    let b: i16 = -16
+    let d: i32 = -32
+    let e: i64 = -64
+    let f: u8 = 8
+    let g: u16 = 16
+    let h: u32 = 32
+    let i: u64 = 64
+    let j: usize = 99
+    // Text: the format's own, a literal, a strlit, a []u8, a []mut u8 and a cstr.
+    io::print_fmt{ &io, text = @fmt("text {} {} {} {} {}\n", "literal", lit, bytes, buf[..], c) }
+    // Every integer type, both floats and a bool.
+    io::print_fmt{ &io, text = @fmt("{} {} {} {} {} {} {} {} {}\n", a, b, d, e, f, g, h, i, j) }
+    io::print_fmt{ &io, text = @fmt("{} {} {} {}\n", @as(f32, 0.1), 2.5, true, false) }
+    // An error, by its full name and payload; a distinct type, as its base.
+    io::print_fmt{ &io, text = @fmt("{} {} {} {}\n", bad{ at = 3 }, @as(Meters, 1.5), @as(Code, 7), @as(Name, "ann")) }
+    // A writer: a bound fn and a nested @fmt, each called with the outer one's put.
+    io::print_fmt{ &io, text = @fmt("{} [{}]\n", write_point{ p = Point{ x = 1, y = 2 }, _ }, @fmt("in {}", @fmt("{}", 3))) }
+    // Derived text, on request.
+    io::print_fmt{ &io, text = @fmt("{:?}\n", Point{ x = 1, y = 2 }) }
+    // The same pieces into a Builder, through its sink fn.
+    let mut mem: [256]u8
+    let mut heap = arena::new{ buf = mem[..] }
+    let mut s = utf8::builder{ realloc = arena::alloc, &heap }
+    try! utf8::push_fmt{ b = &s, text = @fmt("{} {} {} {} {:?}", c, j, bad{ at = 3 }, write_point{ p = Point{ x = 1, y = 2 }, _ }, Point{ x = 1, y = 2 }) }
+    io::println{ &io, s = utf8::view{ b = s } }
+}
+
+//# stdout:
+//| text literal strlit bytes mut cstr
+//| -8 -16 -32 -64 8 16 32 64 99
+//| 0.1 2.5 true false
+//| bad{ at = 3 } 1.5 7 ann
+//| (1, 2) [in 3]
+//| Point{ x = 1, y = 2 }
+//| cstr 99 bad{ at = 3 } (1, 2) Point{ x = 1, y = 2 }

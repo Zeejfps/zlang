@@ -1,0 +1,23 @@
+// The error an entry point returns is written as derived text, alone and inside another
+// value, without looking for a writer (§13, Formatting, rule 11): writers of the program's own
+// for its parts' types are used only where a hole names them.
+
+use std::fmt
+
+struct Point { x: i32, y: i32 }
+struct Empty {}
+struct Line { a: Point, b: Point, tag: Tag }
+type Meters = distinct f32
+enum Tag: u8 { thin, thick = 7 }
+union Shape { none, dot{}, circle{ r: f64, at: Point } }
+
+error far{ p: Point, l: Line, n: i32, m: Meters }
+fn write_point(E: error) { put: fmt::Put(E), p: Point } -> E! { return @fmt(put, "({}, {})", p.x, p.y) }
+fn write_meters(E: error) { put: fmt::Put(E), m: Meters } -> E! { return @fmt(put, "{}m", @as(f32, m)) }
+fn main {} -> ! {
+    return far{ p = Point{ x = 1, y = 2 }, l = Line{ a = Point{ x = 0, y = 0 }, b = Point{ x = 3, y = 4 }, tag = Tag::thin }, n = 6, m = @as(Meters, 1.5) }
+}
+
+//# exit: 1
+//# stderr:
+//| error: far{ p = Point{ x = 1, y = 2 }, l = Line{ a = Point{ x = 0, y = 0 }, b = Point{ x = 3, y = 4 }, tag = Tag::thin }, n = 6, m = 1.5 }

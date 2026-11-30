@@ -307,35 +307,35 @@ namespace nwstub {
     // ---- the log: one line per call, the arguments as the script passed them
 
     fn log { mut log: nwvm::Text, routine: u16, r: nwscript::Routine, args: *[16]Arg, n: usize } {
-        _ = @fmt(&log, "    {} {}(", @as(u32, routine), r.name)
+        nwvm::text_fmt{ t = &log, text = @fmt("    {} {}(", @as(u32, routine), r.name) }
         let mut i: usize = 0
         while i < n and i < MAX_ARGS {
-            if i > 0 { _ = @fmt(&log, ", ") }
+            if i > 0 { nwvm::text_fmt{ t = &log, text = @fmt(", ") } }
             match args[i] {
-                none => { _ = @fmt(&log, "?") }
-                int{ v } => { _ = @fmt(&log, "{}", v) }
+                none => { nwvm::text_fmt{ t = &log, text = @fmt("?") } }
+                int{ v } => { nwvm::text_fmt{ t = &log, text = @fmt("{}", v) } }
                 float{ v } => { put_float{ t = &log, f = v } }
-                string{ s } => { _ = @fmt(&log, "\"{}\"", s) }
-                object{ id } => { _ = @fmt(&log, "object {:08x}", id) }
+                string{ s } => { nwvm::text_fmt{ t = &log, text = @fmt("\"{}\"", s) } }
+                object{ id } => { nwvm::text_fmt{ t = &log, text = @fmt("object {:08x}", id) } }
                 vector{ v } => {
-                    _ = @fmt(&log, "[")
+                    nwvm::text_fmt{ t = &log, text = @fmt("[") }
                     put_float{ t = &log, f = v.x }
-                    _ = @fmt(&log, ", ")
+                    nwvm::text_fmt{ t = &log, text = @fmt(", ") }
                     put_float{ t = &log, f = v.y }
-                    _ = @fmt(&log, ", ")
+                    nwvm::text_fmt{ t = &log, text = @fmt(", ") }
                     put_float{ t = &log, f = v.z }
-                    _ = @fmt(&log, "]")
+                    nwvm::text_fmt{ t = &log, text = @fmt("]") }
                 }
-                engine{ handle } => { _ = @fmt(&log, "#{}", handle) }
-                action => { _ = @fmt(&log, "<action>") }
+                engine{ handle } => { nwvm::text_fmt{ t = &log, text = @fmt("#{}", handle) } }
+                action => { nwvm::text_fmt{ t = &log, text = @fmt("<action>") } }
             }
             i = i + 1
         }
-        _ = @fmt(&log, ")\n")
+        nwvm::text_fmt{ t = &log, text = @fmt(")\n") }
     }
 
     fn put_float { mut t: nwvm::Text, f: f32 } {
         let mut buf: [32]u8
-        _ = @fmt(&t, "{}", utf8::fmt_f32{ n = f, into = buf[..] }.bytes)
+        nwvm::text_fmt{ &t, text = @fmt("{}", utf8::fmt_f32{ n = f, into = buf[..] }.bytes) }
     }
 }

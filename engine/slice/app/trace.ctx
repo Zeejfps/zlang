@@ -8,7 +8,7 @@
 // The trace compares the World after each tick with what it saw last: quest stages, dormant
 // entities, the player's inventory, location, talk, toast, origin shifts.
 
-use std::{Io, arena, heap, list}
+use std::{Io, arena, heap, list, io}
 
 namespace app {
     struct Stage { id: data::Id, stage: i32 }
@@ -102,7 +102,7 @@ namespace app {
         let on = trace.on
         // Origin shifts.
         for s in list::items{ list = sync.shifts }[trace.shifts..] {
-            if on { _ = @fmt(&io, "tick {}: origin ({}, {}) -> ({}, {})\n", s.tick, s.from_cx, s.from_cy, s.to_cx, s.to_cy) }
+            if on { io::print_fmt{ &io, text = @fmt("tick {}: origin ({}, {}) -> ({}, {})\n", s.tick, s.from_cx, s.from_cy, s.to_cx, s.to_cy) } }
         }
         // Quest stages.
         for id at i in data::view_ids{ table = world.now.quests } {
@@ -110,13 +110,13 @@ namespace app {
             let mut before: i32 = 0
             for s in list::items{ list = trace.stages } { if s.id == id { before = s.stage } }
             if stage != before and on {
-                _ = @fmt(&io, "tick {}: quest {} {} stage {} -> {}\n", tick, id, find_name{ world, id }, before, stage)
+                io::print_fmt{ &io, text = @fmt("tick {}: quest {} {} stage {} -> {}\n", tick, data::write_id{ id, _ }, find_name{ world, id }, before, stage) }
             }
         }
         // Wakes.
         for id in list::items{ list = trace.dormant } {
             if not data::has_row{ table = world.now.dormant, id } and on {
-                _ = @fmt(&io, "tick {}: woke {} {}\n", tick, id, find_name{ world, id })
+                io::print_fmt{ &io, text = @fmt("tick {}: woke {} {}\n", tick, data::write_id{ id, _ }, find_name{ world, id }) }
             }
         }
         // The player's inventory.
@@ -127,28 +127,28 @@ namespace app {
             for h in list::items{ list = trace.held } { if h.id == id { before = h.count } }
             if not on { continue }
             if before is some{ value = n } {
-                if n != count { _ = @fmt(&io, "tick {}: holds {} {} ({}) x{} (was x{})\n", tick, id, find_name{ world, id }, find_def_name{ world, id }, count, n) }
+                if n != count { io::print_fmt{ &io, text = @fmt("tick {}: holds {} {} ({}) x{} (was x{})\n", tick, data::write_id{ id, _ }, find_name{ world, id }, find_def_name{ world, id }, count, n) } }
             } else {
                 if data::is_authored{ id } {
-                    _ = @fmt(&io, "tick {}: picked up {} {} ({}) x{}\n", tick, id, find_name{ world, id }, find_def_name{ world, id }, count)
+                    io::print_fmt{ &io, text = @fmt("tick {}: picked up {} {} ({}) x{}\n", tick, data::write_id{ id, _ }, find_name{ world, id }, find_def_name{ world, id }, count) }
                 } else {
-                    _ = @fmt(&io, "tick {}: received {} ({}) x{}\n", tick, id, find_def_name{ world, id }, count)
+                    io::print_fmt{ &io, text = @fmt("tick {}: received {} ({}) x{}\n", tick, data::write_id{ id, _ }, find_def_name{ world, id }, count) }
                 }
             }
         }
         for h in list::items{ list = trace.held } {
             let still = if data::get_row{ table = world.now.contained, id = h.id } is some{ value = c } { c.owner == world.player } else { false }
-            if not still and on { _ = @fmt(&io, "tick {}: no longer holds {} {}\n", tick, h.id, find_name{ world, id = h.id }) }
+            if not still and on { io::print_fmt{ &io, text = @fmt("tick {}: no longer holds {} {}\n", tick, data::write_id{ id = h.id, _ }, find_name{ world, id = h.id }) } }
         }
         // Location.
         let occ = data::get_row{ table = world.now.occupants, id = world.player } ifnull trace.occupant
         if (occ.territory != trace.occupant.territory or occ.interior != trace.occupant.interior) and on {
             let was = find_location{ world, occ = trace.occupant }
             let now = find_location{ world, occ }
-            if was != now { _ = @fmt(&io, "tick {}: location \"{}\"\n", tick, now) }
+            if was != now { io::print_fmt{ &io, text = @fmt("tick {}: location \"{}\"\n", tick, now) } }
         }
         if occ.trigger != trace.occupant.trigger and occ.trigger != data::NONE and on {
-            _ = @fmt(&io, "tick {}: entered trigger {} {}\n", tick, occ.trigger, find_name{ world, id = occ.trigger })
+            io::print_fmt{ &io, text = @fmt("tick {}: entered trigger {} {}\n", tick, data::write_id{ id = occ.trigger, _ }, find_name{ world, id = occ.trigger }) }
         }
         // Talk and toast: the HUD's text.
         let talk = data::get_row{ table = world.now.talks, id = world.player }
@@ -159,14 +159,14 @@ namespace app {
             let hud = try game::describe_hud{ world, heap = scratch }
             if talk != trace.talk {
                 if talk is some{ value = tk } {
-                    _ = @fmt(&io, "tick {}: talk {} {}: {}: \"{}\"\n", tick, tk.npc, find_name{ world, id = tk.npc }, hud.speaker, hud.line)
-                    for c in hud.choices { _ = @fmt(&io, "    {}\n", c) }
+                    io::print_fmt{ &io, text = @fmt("tick {}: talk {} {}: {}: \"{}\"\n", tick, data::write_id{ id = tk.npc, _ }, find_name{ world, id = tk.npc }, hud.speaker, hud.line) }
+                    for c in hud.choices { io::print_fmt{ &io, text = @fmt("    {}\n", c) } }
                 } else {
-                    _ = @fmt(&io, "tick {}: talk ended\n", tick)
+                    io::print_fmt{ &io, text = @fmt("tick {}: talk ended\n", tick) }
                 }
             }
             if toast_since != trace.toast_since and toast_since != null {
-                _ = @fmt(&io, "tick {}: toast \"{}\"\n", tick, hud.toast)
+                io::print_fmt{ &io, text = @fmt("tick {}: toast \"{}\"\n", tick, hud.toast) }
             }
             arena::restore{ heap = scratch, to = mark }
         }

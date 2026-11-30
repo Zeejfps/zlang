@@ -2,7 +2,7 @@
 // images, and the BC4 search against an exhaustive one. The check against another encoder's
 // blocks is engine/trials/texture_tool/cross_test.ctx (it needs files).
 
-use std::{Io, Mem, Test, alloc, heap}
+use std::{Io, Mem, Test, alloc, heap, io}
 
 namespace bcn_test {
     fn make_rng { seed: u32 } -> u32 { return seed *% 747796405 +% 2891336453 }
@@ -113,7 +113,7 @@ namespace bcn_test {
         let o7 = try bcn::decode_image(heap::Heap){ realloc, heap = &h, codec = bcn::Codec::bc7, width = 64, height = 64,
             blocks = try bcn::encode_image(heap::Heap){ realloc, heap = &h, codec = bcn::Codec::bc7, rgba = img, width = 64, height = 64, alpha_weight = 0.0 } }
         let po = bcn::measure_psnr{ a = img, b = o7, mask = 7 }
-        try @fmt(&io, "synthetic 64x64 (four unrelated channels): BC7 RGBA {:.2} dB, BC7 opaque RGB {:.2} dB, BC5 {:.2} dB, BC4 {:.2} dB\n", p7, po, p5, p4)
+        io::print_fmt{ &io, text = @fmt("synthetic 64x64 (four unrelated channels): BC7 RGBA {:.2} dB, BC7 opaque RGB {:.2} dB, BC5 {:.2} dB, BC4 {:.2} dB\n", p7, po, p5, p4) }
         // Four channels that follow four different gradients are the hard case for one
         // subset (modes 4 to 6): the thresholds sit under what was measured.
         @expect(&t, p7 > 35.0)
@@ -153,7 +153,7 @@ namespace bcn_test {
             fast = fast + @as(u64, err)
             full = full + @as(u64, best)
         }
-        try @fmt(&io, "BC4 squared error: windowed {}, exhaustive {}\n", fast, full)
+        io::print_fmt{ &io, text = @fmt("BC4 squared error: windowed {}, exhaustive {}\n", fast, full) }
         // Within 10% of the best possible.
         @expect(&t, fast * 10 <= full * 11)
     }

@@ -13,6 +13,9 @@
 //                                template RESREF             the UTC the skill ranks, feats and powers are read from
 //
 // An open menu is filled again after each command, so the screenshot shows the result.
+
+use std::io
+
 namespace test_sheet {
     fn run { mut ui: ingame::Ingame, mut w: world::World, mut dev: gpu::Device, cmd: []u8, args: []u8 } -> bool {
         if ci::eq{ a = cmd, b = "leader" } {
@@ -21,7 +24,7 @@ namespace test_sheet {
             // The player's own creature has no tag: `pc` names it.
             let id = if ci::eq{ a = tag, b = "pc" } { w.player } else { world::object_by_tag{ w = &w, tag, nth = 0 } }
             if id == obj::INVALID {
-                _ = @fmt(&w.io, "ui leader: no object tagged {}\n", tag)
+                io::print_fmt{ io = &w.io, text = @fmt("ui leader: no object tagged {}\n", tag) }
                 return true
             }
             party::set_leader{ &w, id }
@@ -33,7 +36,7 @@ namespace test_sheet {
             let mut words = text::words{ s = args }
             let key = text::next_word{ &words } ifnull { return true }
             let value = text::next_word{ &words } ifnull { return true }
-            if not set_stat{ &w, key, value } { _ = @fmt(&w.io, "ui stat: unknown or unusable {} {}\n", key, value) }
+            if not set_stat{ &w, key, value } { io::print_fmt{ io = &w.io, text = @fmt("ui stat: unknown or unusable {} {}\n", key, value) } }
             refill{ &ui, &w, &dev }
             return true
         }

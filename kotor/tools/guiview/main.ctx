@@ -11,7 +11,7 @@
 // --all renders every GUI resource the engine finds and prints which control types and fields
 // the loader does not handle and which textures and fonts the install lacks.
 
-use std::{Args, Fs, Io, Mem, alloc, arena, c, fs, heap, io, list, mem, slice, utf8}
+use std::{Args, Fs, Io, Mem, alloc, arena, fs, heap, io, list, mem, slice, utf8}
 
 const DEFAULT_GAME: []u8 = "F:/Steam/steamapps/common/swkotor"
 
@@ -34,10 +34,10 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } 
     let mut heap = arena::new{ buf = pages }
     let mut h = heap::new{ &mem }
     run{ &io, &fs, &sdl, &heap, &h, scratch, o, args } iferr err{ error } {
-        _ = @fmt(&io, "guiview: failed: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("guiview: failed: {}\n", error) }
         match error {
-            gpu::shader_failed{ log } => { _ = @fmt(&io, "{}\n", log) }
-            sdl::failed => { _ = @fmt(&io, "SDL: {}\n", sdl::last_error{ &sdl }) }
+            gpu::shader_failed{ log } => { io::print_fmt{ &io, text = @fmt("{}\n", log) } }
+            sdl::failed => { io::print_fmt{ &io, text = @fmt("SDL: {}\n", sdl::last_error{ &sdl }) } }
             else => {}
         }
         io::flush{ &io }
@@ -106,18 +106,18 @@ fn render_one {
     let mode = pick_mode{ name }
     let id = gui::open{ &g, &fs, &dev, name, mode, modal = false } iferr err{ error } {
         tally.failed = tally.failed + 1
-        _ = @fmt(&io, "{}: {}\n", name, error)
+        io::print_fmt{ &io, text = @fmt("{}: {}\n", name, error) }
         return
     }
     scan{ &io, &fs, &g, &tally, name }
     let p = gui::find_panel{ &g, id } ifnull { return }
     if o.list {
-        _ = @fmt(&io, "{} {}x{}\n", name, p.w, p.h)
+        io::print_fmt{ &io, text = @fmt("{} {}x{}\n", name, p.w, p.h) }
         let cs = list::items{ list = p.controls }
         let mut ci: usize = 0
         while ci < cs.len {
             let c = &cs[ci]
-            _ = @fmt(&io, "  id {} type {} {} at {},{} {}x{} strref {} text {}\n", c.id, @as(u8, c.kind), c.tag, c.x, c.y, c.w, c.h, c.text.strref, c.text.text)
+            io::print_fmt{ &io, text = @fmt("  id {} type {} {} at {},{} {}x{} strref {} text {}\n", c.id, @as(u8, c.kind), c.tag, c.x, c.y, c.w, c.h, c.text.strref, c.text.text) }
             ci = ci + 1
         }
     }
@@ -145,7 +145,7 @@ fn render_one {
             let cy = @as(i32, r.y + r.h / 2.0)
             _ = gui::handle_event{ &g, ev = sdl::Event::mouse_motion{ x = cx, y = cy, dx = 0, dy = 0, buttons = 0 }, scale_x = 1.0, scale_y = 1.0 }
             let used = gui::handle_event{ &g, ev = sdl::Event::mouse_button{ down = true, button = sdl::BUTTON_LEFT, clicks = 1, x = cx, y = cy }, scale_x = 1.0, scale_y = 1.0 }
-            _ = @fmt(&io, "press used: {}\n", used)
+            io::print_fmt{ &io, text = @fmt("press used: {}\n", used) }
             _ = gui::handle_event{ &g, ev = sdl::Event::mouse_button{ down = false, button = sdl::BUTTON_LEFT, clicks = 1, x = cx, y = cy }, scale_x = 1.0, scale_y = 1.0 }
         }
     }
@@ -159,7 +159,7 @@ fn render_one {
     let evs = gui::take_events{ &g }
     let mut ei: usize = 0
     while ei < evs.len {
-        _ = @fmt(&io, "event {} control {} tag {} value {} row {}\n", @as(u32, evs[ei].kind), evs[ei].control, evs[ei].tag, evs[ei].value, evs[ei].row)
+        io::print_fmt{ &io, text = @fmt("event {} control {} tag {} value {} row {}\n", @as(u32, evs[ei].kind), evs[ei].control, evs[ei].tag, evs[ei].value, evs[ei].row) }
         ei = ei + 1
     }
     gui::clear_events{ &g }
@@ -167,7 +167,7 @@ fn render_one {
     render::begin_frame{ &frame, time = 0.0 }
     gui::draw{ &g, &frame }
     gpu::submit{ &dev, frame = &frame } iferr err{ error } {
-        _ = @fmt(&io, "{}: submit failed: {}\n", name, error)
+        io::print_fmt{ &io, text = @fmt("{}: submit failed: {}\n", name, error) }
         gui::close{ &g, id }
         gui::update{ &g, dt = 0.0 }
         return
@@ -176,7 +176,7 @@ fn render_one {
     let mut file: [80]u8
     let fname = join{ into = file[..], a = name, b = ".png" }
     save_screen{ &io, &fs, &dev, &heap, dir = o.out, name = fname } iferr err{ error } {
-        _ = @fmt(&io, "{}: save failed: {}\n", name, error)
+        io::print_fmt{ &io, text = @fmt("{}: save failed: {}\n", name, error) }
     }
     gui::close{ &g, id }
     gui::update{ &g, dt = 0.0 }
@@ -289,17 +289,17 @@ fn note_unknown { mut tally: Tally, label: []u8 } {
 }
 
 fn summarize { mut io: Io, mut g: gui::Gui, mut cache: material::Cache, tally: Tally } {
-    _ = @fmt(&io, "\n{} GUI files, {} failed to open, {} control structs\n", tally.files, tally.failed, tally.controls)
+    io::print_fmt{ &io, text = @fmt("\n{} GUI files, {} failed to open, {} control structs\n", tally.files, tally.failed, tally.controls) }
     let mut k: usize = 0
     while k < 16 {
-        if tally.kinds[k] > 0 { _ = @fmt(&io, "  control type {}: {}\n", k, tally.kinds[k]) }
+        if tally.kinds[k] > 0 { io::print_fmt{ &io, text = @fmt("  control type {}: {}\n", k, tally.kinds[k]) } }
         k = k + 1
     }
-    _ = @fmt(&io, "textures: {} loaded, {} missing; fonts loaded: {}\n", cache.loaded, cache.missing, g.fonts.len)
-    if tally.unknown_n == 0 { _ = @fmt(&io, "every field is read by the loader\n") }
+    io::print_fmt{ &io, text = @fmt("textures: {} loaded, {} missing; fonts loaded: {}\n", cache.loaded, cache.missing, g.fonts.len) }
+    if tally.unknown_n == 0 { io::print_fmt{ &io, text = @fmt("every field is read by the loader\n") } }
     let mut i: usize = 0
     while i < tally.unknown_n {
-        _ = @fmt(&io, "  unread field {} x{}\n", tally.unknown_labels[i], tally.unknown_counts[i])
+        io::print_fmt{ &io, text = @fmt("  unread field {} x{}\n", tally.unknown_labels[i], tally.unknown_counts[i]) }
         i = i + 1
     }
 }
@@ -315,7 +315,7 @@ fn save_screen { mut io: Io, mut fs: Fs, mut dev: gpu::Device, mut heap: arena::
     let path = join{ into = path_buf[..], a = dir, b = name }
     let image = png::Image{ width = size.width, height = size.height, rgba = pixels }
     try png::save{ &fs, realloc = arena::alloc, &heap, path, image, alpha = false, bottom_up = false }
-    _ = @fmt(&io, "wrote {} ({}x{})\n", path, size.width, size.height)
+    io::print_fmt{ &io, text = @fmt("wrote {} ({}x{})\n", path, size.width, size.height) }
 }
 
 fn join { into: []mut u8, a: []u8, b: []u8 } -> []u8 {
@@ -423,9 +423,4 @@ fn parse_args { mut io: Io, args: Args } -> ?Options {
 fn usage { mut io: Io } -> ?Options {
     io::eprintln{ &io, s = utf8::from_literal{ "usage: guiview [--game DIR] [--out DIR] [--size WxH] [--scale S] [--hover TAG] [--select TAG:ROW] [--fill TAG:N] (--all | NAME...)" } }
     return null
-}
-
-namespace gv_out {
-    #write
-    fn put_cstring { mut io: Io, s: cstr } { io::write{ &io, to = io::Stream::out, bytes = c::bytes{ s } } }
 }

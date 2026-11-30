@@ -8,7 +8,7 @@
 // head, the frame's run stops), retry (to the tail), done or failed (removed). A new action is a
 // Kind value, a handler and a line in `step`.
 
-use std::list
+use std::{list, io}
 
 namespace actions {
     // The original's internal action ids (actions.md 1.9).
@@ -119,7 +119,7 @@ namespace actions {
         }
         if w.log.actions {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "action {} queued on {} ({} queued)\n", @as(u32, a.kind), id, o.actions.len)
+            io::print_fmt{ io = &w.io, text = @fmt("action {} queued on {} ({} queued)\n", @as(u32, a.kind), id, o.actions.len) }
         }
         return true
     }
@@ -249,7 +249,7 @@ namespace actions {
             let status = step{ &w, &vm, id, a = &a }
             if w.log.actions and status != Status::running {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "action {} on {}: {}\n", @as(u32, a.kind), id, @as(u32, status))
+                io::print_fmt{ io = &w.io, text = @fmt("action {} on {}: {}\n", @as(u32, a.kind), id, @as(u32, status)) }
             }
             let back = world::object{ w = &w, id } ifnull {
                 free_params{ &w, a }
@@ -308,7 +308,7 @@ namespace actions {
                 // Not written yet: done, so queues behind it keep moving.
                 if w.log.actions {
                     world::prefix{ &w }
-                    _ = @fmt(&w.io, "action {} on {}: not implemented\n", @as(u32, a.kind), id)
+                    io::print_fmt{ io = &w.io, text = @fmt("action {} on {}: not implemented\n", @as(u32, a.kind), id) }
                 }
                 return Status::done
             }
@@ -517,7 +517,7 @@ namespace actions {
         let t = world::object{ w = &w, id = target } ifnull {
             if w.log.actions {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "talk {} to {}: no such object\n", id, target)
+                io::print_fmt{ io = &w.io, text = @fmt("talk {} to {}: no such object\n", id, target) }
             }
             w.conversation.pending = false
             return Status::failed
@@ -535,7 +535,7 @@ namespace actions {
                 world::prefix{ &w }
                 let why1 = if t.commandable { "" } else { "not commandable" }
                 let why2 = if w.conversation.active { "a conversation is on" } else { "" }
-                _ = @fmt(&w.io, "talk {} to {}: refused ({}{})\n", id, target, why1, why2)
+                io::print_fmt{ io = &w.io, text = @fmt("talk {} to {}: refused ({}{})\n", id, target, why1, why2) }
             }
             w.conversation.pending = w.conversation.active
             return Status::failed

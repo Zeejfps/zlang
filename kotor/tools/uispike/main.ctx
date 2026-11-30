@@ -50,17 +50,17 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut fonts: ui
     let mut h = heap::new{ &mem }
     let mut failed = check_adapter{ &io } + check_slots{ &io, &heap }
     let code = run{ &io, &fs, &sdl, &fonts, &heap, &h, o } iferr err{ error } {
-        _ = @fmt(&io, "uispike: failed: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("uispike: failed: {}\n", error) }
         match error {
-            gpu::shader_failed{ log } => { _ = @fmt(&io, "{}\n", log) }
-            sdl::failed => { _ = @fmt(&io, "SDL: {}\n", sdl::last_error{ &sdl }) }
+            gpu::shader_failed{ log } => { io::print_fmt{ &io, text = @fmt("{}\n", log) } }
+            sdl::failed => { io::print_fmt{ &io, text = @fmt("SDL: {}\n", sdl::last_error{ &sdl }) } }
             else => {}
         }
         io::flush{ &io }
         return 1
     }
     if code != 0 { failed = failed + 1 }
-    _ = @fmt(&io, "uispike: {}\n", if failed == 0 { "ok" } else { "FAILED" })
+    io::print_fmt{ &io, text = @fmt("uispike: {}\n", if failed == 0 { "ok" } else { "FAILED" }) }
     io::flush{ &io }
     return if failed == 0 { 0 } else { 1 }
 }
@@ -81,7 +81,7 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
             continue
         }
         if i + 1 >= args.len {
-            _ = @fmt(&io, "uispike: {} needs a value or is not an option\n", a)
+            io::print_fmt{ &io, text = @fmt("uispike: {} needs a value or is not an option\n", a) }
             return null
         }
         let v = args[i + 1]
@@ -116,7 +116,7 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
             o.width = @as(f32, w)
             o.height = @as(f32, hh)
         } else {
-            _ = @fmt(&io, "uispike: unknown option {}\n", a)
+            io::print_fmt{ &io, text = @fmt("uispike: unknown option {}\n", a) }
             return null
         }
     }
@@ -146,7 +146,7 @@ fn run {
     config.debug = true
     let mut dev = try gpu::open{ &sdl, realloc = arena::alloc, &heap, config }
     defer gpu::close{ &dev, &sdl }
-    _ = @fmt(&io, "uispike: {} on {}\n", dev.info.api, dev.info.device)
+    io::print_fmt{ &io, text = @fmt("uispike: {} on {}\n", dev.info.api, dev.info.device) }
     let mut frame = try render::make_frame(arena::Arena){ realloc = arena::alloc, &heap, cap = render::default_capacity{} }
     let mut gui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }
 
@@ -159,25 +159,25 @@ fn run {
     if let path = o.font {
         // Added from its file, which the font library maps: the program never reads the font.
         let face = ui_fonts::add_face_file{ &lib, path, index = 0 } iferr err{ error } {
-            _ = @fmt(&io, "uispike: cannot add the font {}: {}\n", path, error)
+            io::print_fmt{ &io, text = @fmt("uispike: cannot add the font {}: {}\n", path, error) }
             return 2
         }
         gui.theme.font = ui_fonts::make_font{ &lib, ui = &gui, face } ifnull { return ui_fonts::closed }
         let p = ui_fonts::get_provider{ lib = &lib }
         ui::set_provider{ ui = &gui, provider = p }
         provider = p
-        _ = @fmt(&io, "uispike: font {}\n", path)
+        io::print_fmt{ &io, text = @fmt("uispike: font {}\n", path) }
     } else {
         let mut rm = try res::open{ &fs, heap = &h, game = o.game }
         defer res::close{ &fs, &rm }
         let found = try font::load{ &fs, &dev, &h, rm, name = "fnt_console", variant = false, glyphs = kotor_glyphs[..] }
         let f = found ifnull {
-            _ = @fmt(&io, "uispike: no fnt_console in {}\n", o.game)
+            io::print_fmt{ &io, text = @fmt("uispike: no fnt_console in {}\n", o.game) }
             return 1
         }
         let def = ui_kotor::from_font{ font = f, glyphs = glyphs[..] }
         gui.theme.font = ui::add_font{ ui = &gui, font = def } ifnull { return 1 }
-        _ = @fmt(&io, "uispike: the console font, {} glyphs, {} texels high\n", f.glyphs.len, f.height)
+        io::print_fmt{ &io, text = @fmt("uispike: the console font, {} glyphs, {} texels high\n", f.glyphs.len, f.height) }
     }
 
     let picture = try make_picture{ &dev, &heap }
@@ -186,13 +186,13 @@ fn run {
     g.dark = o.dark
     if let title = o.page {
         g.page = gallery::find_page{ title } ifnull {
-            _ = @fmt(&io, "uispike: the gallery lists no page {}\n", title)
+            io::print_fmt{ &io, text = @fmt("uispike: the gallery lists no page {}\n", title) }
             return 2
         }
     }
     let size = gpu::screen_size{ dev }
     if o.headless and (@as(i32, size.width) != width or @as(i32, size.height) != height) {
-        _ = @fmt(&io, "uispike: the screen is {}x{}, not the {}x{} asked for\n", size.width, size.height, width, height)
+        io::print_fmt{ &io, text = @fmt("uispike: the screen is {}x{}, not the {}x{} asked for\n", size.width, size.height, width, height) }
         return 1
     }
     let mut spike = Spike{
@@ -232,12 +232,12 @@ fn run {
     }
 
     let st = gpu::get_stats{ dev }
-    _ = @fmt(&io, "uispike: {} frames, {} not well formed, {} dropped; the last: {} UI draws, {} quads (instances), {} staged passes\n",
-        spike.frames, spike.unclean, spike.dropped, st.ui_draws, st.quads, staged.pass_count)
-    _ = @fmt(&io, "uispike: staged {} rects, {} glyphs, {} images, {} shapes in {} draws\n",
-        staged.rect_count, staged.glyph_count, staged.image_count, staged.shape_count, staged.draw_count)
+    io::print_fmt{ &io, text = @fmt("uispike: {} frames, {} not well formed, {} dropped; the last: {} UI draws, {} quads (instances), {} staged passes\n",
+        spike.frames, spike.unclean, spike.dropped, st.ui_draws, st.quads, staged.pass_count) }
+    io::print_fmt{ &io, text = @fmt("uispike: staged {} rects, {} glyphs, {} images, {} shapes in {} draws\n",
+        staged.rect_count, staged.glyph_count, staged.image_count, staged.shape_count, staged.draw_count) }
     let messages = gpu::messages{ dev }
-    if messages.len > 0 { _ = @fmt(&io, "uispike: GL said:\n{}\n", messages) }
+    if messages.len > 0 { io::print_fmt{ &io, text = @fmt("uispike: GL said:\n{}\n", messages) } }
     let mut failed = spike.unclean > 0 or spike.dropped > 0 or dev.canvas.dropped > 0
     if let path = o.out { if not write_picture{ &io, &fs, &dev, &heap, path } { failed = true } }
     if let path = o.against { if not compare_picture{ &io, &fs, &dev, &heap, path } { failed = true } }
@@ -297,7 +297,7 @@ fn draw_frame { mut spike: Spike, mut io: Io, mut ui: ui::Ui, dt: f32 } -> ! {
     spike.gallery.stats = ui.stats
     if ui.stats.dropped != 0 or ui.stats.problems != 0 or ui.draw.dropped != 0 {
         spike.unclean = spike.unclean + 1
-        if spike.unclean == 1 { _ = @fmt(&io, "uispike: frame {}: {} dropped, {} problems, {} shapes dropped\n", ui.frame, ui.stats.dropped, ui.stats.problems, ui.draw.dropped) }
+        if spike.unclean == 1 { io::print_fmt{ &io, text = @fmt("uispike: frame {}: {} dropped, {} problems, {} shapes dropped\n", ui.frame, ui.stats.dropped, ui.stats.problems, ui.draw.dropped) } }
     }
     _ = ui::take_requests{ &ui }
     ui_stage::stage{ out = spike.staged, list = &ui.draw, provider = spike.provider }
@@ -312,7 +312,7 @@ fn draw_frame { mut spike: Spike, mut io: Io, mut ui: ui::Ui, dt: f32 } -> ! {
     ui_kotor::submit{ frame, staged = spike.staged, target = null }
     if frame.dropped != 0 {
         spike.dropped = spike.dropped + frame.dropped
-        _ = @fmt(&io, "uispike: the render frame dropped {}\n", frame.dropped)
+        io::print_fmt{ &io, text = @fmt("uispike: the render frame dropped {}\n", frame.dropped) }
     }
     try gpu::submit{ dev = spike.dev, frame }
 }
@@ -347,7 +347,7 @@ fn check_host_slot { mut io: Io, mut dev: gpu::Device, mut frame: render::Frame,
         }
     }
     gpu::submit{ &dev, frame = &frame } iferr {
-        _ = @fmt(&io, "FAIL: the frame with a host slot did not draw\n")
+        io::print_fmt{ &io, text = @fmt("FAIL: the frame with a host slot did not draw\n") }
         return false
     }
     let pixels = alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = @as(usize, size.width) * @as(usize, size.height) * 4 } iferr { return false }
@@ -357,10 +357,10 @@ fn check_host_slot { mut io: Io, mut dev: gpu::Device, mut frame: render::Frame,
     let at_side = read_pixel{ pixels, width = size.width, x = 50, y = 80 }
     let ok = at_view == 0xFF0000FF and at_square == 0x0000FFFF and at_side == 0x808080FF and frame.dropped == 0
     if not ok {
-        _ = @fmt(&io, "FAIL: a host slot: the view {}, the square over it {}, beside it {} (RRGGBBAA as numbers), {} dropped\n", at_view, at_square, at_side, frame.dropped)
+        io::print_fmt{ &io, text = @fmt("FAIL: a host slot: the view {}, the square over it {}, beside it {} (RRGGBBAA as numbers), {} dropped\n", at_view, at_square, at_side, frame.dropped) }
         return false
     }
-    _ = @fmt(&io, "uispike: a host slot between two passes draws in order: the view, the square over it, the background beside\n")
+    io::print_fmt{ &io, text = @fmt("uispike: a host slot between two passes draws in order: the view, the square over it, the background beside\n") }
     return true
 }
 
@@ -377,10 +377,10 @@ fn write_picture { mut io: Io, mut fs: Fs, mut dev: gpu::Device, mut heap: arena
     let pixels = alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = @as(usize, size.width) * @as(usize, size.height) * 4 } iferr { return false }
     _ = gpu::read_screen{ &dev, into = pixels } iferr { return false }
     png::save{ &fs, realloc = arena::alloc, &heap, path, image = png::Image{ width = size.width, height = size.height, rgba = pixels }, alpha = true, bottom_up = false } iferr {
-        _ = @fmt(&io, "uispike: cannot write {}\n", path)
+        io::print_fmt{ &io, text = @fmt("uispike: cannot write {}\n", path) }
         return false
     }
-    _ = @fmt(&io, "uispike: wrote {} ({}x{})\n", path, size.width, size.height)
+    io::print_fmt{ &io, text = @fmt("uispike: wrote {} ({}x{})\n", path, size.width, size.height) }
     return true
 }
 
@@ -390,15 +390,15 @@ fn compare_picture { mut io: Io, mut fs: Fs, mut dev: gpu::Device, mut heap: are
     let pixels = alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = @as(usize, size.width) * @as(usize, size.height) * 4 } iferr { return false }
     _ = gpu::read_screen{ &dev, into = pixels } iferr { return false }
     let bytes = fs::read_all{ &fs, &heap, realloc = arena::alloc, path } iferr {
-        _ = @fmt(&io, "uispike: cannot read {}\n", path)
+        io::print_fmt{ &io, text = @fmt("uispike: cannot read {}\n", path) }
         return false
     }
     let want = read_stored_png{ &heap, bytes } ifnull {
-        _ = @fmt(&io, "uispike: {} is not an 8-bit RGB or RGBA PNG of stored (uncompressed) blocks, as demo_gl and kotor write\n", path)
+        io::print_fmt{ &io, text = @fmt("uispike: {} is not an 8-bit RGB or RGBA PNG of stored (uncompressed) blocks, as demo_gl and kotor write\n", path) }
         return false
     }
     if want.width != size.width or want.height != size.height {
-        _ = @fmt(&io, "uispike: {} is {}x{}, the screen {}x{}\n", path, want.width, want.height, size.width, size.height)
+        io::print_fmt{ &io, text = @fmt("uispike: {} is {}x{}, the screen {}x{}\n", path, want.width, want.height, size.width, size.height) }
         return false
     }
     let mut differ: u64 = 0
@@ -425,18 +425,18 @@ fn compare_picture { mut io: Io, mut fs: Fs, mut dev: gpu::Device, mut heap: are
             if x > x1 { x1 = x }
             if y > y1 { y1 = y }
             if listed < 12 {
-                _ = @fmt(&io, "  differs at {},{}: kotor {} {} {} {}, {} {} {} {} {}\n", x, y,
-                    pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3], path, want.rgba[at], want.rgba[at + 1], want.rgba[at + 2], want.rgba[at + 3])
+                io::print_fmt{ &io, text = @fmt("  differs at {},{}: kotor {} {} {} {}, {} {} {} {} {}\n", x, y,
+                    pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3], path, want.rgba[at], want.rgba[at + 1], want.rgba[at + 2], want.rgba[at + 3]) }
                 listed = listed + 1
             }
         }
     }
     if differ == 0 {
-        _ = @fmt(&io, "uispike: the screen and {} are the same: 0 of {} pixels differ\n", path, @as(u64, size.width) * @as(u64, size.height))
+        io::print_fmt{ &io, text = @fmt("uispike: the screen and {} are the same: 0 of {} pixels differ\n", path, @as(u64, size.width) * @as(u64, size.height)) }
         return true
     }
-    _ = @fmt(&io, "uispike: {} of {} pixels differ from {}, within x {}..{}, y {}..{}; the largest difference in a channel is {}\n",
-        differ, @as(u64, size.width) * @as(u64, size.height), path, x0, x1, y0, y1, biggest)
+    io::print_fmt{ &io, text = @fmt("uispike: {} of {} pixels differ from {}, within x {}..{}, y {}..{}; the largest difference in a channel is {}\n",
+        differ, @as(u64, size.width) * @as(u64, size.height), path, x0, x1, y0, y1, biggest) }
     return false
 }
 
@@ -529,19 +529,19 @@ fn check_adapter { mut io: Io } -> u32 {
         if got is text{ bytes, len } { ok = len == 3 and bytes[0] == 'a' and bytes[1] == 0xE9 and bytes[2] == 0x80 }
     }
     if not ok {
-        _ = @fmt(&io, "FAIL: typed UTF-8 \"a\\u00e9\\u20ac\\u2603\" is not cp1252 61 E9 80\n")
+        io::print_fmt{ &io, text = @fmt("FAIL: typed UTF-8 \"a\\u00e9\\u20ac\\u2603\" is not cp1252 61 E9 80\n") }
         failed = failed + 1
     }
     let snow: [3]u8 = [0xE2, 0x98, 0x83]
     let mut only_snow: [32]u8 = [0; 32]
     slice::copy(u8){ dst = only_snow[..3], src = snow[..] }
     if ui_kotor::to_event{ event = sdl::Event::text{ bytes = only_snow, len = 3 }, pointer_scale = 1.0 } != null {
-        _ = @fmt(&io, "FAIL: text with no cp1252 character is an event\n")
+        io::print_fmt{ &io, text = @fmt("FAIL: text with no cp1252 character is an event\n") }
         failed = failed + 1
     }
     let trade = ui_kotor::to_cp1252{ code = 0x2122 } ifnull 0
     if ui_kotor::to_cp1252{ code = 0x81 } != null or trade != 0x99 {
-        _ = @fmt(&io, "FAIL: cp1252: U+0081 has no byte, U+2122 is 0x99\n")
+        io::print_fmt{ &io, text = @fmt("FAIL: cp1252: U+0081 has no byte, U+2122 is 0x99\n") }
         failed = failed + 1
     }
     // Keys: Home by its scancode, Return, the letters.
@@ -549,7 +549,7 @@ fn check_adapter { mut io: Io } -> u32 {
     let enter = ui_kotor::to_key{ keycode = sdl::key::RETURN } ifnull ui::Key::none
     let zed = ui_kotor::to_key{ keycode = 'z' } ifnull ui::Key::none
     if home != ui::Key::home or enter != ui::Key::enter or zed != ui::Key::z or ui_kotor::to_key{ keycode = sdl::key::F1 } != null {
-        _ = @fmt(&io, "FAIL: SDL keycodes as the library's keys\n")
+        io::print_fmt{ &io, text = @fmt("FAIL: SDL keycodes as the library's keys\n") }
         failed = failed + 1
     }
     // A pointer at window (10, 21) with two drawable pixels a coordinate is device pixel (20, 42).
@@ -557,10 +557,10 @@ fn check_adapter { mut io: Io } -> u32 {
     let mut at_ok = false
     if let m = moved { if m is pointer_move{ x, y } { at_ok = x == 20 and y == 42 } }
     if not at_ok {
-        _ = @fmt(&io, "FAIL: a pointer at window (10, 21) at 2 pixels a coordinate is not pixel (20, 42)\n")
+        io::print_fmt{ &io, text = @fmt("FAIL: a pointer at window (10, 21) at 2 pixels a coordinate is not pixel (20, 42)\n") }
         failed = failed + 1
     }
-    if failed == 0 { _ = @fmt(&io, "uispike: the adapter's conversions hold\n") }
+    if failed == 0 { io::print_fmt{ &io, text = @fmt("uispike: the adapter's conversions hold\n") } }
     return failed
 }
 
@@ -587,7 +587,7 @@ fn check_slots { mut io: Io, mut heap: arena::Arena } -> u32 {
     }
     if ui_kotor::get_slot{ staged = &st, pass = 1 } != null { ok = false }
     if not ok {
-        _ = @fmt(&io, "FAIL: a host slot between two rectangles: {} passes, {} steps\n", st.pass_count, frame.step_count)
+        io::print_fmt{ &io, text = @fmt("FAIL: a host slot between two rectangles: {} passes, {} steps\n", st.pass_count, frame.step_count) }
         return 1
     }
     return 0

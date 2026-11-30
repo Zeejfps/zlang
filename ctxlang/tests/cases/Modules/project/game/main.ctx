@@ -1,9 +1,9 @@
-use std::Io
+use std::{Io, io}
 
 namespace game { fn helper {} -> u32 { return 40 } }
 
 fn main { mut io: Io } -> i32 {
     let g = gff::read{ bytes = "GFF" } iferr { return 1 }
-    _ = @fmt(&io, "{} {}\n", gff::size{ g }, game::rows{})
+    io::print_fmt{ &io, text = @fmt("{} {}\n", gff::size{ g }, game::rows{}) }
     return 0
 }

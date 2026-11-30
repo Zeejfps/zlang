@@ -54,14 +54,14 @@ namespace data_gen {
     // out of it is fatal: a build program has nothing better to do.
     fn join3 { heap: *mut Heap, a: []u8, b: []u8, c: []u8 } -> []u8 {
         let mut out = utf8::builder{ realloc = arena::alloc, heap }
-        try! @fmt(&out, "{}{}{}", a, b, c)
+        try! utf8::push_fmt{ b = &out, text = @fmt("{}{}{}", a, b, c) }
         return utf8::view{ b = out }.bytes
     }
 
     // A declaration's place, `FILE:LINE`, for comments.
     fn name_place { heap: *mut Heap, d: build::Decl } -> []u8 {
         let mut out = utf8::builder{ realloc = arena::alloc, heap }
-        try! @fmt(&out, "{}:{}", d.file, d.line)
+        try! utf8::push_fmt{ b = &out, text = @fmt("{}:{}", d.file, d.line) }
         return utf8::view{ b = out }.bytes
     }
 
@@ -69,8 +69,8 @@ namespace data_gen {
     fn join_choices { heap: *mut Heap, xs: [][]u8 } -> []u8 {
         let mut out = utf8::builder{ realloc = arena::alloc, heap }
         for x at i in xs {
-            if i > 0 { try! @fmt(&out, "{}", if i + 1 == xs.len { " or " } else { ", " }) }
-            try! @fmt(&out, "{}", x)
+            if i > 0 { try! utf8::push_fmt{ b = &out, text = @fmt("{}", if i + 1 == xs.len { " or " } else { ", " }) } }
+            try! utf8::push_fmt{ b = &out, text = @fmt("{}", x) }
         }
         return utf8::view{ b = out }.bytes
     }

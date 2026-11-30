@@ -1,5 +1,5 @@
 
-use std::Io
+use std::{Io, io}
 
 enum Kind: u8 { none, panel, button }
 enum Late: i32 { a = -1, zero = 0, b = 1 }
@@ -19,11 +19,11 @@ fn show { mut io: Io, s: Store } {
     let mut many: [3]Kind
     let lz: []u8 = if l == Late::zero { "zero" } else { "other" }
     let sd: []u8 = if sh is dot { "dot" } else { "circle" }
-    _ = @fmt(&io, "{} {} {}\n", name{ k }, lz, sd)
-    match b { full{ n, on } => { _ = @fmt(&io, "full {} {}\n", n, on) } empty => {} }
+    io::print_fmt{ &io, text = @fmt("{} {} {}\n", name{ k }, lz, sd) }
+    match b { full{ n, on } => { io::print_fmt{ &io, text = @fmt("full {} {}\n", n, on) } } empty => {} }
     let on: []u8 = if o is none { "none" } else { "some" }
-    _ = @fmt(&io, "{} {} {} {}\n", on, name{ k = c.kind }, c.id, name{ k = many[2] })
-    _ = @fmt(&io, "{}\n", name{ k = s.last })
+    io::print_fmt{ &io, text = @fmt("{} {} {} {}\n", on, name{ k = c.kind }, c.id, name{ k = many[2] }) }
+    io::print_fmt{ &io, text = @fmt("{}\n", name{ k = s.last }) }
 }
 fn main { mut io: Io, s: Store } { show{ &io, s } }
 

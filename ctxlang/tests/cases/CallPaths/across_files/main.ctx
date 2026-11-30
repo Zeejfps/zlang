@@ -1,7 +1,7 @@
-use std::Io
+use std::{Io, io}
 
 fn main { mut io: Io } {
     let stack: [2]i32 = [7, 8]
-    _ = @fmt(&io, "{}\n", routines::get_tag{ stack = stack[..], at = 1 })
-    _ = @fmt(&io, "{}\n", routines::get_tag{ stack = stack[..], at = 2 })
+    io::print_fmt{ &io, text = @fmt("{}\n", routines::get_tag{ stack = stack[..], at = 1 }) }
+    io::print_fmt{ &io, text = @fmt("{}\n", routines::get_tag{ stack = stack[..], at = 2 }) }
 }

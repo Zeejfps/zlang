@@ -7,7 +7,7 @@ fn add { a: i32, b: i32 } -> i32 { return a + b }
 // A capability isn't C's: the export supplies it.
 #c_export{ name = "game_tick" }
 fn tick { mut io: Io, frame: u64 } {
-    _ = @fmt(&io, "tick {}\n", frame)
+    io::print_fmt{ &io, text = @fmt("tick {}\n", frame) }
 }
 
 struct P { x: i32, y: i32 }

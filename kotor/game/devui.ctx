@@ -140,18 +140,18 @@ namespace devui {
                 ui::add_label{ &ui, text = t.names[i], opts = ui::Opts{ box = name_box, .. } }
                 let share = if t.total > 0.0 { t.ms[i] / t.total } else { 0.0 }
                 ui::add_progress{ &ui, value = share, opts = ui::Opts{ id = "share", .. } }
-                _ = @fmt(&ui, "{} ms", ui::write_fixed{ v = t.ms[i], digits = 3, _ })
+                ui::write_fmt{ &ui, text = @fmt("{} ms", ui::write_fixed{ v = t.ms[i], digits = 3, _ }) }
                 let ms = ui::take_text{ &ui }
                 ui::add_label{ &ui, text = ms, opts = ui::Opts{ box = ms_box, .. } }
                 ui::end{ &ui, scope = row }
                 ui::end{ &ui, scope = key }
             }
             ui::add_separator{ &ui, opts }
-            _ = @fmt(&ui, "total {} ms", ui::write_fixed{ v = t.total, digits = 3, _ })
+            ui::write_fmt{ &ui, text = @fmt("total {} ms", ui::write_fixed{ v = t.total, digits = 3, _ }) }
             let total = ui::take_text{ &ui }
             ui::add_label{ &ui, text = total, opts }
             ui::add_plot{ &ui, label = "totals", values = o.totals[..o.total_count], opts }
-            _ = @fmt(&ui, "2D: {} quads in {} draws", stats.quads, stats.ui_draws)
+            ui::write_fmt{ &ui, text = @fmt("2D: {} quads in {} draws", stats.quads, stats.ui_draws) }
             let quads = ui::take_text{ &ui }
             ui::add_label{ &ui, text = quads, opts }
         }

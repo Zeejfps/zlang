@@ -82,18 +82,18 @@ namespace kit {
     fn glb_with { mut h: heap::Heap, head: []u8, bin: Bin } -> ![]mut u8 {
         let mut j = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
         defer utf8::free{ b = &j }
-        try utf8::push_bytes{ b = &j, s = head }
-        try utf8::push_bytes{ b = &j, s = "\"bufferViews\":[" }
+        try utf8::push_bytes{ b = &j, bytes = head }
+        try utf8::push_bytes{ b = &j, bytes = "\"bufferViews\":[" }
         for i in 0..bin.view_count {
             let v = bin.views[i]
-            if i > 0 { try utf8::push_bytes{ b = &j, s = "," } }
+            if i > 0 { try utf8::push_bytes{ b = &j, bytes = "," } }
             if v.stride > 0 {
-                try @fmt(&j, "{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{},\"byteStride\":{}}}", v.offset, v.length, v.stride)
+                try utf8::push_fmt{ b = &j, text = @fmt("{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{},\"byteStride\":{}}}", v.offset, v.length, v.stride) }
             } else {
-                try @fmt(&j, "{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{}}}", v.offset, v.length)
+                try utf8::push_fmt{ b = &j, text = @fmt("{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{}}}", v.offset, v.length) }
             }
         }
-        try @fmt(&j, "],\"buffers\":[{{\"byteLength\":{}}}]}}", bin.len)
+        try utf8::push_fmt{ b = &j, text = @fmt("],\"buffers\":[{{\"byteLength\":{}}}]}}", bin.len) }
         return glb_of{ &h, json = utf8::view{ b = j }.bytes, bin = bin.data[..bin.len] }
     }
 

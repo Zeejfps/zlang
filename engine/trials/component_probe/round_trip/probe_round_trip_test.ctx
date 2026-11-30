@@ -18,7 +18,7 @@ namespace probe_tests {
     // from the running test's directory. Panics (failing the test) if it doesn't load.
     fn load_probe_world { mut t: Test, mut fs: Fs, heap: *mut heap::Heap, recs: *mut arena::Arena, content: []u8 } -> game::World {
         let mut b = utf8::builder{ realloc = arena::alloc, heap = recs }
-        try! @fmt(&b, "{}/{}", test::dir{ &t }, content)
+        try! utf8::push_fmt{ &b, text = @fmt("{}/{}", test::dir{ &t }, content) }
         let dir = try! list::take{ list = &b.bytes }
         return try! game::load_world{ &fs, heap, recs, content_dir = dir, ground = game_tests::measure_flat_ground }
     }

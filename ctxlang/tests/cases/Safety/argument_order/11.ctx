@@ -6,10 +6,9 @@ fn bump { mut s: S } -> i32 {
 fn show { n: i32, z: i32 } { let t = n + z }
 struct B { len: i32 }
 struct T { n: i32, out: B }
-#write
-fn write_i { mut b: B, v: i32 } { b.len = b.len + 1 }
+fn put_b { mut b: B, bytes: []u8 } -> error()! { b.len = b.len + 1 }
 fn log { mut t: T } -> i32 {
-    _ = @fmt(&t.out, "{}", t.n)
+    _ = @fmt(put_b{ b = &t.out, _ }, "{}", t.n)
     return 0
 }
 fn f { mut t: T } {

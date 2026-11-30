@@ -62,10 +62,9 @@ fn answer { site: *Site, mut net: Net, exchange: http::Exchange } -> ! {
 // without waiting for more: a deadline of 0 gives a failure held already, and fails rather
 // than wait.
 fn report_failures { mut io: Io, mut threads: Threads, mut connections: task::Group } {
-    let mut err = io::to_stderr{ &io }
     while true {
         let failure = task::run_within{ cancel = &threads, nanoseconds = 0, run = task::wait_failure{ &threads, group = &connections, _ } } iferr { return } ifnull { return }
-        _ = @fmt(&err, "a connection failed: {}\n", failure)
+        io::eprint_fmt{ &io, text = @fmt("a connection failed: {}\n", failure) }
     }
 }
 
@@ -141,11 +140,11 @@ fn ask { mut io: Io, mut net: Net, socket: net::Socket, request: []u8, line: []u
         }
         let body = buffer[head.size..head.size + n]
         if let allow = http::find_header{ headers = head.headers, name = "allow" } {
-            _ = @fmt(&io, "{} -> {} Allow: {}\n", line, head.status, allow)
+            io::print_fmt{ &io, text = @fmt("{} -> {} Allow: {}\n", line, head.status, allow) }
         } else {
             let mut shown = body.len
             if shown > 0 and body[shown - 1] == '\n' { shown = shown - 1 }
-            _ = @fmt(&io, "{} -> {} {}\n", line, head.status, body[..shown])
+            io::print_fmt{ &io, text = @fmt("{} -> {} {}\n", line, head.status, body[..shown]) }
         }
         return
     }
@@ -160,11 +159,11 @@ fn is_closed { mut net: Net, socket: net::Socket } -> bool {
 
 fn report { mut io: Io, what: []u8, r: ! } {
     match r {
-        ok => { _ = @fmt(&io, "{}: ended\n", what) }
+        ok => { io::print_fmt{ &io, text = @fmt("{}: ended\n", what) } }
         err{ error } => {
             match error {
-                task::cancelled => { _ = @fmt(&io, "{}: cancelled\n", what) }
-                else => { _ = @fmt(&io, "{}: {}\n", what, error) }
+                task::cancelled => { io::print_fmt{ &io, text = @fmt("{}: cancelled\n", what) } }
+                else => { io::print_fmt{ &io, text = @fmt("{}: {}\n", what, error) } }
             }
         }
     }

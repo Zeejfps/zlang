@@ -1,5 +1,5 @@
 
-use std::Io
+use std::{Io, io}
 
 struct P { hp: i32 }
 fn double { xs: []mut i32 } { for &x in xs { x = x * 2 } }
@@ -13,17 +13,17 @@ fn main { mut io: Io } {
     for &x in a { x = x + 1 }
     double{ xs = a[..] }
     for &x at i in a { x = x + @as(i32, i) }
-    for x in a { _ = @fmt(&io, "{} ", x) }
+    for x in a { io::print_fmt{ &io, text = @fmt("{} ", x) } }
     let mut ps = [P{ hp = 1 }, P{ hp = 2 }]
     for &p in ps {
         p.hp = p.hp * 10
         heal{ &p }
     }
-    for &p in ps { _ = @fmt(&io, "{} ", p.hp) }     // read-only places: nothing is copied
+    for &p in ps { io::print_fmt{ &io, text = @fmt("{} ", p.hp) } }     // read-only places: nothing is copied
     // A later turn sees what an earlier one changed.
     let mut b = [1, 1, 1, 1]
     for x at i in b { if i + 1 < b.len { b[i + 1] = x + 1 } }
-    for x in b { _ = @fmt(&io, "{} ", x) }
+    for x in b { io::print_fmt{ &io, text = @fmt("{} ", x) } }
     // A copy is not the element.
     for x in a {
         let mut y = x
@@ -31,7 +31,7 @@ fn main { mut io: Io } {
     }
     let p = at{ xs = a[..], want = 7 } ifnull { return }
     p.* = 70
-    _ = @fmt(&io, "{} {}\n", a[0], a[1])
+    io::print_fmt{ &io, text = @fmt("{} {}\n", a[0], a[1]) }
 }
 
 //# stdout:

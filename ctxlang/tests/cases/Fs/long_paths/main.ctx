@@ -1,7 +1,7 @@
 // The paths are `\\?\` ones, which Windows takes past MAX_PATH from any program, with `\` for
 // each `/` of the directory given.
 
-use std::{Args, Fs, Io, arena, fs, slice}
+use std::{Args, Fs, Io, arena, fs, slice, io}
 
 // Writes `s` into `into` from `at` on. Returns where it ends.
 fn put { into: []mut u8, at: usize, s: []u8 } -> usize {
@@ -92,21 +92,21 @@ fn main { mut io: Io, mut fs: Fs, args: Args } -> i32 {
     let renamed = put{ into = moved[..], at = deep, s = "\\renamed.txt" }
     defer remove_tree{ &fs, tree = tree[..], ends = ends[..], file = tree[..file], renamed = moved[..renamed] }
 
-    _ = @fmt(&io, "{}\n", deep > 1000)
+    io::print_fmt{ &io, text = @fmt("{}\n", deep > 1000) }
     level = 0
     while level < 10 {
         fs::make_dir{ &fs, path = tree[..ends[level]] } iferr { return 1 }
         level = level + 1
     }
     _ = fs::write_all{ &fs, path = tree[..file], bytes = "deep" } iferr { return 2 }
-    _ = @fmt(&io, "{}\n", fs::size{ &fs, path = tree[..file] } iferr { return 3 })
+    io::print_fmt{ &io, text = @fmt("{}\n", fs::size{ &fs, path = tree[..file] } iferr { return 3 }) }
     let text = fs::read_all{ &fs, &heap, realloc = arena::alloc, path = tree[..file] } iferr { return 4 }
-    _ = @fmt(&io, "{}\n", text)
+    io::print_fmt{ &io, text = @fmt("{}\n", text) }
     let names = fs::list{ &fs, &heap, realloc = arena::alloc, path = tree[..deep] } iferr { return 5 }
-    _ = @fmt(&io, "{} {}\n", names.len, names[0])
+    io::print_fmt{ &io, text = @fmt("{} {}\n", names.len, names[0]) }
     fs::rename{ &fs, from = tree[..file], to = moved[..renamed] } iferr { return 6 }
     let again = fs::list{ &fs, &heap, realloc = arena::alloc, path = tree[..deep] } iferr { return 7 }
-    _ = @fmt(&io, "{} {}\n", again.len, again[0])
+    io::print_fmt{ &io, text = @fmt("{} {}\n", again.len, again[0]) }
     fs::remove{ &fs, path = moved[..renamed] } iferr { return 8 }
     while level > 0 {
         level = level - 1
@@ -136,13 +136,13 @@ fn main { mut io: Io, mut fs: Fs, args: Args } -> i32 {
         if round_trip{ &fs, path = near[..length], other = other[..length] } {
             passed = passed + 1
         } else {
-            _ = @fmt(&io, "{} failed\n", length)
+            io::print_fmt{ &io, text = @fmt("{} failed\n", length) }
         }
         length = length + 1
     }
-    _ = @fmt(&io, "{}\n", passed)
+    io::print_fmt{ &io, text = @fmt("{}\n", passed) }
     fs::remove_dir{ &fs, path = near[..parent] } iferr { return 11 }
     let left = fs::list{ &fs, &heap, realloc = arena::alloc, path = args[0] } iferr { return 12 }
-    _ = @fmt(&io, "{}\n", left.len)
+    io::print_fmt{ &io, text = @fmt("{}\n", left.len) }
     return 0
 }

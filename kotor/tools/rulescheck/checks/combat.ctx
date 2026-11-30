@@ -17,7 +17,7 @@
 //     modifier, defense and an unarmed attack in plausible ranges.
 // A clean run prints a few summary lines and nothing per success.
 
-use std::{Fs, Io, alloc, arena, heap}
+use std::{Fs, Io, alloc, arena, heap, io}
 
 namespace check {
     const CB_ATTACKER: u32 = 0x7f000a01
@@ -1451,7 +1451,7 @@ namespace check {
             }
             i = i + 1
         }
-        _ = @fmt(&io, "combat: on-hit stun at 25 percent: {} of {} hits\n", stuns, hits)
+        io::print_fmt{ &io, text = @fmt("combat: on-hit stun at 25 percent: {} of {} hits\n", stuns, hits) }
         expect_true{ &io, &r, name = "on-hit: 25 percent chance", cond = hits > 3000 and stuns * 100 > hits * 21 and stuns * 100 < hits * 29 }
     }
 
@@ -1524,7 +1524,7 @@ namespace check {
             return
         }
         r.failed = r.failed + 1
-        _ = @fmt(&io, "FAIL {}: got {}, expected {}..{}\n", name, got, lo, hi)
+        io::print_fmt{ &io, text = @fmt("FAIL {}: got {}, expected {}..{}\n", name, got, lo, hi) }
     }
 
     fn cb_test_stats { mut io: Io, mut r: Report, tables: *rules::Tables } {
@@ -1562,8 +1562,8 @@ namespace check {
             if rules::is_hit_result{ result = cb_attack{ tables, atk = &a, def = &d, sit = &door, seed, idx = 0, feat = 0 }.result } { hits_door = hits_door + 1 }
             i = i + 1
         }
-        _ = @fmt(&io, "combat: {} fights: hits {} crits {} threats {} natural 1s {} (per 1000); defense 40: {}; door: {}\n",
-            n, hits * 1000 / n, crits * 1000 / n, threats * 1000 / n, ones * 1000 / n, hits_tough * 1000 / n, hits_door * 1000 / n)
+        io::print_fmt{ &io, text = @fmt("combat: {} fights: hits {} crits {} threats {} natural 1s {} (per 1000); defense 40: {}; door: {}\n",
+            n, hits * 1000 / n, crits * 1000 / n, threats * 1000 / n, ones * 1000 / n, hits_tough * 1000 / n, hits_door * 1000 / n) }
         cb_between{ &io, &r, name = "stats: hit rate needing 6", got = hits * 1000 / n, lo = 738, hi = 762 }
         cb_between{ &io, &r, name = "stats: critical rate", got = crits * 1000 / n, lo = 67, hi = 83 }
         cb_between{ &io, &r, name = "stats: threat rate", got = threats * 1000 / n, lo = 92, hi = 108 }
@@ -1587,7 +1587,7 @@ namespace check {
             }
             k = k + 1
         }
-        _ = @fmt(&io, "combat: mean of 2d8 x100 {}, of a critical's 4d8 x100 {}\n", sum / 400, sum_crit / 200)
+        io::print_fmt{ &io, text = @fmt("combat: mean of 2d8 x100 {}, of a critical's 4d8 x100 {}\n", sum / 400, sum_crit / 200) }
         cb_between{ &io, &r, name = "stats: mean of 2d8 x100", got = sum / 400, lo = 890, hi = 910 }
         cb_between{ &io, &r, name = "stats: mean of 4d8 x100", got = sum_crit / 200, lo = 1780, hi = 1820 }
 
@@ -1621,7 +1621,7 @@ namespace check {
             sn = sn + rules::roll_damage{ tables = &t2, rng = &g, atk = &a2, def = &d, ev = &ev, sit = &sit, attack_index = 0, combat_feat = 0, critical = false, sneak = false, simulate = true }.total
             k = k + 1
         }
-        _ = @fmt(&io, "combat: easy, PC attacking x100 {}, NPC attacking the PC x100 {}\n", se / 200, sn / 200)
+        io::print_fmt{ &io, text = @fmt("combat: easy, PC attacking x100 {}, NPC attacking the PC x100 {}\n", se / 200, sn / 200) }
         cb_between{ &io, &r, name = "stats: the PC on easy", got = se / 200, lo = 1450, hi = 1600 }
         cb_between{ &io, &r, name = "stats: an NPC against the PC on easy", got = sn / 200, lo = 225, hi = 237 }
     }
@@ -1648,7 +1648,7 @@ namespace check {
         st.anomalies = st.anomalies + 1
         if st.printed < 20 {
             st.printed = st.printed + 1
-            _ = @fmt(&io, "combat census: {} in {}: {}\n", what, name, value)
+            io::print_fmt{ &io, text = @fmt("combat census: {} in {}: {}\n", what, resref::write{ r = name, _ }, value) }
         }
     }
 
@@ -1727,10 +1727,10 @@ namespace check {
             fail{ &io, &r, name = "combat census: walking the install failed", detail = 0 }
             return
         }
-        _ = @fmt(&io, "combat census: {} creature templates ({} unreadable), {} anomalies\n", st.n, st.parse_failed, st.anomalies)
-        _ = @fmt(&io, "combat census: unarmed attacks on the dummy: {} hits; attack modifier {}..{}, defense {}..{}, damage {}..{} (mean x100 {}), up to {} attacks\n",
+        io::print_fmt{ &io, text = @fmt("combat census: {} creature templates ({} unreadable), {} anomalies\n", st.n, st.parse_failed, st.anomalies) }
+        io::print_fmt{ &io, text = @fmt("combat census: unarmed attacks on the dummy: {} hits; attack modifier {}..{}, defense {}..{}, damage {}..{} (mean x100 {}), up to {} attacks\n",
             st.hits, st.mod_min, st.mod_max, st.def_min, st.def_max, st.dmg_min, st.dmg_max,
-            if st.hits > 0 { st.dmg_sum * 100 / @as(i64, st.hits) } else { 0 }, st.on_hand_max)
+            if st.hits > 0 { st.dmg_sum * 100 / @as(i64, st.hits) } else { 0 }, st.on_hand_max) }
         expect_eq{ &io, &r, name = "combat census: creatures with anomalies", got = @as(i64, st.anomalies), want = 0 }
         expect_eq{ &io, &r, name = "combat census: unreadable templates", got = @as(i64, st.parse_failed), want = 0 }
         expect_true{ &io, &r, name = "combat census: read some", cond = st.n > 100 }

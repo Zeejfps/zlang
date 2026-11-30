@@ -14,7 +14,7 @@
 //   FRAME ui anims             each party member's animation, moving flag and speed
 //   FRAME ui list | pick | info | party   print selectable objects / the pick under the pointer / the target / the party
 
-use std::{ascii, list}
+use std::{ascii, list, io}
 
 namespace ingame {
     // The scripted `ui` line (play.ctx hands each line to every owner in turn; the conversation
@@ -95,7 +95,7 @@ namespace ingame {
                 i = i + 1
                 if o.destroyed or o.kind != obj::Kind::creature or o.id == lead or not hud::is_hostile{ w = &w, id = o.id } { continue }
                 let seen = if let e = perception::entry_of{ w = &w, viewer = lead, target = o.id } { e.seen } else { false }
-                _ = @fmt(&w.io, "hostile {} {} selectable {} seen {} at {} {} faction {} standing {}\n", o.id, o.tag, hud::is_selectable{ w = &w, id = o.id }, seen, o.position.x, o.position.y, o.faction, if lead_faction == 0 { w.repute[0][o.faction % 32] } else { w.repute[o.faction % 32][lead_faction % 32] })
+                io::print_fmt{ io = &w.io, text = @fmt("hostile {} {} selectable {} seen {} at {} {} faction {} standing {}\n", o.id, o.tag, hud::is_selectable{ w = &w, id = o.id }, seen, o.position.x, o.position.y, o.faction, if lead_faction == 0 { w.repute[0][o.faction % 32] } else { w.repute[o.faction % 32][lead_faction % 32] }) }
             }
         } else if ci::eq{ a = cmd, b = "losaudit" } {
             // `ui losaudit [METRES]`: every companion (not the leader) against every living hostile creature of
@@ -124,16 +124,16 @@ namespace ingame {
                     if d > reach { continue }
                     let blk = perception::find_block{ w = &w, a = me.position, b = o.position, solids = true, ignore = obj::INVALID }
                     let seen = if let e = perception::entry_of{ w = &w, viewer = mid, target = o.id } { e.seen } else { false }
-                    _ = @fmt(&w.io, "audit {} sees {} at {} m: clear {} perceived {} sight range {}", me.tag, o.tag, d, blk.what == 0, seen, mc.sight_range)
+                    io::print_fmt{ io = &w.io, text = @fmt("audit {} sees {} at {} m: clear {} perceived {} sight range {}", me.tag, o.tag, d, blk.what == 0, seen, mc.sight_range) }
                     if blk.what == 1 {
-                        _ = @fmt(&w.io, " blocked by room {} face {} material {} at {} m", blk.index, blk.face, blk.material, blk.t)
+                        io::print_fmt{ io = &w.io, text = @fmt(" blocked by room {} face {} material {} at {} m", blk.index, blk.face, blk.material, blk.t) }
                     } else if blk.what == 2 {
                         let owner = world::object{ w = &w, id = list::items{ list = w.walk.placed }[blk.index].owner } ifnull { continue }
                         let mut note = ""
                         if owner.ext is door{ d } { note = if d.state == obj::DoorState::closed { " (closed)" } else { " (open)" } }
-                        _ = @fmt(&w.io, " blocked by the mesh of {}{}", owner.tag, note)
+                        io::print_fmt{ io = &w.io, text = @fmt(" blocked by the mesh of {}{}", owner.tag, note) }
                     }
-                    _ = @fmt(&w.io, "\n")
+                    io::print_fmt{ io = &w.io, text = @fmt("\n") }
                 }
             }
         } else if ci::eq{ a = cmd, b = "los" } {
@@ -146,14 +146,14 @@ namespace ingame {
             let oa = world::object{ w = &w, id = ia } ifnull { return }
             let ob = world::object{ w = &w, id = ib } ifnull { return }
             let seen = if let e = perception::entry_of{ w = &w, viewer = ia, target = ib } { e.seen } else { false }
-            _ = @fmt(&w.io, "los {} {}: clear {} sight {} seen {} distance {} (leader's view: selectable kind {} in view {})\n", ta, tb, perception::clear_line{ w = &w, a = oa.position, b = ob.position }, perception::is_sight_clear{ w = &w, a = oa.position, b = ob.position, ignore = ib }, seen, math::vec3::distance{ a = oa.position, b = ob.position }, hud::is_selectable_kind{ w = &w, id = ib }, hud::is_in_view{ w = &w, id = ib })
+            io::print_fmt{ io = &w.io, text = @fmt("los {} {}: clear {} sight {} seen {} distance {} (leader's view: selectable kind {} in view {})\n", ta, tb, perception::clear_line{ w = &w, a = oa.position, b = ob.position }, perception::is_sight_clear{ w = &w, a = oa.position, b = ob.position, ignore = ib }, seen, math::vec3::distance{ a = oa.position, b = ob.position }, hud::is_selectable_kind{ w = &w, id = ib }, hud::is_in_view{ w = &w, id = ib }) }
             // What stops the line, if anything: a room's face with its surface material, or a door's or placeable's mesh.
             let blk = perception::find_block{ w = &w, a = oa.position, b = ob.position, solids = true, ignore = obj::INVALID }
             if blk.what == 1 {
-                _ = @fmt(&w.io, "  blocked by room {} face {} material {} at {} m\n", blk.index, blk.face, blk.material, blk.t)
+                io::print_fmt{ io = &w.io, text = @fmt("  blocked by room {} face {} material {} at {} m\n", blk.index, blk.face, blk.material, blk.t) }
             } else if blk.what == 2 {
                 let owner = world::object{ w = &w, id = list::items{ list = w.walk.placed }[blk.index].owner } ifnull { return }
-                _ = @fmt(&w.io, "  blocked by the mesh of {} ({})\n", owner.tag, owner.id)
+                io::print_fmt{ io = &w.io, text = @fmt("  blocked by the mesh of {} ({})\n", owner.tag, owner.id) }
             }
         } else if ci::eq{ a = cmd, b = "autopause" } {
             // `ui autopause on|off`: the auto-pause triggers (enemy sighted, party member down, new target in
@@ -263,7 +263,7 @@ namespace ingame {
                 i = i + 1
                 if (g.kind != globals::Type::boolean and g.kind != globals::Type::number) or g.number == 0 { continue }
                 if not has_part{ s = g.name, part } { continue }
-                _ = @fmt(&w.io, "global {} {}\n", g.name, g.number)
+                io::print_fmt{ io = &w.io, text = @fmt("global {} {}\n", g.name, g.number) }
             }
         } else if ci::eq{ a = cmd, b = "where" } {
             // Test helper: every object whose tag contains the word (none given: all), with its place.
@@ -276,17 +276,17 @@ namespace ingame {
                 if o.destroyed { continue }
                 let tag: []u8 = o.tag
                 if not has_part{ s = tag, part } { continue }
-                _ = @fmt(&w.io, "where {} k{} {} at {} {} {} hp {} facing {} {} faction {}\n", o.id, @as(u32, o.kind), tag, o.position.x, o.position.y, o.position.z, o.hp, o.orientation.x, o.orientation.y, o.faction)
-                if o.ext is creature{ c } { _ = @fmt(&w.io, "  portrait {}\n", c.portrait) }
-                if o.ext is door{ d } { _ = @fmt(&w.io, "  door state {} locked {} area {} link flags {} to {}\n", @as(u32, d.state), d.locked, o.area, d.linked_flags, d.linked_to) }
+                io::print_fmt{ io = &w.io, text = @fmt("where {} k{} {} at {} {} {} hp {} facing {} {} faction {}\n", o.id, @as(u32, o.kind), tag, o.position.x, o.position.y, o.position.z, o.hp, o.orientation.x, o.orientation.y, o.faction) }
+                if o.ext is creature{ c } { io::print_fmt{ io = &w.io, text = @fmt("  portrait {}\n", c.portrait) } }
+                if o.ext is door{ d } { io::print_fmt{ io = &w.io, text = @fmt("  door state {} locked {} area {} link flags {} to {}\n", @as(u32, d.state), d.locked, o.area, d.linked_flags, d.linked_to) } }
                 if let tr = obj::trigger{ o } {
-                    _ = @fmt(&w.io, "  trigger type {} polygon", tr.trigger_type)
+                    io::print_fmt{ io = &w.io, text = @fmt("  trigger type {} polygon", tr.trigger_type) }
                     let mut k: usize = 0
                     while k < tr.polygon.len {
-                        _ = @fmt(&w.io, " ({} {} {})", tr.polygon[k].x, tr.polygon[k].y, tr.polygon[k].z)
+                        io::print_fmt{ io = &w.io, text = @fmt(" ({} {} {})", tr.polygon[k].x, tr.polygon[k].y, tr.polygon[k].z) }
                         k = k + 1
                     }
-                    _ = @fmt(&w.io, " inside {}\n", tr.inside.len)
+                    io::print_fmt{ io = &w.io, text = @fmt(" inside {}\n", tr.inside.len) }
                 }
             }
         } else if ci::eq{ a = cmd, b = "locks" } {
@@ -299,9 +299,9 @@ namespace ingame {
                 i = i + 1
                 if o.destroyed or not has_part{ s = o.tag, part } { continue }
                 if o.ext is door{ d } {
-                    if d.locked or d.lockable or part.len > 0 { _ = @fmt(&w.io, "lock door {} {} locked {} lockable {} key-required {} key '{}' open-dc {} close-dc {} plot {} state {} static {} walk {} at {} {}\n", o.id, o.tag, d.locked, d.lockable, d.key_required, d.key, d.open_dc, d.close_dc, o.plot, @as(u32, d.state), d.static, d.walk, o.position.x, o.position.y) }
+                    if d.locked or d.lockable or part.len > 0 { io::print_fmt{ io = &w.io, text = @fmt("lock door {} {} locked {} lockable {} key-required {} key '{}' open-dc {} close-dc {} plot {} state {} static {} walk {} at {} {}\n", o.id, o.tag, d.locked, d.lockable, d.key_required, d.key, d.open_dc, d.close_dc, o.plot, @as(u32, d.state), d.static, d.walk, o.position.x, o.position.y) } }
                 } else if o.ext is placeable{ p } {
-                    if p.locked or p.lockable { _ = @fmt(&w.io, "lock placeable {} {} locked {} lockable {} key-required {} key '{}' open-dc {} close-dc {} plot {} inventory {} at {} {}\n", o.id, o.tag, p.locked, p.lockable, p.key_required, p.key, p.open_dc, p.close_dc, o.plot, p.inventory.len, o.position.x, o.position.y) }
+                    if p.locked or p.lockable { io::print_fmt{ io = &w.io, text = @fmt("lock placeable {} {} locked {} lockable {} key-required {} key '{}' open-dc {} close-dc {} plot {} inventory {} at {} {}\n", o.id, o.tag, p.locked, p.lockable, p.key_required, p.key, p.open_dc, p.close_dc, o.plot, p.inventory.len, o.position.x, o.position.y) } }
                 }
             }
         } else if ci::eq{ a = cmd, b = "goto" } {
@@ -328,19 +328,19 @@ namespace ingame {
         } else if ci::eq{ a = cmd, b = "pos" } {
             // Test helper: where the leader is, its hit points, its action and whether a conversation runs.
             let o = world::object{ w = &w, id = w.pc } ifnull { return }
-            _ = @fmt(&w.io, "pos {} {} {} hp {}/{} talking {} pc {} leader {} player {} facing {} {}\n", o.position.x, o.position.y, o.position.z, o.hp, o.hp_max, w.conversation.active, w.pc, party::leader{ w = &w }, w.player, o.orientation.x, o.orientation.y)
+            io::print_fmt{ io = &w.io, text = @fmt("pos {} {} {} hp {}/{} talking {} pc {} leader {} player {} facing {} {}\n", o.position.x, o.position.y, o.position.z, o.hp, o.hp_max, w.conversation.active, w.pc, party::leader{ w = &w }, w.player, o.orientation.x, o.orientation.y) }
         } else if ci::eq{ a = cmd, b = "locals" } {
             // Test helper: the local variables that are set on the object with the tag.
             let tag = text::next_word{ &words } ifnull { return }
             let o = world::object{ w = &w, id = world::object_by_tag{ w = &w, tag, nth = 0 } } ifnull { return }
-            _ = @fmt(&w.io, "locals {} bools:", tag)
+            io::print_fmt{ io = &w.io, text = @fmt("locals {} bools:", tag) }
             let mut k: i32 = 0
             while k < 96 {
-                if obj::local_bool{ l = o.locals, index = k } { _ = @fmt(&w.io, " {}", k) }
+                if obj::local_bool{ l = o.locals, index = k } { io::print_fmt{ io = &w.io, text = @fmt(" {}", k) } }
                 k = k + 1
             }
-            _ = @fmt(&w.io, " numbers: {} {} {} {} {} {} {} {}", o.locals.numbers[0], o.locals.numbers[1], o.locals.numbers[2], o.locals.numbers[3], o.locals.numbers[4], o.locals.numbers[5], o.locals.numbers[6], o.locals.numbers[7])
-            _ = @fmt(&w.io, "\n")
+            io::print_fmt{ io = &w.io, text = @fmt(" numbers: {} {} {} {} {} {} {} {}", o.locals.numbers[0], o.locals.numbers[1], o.locals.numbers[2], o.locals.numbers[3], o.locals.numbers[4], o.locals.numbers[5], o.locals.numbers[6], o.locals.numbers[7]) }
+            io::print_fmt{ io = &w.io, text = @fmt("\n") }
         } else if ci::eq{ a = cmd, b = "xp" } and text::rest{ words }.len == 0 {
             // Test helper: each party member's experience points (`ui xp N` gives the party N: test_screens.ctx).
             let ids = party::members{ w = &w }
@@ -350,7 +350,7 @@ namespace ingame {
                     if let c = obj::creature{ o = m } {
                         // The rules creature holds it when there is one (the sheet reads it from there).
                         let xp = if let f = c.fighter { f.c.xp } else { @as(i32, c.xp) }
-                        _ = @fmt(&w.io, "xp {} {}: {}\n", ids[i], hud::name_of{ w = &w, id = ids[i] }, xp)
+                        io::print_fmt{ io = &w.io, text = @fmt("xp {} {}: {}\n", ids[i], hud::name_of{ w = &w, id = ids[i] }, xp) }
                     }
                 }
                 i = i + 1
@@ -360,14 +360,14 @@ namespace ingame {
             let tag = text::next_word{ &words } ifnull { return }
             let id = world::object_by_tag{ w = &w, tag, nth = 0 }
             let o = world::object{ w = &w, id } ifnull { return }
-            _ = @fmt(&w.io, "ai {} {}: level {} commandable {} destroyed {} area {} queue", id, o.tag, o.ai_level, o.commandable, o.destroyed, o.area)
+            io::print_fmt{ io = &w.io, text = @fmt("ai {} {}: level {} commandable {} destroyed {} area {} queue", id, o.tag, o.ai_level, o.commandable, o.destroyed, o.area) }
             let q = list::items{ list = o.actions }
             let mut k: usize = 0
             while k < q.len {
-                _ = @fmt(&w.io, " {}", @as(u32, q[k].kind))
+                io::print_fmt{ io = &w.io, text = @fmt(" {}", @as(u32, q[k].kind)) }
                 k = k + 1
             }
-            _ = @fmt(&w.io, "\n")
+            io::print_fmt{ io = &w.io, text = @fmt("\n") }
         } else if ci::eq{ a = cmd, b = "fx" } {
             // Test helper: the effects on the creature with the tag (none given: the leader): kind, duration
             // type, the seconds it was given, when it expires (day, ms) against now, and who made it.
@@ -377,12 +377,12 @@ namespace ingame {
             let c = obj::creature{ o } ifnull { return }
             let f = c.fighter ifnull { return }
             let now = fight::time_now{ w = &w }
-            _ = @fmt(&w.io, "fx {} {}: {} effects, now {} {} (clock {} min per hour, rules day {} ms)\n", id, o.tag, f.c.nfx, now.day, now.ms, w.clock.min_per_hour, w.rules.settings.ms_per_day)
+            io::print_fmt{ io = &w.io, text = @fmt("fx {} {}: {} effects, now {} {} (clock {} min per hour, rules day {} ms)\n", id, o.tag, f.c.nfx, now.day, now.ms, w.clock.min_per_hour, w.rules.settings.ms_per_day) }
             let mut k: i32 = 0
             while k < f.c.nfx {
                 let e = &f.c.fx[@as(usize, k)]
                 k = k + 1
-                _ = @fmt(&w.io, "  fx kind {} dur {} {} s expires {} {} creator {} spell {} ints {} {} {}\n", e.kind, e.dur, e.duration, e.expire.day, e.expire.ms, e.creator, e.spell_id, e.ints[0], e.ints[1], e.ints[2])
+                io::print_fmt{ io = &w.io, text = @fmt("  fx kind {} dur {} {} s expires {} {} creator {} spell {} ints {} {} {}\n", e.kind, e.dur, e.duration, e.expire.day, e.expire.ms, e.creator, e.spell_id, e.ints[0], e.ints[1], e.ints[2]) }
             }
         } else if ci::eq{ a = cmd, b = "bot" } {
             bot::run_command{ b = &ui.bot, &w, args = text::rest{ words } }
@@ -390,7 +390,7 @@ namespace ingame {
             let ids = party::members{ w = &w }
             let mut i: usize = 0
             while i < ids.len {
-                _ = @fmt(&w.io, "party {}: {} {}\n", i, ids[i], hud::name_of{ w = &w, id = ids[i] })
+                io::print_fmt{ io = &w.io, text = @fmt("party {}: {} {}\n", i, ids[i], hud::name_of{ w = &w, id = ids[i] }) }
                 i = i + 1
             }
         } else if ci::eq{ a = cmd, b = "anims" } {
@@ -402,7 +402,7 @@ namespace ingame {
                 i = i + 1
                 if o == null { continue }
                 let c = obj::creature{ o = o } ifnull { continue }
-                _ = @fmt(&w.io, "anims {}: anim {} x{} moving {} speed {} actions {} at {} {}\n", o.tag, o.animation, o.anim_speed, c.moving, c.speed, o.actions.len, o.position.x, o.position.y)
+                io::print_fmt{ io = &w.io, text = @fmt("anims {}: anim {} x{} moving {} speed {} actions {} at {} {}\n", o.tag, o.animation, o.anim_speed, c.moving, c.speed, o.actions.len, o.position.x, o.position.y) }
             }
         } else if ci::eq{ a = cmd, b = "list" } {
             let all = list::items{ list = w.objects.all }
@@ -413,16 +413,16 @@ namespace ingame {
                 if not hud::is_selectable{ w = &w, id = o.id } { continue }
                 let b = hud::box_on_screen{ p = ui.hud.projector, o }
                 if b != null {
-                    _ = @fmt(&w.io, "  {} {} box {} {} {} {}\n", o.id, o.tag, b.x0, b.y0, b.x1, b.y1)
+                    io::print_fmt{ io = &w.io, text = @fmt("  {} {} box {} {} {} {}\n", o.id, o.tag, b.x0, b.y0, b.x1, b.y1) }
                 }
             }
         } else if ci::eq{ a = cmd, b = "info" } {
             let o = world::object{ w = &w, id = w.target } ifnull { return }
             let s = hud::shape_of{ o }
-            _ = @fmt(&w.io, "target {} at {} {} {} shape {} {} {}\n", w.target, o.position.x, o.position.y, o.position.z, s.half_x, s.half_y, s.height)
+            io::print_fmt{ io = &w.io, text = @fmt("target {} at {} {} {} shape {} {} {}\n", w.target, o.position.x, o.position.y, o.position.z, s.half_x, s.half_y, s.height) }
             let b = hud::box_on_screen{ p = ui.hud.projector, o }
             if b != null {
-                _ = @fmt(&w.io, "box {} {} {} {} top {} {}\n", b.x0, b.y0, b.x1, b.y1, b.top.x, b.top.y)
+                io::print_fmt{ io = &w.io, text = @fmt("box {} {} {} {} top {} {}\n", b.x0, b.y0, b.x1, b.y1, b.top.x, b.top.y) }
             }
         } else if ci::eq{ a = cmd, b = "hover" } {
             // Test helper: where the panels are on the screen and which control is under the pointer.
@@ -431,16 +431,16 @@ namespace ingame {
             while i < ps.len {
                 let p = ps[i]
                 i = i + 1
-                _ = @fmt(&w.io, "panel {} {} at {} {} size {} {} shown {} mode {} backdrop {} modal {}\n", p.id, resref::bytes{ r = &p.name }, p.sx, p.sy, p.w, p.h, p.shown, @as(u32, p.mode), p.backdrop, p.modal)
+                io::print_fmt{ io = &w.io, text = @fmt("panel {} {} at {} {} size {} {} shown {} mode {} backdrop {} modal {}\n", p.id, resref::bytes{ r = &p.name }, p.sx, p.sy, p.w, p.h, p.shown, @as(u32, p.mode), p.backdrop, p.modal) }
             }
-            _ = @fmt(&w.io, "pointer {} {} window {}x{} ui {}x{} scale {}\n", ui.gui.mouse_x, ui.gui.mouse_y, ui.gui.win_w, ui.gui.win_h, ui.gui.ui_w, ui.gui.ui_h, ui.gui.scale)
+            io::print_fmt{ io = &w.io, text = @fmt("pointer {} {} window {}x{} ui {}x{} scale {}\n", ui.gui.mouse_x, ui.gui.mouse_y, ui.gui.win_w, ui.gui.win_h, ui.gui.ui_w, ui.gui.ui_h, ui.gui.scale) }
             let h = ui.gui.hover
             let hp = gui::find_panel{ g = &ui.gui, id = h.panel }
             if hp != null and h.control >= 0 {
                 let c = list::at{ list = hp.controls, i = @as(usize, h.control) }
-                _ = @fmt(&w.io, "hover {} control {} at {} {} size {} {}\n", resref::bytes{ r = &hp.name }, c.tag, hp.sx + c.x, hp.sy + c.y, c.w, c.h)
+                io::print_fmt{ io = &w.io, text = @fmt("hover {} control {} at {} {} size {} {}\n", resref::bytes{ r = &hp.name }, c.tag, hp.sx + c.x, hp.sy + c.y, c.w, c.h) }
             } else {
-                _ = @fmt(&w.io, "hover nothing\n")
+                io::print_fmt{ io = &w.io, text = @fmt("hover nothing\n") }
             }
         } else if ci::eq{ a = cmd, b = "sweep" } {
             // Test helper: the pointer to the centre of every visible control that takes it, one at a
@@ -468,11 +468,11 @@ namespace ingame {
                         wrong = wrong + 1
                         let hp = gui::find_panel{ g = &ui.gui, id = ui.gui.hover.panel }
                         let under: []u8 = if hp != null and ui.gui.hover.control >= 0 { list::at{ list = hp.controls, i = @as(usize, ui.gui.hover.control) }.tag } else { "-" }
-                        _ = @fmt(&w.io, "sweep: {} {} at {} {} hovers {}\n", resref::bytes{ r = &p.name }, c.tag, x, y, under)
+                        io::print_fmt{ io = &w.io, text = @fmt("sweep: {} {} at {} {} hovers {}\n", resref::bytes{ r = &p.name }, c.tag, x, y, under) }
                     }
                 }
             }
-            _ = @fmt(&w.io, "sweep: {} controls, {} hovered something else\n", total, wrong)
+            io::print_fmt{ io = &w.io, text = @fmt("sweep: {} controls, {} hovered something else\n", total, wrong) }
         } else if ci::eq{ a = cmd, b = "tutorial" } {
             // `ui tutorial on|off|allow|reset`: the "Tutorial Popups" option; `allow` lets a headless run show the
             // pop-ups (as `ui summary panel`); `reset` forgets which were shown.
@@ -504,13 +504,13 @@ namespace ingame {
                         }
                         d = d + 1
                     }
-                    _ = @fmt(&w.io, "bodypick bag {} hidden {}: {} of 4 points by the body pick it\n", bag, corpses::hides_bag{ w = &w, bag }, hits)
+                    io::print_fmt{ io = &w.io, text = @fmt("bodypick bag {} hidden {}: {} of 4 points by the body pick it\n", bag, corpses::hides_bag{ w = &w, bag }, hits) }
                 }
                 k = k + 1
             }
         } else if ci::eq{ a = cmd, b = "pick" } {
             let id = hud::pick_at{ p = ui.hud.projector, w = &w, x = ui.gui.mouse_x, y = ui.gui.mouse_y }
-            _ = @fmt(&w.io, "pick at {} {}: {} {} (hover {} target {} cursor {})\n", ui.gui.mouse_x, ui.gui.mouse_y, id, hud::name_of{ w = &w, id }, w.hover, w.target, ui.gui.cursor)
+            io::print_fmt{ io = &w.io, text = @fmt("pick at {} {}: {} {} (hover {} target {} cursor {})\n", ui.gui.mouse_x, ui.gui.mouse_y, id, hud::name_of{ w = &w, id }, w.hover, w.target, ui.gui.cursor) }
         } else {
             // Commands of the panel owners (test_*.ctx): what a panel needs to show something the
             // game has not got yet.
@@ -524,7 +524,7 @@ namespace ingame {
             if test_traps::run{ &ui, &w, &dev, cmd, args } { return }
             if test_combat::run{ &ui, &w, &dev, cmd, args } { return }
             if test_stealth::run{ &ui, &w, &dev, cmd, args } { return }
-            _ = @fmt(&w.io, "ui: unknown command {}\n", cmd)
+            io::print_fmt{ io = &w.io, text = @fmt("ui: unknown command {}\n", cmd) }
         }
     }
 

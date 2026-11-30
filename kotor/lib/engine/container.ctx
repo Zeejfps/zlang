@@ -7,7 +7,7 @@
 //   container::take{ &w, placeable, item }           one item to the party (Get Items takes them one by one)
 //   container::close{ &w, placeable, take_all }      the panel's Close or Get Items
 
-use std::list
+use std::{list, io}
 
 namespace container {
     const ANIM_OPEN: u32 = 10075
@@ -29,7 +29,7 @@ namespace container {
         play{ &w, o, p, anim = ANIM_OPEN }
         if w.log.objects {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "placeable {} {} opens its inventory\n", o.id, o.tag)
+            io::print_fmt{ io = &w.io, text = @fmt("placeable {} {} opens its inventory\n", o.id, o.tag) }
         }
         events::post{ &w, delay_ms = 0, caller = user, target = placeable, payload = events::Payload::script{ e = events::script_event{ kind = events::OPEN, object = user } } }
         outbox::post{ out = &w.out, note = outbox::Note::open_container{ placeable, user } }

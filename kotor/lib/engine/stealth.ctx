@@ -11,7 +11,7 @@
 // The original keeps the mode in CSWSCreature +0x4d1 (SetStealthMode 0x0050ee50) with the activity
 // bit +0x9fc bit 0, and the four rolls at +0x91c..+0x91f.
 
-use std::{list, math as libm}
+use std::{list, math as libm, io}
 
 namespace stealth {
     const REROLL_MS: u64 = 20000
@@ -91,7 +91,7 @@ namespace stealth {
         if w.log.actions {
             world::prefix{ &w }
             let what = if on { "enters" } else { "leaves" }
-            _ = @fmt(&w.io, "stealth: {} ({}) {} stealth mode\n", o.tag, id, what)
+            io::print_fmt{ io = &w.io, text = @fmt("stealth: {} ({}) {} stealth mode\n", o.tag, id, what) }
         }
         if on {
             fight::bark{ &w, id, first = VOICE_BEGIN_STEALTH, count = 1, chance_in = 1, quiet = false }
@@ -380,7 +380,7 @@ namespace stealth {
         a.stealth_xp_current = if left > a.stealth_xp_max { a.stealth_xp_max } else { left }
         if w.log.actions and was != a.stealth_xp_current {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "stealth: {} ({}) noticed the party: stealth XP {} -> {}\n", o.tag, id, was, a.stealth_xp_current)
+            io::print_fmt{ io = &w.io, text = @fmt("stealth: {} ({}) noticed the party: stealth XP {} -> {}\n", o.tag, id, was, a.stealth_xp_current) }
         }
     }
 }

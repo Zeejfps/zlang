@@ -30,7 +30,7 @@ namespace probe_tests {
         defer game::free_world{ world = &world }
         let old = data::Layout{ kind = "probe", hash = data::hash_layout{ fields = "m: i32, owner: data::Id" }, fields = "m: i32, owner: data::Id" }
         let mut b = utf8::builder{ realloc = arena::alloc, heap = &scratch }
-        try @fmt(&b, "header {{ schema = 2 runtime_ids = 1 }}\nlayout probe {{ hash = {} fields = \"{}\" }}\nset #8000000000000001 probe {{ m = 7 owner = #2001 }}\n", old.hash, old.fields)
+        try utf8::push_fmt{ &b, text = @fmt("header {{ schema = 2 runtime_ids = 1 }}\nlayout probe {{ hash = {} fields = \"{}\" }}\nset #8000000000000001 probe {{ m = 7 owner = #2001 }}\n", old.hash, old.fields) }
         let text: []u8 = list::items{ list = b.bytes }
         let report = try game::apply_delta_text{ &world, file = "old_probe.delta", text, heap = &scratch }
         @expect(&t, report.unused == 0)
@@ -45,7 +45,7 @@ namespace probe_tests {
         if refused is data::layout_changed{ field } { @expect(&t, field == "m") }
         // A layout the migration doesn't know is still refused.
         let mut c = utf8::builder{ realloc = arena::alloc, heap = &scratch }
-        try @fmt(&c, "header {{ schema = 2 runtime_ids = 1 }}\nlayout probe {{ hash = {} fields = \"k: i32\" }}\nset #8000000000000001 probe {{ k = 7 }}\n", data::hash_layout{ fields = "k: i32" })
+        try utf8::push_fmt{ b = &c, text = @fmt("header {{ schema = 2 runtime_ids = 1 }}\nlayout probe {{ hash = {} fields = \"k: i32\" }}\nset #8000000000000001 probe {{ k = 7 }}\n", data::hash_layout{ fields = "k: i32" }) }
         let other = game::apply_delta_text{ &world, file = "other_probe.delta", text = list::items{ list = c.bytes }, heap = &scratch }
         @expect(&t, other is data::layout_changed)
     }

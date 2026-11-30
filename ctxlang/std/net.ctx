@@ -31,7 +31,8 @@
 //
 //   let a = net::from_literal{ "127.0.0.1:8080" }         // parsed while compiling
 //   let ip = try net::parse_ip{ text = "fe80::1%3" }
-//   try @fmt(&b, "{} on {}\n", ip, a)                     // fe80::1%3 on 127.0.0.1:8080
+//   try utf8::push_fmt{ &b, text = @fmt("{} on {}\n", net::push_ip{ ip, _ }, net::push_address{ address = a, _ }) }
+//                                                         // fe80::1%3 on 127.0.0.1:8080
 //
 // The text read, as inet_pton reads it, with a scope:
 //
@@ -114,22 +115,21 @@ namespace std {
             return parse_address{ text = s.bytes }
         }
 
-        // @fmt writers (spec §13): "127.0.0.1", "::1" in RFC 5952's shortest form, "[::1]:443".
-        #write
-        fn push_ip(S) { mut b: utf8::Builder(S), ip: Ip } -> ! {
+        // Writers (spec §13, Formatting), to name in an @fmt's hole as `net::push_ip{ ip, _ }`:
+        // "127.0.0.1", "::1" in RFC 5952's shortest form, "[::1]:443".
+        fn push_ip(E: error) { put: fmt::Put(E), ip: Ip } -> E! {
             match ip {
-                v4{ octets } => { return push_v4{ &b, octets } }
+                v4{ octets } => { return push_v4{ put, octets } }
                 v6{ octets, scope } => {
-                    try push_v6{ &b, octets }
-                    if scope != 0 { try @fmt(&b, "%{}", scope) }
+                    try push_v6{ put, octets }
+                    if scope != 0 { try @fmt(put, "%{}", scope) }
                 }
             }
         }
 
-        #write
-        fn push_address(S) { mut b: utf8::Builder(S), address: Address } -> ! {
-            if address.ip is v6 { return @fmt(&b, "[{}]:{}", address.ip, address.port) }
-            return @fmt(&b, "{}:{}", address.ip, address.port)
+        fn push_address(E: error) { put: fmt::Put(E), address: Address } -> E! {
+            if address.ip is v6 { return @fmt(put, "[{}]:{}", push_ip{ ip = address.ip, _ }, address.port) }
+            return @fmt(put, "{}:{}", push_ip{ ip = address.ip, _ }, address.port)
         }
 
         // 127.0.0.0/8, or ::1 with any scope. An IPv4-mapped address is a v6 one, so ::ffff:127.0.0.1
@@ -416,12 +416,12 @@ namespace std {
 
         // ---- writing
 
-        fn push_v4(S) { mut b: utf8::Builder(S), octets: [4]u8 } -> ! {
-            return @fmt(&b, "{}.{}.{}.{}", octets[0], octets[1], octets[2], octets[3])
+        fn push_v4(E: error) { put: fmt::Put(E), octets: [4]u8 } -> E! {
+            return @fmt(put, "{}.{}.{}.{}", octets[0], octets[1], octets[2], octets[3])
         }
 
         // An IPv6 address without its scope, as RFC 5952 writes it.
-        fn push_v6(S) { mut b: utf8::Builder(S), octets: [16]u8 } -> ! {
+        fn push_v6(E: error) { put: fmt::Put(E), octets: [16]u8 } -> E! {
             let mut groups: [8]u16
             let mut g: usize = 0
             while g < 8 {
@@ -430,8 +430,8 @@ namespace std {
             }
             // IPv4-mapped: ::ffff: and the dotted address (RFC 5952 §5).
             if groups[0] == 0 and groups[1] == 0 and groups[2] == 0 and groups[3] == 0 and groups[4] == 0 and groups[5] == 65535 {
-                try @fmt(&b, "::ffff:")
-                return push_v4{ &b, octets = [octets[12], octets[13], octets[14], octets[15]] }
+                try @fmt(put, "::ffff:")
+                return push_v4{ put, octets = [octets[12], octets[13], octets[14], octets[15]] }
             }
             // The longest run of zero groups, the first of equal ones; one group alone isn't
             // shortened (RFC 5952 §4.2).
@@ -450,12 +450,12 @@ namespace std {
             g = 0
             while g < 8 {
                 if g == run_at {
-                    try @fmt(&b, "::")
+                    try @fmt(put, "::")
                     g = g + run_len
                     continue
                 }
-                if g > 0 and g != run_at + run_len { try @fmt(&b, ":") }
-                try @fmt(&b, "{:x}", groups[g])
+                if g > 0 and g != run_at + run_len { try @fmt(put, ":") }
+                try @fmt(put, "{:x}", groups[g])
                 g = g + 1
             }
         }

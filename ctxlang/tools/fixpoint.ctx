@@ -68,19 +68,19 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args } -> 
     let c2 = cat{ &heap, a = OUT, b = "ctxc2.c" }
     let c3 = cat{ &heap, a = OUT, b = "ctxc3.c" }
     if not ctxc_exe{ &io, &proc, &heap, ctxc = ctxc0, out = ctxc1 } { return 1 }
-    _ = @fmt(&io, "ctxc1: {}ctxc1{}, built by {}\n", OUT, exe, ctxc0)
+    io::print_fmt{ &io, text = @fmt("ctxc1: {}ctxc1{}, built by {}\n", OUT, exe, ctxc0) }
     if not ctxc_build{ &io, &fs, &proc, &heap, ctxc = ctxc1, out = c2, platform = host } { return 1 }
     if not ctxc_exe{ &io, &proc, &heap, ctxc = ctxc1, out = ctxc2 } { return 1 }
-    _ = @fmt(&io, "ctxc2: {}ctxc2{}, built by ctxc1\n", OUT, exe)
+    io::print_fmt{ &io, text = @fmt("ctxc2: {}ctxc2{}, built by ctxc1\n", OUT, exe) }
     if not ctxc_build{ &io, &fs, &proc, &heap, ctxc = ctxc2, out = c3, platform = host } { return 1 }
 
     let two = read{ &io, &fs, &heap, path = c2 } ifnull { return 1 }
     let three = read{ &io, &fs, &heap, path = c3 } ifnull { return 1 }
     let ok = slice::eq_bytes{ a = two, b = three }
     if ok {
-        _ = @fmt(&io, "ctxc2.c == ctxc3.c: yes ({} bytes)\n", two.len)
+        io::print_fmt{ &io, text = @fmt("ctxc2.c == ctxc3.c: yes ({} bytes)\n", two.len) }
     } else {
-        _ = @fmt(&io, "ctxc2.c == ctxc3.c: NO, ")
+        io::print_fmt{ &io, text = @fmt("ctxc2.c == ctxc3.c: NO, ") }
         difference{ &io, a = two, b = three }
         io::newline{ &io }
     }
@@ -101,17 +101,17 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args } -> 
         let name = cat{ &heap, a = cat{ &heap, a = "bootstrap/ctxc.", b = platform }, b = ".c" }
         let old: []u8 = if is_file{ &fs, path = name } { read{ &io, &fs, &heap, path = name } ifnull { return 1 } } else { "" }
         if slice::eq_bytes{ a = old, b = new } {
-            _ = @fmt(&io, "{}: up to date\n", name)
+            io::print_fmt{ &io, text = @fmt("{}: up to date\n", name) }
         } else if update {
             _ = fs::write_all{ &fs, path = name, bytes = new } iferr {
                 cannot{ &io, path = name, what = "cannot write" }
                 return 1
             }
-            _ = @fmt(&io, "{}: updated\n", name)
+            io::print_fmt{ &io, text = @fmt("{}: updated\n", name) }
         } else {
-            _ = @fmt(&io, "{}: out of date (", name)
+            io::print_fmt{ &io, text = @fmt("{}: out of date (", name) }
             difference{ &io, a = old, b = new }
-            _ = @fmt(&io, "); --update refreshes it\n")
+            io::print_fmt{ &io, text = @fmt("); --update refreshes it\n") }
         }
     }
     if not keep {
@@ -197,7 +197,7 @@ fn difference { mut io: Io, a: []u8, b: []u8 } {
         if a[k] == '\n' { line = line + 1 }
         k = k + 1
     }
-    _ = @fmt(&io, "first difference at byte {}, line {}", i, line)
+    io::print_fmt{ &io, text = @fmt("first difference at byte {}, line {}", i, line) }
 }
 
 fn read { mut io: Io, mut fs: Fs, mut heap: Heap, path: []u8 } -> ?[]u8 {

@@ -1,10 +1,10 @@
 
-use std::{Io, arena, io, utf8}
+use std::{Io, alloc, arena, fmt, io, utf8}
 
 error bad{ code: i32, why: utf8::String }
-fn report { mut io: Io, mut heap: arena::Arena, msg: utf8::Fmt(arena::Arena) } {
+fn report { mut io: Io, mut heap: arena::Arena, msg: fmt::Writer(alloc::Error) } {
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-    msg{ &b } iferr { io::println{ &io, s = utf8::from_literal{ "failed" } } }
+    utf8::push_fmt{ &b, text = msg } iferr { io::println{ &io, s = utf8::from_literal{ "failed" } } }
     io::println{ &io, s = utf8::view{ b } }
 }
 fn next { mut n: i32 } -> i32 {
@@ -14,7 +14,7 @@ fn next { mut n: i32 } -> i32 {
 fn main { mut io: Io } {
     let mut mem: [8192]u8
     let mut heap = arena::new{ buf = mem[..] }
-    let mut w: utf8::Fmt(arena::Arena) = @fmt("x")
+    let mut w: fmt::Writer(alloc::Error) = @fmt("x")
     if true {
         let buf: [2]u8 = [1, 2]
         w = @fmt("{}", @as(i32, buf[..][0]))
@@ -22,5 +22,5 @@ fn main { mut io: Io } {
     }
 }
 
-fn bump { mut heap: arena::Arena, mut b: utf8::Builder(arena::Arena) } -> ! {}
-fn view { mut b: utf8::Builder(arena::Arena), s: []u8 } -> ! {}
+fn bump { mut heap: arena::Arena, put: fmt::Put(alloc::Error) } -> alloc::Error! {}
+fn view { put: fmt::Put(alloc::Error), s: []u8 } -> alloc::Error! {}

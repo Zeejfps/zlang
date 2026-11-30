@@ -12,7 +12,7 @@
 //   - the first enemy to come into sight (none has been in sight for 10 s) becomes the target and, out of
 //     combat mode, asks for the "enemy sighted" auto-pause.
 
-use std::{list, math as libm}
+use std::{list, math as libm, io}
 
 namespace hud {
     // cos 30 degrees, and how far behind the leader the cone's point is.
@@ -67,7 +67,7 @@ namespace hud {
                 bearing = measure_bearing{ lo, p = no.position } * 57.29578
             }
             world::prefix{ &w }
-            _ = @fmt(&w.io, "target: {} -> {} ({} m, {} deg ccw of facing)\n", bt, at, dist, bearing)
+            io::print_fmt{ io = &w.io, text = @fmt("target: {} -> {} ({} m, {} deg ccw of facing)\n", bt, at, dist, bearing) }
         }
     }
 
@@ -217,7 +217,7 @@ namespace hud {
             have = true
             if w.log.objects {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "enemy sighted: {}, combat mode {}\n", ids[first_hostile], combat)
+                io::print_fmt{ io = &w.io, text = @fmt("enemy sighted: {}, combat mode {}\n", ids[first_hostile], combat) }
             }
             // UpdateSelectableObjects offers Hostile_Creature_Encountered at the sighting (0x005fa5a0).
             _ = world::offer_tutorial{ &w, id = world::TUT_HOSTILE, who = obj::INVALID, target = obj::INVALID, n = 0 }
@@ -233,7 +233,7 @@ namespace hud {
             h.sight_latch = false
             if w.log.objects {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "enemy sight latch cleared\n")
+                io::print_fmt{ io = &w.io, text = @fmt("enemy sight latch cleared\n") }
             }
         }
 

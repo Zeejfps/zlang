@@ -1,13 +1,13 @@
 
-use std::{Test, io}
+use std::Test
 
 struct Point { x: i32, y: i32 }
 enum Kind: u8 { byte, char }
 union Shape { none, circle{ r: f64 } }
 error bad{ at: usize, why: Kind }
 
-#write
-fn write_point { mut e: io::Stderr, p: Point } { _ = @fmt(&e, "({},{})", p.x, p.y) }
+// No writer is looked for: an @expect's sides are derived text (spec §13, Formatting,
+// rule 11), so a Point is written from its parts.
 
 fn all_are(T) { mut t: Test, xs: []T, want: T } {
     for x in xs { @expect(&t, x == want) }

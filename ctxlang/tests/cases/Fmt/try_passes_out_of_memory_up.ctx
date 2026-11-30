@@ -3,7 +3,7 @@
 use std::{Io, alloc, arena, io, utf8}
 
 fn pair { mut b: utf8::Builder(arena::Arena), x: i64, y: i64 } -> ! {
-    try @fmt(&b, "<{}, {}>", x, y)
+    try utf8::push_fmt{ &b, text = @fmt("<{}, {}>", x, y) }
 }
 fn show { mut io: Io, mut b: utf8::Builder(arena::Arena) } {
     match pair{ &b, x = 1, y = 2 } {

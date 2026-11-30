@@ -1,8 +1,8 @@
-use std::{arena, utf8}
+use std::{arena, fmt, utf8}
 
 struct D { y: u32 }
-fn w_d { mut b: utf8::Builder(arena::Arena), d: D } -> ! {
-    return @fmt(&b, "{}", utf8::push_uint{ n = d.y, width = 4, zero = true, _ })
+fn w_d(E: error) { put: fmt::Put(E), d: D } -> E! {
+    return @fmt(put, "{:04}", d.y)
 }
 fn main {} {
     let mut mem: [256]u8
@@ -10,7 +10,7 @@ fn main {} {
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
     let d = D{ y = 7 }
     let name: utf8::String = utf8::from_literal{ "ab" }
-    _ = @fmt(&b, "[{}] {} {} {} {} {} {} {{}}", utf8::push_int{ n = 42, width = 5, zero = false, _ }, utf8::write_hex{ n = 255, _ }, utf8::push_hex{ n = 48879, width = 8, zero = true, _ }, utf8::write_char{ c = 65, _ }, utf8::push_padded{ s = name, width = 6, zero = false, _ }, true, w_d{ d, _ })
+    _ = utf8::push_fmt{ &b, text = @fmt("[{:>5}] {} {:08x} {} {:>6} {} {} {{}}", 42, utf8::write_hex{ n = 255, _ }, 48879, utf8::write_char{ c = 65, _ }, name.bytes, true, w_d{ d, _ }) }
 }
 
 //# exit: 0

@@ -7,7 +7,7 @@
 //   try save::save_game{ &w, slot = 0, folder_name = "QUICKSAVE", save_name = "Quick Save", screen = pixels, width, height }
 //   try save::load_game{ &w, &vm, folder = path }        // then the presentation starts over
 
-use std::{alloc, arena, ascii, fs, heap, list, slice}
+use std::{alloc, arena, ascii, fs, heap, list, slice, io}
 
 namespace save {
     error no_save{ folder: []u8 }
@@ -198,7 +198,7 @@ namespace save {
         }
         try publish_staged{ &w, folder, shot = screen.len > 0 }
         world::prefix{ &w }
-        _ = @fmt(&w.io, "saved {}\n", folder)
+        io::print_fmt{ io = &w.io, text = @fmt("saved {}\n", folder) }
     }
 
     // Writes the save's files, each under its staging name.
@@ -402,6 +402,6 @@ namespace save {
         w.restoring = true
         try modload::enter{ &w, name = module }
         world::prefix{ &w }
-        _ = @fmt(&w.io, "loaded {} ({})\n", folder, module)
+        io::print_fmt{ io = &w.io, text = @fmt("loaded {} ({})\n", folder, module) }
     }
 }

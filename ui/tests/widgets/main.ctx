@@ -59,18 +59,18 @@ fn is_clean { ui: ui::Ui } -> bool {
 
 // The frame as the goldens hold it: a title line, then the draw list.
 fn write_frame { mut sink: ui_rec::Sink, ui: ui::Ui, name: []u8 } -> ! {
-    try @fmt(&sink, "== {}\n", name)
+    ui_rec::write_fmt{ &sink, text = @fmt("== {}\n", name) }
     try ui_rec::write_list{ &sink, list = &ui.draw }
 }
 
 // The last finished frame's node list, one a line: role, path, rectangle, flags and value.
 fn write_nodes { mut sink: ui_rec::Sink, ui: ui::Ui, name: []u8 } -> ! {
-    try @fmt(&sink, "== {}\n", name)
+    ui_rec::write_fmt{ &sink, text = @fmt("== {}\n", name) }
     for i in 0..ui::get_node_count{ ui } {
         let n = ui::get_node{ ui, index = i } ifnull { continue }
-        try @fmt(&sink, "node {} \"{}\" {} flags={} value=", name_role{ role = n.role }, n.path, ui_rec::write_rect{ rect = n.rect, _ }, n.flags)
-        try ui_rec::write_number{ &sink, v = n.value }
-        try @fmt(&sink, "\n")
+        ui_rec::write_fmt{ &sink, text = @fmt("node {} \"{}\" {} flags={} value=", name_role{ role = n.role }, n.path, ui_rec::write_rect{ rect = n.rect, _ }, n.flags) }
+        ui_rec::write_fmt{ &sink, text = ui_rec::write_number{ v = n.value, _ } }
+        ui_rec::write_fmt{ &sink, text = @fmt("\n") }
     }
 }
 

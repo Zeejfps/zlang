@@ -20,8 +20,7 @@ fn main { mut io: Io, mut mem: Mem, mut fs: Fs, args: Args } -> !i32 {
     defer data::release_arena{ &mem, a = &scratch }
     // Errors name files and records by bytes in the arenas: write one before they are released.
     run_demo{ &io, &fs, &h, &recs, &scratch, root } iferr err{ error } {
-        let mut e = io::to_stderr{ &io }
-        _ = @fmt(&e, "error: {}\n", error)
+        io::eprint_fmt{ &io, text = @fmt("error: {}\n", error) }
         return 1
     }
     return 0
@@ -111,14 +110,14 @@ fn run_demo { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena,
     data::name_changes{ delta = &dump, authored = set2 }
     try data::save_delta{ &fs, path = dump_path, delta = &dump }
 
-    _ = @fmt(&io, "records: {} authored ({} placements)\n", data::count_records{ set }, count_kind{ set, kind = "placement" })
-    _ = @fmt(&io, "tables: {} transforms, {} items, {} quests, {} dormant, {} tombstones\n",
+    io::print_fmt{ &io, text = @fmt("records: {} authored ({} placements)\n", data::count_records{ set }, count_kind{ set, kind = "placement" }) }
+    io::print_fmt{ &io, text = @fmt("tables: {} transforms, {} items, {} quests, {} dormant, {} tombstones\n",
         data::count_rows{ table = loaded.transforms }, data::count_rows{ table = loaded.items },
-        data::count_rows{ table = loaded.quests }, data::count_rows{ table = loaded.dormant }, data::count_rows{ table = loaded.tombstones })
-    _ = @fmt(&io, "save: {} changes, {} bytes -> {}\n", data::count_changes{ delta = saved }, saved_text.len, save_path)
-    _ = @fmt(&io, "runtime IDs: {} (spawned {})\n", loaded.runtime_ids, dropped)
-    _ = @fmt(&io, "load: equal to the saved world; a second diff is identical; empty world delta has 0 changes\n")
-    _ = @fmt(&io, "dump: {} records -> {}\n", data::count_changes{ delta = dump }, dump_path)
+        data::count_rows{ table = loaded.quests }, data::count_rows{ table = loaded.dormant }, data::count_rows{ table = loaded.tombstones }) }
+    io::print_fmt{ &io, text = @fmt("save: {} changes, {} bytes -> {}\n", data::count_changes{ delta = saved }, saved_text.len, save_path) }
+    io::print_fmt{ &io, text = @fmt("runtime IDs: {} (spawned {})\n", loaded.runtime_ids, data::write_id{ id = dropped, _ }) }
+    io::print_fmt{ &io, text = @fmt("load: equal to the saved world; a second diff is identical; empty world delta has 0 changes\n") }
+    io::print_fmt{ &io, text = @fmt("dump: {} records -> {}\n", data::count_changes{ delta = dump }, dump_path) }
 }
 
 fn find_id_named { set: data::RecordSet, name: []u8 } -> !data::Id {
@@ -134,7 +133,7 @@ fn count_kind { set: data::RecordSet, kind: []u8 } -> usize {
 
 fn join_path { heap: *mut arena::Arena, a: []u8, b: []u8 } -> ![]u8 {
     let mut out = utf8::builder{ realloc = arena::alloc, heap }
-    try @fmt(&out, "{}/{}", a, b)
+    try utf8::push_fmt{ b = &out, text = @fmt("{}/{}", a, b) }
     let bytes = try list::take{ list = &out.bytes }
     return bytes
 }

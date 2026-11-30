@@ -15,7 +15,7 @@
 // Strings print in double quotes with \r, \n, \t, \", \\ and \xNN for other bytes outside ASCII's
 // printable range. Floats print as their shortest round-trip text.
 
-use std::{Args, Fs, Io, Mem, fs, heap, io, slice, utf8}
+use std::{Args, Fs, Io, Mem, fs, heap, io, slice, utf8, fmt}
 
 const DEFAULT_GAME: []u8 = "F:/Steam/steamapps/common/swkotor"
 
@@ -60,7 +60,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
         let from_disk = fs::size{ &fs, path = name } is ok
         let data = if from_disk {
             fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = name } iferr err{ error } {
-                _ = @fmt(&io, "gffdump: {}: {}\n", name, error)
+                io::print_fmt{ &io, text = @fmt("gffdump: {}: {}\n", name, error) }
                 failed = 1
                 continue
             }
@@ -68,13 +68,13 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
             if not rm_opened {
                 rm_opened = true
                 let mut m = res::open{ &fs, heap = &h, game } iferr err{ error } {
-                    _ = @fmt(&io, "gffdump: can't open the game at {}: {}\n", game, error)
+                    io::print_fmt{ &io, text = @fmt("gffdump: can't open the game at {}: {}\n", game, error) }
                     io::flush{ &io }
                     return 1
                 }
                 if module.len > 0 {
                     res::mount_module{ &fs, rm = &m, name = module, save } iferr err{ error } {
-                        _ = @fmt(&io, "gffdump: can't mount {}: {}\n", module, error)
+                        io::print_fmt{ &io, text = @fmt("gffdump: can't mount {}: {}\n", module, error) }
                         io::flush{ &io }
                         return 1
                     }
@@ -83,35 +83,35 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
             }
             let r = rm ifnull { return 1 }
             let dot = text::find_byte{ s = name, c = '.' } ifnull {
-                _ = @fmt(&io, "gffdump: {}: no such file, and not NAME.EXT\n", name)
+                io::print_fmt{ &io, text = @fmt("gffdump: {}: no such file, and not NAME.EXT\n", name) }
                 failed = 1
                 continue
             }
             let kind = restype::of_ext{ ext = name[dot + 1..] } ifnull {
-                _ = @fmt(&io, "gffdump: {}: unknown type\n", name)
+                io::print_fmt{ &io, text = @fmt("gffdump: {}: unknown type\n", name) }
                 failed = 1
                 continue
             }
             let found = res::load{ &fs, rm = r, name = name[..dot], kind, realloc = heap::alloc, heap = &h } iferr err{ error } {
-                _ = @fmt(&io, "gffdump: {}: {}\n", name, error)
+                io::print_fmt{ &io, text = @fmt("gffdump: {}: {}\n", name, error) }
                 failed = 1
                 continue
             }
             found ifnull {
-                _ = @fmt(&io, "gffdump: {}: not found\n", name)
+                io::print_fmt{ &io, text = @fmt("gffdump: {}: not found\n", name) }
                 failed = 1
                 continue
             }
         }
         defer res::free_bytes{ h = &h, b = data }
         let doc = gff::parse{ data, realloc = heap::alloc, heap = &h } iferr err{ error } {
-            _ = @fmt(&io, "gffdump: {}: not a GFF: {}\n", name, error)
+            io::print_fmt{ &io, text = @fmt("gffdump: {}: not a GFF: {}\n", name, error) }
             failed = 1
             continue
         }
         defer gff::free{ doc, realloc = heap::alloc, heap = &h }
-        if n > 1 { _ = @fmt(&io, "== {}\n", name) }
-        _ = @fmt(&io, "'{}' V3.2 (struct 0 id 0x{})\n", doc.tag[..], out::hex{ n = gff::struct_id{ doc, s = gff::ROOT }, _ })
+        if n > 1 { io::print_fmt{ &io, text = @fmt("== {}\n", name) } }
+        io::print_fmt{ &io, text = @fmt("'{}' V3.2 (struct 0 id 0x{})\n", doc.tag[..], out::hex{ n = gff::struct_id{ doc, s = gff::ROOT }, _ }) }
         dump_struct{ &io, doc, s = gff::ROOT, depth = 1 }
     }
     match rm {
@@ -132,51 +132,51 @@ fn dump_struct { mut io: Io, doc: gff::Doc, s: u32, depth: u32 } {
         let f = fields[i]
         i = i + 1
         indent{ &io, depth }
-        _ = @fmt(&io, "{}: ", gff::label_of{ doc, f })
+        io::print_fmt{ &io, text = @fmt("{}: ", gff::label_of{ doc, f }) }
         match gff::value{ doc, f } {
             structure{ index } => {
-                _ = @fmt(&io, "Struct id {}\n", gff::struct_id{ doc, s = index })
+                io::print_fmt{ &io, text = @fmt("Struct id {}\n", gff::struct_id{ doc, s = index }) }
                 dump_struct{ &io, doc, s = index, depth = depth + 1 }
             }
             list{ items } => {
-                _ = @fmt(&io, "List[{}]\n", items.len)
+                io::print_fmt{ &io, text = @fmt("List[{}]\n", items.len) }
                 let mut k: usize = 0
                 while k < items.len {
                     indent{ &io, depth = depth + 1 }
-                    _ = @fmt(&io, "[{}] id {}\n", k, gff::struct_id{ doc, s = items[k] })
+                    io::print_fmt{ &io, text = @fmt("[{}] id {}\n", k, gff::struct_id{ doc, s = items[k] }) }
                     dump_struct{ &io, doc, s = items[k], depth = depth + 2 }
                     k = k + 1
                 }
             }
-            byte{ v } => { _ = @fmt(&io, "BYTE = {}\n", v) }
-            char{ v } => { _ = @fmt(&io, "CHAR = {}\n", v) }
-            word{ v } => { _ = @fmt(&io, "WORD = {}\n", v) }
-            short{ v } => { _ = @fmt(&io, "SHORT = {}\n", v) }
-            dword{ v } => { _ = @fmt(&io, "DWORD = {}\n", v) }
-            int{ v } => { _ = @fmt(&io, "INT = {}\n", v) }
-            dword64{ v } => { _ = @fmt(&io, "DWORD64 = {}\n", v) }
-            int64{ v } => { _ = @fmt(&io, "INT64 = {}\n", v) }
-            float{ v } => { _ = @fmt(&io, "FLOAT = {}\n", v) }
-            double{ v } => { _ = @fmt(&io, "DOUBLE = {}\n", v) }
-            exostring{ v } => { _ = @fmt(&io, "CExoString = {}\n", quoted{ b = v, _ }) }
-            resref{ v } => { _ = @fmt(&io, "CResRef = {}\n", quoted{ b = v, _ }) }
+            byte{ v } => { io::print_fmt{ &io, text = @fmt("BYTE = {}\n", v) } }
+            char{ v } => { io::print_fmt{ &io, text = @fmt("CHAR = {}\n", v) } }
+            word{ v } => { io::print_fmt{ &io, text = @fmt("WORD = {}\n", v) } }
+            short{ v } => { io::print_fmt{ &io, text = @fmt("SHORT = {}\n", v) } }
+            dword{ v } => { io::print_fmt{ &io, text = @fmt("DWORD = {}\n", v) } }
+            int{ v } => { io::print_fmt{ &io, text = @fmt("INT = {}\n", v) } }
+            dword64{ v } => { io::print_fmt{ &io, text = @fmt("DWORD64 = {}\n", v) } }
+            int64{ v } => { io::print_fmt{ &io, text = @fmt("INT64 = {}\n", v) } }
+            float{ v } => { io::print_fmt{ &io, text = @fmt("FLOAT = {}\n", v) } }
+            double{ v } => { io::print_fmt{ &io, text = @fmt("DOUBLE = {}\n", v) } }
+            exostring{ v } => { io::print_fmt{ &io, text = @fmt("CExoString = {}\n", quoted{ b = v, _ }) } }
+            resref{ v } => { io::print_fmt{ &io, text = @fmt("CResRef = {}\n", quoted{ b = v, _ }) } }
             void{ v } => {
                 let shown: []u8 = if v.len > 32 { v[..32] } else { v }
                 let more = if v.len > 32 { "..." } else { "" }
-                _ = @fmt(&io, "VOID = <{} bytes> {}{}\n", v.len, hex_bytes{ b = shown, _ }, more)
+                io::print_fmt{ &io, text = @fmt("VOID = <{} bytes> {}{}\n", v.len, hex_bytes{ b = shown, _ }, more) }
             }
             locstring{ v } => {
-                _ = @fmt(&io, "CExoLocString = strref {}, {} strings", v.strref, v.count)
+                io::print_fmt{ &io, text = @fmt("CExoLocString = strref {}, {} strings", v.strref, v.count) }
                 let mut k: u32 = 0
                 while k < v.count {
                     let sub = gff::loc_substring{ ls = v, i = k } ifnull { break }
-                    _ = @fmt(&io, " [{}] {}", sub.id, quoted{ b = sub.text, _ })
+                    io::print_fmt{ &io, text = @fmt(" [{}] {}", sub.id, quoted{ b = sub.text, _ }) }
                     k = k + 1
                 }
-                _ = @fmt(&io, "\n")
+                io::print_fmt{ &io, text = @fmt("\n") }
             }
-            orientation{ v } => { _ = @fmt(&io, "Orientation = ({}, {}, {}, {})\n", v[0], v[1], v[2], v[3]) }
-            vector{ v } => { _ = @fmt(&io, "Vector = ({}, {}, {})\n", v[0], v[1], v[2]) }
+            orientation{ v } => { io::print_fmt{ &io, text = @fmt("Orientation = ({}, {}, {}, {})\n", v[0], v[1], v[2], v[3]) } }
+            vector{ v } => { io::print_fmt{ &io, text = @fmt("Vector = ({}, {}, {})\n", v[0], v[1], v[2]) } }
         }
     }
 }
@@ -190,39 +190,39 @@ fn indent { mut io: Io, depth: u32 } {
 }
 
 // Bytes in double quotes, escaped where they aren't printable ASCII.
-fn quoted { mut io: Io, b: []u8 } -> ! {
-    io::write{ &io, to = io::Stream::out, bytes = "\"" }
+fn quoted(E: error) { put: fmt::Put(E), b: []u8 } -> E! {
+    try put{ bytes = "\"" }
     let mut i: usize = 0
     let mut start: usize = 0
     while i < b.len {
         let c = b[i]
         let plain = c >= 32 and c < 127 and c != '"' and c != '\\'
         if not plain {
-            io::write{ &io, to = io::Stream::out, bytes = b[start..i] }
-            if c == '\n' { io::write{ &io, to = io::Stream::out, bytes = "\\n" } }
-            else if c == '\r' { io::write{ &io, to = io::Stream::out, bytes = "\\r" } }
-            else if c == '\t' { io::write{ &io, to = io::Stream::out, bytes = "\\t" } }
-            else if c == '"' { io::write{ &io, to = io::Stream::out, bytes = "\\\"" } }
-            else if c == '\\' { io::write{ &io, to = io::Stream::out, bytes = "\\\\" } }
+            try put{ bytes = b[start..i] }
+            if c == '\n' { try put{ bytes = "\\n" } }
+            else if c == '\r' { try put{ bytes = "\\r" } }
+            else if c == '\t' { try put{ bytes = "\\t" } }
+            else if c == '"' { try put{ bytes = "\\\"" } }
+            else if c == '\\' { try put{ bytes = "\\\\" } }
             else {
                 let digits = "0123456789abcdef"
                 let esc: [4]u8 = ['\\', 'x', digits[c >> 4], digits[c & 15]]
-                io::write{ &io, to = io::Stream::out, bytes = esc[..] }
+                try put{ bytes = esc[..] }
             }
             start = i + 1
         }
         i = i + 1
     }
-    io::write{ &io, to = io::Stream::out, bytes = b[start..] }
-    io::write{ &io, to = io::Stream::out, bytes = "\"" }
+    try put{ bytes = b[start..] }
+    return put{ bytes = "\"" }
 }
 
-fn hex_bytes { mut io: Io, b: []u8 } -> ! {
+fn hex_bytes(E: error) { put: fmt::Put(E), b: []u8 } -> E! {
     let digits = "0123456789abcdef"
     let mut i: usize = 0
     while i < b.len {
         let pair: [2]u8 = [digits[b[i] >> 4], digits[b[i] & 15]]
-        io::write{ &io, to = io::Stream::out, bytes = pair[..] }
+        try put{ bytes = pair[..] }
         i = i + 1
     }
 }

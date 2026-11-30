@@ -2,7 +2,7 @@
 // it after it is allocated and after each resize, which keeps its bytes and zeroes the rest. An
 // alignment that isn't a power of two, and one whose room doesn't fit in a usize, is null.
 
-use std::{Io, Mem, heap, slice}
+use std::{Io, Mem, heap, slice, io}
 
 fn main { mut io: Io, mut mem: Mem } -> i32 {
     let mut h = heap::new{ &mem }
@@ -18,19 +18,19 @@ fn main { mut io: Io, mut mem: Mem } -> i32 {
         let c = heap::alloc{ heap = &h, mem = b, new = 10, align } ifnull { return 3 }
         if @addr(c.ptr) % align != 0 or c[9] != 9 { ok = false }
         let d = heap::alloc{ heap = &h, mem = c, new = 0, align } ifnull { return 4 }
-        _ = @fmt(&io, "{} {} {}\n", align, ok, d.len)
+        io::print_fmt{ &io, text = @fmt("{} {} {}\n", align, ok, d.len) }
         align = align * 2
     }
 
     let bad: [5]usize = [0, 3, 24, 48, 4097]
     for i in 0..5 {
         let r = heap::alloc{ heap = &h, mem = slice::empty(u8){}, new = 8, align = bad[i] }
-        _ = @fmt(&io, "align {}: {}\n", bad[i], r == null)
+        io::print_fmt{ &io, text = @fmt("align {}: {}\n", bad[i], r == null) }
     }
     // 2^62 bytes of alignment, and a size whose room past it wraps around
     let big: usize = 4611686018427387904
     let r = heap::alloc{ heap = &h, mem = slice::empty(u8){}, new = 9223372036854775807 - 100, align = big }
-    _ = @fmt(&io, "room: {}\n", r == null)
+    io::print_fmt{ &io, text = @fmt("room: {}\n", r == null) }
     return 0
 }
 

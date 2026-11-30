@@ -7,7 +7,7 @@
 // DescriptionStrRef, which the writer sets to 0, as the engine does. So shipped archives are
 // compared with that field masked, and the saves, which the engine wrote, byte for byte and whole.
 
-use std::{Fs, Io, alloc, fs, heap, slice}
+use std::{Fs, Io, alloc, fs, heap, slice, io}
 
 namespace archive_check {
     struct Stats { archives: u32, identical: u32, masked: u32, saves: u32, saves_identical: u32, failed: u32 }
@@ -62,8 +62,8 @@ namespace archive_check {
                 }
             }
         }
-        _ = @fmt(&io, "erf: {} archives rebuilt: {} identical, {} identical but for the DescriptionStrRef, {} failures; saves {} of {} identical whole\n",
-            st.archives, st.identical, st.masked, st.failed, st.saves_identical, st.saves)
+        io::print_fmt{ &io, text = @fmt("erf: {} archives rebuilt: {} identical, {} identical but for the DescriptionStrRef, {} failures; saves {} of {} identical whole\n",
+            st.archives, st.identical, st.masked, st.failed, st.saves_identical, st.saves) }
         return st.failed
     }
 
@@ -72,7 +72,7 @@ namespace archive_check {
             // Saves are small: read whole, rebuilt whole, and so are the module states inside.
             let data = fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path } iferr err{ error } {
                 st.failed = st.failed + 1
-                _ = @fmt(&io, "erf FAIL {}: {}\n", path, error)
+                io::print_fmt{ &io, text = @fmt("erf FAIL {}: {}\n", path, error) }
                 return
             }
             defer res::free_bytes{ h = &h, b = data }
@@ -96,13 +96,13 @@ namespace archive_check {
         let got = fs::read_at{ &fs, file, offset = 0, into = head[..] } iferr { return }
         let hd = erf::parse_header{ data = head[..got] } iferr err{ error } {
             st.failed = st.failed + 1
-            _ = @fmt(&io, "erf FAIL {}: {}\n", path, error)
+            io::print_fmt{ &io, text = @fmt("erf FAIL {}: {}\n", path, error) }
             return
         }
         let n = erf::index_size{ n = hd.count }
         if n > @as(usize, size) {
             st.failed = st.failed + 1
-            _ = @fmt(&io, "erf FAIL {}: index past the end\n", path)
+            io::print_fmt{ &io, text = @fmt("erf FAIL {}: index past the end\n", path) }
             return
         }
         let index = res::read_block{ &fs, h = &h, file, offset = 0, len = n } iferr { return }
@@ -143,13 +143,13 @@ namespace archive_check {
         let built = if whole {
             erf::write{ realloc = heap::alloc, heap = &h, sig = hd.sig, members, year = hd.build_year, day = hd.build_day } iferr err{ error } {
                 st.failed = st.failed + 1
-                _ = @fmt(&io, "erf FAIL {}: {}\n", what, error)
+                io::print_fmt{ &io, text = @fmt("erf FAIL {}: {}\n", what, error) }
                 return
             }
         } else {
             erf::write_index{ realloc = heap::alloc, heap = &h, sig = hd.sig, entries, year = hd.build_year, day = hd.build_day } iferr err{ error } {
                 st.failed = st.failed + 1
-                _ = @fmt(&io, "erf FAIL {}: {}\n", what, error)
+                io::print_fmt{ &io, text = @fmt("erf FAIL {}: {}\n", what, error) }
                 return
             }
         }
@@ -162,7 +162,7 @@ namespace archive_check {
         }
         if size != @as(u64, total) or built.len > data.len {
             st.failed = st.failed + 1
-            _ = @fmt(&io, "erf FAIL {}: rebuilt {} bytes, the file has {}\n", what, size, total)
+            io::print_fmt{ &io, text = @fmt("erf FAIL {}: rebuilt {} bytes, the file has {}\n", what, size, total) }
             return
         }
         let original = data[..built.len]
@@ -177,6 +177,6 @@ namespace archive_check {
         st.failed = st.failed + 1
         let mut at: usize = 0
         while at < built.len and built[at] == original[at] { at = at + 1 }
-        _ = @fmt(&io, "erf FAIL {}: differs from byte {}\n", what, at)
+        io::print_fmt{ &io, text = @fmt("erf FAIL {}: differs from byte {}\n", what, at) }
     }
 }

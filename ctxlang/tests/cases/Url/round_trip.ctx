@@ -15,7 +15,7 @@ fn show { mut io: Io, text: []u8 } {
     let mut heap = arena::new{ buf = mem[..] }
     let u = try! url::parse{ text }
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-    try! @fmt(&b, "{}", u)
+    try! utf8::push_fmt{ &b, text = @fmt("{}", url::push_url{ u, _ }) }
     let written = utf8::view{ b }.bytes
     let v = try! url::parse{ text = written }
     let parts_same = slice::eq_bytes{ a = u.scheme, b = v.scheme } and same{ a = u.user, b = v.user }
@@ -23,8 +23,8 @@ fn show { mut io: Io, text: []u8 } {
         and u.port == v.port and same{ a = u.authority, b = v.authority } and slice::eq_bytes{ a = u.path, b = v.path }
         and same{ a = u.query, b = v.query } and same{ a = u.fragment, b = v.fragment } and slice::eq_bytes{ a = u.target, b = v.target }
     let mut t = utf8::builder{ realloc = arena::alloc, &heap }
-    try! @fmt(&t, "GET {} HTTP/1.1", url::push_target{ u, _ })
-    _ = @fmt(&io, "{} -> {} (same text {}, same parts {}) {}\n", text, written, slice::eq_bytes{ a = written, b = text }, parts_same, utf8::view{ b = t })
+    try! utf8::push_fmt{ b = &t, text = @fmt("GET {} HTTP/1.1", url::push_target{ u, _ }) }
+    io::print_fmt{ &io, text = @fmt("{} -> {} (same text {}, same parts {}) {}\n", text, written, slice::eq_bytes{ a = written, b = text }, parts_same, utf8::view{ b = t }.bytes) }
 }
 
 fn main { mut io: Io } {
@@ -47,7 +47,7 @@ fn main { mut io: Io } {
     let mut mem: [256]u8
     let mut heap = arena::new{ buf = mem[..] }
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-    try! @fmt(&b, "{} and {}", built, url::push_target{ u = built, _ })
+    try! utf8::push_fmt{ &b, text = @fmt("{} and {}", url::push_url{ u = built, _ }, url::push_target{ u = built, _ }) }
     io::println{ &io, s = utf8::view{ b } }
 }
 

@@ -2,7 +2,7 @@
 // struct over 32 bytes, which another argument points into, is a copy, as in a direct
 // call. Through a name, a function value, and a bind of one.
 
-use std::Io
+use std::{Io, io}
 
 struct Big { a: i64, b: i64, c: i64, d: i64, e: i64 }
 
@@ -18,18 +18,18 @@ fn inspect_io { mut io: Io, b: Big, p: *mut i64 } -> i64 {
 
 fn main { mut io: Io } {
     let mut big = Big{ a = 1, b = 2, c = 3, d = 4, e = 5 }
-    _ = @fmt(&io, "{} ", inspect{ b = big, p = &big.a })
+    io::print_fmt{ &io, text = @fmt("{} ", inspect{ b = big, p = &big.a }) }
     big.a = 1
     let f: fn{ mut b: Big, p: *mut i64 } -> i64 = inspect
-    _ = @fmt(&io, "{} ", f{ b = &big, p = &big.a })
+    io::print_fmt{ &io, text = @fmt("{} ", f{ b = &big, p = &big.a }) }
     big.a = 1
     let v: fn{ b: Big, p: *mut i64 } -> i64 = inspect
     let w: fn{ mut b: Big, p: *mut i64 } -> i64 = v
-    _ = @fmt(&io, "{} ", w{ b = &big, p = &big.a })
+    io::print_fmt{ &io, text = @fmt("{} ", w{ b = &big, p = &big.a }) }
     big.a = 1
     let k: fn{ mut io: Io, b: Big, p: *mut i64 } -> i64 = inspect_io
     let kb: &fn{ mut b: Big, p: *mut i64 } -> i64 = k{ &io, _ }
-    _ = @fmt(&io, "{} {}\n", kb{ b = &big, p = &big.a }, big.a)
+    io::print_fmt{ &io, text = @fmt("{} {}\n", kb{ b = &big, p = &big.a }, big.a) }
 }
 
 //# stdout:

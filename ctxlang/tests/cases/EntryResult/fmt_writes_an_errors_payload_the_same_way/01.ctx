@@ -1,5 +1,5 @@
-// In any @fmt, to any sink: the parts' writers' errors join the @fmt's set, so this
-// match lists all of them.
+// In any @fmt, to any sink, an error's payload is written as derived text (§13, Formatting,
+// rule 11), while a value outside an error needs a writer named at its hole (rule 7).
 
 use std::{Io, Mem, alloc, arena, io, mem, utf8}
 
@@ -19,11 +19,11 @@ fn main { mut io: Io, mut mem: Mem } -> i32 {
     match go{} {
         ok => {}
         err{ error } => {
-            match @fmt(&b, "got {}", error) {
+            match utf8::push_fmt{ &b, text = @fmt("got {}", error) } {
                 ok => {}
                 alloc::out_of_memory => { return 2 }
             }
-            _ = @fmt(&io, "{}\n", error)
+            io::print_fmt{ &io, text = @fmt("{}\n", error) }
         }
     }
     io::println{ &io, s = utf8::view{ b } }

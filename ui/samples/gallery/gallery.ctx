@@ -112,7 +112,7 @@ namespace gallery {
         let t = ui.theme
         let row = ui::begin_row{ &ui, opts = ui::Opts{ id = "footer", box = ui::Box{ width = ui::GROW, .. }, .. } }
         ui::add_spacer{ &ui }
-        _ = @fmt(&ui, "{} elements, {} shapes, {} dropped, {} problems", g.stats.elements, g.stats.shapes, g.stats.dropped, g.stats.problems)
+        ui::write_fmt{ &ui, text = @fmt("{} elements, {} shapes, {} dropped, {} problems", g.stats.elements, g.stats.shapes, g.stats.dropped, g.stats.problems) }
         let text = ui::take_text{ &ui }
         ui::add_text{ &ui, text, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.86, .. }, box = ui::Box{ .. } }
         ui::end{ &ui, scope = row }

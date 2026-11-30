@@ -6,7 +6,7 @@
 // and 16 high. Below the scenes are checks of single rules, of trees the solver must survive, and
 // of rules that hold for any tree, tried on trees made from a seed.
 
-use std::{Fs, Io, Mem, Test, alloc, arena, math as libm, slice}
+use std::{Fs, Io, Mem, Test, alloc, arena, math as libm, slice, io}
 
 const CLEAR: ui::Color = ui::Color{ a = 0, .. }
 
@@ -512,7 +512,7 @@ fn record_scene { mut io: Io, mut t: Test, mut sink: ui_rec::Sink, mut ui: ui::U
     ui::end_frame{ &ui }
     // a flow scene's frame is clean
     @expect(&t, is_clean{ ui })
-    if not is_clean{ ui } { _ = @fmt(&io, "  the scene: {}\n", title) }
+    if not is_clean{ ui } { io::print_fmt{ &io, text = @fmt("  the scene: {}\n", title) } }
     try write_frame{ &sink, ui, name = title }
 }
 
@@ -1163,7 +1163,7 @@ struct Faults {
 // Counts a broken rule and says where the first few were.
 fn note_fault { mut io: Io, mut count: u32, seed: u32, at: usize, what: []u8 } {
     count = count + 1
-    if count <= 3 { _ = @fmt(&io, "  seed {} element {}: {}\n", seed, at, what) }
+    if count <= 3 { io::print_fmt{ &io, text = @fmt("  seed {} element {}: {}\n", seed, at, what) } }
 }
 
 // The rules below are checked in whole pixels and exactly: the layout is integer arithmetic, so

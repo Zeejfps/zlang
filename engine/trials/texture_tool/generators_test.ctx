@@ -2,7 +2,7 @@
 // (the step across the wrap edge is no bigger than steps inside), and the blue noise flat in
 // histogram and low in low frequencies.
 
-use std::{Io, Mem, Test, alloc, heap, math as libm}
+use std::{Io, Mem, Test, alloc, heap, math as libm, io}
 
 namespace generators_test {
     fn paint_small(S) { realloc: alloc::Fn(S), mut heap: S, r: tool::Recipe, size: u32 } -> !gen::Canvas {
@@ -47,13 +47,13 @@ namespace generators_test {
             for v in c.color.data { if not (v >= 0.0 and v <= 1.0) { bad = bad + 1 } }
             for v in c.orm.data { if not (v >= 0.0 and v <= 1.0) { bad = bad + 1 } }
             for v in normal.data { if not (v >= -1.0 and v <= 1.0) { bad = bad + 1 } }
-            if bad != 0 { try @fmt(&io, "{}: {} values out of range or NaN\n", r.name, bad) }
+            if bad != 0 { io::print_fmt{ &io, text = @fmt("{}: {} values out of range or NaN\n", r.name, bad) } }
             @expect(&t, bad == 0)
             for ch in 0..4 {
                 let img = if ch < 3 { c.color } else { c.orm }
                 let s = measure_steps{ img, ch = if ch < 3 { ch } else { gen::HEIGHT } }
                 // A seam would make the edge's mean step several times the inside's.
-                if s.edge > s.inside * 1.6 + 0.002 { try @fmt(&io, "{} channel {}: edge step {} vs inside {}\n", r.name, ch, s.edge, s.inside) }
+                if s.edge > s.inside * 1.6 + 0.002 { io::print_fmt{ &io, text = @fmt("{} channel {}: edge step {} vs inside {}\n", r.name, ch, s.edge, s.inside) } }
                 @expect(&t, s.edge <= s.inside * 1.6 + 0.002)
             }
             texture::free_image(heap::Heap){ realloc, heap = &h, image = normal }
@@ -88,8 +88,8 @@ namespace generators_test {
 
     // `metal_slack`: the levels metallic may be off by (BC7 rounding).
     fn check_orm { mut t: Test, mut io: Io, name: []u8, stage: []u8, s: OrmStats, metal_slack: u8 } -> ! {
-        try @fmt(&io, "{} {}: ao mean {:.3} min {} max {}, rough {}..{}, metal max {}, height {}..{}\n",
-            name, stage, s.ao_mean, s.ao_min, s.ao_max, s.rough_min, s.rough_max, s.metal_max, s.height_min, s.height_max)
+        io::print_fmt{ &io, text = @fmt("{} {}: ao mean {:.3} min {} max {}, rough {}..{}, metal max {}, height {}..{}\n",
+            name, stage, s.ao_mean, s.ao_min, s.ao_max, s.rough_min, s.rough_max, s.metal_max, s.height_min, s.height_max) }
         // Occlusion: mostly open (1.0 on open surfaces), darker somewhere (it comes from the height).
         @expect(&t, s.ao_mean > 0.6)
         @expect(&t, s.ao_max >= 250)
@@ -169,7 +169,7 @@ namespace generators_test {
                 white_var = white_var + sw * sw
             }
         }
-        try @fmt(&io, "blurred variance: blue {:.1}, white {:.1}\n", blue_var / @as(f64, n * n), white_var / @as(f64, n * n))
+        io::print_fmt{ &io, text = @fmt("blurred variance: blue {:.1}, white {:.1}\n", blue_var / @as(f64, n * n), white_var / @as(f64, n * n)) }
         @expect(&t, blue_var * 4.0 < white_var)
     }
 }

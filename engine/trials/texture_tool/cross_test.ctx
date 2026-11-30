@@ -13,13 +13,13 @@
 //   covers its layout.
 // Then our encoders on the same pattern, against Basis's quality on it.
 
-use std::{Fs, Io, Mem, Test, alloc, fs, heap, math as libm, test, utf8}
+use std::{Fs, Io, Mem, Test, alloc, fs, heap, math as libm, test, utf8, io}
 
 namespace cross_test {
     fn read_file(S) { mut fs: Fs, realloc: alloc::Fn(S), mut heap: S, dir: []u8, name: []u8 } -> ![]mut u8 {
         let mut b = utf8::builder(S){ realloc, heap = &heap }
         defer utf8::free(S){ &b }
-        try @fmt(&b, "{}/testdata/{}", dir, name)
+        try utf8::push_fmt{ &b, text = @fmt("{}/testdata/{}", dir, name) }
         return fs::read_all(S){ &fs, &heap, realloc, path = utf8::view(S){ b }.bytes }
     }
 
@@ -79,9 +79,9 @@ namespace cross_test {
         let d4 = try bcn::decode_image(heap::Heap){ realloc, heap = &h, codec = bcn::Codec::bc4, blocks = bc4, width = 64, height = 64 }
         let c7 = compare{ a = d7, b = rgba, channels = 4, mask = 15 }
         let c4 = compare{ a = d4, b = r, channels = 1, mask = 1 }
-        try @fmt(&io, "Basis BC7 modes 0..7: {} {} {} {} {} {} {} {}\n", modes[0], modes[1], modes[2], modes[3], modes[4], modes[5], modes[6], modes[7])
-        try @fmt(&io, "BC7: {} of 4096 pixels exact, most off {}, {:.2} dB\n", c7.exact, c7.most, c7.psnr)
-        try @fmt(&io, "BC4: {} of 4096 exact, most off {}, {:.2} dB\n", c4.exact, c4.most, c4.psnr)
+        io::print_fmt{ &io, text = @fmt("Basis BC7 modes 0..7: {} {} {} {} {} {} {} {}\n", modes[0], modes[1], modes[2], modes[3], modes[4], modes[5], modes[6], modes[7]) }
+        io::print_fmt{ &io, text = @fmt("BC7: {} of 4096 pixels exact, most off {}, {:.2} dB\n", c7.exact, c7.most, c7.psnr) }
+        io::print_fmt{ &io, text = @fmt("BC4: {} of 4096 exact, most off {}, {:.2} dB\n", c4.exact, c4.most, c4.psnr) }
         @expect(&t, modes[8] == 0)
         @expect(&t, modes[3] > 0)
         @expect(&t, c7.psnr > 50.0)
@@ -111,8 +111,8 @@ namespace cross_test {
         let d4b = try bcn::decode_image(heap::Heap){ realloc, heap = &h, codec = bcn::Codec::bc4, blocks = bc4b, width = 64, height = 64 }
         let theirs4 = bcn::measure_psnr{ a = img.data, b = d4b, mask = 1 }
         let modes = count_modes{ blocks = bc7 }
-        try @fmt(&io, "pattern (with a quadrant of per-pixel RGB noise): ours BC7 {:.2} dB (modes 4/5/6: {} {} {}), Basis UASTC {:.2} dB; ours BC4 {:.2} dB, Basis BC4 {:.2} dB\n",
-            ours7, modes[4], modes[5], modes[6], theirs7, ours4, theirs4)
+        io::print_fmt{ &io, text = @fmt("pattern (with a quadrant of per-pixel RGB noise): ours BC7 {:.2} dB (modes 4/5/6: {} {} {}), Basis UASTC {:.2} dB; ours BC4 {:.2} dB, Basis BC4 {:.2} dB\n",
+            ours7, modes[4], modes[5], modes[6], theirs7, ours4, theirs4) }
         @expect(&t, ours7 >= theirs7 - 0.5)
         @expect(&t, ours4 >= theirs4)
         // Every mode we write decodes as ours: modes 4, 5 and 6 only.

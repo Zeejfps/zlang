@@ -7,7 +7,7 @@
 // (game::MeshDef): terrain::build_def_mesh's one merged mesh isn't used, an emissive part needs
 // its own instance (Instance.emissive is per instance).
 
-use std::{Clock, Fs, Io, alloc, clock, heap, list, math as libm}
+use std::{Clock, Fs, Io, alloc, clock, heap, list, math as libm, io}
 
 namespace view {
     // A mesh record's uploaded meshes: the lit mesh (parts with emissive 0, or a model's nodes
@@ -67,8 +67,8 @@ namespace view {
         }
         a.report.total_ms = elapsed_ms{ &clock, since = t0 }
         let p = a.report
-        _ = @fmt(&io, "view: models: {} of {} loaded, {} triangles; {} materials ({} missing), {} textures; load {:.1} ms (GLB {:.1}, meshes {:.1}, textures {:.1})\n",
-            p.models, p.model_records, p.triangles, p.materials, p.missing_materials, p.textures, p.total_ms, p.glb_ms, p.build_ms, p.texture_ms)
+        io::print_fmt{ &io, text = @fmt("view: models: {} of {} loaded, {} triangles; {} materials ({} missing), {} textures; load {:.1} ms (GLB {:.1}, meshes {:.1}, textures {:.1})\n",
+            p.models, p.model_records, p.triangles, p.materials, p.missing_materials, p.textures, p.total_ms, p.glb_ms, p.build_ms, p.texture_ms) }
         return a
     }
 

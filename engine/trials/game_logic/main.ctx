@@ -24,11 +24,10 @@ fn main { mut io: Io, mut mem: Mem, mut fs: Fs, args: Args } -> !i32 {
     defer data::release_arena{ &mem, a = &scratch }
     // Errors name records by bytes in the arenas: write one before they are released.
     run_trial{ &io, &fs, &h, &recs, &scratch, root, content } iferr err{ error } {
-        let mut e = io::to_stderr{ &io }
-        _ = @fmt(&e, "FAIL: {}\n", error)
+        io::eprint_fmt{ &io, text = @fmt("FAIL: {}\n", error) }
         return 1
     }
-    _ = @fmt(&io, "game_logic: both routes complete\n")
+    io::print_fmt{ &io, text = @fmt("game_logic: both routes complete\n") }
     return 0
 }
 
@@ -39,8 +38,8 @@ fn run_trial { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena
     }
     let mut a = try game::load_world{ &fs, heap = &h, recs = &recs, content_dir = content, ground = trial::measure_flat_ground }
     defer game::free_world{ world = &a }
-    _ = @fmt(&io, "loaded: {} records, {} entities, {} volumes\n", data::count_records{ set = a.records },
-        data::count_rows{ table = a.now.instances }, data::count_rows{ table = a.now.volumes })
+    io::print_fmt{ &io, text = @fmt("loaded: {} records, {} entities, {} volumes\n", data::count_records{ set = a.records },
+        data::count_rows{ table = a.now.instances }, data::count_rows{ table = a.now.volumes }) }
     try play_route_a{ &io, &fs, world = &a, &scratch, &recs, out_dir }
 
     let mut b = try game::load_world{ &fs, heap = &h, recs = &recs, content_dir = content, ground = trial::measure_flat_ground }
@@ -101,7 +100,7 @@ fn play_route_a { mut io: Io, mut fs: Fs, mut world: game::World, mut scratch: a
     try trial::expect{ ok = not data::has_row{ table = world.now.dormant, id = watch.sentinel }, what = "A: the sentinel woke" }
     try trial::expect{ ok = watch.woke_on_entry, what = "A: the sentinel woke on the tick the player entered the trigger" }
     try trial::expect{ ok = try count_lights{ world, &scratch } == lights_asleep + 1, what = "A: the awake sentinel's light is on" }
-    _ = @fmt(&io, "  sentinel woke at tick {}, on entering the trigger\n", watch.woke_tick)
+    io::print_fmt{ &io, text = @fmt("  sentinel woke at tick {}, on entering the trigger\n", watch.woke_tick) }
     // Out of the trigger and back in: it stays awake (one way).
     try trial::walk_to{ &world, &watch, target = trial::make_spot{ cx = -1, cy = 0, x = 47.0, y = 45.9 }, run = false }
 
@@ -120,7 +119,7 @@ fn play_route_a { mut io: Io, mut fs: Fs, mut world: game::World, mut scratch: a
     let report = try game::load_state{ &world, &fs, path = mid_path, scratch = &scratch }
     try trial::expect{ ok = report.dropped == 0 and report.unused == 0, what = "A: a fresh save loads whole" }
     try trial::expect{ ok = game::equal_states{ a = snapshot, b = world.now }, what = "A: the reloaded world equals the saved one" }
-    _ = @fmt(&io, "  saved {} lines -> {}; reloaded: equal\n", mid_lines, mid_path)
+    io::print_fmt{ &io, text = @fmt("  saved {} lines -> {}; reloaded: equal\n", mid_lines, mid_path) }
 
     // Back to Mara; the sentinel follows.
     try trial::walk_to{ &world, &watch, target = trial::make_spot{ cx = -1, cy = 0, x = 66.0, y = 44.0 }, run = false }
@@ -131,7 +130,7 @@ fn play_route_a { mut io: Io, mut fs: Fs, mut world: game::World, mut scratch: a
     let orb_gap = world::delta_pos{ a = orb.pos, b = try trial::find_player_pos{ world } }
     let orb_flat = libm::sqrtf{ x = orb_gap.x * orb_gap.x + orb_gap.y * orb_gap.y }
     try trial::expect{ ok = orb_flat > 2.5 and orb_flat < 3.5 and orb_gap.z > 1.9, what = "A: the sentinel hovers about 3 m from the player, over head height" }
-    _ = @fmt(&io, "  sentinel followed: {} m away, {} m up\n", orb_flat, orb_gap.z)
+    io::print_fmt{ &io, text = @fmt("  sentinel followed: {} m away, {} m up\n", orb_flat, orb_gap.z) }
 
     try trial::interact_with{ &world, &watch, id = mara }
     try trial::expect{ ok = trial::find_talk_node_name{ world } == "returned", what = "A: Mara greets the lantern's return at stage 20" }
@@ -151,8 +150,8 @@ fn play_route_a { mut io: Io, mut fs: Fs, mut world: game::World, mut scratch: a
     let dump_path = try join_path{ heap = &recs, a = out_dir, b = "dump.txt" }
     let lines = try game::save_state{ world, &fs, path = final_path, scratch = &scratch }
     let dump_lines = try game::dump_world{ world, &fs, path = dump_path, scratch = &scratch }
-    _ = @fmt(&io, "route A complete at tick {}: final delta {} lines -> {}; dump {} lines -> {}\n",
-        game::find_tick{ world }, lines, final_path, dump_lines, dump_path)
+    io::print_fmt{ &io, text = @fmt("route A complete at tick {}: final delta {} lines -> {}; dump {} lines -> {}\n",
+        game::find_tick{ world }, lines, final_path, dump_lines, dump_path) }
 }
 
 fn play_route_b { mut io: Io, mut world: game::World, mut scratch: arena::Arena } -> ! {
@@ -176,7 +175,7 @@ fn play_route_b { mut io: Io, mut world: game::World, mut scratch: arena::Arena 
     try trial::expect{ ok = trial::find_stage{ world, quest } == 30, what = "B: the quest completes from stage 0" }
     try trial::expect{ ok = try trial::count_held_named{ world, name = "item_lantern" } == 0, what = "B: the lantern is gone" }
     try trial::expect{ ok = try trial::count_held_named{ world, name = "item_coin" } == 5, what = "B: Mara gave 5 coins" }
-    _ = @fmt(&io, "route B complete at tick {}: stage 30 from stage 0, 5 coins\n", game::find_tick{ world })
+    io::print_fmt{ &io, text = @fmt("route B complete at tick {}: stage 30 from stage 0, 5 coins\n", game::find_tick{ world }) }
 }
 
 // ---- HUD checks and the log
@@ -184,18 +183,18 @@ fn play_route_b { mut io: Io, mut world: game::World, mut scratch: arena::Arena 
 fn log_hud { mut io: Io, world: game::World, mut scratch: arena::Arena, what: []u8 } -> ! {
     let mark = arena::mark{ heap = scratch }
     let hud = try game::describe_hud{ world, heap = &scratch }
-    _ = @fmt(&io, "[{}] tick {} | {} | quest: {} / {}", what, game::find_tick{ world }, hud.location, hud.quest_title, hud.objective)
-    if hud.prompt.len > 0 { _ = @fmt(&io, " | {}", hud.prompt) }
-    if hud.toast.len > 0 { _ = @fmt(&io, " | toast: {}", hud.toast) }
-    _ = @fmt(&io, "\n")
+    io::print_fmt{ &io, text = @fmt("[{}] tick {} | {} | quest: {} / {}", what, game::find_tick{ world }, hud.location, hud.quest_title, hud.objective) }
+    if hud.prompt.len > 0 { io::print_fmt{ &io, text = @fmt(" | {}", hud.prompt) } }
+    if hud.toast.len > 0 { io::print_fmt{ &io, text = @fmt(" | toast: {}", hud.toast) } }
+    io::print_fmt{ &io, text = @fmt("\n") }
     if hud.talking {
-        _ = @fmt(&io, "    {}: {}\n", hud.speaker, hud.line)
-        for c in hud.choices { _ = @fmt(&io, "      {}\n", c) }
+        io::print_fmt{ &io, text = @fmt("    {}: {}\n", hud.speaker, hud.line) }
+        for c in hud.choices { io::print_fmt{ &io, text = @fmt("      {}\n", c) } }
     }
     if hud.inventory.len > 0 {
-        _ = @fmt(&io, "    inventory:")
-        for line in hud.inventory { _ = @fmt(&io, " [{}]", line) }
-        _ = @fmt(&io, "\n")
+        io::print_fmt{ &io, text = @fmt("    inventory:") }
+        for line in hud.inventory { io::print_fmt{ &io, text = @fmt(" [{}]", line) } }
+        io::print_fmt{ &io, text = @fmt("\n") }
     }
     arena::restore{ heap = &scratch, to = mark }
 }
@@ -226,7 +225,7 @@ fn count_lights { world: game::World, mut scratch: arena::Arena } -> !usize {
 
 fn join_path { heap: *mut arena::Arena, a: []u8, b: []u8 } -> ![]u8 {
     let mut out = utf8::builder{ realloc = arena::alloc, heap }
-    try @fmt(&out, "{}/{}", a, b)
+    try utf8::push_fmt{ b = &out, text = @fmt("{}/{}", a, b) }
     let bytes = try list::take{ list = &out.bytes }
     return bytes
 }

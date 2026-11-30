@@ -253,8 +253,8 @@ fn formats_numbers_hex_and_colours { mut t: Test } {
 fn writes_numbers_and_specs_through_the_sink { mut t: Test } {
     let mut store: [256]u8
     let mut sink = ui_rec::make_sink{ bytes = store[..] }
-    _ = @fmt(&sink, "{} {} {} {} |{:.2}|{}|{}", ui_rec::write_number{ v = 10.0, _ }, ui_rec::write_number{ v = 0.5, _ }, ui_rec::write_number{ v = -3.25, _ },
-        ui_rec::write_number{ v = 100.0, _ }, 37.5, ui_rec::write_hex{ n = 255, digits = 4, _ }, ui_rec::write_color{ color = ui::Color{ r = 1, g = 2, b = 3, a = 4 }, _ })
+    ui_rec::write_fmt{ &sink, text = @fmt("{} {} {} {} |{:.2}|{}|{}", ui_rec::write_number{ v = 10.0, _ }, ui_rec::write_number{ v = 0.5, _ }, ui_rec::write_number{ v = -3.25, _ },
+        ui_rec::write_number{ v = 100.0, _ }, 37.5, ui_rec::write_hex{ n = 255, digits = 4, _ }, ui_rec::write_color{ color = ui::Color{ r = 1, g = 2, b = 3, a = 4 }, _ }) }
     // the sink writes numbers fixed-point
     @expect(&t, slice::eq_bytes{ a = ui_rec::get_text{ sink }, b = "10 0.5 -3.25 100 |37.50|00FF|01020304" })
 
@@ -262,25 +262,25 @@ fn writes_numbers_and_specs_through_the_sink { mut t: Test } {
     let big: u32 = 4000000000
     let small: u8 = 7
     let neg: i32 = -12
-    _ = @fmt(&sink, "{} {} {} {}", big, small, neg, true)
+    ui_rec::write_fmt{ &sink, text = @fmt("{} {} {} {}", big, small, neg, true) }
     // the sink writes integers and booleans
     @expect(&t, slice::eq_bytes{ a = ui_rec::get_text{ sink }, b = "4000000000 7 -12 true" })
 
     ui_rec::reset_sink{ &sink }
     let ratio: f64 = 0.125
-    _ = @fmt(&sink, "{:>5}|{:<4}|{:06}|{:x}|{:08.3}|{:.3}|{:^7}|", big, small, neg, 255, 3.14159, ratio, "mid")
+    ui_rec::write_fmt{ &sink, text = @fmt("{:>5}|{:<4}|{:06}|{:x}|{:08.3}|{:.3}|{:^7}|", big, small, neg, 255, 3.14159, ratio, "mid") }
     // the sink writes every kind of spec: widths, alignment, zeros, a base, a precision on f32 and f64, text
     @expect(&t, slice::eq_bytes{ a = ui_rec::get_text{ sink }, b = "4000000000|7   |-00012|ff|0003.142|0.125|  mid  |" })
 
     ui_rec::reset_sink{ &sink }
-    _ = ui_rec::write_quoted{ &sink, s = "a\"b\\c\nd\x01" }
+    ui_rec::write_fmt{ &sink, text = ui_rec::write_quoted{ s = "a\"b\\c\nd\x01", _ } }
     // quoted text escapes quotes, backslashes and control bytes
     @expect(&t, slice::eq_bytes{ a = ui_rec::get_text{ sink }, b = "\"a\\\"b\\\\c\\nd\\x01\"" })
 
     // A sink that is too small counts what it lost.
     let mut tiny: [4]u8
     let mut cut = ui_rec::make_sink{ bytes = tiny[..] }
-    _ = @fmt(&cut, "abcdefg")
+    ui_rec::write_fmt{ sink = &cut, text = @fmt("abcdefg") }
     // a full sink counts the bytes it lost
     @expect(&t, cut.len == 4 and cut.lost == 3)
 }

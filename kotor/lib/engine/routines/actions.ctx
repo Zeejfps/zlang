@@ -1,7 +1,7 @@
 // Routines that queue actions on OBJECT_SELF (docs/re/actions.md 2) and the ones that act at
 // once on an object's queue, facing or animation.
 
-use std::list
+use std::{list, io}
 
 namespace rt_act {
     fn run { mut w: world::World, mut vm: nwvm::Vm, routine: u16, argc: u8 } -> !bool {
@@ -340,9 +340,9 @@ namespace rt_act {
             let mode = if c.in_combat { "d20" } else { "take-20" }
             let verdict = if check.success { "unlocked" } else { "failed" }
             world::prefix{ &w }
-            _ = @fmt(&w.io, "security: {} on {} ({}): ranks {} key-ability {} feat {} spike {} + {} {} = {} against DC {}: {}\n", me.tag, t.tag, t.id, f.c.skills[@as(usize, sk)],
+            io::print_fmt{ io = &w.io, text = @fmt("security: {} on {} ({}): ranks {} key-ability {} feat {} spike {} + {} {} = {} against DC {}: {}\n", me.tag, t.tag, t.id, f.c.skills[@as(usize, sk)],
                 f.c.stats.abil_mod[@as(usize, w.rules.skills[@as(usize, sk)].key_ability)], rules::skill_feat_bonus{ c = &f.c, skill = sk }, spike_bonus,
-                mode, check.roll, check.total, check.dc, verdict)
+                mode, check.roll, check.total, check.dc, verdict) }
         }
         doors::say_roll{ &w, me, target = t, check, in_combat = c.in_combat }
         if not check.success { return false }
@@ -389,7 +389,7 @@ namespace rt_act {
             _ = actions::add{ &w, id = me, action = a, force = false }
         } else if w.log.actions {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "ActionUseSkill {} on {}: not implemented\n", skill, target)
+            io::print_fmt{ io = &w.io, text = @fmt("ActionUseSkill {} on {}: not implemented\n", skill, target) }
         }
     }
 
@@ -450,7 +450,7 @@ namespace rt_act {
         if not found and t.hp >= t.hp_max {
             if w.log.actions {
                 world::prefix{ &w }
-                _ = @fmt(&w.io, "heal {} on {}: nothing to treat\n", id, target)
+                io::print_fmt{ io = &w.io, text = @fmt("heal {} on {}: nothing to treat\n", id, target) }
             }
             return actions::Status::failed
         }
@@ -482,7 +482,7 @@ namespace rt_act {
         _ = fight::apply{ &w, target, e = v }
         if w.log.actions {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "heal {} on {} with {}: roll {} total {} against DC {} (cure {}), healed {}\n", id, target, item, check.roll, check.total, dc, found and check.success, check.total)
+            io::print_fmt{ io = &w.io, text = @fmt("heal {} on {} with {}: roll {} total {} against DC {} (cure {}), healed {}\n", id, target, item, check.roll, check.total, dc, found and check.success, check.total) }
         }
         return actions::Status::done
     }

@@ -1,4 +1,4 @@
-use std::{Fs, Io, Mem, Proc, Test, alloc, arena, fs, mem, proc, test, utf8}
+use std::{Fs, Io, Mem, Proc, Test, alloc, arena, fs, mem, proc, test, utf8, io}
 
 // A test of what only some machines have, a game's install: the run names its directory
 // after `--`, and without one the test is skipped.
@@ -9,7 +9,7 @@ fn the_install_has_its_key_file { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
     let pages = mem::pages{ &mem, size = 65536 } ifnull { return alloc::out_of_memory }
     let mut heap = arena::new{ buf = pages }
     let mut path = utf8::builder{ realloc = arena::alloc, &heap }
-    try @fmt(&path, "{}/chitin.key", args[0])
+    try utf8::push_fmt{ b = &path, text = @fmt("{}/chitin.key", args[0]) }
     let key: []u8 = try fs::read_all{ &fs, &heap, realloc = arena::alloc, path = utf8::view{ b = path }.bytes }
     @require(&t, key.len >= 8)
     @expect(&t, key[..8] == "KEY V1  ")
@@ -20,7 +20,7 @@ fn needs_no_install { mut t: Test } { @expect(&t, 1 + 1 == 2) }
 
 #test
 fn shows_its_arguments { mut t: Test, mut io: Io } {
-    for a at i in test::args{ &t } { _ = @fmt(&io, "argument {}: `{}`\n", i, a) }
+    for a at i in test::args{ &t } { io::print_fmt{ &io, text = @fmt("argument {}: `{}`\n", i, a) } }
     @expect(&t, test::args{ &t }.len == 0)
 }
 

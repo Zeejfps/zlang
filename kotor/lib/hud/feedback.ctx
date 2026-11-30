@@ -51,7 +51,7 @@ namespace hud {
         let mut k: usize = 0
         while k < 8 {
             list::clear{ list = &text.bytes }
-            @fmt(&text, "{} : {}", world::string_by_strref{ w = &w, strref = MENU_TIPS[k] }, MENU_KEYS[k]) iferr { continue }
+            utf8::push_fmt{ b = &text, text = @fmt("{} : {}", world::string_by_strref{ w = &w, strref = MENU_TIPS[k] }, MENU_KEYS[k]) } iferr { continue }
             gui::set_tooltip{ &g, panel = h.panel, tag = tags[k], text = utf8::view{ b = text }.bytes } iferr {}
             k = k + 1
         }
@@ -71,10 +71,10 @@ namespace hud {
     fn set_member_tooltip { mut h: Hud, mut g: gui::Gui, mut w: world::World, mut text: utf8::Builder(heap::Heap), n: usize, id: u32, v: Vitality, f: Force, level: i32 } {
         let mut buf: [24]u8
         list::clear{ list = &text.bytes }
-        @fmt(&text, "{}\n{}: {}/{}\n{}: {}/{}\n{}: {}", name_of{ w = &w, id },
+        utf8::push_fmt{ b = &text, text = @fmt("{}\n{}: {}/{}\n{}: {}/{}\n{}: {}", name_of{ w = &w, id },
             world::string_by_strref{ w = &w, strref = 1061 }, v.hp, v.hp_max,
             world::string_by_strref{ w = &w, strref = 1060 }, f.fp, f.fp_max,
-            world::string_by_strref{ w = &w, strref = 32154 }, level) iferr { return }
+            world::string_by_strref{ w = &w, strref = 32154 }, level) } iferr { return }
         gui::set_tooltip{ &g, panel = h.panel, tag = tag_n{ into = buf[..], prefix = "BTN_CHAR", n = n + 1 }, text = utf8::view{ b = text }.bytes } iferr {}
     }
 }

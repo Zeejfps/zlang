@@ -7,7 +7,7 @@
 // `NONE` (0) is "no ID". The text form is `#` and lowercase hex without leading zeros:
 // `#1001`, `#8000000000000002`. `parse_id` also takes uppercase digits and leading zeros.
 
-use std::{Io, io, utf8}
+use std::{utf8, fmt}
 
 namespace data {
     type Id = distinct u64
@@ -73,23 +73,10 @@ namespace data {
         }
     }
 
-    // IDs print as their text form wherever @fmt writes one: to standard output, standard error,
-    // a utf8::Builder, and in an error's payload.
-    #write
-    fn write_id_to_builder(S) { mut b: utf8::Builder(S), id: Id } -> ! {
+    // An ID's text form, a writer for any @fmt (ctxlang spec §13, Formatting):
+    // `io::print_fmt{ &io, text = @fmt("spawned {}", data::write_id{ id, _ }) }`.
+    fn write_id(E: error) { put: fmt::Put(E), id: Id } -> E! {
         let mut buf: [ID_TEXT_MOST]u8
-        return utf8::push_bytes{ &b, s = format_id{ id, into = buf[..] } }
-    }
-
-    #write
-    fn write_id_to_io { mut io: Io, id: Id } {
-        let mut buf: [ID_TEXT_MOST]u8
-        io::write_bytes{ &io, b = format_id{ id, into = buf[..] } }
-    }
-
-    #write
-    fn write_id_to_stderr { mut e: io::Stderr, id: Id } {
-        let mut buf: [ID_TEXT_MOST]u8
-        io::ewrite_bytes{ &e, b = format_id{ id, into = buf[..] } }
+        return put{ bytes = format_id{ id, into = buf[..] } }
     }
 }

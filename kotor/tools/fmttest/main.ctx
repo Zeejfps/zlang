@@ -28,7 +28,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
     arena::reset{ heap = &scratch }
     check_real_tables{ &io, &fs, &t, &h, &scratch, game }
     let left = heap::count_live{ mem }.bytes -% start.bytes
-    _ = @fmt(&io, "fmttest: {} checks, {} failed; heap {} bytes live\n", t.run, t.failed, left)
+    io::print_fmt{ &io, text = @fmt("fmttest: {} checks, {} failed; heap {} bytes live\n", t.run, t.failed, left) }
     io::flush{ &io }
     return if t.failed == 0 and left == 0 { 0 } else { 1 }
 }
@@ -37,7 +37,7 @@ fn expect { mut io: Io, mut t: Tally, ok: bool, what: strlit } {
     t.run = t.run + 1
     if not ok {
         t.failed = t.failed + 1
-        _ = @fmt(&io, "FAIL: {}\n", what)
+        io::print_fmt{ &io, text = @fmt("FAIL: {}\n", what) }
     }
 }
 
@@ -50,7 +50,7 @@ fn check_vis { mut io: Io, mut t: Tally, mut scratch: arena::Arena } {
     // As in end_m01aa: room 10 lists 04a, 04a does not list 10; room 09 has no entry, room 11 is nowhere.
     let src = "m01aa_04a 1\r\n  m01aa_05a\r\nM01aa_10 2\r\n  M01aa_04a\r\n  m01aa_09\r\n"
     let v = vis::parse{ data = src, realloc = arena::alloc, heap = &scratch } iferr err{ error } {
-        _ = @fmt(&io, "FAIL: vis parse: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("FAIL: vis parse: {}\n", error) }
         t.failed = t.failed + 1
         return
     }
@@ -77,12 +77,12 @@ fn check_gff_builder { mut io: Io, mut t: Tally, mut scratch: arena::Arena } {
     let sub = gffw::put_struct{ &b, owner = root, label = "Combat", id = 51882 } iferr { return }
     _ = gffw::add_value{ &b, owner = sub, label = "Round", value = gff::Value::dword64{ v = 18446744073709551615 } } iferr { return }
     let bytes = gffw::finish{ &b, layout = gffw::ENGINE } iferr err{ error } {
-        _ = @fmt(&io, "FAIL: gffw finish: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("FAIL: gffw finish: {}\n", error) }
         t.failed = t.failed + 1
         return
     }
     let doc = gff::parse{ data = bytes, realloc = arena::alloc, heap = &scratch } iferr err{ error } {
-        _ = @fmt(&io, "FAIL: parse of a built GFF: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("FAIL: parse of a built GFF: {}\n", error) }
         t.failed = t.failed + 1
         return
     }
@@ -118,7 +118,7 @@ fn check_erf { mut io: Io, mut t: Tally, mut scratch: arena::Arena } {
         erf::NewMember{ name = "nm13aabast01059_", kind = 3004, data = "LIP V1.0" },
     ]
     let bytes = erf::write{ realloc = arena::alloc, heap = &scratch, sig = erf::Sig::mod, members = members[..], year = 123, day = 344 } iferr err{ error } {
-        _ = @fmt(&io, "FAIL: erf write: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("FAIL: erf write: {}\n", error) }
         t.failed = t.failed + 1
         return
     }
@@ -185,7 +185,7 @@ fn check_malformed { mut io: Io, mut t: Tally, mut scratch: arena::Arena } {
 // Values docs/formats/2da.md and resources.md give for the shipped tables.
 fn check_real_tables { mut io: Io, mut fs: Fs, mut t: Tally, mut h: heap::Heap, mut scratch: arena::Arena, game: []u8 } {
     let mut rm = res::open{ &fs, heap = &h, game } iferr err{ error } {
-        _ = @fmt(&io, "FAIL: res::open: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("FAIL: res::open: {}\n", error) }
         t.failed = t.failed + 1
         return
     }

@@ -101,7 +101,7 @@ fn main { mut io: Io, mut threads: Threads } -> i32 {
     let mut began = os::now{ &threads }
     let r = task::run_within{ cancel = &threads, nanoseconds = 200 * MS, run = nap_within{ &threads, ns = 10 * ONE_SECOND, inner = 5 * ONE_SECOND, _ } }
     if not about{ took = os::now{ &threads } - began, expected = 200 * MS } { return 1 }
-    _ = @fmt(&io, "outer earlier: {} in time\n", name{ r })
+    io::print_fmt{ &io, text = @fmt("outer earlier: {} in time\n", name{ r }) }
 
     // An inner deadline earlier than the outer one holds, and the outer one is back after it.
     let mut first: ! = task::out_of_resources
@@ -110,15 +110,15 @@ fn main { mut io: Io, mut threads: Threads } -> i32 {
     let outer = task::run_within{ cancel = &threads, nanoseconds = 5 * ONE_SECOND, run = inner_then_nap{ &threads, &first, &then, _ } }
     if not about{ took = os::now{ &threads } - began, expected = 150 * MS } { return 2 }
     if outer is err { return 2 }
-    _ = @fmt(&io, "inner earlier: {} in time\n", name{ r = first })
-    _ = @fmt(&io, "outer back: {}\n", name{ r = then })
+    io::print_fmt{ &io, text = @fmt("inner earlier: {} in time\n", name{ r = first }) }
+    io::print_fmt{ &io, text = @fmt("outer back: {}\n", name{ r = then }) }
 
     // A deadline sticks while it is set: the next call fails at once.
     let mut second: ! = task::out_of_resources
     let mut took: u64 = 0
     _ = task::run_within{ cancel = &threads, nanoseconds = 100 * MS, run = twice{ &threads, &first, &second, &took, _ } }
     if took > 50 * MS { return 3 }
-    _ = @fmt(&io, "sticks: {}, then {} at once\n", name{ r = first }, name{ r = second })
+    io::print_fmt{ &io, text = @fmt("sticks: {}, then {} at once\n", name{ r = first }, name{ r = second }) }
 
     // Once run_within has returned, nothing sees it.
     began = os::now{ &threads }
@@ -131,7 +131,7 @@ fn main { mut io: Io, mut threads: Threads } -> i32 {
     task::start_concurrent{ &threads, task = &t, run = late_task{ &threads, until = os::now{ &threads } + 400 * MS, &first, &second, _ } } iferr { return 5 }
     thread::sleep{ &threads, nanoseconds = 200 * MS }
     _ = task::cancel{ &threads, task = &t }
-    _ = @fmt(&io, "cancelled and past the deadline: {}, {}\n", name{ r = first }, name{ r = second })
+    io::print_fmt{ &io, text = @fmt("cancelled and past the deadline: {}, {}\n", name{ r = first }, name{ r = second }) }
 
     // A wait under a deadline cancels the task it waits for.
     began = os::now{ &threads }
@@ -149,6 +149,6 @@ fn main { mut io: Io, mut threads: Threads } -> i32 {
     began = os::now{ &threads }
     let o = task::run_within{ cancel = &threads, nanoseconds = 200 * MS, run = start_at_once{ &threads, _ } }
     if not about{ took = os::now{ &threads } - began, expected = 200 * MS } { return 7 }
-    _ = @fmt(&io, "at once: {} in time\n", name{ r = o })
+    io::print_fmt{ &io, text = @fmt("at once: {} in time\n", name{ r = o }) }
     return 0
 }

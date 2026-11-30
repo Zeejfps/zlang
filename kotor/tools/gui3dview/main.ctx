@@ -40,12 +40,12 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } 
     }
     let mut h = heap::new{ &mem }
     run{ &io, &fs, &sdl, &heap, &h, tex_scratch, opts } iferr err{ error } {
-        _ = @fmt(&io, "gui3dview: failed: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("gui3dview: failed: {}\n", error) }
         match error {
-            gpu::shader_failed{ log } => { _ = @fmt(&io, "{}\n", log) }
-            sdl::failed => { _ = @fmt(&io, "SDL: {}\n", c::bytes{ s = sdl::last_error{ &sdl } }) }
-            gui3d::no_model{ name } => { _ = @fmt(&io, "no model {}\n", name) }
-            gui3d::no_camera{ name } => { _ = @fmt(&io, "the model has no node {}\n", name) }
+            gpu::shader_failed{ log } => { io::print_fmt{ &io, text = @fmt("{}\n", log) } }
+            sdl::failed => { io::print_fmt{ &io, text = @fmt("SDL: {}\n", c::bytes{ s = sdl::last_error{ &sdl } }) } }
+            gui3d::no_model{ name } => { io::print_fmt{ &io, text = @fmt("no model {}\n", name) } }
+            gui3d::no_camera{ name } => { io::print_fmt{ &io, text = @fmt("the model has no node {}\n", name) } }
             else => {}
         }
         io::flush{ &io }
@@ -88,8 +88,8 @@ fn run { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut heap: arena::Arena, mut 
     defer gui3d::free{ &scene, &dev }
     let load_ms = @as(f32, sdl::counter{ &sdl } - t0) / freq * 1000.0
     let playing = if scene.playing { "playing" } else { "not found" }
-    _ = @fmt(&io, "{}: loaded in {} ms, {} meshes, {} emitters, {} textures ({} missing), animation {}\n", opts.model, load_ms,
-        scene.model.meshes.len, scene.model.emitters.len, mats.loaded, mats.missing, playing)
+    io::print_fmt{ &io, text = @fmt("{}: loaded in {} ms, {} meshes, {} emitters, {} textures ({} missing), animation {}\n", opts.model, load_ms,
+        scene.model.meshes.len, scene.model.emitters.len, mats.loaded, mats.missing, playing) }
 
     let dt: f32 = 1.0 / 30.0
     let mut steps: u32 = 0
@@ -120,7 +120,7 @@ fn run { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut heap: arena::Arena, mut 
     if steps > 0 and shots > 0 {
         let update_ms = @as(f32, step_ticks) / freq * 1000.0 / @as(f32, steps)
         let frame_ms = @as(f32, shot_ticks) / freq * 1000.0 / @as(f32, shots)
-        _ = @fmt(&io, "update: {} ms per step (30/s, {} steps); add_to_frame: {} ms per call ({} calls)\n", update_ms, steps, frame_ms, shots)
+        io::print_fmt{ &io, text = @fmt("update: {} ms per step (30/s, {} steps); add_to_frame: {} ms per call ({} calls)\n", update_ms, steps, frame_ms, shots) }
     }
 }
 
@@ -133,16 +133,16 @@ fn shoot {
     let a = sdl::counter{ &sdl }
     let vp = render::Rect{ x = 0.0, y = 0.0, w = @as(f32, size.width), h = @as(f32, size.height) }
     _ = gui3d::add_to_frame{ &scene, &frame, viewport = vp } ifnull {
-        _ = @fmt(&io, "the frame has no room for the scene\n")
+        io::print_fmt{ &io, text = @fmt("the frame has no room for the scene\n") }
         return
     }
     ticks = ticks + (sdl::counter{ &sdl } - a)
     try gpu::submit{ &dev, frame = &frame }
     let s = gpu::get_stats{ dev }
-    _ = @fmt(&io, "t = {} s, {}x{}: {} draws ({} from the model), {} triangles, {} particles ({} emitted), {} culled\n",
-        t, size.width, size.height, s.draws, scene.draws, s.triangles, s.particles, scene.particles, s.culled)
+    io::print_fmt{ &io, text = @fmt("t = {} s, {}x{}: {} draws ({} from the model), {} triangles, {} particles ({} emitted), {} culled\n",
+        t, size.width, size.height, s.draws, scene.draws, s.triangles, s.particles, scene.particles, s.culled) }
     let m = gpu::messages{ dev }
-    if m.len > 0 { _ = @fmt(&io, "{}", m) }
+    if m.len > 0 { io::print_fmt{ &io, text = @fmt("{}", m) } }
     let mut name_buf: [256]u8
     let name = file_name{ into = name_buf[..], opts, t, size, first }
     try save_crop{ &io, &fs, &dev, &heap, dir = opts.out, name, width = size.width, height = size.height }
@@ -229,7 +229,7 @@ fn save_screen { mut io: Io, mut fs: Fs, mut dev: gpu::Device, mut heap: arena::
     }
     let image = png::Image{ width = @as(u32, w), height = @as(u32, h), rgba = out }
     try png::save{ &fs, realloc = arena::alloc, &heap, path, image, alpha = false, bottom_up = false }
-    _ = @fmt(&io, "wrote {} ({}x{})\n", path, w, h)
+    io::print_fmt{ &io, text = @fmt("wrote {} ({}x{})\n", path, w, h) }
 }
 
 // Makes `path` and the directories above it that are missing.

@@ -57,23 +57,23 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts:
     let font = add_font{ &lib, path = opts.font }
     let face = font.face ifnull {
         if font.missing {
-            _ = @fmt(&io, "demo_gl: no font at {} (pass --font PATH)\n", font.path)
+            io::print_fmt{ &io, text = @fmt("demo_gl: no font at {} (pass --font PATH)\n", font.path) }
         } else {
-            _ = @fmt(&io, "demo_gl: {} is not a font the library can read\n", font.path)
+            io::print_fmt{ &io, text = @fmt("demo_gl: {} is not a font the library can read\n", font.path) }
         }
         io::flush{ &io }
         return 1
     }
-    _ = @fmt(&io, "demo_gl: font {}\n", font.path)
+    io::print_fmt{ &io, text = @fmt("demo_gl: font {}\n", font.path) }
     io::flush{ &io }
     let mut log: [16384]u8
     let code = run{ &io, &fs, &sdl, &lib, face, &heap, opts, log = log[..] } iferr err{ error } {
-        _ = @fmt(&io, "demo_gl: failed: {}\n", error)
+        io::print_fmt{ &io, text = @fmt("demo_gl: failed: {}\n", error) }
         match error {
-            ui_gl::compile_failed{ shader, log_len } => { _ = @fmt(&io, "{}:\n{}\n", shader, log[..log_len]) }
-            ui_gl::link_failed{ program, log_len } => { _ = @fmt(&io, "{}:\n{}\n", program, log[..log_len]) }
-            ui_gl::gl_failed{ code, what } => { _ = @fmt(&io, "{} after {}\n", ui_gl::name_gl_error{ code }, what) }
-            ui_sdl::failed => { _ = @fmt(&io, "SDL: {}\n", ui_sdl::get_last_error{ &sdl }) }
+            ui_gl::compile_failed{ shader, log_len } => { io::print_fmt{ &io, text = @fmt("{}:\n{}\n", shader, log[..log_len]) } }
+            ui_gl::link_failed{ program, log_len } => { io::print_fmt{ &io, text = @fmt("{}:\n{}\n", program, log[..log_len]) } }
+            ui_gl::gl_failed{ code, what } => { io::print_fmt{ &io, text = @fmt("{} after {}\n", ui_gl::name_gl_error{ code }, what) } }
+            ui_sdl::failed => { io::print_fmt{ &io, text = @fmt("SDL: {}\n", ui_sdl::get_last_error{ &sdl }) } }
             else => {}
         }
         io::flush{ &io }
@@ -100,7 +100,7 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
             continue
         }
         if not has_value {
-            _ = @fmt(&io, "demo_gl: {} needs a value or is not an option\n", a)
+            io::print_fmt{ &io, text = @fmt("demo_gl: {} needs a value or is not an option\n", a) }
             return null
         }
         let v = args[i + 1]
@@ -139,7 +139,7 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
             o.width = @as(f32, w)
             o.height = @as(f32, h)
         } else {
-            _ = @fmt(&io, "demo_gl: unknown option {}\n", a)
+            io::print_fmt{ &io, text = @fmt("demo_gl: unknown option {}\n", a) }
             return null
         }
     }
@@ -204,7 +204,7 @@ fn run {
     if not opts.headless { ui_sdl::set_swap_interval{ &sdl, interval = 1 } iferr {} }
     let mut dev = try ui_gl::open{ get_proc = ui_sdl::get_gl_proc{ &sdl, _ }, realloc = arena::alloc, &heap, options = ui_gl::Options{ .. }, log }
     defer ui_gl::close{ &dev }
-    _ = @fmt(&io, "GL: {} ({})\n", ui_gl::get_gl_string{ gl = &dev.gl, name = ui_gl::VERSION }, ui_gl::get_gl_string{ gl = &dev.gl, name = ui_gl::RENDERER })
+    io::print_fmt{ &io, text = @fmt("GL: {} ({})\n", ui_gl::get_gl_string{ gl = &dev.gl, name = ui_gl::VERSION }, ui_gl::get_gl_string{ gl = &dev.gl, name = ui_gl::RENDERER }) }
 
     let mut gui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }
     let text_font = ui_fonts::make_font{ &lib, ui = &gui, face } ifnull { return ui_fonts::closed }
@@ -218,7 +218,7 @@ fn run {
     g.dark = opts.dark
     if let title = opts.page {
         g.page = gallery::find_page{ title } ifnull {
-            _ = @fmt(&io, "demo_gl: the gallery lists no page {}\n", title)
+            io::print_fmt{ &io, text = @fmt("demo_gl: the gallery lists no page {}\n", title) }
             return 2
         }
     }
@@ -232,13 +232,13 @@ fn run {
     let mut script_failed: u32 = 0
     if let path = opts.script {
         let text = fs::read_all{ &fs, &heap, realloc = arena::alloc, path } iferr {
-            _ = @fmt(&io, "demo_gl: cannot read the script {}\n", path)
+            io::print_fmt{ &io, text = @fmt("demo_gl: cannot read the script {}\n", path) }
             return 1
         }
         let dt = STEP_DT
         let result = ui_test::run_script{ &io, ui = &gui, text, dt, host = take_action{ &demo, &sdl, &io, &fs, &heap, _ } }
-        _ = @fmt(&io, "demo_gl: script {}: {} lines, {} failed, {} frames{}\n", path, result.lines, result.failed, result.frames,
-            if result.stopped { ", stopped early" } else { "" })
+        io::print_fmt{ &io, text = @fmt("demo_gl: script {}: {} lines, {} failed, {} frames{}\n", path, result.lines, result.failed, result.frames,
+            if result.stopped { ", stopped early" } else { "" }) }
         script_failed = result.failed
     } else {
         run_frames{ &demo, &sdl, &io, ui = &gui, limit = opts.frames }
@@ -249,8 +249,8 @@ fn run {
 
     let s = lib.stats
     let refused = s.missing + s.too_big + s.unknown + s.sizes_full + s.bad_layout + s.failed + s.bad_bitmap + s.truncated
-    _ = @fmt(&io, "demo_gl: {} frames, {} not well formed, {} shapes dropped in staging; fonts: {} glyphs rasterised, {} refused\n",
-        demo.frames, demo.unclean, demo.dropped, s.rasterized, refused)
+    io::print_fmt{ &io, text = @fmt("demo_gl: {} frames, {} not well formed, {} shapes dropped in staging; fonts: {} glyphs rasterised, {} refused\n",
+        demo.frames, demo.unclean, demo.dropped, s.rasterized, refused) }
     ui_gl::free_image{ dev = &demo.dev, image = picture.image }
     let ok = not demo.failed and demo.unclean == 0 and demo.dropped == 0 and script_failed == 0 and refused == 0
     return if ok { 0 } else { 1 }
@@ -372,8 +372,8 @@ fn draw_frame { mut demo: Demo, mut sdl: ui_sdl::Sdl, mut io: Io, mut ui: ui::Ui
     demo.background = ui.theme.background
     ui_gl::clear{ dev = &demo.dev, color = demo.background }
     ui_gl::render{ dev = &demo.dev, staged = &demo.staged } iferr err{ error } {
-        _ = @fmt(&io, "demo_gl: render failed: {}\n", error)
-        if error is ui_gl::gl_failed{ code, what } { _ = @fmt(&io, "{} after {}\n", ui_gl::name_gl_error{ code }, what) }
+        io::print_fmt{ &io, text = @fmt("demo_gl: render failed: {}\n", error) }
+        if error is ui_gl::gl_failed{ code, what } { io::print_fmt{ &io, text = @fmt("{} after {}\n", ui_gl::name_gl_error{ code }, what) } }
         demo.failed = true
         return false
     }
@@ -385,10 +385,10 @@ fn draw_frame { mut demo: Demo, mut sdl: ui_sdl::Sdl, mut io: Io, mut ui: ui::Ui
 
 // The first frame that was not well formed: what went wrong.
 fn report_problems { mut io: Io, ui: ui::Ui } {
-    _ = @fmt(&io, "demo_gl: frame {}: {} dropped, {} problems\n", ui.frame, ui.stats.dropped, ui.stats.problems)
+    io::print_fmt{ &io, text = @fmt("demo_gl: frame {}: {} dropped, {} problems\n", ui.frame, ui.stats.dropped, ui.stats.problems) }
     for i in 0..@as(usize, ui.problem_count) {
         let p = ui.problems[i]
-        _ = @fmt(&io, "  problem {} at {}\n", @as(u8, p.kind), ui::get_text{ ui, span = p.path })
+        io::print_fmt{ &io, text = @fmt("  problem {} at {}\n", @as(u8, p.kind), ui::get_text{ ui, span = p.path }) }
     }
 }
 
@@ -399,7 +399,7 @@ fn write_shot { mut demo: Demo, mut io: Io, mut fs: Fs, mut heap: arena::Arena, 
     if not demo.headless and demo.frames > 0 {
         ui_gl::clear{ dev = &demo.dev, color = demo.background }
         ui_gl::render{ dev = &demo.dev, staged = &demo.staged } iferr {
-            _ = @fmt(&io, "demo_gl: cannot draw the frame again for its picture\n")
+            io::print_fmt{ &io, text = @fmt("demo_gl: cannot draw the frame again for its picture\n") }
             return false
         }
     }
@@ -408,14 +408,14 @@ fn write_shot { mut demo: Demo, mut io: Io, mut fs: Fs, mut heap: arena::Arena, 
     if width == 0 or height == 0 { return false }
     let pixels = alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = @as(usize, width) * @as(usize, height) * 4 } iferr { return false }
     ui_gl::read_pixels{ dev = &demo.dev, into = pixels } iferr {
-        _ = @fmt(&io, "demo_gl: cannot read the frame's pixels\n")
+        io::print_fmt{ &io, text = @fmt("demo_gl: cannot read the frame's pixels\n") }
         return false
     }
     let image = png::Image{ width, height, rgba = pixels }
     png::save{ &fs, realloc = arena::alloc, &heap, path, image, alpha = true, bottom_up = false } iferr {
-        _ = @fmt(&io, "demo_gl: cannot write {}\n", path)
+        io::print_fmt{ &io, text = @fmt("demo_gl: cannot write {}\n", path) }
         return false
     }
-    _ = @fmt(&io, "demo_gl: wrote {} ({}x{})\n", path, width, height)
+    io::print_fmt{ &io, text = @fmt("demo_gl: wrote {} ({}x{})\n", path, width, height) }
     return true
 }

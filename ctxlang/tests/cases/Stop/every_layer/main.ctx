@@ -1,6 +1,6 @@
 // Every one of stop's calls, so that each layer's are checked and lowered.
 
-use std::{Io, Stop, stop, task}
+use std::{Io, Stop, stop, task, io}
 
 fn main { mut io: Io, mut stop: Stop } -> i32 {
     stop::ask{ &stop, reason = stop::Reason::terminate } iferr err{ error } {
@@ -12,6 +12,6 @@ fn main { mut io: Io, mut stop: Stop } -> i32 {
     }
     let first = stop::wait{ &stop } iferr { return 3 }
     let later = stop::wait_for{ &stop, nanoseconds = 1000000 } iferr { return 4 }
-    _ = @fmt(&io, "{} {}\n", first is terminate, later != null)
+    io::print_fmt{ &io, text = @fmt("{} {}\n", first is terminate, later != null) }
     return 0
 }

@@ -1,12 +1,12 @@
-// A sink of the program's own writes a spec's hole with its writers of std's fmt::Int,
-// Uint and Text, while compiling too.
+// A sink of the program's own writes every spec, with nothing declared for it but its sink fn
+// (§13, Formatting, rule 5): the language writes each hole, while compiling too.
 
-use std::{Io, fmt}
+use std::{Io, fmt, io}
 
-// A sink of the program's own: specs go to its writers of std's fmt types.
+// A sink of the program's own: a line of at most 48 bytes, which cuts what doesn't fit.
 struct Line { buf: [48]u8, len: usize }
 
-fn put { mut l: Line, bytes: []u8 } {
+fn put { mut l: Line, bytes: []u8 } -> error()! {
     for b in bytes {
         if l.len < l.buf.len {
             l.buf[l.len] = b
@@ -15,28 +15,13 @@ fn put { mut l: Line, bytes: []u8 } {
     }
 }
 
-#write
-fn put_text { mut l: Line, s: strlit } { put{ &l, bytes = s.bytes } }
-#write
-fn put_int { mut l: Line, v: fmt::Int } {
-    let mut buf: [fmt::LONGEST]u8
-    put{ &l, bytes = fmt::format_int{ v, into = buf[..] } }
-}
-#write
-fn put_uint { mut l: Line, v: fmt::Uint } {
-    let mut buf: [fmt::LONGEST]u8
-    put{ &l, bytes = fmt::format_uint{ v, into = buf[..] } }
-}
-#write
-fn put_padded { mut l: Line, v: fmt::Text } {
-    put{ &l, bytes = fmt::spaces{ n = fmt::pad_before{ v } } }
-    put{ &l, bytes = v.s }
-    put{ &l, bytes = fmt::spaces{ n = fmt::pad_after{ v } } }
+fn line_fmt { mut l: Line, text: fmt::Writer(error()) } {
+    _ = text{ put = put{ &l, _ } }
 }
 
 fn row { name: []u8, at: u32, n: i32 } -> Line {
     let mut l: Line
-    _ = @fmt(&l, "{:<6}|{:08x}|{:>5}|{:^5}|", name, at, n, "ok")
+    line_fmt{ &l, text = @fmt("{:<6}|{:08x}|{:>5}|{:^5}|", name, at, n, "ok") }
     return l
 }
 
@@ -46,7 +31,7 @@ const HEAD: Line = row{ name = "boot", at = 0xBEEF, n = -7 }
 fn main { mut io: Io } {
     let now = row{ name = "boot", at = 0xBEEF, n = -7 }
     let head = HEAD
-    _ = @fmt(&io, "{}\n{}\n{}\n", head.buf[..head.len], now.buf[..now.len], head.len == now.len)
+    io::print_fmt{ &io, text = @fmt("{}\n{}\n{}\n", head.buf[..head.len], now.buf[..now.len], head.len == now.len) }
 }
 
 //# stdout:
