@@ -4,6 +4,7 @@
 //
 //   kotor/tools/ctxc run engine/trials/ui_demo -- [--headless] [--page TITLE|scene] [--theme dark|light]
 //       [--scale S] [--size WxH] [--frames N] [--shot FILE] [--font PATH] [--variant N] [--times]
+//       [--no-ui] [--fault ui_no_barrier]
 //
 //   --page TITLE   a gallery page (Basic, Text, Windows, Data; default Basic), or `scene`
 //   --theme        the gallery's theme (default dark)
@@ -13,8 +14,11 @@
 //   --frames N     frames to draw (headless default 2; in a window, until it is closed or Esc)
 //   --shot FILE    the last frame as a PNG (render::save_screenshot)
 //   --font PATH    the gallery's font (default C:/Windows/Fonts/segoeui.ttf, demo_gl's)
-//   --variant N    the scene's variant (1: one line moved 6 pixels: a known-bad picture)
+//   --variant N    the scene's variant: 1, one line moved 6 pixels (a known-bad picture); 2, that
+//                  line moved on odd frames only (every frame's draw list differs from the last)
 //   --times        prints the `ui` pass's mean GPU milliseconds over the frames after the first 8
+//   --no-ui        stages the UI but draws the frames without it (Frame.ui null: a control)
+//   --fault NAME   render::Config.fault: ui_no_barrier (the validation layer must report it)
 //
 // Its pictures are compared with ui/samples/demo_gl's of the same page, theme and scale, and the
 // scene's with ui_demo/gl's (the same draw list on ui/'s OpenGL backend):
@@ -25,7 +29,7 @@
 
 use std::{Args, Fs, Io, Mem, alloc, arena, io, mem, slice}
 
-const USAGE: []u8 = "ui_demo [--headless] [--page TITLE|scene] [--theme dark|light] [--scale S] [--size WxH] [--frames N] [--shot FILE] [--font PATH] [--variant N] [--times]"
+const USAGE: []u8 = "ui_demo [--headless] [--page TITLE|scene] [--theme dark|light] [--scale S] [--size WxH] [--frames N] [--shot FILE] [--font PATH] [--variant N] [--times] [--no-ui] [--fault ui_no_barrier]"
 const STEP_DT: f32 = 0.0166667                  // a frame's time: a 60th of a second, as demo_gl's headless frames
 const DEFAULT_FONT: []u8 = "C:/Windows/Fonts/segoeui.ttf"
 const TIMED_AFTER: u32 = 8                      // --times leaves out the first frames (pipelines and uploads warming)
@@ -42,6 +46,8 @@ struct Options {
     font: []u8 = DEFAULT_FONT,
     variant: u32 = 0,
     times: bool = false,
+    no_ui: bool = false,
+    fault: render::Fault = render::Fault::none,
 }
 
 // A whole number of up to 9 digits; null for anything else.
@@ -90,6 +96,11 @@ fn parse_options { mut io: Io, args: Args } -> ?Options {
             i = i + 1
             continue
         }
+        if slice::eq_bytes{ a, b = "--no-ui" } {
+            o.no_ui = true
+            i = i + 1
+            continue
+        }
         if i + 1 >= args.len {
             io::eprintln_fmt{ &io, text = @fmt("ui_demo: {} needs a value or is not an option", a) }
             return null
@@ -124,6 +135,9 @@ fn parse_options { mut io: Io, args: Args } -> ?Options {
         } else if slice::eq_bytes{ a, b = "--variant" } {
             let n = parse_int{ s = v } ifnull { return null }
             o.variant = @as(u32, n)
+        } else if slice::eq_bytes{ a, b = "--fault" } {
+            if not slice::eq_bytes{ a = v, b = "ui_no_barrier" } { return null }
+            o.fault = render::Fault::ui_no_barrier
         } else {
             io::eprintln_fmt{ &io, text = @fmt("ui_demo: unknown option {}", a) }
             return null
@@ -145,7 +159,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut gpu: rend
     // The 3D frame under the UI is empty: GI and TAA off (nothing to light or resolve).
     let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{
         width = @as(u32, width), height = @as(u32, height), headless = opts.headless, title = "ui_demo",
-        gi = render::GiConfig{ on = false, .. }, aa = render::Aa::off, ..
+        gi = render::GiConfig{ on = false, .. }, aa = render::Aa::off, fault = opts.fault, ..
     } }
     io::print_fmt{ &io, text = @fmt("ui_demo: {} {}x{}{}\n", render::device_name{ r = &r }, r.width, r.height, if opts.headless { " headless" } else { "" }) }
     let result = run{ &io, &fs, &sdl, &fonts, &r, &heap, opts }
@@ -190,8 +204,8 @@ fn run { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut fonts: ui_fonts::Fonts, 
     render::free_ui_image{ &r, image = picture }
     render::free_ui_image{ &r, image = checker }
     let stats = render::read_ui_stats{ r }
-    io::print_fmt{ &io, text = @fmt("ui_demo: {} frames, {} not well formed, {} shapes dropped in staging, {} draws dropped by the renderer; last frame: {} draws, {} instances\n",
-        tally.frames, tally.unclean, tally.staged_dropped, tally.pass_dropped, stats.draws, stats.instances) }
+    io::print_fmt{ &io, text = @fmt("ui_demo: {} frames, {} not well formed, {} shapes dropped in staging, {} draws dropped by the renderer; last frame: {} draws, {} instances, {} bytes written ({} of atlas)\n",
+        tally.frames, tally.unclean, tally.staged_dropped, tally.pass_dropped, stats.draws, stats.instances, stats.upload_bytes, stats.atlas_bytes) }
     if opts.times { print_times{ &io, totals = tally.totals } }
     let ok = tally.unclean == 0 and tally.staged_dropped == 0 and tally.pass_dropped == 0
     return if ok { 0 } else { 1 }
@@ -224,8 +238,10 @@ fn make_frame { staged: *ui_stage::Staged } -> render::Frame {
 }
 
 // Draws the staged UI as one frame; counts what the frame's UI pass dropped and its times.
-fn draw_staged { mut r: render::Renderer, staged: *ui_stage::Staged, mut tally: Tally } -> ! {
-    try render::draw_frame{ &r, frame = make_frame{ staged } }
+fn draw_staged { mut r: render::Renderer, staged: *ui_stage::Staged, mut tally: Tally, no_ui: bool } -> ! {
+    let mut frame = make_frame{ staged }
+    if no_ui { frame.ui = null }
+    try render::draw_frame{ &r, frame }
     tally.frames = tally.frames + 1
     tally.pass_dropped = tally.pass_dropped + render::read_ui_stats{ r }.dropped
     let times = render::read_pass_times{ &r }
@@ -269,11 +285,12 @@ fn run_scene {
     while opts.frames < 0 or tally.frames < @as(u32, opts.frames) {
         if not opts.headless and pump_input{ &sdl, &input, &pointer, ui = null } { break }
         let size = render::output_size{ r }
-        ui_scene::build_scene{ &list, width = @as(i32, size.width), height = @as(i32, size.height), scale = opts.scale, smooth, sharp, variant = opts.variant }
+        let variant = if opts.variant == 2 { tally.frames % 2 } else { opts.variant }
+        ui_scene::build_scene{ &list, width = @as(i32, size.width), height = @as(i32, size.height), scale = opts.scale, smooth, sharp, variant }
         if list.dropped != 0 { tally.unclean = tally.unclean + 1 }
         ui_stage::stage{ out = &staged, list = &list, provider = null }
         tally.staged_dropped = tally.staged_dropped + staged.dropped
-        try draw_staged{ &r, staged = &staged, &tally }
+        try draw_staged{ &r, staged = &staged, &tally, no_ui = opts.no_ui }
     }
 }
 
@@ -315,7 +332,7 @@ fn run_gallery {
         _ = ui::take_requests{ ui = &gui }
         ui_stage::stage{ out = &staged, list = &gui.draw, provider }
         tally.staged_dropped = tally.staged_dropped + staged.dropped
-        try draw_staged{ &r, staged = &staged, &tally }
+        try draw_staged{ &r, staged = &staged, &tally, no_ui = opts.no_ui }
     }
     let s = lib.stats
     let refused = s.missing + s.too_big + s.unknown + s.sizes_full + s.bad_layout + s.failed + s.bad_bitmap + s.truncated

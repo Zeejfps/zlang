@@ -590,13 +590,13 @@ namespace rvk {
         let mut stats = render::UiStats{ upload_bytes = s.upload_bytes, .. }
         if s.copy.on {
             let c = s.copy
-            transition{
+            if b.fault != render::Fault::ui_no_barrier { transition{
                 vkc = &g, cmd, image = b.ui.atlas.image, aspect = vk::IMAGE_ASPECT_COLOR,
                 old_layout = if c.fresh { vk::IMAGE_LAYOUT_UNDEFINED } else { vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
                 new_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 src_stage = vk::PIPELINE_STAGE_FRAGMENT_SHADER, src_access = 0,
                 dst_stage = vk::PIPELINE_STAGE_TRANSFER, dst_access = vk::ACCESS_TRANSFER_WRITE,
-            }
+            } }
             let region = vk::BufferImageCopy{
                 image_offset = vk::Offset3D{ x = @as(i32, c.x), y = @as(i32, c.y), z = 0 },
                 image_extent = vk::Extent3D{ width = c.w, height = c.h, depth = 1 }, ..
@@ -662,6 +662,11 @@ namespace rvk {
                 }
                 let mut set: u64 = 0
                 if kind == UI_GLYPH {
+                    // No atlas yet (a Staged whose atlas has no texels): nothing to read glyphs from.
+                    if s.atlas_view == 0 {
+                        stats.dropped = stats.dropped + 1
+                        continue
+                    }
                     set = s.atlas_set
                 } else if kind == UI_IMAGE {
                     let found = find_ui_image{ b, id = dr.image } ifnull {

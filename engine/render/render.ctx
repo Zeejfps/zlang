@@ -500,7 +500,9 @@ namespace render {
     // skinned instance culled by its rest pose's meshlet bounds; `skin_no_refit`, its BLAS built
     // once and never refit; `skin_no_history`, its motion vectors from this frame's vertices.
     // `skin_wide_bounds` is the culling check's reference, not a fault: bounds 10 times as wide.
-    enum Fault: u8 { none, stale_tlas, skin_rest_bounds, skin_wide_bounds, skin_no_refit, skin_no_history }
+    // `ui_no_barrier`: the UI pass copies into the glyph atlas without the layout transition
+    // before the copy (the validation layer must report it: the UI tests' control).
+    enum Fault: u8 { none, stale_tlas, skin_rest_bounds, skin_wide_bounds, skin_no_refit, skin_no_history, ui_no_barrier }
 
     // GPU memory the renderer holds, in bytes, by category (read_memory): exact sums of what it
     // allocated or placed, for a budget curve and a leak check. `*_bytes` are live contents,
