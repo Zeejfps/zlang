@@ -92,7 +92,7 @@ namespace wcheck {
     fn read_tile_file { mut fs: Fs, mut heap: heap::Heap, path: []u8, vk: u32, texel: usize, expect_bytes: i64, into: []mut u8 } -> !bool {
         let bytes = fs::read_all{ &fs, realloc = heap::alloc, &heap, path } iferr { return false }
         defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = bytes, count = 0 }
-        if @as(i64, bytes.len) != expect_bytes { return false }
+        if bytes.len != expect_bytes { return false }
         let t = ktx2::parse{ bytes } iferr { return false }
         if t.vk_format != vk or t.width != 257 or t.height != 257 or t.level_count != 1 { return false }
         let l = t.levels[0]
@@ -540,19 +540,19 @@ namespace wcheck {
 
     fn run_checks { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, dir: []u8, roads_file: []u8, valley_dir: []u8 } -> !i32 {
         let t0 = clock::read_monotonic{ &clock }
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 1 << 30 }
         defer data::release_arena{ &mem, a = &recs }
-        let w = try load_world{ &fs, heap = &h, recs = &recs, dir }
+        let w = try load_world{ &fs, &heap, recs = &recs, dir }
         let mut all = true
-        let mut line = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let mut line = utf8::builder{ realloc = heap::alloc, &heap }
         defer utf8::free{ b = &line }
 
         // cells
         {
             let ok = check_cells{ tiles = w.tiles } and w.bad_files == 0
-            let mut fewer = try alloc::make(Tile, heap::Heap){ realloc = heap::alloc, heap = &h, count = w.tiles.len - 1 }
-            defer _ = alloc::resize(Tile, heap::Heap){ realloc = heap::alloc, heap = &h, mem = fewer, count = 0 }
+            let mut fewer = try alloc::make(Tile, heap::Heap){ realloc = heap::alloc, &heap, count = w.tiles.len - 1 }
+            defer _ = alloc::resize(Tile, heap::Heap){ realloc = heap::alloc, &heap, mem = fewer, count = 0 }
             slice::copy(Tile){ dst = fewer[..5], src = w.tiles[..5] }
             slice::copy(Tile){ dst = fewer[5..], src = w.tiles[6..] }
             utf8::clear{ b = &line }
@@ -564,8 +564,8 @@ namespace wcheck {
             let bad = count_seam_mismatches{ tiles = w.tiles }
             // The control: cell (0, 0)'s east column moved up a row.
             let k = find_tile{ tiles = w.tiles, level = 0, nx = 8, ny = 8 } ifnull 0
-            let saved = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, heap = &h, count = N * N }
-            defer _ = alloc::resize(u16, heap::Heap){ realloc = heap::alloc, heap = &h, mem = saved, count = 0 }
+            let saved = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, &heap, count = N * N }
+            defer _ = alloc::resize(u16, heap::Heap){ realloc = heap::alloc, &heap, mem = saved, count = 0 }
             slice::copy(u16){ dst = saved, src = w.tiles[k].heights }
             for j in 1..N { w.tiles[k].heights[j * N + N - 1] = saved[(j - 1) * N + N - 1] }
             let control = count_seam_mismatches{ tiles = w.tiles }
@@ -677,10 +677,10 @@ namespace wcheck {
                 }
             }
             try data::resolve_names{ &set }
-            let fields = try alloc::make(world::Heightfield, heap::Heap){ realloc = heap::alloc, heap = &h, count = 9 }
-            defer _ = alloc::resize(world::Heightfield, heap::Heap){ realloc = heap::alloc, heap = &h, mem = fields, count = 0 }
-            let out = try alloc::make(world::ScatterInstance, heap::Heap){ realloc = heap::alloc, heap = &h, count = 4096 }
-            defer _ = alloc::resize(world::ScatterInstance, heap::Heap){ realloc = heap::alloc, heap = &h, mem = out, count = 0 }
+            let fields = try alloc::make(world::Heightfield, heap::Heap){ realloc = heap::alloc, &heap, count = 9 }
+            defer _ = alloc::resize(world::Heightfield, heap::Heap){ realloc = heap::alloc, &heap, mem = fields, count = 0 }
+            let out = try alloc::make(world::ScatterInstance, heap::Heap){ realloc = heap::alloc, &heap, count = 4096 }
+            defer _ = alloc::resize(world::ScatterInstance, heap::Heap){ realloc = heap::alloc, &heap, mem = out, count = 0 }
             let mut m = ScatterMeasure{ instances = 0, off = 0, least = 1000000, most = 0, forest_least = 1000000, forest_cells = 0, nearest_road = 1e9, nearest_pad = 1e9 }
             let mut at: usize = 0
             let mut cell_count: usize = 0
@@ -733,10 +733,10 @@ namespace wcheck {
         }
         // the ring
         {
-            let seen = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap = &h, count = SIDE * SIDE }
-            defer _ = alloc::resize(bool, heap::Heap){ realloc = heap::alloc, heap = &h, mem = seen, count = 0 }
-            let queue = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap = &h, count = SIDE * SIDE }
-            defer _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = queue, count = 0 }
+            let seen = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, &heap, count = SIDE * SIDE }
+            defer _ = alloc::resize(bool, heap::Heap){ realloc = heap::alloc, &heap, mem = seen, count = 0 }
+            let queue = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, &heap, count = SIDE * SIDE }
+            defer _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, &heap, mem = queue, count = 0 }
             let outpost = roads::find_site{ sites = plan.sites, id = 0x8000 } ifnull 0
             let redbrook = roads::find_site{ sites = plan.sites, id = 0x8001 } ifnull 0
             let rb = plan.sites[redbrook]
@@ -746,8 +746,8 @@ namespace wcheck {
             let real = flood{ w, grid = w.grid, start, goal, seen, queue }
             // The control: a ramp 4 m wide from Redbrook east to the world's edge, rising evenly
             // to the edge's height there (under 52 degrees: walkable).
-            let ramp = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, heap = &h, count = SIDE * SIDE }
-            defer _ = alloc::resize(u16, heap::Heap){ realloc = heap::alloc, heap = &h, mem = ramp, count = 0 }
+            let ramp = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, &heap, count = SIDE * SIDE }
+            defer _ = alloc::resize(u16, heap::Heap){ realloc = heap::alloc, &heap, mem = ramp, count = 0 }
             slice::copy(u16){ dst = ramp, src = w.grid }
             let j_mid = start / SIDE
             let i_start = start % SIDE
@@ -833,13 +833,13 @@ namespace wcheck {
     }
 
     fn run_compare { mut io: Io, mut fs: Fs, mut mem: Mem, a: []u8, b: []u8 } -> !i32 {
-        let mut h = heap::new{ &mem }
-        let names = try fs::list{ &fs, realloc = heap::alloc, heap = &h, path = a }
+        let mut heap = heap::new{ &mem }
+        let names = try fs::list{ &fs, realloc = heap::alloc, &heap, path = a }
         let files = names.len
-        fs::list_free(heap::Heap){ heap = &h, realloc = heap::alloc, names }
-        let differ = try compare_dirs{ &fs, heap = &h, a, b, flip = false }
-        let control = try compare_dirs{ &fs, heap = &h, a, b, flip = true }
-        let mut line = utf8::builder{ realloc = heap::alloc, heap = &h }
+        fs::list_free(heap::Heap){ &heap, realloc = heap::alloc, names }
+        let differ = try compare_dirs{ &fs, &heap, a, b, flip = false }
+        let control = try compare_dirs{ &fs, &heap, a, b, flip = true }
+        let mut line = utf8::builder{ realloc = heap::alloc, &heap }
         defer utf8::free{ b = &line }
         try utf8::push_fmt{ b = &line, text = @fmt("{} files of two runs compared, {} differ; one byte flipped: {} differ", files, differ, control) }
         let ok = report{ &io, name = "world_terrain deterministic", ok = differ == 0 and files > 1000, control_failed = control > 0, numbers = utf8::view{ b = line }.bytes }

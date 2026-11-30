@@ -49,21 +49,21 @@ namespace rvk {
     }
 
     fn create_vis_lights { mut b: Backend } -> ! {
-        let mut g = b.gpu
-        let d = &b.dev
+        let mut vk = b.gpu
+        let d = &b.d
         let local = vk::MEMORY_PROPERTY_DEVICE_LOCAL
         let usage = vk::BUFFER_USAGE_STORAGE_BUFFER | vk::BUFFER_USAGE_TRANSFER_DST
         let l = &b.vis.lights
-        l.lights = try create_buffer{ vkc = &g, d, size = LIGHTS_BYTES, usage, want = local, prefer = 0 }
-        l.cells = try create_buffer{ vkc = &g, d, size = CELLS_BYTES, usage, want = local, prefer = 0 }
-        l.indices = try create_buffer{ vkc = &g, d, size = INDICES_BYTES, usage, want = local, prefer = 0 }
+        l.lights = try create_buffer{ &vk, d, size = LIGHTS_BYTES, usage, want = local, prefer = 0 }
+        l.cells = try create_buffer{ &vk, d, size = CELLS_BYTES, usage, want = local, prefer = 0 }
+        l.indices = try create_buffer{ &vk, d, size = INDICES_BYTES, usage, want = local, prefer = 0 }
         l.counts = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = @as(usize, GRID_CELLS) }
     }
 
     fn destroy_vis_lights { mut b: Backend } {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         let l = b.vis.lights
-        for buf in [l.lights, l.cells, l.indices] { destroy_buffer{ vkc = &g, d = &b.dev, b = buf } }
+        for buf in [l.lights, l.cells, l.indices] { destroy_buffer{ &vk, &b.d, b = buf } }
         _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = b.vis.lights.counts, count = 0 }
     }
 
@@ -119,7 +119,7 @@ namespace rvk {
 
     // Builds the frame's light grid into slot `slot`'s buffer.
     fn build_light_grid { mut b: Backend, frame: render::Frame, slot: u32 } -> ! {
-        if frame.lights.len > @as(usize, VIS_MAX_LIGHTS) { return too_many_lights{ count = frame.lights.len, max = VIS_MAX_LIGHTS } }
+        if frame.lights.len > VIS_MAX_LIGHTS { return too_many_lights{ count = frame.lights.len, max = VIS_MAX_LIGHTS } }
         let mut g = b.gpu
         let started = plat::read_seconds{ sdl = &g, clock = b.clock }
         let p = b.vis.slots[slot].lights.mapped ifnull { return no_frame_drawn }
@@ -130,7 +130,7 @@ namespace rvk {
         let levels: [2]GridLevel = [place_grid_level{ cam, size = GRID_SIZE0 }, place_grid_level{ cam, size = GRID_SIZE1 }]
         let mut count: usize = 0
         for l in frame.lights {
-            let rel = relative_pos{ cam, p = l.pos }
+            let rel = relative_pos{ cam, l.pos }
             gpu_lights[count] = GpuPointLight{
                 pos_radius = v4{ x = rel.x, y = rel.y, z = rel.z, w = @max(l.radius, 0.01) },
                 color = rgb{ c = scale_color{ c = l.color, s = l.intensity }, w = if l.casts_shadows { 1.0 } else { 0.0 } },
@@ -181,19 +181,19 @@ namespace rvk {
 
     // The lights pass: the slot's lights, cells and indices into the device-local tables.
     fn record_lights { mut b: Backend, cmd: u64, slot: u32 } {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         let src = b.vis.slots[slot].lights.buffer
         let l = b.vis.lights
         // Last frame's lighting read them.
         record_memory_barrier{
-            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_NONE,
+            &vk, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_NONE,
             dst_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, dst_access = vk::ACCESS_2_TRANSFER_WRITE,
         }
         let lights = vk::BufferCopy{ src_offset = 0, dst_offset = 0, size = @max(@as(u64, l.light_count), 1) * 32 }
-        vk::vkCmdCopyBuffer{ vk = &g, cmd, src, dst = l.lights.buffer, region_count = 1, regions = &lights }
+        vk::vkCmdCopyBuffer{ &vk, cmd, src, dst = l.lights.buffer, region_count = 1, regions = &lights }
         let cells = vk::BufferCopy{ src_offset = LIGHTS_BYTES, dst_offset = 0, size = CELLS_BYTES }
-        vk::vkCmdCopyBuffer{ vk = &g, cmd, src, dst = l.cells.buffer, region_count = 1, regions = &cells }
+        vk::vkCmdCopyBuffer{ &vk, cmd, src, dst = l.cells.buffer, region_count = 1, regions = &cells }
         let indices = vk::BufferCopy{ src_offset = LIGHTS_BYTES + CELLS_BYTES, dst_offset = 0, size = @max(@as(u64, l.index_count), 1) * 4 }
-        vk::vkCmdCopyBuffer{ vk = &g, cmd, src, dst = l.indices.buffer, region_count = 1, regions = &indices }
+        vk::vkCmdCopyBuffer{ &vk, cmd, src, dst = l.indices.buffer, region_count = 1, regions = &indices }
     }
 }

@@ -21,7 +21,7 @@ namespace demo {
     }
 
     fn put { mut c: Canvas, x: i32, y: i32, color: [3]u8 } {
-        if x < 0 or y < 0 or x >= @as(i32, c.w) or y >= @as(i32, c.h) { return }
+        if x < 0 or y < 0 or x >= c.w or y >= c.h { return }
         let at = (@as(usize, y) * @as(usize, c.w) + @as(usize, x)) * 4
         c.rgba[at] = color[0]
         c.rgba[at + 1] = color[1]
@@ -118,13 +118,13 @@ namespace demo {
         return s
     }
 
-    fn draw_pictures { mut io: Io, mut fs: Fs, mut h: heap::Heap, l: Loaded, rigs: []u8, out: []u8 } -> ! {
+    fn draw_pictures { mut io: Io, mut fs: Fs, mut heap: heap::Heap, l: Loaded, rigs: []u8, out: []u8 } -> ! {
         let panels: u32 = 9
         let w = PANEL_W * panels
-        let rgba = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, w * PANEL_H * 4) }
-        let mut c = Canvas{ w, h = PANEL_H, rgba, depth = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, w * PANEL_H) } }
-        defer gltf::release(u8, heap::Heap){ realloc = heap::alloc, heap = &h, s = c.rgba }
-        defer gltf::release(f32, heap::Heap){ realloc = heap::alloc, heap = &h, s = c.depth }
+        let rgba = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = @as(usize, w * PANEL_H * 4) }
+        let mut c = Canvas{ w, h = PANEL_H, rgba, depth = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, &heap, count = @as(usize, w * PANEL_H) } }
+        defer gltf::release(u8, heap::Heap){ realloc = heap::alloc, &heap, s = c.rgba }
+        defer gltf::release(f32, heap::Heap){ realloc = heap::alloc, &heap, s = c.depth }
         for &d in c.depth { d = 1000000.0 }
         for i in 0..@as(usize, w * PANEL_H) {
             c.rgba[i * 4] = 205
@@ -133,10 +133,10 @@ namespace demo {
             c.rgba[i * 4 + 3] = 255
         }
         let rig = l.rig
-        let mara = try load_file{ &fs, &h, rigs, name = "npc_mara.glb" }
-        defer rigload::free_model{ &h, model = mara }
-        let mara_binding = try rigload::bind_mesh{ &h, model = mara, skeleton = l.skeleton, asset = "npc_mara.glb" }
-        defer anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = &h, binding = mara_binding }
+        let mara = try load_file{ &fs, &heap, rigs, name = "npc_mara.glb" }
+        defer rigload::free_model{ &heap, model = mara }
+        let mara_binding = try rigload::bind_mesh{ &heap, model = mara, skeleton = l.skeleton, asset = "npc_mara.glb" }
+        defer anim::free_binding(heap::Heap){ realloc = heap::alloc, &heap, binding = mara_binding }
         let mut bones: [32]math::Mat4
         let id = math::mat4::identity{}
         // Idle at 0 s and 1 s; walk (1.2 m/s, settled) at phases 0, 0.25, 0.5, 0.75; 0.1 s into
@@ -162,9 +162,9 @@ namespace demo {
         _ = anim::evaluate_visual_pose{ rig, a = poses[0], b = poses[0], alpha = 0.0, root, ground = step_ground, look = math::Vec3{ x = 2.0, y = 1.5, z = 1.2 }, ik = true, out = bones[..] }
         draw_ground{ &c, panel = 8, front = true, ground = step_ground }
         draw_figure{ &c, model = l.reference, binding = l.binding, skeleton = l.skeleton, bones = bones[..], root, panel = 8, front = true }
-        let path = try join{ &h, dir = out, name = "anim_poses.png" }
-        defer release_bytes{ &h, s = path }
-        try png::save(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path, image = png::Image{ width = w, height = PANEL_H, rgba = c.rgba }, alpha = false, bottom_up = false }
+        let path = try join{ &heap, dir = out, name = "anim_poses.png" }
+        defer release_bytes{ &heap, s = path }
+        try png::save(heap::Heap){ &fs, realloc = heap::alloc, &heap, path, image = png::Image{ width = w, height = PANEL_H, rgba = c.rgba }, alpha = false, bottom_up = false }
         io::print_fmt{ &io, text = @fmt("INFO picture {} (idle 0 s, idle 1 s, walk phases 0, 0.25, 0.5, 0.75, 0.1 s into idle -> walk, npc_mara walking, front: feet on a 12 cm step with look-at)\n", path) }
     }
 }

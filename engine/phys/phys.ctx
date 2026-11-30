@@ -221,8 +221,8 @@ namespace phys {
     }
 
     // p in the world's local frame.
-    fn to_frame { w: World, p: world::Pos } -> b3::Vec3 {
-        return to_b3{ v = world::to_local{ p, cx = w.origin_cx, cy = w.origin_cy } }
+    fn to_frame { w: World, pos: world::Pos } -> b3::Vec3 {
+        return to_b3{ v = world::to_local{ pos, cx = w.origin_cx, cy = w.origin_cy } }
     }
     fn from_frame { w: World, v: b3::Vec3 } -> world::Pos {
         return world::from_local{ v = from_b3{ v }, cx = w.origin_cx, cy = w.origin_cy }
@@ -251,7 +251,7 @@ namespace phys {
             kinematic => b3::BodyType::kinematic_body,
             fixed => b3::BodyType::static_body,
         }
-        bd.position = to_frame{ w, p = def.pos }
+        bd.position = to_frame{ w, def.pos }
         bd.rotation = quat_to_b3{ q = math::quat::normalize{ q = def.rot } }
         bd.linearVelocity = to_b3{ v = def.linear_velocity }
         bd.angularVelocity = to_b3{ v = def.angular_velocity }
@@ -339,14 +339,14 @@ namespace phys {
     // that takes it there, so it still pushes what it meets.
     fn set_kinematic_target { mut w: World, id: u64, pos: world::Pos, rot: math::Quat } -> ! {
         let b = try find_body{ w, id }
-        let target = b3::Transform{ p = to_frame{ w, p = pos }, q = quat_to_b3{ q = math::quat::normalize{ q = rot } } }
+        let target = b3::Transform{ p = to_frame{ w, pos }, q = quat_to_b3{ q = math::quat::normalize{ q = rot } } }
         b3::b3Body_SetTargetTransform{ box3d = &w.physics, bodyId = b.body, target, timeStep = TICK, wake = true }
     }
 
     // Moves a body at once (a teleport request, applied between steps).
     fn teleport_body { mut w: World, id: u64, pos: world::Pos, rot: math::Quat } -> ! {
         let b = try find_body{ w, id }
-        b3::b3Body_SetTransform{ box3d = &w.physics, bodyId = b.body, position = to_frame{ w, p = pos }, rotation = quat_to_b3{ q = math::quat::normalize{ q = rot } } }
+        b3::b3Body_SetTransform{ box3d = &w.physics, bodyId = b.body, position = to_frame{ w, pos }, rotation = quat_to_b3{ q = math::quat::normalize{ q = rot } } }
     }
 
     fn set_velocity { mut w: World, id: u64, linear: math::Vec3, angular: math::Vec3 } -> ! {
@@ -358,8 +358,8 @@ namespace phys {
     // An impulse (N·s) through the body's centre of mass, or at `at` when given.
     fn apply_impulse { mut w: World, id: u64, impulse: math::Vec3, at: ?world::Pos } -> ! {
         let b = try find_body{ w, id }
-        if at is some{ value = p } {
-            b3::b3Body_ApplyLinearImpulse{ box3d = &w.physics, bodyId = b.body, impulse = to_b3{ v = impulse }, point = to_frame{ w, p }, wake = true }
+        if at is some{ value = pos } {
+            b3::b3Body_ApplyLinearImpulse{ box3d = &w.physics, bodyId = b.body, impulse = to_b3{ v = impulse }, point = to_frame{ w, pos }, wake = true }
         } else {
             b3::b3Body_ApplyLinearImpulseToCenter{ box3d = &w.physics, bodyId = b.body, impulse = to_b3{ v = impulse }, wake = true }
         }
@@ -424,7 +424,7 @@ namespace phys {
 
     // Level geometry without an entity: a box of half extents `half`.
     fn add_static_box { mut w: World, pos: world::Pos, rot: math::Quat, half: math::Vec3, surface: Surface } -> ! {
-        let body = try add_anonymous_static{ &w, pos = to_frame{ w, p = pos }, rot = quat_to_b3{ q = math::quat::normalize{ q = rot } } }
+        let body = try add_anonymous_static{ &w, pos = to_frame{ w, pos }, rot = quat_to_b3{ q = math::quat::normalize{ q = rot } } }
         let sd = static_shape_def{ surface }
         _ = try add_shape{ &w, body, def = &sd, shape = Shape::box{ half } }
     }
@@ -432,7 +432,7 @@ namespace phys {
     // As add_static_box, in `group` (a streamed cell's statics: remove_static_group takes them
     // out together).
     fn add_static_box_in { mut w: World, group: u64, pos: world::Pos, rot: math::Quat, half: math::Vec3, surface: Surface } -> ! {
-        let body = try add_anonymous_static{ &w, pos = to_frame{ w, p = pos }, rot = quat_to_b3{ q = math::quat::normalize{ q = rot } } }
+        let body = try add_anonymous_static{ &w, pos = to_frame{ w, pos }, rot = quat_to_b3{ q = math::quat::normalize{ q = rot } } }
         let sd = static_shape_def{ surface }
         _ = add_shape{ &w, body, def = &sd, shape = Shape::box{ half } } iferr err{ error } {
             _ = map::remove{ m = &w.owners, key = b3::store_body_id{ id = body } }
@@ -465,7 +465,7 @@ namespace phys {
     // indices per triangle, counter-clockwise seen from the solid side's outside.
     fn add_static_mesh { mut w: World, pos: world::Pos, vertices: []math::Vec3, indices: []u32, surface: Surface } -> ! {
         if vertices.len < 3 or indices.len < 3 or indices.len % 3 != 0 { return bad_shape{ why = "a mesh needs 3 or more vertices and whole triangles" } }
-        for i in indices { if @as(usize, i) >= vertices.len { return bad_shape{ why = "a mesh index is past its vertices" } } }
+        for i in indices { if i >= vertices.len { return bad_shape{ why = "a mesh index is past its vertices" } } }
         // Box3D copies what it needs: the vertices in its frame are scratch.
         let frame = try alloc::make(b3::Vec3, heap::Heap){ realloc = heap::alloc, heap = w.heap, count = vertices.len }
         defer _ = alloc::resize(b3::Vec3, heap::Heap){ realloc = heap::alloc, heap = w.heap, mem = frame, count = 0 }
@@ -487,7 +487,7 @@ namespace phys {
         let mesh = b3::b3CreateMesh{ box3d = &w.physics, def = &def, degenerateTriangleIndices = null, degenerateCapacity = 0 }
             ifnull { return box3d_failed{ what = "b3CreateMesh" } }
         try list::push{ list = &w.owned, item = Owned{ mesh } }
-        let body = try add_anonymous_static{ &w, pos = to_frame{ w, p = pos }, rot = quat_to_b3{ q = math::quat::identity{} } }
+        let body = try add_anonymous_static{ &w, pos = to_frame{ w, pos }, rot = quat_to_b3{ q = math::quat::identity{} } }
         let sd = static_shape_def{ surface }
         _ = b3::b3CreateMeshShape{ box3d = &w.physics, bodyId = body, def = &sd, mesh, scale = b3::Vec3{ x = 1.0, y = 1.0, z = 1.0 } }
     }
@@ -547,7 +547,7 @@ namespace phys {
                 let mut id: u8 = 0
                 if field.materials.len != 0 { id = field.materials[k] }
                 if id == b3::HOLE { return bad_heightfield{ why = "material 255 is reserved for holes" } }
-                if field.surfaces.len != 0 and @as(usize, id) >= field.surfaces.len { return bad_heightfield{ why = "a material index is past the surfaces" } }
+                if field.surfaces.len != 0 and id >= field.surfaces.len { return bad_heightfield{ why = "a material index is past the surfaces" } }
                 if field.holes.len != 0 and field.holes[k] != 0 { id = b3::HOLE }
                 cell_ids[r * cells + i] = id
             }
@@ -585,7 +585,7 @@ namespace phys {
     fn put_heightfield { mut w: World, cx: i32, cy: i32, built: BuiltField, surfaces: []Surface, owned: bool } -> ! {
         if map::has{ m = w.fields, key = Cell{ cx, cy } } { return duplicate_cell{ cx, cy } }
         let corner = world::Pos{ cx, cy, x = 0.0, y = world::CELL_SIZE, z = 0.0 }
-        let body = try add_anonymous_static{ &w, pos = to_frame{ w, p = corner }, rot = quat_to_b3{ q = math::quat::identity{} } }
+        let body = try add_anonymous_static{ &w, pos = to_frame{ w, pos = corner }, rot = quat_to_b3{ q = math::quat::identity{} } }
         map::put{ m = &w.fields, key = Cell{ cx, cy }, value = Field{ body, data = built.data, owned } } iferr err{ error } {
             _ = map::remove{ m = &w.owners, key = b3::store_body_id{ id = body } }
             b3::b3DestroyBody{ box3d = &w.physics, bodyId = body }
@@ -627,7 +627,7 @@ namespace phys {
         if id == NO_ID { return zero_id }
         if map::has{ m = w.bodies, key = id } { return duplicate_id{ id } }
         let mut bd = b3::b3DefaultBodyDef{}
-        bd.position = to_frame{ w, p = pos }
+        bd.position = to_frame{ w, pos }
         bd.rotation = quat_to_b3{ q = math::quat::normalize{ q = rot } }
         let body = b3::b3CreateBody{ box3d = &w.physics, worldId = w.id, def = &bd }
         let mut sd = b3::b3DefaultShapeDef{}
@@ -817,7 +817,7 @@ namespace phys {
         let len = math::vec3::length{ v = dir }
         if len <= 0.0 or max <= 0.0 { return null }
         let d = math::vec3::scale{ v = dir, s = max / len }
-        let r = b3::b3World_CastRayClosest{ box3d = &w.physics, worldId = w.id, origin = to_frame{ w, p = from }, translation = to_b3{ v = d }, filter = query_filter{} }
+        let r = b3::b3World_CastRayClosest{ box3d = &w.physics, worldId = w.id, origin = to_frame{ w, pos = from }, translation = to_b3{ v = d }, filter = query_filter{} }
         if not r.hit { return null }
         return RayHit{
             id = owner_of_shape{ &w, shape = r.shapeId },
@@ -850,7 +850,7 @@ namespace phys {
         let mut point = b3::Vec3{ x = 0.0, y = 0.0, z = 0.0 }
         let proxy = b3::ShapeProxy{ points = &point, count = 1, radius }
         let mut g = OverlapGather{ ids = into, count = 0, total = 0 }
-        _ = b3::b3World_OverlapShape{ box3d = &w.physics, worldId = w.id, origin = to_frame{ w, p = center }, proxy = &proxy, filter = query_filter{}, fcn = gather_overlap, context = @cast(*mut u8, &g) }
+        _ = b3::b3World_OverlapShape{ box3d = &w.physics, worldId = w.id, origin = to_frame{ w, pos = center }, proxy = &proxy, filter = query_filter{}, fcn = gather_overlap, context = @cast(*mut u8, &g) }
         // Body keys to entities, drop anonymous ones, sort, unique.
         let mut n: usize = 0
         for i in 0..g.count {

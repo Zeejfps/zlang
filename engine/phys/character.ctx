@@ -119,7 +119,7 @@ namespace phys {
         // goes this tick.
         let capsule = character_capsule{ c }
         let filter = query_filter{}
-        let mut feet = to_frame{ w, p = c.pos }
+        let mut feet = to_frame{ w, c.pos }
         let mut carry = b3::Vec3{ x = 0.0, y = 0.0, z = 0.0 }
         if was_grounded and c.ground_id != NO_ID {
             if map::get{ m = w.bodies, key = c.ground_id } is some{ value = ground } {

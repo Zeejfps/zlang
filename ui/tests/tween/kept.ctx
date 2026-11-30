@@ -42,8 +42,8 @@ fn show_kept { mut ui: ui::Ui, mut app: App } {
 // One frame: the number "panel" had and whether the frame asked to animate.
 struct Step { value: f32, animating: bool }
 
-fn step_kept { mut d: ui_test::Driver, mut gui: ui::Ui, mut app: App } -> Step {
-    ui_test::step_frame{ &d, ui = &gui, show = show_kept{ &app, _ } }
+fn step_kept { mut d: ui_test::Driver, mut ui: ui::Ui, mut app: App } -> Step {
+    ui_test::step_frame{ &d, &ui, show = show_kept{ &app, _ } }
     return Step{ value = app.value, animating = d.requests.animating }
 }
 
@@ -54,11 +54,11 @@ fn step_kept { mut d: ui_test::Driver, mut gui: ui::Ui, mut app: App } -> Step {
 #test
 fn moves_a_kept_number_frame_by_frame { mut t: Test, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, states = 16 }
+    let mut ui = try make_ui{ &heap, states = 16 }
     let mut d = try make_driver{ &heap, scale = 1.0 }
     let mut app = make_app{}
     let mut steps: [6]Step
-    for i in 0..6 { steps[i] = step_kept{ &d, &gui, &app } }
+    for i in 0..6 { steps[i] = step_kept{ &d, &ui, &app } }
     // 0 on its first frame, then 25, 50, 75 and 100, and 100 after
     @expect(&t, steps[0].value == 0.0 and steps[1].value == 25.0 and steps[2].value == 50.0 and steps[3].value == 75.0)
     @expect(&t, steps[4].value == 100.0 and steps[5].value == 100.0)
@@ -74,11 +74,11 @@ fn moves_a_kept_number_frame_by_frame { mut t: Test, mut mem: Mem } -> ! {
 #test
 fn rests_at_the_target_without_from { mut t: Test, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, states = 16 }
+    let mut ui = try make_ui{ &heap, states = 16 }
     let mut d = try make_driver{ &heap, scale = 1.0 }
     let mut app = make_app{}
     app.from = null
-    let first = step_kept{ &d, &gui, &app }
+    let first = step_kept{ &d, &ui, &app }
     // at the target at once, not animating
     @expect(&t, first.value == 100.0 and not first.animating)
 }
@@ -90,13 +90,13 @@ fn rests_at_the_target_without_from { mut t: Test, mut mem: Mem } -> ! {
 #test
 fn retargets_from_where_the_value_is { mut t: Test, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, states = 16 }
+    let mut ui = try make_ui{ &heap, states = 16 }
     let mut d = try make_driver{ &heap, scale = 1.0 }
     let mut app = make_app{}
     let mut steps: [8]Step
     for i in 0..8 {
         if i == 3 { app.target = 0.0 }
-        steps[i] = step_kept{ &d, &gui, &app }
+        steps[i] = step_kept{ &d, &ui, &app }
     }
     // toward 100: 0, 25, 50
     @expect(&t, steps[0].value == 0.0 and steps[1].value == 25.0 and steps[2].value == 50.0)
@@ -112,21 +112,21 @@ fn retargets_from_where_the_value_is { mut t: Test, mut mem: Mem } -> ! {
 #test
 fn drops_an_id_a_frame_does_not_ask_for { mut t: Test, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, states = 16 }
+    let mut ui = try make_ui{ &heap, states = 16 }
     let mut d = try make_driver{ &heap, scale = 1.0 }
     let mut app = make_app{}
-    let a = step_kept{ &d, &gui, &app }
-    let b = step_kept{ &d, &gui, &app }
+    let a = step_kept{ &d, &ui, &app }
+    let b = step_kept{ &d, &ui, &app }
     // two frames: 0, 25, and one tween kept
-    @expect(&t, a.value == 0.0 and b.value == 25.0 and gui.tween.count == 1)
+    @expect(&t, a.value == 0.0 and b.value == 25.0 and ui.tween.count == 1)
     app.asked = false
-    let c = step_kept{ &d, &gui, &app }
+    let c = step_kept{ &d, &ui, &app }
     // a frame that does not ask for it drops it, and asks for no more frames
-    @expect(&t, gui.tween.count == 0 and not c.animating)
+    @expect(&t, ui.tween.count == 0 and not c.animating)
     app.asked = true
-    let again = step_kept{ &d, &gui, &app }
+    let again = step_kept{ &d, &ui, &app }
     // seen again, it starts again from `from`
-    @expect(&t, again.value == 0.0 and again.animating and gui.tween.count == 1)
+    @expect(&t, again.value == 0.0 and again.animating and ui.tween.count == 1)
 }
 
 // A number and a colour under one id are two tweens; a colour moves by channel. It catches the two
@@ -134,17 +134,17 @@ fn drops_an_id_a_frame_does_not_ask_for { mut t: Test, mut mem: Mem } -> ! {
 #test
 fn keeps_a_number_and_a_colour_apart { mut t: Test, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, states = 16 }
+    let mut ui = try make_ui{ &heap, states = 16 }
     let mut d = try make_driver{ &heap, scale = 1.0 }
     let mut app = make_app{}
     app.colors = true
-    let a = step_kept{ &d, &gui, &app }
+    let a = step_kept{ &d, &ui, &app }
     let a_color = app.color
-    let b = step_kept{ &d, &gui, &app }
+    let b = step_kept{ &d, &ui, &app }
     // the colour starts black and is a quarter of the way to white a frame later (63.75 is 64)
     @expect(&t, a_color == ui::Color{ r = 0, g = 0, b = 0, a = 255 } and app.color == ui::Color{ r = 64, g = 64, b = 64, a = 255 })
     // the number goes its own way beside it, and the two are two entries
-    @expect(&t, a.value == 0.0 and b.value == 25.0 and gui.tween.count == 2)
+    @expect(&t, a.value == 0.0 and b.value == 25.0 and ui.tween.count == 2)
 }
 
 // NO_ID keeps nothing and answers the target; a full table answers the target for the tween that
@@ -153,23 +153,23 @@ fn keeps_a_number_and_a_colour_apart { mut t: Test, mut mem: Mem } -> ! {
 #test
 fn answers_the_target_where_nothing_can_be_kept { mut t: Test, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, states = 4 }
+    let mut ui = try make_ui{ &heap, states = 4 }
     let info = ui::FrameInfo{ width = 100, height = 100, scale = 1.0, dt = 0.125 }
-    ui::begin_frame{ ui = &gui, frame = info }
-    let anon = ui::animate_f32{ ui = &gui, id = ui::NO_ID, target = 7.0, from = 0.0, duration = 1.0, ease = ui::Ease::linear }
+    ui::begin_frame{ &ui, frame = info }
+    let anon = ui::animate_f32{ &ui, id = ui::NO_ID, target = 7.0, from = 0.0, duration = 1.0, ease = ui::Ease::linear }
     // NO_ID: the target, nothing kept
-    @expect(&t, anon == 7.0 and gui.tween.count == 0)
+    @expect(&t, anon == 7.0 and ui.tween.count == 0)
     let names: [5][]u8 = ["a", "b", "c", "d", "e"]
     let mut values: [5]f32
     for name at i in names {
-        let id = ui::make_id{ ui = gui, name }
-        values[i] = ui::animate_f32{ ui = &gui, id, target = 7.0, from = 0.0, duration = 1.0, ease = ui::Ease::linear }
+        let id = ui::make_id{ ui, name }
+        values[i] = ui::animate_f32{ &ui, id, target = 7.0, from = 0.0, duration = 1.0, ease = ui::Ease::linear }
     }
-    ui::end_frame{ ui = &gui }
+    ui::end_frame{ &ui }
     // four fit and start from 0; the fifth answers its target
     @expect(&t, values[0] == 0.0 and values[3] == 0.0 and values[4] == 7.0)
     // one drop, reported as states_full
-    @expect(&t, gui.stats.dropped == 1 and ui::has_problem{ ui = gui, kind = ui::ProblemKind::states_full })
+    @expect(&t, ui.stats.dropped == 1 and ui::has_problem{ ui, kind = ui::ProblemKind::states_full })
 }
 
 // Motion off puts a moving tween at its end at once and stops asking for frames; a tween seen for
@@ -181,35 +181,35 @@ fn answers_the_target_where_nothing_can_be_kept { mut t: Test, mut mem: Mem } ->
 #test
 fn puts_every_tween_at_its_end_with_motion_off { mut t: Test, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, states = 16 }
+    let mut ui = try make_ui{ &heap, states = 16 }
     let mut d = try make_driver{ &heap, scale = 1.0 }
     let mut app = make_app{}
     app.old = true
-    _ = step_kept{ &d, &gui, &app }
+    _ = step_kept{ &d, &ui, &app }
     app.old_target = 100.0
-    let moving = step_kept{ &d, &gui, &app }
+    let moving = step_kept{ &d, &ui, &app }
     // moving: 25 on its second frame, and `animate` at 100 a second 12.5 from its first target, 0
     @expect(&t, moving.value == 25.0 and moving.animating and app.old_value == 12.5)
-    ui::set_motion{ ui = &gui, on = false }
+    ui::set_motion{ &ui, on = false }
     // the switch reads back
-    @expect(&t, not ui::has_motion{ ui = gui })
+    @expect(&t, not ui::has_motion{ ui })
     app.other = true
     app.sampled = ui::Tween{ from = 0.0, to = 10.0, start = 0.25, duration = 4.0, delay = 0.0, ease = ui::Ease::linear }
-    let off = step_kept{ &d, &gui, &app }
+    let off = step_kept{ &d, &ui, &app }
     // at its end at once, and so is a tween seen for the first time and a sampled one
     @expect(&t, off.value == 100.0 and app.other_value == 100.0 and app.sample == 10.0)
     // the rate-based animate is at its target too
     @expect(&t, app.old_value == 100.0)
     // nothing moves, so the frame asks for no more
     @expect(&t, not off.animating)
-    ui::set_motion{ ui = &gui, on = true }
+    ui::set_motion{ &ui, on = true }
     app.sampled = null
-    let on = step_kept{ &d, &gui, &app }
+    let on = step_kept{ &d, &ui, &app }
     // turned on again, nothing jumps back
     @expect(&t, on.value == 100.0 and app.other_value == 100.0 and not on.animating)
     app.target = 0.0
-    let moved = step_kept{ &d, &gui, &app }
-    let next = step_kept{ &d, &gui, &app }
+    let moved = step_kept{ &d, &ui, &app }
+    let next = step_kept{ &d, &ui, &app }
     // a new target moves again, from where it rests
     @expect(&t, moved.value == 100.0 and moved.animating and next.value == 75.0)
 }
@@ -220,7 +220,7 @@ fn puts_every_tween_at_its_end_with_motion_off { mut t: Test, mut mem: Mem } -> 
 #test
 fn asks_frames_while_a_sampled_tween_runs { mut t: Test, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, states = 16 }
+    let mut ui = try make_ui{ &heap, states = 16 }
     let mut d = try make_driver{ &heap, scale = 1.0 }
     let mut app = make_app{}
     app.asked = false
@@ -229,7 +229,7 @@ fn asks_frames_while_a_sampled_tween_runs { mut t: Test, mut mem: Mem } -> ! {
     let mut asked: [6]bool
     let mut values: [6]f32
     for i in 0..6 {
-        let s = step_kept{ &d, &gui, &app }
+        let s = step_kept{ &d, &ui, &app }
         asked[i] = s.animating
         values[i] = app.sample
     }

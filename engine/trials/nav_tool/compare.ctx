@@ -5,13 +5,13 @@ use std::{Fs, Io, Mem, alloc, fs, heap, utf8, io}
 
 namespace navtool {
     fn run_compare { mut io: Io, mut fs: Fs, mut mem: Mem, a: []u8, b: []u8 } -> !i32 {
-        let mut h = heap::new{ &mem }
-        let names = try fs::list{ &fs, realloc = heap::alloc, heap = &h, path = a }
-        defer fs::list_free{ realloc = heap::alloc, heap = &h, names }
+        let mut heap = heap::new{ &mem }
+        let names = try fs::list{ &fs, realloc = heap::alloc, &heap, path = a }
+        defer fs::list_free{ realloc = heap::alloc, &heap, names }
         fs::sort{ names }
-        let mut pa = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let mut pa = utf8::builder{ realloc = heap::alloc, &heap }
         defer utf8::free{ b = &pa }
-        let mut pb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let mut pb = utf8::builder{ realloc = heap::alloc, &heap }
         defer utf8::free{ b = &pb }
         let mut files: usize = 0
         let mut bytes: usize = 0
@@ -24,13 +24,13 @@ namespace navtool {
             utf8::clear{ b = &pb }
             try utf8::push_fmt{ b = &pa, text = @fmt("{}/{}", a, name) }
             try utf8::push_fmt{ b = &pb, text = @fmt("{}/{}", b, name) }
-            let x = try fs::read_all{ &fs, realloc = heap::alloc, heap = &h, path = utf8::view{ b = pa }.bytes }
-            defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = x, count = 0 }
-            let same = if fs::read_all{ &fs, realloc = heap::alloc, heap = &h, path = utf8::view{ b = pb }.bytes } is ok{ value = y } {
+            let x = try fs::read_all{ &fs, realloc = heap::alloc, &heap, path = utf8::view{ b = pa }.bytes }
+            defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = x, count = 0 }
+            let same = if fs::read_all{ &fs, realloc = heap::alloc, &heap, path = utf8::view{ b = pb }.bytes } is ok{ value = y } {
                 let xs: []u8 = x
                 let ys: []u8 = y
                 let eq = xs == ys
-                _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = y, count = 0 }
+                _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = y, count = 0 }
                 eq
             } else { false }
             files = files + 1

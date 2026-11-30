@@ -119,27 +119,27 @@ fn load { mut fs: Fs, mut heap: heap::Heap, path: []u8 } -> !png::Decoded {
 }
 
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
-    let mut h = heap::new{ &mem }
-    if args.len > 0 and args[0] == "--flicker" { return try run_flicker{ &io, &fs, heap = &h, args } }
-    if args.len > 0 and args[0] == "--crop" { return try run_crop{ &io, &fs, heap = &h, args } }
-    if args.len > 0 and args[0] == "--shrink" { return try run_shrink{ &io, &fs, heap = &h, args } }
+    let mut heap = heap::new{ &mem }
+    if args.len > 0 and args[0] == "--flicker" { return try run_flicker{ &io, &fs, &heap, args } }
+    if args.len > 0 and args[0] == "--crop" { return try run_crop{ &io, &fs, &heap, args } }
+    if args.len > 0 and args[0] == "--shrink" { return try run_shrink{ &io, &fs, &heap, args } }
     let opts = parse_options{ args } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("{}\n", error) }
         return 2
     }
-    let mut a = try load{ &fs, heap = &h, path = opts.a }
+    let mut a = try load{ &fs, &heap, path = opts.a }
     if opts.shrink_first is some{ value = n } {
-        let small = shrink_image{ img = a, path = opts.a, n, heap = &h } iferr err{ error } {
-            png::free_decoded(heap::Heap){ realloc = heap::alloc, heap = &h, image = a }
+        let small = shrink_image{ img = a, path = opts.a, n, &heap } iferr err{ error } {
+            png::free_decoded(heap::Heap){ realloc = heap::alloc, &heap, image = a }
             io::print_fmt{ &io, text = @fmt("image_diff: {}\n", error) }
             return 2
         }
-        png::free_decoded(heap::Heap){ realloc = heap::alloc, heap = &h, image = a }
+        png::free_decoded(heap::Heap){ realloc = heap::alloc, &heap, image = a }
         a = small
     }
-    defer png::free_decoded(heap::Heap){ realloc = heap::alloc, heap = &h, image = a }
-    let b = try load{ &fs, heap = &h, path = opts.b }
-    defer png::free_decoded(heap::Heap){ realloc = heap::alloc, heap = &h, image = b }
+    defer png::free_decoded(heap::Heap){ realloc = heap::alloc, &heap, image = a }
+    let b = try load{ &fs, &heap, path = opts.b }
+    defer png::free_decoded(heap::Heap){ realloc = heap::alloc, &heap, image = b }
     if a.width != b.width or a.height != b.height {
         io::print_fmt{ &io, text = @fmt("image_diff: {} is {}x{}, {} is {}x{}: FAIL\n", opts.a, a.width, a.height, opts.b, b.width, b.height) }
         return 1
@@ -147,28 +147,28 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
     let pixels = @as(usize, a.width) * @as(usize, a.height)
     let sa = png::bytes_per_pixel{ format = a.format }
     let sb = png::bytes_per_pixel{ format = b.format }
-    let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = pixels * 4 }
-    defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = out, count = 0 }
+    let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = pixels * 4 }
+    defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = out, count = 0 }
     // --mask-edges: each pixel's distance (in a square) to the nearest edge of either image, up to R.
-    let near_edge = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap = &h, count = pixels }
-    defer _ = alloc::resize(bool, heap::Heap){ realloc = heap::alloc, heap = &h, mem = near_edge, count = 0 }
+    let near_edge = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, &heap, count = pixels }
+    defer _ = alloc::resize(bool, heap::Heap){ realloc = heap::alloc, &heap, mem = near_edge, count = 0 }
     let mut edge_masked: usize = 0
     if opts.mask_edges is some{ value = reach } {
-        mark_near_edges{ near = near_edge, a = a.data, sa, b = b.data, sb, width = a.width, height = a.height, reach, heap = &h } iferr err{ error } { return error }
+        mark_near_edges{ near = near_edge, a = a.data, sa, b = b.data, sb, width = a.width, height = a.height, reach, &heap } iferr err{ error } { return error }
     }
     // --mask: the pixels outside it count as masked.
-    let inside = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap = &h, count = pixels }
-    defer _ = alloc::resize(bool, heap::Heap){ realloc = heap::alloc, heap = &h, mem = inside, count = 0 }
+    let inside = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, &heap, count = pixels }
+    defer _ = alloc::resize(bool, heap::Heap){ realloc = heap::alloc, &heap, mem = inside, count = 0 }
     for p in 0..pixels { inside[p] = true }
     if opts.mask is some{ value = path } {
-        let m = try load{ &fs, heap = &h, path }
-        defer png::free_decoded(heap::Heap){ realloc = heap::alloc, heap = &h, image = m }
+        let m = try load{ &fs, &heap, path }
+        defer png::free_decoded(heap::Heap){ realloc = heap::alloc, &heap, image = m }
         if m.width != a.width or m.height != a.height {
             io::print_fmt{ &io, text = @fmt("image_diff: mask {} is not {}x{}: FAIL\n", path, a.width, a.height) }
             return 1
         }
         let sm = png::bytes_per_pixel{ format = m.format }
-        for p in 0..pixels { inside[p] = @as(u32, m.data[p * sm]) > opts.mask_level }
+        for p in 0..pixels { inside[p] = m.data[p * sm] > opts.mask_level }
     }
     let mut sum: u64 = 0
     let mut largest: u32 = 0
@@ -263,7 +263,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
         opts.a, opts.b, a.width, a.height, mean, largest, percent, opts.threshold, opts.max_mean, opts.max_diff, opts.max_over,
         if ok { "PASS" } else { "FAIL" }) }
     if opts.diff is some{ value = path } {
-        try png::save(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path, image = png::Image{ width = a.width, height = a.height, rgba = out }, alpha = false, bottom_up = false }
+        try png::save(heap::Heap){ &fs, realloc = heap::alloc, &heap, path, image = png::Image{ width = a.width, height = a.height, rgba = out }, alpha = false, bottom_up = false }
     }
     return if ok { 0 } else { 1 }
 }

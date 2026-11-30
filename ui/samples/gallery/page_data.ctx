@@ -59,7 +59,7 @@ namespace gallery {
             box = ui::Box{ height = ui::fix{ size = t.row_height * 7.0 + 2.0 * t.border_width }, .. }, ..
         } }
         for i in list.first..list.last {
-            let row = ui::begin_list_row{ &ui, list, index = i, selected = page.selected == @as(i64, i) }
+            let row = ui::begin_list_row{ &ui, list, index = i, selected = page.selected == i }
             if row.clicked { page.selected = @as(i64, i) }
             if row.activated { page.activated = @as(i64, i) }
             if row.context { page.context = @as(i64, i) }
@@ -153,7 +153,7 @@ namespace gallery {
             box = ui::Box{ height = ui::fix{ size = t.row_height * 7.0 + 2.0 * t.border_width }, .. }, ..
         } }
         for i in table.first..table.last {
-            let mut row = ui::begin_table_row{ &ui, table, index = i, selected = page.row == @as(i64, i) }
+            let mut row = ui::begin_table_row{ &ui, table, index = i, selected = page.row == i }
             if row.clicked { page.row = @as(i64, i) }
             ui::write_fmt{ &ui, text = @fmt("{}:{}", 10 + i / 60 % 14, 10 + i % 50) }
             let time = ui::take_text{ &ui }

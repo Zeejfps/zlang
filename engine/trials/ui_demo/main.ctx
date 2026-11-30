@@ -249,7 +249,7 @@ fn draw_staged { mut r: render::Renderer, staged: *ui_stage::Staged, mut tally: 
     tally.frames = tally.frames + 1
     tally.pass_dropped = tally.pass_dropped + render::read_ui_stats{ r }.dropped
     let times = render::read_pass_times{ &r }
-    if times.frame > @as(u64, TIMED_AFTER) { render::add_pass_times{ totals = &tally.totals, times } }
+    if times.frame > TIMED_AFTER { render::add_pass_times{ totals = &tally.totals, times } }
 }
 
 // Whether the window was closed or Esc pressed; the pointer's moves and buttons into `ui`, in
@@ -298,7 +298,7 @@ fn run_scene {
     let field = ui::draw::add_font{ &list, font = def }
     let mut input: plat::Input
     let mut pointer = Pointer{ .. }
-    while opts.frames < 0 or tally.frames < @as(u32, opts.frames) {
+    while opts.frames < 0 or tally.frames < opts.frames {
         if not opts.headless and pump_input{ &sdl, &input, &pointer, ui = null } { break }
         let size = render::output_size{ r }
         let variant = if opts.variant == 2 { tally.frames % 2 } else { opts.variant }
@@ -339,11 +339,11 @@ fn run_gallery {
         io::print_fmt{ &io, text = @fmt("ui_demo: {} as a distance-field face: {}\n", opts.font, error) }
         return 1
     }
-    let mut gui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }
-    let text_font = ui_fonts::make_font{ &lib, ui = &gui, face } ifnull { return ui_fonts::closed }
+    let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }
+    let text_font = ui_fonts::make_font{ &lib, &ui, face } ifnull { return ui_fonts::closed }
     let provider = ui_fonts::get_provider{ lib = &lib }
-    ui::set_provider{ ui = &gui, provider }
-    gui.theme.font = text_font
+    ui::set_provider{ &ui, provider }
+    ui.theme.font = text_font
     // The Frames page's picture: ui/test/frame.ctx's 12 by 12 frame, sampled nearest (demo_gl's).
     let frame_texels = try ui_test::make_frame_texels{ realloc = arena::alloc, &heap }
     let side = ui_test::FRAME_TEXELS
@@ -351,7 +351,7 @@ fn run_gallery {
     defer render::free_ui_image{ &r, image = frame_image }
     let mut g = gallery::make_gallery{ picture }
     g.frames.frame = ui::Region{ image = frame_image, width = side, height = side, .. }
-    g.title_font = ui_fonts::make_font{ &lib, ui = &gui, face = titles }
+    g.title_font = ui_fonts::make_font{ &lib, &ui, face = titles }
     g.dark = opts.dark
     g.page = gallery::find_page{ title = opts.page } ifnull {
         io::print_fmt{ &io, text = @fmt("ui_demo: the gallery lists no page {}\n", opts.page) }
@@ -359,19 +359,19 @@ fn run_gallery {
     }
     let mut input: plat::Input
     let mut pointer = Pointer{ .. }
-    while opts.frames < 0 or tally.frames < @as(u32, opts.frames) {
-        if not opts.headless and pump_input{ &sdl, &input, &pointer, ui = &gui } { break }
+    while opts.frames < 0 or tally.frames < opts.frames {
+        if not opts.headless and pump_input{ &sdl, &input, &pointer, &ui } { break }
         let size = render::output_size{ r }
-        ui::begin_frame{ ui = &gui, frame = ui::FrameInfo{ width = @as(i32, size.width), height = @as(i32, size.height), scale = opts.scale, dt = STEP_DT } }
-        gallery::show_gallery{ ui = &gui, &g }
-        ui::end_frame{ ui = &gui }
-        g.stats = gui.stats
-        if gui.stats.dropped != 0 or gui.stats.problems != 0 or gui.draw.dropped != 0 {
+        ui::begin_frame{ &ui, frame = ui::FrameInfo{ width = @as(i32, size.width), height = @as(i32, size.height), scale = opts.scale, dt = STEP_DT } }
+        gallery::show_gallery{ &ui, &g }
+        ui::end_frame{ &ui }
+        g.stats = ui.stats
+        if ui.stats.dropped != 0 or ui.stats.problems != 0 or ui.draw.dropped != 0 {
             tally.unclean = tally.unclean + 1
-            if tally.unclean == 1 { io::print_fmt{ &io, text = @fmt("ui_demo: frame {}: {} dropped, {} problems\n", gui.frame, gui.stats.dropped, gui.stats.problems) } }
+            if tally.unclean == 1 { io::print_fmt{ &io, text = @fmt("ui_demo: frame {}: {} dropped, {} problems\n", ui.frame, ui.stats.dropped, ui.stats.problems) } }
         }
-        _ = ui::take_requests{ ui = &gui }
-        ui_stage::stage{ out = &staged, list = &gui.draw, provider }
+        _ = ui::take_requests{ &ui }
+        ui_stage::stage{ out = &staged, list = &ui.draw, provider }
         tally.staged_dropped = tally.staged_dropped + staged.dropped
         try draw_staged{ &r, staged = &staged, &tally, no_ui = opts.no_ui }
     }

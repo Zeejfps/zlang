@@ -34,7 +34,7 @@ namespace app {
     // destroyed (its leak checks count too).
     fn run_game {
         mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut sdl: sdl::Sdl, gpu: render::Gpu, physics: phys::Physics, mut threads: Threads, mut fonts: ui_fonts::Fonts,
-        mut h: heap::Heap, mut recs: arena::Arena, mut scratch: arena::Arena, mut frames: arena::Arena, opts: Options,
+        mut heap: heap::Heap, mut recs: arena::Arena, mut scratch: arena::Arena, mut frames: arena::Arena, opts: Options,
     } -> !i32 {
         let t_start = clock::read_monotonic{ &clock }
         let mut o = opts
@@ -73,7 +73,7 @@ namespace app {
         boot_input.mouse_x = 0
         boot_input.mouse_y = 0
         if o.headless and not has_shots{ run } and o.shot == null and o.bench == null {
-            let code = try run_session{ &io, &fs, mem, &clock, &sdl, physics, &threads, &h, &recs, &scratch, &frames, opts = o, &run, screen, r = null, &front, input = &boot_input, t_start }
+            let code = try run_session{ &io, &fs, mem, &clock, &sdl, physics, &threads, &heap, &recs, &scratch, &frames, opts = o, &run, screen, r = null, &front, input = &boot_input, t_start }
             print_ui_unclean{ &io, screen = screen.* }
             return code
         }
@@ -89,7 +89,7 @@ namespace app {
             debug_view = o.debug_view, occlusion = o.occlusion, shadows = o.shadows, blas_budget = o.blas_budget, gi = o.gi, aa = o.aa, reactive = o.reactive,
             upload_budget = o.upload_budget, ..
         } }
-        let result = run_rendered{ &io, &fs, mem, &clock, &sdl, physics, &threads, &h, &recs, &scratch, &frames, opts = o, &run, screen, &r, &front, input = &boot_input, t_start }
+        let result = run_rendered{ &io, &fs, mem, &clock, &sdl, physics, &threads, &heap, &recs, &scratch, &frames, opts = o, &run, screen, &r, &front, input = &boot_input, t_start }
         render::destroy{ &r }
         let v = render::count_validation_errors{ r }
         if v.on { io::print_fmt{ &io, text = @fmt("validation: {} errors, {} warnings\n", v.errors, v.warnings) } }
@@ -100,7 +100,7 @@ namespace app {
 
     // With the renderer: the UI's art and glyphs, the title, then the session.
     fn run_rendered {
-        mut io: Io, mut fs: Fs, mem: Mem, mut clock: Clock, mut sdl: sdl::Sdl, physics: phys::Physics, mut threads: Threads, mut h: heap::Heap,
+        mut io: Io, mut fs: Fs, mem: Mem, mut clock: Clock, mut sdl: sdl::Sdl, physics: phys::Physics, mut threads: Threads, mut heap: heap::Heap,
         mut recs: arena::Arena, mut scratch: arena::Arena, mut frames: arena::Arena, opts: Options, mut run: Runner, screen: *mut gui::Screen,
         mut r: render::Renderer, mut front: Front, mut input: plat::Input, t_start: u64,
     } -> !i32 {
@@ -128,13 +128,13 @@ namespace app {
         // The title, before anything of the World loads.
         try pump_boot{ &io, &fs, &sdl, &clock, screen, &r, &front, &input, heap = &frames }
         if front.quit { return 0 }
-        return try run_session{ &io, &fs, mem, &clock, &sdl, physics, &threads, &h, &recs, &scratch, &frames, opts, &run, screen, r = &r, &front, &input, t_start }
+        return try run_session{ &io, &fs, mem, &clock, &sdl, physics, &threads, &heap, &recs, &scratch, &frames, opts, &run, screen, r = &r, &front, &input, t_start }
     }
 
     // The World and its streaming, then the run: headless without a renderer, else drawn. With
     // the menu, the title is drawn between the load's steps (pump_boot).
     fn run_session {
-        mut io: Io, mut fs: Fs, mem: Mem, mut clock: Clock, mut sdl: sdl::Sdl, physics: phys::Physics, mut threads: Threads, mut h: heap::Heap,
+        mut io: Io, mut fs: Fs, mem: Mem, mut clock: Clock, mut sdl: sdl::Sdl, physics: phys::Physics, mut threads: Threads, mut heap: heap::Heap,
         mut recs: arena::Arena, mut scratch: arena::Arena, mut frames: arena::Arena, opts: Options, mut run: Runner, screen: *mut gui::Screen,
         r: ?*mut render::Renderer, mut front: Front, mut input: plat::Input, t_start: u64,
     } -> !i32 {
@@ -149,12 +149,12 @@ namespace app {
         if r is some{ value = rr } { try pump_boot{ &io, &fs, &sdl, &clock, screen, r = rr, &front, &input, heap = &frames } }
 
         // The read seam (engine/stream): a worker thread, or the tests' sync and scrambled backends.
-        let reader = try alloc::new(stream::Reader, heap::Heap){ realloc = heap::alloc, heap = &h, value = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{
+        let reader = try alloc::new(stream::Reader, heap::Heap){ realloc = heap::alloc, &heap, value = try stream::open_reader{ &fs, &heap, config = stream::ReaderConfig{
             backend = opts.stream_io, seed = opts.stream_seed, most_delay = opts.stream_delay, ..
         } } }
         defer {
             stream::close_reader{ reader }
-            alloc::free(stream::Reader, heap::Heap){ realloc = heap::alloc, heap = &h, p = reader }
+            alloc::free(stream::Reader, heap::Heap){ realloc = heap::alloc, &heap, p = reader }
         }
         let mut io_worker: task::Task(!)
         let mut io_started = false
@@ -167,8 +167,8 @@ namespace app {
         }
         defer if io_started { stream::stop_worker{ &threads, reader, task = &io_worker } }
         // The builder thread: cells prepared ahead (stream.ctx).
-        let builder = try new_builder{ heap = &h }
-        defer free_builder{ heap = &h, builder }
+        let builder = try new_builder{ &heap }
+        defer free_builder{ &heap, builder }
         let mut build_task: task::Task(!)
         let mut build_physics = physics
         let mut build_started = true
@@ -179,16 +179,16 @@ namespace app {
         defer if build_started { stop_builder{ &threads, builder, task = &build_task } }
 
         // The terrain store: the manifests' tiles declared, the coarse levels read.
-        let mut land = try terrain::open_store{ &fs, heap = &h, set, manifests, reader, config = terrain::StoreConfig{ budget = opts.stream_budget, trace = false } }
+        let mut land = try terrain::open_store{ &fs, &heap, set, manifests, reader, config = terrain::StoreConfig{ budget = opts.stream_budget, trace = false } }
         let t_store = clock::read_monotonic{ &clock }
         // The World: `on_ground` placements resolve from their cells' full-detail tiles.
-        let mut ground = list::new(terrain::CellKey){ realloc = heap::alloc, heap = &h }
+        let mut ground = list::new(terrain::CellKey){ realloc = heap::alloc, &heap }
         defer list::free{ list = &ground }
         terrain::hold_ground_cells{ &land, set, cells = &ground } iferr err{ error } {
             _ = terrain::close_store{ &land } iferr {}
             return error
         }
-        let built = game::build_world{ records = set, heap = &h, recs = &recs, ground = terrain::measure_ground{ land, _ } }
+        let built = game::build_world{ records = set, &heap, recs = &recs, ground = terrain::measure_ground{ land, _ } }
         for c in list::items{ list = ground } { terrain::release_tiles{ &land, cx = c.cx, cy = c.cy } }
         let mut world = built iferr err{ error } {
             _ = terrain::close_store{ &land } iferr {}
@@ -215,14 +215,14 @@ namespace app {
             print_dropped{ &io, world, report }
         }
         let t_world = clock::read_monotonic{ &clock }
-        let ring = new_ring{ heap = &h, builder, prefetch = opts.prefetch, wait = opts.stream_wait, budget = opts.stream_budget }
-        let mut sync = try new_sync{ &io, physics, heap = &h, clock, fs, &world, land, ring, config = SyncConfig{ log_waits = true, trace_path = opts.stream_trace } }
+        let ring = new_ring{ &heap, builder, prefetch = opts.prefetch, wait = opts.stream_wait, budget = opts.stream_budget }
+        let mut sync = try new_sync{ &io, physics, &heap, clock, fs, &world, land, ring, config = SyncConfig{ log_waits = true, trace_path = opts.stream_trace } }
         defer close_reporting{ &io, &sync }
         try open_navigation{ &io, &fs, &sync, &world, terrain_dir = opts.terrain, recs = &recs }
         if r is some{ value = rr } { try pump_boot{ &io, &fs, &sdl, &clock, screen, r = rr, &front, &input, heap = &frames } }
         if front.quit { return 0 }
         let t_physics = clock::read_monotonic{ &clock }
-        let mut trace = new_trace{ heap = &h }
+        let mut trace = new_trace{ &heap }
         defer free_trace{ &trace }
         try watch_world{ &trace, world, sync }
         io::print_fmt{ &io, text = @fmt("slice: {} records, {} entities, {} cells held, {} attached ({} scatter); physics: {} static shapes, {} moving bodies, {} held out, origin ({}, {}); tick {}\n",
@@ -230,18 +230,18 @@ namespace app {
             terrain_view_count{ sync }, sync.statics, sync.moving.len, sync.ring.held_out, sync.pw.origin_cx, sync.pw.origin_cy, game::find_tick{ world }) }
         io::print_fmt{ &io, text = @fmt("slice: start-up {:.1} ms: records {:.1}, terrain store {:.1}, world {:.1}, physics ring {:.1} ({} reads waited)\n",
             ms_between{ a = t_load, b = t_physics }, ms_between{ a = t_load, b = t_records }, ms_between{ a = t_records, b = t_store },
-            ms_between{ a = t_store, b = t_world }, ms_between{ a = t_world, b = t_physics }, stream::get_stats{ m = sync.land.manager }.waits) }
+            ms_between{ a = t_store, b = t_world }, ms_between{ a = t_world, b = t_physics }, stream::get_stats{ sync.land.m }.waits) }
 
         let rr = r ifnull {
             return try run_headless{ &io, &fs, mem, &clock, &world, &sync, &trace, &run, gfx = null, opts, &scratch, &frames }
         }
-        return try run_drawn{ &io, &fs, mem, &clock, &sdl, &threads, screen, &world, &sync, &trace, &run, r = rr, &h, opts, set, manifests, &scratch, &frames, t_start, &front, &input }
+        return try run_drawn{ &io, &fs, mem, &clock, &sdl, &threads, screen, &world, &sync, &trace, &run, r = rr, &heap, opts, set, manifests, &scratch, &frames, t_start, &front, &input }
     }
 
     // The run with a renderer: its meshes uploaded, then the headless or the windowed loop.
     fn run_drawn {
         mut io: Io, mut fs: Fs, mem: Mem, mut clock: Clock, mut sdl: sdl::Sdl, mut threads: Threads, screen: *mut gui::Screen, mut world: game::World, mut sync: Sync, mut trace: Trace,
-        mut run: Runner, mut r: render::Renderer, mut h: heap::Heap, opts: Options, set: data::RecordSet, manifests: data::RecordSet,
+        mut run: Runner, mut r: render::Renderer, mut heap: heap::Heap, opts: Options, set: data::RecordSet, manifests: data::RecordSet,
         mut scratch: arena::Arena, mut frames: arena::Arena, t_start: u64, mut front: Front, mut input: plat::Input,
     } -> !i32 {
         try pump_boot{ &io, &fs, &sdl, &clock, screen, &r, &front, &input, heap = &frames }
@@ -249,12 +249,12 @@ namespace app {
         // terrain, scatter and static entities stream with the camera (view/stream.ctx), built on
         // the view's builder thread.
         let sources = view::Sources{ content_dir = opts.content, streamed = true, .. }
-        let mut assets = try view::load_assets{ &r, &fs, &io, &clock, world, land = sync.land, sources, manifests, heap = &h }
+        let mut assets = try view::load_assets{ &r, &fs, &io, &clock, world, land = sync.land, sources, manifests, &heap }
         defer view::free_assets{ &assets }
         try pump_boot{ &io, &fs, &sdl, &clock, screen, &r, &front, &input, heap = &frames }
         if front.quit { return 0 }
-        let view_builder = try view::new_view_builder{ heap = &h }
-        defer view::free_view_builder{ heap = &h, builder = view_builder }
+        let view_builder = try view::new_view_builder{ &heap }
+        defer view::free_view_builder{ &heap, builder = view_builder }
         // Two builder threads: a near cell's 100 ms job doesn't hold the far nodes' up.
         let mut view_task: task::Task(!)
         let mut view_task2: task::Task(!)
@@ -274,7 +274,7 @@ namespace app {
         defer if view_started { view::stop_view_builder{ &threads, builder = view_builder, task = &view_task } }
         defer if view_started2 { view::stop_view_builder{ &threads, builder = view_builder, task = &view_task2 } }
         let vs = try view::open_view_stream{
-            heap = &h, reader = sync.land.reader, builder = view_builder, set, manifests, land = sync.land, statics = list::items{ list = assets.statics }, entities = list::items{ list = assets.static_entities },
+            &heap, reader = sync.land.reader, builder = view_builder, set, manifests, land = sync.land, statics = list::items{ list = assets.statics }, entities = list::items{ list = assets.static_entities },
             config = view::ViewConfig{
                 budget = opts.view_budget - @min(opts.model_budget, opts.view_budget / 4), evict = opts.view_evict, inline_jobs = opts.view_inline, trace = opts.view_trace != null,
                 near = opts.view_near, skirts = opts.view_skirts, scatter = opts.view_scatter, node_stride = opts.view_node_stride, max_error_px = opts.view_error, guard = opts.view_guard, ..
@@ -283,7 +283,7 @@ namespace app {
         defer view::free_view_stream{ vs }
         assets.stream = vs
         // The models' detail levels (view/model_stream.ctx): their slice of the one view budget.
-        let models = try view::open_model_stream{ heap = &h, reader = sync.land.reader, assets, manifests, config = view::ModelConfig{
+        let models = try view::open_model_stream{ &heap, reader = sync.land.reader, assets, manifests, config = view::ModelConfig{
             budget = @min(opts.model_budget, opts.view_budget / 4), evict = opts.view_evict, fallback = opts.model_fallback, prefetch = opts.model_prefetch,
             trace = opts.model_trace != null, force_level = opts.model_force_lod, force_model = opts.model_force_model, print_levels = opts.model_levels,
         } }
@@ -303,7 +303,7 @@ namespace app {
         let result = run_drawn_loop{ &io, &fs, mem, &clock, &sdl, &world, &sync, &trace, &run, gfx, opts, &scratch, &frames }
         print_ui_unclean{ &io, screen = screen.* }
         view::print_view_stats{ &io, vs = vs.* }
-        let ms_end = stream::get_stats{ m = vs.manager }
+        let ms_end = stream::get_stats{ vs.m }
         io::print_fmt{ &io, text = @fmt("view: start: playable after {} frames; whole after {} frames, {:.1} ms from the start (0: never); after it {} loads, {} evictions\n",
             primed, vs.stats.whole_frame, vs.stats.whole_ms, if vs.stats.whole_frame > 0 { ms_end.loads - vs.stats.whole_loads } else { 0 }, if vs.stats.whole_frame > 0 { ms_end.evictions - vs.stats.whole_evictions } else { 0 }) }
         view::print_model_stats{ &io, assets }

@@ -10,10 +10,10 @@ namespace mips_test {
 
     #test
     fn colour_is_averaged_in_linear_light { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let realloc = heap::alloc
         // A black and white checkerboard: its mean is half the light, sRGB 188, not 128.
-        let img = try make(heap::Heap){ realloc, heap = &h, size = 16 }
+        let img = try make(heap::Heap){ realloc, &heap, size = 16 }
         for y in 0..16 {
             for x in 0..16 {
                 let v: f32 = if (x + y) % 2 == 0 { 1.0 } else { 0.0 }
@@ -22,26 +22,26 @@ namespace mips_test {
                 img.data[at + 3] = 1.0
             }
         }
-        let chain = try texture::make_mips(heap::Heap){ realloc, heap = &h, image = img, kind = texture::Kind::color, edge = texture::Edge::wrap }
+        let chain = try texture::make_mips(heap::Heap){ realloc, &heap, image = img, kind = texture::Kind::color, edge = texture::Edge::wrap }
         @require(&t, chain.len == 5)
         let mut px: [16]u8
         texture::write_rgba8{ image = chain[4], kind = texture::Kind::color, out = px[0..4] }
         @expect(&t, px[0] >= 186 and px[0] <= 190)
         // Linear data averages as it is.
-        let lin = try texture::make_mips(heap::Heap){ realloc, heap = &h, image = img, kind = texture::Kind::linear, edge = texture::Edge::wrap }
+        let lin = try texture::make_mips(heap::Heap){ realloc, &heap, image = img, kind = texture::Kind::linear, edge = texture::Edge::wrap }
         texture::write_rgba8{ image = lin[4], kind = texture::Kind::linear, out = px[0..4] }
         @expect(&t, px[0] >= 126 and px[0] <= 129)
     }
 
     #test
     fn wrapped_mips_tile_and_clamped_ones_keep_edges { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let realloc = heap::alloc
         // One bright column at x = 0: wrapping spreads it to both edges of the next level.
-        let img = try make(heap::Heap){ realloc, heap = &h, size = 32 }
+        let img = try make(heap::Heap){ realloc, &heap, size = 32 }
         for y in 0..32 { img.data[(y * 32) * 4] = 1.0 }
-        let wrap = try texture::make_mips(heap::Heap){ realloc, heap = &h, image = img, kind = texture::Kind::linear, edge = texture::Edge::wrap }
-        let clamp = try texture::make_mips(heap::Heap){ realloc, heap = &h, image = img, kind = texture::Kind::linear, edge = texture::Edge::clamp }
+        let wrap = try texture::make_mips(heap::Heap){ realloc, &heap, image = img, kind = texture::Kind::linear, edge = texture::Edge::wrap }
+        let clamp = try texture::make_mips(heap::Heap){ realloc, &heap, image = img, kind = texture::Kind::linear, edge = texture::Edge::clamp }
         let w = wrap[1]
         let c = clamp[1]
         // The last column of level 1 (16 wide): wrap sees the bright column beside it.
@@ -53,12 +53,12 @@ namespace mips_test {
 
     #test
     fn normals_stay_unit_and_roughness_grows_with_their_spread { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let realloc = heap::alloc
         let n = 16
         // Left half flat, right half alternating 45 degrees left and right.
-        let normal = try make(heap::Heap){ realloc, heap = &h, size = 16 }
-        let orm = try make(heap::Heap){ realloc, heap = &h, size = 16 }
+        let normal = try make(heap::Heap){ realloc, &heap, size = 16 }
+        let orm = try make(heap::Heap){ realloc, &heap, size = 16 }
         for y in 0..n {
             for x in 0..n {
                 let at = (y * n + x) * 4
@@ -68,9 +68,9 @@ namespace mips_test {
                 orm.data[at + 1] = 0.3
             }
         }
-        let nchain = try texture::make_mips(heap::Heap){ realloc, heap = &h, image = normal, kind = texture::Kind::normal, edge = texture::Edge::wrap }
-        let ochain = try texture::make_mips(heap::Heap){ realloc, heap = &h, image = orm, kind = texture::Kind::linear, edge = texture::Edge::wrap }
-        try texture::adjust_roughness(heap::Heap){ realloc, heap = &h, orm = ochain, normals = nchain, channel = 1 }
+        let nchain = try texture::make_mips(heap::Heap){ realloc, &heap, image = normal, kind = texture::Kind::normal, edge = texture::Edge::wrap }
+        let ochain = try texture::make_mips(heap::Heap){ realloc, &heap, image = orm, kind = texture::Kind::linear, edge = texture::Edge::wrap }
+        try texture::adjust_roughness(heap::Heap){ realloc, &heap, orm = ochain, normals = nchain, channel = 1 }
         let mut worst: f32 = 0.0
         for level in nchain {
             for p in 0..@as(usize, level.width * level.height) {

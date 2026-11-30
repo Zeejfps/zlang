@@ -24,30 +24,30 @@ namespace rvk {
     }
 
     fn create_pass_clocks { mut b: Backend } -> ! {
-        let mut g = b.gpu
-        let d = &b.dev
+        let mut vk = b.gpu
+        let d = &b.d
         let info = vk::QueryPoolCreateInfo{ query_count = MAX_PASS_SCOPES * 2, .. }
         for &s in b.slots {
-            try vk::check{ call = "vkCreateQueryPool", result = vk::vkCreateQueryPool{ vk = &g, device = d.device, create_info = &info, allocator = null, pool = &s.timer.pool } }
-            vk::vkResetQueryPool{ vk = &g, device = d.device, pool = s.timer.pool, first_query = 0, query_count = MAX_PASS_SCOPES * 2 }
+            try vk::check{ call = "vkCreateQueryPool", result = vk::vkCreateQueryPool{ &vk, device = d.device, create_info = &info, allocator = null, pool = &s.timer.pool } }
+            vk::vkResetQueryPool{ &vk, device = d.device, pool = s.timer.pool, first_query = 0, query_count = MAX_PASS_SCOPES * 2 }
         }
     }
 
     fn destroy_pass_clocks { mut b: Backend } {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         for s in b.slots {
-            if s.timer.pool != 0 { vk::vkDestroyQueryPool{ vk = &g, device = b.dev.device, pool = s.timer.pool, allocator = null } }
+            if s.timer.pool != 0 { vk::vkDestroyQueryPool{ &vk, device = b.d.device, pool = s.timer.pool, allocator = null } }
         }
     }
 
     // Starts this frame's timestamps in the current slot, whose previous frame the GPU has
     // finished (its fence waited): takes that frame's times first, then resets the queries.
     fn start_pass_clock { mut b: Backend } {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         collect_pass_times{ &b, slot = b.frame_index }
         b.timed_frames = b.timed_frames + 1
         let t = &b.slots[b.frame_index].timer
-        if t.begun > 0 { vk::vkResetQueryPool{ vk = &g, device = b.dev.device, pool = t.pool, first_query = 0, query_count = t.begun * 2 } }
+        if t.begun > 0 { vk::vkResetQueryPool{ &vk, device = b.d.device, pool = t.pool, first_query = 0, query_count = t.begun * 2 } }
         t.begun = 0
         t.ends = 0
         t.frame = b.timed_frames
@@ -57,39 +57,39 @@ namespace rvk {
     // Writes the start of scope `name` into `cmd`; the scope to end. Past MAX_PASS_SCOPES a scope
     // isn't timed.
     fn begin_pass_time { mut b: Backend, cmd: u64, name: []u8 } -> u32 {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         let t = &b.slots[b.frame_index].timer
         if t.begun >= MAX_PASS_SCOPES { return MAX_PASS_SCOPES }
         let scope = t.begun
         t.names[scope] = name
         t.begun = t.begun + 1
-        vk::vkCmdWriteTimestamp2{ vk = &g, cmd, stage = vk::PIPELINE_STAGE_2_ALL_COMMANDS, pool = t.pool, query = scope * 2 }
+        vk::vkCmdWriteTimestamp2{ &vk, cmd, stage = vk::PIPELINE_STAGE_2_ALL_COMMANDS, pool = t.pool, query = scope * 2 }
         return scope
     }
 
     fn end_pass_time { mut b: Backend, cmd: u64, scope: u32 } {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         let t = &b.slots[b.frame_index].timer
         if scope >= t.begun { return }
-        vk::vkCmdWriteTimestamp2{ vk = &g, cmd, stage = vk::PIPELINE_STAGE_2_ALL_COMMANDS, pool = t.pool, query = scope * 2 + 1 }
+        vk::vkCmdWriteTimestamp2{ &vk, cmd, stage = vk::PIPELINE_STAGE_2_ALL_COMMANDS, pool = t.pool, query = scope * 2 + 1 }
         t.ended[t.ends] = scope
         t.ends = t.ends + 1
     }
 
     // Takes slot `slot`'s times if the GPU has finished them and they are newer than those held.
     fn collect_pass_times { mut b: Backend, slot: u32 } {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         let t = b.slots[slot].timer
         if t.read or t.ends == 0 or t.frame <= b.pass_frame { return }
         let mut stamps: [64]u64
         let r = vk::vkGetQueryPoolResults{
-            vk = &g, device = b.dev.device, pool = t.pool, first_query = 0, query_count = t.begun * 2,
+            &vk, device = b.d.device, pool = t.pool, first_query = 0, query_count = t.begun * 2,
             data_size = @as(usize, t.begun) * 16, data = @cast(*mut u8, &stamps[0]), stride = 8, flags = vk::QUERY_RESULT_64,
         }
         if r != vk::SUCCESS { return }                 // NOT_READY: still on the GPU
         b.slots[slot].timer.read = true
-        let mask = b.dev.timestamp_mask
-        let ms_per_tick = b.dev.timestamp_period / 1_000_000.0
+        let mask = b.d.timestamp_mask
+        let ms_per_tick = b.d.timestamp_period / 1_000_000.0
         for k in 0..t.ends {
             let i = t.ended[k]
             let ticks = (stamps[i * 2 + 1] -% stamps[i * 2]) & mask

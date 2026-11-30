@@ -73,8 +73,8 @@ namespace stream_tests {
 
     #test
     fn an_entry_path_names_its_key { mut t: Test, mut mem: std::Mem } -> ! {
-        let mut h = std::heap::new{ &mem }
-        let p = try stream::make_entry_path(std::heap::Heap){ realloc = std::heap::alloc, heap = &h, root = "out/derived", kind = "terrain", key = stream::Key{ hash = 0xABC }, ext = "bin" }
+        let mut heap = std::heap::new{ &mem }
+        let p = try stream::make_entry_path(std::heap::Heap){ realloc = std::heap::alloc, &heap, root = "out/derived", kind = "terrain", key = stream::Key{ hash = 0xABC }, ext = "bin" }
         let v: []u8 = p
         @expect(&t, v == "out/derived/terrain/0000000000000abc.bin")
     }

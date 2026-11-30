@@ -53,7 +53,7 @@ namespace ui {
     fn decode_char { text: []u8, at: usize, encoding: Encoding } -> Decoded {
         if at >= text.len { return Decoded{ code = 0, len = 0 } }
         let b0 = text[at]
-        if b0 < 128 or encoding == Encoding::bytes { return Decoded{ code = @as(u32, b0), len = 1 } }
+        if b0 < 128 or encoding == Encoding::bytes { return Decoded{ code = b0, len = 1 } }
         let bad = Decoded{ code = BAD_CHAR, len = 1 }
         let mut need: usize = 0
         let mut code: u32 = 0
@@ -124,13 +124,13 @@ namespace ui {
 
         // Whether `font` names a registered font.
         fn has_font { list: DrawList, font: Font } -> bool {
-            return @as(u32, font.index) < list.font_count
+            return font.index < list.font_count
         }
 
         // The registered font, or null for a handle that names none.
         fn get_font { list: DrawList, font: Font } -> ?FontDef {
             if not has_font{ list, font } { return null }
-            return list.fonts[@as(usize, font.index)]
+            return list.fonts[font.index]
         }
 
         // add_text for a font that must be registered. Text in a font that never was is not drawn:

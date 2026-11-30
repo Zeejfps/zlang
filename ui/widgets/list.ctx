@@ -160,7 +160,7 @@ namespace ui {
         // The cursor's row wholly in view, by the fewest pixels: from the last frame's view, so
         // the reveal waits for a list's second frame.
         if reveal {
-            if cursor < 0 or cursor >= @as(i64, count) {
+            if cursor < 0 or cursor >= count {
                 reveal = false
             } else if let v = view {
                 let top = cursor * @as(i64, row)
@@ -168,12 +168,12 @@ namespace ui {
                 let mut y = @as(i64, v.y)
                 if bottom > y + @as(i64, v.view_h) { y = bottom - @as(i64, v.view_h) }
                 if top < y { y = top }
-                if y != @as(i64, v.y) { set_scroll{ &ui, id = region, x = 0, y = hold_pixels{ v = y } } }
+                if y != v.y { set_scroll{ &ui, id = region, x = 0, y = hold_pixels{ v = y } } }
                 reveal = false
             }
         }
         values.i[0] = cursor + 1
-        values.i[1] = if reveal { 1 } else { 0 }
+        values.i[1] = @as(_, reveal)
         store_state{ &ui, id = key, values }
         list.cursor = cursor
 

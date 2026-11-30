@@ -68,7 +68,7 @@ namespace terrain {
         heap: *mut heap::Heap,
         index: WorldIndex,
         reader: *mut stream::Reader,           // the game's, shared with the view's manager
-        manager: stream::Manager,
+        m: stream::Manager,
         manifest: stream::Manifest,
         budget: u64,
         cells: map::Map(CellKey, CellAssets, heap::Heap),
@@ -148,7 +148,7 @@ namespace terrain {
         let index = try read_world_index{ rec = world_rec }
         let mut land = Loaded{
             heap, index, reader,
-            manager = stream::new_manager{ heap, config = stream::ManagerConfig{ budget = config.budget, trace = config.trace, name = "sim", .. } },
+            m = stream::new_manager{ heap, config = stream::ManagerConfig{ budget = config.budget, trace = config.trace, name = "sim", .. } },
             manifest = stream::new_manifest{ heap },
             budget = config.budget,
             cells = map::make(CellKey, CellAssets){ realloc = heap::alloc, heap },
@@ -190,7 +190,7 @@ namespace terrain {
             blend_offset = try data::get_u64{ rec, field = "blend_offset" },
         }
         if index.max_cx < index.min_cx or index.max_cy < index.min_cy or not (index.max_z > index.min_z) { return bad }
-        if try data::get_i32{ rec, field = "samples" } != @as(i32, world::TERRAIN_SAMPLES) { return bad_world{ what = "terrain_world.samples must be 257" } }
+        if try data::get_i32{ rec, field = "samples" } != world::TERRAIN_SAMPLES { return bad_world{ what = "terrain_world.samples must be 257" } }
         return index
     }
 
@@ -220,7 +220,7 @@ namespace terrain {
                 let k = if kind == "terrain_heights" { KIND_HEIGHTS } else if kind == "terrain_materials" { KIND_MATERIALS } else {
                     return bad_manifest{ id = rec.id, name = rec.name, what = "a simulation asset is terrain_heights or terrain_materials" }
                 }
-                if detail < 0 or detail > @as(i32, stream::MOST_DETAIL) or bytes == 0 or bytes > 0xFFFFFFFF { return bad_manifest{ id = rec.id, name = rec.name, what = "an asset's detail or bytes are out of range" } }
+                if detail < 0 or detail > stream::MOST_DETAIL or bytes == 0 or bytes > 0xFFFFFFFF { return bad_manifest{ id = rec.id, name = rec.name, what = "an asset's detail or bytes are out of range" } }
                 let fid = map::get{ m = files, key = file } ifnull {
                     let opened = stream::open_file{ reader = land.reader, path = file } iferr { return bad_manifest{ id = rec.id, name = rec.name, what = "it names a file that can't be opened (stale manifests: run engine/trials/manifest_tool)" } }
                     try map::put{ m = &files, key = file, value = opened }
@@ -229,10 +229,10 @@ namespace terrain {
                 let key = stream::AssetKey{ kind = k, detail = @as(u8, detail), id = @as(u64, id) }
                 let source = stream::Source{ file = fid, offset, length = @as(u32, bytes) }
                 try stream::add_entry{ manifest = &land.manifest, cell = stream::CellId{ cx = cell.cx, cy = cell.cy }, entry = stream::Entry{ key, source, class = stream::Class::simulation } }
-                let asset = stream::find_asset{ m = land.manager, key } ifnull try stream::declare{ m = &land.manager, key, source, class = stream::Class::simulation }
+                let asset = stream::find_asset{ land.m, key } ifnull try stream::declare{ &land.m, key, source, class = stream::Class::simulation }
                 if detail == 0 {
                     if k == KIND_HEIGHTS { ca.heights = asset } else { ca.materials = asset }
-                } else if @as(u8, detail) >= COARSE_LEVEL and k == KIND_HEIGHTS {
+                } else if detail >= COARSE_LEVEL and k == KIND_HEIGHTS {
                     try add_coarse{ &land, set, node = id, asset }
                 }
             }
@@ -242,12 +242,12 @@ namespace terrain {
         }
         try stream::finish_manifest{ manifest = &land.manifest }
         let cells = (land.index.max_cx - land.index.min_cx + 1) * (land.index.max_cy - land.index.min_cy + 1)
-        if @as(i32, map::len{ m = land.cells }) != cells { return bad_world{ what = "the manifests don't cover every cell of the world (run engine/trials/manifest_tool)" } }
+        if map::len{ m = land.cells } != cells { return bad_world{ what = "the manifests don't cover every cell of the world (run engine/trials/manifest_tool)" } }
         if list::items{ list = land.coarse }.len == 0 { return bad_world{ what = "the manifests name no coarse heights" } }
         // The coarse levels: pinned, and read now.
         for id at i in list::items{ list = land.coarse_ids } {
-            stream::pin{ m = &land.manager, id }
-            let bytes = try stream::require{ m = &land.manager, reader = land.reader, id }
+            stream::pin{ &land.m, id }
+            let bytes = try stream::require{ &land.m, reader = land.reader, id }
             land.coarse_held = i + 1
             list::items{ list = land.coarse }[i].heights = view_u16{ bytes }
         }
@@ -304,15 +304,15 @@ namespace terrain {
     fn hold_tiles { mut land: Loaded, cx: i32, cy: i32 } -> ! {
         if is_holding{ land, cx, cy } { return }
         let ca = map::get{ m = land.cells, key = CellKey{ cx, cy } } ifnull { return no_cell{ cx, cy } }
-        let hb = try stream::require{ m = &land.manager, reader = land.reader, id = ca.heights }
-        let mb = stream::require{ m = &land.manager, reader = land.reader, id = ca.materials } iferr err{ error } {
-            stream::release{ m = &land.manager, id = ca.heights }
+        let hb = try stream::require{ &land.m, reader = land.reader, id = ca.heights }
+        let mb = stream::require{ &land.m, reader = land.reader, id = ca.materials } iferr err{ error } {
+            stream::release{ &land.m, id = ca.heights }
             return error
         }
         let n = @as(usize, world::TERRAIN_SAMPLES * world::TERRAIN_SAMPLES)
         if hb.len != n * 2 or mb.len != n {
-            stream::release{ m = &land.manager, id = ca.heights }
-            stream::release{ m = &land.manager, id = ca.materials }
+            stream::release{ &land.m, id = ca.heights }
+            stream::release{ &land.m, id = ca.materials }
             return bad_world{ what = "a tile's image isn't 257 x 257 (stale manifests)" }
         }
         try list::push{ list = &land.held, item = Held{ cx, cy, heights = ca.heights, materials = ca.materials } }
@@ -329,8 +329,8 @@ namespace terrain {
         let mut kept: usize = 0
         for h at i in held {
             if h.cx == cx and h.cy == cy {
-                stream::release{ m = &land.manager, id = h.heights }
-                stream::release{ m = &land.manager, id = h.materials }
+                stream::release{ &land.m, id = h.heights }
+                stream::release{ &land.m, id = h.materials }
                 continue
             }
             held[kept] = h
@@ -347,9 +347,9 @@ namespace terrain {
     // drop_tiles gives them back.
     fn acquire_tiles { mut land: Loaded, cx: i32, cy: i32 } -> !world::Heightfield {
         let ca = map::get{ m = land.cells, key = CellKey{ cx, cy } } ifnull { return no_cell{ cx, cy } }
-        let hb = try stream::require{ m = &land.manager, reader = land.reader, id = ca.heights }
-        let mb = stream::require{ m = &land.manager, reader = land.reader, id = ca.materials } iferr err{ error } {
-            stream::release{ m = &land.manager, id = ca.heights }
+        let hb = try stream::require{ &land.m, reader = land.reader, id = ca.heights }
+        let mb = stream::require{ &land.m, reader = land.reader, id = ca.materials } iferr err{ error } {
+            stream::release{ &land.m, id = ca.heights }
             return error
         }
         return world::Heightfield{ cx, cy, min_z = land.index.min_z, max_z = land.index.max_z, heights = view_u16{ bytes = hb }, materials = mb }
@@ -357,8 +357,8 @@ namespace terrain {
 
     fn drop_tiles { mut land: Loaded, cx: i32, cy: i32 } {
         let ca = map::get{ m = land.cells, key = CellKey{ cx, cy } } ifnull { return }
-        stream::release{ m = &land.manager, id = ca.heights }
-        stream::release{ m = &land.manager, id = ca.materials }
+        stream::release{ &land.m, id = ca.heights }
+        stream::release{ &land.m, id = ca.materials }
     }
 
     fn is_holding { land: Loaded, cx: i32, cy: i32 } -> bool {
@@ -376,14 +376,14 @@ namespace terrain {
     // scheduling work ahead only: what the simulation sees never depends on it.
     fn are_tiles_in_memory { land: Loaded, cx: i32, cy: i32 } -> bool {
         let ca = map::get{ m = land.cells, key = CellKey{ cx, cy } } ifnull { return false }
-        return stream::peek{ m = land.manager, id = ca.heights } != null and stream::peek{ m = land.manager, id = ca.materials } != null
+        return stream::peek{ land.m, id = ca.heights } != null and stream::peek{ land.m, id = ca.materials } != null
     }
 
     // Whether both of the cell's tiles are asked for: in memory, or a read in flight.
     fn are_tiles_requested { land: Loaded, cx: i32, cy: i32 } -> bool {
         let ca = map::get{ m = land.cells, key = CellKey{ cx, cy } } ifnull { return false }
         for id in [ca.heights, ca.materials] {
-            let s = stream::get_state{ m = land.manager, id }
+            let s = stream::get_state{ land.m, id }
             if s == stream::State::absent or s == stream::State::evicting { return false }
         }
         return true
@@ -392,18 +392,18 @@ namespace terrain {
     // A wish for cell (cx, cy)'s tiles in the next update, `distance` m from the player.
     fn wish_tiles { mut land: Loaded, cx: i32, cy: i32, distance: f32 } {
         let ca = map::get{ m = land.cells, key = CellKey{ cx, cy } } ifnull { return }
-        stream::prefetch{ m = &land.manager, id = ca.heights, distance, visible = false }
-        stream::prefetch{ m = &land.manager, id = ca.materials, distance, visible = false }
+        stream::prefetch{ &land.m, id = ca.heights, distance, visible = false }
+        stream::prefetch{ &land.m, id = ca.materials, distance, visible = false }
     }
 
     // The manager's update: reads harvested, the cache evicted to the budget less `others` (the
     // bytes the simulation holds outside the manager: scatter, Box3D's), reads started. Its
     // reports are counted: `over_budget` (held past the budget), `failed`.
     fn update_store { mut land: Loaded, others: u64 } -> ! {
-        land.manager.config.budget = if others >= land.budget { 0 } else { land.budget - others }
-        try stream::update{ m = &land.manager, reader = land.reader }
+        land.m.config.budget = if others >= land.budget { 0 } else { land.budget - others }
+        try stream::update{ &land.m, reader = land.reader }
         while true {
-            let e = stream::next_event{ m = &land.manager } ifnull { break }
+            let e = stream::next_event{ &land.m } ifnull { break }
             match e {
                 over_budget => { land.over_budget = land.over_budget + 1 }
                 failed => { land.failed = land.failed + 1 }
@@ -413,7 +413,7 @@ namespace terrain {
     }
 
     // Bytes the manager holds: tiles in memory and reads in flight.
-    fn count_tile_bytes { land: Loaded } -> u64 { return stream::get_resident{ m = land.manager } }
+    fn count_tile_bytes { land: Loaded } -> u64 { return stream::get_resident{ land.m } }
 
     // ---- sampling
 
@@ -426,7 +426,7 @@ namespace terrain {
     // The ground under `pos` at full detail wherever it is: its cell's tiles read now when the
     // store doesn't hold them (a blocking read: what a teleport to `ground` asks).
     fn sample_full_ground { mut land: Loaded, pos: world::Pos } -> !f32 {
-        let p = world::normalize_pos{ p = pos }
+        let p = world::normalize_pos{ pos }
         if find_held_field{ land, cx = p.cx, cy = p.cy } is some{ value = f } { return world::sample_field_height{ field = f, x = p.x, y = p.y } }
         if not is_in_world{ land, cx = p.cx, cy = p.cy } { return sample_ground{ land, pos }.z }
         let f = try acquire_tiles{ &land, cx = p.cx, cy = p.cy }
@@ -545,7 +545,7 @@ namespace terrain {
         for rec in data::all_records{ set } {
             if not (try data::get_bool_or{ rec, field = "on_ground", default = false }) { continue }
             if not data::has_field{ rec, field = "pos" } { continue }
-            let p = world::normalize_pos{ p = try data::get_pos{ rec, field = "pos" } }
+            let p = world::normalize_pos{ pos = try data::get_pos{ rec, field = "pos" } }
             if not is_in_world{ land, cx = p.cx, cy = p.cy } { return bad_record{ id = rec.id, name = rec.name, what = "on_ground, outside the world's cells" } }
             if is_holding{ land, cx = p.cx, cy = p.cy } { continue }
             try hold_tiles{ &land, cx = p.cx, cy = p.cy }
@@ -592,14 +592,14 @@ namespace terrain {
     // (stream::leaked_references), after everything is freed.
     fn close_store { mut land: Loaded } -> ! {
         for id at i in list::items{ list = land.coarse_ids } {
-            stream::unpin{ m = &land.manager, id }
-            if i < land.coarse_held { stream::release{ m = &land.manager, id } }
+            stream::unpin{ &land.m, id }
+            if i < land.coarse_held { stream::release{ &land.m, id } }
         }
         land.coarse_held = 0
         list::clear{ list = &land.coarse_ids }
         list::clear{ list = &land.coarse }
         land.terrain = world::Terrain{ fields = slice::empty(world::Heightfield){} }
-        let closed = stream::close_manager{ m = &land.manager, reader = land.reader }
+        let closed = stream::close_manager{ &land.m, reader = land.reader }
         free_store{ &land }
         return closed
     }

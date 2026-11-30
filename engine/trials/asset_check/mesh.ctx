@@ -118,7 +118,7 @@ namespace asset_check {
         let mut parts: u32 = 0
         for i in 0..pts.len {
             let r = find_root{ up, x = @as(u32, i) }
-            if r == @as(u32, i) {
+            if r == i {
                 number[i] = parts
                 parts = parts + 1
             }
@@ -337,7 +337,7 @@ namespace asset_check {
             let t = g.items[i]
             let other = s.part[t]
             if other == part or find_root{ up, x = other } == own { continue }
-            if measure_point{ s, p, t = @as(usize, t) } <= TOUCH { return other }
+            if measure_point{ s, p, t = t } <= TOUCH { return other }
         }
         return null
     }
@@ -349,7 +349,7 @@ namespace asset_check {
         for i in g.start[c]..g.start[c + 1] {
             let t = g.items[i]
             if s.part[t] == part { continue }
-            if measure_point{ s, p, t = @as(usize, t) } <= TOUCH { return true }
+            if measure_point{ s, p, t = t } <= TOUCH { return true }
         }
         return false
     }
@@ -404,7 +404,7 @@ namespace asset_check {
                                 let u = g.items[i]
                                 let other = s.part[u]
                                 if find_root{ up = touch.up, x = other } == find_root{ up = touch.up, x = own } { continue }
-                                if crosses{ s, p, q, t = @as(usize, u) } { join{ up = touch.up, a = own, b = other } }
+                                if crosses{ s, p, q, t = u } { join{ up = touch.up, a = own, b = other } }
                             }
                         }
                     }

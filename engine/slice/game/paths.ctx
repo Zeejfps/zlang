@@ -104,12 +104,12 @@ namespace game {
     fn check_places_on_navmesh { world: World } -> ! {
         for s in list::items{ list = world.defs.schedules } {
             for e in s.entries {
-                let p = find_place_pos{ defs = world.defs, id = e.place } ifnull { continue }
+                let pos = find_place_pos{ defs = world.defs, id = e.place } ifnull { continue }
                 let ok = if find_scenario_def{ defs = world.defs, id = e.place } is some{ value = sd } {
                     nav::check_scenario{ set = world.nav.plan, terrain = world.nav.plan_terrain, point = nav::ScenarioPoint{ id = @as(u64, sd.id), pos = sd.pos, facing = sd.facing, actions = sd.actions } } != null
                 } else {
-                    let g = world::sample_height{ terrain = world.nav.plan_terrain, pos = p }
-                    nav::find_nearest{ set = world.nav.plan, terrain = world.nav.plan_terrain, pos = world::Pos{ cx = p.cx, cy = p.cy, x = p.x, y = p.y, z = g }, radius = 2.0 } != null
+                    let g = world::sample_height{ terrain = world.nav.plan_terrain, pos }
+                    nav::find_nearest{ set = world.nav.plan, terrain = world.nav.plan_terrain, pos = world::Pos{ cx = pos.cx, cy = pos.cy, x = pos.x, y = pos.y, z = g }, radius = 2.0 } != null
                 }
                 if not ok { return off_navmesh{ id = s.id, name = find_record_name{ world, id = s.id }, place = e.place } }
             }
@@ -136,48 +136,48 @@ namespace game {
             let mut route = nav::new_route{ heap }
             defer nav::free_route{ route = &route }
             // The ends on the ground (the navmesh's queries are 3D: a floor near the point counts).
-            let a = lift_to_ground{ world, p = from }
-            let b = lift_to_ground{ world, p = to }
+            let a = lift_to_ground{ world, pos = from }
+            let b = lift_to_ground{ world, pos = to }
             let st = try nav::find_route{ graphs, set = &world.nav.plan, terrain = world.nav.plan_terrain, from = a, to = b, route = &route }
             if st.found {
                 let legs = list::items{ list = route.legs }.len
                 for k in 0..legs {
                     let line0 = nav::get_leg_line{ route, leg = @as(u32, k) }
-                    let a = world::normalize_pos{ p = line0[0] }
-                    let b = world::normalize_pos{ p = line0[line0.len - 1] }
+                    let a = world::normalize_pos{ pos = line0[0] }
+                    let b = world::normalize_pos{ pos = line0[line0.len - 1] }
                     if not world.switches.straight and nav::find_tile{ set = world.nav.plan, cx = a.cx, cy = a.cy } != null and nav::find_tile{ set = world.nav.plan, cx = b.cx, cy = b.cy } != null {
                         _ = try nav::refine_leg{ route = &route, leg = @as(u32, k), set = &world.nav.plan, terrain = world.nav.plan_terrain }
                     }
                     let leg = list::items{ list = route.legs }[k]
                     let pace = if leg.kind == nav::LegKind::road { find_road_pace{ defs = world.defs, id = @as(data::Id, graphs.world.roads[leg.road].id) } } else { 1.0 }
-                    for p in nav::get_leg_line{ route, leg = @as(u32, k) } { try push_point{ &pts, &lens, p, pace } }
+                    for pos in nav::get_leg_line{ route, leg = @as(u32, k) } { try push_point{ &pts, &lens, pos, pace } }
                 }
             }
         }
-        try push_point{ &pts, &lens, p = to, pace = 1.0 }
+        try push_point{ &pts, &lens, pos = to, pace = 1.0 }
         if list::items{ list = lens }.len == 0 {
             // From and to the same place: one leg of a millimetre.
             try list::push{ list = &pts, item = to }
             try list::push{ list = &lens, item = 0.001 }
         }
         let points = try alloc::make(world::Pos, heap::Heap){ realloc = heap::alloc, heap, count = list::items{ list = pts }.len }
-        for p at i in list::items{ list = pts } { points[i] = p }
+        for pos at i in list::items{ list = pts } { points[i] = pos }
         let lengths = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap, count = list::items{ list = lens }.len }
         for l at i in list::items{ list = lens } { lengths[i] = l }
         return PlannedPath{ points, lengths }
     }
 
     // `p` at the ground's height where a plan tile's terrain is held (else as it is).
-    fn lift_to_ground { world: World, p: world::Pos } -> world::Pos {
-        let q = world::normalize_pos{ p }
+    fn lift_to_ground { world: World, pos: world::Pos } -> world::Pos {
+        let q = world::normalize_pos{ pos }
         if world::find_field{ terrain = world.nav.plan_terrain, cx = q.cx, cy = q.cy } == null { return q }
         return world::Pos{ cx = q.cx, cy = q.cy, x = q.x, y = q.y, z = world::sample_height{ terrain = world.nav.plan_terrain, pos = q } }
     }
 
     // A way point (flattened) after the last, unless within a centimetre of it; the leg to it
     // `pace` times its length.
-    fn push_point { mut pts: list::List(world::Pos, heap::Heap), mut lens: list::List(f32, heap::Heap), p: world::Pos, pace: f32 } -> ! {
-        let q = flatten_pos{ p }
+    fn push_point { mut pts: list::List(world::Pos, heap::Heap), mut lens: list::List(f32, heap::Heap), pos: world::Pos, pace: f32 } -> ! {
+        let q = flatten_pos{ pos }
         let items = list::items{ list = pts }
         let last = items[items.len - 1]
         let d = world::delta_pos{ a = q, b = last }

@@ -52,7 +52,7 @@ namespace palette {
         for rec in data::all_records{ set } {
             if rec.kind != "terrain_layer" { continue }
             let m = try data::get_int{ rec, field = "material" }
-            if m < 0 or m >= @as(i64, MATERIALS) { return bad_palette{ file = layers, what = "a material ID outside 0..7" } }
+            if m < 0 or m >= MATERIALS { return bad_palette{ file = layers, what = "a material ID outside 0..7" } }
             let k = @as(usize, m)
             let name = try data::get_string{ rec, field = "texture" }
             let tint = try data::get_vec3{ rec, field = "color" }

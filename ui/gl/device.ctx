@@ -360,7 +360,7 @@ namespace ui_gl {
     // clamped at its edges.
     fn create_image { mut dev: Device, width: u32, height: u32, rgba: []u8, smooth: bool } -> !ui::Image {
         if width == 0 or height == 0 or width > 32768 or height > 32768 { return bad_size }
-        if @as(u64, rgba.len) < @as(u64, width) * @as(u64, height) * 4 { return bad_size }
+        if rgba.len < @as(u64, width) * @as(u64, height) * 4 { return bad_size }
         let mut index: usize = 0
         while index < dev.images.len and dev.images[index].live { index = index + 1 }
         if index >= dev.images.len { return no_room }
@@ -387,7 +387,7 @@ namespace ui_gl {
     fn update_image { mut dev: Device, image: ui::Image, rgba: []u8 } -> ! {
         let index = find_image{ dev, id = image.id } ifnull { return bad_image }
         let slot = dev.images[index]
-        if @as(u64, rgba.len) < @as(u64, slot.width) * @as(u64, slot.height) * 4 { return bad_size }
+        if rgba.len < @as(u64, slot.width) * @as(u64, slot.height) * 4 { return bad_size }
         dev.gl.bind_texture{ target = TEXTURE_2D, texture = slot.texture }
         dev.gl.pixel_storei{ pname = UNPACK_ALIGNMENT, param = 1 }
         dev.gl.pixel_storei{ pname = UNPACK_ROW_LENGTH, param = 0 }
@@ -518,7 +518,7 @@ namespace ui_gl {
     // A kind's instances, growing its buffer (geometrically, as ZGF's EnsureInstanceCapacity) when
     // they do not fit. A grown buffer keeps its name, so the vertex array still points at it.
     fn upload_instances(T) { mut dev: Device, kind: usize, items: []mut T, count: u32 } {
-        let n = if @as(usize, count) < items.len { count } else { @as(u32, items.len) }
+        let n = if count < items.len { count } else { @as(u32, items.len) }
         if n == 0 { return }
         let mut p = dev.programs[kind]
         dev.gl.bind_buffer{ target = ARRAY_BUFFER, buffer = p.vbo }
@@ -568,7 +568,7 @@ namespace ui_gl {
             let start = CLIP_ROW_FLOATS * row
             dev.gl.buffer_sub_data{ target = UNIFORM_BUFFER, offset = @as(i64, start * 4), size = @as(i64, bytes),
                 data = @cast(*u8, dev.clip_rows[start..].ptr) }
-            count_upload{ &dev, bytes = @as(u64, bytes) }
+            count_upload{ &dev, bytes = bytes }
             row = row + 1
         }
         dev.gl.bind_buffer{ target = UNIFORM_BUFFER, buffer = 0 }
@@ -598,7 +598,7 @@ namespace ui_gl {
     // Rows are bottom first in the atlas and in the texture alike.
     fn upload_atlas { mut dev: Device, atlas: ui_stage::Atlas, whole: bool } {
         if atlas.width == 0 or atlas.height == 0 { return }
-        if @as(u64, atlas.pixels.len) < @as(u64, atlas.width) * @as(u64, atlas.height) { return }
+        if atlas.pixels.len < @as(u64, atlas.width) * @as(u64, atlas.height) { return }
         let fresh = not dev.has_atlas or dev.atlas_version != atlas.version or dev.atlas_width != atlas.width or dev.atlas_height != atlas.height
         dev.gl.bind_texture{ target = TEXTURE_2D, texture = dev.atlas }
         dev.gl.pixel_storei{ pname = UNPACK_ALIGNMENT, param = 1 }
@@ -659,8 +659,8 @@ namespace ui_gl {
     const BLEND_ADDITIVE: u8 = 2
 
     fn draw_pass { mut dev: Device, staged: *ui_stage::Staged, pass: u32 } -> ! {
-        if pass >= staged.pass_count or @as(usize, pass) >= staged.passes.len { return }
-        let p = staged.passes[@as(usize, pass)]
+        if pass >= staged.pass_count or pass >= staged.passes.len { return }
+        let p = staged.passes[pass]
         let width = @as(u32, ui::pick_max_i32{ a = staged.width, b = 1 })
         let height = @as(u32, ui::pick_max_i32{ a = staged.height, b = 1 })
         dev.width = width
@@ -685,7 +685,7 @@ namespace ui_gl {
         let mut bound_blend = BLEND_NONE
         let end = @as(usize, p.first) + @as(usize, p.count)
         let mut i = @as(usize, p.first)
-        while i < end and i < @as(usize, staged.draw_count) and i < staged.draws.len {
+        while i < end and i < staged.draw_count and i < staged.draws.len {
             let d = staged.draws[i]
             i = i + 1
             if d.count == 0 { continue }

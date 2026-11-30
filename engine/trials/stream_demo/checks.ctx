@@ -27,7 +27,7 @@ namespace demo {
         let buf = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = count * size }
         defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = buf, count = 0 }
         for i in 0..count {
-            fill_asset{ key = stream::AssetKey{ kind, detail = 0, id = @as(u64, i) }, into = buf[i * size..(i + 1) * size] }
+            fill_asset{ key = stream::AssetKey{ kind, detail = 0, id = i }, into = buf[i * size..(i + 1) * size] }
         }
         _ = try fs::write_all{ &fs, path, bytes = buf }
     }
@@ -56,21 +56,21 @@ namespace demo {
     }
 
     fn run_refs { mut fs: Fs, mut mem: Mem, dir: []u8, leak: bool } -> !RefsResult {
-        let mut h = heap::new{ &mem }
-        let mut b = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
+        let mut heap = heap::new{ &mem }
+        let mut b = utf8::builder(heap::Heap){ realloc = heap::alloc, &heap }
         defer utf8::free(heap::Heap){ &b }
         try make_dirs{ &fs, path = dir }
         let path = try make_path{ dir, name = "refs.bin", &b }
         let size: usize = 1048576
-        try write_test_file{ &fs, heap = &h, path, count = 24, size, kind = KIND_TEST }
-        let scratch = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = size }
-        let mut reader = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } }
+        try write_test_file{ &fs, &heap, path, count = 24, size, kind = KIND_TEST }
+        let scratch = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = size }
+        let mut reader = try stream::open_reader{ &fs, &heap, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } }
         let file = try stream::open_file{ &reader, path }
-        let mut m = stream::new_manager{ heap = &h, config = stream::ManagerConfig{ budget = 8 * size, .. } }
+        let mut m = stream::new_manager{ &heap, config = stream::ManagerConfig{ budget = 8 * size, .. } }
         let mut ids: [24]stream::AssetId
         for i in 0..24 {
             ids[i] = try stream::declare{ &m, key = stream::AssetKey{ kind = KIND_TEST, detail = 0, id = @as(u64, i) },
-                source = stream::Source{ file, offset = @as(u64, i * size), length = @as(u32, size) }, class = stream::Class::render }
+                source = stream::Source{ file, offset = i * size, length = @as(u32, size) }, class = stream::Class::render }
         }
         let mut r = RefsResult{ survived = true, pressure_evictions = 0, evicted_after_release = false, reloaded_equal = false, leaks = 0, leak_kind = 0, leak_id = 0, closed = false }
         let a = ids[0]
@@ -122,16 +122,16 @@ namespace demo {
     struct ReadsResult { count: u32, equal: u32, mismatched: u32, eof_spanning: u32, eof_errors: u32, exact_end: u32, other_errors: u32 }
 
     fn run_reads { mut fs: Fs, mut mem: Mem, mut threads: Threads, dir: []u8, backend: stream::Backend, off_by_one: bool } -> !ReadsResult {
-        let mut h = heap::new{ &mem }
-        let mut b = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
+        let mut heap = heap::new{ &mem }
+        let mut b = utf8::builder(heap::Heap){ realloc = heap::alloc, &heap }
         defer utf8::free(heap::Heap){ &b }
         try make_dirs{ &fs, path = dir }
         let path = try make_path{ dir, name = "reads.bin", &b }
         let size: usize = 5 * 1048576 + 777
-        try write_test_file{ &fs, heap = &h, path, count = 1, size, kind = KIND_TEST + 1 }
+        try write_test_file{ &fs, &heap, path, count = 1, size, kind = KIND_TEST + 1 }
         // The synchronous truth: the whole file, read the plain way.
-        let truth = try fs::read_all(heap::Heap){ &fs, heap = &h, realloc = heap::alloc, path }
-        let mut reader = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{ backend, seed = 7, most_delay = 9, depth = 64, .. } }
+        let truth = try fs::read_all(heap::Heap){ &fs, &heap, realloc = heap::alloc, path }
+        let mut reader = try stream::open_reader{ &fs, &heap, config = stream::ReaderConfig{ backend, seed = 7, most_delay = 9, depth = 64, .. } }
         let mut w0: task::Task(!)
         let mut w1: task::Task(!)
         if backend == stream::Backend::worker {
@@ -146,10 +146,10 @@ namespace demo {
         let mut offsets: [32]u64
         let mut used: [32]bool
         for k in 0..32 {
-            bufs[k] = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 2097152 }
+            bufs[k] = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = 2097152 }
             used[k] = false
         }
-        let done = try alloc::make(stream::Completion, heap::Heap){ realloc = heap::alloc, heap = &h, count = 32 }
+        let done = try alloc::make(stream::Completion, heap::Heap){ realloc = heap::alloc, &heap, count = 32 }
         for _ in 0..20 {
             // 30 reads a round: about one in eight spans the end, one in ten ends exactly there.
             let mut n: usize = 0

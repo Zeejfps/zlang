@@ -236,11 +236,11 @@ fn run {
     let mut dev = try ui_gl::open{ get_proc = ui_sdl::get_gl_proc{ &sdl, _ }, realloc = arena::alloc, &heap, options = ui_gl::Options{ .. }, log }
     defer ui_gl::close{ &dev }
 
-    let mut gui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }
-    let text_font = ui_fonts::make_font{ &lib, ui = &gui, face } ifnull { return ui_fonts::closed }
+    let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }
+    let text_font = ui_fonts::make_font{ &lib, &ui, face } ifnull { return ui_fonts::closed }
     let provider = ui_fonts::get_provider{ lib = &lib }
-    ui::set_provider{ ui = &gui, provider }
-    gui.theme.font = text_font
+    ui::set_provider{ &ui, provider }
+    ui.theme.font = text_font
 
     let staged = try ui_stage::make{ realloc = arena::alloc, &heap, cap = ui_stage::Capacity{ .. } }
     let mut app = tasks::make_app{}
@@ -266,13 +266,13 @@ fn run {
         // The clipboard the user had, to put back after the script's copies.
         let kept = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 65536 }
         let kept_len = keep_clipboard{ &shell, &sdl, into = kept }
-        let result = ui_test::run_script{ &io, ui = &gui, text, dt = STEP_DT, host = take_action{ &shell, &sdl, &io, &fs, &heap, _ } }
+        let result = ui_test::run_script{ &io, &ui, text, dt = STEP_DT, host = take_action{ &shell, &sdl, &io, &fs, &heap, _ } }
         io::print_fmt{ &io, text = @fmt("tasks: script {}: {} lines, {} failed, {} frames{}\n", path, result.lines, result.failed, result.frames,
             if result.stopped { ", stopped early" } else { "" }) }
         script_failed = result.failed
         if kept_len > 0 { ui_sdl::set_clipboard{ &sdl, host = &shell.host, text = kept[..kept_len] } }
     } else {
-        run_frames{ &shell, &sdl, &io, ui = &gui, limit = opts.frames }
+        run_frames{ &shell, &sdl, &io, &ui, limit = opts.frames }
     }
     if let path = opts.shot {
         if not write_shot{ &shell, &io, &fs, &heap, path } { shell.failed = true }
@@ -326,7 +326,7 @@ fn take_action {
         idle{ seconds, least, most } => {
             let drawn = run_idle{ &shell, &sdl, &io, &ui, seconds }
             io::print_fmt{ &io, text = @fmt("tasks: idle for {} s: {} frames drawn (the line wants {} to {})\n", seconds, drawn, least, most) }
-            return drawn >= @as(u32, least) and drawn <= @as(u32, most)
+            return drawn >= least and drawn <= most
         }
     }
 }
@@ -353,7 +353,7 @@ fn resize_surface { mut shell: Shell, mut sdl: ui_sdl::Sdl, mut io: Io, mut ui: 
 // it draws every frame, so the run ends.
 fn run_frames { mut shell: Shell, mut sdl: ui_sdl::Sdl, mut io: Io, mut ui: ui::Ui, limit: i32 } {
     while not shell.quit {
-        if limit >= 0 and shell.frames >= @as(u32, limit) { break }
+        if limit >= 0 and shell.frames >= limit { break }
         if not shell.headless and limit < 0 {
             if not step_loop{ &shell, &sdl, &io, &ui, timeout = 500 } { break }
             continue
@@ -386,7 +386,7 @@ fn run_idle { mut shell: Shell, mut sdl: ui_sdl::Sdl, mut io: Io, mut ui: ui::Ui
         let ticks = ui::ceil_pixels{ v = seconds / STEP_DT }
         for _ in 0..ticks {
             _ = pump_events{ &shell, &sdl, &ui, wait = false, timeout = 0 }
-            if shell.owed > 0 or ui_sdl::is_frame_due{ requests = shell.requests, since = @as(f64, shell.idle_time + STEP_DT) } {
+            if shell.owed > 0 or ui_sdl::is_frame_due{ requests = shell.requests, since = shell.idle_time + STEP_DT } {
                 if not draw_frame{ &shell, &sdl, &io, &ui } { break }
             } else {
                 shell.idle_time = shell.idle_time + STEP_DT

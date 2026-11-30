@@ -28,7 +28,7 @@ namespace stage {
         for id at i in data::view_ids{ table = world.now.movers } {
             let m = data::find_row{ table = world.now.movers, id } ifnull { continue }
             let t = data::find_row{ table = world.now.transforms, id } ifnull { continue }
-            t.pos = world::offset_pos{ p = t.pos, d = math::vec3::scale{ v = m.wish, s = game::TICK } }
+            t.pos = world::offset_pos{ t.pos, d = math::vec3::scale{ v = m.wish, s = game::TICK } }
             t.pos.z = world::sample_height{ terrain, pos = t.pos }
             m.velocity = m.wish
             m.grounded = true
@@ -116,7 +116,7 @@ namespace stage {
         let t = data::get_row{ table = world.now.transforms, id } ifnull { return check_failed{ what = "the target has a transform" } }
         let inst = data::get_row{ table = world.now.instances, id } ifnull { return check_failed{ what = "the target is an instance" } }
         let def = game::find_entity_def{ defs = world.defs, id = inst.def } ifnull { return check_failed{ what = "the target has a definition" } }
-        return world::offset_pos{ p = t.pos, d = math::quat::rotate{ q = t.rot, v = def.focus } }
+        return world::offset_pos{ t.pos, d = math::quat::rotate{ q = t.rot, v = def.focus } }
     }
 
     // Looks at the entity, checks the crosshair is on it.

@@ -93,15 +93,15 @@ namespace gi_scene {
     // `cap` x the radius) a section of its own; and the cap's share of the area.
     struct Furnace { mesh: render::MeshId, share: f32 }
 
-    fn upload_furnace { mut r: render::Renderer, mut h: heap::Heap } -> !Furnace {
+    fn upload_furnace { mut r: render::Renderer, mut heap: heap::Heap } -> !Furnace {
         let white = render::Rgba8{ r = 255, g = 255, b = 255, a = 255 }
-        let sphere = try render::make_sphere(heap::Heap){ realloc = heap::alloc, heap = &h, radius = FURNACE_RADIUS, segments = 64, rings = 32, color = white }
-        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = sphere }
+        let sphere = try render::make_sphere(heap::Heap){ realloc = heap::alloc, &heap, radius = FURNACE_RADIUS, segments = 64, rings = 32, color = white }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, &heap, mesh = sphere }
         for &v in sphere.vertices { v.normal = math::vec3::scale{ v = v.normal, s = -1.0 } }
         // Inward: each triangle's winding turned; the cap's triangles first.
         let n = sphere.indices.len / 3
-        let mut order = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap = &h, count = sphere.indices.len }
-        defer _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = order, count = 0 }
+        let mut order = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, &heap, count = sphere.indices.len }
+        defer _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, &heap, mem = order, count = 0 }
         let mut cap_area: f32 = 0.0
         let mut area: f32 = 0.0
         let mut k: usize = 0
@@ -136,8 +136,8 @@ namespace gi_scene {
             render::MeshSection{ first_index = 0, index_count = cap_count, material = cap },
             render::MeshSection{ first_index = cap_count, index_count = @as(u32, order.len) - cap_count, material = wall },
         ]
-        let uvs = try alloc::make(math::Vec2, heap::Heap){ realloc = heap::alloc, heap = &h, count = sphere.vertices.len }
-        defer _ = alloc::resize(math::Vec2, heap::Heap){ realloc = heap::alloc, heap = &h, mem = uvs, count = 0 }
+        let uvs = try alloc::make(math::Vec2, heap::Heap){ realloc = heap::alloc, &heap, count = sphere.vertices.len }
+        defer _ = alloc::resize(math::Vec2, heap::Heap){ realloc = heap::alloc, &heap, mem = uvs, count = 0 }
         let mesh = try render::upload_mesh{ &r, mesh = render::MeshData{ vertices = sphere.vertices, indices = order, uvs, sections = sections[..] } }
         return Furnace{ mesh, share = cap_area / area }
     }
@@ -172,10 +172,10 @@ namespace gi_scene {
             jump, before, end, f90 ifnull 0, f99 ifnull 0) }
     }
 
-    fn build_scene { mut r: render::Renderer, mut h: heap::Heap, name: []u8 } -> !Scene {
+    fn build_scene { mut r: render::Renderer, mut heap: heap::Heap, name: []u8 } -> !Scene {
         let white = render::Rgba8{ r = 255, g = 255, b = 255, a = 255 }
-        let cube_data = try render::make_box(heap::Heap){ realloc = heap::alloc, heap = &h, size = math::Vec3{ x = 1.0, y = 1.0, z = 1.0 }, color = white }
-        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = cube_data }
+        let cube_data = try render::make_box(heap::Heap){ realloc = heap::alloc, &heap, size = math::Vec3{ x = 1.0, y = 1.0, z = 1.0 }, color = white }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, &heap, mesh = cube_data }
         let cube = try render::upload_mesh{ &r, mesh = render::view_mesh{ mesh = cube_data } }
         let mut s = make_empty{}
         for &inst in s.instances { inst.mesh = cube }
@@ -216,7 +216,7 @@ namespace gi_scene {
             s.yaw = -1.5708
             s.pitch = -0.3
         } else if name == "gi_furnace" {
-            let f = try upload_furnace{ &r, &h }
+            let f = try upload_furnace{ &r, &heap }
             s.instances[s.count] = render::Instance{
                 mesh = f.mesh, pos = at{ x = 20.0, y = 20.0, z = 4.0 }, rot = math::quat::identity{}, scale = math::vec3::splat{ s = 1.0 },
                 tint = grey{ v = 1.0 }, emissive = 1.0, ..
@@ -265,7 +265,7 @@ namespace gi_scene {
             for dx in -r..r + 1 {
                 let xx = x + dx
                 let yy = y + dy
-                if xx < 0 or yy < 0 or xx >= @as(i32, px.width) or yy >= @as(i32, px.height) { continue }
+                if xx < 0 or yy < 0 or xx >= px.width or yy >= px.height { continue }
                 let at = (@as(usize, yy) * @as(usize, px.width) + @as(usize, xx)) * 4
                 sum = math::vec3::add{ a = sum, b = math::Vec3{ x = decode_channel{ c = px.rgba[at] }, y = decode_channel{ c = px.rgba[at + 1] }, z = decode_channel{ c = px.rgba[at + 2] } } }
                 n = n + 1.0
@@ -347,11 +347,11 @@ namespace gi_scene {
     }
 
     // --measure FILE: a PNG's mean linear luminance (for run_all.sh's comparisons).
-    fn measure_file { mut io: Io, mut fs: Fs, mut h: heap::Heap, path: []u8 } -> ! {
-        let bytes = try fs::read_all(heap::Heap){ &fs, heap = &h, realloc = heap::alloc, path }
-        defer _ = heap::alloc{ heap = &h, mem = bytes, new = 0, align = 1 }
-        let image = try png::decode(heap::Heap){ realloc = heap::alloc, heap = &h, bytes }
-        defer png::free_decoded(heap::Heap){ realloc = heap::alloc, heap = &h, image }
+    fn measure_file { mut io: Io, mut fs: Fs, mut heap: heap::Heap, path: []u8 } -> ! {
+        let bytes = try fs::read_all(heap::Heap){ &fs, &heap, realloc = heap::alloc, path }
+        defer _ = heap::alloc{ &heap, mem = bytes, new = 0, align = 1 }
+        let image = try png::decode(heap::Heap){ realloc = heap::alloc, &heap, bytes }
+        defer png::free_decoded(heap::Heap){ realloc = heap::alloc, &heap, image }
         let channels: usize = if image.format == png::Format::rgba8 { 4 } else { 3 }
         let n = @as(usize, image.width) * @as(usize, image.height)
         let mut sum: f64 = 0.0

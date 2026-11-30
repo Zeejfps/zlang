@@ -8,9 +8,9 @@ namespace game_tests {
     // loop's wrap; and back again for a negative count.
     #test
     fn a_route_reaches_the_same_place_at_any_rate { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
-        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        let mut world = load_test_world{ &t, &fs, &heap, recs = &recs }
         defer game::free_world{ world = &world }
         let def = game::find_route_def{ defs = world.defs, id = find_id{ world, name = "route_crossroads_ring" } } ifnull { @expect(&t, false); return }
         let start = game::Route{ path = def.id, speed = 1.4, .. }
@@ -39,7 +39,7 @@ namespace game_tests {
     #test
     fn updates_are_staggered_by_id { mut t: Test } {
         let mut per: [60]u32 = [0; 60]
-        for i in 0..6000 { per[@as(usize, game::stagger_tick{ id = @as(data::Id, 0x4000 + i), period = 60 })] = per[@as(usize, game::stagger_tick{ id = @as(data::Id, 0x4000 + i), period = 60 })] + 1 }
+        for i in 0..6000 { per[game::stagger_tick{ id = @as(data::Id, 0x4000 + i), period = 60 }] = per[game::stagger_tick{ id = @as(data::Id, 0x4000 + i), period = 60 }] + 1 }
         let mut lo: u32 = 6000
         let mut hi: u32 = 0
         for n in per { lo = @min(lo, n); hi = @max(hi, n) }
@@ -65,9 +65,9 @@ namespace game_tests {
     // a Data level; Mara's pin holds wherever the player stands; every wake starts dormant.
     #test
     fn the_world_starts_at_its_levels { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
-        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        let mut world = load_test_world{ &t, &fs, &heap, recs = &recs }
         defer game::free_world{ world = &world }
         let level_of = find_level
         @expect(&t, level_of{ world, name = "crate_1" } == game::SimLevel::full)
@@ -87,9 +87,9 @@ namespace game_tests {
     // lantern 110 m away rises from data_high to coarse; outside it (Occupant empty) it doesn't.
     #test
     fn an_interior_shared_with_the_player_lifts_to_coarse { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
-        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        let mut world = load_test_world{ &t, &fs, &heap, recs = &recs }
         defer game::free_world{ world = &world }
         let mine = find_id{ world, name = "mine_interior" }
         let lantern = find_id{ world, name = "lantern" }

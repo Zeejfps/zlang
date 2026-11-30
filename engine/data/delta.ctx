@@ -344,7 +344,7 @@ namespace data {
         let fields = unpack_string{ v = find_field{ rec, field = "fields" } ifnull { return bad_delta{ file, line = rec.line, what } } } ifnull {
             return bad_delta{ file, line = rec.line, what }
         }
-        if hash < 0 or @as(u64, hash) != hash_layout{ fields } {
+        if hash < 0 or hash != hash_layout{ fields } {
             return bad_delta{ file, line = rec.line, what = "a layout's hash is data::hash_layout of its fields" }
         }
         if has_layout{ delta, kind = rec.name } { return bad_delta{ file, line = rec.line, what = "a delta has one layout of a kind" } }

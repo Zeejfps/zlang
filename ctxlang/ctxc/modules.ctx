@@ -161,7 +161,7 @@ namespace modules {
             let x = check::get_decl{ c, d = @as(u32, d) }
             let this = @as(u32, d)
             d = d + 1
-            if x.half or x.name.span.file == check::NO_FILE or @as(usize, x.name.span.file) >= c.files.len { continue }
+            if x.half or x.name.span.file == check::NO_FILE or x.name.span.file >= c.files.len { continue }
             let same = if qualified { slice::eq_bytes{ a = x.qual, b = name } } else { slice::eq_bytes{ a = x.name.text, b = name } }
             if not same { continue }
             n = n + 1
@@ -268,7 +268,7 @@ namespace modules {
         while true {
             let e = map::next{ m = c.uses, &cursor } ifnull { break }
             let file = @as(u32, e.key >> 32)
-            if @as(usize, file) >= inside.len or inside[file] { continue }
+            if file >= inside.len or inside[file] { continue }
             if e.value is decl{ i } { mark{ c, inside, &want, &marked, d = i } }
         }
         // What the declarations' types name, in the folder: the api.ctx declares it too (rule 4).
@@ -280,7 +280,7 @@ namespace modules {
         // In declaration order, by namespace.
         let mut order = list::new(u32){ realloc = arena::alloc, heap = c.heap }
         let mut d: u32 = 0
-        while @as(usize, d) < c.decls.len {
+        while d < c.decls.len {
             if map::has{ m = marked, key = d } { try! list::push{ list = &order, item = d } }
             d = d + 1
         }
@@ -368,7 +368,7 @@ namespace modules {
     fn mark { c: check::Checker, inside: []bool, mut want: list::List(u32, Heap), mut marked: map::Map(u32, bool, Heap), d: u32 } {
         let x = check::get_decl{ c, d }
         let f = x.name.span.file
-        if x.half or f == check::NO_FILE or @as(usize, f) >= inside.len or not inside[f] or c.files[f].api { return }
+        if x.half or f == check::NO_FILE or f >= inside.len or not inside[f] or c.files[f].api { return }
         if map::has{ m = marked, key = d } { return }
         // A struct field's default is a const of its own, named by no path: its struct has it.
         if contains{ s = x.name.text, part = "::" } { return }
@@ -497,18 +497,18 @@ namespace modules {
                     if p.into.len > 0 { continue }
                     let mut b = utf8::builder{ realloc = arena::alloc, heap = c.heap }
                     try! check::write_into{ keeps, arg = p.name.text, &b }
-                    if b.bytes.len > 0 { try! list::push{ list = &adds, item = Insert{ at = @as(usize, p.ty.span.end - start), text = utf8::view{ b }.bytes } } }
+                    if b.bytes.len > 0 { try! list::push{ list = &adds, item = Insert{ at = p.ty.span.end - start, text = utf8::view{ b }.bytes } } }
                 }
                 if let te = ret {
                     if te.k is fail{ set } and set == null {
                         if let written = error_set{ c, d } {
-                            try! list::push{ list = &adds, item = Insert{ at = @as(usize, te.span.start - start), text = written } }
+                            try! list::push{ list = &adds, item = Insert{ at = te.span.start - start, text = written } }
                         }
                     }
                     if from.len == 0 {
                         let mut b = utf8::builder{ realloc = arena::alloc, heap = c.heap }
                         try! check::write_from{ keeps, &b }
-                        if b.bytes.len > 0 { try! list::push{ list = &adds, item = Insert{ at = @as(usize, te.span.end - start), text = utf8::view{ b }.bytes } } }
+                        if b.bytes.len > 0 { try! list::push{ list = &adds, item = Insert{ at = te.span.end - start, text = utf8::view{ b }.bytes } } }
                     }
                 }
                 lines{ &out, text = inserted{ c, s = sig, adds = list::items{ list = adds } }, drop, depth }

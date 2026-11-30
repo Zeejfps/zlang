@@ -181,7 +181,7 @@ fn show_list_scene { mut ui: ui::Ui, mut s: DataScene } {
     s.last = list.last
     s.recorded = 0
     for i in list.first..list.last {
-        let row = ui::begin_list_row{ &ui, list, index = i, selected = s.selected == @as(i64, i) }
+        let row = ui::begin_list_row{ &ui, list, index = i, selected = s.selected == i }
         if row.clicked { s.selected = @as(i64, i) }
         if row.activated {
             s.activated = @as(i64, i)
@@ -258,7 +258,7 @@ fn show_table_scene { mut ui: ui::Ui, mut s: DataScene } {
         box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 146.0 }, .. }, ..
     } }
     for i in table.first..table.last {
-        let mut row = ui::begin_table_row{ &ui, table, index = i, selected = s.table_selected == @as(i64, i) }
+        let mut row = ui::begin_table_row{ &ui, table, index = i, selected = s.table_selected == i }
         if row.clicked { s.table_selected = @as(i64, i) }
         if i == 2 {
             ui::add_cell_text{ &ui, &row, text = "A name far too long for its column" }
@@ -378,36 +378,36 @@ fn record_data_widget {
     widget: DataWidget, name: []u8,
 } -> ! {
     let mut sink = ui_rec::make_sink{ bytes = out }
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 340, height = 400, scale = 1.0 }
     let mut s = make_data_scene{ widget }
     s.count = 8
     s.selected = 1
-    ui_test::step_frames{ &d, ui = &gui, show = show_data_scene{ &s, _ }, count = 2 }
-    try write_frame{ &sink, ui = gui, name = "at rest" }
+    ui_test::step_frames{ &d, &ui, show = show_data_scene{ &s, _ }, count = 2 }
+    try write_frame{ &sink, ui, name = "at rest" }
     let path: []u8 = match widget {
         list => "items/#3", tree => "Animals", tabs => "About", table => "files/#3/Size", plot => "load", color => "accent/hex", all => "items/#3",
     }
-    if not tap_data_node{ &d, ui = &gui, &s, path, button = 0, clicks = 1 } {
+    if not tap_data_node{ &d, &ui, &s, path, button = 0, clicks = 1 } {
         // data goldens: the widget's part is found
         @expect(&t, false)
         return
     }
-    ui_test::step_frame{ &d, ui = &gui, show = show_data_scene{ &s, _ } }
-    try write_frame{ &sink, ui = gui, name = "clicked, the pointer still over it" }
-    if widget == DataWidget::color { _ = ui_test::type_text{ ui = &gui, text = "3366" } }
-    _ = ui_test::move_pointer{ ui = &gui, x = 335, y = 395 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_data_scene{ &s, _ } }
-    try write_frame{ &sink, ui = gui, name = "the pointer gone" }
+    ui_test::step_frame{ &d, &ui, show = show_data_scene{ &s, _ } }
+    try write_frame{ &sink, ui, name = "clicked, the pointer still over it" }
+    if widget == DataWidget::color { _ = ui_test::type_text{ &ui, text = "3366" } }
+    _ = ui_test::move_pointer{ &ui, x = 335, y = 395 }
+    ui_test::step_frame{ &d, &ui, show = show_data_scene{ &s, _ } }
+    try write_frame{ &sink, ui, name = "the pointer gone" }
     // The click's focus draws no ring; a key that moves the widget's cursor or focus does.
     let keyed = widget == DataWidget::list or widget == DataWidget::tree or widget == DataWidget::tabs or widget == DataWidget::table
     if keyed {
-        let unringed = not has_ring{ ui = gui }
-        _ = ui_test::tap_key{ ui = &gui, key = if widget == DataWidget::tabs { ui::Key::right } else { ui::Key::down }, mods = 0 }
-        ui_test::step_frames{ &d, ui = &gui, show = show_data_scene{ &s, _ }, count = 2 }
-        try write_frame{ &sink, ui = gui, name = "moved by a key" }
+        let unringed = not has_ring{ ui }
+        _ = ui_test::tap_key{ &ui, key = if widget == DataWidget::tabs { ui::Key::right } else { ui::Key::down }, mods = 0 }
+        ui_test::step_frames{ &d, &ui, show = show_data_scene{ &s, _ }, count = 2 }
+        try write_frame{ &sink, ui, name = "moved by a key" }
         // data goldens: a click's focus draws no ring, a key's move draws it
-        @expect(&t, unringed and has_ring{ ui = gui })
+        @expect(&t, unringed and has_ring{ ui })
     }
     @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name, actual = ui_rec::get_text{ sink }, scratch })
     // data goldens: every frame is clean
@@ -417,14 +417,14 @@ fn record_data_widget {
 // Every widget in the light theme, at rest.
 fn record_data_light { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Arena, out: []mut u8, scratch: []mut u8 } -> ! {
     let mut sink = ui_rec::make_sink{ bytes = out }
-    let mut gui = try make_ui{ &heap, dark = false }
+    let mut ui = try make_ui{ &heap, dark = false }
     let mut d = try make_driver{ &heap, width = 340, height = 900, scale = 1.0 }
     let mut s = make_data_scene{ widget = DataWidget::all }
     s.count = 8
     s.selected = 2
     s.table_selected = 1
-    ui_test::step_frames{ &d, ui = &gui, show = show_data_scene{ &s, _ }, count = 2 }
-    try write_frame{ &sink, ui = gui, name = "every data widget in the light theme" }
+    ui_test::step_frames{ &d, &ui, show = show_data_scene{ &s, _ }, count = 2 }
+    try write_frame{ &sink, ui, name = "every data widget in the light theme" }
     @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name = "data-light", actual = ui_rec::get_text{ sink }, scratch })
     // data light: every frame is clean
     @expect(&t, d.unclean == 0 and sink.lost == 0)
@@ -433,20 +433,20 @@ fn record_data_light { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Are
 // Every widget at scale 1.5: every border the same on all four sides, a row 36 pixels high.
 fn record_data_scaled { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Arena, out: []mut u8, scratch: []mut u8 } -> ! {
     let mut sink = ui_rec::make_sink{ bytes = out }
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 510, height = 1350, scale = 1.5 }
     let mut s = make_data_scene{ widget = DataWidget::all }
     s.count = 8
     s.selected = 2
     s.table_selected = 1
-    ui_test::step_frames{ &d, ui = &gui, show = show_data_scene{ &s, _ }, count = 2 }
-    try write_frame{ &sink, ui = gui, name = "every data widget at scale 1.5" }
+    ui_test::step_frames{ &d, &ui, show = show_data_scene{ &s, _ }, count = 2 }
+    try write_frame{ &sink, ui, name = "every data widget at scale 1.5" }
     @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name = "data-scale", actual = ui_rec::get_text{ sink }, scratch })
-    let row = find_data_node{ ui = gui, path = "items/#2" }
+    let row = find_data_node{ ui, path = "items/#2" }
     // data scale 1.5: every border, and every side a rule or a tab is drawn on, is 2 pixels
-    @expect(&t, has_even_data_borders{ ui = gui, width = 2 })
+    @expect(&t, has_even_data_borders{ ui, width = 2 })
     // data scale 1.5: a row of 24 units is 36 pixels, and row 2 starts 72 below row 0
-    @expect(&t, row.rect.h == 36 and row.rect.y == find_data_node{ ui = gui, path = "items/#0" }.rect.y + 72)
+    @expect(&t, row.rect.h == 36 and row.rect.y == find_data_node{ ui, path = "items/#0" }.rect.y + 72)
     // data scale 1.5: every frame is clean
     @expect(&t, d.unclean == 0 and sink.lost == 0)
 }
@@ -454,15 +454,15 @@ fn record_data_scaled { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Ar
 // The nodes the data widgets describe.
 fn record_data_nodes { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Arena, out: []mut u8, scratch: []mut u8 } -> ! {
     let mut sink = ui_rec::make_sink{ bytes = out }
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 340, height = 900, scale = 1.0 }
     let mut s = make_data_scene{ widget = DataWidget::all }
     s.count = 3
     s.table_count = 2
     s.selected = 1
     s.tab = 1
-    ui_test::step_frames{ &d, ui = &gui, show = show_data_scene{ &s, _ }, count = 2 }
-    try write_nodes{ &sink, ui = gui, name = "every data widget's nodes" }
+    ui_test::step_frames{ &d, &ui, show = show_data_scene{ &s, _ }, count = 2 }
+    try write_nodes{ &sink, ui, name = "every data widget's nodes" }
     @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name = "data-nodes", actual = ui_rec::get_text{ sink }, scratch })
     // data nodes: every frame is clean
     @expect(&t, d.unclean == 0 and sink.lost == 0)
@@ -475,35 +475,35 @@ fn record_data_nodes { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Are
 #test
 fn selects_list_rows_with_the_pointer { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 340, height = 400, scale = 1.0 }
     let mut s = make_data_scene{ widget = DataWidget::list }
-    ui_test::step_frames{ &d, ui = &gui, show = show_data_scene{ &s, _ }, count = 2 }
-    let clicked = ui_test::click{ &d, ui = &gui, path = "items/#3", show = show_data_scene{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_data_scene{ &s, _ } }
+    ui_test::step_frames{ &d, &ui, show = show_data_scene{ &s, _ }, count = 2 }
+    let clicked = ui_test::click{ &d, &ui, path = "items/#3", show = show_data_scene{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_data_scene{ &s, _ } }
     // list: a click selects the row, and its node says so
-    @expect(&t, clicked and s.selected == 3 and has_node_flag{ ui = gui, path = "items/#3", flag = ui::NODE_SELECTED })
+    @expect(&t, clicked and s.selected == 3 and has_node_flag{ ui, path = "items/#3", flag = ui::NODE_SELECTED })
     // list: a click on a row focuses the list
-    @expect(&t, has_node_flag{ ui = gui, path = "items", flag = ui::NODE_FOCUSED })
-    _ = tap_data_node{ &d, ui = &gui, &s, path = "items/#4", button = 0, clicks = 1 }
-    _ = ui_test::push_button{ ui = &gui, button = 0, down = true, clicks = 2 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_data_scene{ &s, _ } }
-    _ = ui_test::push_button{ ui = &gui, button = 0, down = false, clicks = 2 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_data_scene{ &s, _ } }
+    @expect(&t, has_node_flag{ ui, path = "items", flag = ui::NODE_FOCUSED })
+    _ = tap_data_node{ &d, &ui, &s, path = "items/#4", button = 0, clicks = 1 }
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 2 }
+    ui_test::step_frame{ &d, &ui, show = show_data_scene{ &s, _ } }
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 2 }
+    ui_test::step_frame{ &d, &ui, show = show_data_scene{ &s, _ } }
     // list: a double click activates the row, once
     @expect(&t, s.selected == 4 and s.activated == 4 and s.activations == 1)
-    _ = tap_data_node{ &d, ui = &gui, &s, path = "items/#1", button = 1, clicks = 1 }
+    _ = tap_data_node{ &d, &ui, &s, path = "items/#1", button = 1, clicks = 1 }
     // list: a right press asks for a context menu and leaves the selection
     @expect(&t, s.context == 1 and s.selected == 4)
     // Scrolled 10 pixels down, row 0 shows its lower 14 pixels; a click on it scrolls back to 0.
-    ui::set_scroll{ ui = &gui, id = ui::make_id{ ui = gui, name = "items" }, x = 0, y = 10 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_data_scene{ &s, _ } }
-    let before = find_data_view{ ui = gui, name = "items" }.y
-    _ = tap_data_node{ &d, ui = &gui, &s, path = "items/#0", button = 0, clicks = 1 }
-    let after_click = find_data_view{ ui = gui, name = "items" }.y
-    ui_test::step_frame{ &d, ui = &gui, show = show_data_scene{ &s, _ } }
+    ui::set_scroll{ &ui, id = ui::make_id{ ui, name = "items" }, x = 0, y = 10 }
+    ui_test::step_frame{ &d, &ui, show = show_data_scene{ &s, _ } }
+    let before = find_data_view{ ui, name = "items" }.y
+    _ = tap_data_node{ &d, &ui, &s, path = "items/#0", button = 0, clicks = 1 }
+    let after_click = find_data_view{ ui, name = "items" }.y
+    ui_test::step_frame{ &d, &ui, show = show_data_scene{ &s, _ } }
     // list: a clicked row half out of view is scrolled wholly into view in the next frame
-    @expect(&t, before == 10 and s.selected == 0 and after_click == 10 and find_data_view{ ui = gui, name = "items" }.y == 0)
+    @expect(&t, before == 10 and s.selected == 0 and after_click == 10 and find_data_view{ ui, name = "items" }.y == 0)
     // list pointer: every frame is clean
     @expect(&t, d.unclean == 0)
 }
@@ -513,35 +513,35 @@ fn selects_list_rows_with_the_pointer { mut t: Test, mut io: Io, mut mem: Mem } 
 #test
 fn moves_a_list_selection_with_keys { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 340, height = 400, scale = 1.0 }
     let mut s = make_data_scene{ widget = DataWidget::list }
-    ui_test::step_frames{ &d, ui = &gui, show = show_data_scene{ &s, _ }, count = 2 }
-    _ = ui_test::click{ &d, ui = &gui, path = "items/#0", show = show_data_scene{ &s, _ } }
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::up }
+    ui_test::step_frames{ &d, &ui, show = show_data_scene{ &s, _ }, count = 2 }
+    _ = ui_test::click{ &d, &ui, path = "items/#0", show = show_data_scene{ &s, _ } }
+    press_data_key{ &d, &ui, &s, key = ui::Key::up }
     let top = s.selected == 0
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::down }
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::down }
+    press_data_key{ &d, &ui, &s, key = ui::Key::down }
+    press_data_key{ &d, &ui, &s, key = ui::Key::down }
     let down = s.selected == 2
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::up }
+    press_data_key{ &d, &ui, &s, key = ui::Key::up }
     let up = s.selected == 1
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::page_down }
+    press_data_key{ &d, &ui, &s, key = ui::Key::page_down }
     let page_down = s.selected == 6
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::page_down }
+    press_data_key{ &d, &ui, &s, key = ui::Key::page_down }
     let page_again = s.selected == 11
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::page_up }
+    press_data_key{ &d, &ui, &s, key = ui::Key::page_up }
     let page_up = s.selected == 6
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::end }
-    let end = s.selected == 49 and find_data_view{ ui = gui, name = "items" }.y == 50 * 24 - 120
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::down }
+    press_data_key{ &d, &ui, &s, key = ui::Key::end }
+    let end = s.selected == 49 and find_data_view{ ui, name = "items" }.y == 50 * 24 - 120
+    press_data_key{ &d, &ui, &s, key = ui::Key::down }
     let bottom = s.selected == 49
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::page_down }
+    press_data_key{ &d, &ui, &s, key = ui::Key::page_down }
     let bottom_page = s.selected == 49
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::home }
-    let home = s.selected == 0 and find_data_view{ ui = gui, name = "items" }.y == 0
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::page_up }
+    press_data_key{ &d, &ui, &s, key = ui::Key::home }
+    let home = s.selected == 0 and find_data_view{ ui, name = "items" }.y == 0
+    press_data_key{ &d, &ui, &s, key = ui::Key::page_up }
     let top_page = s.selected == 0
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::enter }
+    press_data_key{ &d, &ui, &s, key = ui::Key::enter }
     let entered = s.activated == 0 and s.activations == 1
     // list keys: Up at the first row and Down at the last stay there (no wrapping)
     @expect(&t, top and bottom)
@@ -562,22 +562,22 @@ fn moves_a_list_selection_with_keys { mut t: Test, mut io: Io, mut mem: Mem } ->
 #test
 fn reveals_a_row_scrolled_out_of_view { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 340, height = 400, scale = 1.0 }
     let mut s = make_data_scene{ widget = DataWidget::list }
-    ui_test::step_frames{ &d, ui = &gui, show = show_data_scene{ &s, _ }, count = 2 }
-    _ = ui_test::click{ &d, ui = &gui, path = "items/#4", show = show_data_scene{ &s, _ } }
-    let still = find_data_view{ ui = gui, name = "items" }.y == 0
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::down }
-    let below = s.selected == 5 and find_data_view{ ui = gui, name = "items" }.y == 24
+    ui_test::step_frames{ &d, &ui, show = show_data_scene{ &s, _ }, count = 2 }
+    _ = ui_test::click{ &d, &ui, path = "items/#4", show = show_data_scene{ &s, _ } }
+    let still = find_data_view{ ui, name = "items" }.y == 0
+    press_data_key{ &d, &ui, &s, key = ui::Key::down }
+    let below = s.selected == 5 and find_data_view{ ui, name = "items" }.y == 24
     let shown = s.first <= 5 and s.last > 5
-    ui::set_scroll{ ui = &gui, id = ui::make_id{ ui = gui, name = "items" }, x = 0, y = 200 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_data_scene{ &s, _ } }
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::up }
-    let above = s.selected == 4 and find_data_view{ ui = gui, name = "items" }.y == 96
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::down }
-    let inside = s.selected == 5 and find_data_view{ ui = gui, name = "items" }.y == 96
-    ui_test::step_frames{ &d, ui = &gui, show = show_data_scene{ &s, _ }, count = 2 }
+    ui::set_scroll{ &ui, id = ui::make_id{ ui, name = "items" }, x = 0, y = 200 }
+    ui_test::step_frame{ &d, &ui, show = show_data_scene{ &s, _ } }
+    press_data_key{ &d, &ui, &s, key = ui::Key::up }
+    let above = s.selected == 4 and find_data_view{ ui, name = "items" }.y == 96
+    press_data_key{ &d, &ui, &s, key = ui::Key::down }
+    let inside = s.selected == 5 and find_data_view{ ui, name = "items" }.y == 96
+    ui_test::step_frames{ &d, &ui, show = show_data_scene{ &s, _ }, count = 2 }
     // list reveal: a click on a row in view scrolls nothing
     @expect(&t, still)
     // list reveal: Down past the view scrolls 24 pixels, the row's bottom at the view's, in the same frame
@@ -587,7 +587,7 @@ fn reveals_a_row_scrolled_out_of_view { mut t: Test, mut io: Io, mut mem: Mem } 
     // list reveal: a row already in view scrolls nothing
     @expect(&t, inside)
     // list reveal: a list whose bars do not change is solved once a frame
-    @expect(&t, gui.stats.solves == 1)
+    @expect(&t, ui.stats.solves == 1)
     // list reveal: every frame is clean
     @expect(&t, d.unclean == 0)
 }
@@ -596,33 +596,33 @@ fn reveals_a_row_scrolled_out_of_view { mut t: Test, mut io: Io, mut mem: Mem } 
 #test
 fn handles_empty_short_and_shrunk_lists { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 340, height = 400, scale = 1.0 }
     let mut s = make_data_scene{ widget = DataWidget::list }
     s.count = 0
-    ui_test::step_frames{ &d, ui = &gui, show = show_data_scene{ &s, _ }, count = 2 }
-    let focused = ui_test::click{ &d, ui = &gui, path = "items", show = show_data_scene{ &s, _ } }
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::down }
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::end }
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::enter }
+    ui_test::step_frames{ &d, &ui, show = show_data_scene{ &s, _ }, count = 2 }
+    let focused = ui_test::click{ &d, &ui, path = "items", show = show_data_scene{ &s, _ } }
+    press_data_key{ &d, &ui, &s, key = ui::Key::down }
+    press_data_key{ &d, &ui, &s, key = ui::Key::end }
+    press_data_key{ &d, &ui, &s, key = ui::Key::enter }
     // list edges: an empty list takes the focus, records no row, and its keys select nothing
-    @expect(&t, focused and has_node_flag{ ui = gui, path = "items", flag = ui::NODE_FOCUSED } and s.recorded == 0 and s.selected == -1 and s.activations == 0)
+    @expect(&t, focused and has_node_flag{ ui, path = "items", flag = ui::NODE_FOCUSED } and s.recorded == 0 and s.selected == -1 and s.activations == 0)
     s.count = 3
-    ui_test::step_frames{ &d, ui = &gui, show = show_data_scene{ &s, _ }, count = 2 }
-    let v = find_data_view{ ui = gui, name = "items" }
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::end }
+    ui_test::step_frames{ &d, &ui, show = show_data_scene{ &s, _ }, count = 2 }
+    let v = find_data_view{ ui, name = "items" }
+    press_data_key{ &d, &ui, &s, key = ui::Key::end }
     // list edges: three rows in a view of five: all recorded, nothing to scroll, one solve, End selects the third
-    @expect(&t, s.recorded == 3 and v.max_y == 0 and v.content_h == 72 and gui.stats.solves == 1 and s.selected == 2)
+    @expect(&t, s.recorded == 3 and v.max_y == 0 and v.content_h == 72 and ui.stats.solves == 1 and s.selected == 2)
     s.count = 50
     s.selected = 40
-    ui_test::step_frames{ &d, ui = &gui, show = show_data_scene{ &s, _ }, count = 2 }
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::end }
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::up }
+    ui_test::step_frames{ &d, &ui, show = show_data_scene{ &s, _ }, count = 2 }
+    press_data_key{ &d, &ui, &s, key = ui::Key::end }
+    press_data_key{ &d, &ui, &s, key = ui::Key::up }
     let at = s.selected == 48
     s.count = 30
-    ui_test::step_frames{ &d, ui = &gui, show = show_data_scene{ &s, _ }, count = 2 }
-    let held = find_data_view{ ui = gui, name = "items" }.y == 30 * 24 - 120 and s.last == 30
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::up }
+    ui_test::step_frames{ &d, &ui, show = show_data_scene{ &s, _ }, count = 2 }
+    let held = find_data_view{ ui, name = "items" }.y == 30 * 24 - 120 and s.last == 30
+    press_data_key{ &d, &ui, &s, key = ui::Key::up }
     // list edges: after the count shrank below the selection, the offset is held and Up lands on the last row
     @expect(&t, at and held and s.selected == 29)
     // list edges: every frame is clean
@@ -632,21 +632,21 @@ fn handles_empty_short_and_shrunk_lists { mut t: Test, mut io: Io, mut mem: Mem 
 // A long list records only the rows in view, wherever it is scrolled, and End reaches the last row
 // without overflowing.
 fn check_list_long { mut io: Io, mut t: Test, mut heap: arena::Arena, count: u32 } -> ! {
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 340, height = 400, scale = 1.0 }
     let mut s = make_data_scene{ widget = DataWidget::list }
     s.count = count
-    ui_test::step_frames{ &d, ui = &gui, show = show_data_scene{ &s, _ }, count = 2 }
+    ui_test::step_frames{ &d, &ui, show = show_data_scene{ &s, _ }, count = 2 }
     let few = s.recorded <= 6
-    _ = ui_test::click{ &d, ui = &gui, path = "items/#1", show = show_data_scene{ &s, _ } }
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::end }
-    ui_test::step_frame{ &d, ui = &gui, show = show_data_scene{ &s, _ } }
+    _ = ui_test::click{ &d, &ui, path = "items/#1", show = show_data_scene{ &s, _ } }
+    press_data_key{ &d, &ui, &s, key = ui::Key::end }
+    ui_test::step_frame{ &d, &ui, show = show_data_scene{ &s, _ } }
     let last = @as(i64, count) - 1
-    let v = find_data_view{ ui = gui, name = "items" }
-    let end = s.selected == last and s.last == count and s.recorded <= 6 and @as(i64, v.y) == @as(i64, count) * 24 - 120
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::page_up }
+    let v = find_data_view{ ui, name = "items" }
+    let end = s.selected == last and s.last == count and s.recorded <= 6 and v.y == @as(i64, count) * 24 - 120
+    press_data_key{ &d, &ui, &s, key = ui::Key::page_up }
     let page = s.selected == last - 5 and s.recorded <= 6
-    let node = find_data_node{ ui = gui, path = "items/#0" }
+    let node = find_data_node{ ui, path = "items/#0" }
     // list long: only the rows in view are recorded, and End and PageUp reach the far end
     @expect(&t, few and end and page and node.id == ui::NO_ID)
     // list long: every frame is clean
@@ -660,34 +660,34 @@ fn check_list_long { mut io: Io, mut t: Test, mut heap: arena::Arena, count: u32
 #test
 fn walks_a_tree_with_keys { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 340, height = 400, scale = 1.0 }
     let mut s = make_data_scene{ widget = DataWidget::tree }
-    ui_test::step_frames{ &d, ui = &gui, show = show_data_scene{ &s, _ }, count = 2 }
-    _ = ui_test::click{ &d, ui = &gui, path = "Animals", show = show_data_scene{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_data_scene{ &s, _ } }
-    let opened = s.tree_clicks == 1 and has_node_flag{ ui = gui, path = "Animals", flag = ui::NODE_OPEN } and has_node_flag{ ui = gui, path = "Animals", flag = ui::NODE_FOCUSED }
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::right }
-    let entered = has_node_flag{ ui = gui, path = "Animals/Mammals", flag = ui::NODE_FOCUSED }
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::right }
-    let mammals_open = has_node_flag{ ui = gui, path = "Animals/Mammals", flag = ui::NODE_OPEN }
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::right }
-    let cat = has_node_flag{ ui = gui, path = "Animals/Mammals/Cat", flag = ui::NODE_FOCUSED }
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::down }
-    let dog = has_node_flag{ ui = gui, path = "Animals/Mammals/Dog", flag = ui::NODE_FOCUSED }
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::down }
-    let fish = has_node_flag{ ui = gui, path = "Animals/Fish", flag = ui::NODE_FOCUSED }
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::up }
-    ui_test::step_frame{ &d, ui = &gui, show = show_data_scene{ &s, _ } }
-    let back = has_node_flag{ ui = gui, path = "Animals/Mammals/Dog", flag = ui::NODE_FOCUSED }
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::left }
-    ui_test::step_frame{ &d, ui = &gui, show = show_data_scene{ &s, _ } }
-    let parent = has_node_flag{ ui = gui, path = "Animals/Mammals", flag = ui::NODE_FOCUSED }
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::left }
-    let closed = not has_node_flag{ ui = gui, path = "Animals/Mammals", flag = ui::NODE_OPEN } and ui::find_node{ ui = gui, path = "Animals/Mammals/Cat" } == null
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::left }
-    ui_test::step_frame{ &d, ui = &gui, show = show_data_scene{ &s, _ } }
-    let root = has_node_flag{ ui = gui, path = "Animals", flag = ui::NODE_FOCUSED }
+    ui_test::step_frames{ &d, &ui, show = show_data_scene{ &s, _ }, count = 2 }
+    _ = ui_test::click{ &d, &ui, path = "Animals", show = show_data_scene{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_data_scene{ &s, _ } }
+    let opened = s.tree_clicks == 1 and has_node_flag{ ui, path = "Animals", flag = ui::NODE_OPEN } and has_node_flag{ ui, path = "Animals", flag = ui::NODE_FOCUSED }
+    press_data_key{ &d, &ui, &s, key = ui::Key::right }
+    let entered = has_node_flag{ ui, path = "Animals/Mammals", flag = ui::NODE_FOCUSED }
+    press_data_key{ &d, &ui, &s, key = ui::Key::right }
+    let mammals_open = has_node_flag{ ui, path = "Animals/Mammals", flag = ui::NODE_OPEN }
+    press_data_key{ &d, &ui, &s, key = ui::Key::right }
+    let cat = has_node_flag{ ui, path = "Animals/Mammals/Cat", flag = ui::NODE_FOCUSED }
+    press_data_key{ &d, &ui, &s, key = ui::Key::down }
+    let dog = has_node_flag{ ui, path = "Animals/Mammals/Dog", flag = ui::NODE_FOCUSED }
+    press_data_key{ &d, &ui, &s, key = ui::Key::down }
+    let fish = has_node_flag{ ui, path = "Animals/Fish", flag = ui::NODE_FOCUSED }
+    press_data_key{ &d, &ui, &s, key = ui::Key::up }
+    ui_test::step_frame{ &d, &ui, show = show_data_scene{ &s, _ } }
+    let back = has_node_flag{ ui, path = "Animals/Mammals/Dog", flag = ui::NODE_FOCUSED }
+    press_data_key{ &d, &ui, &s, key = ui::Key::left }
+    ui_test::step_frame{ &d, &ui, show = show_data_scene{ &s, _ } }
+    let parent = has_node_flag{ ui, path = "Animals/Mammals", flag = ui::NODE_FOCUSED }
+    press_data_key{ &d, &ui, &s, key = ui::Key::left }
+    let closed = not has_node_flag{ ui, path = "Animals/Mammals", flag = ui::NODE_OPEN } and ui::find_node{ ui, path = "Animals/Mammals/Cat" } == null
+    press_data_key{ &d, &ui, &s, key = ui::Key::left }
+    ui_test::step_frame{ &d, &ui, show = show_data_scene{ &s, _ } }
+    let root = has_node_flag{ ui, path = "Animals", flag = ui::NODE_FOCUSED }
     // tree keys: a click opens a node and focuses it
     @expect(&t, opened)
     // tree keys: Right enters an open node's first child, and opens a closed one
@@ -705,42 +705,42 @@ fn walks_a_tree_with_keys { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
 #test
 fn keeps_a_tree_nodes_state_while_shown { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, dark = true }
-    gui.config.state_ttl = 4
+    let mut ui = try make_ui{ &heap, dark = true }
+    ui.config.state_ttl = 4
     let mut d = try make_driver{ &heap, width = 340, height = 400, scale = 1.0 }
     let mut s = make_data_scene{ widget = DataWidget::tree }
-    ui_test::step_frames{ &d, ui = &gui, show = show_data_scene{ &s, _ }, count = 2 }
-    _ = ui_test::click{ &d, ui = &gui, path = "Animals", show = show_data_scene{ &s, _ } }
-    _ = ui_test::click{ &d, ui = &gui, path = "Animals/Mammals", show = show_data_scene{ &s, _ } }
-    _ = ui_test::click{ &d, ui = &gui, path = "Animals", show = show_data_scene{ &s, _ } }
-    ui_test::step_frames{ &d, ui = &gui, show = show_data_scene{ &s, _ }, count = 140 }
-    _ = ui_test::click{ &d, ui = &gui, path = "Animals", show = show_data_scene{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_data_scene{ &s, _ } }
+    ui_test::step_frames{ &d, &ui, show = show_data_scene{ &s, _ }, count = 2 }
+    _ = ui_test::click{ &d, &ui, path = "Animals", show = show_data_scene{ &s, _ } }
+    _ = ui_test::click{ &d, &ui, path = "Animals/Mammals", show = show_data_scene{ &s, _ } }
+    _ = ui_test::click{ &d, &ui, path = "Animals", show = show_data_scene{ &s, _ } }
+    ui_test::step_frames{ &d, &ui, show = show_data_scene{ &s, _ }, count = 140 }
+    _ = ui_test::click{ &d, &ui, path = "Animals", show = show_data_scene{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_data_scene{ &s, _ } }
     // tree kept: a child stays open through 140 frames of its parent's collapse
-    @expect(&t, has_node_flag{ ui = gui, path = "Animals/Mammals", flag = ui::NODE_OPEN } and ui::find_node{ ui = gui, path = "Animals/Mammals/Cat" } != null)
+    @expect(&t, has_node_flag{ ui, path = "Animals/Mammals", flag = ui::NODE_OPEN } and ui::find_node{ ui, path = "Animals/Mammals/Cat" } != null)
 
     // In a hidden tab.
     s.widget = DataWidget::tabs
     s.tab = 1
-    ui_test::step_frames{ &d, ui = &gui, show = show_data_scene{ &s, _ }, count = 2 }
-    _ = ui_test::click{ &d, ui = &gui, path = "views/Tree/Animals", show = show_data_scene{ &s, _ } }
-    _ = ui_test::click{ &d, ui = &gui, path = "views/Tree/Animals/Mammals", show = show_data_scene{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_data_scene{ &s, _ } }
-    let in_tab =has_node_flag{ ui = gui, path = "views/Tree/Animals/Mammals", flag = ui::NODE_OPEN }
+    ui_test::step_frames{ &d, &ui, show = show_data_scene{ &s, _ }, count = 2 }
+    _ = ui_test::click{ &d, &ui, path = "views/Tree/Animals", show = show_data_scene{ &s, _ } }
+    _ = ui_test::click{ &d, &ui, path = "views/Tree/Animals/Mammals", show = show_data_scene{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_data_scene{ &s, _ } }
+    let in_tab =has_node_flag{ ui, path = "views/Tree/Animals/Mammals", flag = ui::NODE_OPEN }
     s.tab = 0
-    ui_test::step_frames{ &d, ui = &gui, show = show_data_scene{ &s, _ }, count = 140 }
+    ui_test::step_frames{ &d, &ui, show = show_data_scene{ &s, _ }, count = 140 }
     s.tab = 1
-    ui_test::step_frames{ &d, ui = &gui, show = show_data_scene{ &s, _ }, count = 2 }
+    ui_test::step_frames{ &d, &ui, show = show_data_scene{ &s, _ }, count = 2 }
     // tree kept: the tree's open nodes stay open through 140 frames of its tab hidden
-    @expect(&t, in_tab and has_node_flag{ ui = gui, path = "views/Tree/Animals/Mammals", flag = ui::NODE_OPEN })
+    @expect(&t, in_tab and has_node_flag{ ui, path = "views/Tree/Animals/Mammals", flag = ui::NODE_OPEN })
 
     // Not recorded and not kept, the state goes.
     s.tree_shown = false
-    ui_test::step_frames{ &d, ui = &gui, show = show_data_scene{ &s, _ }, count = 140 }
+    ui_test::step_frames{ &d, &ui, show = show_data_scene{ &s, _ }, count = 140 }
     s.tree_shown = true
-    ui_test::step_frames{ &d, ui = &gui, show = show_data_scene{ &s, _ }, count = 2 }
+    ui_test::step_frames{ &d, &ui, show = show_data_scene{ &s, _ }, count = 2 }
     // tree kept: a tree neither recorded nor kept loses its state, so the checks above are not empty
-    @expect(&t, ui::find_node{ ui = gui, path = "views/Tree/Animals" } != null and not has_node_flag{ ui = gui, path = "views/Tree/Animals", flag = ui::NODE_OPEN })
+    @expect(&t, ui::find_node{ ui, path = "views/Tree/Animals" } != null and not has_node_flag{ ui, path = "views/Tree/Animals", flag = ui::NODE_OPEN })
     // tree kept: every frame is clean
     @expect(&t, d.unclean == 0)
 }
@@ -751,32 +751,32 @@ fn keeps_a_tree_nodes_state_while_shown { mut t: Test, mut io: Io, mut mem: Mem 
 #test
 fn switches_tabs_by_click_and_keys { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 340, height = 400, scale = 1.0 }
     let mut s = make_data_scene{ widget = DataWidget::tabs }
-    ui_test::step_frames{ &d, ui = &gui, show = show_data_scene{ &s, _ }, count = 2 }
-    let first = has_data_text{ ui = gui, text = "General settings", tail = false }
-    _ = ui_test::click{ &d, ui = &gui, path = "views/About", show = show_data_scene{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_data_scene{ &s, _ } }
-    let clicked = s.tab == 2 and s.tab_changes == 1 and has_data_text{ ui = gui, text = "Version 1", tail = false } and not has_data_text{ ui = gui, text = "General settings", tail = false }
-        and has_node_flag{ ui = gui, path = "views/About", flag = ui::NODE_SELECTED } and has_node_flag{ ui = gui, path = "views", flag = ui::NODE_FOCUSED }
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::right }
+    ui_test::step_frames{ &d, &ui, show = show_data_scene{ &s, _ }, count = 2 }
+    let first = has_data_text{ ui, text = "General settings", tail = false }
+    _ = ui_test::click{ &d, &ui, path = "views/About", show = show_data_scene{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_data_scene{ &s, _ } }
+    let clicked = s.tab == 2 and s.tab_changes == 1 and has_data_text{ ui, text = "Version 1", tail = false } and not has_data_text{ ui, text = "General settings", tail = false }
+        and has_node_flag{ ui, path = "views/About", flag = ui::NODE_SELECTED } and has_node_flag{ ui, path = "views", flag = ui::NODE_FOCUSED }
+    press_data_key{ &d, &ui, &s, key = ui::Key::right }
     let held = s.tab == 2
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::left }
+    press_data_key{ &d, &ui, &s, key = ui::Key::left }
     let left = s.tab == 1
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::home }
+    press_data_key{ &d, &ui, &s, key = ui::Key::home }
     let home = s.tab == 0
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::left }
+    press_data_key{ &d, &ui, &s, key = ui::Key::left }
     let start = s.tab == 0
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::end }
+    press_data_key{ &d, &ui, &s, key = ui::Key::end }
     let end = s.tab == 2
     // tabs: a click on a header shows its tab and focuses the strip
     @expect(&t, first and clicked)
     // tabs: Left and Right step, held at the ends; Home and End
     @expect(&t, held and left and home and start and end)
     // The shown header joins the panel: its bottom edge is the strip's foot, which it covers.
-    let header = find_data_node{ ui = gui, path = "views/About" }
-    let strip = find_data_node{ ui = gui, path = "views" }
+    let header = find_data_node{ ui, path = "views/About" }
+    let strip = find_data_node{ ui, path = "views" }
     // tabs: a header is 28 high at the strip's top
     @expect(&t, header.rect.h == 28 and header.rect.y == strip.rect.y)
     // tabs: every frame is clean
@@ -788,23 +788,23 @@ fn switches_tabs_by_click_and_keys { mut t: Test, mut io: Io, mut mem: Mem } -> 
 #test
 fn narrows_crowded_tabs_down_to_the_control_height { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 340, height = 400, scale = 1.0 }
     let mut s = make_data_scene{ widget = DataWidget::tabs }
-    ui_test::step_frames{ &d, ui = &gui, show = show_data_scene{ &s, _ }, count = 2 }
-    let wide = find_data_node{ ui = gui, path = "views/General" }.rect.w == 73 and find_data_node{ ui = gui, path = "views/Tree" }.rect.w == 52
+    ui_test::step_frames{ &d, &ui, show = show_data_scene{ &s, _ }, count = 2 }
+    let wide = find_data_node{ ui, path = "views/General" }.rect.w == 73 and find_data_node{ ui, path = "views/Tree" }.rect.w == 52
     s.tabs_width = 120.0
-    ui_test::step_frames{ &d, ui = &gui, show = show_data_scene{ &s, _ }, count = 2 }
-    let general = find_data_node{ ui = gui, path = "views/General" }
-    let tree = find_data_node{ ui = gui, path = "views/Tree" }
-    let about = find_data_node{ ui = gui, path = "views/About" }
+    ui_test::step_frames{ &d, &ui, show = show_data_scene{ &s, _ }, count = 2 }
+    let general = find_data_node{ ui, path = "views/General" }
+    let tree = find_data_node{ ui, path = "views/Tree" }
+    let about = find_data_node{ ui, path = "views/About" }
     let cut = general.rect.w == 40 and tree.rect.w == 40 and about.rect.w == 40 and about.rect.x == general.rect.x + 80
-    let dots = has_data_text{ ui = gui, text = "...", tail = true }
+    let dots = has_data_text{ ui, text = "...", tail = true }
     s.tabs_width = 60.0
-    ui_test::step_frames{ &d, ui = &gui, show = show_data_scene{ &s, _ }, count = 2 }
-    let least = find_data_node{ ui = gui, path = "views/General" }.rect.w == 28 and find_data_node{ ui = gui, path = "views/About" }.rect.w == 28
-    _ = ui_test::click{ &d, ui = &gui, path = "views/General", show = show_data_scene{ &s, _ } }
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::end }
+    ui_test::step_frames{ &d, &ui, show = show_data_scene{ &s, _ }, count = 2 }
+    let least = find_data_node{ ui, path = "views/General" }.rect.w == 28 and find_data_node{ ui, path = "views/About" }.rect.w == 28
+    _ = ui_test::click{ &d, &ui, path = "views/General", show = show_data_scene{ &s, _ } }
+    press_data_key{ &d, &ui, &s, key = ui::Key::end }
     // tabs crowded: with room, each header is its label and the padding wide
     @expect(&t, wide)
     // tabs crowded: in 120 pixels three headers are cut to 40 each, their labels ending in dots
@@ -821,7 +821,7 @@ fn narrows_crowded_tabs_down_to_the_control_height { mut t: Test, mut io: Io, mu
 // the surface; the columns fill the rows' view exactly, the grow columns sharing what the fixed one
 // leaves with the odd pixel to the first.
 fn check_table_lines { mut io: Io, mut t: Test, mut heap: arena::Arena, scale: f32 } -> ! {
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 400, height = 400, scale }
     let mut s = make_data_scene{ widget = DataWidget::table }
     let mut lined = true
@@ -831,25 +831,25 @@ fn check_table_lines { mut io: Io, mut t: Test, mut heap: arena::Arena, scale: f
         let w: i32 = match k { 0 => 400, 1 => 471, 2 => 333, else => 520 }
         d.info.width = w
         s.width = @as(f32, w) / scale - 20.0
-        ui_test::step_frames{ &d, ui = &gui, show = show_data_scene{ &s, _ }, count = 2 }
-        let row = find_data_node{ ui = gui, path = "files/#1" }
+        ui_test::step_frames{ &d, &ui, show = show_data_scene{ &s, _ }, count = 2 }
+        let row = find_data_node{ ui, path = "files/#1" }
         let mut sum: i32 = 0
         for c in FILE_COLUMNS {
             let mut head: [16]u8
             let mut cell: [24]u8
             let hn = join_data_path{ out = head[..], a = "files/", b = "", c = c.title }
             let cn = join_data_path{ out = cell[..], a = "files/", b = "#1/", c = c.title }
-            let h = find_data_node{ ui = gui, path = head[..hn] }
-            let r = find_data_node{ ui = gui, path = cell[..cn] }
+            let h = find_data_node{ ui, path = head[..hn] }
+            let r = find_data_node{ ui, path = cell[..cn] }
             if h.rect.w == 0 or h.rect.x != r.rect.x or h.rect.w != r.rect.w { lined = false }
             sum = sum + r.rect.w
         }
         if sum != row.rect.w { filled = false }
-        let name = find_data_node{ ui = gui, path = "files/#1/Name" }.rect.w
-        let kind = find_data_node{ ui = gui, path = "files/#1/Kind" }.rect.w
+        let name = find_data_node{ ui, path = "files/#1/Name" }.rect.w
+        let kind = find_data_node{ ui, path = "files/#1/Kind" }.rect.w
         if name != kind and name != kind + 1 { shared = false }
     }
-    let size = find_data_node{ ui = gui, path = "files/Size" }.rect.w == ui::to_pixels{ ui = gui, length = 60.0 }
+    let size = find_data_node{ ui, path = "files/Size" }.rect.w == ui::to_pixels{ ui, length = 60.0 }
     // table: every header cell has its rows' cells' pixels, through four widths
     @expect(&t, lined)
     // table: the columns fill the rows' view, the fixed one its length, the grow ones equal but for the first's odd pixel
@@ -871,15 +871,15 @@ fn join_data_path { out: []mut u8, a: []u8, b: []u8, c: []u8 } -> usize {
 #test
 fn selects_table_rows_and_cuts_long_names { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 340, height = 400, scale = 1.0 }
     let mut s = make_data_scene{ widget = DataWidget::table }
-    ui_test::step_frames{ &d, ui = &gui, show = show_data_scene{ &s, _ }, count = 2 }
-    let dots = has_data_text{ ui = gui, text = "...", tail = true } and not has_data_text{ ui = gui, text = "A name far too long for its column", tail = false }
-    _ = ui_test::click{ &d, ui = &gui, path = "files/#3/Size", show = show_data_scene{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_data_scene{ &s, _ } }
-    let picked = s.table_selected == 3 and has_node_flag{ ui = gui, path = "files/#3", flag = ui::NODE_SELECTED }
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::down }
+    ui_test::step_frames{ &d, &ui, show = show_data_scene{ &s, _ }, count = 2 }
+    let dots = has_data_text{ ui, text = "...", tail = true } and not has_data_text{ ui, text = "A name far too long for its column", tail = false }
+    _ = ui_test::click{ &d, &ui, path = "files/#3/Size", show = show_data_scene{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_data_scene{ &s, _ } }
+    let picked = s.table_selected == 3 and has_node_flag{ ui, path = "files/#3", flag = ui::NODE_SELECTED }
+    press_data_key{ &d, &ui, &s, key = ui::Key::down }
     // table: a cell's text too long for it ends in dots
     @expect(&t, dots)
     // table: a click selects a row, and Down the next
@@ -896,31 +896,31 @@ const PLOT_FLAT: [4]f32 = [3.0, 3.0, 3.0, 3.0]
 #test
 fn plots_series_in_their_bounds { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 340, height = 400, scale = 1.0 }
     let mut s = make_data_scene{ widget = DataWidget::plot }
     let nan: f32 = 0.0 / 0.0
     let gaps: [6]f32 = [1.0, nan, 2.0, 3.0, nan, 4.0]
     let all_nan: [2]f32 = [nan, nan]
-    ui_test::step_frames{ &d, ui = &gui, show = show_data_scene{ &s, _ }, count = 2 }
-    let full = count_data_lines{ ui = gui }
+    ui_test::step_frames{ &d, &ui, show = show_data_scene{ &s, _ }, count = 2 }
+    let full = count_data_lines{ ui }
     s.values = []
-    ui_test::step_frame{ &d, ui = &gui, show = show_data_scene{ &s, _ } }
-    let none = count_data_lines{ ui = gui }
+    ui_test::step_frame{ &d, &ui, show = show_data_scene{ &s, _ } }
+    let none = count_data_lines{ ui }
     s.values = PLOT_ONE[..]
-    ui_test::step_frame{ &d, ui = &gui, show = show_data_scene{ &s, _ } }
-    let one = count_data_lines{ ui = gui }
+    ui_test::step_frame{ &d, &ui, show = show_data_scene{ &s, _ } }
+    let one = count_data_lines{ ui }
     s.values = PLOT_FLAT[..]
-    ui_test::step_frame{ &d, ui = &gui, show = show_data_scene{ &s, _ } }
-    let flat = count_data_lines{ ui = gui }
-    let node = find_data_node{ ui = gui, path = "load" }
+    ui_test::step_frame{ &d, &ui, show = show_data_scene{ &s, _ } }
+    let flat = count_data_lines{ ui }
+    let node = find_data_node{ ui, path = "load" }
     let middle = node.rect.y + node.rect.h / 2
     s.values = gaps[..]
-    ui_test::step_frame{ &d, ui = &gui, show = show_data_scene{ &s, _ } }
-    let gapped = count_data_lines{ ui = gui }
+    ui_test::step_frame{ &d, &ui, show = show_data_scene{ &s, _ } }
+    let gapped = count_data_lines{ ui }
     s.values = all_nan[..]
-    ui_test::step_frame{ &d, ui = &gui, show = show_data_scene{ &s, _ } }
-    let blank = count_data_lines{ ui = gui }
+    ui_test::step_frame{ &d, &ui, show = show_data_scene{ &s, _ } }
+    let blank = count_data_lines{ ui }
     // plot: eight values are seven segments
     @expect(&t, full.count == 7 and full.finite)
     // plot: no values, or only NaN, draw no line
@@ -940,34 +940,34 @@ fn plots_series_in_their_bounds { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
 #test
 fn edits_a_colour_as_hex { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 340, height = 400, scale = 1.0 }
     let mut s = make_data_scene{ widget = DataWidget::color }
-    ui_test::step_frames{ &d, ui = &gui, show = show_data_scene{ &s, _ }, count = 2 }
-    let shows = has_data_text{ ui = gui, text = "#112233FF", tail = false }
-    _ = ui_test::click{ &d, ui = &gui, path = "accent/hex", show = show_data_scene{ &s, _ } }
-    let focused = has_node_flag{ ui = gui, path = "accent/hex", flag = ui::NODE_FOCUSED } and d.requests.text_input
-    _ = ui_test::type_text{ ui = &gui, text = "3366cc" }
-    ui_test::step_frame{ &d, ui = &gui, show = show_data_scene{ &s, _ } }
-    let typed = has_data_text{ ui = gui, text = "#3366CC", tail = false } and s.color_changes == 0
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::enter }
-    ui_test::step_frame{ &d, ui = &gui, show = show_data_scene{ &s, _ } }
+    ui_test::step_frames{ &d, &ui, show = show_data_scene{ &s, _ }, count = 2 }
+    let shows = has_data_text{ ui, text = "#112233FF", tail = false }
+    _ = ui_test::click{ &d, &ui, path = "accent/hex", show = show_data_scene{ &s, _ } }
+    let focused = has_node_flag{ ui, path = "accent/hex", flag = ui::NODE_FOCUSED } and d.requests.text_input
+    _ = ui_test::type_text{ &ui, text = "3366cc" }
+    ui_test::step_frame{ &d, &ui, show = show_data_scene{ &s, _ } }
+    let typed = has_data_text{ ui, text = "#3366CC", tail = false } and s.color_changes == 0
+    press_data_key{ &d, &ui, &s, key = ui::Key::enter }
+    ui_test::step_frame{ &d, &ui, show = show_data_scene{ &s, _ } }
     let set = s.color.r == 0x33 and s.color.g == 0x66 and s.color.b == 0xCC and s.color.a == 0xFF and s.color_changes == 1
-        and has_data_text{ ui = gui, text = "#3366CCFF", tail = false } and find_data_node{ ui = gui, path = "accent" }.value == @as(f32, 0x3366CC)
-    _ = ui_test::type_text{ ui = &gui, text = "12G4" }
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::enter }
+        and has_data_text{ ui, text = "#3366CCFF", tail = false } and find_data_node{ ui, path = "accent" }.value == @as(f32, 0x3366CC)
+    _ = ui_test::type_text{ &ui, text = "12G4" }
+    press_data_key{ &d, &ui, &s, key = ui::Key::enter }
     let refused = s.color.r == 0x33 and s.color.b == 0xCC and s.color_changes == 1
-    _ = ui_test::type_text{ ui = &gui, text = "AABBCC80" }
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::enter }
+    _ = ui_test::type_text{ &ui, text = "AABBCC80" }
+    press_data_key{ &d, &ui, &s, key = ui::Key::enter }
     let alpha = s.color.r == 0xAA and s.color.g == 0xBB and s.color.b == 0xCC and s.color.a == 0x80
-    _ = ui_test::type_text{ ui = &gui, text = "00" }
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::escape }
-    let escaped = s.color.r == 0xAA and has_data_text{ ui = gui, text = "#AABBCC80", tail = false }
+    _ = ui_test::type_text{ &ui, text = "00" }
+    press_data_key{ &d, &ui, &s, key = ui::Key::escape }
+    let escaped = s.color.r == 0xAA and has_data_text{ ui, text = "#AABBCC80", tail = false }
     // The alpha slider by the keyboard: a click on it, then Home and End.
-    _ = ui_test::click{ &d, ui = &gui, path = "accent/a", show = show_data_scene{ &s, _ } }
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::home }
+    _ = ui_test::click{ &d, &ui, path = "accent/a", show = show_data_scene{ &s, _ } }
+    press_data_key{ &d, &ui, &s, key = ui::Key::home }
     let clear = s.color.a == 0 and s.color.r == 0xAA
-    press_data_key{ &d, ui = &gui, &s, key = ui::Key::end }
+    press_data_key{ &d, &ui, &s, key = ui::Key::end }
     // colour: the hex field shows the colour, and a click focuses it and asks for text input
     @expect(&t, shows and focused)
     // colour: six digits typed and Enter set the colour, alpha kept, and the field shows it

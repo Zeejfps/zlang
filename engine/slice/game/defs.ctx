@@ -433,7 +433,7 @@ namespace game {
         if items.len < 2 { return bad_field{ id = rec.id, name = rec.name, field = "points", what } }
         let points = try alloc::make(world::Pos, arena::Arena){ realloc = arena::alloc, heap, count = items.len }
         for item at i in items {
-            points[i] = world::normalize_pos{ p = data::unpack_pos{ v = item } ifnull { return bad_field{ id = rec.id, name = rec.name, field = "points", what } } }
+            points[i] = world::normalize_pos{ pos = data::unpack_pos{ v = item } ifnull { return bad_field{ id = rec.id, name = rec.name, field = "points", what } } }
         }
         let closed = try data::get_bool_or{ rec, field = "loop", default = false }
         let legs = if closed { items.len } else { items.len - 1 }

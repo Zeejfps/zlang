@@ -121,7 +121,7 @@ namespace ui {
             let cx = px * (1.0 - s) + @as(f64, own.dx)
             let cy = py * (1.0 - s) + @as(f64, own.dy)
             let mut scale = outer.scale * s
-            if scale > @as(f64, MAX_TRANSFORM_SCALE) { scale = @as(f64, MAX_TRANSFORM_SCALE) }
+            if scale > @as(f64, MAX_TRANSFORM_SCALE) { scale = MAX_TRANSFORM_SCALE }
             let x = outer.scale * cx + outer.x
             let y = outer.scale * cy + outer.y
             let tint = tint_color{ c = outer.tint, tint = own.tint }

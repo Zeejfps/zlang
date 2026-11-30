@@ -184,8 +184,8 @@ namespace ui {
             let ry = if r.axes != ScrollAxes::horizontal { hy } else { 0 }
             ui.scroll.regions[at].want_x = rx
             ui.scroll.regions[at].want_y = ry
-            ui.tree.elements[@as(usize, r.element)].scroll_x = rx
-            ui.tree.elements[@as(usize, r.element)].scroll_y = ry
+            ui.tree.elements[r.element].scroll_x = rx
+            ui.tree.elements[r.element].scroll_y = ry
         }
     }
 
@@ -204,13 +204,13 @@ namespace ui {
         let mut top: i64 = 0
         let open = scroll::find_open{ ui, order = tree::get_order{ ui } }
         if open != tree::NONE {
-            let r = ui.scroll.regions[@as(usize, open)]
+            let r = ui.scroll.regions[open]
             offset = @as(i64, r.y)
             if let l = scroll::find_last{ ui, id = r.id } {
-                if l.view_h > 0 { view = @as(i64, l.view_h) }
+                if l.view_h > 0 { view = l.view_h }
                 let list = tree::get_open{ ui }
                 if list != tree::NONE and list != r.element {
-                    if let rect = get_rect{ ui, id = ui.tree.elements[@as(usize, list)].id } { top = @as(i64, rect.y) - @as(i64, l.origin_y) }
+                    if let rect = get_rect{ ui, id = ui.tree.elements[list].id } { top = @as(i64, rect.y) - @as(i64, l.origin_y) }
                 }
             }
         }
@@ -359,7 +359,7 @@ namespace ui {
             let moved = divide_down{ a = @as(i64, drag) * @as(i64, max) * 2 + den, b = den * 2 }
             let next = @as(i64, start) + moved
             if next <= 0 { return 0 }
-            if next >= @as(i64, top) { return top }
+            if next >= top { return top }
             return @as(i32, next)
         }
 
@@ -398,7 +398,7 @@ namespace ui {
             if id == NO_ID or ui.scroll.last_count == 0 { return null }
             let slot = ui.scroll.index[find_slot{ ui, id, table = ui.scroll.last[..@as(usize, ui.scroll.last_count)] }]
             if slot == 0 { return null }
-            return ui.scroll.last[@as(usize, slot - 1)]
+            return ui.scroll.last[slot - 1]
         }
 
         // The region being recorded, when it is in the tree of `order`; NONE otherwise.
@@ -406,20 +406,20 @@ namespace ui {
             let n = @as(usize, ui.scroll.open_count)
             if n == 0 { return tree::NONE }
             let at = ui.scroll.open[n - 1]
-            return if ui.scroll.regions[@as(usize, at)].order == order { at } else { tree::NONE }
+            return if ui.scroll.regions[at].order == order { at } else { tree::NONE }
         }
 
         // Adds a region of this frame and opens it. False, and one drop counted, when the table is
         // full.
         fn add_region { mut ui: Ui, r: Region } -> bool {
             let n = @as(usize, ui.scroll.count)
-            if n >= ui.scroll.regions.len or @as(usize, ui.scroll.open_count) >= ui.scroll.open.len {
+            if n >= ui.scroll.regions.len or ui.scroll.open_count >= ui.scroll.open.len {
                 report_drop{ &ui, kind = ProblemKind::hits_full }
                 return false
             }
             ui.scroll.regions[n] = r
             ui.scroll.count = ui.scroll.count + 1
-            ui.scroll.open[@as(usize, ui.scroll.open_count)] = @as(u32, n)
+            ui.scroll.open[ui.scroll.open_count] = @as(u32, n)
             ui.scroll.open_count = ui.scroll.open_count + 1
             return true
         }
@@ -521,7 +521,7 @@ namespace ui {
                 for at in 0..count {
                     ui.scroll.regions[at].bar_x = false
                     ui.scroll.regions[at].bar_y = false
-                    ui.tree.elements[@as(usize, ui.scroll.regions[at].element)].padding = ui.scroll.regions[at].padding
+                    ui.tree.elements[ui.scroll.regions[at].element].padding = ui.scroll.regions[at].padding
                 }
                 changed = true
             } else {
@@ -544,7 +544,7 @@ namespace ui {
 
         fn get_need { ui: Ui, at: usize } -> Need {
             let r = ui.scroll.regions[at]
-            let e = ui.tree.elements[@as(usize, r.element)]
+            let e = ui.tree.elements[r.element]
             return Need{
                 x = r.axes != ScrollAxes::vertical and e.content_w > get_inner{ e, wide = true },
                 y = r.axes != ScrollAxes::horizontal and e.content_h > get_inner{ e, wide = false },
@@ -570,7 +570,7 @@ namespace ui {
             if bar_x == r.bar_x and bar_y == r.bar_y { return false }
             ui.scroll.regions[at].bar_x = bar_x
             ui.scroll.regions[at].bar_y = bar_y
-            ui.tree.elements[@as(usize, r.element)].padding = add_gutters{ padding = r.padding, size, bar_x, bar_y }
+            ui.tree.elements[r.element].padding = add_gutters{ padding = r.padding, size, bar_x, bar_y }
             return true
         }
 
@@ -614,7 +614,7 @@ namespace ui {
         // The bars of region `at` on the region's solved rectangle: a bar it does not show has no size.
         fn place_bars { mut ui: Ui, at: usize, size: i32 } {
             let r = ui.scroll.regions[at]
-            let e = ui.tree.elements[@as(usize, r.element)]
+            let e = ui.tree.elements[r.element]
             let edge = e.style.border
             let least = to_pixels{ ui, length = MIN_THUMB }
             let radius = @as(f32, size) * 0.5
@@ -656,7 +656,7 @@ namespace ui {
             if now.wheel_x != 0.0 {
                 let k = find_mover{ ui, from = inner, wide = true, forward = now.wheel_x > 0.0, sideways = false }
                 if k != tree::NONE {
-                    ui.scroll.wheel_x_to = ui.scroll.last[@as(usize, k)].id
+                    ui.scroll.wheel_x_to = ui.scroll.last[k].id
                     ui.scroll.wheel_x = now.wheel_x
                     ui.input.now.wheel_x = 0.0
                 }
@@ -664,14 +664,14 @@ namespace ui {
             if now.wheel_y != 0.0 {
                 let k = find_mover{ ui, from = inner, wide = false, forward = now.wheel_y < 0.0, sideways = false }
                 if k != tree::NONE {
-                    ui.scroll.wheel_y_to = ui.scroll.last[@as(usize, k)].id
+                    ui.scroll.wheel_y_to = ui.scroll.last[k].id
                     ui.scroll.wheel_y = now.wheel_y
                     ui.input.now.wheel_y = 0.0
                     return
                 }
                 let s = find_mover{ ui, from = inner, wide = true, forward = now.wheel_y < 0.0, sideways = true }
                 if s == tree::NONE { return }
-                let id = ui.scroll.last[@as(usize, s)].id
+                let id = ui.scroll.last[s].id
                 if ui.scroll.wheel_x_to != NO_ID and ui.scroll.wheel_x_to != id { return }
                 ui.scroll.wheel_x_to = id
                 ui.scroll.wheel_x = ui.scroll.wheel_x - now.wheel_y
@@ -684,7 +684,7 @@ namespace ui {
         fn find_under { ui: Ui, x: i32, y: i32 } -> u32 {
             let top = interact::find_topmost{ ui, x, y }
             if top == tree::NONE { return tree::NONE }
-            let order = ui.emit.hits[@as(usize, top)].order
+            let order = ui.emit.hits[top].order
             let mut found = tree::NONE
             let mut deepest: u32 = 0
             for g at i in ui.scroll.last[..@as(usize, ui.scroll.last_count)] {
@@ -702,7 +702,7 @@ namespace ui {
         fn find_mover { ui: Ui, from: u32, wide: bool, forward: bool, sideways: bool } -> u32 {
             let mut k = from
             while k != tree::NONE and k < ui.scroll.last_count {
-                let g = ui.scroll.last[@as(usize, k)]
+                let g = ui.scroll.last[k]
                 let along = if wide { g.axes != ScrollAxes::vertical } else { g.axes != ScrollAxes::horizontal }
                 let fits = not sideways or g.axes == ScrollAxes::horizontal
                 let offset = if wide { g.x } else { g.y }
@@ -727,7 +727,7 @@ namespace ui {
             }
             for at in 0..count {
                 let r = ui.scroll.regions[at]
-                let e = ui.tree.elements[@as(usize, r.element)]
+                let e = ui.tree.elements[r.element]
                 ui.scroll.regions[at].origin_y = hold_pixels{ v = @as(i64, e.y) + @as(i64, e.padding.top) - @as(i64, e.scroll_y) }
                 ui.scroll.regions[at].area = Rect{ .. }
                 if r.id == NO_ID { continue }
@@ -739,8 +739,8 @@ namespace ui {
                     if h.id == NO_ID { continue }
                     let slot = ui.scroll.index[find_slot{ ui, id = h.id, table = ui.scroll.regions[..count] }]
                     if slot == 0 { continue }
-                    ui.scroll.regions[@as(usize, slot - 1)].area = h.area
-                    ui.scroll.regions[@as(usize, slot - 1)].order = h.order
+                    ui.scroll.regions[slot - 1].area = h.area
+                    ui.scroll.regions[slot - 1].order = h.order
                 }
             }
             let done = ui.scroll.regions

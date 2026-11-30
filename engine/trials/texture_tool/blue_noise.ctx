@@ -150,7 +150,7 @@ namespace gen {
         while r > 0 {
             r = r - 1
             let c = find_cluster{ vc }
-            rank[@as(usize, c)] = @as(u32, r)
+            rank[c] = @as(u32, r)
             toggle{ vc, x = c % n, y = c / n, on = false }
         }
         // Back to the spread pattern, then fill voids for the ranks above.
@@ -162,7 +162,7 @@ namespace gen {
         for y in 0..n { rescan_row{ vc, y } }
         for k in ones..count {
             let v = find_void{ vc }
-            rank[@as(usize, v)] = @as(u32, k)
+            rank[v] = @as(u32, k)
             toggle{ vc, x = v % n, y = v / n, on = true }
         }
         let out = try alloc::make(u8, S){ realloc, &heap, count }

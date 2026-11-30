@@ -170,12 +170,12 @@ namespace gui {
     fn keep_field { mut cache: FieldCache, key: FieldKey, bitmap: ui::GlyphBitmap } {
         let n = @as(usize, bitmap.width) * @as(usize, bitmap.height)
         let at = @as(usize, cache.used)
-        if @as(usize, cache.count) >= cache.entries.len or at + n > cache.data.len or n > bitmap.pixels.len {
+        if cache.count >= cache.entries.len or at + n > cache.data.len or n > bitmap.pixels.len {
             cache.unkept = cache.unkept + 1
             return
         }
         slice::copy(u8){ dst = cache.data[at..at + n], src = bitmap.pixels[..n] }
-        cache.entries[@as(usize, cache.count)] = FieldEntry{
+        cache.entries[cache.count] = FieldEntry{
             font = key.font, pixels = key.pixels, spread = key.spread, glyph = key.glyph,
             width = bitmap.width, height = bitmap.height, left = bitmap.left, top = bitmap.top, at = @as(u32, at), used = true,
         }
@@ -220,7 +220,7 @@ namespace gui {
 
     fn read_field_file { mut cache: FieldCache, mut fs: Fs } -> CacheStatus {
         let size = fs::size{ &fs, path = FIELD_CACHE } iferr { return CacheStatus::missing }
-        if size > @as(u64, cache.file.len) { return CacheStatus::too_big }
+        if size > cache.file.len { return CacheStatus::too_big }
         let len = @as(usize, size)
         if len < HEAD_BYTES + TAIL_BYTES { return CacheStatus::short }
         let file = fs::open{ &fs, path = FIELD_CACHE, mode = fs::Mode::read } iferr { return CacheStatus::unreadable }
@@ -254,7 +254,7 @@ namespace gui {
                 left = @trunc(i32, get_u32{ b, at = at + 36 }), top = @trunc(i32, get_u32{ b, at = at + 40 }), at = get_u32{ b, at = at + 44 }, used = false,
             }
             let n = @as(u64, e.width) * @as(u64, e.height)
-            if @as(u64, e.at) + n > @as(u64, data) { return CacheStatus::bad_entry }
+            if @as(u64, e.at) + n > data { return CacheStatus::bad_entry }
             cache.entries[i] = e
         }
         slice::copy(u8){ dst = cache.data[..data], src = b[from..from + data] }

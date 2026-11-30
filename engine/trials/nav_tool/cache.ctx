@@ -280,7 +280,7 @@ namespace navtool {
         for rec in data::all_records{ set = inp.set } {
             if rec.kind != "settlement" and rec.kind != "landmark" { continue }
             try list::push{ list = &r.sites, item = nav::Site{
-                id = @as(u64, rec.id), pos = world::normalize_pos{ p = try data::get_pos{ rec, field = "center" } },
+                id = @as(u64, rec.id), pos = world::normalize_pos{ pos = try data::get_pos{ rec, field = "center" } },
                 radius = try data::get_f32{ rec, field = "radius" }, settlement = rec.kind == "settlement",
             } }
             try list::push{ list = &r.names, item = rec.name }
@@ -299,7 +299,7 @@ namespace navtool {
             let items = try data::get_list{ rec, field = "points" }
             let pts = try alloc::make(world::Pos, heap::Heap){ realloc = heap::alloc, heap, count = items.len }
             for v at k in items {
-                pts[k] = world::normalize_pos{ p = data::unpack_pos{ v } ifnull { return navin::bad_input{ what = "a road point" } } }
+                pts[k] = world::normalize_pos{ pos = data::unpack_pos{ v } ifnull { return navin::bad_input{ what = "a road point" } } }
             }
             try list::push{ list = &r.roads, item = nav::RoadInput{ id = @as(u64, rec.id), from = fi, to = ti, width = try data::get_f32{ rec, field = "width" }, points = pts } }
         }
@@ -475,10 +475,10 @@ namespace navtool {
     }
 
     fn run_build { mut io: Io, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock, opts: navin::Options } -> !i32 {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 1 << 31 }
         defer data::release_arena{ &mem, a = &recs }
-        let b = load_world{ &fs, &mem, &threads, &clock, heap = &h, recs = &recs, opts } iferr err{ error } {
+        let b = load_world{ &fs, &mem, &threads, &clock, &heap, recs = &recs, opts } iferr err{ error } {
             io::print_fmt{ &io, text = @fmt("nav: {}\n", error) }
             return 1
         }

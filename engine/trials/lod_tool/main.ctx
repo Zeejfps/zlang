@@ -27,8 +27,8 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
     }
     let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
     defer data::release_arena{ &mem, a = &recs }
-    let mut h = heap::new{ &mem }
-    let code = run{ &io, &fs, &h, &recs, o } iferr err{ error } {
+    let mut heap = heap::new{ &mem }
+    let code = run{ &io, &fs, &heap, &recs, o } iferr err{ error } {
         io::eprint_fmt{ &io, text = @fmt("lod_tool: error: {}\n", error) }
         return 1
     }
@@ -80,7 +80,7 @@ fn collect_recs { mut fs: Fs, mut recs: arena::Arena, dir: []u8, mut into: list:
 // What one model came to.
 struct Counts { models: u32 = 0, built: u32 = 0, triangles: [4]u64 = [0, 0, 0, 0], bytes: u64 = 0, ms: f64 = 0.0 }
 
-fn run { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena, o: Options } -> !i32 {
+fn run { mut io: Io, mut fs: Fs, mut heap: heap::Heap, mut recs: arena::Arena, o: Options } -> !i32 {
     let mut set = data::new_record_set{ heap = &recs }
     let mut files = list::new([]u8){ realloc = arena::alloc, heap = &recs }
     try collect_recs{ &fs, &recs, dir = o.content, into = &files }
@@ -100,8 +100,8 @@ fn run { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena, o: O
         let model = try data::get_string_or{ rec, field = "model", default = "" }
         if model.len == 0 { continue }
         let path = try join{ &recs, a = o.content, b = try join{ &recs, a = "/models/", b = model } }
-        let glb = fs::read_all{ &fs, realloc = heap::alloc, heap = &h, path } iferr { return bad_input{ what = path } }
-        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = glb, count = 0 }
+        let glb = fs::read_all{ &fs, realloc = heap::alloc, &heap, path } iferr { return bad_input{ what = path } }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = glb, count = 0 }
         // The key: the tool, the GLB's bytes, the record's nodes (glows, face, socket).
         let mut key = stream::start_key{ tool = "lod_tool", version = VERSION }
         key = stream::add_bytes{ key, bytes = glb }
@@ -121,16 +121,16 @@ fn run { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena, o: O
         fs::make_dir{ &fs, path = try join{ &recs, a = o.out, b = "/vmod" } } iferr {}
         c.models = c.models + 1
         if o.force or not stream::is_entry_present{ &fs, path = entry } {
-            let bytes = try bake_vmod{ &h, glb, model, glows = list::items{ list = glow_names }, face, socket }
-            defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = bytes, count = 0 }
+            let bytes = try bake_vmod{ &heap, glb, model, glows = list::items{ list = glow_names }, face, socket }
+            defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = bytes, count = 0 }
             try stream::publish_entry{ &fs, path = entry, bytes }
             c.built = c.built + 1
         }
         // The index line, from the file's header.
-        let bytes = try fs::read_all{ &fs, realloc = heap::alloc, heap = &h, path = entry }
-        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = bytes, count = 0 }
-        let v = try view::read_vmod{ bytes, heap = &h }
-        defer view::free_vmod{ v, heap = &h }
+        let bytes = try fs::read_all{ &fs, realloc = heap::alloc, &heap, path = entry }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = bytes, count = 0 }
+        let v = try view::read_vmod{ bytes, &heap }
+        defer view::free_vmod{ v, &heap }
         c.bytes = c.bytes + @as(u64, bytes.len)
         index_key = stream::add_bytes{ key = index_key, bytes = entry }
         try utf8::push_fmt{ &b, text = @fmt("model_lods #{:x} lods_{} {{ mesh = #{:x} file = \"{}\" always = {} levels = [", 0xD0000000 + @as(u64, c.models), rec.name, @as(u64, rec.id), entry, v.always_end) }
@@ -155,11 +155,11 @@ fn run { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena, o: O
 }
 
 // One model's .vmod: baked, its LODs simplified, everything built (meshlets) and laid out.
-fn bake_vmod { mut h: heap::Heap, glb: []u8, model: []u8, glows: [][]u8, face: []u8, socket: []u8 } -> ![]mut u8 {
-    let m = try gltf::parse_model(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = glb }
-    defer gltf::free_model(heap::Heap){ realloc = heap::alloc, heap = &h, model = m }
-    let roles = try alloc::make(view::Role, heap::Heap){ realloc = heap::alloc, heap = &h, count = m.parts.len }
-    defer _ = alloc::resize(view::Role, heap::Heap){ realloc = heap::alloc, heap = &h, mem = roles, count = 0 }
+fn bake_vmod { mut heap: heap::Heap, glb: []u8, model: []u8, glows: [][]u8, face: []u8, socket: []u8 } -> ![]mut u8 {
+    let m = try gltf::parse_model(heap::Heap){ realloc = heap::alloc, &heap, bytes = glb }
+    defer gltf::free_model(heap::Heap){ realloc = heap::alloc, &heap, model = m }
+    let roles = try alloc::make(view::Role, heap::Heap){ realloc = heap::alloc, &heap, count = m.parts.len }
+    defer _ = alloc::resize(view::Role, heap::Heap){ realloc = heap::alloc, &heap, mem = roles, count = 0 }
     let mut face_at: ?u32 = null
     if face.len > 0 { face_at = view::find_part{ model = m, name = face } ifnull { return bad_input{ what = model } } }
     for i in 0..m.parts.len {
@@ -171,28 +171,28 @@ fn bake_vmod { mut h: heap::Heap, glb: []u8, model: []u8, glows: [][]u8, face: [
         roles[at] = view::Role::glow
     }
     let zero = math::vec3::zero{}
-    let mut blobs = list::new(view::VmodBlob){ realloc = heap::alloc, heap = &h }
+    let mut blobs = list::new(view::VmodBlob){ realloc = heap::alloc, &heap }
     defer {
-        for x in list::items{ list = blobs } { _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = x.bytes, count = 0 } }
+        for x in list::items{ list = blobs } { _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = x.bytes, count = 0 } }
         list::free{ list = &blobs }
     }
     // Glows, in the record's order (a glow node with no triangles is left out).
     let mut glow_count: usize = 0
     for g at gi in glows {
         let at = view::find_part{ model = m, name = g } ifnull { continue }
-        let mut baked = try view::bake_model_mesh{ model = m, roles, role = view::Role::glow, only = at, origin = zero, heap = &h } ifnull { continue }
+        let mut baked = try view::bake_model_mesh{ model = m, roles, role = view::Role::glow, only = at, origin = zero, &heap } ifnull { continue }
         defer view::free_baked_mesh{ m = &baked }
-        try list::push{ list = &blobs, item = try write_blob{ &h, mesh = view::view_baked_mesh{ m = baked }, glow = @as(u32, gi) } }
+        try list::push{ list = &blobs, item = try write_blob{ &heap, mesh = view::view_baked_mesh{ m = baked }, glow = @as(u32, gi) } }
         glow_count = glow_count + 1
     }
     let mut pivot = zero
     let mut has_face = false
     if face_at is some{ value = f } {
         pivot = view::find_translation{ m = m.parts[f].transform }
-        if try view::bake_model_mesh{ model = m, roles, role = view::Role::face, only = null, origin = pivot, heap = &h } is some{ value = fm } {
+        if try view::bake_model_mesh{ model = m, roles, role = view::Role::face, only = null, origin = pivot, &heap } is some{ value = fm } {
             let mut baked = fm
             defer view::free_baked_mesh{ m = &baked }
-            try list::push{ list = &blobs, item = try write_blob{ &h, mesh = view::view_baked_mesh{ m = baked }, glow = 0 } }
+            try list::push{ list = &blobs, item = try write_blob{ &heap, mesh = view::view_baked_mesh{ m = baked }, glow = 0 } }
             has_face = true
         }
     }
@@ -204,20 +204,20 @@ fn bake_vmod { mut h: heap::Heap, glb: []u8, model: []u8, glows: [][]u8, face: [
     }
     // The lit mesh and its LODs.
     let levels_at = list::items{ list = blobs }.len
-    let mut lit = try view::bake_model_mesh{ model = m, roles, role = view::Role::lit, only = null, origin = zero, heap = &h } ifnull { return bad_input{ what = model } }
+    let mut lit = try view::bake_model_mesh{ model = m, roles, role = view::Role::lit, only = null, origin = zero, &heap } ifnull { return bad_input{ what = model } }
     defer view::free_baked_mesh{ m = &lit }
     let data = view::view_baked_mesh{ m = lit }
-    try list::push{ list = &blobs, item = try write_blob{ &h, mesh = data, glow = 0 } }
+    try list::push{ list = &blobs, item = try write_blob{ &heap, mesh = data, glow = 0 } }
     if data.indices.len / 3 >= view::LOD_MIN_TRIANGLES {
         for k in 0..3 {
-            let mut simple = try view::simplify_baked_mesh{ data, fraction = view::LOD_FRACTIONS[k], error = view::LOD_ERRORS[k], heap = &h } ifnull { break }
+            let mut simple = try view::simplify_baked_mesh{ data, fraction = view::LOD_FRACTIONS[k], error = view::LOD_ERRORS[k], &heap } ifnull { break }
             defer view::free_baked_mesh{ m = &simple }
-            try list::push{ list = &blobs, item = try write_blob{ &h, mesh = view::view_baked_mesh{ m = simple }, glow = 0 } }
+            try list::push{ list = &blobs, item = try write_blob{ &heap, mesh = view::view_baked_mesh{ m = simple }, glow = 0 } }
         }
     }
     let all = list::items{ list = blobs }
-    let mats = try alloc::make(view::VmodMaterial, heap::Heap){ realloc = heap::alloc, heap = &h, count = m.materials.len }
-    defer _ = alloc::resize(view::VmodMaterial, heap::Heap){ realloc = heap::alloc, heap = &h, mem = mats, count = 0 }
+    let mats = try alloc::make(view::VmodMaterial, heap::Heap){ realloc = heap::alloc, &heap, count = m.materials.len }
+    defer _ = alloc::resize(view::VmodMaterial, heap::Heap){ realloc = heap::alloc, &heap, mem = mats, count = 0 }
     for g at i in m.materials {
         mats[i] = view::VmodMaterial{
             name = g.name, base_color = g.base_color, metallic = g.metallic, roughness = g.roughness, emissive = g.emissive,
@@ -227,15 +227,15 @@ fn bake_vmod { mut h: heap::Heap, glb: []u8, model: []u8, glows: [][]u8, face: [
     let face_blob: ?view::VmodBlob = if has_face { all[glow_count] } else { null }
     return try view::write_vmod{
         materials = mats, pivot, has_face, socket = socket_at, has_socket, extent = view::measure_extent{ model = m, roles },
-        glows = all[..glow_count], face = face_blob, levels = all[levels_at..], heap = &h,
+        glows = all[..glow_count], face = face_blob, levels = all[levels_at..], &heap,
     }
 }
 
 // A baked mesh built (meshlets) and written.
-fn write_blob { mut h: heap::Heap, mesh: render::MeshData, glow: u32 } -> !view::VmodBlob {
-    let built = try render::build_mesh{ heap = &h, mesh }
-    defer render::free_built_mesh{ heap = &h, mesh = built }
-    let bytes = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = view::measure_built_bytes{ built } }
+fn write_blob { mut heap: heap::Heap, mesh: render::MeshData, glow: u32 } -> !view::VmodBlob {
+    let built = try render::build_mesh{ &heap, mesh }
+    defer render::free_built_mesh{ &heap, mesh = built }
+    let bytes = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = view::measure_built_bytes{ built } }
     _ = view::write_built_mesh{ built, out = bytes }
     return view::VmodBlob{ bytes, triangles = @as(u32, mesh.indices.len / 3), glow }
 }

@@ -83,20 +83,20 @@ namespace game {
     // A place's position (z 0: the ground decides), or null: a scenario point's `pos`, a
     // settlement's or landmark's `center`.
     fn find_place_pos { defs: Defs, id: data::Id } -> ?world::Pos {
-        if find_scenario_def{ defs, id } is some{ value = s } { return flatten_pos{ p = s.pos } }
-        if find_location_def{ defs, id } is some{ value = l } { return flatten_pos{ p = l.center } }
+        if find_scenario_def{ defs, id } is some{ value = s } { return flatten_pos{ s.pos } }
+        if find_location_def{ defs, id } is some{ value = l } { return flatten_pos{ pos = l.center } }
         return null
     }
 
-    fn flatten_pos { p: world::Pos } -> world::Pos {
-        let q = world::normalize_pos{ p }
+    fn flatten_pos { pos: world::Pos } -> world::Pos {
+        let q = world::normalize_pos{ pos }
         return world::Pos{ cx = q.cx, cy = q.cy, x = q.x, y = q.y, z = 0.0 }
     }
 
     // ---- reading
 
     fn read_scenario_def { rec: data::Record } -> !ScenarioDef {
-        let pos = world::normalize_pos{ p = try data::get_pos{ rec, field = "pos" } }
+        let pos = world::normalize_pos{ pos = try data::get_pos{ rec, field = "pos" } }
         let facing = try data::get_f32_or{ rec, field = "facing", default = 0.0 }
         let mut actions: u32 = 0
         if data::has_field{ rec, field = "actions" } {
@@ -207,7 +207,7 @@ namespace game {
                 rr.tick = due
             }
             if data::find_row{ table = world.now.schedules, id } is some{ value = s } { s.state = ScheduleState::stay }
-            let e = def.entries[@as(usize, at.index)]
+            let e = def.entries[at.index]
             try list::push{ list = &world.schedule_events, item = ScheduleEvent{ id, kind = ScheduleEventKind::arrived, entry = at.index, place = e.place, meters = 0.0, due } }
         }
     }
@@ -215,7 +215,7 @@ namespace game {
     // Entry `at` begins for `id`: escorts parked where they stand, a Route planned from where the
     // person is at the entry's start to its place.
     fn start_entry { mut world: World, id: data::Id, def: ScheduleDef, at: EntryAt } -> ! {
-        let e = def.entries[@as(usize, at.index)]
+        let e = def.entries[at.index]
         let to = find_place_pos{ defs = world.defs, id = e.place } ifnull { return }
         let speed = (data::get_row{ table = world.now.routes, id } ifnull Route{ path = data::NONE, .. }).speed
         // Where the person is at the entry's start, and the Route's tick then.
@@ -239,9 +239,9 @@ namespace game {
             let p = find_actor_place{ world, id = eid, tick } ifnull { continue }
             if data::find_row{ table = world.now.escorts, id = eid } is some{ value = row } { row.parked = p }
         }
-        let planned = try plan_path{ &world, from = flatten_pos{ p = from }, to }
+        let planned = try plan_path{ &world, from = flatten_pos{ pos = from }, to }
         let path = view_planned{ p = planned }
-        let mut r = Route{ path = data::NONE, speed, tick, from = flatten_pos{ p = from }, to, .. }
+        let mut r = Route{ path = data::NONE, speed, tick, from = flatten_pos{ pos = from }, to, .. }
         if late > 0 { r = find_route_state{ def = path, r, ticks = @as(i64, late) } }
         r.tick = tick
         let due = find_arrival_tick{ def = path, r }
@@ -289,11 +289,11 @@ namespace game {
         let first = find_route_point{ def, leg = 0, along = 0.0 }
         let u = @as(f32, done / gap)
         let d = world::delta_pos{ a = first, b = e.parked }
-        let p = world::offset_pos{ p = flatten_pos{ p = e.parked }, d = math::Vec3{ x = d.x * u, y = d.y * u, z = 0.0 } }
+        let pos = world::offset_pos{ pos = flatten_pos{ pos = e.parked }, d = math::Vec3{ x = d.x * u, y = d.y * u, z = 0.0 } }
         let rot = if d.x * d.x + d.y * d.y > 0.0001 {
             math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, angle = libm::atan2f{ y = d.y, x = d.x } }
         } else { find_route_facing{ def, leg = 0 } }
-        return RoutePose{ pos = flatten_pos{ p }, rot }
+        return RoutePose{ pos = flatten_pos{ pos }, rot }
     }
 }
 
@@ -307,8 +307,8 @@ namespace game {
         if col.shapes.len == 0 { return rot }
         let half = 0.5 * col.shapes[0].size.x
         let f = math::quat::rotate{ q = rot, v = math::Vec3{ x = half, y = 0.0, z = 0.0 } }
-        let zf = ground{ pos = world::offset_pos{ p = pos, d = math::Vec3{ x = f.x, y = f.y, z = 0.0 } } }.z
-        let zb = ground{ pos = world::offset_pos{ p = pos, d = math::Vec3{ x = -f.x, y = -f.y, z = 0.0 } } }.z
+        let zf = ground{ pos = world::offset_pos{ pos, d = math::Vec3{ x = f.x, y = f.y, z = 0.0 } } }.z
+        let zb = ground{ pos = world::offset_pos{ pos, d = math::Vec3{ x = -f.x, y = -f.y, z = 0.0 } } }.z
         let pitch = libm::atan2f{ y = zb - zf, x = 2.0 * half }
         return math::quat::mul{ a = rot, b = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 1.0, z = 0.0 }, angle = pitch } }
     }

@@ -37,20 +37,20 @@ namespace rvk {
     }
 
     // Whether validation is asked for: `config_on`, or ENGINE_VALIDATE=1 in the environment.
-    fn wants_validation { mut vkc: vk::Vk, config_on: bool } -> bool {
+    fn wants_validation { mut vk: vk::Vk, config_on: bool } -> bool {
         if config_on { return true }
-        let v = vk::getenv{ vk = &vkc, name = "ENGINE_VALIDATE" } ifnull { return false }
+        let v = vk::getenv{ &vk, name = "ENGINE_VALIDATE" } ifnull { return false }
         let s = c::bytes{ s = v }
         return s.len > 0 and s != "0"
     }
 
     // Whether the loader finds VK_LAYER_KHRONOS_validation.
-    fn has_validation_layer { mut vkc: vk::Vk, mut heap: heap::Heap } -> bool {
+    fn has_validation_layer { mut vk: vk::Vk, mut heap: heap::Heap } -> bool {
         let mut count: u32 = 0
-        if vk::vkEnumerateInstanceLayerProperties{ vk = &vkc, count = &count, properties = null } != vk::SUCCESS or count == 0 { return false }
+        if vk::vkEnumerateInstanceLayerProperties{ &vk, count = &count, properties = null } != vk::SUCCESS or count == 0 { return false }
         let props = alloc::make(vk::LayerProperties, heap::Heap){ realloc = heap::alloc, &heap, count = @as(usize, count) } iferr { return false }
         defer _ = alloc::resize(vk::LayerProperties, heap::Heap){ realloc = heap::alloc, &heap, mem = props, count = 0 }
-        let r = vk::vkEnumerateInstanceLayerProperties{ vk = &vkc, count = &count, properties = &props[0] }
+        let r = vk::vkEnumerateInstanceLayerProperties{ &vk, count = &count, properties = &props[0] }
         if r != vk::SUCCESS and r != vk::INCOMPLETE { return false }
         let want = c::bytes{ s = vk::LAYER_KHRONOS_VALIDATION }
         for &p in props[..count] { if view_name{ name = &p.layer_name } == want { return true } }
@@ -69,20 +69,20 @@ namespace rvk {
     }
 
     // Creates the messenger on the new instance (its functions are the extension's: loaded).
-    fn start_messenger { mut vkc: vk::Vk, mut d: Device, info: vk::DebugUtilsMessengerCreateInfo } -> ! {
-        let create_fn = vk::vkGetInstanceProcAddr{ vk = &vkc, instance = d.instance, name = "vkCreateDebugUtilsMessengerEXT" } ifnull { return no_debug_messenger }
-        let destroy_fn = vk::vkGetInstanceProcAddr{ vk = &vkc, instance = d.instance, name = "vkDestroyDebugUtilsMessengerEXT" } ifnull { return no_debug_messenger }
+    fn start_messenger { mut vk: vk::Vk, mut d: Device, info: vk::DebugUtilsMessengerCreateInfo } -> ! {
+        let create_fn = vk::vkGetInstanceProcAddr{ &vk, instance = d.instance, name = "vkCreateDebugUtilsMessengerEXT" } ifnull { return no_debug_messenger }
+        let destroy_fn = vk::vkGetInstanceProcAddr{ &vk, instance = d.instance, name = "vkDestroyDebugUtilsMessengerEXT" } ifnull { return no_debug_messenger }
         let create = @cast(vk::CreateDebugUtilsMessengerFn, create_fn)
-        try vk::check{ call = "vkCreateDebugUtilsMessengerEXT", result = create{ vk = &vkc, instance = d.instance, create_info = &info, allocator = null, messenger = &d.validation.messenger } }
+        try vk::check{ call = "vkCreateDebugUtilsMessengerEXT", result = create{ &vk, instance = d.instance, create_info = &info, allocator = null, messenger = &d.validation.messenger } }
         d.validation.destroy_messenger = @cast(vk::DestroyDebugUtilsMessengerFn, destroy_fn)
         d.validation.on = true
     }
 
     // Destroys the messenger (before the instance; the instance's own chained messenger still
     // reports vkDestroyInstance).
-    fn stop_messenger { mut vkc: vk::Vk, mut d: Device } {
+    fn stop_messenger { mut vk: vk::Vk, mut d: Device } {
         let destroy = d.validation.destroy_messenger ifnull { return }
-        if d.validation.messenger != 0 { destroy{ vk = &vkc, instance = d.instance, messenger = d.validation.messenger, allocator = null } }
+        if d.validation.messenger != 0 { destroy{ &vk, instance = d.instance, messenger = d.validation.messenger, allocator = null } }
         d.validation.messenger = 0
     }
 

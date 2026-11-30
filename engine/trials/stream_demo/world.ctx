@@ -151,7 +151,7 @@ namespace demo {
         for sp at i in common {
             at = align_up{ n = at }
             let n = @as(u64, sp.size)
-            fill_asset{ key = stream::AssetKey{ kind = sp.kind, detail = 0, id = @as(u64, i) }, into = buf[@as(usize, at)..@as(usize, at + n)] }
+            fill_asset{ key = stream::AssetKey{ kind = sp.kind, detail = 0, id = i }, into = buf[@as(usize, at)..@as(usize, at + n)] }
             let next = align_up{ n = at + n }
             for &z in buf[@as(usize, at + n)..@as(usize, next)] { z = 0 }
             at = at + n
@@ -208,7 +208,7 @@ namespace demo {
         let mut at: u64 = 0
         for sp at i in specs {
             at = align_up{ n = at }
-            common[i] = stream::Entry{ key = stream::AssetKey{ kind = KIND_COMMON, detail = 0, id = @as(u64, i) },
+            common[i] = stream::Entry{ key = stream::AssetKey{ kind = KIND_COMMON, detail = 0, id = i },
                 source = stream::Source{ file = cfile, offset = at, length = sp.size }, class = stream::Class::render }
             at = at + @as(u64, sp.size)
         }

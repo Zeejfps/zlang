@@ -54,9 +54,9 @@ namespace anim {
             let mut d: u32 = 0
             let mut at = parents[i]
             while at is some{ value } {
-                if value >= @as(u32, n) { return bad_skeleton{ why = "a parent index past the bones" } }
+                if value >= n { return bad_skeleton{ why = "a parent index past the bones" } }
                 d = d + 1
-                if d > @as(u32, n) { return bad_skeleton{ why = "a cycle in the parents" } }
+                if d > n { return bad_skeleton{ why = "a cycle in the parents" } }
                 at = parents[value]
             }
             depth[i] = d

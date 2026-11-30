@@ -55,8 +55,8 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
     }
     let mut recs = try data::reserve_arena{ &mem, size = 256 << 20 }
     defer data::release_arena{ &mem, a = &recs }
-    let mut h = heap::new{ &mem }
-    let code = run{ &io, &fs, &h, &recs, o } iferr err{ error } {
+    let mut heap = heap::new{ &mem }
+    let code = run{ &io, &fs, &heap, &recs, o } iferr err{ error } {
         io::eprint_fmt{ &io, text = @fmt("manifest_tool: error: {}\n", error) }
         return 1
     }
@@ -66,8 +66,8 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
 // The inputs: every record, and the key their bytes make.
 struct Inputs { set: data::RecordSet, key: stream::Key }
 
-fn run { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena, o: Options } -> !i32 {
-    let inputs = try read_inputs{ &fs, &h, &recs, o }
+fn run { mut io: Io, mut fs: Fs, mut heap: heap::Heap, mut recs: arena::Arena, o: Options } -> !i32 {
+    let inputs = try read_inputs{ &fs, &heap, &recs, o }
     if o.check is some{ value = path } {
         return try check_manifests{ &io, &fs, &recs, set = inputs.set, path }
     }
@@ -79,7 +79,7 @@ fn run { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena, o: O
     }
     fs::make_dir{ &fs, path = o.out } iferr {}
     let mut b = utf8::builder{ realloc = arena::alloc, heap = &recs }
-    let counts = try write_manifests{ &fs, &h, &recs, &b, set = inputs.set, o }
+    let counts = try write_manifests{ &fs, &heap, &recs, &b, set = inputs.set, o }
     try stream::publish_entry{ &fs, path = output, bytes = utf8::view{ b }.bytes }
     try stream::write_stamp{ &fs, stamp, key = inputs.key }
     io::print_fmt{ &io, text = @fmt("manifest_tool: wrote {} ({} cells, {} assets: {} terrain tiles, {} models, {} textures)\n", output, counts.cells, counts.assets, counts.tiles, counts.models, counts.textures) }
@@ -112,7 +112,7 @@ fn collect_recs { mut fs: Fs, mut recs: arena::Arena, dir: []u8, mut into: list:
 
 // The records (content, the world's index, its scatter rules), the referenced models' bytes and
 // the textures directory's names and sizes, folded into the key in that order.
-fn read_inputs { mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena, o: Options } -> !Inputs {
+fn read_inputs { mut fs: Fs, mut heap: heap::Heap, mut recs: arena::Arena, o: Options } -> !Inputs {
     let mut set = data::new_record_set{ heap = &recs }
     let mut key = stream::start_key{ tool = "manifest_tool", version = VERSION }
     let mut files = list::new([]u8){ realloc = arena::alloc, heap = &recs }
@@ -149,9 +149,9 @@ fn read_inputs { mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena, o: Optio
         let model = try data::get_string_or{ rec, field = "model", default = "" }
         if model.len == 0 { continue }
         let path = try make_model_path{ &recs, o, model }
-        let bytes = fs::read_all{ &fs, realloc = heap::alloc, heap = &h, path } iferr { return bad_input{ what = path } }
+        let bytes = fs::read_all{ &fs, realloc = heap::alloc, &heap, path } iferr { return bad_input{ what = path } }
         key = stream::add_bytes{ key, bytes }
-        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = bytes, count = 0 }
+        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = bytes, count = 0 }
     }
     // Textures: names and sizes.
     let names = fs::list{ &fs, realloc = arena::alloc, heap = &recs, path = o.textures } iferr { return bad_input{ what = o.textures } }
@@ -204,7 +204,7 @@ fn find_model_mesh { set: data::RecordSet, def: data::Id } -> ?data::Record {
 }
 
 // Every cell's manifest into `b`.
-fn write_manifests { mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena, mut b: utf8::Builder(arena::Arena), set: data::RecordSet, o: Options } -> !Counts {
+fn write_manifests { mut fs: Fs, mut heap: heap::Heap, mut recs: arena::Arena, mut b: utf8::Builder(arena::Arena), set: data::RecordSet, o: Options } -> !Counts {
     let mut first: usize = 0
     let world = data::next_of_kind{ set, kind = "terrain_world", at = &first } ifnull { return bad_input{ what = "no terrain_world record: run the terrain tool (--world)" } }
     let v = try data::get_value{ rec = world, field = "cells" }
@@ -218,7 +218,7 @@ fn write_manifests { mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena, mut 
         try data::get_u64{ rec = world, field = "blend_offset" }, try data::get_u64{ rec = world, field = "far_offset" },
     ]
     // The models' textures, by mesh record: each GLB's materials, their records' detail sets.
-    let mut model_textures = map::make(data::Id, []data::Id){ realloc = heap::alloc, heap = &h }
+    let mut model_textures = map::make(data::Id, []data::Id){ realloc = heap::alloc, &heap }
     defer map::free{ m = &model_textures }
     let mut at: usize = 0
     while true {
@@ -226,7 +226,7 @@ fn write_manifests { mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena, mut 
         let model = try data::get_string_or{ rec = m, field = "model", default = "" }
         if model.len == 0 { continue }
         let path = try make_model_path{ &recs, o, model }
-        let gm = try gltf::load_model(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path }
+        let gm = try gltf::load_model(heap::Heap){ &fs, realloc = heap::alloc, &heap, path }
         let mut mats = list::new(data::Id){ realloc = arena::alloc, heap = &recs }
         for g in gm.materials {
             let name: []u8 = g.name
@@ -240,7 +240,7 @@ fn write_manifests { mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena, mut 
                 if not seen { try list::push{ list = &mats, item = mr.id } }
             }
         }
-        gltf::free_model(heap::Heap){ realloc = heap::alloc, heap = &h, model = gm }
+        gltf::free_model(heap::Heap){ realloc = heap::alloc, &heap, model = gm }
         try map::put{ m = &model_textures, key = m.id, value = list::items{ list = mats } }
     }
 
@@ -286,7 +286,7 @@ fn write_manifests { mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena, mut 
             for rec in data::all_records{ set } {
                 let mut def = data::NONE
                 if rec.kind == "placement" and data::has_field{ rec, field = "pos" } {
-                    let p = world::normalize_pos{ p = try data::get_pos{ rec, field = "pos" } }
+                    let p = world::normalize_pos{ pos = try data::get_pos{ rec, field = "pos" } }
                     if p.cx != cx or p.cy != cy { continue }
                     def = try data::get_id{ rec, field = "def" }
                 } else if rec.kind == "scatter" {
@@ -389,7 +389,7 @@ fn check_manifests { mut io: Io, mut fs: Fs, mut recs: arena::Arena, set: data::
     for rec in data::all_records{ set } {
         let mut cell = CellKey{ cx = 0, cy = 0 }
         if rec.kind == "placement" and data::has_field{ rec, field = "pos" } {
-            let p = world::normalize_pos{ p = try data::get_pos{ rec, field = "pos" } }
+            let p = world::normalize_pos{ pos = try data::get_pos{ rec, field = "pos" } }
             cell = CellKey{ cx = p.cx, cy = p.cy }
         } else if rec.kind == "scatter" {
             cell = try read_cell{ rec }
@@ -415,5 +415,5 @@ fn check_manifests { mut io: Io, mut fs: Fs, mut recs: arena::Arena, set: data::
         }
     }
     io::print_fmt{ &io, text = @fmt("manifest_tool: check {}: {} cells, {} assets, {} placed models; {} content errors\n", path, map::len{ m = cells }, assets, placed, errors) }
-    return if errors > 0 { 1 } else { 0 }
+    return @as(i32, errors > 0)
 }

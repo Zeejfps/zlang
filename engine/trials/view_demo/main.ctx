@@ -63,13 +63,13 @@ fn parse_options { args: Args } -> !Options {
 
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut gpu: render::Gpu, args: Args } -> !i32 {
     let opts = try parse_options{ args }
-    let mut h = heap::new{ &mem }
+    let mut heap = heap::new{ &mem }
     let mut recs = try data::reserve_arena{ &mem, size = 128 << 20 }
     defer data::release_arena{ &mem, a = &recs }
     let mut scratch = try data::reserve_arena{ &mem, size = 64 << 20 }
     defer data::release_arena{ &mem, a = &scratch }
     // Errors name records by bytes in the arenas: report one before they are released.
-    run{ &io, &fs, &mem, &clock, gpu, &h, &recs, &scratch, opts } iferr err{ error } {
+    run{ &io, &fs, &mem, &clock, gpu, &heap, &recs, &scratch, opts } iferr err{ error } {
         io::eprint_fmt{ &io, text = @fmt("view_demo: FAIL: {}\n", error) }
         return 1
     }
@@ -79,7 +79,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut gpu: rende
 // What a shot needs besides the world: the renderer, the assets, the terrain, where to write.
 struct Shots { written: u32, only: ?[]u8, out_dir: []u8 }
 
-fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, gpu: render::Gpu, mut h: heap::Heap, mut recs: arena::Arena, mut scratch: arena::Arena, opts: Options } -> ! {
+fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, gpu: render::Gpu, mut heap: heap::Heap, mut recs: arena::Arena, mut scratch: arena::Arena, opts: Options } -> ! {
     let out_dir: []u8 = "engine/trials/view_demo/out"
     fs::make_dir{ &fs, path = out_dir } iferr err{ error } {
         if not (error is fs::exists) { return error }
@@ -89,23 +89,23 @@ fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, gpu: render::Gp
     // first): their tiles held, their scatter expanded, their blend read for the index maps.
     let set = try terrain::load_world_records{ &fs, heap = &recs, content = "engine/slice/content", derived = "engine/slice/out/derived/terrain" }
     let manifests = try terrain::load_manifests{ &fs, heap = &recs, path = "engine/slice/out/derived/manifests/manifests.rec" }
-    let reader = try alloc::new(stream::Reader, heap::Heap){ realloc = heap::alloc, heap = &h, value = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } } }
+    let reader = try alloc::new(stream::Reader, heap::Heap){ realloc = heap::alloc, &heap, value = try stream::open_reader{ &fs, &heap, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } } }
     defer {
         stream::close_reader{ reader }
-        alloc::free(stream::Reader, heap::Heap){ realloc = heap::alloc, heap = &h, p = reader }
+        alloc::free(stream::Reader, heap::Heap){ realloc = heap::alloc, &heap, p = reader }
     }
-    let mut land = try terrain::open_store{ &fs, heap = &h, set, manifests, reader, config = terrain::StoreConfig{ .. } }
+    let mut land = try terrain::open_store{ &fs, &heap, set, manifests, reader, config = terrain::StoreConfig{ .. } }
     defer _ = terrain::close_store{ &land } iferr {}
-    let mut placed = list::new(terrain::Placement){ realloc = heap::alloc, heap = &h }
+    let mut placed = list::new(terrain::Placement){ realloc = heap::alloc, &heap }
     defer list::free{ list = &placed }
-    land.view_cells = try alloc::make(terrain::CellKey, heap::Heap){ realloc = heap::alloc, heap = &h, count = 4 }
+    land.view_cells = try alloc::make(terrain::CellKey, heap::Heap){ realloc = heap::alloc, &heap, count = 4 }
     for cy in -1..1 {
         for cx in -1..1 {
             try terrain::hold_tiles{ &land, cx, cy }
-            land.view_cells[@as(usize, (cy + 1) * 2 + cx + 1)] = terrain::CellKey{ cx, cy }
-            let got = try terrain::expand_cell_now{ &land, heap = &h, cx, cy }
+            land.view_cells[(cy + 1) * 2 + cx + 1] = terrain::CellKey{ cx, cy }
+            let got = try terrain::expand_cell_now{ &land, &heap, cx, cy }
             for p in got { try list::push{ list = &placed, item = p } }
-            _ = alloc::resize(terrain::Placement, heap::Heap){ realloc = heap::alloc, heap = &h, mem = got, count = 0 }
+            _ = alloc::resize(terrain::Placement, heap::Heap){ realloc = heap::alloc, &heap, mem = got, count = 0 }
         }
     }
     defer {
@@ -113,18 +113,18 @@ fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, gpu: render::Gp
             for cx in -1..1 { terrain::release_tiles{ &land, cx, cy } }
         }
     }
-    land.placements = try alloc::make(terrain::Placement, heap::Heap){ realloc = heap::alloc, heap = &h, count = list::items{ list = placed }.len }
+    land.placements = try alloc::make(terrain::Placement, heap::Heap){ realloc = heap::alloc, &heap, count = list::items{ list = placed }.len }
     for p at i in list::items{ list = placed } { land.placements[i] = p }
     try terrain::read_view_blend{ &fs, &land }
     let mut play = stage::Play{
-        world = try game::load_world{ &fs, heap = &h, recs = &recs, content_dir = "engine/slice/content", ground = terrain::measure_ground{ land, _ } },
+        world = try game::load_world{ &fs, &heap, recs = &recs, content_dir = "engine/slice/content", ground = terrain::measure_ground{ land, _ } },
         terrain = land.terrain,
     }
     defer game::free_world{ world = &play.world }
     let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{ width = opts.width, height = opts.height, headless = true, title = "view_demo", .. } }
     defer render::destroy{ &r }
     let sources = view::Sources{ .. }
-    let mut assets = try view::load_assets{ &r, &fs, &io, &clock, world = play.world, land, sources, manifests, heap = &h }
+    let mut assets = try view::load_assets{ &r, &fs, &io, &clock, world = play.world, land, sources, manifests, &heap }
     defer view::free_assets{ &assets }
     io::print_fmt{ &io, text = @fmt("view_demo: {} mesh records, {} glow meshes, {} static instances; {}x{}\n",
         assets.meshes.len, assets.glows.len, assets.statics.len, opts.width, opts.height) }

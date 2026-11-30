@@ -14,7 +14,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut sdl: sdl::
         io::eprint_fmt{ &io, text = @fmt("slice: {}\nusage: {}\n", error, app::USAGE) }
         return 2
     }
-    let mut h = heap::new{ &mem }
+    let mut heap = heap::new{ &mem }
     let mut recs = try data::reserve_arena{ &mem, size = 512 << 20 }
     defer data::release_arena{ &mem, a = &recs }
     let mut scratch = try data::reserve_arena{ &mem, size = 256 << 20 }
@@ -22,7 +22,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut sdl: sdl::
     let mut frames = try data::reserve_arena{ &mem, size = 64 << 20 }
     defer data::release_arena{ &mem, a = &frames }
     // Errors name records by bytes in the arenas: report one before they are released.
-    let code = app::run_game{ &io, &fs, &mem, &clock, &sdl, gpu, physics, &threads, &fonts, &h, &recs, &scratch, &frames, opts } iferr err{ error } {
+    let code = app::run_game{ &io, &fs, &mem, &clock, &sdl, gpu, physics, &threads, &fonts, &heap, &recs, &scratch, &frames, opts } iferr err{ error } {
         io::eprint_fmt{ &io, text = @fmt("slice: error: {}\n", error) }
         return 1
     }

@@ -173,7 +173,7 @@ namespace ui {
         let mut buf: [40]u8
         let pname = write_popup_name{ kind = "menu:", id, into = buf[..] }
         let g = load_state{ &ui, id = make_global_id{ name = "menu bar" } }
-        let bar = if g.i[1] == @as(i64, ui.frame) { unpack_id{ v = g.i[0] } } else { NO_ID }
+        let bar = if g.i[1] == ui.frame { unpack_id{ v = g.i[0] } } else { NO_ID }
         let mut s = if bar != NO_ID { load_state{ &ui, id = bar } } else { Values{ f = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0], i = [0, 0] } }
         let k = @as(i32, s.f[1])
         s.f[1] = s.f[1] + 1.0

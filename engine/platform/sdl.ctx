@@ -243,8 +243,8 @@ namespace sdl {
         match ev {
             key{ down, repeat, scancode, keycode, mods } => {
                 raw = RawEvent{ key = KeyboardEvent{
-                    kind = if down { KEYDOWN } else { KEYUP }, timestamp = 0, window_id = 0, state = if down { 1 } else { 0 },
-                    repeat = if repeat { 1 } else { 0 }, padding2 = 0, padding3 = 0, keysym = Keysym{ scancode, sym = keycode, mods, unused = 0 },
+                    kind = if down { KEYDOWN } else { KEYUP }, timestamp = 0, window_id = 0, state = @as(_, down),
+                    repeat = @as(_, repeat), padding2 = 0, padding3 = 0, keysym = Keysym{ scancode, sym = keycode, mods, unused = 0 },
                 } }
             }
             mouse_motion{ x, y, dx, dy, buttons } => {
@@ -255,7 +255,7 @@ namespace sdl {
             mouse_button{ down, button, clicks, x, y } => {
                 raw = RawEvent{ button = MouseButtonEvent{
                     kind = if down { MOUSEBUTTONDOWN } else { MOUSEBUTTONUP }, timestamp = 0, window_id = 0, which = 0,
-                    button, state = if down { 1 } else { 0 }, clicks, padding1 = 0, x, y,
+                    button, state = @as(_, down), clicks, padding1 = 0, x, y,
                 } }
             }
             mouse_wheel{ dx, dy } => {

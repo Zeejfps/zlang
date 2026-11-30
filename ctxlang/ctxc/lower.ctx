@@ -1667,7 +1667,7 @@ namespace lower {
         let own = check::get_decl{ c = l.c.*, d = list::items{ list = l.queue }[callee].decl }.fields
         let mut i: usize = 0
         while i < args.len {
-            if types::find_field{ fields, name = own[@as(usize, args[i].index)].name } != null { return true }
+            if types::find_field{ fields, name = own[args[i].index].name } != null { return true }
             i = i + 1
         }
         return false
@@ -3961,7 +3961,7 @@ namespace lower {
     // hidden fn (hidden), which writes the pieces through the put it is called with.
     fn fmt { mut l: Lower, e: syntax::Expr, args: []syntax::Expr } -> ir::Expr {
         let si = map::get{ m = l.c.site_of, key = check::expr_key{ e } } ifnull { @panic("lower: an @fmt that wasn't checked") }
-        let st = list::items{ list = l.c.sites }[@as(usize, si)]
+        let st = list::items{ list = l.c.sites }[si]
         if st.value { return writer{ &l, e, st, si } }
         return fmt_put{ &l, e, args, st }
     }
@@ -3986,7 +3986,7 @@ namespace lower {
     // the result as the writer's type has it.
     fn hidden { mut l: Lower, id: u32, inst: Inst } -> ir::Func {
         let x = check::get_decl{ c = l.c.*, d = inst.decl }
-        let st = list::items{ list = l.c.sites }[@as(usize, inst.site)]
+        let st = list::items{ list = l.c.sites }[inst.site]
         l.decl = inst.decl
         l.targs = inst.targs
         map::clear{ m = &l.slots }
@@ -4513,7 +4513,7 @@ namespace lower {
             if nodes::get{ m = l.c.convs, key = check::expr_key{ e = v } } != null { continue }
             if v.k is builtin{ name } and slice::eq_bytes{ a = name.text, b = "fmt" } {
                 let s = map::get{ m = l.c.site_of, key = check::expr_key{ e = v } } ifnull { continue }
-                let st = list::items{ list = l.c.sites }[@as(usize, s)]
+                let st = list::items{ list = l.c.sites }[s]
                 if st.value {
                     found = i
                     si = s
@@ -4534,7 +4534,7 @@ namespace lower {
             let cur = l.spec ifnull { return null }
             sp = Special{ field = fi, si = cur.si, site_decl = cur.site_decl, site_targs = cur.site_targs, tys = cur.tys }
         } else {
-            holes = list::items{ list = l.c.sites }[@as(usize, si)].holes
+            holes = list::items{ list = l.c.sites }[si].holes
             let mut tys = list::new(Id){ realloc = arena::alloc, heap = l.heap }
             for h in holes { try! list::push{ list = &tys, item = after{ &l, e = h } } }
             sp.tys = list::items{ list = tys }
@@ -4553,7 +4553,7 @@ namespace lower {
                 }
                 continue
             }
-            let v = conv{ &l, e = it.value, to = arg_type{ &l, f = fields[@as(usize, f)], ptrs = true } }
+            let v = conv{ &l, e = it.value, to = arg_type{ &l, f = fields[f], ptrs = true } }
             add_arg{ xs = &out, a = ir::Arg{ index = if f < fi { f } else { f + n - 1 }, value = v } }
         }
         return mk{ ty, k = ir::ExprKind::call{ callee = fid, args = list::items{ list = out }, pos = epos{ &l, e } } }
@@ -4592,7 +4592,7 @@ namespace lower {
         let mut params = list::new(ir::Param){ realloc = arena::alloc, heap = l.heap }
         let mut vals = list::new(ir::Expr){ realloc = arena::alloc, heap = l.heap }
         for f at i in x.fields {
-            if @as(u32, i) == sp.field {
+            if i == sp.field {
                 for t at j in sp.tys {
                     let ty = tid{ &l, t }
                     let mut b = message{ l }
@@ -4633,7 +4633,7 @@ namespace lower {
     // the put it is given, `put = X`.
     fn special_writes { mut l: Lower, e: syntax::Expr, items: []syntax::Item, t: Id } -> ir::Expr {
         let sp = l.spec ifnull { @panic("lower: a writer's call outside an instance for an @fmt") }
-        let st = list::items{ list = l.c.sites }[@as(usize, sp.si)]
+        let st = list::items{ list = l.c.sites }[sp.si]
         let mut slots = list::new(u32){ realloc = arena::alloc, heap = l.heap }
         let mut inits = list::new(ir::Expr){ realloc = arena::alloc, heap = l.heap }
         let p = putting{ &l, x = items[0].value, &slots, &inits }
@@ -4700,7 +4700,7 @@ namespace lower {
     fn coding { mut l: Lower, id: u32, inst: Inst } -> ir::Func {
         let x = check::get_decl{ c = l.c.*, d = inst.decl }
         let si = map::get{ m = l.c.exit_sites, key = inst.decl } ifnull { @panic("lower: a fn's exit code without its site") }
-        let st = list::items{ list = l.c.sites }[@as(usize, si)]
+        let st = list::items{ list = l.c.sites }[si]
         l.decl = inst.decl
         l.targs = no_ids{}
         map::clear{ m = &l.slots }
@@ -4786,7 +4786,7 @@ namespace lower {
     // whether it held is then dropped by the statement it is.
     fn expect { mut l: Lower, e: syntax::Expr, args: []syntax::Expr, hard: bool } -> ir::Expr {
         let si = map::get{ m = l.c.site_of, key = check::expr_key{ e } } ifnull { @panic("lower: an @expect that wasn't checked") }
-        let st = list::items{ list = l.c.sites }[@as(usize, si)]
+        let st = list::items{ list = l.c.sites }[si]
         let bool_ty = tid{ &l, t = types::BOOL }
         let mut slots = list::new(u32){ realloc = arena::alloc, heap = l.heap }
         let mut inits = list::new(ir::Expr){ realloc = arena::alloc, heap = l.heap }

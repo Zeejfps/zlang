@@ -20,14 +20,14 @@ const CURVES: [12]ui::Ease = [
 
 // A Ui with room for `states` kept tweens, in the tests' font at the dark theme.
 fn make_ui { mut heap: arena::Arena, states: u32 } -> !ui::Ui {
-    let mut gui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{
+    let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{
         elements = 256, text = 4096, cmds = 512, clips = 16, hits = 64, states, nodes = 32,
         fonts = 2, scopes = 32, layers = 4, lines = 64, measures = 16, shaped = 16,
     } }
-    gui.theme = ui::make_dark_theme{}
+    ui.theme = ui::make_dark_theme{}
     let def = try ui_test::make_test_font{ realloc = arena::alloc, &heap }
-    if let font = ui::add_font{ ui = &gui, font = def } { gui.theme.font = font }
-    return gui
+    if let font = ui::add_font{ &ui, font = def } { ui.theme.font = font }
+    return ui
 }
 
 // Frames of 160 by 120 logical units at `scale`, an eighth of a second apart.

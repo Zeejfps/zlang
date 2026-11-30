@@ -10,41 +10,41 @@ namespace anim_tests {
     }
 
     // hip (0, 0, 1) -> knee 0.5 below -> ankle 0.5 below, listed children first.
-    fn make_leg { mut h: heap::Heap, gameplay: []u8 } -> !anim::Skeleton {
+    fn make_leg { mut heap: heap::Heap, gameplay: []u8 } -> !anim::Skeleton {
         let names: [3][]u8 = ["ankle", "knee", "hip"]
         let parents: [3]?u32 = [1, 2, null]
         let rest: [3]anim::Xform = [xf{ x = 0.0, y = 0.0, z = -0.5 }, xf{ x = 0.0, y = 0.0, z = -0.5 }, xf{ x = 0.0, y = 0.0, z = 1.0 }]
         let ibm: [3]math::Mat4 = [math::mat4::identity{}, math::mat4::identity{}, math::mat4::identity{}]
-        return anim::make_skeleton(heap::Heap){ realloc = heap::alloc, heap = &h, names = names[..], parents = parents[..], rest = rest[..], inverse_bind = ibm[..], gameplay }
+        return anim::make_skeleton(heap::Heap){ realloc = heap::alloc, &heap, names = names[..], parents = parents[..], rest = rest[..], inverse_bind = ibm[..], gameplay }
     }
 
-    fn free_leg { mut h: heap::Heap, sk: anim::Skeleton } { anim::free_skeleton(heap::Heap){ realloc = heap::alloc, heap = &h, skeleton = sk } }
+    fn free_leg { mut heap: heap::Heap, sk: anim::Skeleton } { anim::free_skeleton(heap::Heap){ realloc = heap::alloc, &heap, skeleton = sk } }
 
     #test
     fn bones_sort_parents_first_and_names_bind { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
-        let sk = try make_leg{ &h, gameplay = "ankle" }
-        defer free_leg{ &h, sk }
+        let mut heap = heap::new{ &mem }
+        let sk = try make_leg{ &heap, gameplay = "ankle" }
+        defer free_leg{ &heap, sk }
         let names: [3][]u8 = [sk.names[0], sk.names[1], sk.names[2]]
         @expect(&t, names[0] == "hip" and names[1] == "knee" and names[2] == "ankle")
         @expect(&t, sk.parents[0] == -1 and sk.parents[1] == 0 and sk.parents[2] == 1)
         // The gameplay bone and its ancestors.
         @expect(&t, sk.gameplay.len == 1 and sk.gameplay[0] == 2 and sk.gameplay_closure.len == 3)
         // A gameplay list, a clip and a mesh naming a bone the skeleton lacks: errors naming it.
-        let bad = make_leg{ &h, gameplay = "ankle,tail" }
+        let bad = make_leg{ &heap, gameplay = "ankle,tail" }
         @expect(&t, bad is anim::unknown_bone{ name } and name == "tail")
-        if bad is ok{ value } { free_leg{ &h, sk = value } }
+        if bad is ok{ value } { free_leg{ &heap, sk = value } }
         let times: [1]f32 = [0.0]
         let values: [1]math::Vec4 = [math::Vec4{ x = 0.0, y = 0.0, z = 0.0, w = 0.0 }]
         let tracks: [1]anim::Track = [anim::Track{ bone = "tail", path = anim::Path::translation, step = false, times = times[..], values = values[..] }]
-        let clip = anim::make_clip(heap::Heap){ realloc = heap::alloc, heap = &h, skeleton = sk, name = "wag", duration = 1.0, info = anim::ClipInfo{ looping = true, .. }, tracks = tracks[..], events = slice::empty(anim::Event){} }
+        let clip = anim::make_clip(heap::Heap){ realloc = heap::alloc, &heap, skeleton = sk, name = "wag", duration = 1.0, info = anim::ClipInfo{ looping = true, .. }, tracks = tracks[..], events = slice::empty(anim::Event){} }
         @expect(&t, clip is anim::unknown_bone{ name, asset } and name == "tail" and asset == "wag")
-        if clip is ok{ value } { anim::free_clip(heap::Heap){ realloc = heap::alloc, heap = &h, clip = value } }
+        if clip is ok{ value } { anim::free_clip(heap::Heap){ realloc = heap::alloc, &heap, clip = value } }
         let joints: [2][]u8 = ["hip", "tail"]
         let ibm: [2]math::Mat4 = [math::mat4::identity{}, math::mat4::identity{}]
-        let b = anim::bind_mesh(heap::Heap){ realloc = heap::alloc, heap = &h, skeleton = sk, joint_names = joints[..], inverse_bind = ibm[..], asset = "mesh" }
+        let b = anim::bind_mesh(heap::Heap){ realloc = heap::alloc, &heap, skeleton = sk, joint_names = joints[..], inverse_bind = ibm[..], asset = "mesh" }
         @expect(&t, b is anim::unknown_bone{ name } and name == "tail")
-        if b is ok{ value } { anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = &h, binding = value } }
+        if b is ok{ value } { anim::free_binding(heap::Heap){ realloc = heap::alloc, &heap, binding = value } }
     }
 
     #test
@@ -92,7 +92,7 @@ namespace anim_tests {
     }
 
     // Two clips on the leg: `stand` holds the knee straight, `kneel` bends it 90 degrees.
-    fn make_clips { mut h: heap::Heap, sk: anim::Skeleton, out: []mut anim::Clip } -> ! {
+    fn make_clips { mut heap: heap::Heap, sk: anim::Skeleton, out: []mut anim::Clip } -> ! {
         let times: [2]f32 = [0.0, 1.0]
         let straight: [2]math::Vec4 = [math::Vec4{ x = 0.0, y = 0.0, z = 0.0, w = 1.0 }, math::Vec4{ x = 0.0, y = 0.0, z = 0.0, w = 1.0 }]
         let q = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = -1.0, z = 0.0 }, angle = 1.5 }
@@ -100,8 +100,8 @@ namespace anim_tests {
         let a: [1]anim::Track = [anim::Track{ bone = "knee", path = anim::Path::rotation, step = false, times = times[..], values = straight[..] }]
         let b: [1]anim::Track = [anim::Track{ bone = "knee", path = anim::Path::rotation, step = false, times = times[..], values = bent[..] }]
         let none = slice::empty(anim::Event){}
-        out[0] = try! anim::make_clip(heap::Heap){ realloc = heap::alloc, heap = &h, skeleton = sk, name = "stand", duration = 1.0, info = anim::ClipInfo{ looping = true, .. }, tracks = a[..], events = none }
-        out[1] = try! anim::make_clip(heap::Heap){ realloc = heap::alloc, heap = &h, skeleton = sk, name = "kneel", duration = 1.0, info = anim::ClipInfo{ looping = true, .. }, tracks = b[..], events = none }
+        out[0] = try! anim::make_clip(heap::Heap){ realloc = heap::alloc, &heap, skeleton = sk, name = "stand", duration = 1.0, info = anim::ClipInfo{ looping = true, .. }, tracks = a[..], events = none }
+        out[1] = try! anim::make_clip(heap::Heap){ realloc = heap::alloc, &heap, skeleton = sk, name = "kneel", duration = 1.0, info = anim::ClipInfo{ looping = true, .. }, tracks = b[..], events = none }
     }
 
     fn largest_jump { rig: anim::Rig } -> f32 {
@@ -121,16 +121,16 @@ namespace anim_tests {
 
     #test
     fn a_switch_is_inertialized_and_the_state_is_plain_data { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let names: [3][]u8 = ["hip", "knee", "ankle"]
         let parents: [3]?u32 = [null, 0, 1]
         let rest: [3]anim::Xform = [xf{ x = 0.0, y = 0.0, z = 1.0 }, xf{ x = 0.0, y = 0.0, z = -0.5 }, xf{ x = 0.0, y = 0.0, z = -0.5 }]
         let ibm: [3]math::Mat4 = [math::mat4::identity{}, math::mat4::identity{}, math::mat4::identity{}]
-        let sk = try anim::make_skeleton(heap::Heap){ realloc = heap::alloc, heap = &h, names = names[..], parents = parents[..], rest = rest[..], inverse_bind = ibm[..], gameplay = "knee" }
-        defer free_leg{ &h, sk }
+        let sk = try anim::make_skeleton(heap::Heap){ realloc = heap::alloc, &heap, names = names[..], parents = parents[..], rest = rest[..], inverse_bind = ibm[..], gameplay = "knee" }
+        defer free_leg{ &heap, sk }
         let mut clips: [2]anim::Clip
-        try make_clips{ &h, sk, out = clips[..] }
-        defer for c in clips { anim::free_clip(heap::Heap){ realloc = heap::alloc, heap = &h, clip = c } }
+        try make_clips{ &heap, sk, out = clips[..] }
+        defer for c in clips { anim::free_clip(heap::Heap){ realloc = heap::alloc, &heap, clip = c } }
         let params: [1][]u8 = ["down"]
         let states: [2]anim::StateDesc = [
             anim::StateDesc{ name = "up", clip = "stand", param = "", points = slice::empty(anim::PointDesc){} },

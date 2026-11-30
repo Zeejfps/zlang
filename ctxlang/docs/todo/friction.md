@@ -26,12 +26,11 @@ as the write-ups gave them.
    25% one type with two names in one package (`panel = p`, `heap = h`). The quick reference's
    convention, one name per type in a package, and KOTOR's renames (a panel is `panel`, a routine
    `routine`, `Ingame`'s Gui `g`, rulescheck's defender `def`, the tools' heap `heap`) cut that
-   last part. Left: the role names, which `--fix` writes; renames that wait for the
-   `ui-transition` branch to merge, since it changes the same files: `ui = &gui` in ui/tests
-   (about 2,400), ctxc's `t = ty`, `e = x` and `d = decl` (about 840), and render_vk's `vk`/`vkc
-   = g` and `d = dev` (about 500); and in the engine `heap = h`, `m = manager` and `p = pos`.
-   KOTOR's tools that hold an arena named `heap` beside the heap keep `heap = &h` (two
-   allocators). *Hit by 12:* ctxc
+   last part, and so did the engine's and ui's after the UI transition (the Ui is `ui`, the Vk
+   `vk`, a heap `heap`, a Pos `pos`). Left: the role names, which `--fix` writes; ctxc's `t = ty`,
+   `e = x` and `d = decl` (about 850), which are roles or settled field names (`Expr.ty` fed to
+   `t` params, `neg{ e = x }` beside an outer `e`), not one type with two names; and fns that hold
+   two of a type, as KOTOR's tools with an arena named `heap` beside the heap `h`. *Hit by 12:* ctxc
    (about 30, and
    `mutex::lock{ &shared.lock }`), engine (about 40), data (about 40), dialog (about 36), gui
    (about 25), hud (about 40), chargen (4), minigames (about 46), rules (about 40), screens (about

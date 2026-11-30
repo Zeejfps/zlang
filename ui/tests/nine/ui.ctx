@@ -60,14 +60,14 @@ fn make_scene {} -> Scene {
 }
 
 fn make_ui { mut heap: arena::Arena } -> !ui::Ui {
-    let mut gui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{
+    let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{
         elements = 256, text = 4096, cmds = 256, clips = 16, hits = 64, states = 16, nodes = 32,
         fonts = 2, scopes = 32, layers = 4, lines = 64, measures = 16, shaped = 16,
     } }
-    gui.theme = ui::make_dark_theme{}
+    ui.theme = ui::make_dark_theme{}
     let def = try ui_test::make_test_font{ realloc = arena::alloc, &heap }
-    if let font = ui::add_font{ ui = &gui, font = def } { gui.theme.font = font }
-    return gui
+    if let font = ui::add_font{ &ui, font = def } { ui.theme.font = font }
+    return ui
 }
 
 fn make_driver { mut heap: arena::Arena, scale: f32 } -> !ui_test::Driver {
@@ -97,12 +97,12 @@ fn record_scene { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Arena, s
     let out = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 65536 }
     let scratch = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 65536 }
     let mut sink = ui_rec::make_sink{ bytes = out }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap, scale }
     let mut s = make_scene{}
-    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
-    try ui_rec::write_list{ &sink, list = &gui.draw }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
+    try ui_rec::write_list{ &sink, list = &ui.draw }
     // the dump fit its buffer
     @expect(&t, sink.lost == 0)
     @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name, actual = ui_rec::get_text{ sink }, scratch })
@@ -128,25 +128,25 @@ fn frames_the_widgets_as_the_golden_at_scale_1_5 { mut t: Test, mut io: Io, mut 
 #test
 fn fades_a_nine_with_the_opacity_around_it { mut t: Test, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap, scale = 1.0 }
     let mut s = make_scene{}
     s.outer = 0.5
     s.inner = 0.5
-    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
     // the faded panel is all its 30 pieces
-    @expect(&t, count_pieces{ ui = gui, image = 10 } == 30)
+    @expect(&t, count_pieces{ ui, image = 10 } == 30)
     let mut faded: u32 = 0
-    for i in 0..@as(usize, gui.draw.count) {
-        let p = get_piece{ cmd = gui.draw.cmds[i] } ifnull { continue }
+    for i in 0..@as(usize, ui.draw.count) {
+        let p = get_piece{ cmd = ui.draw.cmds[i] } ifnull { continue }
         if p.image == 10 and p.tint == ui::Color{ r = 255, g = 255, b = 255, a = 64 } { faded = faded + 1 }
     }
     // every piece's alpha is 255 by 0.5 by 0.5
     @expect(&t, faded == 30)
     s.outer = 0.0
-    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
     // under an opacity of 0 the nine draws nothing
-    @expect(&t, count_pieces{ ui = gui, image = 10 } == 0)
+    @expect(&t, count_pieces{ ui, image = 10 } == 0)
     // the frames were clean
     @expect(&t, d.unclean == 0)
 }
@@ -157,29 +157,29 @@ fn fades_a_nine_with_the_opacity_around_it { mut t: Test, mut mem: Mem } -> ! {
 #test
 fn frames_a_button_by_its_state { mut t: Test, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap, scale = 1.0 }
     let mut s = make_scene{}
-    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
-    @expect(&t, find_button_piece{ ui = gui }.image == 7)
-    let at = ui_test::find_center{ ui = gui, path = "Go" } ifnull {
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
+    @expect(&t, find_button_piece{ ui }.image == 7)
+    let at = ui_test::find_center{ ui, path = "Go" } ifnull {
         // the button is a node
         @expect(&t, false)
         return
     }
-    _ = ui_test::move_pointer{ ui = &gui, x = at.x, y = at.y }
-    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
-    @expect(&t, find_button_piece{ ui = gui }.image == 8)
-    _ = ui_test::push_button{ ui = &gui, button = 0, down = true, clicks = 1 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
-    @expect(&t, find_button_piece{ ui = gui }.image == 9)
-    _ = ui_test::push_button{ ui = &gui, button = 0, down = false, clicks = 1 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
+    _ = ui_test::move_pointer{ &ui, x = at.x, y = at.y }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
+    @expect(&t, find_button_piece{ ui }.image == 8)
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
+    @expect(&t, find_button_piece{ ui }.image == 9)
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
     // the press and release over it is a click
     @expect(&t, s.clicks == 1)
     s.enabled = false
-    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
-    let off = find_button_piece{ ui = gui }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
+    let off = find_button_piece{ ui }
     @expect(&t, off.image == 7 and off.tint.a == 96)
     @expect(&t, d.unclean == 0)
 }
@@ -190,15 +190,15 @@ fn frames_a_button_by_its_state { mut t: Test, mut mem: Mem } -> ! {
 #test
 fn pads_the_content_by_the_frame { mut t: Test, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap, scale = 1.5 }
     let mut s = make_scene{}
-    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
     let mut corner = NO_PIECE
     let mut label_x: i32 = -1
     let mut label_y: i32 = -1
-    for i in 0..@as(usize, gui.draw.count) {
-        let cmd = gui.draw.cmds[i]
+    for i in 0..@as(usize, ui.draw.count) {
+        let cmd = ui.draw.cmds[i]
         if cmd is text{ x, y } {
             if label_x < 0 {
                 label_x = x

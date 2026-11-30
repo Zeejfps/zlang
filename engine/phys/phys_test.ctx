@@ -23,11 +23,11 @@ namespace phys_tests {
     // that cell, before and after the origin moves.
     #test
     fn box_lands_in_a_negative_cell { mut t: Test, mut mem: Mem, physics: phys::Physics } -> ! {
-        let mut h = heap::new{ &mem }
-        let mut w = phys::new_world{ physics, heap = &h, origin_cx = 0, origin_cy = 0, workers = 1 }
+        let mut heap = heap::new{ &mem }
+        let mut w = phys::new_world{ physics, &heap, origin_cx = 0, origin_cy = 0, workers = 1 }
         defer phys::free_world{ &w }
-        let heights = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, heap = &h, count = 257 * 257 }
-        defer _ = alloc::resize(u16, heap::Heap){ realloc = heap::alloc, heap = &h, mem = heights, count = 0 }
+        let heights = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, &heap, count = 257 * 257 }
+        defer _ = alloc::resize(u16, heap::Heap){ realloc = heap::alloc, &heap, mem = heights, count = 0 }
         // 0 is -100 m, 65535 is 400 m: 13107 is 0 m exactly.
         slice::fill(u16){ s = heights, v = 13107 }
         try phys::add_heightfield{ &w, field = phys::HeightField{ cx = -5, cy = -7, heights, min_z = -100.0, max_z = 400.0, .. } }
@@ -49,8 +49,8 @@ namespace phys_tests {
 
     #test
     fn ids_are_checked { mut t: Test, mut mem: Mem, physics: phys::Physics } -> ! {
-        let mut h = heap::new{ &mem }
-        let mut w = phys::new_world{ physics, heap = &h, origin_cx = 0, origin_cy = 0, workers = 1 }
+        let mut heap = heap::new{ &mem }
+        let mut w = phys::new_world{ physics, &heap, origin_cx = 0, origin_cy = 0, workers = 1 }
         defer phys::free_world{ &w }
         let def = phys::BodyDef{ id = 1, shape = phys::Shape::sphere{ radius = 0.5 }, pos = world::Pos{ cx = 0, cy = 0, x = 1.0, y = 1.0, z = 1.0 }, .. }
         try phys::add_body{ &w, def }

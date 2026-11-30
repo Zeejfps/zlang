@@ -56,7 +56,7 @@ namespace checks {
             try map::put{ m = &left, key = k, value = n + 1 }
         }
         for ml at i in m.meshlets {
-            if @as(usize, ml.vertex_count) > options.max_vertices or @as(usize, ml.triangle_count) > options.max_triangles {
+            if ml.vertex_count > options.max_vertices or ml.triangle_count > options.max_triangles {
                 return Failure::over_limit{ meshlet = i, vertices = ml.vertex_count, triangles = ml.triangle_count }
             }
             let vo = @as(usize, ml.vertex_offset)
@@ -68,12 +68,12 @@ namespace checks {
             }
             let local_vertices = m.vertices[vo..vo + vc]
             for v in local_vertices {
-                if @as(usize, v) >= vertices.len { return Failure::bad_range{ meshlet = i } }
+                if v >= vertices.len { return Failure::bad_range{ meshlet = i } }
             }
             for t in 0..tc {
                 let tri = m.triangles[to + 3 * t..to + 3 * t + 3]
                 for l in tri {
-                    if @as(usize, l) >= vc { return Failure::local_index{ meshlet = i, triangle = t, local = l } }
+                    if l >= vc { return Failure::local_index{ meshlet = i, triangle = t, local = l } }
                 }
                 let k = key_of{ a = local_vertices[tri[0]], b = local_vertices[tri[1]], c = local_vertices[tri[2]] }
                 let p = map::at{ m = left, key = k } ifnull { return Failure::foreign_triangle{ meshlet = i, triangle = t } }

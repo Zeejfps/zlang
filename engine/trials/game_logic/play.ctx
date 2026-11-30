@@ -30,7 +30,7 @@ namespace trial {
         for id at i in data::view_ids{ table = world.now.movers } {
             let m = data::find_row{ table = world.now.movers, id } ifnull { continue }
             let t = data::find_row{ table = world.now.transforms, id } ifnull { continue }
-            t.pos = world::offset_pos{ p = t.pos, d = math::vec3::scale{ v = m.wish, s = game::TICK } }
+            t.pos = world::offset_pos{ t.pos, d = math::vec3::scale{ v = m.wish, s = game::TICK } }
             t.pos.z = GROUND_Z
             m.velocity = m.wish
             m.grounded = true
@@ -80,8 +80,8 @@ namespace trial {
     fn is_player_in { world: game::World, volume: data::Id } -> !bool {
         let v = data::get_row{ table = world.now.volumes, id = volume } ifnull { return check_failed{ what = "the volume exists" } }
         let feet = try find_player_pos{ world }
-        let probe = world::offset_pos{ p = feet, d = math::Vec3{ x = 0.0, y = 0.0, z = world.defs.player.height * 0.5 } }
-        return world::contains_point{ v, p = probe }
+        let probe = world::offset_pos{ pos = feet, d = math::Vec3{ x = 0.0, y = 0.0, z = world.defs.player.height * 0.5 } }
+        return world::contains_point{ v, pos = probe }
     }
 
     // One tick: logic, the stand-in sync (and a scripted contact, if one is pending), reactions.
@@ -128,7 +128,7 @@ namespace trial {
         let t = data::get_row{ table = world.now.transforms, id } ifnull { return check_failed{ what = "the target has a transform" } }
         let inst = data::get_row{ table = world.now.instances, id } ifnull { return check_failed{ what = "the target is an instance" } }
         let def = game::find_entity_def{ defs = world.defs, id = inst.def } ifnull { return check_failed{ what = "the target has a definition" } }
-        let focus = world::offset_pos{ p = t.pos, d = math::quat::rotate{ q = t.rot, v = def.focus } }
+        let focus = world::offset_pos{ t.pos, d = math::quat::rotate{ q = t.rot, v = def.focus } }
         let eye = game::describe_eye{ world } ifnull { return check_failed{ what = "the player has an eye" } }
         let d = world::delta_pos{ a = focus, b = eye.pos }
         let flat = libm::sqrtf{ x = d.x * d.x + d.y * d.y }

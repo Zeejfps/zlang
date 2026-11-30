@@ -31,8 +31,8 @@ namespace trial {
     }
 
     // The 257² heights of cell (cx, cy) for `t`, row-major from the south-west corner.
-    fn make_heights { mut h: heap::Heap, t: Terrain, cx: i32, cy: i32 } -> ![]mut u16 {
-        let out = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, heap = &h, count = SAMPLES * SAMPLES }
+    fn make_heights { mut heap: heap::Heap, t: Terrain, cx: i32, cy: i32 } -> ![]mut u16 {
+        let out = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, &heap, count = SAMPLES * SAMPLES }
         let x0 = @as(f32, cx) * world::CELL_SIZE
         let y0 = @as(f32, cy) * world::CELL_SIZE
         for j in 0..SAMPLES {
@@ -45,8 +45,8 @@ namespace trial {
         return out
     }
 
-    fn free_u16 { mut h: heap::Heap, s: []mut u16 } {
-        _ = alloc::resize(u16, heap::Heap){ realloc = heap::alloc, heap = &h, mem = s, count = 0 }
+    fn free_u16 { mut heap: heap::Heap, s: []mut u16 } {
+        _ = alloc::resize(u16, heap::Heap){ realloc = heap::alloc, &heap, mem = s, count = 0 }
     }
 
     // Milliseconds since `start` (a monotonic reading).

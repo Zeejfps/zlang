@@ -27,8 +27,8 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
         io::print_fmt{ &io, text = @fmt("{}\n", USAGE) }
         return 2
     }
-    let mut h = heap::new{ &mem }
-    let bytes = try fs::read_all(heap::Heap){ &fs, heap = &h, realloc = heap::alloc, path = args[0] }
+    let mut heap = heap::new{ &mem }
+    let bytes = try fs::read_all(heap::Heap){ &fs, &heap, realloc = heap::alloc, path = args[0] }
     let b: []mut u8 = bytes
     if b.len < HEAD_BYTES + TAIL_BYTES or get_u32{ b, at = 0 } != 0x43464955 {
         io::print_fmt{ &io, text = @fmt("ui_recache: {} is not a field cache\n", args[0]) }

@@ -337,8 +337,8 @@ namespace ui {
         }
 
         fn load_values { mut f: Field, values: Values, len: usize } {
-            f.caret = pick_min_usize{ a = @as(usize, get_low{ v = values.i[0] }), b = len }
-            f.anchor = pick_min_usize{ a = @as(usize, get_high{ v = values.i[0] }), b = len }
+            f.caret = pick_min_usize{ a = get_low{ v = values.i[0] }, b = len }
+            f.anchor = pick_min_usize{ a = get_high{ v = values.i[0] }, b = len }
             f.scroll = @trunc(i32, get_low{ v = values.i[1] })
             f.blink = values.f[0]
             let clicks = values.f[1]
@@ -928,16 +928,16 @@ namespace ui {
         fn read_record { recs: []mut u8, start: usize, end: usize } -> ?Record {
             if start + RECORD_HEAD + TRAILER > end { return null }
             let r = Record{
-                start, at = @as(usize, read_u32{ bytes = recs, at = start }),
-                removed = @as(usize, read_u32{ bytes = recs, at = start + 4 }),
-                inserted = @as(usize, read_u32{ bytes = recs, at = start + 8 }),
-                caret = @as(usize, read_u32{ bytes = recs, at = start + 12 }),
-                anchor = @as(usize, read_u32{ bytes = recs, at = start + 16 }), size = 0,
+                start, at = read_u32{ bytes = recs, at = start },
+                removed = read_u32{ bytes = recs, at = start + 4 },
+                inserted = read_u32{ bytes = recs, at = start + 8 },
+                caret = read_u32{ bytes = recs, at = start + 12 },
+                anchor = read_u32{ bytes = recs, at = start + 16 }, size = 0,
             }
             if r.removed > end or r.inserted > end { return null }
             let size = RECORD_HEAD + r.removed + r.inserted + TRAILER
             if start + size > end { return null }
-            if @as(usize, read_u32{ bytes = recs, at = start + size - TRAILER }) != size { return null }
+            if read_u32{ bytes = recs, at = start + size - TRAILER } != size { return null }
             return Record{ start, at = r.at, removed = r.removed, inserted = r.inserted, caret = r.caret, anchor = r.anchor, size }
         }
 

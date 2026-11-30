@@ -25,7 +25,7 @@ fn fake_shape { mut state: ui::Opaque, handle: u32, pixels: u32, text: []u8, out
     while i < text.len and n < out.len {
         let lig = text[i] == 'f' and i + 1 < text.len and text[i + 1] == 'i'
         let advance: f32 = if lig { 12.0 } else { 7.0 }
-        out[n] = ui::Shaped{ glyph = @as(u32, text[i]), face = handle + pixels * 0, x_advance = advance, cluster = @as(u32, i), .. }
+        out[n] = ui::Shaped{ glyph = text[i], face = handle + pixels * 0, x_advance = advance, cluster = @as(u32, i), .. }
         n = n + 1
         i = i + (if lig { 2 } else { 1 })
     }
@@ -260,7 +260,7 @@ fn dump_wrap { mut sink: ui_rec::Sink, mut cache: ui::text::Cache, list: ui::Dra
     ui_rec::write_fmt{ &sink, text = @fmt("{} {} size={} width={} lines={} rest={} widest={}\n", label, ui_rec::write_quoted{ s = text, _ }, size,
         width, w.lines, w.rest, w.width) }
     let mut i: usize = 0
-    while i < @as(usize, w.lines) {
+    while i < w.lines {
         let l = lines[i]
         let kept = text[@as(usize, l.start)..@as(usize, l.end)]
         ui_rec::write_fmt{ &sink, text = @fmt("  {} [{},{}) {} {}\n", i, l.start, l.end, l.width, ui_rec::write_quoted{ s = kept, _ }) }
@@ -483,12 +483,12 @@ fn walks_cleanly { mut cache: ui::text::Cache, list: ui::DrawList, provider: ?ui
     let mut width: i32 = 0
     while width <= 24 {
         let w = ui::text::wrap_text{ &cache, list, provider, font, size = 16, text, width, lines = lines[..] }
-        if w.lines == 0 or @as(usize, w.rest) != text.len { return false }
+        if w.lines == 0 or w.rest != text.len { return false }
         let mut i: usize = 0
         let mut prev_end: usize = 0
-        while i < @as(usize, w.lines) {
+        while i < w.lines {
             let l = lines[i]
-            if @as(usize, l.end) > text.len or l.start > l.end or @as(usize, l.start) < prev_end { return false }
+            if l.end > text.len or l.start > l.end or l.start < prev_end { return false }
             prev_end = @as(usize, l.end)
             i = i + 1
         }
@@ -498,7 +498,7 @@ fn walks_cleanly { mut cache: ui::text::Cache, list: ui::DrawList, provider: ?ui
     let far = ui::text::pick_index{ &cache, list, provider, font, size = 16, text, x = 1000 }
     let wide = ui::text::locate_caret{ &cache, list, provider, font, size = 16, text, index = 1000 }
     let fit = ui::text::fit_ellipsis{ &cache, list, provider, font, size = 16, text, width = 16 }
-    return probe <= text.len and far == text.len and wide >= 0 and @as(usize, fit.len) <= text.len
+    return probe <= text.len and far == text.len and wide >= 0 and fit.len <= text.len
 }
 
 // The caret at the two ends of a line, past them, and in no text at all.

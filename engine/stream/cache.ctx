@@ -105,7 +105,7 @@ namespace stream {
     // A key for `tool` at `version`: bump the version when the tool's output changes for the same
     // inputs (texture_tool's rule: code isn't hashed).
     fn start_key { tool: []u8, version: u32 } -> Key {
-        return add_u64{ key = Key{ hash = hash_bytes{ bytes = tool, seed = 0 } }, value = @as(u64, version) }
+        return add_u64{ key = Key{ hash = hash_bytes{ bytes = tool, seed = 0 } }, value = version }
     }
 
     fn add_bytes { key: Key, bytes: []u8 } -> Key {
@@ -152,7 +152,7 @@ namespace stream {
     fn format_key { key: Key, into: *mut [16]u8 } {
         let digits = "0123456789abcdef"
         for i in 0..16 {
-            into.*[i] = digits[@as(usize, (key.hash >> (@as(u64, 15 - i) * 4)) & 15)]
+            into.*[i] = digits[(key.hash >> (@as(u64, 15 - i) * 4)) & 15]
         }
     }
 

@@ -66,17 +66,17 @@ namespace cross_test {
 
     #test
     fn decoders_match_basis_transcoder { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let realloc = heap::alloc
         let dir = test::dir{ &t }
-        let bc7 = try read_file(heap::Heap){ &fs, realloc, heap = &h, dir, name = "pattern_bc7.raw" }
-        let rgba = try read_file(heap::Heap){ &fs, realloc, heap = &h, dir, name = "pattern_rgba8.raw" }
-        let bc4 = try read_file(heap::Heap){ &fs, realloc, heap = &h, dir, name = "pattern_bc4.raw" }
-        let r = try read_file(heap::Heap){ &fs, realloc, heap = &h, dir, name = "pattern_r8.raw" }
+        let bc7 = try read_file(heap::Heap){ &fs, realloc, &heap, dir, name = "pattern_bc7.raw" }
+        let rgba = try read_file(heap::Heap){ &fs, realloc, &heap, dir, name = "pattern_rgba8.raw" }
+        let bc4 = try read_file(heap::Heap){ &fs, realloc, &heap, dir, name = "pattern_bc4.raw" }
+        let r = try read_file(heap::Heap){ &fs, realloc, &heap, dir, name = "pattern_r8.raw" }
         @require(&t, bc7.len == 16 * 256 and rgba.len == 64 * 64 * 4 and bc4.len == 8 * 256 and r.len == 64 * 64)
         let modes = count_modes{ blocks = bc7 }
-        let d7 = try bcn::decode_image(heap::Heap){ realloc, heap = &h, codec = bcn::Codec::bc7, blocks = bc7, width = 64, height = 64 }
-        let d4 = try bcn::decode_image(heap::Heap){ realloc, heap = &h, codec = bcn::Codec::bc4, blocks = bc4, width = 64, height = 64 }
+        let d7 = try bcn::decode_image(heap::Heap){ realloc, &heap, codec = bcn::Codec::bc7, blocks = bc7, width = 64, height = 64 }
+        let d4 = try bcn::decode_image(heap::Heap){ realloc, &heap, codec = bcn::Codec::bc4, blocks = bc4, width = 64, height = 64 }
         let c7 = compare{ a = d7, b = rgba, channels = 4, mask = 15 }
         let c4 = compare{ a = d4, b = r, channels = 1, mask = 1 }
         io::print_fmt{ &io, text = @fmt("Basis BC7 modes 0..7: {} {} {} {} {} {} {} {}\n", modes[0], modes[1], modes[2], modes[3], modes[4], modes[5], modes[6], modes[7]) }
@@ -92,23 +92,23 @@ namespace cross_test {
 
     #test
     fn our_encoders_match_basis_on_the_pattern { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let realloc = heap::alloc
         let dir = test::dir{ &t }
-        let png_bytes = try read_file(heap::Heap){ &fs, realloc, heap = &h, dir, name = "pattern.png" }
-        let img = try png::decode(heap::Heap){ realloc, heap = &h, bytes = png_bytes }
+        let png_bytes = try read_file(heap::Heap){ &fs, realloc, &heap, dir, name = "pattern.png" }
+        let img = try png::decode(heap::Heap){ realloc, &heap, bytes = png_bytes }
         @require(&t, img.format == png::Format::rgba8 and img.width == 64 and img.height == 64)
-        let bc7 = try bcn::encode_image(heap::Heap){ realloc, heap = &h, codec = bcn::Codec::bc7, rgba = img.data, width = 64, height = 64, alpha_weight = 1.0 }
-        let d7 = try bcn::decode_image(heap::Heap){ realloc, heap = &h, codec = bcn::Codec::bc7, blocks = bc7, width = 64, height = 64 }
-        let bc4 = try bcn::encode_image(heap::Heap){ realloc, heap = &h, codec = bcn::Codec::bc4, rgba = img.data, width = 64, height = 64, alpha_weight = 1.0 }
-        let d4 = try bcn::decode_image(heap::Heap){ realloc, heap = &h, codec = bcn::Codec::bc4, blocks = bc4, width = 64, height = 64 }
+        let bc7 = try bcn::encode_image(heap::Heap){ realloc, &heap, codec = bcn::Codec::bc7, rgba = img.data, width = 64, height = 64, alpha_weight = 1.0 }
+        let d7 = try bcn::decode_image(heap::Heap){ realloc, &heap, codec = bcn::Codec::bc7, blocks = bc7, width = 64, height = 64 }
+        let bc4 = try bcn::encode_image(heap::Heap){ realloc, &heap, codec = bcn::Codec::bc4, rgba = img.data, width = 64, height = 64, alpha_weight = 1.0 }
+        let d4 = try bcn::decode_image(heap::Heap){ realloc, &heap, codec = bcn::Codec::bc4, blocks = bc4, width = 64, height = 64 }
         let ours7 = bcn::measure_psnr{ a = img.data, b = d7, mask = 15 }
         let ours4 = bcn::measure_psnr{ a = img.data, b = d4, mask = 1 }
         // Basis on the same pattern: UASTC as decoded, and its BC4 through our decoder.
-        let rgba = try read_file(heap::Heap){ &fs, realloc, heap = &h, dir, name = "pattern_rgba8.raw" }
+        let rgba = try read_file(heap::Heap){ &fs, realloc, &heap, dir, name = "pattern_rgba8.raw" }
         let theirs7 = bcn::measure_psnr{ a = img.data, b = rgba, mask = 15 }
-        let bc4b = try read_file(heap::Heap){ &fs, realloc, heap = &h, dir, name = "pattern_bc4.raw" }
-        let d4b = try bcn::decode_image(heap::Heap){ realloc, heap = &h, codec = bcn::Codec::bc4, blocks = bc4b, width = 64, height = 64 }
+        let bc4b = try read_file(heap::Heap){ &fs, realloc, &heap, dir, name = "pattern_bc4.raw" }
+        let d4b = try bcn::decode_image(heap::Heap){ realloc, &heap, codec = bcn::Codec::bc4, blocks = bc4b, width = 64, height = 64 }
         let theirs4 = bcn::measure_psnr{ a = img.data, b = d4b, mask = 1 }
         let modes = count_modes{ blocks = bc7 }
         io::print_fmt{ &io, text = @fmt("pattern (with a quadrant of per-pixel RGB noise): ours BC7 {:.2} dB (modes 4/5/6: {} {} {}), Basis UASTC {:.2} dB; ours BC4 {:.2} dB, Basis BC4 {:.2} dB\n",

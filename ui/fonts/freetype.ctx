@@ -119,7 +119,7 @@ namespace ui_fonts {
     fn read_i32 { at: *u8, offset: usize } -> i32 { return @cast(*i32, at + offset).* }
     fn read_u32 { at: *u8, offset: usize } -> u32 { return @cast(*u32, at + offset).* }
     fn read_long { at: *u8, offset: usize, layout: Layout } -> i64 {
-        if layout.long == 4 { return @as(i64, @cast(*i32, at + offset).*) }
+        if layout.long == 4 { return @cast(*i32, at + offset).* }
         return @cast(*i64, at + offset).*
     }
     fn read_address { at: *u8, offset: usize } -> usize {

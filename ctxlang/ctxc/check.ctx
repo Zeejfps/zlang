@@ -993,7 +993,7 @@ namespace check {
                     // std's namespace is std's files' alone, so `std::` always names std (spec
                     // §10, `use`): another `namespace std`, here or nested, is an error, and
                     // what it holds is declared nowhere.
-                    if slice::eq_bytes{ a = name.text, b = "std" } and @as(usize, file) >= c.std_files {
+                    if slice::eq_bytes{ a = name.text, b = "std" } and file >= c.std_files {
                         error{ &c, at = name.span, msg = utf8::from_literal{ "only std's files declare a namespace `std`, so that `std::` always names std: name this one otherwise" } }
                         i = i + 1
                         continue
@@ -2499,7 +2499,7 @@ namespace check {
             i = i + 1
         }
         if c.diags.errors != bad { return }
-        let own: usize = if @as(usize, file) < c.std_files { 0 } else { 1 }
+        let own: usize = if file < c.std_files { 0 } else { 1 }
         let had = if which == Attribute::start { c.starts[own] } else if which == Attribute::test_main { c.test_mains[own] } else { c.panics[own] }
         if had != NONE {
             let whose = if own == 0 { "std's" } else { "the program's" }
@@ -2589,7 +2589,7 @@ namespace check {
         if not takes and test != NONE and panics == null and not wrong {
             errorf{ &c, at = fd.name.span, msg = @fmt("a `test` fn takes a `Test`, as `mut t: Test`, which its checks report to: a test passes by what `@expect(&t, ...)` checks, and `{}` could check nothing", fd.name.text) }
         }
-        if c.diags.errors != bad or @as(usize, file) < c.std_files { return }
+        if c.diags.errors != bad or file < c.std_files { return }
         try! list::push{ list = &c.tests, item = TestFn{ decl = d, panics, skip } }
     }
 
@@ -3018,10 +3018,10 @@ namespace check {
 
     // `&x` passed to a field of a call: a fn that passes a local holding a loan holder touches
     // loans, and its body is walked for them (task_borrows).
-    fn handle_flow { mut c: Checker, x: syntax::Expr } {
-        let path{ segs } = x.k else { return }
+    fn handle_flow { mut c: Checker, e: syntax::Expr } {
+        let path{ segs } = e.k else { return }
         if segs.len != 1 { return }
-        let r = nodes::get{ m = c.refs, key = expr_key{ e = x } } ifnull { return }
+        let r = nodes::get{ m = c.refs, key = expr_key{ e } } ifnull { return }
         let local{ var } = r else { return }
         if holds_handle{ c, t = get_var{ c, v = var }.ty } { mark_tasky{ &c } }
     }
@@ -3276,7 +3276,7 @@ namespace check {
             while i < x.fields.len {
                 let f = x.fields[i]
                 let t = types::prune{ s = c.ty, t = f.ty }
-                if i != @as(usize, ends[0]) and t != types::ERROR and (not (types::get{ s = c.ty, id = t } is cap) or loaded_cap{ c, t }) {
+                if i != ends[0] and t != types::ERROR and (not (types::get{ s = c.ty, id = t } is cap) or loaded_cap{ c, t }) {
                     errorf{ &c, at = x.name.span, msg = @fmt("a `scope_end` fn takes its loan holder and capabilities without fields, which a scope's end makes from nothing, not `{}: {}`", f.name, tstr{ c, t }.bytes) }
                 }
                 i = i + 1
@@ -3284,7 +3284,7 @@ namespace check {
             let mut own = x.tparams.len == args.len
             i = 0
             while own and i < args.len {
-                own = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = args[i] } } is param{ decl = pd, index } and pd == m.d and index == @as(u32, i)
+                own = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = args[i] } } is param{ decl = pd, index } and pd == m.d and index == i
                 i = i + 1
             }
             if not own {
@@ -3681,7 +3681,7 @@ namespace check {
             errorf{ &c, at = f.span, msg = @fmt("a `stack_limit` static is a usize, an address, not {}", tstr{ c, t }.bytes) }
             return
         }
-        let own: usize = if @as(usize, file) < c.std_files { 0 } else { 1 }
+        let own: usize = if file < c.std_files { 0 } else { 1 }
         // std's start sets std's limit, so a program's needs a start of its own to set it.
         if own == 1 and c.starts[1] == NONE {
             error{ &c, at = a.span, msg = utf8::from_literal{ "a program's `stack_limit` static needs the program's own `start` fn, which sets it: std's sets std's" } }
@@ -3724,7 +3724,7 @@ namespace check {
     // The static that `#stack_limit` makes the stack limit, as its capability's decl and name:
     // the program's, or std's if it has none; null for neither.
     fn stack_limit { c: Checker } -> ?CVar {
-        let own: usize = if c.limit_caps[1] != NONE { 1 } else { 0 }
+        let own: usize = @as(_, c.limit_caps[1] != NONE)
         let d = c.limit_caps[own]
         if d == NONE { return null }
         return decl_var{ c, d, name = c.limit_names[own] }
@@ -4163,7 +4163,7 @@ namespace check {
         let t = rtype{ &c, te, sc, allow_bound = false }
         match types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } {
             eset => { return t }
-            param{ decl, index } => { if set_param{ c, d = decl, index = @as(usize, index) } { return t } }
+            param{ decl, index } => { if set_param{ c, d = decl, index = index } { return t } }
             errs{ owner, one } => {
                 if one != NONE { return types::eset{ s = &c.ty, errs = one_id{ c, n = one }, open = false } }
                 if owner == NONE { return t }
@@ -4695,7 +4695,7 @@ namespace check {
 
     // The entry of file's `use`s, in use_names, that gives it `name`; NONE if none does.
     fn use_index { c: Checker, file: u32, name: []u8 } -> u32 {
-        if file == NO_FILE or @as(usize, file) >= c.use_at.len { return NONE }
+        if file == NO_FILE or file >= c.use_at.len { return NONE }
         let m = c.use_at[file]
         if m == NONE { return NONE }
         return map::get{ m = list::items{ list = c.use_maps }[m], key = name } ifnull { return NONE }
@@ -4863,7 +4863,7 @@ namespace check {
         let u = list::items{ list = c.use_names }[k]
         if u.paths == null and u.values == null { return }
         let mut j = first
-        while j < @as(usize, k) {
+        while j < k {
             let v = list::items{ list = c.use_names }[j]
             j = j + 1
             if (v.paths != null or v.values != null) and slice::eq_bytes{ a = v.name, b = u.name } {
@@ -4943,7 +4943,7 @@ namespace check {
 
     // `FILE:LINE:COL` of at, as messages name a place.
     fn place_text { c: Checker, at: source::Span } -> []u8 {
-        if at.file == NO_FILE or @as(usize, at.file) >= c.files.len { return "" }
+        if at.file == NO_FILE or at.file >= c.files.len { return "" }
         let f = c.files[at.file]
         let p = source::position{ text = f.text, lines = f.lines, offset = at.start }
         let mut b = message{ c }
@@ -4958,7 +4958,7 @@ namespace check {
         if c.use_names.len == 0 { return }
         let erred = try! alloc::make(bool, Heap){ realloc = arena::alloc, heap = c.heap, count = c.files.len }
         for d in diag::items{ diags = c.diags.* } {
-            if d.severity is error and d.span.file != NO_FILE and @as(usize, d.span.file) < erred.len { erred[d.span.file] = true }
+            if d.severity is error and d.span.file != NO_FILE and d.span.file < erred.len { erred[d.span.file] = true }
         }
         for u in list::items{ list = c.use_names } {
             if u.used or (u.paths == null and u.values == null) or erred[u.file] { continue }
@@ -5010,7 +5010,7 @@ namespace check {
     // its error gets the `use` that names it (offer_std_uses).
     fn note_std_miss { mut c: Checker, n: syntax::Name } {
         let file = n.span.file
-        if c.std_ns == NONE or file == NO_FILE or @as(usize, file) < c.std_files or @as(usize, file) >= c.files.len { return }
+        if c.std_ns == NONE or file == NO_FILE or file < c.std_files or file >= c.files.len { return }
         let sp = get_space{ c, ns = c.std_ns }
         if not map::has{ m = sp.paths, key = n.text } and not map::has{ m = sp.values, key = n.text } { return }
         try! list::push{ list = &c.misses, item = Miss{ file, at = n.span.start, name = n.text } }
@@ -5176,8 +5176,8 @@ namespace check {
         if at > 0 {
             let above = line_start{ text, at = at - 1 }
             let mut k: usize = above
-            while k < @as(usize, at) and (text[k] == ' ' or text[k] == '\t' or text[k] == '\r' or text[k] == '\n') { k = k + 1 }
-            if k < @as(usize, at) { put = joined{ c, a = "\n", b = put } }
+            while k < at and (text[k] == ' ' or text[k] == '\t' or text[k] == '\r' or text[k] == '\n') { k = k + 1 }
+            if k < at { put = joined{ c, a = "\n", b = put } }
         }
         return diag::Edit{ span = source::Span{ file, start = at, end = at }, text = put }
     }
@@ -5712,7 +5712,7 @@ namespace check {
             for depth at m in depths {
                 if depth != level { continue }
                 for a in api {
-                    if get_decl{ c, d = a }.module == @as(u32, m) { settle_api{ &c, a } }
+                    if get_decl{ c, d = a }.module == m { settle_api{ &c, a } }
                 }
                 for x in c.modules[m].exposes { expose_module{ &c, m = @as(u32, m), x } }
             }
@@ -5913,7 +5913,7 @@ namespace check {
 
     // The module code at `at` is inside: its file's innermost, or NONE.
     fn module_at { c: Checker, at: source::Span } -> u32 {
-        if at.file == NO_FILE or @as(usize, at.file) >= c.files.len { return NONE }
+        if at.file == NO_FILE or at.file >= c.files.len { return NONE }
         return c.files[at.file].module
     }
 
@@ -6016,7 +6016,7 @@ namespace check {
     // then used (spec §10, `use`, rule 11).
     fn trace_use { mut c: Checker, n: syntax::Name, r: Ref } {
         let file = n.span.file
-        if file == NO_FILE or @as(usize, file) >= c.files.len or after_colons{ c, n } { return }
+        if file == NO_FILE or file >= c.files.len or after_colons{ c, n } { return }
         let k = use_index{ c, file, name = n.text }
         if k != NONE {
             let u = list::at{ list = c.use_names, i = k }
@@ -6030,7 +6030,7 @@ namespace check {
     // Whether name n, written alone, reached r through its file's `use`s.
     fn through_use { c: Checker, n: syntax::Name, r: Ref } -> bool {
         let file = n.span.file
-        if file == NO_FILE or @as(usize, file) >= c.files.len or after_colons{ c, n } { return false }
+        if file == NO_FILE or file >= c.files.len or after_colons{ c, n } { return false }
         let k = use_index{ c, file, name = n.text }
         if k == NONE { return false }
         let u = list::items{ list = c.use_names }[k]
@@ -6531,7 +6531,7 @@ namespace check {
     fn is_set_type { c: Checker, t: Id } -> bool {
         match types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } {
             error | errs | eset => { return true }
-            param{ decl, index } => { return set_param{ c, d = decl, index = @as(usize, index) } }
+            param{ decl, index } => { return set_param{ c, d = decl, index = index } }
             else => { return false }
         }
     }
@@ -7563,7 +7563,7 @@ namespace check {
         let outer_handle = c.handle_init
         let outer_misplaced = c.misplaced
         c.let_init = null
-        if let x = init { c.let_init = expr_key{ e = x } }
+        if let e = init { c.let_init = expr_key{ e } }
         c.handle_init = false
         c.misplaced = false
         if ty != null {
@@ -9964,7 +9964,7 @@ namespace check {
         let mut out = no_vars{}
         for x in xs {
             let i = unprime{ x }
-            if i != WILD and @as(usize, i) < fields.len and fields[i].mutable and handle_type{ c, t = fields[i].ty } {
+            if i != WILD and i < fields.len and fields[i].mutable and handle_type{ c, t = fields[i].ty } {
                 if not drop { out = set_union{ c, a = out, b = make_task_origins{ c, k = i, part = 0 } } }
                 continue
             }
@@ -10281,13 +10281,13 @@ namespace check {
             let part = get_task_part{ x }
             if part != 0 {
                 let k = get_task_field{ x }
-                if @as(usize, k) >= tasks.len { continue }
+                if k >= tasks.len { continue }
                 let ys = if part == TASK_OK { tasks[k].ok } else { tasks[k].err }
                 out = set_union{ c, a = out, b = if is_primed{ x } { through_set{ c, xs = ys } } else { ys } }
                 continue
             }
             let i = unprime{ x }
-            if i == WILD or @as(usize, i) >= actual.len { continue }
+            if i == WILD or i >= actual.len { continue }
             out = set_union{ c, a = out, b = if is_primed{ x } { through_set{ c, xs = actual[i] } } else { actual[i] } }
         }
         return out
@@ -10433,7 +10433,7 @@ namespace check {
         // direct call of the bind lent would. Without effects, only its result is wanted: the
         // value a task returns, whose call's stores its start's summary has.
         for r in summary.results {
-            if not effects or @as(usize, r.field) >= hs.len or hs[r.field] == NONE { continue }
+            if not effects or r.field >= hs.len or hs[r.field] == NONE { continue }
             put_results{ &c, &b, v = hs[r.field], r = BorrowValue{ ok = borrow_map_args{ &c, xs = r.ok, actual = args, tasks = ts }, err = borrow_map_args{ &c, xs = r.err, actual = args, tasks = ts } } }
         }
         if d != NONE and effects {
@@ -10461,7 +10461,7 @@ namespace check {
                         continue
                     }
                     let j = unprime{ x = y }
-                    if @as(usize, j) >= fields.len { continue }
+                    if j >= fields.len { continue }
                     let v = list::items{ list = local }[j]
                     if v != NONE {
                         // Into the local given as `&v`: its place, or what it points to.
@@ -10689,19 +10689,19 @@ namespace check {
         let mut wild: []u8 = ""
         for x in set_union{ c, a = s.ok, b = s.err } {
             let i = unprime{ x }
-            if @as(usize, i) < fields.len and not fields[i].mutable { try! list::push{ list = &out, item = types::Keep{ arg = fields[i].name, into = "" } } }
+            if i < fields.len and not fields[i].mutable { try! list::push{ list = &out, item = types::Keep{ arg = fields[i].name, into = "" } } }
         }
         for w in s.writes {
             for x in w.origins {
                 let o = unprime{ x }
-                if @as(usize, o) >= fields.len or fields[o].mutable { continue }
+                if o >= fields.len or fields[o].mutable { continue }
                 for y in w.into {
                     if y == WILD {
                         if wild.len == 0 { wild = fields[o].name }
                         continue
                     }
                     let j = unprime{ x = y }
-                    if @as(usize, j) >= fields.len or j == o { continue }
+                    if j >= fields.len or j == o { continue }
                     try! list::push{ list = &out, item = types::Keep{ arg = fields[o].name, into = fields[j].name } }
                 }
             }
@@ -10875,7 +10875,7 @@ namespace check {
             i = i + 1
             if get_task_part{ x } == 0 { continue }
             let k = get_task_field{ x }
-            if @as(usize, k) < fields.len and not has_name{ xs = bound, name = fields[k].name } { return k }
+            if k < fields.len and not has_name{ xs = bound, name = fields[k].name } { return k }
         }
         return NONE
     }
@@ -10897,7 +10897,7 @@ namespace check {
             targs = ts
         }
         for r in s.results {
-            if @as(usize, r.field) >= fields.len { continue }
+            if r.field >= fields.len { continue }
             let h = find_handle_arg{ c, e, items, name = fields[r.field].name }
             if h == NONE { continue }
             let at = get_handle_sets{ &c, v = h }
@@ -10916,10 +10916,10 @@ namespace check {
                 if get_task_part{ x } != 0 {
                     // What the tasks in a handle it is passed return, stored where it keeps it.
                     o = get_task_field{ x }
-                    if @as(usize, o) >= fields.len { continue }
+                    if o >= fields.len { continue }
                     found = map_summary{ &c, e, items, fields, xs = one_id{ c, n = x }, note = null }
                 } else {
-                    if @as(usize, o) >= fields.len or fields[o].mutable { continue }
+                    if o >= fields.len or fields[o].mutable { continue }
                     found = arg_derives{ &c, e, items, name = fields[o].name }
                     if is_primed{ x } { found = contents{ c, xs = found } }
                     plain = found
@@ -11009,12 +11009,12 @@ namespace check {
             let mut k = unprime{ x }
             if part != 0 {
                 k = get_task_field{ x }
-                if @as(usize, k) >= fields.len { continue }
+                if k >= fields.len { continue }
                 let h = find_handle_arg{ c, e, items, name = fields[k].name }
                 if h == NONE or c.tasks_off { continue }
                 found = get_handle_found{ c, v = h, part }
             } else {
-                if k == WILD or @as(usize, k) >= fields.len or fields[k].mutable { continue }
+                if k == WILD or k >= fields.len or fields[k].mutable { continue }
                 found = arg_derives{ &c, e, items, name = fields[k].name }
             }
             if is_primed{ x } { found = contents{ c, xs = found } }
@@ -11492,9 +11492,9 @@ namespace check {
     }
 
     fn derives_raw { mut c: Checker, e: syntax::Expr } -> []u32 {
-        if nodes::get{ m = c.convs, key = expr_key{ e } } is addr_slice { return derive_addr{ &c, x = e } }
+        if nodes::get{ m = c.convs, key = expr_key{ e } } is addr_slice { return derive_addr{ &c, e } }
         match e.k {
-            addr{ e = x } => { return derive_addr{ &c, x = x.* } }
+            addr{ e = x } => { return derive_addr{ &c, e = x.* } }
             path => {
                 if nodes::get{ m = c.refs, key = expr_key{ e } } is local{ var } {
                     // What is read out of a handle is what its tasks return.
@@ -11656,15 +11656,15 @@ namespace check {
 
     // `&x`: a stack pointer to x's root local, unless it points into the caller; through a
     // deref, whatever the pointer is derived from.
-    fn derive_addr { mut c: Checker, x: syntax::Expr } -> []u32 {
-        let p = place_path{ c, e = x }
+    fn derive_addr { mut c: Checker, e: syntax::Expr } -> []u32 {
+        let p = place_path{ c, e }
         if p != null {
             // A `for`'s `&x` points into what the loop goes over, as `&s[i]` does.
             if get_var{ c, v = p.root }.each and get_var{ c, v = p.root }.indirect { return derived_of{ c, v = p.root } }
             if get_var{ c, v = p.root }.indirect { return no_vars{} }
             return set_add{ c, xs = no_vars{}, n = p.root }
         }
-        let mut b = x
+        let mut b = e
         while access_of{ c, e = b } is field | arr {
             match b.k {
                 field{ base } => { b = base.* }
@@ -12199,7 +12199,7 @@ namespace check {
         }
         let verb: utf8::String = if u.lent { utf8::from_literal{ "gives out the address of" } } else if u.write { utf8::from_literal{ "changes" } } else { utf8::from_literal{ "reads" } }
         try utf8::push_fmt{ b = &m, text = @fmt("{} `{}` through its field `{}`", verb.bytes, place_str{ c, p = x.p }.bytes, r.field) }
-        if @as(usize, u.at.file) < c.files.len {
+        if u.at.file < c.files.len {
             let file = c.files[u.at.file]
             let p = source::position{ text = file.text, lines = file.lines, offset = u.at.start }
             try utf8::push{ b = &m, s = utf8::from_literal{ " at " } }
@@ -12868,7 +12868,7 @@ namespace check {
 
     fn ord_sum { c: Checker, d: u32 } -> []ParamUse {
         let ix = map::get{ m = c.ord_sum_ix, key = d } ifnull { return slice::empty(ParamUse){} }
-        return list::items{ list = list::items{ list = c.ord_lists }[@as(usize, ix)] }
+        return list::items{ list = list::items{ list = c.ord_lists }[ix] }
     }
 
     fn ord_summarize { mut c: Checker, d: u32 } {
@@ -12964,8 +12964,8 @@ namespace check {
     // The name of fn d's context field whose local is root, if it is one.
     fn ord_field { c: Checker, d: u32, first: u32, root: u32 } -> ?[]u8 {
         let fs = get_decl{ c, d }.fields
-        if root < first or root - first >= @as(u32, fs.len) { return null }
-        return fs[@as(usize, root - first)].name
+        if root < first or root - first >= fs.len { return null }
+        return fs[root - first].name
     }
 
     // Grows fn d's summary by what its calls pass on; whether it grew.
@@ -13001,7 +13001,7 @@ namespace check {
             }
             // Only what the callee's summary gained since this call last passed it on. It is
             // fetched again each time round: a fn that calls itself grows the list it reads.
-            let mut j = list::items{ list = c.ord_seen }[@as(usize, k.id)]
+            let mut j = list::items{ list = c.ord_seen }[k.id]
             while j < ord_sum{ c, d = k.callee }.len {
                 let u = ord_sum{ c, d = k.callee }[j]
                 if slice::eq_bytes{ a = u.field, b = k.arg } {
@@ -13009,7 +13009,7 @@ namespace check {
                 }
                 j = j + 1
             }
-            list::items{ list = c.ord_seen }[@as(usize, k.id)] = j
+            list::items{ list = c.ord_seen }[k.id] = j
             i = i + 1
         }
         return grew
@@ -13225,13 +13225,13 @@ namespace check {
                             let mut h: usize = 0
                             while h < l.holds.len {
                                 let f = l.holds[h].root - first
-                                if l.holds[h].root >= first and f < @as(u32, x.fields.len) and not has_id{ xs = list::items{ list = holds }, n = f } { push{ xs = &holds, n = f } }
+                                if l.holds[h].root >= first and f < x.fields.len and not has_id{ xs = list::items{ list = holds }, n = f } { push{ xs = &holds, n = f } }
                                 h = h + 1
                             }
                             h = 0
                             while h < l.reads.len {
                                 let f = l.reads[h] - first
-                                if l.reads[h] >= first and f < @as(u32, x.fields.len) and not has_id{ xs = list::items{ list = reads }, n = f } { push{ xs = &reads, n = f } }
+                                if l.reads[h] >= first and f < x.fields.len and not has_id{ xs = list::items{ list = reads }, n = f } { push{ xs = &reads, n = f } }
                                 h = h + 1
                             }
                         }
@@ -13635,8 +13635,8 @@ namespace check {
     // The handle an item passes as `&h`, if it does.
     fn tw_handle { c: Checker, item: ?syntax::Item } -> ?Place {
         let it = item ifnull { return null }
-        let addr{ e = x } = it.value.k else { return null }
-        let p = tw_path{ c, e = x.* } ifnull { return null }
+        let addr{ e } = it.value.k else { return null }
+        let p = tw_path{ c, e = e.* } ifnull { return null }
         if p.through { return null }
         return p.place
     }
@@ -15369,7 +15369,7 @@ namespace check {
         let indent = text[start..k]
         // Alone on its line, its lines all go a step in; after code, the lines after the first
         // are a step in already.
-        let alone = k == @as(usize, e.span.start)
+        let alone = k == e.span.start
         try! utf8::push_fmt{ &b, text = @fmt("{}{{\n{}    ", name, indent) }
         let mut i: usize = 0
         while i < lit.len {
@@ -16293,7 +16293,7 @@ namespace check {
                                 check_mutable{ &c, e = x.* }
                                 mut_arg{ &c, e = it.value, at, t = want }
                             }
-                            handle_flow{ &c, x = x.* }
+                            handle_flow{ &c, e = x.* }
                         }
                         else => {
                             let at = expr{ &c, e = it.value, exp = want }
@@ -16493,7 +16493,7 @@ namespace check {
     fn runtime_block { c: Checker, b: syntax::Block, within: source::Span } -> ?Runtime {
         for s in b.stmts {
             match s.k {
-                local{ init } => { if let x = init { if let r = runtime_part{ c, e = x, within } { return r } } }
+                local{ init } => { if let e = init { if let r = runtime_part{ c, e, within } { return r } } }
                 assign{ place, value } => { if let r = runtime_parts{ c, a = place, b = value, within } { return r } }
                 eval{ e } => { if let r = runtime_part{ c, e, within } { return r } }
                 discard{ e } => { if let r = runtime_part{ c, e, within } { return r } }
@@ -18126,9 +18126,9 @@ namespace check {
             let word = compare_word{ op }
             if word.len > 0 {
                 try! list::push{ list = &pieces, item = Piece{ hole = false, text = ": ", push = "lit", ty = types::STRLIT, at, spec = no_spec{}, wrap = types::NO_TYPE } }
-                expect_side{ &c, x = a.*, &pieces, &holes }
+                expect_side{ &c, e = a.*, &pieces, &holes }
                 try! list::push{ list = &pieces, item = Piece{ hole = false, text = word, push = "lit", ty = types::STRLIT, at, spec = no_spec{}, wrap = types::NO_TYPE } }
-                expect_side{ &c, x = b.*, &pieces, &holes }
+                expect_side{ &c, e = b.*, &pieces, &holes }
             }
         }
         try! list::push{ list = &pieces, item = Piece{ hole = false, text = "\n", push = "lit", ty = types::STRLIT, at, spec = no_spec{}, wrap = types::NO_TYPE } }
@@ -18155,14 +18155,14 @@ namespace check {
     }
 
     // One side of an @expect's comparison: `null` as text, or a hole for its value.
-    fn expect_side { mut c: Checker, x: syntax::Expr, mut pieces: list::List(Piece, Heap), mut holes: list::List(syntax::Expr, Heap) } {
-        let at = expr_at{ e = x }
-        if is_null{ e = x } {
+    fn expect_side { mut c: Checker, e: syntax::Expr, mut pieces: list::List(Piece, Heap), mut holes: list::List(syntax::Expr, Heap) } {
+        let at = expr_at{ e }
+        if is_null{ e } {
             try! list::push{ list = &pieces, item = Piece{ hole = false, text = "null", push = "lit", ty = types::STRLIT, at, spec = no_spec{}, wrap = types::NO_TYPE } }
             return
         }
         try! list::push{ list = &pieces, item = Piece{ hole = true, text = "", push = "side", ty = types::NO_TYPE, at, spec = no_spec{}, wrap = types::NO_TYPE } }
-        try! list::push{ list = &holes, item = x }
+        try! list::push{ list = &holes, item = e }
     }
 
     // The pieces of format f, after the arguments' values in holes, each typed: a string
@@ -18482,21 +18482,21 @@ namespace check {
                 ps[i - 1].push = "lit"
                 continue
             }
-            let x = st.holes[h]
+            let e = st.holes[h]
             h = h + 1
-            let t = types::zonk{ s = &c.ty, t = type_of_expr{ c, e = x } }
-            let at = expr_at{ e = x }
+            let t = types::zonk{ s = &c.ty, t = type_of_expr{ c, e } }
+            let at = expr_at{ e }
             ps[i - 1].ty = t
             ps[i - 1].at = at
             if t == types::ERROR { continue }
-            if x.k is str{ bytes } { fmt_text_ok{ &c, text = bytes, at } }
+            if e.k is str{ bytes } { fmt_text_ok{ &c, text = bytes, at } }
             if p.spec.derived {
                 ps[i - 1].push = "derived"
                 continue
             }
             // A distinct type isn't written as its base (rule 7): it was named apart from it.
             if is_distinct{ c, t } {
-                no_distinct{ &c, x, t, at }
+                no_distinct{ &c, e, t, at }
                 continue
             }
             let kind = written_as{ c, t }
@@ -18515,7 +18515,7 @@ namespace check {
                     errorf{ &c, at, msg = @fmt("`{}` has a spec, which is for an integer, a float or a string, and this argument is a function: write `{{}}`, and give the writer what the spec says", shown_hole{ c, hole = p.spec.text }) }
                     continue
                 }
-                writer_hole{ &c, x, t, put = st.sink, at }
+                writer_hole{ &c, e, t, put = st.sink, at }
                 ps[i - 1].push = "writer"
                 continue
             }
@@ -18524,13 +18524,13 @@ namespace check {
                 _ = spec_type{ &c, spec = p.spec, t, at }
                 continue
             }
-            no_writing{ &c, x, t, at }
+            no_writing{ &c, e, t, at }
         }
     }
 
     // A function in a hole is a writer piece (rule 6): it converts to `&fn{ put: P } -> E!`, P
     // being the @fmt's put, which it is called with.
-    fn writer_hole { mut c: Checker, x: syntax::Expr, t: Id, put: Id, at: source::Span } {
+    fn writer_hole { mut c: Checker, e: syntax::Expr, t: Id, put: Id, at: source::Span } {
         let w = writer_of_put{ &c, p = put }
         c.conv_at = at
         if coerce{ &c, a = t, e = w } is fail {
@@ -18540,7 +18540,7 @@ namespace check {
             return
         }
         // It is called as w, whose contract says what it keeps (check_fn_values).
-        try! map::put{ m = &c.pieces_as, key = expr_key{ e = x }, value = w }
+        try! map::put{ m = &c.pieces_as, key = expr_key{ e }, value = w }
     }
 
     // A hole of type t that the language doesn't write and no writer piece names (rule 7): an
@@ -18548,23 +18548,23 @@ namespace check {
     // as its safe fix (`name.bytes` for a utf8::String). Otherwise the error names the fns of
     // the program whose context is a put and a t, each as a suggestion, and never picks one;
     // and `{:?}`.
-    fn no_writing { mut c: Checker, x: syntax::Expr, t: Id, at: source::Span } {
-        let text = source_text{ c, span = x.span }
+    fn no_writing { mut c: Checker, e: syntax::Expr, t: Id, at: source::Span } {
+        let text = source_text{ c, span = e.span }
         if let f = one_written_field{ &c, t } {
             let mut m = message{ c }
-            try! utf8::push_fmt{ b = &m, text = @fmt("write `{}`", field_of_text{ c, x, field = f }) }
-            field_fix{ &c, x, field = f, msg = utf8::view{ b = m } }
-            errorf{ &c, at, msg = @fmt("@fmt doesn't write {} itself, and it holds one field, `{}`, which it does: write `{}`, or name a writer of it, or write `{{:?}}` for its derived text", a_type{ c, t }.bytes, f, field_of_text{ c, x, field = f }) }
+            try! utf8::push_fmt{ b = &m, text = @fmt("write `{}`", field_of_text{ c, e, field = f }) }
+            field_fix{ &c, e, field = f, msg = utf8::view{ b = m } }
+            errorf{ &c, at, msg = @fmt("@fmt doesn't write {} itself, and it holds one field, `{}`, which it does: write `{}`, or name a writer of it, or write `{{:?}}` for its derived text", a_type{ c, t }.bytes, f, field_of_text{ c, e, field = f }) }
             return
         }
         let mut say = message{ c }
         let ws = put_writers{ &c, t }
         for d at k in ws {
-            let call = call_name{ c, d, file = x.span.file }
-            let piece = writer_piece{ c, d, name = call.text, x, value = put_value_field{ c, d } }
+            let call = call_name{ c, d, file = e.span.file }
+            let piece = writer_piece{ c, d, name = call.text, e, value = put_value_field{ c, d } }
             let mut m = message{ c }
             try! utf8::push_fmt{ b = &m, text = @fmt("write `{}`", piece) }
-            suggest_at{ &c, at = x.span, text = piece, msg = utf8::view{ b = m } }
+            suggest_at{ &c, at = e.span, text = piece, msg = utf8::view{ b = m } }
             try! utf8::push{ b = &say, s = if k == 0 { utf8::from_literal{ ": " } } else if k + 1 == ws.len { utf8::from_literal{ " or " } } else { utf8::from_literal{ ", " } } }
             try! utf8::push_fmt{ b = &say, text = @fmt("`{}`", piece) }
         }
@@ -18582,17 +18582,17 @@ namespace check {
     // it would read as a plain number or text, which a `data::Id` printed as `8193` showed. The
     // error names t's writers, each a suggestion, `@as(BASE, x)` for its base's text, a
     // suggestion too, and `{:?}`; it picks none.
-    fn no_distinct { mut c: Checker, x: syntax::Expr, t: Id, at: source::Span } {
+    fn no_distinct { mut c: Checker, e: syntax::Expr, t: Id, at: source::Span } {
         let base = distinct_base{ c, t }
-        let text = source_text{ c, span = x.span }
+        let text = source_text{ c, span = e.span }
         let mut say = message{ c }
         let ws = put_writers{ &c, t }
         for d at k in ws {
-            let call = call_name{ c, d, file = x.span.file }
-            let piece = writer_piece{ c, d, name = call.text, x, value = put_value_field{ c, d } }
+            let call = call_name{ c, d, file = e.span.file }
+            let piece = writer_piece{ c, d, name = call.text, e, value = put_value_field{ c, d } }
             let mut m = message{ c }
             try! utf8::push_fmt{ b = &m, text = @fmt("write `{}`", piece) }
-            suggest_at{ &c, at = x.span, text = piece, msg = utf8::view{ b = m } }
+            suggest_at{ &c, at = e.span, text = piece, msg = utf8::view{ b = m } }
             try! utf8::push{ b = &say, s = if k == 0 { utf8::from_literal{ ", " } } else if k + 1 == ws.len { utf8::from_literal{ " or " } } else { utf8::from_literal{ ", " } } }
             try! utf8::push_fmt{ b = &say, text = @fmt("`{}`", piece) }
         }
@@ -18600,7 +18600,7 @@ namespace check {
         try! utf8::push_fmt{ b = &cast, text = @fmt("@as({}, {})", tstr{ c, t = base }.bytes, text) }
         let mut m = message{ c }
         try! utf8::push_fmt{ b = &m, text = @fmt("write `{}`", utf8::view{ b = cast }.bytes) }
-        suggest_at{ &c, at = x.span, text = utf8::view{ b = cast }.bytes, msg = utf8::view{ b = m } }
+        suggest_at{ &c, at = e.span, text = utf8::view{ b = cast }.bytes, msg = utf8::view{ b = m } }
         errorf{ &c, at, msg = @fmt("@fmt doesn't write {} as its base, {}, a distinct type being named apart from it: name a writer of it in the hole{}, write `{}` for its base's text, or write `{{:?}}` for its derived text", a_type{ c, t }.bytes, tstr{ c, t = base }.bytes, utf8::view{ b = say }.bytes, utf8::view{ b = cast }.bytes) }
     }
 
@@ -18614,10 +18614,10 @@ namespace check {
     }
 
     // x's text with `.field` after it, in parentheses unless x is a name, a field, a call or an index.
-    fn field_of_text { c: Checker, x: syntax::Expr, field: []u8 } -> []u8 {
+    fn field_of_text { c: Checker, e: syntax::Expr, field: []u8 } -> []u8 {
         let mut m = message{ c }
-        let text = str{ s = source_text{ c, span = x.span } }
-        if postfix_ok{ e = x } { try! utf8::push_fmt{ b = &m, text = @fmt("{}.{}", text.bytes, field) } } else { try! utf8::push_fmt{ b = &m, text = @fmt("({}).{}", text.bytes, field) } }
+        let text = str{ s = source_text{ c, span = e.span } }
+        if postfix_ok{ e } { try! utf8::push_fmt{ b = &m, text = @fmt("{}.{}", text.bytes, field) } } else { try! utf8::push_fmt{ b = &m, text = @fmt("({}).{}", text.bytes, field) } }
         return utf8::view{ b = m }.bytes
     }
 
@@ -18626,26 +18626,26 @@ namespace check {
     }
 
     // The safe fix that writes x's field: `.field` after it, or x in parentheses and then it.
-    fn field_fix { mut c: Checker, x: syntax::Expr, field: []u8, msg: utf8::String } {
+    fn field_fix { mut c: Checker, e: syntax::Expr, field: []u8, msg: utf8::String } {
         let mut after = message{ c }
-        if postfix_ok{ e = x } {
+        if postfix_ok{ e } {
             try! utf8::push_fmt{ b = &after, text = @fmt(".{}", field) }
-            fix_at{ &c, at = point{ span = x.span, at = x.span.end }, text = utf8::view{ b = after }.bytes, msg }
+            fix_at{ &c, at = point{ span = e.span, at = e.span.end }, text = utf8::view{ b = after }.bytes, msg }
             return
         }
         try! utf8::push_fmt{ b = &after, text = @fmt(").{}", field) }
         let mut edits = list::new(diag::Edit){ realloc = arena::alloc, heap = c.heap }
-        try! list::push{ list = &edits, item = diag::Edit{ span = point{ span = x.span, at = x.span.start }, text = "(" } }
-        try! list::push{ list = &edits, item = diag::Edit{ span = point{ span = x.span, at = x.span.end }, text = utf8::view{ b = after }.bytes } }
+        try! list::push{ list = &edits, item = diag::Edit{ span = point{ span = e.span, at = e.span.start }, text = "(" } }
+        try! list::push{ list = &edits, item = diag::Edit{ span = point{ span = e.span, at = e.span.end }, text = utf8::view{ b = after }.bytes } }
         fix_edits{ &c, edits = list::items{ list = edits }, safe = true, msg }
     }
 
     // A writer piece of fn d, named `name`, for hole x: `name{ value = x, _ }`, or with x a name
     // that is the value field's, `name{ x, _ }`.
-    fn writer_piece { c: Checker, d: u32, name: []u8, x: syntax::Expr, value: []u8 } -> []u8 {
+    fn writer_piece { c: Checker, d: u32, name: []u8, e: syntax::Expr, value: []u8 } -> []u8 {
         let mut m = message{ c }
-        let text = source_text{ c, span = x.span }
-        let pun = x.k is path{ segs } and segs.len == 1 and slice::eq_bytes{ a = text, b = value }
+        let text = source_text{ c, span = e.span }
+        let pun = e.k is path{ segs } and segs.len == 1 and slice::eq_bytes{ a = text, b = value }
         if pun { try! utf8::push_fmt{ b = &m, text = @fmt("{}{{ {}, _ }}", name, text) } } else { try! utf8::push_fmt{ b = &m, text = @fmt("{}{{ {} = {}, _ }}", name, value, text) } }
         _ = d
         return utf8::view{ b = m }.bytes
@@ -18972,7 +18972,7 @@ namespace check {
     // The site of an @fmt, or null if it has none.
     fn site_at { c: Checker, e: syntax::Expr } -> ?Site {
         let si = map::get{ m = c.site_of, key = expr_key{ e } } ifnull { return null }
-        return list::items{ list = c.sites }[@as(usize, si)]
+        return list::items{ list = c.sites }[si]
     }
 
     // The pieces of an @fmt, or null if it has no site.
@@ -18984,7 +18984,7 @@ namespace check {
     // How each piece of an @fmt is written, once the body's types are settled (put_calls).
     fn fmt_calls { mut c: Checker, e: syntax::Expr } {
         let si = map::get{ m = c.site_of, key = expr_key{ e } } ifnull { return }
-        put_calls{ &c, st = list::items{ list = c.sites }[@as(usize, si)] }
+        put_calls{ &c, st = list::items{ list = c.sites }[si] }
     }
 
     // "an i32", "a utf8::String": a type with its article, for a message.
@@ -19018,7 +19018,7 @@ namespace check {
     fn is_errs { c: Checker, t: Id } -> bool {
         match types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } {
             errs | eset => { return true }
-            param{ decl, index } => { return set_param{ c, d = decl, index = @as(usize, index) } }
+            param{ decl, index } => { return set_param{ c, d = decl, index = index } }
             else => { return false }
         }
     }
@@ -19713,7 +19713,7 @@ namespace check {
     // A related place for the error reported next, as where a local is declared (diag::note):
     // said just before `error` or what calls it. A span of no file adds nothing.
     fn note { mut c: Checker, at: source::Span, msg: utf8::String } {
-        if at.file == NO_FILE or @as(usize, at.file) >= c.files.len { return }
+        if at.file == NO_FILE or at.file >= c.files.len { return }
         diag::note{ diags = c.diags, span = at, msg }
     }
 
@@ -19807,7 +19807,7 @@ namespace check {
         let ds = diag::items{ diags = c.diags.* }
         let mut i: usize = 0
         while i < c.parsed and i < ds.len {
-            if ds[i].span.file != NO_FILE and @as(usize, ds[i].span.file) >= c.own_from { return true }
+            if ds[i].span.file != NO_FILE and ds[i].span.file >= c.own_from { return true }
             i = i + 1
         }
         return false

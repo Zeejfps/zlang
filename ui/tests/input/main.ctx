@@ -94,10 +94,10 @@ fn get_small { } -> ui::Capacity {
 }
 
 fn make_ui { mut heap: arena::Arena } -> !ui::Ui {
-    let mut gui = try ui::make{ realloc = arena::alloc, &heap, cap = get_small{} }
+    let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap = get_small{} }
     let def = try ui_test::make_test_font{ realloc = arena::alloc, &heap }
-    if let font = ui::add_font{ ui = &gui, font = def } { gui.theme.font = font }
-    return gui
+    if let font = ui::add_font{ &ui, font = def } { ui.theme.font = font }
+    return ui
 }
 
 // Frames of 800 by 600 at scale 1, an eighth of a second apart (a dt whose sums are exact).
@@ -157,84 +157,84 @@ fn release_left { mut ui: ui::Ui } {
 #test
 fn clicks_on_the_frame_after_the_release { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap }
     let mut app = make_app{}
     add_spot{ &app, spot = make_spot{ name = "A", x = 10.0, y = 10.0, w = 100.0, h = 40.0 } }
 
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 1: A is recorded
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 1: A is recorded
     // frame 1: nothing is hovered before the pointer comes
     @expect(&t, get_flags{ it = app.spots[0].it } == 0)
-    move_to{ ui = &gui, x = 60, y = 30 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 2
+    move_to{ &ui, x = 60, y = 30 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 2
     // frame 2: the move over A makes it hovered, and its hover begins
     @expect(&t, get_flags{ it = app.spots[0].it } == HOVERED | ENTERED)
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 3
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 3
     // frame 3: still hovered; the hover began earlier
     @expect(&t, get_flags{ it = app.spots[0].it } == HOVERED)
-    press_left{ ui = &gui }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 4
+    press_left{ &ui }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 4
     // frame 4: the press makes A active and focused
     @expect(&t, get_flags{ it = app.spots[0].it } == HOVERED | PRESSED | HELD | FOCUSED)
     // frame 4: the press is the first click of its series
     @expect(&t, app.spots[0].it.clicks == 1)
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 5
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 5
     // frame 5: held, not pressed again
     @expect(&t, get_flags{ it = app.spots[0].it } == HOVERED | HELD | FOCUSED)
     // frame 5: no click count between the press and the release
     @expect(&t, app.spots[0].it.clicks == 0)
-    release_left{ ui = &gui }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 6
+    release_left{ &ui }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 6
     // frame 6: the release clicks
     @expect(&t, get_flags{ it = app.spots[0].it } == HOVERED | HELD | CLICKED | FOCUSED)
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 7
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 7
     // frame 7: hovered and focused, nothing else
     @expect(&t, get_flags{ it = app.spots[0].it } == HOVERED | FOCUSED)
     // exactly one click, on frame 6
     @expect(&t, app.spots[0].clicks == 1 and app.spots[0].clicked_on == 6)
     // every frame is clean and nothing is active after
-    @expect(&t, d.unclean == 0 and gui.interact.active == ui::NO_ID)
+    @expect(&t, d.unclean == 0 and ui.interact.active == ui::NO_ID)
 }
 
 // A press over A and a release elsewhere clicks nothing; a release after coming back clicks.
 #test
 fn releases_elsewhere_without_a_click { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap }
     let mut app = make_app{}
     add_spot{ &app, spot = make_spot{ name = "A", x = 10.0, y = 10.0, w = 100.0, h = 40.0 } }
-    move_to{ ui = &gui, x = 60, y = 30 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 1: recorded
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 2: hovered
-    press_left{ ui = &gui }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 3: pressed
-    move_to{ ui = &gui, x = 500, y = 500 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 4
+    move_to{ &ui, x = 60, y = 30 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 1: recorded
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 2: hovered
+    press_left{ &ui }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 3: pressed
+    move_to{ &ui, x = 500, y = 500 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 4
     // frame 4: held with the pointer off it, not hovered
     @expect(&t, get_flags{ it = app.spots[0].it } == HELD | FOCUSED)
     // frame 4: the drag is the way from the press
     @expect(&t, app.spots[0].it.drag_x == 440 and app.spots[0].it.drag_y == 470)
-    release_left{ ui = &gui }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 5
+    release_left{ &ui }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 5
     // frame 5: the release elsewhere ends the hold without a click
     @expect(&t, get_flags{ it = app.spots[0].it } == HELD | FOCUSED)
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 6
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 6
     // frame 6: nothing holds A
     @expect(&t, get_flags{ it = app.spots[0].it } == FOCUSED)
     // a release elsewhere gives no click
     @expect(&t, app.spots[0].clicks == 0)
 
     // Pressed, out and back in while held, released over it: a click.
-    move_to{ ui = &gui, x = 60, y = 30 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 7
-    press_left{ ui = &gui }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 8
-    move_to{ ui = &gui, x = 500, y = 500 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 9
-    move_to{ ui = &gui, x = 20, y = 20 }
-    release_left{ ui = &gui }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 10
+    move_to{ &ui, x = 60, y = 30 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 7
+    press_left{ &ui }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 8
+    move_to{ &ui, x = 500, y = 500 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 9
+    move_to{ &ui, x = 20, y = 20 }
+    release_left{ &ui }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 10
     // out and back in while held, then released over it: one click, on frame 10
     @expect(&t, app.spots[0].clicks == 1 and app.spots[0].clicked_on == 10)
     // the release checks are clean
@@ -245,19 +245,19 @@ fn releases_elsewhere_without_a_click { mut t: Test, mut io: Io, mut mem: Mem } 
 #test
 fn clicks_with_press_and_release_in_one_frame { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap }
     let mut app = make_app{}
     add_spot{ &app, spot = make_spot{ name = "A", x = 10.0, y = 10.0, w = 100.0, h = 40.0 } }
-    move_to{ ui = &gui, x = 60, y = 30 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 1
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 2
-    press_left{ ui = &gui }
-    release_left{ ui = &gui }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 3
+    move_to{ &ui, x = 60, y = 30 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 1
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 2
+    press_left{ &ui }
+    release_left{ &ui }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 3
     // frame 3: pressed and clicked in the frame both came before
     @expect(&t, get_flags{ it = app.spots[0].it } == HOVERED | PRESSED | HELD | CLICKED | FOCUSED)
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 4
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 4
     // frame 4: nothing held
     @expect(&t, get_flags{ it = app.spots[0].it } == HOVERED | FOCUSED)
     // one click, on frame 3
@@ -269,32 +269,32 @@ fn clicks_with_press_and_release_in_one_frame { mut t: Test, mut io: Io, mut mem
 #test
 fn holds_the_pointer_while_active { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap }
     let mut app = make_app{}
     add_spot{ &app, spot = make_spot{ name = "A", x = 10.0, y = 10.0, w = 100.0, h = 40.0 } }
     add_spot{ &app, spot = make_spot{ name = "B", x = 200.0, y = 10.0, w = 100.0, h = 40.0 } }
-    move_to{ ui = &gui, x = 60, y = 30 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 1
-    press_left{ ui = &gui }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 2: A pressed
+    move_to{ &ui, x = 60, y = 30 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 1
+    press_left{ &ui }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 2: A pressed
     // frame 2: A hovered and pressed
     @expect(&t, get_flags{ it = app.spots[0].it } == HOVERED | ENTERED | PRESSED | HELD | FOCUSED)
-    move_to{ ui = &gui, x = 250, y = 30 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 3
+    move_to{ &ui, x = 250, y = 30 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 3
     // frame 3: B under the pointer is not hovered while A is held
     @expect(&t, get_flags{ it = app.spots[1].it } == 0)
     // frame 3: A is held and not hovered
     @expect(&t, get_flags{ it = app.spots[0].it } == HELD | FOCUSED)
     // frame 3: B is the hot id all the same
-    @expect(&t, gui.interact.hot == find_id{ ui = gui, name = "B" })
-    release_left{ ui = &gui }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 4
+    @expect(&t, ui.interact.hot == find_id{ ui, name = "B" })
+    release_left{ &ui }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 4
     // frame 4: the release over B neither hovers nor clicks it
     @expect(&t, get_flags{ it = app.spots[1].it } == 0)
     // frame 4: A lets go without a click
     @expect(&t, get_flags{ it = app.spots[0].it } == HELD | FOCUSED)
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 5
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 5
     // frame 5: B's hover begins once nothing is held
     @expect(&t, get_flags{ it = app.spots[1].it } == HOVERED | ENTERED)
     // a press on A and a release on B click neither
@@ -305,30 +305,30 @@ fn holds_the_pointer_while_active { mut t: Test, mut io: Io, mut mem: Mem } -> !
 #test
 fn loses_the_capture_when_not_recorded { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap }
     let mut app = make_app{}
     add_spot{ &app, spot = make_spot{ name = "A", x = 10.0, y = 10.0, w = 100.0, h = 40.0 } }
-    move_to{ ui = &gui, x = 60, y = 30 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 1
-    press_left{ ui = &gui }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 2: pressed
-    let a = find_id{ ui = gui, name = "A" }
+    move_to{ &ui, x = 60, y = 30 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 1
+    press_left{ &ui }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 2: pressed
+    let a = find_id{ ui, name = "A" }
     // frame 2: A is active
-    @expect(&t, gui.interact.active == a)
+    @expect(&t, ui.interact.active == a)
     app.spots[0].shown = false
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 3: not recorded
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 3: not recorded
     // frame 3: A was not recorded, so nothing is active after it
-    @expect(&t, gui.interact.active == ui::NO_ID)
+    @expect(&t, ui.interact.active == ui::NO_ID)
     app.spots[0].shown = true
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 4: the button is still down
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 4: the button is still down
     // frame 4: A back, but not held; the region was gone in frame 3, so not hovered either
     @expect(&t, get_flags{ it = app.spots[0].it } == 0)
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 5
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 5
     // frame 5: hovered again, still not held
     @expect(&t, get_flags{ it = app.spots[0].it } == HOVERED | ENTERED)
-    release_left{ ui = &gui }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 6
+    release_left{ &ui }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 6
     // frame 6: the release clicks nothing
     @expect(&t, get_flags{ it = app.spots[0].it } == HOVERED)
     // no click after the capture was lost
@@ -339,25 +339,25 @@ fn loses_the_capture_when_not_recorded { mut t: Test, mut io: Io, mut mem: Mem }
 #test
 fn gives_the_pointer_to_the_region_emitted_last { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap }
     let mut app = make_app{}
     add_spot{ &app, spot = make_spot{ name = "under", x = 10.0, y = 10.0, w = 100.0, h = 40.0 } }
     add_spot{ &app, spot = make_spot{ name = "over", x = 50.0, y = 20.0, w = 100.0, h = 40.0 } }
-    move_to{ ui = &gui, x = 80, y = 30 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 1
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 2
+    move_to{ &ui, x = 80, y = 30 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 1
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 2
     // frame 2: the region emitted first is not hovered where they overlap
     @expect(&t, get_flags{ it = app.spots[0].it } == 0)
     // frame 2: the region emitted last is
     @expect(&t, get_flags{ it = app.spots[1].it } == HOVERED | ENTERED)
-    press_left{ ui = &gui }
-    release_left{ ui = &gui }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 3
+    press_left{ &ui }
+    release_left{ &ui }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 3
     // frame 3: the click goes to the later region only
     @expect(&t, app.spots[1].clicks == 1 and app.spots[1].clicked_on == 3 and app.spots[0].clicks == 0)
-    move_to{ ui = &gui, x = 20, y = 30 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 4
+    move_to{ &ui, x = 20, y = 30 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 4
     // frame 4: outside the overlap the first one is hovered
     @expect(&t, get_flags{ it = app.spots[0].it } == HOVERED | ENTERED)
     // the overlap frames are clean
@@ -368,31 +368,31 @@ fn gives_the_pointer_to_the_region_emitted_last { mut t: Test, mut io: Io, mut m
 #test
 fn passes_the_hosts_click_count_on { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap }
     let mut app = make_app{}
     add_spot{ &app, spot = make_spot{ name = "A", x = 10.0, y = 10.0, w = 100.0, h = 40.0 } }
-    move_to{ ui = &gui, x = 60, y = 30 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 1
-    _ = ui_test::push_button{ ui = &gui, button = 0, down = true, clicks = 1 }
-    _ = ui_test::push_button{ ui = &gui, button = 0, down = false, clicks = 1 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 2
+    move_to{ &ui, x = 60, y = 30 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 1
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 2
     // frame 2: a first click counts 1
     @expect(&t, app.spots[0].it.clicked and app.spots[0].it.clicks == 1)
-    _ = ui_test::push_button{ ui = &gui, button = 0, down = true, clicks = 2 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 3
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 2 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 3
     // frame 3: the second press counts 2
     @expect(&t, app.spots[0].it.pressed and app.spots[0].it.clicks == 2)
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 4
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 4
     // frame 4: held, no count
     @expect(&t, app.spots[0].it.held and app.spots[0].it.clicks == 0)
-    _ = ui_test::push_button{ ui = &gui, button = 0, down = false, clicks = 2 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 5
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 2 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 5
     // frame 5: the double click's release counts 2
     @expect(&t, app.spots[0].it.clicked and app.spots[0].it.clicks == 2)
-    _ = ui_test::push_button{ ui = &gui, button = 0, down = true, clicks = 0 }
-    _ = ui_test::push_button{ ui = &gui, button = 0, down = false, clicks = 0 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 6
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 0 }
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 0 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 6
     // frame 6: a host that counts nothing gives 1
     @expect(&t, app.spots[0].it.clicked and app.spots[0].it.clicks == 1)
     // three clicks in all
@@ -403,30 +403,30 @@ fn passes_the_hosts_click_count_on { mut t: Test, mut io: Io, mut mem: Mem } -> 
 #test
 fn follows_a_drag_from_the_press { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap }
     let mut app = make_app{}
     add_spot{ &app, spot = make_spot{ name = "A", x = 10.0, y = 10.0, w = 100.0, h = 40.0 } }
-    move_to{ ui = &gui, x = 60, y = 30 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 1
-    press_left{ ui = &gui }
-    move_to{ ui = &gui, x = 64, y = 33 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 2
+    move_to{ &ui, x = 60, y = 30 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 1
+    press_left{ &ui }
+    move_to{ &ui, x = 64, y = 33 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 2
     let it2 = app.spots[0].it
     // frame 2: a move after the press in the same frame is already a drag
     @expect(&t, it2.pressed and it2.drag_x == 4 and it2.drag_y == 3)
-    move_to{ ui = &gui, x = 75, y = 20 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 3
+    move_to{ &ui, x = 75, y = 20 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 3
     let it3 = app.spots[0].it
     // frame 3: the drag is (15, -10)
     @expect(&t, it3.held and it3.drag_x == 15 and it3.drag_y == -10)
-    move_to{ ui = &gui, x = 40, y = 25 }
-    release_left{ ui = &gui }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 4
+    move_to{ &ui, x = 40, y = 25 }
+    release_left{ &ui }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 4
     let it4 = app.spots[0].it
     // frame 4: the release frame has the last drag
     @expect(&t, it4.clicked and it4.drag_x == -20 and it4.drag_y == -5)
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 5
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 5
     let it5 = app.spots[0].it
     // frame 5: no drag once let go
     @expect(&t, not it5.held and it5.drag_x == 0 and it5.drag_y == 0 and d.unclean == 0)
@@ -436,37 +436,37 @@ fn follows_a_drag_from_the_press { mut t: Test, mut io: Io, mut mem: Mem } -> ! 
 #test
 fn hovers_but_never_presses_a_disabled_widget { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap }
     let mut app = make_app{}
     let mut off = make_spot{ name = "off", x = 10.0, y = 10.0, w = 100.0, h = 40.0 }
     off.opts.enabled = false
     add_spot{ &app, spot = off }
-    move_to{ ui = &gui, x = 60, y = 30 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 1
-    press_left{ ui = &gui }
-    release_left{ ui = &gui }
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::tab, mods = 0 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 2
+    move_to{ &ui, x = 60, y = 30 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 1
+    press_left{ &ui }
+    release_left{ &ui }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = 0 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 2
     // frame 2: a disabled widget is hovered and takes no press
     @expect(&t, get_flags{ it = app.spots[0].it } == HOVERED | ENTERED)
     // frame 2: it is no tab stop and takes no focus
-    @expect(&t, gui.focus.focused == ui::NO_ID and gui.focus.stop_count == 0 and app.spots[0].clicks == 0)
+    @expect(&t, ui.focus.focused == ui::NO_ID and ui.focus.stop_count == 0 and app.spots[0].clicks == 0)
 
     // Disabled while held: it lets go.
     app.spots[0].opts.enabled = true
-    press_left{ ui = &gui }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 3
+    press_left{ &ui }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 3
     // frame 3: enabled again, it is pressed
     @expect(&t, app.spots[0].it.held)
     app.spots[0].opts.enabled = false
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 4
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 4
     // frame 4: disabled while held, it lets go
-    @expect(&t, not app.spots[0].it.held and gui.interact.active == ui::NO_ID)
+    @expect(&t, not app.spots[0].it.held and ui.interact.active == ui::NO_ID)
     // frame 4: and loses focus
-    @expect(&t, gui.focus.focused != find_id{ ui = gui, name = "off" })
-    release_left{ ui = &gui }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 5
+    @expect(&t, ui.focus.focused != find_id{ ui, name = "off" })
+    release_left{ &ui }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 5
     // a disabled widget never clicks
     @expect(&t, app.spots[0].clicks == 0 and d.unclean == 0)
 }
@@ -475,31 +475,31 @@ fn hovers_but_never_presses_a_disabled_widget { mut t: Test, mut io: Io, mut mem
 #test
 fn counts_the_hover_time_from_entering { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap }
     let mut app = make_app{}
     add_spot{ &app, spot = make_spot{ name = "A", x = 10.0, y = 10.0, w = 100.0, h = 40.0 } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 1
-    let a = find_id{ ui = gui, name = "A" }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 1
+    let a = find_id{ ui, name = "A" }
     // frame 1: the time is the first dt
-    @expect(&t, is_near{ a = ui::get_time{ ui = gui }, b = 0.125 })
-    move_to{ ui = &gui, x = 60, y = 30 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 2
+    @expect(&t, is_near{ a = ui::get_time{ ui }, b = 0.125 })
+    move_to{ &ui, x = 60, y = 30 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 2
     // frame 2: the hover began now, so its time is 0
-    @expect(&t, ui::get_hover_time{ ui = gui, id = a } == 0.0)
-    ui_test::step_frames{ &d, ui = &gui, show = show_app{ &app, _ }, count = 3 }    // 3, 4, 5
+    @expect(&t, ui::get_hover_time{ ui, id = a } == 0.0)
+    ui_test::step_frames{ &d, &ui, show = show_app{ &app, _ }, count = 3 }    // 3, 4, 5
     // frame 5: three frames of hover, five of time
-    @expect(&t, ui::get_hover_time{ ui = gui, id = a } == 0.375 and ui::get_time{ ui = gui } == 0.625)
+    @expect(&t, ui::get_hover_time{ ui, id = a } == 0.375 and ui::get_time{ ui } == 0.625)
     // frame 5: hovered, not entered
     @expect(&t, not app.spots[0].it.entered and app.spots[0].it.hovered)
-    move_to{ ui = &gui, x = 500, y = 500 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 6
+    move_to{ &ui, x = 500, y = 500 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 6
     // frame 6: not hovered, no hover time
-    @expect(&t, ui::get_hover_time{ ui = gui, id = a } == 0.0 and not app.spots[0].it.hovered)
-    move_to{ ui = &gui, x = 60, y = 30 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 7
+    @expect(&t, ui::get_hover_time{ ui, id = a } == 0.0 and not app.spots[0].it.hovered)
+    move_to{ &ui, x = 60, y = 30 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 7
     // frame 7: back over it, the hover begins again
-    @expect(&t, app.spots[0].it.entered and ui::get_hover_time{ ui = gui, id = a } == 0.0 and d.unclean == 0)
+    @expect(&t, app.spots[0].it.entered and ui::get_hover_time{ ui, id = a } == 0.0 and d.unclean == 0)
 }
 
 // ---- events
@@ -508,43 +508,43 @@ fn counts_the_hover_time_from_entering { mut t: Test, mut io: Io, mut mem: Mem }
 #test
 fn answers_whether_an_event_is_over_the_ui { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap }
     let mut app = make_app{}
     add_spot{ &app, spot = make_spot{ name = "A", x = 10.0, y = 10.0, w = 100.0, h = 40.0 } }
     // before any frame nothing takes the pointer
-    @expect(&t, not ui_test::move_pointer{ ui = &gui, x = 60, y = 30 })
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 1
+    @expect(&t, not ui_test::move_pointer{ &ui, x = 60, y = 30 })
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 1
     // after frame 1 a move over A is taken
-    @expect(&t, ui_test::move_pointer{ ui = &gui, x = 60, y = 30 })
+    @expect(&t, ui_test::move_pointer{ &ui, x = 60, y = 30 })
     // and so is the wheel there
-    @expect(&t, ui_test::turn_wheel{ ui = &gui, dx = 0.0, dy = 1.0 })
+    @expect(&t, ui_test::turn_wheel{ &ui, dx = 0.0, dy = 1.0 })
     // a move over empty space is not
-    @expect(&t, not ui_test::move_pointer{ ui = &gui, x = 500, y = 500 })
+    @expect(&t, not ui_test::move_pointer{ &ui, x = 500, y = 500 })
     // nor is a press there
-    @expect(&t, not ui_test::push_button{ ui = &gui, button = 0, down = true, clicks = 1 })
+    @expect(&t, not ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 })
     // nor its release
-    @expect(&t, not ui_test::push_button{ ui = &gui, button = 0, down = false, clicks = 1 })
+    @expect(&t, not ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 })
     // a key is not taken while nothing asked for text input
-    @expect(&t, not ui_test::tap_key{ ui = &gui, key = ui::Key::a, mods = 0 })
+    @expect(&t, not ui_test::tap_key{ &ui, key = ui::Key::a, mods = 0 })
     // a button past the fifth is ignored
-    @expect(&t, not ui_test::push_button{ ui = &gui, button = 9, down = true, clicks = 1 })
+    @expect(&t, not ui_test::push_button{ &ui, button = 9, down = true, clicks = 1 })
     // window focus is never the UI's
-    @expect(&t, not ui::push_event{ ui = &gui, event = ui::Event::focus{ gained = true } })
+    @expect(&t, not ui::push_event{ &ui, event = ui::Event::focus{ gained = true } })
 
     // A widget that holds the pointer takes every pointer event.
-    move_to{ ui = &gui, x = 60, y = 30 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 2
+    move_to{ &ui, x = 60, y = 30 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 2
     // a press over A is taken
-    @expect(&t, ui_test::push_button{ ui = &gui, button = 0, down = true, clicks = 1 })
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 3: A active
+    @expect(&t, ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 })
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 3: A active
     // while A is held a move over empty space is taken
-    @expect(&t, ui_test::move_pointer{ ui = &gui, x = 500, y = 500 })
+    @expect(&t, ui_test::move_pointer{ &ui, x = 500, y = 500 })
     // and so is the release there
-    @expect(&t, ui_test::push_button{ ui = &gui, button = 0, down = false, clicks = 1 })
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 4: let go
+    @expect(&t, ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 })
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 4: let go
     // once let go, empty space is the host's again
-    @expect(&t, not ui_test::move_pointer{ ui = &gui, x = 501, y = 500 })
+    @expect(&t, not ui_test::move_pointer{ &ui, x = 501, y = 500 })
     // the answer frames are clean
     @expect(&t, d.unclean == 0)
 }
@@ -554,61 +554,61 @@ fn answers_whether_an_event_is_over_the_ui { mut t: Test, mut io: Io, mut mem: M
 #test
 fn gives_events_to_the_next_frame { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut app = make_app{}
     add_spot{ &app, spot = make_spot{ name = "A", x = 10.0, y = 10.0, w = 100.0, h = 40.0 } }
     let info = ui::FrameInfo{ width = 800, height = 600, scale = 1.0, dt = 0.125 }
-    let a = find_id{ ui = gui, name = "A" }
-    ui::begin_frame{ ui = &gui, frame = info }                                     // 1
-    show_app{ ui = &gui, &app }
-    ui::end_frame{ ui = &gui }
-    move_to{ ui = &gui, x = 60, y = 30 }                                       // between 1 and 2
-    ui::begin_frame{ ui = &gui, frame = info }                                     // 2
-    let p = ui::get_pointer{ ui = gui }
+    let a = find_id{ ui, name = "A" }
+    ui::begin_frame{ &ui, frame = info }                                     // 1
+    show_app{ &ui, &app }
+    ui::end_frame{ &ui }
+    move_to{ &ui, x = 60, y = 30 }                                       // between 1 and 2
+    ui::begin_frame{ &ui, frame = info }                                     // 2
+    let p = ui::get_pointer{ ui }
     // frame 2: a move pushed between frames is the next frame's
     @expect(&t, p.x == 60 and p.y == 30)
-    move_to{ ui = &gui, x = 500, y = 500 }
-    press_left{ ui = &gui }
-    let p2 = ui::get_pointer{ ui = gui }
+    move_to{ &ui, x = 500, y = 500 }
+    press_left{ &ui }
+    let p2 = ui::get_pointer{ ui }
     // frame 2: a move pushed during the frame does not change it
     @expect(&t, p2.x == 60 and p2.y == 30)
-    let it2 = ui::press{ ui = &gui, id = a, opts = ui::PressOpts{ .. } }
+    let it2 = ui::press{ &ui, id = a, opts = ui::PressOpts{ .. } }
     // frame 2: a press pushed during the frame is not in it
     @expect(&t, it2.hovered and not it2.pressed)
-    show_app{ ui = &gui, &app }
-    ui::end_frame{ ui = &gui }
+    show_app{ &ui, &app }
+    ui::end_frame{ &ui }
     // frame 2: a second press of one id in a frame is allowed
-    @expect(&t, is_clean{ ui = gui })
-    ui::begin_frame{ ui = &gui, frame = info }                                     // 3
-    let p3 = ui::get_pointer{ ui = gui }
+    @expect(&t, is_clean{ ui })
+    ui::begin_frame{ &ui, frame = info }                                     // 3
+    let p3 = ui::get_pointer{ ui }
     // frame 3: what was pushed during frame 2 is frame 3's
-    @expect(&t, p3.x == 500 and gui.input.now.pressed[0] and gui.interact.hot == ui::NO_ID)
-    show_app{ ui = &gui, &app }
-    ui::end_frame{ ui = &gui }
+    @expect(&t, p3.x == 500 and ui.input.now.pressed[0] and ui.interact.hot == ui::NO_ID)
+    show_app{ &ui, &app }
+    ui::end_frame{ &ui }
     // frame 3: the press lands over empty space, as pushed
-    @expect(&t, not app.spots[0].it.pressed and is_clean{ ui = gui })
+    @expect(&t, not app.spots[0].it.pressed and is_clean{ ui })
 }
 
 // pointer_leave clears the hot id; with nothing held it is not the UI's.
 #test
 fn clears_the_hot_id_when_the_pointer_leaves { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap }
     let mut app = make_app{}
     add_spot{ &app, spot = make_spot{ name = "A", x = 10.0, y = 10.0, w = 100.0, h = 40.0 } }
-    move_to{ ui = &gui, x = 60, y = 30 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 1
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 2
+    move_to{ &ui, x = 60, y = 30 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 1
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 2
     // frame 2: hovered, and the UI wants the pointer
     @expect(&t, app.spots[0].it.hovered and d.requests.wants_pointer)
     // a leave with nothing held is not the UI's
-    @expect(&t, not ui_test::leave_window{ ui = &gui })
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 3
+    @expect(&t, not ui_test::leave_window{ &ui })
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 3
     // frame 3: the leave cleared the hot id
-    @expect(&t, not app.spots[0].it.hovered and gui.interact.hot == ui::NO_ID and not d.requests.wants_pointer)
-    move_to{ ui = &gui, x = 60, y = 30 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 4
+    @expect(&t, not app.spots[0].it.hovered and ui.interact.hot == ui::NO_ID and not d.requests.wants_pointer)
+    move_to{ &ui, x = 60, y = 30 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 4
     // frame 4: back in, the hover begins again
     @expect(&t, app.spots[0].it.entered and d.unclean == 0)
 }
@@ -617,37 +617,37 @@ fn clears_the_hot_id_when_the_pointer_leaves { mut t: Test, mut io: Io, mut mem:
 #test
 fn drops_and_counts_input_past_a_full_frame { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap }
     let mut app = make_app{}
-    for _ in 0..65 { _ = ui::push_event{ ui = &gui, event = ui::Event::key{ key = ui::Key::a, down = true, repeat = false, mods = 0 } } }
+    for _ in 0..65 { _ = ui::push_event{ &ui, event = ui::Event::key{ key = ui::Key::a, down = true, repeat = false, mods = 0 } } }
     // 1280 bytes in events of 32: the first 1024 fit, the last eight events do not.
     let mut big: [256]u8
-    for _ in 0..5 { _ = ui_test::type_text{ ui = &gui, text = big[..] } }
-    ui::begin_frame{ ui = &gui, frame = d.info }                                   // 1
-    let keys = ui::get_keys{ ui = gui }
+    for _ in 0..5 { _ = ui_test::type_text{ &ui, text = big[..] } }
+    ui::begin_frame{ &ui, frame = d.info }                                   // 1
+    let keys = ui::get_keys{ ui }
     // frame 1: a frame holds 64 key strokes
     @expect(&t, keys.len == 64)
-    let typed = ui::take_typed{ ui = &gui }
+    let typed = ui::take_typed{ &ui }
     // frame 1: typed text is kept up to 1024 bytes, in whole events
     @expect(&t, typed.len == 1024)
-    ui::end_frame{ ui = &gui }
+    ui::end_frame{ &ui }
     // frame 1: the stroke and the eight text events that did not fit are counted
-    @expect(&t, gui.stats.dropped == 9 and ui::has_problem{ ui = gui, kind = ui::ProblemKind::events_full })
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 2
+    @expect(&t, ui.stats.dropped == 9 and ui::has_problem{ ui, kind = ui::ProblemKind::events_full })
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 2
     // frame 2: clean and empty again
-    @expect(&t, d.unclean == 0 and ui::get_keys{ ui = gui }.len == 0)
+    @expect(&t, d.unclean == 0 and ui::get_keys{ ui }.len == 0)
 
     // A paste bigger than a frame takes is dropped whole, not cut.
     let huge = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 65537 }
-    _ = ui::push_event{ ui = &gui, event = ui::Event::paste{ text = huge[..] } }
-    _ = ui::push_event{ ui = &gui, event = ui::Event::paste{ text = "ok" } }
-    ui::begin_frame{ ui = &gui, frame = d.info }                                   // 3
+    _ = ui::push_event{ &ui, event = ui::Event::paste{ text = huge[..] } }
+    _ = ui::push_event{ &ui, event = ui::Event::paste{ text = "ok" } }
+    ui::begin_frame{ &ui, frame = d.info }                                   // 3
     // frame 3: only the paste that fits arrives, and only once
-    @expect(&t, slice::eq_bytes{ a = ui::take_paste{ ui = &gui }, b = "ok" } and ui::take_paste{ ui = &gui }.len == 0)
-    ui::end_frame{ ui = &gui }
+    @expect(&t, slice::eq_bytes{ a = ui::take_paste{ &ui }, b = "ok" } and ui::take_paste{ &ui }.len == 0)
+    ui::end_frame{ &ui }
     // frame 3: the big paste is counted
-    @expect(&t, gui.stats.dropped == 1 and ui::has_problem{ ui = gui, kind = ui::ProblemKind::events_full })
+    @expect(&t, ui.stats.dropped == 1 and ui::has_problem{ ui, kind = ui::ProblemKind::events_full })
 }
 
 // The strokes a frame leaves are the next frame's shortcuts: taken once, by exact modifiers, not
@@ -656,72 +656,72 @@ fn drops_and_counts_input_past_a_full_frame { mut t: Test, mut io: Io, mut mem: 
 #test
 fn leaves_strokes_for_shortcuts { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap }
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::n, mods = ui::MOD_CTRL }
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::f2, mods = 0 }
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::tab, mods = 0 }
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::left, mods = 0 }
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::enter, mods = 0 }
-    ui::begin_frame{ ui = &gui, frame = d.info }                                   // 1: the keys' frame
-    let none_yet = not ui::has_shortcuts{ ui = gui } and not ui::take_shortcut{ ui = &gui, shortcut = ui::Shortcut{ key = ui::Key::n, mods = ui::MOD_CTRL } }
-    _ = ui::take_key{ ui = &gui, key = ui::Key::enter, mods = 0 }                 // a widget takes Enter
-    ui::end_frame{ ui = &gui }
-    let r1 = ui::take_requests{ ui = &gui }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::n, mods = ui::MOD_CTRL }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::f2, mods = 0 }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = 0 }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::left, mods = 0 }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::enter, mods = 0 }
+    ui::begin_frame{ &ui, frame = d.info }                                   // 1: the keys' frame
+    let none_yet = not ui::has_shortcuts{ ui } and not ui::take_shortcut{ &ui, shortcut = ui::Shortcut{ key = ui::Key::n, mods = ui::MOD_CTRL } }
+    _ = ui::take_key{ &ui, key = ui::Key::enter, mods = 0 }                 // a widget takes Enter
+    ui::end_frame{ &ui }
+    let r1 = ui::take_requests{ &ui }
     // shortcuts: none in the keys' frame, which asks for the next at once
     @expect(&t, none_yet and ui_check::has_wake{ requests = r1, want = 0.0 })
-    ui::begin_frame{ ui = &gui, frame = d.info }                                   // 2
-    let plain_n = ui::take_shortcut{ ui = &gui, shortcut = ui::Shortcut{ key = ui::Key::n, mods = 0 } }
-    let ctrl_n = ui::take_shortcut{ ui = &gui, shortcut = ui::Shortcut{ key = ui::Key::n, mods = ui::MOD_CTRL } }
-    let again = ui::take_shortcut{ ui = &gui, shortcut = ui::Shortcut{ key = ui::Key::n, mods = ui::MOD_CTRL } }
-    let f2 = ui::take_shortcut{ ui = &gui, shortcut = ui::Shortcut{ key = ui::Key::f2, .. } }
-    let tab = ui::take_shortcut{ ui = &gui, shortcut = ui::Shortcut{ key = ui::Key::tab, .. } }
-    let left = ui::take_shortcut{ ui = &gui, shortcut = ui::Shortcut{ key = ui::Key::left, .. } }
-    let enter = ui::take_shortcut{ ui = &gui, shortcut = ui::Shortcut{ key = ui::Key::enter, .. } }
-    let nothing = ui::take_shortcut{ ui = &gui, shortcut = ui::Shortcut{ .. } }
-    ui::end_frame{ ui = &gui }
+    ui::begin_frame{ &ui, frame = d.info }                                   // 2
+    let plain_n = ui::take_shortcut{ &ui, shortcut = ui::Shortcut{ key = ui::Key::n, mods = 0 } }
+    let ctrl_n = ui::take_shortcut{ &ui, shortcut = ui::Shortcut{ key = ui::Key::n, mods = ui::MOD_CTRL } }
+    let again = ui::take_shortcut{ &ui, shortcut = ui::Shortcut{ key = ui::Key::n, mods = ui::MOD_CTRL } }
+    let f2 = ui::take_shortcut{ &ui, shortcut = ui::Shortcut{ key = ui::Key::f2, .. } }
+    let tab = ui::take_shortcut{ &ui, shortcut = ui::Shortcut{ key = ui::Key::tab, .. } }
+    let left = ui::take_shortcut{ &ui, shortcut = ui::Shortcut{ key = ui::Key::left, .. } }
+    let enter = ui::take_shortcut{ &ui, shortcut = ui::Shortcut{ key = ui::Key::enter, .. } }
+    let nothing = ui::take_shortcut{ &ui, shortcut = ui::Shortcut{ .. } }
+    ui::end_frame{ &ui }
     // shortcuts: the next frame has Ctrl+N (by its exact modifiers, once) and F2; not Tab, a plain arrow, a taken Enter, nor Key::none
     @expect(&t, not plain_n and ctrl_n and not again and f2 and not tab and not left and not enter and not nothing)
-    let r2 = ui::take_requests{ ui = &gui }
-    ui::begin_frame{ ui = &gui, frame = d.info }                                   // 3
-    let gone = not ui::has_shortcuts{ ui = gui }
-    ui::end_frame{ ui = &gui }
+    let r2 = ui::take_requests{ &ui }
+    ui::begin_frame{ &ui, frame = d.info }                                   // 3
+    let gone = not ui::has_shortcuts{ ui }
+    ui::end_frame{ &ui }
     // shortcuts: a frame later they are gone, and nothing more is asked for
     @expect(&t, r2.wake == null and gone)
 
     // Alt alone: down with only Alt held, up with nothing between.
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::alt, mods = 0 }
-    ui::begin_frame{ ui = &gui, frame = d.info }                                   // 4
-    let ks = ui::get_keys{ ui = gui }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::alt, mods = 0 }
+    ui::begin_frame{ &ui, frame = d.info }                                   // 4
+    let ks = ui::get_keys{ ui }
     let alone = ks.len == 1 and ks[0].key == ui::Key::alt and ks[0].mods == 0
-    ui::end_frame{ ui = &gui }
-    _ = ui::push_event{ ui = &gui, event = ui::Event::key{ key = ui::Key::none, down = true, repeat = false, mods = ui::MOD_ALT } }
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::f, mods = ui::MOD_ALT }
-    _ = ui::push_event{ ui = &gui, event = ui::Event::key{ key = ui::Key::none, down = false, repeat = false, mods = 0 } }
-    _ = ui::push_event{ ui = &gui, event = ui::Event::key{ key = ui::Key::none, down = true, repeat = false, mods = ui::MOD_ALT | ui::MOD_CTRL } }
-    _ = ui::push_event{ ui = &gui, event = ui::Event::key{ key = ui::Key::none, down = false, repeat = false, mods = 0 } }
-    _ = ui::push_event{ ui = &gui, event = ui::Event::key{ key = ui::Key::none, down = true, repeat = false, mods = ui::MOD_ALT } }
-    _ = ui_test::push_button{ ui = &gui, button = 0, down = true, clicks = 1 }
-    _ = ui::push_event{ ui = &gui, event = ui::Event::key{ key = ui::Key::none, down = false, repeat = false, mods = 0 } }
-    _ = ui_test::push_button{ ui = &gui, button = 0, down = false, clicks = 1 }
-    ui::begin_frame{ ui = &gui, frame = d.info }                                   // 5
-    let ks5 = ui::get_keys{ ui = gui }
+    ui::end_frame{ &ui }
+    _ = ui::push_event{ &ui, event = ui::Event::key{ key = ui::Key::none, down = true, repeat = false, mods = ui::MOD_ALT } }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::f, mods = ui::MOD_ALT }
+    _ = ui::push_event{ &ui, event = ui::Event::key{ key = ui::Key::none, down = false, repeat = false, mods = 0 } }
+    _ = ui::push_event{ &ui, event = ui::Event::key{ key = ui::Key::none, down = true, repeat = false, mods = ui::MOD_ALT | ui::MOD_CTRL } }
+    _ = ui::push_event{ &ui, event = ui::Event::key{ key = ui::Key::none, down = false, repeat = false, mods = 0 } }
+    _ = ui::push_event{ &ui, event = ui::Event::key{ key = ui::Key::none, down = true, repeat = false, mods = ui::MOD_ALT } }
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
+    _ = ui::push_event{ &ui, event = ui::Event::key{ key = ui::Key::none, down = false, repeat = false, mods = 0 } }
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    ui::begin_frame{ &ui, frame = d.info }                                   // 5
+    let ks5 = ui::get_keys{ ui }
     let not_alone = ks5.len == 1 and ks5[0].key == ui::Key::f and ks5[0].mods == ui::MOD_ALT
-    ui::end_frame{ ui = &gui }
+    ui::end_frame{ &ui }
     // Alt alone is a Key::alt stroke; Alt with a key, with Ctrl (AltGr) or with a click between is not
     @expect(&t, alone and not_alone)
 
     // How a shortcut is written.
-    ui::begin_frame{ ui = &gui, frame = d.info }
-    ui::write_fmt{ ui = &gui, text = @fmt("{}|{}|{}|{}|{}", ui::write_shortcut{ shortcut = ui::Shortcut{ key = ui::Key::n, mods = ui::MOD_CTRL | ui::MOD_SHIFT }, _ },
+    ui::begin_frame{ &ui, frame = d.info }
+    ui::write_fmt{ &ui, text = @fmt("{}|{}|{}|{}|{}", ui::write_shortcut{ shortcut = ui::Shortcut{ key = ui::Key::n, mods = ui::MOD_CTRL | ui::MOD_SHIFT }, _ },
         ui::write_shortcut{ shortcut = ui::Shortcut{ key = ui::Key::f2, .. }, _ }, ui::write_shortcut{ shortcut = ui::Shortcut{ key = ui::Key::equals, mods = ui::MOD_CTRL }, _ },
         ui::write_shortcut{ shortcut = ui::Shortcut{ key = ui::Key::up, mods = ui::MOD_ALT }, _ }, ui::write_shortcut{ shortcut = ui::Shortcut{ key = ui::Key::delete, .. }, _ }) }
-    let written = ui::take_text{ ui = &gui }
-    ui::end_frame{ ui = &gui }
+    let written = ui::take_text{ &ui }
+    ui::end_frame{ &ui }
     // shortcuts are written Ctrl+Shift+N, F2, Ctrl+=, Alt+Up, Del
     @expect(&t, slice::eq_bytes{ a = written, b = "Ctrl+Shift+N|F2|Ctrl+=|Alt+Up|Del" })
     // shortcuts: the frames are clean
-    @expect(&t, is_clean{ ui = gui })
+    @expect(&t, is_clean{ ui })
 }
 
 // ask_wake: a frame's soonest ask is its Requests.wake; a NaN is ignored, a negative time is 0,
@@ -729,117 +729,117 @@ fn leaves_strokes_for_shortcuts { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
 #test
 fn asks_to_be_woken_at_the_soonest_time { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap }
-    ui::begin_frame{ ui = &gui, frame = d.info }
-    ui::ask_wake{ ui = &gui, after = 0.5 }
-    ui::ask_wake{ ui = &gui, after = 0.25 }
-    ui::ask_wake{ ui = &gui, after = 0.75 }
-    ui::ask_wake{ ui = &gui, after = 0.0 / 0.0 }
-    ui::end_frame{ ui = &gui }
-    let r1 = ui::take_requests{ ui = &gui }
+    ui::begin_frame{ &ui, frame = d.info }
+    ui::ask_wake{ &ui, after = 0.5 }
+    ui::ask_wake{ &ui, after = 0.25 }
+    ui::ask_wake{ &ui, after = 0.75 }
+    ui::ask_wake{ &ui, after = 0.0 / 0.0 }
+    ui::end_frame{ &ui }
+    let r1 = ui::take_requests{ &ui }
     // wake: the soonest of 0.5, 0.25, 0.75 and a NaN
     @expect(&t, ui_check::has_wake{ requests = r1, want = 0.25 } and not r1.animating)
-    ui::begin_frame{ ui = &gui, frame = d.info }
-    ui::ask_wake{ ui = &gui, after = -3.0 }
-    ui::end_frame{ ui = &gui }
-    let r2 = ui::take_requests{ ui = &gui }
+    ui::begin_frame{ &ui, frame = d.info }
+    ui::ask_wake{ &ui, after = -3.0 }
+    ui::end_frame{ &ui }
+    let r2 = ui::take_requests{ &ui }
     // wake: a time before now is now
     @expect(&t, ui_check::has_wake{ requests = r2, want = 0.0 })
-    ui::begin_frame{ ui = &gui, frame = d.info }
-    ui::end_frame{ ui = &gui }
-    let r3 = ui::take_requests{ ui = &gui }
+    ui::begin_frame{ &ui, frame = d.info }
+    ui::end_frame{ &ui }
+    let r3 = ui::take_requests{ &ui }
     // wake: a frame that asks for none has none
-    @expect(&t, r3.wake == null and is_clean{ ui = gui })
+    @expect(&t, r3.wake == null and is_clean{ ui })
 }
 
 // take_key consumes a stroke so later code does not see it; get_keys and take_key_at walk them.
 #test
 fn takes_keys_so_later_code_does_not_see_them { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap }
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::enter, mods = 0 }
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::enter, mods = ui::MOD_SHIFT }
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::left, mods = 0 }
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::enter, mods = 0 }
-    ui::begin_frame{ ui = &gui, frame = d.info }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::enter, mods = 0 }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::enter, mods = ui::MOD_SHIFT }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::left, mods = 0 }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::enter, mods = 0 }
+    ui::begin_frame{ &ui, frame = d.info }
     // four strokes: releases are not strokes
-    @expect(&t, ui::get_keys{ ui = gui }.len == 4)
+    @expect(&t, ui::get_keys{ ui }.len == 4)
     // the first plain Enter is taken
-    @expect(&t, ui::take_key{ ui = &gui, key = ui::Key::enter, mods = 0 })
+    @expect(&t, ui::take_key{ &ui, key = ui::Key::enter, mods = 0 })
     // and the second
-    @expect(&t, ui::take_key{ ui = &gui, key = ui::Key::enter, mods = 0 })
+    @expect(&t, ui::take_key{ &ui, key = ui::Key::enter, mods = 0 })
     // later code sees no plain Enter
-    @expect(&t, not ui::take_key{ ui = &gui, key = ui::Key::enter, mods = 0 })
-    let left = ui::get_keys{ ui = gui }
+    @expect(&t, not ui::take_key{ &ui, key = ui::Key::enter, mods = 0 })
+    let left = ui::get_keys{ ui }
     // Shift+Enter and Left are left, in order
     @expect(&t, left.len == 2 and left[0].key == ui::Key::enter and left[0].mods == ui::MOD_SHIFT and left[1].key == ui::Key::left)
-    ui::take_key_at{ ui = &gui, index = 0 }
-    ui::take_key_at{ ui = &gui, index = 5 }
+    ui::take_key_at{ &ui, index = 0 }
+    ui::take_key_at{ &ui, index = 5 }
     // take_key_at takes one stroke, and one past the end nothing
-    @expect(&t, ui::get_keys{ ui = gui }.len == 1 and ui::get_keys{ ui = gui }[0].key == ui::Key::left)
-    ui::end_frame{ ui = &gui }
+    @expect(&t, ui::get_keys{ ui }.len == 1 and ui::get_keys{ ui }[0].key == ui::Key::left)
+    ui::end_frame{ &ui }
     // the key frame is clean
-    @expect(&t, is_clean{ ui = gui })
+    @expect(&t, is_clean{ ui })
 
     // Typed text and strokes keep their order: each stroke knows the text pushed before it.
-    _ = ui_test::type_text{ ui = &gui, text = "ab" }
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::backspace, mods = 0 }
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::left, mods = 0 }
-    _ = ui_test::type_text{ ui = &gui, text = "c" }
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::enter, mods = 0 }
-    _ = ui_test::type_text{ ui = &gui, text = "de" }
-    ui::begin_frame{ ui = &gui, frame = d.info }
-    let ks = ui::get_keys{ ui = gui }
+    _ = ui_test::type_text{ &ui, text = "ab" }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::backspace, mods = 0 }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::left, mods = 0 }
+    _ = ui_test::type_text{ &ui, text = "c" }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::enter, mods = 0 }
+    _ = ui_test::type_text{ &ui, text = "de" }
+    ui::begin_frame{ &ui, frame = d.info }
+    let ks = ui::get_keys{ ui }
     // typed order: a stroke counts the typed bytes pushed before it (2, 2, 3)
     @expect(&t, ks.len == 3 and ks[0].typed == 2 and ks[1].typed == 2 and ks[2].typed == 3)
     let k0 = ks[0]
     let k1 = ks[1]
     let k2 = ks[2]
-    let first = ui::take_typed_before{ ui = &gui, key = k0 }
-    let none = ui::take_typed_before{ ui = &gui, key = k1 }
-    let third = ui::take_typed_before{ ui = &gui, key = k2 }
-    let again = ui::take_typed_before{ ui = &gui, key = k0 }
-    let rest = ui::take_typed{ ui = &gui }
+    let first = ui::take_typed_before{ &ui, key = k0 }
+    let none = ui::take_typed_before{ &ui, key = k1 }
+    let third = ui::take_typed_before{ &ui, key = k2 }
+    let again = ui::take_typed_before{ &ui, key = k0 }
+    let rest = ui::take_typed{ &ui }
     // typed order: the text before each stroke once, in order, and the rest after the last
     @expect(&t, slice::eq_bytes{ a = first, b = "ab" } and none.len == 0 and slice::eq_bytes{ a = third, b = "c" } and again.len == 0 and slice::eq_bytes{ a = rest, b = "de" })
     // typed order: nothing is left once the rest is taken
-    @expect(&t, ui::take_typed{ ui = &gui }.len == 0)
-    ui::end_frame{ ui = &gui }
+    @expect(&t, ui::take_typed{ &ui }.len == 0)
+    ui::end_frame{ &ui }
     // typed order: the frame is clean
-    @expect(&t, is_clean{ ui = gui })
+    @expect(&t, is_clean{ ui })
 }
 
 // The wheel goes to a widget only while the pointer is over it or what is inside it, once.
 #test
 fn gives_the_wheel_to_the_widget_under_the_pointer { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap }
     let mut app = make_app{}
     app.holder = "list"
     add_spot{ &app, spot = make_spot{ name = "row", x = 10.0, y = 10.0, w = 100.0, h = 40.0 } }
     add_spot{ &app, spot = make_spot{ name = "other", x = 300.0, y = 10.0, w = 100.0, h = 40.0 } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 1
-    move_to{ ui = &gui, x = 60, y = 30 }
-    _ = ui_test::turn_wheel{ ui = &gui, dx = 0.5, dy = 2.0 }
-    _ = ui_test::turn_wheel{ ui = &gui, dx = 0.0, dy = 1.0 }
-    ui::begin_frame{ ui = &gui, frame = d.info }                                   // 2
-    let other = find_id{ ui = gui, name = "other" }
-    let list = find_id{ ui = gui, name = "list" }
-    let row = find_id{ ui = gui, name = "row" }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 1
+    move_to{ &ui, x = 60, y = 30 }
+    _ = ui_test::turn_wheel{ &ui, dx = 0.5, dy = 2.0 }
+    _ = ui_test::turn_wheel{ &ui, dx = 0.0, dy = 1.0 }
+    ui::begin_frame{ &ui, frame = d.info }                                   // 2
+    let other = find_id{ ui, name = "other" }
+    let list = find_id{ ui, name = "list" }
+    let row = find_id{ ui, name = "row" }
     // a widget away from the pointer gets no wheel
-    @expect(&t, ui::take_wheel{ ui = &gui, id = other } == 0.0)
+    @expect(&t, ui::take_wheel{ &ui, id = other } == 0.0)
     // the element around the row under the pointer gets the frame's whole wheel
-    @expect(&t, ui::take_wheel{ ui = &gui, id = list } == 3.0)
+    @expect(&t, ui::take_wheel{ &ui, id = list } == 3.0)
     // once taken, nobody else gets it
-    @expect(&t, ui::take_wheel{ ui = &gui, id = row } == 0.0)
+    @expect(&t, ui::take_wheel{ &ui, id = row } == 0.0)
     // the horizontal wheel is taken on its own
-    @expect(&t, ui::take_wheel_x{ ui = &gui, id = row } == 0.5)
-    ui::end_frame{ ui = &gui }
+    @expect(&t, ui::take_wheel_x{ &ui, id = row } == 0.5)
+    ui::end_frame{ &ui }
     // the wheel frame is clean
-    @expect(&t, is_clean{ ui = gui })
+    @expect(&t, is_clean{ ui })
 }
 
 // ---- focus
@@ -860,74 +860,74 @@ fn add_focus_spots { mut app: App } {
 #test
 fn walks_tab_stops_in_recording_order { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap }
     let mut app = make_app{}
     add_focus_spots{ &app }
-    let a = find_id{ ui = gui, name = "A" }
-    let b = find_id{ ui = gui, name = "B" }
-    let c = find_id{ ui = gui, name = "C" }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 1
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::tab, mods = 0 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 2
+    let a = find_id{ ui, name = "A" }
+    let b = find_id{ ui, name = "B" }
+    let c = find_id{ ui, name = "C" }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 1
+    _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = 0 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 2
     // frame 2: Tab focuses the first stop at the end of the frame, after A was recorded
-    @expect(&t, ui::is_focused{ ui = gui, id = a } and not app.spots[0].it.focused)
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 3
+    @expect(&t, ui::is_focused{ ui, id = a } and not app.spots[0].it.focused)
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 3
     // frame 3: A's Interaction says focused
     @expect(&t, app.spots[0].it.focused)
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::tab, mods = 0 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 4
+    _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = 0 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 4
     // frame 4: Tab skips the unfocusable and goes to B
-    @expect(&t, ui::is_focused{ ui = gui, id = b })
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::tab, mods = 0 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 5
+    @expect(&t, ui::is_focused{ ui, id = b })
+    _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = 0 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 5
     // frame 5: Tab skips the disabled and goes to C
-    @expect(&t, ui::is_focused{ ui = gui, id = c })
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::tab, mods = 0 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 6
+    @expect(&t, ui::is_focused{ ui, id = c })
+    _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = 0 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 6
     // frame 6: Tab wraps to A
-    @expect(&t, ui::is_focused{ ui = gui, id = a })
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::tab, mods = ui::MOD_SHIFT }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 7
+    @expect(&t, ui::is_focused{ ui, id = a })
+    _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = ui::MOD_SHIFT }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 7
     // frame 7: Shift+Tab wraps back to C
-    @expect(&t, ui::is_focused{ ui = gui, id = c })
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::tab, mods = ui::MOD_SHIFT }
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::tab, mods = ui::MOD_SHIFT }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 8
+    @expect(&t, ui::is_focused{ ui, id = c })
+    _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = ui::MOD_SHIFT }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = ui::MOD_SHIFT }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 8
     // frame 8: two Shift+Tabs in one frame step twice
-    @expect(&t, ui::is_focused{ ui = gui, id = a })
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::tab, mods = ui::MOD_CTRL }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 9
+    @expect(&t, ui::is_focused{ ui, id = a })
+    _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = ui::MOD_CTRL }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 9
     // frame 9: Ctrl+Tab does not move focus
-    @expect(&t, ui::is_focused{ ui = gui, id = a })
+    @expect(&t, ui::is_focused{ ui, id = a })
 
     // A Tab a widget takes does not move focus.
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::tab, mods = 0 }
-    ui::begin_frame{ ui = &gui, frame = d.info }                                   // 10
-    show_app{ ui = &gui, &app }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = 0 }
+    ui::begin_frame{ &ui, frame = d.info }                                   // 10
+    show_app{ &ui, &app }
     // frame 10: a widget takes the Tab
-    @expect(&t, ui::take_key{ ui = &gui, key = ui::Key::tab, mods = 0 })
-    ui::end_frame{ ui = &gui }
+    @expect(&t, ui::take_key{ &ui, key = ui::Key::tab, mods = 0 })
+    ui::end_frame{ &ui }
     // frame 10: a taken Tab leaves focus where it was
-    @expect(&t, ui::is_focused{ ui = gui, id = a } and is_clean{ ui = gui } and d.unclean == 0)
+    @expect(&t, ui::is_focused{ ui, id = a } and is_clean{ ui } and d.unclean == 0)
 }
 
 // Tab with no focusable widget does nothing and records nothing.
 #test
 fn tabs_through_nothing_without_stops { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap }
     let mut app = make_app{}
     let mut plain = make_spot{ name = "plain", x = 10.0, y = 10.0, w = 100.0, h = 40.0 }
     plain.opts.focusable = false
     add_spot{ &app, spot = plain }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 1
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::tab, mods = 0 }
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::tab, mods = ui::MOD_SHIFT }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 2
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 1
+    _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = 0 }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = ui::MOD_SHIFT }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 2
     // frame 2: Tab and Shift+Tab with no stops leave nothing focused
-    @expect(&t, gui.focus.focused == ui::NO_ID and d.unclean == 0)
+    @expect(&t, ui.focus.focused == ui::NO_ID and d.unclean == 0)
 }
 
 // An arrow key with no modifier follows the focused widget's link, to an id that is a stop of
@@ -935,44 +935,44 @@ fn tabs_through_nothing_without_stops { mut t: Test, mut io: Io, mut mem: Mem } 
 #test
 fn follows_a_links_arrow_keys { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap }
     let mut app = make_app{}
-    let a = find_id{ ui = gui, name = "A" }
-    let b = find_id{ ui = gui, name = "B" }
-    let ghost = find_id{ ui = gui, name = "ghost" }
+    let a = find_id{ ui, name = "A" }
+    let b = find_id{ ui, name = "B" }
+    let ghost = find_id{ ui, name = "ghost" }
     let mut sa = make_spot{ name = "A", x = 10.0, y = 10.0, w = 100.0, h = 40.0 }
     sa.links = ui::Links{ down = b, right = ghost, .. }
     let mut sb = make_spot{ name = "B", x = 10.0, y = 60.0, w = 100.0, h = 40.0 }
     sb.links = ui::Links{ up = a, .. }
     add_spot{ &app, spot = sa }
     add_spot{ &app, spot = sb }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 1
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::down, mods = 0 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 2
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 1
+    _ = ui_test::tap_key{ &ui, key = ui::Key::down, mods = 0 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 2
     // frame 2: an arrow with nothing focused does nothing
-    @expect(&t, gui.focus.focused == ui::NO_ID)
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::tab, mods = 0 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 3
+    @expect(&t, ui.focus.focused == ui::NO_ID)
+    _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = 0 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 3
     // frame 3: Tab focuses A
-    @expect(&t, ui::is_focused{ ui = gui, id = a })
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::down, mods = 0 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 4
+    @expect(&t, ui::is_focused{ ui, id = a })
+    _ = ui_test::tap_key{ &ui, key = ui::Key::down, mods = 0 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 4
     // frame 4: Down follows A's link to B
-    @expect(&t, ui::is_focused{ ui = gui, id = b })
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::down, mods = 0 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 5
+    @expect(&t, ui::is_focused{ ui, id = b })
+    _ = ui_test::tap_key{ &ui, key = ui::Key::down, mods = 0 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 5
     // frame 5: B has no Down link: focus stays
-    @expect(&t, ui::is_focused{ ui = gui, id = b })
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::up, mods = ui::MOD_SHIFT }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 6
+    @expect(&t, ui::is_focused{ ui, id = b })
+    _ = ui_test::tap_key{ &ui, key = ui::Key::up, mods = ui::MOD_SHIFT }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 6
     // frame 6: Shift+Up is not a link key
-    @expect(&t, ui::is_focused{ ui = gui, id = b })
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::up, mods = 0 }
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::right, mods = 0 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 7
+    @expect(&t, ui::is_focused{ ui, id = b })
+    _ = ui_test::tap_key{ &ui, key = ui::Key::up, mods = 0 }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::right, mods = 0 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 7
     // frame 7: Up goes back to A, and Right's link to an absent id is not followed
-    @expect(&t, ui::is_focused{ ui = gui, id = a })
+    @expect(&t, ui::is_focused{ ui, id = a })
     // the link frames are clean
     @expect(&t, d.unclean == 0)
 }
@@ -982,7 +982,7 @@ fn follows_a_links_arrow_keys { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
 #test
 fn focuses_on_hover { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap }
     let mut app = make_app{}
     let mut sa = make_spot{ name = "A", x = 10.0, y = 10.0, w = 100.0, h = 40.0 }
@@ -991,27 +991,27 @@ fn focuses_on_hover { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     sb.opts.focus_on_hover = true
     add_spot{ &app, spot = sa }
     add_spot{ &app, spot = sb }
-    let a = find_id{ ui = gui, name = "A" }
-    let b = find_id{ ui = gui, name = "B" }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 1
-    move_to{ ui = &gui, x = 60, y = 30 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 2
+    let a = find_id{ ui, name = "A" }
+    let b = find_id{ ui, name = "B" }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 1
+    move_to{ &ui, x = 60, y = 30 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 2
     // frame 2: the hover over A focuses it in the same frame
     @expect(&t, get_flags{ it = app.spots[0].it } == HOVERED | ENTERED | FOCUSED)
-    move_to{ ui = &gui, x = 60, y = 80 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 3
+    move_to{ &ui, x = 60, y = 80 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 3
     // frame 3: the hover moves focus to B (A, recorded before B took it, still saw it)
-    @expect(&t, ui::is_focused{ ui = gui, id = b } and app.spots[1].it.focused and app.spots[0].it.focused)
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 4
+    @expect(&t, ui::is_focused{ ui, id = b } and app.spots[1].it.focused and app.spots[0].it.focused)
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 4
     // frame 4: only B is focused
     @expect(&t, app.spots[1].it.focused and not app.spots[0].it.focused)
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::tab, mods = 0 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 5
+    _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = 0 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 5
     // frame 5: Tab moves focus to A at the frame's end
-    @expect(&t, ui::is_focused{ ui = gui, id = a } and app.spots[1].it.focused)
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 6
+    @expect(&t, ui::is_focused{ ui, id = a } and app.spots[1].it.focused)
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 6
     // frame 6: B under the resting pointer does not take it back
-    @expect(&t, ui::is_focused{ ui = gui, id = a } and app.spots[0].it.focused and not app.spots[1].it.focused)
+    @expect(&t, ui::is_focused{ ui, id = a } and app.spots[0].it.focused and not app.spots[1].it.focused)
     // the hover-focus frames are clean
     @expect(&t, d.unclean == 0)
 }
@@ -1022,44 +1022,44 @@ fn focuses_on_hover { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
 #test
 fn waits_two_frames_for_a_focus_target { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap }
     let mut app = make_app{}
     add_focus_spots{ &app }
-    let b = find_id{ ui = gui, name = "B" }
+    let b = find_id{ ui, name = "B" }
     app.spots[2].shown = false
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 1
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 1
     // Asked between frames 1 and 2; B appears in frame 4, the second frame after the one that asked.
-    ui::set_focus{ ui = &gui, id = b }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 2
-    let waits2 = ui::is_focused{ ui = gui, id = b }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 3
-    let waits3 = ui::is_focused{ ui = gui, id = b }
+    ui::set_focus{ &ui, id = b }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 2
+    let waits2 = ui::is_focused{ ui, id = b }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 3
+    let waits3 = ui::is_focused{ ui, id = b }
     app.spots[2].shown = true
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 4
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 4
     let seen4 = app.spots[2].it.focused
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 5
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 5
     // focus wait: a set_focus on B, not recorded, waits two frames; B recorded in the second has it there and keeps it
-    @expect(&t, waits2 and waits3 and seen4 and app.spots[2].it.focused and ui::is_focused{ ui = gui, id = b })
+    @expect(&t, waits2 and waits3 and seen4 and app.spots[2].it.focused and ui::is_focused{ ui, id = b })
 
     // One frame too late: asked before frame 6, B appears in frame 9: the ask is gone by then.
-    ui::set_focus{ ui = &gui, id = ui::NO_ID }
+    ui::set_focus{ &ui, id = ui::NO_ID }
     app.spots[2].shown = false
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 6
-    ui::set_focus{ ui = &gui, id = b }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 7
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 8
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 9
-    let gone = not ui::is_focused{ ui = gui, id = b }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 6
+    ui::set_focus{ &ui, id = b }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 7
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 8
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 9
+    let gone = not ui::is_focused{ ui, id = b }
     app.spots[2].shown = true
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 10
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 10
     // focus wait: an ask whose widget does not appear within two frames after it is dropped
-    @expect(&t, gone and not app.spots[2].it.focused and gui.focus.focused == ui::NO_ID)
+    @expect(&t, gone and not app.spots[2].it.focused and ui.focus.focused == ui::NO_ID)
 
     // Asked inside a frame before a widget recorded later in it, with a modal opening between:
     // the modal does not put the ask aside, and B has the focus the next frame.
-    ui_test::step_frame{ &d, ui = &gui, show = show_ask_then_modal{ &app, b, _ } }     // 11
-    ui_test::step_frame{ &d, ui = &gui, show = show_ask_then_modal{ &app, b, _ } }     // 12
+    ui_test::step_frame{ &d, &ui, show = show_ask_then_modal{ &app, b, _ } }     // 11
+    ui_test::step_frame{ &d, &ui, show = show_ask_then_modal{ &app, b, _ } }     // 12
     // focus wait: asked before a modal opens and its widget is recorded in it, it has the focus
     @expect(&t, app.spots[2].it.focused)
     // focus wait: every frame is clean
@@ -1079,53 +1079,53 @@ fn show_ask_then_modal { mut ui: ui::Ui, mut app: App, b: ui::Id } {
 #test
 fn drops_focus_from_a_widget_not_recorded { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap }
     let mut app = make_app{}
     add_focus_spots{ &app }
-    let a = find_id{ ui = gui, name = "A" }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 1
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::tab, mods = 0 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 2
+    let a = find_id{ ui, name = "A" }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 1
+    _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = 0 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 2
     // frame 2: A focused
-    @expect(&t, ui::is_focused{ ui = gui, id = a })
+    @expect(&t, ui::is_focused{ ui, id = a })
     app.spots[0].shown = false
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 3
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 3
     // frame 3: A not recorded, so focus is dropped
-    @expect(&t, gui.focus.focused == ui::NO_ID)
+    @expect(&t, ui.focus.focused == ui::NO_ID)
     app.spots[0].shown = true
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 4
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 4
     // frame 4: back, A does not have it again
-    @expect(&t, not app.spots[0].it.focused and gui.focus.focused == ui::NO_ID)
+    @expect(&t, not app.spots[0].it.focused and ui.focus.focused == ui::NO_ID)
 
     // A press on a widget that takes no focus, and one on empty space, drop focus.
-    ui::set_focus{ ui = &gui, id = a }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 5
+    ui::set_focus{ &ui, id = a }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 5
     // frame 5: set_focus between frames focuses A
     @expect(&t, app.spots[0].it.focused)
-    move_to{ ui = &gui, x = 60, y = 80 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 6
-    press_left{ ui = &gui }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 7
+    move_to{ &ui, x = 60, y = 80 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 6
+    press_left{ &ui }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 7
     // frame 7: a press on the unfocusable widget drops focus at the frame's end
-    @expect(&t, app.spots[1].it.pressed and app.spots[0].it.focused and gui.focus.focused == ui::NO_ID)
-    release_left{ ui = &gui }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 8
-    ui::set_focus{ ui = &gui, id = a }
-    move_to{ ui = &gui, x = 500, y = 500 }
-    press_left{ ui = &gui }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 9
+    @expect(&t, app.spots[1].it.pressed and app.spots[0].it.focused and ui.focus.focused == ui::NO_ID)
+    release_left{ &ui }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 8
+    ui::set_focus{ &ui, id = a }
+    move_to{ &ui, x = 500, y = 500 }
+    press_left{ &ui }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 9
     // frame 9: a press on empty space drops focus
-    @expect(&t, gui.focus.focused == ui::NO_ID)
-    release_left{ ui = &gui }
-    move_to{ ui = &gui, x = 60, y = 230 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 10
-    press_left{ ui = &gui }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 11
+    @expect(&t, ui.focus.focused == ui::NO_ID)
+    release_left{ &ui }
+    move_to{ &ui, x = 60, y = 230 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 10
+    press_left{ &ui }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 11
     // frame 11: a press on C focuses it in that frame
-    @expect(&t, app.spots[4].it.focused and ui::is_focused{ ui = gui, id = find_id{ ui = gui, name = "C" } })
-    release_left{ ui = &gui }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 12
+    @expect(&t, app.spots[4].it.focused and ui::is_focused{ ui, id = find_id{ ui, name = "C" } })
+    release_left{ &ui }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 12
     // frame 12: C clicked and keeps focus
     @expect(&t, app.spots[4].clicks == 1 and app.spots[4].it.focused and d.unclean == 0)
 }
@@ -1147,28 +1147,28 @@ fn show_modal { mut ui: ui::Ui, mut app: App } {
 #test
 fn keeps_input_inside_a_modal { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap }
     let mut app = make_app{}
     add_focus_spots{ &app }
-    ui_test::step_frame{ &d, ui = &gui, show = show_modal{ &app, _ } }              // 1
+    ui_test::step_frame{ &d, &ui, show = show_modal{ &app, _ } }              // 1
     // with a modal up every pointer event is the UI's
-    @expect(&t, ui_test::move_pointer{ ui = &gui, x = 60, y = 30 })
+    @expect(&t, ui_test::move_pointer{ &ui, x = 60, y = 30 })
     // and every key
-    @expect(&t, ui_test::tap_key{ ui = &gui, key = ui::Key::tab, mods = 0 })
-    ui_test::step_frame{ &d, ui = &gui, show = show_modal{ &app, _ } }              // 2
+    @expect(&t, ui_test::tap_key{ &ui, key = ui::Key::tab, mods = 0 })
+    ui_test::step_frame{ &d, &ui, show = show_modal{ &app, _ } }              // 2
     // frame 2: A behind the modal is not hot
-    @expect(&t, gui.interact.hot == ui::NO_ID and not app.spots[0].it.hovered)
+    @expect(&t, ui.interact.hot == ui::NO_ID and not app.spots[0].it.hovered)
     // frame 2: Tab goes to the modal's own stop only
-    @expect(&t, ui::is_focused{ ui = gui, id = find_id{ ui = gui, name = "ok" } })
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::enter, mods = 0 }
-    ui::begin_frame{ ui = &gui, frame = d.info }                                   // 3
+    @expect(&t, ui::is_focused{ ui, id = find_id{ ui, name = "ok" } })
+    _ = ui_test::tap_key{ &ui, key = ui::Key::enter, mods = 0 }
+    ui::begin_frame{ &ui, frame = d.info }                                   // 3
     // frame 3: code behind the modal takes no key
-    @expect(&t, not ui::take_key{ ui = &gui, key = ui::Key::enter, mods = 0 } and ui::get_keys{ ui = gui }.len == 0)
-    show_modal{ ui = &gui, &app }
-    ui::end_frame{ ui = &gui }
+    @expect(&t, not ui::take_key{ &ui, key = ui::Key::enter, mods = 0 } and ui::get_keys{ ui }.len == 0)
+    show_modal{ &ui, &app }
+    ui::end_frame{ &ui }
     // the modal frames are clean
-    @expect(&t, is_clean{ ui = gui } and d.unclean == 0)
+    @expect(&t, is_clean{ ui } and d.unclean == 0)
 }
 
 // ---- state
@@ -1176,12 +1176,12 @@ fn keeps_input_inside_a_modal { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
 #test
 fn keeps_state_across_frames_and_sweeps_it { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
-    gui.config.state_ttl = 10
+    let mut ui = try make_ui{ &heap }
+    ui.config.state_ttl = 10
     let info = ui::FrameInfo{ width = 800, height = 600, scale = 1.0, dt = 0.125 }
-    let gone = find_id{ ui = gui, name = "gone" }
-    let late = find_id{ ui = gui, name = "late" }
-    let asked = find_id{ ui = gui, name = "asked" }
+    let gone = find_id{ ui, name = "gone" }
+    let late = find_id{ ui, name = "late" }
+    let asked = find_id{ ui, name = "asked" }
     let mut v: ui::Values
     v.f[0] = 1.5
     v.i[1] = -7
@@ -1191,22 +1191,22 @@ fn keeps_state_across_frames_and_sweeps_it { mut t: Test, mut io: Io, mut mem: M
     let mut gone_at_64 = true
     let mut frame: u32 = 1
     while frame <= 130 {
-        ui::begin_frame{ ui = &gui, frame = info }
+        ui::begin_frame{ &ui, frame = info }
         if frame == 1 {
             // state nobody stored is zero
-            @expect(&t, ui::load_state{ ui = &gui, id = gone }.f[0] == 0.0)
-            ui::store_state{ ui = &gui, id = gone, values = v }
-            ui::store_state{ ui = &gui, id = asked, values = v }
+            @expect(&t, ui::load_state{ &ui, id = gone }.f[0] == 0.0)
+            ui::store_state{ &ui, id = gone, values = v }
+            ui::store_state{ &ui, id = asked, values = v }
         }
-        if frame <= 20 { _ = ui::load_state{ ui = &gui, id = gone } }
-        if frame == 60 { ui::store_state{ ui = &gui, id = late, values = v } }
-        let got = ui::load_state{ ui = &gui, id = asked }
+        if frame <= 20 { _ = ui::load_state{ &ui, id = gone } }
+        if frame == 60 { ui::store_state{ &ui, id = late, values = v } }
+        let got = ui::load_state{ &ui, id = asked }
         if got.f[0] != 1.5 or got.i[1] != -7 { survived = false }
-        ui::end_frame{ ui = &gui }
-        if frame == 63 { gone_at_63 = ui::state::has_entry{ ui = gui, id = gone } }
+        ui::end_frame{ &ui }
+        if frame == 63 { gone_at_63 = ui::state::has_entry{ ui, id = gone } }
         if frame == 64 {
-            gone_at_64 = ui::state::has_entry{ ui = gui, id = gone }
-            late_at_64 = ui::state::has_entry{ ui = gui, id = late }
+            gone_at_64 = ui::state::has_entry{ ui, id = gone }
+            late_at_64 = ui::state::has_entry{ ui, id = late }
         }
         frame = frame + 1
     }
@@ -1215,105 +1215,105 @@ fn keeps_state_across_frames_and_sweeps_it { mut t: Test, mut io: Io, mut mem: M
     // state last asked for on frame 20 is there until the sweep of frame 64, which frees it
     @expect(&t, gone_at_63 and not gone_at_64)
     // state asked for on frame 60 survives the sweep of frame 64 (within the TTL) and goes at 128
-    @expect(&t, late_at_64 and not ui::state::has_entry{ ui = gui, id = late })
+    @expect(&t, late_at_64 and not ui::state::has_entry{ ui, id = late })
     // one entry is left and every frame is clean
-    @expect(&t, gui.state.count == 1 and is_clean{ ui = gui })
+    @expect(&t, ui.state.count == 1 and is_clean{ ui })
 }
 
 // keep_state pins an entry, and everything asked for inside the element it names.
 #test
 fn pins_state_with_keep_state { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
-    gui.config.state_ttl = 10
+    let mut ui = try make_ui{ &heap }
+    ui.config.state_ttl = 10
     let info = ui::FrameInfo{ width = 800, height = 600, scale = 1.0, dt = 0.125 }
-    let tab = find_id{ ui = gui, name = "tab" }
-    let node = find_id{ ui = gui, name = "node" }
-    let own = find_id{ ui = gui, name = "own" }
-    let loose = find_id{ ui = gui, name = "loose" }
+    let tab = find_id{ ui, name = "tab" }
+    let node = find_id{ ui, name = "node" }
+    let own = find_id{ ui, name = "own" }
+    let loose = find_id{ ui, name = "loose" }
     let mut v: ui::Values
     v.i[0] = 42
     let mut kept_at_128 = false
     let mut frame: u32 = 1
     while frame <= 192 {
-        ui::begin_frame{ ui = &gui, frame = info }
+        ui::begin_frame{ &ui, frame = info }
         if frame == 1 {
             // A hidden tab's content, recorded once inside the tab's element.
-            let el = ui::begin_element{ ui = &gui, id = tab, axis = ui::Axis::column, box = ui::Box{ .. } }
-            let inner = ui::begin_element{ ui = &gui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ .. } }
-            ui::store_state{ ui = &gui, id = node, values = v }
-            ui::end{ ui = &gui, scope = inner }
-            ui::end{ ui = &gui, scope = el }
-            ui::store_state{ ui = &gui, id = own, values = v }
-            ui::store_state{ ui = &gui, id = loose, values = v }
+            let el = ui::begin_element{ &ui, id = tab, axis = ui::Axis::column, box = ui::Box{ .. } }
+            let inner = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ .. } }
+            ui::store_state{ &ui, id = node, values = v }
+            ui::end{ &ui, scope = inner }
+            ui::end{ &ui, scope = el }
+            ui::store_state{ &ui, id = own, values = v }
+            ui::store_state{ &ui, id = loose, values = v }
         }
         if frame <= 130 {
-            ui::keep_state{ ui = &gui, id = tab }
-            ui::keep_state{ ui = &gui, id = own }
+            ui::keep_state{ &ui, id = tab }
+            ui::keep_state{ &ui, id = own }
         }
-        ui::end_frame{ ui = &gui }
+        ui::end_frame{ &ui }
         if frame == 128 {
-            kept_at_128 = ui::state::has_entry{ ui = gui, id = node } and ui::state::has_entry{ ui = gui, id = own }
+            kept_at_128 = ui::state::has_entry{ ui, id = node } and ui::state::has_entry{ ui, id = own }
             // frame 128: an entry nothing keeps is gone
-            @expect(&t, not ui::state::has_entry{ ui = gui, id = loose })
+            @expect(&t, not ui::state::has_entry{ ui, id = loose })
         }
         frame = frame + 1
     }
     // frame 128: the entry inside the kept element and the kept entry survive two sweeps
     @expect(&t, kept_at_128)
     // frame 192: kept last on frame 130, both are gone
-    @expect(&t, not ui::state::has_entry{ ui = gui, id = node } and not ui::state::has_entry{ ui = gui, id = own } and gui.state.count == 0)
+    @expect(&t, not ui::state::has_entry{ ui, id = node } and not ui::state::has_entry{ ui, id = own } and ui.state.count == 0)
     // the keep frames are clean
-    @expect(&t, is_clean{ ui = gui })
+    @expect(&t, is_clean{ ui })
 }
 
 // A full state table drops what does not fit, counts it and reports it; nothing panics.
 #test
 fn drops_and_reports_state_past_a_full_table { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let info = ui::FrameInfo{ width = 800, height = 600, scale = 1.0, dt = 0.125 }
     let mut v: ui::Values
     v.i[0] = 1
-    ui::begin_frame{ ui = &gui, frame = info }
+    ui::begin_frame{ &ui, frame = info }
     for k in 0..17 {
-        let s = ui::push_key{ ui = &gui, key = k }
-        let id = ui::make_id{ ui = gui, name = "row" }
-        ui::store_state{ ui = &gui, id, values = v }
-        ui::end{ ui = &gui, scope = s }
+        let s = ui::push_key{ &ui, key = k }
+        let id = ui::make_id{ ui, name = "row" }
+        ui::store_state{ &ui, id, values = v }
+        ui::end{ &ui, scope = s }
     }
-    let last = ui::push_key{ ui = &gui, key = 16 }
-    let id16 = ui::make_id{ ui = gui, name = "row" }
+    let last = ui::push_key{ &ui, key = 16 }
+    let id16 = ui::make_id{ ui, name = "row" }
     // the entry past the table's 16 is not kept
-    @expect(&t, ui::load_state{ ui = &gui, id = id16 }.i[0] == 0)
-    ui::end{ ui = &gui, scope = last }
-    ui::end_frame{ ui = &gui }
+    @expect(&t, ui::load_state{ &ui, id = id16 }.i[0] == 0)
+    ui::end{ &ui, scope = last }
+    ui::end_frame{ &ui }
     // one store dropped, counted and reported as states_full
-    @expect(&t, gui.state.count == 16 and gui.stats.dropped == 1 and ui::has_problem{ ui = gui, kind = ui::ProblemKind::states_full })
-    ui::begin_frame{ ui = &gui, frame = info }
-    ui::end_frame{ ui = &gui }
+    @expect(&t, ui.state.count == 16 and ui.stats.dropped == 1 and ui::has_problem{ ui, kind = ui::ProblemKind::states_full })
+    ui::begin_frame{ &ui, frame = info }
+    ui::end_frame{ &ui }
     // the next frame is clean
-    @expect(&t, is_clean{ ui = gui })
+    @expect(&t, is_clean{ ui })
 }
 
 // animate starts at its first target, then moves `rate` a second towards a new one, exactly to it.
 #test
 fn animates_towards_a_target_at_a_rate { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let info = ui::FrameInfo{ width = 800, height = 600, scale = 1.0, dt = 0.125 }
-    let id = find_id{ ui = gui, name = "fade" }
+    let id = find_id{ ui, name = "fade" }
     let mut values: [6]f32
     let mut animating: [6]bool
     for i in 0..6 {
-        ui::begin_frame{ ui = &gui, frame = info }
+        ui::begin_frame{ &ui, frame = info }
         let mut own: ui::Values
         own.f[0] = 9.0
-        if i == 0 { ui::store_state{ ui = &gui, id, values = own } }
+        if i == 0 { ui::store_state{ &ui, id, values = own } }
         let target: f32 = if i == 0 { 1.0 } else { 0.0 }
-        values[i] = ui::animate{ ui = &gui, id, target, rate = 2.0 }
-        ui::end_frame{ ui = &gui }
-        animating[i] = ui::take_requests{ ui = &gui }.animating
+        values[i] = ui::animate{ &ui, id, target, rate = 2.0 }
+        ui::end_frame{ &ui }
+        animating[i] = ui::take_requests{ &ui }.animating
     }
     // frame 1: a new animation is at its target
     @expect(&t, values[0] == 1.0 and not animating[0])
@@ -1321,12 +1321,12 @@ fn animates_towards_a_target_at_a_rate { mut t: Test, mut io: Io, mut mem: Mem }
     @expect(&t, values[1] == 0.75 and values[2] == 0.5 and values[3] == 0.25 and values[4] == 0.0 and values[5] == 0.0)
     // the frame asks for another while moving and not once there
     @expect(&t, animating[1] and animating[3] and not animating[4] and not animating[5])
-    ui::begin_frame{ ui = &gui, frame = info }
+    ui::begin_frame{ &ui, frame = info }
     // the widget's own state under the same id is untouched
-    @expect(&t, ui::load_state{ ui = &gui, id }.f[0] == 9.0)
-    ui::end_frame{ ui = &gui }
+    @expect(&t, ui::load_state{ &ui, id }.f[0] == 9.0)
+    ui::end_frame{ &ui }
     // the animate frames are clean
-    @expect(&t, is_clean{ ui = gui })
+    @expect(&t, is_clean{ ui })
 }
 
 // ---- requests and the fake clipboard
@@ -1362,32 +1362,32 @@ fn show_editor { mut ui: ui::Ui, mut ed: Editor } {
 #test
 fn answers_the_frames_requests { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap }
     let mut ed: Editor
     ed.copy = true
-    ui_test::step_frame{ &d, ui = &gui, show = show_editor{ &ed, _ } }             // 1
+    ui_test::step_frame{ &d, &ui, show = show_editor{ &ed, _ } }             // 1
     // frame 1: the cursor and text input requests, and the UI wants the keys
     @expect(&t, d.requests.cursor == ui::Cursor::text and d.requests.text_input and d.requests.text_rect.y == 6 and d.requests.wants_keys)
     // frame 1: the copy is on the driver's clipboard
     @expect(&t, slice::eq_bytes{ a = ui_test::get_clipboard{ d }, b = "hi" })
     // the copy is handed over once; the rest stays
-    @expect(&t, ui::take_requests{ ui = &gui }.copy.len == 0 and ui::take_requests{ ui = &gui }.text_input)
+    @expect(&t, ui::take_requests{ &ui }.copy.len == 0 and ui::take_requests{ &ui }.text_input)
     // with text input on, keys and text are the UI's
-    @expect(&t, ui_test::tap_key{ ui = &gui, key = ui::Key::a, mods = 0 } and ui_test::type_text{ ui = &gui, text = "abc" })
+    @expect(&t, ui_test::tap_key{ &ui, key = ui::Key::a, mods = 0 } and ui_test::type_text{ &ui, text = "abc" })
     ed.paste = true
-    ui_test::step_frame{ &d, ui = &gui, show = show_editor{ &ed, _ } }             // 2
+    ui_test::step_frame{ &d, &ui, show = show_editor{ &ed, _ } }             // 2
     // frame 2: the typed text arrives; the paste was only asked for
     @expect(&t, slice::eq_bytes{ a = ed.typed[..ed.typed_len], b = "abc" } and ed.pasted_len == 0)
     ui_test::set_clipboard{ &d, text = "zz" }
-    ui_test::step_frame{ &d, ui = &gui, show = show_editor{ &ed, _ } }             // 3
+    ui_test::step_frame{ &d, &ui, show = show_editor{ &ed, _ } }             // 3
     // frame 3: the driver answered frame 2's paste with its clipboard as it was then
     @expect(&t, slice::eq_bytes{ a = ed.pasted[..ed.pasted_len], b = "hi" })
-    ui_test::step_frame{ &d, ui = &gui, show = show_ui_nothing }                     // 4
+    ui_test::step_frame{ &d, &ui, show = show_ui_nothing }                     // 4
     // frame 4: a frame that asks for nothing turns the requests off
     @expect(&t, d.requests.cursor == ui::Cursor::arrow and not d.requests.text_input and not d.requests.wants_keys and not d.requests.paste)
     // and keys are the host's again
-    @expect(&t, not ui_test::tap_key{ ui = &gui, key = ui::Key::a, mods = 0 } and d.unclean == 0)
+    @expect(&t, not ui_test::tap_key{ &ui, key = ui::Key::a, mods = 0 } and d.unclean == 0)
 }
 
 fn show_ui_nothing { mut ui: ui::Ui } {}
@@ -1415,65 +1415,65 @@ fn show_rows { mut ui: ui::Ui, mut app: App } {
 #test
 fn describes_nodes_and_finds_them_by_path { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap }
     let mut app = make_app{}
     app.scope = "panel"
     add_spot{ &app, spot = make_spot{ name = "A", x = 10.0, y = 10.0, w = 100.0, h = 40.0 } }
     // before any frame there are no nodes
-    @expect(&t, ui::find_node{ ui = gui, path = "panel/A" } == null)
-    ui::begin_frame{ ui = &gui, frame = d.info }
-    show_rows{ ui = &gui, &app }
+    @expect(&t, ui::find_node{ ui, path = "panel/A" } == null)
+    ui::begin_frame{ &ui, frame = d.info }
+    show_rows{ &ui, &app }
     // while the first frame is recorded there are none yet
-    @expect(&t, ui::find_node{ ui = gui, path = "panel/A" } == null)
-    ui::end_frame{ ui = &gui }
+    @expect(&t, ui::find_node{ ui, path = "panel/A" } == null)
+    ui::end_frame{ &ui }
     // after it, four nodes
-    @expect(&t, is_clean{ ui = gui } and ui::get_node_count{ ui = gui } == 4)
-    let a = ui::find_node{ ui = gui, path = "panel/A" } ifnull ui::Node{ .. }
+    @expect(&t, is_clean{ ui } and ui::get_node_count{ ui } == 4)
+    let a = ui::find_node{ ui, path = "panel/A" } ifnull ui::Node{ .. }
     // by full path: A with its solved rectangle, role and label
     @expect(&t, a.rect.x == 10 and a.rect.y == 10 and a.rect.w == 100 and a.rect.h == 40 and a.role == ui::Role::button and slice::eq_bytes{ a = a.label, b = "A" })
-    let suffix = ui::find_node{ ui = gui, path = "A" } ifnull ui::Node{ .. }
+    let suffix = ui::find_node{ ui, path = "A" } ifnull ui::Node{ .. }
     // by a unique suffix
     @expect(&t, slice::eq_bytes{ a = suffix.path, b = "panel/A" })
     // an ambiguous suffix finds nothing
-    @expect(&t, ui::find_node{ ui = gui, path = "OK" } == null)
-    let two = ui::find_node{ ui = gui, path = "#3/OK" } ifnull ui::Node{ .. }
+    @expect(&t, ui::find_node{ ui, path = "OK" } == null)
+    let two = ui::find_node{ ui, path = "#3/OK" } ifnull ui::Node{ .. }
     // a longer suffix tells them apart, key scopes included
     @expect(&t, slice::eq_bytes{ a = two.path, b = "two/#3/OK" } and two.role == ui::Role::checkbox and two.value == 0.5 and two.flags == ui::NODE_CHECKED and two.rect.y == 40)
-    let one = ui::find_node{ ui = gui, path = "one/OK" } ifnull ui::Node{ .. }
+    let one = ui::find_node{ ui, path = "one/OK" } ifnull ui::Node{ .. }
     // the full path finds the other
     @expect(&t, one.flags == ui::NODE_DISABLED and one.rect.x == 300)
     // a suffix matches whole names only
-    @expect(&t, ui::find_node{ ui = gui, path = "K" } == null and ui::find_node{ ui = gui, path = "" } == null and ui::find_node{ ui = gui, path = "panel" } == null)
-    let lonely = ui::find_node{ ui = gui, path = "lonely" } ifnull ui::Node{ .. }
+    @expect(&t, ui::find_node{ ui, path = "K" } == null and ui::find_node{ ui, path = "" } == null and ui::find_node{ ui, path = "panel" } == null)
+    let lonely = ui::find_node{ ui, path = "lonely" } ifnull ui::Node{ .. }
     // a node with no element has an empty rectangle
     @expect(&t, slice::eq_bytes{ a = lonely.path, b = "two/#3/lonely" } and lonely.role == ui::Role::label and lonely.rect.w == 0)
 
     // The next frame's list replaces it; with config.nodes off there is none.
     app.scope = "moved"
-    ui::begin_frame{ ui = &gui, frame = d.info }
+    ui::begin_frame{ &ui, frame = d.info }
     // during the next frame the last frame's nodes are read
-    @expect(&t, ui::find_node{ ui = gui, path = "panel/A" } != null)
-    show_rows{ ui = &gui, &app }
-    ui::end_frame{ ui = &gui }
+    @expect(&t, ui::find_node{ ui, path = "panel/A" } != null)
+    show_rows{ &ui, &app }
+    ui::end_frame{ &ui }
     // after it, the new paths
-    @expect(&t, ui::find_node{ ui = gui, path = "panel/A" } == null and ui::find_node{ ui = gui, path = "moved/A" } != null)
-    gui.config.nodes = false
-    ui::begin_frame{ ui = &gui, frame = d.info }
-    show_rows{ ui = &gui, &app }
-    ui::end_frame{ ui = &gui }
+    @expect(&t, ui::find_node{ ui, path = "panel/A" } == null and ui::find_node{ ui, path = "moved/A" } != null)
+    ui.config.nodes = false
+    ui::begin_frame{ &ui, frame = d.info }
+    show_rows{ &ui, &app }
+    ui::end_frame{ &ui }
     // with config.nodes off nothing is described
-    @expect(&t, ui::get_node_count{ ui = gui } == 0 and is_clean{ ui = gui })
+    @expect(&t, ui::get_node_count{ ui } == 0 and is_clean{ ui })
 
     // A full node list drops and reports.
-    gui.config.nodes = true
-    ui::begin_frame{ ui = &gui, frame = d.info }
+    ui.config.nodes = true
+    ui::begin_frame{ &ui, frame = d.info }
     for k in 0..33 {
-        ui::describe{ ui = &gui, id = ui::make_id{ ui = gui, name = "n" }, role = ui::Role::label, label = "n", value = @as(f32, k), flags = 0 }
+        ui::describe{ &ui, id = ui::make_id{ ui, name = "n" }, role = ui::Role::label, label = "n", value = @as(f32, k), flags = 0 }
     }
-    ui::end_frame{ ui = &gui }
+    ui::end_frame{ &ui }
     // a full node list drops one and reports nodes_full
-    @expect(&t, ui::get_node_count{ ui = gui } == 32 and ui::get_node{ ui = gui, index = 31 } != null and ui::get_node{ ui = gui, index = 32 } == null and gui.stats.dropped == 1 and ui::has_problem{ ui = gui, kind = ui::ProblemKind::nodes_full })
+    @expect(&t, ui::get_node_count{ ui } == 32 and ui::get_node{ ui, index = 31 } != null and ui::get_node{ ui, index = 32 } == null and ui.stats.dropped == 1 and ui::has_problem{ ui, kind = ui::ProblemKind::nodes_full })
 }
 
 // ---- the driver
@@ -1481,7 +1481,7 @@ fn describes_nodes_and_finds_them_by_path { mut t: Test, mut io: Io, mut mem: Me
 #test
 fn drives_frames_from_a_script { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap }
     let mut app = make_app{}
     app.scope = "tasks"
@@ -1489,17 +1489,17 @@ fn drives_frames_from_a_script { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     add_spot{ &app, spot = make_spot{ name = "cover", x = 300.0, y = 10.0, w = 100.0, h = 40.0 } }
     add_spot{ &app, spot = make_spot{ name = "lid", x = 290.0, y = 0.0, w = 120.0, h = 60.0 } }
     add_spot{ &app, spot = make_spot{ name = "slider", x = 10.0, y = 100.0, w = 200.0, h = 20.0 } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 1
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 1
     // the driver clicks a node by path
-    @expect(&t, ui_test::click{ &d, ui = &gui, path = "tasks/add", show = show_app{ &app, _ } })
+    @expect(&t, ui_test::click{ &d, &ui, path = "tasks/add", show = show_app{ &app, _ } })
     // over three frames, clicked on the third
     @expect(&t, d.frames == 4 and app.spots[0].clicks == 1 and app.spots[0].clicked_on == 4)
     // a node under another region is not clicked, and no frame runs
-    @expect(&t, not ui_test::click{ &d, ui = &gui, path = "cover", show = show_app{ &app, _ } } and d.frames == 4)
+    @expect(&t, not ui_test::click{ &d, &ui, path = "cover", show = show_app{ &app, _ } } and d.frames == 4)
     // nor one that is not there
-    @expect(&t, not ui_test::click{ &d, ui = &gui, path = "nobody", show = show_app{ &app, _ } })
+    @expect(&t, not ui_test::click{ &d, &ui, path = "nobody", show = show_app{ &app, _ } })
     // the driver drags a node
-    @expect(&t, ui_test::drag{ &d, ui = &gui, path = "slider", dx = 30, dy = 0, show = show_app{ &app, _ } })
+    @expect(&t, ui_test::drag{ &d, &ui, path = "slider", dx = 30, dy = 0, show = show_app{ &app, _ } })
     let it = app.spots[3].it
     // four frames; the release frame has the whole drag
     @expect(&t, d.frames == 8 and it.clicked and it.drag_x == 30 and it.drag_y == 0)
@@ -1511,20 +1511,20 @@ fn drives_frames_from_a_script { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
 
 // The same script twice, in two Uis, gives byte-identical dumps of every frame.
 fn run_script { mut heap: arena::Arena, mut sink: ui_rec::Sink } -> ! {
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try make_driver{ &heap }
     let mut app = make_app{}
     app.scope = "s"
     add_focus_spots{ &app }
     for step in 0..12 {
-        if step == 1 { move_to{ ui = &gui, x = 60, y = 30 } }
-        if step == 3 { press_left{ ui = &gui } }
-        if step == 4 { move_to{ ui = &gui, x = 64, y = 120 } }
-        if step == 5 { release_left{ ui = &gui } }
-        if step == 6 or step == 7 { _ = ui_test::tap_key{ ui = &gui, key = ui::Key::tab, mods = 0 } }
-        if step == 9 { _ = ui_test::turn_wheel{ ui = &gui, dx = 0.0, dy = 1.0 } }
-        ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }
-        write_frame{ &sink, ui = gui, app }
+        if step == 1 { move_to{ &ui, x = 60, y = 30 } }
+        if step == 3 { press_left{ &ui } }
+        if step == 4 { move_to{ &ui, x = 64, y = 120 } }
+        if step == 5 { release_left{ &ui } }
+        if step == 6 or step == 7 { _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = 0 } }
+        if step == 9 { _ = ui_test::turn_wheel{ &ui, dx = 0.0, dy = 1.0 } }
+        ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }
+        write_frame{ &sink, ui, app }
     }
 }
 
@@ -1550,46 +1550,46 @@ fn write_frame { mut sink: ui_rec::Sink, ui: ui::Ui, app: App } {
 #test
 fn speaks_device_pixels_throughout { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap }
+    let mut ui = try make_ui{ &heap }
     let mut d = try ui_test::make_driver{ realloc = arena::alloc, &heap, width = 1200, height = 900, scale = 1.5, dt = 0.125, clipboard = 16 }
     let mut app = make_app{}
     add_spot{ &app, spot = make_spot{ name = "A", x = 10.0, y = 10.0, w = 100.0, h = 40.0 } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 1: A is recorded
-    let a = ui::find_node{ ui = gui, path = "A" } ifnull ui::Node{ .. }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 1: A is recorded
+    let a = ui::find_node{ ui, path = "A" } ifnull ui::Node{ .. }
     // at scale 1.5 a node's rectangle is device pixels
     @expect(&t, a.rect.x == 15 and a.rect.y == 15 and a.rect.w == 150 and a.rect.h == 60)
     // the spot takes the pointer on exactly its own pixels: its left and top edges, not its right and bottom
-    @expect(&t, ui_test::move_pointer{ ui = &gui, x = 164, y = 74 } and not ui_test::move_pointer{ ui = &gui, x = 165, y = 74 } and not ui_test::move_pointer{ ui = &gui, x = 164, y = 75 }
-        and ui_test::move_pointer{ ui = &gui, x = 15, y = 15 } and not ui_test::move_pointer{ ui = &gui, x = 14, y = 15 })
+    @expect(&t, ui_test::move_pointer{ &ui, x = 164, y = 74 } and not ui_test::move_pointer{ &ui, x = 165, y = 74 } and not ui_test::move_pointer{ &ui, x = 164, y = 75 }
+        and ui_test::move_pointer{ &ui, x = 15, y = 15 } and not ui_test::move_pointer{ &ui, x = 14, y = 15 })
     // 60, 30 in logical units would be over the spot; as pixels it is too, and (120, 70) is only over it as pixels.
-    move_to{ ui = &gui, x = 120, y = 70 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 2: hovered
+    move_to{ &ui, x = 120, y = 70 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 2: hovered
     // frame 2: the pixel (120, 70) is over the spot, which logical (120, 70) would not be
     @expect(&t, get_flags{ it = app.spots[0].it } == HOVERED | ENTERED)
-    let p = ui::get_pointer{ ui = gui }
+    let p = ui::get_pointer{ ui }
     // the pointer is answered as it was pushed, in pixels
     @expect(&t, p.x == 120 and p.y == 70)
-    press_left{ ui = &gui }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 3: pressed
-    move_to{ ui = &gui, x = 151, y = 61 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 4: dragged
+    press_left{ &ui }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 3: pressed
+    move_to{ &ui, x = 151, y = 61 }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 4: dragged
     // a drag is counted in pixels
     @expect(&t, app.spots[0].it.held and app.spots[0].it.drag_x == 31 and app.spots[0].it.drag_y == -9)
-    release_left{ ui = &gui }
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }                // 5: clicked
+    release_left{ &ui }
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }                // 5: clicked
     // and the release over the spot's pixels clicks
     @expect(&t, app.spots[0].clicks == 1 and d.unclean == 0)
     // The driver finds the node's centre pixel and clicks it.
     // the driver clicks the node's centre pixel
-    @expect(&t, ui_test::click{ &d, ui = &gui, path = "A", show = show_app{ &app, _ } } and app.spots[0].clicks == 2)
-    let centre = ui_test::find_center{ ui = gui, path = "A" } ifnull ui::Point{ .. }
+    @expect(&t, ui_test::click{ &d, &ui, path = "A", show = show_app{ &app, _ } } and app.spots[0].clicks == 2)
+    let centre = ui_test::find_center{ ui, path = "A" } ifnull ui::Point{ .. }
     // which is (90, 45)
     @expect(&t, centre.x == 90 and centre.y == 45)
     // A pointer far outside what an i32 sum can hold is held, and is over nothing.
     // the largest pointer position is over nothing and overflows nothing
-    @expect(&t, not ui_test::move_pointer{ ui = &gui, x = 2147483647, y = -2147483648 })
-    ui_test::step_frame{ &d, ui = &gui, show = show_app{ &app, _ } }
-    let far = ui::get_pointer{ ui = gui }
+    @expect(&t, not ui_test::move_pointer{ &ui, x = 2147483647, y = -2147483648 })
+    ui_test::step_frame{ &d, &ui, show = show_app{ &app, _ } }
+    let far = ui::get_pointer{ ui }
     // and is held at MAX_PIXELS
     @expect(&t, far.x == ui::MAX_PIXELS and far.y == -ui::MAX_PIXELS and d.unclean == 0)
 }

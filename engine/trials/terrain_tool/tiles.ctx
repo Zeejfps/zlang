@@ -85,9 +85,9 @@ namespace tiles {
         put_u32{ out, at = 52, v = @as(u32, dfd_len) }
         put_u32{ out, at = 56, v = @as(u32, kvd_at) }
         put_u32{ out, at = 60, v = @as(u32, kvd_len) }
-        put_u64{ out, at = 80, v = @as(u64, data_at) }
-        put_u64{ out, at = 88, v = @as(u64, texels.len) }
-        put_u64{ out, at = 96, v = @as(u64, texels.len) }
+        put_u64{ out, at = 80, v = data_at }
+        put_u64{ out, at = 88, v = texels.len }
+        put_u64{ out, at = 96, v = texels.len }
         // The DFD: its size, one basic descriptor block (Khronos Data Format, RGBSDA model).
         put_u32{ out, at = dfd_at, v = @as(u32, dfd_len) }
         put_u32{ out, at = dfd_at + 8, v = 2 | (@as(u32, dfd_len - 4) << 16) }
@@ -160,7 +160,7 @@ namespace tiles {
                     let r = valley::smoothstep{ e0 = pal.steep - 0.05, e1 = pal.steep + 0.05, x = 1.0 - up }
                     if r > 0.0 {
                         for m in 0..8 { w[m] = w[m] * (1.0 - r) }
-                        w[@as(usize, pal.steep_layer)] = w[@as(usize, pal.steep_layer)] + r
+                        w[pal.steep_layer] = w[pal.steep_layer] + r
                     }
                 }
                 let mut c = Rgb{ r = 0.0, g = 0.0, b = 0.0 }

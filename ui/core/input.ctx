@@ -92,7 +92,7 @@ namespace ui {
             }
             text{ bytes, len } => {
                 ui.input.alt_alone = false
-                let n = if @as(usize, len) < bytes.len { @as(usize, len) } else { bytes.len }
+                let n = if len < bytes.len { @as(usize, len) } else { bytes.len }
                 let at = @as(usize, ui.input.pending.typed)
                 if n > ui.input.pending_typed.len - at {
                     input::count_lost{ &ui }
@@ -163,7 +163,7 @@ namespace ui {
     fn take_key { mut ui: Ui, key: Key, mods: u8 } -> bool {
         if input::is_blocked{ ui } { return false }
         let mut i: usize = 0
-        while i < @as(usize, ui.input.now.keys) {
+        while i < ui.input.now.keys {
             let k = ui.input.keys[i]
             if k.key == key and k.mods == mods {
                 take_key_at{ &ui, index = i }

@@ -357,7 +357,7 @@ namespace emit {
         i = 0
         while i < e.p.statics.len {
             // The stack limit is the runtime's: a thread's own in a threaded program (ctxrt.h).
-            if @as(u32, i) == e.p.stack_limit {
+            if i == e.p.stack_limit {
                 try! list::push{ list = &e.snames, item = "CTX_STACK_LIMIT" }
             } else {
                 let base = mangle{ heap, prefix = "s_", name = e.p.statics[i].name }
@@ -374,7 +374,7 @@ namespace emit {
         e.lg = locals{ heap, n = e.p.fns.len }
         e.la = locals{ heap, n = e.adapters.len }
         e.lk = locals{ heap, n = e.callbacks.len }
-        e.lb = locals{ heap, n = @as(usize, e.sites) }
+        e.lb = locals{ heap, n = e.sites }
         e.ld = locals{ heap, n = e.p.statics.len }
     }
 
@@ -574,7 +574,7 @@ namespace emit {
             }
             i = j + 1
             if (kind == 'f' or kind == 'g' or kind == 'h') and e.p.fns[id].symbol.len == 0 and seen[id] != unit + 1 {
-                if kind == 'f' and @as(usize, list::items{ list = e.bodies }[id].nodes) < copy {
+                if kind == 'f' and list::items{ list = e.bodies }[id].nodes < copy {
                     seen[id] = unit + 1
                     try! list::push{ list = &copies, item = id }
                 } else {
@@ -1413,7 +1413,7 @@ namespace emit {
         expr{ &e, x = callee }
         put{ &e, a = "; " }
         let tt = temps_args{ &e, args, force = args_call{ e, args } }
-        at_call{ &e, p = pos }
+        at_call{ &e, pos }
         put{ &e, a = "; CTX_OUT(); " }
         tmp{ &e, k = kf }
         ch{ &e, c = '(' }
@@ -1538,16 +1538,16 @@ namespace emit {
     // where that call is. A position the compiler has none for, one in another file than the
     // function's, or one past what a frame's 32 bits hold (AT_LINES, AT_COLS), is 0, 0: the
     // frame then says its position isn't known.
-    fn at_call { mut e: E, p: ir::Pos } {
+    fn at_call { mut e: E, pos: ir::Pos } {
         e.framed = true
         put{ &e, a = "CTX_AT(" }
-        if p.line == 0 or p.file != e.f.file or p.line > AT_LINES or p.col > AT_COLS {
+        if pos.line == 0 or pos.file != e.f.file or pos.line > AT_LINES or pos.col > AT_COLS {
             put{ &e, a = "0, 0)" }
             return
         }
-        num{ &e, n = p.line }
+        num{ &e, n = pos.line }
         put{ &e, a = ", " }
-        num{ &e, n = p.col }
+        num{ &e, n = pos.col }
         ch{ &e, c = ')' }
     }
 
@@ -1806,7 +1806,7 @@ namespace emit {
             }
             panic{ pos, msg } => {
                 put{ &e, a = "ctx_panic(" }
-                position{ &e, p = pos }
+                position{ &e, pos }
                 put{ &e, a = ", " }
                 cstr{ &e, b = msg }
                 put{ &e, a = ");" }
@@ -2222,7 +2222,7 @@ namespace emit {
                     ch{ &e, c = '(' }
                     expr{ &e, x = a.* }
                     put{ &e, a = ", " }
-                    position{ &e, p = pos }
+                    position{ &e, pos }
                     ch{ &e, c = ')' }
                 }
             }
@@ -2492,7 +2492,7 @@ namespace emit {
             tmp{ &e, k }
             if op is div {
                 put{ &e, a = ", " }
-                position{ &e, p = pos }
+                position{ &e, pos }
             }
             put{ &e, a = ")) " }
             goto_trap{ &e, trap }
@@ -2534,7 +2534,7 @@ namespace emit {
         put{ &e, a = ", " }
         operand{ &e, x = b, tt, i = 1 }
         put{ &e, a = ", " }
-        position{ &e, p = pos }
+        position{ &e, pos }
         ch{ &e, c = ')' }
         close_temps{ &e, tt }
     }
@@ -2571,11 +2571,11 @@ namespace emit {
         put{ &e, a = ", " }
         num{ &e, n = bit_width{ p } }
         put{ &e, a = ", " }
-        position{ &e, p = pos }
+        position{ &e, pos }
         ch{ &e, c = ')' }
         if op is shl {
             put{ &e, a = ", " }
-            position{ &e, p = pos }
+            position{ &e, pos }
             ch{ &e, c = ')' }
         }
         put{ &e, a = "))" }
@@ -2605,7 +2605,7 @@ namespace emit {
         put{ &e, a = ", " }
         tmp{ &e, k = ks }
         put{ &e, a = ".m_len, " }
-        position{ &e, p = pos }
+        position{ &e, pos }
         put{ &e, a = "); }))" }
     }
 
@@ -2636,7 +2636,7 @@ namespace emit {
         }
         // A bound of a signed type is checked as its bits are, which below 0 are past any
         // length; ctx_range_s is told which bounds to show signed (1: lo, 2: hi).
-        let mut sg: u64 = if signed_int{ e, t = lo.ty } { 1 } else { 0 }
+        let mut sg: u64 = @as(_, signed_int{ e, t = lo.ty })
         match hi {
             null          => {}
             some{ value } => { if signed_int{ e, t = value.*.ty } { sg = sg + 2 } }
@@ -2652,7 +2652,7 @@ namespace emit {
             num{ &e, n = sg }
             put{ &e, a = ", " }
         }
-        position{ &e, p = pos }
+        position{ &e, pos }
         put{ &e, a = "); (" }
         tn{ &e, t }
         put{ &e, a = "){ .m_ptr = " }
@@ -2695,7 +2695,7 @@ namespace emit {
             put{ &e, a = ", " }
             num{ &e, n }
             put{ &e, a = ", " }
-            position{ &e, p = pos }
+            position{ &e, pos }
             put{ &e, a = ")]" }
             return
         }
@@ -2721,7 +2721,7 @@ namespace emit {
         put{ &e, a = ", " }
         num{ &e, n }
         put{ &e, a = ", " }
-        position{ &e, p = pos }
+        position{ &e, pos }
         put{ &e, a = ")]; })" }
         if place { ch{ &e, c = ')' } }
     }
@@ -2818,7 +2818,7 @@ namespace emit {
         put{ &e, a = ", \"" }
         prim_name{ &e, p = dst }
         put{ &e, a = "\", " }
-        position{ &e, p = pos }
+        position{ &e, pos }
         put{ &e, a = ")))" }
     }
 
@@ -2992,7 +2992,7 @@ namespace emit {
         let c = Callee{ params = f.params, ext = f.symbol.len > 0, value = null }
         let tt = temps_call{ &e, args, c, force = args_call{ e, args } }
         if not tt.on { ch{ &e, c = '(' } }
-        at_call{ &e, p = pos }
+        at_call{ &e, pos }
         put{ &e, a = if tt.on { "; " } else { ", " } }
         mark_id{ &e, kind = 'f', id = callee }
         put{ &e, a = if f.params.len == 0 { "(CTX_ME0" } else { "(CTX_ME " } }
@@ -3049,7 +3049,7 @@ namespace emit {
         expr{ &e, x = callee }
         put{ &e, a = "; " }
         let tt = temps_call{ &e, args, c, force = args_call{ e, args } }
-        at_call{ &e, p = pos }
+        at_call{ &e, pos }
         put{ &e, a = "; ((" }
         mark_id{ &e, kind = 'c', id = callee.ty }
         put{ &e, a = ")" }
@@ -4421,12 +4421,12 @@ namespace emit {
     // `LINE, COL, &w_NAME, CTX_UPV`: a position in the function being written, whose ctx_where
     // names it and its file, and the frame of its caller. One in another file, which no source
     // gives, has a ctx_where of its own.
-    fn position { mut e: E, p: ir::Pos } {
-        num{ &e, n = p.line }
+    fn position { mut e: E, pos: ir::Pos } {
+        num{ &e, n = pos.line }
         put{ &e, a = ", " }
-        num{ &e, n = p.col }
+        num{ &e, n = pos.col }
         put{ &e, a = ", " }
-        if p.line == 0 or p.file == e.f.file {
+        if pos.line == 0 or pos.file == e.f.file {
             e.located = true
             ch{ &e, c = '&' }
             mark_id{ &e, kind = 'w', id = e.f.id }
@@ -4436,7 +4436,7 @@ namespace emit {
         put{ &e, a = "&(const ctx_where){ " }
         cstr{ &e, b = e.f.name }
         put{ &e, a = ", " }
-        num{ &e, n = file_id{ e, file = p.file } }
+        num{ &e, n = file_id{ e, file = pos.file } }
         put{ &e, a = ", 0 }, CTX_UPV" }
     }
 

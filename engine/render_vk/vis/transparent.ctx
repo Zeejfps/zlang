@@ -40,13 +40,13 @@ namespace rvk {
     }
 
     fn create_vis_transparent { mut b: Backend, mut fs: Fs, dir: []u8 } -> ! {
-        let mut g = b.gpu
-        let d = &b.dev
-        b.vis.transparent.compute = try create_compute_pipeline{ vkc = &g, &fs, heap = &b.heap, d, dir, name = "vis/transparent.comp.spv", layout = b.vis.layout }
-        let mesh = try load_shader{ vkc = &g, &fs, heap = &b.heap, d, dir, name = "vis/transparent.mesh.spv" }
-        defer vk::vkDestroyShaderModule{ vk = &g, device = d.device, module = mesh, allocator = null }
-        let frag = try load_shader{ vkc = &g, &fs, heap = &b.heap, d, dir, name = "vis/transparent.frag.spv" }
-        defer vk::vkDestroyShaderModule{ vk = &g, device = d.device, module = frag, allocator = null }
+        let mut vk = b.gpu
+        let d = &b.d
+        b.vis.transparent.compute = try create_compute_pipeline{ &vk, &fs, heap = &b.heap, d, dir, name = "vis/transparent.comp.spv", layout = b.vis.layout }
+        let mesh = try load_shader{ &vk, &fs, heap = &b.heap, d, dir, name = "vis/transparent.mesh.spv" }
+        defer vk::vkDestroyShaderModule{ &vk, device = d.device, module = mesh, allocator = null }
+        let frag = try load_shader{ &vk, &fs, heap = &b.heap, d, dir, name = "vis/transparent.frag.spv" }
+        defer vk::vkDestroyShaderModule{ &vk, device = d.device, module = frag, allocator = null }
         let stages: [2]vk::PipelineShaderStageCreateInfo = [
             vk::PipelineShaderStageCreateInfo{ stage = vk::SHADER_STAGE_MESH, module = mesh, name = "ms_main", .. },
             vk::PipelineShaderStageCreateInfo{ stage = vk::SHADER_STAGE_FRAGMENT, module = frag, name = "fs_main", .. },
@@ -72,12 +72,12 @@ namespace rvk {
             depth_stencil_state = &depth, color_blend_state = &blend, dynamic_state = &dynamic,
             layout = b.vis.layout, ..
         }
-        try vk::check{ call = "vkCreateGraphicsPipelines", result = vk::vkCreateGraphicsPipelines{ vk = &g, device = d.device, cache = 0, count = 1, create_infos = &info, allocator = null, pipelines = &b.vis.transparent.draw } }
+        try vk::check{ call = "vkCreateGraphicsPipelines", result = vk::vkCreateGraphicsPipelines{ &vk, device = d.device, cache = 0, count = 1, create_infos = &info, allocator = null, pipelines = &b.vis.transparent.draw } }
 
         let local = vk::MEMORY_PROPERTY_DEVICE_LOCAL
-        b.vis.transparent.list = try create_buffer{ vkc = &g, d, size = @as(u64, TRANSPARENT_CANDIDATES + TRANSPARENT_MAX) * 8,
+        b.vis.transparent.list = try create_buffer{ &vk, d, size = @as(u64, TRANSPARENT_CANDIDATES + TRANSPARENT_MAX) * 8,
             usage = vk::BUFFER_USAGE_STORAGE_BUFFER, want = local, prefer = 0 }
-        b.vis.transparent.commands = try create_buffer{ vkc = &g, d, size = @as(u64, TRANSPARENT_MAX) * 12,
+        b.vis.transparent.commands = try create_buffer{ &vk, d, size = @as(u64, TRANSPARENT_MAX) * 12,
             usage = vk::BUFFER_USAGE_INDIRECT_BUFFER | vk::BUFFER_USAGE_TRANSFER_DST, want = local, prefer = 0 }
         // Every draw is one mesh workgroup: the commands never change.
         let ones = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = @as(usize, TRANSPARENT_MAX) * 3 }
@@ -92,28 +92,28 @@ namespace rvk {
     }
 
     fn destroy_vis_transparent { mut b: Backend } {
-        let mut g = b.gpu
-        let d = &b.dev
+        let mut vk = b.gpu
+        let d = &b.d
         destroy_reactive_image{ &b }
         let t = b.vis.transparent
-        if t.compute != 0 { vk::vkDestroyPipeline{ vk = &g, device = d.device, pipeline = t.compute, allocator = null } }
-        if t.draw != 0 { vk::vkDestroyPipeline{ vk = &g, device = d.device, pipeline = t.draw, allocator = null } }
-        destroy_buffer{ vkc = &g, d, b = t.list }
-        destroy_buffer{ vkc = &g, d, b = t.commands }
+        if t.compute != 0 { vk::vkDestroyPipeline{ &vk, device = d.device, pipeline = t.compute, allocator = null } }
+        if t.draw != 0 { vk::vkDestroyPipeline{ &vk, device = d.device, pipeline = t.draw, allocator = null } }
+        destroy_buffer{ &vk, d, b = t.list }
+        destroy_buffer{ &vk, d, b = t.commands }
     }
 
     // The reactive mask at the output's size, in GENERAL, bound in every slot's set.
     fn create_reactive_image { mut b: Backend } -> ! {
-        let mut g = b.gpu
-        b.vis.transparent.reactive = try create_image{ vkc = &g, d = &b.dev, width = b.vis.width, height = b.vis.height, format = REACTIVE_FORMAT,
+        let mut vk = b.gpu
+        b.vis.transparent.reactive = try create_image{ &vk, &b.d, width = b.vis.width, height = b.vis.height, format = REACTIVE_FORMAT,
             usage = vk::IMAGE_USAGE_STORAGE | vk::IMAGE_USAGE_SAMPLED, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
-        let cmd = try begin_once{ vkc = &g, d = &b.dev }
-        record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
+        let cmd = try begin_once{ &vk, &b.d }
+        record_image_barrier{ &vk, cmd, barrier = ImageBarrier{
             image = b.vis.transparent.reactive.image, new_layout = vk::IMAGE_LAYOUT_GENERAL,
             src_stage = vk::PIPELINE_STAGE_2_NONE, dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER,
             dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE, ..
         } }
-        try end_once{ vkc = &g, d = &b.dev }
+        try end_once{ &vk, &b.d }
         for i in 0..FRAMES_IN_FLIGHT {
             write_vis_image{ &b, set = b.vis.slots[i].set, binding = 61, element = 0, kind = vk::DESCRIPTOR_TYPE_STORAGE_IMAGE,
                 view = b.vis.transparent.reactive.view, layout = vk::IMAGE_LAYOUT_GENERAL, sampler = 0 }
@@ -121,31 +121,31 @@ namespace rvk {
     }
 
     fn destroy_reactive_image { mut b: Backend } {
-        let mut g = b.gpu
-        destroy_image{ vkc = &g, d = &b.dev, im = b.vis.transparent.reactive }
+        let mut vk = b.gpu
+        destroy_image{ &vk, &b.d, im = b.vis.transparent.reactive }
         b.vis.transparent.reactive = Image{ .. }
     }
 
     // After the lighting pass (hdr in GENERAL, written by the compute stage, depth in
     // SHADER_READ_ONLY); leaves both so.
     fn record_transparent { mut b: Backend, cmd: u64, set: u64 } {
-        let mut g = b.gpu
-        let draws = b.dev.mesh_draws ifnull { return }
+        let mut vk = b.gpu
+        let draws = b.d.mesh_draws ifnull { return }
         // The cull passes' candidates and control words, the final pyramid, the lighting's hdr.
         record_memory_barrier{
-            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_SHADER_WRITE,
+            &vk, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_SHADER_WRITE,
             dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE,
         }
         bind_vis_compute{ &b, cmd, pipeline = b.vis.transparent.compute, set }
         push_vis{ &b, cmd, args = [TRANSPARENT_MODE_SORT, 0, 0, 0] }
-        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = 1, group_count_y = 1, group_count_z = 1 }
+        vk::vkCmdDispatch{ &vk, cmd, group_count_x = 1, group_count_y = 1, group_count_z = 1 }
         // The drawn list and its count for the draw; hdr's compute writes for the blending.
         record_memory_barrier{
-            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_SHADER_WRITE,
+            &vk, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_SHADER_WRITE,
             dst_stage = vk::PIPELINE_STAGE_2_DRAW_INDIRECT | vk::PIPELINE_STAGE_2_MESH_SHADER | vk::PIPELINE_STAGE_2_FRAGMENT_SHADER | vk::PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT,
             dst_access = vk::ACCESS_2_INDIRECT_COMMAND_READ | vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_COLOR_ATTACHMENT_READ | vk::ACCESS_2_COLOR_ATTACHMENT_WRITE,
         }
-        record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
+        record_image_barrier{ &vk, cmd, barrier = ImageBarrier{
             image = b.depth.image, aspect = vk::IMAGE_ASPECT_DEPTH,
             old_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, new_layout = vk::IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
             src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_NONE,
@@ -166,20 +166,20 @@ namespace rvk {
             render_area = vk::Rect2D{ extent = vk::Extent2D{ width = b.vis.width, height = b.vis.height }, .. },
             color_attachment_count = 1, color_attachments = &color, depth_attachment = &depth, ..
         }
-        vk::vkCmdBeginRendering{ vk = &g, cmd, rendering_info = &info }
-        set_viewport{ vkc = &g, cmd, width = b.vis.width, height = b.vis.height }
-        vk::vkCmdBindPipeline{ vk = &g, cmd, bind_point = vk::PIPELINE_BIND_POINT_GRAPHICS, pipeline = b.vis.transparent.draw }
+        vk::vkCmdBeginRendering{ &vk, cmd, rendering_info = &info }
+        set_viewport{ &vk, cmd, width = b.vis.width, height = b.vis.height }
+        vk::vkCmdBindPipeline{ &vk, cmd, bind_point = vk::PIPELINE_BIND_POINT_GRAPHICS, pipeline = b.vis.transparent.draw }
         vk::vkCmdBindDescriptorSets{
-            vk = &g, cmd, bind_point = vk::PIPELINE_BIND_POINT_GRAPHICS, layout = b.vis.layout,
+            &vk, cmd, bind_point = vk::PIPELINE_BIND_POINT_GRAPHICS, layout = b.vis.layout,
             first_set = 0, set_count = 1, sets = &set, dynamic_offset_count = 0, dynamic_offsets = null,
         }
         draws.indirect_count{
-            vk = &g, cmd, buffer = b.vis.transparent.commands.buffer, offset = 0,
+            &vk, cmd, buffer = b.vis.transparent.commands.buffer, offset = 0,
             count_buffer = b.vis.cull.control.buffer, count_offset = @as(u64, CTL_TRANSPARENT + 1) * 4,
             max_draw_count = TRANSPARENT_MAX, stride = 12,
         }
-        vk::vkCmdEndRendering{ vk = &g, cmd }
-        record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
+        vk::vkCmdEndRendering{ &vk, cmd }
+        record_image_barrier{ &vk, cmd, barrier = ImageBarrier{
             image = b.depth.image, aspect = vk::IMAGE_ASPECT_DEPTH,
             old_layout = vk::IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, new_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             src_stage = vk::PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS | vk::PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS, src_access = vk::ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE,
@@ -187,11 +187,11 @@ namespace rvk {
         } }
         // The blended hdr for the resolve.
         record_memory_barrier{
-            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT, src_access = vk::ACCESS_2_COLOR_ATTACHMENT_WRITE,
+            &vk, cmd, src_stage = vk::PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT, src_access = vk::ACCESS_2_COLOR_ATTACHMENT_WRITE,
             dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE,
         }
         bind_vis_compute{ &b, cmd, pipeline = b.vis.transparent.compute, set }
         push_vis{ &b, cmd, args = [TRANSPARENT_MODE_RESOLVE, 0, 0, 0] }
-        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = (b.vis.width + 31) / 32, group_count_y = (b.vis.height + 31) / 32, group_count_z = 1 }
+        vk::vkCmdDispatch{ &vk, cmd, group_count_x = (b.vis.width + 31) / 32, group_count_y = (b.vis.height + 31) / 32, group_count_z = 1 }
     }
 }

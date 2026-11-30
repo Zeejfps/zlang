@@ -80,7 +80,7 @@ namespace render {
     } -> !TerrainTileMesh {
         let n = TERRAIN_TILE_SAMPLES
         let row = n + 2 * apron
-        if heights.len < @as(usize, row * row) or stride == 0 or (n - 1) % stride != 0 { return alloc::out_of_memory }
+        if heights.len < row * row or stride == 0 or (n - 1) % stride != 0 { return alloc::out_of_memory }
         let m = (n - 1) / stride + 1                   // vertices a side
         let edge = 4 * (m - 1)                         // the ring of edge vertices
         let skirts = skirt > 0.0
@@ -129,8 +129,8 @@ namespace render {
             for e in 0..edge {
                 let top = find_ring_vertex{ m, e }
                 let v = vertices[top]
-                vertices[@as(usize, first + e)] = Vertex{ pos = math::Vec3{ x = v.pos.x, y = v.pos.y, z = v.pos.z - skirt }, normal = v.normal, color = white }
-                uvs[@as(usize, first + e)] = uvs[top]
+                vertices[first + e] = Vertex{ pos = math::Vec3{ x = v.pos.x, y = v.pos.y, z = v.pos.z - skirt }, normal = v.normal, color = white }
+                uvs[first + e] = uvs[top]
             }
             for e in 0..edge {
                 let f = (e + 1) % edge
@@ -153,10 +153,10 @@ namespace render {
     // Edge vertex `e` of the ring (make_terrain_tile_mesh), counter-clockwise from the south-west corner.
     fn find_ring_vertex { m: u32, e: u32 } -> usize {
         let s = m - 1
-        if e < s { return @as(usize, e) }                                   // south: west to east
-        if e < 2 * s { return @as(usize, (e - s) * m + s) }                 // east: south to north
-        if e < 3 * s { return @as(usize, s * m + (s - (e - 2 * s))) }       // north: east to west
-        return @as(usize, (s - (e - 3 * s)) * m)                            // west: north to south
+        if e < s { return e }                                   // south: west to east
+        if e < 2 * s { return (e - s) * m + s }                 // east: south to north
+        if e < 3 * s { return s * m + (s - (e - 2 * s)) }       // north: east to west
+        return (s - (e - 3 * s)) * m                            // west: north to south
     }
 
     // Sample (i, j) of the tile (0..256; the apron's at -apron.. and 256 + apron), clamped to what
@@ -318,7 +318,7 @@ namespace render {
     }
 
     fn add_node { list: []mut TerrainNode, mut count: u32, node: TerrainNode } {
-        if @as(usize, count) < list.len { list[count] = node }
+        if count < list.len { list[count] = node }
         count = count + 1
     }
 
@@ -375,7 +375,7 @@ namespace render {
         if node.level == 0 { return 0.0 }
         if has_cell_in{ tree, cells = near, node } { return FORCED_PRIORITY }
         let index = find_node_index{ tree, node }
-        let was = @as(usize, index) < before.len and before[index]
+        let was = index < before.len and before[index]
         let threshold = view.max_error_px * (if was { config.merge_ratio } else { 1.0 })
         return find_node_error_px{ tree, table, view, node } / @max(threshold, 0.001)
     }

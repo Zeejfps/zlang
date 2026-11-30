@@ -963,7 +963,7 @@ namespace decls {
         let mut i: usize = 0
         while i < xs.len {
             let v = check::get_var{ c, v = xs[i].var }
-            if @as(usize, v.at.file) >= c.own_from {
+            if v.at.file >= c.own_from {
                 let f = c.files[v.at.file]
                 let a = source::position{ text = f.text, lines = f.lines, offset = xs[i].from }
                 let b = source::position{ text = f.text, lines = f.lines, offset = xs[i].to }

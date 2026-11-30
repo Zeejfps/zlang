@@ -35,38 +35,38 @@ namespace scene {
 
     fn terrain_cell { k: usize } -> [2]i32 { return [@as(i32, k % 2) - 1, @as(i32, k / 2)] }
 
-    fn upload_terrain { mut r: render::Renderer, mut h: heap::Heap, cx: i32, cy: i32 } -> !render::MeshId {
+    fn upload_terrain { mut r: render::Renderer, mut heap: heap::Heap, cx: i32, cy: i32 } -> !render::MeshId {
         let n = TERRAIN_SAMPLES
-        let heights = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, n * n) }
-        defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = heights, count = 0 }
+        let heights = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, &heap, count = @as(usize, n * n) }
+        defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, &heap, mem = heights, count = 0 }
         for j in 0..n {
             for i in 0..n {
                 heights[j * n + i] = height_at{ cx, cy, x = @as(f32, i) * TERRAIN_SPACING, y = @as(f32, j) * TERRAIN_SPACING }
             }
         }
         let data = try render::make_heightfield(heap::Heap){
-            realloc = heap::alloc, heap = &h, heights, columns = n, rows = n, spacing = TERRAIN_SPACING,
+            realloc = heap::alloc, &heap, heights, columns = n, rows = n, spacing = TERRAIN_SPACING,
             color_low = rgba{ r = 92, g = 112, b = 62 }, color_high = rgba{ r = 150, g = 150, b = 100 },
         }
-        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = data }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, &heap, mesh = data }
         return render::upload_mesh{ &r, mesh = render::view_mesh{ mesh = data } }
     }
 
-    fn upload_meshes { mut r: render::Renderer, mut h: heap::Heap } -> !Meshes {
+    fn upload_meshes { mut r: render::Renderer, mut heap: heap::Heap } -> !Meshes {
         let white = rgba{ r = 255, g = 255, b = 255 }
         let ground_data = try render::make_plane_grid(heap::Heap){
-            realloc = heap::alloc, heap = &h, size_x = world::CELL_SIZE, size_y = world::CELL_SIZE, cells_x = 32, cells_y = 32,
+            realloc = heap::alloc, &heap, size_x = world::CELL_SIZE, size_y = world::CELL_SIZE, cells_x = 32, cells_y = 32,
             color_a = rgba{ r = 118, g = 128, b = 96 }, color_b = rgba{ r = 96, g = 108, b = 80 },
         }
-        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = ground_data }
-        let cube_data = try render::make_box(heap::Heap){ realloc = heap::alloc, heap = &h, size = math::Vec3{ x = 1.0, y = 1.0, z = 1.0 }, color = white }
-        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = cube_data }
-        let ball_data = try render::make_sphere(heap::Heap){ realloc = heap::alloc, heap = &h, radius = 0.5, segments = 32, rings = 16, color = white }
-        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = ball_data }
-        let post_data = try render::make_cylinder(heap::Heap){ realloc = heap::alloc, heap = &h, radius = 0.5, height = 1.0, segments = 24, color = white }
-        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = post_data }
-        let pill_data = try render::make_capsule(heap::Heap){ realloc = heap::alloc, heap = &h, radius = 0.5, length = 1.0, segments = 24, rings = 12, color = white }
-        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = pill_data }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, &heap, mesh = ground_data }
+        let cube_data = try render::make_box(heap::Heap){ realloc = heap::alloc, &heap, size = math::Vec3{ x = 1.0, y = 1.0, z = 1.0 }, color = white }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, &heap, mesh = cube_data }
+        let ball_data = try render::make_sphere(heap::Heap){ realloc = heap::alloc, &heap, radius = 0.5, segments = 32, rings = 16, color = white }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, &heap, mesh = ball_data }
+        let post_data = try render::make_cylinder(heap::Heap){ realloc = heap::alloc, &heap, radius = 0.5, height = 1.0, segments = 24, color = white }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, &heap, mesh = post_data }
+        let pill_data = try render::make_capsule(heap::Heap){ realloc = heap::alloc, &heap, radius = 0.5, length = 1.0, segments = 24, rings = 12, color = white }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, &heap, mesh = pill_data }
         let ground = try render::upload_mesh{ &r, mesh = render::view_mesh{ mesh = ground_data } }
         let cube = try render::upload_mesh{ &r, mesh = render::view_mesh{ mesh = cube_data } }
         let ball = try render::upload_mesh{ &r, mesh = render::view_mesh{ mesh = ball_data } }
@@ -75,7 +75,7 @@ namespace scene {
         let mut terrain: [4]render::MeshId
         for k in 0..4 {
             let c = terrain_cell{ k }
-            terrain[k] = try upload_terrain{ &r, &h, cx = c[0], cy = c[1] }
+            terrain[k] = try upload_terrain{ &r, &heap, cx = c[0], cy = c[1] }
         }
         return Meshes{ ground, terrain, cube, ball, post, pill }
     }

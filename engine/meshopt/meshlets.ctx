@@ -103,10 +103,10 @@ namespace meshopt {
             let mts = mt[@as(usize, m.triangle_offset)..]
             meshopt_optimizeMeshlet{
                 meshlet_vertices = mvs.ptr, meshlet_triangles = mts.ptr,
-                triangle_count = @as(usize, m.triangle_count), vertex_count = @as(usize, m.vertex_count),
+                triangle_count = m.triangle_count, vertex_count = m.vertex_count,
             }
             let c = meshopt_computeMeshletBounds{
-                meshlet_vertices = mvs.ptr, meshlet_triangles = mts.ptr, triangle_count = @as(usize, m.triangle_count),
+                meshlet_vertices = mvs.ptr, meshlet_triangles = mts.ptr, triangle_count = m.triangle_count,
                 vertex_positions = positions, vertex_count = vertices.len, vertex_positions_stride = stride,
             }
             bounds[i] = to_bounds{ c }
@@ -281,7 +281,7 @@ namespace meshopt {
     // Each index below vertex_count; with unused_ok, UNUSED passes too.
     fn check_indices { indices: []u32, vertex_count: usize, unused_ok: bool } -> ! {
         for i at k in indices {
-            if @as(usize, i) >= vertex_count and not (unused_ok and i == UNUSED) {
+            if i >= vertex_count and not (unused_ok and i == UNUSED) {
                 return index_out_of_range{ at = k, index = i, vertex_count }
             }
         }

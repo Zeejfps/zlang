@@ -5,11 +5,11 @@ use std::{Mem, Test, alloc, heap, math as libm}
 namespace meshlets_tests {
     const WHITE: render::Rgba8 = render::Rgba8{ r = 255, g = 255, b = 255, a = 255 }
 
-    fn check_mesh { mut t: Test, mut h: heap::Heap, mesh: render::MeshBuffers } -> ! {
+    fn check_mesh { mut t: Test, mut heap: heap::Heap, mesh: render::MeshBuffers } -> ! {
         let options = meshopt::MeshletOptions{ .. }
-        let m = try meshopt::build_meshlets(render::Vertex, heap::Heap){ realloc = heap::alloc, heap = &h, vertices = mesh.vertices, indices = mesh.indices, options }
-        defer meshopt::free_meshlets(heap::Heap){ realloc = heap::alloc, heap = &h, meshlets = m }
-        let found = try checks::check_meshlets(heap::Heap){ realloc = heap::alloc, heap = &h, vertices = mesh.vertices, indices = mesh.indices, m, options }
+        let m = try meshopt::build_meshlets(render::Vertex, heap::Heap){ realloc = heap::alloc, &heap, vertices = mesh.vertices, indices = mesh.indices, options }
+        defer meshopt::free_meshlets(heap::Heap){ realloc = heap::alloc, &heap, meshlets = m }
+        let found = try checks::check_meshlets(heap::Heap){ realloc = heap::alloc, &heap, vertices = mesh.vertices, indices = mesh.indices, m, options }
         @expect(&t, found == null)
     }
 
@@ -23,64 +23,64 @@ namespace meshlets_tests {
 
     #test
     fn box_meshlets_pass { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
-        let mesh = try render::make_box(heap::Heap){ realloc = heap::alloc, heap = &h, size = math::Vec3{ x = 1.0, y = 2.0, z = 0.5 }, color = WHITE }
-        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh }
-        try check_mesh{ &t, &h, mesh }
+        let mut heap = heap::new{ &mem }
+        let mesh = try render::make_box(heap::Heap){ realloc = heap::alloc, &heap, size = math::Vec3{ x = 1.0, y = 2.0, z = 0.5 }, color = WHITE }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, &heap, mesh }
+        try check_mesh{ &t, &heap, mesh }
     }
 
     #test
     fn sphere_and_capsule_meshlets_pass { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
-        let sphere = try render::make_sphere(heap::Heap){ realloc = heap::alloc, heap = &h, radius = 1.0, segments = 64, rings = 32, color = WHITE }
-        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = sphere }
-        try check_mesh{ &t, &h, mesh = sphere }
-        let capsule = try render::make_capsule(heap::Heap){ realloc = heap::alloc, heap = &h, radius = 0.5, length = 1.0, segments = 32, rings = 16, color = WHITE }
-        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = capsule }
-        try check_mesh{ &t, &h, mesh = capsule }
+        let mut heap = heap::new{ &mem }
+        let sphere = try render::make_sphere(heap::Heap){ realloc = heap::alloc, &heap, radius = 1.0, segments = 64, rings = 32, color = WHITE }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, &heap, mesh = sphere }
+        try check_mesh{ &t, &heap, mesh = sphere }
+        let capsule = try render::make_capsule(heap::Heap){ realloc = heap::alloc, &heap, radius = 0.5, length = 1.0, segments = 32, rings = 16, color = WHITE }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, &heap, mesh = capsule }
+        try check_mesh{ &t, &heap, mesh = capsule }
     }
 
     #test
     fn heightfield_meshlets_pass { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let n = 65
-        let heights = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap = &h, count = n * n }
-        defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = heights, count = 0 }
+        let heights = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, &heap, count = n * n }
+        defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, &heap, mem = heights, count = 0 }
         for j in 0..n {
             for i in 0..n { heights[j * n + i] = libm::sinf{ x = @as(f32, i) * 0.3 } * libm::cosf{ x = @as(f32, j) * 0.2 } }
         }
         let mesh = try render::make_heightfield(heap::Heap){
-            realloc = heap::alloc, heap = &h, heights, columns = 65, rows = 65, spacing = 0.5, color_low = WHITE, color_high = WHITE,
+            realloc = heap::alloc, &heap, heights, columns = 65, rows = 65, spacing = 0.5, color_low = WHITE, color_high = WHITE,
         }
-        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh }
-        try check_mesh{ &t, &h, mesh }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, &heap, mesh }
+        try check_mesh{ &t, &heap, mesh }
     }
 
     #test
     fn a_lost_triangle_is_caught { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
-        let mesh = try render::make_box(heap::Heap){ realloc = heap::alloc, heap = &h, size = math::Vec3{ x = 1.0, y = 1.0, z = 1.0 }, color = WHITE }
-        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh }
+        let mut heap = heap::new{ &mem }
+        let mesh = try render::make_box(heap::Heap){ realloc = heap::alloc, &heap, size = math::Vec3{ x = 1.0, y = 1.0, z = 1.0 }, color = WHITE }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, &heap, mesh }
         let options = meshopt::MeshletOptions{ .. }
-        let m = try meshopt::build_meshlets(render::Vertex, heap::Heap){ realloc = heap::alloc, heap = &h, vertices = mesh.vertices, indices = mesh.indices, options }
-        defer meshopt::free_meshlets(heap::Heap){ realloc = heap::alloc, heap = &h, meshlets = m }
+        let m = try meshopt::build_meshlets(render::Vertex, heap::Heap){ realloc = heap::alloc, &heap, vertices = mesh.vertices, indices = mesh.indices, options }
+        defer meshopt::free_meshlets(heap::Heap){ realloc = heap::alloc, &heap, meshlets = m }
         @require(&t, m.meshlets.len == 1)
         m.meshlets[0].triangle_count = m.meshlets[0].triangle_count - 1
-        let found = try checks::check_meshlets(heap::Heap){ realloc = heap::alloc, heap = &h, vertices = mesh.vertices, indices = mesh.indices, m, options }
+        let found = try checks::check_meshlets(heap::Heap){ realloc = heap::alloc, &heap, vertices = mesh.vertices, indices = mesh.indices, m, options }
         @expect(&t, found is missing_triangle)
     }
 
     #test
     fn simplify_halves_a_sphere_within_its_error { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
-        let sphere = try render::make_sphere(heap::Heap){ realloc = heap::alloc, heap = &h, radius = 1.0, segments = 64, rings = 32, color = WHITE }
-        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = sphere }
+        let mut heap = heap::new{ &mem }
+        let sphere = try render::make_sphere(heap::Heap){ realloc = heap::alloc, &heap, radius = 1.0, segments = 64, rings = 32, color = WHITE }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, &heap, mesh = sphere }
         let target = sphere.indices.len / 6 * 3
         let s = try meshopt::simplify(render::Vertex, heap::Heap){
-            realloc = heap::alloc, heap = &h, vertices = sphere.vertices, indices = sphere.indices,
+            realloc = heap::alloc, &heap, vertices = sphere.vertices, indices = sphere.indices,
             options = meshopt::SimplifyOptions{ target_index_count = target, target_error = 0.01, .. },
         }
-        defer meshopt::free_simplified(heap::Heap){ realloc = heap::alloc, heap = &h, simplified = s }
+        defer meshopt::free_simplified(heap::Heap){ realloc = heap::alloc, &heap, simplified = s }
         let found = checks::check_simplify{ vertices = sphere.vertices, indices = sphere.indices, simplified = s, target, radius = 1.0, target_error = 0.01 }
         @expect(&t, found == null)
     }

@@ -173,6 +173,6 @@ namespace anim {
         let f0 = @min(@as(usize, libm::floorf{ x = f }), last)
         let f1 = @min(f0 + 1, last)
         let w = f - @as(f32, f0)
-        for b in bones { out[b] = sample_bone{ clip, f0, f1, w, b = @as(usize, b) } }
+        for b in bones { out[b] = sample_bone{ clip, f0, f1, w, b = b } }
     }
 }

@@ -33,7 +33,7 @@ namespace rvk {
     }
 
     // Reads `dir`/`name` (a .spv file) and makes a shader module of it.
-    fn load_shader { mut vkc: vk::Vk, mut fs: Fs, mut heap: heap::Heap, d: *Device, dir: []u8, name: []u8 } -> !u64 {
+    fn load_shader { mut vk: vk::Vk, mut fs: Fs, mut heap: heap::Heap, d: *Device, dir: []u8, name: []u8 } -> !u64 {
         let mut buf: [512]u8
         let path = join_path{ dir, name, into = buf[..] }
         let bytes = fs::read_all(heap::Heap){ &fs, &heap, realloc = heap::alloc, path } iferr {
@@ -48,21 +48,21 @@ namespace rvk {
         if words[0] != 0x07230203 { return shader_not_spirv{ name } }
         let info = vk::ShaderModuleCreateInfo{ code_size = bytes.len, code = @cast(*u8, words.ptr), .. }
         let mut module: u64 = 0
-        try vk::check{ call = "vkCreateShaderModule", result = vk::vkCreateShaderModule{ vk = &vkc, device = d.device, create_info = &info, allocator = null, module = &module } }
+        try vk::check{ call = "vkCreateShaderModule", result = vk::vkCreateShaderModule{ &vk, device = d.device, create_info = &info, allocator = null, module = &module } }
         return module
     }
 
 
-    fn create_layouts { mut vkc: vk::Vk, d: *Device, mut p: Pipelines } -> ! {
+    fn create_layouts { mut vk: vk::Vk, d: *Device, mut p: Pipelines } -> ! {
         let all = vk::SHADER_STAGE_VERTEX | vk::SHADER_STAGE_FRAGMENT
         let bindings: [2]vk::DescriptorSetLayoutBinding = [
             vk::DescriptorSetLayoutBinding{ binding = 0, descriptor_type = vk::DESCRIPTOR_TYPE_UNIFORM_BUFFER, stage_flags = all, .. },
             vk::DescriptorSetLayoutBinding{ binding = 3, descriptor_type = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, stage_flags = all, .. },
         ]
         let sinfo = vk::DescriptorSetLayoutCreateInfo{ binding_count = BINDINGS, bindings = &bindings[0], .. }
-        try vk::check{ call = "vkCreateDescriptorSetLayout", result = vk::vkCreateDescriptorSetLayout{ vk = &vkc, device = d.device, create_info = &sinfo, allocator = null, layout = &p.set_layout } }
+        try vk::check{ call = "vkCreateDescriptorSetLayout", result = vk::vkCreateDescriptorSetLayout{ &vk, device = d.device, create_info = &sinfo, allocator = null, layout = &p.set_layout } }
         let linfo = vk::PipelineLayoutCreateInfo{ set_layout_count = 1, set_layouts = &p.set_layout, .. }
-        try vk::check{ call = "vkCreatePipelineLayout", result = vk::vkCreatePipelineLayout{ vk = &vkc, device = d.device, create_info = &linfo, allocator = null, layout = &p.layout } }
+        try vk::check{ call = "vkCreatePipelineLayout", result = vk::vkCreatePipelineLayout{ &vk, device = d.device, create_info = &linfo, allocator = null, layout = &p.layout } }
     }
 
     // What differs between the passes' pipelines: each draws into one colour target, no depth.
@@ -77,7 +77,7 @@ namespace rvk {
         additive: bool = false,                    // with `blend`: the colour's destination factor 1 (the UI's additive images)
     }
 
-    fn create_pipeline { mut vkc: vk::Vk, d: *Device, layout: u64, desc: PipelineDesc } -> !u64 {
+    fn create_pipeline { mut vk: vk::Vk, d: *Device, layout: u64, desc: PipelineDesc } -> !u64 {
         let stages: [2]vk::PipelineShaderStageCreateInfo = [
             vk::PipelineShaderStageCreateInfo{ stage = vk::SHADER_STAGE_VERTEX, module = desc.vs, name = "vs_main", .. },
             vk::PipelineShaderStageCreateInfo{ stage = vk::SHADER_STAGE_FRAGMENT, module = desc.fs, name = "fs_main", .. },
@@ -113,29 +113,29 @@ namespace rvk {
             layout, ..
         }
         let mut pipeline: u64 = 0
-        try vk::check{ call = "vkCreateGraphicsPipelines", result = vk::vkCreateGraphicsPipelines{ vk = &vkc, device = d.device, cache = 0, count = 1, create_infos = &info, allocator = null, pipelines = &pipeline } }
+        try vk::check{ call = "vkCreateGraphicsPipelines", result = vk::vkCreateGraphicsPipelines{ &vk, device = d.device, cache = 0, count = 1, create_infos = &info, allocator = null, pipelines = &pipeline } }
         return pipeline
     }
 
     // The layouts and the post pipeline, from the .spv files in `dir`.
-    fn create_pipelines { mut vkc: vk::Vk, mut fs: Fs, mut heap: heap::Heap, d: *Device, dir: []u8 } -> !Pipelines {
+    fn create_pipelines { mut vk: vk::Vk, mut fs: Fs, mut heap: heap::Heap, d: *Device, dir: []u8 } -> !Pipelines {
         let mut p = Pipelines{ .. }
-        try create_layouts{ &vkc, d, &p }
+        try create_layouts{ &vk, d, &p }
         let names: [2][]u8 = ["tonemap.vert.spv", "tonemap.frag.spv"]
         let mut modules: [2]u64
-        defer for m in modules { if m != 0 { vk::vkDestroyShaderModule{ vk = &vkc, device = d.device, module = m, allocator = null } } }
+        defer for m in modules { if m != 0 { vk::vkDestroyShaderModule{ &vk, device = d.device, module = m, allocator = null } } }
         for name at i in names {
-            modules[i] = try load_shader{ &vkc, &fs, &heap, d, dir, name }
+            modules[i] = try load_shader{ &vk, &fs, &heap, d, dir, name }
         }
-        p.tonemap = try create_pipeline{ &vkc, d, layout = p.layout, desc = PipelineDesc{
+        p.tonemap = try create_pipeline{ &vk, d, layout = p.layout, desc = PipelineDesc{
             vs = modules[0], fs = modules[1], color_format = LDR_FORMAT, ..
         } }
         return p
     }
 
-    fn destroy_pipelines { mut vkc: vk::Vk, d: *Device, p: Pipelines } {
-        if p.tonemap != 0 { vk::vkDestroyPipeline{ vk = &vkc, device = d.device, pipeline = p.tonemap, allocator = null } }
-        if p.layout != 0 { vk::vkDestroyPipelineLayout{ vk = &vkc, device = d.device, layout = p.layout, allocator = null } }
-        if p.set_layout != 0 { vk::vkDestroyDescriptorSetLayout{ vk = &vkc, device = d.device, layout = p.set_layout, allocator = null } }
+    fn destroy_pipelines { mut vk: vk::Vk, d: *Device, p: Pipelines } {
+        if p.tonemap != 0 { vk::vkDestroyPipeline{ &vk, device = d.device, pipeline = p.tonemap, allocator = null } }
+        if p.layout != 0 { vk::vkDestroyPipelineLayout{ &vk, device = d.device, layout = p.layout, allocator = null } }
+        if p.set_layout != 0 { vk::vkDestroyDescriptorSetLayout{ &vk, device = d.device, layout = p.set_layout, allocator = null } }
     }
 }

@@ -263,7 +263,7 @@ namespace ui {
         // The frame it opens (it was not recorded in the last one), the focus goes to its first
         // tab stop, unless the caller's set_focus names another that frame.
         let mut v = load_state{ &ui, id }
-        let fresh = v.i[0] + 1 != @as(i64, ui.frame)
+        let fresh = v.i[0] + 1 != ui.frame
         v.i[0] = @as(i64, ui.frame)
         store_state{ &ui, id, values = v }
         let outer = push_id{ &ui, name }

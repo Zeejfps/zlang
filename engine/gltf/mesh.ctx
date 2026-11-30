@@ -67,7 +67,7 @@ namespace gltf {
     // subset (no mesh attribute has one).
     fn open_shaped_accessor { r: Reader, index: u32, matrices: bool } -> !Accessor {
         let doc = r.doc
-        if index >= @as(u32, r.accessors.len) { return malformed{ list = "accessors", index, key = "", why = "no such accessor" } }
+        if index >= r.accessors.len { return malformed{ list = "accessors", index, key = "", why = "no such accessor" } }
         let object = r.accessors[index]
         try check_extensions{ doc, object, allowed = [], list = "accessors", index }
         if json::member{ doc, object, key = "sparse" } != null { return sparse_accessor{ accessor = index } }
@@ -95,7 +95,7 @@ namespace gltf {
         if view == null {
             return outside_subset{ list = "accessors", index, what = "an accessor without a bufferView (all zeros: glTF uses it under sparse data)" }
         }
-        if view >= @as(u32, r.buffer_views.len) { return malformed{ list = "accessors", index, key = "bufferView", why = "no such bufferView" } }
+        if view >= r.buffer_views.len { return malformed{ list = "accessors", index, key = "bufferView", why = "no such bufferView" } }
         let bv = r.buffer_views[view]
         try check_extensions{ doc, object = bv, allowed = [], list = "bufferViews", index = view }
         let buffer = try require_index{ doc, object = bv, key = "buffer", list = "bufferViews", index = view }
@@ -280,7 +280,7 @@ namespace gltf {
             out.indices = try alloc::make(u32, S){ realloc, &heap, count = ia.count }
             for &x at i in out.indices {
                 x = index_at{ a = ia, i }
-                if @as(usize, x) >= n { return malformed{ list = "meshes", index = mesh, key = "indices", why = "an index past the last vertex" } }
+                if x >= n { return malformed{ list = "meshes", index = mesh, key = "indices", why = "an index past the last vertex" } }
             }
         } else {
             if n % 3 != 0 { return malformed{ list = "meshes", index = mesh, key = "attributes", why = "a vertex count that is not a multiple of 3, without indices" } }
@@ -334,7 +334,7 @@ namespace gltf {
 
         let material = try get_index{ doc, object, key = "material", list = "meshes", index = mesh }
         if material != null {
-            if material >= @as(u32, r.materials.len) { return malformed{ list = "meshes", index = mesh, key = "material", why = "no such material" } }
+            if material >= r.materials.len { return malformed{ list = "meshes", index = mesh, key = "material", why = "no such material" } }
         }
         out.material = material
         out.bounds = bounds_of{ points = out.positions }

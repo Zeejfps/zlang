@@ -71,10 +71,10 @@ namespace shadow_scene {
         s.count = s.count + 1
     }
 
-    fn build_scene { mut r: render::Renderer, mut h: heap::Heap } -> !Scene {
+    fn build_scene { mut r: render::Renderer, mut heap: heap::Heap } -> !Scene {
         let white = render::Rgba8{ r = 255, g = 255, b = 255, a = 255 }
-        let cube_data = try render::make_box(heap::Heap){ realloc = heap::alloc, heap = &h, size = v3{ x = 1.0, y = 1.0, z = 1.0 }, color = white }
-        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = cube_data }
+        let cube_data = try render::make_box(heap::Heap){ realloc = heap::alloc, &heap, size = v3{ x = 1.0, y = 1.0, z = 1.0 }, color = white }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, &heap, mesh = cube_data }
         let cube = try render::upload_mesh{ &r, mesh = render::view_mesh{ mesh = cube_data } }
         let grey = render::Color{ r = 0.5, g = 0.5, b = 0.5, a = 1.0 }
         let none = math::quat::identity{}
@@ -226,12 +226,12 @@ namespace shadow_scene {
     }
 
     // FILE with `suffix` before its .png.
-    fn save_picture { mut fs: Fs, mut h: heap::Heap, shot: []u8, suffix: []u8, width: u32, height: u32, rgba: []u8 } -> ! {
+    fn save_picture { mut fs: Fs, mut heap: heap::Heap, shot: []u8, suffix: []u8, width: u32, height: u32, rgba: []u8 } -> ! {
         let stem = if shot.len > 4 and shot[shot.len - 4..] == ".png" { shot[..shot.len - 4] } else { shot }
-        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let mut b = utf8::builder{ realloc = heap::alloc, &heap }
         defer utf8::free{ b = &b }
         try utf8::push_fmt{ &b, text = @fmt("{}_{}.png", stem, suffix) }
-        try png::save(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path = utf8::view{ b }.bytes, image = png::Image{ width, height, rgba }, alpha = false, bottom_up = false }
+        try png::save(heap::Heap){ &fs, realloc = heap::alloc, &heap, path = utf8::view{ b }.bytes, image = png::Image{ width, height, rgba }, alpha = false, bottom_up = false }
     }
 
     fn find_percent { n: usize, of: usize } -> f64 { return 100.0 * @as(f64, n) / @as(f64, @max(of, 1)) }
@@ -240,7 +240,7 @@ namespace shadow_scene {
     // `sun`) against the expected picture with the sun turned `skew` degrees of azimuth; one
     // line; writes FILE_expected.png and FILE_diff.png beside `shot`. False when it fails.
     fn check_sun_shadow {
-        mut io: Io, mut fs: Fs, mut h: heap::Heap, s: *Scene, camera: render::Camera, sun: math::Vec3, skew: f32, shot: []u8, px: render::Pixels,
+        mut io: Io, mut fs: Fs, mut heap: heap::Heap, s: *Scene, camera: render::Camera, sun: math::Vec3, skew: f32, shot: []u8, px: render::Pixels,
     } -> !bool {
         let w = px.width
         let ht = px.height
@@ -256,8 +256,8 @@ namespace shadow_scene {
         let sy = 1.0 / libm::tanf{ x = camera.fov_y * 0.5 }
         let sx = sy / (@as(f32, w) / @as(f32, @max(ht, 1)))
 
-        let expected = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = n }
-        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = expected, count = 0 }
+        let expected = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = n }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = expected, count = 0 }
         let mut shares: [4]usize = [0, 0, 0, 0]
         for y in 0..ht {
             for x in 0..w {
@@ -273,10 +273,10 @@ namespace shadow_scene {
             }
         }
 
-        let pic = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = n * 4 }
-        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = pic, count = 0 }
+        let pic = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = n * 4 }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = pic, count = 0 }
         for i in 0..n { write_class{ into = pic, i, class = expected[i], dim = 1.0 } }
-        try save_picture{ &fs, &h, shot, suffix = "expected", width = w, height = ht, rgba = pic }
+        try save_picture{ &fs, &heap, shot, suffix = "expected", width = w, height = ht, rgba = pic }
 
         let mut left_out: usize = 0
         let mut compared: usize = 0
@@ -324,7 +324,7 @@ namespace shadow_scene {
                 else { write_rgb{ into = pic, i, r = 255, g = 255, b = 0 } }
             }
         }
-        try save_picture{ &fs, &h, shot, suffix = "diff", width = w, height = ht, rgba = pic }
+        try save_picture{ &fs, &heap, shot, suffix = "diff", width = w, height = ht, rgba = pic }
 
         let lit = find_percent{ n = shares[LIT], of = n }
         let shadowed = find_percent{ n = shares[SHADOWED], of = n }

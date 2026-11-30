@@ -39,12 +39,12 @@ namespace stream_tests {
 
     #test
     fn held_assets_past_the_budget_are_reported_not_refused { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut p: [512]u8
-        let path = try write_assets{ &fs, &t, heap = &h, name = "manager_over.bin", count = 8, into = &p }
-        let mut reader = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } }
+        let path = try write_assets{ &fs, &t, &heap, name = "manager_over.bin", count = 8, into = &p }
+        let mut reader = try stream::open_reader{ &fs, &heap, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } }
         let file = try stream::open_file{ &reader, path }
-        let mut m = stream::new_manager{ heap = &h, config = stream::ManagerConfig{ budget = 4 * @as(u64, UNIT), .. } }
+        let mut m = stream::new_manager{ &heap, config = stream::ManagerConfig{ budget = 4 * @as(u64, UNIT), .. } }
         _ = try declare_assets{ &m, file, count = 8, kind = 1, detail = 0, class = stream::Class::render }
         for i in 0..6 { stream::acquire{ &m, id = stream::AssetId{ index = i } } }
         let mut over: u32 = 0
@@ -66,12 +66,12 @@ namespace stream_tests {
 
     #test
     fn the_best_detail_is_the_finest_in_memory { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut p: [512]u8
-        let path = try write_assets{ &fs, &t, heap = &h, name = "manager_detail.bin", count = 3, into = &p }
-        let mut reader = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } }
+        let path = try write_assets{ &fs, &t, &heap, name = "manager_detail.bin", count = 3, into = &p }
+        let mut reader = try stream::open_reader{ &fs, &heap, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } }
         let file = try stream::open_file{ &reader, path }
-        let mut m = stream::new_manager{ heap = &h, config = stream::ManagerConfig{ budget = 1 << 20, .. } }
+        let mut m = stream::new_manager{ &heap, config = stream::ManagerConfig{ budget = 1 << 20, .. } }
         let mut ids: [3]stream::AssetId
         for d in 0..3 {
             ids[d] = try stream::declare{ &m, key = stream::AssetKey{ kind = 2, detail = @as(u8, d), id = 77 },
@@ -96,16 +96,16 @@ namespace stream_tests {
 
     #test
     fn require_waits_once_and_gets_the_bytes { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut p: [512]u8
-        let path = try write_assets{ &fs, &t, heap = &h, name = "manager_require.bin", count = 4, into = &p }
-        let mut reader = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{ backend = stream::Backend::scrambled, seed = 3, most_delay = 50, .. } }
+        let path = try write_assets{ &fs, &t, &heap, name = "manager_require.bin", count = 4, into = &p }
+        let mut reader = try stream::open_reader{ &fs, &heap, config = stream::ReaderConfig{ backend = stream::Backend::scrambled, seed = 3, most_delay = 50, .. } }
         let file = try stream::open_file{ &reader, path }
-        let mut m = stream::new_manager{ heap = &h, config = stream::ManagerConfig{ budget = 1 << 20, .. } }
+        let mut m = stream::new_manager{ &heap, config = stream::ManagerConfig{ budget = 1 << 20, .. } }
         _ = try declare_assets{ &m, file, count = 4, kind = 1, detail = 0, class = stream::Class::simulation }
         let id = stream::AssetId{ index = 3 }
         let b = try stream::require{ &m, &reader, id }
-        @require(&t, b.len == @as(usize, UNIT))
+        @require(&t, b.len == UNIT)
         @expect(&t, b[0] == @trunc(u8, (3 * 31) % 251))
         @expect(&t, b[1000] == @trunc(u8, (3 * 31 + 1000) % 251))
         @expect(&t, stream::get_stats{ m }.waits == 1)
@@ -123,13 +123,13 @@ namespace stream_tests {
 
     #test
     fn handover_stays_inside_its_bound { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut p: [512]u8
-        let path = try write_assets{ &fs, &t, heap = &h, name = "manager_bound.bin", count = 10, into = &p }
-        let mut reader = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } }
+        let path = try write_assets{ &fs, &t, &heap, name = "manager_bound.bin", count = 10, into = &p }
+        let mut reader = try stream::open_reader{ &fs, &heap, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } }
         let file = try stream::open_file{ &reader, path }
         let bound = 2 * @as(u64, UNIT) + 100
-        let mut m = stream::new_manager{ heap = &h, config = stream::ManagerConfig{ budget = 1 << 20, handover_bytes = bound, .. } }
+        let mut m = stream::new_manager{ &heap, config = stream::ManagerConfig{ budget = 1 << 20, handover_bytes = bound, .. } }
         _ = try declare_assets{ &m, file, count = 10, kind = 1, detail = 0, class = stream::Class::render }
         for i in 0..10 { stream::acquire{ &m, id = stream::AssetId{ index = i } } }
         for _ in 0..8 {
@@ -146,12 +146,12 @@ namespace stream_tests {
 
     #test
     fn shutdown_names_a_reference_never_released { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut p: [512]u8
-        let path = try write_assets{ &fs, &t, heap = &h, name = "manager_leak.bin", count = 2, into = &p }
-        let mut reader = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } }
+        let path = try write_assets{ &fs, &t, &heap, name = "manager_leak.bin", count = 2, into = &p }
+        let mut reader = try stream::open_reader{ &fs, &heap, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } }
         let file = try stream::open_file{ &reader, path }
-        let mut m = stream::new_manager{ heap = &h, config = stream::ManagerConfig{ budget = 1 << 20, .. } }
+        let mut m = stream::new_manager{ &heap, config = stream::ManagerConfig{ budget = 1 << 20, .. } }
         _ = try declare_assets{ &m, file, count = 2, kind = 4, detail = 0, class = stream::Class::render }
         stream::acquire{ &m, id = stream::AssetId{ index = 1 } }
         try stream::update{ &m, &reader }
@@ -165,12 +165,12 @@ namespace stream_tests {
 
     #test
     fn a_read_past_the_end_fails_and_reads_nothing { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut p: [512]u8
-        let path = try write_assets{ &fs, &t, heap = &h, name = "reader_end.bin", count = 1, into = &p }
-        let mut reader = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } }
+        let path = try write_assets{ &fs, &t, &heap, name = "reader_end.bin", count = 1, into = &p }
+        let mut reader = try stream::open_reader{ &fs, &heap, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } }
         let file = try stream::open_file{ &reader, path }
-        let buf = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 100 }
+        let buf = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = 100 }
         let mut size: u64 = 0
         if stream::submit_read{ &reader, file, offset = @as(u64, UNIT) - 50, into = buf, user = 0 } is stream::past_end{ size = s } { size = s }
         @expect(&t, size == 65536)
@@ -185,17 +185,17 @@ namespace stream_tests {
 namespace stream_tests {
     #test
     fn a_cancelled_ticket_is_never_reported { mut t: Test, mut fs: Fs, mut mem: Mem, mut threads: std::Threads } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut p: [512]u8
-        let path = try write_assets{ &fs, &t, heap = &h, name = "reader_cancel.bin", count = 8, into = &p }
-        let bufs = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 8 * @as(usize, UNIT) }
-        let done = try alloc::make(stream::Completion, heap::Heap){ realloc = heap::alloc, heap = &h, count = 8 }
+        let path = try write_assets{ &fs, &t, &heap, name = "reader_cancel.bin", count = 8, into = &p }
+        let bufs = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = 8 * @as(usize, UNIT) }
+        let done = try alloc::make(stream::Completion, heap::Heap){ realloc = heap::alloc, &heap, count = 8 }
         // Scrambled: queued requests, one cancelled before its release.
-        let mut reader = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{ backend = stream::Backend::scrambled, seed = 5, most_delay = 4, .. } }
+        let mut reader = try stream::open_reader{ &fs, &heap, config = stream::ReaderConfig{ backend = stream::Backend::scrambled, seed = 5, most_delay = 4, .. } }
         let file = try stream::open_file{ &reader, path }
         let mut tickets: [3]stream::Ticket
         for i in 0..3 {
-            tickets[i] = try stream::submit_read{ &reader, file, offset = @as(u64, i) * @as(u64, UNIT), into = bufs[i * @as(usize, UNIT)..(i + 1) * @as(usize, UNIT)], user = @as(u64, i) }
+            tickets[i] = try stream::submit_read{ &reader, file, offset = @as(u64, i) * @as(u64, UNIT), into = bufs[i * @as(usize, UNIT)..(i + 1) * @as(usize, UNIT)], user = i }
         }
         stream::cancel{ &reader, ticket = tickets[1] }
         let mut got: usize = 0
@@ -213,18 +213,18 @@ namespace stream_tests {
         stream::close_reader{ &reader }
         // A worker: cancels race its reads; after cancel returns nothing is outstanding for it,
         // and every read not cancelled is right.
-        let mut wr = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{ backend = stream::Backend::worker, .. } }
+        let mut wr = try stream::open_reader{ &fs, &heap, config = stream::ReaderConfig{ backend = stream::Backend::worker, .. } }
         let mut w: std::task::Task(!)
         try stream::start_worker{ &fs, &threads, reader = &wr, task = &w }
         let wf = try stream::open_file{ reader = &wr, path }
         let mut wt: [8]stream::Ticket
         for i in 0..8 {
-            wt[i] = try stream::submit_read{ reader = &wr, file = wf, offset = @as(u64, i) * @as(u64, UNIT), into = bufs[i * @as(usize, UNIT)..(i + 1) * @as(usize, UNIT)], user = @as(u64, i) }
+            wt[i] = try stream::submit_read{ reader = &wr, file = wf, offset = @as(u64, i) * @as(u64, UNIT), into = bufs[i * @as(usize, UNIT)..(i + 1) * @as(usize, UNIT)], user = i }
         }
         for i in 0..8 { if i % 2 == 1 { stream::cancel{ reader = &wr, ticket = wt[i] } } }
         for i in 0..8 {
             if i % 2 == 1 { continue }
-            @expect(&t, try stream::wait{ reader = &wr, ticket = wt[i] } == @as(usize, UNIT))
+            @expect(&t, try stream::wait{ reader = &wr, ticket = wt[i] } == UNIT)
             @expect(&t, bufs[i * @as(usize, UNIT) + 7] == @trunc(u8, (i * 31 + 7) % 251))
         }
         @expect(&t, stream::count_outstanding{ reader = &wr } == 0)
@@ -234,12 +234,12 @@ namespace stream_tests {
 
     #test
     fn the_owners_resident_size_counts_against_the_budget { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut p: [512]u8
-        let path = try write_assets{ &fs, &t, heap = &h, name = "manager_owner_size.bin", count = 4, into = &p }
-        let mut reader = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } }
+        let path = try write_assets{ &fs, &t, &heap, name = "manager_owner_size.bin", count = 4, into = &p }
+        let mut reader = try stream::open_reader{ &fs, &heap, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } }
         let file = try stream::open_file{ &reader, path }
-        let mut m = stream::new_manager{ heap = &h, config = stream::ManagerConfig{ budget = 5 * @as(u64, UNIT), .. } }
+        let mut m = stream::new_manager{ &heap, config = stream::ManagerConfig{ budget = 5 * @as(u64, UNIT), .. } }
         _ = try declare_assets{ &m, file, count = 4, kind = 1, detail = 0, class = stream::Class::render }
         let a = stream::AssetId{ index = 0 }
         stream::acquire{ &m, id = a }

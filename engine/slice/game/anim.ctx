@@ -248,18 +248,18 @@ namespace game {
         for s at i in list::items{ list = world.animation.sets } {
             if s.skeleton_file == def.skeleton and s.clips_file == def.clips { return i }
         }
-        let h = world.heap
-        let skeleton_model = try load_rig_model{ &fs, h, def, file = def.skeleton, content_dir, recs, bytes = &world.animation.file_bytes }
-        defer gltf::free_model(heap::Heap){ realloc = heap::alloc, heap = h, model = skeleton_model }
-        let clips_model = try load_rig_model{ &fs, h, def, file = def.clips, content_dir, recs, bytes = &world.animation.file_bytes }
-        defer gltf::free_model(heap::Heap){ realloc = heap::alloc, heap = h, model = clips_model }
-        let skeleton = make_rig_skeleton{ h, model = skeleton_model } iferr err{ error } {
+        let heap = world.heap
+        let skeleton_model = try load_rig_model{ &fs, heap, def, file = def.skeleton, content_dir, recs, bytes = &world.animation.file_bytes }
+        defer gltf::free_model(heap::Heap){ realloc = heap::alloc, heap, model = skeleton_model }
+        let clips_model = try load_rig_model{ &fs, heap, def, file = def.clips, content_dir, recs, bytes = &world.animation.file_bytes }
+        defer gltf::free_model(heap::Heap){ realloc = heap::alloc, heap, model = clips_model }
+        let skeleton = make_rig_skeleton{ heap, model = skeleton_model } iferr err{ error } {
             if error is anim::unknown_bone{ name = bone } { return bad_rig{ id = def.id, name = def.name, what = "the gameplay list names a bone the skeleton lacks", detail = try data::copy_bytes{ heap = recs, bytes = bone } } }
             if error is anim::bad_skeleton{ why } { return bad_rig{ id = def.id, name = def.name, what = why, detail = def.skeleton } }
             return error
         }
-        let clips = make_rig_clips{ h, model = clips_model, skeleton } iferr err{ error } {
-            anim::free_skeleton(heap::Heap){ realloc = heap::alloc, heap = h, skeleton }
+        let clips = make_rig_clips{ heap, model = clips_model, skeleton } iferr err{ error } {
+            anim::free_skeleton(heap::Heap){ realloc = heap::alloc, heap, skeleton }
             if error is anim::unknown_bone{ name = bone } { return bad_rig{ id = def.id, name = def.name, what = "a clip names a bone the skeleton lacks", detail = try data::copy_bytes{ heap = recs, bytes = bone } } }
             if error is anim::bad_clip{ why } { return bad_rig{ id = def.id, name = def.name, what = why, detail = def.clips } }
             return error
@@ -269,7 +269,7 @@ namespace game {
         return world.animation.sets.len - 1
     }
 
-    fn load_rig_model { mut fs: Fs, h: *mut heap::Heap, def: RigDef, file: []u8, content_dir: []u8, recs: *mut arena::Arena, mut bytes: usize } -> !gltf::Model {
+    fn load_rig_model { mut fs: Fs, heap: *mut heap::Heap, def: RigDef, file: []u8, content_dir: []u8, recs: *mut arena::Arena, mut bytes: usize } -> !gltf::Model {
         let mut b = utf8::builder{ realloc = arena::alloc, heap = recs }
         try utf8::push_fmt{ &b, text = @fmt("{}/{}", content_dir, file) }
         let path: []u8 = try list::take{ list = &b.bytes }
@@ -278,7 +278,7 @@ namespace game {
             return error
         }
         bytes = bytes + @as(usize, size)
-        let model = gltf::load_model(heap::Heap){ &fs, realloc = heap::alloc, heap = h, path } iferr err{ error } {
+        let model = gltf::load_model(heap::Heap){ &fs, realloc = heap::alloc, heap, path } iferr err{ error } {
             return bad_rig{ id = def.id, name = def.name, what = "the file doesn't load as a GLB", detail = path }
         }
         return model
@@ -293,16 +293,16 @@ namespace game {
 
     // A rig file's skeleton: skin 0's joints (part names, parents, rest TRS), its inverse binds,
     // the gameplay list from the armature node's extras (RIG.md).
-    fn make_rig_skeleton { h: *mut heap::Heap, model: gltf::Model } -> !anim::Skeleton {
+    fn make_rig_skeleton { heap: *mut heap::Heap, model: gltf::Model } -> !anim::Skeleton {
         if model.skins.len == 0 { return anim::bad_skeleton{ why = "no skin in the skeleton file" } }
         let skin = model.skins[0]
         let n = skin.joints.len
-        let names = try alloc::make([]u8, heap::Heap){ realloc = heap::alloc, heap = h, count = n }
-        defer anim::release([]u8, heap::Heap){ realloc = heap::alloc, heap = h, s = names }
-        let parents = try alloc::make(?u32, heap::Heap){ realloc = heap::alloc, heap = h, count = n }
-        defer anim::release(?u32, heap::Heap){ realloc = heap::alloc, heap = h, s = parents }
-        let rest = try alloc::make(anim::Xform, heap::Heap){ realloc = heap::alloc, heap = h, count = n }
-        defer anim::release(anim::Xform, heap::Heap){ realloc = heap::alloc, heap = h, s = rest }
+        let names = try alloc::make([]u8, heap::Heap){ realloc = heap::alloc, heap, count = n }
+        defer anim::release([]u8, heap::Heap){ realloc = heap::alloc, heap, s = names }
+        let parents = try alloc::make(?u32, heap::Heap){ realloc = heap::alloc, heap, count = n }
+        defer anim::release(?u32, heap::Heap){ realloc = heap::alloc, heap, s = parents }
+        let rest = try alloc::make(anim::Xform, heap::Heap){ realloc = heap::alloc, heap, count = n }
+        defer anim::release(anim::Xform, heap::Heap){ realloc = heap::alloc, heap, s = rest }
         let mut armature: ?u32 = null
         for p at i in skin.joints {
             let part = model.parts[p]
@@ -315,38 +315,38 @@ namespace game {
             rest[i] = anim::Xform{ t = part.local.t, r = part.local.r, s = part.local.s }
         }
         let mut gameplay: []mut u8 = slice::empty(u8){}
-        if armature is some{ value } { gameplay = try read_extras_text{ h, extras = model.parts[value].extras, key = "gameplay_bones" } }
-        defer anim::release(u8, heap::Heap){ realloc = heap::alloc, heap = h, s = gameplay }
-        return anim::make_skeleton(heap::Heap){ realloc = heap::alloc, heap = h, names, parents, rest, inverse_bind = skin.inverse_bind, gameplay }
+        if armature is some{ value } { gameplay = try read_extras_text{ heap, extras = model.parts[value].extras, key = "gameplay_bones" } }
+        defer anim::release(u8, heap::Heap){ realloc = heap::alloc, heap, s = gameplay }
+        return anim::make_skeleton(heap::Heap){ realloc = heap::alloc, heap, names, parents, rest, inverse_bind = skin.inverse_bind, gameplay }
     }
 
     // A string member of a JSON object given as text ("" when absent), in new memory.
-    fn read_extras_text { h: *mut heap::Heap, extras: []u8, key: []u8 } -> ![]mut u8 {
+    fn read_extras_text { heap: *mut heap::Heap, extras: []u8, key: []u8 } -> ![]mut u8 {
         if extras.len == 0 { return slice::empty(u8){} }
-        let doc = try json::parse(heap::Heap){ realloc = heap::alloc, heap = h, text = extras }
-        defer json::free(heap::Heap){ realloc = heap::alloc, heap = h, doc }
+        let doc = try json::parse(heap::Heap){ realloc = heap::alloc, heap, text = extras }
+        defer json::free(heap::Heap){ realloc = heap::alloc, heap, doc }
         let v = json::member{ doc, object = json::ROOT, key } ifnull { return slice::empty(u8){} }
         if doc.nodes[v].kind != json::Kind::string { return anim::bad_skeleton{ why = "extras: gameplay_bones is not a string" } }
-        return json::read_string(heap::Heap){ realloc = heap::alloc, heap = h, doc, at = v }
+        return json::read_string(heap::Heap){ realloc = heap::alloc, heap, doc, at = v }
     }
 
     // Every animation of a clip set bound to `skeleton` by bone name; the extras give the loop
     // flag, speed, stride and events (RIG.md, Clip extras).
-    fn make_rig_clips { h: *mut heap::Heap, model: gltf::Model, skeleton: anim::Skeleton } -> ![]mut anim::Clip {
-        let clips = try alloc::make(anim::Clip, heap::Heap){ realloc = heap::alloc, heap = h, count = model.animations.len }
+    fn make_rig_clips { heap: *mut heap::Heap, model: gltf::Model, skeleton: anim::Skeleton } -> ![]mut anim::Clip {
+        let clips = try alloc::make(anim::Clip, heap::Heap){ realloc = heap::alloc, heap, count = model.animations.len }
         for a at i in model.animations {
-            clips[i] = make_rig_clip{ h, model, a, skeleton } iferr err{ error } {
-                for c in clips[..i] { anim::free_clip(heap::Heap){ realloc = heap::alloc, heap = h, clip = c } }
-                anim::release(anim::Clip, heap::Heap){ realloc = heap::alloc, heap = h, s = clips }
+            clips[i] = make_rig_clip{ heap, model, a, skeleton } iferr err{ error } {
+                for c in clips[..i] { anim::free_clip(heap::Heap){ realloc = heap::alloc, heap, clip = c } }
+                anim::release(anim::Clip, heap::Heap){ realloc = heap::alloc, heap, s = clips }
                 return error
             }
         }
         return clips
     }
 
-    fn make_rig_clip { h: *mut heap::Heap, model: gltf::Model, a: gltf::Animation, skeleton: anim::Skeleton } -> !anim::Clip {
-        let tracks = try alloc::make(anim::Track, heap::Heap){ realloc = heap::alloc, heap = h, count = a.channels.len }
-        defer anim::release(anim::Track, heap::Heap){ realloc = heap::alloc, heap = h, s = tracks }
+    fn make_rig_clip { heap: *mut heap::Heap, model: gltf::Model, a: gltf::Animation, skeleton: anim::Skeleton } -> !anim::Clip {
+        let tracks = try alloc::make(anim::Track, heap::Heap){ realloc = heap::alloc, heap, count = a.channels.len }
+        defer anim::release(anim::Track, heap::Heap){ realloc = heap::alloc, heap, s = tracks }
         for c at i in a.channels {
             tracks[i] = anim::Track{
                 bone = model.parts[c.part].name,
@@ -359,10 +359,10 @@ namespace game {
         let mut events: [16]anim::Event
         let mut count: usize = 0
         let mut names: [16][]mut u8
-        defer for k in 0..count { anim::release(u8, heap::Heap){ realloc = heap::alloc, heap = h, s = names[k] } }
+        defer for k in 0..count { anim::release(u8, heap::Heap){ realloc = heap::alloc, heap, s = names[k] } }
         if a.extras.len > 0 {
-            let doc = try json::parse(heap::Heap){ realloc = heap::alloc, heap = h, text = a.extras }
-            defer json::free(heap::Heap){ realloc = heap::alloc, heap = h, doc }
+            let doc = try json::parse(heap::Heap){ realloc = heap::alloc, heap, text = a.extras }
+            defer json::free(heap::Heap){ realloc = heap::alloc, heap, doc }
             info.looping = read_json_bool{ doc, object = json::ROOT, key = "loop" }
             info.root_motion = read_json_bool{ doc, object = json::ROOT, key = "root_motion" }
             info.speed = read_json_number{ doc, object = json::ROOT, key = "speed" }
@@ -372,7 +372,7 @@ namespace game {
                 let mut e = json::first{ at = value }
                 for _ in 0..doc.nodes[value].count {
                     let name_at = json::member{ doc, object = e, key = "name" } ifnull { return anim::bad_clip{ clip = a.name, why = "events: an array of at most 16 blocks with names" } }
-                    names[count] = try json::read_string(heap::Heap){ realloc = heap::alloc, heap = h, doc, at = name_at }
+                    names[count] = try json::read_string(heap::Heap){ realloc = heap::alloc, heap, doc, at = name_at }
                     let mut foot = anim::Foot::none
                     if json::member{ doc, object = e, key = "foot" } is some{ value = f } {
                         if json::string_equals{ doc, at = f, text = "l" } { foot = anim::Foot::left }
@@ -384,7 +384,7 @@ namespace game {
                 }
             }
         }
-        return anim::make_clip(heap::Heap){ realloc = heap::alloc, heap = h, skeleton, name = a.name, duration = a.duration, info, tracks, events = events[..count] }
+        return anim::make_clip(heap::Heap){ realloc = heap::alloc, heap, skeleton, name = a.name, duration = a.duration, info, tracks, events = events[..count] }
     }
 
     fn read_json_bool { doc: json::Doc, object: u32, key: []u8 } -> bool {
@@ -401,22 +401,22 @@ namespace game {
     // Every rig's skinned mesh binds to its skeleton (each joint a bone): the content check's
     // (game_logic tests). The meshes are render data: the game never loads them itself.
     fn check_rig_meshes { mut fs: Fs, world: World, content_dir: []u8, recs: *mut arena::Arena } -> ! {
-        let h = world.heap
+        let heap = world.heap
         for r in list::items{ list = world.animation.rigs } {
             let def = find_rig_def{ defs = world.defs, id = r.id } ifnull { continue }
             let mut mesh_bytes: usize = 0
-            let model = try load_rig_model{ &fs, h, def, file = def.mesh, content_dir, recs, bytes = &mesh_bytes }
-            defer gltf::free_model(heap::Heap){ realloc = heap::alloc, heap = h, model }
+            let model = try load_rig_model{ &fs, heap, def, file = def.mesh, content_dir, recs, bytes = &mesh_bytes }
+            defer gltf::free_model(heap::Heap){ realloc = heap::alloc, heap, model }
             if model.skins.len == 0 { return bad_rig{ id = def.id, name = def.name, what = "mesh: no skin", detail = def.mesh } }
             let skin = model.skins[0]
-            let names = try alloc::make([]u8, heap::Heap){ realloc = heap::alloc, heap = h, count = skin.joints.len }
-            defer anim::release([]u8, heap::Heap){ realloc = heap::alloc, heap = h, s = names }
+            let names = try alloc::make([]u8, heap::Heap){ realloc = heap::alloc, heap, count = skin.joints.len }
+            defer anim::release([]u8, heap::Heap){ realloc = heap::alloc, heap, s = names }
             for p at i in skin.joints { names[i] = model.parts[p].name }
-            let binding = anim::bind_mesh(heap::Heap){ realloc = heap::alloc, heap = h, skeleton = r.rig.skeleton, joint_names = names, inverse_bind = skin.inverse_bind, asset = def.mesh } iferr err{ error } {
+            let binding = anim::bind_mesh(heap::Heap){ realloc = heap::alloc, heap, skeleton = r.rig.skeleton, joint_names = names, inverse_bind = skin.inverse_bind, asset = def.mesh } iferr err{ error } {
                 if error is anim::unknown_bone{ name = bone } { return bad_rig{ id = def.id, name = def.name, what = "the mesh's skin names a joint the skeleton lacks", detail = try data::copy_bytes{ heap = recs, bytes = bone } } }
                 return error
             }
-            anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = h, binding }
+            anim::free_binding(heap::Heap){ realloc = heap::alloc, heap, binding }
         }
     }
 
@@ -462,7 +462,7 @@ namespace game {
     fn reduce_pose { rig: anim::Rig, pose: anim::PoseState, speed: f32 } -> anim::PoseState {
         let mut p: anim::PoseState
         p.params = pose.params
-        if rig.graph.speed >= 0 { p.params[@as(usize, rig.graph.speed)] = speed }
+        if rig.graph.speed >= 0 { p.params[rig.graph.speed] = speed }
         p.state = settle_state{ rig, params = p.params }
         p.switches = pose.switches
         if pose.state != p.state or pose.phase != 0.0 or pose.blend != 0.0 { p.switches = p.switches +% 1 }
@@ -486,7 +486,7 @@ namespace game {
             for i in 0..@as(usize, rig.graph.transition_count) {
                 let tr = rig.graph.transitions[i]
                 if tr.to == s { continue }
-                if tr.from >= 0 and @as(u16, tr.from) != s { continue }
+                if tr.from >= 0 and tr.from != s { continue }
                 let v = params[tr.param]
                 let holds = match tr.compare { above => v > tr.value, below => v < tr.value }
                 if not holds { continue }
@@ -507,7 +507,7 @@ namespace game {
     //             idle people don't breathe in unison
     fn find_data_phase { world: World, id: data::Id, rig: anim::Rig, pose: anim::PoseState, speed: f32, tick: u64 } -> f32 {
         let mut at_speed = pose
-        if rig.graph.speed >= 0 { at_speed.params[@as(usize, rig.graph.speed)] = speed }
+        if rig.graph.speed >= 0 { at_speed.params[rig.graph.speed] = speed }
         let rate = @as(f64, anim::measure_phase_rate{ rig, state = at_speed })
         if speed > MOVING {
             if find_walked_distance{ world, id, tick } is some{ value = d } {
@@ -603,7 +603,7 @@ namespace game {
                 continue
             }
             let mut p = row.pose
-            if rig.graph.speed >= 0 { p.params[@as(usize, rig.graph.speed)] = find_ground_speed{ world, id, tick, ticks } }
+            if rig.graph.speed >= 0 { p.params[rig.graph.speed] = find_ground_speed{ world, id, tick, ticks } }
             let fired = anim::step_gameplay_pose{ rig, state = &p, dt = @as(f32, ticks) / 60.0 }
             data::view_rows{ table = world.now.anims }[i].pose = p
             data::view_rows{ table = world.now.anims }[i].tick = tick

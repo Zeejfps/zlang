@@ -95,11 +95,11 @@ namespace view {
     }
 
     fn free_skins { skins: *mut Skins } {
-        let h = skins.heap
-        for m in list::items{ list = skins.meshes } { anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = h, binding = m.binding } }
+        let heap = skins.heap
+        for m in list::items{ list = skins.meshes } { anim::free_binding(heap::Heap){ realloc = heap::alloc, heap, binding = m.binding } }
         list::free{ list = &skins.meshes }
         list::free{ list = &skins.records }
-        alloc::free(Skins, heap::Heap){ realloc = heap::alloc, heap = h, p = skins }
+        alloc::free(Skins, heap::Heap){ realloc = heap::alloc, heap, p = skins }
     }
 
     // One skinned GLB: its skinned parts' primitives as one mesh, a section per primitive (its
@@ -272,8 +272,8 @@ namespace view {
     // collision (physics owns it), and the slice's floors are flat.
     fn find_local_ground { land: terrain::Loaded, origin: world::Pos, floor: bool, x: f32, y: f32 } -> f32 {
         if floor { return 0.0 }
-        let p = world::offset_pos{ p = origin, d = math::Vec3{ x, y, z = 0.0 } }
-        return terrain::sample_ground{ land, pos = p }.z - origin.z
+        let pos = world::offset_pos{ pos = origin, d = math::Vec3{ x, y, z = 0.0 } }
+        return terrain::sample_ground{ land, pos }.z - origin.z
     }
 
     fn is_on_floor { land: terrain::Loaded, pos: world::Pos } -> bool {
@@ -351,18 +351,18 @@ namespace view {
             head = -1.0, head_off = -1.0, feet = [pos, pos],
         }
         for m in model {
-            let s = project_point{ cam, p = world::offset_pos{ p = pos, d = math::mat4::transform_point{ m = root, p = math::mat4::get_translation{ m } } } }
+            let s = project_point{ cam, pos = world::offset_pos{ pos, d = math::mat4::transform_point{ m = root, p = math::mat4::get_translation{ m } } } }
             rec.box[0] = @min(rec.box[0], s[0])
             rec.box[1] = @min(rec.box[1], s[1])
             rec.box[2] = @max(rec.box[2], s[0])
             rec.box[3] = @max(rec.box[3], s[1])
         }
-        rec.anchor = project_point{ cam, p = pos }
+        rec.anchor = project_point{ cam, pos }
         let ground = find_local_ground{ land, origin = pos, floor, _ }
         rec.gap = measure_gaps{ rig, root, model, ground }
         for k in 0..2 {
             let ankle = math::mat4::transform_point{ m = root, p = math::mat4::get_translation{ m = model[rig.body.legs[k].foot] } }
-            rec.feet[k] = world::offset_pos{ p = pos, d = ankle }
+            rec.feet[k] = world::offset_pos{ pos, d = ankle }
         }
         // The controls: the same pose without foot IK (nor look-at), and without look-at.
         let mut other: [32]math::Mat4
@@ -398,8 +398,8 @@ namespace view {
 
     // A world position in pixels (x right, y down) through the camera (render::look_rotation's
     // frame: right +X, forward +Y, up +Z).
-    fn project_point { cam: SkinCamera, p: world::Pos } -> [2]f32 {
-        let d = world::delta_pos{ a = p, b = cam.pos }
+    fn project_point { cam: SkinCamera, pos: world::Pos } -> [2]f32 {
+        let d = world::delta_pos{ a = pos, b = cam.pos }
         let local = math::quat::rotate{ q = math::quat::conjugate{ q = cam.rot }, v = d }
         let depth = @max(local.y, 0.001)
         let t = libm::tanf{ x = 0.5 * cam.fov_y }

@@ -61,7 +61,7 @@ namespace view {
         if id.index == NO_ASSET { return }
         if want == vs.held[id.index] { return }
         vs.held[id.index] = want
-        if want { stream::acquire{ m = &vs.manager, id } } else { stream::release{ m = &vs.manager, id } }
+        if want { stream::acquire{ &vs.m, id } } else { stream::release{ &vs.m, id } }
     }
 
     // The 3 x 3 cells around cell `ci` that exist, by index.
@@ -109,7 +109,7 @@ namespace view {
         let mut t = t0
         try hold_wanted{ &vs }
         t = note_step{ &vs, &clock, name = "hold_wanted", since = t }
-        try stream::update{ m = &vs.manager, reader = vs.reader }
+        try stream::update{ &vs.m, reader = vs.reader }
         t = note_step{ &vs, &clock, name = "stream_update", since = t }
         try drain_view_events{ &vs, &r }
         t = note_step{ &vs, &clock, name = "drain_events", since = t }
@@ -124,7 +124,7 @@ namespace view {
         // Every frame near the budget: a BLAS compacted since gives its bytes back before the next
         // confirm grows past the budget with nothing left to evict (the start's priming, every
         // node held: 269.1 of 268.4 MB at frame 228 when it waited for the eighth frame).
-        if vs.frame % 8 == 0 or stream::count_held_bytes{ m = vs.manager } + KEPT_HEADROOM > vs.config.budget { account_view_nodes{ &vs, r } }
+        if vs.frame % 8 == 0 or stream::count_held_bytes{ vs.m } + KEPT_HEADROOM > vs.config.budget { account_view_nodes{ &vs, r } }
         t = note_step{ &vs, &clock, name = "account_nodes", since = t }
         try update_cell_groups{ &vs, &r, assets, world }
         t = note_step{ &vs, &clock, name = "cell_groups", since = t }
@@ -149,14 +149,14 @@ namespace view {
         vs.stats.update_ms = ms
         vs.stats.update_ms_most = @max(vs.stats.update_ms_most, ms)
         vs.stats.frames = vs.stats.frames + 1
-        vs.stats.peak = stream::get_stats{ m = vs.manager }.peak
-        vs.stats.held = stream::count_held_bytes{ m = vs.manager }
+        vs.stats.peak = stream::get_stats{ vs.m }.peak
+        vs.stats.held = stream::count_held_bytes{ vs.m }
         vs.stats.held_most = @max(vs.stats.held_most, vs.stats.held)
         if vs.stats.whole_frame == 0 and vs.stats.start_ns > 0 and is_view_settled{ vs, r } {
             vs.stats.whole_frame = vs.stats.frames
             vs.stats.whole_ms = @as(f64, clock::read_monotonic{ &clock } - vs.stats.start_ns) / 1000000.0
-            vs.stats.whole_loads = stream::get_stats{ m = vs.manager }.loads
-            vs.stats.whole_evictions = stream::get_stats{ m = vs.manager }.evictions
+            vs.stats.whole_loads = stream::get_stats{ vs.m }.loads
+            vs.stats.whole_evictions = stream::get_stats{ vs.m }.evictions
         }
         if vs.config.trace { try write_view_trace_line{ &vs, &r, tick = game::find_tick{ world } } }
     }
@@ -218,7 +218,7 @@ namespace view {
             for node in vs.drawn[..@min(@as(usize, vs.selection.drawn), vs.drawn.len)] { want_node[render::find_node_index{ tree = vs.tree, node }] = true }
             for i in 0..vs.nodes.len {
                 let n = vs.nodes[i]
-                let level0_cell = if n.node.level == 0 { want_cell[@as(usize, @as(i32, n.node.y) * vs.side + @as(i32, n.node.x))] } else { false }
+                let level0_cell = if n.node.level == 0 { want_cell[@as(i32, n.node.y) * vs.side + @as(i32, n.node.x)] } else { false }
                 vs.node_wanted[i] = want_node[i]
                 hold_asset{ &vs, id = n.heights, want = want_node[i] or level0_cell }
                 hold_asset{ &vs, id = n.far, want = want_node[i] }
@@ -233,7 +233,7 @@ namespace view {
         // The drawn nodes and their ancestors (what draws there while a node comes back); near
         // the budget (KEPT_HEADROOM), the drawn nodes alone: ancestors below the kept levels
         // become cache, evicted first.
-        let tight = stream::count_held_bytes{ m = vs.manager } + KEPT_HEADROOM > vs.config.budget
+        let tight = stream::count_held_bytes{ vs.m } + KEPT_HEADROOM > vs.config.budget
         for node in vs.drawn[..@min(@as(usize, sel.drawn), vs.drawn.len)] {
             let mut up = node
             while true {
@@ -251,7 +251,7 @@ namespace view {
         }
         for i in 0..vs.nodes.len {
             let n = vs.nodes[i]
-            let level0_cell = if n.node.level == 0 { want_cell[@as(usize, @as(i32, n.node.y) * vs.side + @as(i32, n.node.x))] } else { false }
+            let level0_cell = if n.node.level == 0 { want_cell[@as(i32, n.node.y) * vs.side + @as(i32, n.node.x)] } else { false }
             vs.node_wanted[i] = want_node[i] or level0_cell
             hold_asset{ &vs, id = n.heights, want = want_node[i] or level0_cell }
             hold_asset{ &vs, id = n.far, want = want_node[i] }
@@ -265,7 +265,7 @@ namespace view {
     // The manager's events: bytes in hand, or an asset gone (its GPU object freed).
     fn drain_view_events { mut vs: ViewStream, mut r: render::Renderer } -> ! {
         while true {
-            let e = stream::next_event{ m = &vs.manager } ifnull { break }
+            let e = stream::next_event{ &vs.m } ifnull { break }
             match e {
                 loaded{ id, bytes } => {
                     vs.stats.loads = vs.stats.loads + 1
@@ -311,17 +311,17 @@ namespace view {
     // 0) the tile kept for the near cell and scatter.
     fn account_node_heights { mut vs: ViewStream, r: render::Renderer, ni: u32 } {
         let n = vs.nodes[ni]
-        if stream::get_state{ m = vs.manager, id = n.heights } != stream::State::loaded and stream::get_state{ m = vs.manager, id = n.heights } != stream::State::resident { return }
+        if stream::get_state{ vs.m, id = n.heights } != stream::State::loaded and stream::get_state{ vs.m, id = n.heights } != stream::State::resident { return }
         let mut bytes: u64 = 0
         if n.mesh is some{ value = m } { bytes = bytes + render::find_mesh_bytes{ r, id = m } }
         let keep = n.node.level == 0
         if keep {
-            let c = vs.cells[@as(usize, @as(i32, n.node.y) * vs.side + @as(i32, n.node.x))]
+            let c = vs.cells[@as(i32, n.node.y) * vs.side + @as(i32, n.node.x)]
             if c.near_mesh is some{ value = m } { bytes = bytes + render::find_mesh_bytes{ r, id = m } }
             if c.near_texture is some{ value = t } { bytes = bytes + render::find_texture_bytes{ r, id = t } }
             if c.near_mesh != null { vs.stats.near_bytes_most = @max(vs.stats.near_bytes_most, bytes) }
         }
-        stream::confirm_resident{ m = &vs.manager, id = n.heights, resident_bytes = bytes, keep_bytes = keep }
+        stream::confirm_resident{ &vs.m, id = n.heights, resident_bytes = bytes, keep_bytes = keep }
         if not keep { vs.nodes[ni].heights_bytes = slice::empty(u8){} }
         note_unit_costs{ &vs, r, ni }
     }
@@ -339,7 +339,7 @@ namespace view {
             if node > NODE_BUILT_COST { vs.stats.cost_overruns = vs.stats.cost_overruns + 1 }
         }
         if n.node.level != 0 { return }
-        let c = vs.cells[@as(usize, @as(i32, n.node.y) * vs.side + @as(i32, n.node.x))]
+        let c = vs.cells[@as(i32, n.node.y) * vs.side + @as(i32, n.node.x)]
         let mut near: u64 = 0
         if c.near_mesh is some{ value = m } { near = near + render::find_mesh_bytes{ r, id = m } }
         if c.near_texture is some{ value = t } { near = near + render::find_texture_bytes{ r, id = t } }
@@ -359,7 +359,7 @@ namespace view {
     fn launch_job { mut vs: ViewStream, mut clock: Clock, job: *mut ViewJob, assets: []stream::AssetId } -> ! {
         let mut held = HeldJob{ job, assets = [stream::AssetId{ index = NO_ASSET }; 27], count = 0 }
         for a in assets {
-            stream::acquire{ m = &vs.manager, id = a }
+            stream::acquire{ &vs.m, id = a }
             held.assets[held.count] = a
             held.count = held.count + 1
         }
@@ -367,7 +367,7 @@ namespace view {
         vs.stats.jobs = vs.stats.jobs + 1
         if vs.config.inline_jobs or not queue_view_job{ builder = vs.builder, job } {
             let t0 = clock::read_monotonic{ &clock }
-            run_view_job{ h = vs.heap, &clock, job }
+            run_view_job{ vs.heap, &clock, job }
             job.state = JOB_DONE
             vs.stats.inline_ms = vs.stats.inline_ms + @as(f64, clock::read_monotonic{ &clock } - t0) / 1000000.0
         }
@@ -489,7 +489,7 @@ namespace view {
             let ta = clock::read_monotonic{ &clock }
             try apply_view_job{ &vs, &r, &clock, job }
             vs.stats.apply_ms = vs.stats.apply_ms + @as(f64, clock::read_monotonic{ &clock } - ta) / 1000000.0
-            for a in held.assets[..held.count] { stream::release{ m = &vs.manager, id = a } }
+            for a in held.assets[..held.count] { stream::release{ &vs.m, id = a } }
             free_view_job{ heap = vs.heap, job }
             let all = list::items{ list = vs.held_jobs }
             all[k] = all[all.len - 1]
@@ -569,7 +569,7 @@ namespace view {
             _ = try find_node_material{ &vs, &r, ni = job.unit }
             t = note_part{ &vs, &clock, name = "color_material", since = t }
             let far = vs.nodes[job.unit].far
-            stream::confirm_resident{ m = &vs.manager, id = far, resident_bytes = render::find_texture_bytes{ r, id = texture }, keep_bytes = false }
+            stream::confirm_resident{ &vs.m, id = far, resident_bytes = render::find_texture_bytes{ r, id = texture }, keep_bytes = false }
             note_unit_costs{ &vs, r, ni = job.unit }
             _ = note_part{ &vs, &clock, name = "color_confirm", since = t }
             vs.nodes[job.unit].far_bytes = slice::empty(u8){}
@@ -580,7 +580,7 @@ namespace view {
             let built = job.built ifnull { return }
             if not is_near_kept{ vs, ci } { return }
             // Room first: a new near cell over the budget frees the cells kept past the ring.
-            if stream::count_held_bytes{ m = vs.manager } + vs.stats.near_bytes_most > vs.config.budget { try free_kept_near_cells{ &vs, &r } }
+            if stream::count_held_bytes{ vs.m } + vs.stats.near_bytes_most > vs.config.budget { try free_kept_near_cells{ &vs, &r } }
             t = note_part{ &vs, &clock, name = "near_free_kept", since = t }
             job.built = null
             let side = terrain::find_index_map_side{}
@@ -645,7 +645,7 @@ namespace view {
         for i in 0..vs.cells.len {
             if vs.cells[i].near_mesh != null and not is_near_kept{ vs, ci = @as(u32, i) } { try free_near_cell{ &vs, &r, ci = @as(u32, i) } }
         }
-        if stream::count_held_bytes{ m = vs.manager } + KEPT_HEADROOM > vs.config.budget { try free_kept_near_cells{ &vs, &r } }
+        if stream::count_held_bytes{ vs.m } + KEPT_HEADROOM > vs.config.budget { try free_kept_near_cells{ &vs, &r } }
     }
 
     // Room left for a frame's uploads growing past their file bytes (node meshes, far colours)
@@ -663,7 +663,7 @@ namespace view {
     fn account_view_nodes { mut vs: ViewStream, r: render::Renderer } {
         for i in 0..vs.nodes.len {
             let n = vs.nodes[i]
-            if n.mesh != null or (n.node.level == 0 and vs.cells[@as(usize, @as(i32, n.node.y) * vs.side + @as(i32, n.node.x))].near_mesh != null) {
+            if n.mesh != null or (n.node.level == 0 and vs.cells[@as(i32, n.node.y) * vs.side + @as(i32, n.node.x)].near_mesh != null) {
                 account_node_heights{ &vs, r, ni = @as(u32, i) }
             }
         }
@@ -761,7 +761,7 @@ namespace view {
         // Guard on: not a node the manager evicted this frame (confirm_resident makes room after
         // the frame's holds; its mesh is freed when the event is drained, next frame): drawn now,
         // it would be gone the next.
-        if vs.config.guard and (stream::get_state{ m = vs.manager, id = n.heights } != stream::State::resident or stream::get_state{ m = vs.manager, id = n.far } != stream::State::resident) { return false }
+        if vs.config.guard and (stream::get_state{ vs.m, id = n.heights } != stream::State::resident or stream::get_state{ vs.m, id = n.far } != stream::State::resident) { return false }
         return n.material != null and render::is_mesh_traced{ r, id = m } and render::is_texture_ready{ r, id = t }
     }
 
@@ -938,7 +938,7 @@ namespace view {
         let mut count: u64 = 0
         for n in vs.nodes {
             if n.mesh == null or n.texture == null or n.node.level == 0 { continue }
-            bytes = bytes + stream::get_asset{ m = vs.manager, id = n.heights }.accounted + stream::get_asset{ m = vs.manager, id = n.far }.accounted
+            bytes = bytes + stream::get_asset{ vs.m, id = n.heights }.accounted + stream::get_asset{ vs.m, id = n.far }.accounted
             count = count + 1
         }
         return if count > 0 { bytes / count } else { 0 }
@@ -1125,7 +1125,7 @@ namespace view {
     // One line at the end of a drawn run.
     fn print_view_stats { mut io: Io, vs: ViewStream } {
         let s = vs.stats
-        let ms = stream::get_stats{ m = vs.manager }
+        let ms = stream::get_stats{ vs.m }
         io::print_fmt{ &io, text = @fmt("view: stream: {} frames; peak {} of {} B budget ({} over-budget reports); {} loads, {} evictions; {} jobs (longest {:.1} ms: near cell {:.1}, node {:.1}, scatter {:.1}); update longest {:.2} ms; frames drawing a coarser level for want of one not ready {}, frames with a hole {}\n",
             s.frames, ms.peak, vs.config.budget, s.over_budget, ms.loads, ms.evictions, s.jobs, s.job_ms_most, s.near_ms_most, s.node_ms_most, s.scatter_ms_most,
             s.update_ms_most, s.coarse_frames, s.hole_frames) }
@@ -1173,11 +1173,11 @@ namespace view {
             if p.name == "frame" { gpu_frame = p.ms } else if p.ms > top.ms { top = p }
         }
         try utf8::push_fmt{ b = &vs.trace, text = @fmt("{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},{},{},{:.3},{:.3},{}={:.3},{:.3},{}={:.2},{},{},{},{},{}={:.3},{},{},{},{},{},{},{},{},{}\n",
-            vs.frame, tick, vs.camera_cx, vs.camera_cy, stream::get_resident{ m = vs.manager }, stream::get_stats{ m = vs.manager }.peak, vs.config.budget,
+            vs.frame, tick, vs.camera_cx, vs.camera_cy, stream::get_resident{ vs.m }, stream::get_stats{ vs.m }.peak, vs.config.budget,
             m.mesh_bytes, m.texture_bytes, m.blas_bytes, m.static_bytes, total, vs.stats.nodes_drawn, vs.stats.near_drawn, vs.stats.waiting,
             count_jobs{ vs }, vs.stats.groups, st.upload_bytes, vs.stats.update_ms, vs.stats.over_budget, vs.stats.evictions,
             vs.stats.interval_ms, vs.stats.apply_ms, vs.stats.slow_part, vs.stats.slow_ms, gpu_frame, top.name, top.ms, st.blas_built, st.blas_triangles, st.tlas_instances, st.upload_pending, vs.stats.slow_step, vs.stats.step_ms,
-            vs.stats.held, vs.stats.changes_frame, vs.stats.flips_frame, vs.stats.switches, vs.stats.plan_used, vs.stats.slots, vs.stats.refused, vs.stats.needed_evicted, stream::get_stats{ m = vs.manager }.loads) }
+            vs.stats.held, vs.stats.changes_frame, vs.stats.flips_frame, vs.stats.switches, vs.stats.plan_used, vs.stats.slots, vs.stats.refused, vs.stats.needed_evicted, stream::get_stats{ vs.m }.loads) }
     }
 
     fn write_view_trace { mut fs: Fs, vs: ViewStream, path: []u8 } -> ! {
@@ -1192,7 +1192,7 @@ namespace view {
         // The builder thread finishes what it took (a few ms at most).
         while count_jobs{ vs } > 0 { try harvest_view_jobs{ &vs, &r, &clock } }
         for i in 0..vs.held.len { if vs.held[i] { hold_asset{ &vs, id = stream::AssetId{ index = @as(u32, i) }, want = false } } }
-        try stream::close_manager{ m = &vs.manager, reader = vs.reader }
+        try stream::close_manager{ &vs.m, reader = vs.reader }
     }
 
     fn free_view_stream { vs: *mut ViewStream } {

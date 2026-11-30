@@ -3,10 +3,10 @@ use std::{Fs, Mem, Test, arena, heap, list, slice, utf8}
 namespace game_tests {
     #test
     fn an_untouched_world_has_an_empty_delta { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
         let mut scratch = try data::reserve_arena{ &mem, size = 16 << 20 }
-        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        let mut world = load_test_world{ &t, &fs, &heap, recs = &recs }
         defer game::free_world{ world = &world }
         let d = try game::diff_state{ state = world.now, base = world.base, heap = &scratch }
         @expect(&t, data::count_changes{ delta = d } == 0)
@@ -17,10 +17,10 @@ namespace game_tests {
 
     #test
     fn the_delta_after_a_pickup_names_what_changed { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
         let mut scratch = try data::reserve_arena{ &mem, size = 16 << 20 }
-        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        let mut world = load_test_world{ &t, &fs, &heap, recs = &recs }
         defer game::free_world{ world = &world }
         try reach_and_use{ &world, id = find_id{ world, name = "lantern" }, gap = 1.5 }
         let text = try game::write_delta_text{ world, heap = &scratch }
@@ -37,10 +37,10 @@ namespace game_tests {
 
     #test
     fn a_saved_world_loads_back_equal { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
         let mut scratch = try data::reserve_arena{ &mem, size = 16 << 20 }
-        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        let mut world = load_test_world{ &t, &fs, &heap, recs = &recs }
         defer game::free_world{ world = &world }
         // Accept the quest, pick a coin up, wake the sentinel, get a runtime item, let time pass.
         try reach_and_use{ &world, id = find_id{ world, name = "mara" }, gap = 2.0 }
@@ -53,7 +53,7 @@ namespace game_tests {
         @require(&t, find_stage{ world, name = "lost_lantern" } == 20)
 
         let text = try game::write_delta_text{ world, heap = &scratch }
-        let mut snapshot = try game::copy_state{ state = world.now, heap = &h }
+        let mut snapshot = try game::copy_state{ state = world.now, &heap }
         defer game::free_state{ state = &snapshot }
         // Change more, then load: back to the baseline, then the delta.
         try reach_and_use{ &world, id = find_id{ world, name = "apple_1" }, gap = 1.2 }
@@ -69,10 +69,10 @@ namespace game_tests {
 
     #test
     fn a_stale_change_is_dropped_and_reported { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
         let mut scratch = try data::reserve_arena{ &mem, size = 16 << 20 }
-        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        let mut world = load_test_world{ &t, &fs, &heap, recs = &recs }
         defer game::free_world{ world = &world }
         let text: []u8 =
             \\header { schema = 2 runtime_ids = 0 }
@@ -119,12 +119,12 @@ namespace game_tests {
 
     #test
     fn two_runs_give_identical_dumps { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
         let mut scratch = try data::reserve_arena{ &mem, size = 16 << 20 }
-        let mut a = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        let mut a = load_test_world{ &t, &fs, &heap, recs = &recs }
         defer game::free_world{ world = &a }
-        let mut b = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        let mut b = load_test_world{ &t, &fs, &heap, recs = &recs }
         defer game::free_world{ world = &b }
         try play_script{ world = &a }
         try play_script{ world = &b }
@@ -144,10 +144,10 @@ namespace game_tests {
     // key ends the talk on the next tick.
     #test
     fn a_saved_talk_resumes_on_its_node_by_key { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
         let mut scratch = try data::reserve_arena{ &mem, size = 16 << 20 }
-        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        let mut world = load_test_world{ &t, &fs, &heap, recs = &recs }
         defer game::free_world{ world = &world }
         try reach_and_use{ &world, id = find_id{ world, name = "mara" }, gap = 2.0 }
         let talk = data::get_row{ table = world.now.talks, id = world.player }
@@ -172,10 +172,10 @@ namespace game_tests {
     // list: the migration turns it into that node's key; an index past the list ends the talk.
     #test
     fn a_schema_1_talk_is_migrated_to_its_node_key { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
         let mut scratch = try data::reserve_arena{ &mem, size = 16 << 20 }
-        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        let mut world = load_test_world{ &t, &fs, &heap, recs = &recs }
         defer game::free_world{ world = &world }
         let dialogue = game::find_dialogue_def{ defs = world.defs, id = find_id{ world, name = "dlg_mara" } }
         @require(&t, dialogue != null)
@@ -259,10 +259,10 @@ namespace game_tests {
 
     #test
     fn a_save_carries_the_layouts_of_what_it_sets { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
         let mut scratch = try data::reserve_arena{ &mem, size = 16 << 20 }
-        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        let mut world = load_test_world{ &t, &fs, &heap, recs = &recs }
         defer game::free_world{ world = &world }
         try set_stage{ &world, name = "lost_lantern", stage = 10 }
         let text = try game::write_delta_text{ world, heap = &scratch }
@@ -289,10 +289,10 @@ namespace game_tests {
 
     #test
     fn a_save_of_another_layout_is_refused_naming_the_field { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
         let mut scratch = try data::reserve_arena{ &mem, size = 16 << 20 }
-        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        let mut world = load_test_world{ &t, &fs, &heap, recs = &recs }
         defer game::free_world{ world = &world }
         try set_stage{ &world, name = "lost_lantern", stage = 10 }
         let text = try game::write_delta_text{ world, heap = &scratch }
@@ -302,7 +302,7 @@ namespace game_tests {
         let bad = try replace_lines{ text, prefix = "layout quest ", with = list::items{ list = doctored.bytes }, heap = &scratch }
         @require(&t, bad != text)
         try set_stage{ &world, name = "lost_lantern", stage = 20 }
-        let mut before = try game::copy_state{ state = world.now, heap = &h }
+        let mut before = try game::copy_state{ state = world.now, &heap }
         defer game::free_state{ state = &before }
         let r = game::apply_delta_text{ &world, file = "bad.delta", text = bad, heap = &scratch }
         @expect(&t, r is data::layout_changed)

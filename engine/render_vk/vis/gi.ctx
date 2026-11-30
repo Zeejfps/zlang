@@ -133,45 +133,45 @@ namespace rvk {
     }
 
     fn create_vis_gi { mut b: Backend, mut fs: Fs, dir: []u8 } -> ! {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         let gi = &b.vis.gi
         let layout = b.vis.layout
-        gi.select_pipeline = try create_compute_pipeline{ vkc = &g, &fs, heap = &b.heap, d = &b.dev, dir, name = "vis/gi_probe_select.comp.spv", layout }
-        gi.update_pipeline = try create_compute_pipeline{ vkc = &g, &fs, heap = &b.heap, d = &b.dev, dir, name = "vis/gi_probe_update.comp.spv", layout }
-        gi.screen_trace_pipeline = try create_compute_pipeline{ vkc = &g, &fs, heap = &b.heap, d = &b.dev, dir, name = "vis/gi_screen_trace.comp.spv", layout }
-        gi.screen_filter_pipeline = try create_compute_pipeline{ vkc = &g, &fs, heap = &b.heap, d = &b.dev, dir, name = "vis/gi_screen_filter.comp.spv", layout }
-        gi.gather_pipeline = try create_compute_pipeline{ vkc = &g, &fs, heap = &b.heap, d = &b.dev, dir, name = "vis/gi_gather.comp.spv", layout }
-        gi.cache_pipeline = try create_compute_pipeline{ vkc = &g, &fs, heap = &b.heap, d = &b.dev, dir, name = "vis/gi_cache_update.comp.spv", layout }
-        gi.exposure_pipeline = try create_compute_pipeline{ vkc = &g, &fs, heap = &b.heap, d = &b.dev, dir, name = "vis/gi_exposure.comp.spv", layout }
+        gi.select_pipeline = try create_compute_pipeline{ &vk, &fs, heap = &b.heap, &b.d, dir, name = "vis/gi_probe_select.comp.spv", layout }
+        gi.update_pipeline = try create_compute_pipeline{ &vk, &fs, heap = &b.heap, &b.d, dir, name = "vis/gi_probe_update.comp.spv", layout }
+        gi.screen_trace_pipeline = try create_compute_pipeline{ &vk, &fs, heap = &b.heap, &b.d, dir, name = "vis/gi_screen_trace.comp.spv", layout }
+        gi.screen_filter_pipeline = try create_compute_pipeline{ &vk, &fs, heap = &b.heap, &b.d, dir, name = "vis/gi_screen_filter.comp.spv", layout }
+        gi.gather_pipeline = try create_compute_pipeline{ &vk, &fs, heap = &b.heap, &b.d, dir, name = "vis/gi_gather.comp.spv", layout }
+        gi.cache_pipeline = try create_compute_pipeline{ &vk, &fs, heap = &b.heap, &b.d, dir, name = "vis/gi_cache_update.comp.spv", layout }
+        gi.exposure_pipeline = try create_compute_pipeline{ &vk, &fs, heap = &b.heap, &b.d, dir, name = "vis/gi_exposure.comp.spv", layout }
         let storage = vk::BUFFER_USAGE_STORAGE_BUFFER | vk::BUFFER_USAGE_TRANSFER_DST
         let local = vk::MEMORY_PROPERTY_DEVICE_LOCAL
         let host = vk::MEMORY_PROPERTY_HOST_VISIBLE | vk::MEMORY_PROPERTY_HOST_COHERENT
         let slots = @as(u64, GI_CACHE_SLOTS)
         let probes = @as(u64, GI_MAX_CLIP_PROBES + GI_MAX_INTERIOR_PROBES)
-        gi.cache_keys = try create_buffer{ vkc = &g, d = &b.dev, size = slots * 4, usage = storage, want = local, prefer = 0 }
-        gi.cache = try create_buffer{ vkc = &g, d = &b.dev, size = slots * 64, usage = storage, want = local, prefer = 0 }
-        gi.cache_accum = try create_buffer{ vkc = &g, d = &b.dev, size = slots * @as(u64, GI_CACHE_ACCUM_WORDS) * 4, usage = storage, want = local, prefer = 0 }
-        gi.probe_state = try create_buffer{ vkc = &g, d = &b.dev, size = probes * GI_PROBE_STATE_BYTES, usage = storage, want = local, prefer = 0 }
-        gi.control = try create_buffer{ vkc = &g, d = &b.dev, size = @as(u64, GI_CONTROL_WORDS) * 4,
+        gi.cache_keys = try create_buffer{ &vk, &b.d, size = slots * 4, usage = storage, want = local, prefer = 0 }
+        gi.cache = try create_buffer{ &vk, &b.d, size = slots * 64, usage = storage, want = local, prefer = 0 }
+        gi.cache_accum = try create_buffer{ &vk, &b.d, size = slots * @as(u64, GI_CACHE_ACCUM_WORDS) * 4, usage = storage, want = local, prefer = 0 }
+        gi.probe_state = try create_buffer{ &vk, &b.d, size = probes * GI_PROBE_STATE_BYTES, usage = storage, want = local, prefer = 0 }
+        gi.control = try create_buffer{ &vk, &b.d, size = @as(u64, GI_CONTROL_WORDS) * 4,
             usage = storage | vk::BUFFER_USAGE_INDIRECT_BUFFER | vk::BUFFER_USAGE_TRANSFER_SRC, want = local, prefer = 0 }
         let usage = vk::IMAGE_USAGE_STORAGE | vk::IMAGE_USAGE_SAMPLED
-        gi.irradiance = try create_image{ vkc = &g, d = &b.dev, width = GI_ATLAS_PROBES_X * GI_IRRADIANCE_TILE, height = GI_ATLAS_ROWS * GI_IRRADIANCE_TILE,
+        gi.irradiance = try create_image{ &vk, &b.d, width = GI_ATLAS_PROBES_X * GI_IRRADIANCE_TILE, height = GI_ATLAS_ROWS * GI_IRRADIANCE_TILE,
             format = vk::FORMAT_R16G16B16A16_SFLOAT, usage, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
-        gi.depth = try create_image{ vkc = &g, d = &b.dev, width = GI_ATLAS_PROBES_X * GI_DEPTH_TILE, height = GI_ATLAS_ROWS * GI_DEPTH_TILE,
+        gi.depth = try create_image{ &vk, &b.d, width = GI_ATLAS_PROBES_X * GI_DEPTH_TILE, height = GI_ATLAS_ROWS * GI_DEPTH_TILE,
             format = vk::FORMAT_R16G16_SFLOAT, usage, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
         for i in 0..FRAMES_IN_FLIGHT {
-            gi.frames[i] = try create_buffer{ vkc = &g, d = &b.dev, size = @as(u64, @size_of(GiFrame)), usage = vk::BUFFER_USAGE_UNIFORM_BUFFER, want = host, prefer = 0 }
-            gi.readback[i] = try create_buffer{ vkc = &g, d = &b.dev, size = @as(u64, GI_STATS_WORDS) * 4, usage = vk::BUFFER_USAGE_TRANSFER_DST, want = host, prefer = vk::MEMORY_PROPERTY_HOST_CACHED }
+            gi.frames[i] = try create_buffer{ &vk, &b.d, size = @size_of(GiFrame), usage = vk::BUFFER_USAGE_UNIFORM_BUFFER, want = host, prefer = 0 }
+            gi.readback[i] = try create_buffer{ &vk, &b.d, size = @as(u64, GI_STATS_WORDS) * 4, usage = vk::BUFFER_USAGE_TRANSFER_DST, want = host, prefer = vk::MEMORY_PROPERTY_HOST_CACHED }
         }
-        let cmd = try begin_once{ vkc = &g, d = &b.dev }
+        let cmd = try begin_once{ &vk, &b.d }
         for im in [gi.irradiance.image, gi.depth.image] {
-            record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
+            record_image_barrier{ &vk, cmd, barrier = ImageBarrier{
                 image = im, new_layout = vk::IMAGE_LAYOUT_GENERAL,
                 src_stage = vk::PIPELINE_STAGE_2_NONE, dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER,
                 dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE, ..
             } }
         }
-        try end_once{ vkc = &g, d = &b.dev }
+        try end_once{ &vk, &b.d }
         gi.reset = true
         let si = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE
         let st = vk::DESCRIPTOR_TYPE_STORAGE_IMAGE
@@ -194,18 +194,18 @@ namespace rvk {
     }
 
     fn destroy_vis_gi { mut b: Backend } {
-        let mut g = b.gpu
-        let d = &b.dev
+        let mut vk = b.gpu
+        let d = &b.d
         let gi = &b.vis.gi
         destroy_gi_targets{ &b }
         for p in [gi.select_pipeline, gi.update_pipeline, gi.screen_trace_pipeline, gi.screen_filter_pipeline, gi.gather_pipeline, gi.cache_pipeline, gi.exposure_pipeline] {
-            if p != 0 { vk::vkDestroyPipeline{ vk = &g, device = d.device, pipeline = p, allocator = null } }
+            if p != 0 { vk::vkDestroyPipeline{ &vk, device = d.device, pipeline = p, allocator = null } }
         }
-        for buf in [gi.cache_keys, gi.cache, gi.cache_accum, gi.probe_state, gi.control] { destroy_buffer{ vkc = &g, d, b = buf } }
-        for buf in gi.frames { destroy_buffer{ vkc = &g, d, b = buf } }
-        for buf in gi.readback { destroy_buffer{ vkc = &g, d, b = buf } }
-        destroy_image{ vkc = &g, d, im = gi.irradiance }
-        destroy_image{ vkc = &g, d, im = gi.depth }
+        for buf in [gi.cache_keys, gi.cache, gi.cache_accum, gi.probe_state, gi.control] { destroy_buffer{ &vk, d, b = buf } }
+        for buf in gi.frames { destroy_buffer{ &vk, d, b = buf } }
+        for buf in gi.readback { destroy_buffer{ &vk, d, b = buf } }
+        destroy_image{ &vk, d, im = gi.irradiance }
+        destroy_image{ &vk, d, im = gi.depth }
         let config = gi.config
         b.vis.gi = VisGi{ config, .. }
     }
@@ -220,28 +220,28 @@ namespace rvk {
     // The screen probes and the final gather's images at the output's size; their history starts
     // over.
     fn create_gi_targets { mut b: Backend } -> ! {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         let gi = &b.vis.gi
         gi.spacing = find_screen_spacing{ config = gi.config, height = b.vis.height }
         gi.across = (b.vis.width + gi.spacing - 1) / gi.spacing
         gi.down = (b.vis.height + gi.spacing - 1) / gi.spacing
         gi.history = false
         let n = @as(u64, gi.across * gi.down)
-        gi.screen = try create_buffer{ vkc = &g, d = &b.dev, size = n * 3 * GI_SCREEN_PROBE_BYTES,
+        gi.screen = try create_buffer{ &vk, &b.d, size = n * 3 * GI_SCREEN_PROBE_BYTES,
             usage = vk::BUFFER_USAGE_STORAGE_BUFFER | vk::BUFFER_USAGE_TRANSFER_DST, want = vk::MEMORY_PROPERTY_DEVICE_LOCAL, prefer = 0 }
         let usage = vk::IMAGE_USAGE_STORAGE | vk::IMAGE_USAGE_SAMPLED
-        gi.diffuse = try create_image{ vkc = &g, d = &b.dev, width = b.vis.width, height = b.vis.height, format = HDR_FORMAT, usage, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
-        gi.specular = try create_image{ vkc = &g, d = &b.dev, width = b.vis.width, height = b.vis.height, format = HDR_FORMAT, usage, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
-        let cmd = try begin_once{ vkc = &g, d = &b.dev }
-        vk::vkCmdFillBuffer{ vk = &g, cmd, dst = gi.screen.buffer, offset = 0, size = n * 3 * GI_SCREEN_PROBE_BYTES, data = 0 }
+        gi.diffuse = try create_image{ &vk, &b.d, width = b.vis.width, height = b.vis.height, format = HDR_FORMAT, usage, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
+        gi.specular = try create_image{ &vk, &b.d, width = b.vis.width, height = b.vis.height, format = HDR_FORMAT, usage, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
+        let cmd = try begin_once{ &vk, &b.d }
+        vk::vkCmdFillBuffer{ &vk, cmd, dst = gi.screen.buffer, offset = 0, size = n * 3 * GI_SCREEN_PROBE_BYTES, data = 0 }
         for im in [gi.diffuse.image, gi.specular.image] {
-            record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
+            record_image_barrier{ &vk, cmd, barrier = ImageBarrier{
                 image = im, new_layout = vk::IMAGE_LAYOUT_GENERAL,
                 src_stage = vk::PIPELINE_STAGE_2_NONE, dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER,
                 dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE, ..
             } }
         }
-        try end_once{ vkc = &g, d = &b.dev }
+        try end_once{ &vk, &b.d }
         let st = vk::DESCRIPTOR_TYPE_STORAGE_IMAGE
         let general = vk::IMAGE_LAYOUT_GENERAL
         for i in 0..FRAMES_IN_FLIGHT {
@@ -254,12 +254,12 @@ namespace rvk {
     }
 
     fn destroy_gi_targets { mut b: Backend } {
-        let mut g = b.gpu
-        let d = &b.dev
+        let mut vk = b.gpu
+        let d = &b.d
         let gi = &b.vis.gi
-        destroy_buffer{ vkc = &g, d, b = gi.screen }
-        destroy_image{ vkc = &g, d, im = gi.diffuse }
-        destroy_image{ vkc = &g, d, im = gi.specular }
+        destroy_buffer{ &vk, d, b = gi.screen }
+        destroy_image{ &vk, d, im = gi.diffuse }
+        destroy_image{ &vk, d, im = gi.specular }
         gi.screen = Buffer{ .. }
         gi.diffuse = Image{ .. }
         gi.specular = Image{ .. }
@@ -420,7 +420,7 @@ namespace rvk {
         let mut portals: u32 = 0
         let mut closed: u32 = 0
         for v at i in volumes {
-            let center = find_rt_position{ rt, p = v.center }
+            let center = find_rt_position{ rt, pos = v.center }
             f.interior_center[i] = v4{ x = center.x, y = center.y, z = center.z, w = v.margin }
             let ax_x = math::quat::rotate{ q = v.rot, v = math::Vec3{ x = 1.0, y = 0.0, z = 0.0 } }
             let ax_y = math::quat::rotate{ q = v.rot, v = math::Vec3{ x = 0.0, y = 1.0, z = 0.0 } }
@@ -488,67 +488,67 @@ namespace rvk {
     // The GI passes of frame slot `slot` (PIPELINE.md, GI, Order): after the G-buffer and the
     // atmosphere, before the lighting. Without GI, none (the lighting takes the sky light).
     fn record_gi { mut b: Backend, cmd: u64, set: u64, slot: u32 } {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         let gi = b.vis.gi
         if not gi.config.on { return }
         let cs = vk::PIPELINE_STAGE_2_COMPUTE_SHADER
         let rw = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE
         // Last frame's passes read and wrote what this frame clears and rewrites.
         record_memory_barrier{
-            vkc = &g, cmd, src_stage = cs | vk::PIPELINE_STAGE_2_FRAGMENT_SHADER | vk::PIPELINE_STAGE_2_DRAW_INDIRECT | vk::PIPELINE_STAGE_2_ALL_TRANSFER,
+            &vk, cmd, src_stage = cs | vk::PIPELINE_STAGE_2_FRAGMENT_SHADER | vk::PIPELINE_STAGE_2_DRAW_INDIRECT | vk::PIPELINE_STAGE_2_ALL_TRANSFER,
             src_access = vk::ACCESS_2_SHADER_WRITE | vk::ACCESS_2_TRANSFER_READ | vk::ACCESS_2_INDIRECT_COMMAND_READ,
             dst_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, dst_access = vk::ACCESS_2_TRANSFER_WRITE,
         }
         if gi.reset {
             // The defined starting state (the shot rule): no cache entry, no probe, no history.
-            vk::vkCmdFillBuffer{ vk = &g, cmd, dst = gi.cache_keys.buffer, offset = 0, size = gi.cache_keys.size, data = 0 }
-            vk::vkCmdFillBuffer{ vk = &g, cmd, dst = gi.cache.buffer, offset = 0, size = gi.cache.size, data = 0 }
-            vk::vkCmdFillBuffer{ vk = &g, cmd, dst = gi.cache_accum.buffer, offset = 0, size = gi.cache_accum.size, data = 0 }
-            vk::vkCmdFillBuffer{ vk = &g, cmd, dst = gi.probe_state.buffer, offset = 0, size = gi.probe_state.size, data = 0 }
-            vk::vkCmdFillBuffer{ vk = &g, cmd, dst = gi.screen.buffer, offset = 0, size = gi.screen.size, data = 0 }
+            vk::vkCmdFillBuffer{ &vk, cmd, dst = gi.cache_keys.buffer, offset = 0, size = gi.cache_keys.size, data = 0 }
+            vk::vkCmdFillBuffer{ &vk, cmd, dst = gi.cache.buffer, offset = 0, size = gi.cache.size, data = 0 }
+            vk::vkCmdFillBuffer{ &vk, cmd, dst = gi.cache_accum.buffer, offset = 0, size = gi.cache_accum.size, data = 0 }
+            vk::vkCmdFillBuffer{ &vk, cmd, dst = gi.probe_state.buffer, offset = 0, size = gi.probe_state.size, data = 0 }
+            vk::vkCmdFillBuffer{ &vk, cmd, dst = gi.screen.buffer, offset = 0, size = gi.screen.size, data = 0 }
             b.vis.gi.reset = false
         }
         let mut words: [128]u32 = [0; 128]
         words[1] = 1
         words[2] = 1
-        vk::vkCmdUpdateBuffer{ vk = &g, cmd, dst = gi.control.buffer, offset = 0, size = @as(u64, GI_STATS_WORDS) * 4, data = @cast(*u8, &words[0]) }
+        vk::vkCmdUpdateBuffer{ &vk, cmd, dst = gi.control.buffer, offset = 0, size = @as(u64, GI_STATS_WORDS) * 4, data = @cast(*u8, &words[0]) }
         record_memory_barrier{
-            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_TRANSFER_WRITE,
+            &vk, cmd, src_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_TRANSFER_WRITE,
             dst_stage = cs, dst_access = rw,
         }
         let t_select = begin_pass_time{ &b, cmd, name = "gi_select" }
         bind_vis_compute{ &b, cmd, pipeline = gi.select_pipeline, set }
-        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = (gi.probes + 63) / 64, group_count_y = 1, group_count_z = 1 }
+        vk::vkCmdDispatch{ &vk, cmd, group_count_x = (gi.probes + 63) / 64, group_count_y = 1, group_count_z = 1 }
         record_memory_barrier{
-            vkc = &g, cmd, src_stage = cs, src_access = vk::ACCESS_2_SHADER_WRITE,
+            &vk, cmd, src_stage = cs, src_access = vk::ACCESS_2_SHADER_WRITE,
             dst_stage = cs | vk::PIPELINE_STAGE_2_DRAW_INDIRECT, dst_access = rw | vk::ACCESS_2_INDIRECT_COMMAND_READ,
         }
         end_pass_time{ &b, cmd, scope = t_select }
         let t_probes = begin_pass_time{ &b, cmd, name = "gi_probes" }
         bind_vis_compute{ &b, cmd, pipeline = gi.update_pipeline, set }
-        vk::vkCmdDispatchIndirect{ vk = &g, cmd, buffer = gi.control.buffer, offset = 0 }
-        record_memory_barrier{ vkc = &g, cmd, src_stage = cs, src_access = vk::ACCESS_2_SHADER_WRITE, dst_stage = cs, dst_access = rw }
+        vk::vkCmdDispatchIndirect{ &vk, cmd, buffer = gi.control.buffer, offset = 0 }
+        record_memory_barrier{ &vk, cmd, src_stage = cs, src_access = vk::ACCESS_2_SHADER_WRITE, dst_stage = cs, dst_access = rw }
         end_pass_time{ &b, cmd, scope = t_probes }
         let t_trace = begin_pass_time{ &b, cmd, name = "gi_screen_trace" }
         bind_vis_compute{ &b, cmd, pipeline = gi.screen_trace_pipeline, set }
-        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = gi.across, group_count_y = gi.down, group_count_z = 1 }
-        record_memory_barrier{ vkc = &g, cmd, src_stage = cs, src_access = vk::ACCESS_2_SHADER_WRITE, dst_stage = cs, dst_access = rw }
+        vk::vkCmdDispatch{ &vk, cmd, group_count_x = gi.across, group_count_y = gi.down, group_count_z = 1 }
+        record_memory_barrier{ &vk, cmd, src_stage = cs, src_access = vk::ACCESS_2_SHADER_WRITE, dst_stage = cs, dst_access = rw }
         end_pass_time{ &b, cmd, scope = t_trace }
         let t_filter = begin_pass_time{ &b, cmd, name = "gi_screen_filter" }
         bind_vis_compute{ &b, cmd, pipeline = gi.screen_filter_pipeline, set }
-        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = (gi.across + 7) / 8, group_count_y = (gi.down + 7) / 8, group_count_z = 1 }
-        record_memory_barrier{ vkc = &g, cmd, src_stage = cs, src_access = vk::ACCESS_2_SHADER_WRITE, dst_stage = cs, dst_access = rw }
+        vk::vkCmdDispatch{ &vk, cmd, group_count_x = (gi.across + 7) / 8, group_count_y = (gi.down + 7) / 8, group_count_z = 1 }
+        record_memory_barrier{ &vk, cmd, src_stage = cs, src_access = vk::ACCESS_2_SHADER_WRITE, dst_stage = cs, dst_access = rw }
         end_pass_time{ &b, cmd, scope = t_filter }
         let t_gather = begin_pass_time{ &b, cmd, name = "gi_gather" }
         bind_vis_compute{ &b, cmd, pipeline = gi.gather_pipeline, set }
-        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = (b.vis.width + 7) / 8, group_count_y = (b.vis.height + 7) / 8, group_count_z = 1 }
-        record_memory_barrier{ vkc = &g, cmd, src_stage = cs, src_access = vk::ACCESS_2_SHADER_WRITE, dst_stage = cs, dst_access = rw }
+        vk::vkCmdDispatch{ &vk, cmd, group_count_x = (b.vis.width + 7) / 8, group_count_y = (b.vis.height + 7) / 8, group_count_z = 1 }
+        record_memory_barrier{ &vk, cmd, src_stage = cs, src_access = vk::ACCESS_2_SHADER_WRITE, dst_stage = cs, dst_access = rw }
         end_pass_time{ &b, cmd, scope = t_gather }
         let t_cache = begin_pass_time{ &b, cmd, name = "gi_cache" }
         bind_vis_compute{ &b, cmd, pipeline = gi.cache_pipeline, set }
-        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = GI_CACHE_SLOTS / 64, group_count_y = 1, group_count_z = 1 }
+        vk::vkCmdDispatch{ &vk, cmd, group_count_x = GI_CACHE_SLOTS / 64, group_count_y = 1, group_count_z = 1 }
         record_memory_barrier{
-            vkc = &g, cmd, src_stage = cs, src_access = vk::ACCESS_2_SHADER_WRITE,
+            &vk, cmd, src_stage = cs, src_access = vk::ACCESS_2_SHADER_WRITE,
             dst_stage = cs | vk::PIPELINE_STAGE_2_FRAGMENT_SHADER | vk::PIPELINE_STAGE_2_ALL_TRANSFER,
             dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_TRANSFER_READ,
         }
@@ -563,27 +563,27 @@ namespace rvk {
     // The exposure pass (after the transparents: the finished picture), then the frame's counts
     // and measure into the slot's read-back buffer.
     fn record_gi_exposure { mut b: Backend, cmd: u64, set: u64, slot: u32 } {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         let gi = b.vis.gi
         if not gi.config.on { return }
         let cs = vk::PIPELINE_STAGE_2_COMPUTE_SHADER
         record_memory_barrier{
-            vkc = &g, cmd, src_stage = cs | vk::PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT, src_access = vk::ACCESS_2_SHADER_WRITE | vk::ACCESS_2_COLOR_ATTACHMENT_WRITE,
+            &vk, cmd, src_stage = cs | vk::PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT, src_access = vk::ACCESS_2_SHADER_WRITE | vk::ACCESS_2_COLOR_ATTACHMENT_WRITE,
             dst_stage = cs, dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE,
         }
         let t = begin_pass_time{ &b, cmd, name = "exposure" }
         bind_vis_compute{ &b, cmd, pipeline = gi.exposure_pipeline, set }
         let step = @max(b.vis.height / EXPOSURE_SAMPLES_Y, 1)
-        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = (b.vis.height + step - 1) / step, group_count_y = 1, group_count_z = 1 }
+        vk::vkCmdDispatch{ &vk, cmd, group_count_x = (b.vis.height + step - 1) / step, group_count_y = 1, group_count_z = 1 }
         end_pass_time{ &b, cmd, scope = t }
         record_memory_barrier{
-            vkc = &g, cmd, src_stage = cs, src_access = vk::ACCESS_2_SHADER_WRITE,
+            &vk, cmd, src_stage = cs, src_access = vk::ACCESS_2_SHADER_WRITE,
             dst_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, dst_access = vk::ACCESS_2_TRANSFER_READ,
         }
         let region = vk::BufferCopy{ size = @as(u64, GI_STATS_WORDS) * 4, .. }
-        vk::vkCmdCopyBuffer{ vk = &g, cmd, src = gi.control.buffer, dst = gi.readback[slot].buffer, region_count = 1, regions = &region }
+        vk::vkCmdCopyBuffer{ &vk, cmd, src = gi.control.buffer, dst = gi.readback[slot].buffer, region_count = 1, regions = &region }
         record_buffer_barrier{
-            vkc = &g, cmd, buffer = gi.readback[slot].buffer, src_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_TRANSFER_WRITE,
+            &vk, cmd, buffer = gi.readback[slot].buffer, src_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_TRANSFER_WRITE,
             dst_stage = vk::PIPELINE_STAGE_2_HOST, dst_access = vk::ACCESS_2_HOST_READ,
         }
         b.vis.gi.recorded[slot] = b.frames_drawn + 1
@@ -625,11 +625,11 @@ namespace rvk {
 
     // The newest finished frame's GI counts into `s` (render::read_stats).
     fn add_gi_stats { mut b: Backend, mut s: render::Stats } {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         for k in 0..FRAMES_IN_FLIGHT {
             let recorded = b.vis.gi.recorded[k]
             if recorded == 0 or recorded <= b.vis.gi.counts_frame { continue }
-            if vk::vkGetFenceStatus{ vk = &g, device = b.dev.device, fence = b.slots[k].fence } != vk::SUCCESS { continue }
+            if vk::vkGetFenceStatus{ &vk, device = b.d.device, fence = b.slots[k].fence } != vk::SUCCESS { continue }
             let p = b.vis.gi.readback[k].mapped ifnull { continue }
             let w = @slice(@cast(*mut u32, p), @as(usize, GI_STATS_WORDS))
             for i in 0..16 { b.vis.gi.counts[i] = w[i] }

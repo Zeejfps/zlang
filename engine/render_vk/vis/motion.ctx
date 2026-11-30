@@ -68,7 +68,7 @@ namespace rvk {
         }
         let p = b.vis.slots[slot].prev.mapped ifnull { return }
         let rows = @slice(@cast(*mut GpuPrev, p), @as(usize, MAX_INSTANCES))
-        let at = relative_pos{ cam, p = pose.pos }
+        let at = relative_pos{ cam, pose.pos }
         let q = pose.rot
         rows[row - b.static_count] = GpuPrev{
             rot = v4{ x = q.x, y = q.y, z = q.z, w = q.w },

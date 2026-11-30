@@ -243,14 +243,14 @@ fn count_unmoved_shapes_from { ui: ui::Ui, kept: Kept, first: usize, dx: i32, dy
 
 // A frame's rectangle shape `at`, or one of -1s.
 fn get_frame_rect { ui: ui::Ui, at: usize } -> ui::Rect {
-    if at < @as(usize, ui.draw.count) {
+    if at < ui.draw.count {
         if ui.draw.cmds[at] is rect{ rect } { return rect }
     }
     return ui::Rect{ x = -1, y = -1, w = -1, h = -1 }
 }
 
 fn get_frame_border { ui: ui::Ui, at: usize } -> ui::Sides {
-    if at < @as(usize, ui.draw.count) {
+    if at < ui.draw.count {
         if ui.draw.cmds[at] is rect{ style } { return style.border }
     }
     return ui::Sides{ top = -1, right = -1, bottom = -1, left = -1 }

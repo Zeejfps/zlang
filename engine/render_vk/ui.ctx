@@ -166,8 +166,8 @@ namespace rvk {
 
     // The pass's layouts, pipelines, samplers, the unit quad and each slot's blocks and sets.
     fn create_ui_pass { mut b: Backend, mut fs: Fs, dir: []u8 } -> ! {
-        let mut g = b.gpu
-        let d = &b.dev
+        let mut vk = b.gpu
+        let d = &b.d
         b.ui.images = try alloc::make(UiImage, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = @as(usize, MAX_UI_IMAGES) }
 
         let both = vk::SHADER_STAGE_VERTEX | vk::SHADER_STAGE_FRAGMENT
@@ -176,13 +176,13 @@ namespace rvk {
             vk::DescriptorSetLayoutBinding{ binding = 1, descriptor_type = vk::DESCRIPTOR_TYPE_UNIFORM_BUFFER, stage_flags = both, .. },
         ]
         let binfo = vk::DescriptorSetLayoutCreateInfo{ binding_count = 2, bindings = &blocks[0], .. }
-        try vk::check{ call = "vkCreateDescriptorSetLayout", result = vk::vkCreateDescriptorSetLayout{ vk = &g, device = d.device, create_info = &binfo, allocator = null, layout = &b.ui.set_layout } }
+        try vk::check{ call = "vkCreateDescriptorSetLayout", result = vk::vkCreateDescriptorSetLayout{ &vk, device = d.device, create_info = &binfo, allocator = null, layout = &b.ui.set_layout } }
         let texture = vk::DescriptorSetLayoutBinding{ binding = 0, descriptor_type = vk::DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, stage_flags = vk::SHADER_STAGE_FRAGMENT, .. }
         let tinfo = vk::DescriptorSetLayoutCreateInfo{ binding_count = 1, bindings = &texture, .. }
-        try vk::check{ call = "vkCreateDescriptorSetLayout", result = vk::vkCreateDescriptorSetLayout{ vk = &g, device = d.device, create_info = &tinfo, allocator = null, layout = &b.ui.texture_layout } }
+        try vk::check{ call = "vkCreateDescriptorSetLayout", result = vk::vkCreateDescriptorSetLayout{ &vk, device = d.device, create_info = &tinfo, allocator = null, layout = &b.ui.texture_layout } }
         let layouts: [2]u64 = [b.ui.set_layout, b.ui.texture_layout]
         let linfo = vk::PipelineLayoutCreateInfo{ set_layout_count = 2, set_layouts = &layouts[0], .. }
-        try vk::check{ call = "vkCreatePipelineLayout", result = vk::vkCreatePipelineLayout{ vk = &g, device = d.device, create_info = &linfo, allocator = null, layout = &b.ui.layout } }
+        try vk::check{ call = "vkCreatePipelineLayout", result = vk::vkCreatePipelineLayout{ &vk, device = d.device, create_info = &linfo, allocator = null, layout = &b.ui.layout } }
 
         // Set 0 and an atlas set per slot; a set per image, made when its slot is first used.
         let sizes: [2]vk::DescriptorPoolSize = [
@@ -190,58 +190,58 @@ namespace rvk {
             vk::DescriptorPoolSize{ kind = vk::DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, descriptor_count = FRAMES_IN_FLIGHT + MAX_UI_IMAGES },
         ]
         let pinfo = vk::DescriptorPoolCreateInfo{ max_sets = FRAMES_IN_FLIGHT * 2 + MAX_UI_IMAGES, pool_size_count = 2, pool_sizes = &sizes[0], .. }
-        try vk::check{ call = "vkCreateDescriptorPool", result = vk::vkCreateDescriptorPool{ vk = &g, device = d.device, create_info = &pinfo, allocator = null, pool = &b.ui.pool } }
+        try vk::check{ call = "vkCreateDescriptorPool", result = vk::vkCreateDescriptorPool{ &vk, device = d.device, create_info = &pinfo, allocator = null, pool = &b.ui.pool } }
 
         // ui/gl's filters: clamped at the edges, one level.
         let linear = vk::SamplerCreateInfo{ mag_filter = vk::FILTER_LINEAR, min_filter = vk::FILTER_LINEAR, .. }
-        try vk::check{ call = "vkCreateSampler", result = vk::vkCreateSampler{ vk = &g, device = d.device, create_info = &linear, allocator = null, sampler = &b.ui.linear } }
+        try vk::check{ call = "vkCreateSampler", result = vk::vkCreateSampler{ &vk, device = d.device, create_info = &linear, allocator = null, sampler = &b.ui.linear } }
         let nearest = vk::SamplerCreateInfo{ .. }
-        try vk::check{ call = "vkCreateSampler", result = vk::vkCreateSampler{ vk = &g, device = d.device, create_info = &nearest, allocator = null, sampler = &b.ui.nearest } }
+        try vk::check{ call = "vkCreateSampler", result = vk::vkCreateSampler{ &vk, device = d.device, create_info = &nearest, allocator = null, sampler = &b.ui.nearest } }
 
         // The unit quad, two triangles, as ZGF's.
         let host = vk::MEMORY_PROPERTY_HOST_VISIBLE | vk::MEMORY_PROPERTY_HOST_COHERENT
-        b.ui.quad = try create_buffer{ vkc = &g, d, size = 48, usage = vk::BUFFER_USAGE_VERTEX_BUFFER, want = host, prefer = 0 }
+        b.ui.quad = try create_buffer{ &vk, d, size = 48, usage = vk::BUFFER_USAGE_VERTEX_BUFFER, want = host, prefer = 0 }
         let corners: [12]f32 = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]
         let qp = b.ui.quad.mapped ifnull { return no_frame_drawn }
         @cast(*mut [12]f32, qp).* = corners
 
-        try create_ui_pipelines{ vkc = &g, &fs, heap = &b.heap, d, p = &b.ui, dir }
+        try create_ui_pipelines{ &vk, &fs, heap = &b.heap, d, p = &b.ui, dir }
 
         for &s in b.slots {
-            s.ui.canvas = try create_buffer{ vkc = &g, d, size = @as(u64, UI_CANVAS_FLOATS * 4), usage = vk::BUFFER_USAGE_UNIFORM_BUFFER, want = host, prefer = 0 }
-            s.ui.clips = try create_buffer{ vkc = &g, d, size = @as(u64, UI_CLIP_ROW_FLOATS * 3 * 4), usage = vk::BUFFER_USAGE_UNIFORM_BUFFER, want = host, prefer = 0 }
-            s.ui.set = try allocate_ui_set{ vkc = &g, d, pool = b.ui.pool, layout = b.ui.set_layout }
-            s.ui.atlas_set = try allocate_ui_set{ vkc = &g, d, pool = b.ui.pool, layout = b.ui.texture_layout }
+            s.ui.canvas = try create_buffer{ &vk, d, size = UI_CANVAS_FLOATS * 4, usage = vk::BUFFER_USAGE_UNIFORM_BUFFER, want = host, prefer = 0 }
+            s.ui.clips = try create_buffer{ &vk, d, size = UI_CLIP_ROW_FLOATS * 3 * 4, usage = vk::BUFFER_USAGE_UNIFORM_BUFFER, want = host, prefer = 0 }
+            s.ui.set = try allocate_ui_set{ &vk, d, pool = b.ui.pool, layout = b.ui.set_layout }
+            s.ui.atlas_set = try allocate_ui_set{ &vk, d, pool = b.ui.pool, layout = b.ui.texture_layout }
             let canvas = vk::DescriptorBufferInfo{ buffer = s.ui.canvas.buffer, .. }
             let clips = vk::DescriptorBufferInfo{ buffer = s.ui.clips.buffer, .. }
             let writes: [2]vk::WriteDescriptorSet = [
                 vk::WriteDescriptorSet{ dst_set = s.ui.set, dst_binding = 0, descriptor_type = vk::DESCRIPTOR_TYPE_UNIFORM_BUFFER, buffer_info = &canvas, .. },
                 vk::WriteDescriptorSet{ dst_set = s.ui.set, dst_binding = 1, descriptor_type = vk::DESCRIPTOR_TYPE_UNIFORM_BUFFER, buffer_info = &clips, .. },
             ]
-            vk::vkUpdateDescriptorSets{ vk = &g, device = d.device, write_count = 2, writes = &writes[0], copy_count = 0, copies = null }
+            vk::vkUpdateDescriptorSets{ &vk, device = d.device, write_count = 2, writes = &writes[0], copy_count = 0, copies = null }
             // The clip block's rows past the table's entries are never read; zero them all once.
             for &f in mapped_bytes{ b = s.ui.clips } { f = 0 }
         }
     }
 
-    fn allocate_ui_set { mut vkc: vk::Vk, d: *Device, pool: u64, layout: u64 } -> !u64 {
+    fn allocate_ui_set { mut vk: vk::Vk, d: *Device, pool: u64, layout: u64 } -> !u64 {
         let info = vk::DescriptorSetAllocateInfo{ descriptor_pool = pool, descriptor_set_count = 1, set_layouts = &layout, .. }
         let mut set: u64 = 0
-        try vk::check{ call = "vkAllocateDescriptorSets", result = vk::vkAllocateDescriptorSets{ vk = &vkc, device = d.device, allocate_info = &info, sets = &set } }
+        try vk::check{ call = "vkAllocateDescriptorSets", result = vk::vkAllocateDescriptorSets{ &vk, device = d.device, allocate_info = &info, sets = &set } }
         return set
     }
 
     // The five pipelines: each kind's vertex input (the unit quad at location 0, binding 0; the
     // instance struct's fields at binding 1, one step an instance), blended over `ldr`.
-    fn create_ui_pipelines { mut vkc: vk::Vk, mut fs: Fs, mut heap: heap::Heap, d: *Device, mut p: UiPass, dir: []u8 } -> ! {
+    fn create_ui_pipelines { mut vk: vk::Vk, mut fs: Fs, mut heap: heap::Heap, d: *Device, mut p: UiPass, dir: []u8 } -> ! {
         let names: [8][]u8 = [
             "ui_rect.vert.spv", "ui_rect.frag.spv", "ui_glyph.vert.spv", "ui_glyph.frag.spv",
             "ui_image.vert.spv", "ui_image.frag.spv", "ui_shape.vert.spv", "ui_shape.frag.spv",
         ]
         let mut modules: [8]u64
-        defer for m in modules { if m != 0 { vk::vkDestroyShaderModule{ vk = &vkc, device = d.device, module = m, allocator = null } } }
+        defer for m in modules { if m != 0 { vk::vkDestroyShaderModule{ &vk, device = d.device, module = m, allocator = null } } }
         for name at i in names {
-            modules[i] = try load_shader{ &vkc, &fs, &heap, d, dir, name }
+            modules[i] = try load_shader{ &vk, &fs, &heap, d, dir, name }
         }
         for kind in 0..4 {
             let attrs = find_ui_attrs{ kind }
@@ -262,41 +262,41 @@ namespace rvk {
                 vs = modules[kind * 2], fs = modules[kind * 2 + 1], color_format = LDR_FORMAT,
                 input = &input, blend = true, ..
             }
-            p.pipelines[kind] = try create_pipeline{ &vkc, d, layout = p.layout, desc }
+            p.pipelines[kind] = try create_pipeline{ &vk, d, layout = p.layout, desc }
             if kind == UI_IMAGE {
                 let additive = PipelineDesc{
                     vs = modules[kind * 2], fs = modules[kind * 2 + 1], color_format = LDR_FORMAT,
                     input = &input, blend = true, additive = true, ..
                 }
-                p.pipelines[UI_IMAGE_ADDITIVE] = try create_pipeline{ &vkc, d, layout = p.layout, desc = additive }
+                p.pipelines[UI_IMAGE_ADDITIVE] = try create_pipeline{ &vk, d, layout = p.layout, desc = additive }
             }
         }
     }
 
     fn destroy_ui_pass { mut b: Backend } {
-        let mut g = b.gpu
-        let d = &b.dev
+        let mut vk = b.gpu
+        let d = &b.d
         for s in b.slots {
-            destroy_buffer{ vkc = &g, d, b = s.ui.canvas }
-            destroy_buffer{ vkc = &g, d, b = s.ui.clips }
-            destroy_buffer{ vkc = &g, d, b = s.ui.staging }
-            for buffer in s.ui.instances { destroy_buffer{ vkc = &g, d, b = buffer } }
+            destroy_buffer{ &vk, d, b = s.ui.canvas }
+            destroy_buffer{ &vk, d, b = s.ui.clips }
+            destroy_buffer{ &vk, d, b = s.ui.staging }
+            for buffer in s.ui.instances { destroy_buffer{ &vk, d, b = buffer } }
         }
         for &im in b.ui.images {
-            if im.live or im.retiring { destroy_image{ vkc = &g, d, im = im.image } }
+            if im.live or im.retiring { destroy_image{ &vk, d, im = im.image } }
             im = UiImage{ .. }
         }
-        for r in b.ui.retired[..b.ui.retired_count] { destroy_image{ vkc = &g, d, im = r.image } }
+        for r in b.ui.retired[..b.ui.retired_count] { destroy_image{ &vk, d, im = r.image } }
         b.ui.retired_count = 0
-        destroy_image{ vkc = &g, d, im = b.ui.atlas }
-        destroy_buffer{ vkc = &g, d, b = b.ui.quad }
-        for pl in b.ui.pipelines { if pl != 0 { vk::vkDestroyPipeline{ vk = &g, device = d.device, pipeline = pl, allocator = null } } }
-        if b.ui.layout != 0 { vk::vkDestroyPipelineLayout{ vk = &g, device = d.device, layout = b.ui.layout, allocator = null } }
-        if b.ui.set_layout != 0 { vk::vkDestroyDescriptorSetLayout{ vk = &g, device = d.device, layout = b.ui.set_layout, allocator = null } }
-        if b.ui.texture_layout != 0 { vk::vkDestroyDescriptorSetLayout{ vk = &g, device = d.device, layout = b.ui.texture_layout, allocator = null } }
-        if b.ui.pool != 0 { vk::vkDestroyDescriptorPool{ vk = &g, device = d.device, pool = b.ui.pool, allocator = null } }
-        if b.ui.linear != 0 { vk::vkDestroySampler{ vk = &g, device = d.device, sampler = b.ui.linear, allocator = null } }
-        if b.ui.nearest != 0 { vk::vkDestroySampler{ vk = &g, device = d.device, sampler = b.ui.nearest, allocator = null } }
+        destroy_image{ &vk, d, im = b.ui.atlas }
+        destroy_buffer{ &vk, d, b = b.ui.quad }
+        for pl in b.ui.pipelines { if pl != 0 { vk::vkDestroyPipeline{ &vk, device = d.device, pipeline = pl, allocator = null } } }
+        if b.ui.layout != 0 { vk::vkDestroyPipelineLayout{ &vk, device = d.device, layout = b.ui.layout, allocator = null } }
+        if b.ui.set_layout != 0 { vk::vkDestroyDescriptorSetLayout{ &vk, device = d.device, layout = b.ui.set_layout, allocator = null } }
+        if b.ui.texture_layout != 0 { vk::vkDestroyDescriptorSetLayout{ &vk, device = d.device, layout = b.ui.texture_layout, allocator = null } }
+        if b.ui.pool != 0 { vk::vkDestroyDescriptorPool{ &vk, device = d.device, pool = b.ui.pool, allocator = null } }
+        if b.ui.linear != 0 { vk::vkDestroySampler{ &vk, device = d.device, sampler = b.ui.linear, allocator = null } }
+        if b.ui.nearest != 0 { vk::vkDestroySampler{ &vk, device = d.device, sampler = b.ui.nearest, allocator = null } }
         _ = alloc::resize(UiImage, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = b.ui.images, count = 0 }
     }
 
@@ -311,19 +311,19 @@ namespace rvk {
         let mut index: ?usize = null
         for im at i in b.ui.images { if index == null and not im.live and not im.retiring { index = i } }
         let at = index ifnull { return ui_images_full{ max = MAX_UI_IMAGES } }
-        let mut g = b.gpu
-        let d = &b.dev
-        let image = try create_image{ vkc = &g, d, width, height, format = vk::FORMAT_R8G8B8A8_UNORM,
+        let mut vk = b.gpu
+        let d = &b.d
+        let image = try create_image{ &vk, d, width, height, format = vk::FORMAT_R8G8B8A8_UNORM,
             usage = vk::IMAGE_USAGE_SAMPLED | vk::IMAGE_USAGE_TRANSFER_DST, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
         upload_ui_texels{ &b, image = image.image, width, height, rgba = rgba[..row * @as(usize, height)] } iferr err{ error } {
-            destroy_image{ vkc = &g, d = &b.dev, im = image }
+            destroy_image{ &vk, &b.d, im = image }
             return error
         }
         if b.ui.images[at].set == 0 {
-            b.ui.images[at].set = try allocate_ui_set{ vkc = &g, d = &b.dev, pool = b.ui.pool, layout = b.ui.texture_layout }
+            b.ui.images[at].set = try allocate_ui_set{ &vk, &b.d, pool = b.ui.pool, layout = b.ui.texture_layout }
         }
         let sampler = match filter { nearest => b.ui.nearest, linear => b.ui.linear }
-        write_ui_texture_set{ vkc = &g, d = &b.dev, set = b.ui.images[at].set, sampler, view = image.view }
+        write_ui_texture_set{ &vk, &b.d, set = b.ui.images[at].set, sampler, view = image.view }
         let generation = (b.ui.images[at].generation + 1) & 0xFFFF
         b.ui.images[at] = UiImage{ image, set = b.ui.images[at].set, generation, live = true, .. }
         return ui::Image{ id = (generation << 16) | @as(u32, at + 1), width = @as(i32, width), height = @as(i32, height) }
@@ -332,8 +332,8 @@ namespace rvk {
     // The texels into `image` (layout undefined), through the staging buffer a run of rows at a
     // time, waiting for each; then ready to sample.
     fn upload_ui_texels { mut b: Backend, image: u64, width: u32, height: u32, rgba: []u8 } -> ! {
-        let mut g = b.gpu
-        let d = &b.dev
+        let mut vk = b.gpu
+        let d = &b.d
         let staging = mapped_bytes{ b = b.staging }
         let row = @as(usize, width) * 4
         let rows = @as(u32, @min(staging.len / row, @as(usize, height)))
@@ -342,10 +342,10 @@ namespace rvk {
             let n = @min(rows, height - y)
             let bytes = @as(usize, n) * row
             slice::copy(u8){ dst = staging[..bytes], src = rgba[@as(usize, y) * row..@as(usize, y) * row + bytes] }
-            let cmd = try begin_once{ vkc = &g, d }
+            let cmd = try begin_once{ &vk, d }
             if y == 0 {
                 transition{
-                    vkc = &g, cmd, image, aspect = vk::IMAGE_ASPECT_COLOR,
+                    &vk, cmd, image, aspect = vk::IMAGE_ASPECT_COLOR,
                     old_layout = vk::IMAGE_LAYOUT_UNDEFINED, new_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                     src_stage = vk::PIPELINE_STAGE_TOP_OF_PIPE, src_access = 0,
                     dst_stage = vk::PIPELINE_STAGE_TRANSFER, dst_access = vk::ACCESS_TRANSFER_WRITE,
@@ -355,24 +355,24 @@ namespace rvk {
                 image_offset = vk::Offset3D{ y = @as(i32, y), .. },
                 image_extent = vk::Extent3D{ width, height = n, depth = 1 }, ..
             }
-            vk::vkCmdCopyBufferToImage{ vk = &g, cmd, buffer = b.staging.buffer, image, image_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region_count = 1, regions = &region }
+            vk::vkCmdCopyBufferToImage{ &vk, cmd, buffer = b.staging.buffer, image, image_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region_count = 1, regions = &region }
             if y + n >= height {
                 transition{
-                    vkc = &g, cmd, image, aspect = vk::IMAGE_ASPECT_COLOR,
+                    &vk, cmd, image, aspect = vk::IMAGE_ASPECT_COLOR,
                     old_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, new_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                     src_stage = vk::PIPELINE_STAGE_TRANSFER, src_access = vk::ACCESS_TRANSFER_WRITE,
                     dst_stage = vk::PIPELINE_STAGE_FRAGMENT_SHADER, dst_access = vk::ACCESS_SHADER_READ,
                 }
             }
-            try end_once{ vkc = &g, d }
+            try end_once{ &vk, d }
             y = y + n
         }
     }
 
-    fn write_ui_texture_set { mut vkc: vk::Vk, d: *Device, set: u64, sampler: u64, view: u64 } {
+    fn write_ui_texture_set { mut vk: vk::Vk, d: *Device, set: u64, sampler: u64, view: u64 } {
         let info = vk::DescriptorImageInfo{ sampler, image_view = view, image_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }
         let write = vk::WriteDescriptorSet{ dst_set = set, dst_binding = 0, descriptor_type = vk::DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, image_info = &info, .. }
-        vk::vkUpdateDescriptorSets{ vk = &vkc, device = d.device, write_count = 1, writes = &write, copy_count = 0, copies = null }
+        vk::vkUpdateDescriptorSets{ &vk, device = d.device, write_count = 1, writes = &write, copy_count = 0, copies = null }
     }
 
     // The slot of image `id`: its low 16 bits are the slot plus one, its high bits the generation.
@@ -399,11 +399,11 @@ namespace rvk {
     // N (its slot's fence waited, so frame N - 2 and every frame before it are done), what was
     // freed when N - 1 frames had been submitted or fewer (frames_drawn >= freed_at + 1).
     fn release_ui_retired { mut b: Backend } {
-        let mut g = b.gpu
-        let d = &b.dev
+        let mut vk = b.gpu
+        let d = &b.d
         for &im in b.ui.images {
             if im.retiring and b.frames_drawn >= im.freed_at + 1 {
-                destroy_image{ vkc = &g, d, im = im.image }
+                destroy_image{ &vk, d, im = im.image }
                 im.image = Image{ .. }
                 im.retiring = false
             }
@@ -412,7 +412,7 @@ namespace rvk {
         for i in 0..b.ui.retired_count {
             let r = b.ui.retired[i]
             if b.frames_drawn >= r.freed_at + 1 {
-                destroy_image{ vkc = &g, d, im = r.image }
+                destroy_image{ &vk, d, im = r.image }
             } else {
                 b.ui.retired[kept] = r
                 kept = kept + 1
@@ -434,13 +434,13 @@ namespace rvk {
         let st = staged ifnull { return }
         if st.pass_count == 0 { return }
         let at = @addr(st)
-        let mut g = b.gpu
+        let mut vk = b.gpu
         let held = b.slots[slot].ui
         if not (held.has and held.staged_at == at and held.revision == st.revision) {
-            let rects = try write_ui_instances{ vkc = &g, d = &b.dev, s = &b.slots[slot].ui, kind = UI_RECT, bytes = slice::cast(ui_stage::RectInstance, u8){ s = st.rects }, count = st.rect_count }
-            let glyphs = try write_ui_instances{ vkc = &g, d = &b.dev, s = &b.slots[slot].ui, kind = UI_GLYPH, bytes = slice::cast(ui_stage::GlyphInstance, u8){ s = st.glyphs }, count = st.glyph_count }
-            let images = try write_ui_instances{ vkc = &g, d = &b.dev, s = &b.slots[slot].ui, kind = UI_IMAGE, bytes = slice::cast(ui_stage::ImageInstance, u8){ s = st.images }, count = st.image_count }
-            let shapes = try write_ui_instances{ vkc = &g, d = &b.dev, s = &b.slots[slot].ui, kind = UI_SHAPE, bytes = slice::cast(ui_stage::ShapeInstance, u8){ s = st.shapes }, count = st.shape_count }
+            let rects = try write_ui_instances{ &vk, &b.d, s = &b.slots[slot].ui, kind = UI_RECT, bytes = slice::cast(ui_stage::RectInstance, u8){ s = st.rects }, count = st.rect_count }
+            let glyphs = try write_ui_instances{ &vk, &b.d, s = &b.slots[slot].ui, kind = UI_GLYPH, bytes = slice::cast(ui_stage::GlyphInstance, u8){ s = st.glyphs }, count = st.glyph_count }
+            let images = try write_ui_instances{ &vk, &b.d, s = &b.slots[slot].ui, kind = UI_IMAGE, bytes = slice::cast(ui_stage::ImageInstance, u8){ s = st.images }, count = st.image_count }
+            let shapes = try write_ui_instances{ &vk, &b.d, s = &b.slots[slot].ui, kind = UI_SHAPE, bytes = slice::cast(ui_stage::ShapeInstance, u8){ s = st.shapes }, count = st.shape_count }
             let clips = write_ui_clips{ s = &b.slots[slot].ui, staged = st }
             let canvas = write_ui_canvas{ s = &b.slots[slot].ui, staged = st }
             let s = &b.slots[slot].ui
@@ -452,7 +452,7 @@ namespace rvk {
         try plan_ui_atlas{ &b, slot, staged = st }
         // The slot's atlas set names the atlas image of now (its last frame is done with it).
         if b.ui.atlas.view != 0 and b.slots[slot].ui.atlas_view != b.ui.atlas.view {
-            write_ui_texture_set{ vkc = &g, d = &b.dev, set = b.slots[slot].ui.atlas_set, sampler = b.ui.linear, view = b.ui.atlas.view }
+            write_ui_texture_set{ &vk, &b.d, set = b.slots[slot].ui.atlas_set, sampler = b.ui.linear, view = b.ui.atlas.view }
             b.slots[slot].ui.atlas_view = b.ui.atlas.view
         }
         b.slots[slot].ui.drawn = true
@@ -462,7 +462,7 @@ namespace rvk {
     // larger (doubling, as ZGF's EnsureInstanceCapacity) when they don't fit; the bytes written.
     // Bytes, not a generic T: what a generic fn copies may hold pointers, so the escape check
     // would take the slot to keep the Staged's arrays (engine/slice/friction/ui_backend.md).
-    fn write_ui_instances { mut vkc: vk::Vk, d: *Device, mut s: UiSlot, kind: usize, bytes: []u8, count: u32 } -> !u64 {
+    fn write_ui_instances { mut vk: vk::Vk, d: *Device, mut s: UiSlot, kind: usize, bytes: []u8, count: u32 } -> !u64 {
         let stride = @as(usize, find_ui_stride{ kind })
         let n = @as(u32, @min(@as(usize, count), bytes.len / stride))
         s.counts[kind] = n
@@ -470,11 +470,11 @@ namespace rvk {
         if n > s.room[kind] {
             let old = s.room[kind]
             let room = @max(@max(n, UI_FIRST_ROOM), if old > 0x7FFFFFFF { old } else { old * 2 })
-            destroy_buffer{ &vkc, d, b = s.instances[kind] }
+            destroy_buffer{ &vk, d, b = s.instances[kind] }
             s.instances[kind] = Buffer{ .. }
             s.room[kind] = 0
             s.instances[kind] = try create_buffer{
-                &vkc, d, size = @as(u64, room) * @as(u64, stride), usage = vk::BUFFER_USAGE_VERTEX_BUFFER,
+                &vk, d, size = @as(u64, room) * @as(u64, stride), usage = vk::BUFFER_USAGE_VERTEX_BUFFER,
                 want = vk::MEMORY_PROPERTY_HOST_VISIBLE | vk::MEMORY_PROPERTY_HOST_COHERENT, prefer = 0,
             }
             s.room[kind] = room
@@ -532,24 +532,24 @@ namespace rvk {
     fn plan_ui_atlas { mut b: Backend, slot: u32, staged: *ui_stage::Staged } -> ! {
         let atlas = staged.atlas
         if atlas.width == 0 or atlas.height == 0 { return }
-        if @as(u64, atlas.pixels.len) < @as(u64, atlas.width) * @as(u64, atlas.height) { return }
+        if atlas.pixels.len < @as(u64, atlas.width) * @as(u64, atlas.height) { return }
         let at = @addr(staged)
         let same = b.ui.atlas_known and b.ui.atlas_at == at
         if same and b.ui.atlas_revision == staged.revision { return }
-        let mut g = b.gpu
+        let mut vk = b.gpu
         let fresh = b.ui.atlas.image == 0 or b.ui.atlas_version != atlas.version or b.ui.atlas.width != atlas.width or b.ui.atlas.height != atlas.height
         if fresh {
             if b.ui.atlas.image != 0 {
                 if b.ui.retired_count >= UI_RETIRED {
                     try wait_idle{ &b }
                     b.ui.retired_count = 0
-                    for r in b.ui.retired { destroy_image{ vkc = &g, d = &b.dev, im = r.image } }
+                    for r in b.ui.retired { destroy_image{ &vk, &b.d, im = r.image } }
                 }
                 b.ui.retired[b.ui.retired_count] = UiRetired{ image = b.ui.atlas, freed_at = b.frames_drawn }
                 b.ui.retired_count = b.ui.retired_count + 1
                 b.ui.atlas = Image{ .. }
             }
-            b.ui.atlas = try create_image{ vkc = &g, d = &b.dev, width = atlas.width, height = atlas.height, format = vk::FORMAT_R8_UNORM,
+            b.ui.atlas = try create_image{ &vk, &b.d, width = atlas.width, height = atlas.height, format = vk::FORMAT_R8_UNORM,
                 usage = vk::IMAGE_USAGE_SAMPLED | vk::IMAGE_USAGE_TRANSFER_DST, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
             b.ui.atlas_version = atlas.version
         }
@@ -573,9 +573,9 @@ namespace rvk {
         let bytes = @as(u64, w) * @as(u64, h)
         let s = &b.slots[slot].ui
         if s.staging.size < bytes {
-            destroy_buffer{ vkc = &g, d = &b.dev, b = s.staging }
+            destroy_buffer{ &vk, &b.d, b = s.staging }
             s.staging = Buffer{ .. }
-            s.staging = try create_buffer{ vkc = &g, d = &b.dev, size = @max(bytes, @as(u64, atlas.width) * @as(u64, atlas.height)), usage = vk::BUFFER_USAGE_TRANSFER_SRC,
+            s.staging = try create_buffer{ &vk, &b.d, size = @max(bytes, @as(u64, atlas.width) * @as(u64, atlas.height)), usage = vk::BUFFER_USAGE_TRANSFER_SRC,
                 want = vk::MEMORY_PROPERTY_HOST_VISIBLE | vk::MEMORY_PROPERTY_HOST_COHERENT, prefer = 0 }
         }
         let out = mapped_bytes{ b = s.staging }
@@ -591,13 +591,13 @@ namespace rvk {
 
     // The UI pass: the atlas copy this frame planned, then every pass's draws over `ldr`.
     fn record_ui { mut b: Backend, cmd: u64, slot: u32, staged: *ui_stage::Staged } {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         let s = b.slots[slot].ui
         let mut stats = render::UiStats{ upload_bytes = s.upload_bytes, .. }
         if s.copy.on {
             let c = s.copy
             if b.fault != render::Fault::ui_no_barrier { transition{
-                vkc = &g, cmd, image = b.ui.atlas.image, aspect = vk::IMAGE_ASPECT_COLOR,
+                &vk, cmd, image = b.ui.atlas.image, aspect = vk::IMAGE_ASPECT_COLOR,
                 old_layout = if c.fresh { vk::IMAGE_LAYOUT_UNDEFINED } else { vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
                 new_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 src_stage = vk::PIPELINE_STAGE_FRAGMENT_SHADER, src_access = 0,
@@ -607,9 +607,9 @@ namespace rvk {
                 image_offset = vk::Offset3D{ x = @as(i32, c.x), y = @as(i32, c.y), z = 0 },
                 image_extent = vk::Extent3D{ width = c.w, height = c.h, depth = 1 }, ..
             }
-            vk::vkCmdCopyBufferToImage{ vk = &g, cmd, buffer = s.staging.buffer, image = b.ui.atlas.image, image_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region_count = 1, regions = &region }
+            vk::vkCmdCopyBufferToImage{ &vk, cmd, buffer = s.staging.buffer, image = b.ui.atlas.image, image_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region_count = 1, regions = &region }
             transition{
-                vkc = &g, cmd, image = b.ui.atlas.image, aspect = vk::IMAGE_ASPECT_COLOR,
+                &vk, cmd, image = b.ui.atlas.image, aspect = vk::IMAGE_ASPECT_COLOR,
                 old_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, new_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                 src_stage = vk::PIPELINE_STAGE_TRANSFER, src_access = vk::ACCESS_TRANSFER_WRITE,
                 dst_stage = vk::PIPELINE_STAGE_FRAGMENT_SHADER, dst_access = vk::ACCESS_SHADER_READ,
@@ -618,7 +618,7 @@ namespace rvk {
         }
         // What the tonemap wrote, then blending reads and writes it.
         transition{
-            vkc = &g, cmd, image = b.ldr.image, aspect = vk::IMAGE_ASPECT_COLOR,
+            &vk, cmd, image = b.ldr.image, aspect = vk::IMAGE_ASPECT_COLOR,
             old_layout = vk::IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, new_layout = vk::IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             src_stage = vk::PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT, src_access = vk::ACCESS_COLOR_ATTACHMENT_WRITE,
             dst_stage = vk::PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT,
@@ -633,21 +633,21 @@ namespace rvk {
             render_area = vk::Rect2D{ extent = vk::Extent2D{ width = b.width, height = b.height }, .. },
             color_attachment_count = 1, color_attachments = &color, ..
         }
-        vk::vkCmdBeginRendering{ vk = &g, cmd, rendering_info = &info }
+        vk::vkCmdBeginRendering{ &vk, cmd, rendering_info = &info }
         // The canvas from the output's top-left corner, its y up through a negative viewport
         // height (core since Vulkan 1.1), so ZGF's projection applies unchanged.
         let cw = @as(u32, @max(staged.width, 1))
         let ch = @as(u32, @max(staged.height, 1))
         let viewport = vk::Viewport{ x = 0.0, y = @as(f32, ch), width = @as(f32, cw), height = -@as(f32, ch), .. }
         let scissor = vk::Rect2D{ extent = vk::Extent2D{ width = @min(cw, b.width), height = @min(ch, b.height) }, .. }
-        vk::vkCmdSetViewport{ vk = &g, cmd, first_viewport = 0, viewport_count = 1, viewports = &viewport }
-        vk::vkCmdSetScissor{ vk = &g, cmd, first_scissor = 0, scissor_count = 1, scissors = &scissor }
+        vk::vkCmdSetViewport{ &vk, cmd, first_viewport = 0, viewport_count = 1, viewports = &viewport }
+        vk::vkCmdSetScissor{ &vk, cmd, first_scissor = 0, scissor_count = 1, scissors = &scissor }
         vk::vkCmdBindDescriptorSets{
-            vk = &g, cmd, bind_point = vk::PIPELINE_BIND_POINT_GRAPHICS, layout = b.ui.layout,
+            &vk, cmd, bind_point = vk::PIPELINE_BIND_POINT_GRAPHICS, layout = b.ui.layout,
             first_set = 0, set_count = 1, sets = &s.set, dynamic_offset_count = 0, dynamic_offsets = null,
         }
         let quad_offset: u64 = 0
-        vk::vkCmdBindVertexBuffers{ vk = &g, cmd, first_binding = 0, binding_count = 1, buffers = &b.ui.quad.buffer, offsets = &quad_offset }
+        vk::vkCmdBindVertexBuffers{ &vk, cmd, first_binding = 0, binding_count = 1, buffers = &b.ui.quad.buffer, offsets = &quad_offset }
 
         let mut bound_pipeline: u64 = 0
         let mut bound_kind: usize = 4
@@ -662,7 +662,7 @@ namespace rvk {
                 let kind = find_ui_kind{ kind = dr.kind }
                 // Never past what the slot's buffer holds (a Staged is well formed; this keeps a
                 // malformed one from reading out of bounds).
-                if @as(u64, dr.first) + @as(u64, dr.count) > @as(u64, s.counts[kind]) {
+                if @as(u64, dr.first) + @as(u64, dr.count) > s.counts[kind] {
                     stats.dropped = stats.dropped + 1
                     continue
                 }
@@ -683,27 +683,27 @@ namespace rvk {
                 }
                 let pipeline = if kind == UI_IMAGE and dr.blend == ui::Blend::additive { b.ui.pipelines[UI_IMAGE_ADDITIVE] } else { b.ui.pipelines[kind] }
                 if pipeline != bound_pipeline {
-                    vk::vkCmdBindPipeline{ vk = &g, cmd, bind_point = vk::PIPELINE_BIND_POINT_GRAPHICS, pipeline }
+                    vk::vkCmdBindPipeline{ &vk, cmd, bind_point = vk::PIPELINE_BIND_POINT_GRAPHICS, pipeline }
                     bound_pipeline = pipeline
                 }
                 if kind != bound_kind {
                     let offset: u64 = 0
-                    vk::vkCmdBindVertexBuffers{ vk = &g, cmd, first_binding = 1, binding_count = 1, buffers = &s.instances[kind].buffer, offsets = &offset }
+                    vk::vkCmdBindVertexBuffers{ &vk, cmd, first_binding = 1, binding_count = 1, buffers = &s.instances[kind].buffer, offsets = &offset }
                     bound_kind = kind
                 }
                 if set != 0 and set != bound_set {
                     vk::vkCmdBindDescriptorSets{
-                        vk = &g, cmd, bind_point = vk::PIPELINE_BIND_POINT_GRAPHICS, layout = b.ui.layout,
+                        &vk, cmd, bind_point = vk::PIPELINE_BIND_POINT_GRAPHICS, layout = b.ui.layout,
                         first_set = 1, set_count = 1, sets = &set, dynamic_offset_count = 0, dynamic_offsets = null,
                     }
                     bound_set = set
                 }
-                vk::vkCmdDraw{ vk = &g, cmd, vertex_count = 6, instance_count = dr.count, first_vertex = 0, first_instance = dr.first }
+                vk::vkCmdDraw{ &vk, cmd, vertex_count = 6, instance_count = dr.count, first_vertex = 0, first_instance = dr.first }
                 stats.draws = stats.draws + 1
                 stats.instances = stats.instances + dr.count
             }
         }
-        vk::vkCmdEndRendering{ vk = &g, cmd }
+        vk::vkCmdEndRendering{ &vk, cmd }
         b.ui.stats = stats
     }
 }

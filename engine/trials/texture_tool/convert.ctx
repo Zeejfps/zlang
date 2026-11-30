@@ -82,32 +82,32 @@ namespace tool {
             return 2
         }
         let t0 = clock::read_monotonic{ &clock }
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let realloc = heap::alloc
-        let bytes = try fs::read_all(heap::Heap){ &fs, heap = &h, realloc, path = in_path }
-        defer _ = alloc::resize(u8, heap::Heap){ realloc, heap = &h, mem = bytes, count = 0 } iferr {}
-        let decoded = try png::decode(heap::Heap){ realloc, heap = &h, bytes }
-        defer png::free_decoded(heap::Heap){ realloc, heap = &h, image = decoded }
+        let bytes = try fs::read_all(heap::Heap){ &fs, &heap, realloc, path = in_path }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc, &heap, mem = bytes, count = 0 } iferr {}
+        let decoded = try png::decode(heap::Heap){ realloc, &heap, bytes }
+        defer png::free_decoded(heap::Heap){ realloc, &heap, image = decoded }
         let alpha = decoded.format == png::Format::rgba8
-        let image = try read_png(heap::Heap){ realloc, heap = &h, image = decoded, kind }
-        defer texture::free_image(heap::Heap){ realloc, heap = &h, image }
+        let image = try read_png(heap::Heap){ realloc, &heap, image = decoded, kind }
+        defer texture::free_image(heap::Heap){ realloc, &heap, image }
         let chain = if mips {
-            try texture::make_mips(heap::Heap){ realloc, heap = &h, image, kind, edge = if wrap { texture::Edge::wrap } else { texture::Edge::clamp } }
+            try texture::make_mips(heap::Heap){ realloc, &heap, image, kind, edge = if wrap { texture::Edge::wrap } else { texture::Edge::clamp } }
         } else {
-            let one = try alloc::make(texture::Image, heap::Heap){ realloc, heap = &h, count = 1 }
-            one[0] = try texture::copy_image(heap::Heap){ realloc, heap = &h, image }
+            let one = try alloc::make(texture::Image, heap::Heap){ realloc, &heap, count = 1 }
+            one[0] = try texture::copy_image(heap::Heap){ realloc, &heap, image }
             one
         }
-        defer texture::free_mips(heap::Heap){ realloc, heap = &h, levels = chain }
-        let encoded = try encode_chain(heap::Heap){ realloc, heap = &h, chain, kind, codec, alpha_weight = if alpha { 1.0 } else { 0.0 } }
-        defer free_encoded(heap::Heap){ realloc, heap = &h, e = encoded }
-        let size = try write_ktx(heap::Heap){ &fs, &zstd, realloc, heap = &h, path = out_path, format, width = image.width, height = image.height, levels = encoded.levels, use_zstd }
+        defer texture::free_mips(heap::Heap){ realloc, &heap, levels = chain }
+        let encoded = try encode_chain(heap::Heap){ realloc, &heap, chain, kind, codec, alpha_weight = if alpha { 1.0 } else { 0.0 } }
+        defer free_encoded(heap::Heap){ realloc, &heap, e = encoded }
+        let size = try write_ktx(heap::Heap){ &fs, &zstd, realloc, &heap, path = out_path, format, width = image.width, height = image.height, levels = encoded.levels, use_zstd }
         // Level 0's quality against the source.
-        let rgba = try alloc::make(u8, heap::Heap){ realloc, heap = &h, count = @as(usize, image.width) * @as(usize, image.height) * 4 }
-        defer _ = alloc::resize(u8, heap::Heap){ realloc, heap = &h, mem = rgba, count = 0 } iferr {}
+        let rgba = try alloc::make(u8, heap::Heap){ realloc, &heap, count = @as(usize, image.width) * @as(usize, image.height) * 4 }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc, &heap, mem = rgba, count = 0 } iferr {}
         texture::write_rgba8{ image, kind, out = rgba }
-        let back = try bcn::decode_image(heap::Heap){ realloc, heap = &h, codec, blocks = encoded.levels[0], width = image.width, height = image.height }
-        defer _ = alloc::resize(u8, heap::Heap){ realloc, heap = &h, mem = back, count = 0 } iferr {}
+        let back = try bcn::decode_image(heap::Heap){ realloc, &heap, codec, blocks = encoded.levels[0], width = image.width, height = image.height }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc, &heap, mem = back, count = 0 } iferr {}
         let mask: u32 = match codec { bc7 => if alpha { 15 } else { 7 }, bc5 => 3, bc4 => 1 }
         let psnr = bcn::measure_psnr{ a = rgba, b = back, mask }
         let ns = clock::read_monotonic{ &clock } - t0
@@ -119,11 +119,11 @@ namespace tool {
     // A 64 x 64 RGBA test image: a smooth colour gradient, two-colour stripes and edges (for
     // partitioned modes), hashed noise, and a quadrant with an alpha ramp and disc.
     fn run_pattern { mut fs: Fs, mut mem: Mem, path: []u8 } -> !i32 {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let realloc = heap::alloc
         let n: u32 = 64
-        let px = try alloc::make(u8, heap::Heap){ realloc, heap = &h, count = @as(usize, n * n * 4) }
-        defer _ = alloc::resize(u8, heap::Heap){ realloc, heap = &h, mem = px, count = 0 } iferr {}
+        let px = try alloc::make(u8, heap::Heap){ realloc, &heap, count = @as(usize, n * n * 4) }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc, &heap, mem = px, count = 0 } iferr {}
         for y in 0..n {
             for x in 0..n {
                 let at = @as(usize, (y * n + x) * 4)
@@ -153,7 +153,7 @@ namespace tool {
                 for k in 0..4 { px[at + k] = @trunc(u8, @min(c[k], 255)) }
             }
         }
-        try png::save(heap::Heap){ &fs, realloc, heap = &h, path, image = png::Image{ width = n, height = n, rgba = px }, alpha = true, bottom_up = false }
+        try png::save(heap::Heap){ &fs, realloc, &heap, path, image = png::Image{ width = n, height = n, rgba = px }, alpha = true, bottom_up = false }
         return 0
     }
 }

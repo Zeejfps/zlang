@@ -294,7 +294,7 @@ namespace app {
 
     // Whether `pos`'s cell is in the physics world (the ring, attached).
     fn is_in_physics { sync: Sync, pos: world::Pos } -> bool {
-        let p = world::normalize_pos{ p = pos }
+        let p = world::normalize_pos{ pos }
         return is_attached{ ring = sync.ring, cx = p.cx, cy = p.cy }
     }
 
@@ -327,7 +327,7 @@ namespace app {
     fn add_statics { mut sync: Sync, pos: world::Pos, rot: math::Quat, scale: f32, col: game::CollisionDef, group: u64, mut next: u64 } -> ! {
         let surface = phys::Surface{ friction = col.friction, restitution = col.restitution, material = 0 }
         for s in col.shapes {
-            let at = world::offset_pos{ p = pos, d = math::quat::rotate{ q = rot, v = math::vec3::scale{ v = s.at, s = scale } } }
+            let at = world::offset_pos{ pos, d = math::quat::rotate{ q = rot, v = math::vec3::scale{ v = s.at, s = scale } } }
             let r = math::quat::normalize{ q = math::quat::mul{ a = rot, b = s.rot } }
             let shape = make_shape{ shape = s, scale }
             if shape is box{ half } {
@@ -346,7 +346,7 @@ namespace app {
     // The body's pose for an entity's Transform: at the first shape's centre.
     fn find_body_pose { t: game::Transform, shape: game::CollisionShape } -> game::Transform {
         return game::Transform{
-            pos = world::offset_pos{ p = t.pos, d = math::quat::rotate{ q = t.rot, v = shape.at } },
+            pos = world::offset_pos{ t.pos, d = math::quat::rotate{ q = t.rot, v = shape.at } },
             rot = math::quat::normalize{ q = math::quat::mul{ a = t.rot, b = shape.rot } },
         }
     }
@@ -354,7 +354,7 @@ namespace app {
     // The entity's Transform for a body pose: the inverse of find_body_pose.
     fn find_entity_pose { pos: world::Pos, rot: math::Quat, shape: game::CollisionShape } -> game::Transform {
         let r = math::quat::normalize{ q = math::quat::mul{ a = rot, b = math::quat::conjugate{ q = shape.rot } } }
-        return game::Transform{ pos = world::offset_pos{ p = pos, d = math::vec3::negate{ v = math::quat::rotate{ q = r, v = shape.at } } }, rot = r }
+        return game::Transform{ pos = world::offset_pos{ pos, d = math::vec3::negate{ v = math::quat::rotate{ q = r, v = shape.at } } }, rot = r }
     }
 
     // A dynamic or kinematic body for the entity, with its Motion's velocities. One shape: the
@@ -491,7 +491,7 @@ namespace app {
                 continue
             }
             if not is_in_physics{ sync, pos = t.pos } {
-                let p = world::normalize_pos{ p = t.pos }
+                let p = world::normalize_pos{ t.pos }
                 // Under --stream-nowait a cell may be missing: that control goes on without it.
                 if sync.ring.wait and data::has_row{ table = world.now.levels, id } { return level_outside_ring{ id, tick, cx = p.cx, cy = p.cy } }
                 held_out = held_out + 1
@@ -517,7 +517,7 @@ namespace app {
     // A walker about to get a body: how far its feet are from physics' ground under it (a ray
     // down before its own body is there), into the level stats.
     fn measure_promotion { mut sync: Sync, world: game::World, id: data::Id, t: game::Transform } {
-        let from = world::offset_pos{ p = t.pos, d = math::Vec3{ x = 0.0, y = 0.0, z = 2.0 } }
+        let from = world::offset_pos{ t.pos, d = math::Vec3{ x = 0.0, y = 0.0, z = 2.0 } }
         let hit = phys::cast_ray{ w = &sync.pw, from, dir = math::Vec3{ x = 0.0, y = 0.0, z = -1.0 }, max = 12.0 } ifnull { return }
         let off = math::abs{ x = world::delta_pos{ a = t.pos, b = hit.pos }.z }
         sync.levels.promoted = sync.levels.promoted + 1
@@ -551,7 +551,7 @@ namespace app {
     // diagonal from sample (i, j) to (i + 1, j + 1): found by measuring), not bilinear, so the feet land on the
     // collision surface itself; elsewhere the store's best detail (no body is made there).
     fn sample_collision_ground { land: terrain::Loaded, pos: world::Pos } -> world::GroundSample {
-        let p = world::normalize_pos{ p = pos }
+        let p = world::normalize_pos{ pos }
         let k = world::find_field{ terrain = land.terrain, cx = p.cx, cy = p.cy } ifnull { return terrain::sample_ground{ land, pos } }
         let f = land.terrain.fields[k]
         let u = p.x / world::TERRAIN_SPACING
@@ -623,7 +623,7 @@ namespace app {
     // the origin cell's border, the origin moves to the player's cell.
     fn follow_player { mut sync: Sync, mut world: game::World, tick: u64 } -> ! {
         let t = data::get_row{ table = world.now.transforms, id = world.player } ifnull { return }
-        let local = world::to_local{ p = t.pos, cx = sync.pw.origin_cx, cy = sync.pw.origin_cy }
+        let local = world::to_local{ t.pos, cx = sync.pw.origin_cx, cy = sync.pw.origin_cy }
         let far = world::CELL_SIZE + SHIFT_MARGIN
         if local.x > -SHIFT_MARGIN and local.x < far and local.y > -SHIFT_MARGIN and local.y < far { return }
         let shift = Shift{ tick, from_cx = sync.pw.origin_cx, from_cy = sync.pw.origin_cy, to_cx = t.pos.cx, to_cy = t.pos.cy }

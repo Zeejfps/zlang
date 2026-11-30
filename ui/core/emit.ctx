@@ -44,7 +44,7 @@ namespace ui {
     fn get_rect { ui: Ui, id: Id } -> ?Rect {
         if id == NO_ID { return null }
         let mut i: usize = 0
-        while i < @as(usize, ui.emit.hit_count) {
+        while i < ui.emit.hit_count {
             if ui.emit.hits[i].id == id { return ui.emit.hits[i].rect }
             i = i + 1
         }
@@ -211,11 +211,11 @@ namespace ui {
             let top = add_pixels{ a = e.y, b = e.padding.top }
             let inner = hold_pixels{ v = @as(i64, e.w) - @as(i64, e.padding.left) - @as(i64, e.padding.right) }
             let mut i: usize = 0
-            while i < @as(usize, e.line_count) {
+            while i < e.line_count {
                 let at = @as(usize, e.first_line) + i
                 if at >= ui.layout.lines.len { break }
                 let line = ui.layout.lines[at]
-                let dotted = e.dots and i + 1 == @as(usize, e.line_count)
+                let dotted = e.dots and i + 1 == e.line_count
                 let end = pick_min_u32{ a = line.end, b = e.text.len }
                 let start = pick_min_u32{ a = line.start, b = end }
                 // A line starts on a whole pixel: the spare room before it is whole (a centred
@@ -230,7 +230,7 @@ namespace ui {
                 if not is_text_shown{ clip = level.rect, x = px, y = py, height } { continue }
                 let mut span = Span{ start = e.text.start + start, len = end - start }
                 if dotted {
-                    span = join_dots{ &ui, start = @as(usize, span.start), len = @as(usize, span.len) } ifnull { continue }
+                    span = join_dots{ &ui, start = span.start, len = span.len } ifnull { continue }
                 }
                 put_shape{ &ui, level, cmd = Cmd::text{ font = e.font, size, x = px, y = py, text = span, color, clip = level.clip, effect } }
             }
@@ -240,19 +240,19 @@ namespace ui {
         // asked for: text only runs right from its start.
         fn is_text_shown { clip: Rect, x: i32, y: i32, height: i32 } -> bool {
             if not has_area{ r = clip } { return false }
-            return @as(i64, x) < @as(i64, clip.x) + @as(i64, clip.w) and @as(i64, y) < @as(i64, clip.y) + @as(i64, clip.h)
-                and @as(i64, y) + @as(i64, height) > @as(i64, clip.y)
+            return x < @as(i64, clip.x) + @as(i64, clip.w) and y < @as(i64, clip.y) + @as(i64, clip.h)
+                and @as(i64, y) + @as(i64, height) > clip.y
         }
 
         // A paint: its shape moved from its element's coordinates to the surface's, through the
         // level's mapping.
         fn emit_paint { mut ui: Ui, e: tree::Element, level: Level } {
-            if e.parent == tree::NONE or @as(usize, e.data) >= @as(usize, ui.tree.paint_count) { return }
+            if e.parent == tree::NONE or e.data >= ui.tree.paint_count { return }
             if not (level.opacity > 0.0) { return }
             let m = level.mapping
-            let ox = ui.tree.elements[@as(usize, e.parent)].x
-            let oy = ui.tree.elements[@as(usize, e.parent)].y
-            let shape = ui.tree.paints[@as(usize, e.data)]
+            let ox = ui.tree.elements[e.parent].x
+            let oy = ui.tree.elements[e.parent].y
+            let shape = ui.tree.paints[e.data]
             match shape {
                 rect{ rect, style } => {
                     let r = map_rect{ m, r = move_rect{ r = rect, dx = ox, dy = oy } }
@@ -340,7 +340,7 @@ namespace ui {
 
         // One element under `level`; the result is the level of its own content.
         fn emit_element { mut ui: Ui, index: u32, level: Level, order: u32, takes: bool } -> Level {
-            let e = ui.tree.elements[@as(usize, index)]
+            let e = ui.tree.elements[index]
             if e.kind == tree::Kind::paint {
                 emit_paint{ &ui, e, level }
                 return level
@@ -383,7 +383,7 @@ namespace ui {
         // stand under.
         fn emit_tree { mut ui: Ui, root: tree::Root, takes: bool } {
             let top = root.element
-            if @as(usize, top) >= @as(usize, ui.tree.count) or ui.emit.levels.len == 0 { return }
+            if top >= ui.tree.count or ui.emit.levels.len == 0 { return }
             ui.emit.levels[0] = Level{
                 rect = Rect{ x = 0, y = 0, w = ui.draw.width, h = ui.draw.height },
                 round = Rect{ .. }, radius = 0.0, clip = 0, lost = false, opacity = 1.0, mapping = Mapping{ .. },
@@ -392,7 +392,7 @@ namespace ui {
             let mut cur = top
             while true {
                 let inner = emit_element{ &ui, index = cur, level = ui.emit.levels[depth], order = root.order, takes }
-                let first = ui.tree.elements[@as(usize, cur)].first_child
+                let first = ui.tree.elements[cur].first_child
                 if first != tree::NONE and depth + 1 < ui.emit.levels.len {
                     depth = depth + 1
                     ui.emit.levels[depth] = inner
@@ -401,12 +401,12 @@ namespace ui {
                 }
                 // The next element: a sibling, or the sibling of the nearest ancestor that has one.
                 while cur != top {
-                    let next = ui.tree.elements[@as(usize, cur)].next
+                    let next = ui.tree.elements[cur].next
                     if next != tree::NONE {
                         cur = next
                         break
                     }
-                    cur = ui.tree.elements[@as(usize, cur)].parent
+                    cur = ui.tree.elements[cur].parent
                     if depth > 0 { depth = depth - 1 }
                 }
                 if cur == top { break }
@@ -420,11 +420,11 @@ namespace ui {
             // frame has few trees).
             let mut count: usize = 0
             let mut floor: u32 = 0
-            while count < @as(usize, ui.tree.root_count) and count < ui.emit.order.len {
+            while count < ui.tree.root_count and count < ui.emit.order.len {
                 let root = ui.tree.roots[count]
                 if root.modal and root.order > floor { floor = root.order }
                 let mut at = count
-                while at > 0 and ui.tree.roots[@as(usize, ui.emit.order[at - 1])].order > root.order {
+                while at > 0 and ui.tree.roots[ui.emit.order[at - 1]].order > root.order {
                     ui.emit.order[at] = ui.emit.order[at - 1]
                     at = at - 1
                 }
@@ -434,7 +434,7 @@ namespace ui {
             ui.emit.floor = floor
             let mut k: usize = 0
             while k < count {
-                let root = ui.tree.roots[@as(usize, ui.emit.order[k])]
+                let root = ui.tree.roots[ui.emit.order[k]]
                 emit_tree{ &ui, root, takes = root.hits and root.order >= floor }
                 k = k + 1
             }

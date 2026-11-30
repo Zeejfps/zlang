@@ -59,11 +59,11 @@ namespace trial {
         io::print_fmt{ &io, text = @fmt("\n== Vehicles\n") }
         io::print_fmt{ &io, text = @fmt("  built in: the tire joint (suspension spring + bump stop, lateral and rolling tire friction, brake, rolling resistance) and the wheel joint (a body per wheel: suspension, spin motor, steering).\n") }
         io::print_fmt{ &io, text = @fmt("  not built in: wheel ground casts, engine, gears, differential, steering input: the game's (Box3D's own wagon sample does the same in ~900 lines of C).\n") }
-        let mut h = heap::new{ &mem }
-        let mut w = phys::new_world{ physics, heap = &h, origin_cx = 0, origin_cy = 0, workers = 1 }
+        let mut heap = heap::new{ &mem }
+        let mut w = phys::new_world{ physics, &heap, origin_cx = 0, origin_cy = 0, workers = 1 }
         defer phys::free_world{ &w }
         let t = Terrain::hills
-        try add_terrain{ &w, &h, t, cx = 0, cy = 0 }
+        try add_terrain{ &w, &heap, t, cx = 0, cy = 0 }
 
         let start = pos{ cx = 0, cy = 0, x = 20.0, y = 64.0, z = terrain_z{ t, x = 20.0, y = 64.0 } + 1.0 }
         try phys::add_body{ &w, def = phys::BodyDef{ id = 1, shape = phys::Shape::box{ half = vec{ x = 2.0, y = 0.9, z = 0.35 } }, pos = start, mass = 1200.0, .. } }

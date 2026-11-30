@@ -3,9 +3,9 @@ use std::{Args, Fs, Io, Mem, heap, math as libm}
 // gltf_hash FILE.glb ...: one line a file, its counts and an FNV-1a hash of every field the
 // loader filled before skins (parts, meshes, materials, textures, lights), or its error.
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
-    let mut h = heap::new{ &mem }
+    let mut heap = heap::new{ &mem }
     for path in args {
-        let model = gltf::load_model(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path } iferr err{ error } {
+        let model = gltf::load_model(heap::Heap){ &fs, realloc = heap::alloc, &heap, path } iferr err{ error } {
             _ = @fmt(&io, "{} error {}\n", path, error)
             continue
         }
@@ -14,7 +14,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
         let mut vertices: usize = 0
         for m in model.meshes { for p in m.primitives { vertices = vertices + p.positions.len } }
         _ = @fmt(&io, "{} parts {} meshes {} materials {} textures {} lights {} vertices {} hash {:016x}\n", path, model.parts.len, model.meshes.len, model.materials.len, model.textures.len, model.lights.len, vertices, x.h)
-        gltf::free_model(heap::Heap){ realloc = heap::alloc, heap = &h, model }
+        gltf::free_model(heap::Heap){ realloc = heap::alloc, &heap, model }
     }
     return 0
 }
@@ -25,10 +25,10 @@ namespace hash {
     fn mix { mut x: Hash, v: u64 } {
         for k in 0..8 { x.h = (x.h ^ ((v >> @as(u64, k * 8)) & 255)) *% 1099511628211 }
     }
-    fn mix_f { mut x: Hash, f: f32 } { mix{ &x, v = @as(u64, libm::f32_to_bits{ x = f }) } }
+    fn mix_f { mut x: Hash, f: f32 } { mix{ &x, v = libm::f32_to_bits{ x = f } } }
     fn mix_bytes { mut x: Hash, s: []u8 } {
-        mix{ &x, v = @as(u64, s.len) }
-        for c in s { mix{ &x, v = @as(u64, c) } }
+        mix{ &x, v = s.len }
+        for c in s { mix{ &x, v = c } }
     }
     fn mix_opt { mut x: Hash, v: ?u32 } { mix{ &x, v = match v { null => 0xFFFFFFFFFF, some{ value } => @as(u64, value) } } }
     fn mix_v3 { mut x: Hash, v: math::Vec3 } {
@@ -42,11 +42,11 @@ namespace hash {
     }
     fn mix_tex { mut x: Hash, t: ?gltf::TextureRef } {
         if t is some{ value } {
-            mix{ &x, v = @as(u64, value.texture) }
+            mix{ &x, v = value.texture }
             mix_f{ &x, f = value.scale }
         } else { mix{ &x, v = 0xEEEEEEEE } }
     }
-    fn mix_bool { mut x: Hash, b: bool } { mix{ &x, v = if b { 1 } else { 0 } } }
+    fn mix_bool { mut x: Hash, b: bool } { mix{ &x, v = @as(_, b) } }
 
     fn hash_model { mut x: Hash, model: gltf::Model } {
         for p in model.parts {
@@ -70,7 +70,7 @@ namespace hash {
                 }
                 for v in p.colors { mix_v4{ &x, v } }
                 for v in p.tangents { mix_v4{ &x, v } }
-                for i in p.indices { mix{ &x, v = @as(u64, i) } }
+                for i in p.indices { mix{ &x, v = i } }
                 mix_opt{ &x, v = p.material }
                 mix_v3{ &x, v = p.bounds.min }
                 mix_v3{ &x, v = p.bounds.max }
@@ -88,20 +88,20 @@ namespace hash {
             mix_v3{ &x, v = m.emissive }
             mix_f{ &x, f = m.emissive_strength }
             mix_tex{ &x, t = m.emissive_texture }
-            mix{ &x, v = @as(u64, @as(u8, m.alpha_mode)) }
+            mix{ &x, v = @as(u8, m.alpha_mode) }
             mix_f{ &x, f = m.alpha_cutoff }
             mix_bool{ &x, b = m.double_sided }
         }
         for t in model.textures {
             mix_bytes{ &x, s = t.uri }
-            mix{ &x, v = @as(u64, @as(u8, t.kind)) }
+            mix{ &x, v = @as(u8, t.kind) }
             let s = t.sampler
             let e: [5]u8 = [@as(u8, s.mag), @as(u8, s.min), @as(u8, s.mip), @as(u8, s.wrap_u), @as(u8, s.wrap_v)]
-            for v in e { mix{ &x, v = @as(u64, v) } }
+            for v in e { mix{ &x, v = v } }
         }
         for l in model.lights {
             mix_bytes{ &x, s = l.name }
-            mix{ &x, v = @as(u64, @as(u8, l.kind)) }
+            mix{ &x, v = @as(u8, l.kind) }
             mix_v3{ &x, v = l.color }
             mix_f{ &x, f = l.intensity }
             mix_f{ &x, f = l.range }

@@ -257,7 +257,7 @@ namespace app {
         let mut at = i
         while at != ui::tree::NONE {
             if at == top { return true }
-            at = ui.tree.elements[@as(usize, at)].parent
+            at = ui.tree.elements[at].parent
         }
         return false
     }
@@ -268,9 +268,9 @@ namespace app {
         if node.rect.w <= 0 or node.rect.h <= 0 { return "has no area" }
         if not contains_rect{ outer = ui::Rect{ x = 0, y = 0, w = ui.info.width, h = ui.info.height }, inner = node.rect } { return "is not inside the screen" }
         let own = find_element{ ui, id = node.id } ifnull { return "has no element" }
-        let mut at = ui.tree.elements[@as(usize, own)].parent
+        let mut at = ui.tree.elements[own].parent
         while at != ui::tree::NONE {
-            let e = ui.tree.elements[@as(usize, at)]
+            let e = ui.tree.elements[at]
             if e.style.fill.a > 0 or e.nine != null {
                 if not contains_rect{ outer = get_element_rect{ e }, inner = node.rect } { return "is not inside its panel" }
                 return ""
@@ -290,7 +290,7 @@ namespace app {
             if e.dots { return "cut short with dots" }
             if e.line_count == 0 { return "lost its lines" }
             if e.wrap {
-                let last = ui.layout.lines[@as(usize, e.first_line + e.line_count - 1)]
+                let last = ui.layout.lines[e.first_line + e.line_count - 1]
                 if last.end < e.text.len { return "lost lines past its room" }
             } else if e.content_w > e.w - e.padding.left - e.padding.right {
                 return "wider than its room"

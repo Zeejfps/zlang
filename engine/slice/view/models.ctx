@@ -296,7 +296,7 @@ namespace view {
         for i in 0..baked.sections.len {
             let s = list::at{ list = baked.sections, i }
             let k = s.material.index
-            s.material = if k == BAKED_DEFAULT or @as(usize, k) >= materials.len { render::DEFAULT_MATERIAL } else { materials[k] }
+            s.material = if k == BAKED_DEFAULT or k >= materials.len { render::DEFAULT_MATERIAL } else { materials[k] }
         }
         let data = view_baked_mesh{ m = baked }
         report.triangles = report.triangles + @as(u32, data.indices.len / 3)

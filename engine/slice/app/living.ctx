@@ -28,7 +28,7 @@ namespace app {
         for e in list::items{ list = world.schedule_events } {
             let sc = data::get_row{ table = world.now.schedules, id = e.id } ifnull { continue }
             let def = game::find_schedule_def{ defs = world.defs, id = sc.schedule } ifnull { continue }
-            let entry = def.entries[@as(usize, e.entry)]
+            let entry = def.entries[e.entry]
             io::print_fmt{ &io, text = @fmt("tick {}: schedule {} {}: ", tick, data::write_id{ id = e.id, _ }, find_name{ world, id = e.id }) }
             let due_game = world.defs.start_tick + e.due
             if e.kind == game::ScheduleEventKind::set_off {
@@ -168,7 +168,7 @@ namespace app {
     fn print_entry { mut io: Io, world: game::World, id: data::Id, name: []u8, sc: game::Schedule, def: game::ScheduleDef, tick: u64 } -> ! {
         io::print_fmt{ &io, text = @fmt("tick {}: schedule {} {}: entry {}", tick, data::write_id{ id, _ }, name, sc.entry) }
         if sc.entry >= 0 {
-            let e = def.entries[@as(usize, sc.entry)]
+            let e = def.entries[sc.entry]
             io::print_fmt{ &io, text = @fmt(" ({} at {})", game::name_activity{ activity = e.activity }, find_name{ world, id = e.place }) }
             if game::find_place_pos{ defs = world.defs, id = e.place } is some{ value = place } {
                 if data::get_row{ table = world.now.transforms, id } is some{ value = t } {
@@ -202,7 +202,7 @@ namespace app {
             let def = game::find_schedule_def{ defs = world.defs, id = sc.schedule } ifnull { return fail_line{ &io, run, line, what = "its schedule record is gone" } }
             let mut off: f32 = 1.0e9
             if sc.entry >= 0 {
-                if game::find_place_pos{ defs = world.defs, id = def.entries[@as(usize, sc.entry)].place } is some{ value = place } {
+                if game::find_place_pos{ defs = world.defs, id = def.entries[sc.entry].place } is some{ value = place } {
                     if data::get_row{ table = world.now.transforms, id } is some{ value = t } {
                         let d = world::delta_pos{ a = t.pos, b = place }
                         off = libm::sqrtf{ x = d.x * d.x + d.y * d.y }

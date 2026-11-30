@@ -74,7 +74,7 @@ namespace demo {
         return d
     }
 
-    fn check_loader { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, l: Loaded, rigs: []u8 } -> ! {
+    fn check_loader { mut io: Io, mut fs: Fs, mut heap: heap::Heap, mut r: Report, l: Loaded, rigs: []u8 } -> ! {
         let sk = l.skeleton
         // Names, parents and rest heads against RIG.md's table.
         let mut names_ok = sk.names.len == 27
@@ -96,7 +96,7 @@ namespace demo {
         let mut bind: f32 = 0.0
         for i in 0..sk.names.len { bind = @max(bind, matrix_distance{ a = math::mat4::mul{ a = model[i], b = sk.inverse_bind[i] }, b = math::mat4::identity{} }) }
         let mut sorted = true
-        for p at i in sk.parents { if @as(i64, p) >= @as(i64, i) { sorted = false } }
+        for p at i in sk.parents { if p >= i { sorted = false } }
         io::print_fmt{ &io, text = @fmt("{} loader_skeleton (bones {}, names and parents as RIG.md {}, parents first {}, gameplay bones {}, rest heads off RIG.md by {:.6} m, rest x inverse bind off identity by {:.6})\n",
             verdict{ &r, ok = names_ok and sorted and sk.gameplay.len == 18 and worst < 0.001 and bind < 0.0001 }, sk.names.len, names_ok, sorted, sk.gameplay.len, worst, bind) }
 
@@ -110,7 +110,7 @@ namespace demo {
         for i in 0..sk.names.len {
             let mut child: i64 = -1
             for p at k in sk.parents {
-                if child < 0 and @as(i64, p) == @as(i64, i) { child = @as(i64, k) }
+                if child < 0 and p == i { child = @as(i64, k) }
             }
             if child < 0 { continue }
             let d = math::vec3::sub{ a = math::mat4::get_translation{ m = model[child] }, b = math::mat4::get_translation{ m = model[i] } }
@@ -125,8 +125,8 @@ namespace demo {
         io::print_fmt{ &io, text = @fmt("INFO loader_axes (engine axes: of {} joints with a child, local +Z runs along the bone on {}, +Y on {}; RIG.md's +Y holds in Blender's bone frame)\n", bones_with_child, along_z, along_y) }
 
         // The clip set.
-        let clip_sk = try rigload::make_skeleton{ &h, model = l.clips_model, path = "humanoid_locomotion.glb" }
-        defer anim::free_skeleton(heap::Heap){ realloc = heap::alloc, heap = &h, skeleton = clip_sk }
+        let clip_sk = try rigload::make_skeleton{ &heap, model = l.clips_model, path = "humanoid_locomotion.glb" }
+        defer anim::free_skeleton(heap::Heap){ realloc = heap::alloc, &heap, skeleton = clip_sk }
         let same = compare_skeletons{ base = sk, other = clip_sk }
         let mut idle_ok = false
         let mut walk_ok = false
@@ -149,27 +149,27 @@ namespace demo {
         // Every skinned rig file: loads, repeats the skeleton, binds, weights as RIG.md says.
         let files: [5][]u8 = ["rig_reference.glb", "npc_villager.glb", "npc_trader.glb", "npc_guard.glb", "npc_mara.glb"]
         for f in files {
-            try check_mesh_file{ &io, &fs, &h, &r, skeleton = sk, rigs, name = f }
+            try check_mesh_file{ &io, &fs, &heap, &r, skeleton = sk, rigs, name = f }
         }
     }
 
-    fn check_mesh_file { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, skeleton: anim::Skeleton, rigs: []u8, name: []u8 } -> ! {
-        let model = load_file{ &fs, &h, rigs, name } iferr err{ error } {
+    fn check_mesh_file { mut io: Io, mut fs: Fs, mut heap: heap::Heap, mut r: Report, skeleton: anim::Skeleton, rigs: []u8, name: []u8 } -> ! {
+        let model = load_file{ &fs, &heap, rigs, name } iferr err{ error } {
             io::print_fmt{ &io, text = @fmt("{} loader_mesh {} (load failed: {})\n", verdict{ &r, ok = false }, name, error) }
             return
         }
-        defer rigload::free_model{ &h, model }
-        let sk = rigload::make_skeleton{ &h, model, path = name } iferr err{ error } {
+        defer rigload::free_model{ &heap, model }
+        let sk = rigload::make_skeleton{ &heap, model, path = name } iferr err{ error } {
             io::print_fmt{ &io, text = @fmt("{} loader_mesh {} (skeleton: {})\n", verdict{ &r, ok = false }, name, error) }
             return
         }
-        defer anim::free_skeleton(heap::Heap){ realloc = heap::alloc, heap = &h, skeleton = sk }
+        defer anim::free_skeleton(heap::Heap){ realloc = heap::alloc, &heap, skeleton = sk }
         let off = compare_skeletons{ base = skeleton, other = sk }
-        let binding = rigload::bind_mesh{ &h, model, skeleton, asset = name } iferr err{ error } {
+        let binding = rigload::bind_mesh{ &heap, model, skeleton, asset = name } iferr err{ error } {
             io::print_fmt{ &io, text = @fmt("{} loader_mesh {} (binding: {})\n", verdict{ &r, ok = false }, name, error) }
             return
         }
-        defer anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = &h, binding }
+        defer anim::free_binding(heap::Heap){ realloc = heap::alloc, &heap, binding }
         // Weights: sum to 1, none on root or a socket.
         let mut vertices: usize = 0
         let mut triangles: usize = 0

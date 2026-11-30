@@ -113,7 +113,7 @@ namespace ui {
             radius = round{ radius = t.radius }, ..
         }
         let el = begin_element{ &ui, id, axis = Axis::row, box = merge_box{ box = opts.box, base } }
-        let shown: []u8 = if value >= 0 and value < count { items[@as(usize, value)] } else { "" }
+        let shown: []u8 = if value >= 0 and value < count { items[value] } else { "" }
         let color = if opts.enabled { t.text } else { t.text_disabled }
         add_text{ &ui, text = shown, style = TextStyle{ color, overflow = Overflow::ellipsis, .. }, box = Box{ width = GROW, .. } }
         let mark = get_mark_size{ theme = t }
@@ -186,12 +186,12 @@ namespace ui {
                 padding = Insets{ left = t.padding * 0.5, right = t.padding, .. }, gap = t.gap * 0.5, align_y = Align::center, fill, ..
             } }
             add_menu_mark{ &ui, check = on, color = t.text }
-            add_text{ &ui, text = items[@as(usize, i)], style = TextStyle{ color = t.text, overflow = Overflow::ellipsis, .. }, box = Box{ width = GROW, .. } }
+            add_text{ &ui, text = items[i], style = TextStyle{ color = t.text, overflow = Overflow::ellipsis, .. }, box = Box{ width = GROW, .. } }
             end{ &ui, scope = el }
             let mut flags: u8 = 0
             if on { flags = flags | NODE_CHECKED }
             if lit_now { flags = flags | NODE_SELECTED }
-            describe{ &ui, id = rid, role = Role::list_row, label = items[@as(usize, i)], value = @as(f32, i), flags }
+            describe{ &ui, id = rid, role = Role::list_row, label = items[i], value = @as(f32, i), flags }
             if it.clicked { picked = i }
             end{ &ui, scope = key }
         }

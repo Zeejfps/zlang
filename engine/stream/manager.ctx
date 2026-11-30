@@ -310,7 +310,7 @@ namespace stream {
     // simulation must never use (the determinism control does).
     fn peek { m: Manager, id: AssetId } -> ?[]u8 {
         let a = get_asset{ m, id }
-        if (a.state == State::loaded or a.state == State::resident) and a.bytes.len == @as(usize, a.source.length) { return a.bytes }
+        if (a.state == State::loaded or a.state == State::resident) and a.bytes.len == a.source.length { return a.bytes }
         return null
     }
 
@@ -467,7 +467,7 @@ namespace stream {
         let n = @as(u64, a.source.length)
         let over = m.resident + n > m.config.budget and not make_room{ &m, need = n, limit = 0xFFFFFFFFFFFFFFFF }
         a.bytes = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = m.heap, count = @as(usize, a.source.length) }
-        a.ticket = submit_any{ &reader, file = a.source.file, offset = a.source.offset, into = a.bytes, user = @as(u64, index), urgent } iferr err{ error } {
+        a.ticket = submit_any{ &reader, file = a.source.file, offset = a.source.offset, into = a.bytes, user = index, urgent } iferr err{ error } {
             free_bytes{ &m, a }
             if error is queue_full { return false }
             return error
@@ -589,15 +589,15 @@ namespace stream {
 
     // To keep (eviction order, smaller goes first): wanted, visible, near, recently used.
     fn value_to_keep { a: Asset, update: u64 } -> u64 {
-        let wanted: u64 = if a.wanted_at >= update { 1 } else { 0 }
-        let visible: u64 = if a.visible { 1 } else { 0 }
+        let wanted: u64 = @as(_, a.wanted_at >= update)
+        let visible: u64 = @as(_, a.visible)
         return (wanted << 63) | (visible << 62) | (quantize_nearness{ distance = a.distance } << 32) | (a.last_used & 0xFFFFFFFF)
     }
 
     // To load (larger first): held, visible, near, queued earlier.
     fn value_to_load { a: Asset, update: u64 } -> u64 {
-        let hard: u64 = if a.refs > 0 or a.pinned { 1 } else { 0 }
-        let visible: u64 = if a.visible { 1 } else { 0 }
+        let hard: u64 = @as(_, a.refs > 0 or a.pinned)
+        let visible: u64 = @as(_, a.visible)
         return (hard << 63) | (visible << 62) | (quantize_nearness{ distance = a.distance } << 32) | (0xFFFFFFFF - (a.queue_order & 0xFFFFFFFF))
     }
 

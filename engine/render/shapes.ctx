@@ -221,7 +221,7 @@ namespace render {
     } -> !MeshBuffers {
         let nx = @max(columns, 2)
         let ny = @max(rows, 2)
-        if heights.len < @as(usize, nx * ny) { return alloc::out_of_memory }
+        if heights.len < nx * ny { return alloc::out_of_memory }
         let mut b = try begin_mesh(S){
             realloc, &heap,
             vertex_count = @as(usize, nx * ny),

@@ -89,18 +89,18 @@ namespace rvk {
     struct SkinPlace { skinned: bool, address: u64 }
 
     fn create_vis_skin { mut b: Backend, mut fs: Fs, dir: []u8 } -> ! {
-        let mut g = b.gpu
-        let d = &b.dev
+        let mut vk = b.gpu
+        let d = &b.d
         let s = &b.vis.skin
-        s.pipeline = try create_compute_pipeline{ vkc = &g, &fs, heap = &b.heap, d, dir, name = "vis/skin.comp.spv", layout = b.vis.layout }
+        s.pipeline = try create_compute_pipeline{ &vk, &fs, heap = &b.heap, d, dir, name = "vis/skin.comp.spv", layout = b.vis.layout }
         let usage = vk::BUFFER_USAGE_STORAGE_BUFFER | vk::BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY | vk::BUFFER_USAGE_SHADER_DEVICE_ADDRESS
-        s.vertices = try create_buffer{ vkc = &g, d, size = @as(u64, SKIN_HALF_VERTICES) * 2 * 32, usage, want = vk::MEMORY_PROPERTY_DEVICE_LOCAL, prefer = 0 }
-        s.address = find_buffer_address{ vkc = &g, d, b = s.vertices }
+        s.vertices = try create_buffer{ &vk, d, size = @as(u64, SKIN_HALF_VERTICES) * 2 * 32, usage, want = vk::MEMORY_PROPERTY_DEVICE_LOCAL, prefer = 0 }
+        s.address = find_buffer_address{ &vk, d, b = s.vertices }
         let host = vk::MEMORY_PROPERTY_HOST_VISIBLE | vk::MEMORY_PROPERTY_HOST_COHERENT
         for i in 0..FRAMES_IN_FLIGHT {
             let k = &b.vis.skin.slots[i]
-            k.rows = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_INSTANCES) * SKIN_ROW_BYTES, usage = vk::BUFFER_USAGE_STORAGE_BUFFER, want = host, prefer = 0 }
-            k.palettes = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_SKIN_ROWS) * 16, usage = vk::BUFFER_USAGE_STORAGE_BUFFER, want = host, prefer = 0 }
+            k.rows = try create_buffer{ &vk, d, size = @as(u64, MAX_INSTANCES) * SKIN_ROW_BYTES, usage = vk::BUFFER_USAGE_STORAGE_BUFFER, want = host, prefer = 0 }
+            k.palettes = try create_buffer{ &vk, d, size = @as(u64, MAX_SKIN_ROWS) * 16, usage = vk::BUFFER_USAGE_STORAGE_BUFFER, want = host, prefer = 0 }
         }
         
     }
@@ -113,20 +113,20 @@ namespace rvk {
     }
 
     fn destroy_vis_skin { mut b: Backend } {
-        let mut g = b.gpu
-        let d = &b.dev
+        let mut vk = b.gpu
+        let d = &b.d
         let s = b.vis.skin
         for a in s.actors[..s.actor_count] {
             if a.structure != 0 { drop_blas{ &b, structure = a.structure, chunk = a.chunk, offset = a.offset, size = a.size } }
         }
         b.vis.skin.actor_count = 0
-        destroy_buffer{ vkc = &g, d, b = s.vertices }
-        destroy_buffer{ vkc = &g, d, b = s.scratch }
+        destroy_buffer{ &vk, d, b = s.vertices }
+        destroy_buffer{ &vk, d, b = s.scratch }
         for k in s.slots {
-            destroy_buffer{ vkc = &g, d, b = k.rows }
-            destroy_buffer{ vkc = &g, d, b = k.palettes }
+            destroy_buffer{ &vk, d, b = k.rows }
+            destroy_buffer{ &vk, d, b = k.palettes }
         }
-        if s.pipeline != 0 { vk::vkDestroyPipeline{ vk = &g, device = d.device, pipeline = s.pipeline, allocator = null } }
+        if s.pipeline != 0 { vk::vkDestroyPipeline{ &vk, device = d.device, pipeline = s.pipeline, allocator = null } }
     }
 
     // ---- meshes (scene.ctx's build_vis_mesh)
@@ -212,7 +212,7 @@ namespace rvk {
         let n = m.skin_vertices
         let first = @as(usize, inst.palette_first)
         let joints = inst.palette_count
-        if n == 0 or @as(usize, joints) < m.joint_spheres.len or first + @as(usize, joints) > palettes.len { return none }
+        if n == 0 or joints < m.joint_spheres.len or first + @as(usize, joints) > palettes.len { return none }
         let palette = palettes[first..first + @as(usize, joints)]
         let s = b.vis.skin
         if joints > MAX_SKIN_JOINTS or s.job_count >= MAX_SKIN_ACTORS or s.next_vertex + n > SKIN_HALF_VERTICES or s.palette_rows + joints * 3 > MAX_SKIN_ROWS {
@@ -244,7 +244,7 @@ namespace rvk {
         if k < MAX_SKIN_ACTORS {
             let a = b.vis.skin.actors[k]
             if a.seen + 1 == s.frame and b.fault != render::Fault::skin_no_history { prev = a.base }
-            let rel = relative_pos{ cam, p = inst.pos }
+            let rel = relative_pos{ cam, inst.pos }
             let x = &b.vis.skin.actors[k]
             x.base = base
             x.seen = s.frame
@@ -330,7 +330,7 @@ namespace rvk {
     // Actor `k`'s BLAS: its sizes (its mesh's sections, its own vertices) and a place in the pool.
     fn place_skin_blas { mut b: Backend, k: u32 } -> ! {
         let a = b.vis.skin.actors[k]
-        let fns = b.dev.rt ifnull { return rt_unavailable }
+        let fns = b.d.rt ifnull { return rt_unavailable }
         let m = b.vis.rt.mesh_list[a.mesh]
         let geoms = try alloc::make(vk::GeometryTriangles, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = @as(usize, m.geometry_count) }
         defer _ = alloc::resize(vk::GeometryTriangles, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = geoms, count = 0 }
@@ -346,8 +346,8 @@ namespace rvk {
             geometry_count = m.geometry_count, geometries = @cast(*u8, geoms.ptr), ..
         }
         let mut sizes = vk::AccelerationStructureBuildSizesInfo{ .. }
-        let mut g = b.gpu
-        fns.build_sizes{ vk = &g, device = b.dev.device, build_type = vk::ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE, build_info = &info, max_primitive_counts = counts.ptr, sizes = &sizes }
+        let mut vk = b.gpu
+        fns.build_sizes{ &vk, device = b.d.device, build_type = vk::ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE, build_info = &info, max_primitive_counts = counts.ptr, sizes = &sizes }
         let placed = try place_blas{ &b, size = sizes.acceleration_structure_size }
         let x = &b.vis.skin.actors[k]
         x.structure = placed.structure
@@ -416,11 +416,11 @@ namespace rvk {
             if a.work != SkinWork::none { any = true }
         }
         if scratch > b.vis.skin.scratch.size {
-            let mut g = b.gpu
+            let mut vk = b.gpu
             try wait_idle{ &b }
-            destroy_buffer{ vkc = &g, d = &b.dev, b = b.vis.skin.scratch }
-            b.vis.skin.scratch = try create_buffer{ vkc = &g, d = &b.dev, size = align_up{ x = scratch, a = 1 << 20 }, usage = vk::BUFFER_USAGE_STORAGE_BUFFER | vk::BUFFER_USAGE_SHADER_DEVICE_ADDRESS, want = vk::MEMORY_PROPERTY_DEVICE_LOCAL, prefer = 0 }
-            b.vis.skin.scratch_address = find_buffer_address{ vkc = &g, d = &b.dev, b = b.vis.skin.scratch }
+            destroy_buffer{ &vk, &b.d, b = b.vis.skin.scratch }
+            b.vis.skin.scratch = try create_buffer{ &vk, &b.d, size = align_up{ x = scratch, a = 1 << 20 }, usage = vk::BUFFER_USAGE_STORAGE_BUFFER | vk::BUFFER_USAGE_SHADER_DEVICE_ADDRESS, want = vk::MEMORY_PROPERTY_DEVICE_LOCAL, prefer = 0 }
+            b.vis.skin.scratch_address = find_buffer_address{ &vk, &b.d, b = b.vis.skin.scratch }
         }
         if any { b.vis.rt.tlas_rebuild = true }
     }
@@ -446,20 +446,20 @@ namespace rvk {
     // The `skin` pass: each skinned instance's vertices into this frame's half (a dispatch
     // each), visible to every later pass and to the BLAS builds.
     fn record_skin { mut b: Backend, cmd: u64, set: u64 } {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         let s = b.vis.skin
         // Two frames ago this half was written, last frame's passes read it.
         record_memory_barrier{
-            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_ALL_COMMANDS, src_access = vk::ACCESS_2_NONE,
+            &vk, cmd, src_stage = vk::PIPELINE_STAGE_2_ALL_COMMANDS, src_access = vk::ACCESS_2_NONE,
             dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, dst_access = vk::ACCESS_2_SHADER_WRITE,
         }
         bind_vis_compute{ &b, cmd, pipeline = s.pipeline, set }
         for j in s.jobs[..s.job_count] {
             push_vis{ &b, cmd, args = [j.first, j.count, j.palette, j.out] }
-            vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = (j.count + 63) / 64, group_count_y = 1, group_count_z = 1 }
+            vk::vkCmdDispatch{ &vk, cmd, group_count_x = (j.count + 63) / 64, group_count_y = 1, group_count_z = 1 }
         }
         record_memory_barrier{
-            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_SHADER_WRITE,
+            &vk, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_SHADER_WRITE,
             dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER | vk::PIPELINE_STAGE_2_TASK_SHADER | vk::PIPELINE_STAGE_2_MESH_SHADER | vk::PIPELINE_STAGE_2_FRAGMENT_SHADER | vk::PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD,
             dst_access = vk::ACCESS_2_SHADER_READ,
         }
@@ -474,12 +474,12 @@ namespace rvk {
     // The `skin_blas` pass: the planned builds and refits (in place) from this frame's skinned
     // vertices, in batches of 64.
     fn record_skin_blas { mut b: Backend, cmd: u64 } -> ! {
-        let mut g = b.gpu
-        let fns = b.dev.rt ifnull { return rt_unavailable }
+        let mut vk = b.gpu
+        let fns = b.d.rt ifnull { return rt_unavailable }
         let now = b.vis.skin.frame
         // Last frame's ray queries read the BLASes refit now.
         record_memory_barrier{
-            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD | vk::PIPELINE_STAGE_2_COMPUTE_SHADER,
+            &vk, cmd, src_stage = vk::PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD | vk::PIPELINE_STAGE_2_COMPUTE_SHADER,
             src_access = vk::ACCESS_2_ACCELERATION_STRUCTURE_WRITE,
             dst_stage = vk::PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD,
             dst_access = vk::ACCESS_2_ACCELERATION_STRUCTURE_READ | vk::ACCESS_2_ACCELERATION_STRUCTURE_WRITE,
@@ -530,13 +530,13 @@ namespace rvk {
             x.last_fit = now
             x.work = SkinWork::none
             if count == 64 {
-                fns.cmd_build{ vk = &g, cmd, count, infos = &infos[0], ranges = &range_at[0] }
+                fns.cmd_build{ &vk, cmd, count, infos = &infos[0], ranges = &range_at[0] }
                 count = 0
             }
         }
-        if count > 0 { fns.cmd_build{ vk = &g, cmd, count, infos = &infos[0], ranges = &range_at[0] } }
+        if count > 0 { fns.cmd_build{ &vk, cmd, count, infos = &infos[0], ranges = &range_at[0] } }
         record_memory_barrier{
-            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD, src_access = vk::ACCESS_2_ACCELERATION_STRUCTURE_WRITE,
+            &vk, cmd, src_stage = vk::PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD, src_access = vk::ACCESS_2_ACCELERATION_STRUCTURE_WRITE,
             dst_stage = vk::PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD | vk::PIPELINE_STAGE_2_COMPUTE_SHADER,
             dst_access = vk::ACCESS_2_ACCELERATION_STRUCTURE_READ,
         }

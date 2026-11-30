@@ -23,11 +23,11 @@ namespace demo {
     // creeping, walking and hurrying.
     const SPEEDS: [8]f32 = [0.0, 1.4, 0.3, 2.0, 0.0, 1.0, 0.01, 1.2]
 
-    fn run_determinism { mut io: Io, mut fs: Fs, mut h: heap::Heap, l: Loaded, out: []u8, mode: []u8 } -> ! {
+    fn run_determinism { mut io: Io, mut fs: Fs, mut heap: heap::Heap, l: Loaded, out: []u8, mode: []u8 } -> ! {
         let rig = l.rig
         let visual = mode == "visual" or mode == "feedback"
         let feedback = mode == "feedback"
-        let mut b = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
+        let mut b = utf8::builder(heap::Heap){ realloc = heap::alloc, &heap }
         defer utf8::free{ b = &b }
         let mut s = anim::start_pose{ rig }
         let mut rng: u32 = 12345

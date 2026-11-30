@@ -24,7 +24,7 @@ namespace tool {
 
     fn format_hex { key: u64, out: []mut u8 } -> []u8 {
         let digits: []u8 = "0123456789abcdef"
-        for i in 0..16 { out[i] = digits[@as(usize, (key >> @as(u64, 60 - 4 * i)) & 15)] }
+        for i in 0..16 { out[i] = digits[(key >> @as(u64, 60 - 4 * i)) & 15] }
         return out[0..16]
     }
 
@@ -78,28 +78,28 @@ namespace tool {
             }
             i = i + 1
         }
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let realloc = heap::alloc
         try make_dirs{ &fs, path = opt.out_dir }
-        let mut mp = try make_path(heap::Heap){ realloc, heap = &h, dir = opt.out_dir, name = MANIFEST, suffix = "" }
+        let mut mp = try make_path(heap::Heap){ realloc, &heap, dir = opt.out_dir, name = MANIFEST, suffix = "" }
         defer utf8::free(heap::Heap){ b = &mp }
         let manifest_path = utf8::view(heap::Heap){ b = mp }.bytes
-        let old = fs::read_all(heap::Heap){ &fs, heap = &h, realloc, path = manifest_path } iferr { slice::empty(u8){} }
-        defer _ = alloc::resize(u8, heap::Heap){ realloc, heap = &h, mem = old, count = 0 } iferr {}
+        let old = fs::read_all(heap::Heap){ &fs, &heap, realloc, path = manifest_path } iferr { slice::empty(u8){} }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc, &heap, mem = old, count = 0 } iferr {}
         let old_text: []u8 = old
 
         let recipes = list_recipes{}
         // Index 9 is the noise texture.
         let mut keys: [10]u64
         let mut todo: [10]bool
-        for r at k in recipes { keys[k] = try key_recipe(heap::Heap){ realloc, heap = &h, r, zstd = opt.zstd } }
-        keys[9] = try key_noise(heap::Heap){ realloc, heap = &h, zstd = opt.zstd }
+        for r at k in recipes { keys[k] = try key_recipe(heap::Heap){ realloc, &heap, r, zstd = opt.zstd } }
+        keys[9] = try key_noise(heap::Heap){ realloc, &heap, zstd = opt.zstd }
         let mut hex: [16]u8
         for k in 0..10 {
             let name = if k < 9 { recipes[k].name } else { NOISE_NAME }
             let have = find_key{ manifest = old_text, name }
             let fresh = have != null and have == format_hex{ key = keys[k], out = hex[..] }
-            todo[k] = force or not (fresh and try check_outputs(heap::Heap){ &fs, realloc, heap = &h, dir = opt.out_dir, name, material = k < 9, png = opt.png })
+            todo[k] = force or not (fresh and try check_outputs(heap::Heap){ &fs, realloc, &heap, dir = opt.out_dir, name, material = k < 9, png = opt.png })
         }
 
         let t0 = clock::read_monotonic{ &clock }
@@ -121,7 +121,7 @@ namespace tool {
         let total = clock::read_monotonic{ &clock } - t0
 
         // The manifest: every texture's key, built now or before.
-        let mut b = utf8::builder(heap::Heap){ realloc, heap = &h }
+        let mut b = utf8::builder(heap::Heap){ realloc, &heap }
         defer utf8::free(heap::Heap){ b = &b }
         for k in 0..10 {
             let name = if k < 9 { recipes[k].name } else { NOISE_NAME }

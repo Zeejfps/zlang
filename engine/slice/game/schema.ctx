@@ -185,7 +185,7 @@ namespace game {
     fn read_anim { rec: data::Record } -> !Anim {
         let mut p: anim::PoseState
         let state = try data::get_int_or{ rec, field = "state", default = 0 }
-        if state < 0 or state >= @as(i64, anim::MAX_STATES) { return bad_field{ id = rec.id, name = rec.name, field = "state", what = "a state's index, 0 to 15" } }
+        if state < 0 or state >= anim::MAX_STATES { return bad_field{ id = rec.id, name = rec.name, field = "state", what = "a state's index, 0 to 15" } }
         p.state = @as(u16, state)
         p.phase = try data::get_f32_or{ rec, field = "phase", default = 0.0 }
         if data::has_field{ rec, field = "params" } {
@@ -217,12 +217,12 @@ namespace game {
         let p = row.pose
         try data::put_id{ &b, field = "rig", v = row.rig }
         try data::put_u64{ &b, field = "tick", v = row.tick }
-        try data::put_int{ &b, field = "state", v = @as(i64, p.state) }
+        try data::put_int{ &b, field = "state", v = p.state }
         try data::put_f32{ &b, field = "phase", v = p.phase }
         let params = try alloc::make(data::Value, arena::Arena){ realloc = arena::alloc, heap = b.heap, count = 4 }
         for k in 0..4 { params[k] = data::make_f32_value{ x = p.params[k] } }
         try data::put_value{ &b, field = "params", value = data::Value::tuple{ items = params } }
-        try data::put_int{ &b, field = "switches", v = @as(i64, p.switches) }
+        try data::put_int{ &b, field = "switches", v = p.switches }
         if p.blend == 0.0 and p.elapsed == 0.0 and not has_offsets{ pose = p } { return }
         try data::put_f32{ &b, field = "blend", v = p.blend }
         try data::put_f32{ &b, field = "elapsed", v = p.elapsed }
@@ -294,7 +294,7 @@ namespace game {
         if not data::has_field{ rec, field = "cuts" } { return }
         let items = try data::get_list{ rec, field = "cuts" }
         let what = "a list of at most 4 planes (nx, ny, nz, d), n not zero"
-        if items.len > @as(usize, world::MAX_CUTS) { return bad_field{ id = rec.id, name = rec.name, field = "cuts", what } }
+        if items.len > world::MAX_CUTS { return bad_field{ id = rec.id, name = rec.name, field = "cuts", what } }
         for item at i in items {
             let t = data::unpack_tuple{ v = item, count = 4 } ifnull { return bad_field{ id = rec.id, name = rec.name, field = "cuts", what } }
             let mut c: [4]f32 = [0.0; 4]

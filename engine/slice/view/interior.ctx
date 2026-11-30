@@ -52,7 +52,7 @@ namespace view {
     fn find_interior_factor { world: game::World, pos: world::Pos } -> f32 {
         let inside = game::find_interior{ world, pos } ifnull { return 0.0 }
         let v = data::get_row{ table = world.now.volumes, id = inside.volume } ifnull { return 0.0 }
-        let depth = measure_to_passage{ v, portals = find_portals{ world, id = inside.volume }, local = world::locate_in_volume{ v, p = pos } } ifnull { MOUTH_BLEND }
+        let depth = measure_to_passage{ v, portals = find_portals{ world, id = inside.volume }, local = world::locate_in_volume{ v, pos } } ifnull { MOUTH_BLEND }
         return smooth{ k = depth / MOUTH_BLEND }
     }
 
@@ -64,7 +64,7 @@ namespace view {
         let ids = data::view_ids{ table = world.now.volumes }
         for v at i in data::view_rows{ table = world.now.volumes } {
             if not world::has_property{ v, property = world::Property::interior } { continue }
-            if out.len >= @as(usize, render::MAX_INTERIORS) { break }
+            if out.len >= render::MAX_INTERIORS { break }
             let def = game::find_volume_def{ defs = world.defs, id = ids[i] }
             try list::push{ list = &out, item = render::InteriorVolume{
                 center = v.center, rot = v.rot, half = v.half, cuts = v.cuts, cut_count = v.cut_count,

@@ -25,10 +25,10 @@ namespace probe_tests {
 
     #test
     fn a_probe_row_round_trips_through_text { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
         let mut scratch = try data::reserve_arena{ &mem, size = 16 << 20 }
-        let mut a = load_probe_world{ &t, &fs, heap = &h, recs = &recs, content = "../../../slice/content" }
+        let mut a = load_probe_world{ &t, &fs, &heap, recs = &recs, content = "../../../slice/content" }
         defer game::free_world{ world = &a }
         let report = try game::apply_delta_text{ world = &a, file = "probe.delta", text = PROBE_DELTA, heap = &scratch }
         @expect(&t, report.unused == 0)
@@ -36,7 +36,7 @@ namespace probe_tests {
         @expect(&t, game_tests::contains_text{ text, part = PROBE_LINE })
         @expect(&t, game_tests::contains_text{ text, part = "layout probe { hash = " })
         // Into a second world, and written again: the same text.
-        let mut b = load_probe_world{ &t, &fs, heap = &h, recs = &recs, content = "../../../slice/content" }
+        let mut b = load_probe_world{ &t, &fs, &heap, recs = &recs, content = "../../../slice/content" }
         defer game::free_world{ world = &b }
         _ = try game::apply_delta_text{ world = &b, file = "save.delta", text, heap = &scratch }
         let again = try game::write_delta_text{ world = b, heap = &scratch }

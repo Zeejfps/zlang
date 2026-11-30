@@ -54,7 +54,7 @@ namespace nav {
                 let along = (@as(f32, mid) + 0.5) * VOXEL
                 let mut z: f32 = 0.0
                 for p in t.portals {
-                    if p.side == side and @as(usize, p.lo) <= mid and @as(usize, p.hi) > mid { z = (p.z_lo + p.z_hi) * 0.5; break }
+                    if p.side == side and p.lo <= mid and p.hi > mid { z = (p.z_lo + p.z_hi) * 0.5; break }
                 }
                 let x = if side == EAST { world::CELL_SIZE } else { along }
                 let y = if side == EAST { along } else { world::CELL_SIZE }
@@ -230,7 +230,7 @@ namespace nav {
         for e at k in edges {
             for end in 0..2 {
                 let v = @as(usize, if end == 0 { e.a } else { e.b })
-                g.adj[@as(usize, g.adj_start[v] + fill[v])] = @as(u32, k)
+                g.adj[g.adj_start[v] + fill[v]] = @as(u32, k)
                 fill[v] = fill[v] + 1
             }
         }
@@ -247,11 +247,11 @@ namespace nav {
         for e at k in entrances {
             let other = if e.side == EAST { [e.cx + 1, e.cy] } else { [e.cx, e.cy + 1] }
             if index_cell{ g, cx = e.cx, cy = e.cy } is some{ value = c } {
-                g.cell_items[@as(usize, g.cell_start[c] + cfill[c])] = @as(u32, k)
+                g.cell_items[g.cell_start[c] + cfill[c]] = @as(u32, k)
                 cfill[c] = cfill[c] + 1
             }
             if index_cell{ g, cx = other[0], cy = other[1] } is some{ value = c } {
-                g.cell_items[@as(usize, g.cell_start[c] + cfill[c])] = @as(u32, k)
+                g.cell_items[g.cell_start[c] + cfill[c]] = @as(u32, k)
                 cfill[c] = cfill[c] + 1
             }
         }
@@ -285,7 +285,7 @@ namespace nav {
         for e in g.entrances {
             put_i32{ &w, v = e.cx }; put_i32{ &w, v = e.cy }; put_u8{ &w, v = e.side }; put_u8{ &w, v = 0 }; put_u16{ &w, v = e.lo }; put_u16{ &w, v = e.hi }
             put_u16{ &w, v = 0 }
-            put_pos{ &w, p = e.pos }
+            put_pos{ &w, e.pos }
         }
         for e in g.edges { put_u32{ &w, v = e.a }; put_u32{ &w, v = e.b }; put_f32{ &w, v = e.cost } }
         let h = hash_fnv{ bytes = w.out[..w.at] }
@@ -333,7 +333,7 @@ namespace nav {
             let a = get_u32{ &r }
             let b = get_u32{ &r }
             edges[k] = CellEdge{ a, b, cost = get_f32{ &r } }
-            if a >= @as(u32, ne) or b >= @as(u32, ne) { return bad_tile{ what = "a cell graph edge out of range" } }
+            if a >= ne or b >= ne { return bad_tile{ what = "a cell graph edge out of range" } }
         }
         return try make_cell_graph{ entrances, edges, min_cx, min_cy, max_cx, max_cy, key, heap }
     }
@@ -417,7 +417,7 @@ namespace nav {
     fn attach_point {
         mut set: TileSet, terrain: world::Terrain, g: CellGraph, pos: world::Pos, ents: []mut u32, costs: []mut f32,
     } -> !Attach {
-        let p = world::normalize_pos{ p = pos }
+        let p = world::normalize_pos{ pos }
         let cell = get_cell_entrances{ g, cx = p.cx, cy = p.cy }
         let n = @min(cell.len, ents.len)
         for q in 0..n { ents[q] = cell[q] }
@@ -435,7 +435,7 @@ namespace nav {
                         rects[q] = find_portal_rect{ t, side = tc.side, mid = tc.mid, z = tc.z }
                         points[q] = math::Vec2{ x = tc.x, y = tc.y }
                     }
-                    let lp = world::to_local{ p = np.pos, cx = t.cx, cy = t.cy }
+                    let lp = world::to_local{ np.pos, cx = t.cx, cy = t.cy }
                     try measure_paths_from{ &set, k, start = np.poly.rect, from = math::Vec2{ x = lp.x, y = lp.y }, targets = rects, points, costs = costs[..n] }
                     return Attach{ pos = p, entrances = ents[..n], costs = costs[..n] }
                 }

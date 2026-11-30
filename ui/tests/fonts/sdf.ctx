@@ -40,7 +40,7 @@ fn rasterize_first { provider: ui::TextProvider, face: ui_fonts::Face, pixels: u
 }
 
 fn get_texel { b: ui::GlyphBitmap, x: u32, y: u32 } -> f32 {
-    return @as(f32, b.pixels[@as(usize, y * b.width + x)])
+    return @as(f32, b.pixels[y * b.width + x])
 }
 
 // A field's texel as a signed distance in pixels of the field's size, positive inside.

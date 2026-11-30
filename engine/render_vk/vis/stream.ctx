@@ -128,12 +128,12 @@ namespace rvk {
     }
 
     fn destroy_vis_stream { mut b: Backend } {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         // Whatever is still retiring: images destroyed here (BLASes go with the pool, rt.ctx).
         for e in b.vis.stream.retired[..b.vis.stream.retired_count] {
-            if e.item is texture{ image } { destroy_image{ vkc = &g, d = &b.dev, im = image } }
+            if e.item is texture{ image } { destroy_image{ &vk, &b.d, im = image } }
             if e.item is blas{ structure } {
-                if b.dev.rt is some{ value = fns } { fns.destroy{ vk = &g, device = b.dev.device, structure, allocator = null } }
+                if b.d.rt is some{ value = fns } { fns.destroy{ &vk, device = b.d.device, structure, allocator = null } }
             }
         }
         let jobs = b.vis.stream.jobs
@@ -141,7 +141,7 @@ namespace rvk {
             let j = jobs[(b.vis.stream.job_head + k) % @as(u32, jobs.len)]
             _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = j.bytes, count = 0 }
         }
-        for s in b.vis.stream.staging { destroy_buffer{ vkc = &g, d = &b.dev, b = s } }
+        for s in b.vis.stream.staging { destroy_buffer{ &vk, &b.d, b = s } }
         let st = b.vis.stream
         for k in 0..SPACE_COUNT { _ = alloc::resize(Span, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = st.spaces[k].free, count = 0 } }
         _ = alloc::resize(RetireEntry, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = st.retired, count = 0 }
@@ -214,7 +214,7 @@ namespace rvk {
             len = count + s.free[at].count
             s.free[at] = Span{ first, count = len }
         } else {
-            if @as(usize, s.free_count) >= s.free.len {
+            if s.free_count >= s.free.len {
                 s.free = try alloc::resize(Span, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = s.free, count = @max(s.free.len * 2, 64) }
             }
             let mut k = s.free_count
@@ -237,7 +237,7 @@ namespace rvk {
 
     fn retire { mut b: Backend, item: Retired } -> ! {
         let st = &b.vis.stream
-        if @as(usize, st.retired_count) >= st.retired.len {
+        if st.retired_count >= st.retired.len {
             st.retired = try alloc::resize(RetireEntry, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = st.retired, count = @max(st.retired.len * 2, 256) }
         }
         st.retired[st.retired_count] = RetireEntry{ item, after = b.frames_drawn }
@@ -263,12 +263,12 @@ namespace rvk {
     }
 
     fn release_item { mut b: Backend, item: Retired } -> ! {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         match item {
             span{ space, first, count } => try give_space{ &b, space, first, count },
             mesh{ index } => b.mesh_slots[index].retiring = false,
             texture{ index, image, bytes } => {
-                destroy_image{ vkc = &g, d = &b.dev, im = image }
+                destroy_image{ &vk, &b.d, im = image }
                 give_texture_slot_range{ &b, index }
                 b.vis.materials.slots[index].retiring = false
                 b.vis.materials.slots[index].bytes = 0
@@ -285,7 +285,7 @@ namespace rvk {
     // Queues `bytes` (owned: the job frees them) for the target.
     fn queue_job { mut b: Backend, job: UploadJob } -> ! {
         let st = &b.vis.stream
-        if @as(usize, st.job_count) >= st.jobs.len {
+        if st.job_count >= st.jobs.len {
             // Grow the ring: unrolled into the new array from its head.
             let old = st.jobs
             let grown = try alloc::make(UploadJob, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = @max(old.len * 2, 256) }
@@ -321,7 +321,7 @@ namespace rvk {
 
     fn add_planned { mut b: Backend, copy: PlannedCopy } -> ! {
         let st = &b.vis.stream
-        if @as(usize, st.planned_count) >= st.planned.len {
+        if st.planned_count >= st.planned.len {
             st.planned = try alloc::resize(PlannedCopy, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = st.planned, count = @max(st.planned.len * 2, 64) }
         }
         st.planned[st.planned_count] = copy
@@ -337,8 +337,8 @@ namespace rvk {
         if b.vis.stream.job_count == 0 { return }
         if b.vis.stream.staging[slot].buffer == 0 {
             let host = vk::MEMORY_PROPERTY_HOST_VISIBLE | vk::MEMORY_PROPERTY_HOST_COHERENT
-            let mut g = b.gpu
-            b.vis.stream.staging[slot] = try create_buffer{ vkc = &g, d = &b.dev, size = b.vis.stream.budget, usage = vk::BUFFER_USAGE_TRANSFER_SRC, want = host, prefer = 0 }
+            let mut vk = b.gpu
+            b.vis.stream.staging[slot] = try create_buffer{ &vk, &b.d, size = b.vis.stream.budget, usage = vk::BUFFER_USAGE_TRANSFER_SRC, want = host, prefer = 0 }
         }
         let staging = mapped_bytes{ b = b.vis.stream.staging[slot] }
         let budget = b.vis.stream.budget
@@ -421,7 +421,7 @@ namespace rvk {
             if st.inline_bytes + n > st.inline_data.len {
                 st.inline_data = try alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = st.inline_data, count = @max(st.inline_data.len * 2, st.inline_bytes + n + 65536) }
             }
-            if @as(usize, st.inline_count) >= st.inline.len {
+            if st.inline_count >= st.inline.len {
                 st.inline = try alloc::resize(InlineWrite, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = st.inline, count = @max(st.inline.len * 2, 64) }
             }
             slice::copy(u8){ dst = st.inline_data[st.inline_bytes..st.inline_bytes + n], src = bytes[done..done + n] }
@@ -441,11 +441,11 @@ namespace rvk {
         let st = b.vis.stream
         b.vis.stream.frame_inline = @as(u64, st.inline_bytes)
         if st.planned_count == 0 and st.inline_count == 0 { return false }
-        let mut g = b.gpu
+        let mut vk = b.gpu
         // Earlier frames' reads and writes of what these writes replace (retired spans reused, rows
         // hidden): a write after a write needs the earlier one in the barrier's access scope.
         record_memory_barrier{
-            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_ALL_COMMANDS, src_access = vk::ACCESS_2_TRANSFER_WRITE,
+            &vk, cmd, src_stage = vk::PIPELINE_STAGE_2_ALL_COMMANDS, src_access = vk::ACCESS_2_TRANSFER_WRITE,
             dst_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, dst_access = vk::ACCESS_2_TRANSFER_WRITE,
         }
         let src = st.staging[slot].buffer
@@ -453,11 +453,11 @@ namespace rvk {
             match c {
                 buffer{ dst, src = from, offset, size } => {
                     let region = vk::BufferCopy{ src_offset = from, dst_offset = offset, size }
-                    vk::vkCmdCopyBuffer{ vk = &g, cmd, src, dst, region_count = 1, regions = &region }
+                    vk::vkCmdCopyBuffer{ &vk, cmd, src, dst, region_count = 1, regions = &region }
                 }
                 image{ image, levels, src = from, level, y, width, rows, first, last } => {
                     if first {
-                        record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
+                        record_image_barrier{ &vk, cmd, barrier = ImageBarrier{
                             image, new_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels,
                             src_stage = vk::PIPELINE_STAGE_2_NONE, dst_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, dst_access = vk::ACCESS_2_TRANSFER_WRITE, ..
                         } }
@@ -468,9 +468,9 @@ namespace rvk {
                         image_offset = vk::Offset3D{ x = 0, y = @as(i32, y), z = 0 },
                         image_extent = vk::Extent3D{ width, height = rows, depth = 1 }, ..
                     }
-                    vk::vkCmdCopyBufferToImage{ vk = &g, cmd, buffer = src, image, image_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region_count = 1, regions = &region }
+                    vk::vkCmdCopyBufferToImage{ &vk, cmd, buffer = src, image, image_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region_count = 1, regions = &region }
                     if last {
-                        record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
+                        record_image_barrier{ &vk, cmd, barrier = ImageBarrier{
                             image, old_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, new_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, levels,
                             src_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_TRANSFER_WRITE,
                             dst_stage = vk::PIPELINE_STAGE_2_ALL_COMMANDS, dst_access = vk::ACCESS_2_SHADER_READ, ..
@@ -487,20 +487,20 @@ namespace rvk {
             for e in st.inline[since..i] {
                 if e.dst == w.dst and e.offset < w.offset + @as(u64, w.size) and w.offset < e.offset + @as(u64, e.size) {
                     record_memory_barrier{
-                        vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_TRANSFER_WRITE,
+                        &vk, cmd, src_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_TRANSFER_WRITE,
                         dst_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, dst_access = vk::ACCESS_2_TRANSFER_WRITE,
                     }
                     since = @as(u32, i)
                     break
                 }
             }
-            vk::vkCmdUpdateBuffer{ vk = &g, cmd, dst = w.dst, offset = w.offset, size = @as(u64, w.size), data = @cast(*u8, &st.inline_data[w.at]) }
+            vk::vkCmdUpdateBuffer{ &vk, cmd, dst = w.dst, offset = w.offset, size = w.size, data = @cast(*u8, &st.inline_data[w.at]) }
         }
         b.vis.stream.inline_count = 0
         b.vis.stream.inline_bytes = 0
         // The writes, for the tables' readers (shaders, indirect draws), BLAS builds and copies.
         record_memory_barrier{
-            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_TRANSFER_WRITE,
+            &vk, cmd, src_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_TRANSFER_WRITE,
             dst_stage = vk::PIPELINE_STAGE_2_ALL_COMMANDS,
             dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_ACCELERATION_STRUCTURE_READ | vk::ACCESS_2_TRANSFER_READ | vk::ACCESS_2_TRANSFER_WRITE,
         }

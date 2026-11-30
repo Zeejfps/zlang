@@ -156,7 +156,7 @@ namespace stream {
                 let ahead = measure_to_cell{ size, cx = place.cx, cy = place.cy, px = place.x + lx, py = place.y + ly, to = cell }
                 let d = @min(here, ahead)
                 let mut was: usize = 255
-                for w in previous { if w.cell == cell { was = @as(usize, w.detail) } }
+                for w in previous { if w.cell == cell { was = w.detail } }
                 let mut found: ?u8 = null
                 for k in 0..rings {
                     let limit = if k >= was { policy.rings[k] + policy.hysteresis } else { policy.rings[k] }

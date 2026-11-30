@@ -13,20 +13,20 @@ error check_failed{ what: []u8 }
 
 fn main { mut io: Io, mut mem: Mem, mut fs: Fs, args: Args } -> !i32 {
     let root: []u8 = if args.len > 0 { args[0] } else { "engine/trials/data_demo" }
-    let mut h = heap::new{ &mem }
+    let mut heap = heap::new{ &mem }
     let mut recs = try data::reserve_arena{ &mem, size = 256 << 20 }
     defer data::release_arena{ &mem, a = &recs }
     let mut scratch = try data::reserve_arena{ &mem, size = 256 << 20 }
     defer data::release_arena{ &mem, a = &scratch }
     // Errors name files and records by bytes in the arenas: write one before they are released.
-    run_demo{ &io, &fs, &h, &recs, &scratch, root } iferr err{ error } {
+    run_demo{ &io, &fs, &heap, &recs, &scratch, root } iferr err{ error } {
         io::eprint_fmt{ &io, text = @fmt("error: {}\n", error) }
         return 1
     }
     return 0
 }
 
-fn run_demo { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena, mut scratch: arena::Arena, root: []u8 } -> ! {
+fn run_demo { mut io: Io, mut fs: Fs, mut heap: heap::Heap, mut recs: arena::Arena, mut scratch: arena::Arena, root: []u8 } -> ! {
 
     let content = try join_path{ heap = &scratch, a = root, b = "content" }
     let out_dir = try join_path{ heap = &scratch, a = root, b = "out" }
@@ -38,10 +38,10 @@ fn run_demo { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena,
 
     // Authored data and the baseline.
     let set = try data::load_records{ &fs, heap = &recs, dir = content }
-    let mut base = demo::new_state{ heap = &h }
+    let mut base = demo::new_state{ &heap }
     defer demo::free_state{ state = &base }
     try demo::load_baseline{ w = &base, set }
-    let mut w = demo::new_state{ heap = &h }
+    let mut w = demo::new_state{ &heap }
     defer demo::free_state{ state = &w }
     try demo::load_baseline{ &w, set }
 
@@ -56,7 +56,7 @@ fn run_demo { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena,
     // The lantern moves from the mine to Mara's hands.
     let mara_at = data::get_row{ table = w.transforms, id = mara } ifnull { return check_failed{ what = "mara has a transform" } }
     let t = data::find_row{ table = w.transforms, id = lantern } ifnull { return check_failed{ what = "the lantern has a transform" } }
-    t.pos = world::offset_pos{ p = mara_at.pos, d = math::Vec3{ x = 0.5, y = 0.0, z = 1.2 } }
+    t.pos = world::offset_pos{ mara_at.pos, d = math::Vec3{ x = 0.5, y = 0.0, z = 1.2 } }
     let item = data::find_row{ table = w.items, id = lantern } ifnull { return check_failed{ what = "the lantern is an item" } }
     item.owner = mara
     // The quest advances.
@@ -67,7 +67,7 @@ fn run_demo { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena,
     stack.count = stack.count - 1
     let dropped = data::make_runtime_id{ counter = &w.runtime_ids }
     let coins_at = data::get_row{ table = w.transforms, id = coins } ifnull { return check_failed{ what = "the coins have a transform" } }
-    try data::put_row{ table = &w.transforms, id = dropped, row = demo::Transform{ pos = world::offset_pos{ p = coins_at.pos, d = math::Vec3{ x = 0.0, y = -0.75, z = -0.1 } }, rot = math::quat::identity{} } }
+    try data::put_row{ table = &w.transforms, id = dropped, row = demo::Transform{ pos = world::offset_pos{ coins_at.pos, d = math::Vec3{ x = 0.0, y = -0.75, z = -0.1 } }, rot = math::quat::identity{} } }
     try data::put_row{ table = &w.items, id = dropped, row = demo::ItemState{ owner = data::NONE, count = 1 } }
     // The mine's crate is smashed; the sentinel wakes.
     try demo::destroy_entity{ state = &w, id = crate_id }
@@ -84,7 +84,7 @@ fn run_demo { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena,
 
     // Load: authored data again, then the delta from the file.
     let set2 = try data::load_records{ &fs, heap = &recs, dir = content }
-    let mut loaded = demo::new_state{ heap = &h }
+    let mut loaded = demo::new_state{ &heap }
     defer demo::free_state{ state = &loaded }
     try demo::load_baseline{ w = &loaded, set = set2 }
     let mut d = try data::load_delta{ &fs, heap = &scratch, path = save_path }

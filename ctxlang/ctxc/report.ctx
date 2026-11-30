@@ -73,12 +73,12 @@ namespace report {
                 let mut whole = true
                 for e in f.edits {
                     // An edit of no file, or past its file's end, isn't one: the fix is dropped.
-                    if e.span.file == check::NO_FILE or @as(usize, e.span.file) >= c.files.len or e.span.end < e.span.start or @as(usize, e.span.end) > c.files[e.span.file].text.len {
+                    if e.span.file == check::NO_FILE or e.span.file >= c.files.len or e.span.end < e.span.start or e.span.end > c.files[e.span.file].text.len {
                         whole = false
                         break
                     }
                     let file = c.files[e.span.file]
-                    let own = all_own or (@as(usize, e.span.file) >= c.own_from and @as(usize, e.span.file) < own_end)
+                    let own = all_own or (e.span.file >= c.own_from and e.span.file < own_end)
                     let mut from: usize = e.span.start
                     while from > 0 and file.text[from - 1] != '\n' { from = from - 1 }
                     let mut to: usize = e.span.end

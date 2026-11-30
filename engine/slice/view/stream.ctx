@@ -202,7 +202,7 @@ namespace view {
         heap: *mut heap::Heap,
         reader: *mut stream::Reader,
         builder: *mut ViewBuilder,
-        manager: stream::Manager,
+        m: stream::Manager,
         config: ViewConfig,
         tree: render::TerrainTree,
         min_z: f32,
@@ -275,7 +275,7 @@ namespace view {
         let cell_count = @as(usize, side * side)
         let vs = try alloc::new(ViewStream, heap::Heap){ realloc = heap::alloc, heap, value = ViewStream{
             heap, reader, builder,
-            manager = stream::new_manager{ heap, config = stream::ManagerConfig{ budget = config.budget, evict = config.evict, trace = false, name = "view", .. } },
+            m = stream::new_manager{ heap, config = stream::ManagerConfig{ budget = config.budget, evict = config.evict, trace = false, name = "view", .. } },
             config, tree, min_z = idx.min_z, max_z = idx.max_z, min_cx = idx.min_cx, min_cy = idx.min_cy, side,
             nodes = try alloc::make(NodeUnit, heap::Heap){ realloc = heap::alloc, heap, count = node_count },
             cells = try alloc::make(CellUnit, heap::Heap){ realloc = heap::alloc, heap, count = cell_count },
@@ -377,16 +377,16 @@ namespace view {
                 let bytes = try data::get_u64{ rec = b, field = "bytes" }
                 let id = try data::get_id{ rec = b, field = "id" }
                 let key = stream::AssetKey{ kind = k, detail = @as(u8, detail), id = @as(u64, id) }
-                if stream::find_asset{ m = vs.manager, key } != null { continue }
+                if stream::find_asset{ vs.m, key } != null { continue }
                 let fid = map::get{ m = files, key = file } ifnull {
                     let opened = try stream::open_file{ reader = vs.reader, path = file }
                     try map::put{ m = &files, key = file, value = opened }
                     opened
                 }
-                _ = try stream::declare{ m = &vs.manager, key, source = stream::Source{ file = fid, offset, length = @as(u32, bytes) }, class = stream::Class::render }
+                _ = try stream::declare{ &vs.m, key, source = stream::Source{ file = fid, offset, length = @as(u32, bytes) }, class = stream::Class::render }
             }
         }
-        vs.held = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap = vs.heap, count = stream::count_assets{ m = vs.manager } }
+        vs.held = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap = vs.heap, count = stream::count_assets{ vs.m } }
         // The nodes: their assets by their record's id, and their height ranges.
         at = 0
         while true {
@@ -434,6 +434,6 @@ namespace view {
     }
 
     fn find_view_asset { vs: ViewStream, kind: u16, detail: i32, id: u64 } -> !stream::AssetId {
-        return stream::find_asset{ m = vs.manager, key = stream::AssetKey{ kind, detail = @as(u8, detail), id } } ifnull view_stream_failed{ what = "a node's tile isn't in the manifests (run engine/trials/manifest_tool)" }
+        return stream::find_asset{ vs.m, key = stream::AssetKey{ kind, detail = @as(u8, detail), id } } ifnull view_stream_failed{ what = "a node's tile isn't in the manifests (run engine/trials/manifest_tool)" }
     }
 }

@@ -217,7 +217,7 @@ namespace nav {
         defer free_slice(u32){ s = fill, heap = set.heap }
         for e in items {
             let r = @as(usize, e.rect)
-            sorted[@as(usize, starts[r] + fill[r])] = e
+            sorted[starts[r] + fill[r]] = e
             fill[r] = fill[r] + 1
         }
         l.ext = sorted
@@ -253,7 +253,7 @@ namespace nav {
             for by in b0[1]..b0[3] + 1 {
                 for bx in b0[0]..b0[2] + 1 {
                     let b = @as(usize, by * BUCKETS + bx)
-                    l.bucket_items[@as(usize, l.bucket_start[b] + fill[b])] = @as(u32, k)
+                    l.bucket_items[l.bucket_start[b] + fill[b]] = @as(u32, k)
                     fill[b] = fill[b] + 1
                 }
             }

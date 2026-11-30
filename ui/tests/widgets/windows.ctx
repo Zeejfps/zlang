@@ -394,22 +394,22 @@ fn find_shape_at { ui: ui::Ui, r: ui::Rect } -> i32 {
 // arrow), in one theme.
 fn record_window { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Arena, out: []mut u8, scratch: []mut u8, dark: bool } -> ! {
     let mut sink = ui_rec::make_sink{ bytes = out }
-    let mut gui = try make_ui{ &heap, dark }
+    let mut ui = try make_ui{ &heap, dark }
     let mut d = try make_driver{ &heap, width = 320, height = 240, scale = 1.0 }
     let mut s = make_desk{ part = Part::windows }
     s.b_open = false
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 2 }
-    try write_frame{ &sink, ui = gui, name = "a window at rest" }
-    let r = find_rect{ ui = gui, path = "Tasks" }
-    let bar = find_rect{ ui = gui, path = "Tasks/.title" }
-    let close = find_rect{ ui = gui, path = "Tasks/.close" }
-    let grip = find_rect{ ui = gui, path = "Tasks/.grip" }
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::tab, mods = 0 }      // Behind
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::tab, mods = 0 }      // the arrow
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::tab, mods = 0 }      // the cross
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 2 }
-    try write_frame{ &sink, ui = gui, name = "its close button focused by keys" }
-    let focused = has_node_flag{ ui = gui, path = "Tasks/.close", flag = ui::NODE_FOCUSED }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 2 }
+    try write_frame{ &sink, ui, name = "a window at rest" }
+    let r = find_rect{ ui, path = "Tasks" }
+    let bar = find_rect{ ui, path = "Tasks/.title" }
+    let close = find_rect{ ui, path = "Tasks/.close" }
+    let grip = find_rect{ ui, path = "Tasks/.grip" }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = 0 }      // Behind
+    _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = 0 }      // the arrow
+    _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = 0 }      // the cross
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 2 }
+    try write_frame{ &sink, ui, name = "its close button focused by keys" }
+    let focused = has_node_flag{ ui, path = "Tasks/.close", flag = ui::NODE_FOCUSED }
     @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name = if dark { "windows-window-dark" } else { "windows-window-light" }, actual = ui_rec::get_text{ sink }, scratch })
     // window: 200 by 150 at (40, 40), its title bar inside its 1-pixel border, 28 high
     @expect(&t, is_rect{ r, x = 40, y = 40, w = 200, h = 150 } and is_rect{ r = bar, x = 41, y = 41, w = 198, h = 28 })
@@ -424,26 +424,26 @@ fn record_window { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Arena, 
 // The menu bar with File open by a click and its Recent submenu open by the pointer.
 fn record_menu { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Arena, out: []mut u8, scratch: []mut u8 } -> ! {
     let mut sink = ui_rec::make_sink{ bytes = out }
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 400, height = 240, scale = 1.0 }
     let mut s = make_desk{ part = Part::menus }
     s.autosave = true
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    _ = ui_test::click{ &d, ui = &gui, path = "File", show = show_desk{ &s, _ } }
-    _ = hover_node{ &d, ui = &gui, path = "Recent", show = show_desk{ &s, _ } }
-    _ = hover_node{ &d, ui = &gui, path = "notes.txt", show = show_desk{ &s, _ } }
-    try write_frame{ &sink, ui = gui, name = "File and Recent open, notes.txt lit" }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    _ = ui_test::click{ &d, &ui, path = "File", show = show_desk{ &s, _ } }
+    _ = hover_node{ &d, &ui, path = "Recent", show = show_desk{ &s, _ } }
+    _ = hover_node{ &d, &ui, path = "notes.txt", show = show_desk{ &s, _ } }
+    try write_frame{ &sink, ui, name = "File and Recent open, notes.txt lit" }
     @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name = "windows-menu", actual = ui_rec::get_text{ sink }, scratch })
-    let file = find_rect{ ui = gui, path = "menu bar/File" }
-    let open = find_rect{ ui = gui, path = "File/Open" }
-    let recent = find_rect{ ui = gui, path = "File/Recent" }
-    let notes = find_rect{ ui = gui, path = "Recent/notes.txt" }
+    let file = find_rect{ ui, path = "menu bar/File" }
+    let open = find_rect{ ui, path = "File/Open" }
+    let recent = find_rect{ ui, path = "File/Recent" }
+    let notes = find_rect{ ui, path = "Recent/notes.txt" }
     // menu golden: the menu is below its title, its items 24 high
     @expect(&t, open.y >= file.y + file.h and open.x > file.x and open.h == 24)
     // menu golden: the submenu is beside its item, level with it
     @expect(&t, notes.x > recent.x + recent.w and notes.y > recent.y - 8 and notes.y < recent.y + 8)
     // menu golden: the text is three titles, four items of File and two of Recent: no mark is text
-    @expect(&t, count_text{ ui = gui } == 9)
+    @expect(&t, count_text{ ui } == 9)
     // menu golden: every frame is clean
     @expect(&t, d.unclean == 0 and sink.lost == 0)
 }
@@ -451,14 +451,14 @@ fn record_menu { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Arena, ou
 // The combo's list open on the chosen row (15, Mango) of twenty.
 fn record_combo { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Arena, out: []mut u8, scratch: []mut u8 } -> ! {
     let mut sink = ui_rec::make_sink{ bytes = out }
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 320, height = 320, scale = 1.0 }
     let mut s = make_desk{ part = Part::combo }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    _ = ui_test::click{ &d, ui = &gui, path = "fruit", show = show_desk{ &s, _ } }
-    _ = ui_test::move_pointer{ ui = &gui, x = 300, y = 10 }
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 2 }
-    try write_frame{ &sink, ui = gui, name = "the list open on Mango" }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    _ = ui_test::click{ &d, &ui, path = "fruit", show = show_desk{ &s, _ } }
+    _ = ui_test::move_pointer{ &ui, x = 300, y = 10 }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 2 }
+    try write_frame{ &sink, ui, name = "the list open on Mango" }
     @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name = "windows-combo", actual = ui_rec::get_text{ sink }, scratch })
     // combo golden: every frame is clean
     @expect(&t, d.unclean == 0 and sink.lost == 0)
@@ -467,17 +467,17 @@ fn record_combo { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Arena, o
 // A dialog over a window, the scrim between them.
 fn record_dialog { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Arena, out: []mut u8, scratch: []mut u8 } -> ! {
     let mut sink = ui_rec::make_sink{ bytes = out }
-    let mut gui = try make_ui{ &heap, dark = false }
+    let mut ui = try make_ui{ &heap, dark = false }
     let mut d = try make_driver{ &heap, width = 400, height = 300, scale = 1.0 }
     let mut s = make_desk{ part = Part::dialog }
     s.b_open = false
     s.dialog = true
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 2 }
-    try write_frame{ &sink, ui = gui, name = "a dialog over a window" }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 2 }
+    try write_frame{ &sink, ui, name = "a dialog over a window" }
     @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name = "windows-dialog", actual = ui_rec::get_text{ sink }, scratch })
-    let scrim = find_fill{ ui = gui, color = gui.theme.scrim }
-    let window = find_shape_at{ ui = gui, r = find_rect{ ui = gui, path = "Tasks" } }
-    let card = find_shape_at{ ui = gui, r = find_rect{ ui = gui, path = "Confirm" } }
+    let scrim = find_fill{ ui, color = ui.theme.scrim }
+    let window = find_shape_at{ ui, r = find_rect{ ui, path = "Tasks" } }
+    let card = find_shape_at{ ui, r = find_rect{ ui, path = "Confirm" } }
     // dialog golden: the window, then the scrim, then the card
     @expect(&t, window >= 0 and scrim > window and card > scrim)
     // dialog golden: every frame is clean
@@ -487,26 +487,26 @@ fn record_dialog { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Arena, 
 // A drag's ghost over a target that takes it.
 fn record_ghost { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Arena, out: []mut u8, scratch: []mut u8 } -> ! {
     let mut sink = ui_rec::make_sink{ bytes = out }
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 320, height = 240, scale = 1.0 }
     let mut s = make_desk{ part = Part::drag }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    _ = ui_test::move_pointer{ ui = &gui, x = 50, y = 34 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    _ = ui_test::push_button{ ui = &gui, button = 0, down = true, clicks = 1 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    _ = ui_test::move_pointer{ ui = &gui, x = 80, y = 140 }
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 2 }
-    try write_frame{ &sink, ui = gui, name = "the ghost over the fruit bin" }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    _ = ui_test::move_pointer{ &ui, x = 50, y = 34 }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    _ = ui_test::move_pointer{ &ui, x = 80, y = 140 }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 2 }
+    try write_frame{ &sink, ui, name = "the ghost over the fruit bin" }
     @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name = "windows-ghost", actual = ui_rec::get_text{ sink }, scratch })
     // The ghost is the last thing drawn: its card and its label.
-    let n = @as(usize, gui.draw.count)
-    let last_text = n > 0 and gui.draw.cmds[n - 1] is text
-    let card_ok = n > 1 and match gui.draw.cmds[n - 2] { rect{ rect } => rect.x == 92 and rect.y == 152, else => false }
+    let n = @as(usize, ui.draw.count)
+    let last_text = n > 0 and ui.draw.cmds[n - 1] is text
+    let card_ok = n > 1 and match ui.draw.cmds[n - 2] { rect{ rect } => rect.x == 92 and rect.y == 152, else => false }
     // ghost: in the front overlay, 12 units below and right of the pointer, last drawn
     @expect(&t, s.ghost and s.over_a and last_text and card_ok)
-    _ = ui_test::push_button{ ui = &gui, button = 0, down = false, clicks = 1 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
     // ghost golden: every frame is clean
     @expect(&t, d.unclean == 0 and sink.lost == 0)
 }
@@ -515,21 +515,21 @@ fn record_ghost { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Arena, o
 // window 300 by 225 pixels at (60, 60), its title bar 42 high, the menu's items 36 high.
 fn record_window_scaled { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Arena, out: []mut u8, scratch: []mut u8 } -> ! {
     let mut sink = ui_rec::make_sink{ bytes = out }
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 480, height = 360, scale = 1.5 }
     let mut s = make_desk{ part = Part::windows }
     s.b_open = false
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 2 }
-    try write_frame{ &sink, ui = gui, name = "a window at scale 1.5" }
-    let mut even = has_even_sides{ ui = gui }
-    let r = find_rect{ ui = gui, path = "Tasks" }
-    let bar = find_rect{ ui = gui, path = "Tasks/.title" }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 2 }
+    try write_frame{ &sink, ui, name = "a window at scale 1.5" }
+    let mut even = has_even_sides{ ui }
+    let r = find_rect{ ui, path = "Tasks" }
+    let bar = find_rect{ ui, path = "Tasks/.title" }
     let mut m = make_desk{ part = Part::menus }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ s = &m, _ } }
-    _ = ui_test::click{ &d, ui = &gui, path = "File", show = show_desk{ s = &m, _ } }
-    try write_frame{ &sink, ui = gui, name = "the File menu at scale 1.5" }
-    even = even and has_even_sides{ ui = gui }
-    let item = find_rect{ ui = gui, path = "File/Open" }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ s = &m, _ } }
+    _ = ui_test::click{ &d, &ui, path = "File", show = show_desk{ s = &m, _ } }
+    try write_frame{ &sink, ui, name = "the File menu at scale 1.5" }
+    even = even and has_even_sides{ ui }
+    let item = find_rect{ ui, path = "File/Open" }
     @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name = "windows-scale", actual = ui_rec::get_text{ sink }, scratch })
     // scale 1.5: every border of a window and a menu is the same on every side it has
     @expect(&t, even)
@@ -542,17 +542,17 @@ fn record_window_scaled { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::
 // The nodes of two windows, a menu with its submenu open, and a combo.
 fn record_window_nodes { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Arena, out: []mut u8, scratch: []mut u8 } -> ! {
     let mut sink = ui_rec::make_sink{ bytes = out }
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 400, height = 320, scale = 1.0 }
     let mut s = make_desk{ part = Part::windows }
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 2 }
-    try write_nodes{ &sink, ui = gui, name = "two windows" }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 2 }
+    try write_nodes{ &sink, ui, name = "two windows" }
     let mut m = make_desk{ part = Part::menus }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ s = &m, _ } }
-    _ = ui_test::click{ &d, ui = &gui, path = "File", show = show_desk{ s = &m, _ } }
-    _ = hover_node{ &d, ui = &gui, path = "Recent", show = show_desk{ s = &m, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ s = &m, _ } }
-    try write_nodes{ &sink, ui = gui, name = "a menu and its submenu" }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ s = &m, _ } }
+    _ = ui_test::click{ &d, &ui, path = "File", show = show_desk{ s = &m, _ } }
+    _ = hover_node{ &d, &ui, path = "Recent", show = show_desk{ s = &m, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ s = &m, _ } }
+    try write_nodes{ &sink, ui, name = "a menu and its submenu" }
     @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name = "windows-nodes", actual = ui_rec::get_text{ sink }, scratch })
     // nodes: every frame is clean
     @expect(&t, d.unclean == 0 and sink.lost == 0)
@@ -564,32 +564,32 @@ fn record_window_nodes { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::A
 // and ten drags in a row add up exactly: the stored place is the pixel place over the scale, which
 // converts back to the same pixel, so nothing drifts at 1.25 or 1.5.
 fn check_window_move { mut io: Io, mut t: Test, mut heap: arena::Arena, scale: f32 } -> ! {
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 800, height = 600, scale }
     let mut s = make_desk{ part = Part::windows }
     s.b_open = false
     s.a.x = 41.0                       // 51.25 and 61.5 pixels at the two scales: on a half
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 2 }
-    let start = find_rect{ ui = gui, path = "Tasks" }
-    _ = ui_test::drag{ &d, ui = &gui, path = "Tasks/.title", dx = 37, dy = 23, show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    let once = find_rect{ ui = gui, path = "Tasks" }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 2 }
+    let start = find_rect{ ui, path = "Tasks" }
+    _ = ui_test::drag{ &d, &ui, path = "Tasks/.title", dx = 37, dy = 23, show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    let once = find_rect{ ui, path = "Tasks" }
     // window move: one drag moves it by exactly the pointer's pixels, its size unchanged
     @expect(&t, once.x == start.x + 37 and once.y == start.y + 23 and once.w == start.w and once.h == start.h)
-    _ = drag_in_steps{ &d, ui = &gui, path = "Tasks/.title", dx = -19, dy = 11, steps = 7, show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    let steps = find_rect{ ui = gui, path = "Tasks" }
+    _ = drag_in_steps{ &d, &ui, path = "Tasks/.title", dx = -19, dy = 11, steps = 7, show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    let steps = find_rect{ ui, path = "Tasks" }
     // window move: a drag in seven moves ends exactly where the pointer did
     @expect(&t, steps.x == once.x - 19 and steps.y == once.y + 11)
     for _ in 0..10 {
-        _ = ui_test::drag{ &d, ui = &gui, path = "Tasks/.title", dx = 3, dy = 1, show = show_desk{ &s, _ } }
+        _ = ui_test::drag{ &d, &ui, path = "Tasks/.title", dx = 3, dy = 1, show = show_desk{ &s, _ } }
     }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    let many = find_rect{ ui = gui, path = "Tasks" }
-    let id = ui::make_id{ ui = gui, name = "Tasks" }
-    let v = ui::load_state{ ui = &gui, id }
-    let back_x = ui::to_pixel_position{ ui = gui, position = v.f[0] }
-    let back_y = ui::to_pixel_position{ ui = gui, position = v.f[1] }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    let many = find_rect{ ui, path = "Tasks" }
+    let id = ui::make_id{ ui, name = "Tasks" }
+    let v = ui::load_state{ &ui, id }
+    let back_x = ui::to_pixel_position{ ui, position = v.f[0] }
+    let back_y = ui::to_pixel_position{ ui, position = v.f[1] }
     // window move: ten drags add up exactly, and the stored place converts back to the same pixels
     @expect(&t, many.x == steps.x + 30 and many.y == steps.y + 10 and back_x == many.x and back_y == many.y)
     // window move: every frame is clean
@@ -601,30 +601,30 @@ fn check_window_move { mut io: Io, mut t: Test, mut heap: arena::Arena, scale: f
 #test
 fn keeps_a_window_reachable { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 400, height = 300, scale = 1.0 }
     let mut s = make_desk{ part = Part::windows }
     s.b_open = false
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 2 }
-    _ = ui_test::drag{ &d, ui = &gui, path = "Tasks/.title", dx = -500, dy = -500, show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    let left = find_rect{ ui = gui, path = "Tasks" }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 2 }
+    _ = ui_test::drag{ &d, &ui, path = "Tasks/.title", dx = -500, dy = -500, show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    let left = find_rect{ ui, path = "Tasks" }
     // window reach: dragged off the top left, 64 pixels of it and its whole title stay
     @expect(&t, left.x == 64 - 200 and left.y == 0)
     // What shows of the title bar is where it is taken: its left end is off the surface.
-    let reachable = ui::interact::find_topmost{ ui = gui, x = 10, y = 14 } != ui::tree::NONE
-    drag_at{ &d, ui = &gui, x = 10, y = 14, dx = 900, dy = 900, show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    let right = find_rect{ ui = gui, path = "Tasks" }
+    let reachable = ui::interact::find_topmost{ ui, x = 10, y = 14 } != ui::tree::NONE
+    drag_at{ &d, &ui, x = 10, y = 14, dx = 900, dy = 900, show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    let right = find_rect{ ui, path = "Tasks" }
     // window reach: dragged off the bottom right, its title bar is still on the surface
     @expect(&t, reachable and right.x == 400 - 64 and right.y == 300 - 28)
     // A smaller surface holds it; the surface back to its size gives back the place it had.
     d.info.width = 300
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 2 }
-    let small = find_rect{ ui = gui, path = "Tasks" }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 2 }
+    let small = find_rect{ ui, path = "Tasks" }
     d.info.width = 400
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 2 }
-    let again = find_rect{ ui = gui, path = "Tasks" }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 2 }
+    let again = find_rect{ ui, path = "Tasks" }
     // window reach: a smaller surface holds it, and it comes back with the surface
     @expect(&t, small.x == 300 - 64 and again.x == 400 - 64)
     // window reach: every frame is clean
@@ -634,22 +634,22 @@ fn keeps_a_window_reachable { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
 // The grip sizes the window by exactly the pointer's pixels, and never below the least size
 // (four controls wide, two controls and the grip's strip high).
 fn check_window_resize { mut io: Io, mut t: Test, mut heap: arena::Arena, scale: f32 } -> ! {
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 800, height = 600, scale }
     let mut s = make_desk{ part = Part::windows }
     s.b_open = false
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 2 }
-    let start = find_rect{ ui = gui, path = "Tasks" }
-    _ = ui_test::drag{ &d, ui = &gui, path = "Tasks/.grip", dx = 51, dy = 33, show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    let grown = find_rect{ ui = gui, path = "Tasks" }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 2 }
+    let start = find_rect{ ui, path = "Tasks" }
+    _ = ui_test::drag{ &d, &ui, path = "Tasks/.grip", dx = 51, dy = 33, show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    let grown = find_rect{ ui, path = "Tasks" }
     // window resize: the grip sizes it by exactly the pointer's pixels, its place unchanged
     @expect(&t, grown.x == start.x and grown.y == start.y and grown.w == start.w + 51 and grown.h == start.h + 33)
-    _ = ui_test::drag{ &d, ui = &gui, path = "Tasks/.grip", dx = -900, dy = -900, show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    let least = find_rect{ ui = gui, path = "Tasks" }
-    let lw = ui::to_pixels{ ui = gui, length = 112.0 }
-    let lh = ui::to_pixels{ ui = gui, length = 64.0 }
+    _ = ui_test::drag{ &d, &ui, path = "Tasks/.grip", dx = -900, dy = -900, show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    let least = find_rect{ ui, path = "Tasks" }
+    let lw = ui::to_pixels{ ui, length = 112.0 }
+    let lh = ui::to_pixels{ ui, length = 64.0 }
     // window resize: never below the least size
     @expect(&t, least.w == lw and least.h == lh)
     // window resize: the cursor is the arrow again once let go
@@ -664,46 +664,46 @@ fn check_window_resize { mut io: Io, mut t: Test, mut heap: arena::Arena, scale:
 #test
 fn folds_and_unfolds_a_window { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 400, height = 300, scale = 1.0 }
     let mut s = make_desk{ part = Part::windows }
     s.b_open = false
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 2 }
-    let open = find_rect{ ui = gui, path = "Tasks" }
-    let covered = ui_test::find_center{ ui = gui, path = "Behind" } == null
-    _ = ui_test::click{ &d, ui = &gui, path = "Tasks/.collapse", show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    let folded = find_rect{ ui = gui, path = "Tasks" }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 2 }
+    let open = find_rect{ ui, path = "Tasks" }
+    let covered = ui_test::find_center{ ui, path = "Behind" } == null
+    _ = ui_test::click{ &d, &ui, path = "Tasks/.collapse", show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    let folded = find_rect{ ui, path = "Tasks" }
     // window fold: folded to its title bar (28 and its border), in the same place
     @expect(&t, covered and folded.x == open.x and folded.y == open.y and folded.w == open.w and folded.h == 30)
     // window fold: its content is not recorded, and its node is not open
-    @expect(&t, not has_node{ ui = gui, path = "Tasks/A1" } and not has_node_flag{ ui = gui, path = "Tasks", flag = ui::NODE_OPEN })
-    let clicked = ui_test::click{ &d, ui = &gui, path = "Behind", show = show_desk{ &s, _ } }
+    @expect(&t, not has_node{ ui, path = "Tasks/A1" } and not has_node_flag{ ui, path = "Tasks", flag = ui::NODE_OPEN })
+    let clicked = ui_test::click{ &d, &ui, path = "Behind", show = show_desk{ &s, _ } }
     // window fold: what was under its body takes the pointer
     @expect(&t, clicked and s.behind == 1)
-    let bar = ui_test::find_center{ ui = gui, path = "Tasks/.title" } ifnull ui::Point{ .. }
-    _ = ui_test::move_pointer{ ui = &gui, x = bar.x, y = bar.y }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    _ = ui_test::push_button{ ui = &gui, button = 0, down = true, clicks = 1 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    _ = ui_test::push_button{ ui = &gui, button = 0, down = false, clicks = 1 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    _ = ui_test::push_button{ ui = &gui, button = 0, down = true, clicks = 2 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    _ = ui_test::push_button{ ui = &gui, button = 0, down = false, clicks = 2 }
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 2 }
-    let unfolded = find_rect{ ui = gui, path = "Tasks" }
+    let bar = ui_test::find_center{ ui, path = "Tasks/.title" } ifnull ui::Point{ .. }
+    _ = ui_test::move_pointer{ &ui, x = bar.x, y = bar.y }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 2 }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 2 }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 2 }
+    let unfolded = find_rect{ ui, path = "Tasks" }
     // window fold: a double click on the title unfolds it to its size
     @expect(&t, is_rect{ r = unfolded, x = open.x, y = open.y, w = open.w, h = open.h })
     // Tab: Behind, then the arrow.
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::tab, mods = 0 }
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::tab, mods = 0 }
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 2 }
-    let stop = has_node_flag{ ui = gui, path = "Tasks/.collapse", flag = ui::NODE_FOCUSED }
-    press_window_key{ &d, ui = &gui, key = ui::Key::enter, show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = 0 }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = 0 }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 2 }
+    let stop = has_node_flag{ ui, path = "Tasks/.collapse", flag = ui::NODE_FOCUSED }
+    press_window_key{ &d, &ui, key = ui::Key::enter, show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
     // window fold: Enter on the focused arrow folds it
-    @expect(&t, stop and find_rect{ ui = gui, path = "Tasks" }.h == 30)
+    @expect(&t, stop and find_rect{ ui, path = "Tasks" }.h == 30)
     // window fold: every frame is clean
     @expect(&t, d.unclean == 0)
 }
@@ -713,26 +713,26 @@ fn folds_and_unfolds_a_window { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
 #test
 fn closes_and_reopens_a_window_in_place { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 400, height = 300, scale = 1.0 }
     let mut s = make_desk{ part = Part::windows }
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 2 }
-    _ = ui_test::drag{ &d, ui = &gui, path = "Notes/.title", dx = 10, dy = 10, show = show_desk{ &s, _ } }
-    let moved = find_rect{ ui = gui, path = "Notes" }
-    _ = ui_test::click{ &d, ui = &gui, path = "Notes/.close", show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 2 }
+    _ = ui_test::drag{ &d, &ui, path = "Notes/.title", dx = 10, dy = 10, show = show_desk{ &s, _ } }
+    let moved = find_rect{ ui, path = "Notes" }
+    _ = ui_test::click{ &d, &ui, path = "Notes/.close", show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
     // window close: the cross sets open false and the window goes
-    @expect(&t, not s.b_open and not has_node{ ui = gui, path = "Notes" })
+    @expect(&t, not s.b_open and not has_node{ ui, path = "Notes" })
     s.b_open = true
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 2 }
-    let back = find_rect{ ui = gui, path = "Notes" }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 2 }
+    let back = find_rect{ ui, path = "Notes" }
     // window close: opened again, it is where it was
     @expect(&t, is_rect{ r = back, x = moved.x, y = moved.y, w = moved.w, h = moved.h })
     // Tab: Behind, Tasks' arrow, Tasks' cross, A1, Notes' arrow, Notes' cross.
-    for _ in 0..6 { _ = ui_test::tap_key{ ui = &gui, key = ui::Key::tab, mods = 0 } }
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 2 }
-    let stop = has_node_flag{ ui = gui, path = "Notes/.close", flag = ui::NODE_FOCUSED }
-    press_window_key{ &d, ui = &gui, key = ui::Key::enter, show = show_desk{ &s, _ } }
+    for _ in 0..6 { _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = 0 } }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 2 }
+    let stop = has_node_flag{ ui, path = "Notes/.close", flag = ui::NODE_FOCUSED }
+    press_window_key{ &d, &ui, key = ui::Key::enter, show = show_desk{ &s, _ } }
     // window close: Enter on the focused cross closes it
     @expect(&t, stop and not s.b_open)
     // window close: every frame is clean
@@ -745,26 +745,26 @@ fn closes_and_reopens_a_window_in_place { mut t: Test, mut io: Io, mut mem: Mem 
 #test
 fn raises_a_window_on_a_press { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 400, height = 300, scale = 1.0 }
     let mut s = make_desk{ part = Part::windows }
     s.b.x = 100.0
     s.b.y = 60.0
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 2 }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 2 }
     // (150, 120) is in both windows: Notes' body.
-    _ = ui_test::move_pointer{ ui = &gui, x = 150, y = 120 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    let notes_id = ui::make_id{ ui = gui, name = "Notes" }
-    let notes_first = find_shape_at{ ui = gui, r = find_rect{ ui = gui, path = "Tasks" } } < find_shape_at{ ui = gui, r = find_rect{ ui = gui, path = "Notes" } }
+    _ = ui_test::move_pointer{ &ui, x = 150, y = 120 }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    let notes_id = ui::make_id{ ui, name = "Notes" }
+    let notes_first = find_shape_at{ ui, r = find_rect{ ui, path = "Tasks" } } < find_shape_at{ ui, r = find_rect{ ui, path = "Notes" } }
     // window order: the pointer over the overlap goes to the window in front
-    @expect(&t, ui::is_pointer_over{ ui = gui, id = notes_id } and notes_first)
-    _ = ui_test::click{ &d, ui = &gui, path = "Tasks/A1", show = show_desk{ &s, _ } }
-    let tasks_id = ui::make_id{ ui = gui, name = "Tasks" }
-    _ = ui_test::move_pointer{ ui = &gui, x = 150, y = 120 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    let raised = find_shape_at{ ui = gui, r = find_rect{ ui = gui, path = "Tasks" } } > find_shape_at{ ui = gui, r = find_rect{ ui = gui, path = "Notes" } }
+    @expect(&t, ui::is_pointer_over{ ui, id = notes_id } and notes_first)
+    _ = ui_test::click{ &d, &ui, path = "Tasks/A1", show = show_desk{ &s, _ } }
+    let tasks_id = ui::make_id{ ui, name = "Tasks" }
+    _ = ui_test::move_pointer{ &ui, x = 150, y = 120 }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    let raised = find_shape_at{ ui, r = find_rect{ ui, path = "Tasks" } } > find_shape_at{ ui, r = find_rect{ ui, path = "Notes" } }
     // window order: a press on the lower window raises it, and the overlap is its own
-    @expect(&t, s.a_clicks == 1 and raised and ui::is_pointer_over{ ui = gui, id = tasks_id } and not ui::is_pointer_over{ ui = gui, id = notes_id })
+    @expect(&t, s.a_clicks == 1 and raised and ui::is_pointer_over{ ui, id = tasks_id } and not ui::is_pointer_over{ ui, id = notes_id })
     // window order: every frame is clean
     @expect(&t, d.unclean == 0)
 }
@@ -774,21 +774,21 @@ fn raises_a_window_on_a_press { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
 #test
 fn scrolls_a_windows_content { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 400, height = 300, scale = 1.0 }
     let mut s = make_desk{ part = Part::windows }
     s.b_open = false
     s.rows = 20
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 3 }
-    let body = ui::find_node{ ui = gui, path = "Tasks/.body" } ifnull ui::Node{ .. }
-    _ = ui_test::move_pointer{ ui = &gui, x = body.rect.x + 20, y = body.rect.y + 20 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    _ = ui_test::turn_wheel{ ui = &gui, dx = 0.0, dy = -2.0 }
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 2 }
-    let after = ui::find_node{ ui = gui, path = "Tasks/.body" } ifnull ui::Node{ .. }
-    let view = ui::get_scroll{ ui = gui, id = body.id } ifnull ui::ScrollView{ .. }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 3 }
+    let body = ui::find_node{ ui, path = "Tasks/.body" } ifnull ui::Node{ .. }
+    _ = ui_test::move_pointer{ &ui, x = body.rect.x + 20, y = body.rect.y + 20 }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    _ = ui_test::turn_wheel{ &ui, dx = 0.0, dy = -2.0 }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 2 }
+    let after = ui::find_node{ ui, path = "Tasks/.body" } ifnull ui::Node{ .. }
+    let view = ui::get_scroll{ ui, id = body.id } ifnull ui::ScrollView{ .. }
     // window scroll: content taller than the body scrolls with the wheel, the window keeps its size
-    @expect(&t, body.role == ui::Role::scroll and view.max_y > 0 and after.value > 0.0 and find_rect{ ui = gui, path = "Tasks" }.h == 150)
+    @expect(&t, body.role == ui::Role::scroll and view.max_y > 0 and after.value > 0.0 and find_rect{ ui, path = "Tasks" }.h == 150)
     // window scroll: every frame is clean
     @expect(&t, d.unclean == 0)
 }
@@ -826,7 +826,7 @@ fn show_ask { mut ui: ui::Ui, mut s: Ask } {
 fn focuses_a_dialogs_first_stop { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
     for second in [false, true] {
-        let mut gui = try make_ui{ &heap, dark = true }
+        let mut ui = try make_ui{ &heap, dark = true }
         let mut d = try make_driver{ &heap, width = 400, height = 300, scale = 1.0 }
         let mut s: Ask
         s.open = false
@@ -835,22 +835,22 @@ fn focuses_a_dialogs_first_stop { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
         s.opens = 0
         s.a_len = 0
         s.b_len = 0
-        ui_test::step_frame{ &d, ui = &gui, show = show_ask{ &s, _ } }
+        ui_test::step_frame{ &d, &ui, show = show_ask{ &s, _ } }
         // The click's release frame opens the dialog.
-        _ = ui_test::click{ &d, ui = &gui, path = "Open", show = show_ask{ &s, _ } }
+        _ = ui_test::click{ &d, &ui, path = "Open", show = show_ask{ &s, _ } }
         // In the frame it opens, a named field already has it (set_focus is at once); the first tab
         // stop gets it at the end of that frame.
-        let at_open = has_node_flag{ ui = gui, path = "Ask/second", flag = ui::NODE_FOCUSED } == second and not has_node_flag{ ui = gui, path = "Ask/first", flag = ui::NODE_FOCUSED }
+        let at_open = has_node_flag{ ui, path = "Ask/second", flag = ui::NODE_FOCUSED } == second and not has_node_flag{ ui, path = "Ask/first", flag = ui::NODE_FOCUSED }
         let opened = s.open and s.opens == 1 and at_open
-        _ = ui_test::type_text{ ui = &gui, text = "hi" }
-        ui_test::step_frame{ &d, ui = &gui, show = show_ask{ &s, _ } }
+        _ = ui_test::type_text{ &ui, text = "hi" }
+        ui_test::step_frame{ &d, &ui, show = show_ask{ &s, _ } }
         let want = if second { "Ask/second" } else { "Ask/first" }
         let other = if second { "Ask/first" } else { "Ask/second" }
         let typed = if second { slice::eq_bytes{ a = s.b[..s.b_len], b = "hi" } and s.a_len == 0 } else { slice::eq_bytes{ a = s.a[..s.a_len], b = "hi" } and s.b_len == 0 }
         // dialog focus: its first tab stop (not the close cross) has the focus the frame after it
         // opens, and the typing; when `second`, the field set_focus named in the frame the dialog
         // opens has it the next frame
-        @expect(&t, opened and has_node_flag{ ui = gui, path = want, flag = ui::NODE_FOCUSED } and not has_node_flag{ ui = gui, path = other, flag = ui::NODE_FOCUSED } and typed)
+        @expect(&t, opened and has_node_flag{ ui, path = want, flag = ui::NODE_FOCUSED } and not has_node_flag{ ui, path = other, flag = ui::NODE_FOCUSED } and typed)
         // dialog focus: every frame is clean
         @expect(&t, d.unclean == 0)
     }
@@ -861,41 +861,41 @@ fn focuses_a_dialogs_first_stop { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
 #test
 fn keeps_input_inside_a_dialog { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 400, height = 300, scale = 1.0 }
     let mut s = make_desk{ part = Part::dialog }
     s.b_open = false
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    _ = ui_test::click{ &d, ui = &gui, path = "Tasks/A1", show = show_desk{ &s, _ } }
-    let had = has_node_flag{ ui = gui, path = "Tasks/A1", flag = ui::NODE_FOCUSED }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    _ = ui_test::click{ &d, &ui, path = "Tasks/A1", show = show_desk{ &s, _ } }
+    let had = has_node_flag{ ui, path = "Tasks/A1", flag = ui::NODE_FOCUSED }
     s.dialog = true
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 2 }
-    let aside = not has_node_flag{ ui = gui, path = "Tasks/A1", flag = ui::NODE_FOCUSED }
-    let first = has_node_flag{ ui = gui, path = "Confirm/OK", flag = ui::NODE_FOCUSED }
-    let blocked = ui_test::find_center{ ui = gui, path = "Tasks/A1" } == null
-    let a1 = find_rect{ ui = gui, path = "Tasks/A1" }
-    _ = ui_test::move_pointer{ ui = &gui, x = a1.x + 3, y = a1.y + 3 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    _ = ui_test::push_button{ ui = &gui, button = 0, down = true, clicks = 1 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    _ = ui_test::push_button{ ui = &gui, button = 0, down = false, clicks = 1 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 2 }
+    let aside = not has_node_flag{ ui, path = "Tasks/A1", flag = ui::NODE_FOCUSED }
+    let first = has_node_flag{ ui, path = "Confirm/OK", flag = ui::NODE_FOCUSED }
+    let blocked = ui_test::find_center{ ui, path = "Tasks/A1" } == null
+    let a1 = find_rect{ ui, path = "Tasks/A1" }
+    _ = ui_test::move_pointer{ &ui, x = a1.x + 3, y = a1.y + 3 }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
     // dialog: it blocks the windows under it, puts their focus aside and gives it to its first tab stop, OK
     @expect(&t, had and aside and first and blocked and s.a_clicks == 1 and s.dialog)
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::tab, mods = 0 }
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 2 }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = 0 }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 2 }
     // The press on the scrim took the focus away; Tab gives it to OK, past the close cross.
-    let inside = has_node_flag{ ui = gui, path = "Confirm/OK", flag = ui::NODE_FOCUSED }
-    press_window_key{ &d, ui = &gui, key = ui::Key::escape, show = show_desk{ &s, _ } }
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 2 }
+    let inside = has_node_flag{ ui, path = "Confirm/OK", flag = ui::NODE_FOCUSED }
+    press_window_key{ &d, &ui, key = ui::Key::escape, show = show_desk{ &s, _ } }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 2 }
     // dialog: Tab goes into it, to OK and not the cross; Escape closes it and gives the focus back
-    @expect(&t, inside and not s.dialog and has_node_flag{ ui = gui, path = "Tasks/A1", flag = ui::NODE_FOCUSED })
+    @expect(&t, inside and not s.dialog and has_node_flag{ ui, path = "Tasks/A1", flag = ui::NODE_FOCUSED })
     s.dialog = true
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 2 }
-    _ = ui_test::click{ &d, ui = &gui, path = "Confirm/OK", show = show_desk{ &s, _ } }
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 2 }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 2 }
+    _ = ui_test::click{ &d, &ui, path = "Confirm/OK", show = show_desk{ &s, _ } }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 2 }
     // dialog: its button closes it, and the focus comes back again
-    @expect(&t, s.ok_clicks == 1 and not s.dialog and has_node_flag{ ui = gui, path = "Tasks/A1", flag = ui::NODE_FOCUSED })
+    @expect(&t, s.ok_clicks == 1 and not s.dialog and has_node_flag{ ui, path = "Tasks/A1", flag = ui::NODE_FOCUSED })
     // dialog: every frame is clean
     @expect(&t, d.unclean == 0)
 }
@@ -909,59 +909,59 @@ fn keeps_input_inside_a_dialog { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
 #test
 fn opens_menus_with_the_pointer { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 400, height = 300, scale = 1.0 }
     let mut s = make_desk{ part = Part::menus }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    _ = ui_test::click{ &d, ui = &gui, path = "File", show = show_desk{ &s, _ } }
-    let open = has_node{ ui = gui, path = "File/Open" } and has_node_flag{ ui = gui, path = "menu bar/File", flag = ui::NODE_OPEN }
-    _ = hover_node{ &d, ui = &gui, path = "File/Recent", show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    let sub = has_node{ ui = gui, path = "Recent/plan.md" }
-    _ = hover_node{ &d, ui = &gui, path = "File/Open", show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    let followed = not has_node{ ui = gui, path = "Recent/plan.md" }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    _ = ui_test::click{ &d, &ui, path = "File", show = show_desk{ &s, _ } }
+    let open = has_node{ ui, path = "File/Open" } and has_node_flag{ ui, path = "menu bar/File", flag = ui::NODE_OPEN }
+    _ = hover_node{ &d, &ui, path = "File/Recent", show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    let sub = has_node{ ui, path = "Recent/plan.md" }
+    _ = hover_node{ &d, &ui, path = "File/Open", show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    let followed = not has_node{ ui, path = "Recent/plan.md" }
     // menu: a click opens it, the submenu follows the pointer
     @expect(&t, open and sub and followed)
-    _ = hover_node{ &d, ui = &gui, path = "File/Recent", show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    _ = ui_test::click{ &d, ui = &gui, path = "Recent/plan.md", show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
+    _ = hover_node{ &d, &ui, path = "File/Recent", show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    _ = ui_test::click{ &d, &ui, path = "Recent/plan.md", show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
     // menu: an item click in a submenu picks it and closes every menu
-    @expect(&t, s.recent == 1 and not has_node{ ui = gui, path = "File/Open" } and not has_node{ ui = gui, path = "Recent/plan.md" })
-    _ = ui_test::click{ &d, ui = &gui, path = "File", show = show_desk{ &s, _ } }
-    _ = ui_test::click{ &d, ui = &gui, path = "File/Open", show = show_desk{ &s, _ } }
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 2 }
+    @expect(&t, s.recent == 1 and not has_node{ ui, path = "File/Open" } and not has_node{ ui, path = "Recent/plan.md" })
+    _ = ui_test::click{ &d, &ui, path = "File", show = show_desk{ &s, _ } }
+    _ = ui_test::click{ &d, &ui, path = "File/Open", show = show_desk{ &s, _ } }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 2 }
     // menu: an item click is true once and closes the menu
-    @expect(&t, s.opened == 1 and not has_node{ ui = gui, path = "File/Open" })
-    _ = ui_test::click{ &d, ui = &gui, path = "File", show = show_desk{ &s, _ } }
-    _ = ui_test::click{ &d, ui = &gui, path = "File/Save", show = show_desk{ &s, _ } }
-    let still = has_node{ ui = gui, path = "File/Open" } and has_node_flag{ ui = gui, path = "File/Save", flag = ui::NODE_DISABLED }
+    @expect(&t, s.opened == 1 and not has_node{ ui, path = "File/Open" })
+    _ = ui_test::click{ &d, &ui, path = "File", show = show_desk{ &s, _ } }
+    _ = ui_test::click{ &d, &ui, path = "File/Save", show = show_desk{ &s, _ } }
+    let still = has_node{ ui, path = "File/Open" } and has_node_flag{ ui, path = "File/Save", flag = ui::NODE_DISABLED }
     // menu: a disabled item cannot be picked and leaves the menu open
     @expect(&t, s.saved == 0 and still)
-    _ = hover_node{ &d, ui = &gui, path = "menu bar/Edit", show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
+    _ = hover_node{ &d, &ui, path = "menu bar/Edit", show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
     // menu: with a menu open, the pointer on another title opens that one
-    @expect(&t, has_node{ ui = gui, path = "Edit/Cut" } and not has_node{ ui = gui, path = "File/Open" })
-    _ = ui_test::click{ &d, ui = &gui, path = "menu bar/Edit", show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
+    @expect(&t, has_node{ ui, path = "Edit/Cut" } and not has_node{ ui, path = "File/Open" })
+    _ = ui_test::click{ &d, &ui, path = "menu bar/Edit", show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
     // menu: a click on the open title shuts it
-    @expect(&t, not has_node{ ui = gui, path = "Edit/Cut" })
-    _ = ui_test::click{ &d, ui = &gui, path = "File", show = show_desk{ &s, _ } }
-    _ = ui_test::click{ &d, ui = &gui, path = "File/Autosave", show = show_desk{ &s, _ } }
-    _ = ui_test::click{ &d, ui = &gui, path = "File", show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
+    @expect(&t, not has_node{ ui, path = "Edit/Cut" })
+    _ = ui_test::click{ &d, &ui, path = "File", show = show_desk{ &s, _ } }
+    _ = ui_test::click{ &d, &ui, path = "File/Autosave", show = show_desk{ &s, _ } }
+    _ = ui_test::click{ &d, &ui, path = "File", show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
     // menu: a check item flips its value and shows its mark
-    @expect(&t, s.autosave and has_node_flag{ ui = gui, path = "File/Autosave", flag = ui::NODE_CHECKED })
+    @expect(&t, s.autosave and has_node_flag{ ui, path = "File/Autosave", flag = ui::NODE_CHECKED })
     // A press outside closes it.
-    _ = ui_test::move_pointer{ ui = &gui, x = 390, y = 290 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    _ = ui_test::push_button{ ui = &gui, button = 0, down = true, clicks = 1 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    _ = ui_test::push_button{ ui = &gui, button = 0, down = false, clicks = 1 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
+    _ = ui_test::move_pointer{ &ui, x = 390, y = 290 }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
     // menu: a press outside closes it
-    @expect(&t, not has_node{ ui = gui, path = "File/Open" })
+    @expect(&t, not has_node{ ui, path = "File/Open" })
     // menu pointer: every frame is clean
     @expect(&t, d.unclean == 0)
 }
@@ -973,55 +973,55 @@ fn opens_menus_with_the_pointer { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
 #test
 fn works_the_menu_bar_with_keys { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 400, height = 300, scale = 1.0 }
     let mut s = make_desk{ part = Part::menus }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    _ = ui_test::tap_key{ ui = &gui, key = ui::Key::tab, mods = 0 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    press_window_key{ &d, ui = &gui, key = ui::Key::enter, show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    let lit_open = has_node_flag{ ui = gui, path = "File/Open", flag = ui::NODE_SELECTED }
-    press_window_key{ &d, ui = &gui, key = ui::Key::down, show = show_desk{ &s, _ } }
-    let lit_recent = has_node_flag{ ui = gui, path = "File/Recent", flag = ui::NODE_SELECTED } and not has_node_flag{ ui = gui, path = "File/Save", flag = ui::NODE_SELECTED }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = 0 }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    press_window_key{ &d, &ui, key = ui::Key::enter, show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    let lit_open = has_node_flag{ ui, path = "File/Open", flag = ui::NODE_SELECTED }
+    press_window_key{ &d, &ui, key = ui::Key::down, show = show_desk{ &s, _ } }
+    let lit_recent = has_node_flag{ ui, path = "File/Recent", flag = ui::NODE_SELECTED } and not has_node_flag{ ui, path = "File/Save", flag = ui::NODE_SELECTED }
     // menu keys: Enter opens with the first item lit, Down skips a disabled item
     @expect(&t, lit_open and lit_recent)
-    press_window_key{ &d, ui = &gui, key = ui::Key::right, show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    let sub_lit = has_node_flag{ ui = gui, path = "Recent/notes.txt", flag = ui::NODE_SELECTED }
-    press_window_key{ &d, ui = &gui, key = ui::Key::down, show = show_desk{ &s, _ } }
-    let sub_down = has_node_flag{ ui = gui, path = "Recent/plan.md", flag = ui::NODE_SELECTED } and has_node_flag{ ui = gui, path = "File/Recent", flag = ui::NODE_SELECTED }
-    press_window_key{ &d, ui = &gui, key = ui::Key::left, show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    let sub_shut = not has_node{ ui = gui, path = "Recent/plan.md" } and has_node_flag{ ui = gui, path = "File/Recent", flag = ui::NODE_SELECTED }
+    press_window_key{ &d, &ui, key = ui::Key::right, show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    let sub_lit = has_node_flag{ ui, path = "Recent/notes.txt", flag = ui::NODE_SELECTED }
+    press_window_key{ &d, &ui, key = ui::Key::down, show = show_desk{ &s, _ } }
+    let sub_down = has_node_flag{ ui, path = "Recent/plan.md", flag = ui::NODE_SELECTED } and has_node_flag{ ui, path = "File/Recent", flag = ui::NODE_SELECTED }
+    press_window_key{ &d, &ui, key = ui::Key::left, show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    let sub_shut = not has_node{ ui, path = "Recent/plan.md" } and has_node_flag{ ui, path = "File/Recent", flag = ui::NODE_SELECTED }
     // menu keys: Right enters a submenu with its first item lit, Down steps in it, Left leaves it
     @expect(&t, sub_lit and sub_down and sub_shut)
-    press_window_key{ &d, ui = &gui, key = ui::Key::up, show = show_desk{ &s, _ } }      // Open
-    press_window_key{ &d, ui = &gui, key = ui::Key::right, show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    let edit = has_node_flag{ ui = gui, path = "Edit/Cut", flag = ui::NODE_SELECTED } and not has_node{ ui = gui, path = "File/Open" } and has_node_flag{ ui = gui, path = "menu bar/Edit", flag = ui::NODE_FOCUSED }
-    press_window_key{ &d, ui = &gui, key = ui::Key::left, show = show_desk{ &s, _ } }
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 2 }
-    let back = has_node_flag{ ui = gui, path = "File/Open", flag = ui::NODE_SELECTED } and not has_node{ ui = gui, path = "Edit/Cut" }
-    press_window_key{ &d, ui = &gui, key = ui::Key::left, show = show_desk{ &s, _ } }
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 2 }
-    let wrapped = has_node{ ui = gui, path = "View/Undo" }
+    press_window_key{ &d, &ui, key = ui::Key::up, show = show_desk{ &s, _ } }      // Open
+    press_window_key{ &d, &ui, key = ui::Key::right, show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    let edit = has_node_flag{ ui, path = "Edit/Cut", flag = ui::NODE_SELECTED } and not has_node{ ui, path = "File/Open" } and has_node_flag{ ui, path = "menu bar/Edit", flag = ui::NODE_FOCUSED }
+    press_window_key{ &d, &ui, key = ui::Key::left, show = show_desk{ &s, _ } }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 2 }
+    let back = has_node_flag{ ui, path = "File/Open", flag = ui::NODE_SELECTED } and not has_node{ ui, path = "Edit/Cut" }
+    press_window_key{ &d, &ui, key = ui::Key::left, show = show_desk{ &s, _ } }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 2 }
+    let wrapped = has_node{ ui, path = "View/Undo" }
     // menu keys: Right and Left go along the bar's menus, wrapping
     @expect(&t, edit and back and wrapped)
-    press_window_key{ &d, ui = &gui, key = ui::Key::escape, show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    let shut = not has_node{ ui = gui, path = "View/Undo" } and has_node_flag{ ui = gui, path = "menu bar/View", flag = ui::NODE_FOCUSED }
-    press_window_key{ &d, ui = &gui, key = ui::Key::right, show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    let along = has_node_flag{ ui = gui, path = "menu bar/File", flag = ui::NODE_FOCUSED } and not has_node{ ui = gui, path = "File/Open" }
+    press_window_key{ &d, &ui, key = ui::Key::escape, show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    let shut = not has_node{ ui, path = "View/Undo" } and has_node_flag{ ui, path = "menu bar/View", flag = ui::NODE_FOCUSED }
+    press_window_key{ &d, &ui, key = ui::Key::right, show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    let along = has_node_flag{ ui, path = "menu bar/File", flag = ui::NODE_FOCUSED } and not has_node{ ui, path = "File/Open" }
     // menu keys: Escape shuts the menu, its title keeps the focus; Right on a shut title moves the focus
     @expect(&t, shut and along)
-    press_window_key{ &d, ui = &gui, key = ui::Key::down, show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    press_window_key{ &d, ui = &gui, key = ui::Key::enter, show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
+    press_window_key{ &d, &ui, key = ui::Key::down, show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    press_window_key{ &d, &ui, key = ui::Key::enter, show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
     // menu keys: Down opens the menu and Enter picks the lit item, once
-    @expect(&t, s.opened == 1 and not has_node{ ui = gui, path = "File/Open" })
+    @expect(&t, s.opened == 1 and not has_node{ ui, path = "File/Open" })
     // menu keys: every frame is clean
     @expect(&t, d.unclean == 0)
 }
@@ -1031,17 +1031,17 @@ fn works_the_menu_bar_with_keys { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
 #test
 fn flips_a_submenu_without_room_to_the_left { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 360, height = 300, scale = 1.0 }
     let mut s = make_desk{ part = Part::menus }
     s.bar_left = 200.0
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    _ = ui_test::click{ &d, ui = &gui, path = "File", show = show_desk{ &s, _ } }
-    _ = hover_node{ &d, ui = &gui, path = "File/Recent", show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    let recent = find_rect{ ui = gui, path = "File/Recent" }
-    let item = find_rect{ ui = gui, path = "Recent/notes.txt" }
-    let file = find_rect{ ui = gui, path = "File/Open" }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    _ = ui_test::click{ &d, &ui, path = "File", show = show_desk{ &s, _ } }
+    _ = hover_node{ &d, &ui, path = "File/Recent", show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    let recent = find_rect{ ui, path = "File/Recent" }
+    let item = find_rect{ ui, path = "Recent/notes.txt" }
+    let file = find_rect{ ui, path = "File/Open" }
     // submenu flip: a submenu with no room on the right opens on the left, on the surface
     @expect(&t, file.x + file.w <= 360 and item.x >= 0 and item.x + item.w <= recent.x)
     // submenu flip: every frame is clean
@@ -1056,44 +1056,44 @@ fn flips_a_submenu_without_room_to_the_left { mut t: Test, mut io: Io, mut mem: 
 #test
 fn picks_from_a_combo { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 320, height = 400, scale = 1.0 }
     let mut s = make_desk{ part = Part::combo }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    _ = ui_test::click{ &d, ui = &gui, path = "fruit", show = show_desk{ &s, _ } }
-    _ = ui_test::move_pointer{ ui = &gui, x = 300, y = 390 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    let list = find_rect{ ui = gui, path = "fruit/list" }
-    let combo = find_rect{ ui = gui, path = "fruit" }
-    let mango = find_rect{ ui = gui, path = "fruit/#15/Mango" }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    _ = ui_test::click{ &d, &ui, path = "fruit", show = show_desk{ &s, _ } }
+    _ = ui_test::move_pointer{ &ui, x = 300, y = 390 }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    let list = find_rect{ ui, path = "fruit/list" }
+    let combo = find_rect{ ui, path = "fruit" }
+    let mango = find_rect{ ui, path = "fruit/#15/Mango" }
     let in_view = mango.y >= list.y and mango.y + mango.h <= list.y + list.h
     // combo: the list opens below it, eight rows high, the chosen row in view
-    @expect(&t, list.h == 8 * 24 and list.y >= combo.y + combo.h and in_view and has_node_flag{ ui = gui, path = "fruit", flag = ui::NODE_OPEN })
-    for _ in 0..3 { _ = ui_test::tap_key{ ui = &gui, key = ui::Key::down, mods = 0 } }
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 2 }
-    let peach = find_rect{ ui = gui, path = "Peach" }
-    let lit = has_node_flag{ ui = gui, path = "Peach", flag = ui::NODE_SELECTED } and peach.y >= list.y and peach.y + peach.h <= list.y + list.h
-    press_window_key{ &d, ui = &gui, key = ui::Key::enter, show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
+    @expect(&t, list.h == 8 * 24 and list.y >= combo.y + combo.h and in_view and has_node_flag{ ui, path = "fruit", flag = ui::NODE_OPEN })
+    for _ in 0..3 { _ = ui_test::tap_key{ &ui, key = ui::Key::down, mods = 0 } }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 2 }
+    let peach = find_rect{ ui, path = "Peach" }
+    let lit = has_node_flag{ ui, path = "Peach", flag = ui::NODE_SELECTED } and peach.y >= list.y and peach.y + peach.h <= list.y + list.h
+    press_window_key{ &d, &ui, key = ui::Key::enter, show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
     // combo: Down lights the rows, scrolled into view; Enter picks and shuts
-    @expect(&t, lit and s.fruit == 18 and not has_node{ ui = gui, path = "Peach" })
-    press_window_key{ &d, ui = &gui, key = ui::Key::down, show = show_desk{ &s, _ } }
+    @expect(&t, lit and s.fruit == 18 and not has_node{ ui, path = "Peach" })
+    press_window_key{ &d, &ui, key = ui::Key::down, show = show_desk{ &s, _ } }
     // combo: shut and focused, Down chooses the next item
-    @expect(&t, s.fruit == 19 and not has_node{ ui = gui, path = "Pear" })
-    _ = ui_test::click{ &d, ui = &gui, path = "fruit", show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    press_window_key{ &d, ui = &gui, key = ui::Key::home, show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    _ = ui_test::click{ &d, ui = &gui, path = "Apricot", show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
+    @expect(&t, s.fruit == 19 and not has_node{ ui, path = "Pear" })
+    _ = ui_test::click{ &d, &ui, path = "fruit", show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    press_window_key{ &d, &ui, key = ui::Key::home, show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    _ = ui_test::click{ &d, &ui, path = "Apricot", show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
     // combo: Home scrolls to the top, and a click on a row picks it
-    @expect(&t, s.fruit == 1 and not has_node{ ui = gui, path = "Apricot" })
-    _ = ui_test::click{ &d, ui = &gui, path = "fruit", show = show_desk{ &s, _ } }
-    press_window_key{ &d, ui = &gui, key = ui::Key::down, show = show_desk{ &s, _ } }
-    press_window_key{ &d, ui = &gui, key = ui::Key::escape, show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
+    @expect(&t, s.fruit == 1 and not has_node{ ui, path = "Apricot" })
+    _ = ui_test::click{ &d, &ui, path = "fruit", show = show_desk{ &s, _ } }
+    press_window_key{ &d, &ui, key = ui::Key::down, show = show_desk{ &s, _ } }
+    press_window_key{ &d, &ui, key = ui::Key::escape, show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
     // combo: Escape shuts the list unchosen
-    @expect(&t, s.fruit == 1 and not has_node{ ui = gui, path = "Banana" })
+    @expect(&t, s.fruit == 1 and not has_node{ ui, path = "Banana" })
     // combo: every frame is clean
     @expect(&t, d.unclean == 0)
 }
@@ -1106,29 +1106,29 @@ fn picks_from_a_combo { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
 #test
 fn opens_a_context_menu_at_the_pointer { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 320, height = 240, scale = 1.0 }
     let mut s = make_desk{ part = Part::context }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    click_right{ &d, ui = &gui, x = 70, y = 50, show = show_desk{ &s, _ } }
-    let menu = find_rect{ ui = gui, path = "target menu" }
-    let copy = find_rect{ ui = gui, path = "target menu/Copy" }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    click_right{ &d, &ui, x = 70, y = 50, show = show_desk{ &s, _ } }
+    let menu = find_rect{ ui, path = "target menu" }
+    let copy = find_rect{ ui, path = "target menu/Copy" }
     // context menu: a right click opens it at the pointer
     @expect(&t, menu.x == 70 and menu.y == 50 and copy.w > 0)
-    _ = ui_test::click{ &d, ui = &gui, path = "target menu/Copy", show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
+    _ = ui_test::click{ &d, &ui, path = "target menu/Copy", show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
     // context menu: an item click picks it and closes it
-    @expect(&t, s.copied == 1 and not has_node{ ui = gui, path = "target menu/Copy" })
-    click_right{ &d, ui = &gui, x = 250, y = 200, show = show_desk{ &s, _ } }
+    @expect(&t, s.copied == 1 and not has_node{ ui, path = "target menu/Copy" })
+    click_right{ &d, &ui, x = 250, y = 200, show = show_desk{ &s, _ } }
     // context menu: a right click off its target does nothing
-    @expect(&t, not has_node{ ui = gui, path = "target menu/Copy" })
-    _ = ui_test::click{ &d, ui = &gui, path = "target", show = show_desk{ &s, _ } }
-    press_window_key{ &d, ui = &gui, key = ui::Key::menu, show = show_desk{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    let below = find_rect{ ui = gui, path = "target menu" }
-    let target = find_rect{ ui = gui, path = "target" }
-    let lit = has_node_flag{ ui = gui, path = "target menu/Copy", flag = ui::NODE_SELECTED }
-    press_window_key{ &d, ui = &gui, key = ui::Key::enter, show = show_desk{ &s, _ } }
+    @expect(&t, not has_node{ ui, path = "target menu/Copy" })
+    _ = ui_test::click{ &d, &ui, path = "target", show = show_desk{ &s, _ } }
+    press_window_key{ &d, &ui, key = ui::Key::menu, show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    let below = find_rect{ ui, path = "target menu" }
+    let target = find_rect{ ui, path = "target" }
+    let lit = has_node_flag{ ui, path = "target menu/Copy", flag = ui::NODE_SELECTED }
+    press_window_key{ &d, &ui, key = ui::Key::enter, show = show_desk{ &s, _ } }
     // context menu: the Menu key opens it below the focused target, Copy lit, and Enter picks
     @expect(&t, below.x == target.x and below.y == target.y + target.h and lit and s.copied == 2)
     // context menu: every frame is clean
@@ -1143,33 +1143,33 @@ fn opens_a_context_menu_at_the_pointer { mut t: Test, mut io: Io, mut mem: Mem }
 #test
 fn shows_a_tooltip_over_a_window { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 320, height = 240, scale = 1.0 }
     let mut s = make_desk{ part = Part::tip }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    _ = hover_node{ &d, ui = &gui, path = "Tipped", show = show_desk{ &s, _ } }    // its hover begins
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    _ = hover_node{ &d, &ui, path = "Tipped", show = show_desk{ &s, _ } }    // its hover begins
     let mut early = false
     for _ in 0..3 {
-        ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-        if has_node{ ui = gui, path = "A tip" } { early = true }
+        ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+        if has_node{ ui, path = "A tip" } { early = true }
     }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
     // tooltip: it appears after tip_delay and not before
-    @expect(&t, not early and has_node{ ui = gui, path = "A tip" })
-    let hold = ui_test::find_center{ ui = gui, path = "Hold" } ifnull ui::Point{ .. }
-    let tipped = ui_test::find_center{ ui = gui, path = "Tipped" } ifnull ui::Point{ .. }
-    _ = ui_test::move_pointer{ ui = &gui, x = hold.x, y = hold.y }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    _ = ui_test::push_button{ ui = &gui, button = 0, down = true, clicks = 1 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    _ = ui_test::move_pointer{ ui = &gui, x = tipped.x, y = tipped.y }
+    @expect(&t, not early and has_node{ ui, path = "A tip" })
+    let hold = ui_test::find_center{ ui, path = "Hold" } ifnull ui::Point{ .. }
+    let tipped = ui_test::find_center{ ui, path = "Tipped" } ifnull ui::Point{ .. }
+    _ = ui_test::move_pointer{ &ui, x = hold.x, y = hold.y }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    _ = ui_test::move_pointer{ &ui, x = tipped.x, y = tipped.y }
     let mut shown = false
     for _ in 0..8 {
-        ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-        if has_node{ ui = gui, path = "A tip" } { shown = true }
+        ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+        if has_node{ ui, path = "A tip" } { shown = true }
     }
-    _ = ui_test::push_button{ ui = &gui, button = 0, down = false, clicks = 1 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
     // tooltip: none while a button is held
     @expect(&t, not shown and s.tip_clicks == 0)
     // tooltip: every frame is clean
@@ -1184,45 +1184,45 @@ fn shows_a_tooltip_over_a_window { mut t: Test, mut io: Io, mut mem: Mem } -> ! 
 #test
 fn drags_and_drops_a_payload { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, dark = true }
+    let mut ui = try make_ui{ &heap, dark = true }
     let mut d = try make_driver{ &heap, width = 320, height = 240, scale = 1.0 }
     let mut s = make_desk{ part = Part::drag }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
     // Press on the chip at (50, 34) and move 5 pixels: under the 6-unit threshold; then 6.
-    _ = ui_test::move_pointer{ ui = &gui, x = 50, y = 34 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    _ = ui_test::push_button{ ui = &gui, button = 0, down = true, clicks = 1 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    _ = ui_test::move_pointer{ ui = &gui, x = 55, y = 34 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    let under = not s.ghost and not ui::is_dragging{ ui = &gui }
-    _ = ui_test::move_pointer{ ui = &gui, x = 56, y = 34 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_desk{ &s, _ } }
-    let past = s.ghost and ui::is_dragging{ ui = &gui }
+    _ = ui_test::move_pointer{ &ui, x = 50, y = 34 }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    _ = ui_test::move_pointer{ &ui, x = 55, y = 34 }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    let under = not s.ghost and not ui::is_dragging{ &ui }
+    _ = ui_test::move_pointer{ &ui, x = 56, y = 34 }
+    ui_test::step_frame{ &d, &ui, show = show_desk{ &s, _ } }
+    let past = s.ghost and ui::is_dragging{ &ui }
     // drag: no drag under the threshold, the ghost from the pixel it is reached
     @expect(&t, under and past)
-    _ = ui_test::move_pointer{ ui = &gui, x = 220, y = 140 }
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 2 }
+    _ = ui_test::move_pointer{ &ui, x = 220, y = 140 }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 2 }
     let refused = not s.over_b
-    _ = ui_test::move_pointer{ ui = &gui, x = 80, y = 140 }
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 2 }
+    _ = ui_test::move_pointer{ &ui, x = 80, y = 140 }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 2 }
     let over = s.over_a
-    _ = ui_test::push_button{ ui = &gui, button = 0, down = false, clicks = 1 }
-    ui_test::step_frames{ &d, ui = &gui, show = show_desk{ &s, _ }, count = 3 }
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frames{ &d, &ui, show = show_desk{ &s, _ }, count = 3 }
     // drag: the bin that takes fruit is lit and gets the payload once on the release; the other refuses it
     @expect(&t, refused and over and s.drops_a == 1 and s.dropped == 7 and not s.ghost and not s.over_a)
     // Onto the veg bin and let go there: refused, nothing dropped.
-    run_drag{ &d, ui = &gui, s = &s, x = 220, y = 140, escape = false }
+    run_drag{ &d, &ui, s = &s, x = 220, y = 140, escape = false }
     // drag: a payload of a kind the target does not take is not dropped
     @expect(&t, s.drops_b == 0 and s.drops_a == 1)
     // Escape, then let go over the fruit bin: nothing.
-    run_drag{ &d, ui = &gui, s = &s, x = 80, y = 140, escape = true }
+    run_drag{ &d, &ui, s = &s, x = 80, y = 140, escape = true }
     // drag: Escape cancels the drag, and its release drops nothing
     @expect(&t, s.drops_a == 1 and not s.ghost)
     // Let go over no target.
-    run_drag{ &d, ui = &gui, s = &s, x = 300, y = 60, escape = false }
+    run_drag{ &d, &ui, s = &s, x = 300, y = 60, escape = false }
     // drag: a release over no target drops nothing
-    @expect(&t, s.drops_a == 1 and s.drops_b == 0 and not ui::is_dragging{ ui = &gui })
+    @expect(&t, s.drops_a == 1 and s.drops_b == 0 and not ui::is_dragging{ &ui })
     // drag: every frame is clean
     @expect(&t, d.unclean == 0)
 }

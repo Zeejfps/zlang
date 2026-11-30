@@ -45,7 +45,7 @@ namespace ui {
         let t = derive_theme{ theme = ui.theme }
         let tabs_id = make_id{ ui, name = id }
         let mut count = @as(u32, labels.len) ifoverflow 4294967295
-        if @as(usize, count) > MAX_TABS {
+        if count > MAX_TABS {
             report_drop{ &ui, kind = ProblemKind::elements_full }
             count = @as(u32, MAX_TABS)
         }
@@ -102,7 +102,7 @@ namespace ui {
             total = total + @as(i64, widths[k])
         }
         if let room = get_rect{ ui, id = strip_id } {
-            if total > @as(i64, room.w) {
+            if total > room.w {
                 let cap = find_tab_cap{ widths = widths[..@as(usize, count)], room = room.w, least }
                 for k in 0..@as(usize, count) { widths[k] = pick_min_i32{ a = widths[k], b = cap } }
             }
@@ -115,7 +115,7 @@ namespace ui {
         } }
         for k in 0..@as(usize, count) {
             let hid = make_id{ ui, name = labels[k] }
-            let on = @as(u32, k) == shown
+            let on = k == shown
             let hit = hits[k]
             let mut box = Box{
                 width = fix_pixels{ size = widths[k] }, height = fix{ size = t.control_height },
@@ -161,7 +161,7 @@ namespace ui {
     // The page of tab `index` of `tabs`: open when it is the tab shown.
     fn begin_tab { mut ui: Ui, tabs: Tabs, index: u32 } -> TabPage {
         if index >= tabs.count { return TabPage{ .. } }
-        let scope = push_id{ &ui, name = tabs.labels[@as(usize, index)] }
+        let scope = push_id{ &ui, name = tabs.labels[index] }
         let page = make_id{ ui, name = "\x00page" }
         if index != tabs.value {
             keep_state{ &ui, id = page }
@@ -182,7 +182,7 @@ namespace ui {
             let mid = lo + (hi - lo + 1) / 2
             let mut sum: i64 = 0
             for w in widths { sum = sum + @as(i64, pick_min_i32{ a = w, b = mid }) }
-            if sum <= @as(i64, room) { lo = mid } else { hi = mid - 1 }
+            if sum <= room { lo = mid } else { hi = mid - 1 }
         }
         return lo
     }

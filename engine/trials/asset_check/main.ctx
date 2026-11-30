@@ -20,7 +20,7 @@ use std::{Args, Fs, Io, Mem, alloc, arena, fs, heap, io, list, math as libm, utf
 // wrong), KNOWN and EXCEPT lines for the waivers the asset records give, a PASS or FAIL line per
 // model and rig file, and a summary. Exits 1 on any FAIL.
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
-    let mut h = heap::new{ &mem }
+    let mut heap = heap::new{ &mem }
     let mut recs = try data::reserve_arena{ &mem, size = 512 << 20 }
     let mut scratch = try data::reserve_arena{ &mem, size = 2048 << 20 }
     let mut opts = asset_check::Options{
@@ -70,13 +70,13 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
         i = i + 1
     }
     let mut r = asset_check::Report{ .. }
-    asset_check::run{ &io, &fs, &h, &recs, &scratch, opts, &r } iferr err{ error } {
+    asset_check::run{ &io, &fs, &heap, &recs, &scratch, opts, &r } iferr err{ error } {
         io::eprint_fmt{ &io, text = @fmt("asset_check: error: {}\n", error) }
         return 1
     }
     io::print_fmt{ &io, text = @fmt("asset_check: {} models ({} triangles), {} rig files; {} errors, {} known defects, {} exceptions\n",
         r.models, r.triangles, r.rigs, r.errors, r.known, r.excepted) }
-    return if r.errors > 0 { 1 } else { 0 }
+    return @as(i32, r.errors > 0)
 }
 
 namespace asset_check {
@@ -134,7 +134,7 @@ namespace asset_check {
         return true
     }
 
-    fn run { mut io: Io, mut fs: Fs, mut h: heap::Heap, recs: *mut arena::Arena, scratch: *mut arena::Arena, opts: Options, mut r: Report } -> ! {
+    fn run { mut io: Io, mut fs: Fs, mut heap: heap::Heap, recs: *mut arena::Arena, scratch: *mut arena::Arena, opts: Options, mut r: Report } -> ! {
         let mut set = data::new_record_set{ heap = recs }
         try data::add_dir{ &fs, &set, dir = opts.content }
         let assets_text = try fs::read_all{ &fs, realloc = arena::alloc, heap = recs, path = opts.assets }
@@ -192,7 +192,7 @@ namespace asset_check {
             let rec = data::find_record{ set, id = m.id } ifnull { continue }
             let s = Subject{ id = m.id, name = m.name, file = rec.file, line = rec.line, glb = if path.len > 0 { path } else { m.model } }
             let mark = arena::mark{ heap = scratch.* }
-            try check_model{ &io, &fs, &h, scratch, opts, defs, assets, m, s, &r }
+            try check_model{ &io, &fs, &heap, scratch, opts, defs, assets, m, s, &r }
             arena::restore{ heap = scratch, to = mark }
         }
 
@@ -356,7 +356,7 @@ namespace asset_check {
     const SLIVER_MOST: f32 = 0.05
 
     fn check_model {
-        mut io: Io, mut fs: Fs, mut h: heap::Heap, scratch: *mut arena::Arena, opts: Options,
+        mut io: Io, mut fs: Fs, mut heap: heap::Heap, scratch: *mut arena::Arena, opts: Options,
         defs: game::Defs, assets: []Asset, m: game::MeshDef, s: Subject, mut r: Report,
     } -> ! {
         let errors_before = r.errors
@@ -366,13 +366,13 @@ namespace asset_check {
             fail_plain{ &io, &r, s, rule = Rule::record, what = "no asset record names this mesh (engine/trials/asset_check/assets.rec: its class)" }
         }
         let class = if asset is some{ value = a } { a.class } else { Class::prop }
-        let model = gltf::load_model(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path = s.glb } iferr err{ error } {
+        let model = gltf::load_model(heap::Heap){ &fs, realloc = heap::alloc, &heap, path = s.glb } iferr err{ error } {
             print_subject{ &io, tag = "FAIL", s, rule = Rule::record }
             io::print_fmt{ &io, text = @fmt("the GLB doesn't load: {}\n", error) }
             r.errors = r.errors + 1
             return
         }
-        defer gltf::free_model(heap::Heap){ realloc = heap::alloc, heap = &h, model }
+        defer gltf::free_model(heap::Heap){ realloc = heap::alloc, &heap, model }
         let soup = try make_soup{ model, heap = scratch }
         let tris = @as(u32, soup.tris.len)
         r.triangles = r.triangles + @as(u64, tris)

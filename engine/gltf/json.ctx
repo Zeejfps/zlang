@@ -180,7 +180,7 @@ namespace json {
             let mut b = doc.nodes[doc.nodes[a].next].next
             while b < doc.nodes[object].next {
                 if strings_equal{ doc, a, b } {
-                    return syntax{ at = @as(usize, doc.nodes[b].start), why = "a key repeated in one object" }
+                    return syntax{ at = doc.nodes[b].start, why = "a key repeated in one object" }
                 }
                 b = doc.nodes[doc.nodes[b].next].next
             }

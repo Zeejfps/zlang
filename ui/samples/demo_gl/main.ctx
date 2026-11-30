@@ -214,18 +214,18 @@ fn run {
     defer ui_gl::close{ &dev }
     io::print_fmt{ &io, text = @fmt("GL: {} ({})\n", ui_gl::get_gl_string{ gl = &dev.gl, name = ui_gl::VERSION }, ui_gl::get_gl_string{ gl = &dev.gl, name = ui_gl::RENDERER }) }
 
-    let mut gui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }
-    let text_font = ui_fonts::make_font{ &lib, ui = &gui, face } ifnull { return ui_fonts::closed }
+    let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }
+    let text_font = ui_fonts::make_font{ &lib, &ui, face } ifnull { return ui_fonts::closed }
     let provider = ui_fonts::get_provider{ lib = &lib }
-    ui::set_provider{ ui = &gui, provider }
-    gui.theme.font = text_font
+    ui::set_provider{ &ui, provider }
+    ui.theme.font = text_font
 
     let picture = try make_picture{ &dev, &heap }
     let staged = try ui_stage::make{ realloc = arena::alloc, &heap, cap = ui_stage::Capacity{ .. } }
     let frame = try make_frame{ &dev, &heap }
     let mut g = gallery::make_gallery{ picture }
     g.frames.frame = frame
-    g.title_font = ui_fonts::make_font{ &lib, ui = &gui, face = titles }
+    g.title_font = ui_fonts::make_font{ &lib, &ui, face = titles }
     g.dark = opts.dark
     if let title = opts.page {
         g.page = gallery::find_page{ title } ifnull {
@@ -247,12 +247,12 @@ fn run {
             return 1
         }
         let dt = STEP_DT
-        let result = ui_test::run_script{ &io, ui = &gui, text, dt, host = take_action{ &demo, &sdl, &io, &fs, &heap, _ } }
+        let result = ui_test::run_script{ &io, &ui, text, dt, host = take_action{ &demo, &sdl, &io, &fs, &heap, _ } }
         io::print_fmt{ &io, text = @fmt("demo_gl: script {}: {} lines, {} failed, {} frames{}\n", path, result.lines, result.failed, result.frames,
             if result.stopped { ", stopped early" } else { "" }) }
         script_failed = result.failed
     } else {
-        run_frames{ &demo, &sdl, &io, ui = &gui, limit = opts.frames }
+        run_frames{ &demo, &sdl, &io, &ui, limit = opts.frames }
     }
     if let path = opts.shot {
         if not write_shot{ &demo, &io, &fs, &heap, path } { demo.failed = true }
@@ -335,7 +335,7 @@ fn take_action { mut demo: Demo, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, m
 // so the run ends.
 fn run_frames { mut demo: Demo, mut sdl: ui_sdl::Sdl, mut io: Io, mut ui: ui::Ui, limit: i32 } {
     while not demo.quit {
-        if limit >= 0 and demo.frames >= @as(u32, limit) { break }
+        if limit >= 0 and demo.frames >= limit { break }
         if not demo.headless {
             let idle = limit < 0 and demo.frames > 1
             let wait = if idle { ui_sdl::get_wait{ requests = demo.requests, since = ui_sdl::get_seconds{ &sdl } - demo.drawn_at, most = 500 } } else { 0 }

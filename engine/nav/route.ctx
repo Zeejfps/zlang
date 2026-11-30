@@ -56,7 +56,7 @@ namespace nav {
 
     fn measure_line { points: []world::Pos } -> f32 {
         let mut s: f32 = 0.0
-        for k in 1..points.len { s = s + world::measure_distance{ a = flatten_pos{ p = points[k - 1] }, b = flatten_pos{ p = points[k] } } }
+        for k in 1..points.len { s = s + world::measure_distance{ a = flatten_pos{ pos = points[k - 1] }, b = flatten_pos{ pos = points[k] } } }
         return s
     }
 
@@ -89,8 +89,8 @@ namespace nav {
         defer free_slice(f32){ s = cb, heap }
         let a = try attach_point{ &set, terrain, g = graphs.cells, pos = from, ents = ea, costs = ca }
         let b = try attach_point{ &set, terrain, g = graphs.cells, pos = to, ents = eb, costs = cb }
-        let pa = world::normalize_pos{ p = from }
-        let pb = world::normalize_pos{ p = to }
+        let pa = world::normalize_pos{ pos = from }
+        let pb = world::normalize_pos{ pos = to }
         let mut direct: f32 = -1.0
         if pa.cx == pb.cx and pa.cy == pb.cy {
             direct = try measure_direct{ &set, terrain, from = pa, to = pb }
@@ -109,8 +109,8 @@ namespace nav {
                 if b is some{ value = nb } {
                     if na.poly.tile == k and nb.poly.tile == k {
                         let t = get_tile{ set, k }.tile
-                        let la = world::to_local{ p = na.pos, cx = t.cx, cy = t.cy }
-                        let lb = world::to_local{ p = nb.pos, cx = t.cx, cy = t.cy }
+                        let la = world::to_local{ na.pos, cx = t.cx, cy = t.cy }
+                        let lb = world::to_local{ nb.pos, cx = t.cx, cy = t.cy }
                         let targets: [1]u32 = [nb.poly.rect]
                         let points: [1]math::Vec2 = [math::Vec2{ x = lb.x, y = lb.y }]
                         let mut costs: [1]f32 = [0.0]
@@ -134,7 +134,7 @@ namespace nav {
         let ps = list::items{ list = pts }
         let total = measure_line{ points = ps }
         for k in 1..ps.len {
-            let piece = world::measure_distance{ a = flatten_pos{ p = ps[k - 1] }, b = flatten_pos{ p = ps[k] } }
+            let piece = world::measure_distance{ a = flatten_pos{ pos = ps[k - 1] }, b = flatten_pos{ pos = ps[k] } }
             let share = if total > 0.0 { @as(f64, piece / total) } else { 1.0 / @as(f64, ps.len - 1) }
             try add_leg{ &route, kind = LegKind::cross, road = NONE, line = ps[k - 1..k + 1], seconds = seconds * share }
         }
@@ -167,7 +167,7 @@ namespace nav {
                 }
             }
             try list::push{ list = &line, item = locate_along{ w, road, s = s1 } }
-            try add_leg{ &route, kind = LegKind::road, road, line = list::items{ list = line }, seconds = @as(f64, (hi - lo) / ROAD_SPEED) }
+            try add_leg{ &route, kind = LegKind::road, road, line = list::items{ list = line }, seconds = (hi - lo) / ROAD_SPEED }
         }
     }
 
@@ -181,7 +181,7 @@ namespace nav {
                 let seg = w.along[k + 1] - w.along[k]
                 let t = if seg > 0.0 { (s - w.along[k]) / seg } else { 0.0 }
                 let d = world::delta_pos{ a = w.points[k + 1], b = w.points[k] }
-                return world::offset_pos{ p = w.points[k], d = math::vec3::scale{ v = d, s = t } }
+                return world::offset_pos{ pos = w.points[k], d = math::vec3::scale{ v = d, s = t } }
             }
         }
         return w.points[last]
@@ -298,9 +298,9 @@ namespace nav {
         route.found = true
         if road_seconds < cross_seconds {
             route.by_road = true
-            try add_crossing_legs{ &route, graphs, from, to = on.pos, entrances = list::items{ list = e2 }, seconds = @as(f64, c_on.cost / CROSS_SPEED) }
+            try add_crossing_legs{ &route, graphs, from, to = on.pos, entrances = list::items{ list = e2 }, seconds = c_on.cost / CROSS_SPEED }
             for st in list::items{ list = steps } { try add_road_legs{ &route, w = graphs.world, road = st.road, a = st.a, b = st.b } }
-            try add_crossing_legs{ &route, graphs, from = off.pos, to, entrances = list::items{ list = e3 }, seconds = @as(f64, c_off.cost / CROSS_SPEED) }
+            try add_crossing_legs{ &route, graphs, from = off.pos, to, entrances = list::items{ list = e3 }, seconds = c_off.cost / CROSS_SPEED }
         } else {
             try add_crossing_legs{ &route, graphs, from, to, entrances = list::items{ list = e1 }, seconds = cross_seconds }
         }
@@ -343,9 +343,9 @@ namespace nav {
         let legs = list::items{ list = route.legs }
         if legs.len == 0 {
             // From and to the same place: no legs.
-            let mut p = flatten_pos{ p = route.from }
-            p.z = ground{ pos = p }
-            return p
+            let mut pos = flatten_pos{ pos = route.from }
+            pos.z = ground{ pos }
+            return pos
         }
         let k = find_leg{ route, time }
         let l = legs[k]
@@ -354,18 +354,18 @@ namespace nav {
         let line = get_leg_line{ route, leg = k }
         let want = @as(f32, u) * l.length
         let mut walked: f32 = 0.0
-        let mut p = line[line.len - 1]
+        let mut pos = line[line.len - 1]
         for i in 1..line.len {
-            let d = world::delta_pos{ a = flatten_pos{ p = line[i] }, b = flatten_pos{ p = line[i - 1] } }
+            let d = world::delta_pos{ a = flatten_pos{ pos = line[i] }, b = flatten_pos{ pos = line[i - 1] } }
             let seg = libm::sqrtf{ x = d.x * d.x + d.y * d.y }
             if walked + seg >= want {
                 let t = if seg > 0.0 { (want - walked) / seg } else { 0.0 }
-                p = world::offset_pos{ p = flatten_pos{ p = line[i - 1] }, d = math::Vec3{ x = d.x * t, y = d.y * t, z = 0.0 } }
+                pos = world::offset_pos{ pos = flatten_pos{ pos = line[i - 1] }, d = math::Vec3{ x = d.x * t, y = d.y * t, z = 0.0 } }
                 break
             }
             walked = walked + seg
         }
-        let mut out = flatten_pos{ p }
+        let mut out = flatten_pos{ pos }
         out.z = ground{ pos = out }
         return out
     }
@@ -400,8 +400,8 @@ namespace nav {
     fn snap_on_promotion {
         set: TileSet, terrain: world::Terrain, route: Route, time: f64, ground: &fn{ pos: world::Pos } -> f32, radius: f32,
     } -> ?NavPoint {
-        let p = locate_on_route{ route, time, ground }
-        return find_nearest{ set, terrain, pos = p, radius }
+        let pos = locate_on_route{ route, time, ground }
+        return find_nearest{ set, terrain, pos, radius }
     }
 
     fn measure_route_length { route: Route } -> f32 {

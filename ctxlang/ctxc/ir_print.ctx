@@ -411,7 +411,7 @@ namespace ir_print {
             }
             panic{ pos, msg } => {
                 text{ &o, a = "(panic" }
-                position{ &o, p = pos }
+                position{ &o, pos }
                 char{ &o, c = ' ' }
                 quote{ &o, b = msg }
             }
@@ -563,10 +563,10 @@ namespace ir_print {
             cvar{ id }                => { head{ &o, e, a = "cvar" }; spaced{ &o, n = id } }
             saddr{ id }               => { head{ &o, e, a = "saddr" }; spaced{ &o, n = id } }
             capref                    => { head{ &o, e, a = "capref" } }
-            deref{ ptr, pos }         => { head{ &o, e, a = "deref" }; sub{ &o, e = ptr, depth }; position{ &o, p = pos } }
+            deref{ ptr, pos }         => { head{ &o, e, a = "deref" }; sub{ &o, e = ptr, depth }; position{ &o, pos } }
             field{ base, index }      => { head{ &o, e, a = "field" }; sub{ &o, e = base, depth }; spaced{ &o, n = index } }
-            index{ base, i, pos }     => { head{ &o, e, a = "index" }; sub{ &o, e = base, depth }; sub{ &o, e = i, depth }; position{ &o, p = pos } }
-            sindex{ base, i, pos }    => { head{ &o, e, a = "sindex" }; sub{ &o, e = base, depth }; sub{ &o, e = i, depth }; position{ &o, p = pos } }
+            index{ base, i, pos }     => { head{ &o, e, a = "index" }; sub{ &o, e = base, depth }; sub{ &o, e = i, depth }; position{ &o, pos } }
+            sindex{ base, i, pos }    => { head{ &o, e, a = "sindex" }; sub{ &o, e = base, depth }; sub{ &o, e = i, depth }; position{ &o, pos } }
             ssub{ base, lo, hi, pos } => {
                 head{ &o, e, a = "ssub" }
                 sub{ &o, e = base, depth }
@@ -575,7 +575,7 @@ namespace ir_print {
                     null          => { text{ &o, a = " _" } }
                     some{ value } => { sub{ &o, e = value, depth } }
                 }
-                position{ &o, p = pos }
+                position{ &o, pos }
             }
             payload{ base, variant, field } => {
                 head{ &o, e, a = "payload" }
@@ -586,7 +586,7 @@ namespace ir_print {
             addr{ place }             => { head{ &o, e, a = "addr" }; sub{ &o, e = place, depth } }
             seq{ first, then }        => { head{ &o, e, a = "seq" }; sub{ &o, e = first, depth }; sub{ &o, e = then, depth } }
             with{ slot, init, body }  => { head{ &o, e, a = "with" }; spaced{ &o, n = slot }; sub{ &o, e = init, depth }; sub{ &o, e = body, depth } }
-            neg{ e = x, pos, trap }   => { head{ &o, e, a = "neg" }; sub{ &o, e = x, depth }; position{ &o, p = pos }; trap_id{ &o, trap } }
+            neg{ e = x, pos, trap }   => { head{ &o, e, a = "neg" }; sub{ &o, e = x, depth }; position{ &o, pos }; trap_id{ &o, trap } }
             lnot{ e = x }             => { unary{ &o, a = "not", ty = e.ty, e = x, depth } }
             land{ a, b }              => { binary{ &o, tag = "and", ty = e.ty, a, b, depth } }
             lor{ a, b }               => { binary{ &o, tag = "or", ty = e.ty, a, b, depth } }
@@ -596,7 +596,7 @@ namespace ir_print {
                 arith_op{ &o, op }
                 sub{ &o, e = a, depth }
                 sub{ &o, e = b, depth }
-                position{ &o, p = pos }
+                position{ &o, pos }
                 trap_id{ &o, trap }
             }
             bits{ op, a, b }          => {
@@ -620,7 +620,7 @@ namespace ir_print {
                 }
                 sub{ &o, e = a, depth }
                 sub{ &o, e = b, depth }
-                position{ &o, p = pos }
+                position{ &o, pos }
             }
             cmp{ op, a, b }           => {
                 head{ &o, e, a = "cmp" }
@@ -635,10 +635,10 @@ namespace ir_print {
             widen{ e = x }            => { unary{ &o, a = "widen", ty = e.ty, e = x, depth } }
             some{ e = x }             => { unary{ &o, a = "some", ty = e.ty, e = x, depth } }
             fnconv{ e = x }           => { unary{ &o, a = "fnconv", ty = e.ty, e = x, depth } }
-            call{ callee, args, pos } => { head{ &o, e, a = "call" }; spaced{ &o, n = callee }; arg_list{ &o, args, depth }; position{ &o, p = pos } }
+            call{ callee, args, pos } => { head{ &o, e, a = "call" }; spaced{ &o, n = callee }; arg_list{ &o, args, depth }; position{ &o, pos } }
             bind{ callee, args }      => { head{ &o, e, a = "bind" }; spaced{ &o, n = callee }; arg_list{ &o, args, depth } }
-            dcall{ callee, args, pos } => { head{ &o, e, a = "dcall" }; sub{ &o, e = callee, depth }; arg_list{ &o, args, depth }; position{ &o, p = pos } }
-            tbind{ callee, args, name, pos } => { head{ &o, e, a = "tbind" }; spaced{ &o, n = callee }; arg_list{ &o, args, depth }; char{ &o, c = ' ' }; quote{ &o, b = name }; position{ &o, p = pos } }
+            dcall{ callee, args, pos } => { head{ &o, e, a = "dcall" }; sub{ &o, e = callee, depth }; arg_list{ &o, args, depth }; position{ &o, pos } }
+            tbind{ callee, args, name, pos } => { head{ &o, e, a = "tbind" }; spaced{ &o, n = callee }; arg_list{ &o, args, depth }; char{ &o, c = ' ' }; quote{ &o, b = name }; position{ &o, pos } }
             rsize{ e = x }            => { unary{ &o, a = "rsize", ty = e.ty, e = x, depth } }
             rcopy{ e = a, into = b }  => { binary{ &o, tag = "rcopy", ty = e.ty, a, b, depth } }
             dbind{ callee, args }     => { head{ &o, e, a = "dbind" }; sub{ &o, e = callee, depth }; arg_list{ &o, args, depth } }
@@ -686,7 +686,7 @@ namespace ir_print {
                 char{ &o, c = ' ' }
                 case_list{ &o, cases, depth }
             }
-            convert{ e = x, pos, trap } => { head{ &o, e, a = "as" }; sub{ &o, e = x, depth }; position{ &o, p = pos }; trap_id{ &o, trap } }
+            convert{ e = x, pos, trap } => { head{ &o, e, a = "as" }; sub{ &o, e = x, depth }; position{ &o, pos }; trap_id{ &o, trap } }
             trunc{ e = x }            => { unary{ &o, a = "trunc", ty = e.ty, e = x, depth } }
             wrap{ op, a, b }          => {
                 head{ &o, e, a = "wrap" }
@@ -701,7 +701,7 @@ namespace ir_print {
                 head{ &o, e, a = "atomic" }
                 char{ &o, c = ' ' }
                 atomic_op{ &o, op }
-                spaced{ &o, n = @as(u32, order) }
+                spaced{ &o, n = order }
                 text{ &o, a = " [" }
                 let mut i = 0
                 while i < args.len {
@@ -793,10 +793,10 @@ namespace ir_print {
     // ---- atoms
 
     // ` LINE COL FILE`
-    fn position { mut o: Out, p: ir::Pos } {
-        spaced{ &o, n = p.line }
-        spaced{ &o, n = p.col }
-        spaced{ &o, n = p.file }
+    fn position { mut o: Out, pos: ir::Pos } {
+        spaced{ &o, n = pos.line }
+        spaced{ &o, n = pos.col }
+        spaced{ &o, n = pos.file }
     }
 
     // An arith's, neg's or convert's trap, after its position, if it has one (ir::NO_TRAP).

@@ -150,20 +150,20 @@ namespace ui {
             // Open below the popup being recorded: it is that popup or one it was opened from.
             if k < level { return }
             if k == level {
-                let p = ui.layers.popups[@as(usize, k)]
+                let p = ui.layers.popups[k]
                 if p.anchor == anchor and p.side == side and (anchor != NO_ID or (p.at.x == at.x and p.at.y == at.y)) { return }
-                ui.layers.popups[@as(usize, k)].anchor = anchor
-                ui.layers.popups[@as(usize, k)].side = side
-                ui.layers.popups[@as(usize, k)].at = at
+                ui.layers.popups[k].anchor = anchor
+                ui.layers.popups[k].side = side
+                ui.layers.popups[k].at = at
                 ui.layers.popup_count = level + 1
                 return
             }
         }
-        if @as(usize, level) >= ui.layers.popups.len {
+        if level >= ui.layers.popups.len {
             report_drop{ &ui, kind = ProblemKind::layers_full }
             return
         }
-        ui.layers.popups[@as(usize, level)] = layers::Popup{ id = popup, anchor, side, at, opened = ui.frame, .. }
+        ui.layers.popups[level] = layers::Popup{ id = popup, anchor, side, at, opened = ui.frame, .. }
         ui.layers.popup_count = level + 1
     }
 
@@ -210,8 +210,8 @@ namespace ui {
         let element = tree::get_open{ ui }
         if element == tree::NONE { return scope }
         // Where it was placed last, until place_layers places it for this frame.
-        ui.tree.elements[@as(usize, element)].offset_x = ui.layers.popups[at].x
-        ui.tree.elements[@as(usize, element)].offset_y = ui.layers.popups[at].y
+        ui.tree.elements[element].offset_x = ui.layers.popups[at].x
+        ui.tree.elements[element].offset_y = ui.layers.popups[at].y
         layers::push_open{ &ui, id = popup, element }
         layers::add_placed{ &ui, kind = layers::Kind::popup, element, id = popup, anchor = NO_ID }
         describe{ &ui, id = popup, role = Role::popup, label = id, value = 0.0, flags = NODE_OPEN }
@@ -328,10 +328,10 @@ namespace ui {
             if not is_pressed{ ui } or not ui.input.now.inside { return }
             let top = interact::find_topmost{ ui, x = ui.input.now.x, y = ui.input.now.y }
             if top == tree::NONE { return }
-            let order = ui.emit.hits[@as(usize, top)].order
+            let order = ui.emit.hits[top].order
             if order < WINDOW_ORDER or order >= WINDOW_ORDER + BAND { return }
             let rank = @as(usize, order - WINDOW_ORDER)
-            if rank >= @as(usize, ui.layers.window_count) { return }
+            if rank >= ui.layers.window_count { return }
             let id = ui.layers.windows[rank].id
             raise_window{ &ui, id }
         }
@@ -360,7 +360,7 @@ namespace ui {
             let mut i = ui.layers.popup_count
             while i > 0 {
                 i = i - 1
-                let p = ui.layers.popups[@as(usize, i)]
+                let p = ui.layers.popups[i]
                 if is_inside{ ui, id = p.id } or (p.anchor != NO_ID and p.anchor == ui.interact.hot) {
                     keep = i + 1
                     break
@@ -490,7 +490,7 @@ namespace ui {
             for p in ui.layers.placed[..@as(usize, ui.layers.placed_count)] {
                 if p.kind != Kind::window or p.root >= ui.tree.root_count { continue }
                 let rank = find_window{ ui, id = p.id } ifnull { continue }
-                ui.tree.roots[@as(usize, p.root)].order = WINDOW_ORDER + hold_rank{ n = rank }
+                ui.tree.roots[p.root].order = WINDOW_ORDER + hold_rank{ n = rank }
             }
         }
 
@@ -537,8 +537,8 @@ namespace ui {
 
         // A root that is not shown this frame: no shapes and no hits.
         fn hide_root { mut ui: Ui, p: Placed } {
-            ui.tree.elements[@as(usize, p.element)].opacity = 0.0
-            if p.root < ui.tree.root_count { ui.tree.roots[@as(usize, p.root)].hits = false }
+            ui.tree.elements[p.element].opacity = 0.0
+            if p.root < ui.tree.root_count { ui.tree.roots[p.root].hits = false }
         }
 
         // The pointer where the root was recorded, a pointer's height tall: what a tooltip goes below.
@@ -556,7 +556,7 @@ namespace ui {
                 let e = ui.tree.elements[i]
                 if e.id != id or e.kind != tree::Kind::box { continue }
                 let mut top = i
-                while ui.tree.elements[top].parent != tree::NONE { top = @as(usize, ui.tree.elements[top].parent) }
+                while ui.tree.elements[top].parent != tree::NONE { top = ui.tree.elements[top].parent }
                 let r = ui.tree.elements[top]
                 let rx = add_pixels{ a = take_fraction{ whole = ui.draw.width, fraction = r.anchor_x }, b = r.offset_x }
                 let ry = add_pixels{ a = take_fraction{ whole = ui.draw.height, fraction = r.anchor_y }, b = r.offset_y }

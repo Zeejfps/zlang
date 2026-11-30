@@ -378,7 +378,7 @@ namespace stream {
     // ---- under the lock
 
     fn find_locked { s: *mut Shared, ticket: Ticket } -> !*mut Request {
-        if ticket.slot >= @as(u32, s.slots.len) { return bad_ticket }
+        if ticket.slot >= s.slots.len { return bad_ticket }
         let r = &s.slots[ticket.slot]
         if r.generation != ticket.generation or r.state == FREE or r.state == CANCELLING { return bad_ticket }
         return r
@@ -431,7 +431,7 @@ namespace stream {
 
     fn read_exact { mut fs: Fs, file: fs::File, offset: u64, into: []mut u8 } -> ReadError!usize {
         let got = try fs::read_at{ &fs, file, offset, into }
-        if got != into.len { return short_read{ got = @as(u64, got), want = @as(u64, into.len) } }
+        if got != into.len { return short_read{ got = got, want = into.len } }
         return got
     }
 

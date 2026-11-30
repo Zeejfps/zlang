@@ -146,7 +146,7 @@ namespace bcn {
                 for d1 in 0..3 {
                     let a = @as(i32, base.q0[0]) + @as(i32, d0) - 1
                     let b = @as(i32, base.q1[0]) + @as(i32, d1) - 1
-                    if a < 0 or b < 0 or a > @as(i32, top) or b > @as(i32, top) { continue }
+                    if a < 0 or b < 0 or a > top or b > top { continue }
                     let e0: [3]u32 = [expand_bits{ v = @as(u32, a), n = ebits }, 0, 0]
                     let e1: [3]u32 = [expand_bits{ v = @as(u32, b), n = ebits }, 0, 0]
                     let mut fit = assign_line{ v, wt, n, e0, e1, ibits, fit = best }

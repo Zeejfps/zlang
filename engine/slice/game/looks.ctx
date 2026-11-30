@@ -268,7 +268,7 @@ namespace game {
 
     fn write_terrain_layer_def { def: TerrainLayerDef, name: []u8, heap: *mut arena::Arena } -> !data::Record {
         let mut b = data::new_builder{ heap }
-        try data::put_i32{ &b, field = "material", v = @as(i32, def.material) }
+        try data::put_i32{ &b, field = "material", v = def.material }
         try data::put_string{ &b, field = "texture", v = def.texture }
         try data::put_f32{ &b, field = "scale", v = def.scale }
         try data::put_bool{ &b, field = "triplanar", v = def.triplanar }

@@ -53,7 +53,7 @@ namespace ui_stage {
         start_paint{ &out, list }
         convert_clips{ &out, list }
         let mut i: usize = 0
-        while i < @as(usize, list.count) {
+        while i < list.count {
             stage_cmd{ &out, list, provider, cmd = list.cmds[i] }
             i = i + 1
         }
@@ -100,7 +100,7 @@ namespace ui_stage {
     fn flip_rect { r: ui::Rect, height: i32 } -> Edges {
         let top = @as(i64, height) - @as(i64, r.y)
         return Edges{
-            left = to_f32{ v = @as(i64, r.x) }, bottom = to_f32{ v = top - @as(i64, r.h) },
+            left = to_f32{ v = r.x }, bottom = to_f32{ v = top - @as(i64, r.h) },
             right = to_f32{ v = @as(i64, r.x) + @as(i64, r.w) }, top = to_f32{ v = top },
         }
     }
@@ -112,7 +112,7 @@ namespace ui_stage {
     fn convert_clips { mut out: Staged, list: *ui::DrawList } {
         let count = ui::pick_min_u32{ a = list.clip_count, b = MAX_CLIPS }
         let mut i: usize = 0
-        while i < @as(usize, count) {
+        while i < count {
             let c = list.clips[i]
             let e = flip_rect{ r = c.rect, height = out.front.height }
             let mut slot = ClipSlot{
@@ -135,7 +135,7 @@ namespace ui_stage {
     }
 
     fn has_clip { out: Staged, clip: u16 } -> bool {
-        return @as(u32, clip) < out.front.clip_count
+        return clip < out.front.clip_count
     }
 
     fn stage_cmd { mut out: Staged, list: *ui::DrawList, provider: ?ui::TextProvider, cmd: ui::Cmd } {
@@ -153,7 +153,7 @@ namespace ui_stage {
                     return
                 }
                 // Whole pixels as floats, y still down: add_image flips.
-                add_image{ &out, x = to_f32{ v = @as(i64, rect.x) }, y = to_f32{ v = @as(i64, rect.y) }, w = to_f32{ v = @as(i64, rect.w) }, h = to_f32{ v = @as(i64, rect.h) },
+                add_image{ &out, x = to_f32{ v = rect.x }, y = to_f32{ v = rect.y }, w = to_f32{ v = rect.w }, h = to_f32{ v = rect.h },
                     image = image.id, uv, tint, quarter, angle, radius, blend, clip }
             }
             text{ font, size, x, y, text, color, clip, effect } => {
@@ -171,11 +171,11 @@ namespace ui_stage {
                 add_line{ &out, x0, y0, x1, y1, width, color, cap, clip }
             }
             host{ slot, rect } => {
-                if @as(usize, out.front.host_count) >= out.front.hosts.len {
+                if out.front.host_count >= out.front.hosts.len {
                     out.dropped = out.dropped + 1
                     return
                 }
-                out.front.hosts[@as(usize, out.front.host_count)] = Host{ item = out.front.item_count, slot, rect }
+                out.front.hosts[out.front.host_count] = Host{ item = out.front.item_count, slot, rect }
                 out.front.host_count = out.front.host_count + 1
             }
         }
@@ -184,18 +184,18 @@ namespace ui_stage {
     // Appends an item in paint order. The item list has room for every instance, so this only fails
     // when an instance array already did.
     fn push_item { mut out: Staged, kind: Kind, index: u32, image: u32, blend: ui::Blend } {
-        out.front.items[@as(usize, out.front.item_count)] = Item{ kind, blend, index, image }
+        out.front.items[out.front.item_count] = Item{ kind, blend, index, image }
         out.front.item_count = out.front.item_count + 1
     }
 
     fn add_rect { mut out: Staged, rect: ui::Rect, style: ui::RectStyle, clip: u16 } {
         let n = out.front.rect_count
-        if @as(usize, n) >= out.front.rects.len {
+        if n >= out.front.rects.len {
             out.dropped = out.dropped + 1
             return
         }
         let e = flip_rect{ r = rect, height = out.front.height }
-        out.front.rects[@as(usize, n)] = RectInstance{
+        out.front.rects[n] = RectInstance{
             x = e.left, y = e.bottom, w = e.right - e.left, h = e.top - e.bottom,
             radius_tl = style.radius.top_left, radius_tr = style.radius.top_right,
             radius_br = style.radius.bottom_right, radius_bl = style.radius.bottom_left,
@@ -204,7 +204,7 @@ namespace ui_stage {
             fill = pack_color{ color = style.fill },
             color_top = pack_color{ color = style.border_color.top }, color_right = pack_color{ color = style.border_color.right },
             color_bottom = pack_color{ color = style.border_color.bottom }, color_left = pack_color{ color = style.border_color.left },
-            clip = @as(u32, clip),
+            clip = clip,
         }
         out.front.rect_count = n + 1
         push_item{ &out, kind = Kind::rect, index = n, image = 0, blend = ui::Blend::alpha }
@@ -222,7 +222,7 @@ namespace ui_stage {
     // transposed about its centre, which lies on a half pixel when w + h is odd.
     fn add_image { mut out: Staged, x: f32, y: f32, w: f32, h: f32, image: u32, uv: ui::Uv, tint: ui::Color, quarter: u8, angle: f32, radius: ui::Corners, blend: ui::Blend, clip: u16 } {
         let n = out.front.image_count
-        if @as(usize, n) >= out.front.images.len {
+        if n >= out.front.images.len {
             out.dropped = out.dropped + 1
             return
         }
@@ -240,10 +240,10 @@ namespace ui_stage {
             iy = top - y - (h + w) * 0.5
         }
         // After q counterclockwise turns the picture's corner i is at the rectangle's corner i + q.
-        out.front.images[@as(usize, n)] = ImageInstance{
+        out.front.images[n] = ImageInstance{
             x = ix, y = iy, w = iw, h = ih,
             u = uv.u0, v = uv.v1, uw = uv.u1 - uv.u0, vh = uv.v0 - uv.v1,
-            tint = pack_color{ color = tint }, clip = @as(u32, clip), angle = angle + @as(f32, q) * QUARTER_TURN,
+            tint = pack_color{ color = tint }, clip = clip, angle = angle + @as(f32, q) * QUARTER_TURN,
             radius_tl = get_corner{ c = radius, index = q }, radius_tr = get_corner{ c = radius, index = 1 + q },
             radius_br = get_corner{ c = radius, index = 2 + q }, radius_bl = get_corner{ c = radius, index = 3 + q },
         }
@@ -253,7 +253,7 @@ namespace ui_stage {
 
     fn add_line { mut out: Staged, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: ui::Color, cap: ui::Cap, clip: u16 } {
         let n = out.front.shape_count
-        if @as(usize, n) >= out.front.shapes.len {
+        if n >= out.front.shapes.len {
             out.dropped = out.dropped + 1
             return
         }
@@ -268,10 +268,10 @@ namespace ui_stage {
         let max_x = ui::pick_max_f32{ a = x0, b = x1 } + pad
         let max_y = ui::pick_max_f32{ a = ay, b = by } + pad
         let packed = pack_color{ color }
-        out.front.shapes[@as(usize, n)] = ShapeInstance{
+        out.front.shapes[n] = ShapeInstance{
             x = min_x, y = min_y, w = max_x - min_x, h = max_y - min_y,
             data = [x0, ay, x1, by], data2 = [0.0, 0.0, 0.0, 0.0],
-            half_width = half, color = packed, kind = SHAPE_LINE, clip = @as(u32, clip), color2 = packed, flags = @as(u32, cap),
+            half_width = half, color = packed, kind = SHAPE_LINE, clip = clip, color2 = packed, flags = @as(u32, cap),
         }
         out.front.shape_count = n + 1
         push_item{ &out, kind = Kind::shape, index = n, image = 0, blend = ui::Blend::alpha }
@@ -281,14 +281,14 @@ namespace ui_stage {
     // atlas texels, divided by the atlas's size when the draws are laid out.
     fn add_glyph { mut out: Staged, x: f32, y: f32, w: f32, h: f32, u: u32, v: u32, uw: u32, vh: u32, color: u32, clip: u16 } {
         let n = out.front.glyph_count
-        if @as(usize, n) >= out.front.glyphs.len {
+        if n >= out.front.glyphs.len {
             out.dropped = out.dropped + 1
             return
         }
-        out.front.glyphs[@as(usize, n)] = GlyphInstance{
+        out.front.glyphs[n] = GlyphInstance{
             x, y = @as(f32, out.front.height) - y - h, w, h,
             u = @as(f32, u), v = @as(f32, v), uw = @as(f32, uw), vh = @as(f32, vh),
-            color, clip = @as(u32, clip), angle = 0.0, ..
+            color, clip = clip, angle = 0.0, ..
         }
         out.front.glyph_count = n + 1
         push_item{ &out, kind = Kind::glyph, index = n, image = 0, blend = ui::Blend::alpha }
@@ -305,7 +305,7 @@ namespace ui_stage {
         match def.kind {
             bitmap{ image, pixels, pixels_width, pixels_height } => {
                 let has_picture = pixels.len > 0 and pixels_width > 0 and pixels_height > 0 and pixels_width < 65536 and pixels_height < 65536
-                    and @as(u64, pixels.len) >= @as(u64, pixels_width) * @as(u64, pixels_height)
+                    and pixels.len >= @as(u64, pixels_width) * @as(u64, pixels_height)
                 if image.id == 0 and not has_picture {
                     out.dropped = out.dropped + 1
                     return
@@ -329,7 +329,7 @@ namespace ui_stage {
         while end < text.len {
             let d = ui::decode_char{ text, at = end, encoding }
             let next = end + @as(usize, d.len)
-            if next - at > @as(usize, PIECE) and end > at { break }
+            if next - at > PIECE and end > at { break }
             end = next
         }
         return end
@@ -493,14 +493,14 @@ namespace ui_stage {
         if not is_same(ShapeInstance){ a = a.shapes[..@as(usize, a.shape_count)], b = b.shapes[..@as(usize, b.shape_count)] } { return false }
         if not is_same(ClipSlot){ a = a.clips[..@as(usize, a.clip_count)], b = b.clips[..@as(usize, b.clip_count)] } { return false }
         let mut i: usize = 0
-        while i < @as(usize, a.item_count) {
+        while i < a.item_count {
             let x = a.items[i]
             let y = b.items[i]
             if x.kind != y.kind or x.blend != y.blend or x.index != y.index or x.image != y.image { return false }
             i = i + 1
         }
         i = 0
-        while i < @as(usize, a.host_count) {
+        while i < a.host_count {
             let x = a.hosts[i]
             let y = b.hosts[i]
             if x.item != y.item or x.slot != y.slot or x.rect.x != y.rect.x or x.rect.y != y.rect.y or x.rect.w != y.rect.w or x.rect.h != y.rect.h { return false }
@@ -533,7 +533,7 @@ namespace ui_stage {
         let w = @as(f32, cached.w) * k
         let h = @as(f32, cached.h) * k
         let n = out.front.glyph_count
-        if @as(usize, n) >= out.front.glyphs.len {
+        if n >= out.front.glyphs.len {
             out.dropped = out.dropped + 1
             return
         }
@@ -564,10 +564,10 @@ namespace ui_stage {
             glow_y = dy
             glow_color = pack_color{ color = effect.glow_color }
         }
-        out.front.glyphs[@as(usize, n)] = GlyphInstance{
+        out.front.glyphs[n] = GlyphInstance{
             x, y = @as(f32, out.front.height) - top - h, w, h,
             u = @as(f32, cached.x), v = @as(f32, cached.y), uw = @as(f32, cached.w), vh = @as(f32, cached.h),
-            color, clip = @as(u32, clip), angle = 0.0,
+            color, clip = clip, angle = 0.0,
             field = reach, outline, glow, glow_x, glow_y, outline_color, glow_color,
         }
         out.front.glyph_count = n + 1

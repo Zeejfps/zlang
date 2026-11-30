@@ -17,14 +17,14 @@ namespace rvk {
     }
 
     fn create_vis_draw { mut b: Backend, mut fs: Fs, dir: []u8 } -> ! {
-        let mut g = b.gpu
-        let d = &b.dev
-        let task = try load_shader{ vkc = &g, &fs, heap = &b.heap, d, dir, name = "vis/draw.task.spv" }
-        defer vk::vkDestroyShaderModule{ vk = &g, device = d.device, module = task, allocator = null }
-        let mesh = try load_shader{ vkc = &g, &fs, heap = &b.heap, d, dir, name = "vis/draw.mesh.spv" }
-        defer vk::vkDestroyShaderModule{ vk = &g, device = d.device, module = mesh, allocator = null }
-        let frag = try load_shader{ vkc = &g, &fs, heap = &b.heap, d, dir, name = "vis/draw.frag.spv" }
-        defer vk::vkDestroyShaderModule{ vk = &g, device = d.device, module = frag, allocator = null }
+        let mut vk = b.gpu
+        let d = &b.d
+        let task = try load_shader{ &vk, &fs, heap = &b.heap, d, dir, name = "vis/draw.task.spv" }
+        defer vk::vkDestroyShaderModule{ &vk, device = d.device, module = task, allocator = null }
+        let mesh = try load_shader{ &vk, &fs, heap = &b.heap, d, dir, name = "vis/draw.mesh.spv" }
+        defer vk::vkDestroyShaderModule{ &vk, device = d.device, module = mesh, allocator = null }
+        let frag = try load_shader{ &vk, &fs, heap = &b.heap, d, dir, name = "vis/draw.frag.spv" }
+        defer vk::vkDestroyShaderModule{ &vk, device = d.device, module = frag, allocator = null }
         let stages: [3]vk::PipelineShaderStageCreateInfo = [
             vk::PipelineShaderStageCreateInfo{ stage = vk::SHADER_STAGE_TASK, module = task, name = "ts_main", .. },
             vk::PipelineShaderStageCreateInfo{ stage = vk::SHADER_STAGE_MESH, module = mesh, name = "ms_main", .. },
@@ -48,44 +48,44 @@ namespace rvk {
             depth_stencil_state = &depth, color_blend_state = &blend, dynamic_state = &dynamic,
             layout = b.vis.layout, ..
         }
-        try vk::check{ call = "vkCreateGraphicsPipelines", result = vk::vkCreateGraphicsPipelines{ vk = &g, device = d.device, cache = 0, count = 1, create_infos = &info, allocator = null, pipelines = &b.vis.draw.pipeline } }
+        try vk::check{ call = "vkCreateGraphicsPipelines", result = vk::vkCreateGraphicsPipelines{ &vk, device = d.device, cache = 0, count = 1, create_infos = &info, allocator = null, pipelines = &b.vis.draw.pipeline } }
     }
 
     fn create_id_image { mut b: Backend } -> ! {
-        let mut g = b.gpu
-        b.vis.draw.id = try create_image{ vkc = &g, d = &b.dev, width = b.vis.width, height = b.vis.height, format = ID_FORMAT,
+        let mut vk = b.gpu
+        b.vis.draw.id = try create_image{ &vk, &b.d, width = b.vis.width, height = b.vis.height, format = ID_FORMAT,
             usage = vk::IMAGE_USAGE_COLOR_ATTACHMENT | vk::IMAGE_USAGE_SAMPLED, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
     }
 
     fn destroy_id_image { mut b: Backend } {
-        let mut g = b.gpu
-        destroy_image{ vkc = &g, d = &b.dev, im = b.vis.draw.id }
+        let mut vk = b.gpu
+        destroy_image{ &vk, &b.d, im = b.vis.draw.id }
         b.vis.draw.id = Image{ .. }
     }
 
     fn destroy_vis_draw { mut b: Backend } {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         destroy_id_image{ &b }
-        if b.vis.draw.pipeline != 0 { vk::vkDestroyPipeline{ vk = &g, device = b.dev.device, pipeline = b.vis.draw.pipeline, allocator = null } }
+        if b.vis.draw.pipeline != 0 { vk::vkDestroyPipeline{ &vk, device = b.d.device, pipeline = b.vis.draw.pipeline, allocator = null } }
     }
 
     // One region's draw: its task workgroups from the control buffer.
     fn draw_region { mut b: Backend, cmd: u64, region: u32 } {
-        let mut g = b.gpu
-        let draws = b.dev.mesh_draws ifnull { return }
+        let mut vk = b.gpu
+        let draws = b.d.mesh_draws ifnull { return }
         push_vis{ &b, cmd, args = [region * VIS_REGION, CTL_VISIBLE + region, VIS_REGION, 0] }
-        draws.indirect{ vk = &g, cmd, buffer = b.vis.cull.control.buffer, offset = @as(u64, CTL_TASKS + region * 3) * 4, draw_count = 1, stride = 12 }
+        draws.indirect{ &vk, cmd, buffer = b.vis.cull.control.buffer, offset = @as(u64, CTL_TASKS + region * 3) * 4, draw_count = 1, stride = 12 }
     }
 
     // Phase `phase`'s draw (1: clear, regions 0 and 1; 2: load, region 2). Leaves the depth in
     // SHADER_READ_ONLY for the pyramid; phase 2 leaves the ID target in SHADER_READ_ONLY for the
     // resolve.
     fn record_vis_draw { mut b: Backend, cmd: u64, set: u64, phase: u32 } {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         let first = phase == 1
         // Phase 1: both targets' old contents (last frame's, read by its pyramid and resolve) are
         // dropped. Phase 2: the depth comes from the pyramid's reads; the IDs from phase 1's draw.
-        record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
+        record_image_barrier{ &vk, cmd, barrier = ImageBarrier{
             image = b.depth.image, aspect = vk::IMAGE_ASPECT_DEPTH,
             old_layout = if first { vk::IMAGE_LAYOUT_UNDEFINED } else { vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
             new_layout = vk::IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
@@ -93,7 +93,7 @@ namespace rvk {
             dst_stage = vk::PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS | vk::PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS,
             dst_access = vk::ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ | vk::ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE, ..
         } }
-        record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
+        record_image_barrier{ &vk, cmd, barrier = ImageBarrier{
             image = b.vis.draw.id.image,
             old_layout = if first { vk::IMAGE_LAYOUT_UNDEFINED } else { vk::IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL },
             new_layout = vk::IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -117,11 +117,11 @@ namespace rvk {
             render_area = vk::Rect2D{ extent = vk::Extent2D{ width = b.vis.width, height = b.vis.height }, .. },
             color_attachment_count = 1, color_attachments = &color, depth_attachment = &depth, ..
         }
-        vk::vkCmdBeginRendering{ vk = &g, cmd, rendering_info = &info }
-        set_viewport{ vkc = &g, cmd, width = b.vis.width, height = b.vis.height }
-        vk::vkCmdBindPipeline{ vk = &g, cmd, bind_point = vk::PIPELINE_BIND_POINT_GRAPHICS, pipeline = b.vis.draw.pipeline }
+        vk::vkCmdBeginRendering{ &vk, cmd, rendering_info = &info }
+        set_viewport{ &vk, cmd, width = b.vis.width, height = b.vis.height }
+        vk::vkCmdBindPipeline{ &vk, cmd, bind_point = vk::PIPELINE_BIND_POINT_GRAPHICS, pipeline = b.vis.draw.pipeline }
         vk::vkCmdBindDescriptorSets{
-            vk = &g, cmd, bind_point = vk::PIPELINE_BIND_POINT_GRAPHICS, layout = b.vis.layout,
+            &vk, cmd, bind_point = vk::PIPELINE_BIND_POINT_GRAPHICS, layout = b.vis.layout,
             first_set = 0, set_count = 1, sets = &set, dynamic_offset_count = 0, dynamic_offsets = null,
         }
         if first {
@@ -130,15 +130,15 @@ namespace rvk {
         } else {
             draw_region{ &b, cmd, region = 2 }
         }
-        vk::vkCmdEndRendering{ vk = &g, cmd }
-        record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
+        vk::vkCmdEndRendering{ &vk, cmd }
+        record_image_barrier{ &vk, cmd, barrier = ImageBarrier{
             image = b.depth.image, aspect = vk::IMAGE_ASPECT_DEPTH,
             old_layout = vk::IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, new_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             src_stage = vk::PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS, src_access = vk::ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE,
             dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, dst_access = vk::ACCESS_2_SHADER_READ, ..
         } }
         if not first {
-            record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
+            record_image_barrier{ &vk, cmd, barrier = ImageBarrier{
                 image = b.vis.draw.id.image,
                 old_layout = vk::IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, new_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                 src_stage = vk::PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT, src_access = vk::ACCESS_2_COLOR_ATTACHMENT_WRITE,

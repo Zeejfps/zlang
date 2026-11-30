@@ -49,8 +49,8 @@ fn put_u16 { mut raw: ui_sdl::RawEvent, at: usize, v: u16 } {
 // SDL_KeyboardEvent: state at 12, repeat at 13, keysym at 16 (scancode 16, sym 20, mod 24).
 fn make_key_raw { down: bool, repeat: bool, sym: u32, mods: u16 } -> ui_sdl::RawEvent {
     let mut raw = make_raw{ kind = if down { ui_sdl::KEYDOWN } else { ui_sdl::KEYUP } }
-    raw.padding[12] = if down { 1 } else { 0 }
-    raw.padding[13] = if repeat { 1 } else { 0 }
+    raw.padding[12] = @as(_, down)
+    raw.padding[13] = @as(_, repeat)
     put_u32{ &raw, at = 20, v = sym }
     put_u16{ &raw, at = 24, v = mods }
     return raw
@@ -360,33 +360,33 @@ fn click_sdl { mut d: ui_test::Driver, mut ui: ui::Ui, mut s: Stage, path: []u8,
 #test
 fn works_a_ui_through_sdl_events { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{ elements = 1024, text = 16384, cmds = 1024, clips = 16, hits = 256, states = 64, nodes = 128, fonts = 2, scopes = 32, layers = 8, lines = 64, measures = 32, shaped = 32 } }
-    gui.theme = ui::make_dark_theme{}
+    let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{ elements = 1024, text = 16384, cmds = 1024, clips = 16, hits = 256, states = 64, nodes = 128, fonts = 2, scopes = 32, layers = 8, lines = 64, measures = 32, shaped = 32 } }
+    ui.theme = ui::make_dark_theme{}
     let def = try ui_test::make_test_font{ realloc = arena::alloc, &heap }
-    if let font = ui::add_font{ ui = &gui, font = def } { gui.theme.font = font }
+    if let font = ui::add_font{ &ui, font = def } { ui.theme.font = font }
     let mut d = try ui_test::make_driver{ realloc = arena::alloc, &heap, width = 320, height = 240, scale = 1.0, dt = 0.125, clipboard = 64 }
     let mut s = Stage{ clicks = 0, copies = 0, menu = false }
-    ui_test::step_frame{ &d, ui = &gui, show = show_stage{ &s, _ } }
-    let left = click_sdl{ &d, ui = &gui, &s, path = "Press", button = 1 }
+    ui_test::step_frame{ &d, &ui, show = show_stage{ &s, _ } }
+    let left = click_sdl{ &d, &ui, &s, path = "Press", button = 1 }
     // ui: SDL's left button clicks a button
     @expect(&t, left and s.clicks == 1 and not s.menu)
-    let right_on_button = click_sdl{ &d, ui = &gui, &s, path = "Press", button = 3 }
+    let right_on_button = click_sdl{ &d, &ui, &s, path = "Press", button = 3 }
     // ui: SDL's right button does not click it
     @expect(&t, right_on_button and s.clicks == 1)
-    let right = click_sdl{ &d, ui = &gui, &s, path = "target", button = 3 }
+    let right = click_sdl{ &d, &ui, &s, path = "target", button = 3 }
     // ui: SDL's right button opens the target's context menu
-    @expect(&t, right and s.menu and ui::find_node{ ui = gui, path = "target menu/Copy" } != null)
-    let copy = click_sdl{ &d, ui = &gui, &s, path = "target menu/Copy", button = 1 }
+    @expect(&t, right and s.menu and ui::find_node{ ui, path = "target menu/Copy" } != null)
+    let copy = click_sdl{ &d, &ui, &s, path = "target menu/Copy", button = 1 }
     // ui: and its left button picks the menu's item
     @expect(&t, copy and s.copies == 1)
     // The Alt key as SDL sends it: left Alt (a key code the host has no name for) going down with
     // KMOD_LALT, coming up with no modifier.
-    send{ ui = &gui, event = ui_sdl::Event::key{ down = true, repeat = false, keycode = 0x400000E2, mods = 0x100 } }
-    send{ ui = &gui, event = ui_sdl::Event::key{ down = false, repeat = false, keycode = 0x400000E2, mods = 0 } }
-    ui::begin_frame{ ui = &gui, frame = d.info }
-    let ks = ui::get_keys{ ui = gui }
+    send{ &ui, event = ui_sdl::Event::key{ down = true, repeat = false, keycode = 0x400000E2, mods = 0x100 } }
+    send{ &ui, event = ui_sdl::Event::key{ down = false, repeat = false, keycode = 0x400000E2, mods = 0 } }
+    ui::begin_frame{ &ui, frame = d.info }
+    let ks = ui::get_keys{ ui }
     let alt = ks.len == 1 and ks[0].key == ui::Key::alt
-    ui::end_frame{ ui = &gui }
+    ui::end_frame{ &ui }
     // ui: the Alt key pressed and released alone, as SDL sends it, is Key::alt
     @expect(&t, alt)
     // ui: every frame is clean

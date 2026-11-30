@@ -112,7 +112,7 @@ namespace plat {
     fn vulkan_instance_extensions { mut sdl: sdl::Sdl, window: Window, names: []mut ?cstr } -> ?u32 {
         let mut count: u32 = 0
         if sdl::SDL_Vulkan_GetInstanceExtensions{ &sdl, window = window.handle, count = &count, names = null } == 0 { return null }
-        if @as(usize, count) > names.len { return null }
+        if count > names.len { return null }
         if sdl::SDL_Vulkan_GetInstanceExtensions{ &sdl, window = window.handle, count = &count, names = names.ptr } == 0 { return null }
         return count
     }
@@ -127,7 +127,7 @@ namespace plat {
     // Relative mode hides the cursor and reports only motion, for mouse look. `capture_mouse` and
     // `release_mouse` do the same and also keep the capture's own warp out of Input's motion.
     fn set_relative_mouse { mut sdl: sdl::Sdl, on: bool } -> ! {
-        if sdl::SDL_SetRelativeMouseMode{ &sdl, enabled = if on { 1 } else { 0 } } != 0 {
+        if sdl::SDL_SetRelativeMouseMode{ &sdl, enabled = @as(_, on) } != 0 {
             return failed{ call = "SDL_SetRelativeMouseMode" }
         }
     }
@@ -210,7 +210,7 @@ namespace plat {
                     input.height = height
                 }
                 key{ down, repeat, scancode, keycode, mods } => {
-                    if down and not repeat and scancode >= 0 and scancode < @as(i32, sdl::NUM_SCANCODES) {
+                    if down and not repeat and scancode >= 0 and scancode < sdl::NUM_SCANCODES {
                         input.pressed[scancode] = true
                     }
                 }

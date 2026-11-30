@@ -7,9 +7,9 @@ use std::{Fs, Mem, Test, arena, heap, list, test, utf8}
 namespace game_tests {
     #test
     fn rigs_load_and_their_meshes_bind { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
-        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        let mut world = load_test_world{ &t, &fs, &heap, recs = &recs }
         defer game::free_world{ world = &world }
         @expect(&t, world.animation.rigs.len == 4)
         @expect(&t, world.animation.sets.len == 1)
@@ -30,10 +30,10 @@ namespace game_tests {
 
     #test
     fn an_anim_row_mid_transition_round_trips { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
         let mut scratch = try data::reserve_arena{ &mem, size = 16 << 20 }
-        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        let mut world = load_test_world{ &t, &fs, &heap, recs = &recs }
         defer game::free_world{ world = &world }
         let rig = game::find_anim_rig{ world, rig = find_id{ world, name = "rig_villager" } } ifnull { @expect(&t, false); return }
         let mut p = anim::start_pose{ rig }

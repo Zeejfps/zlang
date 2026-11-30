@@ -105,7 +105,7 @@ namespace rvk {
             let ok = if ready { is_mesh_drawable{ b, id = inst.mesh } } else { is_mesh_live{ b, id = inst.mesh } }
             if not ok { return if ready { mesh_not_ready{ index = inst.mesh.index } } else { unknown_mesh_id{ index = inst.mesh.index, generation = inst.mesh.generation } } }
         }
-        if instances.len > @as(usize, MAX_INSTANCES) { return too_many_instances{ count = instances.len, max = MAX_INSTANCES } }
+        if instances.len > MAX_INSTANCES { return too_many_instances{ count = instances.len, max = MAX_INSTANCES } }
         let out = try alloc::make(StaticInstance, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = instances.len }
         for inst at i in instances {
             let cell = take_static_cell{ &b, cx = inst.pos.cx, cy = inst.pos.cy } iferr err{ error } {

@@ -60,16 +60,16 @@ namespace skin_scene {
 
     // ---- loading (the glue of engine/trials/anim_demo/rig.ctx, trimmed)
 
-    fn join { mut h: heap::Heap, name: []u8 } -> !utf8::Builder(heap::Heap) {
-        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+    fn join { mut heap: heap::Heap, name: []u8 } -> !utf8::Builder(heap::Heap) {
+        let mut b = utf8::builder{ realloc = heap::alloc, &heap }
         try utf8::push_fmt{ &b, text = @fmt("{}{}", RIGS, name) }
         return b
     }
 
-    fn load { mut fs: Fs, mut h: heap::Heap, name: []u8 } -> !gltf::Model {
-        let mut p = try join{ &h, name }
+    fn load { mut fs: Fs, mut heap: heap::Heap, name: []u8 } -> !gltf::Model {
+        let mut p = try join{ &heap, name }
         defer utf8::free{ b = &p }
-        return gltf::load_model(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path = utf8::view{ b = p }.bytes }
+        return gltf::load_model(heap::Heap){ &fs, realloc = heap::alloc, &heap, path = utf8::view{ b = p }.bytes }
     }
 
     fn joint_of_part { skin: gltf::Skin, part: u32 } -> ?u32 {
@@ -77,27 +77,27 @@ namespace skin_scene {
         return null
     }
 
-    fn read_extras { mut h: heap::Heap, extras: []u8, key: []u8 } -> ![]mut u8 {
+    fn read_extras { mut heap: heap::Heap, extras: []u8, key: []u8 } -> ![]mut u8 {
         if extras.len == 0 { return slice::empty(u8){} }
-        let doc = try json::parse(heap::Heap){ realloc = heap::alloc, heap = &h, text = extras }
-        defer json::free(heap::Heap){ realloc = heap::alloc, heap = &h, doc }
+        let doc = try json::parse(heap::Heap){ realloc = heap::alloc, &heap, text = extras }
+        defer json::free(heap::Heap){ realloc = heap::alloc, &heap, doc }
         let v = json::member{ doc, object = json::ROOT, key } ifnull { return slice::empty(u8){} }
         if doc.nodes[v].kind != json::Kind::string { return slice::empty(u8){} }
-        return json::read_string(heap::Heap){ realloc = heap::alloc, heap = &h, doc, at = v }
+        return json::read_string(heap::Heap){ realloc = heap::alloc, &heap, doc, at = v }
     }
 
-    fn read_speed { mut h: heap::Heap, extras: []u8 } -> !f32 {
+    fn read_speed { mut heap: heap::Heap, extras: []u8 } -> !f32 {
         if extras.len == 0 { return 1.2 }
-        let doc = try json::parse(heap::Heap){ realloc = heap::alloc, heap = &h, text = extras }
-        defer json::free(heap::Heap){ realloc = heap::alloc, heap = &h, doc }
+        let doc = try json::parse(heap::Heap){ realloc = heap::alloc, &heap, text = extras }
+        defer json::free(heap::Heap){ realloc = heap::alloc, &heap, doc }
         let v = json::member{ doc, object = json::ROOT, key = "speed" } ifnull { return 1.2 }
         if doc.nodes[v].kind != json::Kind::number { return 1.2 }
         return @as(f32, doc.nodes[v].number)
     }
 
-    fn load_rig { mut fs: Fs, mut h: heap::Heap } -> !Rig {
-        let model = try load{ &fs, &h, name = "humanoid.glb" }
-        defer gltf::free_model(heap::Heap){ realloc = heap::alloc, heap = &h, model }
+    fn load_rig { mut fs: Fs, mut heap: heap::Heap } -> !Rig {
+        let model = try load{ &fs, &heap, name = "humanoid.glb" }
+        defer gltf::free_model(heap::Heap){ realloc = heap::alloc, &heap, model }
         let skin = model.skins[0]
         let n = skin.joints.len
         let mut names: [64][]u8
@@ -115,18 +115,18 @@ namespace skin_scene {
             rest[i] = anim::Xform{ t = part.local.t, r = part.local.r, s = part.local.s }
         }
         let mut gameplay: []mut u8 = slice::empty(u8){}
-        if armature is some{ value } { gameplay = try read_extras{ &h, extras = model.parts[value].extras, key = "gameplay_bones" } }
-        defer gltf::release(u8, heap::Heap){ realloc = heap::alloc, heap = &h, s = gameplay }
+        if armature is some{ value } { gameplay = try read_extras{ &heap, extras = model.parts[value].extras, key = "gameplay_bones" } }
+        defer gltf::release(u8, heap::Heap){ realloc = heap::alloc, &heap, s = gameplay }
         let skeleton = try anim::make_skeleton(heap::Heap){
-            realloc = heap::alloc, heap = &h, names = names[..n], parents = parents[..n], rest = rest[..n], inverse_bind = skin.inverse_bind, gameplay,
+            realloc = heap::alloc, &heap, names = names[..n], parents = parents[..n], rest = rest[..n], inverse_bind = skin.inverse_bind, gameplay,
         }
-        let clips = try load{ &fs, &h, name = "humanoid_locomotion.glb" }
-        defer gltf::free_model(heap::Heap){ realloc = heap::alloc, heap = &h, model = clips }
+        let clips = try load{ &fs, &heap, name = "humanoid_locomotion.glb" }
+        defer gltf::free_model(heap::Heap){ realloc = heap::alloc, &heap, model = clips }
         for a in clips.animations {
             let walk_name: []u8 = a.name
             if walk_name != "walk" { continue }
-            let tracks = try alloc::make(anim::Track, heap::Heap){ realloc = heap::alloc, heap = &h, count = a.channels.len }
-            defer gltf::release(anim::Track, heap::Heap){ realloc = heap::alloc, heap = &h, s = tracks }
+            let tracks = try alloc::make(anim::Track, heap::Heap){ realloc = heap::alloc, &heap, count = a.channels.len }
+            defer gltf::release(anim::Track, heap::Heap){ realloc = heap::alloc, &heap, s = tracks }
             for c at i in a.channels {
                 tracks[i] = anim::Track{
                     bone = clips.parts[c.part].name,
@@ -134,9 +134,9 @@ namespace skin_scene {
                     step = c.interpolation == gltf::Interpolation::step, times = c.times, values = c.values,
                 }
             }
-            let speed = try read_speed{ &h, extras = a.extras }
+            let speed = try read_speed{ &heap, extras = a.extras }
             let walk = try anim::make_clip(heap::Heap){
-                realloc = heap::alloc, heap = &h, skeleton, name = a.name, duration = a.duration,
+                realloc = heap::alloc, &heap, skeleton, name = a.name, duration = a.duration,
                 info = anim::ClipInfo{ looping = true, speed, .. }, tracks, events = slice::empty(anim::Event){},
             }
             return Rig{ skeleton, walk, speed }
@@ -166,13 +166,13 @@ namespace skin_scene {
     // skin bound to the rig's skeleton; `upload` says how: skinned, rigid at the bind pose, rigid
     // skinned on the CPU by `palette` (anim::skin_point; normals through the same matrices), or
     // queued skinned (streamed).
-    fn load_figure { mut fs: Fs, mut r: render::Renderer, mut h: heap::Heap, rig: Rig, name: []u8, upload: Upload, palette: []math::Mat4 } -> !Figure {
-        let model = try load{ &fs, &h, name }
-        defer gltf::free_model(heap::Heap){ realloc = heap::alloc, heap = &h, model }
+    fn load_figure { mut fs: Fs, mut r: render::Renderer, mut heap: heap::Heap, rig: Rig, name: []u8, upload: Upload, palette: []math::Mat4 } -> !Figure {
+        let model = try load{ &fs, &heap, name }
+        defer gltf::free_model(heap::Heap){ realloc = heap::alloc, &heap, model }
         let skin = model.skins[0]
         let mut jn: [64][]u8
         for p at i in skin.joints { jn[i] = model.parts[p].name }
-        let binding = try anim::bind_mesh(heap::Heap){ realloc = heap::alloc, heap = &h, skeleton = rig.skeleton, joint_names = jn[..skin.joints.len], inverse_bind = skin.inverse_bind, asset = name }
+        let binding = try anim::bind_mesh(heap::Heap){ realloc = heap::alloc, &heap, skeleton = rig.skeleton, joint_names = jn[..skin.joints.len], inverse_bind = skin.inverse_bind, asset = name }
         let mut nv: usize = 0
         let mut ni: usize = 0
         for p in model.parts {
@@ -183,16 +183,16 @@ namespace skin_scene {
                 ni = ni + q.indices.len
             }
         }
-        let verts = try alloc::make(render::Vertex, heap::Heap){ realloc = heap::alloc, heap = &h, count = nv }
-        defer _ = alloc::resize(render::Vertex, heap::Heap){ realloc = heap::alloc, heap = &h, mem = verts, count = 0 }
-        let uvs = try alloc::make(math::Vec2, heap::Heap){ realloc = heap::alloc, heap = &h, count = nv }
-        defer _ = alloc::resize(math::Vec2, heap::Heap){ realloc = heap::alloc, heap = &h, mem = uvs, count = 0 }
-        let joints = try alloc::make([4]u16, heap::Heap){ realloc = heap::alloc, heap = &h, count = nv }
-        defer _ = alloc::resize([4]u16, heap::Heap){ realloc = heap::alloc, heap = &h, mem = joints, count = 0 }
-        let weights = try alloc::make(math::Vec4, heap::Heap){ realloc = heap::alloc, heap = &h, count = nv }
-        defer _ = alloc::resize(math::Vec4, heap::Heap){ realloc = heap::alloc, heap = &h, mem = weights, count = 0 }
-        let indices = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap = &h, count = ni }
-        defer _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = indices, count = 0 }
+        let verts = try alloc::make(render::Vertex, heap::Heap){ realloc = heap::alloc, &heap, count = nv }
+        defer _ = alloc::resize(render::Vertex, heap::Heap){ realloc = heap::alloc, &heap, mem = verts, count = 0 }
+        let uvs = try alloc::make(math::Vec2, heap::Heap){ realloc = heap::alloc, &heap, count = nv }
+        defer _ = alloc::resize(math::Vec2, heap::Heap){ realloc = heap::alloc, &heap, mem = uvs, count = 0 }
+        let joints = try alloc::make([4]u16, heap::Heap){ realloc = heap::alloc, &heap, count = nv }
+        defer _ = alloc::resize([4]u16, heap::Heap){ realloc = heap::alloc, &heap, mem = joints, count = 0 }
+        let weights = try alloc::make(math::Vec4, heap::Heap){ realloc = heap::alloc, &heap, count = nv }
+        defer _ = alloc::resize(math::Vec4, heap::Heap){ realloc = heap::alloc, &heap, mem = weights, count = 0 }
+        let indices = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, &heap, count = ni }
+        defer _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, &heap, mem = indices, count = 0 }
         let mut sections: [16]render::MeshSection
         let mut sc: usize = 0
         let mut v0: usize = 0
@@ -282,9 +282,9 @@ namespace skin_scene {
     }
 
     // A box mesh (ground, wall).
-    fn upload_box { mut r: render::Renderer, mut h: heap::Heap, size: math::Vec3, color: render::Rgba8 } -> !render::MeshId {
-        let b = try render::make_box(heap::Heap){ realloc = heap::alloc, heap = &h, size, color }
-        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = b }
+    fn upload_box { mut r: render::Renderer, mut heap: heap::Heap, size: math::Vec3, color: render::Rgba8 } -> !render::MeshId {
+        let b = try render::make_box(heap::Heap){ realloc = heap::alloc, &heap, size, color }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, &heap, mesh = b }
         return render::upload_mesh{ &r, mesh = render::view_mesh{ mesh = b } }
     }
 
@@ -320,24 +320,24 @@ namespace skin_scene {
         return x
     }
 
-    fn make_path { mut h: heap::Heap, shot: []u8, suffix: []u8 } -> !utf8::Builder(heap::Heap) {
+    fn make_path { mut heap: heap::Heap, shot: []u8, suffix: []u8 } -> !utf8::Builder(heap::Heap) {
         let base = if shot.len > 4 and shot[shot.len - 4..] == ".png" { shot[..shot.len - 4] } else { shot }
-        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let mut b = utf8::builder{ realloc = heap::alloc, &heap }
         try utf8::push_fmt{ &b, text = @fmt("{}{}", base, suffix) }
         return b
     }
 
     // A settled shot of `frame` (the shot rule: the RT scene whole, GI settled).
-    fn take_settled { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut h: heap::Heap, frame: render::Frame, shot: []u8, suffix: []u8 } -> ! {
+    fn take_settled { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut heap: heap::Heap, frame: render::Frame, shot: []u8, suffix: []u8 } -> ! {
         try render::draw_frame{ &r, frame }
         while not render::is_scene_ready{ r } { try render::draw_frame{ &r, frame } }
         try render::draw_frame{ &r, frame }
         try render::settle{ &r, frame }
-        try save{ &io, &fs, &r, &h, shot, suffix }
+        try save{ &io, &fs, &r, &heap, shot, suffix }
     }
 
-    fn save { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut h: heap::Heap, shot: []u8, suffix: []u8 } -> ! {
-        let mut p = try make_path{ &h, shot, suffix }
+    fn save { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut heap: heap::Heap, shot: []u8, suffix: []u8 } -> ! {
+        let mut p = try make_path{ &heap, shot, suffix }
         defer utf8::free{ b = &p }
         try render::save_screenshot{ &r, &fs, path = utf8::view{ b = p }.bytes }
         io::print_fmt{ &io, text = @fmt("render_demo: wrote {}\n", utf8::view{ b = p }.bytes) }
@@ -348,53 +348,53 @@ namespace skin_scene {
         return place{ mesh = f.mesh, pos = at{ x, y = y0 + rig.speed * t, z = 0.0 }, yaw = PI * 0.5, id }
     }
 
-    fn run { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut h: heap::Heap, test: Test, shot: []u8, control: bool, count: u32 } -> ! {
-        let rig = try load_rig{ &fs, &h }
-        defer anim::free_skeleton(heap::Heap){ realloc = heap::alloc, heap = &h, skeleton = rig.skeleton }
-        defer anim::free_clip(heap::Heap){ realloc = heap::alloc, heap = &h, clip = rig.walk }
-        let pal = try alloc::make(math::Mat4, heap::Heap){ realloc = heap::alloc, heap = &h, count = MAX_PALETTES }
-        defer _ = alloc::resize(math::Mat4, heap::Heap){ realloc = heap::alloc, heap = &h, mem = pal, count = 0 }
-        let ground = try upload_box{ &r, &h, size = math::Vec3{ x = 80.0, y = 80.0, z = 1.0 }, color = render::Rgba8{ r = 120, g = 128, b = 110, a = 255 } }
+    fn run { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut heap: heap::Heap, test: Test, shot: []u8, control: bool, count: u32 } -> ! {
+        let rig = try load_rig{ &fs, &heap }
+        defer anim::free_skeleton(heap::Heap){ realloc = heap::alloc, &heap, skeleton = rig.skeleton }
+        defer anim::free_clip(heap::Heap){ realloc = heap::alloc, &heap, clip = rig.walk }
+        let pal = try alloc::make(math::Mat4, heap::Heap){ realloc = heap::alloc, &heap, count = MAX_PALETTES }
+        defer _ = alloc::resize(math::Mat4, heap::Heap){ realloc = heap::alloc, &heap, mem = pal, count = 0 }
+        let ground = try upload_box{ &r, &heap, size = math::Vec3{ x = 80.0, y = 80.0, z = 1.0 }, color = render::Rgba8{ r = 120, g = 128, b = 110, a = 255 } }
         let mut g = place{ mesh = ground, pos = at{ x = 30.0, y = 30.0, z = -0.5 }, yaw = 0.0, id = 1 }
         g.occluder = true
         match test {
-            rest => try run_compare{ &io, &fs, &r, &h, rig, pal, ground = g, shot, control, time = null },
-            pose => try run_compare{ &io, &fs, &r, &h, rig, pal, ground = g, shot, control, time = 0.4 },
-            rt => try run_rt{ &io, &fs, &r, &h, rig, pal, ground = g, shot },
-            reproject => try run_reproject{ &io, &fs, &r, &h, rig, pal, ground = g, shot },
-            ghost => try run_ghost{ &io, &fs, &r, &h, rig, pal, ground = g, shot },
-            edge => try run_edge{ &io, &fs, &r, &h, rig, pal, ground = g, shot },
-            crowd => try run_crowd{ &io, &fs, &r, &h, rig, pal, ground = g, count },
-            row => try run_row{ &io, &fs, &r, &h, rig, pal, ground = g, shot },
-            churn => try run_churn{ &io, &fs, &r, &h, rig, pal, ground = g },
+            rest => try run_compare{ &io, &fs, &r, &heap, rig, pal, ground = g, shot, control, time = null },
+            pose => try run_compare{ &io, &fs, &r, &heap, rig, pal, ground = g, shot, control, time = 0.4 },
+            rt => try run_rt{ &io, &fs, &r, &heap, rig, pal, ground = g, shot },
+            reproject => try run_reproject{ &io, &fs, &r, &heap, rig, pal, ground = g, shot },
+            ghost => try run_ghost{ &io, &fs, &r, &heap, rig, pal, ground = g, shot },
+            edge => try run_edge{ &io, &fs, &r, &heap, rig, pal, ground = g, shot },
+            crowd => try run_crowd{ &io, &fs, &r, &heap, rig, pal, ground = g, count },
+            row => try run_row{ &io, &fs, &r, &heap, rig, pal, ground = g, shot },
+            churn => try run_churn{ &io, &fs, &r, &heap, rig, pal, ground = g },
         }
     }
 
     // rest / pose: the skinned figure (SHOT), then its reference (SHOT_ref.png): the same mesh
     // rigid at its bind pose, or skinned on the CPU at the same pose.
-    fn run_compare { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut h: heap::Heap, rig: Rig, pal: []mut math::Mat4, ground: render::Instance, shot: []u8, control: bool, time: ?f32 } -> ! {
-        let f = try load_figure{ &fs, &r, &h, rig, name = "rig_reference.glb", upload = Upload::skinned, palette = pal[..0] }
-        defer anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = &h, binding = f.binding }
+    fn run_compare { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut heap: heap::Heap, rig: Rig, pal: []mut math::Mat4, ground: render::Instance, shot: []u8, control: bool, time: ?f32 } -> ! {
+        let f = try load_figure{ &fs, &r, &heap, rig, name = "rig_reference.glb", upload = Upload::skinned, palette = pal[..0] }
+        defer anim::free_binding(heap::Heap){ realloc = heap::alloc, &heap, binding = f.binding }
         let n = try pose_figure{ rig, f, time, shift = false, out = pal, first = 0 }
         let ref_upload = if time == null { Upload::rigid } else { Upload::cpu }
-        let rf = try load_figure{ &fs, &r, &h, rig, name = "rig_reference.glb", upload = ref_upload, palette = pal[..n] }
-        defer anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = &h, binding = rf.binding }
+        let rf = try load_figure{ &fs, &r, &heap, rig, name = "rig_reference.glb", upload = ref_upload, palette = pal[..n] }
+        defer anim::free_binding(heap::Heap){ realloc = heap::alloc, &heap, binding = rf.binding }
         if control { _ = try pose_figure{ rig, f, time, shift = true, out = pal, first = 0 } }
         let eye = Eye{ pos = at{ x = 32.6, y = 30.0, z = 1.05 }, yaw = PI * 0.5, pitch = -0.08 }
         let figure = place{ mesh = f.mesh, pos = at{ x = 30.0, y = 30.0, z = 0.0 }, yaw = 0.0, id = 7 }
         let a: [2]render::Instance = [ground, skinned{ inst = figure, first = 0, count = n }]
-        try take_settled{ &io, &fs, &r, &h, frame = make_frame{ eye, time = 0.0, instances = a[..], palettes = pal[..n] }, shot, suffix = ".png" }
+        try take_settled{ &io, &fs, &r, &heap, frame = make_frame{ eye, time = 0.0, instances = a[..], palettes = pal[..n] }, shot, suffix = ".png" }
         let b: [2]render::Instance = [ground, place{ mesh = rf.mesh, pos = at{ x = 30.0, y = 30.0, z = 0.0 }, yaw = 0.0, id = 7 }]
-        try take_settled{ &io, &fs, &r, &h, frame = make_frame{ eye, time = 0.0, instances = b[..], palettes = pal[..0] }, shot, suffix = "_ref.png" }
+        try take_settled{ &io, &fs, &r, &heap, frame = make_frame{ eye, time = 0.0, instances = b[..], palettes = pal[..0] }, shot, suffix = "_ref.png" }
         let s = render::read_stats{ &r }
         io::print_fmt{ &io, text = @fmt("render_demo: skin {}: {} joints, {} triangles; skinned instances in the last frame {}\n", if time == null { "rest" } else { "pose" }, f.joints, f.triangles, s.skin_instances) }
     }
 
     // rt: the rt_depth_error counts at 4 phases of a walk across the view (no ground), then the
     // sun_shadow view at two phases (with ground).
-    fn run_rt { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut h: heap::Heap, rig: Rig, pal: []mut math::Mat4, ground: render::Instance, shot: []u8 } -> ! {
-        let f = try load_figure{ &fs, &r, &h, rig, name = "npc_villager.glb", upload = Upload::skinned, palette = pal[..0] }
-        defer anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = &h, binding = f.binding }
+    fn run_rt { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut heap: heap::Heap, rig: Rig, pal: []mut math::Mat4, ground: render::Instance, shot: []u8 } -> ! {
+        let f = try load_figure{ &fs, &r, &heap, rig, name = "npc_villager.glb", upload = Upload::skinned, palette = pal[..0] }
+        defer anim::free_binding(heap::Heap){ realloc = heap::alloc, &heap, binding = f.binding }
         let eye = Eye{ pos = at{ x = 32.4, y = 30.0, z = 0.95 }, yaw = PI * 0.5, pitch = -0.05 }
         render::set_debug_view{ &r, view = render::DebugView::rt_depth_error }
         let mut worst: f64 = 100.0
@@ -426,7 +426,7 @@ namespace skin_scene {
             let a: [2]render::Instance = [ground, skinned{ inst = walker{ rig, f, x = 30.0, y0 = 29.4, t = 0.4, id = 7 }, first = 0, count = n }]
             let frame = make_frame{ eye = Eye{ pos = at{ x = 33.4, y = 28.0, z = 1.6 }, yaw = PI * 0.5 - 0.5, pitch = -0.3 }, time = t, instances = a[..], palettes = pal[..n] }
             for _ in 0..3 { try render::draw_frame{ &r, frame } }
-            try save{ &io, &fs, &r, &h, shot, suffix = if k == 0 { "_sun0.png" } else { "_sun1.png" } }
+            try save{ &io, &fs, &r, &heap, shot, suffix = if k == 0 { "_sun0.png" } else { "_sun1.png" } }
         }
         render::set_debug_view{ &r, view = render::DebugView::none }
         if worst < 99.9 { return skin_check_failed }
@@ -434,9 +434,9 @@ namespace skin_scene {
 
     // reproject: as main.ctx's take_reproject_shots, the camera still and the figure walking
     // 1/15 s between the previous and the current frames.
-    fn run_reproject { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut h: heap::Heap, rig: Rig, pal: []mut math::Mat4, ground: render::Instance, shot: []u8 } -> ! {
-        let f = try load_figure{ &fs, &r, &h, rig, name = "npc_villager.glb", upload = Upload::skinned, palette = pal[..0] }
-        defer anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = &h, binding = f.binding }
+    fn run_reproject { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut heap: heap::Heap, rig: Rig, pal: []mut math::Mat4, ground: render::Instance, shot: []u8 } -> ! {
+        let f = try load_figure{ &fs, &r, &heap, rig, name = "npc_villager.glb", upload = Upload::skinned, palette = pal[..0] }
+        defer anim::free_binding(heap::Heap){ realloc = heap::alloc, &heap, binding = f.binding }
         let eye = Eye{ pos = at{ x = 32.2, y = 30.0, z = 0.95 }, yaw = PI * 0.5, pitch = -0.05 }
         // Warm the scene (BLAS, GI) at the first pose, then the four frames.
         let names: [3][]u8 = ["_previous.png", "_reprojected.png", "_current.png"]
@@ -444,7 +444,7 @@ namespace skin_scene {
         for k in 0..2 {
             let t = 0.3 + @as(f32, k) / 15.0
             _ = try pose_figure{ rig, f, time = t, shift = false, out = pal, first = @as(usize, k) * 64 }
-            inst[k] = [ground, skinned{ inst = walker{ rig, f, x = 30.0, y0 = 29.6, t, id = 7 }, first = @as(usize, k) * 64, count = @as(usize, f.joints) }]
+            inst[k] = [ground, skinned{ inst = walker{ rig, f, x = 30.0, y0 = 29.6, t, id = 7 }, first = @as(usize, k) * 64, count = f.joints }]
         }
         let f0 = make_frame{ eye, time = 0.3, instances = inst[0][..], palettes = pal[..128] }
         let f1 = make_frame{ eye, time = 0.3 + 1.0 / 15.0, instances = inst[1][..], palettes = pal[..128] }
@@ -453,16 +453,16 @@ namespace skin_scene {
         render::set_debug_view{ &r, view = render::DebugView::reproject }
         for k in 0..4 {
             try render::draw_frame{ &r, frame = if k < 2 { f0 } else { f1 } }
-            if k > 0 { try save{ &io, &fs, &r, &h, shot, suffix = names[k - 1] } }
+            if k > 0 { try save{ &io, &fs, &r, &heap, shot, suffix = names[k - 1] } }
         }
         render::set_debug_view{ &r, view = render::DebugView::none }
     }
 
     // ghost: a bright figure walking across a dark ground, its walk played 3 times as fast (a limb
     // moves farther between frames: wrong vectors show), 40 frames, the last unsettled.
-    fn run_ghost { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut h: heap::Heap, rig: Rig, pal: []mut math::Mat4, ground: render::Instance, shot: []u8 } -> ! {
-        let f = try load_figure{ &fs, &r, &h, rig, name = "npc_villager.glb", upload = Upload::skinned, palette = pal[..0] }
-        defer anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = &h, binding = f.binding }
+    fn run_ghost { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut heap: heap::Heap, rig: Rig, pal: []mut math::Mat4, ground: render::Instance, shot: []u8 } -> ! {
+        let f = try load_figure{ &fs, &r, &heap, rig, name = "npc_villager.glb", upload = Upload::skinned, palette = pal[..0] }
+        defer anim::free_binding(heap::Heap){ realloc = heap::alloc, &heap, binding = f.binding }
         let eye = Eye{ pos = at{ x = 33.0, y = 30.0, z = 1.0 }, yaw = PI * 0.5, pitch = -0.06 }
         let mut dark = ground
         dark.tint = render::Color{ r = 0.08, g = 0.08, b = 0.08, a = 1.0 }
@@ -474,14 +474,14 @@ namespace skin_scene {
             let a: [2]render::Instance = [dark, skinned{ inst = w, first = 0, count = n }]
             try render::draw_frame{ &r, frame = make_frame{ eye, time = t, instances = a[..], palettes = pal[..n] } }
         }
-        try save{ &io, &fs, &r, &h, shot, suffix = ".png" }
+        try save{ &io, &fs, &r, &heap, shot, suffix = ".png" }
     }
 
     // edge: the figure walking toward the camera's left edge, its arm swinging past a wall's edge.
-    fn run_edge { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut h: heap::Heap, rig: Rig, pal: []mut math::Mat4, ground: render::Instance, shot: []u8 } -> ! {
-        let f = try load_figure{ &fs, &r, &h, rig, name = "npc_villager.glb", upload = Upload::skinned, palette = pal[..0] }
-        defer anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = &h, binding = f.binding }
-        let wall_mesh = try upload_box{ &r, &h, size = math::Vec3{ x = 0.3, y = 1.2, z = 2.6 }, color = render::Rgba8{ r = 150, g = 140, b = 130, a = 255 } }
+    fn run_edge { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut heap: heap::Heap, rig: Rig, pal: []mut math::Mat4, ground: render::Instance, shot: []u8 } -> ! {
+        let f = try load_figure{ &fs, &r, &heap, rig, name = "npc_villager.glb", upload = Upload::skinned, palette = pal[..0] }
+        defer anim::free_binding(heap::Heap){ realloc = heap::alloc, &heap, binding = f.binding }
+        let wall_mesh = try upload_box{ &r, &heap, size = math::Vec3{ x = 0.3, y = 1.2, z = 2.6 }, color = render::Rgba8{ r = 150, g = 140, b = 130, a = 255 } }
         let wall = place{ mesh = wall_mesh, pos = at{ x = 31.2, y = 31.0, z = 1.3 }, yaw = 0.0, id = 2 }
         let eye = Eye{ pos = at{ x = 34.0, y = 30.0, z = 1.0 }, yaw = PI * 0.5, pitch = -0.04 }
         let mut k_shot: u32 = 0
@@ -497,23 +497,23 @@ namespace skin_scene {
             try render::draw_frame{ &r, frame = make_frame{ eye, time = t, instances = a[..], palettes = pal[..128] } }
             if k > 0 and k % 12 == 0 {
                 k_shot = k_shot + 1
-                let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+                let mut b = utf8::builder{ realloc = heap::alloc, &heap }
                 defer utf8::free{ b = &b }
                 try utf8::push_fmt{ &b, text = @fmt("_e{}.png", k_shot) }
-                try save{ &io, &fs, &r, &h, shot, suffix = utf8::view{ b }.bytes }
+                try save{ &io, &fs, &r, &heap, shot, suffix = utf8::view{ b }.bytes }
             }
         }
     }
 
     // crowd: `count` NPCs walking in place in a grid in view; the passes' GPU ms over the last
     // 100 of 150 frames, the memory.
-    fn run_crowd { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut h: heap::Heap, rig: Rig, pal: []mut math::Mat4, ground: render::Instance, count: u32 } -> ! {
-        let f = try load_figure{ &fs, &r, &h, rig, name = "npc_villager.glb", upload = Upload::skinned, palette = pal[..0] }
-        defer anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = &h, binding = f.binding }
+    fn run_crowd { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut heap: heap::Heap, rig: Rig, pal: []mut math::Mat4, ground: render::Instance, count: u32 } -> ! {
+        let f = try load_figure{ &fs, &r, &heap, rig, name = "npc_villager.glb", upload = Upload::skinned, palette = pal[..0] }
+        defer anim::free_binding(heap::Heap){ realloc = heap::alloc, &heap, binding = f.binding }
         let n = @as(usize, @min(count, 128))
         let side = @as(usize, libm::ceilf{ x = libm::sqrtf{ x = @as(f32, n) } })
-        let insts = try alloc::make(render::Instance, heap::Heap){ realloc = heap::alloc, heap = &h, count = n + 1 }
-        defer _ = alloc::resize(render::Instance, heap::Heap){ realloc = heap::alloc, heap = &h, mem = insts, count = 0 }
+        let insts = try alloc::make(render::Instance, heap::Heap){ realloc = heap::alloc, &heap, count = n + 1 }
+        defer _ = alloc::resize(render::Instance, heap::Heap){ realloc = heap::alloc, &heap, mem = insts, count = 0 }
         let spacing: f32 = 1.3
         let span = @as(f32, side) * spacing
         let eye = Eye{ pos = at{ x = 30.0 + span * 0.5 + span * 0.9 + 3.0, y = 30.0 + span * 0.5, z = 1.0 + span * 0.45 }, yaw = PI * 0.5, pitch = -0.4 }
@@ -548,32 +548,32 @@ namespace skin_scene {
     }
 
     // row: the four NPCs mid-stride, settled; its sun_shadow view.
-    fn run_row { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut h: heap::Heap, rig: Rig, pal: []mut math::Mat4, ground: render::Instance, shot: []u8 } -> ! {
+    fn run_row { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut heap: heap::Heap, rig: Rig, pal: []mut math::Mat4, ground: render::Instance, shot: []u8 } -> ! {
         let names: [4][]u8 = ["npc_villager.glb", "npc_trader.glb", "npc_guard.glb", "npc_mara.glb"]
         let mut insts: [5]render::Instance
         insts[0] = ground
         let mut used: usize = 0
         let mut figs: [4]Figure
         for name at i in names {
-            figs[i] = try load_figure{ &fs, &r, &h, rig, name, upload = Upload::skinned, palette = pal[..0] }
+            figs[i] = try load_figure{ &fs, &r, &heap, rig, name, upload = Upload::skinned, palette = pal[..0] }
             let j = try pose_figure{ rig, f = figs[i], time = 0.15 + 0.2 * @as(f32, i), shift = false, out = pal, first = used }
             insts[i + 1] = skinned{ inst = place{ mesh = figs[i].mesh, pos = at{ x = 30.0, y = 28.5 + 1.0 * @as(f32, i), z = 0.0 }, yaw = 0.0, id = 10 + @as(u64, i) }, first = used, count = j }
             used = used + j
             io::print_fmt{ &io, text = @fmt("render_demo: skin row: {} {} triangles, {} joints\n", name, figs[i].triangles, figs[i].joints) }
         }
-        defer for x in figs { anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = &h, binding = x.binding } }
+        defer for x in figs { anim::free_binding(heap::Heap){ realloc = heap::alloc, &heap, binding = x.binding } }
         let eye = Eye{ pos = at{ x = 34.6, y = 30.0, z = 1.35 }, yaw = PI * 0.5, pitch = -0.12 }
         let frame = make_frame{ eye, time = 0.0, instances = insts[..], palettes = pal[..used] }
-        try take_settled{ &io, &fs, &r, &h, frame, shot, suffix = ".png" }
+        try take_settled{ &io, &fs, &r, &heap, frame, shot, suffix = ".png" }
         render::set_debug_view{ &r, view = render::DebugView::sun_shadow }
         for _ in 0..3 { try render::draw_frame{ &r, frame } }
-        try save{ &io, &fs, &r, &h, shot, suffix = "_sun.png" }
+        try save{ &io, &fs, &r, &heap, shot, suffix = "_sun.png" }
         render::set_debug_view{ &r, view = render::DebugView::none }
     }
 
     // churn: figures queued, drawn and freed (a new one every 20 frames, at most 4 live), then
     // all freed; the memory back to the baseline taken before the first.
-    fn run_churn { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut h: heap::Heap, rig: Rig, pal: []mut math::Mat4, ground: render::Instance } -> ! {
+    fn run_churn { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut heap: heap::Heap, rig: Rig, pal: []mut math::Mat4, ground: render::Instance } -> ! {
         let names: [4][]u8 = ["npc_villager.glb", "npc_trader.glb", "npc_guard.glb", "npc_mara.glb"]
         let eye = Eye{ pos = at{ x = 36.0, y = 30.0, z = 1.6 }, yaw = PI * 0.5, pitch = -0.1 }
         let none: [1]render::Instance = [ground]
@@ -590,9 +590,9 @@ namespace skin_scene {
                 let slot = next % 4
                 if live[slot] is some{ value = old } {
                     try render::free_mesh{ &r, id = old.mesh }
-                    anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = &h, binding = old.binding }
+                    anim::free_binding(heap::Heap){ realloc = heap::alloc, &heap, binding = old.binding }
                 }
-                live[slot] = try load_figure{ &fs, &r, &h, rig, name = names[next % 4], upload = Upload::queued, palette = pal[..0] }
+                live[slot] = try load_figure{ &fs, &r, &heap, rig, name = names[next % 4], upload = Upload::queued, palette = pal[..0] }
                 next = next + 1
             }
             insts[0] = ground
@@ -612,7 +612,7 @@ namespace skin_scene {
         for x in live {
             let fig = x ifnull { continue }
             try render::free_mesh{ &r, id = fig.mesh }
-            anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = &h, binding = fig.binding }
+            anim::free_binding(heap::Heap){ realloc = heap::alloc, &heap, binding = fig.binding }
         }
         for _ in 0..4 { try render::draw_frame{ &r, frame = make_frame{ eye, time = 4.0, instances = none[..], palettes = pal[..0] } } }
         let after = render::read_memory{ r }

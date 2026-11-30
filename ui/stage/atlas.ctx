@@ -60,7 +60,7 @@ namespace ui_stage {
         let mut i = out.packer.held_count
         while i > 0 {
             i = i - 1
-            let held = out.packer.held[@as(usize, i)]
+            let held = out.packer.held[i]
             if out.packer.frame - held.frame < QUARANTINE_FRAMES { continue }
             remove_held{ &out, index = i }
             clear_texels{ &out, x = held.x, y = held.y, w = held.w, h = held.h }
@@ -80,8 +80,8 @@ namespace ui_stage {
 
     // Room to take again. When the list is full the room is lost until the atlas is next emptied.
     fn keep_freed { mut out: Staged, space: Space } {
-        if @as(usize, out.packer.freed_count) >= out.packer.freed.len { return }
-        out.packer.freed[@as(usize, out.packer.freed_count)] = space
+        if out.packer.freed_count >= out.packer.freed.len { return }
+        out.packer.freed[out.packer.freed_count] = space
         out.packer.freed_count = out.packer.freed_count + 1
     }
 
@@ -113,7 +113,7 @@ namespace ui_stage {
     fn clear_texels { mut out: Staged, x: u32, y: u32, w: u32, h: u32 } {
         let width = @as(usize, out.atlas.width)
         let mut row: usize = 0
-        while row < @as(usize, h) {
+        while row < h {
             let start = (@as(usize, y) + row) * width + @as(usize, x)
             slice::fill(u8){ s = out.atlas.pixels[start..start + @as(usize, w)], v = 0 }
             row = row + 1
@@ -159,7 +159,7 @@ namespace ui_stage {
         let mut best_area: u64 = 18446744073709551615
         let mut i: u32 = 0
         while i < out.packer.freed_count {
-            let s = out.packer.freed[@as(usize, i)]
+            let s = out.packer.freed[i]
             let area = @as(u64, s.w) * @as(u64, s.h)
             if s.w >= pw and s.h >= ph and area < best_area {
                 best = i
@@ -168,7 +168,7 @@ namespace ui_stage {
             i = i + 1
         }
         if best == NONE { return null }
-        let s = out.packer.freed[@as(usize, best)]
+        let s = out.packer.freed[best]
         remove_freed{ &out, index = best }
         keep_leftover{ &out, space = Space{ x = s.x + pw, y = s.y, w = s.w - pw, h = ph } }
         keep_leftover{ &out, space = Space{ x = s.x, y = s.y + ph, w = s.w, h = s.h - ph } }
@@ -192,7 +192,7 @@ namespace ui_stage {
                 i = i + 1
                 continue
             }
-            let x = out.packer.nodes[@as(usize, i)].x
+            let x = out.packer.nodes[i].x
             if y + ph <= out.atlas.height and (y < best_y or (y == best_y and x < best_x)) {
                 best = i
                 best_y = y
@@ -208,14 +208,14 @@ namespace ui_stage {
     // The height a `width` wide rectangle would rest at if its left edge were at segment `index`, or
     // null when it would stick out of the atlas.
     fn find_fit { packer: Packer, index: u32, width: u32, atlas_width: u32, atlas_height: u32 } -> ?u32 {
-        let x = packer.nodes[@as(usize, index)].x
+        let x = packer.nodes[index].x
         if x + width > atlas_width { return null }
         let mut remaining = width
         let mut i = index
-        let mut y = packer.nodes[@as(usize, i)].y
+        let mut y = packer.nodes[i].y
         while remaining > 0 {
             if i >= packer.node_count { return null }
-            let node = packer.nodes[@as(usize, i)]
+            let node = packer.nodes[i]
             if node.y > y { y = node.y }
             if y + 1 > atlas_height { return null }
             remaining = if node.w >= remaining { 0 } else { remaining - node.w }
@@ -238,7 +238,7 @@ namespace ui_stage {
         out.packer.node_count = out.packer.node_count + 1
 
         let mut i = at + 1
-        while i < @as(usize, out.packer.node_count) {
+        while i < out.packer.node_count {
             let prev = out.packer.nodes[i - 1]
             let mut node = out.packer.nodes[i]
             if node.x >= prev.x + prev.w { break }
@@ -254,7 +254,7 @@ namespace ui_stage {
         }
 
         i = 0
-        while i + 1 < @as(usize, out.packer.node_count) {
+        while i + 1 < out.packer.node_count {
             let cur = out.packer.nodes[i]
             let next = out.packer.nodes[i + 1]
             if cur.y == next.y {
@@ -297,8 +297,8 @@ namespace ui_stage {
     // atlas is next emptied.
     fn release_room { mut out: Staged, x: u32, y: u32, w: u32, h: u32 } {
         if w == 0 or h == 0 { return }
-        if @as(usize, out.packer.held_count) >= out.packer.held.len { return }
-        out.packer.held[@as(usize, out.packer.held_count)] = Held{ x, y, w, h, frame = out.packer.frame }
+        if out.packer.held_count >= out.packer.held.len { return }
+        out.packer.held[out.packer.held_count] = Held{ x, y, w, h, frame = out.packer.frame }
         out.packer.held_count = out.packer.held_count + 1
     }
 
@@ -377,14 +377,14 @@ namespace ui_stage {
     // has nothing in the atlas.
     fn release_font { mut out: Staged, font: ui::FontDef } {
         if font.kind is bitmap{ pixels } {
-            if pixels.len > 0 { release_owner{ &out, owner = @as(u64, @addr(pixels.ptr)), outline = false } }
+            if pixels.len > 0 { release_owner{ &out, owner = @addr(pixels.ptr), outline = false } }
         }
     }
 
     // Releases the glyphs of one sized face of an outline font (the `face` a provider's `Shaped`
     // names), the same way.
     fn release_face { mut out: Staged, face: u32 } {
-        release_owner{ &out, owner = @as(u64, face), outline = true }
+        release_owner{ &out, owner = face, outline = true }
     }
 
     // The glyph of a glyph table whose picture is `pixels` (`pitch` texels a row, top row first) and
@@ -405,7 +405,7 @@ namespace ui_stage {
             out.dropped = out.dropped + 1
             return null
         }
-        copy_bitmap{ &out, src = pixels, pitch = @as(usize, pitch), sx = @as(usize, x0), sy = @as(usize, y0), x = room.x, y = room.y, w, h }
+        copy_bitmap{ &out, src = pixels, pitch = pitch, sx = x0, sy = y0, x = room.x, y = room.y, w, h }
         let entry = Cached{ owner, glyph, x = room.x, y = room.y, w, h, left = 0, top = 0, state = SLOT_USED, outline = false, .. }
         keep_glyph{ &out, entry }
         return entry
@@ -427,7 +427,7 @@ namespace ui_stage {
         let mut bitmap = ui::GlyphBitmap{ pixels = out.raster, width = 0, height = 0, left = 0, top = 0, .. }
         if not provider.rasterize{ state = provider.state, face, glyph, out = &bitmap } { return null }
         let size = @as(u64, bitmap.width) * @as(u64, bitmap.height)
-        if size > @as(u64, out.raster.len) { return null }
+        if size > out.raster.len { return null }
         let mut entry = Cached{ owner, glyph = key, x = 0, y = 0, w = 0, h = 0, left = bitmap.left, top = bitmap.top, state = SLOT_USED, outline = true,
             field = bitmap.field, spread = if bitmap.field > 0 and bitmap.spread > 0.0 { bitmap.spread } else { 0.0 } }
         if entry.spread == 0.0 { entry.field = 0 }
@@ -436,7 +436,7 @@ namespace ui_stage {
                 out.dropped = out.dropped + 1
                 return null
             }
-            copy_bitmap{ &out, src = out.raster, pitch = @as(usize, bitmap.width), sx = 0, sy = 0, x = room.x, y = room.y, w = bitmap.width, h = bitmap.height }
+            copy_bitmap{ &out, src = out.raster, pitch = bitmap.width, sx = 0, sy = 0, x = room.x, y = room.y, w = bitmap.width, h = bitmap.height }
             entry.x = room.x
             entry.y = room.y
             entry.w = bitmap.width

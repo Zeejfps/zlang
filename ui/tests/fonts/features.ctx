@@ -229,7 +229,7 @@ fn makes_one_style_a_face_and_features_and_releases_it_with_the_face { mut t: Te
         if find_handle{ &lib, face, features = alternate[..] } != 0 { made = made + 1 }
     }
     // the table holds MAX_STYLES styles and refuses the one past it, counted
-    @expect(&t, made == @as(u32, ui_fonts::MAX_STYLES - 3) and lib.stats.styles_refused == refused + 5)
+    @expect(&t, made == ui_fonts::MAX_STYLES - 3 and lib.stats.styles_refused == refused + 5)
     let mut out: [16]ui::Shaped
     // a style shapes while its face is alive
     @expect(&t, shape_handle{ provider, handle = a, pixels = 16, text = "2026", out = out[..] }.len == 4)

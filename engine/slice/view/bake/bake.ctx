@@ -90,7 +90,7 @@ namespace view {
             let first = @as(u32, m.indices.len)
             for part at pi in model.parts {
                 if roles[pi] != role { continue }
-                if only is some{ value = o } { if o != @as(u32, pi) { continue } }
+                if only is some{ value = o } { if o != pi { continue } }
                 let mesh_index = part.mesh ifnull { continue }
                 let normal_m = math::mat3::normal_matrix{ m = part.transform }
                 for p in model.meshes[mesh_index].primitives {
@@ -337,7 +337,7 @@ namespace view {
         let sections = try alloc::make(render::MeshSection, heap::Heap){ realloc = heap::alloc, heap, count = ns }
         for i in 0..ns {
             let k = get_u32{ bytes, at = at + 8 }
-            let material = if k == BAKED_DEFAULT or @as(usize, k) >= materials.len { render::DEFAULT_MATERIAL } else { materials[k] }
+            let material = if k == BAKED_DEFAULT or k >= materials.len { render::DEFAULT_MATERIAL } else { materials[k] }
             sections[i] = render::MeshSection{ first_index = get_u32{ bytes, at }, index_count = get_u32{ bytes, at = at + 4 }, material }
             at = at + 12
         }
@@ -428,7 +428,7 @@ namespace view {
             put_f32{ out, at = at + 36, v = m.emissive_strength }
             put_u32{ out, at = at + 40, v = match m.alpha_mode { opaque => 0, mask => 1, blend => 2 } }
             put_f32{ out, at = at + 44, v = m.alpha_cutoff }
-            put_u32{ out, at = at + 48, v = if m.double_sided { 1 } else { 0 } }
+            put_u32{ out, at = at + 48, v = @as(_, m.double_sided) }
             put_u32{ out, at = at + 52, v = @as(u32, m.name.len) }
             put_u32{ out, at = at + 56, v = 0 }
             at = at + MATERIAL_WORDS * 4
@@ -438,11 +438,11 @@ namespace view {
         put_f32{ out, at, v = pivot.x }
         put_f32{ out, at = at + 4, v = pivot.y }
         put_f32{ out, at = at + 8, v = pivot.z }
-        put_u32{ out, at = at + 12, v = if has_face { 1 } else { 0 } }
+        put_u32{ out, at = at + 12, v = @as(_, has_face) }
         put_f32{ out, at = at + 16, v = socket.x }
         put_f32{ out, at = at + 20, v = socket.y }
         put_f32{ out, at = at + 24, v = socket.z }
-        put_u32{ out, at = at + 28, v = if has_socket { 1 } else { 0 } }
+        put_u32{ out, at = at + 28, v = @as(_, has_socket) }
         put_f32{ out, at = at + 32, v = extent }
         put_u32{ out, at = at + 36, v = @as(u32, glows.len) }
         at = at + 40
@@ -535,7 +535,7 @@ namespace view {
         at = at + 8
         v.level_count = get_u32{ bytes, at }
         at = at + 4
-        if v.level_count == 0 or @as(usize, v.level_count) > MOST_LEVELS { return bad_vmod{ why = "a level count past 1 to 4" } }
+        if v.level_count == 0 or v.level_count > MOST_LEVELS { return bad_vmod{ why = "a level count past 1 to 4" } }
         for k in 0..MOST_LEVELS {
             v.levels[k] = VmodPart{ offset = get_u32{ bytes, at }, bytes = get_u32{ bytes, at = at + 4 }, triangles = get_u32{ bytes, at = at + 8 }, .. }
             at = at + 12

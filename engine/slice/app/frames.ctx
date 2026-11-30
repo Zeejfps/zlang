@@ -25,12 +25,12 @@ namespace app {
     // A place in meters from an origin, in f64: for measuring, never data.
     struct Meters { x: f64, y: f64, z: f64 }
 
-    fn measure_meters { p: world::Pos, from: world::Pos } -> Meters {
+    fn measure_meters { pos: world::Pos, from: world::Pos } -> Meters {
         let cell = @as(f64, world::CELL_SIZE)
         return Meters{
-            x = @as(f64, p.cx - from.cx) * cell + (@as(f64, p.x) - @as(f64, from.x)),
-            y = @as(f64, p.cy - from.cy) * cell + (@as(f64, p.y) - @as(f64, from.y)),
-            z = @as(f64, p.z) - @as(f64, from.z),
+            x = @as(f64, pos.cx - from.cx) * cell + (@as(f64, pos.x) - @as(f64, from.x)),
+            y = @as(f64, pos.cy - from.cy) * cell + (@as(f64, pos.y) - @as(f64, from.y)),
+            z = @as(f64, pos.z) - @as(f64, from.z),
         }
     }
 
@@ -56,7 +56,7 @@ namespace app {
         let t = math::clamp{ x = alpha, lo = 0.0, hi = 1.0 }
         let eye = try view::find_view{ world, alpha = t, look }
         return Shown{
-            cam = measure_meters{ p = eye.pos, from = origin }, yaw = eye.yaw, pitch = eye.pitch,
+            cam = measure_meters{ eye.pos, from = origin }, yaw = eye.yaw, pitch = eye.pitch,
             fixed = find_seen{ world, land, id = track[0], alpha = t, eye, origin, size },
             moving = find_seen{ world, land, id = track[1], alpha = t, eye, origin, size },
         }
@@ -68,7 +68,7 @@ namespace app {
         let pos = view::blend_pos{ a = drawn.prev_pos, b = drawn.pos, t = alpha }
         let d = world::delta_pos{ a = pos, b = eye.pos }
         let v = math::quat::rotate{ q = math::quat::conjugate{ q = eye.rot }, v = d }
-        let mut s = Seen{ at = measure_meters{ p = pos, from = origin }, eye = v, sx = 0.0, sy = 0.0, on_screen = false }
+        let mut s = Seen{ at = measure_meters{ pos, from = origin }, eye = v, sx = 0.0, sy = 0.0, on_screen = false }
         if v.y > 0.01 {
             let half = libm::tanf{ x = 0.5 * view::FOV_Y }
             let w = @as(f32, size.width)
