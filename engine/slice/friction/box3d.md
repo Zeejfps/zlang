@@ -58,5 +58,5 @@ Entries: **Area** · what happened · fix or workaround · suggested real fix.
 ## 10. No non-ASCII in string literals
 - **Area:** ctxlang.
 - **What happened:** an error message `"heights must be 257 × 257"` is a compile error ("non-ASCII character '×' in literal; use a \x escape"), while comments take UTF-8.
-- **Fix:** wrote `x`.
+- **Fix:** wrote `x`. **Fixed** in ctxlang (UTF-8 string literals): a literal holds any UTF-8 text, `"257 × 257"` included, and `\u{...}` writes a character by code point; only invisible characters are refused.
 - **Suggested real fix:** allow UTF-8 in literals of type `[]u8`/`strlit` (they are bytes either way), or say so in quickref's Printing and text.

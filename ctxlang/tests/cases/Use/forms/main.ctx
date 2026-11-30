@@ -6,7 +6,7 @@ use std::io
 use std::math::sqrtf
 use std::alloc::out_of_memory
 use std::math as libm
-use std::{Mem, mem as pages}
+use std::{Mem, mem as pages, utf8}
 use geo::Width
 
 fn fails { n: i32 } -> !i32 {
@@ -21,6 +21,6 @@ fn main { mut io: Io, mut mem: Mem } {
     io::println_bool{ &io, n = pages::PAGE >= 4096 }
     match fails{ n = -1 } {
         ok => {}
-        out_of_memory => { io::println{ &io, s = "out of memory" } }
+        out_of_memory => { io::println{ &io, s = utf8::from_literal{ "out of memory" } } }
     }
 }

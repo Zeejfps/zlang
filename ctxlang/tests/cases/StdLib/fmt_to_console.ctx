@@ -5,7 +5,7 @@ use std::{Io, io, utf8}
 
 fn main { mut io: Io } {
     let n: u8 = 7
-    let s: utf8::String = "caf\xc3\xa9"
+    let s: utf8::String = utf8::from_literal{ "café" }
     let mut buf: [3]u8 = ['a', 'b', 'c']
     let m: []mut u8 = buf[..]
     _ = @fmt(&io, "{} {} {} {} {} {} {} {}\n", n, -5, true, 1.5, s, m, @as(f32, 0.1), @as(usize, 9))

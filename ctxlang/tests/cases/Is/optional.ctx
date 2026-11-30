@@ -1,12 +1,12 @@
 
-use std::{Io, io}
+use std::{Io, io, utf8}
 
 fn has(T) { x: ?T } -> bool { return x is some }
 fn main { mut io: Io } {
     let a: ?i32 = 5
     let b: ?i32 = null
     if a is some{ value } { io::println_i64{ &io, n = value } }
-    if b is some{ value = v } { io::println_i64{ &io, n = v } } else { io::println{ &io, s = "null" } }
+    if b is some{ value = v } { io::println_i64{ &io, n = v } } else { io::println{ &io, s = utf8::from_literal{ "null" } } }
     io::println_bool{ &io, n = b is null }
     io::println_bool{ &io, n = has{ x = a } }
 }

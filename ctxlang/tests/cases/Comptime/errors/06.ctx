@@ -1,0 +1,6 @@
+#comptime
+fn double { n: u64 } -> u64 { return n * 2 }
+fn main {} {
+    let f = double  //~ error at 13: double is #comptime, so it is only called, and every call is computed while compiling: as a value it could be called when the program runs
+    let g = double{ _ }  //~ error at 19: double is #comptime, so it is only called, and every call is computed while compiling: a bind would call it when the program runs
+}

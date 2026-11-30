@@ -1,0 +1,6 @@
+#comptime
+fn double { n: u64 } -> u64 { return n * 2 }
+fn main {} {
+    let k: u64 = 1
+    _ = double{ n = if true { 2 } else { k } }  //~ error at 42: double is #comptime, so its fields are known while compiling; `k` is a local
+}

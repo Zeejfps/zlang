@@ -2,7 +2,7 @@
 // settings, its `..` leaves the rest zero, no task, and the handle is then used as one declared
 // without a value is: a task is started into it, waited for, or ended by its scope.
 
-use std::{Io, Threads, io, task}
+use std::{Io, Threads, io, task, utf8}
 
 namespace jobs {
     enum Mode: u8 { once, twice }
@@ -54,7 +54,7 @@ fn main { mut io: Io, mut threads: Threads } {
     let mut g = task::Group{ .. }
     task::start_in{ &threads, group = &g, run = fails{ n = 1, _ } }
     task::start_in{ &threads, group = &g, run = fails{ n = 2, _ } }
-    task::wait_all{ &threads, group = &g } iferr { io::println{ &io, s = "failed" } }
+    task::wait_all{ &threads, group = &g } iferr { io::println{ &io, s = utf8::from_literal{ "failed" } } }
 }
 //# stdout:
 //| 44

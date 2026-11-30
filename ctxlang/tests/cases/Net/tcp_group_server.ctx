@@ -18,7 +18,7 @@
 //| handlers that served: 51
 //| clients whose connection ended: 50
 
-use std::{Io, Mem, Net, Threads, io, mem, mutex, net, task, thread}
+use std::{Io, Mem, Net, Threads, io, mem, mutex, net, task, thread, utf8}
 
 const CLIENTS: usize = 50
 
@@ -134,7 +134,7 @@ fn ask_again { mut net: Net, socket: net::Socket } -> !bool {
 }
 
 fn main { mut io: Io, mut net: Net, mut mem: Mem, mut threads: Threads } -> i32 {
-    let listener = net::listen{ &net, address = "127.0.0.1:0", backlog = 0 } iferr { return 1 }
+    let listener = net::listen{ &net, address = net::from_literal{ "127.0.0.1:0" }, backlog = 0 } iferr { return 1 }
     defer net::close_listener{ &net, listener }
     let at = net::listener_address{ &net, listener } iferr { return 1 }
     let mut server = Server{ lock = mutex::make{}, free = null, served = 0, ended = 0, failed = 0, resets = 0 }
@@ -149,7 +149,7 @@ fn main { mut io: Io, mut net: Net, mut mem: Mem, mut threads: Threads } -> i32 
         i = i + 1
     }
     task::wait_all{ &threads, group = &clients } iferr { return 4 }
-    io::println{ &io, s = "50 clients echoed" }
+    io::println{ &io, s = utf8::from_literal{ "50 clients echoed" } }
 
     // Every handler has echoed; wait until each has noted it.
     while @atomic_load(&server.served) < @trunc(u32, CLIENTS) { thread::sleep{ &threads, nanoseconds = 1000000 } }
@@ -175,11 +175,11 @@ fn main { mut io: Io, mut net: Net, mut mem: Mem, mut threads: Threads } -> i32 
 
     // Stop the server.
     match task::cancel{ &threads, task = &accepting } {
-        ok => { io::println{ &io, s = "server: ended" } }
+        ok => { io::println{ &io, s = utf8::from_literal{ "server: ended" } } }
         err{ error } => {
             match error {
-                task::cancelled => { io::println{ &io, s = "server: cancelled" } }
-                else => { io::println{ &io, s = "server: failed" } }
+                task::cancelled => { io::println{ &io, s = utf8::from_literal{ "server: cancelled" } } }
+                else => { io::println{ &io, s = utf8::from_literal{ "server: failed" } } }
             }
         }
     }

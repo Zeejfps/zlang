@@ -17,7 +17,7 @@ fn main { mut io: Io } {
     show{ &io, text = "ht_tp://h" }
     show{ &io, text = "http://h h/" }
     show{ &io, text = "http://h/a b" }
-    show{ &io, text = "http://h/a\xc3\xa9" }    // not ASCII
+    show{ &io, text = "http://h/aé" }    // not ASCII
     show{ &io, text = "http://h/a%" }           // broken escapes
     show{ &io, text = "http://h/a%4" }
     show{ &io, text = "http://h/a%4g" }

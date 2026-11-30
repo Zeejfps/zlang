@@ -18,7 +18,9 @@ fn main { mut io: Io } {
     io::println{ &io, s = utf8::of{ chars = text } }
     io::println{ &io, s = utf8::of{ chars = c::bytes{ s = VS } } }
     let empty: []u8 = \\
-    let s: utf8::String = \\a "quoted" word
+    let s: utf8::String = utf8::from_literal{
+        \\a "quoted" word
+    }
     _ = @fmt(&io, "{} {}\n", empty.len, s)
 }
 

@@ -1,0 +1,4 @@
+#comptime  //~ error at 1: `comptime` applies only to a fn with a body, not an extern fn
+#pure
+extern fn f { n: i32 } -> i32
+fn main {} {}

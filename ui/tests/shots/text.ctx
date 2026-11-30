@@ -137,14 +137,14 @@ fn build_text_list { mut list: ui::DrawList, mut cache: ui::text::Cache, provide
     let mut y = scale_text_length{ s, length = 10.0 }
     y = add_text_line{ &list, &cache, provider, font = latin, s, size = 11.0, x, y, text = "11 px: The quick brown fox jumps over the lazy dog. 0123456789 (sharp?)" }
     y = add_text_line{ &list, &cache, provider, font = latin, s, size = 13.0, x, y, text = "13 px: Sphinx of black quartz, judge my vow! @#$%&*[]{}" }
-    y = add_text_line{ &list, &cache, provider, font = latin, s, size = 16.0, x, y, text = "16 px: Settings  Open\xE2\x80\xA6  Save as  Cancel  \xC3\x84\xC3\xB6\xC3\xBC \xC3\xA9t\xC3\xA9 \xE2\x80\x94 \xE2\x82\xAC12.50" }
+    y = add_text_line{ &list, &cache, provider, font = latin, s, size = 16.0, x, y, text = "16 px: Settings  Open…  Save as  Cancel  Äöü été — €12.50" }
     y = add_text_line{ &list, &cache, provider, font = latin, s, size = 24.0, x, y, text = "24 px: Kerning AV Wa To Ty LT P. office" }
-    y = add_text_line{ &list, &cache, provider, font = latin, s, size = 40.0, x, y, text = "AVAWAY Tj gjpqy \xC3\x85\xC3\x84" }
+    y = add_text_line{ &list, &cache, provider, font = latin, s, size = 40.0, x, y, text = "AVAWAY Tj gjpqy ÅÄ" }
     if faces.has_cjk {
         y = add_text_line{ &list, &cache, provider, font = latin, s, size = 24.0, x, y,
-            text = "Mixed: Hello \xE4\xB8\x96\xE7\x95\x8C, \xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E and \xE4\xB8\xAD\xE6\x96\x87 text" }
+            text = "Mixed: Hello 世界, 日本語 and 中文 text" }
         y = add_text_line{ &list, &cache, provider, font = latin, s, size = 16.0, x, y,
-            text = "16 px: \xE8\xAE\xBE\xE7\xBD\xAE Settings \xE3\x83\x95\xE3\x82\xA1\xE3\x82\xA4\xE3\x83\xAB File \xE7\xBC\x96\xE8\xBE\x91 Edit" }
+            text = "16 px: 设置 Settings ファイル File 编辑 Edit" }
     }
     if faces.has_italic {
         y = add_text_line{ &list, &cache, provider, font = ui::Font{ index = 1 }, s, size = 32.0, x, y, text = "Italic: fjord ff Wf /// jag" }

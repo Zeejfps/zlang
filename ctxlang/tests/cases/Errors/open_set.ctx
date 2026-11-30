@@ -1,7 +1,7 @@
 // `error(a, b, ..)` is open (spec §8, Errors, rule 15): it may gain errors, so a match on
 // it, or on a set it joined, needs `else` or `err` even when it lists every one.
 
-use std::{Io, io}
+use std::{Io, io, utf8}
 
 namespace store {
     error missing
@@ -18,13 +18,13 @@ namespace store {
 fn main { mut io: Io } {
     match store::get{ n = 0 } {
         ok{ value } => { io::println_u64{ &io, n = value } }
-        store::missing => { io::println{ &io, s = "missing" } }
-        store::locked => { io::println{ &io, s = "locked" } }
-        else => { io::println{ &io, s = "other" } }
+        store::missing => { io::println{ &io, s = utf8::from_literal{ "missing" } } }
+        store::locked => { io::println{ &io, s = utf8::from_literal{ "locked" } } }
+        else => { io::println{ &io, s = utf8::from_literal{ "other" } } }
     }
     match store::twice{ n = 1 } {
         ok{ value } => {}
-        store::locked => { io::println{ &io, s = "locked" } }
+        store::locked => { io::println{ &io, s = utf8::from_literal{ "locked" } } }
         err{ error } => {}
     }
     io::println_u64{ &io, n = store::wider{ n = 4 } iferr 0 }

@@ -51,7 +51,7 @@ struct Options {
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } -> i32 {
     let opts = parse_args{ &io, args } ifnull { return 2 }
     let pages = mem::pages{ &mem, size = 268435456 } ifnull {
-        io::eprintln{ &io, s = "sndplay: out of memory" }
+        io::eprintln{ &io, s = utf8::from_literal{ "sndplay: out of memory" } }
         return 1
     }
     let mut heap = arena::new{ buf = pages }
@@ -355,7 +355,7 @@ fn number { a: []u8 } -> ?f64 {
 }
 
 fn usage { mut io: Io } -> ?Options {
-    io::eprintln{ &io, s = "usage: sndplay FILE [--wav OUT | --mixed OUT] [--rate HZ] [--volume V] [--pan P] [--pitch P] [--loop] [--orbit R] [--seconds S] [--latency MS] [--feed] [--voices N] [--game DIR]" }
+    io::eprintln{ &io, s = utf8::from_literal{ "usage: sndplay FILE [--wav OUT | --mixed OUT] [--rate HZ] [--volume V] [--pan P] [--pitch P] [--loop] [--orbit R] [--seconds S] [--latency MS] [--feed] [--voices N] [--game DIR]" } }
     return null
 }
 

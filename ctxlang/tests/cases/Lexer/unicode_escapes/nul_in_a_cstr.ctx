@@ -1,0 +1,7 @@
+// A `\u{0}` is an error in a cstr, as `\0` is (§11, Literals, rules 6 and 11).
+use std::c
+
+fn main {} {
+    _ = c::len{ s = "ab\u{0}" }  //~ error at 21: a cstr can't hold a NUL, and this literal has one at byte 2: C would end the string there
+    let ok: []u8 = "ab\u{0}"
+}

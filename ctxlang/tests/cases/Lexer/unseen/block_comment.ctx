@@ -1,0 +1,3 @@
+/* one
+   two ‮ three */  //~ error at 8: comment holds U+202E, a character that can't be seen or that looks like a space: remove it
+fn main {} {}

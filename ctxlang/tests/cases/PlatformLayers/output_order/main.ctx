@@ -1,11 +1,11 @@
 
-use std::{Io, io}
+use std::{Io, io, utf8}
 
 fn main { mut io: Io } {
-    io::print{ &io, s = "1" }
-    io::eprint{ &io, s = "2" }
-    io::print{ &io, s = "3" }
-    io::eprint{ &io, s = "4" }
-    io::print{ &io, s = "5" }
+    io::print{ &io, s = utf8::from_literal{ "1" } }
+    io::eprint{ &io, s = utf8::from_literal{ "2" } }
+    io::print{ &io, s = utf8::from_literal{ "3" } }
+    io::eprint{ &io, s = utf8::from_literal{ "4" } }
+    io::print{ &io, s = utf8::from_literal{ "5" } }
     @panic("6")
 }

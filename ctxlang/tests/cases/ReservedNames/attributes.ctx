@@ -1,0 +1,12 @@
+// No struct takes the name of an attribute the compiler declares (§10, Name lookup, rule 9; §18,
+// Attributes, rule 4). This was `struct convert` beside `#convert`; the attribute that replaced
+// it is reserved the same way, and `#comptime` stays the compiler's.
+
+namespace mine {
+    struct comptime { why: []u8 }  //~ error at 12: struct comptime: comptime is the compiler's attribute, so a struct can't take its name; rename it
+    struct test {}  //~ error at 12: struct test: test is the compiler's attribute, so a struct can't take its name; rename it
+    struct write {}  //~ error at 12: struct write: write is the compiler's attribute, so a struct can't take its name; rename it
+    #comptime
+    fn three {} -> i32 { return 3 }
+}
+fn main {} { _ = mine::three{} }

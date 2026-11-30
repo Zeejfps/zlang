@@ -17,9 +17,9 @@ namespace tool {
     error usage{ why: []u8 }
 
     fn print_usage { mut io: Io } {
-        io::println{ &io, s = "usage: texture_tool build [--out DIR] [--png] [--zstd] [--force]" }
-        io::println{ &io, s = "       texture_tool convert IN.png OUT.ktx2 --format bc7|bc7_srgb|bc5|bc4 [--mips] [--normal] [--zstd]" }
-        io::println{ &io, s = "       texture_tool pattern OUT.png" }
+        io::println{ &io, s = utf8::from_literal{ "usage: texture_tool build [--out DIR] [--png] [--zstd] [--force]" } }
+        io::println{ &io, s = utf8::from_literal{ "       texture_tool convert IN.png OUT.ktx2 --format bc7|bc7_srgb|bc5|bc4 [--mips] [--normal] [--zstd]" } }
+        io::println{ &io, s = utf8::from_literal{ "       texture_tool pattern OUT.png" } }
     }
 
     fn format_hex { key: u64, out: []mut u8 } -> []u8 {

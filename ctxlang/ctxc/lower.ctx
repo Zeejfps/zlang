@@ -54,7 +54,7 @@ namespace lower {
         ret:       Id,
         slots:     map::Map(u32, u32, Heap),       // by the checker's Var
         locals:    list::List(ir::Local, Heap),
-        failed:    bool,                           // a const or converted literal it met has no value, and said why
+        failed:    bool,                           // a const or `#comptime` call it met has no value, and said why
         // Each `ifoverflow` being lowered, by its key: its trap (ir::NO_TRAP), which the
         // operations it covers (check's traps) leave for. Trap ids are unique in the program.
         trap_ids:  map::Map(u64, u32, Heap),
@@ -68,7 +68,16 @@ namespace lower {
         // are among them (reach_links).
         links:     list::List(ir::Link, Heap),
         linked:    list::List(u32, Heap),
+        // The `#comptime` call a program of its own computes (alone_call), by its key, which is
+        // a call there where every other such call is its value (braced); NO_KEY otherwise.
+        computing: u64,
+        call:      ?syntax::Expr,
     }
+
+    const NO_KEY: u64 = 18446744073709551615
+
+    // The instance of the main of a `#comptime` call's program (alone_call, computing).
+    const COMPUTED: u32 = 0xFFFFFFF9
 
     fn program { mut c: check::Checker } -> ir::Program {
         let mut l = lowering{ &c }
@@ -98,21 +107,54 @@ namespace lower {
             }
         }
         let p = finish{ &l, main, start, panic, stack_limit = limit, adapters = true, exports = list::items{ list = exports } }
-        if l.failed { @panic("lower: a const or literal without a value") }
+        if l.failed { @panic("lower: a const or `#comptime` call without a value") }
         return p
     }
 
     // Const d's initializer, or fn d, as a program of its own, for the interpreter (comptime.ctx):
-    // its main is a function without context that returns the const's value, or fn d, a literal
-    // conversion, and the rest is what that reaches. It has its own Lower, so the program's IR
-    // doesn't change. Null if a const or converted literal it needs has no value; why is
-    // reported.
+    // its main is a function without context that returns the const's value, or fn d, a
+    // `#comptime` fn called on literals, and the rest is what that reaches. It has its own
+    // Lower, so the program's IR doesn't change. Null if a const or `#comptime` call it needs
+    // has no value; why is reported.
     fn alone { mut c: check::Checker, d: u32 } -> ?ir::Program {
         let mut l = lowering{ &c }
         let main = fn_id{ &l, decl = d, targs = no_ids{} }
         let p = finish{ &l, main, start = NONE, panic = NONE, stack_limit = NONE, adapters = false, exports = slice::empty(ir::Export){} }
         if l.failed { return null }
         return p
+    }
+
+    // `#comptime` call e, of fn d with type arguments targs, as a program of its own, whose main
+    // makes the call and returns what d returns (comptime::call); null if a const or a call it
+    // needs has no value, which was said.
+    fn alone_call { mut c: check::Checker, e: syntax::Expr, d: u32, targs: []Id } -> ?ir::Program {
+        let mut l = lowering{ &c }
+        l.computing = check::expr_key{ e }
+        l.call = e
+        let main = @as(u32, l.queue.len)
+        try! list::push{ list = &l.queue, item = Inst{ decl = d, targs, site = COMPUTED, widen = null, entry = NONE } }
+        let p = finish{ &l, main, start = NONE, panic = NONE, stack_limit = NONE, adapters = false, exports = slice::empty(ir::Export){} }
+        if l.failed { return null }
+        return p
+    }
+
+    // The main of alone_call's program: `return` the call, as d's instance returns it.
+    fn computing { mut l: Lower, id: u32, inst: Inst } -> ir::Func {
+        let x = check::get_decl{ c = l.c.*, d = inst.decl }
+        l.decl = inst.decl
+        l.targs = no_ids{}
+        map::clear{ m = &l.slots }
+        l.locals = list::new(ir::Local){ realloc = arena::alloc, heap = l.heap }
+        let ts = T_all{ &l, ts = inst.targs }
+        l.ret = T{ &l, t = if ts.len == 0 { x.ret } else { types::subst{ s = &l.c.ty, t = x.ret, decl = inst.decl, args = ts } } }
+        let mut xs = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }
+        if let e = l.call { try! list::push{ list = &xs, item = ir::Stmt::ret{ value = node{ &l, e } } } }
+        let ret = tid{ &l, t = l.ret }
+        return ir::Func{
+            id, name = x.qual, symbol = "", params = slice::empty(ir::Param){}, ret,
+            locals = list::items{ list = l.locals }, body = ir::Block{ stmts = list::items{ list = xs }, result = null },
+            unit = unit_of{ l, x }, at = x.syn.span.start, file = file_of{ &l, x }, shown = ir::Shown::frame,
+        }
     }
 
     fn lowering { mut c: check::Checker } -> Lower {
@@ -144,6 +186,8 @@ namespace lower {
             links = list::new(ir::Link){ realloc = arena::alloc, heap = c.heap },
             linked = list::new(u32){ realloc = arena::alloc, heap = c.heap },
             traps = 0,
+            computing = NO_KEY,
+            call = null,
         }
     }
 
@@ -154,7 +198,9 @@ namespace lower {
         while i < l.queue.len {
             let inst = list::items{ list = l.queue }[i]
             let kind = check::get_decl{ c = l.c.*, d = inst.decl }.kind
-            let f = if inst.widen != null {
+            let f = if inst.site == COMPUTED {
+                computing{ &l, id = @as(u32, i), inst }
+            } else if inst.widen != null {
                 widening{ &l, id = @as(u32, i), inst }
             } else if inst.site == DERIVED_EQ or inst.site == DERIVED_HASH {
                 deriving{ &l, id = @as(u32, i), inst }
@@ -572,11 +618,11 @@ namespace lower {
         try! @fmt(&b, "{}(", str{ s = x.qual })
         let mut i: usize = 0
         while i < targs.len {
-            if i > 0 { try! utf8::push{ &b, s = ", " } }
+            if i > 0 { try! utf8::push{ &b, s = utf8::from_literal{ ", " } } }
             try! utf8::push{ &b, s = check::tstr{ c = l.c.*, t = targs[i] } }
             i = i + 1
         }
-        try! utf8::push{ &b, s = ")" }
+        try! utf8::push{ &b, s = utf8::from_literal{ ")" } }
         return utf8::view{ b }.bytes
     }
 
@@ -809,11 +855,11 @@ namespace lower {
     fn write_type { l: Lower, t: Id, mut b: utf8::Builder(Heap) } -> ! {
         match get{ l, t } {
             ptr{ elem } => {
-                try utf8::push{ &b, s = "*" }
+                try utf8::push{ &b, s = utf8::from_literal{ "*" } }
                 try write_type{ l, t = elem, &b }
             }
             slice{ elem } => {
-                try utf8::push{ &b, s = "[]" }
+                try utf8::push{ &b, s = utf8::from_literal{ "[]" } }
                 try write_type{ l, t = elem, &b }
             }
             array{ n, elem } => {
@@ -821,13 +867,13 @@ namespace lower {
                 try write_type{ l, t = elem, &b }
             }
             opt{ elem } => {
-                try utf8::push{ &b, s = "?" }
+                try utf8::push{ &b, s = utf8::from_literal{ "?" } }
                 try write_type{ l, t = elem, &b }
             }
             record{ decl, args } => { try generic{ l, decl, args, &b } }
             sum{ decl, args } => { try generic{ l, decl, args, &b } }
             func{ fields, ret, bound } => {
-                try utf8::push{ &b, s = if bound { "&fn{" } else { "fn{" } }
+                try utf8::push{ &b, s = if bound { utf8::from_literal{ "&fn{" } } else { utf8::from_literal{ "fn{" } } }
                 let mut i: usize = 0
                 while i < fields.len {
                     let f = fields[i]
@@ -835,10 +881,10 @@ namespace lower {
                     try write_type{ l, t = f.ty, &b }
                     i = i + 1
                 }
-                if fields.len > 0 { try utf8::push{ &b, s = " " } }
-                try utf8::push{ &b, s = "}" }
+                if fields.len > 0 { try utf8::push{ &b, s = utf8::from_literal{ " " } } }
+                try utf8::push{ &b, s = utf8::from_literal{ "}" } }
                 if ret != types::VOID {
-                    try utf8::push{ &b, s = " -> " }
+                    try utf8::push{ &b, s = utf8::from_literal{ " -> " } }
                     try write_type{ l, t = ret, &b }
                 }
             }
@@ -849,14 +895,14 @@ namespace lower {
     fn generic { l: Lower, decl: u32, args: []Id, mut b: utf8::Builder(Heap) } -> ! {
         try utf8::push{ &b, s = str{ s = check::get_decl{ c = l.c.*, d = decl }.qual } }
         if args.len == 0 { return }
-        try utf8::push{ &b, s = "(" }
+        try utf8::push{ &b, s = utf8::from_literal{ "(" } }
         let mut i: usize = 0
         while i < args.len {
-            if i > 0 { try utf8::push{ &b, s = ", " } }
+            if i > 0 { try utf8::push{ &b, s = utf8::from_literal{ ", " } } }
             try write_type{ l, t = args[i], &b }
             i = i + 1
         }
-        try utf8::push{ &b, s = ")" }
+        try utf8::push{ &b, s = utf8::from_literal{ ")" } }
     }
 
     // ---- places and positions
@@ -2527,19 +2573,14 @@ namespace lower {
         return mk{ ty = pe, k = ir::ExprKind::cast{ e = box{ l, e = a } } }
     }
 
-    // A string literal: what its conversion gave it while compiling (spec §18), or a [N]u8
-    // array, or a view of static bytes as a []u8 or a strlit.
+    // A string literal: a [N]u8 array, a view of static bytes as a []u8 or a strlit, or a cstr
+    // (spec §11, Literals, rule 6).
     fn str_lit { mut l: Lower, e: syntax::Expr, bytes: []u8, t: Id } -> ir::Expr {
-        if map::has{ m = l.c.lit_convs, key = check::expr_key{ e } } {
-            let v = check::literal_value{ c = l.c, e } ifnull {
-                l.failed = true
-                return value{ &l, v = check::Val::nil{ ty = t } }
-            }
-            return value{ &l, v }
-        }
         match get{ l, t } {
             array => { return mk{ ty = tid{ &l, t }, k = ir::ExprKind::str{ bytes } } }
             slice | strlit => { return mk{ ty = tid{ &l, t = u8_slice{ &l } }, k = ir::ExprKind::sbytes{ bytes } } }
+            // A cstr is a pointer to the bytes, which the hidden zero ends (§11, Literals, rule 6).
+            ptr => { return value{ &l, v = check::Val::cstr{ ty = t, bytes } } }
             else => { @panic("lower: a string literal of a type a literal can't be") }
         }
     }
@@ -3005,11 +3046,20 @@ namespace lower {
             return mk{ ty, k = ir::ExprKind::record{ items = default_args{ &l, e, t, fields, args } } }
         }
         if r is func{ decl, targs } {
+            // A `#comptime` call is the value it was computed to (§18, Comptime fns), but
+            // where its own program computes it.
+            if map::has{ m = l.c.ct_calls, key = k } and k != l.computing {
+                let v = check::comptime_value{ c = l.c, e } ifnull {
+                    l.failed = true
+                    return value{ &l, v = check::Val::nil{ ty = t } }
+                }
+                return value{ &l, v }
+            }
             let ts = T_all{ &l, ts = targs }
             let x = check::get_decl{ c = l.c.*, d = decl }
             let fields = check::subst_fields{ c = l.c, fields = x.fields, decl, args = ts }
             let fid = fn_id{ &l, decl, targs = ts }
-            let ty = tid{ &l, t }
+            let ty = if k == l.computing { tid{ &l, t = l.ret } } else { tid{ &l, t } }
             let args = item_args{ &l, e, items, fields, ptrs = true }
             if bind { return mk{ ty, k = ir::ExprKind::bind{ callee = fid, args } } }
             let at = epos{ &l, e }
@@ -3103,7 +3153,7 @@ namespace lower {
         let mut i: usize = 0
         while i < items.len {
             if not items[i].spread {
-                let fi = field_pos{ fields, name = items[i].name.text }
+                let fi = field_pos{ fields, name = check::item_name{ c = l.c.*, it = items[i] } }
                 let x = conv{ &l, e = items[i].value, to = arg_type{ &l, f = fields[fi], ptrs } }
                 add_arg{ xs = &out, a = ir::Arg{ index = @as(u32, fi), value = x } }
             }
@@ -4580,7 +4630,7 @@ namespace lower {
         }
         for f at i in fields {
             let mut b = message{ l }
-            if i == 0 { try! @fmt(&b, "{}{{ ", str{ s = before }) } else { try! utf8::push{ &b, s = ", " } }
+            if i == 0 { try! @fmt(&b, "{}{{ ", str{ s = before }) } else { try! utf8::push{ &b, s = utf8::from_literal{ ", " } } }
             try! @fmt(&b, "{} = ", str{ s = f.name })
             show_text{ &l, &g, bytes = utf8::view{ b }.bytes }
             let ft = tid{ &l, t = f.ty }

@@ -1,0 +1,2 @@
+fn f { x: comptime } {}  //~ error at 11: `comptime` is an attribute, not a type
+fn main {} {}

@@ -1,0 +1,13 @@
+// A program's top-level `namespace cstr` hid the compiler's `cstr` from every namespace's code,
+// and only std's code was shielded from it (§10, std's namespace, rule 4, as it was). The name
+// is reserved now, so no code is: the namespace is an error at its declaration, and std's
+// functions over `cstr` mean what they always did.
+
+use std::{Io, c, io}
+
+namespace cstr {  //~ error at 11: namespace cstr: cstr is the compiler's type, so a declaration can't take its name; rename it
+    struct C { p: *u8, n: usize }
+}
+fn main { mut io: Io } {
+    io::println_u64{ &io, n = c::len{ s = "four" } }
+}

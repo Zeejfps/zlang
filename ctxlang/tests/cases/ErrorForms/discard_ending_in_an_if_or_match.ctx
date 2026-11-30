@@ -40,16 +40,16 @@ fn get { s: []u8 } -> ?u64 {
 }
 
 fn run { mut io: Io, s: []u8, loud: bool } {
-    _ = number{ s } iferr { if loud { io::println{ &io, s = "LOUD" } } else { io::println{ &io, s = "quiet" } } }
+    _ = number{ s } iferr { if loud { io::println{ &io, s = utf8::from_literal{ "LOUD" } } } else { io::println{ &io, s = utf8::from_literal{ "quiet" } } } }
     _ = number{ s } iferr err{ error } {
         match error {
-            parse::empty => { io::println{ &io, s = "empty" } }
+            parse::empty => { io::println{ &io, s = utf8::from_literal{ "empty" } } }
             else => {}
         }
     }
-    _ = get{ s } ifnull { if loud { return } else { io::println{ &io, s = "no number" } } }
-    _ = get{ s } ifnull io::println{ &io, s = "call" }
-    io::println{ &io, s = "end" }
+    _ = get{ s } ifnull { if loud { return } else { io::println{ &io, s = utf8::from_literal{ "no number" } } } }
+    _ = get{ s } ifnull io::println{ &io, s = utf8::from_literal{ "call" } }
+    io::println{ &io, s = utf8::from_literal{ "end" } }
 }
 fn main { mut io: Io } {
     run{ &io, s = "", loud = false }

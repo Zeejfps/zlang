@@ -4,16 +4,16 @@ use std::{Io, io, utf8}
 union Kind { a, b, c }
 fn name { k: Kind, other: utf8::String } -> utf8::String {
     let s = match k {
-        a => { "first" }
+        a => { utf8::from_literal{ "first" } }
         b => { other }
-        c => { "third" }
+        c => { utf8::from_literal{ "third" } }
     }
     return s
 }
 fn main { mut io: Io } {
-    io::println{ &io, s = name{ k = Kind::a, other = "x" } }
-    io::println{ &io, s = name{ k = Kind::b, other = "second" } }
-    let n = if true { "yes" } else { name{ k = Kind::c, other = "x" } }
+    io::println{ &io, s = name{ k = Kind::a, other = utf8::from_literal{ "x" } } }
+    io::println{ &io, s = name{ k = Kind::b, other = utf8::from_literal{ "second" } } }
+    let n = if true { utf8::from_literal{ "yes" } } else { name{ k = Kind::c, other = utf8::from_literal{ "x" } } }
     io::println{ &io, s = n }
 }
 

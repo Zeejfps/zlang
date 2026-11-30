@@ -530,12 +530,12 @@ fn copy { mut heap: arena::Arena, b: []u8 } -> ?[]mut u8 {
 }
 
 fn usage { mut io: Io } -> i32 {
-    io::eprintln{ &io, s = "usage: ncsrun [PATH...] [--game DIR] [-v] [--results] [--execute] [--actions N] [--show N] [--repeat N] [--budget N]" }
+    io::eprintln{ &io, s = utf8::from_literal{ "usage: ncsrun [PATH...] [--game DIR] [-v] [--results] [--execute] [--actions N] [--show N] [--repeat N] [--budget N]" } }
     return 2
 }
 
 fn out_of_memory { mut io: Io } -> i32 {
-    io::eprintln{ &io, s = "ncsrun: out of memory" }
+    io::eprintln{ &io, s = utf8::from_literal{ "ncsrun: out of memory" } }
     return 1
 }
 

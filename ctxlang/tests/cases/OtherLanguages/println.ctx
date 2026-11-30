@@ -3,5 +3,5 @@
 use std::Io
 
 fn main { mut io: Io } {
-    println("hi")  //~ error at 5: there is no `println`: write `io::println{ &io, s = "hi" }`, with `mut io: Io` among the function's fields
+    println("hi")  //~ error at 5: there is no `println`: write `io::println{ &io, s = utf8::from_literal{ "hi" } }`, with `mut io: Io` among the function's fields
 }

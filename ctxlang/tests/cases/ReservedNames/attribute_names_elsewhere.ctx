@@ -1,0 +1,35 @@
+// An attribute names a struct, so the lookup of `#name` passes over every other kind: a
+// namespace `comptime`, an `error write` and an `enum setting` are legal, and leave the
+// compiler's attributes alone (§10, Name lookup, rule 9).
+
+use std::{Io, arena, io, utf8}
+
+namespace comptime { fn two {} -> i32 { return 2 } }
+namespace test { const N: i32 = 1 }
+error write
+enum setting: u8 { low, high }
+
+#comptime
+fn five {} -> i32 { return 5 }
+
+#write
+fn put(S) { mut b: utf8::Builder(S), s: setting } -> ! {
+    try utf8::push_u64{ &b, n = @as(u64, s) }
+}
+
+fn fails { n: i32 } -> !i32 {
+    if n < 0 { return write }
+    return n
+}
+
+fn main { mut io: Io } {
+    let n = comptime::two{} + test::N + five{} + (fails{ n = 2 } iferr { 0 })
+    let mut mem: [64]u8
+    let mut heap = arena::new{ buf = mem[..] }
+    let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+    try! @fmt(&b, "{} {}", n, setting::high)
+    io::println{ &io, s = utf8::view{ b } }
+}
+
+//# stdout:
+//| 10 1

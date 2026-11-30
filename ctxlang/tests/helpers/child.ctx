@@ -101,7 +101,7 @@ fn main { mut io: Io, mut fs: Fs, mut proc: Proc, mut threads: Threads, args: Ar
             _ = fs::write{ &fs, file, bytes = "." } iferr { return 65 }
             _ = fs::close{ &fs, file } iferr { return 65 }
             if i == 0 {
-                io::println{ &io, s = "beating" }
+                io::println{ &io, s = utf8::from_literal{ "beating" } }
                 io::flush{ &io }
             }
             thread::sleep{ &threads, nanoseconds = 50000000 }
@@ -120,12 +120,12 @@ fn main { mut io: Io, mut fs: Fs, mut proc: Proc, mut threads: Threads, args: Ar
             _ = fs::remove_dir{ &fs, path = path[..cut - 1] } iferr {}
             if not there{ &fs, path = path[..cut - 1] } {
                 thread::sleep{ &threads, nanoseconds = 300000000 }
-                io::println{ &io, s = "stopped" }
+                io::println{ &io, s = utf8::from_literal{ "stopped" } }
                 return 0
             }
             thread::sleep{ &threads, nanoseconds = 5000000 }
         }
-        io::println{ &io, s = "still there" }
+        io::println{ &io, s = utf8::from_literal{ "still there" } }
         return 0
     }
     if is{ what, name = "where_slashes" } and args.len == 2 {
@@ -173,7 +173,7 @@ fn main { mut io: Io, mut fs: Fs, mut proc: Proc, mut threads: Threads, args: Ar
         let options = proc::Options{ stdin = proc::Stdio::ignore, stdout = proc::Stdio::ignore, stderr = proc::Stdio::ignore, .. }
         _ = proc::spawn{ &proc, argv = argv[..], options } iferr { return 66 }
         while not there{ &fs, path = args[1] } { thread::sleep{ &threads, nanoseconds = 10000000 } }
-        io::println{ &io, s = "started" }
+        io::println{ &io, s = utf8::from_literal{ "started" } }
         io::flush{ &io }
         if is{ what = args[2], name = "stay" } { thread::sleep{ &threads, nanoseconds = 60000000000 } }
         return 0
@@ -182,7 +182,7 @@ fn main { mut io: Io, mut fs: Fs, mut proc: Proc, mut threads: Threads, args: Ar
         let before = fs::size{ &fs, path = args[1] } iferr { 0 }
         thread::sleep{ &threads, nanoseconds = 1000000000 }
         let after = fs::size{ &fs, path = args[1] } iferr { 0 }
-        io::println{ &io, s = if after > before { "running" } else { "ended" } }
+        io::println{ &io, s = if after > before { utf8::from_literal{ "running" } } else { utf8::from_literal{ "ended" } } }
         return 0
     }
     if is{ what, name = "ends" } and args.len == 2 {
@@ -191,24 +191,24 @@ fn main { mut io: Io, mut fs: Fs, mut proc: Proc, mut threads: Threads, args: Ar
             thread::sleep{ &threads, nanoseconds = 1000000000 }
             let now = fs::size{ &fs, path = args[1] } iferr { 0 }
             if now == last {
-                io::println{ &io, s = "ended" }
+                io::println{ &io, s = utf8::from_literal{ "ended" } }
                 return 0
             }
             last = now
         }
-        io::println{ &io, s = "running" }
+        io::println{ &io, s = utf8::from_literal{ "running" } }
         return 0
     }
     if is{ what, name = "close_input" } {
         _ = close{ &proc, fd = 0 }
-        io::println{ &io, s = "closed" }
+        io::println{ &io, s = utf8::from_literal{ "closed" } }
         io::flush{ &io }
         thread::sleep{ &threads, nanoseconds = 60000000000 }
         return 0
     }
     if is{ what, name = "input_open" } {
         let mut status: [256]u8
-        io::println{ &io, s = if file_status{ &proc, fd = 0, into = &status } == 0 { "open" } else { "closed" } }
+        io::println{ &io, s = if file_status{ &proc, fd = 0, into = &status } == 0 { utf8::from_literal{ "open" } } else { utf8::from_literal{ "closed" } } }
         return 0
     }
     return 64

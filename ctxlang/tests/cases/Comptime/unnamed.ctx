@@ -1,0 +1,31 @@
+// A call of a `#comptime` fn of one field may give it without its name (§3, rule 11): a
+// literal, a const's name, an expression of consts, another such call, or a multi-line literal
+// on lines of its own. A pun of the field's own name is a pun as ever.
+
+use std::{Io, io, utf8}
+
+namespace units {
+    struct Duration { ns: u64 }
+    #comptime
+    fn from_ms { ms: u64 } -> Duration { return Duration{ ns = ms * 1000000 } }
+}
+
+const TICK: u64 = 2
+const ms: u64 = 5
+
+fn main { mut io: Io } {
+    let a = units::from_ms{ TICK }
+    let b = units::from_ms{ TICK * 3 + 1 }
+    let c = units::from_ms{ ms }
+    let text = utf8::from_literal{
+        \\one
+        \\two
+    }
+    _ = @fmt(&io, "{} {} {}\n", a.ns, b.ns, c.ns)
+    io::println{ &io, s = text }
+}
+
+//# stdout:
+//| 2000000 7000000 5000000
+//| one
+//| two

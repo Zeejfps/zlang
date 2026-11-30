@@ -1,5 +1,5 @@
 
-use std::{Io, Mem, io, mem}
+use std::{Io, Mem, io, mem, utf8}
 
 enum State: u8 { idle, busy, done }
 
@@ -13,11 +13,11 @@ fn main { mut io: Io, mut mem: Mem } {
     let old = @atomic_exchange(&n, 41)
     io::println_u64{ &io, n = @as(u64, old) }
     match @atomic_compare_exchange_acquire_release(&n, 41, 42) {
-        null => { io::println{ &io, s = "stored" } }
+        null => { io::println{ &io, s = utf8::from_literal{ "stored" } } }
         some{ value } => { io::println_u64{ &io, n = @as(u64, value) } }
     }
     match @atomic_compare_exchange_relaxed(&n, 41, 43) {
-        null => { io::println{ &io, s = "stored" } }
+        null => { io::println{ &io, s = utf8::from_literal{ "stored" } } }
         some{ value } => { io::println_u64{ &io, n = @as(u64, value) } }
     }
     let mut i: i8 = -100

@@ -20,7 +20,7 @@
 // The files' names are relative to ctxlang/, as the bootstraps' positions name them, so this
 // runs from there.
 
-use std::{Args, Fs, Io, Mem, Proc, alloc, arena, build, fs, io, list, mem, proc, slice}
+use std::{Args, Fs, Io, Mem, Proc, alloc, arena, build, fs, io, list, mem, proc, slice, utf8}
 
 type Heap = arena::Arena
 type Strs = list::List([]u8, Heap)
@@ -41,21 +41,21 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args } -> 
         } else if slice::eq_bytes{ a = args[i], b = "--keep" } {
             keep = true
         } else {
-            io::eprintln{ &io, s = "usage: ctxc run tools/fixpoint.ctx [-- [--update] [--keep]]" }
+            io::eprintln{ &io, s = utf8::from_literal{ "usage: ctxc run tools/fixpoint.ctx [-- [--update] [--keep]]" } }
             return 2
         }
         i = i + 1
     }
     let ctxc0 = proc::env{ &proc, name = "CTX_CTXC" } ifnull {
-        io::eprintln{ &io, s = "fixpoint: run it with `ctxc run tools/fixpoint.ctx`, which names ctxc in CTX_CTXC" }
+        io::eprintln{ &io, s = utf8::from_literal{ "fixpoint: run it with `ctxc run tools/fixpoint.ctx`, which names ctxc in CTX_CTXC" } }
         return 2
     }
     if not is_file{ &fs, path = "std/io.ctx" } or not is_file{ &fs, path = "ctxc/main.ctx" } {
-        io::eprintln{ &io, s = "fixpoint: run it from ctxlang/, where std/ and ctxc/ are" }
+        io::eprintln{ &io, s = utf8::from_literal{ "fixpoint: run it from ctxlang/, where std/ and ctxc/ are" } }
         return 2
     }
     let pages = mem::reserve{ &mem, size = 1073741824 } ifnull {
-        io::eprintln{ &io, s = "out of memory" }
+        io::eprintln{ &io, s = utf8::from_literal{ "out of memory" } }
         return 1
     }
     let mut heap = arena::new{ buf = pages }

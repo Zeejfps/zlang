@@ -31,7 +31,7 @@
 // Exits 1 when a frame was not well formed, a check of the scripted run failed, or (one panel) anything but text
 // still differs with the tints rounded; 2 on bad options. The sweep reports and exits 0.
 
-use std::{Args, Fs, Io, Mem, alloc, arena, fs, heap, io, list, mem, slice}
+use std::{Args, Fs, Io, Mem, alloc, arena, fs, heap, io, list, mem, slice, utf8}
 
 const DEFAULT_GAME: []u8 = "F:/Steam/steamapps/common/swkotor"
 
@@ -70,15 +70,15 @@ struct Counts {
 
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } -> i32 {
     let o = read_options{ &io, args } ifnull {
-        io::eprintln{ &io, s = "usage: uiview [--game DIR] [--out DIR] [--size WxH] [--scale S] [--hover TAG] [--rows N] [--text TAG] [--view TAG] [--dt T] [--no-script] [--keep] (--all | NAME)" }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: uiview [--game DIR] [--out DIR] [--size WxH] [--scale S] [--hover TAG] [--rows N] [--text TAG] [--view TAG] [--dt T] [--no-script] [--keep] (--all | NAME)" } }
         return 2
     }
     let pages = mem::pages{ &mem, size = 805306368 } ifnull {
-        io::eprintln{ &io, s = "uiview: out of memory" }
+        io::eprintln{ &io, s = utf8::from_literal{ "uiview: out of memory" } }
         return 1
     }
     let scratch = mem::pages{ &mem, size = 134217728 } ifnull {
-        io::eprintln{ &io, s = "uiview: out of memory" }
+        io::eprintln{ &io, s = utf8::from_literal{ "uiview: out of memory" } }
         return 1
     }
     let mut heap = arena::new{ buf = pages }

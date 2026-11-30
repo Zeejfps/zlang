@@ -486,7 +486,7 @@ namespace tool {
         let seed = join{ &heap, a = dir, b = cat3{ &heap, a = "seed-", b = hex_of{ &heap, h }[..16], c = suffix } }
         let none: [0][]u8 = []
         if kind_of{ &fs, path = seed } != 1 {
-            io::println{ &io, s = "suite: building ctxc from the bootstrap ..." }
+            io::println{ &io, s = utf8::from_literal{ "suite: building ctxc from the bootstrap ..." } }
             io::flush{ &io }
             let tmp = join{ &heap, a = scratch.dir, b = "seed.c" }
             if not copy_tree{ &fs, &heap, from = boot, to = tmp } { return null }
@@ -510,7 +510,7 @@ namespace tool {
         let same = cat{ &heap, a = exe, b = ".seed" }
         if kind_of{ &fs, path = same } == 1 { return seed }
         if kind_of{ &fs, path = exe } == 1 { return exe }
-        io::println{ &io, s = "suite: building ctxc from its source ..." }
+        io::println{ &io, s = utf8::from_literal{ "suite: building ctxc from its source ..." } }
         io::flush{ &io }
         let tmp = join{ &heap, a = scratch.dir, b = "ctxc.c" }
         _ = fs::remove{ &fs, path = tmp } iferr {}

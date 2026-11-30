@@ -1,0 +1,32 @@
+// String literals hold UTF-8, a multi-line literal's lines too, and `\u{H}` writes a
+// character as its bytes (§11, Literals, rules 8, 9 and 11). `\xNN` stays any one byte.
+
+use std::{Io, io, utf8}
+
+fn main { mut io: Io } {
+    io::println_u64{ &io, n = "é".len }
+    io::println_u64{ &io, n = "€".len }
+    io::println_u64{ &io, n = "😀".len }
+    io::println_bool{ &io, n = "\u{E9}" == "é" and "\u{20AC}" == "€" and "\u{1F600}" == "😀" }
+    io::println_bool{ &io, n = "\u{41}\u{0}" == "A\0" and "\u{10FFFF}".len == 4 }
+    io::println_bool{ &io, n = "naïve" == "na\xc3\xafve" }
+    let poem = utf8::from_literal{
+        \\café
+        \\über § → ✓
+    }
+    io::println{ &io, s = poem }
+    io::println{ &io, s = utf8::from_literal{ "\u{263A} ☺" } }
+    io::println_u64{ &io, n = '\u{41}' }
+}
+
+//# stdout:
+//| 2
+//| 3
+//| 4
+//| true
+//| true
+//| true
+//| café
+//| über § → ✓
+//| ☺ ☺
+//| 65

@@ -1,7 +1,7 @@
 // A bind of a declared function, a generic instance's bind, an array and an optional of
 // function values convert to a function type's declared set, each renumbered.
 
-use std::{Io, io}
+use std::{Io, io, utf8}
 
 error a
 error b
@@ -29,8 +29,8 @@ fn each_bound { f: &fn{ n: u64 } -> Wide!u64, n: u64 } -> Wide!u64 { return try 
 fn show { mut io: Io, r: Wide!u64 } {
     match r {
         ok{ value } => { io::println_u64{ &io, n = value } }
-        a => { io::println{ &io, s = "a" } }
-        b => { io::println{ &io, s = "b" } }
+        a => { io::println{ &io, s = utf8::from_literal{ "a" } } }
+        b => { io::println{ &io, s = utf8::from_literal{ "b" } } }
         c{ n } => { io::println_u64{ &io, n = 1000 + n } }
     }
 }

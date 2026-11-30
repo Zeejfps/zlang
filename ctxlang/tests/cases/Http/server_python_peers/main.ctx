@@ -157,9 +157,9 @@ fn serve { mut net: Net, mut threads: Threads, listener: net::Listener, limits: 
 }
 
 fn main { mut io: Io, mut net: Net, mut proc: Proc, mut threads: Threads, args: Args } -> i32 {
-    let listener = net::listen{ &net, address = "127.0.0.1:0", backlog = 0 } iferr { return 1 }
+    let listener = net::listen{ &net, address = net::from_literal{ "127.0.0.1:0" }, backlog = 0 } iferr { return 1 }
     defer net::close_listener{ &net, listener }
-    let short = net::listen{ &net, address = "127.0.0.1:0", backlog = 0 } iferr { return 1 }
+    let short = net::listen{ &net, address = net::from_literal{ "127.0.0.1:0" }, backlog = 0 } iferr { return 1 }
     defer net::close_listener{ &net, listener = short }
     let at = net::listener_address{ &net, listener } iferr { return 1 }
     let short_at = net::listener_address{ &net, listener = short } iferr { return 1 }

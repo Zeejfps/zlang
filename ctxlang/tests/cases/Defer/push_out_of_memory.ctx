@@ -1,6 +1,6 @@
 // push fails with alloc::out_of_memory, leaving the list as it was, and try passes it up.
 
-use std::{Io, alloc, arena, io, list}
+use std::{Io, alloc, arena, io, list, utf8}
 
 fn fill(S) { mut xs: list::List(i64, S), n: i64 } -> ! {
     let mut i: i64 = 0
@@ -14,7 +14,7 @@ fn main { mut io: Io } {
     let mut heap = arena::new{ buf = mem[..] }
     let mut xs = list::new(i64){ realloc = arena::alloc, &heap }
     match fill{ &xs, n = 100 } {
-        ok                   => { io::println{ &io, s = "ok" } }
+        ok                   => { io::println{ &io, s = utf8::from_literal{ "ok" } } }
         alloc::out_of_memory => { io::println_u64{ &io, n = xs.len } }
     }
     io::println_i64{ &io, n = list::at{ list = xs, i = xs.len - 1 }.* }

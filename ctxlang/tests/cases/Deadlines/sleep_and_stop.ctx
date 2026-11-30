@@ -11,7 +11,7 @@
 //| wait_for: deadline passed
 //| wait_for 0: not asked
 
-use std::{Io, Stop, Threads, io, os, stop, task, thread}
+use std::{Io, Stop, Threads, io, os, stop, task, thread, utf8}
 
 const MS: u64 = 1000000
 const ONE_SECOND: u64 = 1000000000
@@ -33,23 +33,23 @@ fn main { mut io: Io, mut threads: Threads, mut stop: Stop } -> i32 {
     _ = task::run_within{ cancel = &threads, nanoseconds = 200 * MS, run = nap{ &threads, ns = 10 * ONE_SECOND, _ } }
     let took = os::now{ &threads } - began
     if took < 100 * MS or took > ONE_SECOND { return 1 }
-    io::println{ &io, s = "sleep: returned at the deadline" }
+    io::println{ &io, s = utf8::from_literal{ "sleep: returned at the deadline" } }
     began = os::now{ &threads }
     thread::sleep{ &threads, nanoseconds = 300 * MS }
     if os::now{ &threads } - began < 280 * MS { return 2 }
-    io::println{ &io, s = "sleep again: in full" }
+    io::println{ &io, s = utf8::from_literal{ "sleep again: in full" } }
 
     match task::run_within{ cancel = &stop, nanoseconds = 200 * MS, run = wait_stop{ &stop, _ } } {
         ok => { return 3 }
-        task::deadline_passed => { io::println{ &io, s = "wait: deadline passed" } }
+        task::deadline_passed => { io::println{ &io, s = utf8::from_literal{ "wait: deadline passed" } } }
         task::cancelled | stop::other => { return 3 }
     }
     match task::run_within{ cancel = &stop, nanoseconds = 200 * MS, run = wait_stop_for{ &stop, ns = 10 * ONE_SECOND, _ } } {
         ok => { return 4 }
-        task::deadline_passed => { io::println{ &io, s = "wait_for: deadline passed" } }
+        task::deadline_passed => { io::println{ &io, s = utf8::from_literal{ "wait_for: deadline passed" } } }
         task::cancelled | stop::other => { return 4 }
     }
     let now = stop::wait_for{ &stop, nanoseconds = 0 } iferr { return 5 }
-    io::println{ &io, s = if now == null { "wait_for 0: not asked" } else { "wait_for 0: asked" } }
+    io::println{ &io, s = if now == null { utf8::from_literal{ "wait_for 0: not asked" } } else { utf8::from_literal{ "wait_for 0: asked" } } }
     return 0
 }

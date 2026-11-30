@@ -1,6 +1,6 @@
 use std::utf8
 
-const A: utf8::String = "ok"
+const A: utf8::String = utf8::from_literal{ "ok" }
 fn main {} {}
 
 //# exit: 0

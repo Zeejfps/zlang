@@ -199,6 +199,9 @@ namespace syntax {
     }
 
     // An item in braces. A pun `c` has the value `c`, and `&d` the value `&d`. A spread `..e`
-    // has the value e and a missing name, zero-width at the `..`.
-    struct Item { span: Span, name: Name, value: Expr, pun: bool, spread: bool }
+    // has the value e and a missing name, zero-width at the `..`. A bare item, the only one in
+    // its braces, is an expression without a name that isn't a pun, as `f{ "hello" }`: the
+    // argument of a `#comptime` fn of one field (spec §3), which the checker decides; its
+    // name is missing, zero-width at its start.
+    struct Item { span: Span, name: Name, value: Expr, pun: bool, spread: bool, bare: bool }
 }

@@ -37,7 +37,7 @@ struct Options {
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } -> i32 {
     let o = parse_args{ &io, args } ifnull { return 2 }
     let pages = mem::pages{ &mem, size = 268435456 } ifnull {
-        io::eprintln{ &io, s = "movietest: out of memory" }
+        io::eprintln{ &io, s = utf8::from_literal{ "movietest: out of memory" } }
         return 1
     }
     let mut heap = arena::new{ buf = pages }
@@ -298,6 +298,6 @@ namespace mt_out {
 }
 
 fn usage { mut io: Io } -> ?Options {
-    io::eprintln{ &io, s = "usage: movietest NAME [--game DIR] [--at SECONDS ...] [--out DIR] [--headless] [--show] [--dt SECONDS] [--wall-clock]" }
+    io::eprintln{ &io, s = utf8::from_literal{ "usage: movietest NAME [--game DIR] [--at SECONDS ...] [--out DIR] [--headless] [--show] [--dt SECONDS] [--wall-clock]" } }
     return null
 }

@@ -15,7 +15,7 @@ fn main { mut io: Io } {
     io::println_u64{ &io, n = strlen{ s = GREETING } + strlen{ s = pick{ b = true } } }
     let hit = strchr{ s = "hello", ch = 'l' }
     match hit {
-        null => { io::println{ &io, s = "none" } }
+        null => { io::println{ &io, s = utf8::from_literal{ "none" } } }
         some{ value } => { io::println{ &io, s = utf8::of{ chars = c::bytes{ s = value } } } }
     }
     io::println_bool{ &io, n = strchr{ s = "hello", ch = 'z' } == null }

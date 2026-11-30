@@ -44,7 +44,7 @@ Design notes:
 - **Speed.** On every edit the server re-lexes and reparses the files that changed and rechecks
   the whole program: about 100 ms for ctxc's own source. Only if a profile says otherwise: skip
   unchanged function bodies, or check only up to the cursor for completion.
-- **Consts and converted literals** have their errors only in a program without other errors
+- **Consts and `#comptime` calls** have their errors only in a program without other errors
   ([comptime.md](comptime.md)); the server reports what the checker reports.
 
 *Done when:* VS Code, with a minimal client extension, shows diagnostics while you type, and go to

@@ -8,7 +8,7 @@
 // The checks are in lib/check.ctx, which other corpus tools build in and call
 // (walkcheck::run_install, walkcheck::run_extract).
 
-use std::{Args, Fs, Io, Mem, arena, heap, io, mem, slice}
+use std::{Args, Fs, Io, Mem, arena, heap, io, mem, slice, utf8}
 
 const DEFAULT_GAME: []u8 = "F:/Steam/steamapps/common/swkotor"
 
@@ -22,13 +22,13 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
         } else if i + 1 < args.len and slice::eq_bytes{ a = args[i], b = "--extract" } {
             extract = args[i + 1]
         } else {
-            io::eprintln{ &io, s = "usage: walkcheck [--game DIR | --extract DIR]" }
+            io::eprintln{ &io, s = utf8::from_literal{ "usage: walkcheck [--game DIR | --extract DIR]" } }
             return 2
         }
         i = i + 2
     }
     let pages = mem::pages{ &mem, size = 536870912 } ifnull {
-        io::eprintln{ &io, s = "walkcheck: out of memory" }
+        io::eprintln{ &io, s = utf8::from_literal{ "walkcheck: out of memory" } }
         return 1
     }
     let mut heap = arena::new{ buf = pages }

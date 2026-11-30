@@ -1,0 +1,9 @@
+#comptime
+fn sum { a: u64, b: u64 } -> u64 { return a + b }
+fn plain { n: u64 } -> u64 { return n }
+struct P { x: u64 }
+fn main {} {
+    _ = plain{ 3 }  //~ error at 16: an argument without its name is a #comptime fn's of one field, and plain isn't #comptime: write `n = 3`
+    _ = sum{ 1 }  //~ error at 14: an argument without its name is a #comptime fn's of one field, and sum has 2: write the field's name, as `name = 1`
+    let p = P{ 4 }  //~ error at 16: a pun is a place that ends in a field's name, as `&g.rng` is for `rng`, and this one is a literal: write the field's name, as `name = 4`
+}

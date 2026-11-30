@@ -117,7 +117,7 @@ Entries naming two areas sit under the first. Entries 1–3 are the manager's an
 ## 12. No non-ASCII in string literals
 - **Area:** ctxlang.
 - **What happened:** `"heights must be 257 × 257"` is a compile error ("non-ASCII character '×' in literal; use a \x escape"), while comments take UTF-8.
-- **Fix or workaround:** wrote `x` (`engine/phys`).
+- **Fix or workaround:** wrote `x` (`engine/phys`). **Fixed** in ctxlang (UTF-8 string literals): a literal holds any UTF-8 text, `"257 × 257"` included, and `\u{...}` writes a character by code point; only invisible characters are refused.
 - **Suggested real fix:** allow UTF-8 in literals of type `[]u8`/`strlit` (they are bytes either way), or say so in quickref's Printing and text.
 - Source: box3d.md 10.
 

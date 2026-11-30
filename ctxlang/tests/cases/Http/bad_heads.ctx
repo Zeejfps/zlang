@@ -76,7 +76,7 @@ fn main { mut io: Io } {
     // Status lines.
     response{ &io, text = "HTTP/1.1 200\r\n\r\n" }                     // no reason: read
     response{ &io, text = "HTTP/1.1 200 \r\n\r\n" }
-    response{ &io, text = "HTTP/1.1 599 Odd\tbut fine\xc3\xa9\r\n\r\n" }
+    response{ &io, text = "HTTP/1.1 599 Odd\tbut fineé\r\n\r\n" }
     response{ &io, text = "\r\nHTTP/1.1 200 OK\r\n\r\n" }              // 0: no empty lines first
     response{ &io, text = "HTTP/1.1\r\n\r\n" }                         // 8
     response{ &io, text = "HTTP/1.1  200 OK\r\n\r\n" }                 // 9

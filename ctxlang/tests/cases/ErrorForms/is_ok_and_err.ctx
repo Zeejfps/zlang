@@ -44,7 +44,7 @@ fn main { mut io: Io } {
     _ = @fmt(&io, "{} {} {} {}\n", a is ok, a is err, b is ok, not (b is ok))
     if a is ok{ value = v } and v > 10 { _ = @fmt(&io, "value {}\n", v) }
     if b is err{ error = e } { _ = @fmt(&io, "error {}\n", e) }
-    if act{ s = "3" } is ok { io::println{ &io, s = "bare ok" } }
+    if act{ s = "3" } is ok { io::println{ &io, s = utf8::from_literal{ "bare ok" } } }
 }
 
 //# stdout:

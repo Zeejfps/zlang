@@ -1,0 +1,3 @@
+#comptime
+fn f { s: strlit } -> ! { }  //~ error at 23: a `comptime` fn returns a value, a T or a !T: what its call is while compiling
+fn main {} {}

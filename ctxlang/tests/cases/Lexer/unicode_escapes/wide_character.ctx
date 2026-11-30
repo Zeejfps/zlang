@@ -1,0 +1,1 @@
+fn main {} { let c: u8 = '\u{E9}' }  //~ error at 26: a character literal is one byte, an ASCII character or a \x escape, and \u{E9} is more than one: write it in a string literal

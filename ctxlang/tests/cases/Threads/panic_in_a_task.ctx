@@ -1,5 +1,5 @@
 
-use std::{Io, Threads, io, task}
+use std::{Io, Threads, io, task, utf8}
 
 fn fail { n: u32 } -> !u32 {
     let xs: [2]u32 = [1, 2]
@@ -10,7 +10,7 @@ fn main { mut io: Io, mut threads: Threads } -> i32 {
     let mut t: task::Task(!u32)
     task::start_concurrent{ &threads, task = &t, run = fail{ n = 5, _ } } iferr { return 1 }
     _ = task::wait{ &threads, task = &t }
-    io::println{ &io, s = "not reached" }
+    io::println{ &io, s = utf8::from_literal{ "not reached" } }
     return 0
 }
 

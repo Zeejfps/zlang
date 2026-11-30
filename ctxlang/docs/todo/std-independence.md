@@ -6,7 +6,7 @@ The checker, lowering and runtime should never name a std declaration. Still nam
   language's `cstr` now, a `*u8` whose bytes a NUL ends, made from a pointer by `@cast`.
 - [x] `c::symbol`, `c::callback` and `c::export` were attributes std declared (std/c.ctx) and the
   compiler acted on. They are the compiler's own now, `#c_symbol`, `#c_callback` and `#c_export`,
-  beside `#convert` and `#write`.
+  beside `#comptime` and `#write`.
 - [ ] `build::sources` is an attribute std declares (std/build) that ctxc's driver reads on a
   build program's `fn build` before compiling it (spec §19, rule 12).
 - [x] `main`'s `args` was checked against std's `Args`; it is checked as `[][]u8` now, as a start

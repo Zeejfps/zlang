@@ -1,0 +1,9 @@
+namespace units {
+    struct Duration { ns: u64 }
+    #comptime
+    fn from_ms { ms: u64 } -> Duration { return Duration{ ns = ms } }
+}
+fn main {} {
+    let delay: u64 = 250
+    _ = units::from_ms{ delay }  //~ error at 25: units::from_ms is #comptime, so its fields are known while compiling; `delay` is a local
+}

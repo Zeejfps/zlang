@@ -214,8 +214,9 @@ namespace net {
     // "127.0.0.1:80", "[::1]:443": an address and a port. The port is required.
     fn parse_address { text: []u8 } -> !Address
 
-    // A literal where an Address is expected: parse_address, while compiling (spec §18).
-    #convert
+    // parse_address as a `#comptime` fn: `net::from_literal{ "127.0.0.1:8080" }` is parsed
+    // while compiling (spec §18, Comptime fns).
+    #comptime
     fn from_literal { s: strlit } -> !Address
 
     // @fmt writers (spec §13): "127.0.0.1", "::1" in RFC 5952's shortest form, "[::1]:443".
@@ -976,7 +977,7 @@ Networking is not supported there, as files and other programs aren't: std/os/in
 and lookup functions stop the run with "not supported by interp: the network". Its `os::TLS` is
 false, and every function of `tls` checks it first, as `task::start_concurrent` checks
 `os::CONCURRENT`, so the interpreter stops before an OpenSSL call, including `make_client_config` and
-`load_identity`, which don't touch a socket. Addresses, `parse_address` and its literal conversion are pure and run there.
+`load_identity`, which don't touch a socket. Addresses, `parse_address` and `from_literal` are pure and run there.
 
 ## Testing
 

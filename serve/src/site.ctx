@@ -267,27 +267,27 @@ namespace site {
     // A listing's page: each entry a link, a directory's with a `/` after it, `..` first below
     // the root. Names a request couldn't reach (paths.ctx) are left out.
     fn write_listing(S) { mut fs: Fs, mut page: utf8::Builder(S), dir: []u8, shown: []u8, names: [][]u8, room: []mut u8 } -> ! {
-        try utf8::push{ b = &page, s = "<!doctype html>\n<meta charset=\"utf-8\">\n<title>Index of " }
+        try utf8::push{ b = &page, s = utf8::from_literal{ "<!doctype html>\n<meta charset=\"utf-8\">\n<title>Index of " } }
         try push_html{ b = &page, text = shown }
-        try utf8::push{ b = &page, s = "</title>\n<h1>Index of " }
+        try utf8::push{ b = &page, s = utf8::from_literal{ "</title>\n<h1>Index of " } }
         try push_html{ b = &page, text = shown }
-        try utf8::push{ b = &page, s = "</h1>\n<ul>\n" }
-        if shown.len > 1 { try utf8::push{ b = &page, s = "<li><a href=\"../\">../</a>\n" } }
+        try utf8::push{ b = &page, s = utf8::from_literal{ "</h1>\n<ul>\n" } }
+        if shown.len > 1 { try utf8::push{ b = &page, s = utf8::from_literal{ "<li><a href=\"../\">../</a>\n" } } }
         let mut href: [3 * NAME_MOST]u8
         for name in names {
             if not paths::is_servable{ segment = name } or name.len > NAME_MOST { continue }
             let path = join{ root = dir, path = name, into = room }
             let is_dir = fs::size{ &fs, path } is fs::is_directory
             let n = url::encode_percent{ text = name, into = href[..] }
-            try utf8::push{ b = &page, s = "<li><a href=\"" }
+            try utf8::push{ b = &page, s = utf8::from_literal{ "<li><a href=\"" } }
             try utf8::push{ b = &page, s = utf8::of{ chars = href[..n] } }
-            if is_dir { try utf8::push{ b = &page, s = "/" } }
-            try utf8::push{ b = &page, s = "\">" }
+            if is_dir { try utf8::push{ b = &page, s = utf8::from_literal{ "/" } } }
+            try utf8::push{ b = &page, s = utf8::from_literal{ "\">" } }
             try push_html{ b = &page, text = name }
-            if is_dir { try utf8::push{ b = &page, s = "/" } }
-            try utf8::push{ b = &page, s = "</a>\n" }
+            if is_dir { try utf8::push{ b = &page, s = utf8::from_literal{ "/" } } }
+            try utf8::push{ b = &page, s = utf8::from_literal{ "</a>\n" } }
         }
-        try utf8::push{ b = &page, s = "</ul>\n" }
+        try utf8::push{ b = &page, s = utf8::from_literal{ "</ul>\n" } }
     }
 
     // Text as HTML's text: `&`, `<`, `>`, `"` and `'` as references, and bytes that aren't UTF-8

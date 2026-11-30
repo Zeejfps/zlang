@@ -45,9 +45,9 @@ fn main { mut io: Io } {
     io::println_u64{ &io, n = try! number{ s = "41" } + 1 }
     match f{ &xs, s = "" } {
         ok{ value }     => { io::println_u64{ &io, n = value } }
-        parse::empty    => { io::println{ &io, s = "empty" } }
-        parse::bad_digit => { io::println{ &io, s = "bad digit" } }
-        parse::too_big  => { io::println{ &io, s = "too big" } }
+        parse::empty    => { io::println{ &io, s = utf8::from_literal{ "empty" } } }
+        parse::bad_digit => { io::println{ &io, s = utf8::from_literal{ "bad digit" } } }
+        parse::too_big  => { io::println{ &io, s = utf8::from_literal{ "too big" } } }
     }
     io::println_u64{ &io, n = xs.len }
 }

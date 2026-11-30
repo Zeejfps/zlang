@@ -1,6 +1,6 @@
 // A `use` that nothing in its file names is an error, and so is a group's entry that nothing
 // names (spec §10, `use`, rules 8 and 11); each has its removal as a fix.
-use std::{Io, io, math}  //~ error at 19: nothing in this file names `math`, which `use std::math` gives it: remove it
+use std::{Io, io, math, utf8}  //~ error at 19: nothing in this file names `math`, which `use std::math` gives it: remove it
 use std::alloc  //~ error at 5: nothing in this file names `alloc`, which `use std::alloc` gives it: remove it
 
-fn main { mut io: Io } { io::println{ &io, s = "hi" } }
+fn main { mut io: Io } { io::println{ &io, s = utf8::from_literal{ "hi" } } }

@@ -3,7 +3,7 @@ use std::utf8
 fn view { mut b: [4]u8 } -> []u8 { return b[..] }
 fn made {} -> utf8::String {
     let mut buf: [4]u8 = "made"
-    let mut s: utf8::String = ""
+    let mut s: utf8::String = utf8::from_literal{ "" }
     s.bytes = view{ b = &buf }
     return s
 }

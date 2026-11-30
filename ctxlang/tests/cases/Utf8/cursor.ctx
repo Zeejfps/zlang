@@ -2,7 +2,7 @@
 use std::{Io, io, utf8}
 
 fn main { mut io: Io } {
-    let lit = "  \xc3\xa9t\xc3\xa9=42 \xe2\x82\xac"
+    let lit = "  été=42 €"
     let mut cur = utf8::cursor{ s = utf8::of{ chars = lit } }
     utf8::skip_space{ &cur }
     opt{ &io, n = utf8::peek{ cur } }

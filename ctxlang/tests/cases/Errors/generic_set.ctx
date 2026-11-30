@@ -1,7 +1,7 @@
 // `E: error` is a generic parameter that is an error set (spec §9): a function forwards
 // its callback's own set, which its callers match without `else`, inferred or given.
 
-use std::{Io, io}
+use std::{Io, io, utf8}
 
 error busy
 error gone{ id: u64 }
@@ -38,7 +38,7 @@ fn twice { n: u64 } -> !u64 {
 fn main { mut io: Io } {
     match retry{ f = net::load{ n = 0, _ }, times = 3 } {
         ok{ value } => { io::println_u64{ &io, n = value } }
-        busy => { io::println{ &io, s = "busy" } }
+        busy => { io::println{ &io, s = utf8::from_literal{ "busy" } } }
         gone{ id } => { io::println_u64{ &io, n = id } }
     }
     match retry(u64, net::Error){ f = net::load{ n = 1, _ }, times = 1 } {

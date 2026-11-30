@@ -84,7 +84,7 @@ fn main { mut io: Io } {
     refuse{ &io, method = "GET", target = "/", host = "h", headers = [http::Header{ name = "Content-Length", value = "5" }] }       // 25
     refuse{ &io, method = "GET", target = "/", host = "h", headers = [http::Header{ name = "transfer-encoding", value = "chunked" }] }  // 25
     refuse{ &io, method = "GET", target = "/", host = "h", headers = [http::Header{ name = "HOST", value = "h" }] }      // 25
-    refuse{ &io, method = "GET", target = "/", host = "h", headers = [http::Header{ name = "A", value = "\xc3\xa9\t ok" }] }  // field bytes
+    refuse{ &io, method = "GET", target = "/", host = "h", headers = [http::Header{ name = "A", value = "é\t ok" }] }  // field bytes
 }
 
 //# stdout escaped:

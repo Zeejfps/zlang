@@ -1,5 +1,5 @@
 
-use std::{Args, Io, Proc, Threads, arena, io, list, proc, slice, task, thread}
+use std::{Args, Io, Proc, Threads, arena, io, list, proc, slice, task, thread, utf8}
 
 // The clock: a task that ends after `ns`.
 fn nap { mut threads: Threads, ns: u64 } -> !u64 {
@@ -30,7 +30,7 @@ fn main { mut io: Io, mut proc: Proc, mut threads: Threads, args: Args } -> i32 
     let waited = task::wait_for{ &threads, task = &clock, nanoseconds = 0 }
     _ = task::cancel{ &threads, task = &clock } iferr { 0 }
     io::println_bool{ &io, n = now == null }
-    io::print{ &io, s = "waited: " }
+    io::print{ &io, s = utf8::from_literal{ "waited: " } }
     io::println_bool{ &io, n = waited }
     proc::kill{ &proc, child } iferr { return 5 }
     let killed = proc::wait_for{ &proc, &child, nanoseconds = 60000000000 } iferr { return 6 }

@@ -1,0 +1,5 @@
+fn main {} {
+    let s: []u8 =
+        \\one
+        \\t wo  //~ error at 12: multi-line literal holds U+00A0, a character that can't be seen or that looks like a space: remove it, as a multi-line literal has no escapes
+}

@@ -105,23 +105,23 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Thr
     if args.len == 3 and slice::eq_bytes{ a = args[0], b = "c" } {
         to_c = true
     } else if args.len != 2 or not slice::eq_bytes{ a = args[0], b = "roundtrip" } {
-        io::eprintln{ &io, s = "usage: ctxc run PATH [-- ARGS...] | ctxc exe PATH -o OUT | ctxc test PATH [ARGS...] | ctxc check PATH | ctxc graph DIR GEN LIST | ctxc where PATH NAME | ctxc api PATH FOLDER | ctxc interp PATH... [-- ARGS...] | ctxc roundtrip FILE.ir | ctxc c FILE.ir OUT.c | ctxc tokens|syntax FILE... | ctxc recover FILE FROM TO [-v] [--every N] [-- FILE...] | ctxc decls|ir STD... -- FILE... | ctxc build OUT.c STD... -- FILE... (FILE...: also --deny-unchecked, --allow-unchecked, --place DIR)" }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: ctxc run PATH [-- ARGS...] | ctxc exe PATH -o OUT | ctxc test PATH [ARGS...] | ctxc check PATH | ctxc graph DIR GEN LIST | ctxc where PATH NAME | ctxc api PATH FOLDER | ctxc interp PATH... [-- ARGS...] | ctxc roundtrip FILE.ir | ctxc c FILE.ir OUT.c | ctxc tokens|syntax FILE... | ctxc recover FILE FROM TO [-v] [--every N] [-- FILE...] | ctxc decls|ir STD... -- FILE... | ctxc build OUT.c STD... -- FILE... (FILE...: also --deny-unchecked, --allow-unchecked, --place DIR)" } }
         return 2
     }
     let path = args[1]
 
     // The file, its IR and the output all live in one arena over pages sized to the input.
     let ok{ value = size } = fs::size{ &fs, path } else {
-        cannot{ &io, path, what = "cannot read" }
+        cannot{ &io, path, what = utf8::from_literal{ "cannot read" } }
         return 1
     }
     let pages = mem::reserve{ &mem, size = 16777216 + @as(usize, size) * 32 } ifnull {
-        cannot{ &io, path, what = "out of memory reading" }
+        cannot{ &io, path, what = utf8::from_literal{ "out of memory reading" } }
         return 1
     }
     let mut heap = arena::new{ buf = pages }
     let ok{ value = text } = fs::read_all{ &fs, &heap, realloc = arena::alloc, path } else {
-        cannot{ &io, path, what = "cannot read" }
+        cannot{ &io, path, what = utf8::from_literal{ "cannot read" } }
         return 1
     }
 
@@ -130,7 +130,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Thr
     let prog = match ir_read::program{ &r } {
         ok{ value } => { value }
         alloc::out_of_memory => {
-            cannot{ &io, path, what = "out of memory" }
+            cannot{ &io, path, what = utf8::from_literal{ "out of memory" } }
             return 1
         }
     }
@@ -143,7 +143,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Thr
         let out = args[2]
         let code = emit::program{ heap = &heap, p = prog }
         let ok = fs::write_all{ &fs, path = out, bytes = code } else {
-            cannot{ &io, path = out, what = "cannot write" }
+            cannot{ &io, path = out, what = utf8::from_literal{ "cannot write" } }
             return 1
         }
         return 0
@@ -161,14 +161,14 @@ fn dumps { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args, trees: bool } -> i3
     let mut i: usize = 1
     while i < args.len {
         let ok{ value = size } = fs::size{ &fs, path = args[i] } else {
-            cannot{ &io, path = args[i], what = "cannot read" }
+            cannot{ &io, path = args[i], what = utf8::from_literal{ "cannot read" } }
             return 1
         }
         if size > largest { largest = size }
         i = i + 1
     }
     let pages = mem::reserve{ &mem, size = 16777216 + @as(usize, largest) * 128 } ifnull {
-        io::eprintln{ &io, s = "out of memory" }
+        io::eprintln{ &io, s = utf8::from_literal{ "out of memory" } }
         return 1
     }
     let mut heap = arena::new{ buf = pages }
@@ -177,7 +177,7 @@ fn dumps { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args, trees: bool } -> i3
         arena::reset{ &heap }
         let path = args[i]
         let ok{ value = text } = fs::read_all{ &fs, &heap, realloc = arena::alloc, path } else {
-            cannot{ &io, path, what = "cannot read" }
+            cannot{ &io, path, what = utf8::from_literal{ "cannot read" } }
             return 1
         }
         let mut diags = diag::new{ &heap }
@@ -198,7 +198,7 @@ fn dumps { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args, trees: bool } -> i3
 
 // What `analyze` does with the checked program.
 // where and api: `ctxc where` and `ctxc api` (drive.ctx), whose name or folder is `out`.
-enum Mode: u8 { decls, ir, build, interp, units, check, where, api }
+enum Mode: u8 { decls, ir, build, interp, units, check, where, api, fix }
 
 // `ctxc decls STD... -- FILE...`: lexes and parses every file, then checks the program, all in
 // one arena. `ctxc ir ...` prints the program's IR instead, if it has no errors, and
@@ -208,7 +208,7 @@ fn declarations { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut thre
     // The lists of what the arguments name are on pages, not the stack: the program's files
     // and modules keep their paths (spec §14, Escape check, `into`).
     let listed = mem::reserve{ &mem, size = 1048576 } ifnull {
-        io::eprintln{ &io, s = "out of memory" }
+        io::eprintln{ &io, s = utf8::from_literal{ "out of memory" } }
         return 1
     }
     let mut heap = arena::new{ buf = listed }
@@ -235,23 +235,23 @@ fn declarations { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut thre
             place = args[i]
         } else {
             list::push{ list = &places, item = place } iferr {
-                io::eprintln{ &io, s = "too many files" }
+                io::eprintln{ &io, s = utf8::from_literal{ "too many files" } }
                 return 1
             }
             place = ""
             list::push{ list = &paths, item = args[i] } iferr {
-                io::eprintln{ &io, s = "too many files" }
+                io::eprintln{ &io, s = utf8::from_literal{ "too many files" } }
                 return 1
             }
             list::push{ list = &denied, item = deny } iferr {
-                io::eprintln{ &io, s = "too many files" }
+                io::eprintln{ &io, s = utf8::from_literal{ "too many files" } }
                 return 1
             }
         }
         i = i + 1
     }
     if split == 0 {
-        io::eprintln{ &io, s = "usage: ctxc decls|ir STD... -- FILE... | ctxc build OUT.c STD... -- FILE... (FILE...: also --deny-unchecked, --allow-unchecked, --place DIR)" }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: ctxc decls|ir STD... -- FILE... | ctxc build OUT.c STD... -- FILE... (FILE...: also --deny-unchecked, --allow-unchecked, --place DIR)" } }
         return 2
     }
     let out: []u8 = if mode == Mode::build { args[1] } else { "" }
@@ -259,7 +259,7 @@ fn declarations { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut thre
     let mut links: []ir::Link = slice::empty(ir::Link){}
     // A program's errors, and their text as it is written.
     let pages = mem::reserve{ &mem, size = 16777216 } ifnull {
-        io::eprintln{ &io, s = "out of memory" }
+        io::eprintln{ &io, s = utf8::from_literal{ "out of memory" } }
         return 1
     }
     let mut scratch = arena::new{ buf = pages }
@@ -304,19 +304,20 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
         }
         let path = if i < paths.len { paths[i] } else { extras[i - paths.len] }
         let ok{ value = size } = fs::size{ &fs, path } else {
-            cannot{ &io, path, what = "cannot read" }
+            cannot{ &io, path, what = utf8::from_literal{ "cannot read" } }
             return 1
         }
         total = total + size
         i = i + 1
     }
     let pages = mem::reserve{ &mem, size = 67108864 + @as(usize, total) * 512 } ifnull {
-        io::eprintln{ &io, s = "out of memory" }
+        io::eprintln{ &io, s = utf8::from_literal{ "out of memory" } }
         return 1
     }
     let mut heap = arena::new{ buf = pages }
     let mut diags = diag::new{ &heap }
-    if mode == Mode::check { diag::keep_all{ &diags } }
+    let checks = mode == Mode::check or mode == Mode::fix
+    if checks { diag::keep_all{ &diags } }
     let mut files = list::new(check::File){ realloc = arena::alloc, &heap }
     let mut read = list::new([]u8){ realloc = arena::alloc, &heap }
     i = 0
@@ -327,7 +328,7 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
             text = texts[i - given]
         } else {
             text = fs::read_all{ &fs, &heap, realloc = arena::alloc, path } iferr {
-                cannot{ &io, path, what = "cannot read" }
+                cannot{ &io, path, what = utf8::from_literal{ "cannot read" } }
                 return 1
             }
         }
@@ -337,9 +338,9 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
     let all = list::items{ list = read }
     // The files are parsed at once (parse_files). The program's own files' diagnostics wait until
     // it is known whether it is a build program, whose files come after the extras.
-    let keep_all = mode == Mode::check
+    let keep_all = checks
     let parsed = parse_files{ &mem, &proc, &threads, &heap, names = paths, texts = all, first = 0, keep_all } ifnull {
-        io::eprintln{ &io, s = "out of memory" }
+        io::eprintln{ &io, s = utf8::from_literal{ "out of memory" } }
         return 1
     }
     let mut own = diag::new{ &heap }
@@ -362,7 +363,7 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
         let mut texts = list::new([]u8){ realloc = arena::alloc, &heap }
         for path in extras {
             let ok{ value = text } = fs::read_all{ &fs, &heap, realloc = arena::alloc, path } else {
-                cannot{ &io, path, what = "cannot read" }
+                cannot{ &io, path, what = utf8::from_literal{ "cannot read" } }
                 return 1
             }
             try! list::push{ list = &names, item = path }
@@ -377,7 +378,7 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
         let ns = list::items{ list = names }
         let ts = list::items{ list = texts }
         let again = parse_files{ &mem, &proc, &threads, &heap, names = ns, texts = ts, first = @as(u32, std_files), keep_all } ifnull {
-            io::eprintln{ &io, s = "out of memory" }
+            io::eprintln{ &io, s = utf8::from_literal{ "out of memory" } }
             return 1
         }
         i = 0
@@ -414,7 +415,10 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
     c.own_from = own_start
     c.stack = drive::host_stack{ &proc } / 2
     c.testing = testing
-    c.checking = mode == Mode::check
+    c.checking = checks
+    c.fixing = mode == Mode::fix
+    c.own_end = own_start + (given - std_files)
+    c.std_own = std_own
     let fuel = proc::env{ &proc, name = "CTX_CONST_FUEL" }
     if fuel != null {
         let n = utf8::parse_u64{ s = utf8::String{ bytes = fuel } }
@@ -442,7 +446,7 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
         if diags.dropped > 0 { found.dropped = true }
         if diags.errors > 0 { return 1 }
     }
-    if mode == Mode::check { return 0 }
+    if checks { return 0 }
     if mode == Mode::api { return first_api{ &io, &fs, &heap, c, folder = out, own = own_start, os = proc::os{ &proc } } }
     if mode == Mode::build or mode == Mode::interp or mode == Mode::units {
         if diags.errors == 0 and mode == Mode::interp {
@@ -470,7 +474,7 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
             }
             let code = drive::cat{ &heap, a = list::items{ list = head }, b = emit::program{ heap = &heap, p } }
             let ok = fs::write_all{ &fs, path = out, bytes = code } else {
-                cannot{ &io, path = out, what = "cannot write" }
+                cannot{ &io, path = out, what = utf8::from_literal{ "cannot write" } }
                 return 1
             }
             return 0
@@ -551,12 +555,12 @@ fn first_api { mut io: Io, mut fs: Fs, mut heap: arena::Arena, c: check::Checker
             }
         }
         let ok = fs::write_all{ &fs, path = f.name, bytes = list::items{ list = kept } } else {
-            cannot{ &io, path = f.name, what = "cannot write" }
+            cannot{ &io, path = f.name, what = utf8::from_literal{ "cannot write" } }
             return 1
         }
     }
     let ok = fs::write_all{ &fs, path, bytes = utf8::view{ b = text }.bytes } else {
-        cannot{ &io, path, what = "cannot write" }
+        cannot{ &io, path, what = utf8::from_literal{ "cannot write" } }
         return 1
     }
     try! @fmt(&b, "wrote {}: {} declaration{}", utf8::String{ bytes = path }, count, utf8::String{ bytes = if count == 1 { "" } else { "s" } })
@@ -593,13 +597,13 @@ fn interpret { mut io: Io, mut heap: arena::Arena, p: ir::Program, name: []u8, a
         trap => { return 132 }
         panic{ text } => {
             io::write{ &io, to = io::Stream::err, bytes = text }
-            io::eprint{ &io, s = "\n" }
+            io::eprint{ &io, s = utf8::from_literal{ "\n" } }
             return 134
         }
         failed{ msg } => {
-            io::eprint{ &io, s = "ctxc interp: " }
+            io::eprint{ &io, s = utf8::from_literal{ "ctxc interp: " } }
             io::write{ &io, to = io::Stream::err, bytes = msg }
-            io::eprint{ &io, s = "\n" }
+            io::eprint{ &io, s = utf8::from_literal{ "\n" } }
             return 1
         }
     }
@@ -715,7 +719,7 @@ fn recovery { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args }
     let mut every: u64 = 1
     let mut given: [][]u8 = slice::empty([]u8){}
     if from == null or to == null {
-        io::eprintln{ &io, s = "usage: ctxc recover FILE FROM TO [-v] [--every N] [-- FILE...]" }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: ctxc recover FILE FROM TO [-v] [--every N] [-- FILE...]" } }
         return 2
     }
     let mut usage = false
@@ -736,16 +740,16 @@ fn recovery { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args }
         i = i + 1
     }
     if usage {
-        io::eprintln{ &io, s = "usage: ctxc recover FILE FROM TO [-v] [--every N] [-- FILE...]" }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: ctxc recover FILE FROM TO [-v] [--every N] [-- FILE...]" } }
         return 2
     }
     let pages = mem::reserve{ &mem, size = 16777216 } ifnull {
-        io::eprintln{ &io, s = "out of memory" }
+        io::eprintln{ &io, s = utf8::from_literal{ "out of memory" } }
         return 1
     }
     let mut names = arena::new{ buf = pages }
     let home = drive::find_home{ &fs, &proc, heap = &names } ifnull {
-        io::eprintln{ &io, s = "ctxc: cannot find std/ and ctxc/rt/; set CTX_HOME to the directory that holds them" }
+        io::eprintln{ &io, s = utf8::from_literal{ "ctxc: cannot find std/ and ctxc/rt/; set CTX_HOME to the directory that holds them" } }
         return 1
     }
     let os = proc::os{ &proc }
@@ -791,7 +795,7 @@ fn recovery { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args }
         }
     }
     if src == NOT_FOUND {
-        cannot{ &io, path, what = if in_std { "is in std/ but not among std's files" } else { "is not among the program's files" } }
+        cannot{ &io, path, what = if in_std { utf8::from_literal{ "is in std/ but not among std's files" } } else { utf8::from_literal{ "is not among the program's files" } } }
         return 1
     }
     let extras = drive::build_extras{ &io, &fs, heap = &names, home } ifnull { return 1 }
@@ -802,14 +806,14 @@ fn recovery { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args }
     while i < all.len + extras.len {
         let p = if i < all.len { all[i] } else { extras[i - all.len] }
         let ok{ value = size } = fs::size{ &fs, path = p } else {
-            cannot{ &io, path = p, what = "cannot read" }
+            cannot{ &io, path = p, what = utf8::from_literal{ "cannot read" } }
             return 1
         }
         total = total + size
         i = i + 1
     }
     let big = mem::reserve{ &mem, size = 67108864 + @as(usize, total) * 512 } ifnull {
-        io::eprintln{ &io, s = "out of memory" }
+        io::eprintln{ &io, s = utf8::from_literal{ "out of memory" } }
         return 1
     }
     let mut heap = arena::new{ buf = big }
@@ -817,7 +821,7 @@ fn recovery { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args }
     i = 0
     while i < all.len {
         let ok{ value = text } = fs::read_all{ &fs, &heap, realloc = arena::alloc, path = all[i] } else {
-            cannot{ &io, path = all[i], what = "cannot read" }
+            cannot{ &io, path = all[i], what = utf8::from_literal{ "cannot read" } }
             return 1
         }
         try! list::push{ list = &texts, item = text }
@@ -850,7 +854,7 @@ fn recovery { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args }
             i = 0
             while i < extras.len {
                 let ok{ value = text } = fs::read_all{ &fs, &heap, realloc = arena::alloc, path = extras[i] } else {
-                    cannot{ &io, path = extras[i], what = "cannot read" }
+                    cannot{ &io, path = extras[i], what = utf8::from_literal{ "cannot read" } }
                     return 1
                 }
                 add_file{ &files, &heap, &diags, name = extras[i], text, denied = false }
@@ -878,7 +882,7 @@ const NOT_FOUND: usize = 18446744073709551615
 // "PATH: what"
 fn cannot { mut io: Io, path: []u8, what: utf8::String } {
     io::write{ &io, to = io::Stream::err, bytes = path }
-    io::eprint{ &io, s = ": " }
+    io::eprint{ &io, s = utf8::from_literal{ ": " } }
     io::eprintln{ &io, s = what }
 }
 
@@ -905,16 +909,16 @@ fn report { mut io: Io, path: []u8, text: []u8, at: usize, problem: ir_read::Pro
             _ = @fmt(&b, "expected '{}'", utf8::write_char{ c, _ })
         }
         expected_int => {
-            _ = utf8::push{ &b, s = "expected an integer" }
+            _ = utf8::push{ &b, s = utf8::from_literal{ "expected an integer" } }
         }
-        int_too_large   => { _ = utf8::push{ &b, s = "integer too large" } }
-        expected_symbol => { _ = utf8::push{ &b, s = "expected a symbol" } }
-        expected_string => { _ = utf8::push{ &b, s = "expected a string" } }
-        bad_escape      => { _ = utf8::push{ &b, s = "invalid escape in string" } }
-        bad_float       => { _ = utf8::push{ &b, s = "invalid float" } }
-        unknown_tag     => { _ = utf8::push{ &b, s = "unexpected tag" } }
-        bad_id          => { _ = utf8::push{ &b, s = "type id out of order" } }
-        trailing_text   => { _ = utf8::push{ &b, s = "unexpected text after (main)" } }
+        int_too_large   => { _ = utf8::push{ &b, s = utf8::from_literal{ "integer too large" } } }
+        expected_symbol => { _ = utf8::push{ &b, s = utf8::from_literal{ "expected a symbol" } } }
+        expected_string => { _ = utf8::push{ &b, s = utf8::from_literal{ "expected a string" } } }
+        bad_escape      => { _ = utf8::push{ &b, s = utf8::from_literal{ "invalid escape in string" } } }
+        bad_float       => { _ = utf8::push{ &b, s = utf8::from_literal{ "invalid float" } } }
+        unknown_tag     => { _ = utf8::push{ &b, s = utf8::from_literal{ "unexpected tag" } } }
+        bad_id          => { _ = utf8::push{ &b, s = utf8::from_literal{ "type id out of order" } } }
+        trailing_text   => { _ = utf8::push{ &b, s = utf8::from_literal{ "unexpected text after (main)" } } }
     }
     io::write{ &io, to = io::Stream::err, bytes = path }
     io::eprintln{ &io, s = utf8::view{ b } }

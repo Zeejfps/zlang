@@ -32,9 +32,9 @@ fn show { mut io: Io, r: !u64 } {
 }
 
 fn f { mut io: Io, s: []u8 } -> !u64 {
-    defer io::println{ &io, s = "defer" }
+    defer io::println{ &io, s = utf8::from_literal{ "defer" } }
     let n = try number{ s }
-    io::println{ &io, s = "parsed" }
+    io::println{ &io, s = utf8::from_literal{ "parsed" } }
     return n
 }
 fn main { mut io: Io } {

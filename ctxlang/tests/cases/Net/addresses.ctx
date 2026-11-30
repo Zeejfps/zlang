@@ -51,8 +51,8 @@ fn main { mut io: Io } {
     show{ &io, text = "[fe80::1]%3:80" }
     show{ &io, text = "" }
 
-    let a: net::Address = "192.168.0.1:8080"
-    let c: net::Address = "[fe80::abcd%7]:53"
+    let a: net::Address = net::from_literal{ "192.168.0.1:8080" }
+    let c: net::Address = net::from_literal{ "[fe80::abcd%7]:53" }
     let mut mem: [256]u8
     let mut heap = arena::new{ buf = mem[..] }
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }

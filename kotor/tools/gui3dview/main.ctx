@@ -30,12 +30,12 @@ struct Options {
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } -> i32 {
     let opts = parse_args{ &io, args } ifnull { return 2 }
     let pages = mem::pages{ &mem, size = 1073741824 } ifnull {
-        io::eprintln{ &io, s = "gui3dview: out of memory" }
+        io::eprintln{ &io, s = utf8::from_literal{ "gui3dview: out of memory" } }
         return 1
     }
     let mut heap = arena::new{ buf = pages }
     let tex_scratch = mem::pages{ &mem, size = 134217728 } ifnull {
-        io::eprintln{ &io, s = "gui3dview: out of memory" }
+        io::eprintln{ &io, s = utf8::from_literal{ "gui3dview: out of memory" } }
         return 1
     }
     let mut h = heap::new{ &mem }
@@ -315,6 +315,6 @@ fn parse_args { mut io: Io, args: Args } -> ?Options {
 }
 
 fn usage { mut io: Io } -> ?Options {
-    io::eprintln{ &io, s = "usage: gui3dview [--game DIR] [--model NAME] [--camera NODE] [--anim NAME] [--fov DEG] [--warm S] [--at T...] [--size WxH]... [--out DIR]" }
+    io::eprintln{ &io, s = utf8::from_literal{ "usage: gui3dview [--game DIR] [--model NAME] [--camera NODE] [--anim NAME] [--fov DEG] [--warm S] [--at T...] [--size WxH]... [--out DIR]" } }
     return null
 }

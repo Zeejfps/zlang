@@ -29,7 +29,7 @@
 // pure, with no capability, so they run in the interpreter and while compiling, where a
 // literal becomes an Address.
 //
-//   let a: net::Address = "127.0.0.1:8080"                // parsed while compiling (from_literal)
+//   let a = net::from_literal{ "127.0.0.1:8080" }         // parsed while compiling
 //   let ip = try net::parse_ip{ text = "fe80::1%3" }
 //   try @fmt(&b, "{} on {}\n", ip, a)                     // fe80::1%3 on 127.0.0.1:8080
 //
@@ -107,8 +107,9 @@ namespace std {
             return Address{ ip, port = @trunc(u16, port) }
         }
 
-        // A literal where an Address is expected: parse_address, while compiling (spec §18).
-        #convert
+        // A literal as an Address: parse_address, while compiling (spec §18, Comptime fns), so
+        // a bad address is a compile error at the call. parse_address is the run-time version.
+        #comptime
         fn from_literal { s: strlit } -> !Address {
             return parse_address{ text = s.bytes }
         }

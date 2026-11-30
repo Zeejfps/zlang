@@ -31,7 +31,7 @@ fn word {} -> []u8 {
     let s: []u8 = "lookup table"
     return s[7..]
 }
-fn greeting {} -> utf8::String { return "hello" }
+fn greeting {} -> utf8::String { return utf8::from_literal{ "hello" } }
 fn tail {} -> cstr {
     let s: cstr = "a C string"
     return s + 2

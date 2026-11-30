@@ -1,0 +1,101 @@
+// A literal where a type other than the compiler's is expected is an error that names the
+// `#comptime` fn of one `strlit` field that makes one, and its call is the fix, which
+// `ctxc check --fix` writes: as the file names it, with the file's `use` of std's namespace
+// merged into its group, and a multi-line literal on lines of its own (§11, Literals, rule 6;
+// §21, rule 12). Under `--fix`, a `\xNN` run that spells characters past ASCII is written as
+// them too, in a call's literal or alone (§21, rule 13); `check` without it says nothing of it.
+//# write a.ctx:
+//| use std::{Io, io}
+//|
+//| fn main { mut io: Io } {
+//|     io::println{ &io, s = "hello" }
+//|     io::println{ &io, s = "caf\xc3\xa9" }
+//|     let bytes: []u8 = "na\xc3\xafve\xff"
+//|     io::println_u64{ &io, n = bytes.len }
+//|     io::println{ &io, s =
+//|         \\one
+//|         \\two
+//|     }
+//| }
+//# $ ctxc check {dir}/a.ctx
+//# exit: 1
+//# stderr:
+//| {dir}/a.ctx:4:27: error: a string literal is a strlit, a []u8 or a cstr, not a std::utf8::String: write the `#comptime` call that makes one, `utf8::from_literal{ ... }`
+//| {dir}/a.ctx:5:27: error: a string literal is a strlit, a []u8 or a cstr, not a std::utf8::String: write the `#comptime` call that makes one, `utf8::from_literal{ ... }`
+//| {dir}/a.ctx:9:9: error: a string literal is a strlit, a []u8 or a cstr, not a std::utf8::String: write the `#comptime` call that makes one, `utf8::from_literal{ ... }`
+//| check: 3 errors; not checked until the program has no other error: the order of a call's fields, what tasks borrow, consts computed by running code; 3 of them have a fix that `ctxc check --fix` applies
+//# $ ctxc check --fix {dir}/a.ctx
+//# stderr:
+//| {dir}/a.ctx:1:17: fixed: write the call of `utf8::from_literal`
+//| - use std::{Io, io}
+//| + use std::{Io, io, utf8}
+//| -     io::println{ &io, s = "hello" }
+//| +     io::println{ &io, s = utf8::from_literal{ "hello" } }
+//| {dir}/a.ctx:5:27: fixed: write the call of `utf8::from_literal`
+//| -     io::println{ &io, s = "caf\xc3\xa9" }
+//| +     io::println{ &io, s = utf8::from_literal{ "café" } }
+//| {dir}/a.ctx:6:23: fixed: write the characters
+//| -     let bytes: []u8 = "na\xc3\xafve\xff"
+//| +     let bytes: []u8 = "naïve\xff"
+//| {dir}/a.ctx:9:9: fixed: write the call of `utf8::from_literal`
+//| -         \\one
+//| -         \\two
+//| +         utf8::from_literal{
+//| +             \\one
+//| +             \\two
+//| +         }
+//| check: no errors
+//# file a.ctx:
+//| use std::{Io, io, utf8}
+//|
+//| fn main { mut io: Io } {
+//|     io::println{ &io, s = utf8::from_literal{ "hello" } }
+//|     io::println{ &io, s = utf8::from_literal{ "café" } }
+//|     let bytes: []u8 = "naïve\xff"
+//|     io::println_u64{ &io, n = bytes.len }
+//|     io::println{ &io, s =
+//|         utf8::from_literal{
+//|             \\one
+//|             \\two
+//|         }
+//|     }
+//| }
+//# $ ctxc run {dir}/a.ctx
+//# stdout:
+//| hello
+//| café
+//| 7
+//| one
+//| two
+
+// Where two `#comptime` fns make the type, each call is a suggestion, and `--fix` makes none.
+//# write b.ctx:
+//| namespace lib {
+//|     struct T { n: usize }
+//|     #comptime
+//|     fn make { s: strlit } -> T { return T{ n = s.bytes.len } }
+//| }
+//| namespace other {
+//|     #comptime
+//|     fn make { s: strlit } -> !lib::T { return lib::T{ n = 0 } }
+//| }
+//| fn main {} {
+//|     let t: lib::T = "x"
+//| }
+//# $ ctxc check --json {dir}/b.ctx
+//# exit: 1
+//# stderr:
+//| {"type":"diagnostic","severity":"error","file":"{dir}/b.ctx","line":11,"column":21,"end_line":11,"end_column":24,"message":"a string literal is a strlit, a []u8 or a cstr, not a lib::T: write the `#comptime` call that makes one, `lib::make{ ... }` or `other::make{ ... }`","notes":[],"fixes":[{"safe":false,"message":"write the call of `lib::make`","edits":[{"file":"{dir}/b.ctx","line":11,"column":21,"end_line":11,"end_column":24,"text":"lib::make{ \"x\" }"}]},{"safe":false,"message":"write the call of `other::make`","edits":[{"file":"{dir}/b.ctx","line":11,"column":21,"end_line":11,"end_column":24,"text":"other::make{ \"x\" }"}]}]}
+//| {"type":"summary","errors":1,"more":false,"waiting":["order","tasks","consts"]}
+
+// A character that can't be seen is written as its escape, which is the error's fix.
+//# write c.ctx escaped:
+//| fn main {} {
+//|     let s: []u8 = "a\xe2\x80\xaeb"
+//| }
+//# $ ctxc check --fix {dir}/c.ctx
+//# stderr escaped:
+//| {dir}/c.ctx:2:21: fixed: write the character as its escape
+//| -     let s: []u8 = "a\xe2\x80\xaeb"
+//| +     let s: []u8 = "a\\u{202E}b"
+//| check: no errors

@@ -19,7 +19,7 @@ fn sum { n: i32 } -> !i32 {
 }
 fn main { mut io: Io } {
     _ = @fmt(&io, "{} {}\n", sum{ n = 2 } iferr -1, sum{ n = -2 } iferr -1)
-    if try! mk{ n = 1 }.x == 1 { io::println{ &io, s = "cond" } }
+    if try! mk{ n = 1 }.x == 1 { io::println{ &io, s = utf8::from_literal{ "cond" } } }
 }
 
 //# stdout:

@@ -1,0 +1,16 @@
+// A value may take a compiler type's name: paths and values are looked up apart (§10, Name
+// lookup, rules 2 and 8). A fn, a const, a local and a field named `u8` leave the type alone.
+
+use std::{Io, io}
+
+struct P { u8: u8, cstr: i32 }
+const cstr: i32 = 40
+fn u8 { n: u8 } -> u8 { return n + 1 }
+fn main { mut io: Io } {
+    let bool: bool = true
+    let p = P{ u8 = u8{ n = 1 }, cstr }
+    if bool { io::println_u64{ &io, n = @as(u64, p.u8) + @as(u64, p.cstr) } }
+}
+
+//# stdout:
+//| 42

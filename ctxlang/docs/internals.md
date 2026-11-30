@@ -651,7 +651,7 @@ and why they are as they are.
    them: a zero value is a property of its bytes (§11, Initialization), which every allocation,
    static and struct holding one already has, and comparing names nothing inside it. `@as` on an
    opaque enum does name its values, and is an error.
-6. **Attributes**: a fn's half has `#write` and `#convert`, which change how callers
+6. **Attributes**: a fn's half has `#write` and `#comptime`, which change how callers
    use it, and its definition the same; the rest are the definition's. A `#write` fn is exempt
    from stating its errors: its result is a bare `!` (§13), whose errors are its sink's.
 7. **An `extern fn` may be declared in `api.ctx`**: it is complete without a body. A
@@ -701,10 +701,11 @@ The language's side is spec §10, std's namespace and `use`. This is how ctxc do
   reads to write an api.ctx's `use`s (modules.ctx, `uses_for`). `unused_uses`, after every other
   check, reports a `use` nothing named, in a file with no other error, with its removal as the
   fix (`use_removal`).
-- **std's own code** finds the universe before the program's top level (`lookup`), and
-  `reaches`, which decides the conversions and writers code sees, keeps std's code to std's: a
-  program's `cstr` namespace or its conversion to `utf8::String` doesn't change what std's code
-  means (spec §10, std's namespace, rule 4).
+- **std's own code** sees std's writers alone: `reaches`, which decides the writers code sees,
+  keeps std's code to std's (spec §10, std's namespace, rule 4). Lookup has no rule of std's:
+  the compiler's names are reserved (`reserved`, at each path declaration and each `use`), so
+  nothing the program declares can take one from std's code, and `compiler_attr` takes a
+  one-name attribute that is the universe's as the compiler's wherever it is written.
 - **Build programs.** ctxc's lexer and parser (drive.ctx, `FRONT`) are files of the build program
   at its top level, numbered after std's and std/build's files and before the program's own:
   `std_files` ends before them and `Checker.own_from`, where the program's own files start,
@@ -721,6 +722,52 @@ The language's side is spec §10, std's namespace and `use`. This is how ctxc do
   collide with the `use`: its error says to write the whole path, and has no fix. `ctxc check`
   checks a project's build program first (drive.ctx, `check_once`), so its files are fixed too,
   and a program in std's directory may have std's files fixed (`in_std`).
+
+## `#comptime` calls and literals
+
+The language's side is spec §18, Comptime fns, and §11, Literals. This is how ctxc does it.
+
+- **The fns.** `comptime_attr` checks a `#comptime` fn's declaration once the signatures are
+  resolved (`compiler_attributes`) and puts it in `Checker.comptimes`, and in `ct_fns` in order.
+- **A call** of one (`call_args`) outside a `#comptime` fn's own body is *computed*: its
+  arguments are checked to be known while compiling (`check_comptime_args`, which walks each
+  argument for a local or context field declared outside it, a `..`, a `try` or a `return`,
+  `runtime_part`), it is put in `ct_calls` and `ct_list`, and its type is the fn's result's
+  `T`, even for a `!T`. A bind of one is an error there, and naming one as a value in
+  `path_expr`. The one argument without its name is a parser's `syntax::Item.bare`, the only
+  item of braces after a path that isn't a pun, which the parser leaves to the checker
+  (`long_pun`); `bare_arg` takes it, or a pun of another name, for the field of a `#comptime` fn
+  of one field, in `bare_args`, and `item_name` is what every field-matching walk asks for an
+  item's field; `not_bare` reports one that isn't.
+- **Computing** (`comptime_value`) waits for a program without errors, as consts that are run
+  do (`evaluate`, after the consts), or for the first lowering or folding that needs the value,
+  and keeps it in `ct_values`. `comptime::call` runs, for a fn that isn't generic and whose
+  every field is a `strlit` given a literal, the fn's own program (`lower::alone`, kept in
+  `ct_progs`) on the literals' bytes, with the value cached by fn and bytes (`ct_cache`), since
+  ctxc's own source makes a thousand such calls; for any other call, the call as a program of
+  its own (`lower::alone_call`: a main that makes the call, `computing`, where every other
+  `#comptime` call is the value it was computed to). The result is read back by the fn's
+  result's type; a `!T`'s error is a compile error at the call (`unwrapped`). A call whose type
+  arguments hold a generic parameter of the function it is in is an error there: it is computed
+  once. Lowering writes each computed call as its value (`braced`), and folding and an array
+  literal's static view take it as known (`fold_node`, `is_known`); its derived set is empty.
+- **Literals** (`str_lit`) are a `strlit`, a `[N]u8`, a `cstr` (checked for a NUL; lowered as
+  `Val::cstr`) or a `[]u8`. Where another type is expected, `named_literal` finds the
+  `#comptime` fns of one `strlit` field that give it, for the error's message and fixes alone,
+  and names each as the file can (`call_name`: the shortest end of its path that names it there,
+  or for std's, its namespace with the file's `use` added by `std_use_edit`); a multi-line
+  literal goes on lines of its own (`wrap_literal`).
+- **`--fix`** checks in `Mode::fix` (main.ctx), which sets `Checker.fixing`: a quoted literal
+  of a file of the program's own (`own_file`) whose `\xNN` runs spell characters
+  (`lexer::spelled`) is an error with the characters as its fix (`spelled_fix`), joined with the
+  call where a literal gets both.
+- **The lexer** reads a literal's UTF-8 (`char_at`; a character literal stays one ASCII byte),
+  `\u{H}` (`unicode_at`; `str_value` writes its bytes), and reports each character that can't be
+  seen (`invisible`, Unicode's Cc, Cf, Zl, Zp and Zs but the space, Cf as `FORMAT`'s ranges): in
+  a quoted literal with its escape as the safe fix (`unseen_in_literal`), and in a multi-line
+  literal or a comment as one to remove (`raw_lines`, `comment_char`). A literal with one is
+  still a str token, so nothing else follows from it. Columns stay in characters
+  (`source::position`), so an error after `"café"` is where it reads.
 
 ## Decisions made
 

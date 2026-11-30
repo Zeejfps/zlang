@@ -1,7 +1,7 @@
 
-use std::{Io, Proc, io, os}
+use std::{Io, Proc, io, os, utf8}
 
 fn main { mut io: Io, mut proc: Proc } {
-    io::println{ &io, s = "unflushed" }
+    io::println{ &io, s = utf8::from_literal{ "unflushed" } }
     os::exit{ &proc, code = -3 }
 }

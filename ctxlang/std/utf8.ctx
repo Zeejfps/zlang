@@ -8,11 +8,11 @@
 //       return 1                                  // utf8::invalid{ at }: the offset of the bad byte
 //   }
 //
-// A string literal where a String is expected is one, checked at compile time by
-// `from_literal`:
+// A string literal becomes one through `from_literal`, a `#comptime` fn, so its bytes are
+// checked while compiling:
 //
-//   let s: utf8::String = "hello"
-//   io::println{ &io, s = "hi" }
+//   let s = utf8::from_literal{ "hello" }
+//   io::println{ &io, s = utf8::from_literal{ "hi" } }
 //
 // Offsets are in bytes. `len` is the length in bytes and `count` the number of characters. A
 // character is a Unicode code point, held in a u32. Functions that take an offset panic if it
@@ -39,9 +39,9 @@ namespace std {
             return String{ bytes }
         }
 
-        // A string literal where a String is expected: its bytes, checked while compiling, so bytes
-        // that aren't valid UTF-8 are a compile error at the literal.
-        #convert
+        // A string literal as a String: its bytes, checked while compiling, so bytes that aren't
+        // valid UTF-8 are a compile error at the call. `from` is the run-time version.
+        #comptime
         fn from_literal { s: strlit } -> !String {
             return from{ bytes = s.bytes }
         }
@@ -544,7 +544,7 @@ namespace std {
 
         #write
         fn push_bool(S) { mut b: Builder(S), v: bool } -> ! {
-            try push{ &b, s = if v { "true" } else { "false" } }
+            try push{ &b, s = if v { from_literal{ "true" } } else { from_literal{ "false" } } }
         }
 
         // Bytes as text: a path, an argument, a name from a file. Each byte that doesn't start a
@@ -556,7 +556,7 @@ namespace std {
             while i < s.len {
                 let k = seq_len{ bytes = s, i }
                 if k == 0 {
-                    try push{ &b, s = "\xef\xbf\xbd" }
+                    try push{ &b, s = from_literal{ "�" } }
                     i = i + 1
                 } else {
                     try push{ &b, s = String{ bytes = s[i..i + k] } }
@@ -572,32 +572,32 @@ namespace std {
         // name it in a hole, as `utf8::push_json{ s = path, _ }`.
         fn push_json(S) { mut b: Builder(S), s: []u8 } -> ! {
             let digits = "0123456789abcdef"
-            try push{ &b, s = "\"" }
+            try push{ &b, s = from_literal{ "\"" } }
             let mut i: usize = 0
             while i < s.len {
                 let c = s[i]
                 let k = seq_len{ bytes = s, i }
                 if k == 0 {
-                    try push{ &b, s = "\\ufffd" }
+                    try push{ &b, s = from_literal{ "\\ufffd" } }
                     i = i + 1
                 } else if c == '"' {
-                    try push{ &b, s = "\\\"" }
+                    try push{ &b, s = from_literal{ "\\\"" } }
                     i = i + 1
                 } else if c == '\\' {
-                    try push{ &b, s = "\\\\" }
+                    try push{ &b, s = from_literal{ "\\\\" } }
                     i = i + 1
                 } else if c == '\n' {
-                    try push{ &b, s = "\\n" }
+                    try push{ &b, s = from_literal{ "\\n" } }
                     i = i + 1
                 } else if c == '\r' {
-                    try push{ &b, s = "\\r" }
+                    try push{ &b, s = from_literal{ "\\r" } }
                     i = i + 1
                 } else if c == '\t' {
-                    try push{ &b, s = "\\t" }
+                    try push{ &b, s = from_literal{ "\\t" } }
                     i = i + 1
                 } else if c < 32 {
                     let hex: [2]u8 = [digits[c >> 4], digits[c & 15]]
-                    try push{ &b, s = "\\u00" }
+                    try push{ &b, s = from_literal{ "\\u00" } }
                     try push{ &b, s = String{ bytes = hex[..] } }
                     i = i + 1
                 } else {
@@ -605,7 +605,7 @@ namespace std {
                     i = i + k
                 }
             }
-            try push{ &b, s = "\"" }
+            try push{ &b, s = from_literal{ "\"" } }
         }
 
         // A hole with a spec, as `{:>8}`, `{:08x}` or `{:.3}` (§13, Formatting): a number as

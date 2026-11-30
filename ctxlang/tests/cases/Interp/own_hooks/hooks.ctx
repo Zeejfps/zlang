@@ -1,5 +1,5 @@
 
-use std::{Args, Io, io, slice}
+use std::{Args, Io, io, slice, utf8}
 
 #start
 fn boot { mut io: Io, argc: i32, main: &fn{ args: Args } -> i32 } -> i32 {
@@ -15,7 +15,7 @@ fn caught { mut io: Io, msg: []u8, line: u32 } {
     io::flush{ &io }
 }
 fn main { mut io: Io } -> i32 {
-    io::println{ &io, s = "main" }
+    io::println{ &io, s = utf8::from_literal{ "main" } }
     let xs = [1, 2]
     let i: usize = 2
     return @as(i32, xs[i])

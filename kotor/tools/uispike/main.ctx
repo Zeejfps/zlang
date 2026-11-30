@@ -25,7 +25,7 @@
 // render::Frame.dropped, a draw of an image the device does not have), GL failed, or the picture differs from
 // --against; 2 on bad options.
 
-use std::{Args, Fs, Io, Mem, alloc, arena, fs, heap, io, mem, slice}
+use std::{Args, Fs, Io, Mem, alloc, arena, fs, heap, io, mem, slice, utf8}
 
 const DEFAULT_GAME: []u8 = "F:/Steam/steamapps/common/swkotor"
 const STEP_DT: f32 = 0.0166667                  // a headless frame's time, demo_gl's
@@ -39,11 +39,11 @@ struct Options {
 
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args } -> i32 {
     let o = read_options{ &io, args } ifnull {
-        io::eprintln{ &io, s = "usage: uispike [--game DIR] [--font PATH] [--theme dark|light] [--page TITLE] [--scale S] [--size WxH] [--frames N] [--headless] [--out PNG] [--against PNG]" }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: uispike [--game DIR] [--font PATH] [--theme dark|light] [--page TITLE] [--scale S] [--size WxH] [--frames N] [--headless] [--out PNG] [--against PNG]" } }
         return 2
     }
     let pages = mem::pages{ &mem, size = 536870912 } ifnull {
-        io::eprintln{ &io, s = "uispike: out of memory" }
+        io::eprintln{ &io, s = utf8::from_literal{ "uispike: out of memory" } }
         return 1
     }
     let mut heap = arena::new{ buf = pages }

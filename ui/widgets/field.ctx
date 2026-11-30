@@ -283,7 +283,7 @@ namespace ui {
                 encoding = def.encoding
                 outline = def.kind is outline
             }
-            let mask: []u8 = if not password { "" } else if outline { "\xE2\x80\xA2" } else { "*" }
+            let mask: []u8 = if not password { "" } else if outline { "•" } else { "*" }
             let mut f = Field{
                 id, font, size, line, encoding, mask, area = Rect{ .. }, has_area = false,
                 caret_w = to_pixels{ ui, length = 1.0 }, end_align,

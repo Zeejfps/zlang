@@ -23,11 +23,11 @@ fn main { mut io: Io } {
     let late: i32
     {
         let a = 5
-        defer say{ &io, s = "the block ends" }      // at the block's `}`, not the function's
+        defer say{ &io, s = utf8::from_literal{ "the block ends" } }      // at the block's `}`, not the function's
         defer total = total * 2
         total = total + a
         late = a + 1                                // assigns a `let` of the block around it
-        say{ &io, s = "in the block" }
+        say{ &io, s = utf8::from_literal{ "in the block" } }
     }
     let a = 7                                       // the block's `a` is gone
     { total = total + a }; { }

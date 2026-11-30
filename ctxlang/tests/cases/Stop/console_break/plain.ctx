@@ -1,11 +1,11 @@
 // A program that takes no Stop: Ctrl-Break ends it as it ends any console program, through
 // Windows' own handler.
 
-use std::{Io, Threads, io, thread}
+use std::{Io, Threads, io, thread, utf8}
 
 fn main { mut io: Io, mut threads: Threads } {
-    io::println{ &io, s = "ready" }
+    io::println{ &io, s = utf8::from_literal{ "ready" } }
     io::flush{ &io }
     thread::sleep{ &threads, nanoseconds = 60000000000 }
-    io::println{ &io, s = "slept a minute" }
+    io::println{ &io, s = utf8::from_literal{ "slept a minute" } }
 }

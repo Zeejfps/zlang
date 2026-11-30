@@ -1,5 +1,5 @@
 
-use std::{Args, Io, Proc, arena, io, list, proc}
+use std::{Args, Io, Proc, arena, io, list, proc, utf8}
 
 fn main { mut io: Io, mut proc: Proc, args: Args } -> i32 {
     let mut mem: [65536]u8
@@ -12,7 +12,7 @@ fn main { mut io: Io, mut proc: Proc, args: Args } -> i32 {
     _ = list::push{ list = &argv, item = "CTX_TEST_FOO" }
     _ = list::push{ list = &argv, item = "7" }
     _ = list::push{ list = &env, item = "CTX_TEST_FOO=bar baz" }
-    io::println{ &io, s = "before" }
+    io::println{ &io, s = utf8::from_literal{ "before" } }
     match proc::run{ &proc, argv = list::items{ list = argv }, env = list::items{ list = env } } {
         ok{ value }  => { io::println_i64{ &io, n = value } }
         err          => { return 1 }

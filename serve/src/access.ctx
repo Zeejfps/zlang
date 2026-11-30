@@ -123,7 +123,7 @@ namespace access {
         // outgrew: neither push fails.
         try! list::reserve(u8, arena::Arena){ list = &b.bytes, extra = LINE_MOST }
         push_line{ &b, line } iferr {}
-        utf8::push{ &b, s = "\n" } iferr {}
+        utf8::push{ &b, s = utf8::from_literal{ "\n" } } iferr {}
         append{ journal, bytes = utf8::view{ b }.bytes }
     }
 
@@ -131,14 +131,14 @@ namespace access {
         try push_stamp{ &b, unix_ns = line.unix_ns }
         try @fmt(&b, " {} ", line.peer)
         if line.method.len == 0 {
-            try utf8::push{ &b, s = "\"-\"" }
+            try utf8::push{ &b, s = utf8::from_literal{ "\"-\"" } }
         } else {
-            try utf8::push{ &b, s = "\"" }
+            try utf8::push{ &b, s = utf8::from_literal{ "\"" } }
             try push_escaped{ &b, bytes = line.method[..@min(line.method.len, METHOD_MOST)] }
-            try utf8::push{ &b, s = " " }
+            try utf8::push{ &b, s = utf8::from_literal{ " " } }
             let cut = line.target.len > TARGET_MOST
             try push_escaped{ &b, bytes = if cut { line.target[..TARGET_MOST] } else { line.target } }
-            if cut { try utf8::push{ &b, s = "..." } }
+            if cut { try utf8::push{ &b, s = utf8::from_literal{ "..." } } }
             try @fmt(&b, " HTTP/1.{}\"", if line.version == 10 { 0 } else { 1 })
         }
         try @fmt(&b, " {} {} {}.{:03}ms", line.status, line.bytes, line.took_ns / 1000000, line.took_ns / 1000 % 1000)

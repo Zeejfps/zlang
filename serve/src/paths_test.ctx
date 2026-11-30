@@ -22,7 +22,7 @@ namespace paths_tests {
         check_resolves{ &t, target = "/a//b", path = "a/b", slash = false }
         check_resolves{ &t, target = "/a.txt?x=1#y", path = "a.txt", slash = false }
         check_resolves{ &t, target = "/a%20b.txt", path = "a b.txt", slash = false }
-        check_resolves{ &t, target = "/%e2%9c%93", path = "\xe2\x9c\x93", slash = false }
+        check_resolves{ &t, target = "/%e2%9c%93", path = "✓", slash = false }
     }
 
     #test

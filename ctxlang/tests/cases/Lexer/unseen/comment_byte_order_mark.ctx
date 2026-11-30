@@ -1,0 +1,2 @@
+// a﻿b  //~ error at 5: comment holds U+FEFF, a character that can't be seen or that looks like a space: remove it
+fn main {} {}

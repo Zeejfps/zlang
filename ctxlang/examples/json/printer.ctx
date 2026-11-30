@@ -23,8 +23,8 @@ namespace printer {
 
     fn write_value(S) { mut w: Writer(S), v: json::Value, depth: usize } {
         match v {
-            nil              => { put{ &w, s = "null" } }
-            boolean{ value } => { if value { put{ &w, s = "true" } } else { put{ &w, s = "false" } } }
+            nil              => { put{ &w, s = utf8::from_literal{ "null" } } }
+            boolean{ value } => { if value { put{ &w, s = utf8::from_literal{ "true" } } } else { put{ &w, s = utf8::from_literal{ "false" } } } }
             number{ value }  => { write_number{ &w, n = value } }
             string{ value }  => { write_string{ &w, s = value } }
             array{ items }   => {
@@ -63,7 +63,7 @@ namespace printer {
 
     fn write_number(S) { mut w: Writer(S), n: f64 } {
         if n != n or n > utf8::F64_MAX or n < -utf8::F64_MAX {
-            put{ &w, s = "null" }
+            put{ &w, s = utf8::from_literal{ "null" } }
             return
         }
         if n > -EXACT and n < EXACT {
@@ -106,7 +106,7 @@ namespace printer {
         else if c == 12 { put_char{ &w, c = 'f' } }
         else {
             let hex = "0123456789abcdef"
-            put{ &w, s = "u00" }
+            put{ &w, s = utf8::from_literal{ "u00" } }
             put_char{ &w, c = hex[c / 16] }
             put_char{ &w, c = hex[c % 16] }
         }

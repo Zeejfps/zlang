@@ -1,0 +1,10 @@
+// A call is computed once for every place it is written, so in a generic fn it can't depend
+// on the fn's generic parameters (§18, Comptime fns, rule 3).
+
+#comptime
+fn bytes_of(T) { n: usize } -> usize { return n * @size_of(T) }
+
+fn size(T) { x: T } -> usize {
+    return bytes_of(T){ n = 1 }  //~ error at 23: bytes_of is #comptime, so a call of it is computed once while compiling, and this one depends on a generic parameter of the function it is in
+}
+fn main {} { _ = size(i32){ x = 1 } }

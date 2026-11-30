@@ -1,13 +1,13 @@
 // A message that quotes the source is JSON whatever the source holds: here a tab, a `"`, a
 // `\`, the byte 1, and the byte 255, which starts no UTF-8 sequence and is written as U+FFFD.
 //# write esc.ctx escaped:
-//| use std::{Io, io}
+//| use std::{Io, io, utf8}
 //|
 //| fn pick { s: []u8 } -> usize { return s.len }
-//| fn next { n: usize } -> usize { return n }
+//| fn next { n: usize, m: usize } -> usize { return n + m }
 //| fn main { mut io: Io } {
-//|     let n = next{ pick{ s\t= "q\\n\x01\xff" } }
-//|     io::println{ &io, s = "ok" }
+//|     let n = next{ pick{ s\t= "q\\n\x01\xff" }, m = 1 }
+//|     io::println{ &io, s = utf8::from_literal{ "ok" } }
 //| }
 //# $ ctxc check --json {dir}/esc.ctx
 //# exit: 1

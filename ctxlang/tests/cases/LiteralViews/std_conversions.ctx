@@ -1,17 +1,21 @@
-// std's conversions are fns as any other, which a call runs when the program does.
+// std's run-time versions of what a literal becomes: utf8::from and c::copy are fns as any
+// other, which a call runs when the program does. A literal is a cstr itself.
 
-use std::{Io, c, io, utf8}
+use std::{Io, arena, c, io, utf8}
 
 fn main { mut io: Io } {
-    io::println{ &io, s = try! utf8::from_literal{ s = "direct" } }
-    match utf8::from_literal{ s = "ok\xff" } {
+    io::println{ &io, s = utf8::from_literal{ "direct" } }
+    match utf8::from{ bytes = "ok\xff" } {
         ok => {}
         utf8::invalid{ at } => { io::println_u64{ &io, n = at } }
     }
-    io::println_u64{ &io, n = c::len{ s = try! c::from_literal{ s = "cstr" } } }
-    match c::from_literal{ s = "a\0b" } {
+    io::println_u64{ &io, n = c::len{ s = "cstr" } }
+    let mut mem: [16]u8
+    let mut heap = arena::new{ buf = mem[..] }
+    match c::copy(arena::Arena){ realloc = arena::alloc, &heap, bytes = "a\0b" } {
         ok => {}
         c::has_nul{ at } => { io::println_u64{ &io, n = at } }
+        else => {}
     }
 }
 

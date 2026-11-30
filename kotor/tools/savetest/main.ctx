@@ -1,4 +1,4 @@
-use std::{Args, Fs, Io, Mem, alloc, arena, fs, heap, io, list, map, math as libm, mem, slice}
+use std::{Args, Fs, Io, Mem, alloc, arena, fs, heap, io, list, map, math as libm, mem, slice, utf8}
 
 // savetest: reads the install's save (savenfo.res, PARTYTABLE.res, GLOBALVARS.res, Screen.tga)
 // through lib/save into a fresh world, writes each back, re-parses what it wrote and checks the
@@ -24,7 +24,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
         else if slice::eq_bytes{ a, b = "--save" } and has { i = i + 1; save_dir = args[i] }
         else if slice::eq_bytes{ a, b = "--out" } and has { i = i + 1; out_dir = args[i] }
         else {
-            io::eprintln{ &io, s = "usage: savetest [--game DIR] [--save DIR] [--out DIR]" }
+            io::eprintln{ &io, s = utf8::from_literal{ "usage: savetest [--game DIR] [--save DIR] [--out DIR]" } }
             return 2
         }
         i = i + 1

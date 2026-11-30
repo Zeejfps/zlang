@@ -21,7 +21,7 @@
 //| receive in a task: deadline passed in time
 //| receive in a task again: z
 
-use std::{Io, Mem, Net, Threads, io, mem, net, os, task}
+use std::{Io, Mem, Net, Threads, io, mem, net, os, task, utf8}
 
 const ONE_SECOND: u64 = 1000000000
 const DEADLINE: u64 = 200000000
@@ -73,7 +73,7 @@ fn receive_one { mut net: Net, socket: net::Socket } -> !u8 {
 }
 
 fn main { mut io: Io, mut net: Net, mut mem: Mem, mut threads: Threads } -> i32 {
-    let listener = net::listen{ &net, address = "127.0.0.1:0", backlog = 0 } iferr { return 1 }
+    let listener = net::listen{ &net, address = net::from_literal{ "127.0.0.1:0" }, backlog = 0 } iferr { return 1 }
     defer net::close_listener{ &net, listener }
     let at = net::listener_address{ &net, listener } iferr { return 1 }
 
@@ -81,18 +81,18 @@ fn main { mut io: Io, mut net: Net, mut mem: Mem, mut threads: Threads } -> i32 
     let mut began = os::now{ &threads }
     let a = task::run_within{ cancel = &net, nanoseconds = DEADLINE, run = accept_one{ &net, listener, _ } }
     if not timely(net::Socket){ &threads, r = a, began } { return 2 }
-    io::println{ &io, s = "accept: deadline passed in time" }
+    io::println{ &io, s = utf8::from_literal{ "accept: deadline passed in time" } }
     let client = net::connect{ &net, address = at } iferr { return 3 }
     defer net::close{ &net, socket = client }
     let server = net::accept{ &net, listener } iferr { return 3 }
     defer net::close{ &net, socket = server }
-    io::println{ &io, s = "accept again: a connection" }
+    io::println{ &io, s = utf8::from_literal{ "accept again: a connection" } }
 
     // receive
     began = os::now{ &threads }
     let r = task::run_within{ cancel = &net, nanoseconds = DEADLINE, run = receive_some{ &net, socket = client, _ } }
     if not timely(usize){ &threads, r, began } { return 4 }
-    io::println{ &io, s = "receive: deadline passed in time" }
+    io::println{ &io, s = utf8::from_literal{ "receive: deadline passed in time" } }
     _ = net::send{ &net, socket = server, bytes = "x" } iferr { return 5 }
     let x = receive_one{ &net, socket = client } iferr { return 5 }
     let xs: [1]u8 = [x]
@@ -107,7 +107,7 @@ fn main { mut io: Io, mut net: Net, mut mem: Mem, mut threads: Threads } -> i32 
         ok => { return 6 }
         err{ error } => { if not (error is task::deadline_passed) { return 6 } }
     }
-    io::println{ &io, s = "send: deadline passed in time" }
+    io::println{ &io, s = utf8::from_literal{ "send: deadline passed in time" } }
     _ = net::send{ &net, socket = server, bytes = "y" } iferr { return 7 }
     let y = receive_one{ &net, socket = client } iferr { return 7 }
     let ys: [1]u8 = [y]
@@ -115,12 +115,12 @@ fn main { mut io: Io, mut net: Net, mut mem: Mem, mut threads: Threads } -> i32 
 
     // connect, to an address no host answers
     began = os::now{ &threads }
-    match task::run_within{ cancel = &net, nanoseconds = DEADLINE, run = connect_to{ &net, address = "192.0.2.1:9", _ } } {
+    match task::run_within{ cancel = &net, nanoseconds = DEADLINE, run = connect_to{ &net, address = net::from_literal{ "192.0.2.1:9" }, _ } } {
         ok => { return 9 }
-        net::unreachable => { io::println{ &io, s = "connect: no route to TEST-NET-1 here" } }
+        net::unreachable => { io::println{ &io, s = utf8::from_literal{ "connect: no route to TEST-NET-1 here" } } }
         task::deadline_passed => {
             if os::now{ &threads } - began >= DEADLINE + ONE_SECOND { return 9 }
-            io::println{ &io, s = "connect: deadline passed in time" }
+            io::println{ &io, s = utf8::from_literal{ "connect: deadline passed in time" } }
         }
         else => { return 9 }
     }
@@ -128,7 +128,7 @@ fn main { mut io: Io, mut net: Net, mut mem: Mem, mut threads: Threads } -> i32 
     let taken = net::accept{ &net, listener } iferr { return 10 }
     net::close{ &net, socket = taken }
     net::close{ &net, socket = again }
-    io::println{ &io, s = "connect again: connected" }
+    io::println{ &io, s = utf8::from_literal{ "connect again: connected" } }
 
     // A receive under a deadline, in a task of its own, on a new connection: the server's end
     // of the first holds what the sends above sent.
@@ -140,7 +140,7 @@ fn main { mut io: Io, mut net: Net, mut mem: Mem, mut threads: Threads } -> i32 
     began = os::now{ &threads }
     task::start_concurrent{ &threads, task = &t, run = receive_some_within{ &net, socket = far, _ } } iferr { return 11 }
     if not timely(usize){ &threads, r = task::wait{ &threads, task = &t }, began } { return 11 }
-    io::println{ &io, s = "receive in a task: deadline passed in time" }
+    io::println{ &io, s = utf8::from_literal{ "receive in a task: deadline passed in time" } }
     _ = net::send{ &net, socket = near, bytes = "z" } iferr { return 12 }
     let z = receive_one{ &net, socket = far } iferr { return 12 }
     let zs: [1]u8 = [z]

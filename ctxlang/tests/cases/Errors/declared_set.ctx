@@ -2,7 +2,7 @@
 // callers see that set, whatever its body returns, and match against it. `huge` is
 // never returned, but bounded's callers must allow it.
 
-use std::{Io, io}
+use std::{Io, io, utf8}
 
 namespace p {
     error empty
@@ -36,17 +36,17 @@ namespace p {
 fn main { mut io: Io } {
     match p::digit{ s = "7" } {
         ok{ value } => { io::println_u64{ &io, n = value } }
-        p::empty => { io::println{ &io, s = "empty" } }
+        p::empty => { io::println{ &io, s = utf8::from_literal{ "empty" } } }
         p::bad{ at } => { io::println_u64{ &io, n = at } }
     }
     match p::bounded{ s = "x" } {
         ok{ value } => { io::println_u64{ &io, n = value } }
-        p::bad{ at } => { io::println{ &io, s = "bad" } }
-        p::empty | p::huge => { io::println{ &io, s = "other" } }
+        p::bad{ at } => { io::println{ &io, s = utf8::from_literal{ "bad" } } }
+        p::empty | p::huge => { io::println{ &io, s = utf8::from_literal{ "other" } } }
     }
     let e: p::Error!u64 = p::digit{ s = "" }
     io::println_bool{ &io, n = match e { ok => { false } err{ error } => { true } } }
-    p::checked{ s = "" } iferr err{ error } { io::println{ &io, s = "failed" } }
+    p::checked{ s = "" } iferr err{ error } { io::println{ &io, s = utf8::from_literal{ "failed" } } }
     show_set{ &io, r = p::bounded{ s = "" } }
 }
 

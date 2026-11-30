@@ -1,0 +1,13 @@
+// A tab stays as it is in a literal and in a comment, and so does a character past ASCII
+// that can be seen (§11, Literals, rule 10).
+
+use std::{Io, io}
+
+fn main { mut io: Io } {	// a tab before this comment, and café →
+    io::println_u64{ &io, n = "a	b".len }	/* and a tab in this one:	é */
+    io::println_u64{ &io, n = "é	é".len }
+}
+
+//# stdout:
+//| 3
+//| 5

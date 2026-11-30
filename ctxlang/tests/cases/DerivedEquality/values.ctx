@@ -54,7 +54,7 @@ fn main { mut io: Io } {
     let text: []u8 = "abc"
     _ = @fmt(&io, "{} {} {} {} {} {}\n", o1 == a, o2 == a, o1 == o2, arr == pts, text == buf[..], "abc" == text)
     // hashes: equal values hash alike
-    let k1 = Key{ id = @as(Id, 7), name = "seven" }
+    let k1 = Key{ id = @as(Id, 7), name = utf8::from_literal{ "seven" } }
     let k2 = Key{ id = @as(Id, 7), name = utf8::of{ chars = "seven" } }
     _ = @fmt(&io, "{} {} {} {}\n", @hash(k1) == @hash(k2), @hash(a) == H, @hash(a) == @hash(b), @hash(n1) == @hash(n2))
     _ = @fmt(&io, "{} {} {} {}\n", @hash(s1) == @hash(s1), @hash(s1) == @hash(s2), @hash(t1) == @hash(t1), @hash(o2) == @hash(o1))

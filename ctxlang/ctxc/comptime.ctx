@@ -1,17 +1,18 @@
 // Compile-time consts (§14): a const whose initializer folding can't compute is evaluated. The
 // initializer is lowered as a program of its own (lower::alone), run in the interpreter
 // (eval.ctx) without the externs `ctxc interp` emulates, and its result read back by the const's
-// type into a check::Val, the value folding would have computed. A converted literal (spec
-// §18) is computed the same way, by running its `#convert` fn on its bytes.
+// type into a check::Val, the value folding would have computed. A call of a `#comptime` fn
+// (spec §18, Comptime fns) is computed the same way: its fn run on its literals' bytes, or the
+// call as a program of its own (lower::alone_call).
 //
 //   let v = comptime::value{ &c, d, e }            // const d, whose initializer is e; null after an error
-//   let v = comptime::literal{ &c, f, e, bytes }   // literal e, converted by fn f
+//   let v = comptime::call{ &c, f, e }             // call e of `#comptime` fn f
 //
 // A const has no context, so it holds no capability, and nothing it runs can reach the world:
 // an extern fn stops it. So do a panic, running out of fuel and too deep a recursion, each a
-// compile error at the initializer. A conversion takes only its literal, so the same holds, and
-// its error result is a compile error at the literal too. The result holds no pointer but a []u8
-// or *u8 into a literal's bytes, which outlive compiling as the program's static data.
+// compile error at the initializer. A `#comptime` fn holds no capability either, so the same
+// holds, and its error result is a compile error at the call too. The result holds no pointer
+// but a []u8 or *u8 into a literal's bytes, which outlive compiling as the program's static data.
 
 use std::{alloc, arena, list, map, slice, utf8}
 
@@ -24,7 +25,7 @@ namespace comptime {
     const SCRATCH: usize = 33554432         // the interpreter's memory: its 16 MiB stack and data
 
     // A result being read back: the machine that computed it, and what it is the value of, for
-    // messages: "const `NAME`" or "string literal".
+    // messages: "const `NAME`" or a `#comptime` fn's, "`NAME`".
     struct Reader { m: *mut eval::M, what: []u8, at: source::Span }
 
     // Const d's value, computed by running its initializer e; null after reporting why it has
@@ -45,50 +46,107 @@ namespace comptime {
         return back{ &c, &r, t = check::get_decl{ c, d }.ty, a }
     }
 
-    // The value conversion f gives literal e, whose bytes are `bytes`: f's result, run on them,
-    // or for a !T its value, since an error is a compile error at the literal, printed as @fmt
-    // prints one. Null after reporting why it has none.
-    fn literal { mut c: check::Checker, f: u32, e: syntax::Expr, bytes: []u8 } -> ?check::Val {
-        let what = "string literal"
+
+    // The value of `#comptime` call e of fn f (§18, Comptime fns): f's result for its
+    // arguments, or for a !T its value, since an error is a compile error at the call, printed
+    // as @fmt prints one; a panic, too many steps or too deep a recursion are errors there too.
+    // A call whose arguments are all string literals, for a fn that isn't generic, runs f's
+    // own program on their bytes, and the same bytes give the same value; any other call is a
+    // program of its own that makes it (lower::alone_call). Null after reporting why it has none.
+    fn call { mut c: check::Checker, f: u32, e: syntax::Expr } -> ?check::Val {
+        let x = check::get_decl{ c, d = f }
+        let mut w = check::message{ c }
+        try! @fmt(&w, "`{}`", check::str{ s = x.qual })
+        let what = utf8::view{ b = w }.bytes
         let at = check::expr_at{ e }
-        // The same bytes convert the same way.
+        let braced{ callee, items } = e.k else { return null }
+        let mut targs: []Id = slice::empty(Id){}
+        if nodes::get{ m = c.refs, key = check::expr_key{ e = callee.* } } is func{ targs = ts } { targs = ts }
+        // Computed once for every call, so it can't depend on a generic parameter of the
+        // function it is in, whose instances would each have their own value.
+        for t in targs {
+            if types::has_params{ s = c.ty, t = types::prune{ s = c.ty, t } } {
+                let mut b = check::message{ c }
+                try! @fmt(&b, "{} is #comptime, so a call of it is computed once while compiling, and this one depends on a generic parameter of the function it is in", check::str{ s = x.qual })
+                check::error{ &c, at, msg = utf8::view{ b } }
+                return null
+            }
+        }
+        let mut strings = list::new([]u8){ realloc = arena::alloc, heap = c.heap }
+        if x.tparams.len == 0 {
+            for fd in x.fields {
+                if types::prune{ s = c.ty, t = fd.ty } != types::STRLIT { break }
+                for it in items {
+                    if not slice::eq_bytes{ a = check::item_name{ c, it }, b = fd.name } { continue }
+                    if it.value.k is str{ bytes } { try! list::push{ list = &strings, item = bytes } }
+                }
+            }
+        }
+        if strings.len == x.fields.len and x.tparams.len == 0 {
+            return on_strings{ &c, f, args = list::items{ list = strings }, at, what, failed = " failed while compiling:" }
+        }
+        let p = lower::alone_call{ &c, e, d = f, targs } ifnull { return null }
+        let mem = scratch{ &c, at, what } ifnull { return null }
+        let mut heap = arena::new{ buf = mem }
+        let mut m = eval::machine{ heap = &heap, p, name = x.qual, emulate = false, fuel = c.fuel, stack = c.stack }
+        let out = eval::run{ &m, callee = p.main, args = slice::empty([]u8){} }
+        let mut r = Reader{ m = &m, what, at }
+        let a = result{ &c, &r, out, p } ifnull { return null }
+        let rt = if targs.len == 0 { x.ret } else { types::subst{ s = &c.ty, t = x.ret, decl = f, args = targs } }
+        let ty = types::prune{ s = c.ty, t = rt }
+        return unwrapped{ &c, &r, ty, a, failed = " failed while compiling:" }
+    }
+
+    // Fn f's value for args, the bytes of its fields' string literals in their order, run on
+    // f's own program, which is lowered the first time a call needs it; the same bytes give
+    // the same value. failed is what the message of an error result says after `what`.
+    fn on_strings { mut c: check::Checker, f: u32, args: [][]u8, at: source::Span, what: []u8, failed: []u8 } -> ?check::Val {
         let mut kb = list::new(u8){ realloc = arena::alloc, heap = c.heap }
         try! list::push{ list = &kb, item = @trunc(u8, f) }
         try! list::push{ list = &kb, item = @trunc(u8, f >> 8) }
         try! list::push{ list = &kb, item = @trunc(u8, f >> 16) }
         try! list::push{ list = &kb, item = @trunc(u8, f >> 24) }
-        let mut i: usize = 0
-        while i < bytes.len {
-            try! list::push{ list = &kb, item = bytes[i] }
-            i = i + 1
+        for bytes in args {
+            let n = bytes.len
+            try! list::push{ list = &kb, item = @trunc(u8, n) }
+            try! list::push{ list = &kb, item = @trunc(u8, n >> 8) }
+            try! list::push{ list = &kb, item = @trunc(u8, n >> 16) }
+            try! list::push{ list = &kb, item = @trunc(u8, n >> 24) }
+            for b in bytes { try! list::push{ list = &kb, item = b } }
         }
         let key = list::items{ list = kb }
-        let known = map::get{ m = c.lit_cache, key }
+        let known = map::get{ m = c.ct_cache, key }
         if known != null { return known }
         let p = program{ &c, f, at } ifnull { return null }
         let mem = scratch{ &c, at, what } ifnull { return null }
         let mut heap = arena::new{ buf = mem }
         let name = check::get_decl{ c, d = f }.qual
         let mut m = eval::machine{ heap = &heap, p, name, emulate = false, fuel = c.fuel, stack = c.stack }
-        // f's one field, a strlit: a view of the bytes in static data, with the hidden zero after them.
-        let s = eval::literal{ &m, bytes } iferr {
-            report{ &c, at, what, msg = "couldn't be computed while compiling: out of memory" }
-            return null
+        // Each field, a strlit: a view of the bytes in static data, with the hidden zero after them.
+        let mut views = list::new([]u8){ realloc = arena::alloc, heap = c.heap }
+        for bytes in args {
+            let s = eval::literal{ &m, bytes } iferr {
+                report{ &c, at, what, msg = utf8::from_literal{ "couldn't be computed while compiling: out of memory" } }
+                return null
+            }
+            let arg = try! alloc::make(u8, Heap){ realloc = arena::alloc, heap = c.heap, count = 16 }
+            eval::put_bits{ b = arg[..8], v = s }
+            eval::put_bits{ b = arg[8..], v = @as(u64, bytes.len) }
+            try! list::push{ list = &views, item = arg }
         }
-        let mut arg: [16]u8
-        eval::put_bits{ b = arg[..8], v = s }
-        eval::put_bits{ b = arg[8..], v = @as(u64, bytes.len) }
-        let view: []u8 = arg[..]
-        let args: [1][]u8 = [view]
-        let out = eval::run{ &m, callee = p.main, args = args[..] }
+        let out = eval::run{ &m, callee = p.main, args = list::items{ list = views } }
         let mut r = Reader{ m = &m, what, at }
         let a = result{ &c, &r, out, p } ifnull { return null }
         let ty = types::prune{ s = c.ty, t = check::get_decl{ c, d = f }.ret }
-        let res{ ok, errs } = types::get{ s = c.ty, id = ty } else {
-            let v = back{ &c, &r, t = ty, a } ifnull { return null }
-            try! map::put{ m = &c.lit_cache, key, value = v }
-            return v
-        }
+        let v = unwrapped{ &c, &r, ty, a, failed } ifnull { return null }
+        try! map::put{ m = &c.ct_cache, key, value = v }
+        return v
+    }
+
+    // The value of type ty at a, read back; for a `!T`, its T, and an error is a compile error,
+    // "WHAT FAILED ERROR" as @fmt writes the error. Null after reporting why it has none.
+    fn unwrapped { mut c: check::Checker, mut r: Reader, ty: Id, a: eval::Addr, failed: []u8 } -> ?check::Val {
+        let res{ ok, errs } = types::get{ s = c.ty, id = ty } else { return back{ &c, &r, t = ty, a } }
         // r holds the address of m, a local, so a reporter's result isn't returned as it is.
         let u = check::union_offsets{ &c, t = ty } ifnull {
             _ = unknown{ &c, r, t = ty }
@@ -104,33 +162,31 @@ namespace comptime {
         }
         if tag == 1 {
             let mut b = check::message{ c }
-            try! @fmt(&b, "{}: ", check::str{ s = what })
+            try! @fmt(&b, "{}{} ", check::str{ s = r.what }, check::str{ s = failed })
             try! error_text{ &c, &r, t = errs, a = a + u.offs[1][0], &b }
-            check::error{ &c, at, msg = utf8::view{ b } }
+            check::error{ &c, at = r.at, msg = utf8::view{ b } }
             return null
         }
-        let v = back{ &c, &r, t = ok, a = a + u.offs[0][0] } ifnull { return null }
-        try! map::put{ m = &c.lit_cache, key, value = v }
-        return v
+        return back{ &c, &r, t = ok, a = a + u.offs[0][0] }
     }
 
-    // Conversion f as a program of its own, lowered the first time a literal needs it; null if
-    // it can't be, after reporting why. Its code can't need the value of a literal it converts.
+    // Fn f as a program of its own, lowered the first time a call of literals needs it; null
+    // if it can't be, after reporting why. Its code can't need the value of such a call of it.
     fn program { mut c: check::Checker, f: u32, at: source::Span } -> ?ir::Program {
-        let known = map::get{ m = c.conv_progs, key = f }
+        let known = map::get{ m = c.ct_progs, key = f }
         if known != null { return known }
         let name = check::get_decl{ c, d = f }.qual
-        if check::has_id{ xs = list::items{ list = c.converting }, n = f } {
+        if check::has_id{ xs = list::items{ list = c.ct_lowering }, n = f } {
             let mut b = check::message{ c }
-            try! @fmt(&b, "string literal needs `{}` to run while compiling, and running `{}` needs this literal's value", check::str{ s = name }, check::str{ s = name })
+            try! @fmt(&b, "this call needs `{}` to run while compiling, and running `{}` needs this call's value", check::str{ s = name }, check::str{ s = name })
             check::error{ &c, at, msg = utf8::view{ b } }
             return null
         }
-        check::push{ xs = &c.converting, n = f }
+        check::push{ xs = &c.ct_lowering, n = f }
         let p = lower::alone{ &c, d = f }
-        _ = list::pop{ list = &c.converting }
+        _ = list::pop{ list = &c.ct_lowering }
         if p == null { return null }
-        try! map::put{ m = &c.conv_progs, key = f, value = p }
+        try! map::put{ m = &c.ct_progs, key = f, value = p }
         return p
     }
 
@@ -139,7 +195,7 @@ namespace comptime {
     fn scratch { mut c: check::Checker, at: source::Span, what: []u8 } -> ?alloc::Bytes {
         if c.scratch.len == 0 {
             c.scratch = alloc::make(u8, Heap){ realloc = arena::alloc, heap = c.heap, count = SCRATCH } iferr {
-                report{ &c, at, what, msg = "couldn't be computed while compiling: out of memory" }
+                report{ &c, at, what, msg = utf8::from_literal{ "couldn't be computed while compiling: out of memory" } }
                 return null
             }
         }
@@ -154,7 +210,7 @@ namespace comptime {
             return null
         }
         let a = eval::heap_bytes{ m = r.m, n = @as(u64, value.len) } iferr {
-            report{ &c, at = r.at, what = r.what, msg = "couldn't be computed while compiling: out of memory" }
+            report{ &c, at = r.at, what = r.what, msg = utf8::from_literal{ "couldn't be computed while compiling: out of memory" } }
             return null
         }
         let dst = eval::at{ m = r.m, a, n = @as(u64, value.len) } iferr {
@@ -183,7 +239,7 @@ namespace comptime {
             try field_text{ &c, &r, t = fields[i].ty, a = a + u.offs[index][i], &b }
             i = i + 1
         }
-        try utf8::push{ &b, s = " }" }
+        try utf8::push{ &b, s = utf8::from_literal{ " }" } }
     }
 
     // A value of type t at a, as an error's field in a message: a number or bool, or `_` for
@@ -192,7 +248,7 @@ namespace comptime {
         let ty = types::prune{ s = c.ty, t }
         let p = types::prim_of{ s = c.ty, t = ty }
         if p != null {
-            let v = scalar{ &r, ty, p, a } ifnull { return utf8::push{ &b, s = "_" } }
+            let v = scalar{ &r, ty, p, a } ifnull { return utf8::push{ &b, s = utf8::from_literal{ "_" } } }
             match v {
                 int{ negative, magnitude } => { return @fmt(&b, "{}{}", check::str{ s = if negative { "-" } else { "" } }, magnitude) }
                 float{ value } => {
@@ -203,7 +259,7 @@ namespace comptime {
                 else => {}
             }
         }
-        return utf8::push{ &b, s = "_" }
+        return utf8::push{ &b, s = utf8::from_literal{ "_" } }
     }
 
     // Why the run of `what` stopped, as an error at at.

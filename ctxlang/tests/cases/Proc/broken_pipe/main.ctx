@@ -1,5 +1,5 @@
 
-use std::{Args, Io, Proc, build, io, proc}
+use std::{Args, Io, Proc, build, io, proc, utf8}
 
 extern fn signal { mut proc: Proc, number: i32, handler: u64 } -> u64
 
@@ -13,9 +13,9 @@ fn main { mut io: Io, mut proc: Proc, args: Args } -> i32 {
     let mut got: [64]u8
     _ = proc::read{ &proc, pipe = r, into = got[..] } iferr { return 4 }
     match proc::write{ &proc, pipe = w, bytes = "more" } {
-        ok                => { io::println{ &io, s = "written" } }
-        proc::broken_pipe => { io::println{ &io, s = "broken pipe" } }
-        else              => { io::println{ &io, s = "other" } }
+        ok                => { io::println{ &io, s = utf8::from_literal{ "written" } } }
+        proc::broken_pipe => { io::println{ &io, s = utf8::from_literal{ "broken pipe" } } }
+        else              => { io::println{ &io, s = utf8::from_literal{ "other" } } }
     }
     proc::kill{ &proc, child } iferr { return 5 }
     io::println_i64{ &io, n = proc::wait{ &proc, &child } iferr { return 6 } }

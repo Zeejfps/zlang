@@ -6,7 +6,7 @@
 // first; wait_all_failures whose waiter is cancelled stops the group, as wait_all does,
 // and gives what its tasks failed with; and std's heap has every byte back after each.
 
-use std::{Io, Threads, alloc, heap, io, os, task, thread}
+use std::{Io, Threads, alloc, heap, io, os, task, thread, utf8}
 
 error bad{ n: u64 }
 
@@ -47,7 +47,7 @@ fn in_order { mut io: Io, mut threads: Threads } -> ! {
             let e = try task::wait_failure{ &threads, group = &g } ifnull { break }
             _ = @fmt(&io, " {}", name_of{ e })
         }
-        io::println{ &io, s = "" }
+        io::println{ &io, s = utf8::from_literal{ "" } }
     }
     _ = @fmt(&io, "the nap ended: {}\n", ended)
 }
@@ -95,13 +95,13 @@ fn deadlines { mut io: Io, mut threads: Threads } -> ! {
         let r = task::run_within{ cancel = &threads, nanoseconds = 0, run = task::wait_failure{ &threads, group = &g, _ } }
         match r {
             ok{ value } => {
-                let e = value ifnull { io::println{ &io, s = "deadline: null" }; break }
+                let e = value ifnull { io::println{ &io, s = utf8::from_literal{ "deadline: null" } }; break }
                 _ = @fmt(&io, "deadline: failure {}\n", name_of{ e })
             }
             err{ error } => {
                 match error {
-                    task::deadline_passed => { io::println{ &io, s = "deadline: passed" } }
-                    task::cancelled => { io::println{ &io, s = "deadline: cancelled" } }
+                    task::deadline_passed => { io::println{ &io, s = utf8::from_literal{ "deadline: passed" } } }
+                    task::cancelled => { io::println{ &io, s = utf8::from_literal{ "deadline: cancelled" } } }
                 }
                 break
             }
@@ -149,11 +149,11 @@ fn main { mut io: Io, mut threads: Threads } -> i32 {
     task::start_concurrent{ &threads, task = &r, run = reader{ &threads, _ } } iferr { return 3 }
     thread::sleep{ &threads, nanoseconds = 50 * MILLISECOND }
     match task::cancel{ &threads, task = &r } {
-        ok => { io::println{ &io, s = "reader: no failure" } }
+        ok => { io::println{ &io, s = utf8::from_literal{ "reader: no failure" } } }
         err{ error } => {
             match error {
-                task::cancelled => { io::println{ &io, s = "reader: cancelled" } }
-                else => { io::println{ &io, s = "reader: failed" } }
+                task::cancelled => { io::println{ &io, s = utf8::from_literal{ "reader: cancelled" } } }
+                else => { io::println{ &io, s = utf8::from_literal{ "reader: failed" } } }
             }
         }
     }

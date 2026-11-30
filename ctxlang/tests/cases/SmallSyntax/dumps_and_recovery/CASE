@@ -148,7 +148,12 @@
 //|                         15:32 path
 //|                           15:32 seg io
 //|                     15:36 item s
-//|                       15:40 str "defer"
+//|                       15:58 braced
+//|                         15:40 path
+//|                           15:40 seg utf8
+//|                           15:46 seg from_literal
+//|                         15:60 item <missing>
+//|                           15:60 str "defer"
 //|               -
 //|         16:9 scope
 //|           16:9 block
@@ -161,7 +166,12 @@
 //|                     16:17 path
 //|                       16:17 seg io
 //|                 16:21 item s
-//|                   16:25 str "block"
+//|                   16:43 braced
+//|                     16:25 path
+//|                       16:25 seg utf8
+//|                       16:31 seg from_literal
+//|                     16:45 item <missing>
+//|                       16:45 str "block"
 //|     18:5 let v
 //|       -
 //|       18:13 match

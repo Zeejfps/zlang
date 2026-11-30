@@ -2,5 +2,5 @@ extern fn puts { s: cstr } -> i32
 fn main {} { _ = puts{ s = "a\0b" } }
 
 //# errors:
-//| nul_in_a_literal.ctx:2:28: error: string literal: std::c::has_nul{ at = 1 }
+//| nul_in_a_literal.ctx:2:28: error: a cstr can't hold a NUL, and this literal has one at byte 1: C would end the string there
 //| nul_in_a_literal.ctx:1:11: error: extern fn `puts` takes no capability: add a capability field for what it touches, or `#pure` if it touches only its arguments and the memory they point to

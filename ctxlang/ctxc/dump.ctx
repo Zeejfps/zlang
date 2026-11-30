@@ -23,9 +23,9 @@ namespace dump {
         while i < lexed.comments.len {
             let s = lexed.comments[i]
             pos{ &out, p = source::position{ text, lines, offset = s.start } }
-            put{ &out, s = "-" }
+            put{ &out, s = utf8::from_literal{ "-" } }
             pos{ &out, p = source::position{ text, lines, offset = s.end } }
-            put{ &out, s = " comment\n" }
+            put{ &out, s = utf8::from_literal{ " comment\n" } }
             i = i + 1
         }
         let ds = diag::items{ diags }
@@ -33,14 +33,14 @@ namespace dump {
         while i < ds.len {
             let d = ds[i]
             pos{ &out, p = source::position{ text, lines, offset = d.span.start } }
-            put{ &out, s = " error " }
+            put{ &out, s = utf8::from_literal{ " error " } }
             let mut k: usize = 0
             while k < d.msg.bytes.len {
                 let c = d.msg.bytes[k]
-                if c == '\n' { put{ &out, s = "\\n" } } else { byte{ &out, c } }
+                if c == '\n' { put{ &out, s = utf8::from_literal{ "\\n" } } } else { byte{ &out, c } }
                 k = k + 1
             }
-            put{ &out, s = "\n" }
+            put{ &out, s = utf8::from_literal{ "\n" } }
             i = i + 1
         }
     }
@@ -48,7 +48,7 @@ namespace dump {
     fn token { mut out: Out, mut heap: arena::Arena, text: []u8, lines: []u32, t: tok::Token } {
         let s = text[t.span.start..t.span.end]
         pos{ &out, p = source::position{ text, lines, offset = t.span.start } }
-        put{ &out, s = "+" }
+        put{ &out, s = utf8::from_literal{ "+" } }
         let mut width: u64 = 0
         let mut i: usize = 0
         while i < s.len {
@@ -56,37 +56,37 @@ namespace dump {
             i = i + 1
         }
         _ = utf8::push_u64{ b = &out, n = width }
-        if t.nl { put{ &out, s = " nl" } }
+        if t.nl { put{ &out, s = utf8::from_literal{ " nl" } } }
         let k = t.kind
         if k == tok::Kind::eof {
-            put{ &out, s = " eof" }
+            put{ &out, s = utf8::from_literal{ " eof" } }
         } else if k == tok::Kind::error {
-            put{ &out, s = " error" }
+            put{ &out, s = utf8::from_literal{ " error" } }
         } else if k == tok::Kind::ident {
-            put{ &out, s = " id " }
+            put{ &out, s = utf8::from_literal{ " id " } }
             raw{ &out, s }
         } else if tok::is_keyword{ kind = k } {
-            put{ &out, s = " kw " }
+            put{ &out, s = utf8::from_literal{ " kw " } }
             raw{ &out, s }
         } else if tok::is_op{ kind = k } {
-            put{ &out, s = " op " }
+            put{ &out, s = utf8::from_literal{ " op " } }
             raw{ &out, s }
         } else if k == tok::Kind::builtin {
-            put{ &out, s = " builtin " }
+            put{ &out, s = utf8::from_literal{ " builtin " } }
             raw{ &out, s = s[1..] }
         } else if k == tok::Kind::int or k == tok::Kind::char {
-            put{ &out, s = if k == tok::Kind::int { " int " } else { " char " } }
+            put{ &out, s = if k == tok::Kind::int { utf8::from_literal{ " int " } } else { utf8::from_literal{ " char " } } }
             let v = lexer::int_value{ text = s }
             if v == null {
-                put{ &out, s = "toobig" }
+                put{ &out, s = utf8::from_literal{ "toobig" } }
             } else {
                 _ = utf8::push_u64{ b = &out, n = v }
             }
         } else if k == tok::Kind::float {
-            put{ &out, s = " float " }
+            put{ &out, s = utf8::from_literal{ " float " } }
             _ = utf8::push_f64{ b = &out, n = lexer::float_value{ &heap, text = s } }
         } else {
-            put{ &out, s = " str \"" }
+            put{ &out, s = utf8::from_literal{ " str \"" } }
             let bytes = lexer::str_value{ &heap, text = s }
             i = 0
             while i < bytes.len {
@@ -94,20 +94,20 @@ namespace dump {
                 if c >= 32 and c < 127 and c != '"' and c != '\\' {
                     byte{ &out, c }
                 } else {
-                    put{ &out, s = "\\x" }
+                    put{ &out, s = utf8::from_literal{ "\\x" } }
                     byte{ &out, c = hex_digit{ n = c / 16 } }
                     byte{ &out, c = hex_digit{ n = c % 16 } }
                 }
                 i = i + 1
             }
-            put{ &out, s = "\"" }
+            put{ &out, s = utf8::from_literal{ "\"" } }
         }
-        put{ &out, s = "\n" }
+        put{ &out, s = utf8::from_literal{ "\n" } }
     }
 
     fn pos { mut out: Out, p: source::Pos } {
         _ = utf8::push_u64{ b = &out, n = p.line }
-        put{ &out, s = ":" }
+        put{ &out, s = utf8::from_literal{ ":" } }
         _ = utf8::push_u64{ b = &out, n = p.col }
     }
 
@@ -157,14 +157,14 @@ namespace tree {
         while i < ds.len {
             let g = ds[i]
             dump::pos{ &out, p = source::position{ text, lines, offset = g.span.start } }
-            dump::put{ &out, s = " error " }
+            dump::put{ &out, s = utf8::from_literal{ " error " } }
             let mut k: usize = 0
             while k < g.msg.bytes.len {
                 let c = g.msg.bytes[k]
-                if c == '\n' { dump::put{ &out, s = "\\n" } } else { dump::byte{ &out, c } }
+                if c == '\n' { dump::put{ &out, s = utf8::from_literal{ "\\n" } } } else { dump::byte{ &out, c } }
                 k = k + 1
             }
-            dump::put{ &out, s = "\n" }
+            dump::put{ &out, s = utf8::from_literal{ "\n" } }
             i = i + 1
         }
     }
@@ -175,13 +175,13 @@ namespace tree {
     fn start { mut d: Dumper, at: u32 } {
         indent{ &d }
         dump::pos{ out = d.out, p = source::position{ text = d.text, lines = d.lines, offset = at } }
-        put{ &d, s = " " }
+        put{ &d, s = utf8::from_literal{ " " } }
     }
 
     fn indent { mut d: Dumper } {
         let mut i: u32 = 0
         while i < d.depth {
-            put{ &d, s = "  " }
+            put{ &d, s = utf8::from_literal{ "  " } }
             i = i + 1
         }
     }
@@ -195,7 +195,7 @@ namespace tree {
     }
 
     fn end { mut d: Dumper } {
-        put{ &d, s = "\n" }
+        put{ &d, s = utf8::from_literal{ "\n" } }
     }
 
     // A line holding `s` alone, at `at`.
@@ -207,28 +207,28 @@ namespace tree {
 
     fn none { mut d: Dumper } {
         indent{ &d }
-        put{ &d, s = "-\n" }
+        put{ &d, s = utf8::from_literal{ "-\n" } }
     }
 
     fn name { mut d: Dumper, n: syntax::Name } {
-        if n.text.len == 0 { put{ &d, s = "<missing>" } } else { raw{ &d, s = n.text } }
+        if n.text.len == 0 { put{ &d, s = utf8::from_literal{ "<missing>" } } } else { raw{ &d, s = n.text } }
     }
 
     // `kind NAME(T,U)`
     fn named { mut d: Dumper, at: u32, kind: utf8::String, n: syntax::Name, tparams: []syntax::Name } {
         start{ &d, at }
         put{ &d, s = kind }
-        put{ &d, s = " " }
+        put{ &d, s = utf8::from_literal{ " " } }
         name{ &d, n }
         if tparams.len > 0 {
-            put{ &d, s = "(" }
+            put{ &d, s = utf8::from_literal{ "(" } }
             let mut i: usize = 0
             while i < tparams.len {
-                if i > 0 { put{ &d, s = "," } }
+                if i > 0 { put{ &d, s = utf8::from_literal{ "," } } }
                 name{ &d, n = tparams[i] }
                 i = i + 1
             }
-            put{ &d, s = ")" }
+            put{ &d, s = utf8::from_literal{ ")" } }
         }
         end{ &d }
     }
@@ -240,9 +240,9 @@ namespace tree {
         let untyped: []syntax::Name = slice::empty(syntax::Name){}
         attr_list{ &d, xs = x.attrs }
         match x.k {
-            error => { line{ &d, at, s = "invalid" } }
+            error => { line{ &d, at, s = utf8::from_literal{ "invalid" } } }
             func{ name = n, tparams, params, ret, from, body, external, declared } => {
-                named{ &d, at, kind = if external { "extern fn" } else if declared { "declared fn" } else { "fn" }, n, tparams }
+                named{ &d, at, kind = if external { utf8::from_literal{ "extern fn" } } else if declared { utf8::from_literal{ "declared fn" } } else { utf8::from_literal{ "fn" } }, n, tparams }
                 d.depth = d.depth + 1
                 param_list{ &d, xs = params }
                 opt_type{ &d, t = ret }
@@ -251,22 +251,22 @@ namespace tree {
                 d.depth = d.depth - 1
             }
             record{ name = n, tparams, fields, untagged } => {
-                named{ &d, at, kind = if untagged { "extern union" } else { "struct" }, n, tparams }
+                named{ &d, at, kind = if untagged { utf8::from_literal{ "extern union" } } else { utf8::from_literal{ "struct" } }, n, tparams }
                 d.depth = d.depth + 1
                 field_list{ &d, xs = fields }
                 d.depth = d.depth - 1
             }
             sum{ name = n, tparams, variants } => {
-                named{ &d, at, kind = "union", n, tparams }
+                named{ &d, at, kind = utf8::from_literal{ "union" }, n, tparams }
                 d.depth = d.depth + 1
                 let mut i: usize = 0
                 while i < variants.len {
                     let v = variants[i]
                     start{ &d, at = v.span.start }
-                    put{ &d, s = "variant " }
+                    put{ &d, s = utf8::from_literal{ "variant " } }
                     name{ &d, n = v.name }
                     let fields = v.fields
-                    if fields != null { put{ &d, s = "{}" } }
+                    if fields != null { put{ &d, s = utf8::from_literal{ "{}" } } }
                     end{ &d }
                     if fields != null {
                         d.depth = d.depth + 1
@@ -278,14 +278,14 @@ namespace tree {
                 d.depth = d.depth - 1
             }
             enumeration{ name = n, base, variants } => {
-                named{ &d, at, kind = "enum", n, tparams = untyped }
+                named{ &d, at, kind = utf8::from_literal{ "enum" }, n, tparams = untyped }
                 d.depth = d.depth + 1
                 type_expr{ &d, t = base }
                 let mut i: usize = 0
                 while i < variants.len {
                     let v = variants[i]
                     start{ &d, at = v.span.start }
-                    put{ &d, s = "variant " }
+                    put{ &d, s = utf8::from_literal{ "variant " } }
                     name{ &d, n = v.name }
                     end{ &d }
                     let value = v.value
@@ -299,19 +299,19 @@ namespace tree {
                 d.depth = d.depth - 1
             }
             alias{ name = n, tparams, ty, distinct } => {
-                let kind: utf8::String = if distinct { "distinct type" } else { "type" }
+                let kind: utf8::String = if distinct { utf8::from_literal{ "distinct type" } } else { utf8::from_literal{ "type" } }
                 named{ &d, at, kind, n, tparams }
                 sub_type{ &d, t = ty }
             }
             constant{ name = n, ty, value } => {
-                named{ &d, at, kind = "const", n, tparams = untyped }
+                named{ &d, at, kind = utf8::from_literal{ "const" }, n, tparams = untyped }
                 d.depth = d.depth + 1
                 type_expr{ &d, t = ty }
                 expr{ &d, e = value }
                 d.depth = d.depth - 1
             }
             cap{ name = n, fields, includes } => {
-                named{ &d, at, kind = "capability", n, tparams = untyped }
+                named{ &d, at, kind = utf8::from_literal{ "capability" }, n, tparams = untyped }
                 if fields == null {
                     end{ &d }
                 } else {
@@ -322,7 +322,7 @@ namespace tree {
                     while i <= fields.len {
                         while j < includes.len and includes[j].at == i {
                             start{ &d, at = includes[j].span.start }
-                            put{ &d, s = "include" }
+                            put{ &d, s = utf8::from_literal{ "include" } }
                             end{ &d }
                             sub_type{ &d, t = includes[j].ty }
                             j = j + 1
@@ -335,7 +335,7 @@ namespace tree {
                 }
             }
             fault{ name = n, fields } => {
-                named{ &d, at, kind = "error", n, tparams = untyped }
+                named{ &d, at, kind = utf8::from_literal{ "error" }, n, tparams = untyped }
                 if fields == null {
                     end{ &d }
                 } else {
@@ -345,7 +345,7 @@ namespace tree {
                 }
             }
             space{ name = n, decls } => {
-                named{ &d, at, kind = "namespace", n, tparams = untyped }
+                named{ &d, at, kind = utf8::from_literal{ "namespace" }, n, tparams = untyped }
                 d.depth = d.depth + 1
                 let mut i: usize = 0
                 while i < decls.len {
@@ -354,32 +354,32 @@ namespace tree {
                 }
                 d.depth = d.depth - 1
             }
-            opaque{ name = n, tparams } => { named{ &d, at, kind = "opaque type", n, tparams } }
+            opaque{ name = n, tparams } => { named{ &d, at, kind = utf8::from_literal{ "opaque type" }, n, tparams } }
             expose{ path } => {
                 start{ &d, at }
-                put{ &d, s = "expose " }
+                put{ &d, s = utf8::from_literal{ "expose " } }
                 raw{ &d, s = path }
                 end{ &d }
             }
             using{ base, entries, group } => {
                 start{ &d, at }
-                put{ &d, s = "use " }
+                put{ &d, s = utf8::from_literal{ "use " } }
                 for n at i in base {
-                    if i > 0 { put{ &d, s = "::" } }
+                    if i > 0 { put{ &d, s = utf8::from_literal{ "::" } } }
                     name{ &d, n }
                 }
-                if group != null { put{ &d, s = if base.len > 0 { "::{}" } else { "{}" } } }
+                if group != null { put{ &d, s = if base.len > 0 { utf8::from_literal{ "::{}" } } else { utf8::from_literal{ "{}" } } } }
                 end{ &d }
                 d.depth = d.depth + 1
                 for e in entries {
                     start{ &d, at = e.span.start }
-                    put{ &d, s = "entry " }
+                    put{ &d, s = utf8::from_literal{ "entry " } }
                     for n at i in e.path {
-                        if i > 0 { put{ &d, s = "::" } }
+                        if i > 0 { put{ &d, s = utf8::from_literal{ "::" } } }
                         name{ &d, n }
                     }
                     if let a = e.alias {
-                        put{ &d, s = " as " }
+                        put{ &d, s = utf8::from_literal{ " as " } }
                         name{ &d, n = a }
                     }
                     end{ &d }
@@ -393,7 +393,7 @@ namespace tree {
     fn attr_list { mut d: Dumper, xs: []syntax::Attr } {
         let mut i: usize = 0
         while i < xs.len {
-            line{ &d, at = xs[i].span.start, s = "attr" }
+            line{ &d, at = xs[i].span.start, s = utf8::from_literal{ "attr" } }
             d.depth = d.depth + 1
             expr{ &d, e = xs[i].value }
             d.depth = d.depth - 1
@@ -407,7 +407,7 @@ namespace tree {
             let f = xs[i]
             attr_list{ &d, xs = f.attrs }
             start{ &d, at = f.span.start }
-            put{ &d, s = if f.mutable { "field mut " } else { "field " } }
+            put{ &d, s = if f.mutable { utf8::from_literal{ "field mut " } } else { utf8::from_literal{ "field " } } }
             name{ &d, n = f.name }
             end{ &d }
             sub_type{ &d, t = f.ty }
@@ -429,7 +429,7 @@ namespace tree {
         start{ &d, at = xs[0].span.start }
         raw{ &d, s = word }
         for n in xs {
-            put{ &d, s = " " }
+            put{ &d, s = utf8::from_literal{ " " } }
             name{ &d, n }
         }
         end{ &d }
@@ -441,7 +441,7 @@ namespace tree {
             let f = xs[i]
             attr_list{ &d, xs = f.attrs }
             start{ &d, at = f.span.start }
-            put{ &d, s = if f.external { "extern field " } else if f.stat { "static field " } else { "field " } }
+            put{ &d, s = if f.external { utf8::from_literal{ "extern field " } } else if f.stat { utf8::from_literal{ "static field " } } else { utf8::from_literal{ "field " } } }
             name{ &d, n = f.name }
             end{ &d }
             sub_type{ &d, t = f.ty }
@@ -458,37 +458,37 @@ namespace tree {
     fn type_expr { mut d: Dumper, t: syntax::TypeExpr } {
         let at = t.span.start
         match t.k {
-            error => { line{ &d, at, s = "invalid" } }
+            error => { line{ &d, at, s = utf8::from_literal{ "invalid" } } }
             path{ segs } => {
-                line{ &d, at, s = "tpath" }
+                line{ &d, at, s = utf8::from_literal{ "tpath" } }
                 seg_list{ &d, segs }
             }
             ptr{ mutable, elem } => {
-                line{ &d, at, s = if mutable { "tptr mut" } else { "tptr" } }
+                line{ &d, at, s = if mutable { utf8::from_literal{ "tptr mut" } } else { utf8::from_literal{ "tptr" } } }
                 sub_type{ &d, t = elem.* }
             }
             opt{ elem } => {
-                line{ &d, at, s = "topt" }
+                line{ &d, at, s = utf8::from_literal{ "topt" } }
                 sub_type{ &d, t = elem.* }
             }
             fail{ elem, set } => {
-                line{ &d, at, s = "tfail" }
+                line{ &d, at, s = utf8::from_literal{ "tfail" } }
                 if set != null { sub_type{ &d, t = set.* } }
                 if elem != null { sub_type{ &d, t = elem.* } }
             }
             slice{ mutable, elem } => {
-                line{ &d, at, s = if mutable { "tslice mut" } else { "tslice" } }
+                line{ &d, at, s = if mutable { utf8::from_literal{ "tslice mut" } } else { utf8::from_literal{ "tslice" } } }
                 sub_type{ &d, t = elem.* }
             }
             array{ n, elem } => {
-                line{ &d, at, s = "tarray" }
+                line{ &d, at, s = utf8::from_literal{ "tarray" } }
                 d.depth = d.depth + 1
                 expr{ &d, e = n.* }
                 type_expr{ &d, t = elem.* }
                 d.depth = d.depth - 1
             }
             func{ bound, params, ret, from, external, thread } => {
-                line{ &d, at, s = if thread { "tfn thread" } else if bound { "tfn bound" } else if external { "tfn extern" } else { "tfn" } }
+                line{ &d, at, s = if thread { utf8::from_literal{ "tfn thread" } } else if bound { utf8::from_literal{ "tfn bound" } } else if external { utf8::from_literal{ "tfn extern" } } else { utf8::from_literal{ "tfn" } } }
                 d.depth = d.depth + 1
                 param_list{ &d, xs = params }
                 if ret == null { none{ &d } } else { type_expr{ &d, t = ret.* } }
@@ -511,10 +511,10 @@ namespace tree {
         while i < segs.len {
             let s = segs[i]
             start{ &d, at = s.name.span.start }
-            put{ &d, s = "seg " }
+            put{ &d, s = utf8::from_literal{ "seg " } }
             name{ &d, n = s.name }
             let targs = s.targs
-            if targs != null { put{ &d, s = "()" } }
+            if targs != null { put{ &d, s = utf8::from_literal{ "()" } } }
             end{ &d }
             if targs != null {
                 d.depth = d.depth + 1
@@ -533,7 +533,7 @@ namespace tree {
     // ---- statements
 
     fn block { mut d: Dumper, b: syntax::Block } {
-        line{ &d, at = b.span.start, s = "block" }
+        line{ &d, at = b.span.start, s = utf8::from_literal{ "block" } }
         d.depth = d.depth + 1
         let mut i: usize = 0
         while i < b.stmts.len {
@@ -556,11 +556,11 @@ namespace tree {
         while i < xs.len {
             let b = xs[i]
             start{ &d, at = b.span.start }
-            put{ &d, s = if b.by_ref { "bind &" } else { "bind " } }
+            put{ &d, s = if b.by_ref { utf8::from_literal{ "bind &" } } else { utf8::from_literal{ "bind " } } }
             name{ &d, n = b.field }
             let local = b.local
             if local != null and not slice::eq_bytes{ a = local.text, b = b.field.text } {
-                put{ &d, s = " = " }
+                put{ &d, s = utf8::from_literal{ " = " } }
                 name{ &d, n = local }
             }
             end{ &d }
@@ -573,7 +573,7 @@ namespace tree {
         start{ &d, at }
         put{ &d, s = word }
         if label != null {
-            put{ &d, s = " " }
+            put{ &d, s = utf8::from_literal{ " " } }
             name{ &d, n = label }
         }
         end{ &d }
@@ -582,10 +582,10 @@ namespace tree {
     fn stmt { mut d: Dumper, s: syntax::Stmt } {
         let at = s.span.start
         match s.k {
-            error => { line{ &d, at, s = "invalid" } }
+            error => { line{ &d, at, s = utf8::from_literal{ "invalid" } } }
             local{ mutable, name = n, ty, init } => {
                 start{ &d, at }
-                put{ &d, s = if mutable { "let mut " } else { "let " } }
+                put{ &d, s = if mutable { utf8::from_literal{ "let mut " } } else { utf8::from_literal{ "let " } } }
                 name{ &d, n }
                 end{ &d }
                 d.depth = d.depth + 1
@@ -595,16 +595,16 @@ namespace tree {
             }
             let_else{ variant, binders, init, els_variant, els_binders, els } => {
                 start{ &d, at }
-                put{ &d, s = "letelse " }
+                put{ &d, s = utf8::from_literal{ "letelse " } }
                 name{ &d, n = variant }
                 end{ &d }
                 d.depth = d.depth + 1
                 binder_list{ &d, xs = binders }
                 expr{ &d, e = init }
                 indent{ &d }
-                put{ &d, s = "else" }
+                put{ &d, s = utf8::from_literal{ "else" } }
                 if els_variant != null {
-                    put{ &d, s = " " }
+                    put{ &d, s = utf8::from_literal{ " " } }
                     name{ &d, n = els_variant }
                 }
                 end{ &d }
@@ -615,28 +615,28 @@ namespace tree {
                 d.depth = d.depth - 1
             }
             assign{ place, value } => {
-                line{ &d, at, s = "assign" }
+                line{ &d, at, s = utf8::from_literal{ "assign" } }
                 d.depth = d.depth + 1
                 expr{ &d, e = place }
                 expr{ &d, e = value }
                 d.depth = d.depth - 1
             }
             eval{ e } => {
-                line{ &d, at, s = "do" }
+                line{ &d, at, s = utf8::from_literal{ "do" } }
                 sub{ &d, e }
             }
             discard{ e } => {
-                line{ &d, at, s = "discard" }
+                line{ &d, at, s = utf8::from_literal{ "discard" } }
                 sub{ &d, e }
             }
             cond{ x } => { if_node{ &d, at, x } }
             loop{ label, c, body } => {
                 start{ &d, at }
-                put{ &d, s = "while" }
+                put{ &d, s = utf8::from_literal{ "while" } }
                 if label != null {
-                    put{ &d, s = " " }
+                    put{ &d, s = utf8::from_literal{ " " } }
                     name{ &d, n = label }
-                    put{ &d, s = " " }
+                    put{ &d, s = utf8::from_literal{ " " } }
                     dump::pos{ out = d.out, p = source::position{ text = d.text, lines = d.lines, offset = label.span.start } }
                 }
                 end{ &d }
@@ -647,16 +647,16 @@ namespace tree {
             }
             each{ label, item, by_ref, index, iter, hi = upto, body } => {
                 start{ &d, at }
-                put{ &d, s = if by_ref { "for &" } else { "for " } }
+                put{ &d, s = if by_ref { utf8::from_literal{ "for &" } } else { utf8::from_literal{ "for " } } }
                 name{ &d, n = item }
                 if index != null {
-                    put{ &d, s = " at " }
+                    put{ &d, s = utf8::from_literal{ " at " } }
                     name{ &d, n = index }
                 }
                 if label != null {
-                    put{ &d, s = " " }
+                    put{ &d, s = utf8::from_literal{ " " } }
                     name{ &d, n = label }
-                    put{ &d, s = " " }
+                    put{ &d, s = utf8::from_literal{ " " } }
                     dump::pos{ out = d.out, p = source::position{ text = d.text, lines = d.lines, offset = label.span.start } }
                 }
                 end{ &d }
@@ -668,19 +668,19 @@ namespace tree {
             }
             choose{ x } => { match_node{ &d, at, x } }
             ret{ value } => {
-                line{ &d, at, s = "return" }
+                line{ &d, at, s = utf8::from_literal{ "return" } }
                 if value != null { sub{ &d, e = value } }
             }
-            brk{ label } => { jump{ &d, at, word = "break", label } }
-            cont{ label } => { jump{ &d, at, word = "continue", label } }
+            brk{ label } => { jump{ &d, at, word = utf8::from_literal{ "break" }, label } }
+            cont{ label } => { jump{ &d, at, word = utf8::from_literal{ "continue" }, label } }
             deferred{ body } => {
-                line{ &d, at, s = "defer" }
+                line{ &d, at, s = utf8::from_literal{ "defer" } }
                 d.depth = d.depth + 1
                 block{ &d, b = body }
                 d.depth = d.depth - 1
             }
             scope{ body } => {
-                line{ &d, at, s = "scope" }
+                line{ &d, at, s = utf8::from_literal{ "scope" } }
                 d.depth = d.depth + 1
                 block{ &d, b = body }
                 d.depth = d.depth - 1
@@ -689,7 +689,7 @@ namespace tree {
     }
 
     fn if_node { mut d: Dumper, at: u32, x: syntax::If } {
-        line{ &d, at, s = "if" }
+        line{ &d, at, s = utf8::from_literal{ "if" } }
         d.depth = d.depth + 1
         expr{ &d, e = x.c.* }
         block{ &d, b = x.then }
@@ -699,13 +699,13 @@ namespace tree {
     }
 
     fn match_node { mut d: Dumper, at: u32, x: syntax::Match } {
-        line{ &d, at, s = if x.is_ifnull { "match ifnull" } else if x.is_iferr { "match iferr" } else if x.is_iflet { "match iflet" } else { "match" } }
+        line{ &d, at, s = if x.is_ifnull { utf8::from_literal{ "match ifnull" } } else if x.is_iferr { utf8::from_literal{ "match iferr" } } else if x.is_iflet { utf8::from_literal{ "match iflet" } } else { utf8::from_literal{ "match" } } }
         d.depth = d.depth + 1
         expr{ &d, e = x.scrut.* }
         let mut i: usize = 0
         while i < x.arms.len {
             let arm = x.arms[i]
-            line{ &d, at = arm.span.start, s = "arm" }
+            line{ &d, at = arm.span.start, s = utf8::from_literal{ "arm" } }
             d.depth = d.depth + 1
             let mut k: usize = 0
             while k < arm.pats.len {
@@ -721,11 +721,11 @@ namespace tree {
 
     fn pattern { mut d: Dumper, pat: syntax::Pattern } {
         start{ &d, at = pat.span.start }
-        put{ &d, s = "pat " }
+        put{ &d, s = utf8::from_literal{ "pat " } }
         let mut q: usize = 0
         while q < pat.quals.len {
             name{ &d, n = pat.quals[q] }
-            put{ &d, s = "::" }
+            put{ &d, s = utf8::from_literal{ "::" } }
             q = q + 1
         }
         name{ &d, n = pat.variant }
@@ -746,68 +746,68 @@ namespace tree {
     fn expr { mut d: Dumper, e: syntax::Expr } {
         let at = e.at
         match e.k {
-            error => { line{ &d, at, s = "invalid" } }
+            error => { line{ &d, at, s = utf8::from_literal{ "invalid" } } }
             int{ negative, value } => {
                 start{ &d, at }
-                put{ &d, s = "int " }
+                put{ &d, s = utf8::from_literal{ "int " } }
                 if value == null {
-                    put{ &d, s = if negative { "-toobig" } else { "toobig" } }
+                    put{ &d, s = if negative { utf8::from_literal{ "-toobig" } } else { utf8::from_literal{ "toobig" } } }
                 } else {
-                    if negative and value != 0 { put{ &d, s = "-" } }
+                    if negative and value != 0 { put{ &d, s = utf8::from_literal{ "-" } } }
                     _ = utf8::push_u64{ b = d.out, n = value }
                 }
                 end{ &d }
             }
             float{ negative, value } => {
                 start{ &d, at }
-                put{ &d, s = if negative { "float -" } else { "float " } }
+                put{ &d, s = if negative { utf8::from_literal{ "float -" } } else { utf8::from_literal{ "float " } } }
                 _ = utf8::push_f64{ b = d.out, n = value }
                 end{ &d }
             }
             str{ bytes } => {
                 start{ &d, at }
-                put{ &d, s = "str \"" }
+                put{ &d, s = utf8::from_literal{ "str \"" } }
                 let mut i: usize = 0
                 while i < bytes.len {
                     let c = bytes[i]
                     if c >= 32 and c < 127 and c != '"' and c != '\\' {
                         dump::byte{ out = d.out, c }
                     } else {
-                        put{ &d, s = "\\x" }
+                        put{ &d, s = utf8::from_literal{ "\\x" } }
                         dump::byte{ out = d.out, c = dump::hex_digit{ n = c / 16 } }
                         dump::byte{ out = d.out, c = dump::hex_digit{ n = c % 16 } }
                     }
                     i = i + 1
                 }
-                put{ &d, s = "\"" }
+                put{ &d, s = utf8::from_literal{ "\"" } }
                 end{ &d }
             }
-            boolean{ value } => { line{ &d, at, s = if value { "true" } else { "false" } } }
-            nil => { line{ &d, at, s = "null" } }
+            boolean{ value } => { line{ &d, at, s = if value { utf8::from_literal{ "true" } } else { utf8::from_literal{ "false" } } } }
+            nil => { line{ &d, at, s = utf8::from_literal{ "null" } } }
             path{ segs } => {
-                line{ &d, at, s = "path" }
+                line{ &d, at, s = utf8::from_literal{ "path" } }
                 seg_list{ &d, segs }
             }
             field{ base, name = n } => {
                 start{ &d, at }
-                put{ &d, s = "dot " }
+                put{ &d, s = utf8::from_literal{ "dot " } }
                 name{ &d, n }
                 end{ &d }
                 sub{ &d, e = base.* }
             }
             deref{ base } => {
-                line{ &d, at, s = "deref" }
+                line{ &d, at, s = utf8::from_literal{ "deref" } }
                 sub{ &d, e = base.* }
             }
             index{ base, i } => {
-                line{ &d, at, s = "index" }
+                line{ &d, at, s = utf8::from_literal{ "index" } }
                 d.depth = d.depth + 1
                 expr{ &d, e = base.* }
                 expr{ &d, e = i.* }
                 d.depth = d.depth - 1
             }
             range{ base, lo, hi } => {
-                line{ &d, at, s = "range" }
+                line{ &d, at, s = utf8::from_literal{ "range" } }
                 d.depth = d.depth + 1
                 expr{ &d, e = base.* }
                 opt_sub{ &d, e = lo }
@@ -816,9 +816,9 @@ namespace tree {
             }
             braced{ callee, items, forward, bind } => {
                 start{ &d, at }
-                put{ &d, s = "braced" }
-                if forward { put{ &d, s = " .." } }
-                if bind { put{ &d, s = " _" } }
+                put{ &d, s = utf8::from_literal{ "braced" } }
+                if forward { put{ &d, s = utf8::from_literal{ " .." } } }
+                if bind { put{ &d, s = utf8::from_literal{ " _" } } }
                 end{ &d }
                 d.depth = d.depth + 1
                 expr{ &d, e = callee.* }
@@ -827,9 +827,9 @@ namespace tree {
                     let item = items[i]
                     start{ &d, at = item.span.start }
                     if item.spread {
-                        put{ &d, s = "spread" }
+                        put{ &d, s = utf8::from_literal{ "spread" } }
                     } else {
-                        put{ &d, s = "item " }
+                        put{ &d, s = utf8::from_literal{ "item " } }
                         name{ &d, n = item.name }
                     }
                     end{ &d }
@@ -839,31 +839,31 @@ namespace tree {
                 d.depth = d.depth - 1
             }
             paren_call{ callee, args } => {
-                line{ &d, at, s = "paren_call" }
+                line{ &d, at, s = utf8::from_literal{ "paren_call" } }
                 d.depth = d.depth + 1
                 expr{ &d, e = callee.* }
                 for x in args { expr{ &d, e = x } }
                 d.depth = d.depth - 1
             }
             neg{ e = x } => {
-                line{ &d, at, s = "neg" }
+                line{ &d, at, s = utf8::from_literal{ "neg" } }
                 sub{ &d, e = x.* }
             }
             lnot{ e = x } => {
-                line{ &d, at, s = "not" }
+                line{ &d, at, s = utf8::from_literal{ "not" } }
                 sub{ &d, e = x.* }
             }
             bnot{ e = x } => {
-                line{ &d, at, s = "bnot" }
+                line{ &d, at, s = utf8::from_literal{ "bnot" } }
                 sub{ &d, e = x.* }
             }
             addr{ e = x } => {
-                line{ &d, at, s = "addr" }
+                line{ &d, at, s = utf8::from_literal{ "addr" } }
                 sub{ &d, e = x.* }
             }
             binary{ op, a, b } => {
                 start{ &d, at }
-                put{ &d, s = "binary " }
+                put{ &d, s = utf8::from_literal{ "binary " } }
                 raw{ &d, s = parser::kind_text{ k = op } }
                 end{ &d }
                 d.depth = d.depth + 1
@@ -872,7 +872,7 @@ namespace tree {
                 d.depth = d.depth - 1
             }
             array{ elems } => {
-                line{ &d, at, s = "array" }
+                line{ &d, at, s = utf8::from_literal{ "array" } }
                 d.depth = d.depth + 1
                 let mut i: usize = 0
                 while i < elems.len {
@@ -882,7 +882,7 @@ namespace tree {
                 d.depth = d.depth - 1
             }
             repeat{ elem, count } => {
-                line{ &d, at, s = "repeat" }
+                line{ &d, at, s = utf8::from_literal{ "repeat" } }
                 d.depth = d.depth + 1
                 expr{ &d, e = elem.* }
                 expr{ &d, e = count.* }
@@ -890,7 +890,7 @@ namespace tree {
             }
             builtin{ name = n, targ, args } => {
                 start{ &d, at }
-                put{ &d, s = "@" }
+                put{ &d, s = utf8::from_literal{ "@" } }
                 name{ &d, n }
                 end{ &d }
                 d.depth = d.depth + 1
@@ -905,18 +905,18 @@ namespace tree {
             ifx{ x } => { if_node{ &d, at, x } }
             matchx{ x } => { match_node{ &d, at, x } }
             overflow{ e = x, els } => {
-                line{ &d, at, s = "ifoverflow" }
+                line{ &d, at, s = utf8::from_literal{ "ifoverflow" } }
                 d.depth = d.depth + 1
                 expr{ &d, e = x.* }
                 block{ &d, b = els }
                 d.depth = d.depth - 1
             }
             trye{ e = x, panics } => {
-                line{ &d, at, s = if panics { "try!" } else { "try" } }
+                line{ &d, at, s = if panics { utf8::from_literal{ "try!" } } else { utf8::from_literal{ "try" } } }
                 sub{ &d, e = x.* }
             }
             isx{ e = x, pats } => {
-                line{ &d, at, s = "is" }
+                line{ &d, at, s = utf8::from_literal{ "is" } }
                 d.depth = d.depth + 1
                 expr{ &d, e = x.* }
                 let mut i: usize = 0
@@ -952,7 +952,7 @@ namespace decls {
             list_decls{ &out, &c, file = @as(u32, f), xs = c.files[f].tree.decls }
             f = f + 1
         }
-        if c.main != check::NONE { dump::put{ &out, s = "main\n" } }
+        if c.main != check::NONE { dump::put{ &out, s = utf8::from_literal{ "main\n" } } }
         lives{ &out, c }
     }
 
@@ -984,10 +984,10 @@ namespace decls {
         let mut k: usize = 0
         while k < d.msg.bytes.len {
             let ch = d.msg.bytes[k]
-            if ch == 10 { dump::put{ &out, s = "\\n" } } else { dump::byte{ &out, c = ch } }
+            if ch == 10 { dump::put{ &out, s = utf8::from_literal{ "\\n" } } } else { dump::byte{ &out, c = ch } }
             k = k + 1
         }
-        dump::put{ &out, s = "\n" }
+        dump::put{ &out, s = utf8::from_literal{ "\n" } }
     }
 
     fn list_decls { mut out: Out, mut c: check::Checker, file: u32, xs: []syntax::Decl } {
@@ -1019,7 +1019,7 @@ namespace decls {
         let generic = d.tparams.len > 0
         match d.kind {
             record => {
-                let word: utf8::String = if check::is_untagged{ c, d = i } { "extern union" } else { "struct" }
+                let word: utf8::String = if check::is_untagged{ c, d = i } { utf8::from_literal{ "extern union" } } else { utf8::from_literal{ "struct" } }
                 try! @fmt(&out, "{} {}", word, q)
                 try! tparams{ d, b = &out }
                 let t = check::types_of_decl{ &c, d = i }
@@ -1027,19 +1027,19 @@ namespace decls {
                 if not generic {
                     let o = check::struct_offsets{ &c, t }
                     if o == null {
-                        dump::put{ &out, s = " ?" }
+                        dump::put{ &out, s = utf8::from_literal{ " ?" } }
                     } else {
                         try! @fmt(&out, " {} {}", o.layout.size, o.layout.align)
                         offs = o.offs
                     }
                 }
-                dump::put{ &out, s = "\n" }
+                dump::put{ &out, s = utf8::from_literal{ "\n" } }
                 let mut j: usize = 0
                 while j < d.fields.len {
                     let f = d.fields[j]
                     try! @fmt(&out, "  {}: {}", check::str{ s = f.name }, check::tstr{ c, t = f.ty })
                     if j < offs.len { try! @fmt(&out, " @{}", offs[j]) }
-                    dump::put{ &out, s = "\n" }
+                    dump::put{ &out, s = utf8::from_literal{ "\n" } }
                     j = j + 1
                 }
             }
@@ -1051,30 +1051,30 @@ namespace decls {
                 if not generic {
                     let o = check::union_offsets{ &c, t }
                     if o == null {
-                        dump::put{ &out, s = " ?" }
+                        dump::put{ &out, s = utf8::from_literal{ " ?" } }
                     } else {
                         try! @fmt(&out, " {} {} {}", o.layout.size, o.layout.align, o.pay_off)
                         offs = o.offs
                     }
                 }
-                dump::put{ &out, s = "\n" }
+                dump::put{ &out, s = utf8::from_literal{ "\n" } }
                 let mut j: usize = 0
                 while j < d.variants.len {
                     let v = d.variants[j]
                     try! @fmt(&out, "  {}", check::str{ s = v.name })
                     let fs = v.fields
                     if fs != null {
-                        dump::put{ &out, s = if fs.len == 0 { "{}" } else { "{ " } }
+                        dump::put{ &out, s = if fs.len == 0 { utf8::from_literal{ "{}" } } else { utf8::from_literal{ "{ " } } }
                         let mut k: usize = 0
                         while k < fs.len {
-                            if k > 0 { dump::put{ &out, s = ", " } }
+                            if k > 0 { dump::put{ &out, s = utf8::from_literal{ ", " } } }
                             try! @fmt(&out, "{}: {}", check::str{ s = fs[k].name }, check::tstr{ c, t = fs[k].ty })
                             if j < offs.len and k < offs[j].len { try! @fmt(&out, " @{}", offs[j][k]) }
                             k = k + 1
                         }
-                        if fs.len > 0 { dump::put{ &out, s = " }" } }
+                        if fs.len > 0 { dump::put{ &out, s = utf8::from_literal{ " }" } } }
                     }
-                    dump::put{ &out, s = "\n" }
+                    dump::put{ &out, s = utf8::from_literal{ "\n" } }
                     j = j + 1
                 }
             }
@@ -1104,9 +1104,9 @@ namespace decls {
                 if d.syn.k is constant{ value } { expr{ &out, c, e = value, depth = 1 } }
                 let v = map::get{ m = c.values, key = i }
                 if v != null {
-                    dump::put{ &out, s = "  value " }
+                    dump::put{ &out, s = utf8::from_literal{ "  value " } }
                     value{ &out, c, v }
-                    dump::put{ &out, s = "\n" }
+                    dump::put{ &out, s = utf8::from_literal{ "\n" } }
                 }
             }
             func => {
@@ -1120,28 +1120,28 @@ namespace decls {
             fault => {
                 try! @fmt(&out, "error {}", q)
                 let fs = check::fault_fields{ c, d = i }
-                if fs != null { dump::put{ &out, s = if fs.len == 0 { "{}" } else { "{ " } } }
+                if fs != null { dump::put{ &out, s = if fs.len == 0 { utf8::from_literal{ "{}" } } else { utf8::from_literal{ "{ " } } } }
                 let all = d.fields
                 let mut j: usize = 0
                 while j < all.len {
-                    if j > 0 { dump::put{ &out, s = ", " } }
+                    if j > 0 { dump::put{ &out, s = utf8::from_literal{ ", " } } }
                     try! @fmt(&out, "{}: {}", check::str{ s = all[j].name }, check::tstr{ c, t = all[j].ty })
                     j = j + 1
                 }
-                if all.len > 0 { dump::put{ &out, s = " }" } }
-                dump::put{ &out, s = "\n" }
+                if all.len > 0 { dump::put{ &out, s = utf8::from_literal{ " }" } } }
+                dump::put{ &out, s = utf8::from_literal{ "\n" } }
             }
             cap => {
                 try! @fmt(&out, "capability {}", q)
                 let o = check::struct_offsets{ &c, t = types::cap{ s = &c.ty, decl = i } }
                 if d.fields.len > 0 and o != null { try! @fmt(&out, " {} {}", o.layout.size, o.layout.align) }
-                dump::put{ &out, s = "\n" }
+                dump::put{ &out, s = utf8::from_literal{ "\n" } }
                 let mut j: usize = 0
                 while j < d.fields.len {
                     let f = d.fields[j]
                     try! @fmt(&out, "  {}: {}", check::str{ s = f.name }, check::tstr{ c, t = f.ty })
                     if o != null and j < o.offs.len { try! @fmt(&out, " @{}", o.offs[j]) }
-                    dump::put{ &out, s = "\n" }
+                    dump::put{ &out, s = utf8::from_literal{ "\n" } }
                     j = j + 1
                 }
                 j = 0
@@ -1180,16 +1180,16 @@ namespace decls {
         indent{ &out, depth }
         dump::put{ &out, s = word }
         if label != null { try! @fmt(&out, " {}", check::str{ s = label.text }) }
-        dump::put{ &out, s = "\n" }
+        dump::put{ &out, s = utf8::from_literal{ "\n" } }
     }
 
     fn stmt { mut out: Out, c: check::Checker, s: syntax::Stmt, depth: u32 } {
         let d = depth + 1
         match s.k {
-            error => { line{ &out, depth, s = "error" } }
+            error => { line{ &out, depth, s = utf8::from_literal{ "error" } } }
             local{ mutable, name, init } => {
                 indent{ &out, depth }
-                let m: utf8::String = if mutable { "mut " } else { "" }
+                let m: utf8::String = if mutable { utf8::from_literal{ "mut " } } else { utf8::from_literal{ "" } }
                 try! @fmt(&out, "let {}{}: {}\n", m, check::str{ s = name.text }, local_ty{ c, k = check::stmt_key{ s } })
                 if init != null { expr{ &out, c, e = init, depth = d } }
             }
@@ -1198,37 +1198,37 @@ namespace decls {
                 try! @fmt(&out, "letelse {}\n", check::str{ s = variant.text })
                 expr{ &out, c, e = init, depth = d }
                 binds{ &out, c, xs = binders, depth = d }
-                labeled{ &out, depth = d, word = "else", label = els_variant }
+                labeled{ &out, depth = d, word = utf8::from_literal{ "else" }, label = els_variant }
                 binds{ &out, c, xs = els_binders, depth = d + 1 }
                 stmts{ &out, c, xs = els.stmts, depth = d + 1 }
             }
             assign{ place, value } => {
-                line{ &out, depth, s = "assign" }
+                line{ &out, depth, s = utf8::from_literal{ "assign" } }
                 expr{ &out, c, e = place, depth = d }
                 expr{ &out, c, e = value, depth = d }
             }
             eval{ e } => {
-                line{ &out, depth, s = "eval" }
+                line{ &out, depth, s = utf8::from_literal{ "eval" } }
                 expr{ &out, c, e, depth = d }
             }
             discard{ e } => {
-                line{ &out, depth, s = "discard" }
+                line{ &out, depth, s = utf8::from_literal{ "discard" } }
                 expr{ &out, c, e, depth = d }
             }
             cond{ x } => {
-                line{ &out, depth, s = "if" }
+                line{ &out, depth, s = utf8::from_literal{ "if" } }
                 if_parts{ &out, c, x, depth = d, value = false }
             }
             loop{ label, c = cond, body } => {
-                labeled{ &out, depth, word = "while", label }
+                labeled{ &out, depth, word = utf8::from_literal{ "while" }, label }
                 expr{ &out, c, e = cond, depth = d }
-                line{ &out, depth = d, s = "do" }
+                line{ &out, depth = d, s = utf8::from_literal{ "do" } }
                 stmts{ &out, c, xs = body.stmts, depth = d + 1 }
             }
             each{ label, item, by_ref, index, iter, hi = upto, body } => {
-                labeled{ &out, depth, word = "for", label }
+                labeled{ &out, depth, word = utf8::from_literal{ "for" }, label }
                 indent{ &out, depth = d }
-                let amp: utf8::String = if by_ref { "&" } else { "" }
+                let amp: utf8::String = if by_ref { utf8::from_literal{ "&" } } else { utf8::from_literal{ "" } }
                 try! @fmt(&out, "{}{}: {}\n", amp, check::str{ s = item.text }, local_ty{ c, k = check::name_key{ n = item } })
                 if index != null {
                     indent{ &out, depth = d }
@@ -1236,25 +1236,25 @@ namespace decls {
                 }
                 expr{ &out, c, e = iter, depth = d }
                 if upto != null { expr{ &out, c, e = upto, depth = d } }
-                line{ &out, depth = d, s = "do" }
+                line{ &out, depth = d, s = utf8::from_literal{ "do" } }
                 stmts{ &out, c, xs = body.stmts, depth = d + 1 }
             }
             choose{ x } => {
-                line{ &out, depth, s = "match" }
+                line{ &out, depth, s = utf8::from_literal{ "match" } }
                 match_parts{ &out, c, x, depth = d, value = false }
             }
             ret{ value } => {
-                line{ &out, depth, s = "return" }
+                line{ &out, depth, s = utf8::from_literal{ "return" } }
                 if value != null { expr{ &out, c, e = value, depth = d } }
             }
-            brk{ label } => { labeled{ &out, depth, word = "break", label } }
-            cont{ label } => { labeled{ &out, depth, word = "continue", label } }
+            brk{ label } => { labeled{ &out, depth, word = utf8::from_literal{ "break" }, label } }
+            cont{ label } => { labeled{ &out, depth, word = utf8::from_literal{ "continue" }, label } }
             deferred{ body } => {
-                line{ &out, depth, s = "defer" }
+                line{ &out, depth, s = utf8::from_literal{ "defer" } }
                 stmts{ &out, c, xs = body.stmts, depth = d }
             }
             scope{ body } => {
-                line{ &out, depth, s = "scope" }
+                line{ &out, depth, s = utf8::from_literal{ "scope" } }
                 stmts{ &out, c, xs = body.stmts, depth = d }
             }
         }
@@ -1263,7 +1263,7 @@ namespace decls {
     // The type of the local a `let` or a binder declares.
     fn local_ty { c: check::Checker, k: u64 } -> utf8::String {
         let v = nodes::get{ m = c.local_of, key = k }
-        if v == null { return "none" }
+        if v == null { return utf8::from_literal{ "none" } }
         return check::tstr{ c, t = check::get_var{ c, v }.ty }
     }
 
@@ -1275,7 +1275,7 @@ namespace decls {
             if v != null {
                 let x = check::get_var{ c, v }
                 indent{ &out, depth }
-                let amp: utf8::String = if x.indirect { "&" } else { "" }
+                let amp: utf8::String = if x.indirect { utf8::from_literal{ "&" } } else { utf8::from_literal{ "" } }
                 try! @fmt(&out, "bind {}{}: {}\n", amp, check::str{ s = x.name }, check::tstr{ c, t = x.ty })
             }
             i = i + 1
@@ -1284,11 +1284,11 @@ namespace decls {
 
     fn if_parts { mut out: Out, c: check::Checker, x: syntax::If, depth: u32, value: bool } {
         expr{ &out, c, e = x.c.*, depth }
-        line{ &out, depth, s = "then" }
+        line{ &out, depth, s = utf8::from_literal{ "then" } }
         block{ &out, c, b = x.then, depth = depth + 1, value }
         let els = x.els
         if els != null {
-            line{ &out, depth, s = "else" }
+            line{ &out, depth, s = utf8::from_literal{ "else" } }
             block{ &out, c, b = els, depth = depth + 1, value }
         }
     }
@@ -1299,15 +1299,15 @@ namespace decls {
         while i < x.arms.len {
             let arm = x.arms[i]
             indent{ &out, depth }
-            dump::put{ &out, s = "arm " }
-            if arm.pats.len == 0 { dump::put{ &out, s = "else" } }
+            dump::put{ &out, s = utf8::from_literal{ "arm " } }
+            if arm.pats.len == 0 { dump::put{ &out, s = utf8::from_literal{ "else" } } }
             let mut k: usize = 0
             while k < arm.pats.len {
-                if k > 0 { dump::put{ &out, s = " | " } }
+                if k > 0 { dump::put{ &out, s = utf8::from_literal{ " | " } } }
                 dump::put{ &out, s = check::str{ s = arm.pats[k].variant.text } }
                 k = k + 1
             }
-            dump::put{ &out, s = "\n" }
+            dump::put{ &out, s = utf8::from_literal{ "\n" } }
             if arm.pats.len > 0 { binds{ &out, c, xs = arm.pats[0].binders, depth = depth + 1 } }
             block{ &out, c, b = arm.body, depth = depth + 1, value }
             i = i + 1
@@ -1326,12 +1326,12 @@ namespace decls {
             none => { stmts{ &out, c, xs, depth } }
             expr{ e } => {
                 stmts{ &out, c, xs = xs[..xs.len - 1], depth }
-                line{ &out, depth, s = "value" }
+                line{ &out, depth, s = utf8::from_literal{ "value" } }
                 expr{ &out, c, e, depth = depth + 1 }
             }
             nested{ s } => {
                 stmts{ &out, c, xs = xs[..xs.len - 1], depth }
-                line{ &out, depth, s = "value" }
+                line{ &out, depth, s = utf8::from_literal{ "value" } }
                 let k = check::stmt_key{ s }
                 let d = wrap{ &out, c, k, depth = depth + 1 }
                 match s.k {
@@ -1354,7 +1354,7 @@ namespace decls {
     // The type recorded for the expression (or branch value) with key k, or `none`.
     fn ty_at { c: check::Checker, k: u64 } -> utf8::String {
         let t = nodes::get{ m = c.expr_ty, key = k }
-        if t == null or t == types::NO_TYPE { return "none" }
+        if t == null or t == types::NO_TYPE { return utf8::from_literal{ "none" } }
         return check::tstr{ c, t }
     }
 
@@ -1418,7 +1418,7 @@ namespace decls {
         let t = ty_at{ c, k }
         let none = slice::empty(syntax::Expr){}
         let mut kids: []syntax::Expr = none
-        let mut head: utf8::String = "?"
+        let mut head: utf8::String = utf8::from_literal{ "?" }
         let mut one: ?syntax::Expr = null
         let mut two: ?syntax::Expr = null
         match e.k {
@@ -1428,17 +1428,17 @@ namespace decls {
                 return
             }
             deref{ base } => {
-                head = "deref"
+                head = utf8::from_literal{ "deref" }
                 one = base.*
             }
             index{ base, i } => {
-                head = "index"
+                head = utf8::from_literal{ "index" }
                 one = base.*
                 two = i.*
             }
             range{ base, lo, hi } => {
-                let l: utf8::String = if lo != null { "lo" } else { "" }
-                let h: utf8::String = if hi != null { "hi" } else { "" }
+                let l: utf8::String = if lo != null { utf8::from_literal{ "lo" } } else { utf8::from_literal{ "" } }
+                let h: utf8::String = if hi != null { utf8::from_literal{ "hi" } } else { utf8::from_literal{ "" } }
                 try! @fmt(&out, "range {}..{} {}\n", l, h, t)
                 expr{ &out, c, e = base.*, depth = d + 1 }
                 if lo != null { expr{ &out, c, e = lo.*, depth = d + 1 } }
@@ -1446,7 +1446,7 @@ namespace decls {
                 return
             }
             addr{ e = x } => {
-                head = "addr"
+                head = utf8::from_literal{ "addr" }
                 one = x.*
             }
             ifx{ x } => {
@@ -1462,28 +1462,28 @@ namespace decls {
             overflow{ e = x, els } => {
                 try! @fmt(&out, "ifoverflow {}\n", t)
                 expr{ &out, c, e = x.*, depth = d + 1 }
-                line{ &out, depth = d + 1, s = "else" }
+                line{ &out, depth = d + 1, s = utf8::from_literal{ "else" } }
                 block{ &out, c, b = els, depth = d + 2, value = true }
                 return
             }
-            int => { head = "int" }
-            float => { head = "float" }
-            str => { head = "str" }
-            boolean => { head = "bool" }
-            nil => { head = "null" }
-            path => { head = "path" }
+            int => { head = utf8::from_literal{ "int" } }
+            float => { head = utf8::from_literal{ "float" } }
+            str => { head = utf8::from_literal{ "str" } }
+            boolean => { head = utf8::from_literal{ "bool" } }
+            nil => { head = utf8::from_literal{ "null" } }
+            path => { head = utf8::from_literal{ "path" } }
             array{ elems } => {
-                head = "array"
+                head = utf8::from_literal{ "array" }
                 kids = elems
             }
             repeat{ elem } => {
-                head = "repeat"
+                head = utf8::from_literal{ "repeat" }
                 one = elem.*
             }
             braced{ items } => {
                 try! @fmt(&out, "braced {}", t)
                 takes{ &out, c, e }
-                dump::put{ &out, s = "\n" }
+                dump::put{ &out, s = utf8::from_literal{ "\n" } }
                 let mut i: usize = 0
                 while i < items.len {
                     expr{ &out, c, e = items[i].value, depth = d + 1 }
@@ -1493,19 +1493,19 @@ namespace decls {
                 return
             }
             neg{ e = x } => {
-                head = "neg"
+                head = utf8::from_literal{ "neg" }
                 one = x.*
             }
             lnot{ e = x } => {
-                head = "not"
+                head = utf8::from_literal{ "not" }
                 one = x.*
             }
             bnot{ e = x } => {
-                head = "bnot"
+                head = utf8::from_literal{ "bnot" }
                 one = x.*
             }
             trye{ e = x, panics } => {
-                head = if panics { "try!" } else { "try" }
+                head = if panics { utf8::from_literal{ "try!" } } else { utf8::from_literal{ "try" } }
                 one = x.*
             }
             isx{ e = x, pats } => {
@@ -1514,9 +1514,9 @@ namespace decls {
                 let mut i: usize = 0
                 while i < pats.len {
                     indent{ &out, depth = d + 1 }
-                    dump::put{ &out, s = "pat " }
+                    dump::put{ &out, s = utf8::from_literal{ "pat " } }
                     dump::put{ &out, s = check::str{ s = pats[i].variant.text } }
-                    dump::put{ &out, s = "\n" }
+                    dump::put{ &out, s = utf8::from_literal{ "\n" } }
                     binds{ &out, c, xs = pats[i].binders, depth = d + 2 }
                     i = i + 1
                 }
@@ -1569,20 +1569,20 @@ namespace decls {
     // " takes{ NAME: TYPE, mut NAME: TYPE }": the fields braces e take, if the checker knows.
     fn takes { mut out: Out, c: check::Checker, e: syntax::Expr } {
         let fs = map::get{ m = c.braces, key = check::expr_key{ e } } ifnull { return }
-        dump::put{ &out, s = " takes{" }
+        dump::put{ &out, s = utf8::from_literal{ " takes{" } }
         let mut i: usize = 0
         while i < fs.len {
-            if i > 0 { dump::put{ &out, s = "," } }
+            if i > 0 { dump::put{ &out, s = utf8::from_literal{ "," } } }
             try! @fmt(&out, " {}{}: {}", if fs[i].mutable { "mut " } else { "" }, check::str{ s = fs[i].name }, check::tstr{ c, t = fs[i].ty })
             i = i + 1
         }
-        dump::put{ &out, s = if fs.len > 0 { " }" } else { "}" } }
+        dump::put{ &out, s = if fs.len > 0 { utf8::from_literal{ " }" } } else { utf8::from_literal{ "}" } } }
     }
 
     fn value { mut out: Out, c: check::Checker, v: check::Val } {
         match v {
             int{ ty, negative, magnitude } => {
-                let sign: utf8::String = if negative { "-" } else { "" }
+                let sign: utf8::String = if negative { utf8::from_literal{ "-" } } else { utf8::from_literal{ "" } }
                 try! @fmt(&out, "{}{}:{}", sign, magnitude, check::tstr{ c, t = ty })
             }
             float{ ty, value } => {
@@ -1590,51 +1590,51 @@ namespace decls {
                 let s = if ty == types::prim{ p = types::Prim::f32 } { utf8::fmt_f32{ n = @as(f32, value), into = buf[..] } } else { utf8::fmt_f64{ n = value, into = buf[..] } }
                 try! @fmt(&out, "{}:{}", s, check::tstr{ c, t = ty })
             }
-            boolean{ value } => { dump::put{ &out, s = if value { "true" } else { "false" } } }
-            nil => { dump::put{ &out, s = "null" } }
+            boolean{ value } => { dump::put{ &out, s = if value { utf8::from_literal{ "true" } } else { utf8::from_literal{ "false" } } } }
+            nil => { dump::put{ &out, s = utf8::from_literal{ "null" } } }
             str{ bytes } => { quote{ &out, b = bytes } }
             sbytes{ bytes } => {
-                dump::put{ &out, s = "view " }
+                dump::put{ &out, s = utf8::from_literal{ "view " } }
                 quote{ &out, b = bytes }
             }
             cstr{ bytes } => {
-                dump::put{ &out, s = "cstr " }
+                dump::put{ &out, s = utf8::from_literal{ "cstr " } }
                 quote{ &out, b = bytes }
             }
             record{ fields } => {
-                dump::put{ &out, s = "{" }
+                dump::put{ &out, s = utf8::from_literal{ "{" } }
                 values{ &out, c, xs = fields }
-                dump::put{ &out, s = "}" }
+                dump::put{ &out, s = utf8::from_literal{ "}" } }
             }
             variant{ index, fields } => {
                 try! @fmt(&out, "{}{{", index)
                 values{ &out, c, xs = fields }
-                dump::put{ &out, s = "}" }
+                dump::put{ &out, s = utf8::from_literal{ "}" } }
             }
             array{ elems } => {
-                dump::put{ &out, s = "[" }
+                dump::put{ &out, s = utf8::from_literal{ "[" } }
                 values{ &out, c, xs = elems }
-                dump::put{ &out, s = "]" }
+                dump::put{ &out, s = utf8::from_literal{ "]" } }
             }
             repeat{ ty, elem } => {
-                dump::put{ &out, s = "[" }
+                dump::put{ &out, s = utf8::from_literal{ "[" } }
                 value{ &out, c, v = elem.* }
                 let mut n: u64 = 0
                 if types::get{ s = c.ty, id = ty } is array{ n = k } { n = k }
                 try! @fmt(&out, "; {}]", n)
             }
             view{ array } => {
-                dump::put{ &out, s = "view " }
+                dump::put{ &out, s = utf8::from_literal{ "view " } }
                 value{ &out, c, v = array.* }
             }
-            empty => { dump::put{ &out, s = "empty" } }
+            empty => { dump::put{ &out, s = utf8::from_literal{ "empty" } } }
         }
     }
 
     fn values { mut out: Out, c: check::Checker, xs: []check::Val } {
         let mut i: usize = 0
         while i < xs.len {
-            if i > 0 { dump::put{ &out, s = ", " } }
+            if i > 0 { dump::put{ &out, s = utf8::from_literal{ ", " } } }
             value{ &out, c, v = xs[i] }
             i = i + 1
         }
@@ -1643,7 +1643,7 @@ namespace decls {
     // Bytes as the IR quotes them: printable ASCII other than `"` and `\` as is, every other
     // byte as \xHH.
     fn quote { mut out: Out, b: []u8 } {
-        dump::put{ &out, s = "\"" }
+        dump::put{ &out, s = utf8::from_literal{ "\"" } }
         let mut i: usize = 0
         while i < b.len {
             let ch = b[i]
@@ -1654,13 +1654,13 @@ namespace decls {
             }
             i = i + 1
         }
-        dump::put{ &out, s = "\"" }
+        dump::put{ &out, s = utf8::from_literal{ "\"" } }
     }
 
     fn indent { mut out: Out, depth: u32 } {
         let mut i: u32 = 0
         while i < depth {
-            dump::put{ &out, s = "  " }
+            dump::put{ &out, s = utf8::from_literal{ "  " } }
             i = i + 1
         }
     }
@@ -1668,31 +1668,31 @@ namespace decls {
     // `(T, S)` after a generic declaration's name.
     fn tparams { d: check::Decl, mut b: Out } -> ! {
         if d.tparams.len == 0 { return }
-        try utf8::push{ &b, s = "(" }
+        try utf8::push{ &b, s = utf8::from_literal{ "(" } }
         let mut i: usize = 0
         while i < d.tparams.len {
-            if i > 0 { try utf8::push{ &b, s = ", " } }
+            if i > 0 { try utf8::push{ &b, s = utf8::from_literal{ ", " } } }
             try utf8::push{ &b, s = check::str{ s = d.tparams[i].text } }
             i = i + 1
         }
-        try utf8::push{ &b, s = ")" }
+        try utf8::push{ &b, s = utf8::from_literal{ ")" } }
     }
 
     // `{ mut io: Io, n: i64 } -> R`
     fn sig { c: check::Checker, d: check::Decl, mut b: Out } -> ! {
-        try utf8::push{ &b, s = "{" }
+        try utf8::push{ &b, s = utf8::from_literal{ "{" } }
         let mut i: usize = 0
         while i < d.fields.len {
             let f = d.fields[i]
-            let m: utf8::String = if f.mutable { "mut " } else { "" }
+            let m: utf8::String = if f.mutable { utf8::from_literal{ "mut " } } else { utf8::from_literal{ "" } }
             try @fmt(&b, "{}{}{}: ", check::str{ s = if i == 0 { " " } else { ", " } }, m, check::str{ s = f.name })
             try check::write_type{ c, t = f.ty, &b }
             i = i + 1
         }
-        if d.fields.len > 0 { try utf8::push{ &b, s = " " } }
-        try utf8::push{ &b, s = "}" }
+        if d.fields.len > 0 { try utf8::push{ &b, s = utf8::from_literal{ " " } } }
+        try utf8::push{ &b, s = utf8::from_literal{ "}" } }
         if d.ret != types::VOID {
-            try utf8::push{ &b, s = " -> " }
+            try utf8::push{ &b, s = utf8::from_literal{ " -> " } }
             try check::write_type{ c, t = d.ret, &b }
         }
     }

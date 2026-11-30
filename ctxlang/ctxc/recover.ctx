@@ -90,7 +90,7 @@ namespace recover {
             j = j + 1
         }
         let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-        _ = utf8::push{ &b, s = "done " }
+        _ = utf8::push{ &b, s = utf8::from_literal{ "done " } }
         _ = utf8::push_u64{ &b, n = count }
         io::println{ &io, s = utf8::view{ b } }
         return failures
@@ -108,14 +108,14 @@ namespace recover {
         let mut heap = arena::new{ buf = mem[..] }
         let mut b = utf8::builder{ realloc = arena::alloc, &heap }
         _ = utf8::push{ &b, s = utf8::String{ bytes = path } }
-        _ = utf8::push{ &b, s = if how == 0 { ": cut at " } else if how == 1 { ": delete at " } else { ": duplicate at " } }
+        _ = utf8::push{ &b, s = if how == 0 { utf8::from_literal{ ": cut at " } } else if how == 1 { utf8::from_literal{ ": delete at " } } else { utf8::from_literal{ ": duplicate at " } } }
         let p = source::position{ text, lines, offset = @as(u32, at) }
         _ = utf8::push_u64{ &b, n = p.line }
         _ = utf8::push_char{ &b, c = ':' }
         _ = utf8::push_u64{ &b, n = p.col }
-        _ = utf8::push{ &b, s = " (token " }
+        _ = utf8::push{ &b, s = utf8::from_literal{ " (token " } }
         _ = utf8::push_u64{ &b, n = j }
-        _ = utf8::push{ &b, s = "): " }
+        _ = utf8::push{ &b, s = utf8::from_literal{ "): " } }
         if err { io::eprintln{ &io, s = utf8::view{ b } } } else { io::print{ &io, s = utf8::view{ b } } }
     }
 
@@ -127,7 +127,7 @@ namespace recover {
         let file = @as(u32, program.at)
         let lexed = lexer::lex{ text, file, &heap, &diags }
         let tree = parser::parse{ text, file, tokens = lexed.tokens, api = program.files[program.at].api, &heap, &diags }
-        if diags.errors > diag::CAP { return "more errors than the cap" }
+        if diags.errors > diag::CAP { return utf8::from_literal{ "more errors than the cap" } }
         let seen = try! alloc::make(u8){ realloc = arena::alloc, &heap, count = @as(usize, tree.ids) }
         slice::fill{ s = seen, v = 0 }
         let mut shape = Check{ ids = tree.ids, seen, problem = null }
@@ -162,11 +162,11 @@ namespace recover {
         while i < symbols.len {
             let s = symbols[i]
             if @as(usize, s.span.start) < cut and cut < @as(usize, s.span.end) and s.braced and errors == 0 and not fieldless{ have, s } {
-                return "no error for a cut inside a declaration"
+                return utf8::from_literal{ "no error for a cut inside a declaration" }
             }
             if @as(usize, s.span.end) <= cut {
                 while k < have.len and not same{ a = have[k], b = s } { k = k + 1 }
-                if k == have.len { return "a declaration before the cut is missing" }
+                if k == have.len { return utf8::from_literal{ "a declaration before the cut is missing" } }
             }
             i = i + 1
         }
@@ -215,7 +215,7 @@ namespace recover {
             if kind != 0 {
                 let mut b = utf8::builder{ realloc = arena::alloc, &heap }
                 _ = utf8::push{ &b, s = utf8::String{ bytes = prefix } }
-                _ = utf8::push{ &b, s = "::" }
+                _ = utf8::push{ &b, s = utf8::from_literal{ "::" } }
                 _ = utf8::push{ &b, s = utf8::String{ bytes = n.text } }
                 let path = utf8::view{ b }.bytes
                 try! list::push{ list = &syms, item = Symbol{ kind, path, span = d.span, braced } }
@@ -235,18 +235,18 @@ namespace recover {
 
     // A span inside lo..hi.
     fn within { mut c: Check, span: source::Span, lo: u32, hi: u32 } {
-        if span.start > span.end { fail{ &c, msg = "a span ends before it starts" } }
-        if span.start < lo or span.end > hi { fail{ &c, msg = "a span outside its parent's" } }
+        if span.start > span.end { fail{ &c, msg = utf8::from_literal{ "a span ends before it starts" } } }
+        if span.start < lo or span.end > hi { fail{ &c, msg = utf8::from_literal{ "a span outside its parent's" } } }
     }
 
     // A node with an id, inside lo..hi.
     fn node { mut c: Check, id: u32, span: source::Span, lo: u32, hi: u32 } {
         within{ &c, span, lo, hi }
         if id >= c.ids {
-            fail{ &c, msg = "an id past the count" }
+            fail{ &c, msg = utf8::from_literal{ "an id past the count" } }
             return
         }
-        if c.seen[id] != 0 { fail{ &c, msg = "an id used twice" } }
+        if c.seen[id] != 0 { fail{ &c, msg = utf8::from_literal{ "an id used twice" } } }
         c.seen[id] = 1
     }
 
@@ -267,7 +267,7 @@ namespace recover {
         while i < x.attrs.len {
             let at = x.attrs[i]
             within{ &c, span = at.span, lo, hi }
-            if at.span.end > x.span.start { fail{ &c, msg = "an attribute after its declaration's start" } }
+            if at.span.end > x.span.start { fail{ &c, msg = utf8::from_literal{ "an attribute after its declaration's start" } } }
             expr{ &c, e = at.value, lo = at.span.start, hi = at.span.end }
             i = i + 1
         }
@@ -381,7 +381,7 @@ namespace recover {
         while k < xs.len {
             let a = xs[k]
             within{ &c, span = a.span, lo, hi }
-            if a.span.end > at { fail{ &c, msg = "an attribute after its field's start" } }
+            if a.span.end > at { fail{ &c, msg = utf8::from_literal{ "an attribute after its field's start" } } }
             expr{ &c, e = a.value, lo = a.span.start, hi = a.span.end }
             k = k + 1
         }
@@ -545,7 +545,7 @@ namespace recover {
         node{ &c, id = e.id, span = e.span, lo, hi }
         let a = e.span.start
         let b = e.span.end
-        if e.at < a or e.at > b { fail{ &c, msg = "an expression's position outside its span" } }
+        if e.at < a or e.at > b { fail{ &c, msg = utf8::from_literal{ "an expression's position outside its span" } } }
         match e.k {
             error | int | float | str | boolean | nil => {}
             path{ segs } => { seg_list{ &c, segs, lo = a, hi = b } }

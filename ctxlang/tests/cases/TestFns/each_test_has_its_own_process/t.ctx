@@ -1,5 +1,5 @@
 
-use std::{Io, Test, io}
+use std::{Io, Test, io, utf8}
 
 capability Counter { ..counter::State }
 namespace counter {
@@ -13,13 +13,13 @@ namespace counter {
 fn first { mut t: Test, mut c: Counter } { @expect(&t, counter::bump{ &c } == 1) }
 #test
 fn second { mut t: Test, mut c: Counter, mut io: Io } {
-    io::println{ &io, s = "second ran" }
+    io::println{ &io, s = utf8::from_literal{ "second ran" } }
     @expect(&t, counter::bump{ &c } == 1)
 }
 #test
 fn prints { mut t: Test, mut io: Io } {
-    io::println{ &io, s = "to standard output" }
-    io::eprintln{ &io, s = "to standard error" }
+    io::println{ &io, s = utf8::from_literal{ "to standard output" } }
+    io::eprintln{ &io, s = utf8::from_literal{ "to standard error" } }
     @expect(&t, 1 == 2)
-    io::println{ &io, s = "after the check" }
+    io::println{ &io, s = utf8::from_literal{ "after the check" } }
 }

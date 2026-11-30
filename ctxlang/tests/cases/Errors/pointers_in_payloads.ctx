@@ -41,7 +41,7 @@ fn head { s: []u8 } -> !u64 {
     return s.len
 }
 fn lookup { have: bool } -> !i32 {
-    if not have { return named{ c = "glCreateShader", u = "h\xc3\xa9llo" } }
+    if not have { return named{ c = "glCreateShader", u = utf8::from_literal{ "héllo" } } }
     return 1
 }
 fn sum { s: []u8 } -> !u64 {

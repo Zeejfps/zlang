@@ -1,4 +1,4 @@
-use std::{Args, Fs, Io, Mem, arena, fs, heap, io, map, mem, slice}
+use std::{Args, Fs, Io, Mem, arena, fs, heap, io, map, mem, slice, utf8}
 
 // dlgcheck: every DLG of the install through dlg::load, with the checks the conversation flow
 // relies on. It mounts each module in turn (modules/*.rim and *.mod) and reads the dialogues the
@@ -43,7 +43,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
         if slice::eq_bytes{ a = args[i], b = "--game" } and has { i = i + 1; game = args[i] }
         else if slice::eq_bytes{ a = args[i], b = "--module" } and has { i = i + 1; only = args[i] }
         else {
-            io::eprintln{ &io, s = "usage: dlgcheck [--game DIR] [--module NAME]" }
+            io::eprintln{ &io, s = utf8::from_literal{ "usage: dlgcheck [--game DIR] [--module NAME]" } }
             return 2
         }
         i = i + 1

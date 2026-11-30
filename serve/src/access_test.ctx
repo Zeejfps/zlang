@@ -14,7 +14,7 @@ namespace access_tests {
     #test
     fn a_line_says_the_answer { mut t: Test } {
         let line = access::Line{
-            unix_ns = 1796595243123456789, peer = "127.0.0.1:54321", method = "GET", target = "/a b\"c\\d\x7f",
+            unix_ns = 1796595243123456789, peer = net::from_literal{ "127.0.0.1:54321" }, method = "GET", target = "/a b\"c\\d\x7f",
             version = 11, status = 200, bytes = 1234, took_ns = 153400, failure = null,
         }
         check_line{ &t, line, want = "2026-12-06T22:14:03.123Z 127.0.0.1:54321 \"GET /a b\\x22c\\x5cd\\x7f HTTP/1.1\" 200 1234 0.153ms" }
@@ -23,7 +23,7 @@ namespace access_tests {
     #test
     fn a_refusal_has_no_request_line { mut t: Test } {
         let line = access::Line{
-            unix_ns = 0, peer = "[::1]:80", method = "", target = "",
+            unix_ns = 0, peer = net::from_literal{ "[::1]:80" }, method = "", target = "",
             version = 11, status = 431, bytes = 0, took_ns = 2000000000, failure = null,
         }
         check_line{ &t, line, want = "1970-01-01T00:00:00.000Z [::1]:80 \"-\" 431 0 2000.000ms" }
@@ -34,7 +34,7 @@ namespace access_tests {
         let reset: error = net::reset
         let failure: ?error = reset
         let line = access::Line{
-            unix_ns = 0, peer = "127.0.0.1:1", method = "HEAD", target = "/", version = 10,
+            unix_ns = 0, peer = net::from_literal{ "127.0.0.1:1" }, method = "HEAD", target = "/", version = 10,
             status = 200, bytes = 0, took_ns = 999, failure,
         }
         check_line{ &t, line, want = "1970-01-01T00:00:00.000Z 127.0.0.1:1 \"HEAD / HTTP/1.0\" 200 0 0.000ms failed: std::net::reset" }
@@ -45,7 +45,7 @@ namespace access_tests {
         let mut long: [2000]u8
         slice::fill(u8){ s = long[..], v = 'a' }
         let line = access::Line{
-            unix_ns = 0, peer = "127.0.0.1:1", method = "GET", target = long[..], version = 11,
+            unix_ns = 0, peer = net::from_literal{ "127.0.0.1:1" }, method = "GET", target = long[..], version = 11,
             status = 404, bytes = 10, took_ns = 0, failure = null,
         }
         let mut buf: [16384]u8

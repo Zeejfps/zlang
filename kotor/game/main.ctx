@@ -1,4 +1,4 @@
-use std::{Args, Fs, Io, Mem, Threads, arena, c, heap, io, mem}
+use std::{Args, Fs, Io, Mem, Threads, arena, c, heap, io, mem, utf8}
 
 // The game: start-up and the frame loop (docs/design/engine.md, "The frame").
 //
@@ -29,7 +29,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut threads: 
 }
 
 fn oom { mut io: Io } -> i32 {
-    io::eprintln{ &io, s = "kotor: out of memory" }
+    io::eprintln{ &io, s = utf8::from_literal{ "kotor: out of memory" } }
     return 1
 }
 

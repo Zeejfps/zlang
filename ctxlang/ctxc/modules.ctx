@@ -104,7 +104,7 @@ namespace modules {
             let p = utf8::String{ bytes = path }
             let n = map::get{ m = index, key = target } ifnull {
                 if path.len == 0 {
-                    try! utf8::push{ &b, s = "`expose` names a nested module's folder, from this api.ctx's: `expose \"gff\"`" }
+                    try! utf8::push{ &b, s = utf8::from_literal{ "`expose` names a nested module's folder, from this api.ctx's: `expose \"gff\"`" } }
                 } else if drive::kind_of{ &fs, path = drive::join{ &heap, a = target, b = "api.ctx" } } == 1 {
                     try! @fmt(&b, "module `{}` has none of its files in this program", p)
                 } else if drive::kind_of{ &fs, path = target } == 2 {
@@ -166,8 +166,8 @@ namespace modules {
             if not same { continue }
             n = n + 1
             try! @fmt(&out, "{}: {} {}; ", s{ b = place_of{ c, at = x.name.span } }, s{ b = kind_word{ c, x } }, s{ b = x.qual })
-            if x.module == check::NONE { try! utf8::push{ b = &out, s = "in no module" } } else { try! @fmt(&out, "in module `{}`", s{ b = c.modules[x.module].dir }) }
-            if x.scope == check::NONE { try! utf8::push{ b = &out, s = ", visible everywhere" } } else { try! @fmt(&out, ", visible inside module `{}`", s{ b = c.modules[x.scope].dir }) }
+            if x.module == check::NONE { try! utf8::push{ b = &out, s = utf8::from_literal{ "in no module" } } } else { try! @fmt(&out, "in module `{}`", s{ b = c.modules[x.module].dir }) }
+            if x.scope == check::NONE { try! utf8::push{ b = &out, s = utf8::from_literal{ ", visible everywhere" } } } else { try! @fmt(&out, ", visible inside module `{}`", s{ b = c.modules[x.scope].dir }) }
             if (x.kind == check::Kind::record or x.kind == check::Kind::sum or x.kind == check::Kind::enumeration) and x.open != x.scope {
                 try! @fmt(&out, ", opaque outside module `{}`", s{ b = c.modules[x.open].dir })
             }
@@ -181,7 +181,7 @@ namespace modules {
                     try! @fmt(&out, "; named `{}` in {} through `use {}`", s{ b = u.name }, s{ b = place_of{ c, at = u.at } }, s{ b = u.path })
                 }
             }
-            try! utf8::push{ b = &out, s = "\n" }
+            try! utf8::push{ b = &out, s = utf8::from_literal{ "\n" } }
         }
         for u in list::items{ list = c.use_names } {
             if u.paths == null and u.values == null { continue }
@@ -194,7 +194,7 @@ namespace modules {
             let mut both = false
             for e in [u.paths, u.values] {
                 let x = e ifnull { continue }
-                if both { try! utf8::push{ b = &out, s = " and " } }
+                if both { try! utf8::push{ b = &out, s = utf8::from_literal{ " and " } } }
                 both = true
                 match x {
                     space{ ns } => { try! @fmt(&out, "namespace {}", s{ b = check::get_space{ c, ns }.qual }) }
@@ -205,7 +205,7 @@ namespace modules {
                     else => {}
                 }
             }
-            try! utf8::push{ b = &out, s = "\n" }
+            try! utf8::push{ b = &out, s = utf8::from_literal{ "\n" } }
         }
         return n
     }
@@ -304,7 +304,7 @@ namespace modules {
             while j > 0 {
                 j = j - 1
                 indent{ &out, depth = j }
-                try! utf8::push{ b = &out, s = "}\n" }
+                try! utf8::push{ b = &out, s = utf8::from_literal{ "}\n" } }
             }
         }
     }
@@ -330,13 +330,13 @@ namespace modules {
             let u = list::items{ list = c.use_names }[k]
             try! @fmt(&out, "use {}", s{ b = u.path })
             if u.alias { try! @fmt(&out, " as {}", s{ b = u.name }) }
-            try! utf8::push{ b = &out, s = "\n" }
+            try! utf8::push{ b = &out, s = utf8::from_literal{ "\n" } }
         }
-        try! utf8::push{ b = &out, s = "\n" }
+        try! utf8::push{ b = &out, s = utf8::from_literal{ "\n" } }
     }
 
     // The text of declaration d that its api.ctx takes (declaration): a fn's signature and
-    // `#write` or `#convert`, a capability with statics or C variables its fields, or else
+    // `#write` or `#comptime`, a capability with statics or C variables its fields, or else
     // the whole of it.
     fn written { c: check::Checker, d: u32 } -> []source::Span {
         let x = check::get_decl{ c, d }
@@ -450,7 +450,7 @@ namespace modules {
     fn indent { mut out: utf8::Builder(Heap), depth: usize } {
         let mut i: usize = 0
         while i < depth {
-            try! utf8::push{ b = &out, s = "    " }
+            try! utf8::push{ b = &out, s = utf8::from_literal{ "    " } }
             i = i + 1
         }
     }
@@ -520,16 +520,16 @@ namespace modules {
                 for inc in includes { try! list::push{ list = &parts, item = text[inc.span.start..inc.span.end] } }
                 if let fs = fields { for g in fs { if not g.stat and not g.external { try! list::push{ list = &parts, item = text[g.span.start..g.span.end] } } } }
                 if parts.len > 0 {
-                    try! utf8::push{ &b, s = " { " }
+                    try! utf8::push{ &b, s = utf8::from_literal{ " { " } }
                     for p at i in list::items{ list = parts } {
-                        if i > 0 { try! utf8::push{ &b, s = ", " } }
+                        if i > 0 { try! utf8::push{ &b, s = utf8::from_literal{ ", " } } }
                         try! utf8::push_bytes{ &b, s = p }
                     }
-                    try! utf8::push{ &b, s = " }" }
+                    try! utf8::push{ &b, s = utf8::from_literal{ " }" } }
                 }
                 indent{ &out, depth }
                 try! utf8::push_bytes{ b = &out, s = utf8::view{ b }.bytes }
-                try! utf8::push{ b = &out, s = "\n" }
+                try! utf8::push{ b = &out, s = utf8::from_literal{ "\n" } }
             }
             else => {}
         }
@@ -600,10 +600,10 @@ namespace modules {
         return true
     }
 
-    // Whether attribute a is `#write` or `#convert`, which an api.ctx's fn carries.
+    // Whether attribute a is `#write` or `#comptime`, which an api.ctx's fn carries.
     fn is_hook { c: check::Checker, a: syntax::Attr, ns: u32 } -> bool {
         let w = check::compiler_attr{ c, a, ns } ifnull { return false }
-        return w == check::Attribute::write or w == check::Attribute::convert
+        return w == check::Attribute::write or w == check::Attribute::comptime
     }
 
     fn writer { c: check::Checker, d: u32 } -> bool {
@@ -643,7 +643,7 @@ namespace modules {
             line = line[k..]
             indent{ &out, depth = if line.len == 0 { 0 } else { depth } }
             try! utf8::push_bytes{ b = &out, s = line }
-            try! utf8::push{ b = &out, s = "\n" }
+            try! utf8::push{ b = &out, s = utf8::from_literal{ "\n" } }
             if end >= text.len { break }
             start = end + 1
         }

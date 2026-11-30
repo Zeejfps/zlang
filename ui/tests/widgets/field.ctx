@@ -599,7 +599,7 @@ fn pastes_only_whole_characters_that_fit { mut t: Test, mut io: Io, mut mem: Mem
     press_key{ &r, &f, key = ui::Key::backspace, mods = 0 }
     press_key{ &r, &f, key = ui::Key::backspace, mods = 0 }
     press_key{ &r, &f, key = ui::Key::backspace, mods = 0 }
-    ui_test::set_clipboard{ d = &r.d, text = "ab\xE2\x82\xACcd" }
+    ui_test::set_clipboard{ d = &r.d, text = "ab€cd" }
     press_key{ &r, &f, key = ui::Key::v, mods = ui::MOD_CTRL }
     step{ &r, &f }
     // paste room: a paste takes the characters that fit, and stops at the first that does not
@@ -704,14 +704,14 @@ fn filters_and_limits_typed_characters { mut t: Test, mut io: Io, mut mem: Mem }
     type_in{ &r, &f, text = "a1b2 3" }
     let filtered = is_text{ a = get_name{ f = &f }, b = "123" }
     f.rules = ui::TextRules{ max_chars = 4, .. }
-    type_in{ &r, &f, text = "\xC3\xA9\xE2\x82\xACxyz" }
-    let most = is_text{ a = get_name{ f = &f }, b = "123\xC3\xA9" }
+    type_in{ &r, &f, text = "é€xyz" }
+    let most = is_text{ a = get_name{ f = &f }, b = "123é" }
     press_key{ &r, &f, key = ui::Key::backspace, mods = 0 }
-    type_in{ &r, &f, text = "\xE2\x82\xAC" }
+    type_in{ &r, &f, text = "€" }
     // rules: the filter keeps out what it refuses
     @expect(&t, filtered)
     // rules: the maximum length counts characters, not bytes
-    @expect(&t, most and is_text{ a = get_name{ f = &f }, b = "123\xE2\x82\xAC" })
+    @expect(&t, most and is_text{ a = get_name{ f = &f }, b = "123€" })
     // rules: every frame is clean
     @expect(&t, is_clean_rig{ r })
 }
@@ -898,12 +898,12 @@ fn edits_text_in_an_outline_font { mut t: Test, mut io: Io, mut mem: Mem } -> ! 
     press_key{ &r, &f, key = ui::Key::backspace, mods = 0 }
     // outline: Right steps over the ligature, Backspace takes it whole
     @expect(&t, over and is_text{ a = get_name{ f = &f }, b = "x" })
-    set_name{ &f, text = "\xC3\xA9ab" }
+    set_name{ &f, text = "éab" }
     step{ &r, &f }
     click_at{ &r, &f, x = a.x + 9, y = a.y + 3, clicks = 1 }
     let after_e = r.d.requests.text_rect.x == a.x + 8
     type_in{ &r, &f, text = "-" }
-    let inserted = is_text{ a = get_name{ f = &f }, b = "\xC3\xA9-ab" }
+    let inserted = is_text{ a = get_name{ f = &f }, b = "é-ab" }
     press_key{ &r, &f, key = ui::Key::home, mods = 0 }
     press_key{ &r, &f, key = ui::Key::delete, mods = 0 }
     // outline: a click after a two-byte character lands after it, and Delete takes it whole
@@ -920,7 +920,7 @@ fn edits_text_in_an_outline_font { mut t: Test, mut io: Io, mut mem: Mem } -> ! 
     step{ &r, &f }
     let n = ui::find_node{ ui = r.ui, path = "name" } ifnull ui::Node{ .. }
     // outline: a password in an outline font shows a bullet a character
-    @expect(&t, is_text{ a = n.text, b = "\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2" } and not has_text_shape{ ui = r.ui, needle = "mil" })
+    @expect(&t, is_text{ a = n.text, b = "•••" } and not has_text_shape{ ui = r.ui, needle = "mil" })
     // outline: every frame is clean, the provider shaped
     @expect(&t, is_clean_rig{ r } and fake.shapes > 0)
 }
@@ -1117,7 +1117,7 @@ fn edits_invalid_utf8_without_a_panic { mut t: Test, mut io: Io, mut mem: Mem } 
     let font = ui::add_font{ ui = &b.ui, font = bytes_font } ifnull { return ui_check::refused }
     b.ui.theme.font = font
     let mut g = make_form{ look = Look::one }
-    focus_name{ r = &b, f = &g, text = "\xC3\xA9x" }
+    focus_name{ r = &b, f = &g, text = "éx" }
     press_key{ r = &b, f = &g, key = ui::Key::home, mods = 0 }
     press_key{ r = &b, f = &g, key = ui::Key::right, mods = 0 }
     type_in{ r = &b, f = &g, text = "-" }

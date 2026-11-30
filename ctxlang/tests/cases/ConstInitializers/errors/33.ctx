@@ -1,4 +1,4 @@
 use std::utf8
 
-const A: utf8::String = "\xff"  //~ error at 25: string literal: std::utf8::invalid{ at = 0 }
+const A: utf8::String = utf8::from_literal{ "\xff" }  //~ error at 43: `std::utf8::from_literal` failed while compiling: std::utf8::invalid{ at = 0 }
 fn main {} {}

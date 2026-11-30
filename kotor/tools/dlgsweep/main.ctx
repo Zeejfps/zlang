@@ -1,4 +1,4 @@
-use std::{Args, Fs, Io, Mem, arena, fs, heap, io, list, mem, slice}
+use std::{Args, Fs, Io, Mem, arena, fs, heap, io, list, mem, slice, utf8}
 
 // dlgsweep: walks every node of the conversations the install carries and runs their scripts.
 //
@@ -36,13 +36,13 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
         else if slice::eq_bytes{ a = args[i], b = "--list" } { o.list = true }
         else if slice::eq_bytes{ a = args[i], b = "--list-global" } { o.list_global = true }
         else {
-            io::eprintln{ &io, s = "usage: dlgsweep --module M [--list | --dlg NAME | --dlgs FILE] [--settle N] [--game DIR] | --list-global" }
+            io::eprintln{ &io, s = utf8::from_literal{ "usage: dlgsweep --module M [--list | --dlg NAME | --dlgs FILE] [--settle N] [--game DIR] | --list-global" } }
             return 2
         }
         i = i + 1
     }
     if o.module.len == 0 and not o.list_global {
-        io::eprintln{ &io, s = "dlgsweep: --module or --list-global" }
+        io::eprintln{ &io, s = utf8::from_literal{ "dlgsweep: --module or --list-global" } }
         return 2
     }
     let mut h = heap::new{ &mem }

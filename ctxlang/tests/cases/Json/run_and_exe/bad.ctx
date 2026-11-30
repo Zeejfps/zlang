@@ -1,6 +1,6 @@
-use std::{Io, io}
+use std::{Io, io, utf8}
 
 fn main { mut io: Io } {
     let n: u8 = 300
-    io::println{ &io, s = "never" }
+    io::println{ &io, s = utf8::from_literal{ "never" } }
 }

@@ -54,13 +54,13 @@ struct Interp { same: usize, cannot: usize, off: usize, reasons: Strs, counts: l
 
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args } -> i32 {
     let pages = mem::reserve{ &mem, size = 4294967296 } ifnull {
-        io::eprintln{ &io, s = "suite: out of memory" }
+        io::eprintln{ &io, s = utf8::from_literal{ "suite: out of memory" } }
         return 3
     }
     let mut heap = arena::new{ buf = pages }
     if args.len == 7 and eq{ a = args[0], b = "--case" } {
         let s = tool::load{ &fs, &heap, path = args[1] } ifnull {
-            io::eprintln{ &io, s = "suite: the run's file can't be read" }
+            io::eprintln{ &io, s = utf8::from_literal{ "suite: the run's file can't be read" } }
             return 3
         }
         return work::main{ &io, &fs, &proc, &heap, s, path = args[2], name = args[3], is_dir = eq{ a = args[4], b = "d" }, slot = args[5], result = args[6] }
@@ -103,12 +103,12 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args } -> 
     // ctxlang/: CTX_HOME, which `ctxc run` of the checkout's ctxc sets, or the working directory.
     let given = proc::env{ &proc, name = "CTX_HOME" } ifnull { "." }
     let full = fs::make_absolute{ &fs, &heap, realloc = arena::alloc, path = given } iferr {
-        io::eprintln{ &io, s = "suite: cannot find the working directory" }
+        io::eprintln{ &io, s = utf8::from_literal{ "suite: cannot find the working directory" } }
         return 3
     }
     let home = work::normal{ &heap, path = full }
     if kind_of{ &fs, path = join{ &heap, a = home, b = "std/io.ctx" } } != 1 or kind_of{ &fs, path = join{ &heap, a = home, b = "ctxc/main.ctx" } } != 1 {
-        io::eprintln{ &io, s = "suite: run it with the checkout's ctxc, which names ctxlang/ in CTX_HOME, or from ctxlang/" }
+        io::eprintln{ &io, s = utf8::from_literal{ "suite: run it with the checkout's ctxc, which names ctxlang/ in CTX_HOME, or from ctxlang/" } }
         return 3
     }
     let cases_dir = if o.cases.len > 0 {
@@ -141,7 +141,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args } -> 
         return 1
     }
     if cases.len == 0 {
-        io::print{ &io, s = "cases: 0 run: no case's name contains" }
+        io::print{ &io, s = utf8::from_literal{ "cases: 0 run: no case's name contains" } }
         for f at k in o.filters { _ = @fmt(&io, "{} `{}`", if k == 0 { "" } else { " or" }, f) }
         _ = @fmt(&io, ", of {}\n", all.len)
         return 1
@@ -152,7 +152,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args } -> 
     // The run's directory, which no other run has, and what the cases' processes need.
     let cache = join{ &heap, a = home, b = "build/suite" }
     if not made{ &fs, &heap, path = cache } {
-        io::eprintln{ &io, s = "suite: cannot create build/suite" }
+        io::eprintln{ &io, s = utf8::from_literal{ "suite: cannot create build/suite" } }
         return 3
     }
     let mut run: []u8 = ""
@@ -163,14 +163,14 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args } -> 
             ok => { break }
             fs::exists => { k = k + 1 }
             else => {
-                io::eprintln{ &io, s = "suite: cannot create a directory in build/suite" }
+                io::eprintln{ &io, s = utf8::from_literal{ "suite: cannot create a directory in build/suite" } }
                 return 3
             }
         }
     }
     let os = proc::os{ &proc }
     let cc = tool::compiler{ &fs, &proc, &heap, os } ifnull {
-        io::eprintln{ &io, s = "suite: no C compiler: install gcc or clang, or set CTX_CC=zig" }
+        io::eprintln{ &io, s = utf8::from_literal{ "suite: no C compiler: install gcc or clang, or set CTX_CC=zig" } }
         remove_tree{ &fs, &heap, path = run }
         return 3
     }
@@ -194,7 +194,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args } -> 
     s.key = tool::hex_of{ &heap, h }
     let session = join{ &heap, a = run, b = "session.txt" }
     if not tool::save{ &fs, &heap, s, path = session } {
-        io::eprintln{ &io, s = "suite: cannot write in build/suite" }
+        io::eprintln{ &io, s = utf8::from_literal{ "suite: cannot write in build/suite" } }
         return 3
     }
 

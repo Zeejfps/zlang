@@ -1,3 +1,3 @@
-use std::{Io, Threads, io}
+use std::{Io, Threads, io, utf8}
 
-fn main { mut io: Io, mut threads: Threads } { io::println{ &io, s = "hi" } }
+fn main { mut io: Io, mut threads: Threads } { io::println{ &io, s = utf8::from_literal{ "hi" } } }

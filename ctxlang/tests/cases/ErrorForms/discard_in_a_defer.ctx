@@ -39,8 +39,8 @@ fn get { s: []u8 } -> ?u64 {
 }
 
 fn run { mut io: Io } {
-    defer _ = number{ s = "" } iferr { io::println{ &io, s = "deferred" } }
-    io::println{ &io, s = "body" }
+    defer _ = number{ s = "" } iferr { io::println{ &io, s = utf8::from_literal{ "deferred" } } }
+    io::println{ &io, s = utf8::from_literal{ "body" } }
 }
 fn main { mut io: Io } { run{ &io } }
 

@@ -58,7 +58,7 @@ namespace tasks {
         "Water the plants",
         "Reply to Ada about the budget",
         "Book the dentist for Tuesday",
-        "Order \xE6\x8A\xB9\xE8\x8C\xB6 (matcha) for the office",       // the fallback face draws the two characters
+        "Order 抹茶 (matcha) for the office",       // the fallback face draws the two characters
         "Back up the laptop",
     ]
 
@@ -481,7 +481,7 @@ namespace tasks {
         ui::describe_text{ &ui, id = ui::NO_ID, role = ui::Role::label, label = "title", value = 0.0, flags = if task.done { ui::NODE_CHECKED } else { 0 }, text = title }
         let side = t.control_height * 0.8
         let small = ui::Box{ width = ui::fix{ size = side }, height = ui::fix{ size = side }, padding = ui::inset{ by = 0.0 }, .. }
-        if ui::add_button{ &ui, label = "\xC3\x97", opts = ui::Opts{ id = "delete", box = small, tip = "Delete this task", tab_stop = false, .. } } {
+        if ui::add_button{ &ui, label = "×", opts = ui::Opts{ id = "delete", box = small, tip = "Delete this task", tab_stop = false, .. } } {
             remove_task{ &app, at }
             ui::set_focus{ &ui, id = list }
         }

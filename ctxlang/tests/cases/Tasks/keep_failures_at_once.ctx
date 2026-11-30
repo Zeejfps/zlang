@@ -6,7 +6,7 @@
 // order; cancel_all and a group's scope drop what is unread; and std's heap has every byte
 // back after each.
 
-use std::{Io, Threads, alloc, arena, heap, io, task}
+use std::{Io, Threads, alloc, arena, heap, io, task, utf8}
 
 error bad{ n: u64 }
 
@@ -27,12 +27,12 @@ fn read_all { mut io: Io, mut threads: Threads, mut g: task::Group } {
         let e = task::wait_failure{ &threads, group = &g } iferr { return } ifnull { break }
         _ = @fmt(&io, " {}", number_of{ e })
     }
-    io::println{ &io, s = "" }
+    io::println{ &io, s = utf8::from_literal{ "" } }
 }
 
 fn show_all { mut io: Io, es: []error } {
     for e in es { _ = @fmt(&io, " {}", number_of{ e }) }
-    io::println{ &io, s = "" }
+    io::println{ &io, s = utf8::from_literal{ "" } }
 }
 
 // Failures that cancel nothing, read one at a time, then null.
@@ -44,7 +44,7 @@ fn one_at_a_time { mut io: Io, mut threads: Threads } {
         task::start_in{ &threads, group = &g, run = succeed{ &ran, _ } }
         task::start_in{ &threads, group = &g, run = fail{ n = 2, _ } }
         task::start_in{ &threads, group = &g, run = fail{ n = 3, _ } }
-        task::wait_all{ &threads, group = &g } iferr { io::println{ &io, s = "wait_all failed" } }
+        task::wait_all{ &threads, group = &g } iferr { io::println{ &io, s = utf8::from_literal{ "wait_all failed" } } }
         _ = @fmt(&io, "read:")
         read_all{ &io, &threads, &g }
         _ = @fmt(&io, "dropped: {}\n", task::count_dropped{ &threads, group = &g })
@@ -125,7 +125,7 @@ fn wrap_and_grow { mut io: Io, mut threads: Threads } {
         _ = @fmt(&io, " {}", number_of{ e })
         i = i + 1
     }
-    io::println{ &io, s = "" }
+    io::println{ &io, s = utf8::from_literal{ "" } }
     let mut n: u64 = 4
     while n <= 11 {
         task::start_in{ &threads, group = &g, run = fail{ n, _ } }

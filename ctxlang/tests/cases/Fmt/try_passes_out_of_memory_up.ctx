@@ -8,7 +8,7 @@ fn pair { mut b: utf8::Builder(arena::Arena), x: i64, y: i64 } -> ! {
 fn show { mut io: Io, mut b: utf8::Builder(arena::Arena) } {
     match pair{ &b, x = 1, y = 2 } {
         ok                   => { io::println{ &io, s = utf8::view{ b } } }
-        alloc::out_of_memory => { io::println{ &io, s = "oom" } }
+        alloc::out_of_memory => { io::println{ &io, s = utf8::from_literal{ "oom" } } }
     }
 }
 fn main { mut io: Io } {

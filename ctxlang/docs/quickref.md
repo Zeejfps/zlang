@@ -356,9 +356,9 @@ caller frees); `task::count_dropped` counts those past the bound.
 
 ## Printing and text
 
-`io::println{ &io, s = "text" }`, `io::print_i64{ &io, n }`. `_ = @fmt(&io, "x = {} y = {}\n",
-x, y)` (§13, Formatting) prints formatted text; `let mut err = io::to_stderr{ &io }`, then
-`@fmt(&err, ...)`, goes to standard error. Into a `utf8::Builder`
+`io::println{ &io, s = utf8::from_literal{ "text" } }`, `io::print_i64{ &io, n }`.
+`_ = @fmt(&io, "x = {} y = {}\n", x, y)` (§13, Formatting) prints formatted text;
+`let mut err = io::to_stderr{ &io }`, then `@fmt(&err, ...)`, goes to standard error. Into a `utf8::Builder`
 (`utf8::builder{ realloc, &heap }`): `try @fmt(&b, ...)`, then `utf8::view{ b }`; `[]u8` holes
 are written as text. Strings don't concatenate with `+`: build them so. A hole takes a spec
 after a colon, `{:[<>^][0][width][.precision][x|X|b|o]}`: `{:<16}` and `{:>8}` pad a string or
@@ -368,9 +368,17 @@ point; no wrapper type or writer for these. Floats print plainly where short (`1
 with writers of `fmt::Int`, `fmt::Uint`, `fmt::F64`, `fmt::F32` and `fmt::Text`
 ([std/fmt.ctx](../std/fmt.ctx)).
 
-String literals convert to `[]u8`, `utf8::String` or `cstr` as the context expects; a
-literal is read-only, so it is no `[]mut u8` (compare a `[]mut u8` with one after
-`let s: []u8 = bytes`). A multi-line literal (GLSL) is lines that each start with `\\`, raw,
+A string literal is a `[]u8`, a `strlit`, a `[N]u8` or a `cstr` (checked to hold no `\0`), as
+the context expects, and nothing else; a literal is read-only, so it is no `[]mut u8` (compare
+a `[]mut u8` with one after `let s: []u8 = bytes`). Any other type is a call that names it, of
+a `#comptime` fn, computed while compiling, whose one field the call gives without its name:
+`io::println{ &io, s = utf8::from_literal{ "hello" } }`, `net::from_literal{ "127.0.0.1:80" }`
+(§11, Literals, rule 6; §18, Comptime fns). A literal where a `utf8::String` is expected is an
+error whose fix is that call, which `ctxc check --fix` writes, `use` and all. A literal holds
+any UTF-8 text, `"café"` (a character literal stays one ASCII byte); a character that can't be
+seen or looks like a space (a bidi control, a zero-width space, U+00A0) is an error in a literal
+or a comment, and `\u{202E}` writes one; `\u{20AC}` is `€`, `\xNN` any byte (§11, Literals,
+rules 8, 10 and 11). A multi-line literal (GLSL) is lines that each start with `\\`, raw,
 joined with `\n` (§11, Literals, rule 9):
 
 <!-- context:
@@ -381,6 +389,38 @@ const MESH_VS: cstr =
     \\#version 410 core
     \\void main() { gl_Position = vec4(0.0); }
 ```
+
+A fn marked `#comptime` is computed at every call while compiling: its arguments are literals,
+consts and other `#comptime` calls (a local is an error: ``units::from_ms is #comptime, so its
+fields are known while compiling; `delay` is a local``), its value is a `T` even for a `!T`
+fn, whose error is a compile error at the call, and it is never a value. Write a run-time
+version beside it, as `utf8::from` is beside `utf8::from_literal`:
+
+<!-- context:
+use std::utf8
+...
+fn main {} {
+    let wait = units::from_ms{ 250 }
+    let hi = utf8::from_literal{ "hi" }
+    _ = wait.ns + hi.bytes.len
+}
+-->
+```ctx
+namespace units {
+    struct Duration { ns: usize }
+    error too_long
+    #comptime
+    fn from_ms { ms: usize } -> !Duration {
+        if ms > 60000 { return too_long }
+        return Duration{ ns = ms * 1000000 }
+    }
+}
+```
+
+The compiler's types (`u8` ... `cstr`, `strlit`, `error`) are reserved: no namespace, struct or
+other path declaration takes their names, and no struct takes an attribute's (`struct test` is
+an error; `namespace test` isn't). A fn, const or local still may (§10, Name lookup, rules 8
+and 9).
 
 ## Building and checking (§19, §21)
 
@@ -566,7 +606,7 @@ From other languages. ctxc says what to write for each, in one error (§21, rule
 | `add(1, 2)`, `two()` | `add{ a = 1, b = 2 }`, `two{}`: a call names its fields (§3) |
 | `Point(1, 2)` | `Point{ x = 1, y = 2 }` (§7) |
 | `enum K { a, b }` | `enum K: u8 { a, b }`, or `union K { a, b }` if the values don't matter (§12, Enums) |
-| `println("hi")` | `io::println{ &io, s = "hi" }`, with `mut io: Io` among the fn's fields (§15) |
+| `println("hi")` | `io::println{ &io, s = utf8::from_literal{ "hi" } }`, with `mut io: Io` among the fn's fields (§15) |
 | `xs.push(7)` | `list::push{ list = &xs, item = 7 }`: there are no methods |
 | `io::println{ &io, ... }` where the fn has no `io` | add `mut io: Io` to the fn's fields and pass `&io` down (§15) |
 | `string`, `int`, `float`, `char` | `[]u8` or `utf8::String`, `i32`, `f32` or `f64`, `u8` |

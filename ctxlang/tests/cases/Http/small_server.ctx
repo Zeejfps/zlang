@@ -22,7 +22,7 @@
 //| serve_until: ended
 //| after the grace period: the connection closed
 
-use std::{Io, Net, Stop, Threads, http, io, net, slice, stop, task, thread}
+use std::{Io, Net, Stop, Threads, http, io, net, slice, stop, task, thread, utf8}
 
 struct Site { home: []u8, about: []u8 }
 
@@ -172,7 +172,7 @@ fn report { mut io: Io, what: []u8, r: ! } {
 
 fn main { mut io: Io, mut net: Net, mut threads: Threads, mut stop: Stop } -> i32 {
     let site = Site{ home = "<p>home</p>\n", about = "<p>about</p>\n" }
-    let listener = net::listen{ &net, address = "127.0.0.1:0", backlog = 0 } iferr { return 1 }
+    let listener = net::listen{ &net, address = net::from_literal{ "127.0.0.1:0" }, backlog = 0 } iferr { return 1 }
     defer net::close_listener{ &net, listener }
     let at = net::listener_address{ &net, listener } iferr { return 1 }
 
@@ -185,7 +185,7 @@ fn main { mut io: Io, mut net: Net, mut threads: Threads, mut stop: Stop } -> i3
     ask{ &io, &net, socket = a, request = "GET /missing HTTP/1.1\r\nHost: x\r\n\r\n", line = "GET /missing" } iferr { return 4 }
     ask{ &io, &net, socket = a, request = "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabc", line = "POST /" } iferr { return 4 }
     report{ &io, what = "serve", r = task::cancel{ &threads, task = &server } }
-    if is_closed{ &net, socket = a } { io::println{ &io, s = "at once: the connection closed" } }
+    if is_closed{ &net, socket = a } { io::println{ &io, s = utf8::from_literal{ "at once: the connection closed" } } }
 
     // Stopping gracefully.
     let mut graceful: task::Task(!)
@@ -194,9 +194,9 @@ fn main { mut io: Io, mut net: Net, mut threads: Threads, mut stop: Stop } -> i3
     defer net::close{ &net, socket = b }
     ask{ &io, &net, socket = b, request = "GET /about HTTP/1.1\r\nHost: x\r\n\r\n", line = "GET /about" } iferr { return 7 }
     stop::ask{ &stop, reason = stop::Reason::interrupt } iferr { return 9 }      // as Ctrl-C would
-    io::println{ &io, s = "asked to stop" }
+    io::println{ &io, s = utf8::from_literal{ "asked to stop" } }
     ask{ &io, &net, socket = b, request = "GET / HTTP/1.1\r\nHost: x\r\n\r\n", line = "GET / during the grace period" } iferr { return 8 }
     report{ &io, what = "serve_until", r = task::wait{ &threads, task = &graceful } }
-    if is_closed{ &net, socket = b } { io::println{ &io, s = "after the grace period: the connection closed" } }
+    if is_closed{ &net, socket = b } { io::println{ &io, s = utf8::from_literal{ "after the grace period: the connection closed" } } }
     return 0
 }

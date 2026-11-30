@@ -1,4 +1,4 @@
-use std::{Args, Fs, Io, Mem, arena, heap, io, mem, slice}
+use std::{Args, Fs, Io, Mem, arena, heap, io, mem, slice, utf8}
 
 // enginetest: enters a module and runs the world for N frames at a fixed step, with the
 // engine's logs and the end-of-run report (game/main's --engine-only, without the presentation).
@@ -26,7 +26,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
         else if slice::eq_bytes{ a, b = "--report" } { report = true }
         else if slice::eq_bytes{ a, b = "--replies" } and has { i = i + 1; replies = args[i] }
         else {
-            io::eprintln{ &io, s = "usage: enginetest [--module M] [--game DIR] [--frames N] [--dt S] [--log LIST] [--report] [--seed N]" }
+            io::eprintln{ &io, s = utf8::from_literal{ "usage: enginetest [--module M] [--game DIR] [--frames N] [--dt S] [--log LIST] [--report] [--seed N]" } }
             return 2
         }
         i = i + 1

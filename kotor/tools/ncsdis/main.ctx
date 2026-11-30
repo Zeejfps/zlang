@@ -51,7 +51,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
     return corpus{ &io, &fs, &keep, &work, opts }
 }
 
-const USAGE: utf8::String = "usage: ncsdis FILE.ncs|RESREF [-x] [--no-names] [--module M] [--game DIR]\n       ncsdis --corpus [DIR] [-o OUT]"
+const USAGE: utf8::String = utf8::from_literal{ "usage: ncsdis FILE.ncs|RESREF [-x] [--no-names] [--module M] [--game DIR]\n       ncsdis --corpus [DIR] [-o OUT]" }
 
 fn parse_args { mut io: Io, args: Args } -> ?Options {
     let mut o = Options{
@@ -97,7 +97,7 @@ fn parse_args { mut io: Io, args: Args } -> ?Options {
 }
 
 fn no_memory { mut io: Io } -> i32 {
-    io::eprintln{ &io, s = "ncsdis: out of memory" }
+    io::eprintln{ &io, s = utf8::from_literal{ "ncsdis: out of memory" } }
     return 1
 }
 

@@ -1,10 +1,10 @@
 use std::utf8
 
 fn name { c: bool, s: utf8::String } -> utf8::String {
-    return if c { s } else { "none" }
+    return if c { s } else { utf8::from_literal{ "none" } }
 }
 fn main {} {
-    _ = name{ c = false, s = "x" }
+    _ = name{ c = false, s = utf8::from_literal{ "x" } }
 }
 
 //# exit: 0

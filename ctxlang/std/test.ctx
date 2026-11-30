@@ -232,7 +232,7 @@ namespace std {
                 end{ &t, code = run_here{ &t, c = case{ index }, index, run } }
             }
             let pages = mem::reserve{ &mem, size = 1073741824 } ifnull {
-                io::eprintln{ &io, s = "tests: out of memory" }
+                io::eprintln{ &io, s = utf8::from_literal{ "tests: out of memory" } }
                 return 1
             }
             let mut heap = arena::new{ buf = pages }
@@ -278,7 +278,7 @@ namespace std {
                     if o.json {
                         let mut b = utf8::builder{ realloc = arena::alloc, &heap }
                         json_head{ &b, c }
-                        try! utf8::push{ &b, s = "}\n" }
+                        try! utf8::push{ &b, s = utf8::from_literal{ "}\n" } }
                         io::write{ &io, to = io::Stream::out, bytes = utf8::view{ b }.bytes }
                     } else {
                         _ = @fmt(&io, "{}:{}: {}\n", c.file, c.line, c.name)
@@ -289,9 +289,9 @@ namespace std {
             if count == 0 or tests.len == 0 {
                 let mut b = utf8::builder{ realloc = arena::alloc, &heap }
                 if count == 0 {
-                    try! utf8::push{ &b, s = "the program has no `#test` fn" }
+                    try! utf8::push{ &b, s = utf8::from_literal{ "the program has no `#test` fn" } }
                 } else {
-                    try! utf8::push{ &b, s = "no test's name contains" }
+                    try! utf8::push{ &b, s = utf8::from_literal{ "no test's name contains" } }
                     for f at k in o.filters { try! @fmt(&b, "{} `{}`", if k == 0 { "" } else { " or" }, f) }
                     try! @fmt(&b, ", of {}", count)
                 }
@@ -354,13 +354,13 @@ namespace std {
                         from = end + 1
                         let k = find{ s = text, part = mark } ifnull { continue }
                         let p = where_of{ s = text[..k] }
-                        if n > 0 { try! utf8::push{ &b, s = "," } }
+                        if n > 0 { try! utf8::push{ &b, s = utf8::from_literal{ "," } } }
                         try! @fmt(&b, "{{\"file\":{},\"line\":{},\"message\":{}", utf8::push_json{ s = p.file, _ }, p.line, utf8::push_json{ s = text[k + mark.len..], _ })
                         from = json_path{ &b, lines, from }
-                        try! utf8::push{ &b, s = "}" }
+                        try! utf8::push{ &b, s = utf8::from_literal{ "}" } }
                         n = n + 1
                     }
-                    try! utf8::push{ &b, s = "],\"output\":[" }
+                    try! utf8::push{ &b, s = utf8::from_literal{ "],\"output\":[" } }
                     n = 0
                     from = 0
                     let mut under = false           // the line before was a failure's, or of its path
@@ -374,14 +374,14 @@ namespace std {
                         }
                         if under and path_word{ text } != null { continue }
                         under = false
-                        if n > 0 { try! utf8::push{ &b, s = "," } }
+                        if n > 0 { try! utf8::push{ &b, s = utf8::from_literal{ "," } } }
                         try! utf8::push_json{ &b, s = text }
                         n = n + 1
                     }
-                    try! utf8::push{ &b, s = "]" }
+                    try! utf8::push{ &b, s = utf8::from_literal{ "]" } }
                 }
             }
-            try! utf8::push{ &b, s = "}\n" }
+            try! utf8::push{ &b, s = utf8::from_literal{ "}\n" } }
         }
 
         // The word a line of a call path starts with after its two spaces (rt::write_frames), with
@@ -411,9 +411,9 @@ namespace std {
                 let w = path_word{ text } ifnull { break }
                 if n == 0 {
                     let called = slice::eq_bytes{ a = w, b = "  called from " } or slice::eq_bytes{ a = w, b = "  started from " }
-                    try! utf8::push{ &b, s = if called { ",\"called_from\":[" } else { ",\"path\":[" } }
+                    try! utf8::push{ &b, s = if called { utf8::from_literal{ ",\"called_from\":[" } } else { utf8::from_literal{ ",\"path\":[" } } }
                 } else {
-                    try! utf8::push{ &b, s = "," }
+                    try! utf8::push{ &b, s = utf8::from_literal{ "," } }
                 }
                 let rest = text[w.len..]
                 if slice::eq_bytes{ a = w, b = "  ... " } {
@@ -421,7 +421,7 @@ namespace std {
                     while k < rest.len and ascii::is_digit{ c = rest[k] } { k = k + 1 }
                     try! @fmt(&b, "{{\"kind\":\"omitted\",\"count\":{}}}", utf8::parse_u64{ s = utf8::String{ bytes = rest[..k] } } ifnull { 0 })
                 } else if slice::eq_bytes{ a = rest, b = "C code (no position)" } {
-                    try! utf8::push{ &b, s = "{\"kind\":\"c_code\"}" }
+                    try! utf8::push{ &b, s = utf8::from_literal{ "{\"kind\":\"c_code\"}" } }
                 } else {
                     // NAME (FILE:LINE:COL), NAME (FILE) or NAME: the file is in the last parentheses.
                     let mut name = rest
@@ -449,7 +449,7 @@ namespace std {
                 n = n + 1
                 at = end + 1
             }
-            if n > 0 { try! utf8::push{ &b, s = "]" } }
+            if n > 0 { try! utf8::push{ &b, s = utf8::from_literal{ "]" } } }
             return at
         }
 
@@ -623,7 +623,7 @@ namespace std {
                 let mut b = utf8::builder{ realloc = arena::alloc, &heap }
                 try! @fmt(&b, "{}.{}", exe, number)
                 if again > 0 { try! @fmt(&b, ".{}", again) }
-                try! utf8::push{ &b, s = ".out" }
+                try! utf8::push{ &b, s = utf8::from_literal{ ".out" } }
                 let path = utf8::view{ b }.bytes
                 let file = match fs::open{ &fs, path, mode = fs::Mode::create } {
                     ok{ value } => { value }

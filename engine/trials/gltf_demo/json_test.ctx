@@ -21,7 +21,7 @@ namespace json_tests {
         let v = json::member{ doc, object = json::ROOT, key = "a\"b" }
         @require(&t, v != null)
         let s = try json::read_string(heap::Heap){ realloc = heap::alloc, heap = &h, doc, at = v }
-        let want: []u8 = "q\\/\x08\x0C\n\r\t\xC3\xA9\xF0\x9F\x98\x80"
+        let want: []u8 = "q\\/\x08\x0C\n\r\té😀"
         let got: []u8 = s
         @expect(&t, got == want)
         @expect(&t, json::member{ doc, object = json::ROOT, key = "A" } != null)

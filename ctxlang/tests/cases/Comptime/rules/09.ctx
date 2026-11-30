@@ -1,0 +1,5 @@
+struct Hook { run: fn{} -> i32 }
+#comptime
+fn f { s: strlit } -> Hook { return Hook{ run = g } }  //~ error at 23: a `comptime` fn's result is a value a const may hold, and Hook holds a function value, which would point to memory that doesn't outlive compiling
+fn g {} -> i32 { return 1 }
+fn main {} {}

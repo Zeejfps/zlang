@@ -21,7 +21,7 @@
 //| wait: the task cancelled at the deadline
 //| at once: deadline passed in time
 
-use std::{Io, Threads, io, os, task, thread}
+use std::{Io, Threads, io, os, task, thread, utf8}
 
 const MS: u64 = 1000000
 const ONE_SECOND: u64 = 1000000000
@@ -124,7 +124,7 @@ fn main { mut io: Io, mut threads: Threads } -> i32 {
     began = os::now{ &threads }
     if nap{ &threads, ns = 300 * MS } is err { return 4 }
     if os::now{ &threads } - began < 280 * MS { return 4 }
-    io::println{ &io, s = "gone: slept in full" }
+    io::println{ &io, s = utf8::from_literal{ "gone: slept in full" } }
 
     // A task past its deadline and asked to stop: cancelled wins.
     let mut t: task::Task(!)
@@ -141,7 +141,7 @@ fn main { mut io: Io, mut threads: Threads } -> i32 {
         ok => { return 6 }
         err{ error } => {
             if not (error is task::cancelled) { return 6 }
-            io::println{ &io, s = "wait: the task cancelled at the deadline" }
+            io::println{ &io, s = utf8::from_literal{ "wait: the task cancelled at the deadline" } }
         }
     }
 

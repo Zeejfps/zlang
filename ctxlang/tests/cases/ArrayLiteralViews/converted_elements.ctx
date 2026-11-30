@@ -3,12 +3,12 @@
 
 use std::{Io, io, utf8}
 
-fn names {} -> []utf8::String { return ["a", "bb", "ccc"] }
+fn names {} -> []utf8::String { return [utf8::from_literal{ "a" }, utf8::from_literal{ "bb" }, utf8::from_literal{ "ccc" }] }
 fn last { xs: []utf8::String } -> utf8::String { return xs[xs.len - 1] }
 fn main { mut io: Io } {
     io::println{ &io, s = names{}[1] }
-    let s: utf8::String = "dd"
-    io::println{ &io, s = last{ xs = ["x", s] } }
+    let s: utf8::String = utf8::from_literal{ "dd" }
+    io::println{ &io, s = last{ xs = [utf8::from_literal{ "x" }, s] } }
 }
 
 //# stdout:

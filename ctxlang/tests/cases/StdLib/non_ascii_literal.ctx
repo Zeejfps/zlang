@@ -1,0 +1,10 @@
+// A string literal holds any UTF-8 text (§11, Literals, rule 8): its bytes are its
+// characters' bytes, and a column after it counts characters.
+
+use std::{Io, io, utf8}
+
+fn main { mut io: Io } {
+    let b = "café"; let x: u8 = 300  //~ error at 33: literal 300 does not fit in u8
+    io::println_u64{ &io, n = b.len }
+    io::println{ &io, s = utf8::from_literal{ "café € 中文 😀" } }
+}

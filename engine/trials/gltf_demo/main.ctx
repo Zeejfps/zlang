@@ -10,7 +10,7 @@ use std::{Args, Clock, Fs, Io, Mem, alloc, clock, fs, heap, io, slice, utf8}
 // Prints ALL PASS, or each failed check and exits 1.
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut zstd: ktx2::Zstd, args: Args } -> !i32 {
     if args.len < 1 {
-        io::println{ &io, s = "usage: gltf_demo SAMPLE.glb (make it with make_sample.py)" }
+        io::println{ &io, s = utf8::from_literal{ "usage: gltf_demo SAMPLE.glb (make it with make_sample.py)" } }
         return 2
     }
     let mut h = heap::new{ &mem }

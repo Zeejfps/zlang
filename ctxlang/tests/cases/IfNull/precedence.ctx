@@ -1,6 +1,6 @@
 // Looser than arithmetic; beside a comparison or `and`, in parentheses (class Handlers).
 
-use std::{Io, io}
+use std::{Io, io, utf8}
 
 fn main { mut io: Io } {
     let n: ?i32 = null
@@ -10,8 +10,8 @@ fn main { mut io: Io } {
     io::println_bool{ &io, n = (m ifnull 0) == 2 }
     let b: ?bool = null
     io::println_bool{ &io, n = (b ifnull true) and false }
-    if (n ifnull 0) < 1 { io::println{ &io, s = "cond" } }
-    if b ifnull { true } { io::println{ &io, s = "block" } }
+    if (n ifnull 0) < 1 { io::println{ &io, s = utf8::from_literal{ "cond" } } }
+    if b ifnull { true } { io::println{ &io, s = utf8::from_literal{ "block" } } }
 }
 
 //# stdout:

@@ -3,20 +3,20 @@ use std::{Io, io, utf8}
 
 struct Named { name: utf8::String }
 fn greet {} -> utf8::String {
-    return "from a function"
+    return utf8::from_literal{ "from a function" }
 }
 fn show { mut io: Io, b: []u8 } {
     io::println_u64{ &io, n = b.len }
 }
 fn main { mut io: Io } {
-    io::println{ &io, s = "hello" }
+    io::println{ &io, s = utf8::from_literal{ "hello" } }
     io::println{ &io, s = greet{} }
     show{ &io, b = "abc" }
     show{ &io, b = "\xff" }
     show{ &io, b = "" }
     let o: ?[]u8 = "xy"
     if o != null { io::println_u64{ &io, n = o.len } }
-    let n = Named{ name = "caf\xc3\xa9" }
+    let n = Named{ name = utf8::from_literal{ "café" } }
     io::println{ &io, s = n.name }
     let arr = "four"
     io::println_u64{ &io, n = arr.len + @size_of([4]u8) }

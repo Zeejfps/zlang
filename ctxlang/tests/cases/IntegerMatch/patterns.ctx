@@ -11,12 +11,12 @@ namespace gl {
 
 fn op_name { op: u8 } -> utf8::String {
     return match op {
-        0 => { "nop" }
-        OP_ADD => { "add" }
-        OP_SUB | 0x20 => { "sub" }
-        'a'..='z' => { "letter" }
-        0xf0..=0xff => { "high" }
-        else => { "?" }
+        0 => { utf8::from_literal{ "nop" } }
+        OP_ADD => { utf8::from_literal{ "add" } }
+        OP_SUB | 0x20 => { utf8::from_literal{ "sub" } }
+        'a'..='z' => { utf8::from_literal{ "letter" } }
+        0xf0..=0xff => { utf8::from_literal{ "high" } }
+        else => { utf8::from_literal{ "?" } }
     }
 }
 
@@ -51,11 +51,11 @@ fn main { mut io: Io } {
     io::println_u64{ &io, n = prim{ mode = 4 } }
     io::println_u64{ &io, n = prim{ mode = 9 } }
     let c: u8 = '_'
-    if c is 'a'..='z' | 'A'..='Z' | '_' { io::println{ &io, s = "ident" } }
-    if not (c is '0'..='9') { io::println{ &io, s = "not a digit" } }
+    if c is 'a'..='z' | 'A'..='Z' | '_' { io::println{ &io, s = utf8::from_literal{ "ident" } } }
+    if not (c is '0'..='9') { io::println{ &io, s = utf8::from_literal{ "not a digit" } } }
     let big: u64 = 18446744073709551615
     match big {
-        18446744073709551615 => { io::println{ &io, s = "max" } }
+        18446744073709551615 => { io::println{ &io, s = utf8::from_literal{ "max" } } }
         else => {}
     }
 }

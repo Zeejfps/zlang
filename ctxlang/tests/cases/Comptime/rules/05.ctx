@@ -1,0 +1,5 @@
+use std::Io
+
+#comptime
+fn f { io: Io, n: i32 } -> i32 { return n }  //~ error at 8: a `comptime` fn's context holds no capability, since nothing that reaches outside the program runs while compiling: `io` has type Io
+fn main {} {}

@@ -20,19 +20,19 @@ fn on_key { mut glfw: glfw::Glfw, window: *mut glfw::Window, key: i32, action: i
 // Prints the context's GL version. It calls only 1.1's functions, so it takes a Gl1_1, which
 // main's Gl2_0 includes.
 fn print_version { mut io: Io, mut gl: gl::Gl1_1 } {
-    io::print{ &io, s = "GL version " }
+    io::print{ &io, s = utf8::from_literal{ "GL version " } }
     io::println_i64{ &io, n = gl::version{ &gl } }
 }
 
 // Pushes C string s, for an @fmt hole, or `?` if it isn't valid UTF-8.
 fn write_c { s: cstr, mut b: utf8::Builder(arena::Arena) } -> ! {
-    let text = utf8::from{ bytes = c::bytes{ s } } iferr { return utf8::push{ &b, s = "?" } }
+    let text = utf8::from{ bytes = c::bytes{ s } } iferr { return utf8::push{ &b, s = utf8::from_literal{ "?" } } }
     return utf8::push{ &b, s = text }
 }
 
 fn main { mut io: Io, mut glfw: glfw::Glfw } -> i32 {
     if not glfw::init{ &glfw } {
-        io::eprintln{ &io, s = "glfw: init failed" }
+        io::eprintln{ &io, s = utf8::from_literal{ "glfw: init failed" } }
         return 1
     }
     defer glfw::terminate{ &glfw }
@@ -41,15 +41,15 @@ fn main { mut io: Io, mut glfw: glfw::Glfw } -> i32 {
     let mut minor: i32 = 0
     let mut rev: i32 = 0
     glfw::glfwGetVersion{ &glfw, major = &major, minor = &minor, rev = &rev }
-    io::print{ &io, s = "GLFW " }
+    io::print{ &io, s = utf8::from_literal{ "GLFW " } }
     io::print_i64{ &io, n = major }
-    io::print{ &io, s = "." }
+    io::print{ &io, s = utf8::from_literal{ "." } }
     io::print_i64{ &io, n = minor }
-    io::print{ &io, s = "." }
+    io::print{ &io, s = utf8::from_literal{ "." } }
     io::println_i64{ &io, n = rev }
 
     let window = glfw::create_window{ &glfw, width = 640, height = 480, title = "ctxlang" } ifnull {
-        io::eprintln{ &io, s = "glfw: no window" }
+        io::eprintln{ &io, s = utf8::from_literal{ "glfw: no window" } }
         return 1
     }
     defer glfw::destroy_window{ &glfw, window }
@@ -70,7 +70,7 @@ fn main { mut io: Io, mut glfw: glfw::Glfw } -> i32 {
     let mut app = App{ keys = 0 }
     glfw::set_user_pointer{ &glfw, window, pointer = @cast(*mut u8, &app) }
     glfw::set_key_callback{ &glfw, window, callback = on_key }
-    io::println{ &io, s = "window open" }
+    io::println{ &io, s = utf8::from_literal{ "window open" } }
     while not glfw::should_close{ &glfw, window } and glfw::time{ &glfw } < 2.0 {
         let t = @trunc(i32, @as(i64, glfw::time{ &glfw } * 1000.0))
         let fade = @as(f32, t) / 2000.0
@@ -79,8 +79,8 @@ fn main { mut io: Io, mut glfw: glfw::Glfw } -> i32 {
         glfw::swap_buffers{ &glfw, window }
         glfw::poll_events{ &glfw }
     }
-    io::print{ &io, s = "window closed after " }
+    io::print{ &io, s = utf8::from_literal{ "window closed after " } }
     io::print_i64{ &io, n = app.keys }
-    io::println{ &io, s = " key presses" }
+    io::println{ &io, s = utf8::from_literal{ " key presses" } }
     return 0
 }

@@ -1,11 +1,11 @@
 // A `#test` fn is checked in every build, and run by none but a test build.
 
-use std::{Io, Test, io}
+use std::{Io, Test, io, utf8}
 
 #test
 fn never_run { mut t: Test } { @expect(&t, 1 == 2) }
 fn helper(T) { mut t: Test, a: T, b: T } -> bool { return @expect(&t, a == b) }
-fn main { mut io: Io } { io::println{ &io, s = "main" } }
+fn main { mut io: Io } { io::println{ &io, s = utf8::from_literal{ "main" } } }
 
 //# stdout:
 //| main

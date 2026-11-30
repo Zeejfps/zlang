@@ -1,5 +1,5 @@
 
-use std::{Fs, Io, Mem, Proc, arena, fs, io, mem, proc}
+use std::{Fs, Io, Mem, Proc, arena, fs, io, mem, proc, utf8}
 
 fn main { mut io: Io, mut mem: Mem, mut fs: Fs, mut proc: Proc } -> i32 {
     let options = proc::Options{ dir = "d", stdin = proc::Stdio::ignore, stdout = proc::Stdio::pipe, group = true, leftovers = proc::Leftovers::keep, die_with_parent = true, .. }
@@ -12,7 +12,7 @@ fn main { mut io: Io, mut mem: Mem, mut fs: Fs, mut proc: Proc } -> i32 {
     _ = proc::wait{ &proc, &child } iferr { 1 }
     let mut line: [16]u8
     _ = io::read_line{ &io, into = line[..] }
-    io::eprintln{ &io, s = "e" }
+    io::eprintln{ &io, s = utf8::from_literal{ "e" } }
     let some{ value = buf } = mem::pages{ &mem, size = 1 } else { return 1 }
     io::println_u64{ &io, n = buf.len }
     let mut heap = arena::new{ buf = line[..] }

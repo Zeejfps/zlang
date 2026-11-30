@@ -52,7 +52,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
 }
 
 fn out_of_memory { mut io: Io } -> i32 {
-    io::eprintln{ &io, s = "animcheck: out of memory" }
+    io::eprintln{ &io, s = utf8::from_literal{ "animcheck: out of memory" } }
     return 1
 }
 
@@ -351,7 +351,7 @@ fn parse_args { mut io: Io, args: Args } -> ?Options {
 }
 
 fn usage { mut io: Io } -> ?Options {
-    io::eprintln{ &io, s = "usage: animcheck [--game DIR] [--every N] [--model NAME [--dump ANIM TIME]]" }
+    io::eprintln{ &io, s = utf8::from_literal{ "usage: animcheck [--game DIR] [--every N] [--model NAME [--dump ANIM TIME]]" } }
     return null
 }
 

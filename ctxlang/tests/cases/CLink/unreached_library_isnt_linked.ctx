@@ -3,7 +3,7 @@
 // `ctx_no_such_fn`, so the library, which doesn't exist, isn't linked, and the program builds
 // and runs.
 
-use std::{Io, io}
+use std::{Io, io, utf8}
 
 namespace nolib {
     #c_link{ lib = "ctx_no_such_library" }
@@ -13,7 +13,7 @@ namespace nolib {
 }
 
 fn main { mut io: Io, mut m: nolib::Missing } {
-    io::println{ &io, s = "built" }
+    io::println{ &io, s = utf8::from_literal{ "built" } }
 }
 
 //# stdout:

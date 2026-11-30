@@ -1,6 +1,6 @@
 // An error of a generic set goes up into any error.
 
-use std::{Io, io}
+use std::{Io, io, utf8}
 
 error a
 error b{ n: u64 }
@@ -16,7 +16,7 @@ fn main { mut io: Io } {
     match up{ f = db } {
         ok => {}
         b{ n } => { io::println_u64{ &io, n } }
-        else => { io::println{ &io, s = "other" } }
+        else => { io::println{ &io, s = utf8::from_literal{ "other" } } }
     }
 }
 

@@ -1,0 +1,3 @@
+// A byte order mark is a character outside any token: one error, at its place.
+//# errors:
+//| 06.ctx:1:1: error: unexpected character '﻿' (U+FEFF)

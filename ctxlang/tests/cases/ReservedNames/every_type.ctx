@@ -1,0 +1,21 @@
+// Every type the compiler declares is reserved (§10, Name lookup, rule 8): `i8` to `i64`, `u8`
+// to `u64`, `usize`, `f32`, `f64`, `bool`, `strlit`, `cstr` and `error`.
+
+namespace names {
+    struct i8 {}  //~ error at 12: struct i8: i8 is the compiler's type, so a declaration can't take its name; rename it
+    struct i16 {}  //~ error at 12: struct i16: i16 is the compiler's type, so a declaration can't take its name; rename it
+    struct i32 {}  //~ error at 12: struct i32: i32 is the compiler's type, so a declaration can't take its name; rename it
+    struct i64 {}  //~ error at 12: struct i64: i64 is the compiler's type, so a declaration can't take its name; rename it
+    struct u8 {}  //~ error at 12: struct u8: u8 is the compiler's type, so a declaration can't take its name; rename it
+    struct u16 {}  //~ error at 12: struct u16: u16 is the compiler's type, so a declaration can't take its name; rename it
+    struct u32 {}  //~ error at 12: struct u32: u32 is the compiler's type, so a declaration can't take its name; rename it
+    struct u64 {}  //~ error at 12: struct u64: u64 is the compiler's type, so a declaration can't take its name; rename it
+    struct usize {}  //~ error at 12: struct usize: usize is the compiler's type, so a declaration can't take its name; rename it
+    struct f32 {}  //~ error at 12: struct f32: f32 is the compiler's type, so a declaration can't take its name; rename it
+    struct f64 {}  //~ error at 12: struct f64: f64 is the compiler's type, so a declaration can't take its name; rename it
+    struct bool {}  //~ error at 12: struct bool: bool is the compiler's type, so a declaration can't take its name; rename it
+    struct strlit {}  //~ error at 12: struct strlit: strlit is the compiler's type, so a declaration can't take its name; rename it
+    struct cstr {}  //~ error at 12: struct cstr: cstr is the compiler's type, so a declaration can't take its name; rename it
+    struct error {}  //~ error at 12: struct error: error is the compiler's type, so a declaration can't take its name; rename it
+}
+fn main {} {}

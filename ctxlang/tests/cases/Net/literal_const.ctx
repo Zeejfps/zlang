@@ -1,18 +1,18 @@
-// A converted literal is a const's value too, and from_literal is an ordinary fn that a call
-// runs when the program does.
+// A `#comptime` call is a const's value too, and parse_address is the run-time version of
+// from_literal, which a call runs when the program does.
 
 use std::{Io, arena, io, net, utf8}
 
-const SERVER: net::Address = "[2001:db8::7]:443"
+const SERVER: net::Address = net::from_literal{ "[2001:db8::7]:443" }
 
 fn main { mut io: Io } {
     let mut mem: [256]u8
     let mut heap = arena::new{ buf = mem[..] }
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-    let local = try! net::from_literal{ s = "10.1.2.3:9" }
+    let local = try! net::parse_address{ text = "10.1.2.3:9" }
     try! @fmt(&b, "{} {}", SERVER, local)
     io::println{ &io, s = utf8::view{ b } }
-    match net::from_literal{ s = "10.1.2.3" } {
+    match net::parse_address{ text = "10.1.2.3" } {
         ok => {}
         net::bad_address{ at } => { _ = @fmt(&io, "at {}\n", at) }
     }

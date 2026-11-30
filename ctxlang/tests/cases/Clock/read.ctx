@@ -9,7 +9,7 @@
 //| wall: after 2024, before 2200
 //| wall: advanced by about as much
 
-use std::{Clock, Io, Threads, clock, io, thread}
+use std::{Clock, Io, Threads, clock, io, thread, utf8}
 
 fn main { mut io: Io, mut clock: Clock, mut threads: Threads } -> i32 {
     let mut last = clock::read_monotonic{ &clock }
@@ -18,7 +18,7 @@ fn main { mut io: Io, mut clock: Clock, mut threads: Threads } -> i32 {
         if now < last { return 1 }
         last = now
     }
-    io::println{ &io, s = "monotonic: never back over 100000 readings" }
+    io::println{ &io, s = utf8::from_literal{ "monotonic: never back over 100000 readings" } }
 
     let wall_before = clock::read_wall{ &clock }
     let before = clock::read_monotonic{ &clock }
@@ -26,15 +26,15 @@ fn main { mut io: Io, mut clock: Clock, mut threads: Threads } -> i32 {
     let slept = clock::read_monotonic{ &clock } - before
     let wall_slept = clock::read_wall{ &clock } - wall_before
     if slept < 20000000 { return 2 }
-    io::println{ &io, s = "monotonic: 20 ms slept, at least 20 ms counted" }
+    io::println{ &io, s = utf8::from_literal{ "monotonic: 20 ms slept, at least 20 ms counted" } }
 
     let t = clock::to_utc{ unix_ns = wall_before }
     if t.year < 2024 or t.year >= 2200 { return 3 }
-    io::println{ &io, s = "wall: after 2024, before 2200" }
+    io::println{ &io, s = utf8::from_literal{ "wall: after 2024, before 2200" } }
 
     // The two clocks tick apart, and the system's time may be set meanwhile: within 50 ms.
     let apart = if wall_slept > @as(i64, slept) { wall_slept - @as(i64, slept) } else { @as(i64, slept) - wall_slept }
     if apart > 50000000 { return 4 }
-    io::println{ &io, s = "wall: advanced by about as much" }
+    io::println{ &io, s = utf8::from_literal{ "wall: advanced by about as much" } }
     return 0
 }

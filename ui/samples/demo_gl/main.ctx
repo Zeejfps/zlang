@@ -21,7 +21,7 @@
 // dropped, no problem recorded), the backend reported no GL error, the font library refused
 // nothing, and every line of the script held; 1 otherwise, saying why.
 
-use std::{Args, Fs, Io, Mem, alloc, arena, fs, io, mem, slice, target}
+use std::{Args, Fs, Io, Mem, alloc, arena, fs, io, mem, slice, target, utf8}
 
 const WIDTH_DEFAULT: f32 = 1040.0
 const HEIGHT_DEFAULT: f32 = 720.0
@@ -39,18 +39,18 @@ struct Options {
 
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args } -> i32 {
     let opts = read_options{ &io, args } ifnull {
-        io::eprintln{ &io, s = "usage: demo_gl [--font PATH] [--theme dark|light] [--page TITLE] [--scale S] [--size WxH] [--script PATH] [--frames N] [--headless] [--shot PATH]" }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: demo_gl [--font PATH] [--theme dark|light] [--page TITLE] [--scale S] [--size WxH] [--script PATH] [--frames N] [--headless] [--shot PATH]" } }
         return 2
     }
     let buf = mem::pages{ &mem, size = 268435456 } ifnull {
-        io::eprintln{ &io, s = "demo_gl: out of memory" }
+        io::eprintln{ &io, s = utf8::from_literal{ "demo_gl: out of memory" } }
         return 1
     }
     let mut heap = arena::new{ buf }
     // The face is added from its file, which the font library maps (add_face_file): the program
     // never reads the font.
     let mut lib = ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } } iferr {
-        io::eprintln{ &io, s = "demo_gl: the font library did not start" }
+        io::eprintln{ &io, s = utf8::from_literal{ "demo_gl: the font library did not start" } }
         return 1
     }
     defer ui_fonts::close{ &lib }

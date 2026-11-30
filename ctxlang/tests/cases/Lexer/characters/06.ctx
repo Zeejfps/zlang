@@ -1,1 +1,1 @@
-﻿fn main {}  //~ error at 1: unexpected character '﻿' (U+FEFF)
+﻿fn main {}

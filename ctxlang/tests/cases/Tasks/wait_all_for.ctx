@@ -3,7 +3,7 @@
 // cancel_all ends it; 0 on a busy group looks without waiting; 0 on an empty group is true; a
 // waiter cancelled while it waits stops the group and returns true.
 
-use std::{Io, Threads, io, os, task, thread}
+use std::{Io, Threads, io, os, task, thread, utf8}
 
 const TEN_SECONDS: u64 = 10000000000
 const ONE_SECOND: u64 = 1000000000
@@ -44,7 +44,7 @@ fn main { mut io: Io, mut threads: Threads } -> i32 {
     task::start_concurrent_in{ &threads, group = &done, run = fails_after{ &threads, ns = 20000000, _ } } iferr { return 1 }
     io::println_bool{ &io, n = task::wait_all_for{ &threads, group = &done, nanoseconds = 20000000000 } }
     let began = os::now{ &threads }
-    task::wait_all{ &threads, group = &done } iferr { io::println{ &io, s = "done: failed" } }
+    task::wait_all{ &threads, group = &done } iferr { io::println{ &io, s = utf8::from_literal{ "done: failed" } } }
     io::println_bool{ &io, n = os::now{ &threads } - began < ONE_SECOND }
 
     let mut busy: task::Group
@@ -60,7 +60,7 @@ fn main { mut io: Io, mut threads: Threads } -> i32 {
     thread::sleep{ &threads, nanoseconds = 50000000 }
     match task::cancel{ &threads, task = &w } {
         ok{ value } => { io::println_bool{ &io, n = value } }
-        err => { io::println{ &io, s = "waiter: failed" } }
+        err => { io::println{ &io, s = utf8::from_literal{ "waiter: failed" } } }
     }
     return 0
 }

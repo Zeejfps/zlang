@@ -15,7 +15,7 @@
 // Strings print in double quotes with \r, \n, \t, \", \\ and \xNN for other bytes outside ASCII's
 // printable range. Floats print as their shortest round-trip text.
 
-use std::{Args, Fs, Io, Mem, fs, heap, io, slice}
+use std::{Args, Fs, Io, Mem, fs, heap, io, slice, utf8}
 
 const DEFAULT_GAME: []u8 = "F:/Steam/steamapps/common/swkotor"
 
@@ -46,7 +46,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
         }
     }
     if n == 0 {
-        io::eprintln{ &io, s = "usage: gffdump [--game DIR] [--module NAME] [--save PATH] NAME.EXT|FILE..." }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: gffdump [--game DIR] [--module NAME] [--save PATH] NAME.EXT|FILE..." } }
         return 2
     }
     let mut h = heap::new{ &mem }

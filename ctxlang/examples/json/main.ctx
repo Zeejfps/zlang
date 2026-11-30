@@ -10,7 +10,7 @@ use std::{Args, Fs, Io, arena, fs, io, utf8}
 
 fn main { mut io: Io, mut fs: Fs, args: Args } -> i32 {
     if args.len < 1 or args.len > 2 {
-        io::eprintln{ &io, s = "usage: json FILE [PATH]" }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: json FILE [PATH]" } }
         return 2
     }
     let path = args[0]
@@ -20,7 +20,7 @@ fn main { mut io: Io, mut fs: Fs, args: Args } -> i32 {
 
     let ok{ value = bytes } = fs::read_all{ &fs, &heap, realloc = arena::alloc, path } else {
         io::write{ &io, to = io::Stream::err, bytes = path }
-        io::eprintln{ &io, s = ": cannot read" }
+        io::eprintln{ &io, s = utf8::from_literal{ ": cannot read" } }
         return 1
     }
 
@@ -37,7 +37,7 @@ fn main { mut io: Io, mut fs: Fs, args: Args } -> i32 {
             err         => { null }
         }
         if found == null {
-            io::eprint{ &io, s = "no value at " }
+            io::eprint{ &io, s = utf8::from_literal{ "no value at " } }
             io::write{ &io, to = io::Stream::err, bytes = query }
             io::eprintln{ &io, s = utf8::empty{} }
             return 1
@@ -47,7 +47,7 @@ fn main { mut io: Io, mut fs: Fs, args: Args } -> i32 {
 
     let out = printer::format{ &heap, realloc = arena::alloc, v, indent = 2 }
     if out == null {
-        io::eprintln{ &io, s = "out of memory" }
+        io::eprintln{ &io, s = utf8::from_literal{ "out of memory" } }
         return 1
     }
     io::println{ &io, s = out }
@@ -80,19 +80,19 @@ fn report { mut io: Io, path: []u8, text: []u8, problem: parser::Problem, at: us
 
 fn describe { mut io: Io, problem: parser::Problem } {
     let msg: utf8::String = match problem {
-        not_utf8                  => { "not UTF-8 text" }
-        unexpected_end            => { "unexpected end of input" }
-        expected_value            => { "expected a value" }
-        expected_comma_or_bracket => { "expected ',' or ']'" }
-        expected_comma_or_brace   => { "expected ',' or '}'" }
-        expected_key              => { "expected a string key" }
-        expected_colon            => { "expected ':'" }
-        bad_number                => { "invalid number" }
-        bad_escape                => { "invalid escape" }
-        control_char              => { "control character in string" }
-        too_deep                  => { "nested too deeply" }
-        trailing_text             => { "unexpected text after the value" }
-        out_of_memory             => { "out of memory" }
+        not_utf8                  => { utf8::from_literal{ "not UTF-8 text" } }
+        unexpected_end            => { utf8::from_literal{ "unexpected end of input" } }
+        expected_value            => { utf8::from_literal{ "expected a value" } }
+        expected_comma_or_bracket => { utf8::from_literal{ "expected ',' or ']'" } }
+        expected_comma_or_brace   => { utf8::from_literal{ "expected ',' or '}'" } }
+        expected_key              => { utf8::from_literal{ "expected a string key" } }
+        expected_colon            => { utf8::from_literal{ "expected ':'" } }
+        bad_number                => { utf8::from_literal{ "invalid number" } }
+        bad_escape                => { utf8::from_literal{ "invalid escape" } }
+        control_char              => { utf8::from_literal{ "control character in string" } }
+        too_deep                  => { utf8::from_literal{ "nested too deeply" } }
+        trailing_text             => { utf8::from_literal{ "unexpected text after the value" } }
+        out_of_memory             => { utf8::from_literal{ "out of memory" } }
     }
     io::eprintln{ &io, s = msg }
 }

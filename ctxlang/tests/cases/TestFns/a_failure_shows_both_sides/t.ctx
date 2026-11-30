@@ -19,7 +19,7 @@ fn sides { mut t: Test } {
     @expect(&t, true == false)
     let name: []u8 = "abc"
     @expect(&t, name == "abd")
-    let s: utf8::String = "x y"
+    let s: utf8::String = utf8::from_literal{ "x y" }
     @expect(&t, s.bytes.len > 3)
 }
 #test

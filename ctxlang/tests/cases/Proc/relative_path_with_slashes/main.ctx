@@ -1,5 +1,5 @@
 
-use std::{Args, Io, Proc, arena, io, list, proc, slice}
+use std::{Args, Io, Proc, arena, io, list, proc, slice, utf8}
 
 fn main { mut io: Io, mut proc: Proc, args: Args } -> i32 {
     let mut mem: [65536]u8
@@ -10,7 +10,7 @@ fn main { mut io: Io, mut proc: Proc, args: Args } -> i32 {
     _ = list::push{ list = &argv, item = args[0] }
     match proc::run{ &proc, argv = list::items{ list = argv }, env = slice::empty([]u8){} } {
         ok{ value } => { io::println_i64{ &io, n = value } }
-        err         => { io::println{ &io, s = "cannot start" } }
+        err         => { io::println{ &io, s = utf8::from_literal{ "cannot start" } } }
     }
     return 0
 

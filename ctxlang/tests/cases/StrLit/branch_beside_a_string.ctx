@@ -1,0 +1,12 @@
+// A literal branch doesn't take the type of a utf8::String branch: a literal becomes one only
+// through a call that says so (§11, Literals, rule 6), so the branches' types differ.
+
+use std::utf8
+
+fn name { given: ?utf8::String } -> utf8::String {
+    let g = given ifnull { utf8::from_literal{ "?" } }
+    let named = if g.bytes.len > 0 { g } else { "none" }  //~ error at 17: branches have different types: std::utf8::String and []u8
+    // Where a String is expected, the literal is one error of its own, with the call as its fix.
+    return if g.bytes.len > 1 { named } else { "?" }  //~ error at 48: a string literal is a strlit, a []u8 or a cstr, not a std::utf8::String: write the `#comptime` call that makes one, `utf8::from_literal{ ... }`
+}
+fn main {} { _ = name{ given = null } }

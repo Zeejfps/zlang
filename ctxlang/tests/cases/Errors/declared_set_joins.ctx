@@ -1,7 +1,7 @@
 // A declared writer's errors join an @fmt's; branches of declared and inferred sets join
 // the widest; a declared function is a value, and generic, with its payloads renumbered.
 
-use std::{Io, io}
+use std::{Io, io, utf8}
 
 error a
 error b
@@ -29,14 +29,14 @@ fn twice(T) { x: T, fail: bool } -> error(b, c)!T {
 fn call { g: fn{} -> !u64 } -> !u64 { return try g{} }
 fn cv {} -> error(b, c)!u64 { return c{ n = 5 } }
 fn main { mut io: Io } {
-    f{ &io, n = 4 } iferr err{ error } { io::println{ &io, s = "failed" } }
+    f{ &io, n = 4 } iferr err{ error } { io::println{ &io, s = utf8::from_literal{ "failed" } } }
     match f{ &io, n = 0 } {
         ok => {}
-        a => { io::println{ &io, s = "a" } }
-        b => { io::println{ &io, s = "b" } }
+        a => { io::println{ &io, s = utf8::from_literal{ "a" } } }
+        b => { io::println{ &io, s = utf8::from_literal{ "b" } } }
     }
     io::println_u64{ &io, n = pick{ n = 2 } iferr 0 }
-    match pick{ n = 1 } { ok => {} a => {} b => { io::println{ &io, s = "b" } } }
+    match pick{ n = 1 } { ok => {} a => {} b => { io::println{ &io, s = utf8::from_literal{ "b" } } } }
     match twice(u8){ x = 3, fail = true } { ok => {} b => {} c{ n } => { io::println_u64{ &io, n } } }
     match call{ g = cv } { ok => {} err{ error } => { _ = @fmt(&io, "{}\n", error) } }
 }

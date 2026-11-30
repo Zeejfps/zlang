@@ -4,7 +4,7 @@ use std::{Io, io, utf8}
 struct Point { x: i32, y: i32 }
 const ORIGIN: Point = Point{ x = 1, y = 2 }
 const POINTS: [3]Point = [ORIGIN, Point{ x = 3, y = 4 }, ORIGIN]
-const NAMES: [2]utf8::String = ["zero", "one"]
+const NAMES: [2]utf8::String = [utf8::from_literal{ "zero" }, utf8::from_literal{ "one" }]
 const MAYBE: ?Point = ORIGIN
 const LIMIT: i32 = 10
 

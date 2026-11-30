@@ -50,11 +50,11 @@ const CELL: usize = 64
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut threads: Threads, args: Args } -> i32 {
     let opts = parse_args{ &io, args } ifnull { return 2 }
     let work_pages = mem::pages{ &mem, size = WORK } ifnull {
-        io::eprintln{ &io, s = "texcheck: out of memory" }
+        io::eprintln{ &io, s = utf8::from_literal{ "texcheck: out of memory" } }
         return 1
     }
     let keep_pages = mem::pages{ &mem, size = KEEP } ifnull {
-        io::eprintln{ &io, s = "texcheck: out of memory" }
+        io::eprintln{ &io, s = utf8::from_literal{ "texcheck: out of memory" } }
         return 1
     }
     let mut work = arena::new{ buf = work_pages }
@@ -121,7 +121,7 @@ fn check { mut io: Io, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut work:
     }
     // The textures' places in `names`, in order.
     let textures = alloc::make(usize, arena::Arena){ realloc = arena::alloc, heap = &keep, count } iferr {
-        io::eprintln{ &io, s = "texcheck: out of memory" }
+        io::eprintln{ &io, s = utf8::from_literal{ "texcheck: out of memory" } }
         return 1
     }
     count = 0
@@ -138,7 +138,7 @@ fn check { mut io: Io, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut work:
     let sheet_w = COLS * CELL
     let sheet_h = rows * CELL
     let sheet = alloc::make(u8, arena::Arena){ realloc = arena::alloc, heap = &keep, count = sheet_w * sheet_h * 4 } iferr {
-        io::eprintln{ &io, s = "texcheck: no memory for the contact sheet" }
+        io::eprintln{ &io, s = utf8::from_literal{ "texcheck: no memory for the contact sheet" } }
         return 1
     }
     i = 0
@@ -153,11 +153,11 @@ fn check { mut io: Io, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut work:
     let mut w: usize = 0
     while w < WORKERS {
         let work_buf = mem::reserve{ &mem, size = WORK } ifnull {
-            io::eprintln{ &io, s = "texcheck: out of memory" }
+            io::eprintln{ &io, s = utf8::from_literal{ "texcheck: out of memory" } }
             return 1
         }
         let log_buf = mem::reserve{ &mem, size = LOG } ifnull {
-            io::eprintln{ &io, s = "texcheck: out of memory" }
+            io::eprintln{ &io, s = utf8::from_literal{ "texcheck: out of memory" } }
             return 1
         }
         parts[w].work = arena::new{ buf = work_buf }
@@ -989,7 +989,7 @@ fn parse_args { mut io: Io, args: Args } -> ?Options {
 }
 
 fn usage { mut io: Io } -> ?Options {
-    io::eprintln{ &io, s = "usage: texcheck [DIR] [--sheet OUT.png] [--every N] | [DIR] [--normal SCALE] --png NAME [--png NAME ...] | [DIR] --fuzz N" }
+    io::eprintln{ &io, s = utf8::from_literal{ "usage: texcheck [DIR] [--sheet OUT.png] [--every N] | [DIR] [--normal SCALE] --png NAME [--png NAME ...] | [DIR] --fuzz N" } }
     return null
 }
 

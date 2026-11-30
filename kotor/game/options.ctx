@@ -9,7 +9,7 @@
 // overrides the size. A headless run leaves them at the defaults (so logs and pictures repeat) unless --gfx says to
 // read the file.
 
-use std::{Args, Io, io, slice}
+use std::{Args, Io, io, slice, utf8}
 
 namespace options {
     struct Shot { frame: u64, path: []u8 }
@@ -155,7 +155,7 @@ namespace options {
     }
 
     fn usage { mut io: Io } -> ?Options {
-        io::eprintln{ &io, s = "usage: kotor [--module M] [--game DIR] [--headless] [--no-render] [--speed N] [--mute] [--engine-only] [--load SAVE] [--frames N] [--dt S] [--input FILE] [--screenshot-at FRAME:PATH]... [--screenshot-range FROM:TO:DIR] [--screenshot-loading DIR] [--log LIST] [--report routines] [--seed N] [--size WxH] [--settings FILE] [--gfx] [--run-script NAME] [--cinema] [--sound-device] [--stall MS]" }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: kotor [--module M] [--game DIR] [--headless] [--no-render] [--speed N] [--mute] [--engine-only] [--load SAVE] [--frames N] [--dt S] [--input FILE] [--screenshot-at FRAME:PATH]... [--screenshot-range FROM:TO:DIR] [--screenshot-loading DIR] [--log LIST] [--report routines] [--seed N] [--size WxH] [--settings FILE] [--gfx] [--run-script NAME] [--cinema] [--sound-device] [--stall MS]" } }
         return null
     }
 }

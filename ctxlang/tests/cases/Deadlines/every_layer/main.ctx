@@ -35,7 +35,7 @@ fn read_input { mut io: Io } -> !usize {
 }
 
 fn main { mut io: Io, mut net: Net, mut proc: Proc, mut threads: Threads, mut stop: Stop, args: Args } -> i32 {
-    let listener = net::listen{ &net, address = "127.0.0.1:0", backlog = 0 } iferr { return 1 }
+    let listener = net::listen{ &net, address = net::from_literal{ "127.0.0.1:0" }, backlog = 0 } iferr { return 1 }
     let at = net::listener_address{ &net, listener } iferr { return 1 }
     let client = net::connect{ &net, address = at } iferr { return 1 }
     _ = task::run_within{ cancel = &net, nanoseconds = 100 * MS, run = receive_some{ &net, socket = client, _ } }

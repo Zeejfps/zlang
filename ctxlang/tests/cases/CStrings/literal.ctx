@@ -1,0 +1,30 @@
+// A literal is a cstr where one is expected (also inside ?): a pointer to its bytes, which its
+// hidden zero ends, the compiler's own (§11, Literals, rule 6). A const of one is folded, and a
+// literal branch takes a cstr branch's type.
+
+use std::{Io, c, io}
+
+const NAME: cstr = "ctx"
+
+fn pick { b: bool, named: cstr } -> cstr { return if b { named } else { "other" } }
+
+fn main { mut io: Io } {
+    io::println_u64{ &io, n = c::len{ s = "four" } }
+    let o: ?cstr = "opt"
+    if o != null { io::println_u64{ &io, n = c::len{ s = o } } }
+    io::println_u64{ &io, n = c::len{ s = NAME } + c::len{ s = pick{ b = false, named = NAME } } }
+    let k = 2
+    let m = match k {
+        1 => { NAME }
+        else => { "else" }
+    }
+    io::println_u64{ &io, n = c::len{ s = m } }
+    io::println_u64{ &io, n = c::len{ s = "café" } }
+}
+
+//# stdout:
+//| 4
+//| 3
+//| 8
+//| 4
+//| 5

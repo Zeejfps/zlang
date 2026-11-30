@@ -1,6 +1,6 @@
 // In the `if`, after `and`, and after a leaving `if not (x is P)`, x: ?Ref is a Ref.
 
-use std::{Io, io}
+use std::{Io, io, utf8}
 
 union Ref { local{ var: i32 }, constant{ value: i64 }, variant, enumval }
 enum Color: u8 { red, green, blue }
@@ -21,7 +21,7 @@ fn main { mut io: Io } {
     while i < 4 {
         let r = find{ n = i }
         if r is local{ var } { io::println_i64{ &io, n = var_of{ r } + var } }
-        if r is local | constant and var_of{ r } == 0 { io::println{ &io, s = "constant" } }
+        if r is local | constant and var_of{ r } == 0 { io::println{ &io, s = utf8::from_literal{ "constant" } } }
         io::println_i64{ &io, n = after_leaving{ r } }
         i = i + 1
     }

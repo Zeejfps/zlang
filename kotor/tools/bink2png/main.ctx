@@ -16,7 +16,7 @@ struct Options { movie: []u8, from: u32, to: u32, out: []u8, game: []u8, yuv: []
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
     let o = parse_args{ &io, args } ifnull { return 2 }
     let pages = mem::pages{ &mem, size = 268435456 } ifnull {
-        io::eprintln{ &io, s = "bink2png: out of memory" }
+        io::eprintln{ &io, s = utf8::from_literal{ "bink2png: out of memory" } }
         return 1
     }
     let mut heap = arena::new{ buf = pages }
@@ -221,7 +221,7 @@ fn number { s: []u8 } -> ?u32 {
 }
 
 fn usage { mut io: Io } -> ?Options {
-    io::eprintln{ &io, s = "usage: bink2png MOVIE [--from N] [--to M] [--out DIR] [--game DIR] [--yuv FILE]" }
+    io::eprintln{ &io, s = utf8::from_literal{ "usage: bink2png MOVIE [--from N] [--to M] [--out DIR] [--game DIR] [--yuv FILE]" } }
     return null
 }
 

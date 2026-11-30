@@ -26,13 +26,13 @@ fn main { mut io: Io } {
     check{ &io, bytes = b7[..] }
     let b8 = "\xc2\x80"
     check{ &io, bytes = b8[..] }
-    let b9 = "\xed\x9f\xbf"
+    let b9 = "퟿"
     check{ &io, bytes = b9[..] }
-    let b10 = "\xee\x80\x80"
+    let b10 = ""
     check{ &io, bytes = b10[..] }
-    let b11 = "\xf0\x90\x80\x80"
+    let b11 = "𐀀"
     check{ &io, bytes = b11[..] }
-    let b12 = "\xf4\x8f\xbf\xbf"
+    let b12 = "􏿿"
     check{ &io, bytes = b12[..] }
     let b13 = ""
     check{ &io, bytes = b13[..] }

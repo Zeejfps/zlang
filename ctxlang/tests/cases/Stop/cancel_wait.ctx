@@ -6,7 +6,7 @@
 //# stdout:
 //| cancelled
 
-use std::{Io, Stop, Threads, io, stop, task}
+use std::{Io, Stop, Threads, io, stop, task, utf8}
 
 fn waiter { mut stop: Stop } -> stop::Error!stop::Reason {
     return stop::wait{ &stop }
@@ -16,12 +16,12 @@ fn main { mut io: Io, mut stop: Stop, mut threads: Threads } {
     let mut t: task::Task(stop::Error!stop::Reason)
     task::start{ &threads, task = &t, run = waiter{ &stop, _ } }
     match task::cancel{ &threads, task = &t } {
-        ok => { io::println{ &io, s = "asked" } }
+        ok => { io::println{ &io, s = utf8::from_literal{ "asked" } } }
         err{ error } => {
             match error {
-                task::cancelled => { io::println{ &io, s = "cancelled" } }
-                task::deadline_passed => { io::println{ &io, s = "deadline passed" } }
-                stop::other{ code } => { io::println{ &io, s = "failed" } }
+                task::cancelled => { io::println{ &io, s = utf8::from_literal{ "cancelled" } } }
+                task::deadline_passed => { io::println{ &io, s = utf8::from_literal{ "deadline passed" } } }
+                stop::other{ code } => { io::println{ &io, s = utf8::from_literal{ "failed" } } }
             }
         }
     }

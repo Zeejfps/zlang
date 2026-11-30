@@ -16,34 +16,34 @@ namespace utf8_tests {
 
     #test
     fn counts_and_finds { mut t: Test } {
-        let s: utf8::String = "na\xc3\xafve"
+        let s: utf8::String = utf8::from_literal{ "naïve" }
         @expect(&t, utf8::len{ s } == 6)
         @expect(&t, utf8::count{ s } == 5)
         @expect(&t, utf8::find{ s, c = 'v' } == 4)
         @expect(&t, utf8::find{ s, c = 'x' } == null)
-        @expect(&t, utf8::starts_with{ s, prefix = "na" })
-        @expect(&t, not utf8::ends_with{ s, suffix = "na" })
+        @expect(&t, utf8::starts_with{ s, prefix = utf8::from_literal{ "na" } })
+        @expect(&t, not utf8::ends_with{ s, suffix = utf8::from_literal{ "na" } })
     }
 
     #test
     fn splits_and_trims { mut t: Test } {
-        let parts = utf8::split_once{ s = "key=value=x", c = '=' }
+        let parts = utf8::split_once{ s = utf8::from_literal{ "key=value=x" }, c = '=' }
         @require(&t, parts != null)     // below, `parts` is its value
         @expect(&t, parts.head.bytes == "key")
         @expect(&t, parts.tail.bytes == "value=x")
-        @expect(&t, utf8::split_once{ s = "none", c = '=' } == null)
-        @expect(&t, utf8::trim{ s = "  \t padded \n" }.bytes == "padded")
+        @expect(&t, utf8::split_once{ s = utf8::from_literal{ "none" }, c = '=' } == null)
+        @expect(&t, utf8::trim{ s = utf8::from_literal{ "  \t padded \n" } }.bytes == "padded")
     }
 
     #test
     fn parses_numbers { mut t: Test } {
-        @expect(&t, utf8::parse_i64{ s = "-42" } == -42)
-        @expect(&t, utf8::parse_i64{ s = "9223372036854775807" } == 9223372036854775807)
-        @expect(&t, utf8::parse_i64{ s = "9223372036854775808" } == null)
-        @expect(&t, utf8::parse_u64{ s = "18446744073709551615" } == 18446744073709551615)
-        @expect(&t, utf8::parse_u64{ s = "-1" } == null)
-        @expect(&t, utf8::parse_u64{ s = "" } == null)
-        @expect(&t, utf8::parse_f64{ s = "2.5" } == 2.5)
+        @expect(&t, utf8::parse_i64{ s = utf8::from_literal{ "-42" } } == -42)
+        @expect(&t, utf8::parse_i64{ s = utf8::from_literal{ "9223372036854775807" } } == 9223372036854775807)
+        @expect(&t, utf8::parse_i64{ s = utf8::from_literal{ "9223372036854775808" } } == null)
+        @expect(&t, utf8::parse_u64{ s = utf8::from_literal{ "18446744073709551615" } } == 18446744073709551615)
+        @expect(&t, utf8::parse_u64{ s = utf8::from_literal{ "-1" } } == null)
+        @expect(&t, utf8::parse_u64{ s = utf8::from_literal{ "" } } == null)
+        @expect(&t, utf8::parse_f64{ s = utf8::from_literal{ "2.5" } } == 2.5)
     }
 
     #test
@@ -95,7 +95,7 @@ namespace utf8_tests {
         // cut short are each U+FFFD.
         let mixed: [7]u8 = [0xC3, 0xA9, 0xFF, 0xA9, 'x', 0xE2, 0x82]
         try utf8::push_json{ &b, s = mixed[..] }
-        @expect(&t, utf8::view{ b }.bytes == "\"\xc3\xa9\\ufffd\\ufffdx\\ufffd\\ufffd\"")
+        @expect(&t, utf8::view{ b }.bytes == "\"é\\ufffd\\ufffdx\\ufffd\\ufffd\"")
         utf8::clear{ &b }
         try @fmt(&b, "{{\"file\":{}}}", utf8::push_json{ s = "a b.ctx", _ })
         @expect(&t, utf8::view{ b }.bytes == "{\"file\":\"a b.ctx\"}")

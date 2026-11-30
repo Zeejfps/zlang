@@ -55,7 +55,7 @@
 //# write b.ctx:
 //| use std::{Io}
 //|
-//| fn main { mut io: Io } { io::println{ &io, s = "b" } }
+//| fn main { mut io: Io } { io::println_u64{ &io, n = 1 } }
 //# $ ctxc check --fix {dir}/b.ctx
 //# stderr:
 //| {dir}/b.ctx:1:13: fixed: give the file a `use` of what it names of std's: io
@@ -65,7 +65,7 @@
 //# write c.ctx:
 //| use std::Io
 //|
-//| fn main { mut io: Io } { io::println{ &io, s = "c" } }
+//| fn main { mut io: Io } { io::println_u64{ &io, n = 1 } }
 //# $ ctxc check --fix {dir}/c.ctx
 //# stderr:
 //| {dir}/c.ctx:1:5: fixed: give the file a `use` of what it names of std's: io
@@ -77,7 +77,7 @@
 //| use std::alloc
 //| use std::{fs, mem}
 //|
-//| fn main { mut io: Io } { io::println{ &io, s = "d" } }
+//| fn main { mut io: Io } { io::println_u64{ &io, n = 1 } }
 //# $ ctxc check {dir}/d.ctx
 //# exit: 1
 //# stderr:
@@ -103,7 +103,7 @@
 //# file d.ctx:
 //| use std::{Io, io}
 //|
-//| fn main { mut io: Io } { io::println{ &io, s = "d" } }
+//| fn main { mut io: Io } { io::println_u64{ &io, n = 1 } }
 //# write e.ctx:
 //| // Nothing of std.
 //| use std::math

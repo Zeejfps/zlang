@@ -1,4 +1,4 @@
-use std::{Io, Test, io, test}
+use std::{Io, Test, io, test, utf8}
 
 #test
 fn one { mut t: Test } { @expect(&t, 1 == 1) }
@@ -6,7 +6,7 @@ fn one { mut t: Test } { @expect(&t, 1 == 1) }
 fn two { mut t: Test } { @expect(&t, 2 == 3) }
 #test
 fn three { mut t: Test, mut io: Io } {
-    io::println{ &io, s = "written before" }
+    io::println{ &io, s = utf8::from_literal{ "written before" } }
     @expect(&t, 3 == 3)
     test::skip{ &t, why = "no game install" }
     @expect(&t, 3 == 4)

@@ -1,4 +1,4 @@
-use std::{Test, io}
+use std::{Test, io, utf8}
 
 fn double { n: i32 } -> i32 { return n * 2 }
 
@@ -10,7 +10,7 @@ fn doubles { mut t: Test } {
 #test
 fn doubles_wrongly { mut t: Test } {
     @expect(&t, double{ n = 2 } == 5)
-    io::println{ io = &t, s = "a line of its own" }
+    io::println{ io = &t, s = utf8::from_literal{ "a line of its own" } }
     @expect(&t, double{ n = 3 } == 6)
     @require(&t, double{ n = 4 } == 9)
 }

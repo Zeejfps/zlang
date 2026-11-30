@@ -63,9 +63,9 @@ namespace parser {
             return json::Value::string{ value }
         }
         if c == '-' or ascii::is_digit{ c } { return parse_number{ &p } }
-        if eat_word{ &p, w = "true" } { return json::Value::boolean{ value = true } }
-        if eat_word{ &p, w = "false" } { return json::Value::boolean{ value = false } }
-        if eat_word{ &p, w = "null" } { return json::Value::nil }
+        if eat_word{ &p, w = utf8::from_literal{ "true" } } { return json::Value::boolean{ value = true } }
+        if eat_word{ &p, w = utf8::from_literal{ "false" } } { return json::Value::boolean{ value = false } }
+        if eat_word{ &p, w = utf8::from_literal{ "null" } } { return json::Value::nil }
         return fail{ at = p.pos, problem = Problem::expected_value }
     }
 

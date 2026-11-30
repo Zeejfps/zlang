@@ -60,7 +60,7 @@ fn show_ip { mut io: Io, what: []u8, ip: net::Ip } {
 }
 
 fn echo_both_ways { mut io: Io, mut net: Net, mut mem: Mem, mut threads: Threads } -> i32 {
-    let listener = net::listen{ &net, address = "127.0.0.1:0", backlog = 0 } iferr { return 1 }
+    let listener = net::listen{ &net, address = net::from_literal{ "127.0.0.1:0" }, backlog = 0 } iferr { return 1 }
     defer net::close_listener{ &net, listener }
     let at = net::listener_address{ &net, listener } iferr { return 1 }
     show_ip{ &io, what = "listening on", ip = at.ip }
@@ -106,7 +106,7 @@ fn echo_both_ways { mut io: Io, mut net: Net, mut mem: Mem, mut threads: Threads
 }
 
 fn refused { mut io: Io, mut net: Net } -> i32 {
-    let gone = net::listen{ &net, address = "127.0.0.1:0", backlog = 0 } iferr { return 10 }
+    let gone = net::listen{ &net, address = net::from_literal{ "127.0.0.1:0" }, backlog = 0 } iferr { return 10 }
     let at = net::listener_address{ &net, listener = gone } iferr { return 10 }
     net::close_listener{ &net, listener = gone }
     let s = net::connect{ &net, address = at } iferr err{ error } {
@@ -118,7 +118,7 @@ fn refused { mut io: Io, mut net: Net } -> i32 {
 }
 
 fn in_use { mut io: Io, mut net: Net } -> i32 {
-    let first = net::listen{ &net, address = "127.0.0.1:0", backlog = 0 } iferr { return 12 }
+    let first = net::listen{ &net, address = net::from_literal{ "127.0.0.1:0" }, backlog = 0 } iferr { return 12 }
     defer net::close_listener{ &net, listener = first }
     let at = net::listener_address{ &net, listener = first } iferr { return 12 }
     let second = net::listen{ &net, address = at, backlog = 0 } iferr err{ error } {
@@ -131,10 +131,10 @@ fn in_use { mut io: Io, mut net: Net } -> i32 {
 
 // Echoes `six` over ::1.
 fn over_v6 { mut io: Io, mut net: Net, mut threads: Threads } -> i32 {
-    let listener = net::listen{ &net, address = "[::1]:0", backlog = 0 } iferr err{ error } {
+    let listener = net::listen{ &net, address = net::from_literal{ "[::1]:0" }, backlog = 0 } iferr err{ error } {
         match error {
             net::unsupported_address | net::address_unavailable => {
-                io::println{ &io, s = "v6: no IPv6 on this host" }
+                io::println{ &io, s = utf8::from_literal{ "v6: no IPv6 on this host" } }
                 return 0
             }
             else => { return 9 }
@@ -152,7 +152,7 @@ fn over_v6 { mut io: Io, mut net: Net, mut threads: Threads } -> i32 {
     let n = net::receive{ &net, socket = client, into = buf[..] } iferr { return 9 }
     task::wait{ &threads, task = &server } iferr { return 9 }
     if n != 3 or not slice::eq_bytes{ a = buf[..n], b = "six" } or not (seen.peer.ip is v6) or not net::is_loopback{ ip = seen.peer.ip } { return 9 }
-    io::println{ &io, s = "v6: echoed" }
+    io::println{ &io, s = utf8::from_literal{ "v6: echoed" } }
     return 0
 }
 

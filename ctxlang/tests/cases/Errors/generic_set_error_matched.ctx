@@ -1,6 +1,6 @@
 // A match on an error of a generic set has `else`.
 
-use std::{Io, io}
+use std::{Io, io, utf8}
 
 error a
 error b{ n: u64 }
@@ -10,7 +10,7 @@ fn show(E: error) { mut io: Io, f: &fn{} -> E!u64 } {
         ok => {}
         err{ error } => {
             match error {
-                else => { io::println{ &io, s = "an error" } }
+                else => { io::println{ &io, s = utf8::from_literal{ "an error" } } }
             }
         }
     }

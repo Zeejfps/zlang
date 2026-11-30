@@ -49,7 +49,7 @@ extern fn log10 { x: f64 } -> f64
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut sdl: sdl::Sdl, args: Args } -> i32 {
     let o = parse_args{ &io, args } ifnull { return 2 }
     let pages = mem::pages{ &mem, size = 268435456 } ifnull {
-        io::eprintln{ &io, s = "binkcheck: out of memory" }
+        io::eprintln{ &io, s = utf8::from_literal{ "binkcheck: out of memory" } }
         return 1
     }
     let mut heap = arena::new{ buf = pages }
@@ -475,7 +475,7 @@ fn parse_args { mut io: Io, args: Args } -> ?Options {
 }
 
 fn usage { mut io: Io } -> ?Options {
-    io::eprintln{ &io, s = "usage: binkcheck [--game DIR] [--ref] [--keep] [--frames N] [--fuzz SEED] [MOVIE...]" }
+    io::eprintln{ &io, s = utf8::from_literal{ "usage: binkcheck [--game DIR] [--ref] [--keep] [--frames N] [--fuzz SEED] [MOVIE...]" } }
     return null
 }
 

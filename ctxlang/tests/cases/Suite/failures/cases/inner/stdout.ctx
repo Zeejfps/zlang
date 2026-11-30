@@ -1,8 +1,8 @@
-use std::{Io, io}
+use std::{Io, io, utf8}
 
 fn main { mut io: Io } {
-    io::println{ &io, s = "a" }
-    io::println{ &io, s = "b" }
+    io::println{ &io, s = utf8::from_literal{ "a" } }
+    io::println{ &io, s = utf8::from_literal{ "b" } }
 }
 
 //# stdout:

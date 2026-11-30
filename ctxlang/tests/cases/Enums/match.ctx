@@ -12,9 +12,9 @@ enum Sign: i8 { minus = -1, zero, plus }
 
 fn name { k: Kind } -> utf8::String {
     return match k {
-        ident => { "ident" }
-        lbrace | rbrace => { "brace" }
-        else => { "other" }
+        ident => { utf8::from_literal{ "ident" } }
+        lbrace | rbrace => { utf8::from_literal{ "brace" } }
+        else => { utf8::from_literal{ "other" } }
     }
 }
 
@@ -23,8 +23,8 @@ fn main { mut io: Io } {
     io::println{ &io, s = name{ k = Kind::number } }
     let s = Sign::minus
     match s {
-        minus => { io::println{ &io, s = "minus" } }
-        zero | plus => { io::println{ &io, s = "not minus" } }
+        minus => { io::println{ &io, s = utf8::from_literal{ "minus" } } }
+        zero | plus => { io::println{ &io, s = utf8::from_literal{ "not minus" } } }
     }
 }
 

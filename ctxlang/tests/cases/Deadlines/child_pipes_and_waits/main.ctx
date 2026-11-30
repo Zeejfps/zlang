@@ -1,4 +1,4 @@
-use std::{Args, Io, Mem, Proc, io, mem, proc, task}
+use std::{Args, Io, Mem, Proc, io, mem, proc, task, utf8}
 
 const DEADLINE: u64 = 200000000
 const LOTS: usize = 1048576
@@ -69,7 +69,7 @@ fn main { mut io: Io, mut proc: Proc, mut mem: Mem, args: Args } -> i32 {
     show(i32){ &io, r = task::run_within{ cancel = &proc, nanoseconds = DEADLINE, run = wait_child{ &proc, child = &sleeper, _ } }, what = "wait" }
     show(?i32){ &io, r = task::run_within{ cancel = &proc, nanoseconds = DEADLINE, run = wait_child_for{ &proc, child = &sleeper, nanoseconds = 10000000000, _ } }, what = "wait_for" }
     let now = proc::wait_for{ &proc, child = &sleeper, nanoseconds = 0 } iferr { return 4 }
-    io::println{ &io, s = if now == null { "wait_for 0: still running" } else { "wait_for 0: ended" } }
+    io::println{ &io, s = if now == null { utf8::from_literal{ "wait_for 0: still running" } } else { utf8::from_literal{ "wait_for 0: ended" } } }
 
     // A run, whose child is killed at the deadline and waited for.
     show(i32){ &io, r = task::run_within{ cancel = &proc, nanoseconds = DEADLINE, run = run_child{ &proc, argv = [args[0], "sleep", "30000", "0"], _ } }, what = "run" }

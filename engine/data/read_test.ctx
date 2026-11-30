@@ -33,7 +33,7 @@ namespace data_tests {
         @expect(&t, r.name == "lantern")
         @expect(&t, r.line == 2)
         @expect(&t, r.column == 1)
-        @expect(&t, try data::get_string{ rec = r, field = "title" } == "Mara's \"old\" lantern\n\xC3\xA9")
+        @expect(&t, try data::get_string{ rec = r, field = "title" } == "Mara's \"old\" lantern\né")
         @expect(&t, try data::get_f32{ rec = r, field = "weight" } == 0.8)
         @expect(&t, try data::get_f64{ rec = r, field = "big" } == -12000.0)
         @expect(&t, try data::get_int{ rec = r, field = "count" } == -42)

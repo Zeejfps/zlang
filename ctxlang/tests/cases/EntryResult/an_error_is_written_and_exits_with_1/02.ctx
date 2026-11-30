@@ -1,5 +1,5 @@
 
-use std::{Args, Io, io}
+use std::{Args, Io, io, utf8}
 
 namespace parse {
     error empty
@@ -11,9 +11,9 @@ fn number { s: []u8 } -> !u64 {
     return s[0] - '0'
 }
 fn main { mut io: Io, args: Args } -> !i32 {
-    io::println{ &io, s = "before" }
+    io::println{ &io, s = utf8::from_literal{ "before" } }
     let n = try number{ s = args[0] }
-    io::println{ &io, s = "after" }
+    io::println{ &io, s = utf8::from_literal{ "after" } }
     return @as(i32, n)
 }
 

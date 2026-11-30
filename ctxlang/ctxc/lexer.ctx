@@ -124,7 +124,7 @@ namespace lexer {
             comments = list::new(source::Span){ realloc = arena::alloc, &heap },
         }
         if text.len > source::MAX_SIZE {
-            report{ &lx, start = 0, end = 0, msg = "file too large" }
+            report{ &lx, start = 0, end = 0, msg = utf8::from_literal{ "file too large" } }
             lx.text = text[..0]
         }
         while lx.pos < lx.text.len {
@@ -171,7 +171,7 @@ namespace lexer {
         } else if c == '@' {
             lx.pos = word_end{ text, i = start + 1 }
             if lx.pos == start + 1 {
-                fail{ &lx, start, msg = "expected a builtin name after '@'" }
+                fail{ &lx, start, msg = utf8::from_literal{ "expected a builtin name after '@'" } }
             } else {
                 add{ &lx, kind = tok::Kind::builtin, start }
             }
@@ -252,7 +252,7 @@ namespace lexer {
         if is_alpha{ c = byte{ s = text, i } } { ok = false }
         if not ok {
             lx.pos = word_end{ text, i }
-            fail{ &lx, start, msg = "invalid number literal" }
+            fail{ &lx, start, msg = utf8::from_literal{ "invalid number literal" } }
             return
         }
         lx.pos = i
@@ -262,8 +262,13 @@ namespace lexer {
     // What is wrong with a string or character literal.
     union Problem {
         unterminated,
-        non_ascii{ at: usize },        // a byte above 127, which may start invalid UTF-8
+        non_ascii{ at: usize },        // in a character literal, a byte above 127, which may start invalid UTF-8
+        bad_utf8{ at: usize },         // in a string literal, a byte that starts no valid UTF-8
         bad_hex,                        // \x without two hex digits
+        bad_unicode,                    // \u without braces around 1 to 6 hex digits
+        surrogate{ c: u32 },            // \u{D800} to \u{DFFF}
+        past_max{ c: u32 },             // \u{110000} and up
+        wide_char{ c: u32 },            // \u{80} and up in a character literal
         unknown_escape{ at: usize },   // the character after the backslash
         not_one_char,
     }
@@ -280,6 +285,7 @@ namespace lexer {
         let s = scan_literal{ text, start, quote }
         let p = s.problem ifnull {
             lx.pos = s.end
+            unseen_in_literal{ &lx, start, end = s.end - 1 }
             add{ &lx, kind = if quote == '"' { tok::Kind::str } else { tok::Kind::char }, start }
             return
         }
@@ -288,10 +294,13 @@ namespace lexer {
         fail{ &lx, start, msg }
         // The rest of the error token must still be UTF-8. A bad byte that is the problem itself
         // has been reported.
-        let skip = match p { non_ascii{ at } => { at } else => { start } }
+        // A character literal's character past ASCII is the problem whole.
+        let skip = match p { non_ascii{ at } => { at } bad_utf8{ at } => { at } else => { start } }
+        let mut skip_len: usize = 1
+        if p is non_ascii { skip_len = @max(utf8::seq_len{ bytes = text, i = skip }, 1) }
         let mut i = start + 1
         while i < lx.pos {
-            i = if i == skip { i + 1 } else { skip_char{ &lx, i } }
+            i = if i == skip { i + skip_len } else { skip_char{ &lx, i } }
         }
     }
 
@@ -301,14 +310,24 @@ namespace lexer {
     fn raw_lines { mut lx: Lexer } {
         let text = lx.text
         let start = lx.pos
-        let mut bad = text.len                     // the first byte above 127
+        let mut bad = false                        // a line holds invalid UTF-8
         let mut i = start
         let mut end = start
         while true {
             let mut j = i + 2
             while j < text.len and text[j] != '\n' {
-                if text[j] >= 128 and bad == text.len { bad = j }
-                j = j + 1
+                // Each line's text is UTF-8 (spec §11, Literals, rule 8), without a character
+                // that can't be seen; a `\r` that ends the line isn't part of it.
+                let n = utf8::seq_len{ bytes = text, i = j }
+                if n == 0 {
+                    report{ &lx, start = j, end = j + 1, msg = utf8::from_literal{ "invalid UTF-8" } }
+                    bad = true
+                    j = j + 1
+                } else {
+                    let line_end = text[j] == '\r' and byte{ s = text, i = j + 1 } == '\n'
+                    if not line_end and text[j] != '\t' { unseen{ &lx, at = j, n, place = Place::raw } }
+                    j = j + n
+                }
             }
             end = j
             let mut k = j + 1
@@ -317,28 +336,14 @@ namespace lexer {
             i = k
         }
         lx.pos = end
-        if bad == text.len {
-            add{ &lx, kind = tok::Kind::str, start }
-            return
-        }
-        // As with a quoted literal: the first non-ASCII character, then any invalid UTF-8.
-        let n = utf8::seq_len{ bytes = text, i = bad }
-        let mut k = bad + 1
-        if n == 0 {
-            report{ &lx, start = bad, end = k, msg = "invalid UTF-8" }
-        } else {
-            k = bad + n
-            report{ &lx, start = bad, end = k, msg = "a multi-line literal holds ASCII characters only" }
-        }
-        while k < end { k = skip_char{ &lx, i = k } }
-        add{ &lx, kind = tok::Kind::error, start }
+        add{ &lx, kind = if bad { tok::Kind::error } else { tok::Kind::str }, start }
     }
 
     fn scan_literal { text: []u8, start: usize, quote: u8 } -> Scanned {
         let mut j = start + 1
         if quote == '"' {
             while byte{ s = text, i = j } != '"' {
-                let c = char_at{ text, j }
+                let c = char_at{ text, j, quote }
                 if c.problem != null { return Scanned{ end = j, problem = c.problem } }
                 j = c.next
             }
@@ -347,17 +352,24 @@ namespace lexer {
         if byte{ s = text, i = j } == '\'' {           // '' or ''': a quote must be escaped
             return Scanned{ end = j, problem = Problem::not_one_char }
         }
-        let c = char_at{ text, j }
+        let c = char_at{ text, j, quote }
         if c.problem != null { return Scanned{ end = j, problem = c.problem } }
         if byte{ s = text, i = c.next } != '\'' { return Scanned{ end = j, problem = Problem::not_one_char } }
         return Scanned{ end = c.next + 1, problem = null }
     }
 
-    fn char_at { text: []u8, j: usize } -> CharAt {
+    // A string literal holds UTF-8, and a character literal stays ASCII, one byte (spec §11,
+    // Literals, rule 8).
+    fn char_at { text: []u8, j: usize, quote: u8 } -> CharAt {
         if j >= text.len or text[j] == '\n' { return CharAt{ next = j, problem = Problem::unterminated } }
         let c = text[j]
         if c != '\\' {
-            if c >= 128 { return CharAt{ next = j, problem = Problem::non_ascii{ at = j } } }
+            if c >= 128 {
+                if quote == '\'' { return CharAt{ next = j, problem = Problem::non_ascii{ at = j } } }
+                let n = utf8::seq_len{ bytes = text, i = j }
+                if n == 0 { return CharAt{ next = j, problem = Problem::bad_utf8{ at = j } } }
+                return CharAt{ next = j + n, problem = null }
+            }
             return CharAt{ next = j + 1, problem = null }
         }
         if j + 1 >= text.len { return CharAt{ next = j, problem = Problem::unterminated } }
@@ -369,7 +381,31 @@ namespace lexer {
             }
             return CharAt{ next = j, problem = Problem::bad_hex }
         }
+        if e == 'u' {
+            let u = unicode_at{ text, j }
+            if u.end == 0 { return CharAt{ next = j, problem = Problem::bad_unicode } }
+            if u.c >= 55296 and u.c <= 57343 { return CharAt{ next = j, problem = Problem::surrogate{ c = u.c } } }
+            if u.c > 1114111 { return CharAt{ next = j, problem = Problem::past_max{ c = u.c } } }
+            if quote == '\'' and u.c >= 128 { return CharAt{ next = j, problem = Problem::wide_char{ c = u.c } } }
+            return CharAt{ next = u.end, problem = null }
+        }
         return CharAt{ next = j, problem = Problem::unknown_escape{ at = j + 1 } }
+    }
+
+    // A `\u{H}` escape at j: its value, and the offset after its `}`; end 0 if it isn't
+    // braces around 1 to 6 hex digits.
+    struct Unicode { c: u32, end: usize }
+
+    fn unicode_at { text: []u8, j: usize } -> Unicode {
+        if byte{ s = text, i = j + 2 } != '{' { return Unicode{ c = 0, end = 0 } }
+        let mut k = j + 3
+        let mut v: u32 = 0
+        while k < text.len and is_hex{ c = text[k] } and k < j + 9 {
+            v = v * 16 + @as(u32, hex_digit{ c = text[k] })
+            k = k + 1
+        }
+        if k == j + 3 or byte{ s = text, i = k } != '}' { return Unicode{ c = 0, end = 0 } }
+        return Unicode{ c = v, end = k + 1 }
     }
 
     // The byte an escape letter stands for, as in \n.
@@ -399,16 +435,21 @@ namespace lexer {
     fn describe { mut heap: arena::Arena, text: []u8, p: Problem } -> utf8::String {
         let mut b = utf8::builder{ realloc = arena::alloc, &heap }
         match p {
-            unterminated => { return "unterminated literal" }
-            bad_hex => { return "\\x needs two hex digits" }
-            not_one_char => { return "a character literal holds exactly one character" }
+            unterminated => { return utf8::from_literal{ "unterminated literal" } }
+            bad_hex => { return utf8::from_literal{ "\\x needs two hex digits" } }
+            bad_unicode => { return utf8::from_literal{ "\\u needs a character's code in braces, 1 to 6 hex digits, as \\u{20AC}" } }
+            surrogate{ c } => { _ = @fmt(&b, "\\u{{{}}} is a surrogate, not a character: a literal holds UTF-8, which has none", upper_hex{ n = c, width = 1, _ }) }
+            past_max{ c } => { _ = @fmt(&b, "\\u{{{}}} is past U+10FFFF, the last character", upper_hex{ n = c, width = 1, _ }) }
+            wide_char{ c } => { _ = @fmt(&b, "a character literal is one byte, an ASCII character or a \\x escape, and \\u{{{}}} is more than one: write it in a string literal", upper_hex{ n = c, width = 1, _ }) }
+            not_one_char => { return utf8::from_literal{ "a character literal holds exactly one character" } }
+            bad_utf8 => { return utf8::from_literal{ "invalid UTF-8" } }
             non_ascii{ at } => {
-                if utf8::seq_len{ bytes = text, i = at } == 0 { return "invalid UTF-8" }
-                _ = @fmt(&b, "non-ASCII character {} in literal; use a \\x escape", show_char{ text, at, _ })
+                if utf8::seq_len{ bytes = text, i = at } == 0 { return utf8::from_literal{ "invalid UTF-8" } }
+                _ = @fmt(&b, "a character literal is one byte, an ASCII character or a \\x escape, and {} is more than one: write it in a string literal", show_char{ text, at, _ })
             }
             unknown_escape{ at } => {
                 let n = utf8::seq_len{ bytes = text, i = at }
-                if n == 0 { return "invalid UTF-8" }
+                if n == 0 { return utf8::from_literal{ "invalid UTF-8" } }
                 _ = @fmt(&b, "unknown escape \\{}", utf8::String{ bytes = text[at..at + n] })
             }
         }
@@ -422,7 +463,7 @@ namespace lexer {
         let n = utf8::seq_len{ bytes = text, i = start }
         if n == 0 {
             lx.pos = start + 1
-            fail{ &lx, start, msg = "invalid UTF-8" }
+            fail{ &lx, start, msg = utf8::from_literal{ "invalid UTF-8" } }
             return
         }
         lx.pos = start + n
@@ -440,15 +481,15 @@ namespace lexer {
         if c == '\\' { return @fmt(&b, "'\\\\'") }
         if c < 128 { return @fmt(&b, "'{}'", utf8::write_char{ c, _ }) }
         let s = utf8::String{ bytes = text[at..at + utf8::seq_len{ bytes = text, i = at }] }
-        return @fmt(&b, "'{}' (U+{})", s, upper_hex{ n = utf8::decode{ s, i = 0 }.c, _ })
+        return @fmt(&b, "'{}' (U+{})", s, upper_hex{ n = utf8::decode{ s, i = 0 }.c, width = 4, _ })
     }
 
-    // n in uppercase hex, with at least 4 digits.
-    fn upper_hex { mut b: utf8::Builder(arena::Arena), n: u32 } -> ! {
+    // n in uppercase hex, with at least `width` digits.
+    fn upper_hex { mut b: utf8::Builder(arena::Arena), n: u32, width: usize } -> ! {
         let mut digits: [8]u8
         let mut k: usize = 0
         let mut v = n
-        while v > 0 or k < 4 {
+        while v > 0 or k < width {
             let d = @trunc(u8, v % 16)
             digits[k] = if d < 10 { '0' + d } else { 'A' + d - 10 }
             v = v / 16
@@ -531,7 +572,7 @@ namespace lexer {
                 i = next_line{ text, i }
             }
         }
-        report{ &lx, start, end = start + 7, msg = "a merge conflict's marker was left here: delete the line" }
+        report{ &lx, start, end = start + 7, msg = utf8::from_literal{ "a merge conflict's marker was left here: delete the line" } }
     }
 
     // ---- comments
@@ -539,14 +580,14 @@ namespace lexer {
     fn line_comment { mut lx: Lexer } {
         let start = lx.pos
         let mut i = start
-        while i < lx.text.len and lx.text[i] != '\n' { i = skip_char{ &lx, i } }
+        while i < lx.text.len and lx.text[i] != '\n' { i = comment_char{ &lx, i } }
         lx.pos = i
         comment{ &lx, start }
     }
 
     // What a block comment that the file ends in is reported as. The parser knows it by this
     // (parser.ctx, `cut`).
-    const CUT: utf8::String = "unterminated block comment"
+    const CUT: utf8::String = utf8::from_literal{ "unterminated block comment" }
 
     // Block comments don't nest.
     fn block_comment { mut lx: Lexer } {
@@ -562,11 +603,112 @@ namespace lexer {
                 break
             }
             if lx.text[i] == '\n' { lx.nl = true }
-            i = skip_char{ &lx, i }
+            i = comment_char{ &lx, i }
         }
         lx.pos = i
         comment{ &lx, start }
     }
+
+    // The offset after the character at i in a comment, reporting it if it isn't valid UTF-8
+    // or can't be seen (spec §1, rule 4): "Trojan Source" hides code in comments. A tab, and
+    // a line's break and the `\r` before it, are as anywhere in the source.
+    fn comment_char { mut lx: Lexer, i: usize } -> usize {
+        let c = lx.text[i]
+        if c == '\t' or c == '\n' or c == '\r' or (c >= 32 and c < 127) { return i + 1 }
+        let n = utf8::seq_len{ bytes = lx.text, i }
+        if n == 0 { return skip_char{ &lx, i } }
+        unseen{ &lx, at = i, n, place = Place::comment }
+        return i + n
+    }
+
+    // Where a character that can't be seen is: a quoted literal's, whose fix is its escape, a
+    // multi-line literal's or a comment's, which have none.
+    enum Place: u8 { quoted, raw, comment }
+
+    // The characters of quoted literal text[start..end], its quotes left out, that can't be
+    // seen, each an error with its escape as the safe fix (spec §11, Literals, rule 10). A
+    // tab stays as it is. The literal scanned without a problem, so its escapes are whole.
+    fn unseen_in_literal { mut lx: Lexer, start: usize, end: usize } {
+        let text = lx.text
+        let mut j = start + 1
+        while j < end {
+            let c = text[j]
+            if c == '\\' {
+                let e = text[j + 1]
+                if e == 'x' {
+                    j = j + 4
+                } else if e == 'u' {
+                    j = unicode_at{ text, j }.end
+                } else {
+                    j = j + 2
+                }
+            } else if c == '\t' or (c >= 32 and c < 127) {
+                j = j + 1
+            } else {
+                let n = utf8::seq_len{ bytes = text, i = j }
+                unseen{ &lx, at = j, n, place = Place::quoted }
+                j = j + n
+            }
+        }
+    }
+
+    // Reports the character of n bytes at `at` if it can't be seen or looks like a space.
+    fn unseen { mut lx: Lexer, at: usize, n: usize, place: Place } {
+        let c = utf8::decode{ s = utf8::String{ bytes = lx.text[at..at + n] }, i = 0 }.c
+        if not invisible{ c } { return }
+        let mut b = utf8::builder{ realloc = arena::alloc, heap = lx.heap }
+        let what: utf8::String = match place { quoted => { utf8::from_literal{ "string literal" } } raw => { utf8::from_literal{ "multi-line literal" } } comment => { utf8::from_literal{ "comment" } } }
+        _ = @fmt(&b, "{} holds U+{}, a character that can't be seen or that looks like a space: ", what, upper_hex{ n = c, width = 4, _ })
+        if place == Place::quoted {
+            let mut fix = utf8::builder{ realloc = arena::alloc, heap = lx.heap }
+            _ = @fmt(&fix, "\\u{{{}}}", upper_hex{ n = c, width = 1, _ })
+            _ = @fmt(&b, "write it as `{}`", utf8::view{ b = fix })
+            diag::fix_one{ diags = lx.diags, safe = true, msg = utf8::from_literal{ "write the character as its escape" }, span = span{ lx, start = at, end = at + n }, text = utf8::view{ b = fix }.bytes }
+        } else if place == Place::raw {
+            _ = utf8::push{ &b, s = utf8::from_literal{ "remove it, as a multi-line literal has no escapes" } }
+        } else {
+            _ = utf8::push{ &b, s = utf8::from_literal{ "remove it" } }
+        }
+        report{ &lx, start = at, end = at + n, msg = utf8::view{ b } }
+    }
+
+    // Whether code point c can't be seen or looks like a space (spec §11, Literals, rule 10):
+    // Unicode's Cc (controls), Cf (format characters), Zl and Zp (line and paragraph
+    // separators), and Zs but the space itself.
+    fn invisible { c: u32 } -> bool {
+        if c < 32 or (c >= 127 and c <= 159) { return true }                      // Cc
+        if c == 160 or c == 5760 or (c >= 8192 and c <= 8202) or c == 8239 or c == 8287 or c == 12288 { return true }     // Zs
+        if c == 8232 or c == 8233 { return true }                                  // Zl, Zp
+        for r in FORMAT { if c >= r.lo and c <= r.hi { return true } }             // Cf
+        return false
+    }
+
+    struct Range { lo: u32, hi: u32 }
+
+    // Unicode's Cf (format characters), as Unicode 15.1 has them.
+    const FORMAT: [_]Range = [
+        Range{ lo = 173, hi = 173 },            // U+00AD soft hyphen
+        Range{ lo = 1536, hi = 1541 },          // U+0600 to U+0605
+        Range{ lo = 1564, hi = 1564 },          // U+061C Arabic letter mark
+        Range{ lo = 1757, hi = 1757 },          // U+06DD
+        Range{ lo = 1807, hi = 1807 },          // U+070F
+        Range{ lo = 2192, hi = 2193 },          // U+0890, U+0891
+        Range{ lo = 2274, hi = 2274 },          // U+08E2
+        Range{ lo = 6158, hi = 6158 },          // U+180E Mongolian vowel separator
+        Range{ lo = 8203, hi = 8207 },          // U+200B to U+200F: zero-width, LRM, RLM
+        Range{ lo = 8234, hi = 8238 },          // U+202A to U+202E: bidi embeddings and overrides
+        Range{ lo = 8288, hi = 8292 },          // U+2060 to U+2064
+        Range{ lo = 8294, hi = 8303 },          // U+2066 to U+206F: bidi isolates and the rest
+        Range{ lo = 65279, hi = 65279 },        // U+FEFF byte order mark
+        Range{ lo = 65529, hi = 65531 },        // U+FFF9 to U+FFFB
+        Range{ lo = 69821, hi = 69821 },        // U+110BD
+        Range{ lo = 69837, hi = 69837 },        // U+110CD
+        Range{ lo = 78896, hi = 78911 },        // U+13430 to U+1343F
+        Range{ lo = 113824, hi = 113827 },      // U+1BCA0 to U+1BCA3
+        Range{ lo = 119155, hi = 119162 },      // U+1D173 to U+1D17A
+        Range{ lo = 917505, hi = 917505 },      // U+E0001
+        Range{ lo = 917536, hi = 917631 },      // U+E0020 to U+E007F: tags
+    ]
 
     fn comment { mut lx: Lexer, start: usize } {
         let s = span{ lx, start, end = lx.pos }
@@ -578,7 +720,7 @@ namespace lexer {
         if lx.text[i] < 128 { return i + 1 }
         let n = utf8::seq_len{ bytes = lx.text, i }
         if n == 0 {
-            report{ &lx, start = i, end = i + 1, msg = "invalid UTF-8" }
+            report{ &lx, start = i, end = i + 1, msg = utf8::from_literal{ "invalid UTF-8" } }
             return i + 1
         }
         return i + n
@@ -683,11 +825,61 @@ namespace lexer {
         let mut xs = list::new(u8){ realloc = arena::alloc, &heap }
         let mut j: usize = 0
         while j < body.len {
+            // `\u{H}`: the character's UTF-8 bytes.
+            if body[j] == '\\' and body[j + 1] == 'u' {
+                let u = unicode_at{ text = body, j }
+                let mut buf: [4]u8
+                for x in utf8::encode{ c = u.c, into = buf[..] }.bytes { try! list::push{ list = &xs, item = x } }
+                j = u.end
+                continue
+            }
             let d = decode_char{ text = body, j }
             try! list::push{ list = &xs, item = d.b }
             j = d.next
         }
         return list::items{ list = xs }
+    }
+
+    // A quoted string literal's text, its quotes included, with each run of `\xNN` escapes
+    // that spells a character past ASCII which can be seen, in UTF-8, written as that
+    // character, for `ctxc check --fix` (spec §21, rule 13); null if it has none. The bytes
+    // it stands for are the same.
+    fn spelled { mut heap: arena::Arena, text: []u8 } -> ?[]u8 {
+        if text.len < 2 or text[0] != '"' { return null }
+        let mut out = list::new(u8){ realloc = arena::alloc, &heap }
+        let mut changed = false
+        let mut j: usize = 0
+        while j < text.len {
+            if text[j] == '\\' and j + 1 < text.len and text[j + 1] == 'x' {
+                // The bytes of the run of `\xNN` escapes from j, as many as a character takes.
+                let mut run: [4]u8
+                let mut n: usize = 0
+                let mut k = j
+                while n < 4 and k + 3 < text.len and text[k] == '\\' and text[k + 1] == 'x' {
+                    run[n] = hex_digit{ c = text[k + 2] } * 16 + hex_digit{ c = text[k + 3] }
+                    n = n + 1
+                    k = k + 4
+                }
+                let len = if run[0] >= 194 { utf8::seq_len{ bytes = run[..n], i = 0 } } else { 0 }
+                if len >= 2 and not invisible{ c = utf8::decode{ s = utf8::String{ bytes = run[..len] }, i = 0 }.c } {
+                    for x in run[..len] { try! list::push{ list = &out, item = x } }
+                    j = j + 4 * len
+                    changed = true
+                    continue
+                }
+                for x in text[j..j + 4] { try! list::push{ list = &out, item = x } }
+                j = j + 4
+            } else if text[j] == '\\' and j + 1 < text.len {
+                try! list::push{ list = &out, item = text[j] }
+                try! list::push{ list = &out, item = text[j + 1] }
+                j = j + 2
+            } else {
+                try! list::push{ list = &out, item = text[j] }
+                j = j + 1
+            }
+        }
+        if not changed { return null }
+        return list::items{ list = out }
     }
 
     // A multi-line literal's value: each line's text after its `\\`, without a `\r` that ends
@@ -714,10 +906,15 @@ namespace lexer {
 
     struct Char { b: u8, next: usize }
 
-    // The byte of the valid, possibly escaped, character at j.
+    // The byte of the valid, possibly escaped, character at j: a `\u{H}` of a character
+    // literal is ASCII, one byte.
     fn decode_char { text: []u8, j: usize } -> Char {
         if text[j] != '\\' { return Char{ b = text[j], next = j + 1 } }
         let e = text[j + 1]
+        if e == 'u' {
+            let u = unicode_at{ text, j }
+            return Char{ b = @trunc(u8, u.c), next = u.end }
+        }
         let b = escape{ e } ifnull {
             return Char{ b = hex_digit{ c = text[j + 2] } * 16 + hex_digit{ c = text[j + 3] }, next = j + 4 }
         }

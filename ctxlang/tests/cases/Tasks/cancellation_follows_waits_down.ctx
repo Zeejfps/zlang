@@ -1,7 +1,7 @@
 // A task that waits for another and is cancelled cancels it; a task run at once is
 // cancelled with its starter; cancel_all reaches a task that waits.
 
-use std::{Io, Threads, io, task, thread}
+use std::{Io, Threads, io, task, thread, utf8}
 
 fn nap { mut threads: Threads, ns: u64 } -> !u64 {
     thread::sleep{ &threads, nanoseconds = ns }
@@ -61,7 +61,7 @@ fn main { mut io: Io, mut threads: Threads } -> i32 {
     task::start_concurrent_in{ &threads, group = &g, run = waits_in_group{ &threads, _ } } iferr { return 2 }
     thread::sleep{ &threads, nanoseconds = 20000000 }
     task::cancel_all{ &threads, group = &g }
-    io::println{ &io, s = "group: stopped" }
+    io::println{ &io, s = utf8::from_literal{ "group: stopped" } }
     return 0
 }
 

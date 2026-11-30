@@ -29,9 +29,9 @@
 // The program changed: only its C is compiled, and the executable linked. The older one
 // is removed.
 //# write src/main.ctx:
-//| use std::{Io, io}
+//| use std::{Io, io, utf8}
 //|
-//| fn main { mut io: Io } { io::println{ &io, s = "two" } }
+//| fn main { mut io: Io } { io::println{ &io, s = utf8::from_literal{ "two" } } }
 //# $ ctxc run {dir}
 //# env: CTX_CC={logcc}
 //# env: LOGCC_CC={cc}

@@ -1,4 +1,4 @@
-use std::{Io, Proc, Test, io, os, test}
+use std::{Io, Proc, Test, io, os, test, utf8}
 
 fn at { xs: []i32, i: usize } -> i32 { return xs[i] }
 const XS: [2]i32 = [1, 2]
@@ -12,13 +12,13 @@ fn needs_rows { mut t: Test, n: usize } {
 fn passes { mut t: Test } { @expect(&t, XS.len == 2) }
 #test{ skip = "the parser is being rewritten" }
 fn is_not_run { mut t: Test, mut io: Io } {
-    io::println{ &io, s = "written by a test that isn't run" }
+    io::println{ &io, s = utf8::from_literal{ "written by a test that isn't run" } }
     @expect(&t, XS.len == 3)
 }
 #test
 fn ends_at_its_skip { mut t: Test, mut io: Io } {
-    defer io::println{ &io, s = "a defer, which doesn't run" }
-    io::println{ &io, s = "written before, and dropped" }
+    defer io::println{ &io, s = utf8::from_literal{ "a defer, which doesn't run" } }
+    io::println{ &io, s = utf8::from_literal{ "written before, and dropped" } }
     @expect(&t, XS.len == 2)
     test::skip{ &t, why = "no game install" }
     @expect(&t, XS.len == 3)

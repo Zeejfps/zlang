@@ -100,7 +100,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut sdl: sdl::Sd
 }
 
 fn oom { mut io: Io } -> i32 {
-    io::eprintln{ &io, s = "sndcheck: out of memory" }
+    io::eprintln{ &io, s = utf8::from_literal{ "sndcheck: out of memory" } }
     return 1
 }
 
@@ -446,6 +446,6 @@ fn parse_args { mut io: Io, args: Args } -> ?Options {
 }
 
 fn usage { mut io: Io } -> ?Options {
-    io::eprintln{ &io, s = "usage: sndcheck [DIR ...] [--ref [N]] [--game DIR] [--ffmpeg PATH] [-v]" }
+    io::eprintln{ &io, s = utf8::from_literal{ "usage: sndcheck [DIR ...] [--ref [N]] [--game DIR] [--ffmpeg PATH] [-v]" } }
     return null
 }

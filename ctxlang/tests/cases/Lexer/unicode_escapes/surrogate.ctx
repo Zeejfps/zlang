@@ -1,0 +1,1 @@
+fn main {} { let s = "a\u{D800}" }  //~ error at 22: \u{D800} is a surrogate, not a character: a literal holds UTF-8, which has none

@@ -1,4 +1,4 @@
-use std::{Io, Test, io}
+use std::{Io, Test, io, utf8}
 
 struct Row { name: []u8 }
 const ROWS: [2]Row = [Row{ name = "bastila" }, Row{ name = "carth" }]
@@ -23,12 +23,12 @@ fn the_test_goes_on_after_one_that_holds { mut t: Test } {
 }
 #test
 fn the_test_ends_at_one_that_does_not { mut t: Test, mut io: Io } {
-    defer io::println{ &io, s = "a defer, which doesn't run" }
-    io::println{ &io, s = "written before" }
+    defer io::println{ &io, s = utf8::from_literal{ "a defer, which doesn't run" } }
+    io::println{ &io, s = utf8::from_literal{ "written before" } }
     let found = rows{ n = 0 }
     @expect(&t, found.len == 2)
     @require(&t, found.len > 0)
-    io::println{ &io, s = "written after, which doesn't run" }
+    io::println{ &io, s = utf8::from_literal{ "written after, which doesn't run" } }
     @expect(&t, found[0].name == "bastila")
 }
 #test

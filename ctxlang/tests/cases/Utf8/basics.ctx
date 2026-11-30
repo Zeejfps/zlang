@@ -2,7 +2,7 @@
 use std::{Io, io, utf8}
 
 fn main { mut io: Io } {
-    let lit = "caf\xc3\xa9 \xe2\x82\xac=\xf0\x9f\x98\x80!"
+    let lit = "café €=😀!"
     let s = utf8::of{ chars = lit }
 
     io::println{ &io, s }
@@ -13,13 +13,13 @@ fn main { mut io: Io } {
     io::println_bool{ &io, n = utf8::is_boundary{ s, i = 5 } }
     io::println_bool{ &io, n = utf8::is_boundary{ s, i = 15 } }
     io::println{ &io, s = utf8::sub{ s, lo = 6, hi = 9 } }
-    let euro = "\xe2\x82\xac"
+    let euro = "€"
     opt{ &io, n = utf8::find_str{ s, needle = utf8::of{ chars = euro } } }
     opt{ &io, n = utf8::find{ s, c = 128512 } }
     opt{ &io, n = utf8::find{ s, c = 234 } }
     let caf = "caf"
     io::println_bool{ &io, n = utf8::starts_with{ s, prefix = utf8::of{ chars = caf } } }
-    let bang = "\xf0\x9f\x98\x80!"
+    let bang = "😀!"
     io::println_bool{ &io, n = utf8::ends_with{ s, suffix = utf8::of{ chars = bang } } }
     let sp = utf8::split_once{ s, c = 8364 }
     if sp != null {

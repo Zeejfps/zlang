@@ -55,9 +55,9 @@ fn say { mut clock: Clock, site: *mut site::Site, write: &fn{ mut b: utf8::Build
     let mut heap = arena::new{ buf = buf[..] }
     let mut b = utf8::builder(arena::Arena){ realloc = arena::alloc, &heap }
     access::push_stamp{ &b, unix_ns = clock::read_wall{ &clock } } iferr {}
-    utf8::push{ &b, s = " serve: " } iferr {}
+    utf8::push{ &b, s = utf8::from_literal{ " serve: " } } iferr {}
     write{ &b } iferr {}
-    utf8::push{ &b, s = "\n" } iferr {}
+    utf8::push{ &b, s = utf8::from_literal{ "\n" } } iferr {}
     access::append{ journal = &site.journal, bytes = utf8::view{ b }.bytes }
 }
 

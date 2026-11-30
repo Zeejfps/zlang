@@ -1,5 +1,5 @@
 
-use std::{Io, io}
+use std::{Io, io, utf8}
 
 error closed
 fn close { fail: bool } -> ! {
@@ -12,10 +12,10 @@ fn both { fail: bool } -> ! {
 }
 fn main { mut io: Io } -> i32 {
     both{ fail = false } iferr { return 1 }
-    io::println{ &io, s = "closed" }
+    io::println{ &io, s = utf8::from_literal{ "closed" } }
     match both{ fail = true } {
-        ok     => { io::println{ &io, s = "no" } }
-        closed => { io::println{ &io, s = "failed" } }
+        ok     => { io::println{ &io, s = utf8::from_literal{ "no" } } }
+        closed => { io::println{ &io, s = utf8::from_literal{ "failed" } } }
     }
     both{ fail = true } iferr err{ error } { return 3 }
     return 0

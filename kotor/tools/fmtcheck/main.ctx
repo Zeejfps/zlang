@@ -8,7 +8,7 @@
 // (mount and unmount every module, checking the heap returns to where it was). Without --only,
 // all of them. -v prints a line for every failure and more detail. Exits 1 if anything failed.
 
-use std::{Args, Fs, Io, Mem, alloc, arena, crc32, heap, io, mem, slice}
+use std::{Args, Fs, Io, Mem, alloc, arena, crc32, heap, io, mem, slice, utf8}
 
 const DEFAULT_GAME: []u8 = "F:/Steam/steamapps/common/swkotor"
 
@@ -30,7 +30,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
     if opts.bad { return 2 }
     let mut h = heap::new{ &mem }
     let pages = mem::pages{ &mem, size = 268435456 } ifnull {
-        io::eprintln{ &io, s = "fmtcheck: out of memory" }
+        io::eprintln{ &io, s = utf8::from_literal{ "fmtcheck: out of memory" } }
         return 1
     }
     let mut scratch = arena::new{ buf = pages }
@@ -40,7 +40,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
         gff = gff_check::new_stats{},
         small = fmt_small::new_stats{},
     } } iferr {
-        io::eprintln{ &io, s = "fmtcheck: out of memory" }
+        io::eprintln{ &io, s = utf8::from_literal{ "fmtcheck: out of memory" } }
         return 1
     }
     let mut failures: u64 = 0

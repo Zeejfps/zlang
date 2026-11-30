@@ -79,7 +79,7 @@ fn decodes_raw_sdl_events { mut t: Test, mut io: Io, mut sdl: ui_sdl::Sdl } -> !
 
     // SDL_TextInputEvent: text at 12, NUL-terminated.
     let mut text_raw = make_raw{ kind = ui_sdl::TEXTINPUT }
-    let word = "h\xC3\xA9"
+    let word = "hé"
     for c at i in word { text_raw.padding[12 + i] = c }
     let tx = ui_sdl::decode{ &sdl, raw = text_raw }
     let mut text_ok = false
@@ -301,7 +301,7 @@ fn converts_the_pointer_wheel_and_text { mut t: Test, mut io: Io } -> ! {
     @expect(&t, leave is pointer_leave)
 
     let mut bytes: [32]u8
-    let word = "caf\xC3\xA9"
+    let word = "café"
     for c at i in word { bytes[i] = c }
     let tx = ui_sdl::to_event{ event = ui_sdl::Event::text{ bytes, len = 5 }, pointer_scale = 1.0 } ifnull ui::Event::pointer_leave
     let mut text_ok = false

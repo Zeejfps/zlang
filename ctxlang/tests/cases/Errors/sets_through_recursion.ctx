@@ -1,7 +1,7 @@
 // even fails with a, odd with b, and each passes the other's up: both sets are {a, b},
 // so listing a and b is exhaustive.
 
-use std::{Io, io}
+use std::{Io, io, utf8}
 
 error a
 error b{ n: i32 }
@@ -21,7 +21,7 @@ fn main { mut io: Io } {
     while i < ns.len {
         match even{ n = ns[i] } {
             ok{ value } => { io::println_bool{ &io, n = value } }
-            a           => { io::println{ &io, s = "a" } }
+            a           => { io::println{ &io, s = utf8::from_literal{ "a" } } }
             b{ n }      => { io::println_i64{ &io, n } }
         }
         i = i + 1

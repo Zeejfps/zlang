@@ -3,10 +3,10 @@ use std::{Io, io, utf8}
 
 namespace kw {
     const WORDS: [3][]u8 = ["fn", "let", "match"]
-    const NAMES: [2]utf8::String = ["zero", "one"]
+    const NAMES: [2]utf8::String = [utf8::from_literal{ "zero" }, utf8::from_literal{ "one" }]
     const COPY: [3][]u8 = WORDS
     struct Entry { name: utf8::String, arity: i32 }
-    const ENTRIES: [2]Entry = [Entry{ name = "add", arity = 2 }, Entry{ name = "neg", arity = 1 }]
+    const ENTRIES: [2]Entry = [Entry{ name = utf8::from_literal{ "add" }, arity = 2 }, Entry{ name = utf8::from_literal{ "neg" }, arity = 1 }]
 }
 fn name { i: usize } -> utf8::String { return kw::NAMES[i] }
 fn main { mut io: Io } {

@@ -29,7 +29,7 @@ const HEIGHT: i32 = 480
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } -> i32 {
     let opts = parse_args{ &io, args } ifnull { return 2 }
     let pages = mem::pages{ &mem, size = 33554432 } ifnull {
-        io::eprintln{ &io, s = "glspike: out of memory" }
+        io::eprintln{ &io, s = utf8::from_literal{ "glspike: out of memory" } }
         return 1
     }
     let mut heap = arena::new{ buf = pages }
@@ -966,7 +966,7 @@ fn parse_args { mut io: Io, args: Args } -> ?Options {
 }
 
 fn usage { mut io: Io } -> ?Options {
-    io::eprintln{ &io, s = "usage: glspike [--headless] [--out PATH] [--seconds N] [--no-audio] [--beep]" }
+    io::eprintln{ &io, s = utf8::from_literal{ "usage: glspike [--headless] [--out PATH] [--seconds N] [--no-audio] [--beep]" } }
     return null
 }
 

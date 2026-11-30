@@ -1,5 +1,5 @@
 
-use std::{Io, io}
+use std::{Io, io, utf8}
 
 struct W { open: bool, n: i32 }
 union K { a, b }
@@ -12,9 +12,9 @@ fn main { mut io: Io } {
     let n = 3
     let mut i = 0
     if num{ n } -
-       1 > 0 { io::println{ &io, s = "after" } }
+       1 > 0 { io::println{ &io, s = utf8::from_literal{ "after" } } }
     if (num{ n }
-       - 1) > 0 { io::println{ &io, s = "parens" } }
+       - 1) > 0 { io::println{ &io, s = utf8::from_literal{ "parens" } } }
     let v = if n > 0 {
         if n > 5 { i = 1 }
         (-num{ n })

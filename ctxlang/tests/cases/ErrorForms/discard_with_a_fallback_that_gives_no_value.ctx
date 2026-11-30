@@ -45,14 +45,14 @@ fn count { mut n: i32, s: []u8 } -> !u64 {
 }
 fn main { mut io: Io } {
     let mut n: i32 = 0
-    _ = count{ &n, s = "12" } iferr { io::println{ &io, s = "never" } }
-    _ = count{ &n, s = "x" } iferr { io::println{ &io, s = "failed" } }
+    _ = count{ &n, s = "12" } iferr { io::println{ &io, s = utf8::from_literal{ "never" } } }
+    _ = count{ &n, s = "x" } iferr { io::println{ &io, s = utf8::from_literal{ "failed" } } }
     _ = number{ s = "" } iferr err{ error } { _ = @fmt(&io, "{}\n", error) }
-    _ = act{ s = "" } iferr { io::println{ &io, s = "bare" } }
-    _ = get{ s = "z" } ifnull { io::println{ &io, s = "null" } }
-    _ = get{ s = "7" } ifnull { io::println{ &io, s = "never" } }
-    _ = get{ s = "x" } ifnull get{ s = "y" } ifnull { io::println{ &io, s = "neither" } }
-    _ = get{ s = "x" } ifnull get{ s = "4" } ifnull { io::println{ &io, s = "never" } }
+    _ = act{ s = "" } iferr { io::println{ &io, s = utf8::from_literal{ "bare" } } }
+    _ = get{ s = "z" } ifnull { io::println{ &io, s = utf8::from_literal{ "null" } } }
+    _ = get{ s = "7" } ifnull { io::println{ &io, s = utf8::from_literal{ "never" } } }
+    _ = get{ s = "x" } ifnull get{ s = "y" } ifnull { io::println{ &io, s = utf8::from_literal{ "neither" } } }
+    _ = get{ s = "x" } ifnull get{ s = "4" } ifnull { io::println{ &io, s = utf8::from_literal{ "never" } } }
     _ = @fmt(&io, "{}\n", n)
 }
 

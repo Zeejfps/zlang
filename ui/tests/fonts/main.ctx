@@ -193,7 +193,7 @@ fn adds_a_face_from_a_file_as_from_its_bytes { mut t: Test, mut io: Io, mut fs: 
     // the face from the file has the tables of the face from the bytes
     @expect(&t, lib.faces[a].units_per_em == lib.faces[b].units_per_em and lib.faces[a].glyph_count == lib.faces[b].glyph_count)
     let provider = ui_fonts::get_provider{ lib = &lib }
-    let text = "Typography: AV Wa To office ffl, 0123 \xC3\xA9t\xC3\xA9"
+    let text = "Typography: AV Wa To office ffl, 0123 été"
     let mut one: [64]ui::Shaped
     let mut two: [64]ui::Shaped
     let x = shape{ provider, face = from_bytes, pixels = 20, text, out = one[..] }
@@ -296,7 +296,7 @@ fn releases_a_files_mapping_with_its_face { mut t: Test, mut io: Io, mut fs: Fs,
     let mut dir_buf: [1024]u8
     _ = fs::make_dir{ &fs, path = ui_check::make_out_path{ &t, name = "", out = dir_buf[..] } }
     let mut path_buf: [1024]u8
-    let path = ui_check::make_out_path{ &t, name = "fonts-mapped-\xC3\xBC\xE5\xAD\x97.ttf", out = path_buf[..] }            // fonts-mapped-ü字.ttf
+    let path = ui_check::make_out_path{ &t, name = "fonts-mapped-ü字.ttf", out = path_buf[..] }            // fonts-mapped-ü字.ttf
     let mut moved_buf: [1024]u8
     let moved = ui_check::make_out_path{ &t, name = "fonts-mapped-moved.ttf", out = moved_buf[..] }
     _ = fs::remove{ &fs, path }
@@ -568,7 +568,7 @@ fn steps_carets_and_wraps_in_whole_pixels { mut t: Test, mut io: Io, mut fs: Fs,
     let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } }
     let face = try add_latin{ &t, &fs, &proc, &lib }
     let provider = ui_fonts::get_provider{ lib = &lib }
-    let line = "Typography: AV Wa To office ffl, 0123 \xC3\xA9t\xC3\xA9 \xE2\x80\x94 done."
+    let line = "Typography: AV Wa To office ffl, 0123 été — done."
     let paragraph = "The quick brown fox jumps over the lazy dog. Pack my box with five dozen liquor jugs; how vexingly quick daft zebras jump! A well-known, rather extraordinarily long word: incomprehensibilities."
     let sizes: [2]i32 = [16, 24]
     let limits: [2]i32 = [180, 270]
@@ -703,7 +703,7 @@ fn holds_every_glyph_inside_the_line_box { mut t: Test, mut io: Io, mut fs: Fs, 
         other = added
     }
     let units: [4]f32 = [13.0, 14.0, 16.0, 24.0]
-    let text = "\xC3\x85\xC3\x89Hgjy\xC3\xA7Q\xE4\xB8\x96\xE7\x95\x8C"       // ÅÉHgjyçQ世界
+    let text = "ÅÉHgjyçQ世界"       // ÅÉHgjyçQ世界
     let mut baselines = true
     let mut heights = true
     let mut inside = true
@@ -774,7 +774,7 @@ fn falls_back_to_a_cjk_face { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem,
     let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } }
     let face = try add_latin{ &t, &fs, &proc, &lib }
     let provider = ui_fonts::get_provider{ lib = &lib }
-    let mixed = "Hello \xE4\xB8\x96\xE7\x95\x8C and \xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E!"     // Hello 世界 and 日本語!
+    let mixed = "Hello 世界 and 日本語!"     // Hello 世界 and 日本語!
     let mut out: [64]ui::Shaped
     let missing = lib.stats.missing
     let alone = shape{ provider, face, pixels = 24, text = mixed, out = out[..] }

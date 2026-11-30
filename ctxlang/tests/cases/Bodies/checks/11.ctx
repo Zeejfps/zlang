@@ -3,7 +3,7 @@ use std::utf8
 union P { anon, named{ n: utf8::String } }
 fn name { p: P } -> utf8::String {
     let s = match p {
-        anon => { "anonymous" }
+        anon => { utf8::from_literal{ "anonymous" } }
         named{ n } => { n }
     }
     return s

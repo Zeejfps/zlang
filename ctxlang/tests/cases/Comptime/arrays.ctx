@@ -1,0 +1,24 @@
+// An array of `#comptime` calls is known while compiling, as any array of folded values is: a
+// view of it is static, and may be returned (§11, Literals, rule 4; §18, Comptime fns, rule 6).
+// A const that holds one is run, not folded.
+
+use std::{Io, io, utf8}
+
+const NAMES: [3]utf8::String = [utf8::from_literal{ "één" }, utf8::from_literal{ "two" }, utf8::from_literal{ "three" }]
+
+fn words {} -> []utf8::String {
+    return [utf8::from_literal{ "a" }, utf8::from_literal{ "bb" }]
+}
+
+fn main { mut io: Io } {
+    let ws = words{}
+    for w in ws { io::println{ &io, s = w } }
+    io::println{ &io, s = NAMES[0] }
+    io::println_u64{ &io, n = NAMES[2].bytes.len }
+}
+
+//# stdout:
+//| a
+//| bb
+//| één
+//| 5

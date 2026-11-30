@@ -1,0 +1,3 @@
+#comptime
+fn f { mut n: i32 } -> i32 { return n }  //~ error at 12: a `comptime` fn's fields are read-only: `mut n` takes a place, which exists only when the program runs
+fn main {} {}

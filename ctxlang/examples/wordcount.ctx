@@ -14,7 +14,7 @@ struct Top { word: utf8::String, count: i64 }
 
 fn main { mut io: Io, mut fs: Fs, args: Args } -> i32 {
     if args.len != 1 {
-        io::eprintln{ &io, s = "usage: wordcount FILE" }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: wordcount FILE" } }
         return 2
     }
     let path = args[0]
@@ -34,7 +34,7 @@ fn main { mut io: Io, mut fs: Fs, args: Args } -> i32 {
     let text = match utf8::from{ bytes } {
         ok{ value } => { value }
         utf8::invalid => {
-            io::eprintln{ &io, s = "not a UTF-8 text file" }
+            io::eprintln{ &io, s = utf8::from_literal{ "not a UTF-8 text file" } }
             return 1
         }
     }
@@ -59,23 +59,23 @@ fn main { mut io: Io, mut fs: Fs, args: Args } -> i32 {
             match map::put{ m = &counts, key = word, value = 1 } {
                 ok => {}
                 alloc::out_of_memory => {
-                    io::eprintln{ &io, s = "out of memory" }
+                    io::eprintln{ &io, s = utf8::from_literal{ "out of memory" } }
                     return 1
                 }
             }
         }
     }
 
-    io::print{ &io, s = "lines: " }
+    io::print{ &io, s = utf8::from_literal{ "lines: " } }
     io::println_u64{ &io, n = count_lines{ text } }
-    io::print{ &io, s = "words: " }
+    io::print{ &io, s = utf8::from_literal{ "words: " } }
     io::println_u64{ &io, n = words }
-    io::print{ &io, s = "distinct: " }
+    io::print{ &io, s = utf8::from_literal{ "distinct: " } }
     io::println_u64{ &io, n = map::len{ m = counts } }
 
     let top = most_common{ counts }
     if top != null {
-        io::print{ &io, s = "most common: " }
+        io::print{ &io, s = utf8::from_literal{ "most common: " } }
         io::print{ &io, s = top.word }
         io::put_char{ &io, c = ' ' }
         io::println_i64{ &io, n = top.count }
@@ -146,11 +146,11 @@ fn before { a: utf8::String, b: utf8::String } -> bool {
 fn report { mut io: Io, path: []u8, error: error } {          // `error`: any error
     io::write{ &io, to = io::Stream::err, bytes = path }       // a path is bytes, not always text
     let why: utf8::String = match error {
-        fs::not_found         => { ": no such file" }
-        fs::permission_denied => { ": permission denied" }
-        fs::is_directory      => { ": is a directory" }
-        alloc::out_of_memory  => { ": too large for the heap" }
-        else                  => { ": cannot read" }
+        fs::not_found         => { utf8::from_literal{ ": no such file" } }
+        fs::permission_denied => { utf8::from_literal{ ": permission denied" } }
+        fs::is_directory      => { utf8::from_literal{ ": is a directory" } }
+        alloc::out_of_memory  => { utf8::from_literal{ ": too large for the heap" } }
+        else                  => { utf8::from_literal{ ": cannot read" } }
     }
     io::eprintln{ &io, s = why }
 }

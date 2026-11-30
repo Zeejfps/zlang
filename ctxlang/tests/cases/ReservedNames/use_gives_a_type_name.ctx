@@ -1,0 +1,5 @@
+// A `use` doesn't give a path the name of a compiler's type either (§10, Name lookup, rule 8).
+
+use std::utf8::String as cstr  //~ error at 26: `use std::utf8::String` gives the name cstr, the compiler's type, which nothing can take: give it another, with `as`
+
+fn main {} {}

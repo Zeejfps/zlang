@@ -1,0 +1,8 @@
+// Each character that can't be seen is its own error, and the literal is still a literal, so
+// nothing else follows from it.
+
+use std::{Io, io}
+
+fn main { mut io: Io } {
+    io::println_u64{ &io, n = "​‮x".len }  //~ error at 32: string literal holds U+200B, a character that can't be seen or that looks like a space: write it as `\u{200B}` //~ error at 33: string literal holds U+202E, a character that can't be seen or that looks like a space: write it as `\u{202E}`
+}

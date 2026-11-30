@@ -1,0 +1,5 @@
+capability C {
+    #comptime  //~ error at 5: `comptime` applies only to a fn
+    extern x: i32
+}
+fn main {} {}

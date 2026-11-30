@@ -146,25 +146,25 @@ namespace report {
     //    "end_line":4,"end_column":14,"message":"...","notes":[{"file":...,"message":"..."}],
     //    "fixes":[{"safe":true,"message":"...","edits":[{"file":...,"text":"..."}]}]}
     fn json { mut out: utf8::Builder(Heap), e: Entry } {
-        try! utf8::push{ b = &out, s = "{\"type\":\"diagnostic\",\"severity\":\"error\"," }
+        try! utf8::push{ b = &out, s = utf8::from_literal{ "{\"type\":\"diagnostic\",\"severity\":\"error\"," } }
         json_place{ &out, at = e.at }
         try! @fmt(&out, ",\"message\":{},\"notes\":[", utf8::push_json{ s = e.msg, _ })
         for n at i in e.notes {
-            try! utf8::push{ b = &out, s = if i == 0 { "{" } else { ",{" } }
+            try! utf8::push{ b = &out, s = if i == 0 { utf8::from_literal{ "{" } } else { utf8::from_literal{ ",{" } } }
             json_place{ &out, at = n.at }
             try! @fmt(&out, ",\"message\":{}}}", utf8::push_json{ s = n.msg, _ })
         }
-        try! utf8::push{ b = &out, s = "],\"fixes\":[" }
+        try! utf8::push{ b = &out, s = utf8::from_literal{ "],\"fixes\":[" } }
         for f at i in e.fixes {
             try! @fmt(&out, "{}{{\"safe\":{},\"message\":{},\"edits\":[", utf8::String{ bytes = if i == 0 { "" } else { "," } }, f.safe, utf8::push_json{ s = f.msg, _ })
             for x at k in f.edits {
-                try! utf8::push{ b = &out, s = if k == 0 { "{" } else { ",{" } }
+                try! utf8::push{ b = &out, s = if k == 0 { utf8::from_literal{ "{" } } else { utf8::from_literal{ ",{" } } }
                 json_place{ &out, at = x.at }
                 try! @fmt(&out, ",\"text\":{}}}", utf8::push_json{ s = x.text, _ })
             }
-            try! utf8::push{ b = &out, s = "]}" }
+            try! utf8::push{ b = &out, s = utf8::from_literal{ "]}" } }
         }
-        try! utf8::push{ b = &out, s = "]}\n" }
+        try! utf8::push{ b = &out, s = utf8::from_literal{ "]}\n" } }
     }
 
     // `"file":"a.ctx","line":4,"column":12,"end_line":4,"end_column":14`
@@ -181,15 +181,15 @@ namespace report {
     fn summary { mut io: Io, mut heap: Heap, errors: usize, dropped: bool, waiting: u8 } {
         let mut out = utf8::builder{ realloc = arena::alloc, &heap }
         try! @fmt(&out, "{{\"type\":\"summary\",\"errors\":{},\"more\":{},\"waiting\":[", errors, dropped)
-        let names: [3]utf8::String = ["\"order\"", "\"tasks\"", "\"consts\""]
+        let names: [3]utf8::String = [utf8::from_literal{ "\"order\"" }, utf8::from_literal{ "\"tasks\"" }, utf8::from_literal{ "\"consts\"" }]
         let mut n: usize = 0
         for name at k in names {
             if waiting & (@as(u8, 1) << @as(u8, k)) == 0 { continue }
-            if n > 0 { try! utf8::push{ b = &out, s = "," } }
+            if n > 0 { try! utf8::push{ b = &out, s = utf8::from_literal{ "," } } }
             try! utf8::push{ b = &out, s = name }
             n = n + 1
         }
-        try! utf8::push{ b = &out, s = "]}\n" }
+        try! utf8::push{ b = &out, s = utf8::from_literal{ "]}\n" } }
         io::write{ &io, to = io::Stream::err, bytes = utf8::view{ b = out }.bytes }
     }
 }

@@ -1,6 +1,6 @@
 // mem::pages and mem::reserve, and mem::release of what each returned.
 
-use std::{Io, Mem, io, mem}
+use std::{Io, Mem, io, mem, utf8}
 
 fn main { mut io: Io, mut mem: Mem } -> i32 {
     let some{ value = p } = mem::pages{ &mem, size = 4096 } else { return 1 }
@@ -8,6 +8,6 @@ fn main { mut io: Io, mut mem: Mem } -> i32 {
     p[0] = 1
     mem::release{ &mem, pages = p }
     mem::release{ &mem, pages = r }
-    io::println{ &io, s = "ok" }
+    io::println{ &io, s = utf8::from_literal{ "ok" } }
     return 0
 }

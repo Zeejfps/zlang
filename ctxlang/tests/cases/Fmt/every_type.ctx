@@ -17,7 +17,7 @@ fn main { mut io: Io } {
     let h: u32 = 65
     let i: u64 = 8
     let j: usize = 9
-    let s: utf8::String = "str"
+    let s: utf8::String = utf8::from_literal{ "str" }
     _ = @fmt(&b, "{} {} {} {} {} {} {} {} {} {} {} {} {} {}", a, c, d, e, f, g, h, i, j, @as(f32, 0.5), 1.25, false, s, "lit")
     _ = @fmt(&b, " {}{}", utf8::write_char{ c = h, _ }, utf8::write_hex{ n = 255, _ })
     io::println{ &io, s = utf8::view{ b } }

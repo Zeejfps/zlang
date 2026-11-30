@@ -1,9 +1,9 @@
 
-use std::{Args, Io, io, slice}
+use std::{Args, Io, io, slice, utf8}
 
 #start
 fn boot { mut io: Io, main: &fn{ args: Args } -> i32 } -> i32 {
-    io::println{ &io, s = "boot" }
+    io::println{ &io, s = utf8::from_literal{ "boot" } }
     let code = main{ args = slice::empty([]u8){} }
     io::flush{ &io }
     return code + 1

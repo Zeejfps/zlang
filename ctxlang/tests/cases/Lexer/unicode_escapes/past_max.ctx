@@ -1,0 +1,1 @@
+fn main {} { let s = "\u{110000}" }  //~ error at 22: \u{110000} is past U+10FFFF, the last character

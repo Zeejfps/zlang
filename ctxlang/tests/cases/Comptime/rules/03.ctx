@@ -1,0 +1,4 @@
+#comptime
+#comptime  //~ error at 1: duplicate `comptime` attribute
+fn f { s: strlit } -> i32 { return 1 }
+fn main {} {}

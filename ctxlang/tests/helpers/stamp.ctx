@@ -13,7 +13,7 @@
 // sets another time are the time's, and STAMP holds which they are. The time of last access is
 // not among them: a read doesn't count.
 
-use std::{Args, Fs, Io, arena, c, fs, io, slice}
+use std::{Args, Fs, Io, arena, c, fs, io, slice, utf8}
 
 #c_symbol{ name = "stat" }
 extern fn file_status { mut fs: Fs, path: cstr, into: *mut [512]u8 } -> i32
@@ -51,7 +51,7 @@ fn main { mut io: Io, mut fs: Fs, args: Args } -> i32 {
         }
         if not found { return 66 }
         _ = fs::write_all{ &fs, path = args[2], bytes = stamp[..] } iferr { return 65 }
-        io::println{ &io, s = "saved" }
+        io::println{ &io, s = utf8::from_literal{ "saved" } }
         return 0
     }
     if slice::eq_bytes{ a = args[0], b = "same" } {
@@ -66,7 +66,7 @@ fn main { mut io: Io, mut fs: Fs, args: Args } -> i32 {
         for i in 0..512 {
             if stamp[512 + i] == 1 and stamp[i] != now[i] { same = false }
         }
-        io::println{ &io, s = if same { "not written since" } else { "written since" } }
+        io::println{ &io, s = if same { utf8::from_literal{ "not written since" } } else { utf8::from_literal{ "written since" } } }
         return 0
     }
     return 64

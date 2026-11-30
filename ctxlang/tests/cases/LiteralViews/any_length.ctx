@@ -3,7 +3,7 @@
 use std::{Io, utf8}
 
 const NAMES: [_][]u8 = ["fn", "let", "match"]
-const TEXTS: [_]utf8::String = ["a", "bb"]
+const TEXTS: [_]utf8::String = [utf8::from_literal{ "a" }, utf8::from_literal{ "bb" }]
 const GRID: [_][2]u8 = [[1, 2], [3, 4], [5, 6]]
 fn main { mut io: Io } {
     let xs: [_]u32 = [1, 2, 3, 4]

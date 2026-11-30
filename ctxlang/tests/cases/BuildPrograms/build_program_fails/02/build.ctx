@@ -1,6 +1,6 @@
-use std::{Build, io}
+use std::{Build, io, utf8}
 
 fn build { mut b: Build } {
-    io::println{ io = &b, s = "said" }
+    io::println{ io = &b, s = utf8::from_literal{ "said" } }
     @panic("broken")
 }

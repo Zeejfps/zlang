@@ -1,0 +1,1 @@
+fn main {} { let s = "a‮b" }  //~ error at 24: string literal holds U+202E, a character that can't be seen or that looks like a space: write it as `\u{202E}`

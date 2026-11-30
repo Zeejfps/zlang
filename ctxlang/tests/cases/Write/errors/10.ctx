@@ -23,7 +23,7 @@ namespace out {
     }
     #write
     fn flag { v: bool, mut l: Line } {
-        try! utf8::push{ b = &l.b, s = if v { "yes" } else { "no" } }
+        try! utf8::push{ b = &l.b, s = if v { utf8::from_literal{ "yes" } } else { utf8::from_literal{ "no" } } }
     }
 }
 enum E: u8 { a }

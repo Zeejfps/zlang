@@ -1,7 +1,7 @@
 // What compiled before means the same: `-1` after an `if`'s block is the branch's value,
 // and an operator on the line after a `match` expression applies to the match.
 
-use std::{Io, io}
+use std::{Io, io, utf8}
 
 struct W { open: bool, n: i32 }
 union K { a, b }
@@ -13,7 +13,7 @@ fn w { n: i32 } -> W { return W{ open = n > 0, n } }
 
 fn pick { c: bool, d: bool, mut io: Io } -> i32 {
     let v = if c {
-        if d { io::println{ &io, s = "d" } }
+        if d { io::println{ &io, s = utf8::from_literal{ "d" } } }
         -1
     } else { 0 }
     return v
@@ -24,7 +24,7 @@ fn main { mut io: Io } {
         + 10
     let q = &y
     let p = if y > 0 {
-        if y > 100 { io::println{ &io, s = "big" } }
+        if y > 100 { io::println{ &io, s = utf8::from_literal{ "big" } } }
         &y
     } else { q }
     _ = @fmt(&io, "{} {} {} {}\n", pick{ c = true, d = true, &io }, pick{ c = false, d = true, &io }, y, p.*)

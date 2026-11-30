@@ -40,13 +40,13 @@ fn get { s: []u8 } -> ?u64 {
 }
 
 fn pass { mut io: Io, s: []u8 } -> ! {
-    defer io::println{ &io, s = "defer" }
+    defer io::println{ &io, s = utf8::from_literal{ "defer" } }
     return try act{ s }
 }
 fn handled { mut io: Io, s: []u8 } -> ! {
-    return act{ s } iferr { io::println{ &io, s = "handled" } }
+    return act{ s } iferr { io::println{ &io, s = utf8::from_literal{ "handled" } } }
 }
-fn say { mut io: Io } { io::println{ &io, s = "said" } }
+fn say { mut io: Io } { io::println{ &io, s = utf8::from_literal{ "said" } } }
 fn tell { mut io: Io } { return say{ &io } }
 fn main { mut io: Io } {
     _ = @fmt(&io, "{}\n", pass{ &io, s = "1" } is ok)

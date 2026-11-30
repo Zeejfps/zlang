@@ -1,0 +1,22 @@
+// In an `if` or `match`, a literal branch takes the type of another branch that is a strlit,
+// a []u8 or a cstr, and is a []u8 otherwise (§11, Literals, rule 6).
+
+use std::{Io, c, io}
+
+fn main { mut io: Io } {
+    let k = 1
+    let s: strlit = "s"
+    let a = if k > 0 { s } else { "strlit" }
+    let b: []u8 = "bytes"
+    let d = match k {
+        0 => { "zero" }
+        else => { b }
+    }
+    let p: cstr = "p"
+    let e = if k > 5 { "cstr" } else { p }
+    let f = if k > 5 { "one" } else { "three" }
+    io::println_u64{ &io, n = a.bytes.len + d.len + c::len{ s = e } + f.len }
+}
+
+//# stdout:
+//| 12

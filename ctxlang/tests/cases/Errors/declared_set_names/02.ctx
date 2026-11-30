@@ -1,14 +1,14 @@
 // A type of a set's name comes before an error of the same name (§10).
 
-use std::{Io, io}
+use std::{Io, io, utf8}
 
 error write
 error c
 fn f {} -> write!u64 { return write }
 fn g {} -> error(c)! { return c }
 fn main { mut io: Io } {
-    match f{} { ok => {} write => { io::println{ &io, s = "write" } } }
-    match g{} { ok => {} c => { io::println{ &io, s = "c" } } }
+    match f{} { ok => {} write => { io::println{ &io, s = utf8::from_literal{ "write" } } } }
+    match g{} { ok => {} c => { io::println{ &io, s = utf8::from_literal{ "c" } } } }
 }
 
 //# stdout:

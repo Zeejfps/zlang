@@ -8,7 +8,7 @@
 // For every pair of decks (A for the "player", B for the opponent) it prints how often A wins,
 // the share of sets that tied and the average number of sets and of turns a match takes.
 
-use std::{Args, Fs, Io, Mem, heap, io, slice}
+use std::{Args, Fs, Io, Mem, heap, io, slice, utf8}
 
 const DEFAULT_GAME: []u8 = "F:/Steam/steamapps/common/swkotor"
 
@@ -57,7 +57,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
         return 1
     }
     let bytes = loaded ifnull {
-        io::println{ &io, s = "pazaaksim: pazaakdecks.2da not found" }
+        io::println{ &io, s = utf8::from_literal{ "pazaaksim: pazaakdecks.2da not found" } }
         io::flush{ &io }
         return 1
     }

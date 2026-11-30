@@ -1,0 +1,1 @@
+fn main {} { let s = "\u{}" }  //~ error at 22: \u needs a character's code in braces, 1 to 6 hex digits, as \u{20AC}

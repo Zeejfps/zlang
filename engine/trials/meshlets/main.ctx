@@ -2,7 +2,7 @@
 // meshes with meshopt (64 vertices, 124 triangles, cone weight 0.25), checks them (checks.ctx),
 // simplifies a sphere to half, and prints a line per mesh, then ALL PASS or the failures (exit 1).
 
-use std::{Clock, Io, Mem, alloc, clock, heap, io, math as libm}
+use std::{Clock, Io, Mem, alloc, clock, heap, io, math as libm, utf8}
 
 struct TrialMesh { name: []u8, mesh: render::MeshBuffers }
 
@@ -71,7 +71,7 @@ fn main { mut io: Io, mut mem: Mem, mut clock: Clock } -> !i32 {
         _ = @fmt(&io, "{} FAILED\n", failures)
         return 1
     }
-    io::println{ &io, s = "ALL PASS" }
+    io::println{ &io, s = utf8::from_literal{ "ALL PASS" } }
     return 0
 }
 

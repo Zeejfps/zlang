@@ -48,7 +48,7 @@ fn main { mut io: Io } {
     encode{ &io, text = "a b&c=d/e?f#g" }
     encode{ &io, text = "%" }
     encode{ &io, text = "\x00\x7f\xff" }
-    encode{ &io, text = "\xe2\x82\xac" }
+    encode{ &io, text = "€" }
     encode{ &io, text = "" }
 
     port{ &io, scheme = "http" }

@@ -1,0 +1,20 @@
+// No declaration takes the name of a type the compiler declares, of any path kind and at any
+// depth (§10, Name lookup, rule 8): each is one error at its name, and named nowhere.
+
+namespace cstr {}  //~ error at 11: namespace cstr: cstr is the compiler's type, so a declaration can't take its name; rename it
+namespace app {
+    struct u8 { x: i32 }  //~ error at 12: struct u8: u8 is the compiler's type, so a declaration can't take its name; rename it
+    namespace deeper {
+        union i32 { a, b }  //~ error at 15: union i32: i32 is the compiler's type, so a declaration can't take its name; rename it
+    }
+}
+enum bool: u8 { no, yes }  //~ error at 6: enum bool: bool is the compiler's type, so a declaration can't take its name; rename it
+type strlit = []u8  //~ error at 6: type strlit: strlit is the compiler's type, so a declaration can't take its name; rename it
+capability usize  //~ error at 12: capability usize: usize is the compiler's type, so a declaration can't take its name; rename it
+error f64  //~ error at 7: error f64: f64 is the compiler's type, so a declaration can't take its name; rename it
+extern union u16 { a: i32, b: f32 }  //~ error at 14: extern union u16: u16 is the compiler's type, so a declaration can't take its name; rename it
+namespace other { struct error {} }  //~ error at 26: struct error: error is the compiler's type, so a declaration can't take its name; rename it
+fn main {} {}
+
+// A generic parameter's name is checked once the declarations are named, after them.
+struct Box(u64) { v: u64 }  //~ error at 12: generic parameter u64: u64 is the compiler's type, so a declaration can't take its name; rename it

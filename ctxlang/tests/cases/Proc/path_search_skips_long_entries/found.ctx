@@ -1,6 +1,6 @@
-use std::{Io, io}
+use std::{Io, io, utf8}
 
 // The program that main.ctx starts by its name, found through PATH.
 fn main { mut io: Io } {
-    io::println{ &io, s = "found" }
+    io::println{ &io, s = utf8::from_literal{ "found" } }
 }

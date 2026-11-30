@@ -1,6 +1,6 @@
-use std::{Args, Io, io}
+use std::{Args, Io, io, utf8}
 
 fn main { mut io: Io, args: Args } -> i32 {
-    io::println{ &io, s = "ran" }
+    io::println{ &io, s = utf8::from_literal{ "ran" } }
     return @as(i32, args.len)
 }

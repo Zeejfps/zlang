@@ -1,7 +1,7 @@
 // Every path of std's heap: a block allocated, grown, shrunk and freed, at the platform heap's
 // alignment and above it.
 
-use std::{Io, Mem, heap, io, slice}
+use std::{Io, Mem, heap, io, slice, utf8}
 
 fn main { mut io: Io, mut mem: Mem } -> i32 {
     let mut h = heap::new{ &mem }
@@ -12,6 +12,6 @@ fn main { mut io: Io, mut mem: Mem } -> i32 {
         let c = heap::alloc{ heap = &h, mem = b, new = 5, align = aligns[i] } ifnull { return 3 }
         _ = heap::alloc{ heap = &h, mem = c, new = 0, align = aligns[i] }
     }
-    io::println{ &io, s = "ok" }
+    io::println{ &io, s = utf8::from_literal{ "ok" } }
     return 0
 }

@@ -1156,7 +1156,7 @@ namespace eval {
     fn bounds { mut m: M, i: u64, signed: bool, n: u64, pos: ir::Pos } -> ! {
         if i < n { return }
         let mut b = builder{ heap = m.heap }
-        try! utf8::push{ &b, s = "index " }
+        try! utf8::push{ &b, s = utf8::from_literal{ "index " } }
         try! push_index{ &b, i, signed }
         try! @fmt(&b, " out of bounds for length {}", n)
         panic_at{ &m, pos, msg = utf8::view{ b }.bytes }
@@ -1184,9 +1184,9 @@ namespace eval {
         if hi != null { h = try scalar{ &m, x = hi.* } }
         if l > h or h > n {
             let mut b = builder{ heap = m.heap }
-            try! utf8::push{ &b, s = "range " }
+            try! utf8::push{ &b, s = utf8::from_literal{ "range " } }
             try! push_index{ &b, i = l, signed = signed_int{ m, t = lo.ty } }
-            try! utf8::push{ &b, s = ".." }
+            try! utf8::push{ &b, s = utf8::from_literal{ ".." } }
             try! push_index{ &b, i = h, signed = hi != null and signed_int{ m, t = hi.*.ty } }
             try! @fmt(&b, " out of bounds for length {}", n)
             panic_at{ &m, pos, msg = utf8::view{ b }.bytes }
@@ -1644,7 +1644,7 @@ namespace eval {
         if slice::eq_bytes{ a = s, b = "VirtualQuery" } {
             // arena::alloc's on Windows (std/os/windows, `commit`): whether reserved memory is
             // usable yet, which this memory always is (MEMORY_BASIC_INFORMATION's State is
-            // MEM_COMMIT). So a const or a literal conversion may allocate from an arena.
+            // MEM_COMMIT). So a const or a `#comptime` call may allocate from an arena.
             // A run of committed pages from the address's page to past any arena's end.
             let address = try arg_bits{ &m, f, base, name = "address" }
             let info = try arg_bits{ &m, f, base, name = "info" }
@@ -2429,9 +2429,9 @@ namespace eval {
     // The runtime's name for a type in @as's message: usize is usize.
     fn prim_name { p: ir::Prim } -> utf8::String {
         return match p {
-            i8 => { "i8" } i16 => { "i16" } i32 => { "i32" } i64 => { "i64" }
-            u8 => { "u8" } u16 => { "u16" } u32 => { "u32" } u64 => { "u64" } usize => { "usize" }
-            f32 => { "f32" } f64 => { "f64" } bool => { "bool" }
+            i8 => { utf8::from_literal{ "i8" } } i16 => { utf8::from_literal{ "i16" } } i32 => { utf8::from_literal{ "i32" } } i64 => { utf8::from_literal{ "i64" } }
+            u8 => { utf8::from_literal{ "u8" } } u16 => { utf8::from_literal{ "u16" } } u32 => { utf8::from_literal{ "u32" } } u64 => { utf8::from_literal{ "u64" } } usize => { utf8::from_literal{ "usize" } }
+            f32 => { utf8::from_literal{ "f32" } } f64 => { utf8::from_literal{ "f64" } } bool => { utf8::from_literal{ "bool" } }
         }
     }
 

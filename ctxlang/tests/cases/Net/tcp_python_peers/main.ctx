@@ -59,7 +59,7 @@ fn client_of_python { mut io: Io, mut net: Net, mut proc: Proc, peer: []u8 } -> 
 // A ctxlang server for Python's client, which sends, finishes sending, and prints what comes
 // back.
 fn server_for_python { mut io: Io, mut net: Net, mut proc: Proc, peer: []u8 } -> i32 {
-    let listener = net::listen{ &net, address = "127.0.0.1:0", backlog = 0 } iferr { return 10 }
+    let listener = net::listen{ &net, address = net::from_literal{ "127.0.0.1:0" }, backlog = 0 } iferr { return 10 }
     defer net::close_listener{ &net, listener }
     let at = net::listener_address{ &net, listener } iferr { return 10 }
     let mut mem: [64]u8

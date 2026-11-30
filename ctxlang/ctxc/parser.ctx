@@ -92,16 +92,16 @@ namespace parser {
             } else if next_is{ p, k = tok::Kind::rbrace } {
                 break
             } else if next_is{ p, k = tok::Kind::eof } {
-                fail{ &p, msg = "expected '}' to close namespace" }
+                fail{ &p, msg = utf8::from_literal{ "expected '}' to close namespace" } }
                 break
             }
             let start = p.i
             let used = next_is{ p, k = tok::Kind::kw_use }
             if used {
                 if not top {
-                    slip{ &p, span = p.toks[p.i].span, msg = "a `use` goes at the top of its file, outside every namespace: it gives the whole file its names" }
+                    slip{ &p, span = p.toks[p.i].span, msg = utf8::from_literal{ "a `use` goes at the top of its file, outside every namespace: it gives the whole file its names" } }
                 } else if declared {
-                    slip{ &p, span = p.toks[p.i].span, msg = "a `use` comes first in its file, before any declaration" }
+                    slip{ &p, span = p.toks[p.i].span, msg = utf8::from_literal{ "a `use` comes first in its file, before any declaration" } }
                 }
             }
             let x = decl{ &p }
@@ -133,7 +133,7 @@ namespace parser {
             let tps = if paren_fields { TParams{ names = slice::empty(syntax::Name){}, sets = slice::empty(bool){} } } else { fn_tparams{ &p } }
             if not paren_fields and body_as_context{ p } {
                 let at = p.toks[p.i].span.start
-                fix{ &p, start = at, end = at, text = "{} ", safe = true, msg = "give the function its empty context" }
+                fix{ &p, start = at, end = at, text = "{} ", safe = true, msg = utf8::from_literal{ "give the function its empty context" } }
                 failf{ &p, msg = @fmt("a function's context comes before its body: write `fn {} {{}} {{ ... }}`", utf8::String{ bytes = name.text }) }
             }
             let mut params: []syntax::Param = slice::empty(syntax::Param){}
@@ -142,7 +142,7 @@ namespace parser {
             } else if next_is{ p, k = tok::Kind::arrow } {
                 // `fn f -> T`: a function without fields still has its braces.
                 let t = p.toks[p.i]
-                fix{ &p, start = t.span.start, end = t.span.start, text = "{} ", safe = true, msg = "give the function its empty context" }
+                fix{ &p, start = t.span.start, end = t.span.start, text = "{} ", safe = true, msg = utf8::from_literal{ "give the function its empty context" } }
                 slipf{ &p, span = t.span, msg = @fmt("a function without fields still has its braces in ctxlang: write `fn {} {{}} -> ...`", utf8::String{ bytes = name.text }) }
             } else {
                 params = ctx_fields{ &p, decl = true }
@@ -172,17 +172,17 @@ namespace parser {
             skip{ &p }
             skip{ &p }
             let name = ident{ &p }
-            if next_is{ p, k = tok::Kind::lparen } { fail{ &p, msg = "an extern union cannot have generic parameters" } }
+            if next_is{ p, k = tok::Kind::lparen } { fail{ &p, msg = utf8::from_literal{ "an extern union cannot have generic parameters" } } }
             d = syntax::DeclKind::record{ name, tparams = slice::empty(syntax::Name){}, fields = plain_fields{ &p }, untagged = true }
         } else if k == tok::Kind::kw_extern {
             skip{ &p }
             expect{ &p, k = tok::Kind::kw_fn }
             let name = ident{ &p }
-            if next_is{ p, k = tok::Kind::lparen } { fail{ &p, msg = "an extern fn cannot have generic parameters" } }
+            if next_is{ p, k = tok::Kind::lparen } { fail{ &p, msg = utf8::from_literal{ "an extern fn cannot have generic parameters" } } }
             let params = ctx_fields{ &p, decl = true }
             let ret: ?syntax::TypeExpr = if accept{ &p, k = tok::Kind::arrow } { type_expr{ &p } } else { null }
             let from = contract{ &p, word = "from", after = ret != null }
-            if next_is{ p, k = tok::Kind::lbrace } and not nl{ p } { fail{ &p, msg = "an extern fn has no body: C provides it" } }
+            if next_is{ p, k = tok::Kind::lbrace } and not nl{ p } { fail{ &p, msg = utf8::from_literal{ "an extern fn has no body: C provides it" } } }
             let at = prev_end{ p }
             let body = syntax::Block{ id = new_id{ &p }, span = source::Span{ file = p.file, start = at, end = at }, stmts = slice::empty(syntax::Stmt){} }
             d = syntax::DeclKind::func{ name, tparams = slice::empty(syntax::Name){}, tsets = slice::empty(bool){}, params, ret, from, body, external = true, declared = false }
@@ -199,7 +199,7 @@ namespace parser {
         } else if k == tok::Kind::kw_enum {
             skip{ &p }
             let name = ident{ &p }
-            if next_is{ p, k = tok::Kind::lparen } { fail{ &p, msg = "an enum cannot have generic parameters" } }
+            if next_is{ p, k = tok::Kind::lparen } { fail{ &p, msg = utf8::from_literal{ "an enum cannot have generic parameters" } } }
             let mut base = syntax::TypeExpr{ id = 0, span = name.span, k = syntax::TypeKind::error }
             if next_is{ p, k = tok::Kind::lbrace } {
                 base = enum_without_type{ &p, keyword = p.toks[start], name }
@@ -235,15 +235,15 @@ namespace parser {
         } else if k == tok::Kind::kw_capability {
             skip{ &p }
             let name = ident{ &p }
-            if next_is{ p, k = tok::Kind::lparen } and not nl{ p } { fail{ &p, msg = "a capability cannot have generic parameters" } }
+            if next_is{ p, k = tok::Kind::lparen } and not nl{ p } { fail{ &p, msg = utf8::from_literal{ "a capability cannot have generic parameters" } } }
             let mut fields: ?[]syntax::Field = null
             let mut includes = list::new(syntax::Include){ realloc = arena::alloc, heap = p.heap }
             if next_is{ p, k = tok::Kind::lbrace } and not nl{ p } {
                 let open = p.i
                 let fs = cap_fields{ &p, includes = &includes }
                 if fs.len == 0 and includes.len == 0 and not p.bad {
-                    if open > 0 and p.i == open + 2 { fix{ &p, start = p.toks[open - 1].span.end, end = p.toks[p.i - 1].span.end, text = "", safe = true, msg = "write it without braces" } }
-                    fail_at{ &p, msg = "a capability without fields has no braces: write `capability Name`", t = p.toks[open] }
+                    if open > 0 and p.i == open + 2 { fix{ &p, start = p.toks[open - 1].span.end, end = p.toks[p.i - 1].span.end, text = "", safe = true, msg = utf8::from_literal{ "write it without braces" } } }
+                    fail_at{ &p, msg = utf8::from_literal{ "a capability without fields has no braces: write `capability Name`" }, t = p.toks[open] }
                 }
                 fields = fs
             }
@@ -253,14 +253,14 @@ namespace parser {
             // declaration begins and a name follows it.
             skip{ &p }
             let name = ident{ &p }
-            if next_is{ p, k = tok::Kind::lparen } and not nl{ p } { fail{ &p, msg = "an error cannot have generic parameters" } }
+            if next_is{ p, k = tok::Kind::lparen } and not nl{ p } { fail{ &p, msg = utf8::from_literal{ "an error cannot have generic parameters" } } }
             let fields: ?[]syntax::Field = if next_is{ p, k = tok::Kind::lbrace } and not nl{ p } { plain_fields{ &p } } else { null }
             d = syntax::DeclKind::fault{ name, fields }
         } else if at_expose{ p } {
             // `expose "path"`: `expose` is a keyword only here, in an api.ctx, where a
             // declaration begins and a string follows it (spec §10, Re-exports).
             let t = p.toks[p.i + 1]
-            if not p.api { slip{ &p, span = p.toks[p.i].span, msg = "`expose` is only in a module's api.ctx, where it re-exports a nested module's api" } }
+            if not p.api { slip{ &p, span = p.toks[p.i].span, msg = utf8::from_literal{ "`expose` is only in a module's api.ctx, where it re-exports a nested module's api" } } }
             skip{ &p }
             skip{ &p }
             d = syntax::DeclKind::expose{ path = lexer::str_value{ heap = p.heap, text = text_of{ p, t } }, at = t.span }
@@ -277,10 +277,10 @@ namespace parser {
             // `let x = 0` where declarations go: there is no state at top level (§1, rule 2).
             // It is parsed as the statement it would be, so the next one is reported too.
             let t = p.toks[p.i]
-            slip{ &p, span = t.span, msg = "there is no state at top level in ctxlang: what the program shares is a local of `main`, passed down to what needs it; a value that never changes is `const NAME: T = value`" }
+            slip{ &p, span = t.span, msg = utf8::from_literal{ "there is no state at top level in ctxlang: what the program shares is a local of `main`, passed down to what needs it; a value that never changes is `const NAME: T = value`" } }
             _ = let_stmt{ &p, id, var = k != tok::Kind::kw_let }
         } else {
-            expected{ &p, what = "a declaration" }
+            expected{ &p, what = utf8::from_literal{ "a declaration" } }
         }
         return syntax::Decl{ id, span = span_from{ p, start }, attrs, k = d }
     }
@@ -334,7 +334,7 @@ namespace parser {
         while not p.bad and next_is{ p, k = tok::Kind::colons } {
             skip{ &p }
             if next_is{ p, k = tok::Kind::lbrace } {
-                fail{ &p, msg = "a `use` group holds no group: write each entry's path, `use std::{a::b, a::c}`" }
+                fail{ &p, msg = utf8::from_literal{ "a `use` group holds no group: write each entry's path, `use std::{a::b, a::c}`" } }
                 break
             }
             if next_is{ p, k = tok::Kind::star } {
@@ -369,7 +369,7 @@ namespace parser {
     fn path_text { p: Parser, names: []syntax::Name } -> []u8 {
         let mut b = message{ p }
         for n at i in names {
-            if i > 0 { try! utf8::push{ &b, s = "::" } }
+            if i > 0 { try! utf8::push{ &b, s = utf8::from_literal{ "::" } } }
             try! utf8::push_bytes{ &b, s = n.text }
         }
         return utf8::view{ b }.bytes
@@ -385,7 +385,7 @@ namespace parser {
             let start = p.i
             skip{ &p }
             if not next_is{ p, k = tok::Kind::ident } {
-                expected{ &p, what = "a struct name after '#'" }
+                expected{ &p, what = utf8::from_literal{ "a struct name after '#'" } }
                 break
             }
             let e = postfix{ &p }
@@ -405,11 +405,11 @@ namespace parser {
                 else => {}
             }
             if not ok {
-                fail_at{ &p, msg = "an attribute is a struct name or a struct literal", t = p.toks[start + 1] }
+                fail_at{ &p, msg = utf8::from_literal{ "an attribute is a struct name or a struct literal" }, t = p.toks[start + 1] }
                 break
             }
             if not nl{ p } {
-                fail{ &p, msg = if field { "an attribute goes on its own line, before a field" } else { "an attribute goes on its own line, before a declaration" } }
+                fail{ &p, msg = if field { utf8::from_literal{ "an attribute goes on its own line, before a field" } } else { utf8::from_literal{ "an attribute goes on its own line, before a declaration" } } }
                 break
             }
             try! list::push{ list = &xs, item = syntax::Attr{ span = span_from{ p, start }, value } }
@@ -417,9 +417,9 @@ namespace parser {
         if xs.len > 0 and not p.bad {
             let k = kind{ p, ahead = 0 }
             if field {
-                if k != tok::Kind::ident and k != tok::Kind::kw_extern and k != tok::Kind::kw_mut { expected{ &p, what = "a field after an attribute" } }
+                if k != tok::Kind::ident and k != tok::Kind::kw_extern and k != tok::Kind::kw_mut { expected{ &p, what = utf8::from_literal{ "a field after an attribute" } } }
             } else if not is_decl_start{ k } and not at_error_decl{ p } {
-                expected{ &p, what = "a declaration after an attribute" }
+                expected{ &p, what = utf8::from_literal{ "a declaration after an attribute" } }
             }
         }
         return list::items{ list = xs }
@@ -437,7 +437,7 @@ namespace parser {
         if hides {
             slipf{ &p, span = t.span, msg = @fmt("`{}` isn't ctxlang: a name is visible everywhere unless a module hides it; a folder with an api.ctx is a module, and what its api.ctx doesn't declare is hidden outside it", word) }
         } else {
-            fix{ &p, start = t.span.start, end = p.toks[p.i + 1].span.start, text = "", safe = true, msg = "remove it" }
+            fix{ &p, start = t.span.start, end = p.toks[p.i + 1].span.start, text = "", safe = true, msg = utf8::from_literal{ "remove it" } }
             slipf{ &p, span = t.span, msg = @fmt("`{}` isn't ctxlang: a name is visible everywhere unless a module hides it, and a module's api.ctx declares what code outside the module may name", word) }
         }
         skip{ &p }
@@ -496,7 +496,7 @@ namespace parser {
                     if slice::eq_bytes{ a = kind.text, b = "error" } {
                         set = true
                     } else if kind.text.len > 0 {
-                        fail{ &p, msg = "a generic parameter's kind is `error`, an error set: `E: error`" }
+                        fail{ &p, msg = utf8::from_literal{ "a generic parameter's kind is `error`, an error set: `E: error`" } }
                     }
                 }
                 try! list::push{ list = &sets, item = set }
@@ -533,7 +533,7 @@ namespace parser {
         try! @fmt(&first, "{}{}", if gap { " " } else { "" }, utf8::String{ bytes = brace })
         two[0] = diag::Edit{ span = p.toks[open].span, text = utf8::view{ b = first }.bytes }
         two[1] = diag::Edit{ span = p.toks[close].span, text = if empty { "}" } else { " }" } }
-        diag::fix{ diags = p.diags, safe = true, msg = "write braces", edits = two }
+        diag::fix{ diags = p.diags, safe = true, msg = utf8::from_literal{ "write braces" }, edits = two }
         let n = utf8::String{ bytes = name.text }
         let span = tokens_span{ p, a = open, b = close }
         if empty {
@@ -565,7 +565,7 @@ namespace parser {
         // `-> T from a, b {`: a list as other languages write one.
         if next_is{ p, k = tok::Kind::comma } and kind{ p, ahead = 1 } == tok::Kind::ident and kind{ p, ahead = 2 } == tok::Kind::lbrace and slice::eq_bytes{ a = word, b = "from" } {
             let t = p.toks[p.i]
-            fix{ &p, start = t.span.start, end = t.span.end, text = " and", safe = true, msg = "join the names with `and`" }
+            fix{ &p, start = t.span.start, end = t.span.end, text = " and", safe = true, msg = utf8::from_literal{ "join the names with `and`" } }
             slipf{ &p, span = t.span, msg = @fmt("the fields after `{}` are joined with `and`: `{} a and b`", utf8::String{ bytes = word }, utf8::String{ bytes = word }) }
             skip{ &p }
             try! list::push{ list = &xs, item = ident{ &p } }
@@ -594,8 +594,8 @@ namespace parser {
     // with `u8`.
     fn enum_without_type { mut p: Parser, keyword: tok::Token, name: syntax::Name } -> syntax::TypeExpr {
         let open = p.toks[p.i]
-        fix{ &p, start = name.span.end, end = name.span.end, text = ": u8", safe = false, msg = "an enum of u8" }
-        fix{ &p, start = keyword.span.start, end = keyword.span.end, text = "union", safe = false, msg = "a union whose variants have no payload" }
+        fix{ &p, start = name.span.end, end = name.span.end, text = ": u8", safe = false, msg = utf8::from_literal{ "an enum of u8" } }
+        fix{ &p, start = keyword.span.start, end = keyword.span.end, text = "union", safe = false, msg = utf8::from_literal{ "a union whose variants have no payload" } }
         let n = utf8::String{ bytes = name.text }
         slipf{ &p, span = open.span, msg = @fmt("an enum is an integer type, and names which: write `enum {}: u8 {{ ... }}`; a set whose values don't matter is a union, `union {} {{ ... }}`", n, n) }
         let u8 = made_name{ &p, at = name.span, text = "u8" }
@@ -618,7 +618,7 @@ namespace parser {
             if decl {
                 attrs = attributes{ &p, field = true }
             } else if next_is{ p, k = tok::Kind::hash } {
-                fail{ &p, msg = "a function type's fields can't have attributes: only a declaration's fields can" }
+                fail{ &p, msg = utf8::from_literal{ "a function type's fields can't have attributes: only a declaration's fields can" } }
             }
             let start = p.i
             let mutable = accept{ &p, k = tok::Kind::kw_mut }
@@ -644,7 +644,7 @@ namespace parser {
         if p.toks[at].kind != tok::Kind::ident or p.toks[at + 1].kind != tok::Kind::colon { return false }
         let mut b = message{ p }
         try! @fmt(&b, "expected ',' before the next field, `{}`: fields are separated by commas, on one line or on several", utf8::String{ bytes = text_of{ p, t = p.toks[at] } })
-        fix{ &p, start = prev_end{ p }, end = prev_end{ p }, text = ",", safe = true, msg = "add the comma" }
+        fix{ &p, start = prev_end{ p }, end = prev_end{ p }, text = ",", safe = true, msg = utf8::from_literal{ "add the comma" } }
         diag::error{ diags = p.diags, span = p.toks[p.i].span, msg = utf8::view{ b } }
         return true
     }
@@ -792,7 +792,7 @@ namespace parser {
         } else if k == tok::Kind::error {
             skip{ &p }
         } else {
-            expected{ &p, what = "a type" }
+            expected{ &p, what = utf8::from_literal{ "a type" } }
         }
         return syntax::TypeExpr{ id, span = span_from{ p, start }, k = t }
     }
@@ -860,7 +860,7 @@ namespace parser {
         skip_semis{ &p }
         while not next_is{ p, k = tok::Kind::rbrace } {
             if next_is{ p, k = tok::Kind::eof } {
-                fail{ &p, msg = "expected '}' to close block" }
+                fail{ &p, msg = utf8::from_literal{ "expected '}' to close block" } }
                 break
             }
             let s = p.i
@@ -870,7 +870,7 @@ namespace parser {
             let st = stmt{ &p }
             try! list::push{ list = &xs, item = st }
             if not p.bad and not (nl{ p } or next_is{ p, k = tok::Kind::semi } or next_is{ p, k = tok::Kind::rbrace }) {
-                expected{ &p, what = "a newline or ';' after statement" }
+                expected{ &p, what = utf8::from_literal{ "a newline or ';' after statement" } }
             }
             // The braces before this line don't hold statements, or the line isn't one: the
             // condition was meant to go on here. Or both parse, but the braces could be a
@@ -911,13 +911,13 @@ namespace parser {
             return let_stmt{ &p, id, var = false }
         } else if k == tok::Kind::kw_use {
             // Parsed and dropped: the error says where it goes (spec §10, `use`, rule 3).
-            slip{ &p, span = t.span, msg = "a `use` goes at the top of its file, not inside a fn: it gives the whole file its names" }
+            slip{ &p, span = t.span, msg = utf8::from_literal{ "a `use` goes at the top of its file, not inside a fn: it gives the whole file its names" } }
             _ = use_decl{ &p }
         } else if k == tok::Kind::ident and is_word{ p, word = "var" } and kind{ p, ahead = 1 } == tok::Kind::ident and not p.toks[p.i + 1].nl
                   and (kind{ p, ahead = 2 } == tok::Kind::assign or kind{ p, ahead = 2 } == tok::Kind::colon) {
             // `var x = e`: `let mut x = e`.
-            fix_span{ &p, span = t.span, text = "let mut", safe = true, msg = "write `let mut`" }
-            slip{ &p, span = t.span, msg = "a local that changes is `let mut` in ctxlang: write `let mut x = 0`, not `var`" }
+            fix_span{ &p, span = t.span, text = "let mut", safe = true, msg = utf8::from_literal{ "write `let mut`" } }
+            slip{ &p, span = t.span, msg = utf8::from_literal{ "a local that changes is `let mut` in ctxlang: write `let mut x = 0`, not `var`" } }
             return let_stmt{ &p, id, var = true }
         } else if k == tok::Kind::ident and is_word{ p, word = "loop" } and kind{ p, ahead = 1 } == tok::Kind::lbrace and not p.toks[p.i + 1].nl {
             s = loop_stmt{ &p, label = null }
@@ -947,11 +947,11 @@ namespace parser {
                 // Any statement that can run later by itself (§11, Defer, rule 1).
                 let inner = stmt{ &p }
                 if inner.k is local | let_else {
-                    fail_at{ &p, msg = "`defer let` declares a local that nothing could use: put the `let` and what uses it in a block, `defer { ... }`", t }
+                    fail_at{ &p, msg = utf8::from_literal{ "`defer let` declares a local that nothing could use: put the `let` and what uses it in a block, `defer { ... }`" }, t }
                 } else if inner.k is ret | brk | cont {
-                    fail_at{ &p, msg = "a deferred body can't leave: `defer` takes a call, an assignment, `_ = e`, an `if`, a `match`, a loop or a block", t }
+                    fail_at{ &p, msg = utf8::from_literal{ "a deferred body can't leave: `defer` takes a call, an assignment, `_ = e`, an `if`, a `match`, a loop or a block" }, t }
                 } else if not (inner.k is eval | discard | assign | cond | choose | loop | each) {
-                    fail_at{ &p, msg = "`defer` takes a call, an assignment, `_ = e`, an `if`, a `match`, a loop or a block", t }
+                    fail_at{ &p, msg = utf8::from_literal{ "`defer` takes a call, an assignment, `_ = e`, an `if`, a `match`, a loop or a block" }, t }
                 }
                 s = syntax::StmtKind::deferred{ body = one{ &p, s = inner } }
             }
@@ -975,7 +975,7 @@ namespace parser {
             } else if next_is{ p, k = tok::Kind::kw_for } {
                 s = for_stmt{ &p, label }
             } else {
-                expected_msg{ &p, msg = "only a `while` or a `for` can be labeled, found " }
+                expected_msg{ &p, msg = utf8::from_literal{ "only a `while` or a `for` can be labeled, found " } }
             }
         } else {
             let e = expr{ &p }
@@ -1024,7 +1024,7 @@ namespace parser {
         }
         let name = ident{ &p }
         if slice::eq_bytes{ a = name.text, b = "_" } {
-            fail_at{ &p, msg = "`_` is not a name: `_ = e` discards a value without declaring anything", t }
+            fail_at{ &p, msg = utf8::from_literal{ "`_` is not a name: `_ = e` discards a value without declaring anything" }, t }
         }
         if not mutable and next_is{ p, k = tok::Kind::lbrace } {
             let bs = binder_list{ &p }
@@ -1046,7 +1046,7 @@ namespace parser {
     fn let_else { mut p: Parser, id: u32, start: usize, variant: syntax::Name, binders: []syntax::Binder } -> syntax::Stmt {
         expect{ &p, k = tok::Kind::assign }
         let init = expr{ &p }
-        if not next_is{ p, k = tok::Kind::kw_else } { fail{ &p, msg = "a `let` with a pattern needs an `else`" } }
+        if not next_is{ p, k = tok::Kind::kw_else } { fail{ &p, msg = utf8::from_literal{ "a `let` with a pattern needs an `else`" } } }
         return let_else_tail{ &p, id, start, variant, binders, init }
     }
 
@@ -1068,8 +1068,8 @@ namespace parser {
     // `loop { ... }`: `while true { ... }`.
     fn loop_stmt { mut p: Parser, label: ?syntax::Name } -> syntax::StmtKind {
         let t = take{ &p }
-        fix_span{ &p, span = t.span, text = "while true", safe = true, msg = "write `while true`" }
-        slip{ &p, span = t.span, msg = "a loop without a condition is `while true` in ctxlang: write `while true { ... }`, not `loop`" }
+        fix_span{ &p, span = t.span, text = "while true", safe = true, msg = utf8::from_literal{ "write `while true`" } }
+        slip{ &p, span = t.span, msg = utf8::from_literal{ "a loop without a condition is `while true` in ctxlang: write `while true { ... }`, not `loop`" } }
         let c = made_expr{ &p, span = t.span, k = syntax::ExprKind::boolean{ value = true } }
         return syntax::StmtKind::loop{ label, c, body = block{ &p } }
     }
@@ -1090,7 +1090,7 @@ namespace parser {
             try! @fmt(&b, "= {} {} {}", utf8::String{ bytes = raw{ p, span = place.span } }, opt, utf8::String{ bytes = raw{ p, span = value.span } })
         }
         let span = source::Span{ file = p.file, start = op.span.start, end = value.span.end }
-        fix_span{ &p, span, text = utf8::view{ b }.bytes, safe = true, msg = "write the assignment" }
+        fix_span{ &p, span, text = utf8::view{ b }.bytes, safe = true, msg = utf8::from_literal{ "write the assignment" } }
         let both = source::Span{ file = p.file, start = op.span.start, end = eq.span.end }
         slipf{ &p, span = both, msg = @fmt("there is no `{}=` in ctxlang: write `x = x {} n`", opt, opt) }
         return syntax::StmtKind::assign{ place, value }
@@ -1106,7 +1106,7 @@ namespace parser {
         let mut b = message{ p }
         let before = if span.start > 0 and is_space{ c = p.text[span.start - 1] } { "" } else { " " }
         try! @fmt(&b, "{}= {} {} 1", before, utf8::String{ bytes = raw{ p, span = place.span } }, opt)
-        fix_span{ &p, span, text = utf8::view{ b }.bytes, safe = true, msg = "write the assignment" }
+        fix_span{ &p, span, text = utf8::view{ b }.bytes, safe = true, msg = utf8::from_literal{ "write the assignment" } }
         slipf{ &p, span, msg = @fmt("there is no `{}{}` in ctxlang: write `x = x {} 1`", opt, opt, opt) }
         let value = made_expr{ &p, span, k = syntax::ExprKind::int{ negative = false, value = 1 } }
         return syntax::StmtKind::assign{ place, value }
@@ -1135,9 +1135,9 @@ namespace parser {
                 let second = p.toks[p.i + 1]
                 let mut b = message{ p }
                 try! @fmt(&b, "{} at {}", utf8::String{ bytes = text_of{ p, t = second } }, utf8::String{ bytes = item.text })
-                fix{ &p, start = item.span.start, end = second.span.end, text = utf8::view{ b }.bytes, safe = false, msg = "take the first name for the index" }
+                fix{ &p, start = item.span.start, end = second.span.end, text = utf8::view{ b }.bytes, safe = false, msg = utf8::from_literal{ "take the first name for the index" } }
             }
-            fail{ &p, msg = "a `for` names one element: write `for x at i in xs` for each element `x` and its index `i`" }
+            fail{ &p, msg = utf8::from_literal{ "a `for` names one element: write `for x at i in xs` for each element `x` and its index `i`" } }
         }
         let word = p.toks[p.i]
         if is_word{ p, word = "at" } and kind{ p, ahead = 1 } == tok::Kind::ident {
@@ -1147,7 +1147,7 @@ namespace parser {
         if is_word{ p, word = "in" } {
             skip{ &p }
         } else {
-            expected_msg{ &p, msg = "expected `in` after a `for`'s name, as in `for x in xs` or `for i in 0..n`, found " }
+            expected_msg{ &p, msg = utf8::from_literal{ "expected `in` after a `for`'s name, as in `for x in xs` or `for i in 0..n`, found " } }
         }
         if is_word{ p, word = "range" } and kind{ p, ahead = 1 } == tok::Kind::lparen {
             // `range(n)` and `range(lo, hi)` of a name or a number each: `0..n` and `lo..hi`.
@@ -1156,13 +1156,13 @@ namespace parser {
             if simple and kind{ p, ahead = 3 } == tok::Kind::rparen {
                 let mut b = message{ p }
                 try! @fmt(&b, "0..{}", utf8::String{ bytes = text_of{ p, t = p.toks[p.i + 2] } })
-                fix{ &p, start = p.toks[p.i].span.start, end = p.toks[p.i + 3].span.end, text = utf8::view{ b }.bytes, safe = true, msg = "write the range" }
+                fix{ &p, start = p.toks[p.i].span.start, end = p.toks[p.i + 3].span.end, text = utf8::view{ b }.bytes, safe = true, msg = utf8::from_literal{ "write the range" } }
             } else if simple and kind{ p, ahead = 3 } == tok::Kind::comma and (kind{ p, ahead = 4 } == tok::Kind::ident or kind{ p, ahead = 4 } == tok::Kind::int) and kind{ p, ahead = 5 } == tok::Kind::rparen {
                 let mut b = message{ p }
                 try! @fmt(&b, "{}..{}", utf8::String{ bytes = text_of{ p, t = p.toks[p.i + 2] } }, utf8::String{ bytes = text_of{ p, t = p.toks[p.i + 4] } })
-                fix{ &p, start = p.toks[p.i].span.start, end = p.toks[p.i + 5].span.end, text = utf8::view{ b }.bytes, safe = true, msg = "write the range" }
+                fix{ &p, start = p.toks[p.i].span.start, end = p.toks[p.i + 5].span.end, text = utf8::view{ b }.bytes, safe = true, msg = utf8::from_literal{ "write the range" } }
             }
-            fail{ &p, msg = "a `for` counts over a range written `lo..hi`: write `for i in 0..n`" }
+            fail{ &p, msg = utf8::from_literal{ "a `for` counts over a range written `lo..hi`: write `for i in 0..n`" } }
         }
         let first = cond_expr{ &p }
         let mut hi: ?syntax::Expr = null
@@ -1177,13 +1177,13 @@ namespace parser {
                     let two = try! alloc::make(diag::Edit, arena::Arena){ realloc = arena::alloc, heap = p.heap, count = 2 }
                     two[0] = diag::Edit{ span = eq.span, text = "" }
                     two[1] = diag::Edit{ span = source::Span{ file = p.file, start = top.span.end, end = top.span.end }, text = " + 1" }
-                    diag::fix{ diags = p.diags, safe = true, msg = "write the range up to one past it", edits = two }
+                    diag::fix{ diags = p.diags, safe = true, msg = utf8::from_literal{ "write the range up to one past it" }, edits = two }
                 }
-                fail{ &p, msg = "a `for`'s range is `lo..hi`, which leaves `hi` out: to include it, write `lo..hi + 1`" }
+                fail{ &p, msg = utf8::from_literal{ "a `for`'s range is `lo..hi`, which leaves `hi` out: to include it, write `lo..hi + 1`" } }
             }
-            if by_ref { fix{ &p, start = amp.span.start, end = amp.span.end, text = "", safe = true, msg = "write the name without the `&`" } }
-            if by_ref { fail_at{ &p, msg = "a range's numbers aren't places: write `for i in lo..hi`, without the `&`", t = amp } }
-            if index != null { fail_at{ &p, msg = "a range's number is its own index: write `for i in lo..hi`, without the `at`", t = word } }
+            if by_ref { fix{ &p, start = amp.span.start, end = amp.span.end, text = "", safe = true, msg = utf8::from_literal{ "write the name without the `&`" } } }
+            if by_ref { fail_at{ &p, msg = utf8::from_literal{ "a range's numbers aren't places: write `for i in lo..hi`, without the `&`" }, t = amp } }
+            if index != null { fail_at{ &p, msg = utf8::from_literal{ "a range's number is its own index: write `for i in lo..hi`, without the `at`" }, t = word } }
             hi = cond_expr{ &p }
         } else {
             if not (first.k is array | repeat) {
@@ -1251,7 +1251,7 @@ namespace parser {
     fn range_end { mut p: Parser } -> ?*syntax::Expr {
         if not next_is{ p, k = tok::Kind::dots } { return null }
         if kind{ p, ahead = 1 } != tok::Kind::assign {
-            fail{ &p, msg = "a range pattern is `lo..=hi`, which includes hi" }
+            fail{ &p, msg = utf8::from_literal{ "a range pattern is `lo..=hi`, which includes hi" } }
             return null
         }
         skip{ &p }
@@ -1511,7 +1511,7 @@ namespace parser {
                 els = else_if_stmt{ &p }
             }
         } else if value {
-            fail_at{ &p, msg = "an `if` expression needs an `else`", t }
+            fail_at{ &p, msg = utf8::from_literal{ "an `if` expression needs an `else`" }, t }
         }
         let null_span = span_from{ p, start = else_at }
         let mut nulls = list::new(syntax::Pattern){ realloc = arena::alloc, heap = p.heap }
@@ -1532,7 +1532,7 @@ namespace parser {
         let t = take{ &p }
         let c = box{ &p, value = cond_expr{ &p } }
         let then = block{ &p }
-        if not accept{ &p, k = tok::Kind::kw_else } { fail_at{ &p, msg = "an `if` expression needs an `else`", t } }
+        if not accept{ &p, k = tok::Kind::kw_else } { fail_at{ &p, msg = utf8::from_literal{ "an `if` expression needs an `else`" }, t } }
         let els = if next_is{ p, k = tok::Kind::kw_if } { else_if{ &p } } else { block{ &p } }
         let k = syntax::ExprKind::ifx{ x = syntax::If{ c, then, els } }
         return syntax::Expr{ id, span = span_from{ p, start }, at = start_of{ p, start }, k }
@@ -1566,7 +1566,7 @@ namespace parser {
             // An arm without braces ends as a statement does, or at a `,` or the match's `}`.
             if not accept{ &p, k = tok::Kind::comma } and not braces and not p.bad
                and not (nl{ p } or next_is{ p, k = tok::Kind::semi } or next_is{ p, k = tok::Kind::rbrace }) {
-                expected{ &p, what = "',' or a newline after a match arm" }
+                expected{ &p, what = utf8::from_literal{ "',' or a newline after a match arm" } }
             }
             if p.bad {
                 sync{ &p, start, in_block = true, top = false }
@@ -1588,7 +1588,7 @@ namespace parser {
         let s = stmt{ &p }
         p.arm_end = outer
         if s.k is local | let_else | deferred {
-            fail_at{ &p, msg = "a match arm without braces is an expression or one statement, and not a `let` or a `defer`, which need a block: write `=> { ... }`", t }
+            fail_at{ &p, msg = utf8::from_literal{ "a match arm without braces is an expression or one statement, and not a `let` or a `defer`, which need a block: write `=> { ... }`" }, t }
         }
         return one{ &p, s }
     }
@@ -1647,8 +1647,8 @@ namespace parser {
         let span = source::Span{ file = p.file, start = c.span.start, end = b.span.end }
         let mut t = message{ p }
         try! @fmt(&t, "if {} {{ {} }} else {{ {} }}", utf8::String{ bytes = raw{ p, span = c.span } }, utf8::String{ bytes = raw{ p, span = a.span } }, utf8::String{ bytes = raw{ p, span = b.span } })
-        fix_span{ &p, span, text = utf8::view{ b = t }.bytes, safe = true, msg = "write an `if`" }
-        slip{ &p, span = q.span, msg = "there is no `? :` in ctxlang, since `if` has a value: write `if c { a } else { b }`" }
+        fix_span{ &p, span, text = utf8::view{ b = t }.bytes, safe = true, msg = utf8::from_literal{ "write an `if`" } }
+        slip{ &p, span = q.span, msg = utf8::from_literal{ "there is no `? :` in ctxlang, since `if` has a value: write `if c { a } else { b }`" } }
         return expr_from{ &p, start, k = syntax::ExprKind::error }
     }
 
@@ -1670,7 +1670,7 @@ namespace parser {
         expect{ &p, k = tok::Kind::rparen }
         let x = prefix{ &p }
         let span = source::Span{ file = p.file, start = p.toks[first].span.start, end = x.span.end }
-        return as_builtin{ &p, x, ty, at = tokens_span{ p, a = first, b = close }, span, msg = "a conversion is the builtin `@as` in ctxlang: write `@as(T, x)`, not `(T)x`" }
+        return as_builtin{ &p, x, ty, at = tokens_span{ p, a = first, b = close }, span, msg = utf8::from_literal{ "a conversion is the builtin `@as` in ctxlang: write `@as(T, x)`, not `(T)x`" } }
     }
 
     // At `(` after a name, where what is in the parentheses isn't types: a call written with
@@ -1748,7 +1748,7 @@ namespace parser {
             return e
         }
         p.hand.bare = false
-        if is_cmp{ k = kind{ p, ahead = 0 } } or at_is{ p } { fail{ &p, msg = "comparisons do not chain" } }
+        if is_cmp{ k = kind{ p, ahead = 0 } } or at_is{ p } { fail{ &p, msg = utf8::from_literal{ "comparisons do not chain" } } }
         return e
     }
 
@@ -1950,8 +1950,8 @@ namespace parser {
             try! @fmt(&b, "(")
             put_source{ p, &b, lo = ha.right_start, hi }
             try! @fmt(&b, ")`")
-            parens{ &p, lo, hi = a.span.end, msg = "put the handler and what it handles in parentheses" }
-            parens{ &p, lo = ha.right_start, hi, msg = "put the handler's right side, to the end, in parentheses" }
+            parens{ &p, lo, hi = a.span.end, msg = utf8::from_literal{ "put the handler and what it handles in parentheses" } }
+            parens{ &p, lo = ha.right_start, hi, msg = utf8::from_literal{ "put the handler's right side, to the end, in parentheses" } }
             diag::error{ diags = p.diags, span = ha.last.span, msg = utf8::view{ b } }
         } else if hb.bare {
             // `a op l h r`: `a op (l h r)` or `(a op l) h r`
@@ -1964,8 +1964,8 @@ namespace parser {
             try! @fmt(&b, ")")
             put_source{ p, &b, lo = hb.left_end, hi }
             try! @fmt(&b, "`")
-            parens{ &p, lo = b_start, hi, msg = "put the handler and what it handles in parentheses" }
-            parens{ &p, lo, hi = hb.left_end, msg = "put what is before the handler in parentheses" }
+            parens{ &p, lo = b_start, hi, msg = utf8::from_literal{ "put the handler and what it handles in parentheses" } }
+            parens{ &p, lo, hi = hb.left_end, msg = utf8::from_literal{ "put what is before the handler in parentheses" } }
             diag::error{ diags = p.diags, span = hb.first.span, msg = utf8::view{ b } }
         }
     }
@@ -2088,8 +2088,8 @@ namespace parser {
             // `!b`: `not b`.
             let t = take{ &p }
             let text = if touching{ p, i = start } { "not " } else { "not" }
-            fix_span{ &p, span = t.span, text, safe = true, msg = "write `not`" }
-            slip{ &p, span = t.span, msg = "`!` is the word `not` in ctxlang: write `not b`" }
+            fix_span{ &p, span = t.span, text, safe = true, msg = utf8::from_literal{ "write `not`" } }
+            slip{ &p, span = t.span, msg = utf8::from_literal{ "`!` is the word `not` in ctxlang: write `not b`" } }
             let e = box{ &p, value = prefix{ &p } }
             return expr_from{ &p, start, k = syntax::ExprKind::lnot{ e } }
         }
@@ -2104,8 +2104,8 @@ namespace parser {
             } else {
                 try! @fmt(&b, "({}).*", utf8::String{ bytes = raw{ p, span = x.span } })
             }
-            fix_span{ &p, span, text = utf8::view{ b }.bytes, safe = true, msg = "write `.*` after it" }
-            slip{ &p, span = t.span, msg = "the value a pointer points to is written after it in ctxlang: write `p.*`, not `*p`" }
+            fix_span{ &p, span, text = utf8::view{ b }.bytes, safe = true, msg = utf8::from_literal{ "write `.*` after it" } }
+            slip{ &p, span = t.span, msg = utf8::from_literal{ "the value a pointer points to is written after it in ctxlang: write `p.*`, not `*p`" } }
             let base = box{ &p, value = x }
             return expr_from{ &p, start, k = syntax::ExprKind::deref{ base } }
         }
@@ -2171,8 +2171,8 @@ namespace parser {
             } else if k == tok::Kind::arrow and not t.nl and kind{ p, ahead = 1 } == tok::Kind::ident {
                 // `p->x`: `p.x`, which reaches a field through a pointer as on a value.
                 skip{ &p }
-                fix_span{ &p, span = t.span, text = ".", safe = true, msg = "write `.`" }
-                slip{ &p, span = t.span, msg = "a field through a pointer is `p.x` in ctxlang, as on a value: write `.`, not `->`" }
+                fix_span{ &p, span = t.span, text = ".", safe = true, msg = utf8::from_literal{ "write `.`" } }
+                slip{ &p, span = t.span, msg = utf8::from_literal{ "a field through a pointer is `p.x` in ctxlang, as on a value: write `.`, not `->`" } }
                 let base = box{ &p, value = e }
                 let name = ident{ &p }
                 e = at_op{ &p, start, op = t, k = syntax::ExprKind::field{ base, name } }
@@ -2181,7 +2181,7 @@ namespace parser {
                 skip{ &p }
                 let ty = type_expr{ &p }
                 let span = source::Span{ file = p.file, start = e.span.start, end = ty.span.end }
-                e = as_builtin{ &p, x = e, ty, at = t.span, span, msg = "a conversion is the builtin `@as` in ctxlang: write `@as(T, x)`, not `x as T`" }
+                e = as_builtin{ &p, x = e, ty, at = t.span, span, msg = utf8::from_literal{ "a conversion is the builtin `@as` in ctxlang: write `@as(T, x)`, not `x as T`" } }
             } else if k == tok::Kind::lbracket and not t.nl {
                 skip{ &p }
                 let base = box{ &p, value = e }
@@ -2227,13 +2227,13 @@ namespace parser {
             close = close + 1
         }
         if p.toks[close].kind != tok::Kind::rparen {
-            fail{ &p, msg = "there are no methods in ctxlang: call a function with the value as one of its fields, as `list::push{ list = &xs, item = 7 }`" }
+            fail{ &p, msg = utf8::from_literal{ "there are no methods in ctxlang: call a function with the value as one of its fields, as `list::push{ list = &xs, item = 7 }`" } }
             return e
         }
         p.i = close + 1
         let parens = tokens_span{ p, a = open, b = close }
         if close == open + 1 and slice::eq_bytes{ a = name.text, b = "len" } {
-            fix_span{ &p, span = parens, text = "", safe = true, msg = "drop the `()`" }
+            fix_span{ &p, span = parens, text = "", safe = true, msg = utf8::from_literal{ "drop the `()`" } }
             slipf{ &p, span = parens, msg = @fmt("`len` is a field, not a method: write `{}.len`, without `()`", utf8::String{ bytes = raw{ p, span = base.span } }) }
             return e
         }
@@ -2284,17 +2284,19 @@ namespace parser {
     fn braced { mut p: Parser, start: usize, callee: syntax::Expr } -> syntax::Expr {
         let t = take{ &p }
         let c = box{ &p, value = callee }
+        // Only a fn, named by a path, takes a bare item (long_pun).
+        let named = callee.k is path
         let mut items = list::new(syntax::Item){ realloc = arena::alloc, heap = p.heap }
         let mut forward = false
         let mut bind = false
         while more{ p, close = tok::Kind::rbrace } {
             let it = p.toks[p.i]
             if forward {
-                fail{ &p, msg = "'..' must be the last item" }
+                fail{ &p, msg = utf8::from_literal{ "'..' must be the last item" } }
                 break
             }
             if bind {
-                fail{ &p, msg = "'_' must be the last item" }
+                fail{ &p, msg = utf8::from_literal{ "'_' must be the last item" } }
                 break
             }
             let s = p.i
@@ -2305,7 +2307,7 @@ namespace parser {
                     // `..e`: a spread
                     let name = syntax::Name{ id = new_id{ &p }, span = source::Span{ file = p.file, start = it.span.start, end = it.span.start }, text = p.text[..0] }
                     let value = expr{ &p }
-                    try! list::push{ list = &items, item = syntax::Item{ span = span_from{ p, start = s }, name, value, pun = false, spread = true } }
+                    try! list::push{ list = &items, item = syntax::Item{ span = span_from{ p, start = s }, name, value, pun = false, spread = true, bare = false } }
                 }
             } else if it.kind == tok::Kind::ident and slice::eq_bytes{ a = text_of{ p, t = it }, b = "_" } {
                 skip{ &p }
@@ -2313,33 +2315,37 @@ namespace parser {
             } else if accept{ &p, k = tok::Kind::amp } {
                 let name = ident{ &p }
                 if not at_item_end{ p } {
-                    try! list::push{ list = &items, item = long_pun{ &p, s, name } }
+                    try! list::push{ list = &items, item = long_pun{ &p, s, name, sole = named and items.len == 0 } }
                 } else {
                     let path = name_path{ &p, name = again{ &p, n = name } }
                     let value = syntax::Expr{
                         id = new_id{ &p }, span = span_from{ p, start = s }, at = it.span.start,
                         k = syntax::ExprKind::addr{ e = box{ &p, value = path } },
                     }
-                    try! list::push{ list = &items, item = syntax::Item{ span = span_from{ p, start = s }, name, value, pun = true, spread = false } }
+                    try! list::push{ list = &items, item = syntax::Item{ span = span_from{ p, start = s }, name, value, pun = true, spread = false, bare = false } }
                 }
+            } else if starts_value{ k = it.kind } and not (tok::is_keyword{ kind = it.kind } and (kind{ p, ahead = 1 } == tok::Kind::assign or kind{ p, ahead = 1 } == tok::Kind::colon)) {
+                // An expression that can't be a name: a literal, an operator's, a builtin's.
+                let none = syntax::Name{ id = new_id{ &p }, span = source::Span{ file = p.file, start = it.span.start, end = it.span.start }, text = p.text[..0] }
+                try! list::push{ list = &items, item = long_pun{ &p, s, name = none, sole = named and items.len == 0 } }
             } else {
                 let name = ident{ &p }
                 if next_is{ p, k = tok::Kind::colon } {
                     // `x: 1`, a field as other languages give one: `x = 1`.
                     let tight = touching{ p, i = p.i - 1 }
                     let colon = take{ &p }
-                    fix_span{ &p, span = colon.span, text = if tight { " =" } else { "=" }, safe = true, msg = "write `=`" }
-                    slip{ &p, span = colon.span, msg = "a field is given with `=` in ctxlang: write `x = 1`, not `x: 1`" }
+                    fix_span{ &p, span = colon.span, text = if tight { " =" } else { "=" }, safe = true, msg = utf8::from_literal{ "write `=`" } }
+                    slip{ &p, span = colon.span, msg = utf8::from_literal{ "a field is given with `=` in ctxlang: write `x = 1`, not `x: 1`" } }
                     let value = expr{ &p }
-                    try! list::push{ list = &items, item = syntax::Item{ span = span_from{ p, start = s }, name, value, pun = false, spread = false } }
+                    try! list::push{ list = &items, item = syntax::Item{ span = span_from{ p, start = s }, name, value, pun = false, spread = false, bare = false } }
                 } else if accept{ &p, k = tok::Kind::assign } {
                     let value = expr{ &p }
-                    try! list::push{ list = &items, item = syntax::Item{ span = span_from{ p, start = s }, name, value, pun = false, spread = false } }
+                    try! list::push{ list = &items, item = syntax::Item{ span = span_from{ p, start = s }, name, value, pun = false, spread = false, bare = false } }
                 } else if not at_item_end{ p } {
-                    try! list::push{ list = &items, item = long_pun{ &p, s, name } }
+                    try! list::push{ list = &items, item = long_pun{ &p, s, name, sole = named and items.len == 0 } }
                 } else {
                     let value = name_path{ &p, name = again{ &p, n = name } }
-                    try! list::push{ list = &items, item = syntax::Item{ span = span_from{ p, start = s }, name, value, pun = true, spread = false } }
+                    try! list::push{ list = &items, item = syntax::Item{ span = span_from{ p, start = s }, name, value, pun = true, spread = false, bare = false } }
                 }
             }
             if not accept{ &p, k = tok::Kind::comma } { break }
@@ -2359,7 +2365,11 @@ namespace parser {
     // `d = a.d`. Anything else names no field: an error that says what to write, without
     // recovering, since the item's expression is whole. Its name is then empty, zero-width at
     // its start, which the checker takes for any field, so that this is the item's only error.
-    fn long_pun { mut p: Parser, s: usize, name: syntax::Name } -> syntax::Item {
+    //
+    // The only item of its braces, sole and followed by their `}`, is a bare item instead,
+    // without an error: the argument of a `#comptime` fn of one field, which the checker
+    // decides (spec §3, rule 11).
+    fn long_pun { mut p: Parser, s: usize, name: syntax::Name, sole: bool } -> syntax::Item {
         p.i = s
         let value = expr{ &p }
         let mut place = value
@@ -2370,34 +2380,52 @@ namespace parser {
         match place.k {
             field{ base, name = last } => {
                 if pun_place{ e = base.* } {
-                    return syntax::Item{ span = span_from{ p, start = s }, name = again{ &p, n = last }, value, pun = true, spread = false }
+                    return syntax::Item{ span = span_from{ p, start = s }, name = again{ &p, n = last }, value, pun = true, spread = false, bare = false }
                 }
             }
             // The name alone after all: what follows it is not part of the item.
             path{ segs } => {
-                if segs.len == 1 and segs[0].targs == null {
-                    return syntax::Item{ span = span_from{ p, start = s }, name, value, pun = true, spread = false }
+                if segs.len == 1 and segs[0].targs == null and name.text.len > 0 {
+                    return syntax::Item{ span = span_from{ p, start = s }, name, value, pun = true, spread = false, bare = false }
                 }
             }
             else => {}
         }
-        let text = utf8::String{ bytes = p.text[value.span.start..value.span.end] }
-        let why: utf8::String = match place.k {
-            index => { "this one ends in an index" }
-            deref => { "this one ends in `.*`" }
-            range => { "this one ends in a range" }
-            braced => { "this one is a call or a literal" }
-            field | path => { "this one isn't a place" }
-            else => { "this one is an expression" }
-        }
-        if not p.bad {
-            let mut b = message{ p }
-            try! @fmt(&b, "a pun is a place that ends in a field's name, as `&g.rng` is for `rng`, and {}: write the field's name, as `name = {}`", why, text)
-            diag::error{ diags = p.diags, span = p.toks[s].span, msg = utf8::view{ b } }
+        let bare = sole and next_is{ p, k = tok::Kind::rbrace }
+        if not p.bad and not bare {
+            diag::error{ diags = p.diags, span = p.toks[s].span, msg = not_a_pun{ heap = p.heap, text = p.text, value } }
         }
         let span = span_from{ p, start = s }
         let none = syntax::Name{ id = new_id{ &p }, span = source::Span{ file = p.file, start = span.start, end = span.start }, text = p.text[..0] }
-        return syntax::Item{ span, name = none, value, pun = false, spread = false }
+        return syntax::Item{ span, name = none, value, pun = false, spread = false, bare }
+    }
+
+    // Why value, an item without `name =` of a file whose text is `text`, names no field: it
+    // isn't a pun (long_pun), and isn't the argument of a `#comptime` fn of one field.
+    fn not_a_pun { mut heap: arena::Arena, text: []u8, value: syntax::Expr } -> utf8::String {
+        let mut place = value
+        if value.k is addr{ e } { place = e.* }
+        let shown = utf8::String{ bytes = text[value.span.start..value.span.end] }
+        let why: utf8::String = match place.k {
+            index => { utf8::from_literal{ "this one ends in an index" } }
+            deref => { utf8::from_literal{ "this one ends in `.*`" } }
+            range => { utf8::from_literal{ "this one ends in a range" } }
+            braced => { utf8::from_literal{ "this one is a call or a literal" } }
+            str | int | float | boolean | nil | array | repeat => { utf8::from_literal{ "this one is a literal" } }
+            field | path => { utf8::from_literal{ "this one isn't a place" } }
+            else => { utf8::from_literal{ "this one is an expression" } }
+        }
+        let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+        try! @fmt(&b, "a pun is a place that ends in a field's name, as `&g.rng` is for `rng`, and {}: write the field's name, as `name = {}`", why, shown)
+        return utf8::view{ b }
+    }
+
+    // Whether a token of kind k starts an expression that isn't a name, so it can't be a pun.
+    fn starts_value { k: tok::Kind } -> bool {
+        return k == tok::Kind::str or k == tok::Kind::int or k == tok::Kind::float or k == tok::Kind::char
+            or k == tok::Kind::lbracket or k == tok::Kind::lparen or k == tok::Kind::minus or k == tok::Kind::tilde
+            or k == tok::Kind::builtin or k == tok::Kind::kw_true or k == tok::Kind::kw_false or k == tok::Kind::kw_null
+            or k == tok::Kind::kw_not or k == tok::Kind::kw_if or k == tok::Kind::kw_match or k == tok::Kind::kw_try
     }
 
     // Whether e is a place by its shape (§11, Places): a name, then fields, indexes and derefs.
@@ -2483,7 +2511,7 @@ namespace parser {
         } else if k == tok::Kind::error {
             skip{ &p }
         } else {
-            expected{ &p, what = "an expression" }
+            expected{ &p, what = utf8::from_literal{ "an expression" } }
         }
         return expr_from{ &p, start, k = e }
     }
@@ -2495,57 +2523,57 @@ namespace parser {
     const ANY: u32 = 4294967295
 
     const BUILTINS: [_]Builtin = [
-        Builtin{ name = "size_of",  types = 1, lo = 0, hi = 0, usage = "@size_of(T)" },
-        Builtin{ name = "align_of", types = 1, lo = 0, hi = 0, usage = "@align_of(T)" },
-        Builtin{ name = "offset_of", types = 1, lo = 1, hi = 1, usage = "@offset_of(T, field)" },
-        Builtin{ name = "as",       types = 1, lo = 1, hi = 1, usage = "@as(T, x)" },
-        Builtin{ name = "trunc",    types = 1, lo = 1, hi = 1, usage = "@trunc(T, x)" },
-        Builtin{ name = "cast",     types = 1, lo = 1, hi = 1, usage = "@cast(*U, q)" },
-        Builtin{ name = "addr",     types = 0, lo = 1, hi = 1, usage = "@addr(q)" },
-        Builtin{ name = "slice",    types = 0, lo = 2, hi = 2, usage = "@slice(p, n)" },
-        Builtin{ name = "hash",     types = 0, lo = 1, hi = 1, usage = "@hash(x)" },
-        Builtin{ name = "min",      types = 0, lo = 2, hi = 2, usage = "@min(a, b)" },
-        Builtin{ name = "max",      types = 0, lo = 2, hi = 2, usage = "@max(a, b)" },
-        Builtin{ name = "clamp",    types = 0, lo = 3, hi = 3, usage = "@clamp(x, lo, hi)" },
-        Builtin{ name = "round",    types = 1, lo = 1, hi = 1, usage = "@round(T, x)" },
-        Builtin{ name = "saturate", types = 1, lo = 1, hi = 1, usage = "@saturate(T, x)" },
-        Builtin{ name = "round_saturate", types = 1, lo = 1, hi = 1, usage = "@round_saturate(T, x)" },
-        Builtin{ name = "panic",    types = 0, lo = 0, hi = 1, usage = "@panic() or @panic(\"reason\")" },
-        Builtin{ name = "fmt",      types = 0, lo = 1, hi = ANY, usage = "@fmt(b, \"format\", args...) or @fmt(\"format\", args...)" },
-        Builtin{ name = "expect",   types = 0, lo = 2, hi = 2, usage = "@expect(&t, condition)" },
-        Builtin{ name = "require",  types = 0, lo = 2, hi = 2, usage = "@require(&t, condition)" },
-        Builtin{ name = "atomic_load", types = 0, lo = 1, hi = 1, usage = "@atomic_load(p)" },
-        Builtin{ name = "atomic_load_relaxed", types = 0, lo = 1, hi = 1, usage = "@atomic_load_relaxed(p)" },
-        Builtin{ name = "atomic_load_acquire", types = 0, lo = 1, hi = 1, usage = "@atomic_load_acquire(p)" },
-        Builtin{ name = "atomic_store", types = 0, lo = 2, hi = 2, usage = "@atomic_store(p, value)" },
-        Builtin{ name = "atomic_store_relaxed", types = 0, lo = 2, hi = 2, usage = "@atomic_store_relaxed(p, value)" },
-        Builtin{ name = "atomic_store_release", types = 0, lo = 2, hi = 2, usage = "@atomic_store_release(p, value)" },
-        Builtin{ name = "atomic_exchange", types = 0, lo = 2, hi = 2, usage = "@atomic_exchange(p, value)" },
-        Builtin{ name = "atomic_exchange_relaxed", types = 0, lo = 2, hi = 2, usage = "@atomic_exchange_relaxed(p, value)" },
-        Builtin{ name = "atomic_exchange_acquire", types = 0, lo = 2, hi = 2, usage = "@atomic_exchange_acquire(p, value)" },
-        Builtin{ name = "atomic_exchange_release", types = 0, lo = 2, hi = 2, usage = "@atomic_exchange_release(p, value)" },
-        Builtin{ name = "atomic_exchange_acquire_release", types = 0, lo = 2, hi = 2, usage = "@atomic_exchange_acquire_release(p, value)" },
-        Builtin{ name = "atomic_compare_exchange", types = 0, lo = 3, hi = 3, usage = "@atomic_compare_exchange(p, expected, desired)" },
-        Builtin{ name = "atomic_compare_exchange_relaxed", types = 0, lo = 3, hi = 3, usage = "@atomic_compare_exchange_relaxed(p, expected, desired)" },
-        Builtin{ name = "atomic_compare_exchange_acquire", types = 0, lo = 3, hi = 3, usage = "@atomic_compare_exchange_acquire(p, expected, desired)" },
-        Builtin{ name = "atomic_compare_exchange_release", types = 0, lo = 3, hi = 3, usage = "@atomic_compare_exchange_release(p, expected, desired)" },
-        Builtin{ name = "atomic_compare_exchange_acquire_release", types = 0, lo = 3, hi = 3, usage = "@atomic_compare_exchange_acquire_release(p, expected, desired)" },
-        Builtin{ name = "atomic_add", types = 0, lo = 2, hi = 2, usage = "@atomic_add(p, value)" },
-        Builtin{ name = "atomic_add_relaxed", types = 0, lo = 2, hi = 2, usage = "@atomic_add_relaxed(p, value)" },
-        Builtin{ name = "atomic_add_acquire", types = 0, lo = 2, hi = 2, usage = "@atomic_add_acquire(p, value)" },
-        Builtin{ name = "atomic_add_release", types = 0, lo = 2, hi = 2, usage = "@atomic_add_release(p, value)" },
-        Builtin{ name = "atomic_add_acquire_release", types = 0, lo = 2, hi = 2, usage = "@atomic_add_acquire_release(p, value)" },
-        Builtin{ name = "atomic_subtract", types = 0, lo = 2, hi = 2, usage = "@atomic_subtract(p, value)" },
-        Builtin{ name = "atomic_subtract_relaxed", types = 0, lo = 2, hi = 2, usage = "@atomic_subtract_relaxed(p, value)" },
-        Builtin{ name = "atomic_subtract_acquire", types = 0, lo = 2, hi = 2, usage = "@atomic_subtract_acquire(p, value)" },
-        Builtin{ name = "atomic_subtract_release", types = 0, lo = 2, hi = 2, usage = "@atomic_subtract_release(p, value)" },
-        Builtin{ name = "atomic_subtract_acquire_release", types = 0, lo = 2, hi = 2, usage = "@atomic_subtract_acquire_release(p, value)" },
-        Builtin{ name = "fence", types = 0, lo = 0, hi = 0, usage = "@fence()" },
-        Builtin{ name = "fence_acquire", types = 0, lo = 0, hi = 0, usage = "@fence_acquire()" },
-        Builtin{ name = "fence_release", types = 0, lo = 0, hi = 0, usage = "@fence_release()" },
-        Builtin{ name = "fence_acquire_release", types = 0, lo = 0, hi = 0, usage = "@fence_acquire_release()" },
-        Builtin{ name = "record_size", types = 0, lo = 1, hi = 1, usage = "@record_size(run)" },
-        Builtin{ name = "record_copy", types = 0, lo = 2, hi = 2, usage = "@record_copy(run, into)" },
+        Builtin{ name = "size_of",  types = 1, lo = 0, hi = 0, usage = utf8::from_literal{ "@size_of(T)" } },
+        Builtin{ name = "align_of", types = 1, lo = 0, hi = 0, usage = utf8::from_literal{ "@align_of(T)" } },
+        Builtin{ name = "offset_of", types = 1, lo = 1, hi = 1, usage = utf8::from_literal{ "@offset_of(T, field)" } },
+        Builtin{ name = "as",       types = 1, lo = 1, hi = 1, usage = utf8::from_literal{ "@as(T, x)" } },
+        Builtin{ name = "trunc",    types = 1, lo = 1, hi = 1, usage = utf8::from_literal{ "@trunc(T, x)" } },
+        Builtin{ name = "cast",     types = 1, lo = 1, hi = 1, usage = utf8::from_literal{ "@cast(*U, q)" } },
+        Builtin{ name = "addr",     types = 0, lo = 1, hi = 1, usage = utf8::from_literal{ "@addr(q)" } },
+        Builtin{ name = "slice",    types = 0, lo = 2, hi = 2, usage = utf8::from_literal{ "@slice(p, n)" } },
+        Builtin{ name = "hash",     types = 0, lo = 1, hi = 1, usage = utf8::from_literal{ "@hash(x)" } },
+        Builtin{ name = "min",      types = 0, lo = 2, hi = 2, usage = utf8::from_literal{ "@min(a, b)" } },
+        Builtin{ name = "max",      types = 0, lo = 2, hi = 2, usage = utf8::from_literal{ "@max(a, b)" } },
+        Builtin{ name = "clamp",    types = 0, lo = 3, hi = 3, usage = utf8::from_literal{ "@clamp(x, lo, hi)" } },
+        Builtin{ name = "round",    types = 1, lo = 1, hi = 1, usage = utf8::from_literal{ "@round(T, x)" } },
+        Builtin{ name = "saturate", types = 1, lo = 1, hi = 1, usage = utf8::from_literal{ "@saturate(T, x)" } },
+        Builtin{ name = "round_saturate", types = 1, lo = 1, hi = 1, usage = utf8::from_literal{ "@round_saturate(T, x)" } },
+        Builtin{ name = "panic",    types = 0, lo = 0, hi = 1, usage = utf8::from_literal{ "@panic() or @panic(\"reason\")" } },
+        Builtin{ name = "fmt",      types = 0, lo = 1, hi = ANY, usage = utf8::from_literal{ "@fmt(b, \"format\", args...) or @fmt(\"format\", args...)" } },
+        Builtin{ name = "expect",   types = 0, lo = 2, hi = 2, usage = utf8::from_literal{ "@expect(&t, condition)" } },
+        Builtin{ name = "require",  types = 0, lo = 2, hi = 2, usage = utf8::from_literal{ "@require(&t, condition)" } },
+        Builtin{ name = "atomic_load", types = 0, lo = 1, hi = 1, usage = utf8::from_literal{ "@atomic_load(p)" } },
+        Builtin{ name = "atomic_load_relaxed", types = 0, lo = 1, hi = 1, usage = utf8::from_literal{ "@atomic_load_relaxed(p)" } },
+        Builtin{ name = "atomic_load_acquire", types = 0, lo = 1, hi = 1, usage = utf8::from_literal{ "@atomic_load_acquire(p)" } },
+        Builtin{ name = "atomic_store", types = 0, lo = 2, hi = 2, usage = utf8::from_literal{ "@atomic_store(p, value)" } },
+        Builtin{ name = "atomic_store_relaxed", types = 0, lo = 2, hi = 2, usage = utf8::from_literal{ "@atomic_store_relaxed(p, value)" } },
+        Builtin{ name = "atomic_store_release", types = 0, lo = 2, hi = 2, usage = utf8::from_literal{ "@atomic_store_release(p, value)" } },
+        Builtin{ name = "atomic_exchange", types = 0, lo = 2, hi = 2, usage = utf8::from_literal{ "@atomic_exchange(p, value)" } },
+        Builtin{ name = "atomic_exchange_relaxed", types = 0, lo = 2, hi = 2, usage = utf8::from_literal{ "@atomic_exchange_relaxed(p, value)" } },
+        Builtin{ name = "atomic_exchange_acquire", types = 0, lo = 2, hi = 2, usage = utf8::from_literal{ "@atomic_exchange_acquire(p, value)" } },
+        Builtin{ name = "atomic_exchange_release", types = 0, lo = 2, hi = 2, usage = utf8::from_literal{ "@atomic_exchange_release(p, value)" } },
+        Builtin{ name = "atomic_exchange_acquire_release", types = 0, lo = 2, hi = 2, usage = utf8::from_literal{ "@atomic_exchange_acquire_release(p, value)" } },
+        Builtin{ name = "atomic_compare_exchange", types = 0, lo = 3, hi = 3, usage = utf8::from_literal{ "@atomic_compare_exchange(p, expected, desired)" } },
+        Builtin{ name = "atomic_compare_exchange_relaxed", types = 0, lo = 3, hi = 3, usage = utf8::from_literal{ "@atomic_compare_exchange_relaxed(p, expected, desired)" } },
+        Builtin{ name = "atomic_compare_exchange_acquire", types = 0, lo = 3, hi = 3, usage = utf8::from_literal{ "@atomic_compare_exchange_acquire(p, expected, desired)" } },
+        Builtin{ name = "atomic_compare_exchange_release", types = 0, lo = 3, hi = 3, usage = utf8::from_literal{ "@atomic_compare_exchange_release(p, expected, desired)" } },
+        Builtin{ name = "atomic_compare_exchange_acquire_release", types = 0, lo = 3, hi = 3, usage = utf8::from_literal{ "@atomic_compare_exchange_acquire_release(p, expected, desired)" } },
+        Builtin{ name = "atomic_add", types = 0, lo = 2, hi = 2, usage = utf8::from_literal{ "@atomic_add(p, value)" } },
+        Builtin{ name = "atomic_add_relaxed", types = 0, lo = 2, hi = 2, usage = utf8::from_literal{ "@atomic_add_relaxed(p, value)" } },
+        Builtin{ name = "atomic_add_acquire", types = 0, lo = 2, hi = 2, usage = utf8::from_literal{ "@atomic_add_acquire(p, value)" } },
+        Builtin{ name = "atomic_add_release", types = 0, lo = 2, hi = 2, usage = utf8::from_literal{ "@atomic_add_release(p, value)" } },
+        Builtin{ name = "atomic_add_acquire_release", types = 0, lo = 2, hi = 2, usage = utf8::from_literal{ "@atomic_add_acquire_release(p, value)" } },
+        Builtin{ name = "atomic_subtract", types = 0, lo = 2, hi = 2, usage = utf8::from_literal{ "@atomic_subtract(p, value)" } },
+        Builtin{ name = "atomic_subtract_relaxed", types = 0, lo = 2, hi = 2, usage = utf8::from_literal{ "@atomic_subtract_relaxed(p, value)" } },
+        Builtin{ name = "atomic_subtract_acquire", types = 0, lo = 2, hi = 2, usage = utf8::from_literal{ "@atomic_subtract_acquire(p, value)" } },
+        Builtin{ name = "atomic_subtract_release", types = 0, lo = 2, hi = 2, usage = utf8::from_literal{ "@atomic_subtract_release(p, value)" } },
+        Builtin{ name = "atomic_subtract_acquire_release", types = 0, lo = 2, hi = 2, usage = utf8::from_literal{ "@atomic_subtract_acquire_release(p, value)" } },
+        Builtin{ name = "fence", types = 0, lo = 0, hi = 0, usage = utf8::from_literal{ "@fence()" } },
+        Builtin{ name = "fence_acquire", types = 0, lo = 0, hi = 0, usage = utf8::from_literal{ "@fence_acquire()" } },
+        Builtin{ name = "fence_release", types = 0, lo = 0, hi = 0, usage = utf8::from_literal{ "@fence_release()" } },
+        Builtin{ name = "fence_acquire_release", types = 0, lo = 0, hi = 0, usage = utf8::from_literal{ "@fence_acquire_release()" } },
+        Builtin{ name = "record_size", types = 0, lo = 1, hi = 1, usage = utf8::from_literal{ "@record_size(run)" } },
+        Builtin{ name = "record_copy", types = 0, lo = 2, hi = 2, usage = utf8::from_literal{ "@record_copy(run, into)" } },
     ]
 
     // The atomic operations, each sequentially consistent, and with a suffix for each weaker
@@ -2836,7 +2864,7 @@ namespace parser {
         skip{ &p }
         skip{ &p }
         let span = tokens_span{ p, a = first, b = first + 1 }
-        fix_span{ &p, span, text = spaced{ p, span, word }, safe = true, msg = "write the word" }
+        fix_span{ &p, span, text = spaced{ p, span, word }, safe = true, msg = utf8::from_literal{ "write the word" } }
         let x = utf8::String{ bytes = word }
         slipf{ &p, span, msg = @fmt("`{}` is the word `{}` in ctxlang: write `a {} b`", utf8::String{ bytes = raw{ p, span } }, x, x) }
         return tok::Token{ kind = k, nl = false, span }
@@ -2864,7 +2892,7 @@ namespace parser {
     fn as_builtin { mut p: Parser, x: syntax::Expr, ty: syntax::TypeExpr, at: source::Span, span: source::Span, msg: utf8::String } -> syntax::Expr {
         let mut b = message{ p }
         try! @fmt(&b, "@as({}, {})", utf8::String{ bytes = raw{ p, span = ty.span } }, utf8::String{ bytes = raw{ p, span = x.span } })
-        fix_span{ &p, span, text = utf8::view{ b }.bytes, safe = true, msg = "write `@as`" }
+        fix_span{ &p, span, text = utf8::view{ b }.bytes, safe = true, msg = utf8::from_literal{ "write `@as`" } }
         slip{ &p, span = at, msg }
         let args = try! alloc::make(syntax::Expr, arena::Arena){ realloc = arena::alloc, heap = p.heap, count = 1 }
         args[0] = x
@@ -2981,10 +3009,10 @@ namespace parser {
             let word = utf8::String{ bytes = text_of{ p, t = p.toks[p.i] } }
             let mut other = message{ p }
         try! @fmt(&other, "{}_", word)
-        fix{ &p, start = p.toks[p.i].span.start, end = p.toks[p.i].span.end, text = utf8::view{ b = other }.bytes, safe = false, msg = "use another name, here and where it is used" }
+        fix{ &p, start = p.toks[p.i].span.start, end = p.toks[p.i].span.end, text = utf8::view{ b = other }.bytes, safe = false, msg = utf8::from_literal{ "use another name, here and where it is used" } }
         failf{ &p, msg = @fmt("expected a name, found '{}': `{}` is a keyword and can't be a name; use another, such as `{}_`", word, word, word) }
         } else {
-            expected{ &p, what = "a name" }
+            expected{ &p, what = utf8::from_literal{ "a name" } }
         }
         let at = prev_end{ p }
         return syntax::Name{ id = new_id{ &p }, span = source::Span{ file = p.file, start = at, end = at }, text = p.text[..0] }
@@ -3027,7 +3055,7 @@ namespace parser {
     // Guards the stack: false, with a diagnostic, if nesting is too deep.
     fn enter { mut p: Parser } -> bool {
         if p.depth >= MAX_DEPTH {
-            fail{ &p, msg = "too deeply nested" }
+            fail{ &p, msg = utf8::from_literal{ "too deeply nested" } }
             return false
         }
         p.depth = p.depth + 1

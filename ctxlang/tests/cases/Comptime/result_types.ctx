@@ -1,0 +1,38 @@
+// A `#comptime` fn's result may be any type a const may hold: a generic struct's instance, a
+// union, a ?T (§18, Comptime fns, rule 1).
+
+use std::{Io, io}
+
+struct Box(T) { v: T }
+union Shape { dot, line{ n: usize } }
+struct P { n: usize }
+#comptime
+fn boxed { s: strlit } -> Box(usize) { return Box{ v = s.bytes.len } }
+#comptime
+fn shape { s: strlit } -> Shape {
+    if s.bytes.len == 0 { return Shape::dot }
+    return Shape::line{ n = s.bytes.len }
+}
+#comptime
+fn maybe { s: strlit } -> ?P {
+    if s.bytes.len == 0 { return null }
+    return P{ n = s.bytes.len }
+}
+fn main { mut io: Io } {
+    let b = boxed{ "four" }
+    io::println_u64{ &io, n = b.v }
+    match shape{ "xyz" } {
+        line{ n } => { io::println_u64{ &io, n } }
+        dot => {}
+    }
+    let p = maybe{ "ab" }
+    let q = maybe{ "" }
+    if p != null { io::println_u64{ &io, n = p.n } }
+    io::println_bool{ &io, n = q == null }
+}
+
+//# stdout:
+//| 4
+//| 3
+//| 2
+//| true

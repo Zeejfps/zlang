@@ -36,8 +36,8 @@ error other
 struct Last { r: !u64 }
 fn report { mut io: Io, e: error } {
     match e {
-        parse::empty => { io::println{ &io, s = "empty" } }
-        else         => { io::println{ &io, s = "something else" } }
+        parse::empty => { io::println{ &io, s = utf8::from_literal{ "empty" } } }
+        else         => { io::println{ &io, s = utf8::from_literal{ "something else" } } }
     }
 }
 fn main { mut io: Io } {

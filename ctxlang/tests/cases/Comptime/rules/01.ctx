@@ -1,0 +1,3 @@
+#comptime  //~ error at 1: `comptime` applies only to a fn
+struct S {}
+fn main {} {}

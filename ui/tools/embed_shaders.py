@@ -4,12 +4,14 @@
     embed_shaders.py SHADER_DIR OUT_FILE      (ui/tools/build_shaders runs it; OUT_FILE - is stdout)
 
 It copies bytes and reads no ctxlang. Each shader becomes a `[_]cstr`, one literal a line
-(GL joins the elements as they are), with every byte kept: `\\`, `"` and the bytes outside printable
-ASCII are escaped, because a ctxlang literal holds ASCII only and the shaders' comments have UTF-8
-in them, which a multi-line literal (no escapes) could not carry.
+(GL joins the elements as they are), with every byte kept: `\\`, `"`, a tab and a character that
+can't be seen are escaped, and the rest of the shaders' UTF-8 (their comments' dashes) is written
+as it is, as a ctxlang literal holds it (spec §11, Literals, rules 8 and 10); a byte that starts
+no UTF-8 is escaped too.
 """
 import pathlib
 import sys
+import unicodedata
 
 # The shader files, in the order the constants are written; each constant is the file's name in capitals.
 FILES = [
@@ -29,20 +31,35 @@ namespace ui_gl {
 """
 
 
+# Unicode's categories of a character that can't be seen or looks like a space, which a ctxlang
+# literal can't hold as it is (spec §11, Literals, rule 10).
+UNSEEN = ("Cc", "Cf", "Zl", "Zp", "Zs")
+
+
 def escape_line(raw: bytes) -> str:
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return "".join(escape_byte(b) for b in raw)
     out = []
-    for b in raw:
-        if b == 0x5C:
-            out.append("\\\\")
-        elif b == 0x22:
-            out.append('\\"')
-        elif b == 0x09:
-            out.append("\\t")
-        elif 0x20 <= b < 0x7F:
-            out.append(chr(b))
+    for ch in text:
+        if ord(ch) < 0x80 or unicodedata.category(ch) in UNSEEN:
+            out.append("".join(escape_byte(b) for b in ch.encode("utf-8")))
         else:
-            out.append("\\x%02X" % b)
+            out.append(ch)
     return "".join(out)
+
+
+def escape_byte(b: int) -> str:
+    if b == 0x5C:
+        return "\\\\"
+    if b == 0x22:
+        return '\\"'
+    if b == 0x09:
+        return "\\t"
+    if 0x20 <= b < 0x7F:
+        return chr(b)
+    return "\\x%02X" % b
 
 
 def make_constant(name: str, data: bytes) -> str:
@@ -73,7 +90,7 @@ def main() -> None:
             parts.append("\n")
         parts.append(make_constant(name, (src / name).read_bytes()))
     parts.append("}\n")
-    text = "".join(parts).encode("ascii")
+    text = "".join(parts).encode("utf-8")
     if sys.argv[2] == "-":
         sys.stdout.buffer.write(text)
     else:

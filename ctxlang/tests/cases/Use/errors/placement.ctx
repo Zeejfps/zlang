@@ -1,6 +1,6 @@
 // A `use` comes first in its file, before any declaration, and at the top level: never inside a
 // namespace or a fn (spec §10, `use`, rule 3).
-use std::Io
+use std::{Io, utf8}
 
 fn first {} {}
 use std::io  //~ error at 1: a `use` comes first in its file, before any declaration
@@ -9,5 +9,5 @@ namespace inner {
 }
 fn main { mut io: Io } {
     use std::fs  //~ error at 5: a `use` goes at the top of its file, not inside a fn: it gives the whole file its names
-    io::println{ &io, s = "hi" }
+    io::println{ &io, s = utf8::from_literal{ "hi" } }
 }

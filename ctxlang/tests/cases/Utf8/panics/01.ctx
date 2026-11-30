@@ -2,7 +2,7 @@
 use std::{Io, utf8}
 
 fn main { mut io: Io } {
-    let lit = "caf\xc3\xa9 \xe2\x82\xac=\xf0\x9f\x98\x80!"
+    let lit = "café €=😀!"
     let s = utf8::of{ chars = lit }
 
     let t = utf8::sub{ s, lo = 0, hi = 4 }

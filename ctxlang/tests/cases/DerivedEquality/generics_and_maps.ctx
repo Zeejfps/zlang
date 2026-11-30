@@ -28,11 +28,11 @@ fn main { mut io: Io, mut mem: Mem } {
     }
     _ = @fmt(&io, "{} {} {} {}\n", map::len{ m = seen }, map::get{ m = seen, key = Cell{ x = 3, y = 4 } } ifnull -1, map::has{ m = seen, key = Cell{ x = 10, y = 0 } }, map::remove{ m = &seen, key = Cell{ x = 0, y = 0 } } ifnull -1)
     let mut ages = map::make(utf8::String, i64){ realloc = arena::alloc, &heap }
-    try! map::put{ m = &ages, key = "ann", value = 42 }
-    try! map::put{ m = &ages, key = "bob", value = 7 }
-    try! map::put{ m = &ages, key = "ann", value = 43 }
+    try! map::put{ m = &ages, key = utf8::from_literal{ "ann" }, value = 42 }
+    try! map::put{ m = &ages, key = utf8::from_literal{ "bob" }, value = 7 }
+    try! map::put{ m = &ages, key = utf8::from_literal{ "ann" }, value = 43 }
     let mut name: [3]u8 = "bob"
-    _ = @fmt(&io, "{} {} {} {}\n", map::len{ m = ages }, map::get{ m = ages, key = "ann" } ifnull -1, map::get{ m = ages, key = utf8::of{ chars = name[..] } } ifnull -1, map::has{ m = ages, key = "cy" })
+    _ = @fmt(&io, "{} {} {} {}\n", map::len{ m = ages }, map::get{ m = ages, key = utf8::from_literal{ "ann" } } ifnull -1, map::get{ m = ages, key = utf8::of{ chars = name[..] } } ifnull -1, map::has{ m = ages, key = utf8::from_literal{ "cy" } })
     let mut by_key = map::make(Key, u8){ realloc = arena::alloc, &heap }
     try! map::put{ m = &by_key, key = Key::none, value = 1 }
     try! map::put{ m = &by_key, key = Key::id{ n = 5 }, value = 2 }

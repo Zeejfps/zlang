@@ -32,7 +32,7 @@
 // saying why. A script that copies and pastes uses the system clipboard, as the program does; the
 // text the clipboard held before it is put back when the script ends.
 
-use std::{Args, Fs, Io, Mem, alloc, arena, fs, io, mem, slice, target}
+use std::{Args, Fs, Io, Mem, alloc, arena, fs, io, mem, slice, target, utf8}
 
 const WIDTH_DEFAULT: f32 = 520.0
 const HEIGHT_DEFAULT: f32 = 620.0
@@ -55,11 +55,11 @@ struct Options {
 
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args } -> i32 {
     let opts = read_options{ &io, args } ifnull {
-        io::eprintln{ &io, s = "usage: tasks [--font PATH] [--fallback PATH] [--theme dark|light] [--scale S] [--size WxH] [--script PATH] [--frames N] [--headless] [--shot PATH]" }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: tasks [--font PATH] [--fallback PATH] [--theme dark|light] [--scale S] [--size WxH] [--script PATH] [--frames N] [--headless] [--shot PATH]" } }
         return 2
     }
     let buf = mem::reserve{ &mem, size = 268435456 } ifnull {
-        io::eprintln{ &io, s = "tasks: out of memory" }
+        io::eprintln{ &io, s = utf8::from_literal{ "tasks: out of memory" } }
         return 1
     }
     let mut heap = arena::new{ buf }
@@ -67,7 +67,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts:
     // program never reads a font, and of a fallback font of 20 MB only the pages its characters
     // need are resident.
     let mut lib = ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } } iferr {
-        io::eprintln{ &io, s = "tasks: the font library did not start" }
+        io::eprintln{ &io, s = utf8::from_literal{ "tasks: the font library did not start" } }
         return 1
     }
     defer ui_fonts::close{ &lib }

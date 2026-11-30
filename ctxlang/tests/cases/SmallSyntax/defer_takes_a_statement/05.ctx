@@ -9,7 +9,7 @@ fn say { mut io: Io, s: utf8::String } { io::println{ &io, s } }
 fn mk { n: i32 } -> !P { if n < 0 { return bad }; return P{ x = n, y = n * 2 } }
 fn rr { n: i32 } -> R { let r: !i32 = n; return R{ r } }
 fn run { mut io: Io, n: i32, k: K } -> !i32 {
-    defer defer say{ &io, s = "x" }  //~ error at 5: `defer` takes a call, an assignment, `_ = e`, an `if`, a `match`, a loop or a block
+    defer defer say{ &io, s = utf8::from_literal{ "x" } }  //~ error at 5: `defer` takes a call, an assignment, `_ = e`, an `if`, a `match`, a loop or a block
     return 0
 }
 fn main { mut io: Io } { _ = @fmt(&io, "{}\n", run{ &io, n = 1, k = K::a } iferr -1) }

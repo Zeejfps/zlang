@@ -6,7 +6,7 @@ namespace ecs {
 }
 const DEPTH: i32 = 2 + 1
 struct S {
-    #convert  //~ error at 5: `convert` applies only to a fn
+    #comptime  //~ error at 5: `comptime` applies only to a fn
     a: i32
 }
 fn main {} {}

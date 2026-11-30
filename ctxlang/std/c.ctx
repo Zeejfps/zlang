@@ -9,7 +9,7 @@
 //   extern fn long_abs { n: i64 } -> i64      // C's labs; without the attribute, `long_abs`
 //
 //   extern fn puts { s: cstr } -> i32
-//   _ = puts{ s = "hello" }                   // a literal ends in its hidden zero (from_literal)
+//   _ = puts{ s = "hello" }                   // a literal is a cstr: its hidden zero ends it
 
 namespace std {
     namespace c {
@@ -26,18 +26,6 @@ namespace std {
         }
 
         error has_nul{ at: usize }      // C would end the string at this byte
-
-        // A string literal where a cstr is expected: a pointer to its bytes, checked while
-        // compiling. The hidden zero after them ends it, so they can't hold a NUL themselves.
-        #convert
-        fn from_literal { s: strlit } -> !cstr {
-            let mut i: usize = 0
-            while i < s.bytes.len {
-                if s.bytes[i] == 0 { return has_nul{ at = i } }
-                i = i + 1
-            }
-            return @cast(cstr, s.bytes.ptr)
-        }
 
         // A cstr holding a copy of `bytes` and a NUL, from the allocator: for text built at run
         // time. It lives as long as the allocator's memory, as with an arena; a cstr is read-only,

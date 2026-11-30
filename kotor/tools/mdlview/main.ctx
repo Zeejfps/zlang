@@ -33,12 +33,12 @@ error no_hook{ name: []u8 }
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } -> i32 {
     let opts = parse_args{ &io, args } ifnull { return 2 }
     let pages = mem::pages{ &mem, size = 1073741824 } ifnull {
-        io::eprintln{ &io, s = "mdlview: out of memory" }
+        io::eprintln{ &io, s = utf8::from_literal{ "mdlview: out of memory" } }
         return 1
     }
     let mut heap = arena::new{ buf = pages }
     let tex_scratch = mem::pages{ &mem, size = 134217728 } ifnull {
-        io::eprintln{ &io, s = "mdlview: out of memory" }
+        io::eprintln{ &io, s = utf8::from_literal{ "mdlview: out of memory" } }
         return 1
     }
     let mut h = heap::new{ &mem }
@@ -340,6 +340,6 @@ fn parse_args { mut io: Io, args: Args } -> ?Options {
 }
 
 fn usage { mut io: Io } -> ?Options {
-    io::eprintln{ &io, s = "usage: mdlview MODEL [--view front|back|side|top|iso] [--anim NAME --time T] [--head MODEL] [--attach MODEL:NODE] [--size N] [--out DIR] [--game DIR] [--plain]" }
+    io::eprintln{ &io, s = utf8::from_literal{ "usage: mdlview MODEL [--view front|back|side|top|iso] [--anim NAME --time T] [--head MODEL] [--attach MODEL:NODE] [--size N] [--out DIR] [--game DIR] [--plain]" } }
     return null
 }

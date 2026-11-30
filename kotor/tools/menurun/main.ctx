@@ -178,7 +178,7 @@ fn parse_args { mut io: Io, args: Args } -> ?Options {
 }
 
 fn usage { mut io: Io } -> ?Options {
-    io::eprintln{ &io, s = "usage: menurun [--game DIR] [--size WxH] [--scale S] [--no-movies] [--no-audio] [--seconds N]" }
+    io::eprintln{ &io, s = utf8::from_literal{ "usage: menurun [--game DIR] [--size WxH] [--scale S] [--no-movies] [--no-audio] [--seconds N]" } }
     return null
 }
 

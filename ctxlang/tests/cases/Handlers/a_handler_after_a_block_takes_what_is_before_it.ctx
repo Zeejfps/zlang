@@ -1,5 +1,5 @@
 
-use std::{Io, io}
+use std::{Io, io, utf8}
 
 error bad
 fn f { n: i32 } -> !?i32 {
@@ -29,8 +29,8 @@ fn bound { n: i32 } -> i32 {
 fn inside_out { n: i32 } -> i32 { return h{ n } ifnull { return 0 } iferr 5 }      // a ?!T: its null first
 fn parens { n: i32 } -> i32 { return (f{ n } iferr null) ifnull 9 }
 fn dropped { mut io: Io, n: i32 } {
-    _ = f{ n } iferr { io::println{ &io, s = "err" }; return } ifnull { io::println{ &io, s = "null" }; return }
-    io::println{ &io, s = "value" }
+    _ = f{ n } iferr { io::println{ &io, s = utf8::from_literal{ "err" } }; return } ifnull { io::println{ &io, s = utf8::from_literal{ "null" } }; return }
+    io::println{ &io, s = utf8::from_literal{ "value" } }
 }
 fn main { mut io: Io } {
     for n in [1, 0, -1, -5] {

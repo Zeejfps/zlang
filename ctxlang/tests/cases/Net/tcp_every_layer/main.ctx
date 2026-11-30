@@ -13,7 +13,7 @@ fn echo { mut net: Net, socket: net::Socket } -> ! {
 }
 
 fn main { mut io: Io, mut net: Net, mut threads: Threads } -> i32 {
-    let listener = net::listen{ &net, address = "[::1]:0", backlog = 0 } iferr { return 1 }
+    let listener = net::listen{ &net, address = net::from_literal{ "[::1]:0" }, backlog = 0 } iferr { return 1 }
     let at = net::listener_address{ &net, listener } iferr { return 2 }
     let client = net::connect{ &net, address = at } iferr err{ error } {
         match error {

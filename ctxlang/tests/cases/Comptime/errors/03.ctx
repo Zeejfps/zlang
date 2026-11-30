@@ -1,0 +1,6 @@
+#comptime
+fn double { n: u64 } -> u64 { return n * 2 }
+fn run { n: u64 } -> u64 {
+    return double{ .. }  //~ error at 18: double is #comptime, so its fields are known while compiling; `..` passes `n`, a context field
+}
+fn main {} { _ = run{ n = 1 } }

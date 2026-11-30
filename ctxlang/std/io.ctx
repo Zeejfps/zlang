@@ -132,9 +132,9 @@ namespace std {
 
         fn print_bool { mut io: Io, n: bool } {
             if n {
-                print{ &io, s = "true" }
+                print{ &io, s = utf8::from_literal{ "true" } }
             } else {
-                print{ &io, s = "false" }
+                print{ &io, s = utf8::from_literal{ "false" } }
             }
         }
 

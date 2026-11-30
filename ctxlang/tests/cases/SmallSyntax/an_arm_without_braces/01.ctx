@@ -11,9 +11,9 @@ fn rr { n: i32 } -> R { let r: !i32 = n; return R{ r } }
 
 fn name { k: K } -> utf8::String {
     return match k {
-        a => "A"                                    // ends with its line,
-        b => "B",                                   // at a comma,
-        c => { "C" }                                // or is a block, as before
+        a => utf8::from_literal{ "A" }                                    // ends with its line,
+        b => utf8::from_literal{ "B" },                                   // at a comma,
+        c => { utf8::from_literal{ "C" } }                                // or is a block, as before
     }
 }
 fn sign { n: i32 } -> i32 {
@@ -45,7 +45,7 @@ fn main { mut io: Io } {
     let one = match K::b { a => 1, b => 2, c => 3, }
     _ = @fmt(&io, "{} {}", total, one)
     for n in [0, -1, 2, 3, -5, -9, 6, 500] { _ = @fmt(&io, " {}", sign{ n }) }
-    io::println{ &io, s = "" }
+    io::println{ &io, s = utf8::from_literal{ "" } }
 }
 
 //# stdout:
