@@ -7,7 +7,7 @@ The game and the engine stop using their own 8×8-font HUD and use the repositor
 |---|------|--------|
 | 0 | Baseline: before shots, frame pacing, `ui/tools/check` | done (Baseline, below) |
 | 1 | Vulkan backend for `ui/`'s staged draw list in `engine/render_vk` (Slang shaders, the `ui` pass after post, headless) | not started |
-| 2 | 9-slice in `ui/` | not started |
+| 2 | 9-slice in `ui/` | **done, verified** (merge `d81ece7b`): `ui::Nine`, `draw::add_nine`, `paint_nine`, `Box.nine`, `begin_nine_panel`, `add_nine_button`; `ui/tests/nine` 15 tests, 82 checks; `ui/tools/check` passes with every earlier count kept and no earlier golden changed; gallery page Frames looked at (`ui/out/gallery-frames-1.5.png`) |
 | 3 | Tweens in `ui/` | not started |
 | 4 | The SDF text provider in `ui/` (FreeType's SDF render mode), in the OpenGL and Vulkan backends | not started |
 | 5 | The slice's whole UI on `ui/` widgets with real text; the old HUD pass, the HUD items and `font8x8.ctx` removed | not started |
