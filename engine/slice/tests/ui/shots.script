@@ -1,0 +1,27 @@
+// The UI's states, one shot each, from the game's start: location and clock, the start toast, the
+// controls hint, the prompt, a dialogue with its choices, the quest tracker, the inventory.
+//   bash engine/slice/run.sh --headless --size 1920x1080 --script engine/slice/tests/ui/shots.script
+// Shots go to engine/slice/out/ui/shots/; tests/ui/compare.sh copies them to out/compare/ui/.
+step 30
+shot engine/slice/out/ui/shots/01_start_toast.png
+goto_pos 0 0 40.6 33.0 0.3
+step 20
+face mara
+step 1
+shot engine/slice/out/ui/shots/02_prompt.png
+press e
+expect talking
+step 30
+shot engine/slice/out/ui/shots/03_dialogue.png
+press 1
+expect quest lost_lantern 10
+expect not_talking
+step 40
+shot engine/slice/out/ui/shots/04_quest_tracker.png
+press tab
+step 30
+expect inventory
+shot engine/slice/out/ui/shots/05_inventory_empty.png
+press tab
+step 2
+expect no_inventory
