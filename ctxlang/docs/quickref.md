@@ -127,6 +127,12 @@ types). Through a pointer, `p.x` is the field and `p.*` the value: no `->`, no `
   `f64` too big for `f32` gives `inf`), `@trunc(u8, n)` (low bits), `@cast(*T, p)` for
   pointers. `@as(_, x)` takes the type from the context. A `bool` isn't a number:
   `if b { 1 } else { 0 }`.
+- A `mut` drops, and a `cstr` becomes a `*u8`, at any level whose outer levels are all
+  read-only (§11, Widening, rule 2): `[]mut []mut u8` passes as `[][]u8` or `[][]mut u8`,
+  `![]mut u8` as `![]u8` (so `return list::take{ ... }` in a fn returning `![]u8`), `[]cstr` as
+  `[]*u8`, and `&rows` of a `[2][]mut u8` as `[][]u8`. Under a level that stays writable it is
+  an error that names the fix: `[]mut []mut u8` is no `[]mut []u8`. A `mut` field's argument
+  matches exactly.
 - An index is any integer type (§12, Arrays): `a[i]` and `s[lo..hi]` take an `i32`, a `u8` or
   an `i64` as it is, and panic below 0 as past the end (`index -1 out of bounds for length 3`).
   Don't write `a[@as(usize, i)]`. An enum or a distinct type still converts with `@as`.
@@ -648,6 +654,7 @@ Type errors, where the fix is a choice:
 | `next: *Node = null` | expected *Node, got null | `next: ?*Node` (§12) |
 | `let n = 0` then `n = 1` or `&n` | cannot assign to `n`: it is read-only | `let mut n = 0` |
 | `bump{ n = g{} }`, `bump{ n }` for a `mut n` | expected *mut i32, got i32 | `let mut v = g{}` then `bump{ n = &v }` (F#27) |
+| `fill{ data = &buf }`, `fill{ data = buf }` for a `mut data: []mut u8` | `data` is a `mut` parameter: the caller passes `&buf`, and `fill` may replace the slice ... | `fn fill { data: []mut u8 }`: a `[]mut` already lets it write the elements |
 | `let mut bs = list::items{ list = xs }` then `bs = view` | expected []mut u8, got []u8 | `let mut bs: []u8 = ...`: say the read-only type (F#22) |
 | `got == "hello"` with `got` a `[]mut u8` | a string literal is read-only | `let s: []u8 = got`, then `s == "hello"` (F#22) |
 | `return a[..]` with `a` a local array | returned value holds the address of local `a` | allocate it (`alloc::make`) or have the caller pass the buffer (§14, Escape check) |

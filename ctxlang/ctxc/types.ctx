@@ -629,20 +629,13 @@ namespace types {
     }
 
     // Does a convert implicitly to b (spec §11, Widening)? Only when every value of a is a
-    // value of b. `cstr` converts to `*u8`, and a `mut` drops by read-only narrowing
+    // value of b. A `mut` drops, and a `cstr` becomes a `*u8`, by read-only narrowing
     // (can_narrow).
     fn widens { mut s: Store, a: Id, b: Id } -> bool {
         let x = prune{ s, t = a }
         let y = prune{ s, t = b }
         match get{ s, id = x } {
-            ptr{ elem, c_string } => {
-                if c_string {
-                    let ptr{ elem = e, mutable = m, c_string = cs } = get{ s, id = y } else { return false }
-                    return not cs and not m and unify{ &s, a = elem, b = e }
-                }
-                return x != y and can_narrow{ &s, from = x, to = y, outer_read_only = true }
-            }
-            slice | opt | array => { return x != y and can_narrow{ &s, from = x, to = y, outer_read_only = true } }
+            ptr | slice | opt | array => { return x != y and can_narrow{ &s, from = x, to = y, outer_read_only = true } }
             else => {}
         }
         let pa = prim_of{ s, t = x }
@@ -659,13 +652,14 @@ namespace types {
         return bits{ p = pb } > bits{ p = pa }
     }
 
-    // Whether a `from` is a `to` with `mut` dropped at some levels (spec §11, Widening, rule 2):
-    // each level dropped where every level outside it is read-only after the conversion,
-    // outer_read_only for the levels outside `from` itself (true for a value, which is a copy).
-    // Levels are pointers, slices, optionals, arrays by value and results' values; the last three
-    // are values, which can't be written through, so they pass outer_read_only on as it is.
-    // Below a level that stays writable nothing changes: a read-only value could be stored
-    // there where writable code reads it. A result's errors are the same; check::coerce
+    // Whether a `from` is a `to` with `mut` dropped, or a `cstr` made a `*u8`, at some levels
+    // (spec §11, Widening, rule 2): each where every level outside it is read-only after the
+    // conversion, outer_read_only for the levels outside `from` itself (true for a value, which
+    // is a copy). Levels are pointers, slices, optionals, arrays by value and results' values;
+    // the last three are values, which can't be written through, so they pass outer_read_only
+    // on as it is. Below a level that stays writable nothing changes: a read-only value, or a
+    // `*u8` with no zero, could be stored there where writable code, or code reading a `cstr`,
+    // reads it. A result's errors are the same; check::coerce
     // converts a top-level result's set. Anything else is unify's: generic instances,
     // functions, structs, unions and distinct types don't narrow.
     fn can_narrow { mut s: Store, from: Id, to: Id, outer_read_only: bool } -> bool {
@@ -676,7 +670,7 @@ namespace types {
         match get{ s, id = x } {
             ptr{ elem, mutable, c_string } => {
                 let ptr{ elem = e, mutable = m, c_string = cs } = ty else { return unify{ &s, a = x, b = y } }
-                if c_string or cs or (m and not mutable) or (not outer_read_only and m != mutable) { return false }
+                if cs or (c_string and not outer_read_only) or (m and not mutable) or (not outer_read_only and m != mutable) { return false }
                 return can_narrow{ &s, from = elem, to = e, outer_read_only = outer_read_only and not m }
             }
             slice{ elem, mutable } => {

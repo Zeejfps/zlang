@@ -1,0 +1,10 @@
+// The `mut`-slice hint of mut_slice_parameter_hint, where `..` supplies the field from a local
+// that isn't mutable: one error, as for an argument.
+
+fn fill { mut data: []mut u8 } { data[0] = 1 }
+
+fn main {} {
+    let mut a: [2]u8 = [0, 0]
+    let data: []mut u8 = &a
+    fill{ .. }  //~ error at 9: `data` is a `mut` parameter: the caller passes `&data`, and `fill` may replace the slice. To write only its elements, drop `mut`: a `[]mut u8` already lets `fill` write them.
+}

@@ -1,0 +1,8 @@
+// A `cstr` doesn't become a `*u8` under a writable level (§11, Widening, rule 2): a `*u8` with
+// no zero after its bytes could be stored where a `cstr` is read.
+
+fn main {} {
+    let mut names: [1]cstr = ["a"]
+    let all: []mut cstr = &names
+    let ps: []mut *u8 = all  //~ error at 25: `[]mut cstr` can't become `[]mut *u8`: the outer slice is still writable, so a `*u8` with no zero could be stored where a cstr is read. Make the outer slice read-only too (`[]*u8`).
+}

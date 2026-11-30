@@ -1,0 +1,9 @@
+// Read-only narrowing (§11, Widening, rule 2) through a pointer to an array as a slice
+// (rule 3): a `[]mut` slice of it keeps its elements' type exactly, so dropping their `mut` is
+// the unsafe case.
+
+fn main {} {
+    let mut a: [2]u8 = [1, 2]
+    let mut rows: [1][]mut u8 = [&a]
+    let view: []mut []u8 = &rows  //~ error at 28: `*mut [1][]mut u8` can't become `[]mut []u8`: the outer slice is still writable, so a read-only `[]u8` could be stored where writable code reads it. Make the outer slice read-only too (`[][]u8`).
+}

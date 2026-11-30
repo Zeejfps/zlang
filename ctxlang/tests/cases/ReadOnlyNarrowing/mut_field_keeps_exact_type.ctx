@@ -1,0 +1,14 @@
+// A `mut` field's argument is a `*mut` to its type exactly (§11, Widening, rule 5), so a type
+// that differs only in a `mut` gets the plain mismatch, not read-only narrowing's unsafe case
+// and its read-only fix, which such a field can't take: as an argument and through `..`.
+
+fn keep { mut xss: []mut []u8 } { }
+
+fn main {} {
+    let mut a: [2]u8 = [1, 2]
+    let mut rows: [1][]mut u8 = [&a]
+    let mut outer: []mut []mut u8 = &rows
+    keep{ xss = &outer }  //~ error at 17: expected *mut []mut []u8, got *mut []mut []mut u8
+    let mut xss: []mut []mut u8 = &rows
+    keep{ .. }  //~ error at 9: expected *mut []mut []u8, got *mut []mut []mut u8
+}
