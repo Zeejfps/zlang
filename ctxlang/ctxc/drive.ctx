@@ -600,15 +600,7 @@ namespace drive {
         let mut b = utf8::builder{ realloc = arena::alloc, &heap }
         if d.json {
             let applied = slice::eq_bytes{ a = word, b = "fixed" }
-            try! utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"fix\",\"applied\":{},\"message\":{}", applied, utf8::write_json{ s = msg, _ }) }
-            if not applied { try! utf8::push_fmt{ &b, text = @fmt(",\"reason\":{}", utf8::write_json{ s = if why.len > 0 { why } else { "a dry run" }, _ }) } }
-            try! utf8::push{ &b, s = utf8::from_literal{ ",\"edits\":[" } }
-            for x at k in edits {
-                try! utf8::push{ &b, s = if k == 0 { utf8::from_literal{ "{" } } else { utf8::from_literal{ ",{" } } }
-                report::json_place{ out = &b, at = x.at }
-                try! utf8::push_fmt{ &b, text = @fmt(",\"text\":{}}}", utf8::write_json{ s = x.text, _ }) }
-            }
-            try! utf8::push{ &b, s = utf8::from_literal{ "]}\n" } }
+            report::push_fix{ out = &b, &heap, applied, msg, reason = if why.len > 0 { why } else { "a dry run" }, edits }
         } else {
             let first = edits[0]
             try! utf8::push_fmt{ &b, text = @fmt("{}:{}:{}: {}: {}", first.at.path, first.at.line, first.at.col, word, msg) }

@@ -1,0 +1,60 @@
+// The value at a dotted path, such as "users.0.name": a segment of digits indexes an array, any
+// other names an object's member. Of a key written twice in an object, the last one counts, as in
+// JavaScript.
+
+use std::{json, utf8}
+
+namespace lookup {
+    // Moves `reader`, which is before a value, to just before the value at `path` in it, or gives
+    // false if there is none. The empty path is the value itself. `scratch` holds a key's text,
+    // decoded, as long as any key.
+    fn find { mut reader: json::Reader, path: utf8::String, scratch: []mut u8 } -> !bool {
+        let mut rest = path
+        while rest.bytes.len > 0 {
+            let mut segment = rest
+            rest = utf8::empty{}
+            let split = utf8::split_once{ s = segment, c = '.' }
+            if split != null {
+                segment = split.head
+                rest = split.tail
+            }
+            let token = try json::read_token{ &reader }
+            let found = match token {
+                begin_array  => { try find_item{ &reader, index = utf8::parse_u64{ s = segment } } }
+                begin_object => { try find_member{ &reader, name = segment.bytes, scratch } }
+                else         => { false }
+            }
+            if not found { return false }
+        }
+        return true
+    }
+
+    // After an array's `[`: moves to its item `index`, or gives false if it is shorter or
+    // `index` is null.
+    fn find_item { mut reader: json::Reader, index: ?u64 } -> !bool {
+        if index == null { return false }
+        let mut i: u64 = 0
+        while true {
+            let next = try json::peek_token{ reader }
+            if next is end_array { return false }
+            if i == index { return true }
+            try json::skip_value{ &reader }
+            i = i + 1
+        }
+    }
+
+    // After an object's `{`: moves to the value of its last member named `name`, or gives false
+    // if it has none.
+    fn find_member { mut reader: json::Reader, name: []u8, scratch: []mut u8 } -> !bool {
+        let mut last: ?json::Reader = null
+        while true {
+            let token = try json::read_token{ &reader }
+            let key{ text, escaped } = token else { break }         // end_object
+            let decoded = if escaped { try json::decode_string{ text, into = scratch }.bytes } else { text }
+            if decoded == name { last = reader }
+            try json::skip_value{ &reader }
+        }
+        reader = last ifnull { return false }
+        return true
+    }
+}

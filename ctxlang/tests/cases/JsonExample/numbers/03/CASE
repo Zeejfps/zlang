@@ -1,5 +1,5 @@
 // examples/json prints a number as the shortest text of its f64: `-1.5e-3` is `-0.0015`.
-//# program: {home}/examples/json/main.ctx {home}/examples/json/parser.ctx {home}/examples/json/printer.ctx {home}/examples/json/value.ctx
+//# program: {home}/examples/json/main.ctx {home}/examples/json/lookup.ctx {home}/examples/json/pretty.ctx
 //# args: {dir}/tmp/in.json
 //# interp: cannot run
 //# stdout:

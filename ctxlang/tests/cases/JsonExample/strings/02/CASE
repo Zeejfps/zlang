@@ -1,5 +1,5 @@
 // examples/json prints text beyond ASCII in a string as it is.
-//# program: {home}/examples/json/main.ctx {home}/examples/json/parser.ctx {home}/examples/json/printer.ctx {home}/examples/json/value.ctx
+//# program: {home}/examples/json/main.ctx {home}/examples/json/lookup.ctx {home}/examples/json/pretty.ctx
 //# args: {dir}/tmp/in.json
 //# interp: cannot run
 //# stdout:

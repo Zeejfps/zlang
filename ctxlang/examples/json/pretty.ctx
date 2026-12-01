@@ -1,0 +1,85 @@
+// Writes a value as JSON for people to read: two spaces to a level, a member or an item to a
+// line, an empty object or array as `{}` or `[]`. A string is written with the escapes it
+// needs (`\/` becomes `/`), and a number as the shortest text of its f64 (`1E+2` becomes
+// `100`). std's json::Writer writes compact JSON, on one line, so this writes its own.
+
+use std::{Io, io, json, utf8}
+
+namespace pretty {
+    const INDENT: usize = 2
+
+    // Writes the value `reader` is before to standard output, and a line break. `scratch` holds
+    // a string's text, decoded, as long as any string.
+    fn print_value { mut io: Io, mut reader: json::Reader, scratch: []mut u8 } -> ! {
+        let mut depth: usize = 0
+        let mut first = false                   // after `{` or `[`: no `,` before what comes
+        let mut after_key = false               // the key's value goes on its line
+        while true {
+            let token = try json::read_token{ &reader }
+            if token is end_object or token is end_array {
+                depth = depth - 1
+                if not first { put_line{ &io, depth } }         // an empty one closes on its line
+            } else if depth > 0 and not after_key {
+                if not first { put{ &io, bytes = "," } }
+                put_line{ &io, depth }
+            }
+            first = false
+            after_key = false
+            match token {
+                begin_object => {
+                    put{ &io, bytes = "{" }
+                    depth = depth + 1
+                    first = true
+                }
+                begin_array => {
+                    put{ &io, bytes = "[" }
+                    depth = depth + 1
+                    first = true
+                }
+                end_object              => { put{ &io, bytes = "}" } }
+                end_array               => { put{ &io, bytes = "]" } }
+                key{ text, escaped }    => {
+                    try print_string{ &io, text, escaped, scratch }
+                    put{ &io, bytes = ": " }
+                    after_key = true
+                }
+                string{ text, escaped } => { try print_string{ &io, text, escaped, scratch } }
+                number{ text }          => { try print_number{ &io, text } }
+                boolean{ value }        => { put{ &io, bytes = if value { "true" } else { "false" } } }
+                null_                   => { put{ &io, bytes = "null" } }
+                end                     => {}                   // only after the value, which ends the loop
+            }
+            if depth == 0 and not after_key { break }
+        }
+        io::newline{ &io }
+    }
+
+    fn print_string { mut io: Io, text: []u8, escaped: bool, scratch: []mut u8 } -> ! {
+        let s = if escaped { try json::decode_string{ text, into = scratch }.bytes } else { text }
+        io::print_fmt{ &io, text = @fmt("{}", utf8::write_json{ s, _ }) }
+    }
+
+    // 2^53: every whole number below it in magnitude is exact in an f64.
+    const EXACT: f64 = 9007199254740992.0
+
+    // A whole number that is exact prints without a fraction ("100", not "100.0"; "0" for -0).
+    fn print_number { mut io: Io, text: []u8 } -> ! {
+        let n = try json::decode_f64{ text }
+        if n > -EXACT and n < EXACT and @as(f64, @as(i64, n)) == n {
+            io::print_i64{ &io, n = @as(i64, n) }
+            return
+        }
+        let mut digits: [32]u8
+        io::print{ &io, s = utf8::fmt_f64{ n, into = digits[..] } }
+    }
+
+    fn put { mut io: Io, bytes: []u8 } {
+        io::write{ &io, to = io::Stream::out, bytes }
+    }
+
+    // A line break and the indentation of `depth`.
+    fn put_line { mut io: Io, depth: usize } {
+        io::newline{ &io }
+        for _ in 0..depth * INDENT { put{ &io, bytes = " " } }
+    }
+}

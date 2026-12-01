@@ -1,12 +1,15 @@
-// Pretty-prints a JSON file, or the part of it at a dotted path:
+// Pretty-prints a JSON file, or the part of it at a dotted path, with std's JSON reader
+// (std/json.ctx):
 //
 //   ctxc run examples/json -- examples/json/sample.json
 //   ctxc run examples/json -- examples/json/sample.json users.0.name
 //
-// A directory is one program: this file holds main, value.ctx the data model (namespace json),
-// parser.ctx the parser, and printer.ctx the writer.
+// A directory is one program: this file holds main, which checks the text, lookup.ctx finds the
+// value at a path and pretty.ctx prints it. std::json builds no tree: each of them walks the
+// text a token at a time with a json::Reader, and a copy of a reader is a place in the text to
+// come back to.
 
-use std::{Args, Fs, Io, arena, fs, io, utf8}
+use std::{Args, Fs, Io, alloc, arena, fmt, fs, io, json, utf8}
 
 fn main { mut io: Io, mut fs: Fs, args: Args } -> i32 {
     if args.len < 1 or args.len > 2 {
@@ -19,80 +22,79 @@ fn main { mut io: Io, mut fs: Fs, args: Args } -> i32 {
     let mut heap = arena::new{ buf = mem[..] }
 
     let ok{ value = bytes } = fs::read_all{ &fs, &heap, realloc = arena::alloc, path } else {
-        io::write{ &io, to = io::Stream::err, bytes = path }
-        io::eprintln{ &io, s = utf8::from_literal{ ": cannot read" } }
+        io::eprintln_fmt{ &io, text = @fmt("{}: cannot read", path) }
         return 1
     }
 
-    let doc = parser::parse{ &heap, realloc = arena::alloc, text = bytes } iferr err{ error } {
-        match error { parser::invalid{ problem, at } => { report{ &io, path, text = bytes, problem, at } } }
+    // The whole text first, so that an error anywhere is reported, wherever the path leads.
+    if utf8::from{ bytes } is utf8::invalid{ at } {
+        report{ &io, path, text = bytes, at, msg = @fmt("not UTF-8 text") }
+        return 1
+    }
+    let mut checker = json::Reader{ input = bytes, .. }
+    check{ reader = &checker } iferr err{ error } {
+        match error {
+            json::malformed{ at } => {
+                if at == bytes.len {
+                    report{ &io, path, text = bytes, at, msg = @fmt("unexpected end of input") }
+                } else {
+                    let c = bytes[at..at + utf8::seq_len{ bytes, i = at }]   // a character, as the text is UTF-8
+                    report{ &io, path, text = bytes, at, msg = @fmt("unexpected {}", utf8::write_json{ s = c, _ }) }
+                }
+            }
+            json::too_deep{ at } => { report{ &io, path, text = bytes, at, msg = @fmt("nested too deeply") } }
+            json::out_of_range   => { report{ &io, path, text = bytes, at = checker.at, msg = @fmt("number too large for an f64") } }
+        }
         return 1
     }
 
-    let mut v = doc
-    if args.len == 2 {
-        let query = args[1]
-        let found = match utf8::from{ bytes = query } {
-            ok{ value } => { json::lookup{ v = doc, path = value } }
-            err         => { null }
-        }
-        if found == null {
-            io::eprint{ &io, s = utf8::from_literal{ "no value at " } }
-            io::write{ &io, to = io::Stream::err, bytes = query }
-            io::eprintln{ &io, s = utf8::empty{} }
-            return 1
-        }
-        v = found
-    }
-
-    let out = printer::format{ &heap, realloc = arena::alloc, v, indent = 2 }
-    if out == null {
+    // A string's text decoded is no longer than as written, so this holds any of them.
+    let scratch = alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = bytes.len } iferr {
         io::eprintln{ &io, s = utf8::from_literal{ "out of memory" } }
         return 1
     }
-    io::println{ &io, s = out }
+
+    // Checked whole above, the text is read again without errors.
+    let mut reader = json::Reader{ input = bytes, .. }
+    if args.len == 2 {
+        let query = args[1]
+        let found = match utf8::from{ bytes = query } {
+            ok{ value } => { try! lookup::find{ &reader, path = value, scratch } }
+            err         => { false }
+        }
+        if not found {
+            io::eprintln_fmt{ &io, text = @fmt("no value at {}", query) }
+            return 1
+        }
+    }
+    try! pretty::print_value{ &io, &reader, scratch }
     return 0
 }
 
-// Prints "FILE:LINE:COLUMN: message" to standard error. The column counts characters.
-fn report { mut io: Io, path: []u8, text: []u8, problem: parser::Problem, at: usize } {
+// Reads the whole text, and every number's value: std::json takes a number of any size, and
+// this program prints each as an f64. Fails with read_token's errors, or out_of_range with
+// `reader.at` the number's offset.
+fn check { mut reader: json::Reader } -> ! {
+    while true {
+        let token = try json::read_token{ &reader }
+        if token is end { return }
+        if token is number{ text } { _ = try json::decode_f64{ text } }
+    }
+}
+
+// Prints "FILE:LINE:COLUMN: message" to standard error, for the byte offset `at` in text. The
+// column counts characters.
+fn report { mut io: Io, path: []u8, text: []u8, at: usize, msg: fmt::Writer(error()) } {
     let mut line: u64 = 1
     let mut col: u64 = 1
-    let mut i: usize = 0
-    while i < at {
-        let c = text[i]
+    for c in text[..at] {
         if c == '\n' {
             line = line + 1
             col = 1
-        } else if c < 128 or c >= 192 {                   // not a UTF-8 continuation byte
+        } else if c < 128 or c >= 192 {                       // not a UTF-8 continuation byte
             col = col + 1
         }
-        i = i + 1
     }
-    io::write{ &io, to = io::Stream::err, bytes = path }
-    let mut buf: [48]u8
-    let mut heap = arena::new{ buf = buf[..] }
-    let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-    _ = utf8::push_fmt{ &b, text = @fmt(":{}:{}: ", line, col) }
-    io::eprint{ &io, s = utf8::view{ b } }
-    describe{ &io, problem }
-}
-
-fn describe { mut io: Io, problem: parser::Problem } {
-    let msg: utf8::String = match problem {
-        not_utf8                  => { utf8::from_literal{ "not UTF-8 text" } }
-        unexpected_end            => { utf8::from_literal{ "unexpected end of input" } }
-        expected_value            => { utf8::from_literal{ "expected a value" } }
-        expected_comma_or_bracket => { utf8::from_literal{ "expected ',' or ']'" } }
-        expected_comma_or_brace   => { utf8::from_literal{ "expected ',' or '}'" } }
-        expected_key              => { utf8::from_literal{ "expected a string key" } }
-        expected_colon            => { utf8::from_literal{ "expected ':'" } }
-        bad_number                => { utf8::from_literal{ "invalid number" } }
-        bad_escape                => { utf8::from_literal{ "invalid escape" } }
-        control_char              => { utf8::from_literal{ "control character in string" } }
-        too_deep                  => { utf8::from_literal{ "nested too deeply" } }
-        trailing_text             => { utf8::from_literal{ "unexpected text after the value" } }
-        out_of_memory             => { utf8::from_literal{ "out of memory" } }
-    }
-    io::eprintln{ &io, s = msg }
+    io::eprint_fmt{ &io, text = @fmt("{}:{}:{}: ", path, line, col) }
+    io::eprintln_fmt{ &io, text = msg }
 }

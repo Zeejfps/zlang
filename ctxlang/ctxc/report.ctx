@@ -9,12 +9,13 @@
 //   PATH:LINE:COL: error: MESSAGE
 //     PATH:LINE:COL: note: MESSAGE
 //
-// and with `--json` a JSON object on a line of its own for each error (`json`), and one that
-// sums up after them (`summary`). Both go to standard error. An error about the whole program,
+// and with `--json` a JSON object on a line of its own for each error (`write_diagnostic`), and
+// one that sums up after them (`summary`), written with std's json::Writer. Both go to standard
+// error. An error about the whole program,
 // such as a missing `main`, is at the start of its first file. If the cap dropped some
 // (diag::CAP), a last line says so, or the summary does.
 
-use std::{Io, alloc, arena, io, list, slice, utf8}
+use std::{Io, alloc, arena, io, json, list, slice, utf8}
 
 namespace report {
     type Heap = arena::Arena
@@ -129,8 +130,14 @@ namespace report {
     // (`summary`), once it knows the whole of what it reports.
     fn write { mut io: Io, mut heap: Heap, es: []Entry, dropped: bool, as_json: bool } {
         let mut out = utf8::builder{ realloc = arena::alloc, &heap }
+        let mut writer = json::new_writer{ realloc = arena::alloc, &heap }
         for e in es {
-            if as_json { json{ &out, e } } else { text{ &out, e } }
+            if as_json {
+                try! write_diagnostic{ &writer, e }
+                push_line{ &out, &writer }
+            } else {
+                text{ &out, e }
+            }
         }
         // How many more isn't known: a body is checked twice, and an error that was dropped
         // twice was counted twice.
@@ -148,36 +155,87 @@ namespace report {
         }
     }
 
-    // e as a JSON object on one line (spec §21, rule 9):
+    // e as a JSON object (spec §21, rule 9), which goes on a line of its own:
     //
     //   {"type":"diagnostic","severity":"error","file":"a.ctx","line":4,"column":12,
     //    "end_line":4,"end_column":14,"message":"...","notes":[{"file":...,"message":"..."}],
     //    "fixes":[{"safe":true,"message":"...","edits":[{"file":...,"text":"..."}]}]}
-    fn json { mut out: utf8::Builder(Heap), e: Entry } {
-        try! utf8::push{ b = &out, s = utf8::from_literal{ "{\"type\":\"diagnostic\",\"severity\":\"error\"," } }
-        json_place{ &out, at = e.at }
-        try! utf8::push_fmt{ b = &out, text = @fmt(",\"message\":{},\"notes\":[", utf8::write_json{ s = e.msg, _ }) }
-        for n at i in e.notes {
-            try! utf8::push{ b = &out, s = if i == 0 { utf8::from_literal{ "{" } } else { utf8::from_literal{ ",{" } } }
-            json_place{ &out, at = n.at }
-            try! utf8::push_fmt{ b = &out, text = @fmt(",\"message\":{}}}", utf8::write_json{ s = n.msg, _ }) }
+    fn write_diagnostic { mut writer: json::Writer(Heap), e: Entry } -> ! {
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "type" };     try json::write_string{ &writer, s = "diagnostic" }
+        try json::write_key{ &writer, key = "severity" }; try json::write_string{ &writer, s = "error" }
+        try write_place{ &writer, at = e.at }
+        try json::write_key{ &writer, key = "message" };  try json::write_string{ &writer, s = e.msg }
+        try json::write_key{ &writer, key = "notes" }
+        try json::begin_array{ &writer }
+        for n in e.notes {
+            try json::begin_object{ &writer }
+            try write_place{ &writer, at = n.at }
+            try json::write_key{ &writer, key = "message" }; try json::write_string{ &writer, s = n.msg }
+            try json::end_object{ &writer }
         }
-        try! utf8::push{ b = &out, s = utf8::from_literal{ "],\"fixes\":[" } }
-        for f at i in e.fixes {
-            try! utf8::push_fmt{ b = &out, text = @fmt("{}{{\"safe\":{},\"message\":{},\"edits\":[", if i == 0 { "" } else { "," }, f.safe, utf8::write_json{ s = f.msg, _ }) }
-            for x at k in f.edits {
-                try! utf8::push{ b = &out, s = if k == 0 { utf8::from_literal{ "{" } } else { utf8::from_literal{ ",{" } } }
-                json_place{ &out, at = x.at }
-                try! utf8::push_fmt{ b = &out, text = @fmt(",\"text\":{}}}", utf8::write_json{ s = x.text, _ }) }
-            }
-            try! utf8::push{ b = &out, s = utf8::from_literal{ "]}" } }
+        try json::end_array{ &writer }
+        try json::write_key{ &writer, key = "fixes" }
+        try json::begin_array{ &writer }
+        for f in e.fixes {
+            try json::begin_object{ &writer }
+            try json::write_key{ &writer, key = "safe" };    try json::write_bool{ &writer, value = f.safe }
+            try json::write_key{ &writer, key = "message" }; try json::write_string{ &writer, s = f.msg }
+            try json::write_key{ &writer, key = "edits" }
+            try json::begin_array{ &writer }
+            for x in f.edits { try write_edit{ &writer, x } }
+            try json::end_array{ &writer }
+            try json::end_object{ &writer }
         }
-        try! utf8::push{ b = &out, s = utf8::from_literal{ "]}\n" } }
+        try json::end_array{ &writer }
+        try json::end_object{ &writer }
     }
 
-    // `"file":"a.ctx","line":4,"column":12,"end_line":4,"end_column":14`
-    fn json_place { mut out: utf8::Builder(Heap), at: Place } {
-        try! utf8::push_fmt{ b = &out, text = @fmt("\"file\":{},\"line\":{},\"column\":{},\"end_line\":{},\"end_column\":{}", utf8::write_json{ s = at.path, _ }, at.line, at.col, at.end_line, at.end_col) }
+    // The record of a fix that `ctxc check --fix` made or didn't (drive.ctx, `said`), a line onto
+    // out, with `reason` where it isn't applied:
+    //
+    //   {"type":"fix","applied":false,"message":"...","reason":"a dry run","edits":[{"file":...}]}
+    fn push_fix { mut out: utf8::Builder(Heap), mut heap: Heap, applied: bool, msg: []u8, reason: []u8, edits: []Edit } {
+        let mut writer = json::new_writer{ realloc = arena::alloc, &heap }
+        try! write_fix{ &writer, applied, msg, reason, edits }
+        push_line{ &out, &writer }
+    }
+
+    fn write_fix { mut writer: json::Writer(Heap), applied: bool, msg: []u8, reason: []u8, edits: []Edit } -> ! {
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "type" };    try json::write_string{ &writer, s = "fix" }
+        try json::write_key{ &writer, key = "applied" }; try json::write_bool{ &writer, value = applied }
+        try json::write_key{ &writer, key = "message" }; try json::write_string{ &writer, s = msg }
+        if not applied { try json::write_key{ &writer, key = "reason" }; try json::write_string{ &writer, s = reason } }
+        try json::write_key{ &writer, key = "edits" }
+        try json::begin_array{ &writer }
+        for x in edits { try write_edit{ &writer, x } }
+        try json::end_array{ &writer }
+        try json::end_object{ &writer }
+    }
+
+    // An edit as JSON, in a diagnostic's fix and in `ctxc check --fix`'s record of one:
+    // `{"file":"a.ctx","line":4,"column":12,"end_line":4,"end_column":14,"text":"_ = "}`.
+    fn write_edit { mut writer: json::Writer(Heap), x: Edit } -> ! {
+        try json::begin_object{ &writer }
+        try write_place{ &writer, at = x.at }
+        try json::write_key{ &writer, key = "text" }; try json::write_string{ &writer, s = x.text }
+        try json::end_object{ &writer }
+    }
+
+    // A place's members: `"file":"a.ctx","line":4,"column":12,"end_line":4,"end_column":14`.
+    fn write_place { mut writer: json::Writer(Heap), at: Place } -> ! {
+        try json::write_key{ &writer, key = "file" };       try json::write_string{ &writer, s = at.path }
+        try json::write_key{ &writer, key = "line" };       try json::write_u64{ &writer, n = at.line }
+        try json::write_key{ &writer, key = "column" };     try json::write_u64{ &writer, n = at.col }
+        try json::write_key{ &writer, key = "end_line" };   try json::write_u64{ &writer, n = at.end_line }
+        try json::write_key{ &writer, key = "end_column" }; try json::write_u64{ &writer, n = at.end_col }
+    }
+
+    // The writer's text and a line break, onto out; the writer is emptied for the next.
+    fn push_line { mut out: utf8::Builder(Heap), mut writer: json::Writer(Heap) } {
+        try! utf8::push_fmt{ b = &out, text = @fmt("{}\n", json::view{ writer }) }
+        json::clear{ &writer }
     }
 
     // The record that ends a command's diagnostics as JSON, on standard error: how many
@@ -187,17 +245,25 @@ namespace report {
     //
     //   {"type":"summary","errors":2,"more":false,"waiting":["order","tasks","consts"]}
     fn summary { mut io: Io, mut heap: Heap, errors: usize, dropped: bool, waiting: u8 } {
+        let mut writer = json::new_writer{ realloc = arena::alloc, &heap }
+        try! write_summary{ &writer, errors, dropped, waiting }
         let mut out = utf8::builder{ realloc = arena::alloc, &heap }
-        try! utf8::push_fmt{ b = &out, text = @fmt("{{\"type\":\"summary\",\"errors\":{},\"more\":{},\"waiting\":[", errors, dropped) }
-        let names: [3]utf8::String = [utf8::from_literal{ "\"order\"" }, utf8::from_literal{ "\"tasks\"" }, utf8::from_literal{ "\"consts\"" }]
-        let mut n: usize = 0
-        for name at k in names {
-            if waiting & (@as(u8, 1) << @as(u8, k)) == 0 { continue }
-            if n > 0 { try! utf8::push{ b = &out, s = utf8::from_literal{ "," } } }
-            try! utf8::push{ b = &out, s = name }
-            n = n + 1
-        }
-        try! utf8::push{ b = &out, s = utf8::from_literal{ "]}\n" } }
+        push_line{ &out, &writer }
         io::write{ &io, to = io::Stream::err, bytes = utf8::view{ b = out }.bytes }
+    }
+
+    fn write_summary { mut writer: json::Writer(Heap), errors: usize, dropped: bool, waiting: u8 } -> ! {
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "type" };   try json::write_string{ &writer, s = "summary" }
+        try json::write_key{ &writer, key = "errors" }; try json::write_u64{ &writer, n = errors }
+        try json::write_key{ &writer, key = "more" };   try json::write_bool{ &writer, value = dropped }
+        try json::write_key{ &writer, key = "waiting" }
+        try json::begin_array{ &writer }
+        let names: [3][]u8 = ["order", "tasks", "consts"]
+        for name at k in names {
+            if waiting & (@as(u8, 1) << @as(u8, k)) != 0 { try json::write_string{ &writer, s = name } }
+        }
+        try json::end_array{ &writer }
+        try json::end_object{ &writer }
     }
 }

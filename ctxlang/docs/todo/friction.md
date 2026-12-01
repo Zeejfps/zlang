@@ -262,3 +262,9 @@ as the write-ups gave them.
     (spec §18, Comptime fns, rule 3), so `json::write_f64` and `json::decode_f64` are the only
     parts of json a `#comptime` fn can't call; the rest is pure. Shortest round-trip printing
     and correctly rounded parsing written in ctxlang would lift it. *Hit by 1:* std's json.
+
+59. **A `let ... else` pattern can't name its variant by path, and the error misleads.**
+    `let json::Token::key{ text, escaped } = token else { ... }` is "`let json` needs a type or
+    an initializer": the parser takes `json` for the name being declared. Written without the
+    path, `let key{ text, escaped } = token else { ... }`, as `is` patterns are. A pattern with a
+    path, or an error that says to drop it, would fix it. *Hit by 1:* examples/json.
