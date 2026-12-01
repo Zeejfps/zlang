@@ -11,8 +11,8 @@ fn main {} -> ! {
     try json::write_key{ &writer, key = "b" }
 }
 
-//# panic: std/json.ctx:646:26: panic: json::write_key: a key outside an object, or after another key
+//# panic: std/json.ctx:738:26: panic: json::write_key: a key outside an object, or after another key
 //# path:
-//|   at std::json::find_separator(std::fixed::Fixed) (std/json.ctx:646:26)
-//|   at std::json::write_key(std::fixed::Fixed) (std/json.ctx:360:43)
+//|   at std::json::find_separator(std::fixed::Fixed) (std/json.ctx:738:26)
+//|   at std::json::write_key(std::fixed::Fixed) (std/json.ctx:437:43)
 //|   at main (two_keys.ctx:11:24)

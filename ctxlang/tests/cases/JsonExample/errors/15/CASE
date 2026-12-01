@@ -6,4 +6,4 @@
 //# interp: cannot run
 //# exit: 1
 //# stderr:
-//| {dir}/tmp/in.json:1:5: unexpected "2"
+//| {dir}/tmp/in.json:1:5: text after the value

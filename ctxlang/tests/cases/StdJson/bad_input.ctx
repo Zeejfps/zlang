@@ -1,5 +1,5 @@
-// What json's reader refuses, each with malformed's offset: the first byte that can't be there,
-// or the input's length where it ends too soon. RFC 8259 strictly: no trailing comma, no
+// What json's reader refuses, each with malformed's offset, the first byte that can't be there,
+// and its reason, or the input's length and `ended` where it ends too soon. RFC 8259 strictly: no trailing comma, no
 // leading zero, no bad escape, no control byte or invalid UTF-8 in a string, no lone
 // surrogate escape, nothing after the value. A failed read leaves the reader as it was, so
 // reading again fails the same way.
@@ -86,55 +86,55 @@ fn main { mut io: Io } {
 }
 
 //# stdout:
-//| std::json::malformed{ at = 0 } after 0 tokens, again std::json::malformed{ at = 0 }
-//| std::json::malformed{ at = 3 } after 0 tokens, again std::json::malformed{ at = 3 }
-//| std::json::malformed{ at = 3 } after 2 tokens, again std::json::malformed{ at = 3 }
-//| std::json::malformed{ at = 7 } after 3 tokens, again std::json::malformed{ at = 7 }
-//| std::json::malformed{ at = 3 } after 2 tokens, again std::json::malformed{ at = 3 }
-//| std::json::malformed{ at = 2 } after 2 tokens, again std::json::malformed{ at = 2 }
-//| std::json::malformed{ at = 1 } after 1 tokens, again std::json::malformed{ at = 1 }
-//| std::json::malformed{ at = 1 } after 1 tokens, again std::json::malformed{ at = 1 }
-//| std::json::malformed{ at = 4 } after 1 tokens, again std::json::malformed{ at = 4 }
-//| std::json::malformed{ at = 5 } after 1 tokens, again std::json::malformed{ at = 5 }
-//| std::json::malformed{ at = 1 } after 1 tokens, again std::json::malformed{ at = 1 }
-//| std::json::malformed{ at = 1 } after 1 tokens, again std::json::malformed{ at = 1 }
-//| std::json::malformed{ at = 2 } after 1 tokens, again std::json::malformed{ at = 2 }
-//| std::json::malformed{ at = 3 } after 2 tokens, again std::json::malformed{ at = 3 }
-//| std::json::malformed{ at = 0 } after 0 tokens, again std::json::malformed{ at = 0 }
-//| std::json::malformed{ at = 3 } after 3 tokens, again std::json::malformed{ at = 3 }
-//| std::json::malformed{ at = 3 } after 0 tokens, again std::json::malformed{ at = 3 }
-//| std::json::malformed{ at = 3 } after 0 tokens, again std::json::malformed{ at = 3 }
-//| std::json::malformed{ at = 0 } after 0 tokens, again std::json::malformed{ at = 0 }
-//| std::json::malformed{ at = 4 } after 1 tokens, again std::json::malformed{ at = 4 }
-//| std::json::malformed{ at = 0 } after 0 tokens, again std::json::malformed{ at = 0 }
-//| std::json::malformed{ at = 1 } after 1 tokens, again std::json::malformed{ at = 1 }
-//| std::json::malformed{ at = 2 } after 1 tokens, again std::json::malformed{ at = 2 }
-//| std::json::malformed{ at = 0 } after 0 tokens, again std::json::malformed{ at = 0 }
-//| std::json::malformed{ at = 1 } after 0 tokens, again std::json::malformed{ at = 1 }
-//| std::json::malformed{ at = 2 } after 0 tokens, again std::json::malformed{ at = 2 }
-//| std::json::malformed{ at = 0 } after 0 tokens, again std::json::malformed{ at = 0 }
-//| std::json::malformed{ at = 2 } after 0 tokens, again std::json::malformed{ at = 2 }
-//| std::json::malformed{ at = 3 } after 0 tokens, again std::json::malformed{ at = 3 }
-//| std::json::malformed{ at = 2 } after 0 tokens, again std::json::malformed{ at = 2 }
-//| std::json::malformed{ at = 1 } after 1 tokens, again std::json::malformed{ at = 1 }
-//| std::json::malformed{ at = 1 } after 0 tokens, again std::json::malformed{ at = 1 }
-//| std::json::malformed{ at = 4 } after 0 tokens, again std::json::malformed{ at = 4 }
-//| std::json::malformed{ at = 2 } after 0 tokens, again std::json::malformed{ at = 2 }
+//| std::json::malformed{ at = 0, reason = std::json::Reason::ended } after 0 tokens, again std::json::malformed{ at = 0, reason = std::json::Reason::ended }
+//| std::json::malformed{ at = 3, reason = std::json::Reason::ended } after 0 tokens, again std::json::malformed{ at = 3, reason = std::json::Reason::ended }
+//| std::json::malformed{ at = 3, reason = std::json::Reason::trailing_comma } after 2 tokens, again std::json::malformed{ at = 3, reason = std::json::Reason::trailing_comma }
+//| std::json::malformed{ at = 7, reason = std::json::Reason::trailing_comma } after 3 tokens, again std::json::malformed{ at = 7, reason = std::json::Reason::trailing_comma }
+//| std::json::malformed{ at = 3, reason = std::json::Reason::expected_comma_or_bracket } after 2 tokens, again std::json::malformed{ at = 3, reason = std::json::Reason::expected_comma_or_bracket }
+//| std::json::malformed{ at = 2, reason = std::json::Reason::expected_comma_or_bracket } after 2 tokens, again std::json::malformed{ at = 2, reason = std::json::Reason::expected_comma_or_bracket }
+//| std::json::malformed{ at = 1, reason = std::json::Reason::expected_key } after 1 tokens, again std::json::malformed{ at = 1, reason = std::json::Reason::expected_key }
+//| std::json::malformed{ at = 1, reason = std::json::Reason::ended } after 1 tokens, again std::json::malformed{ at = 1, reason = std::json::Reason::ended }
+//| std::json::malformed{ at = 4, reason = std::json::Reason::ended } after 1 tokens, again std::json::malformed{ at = 4, reason = std::json::Reason::ended }
+//| std::json::malformed{ at = 5, reason = std::json::Reason::expected_colon } after 1 tokens, again std::json::malformed{ at = 5, reason = std::json::Reason::expected_colon }
+//| std::json::malformed{ at = 1, reason = std::json::Reason::expected_key } after 1 tokens, again std::json::malformed{ at = 1, reason = std::json::Reason::expected_key }
+//| std::json::malformed{ at = 1, reason = std::json::Reason::expected_value } after 1 tokens, again std::json::malformed{ at = 1, reason = std::json::Reason::expected_value }
+//| std::json::malformed{ at = 2, reason = std::json::Reason::expected_end } after 1 tokens, again std::json::malformed{ at = 2, reason = std::json::Reason::expected_end }
+//| std::json::malformed{ at = 3, reason = std::json::Reason::expected_end } after 2 tokens, again std::json::malformed{ at = 3, reason = std::json::Reason::expected_end }
+//| std::json::malformed{ at = 0, reason = std::json::Reason::expected_value } after 0 tokens, again std::json::malformed{ at = 0, reason = std::json::Reason::expected_value }
+//| std::json::malformed{ at = 3, reason = std::json::Reason::expected_end } after 3 tokens, again std::json::malformed{ at = 3, reason = std::json::Reason::expected_end }
+//| std::json::malformed{ at = 3, reason = std::json::Reason::ended } after 0 tokens, again std::json::malformed{ at = 3, reason = std::json::Reason::ended }
+//| std::json::malformed{ at = 3, reason = std::json::Reason::bad_literal } after 0 tokens, again std::json::malformed{ at = 3, reason = std::json::Reason::bad_literal }
+//| std::json::malformed{ at = 0, reason = std::json::Reason::expected_value } after 0 tokens, again std::json::malformed{ at = 0, reason = std::json::Reason::expected_value }
+//| std::json::malformed{ at = 4, reason = std::json::Reason::expected_end } after 1 tokens, again std::json::malformed{ at = 4, reason = std::json::Reason::expected_end }
+//| std::json::malformed{ at = 0, reason = std::json::Reason::expected_value } after 0 tokens, again std::json::malformed{ at = 0, reason = std::json::Reason::expected_value }
+//| std::json::malformed{ at = 1, reason = std::json::Reason::leading_zero } after 0 tokens, again std::json::malformed{ at = 1, reason = std::json::Reason::leading_zero }
+//| std::json::malformed{ at = 2, reason = std::json::Reason::leading_zero } after 0 tokens, again std::json::malformed{ at = 2, reason = std::json::Reason::leading_zero }
+//| std::json::malformed{ at = 0, reason = std::json::Reason::expected_value } after 0 tokens, again std::json::malformed{ at = 0, reason = std::json::Reason::expected_value }
+//| std::json::malformed{ at = 1, reason = std::json::Reason::ended } after 0 tokens, again std::json::malformed{ at = 1, reason = std::json::Reason::ended }
+//| std::json::malformed{ at = 2, reason = std::json::Reason::ended } after 0 tokens, again std::json::malformed{ at = 2, reason = std::json::Reason::ended }
+//| std::json::malformed{ at = 0, reason = std::json::Reason::expected_value } after 0 tokens, again std::json::malformed{ at = 0, reason = std::json::Reason::expected_value }
+//| std::json::malformed{ at = 2, reason = std::json::Reason::ended } after 0 tokens, again std::json::malformed{ at = 2, reason = std::json::Reason::ended }
+//| std::json::malformed{ at = 3, reason = std::json::Reason::ended } after 0 tokens, again std::json::malformed{ at = 3, reason = std::json::Reason::ended }
+//| std::json::malformed{ at = 2, reason = std::json::Reason::expected_digit } after 0 tokens, again std::json::malformed{ at = 2, reason = std::json::Reason::expected_digit }
+//| std::json::malformed{ at = 1, reason = std::json::Reason::expected_end } after 1 tokens, again std::json::malformed{ at = 1, reason = std::json::Reason::expected_end }
+//| std::json::malformed{ at = 1, reason = std::json::Reason::expected_digit } after 0 tokens, again std::json::malformed{ at = 1, reason = std::json::Reason::expected_digit }
+//| std::json::malformed{ at = 4, reason = std::json::Reason::ended } after 0 tokens, again std::json::malformed{ at = 4, reason = std::json::Reason::ended }
+//| std::json::malformed{ at = 2, reason = std::json::Reason::control_character } after 0 tokens, again std::json::malformed{ at = 2, reason = std::json::Reason::control_character }
 //| accepted
-//| std::json::malformed{ at = 2 } after 0 tokens, again std::json::malformed{ at = 2 }
-//| std::json::malformed{ at = 5 } after 0 tokens, again std::json::malformed{ at = 5 }
-//| std::json::malformed{ at = 5 } after 0 tokens, again std::json::malformed{ at = 5 }
-//| std::json::malformed{ at = 1 } after 0 tokens, again std::json::malformed{ at = 1 }
-//| std::json::malformed{ at = 1 } after 0 tokens, again std::json::malformed{ at = 1 }
-//| std::json::malformed{ at = 1 } after 0 tokens, again std::json::malformed{ at = 1 }
-//| std::json::malformed{ at = 7 } after 0 tokens, again std::json::malformed{ at = 7 }
+//| std::json::malformed{ at = 2, reason = std::json::Reason::bad_escape } after 0 tokens, again std::json::malformed{ at = 2, reason = std::json::Reason::bad_escape }
+//| std::json::malformed{ at = 5, reason = std::json::Reason::expected_hex_digit } after 0 tokens, again std::json::malformed{ at = 5, reason = std::json::Reason::expected_hex_digit }
+//| std::json::malformed{ at = 5, reason = std::json::Reason::expected_hex_digit } after 0 tokens, again std::json::malformed{ at = 5, reason = std::json::Reason::expected_hex_digit }
+//| std::json::malformed{ at = 1, reason = std::json::Reason::unpaired_surrogate } after 0 tokens, again std::json::malformed{ at = 1, reason = std::json::Reason::unpaired_surrogate }
+//| std::json::malformed{ at = 1, reason = std::json::Reason::unpaired_surrogate } after 0 tokens, again std::json::malformed{ at = 1, reason = std::json::Reason::unpaired_surrogate }
+//| std::json::malformed{ at = 1, reason = std::json::Reason::unpaired_surrogate } after 0 tokens, again std::json::malformed{ at = 1, reason = std::json::Reason::unpaired_surrogate }
+//| std::json::malformed{ at = 7, reason = std::json::Reason::unpaired_surrogate } after 0 tokens, again std::json::malformed{ at = 7, reason = std::json::Reason::unpaired_surrogate }
 //| accepted
-//| std::json::malformed{ at = 2 } after 0 tokens, again std::json::malformed{ at = 2 }
-//| std::json::malformed{ at = 1 } after 0 tokens, again std::json::malformed{ at = 1 }
-//| std::json::malformed{ at = 1 } after 0 tokens, again std::json::malformed{ at = 1 }
-//| std::json::malformed{ at = 1 } after 0 tokens, again std::json::malformed{ at = 1 }
-//| std::json::malformed{ at = 1 } after 0 tokens, again std::json::malformed{ at = 1 }
-//| std::json::malformed{ at = 1 } after 0 tokens, again std::json::malformed{ at = 1 }
+//| std::json::malformed{ at = 2, reason = std::json::Reason::ended } after 0 tokens, again std::json::malformed{ at = 2, reason = std::json::Reason::ended }
+//| std::json::malformed{ at = 1, reason = std::json::Reason::invalid_utf8 } after 0 tokens, again std::json::malformed{ at = 1, reason = std::json::Reason::invalid_utf8 }
+//| std::json::malformed{ at = 1, reason = std::json::Reason::invalid_utf8 } after 0 tokens, again std::json::malformed{ at = 1, reason = std::json::Reason::invalid_utf8 }
+//| std::json::malformed{ at = 1, reason = std::json::Reason::invalid_utf8 } after 0 tokens, again std::json::malformed{ at = 1, reason = std::json::Reason::invalid_utf8 }
+//| std::json::malformed{ at = 1, reason = std::json::Reason::invalid_utf8 } after 0 tokens, again std::json::malformed{ at = 1, reason = std::json::Reason::invalid_utf8 }
+//| std::json::malformed{ at = 1, reason = std::json::Reason::invalid_utf8 } after 0 tokens, again std::json::malformed{ at = 1, reason = std::json::Reason::invalid_utf8 }
 //| accepted
-//| std::json::malformed{ at = 0 } after 0 tokens, again std::json::malformed{ at = 0 }
-//| std::json::malformed{ at = 9 } after 3 tokens, again std::json::malformed{ at = 9 }
+//| std::json::malformed{ at = 0, reason = std::json::Reason::expected_value } after 0 tokens, again std::json::malformed{ at = 0, reason = std::json::Reason::expected_value }
+//| std::json::malformed{ at = 9, reason = std::json::Reason::expected_comma_or_brace } after 3 tokens, again std::json::malformed{ at = 9, reason = std::json::Reason::expected_comma_or_brace }

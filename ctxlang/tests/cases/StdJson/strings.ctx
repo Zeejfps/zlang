@@ -1,7 +1,7 @@
 // json::decode_string writes the text a string token stands for into the caller's buffer: every
 // escape undone, `\uXXXX` and surrogate pairs as UTF-8, other bytes as they are. A buffer too
 // small is too_small, at any size, never a panic; text that isn't a string's is malformed at
-// its offset in the text.
+// its offset in the text, with the reason.
 
 use std::{Io, io, json}
 
@@ -74,13 +74,13 @@ fn main { mut io: Io } {
 //| [f09f9880 20 f09d849e]
 //| [00]
 //| [63 61 66 c3a9 20 f09f9880]
-//| std::json::malformed{ at = 1 }
-//| std::json::malformed{ at = 1 }
-//| std::json::malformed{ at = 1 }
-//| std::json::malformed{ at = 3 }
-//| std::json::malformed{ at = 0 }
-//| std::json::malformed{ at = 1 }
-//| std::json::malformed{ at = 0 }
+//| std::json::malformed{ at = 1, reason = std::json::Reason::unescaped_quote }
+//| std::json::malformed{ at = 1, reason = std::json::Reason::control_character }
+//| std::json::malformed{ at = 1, reason = std::json::Reason::bad_escape }
+//| std::json::malformed{ at = 3, reason = std::json::Reason::ended }
+//| std::json::malformed{ at = 0, reason = std::json::Reason::unpaired_surrogate }
+//| std::json::malformed{ at = 1, reason = std::json::Reason::unpaired_surrogate }
+//| std::json::malformed{ at = 0, reason = std::json::Reason::invalid_utf8 }
 //| fits in 3: [61 62 63]
 //| fits in 3: [e282ac]
 //| fits in 5: [61 f09f9880]

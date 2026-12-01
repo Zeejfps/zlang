@@ -6,4 +6,4 @@
 //# interp: cannot run
 //# exit: 1
 //# stderr:
-//| {dir}/tmp/in.json:1:6: unexpected "1"
+//| {dir}/tmp/in.json:1:6: expected ":" after the key

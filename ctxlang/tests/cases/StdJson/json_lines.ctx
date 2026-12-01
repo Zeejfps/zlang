@@ -1,0 +1,73 @@
+// json::end_line ends the line of a complete top-level value with a line feed, and the writer
+// then takes another value: JSON Lines, a value on each line. A writer over a fixed buffer
+// without room for the line feed is out_of_memory and stays as it was, its value complete;
+// `clear` empties the lines.
+
+use std::{Io, fixed, io, json}
+
+fn write_record(S) { mut writer: json::Writer(S), id: i64, name: []u8 } -> ! {
+    try json::begin_object{ &writer }
+    try json::write_key{ &writer, key = "id" }
+    try json::write_i64{ &writer, n = id }
+    try json::write_key{ &writer, key = "name" }
+    try json::write_string{ &writer, s = name }
+    try json::end_object{ &writer }
+}
+
+fn main { mut io: Io } -> ! {
+    let mut buffer: [256]u8
+    let mut f = fixed::new{ buf = buffer[..] }
+    let mut writer = json::new_writer{ realloc = fixed::alloc, heap = &f }
+    try write_record{ &writer, id = 1, name = "a\nb" }
+    io::print_fmt{ &io, text = @fmt("done {}\n", json::is_done{ writer }) }
+    try json::end_line{ &writer }
+    io::print_fmt{ &io, text = @fmt("done {}\n", json::is_done{ writer }) }
+    try write_record{ &writer, id = 2, name = "c" }
+    try json::end_line{ &writer }
+    try json::write_null{ &writer }                 // any value is a line, not only an object
+    try json::end_line{ &writer }
+    try json::begin_array{ &writer }
+    try json::end_array{ &writer }
+    try json::end_line{ &writer }
+    io::print_fmt{ &io, text = @fmt("{}", json::view{ writer }) }
+
+    // Each line is one JSON text, and reads back.
+    let all = json::view{ writer }
+    let mut start: usize = 0
+    for c at i in all {
+        if c != '\n' { continue }
+        let raw = try json::from{ text = all[start..i] }
+        io::print_fmt{ &io, text = @fmt("line {}\n", raw.text) }
+        start = i + 1
+    }
+
+    // No room for the line feed: out_of_memory, and the value is still complete.
+    let mut small: [4]u8
+    let mut g = fixed::new{ buf = small[..] }
+    let mut tight = json::new_writer{ realloc = fixed::alloc, heap = &g }
+    try json::write_bool{ writer = &tight, value = true }
+    let was = tight.len
+    _ = json::end_line{ writer = &tight } iferr err{ error } { io::print_fmt{ &io, text = @fmt("end_line: {}\n", error) } }
+    io::print_fmt{ &io, text = @fmt("{} bytes as before {}, done {}\n", json::view{ writer = tight }, tight.len == was, json::is_done{ writer = tight }) }
+
+    // `clear` empties the lines; the next value is the first again.
+    json::clear{ &writer }
+    try json::write_i64{ &writer, n = 7 }
+    try json::end_line{ &writer }
+    io::print_fmt{ &io, text = @fmt("{}", json::view{ writer }) }
+}
+
+//# stdout:
+//| done true
+//| done false
+//| {"id":1,"name":"a\nb"}
+//| {"id":2,"name":"c"}
+//| null
+//| []
+//| line {"id":1,"name":"a\nb"}
+//| line {"id":2,"name":"c"}
+//| line null
+//| line []
+//| end_line: std::alloc::out_of_memory
+//| true bytes as before true, done true
+//| 7

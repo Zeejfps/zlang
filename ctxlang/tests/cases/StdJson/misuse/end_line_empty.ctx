@@ -1,0 +1,18 @@
+// The writer panics for end_line with no value since the last line, or none at all: a line is
+// never empty.
+
+use std::{fixed, json}
+
+fn main {} -> ! {
+    let mut buffer: [16]u8
+    let mut heap = fixed::new{ buf = buffer[..] }
+    let mut writer = json::new_writer{ realloc = fixed::alloc, &heap }
+    try json::write_null{ &writer }
+    try json::end_line{ &writer }
+    try json::end_line{ &writer }
+}
+
+//# panic: std/json.ctx:396:46: panic: json::end_line: the top-level value isn't complete
+//# path:
+//|   at std::json::end_line(std::fixed::Fixed) (std/json.ctx:396:46)
+//|   at main (end_line_empty.ctx:12:23)

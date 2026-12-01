@@ -10,9 +10,9 @@ fn main {} -> ! {
     try json::write_i64{ &writer, n = 1 }
 }
 
-//# panic: std/json.ctx:650:37: panic: json: a value where an object wants a key
+//# panic: std/json.ctx:742:37: panic: json: a value where an object wants a key
 //# path:
-//|   at std::json::find_separator(std::fixed::Fixed) (std/json.ctx:650:37)
-//|   at std::json::put_value(std::fixed::Fixed) (std/json.ctx:678:43)
-//|   at std::json::write_i64(std::fixed::Fixed) (std/json.ctx:377:29)
+//|   at std::json::find_separator(std::fixed::Fixed) (std/json.ctx:742:37)
+//|   at std::json::put_value(std::fixed::Fixed) (std/json.ctx:770:43)
+//|   at std::json::write_i64(std::fixed::Fixed) (std/json.ctx:454:29)
 //|   at main (value_for_key.ctx:10:24)

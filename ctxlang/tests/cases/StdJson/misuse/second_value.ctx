@@ -1,4 +1,5 @@
-// The writer panics for a second value at the top level: one writer writes one JSON text.
+// The writer panics for a second value at the top level without end_line before it: one writer
+// writes one JSON text, or JSON Lines.
 
 use std::{fixed, json}
 
@@ -10,9 +11,9 @@ fn main {} -> ! {
     try json::write_null{ &writer }
 }
 
-//# panic: std/json.ctx:644:46: panic: json: the top-level value is already complete
+//# panic: std/json.ctx:736:46: panic: json: a second top-level value, without end_line before it
 //# path:
-//|   at std::json::find_separator(std::fixed::Fixed) (std/json.ctx:644:46)
-//|   at std::json::put_value(std::fixed::Fixed) (std/json.ctx:678:43)
-//|   at std::json::write_null(std::fixed::Fixed) (std/json.ctx:398:29)
-//|   at main (second_value.ctx:10:25)
+//|   at std::json::find_separator(std::fixed::Fixed) (std/json.ctx:736:46)
+//|   at std::json::put_value(std::fixed::Fixed) (std/json.ctx:770:43)
+//|   at std::json::write_null(std::fixed::Fixed) (std/json.ctx:475:29)
+//|   at main (second_value.ctx:11:25)

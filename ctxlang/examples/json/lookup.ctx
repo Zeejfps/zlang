@@ -6,9 +6,8 @@ use std::{json, utf8}
 
 namespace lookup {
     // Moves `reader`, which is before a value, to just before the value at `path` in it, or gives
-    // false if there is none. The empty path is the value itself. `scratch` holds a key's text,
-    // decoded, as long as any key.
-    fn find { mut reader: json::Reader, path: utf8::String, scratch: []mut u8 } -> !bool {
+    // false if there is none. The empty path is the value itself.
+    fn find { mut reader: json::Reader, path: utf8::String } -> !bool {
         let mut rest = path
         while rest.bytes.len > 0 {
             let mut segment = rest
@@ -21,7 +20,7 @@ namespace lookup {
             let token = try json::read_token{ &reader }
             let found = match token {
                 begin_array  => { try find_item{ &reader, index = utf8::parse_u64{ s = segment } } }
-                begin_object => { try find_member{ &reader, name = segment.bytes, scratch } }
+                begin_object => { try find_member{ &reader, name = segment.bytes } }
                 else         => { false }
             }
             if not found { return false }
@@ -44,14 +43,14 @@ namespace lookup {
     }
 
     // After an object's `{`: moves to the value of its last member named `name`, or gives false
-    // if it has none.
-    fn find_member { mut reader: json::Reader, name: []u8, scratch: []mut u8 } -> !bool {
+    // if it has none. A key is compared with `name` as it is written, its escapes undone on the
+    // way, so `"café"` is the member café.
+    fn find_member { mut reader: json::Reader, name: []u8 } -> !bool {
         let mut last: ?json::Reader = null
         while true {
             let token = try json::read_token{ &reader }
-            let key{ text, escaped } = token else { break }         // end_object
-            let decoded = if escaped { try json::decode_string{ text, into = scratch }.bytes } else { text }
-            if decoded == name { last = reader }
+            let key{ text } = token else { break }                  // end_object
+            if json::match_string{ text, s = name } { last = reader }
             try json::skip_value{ &reader }
         }
         reader = last ifnull { return false }

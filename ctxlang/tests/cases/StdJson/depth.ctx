@@ -81,5 +81,5 @@ fn main { mut io: Io } {
 //| std::json::too_deep{ at = 0 }, 0 deep
 //| read, 1024 deep
 //| std::json::too_deep{ at = 3072 }, 1024 deep
-//| std::json::malformed{ at = 206 }, 70 deep
-//| std::json::malformed{ at = 2996 }, 1000 deep
+//| std::json::malformed{ at = 206, reason = std::json::Reason::expected_key }, 70 deep
+//| std::json::malformed{ at = 2996, reason = std::json::Reason::expected_key }, 1000 deep

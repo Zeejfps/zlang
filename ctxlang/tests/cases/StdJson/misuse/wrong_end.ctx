@@ -10,8 +10,8 @@ fn main {} -> ! {
     try json::end_object{ &writer }
 }
 
-//# panic: std/json.ctx:753:29: panic: json::end_object: no object to end
+//# panic: std/json.ctx:845:29: panic: json::end_object: no object to end
 //# path:
-//|   at std::json::shut(std::fixed::Fixed) (std/json.ctx:753:29)
-//|   at std::json::end_object(std::fixed::Fixed) (std/json.ctx:347:24)
+//|   at std::json::shut(std::fixed::Fixed) (std/json.ctx:845:29)
+//|   at std::json::end_object(std::fixed::Fixed) (std/json.ctx:424:24)
 //|   at main (wrong_end.ctx:10:25)

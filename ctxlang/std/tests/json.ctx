@@ -1,8 +1,9 @@
 // Tests of std's json against JSONTestSuite's parsing tests (github.com/nst/JSONTestSuite, MIT
 // licence, beside this file in JSONTestSuite/ with its LICENSE): every `y_` file is accepted,
-// every `n_` file refused, and each `i_` file, which RFC 8259 leaves to the parser, read as
-// json's header says. The suite's case StdJson/test_suite runs them. The reader's own cases,
-// which run in the interpreter too, are tests/cases/StdJson.
+// every `n_` file refused, some for the reason they are known to give, and each `i_` file,
+// which RFC 8259 leaves to the parser, read as json's header says. The suite's case
+// StdJson/test_suite runs them. The reader's own cases, which run in the interpreter too, are
+// tests/cases/StdJson.
 
 use std::{Fs, Mem, Test, alloc, arena, fs, io, json, mem, slice, test, utf8}
 
@@ -83,6 +84,63 @@ namespace json_tests {
     #test
     fn reads_the_i_files_as_documented { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
         return check_files{ &t, &fs, &mem, prefix = "i_", expected = implementation_defined }
+    }
+
+    // A refused file and the reason the reader gives for it.
+    struct Refusal { name: []u8, reason: json::Reason }
+
+    // The reason the reader gives where it refuses `text`, or null where it reads it whole or
+    // fails otherwise.
+    fn find_reason { text: []u8 } -> ?json::Reason {
+        let mut reader = json::Reader{ input = text, .. }
+        while true {
+            let token = json::read_token{ &reader } iferr err{ error } {
+                if error is json::malformed{ reason } { return reason }
+                return null
+            }
+            if token is end { return null }
+        }
+        return null
+    }
+
+    // Some `n_` files, one or two for each reason, are refused for that reason.
+    #test
+    fn gives_the_reason_for_n_files { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let refusals: [17]Refusal = [
+            Refusal{ name = "n_structure_unclosed_array.json", reason = json::Reason::ended },
+            Refusal{ name = "n_structure_capitalized_True.json", reason = json::Reason::expected_value },
+            Refusal{ name = "n_object_non_string_key.json", reason = json::Reason::expected_key },
+            Refusal{ name = "n_object_missing_colon.json", reason = json::Reason::expected_colon },
+            Refusal{ name = "n_array_1_true_without_comma.json", reason = json::Reason::expected_comma_or_bracket },
+            Refusal{ name = "n_object_garbage_at_end.json", reason = json::Reason::expected_comma_or_brace },
+            Refusal{ name = "n_array_extra_comma.json", reason = json::Reason::trailing_comma },
+            Refusal{ name = "n_object_trailing_comma.json", reason = json::Reason::trailing_comma },
+            Refusal{ name = "n_structure_array_trailing_garbage.json", reason = json::Reason::expected_end },
+            Refusal{ name = "n_incomplete_true.json", reason = json::Reason::bad_literal },
+            Refusal{ name = "n_number_with_leading_zero.json", reason = json::Reason::leading_zero },
+            Refusal{ name = "n_number_2.e3.json", reason = json::Reason::expected_digit },
+            Refusal{ name = "n_string_escape_x.json", reason = json::Reason::bad_escape },
+            Refusal{ name = "n_string_invalid_unicode_escape.json", reason = json::Reason::expected_hex_digit },
+            Refusal{ name = "n_string_1_surrogate_then_escape.json", reason = json::Reason::unpaired_surrogate },
+            Refusal{ name = "n_string_unescaped_tab.json", reason = json::Reason::control_character },
+            Refusal{ name = "n_object_lone_continuation_byte_in_key_and_trailing_comma.json", reason = json::Reason::invalid_utf8 },
+        ]
+        let pages = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
+        let mut heap = arena::new{ buf = pages }
+        let mut wrong: usize = 0
+        for r in refusals {
+            let mark = arena::mark{ heap }
+            let mut path = utf8::builder{ realloc = arena::alloc, &heap }
+            try utf8::push_fmt{ b = &path, text = @fmt("{}/JSONTestSuite/test_parsing/{}", test::dir{ &t }, r.name) }
+            let text = try fs::read_all{ &fs, &heap, realloc = arena::alloc, path = utf8::view{ b = path }.bytes }
+            let got = find_reason{ text }
+            if got != r.reason {
+                io::print_fmt{ io = &t, text = @fmt("{}: {:?}, not {:?}\n", r.name, got, r.reason) }
+                wrong = wrong + 1
+            }
+            arena::restore{ &heap, to = mark }
+        }
+        @expect(&t, wrong == 0)
     }
 
     // 500 nested arrays are refused only for the depth: with a limit past 500 they are read.

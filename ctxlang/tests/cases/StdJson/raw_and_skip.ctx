@@ -83,11 +83,11 @@ fn main { mut io: Io } -> ! {
 //| std::json::no_value{ at = 7 }
 //| skip: std::json::no_value{ at = 7 }
 //| std::json::no_value{ at = 8 }
-//| skip: std::json::malformed{ at = 9 }
+//| skip: std::json::malformed{ at = 9, reason = std::json::Reason::trailing_comma }
 //| still at 1, next true
 //| [{"a" : [1, 2]}]
 //| ["s"]
-//| std::json::malformed{ at = 2 }
-//| std::json::malformed{ at = 0 }
-//| std::json::malformed{ at = 2 }
+//| std::json::malformed{ at = 2, reason = std::json::Reason::expected_end }
+//| std::json::malformed{ at = 0, reason = std::json::Reason::ended }
+//| std::json::malformed{ at = 2, reason = std::json::Reason::expected_end }
 //| const [{"name": "ls", "args": ["-l"]}]

@@ -1,0 +1,86 @@
+// json::match_string compares the text a string's or a key's token stands for with plain bytes,
+// undoing its escapes as it goes, with no buffer: what decode_string would give, byte for byte.
+// A prefix either way, or a byte apart, doesn't match; an escape that isn't one matches nothing.
+
+use std::{Io, io, json, utf8}
+
+fn compare { mut io: Io, text: []u8, s: []u8 } {
+    io::print_fmt{ &io, text = @fmt("{} {}\n", if json::match_string{ text, s } { "same " } else { "apart" }, utf8::write_json{ s, _ }) }
+}
+
+fn main { mut io: Io } {
+    // No escape.
+    compare{ &io, text = "", s = "" }
+    compare{ &io, text = "type", s = "type" }
+    compare{ &io, text = "type", s = "typ" }                        // s a prefix of the text
+    compare{ &io, text = "typ", s = "type" }                        // the text a prefix of s
+    compare{ &io, text = "type", s = "tYpe" }
+    compare{ &io, text = "", s = "a" }
+    compare{ &io, text = "caf\xC3\xA9", s = "caf\xC3\xA9" }
+    // Escapes.
+    compare{ &io, text = "a\\\"b\\\\c\\/d", s = "a\"b\\c/d" }
+    compare{ &io, text = "\\b\\f\\n\\r\\t", s = "\x08\x0C\n\r\t" }
+    compare{ &io, text = "\\n", s = "n" }
+    compare{ &io, text = "\\n", s = "\\n" }                          // the escape as written isn't its text
+    compare{ &io, text = "a\\n", s = "a\n\n" }                       // s longer after an escape
+    compare{ &io, text = "a\\n\\n", s = "a\n" }                      // the text longer after one
+    // \u, of one to three UTF-8 bytes, either case.
+    compare{ &io, text = "\\u0041", s = "A" }
+    compare{ &io, text = "caf\\u00e9", s = "caf\xC3\xA9" }
+    compare{ &io, text = "caf\\u00E9", s = "caf\xC3\xA9" }
+    compare{ &io, text = "caf\\u00e9", s = "caf\xC3" }               // s ends inside the character
+    compare{ &io, text = "caf\\u00e9", s = "cafe" }
+    compare{ &io, text = "\\u20ac!", s = "\xE2\x82\xAC!" }
+    compare{ &io, text = "\\u0000", s = "\x00" }
+    // A surrogate pair is one character of four bytes.
+    compare{ &io, text = "\\ud83d\\ude00", s = "\xF0\x9F\x98\x80" }
+    compare{ &io, text = "x\\uD834\\uDD1Ey", s = "x\xF0\x9D\x84\x9Ey" }
+    compare{ &io, text = "\\ud83d\\ude00", s = "\xF0\x9F\x98" }
+    compare{ &io, text = "\\ud83d\\ude00", s = "\xF0\x9F\x98\x80\x80" }
+    // Not a string's text: an escape that isn't one matches nothing, not even itself.
+    compare{ &io, text = "\\q", s = "\\q" }
+    compare{ &io, text = "a\\", s = "a\\" }
+    compare{ &io, text = "\\ud83d", s = "\xED\xA0\xBD" }
+    compare{ &io, text = "\\u12", s = "\\u12" }
+
+    // A key from the reader, against a name.
+    let mut reader = json::Reader{ input = "{\"na\\u006De\": 1, \"name\\n\": 2, \"nam\": 3}", .. }
+    while true {
+        let token = json::read_token{ &reader } iferr { return }
+        if token is end { return }
+        if token is key{ text } { io::print_fmt{ &io, text = @fmt("key at {}: {}\n", reader.at, json::match_string{ text, s = "name" }) } }
+    }
+}
+
+//# stdout:
+//| same  ""
+//| same  "type"
+//| apart "typ"
+//| apart "type"
+//| apart "tYpe"
+//| apart "a"
+//| same  "café"
+//| same  "a\"b\\c/d"
+//| same  "\u0008\u000c\n\r\t"
+//| apart "n"
+//| apart "\\n"
+//| apart "a\n\n"
+//| apart "a\n"
+//| same  "A"
+//| same  "café"
+//| same  "café"
+//| apart "caf\ufffd"
+//| apart "cafe"
+//| same  "€!"
+//| same  "\u0000"
+//| same  "😀"
+//| same  "x𝄞y"
+//| apart "\ufffd\ufffd\ufffd"
+//| apart "😀\ufffd"
+//| apart "\\q"
+//| apart "a\\"
+//| apart "\ufffd\ufffd\ufffd"
+//| apart "\\u12"
+//| key at 1: true
+//| key at 17: false
+//| key at 30: false

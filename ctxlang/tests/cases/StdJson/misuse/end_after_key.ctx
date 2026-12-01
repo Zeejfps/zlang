@@ -11,8 +11,8 @@ fn main {} -> ! {
     try json::end_object{ &writer }
 }
 
-//# panic: std/json.ctx:756:47: panic: json::end_object: a key without its value
+//# panic: std/json.ctx:848:47: panic: json::end_object: a key without its value
 //# path:
-//|   at std::json::shut(std::fixed::Fixed) (std/json.ctx:756:47)
-//|   at std::json::end_object(std::fixed::Fixed) (std/json.ctx:347:24)
+//|   at std::json::shut(std::fixed::Fixed) (std/json.ctx:848:47)
+//|   at std::json::end_object(std::fixed::Fixed) (std/json.ctx:424:24)
 //|   at main (end_after_key.ctx:11:25)

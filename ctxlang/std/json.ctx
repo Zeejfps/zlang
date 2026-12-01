@@ -8,7 +8,7 @@
 //   while true {
 //       let token = try json::read_token{ &reader }
 //       if token is end_object { break }
-//       if token is key{ text } and text == "type" {
+//       if token is key{ text } and json::match_string{ text, s = "type" } {
 //           let kind = try json::read_token{ &reader }       // string{ text, escaped }
 //       } else {
 //           try json::skip_value{ &reader }
@@ -23,6 +23,9 @@
 //   try json::write_string{ &writer, s = "user" }
 //   try json::end_object{ &writer }
 //   let line = json::view{ writer }                           // {"type":"user"}
+//
+// A writer holds one top-level value, or JSON Lines (jsonlines.org): end_line after each
+// complete value writes a line feed, and the next value starts on the line after it.
 //
 // It is pure, with no capability: the reader allocates nothing, and the writer allocates from
 // the allocator it is given, as a list does. A writer into a buffer of the caller's is one over
@@ -44,12 +47,14 @@
 // Nothing is copied: a token's text is a slice of the input. A string's or a key's is what is
 // between its quotes, escapes still written, and decode_string writes the text it stands for
 // into a buffer of the caller's. `escaped` says whether there is any escape to decode: when
-// there isn't, the slice is the text.
+// there isn't, the slice is the text. match_string compares the text a token stands for with
+// plain bytes, undoing its escapes as it goes, with no buffer: a key against a name.
 //
-// Errors: malformed{ at } is input that isn't JSON, `at` the offset of the first byte that can't
-// be there, or the input's length when it ends too soon; too_deep{ at } is a `{` or `[` past the
-// depth limit, at its offset. A failed read leaves the reader as it was, so the same call
-// fails the same way again. A token's offset is `reader.at` once it is read.
+// Errors: malformed{ at, reason } is input that isn't JSON, `at` the offset of the first byte
+// that can't be there and `reason` what is wrong with it (Reason), or the input's length and
+// Reason::ended when it ends too soon; too_deep{ at } is a `{` or `[` past the depth limit, at
+// its offset. A failed read leaves the reader as it was, so the same call fails the same way
+// again. A token's offset is `reader.at` once it is read.
 //
 // Buffers: decode_string fails with too_small when `into` is too small, rather than panic as
 // url's do: how much a decoded string takes depends on the input, so a short buffer is
@@ -57,7 +62,8 @@
 // fails with alloc::out_of_memory when its allocator has no more; a write that fails leaves the
 // writer as it was. The writer panics where a program writes JSON that can't be: a key outside
 // an object or two in a row, a value where an object wants its key, an end that closes nothing
-// or the other kind, a second value at the top level.
+// or the other kind, a second value at the top level without end_line between them, and
+// end_line where the top-level value isn't complete.
 
 namespace std {
     namespace json {
@@ -66,13 +72,36 @@ namespace std {
         // A Reader's depth_limit unless the program gives another.
         const DEPTH_DEFAULT: usize = 128
 
-        error malformed{ at: usize }        // not JSON: the offset of the first byte that can't be there
+        error malformed{ at: usize, reason: Reason }    // not JSON: the offset of the first byte that can't be there, and why
         error too_deep{ at: usize }         // a `{` or `[` past the reader's depth_limit, or the writer's DEPTH_MOST
         error no_value{ at: usize }         // read_raw or skip_value where the next token begins no value
         error too_small                     // `into` can't hold what decode_string puts there
         error out_of_range                  // a number too large for the type decode gives
         error not_integer                   // decode_i64 or decode_u64 of a number with a fraction or an exponent
         error not_finite                    // write_f64 of an infinity or a NaN
+
+        // Why text isn't JSON, a malformed error's `reason`: each of the ways the reader, and
+        // decode_string and the number decodes, refuse a byte. `ended` is at the text's length,
+        // and no other reason is.
+        enum Reason: u8 {
+            ended,                              // the text ends before what it began: a value, a string, an escape, a number
+            expected_value,                     // where a value goes, a byte that begins none (`True`, `'a'`, `+1`, a byte order mark)
+            expected_key,                       // where an object's key goes, a byte that isn't `"` (`{1:2}`)
+            expected_colon,                     // after a key, a byte that isn't `:`
+            expected_comma_or_bracket,          // after a value in an array, a byte that is neither `,` nor `]`
+            expected_comma_or_brace,            // after a value in an object, a byte that is neither `,` nor `}`
+            trailing_comma,                     // a `]` or `}` right after a `,` (`[1,]`): at the `]` or `}`
+            expected_end,                       // more than whitespace after the top-level value; more than a number in a decode's text
+            bad_literal,                        // a byte that doesn't spell `true`, `false` or `null` (`tru]`)
+            leading_zero,                       // a digit after a number's leading `0` (`01`, `-01`): at that digit
+            expected_digit,                     // no digit after a number's `-`, `.`, or exponent (`-x`, `1.e3`, `1e+`)
+            bad_escape,                         // after a `\` in a string, a byte that names no escape (`\x`): at that byte
+            expected_hex_digit,                 // a `\u` escape without four hexadecimal digits: at the first byte that isn't one
+            unpaired_surrogate,                 // a low surrogate's `\u` escape alone, or a high one's without a low one's right after it
+            control_character,                  // a byte below 0x20 in a string, unescaped
+            invalid_utf8,                       // a byte in a string that starts no valid UTF-8 sequence
+            unescaped_quote,                    // a `"` in text given to decode_string or match_string: a string's text never holds one
+        }
 
         // One step of the walk. `key` and `string` are the text between the quotes, escapes as
         // written (`escaped` if there are any); `number` is the number's text as written. `end` is
@@ -123,8 +152,8 @@ namespace std {
 
         // ---- reading
 
-        // The next token. Fails with malformed{ at } or too_deep{ at } (the header) and leaves the
-        // reader as it was. Panics if depth_limit is past DEPTH_MOST.
+        // The next token. Fails with malformed{ at, reason } or too_deep{ at } (the header) and
+        // leaves the reader as it was. Panics if depth_limit is past DEPTH_MOST.
         fn read_token { mut reader: Reader } -> !Token {
             if reader.depth_limit > DEPTH_MOST { @panic("json::read_token: depth_limit is past json::DEPTH_MOST") }
             let input = reader.input
@@ -133,14 +162,17 @@ namespace std {
             if expect == Expect::more {
                 let object = is_object{ objects = reader.objects, depth = reader.depth }
                 let closer: u8 = if object { '}' } else { ']' }
-                if i == input.len { return malformed{ at = i } }
+                if i == input.len { return malformed{ at = i, reason = Reason::ended } }
                 if input[i] == closer { return close{ &reader, at = i } }
-                if input[i] != ',' { return malformed{ at = i } }
+                if input[i] != ',' {
+                    return malformed{ at = i, reason = if object { Reason::expected_comma_or_brace } else { Reason::expected_comma_or_bracket } }
+                }
                 i = skip_space{ input, from = i + 1 }
+                if i < input.len and input[i] == closer { return malformed{ at = i, reason = Reason::trailing_comma } }
                 expect = if object { Expect::key } else { Expect::value }
             }
             if expect == Expect::done {
-                if i < input.len { return malformed{ at = i } }
+                if i < input.len { return malformed{ at = i, reason = Reason::expected_end } }
                 reader.at = i
                 reader.offset = i
                 return Token::end
@@ -148,10 +180,12 @@ namespace std {
             if expect == Expect::first_key and i < input.len and input[i] == '}' { return close{ &reader, at = i } }
             if expect == Expect::first_value and i < input.len and input[i] == ']' { return close{ &reader, at = i } }
             if expect == Expect::key or expect == Expect::first_key {
-                if i == input.len or input[i] != '"' { return malformed{ at = i } }
+                if i == input.len { return malformed{ at = i, reason = Reason::ended } }
+                if input[i] != '"' { return malformed{ at = i, reason = Reason::expected_key } }
                 let s = try scan_string{ input, from = i }
                 let colon = skip_space{ input, from = s.end }
-                if colon == input.len or input[colon] != ':' { return malformed{ at = colon } }
+                if colon == input.len { return malformed{ at = colon, reason = Reason::ended } }
+                if input[colon] != ':' { return malformed{ at = colon, reason = Reason::expected_colon } }
                 reader.at = i
                 reader.offset = colon + 1
                 reader.expect = Expect::value
@@ -191,7 +225,7 @@ namespace std {
         }
 
         // `text` as Raw if it is one JSON value, with optional whitespace around it, which Raw
-        // leaves out; malformed{ at } or too_deep{ at } (DEPTH_DEFAULT) if it isn't.
+        // leaves out; malformed{ at, reason } or too_deep{ at } (DEPTH_DEFAULT) if it isn't.
         fn from { text: []u8 } -> !Raw {
             let mut reader = Reader{ input = text, .. }
             let raw = try read_raw{ &reader }
@@ -211,7 +245,7 @@ namespace std {
         // The text a string's or a key's token stands for, its escapes undone, written to the
         // start of `into`: as many bytes as `text` at most. too_small if it doesn't fit. `text` is
         // a token's; other bytes are checked as the reader checks a string's, and fail with
-        // malformed{ at }, the offset in `text`.
+        // malformed{ at, reason }, the offset in `text`.
         fn decode_string { text: []u8, into: []mut u8 } -> !utf8::String {
             let mut i: usize = 0
             let mut n: usize = 0
@@ -236,9 +270,35 @@ namespace std {
             return utf8::String{ bytes = into[..n] }
         }
 
+        // Whether the text a string's or a key's token stands for is `s`, byte for byte: what
+        // decode_string would give, compared as it is decoded, with no buffer. `text` is a
+        // token's; in other text, an escape that isn't one matches nothing, and the other bytes
+        // are compared as they are, unchecked.
+        //
+        //   if token is key{ text } and json::match_string{ text, s = "type" } { ... }
+        fn match_string { text: []u8, s: []u8 } -> bool {
+            let mut i: usize = 0
+            let mut j: usize = 0
+            while i < text.len {
+                if text[i] != '\\' {
+                    if j == s.len or text[i] != s[j] { return false }
+                    i = i + 1
+                    j = j + 1
+                    continue
+                }
+                let ok{ value = e } = read_escape{ text, at = i } else { return false }
+                let mut bytes: [4]u8
+                let c = utf8::encode{ c = e.c, into = bytes[..] }.bytes
+                if c.len > s.len - j or not slice::eq_bytes{ a = c, b = s[j..j + c.len] } { return false }
+                i = i + e.size
+                j = j + c.len
+            }
+            return j == s.len
+        }
+
         // A number token's value as an i64. A number with a fraction or an exponent is
         // not_integer ("1.0" and "1e2" too), one past i64's range out_of_range; "-0" is 0. Text
-        // that isn't a JSON number is malformed{ at }.
+        // that isn't a JSON number is malformed{ at, reason }.
         fn decode_i64 { text: []u8 } -> !i64 {
             let digits = try find_integer{ text }
             let negative = text[0] == '-'
@@ -272,10 +332,10 @@ namespace std {
 
         // A number token's value as the nearest f64. One too large for f64 is out_of_range; one
         // too small is 0 (or the nearest subnormal), with its sign. Text that isn't a JSON number
-        // is malformed{ at }.
+        // is malformed{ at, reason }.
         fn decode_f64 { text: []u8 } -> !f64 {
             let end = try scan_number{ input = text, from = 0 }
-            if end < text.len { return malformed{ at = end } }
+            if end < text.len { return malformed{ at = end, reason = Reason::expected_end } }
             let v = ascii::f64_parse{ text }
             if v == math::INF or v == -math::INF { return out_of_range }
             return v
@@ -299,11 +359,11 @@ namespace std {
 
         // Where the writer is.
         enum Place: u8 {
-            start,                              // nothing written: the top-level value goes here
+            start,                              // nothing written, or a line ended: a top-level value goes here
             first,                              // after `{` or `[`
             next,                               // after a value in a container: a `,` before the next
             value,                              // after a key: its value
-            done,                               // the top-level value is complete
+            done,                               // the top-level value is complete: end_line may follow
         }
 
         // An empty writer, which allocates nothing until it writes.
@@ -311,18 +371,35 @@ namespace std {
             return Writer{ bytes = slice::empty(u8){}, len = 0, realloc, heap, depth = 0, place = Place::start, objects = [0; 16] }
         }
 
-        // What is written so far: once the top-level value is complete, one JSON text.
-        // Invalidated by the next write, which may move it.
+        // What is written so far: once the top-level value is complete, one JSON text, and after
+        // end_line, JSON Lines, each value with its line feed. Invalidated by the next write,
+        // which may move it.
         fn view(S) { writer: Writer(S) } -> []u8 {
             return writer.bytes[..writer.len]
         }
 
-        // Whether the top-level value is complete.
+        // Whether the top-level value is complete, and its line not yet ended.
         fn is_done(S) { writer: Writer(S) } -> bool {
             return writer.place == Place::done
         }
 
-        // Empties the writer for another text, keeping its memory.
+        // Ends the line of the top-level value just completed, with a line feed, so that the
+        // writer takes another top-level value after it: JSON Lines, a value on each line. Panics
+        // unless the top-level value is complete (is_done), so a line is never empty or a part.
+        //
+        //   for event in events {
+        //       try write_event{ &writer, event }
+        //       try json::end_line{ &writer }
+        //   }
+        //   io::write{ &io, to = io::Stream::out, bytes = json::view{ writer } }
+        fn end_line(S) { mut writer: Writer(S) } -> ! {
+            if writer.place != Place::done { @panic("json::end_line: the top-level value isn't complete") }
+            try reserve{ &writer, extra = 1 }
+            _ = append{ &writer, bytes = "\n" }
+            writer.place = Place::start
+        }
+
+        // Empties the writer for another text, or other lines, keeping its memory.
         fn clear(S) { mut writer: Writer(S) } {
             writer.len = 0
             writer.depth = 0
@@ -456,7 +533,7 @@ namespace std {
         // The value that starts at `at`.
         fn read_value { mut reader: Reader, at: usize } -> !Token {
             let input = reader.input
-            if at == input.len { return malformed{ at } }
+            if at == input.len { return malformed{ at, reason = Reason::ended } }
             let c = input[at]
             if c == '{' or c == '[' {
                 if reader.depth >= reader.depth_limit { return too_deep{ at } }
@@ -488,7 +565,7 @@ namespace std {
             if c == 'n' {
                 return take_value{ &reader, at, end = try scan_word{ input, from = at, word = "null" }, token = Token::null_ }
             }
-            return malformed{ at }
+            return malformed{ at, reason = Reason::expected_value }
         }
 
         // A value that isn't a container, read from `at` to `end`.
@@ -502,7 +579,8 @@ namespace std {
         // `word` at `from`, and the offset after it.
         fn scan_word { input: []u8, from: usize, word: []u8 } -> !usize {
             for c at k in word {
-                if from + k == input.len or input[from + k] != c { return malformed{ at = from + k } }
+                if from + k == input.len { return malformed{ at = from + k, reason = Reason::ended } }
+                if input[from + k] != c { return malformed{ at = from + k, reason = Reason::bad_literal } }
             }
             return from + word.len
         }
@@ -524,7 +602,7 @@ namespace std {
                     i = try scan_char{ input, at = i }
                 }
             }
-            return malformed{ at = i }
+            return malformed{ at = i, reason = Reason::ended }
         }
 
         // The offset after the character at `at`, which isn't an escape: a byte below 0x20 or one
@@ -532,10 +610,11 @@ namespace std {
         // and so is never inside one's text.
         fn scan_char { input: []u8, at: usize } -> !usize {
             let c = input[at]
-            if c < 32 or c == '"' { return malformed{ at } }
+            if c < 32 { return malformed{ at, reason = Reason::control_character } }
+            if c == '"' { return malformed{ at, reason = Reason::unescaped_quote } }
             if c < 128 { return at + 1 }
             let n = utf8::seq_len{ bytes = input, i = at }
-            if n == 0 { return malformed{ at } }
+            if n == 0 { return malformed{ at, reason = Reason::invalid_utf8 } }
             return at + n
         }
 
@@ -544,7 +623,7 @@ namespace std {
         // The escape whose `\` is at `at`: the character it stands for and how many bytes it takes,
         // a surrogate pair's two escapes as one.
         fn read_escape { text: []u8, at: usize } -> !Escape {
-            if at + 1 == text.len { return malformed{ at = at + 1 } }
+            if at + 1 == text.len { return malformed{ at = at + 1, reason = Reason::ended } }
             let c: u32 = match text[at + 1] {
                 '"' => '"',
                 '\\' => '\\',
@@ -555,16 +634,17 @@ namespace std {
                 'r' => '\r',
                 't' => '\t',
                 'u' => 0,
-                else => return malformed{ at = at + 1 }
+                else => return malformed{ at = at + 1, reason = Reason::bad_escape }
             }
             if text[at + 1] != 'u' { return Escape{ c, size = 2 } }
             let high = try read_hex4{ text, at = at + 2 }
-            if high >= 0xDC00 and high <= 0xDFFF { return malformed{ at } }        // a low surrogate alone
+            if high >= 0xDC00 and high <= 0xDFFF { return malformed{ at, reason = Reason::unpaired_surrogate } }    // a low one alone
             if high < 0xD800 or high > 0xDBFF { return Escape{ c = high, size = 6 } }
-            // A high surrogate: the low one's escape must follow.
-            if at + 8 > text.len or text[at + 6] != '\\' or text[at + 7] != 'u' { return malformed{ at } }
+            // A high surrogate: the low one's escape must follow. Where the text ends first, the
+            // high one is alone: a string's text ends before its closing quote.
+            if at + 8 > text.len or text[at + 6] != '\\' or text[at + 7] != 'u' { return malformed{ at, reason = Reason::unpaired_surrogate } }
             let low = try read_hex4{ text, at = at + 8 }
-            if low < 0xDC00 or low > 0xDFFF { return malformed{ at = at + 6 } }
+            if low < 0xDC00 or low > 0xDFFF { return malformed{ at = at + 6, reason = Reason::unpaired_surrogate } }
             return Escape{ c = 0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00), size = 12 }
         }
 
@@ -572,13 +652,13 @@ namespace std {
         fn read_hex4 { text: []u8, at: usize } -> !u32 {
             let mut v: u32 = 0
             for k in 0..4 {
-                if at + k == text.len { return malformed{ at = at + k } }
+                if at + k == text.len { return malformed{ at = at + k, reason = Reason::ended } }
                 let c = text[at + k]
                 let d: u32 = match c {
                     '0'..='9' => c - '0',
                     'a'..='f' => c - 'a' + 10,
                     'A'..='F' => c - 'A' + 10,
-                    else => return malformed{ at = at + k }
+                    else => return malformed{ at = at + k, reason = Reason::expected_hex_digit }
                 }
                 v = v * 16 + d
             }
@@ -587,24 +667,36 @@ namespace std {
 
         // The number at `from` (RFC 8259 §6): `-`, then `0` or digits that don't start with 0, then
         // `.` and digits, then `e` or `E`, a sign and digits, the last two parts optional. The
-        // offset after it; what follows is the caller's to judge.
+        // offset after it; what follows is the caller's to judge, but for a digit after a leading
+        // `0`, which is leading_zero.
         fn scan_number { input: []u8, from: usize } -> !usize {
             let mut i = from
             if i < input.len and input[i] == '-' { i = i + 1 }
-            if i == input.len or not ascii::is_digit{ c = input[i] } { return malformed{ at = i } }
-            i = if input[i] == '0' { i + 1 } else { skip_digits{ input, from = i } }
+            try expect_digit{ input, at = i }
+            if input[i] == '0' {
+                i = i + 1
+                if i < input.len and ascii::is_digit{ c = input[i] } { return malformed{ at = i, reason = Reason::leading_zero } }
+            } else {
+                i = skip_digits{ input, from = i }
+            }
             if i < input.len and input[i] == '.' {
                 i = i + 1
-                if i == input.len or not ascii::is_digit{ c = input[i] } { return malformed{ at = i } }
+                try expect_digit{ input, at = i }
                 i = skip_digits{ input, from = i }
             }
             if i < input.len and (input[i] == 'e' or input[i] == 'E') {
                 i = i + 1
                 if i < input.len and (input[i] == '+' or input[i] == '-') { i = i + 1 }
-                if i == input.len or not ascii::is_digit{ c = input[i] } { return malformed{ at = i } }
+                try expect_digit{ input, at = i }
                 i = skip_digits{ input, from = i }
             }
             return i
+        }
+
+        // Fails unless a digit is at `at`.
+        fn expect_digit { input: []u8, at: usize } -> ! {
+            if at == input.len { return malformed{ at, reason = Reason::ended } }
+            if not ascii::is_digit{ c = input[at] } { return malformed{ at, reason = Reason::expected_digit } }
         }
 
         fn skip_digits { input: []u8, from: usize } -> usize {
@@ -613,11 +705,11 @@ namespace std {
             return i
         }
 
-        // An integer's digits, without its `-`: malformed{ at } if `text` isn't one JSON number,
-        // not_integer if it has a fraction or an exponent.
+        // An integer's digits, without its `-`: malformed{ at, reason } if `text` isn't one JSON
+        // number, not_integer if it has a fraction or an exponent.
         fn find_integer { text: []u8 } -> ![]u8 {
             let end = try scan_number{ input = text, from = 0 }
-            if end < text.len { return malformed{ at = end } }
+            if end < text.len { return malformed{ at = end, reason = Reason::expected_end } }
             let start: usize = if text[0] == '-' { 1 } else { 0 }
             for c in text[start..] {
                 if not ascii::is_digit{ c } { return not_integer }
@@ -641,7 +733,7 @@ namespace std {
         // What goes before the next item, a key if `key`: a `,` after an item in the same
         // container, or nothing. Panics where that item can't go.
         fn find_separator(S) { writer: Writer(S), key: bool } -> []u8 {
-            if writer.place == Place::done { @panic("json: the top-level value is already complete") }
+            if writer.place == Place::done { @panic("json: a second top-level value, without end_line before it") }
             if writer.place == Place::start or writer.place == Place::value {
                 if key { @panic("json::write_key: a key outside an object, or after another key") }
                 return ""

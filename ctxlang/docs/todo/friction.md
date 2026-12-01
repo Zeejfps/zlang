@@ -268,3 +268,10 @@ as the write-ups gave them.
     an initializer": the parser takes `json` for the name being declared. Written without the
     path, `let key{ text, escaped } = token else { ... }`, as `is` patterns are. A pattern with a
     path, or an error that says to drop it, would fix it. *Hit by 1:* examples/json.
+
+60. **An enum doesn't print where an integer would.** A `#comptime` fn's error is printed with
+    only its number and `bool` fields spelled out (ctxc/comptime.ctx, `field_text`), so a bad
+    `json::from_literal` says `malformed{ at = 6, reason = _ }`, not which reason; and
+    `@fmt("{}")` doesn't take an enum or a `?Enum` (it wants `{:?}`), though an error's payload
+    prints the enum's name by itself. Printing an enum's variant name in both would say it.
+    *Hit by 1:* std's json.

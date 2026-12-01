@@ -4,8 +4,8 @@
 use std::json
 
 const GOOD: json::Raw = json::from_literal{ "[1, 2]" }
-const BAD: json::Raw = json::from_literal{ "[1, 2,]" }  //~ error at 42: `std::json::from_literal` failed while compiling: std::json::malformed{ at = 6 }
-const CUT: json::Raw = json::from_literal{ "[[[[" }  //~ error at 42: `std::json::from_literal` failed while compiling: std::json::malformed{ at = 4 }
+const BAD: json::Raw = json::from_literal{ "[1, 2,]" }  //~ error at 42: `std::json::from_literal` failed while compiling: std::json::malformed{ at = 6, reason = _ }
+const CUT: json::Raw = json::from_literal{ "[[[[" }  //~ error at 42: `std::json::from_literal` failed while compiling: std::json::malformed{ at = 4, reason = _ }
 
 fn main {} {
     _ = GOOD.text.len + BAD.text.len + CUT.text.len

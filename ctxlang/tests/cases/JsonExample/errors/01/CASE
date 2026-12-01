@@ -6,4 +6,4 @@
 //# interp: cannot run
 //# exit: 1
 //# stderr:
-//| {dir}/tmp/in.json:1:7: unexpected "]"
+//| {dir}/tmp/in.json:1:7: a trailing comma

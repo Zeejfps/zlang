@@ -34,14 +34,7 @@ fn main { mut io: Io, mut fs: Fs, args: Args } -> i32 {
     let mut checker = json::Reader{ input = bytes, .. }
     check{ reader = &checker } iferr err{ error } {
         match error {
-            json::malformed{ at } => {
-                if at == bytes.len {
-                    report{ &io, path, text = bytes, at, msg = @fmt("unexpected end of input") }
-                } else {
-                    let c = bytes[at..at + utf8::seq_len{ bytes, i = at }]   // a character, as the text is UTF-8
-                    report{ &io, path, text = bytes, at, msg = @fmt("unexpected {}", utf8::write_json{ s = c, _ }) }
-                }
-            }
+            json::malformed{ at, reason } => { report{ &io, path, text = bytes, at, msg = @fmt("{}", describe{ reason }) } }
             json::too_deep{ at } => { report{ &io, path, text = bytes, at, msg = @fmt("nested too deeply") } }
             json::out_of_range   => { report{ &io, path, text = bytes, at = checker.at, msg = @fmt("number too large for an f64") } }
         }
@@ -59,7 +52,7 @@ fn main { mut io: Io, mut fs: Fs, args: Args } -> i32 {
     if args.len == 2 {
         let query = args[1]
         let found = match utf8::from{ bytes = query } {
-            ok{ value } => { try! lookup::find{ &reader, path = value, scratch } }
+            ok{ value } => { try! lookup::find{ &reader, path = value } }
             err         => { false }
         }
         if not found {
@@ -79,6 +72,30 @@ fn check { mut reader: json::Reader } -> ! {
         let token = try json::read_token{ &reader }
         if token is end { return }
         if token is number{ text } { _ = try json::decode_f64{ text } }
+    }
+}
+
+// What is wrong, for a person, where the reader refuses the text: at the offset it gives, which
+// for `ended` is the text's end.
+fn describe { reason: json::Reason } -> []u8 {
+    return match reason {
+        ended                     => "unexpected end of input"
+        expected_value            => "expected a value"
+        expected_key              => "expected a key, a string in double quotes"
+        expected_colon            => "expected \":\" after the key"
+        expected_comma_or_bracket => "expected \",\" or \"]\""
+        expected_comma_or_brace   => "expected \",\" or \"}\""
+        trailing_comma            => "a trailing comma"
+        expected_end              => "text after the value"
+        bad_literal               => "expected true, false or null"
+        leading_zero              => "a number with a leading zero"
+        expected_digit            => "expected a digit"
+        bad_escape                => "an invalid escape"
+        expected_hex_digit        => "expected four hexadecimal digits after \\u"
+        unpaired_surrogate        => "an unpaired surrogate escape"
+        control_character         => "an unescaped control character in a string"
+        invalid_utf8              => "invalid UTF-8 in a string"
+        unescaped_quote           => "a quote in a string's text"
     }
 }
 

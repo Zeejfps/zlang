@@ -1,8 +1,8 @@
 // A number token's value: decode_i64 and decode_u64 take integers only (a fraction or an
 // exponent is not_integer) and say out_of_range past their type's limits; decode_f64 rounds to
 // the nearest double, says out_of_range past its largest, and gives 0 (with its sign) below its
-// smallest. Text that isn't a JSON number is malformed at its offset. Every number token the
-// reader gives is read whole, whatever its size.
+// smallest. Text that isn't a JSON number is malformed at its offset, with the reason. Every
+// number token the reader gives is read whole, whatever its size.
 
 use std::{Io, io, json}
 
@@ -94,10 +94,10 @@ fn main { mut io: Io } -> ! {
 //| 1e99999999999999999999: i64 std::json::not_integer, u64 std::json::not_integer, f64 std::json::out_of_range
 //| 1e-99999999999999999999: i64 std::json::not_integer, u64 std::json::not_integer, f64 0.0
 //| 123456789012345678901234567890e-29: i64 std::json::not_integer, u64 std::json::not_integer, f64 1.2345678901234567
-//| : i64 std::json::malformed{ at = 0 }, u64 std::json::malformed{ at = 0 }, f64 std::json::malformed{ at = 0 }
-//| 01: i64 std::json::malformed{ at = 1 }, u64 std::json::malformed{ at = 1 }, f64 std::json::malformed{ at = 1 }
-//| 1 : i64 std::json::malformed{ at = 1 }, u64 std::json::malformed{ at = 1 }, f64 std::json::malformed{ at = 1 }
-//| +1: i64 std::json::malformed{ at = 0 }, u64 std::json::malformed{ at = 0 }, f64 std::json::malformed{ at = 0 }
-//| 1e: i64 std::json::malformed{ at = 2 }, u64 std::json::malformed{ at = 2 }, f64 std::json::malformed{ at = 2 }
+//| : i64 std::json::malformed{ at = 0, reason = std::json::Reason::ended }, u64 std::json::malformed{ at = 0, reason = std::json::Reason::ended }, f64 std::json::malformed{ at = 0, reason = std::json::Reason::ended }
+//| 01: i64 std::json::malformed{ at = 1, reason = std::json::Reason::leading_zero }, u64 std::json::malformed{ at = 1, reason = std::json::Reason::leading_zero }, f64 std::json::malformed{ at = 1, reason = std::json::Reason::leading_zero }
+//| 1 : i64 std::json::malformed{ at = 1, reason = std::json::Reason::expected_end }, u64 std::json::malformed{ at = 1, reason = std::json::Reason::expected_end }, f64 std::json::malformed{ at = 1, reason = std::json::Reason::expected_end }
+//| +1: i64 std::json::malformed{ at = 0, reason = std::json::Reason::expected_digit }, u64 std::json::malformed{ at = 0, reason = std::json::Reason::expected_digit }, f64 std::json::malformed{ at = 0, reason = std::json::Reason::expected_digit }
+//| 1e: i64 std::json::malformed{ at = 2, reason = std::json::Reason::ended }, u64 std::json::malformed{ at = 2, reason = std::json::Reason::ended }, f64 std::json::malformed{ at = 2, reason = std::json::Reason::ended }
 //| 1e400: i64 std::json::not_integer, u64 std::json::not_integer, f64 std::json::out_of_range
 //| -12345678901234567890123: i64 std::json::out_of_range, u64 std::json::out_of_range, f64 -1.2345678901234568e+22
