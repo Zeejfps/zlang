@@ -1,6 +1,6 @@
 # An immediate-mode GUI framework in ctxlang: architecture and staged plan
 
-Written 2026-11-23 against worktree `G:\Dev\zlang-worktree-1` (branch `gui-framework`, HEAD `cc3090a8`).
+Written 2026-11-23 (HEAD `cc3090a8`).
 Inputs: `research-ctxlang.md`, `research-zgf.md`, `research-kotor-ui.md` (same scratchpad), plus the
 sources they cite where a decision hinged on a claim.
 
@@ -92,7 +92,7 @@ Nothing in the repository was modified (`git status` is clean), and nothing was 
 
 ### 1.3 Name and location
 
-A top-level directory `G:\Dev\zlang-worktree-1\ui\`, namespace `ui` (decided).
+A top-level directory `ui/`, namespace `ui` (decided).
 
 - `ui` is unused by std and by kotor [read: no `namespace ui` anywhere in `kotor/` or `ctxlang/`]. The
   sketches compile beside `kotor/lib/base` and `kotor/lib/platform` [compiled, a5].
