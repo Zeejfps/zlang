@@ -8,6 +8,6 @@ fn build { mut b: Build } { build::add_sources{ &b, exe = build::exe{ &b, name =
 //# panic: program: panic: build: empty directory
 //# path:
 //|   at std::rt::fail_with (std/rt.ctx:48:17)
-//|   at std::build::field (std/build.ctx:292:30)
-//|   at std::build::add_sources (std/build.ctx:97:18)
+//|   at std::build::field (std/build.ctx:336:30)
+//|   at std::build::add_sources (std/build.ctx:102:18)
 //|   at build (06.ctx:3:47)

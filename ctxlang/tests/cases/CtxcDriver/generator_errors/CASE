@@ -1,0 +1,134 @@
+// A generator reports what it finds wrong in the code it reads with build::report_error
+// (spec §19, rule 18), and ctxc reports each as its own errors: at the file, line and column
+// `declarations` gave, as text or JSON, counted, and then the build has errors, exit code 1,
+// with nothing built or generated, whatever the command.
+//
+// The project's markers state them, as they do a program's errors.
+//# project
+
+//# $ ctxc run .
+//# exit: 1
+//# stderr:
+//| src/main.ctx:1:1: error: `#bad` is no attribute of this generator's
+//| src/main.ctx:4:5: error: y is fine as it is
+//# missing {work:.}/gen/t/x.ctx
+//# $ ctxc run --json .
+//# exit: 1
+//# stderr:
+//| {"type":"diagnostic","severity":"error","file":"src/main.ctx","line":1,"column":1,"end_line":1,"end_column":1,"message":"`#bad` is no attribute of this generator's","notes":[],"fixes":[]}
+//| {"type":"diagnostic","severity":"error","file":"src/main.ctx","line":4,"column":5,"end_line":4,"end_column":5,"message":"y is fine as it is","notes":[],"fixes":[]}
+//| {"type":"summary","errors":2,"more":false,"waiting":[]}
+//# $ ctxc exe . -o t{exe}
+//# exit: 1
+//# stderr:
+//| src/main.ctx:1:1: error: `#bad` is no attribute of this generator's
+//| src/main.ctx:4:5: error: y is fine as it is
+//# missing t{exe}
+//# missing {work:.}/gen/t/x.ctx
+//# $ ctxc test .
+//# exit: 1
+//# stderr:
+//| src/main.ctx:1:1: error: `#bad` is no attribute of this generator's
+//| src/main.ctx:4:5: error: y is fine as it is
+//# $ ctxc gen .
+//# exit: 1
+//# stderr:
+//| src/main.ctx:1:1: error: `#bad` is no attribute of this generator's
+//| src/main.ctx:4:5: error: y is fine as it is
+//# $ ctxc graph . {dir}/graph-gen {dir}/graph.txt
+//# exit: 1
+//# stderr:
+//| src/main.ctx:1:1: error: `#bad` is no attribute of this generator's
+//| src/main.ctx:4:5: error: y is fine as it is
+//# file graph.txt escaped:
+//| status\terrors
+
+// `check` reports them with the rest, and counts them; they have no fix, so `--fix` makes
+// none.
+//# $ ctxc check .
+//# exit: 1
+//# stderr:
+//| src/main.ctx:1:1: error: `#bad` is no attribute of this generator's
+//| src/main.ctx:4:5: error: y is fine as it is
+//| check: 2 errors
+//# $ ctxc check --json .
+//# exit: 1
+//# stderr:
+//| {"type":"diagnostic","severity":"error","file":"src/main.ctx","line":1,"column":1,"end_line":1,"end_column":1,"message":"`#bad` is no attribute of this generator's","notes":[],"fixes":[]}
+//| {"type":"diagnostic","severity":"error","file":"src/main.ctx","line":4,"column":5,"end_line":4,"end_column":5,"message":"y is fine as it is","notes":[],"fixes":[]}
+//| {"type":"summary","errors":2,"more":false,"waiting":[]}
+//# $ ctxc check --fix .
+//# exit: 1
+//# stderr:
+//| src/main.ctx:1:1: error: `#bad` is no attribute of this generator's
+//| src/main.ctx:4:5: error: y is fine as it is
+//| check: 2 errors
+
+// A message is any text, tabs and line breaks included, and each error is reported once.
+//# write src/main.ctx:
+//| struct A {
+//|     #bad{ why = "a\ttab,\nand a second line" }
+//|     x: u32
+//| }
+//| #twice
+//| fn main {} {}
+//# $ ctxc run .
+//# exit: 1
+//# stderr escaped:
+//| src/main.ctx:2:5: error: a\ttab,
+//| and a second line
+//| src/main.ctx:5:1: error: said twice
+//# $ ctxc run --json .
+//# exit: 1
+//# stderr escaped:
+//| {"type":"diagnostic","severity":"error","file":"src/main.ctx","line":2,"column":5,"end_line":2,"end_column":5,"message":"a\\ttab,\\nand a second line","notes":[],"fixes":[]}
+//| {"type":"diagnostic","severity":"error","file":"src/main.ctx","line":5,"column":1,"end_line":5,"end_column":1,"message":"said twice","notes":[],"fixes":[]}
+//| {"type":"summary","errors":2,"more":false,"waiting":[]}
+
+// The cap on errors (diag::CAP, 100) holds for them as for ctxc's own, but in `check`, which
+// reports every one. Only the ends of the lists are the subject here.
+//# write src/main.ctx:
+//| #many
+//| fn main {} {}
+//# $ ctxc run .
+//# exit: 1
+//# stderr has:
+//| src/main.ctx:1:100: error: one of many
+//| ctxc: more than 100 errors: these are the first 100, and `ctxc check` reports every one
+//# stderr lacks:
+//| src/main.ctx:1:101:
+//# $ ctxc run --json .
+//# exit: 1
+//# stderr has:
+//| {"type":"summary","errors":100,"more":true,"waiting":[]}
+//# $ ctxc check .
+//# exit: 1
+//# stderr has:
+//| src/main.ctx:1:101: error: one of many
+//| check: 101 errors
+//|
+
+// A build program that reports errors and then exits with another code has both said: the
+// errors, and its code, which is the command's, as without them.
+//# write src/main.ctx:
+//| #bad
+//| #stop
+//| struct A {}
+//| fn main {} {}
+//# $ ctxc run .
+//# exit: 3
+//# stderr:
+//| src/main.ctx:1:1: error: `#bad` is no attribute of this generator's
+//# $ ctxc run --json .
+//# exit: 3
+//# stderr:
+//| {"type":"diagnostic","severity":"error","file":"src/main.ctx","line":1,"column":1,"end_line":1,"end_column":1,"message":"`#bad` is no attribute of this generator's","notes":[],"fixes":[]}
+//| {"type":"summary","errors":1,"more":false,"waiting":[]}
+//# $ ctxc check .
+//# exit: 3
+//# stderr:
+//| src/main.ctx:1:1: error: `#bad` is no attribute of this generator's
+//# project
+//# exit: 3
+//# stderr:
+//| src/main.ctx:1:1: error: `#bad` is no attribute of this generator's

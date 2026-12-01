@@ -2,8 +2,10 @@
 
 Code generation and build logic written in ctxlang, without macros and without making types
 compile-time values. Generated files, build programs of several files, `deny_unchecked`,
-`build::declarations`, attributes on fields, and std's declarations in `declarations` (what was
-gap 2: `decls[own..]`, of the std the executable is compiled with) are done (spec §19).
+`build::declarations`, attributes on fields, std's declarations in `declarations` (what was
+gap 2: `decls[own..]`, of the std the executable is compiled with), and errors a generator
+reports (what was gap 5: `build::report_error`, which ctxc reports as its own, and then builds
+nothing) are done (spec §19).
 
 *Done when:* `json_gen` (a top-level library, zultree/PLAN.md §7) derives `read_X` and `write_X`
 functions for the structs, unions and enums marked `#json_gen::codec`, over std's `json` reader
@@ -11,8 +13,8 @@ and writer, and zultree's `proto/` is built with them.
 
 ## What a generator needs
 
-Found while asking whether a build program could derive JSON serialization. For JSON, 1 and 5 are
-the ones that matter; 6 and 7 are small, and 3 only matters for renaming enum values.
+Found while asking whether a build program could derive JSON serialization. For JSON, 1 is the
+one that matters; 6 and 7 are small, and 3 only matters for renaming enum values.
 The generated code calls std's `json` (std/json.ctx): its reader, its writer and `json::Raw`.
 
 - **1. Types are text.** `build::declarations` gives a field's type as a string
@@ -29,10 +31,6 @@ The generated code calls std's `json` (std/json.ctx): its reader, its writer and
 - **3. Variants have no attributes.** An enum's or a union's variants can't carry one, so
   a generator has nowhere to put per-variant data, such as a variant's JSON name. *Build:*
   attributes on variants in the parser and the checker, and `attrs` on `build::Variant`.
-- **5. A generator can't report errors.** It prints `FILE:LINE:COL: error: ...` to stderr
-  and fails the build by returning 1, which ctxc and the suite's runner treat as a crash.
-  *Build:* `build::error{ &b, file, line, col, msg }`, which ctxc reports as its own errors, and
-  then fails the build.
 - **6. A generator can't live inside its library.** `add_sources` takes every
   subdirectory, so a generator below a directory that executables add would be compiled into each
   of them, and those can't build it. `json_gen` turns it around: the generator is `json_gen/` and

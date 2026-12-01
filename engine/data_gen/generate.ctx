@@ -54,9 +54,11 @@
 use std::{Build, Fs, Mem, arena, build, io, list, mem}
 
 namespace data_gen {
-    // Writes exe's components.ctx from its declarations as they are, or reports to standard
-    // error, as FILE:LINE:COL: error: MESSAGE, what's wrong with them for the generator, and
-    // returns false: the build should then fail. An executable without components gets no file.
+    // Writes exe's components.ctx from its declarations as they are, or reports each thing wrong
+    // with them for the generator, at its place, with build::report_error, which fails the
+    // build as ctxc's own errors do (spec §19, rule 18), and writes nothing. An executable
+    // without components gets no file. False if it couldn't read the declarations, after saying
+    // why on standard error: the build program should then exit with 1.
     fn generate { mut b: Build, mut fs: Fs, mut mem: Mem, exe: build::Exe } -> bool {
         let pages = mem::reserve{ &mem, size = 1073741824 } ifnull {
             io::eprint_fmt{ io = &b, text = @fmt("data_gen: out of memory\n") }
@@ -70,9 +72,9 @@ namespace data_gen {
         let m = read{ heap = &heap, found }
         if m.errors.len > 0 {
             for e in list::items{ list = m.errors } {
-                io::eprint_fmt{ io = &b, text = @fmt("{}\n", e) }
+                build::report_error{ &b, file = e.file, line = e.line, col = e.col, message = e.msg }
             }
-            return false
+            return true
         }
         if m.comps.len == 0 { return true }
         build::gen_file{ &b, exe, name = "components", text = write{ m } }

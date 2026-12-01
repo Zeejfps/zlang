@@ -10,6 +10,45 @@
 //| 5
 //# exists {work:.}/gen/t/keep.ctx
 
+// an error's line from 0
+//# write build.ctx:
+//| use std::{Fs, Proc, fs, proc}
+//|
+//| fn build { mut fs: Fs, mut proc: Proc } {
+//|     let path = proc::env{ &proc, name = "CTX_BUILD_OUT" } ifnull { return }
+//|     _ = fs::write_all{ &fs, path, bytes = "exe\t0\tt\tsrc\nerror\tsrc/main.ctx\t0\t1\t1\nx\n" }
+//| }
+//# $ ctxc run .
+//# exit: 1
+//# stderr:
+//| {any}: is not a build graph
+//# exists {work:.}/gen/t/keep.ctx
+
+// an error's message past the end, and one that is empty
+//# write build.ctx:
+//| use std::{Fs, Proc, fs, proc}
+//|
+//| fn build { mut fs: Fs, mut proc: Proc } {
+//|     let path = proc::env{ &proc, name = "CTX_BUILD_OUT" } ifnull { return }
+//|     _ = fs::write_all{ &fs, path, bytes = "exe\t0\tt\tsrc\nerror\tsrc/main.ctx\t1\t1\t9\nx\n" }
+//| }
+//# $ ctxc run .
+//# exit: 1
+//# stderr:
+//| {any}: is not a build graph
+//# write build.ctx:
+//| use std::{Fs, Proc, fs, proc}
+//|
+//| fn build { mut fs: Fs, mut proc: Proc } {
+//|     let path = proc::env{ &proc, name = "CTX_BUILD_OUT" } ifnull { return }
+//|     _ = fs::write_all{ &fs, path, bytes = "exe\t0\tt\tsrc\nerror\tsrc/main.ctx\t1\t1\t0\n\n" }
+//| }
+//# $ ctxc run .
+//# exit: 1
+//# stderr:
+//| {any}: is not a build graph
+//# exists {work:.}/gen/t/keep.ctx
+
 // cut short
 //# write build.ctx:
 //| use std::{Fs, Proc, fs, proc}

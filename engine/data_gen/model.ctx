@@ -42,8 +42,11 @@ namespace data_gen {
         space: []u8,                            // the components' namespace
         comps: list::List(Component, Heap),
         enums: list::List(Enum, Heap),
-        errors: list::List([]u8, Heap),         // each "FILE:LINE:COL: error: MESSAGE"
+        errors: list::List(Problem, Heap),      // what is wrong, for build::report_error
     }
+
+    // An error in the declarations, at line and col of file, as build::declarations names them.
+    struct Problem { file: []u8, line: u32, col: u32, msg: []u8 }
 
     // The field types data has accessors for, as written, and the accessors' suffixes.
     const TYPES: [10][]u8 = ["bool", "i32", "i64", "u64", "f32", "f64", "data::Id", "world::Pos", "math::Vec3", "math::Quat"]
@@ -61,7 +64,7 @@ namespace data_gen {
             heap, decls = found.decls[..found.own], space = "",
             comps = list::new(Component){ realloc = arena::alloc, heap },
             enums = list::new(Enum){ realloc = arena::alloc, heap },
-            errors = list::new([]u8){ realloc = arena::alloc, heap },
+            errors = list::new(Problem){ realloc = arena::alloc, heap },
         }
         // Syntax errors: the declarations around them may be missing or cut short.
         for g in found.diags {
@@ -419,8 +422,7 @@ namespace data_gen {
 
     fn report { mut m: Model, file: []u8, line: u32, col: u32, msg: fmt::Writer(alloc::Error) } {
         let mut b = utf8::builder{ realloc = arena::alloc, heap = m.heap }
-        try! utf8::push_fmt{ &b, text = @fmt("{}:{}:{}: error: ", file, line, col) }
         try! utf8::push_fmt{ &b, text = msg }
-        try! list::push{ list = &m.errors, item = utf8::view{ b }.bytes }
+        try! list::push{ list = &m.errors, item = Problem{ file, line, col, msg = utf8::view{ b }.bytes } }
     }
 }

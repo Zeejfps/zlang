@@ -1,0 +1,7 @@
+#bad  //~ error at 1: `#bad` is no attribute of this generator's
+struct A { x: u32 }
+struct B {
+    #bad{ why = "y is fine as it is" }  //~ error at 5: y is fine as it is
+    y: u32
+}
+fn main {} {}

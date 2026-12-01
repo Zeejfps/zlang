@@ -107,7 +107,7 @@ kotor/tools/ctxc gen engine/slice      # prints `slice components PATH`: the gen
 ```
 It is ordinary ctxlang, with a header listing every component and its source line. Compile errors in it name that path. Fix the struct, not the file.
 
-**Build errors.** `FILE:LINE:COL: error: MESSAGE`, and nothing is built: an unmappable field type; two components of one kind or one table; components in two namespaces; `row_for` with a field lacking a default; a hand codec without `write_KIND`; a `#data::migration` for an unknown kind; no `SCHEMA`; a name the generated file declares that the program declares too (a leftover hand-written `read_quest`). Cases: `engine/trials/data_gen_cases`.
+**Build errors.** Reported as ctxc reports its own (`build::report_error`), `FILE:LINE:COL: error: MESSAGE` or JSON with `--json`, and nothing is built: an unmappable field type; two components of one kind or one table; components in two namespaces; `row_for` with a field lacking a default; a hand codec without `write_KIND`; a `#data::migration` for an unknown kind; no `SCHEMA`; a name the generated file declares that the program declares too (a leftover hand-written `read_quest`). Cases: `engine/trials/data_gen_cases`.
 
 **Not marked = not a component.** An unmarked struct has no table: code naming `state.NAME` doesn't compile, and a delta's change of that kind is counted by `count_unused` (`engine/trials/component_probe_control`).
 

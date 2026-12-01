@@ -7,6 +7,6 @@ fn build { mut b: Build } { build::deny_unchecked{ &b, exe = build::Exe{ id = 3 
 //# panic: program: panic: build: no executable 3
 //# path:
 //|   at std::rt::fail_with (std/rt.ctx:48:17)
-//|   at std::build::check (std/build.ctx:312:30)
-//|   at std::build::deny_unchecked (std/build.ctx:185:18)
+//|   at std::build::check (std/build.ctx:356:30)
+//|   at std::build::deny_unchecked (std/build.ctx:221:18)
 //|   at build (02.ctx:5:50)

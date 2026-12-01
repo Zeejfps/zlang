@@ -9,5 +9,5 @@ fn build { mut b: Build } { build::gen_file{ &b, exe = build::exe{ &b, name = "a
 //| exe\t0\ta\t.
 //# panic: program: panic: build: a file name cannot be api
 //# path:
-//|   at std::build::gen_file (std/build.ctx:121:59)
+//|   at std::build::gen_file (std/build.ctx:126:59)
 //|   at build (15.ctx:3:44)

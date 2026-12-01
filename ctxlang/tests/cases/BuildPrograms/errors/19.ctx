@@ -1,0 +1,16 @@
+use std::{Build, build}
+
+fn build { mut b: Build } {
+    build::report_error{ &b, file = "src/a.ctx", line = 2, col = 5, message = "two\tparts,\nand two lines" }
+    build::report_error{ &b, file = "a b.ctx", line = 10, col = 1, message = "x" }
+}
+
+// An error's record in the graph: its file, line and column, and its message's size, then the
+// message and a line break, as a generated file's text follows its record (std/build.ctx).
+//# interp: cannot run
+//# stdout escaped:
+//| error\tsrc/a.ctx\t2\t5\t24
+//| two\tparts,
+//| and two lines
+//| error\ta b.ctx\t10\t1\t1
+//| x

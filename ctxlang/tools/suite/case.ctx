@@ -268,6 +268,42 @@ namespace case {
 
     // ---- `//~`
 
+    // The markers of a project's files, as the step that builds it reads them when it runs,
+    // with the problems in how they are written: those of each .ctx file under dir, at any
+    // depth, in the order of their paths, a directory's files before its subdirectories', each
+    // named by its path from dir, as `ctxc graph .` names it (`src/main.ctx`).
+    struct Marked { markers: []Marker, problems: []Problem }
+
+    fn project_markers { mut fs: Fs, mut heap: Heap, host: Host, dir: []u8 } -> Marked {
+        let mut p = Parser{
+            heap = &heap, file = dir, host, steps = list::new(Step){ realloc = arena::alloc, &heap },
+            problems = list::new(Problem){ realloc = arena::alloc, &heap }, expects = list::new(Expect){ realloc = arena::alloc, &heap },
+            markers = list::new(Marker){ realloc = arena::alloc, &heap }, env = strs{ &heap }, only = "", only_why = "", only_line = 0,
+            needs = strs{ &heap }, open = false, step = empty_step{ kind = Kind::project, line = 1 }, outside = false,
+        }
+        tree_markers{ &fs, &p, &heap, dir, under = "" }
+        return Marked{ markers = list::items{ list = p.markers }, problems = list::items{ list = p.problems } }
+    }
+
+    // Adds the markers of the .ctx files under dir/under, named from dir.
+    fn tree_markers { mut fs: Fs, mut p: Parser, mut heap: Heap, dir: []u8, under: []u8 } {
+        let here = if under.len == 0 { dir } else { join{ &heap, a = dir, b = under } }
+        let names = names_in{ &fs, &heap, path = here }
+        for name in names {
+            let path = join{ &heap, a = here, b = name }
+            if name.len > 4 and ends_with{ s = name, suffix = ".ctx" } and kind_of{ &fs, path } == 1 {
+                let source = read_file{ &fs, &heap, path } ifnull { continue }
+                p.file = path
+                markers{ &p, &heap, source, file = if under.len == 0 { name } else { join{ &heap, a = under, b = name } } }
+            }
+        }
+        for name in names {
+            if kind_of{ &fs, path = join{ &heap, a = here, b = name } } == 2 {
+                tree_markers{ &fs, &p, &heap, dir, under = if under.len == 0 { name } else { join{ &heap, a = under, b = name } } }
+            }
+        }
+    }
+
     // Adds the markers of a program's file, named `file` in its positions.
     fn markers { mut p: Parser, mut heap: Heap, source: []u8, file: []u8 } {
         let mut from: usize = 0

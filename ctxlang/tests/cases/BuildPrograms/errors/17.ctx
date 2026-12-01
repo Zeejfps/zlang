@@ -1,0 +1,8 @@
+use std::{Build, build}
+
+fn build { mut b: Build } { build::report_error{ &b, file = "a.ctx", line = 1, col = 1, message = "" } }
+
+//# panic: program: panic: build: empty message
+//# path:
+//|   at std::build::report_error (std/build.ctx:149:43)
+//|   at build (17.ctx:3:48)

@@ -1,0 +1,16 @@
+// A project's errors are stated by the `//~` markers of its files, as they are when the step
+// runs, as a program's are: an executable's, which the harness compiles, and the build
+// program's.
+//# project
+
+// The markers are read as the files are when the step runs: the executable's has none now,
+// since the build program's error stops the build before it.
+//# write src/main.ctx:
+//| fn main {} {}
+//# write build.ctx:
+//| use std::{Build, build}
+//|
+//| fn build { mut b: Build } {
+//|     _ = build::exe{ &b, name = "t", root = 5 }  //~ error at 44: expected []u8, got {integer}
+//| }
+//# project

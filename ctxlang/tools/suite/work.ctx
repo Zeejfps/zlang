@@ -705,12 +705,45 @@ namespace work {
         let records = read_file{ &fs, &heap, path = listed } ifnull { "" }
         _ = fs::remove{ &fs, path = listed } iferr {}
         let first = records[..line_end{ s = records, from = 0 }]
-        let want_errors = step.errors
+        // The errors stated by the `//~` markers of the project's files as they are now, the
+        // build program's and its executables', or by `errors:`. The build program's, and those
+        // its generators report (build::report_error), name the files from the project's
+        // directory, as `ctxc graph .` does; an executable's, which the harness builds from the
+        // files' absolute paths, name them so.
+        let marked = case::project_markers{ &fs, &heap, host = case::Host{ os = r.s.os }, dir }
+        if marked.problems.len > 0 {
+            for pr in marked.problems {
+                let mut b = text{ &heap }
+                try! utf8::push_fmt{ &b, text = @fmt("{}:{}: {}", pr.file, pr.line, pr.text) }
+                fail{ &r, line = step.line, what = utf8::view{ b }.bytes }
+            }
+            return
+        }
+        let mut s = step
+        s.markers = marked.markers
+        if step.errors != null and case::has_errors{ ms = s.markers } {
+            fail{ &r, line = step.errors_line, what = "errors are stated by `//~ error` or by `//# errors:`, not both" }
+            return
+        }
+        if case::has_panic{ ms = s.markers } {
+            fail{ &r, line = step.line, what = "a project states its build program's panic by `//# panic:`" }
+            return
+        }
+        let want_errors = expected_errors{ &r, &heap, step = s }
+        let mut whole = s
+        let mut absolute = list::new(case::Marker){ realloc = arena::alloc, &heap }
+        for m in s.markers {
+            let mut a = m
+            a.file = join{ &heap, a = dir, b = m.file }
+            try! list::push{ list = &absolute, item = a }
+        }
+        whole.markers = list::items{ list = absolute }
+        let want_built = expected_errors{ &r, &heap, step = whole }
         let mut err = settled{ &heap, s = ran.err }
         let out = settled{ &heap, s = ran.out }
         if eq{ a = first, b = "status\terrors" } {
             if let w = want_errors {
-                check_errors{ &r, &heap, step, want = filled{ &r, &heap, s = w }, actual = ran.err }
+                check_errors{ &r, &heap, step, want = w, actual = ran.err }
                 check_stream{ &r, &heap, step, stream = case::Stream::out, name = "stdout", actual = out }
             } else {
                 fail{ &r, line = step.line, what = "the project has errors" }
@@ -767,8 +800,8 @@ namespace work {
                     exe{ path } => { try! list::push{ list = &r.exes, item = Exe{ name, path } } }
                     errors{ text } => {
                         compiled = false
-                        if let w = want_errors {
-                            check_errors{ &r, &heap, step, want = filled{ &r, &heap, s = w }, actual = text }
+                        if let w = want_built {
+                            check_errors{ &r, &heap, step, want = w, actual = text }
                         } else {
                             fail{ &r, line = step.line, what = cat3{ &heap, a = "the project's `", b = name, c = "` doesn't compile" } }
                             detail{ &r, heading = "ctxc:", body = settled{ &heap, s = text } }

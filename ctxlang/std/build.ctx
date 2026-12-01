@@ -37,6 +37,11 @@
 //
 // A generator may read the executable's own declarations first: `declarations`, which only a
 // build program has (std/build/declarations.ctx), parses its files as they are so far.
+// A generator that finds a mistake in them, as an attribute it can't take, reports it at the
+// place `declarations` gave, and goes on to find the rest; ctxc reports each as it reports its
+// own errors once the build program ends, and then builds nothing (`report_error`):
+//
+//   build::report_error{ &b, file = d.file, line = a.line, col = a.col, message = "..." }
 //
 // `deny_unchecked` makes the unchecked operations (spec §13: `@cast`, `@slice`, pointer
 // arithmetic, C's declarations and the rest) errors in an executable's files, but for the
@@ -128,6 +133,37 @@ namespace std {
             if g.file != 0 { _ = fflush{ &b, file = g.file } }
         }
 
+        // Reports an error in the program's code at line `line` and column `col` of `file`, as
+        // ctxc reports its own: a generator that finds a mistake in what it reads, as an
+        // attribute it can't take, says so here, and goes on, to report every one it finds in
+        // one run. `file`, `line` and `col` are what `declarations` gives (Decl.file, and the
+        // line and col of a Decl, a Field, a Variant, an Attr or an AttrField), so the file is
+        // named as ctxc's own errors name it. The driver reports each error the build program
+        // reported once it ends, `FILE:LINE:COL: error: MESSAGE` or a JSON record with --json,
+        // and builds nothing: the build has errors (spec §19, rule 18). A file is bytes without
+        // a tab, a line break or a zero; a line and a column count from 1; a message is any
+        // text but none, tabs and line breaks included.
+        fn report_error { mut b: Build, file: []u8, line: u32, col: u32, message: []u8 } {
+            field{ s = file, what = "file" }
+            if line == 0 or col == 0 { rt::fail{ msg = "build: a line and a column count from 1" } }
+            if message.len == 0 { rt::fail{ msg = "build: empty message" } }
+            let g = opened{ &b }
+            let mut digits: [20]u8
+            write{ &b, g, s = "error\t" }
+            write{ &b, g, s = file }
+            write{ &b, g, s = "\t" }
+            write{ &b, g, s = utf8::fmt_u64{ n = line, into = digits[..] }.bytes }
+            write{ &b, g, s = "\t" }
+            write{ &b, g, s = utf8::fmt_u64{ n = col, into = digits[..] }.bytes }
+            write{ &b, g, s = "\t" }
+            // The message follows its record's line, which gives its size, as a gen's text does.
+            write{ &b, g, s = utf8::fmt_u64{ n = message.len, into = digits[..] }.bytes }
+            write{ &b, g, s = "\n" }
+            write{ &b, g, s = message }
+            write{ &b, g, s = "\n" }
+            if g.file != 0 { _ = fflush{ &b, file = g.file } }
+        }
+
         // Whether name is word, in any case.
         fn names_word { name: []u8, word: []u8 } -> bool {
             if name.len != word.len { return false }
@@ -214,6 +250,7 @@ namespace std {
         //   link ID LIB    framework ID NAME    libpath ID PATH
         //   deny ID COUNT, then COUNT of except ID DIR
         //   gen ID NAME SIZE, then SIZE bytes of text and a line break
+        //   error FILE LINE COL SIZE, then SIZE bytes of message and a line break
 
         // build's state for the whole program (spec §15, rule 13): what the build program has
         // described, what `declarations` needs to know of it, the memory it parses in, kept for
@@ -253,15 +290,7 @@ namespace std {
         }
 
         fn record { mut b: Build, kind: []u8, exe: Exe, a: []u8, more: []u8 } {
-            let g = &b.graph
-            if not g.opened {
-                g.opened = true
-                let path = getenv{ &b, name = "CTX_BUILD_OUT" }
-                if path is some{ value } and c::len{ s = value } > 0 {
-                    g.file = fopen{ &b, path = value, mode = "wb" }
-                    if g.file == 0 { rt::fail{ msg = "build: cannot write CTX_BUILD_OUT" } }
-                }
-            }
+            let g = opened{ &b }
             let mut digits: [20]u8
             write{ &b, g, s = kind }
             write{ &b, g, s = "\t" }
@@ -274,6 +303,21 @@ namespace std {
             }
             write{ &b, g, s = "\n" }
             if g.file != 0 { _ = fflush{ &b, file = g.file } }
+        }
+
+        // The graph, open: CTX_BUILD_OUT's file once the first record opens it, or standard
+        // output.
+        fn opened { mut b: Build } -> *mut Graph {
+            let g = &b.graph
+            if not g.opened {
+                g.opened = true
+                let path = getenv{ &b, name = "CTX_BUILD_OUT" }
+                if path is some{ value } and c::len{ s = value } > 0 {
+                    g.file = fopen{ &b, path = value, mode = "wb" }
+                    if g.file == 0 { rt::fail{ msg = "build: cannot write CTX_BUILD_OUT" } }
+                }
+            }
+            return g
         }
 
         fn write { mut b: Build, g: *mut Graph, s: []u8 } {

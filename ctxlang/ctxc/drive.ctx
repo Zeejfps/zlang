@@ -377,8 +377,18 @@ namespace drive {
         }
         let mut targets = list::new(Target){ realloc = arena::alloc, &heap }
         let mut why = Why::failed
-        let code = describe{ &io, &fs, &mem, &proc, &threads, &heap, d, path, &targets, &why }
-        if code != 0 { return code }
+        // The errors the build program reported are the program's, reported with the rest;
+        // with its exit code, they are reported now, and the code is check's.
+        let mut reported = report::found{ &heap }
+        let code = gather{ &io, &fs, &mem, &proc, &threads, &heap, d, path, &targets, found = &reported, &why }
+        if code != 0 {
+            if why is errors and reported.entries.len > 0 {
+                report::take{ &found, from = reported }
+                return 0
+            }
+            tell{ &io, &heap, d, found = reported, all = true }
+            return code
+        }
         let mut i: usize = 0
         while i < targets.len {
             let t = list::items{ list = targets }[i]
@@ -937,11 +947,33 @@ namespace drive {
         }
     }
 
+    // Adds the executables to build from the program at path to targets, as `gather` does, and
+    // reports the errors its build program reported, as `compile` reports a program's: under
+    // the cap (diag::CAP), and with --json the summary after them.
+    fn describe { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, mut heap: Heap, d: Driver, path: []u8, mut targets: list::List(Target, Heap), mut why: Why } -> i32 {
+        let mut found = report::found{ &heap }
+        let code = gather{ &io, &fs, &mem, &proc, &threads, &heap, d, path, &targets, &found, &why }
+        tell{ &io, &heap, d, found, all = false }
+        return code
+    }
+
+    // Writes the errors in found, if it has any, and with --json the summary after them: all of
+    // them, for `check`, which reports every error, or else the first diag::CAP.
+    fn tell { mut io: Io, mut heap: Heap, d: Driver, found: report::Found, all: bool } {
+        let mut es = list::items{ list = found.entries }
+        if es.len == 0 { return }
+        let dropped = not all and es.len > diag::CAP
+        if dropped { es = es[..diag::CAP] }
+        report::write{ &io, &heap, es, dropped, as_json = d.json }
+        if d.json { report::summary{ &io, &heap, errors = es.len, dropped, waiting = 0 } }
+    }
+
     // Adds the executables to build from the program at path to targets: those its build program
     // describes, their generated files written (`generate`), if it is a directory with a
-    // build.ctx, or else the program itself. Returns 0, or an exit code after saying why not,
-    // and setting why.
-    fn describe { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, mut heap: Heap, d: Driver, path: []u8, mut targets: list::List(Target, Heap), mut why: Why } -> i32 {
+    // build.ctx, or else the program itself. Returns 0, or an exit code after saying why not, or
+    // after adding the errors its build program reported to found, which the caller reports
+    // (`build_program`), and setting why.
+    fn gather { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, mut heap: Heap, d: Driver, path: []u8, mut targets: list::List(Target, Heap), mut found: report::Found, mut why: Why } -> i32 {
         let kind = kind_of{ &fs, path }
         let build_file = normalize{ &heap, path = join{ &heap, a = path, b = "build.ctx" } }
         if kind != 2 or kind_of{ &fs, path = build_file } != 1 {
@@ -949,7 +981,7 @@ namespace drive {
             add_target{ &targets, &heap, name = d.program, root }
             return 0
         }
-        let code = build_program{ &io, &fs, &mem, &proc, &threads, &heap, d, dir = path, build_file, &targets, &why }
+        let code = build_program{ &io, &fs, &mem, &proc, &threads, &heap, d, dir = path, build_file, &targets, &found, &why }
         if code != 0 { return code }
         why = Why::errors
         if targets.len == 0 {
@@ -1091,8 +1123,12 @@ namespace drive {
         return if n > 209715200 { 209715200 } else { n }
     }
 
-    // Compiles and runs dir's build program, and adds the executables its graph describes.
-    fn build_program { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, mut heap: Heap, d: Driver, dir: []u8, build_file: []u8, mut targets: list::List(Target, Heap), mut why: Why } -> i32 {
+    // Compiles and runs dir's build program, and adds the executables its graph describes. The
+    // errors it reported (build::report_error) are added to found, each once, and then there
+    // is no executable: it returns 1, why being `errors`. A build program that exits with
+    // another code than 0 has its errors added too, those of the records before any cut short,
+    // which a panic may leave, and its code is returned, why being `exited`.
+    fn build_program { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, mut heap: Heap, d: Driver, dir: []u8, build_file: []u8, mut targets: list::List(Target, Heap), mut found: report::Found, mut why: Why } -> i32 {
         let work = join{ &heap, a = d.work, b = "build" }
         if not made{ &io, &fs, path = work } { return 1 }
         let files = gather_build_files{ &io, &fs, &heap, os = d.os, dir, build_file, as_json = d.json } ifnull {
@@ -1122,31 +1158,47 @@ namespace drive {
         try! list::push{ list = &env, item = cat{ &heap, a = "CTX_BUILD_STD=", b = escaped{ &heap, s = std_list } } }
         let ran = started{ &io, r = proc::run{ &proc, argv = one{ &heap, s = exe }, env = list::items{ list = env } }, what = exe }
         if ran != 0 {
+            // The graph is read as far as it goes, for its errors alone.
+            let text = read_whole{ &io, &fs, &mem, path = graph } ifnull { slice::empty(u8){} }
+            let mut errors = list::new(report::Entry){ realloc = arena::alloc, &heap }
+            _ = read_graph{ &heap, &targets, &errors, dir, text }
+            report::keep{ &found, es = list::items{ list = errors } }
             why = Why::exited{ code = ran }
             return ran
         }
         let text = read_whole{ &io, &fs, &mem, path = graph } ifnull { return 1 }
-        // One record per line, its fields separated by tabs: exe ID NAME ROOT, sources ID DIR,
-        // optimize ID LEVEL, link ID LIB, framework ID NAME, libpath ID PATH, deny ID COUNT,
-        // except ID DIR, and gen ID NAME SIZE, whose line SIZE bytes of text and a line break
-        // follow. Ids count from 0 in the
-        // order of exe records. A graph whose last record has no line break was cut short.
+        let mut errors = list::new(report::Entry){ realloc = arena::alloc, &heap }
+        if not read_graph{ &heap, &targets, &errors, dir, text } {
+            cannot{ &io, path = graph, what = utf8::from_literal{ "is not a build graph" } }
+            why = Why::errors
+            return 1
+        }
+        if errors.len > 0 {
+            report::keep{ &found, es = list::items{ list = errors } }
+            why = Why::errors
+            return 1
+        }
+        return 0
+    }
+
+    // Reads the graph text into targets, and the errors it reports into errors. False if it
+    // isn't a graph: what came before the record that isn't one has been read.
+    //
+    // One record per line, its fields separated by tabs: exe ID NAME ROOT, sources ID DIR,
+    // optimize ID LEVEL, link ID LIB, framework ID NAME, libpath ID PATH, deny ID COUNT,
+    // except ID DIR, gen ID NAME SIZE, whose line SIZE bytes of text and a line break follow,
+    // and error FILE LINE COL SIZE, whose line SIZE bytes of message and a line break follow.
+    // Ids count from 0 in the order of exe records. A graph whose last record has no line
+    // break was cut short.
+    fn read_graph { mut heap: Heap, mut targets: list::List(Target, Heap), mut errors: list::List(report::Entry, Heap), dir: []u8, text: []u8 } -> bool {
         let mut i: usize = 0
         while i < text.len {
             let mut end = i
             while end < text.len and text[end] != '\n' { end = end + 1 }
-            if end == text.len {
-                cannot{ &io, path = graph, what = utf8::from_literal{ "is not a build graph" } }
-                why = Why::errors
-                return 1
-            }
-            i = record{ &heap, &targets, dir, text, at = i, end } ifnull {
-                cannot{ &io, path = graph, what = utf8::from_literal{ "is not a build graph" } }
-                why = Why::errors
-                return 1
-            }
+            if end == text.len { return false }
+            i = record{ &heap, &targets, &errors, dir, text, at = i, end } ifnull { return false }
         }
-        return 0
+        return true
     }
 
     // What a build program has besides std's files (spec §19, rule 16): std/build's, which only
@@ -1217,9 +1269,9 @@ namespace drive {
         return buf[..got]
     }
 
-    // Adds the record text[at..end] to targets. Returns where the next record starts; null if it
-    // isn't one.
-    fn record { mut heap: Heap, mut targets: list::List(Target, Heap), dir: []u8, text: []u8, at: usize, end: usize } -> ?usize {
+    // Adds the record text[at..end] to targets, or an error's to errors. Returns where the next
+    // record starts; null if it isn't one.
+    fn record { mut heap: Heap, mut targets: list::List(Target, Heap), mut errors: list::List(report::Entry, Heap), dir: []u8, text: []u8, at: usize, end: usize } -> ?usize {
         let line = text[at..end]
         let mut fields = list::new([]u8){ realloc = arena::alloc, &heap }
         let mut start: usize = 0
@@ -1233,6 +1285,23 @@ namespace drive {
         }
         let f = list::items{ list = fields }
         if f.len < 3 { return null }
+        // An error build::report_error reported: its file, line and column, as ctxc's own
+        // errors give them, and its message after the line, of the size the line gives.
+        if slice::eq_bytes{ a = f[0], b = "error" } {
+            if f.len != 5 or f[1].len == 0 { return null }
+            let line = position{ s = f[2] } ifnull { return null }
+            let col = position{ s = f[3] } ifnull { return null }
+            let size = utf8::parse_u64{ s = utf8::String{ bytes = f[4] } } ifnull { return null }
+            if size == 0 or size >= text.len - end - 1 { return null }
+            let from = end + 1
+            let to = from + @as(usize, size)
+            if text[to] != '\n' { return null }
+            try! list::push{ list = &errors, item = report::Entry{
+                at = report::Place{ path = f[1], line, col, end_line = line, end_col = col }, msg = text[from..to],
+                notes = slice::empty(report::Note){}, lacks = "", fixes = slice::empty(report::Fix){},
+            } }
+            return to + 1
+        }
         let id = utf8::parse_u64{ s = utf8::String{ bytes = f[1] } }
         if id == null { return null }
         let kind = f[0]
@@ -1278,6 +1347,13 @@ namespace drive {
             return null
         }
         return end + 1
+    }
+
+    // A line or a column of an error's record: a number from 1 that fits a u32.
+    fn position { s: []u8 } -> ?u32 {
+        let n = utf8::parse_u64{ s = utf8::String{ bytes = s } } ifnull { return null }
+        if n == 0 or n > 4294967295 { return null }
+        return @as(u32, n)
     }
 
     // Whether name can be an executable's, as build::exe checks: ASCII letters, digits, `_`, `-`

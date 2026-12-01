@@ -1,0 +1,43 @@
+use std::{Build, Fs, Mem, arena, build, mem, slice}
+
+// A generator that takes no attribute `#bad`: it reports each, at its `#`, with the message
+// its `why` gives, or its own, and goes on. It reports a `#twice` twice, the same error, a
+// `#many` 101 times, at columns 1 to 101 of its line, and with a `#stop` anywhere it exits
+// with 3 after.
+fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
+    let pages = mem::reserve{ &mem, size = 1073741824 } ifnull { return 1 }
+    let mut heap = arena::new{ buf = pages }
+    let exe = build::exe{ &b, name = "t", root = "src" }
+    let found = try! build::declarations{ &b, &fs, &mem, &heap, realloc = arena::alloc, exe }
+    let mut stop = false
+    for d in found.decls[..found.own] {
+        if look{ &b, file = d.file, attrs = d.attrs } { stop = true }
+        for f in d.fields {
+            if look{ &b, file = d.file, attrs = f.attrs } { stop = true }
+        }
+    }
+    build::gen_file{ &b, exe, name = "x", text = "namespace x {}\n" }
+    return if stop { 3 } else { 0 }
+}
+
+// Reports each `#bad` of attrs; whether one is `#stop`.
+fn look { mut b: Build, file: []u8, attrs: []build::Attr } -> bool {
+    let mut stop = false
+    for a in attrs {
+        if slice::eq_bytes{ a = a.name, b = "stop" } { stop = true }
+        if slice::eq_bytes{ a = a.name, b = "many" } {
+            for k in 0..101 { build::report_error{ &b, file, line = a.line, col = @as(u32, k) + 1, message = "one of many" } }
+        }
+        if slice::eq_bytes{ a = a.name, b = "twice" } {
+            build::report_error{ &b, file, line = a.line, col = a.col, message = "said twice" }
+            build::report_error{ &b, file, line = a.line, col = a.col, message = "said twice" }
+        }
+        if not slice::eq_bytes{ a = a.name, b = "bad" } { continue }
+        let mut message: []u8 = "`#bad` is no attribute of this generator's"
+        for f in a.fields {
+            if f.literal is string{ bytes } and slice::eq_bytes{ a = f.name, b = "why" } { message = bytes }
+        }
+        build::report_error{ &b, file, line = a.line, col = a.col, message }
+    }
+    return stop
+}

@@ -1,0 +1,1 @@
+fn main {} { let x: u8 = 300 }  //~ error at 26: literal 300 does not fit in u8
