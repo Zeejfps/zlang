@@ -108,9 +108,14 @@ Everything is built on `main`. Nothing is committed until the owner says so.
 - The server runs the real `claude` and `codex` programs and talks to them through their standard
   input and output, in JSON.
   - Claude: `claude -p --input-format stream-json --output-format stream-json --verbose
-    --permission-prompt-tool stdio`, plus `--resume`, `--model`, the permission mode, the role's
-    brief and the zultree tools.
-  - Codex: `codex app-server`.
+    --include-partial-messages --permission-prompt-tool stdio --permission-mode <mode>`, plus
+    `--model`, `--effort`, `--resume <session>`, `--append-system-prompt <role brief>`,
+    `--mcp-config <zultree tools>` and `--allowedTools mcp__zultree`.
+  - Codex: `codex app-server`. Each thread is started with `thread/start` (or `thread/resume`)
+    with `cwd`, `model`, `approvalPolicy`, `sandbox`, `developerInstructions` (the role brief) and
+    `config.mcp_servers.zultree` (`url`, `http_headers`, `default_tools_approval_mode = "approve"`).
+- The permission mode is always passed. Without it Claude uses the user's own default, which may
+  be `auto`.
 - They use your own logins, so your subscriptions pay for them.
 - They use your normal setup: `CLAUDE.md`, `AGENTS.md`, settings, hooks, MCP servers, Codex's
   `config.toml`. zultree only sets the folder, model, effort, permission mode, resume id, role
@@ -227,13 +232,17 @@ Every agent has a mode, and the mode can change between turns:
 
 | Mode | What asks | Claude | Codex |
 |---|---|---|---|
-| **Ask** | every edit and command | `default` | `untrusted` + `workspace-write` |
+| **Ask** | every edit and command | `manual` | `untrusted` + `workspace-write` |
 | **Auto-edit** | commands only | `acceptEdits` | `on-request` + `workspace-write` |
 | **Full** | nothing | `bypassPermissions` | `never` + `danger-full-access` |
 | **Plan** | read only, writes a plan | `plan` | `read-only` |
 
 - Answers: **allow once**, **allow for this agent** (same tool and command start, or same path
   pattern), **deny** (with an optional message). The server answers repeat requests itself.
+- zultree never sends back Claude's suggested permission rules or Codex's "for session" answers.
+  Claude's suggestions write rules into the slot's `.claude/settings.local.json` and can change
+  the mode.
+- Claude doesn't ask before read-only commands, even in `manual` mode.
 - An approval waits until someone answers. Any connected client can answer; the first answer counts
   and the others are told it was already answered.
 - If the server restarts while an approval waits, the approval is cancelled and the turn is marked
@@ -504,24 +513,74 @@ One stage each, in this order:
 
 ---
 
-## 10. Questions for M0
+## 10. What M0 found
 
-1. The exact JSON Claude sends and expects, including approvals (`can_use_tool`) and stopping a
-   turn.
-2. The exact JSON Codex's `app-server` sends and expects, including approvals and `turn/interrupt`.
-3. How each agent is given extra instructions (a role's brief): Claude's `--append-system-prompt`,
-   and Codex's equivalent.
-4. How each agent is given an extra MCP server with a token (Claude's `--mcp-config`, Codex's
-   config override), and which MCP transport over HTTP both support.
-5. In a slot (`G:\Dev\zlang-pool\3`), does Claude use the main project's memory and
-   `settings.local.json`, or a separate set per slot? If separate, what is the supported way to
-   point it at the main project?
-6. Does Codex ask to trust each new slot folder? How is a slot trusted once, when it is made?
-7. Does `claude --resume` work when the thread moves to a different slot? If not, unarchive uses
-   the thread's old slot when free, and otherwise starts a new session with the thread so far, as
-   in section 4.2.
-8. Where do the lists of models come from (Claude's names; Codex's `model/list`)?
-9. Do the agents report usage, cost and rate limits per turn, and in what form?
+Checked on 2026-12-01 with Claude Code 2.1.333 and codex-cli 0.170.0 on Windows. The sessions are
+in `zultree/fixtures/`.
+
+### Claude
+
+- **Messages out:** `system/init` at the start of every turn (session id, cwd, model, mode, tools,
+  MCP servers, memory folder), `system/status`, `stream_event` (text and tool input in pieces),
+  `assistant` (whole message blocks: text, thinking, tool use), `user` (tool results),
+  `rate_limit_event`, and `result` at the end of every turn.
+- **Messages in:** `user` messages, and `control_request` / `control_response`.
+- **Approvals:** a `control_request` with subtype `can_use_tool` (tool name, input, tool use id,
+  suggested rules). Answer with `{"behavior": "allow", "updatedInput": ...}` or
+  `{"behavior": "deny", "message": ...}`. A denied tool shows up as a tool result with
+  `is_error: true`.
+- **Stop:** send a `control_request` with subtype `interrupt`. The turn ends at once with a
+  `result` whose `stop_reason` is null, after a user message `[Request interrupted by user]`.
+- **Queued messages:** messages sent while a turn runs are run as separate turns, in order.
+- **Resume:** `--resume <session>` in a new process keeps the conversation.
+- **Errors:** an unknown model gives a made-up assistant message (model `<synthetic>`) and a
+  `result` with `terminal_reason: "api_error"`. An unknown session gives a `result` with subtype
+  `error_during_execution`.
+- **Models:** the `initialize` control request returns the models (`default`, `opus`, `fable`,
+  `sonnet`, `haiku`, ...) with the effort levels each supports, and the account.
+- **Usage:** each `result` has the cost in USD and token counts. `rate_limit_event` has the
+  subscription limit: type (for example weekly), percent used, and reset time.
+
+### Codex
+
+- **Protocol:** JSON-RPC over stdio. Send `initialize`, then the `initialized` notification.
+  `codex app-server generate-json-schema` writes the full schema.
+- **Threads and turns:** `thread/start`, `thread/resume`, `turn/start`, `turn/interrupt`. Events
+  come as notifications: `turn/started`, `item/started`, `item/completed`,
+  `item/agentMessage/delta`, `turn/diff/updated` (the turn's diff), `thread/tokenUsage/updated`,
+  `turn/completed`, `error`.
+- **Approvals:** requests from Codex: `item/fileChange/requestApproval` and
+  `item/commandExecution/requestApproval` (answer `{"decision": "accept"}` or `"decline"`), and
+  `mcpServer/elicitation/request` for MCP tools (answer `{"action": "accept", "content": {}}` or
+  `"decline"`).
+- **Stop:** `turn/interrupt` with the thread and turn id. The turn completes with status
+  `interrupted`.
+- **Model changes stick:** a `model` given on `turn/start` stays for later turns, including after
+  resume.
+- **Errors:** an unknown model gives an `error` notification (`modelNotFound`) and the turn
+  completes with status `failed`.
+- **Models:** `model/list` returns the models with the effort levels each supports.
+- **Usage:** `account/rateLimits/read` and `account/rateLimits/updated` give percent used and reset
+  time. `thread/tokenUsage/updated` gives tokens. There is no cost (subscription).
+
+### Both
+
+1. **Role brief:** Claude takes `--append-system-prompt`; Codex takes `developerInstructions` on
+   `thread/start`. Both followed it.
+2. **zultree tools:** both connect to an MCP server over HTTP with a bearer token header (Claude:
+   `--mcp-config` with `type: "http"` and `headers`; Codex: `config.mcp_servers.<name>` with `url`
+   and `http_headers`). Both use streamable HTTP: `initialize`, `notifications/initialized`, a `GET`
+   for server events (`405` is fine), `tools/list`, `tools/call`. Claude also sends
+   `server/discover` first. A plain JSON reply to each `POST` is enough.
+3. **No approval for zultree tools:** Claude with `--allowedTools mcp__zultree`; Codex with
+   `default_tools_approval_mode = "approve"`.
+4. **Memory in slots:** in a worktree slot Claude uses the main repo's memory folder, so memory is
+   shared. `.claude/settings.local.json` is a separate file in each slot.
+5. **Trust:** neither agent asked to trust a new slot folder.
+6. **Resume across slots:** works for both. A Claude session from slot 1 resumed in slot 2, and a
+   Codex thread resumed with a new `cwd`.
+7. **Both load the user's own MCP servers** as well as zultree's. One that fails to start (for
+   example, needs a new login) is reported and the agent carries on.
 
 ---
 
