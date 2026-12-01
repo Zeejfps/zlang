@@ -407,14 +407,9 @@ connection changes. Test 5 never runs by default.
 Each step is one piece of work. It is checked, then committed when the owner says so, before the
 next one starts.
 
-### M0: Find out how the agents behave
+### M0: Find out how the agents behave (done)
 
-1. Record real sessions of Claude and Codex on Windows: a plain reply, tool calls, an approval asked
-   and answered, a stopped turn, a resumed session, an error, an MCP tool call. Save them in
-   `zultree/fixtures/`.
-2. Answer the questions in section 10 and write the answers into this plan.
-
-**Done when:** the recordings are saved and section 10 has answers.
+Done 2026-12-01. What was found is in section 10; the recorded sessions are in `zultree/fixtures/`.
 
 ### M1: JSON
 
