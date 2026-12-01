@@ -1,7 +1,7 @@
 use std::{Build, Fs, Mem, build}
 
-// A data_gen case (../run_cases.sh says what the cases prove): its components, engine/data and
-// the generator.
+// The data_gen case that must check clean (../run_cases.sh says what the cases prove): its
+// components, engine/data and the generator.
 #build::sources{ dir = "../../../data_gen" }
 fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     let exe = build::exe{ &b, name = "case", root = "." }

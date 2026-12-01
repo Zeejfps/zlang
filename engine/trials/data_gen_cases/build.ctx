@@ -1,0 +1,23 @@
+use std::{Build, Fs, Mem, build}
+
+// The data_gen cases the generator must refuse (run_cases.sh says what they prove): an
+// executable per directory, each its components, engine/data and the generator. The generator
+// runs for every one, so `ctxc check` of this directory reports each case's error, and fails.
+// `good` is a program of its own, which must check clean.
+const CASES: [7][]u8 = [
+    "hand_codec_without_write", "leftover_read", "migration_of_unknown_kind", "no_schema",
+    "row_for_without_default", "two_of_one_kind", "unmappable_type",
+]
+
+#build::sources{ dir = "../../data_gen" }
+fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
+    let mut ok = true
+    for name in CASES {
+        let exe = build::exe{ &b, name, root = name }
+        build::add_sources{ &b, exe, dir = "../../data" }
+        build::add_sources{ &b, exe, dir = "../../base" }
+        build::add_sources{ &b, exe, dir = "../../world" }
+        if not data_gen::generate{ &b, &fs, &mem, exe } { ok = false }
+    }
+    return if ok { 0 } else { 1 }
+}

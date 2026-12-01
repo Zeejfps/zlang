@@ -11,4 +11,4 @@
 //# $ ctxc run
 //# exit: 2
 //# stderr:
-//| usage: ctxc run [--json] PATH [-- ARGS...] | ctxc exe [--json] PATH -o OUT
+//| usage: ctxc run [--json] [--exe NAME] PATH [-- ARGS...] | ctxc exe [--json] [--exe NAME] PATH -o OUT

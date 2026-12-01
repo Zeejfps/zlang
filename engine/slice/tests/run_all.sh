@@ -95,8 +95,8 @@ else
     failed=1
 fi
 
-# The generator refuses bad declarations (engine/trials/data_gen_cases: each bad case's ctxc check
-# fails with its own expected error). Control: the cases' good one checks clean.
+# The generator refuses bad declarations (engine/trials/data_gen_cases: one ctxc check of its
+# build program reports each bad case's own expected error). Control: the good case checks clean.
 if bash engine/trials/data_gen_cases/run_cases.sh "$logs" > "$logs/data_gen_cases.log" 2>&1; then
     echo "PASS generator refusals ($(tail -1 "$logs/data_gen_cases.log"); control: the good case checks clean)"
 else

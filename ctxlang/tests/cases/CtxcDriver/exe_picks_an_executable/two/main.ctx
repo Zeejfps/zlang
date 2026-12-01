@@ -1,0 +1,6 @@
+use std::{Io, Test, io, utf8}
+
+fn main { mut io: Io } { io::println{ &io, s = utf8::from_literal{ "two" } } }
+
+#test
+fn two_fails { mut t: Test } { @expect(&t, 1 + 1 == 3) }

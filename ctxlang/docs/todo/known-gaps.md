@@ -15,3 +15,6 @@
   pages for that reason. Telling fields apart would need summaries by field path. The extra
   body check adds front-end work; a safety-only replay could replace it if profiling justifies
   it.
+- `test::dir` is the test file's directory, so a helper that loads content shared by tests in
+  two directories can't find it alone, and each test passes the path in (engine/slice
+  FRICTION.md, entry 300). A `test::program_dir`, the program's directory, would serve it.

@@ -137,12 +137,16 @@ namespace drive {
         let mut heap = arena::new{ buf = pages }
         // `--json`, anywhere before a `--`: the diagnostics as JSON (spec §21).
         let json = has_flag{ args = args[1..], flag = "--json" }
-        let given = without_flag{ &heap, args, flag = "--json" }
+        // `--exe NAME`, likewise: the executable to build and run, or write, of those the build
+        // program describes, and only it is built; without it, every one is built, and the
+        // first is run or written.
+        let picked = exe_flag{ &io, &heap, args = without_flag{ &heap, args, flag = "--json" } } ifnull { return 2 }
+        let given = picked.args
         let ok = if run { given.len == 2 or (given.len >= 3 and slice::eq_bytes{ a = given[2], b = "--" }) } else {
             given.len == 4 and slice::eq_bytes{ a = given[2], b = "-o" }
         }
         if not ok {
-            io::eprintln{ &io, s = utf8::from_literal{ "usage: ctxc run [--json] PATH [-- ARGS...] | ctxc exe [--json] PATH -o OUT" } }
+            io::eprintln{ &io, s = utf8::from_literal{ "usage: ctxc run [--json] [--exe NAME] PATH [-- ARGS...] | ctxc exe [--json] [--exe NAME] PATH -o OUT" } }
             return 2
         }
         let path = trim_slash{ path = given[1] }
@@ -151,11 +155,12 @@ namespace drive {
         let mut why = Why::failed
         let code = describe{ &io, &fs, &mem, &proc, &threads, &heap, d, path, &targets, &why }
         if code != 0 { return code }
+        let ts = chosen{ &io, &heap, path, targets, name = picked.name } ifnull { return 1 }
 
         let mut first = ""
         let mut i: usize = 0
-        while i < targets.len {
-            let t = list::items{ list = targets }[i]
+        while i < ts.len {
+            let t = ts[i]
             let files = program_files{ &io, &fs, &heap, d, path, t } ifnull { return 1 }
             let no = denied{ &io, &fs, &heap, d, dir = path, t, files } ifnull { return 1 }
             let mut flags = list::new([]u8){ realloc = arena::alloc, &heap }
@@ -665,12 +670,16 @@ namespace drive {
     // the names of the tests to run, and after a `--` the tests' own arguments
     // (std/test.ctx). `--json` is one of the runner's options, and the driver's too: the
     // build's diagnostics and the tests' results are both JSON then, and it may come before
-    // PATH, as for `run`. It is built as NAME.test, beside the program's own build, which it
-    // leaves alone. The exit code is the runner's.
+    // PATH, as for `run`. Each executable is built as NAME.test, beside the program's own build,
+    // which it leaves alone. `--exe NAME`, before any `--`, tests that executable alone;
+    // without it every executable the build program describes is tested, each built first,
+    // then each run in turn, so none goes untested without a word. With more than one, a line
+    // before each runner's output says which it is, `test: NAME`, or with --json a record,
+    // `{"type":"executable","name":NAME}`. The exit code is the first runner's that isn't 0.
     fn test { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, args: Args } -> i32 {
         let first: usize = if args.len >= 2 and slice::eq_bytes{ a = args[1], b = "--json" } { 2 } else { 1 }
         if args.len <= first {
-            io::eprintln{ &io, s = utf8::from_literal{ "usage: ctxc test [--json] PATH [--list] [-v] [--json] [--no-skips] [--jobs N] [--timeout SECONDS] [FILTER...] [-- ARG...]" } }
+            io::eprintln{ &io, s = utf8::from_literal{ "usage: ctxc test [--json] PATH [--exe NAME] [--list] [-v] [--json] [--no-skips] [--jobs N] [--timeout SECONDS] [FILTER...] [-- ARG...]" } }
             return 2
         }
         let path = trim_slash{ path = args[first] }
@@ -679,7 +688,8 @@ namespace drive {
             return 1
         }
         let mut heap = arena::new{ buf = pages }
-        let json = first == 2 or has_flag{ args = args[first + 1..], flag = "--json" }
+        let picked = exe_flag{ &io, &heap, args = args[first + 1..] } ifnull { return 2 }
+        let json = first == 2 or has_flag{ args = picked.args, flag = "--json" }
         let d = setup{ &io, &fs, &proc, &heap, path, builds = true, json } ifnull { return 1 }
         let mut targets = list::new(Target){ realloc = arena::alloc, &heap }
         let mut why = Why::failed
@@ -689,21 +699,39 @@ namespace drive {
             cannot{ &io, path, what = utf8::from_literal{ "no executable to test in" } }
             return 1
         }
-        let t = list::items{ list = targets }[0]
-        let files = program_files{ &io, &fs, &heap, d, path, t } ifnull { return 1 }
-        let no = denied{ &io, &fs, &heap, d, dir = path, t, files } ifnull { return 1 }
-        let mut flags = list::new([]u8){ realloc = arena::alloc, &heap }
-        add_all{ xs = &flags, ys = list::items{ list = t.paths } }
-        add_all{ xs = &flags, ys = list::items{ list = t.libs } }
-        let origin = origin_of{ &fs, &heap, path, t }
-        let root = place{ &heap, dir = path, rel = t.root }
-        let exe = compile{ &io, &fs, &mem, &proc, &threads, &heap, d, dir = d.work, name = cat{ &heap, a = t.name, b = ".test" }, files, gens = list::items{ list = t.gens }, denied = no, deny = t.deny, root, level = t.level, trace = traces{ level = t.level, trace = t.trace, testing = true }, flags = list::items{ list = flags }, out = "", testing = true, origin, &why } ifnull { return 1 }
+        let ts = chosen{ &io, &heap, path, targets, name = picked.name } ifnull { return 1 }
+        let exes = try! alloc::make([]u8, Heap){ realloc = arena::alloc, &heap, count = ts.len }
+        for t at k in ts {
+            let files = program_files{ &io, &fs, &heap, d, path, t } ifnull { return 1 }
+            let no = denied{ &io, &fs, &heap, d, dir = path, t, files } ifnull { return 1 }
+            let mut flags = list::new([]u8){ realloc = arena::alloc, &heap }
+            add_all{ xs = &flags, ys = list::items{ list = t.paths } }
+            add_all{ xs = &flags, ys = list::items{ list = t.libs } }
+            let origin = origin_of{ &fs, &heap, path, t }
+            let root = place{ &heap, dir = path, rel = t.root }
+            exes[k] = compile{ &io, &fs, &mem, &proc, &threads, &heap, d, dir = d.work, name = cat{ &heap, a = t.name, b = ".test" }, files, gens = list::items{ list = t.gens }, denied = no, deny = t.deny, root, level = t.level, trace = traces{ level = t.level, trace = t.trace, testing = true }, flags = list::items{ list = flags }, out = "", testing = true, origin, &why } ifnull { return 1 }
+        }
         if d.json { report::summary{ &io, &heap, errors = 0, dropped = false, waiting = 0 } }
-        let mut argv = list::new([]u8){ realloc = arena::alloc, &heap }
-        try! list::push{ list = &argv, item = exe }
-        if first == 2 { try! list::push{ list = &argv, item = "--json" } }
-        add_all{ xs = &argv, ys = args[first + 1..] }
-        return started{ &io, r = proc::run{ &proc, argv = list::items{ list = argv }, env = slice::empty([]u8){} }, what = exe }
+        let mut result: i32 = 0
+        for exe at k in exes {
+            if exes.len > 1 {
+                let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+                if json {
+                    try! utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"executable\",\"name\":{}}}\n", utf8::write_json{ s = ts[k].name, _ }) }
+                } else {
+                    try! utf8::push_fmt{ &b, text = @fmt("test: {}\n", ts[k].name) }
+                }
+                io::print{ &io, s = utf8::view{ b } }
+                io::flush{ &io }        // before the runner writes to the same output
+            }
+            let mut argv = list::new([]u8){ realloc = arena::alloc, &heap }
+            try! list::push{ list = &argv, item = exe }
+            if first == 2 { try! list::push{ list = &argv, item = "--json" } }
+            add_all{ xs = &argv, ys = picked.args }
+            let r = started{ &io, r = proc::run{ &proc, argv = list::items{ list = argv }, env = slice::empty([]u8){} }, what = exe }
+            if result == 0 { result = r }
+        }
+        return result
     }
 
     // `ctxc graph DIR GEN LIST`: runs the build program of directory DIR as `run` does, generated
@@ -1461,6 +1489,52 @@ namespace drive {
             if rest or not slice::eq_bytes{ a, b = flag } { try! list::push{ list = &out, item = a } }
         }
         return list::items{ list = out }
+    }
+
+    // `--exe NAME` among a command's args, before any `--`: the executable to take, by its name
+    // (spec §19, rule 10). The name, empty without one, and the args without the flag.
+    struct Chosen { name: []u8, args: [][]u8 }
+
+    // Null after saying how to write it, for a `--exe` with no name after it.
+    fn exe_flag { mut io: Io, mut heap: Heap, args: [][]u8 } -> ?Chosen {
+        let mut out = list::new([]u8){ realloc = arena::alloc, &heap }
+        let mut name: []u8 = ""
+        let mut rest = false
+        let mut i: usize = 0
+        while i < args.len {
+            let a = args[i]
+            if slice::eq_bytes{ a, b = "--" } { rest = true }
+            if not rest and slice::eq_bytes{ a, b = "--exe" } {
+                if i + 1 >= args.len or slice::eq_bytes{ a = args[i + 1], b = "--" } {
+                    io::eprintln{ &io, s = utf8::from_literal{ "ctxc: `--exe` takes the name of an executable the build program describes: `--exe NAME`" } }
+                    return null
+                }
+                name = args[i + 1]
+                i = i + 2
+                continue
+            }
+            try! list::push{ list = &out, item = a }
+            i = i + 1
+        }
+        return Chosen{ name, args = list::items{ list = out } }
+    }
+
+    // The executables a command takes: the one named, or every one without a name. Null after
+    // saying, for a name the build program doesn't describe, the names it does.
+    fn chosen { mut io: Io, mut heap: Heap, path: []u8, targets: list::List(Target, Heap), name: []u8 } -> ?[]Target {
+        let ts = list::items{ list = targets }
+        if name.len == 0 { return ts }
+        for t at i in ts {
+            if slice::eq_bytes{ a = t.name, b = name } { return ts[i..i + 1] }
+        }
+        let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+        try! utf8::push_fmt{ &b, text = @fmt("has no executable named `{}`: it has ", name) }
+        for t at i in ts {
+            let sep: []u8 = if i == 0 { "" } else if i + 1 == ts.len { " and " } else { ", " }
+            try! utf8::push_fmt{ &b, text = @fmt("{}`{}`", sep, t.name) }
+        }
+        cannot{ &io, path, what = utf8::view{ b } }
+        return null
     }
 
     // ---- generated files

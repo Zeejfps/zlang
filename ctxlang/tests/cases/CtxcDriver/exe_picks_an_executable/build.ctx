@@ -1,0 +1,7 @@
+use std::{Build, build}
+
+// Two executables, each with a main and a test: `two`'s test fails.
+fn build { mut b: Build } {
+    _ = build::exe{ &b, name = "one", root = "one" }
+    _ = build::exe{ &b, name = "two", root = "two" }
+}
