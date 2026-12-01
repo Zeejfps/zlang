@@ -39,7 +39,7 @@ fn show { mut io: Io, found: build::Declarations } {
         if d.ty.len > 0 { io::print_fmt{ &io, text = @fmt(" : {}", d.ty) } }
         if d.value.len > 0 { io::print_fmt{ &io, text = @fmt(" = {}", d.value) } }
         if d.result.len > 0 { io::print_fmt{ &io, text = @fmt(" -> {}", d.result) } }
-        io::print_fmt{ &io, text = @fmt(" @ {}:{}:{}\n", d.file, d.line, d.col) }
+        io::print_fmt{ &io, text = @fmt(" @ {}:{}:{} ({})\n", d.file, d.line, d.col, d.source) }
         show_attrs{ &io, attrs = d.attrs, indent = "  " }
         show_fields{ &io, fields = d.fields, indent = "  " }
         k = 0

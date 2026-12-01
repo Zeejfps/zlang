@@ -6,30 +6,17 @@ engine/data_gen writes the slice's components from `#data::component` declaratio
 to the generator. The larger generator work (types resolved, std's declarations, errors a
 generator reports) is [metaprogramming.md](metaprogramming.md).
 
-*Done when:* items 2 to 4 hold, each with its spec text and suite case, and engine/data_gen and
-the slice use them: data_gen's messages point at the field or attribute, its generated text is the
-same from any working directory, the READMEs and run_all.sh find the generated file with
-`ctxc gen`, and the data_gen_cases trials are one build program with an executable per case.
+*Done when:* items 3 and 4 hold, each with its spec text and suite case, and engine and the slice
+use them: the READMEs and run_all.sh find the generated file with `ctxc gen`, and the
+data_gen_cases trials are one build program with an executable per case.
 
 ## Items, and how each is built
 
 Built in this order, each its own commit, with the suite's affected groups run (CtxcDriver,
-BuildPrograms) and the slice's generator trials after 2 and 4. Item 1, positions on fields, variants and attributes,
-is done.
+BuildPrograms) and the slice's generator trials after 4. Done: 1, positions on fields, variants,
+attributes and attribute fields; 2, `Decl.source`, a file's path as build.ctx names it, which
+data_gen's comments use.
 
-- **2. A declaration's file by its path from build.ctx.** (S#293.) `Decl.file` is the path from
-  the directory ctxc runs in, so text a generator writes with it (the slice's comments name each
-  component's `file:line`) differs with that directory, and the generated unit compiles again.
-  - *std/build/declarations.ctx:* `Decl.source`, the file's path as build.ctx names it (spec §19,
-    rule 8): the directory as `add_sources` was given it, `../data`, then the file's path below
-    it, `../data/record.ctx`; the root's files as `root` was given. The walk keeps, for each
-    directory it adds, the text it was given beside the place it found, so each path it finds
-    has both. `file` stays the path from the working directory, which errors use.
-  - *Spec* §19, rule 14.
-  - *Suite:* a case whose build program adds `../lib` and prints `source` and `file` for its
-    declarations.
-  - *engine/data_gen/text.ctx:* the comments write `source`, so `ctxc exe engine/slice` from the
-    root and from `engine/` generate the same text.
 - **3. `ctxc gen`, a fixed way to find a generated file.** (S#294.) A generated file is under
   `build/run/<program>-<hash of its absolute path>/gen/<exe>/`, which no document can give; today
   `ctxc where engine/slice game::State` is the way, which needs a name the file declares.

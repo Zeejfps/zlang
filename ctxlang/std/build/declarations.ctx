@@ -47,6 +47,10 @@ namespace std {
             value: []u8,                // a const's value
             result: []u8,               // a fn's `-> R`; empty without one
             file: []u8,                 // its file, by its path from the working directory
+            source: []u8,               // its file, by its path as build.ctx names it: the directory
+                                        // as `exe` or `add_sources` was given it, then the file's
+                                        // path below it (`../data/record.ctx`), the same from any
+                                        // working directory
             line: u32,                  // where its keyword is
             col: u32,
             // In a module's api.ctx (spec §10, Modules): the contract, which a fn or an opaque type
@@ -90,8 +94,8 @@ namespace std {
             check{ &b, exe }
             if b.known.full { rt::fail{ msg = "build: too many directories for build::declarations to remember" } }
             let mut w = reflect::Walk{
-                realloc, heap = &heap, text = "", lines = slice::empty(u32){}, toks = slice::empty(tok::Token){}, file = "",
-                paths = list::new([]u8){ realloc, &heap }, keys = list::new([]u8){ realloc, &heap },
+                realloc, heap = &heap, text = "", lines = slice::empty(u32){}, toks = slice::empty(tok::Token){}, file = "", source = "",
+                paths = list::new([]u8){ realloc, &heap }, sources = list::new([]u8){ realloc, &heap }, keys = list::new([]u8){ realloc, &heap },
                 decls = list::new(Decl){ realloc, &heap }, diags = list::new(Diagnostic){ realloc, &heap },
             }
             // Paths are relative to build.ctx's directory, which the driver names; or else the
@@ -111,7 +115,8 @@ namespace std {
                 let mut end = tab
                 while known[end] != '\n' { end = end + 1 }
                 if utf8::parse_u64{ s = utf8::String{ bytes = known[i..tab] } } == @as(u64, exe.id) {
-                    try reflect::add_files{ &fs, &w, dir = try reflect::place{ &w, dir, rel = known[tab + 1..end] }, deep = not root }
+                    let rel = known[tab + 1..end]
+                    try reflect::add_files{ &fs, &w, dir = try reflect::place{ &w, dir, rel }, rel = try reflect::normalize{ &w, path = rel }, deep = not root }
                     root = false
                 }
                 i = end + 1
@@ -142,6 +147,7 @@ namespace std {
                 w.lines = source::line_starts{ text, heap = &scratch }
                 w.toks = lexed.tokens
                 w.file = paths[i]
+                w.source = list::items{ list = w.sources }[i]
                 try reflect::walk{ &w, xs = tree.decls, path = "" }
                 let ds = diag::items{ diags }
                 let mut k: usize = 0
@@ -160,11 +166,11 @@ namespace std {
             // What `declarations` gathers, in memory from realloc: the files, by their paths and by
             // keys the same for every path to a file, as the driver keeps them (ctxc/drive.ctx,
             // `Found`); and the declarations and errors of the file whose text, line starts and tokens
-            // it is reading.
+            // it is reading. Each file's source path (Decl.source) is beside its path.
             struct Walk(S) {
                 realloc: alloc::Fn(S), heap: *mut S,
-                text: []u8, lines: []u32, toks: []tok::Token, file: []u8,
-                paths: list::List([]u8, S), keys: list::List([]u8, S),
+                text: []u8, lines: []u32, toks: []tok::Token, file: []u8, source: []u8,
+                paths: list::List([]u8, S), sources: list::List([]u8, S), keys: list::List([]u8, S),
                 decls: list::List(Decl, S), diags: list::List(Diagnostic, S),
             }
 
@@ -173,13 +179,14 @@ namespace std {
             // Adds the .ctx files in dir, but none named build.ctx, and if deep those in its
             // subdirectories, at any depth; each file once. A file's path is dir and its name, as
             // the driver's (`add_tree`) is, so it names the file as the driver's errors do: only a
-            // directory's path is normalized, by `place`.
-            fn add_files(S) { mut fs: Fs, mut w: Walk(S), dir: []u8, deep: bool } -> ! {
+            // directory's path is normalized, by `place`. rel is dir as build.ctx names it, which a
+            // file's source path starts with.
+            fn add_files(S) { mut fs: Fs, mut w: Walk(S), dir: []u8, rel: []u8, deep: bool } -> ! {
                 let full = try fs::make_absolute{ &fs, w.heap, w.realloc, path = dir }
-                try add_tree{ &fs, &w, dir, key = try fold{ &w, s = try normalize{ &w, path = full } }, deep }
+                try add_tree{ &fs, &w, dir, rel, key = try fold{ &w, s = try normalize{ &w, path = full } }, deep }
             }
 
-            fn add_tree(S) { mut fs: Fs, mut w: Walk(S), dir: []u8, key: []u8, deep: bool } -> ! {
+            fn add_tree(S) { mut fs: Fs, mut w: Walk(S), dir: []u8, rel: []u8, key: []u8, deep: bool } -> ! {
                 let names = try fs::list{ &fs, w.heap, w.realloc, path = dir }
                 let mut below = list::new([]u8){ w.realloc, w.heap }
                 let mut i: usize = 0
@@ -188,7 +195,7 @@ namespace std {
                     let p = try join{ &w, a = dir, b = n }
                     if ends_with{ s = n, suffix = ".ctx" } {
                         if not slice::eq_bytes{ a = n, b = "build.ctx" } {
-                            try add_found{ &w, path = p, key = try join{ &w, a = key, b = try fold{ &w, s = n } } }
+                            try add_found{ &w, path = p, source = try below{ &w, a = rel, b = n }, key = try join{ &w, a = key, b = try fold{ &w, s = n } } }
                         }
                     } else if deep and is_dir{ &fs, path = p } {
                         try list::push{ list = &below, item = n }
@@ -198,12 +205,12 @@ namespace std {
                 let subs = list::items{ list = below }
                 i = 0
                 while i < subs.len {
-                    try add_tree{ &fs, &w, dir = try join{ &w, a = dir, b = subs[i] }, key = try join{ &w, a = key, b = try fold{ &w, s = subs[i] } }, deep }
+                    try add_tree{ &fs, &w, dir = try join{ &w, a = dir, b = subs[i] }, rel = try below{ &w, a = rel, b = subs[i] }, key = try join{ &w, a = key, b = try fold{ &w, s = subs[i] } }, deep }
                     i = i + 1
                 }
             }
 
-            fn add_found(S) { mut w: Walk(S), path: []u8, key: []u8 } -> ! {
+            fn add_found(S) { mut w: Walk(S), path: []u8, source: []u8, key: []u8 } -> ! {
                 let keys = list::items{ list = w.keys }
                 let mut i: usize = 0
                 while i < keys.len {
@@ -211,6 +218,7 @@ namespace std {
                     i = i + 1
                 }
                 try list::push{ list = &w.paths, item = path }
+                try list::push{ list = &w.sources, item = source }
                 try list::push{ list = &w.keys, item = key }
             }
 
@@ -288,6 +296,12 @@ namespace std {
                 return list::items{ list = out }
             }
 
+            // b below directory a, as build.ctx names it: b alone below `.`.
+            fn below(S) { mut w: Walk(S), a: []u8, b: []u8 } -> ![]u8 {
+                if slice::eq_bytes{ a, b = "." } { return b }
+                return try join{ &w, a, b }
+            }
+
             // s in lower case on Windows, whose file names ignore case; s elsewhere.
             fn fold(S) { mut w: Walk(S), s: []u8 } -> ![]u8 {
                 if os::OS != Os::windows { return s }
@@ -331,7 +345,7 @@ namespace std {
                 let mut d = Decl{
                     kind = Kind::structure, name = "", path, generics = slice::empty([]u8){}, attrs = try attrs{ &w, xs = x.attrs },
                     fields = slice::empty(Field){}, variants = slice::empty(Variant){}, ty = "", value = "", result = "",
-                    file = w.file, line = at.line, col = at.col, api = parser::is_api{ path = w.file },
+                    file = w.file, source = w.source, line = at.line, col = at.col, api = parser::is_api{ path = w.file },
                 }
                 match x.k {
                     opaque{ name, tparams } => {

@@ -58,10 +58,11 @@ namespace data_gen {
         return utf8::view{ b = out }.bytes
     }
 
-    // A declaration's place, `FILE:LINE`, for comments.
+    // A declaration's place, `FILE:LINE`, for comments: FILE as build.ctx names it, so the text is
+    // the same from any working directory.
     fn name_place { heap: *mut Heap, d: build::Decl } -> []u8 {
         let mut out = utf8::builder{ realloc = arena::alloc, heap }
-        try! utf8::push_fmt{ b = &out, text = @fmt("{}:{}", d.file, d.line) }
+        try! utf8::push_fmt{ b = &out, text = @fmt("{}:{}", d.source, d.line) }
         return utf8::view{ b = out }.bytes
     }
 
