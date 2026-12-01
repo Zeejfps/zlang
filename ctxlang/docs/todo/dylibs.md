@@ -121,3 +121,79 @@ fn count { text: []u8 } -> u32 { ... }
   for the slots within it, and frees its slots at unload (rule 11).
 - Plugins (plugins.md) share this linker work but not rules 7 to 9: a plugin uses its host's
   runtime and capabilities, and exports to ctxlang, not to C.
+
+## Open: the escape-check change rule 4 needs
+
+Rule 4, and plugins.md's rule 10, need function values to carry what they are derived from. Three
+prototypes of that change were measured on 2026-12-01; none is built, and which way to go is
+still to be decided. The patches were left in a session's scratch directory and are not kept:
+these numbers are the record.
+
+**As rule 4 words it, alone.** An unbound `fn`, an `extern fn` and a capability with fields hold
+what they are derived from (`holds_ptr` in ctxc/check.ctx says they hold nothing today), and a
+call through a function value is derived from what the value holds (spec §14, Escape check,
+rule 2, unchanged). It costs about 1% of check time and gives 51 new error sites over ctxlang's
+suite, std/tests, ctxc, engine/slice, kotor, serve, every engine/trials program and the examples.
+Almost all are false: the escape check tracks a struct whole (internals.md, Borrow inference;
+spec §14, rule 2's summaries), so reading `list.realloc` from a `List` that holds `heap = &a`
+gives a value derived from the local `a`, and every allocation through it, and every error
+payload above it, is derived from `a`. In engine/slice, 39 of its 42 are `try` in `*_test.ctx`
+over a local arena.
+
+**(b) A call through an unbound value doesn't return what the value holds.** Only a bound
+(`&fn`) value's captures flow into its call's result. Zero new errors anywhere, the suite
+passing, and rule 4's store check still catches a capability made from a found address and kept
+past its `Library`. But a call's result is then never tied to the library or the plugin: a
+pointer a C function returns into its library's data isn't, and neither are plugins.md's rule 10
+results (`describe_hud`'s literals). Getting those back means marking `dylib::Library` and
+`plugin::Plugin(T)` as types that hold loaded code, whose derived function values pass them on to
+their calls' results. That special kind of type was not wanted.
+
+**(c) Track origins per field path.** A field read gives an origin of its own (field i at path
+p, interned); structs carry what each field path holds up to a depth cap; summaries map a
+parameter's path to what the argument holds there; written contracts, keeps and `into` stay
+whole-field. Tracking every field and tracking only the paths that lead to a function value (any
+other field read gives its whole struct, as today) find the same errors, at very different cost:
+
+| check time, best of 7 warm | ctxc wall | ctxc borrow inference | slice wall | slice inference | ctxc arena |
+|---|---|---|---|---|---|
+| HEAD                       | 1176 ms | 607 ms  | 1073 ms | 172 ms | 815 MB  |
+| rule 4 alone               | 1188    | 620     | 1067    | 179    | 816     |
+| every field, depth 3       | 1678    | 1050    | 1274    | 294    | 1040    |
+| fn paths, depth 2          | 1347    | 757     | 1162    | 227    | 895     |
+| fn paths, depth 3          | 1362    | 769     | 1186    | 240    | 900     |
+| fn paths, depth 4          | 1366    | 776     | 1223    | 261    | 900     |
+
+The cost of every field is mostly the origin sets' size (one `c` becomes dozens of `c.field`)
+in sets that are unsorted arrays searched linearly; summaries are as many (2753 for ctxc, 3902
+for the slice). Fn paths cost about 16% of ctxc's own check and 11 to 14% of the slice's; closer
+to HEAD needs another set representation (sorted, or small inline sets), a change to the whole
+borrow inference.
+
+New error sites, fn paths: 35 at depth 2, 25 at depth 3, 10 at depth 4. No error HEAD reports
+went missing. What depth 4 leaves:
+
+1. **Real, in any version (7):** a function that calls its `realloc` parameter returns what it
+   gives, so its written contract says `from realloc`: png/api.ctx:21, 22, 41;
+   kotor/lib/video/api.ctx:68, 94, 133; the fn type in kotor/lib/render/contract.ctx:12.
+2. **Deeper than the cap:** `world.now.<table>.<map>.hash` is depth 4
+   (engine/slice/game/save_test.ctx:11), and any fixed cap is passed by a deeper World later.
+   Depth 3 to 4 cost almost nothing, so no cap along fn paths, cut only where a type recurs,
+   is the next thing to measure.
+3. **The rule's wording (3 sites):** a store into memory a function value returned counts as a
+   store into where the value points (engine/slice/terrain/terrain_test.ctx:583,
+   kotor/lib/save/module.ctx:31, the suite's TaskLanguage/errors/39). Proposed: memory a
+   function value returns is not where the value points, for keeps.
+4. **A shape not followed (1):** a value from `try f{} ifnull { return }` counts whole
+   (engine/slice/terrain/terrain_test.ctx:474).
+
+Production would also need paths through a pointer (`p.realloc` for `p: *List`), path-precise
+`into`, the `if`, `match` and optional forms on the body side, and spec §14's text.
+
+**Not unloading at all** needs no checker change: `dylib` has no `close` (a library loaded once
+is the program's, which rule 4 already calls the common case), and `plugin::reload` loads the new
+library and keeps the old one loaded. Nothing found or kept can dangle, so rule 4 and plugins.md's
+rule 10 aren't needed for safety. But a function value kept past a reload then runs the old code
+without a word, the silent wrong answer plugins.md set out to catch while compiling, and each
+reload keeps a library's memory until the process ends (development only: release links the
+plugin, plugins.md rule 5).
