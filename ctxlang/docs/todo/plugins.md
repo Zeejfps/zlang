@@ -86,15 +86,26 @@ struct Logic {
 fn entry {} -> Logic { return Logic{ step = step_logic, react = react_to_physics, describe_hud } }
 
 // host
-fn run { mut io: Io, mut plugins: Plugins, mut world: World } -> ! {
+fn run { mut io: Io, mut proc: Proc, mut plugins: Plugins, mut world: World } -> ! {
     let mut logic = try plugin::load(Logic){ &plugins, name = "logic" }    // a plugin::Plugin(Logic)
     loop {
-        plugin::call(Logic){ &logic }.step{ &world, input = read_input{} } iferr err{ error } {
+        let input = read_input{}
+        plugin::call(Logic){ &logic }.step{ &world, input } iferr err{ error } {
             try report{ &io, error }        // here, where the handle lives: its payload may be the plugin's (rule 10)
             return
         }
-        if changed { try plugin::reload{ &plugins, &logic } }    // the old code goes on if this fails
+        // When to reload is the host's to say: here a key (F6) the player presses after an edit.
+        if input.reload { try rebuild{ &io, &proc, &plugins, &logic } }
     }
+}
+
+// Builds the plugin anew (rule 13) and reloads it. A build that fails, or a reload that fails,
+// leaves the old code running.
+fn rebuild { mut io: Io, mut proc: Proc, mut plugins: Plugins, mut logic: plugin::Plugin(Logic) } -> ! {
+    let argv = plugin::rebuild_command{ plugins, name = "logic" }          // rule 14
+    let code = try proc::run{ &proc, argv, env = proc::environment{ &proc } }
+    if code != 0 { return }                 // ctxc printed the errors
+    plugin::reload{ &plugins, &logic } iferr err{ error } { try report{ &io, error } }    // stale, missing, not loading
 }
 ```
 
@@ -137,7 +148,9 @@ fn run { mut io: Io, mut plugins: Plugins, mut world: World } -> ! {
     is an error at the store, and so is using it after `plugin::reload` or `plugin::unload`, which
     end the loan (spec §15, Tasks, rule 7). This is the crash hot reload is known for, a pointer
     into the old library, caught while compiling. engine/PLAN.md's "rebuild anything that held the
-    old module's fn values (codecs)" is then what the compiler requires.
+    old module's fn values (codecs)" is then what the compiler requires. It rests on dylibs.md's
+    change to the escape check (its rule 4): today a function value that binds nothing holds no
+    pointer, so it is derived from nothing, and a `Logic` stored in the World would pass.
 
     What a call through them returns is derived from the handle too, besides what its `from`
     says, when its type holds a pointer: the slice's `describe_hud` returns `""` and

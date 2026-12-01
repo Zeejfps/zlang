@@ -4,10 +4,15 @@ Two directions over the same files: a ctxlang program that loads a C library whi
 ctxlang library built as a `.dll`, `.so` or `.dylib` that C (or any language with a C FFI) loads.
 Plugins, ctxlang loaded by ctxlang, are [plugins.md](plugins.md), and use the loader below.
 
-*Done when:* the bindings that call `LoadLibrary` or `dlopen` themselves (ui/sdl/sdl.ctx and
-host.ctx, kotor/lib/platform/sdl.ctx, kotor/lib/render_gl/gl.ctx, examples/glfw/src/glfw.ctx,
-engine/trials/stream_demo/bench.ctx) use std's `dylib` instead; and a C program loads a ctxlang
-library built by `build::library`, calls its exported fns, and links nothing else of ctxlang's.
+*Done when:* engine/trials/stream_demo/bench.ctx, the one binding that finds symbols itself
+(`GetModuleHandleW` and `GetProcAddress` on kernelbase), uses std's `dylib` instead; a std test
+opens a system library (kernel32.dll, libc.so.6, libSystem.B.dylib), finds a function and calls
+it, and gets `dylib::not_found` and `dylib::load_failed` where it should; storing a capability
+made from a found address past its `Library` is a compile error (rule 4); and a C program loads a
+ctxlang library built by `build::library`, calls its exported fns, and links nothing else of
+ctxlang's. The GL bindings (ui/sdl, kotor/lib/platform/sdl.ctx and render_gl, examples/glfw) keep
+`SDL_GL_GetProcAddress` and `glfwGetProcAddress`: a GL function past 1.1 comes from the context's
+loader, not from the library's symbols (on Windows, opengl32.dll exports GL 1.1 alone).
 
 ## Loading a C library
 
@@ -25,10 +30,11 @@ namespace vk {
 
 1. **`Libraries`** is a capability without fields that `main` receives (spec §15, rule 3): loading
    code into the process is an effect, as reading a file is. It is std's, beside `Fs` and `Proc`.
-2. **`dylib::open{ &libs, name }`** loads a library by its platform name (`vulkan-1.dll`,
-   `libvulkan.so.1`), or by a bare name that std completes for the platform (`vulkan-1` is
-   `vulkan-1.dll` on Windows, `libvulkan-1.so` on Linux, `libvulkan-1.dylib` on macOS), and
-   gives a `dylib::Library`. **`dylib::open_path{ &libs, path }`** loads one file. Both fail with
+2. **`dylib::open{ &libs, name }`** loads a library by its file name as the platform has it
+   (`vulkan-1.dll`, `libvulkan.so.1`, `libvulkan.1.dylib`), which the binding picks for the
+   platform it runs on, and gives a `dylib::Library`. std completes no bare name: on Linux a
+   library is installed under its versioned name (`libvulkan.so.1`), and the unversioned
+   `libvulkan.so` that a completion would give is there only with the development package. **`dylib::open_path{ &libs, path }`** loads one file. Both fail with
    `dylib::not_found{ name }` or `dylib::load_failed{ name, reason }`, `reason` being the
    platform's text (`dlerror`, `FormatMessage`).
 3. **`dylib::find{ &libs, lib, name }`** gives the symbol's address as a `?*u8`. Turning it into a
@@ -39,6 +45,17 @@ namespace vk {
    check): `dylib::close{ &libs, lib }` ends it, and a capability made from a found address can't
    outlive the `Library` it came from. A library a program keeps for its whole run is simply never
    closed.
+
+   This needs a change to the escape check (spec §14, Escape check, rule 2): today only a value
+   whose type holds a pointer carries what it is derived from, and a function value that binds
+   nothing (`fn{ ... }`) or a C function pointer (`extern fn{ ... }`) holds none (ctxc's
+   `holds_ptr`), so the capability `@cast` makes from a found address is derived from nothing and
+   may be stored anywhere. So both carry it: a named function, as `realloc = heap::alloc`, is
+   derived from nothing, as a string literal is, and a function value made by `@cast` from a
+   value derived from `L`, or read from one, is derived from `L`. Plugins' rule 10 rests on the
+   same change (plugins.md). It may surface escape errors in code that passes function values
+   through read-only fields and keeps them: measure that on ctxlang's tests, std's and the slice
+   first, and fix what it finds as part of the change.
 5. **`ctxc interp`** loads nothing (spec §18, rule 11): `open` fails with `dylib::load_failed`,
    and `reason` says the interpreter loads no library.
 
@@ -61,9 +78,17 @@ fn count { text: []u8 } -> u32 { ... }
    `build::library` that says so.
 7. **Each export is a whole program's entry.** C may call one before any other and from any thread
    (as `#c_export{ any_thread = true }`, which a library's export is whether written or not). So
-   the library starts its runtime itself, once, on the first call of any export (or from the
-   platform's load hook, `DllMain` or a constructor), as std's start does for `main`: the records
-   for function values, the platform, and each calling thread's stack limit at its first call. A
+   the library starts its runtime itself, as std's start does for `main`: the records for
+   function values and the platform, once, on the first call of any export, behind a one-time
+   guard (`InitOnceExecuteOnce`, `pthread_once`), so that two threads calling first start it
+   once. Not from the platform's load hook: `DllMain` runs under the loader lock, where loading a
+   library or waiting on a thread may deadlock. A thread that calls an export gets the runtime's
+   state for the call, on the export's frame, until it returns, as a callback that C calls on a
+   thread without one does today (ctxrt.h, `ctx_thread_enter`): nothing of a thread's outlives
+   its call, so the library keeps no per-thread state to clean up at thread exit or unload
+   (rule 11). The stack limit is the calling thread's, read at entry
+   (`GetCurrentThreadStackLimits`, `pthread_getattr_np`, `pthread_get_stackaddr_np` and
+   `pthread_get_stacksize_np`), so the stack check is on, where a callback's is off today. A
    library is threaded (spec §15, Entry point, rule 8).
 8. **Capabilities.** An export receives the capabilities without fields it declares, as a callback
    does (spec §18, Callbacks, rule 4); there is no caller holding them, so the library's own word
@@ -76,7 +101,9 @@ fn count { text: []u8 } -> u32 { ... }
     `ptr` and `len`. So the C side isn't written by hand, which spec §18, rule 8 otherwise leaves
     to C (a wrong declaration is undefined behaviour).
 11. **Unloading.** A library that C unloads must have no thread inside it, as for any C library.
-    Its records and stack-limit slots go with it; nothing of it outlives the unload.
+    Its records go with it, and it frees its thread-local slots (`TlsFree`; `pthread_key_delete`
+    where a platform's runtime keeps a key): nothing of it outlives the unload, and no callback
+    of it is left for a thread's exit to call into freed code.
 
 ## How it is built
 
@@ -86,5 +113,11 @@ fn count { text: []u8 } -> u32 { ... }
 - A library is linked `-shared` (`-dynamiclib` on macOS) with `-fPIC`, its runtime included,
   exporting its `#c_export` symbols only (`-fvisibility=hidden` with the exports marked visible, a
   `.def` on Windows).
+- **Thread-local slots on Windows.** ctxthread.c takes three `TlsAlloc` slots and reads them
+  through the TEB, which holds only the first 64, and traps on a slot past them. In an executable
+  it allocates first, so that holds; in a library loaded into a C host, the host and its other
+  DLLs may have taken the 64 already, and each ctxlang library takes three more. So a library's
+  runtime reads a slot past 63 through `TlsGetValue` instead of trapping, the TEB read staying
+  for the slots within it, and frees its slots at unload (rule 11).
 - Plugins (plugins.md) share this linker work but not rules 7 to 9: a plugin uses its host's
   runtime and capabilities, and exports to ctxlang, not to C.
