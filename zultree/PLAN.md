@@ -1,8 +1,12 @@
 # zultree
 
 zultree runs Claude Code and Codex agents for you. A server on your machine starts the agents,
-keeps their history, and gives each one its own copy of the repo. A desktop app connects to the
+keeps their history, and gives them copies of the repo to work in. A desktop app connects to the
 server, locally or from another machine, and shows everything the agents do.
+
+zultree gives you building blocks, not a workflow. It doesn't decide who works on what, when work
+is finished, or how it reaches your main branch. You decide that, by how you use the blocks and
+what you tell the agents.
 
 It is also a test bed. Building it should improve ctxlang's std (JSON, WebSocket, processes), the
 `ui/` framework, and the language itself. Problems found along the way get fixed where they belong,
@@ -17,35 +21,54 @@ not worked around in zultree.
 | **Server** | `zultree-server`. Runs on the machine that has the repos. Starts agents and stores everything. |
 | **Client** | Any program that connects to a server. First the desktop app `zultree`; later an Android app. |
 | **Project** | A git repo on the server's machine. |
-| **Thread** | One conversation with one agent (Claude or Codex) inside a project. |
-| **Turn** | One message from you and everything the agent does in reply. |
+| **Thread** | A conversation inside a project, with one or more agents, working in one worktree. |
+| **Agent** | One Claude or Codex taking part in a thread, with its own model, effort and permission mode. |
+| **Turn** | One message to an agent and everything that agent does in reply. |
 | **Slot** | A git worktree in the project's pool. Every thread works in a slot, never in the project folder. |
-| **Event** | One thing that happened in a thread: text from the agent, a command it ran, an approval it asked for. |
+| **Todo list** | A project's checklist, in groups, that you and agents can both read and change. |
+| **Role** | A saved brief for an agent: how to do a kind of job. Written by agents, reusable. |
+| **zultree tools** | Tools the server offers to agents (through MCP) so they can use zultree themselves. |
+| **Event** | One thing that happened in a thread: text from an agent, a command it ran, an approval it asked for. |
 | **Log** | The list of a thread's events, in order, each with a number (1, 2, 3...). |
 
 ---
 
-## 2. What it does
+## 2. The building blocks
 
-**In:**
+1. **Threads.** A thread has one or more agents and works in one slot. You can add an agent to a
+   thread at any time, send a message to any agent in it, and change an agent's model or switch it
+   between Claude and Codex.
+2. **Todo lists.** Each project can have todo lists: items in groups, each item open, done or
+   dropped, with optional notes and links to the threads working on it. You and agents can both
+   edit them.
+3. **zultree tools.** Agents can read and edit todo lists, start threads, send messages to other
+   threads, wait for them, and read their transcripts. "Do items 3 and 4 and have Codex review
+   it" is something you say to an agent, and it uses these tools to do it.
+4. **Roles.** When you add an agent you can pick a saved role or describe one in a sentence. A new
+   role starts with the agent researching the job and saving a brief, which it then works from.
+   Roles are optional.
+5. **Worktrees.** Every thread gets a worktree from the project's pool, so new threads start at
+   once. What happens in git after that is up to you and the agents. zultree never commits, merges
+   or pushes.
 
-1. Projects, each with many threads.
-2. Each thread uses Claude or Codex, with its own model, effort level and permission mode.
-3. A live transcript: the agent's text, its reasoning summaries, and every tool call with its input
-   and result.
-4. Approvals: allow or deny what the agent wants to do.
-5. Stop a running turn. Pick a thread up again after the server restarts.
-6. A pool of worktrees, so a new thread starts at once in its own copy of the repo.
-7. A diff view: all of a thread's changes, or one turn's changes. Revert to an earlier turn.
-8. Desktop notifications when a thread finishes or needs an approval.
+**Also in:**
+
+- A live transcript: each agent's text, reasoning summaries, and every tool call with its input and
+  result, labelled with the agent that did it.
+- Approvals: allow or deny what an agent wants to do.
+- Stop a running turn. Pick a thread up again after the server restarts.
+- A diff view: all of a thread's changes, or one turn's changes. Revert to an earlier turn.
+- Desktop notifications when a turn finishes or an agent needs an approval.
 
 **Out:**
 
-- Committing, pushing or opening pull requests. You do that yourself.
+- Rules or pipelines that move work between agents on their own.
+- Built-in roles.
+- Buttons for committing, merging, pushing or opening pull requests.
 - A built-in terminal.
 - A file browser or editor.
 - More than one user. There is one owner, with several devices.
-- Running slash commands like `/compact` inside the agent.
+- Running slash commands like `/compact` inside an agent.
 - SQLite or any other database.
 
 ---
@@ -85,48 +108,98 @@ Everything is built on `main`. Nothing is committed until the owner says so.
 - The server runs the real `claude` and `codex` programs and talks to them through their standard
   input and output, in JSON.
   - Claude: `claude -p --input-format stream-json --output-format stream-json --verbose
-    --permission-prompt-tool stdio`, plus `--resume`, `--model` and the permission mode.
+    --permission-prompt-tool stdio`, plus `--resume`, `--model`, the permission mode, the role's
+    brief and the zultree tools.
   - Codex: `codex app-server`.
 - They use your own logins, so your subscriptions pay for them.
 - They use your normal setup: `CLAUDE.md`, `AGENTS.md`, settings, hooks, MCP servers, Codex's
-  `config.toml`. zultree only sets the folder, model, effort, permission mode and resume id.
+  `config.toml`. zultree only sets the folder, model, effort, permission mode, resume id, role
+  brief, and its own tools.
 - Each project can add environment variables and point to a different `claude` or `codex`.
-- One agent process per thread. It starts when you send a message and stays while you work. After
-  10 minutes with nothing to do it is closed; the next message starts it again and resumes the
-  session.
+- One process per agent in a thread. It starts when the agent gets a message and stays while
+  there is work. After 10 minutes with nothing to do it is closed; the next message starts it again
+  and resumes the session.
 - **Stop:** ask the agent to stop. If the turn has not ended after 5 seconds, kill the agent and
   everything it started, and mark the turn as interrupted.
 
-### 4.2 Events
+### 4.2 Several agents in a thread
+
+- All agents in a thread share its slot.
+- Each message you send goes to one agent. The composer remembers the last one you picked.
+- When an agent gets a message after other agents have worked, zultree adds what happened since its
+  last turn: the other agents' messages and short summaries of their tool calls, up to a size limit.
+  Anything left out can be read with the "read thread" tool.
+- Switching an agent's model, or between Claude and Codex, works the same way: the new session
+  gets the thread so far, up to the size limit.
+
+### 4.3 Roles
+
+- A role has a name, a brief (how to do the job, what to check, which tools to use), and a
+  suggested agent, model and mode.
+- **Adding an agent:** pick a saved role, describe a new one in a sentence, or add a plain agent
+  with no role.
+- **A new role:** the agent's first task is to research the job (what a good approach is, what tools
+  exist, what the repo already has) and save a brief with the `role_save` tool. It then works from
+  that brief.
+- Agents can update a role with `role_save` later. Every version is kept; any old version can be
+  restored.
+- Roles are stored per project in the server's data folder. A role can be copied to another
+  project.
+- zultree has no built-in roles.
+
+### 4.4 Todo lists
+
+- A project has any number of todo lists. A list has groups; a group has items.
+- An item has text, a state (open, done, dropped), optional notes, and links to threads.
+- Changes are made one item at a time, so you and an agent editing at once don't overwrite each
+  other. Every change shows up live in every client.
+- Stored in the server's data folder.
+
+### 4.5 zultree tools
+
+- The server offers these tools to agents over MCP, on HTTP:
+  - **Todo lists:** list, read, add item, edit item, set state, add group.
+  - **Threads:** start a thread (with agent, role, first message, and either a new slot or the
+    caller's slot), send a message, wait for a turn to end, read a transcript, list threads.
+  - **Roles:** list, read, save.
+- Agents inside zultree get the tools automatically, with a token for their thread.
+- A thread started by an agent is linked to the thread that started it.
+- Any paired device token also works, so your normal Claude Code session outside zultree can use the
+  tools too.
+
+### 4.6 Events
 
 - The server turns everything Claude and Codex say into one shared set of events, so clients
-  don't need to know which agent they are looking at:
-  - **Thread:** turn started, turn ended (with usage and cost), error, status changed.
+  don't need to know which agent they are looking at. Every event names the agent it came from.
+  - **Thread:** turn started, turn ended (with usage and cost), error, status changed, agent
+    added, agent changed.
   - **Content:** your message, agent text (streamed in pieces, then whole), reasoning summary.
   - **Tools:** tool started, tool output (streamed), tool ended. The kinds are command, file edit,
-    file read, search, web, MCP, sub-agent, other. A file edit carries its diff; a command carries
-    its exit code.
+    file read, search, web, MCP, sub-agent, zultree tool, other. A file edit carries its diff; a
+    command carries its exit code.
   - **Approvals:** approval asked, approval answered.
-  - **Plan:** the agent's to-do list changed.
+  - **Plan:** an agent's to-do list changed.
 - Anything that doesn't fit becomes an "other" event with the original JSON, so nothing is lost.
 - When a streamed item finishes, its final event holds the whole text. Loading old history can
   skip the pieces.
 
-### 4.3 Storage
+### 4.7 Storage
 
-- Each thread has a folder in the server's data folder (`%LOCALAPPDATA%\zultree\` or
-  `~/.local/share/zultree/`, or set by a flag):
+- The server's data folder is `%LOCALAPPDATA%\zultree\` or `~/.local/share/zultree/`, or set by a
+  flag.
+- Each thread has a folder:
   - `events.jsonl`: the log, one event per line. This is the only source of truth.
   - `raw.jsonl`: every line Claude or Codex sent, exactly as sent. Used to fix bugs and rebuild a
     log. Clients never see it.
-  - `meta`: title, status, agent and so on. It can always be rebuilt from the log.
-- The project list lives in `state.json`, replaced whole on each change (write a new file, then
-  rename it).
+  - `meta`: title, status, agents and so on. It can always be rebuilt from the log.
+- Each project has a folder for its todo lists and roles.
+- The project list lives in `state.json`.
+- Files that are replaced whole are written to a new file, then renamed.
 - Each event is written to disk before it is sent to anyone.
 - On start, a half-written last line is cut off.
 - Only one server may use a data folder (a lock file).
 
-### 4.4 Worktree pool
+### 4.8 Worktree pool
 
 - Each project has a pool of slots: `<repo>-pool\1`, `\2`, and so on (the folder can be changed).
 - Pool settings: how many free slots to keep ready (at least 1), and the most slots allowed. When
@@ -135,23 +208,22 @@ Everything is built on `main`. Nothing is committed until the owner says so.
   build tools). **A teardown script** runs before a slot is removed. **An optional script** runs
   each time a slot is handed to a thread.
 - **New thread:** take a free slot, create the branch `agent/<thread-name>` from the project's
-  current branch, reset the slot, then run the optional script.
+  current branch (or a branch you pick), reset the slot, then run the optional script.
 - **Reset:** `git reset --hard` and `git clean -fd`. Ignored files, such as build output, are kept,
   so builds stay fast. A slot whose junctions are not ignored by git fails setup.
-- **Archive a thread:** save any unfinished work (changed and new files) to a hidden ref,
+- **Archive a thread:** save any uncommitted work (changed and new files) to a hidden ref,
   `refs/agent-stash/<thread-name>`, then reset the slot and give it back to the pool.
 - **Unarchive:** take a slot (its old one if free), switch to the thread's branch, and put the
   saved work back. A conflict is shown as an error and the hidden ref is kept.
 - **Checkpoints:** at the end of every turn, save the slot's state to
   `refs/agent-ckpt/<thread-name>/<turn>`, with the list of files the turn touched.
 - **Revert to turn N:** save the current state to a hidden ref first, then restore checkpoint N.
-- zultree never commits, merges or pushes. Removing a slot never uses `--force`; if git refuses,
-  zultree says why and asks before throwing changes away. Deleting a branch uses `git branch -d`,
-  never `-D`.
+- Removing a slot never uses `--force`; if git refuses, zultree says why and asks before throwing
+  changes away. Deleting a branch uses `git branch -d`, never `-D`.
 
-### 4.5 Approvals
+### 4.9 Approvals
 
-Every thread has a mode, and the mode can change between turns:
+Every agent has a mode, and the mode can change between turns:
 
 | Mode | What asks | Claude | Codex |
 |---|---|---|---|
@@ -160,14 +232,14 @@ Every thread has a mode, and the mode can change between turns:
 | **Full** | nothing | `bypassPermissions` | `never` + `danger-full-access` |
 | **Plan** | read only, writes a plan | `plan` | `read-only` |
 
-- Answers: **allow once**, **allow for this thread** (same tool and command start, or same path
+- Answers: **allow once**, **allow for this agent** (same tool and command start, or same path
   pattern), **deny** (with an optional message). The server answers repeat requests itself.
 - An approval waits until someone answers. Any connected client can answer; the first answer counts
   and the others are told it was already answered.
-- If the server restarts while an approval waits, the approval is cancelled and the thread is
-  marked interrupted. Continuing it resumes the session and the agent asks again.
+- If the server restarts while an approval waits, the approval is cancelled and the turn is marked
+  interrupted. Continuing resumes the session and the agent asks again.
 
-### 4.6 Inside the server
+### 4.10 Inside the server
 
 - One task per running agent reads its output, turns it into events, writes them to the log, and
   wakes anyone waiting.
@@ -191,7 +263,7 @@ Every thread has a mode, and the mode can change between turns:
 - By default the server only listens on this machine (loopback) or on a Tailscale address.
   Listening anywhere else needs `--insecure-bind`.
 - For now, remote access goes through a tunnel (Tailscale, WireGuard or `ssh -L`). Encryption
-  inside zultree (TLS) is milestone M7.
+  inside zultree (TLS) is milestone M8.
 
 ### 5.2 Pairing a device
 
@@ -210,10 +282,10 @@ Every thread has a mode, and the mode can change between turns:
   then keeps sending new ones.
 - To read older history: `history{thread, before_turn, count}`, which sends whole turns, with
   finished items only (no streamed pieces).
-- On connect, the client gets the thread list with title, status, last activity and any waiting
-  approval.
-- Messages that change things (new thread, send message, answer approval, stop, archive, revert,
-  change mode) get a reply saying whether they worked.
+- On connect, the client gets the thread list with title, status, agents, last activity and any
+  waiting approval, and the project's todo lists.
+- Messages that change things (new thread, add agent, send message, answer approval, stop, archive,
+  revert, change mode, edit todo item) get a reply saying whether they worked.
 - Images go as binary WebSocket messages.
 - Unknown fields are ignored. Unknown event kinds are kept as "unknown", not treated as errors.
 
@@ -224,42 +296,50 @@ Every thread has a mode, and the mode can change between turns:
 ### 6.1 Layout
 
 - A desktop app, designed for a mouse and keyboard: hover, tooltips, context menus, shortcuts.
-- **Left:** servers, then their projects, then their threads. Several servers can be connected at
-  once.
+- **Left:** servers, then their projects, then their threads. Threads started by an agent appear
+  under the thread that started them. Several servers can be connected at once.
 - **Middle:** the thread's transcript, with the composer at the bottom.
-- **Right:** the diff view, which can be hidden.
-- Only this wide layout is built. The Android app is a separate app with its own design, built in
-  M8. Both share `proto/` and `core/`.
+- **Right:** panels that can be shown or hidden: the diff view and the project's todo lists.
+- The Android app is a separate app with its own design, built in M9. Both share `proto/` and
+  `core/`.
 
 ### 6.2 Transcript
 
+- Each agent's messages are labelled and coloured by agent.
 - Markdown display for agent text, with coloured code blocks.
 - Tool calls shown as collapsible blocks: title, status, input, output.
-- Approval cards with allow once, allow for this thread, and deny.
+- Approval cards with allow once, allow for this agent, and deny.
 - Text can be selected and copied anywhere in the transcript.
-- Stays pinned to the bottom while the agent writes; stays put if you have scrolled up.
+- Stays pinned to the bottom while agents write; stays put if you have scrolled up.
 - Loads the last few turns first, older turns as you scroll up.
 - "Turn 7 changed 4 files" links to that turn's diff.
 
 ### 6.3 Composer
 
 - Multi-line. Enter sends, Shift+Enter starts a new line.
-- Sending while a turn is running queues the message for the next turn.
+- A picker for which agent gets the message, and a button to add an agent.
+- Sending while that agent's turn is running queues the message for its next turn.
 - Paste or drop images.
 - `@` completes file paths from the thread's slot.
-- Controls above it for model, effort and mode. Changes apply from the next turn.
+- Controls for the picked agent's model, effort and mode. Changes apply from its next turn.
 - Up recalls earlier prompts in this thread.
 - Unsent drafts are kept per thread, even after restarting the app. This is the only thing the app
   stores on disk.
 
-### 6.4 Diff view
+### 6.4 Todo lists
+
+- Groups and items, with checkboxes. Add, edit, reorder, and drag items between groups.
+- Each item shows the threads linked to it; clicking one opens it.
+- Changes made by agents appear live, marked with the agent that made them.
+
+### 6.5 Diff view
 
 - Pick "all changes" or one turn.
 - Lines coloured as added, removed or unchanged, with code colouring.
 - Handles very long diffs without slowing down.
 - "Revert to this turn" button.
 
-### 6.5 Inside the app
+### 6.6 Inside the app
 
 - `core/` keeps the client's copy of each server's data. It has no UI code.
 - For each server, one task reads from the connection and one sends.
@@ -268,7 +348,7 @@ Every thread has a mode, and the mode can change between turns:
 - Only the window's thread changes the client's data.
 - The window only redraws when something changed.
 
-### 6.6 What `ui/` gains
+### 6.7 What `ui/` gains
 
 - Each new piece is a stage in `ui/PLAN.md` with its own tests, and its line in the non-goals table
   is updated.
@@ -302,8 +382,8 @@ Every thread has a mode, and the mode can change between turns:
 2. **fakeagent.** A program that acts as Claude or Codex by replaying a recorded session. The
    server is pointed at it, so full server tests run through real processes with no subscription.
 3. **Connection tests.** A test client with no window connects to a server running fakeagent. It
-   checks pairing, history, reconnecting at every point, two clients answering one approval, and a
-   server restart while connected.
+   checks pairing, history, reconnecting at every point, two clients answering one approval, two
+   writers on one todo list, and a server restart while connected.
 4. **UI tests.** `ui/`'s recorder and golden files, fed with made-up client data.
 5. **Live tests.** One short prompt to the real Claude and Codex. Only run when asked (a flag), for
    example after a CLI update.
@@ -321,7 +401,8 @@ next one starts.
 ### M0: Find out how the agents behave
 
 1. Record real sessions of Claude and Codex on Windows: a plain reply, tool calls, an approval asked
-   and answered, a stopped turn, a resumed session, an error. Save them in `zultree/fixtures/`.
+   and answered, a stopped turn, a resumed session, an error, an MCP tool call. Save them in
+   `zultree/fixtures/`.
 2. Answer the questions in section 10 and write the answers into this plan.
 
 **Done when:** the recordings are saved and section 10 has answers.
@@ -347,7 +428,8 @@ server talk to each other and to `websocat`.
 
 ### M3: First working version, end to end
 
-1. Server: Claude only, a pool of one slot, the log, the sending task, pairing.
+1. Server: Claude only, one agent per thread, a pool of one slot, the log, the sending task,
+   pairing.
 2. fakeagent, with one recorded Claude session.
 3. Desktop: thread list, plain-text transcript, one-line composer, using `ui/`'s existing widgets.
 4. End-to-end test: the desktop's `core/` sends a prompt to a server running fakeagent and gets
@@ -367,7 +449,17 @@ test passes.
 
 **Done when:** each item has fakeagent tests that pass, and both real agents work through it.
 
-### M5: `ui/` pieces
+### M5: Building blocks
+
+1. Several agents in a thread, catching an agent up, switching model or provider.
+2. Todo lists.
+3. The zultree tools over MCP, with thread tokens and device tokens.
+4. Roles: saving, versions, copying, and the research step for a new role.
+
+**Done when:** each item has fakeagent tests that pass, and a real Claude, told to "have Codex
+review this", starts a Codex thread with the tools and reads its result.
+
+### M6: `ui/` pieces
 
 One stage each, in this order:
 
@@ -382,24 +474,25 @@ One stage each, in this order:
 
 **Done when:** each stage's tests pass and the gallery shows it.
 
-### M6: Full desktop app
+### M7: Full desktop app
 
 1. The real transcript (section 6.2).
 2. The composer (section 6.3).
 3. Approval cards.
-4. The diff view (section 6.4).
-5. Several servers at once.
+4. Todo lists (section 6.4).
+5. The diff view (section 6.5).
+6. Several servers at once.
 
 **Done when:** you use it for daily work on zlang.
 
-### M7: Encryption (TLS)
+### M8: Encryption (TLS)
 
 1. net.md steps 9 to 11: OpenSSL on Windows, Linux and macOS.
 2. zultree over `wss://`, with the server's certificate pinned by each device when it pairs.
 
 **Done when:** a device connects without a tunnel, and a wrong certificate is refused.
 
-### M8: Android app
+### M9: Android app
 
 1. ctxlang builds for Android (NDK).
 2. std's system layer for Android.
@@ -416,15 +509,19 @@ One stage each, in this order:
 1. The exact JSON Claude sends and expects, including approvals (`can_use_tool`) and stopping a
    turn.
 2. The exact JSON Codex's `app-server` sends and expects, including approvals and `turn/interrupt`.
-3. In a slot (`G:\Dev\zlang-pool\3`), does Claude use the main project's memory and
+3. How each agent is given extra instructions (a role's brief): Claude's `--append-system-prompt`,
+   and Codex's equivalent.
+4. How each agent is given an extra MCP server with a token (Claude's `--mcp-config`, Codex's
+   config override), and which MCP transport over HTTP both support.
+5. In a slot (`G:\Dev\zlang-pool\3`), does Claude use the main project's memory and
    `settings.local.json`, or a separate set per slot? If separate, what is the supported way to
    point it at the main project?
-4. Does Codex ask to trust each new slot folder? How is a slot trusted once, when it is made?
-5. Does `claude --resume` work when the thread moves to a different slot? If not, unarchive uses
-   the thread's old slot when free, and otherwise starts a new session with a summary of the
-   thread, marked as such in the transcript.
-6. Where do the lists of models come from (Claude's names; Codex's `model/list`)?
-7. Do the agents report usage, cost and rate limits per turn, and in what form?
+6. Does Codex ask to trust each new slot folder? How is a slot trusted once, when it is made?
+7. Does `claude --resume` work when the thread moves to a different slot? If not, unarchive uses
+   the thread's old slot when free, and otherwise starts a new session with the thread so far, as
+   in section 4.2.
+8. Where do the lists of models come from (Claude's names; Codex's `model/list`)?
+9. Do the agents report usage, cost and rate limits per turn, and in what form?
 
 ---
 
@@ -435,3 +532,4 @@ One stage each, in this order:
 - Stopping the server stops running turns and marks them interrupted.
 - The server writes its own log file in the data folder.
 - Claude and Codex are found on `PATH` unless a project says otherwise.
+- The size limit for catching an agent up is 16,000 tokens, set per project.
