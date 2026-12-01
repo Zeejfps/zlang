@@ -13,7 +13,8 @@ on its loader.
 *Done when:* a test host loads a plugin, calls it, has its source edited, rebuilds and reloads it
 while running, and calls the new code with its state intact; a stale plugin, a changed host and a
 plugin that fails to compile each give an error that names the cause and the old code goes on
-running; and keeping a function value of the plugin's past a reload is a compile error.
+running; a plugin edit that declares an error of its own reloads; and keeping a function value of
+the plugin's past a reload is a compile error.
 
 The slice's game logic moves into a plugin as a task of its own, after this one.
 
@@ -44,7 +45,10 @@ fn build { mut b: Build } {
 2. **A plugin calls the host's code directly.** Every function the host has is exported to its
    plugins; a plugin compiles only its own files, and instances of generic functions it uses that
    the host doesn't. So a reload compiles little C. A function of the host's files that the host
-   never calls, and the plugin does, is compiled into the plugin.
+   never calls, and the plugin does, is compiled into the plugin. The other way is closed: the
+   host's files don't name the plugin's declarations, its types, errors, consts or functions, and
+   reach its code only through its entry (rule 8). The error says so: ``rules::step is the plugin
+   `logic`'s, which a reload replaces: reach it through the plugin's entry``.
 3. **There is one runtime and one std: the host's.** The plugin's code uses the host's capability
    statics (std's heap, standard output's buffer, `task::Cancel`), its stack limit, its records
    for function values, its panic fn and its table of files for call paths, which the plugin's
@@ -66,9 +70,10 @@ fn build { mut b: Build } {
 
 ```ctx
 // host: the plugin's API, as a struct of ordinary fn values
+type LogicError = error(world::full, input::unknown_action)
 struct Logic {
-    step: fn{ mut world: World, input: Input } -> !,
-    react: fn{ mut world: World } -> !,
+    step: fn{ mut world: World, input: Input } -> LogicError!,
+    react: fn{ mut world: World } -> LogicError!,
 }
 
 // plugin: its one entry
@@ -85,13 +90,21 @@ fn run { mut plugins: Plugins, mut world: World } -> ! {
 }
 ```
 
-7. **What crosses is ctxlang's, not C's.** The entry gives a struct of function values, so `!`
-   results, slices, optionals, unions and errors cross as they do between any two functions of a
-   program: both sides are one program, compiled by one ctxc. `#c_export`'s limits (C types only)
-   don't apply.
+7. **What crosses is ctxlang's, not C's.** The entry gives a struct of function values, so
+   results with declared sets, slices, optionals, unions and errors cross as they do between any
+   two functions of a program: both sides are one program, compiled by one ctxc. `#c_export`'s
+   limits (C types only) don't apply.
 8. **Checked while compiling.** A plugin has exactly one `#plugin_entry` fn, with no fields and no
    generic parameters, and the `T` of a host's `plugin::load(T)` for that plugin must be its
-   result type.
+   result type. Every error type that crosses, in the entry's result and in every type rule 9's
+   fingerprint walks, is a declared set (spec §8, Errors, rule 14): no `error`, and no `!T` that
+   declares none. Any error is a union of every error of the program, numbered in the order they
+   are declared and sized for the largest payload (spec §8, Errors, rule 13), so a plugin that
+   declares an error changes it; a declared set of the host's holds only the host's errors
+   (rule 2), whose order and payloads a plugin edit can't change. The error is at the type:
+   ``a plugin's `!` may be any error of the program, which changes when the plugin declares one:
+   declare its set, as `LogicError!` ``. A World that crosses holds no `!T` or `error` either.
+   A plugin that needs a new error at its boundary is a host that changed (rule 9).
 9. **Checked while loading.** The plugin carries a fingerprint of the host build it was compiled
    against and of the layout of each type that crosses: the entry's result and every type its
    functions take or return, through pointers, slices, optionals and results. A plugin whose
@@ -115,6 +128,17 @@ fn run { mut plugins: Plugins, mut world: World } -> ! {
     old one. Any failure, a missing file, a stale fingerprint or the library not loading, returns
     its error and leaves the old plugin loaded and the handle as it was.
 
+### Why an entry, not calls by name
+
+The plugin's folder could be a module (spec §10) whose `api.ctx` is its contract, called by name
+(`logic::step{ ... }`) through a table a reload swaps. It would save the contract struct and the
+entry, and a linked build would make direct calls. But a plain call would change what it runs at a
+reload, which nothing at the call says, and rules 10 and 11 would lose what they rest on: with no
+handle, a function value taken from `logic::step` borrows nothing, so storing it past a reload
+needs a rule of its own, and "no reload while plugin code runs" can't be checked by loans at all.
+The swap table would be a static of the host's that the language changes behind its back. Making
+calls by name safe means adding a handle, which is the entry again.
+
 ## Rebuilding and reporting
 
 13. `ctxc plugin DIR NAME [--json]` builds one plugin of the program at DIR against the host
@@ -136,22 +160,24 @@ fn run { mut plugins: Plugins, mut world: World } -> ! {
 - **The runtime's state.** `ctxrt` is linked into the executable only; a plugin's C declares its
   functions and globals `extern`, and its file table is registered with the host's at load
   (`ctx_plugin_files`), and removed at unload.
-- **Identity.** Each error, type and union tag that crosses the boundary must have the same
-  number in the executable and in a plugin built later. Check how ctxc numbers them today; if a
-  number depends on what else the program declares, number them by a hash of their full names, as
-  files are for call paths, or count them in the fingerprint (rule 9) so that a shift is refused,
-  never misread.
-- **Check time.** A reload checks the host's files and the plugin's. Measure it on the slice
-  (about 30,000 lines) first. If it keeps a reload over a second, check the plugin against the
-  host's declarations as an `api.ctx` gives them (spec §10, Modules) and keep the host's checked
-  state in the build directory.
-
-## Open questions
-
-- **Calls by name instead of an entry struct.** A plugin's folder could be a module (spec §10)
-  whose `api.ctx` is its contract, and the host could call `logic::step{ ... }` by name, through a
-  table that a reload swaps. Call sites wouldn't change between a plugin and a linked build, but a
-  reload would change what a plain call does, which no code in the host says: the entry struct
-  keeps the swap visible at `plugin::call`. Which?
+- **Identity.** Each error, type, union tag and symbol that crosses the boundary must be the same
+  in the executable and in a plugin built later. Errors are numbered in the order the program
+  declares them (spec §8, Errors, rule 13), which a plugin's own errors would shift in any error;
+  rule 8 keeps any error off the boundary, and a declared set of the host's errors keeps their
+  order whatever the plugin declares. Types and unions that cross are the host's (rule 2), and
+  their layouts are in the fingerprint. C names are not stable today: emit_c's `prepare` gives a
+  second function of one mangled name `_1`, then `_2`, in the order the program lists them, so a
+  plugin's function can move which host function is `_1`. A name that clashes takes a hash of its
+  full name instead of a count, as `mangle` already does for a name it cuts, and the fingerprint
+  (rule 9) covers what is left, so that a shift is refused, never misread.
+- **Check time.** A reload checks the plugin's files against the host's. `ctxc check
+  engine/slice` takes 1.1 s warm (2026-11-30: slice, data and render, about 28,000 lines, with
+  std), before any C is compiled, so a reload doesn't re-check the host. Building the host writes
+  its checked state to the build directory: its declarations, as an `api.ctx` gives them (spec
+  §10, Modules), and each function's inferred error set (spec §8, Errors, rule 5), which a direct
+  call takes from the body and not the signature, with any other fact a caller's check takes from
+  a body. `ctxc plugin` (rule 13) checks the plugin against that state, and refuses with the
+  stale error when the host's files are newer than it. Measure where the 1.1 s goes, std, engine
+  or logic, before building it, so the state saved is the part that costs.
 
 A host may have several plugins: nothing above depends on there being one.
