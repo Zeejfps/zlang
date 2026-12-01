@@ -275,3 +275,19 @@ as the write-ups gave them.
     `@fmt("{}")` doesn't take an enum or a `?Enum` (it wants `{:?}`), though an error's payload
     prints the enum's name by itself. Printing an enum's variant name in both would say it.
     *Hit by 1:* std's json.
+
+61. **A file only build programs have can't add a typed static to a capability every program
+    has.** `build::State` is in every program's std, but `build::Decl` is declared only in a
+    build program's (std/build/, spec §19, rule 16), so the std declarations `declarations`
+    keeps between calls are held as `?*u8` and turned back with `@cast(*reflect::Std, ...)`:
+    an unchecked operation inside std, to say a type the build program does have. A capability
+    that std/build/ could extend with fields of its own, or `State` declared where `Decl` is,
+    would say it. *Hit by 1:* build::declarations (keeping std's declarations).
+
+62. **Keeping memory in a static means keeping its allocator there too, and only the
+    namespace reaches it.** What `declarations` keeps from std must be in memory a static owns:
+    allocated from a local arena, its address can't be stored in the static ("cannot store the
+    address of local"), even through `@cast`, so the arena itself is a static (`Kept.heap`).
+    And a capability's statics are reached only from its own namespace, so `build::reflect`'s
+    helpers can't take part, and the handling stays inline in `build::declarations`.
+    *Hit by 1:* build::declarations.

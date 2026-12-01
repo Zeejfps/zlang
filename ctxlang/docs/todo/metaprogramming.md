@@ -2,7 +2,8 @@
 
 Code generation and build logic written in ctxlang, without macros and without making types
 compile-time values. Generated files, build programs of several files, `deny_unchecked`,
-`build::declarations` and attributes on fields are done (spec §19).
+`build::declarations`, attributes on fields, and std's declarations in `declarations` (what was
+gap 2: `decls[own..]`, of the std the executable is compiled with) are done (spec §19).
 
 *Done when:* `json_gen` (a top-level library, zultree/PLAN.md §7) derives `read_X` and `write_X`
 functions for the structs, unions and enums marked `#json_gen::codec`, over std's `json` reader
@@ -11,7 +12,7 @@ and writer, and zultree's `proto/` is built with them.
 ## What a generator needs
 
 Found while asking whether a build program could derive JSON serialization. For JSON, 1 and 5 are
-the ones that matter; 2, 6 and 7 are small, and 3 only matters for renaming enum values.
+the ones that matter; 6 and 7 are small, and 3 only matters for renaming enum values.
 The generated code calls std's `json` (std/json.ctx): its reader, its writer and `json::Raw`.
 
 - **1. Types are text.** `build::declarations` gives a field's type as a string
@@ -22,10 +23,9 @@ The generated code calls std's `json` (std/json.ctx): its reader, its writer and
   named one with its full path and arguments, a slice (and whether it's `mut`), an array, an
   optional, a pointer, a fn. It keeps the written text beside it, and marks a name that resolves
   to nothing, such as a type a generator writes. (Reflection, below, would give the checker's
-  types instead.)
-- **2. std's types aren't seen.** An alias of `utf8::String` or `list::List` isn't seen
-  through, since `declarations` reads only the executable's files. *Build:* `declarations` reads
-  std's declarations too, for 1 to resolve into.
+  types instead.) What lookup goes through is there now: std's declarations after the
+  executable's (`decls[own..]`), and each file's `use`s and namespaces (`build::Unit`) and every
+  namespace declared (`Declarations.namespaces`), for spec §10's Name lookup, rules 3 to 7.
 - **3. Variants have no attributes.** An enum's or a union's variants can't carry one, so
   a generator has nowhere to put per-variant data, such as a variant's JSON name. *Build:*
   attributes on variants in the parser and the checker, and `attrs` on `build::Variant`.

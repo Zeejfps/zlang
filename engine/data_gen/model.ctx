@@ -58,7 +58,7 @@ namespace data_gen {
 
     fn read { heap: *mut Heap, found: build::Declarations } -> Model {
         let mut m = Model{
-            heap, decls = found.decls, space = "",
+            heap, decls = found.decls[..found.own], space = "",
             comps = list::new(Component){ realloc = arena::alloc, heap },
             enums = list::new(Enum){ realloc = arena::alloc, heap },
             errors = list::new([]u8){ realloc = arena::alloc, heap },

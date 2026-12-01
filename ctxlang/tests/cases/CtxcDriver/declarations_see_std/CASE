@@ -1,0 +1,71 @@
+// build::declarations reads std's declarations too, after the executable's: decls[..own] are
+// the executable's, decls[own..] std's, those of the std the executable is compiled with,
+// whose source paths start with `std/`. std's are parsed once a run, so a second call has
+// them where the first did. Each file's `use`s, with their groups' entries and `as` names,
+// and the namespaces it declares are recorded, as are all the files' namespaces, each once
+// across files (`game`, which both files declare).
+// `ctxc graph` runs the build program without building the executables, whose files needn't
+// compile. ctxc's own directory for it is removed before and after: the runner clears those of
+// `ctxc run` commands only.
+//# remove {work:.}
+//# $ ctxc graph . {dir}/graph-gen {dir}/graph.txt
+//# stdout:
+//| file src/main.ctx
+//| file src/more.ctx
+//| decl game::Pos @ src/main.ctx:6:5
+//| decl game::world::Cell @ src/main.ctx:7:23
+//| decl ::main @ src/main.ctx:10:1
+//| decl game::Name @ src/more.ctx:1:18
+//| unit src/main.ctx (src/main.ctx)
+//|   use 1:1 base "std"
+//|     Io = std::Io as "" @ 1:11
+//|     io::Stream = std::io::Stream as "Out" @ 1:15
+//|   use 2:1 base ""
+//|     std::math = std::math as "libm" @ 2:5
+//|   use 3:1 base ""
+//|     std::utf8 = std::utf8 as "" @ 3:5
+//|   namespace game
+//|   namespace game::world
+//| unit src/more.ctx (src/more.ctx)
+//|   namespace game
+//| std::utf8::String is a struct: true, in std/utf8.ctx
+//| std's declarations: true, all in std/: true, String among them: true
+//| units: true
+//| namespace game
+//| namespace game::world
+//| namespace std::utf8
+//| errors: 0
+//| own is all: false
+//| same own: true
+//| std parsed once: true
+//# remove {work:.}
+// Run by hand, a build program has no CTX_BUILD_STD, the list of std's files the driver
+// gives it: it sees no std, and `own` is all of decls. Its graph goes to standard output.
+//# $ ctxc run build.ctx
+//# stdout escaped:
+//| exe\t0\tt\tsrc
+//| file src/main.ctx
+//| file src/more.ctx
+//| decl game::Pos @ src/main.ctx:6:5
+//| decl game::world::Cell @ src/main.ctx:7:23
+//| decl ::main @ src/main.ctx:10:1
+//| decl game::Name @ src/more.ctx:1:18
+//| unit src/main.ctx (src/main.ctx)
+//|   use 1:1 base "std"
+//|     Io = std::Io as "" @ 1:11
+//|     io::Stream = std::io::Stream as "Out" @ 1:15
+//|   use 2:1 base ""
+//|     std::math = std::math as "libm" @ 2:5
+//|   use 3:1 base ""
+//|     std::utf8 = std::utf8 as "" @ 3:5
+//|   namespace game
+//|   namespace game::world
+//| unit src/more.ctx (src/more.ctx)
+//|   namespace game
+//| std's declarations: false, all in std/: true, String among them: false
+//| units: false
+//| namespace game
+//| namespace game::world
+//| errors: 0
+//| own is all: true
+//| same own: true

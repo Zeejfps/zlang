@@ -216,9 +216,9 @@ namespace std {
         //   gen ID NAME SIZE, then SIZE bytes of text and a line break
 
         // build's state for the whole program (spec §15, rule 13): what the build program has
-        // described, what `declarations` needs to know of it, and the memory `declarations` parses
-        // in, kept for its next call (std/build/declarations.ctx).
-        capability State { static graph: Graph, static known: Known, static scratch: alloc::Bytes }
+        // described, what `declarations` needs to know of it, the memory it parses in, kept for
+        // its next call, and std's declarations, which it parses once (`Kept`).
+        capability State { static graph: Graph, static known: Known, static scratch: alloc::Bytes, static std: Kept }
 
         // How many executables, and once `opened`, the C library's FILE for CTX_BUILD_OUT, or 0 for
         // standard output.
@@ -312,5 +312,12 @@ namespace std {
                 rt::fail_with{ m }
             }
         }
+
+        // std's declarations, once `declarations` has parsed them: the arena they are in, over
+        // memory from mem::reserve, and where in it what was found starts
+        // (std/build/declarations.ctx, `reflect::Std`), null before. A pointer to bytes, since
+        // what it points to is std/build's, which only a build program has, and this state is
+        // every program's.
+        struct Kept { heap: arena::Arena, found: ?*u8 }
     }
 }

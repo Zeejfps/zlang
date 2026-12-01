@@ -9,7 +9,7 @@ fn build { mut b: Build, mut io: Io, mut fs: Fs, mut mem: Mem } {
     let exe = build::exe{ &b, name = "t", root = "src" }
     let found = try! build::declarations{ &b, &fs, &mem, &heap, realloc = arena::alloc, exe }
     show{ &io, found }
-    build::gen_file{ &b, exe, name = "count", text = counted{ &heap, n = found.decls.len } }
+    build::gen_file{ &b, exe, name = "count", text = counted{ &heap, n = found.own } }
 }
 
 const KINDS: [10][]u8 = ["struct", "union", "extern union", "enum", "fn", "extern fn", "const", "type", "capability", "error"]
@@ -21,7 +21,7 @@ fn show { mut io: Io, found: build::Declarations } {
         i = i + 1
     }
     i = 0
-    while i < found.decls.len {
+    while i < found.own {
         let d = found.decls[i]
         io::print_fmt{ &io, text = @fmt("{} ", KINDS[@as(usize, d.kind)]) }
         if d.path.len > 0 { io::print_fmt{ &io, text = @fmt("{}::", d.path) } }

@@ -12,19 +12,32 @@
 //       let pages = mem::reserve{ &mem, size = 1073741824 } ifnull { @panic("out of memory") }
 //       let mut heap = arena::new{ buf = pages }
 //       let found = try! build::declarations{ &b, &fs, &mem, &heap, realloc = arena::alloc, exe }
-//       // found.decls: each struct, union, enum, fn, ... of src's files, with its attributes and
-//       // fields as written; found.diags: their syntax errors
+//       // found.decls[..found.own]: each struct, union, enum, fn, ... of src's files, with its
+//       // attributes and fields as written; found.decls[found.own..]: std's; found.diags: their
+//       // syntax errors; found.units: each file's `use`s and namespaces
 //   }
 //
 // What it gives is declarations as the parser sees them, not as the checker does: nothing is
 // resolved, so a type may name what the build program has yet to generate. Its data is its own,
 // not ctxc's syntax trees, so a generator doesn't depend on ctxc's insides.
+//
+// std's declarations are those of the std exe is compiled with, not the build program's own,
+// which has this directory besides: the driver names its files in a file, one path a line,
+// whose path is CTX_BUILD_STD, escaped as CTX_BUILD_DIR is (ctxc/drive.ctx, `build_program`).
+// They are parsed at the first call, and kept for the rest of the run. A build program run by
+// hand (`ctxc run build.ctx`, spec §19, rule 16) has no CTX_BUILD_STD: it sees no std, and
+// `own` is decls.len.
 
 namespace std {
     namespace build {
-        // What `declarations` finds: each declaration of the files, in the order of the files and
-        // within each, those in namespaces where they are; the files' syntax errors; and the files.
-        struct Declarations { decls: []Decl, diags: []Diagnostic, files: [][]u8 }
+        // What `declarations` finds: each declaration of exe's files, in the order of the files
+        // and within each, those in namespaces where they are, then std's, the same way:
+        // decls[..own] are exe's, which a generator goes through, and decls[own..] std's, there
+        // to look up what a name of exe's names. Then the files' syntax errors; exe's files;
+        // each file read, as a Unit, exe's (units[..files.len], in files' order) then std's; and
+        // every namespace any of them declares, by its path, each once (a namespace spans files:
+        // spec §10, rule 4), in the order they come.
+        struct Declarations { decls: []Decl, own: usize, diags: []Diagnostic, files: [][]u8, units: []Unit, namespaces: [][]u8 }
 
         // What a Decl is declared with: `struct`, `union`, `extern union`, `enum`, `fn`, `extern fn`,
         // `const`, `type`, `capability` or `error` (spec §1), or `type Name` without `= T`, an
@@ -46,11 +59,13 @@ namespace std {
             ty: []u8,                   // a const's type, what a `type` names, or an enum's base type
             value: []u8,                // a const's value
             result: []u8,               // a fn's `-> R`; empty without one
-            file: []u8,                 // its file, by its path from the working directory
+            file: []u8,                 // its file, by its path from the working directory; std's
+                                        // by the path the driver compiles it from
             source: []u8,               // its file, by its path as build.ctx names it: the directory
                                         // as `exe` or `add_sources` was given it, then the file's
                                         // path below it (`../data/record.ctx`), the same from any
-                                        // working directory
+                                        // working directory; std's, `std/` and its path below
+                                        // std's directory (`std/utf8.ctx`, `std/os/windows/fs.ctx`)
             line: u32,                  // where its keyword is
             col: u32,
             // In a module's api.ctx (spec §10, Modules): the contract, which a fn or an opaque type
@@ -83,21 +98,36 @@ namespace std {
         // A syntax error in one of the files: `declarations` still gives what parsed around it.
         struct Diagnostic { file: []u8, line: u32, col: u32, message: []u8 }
 
+        // A file `declarations` read, by `file` and `source` as its Decls name it, with what a
+        // name in it is looked up through besides its namespaces' declarations (spec §10, Name
+        // lookup, rule 3): its `use`s, in order, and the namespaces it declares, by their paths
+        // (`game`, `game::world`), each once, in the order they open, nested ones too. One that
+        // didn't parse is left out.
+        struct Unit { file: []u8, source: []u8, uses: []Use, namespaces: [][]u8 }
+
+        // A `use` (spec §10, `use`): a group's `base`, the path before `::{`, with each of its
+        // entries, or, for one that isn't a group, an empty base and the one entry. `line` and
+        // `col` are where `use` is.
+        struct Use { base: []u8, entries: []UseEntry, line: u32, col: u32 }
+
+        // An entry of a `use`: its path below the base as written (`io::Stream`), its `full`
+        // path from the top level, which is what it names (`std::io::Stream`), and the name `as`
+        // gives it, empty without one: the name it gives its file is `alias`, or else the last
+        // name of `path`. `line` and `col` are where its path is.
+        struct UseEntry { path: []u8, full: []u8, alias: []u8, line: u32, col: u32 }
+
         // The declarations of exe's files as they are now: those of its root and of the directories
         // `add_sources` gave it before this call, found as the driver finds them (spec §19, rule 5),
-        // but never its generated files. The result is in memory from `realloc`, and holds the
-        // files' text. Parsing takes memory of its own, from mem::reserve, which it keeps for the
-        // next call: how much the parser needs varies too much with the code to take it from
-        // realloc. Fails with fs's errors for a directory or file it can't read, or
-        // alloc::out_of_memory.
+        // but never its generated files; then std's, those of the files CTX_BUILD_STD lists. The
+        // result is in memory from `realloc`, and holds the files' text, but for std's part, which
+        // is parsed at the first call into memory of its own, from mem::reserve, and is the same
+        // at every call after. Parsing takes memory of its own too, which it keeps for the next
+        // call: how much the parser needs varies too much with the code to take it from realloc.
+        // Fails with fs's errors for a directory or file it can't read, or alloc::out_of_memory.
         fn declarations(S) { mut b: Build, mut fs: Fs, mut mem: Mem, mut heap: S, realloc: alloc::Fn(S), exe: Exe } -> !Declarations {
             check{ &b, exe }
             if b.known.full { rt::fail{ msg = "build: too many directories for build::declarations to remember" } }
-            let mut w = reflect::Walk{
-                realloc, heap = &heap, text = "", lines = slice::empty(u32){}, toks = slice::empty(tok::Token){}, file = "", source = "",
-                paths = list::new([]u8){ realloc, &heap }, sources = list::new([]u8){ realloc, &heap }, keys = list::new([]u8){ realloc, &heap },
-                decls = list::new(Decl){ realloc, &heap }, diags = list::new(Diagnostic){ realloc, &heap },
-            }
+            let mut w = reflect::start{ realloc, heap = &heap }
             // Paths are relative to build.ctx's directory, which the driver names; or else the
             // working directory, where it is when a person runs the build program. The driver
             // writes it as ASCII (ctxc/drive.ctx, `escaped`), since C's getenv gives the ANSI code
@@ -122,56 +152,187 @@ namespace std {
                 i = end + 1
             }
             let paths = list::items{ list = w.paths }
-            let texts = try alloc::make([]u8, S){ realloc, &heap, count = paths.len }
-            let mut largest: usize = 0
-            i = 0
-            while i < paths.len {
-                texts[i] = try fs::read_all{ &fs, &heap, realloc, path = paths[i] }
-                if texts[i].len > largest { largest = texts[i].len }
-                i = i + 1
+            let texts = try reflect::read_texts{ &fs, &w, paths }
+
+            // std's files, at the first call that has them: their list, and their text, in
+            // memory of their own, which a call that failed starts over in.
+            let mut kept = b.std.found
+            let pages = &b.std.heap
+            let mut sw = reflect::start{ realloc = arena::alloc, heap = pages }
+            let mut std_texts: [][]u8 = slice::empty([]u8){}
+            let listed = getenv{ &b, name = "CTX_BUILD_STD" }
+            if kept == null and listed is some{ value } and c::len{ s = value } > 0 {
+                // std's declarations, with the text they point into, are a few MiB; memory from
+                // mem::reserve costs address space until the arena reaches it.
+                if b.std.heap.buf.len == 0 {
+                    b.std.heap = arena::new{ buf = mem::reserve{ &mem, size = 1073741824 } ifnull { return alloc::out_of_memory } }
+                }
+                arena::reset{ heap = pages }
+                let list_file = try reflect::unescaped{ w = &sw, s = c::bytes{ s = value } }
+                try reflect::add_std{ &fs, w = &sw, text = try fs::read_all{ &fs, heap = pages, realloc = arena::alloc, path = list_file } }
+                std_texts = try reflect::read_texts{ &fs, w = &sw, paths = list::items{ list = sw.paths } }
             }
+
             // The parser panics if its arena runs out, and takes from 20 bytes a byte of source to
             // over 600, for code of nothing but `x;`. Memory from mem::reserve costs address space
             // until the arena reaches it, so it can be ample, as ctxc's own is (ctxc/main.ctx).
-            let need = 67108864 + largest * 1024
+            let need = 67108864 + reflect::largest{ texts, more = std_texts } * 1024
             if b.scratch.len < need { b.scratch = mem::reserve{ &mem, size = need } ifnull { return alloc::out_of_memory } }
-            let mut scratch = arena::new{ buf = b.scratch }
-            i = 0
-            while i < paths.len {
-                arena::reset{ heap = &scratch }
-                let text = texts[i]
-                let mut diags = diag::new{ heap = &scratch }
-                let lexed = lexer::lex{ text, file = 0, heap = &scratch, &diags }
-                let tree = parser::parse{ text, file = 0, tokens = lexed.tokens, api = parser::is_api{ path = paths[i] }, heap = &scratch, &diags }
-                w.text = text
-                w.lines = source::line_starts{ text, heap = &scratch }
-                w.toks = lexed.tokens
-                w.file = paths[i]
-                w.source = list::items{ list = w.sources }[i]
-                try reflect::walk{ &w, xs = tree.decls, path = "" }
-                let ds = diag::items{ diags }
-                let mut k: usize = 0
-                while k < ds.len {
-                    let p = source::position{ text, lines = w.lines, offset = ds[k].span.start }
-                    let message = try reflect::copy{ &w, s = ds[k].msg.bytes }
-                    try list::push{ list = &w.diags, item = Diagnostic{ file = w.file, line = p.line, col = p.col, message } }
-                    k = k + 1
+            try reflect::parse_all{ &w, texts, scratch = b.scratch }
+            if std_texts.len > 0 {
+                try reflect::parse_all{ w = &sw, texts = std_texts, scratch = b.scratch }
+                let found = try alloc::new(reflect::Std, arena::Arena){
+                    realloc = arena::alloc, heap = pages,
+                    value = reflect::Std{ decls = list::items{ list = sw.decls }, diags = list::items{ list = sw.diags }, units = list::items{ list = sw.units }, namespaces = list::items{ list = sw.namespaces } },
                 }
-                i = i + 1
+                b.std.found = @cast(*u8, found)
+                kept = b.std.found
             }
-            return Declarations{ decls = list::items{ list = w.decls }, diags = list::items{ list = w.diags }, files = paths }
+
+            let own = list::items{ list = w.decls }
+            let p = kept ifnull {
+                return Declarations{ decls = own, own = own.len, diags = list::items{ list = w.diags }, files = paths, units = list::items{ list = w.units }, namespaces = list::items{ list = w.namespaces } }
+            }
+            let got = @cast(*reflect::Std, p).*
+            for n in got.namespaces { try reflect::add_once{ &w, list = &w.namespaces, s = n } }
+            return Declarations{
+                decls = try reflect::joined(Decl, S){ &w, a = own, b = got.decls }, own = own.len,
+                diags = try reflect::joined(Diagnostic, S){ &w, a = list::items{ list = w.diags }, b = got.diags }, files = paths,
+                units = try reflect::joined(Unit, S){ &w, a = list::items{ list = w.units }, b = got.units }, namespaces = list::items{ list = w.namespaces },
+            }
         }
 
         namespace reflect {
             // What `declarations` gathers, in memory from realloc: the files, by their paths and by
             // keys the same for every path to a file, as the driver keeps them (ctxc/drive.ctx,
-            // `Found`); and the declarations and errors of the file whose text, line starts and tokens
-            // it is reading. Each file's source path (Decl.source) is beside its path.
+            // `Found`); the declarations and errors of the files, a Unit for each, and the
+            // namespaces they declare; and of the file whose text, line starts and tokens it is
+            // reading, its `use`s and namespaces so far. Each file's source path (Decl.source) is
+            // beside its path.
             struct Walk(S) {
                 realloc: alloc::Fn(S), heap: *mut S,
                 text: []u8, lines: []u32, toks: []tok::Token, file: []u8, source: []u8,
                 paths: list::List([]u8, S), sources: list::List([]u8, S), keys: list::List([]u8, S),
                 decls: list::List(Decl, S), diags: list::List(Diagnostic, S),
+                units: list::List(Unit, S), uses: list::List(Use, S), spaces: list::List([]u8, S),
+                namespaces: list::List([]u8, S),
+            }
+
+            // A Walk that has read nothing yet, in memory from realloc.
+            fn start(S) { realloc: alloc::Fn(S), heap: *mut S } -> Walk(S) {
+                return Walk{
+                    realloc, heap, text = "", lines = slice::empty(u32){}, toks = slice::empty(tok::Token){}, file = "", source = "",
+                    paths = list::new([]u8){ realloc, heap }, sources = list::new([]u8){ realloc, heap }, keys = list::new([]u8){ realloc, heap },
+                    decls = list::new(Decl){ realloc, heap }, diags = list::new(Diagnostic){ realloc, heap },
+                    units = list::new(Unit){ realloc, heap }, uses = list::new(Use){ realloc, heap }, spaces = list::new([]u8){ realloc, heap },
+                    namespaces = list::new([]u8){ realloc, heap },
+                }
+            }
+
+            // std's part of what `declarations` finds, as it keeps it for the run (build::Kept).
+            struct Std { decls: []Decl, diags: []Diagnostic, units: []Unit, namespaces: [][]u8 }
+
+            // ---- std's files, as the driver lists them in CTX_BUILD_STD's file
+
+            // Adds the files text lists, one path a line. Each one's source path is `std/` and its
+            // path below std's directory, which holds the first, as it does each of std's
+            // top-level files (ctxc/drive.ctx, `std_files`).
+            fn add_std(S) { mut fs: Fs, mut w: Walk(S), text: []u8 } -> ! {
+                let mut top = ""
+                let mut i: usize = 0
+                while i < text.len {
+                    let mut end = i
+                    while end < text.len and text[end] != '\n' { end = end + 1 }
+                    let mut path = text[i..end]
+                    if path.len > 0 and path[path.len - 1] == '\r' { path = path[..path.len - 1] }
+                    i = end + 1
+                    if path.len == 0 { continue }
+                    if top.len == 0 { top = parent{ path } }
+                    let mut source = path
+                    if path.len > top.len + 1 and slice::eq_bytes{ a = path[..top.len], b = top } and separator{ c = path[top.len] } {
+                        source = try join{ &w, a = "std", b = path[top.len + 1..] }
+                    }
+                    try list::push{ list = &w.paths, item = path }
+                    try list::push{ list = &w.sources, item = source }
+                }
+            }
+
+            // path up to its last separator.
+            fn parent { path: []u8 } -> []u8 {
+                let mut k = path.len
+                while k > 0 {
+                    k = k - 1
+                    if separator{ c = path[k] } { return path[..k] }
+                }
+                return path[..0]
+            }
+
+            // ---- parsing
+
+            // The text of each file at paths.
+            fn read_texts(S) { mut fs: Fs, mut w: Walk(S), paths: [][]u8 } -> ![][]u8 {
+                let texts = try alloc::make([]u8, S){ realloc = w.realloc, heap = w.heap, count = paths.len }
+                let mut i: usize = 0
+                while i < paths.len {
+                    texts[i] = try fs::read_all{ &fs, heap = w.heap, realloc = w.realloc, path = paths[i] }
+                    i = i + 1
+                }
+                return texts
+            }
+
+            // The length of the longest text.
+            fn largest { texts: [][]u8, more: [][]u8 } -> usize {
+                let mut n: usize = 0
+                for t in texts { if t.len > n { n = t.len } }
+                for t in more { if t.len > n { n = t.len } }
+                return n
+            }
+
+            // Adds the declarations, the syntax errors and a Unit of each of w's files, whose text
+            // is texts', parsing in scratch, which it reuses for each.
+            fn parse_all(S) { mut w: Walk(S), texts: [][]u8, scratch: alloc::Bytes } -> ! {
+                let paths = list::items{ list = w.paths }
+                let mut heap = arena::new{ buf = scratch }
+                let mut i: usize = 0
+                while i < paths.len {
+                    arena::reset{ &heap }
+                    let text = texts[i]
+                    let mut diags = diag::new{ &heap }
+                    let lexed = lexer::lex{ text, file = 0, &heap, &diags }
+                    let tree = parser::parse{ text, file = 0, tokens = lexed.tokens, api = parser::is_api{ path = paths[i] }, &heap, &diags }
+                    w.text = text
+                    w.lines = source::line_starts{ text, &heap }
+                    w.toks = lexed.tokens
+                    w.file = paths[i]
+                    w.source = list::items{ list = w.sources }[i]
+                    w.uses = list::new(Use){ realloc = w.realloc, heap = w.heap }
+                    w.spaces = list::new([]u8){ realloc = w.realloc, heap = w.heap }
+                    try walk{ &w, xs = tree.decls, path = "" }
+                    try list::push{ list = &w.units, item = Unit{ file = w.file, source = w.source, uses = list::items{ list = w.uses }, namespaces = list::items{ list = w.spaces } } }
+                    let ds = diag::items{ diags }
+                    let mut k: usize = 0
+                    while k < ds.len {
+                        let p = source::position{ text, lines = w.lines, offset = ds[k].span.start }
+                        let message = try copy{ &w, s = ds[k].msg.bytes }
+                        try list::push{ list = &w.diags, item = Diagnostic{ file = w.file, line = p.line, col = p.col, message } }
+                        k = k + 1
+                    }
+                    i = i + 1
+                }
+            }
+
+            // a's items, then b's, in memory from w's realloc.
+            fn joined(T, S) { mut w: Walk(S), a: []T, b: []T } -> ![]T {
+                let out = try alloc::make(T, S){ realloc = w.realloc, heap = w.heap, count = a.len + b.len }
+                slice::copy(T){ dst = out[..a.len], src = a }
+                slice::copy(T){ dst = out[a.len..], src = b }
+                return out
+            }
+
+            // Adds s to list unless it holds it.
+            fn add_once(S) { mut w: Walk(S), mut list: list::List([]u8, S), s: []u8 } -> ! {
+                for x in list::items{ list } { if slice::eq_bytes{ a = x, b = s } { return } }
+                try list::push{ list = &list, item = s }
             }
 
             // ---- the files, as the driver finds them (ctxc/drive.ctx, `target_files`)
@@ -331,13 +492,46 @@ namespace std {
                         space{ name, decls } => {
                             if name.text.len > 0 {
                                 let inner = if path.len == 0 { name.text } else { try join_with{ &w, a = path, sep = "::", b = name.text } }
+                                try add_once{ &w, list = &w.spaces, s = inner }
+                                try add_once{ &w, list = &w.namespaces, s = inner }
                                 try walk{ &w, xs = decls, path = inner }
                             }
                         }
+                        using{ base, entries } => { try add_use{ &w, x, base, entries } }
                         error => {}
                         else => { try add{ &w, x, path } }
                     }
                 }
+            }
+
+            // A `use`, of base and entries as the parser gives them.
+            fn add_use(S) { mut w: Walk(S), x: syntax::Decl, base: []syntax::Name, entries: []syntax::UseEntry } -> ! {
+                let head = try path_text{ &w, xs = base }
+                let out = try alloc::make(UseEntry, S){ realloc = w.realloc, heap = w.heap, count = entries.len }
+                let mut i: usize = 0
+                while i < entries.len {
+                    let e = entries[i]
+                    let below = try path_text{ &w, xs = e.path }
+                    let full = if head.len == 0 { below } else { try join_with{ &w, a = head, sep = "::", b = below } }
+                    let alias = if let n = e.alias { n.text } else { "" }
+                    let at = position{ &w, span = e.span }
+                    out[i] = UseEntry{ path = below, full, alias, line = at.line, col = at.col }
+                    i = i + 1
+                }
+                let at = position{ &w, span = x.span }
+                try list::push{ list = &w.uses, item = Use{ base = head, entries = out, line = at.line, col = at.col } }
+            }
+
+            // Names as a path, `a::b`.
+            fn path_text(S) { mut w: Walk(S), xs: []syntax::Name } -> ![]u8 {
+                let mut out = list::new(u8){ realloc = w.realloc, heap = w.heap }
+                let mut i: usize = 0
+                while i < xs.len {
+                    if i > 0 { try put{ &out, s = "::" } }
+                    try put{ &out, s = xs[i].text }
+                    i = i + 1
+                }
+                return list::items{ list = out }
             }
 
             fn add(S) { mut w: Walk(S), x: syntax::Decl, path: []u8 } -> ! {

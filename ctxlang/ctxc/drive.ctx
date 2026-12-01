@@ -11,17 +11,18 @@
 // of standard error that isn't a record is the driver's own failure, which `cannot` writes.
 //
 // PATH is a .ctx file, or a directory: one program of all its .ctx files, or, if it has a
-// build.ctx, the executables its build program describes (spec §19), of which `run` runs the
-// first and `exe` writes the first to OUT. A build program is compiled and run first, with
-// CTX_BUILD_OUT naming the file for its graph (std/build.ctx) and CTX_BUILD_DIR build.ctx's
-// directory. An executable it denies the unchecked operations (build::deny_unchecked, spec §13)
-// is checked with them as errors in its files, but for those under a directory it excepts
-// (`denied`). It is build.ctx and the .ctx files under each directory a `#build::sources` on its
-// `fn build` names, which the driver reads from build.ctx's syntax tree before compiling it. A
-// build program, this one or any program whose entry is `fn build`, has std/build/'s files with
-// std's, and ctxc's lexer and parser as files of its own (`build_extras`), for
-// build::declarations. The program `run` runs has ctxc's environment, with CTX_CTXC naming
-// ctxc's executable.
+// build.ctx, the executables its build program describes (spec §19), of which `run` runs the first
+// and `exe` writes the first to OUT. A build program is compiled and run first, with CTX_BUILD_OUT
+// naming the file for its graph (std/build.ctx), CTX_BUILD_DIR build.ctx's directory, and
+// CTX_BUILD_STD a file listing std's files for the executables, one path a line, for
+// build::declarations. An executable it denies the unchecked operations (build::deny_unchecked,
+// spec §13) is checked with them as errors in its files, but for those under a directory it
+// excepts (`denied`). It is build.ctx and the .ctx files under each directory a `#build::sources`
+// on its `fn build` names, which the driver reads from build.ctx's syntax tree before compiling
+// it. A build program, this one or any program whose entry is `fn build`, has std/build/'s files
+// with std's, and ctxc's lexer and parser as files of its own (`build_extras`), for
+// build::declarations. The program `run` runs has ctxc's environment, with CTX_CTXC naming ctxc's
+// executable.
 //
 // ctxc finds std/ and ctxc/rt/ in its home: CTX_HOME if set, else the first directory holding
 // both above its executable, else above the working directory. The C compiler is `cc`, or CTX_CC:
@@ -1105,6 +1106,20 @@ namespace drive {
         try! list::push{ list = &env, item = cat{ &heap, a = "CTX_BUILD_OUT=", b = graph } }
         // build::declarations finds files from where build.ctx is, as the driver does.
         try! list::push{ list = &env, item = cat{ &heap, a = "CTX_BUILD_DIR=", b = escaped{ &heap, s = dir } } }
+        // and reads std's, those the executables are compiled with, which the build program's
+        // own std isn't (it has std/build's besides): their paths, one a line.
+        let std_list = claim{ &io, &fs, &heap, base = join{ &heap, a = work, b = "std" }, ext = ".txt" } ifnull { return 1 }
+        defer _ = fs::remove{ &fs, path = std_list }
+        let mut lines = list::new(u8){ realloc = arena::alloc, &heap }
+        for s in d.std { add_bytes{ xs = &lines, s = cat{ &heap, a = s, b = "\n" } } }
+        match fs::write_all{ &fs, path = std_list, bytes = list::items{ list = lines } } {
+            ok => {}
+            err => {
+                cannot{ &io, path = std_list, what = utf8::from_literal{ "cannot write" } }
+                return 1
+            }
+        }
+        try! list::push{ list = &env, item = cat{ &heap, a = "CTX_BUILD_STD=", b = escaped{ &heap, s = std_list } } }
         let ran = started{ &io, r = proc::run{ &proc, argv = one{ &heap, s = exe }, env = list::items{ list = env } }, what = exe }
         if ran != 0 {
             why = Why::exited{ code = ran }
@@ -1153,11 +1168,11 @@ namespace drive {
         return list::items{ list = all }
     }
 
-    // s as ASCII, for CTX_BUILD_DIR: each byte that isn't printable ASCII, and each `%`, as `%`
-    // and two hexadecimal digits. std's build reads it with C's getenv, which on Windows gives
-    // the ANSI code page's bytes, so a path that isn't ASCII would come back as other bytes;
-    // what std uses to read the environment as UTF-8 needs a Proc, which a build program
-    // needn't hold (std/build/declarations.ctx, `build_dir`).
+    // s as ASCII, for CTX_BUILD_DIR and CTX_BUILD_STD: each byte that isn't printable ASCII, and
+    // each `%`, as `%` and two hexadecimal digits. std's build reads it with C's getenv, which on
+    // Windows gives the ANSI code page's bytes, so a path that isn't ASCII would come back as
+    // other bytes; what std uses to read the environment as UTF-8 needs a Proc, which a build
+    // program needn't hold (std/build/declarations.ctx, `build_dir`).
     fn escaped { mut heap: Heap, s: []u8 } -> []u8 {
         let digits = "0123456789ABCDEF"
         let mut out = list::new(u8){ realloc = arena::alloc, &heap }

@@ -1,0 +1,67 @@
+use std::{Build, Fs, Io, Mem, arena, build, mem, io, slice}
+
+// Two generators' calls in one run: std's part is parsed at the first and the same at the
+// second, so its declarations are where they were.
+fn build { mut b: Build, mut io: Io, mut fs: Fs, mut mem: Mem } {
+    let pages = mem::reserve{ &mem, size = 1073741824 } ifnull { return }
+    let mut heap = arena::new{ buf = pages }
+
+    let exe = build::exe{ &b, name = "t", root = "src" }
+    let first = try! build::declarations{ &b, &fs, &mem, &heap, realloc = arena::alloc, exe }
+    let again = try! build::declarations{ &b, &fs, &mem, &heap, realloc = arena::alloc, exe }
+    show{ &io, found = first }
+    io::print_fmt{ &io, text = @fmt("own is all: {}\n", first.own == first.decls.len) }
+    io::print_fmt{ &io, text = @fmt("same own: {}\n", first.own == again.own and first.decls.len == again.decls.len) }
+    if first.own < first.decls.len {
+        let a = first.decls[first.own]
+        let z = again.decls[again.own]
+        io::print_fmt{ &io, text = @fmt("std parsed once: {}\n", a.name.ptr == z.name.ptr) }
+    }
+}
+
+fn show { mut io: Io, found: build::Declarations } {
+    // exe's own: its files, declarations, and the uses and namespaces of each.
+    for f in found.files { io::print_fmt{ &io, text = @fmt("file {}\n", f) } }
+    let mut i: usize = 0
+    while i < found.own {
+        let d = found.decls[i]
+        io::print_fmt{ &io, text = @fmt("decl {}::{} @ {}:{}:{}\n", d.path, d.name, d.source, d.line, d.col) }
+        i = i + 1
+    }
+    i = 0
+    while i < found.files.len {
+        let u = found.units[i]
+        io::print_fmt{ &io, text = @fmt("unit {} ({})\n", u.file, u.source) }
+        for x in u.uses {
+            io::print_fmt{ &io, text = @fmt("  use {}:{} base \"{}\"\n", x.line, x.col, x.base) }
+            for e in x.entries {
+                io::print_fmt{ &io, text = @fmt("    {} = {} as \"{}\" @ {}:{}\n", e.path, e.full, e.alias, e.line, e.col) }
+            }
+        }
+        for n in u.namespaces { io::print_fmt{ &io, text = @fmt("  namespace {}\n", n) } }
+        i = i + 1
+    }
+    // std's: after exe's, its files' units after exe's, and among the namespaces.
+    let mut string = false
+    let mut in_std = true
+    i = found.own
+    while i < found.decls.len {
+        let d = found.decls[i]
+        if not slice::eq_bytes{ a = d.source[..4], b = "std/" } { in_std = false }
+        if slice::eq_bytes{ a = d.path, b = "std::utf8" } and slice::eq_bytes{ a = d.name, b = "String" } {
+            io::print_fmt{ &io, text = @fmt("std::utf8::String is a struct: {}, in {}\n", d.kind == build::Kind::structure, d.source) }
+            string = true
+        }
+        i = i + 1
+    }
+    io::print_fmt{ &io, text = @fmt("std's declarations: {}, all in std/: {}, String among them: {}\n", found.decls.len > found.own, in_std, string) }
+    io::print_fmt{ &io, text = @fmt("units: {}\n", found.units.len > found.files.len) }
+    let mut spaces: usize = 0
+    for n in found.namespaces {
+        if slice::eq_bytes{ a = n, b = "game" } or slice::eq_bytes{ a = n, b = "game::world" } or slice::eq_bytes{ a = n, b = "std::utf8" } {
+            io::print_fmt{ &io, text = @fmt("namespace {}\n", n) }
+            spaces = spaces + 1
+        }
+    }
+    io::print_fmt{ &io, text = @fmt("errors: {}\n", found.diags.len) }
+}

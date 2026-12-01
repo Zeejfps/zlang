@@ -1,0 +1,10 @@
+use std::{Io, io::Stream as Out}
+use std::math as libm
+use std::utf8
+
+namespace game {
+    struct Pos { x: i32 }
+    namespace world { struct Cell { n: i32 } }
+}
+
+fn main { mut io: Io } {}

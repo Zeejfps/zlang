@@ -17,5 +17,5 @@ fn build { mut b: Build, mut fs: Fs, mut mem: Mem } {
     build::gen_file{ &b, exe, name = "color", text = enums::generate{ &heap, space = "color", name = "Color", variants = names[..] } }
     // src's files, which color.ctx, being generated, isn't one of
     let found = try! build::declarations{ &b, &fs, &mem, &heap, realloc = arena::alloc, exe }
-    build::gen_file{ &b, exe, name = "fields", text = describe::generate{ &heap, decls = found.decls } }
+    build::gen_file{ &b, exe, name = "fields", text = describe::generate{ &heap, decls = found.decls[..found.own] } }
 }
