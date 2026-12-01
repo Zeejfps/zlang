@@ -56,18 +56,21 @@ namespace std {
 
         // A field, with its attributes (spec §18). Only a fn's context has `mut` ones, and only a
         // struct's has a default (spec §7), its `= e` as written in `value`; empty without one.
-        struct Field { name: []u8, ty: []u8, mutable: bool, attrs: []Attr, value: []u8 }
+        // `line` and `col` are where its name is, in its Decl's file.
+        struct Field { name: []u8, ty: []u8, mutable: bool, attrs: []Attr, value: []u8, line: u32, col: u32 }
 
         // A union's variant, with `payload` if it has braces (`v{}` too), or an enum's, with `value`
-        // its `= e` if it has one.
-        struct Variant { name: []u8, fields: []Field, payload: bool, value: []u8 }
+        // its `= e` if it has one; `line` and `col` where its name is.
+        struct Variant { name: []u8, fields: []Field, payload: bool, value: []u8, line: u32, col: u32 }
 
         // `#name` or `#name{ field = value, ... }`, name being the path as written, `ecs::system`.
         // Attributes aren't folded here, as the checker folds them (spec §18): a value is its text.
-        struct Attr { name: []u8, fields: []AttrField }
+        // `line` and `col` are where its `#` is.
+        struct Attr { name: []u8, fields: []AttrField, line: u32, col: u32 }
 
-        // A field of an attribute: its value as written, and as a literal if it is one.
-        struct AttrField { name: []u8, value: []u8, literal: Literal }
+        // A field of an attribute: its value as written, and as a literal if it is one; `line` and
+        // `col` where its name is.
+        struct AttrField { name: []u8, value: []u8, literal: Literal, line: u32, col: u32 }
 
         // A string literal's bytes, an integer's or a character's value, or a bool's. `other` is
         // any other expression, such as a const's name.
@@ -358,7 +361,8 @@ namespace std {
                         while k < variants.len {
                             let v = variants[k]
                             let xs = v.fields ifnull { slice::empty(syntax::Field){} }
-                            out[k] = Variant{ name = v.name.text, fields = try field_list{ &w, xs }, payload = v.fields != null, value = "" }
+                            let at = position{ &w, span = v.name.span }
+                            out[k] = Variant{ name = v.name.text, fields = try field_list{ &w, xs }, payload = v.fields != null, value = "", line = at.line, col = at.col }
                             k = k + 1
                         }
                         d.variants = out
@@ -373,7 +377,8 @@ namespace std {
                             let v = variants[k]
                             let mut value = ""
                             if let e = v.value { value = try squeeze{ &w, span = e.span } }
-                            out[k] = Variant{ name = v.name.text, fields = slice::empty(Field){}, payload = false, value }
+                            let at = position{ &w, span = v.name.span }
+                            out[k] = Variant{ name = v.name.text, fields = slice::empty(Field){}, payload = false, value, line = at.line, col = at.col }
                             k = k + 1
                         }
                         d.variants = out
@@ -406,6 +411,11 @@ namespace std {
                 try list::push{ list = &w.decls, item = d }
             }
 
+            // Where span starts in the file being read, counted from 1.
+            fn position(S) { mut w: Walk(S), span: source::Span } -> source::Pos {
+                return source::position{ text = w.text, lines = w.lines, offset = span.start }
+            }
+
             fn names(S) { mut w: Walk(S), xs: []syntax::Name } -> ![][]u8 {
                 let out = try alloc::make([]u8, S){ realloc = w.realloc, heap = w.heap, count = xs.len }
                 let mut i: usize = 0
@@ -421,7 +431,8 @@ namespace std {
                 let out = try alloc::make(Field, S){ realloc = w.realloc, heap = w.heap, count = xs.len }
                 let mut i: usize = 0
                 while i < xs.len {
-                    out[i] = Field{ name = xs[i].name.text, ty = try type_text{ &w, t = xs[i].ty }, mutable = xs[i].mutable, attrs = try attrs{ &w, xs = xs[i].attrs }, value = "" }
+                    let at = position{ &w, span = xs[i].name.span }
+                    out[i] = Field{ name = xs[i].name.text, ty = try type_text{ &w, t = xs[i].ty }, mutable = xs[i].mutable, attrs = try attrs{ &w, xs = xs[i].attrs }, value = "", line = at.line, col = at.col }
                     i = i + 1
                 }
                 return out
@@ -432,7 +443,8 @@ namespace std {
                 let mut i: usize = 0
                 while i < xs.len {
                     let value: []u8 = if let x = xs[i].default { try squeeze{ &w, span = x.span } } else { "" }
-                    out[i] = Field{ name = xs[i].name.text, ty = try type_text{ &w, t = xs[i].ty }, mutable = false, attrs = try attrs{ &w, xs = xs[i].attrs }, value }
+                    let at = position{ &w, span = xs[i].name.span }
+                    out[i] = Field{ name = xs[i].name.text, ty = try type_text{ &w, t = xs[i].ty }, mutable = false, attrs = try attrs{ &w, xs = xs[i].attrs }, value, line = at.line, col = at.col }
                     i = i + 1
                 }
                 return out
@@ -459,10 +471,12 @@ namespace std {
                     let mut k: usize = 0
                     while k < items.len {
                         let it = items[k]
-                        fields[k] = AttrField{ name = it.name.text, value = try squeeze{ &w, span = it.value.span }, literal = try literal{ &w, e = it.value } }
+                        let at = position{ &w, span = it.name.span }
+                        fields[k] = AttrField{ name = it.name.text, value = try squeeze{ &w, span = it.value.span }, literal = try literal{ &w, e = it.value }, line = at.line, col = at.col }
                         k = k + 1
                     }
-                    out[n] = Attr{ name = list::items{ list = name }, fields }
+                    let at = position{ &w, span = xs[i].span }
+                    out[n] = Attr{ name = list::items{ list = name }, fields, line = at.line, col = at.col }
                     n = n + 1
                     i = i + 1
                 }

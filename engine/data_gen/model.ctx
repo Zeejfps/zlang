@@ -88,8 +88,8 @@ namespace data_gen {
     fn read_component { mut m: Model, d: build::Decl } {
         let mark = find_attr{ attrs = d.attrs, name = "data::component" } ifnull {
             for name in ["data::table", "data::row_for"] {
-                if find_attr{ attrs = d.attrs, name } != null {
-                    fail{ &m, d, msg = @fmt("#{} goes beside #data::component, and `{}` has none", name, d.name) }
+                if find_attr{ attrs = d.attrs, name } is some{ value } {
+                    fail_at{ &m, d, line = value.line, col = value.col, msg = @fmt("#{} goes beside #data::component, and `{}` has none", name, d.name) }
                 }
             }
             return
@@ -117,7 +117,7 @@ namespace data_gen {
                 if record.len > 0 {
                     for f in d.fields {
                         if f.value.len == 0 {
-                            fail{ &m, d, msg = @fmt("#data::row_for gives every `{}` record the row `{}{{ .. }}`, so each of its fields needs a default, and `{}` has none", record, d.name, f.name) }
+                            fail_at{ &m, d, line = f.line, col = f.col, msg = @fmt("#data::row_for gives every `{}` record the row `{}{{ .. }}`, so each of its fields needs a default, and `{}` has none", record, d.name, f.name) }
                         }
                     }
                 }
@@ -260,7 +260,8 @@ namespace data_gen {
     fn read_name { mut m: Model, d: build::Decl, a: build::Attr, field: []u8 } -> ?[]u8 {
         let s = read_string{ &m, d, a, field } ifnull { return null }
         if not is_snake_name{ s } {
-            fail{ &m, d, msg = @fmt("#{}'s `{}` is \"{}\", which the generated code makes names of: lower case letters, digits and `_`, starting with a letter", a.name, field, s) }
+            let at = find_attr_field{ a, name = field } ifnull { return null }     // read_string found it
+            fail_at{ &m, d, line = at.line, col = at.col, msg = @fmt("#{}'s `{}` is \"{}\", which the generated code makes names of: lower case letters, digits and `_`, starting with a letter", a.name, field, s) }
             return null
         }
         return s
@@ -268,11 +269,11 @@ namespace data_gen {
 
     fn read_string { mut m: Model, d: build::Decl, a: build::Attr, field: []u8 } -> ?[]u8 {
         let f = find_attr_field{ a, name = field } ifnull {
-            fail{ &m, d, msg = @fmt("#{} on `{}` needs `{}`: #{}{{ {} = \"...\" }}", a.name, d.name, field, a.name, field) }
+            fail_at{ &m, d, line = a.line, col = a.col, msg = @fmt("#{} on `{}` needs `{}`: #{}{{ {} = \"...\" }}", a.name, d.name, field, a.name, field) }
             return null
         }
         let string{ bytes } = f.literal else {
-            fail{ &m, d, msg = @fmt("#{} on `{}`: `{}` is a string literal, not `{}`", a.name, d.name, field, f.value) }
+            fail_at{ &m, d, line = f.line, col = f.col, msg = @fmt("#{} on `{}`: `{}` is a string literal, not `{}`", a.name, d.name, field, f.value) }
             return null
         }
         return bytes
@@ -287,7 +288,7 @@ namespace data_gen {
             return Slot{ field = f, accessor = "", enumeration = value }
         }
         let space = if d.path.len == 0 { "the top level" } else { d.path }
-        fail{ &m, d, msg = @fmt("the component `{}`'s field `{}: {}` has a type the generated codec can't read or write: it reads bool, i32, i64, u64, f32, f64, data::Id, world::Pos, math::Vec3, math::Quat and the enums of `{}`. Hand-write its codec: move the mark to `fn read_{} {{ rec: data::Record }} -> !{}`, beside `fn write_{} {{ row: {}, mut b: data::Builder }} -> !`", d.name, f.name, f.ty, space, kind, d.name, kind, d.name) }
+        fail_at{ &m, d, line = f.line, col = f.col, msg = @fmt("the component `{}`'s field `{}: {}` has a type the generated codec can't read or write: it reads bool, i32, i64, u64, f32, f64, data::Id, world::Pos, math::Vec3, math::Quat and the enums of `{}`. Hand-write its codec: move the mark to `fn read_{} {{ rec: data::Record }} -> !{}`, beside `fn write_{} {{ row: {}, mut b: data::Builder }} -> !`", d.name, f.name, f.ty, space, kind, d.name, kind, d.name) }
         return Slot{ field = f, accessor = "", enumeration = null }
     }
 
@@ -408,6 +409,11 @@ namespace data_gen {
 
     fn fail { mut m: Model, d: build::Decl, msg: fmt::Writer(alloc::Error) } {
         report{ &m, file = d.file, line = d.line, col = d.col, msg }
+    }
+
+    // An error about a field or an attribute of d, at its position.
+    fn fail_at { mut m: Model, d: build::Decl, line: u32, col: u32, msg: fmt::Writer(alloc::Error) } {
+        report{ &m, file = d.file, line, col, msg }
     }
 
     fn report { mut m: Model, file: []u8, line: u32, col: u32, msg: fmt::Writer(alloc::Error) } {

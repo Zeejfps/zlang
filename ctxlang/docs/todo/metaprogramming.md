@@ -10,7 +10,7 @@ structs, and `examples/json` uses them for a typed round trip.
 ## What a generator needs
 
 Found while asking whether a build program could derive JSON serialization. For JSON, 1 and 5 are
-the ones that matter; 2, 4, 6 and 7 are small, and 3 only matters for renaming enum values.
+the ones that matter; 2, 6 and 7 are small, and 3 only matters for renaming enum values.
 Separately, JSON needs a real library for the generated code to call: `examples/json` is a sample
 program, not a library.
 
@@ -29,7 +29,6 @@ program, not a library.
 - **3. Variants have no attributes.** An enum's or a union's variants can't carry one, so
   there is no `#json::rename` on a variant. *Build:* attributes on variants in the parser and the
   checker, and `attrs` on `build::Variant`.
-- **4. Fields have no position.** Moved to [generators.md](generators.md), item 1.
 - **5. A generator can't report errors.** It prints `FILE:LINE:COL: error: ...` to stderr
   and fails the build by returning 1, which ctxc and the suite's runner treat as a crash.
   *Build:* `build::error{ &b, file, line, col, msg }`, which ctxc reports as its own errors, and

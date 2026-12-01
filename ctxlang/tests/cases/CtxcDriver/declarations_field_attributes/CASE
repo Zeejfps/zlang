@@ -9,29 +9,29 @@
 //# stdout:
 //| file src/a.ctx
 //| struct Pos @ src/a.ctx:1:1
-//|   #ecs::key
-//|   #ecs::cascade depth=2 (i 2) deep=true (b true)
-//|   x: i32
-//|   y: i32
+//|   #ecs::key @ 2:5
+//|   #ecs::cascade @ 3:5 depth@3:20=2 (i 2) deep@3:31=true (b true)
+//|   x: i32 @ 4:5
+//|   y: i32 @ 5:5
 //| union Shape @ src/a.ctx:7:1
-//|   | circle{}
-//|     #ecs::by name="r" (s r)
-//|     r: f32
-//|   | dot
+//|   | circle{} @ 7:15
+//|     #ecs::by @ 8:5 name@8:15="r" (s r)
+//|     r: f32 @ 9:5
+//|   | dot @ 9:15
 //| error bad @ src/a.ctx:10:1
-//|   #ecs::key
-//|   at: usize
+//|   #ecs::key @ 11:5
+//|   at: usize @ 12:5
 //| extern union Bits @ src/a.ctx:14:1
-//|   #ecs::key
-//|   i: u32
-//|   f: f32
+//|   #ecs::key @ 15:5
+//|   i: u32 @ 16:5
+//|   f: f32 @ 17:5
 //| fn step @ src/a.ctx:20:1
-//|   #ecs::system
-//|   #ecs::by name="pos" (s pos) n=-1 (i -1)
-//|   mut pos: Pos
-//|   #ecs::key
-//|   dt: f32
+//|   #ecs::system @ 19:1
+//|   #ecs::by @ 21:5 name@21:15="pos" (s pos) n@21:29=-1 (i -1)
+//|   mut pos: Pos @ 22:9
+//|   #ecs::key @ 23:5
+//|   dt: f32 @ 24:5
 //| extern fn abs -> i32 @ src/a.ctx:26:1
-//|   #ecs::key
-//|   n: i32
+//|   #ecs::key @ 27:5
+//|   n: i32 @ 28:5
 //# remove {work:.}

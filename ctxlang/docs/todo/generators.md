@@ -6,7 +6,7 @@ engine/data_gen writes the slice's components from `#data::component` declaratio
 to the generator. The larger generator work (types resolved, std's declarations, errors a
 generator reports) is [metaprogramming.md](metaprogramming.md).
 
-*Done when:* items 1 to 4 hold, each with its spec text and suite case, and engine/data_gen and
+*Done when:* items 2 to 4 hold, each with its spec text and suite case, and engine/data_gen and
 the slice use them: data_gen's messages point at the field or attribute, its generated text is the
 same from any working directory, the READMEs and run_all.sh find the generated file with
 `ctxc gen`, and the data_gen_cases trials are one build program with an executable per case.
@@ -14,20 +14,9 @@ same from any working directory, the READMEs and run_all.sh find the generated f
 ## Items, and how each is built
 
 Built in this order, each its own commit, with the suite's affected groups run (CtxcDriver,
-BuildPrograms) and the slice's generator trials after 1, 2 and 4.
+BuildPrograms) and the slice's generator trials after 2 and 4. Item 1, positions on fields, variants and attributes,
+is done.
 
-- **1. Fields, variants and attributes have positions.** (S#292; metaprogramming.md's item 4.)
-  A `build::Decl`'s position is its keyword's; `build::Field`, `build::Variant`, `build::Attr` and
-  `build::AttrField` have none, so every generator error about one points at the `struct`
-  keyword.
-  - *std/build/declarations.ctx:* `line` and `col` on each of the four, where its name starts (an
-    attribute's at its `#`), from `source::position` over the syntax node's span, as `add` does
-    for a `Decl`. `context` and `field_list` make fields, the variant walk makes variants,
-    `attrs` makes attributes and their fields.
-  - *Spec* §19, rule 14: say each has its position.
-  - *Suite:* the dump in CtxcDriver/declarations_field_attributes prints each one's `@ line:col`,
-    and its expected output gains them.
-  - *engine/data_gen/model.ctx:* the errors about a field or an attribute report at its position.
 - **2. A declaration's file by its path from build.ctx.** (S#293.) `Decl.file` is the path from
   the directory ctxc runs in, so text a generator writes with it (the slice's comments name each
   component's `file:line`) differs with that directory, and the generated unit compiles again.
