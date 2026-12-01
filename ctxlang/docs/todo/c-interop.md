@@ -2,7 +2,8 @@
 
 The goal is real programs over C libraries: OpenGL or Vulkan rendering, windowing, audio.
 
-- **Loading a library at run time**, where the capability means "it loaded".
+- **Loading a library at run time**, where the capability means "it loaded", and building one
+  that C loads: [dylibs.md](dylibs.md).
 - **Floats as text in ctxlang.** `ctxc/rt/ctxfloat.c` is the last of std's natives in C:
   shortest round-trip printing over `snprintf`, as Python's `repr`, and parsing over `strtod`,
   which a program links only if its C uses them (drive.ctx, `uses_float`). A printer with exact

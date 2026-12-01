@@ -29,8 +29,7 @@ program, not a library.
 - **3. Variants have no attributes.** An enum's or a union's variants can't carry one, so
   there is no `#json::rename` on a variant. *Build:* attributes on variants in the parser and the
   checker, and `attrs` on `build::Variant`.
-- **4. Fields have no position.** `build::Field` has no line or column, so an error about a
-  field can only point at its declaration. *Build:* `line` and `col` on `build::Field`.
+- **4. Fields have no position.** Moved to [generators.md](generators.md), item 1.
 - **5. A generator can't report errors.** It prints `FILE:LINE:COL: error: ...` to stderr
   and fails the build by returning 1, which ctxc and the suite's runner treat as a crash.
   *Build:* `build::error{ &b, file, line, col, msg }`, which ctxc reports as its own errors, and
