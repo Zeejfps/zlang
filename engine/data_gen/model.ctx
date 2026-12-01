@@ -228,6 +228,7 @@ namespace data_gen {
             return
         }
         let kind = read_string{ &m, d, a = mark, field = "kind" } ifnull { return }
+        let at = find_attr_field{ a = mark, name = "kind" } ifnull { return }       // read_string found it
         let f = d.fields
         if d.generics.len > 0 or f.len != 2 or f[0].name != "delta" or f[0].ty != "data::Delta" or not f[0].mutable
             or f[1].name != "saved" or f[1].ty != "data::Layout" or f[1].mutable or d.result != "!" {
@@ -237,7 +238,7 @@ namespace data_gen {
         for &c in list::items{ list = m.comps } {
             if c.kind != kind { continue }
             if not c.generated {
-                fail{ &m, d, msg = @fmt("#data::migration{{ kind = \"{}\" }}: that component's codec is hand-written, so saves carry no layout of it: a change to it raises SCHEMA, with a migrate_N_to_M", kind) }
+                fail_at{ &m, d, line = at.line, col = at.col, msg = @fmt("#data::migration{{ kind = \"{}\" }}: that component's codec is hand-written, so saves carry no layout of it: a change to it raises SCHEMA, with a migrate_N_to_M", kind) }
                 return
             }
             if c.hook_written {
@@ -248,7 +249,7 @@ namespace data_gen {
             c.hook_written = true
             return
         }
-        fail{ &m, d, msg = @fmt("#data::migration{{ kind = \"{}\" }} on `{}`: no #data::component has that kind", kind, d.name) }
+        fail_at{ &m, d, line = at.line, col = at.col, msg = @fmt("#data::migration{{ kind = \"{}\" }} on `{}`: no #data::component has that kind", kind, d.name) }
     }
 
     fn add { mut m: Model, c: Component } {
