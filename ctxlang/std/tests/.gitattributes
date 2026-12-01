@@ -1,0 +1,2 @@
+# JSONTestSuite's files are stored byte for byte: their bytes, line ends included, are what they test.
+JSONTestSuite/** -text

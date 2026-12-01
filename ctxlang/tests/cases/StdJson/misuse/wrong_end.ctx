@@ -1,0 +1,16 @@
+// The writer panics for the end of an object in an array.
+
+use std::json
+
+fn main {} -> ! {
+    let mut buffer: [16]u8
+    let mut writer = json::Writer{ into = buffer[..], .. }
+    try json::begin_array{ &writer }
+    try json::end_object{ &writer }
+}
+
+//# panic: std/json.ctx:702:29: panic: json::end_object: no object to end
+//# path:
+//|   at std::json::shut (std/json.ctx:702:29)
+//|   at std::json::end_object (std/json.ctx:318:24)
+//|   at main (wrong_end.ctx:9:25)

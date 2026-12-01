@@ -1,0 +1,140 @@
+// What json's reader refuses, each with malformed's offset: the first byte that can't be there,
+// or the input's length where it ends too soon. RFC 8259 strictly: no trailing comma, no
+// leading zero, no bad escape, no control byte or invalid UTF-8 in a string, no lone
+// surrogate escape, nothing after the value. A failed read leaves the reader as it was, so
+// reading again fails the same way.
+
+use std::{Io, io, json}
+
+fn check { mut io: Io, input: []u8 } {
+    let mut reader = json::Reader{ input, .. }
+    let mut tokens: usize = 0
+    while true {
+        let token = json::read_token{ &reader } iferr err{ error } {
+            let again = json::read_token{ &reader } iferr err{ error = second } {
+                io::print_fmt{ &io, text = @fmt("{} after {} tokens, again {}\n", error, tokens, second) }
+                return
+            }
+            io::print_fmt{ &io, text = @fmt("{}, then a token\n", error) }
+            return
+        }
+        if token is end {
+            io::print_fmt{ &io, text = @fmt("accepted\n") }
+            return
+        }
+        tokens = tokens + 1
+    }
+}
+
+fn main { mut io: Io } {
+    // Structure.
+    check{ &io, input = "" }                            // 0: no value
+    check{ &io, input = "   " }                         // 3
+    check{ &io, input = "[1,]" }                        // 3: a trailing comma
+    check{ &io, input = "{\"a\":1,}" }                  // 7
+    check{ &io, input = "[1 2]" }                       // 3: no comma
+    check{ &io, input = "[1}" }                         // 2: the other end
+    check{ &io, input = "{]" }                          // 1
+    check{ &io, input = "[" }                           // 1: ends too soon
+    check{ &io, input = "{\"a\"" }                      // 4: no colon
+    check{ &io, input = "{\"a\" 1}" }                   // 5
+    check{ &io, input = "{1:2}" }                       // 1: a key is a string
+    check{ &io, input = "[,1]" }                        // 1
+    check{ &io, input = "1 2" }                         // 2: a second value
+    check{ &io, input = "{} x" }                        // 3
+    check{ &io, input = "\xEF\xBB\xBF{}" }              // 0: a byte order mark
+    check{ &io, input = "[1]\x00" }                     // 3
+    // Words.
+    check{ &io, input = "tru" }                         // 3
+    check{ &io, input = "nul1" }                        // 3
+    check{ &io, input = "True" }                        // 0
+    check{ &io, input = "truex" }                       // 4
+    check{ &io, input = "NaN" }                         // 0
+    // Numbers.
+    check{ &io, input = "01" }                          // 1: a leading zero
+    check{ &io, input = "-01" }                         // 2
+    check{ &io, input = "+1" }                          // 0
+    check{ &io, input = "-" }                           // 1
+    check{ &io, input = "1." }                          // 2
+    check{ &io, input = ".5" }                          // 0
+    check{ &io, input = "1e" }                          // 2
+    check{ &io, input = "1e+" }                         // 3
+    check{ &io, input = "1.e3" }                        // 2
+    check{ &io, input = "0x1F" }                        // 1
+    check{ &io, input = "-Infinity" }                   // 1
+    // Strings.
+    check{ &io, input = "\"abc" }                       // 4: no closing quote
+    check{ &io, input = "\"a\tb\"" }                    // 2: a control byte
+    check{ &io, input = "\"a\x7Fb\"" }                  // accepted: DEL isn't one
+    check{ &io, input = "\"\\x41\"" }                   // 2: not an escape
+    check{ &io, input = "\"\\u12\"" }                   // 5: four hex digits
+    check{ &io, input = "\"\\u12G4\"" }                 // 5
+    check{ &io, input = "\"\\uDC00\"" }                 // 1: a low surrogate alone
+    check{ &io, input = "\"\\uD800\"" }                 // 1: a high surrogate alone
+    check{ &io, input = "\"\\uD800\\n\"" }              // 1
+    check{ &io, input = "\"\\uD800\\u0041\"" }          // 7: not a low surrogate
+    check{ &io, input = "\"\\uD83D\\uDE00\"" }          // accepted: a pair
+    check{ &io, input = "\"\\" }                        // 2
+    check{ &io, input = "\"\xFF\"" }                    // 1: invalid UTF-8
+    check{ &io, input = "\"\xC0\xAF\"" }                // 1: overlong
+    check{ &io, input = "\"\xED\xA0\x80\"" }            // 1: an encoded surrogate
+    check{ &io, input = "\"\xF4\x90\x80\x80\"" }        // 1: past U+10FFFF
+    check{ &io, input = "\"\xE2\x82\"" }                // 1: cut short
+    check{ &io, input = "\"\xE2\x82\xAC\"" }            // accepted: the euro sign
+    check{ &io, input = "'a'" }                         // 0
+    check{ &io, input = "{\"a\":\"b\" // c\n}" }        // 9: no comments
+}
+
+//# stdout:
+//| std::json::malformed{ at = 0 } after 0 tokens, again std::json::malformed{ at = 0 }
+//| std::json::malformed{ at = 3 } after 0 tokens, again std::json::malformed{ at = 3 }
+//| std::json::malformed{ at = 3 } after 2 tokens, again std::json::malformed{ at = 3 }
+//| std::json::malformed{ at = 7 } after 3 tokens, again std::json::malformed{ at = 7 }
+//| std::json::malformed{ at = 3 } after 2 tokens, again std::json::malformed{ at = 3 }
+//| std::json::malformed{ at = 2 } after 2 tokens, again std::json::malformed{ at = 2 }
+//| std::json::malformed{ at = 1 } after 1 tokens, again std::json::malformed{ at = 1 }
+//| std::json::malformed{ at = 1 } after 1 tokens, again std::json::malformed{ at = 1 }
+//| std::json::malformed{ at = 4 } after 1 tokens, again std::json::malformed{ at = 4 }
+//| std::json::malformed{ at = 5 } after 1 tokens, again std::json::malformed{ at = 5 }
+//| std::json::malformed{ at = 1 } after 1 tokens, again std::json::malformed{ at = 1 }
+//| std::json::malformed{ at = 1 } after 1 tokens, again std::json::malformed{ at = 1 }
+//| std::json::malformed{ at = 2 } after 1 tokens, again std::json::malformed{ at = 2 }
+//| std::json::malformed{ at = 3 } after 2 tokens, again std::json::malformed{ at = 3 }
+//| std::json::malformed{ at = 0 } after 0 tokens, again std::json::malformed{ at = 0 }
+//| std::json::malformed{ at = 3 } after 3 tokens, again std::json::malformed{ at = 3 }
+//| std::json::malformed{ at = 3 } after 0 tokens, again std::json::malformed{ at = 3 }
+//| std::json::malformed{ at = 3 } after 0 tokens, again std::json::malformed{ at = 3 }
+//| std::json::malformed{ at = 0 } after 0 tokens, again std::json::malformed{ at = 0 }
+//| std::json::malformed{ at = 4 } after 1 tokens, again std::json::malformed{ at = 4 }
+//| std::json::malformed{ at = 0 } after 0 tokens, again std::json::malformed{ at = 0 }
+//| std::json::malformed{ at = 1 } after 1 tokens, again std::json::malformed{ at = 1 }
+//| std::json::malformed{ at = 2 } after 1 tokens, again std::json::malformed{ at = 2 }
+//| std::json::malformed{ at = 0 } after 0 tokens, again std::json::malformed{ at = 0 }
+//| std::json::malformed{ at = 1 } after 0 tokens, again std::json::malformed{ at = 1 }
+//| std::json::malformed{ at = 2 } after 0 tokens, again std::json::malformed{ at = 2 }
+//| std::json::malformed{ at = 0 } after 0 tokens, again std::json::malformed{ at = 0 }
+//| std::json::malformed{ at = 2 } after 0 tokens, again std::json::malformed{ at = 2 }
+//| std::json::malformed{ at = 3 } after 0 tokens, again std::json::malformed{ at = 3 }
+//| std::json::malformed{ at = 2 } after 0 tokens, again std::json::malformed{ at = 2 }
+//| std::json::malformed{ at = 1 } after 1 tokens, again std::json::malformed{ at = 1 }
+//| std::json::malformed{ at = 1 } after 0 tokens, again std::json::malformed{ at = 1 }
+//| std::json::malformed{ at = 4 } after 0 tokens, again std::json::malformed{ at = 4 }
+//| std::json::malformed{ at = 2 } after 0 tokens, again std::json::malformed{ at = 2 }
+//| accepted
+//| std::json::malformed{ at = 2 } after 0 tokens, again std::json::malformed{ at = 2 }
+//| std::json::malformed{ at = 5 } after 0 tokens, again std::json::malformed{ at = 5 }
+//| std::json::malformed{ at = 5 } after 0 tokens, again std::json::malformed{ at = 5 }
+//| std::json::malformed{ at = 1 } after 0 tokens, again std::json::malformed{ at = 1 }
+//| std::json::malformed{ at = 1 } after 0 tokens, again std::json::malformed{ at = 1 }
+//| std::json::malformed{ at = 1 } after 0 tokens, again std::json::malformed{ at = 1 }
+//| std::json::malformed{ at = 7 } after 0 tokens, again std::json::malformed{ at = 7 }
+//| accepted
+//| std::json::malformed{ at = 2 } after 0 tokens, again std::json::malformed{ at = 2 }
+//| std::json::malformed{ at = 1 } after 0 tokens, again std::json::malformed{ at = 1 }
+//| std::json::malformed{ at = 1 } after 0 tokens, again std::json::malformed{ at = 1 }
+//| std::json::malformed{ at = 1 } after 0 tokens, again std::json::malformed{ at = 1 }
+//| std::json::malformed{ at = 1 } after 0 tokens, again std::json::malformed{ at = 1 }
+//| std::json::malformed{ at = 1 } after 0 tokens, again std::json::malformed{ at = 1 }
+//| accepted
+//| std::json::malformed{ at = 0 } after 0 tokens, again std::json::malformed{ at = 0 }
+//| std::json::malformed{ at = 9 } after 3 tokens, again std::json::malformed{ at = 9 }

@@ -1,0 +1,85 @@
+// Containers nest at most `depth_limit` deep, json::DEPTH_DEFAULT (128) unless the reader's
+// literal gives another, up to json::DEPTH_MOST (1024). The `{` or `[` one past it is too_deep
+// at its offset. The reader keeps each level's kind, so an end of the other kind is malformed
+// at any depth, past 64 levels too.
+
+use std::{Io, io, json}
+
+// `depth` containers, alternating arrays and objects (`[{"k":[{"k":...}]}]`, the innermost
+// empty), closed; or, if `wrong`, the innermost closed by the other kind's end. How many bytes.
+fn nest { into: []mut u8, depth: usize, wrong: bool } -> usize {
+    let mut n: usize = 0
+    for level in 0..depth {
+        if level % 2 == 0 or level == depth - 1 {
+            into[n] = if level % 2 == 0 { '[' } else { '{' }
+            n = n + 1
+        } else {
+            into[n] = '{'
+            into[n + 1] = '"'
+            into[n + 2] = 'k'
+            into[n + 3] = '"'
+            into[n + 4] = ':'
+            n = n + 5
+        }
+    }
+    for k in 0..depth {
+        let level = depth - 1 - k
+        let array = level % 2 == 0
+        into[n] = if array != (wrong and k == 0) { ']' } else { '}' }
+        n = n + 1
+    }
+    return n
+}
+
+fn read { mut io: Io, input: []u8, limit: usize } {
+    let mut reader = json::Reader{ input, depth_limit = limit, .. }
+    let mut deepest: usize = 0
+    while true {
+        let token = json::read_token{ &reader } iferr err{ error } {
+            io::print_fmt{ &io, text = @fmt("{}, {} deep\n", error, deepest) }
+            return
+        }
+        deepest = @max(deepest, reader.depth)
+        if token is end {
+            io::print_fmt{ &io, text = @fmt("read, {} deep\n", deepest) }
+            return
+        }
+    }
+}
+
+fn main { mut io: Io } {
+    let mut buffer: [8192]u8
+    io::print_fmt{ &io, text = @fmt("default {}, most {}\n", json::DEPTH_DEFAULT, json::DEPTH_MOST) }
+    let at_default = nest{ into = buffer[..], depth = 128, wrong = false }
+    read{ &io, input = buffer[..at_default], limit = json::DEPTH_DEFAULT }
+    let past_default = nest{ into = buffer[..], depth = 129, wrong = false }
+    read{ &io, input = buffer[..past_default], limit = json::DEPTH_DEFAULT }
+    read{ &io, input = "[[[]]]", limit = 3 }
+    read{ &io, input = "[[[[]]]]", limit = 3 }
+    read{ &io, input = "{\"a\":{\"b\":{\"c\":1}}}", limit = 2 }
+    read{ &io, input = "1", limit = 0 }
+    read{ &io, input = "[]", limit = 0 }
+    let at_most = nest{ into = buffer[..], depth = 1024, wrong = false }
+    read{ &io, input = buffer[..at_most], limit = json::DEPTH_MOST }
+    let past_most = nest{ into = buffer[..], depth = 1025, wrong = false }
+    read{ &io, input = buffer[..past_most], limit = json::DEPTH_MOST }
+    // The innermost end of the other kind, 70 and 1000 deep.
+    let wrong_70 = nest{ into = buffer[..], depth = 70, wrong = true }
+    read{ &io, input = buffer[..wrong_70], limit = json::DEPTH_MOST }
+    let wrong_1000 = nest{ into = buffer[..], depth = 1000, wrong = true }
+    read{ &io, input = buffer[..wrong_1000], limit = json::DEPTH_MOST }
+}
+
+//# stdout:
+//| default 128, most 1024
+//| read, 128 deep
+//| std::json::too_deep{ at = 384 }, 128 deep
+//| read, 3 deep
+//| std::json::too_deep{ at = 3 }, 3 deep
+//| std::json::too_deep{ at = 10 }, 2 deep
+//| read, 0 deep
+//| std::json::too_deep{ at = 0 }, 0 deep
+//| read, 1024 deep
+//| std::json::too_deep{ at = 3072 }, 1024 deep
+//| std::json::malformed{ at = 206 }, 70 deep
+//| std::json::malformed{ at = 2996 }, 1000 deep

@@ -4,15 +4,15 @@ Code generation and build logic written in ctxlang, without macros and without m
 compile-time values. Generated files, build programs of several files, `deny_unchecked`,
 `build::declarations` and attributes on fields are done (spec §19).
 
-*Done when:* a JSON generator in ctxlang derives `write` and `read` functions for `#json::derive`
-structs, and `examples/json` uses them for a typed round trip.
+*Done when:* `json_gen` (a top-level library, zultree/PLAN.md §7) derives `read_X` and `write_X`
+functions for the structs, unions and enums marked `#json_gen::codec`, over std's `json` reader
+and writer, and zultree's `proto/` is built with them.
 
 ## What a generator needs
 
 Found while asking whether a build program could derive JSON serialization. For JSON, 1 and 5 are
 the ones that matter; 2, 6 and 7 are small, and 3 only matters for renaming enum values.
-Separately, JSON needs a real library for the generated code to call: `examples/json` is a sample
-program, not a library.
+The generated code calls std's `json` (std/json.ctx): its reader, its writer and `json::Raw`.
 
 - **1. Types are text.** `build::declarations` gives a field's type as a string
   (`"?game::Pos"`), so a generator can't tell what it names: a struct, an enum, or an alias of
@@ -27,20 +27,23 @@ program, not a library.
   through, since `declarations` reads only the executable's files. *Build:* `declarations` reads
   std's declarations too, for 1 to resolve into.
 - **3. Variants have no attributes.** An enum's or a union's variants can't carry one, so
-  there is no `#json::rename` on a variant. *Build:* attributes on variants in the parser and the
-  checker, and `attrs` on `build::Variant`.
+  a generator has nowhere to put per-variant data, such as a variant's JSON name. *Build:*
+  attributes on variants in the parser and the checker, and `attrs` on `build::Variant`.
 - **5. A generator can't report errors.** It prints `FILE:LINE:COL: error: ...` to stderr
   and fails the build by returning 1, which ctxc and the suite's runner treat as a crash.
   *Build:* `build::error{ &b, file, line, col, msg }`, which ctxc reports as its own errors, and
   then fails the build.
 - **6. A generator can't live inside its library.** `add_sources` takes every
-  subdirectory, so a generator in `lib/json/gen` would be compiled into every executable that
-  adds `lib/json`, and those can't build it. *Build:* `add_sources{ ..., deep = false }`, or a
-  rule that a directory a build program takes with `#build::sources` is no executable's.
+  subdirectory, so a generator below a directory that executables add would be compiled into each
+  of them, and those can't build it. `json_gen` turns it around: the generator is `json_gen/` and
+  its attribute is in `json_gen/marks/`, the only part executables add, so a build program that
+  takes `json_gen` with `#build::sources` compiles the marks too (harmless). *Build:*
+  `add_sources{ ..., deep = false }`, or a rule that a directory a build program takes with
+  `#build::sources` is no executable's.
 - **7. A generator can't add the library its code calls.** Only build.ctx's `fn build` names
-  directories, with paths relative to build.ctx, so every build.ctx must add `lib/json` itself
-  beside the generator. *Build:* a way for a generator library to add its own directories to an
-  executable, by paths relative to the library.
+  directories, with paths relative to build.ctx, so every build.ctx must add `json_gen/marks`
+  itself beside the generator. *Build:* a way for a generator library to add its own directories
+  to an executable, by paths relative to the library.
 - **8. `@fmt` doubles every brace.** Generated ctxlang is full of `{` and `}`, so formats
   that write it are full of `{{` and `}}`: lib/ecs_gen has 58 in 24 of its 40 formats. *Build:* a
   string literal or format that writes code without doubling them. Convenience, not a blocker.

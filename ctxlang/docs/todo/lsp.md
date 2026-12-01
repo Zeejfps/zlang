@@ -21,8 +21,8 @@ stay read-only and std's needn't be reparsed after an edit: its trees stay in th
 | the fields each `{` takes: a call's, generic arguments inferred, or a literal's type's | `braces` (recorded by `supplied`, so half-typed braces have them too) | completion of field names, signature help |
 
 1. **The server:** reading messages (a `Content-Length` header, then that many bytes, by
-   `io::read` in a loop), writing them (`io::write_bytes`, then `io::flush`), and JSON, by the
-   parser and printer of `examples/json` moved into `ctxc/`.
+   `io::read` in a loop), writing them (`io::write_bytes`, then `io::flush`), and JSON, by std's
+   `json` reader and writer (std/json.ctx).
 2. **Features, in order:** diagnostics on open and change (debounced), go to definition, hover
    (type and signature), document symbols, completion (names in scope, fields after `.`, context
    fields inside `{`), references, rename, workspace symbols, semantic tokens, signature help,

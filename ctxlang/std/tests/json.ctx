@@ -1,0 +1,101 @@
+// Tests of std's json against JSONTestSuite's parsing tests (github.com/nst/JSONTestSuite, MIT
+// licence, beside this file in JSONTestSuite/ with its LICENSE): every `y_` file is accepted,
+// every `n_` file refused, and each `i_` file, which RFC 8259 leaves to the parser, read as
+// json's header says. The suite's case StdJson/test_suite runs them. The reader's own cases,
+// which run in the interpreter too, are tests/cases/StdJson.
+
+use std::{Fs, Mem, Test, alloc, arena, fs, io, json, mem, slice, test, utf8}
+
+namespace json_tests {
+    // Whether the reader reads `text` to its end, decoding every string, key and number on the
+    // way. A string's decoding must not fail once the reader took it; a number's may, with
+    // out_of_range or not_integer, which are about the type it is decoded to, not about JSON.
+    fn accepts { mut t: Test, text: []u8, into: []mut u8, depth_limit: usize } -> bool {
+        let mut reader = json::Reader{ input = text, depth_limit, .. }
+        while true {
+            let token = json::read_token{ &reader } iferr { return false }
+            match token {
+                key{ text = s } | string{ text = s } => {
+                    @expect(&t, json::decode_string{ text = s, into } is ok)
+                }
+                number{ text = n } => {
+                    _ = json::decode_i64{ text = n } iferr {}
+                    _ = json::decode_u64{ text = n } iferr {}
+                    _ = json::decode_f64{ text = n } iferr {}
+                }
+                end => { return true }
+                else => {}
+            }
+        }
+        return false
+    }
+
+    // Each file of test_parsing whose name starts with `prefix`, and whether it is accepted.
+    fn check_files { mut t: Test, mut fs: Fs, mut mem: Mem, prefix: []u8, expected: &fn{ name: []u8 } -> bool } -> ! {
+        let pages = mem::pages{ &mem, size = 16 << 20 } ifnull { return alloc::out_of_memory }
+        let mut heap = arena::new{ buf = pages }
+        let mut dir = utf8::builder{ realloc = arena::alloc, &heap }
+        try utf8::push_fmt{ b = &dir, text = @fmt("{}/JSONTestSuite/test_parsing", test::dir{ &t }) }
+        let names = try fs::list{ &fs, &heap, realloc = arena::alloc, path = utf8::view{ b = dir }.bytes }
+        let mut count: usize = 0
+        let mut wrong: usize = 0
+        for name in names {
+            if name.len < prefix.len or not slice::eq_bytes{ a = name[..prefix.len], b = prefix } { continue }
+            let mark = arena::mark{ heap }
+            let mut path = utf8::builder{ realloc = arena::alloc, &heap }
+            try utf8::push_fmt{ b = &path, text = @fmt("{}/{}", utf8::view{ b = dir }.bytes, name) }
+            let text = try fs::read_all{ &fs, &heap, realloc = arena::alloc, path = utf8::view{ b = path }.bytes }
+            let into = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = text.len }
+            let got = accepts{ &t, text, into, depth_limit = json::DEPTH_DEFAULT }
+            if got != expected{ name } {
+                io::print_fmt{ io = &t, text = @fmt("{}: {}\n", name, if got { "accepted" } else { "refused" }) }
+                wrong = wrong + 1
+            }
+            count = count + 1
+            arena::restore{ &heap, to = mark }
+        }
+        @expect(&t, count > 0)
+        @expect(&t, wrong == 0)
+    }
+
+    fn yes { name: []u8 } -> bool { return true }
+    fn no { name: []u8 } -> bool { return false }
+
+    // The `i_` files the reader accepts: numbers too large or too small for a double, or with
+    // more digits than an i64 holds, which are JSON all the same; decode_f64, decode_i64 and
+    // decode_u64 say out_of_range or round. It refuses the rest: invalid UTF-8, lone or broken
+    // surrogate escapes, UTF-16 text, a byte order mark, and 500 nested arrays, past
+    // DEPTH_DEFAULT.
+    fn implementation_defined { name: []u8 } -> bool {
+        return name.len >= 9 and slice::eq_bytes{ a = name[..9], b = "i_number_" }
+    }
+
+    #test
+    fn accepts_every_y_file { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        return check_files{ &t, &fs, &mem, prefix = "y_", expected = yes }
+    }
+
+    #test
+    fn refuses_every_n_file { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        return check_files{ &t, &fs, &mem, prefix = "n_", expected = no }
+    }
+
+    #test
+    fn reads_the_i_files_as_documented { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        return check_files{ &t, &fs, &mem, prefix = "i_", expected = implementation_defined }
+    }
+
+    // 500 nested arrays are refused only for the depth: with a limit past 500 they are read.
+    #test
+    fn reads_500_nested_arrays_under_a_higher_limit { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let pages = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
+        let mut heap = arena::new{ buf = pages }
+        let mut path = utf8::builder{ realloc = arena::alloc, &heap }
+        try utf8::push_fmt{ b = &path, text = @fmt("{}/JSONTestSuite/test_parsing/i_structure_500_nested_arrays.json", test::dir{ &t }) }
+        let text = try fs::read_all{ &fs, &heap, realloc = arena::alloc, path = utf8::view{ b = path }.bytes }
+        let mut into: [16]u8
+        @expect(&t, not accepts{ &t, text, into = into[..], depth_limit = json::DEPTH_DEFAULT })
+        @expect(&t, accepts{ &t, text, into = into[..], depth_limit = 500 })
+        @expect(&t, not accepts{ &t, text, into = into[..], depth_limit = 499 })
+    }
+}

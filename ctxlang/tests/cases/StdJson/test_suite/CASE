@@ -1,0 +1,7 @@
+// std's tests of json against JSONTestSuite's parsing tests (std/tests/json.ctx, the suite's
+// files beside it): every y_ file accepted, every n_ file refused, and the i_ files read as
+// json's header says. They read files, so they run compiled, in ctxc test; the reader's own
+// cases beside this one run in the interpreter too.
+//# $ ctxc test {home}/std/tests json_tests
+//# stdout:
+//| tests: 4 run, 4 passed, 0 failed, 0 skipped, {n} not selected, {n} checks

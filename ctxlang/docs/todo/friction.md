@@ -130,7 +130,8 @@ as the write-ups gave them.
     declares them `offset: usize`, which works only because 64-bit ABIs pass the two alike.
     *Hit by 1:* glspike.
 
-35. **`null` can't name a variant,** so `types::Type`'s is `nil`. Cosmetic. *Hit by 1:* ctxc.
+35. **`null` can't name a variant,** so `types::Type`'s is `nil`, and std's `json::Token` has
+    `null_`. Cosmetic. *Hit by 2:* ctxc, std's json.
 
 36. **The mutex isn't fair, and std doesn't say so.** Windows' slim locks let a thread that
     unlocks and locks again keep the lock: mixtest let the other thread in 97 times in 3,000
@@ -226,3 +227,29 @@ as the write-ups gave them.
     `let mut first: ! = task::out_of_resources`, an error that means nothing there. A field
     marked as written before it is read, as `let x: T` is checked (spec §11, Initialization),
     would say it. *Hit by 1:* deadlines' tests.
+
+54. **A pattern can't hold a literal.** `token is key{ text = "id" }` and
+    `r is json::no_value{ at = 1 }` don't parse, so a reader of JSON keys binds first and
+    compares after: `if token is key{ text } and text == "id"`, or
+    `let name = if token is key{ text } { text } else { "" }`. A literal in a pattern's field,
+    matched by `==`, would say it in one step. *Hit by 1:* std's json (key dispatch, and its
+    tests' error checks).
+
+55. **std has no `api.ctx`, so a std namespace's internals are everyone's.** `json::Reader`'s
+    working fields (`at`, `offset`, `depth`, `expect`, `objects`) can be set in a literal, and
+    json reaches utf8's `seq_len` (the length of the valid sequence at a position), which sits in
+    utf8's internals section, because nothing stops it. With no parameter defaults either, a
+    reader's option is a field with a default in that same literal:
+    `json::Reader{ input, depth_limit = 32, .. }`. A module boundary for std's namespaces
+    (spec §10, Modules) would hide the working fields, and `seq_len` would become public on
+    purpose or stay utf8's. *Hit by 1:* std's json.
+
+56. **No "undo on error".** Each json writer function that can fail partway restores the
+    writer by hand so that a failed write leaves it unchanged:
+    `let kept = writer.len; _ = put_string{ .. } iferr err{ error } { writer.len = kept; return error }`.
+    An `errdefer`-like statement, run only when the function returns an error, would say it
+    once. *Hit by 1:* std's json (every writer fn).
+
+57. **No `@assert` outside tests.** The suite's std cases print booleans and match the output,
+    since only a `#test` fn can check a condition with its line. *Hit by 1:* std's json (its
+    suite cases).

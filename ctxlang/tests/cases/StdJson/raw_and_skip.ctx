@@ -1,0 +1,93 @@
+// json::read_raw takes the next value whole, as a Raw slice of the input, an object or an array
+// with all inside it; skip_value skips it. Where the next token begins no value (a key, an end)
+// they fail with no_value at its offset, and an error inside the value leaves the reader where
+// it was. json::from checks a whole text is one value, and json::from_literal does while
+// compiling.
+
+use std::{Io, io, json}
+
+// The fields of an object: "id" read, "tool" kept raw, the rest skipped.
+fn pick { mut io: Io, input: []u8 } -> ! {
+    let mut reader = json::Reader{ input, .. }
+    _ = try json::read_token{ &reader }
+    while true {
+        let token = try json::read_token{ &reader }
+        if token is end_object { break }
+        let name: []u8 = if token is key{ text } { text } else { "" }
+        if name == "id" {
+            let id = try json::read_token{ &reader }
+            if id is number{ text } { io::print_fmt{ &io, text = @fmt("id {}\n", try json::decode_i64{ text }) } }
+        } else if name == "tool" {
+            let raw = try json::read_raw{ &reader }
+            io::print_fmt{ &io, text = @fmt("tool {} at {}\n", raw.text, reader.at) }
+        } else {
+            try json::skip_value{ &reader }
+        }
+    }
+    io::print_fmt{ &io, text = @fmt("then {}\n", try json::read_token{ &reader } is end) }
+}
+
+fn say { mut io: Io, result: !json::Raw } {
+    match result {
+        ok{ value } => { io::print_fmt{ &io, text = @fmt("[{}]\n", value.text) } }
+        err{ error } => { io::print_fmt{ &io, text = @fmt("{}\n", error) } }
+    }
+}
+
+const TOOL: json::Raw = json::from_literal{ " {\"name\": \"ls\", \"args\": [\"-l\"]}\n" }
+
+fn main { mut io: Io } -> ! {
+    try pick{ &io, input = "{\"skip\":{\"a\":[1,{\"b\":[]}]},\"id\":7,\"tool\":{\"name\":\"ls\",\"args\":[\"-l\",\"x\"]},\"more\":[[]],\"last\":\"s\"}" }
+    try pick{ &io, input = "{\"tool\": [ 1, 2 ] , \"id\": -3}" }
+
+    // The whole text, and no_value where no value begins.
+    let mut reader = json::Reader{ input = "{\"a\":[]}", .. }
+    say{ &io, result = json::read_raw{ &reader } }
+    reader = json::Reader{ input = "{\"a\":[]}", .. }
+    _ = try json::read_token{ &reader }
+    say{ &io, result = json::read_raw{ &reader } }               // a key
+    _ = try json::read_token{ &reader }
+    _ = try json::read_token{ &reader }
+    say{ &io, result = json::read_raw{ &reader } }               // the array's end
+    _ = try json::read_token{ &reader }
+    say{ &io, result = json::read_raw{ &reader } }               // the object's
+    _ = json::skip_value{ &reader } iferr err{ error } { io::print_fmt{ &io, text = @fmt("skip: {}\n", error) } }
+    _ = try json::read_token{ &reader }
+    say{ &io, result = json::read_raw{ &reader } }               // the input's
+
+    // An error inside the value: the reader stays before it.
+    let mut broken = json::Reader{ input = "[{\"a\":[1,]}]", .. }
+    _ = try json::read_token{ reader = &broken }
+    _ = json::skip_value{ reader = &broken } iferr err{ error } { io::print_fmt{ &io, text = @fmt("skip: {}\n", error) } }
+    io::print_fmt{ &io, text = @fmt("still at {}, next {}\n", broken.offset, try json::read_token{ reader = &broken } is begin_object) }
+
+    // from.
+    say{ &io, result = json::from{ text = "  {\"a\" : [1, 2]}\r\n" } }
+    say{ &io, result = json::from{ text = "\"s\"" } }
+    say{ &io, result = json::from{ text = "1 2" } }
+    say{ &io, result = json::from{ text = "" } }
+    say{ &io, result = json::from{ text = "[]]" } }
+    io::print_fmt{ &io, text = @fmt("const [{}]\n", TOOL.text) }
+}
+
+//# stdout:
+//| id 7
+//| tool {"name":"ls","args":["-l","x"]} at 41
+//| then true
+//| tool [ 1, 2 ] at 9
+//| id -3
+//| then true
+//| [{"a":[]}]
+//| std::json::no_value{ at = 1 }
+//| std::json::no_value{ at = 6 }
+//| std::json::no_value{ at = 7 }
+//| skip: std::json::no_value{ at = 7 }
+//| std::json::no_value{ at = 8 }
+//| skip: std::json::malformed{ at = 9 }
+//| still at 1, next true
+//| [{"a" : [1, 2]}]
+//| ["s"]
+//| std::json::malformed{ at = 2 }
+//| std::json::malformed{ at = 0 }
+//| std::json::malformed{ at = 2 }
+//| const [{"name": "ls", "args": ["-l"]}]

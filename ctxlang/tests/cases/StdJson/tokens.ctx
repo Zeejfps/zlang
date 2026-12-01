@@ -1,0 +1,108 @@
+// json::read_token walks a text a token at a time, each at its offset (`reader.at`): keys and
+// strings as the bytes between their quotes, escapes as written, numbers as written, and `end`
+// once the value and the whitespace after it are read, then `end` again. peek_token gives the
+// next token and leaves the reader where it was.
+
+use std::{Io, io, json}
+
+fn dump { mut io: Io, input: []u8 } {
+    let mut reader = json::Reader{ input, .. }
+    while true {
+        let token = json::read_token{ &reader } iferr err{ error } {
+            io::print_fmt{ &io, text = @fmt("  {}\n", error) }
+            return
+        }
+        let at = reader.at
+        match token {
+            begin_object => { io::print_fmt{ &io, text = @fmt("  {} begin_object\n", at) } }
+            end_object => { io::print_fmt{ &io, text = @fmt("  {} end_object\n", at) } }
+            begin_array => { io::print_fmt{ &io, text = @fmt("  {} begin_array\n", at) } }
+            end_array => { io::print_fmt{ &io, text = @fmt("  {} end_array\n", at) } }
+            key{ text, escaped } => { io::print_fmt{ &io, text = @fmt("  {} key \"{}\" {}\n", at, text, escaped) } }
+            string{ text, escaped } => { io::print_fmt{ &io, text = @fmt("  {} string \"{}\" {}\n", at, text, escaped) } }
+            number{ text } => { io::print_fmt{ &io, text = @fmt("  {} number {}\n", at, text) } }
+            boolean{ value } => { io::print_fmt{ &io, text = @fmt("  {} boolean {}\n", at, value) } }
+            null_ => { io::print_fmt{ &io, text = @fmt("  {} null\n", at) } }
+            end => {
+                io::print_fmt{ &io, text = @fmt("  {} end\n", at) }
+                return
+            }
+        }
+    }
+}
+
+fn main { mut io: Io } -> ! {
+    io::print_fmt{ &io, text = @fmt("object:\n") }
+    dump{ &io, input = "{\"a\":1,\"b\":[true,false,null],\"c\":{},\"d\":[]}" }
+    io::print_fmt{ &io, text = @fmt("whitespace:\n") }
+    dump{ &io, input = " \t\r\n[ 1 , \"x\" ]\n" }
+    io::print_fmt{ &io, text = @fmt("scalars:\n") }
+    dump{ &io, input = "-0.5e+10" }
+    dump{ &io, input = "\"caf\xC3\xA9 \\\"q\\\" \\u00e9\"" }
+    dump{ &io, input = "null" }
+    io::print_fmt{ &io, text = @fmt("nested:\n") }
+    dump{ &io, input = "[[{\"k\":[{}]}],0]" }
+
+    // `end` again past the end, and peek_token, which reads nothing.
+    let mut reader = json::Reader{ input = "[7]", .. }
+    let peeked = try json::peek_token{ reader }
+    io::print_fmt{ &io, text = @fmt("peek {} at offset {}\n", peeked is begin_array, reader.offset) }
+    _ = try json::read_token{ &reader }
+    let seven = try json::peek_token{ reader }
+    io::print_fmt{ &io, text = @fmt("peek {} at offset {}\n", seven is number, reader.offset) }
+    _ = try json::read_token{ &reader }
+    _ = try json::read_token{ &reader }
+    let first = try json::read_token{ &reader }
+    let again = try json::read_token{ &reader }
+    io::print_fmt{ &io, text = @fmt("end {} {} at {}\n", first is end, again is end, reader.at) }
+}
+
+//# stdout:
+//| object:
+//|   0 begin_object
+//|   1 key "a" false
+//|   5 number 1
+//|   7 key "b" false
+//|   11 begin_array
+//|   12 boolean true
+//|   17 boolean false
+//|   23 null
+//|   27 end_array
+//|   29 key "c" false
+//|   33 begin_object
+//|   34 end_object
+//|   36 key "d" false
+//|   40 begin_array
+//|   41 end_array
+//|   42 end_object
+//|   43 end
+//| whitespace:
+//|   4 begin_array
+//|   6 number 1
+//|   10 string "x" false
+//|   14 end_array
+//|   16 end
+//| scalars:
+//|   0 number -0.5e+10
+//|   8 end
+//|   0 string "café \"q\" \u00e9" true
+//|   20 end
+//|   0 null
+//|   4 end
+//| nested:
+//|   0 begin_array
+//|   1 begin_array
+//|   2 begin_object
+//|   3 key "k" false
+//|   7 begin_array
+//|   8 begin_object
+//|   9 end_object
+//|   10 end_array
+//|   11 end_object
+//|   12 end_array
+//|   14 number 0
+//|   15 end_array
+//|   16 end
+//| peek true at offset 0
+//| peek true at offset 1
+//| end true true at 3

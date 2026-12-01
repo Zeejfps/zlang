@@ -1,0 +1,711 @@
+// std: json. JSON text (RFC 8259): a reader that walks one complete text held in a buffer a
+// token at a time, a writer of compact JSON into a buffer, and Raw, a piece of text known to be
+// one JSON value. There is no tree: a program reads the tokens it wants into its own types and
+// skips the rest.
+//
+//   let mut reader = json::Reader{ input = line, .. }
+//   _ = try json::read_token{ &reader }                       // begin_object
+//   while true {
+//       let token = try json::read_token{ &reader }
+//       if token is end_object { break }
+//       if token is key{ text } and text == "type" {
+//           let kind = try json::read_token{ &reader }       // string{ text, escaped }
+//       } else {
+//           try json::skip_value{ &reader }
+//       }
+//   }
+//
+//   let mut buffer: [4096]u8
+//   let mut writer = json::Writer{ into = buffer[..], .. }
+//   try json::begin_object{ &writer }
+//   try json::write_key{ &writer, key = "type" }
+//   try json::write_string{ &writer, s = "user" }
+//   try json::end_object{ &writer }
+//   let line = json::view{ writer }                           // {"type":"user"}
+//
+// It is pure, with no capability and no allocator, so it runs in the interpreter and while
+// compiling.
+//
+// What the reader reads is RFC 8259's JSON-text, strictly: one value with optional whitespace
+// (space, tab, line feed, carriage return) around it and nothing else, so no byte order mark,
+// no trailing comma, no comment, no leading zero ("01"), no `+` before a number, no NaN or
+// Infinity, no single quotes. A string's bytes are valid UTF-8 (overlong forms, surrogates and
+// code points past U+10FFFF are not), with no control byte below 0x20 unescaped, and its
+// escapes are RFC 8259's: `\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t` and `\uXXXX`, where a
+// high surrogate's escape is followed at once by a low surrogate's and a low surrogate's
+// escape never stands alone. Containers nest at most `depth_limit` deep. A number's value
+// isn't read until the program asks (decode_i64, decode_u64, decode_f64), so a number of any
+// size is a valid token.
+//
+// Nothing is copied: a token's text is a slice of the input. A string's or a key's is what is
+// between its quotes, escapes still written, and decode_string writes the text it stands for
+// into a buffer of the caller's. `escaped` says whether there is any escape to decode: when
+// there isn't, the slice is the text.
+//
+// Errors: malformed{ at } is input that isn't JSON, `at` the offset of the first byte that can't
+// be there, or the input's length when it ends too soon; too_deep{ at } is a `{` or `[` past the
+// depth limit, at its offset. A failed read leaves the reader as it was, so the same call
+// fails the same way again. A token's offset is `reader.at` once it is read.
+//
+// Buffers: decode_string and the writer fail with too_small when `into` is too small, rather
+// than panic as url's do: how much a decoded string or a message takes depends on the input,
+// so a short buffer is something a program meets at run time. A write that fails leaves the
+// writer as it was. The writer panics where a program writes JSON that can't be: a key outside
+// an object or two in a row, a value where an object wants its key, an end that closes nothing
+// or the other kind, a second value at the top level.
+
+namespace std {
+    namespace json {
+        // The deepest a Reader's depth_limit may be, and the deepest a Writer nests.
+        const DEPTH_MOST: usize = 1024
+        // A Reader's depth_limit unless the program gives another.
+        const DEPTH_DEFAULT: usize = 128
+
+        error malformed{ at: usize }        // not JSON: the offset of the first byte that can't be there
+        error too_deep{ at: usize }         // a `{` or `[` past the reader's depth_limit, or the writer's DEPTH_MOST
+        error no_value{ at: usize }         // read_raw or skip_value where the next token begins no value
+        error too_small                     // `into` can't hold what decode_string or a write puts there
+        error out_of_range                  // a number too large for the type decode gives
+        error not_integer                   // decode_i64 or decode_u64 of a number with a fraction or an exponent
+        error not_finite                    // write_f64 of an infinity or a NaN
+
+        // One step of the walk. `key` and `string` are the text between the quotes, escapes as
+        // written (`escaped` if there are any); `number` is the number's text as written. `end` is
+        // the end of the input, after the one value and the whitespace after it; reading past it
+        // gives `end` again.
+        union Token {
+            begin_object,
+            end_object,
+            begin_array,
+            end_array,
+            key{ text: []u8, escaped: bool },
+            string{ text: []u8, escaped: bool },
+            number{ text: []u8 },
+            boolean{ value: bool },
+            null_,
+            end,
+        }
+
+        // A piece of JSON text known to be one value, without whitespace around it: what read_raw
+        // gives and write_raw writes, for a value a program keeps as it is (a tool's input, an
+        // event it doesn't know). `from` and `from_literal` check a text; a Raw made by hand, as
+        // `json::Raw{ text }`, is the program's word that it is one.
+        struct Raw { text: []u8 }
+
+        // Where a walk is: `input` is the whole text and isn't changed; `at` is the offset of the
+        // last token read, and `offset` where the next read starts. `depth_limit` is how deep
+        // containers may nest, at most DEPTH_MOST; give it in the literal,
+        // `json::Reader{ input, depth_limit = 32, .. }`. The other fields are the walk's own.
+        struct Reader {
+            input: []u8,
+            depth_limit: usize = DEPTH_DEFAULT,
+            at: usize = 0,
+            offset: usize = 0,
+            depth: usize = 0,
+            expect: Expect = Expect::value,
+            objects: [16]u64 = [0; 16],         // bit d set: the container at depth d + 1 is an object
+        }
+
+        // What the walk expects next.
+        enum Expect: u8 {
+            value,                              // a value: at the start, after a `:` or after an array's `,`
+            first_value,                        // a value or `]`, after `[`
+            first_key,                          // a key or `}`, after `{`
+            key,                                // a key, after an object's `,`
+            more,                               // `,` or the container's end, after a value in one
+            done,                               // the end of the input, after the top-level value
+        }
+
+        // ---- reading
+
+        // The next token. Fails with malformed{ at } or too_deep{ at } (the header) and leaves the
+        // reader as it was. Panics if depth_limit is past DEPTH_MOST.
+        fn read_token { mut reader: Reader } -> !Token {
+            if reader.depth_limit > DEPTH_MOST { @panic("json::read_token: depth_limit is past json::DEPTH_MOST") }
+            let input = reader.input
+            let mut i = skip_space{ input, from = reader.offset }
+            let mut expect = reader.expect
+            if expect == Expect::more {
+                let object = is_object{ objects = reader.objects, depth = reader.depth }
+                let closer: u8 = if object { '}' } else { ']' }
+                if i == input.len { return malformed{ at = i } }
+                if input[i] == closer { return close{ &reader, at = i } }
+                if input[i] != ',' { return malformed{ at = i } }
+                i = skip_space{ input, from = i + 1 }
+                expect = if object { Expect::key } else { Expect::value }
+            }
+            if expect == Expect::done {
+                if i < input.len { return malformed{ at = i } }
+                reader.at = i
+                reader.offset = i
+                return Token::end
+            }
+            if expect == Expect::first_key and i < input.len and input[i] == '}' { return close{ &reader, at = i } }
+            if expect == Expect::first_value and i < input.len and input[i] == ']' { return close{ &reader, at = i } }
+            if expect == Expect::key or expect == Expect::first_key {
+                if i == input.len or input[i] != '"' { return malformed{ at = i } }
+                let s = try scan_string{ input, from = i }
+                let colon = skip_space{ input, from = s.end }
+                if colon == input.len or input[colon] != ':' { return malformed{ at = colon } }
+                reader.at = i
+                reader.offset = colon + 1
+                reader.expect = Expect::value
+                return Token::key{ text = input[i + 1..s.end - 1], escaped = s.escaped }
+            }
+            return read_value{ &reader, at = i }
+        }
+
+        // The next token without reading it: what read_token would give, the reader unchanged.
+        fn peek_token { reader: Reader } -> !Token {
+            let mut ahead = reader
+            return read_token{ reader = &ahead }
+        }
+
+        // The next value whole, an object or an array with all inside it, as Raw: its text is a
+        // slice of the input, and `reader.at` its offset. Fails with no_value{ at } where the next
+        // token is a key, a container's end or the input's, and with read_token's errors, each
+        // leaving the reader as it was.
+        fn read_raw { mut reader: Reader } -> !Raw {
+            let mut ahead = reader
+            let first = try read_token{ reader = &ahead }
+            let start = ahead.at
+            if first is key or first is end_object or first is end_array or first is end { return no_value{ at = start } }
+            if first is begin_object or first is begin_array {
+                let inside = ahead.depth
+                while ahead.depth >= inside { _ = try read_token{ reader = &ahead } }
+            }
+            let text = ahead.input[start..ahead.offset]
+            reader = ahead
+            reader.at = start
+            return Raw{ text }
+        }
+
+        // Skips the next value, as read_raw reads it.
+        fn skip_value { mut reader: Reader } -> ! {
+            _ = try read_raw{ &reader }
+        }
+
+        // `text` as Raw if it is one JSON value, with optional whitespace around it, which Raw
+        // leaves out; malformed{ at } or too_deep{ at } (DEPTH_DEFAULT) if it isn't.
+        fn from { text: []u8 } -> !Raw {
+            let mut reader = Reader{ input = text, .. }
+            let raw = try read_raw{ &reader }
+            _ = try read_token{ &reader }       // `end`, or malformed at what follows the value
+            return raw
+        }
+
+        // A string literal as Raw, checked while compiling: text that isn't one JSON value is a
+        // compile error at the call. `from` is the run-time version.
+        #comptime
+        fn from_literal { s: strlit } -> !Raw {
+            return from{ text = s.bytes }
+        }
+
+        // ---- decoding tokens
+
+        // The text a string's or a key's token stands for, its escapes undone, written to the
+        // start of `into`: as many bytes as `text` at most. too_small if it doesn't fit. `text` is
+        // a token's; other bytes are checked as the reader checks a string's, and fail with
+        // malformed{ at }, the offset in `text`.
+        fn decode_string { text: []u8, into: []mut u8 } -> !utf8::String {
+            let mut i: usize = 0
+            let mut n: usize = 0
+            while i < text.len {
+                let c = text[i]
+                if c == '\\' {
+                    let e = try read_escape{ text, at = i }
+                    let mut bytes: [4]u8
+                    let s = utf8::encode{ c = e.c, into = bytes[..] }
+                    n = try copy_into{ into, n, bytes = s.bytes }
+                    i = i + e.size
+                } else {
+                    // The run of bytes up to the next escape, checked.
+                    let mut j = i
+                    while j < text.len and text[j] != '\\' {
+                        j = try scan_char{ input = text, at = j }
+                    }
+                    n = try copy_into{ into, n, bytes = text[i..j] }
+                    i = j
+                }
+            }
+            return utf8::String{ bytes = into[..n] }
+        }
+
+        // A number token's value as an i64. A number with a fraction or an exponent is
+        // not_integer ("1.0" and "1e2" too), one past i64's range out_of_range; "-0" is 0. Text
+        // that isn't a JSON number is malformed{ at }.
+        fn decode_i64 { text: []u8 } -> !i64 {
+            let digits = try find_integer{ text }
+            let negative = text[0] == '-'
+            // Gathered as a negative number, so that i64's minimum fits.
+            let min: i64 = -9223372036854775808
+            let mut v: i64 = 0
+            for c in digits {
+                let d = @as(i64, c - '0')
+                if v < (min + d) / 10 { return out_of_range }
+                v = v * 10 - d
+            }
+            if negative { return v }
+            if v == min { return out_of_range }
+            return -v
+        }
+
+        // A number token's value as a u64, as decode_i64 gives an i64; "-0" is 0 and any other
+        // negative number out_of_range.
+        fn decode_u64 { text: []u8 } -> !u64 {
+            let digits = try find_integer{ text }
+            let max: u64 = 18446744073709551615
+            let mut v: u64 = 0
+            for c in digits {
+                let d = @as(u64, c - '0')
+                if v > (max - d) / 10 { return out_of_range }
+                v = v * 10 + d
+            }
+            if text[0] == '-' and v != 0 { return out_of_range }
+            return v
+        }
+
+        // A number token's value as the nearest f64. One too large for f64 is out_of_range; one
+        // too small is 0 (or the nearest subnormal), with its sign. Text that isn't a JSON number
+        // is malformed{ at }.
+        fn decode_f64 { text: []u8 } -> !f64 {
+            let end = try scan_number{ input = text, from = 0 }
+            if end < text.len { return malformed{ at = end } }
+            let v = ascii::f64_parse{ text }
+            if v == math::INF or v == -math::INF { return out_of_range }
+            return v
+        }
+
+        // ---- writing
+
+        // Compact JSON written into `into`: no whitespace, `,` and `:` where they go. `len` is how
+        // many bytes are written; the other fields are the writer's own. Make one with
+        // `json::Writer{ into = buffer[..], .. }`.
+        struct Writer {
+            into: []mut u8,
+            len: usize = 0,
+            depth: usize = 0,
+            place: Place = Place::start,
+            objects: [16]u64 = [0; 16],         // bit d set: the container at depth d + 1 is an object
+        }
+
+        // Where the writer is.
+        enum Place: u8 {
+            start,                              // nothing written: the top-level value goes here
+            first,                              // after `{` or `[`
+            next,                               // after a value in a container: a `,` before the next
+            value,                              // after a key: its value
+            done,                               // the top-level value is complete
+        }
+
+        // What is written so far: once the top-level value is complete, one JSON text.
+        fn view { writer: Writer } -> []u8 {
+            return writer.into[..writer.len]
+        }
+
+        // Whether the top-level value is complete.
+        fn is_done { writer: Writer } -> bool {
+            return writer.place == Place::done
+        }
+
+        // `{` and `}`, `[` and `]`. A begin past DEPTH_MOST fails with too_deep{ at }, the offset
+        // where it would have gone.
+        fn begin_object { mut writer: Writer } -> ! {
+            return open{ &writer, object = true }
+        }
+
+        fn end_object { mut writer: Writer } -> ! {
+            return shut{ &writer, object = true }
+        }
+
+        fn begin_array { mut writer: Writer } -> ! {
+            return open{ &writer, object = false }
+        }
+
+        fn end_array { mut writer: Writer } -> ! {
+            return shut{ &writer, object = false }
+        }
+
+        // An object's key, written as write_string writes a string, and its `:`.
+        fn write_key { mut writer: Writer, key: []u8 } -> ! {
+            let separator = find_separator{ writer, key = true }
+            let kept = writer.len
+            _ = put_string{ &writer, separator, s = key, colon = true } iferr err{ error } {
+                writer.len = kept
+                return error
+            }
+            writer.place = Place::value
+        }
+
+        // s in quotes: `"`, `\` and the bytes below 0x20 escaped (`\n`, `\r`, `\t`, and `\u00XX`
+        // for the others), valid UTF-8 as it is, and each byte that starts no valid UTF-8
+        // sequence written as `\ufffd`, the replacement character, so that what is written is
+        // JSON whatever the bytes are (utf8::write_json).
+        fn write_string { mut writer: Writer, s: []u8 } -> ! {
+            let separator = find_separator{ writer, key = false }
+            let kept = writer.len
+            _ = put_string{ &writer, separator, s, colon = false } iferr err{ error } {
+                writer.len = kept
+                return error
+            }
+            finish_value{ &writer }
+        }
+
+        fn write_i64 { mut writer: Writer, n: i64 } -> ! {
+            let mut digits: [20]u8
+            return put_value{ &writer, bytes = utf8::fmt_i64{ n, into = digits[..] }.bytes }
+        }
+
+        fn write_u64 { mut writer: Writer, n: u64 } -> ! {
+            let mut digits: [20]u8
+            return put_value{ &writer, bytes = utf8::fmt_u64{ n, into = digits[..] }.bytes }
+        }
+
+        // The shortest text that reads back as n ("0.1", "3.0", "1e+100", "-0.0"). An infinity
+        // or a NaN, which JSON has no text for, is not_finite.
+        fn write_f64 { mut writer: Writer, n: f64 } -> ! {
+            if n != n or n == math::INF or n == -math::INF { return not_finite }
+            let mut digits: [32]u8
+            return put_value{ &writer, bytes = utf8::fmt_f64{ n, into = digits[..] }.bytes }
+        }
+
+        fn write_bool { mut writer: Writer, value: bool } -> ! {
+            return put_value{ &writer, bytes = if value { "true" } else { "false" } }
+        }
+
+        fn write_null { mut writer: Writer } -> ! {
+            return put_value{ &writer, bytes = "null" }
+        }
+
+        // A Raw value without the whitespace outside its strings, so that what is written stays
+        // compact, on one line, whatever the Raw was read from.
+        fn write_raw { mut writer: Writer, raw: Raw } -> ! {
+            let separator = find_separator{ writer, key = false }
+            let kept = writer.len
+            _ = put_compact{ &writer, separator, text = raw.text } iferr err{ error } {
+                writer.len = kept
+                return error
+            }
+            finish_value{ &writer }
+        }
+
+        // ---- internals: reading
+
+        // Offset of the first byte at or after `from` that isn't JSON's whitespace.
+        fn skip_space { input: []u8, from: usize } -> usize {
+            let mut i = from
+            while i < input.len {
+                let c = input[i]
+                if c != ' ' and c != '\t' and c != '\n' and c != '\r' { break }
+                i = i + 1
+            }
+            return i
+        }
+
+        // Whether the container at `depth`, which isn't 0, is an object.
+        fn is_object { objects: [16]u64, depth: usize } -> bool {
+            let bit = depth - 1
+            return objects[bit / 64] & (@as(u64, 1) << (bit % 64)) != 0
+        }
+
+        // Marks the container at `depth` an object or an array.
+        fn mark_kind { mut objects: [16]u64, depth: usize, object: bool } {
+            let bit = depth - 1
+            let mask = @as(u64, 1) << (bit % 64)
+            objects[bit / 64] = if object { objects[bit / 64] | mask } else { objects[bit / 64] & ~mask }
+        }
+
+        // What the walk expects after a value at the reader's depth.
+        fn expect_after { depth: usize } -> Expect {
+            return if depth == 0 { Expect::done } else { Expect::more }
+        }
+
+        // The end of the container being read, at `at`: the caller has seen it is the right one.
+        fn close { mut reader: Reader, at: usize } -> Token {
+            let object = is_object{ objects = reader.objects, depth = reader.depth }
+            reader.depth = reader.depth - 1
+            reader.at = at
+            reader.offset = at + 1
+            reader.expect = expect_after{ depth = reader.depth }
+            return if object { Token::end_object } else { Token::end_array }
+        }
+
+        // The value that starts at `at`.
+        fn read_value { mut reader: Reader, at: usize } -> !Token {
+            let input = reader.input
+            if at == input.len { return malformed{ at } }
+            let c = input[at]
+            if c == '{' or c == '[' {
+                if reader.depth >= reader.depth_limit { return too_deep{ at } }
+                reader.depth = reader.depth + 1
+                mark_kind{ objects = &reader.objects, depth = reader.depth, object = c == '{' }
+                reader.at = at
+                reader.offset = at + 1
+                if c == '{' {
+                    reader.expect = Expect::first_key
+                    return Token::begin_object
+                }
+                reader.expect = Expect::first_value
+                return Token::begin_array
+            }
+            if c == '"' {
+                let s = try scan_string{ input, from = at }
+                return take_value{ &reader, at, end = s.end, token = Token::string{ text = input[at + 1..s.end - 1], escaped = s.escaped } }
+            }
+            if c == '-' or ascii::is_digit{ c } {
+                let end = try scan_number{ input, from = at }
+                return take_value{ &reader, at, end, token = Token::number{ text = input[at..end] } }
+            }
+            if c == 't' {
+                return take_value{ &reader, at, end = try scan_word{ input, from = at, word = "true" }, token = Token::boolean{ value = true } }
+            }
+            if c == 'f' {
+                return take_value{ &reader, at, end = try scan_word{ input, from = at, word = "false" }, token = Token::boolean{ value = false } }
+            }
+            if c == 'n' {
+                return take_value{ &reader, at, end = try scan_word{ input, from = at, word = "null" }, token = Token::null_ }
+            }
+            return malformed{ at }
+        }
+
+        // A value that isn't a container, read from `at` to `end`.
+        fn take_value { mut reader: Reader, at: usize, end: usize, token: Token } -> Token {
+            reader.at = at
+            reader.offset = end
+            reader.expect = expect_after{ depth = reader.depth }
+            return token
+        }
+
+        // `word` at `from`, and the offset after it.
+        fn scan_word { input: []u8, from: usize, word: []u8 } -> !usize {
+            for c at k in word {
+                if from + k == input.len or input[from + k] != c { return malformed{ at = from + k } }
+            }
+            return from + word.len
+        }
+
+        struct Scanned { end: usize, escaped: bool }
+
+        // The string whose `"` is at `from`: the offset after its closing `"`, and whether it has an
+        // escape.
+        fn scan_string { input: []u8, from: usize } -> !Scanned {
+            let mut i = from + 1
+            let mut escaped = false
+            while i < input.len {
+                let c = input[i]
+                if c == '"' { return Scanned{ end = i + 1, escaped } }
+                if c == '\\' {
+                    i = i + try read_escape{ text = input, at = i }.size
+                    escaped = true
+                } else {
+                    i = try scan_char{ input, at = i }
+                }
+            }
+            return malformed{ at = i }
+        }
+
+        // The offset after the character at `at`, which isn't an escape: a byte below 0x20 or one
+        // that starts no valid UTF-8 sequence is malformed, and so is a `"`, which ends a string
+        // and so is never inside one's text.
+        fn scan_char { input: []u8, at: usize } -> !usize {
+            let c = input[at]
+            if c < 32 or c == '"' { return malformed{ at } }
+            if c < 128 { return at + 1 }
+            let n = utf8::seq_len{ bytes = input, i = at }
+            if n == 0 { return malformed{ at } }
+            return at + n
+        }
+
+        struct Escape { c: u32, size: usize }
+
+        // The escape whose `\` is at `at`: the character it stands for and how many bytes it takes,
+        // a surrogate pair's two escapes as one.
+        fn read_escape { text: []u8, at: usize } -> !Escape {
+            if at + 1 == text.len { return malformed{ at = at + 1 } }
+            let c: u32 = match text[at + 1] {
+                '"' => '"',
+                '\\' => '\\',
+                '/' => '/',
+                'b' => 8,
+                'f' => 12,
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                'u' => 0,
+                else => return malformed{ at = at + 1 }
+            }
+            if text[at + 1] != 'u' { return Escape{ c, size = 2 } }
+            let high = try read_hex4{ text, at = at + 2 }
+            if high >= 0xDC00 and high <= 0xDFFF { return malformed{ at } }        // a low surrogate alone
+            if high < 0xD800 or high > 0xDBFF { return Escape{ c = high, size = 6 } }
+            // A high surrogate: the low one's escape must follow.
+            if at + 8 > text.len or text[at + 6] != '\\' or text[at + 7] != 'u' { return malformed{ at } }
+            let low = try read_hex4{ text, at = at + 8 }
+            if low < 0xDC00 or low > 0xDFFF { return malformed{ at = at + 6 } }
+            return Escape{ c = 0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00), size = 12 }
+        }
+
+        // Four hexadecimal digits at `at`, of either case.
+        fn read_hex4 { text: []u8, at: usize } -> !u32 {
+            let mut v: u32 = 0
+            for k in 0..4 {
+                if at + k == text.len { return malformed{ at = at + k } }
+                let c = text[at + k]
+                let d: u32 = match c {
+                    '0'..='9' => c - '0',
+                    'a'..='f' => c - 'a' + 10,
+                    'A'..='F' => c - 'A' + 10,
+                    else => return malformed{ at = at + k }
+                }
+                v = v * 16 + d
+            }
+            return v
+        }
+
+        // The number at `from` (RFC 8259 §6): `-`, then `0` or digits that don't start with 0, then
+        // `.` and digits, then `e` or `E`, a sign and digits, the last two parts optional. The
+        // offset after it; what follows is the caller's to judge.
+        fn scan_number { input: []u8, from: usize } -> !usize {
+            let mut i = from
+            if i < input.len and input[i] == '-' { i = i + 1 }
+            if i == input.len or not ascii::is_digit{ c = input[i] } { return malformed{ at = i } }
+            i = if input[i] == '0' { i + 1 } else { skip_digits{ input, from = i } }
+            if i < input.len and input[i] == '.' {
+                i = i + 1
+                if i == input.len or not ascii::is_digit{ c = input[i] } { return malformed{ at = i } }
+                i = skip_digits{ input, from = i }
+            }
+            if i < input.len and (input[i] == 'e' or input[i] == 'E') {
+                i = i + 1
+                if i < input.len and (input[i] == '+' or input[i] == '-') { i = i + 1 }
+                if i == input.len or not ascii::is_digit{ c = input[i] } { return malformed{ at = i } }
+                i = skip_digits{ input, from = i }
+            }
+            return i
+        }
+
+        fn skip_digits { input: []u8, from: usize } -> usize {
+            let mut i = from
+            while i < input.len and ascii::is_digit{ c = input[i] } { i = i + 1 }
+            return i
+        }
+
+        // An integer's digits, without its `-`: malformed{ at } if `text` isn't one JSON number,
+        // not_integer if it has a fraction or an exponent.
+        fn find_integer { text: []u8 } -> ![]u8 {
+            let end = try scan_number{ input = text, from = 0 }
+            if end < text.len { return malformed{ at = end } }
+            let start: usize = if text[0] == '-' { 1 } else { 0 }
+            for c in text[start..] {
+                if not ascii::is_digit{ c } { return not_integer }
+            }
+            return text[start..]
+        }
+
+        // `bytes` copied into `into` at `n`: the offset after them, or too_small.
+        fn copy_into { into: []mut u8, n: usize, bytes: []u8 } -> !usize {
+            if bytes.len > into.len - n { return too_small }
+            slice::copy(u8){ dst = into[n..n + bytes.len], src = bytes }
+            return n + bytes.len
+        }
+
+        // ---- internals: writing
+
+        // What goes before the next item, a key if `key`: a `,` after an item in the same
+        // container, or nothing. Panics where that item can't go.
+        fn find_separator { writer: Writer, key: bool } -> []u8 {
+            if writer.place == Place::done { @panic("json: the top-level value is already complete") }
+            if writer.place == Place::start or writer.place == Place::value {
+                if key { @panic("json::write_key: a key outside an object, or after another key") }
+                return ""
+            }
+            let object = is_object{ objects = writer.objects, depth = writer.depth }
+            if object and not key { @panic("json: a value where an object wants a key") }
+            if key and not object { @panic("json::write_key: a key in an array") }
+            return if writer.place == Place::next { "," } else { "" }
+        }
+
+        // Where the writer is after a value.
+        fn finish_value { mut writer: Writer } {
+            writer.place = if writer.depth == 0 { Place::done } else { Place::next }
+        }
+
+        // A value's whole text, after its separator.
+        fn put_value { mut writer: Writer, bytes: []u8 } -> ! {
+            let separator = find_separator{ writer, key = false }
+            if separator.len + bytes.len > writer.into.len - writer.len { return too_small }
+            append{ &writer, bytes = separator }
+            append{ &writer, bytes }
+            finish_value{ &writer }
+        }
+
+        // A string or a key after its separator, and a `:` after a key; it may have written part
+        // of it when it fails.
+        fn put_string { mut writer: Writer, separator: []u8, s: []u8, colon: bool } -> ! {
+            try put_bytes{ &writer, bytes = separator }
+            try utf8::write_json{ put = put_bytes{ &writer, _ }, s }
+            if colon { try put_bytes{ &writer, bytes = ":" } }
+        }
+
+        // JSON text after its separator, without the whitespace outside its strings; it may have
+        // written part of it when it fails.
+        fn put_compact { mut writer: Writer, separator: []u8, text: []u8 } -> ! {
+            try put_bytes{ &writer, bytes = separator }
+            let mut i = skip_space{ input = text, from = 0 }
+            let mut string = false
+            while i < text.len {
+                // The run up to the next whitespace outside a string.
+                let mut j = i
+                while j < text.len {
+                    let c = text[j]
+                    if string and c == '\\' {
+                        j = @min(j + 2, text.len)           // the escaped byte with it
+                        continue
+                    }
+                    if c == '"' {
+                        string = not string
+                    } else if not string and (c == ' ' or c == '\t' or c == '\n' or c == '\r') {
+                        break
+                    }
+                    j = j + 1
+                }
+                try put_bytes{ &writer, bytes = text[i..j] }
+                i = skip_space{ input = text, from = j }
+            }
+        }
+
+        // `bytes` after what is written, or too_small.
+        fn put_bytes { mut writer: Writer, bytes: []u8 } -> ! {
+            if bytes.len > writer.into.len - writer.len { return too_small }
+            append{ &writer, bytes }
+        }
+
+        // `bytes` after what is written, where the caller has seen they fit.
+        fn append { mut writer: Writer, bytes: []u8 } {
+            slice::copy(u8){ dst = writer.into[writer.len..writer.len + bytes.len], src = bytes }
+            writer.len = writer.len + bytes.len
+        }
+
+        fn open { mut writer: Writer, object: bool } -> ! {
+            let separator = find_separator{ writer, key = false }
+            if writer.depth == DEPTH_MOST { return too_deep{ at = writer.len } }
+            if separator.len + 1 > writer.into.len - writer.len { return too_small }
+            append{ &writer, bytes = separator }
+            append{ &writer, bytes = if object { "{" } else { "[" } }
+            writer.depth = writer.depth + 1
+            mark_kind{ objects = &writer.objects, depth = writer.depth, object }
+            writer.place = Place::first
+        }
+
+        fn shut { mut writer: Writer, object: bool } -> ! {
+            if writer.depth == 0 or is_object{ objects = writer.objects, depth = writer.depth } != object {
+                if object { @panic("json::end_object: no object to end") }
+                @panic("json::end_array: no array to end")
+            }
+            if writer.place == Place::value { @panic("json::end_object: a key without its value") }
+            try put_bytes{ &writer, bytes = if object { "}" } else { "]" } }
+            writer.depth = writer.depth - 1
+            finish_value{ &writer }
+        }
+    }
+}

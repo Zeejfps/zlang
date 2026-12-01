@@ -1,0 +1,88 @@
+// json::decode_string writes the text a string token stands for into the caller's buffer: every
+// escape undone, `\uXXXX` and surrogate pairs as UTF-8, other bytes as they are. A buffer too
+// small is too_small, at any size, never a panic; text that isn't a string's is malformed at
+// its offset in the text.
+
+use std::{Io, io, json}
+
+// The bytes in hex, a space between characters.
+fn show { mut io: Io, bytes: []u8 } {
+    io::print_fmt{ &io, text = @fmt("[") }
+    for b at i in bytes {
+        if i > 0 and (b < 0x80 or b >= 0xC0) { io::print_fmt{ &io, text = @fmt(" ") } }
+        io::print_fmt{ &io, text = @fmt("{:02x}", b) }
+    }
+    io::print_fmt{ &io, text = @fmt("]\n") }
+}
+
+fn decode { mut io: Io, text: []u8 } {
+    let mut buffer: [64]u8
+    match json::decode_string{ text, into = buffer[..] } {
+        ok{ value } => { show{ &io, bytes = value.bytes } }
+        err{ error } => { io::print_fmt{ &io, text = @fmt("{}\n", error) } }
+    }
+}
+
+// The smallest buffer each text decodes into: every smaller one is too_small.
+fn smallest { mut io: Io, text: []u8 } {
+    let mut buffer: [64]u8
+    for size in 0..65 {
+        match json::decode_string{ text, into = buffer[..size] } {
+            ok{ value } => {
+                io::print_fmt{ &io, text = @fmt("fits in {}: ", size) }
+                show{ &io, bytes = value.bytes }
+                return
+            }
+            json::too_small => {}
+            err{ error } => {
+                io::print_fmt{ &io, text = @fmt("{} at size {}\n", error, size) }
+                return
+            }
+        }
+    }
+}
+
+fn main { mut io: Io } {
+    decode{ &io, text = "" }
+    decode{ &io, text = "plain" }
+    decode{ &io, text = "\\\"\\\\\\/\\b\\f\\n\\r\\t" }
+    decode{ &io, text = "\\u0041\\u00e9\\u20AC\\uFFFF" }
+    decode{ &io, text = "\\ud83d\\ude00 \\uD834\\uDD1E" }
+    decode{ &io, text = "\\u0000" }
+    decode{ &io, text = "caf\xC3\xA9 \xF0\x9F\x98\x80" }
+    // Not a string's text.
+    decode{ &io, text = "a\"b" }
+    decode{ &io, text = "a\nb" }
+    decode{ &io, text = "\\q" }
+    decode{ &io, text = "ab\\" }
+    decode{ &io, text = "\\uDE00" }
+    decode{ &io, text = "x\\uD83D" }
+    decode{ &io, text = "\xC3" }
+    // Buffers too small.
+    smallest{ &io, text = "abc" }
+    smallest{ &io, text = "\\u20AC" }
+    smallest{ &io, text = "a\\ud83d\\ude00" }
+    smallest{ &io, text = "\\n\\n" }
+    smallest{ &io, text = "" }
+}
+
+//# stdout:
+//| []
+//| [70 6c 61 69 6e]
+//| [22 5c 2f 08 0c 0a 0d 09]
+//| [41 c3a9 e282ac efbfbf]
+//| [f09f9880 20 f09d849e]
+//| [00]
+//| [63 61 66 c3a9 20 f09f9880]
+//| std::json::malformed{ at = 1 }
+//| std::json::malformed{ at = 1 }
+//| std::json::malformed{ at = 1 }
+//| std::json::malformed{ at = 3 }
+//| std::json::malformed{ at = 0 }
+//| std::json::malformed{ at = 1 }
+//| std::json::malformed{ at = 0 }
+//| fits in 3: [61 62 63]
+//| fits in 3: [e282ac]
+//| fits in 5: [61 f09f9880]
+//| fits in 2: [0a 0a]
+//| fits in 0: []

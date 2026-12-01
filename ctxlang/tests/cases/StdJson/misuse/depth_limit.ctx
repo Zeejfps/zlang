@@ -1,0 +1,13 @@
+// A reader whose depth_limit is past json::DEPTH_MOST panics at its first read.
+
+use std::json
+
+fn main {} -> ! {
+    let mut reader = json::Reader{ input = "[]", depth_limit = json::DEPTH_MOST + 1, .. }
+    _ = try json::read_token{ &reader }
+}
+
+//# panic: std/json.ctx:124:50: panic: json::read_token: depth_limit is past json::DEPTH_MOST
+//# path:
+//|   at std::json::read_token (std/json.ctx:124:50)
+//|   at main (depth_limit.ctx:7:29)

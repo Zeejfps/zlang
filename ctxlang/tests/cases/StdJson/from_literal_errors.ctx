@@ -1,0 +1,12 @@
+// json::from_literal checks its text while compiling: text that is not one JSON value is a
+// compile error at the call, with the error and its offset.
+
+use std::json
+
+const GOOD: json::Raw = json::from_literal{ "[1, 2]" }
+const BAD: json::Raw = json::from_literal{ "[1, 2,]" }  //~ error at 42: `std::json::from_literal` failed while compiling: std::json::malformed{ at = 6 }
+const CUT: json::Raw = json::from_literal{ "[[[[" }  //~ error at 42: `std::json::from_literal` failed while compiling: std::json::malformed{ at = 4 }
+
+fn main {} {
+    _ = GOOD.text.len + BAD.text.len + CUT.text.len
+}

@@ -1,0 +1,146 @@
+// json::Writer writes compact JSON into the caller's buffer, `,` and `:` placed for it: strings
+// with `"`, `\` and control bytes escaped and UTF-8 as it is (a byte that starts no valid
+// sequence as \ufffd), integers, the shortest f64 that reads back, Raw values without their
+// whitespace. Compact text read and written again comes out the same. A buffer too small is
+// too_small, at every size, and a write that fails leaves the writer as it was; an infinity or a
+// NaN is not_finite, and a container past DEPTH_MOST too_deep.
+
+use std::{Io, io, json, math}
+
+// Reads `input` and writes each token again.
+fn copy { input: []u8, mut writer: json::Writer } -> ! {
+    let mut reader = json::Reader{ input, .. }
+    let mut text: [256]u8
+    while true {
+        match try json::read_token{ &reader } {
+            begin_object => { try json::begin_object{ &writer } }
+            end_object => { try json::end_object{ &writer } }
+            begin_array => { try json::begin_array{ &writer } }
+            end_array => { try json::end_array{ &writer } }
+            key{ text = s } => { try json::write_key{ &writer, key = (try json::decode_string{ text = s, into = text[..] }).bytes } }
+            string{ text = s } => { try json::write_string{ &writer, s = (try json::decode_string{ text = s, into = text[..] }).bytes } }
+            number{ text = n } => {
+                if json::decode_i64{ text = n } is ok{ value } {
+                    try json::write_i64{ &writer, n = value }
+                } else if json::decode_u64{ text = n } is ok{ value } {
+                    try json::write_u64{ &writer, n = value }
+                } else {
+                    try json::write_f64{ &writer, n = try json::decode_f64{ text = n } }
+                }
+            }
+            boolean{ value } => { try json::write_bool{ &writer, value } }
+            null_ => { try json::write_null{ &writer } }
+            end => { return }
+        }
+    }
+}
+
+// Writes one document of every kind of item.
+fn write_all { mut writer: json::Writer } -> ! {
+    try json::begin_object{ &writer }
+    try json::write_key{ &writer, key = "s" }
+    try json::write_string{ &writer, s = "q\"b\\s/\n\r\t\x01\x1F caf\xC3\xA9 \xFF!" }
+    try json::write_key{ &writer, key = "n" }
+    try json::begin_array{ &writer }
+    try json::write_i64{ &writer, n = -9223372036854775808 }
+    try json::write_u64{ &writer, n = 18446744073709551615 }
+    try json::write_f64{ &writer, n = 0.1 }
+    try json::write_f64{ &writer, n = -0.0 }
+    try json::write_f64{ &writer, n = 1e100 }
+    try json::write_f64{ &writer, n = 3.0 }
+    try json::end_array{ &writer }
+    try json::write_key{ &writer, key = "k\"ey" }
+    try json::begin_object{ &writer }
+    try json::end_object{ &writer }
+    try json::write_key{ &writer, key = "e" }
+    try json::begin_array{ &writer }
+    try json::begin_array{ &writer }
+    try json::end_array{ &writer }
+    try json::write_bool{ &writer, value = false }
+    try json::write_null{ &writer }
+    try json::write_raw{ &writer, raw = json::from_literal{ "{ \"a\" : [ 1 ,\n 2 ], \"b c\" : \" x \\\" y \" }" } }
+    try json::end_array{ &writer }
+    try json::end_object{ &writer }
+}
+
+fn main { mut io: Io } -> ! {
+    let mut buffer: [512]u8
+    let mut writer = json::Writer{ into = buffer[..], .. }
+    try write_all{ &writer }
+    let all = json::view{ writer }
+    io::print_fmt{ &io, text = @fmt("{}\n{} bytes, done {}\n", all, all.len, json::is_done{ writer }) }
+
+    // Every smaller buffer is too_small, and holds a prefix of the text.
+    let mut small: [512]u8
+    let mut failed: usize = 0
+    let mut prefixes: usize = 0
+    for size in 0..all.len {
+        let mut cut = json::Writer{ into = small[..size], .. }
+        if write_all{ writer = &cut } is json::too_small { failed = failed + 1 }
+        let got = json::view{ writer = cut }
+        if got == all[..got.len] { prefixes = prefixes + 1 }
+    }
+    io::print_fmt{ &io, text = @fmt("{} sizes too small, {} prefixes\n", failed, prefixes) }
+
+    // A failed write leaves the writer as it was.
+    let mut tight = json::Writer{ into = small[..4], .. }
+    try json::begin_array{ writer = &tight }
+    _ = json::write_string{ writer = &tight, s = "long" } iferr err{ error } { io::print_fmt{ &io, text = @fmt("string: {}\n", error) } }
+    _ = json::write_raw{ writer = &tight, raw = json::from_literal{ "[1, 2]" } } iferr err{ error } { io::print_fmt{ &io, text = @fmt("raw: {}\n", error) } }
+    _ = json::write_i64{ writer = &tight, n = 12345 } iferr err{ error } { io::print_fmt{ &io, text = @fmt("i64: {}\n", error) } }
+    try json::write_i64{ writer = &tight, n = 1 }
+    try json::end_array{ writer = &tight }
+    io::print_fmt{ &io, text = @fmt("{}\n", json::view{ writer = tight }) }
+
+    // No text for an infinity or a NaN.
+    let mut floats = json::Writer{ into = small[..], .. }
+    try json::begin_array{ writer = &floats }
+    _ = json::write_f64{ writer = &floats, n = math::INF } iferr err{ error } { io::print_fmt{ &io, text = @fmt("inf: {}\n", error) } }
+    _ = json::write_f64{ writer = &floats, n = -math::INF } iferr err{ error } { io::print_fmt{ &io, text = @fmt("-inf: {}\n", error) } }
+    _ = json::write_f64{ writer = &floats, n = math::NAN } iferr err{ error } { io::print_fmt{ &io, text = @fmt("nan: {}\n", error) } }
+    try json::end_array{ writer = &floats }
+    io::print_fmt{ &io, text = @fmt("{}\n", json::view{ writer = floats }) }
+
+    // DEPTH_MOST containers, and one more.
+    let mut deep_buffer: [2048]u8
+    let mut deep = json::Writer{ into = deep_buffer[..], .. }
+    for _ in 0..json::DEPTH_MOST { try json::begin_array{ writer = &deep } }
+    _ = json::begin_object{ writer = &deep } iferr err{ error } { io::print_fmt{ &io, text = @fmt("deeper: {}\n", error) } }
+    for _ in 0..json::DEPTH_MOST { try json::end_array{ writer = &deep } }
+    io::print_fmt{ &io, text = @fmt("{} bytes, done {}\n", json::view{ writer = deep }.len, json::is_done{ writer = deep }) }
+
+    // Compact text, read and written again.
+    let texts: [_][]u8 = [
+        "{\"a\":[1,-2,0.5,1e+100,-0.0,true,false,null,\"x\\\"y\\\\z\\n\\u0001\xC3\xA9\"],\"b\":{},\"c\":[]}",
+        "[]",
+        "\"just a string\"",
+        "-12",
+        "[[[{\"\":[{}]}]],18446744073709551615,-9223372036854775808]",
+    ]
+    for text in texts {
+        let mut out = json::Writer{ into = small[..], .. }
+        try copy{ input = text, writer = &out }
+        let again = json::view{ writer = out }
+        io::print_fmt{ &io, text = @fmt("{} {}\n", again == text, again) }
+    }
+}
+
+//# stdout:
+//| {"s":"q\"b\\s/\n\r\t\u0001\u001f café \ufffd!","n":[-9223372036854775808,18446744073709551615,0.1,-0.0,1e+100,3.0],"k\"ey":{},"e":[[],false,null,{"a":[1,2],"b c":" x \" y "}]}
+//| 176 bytes, done true
+//| 176 sizes too small, 176 prefixes
+//| string: std::json::too_small
+//| raw: std::json::too_small
+//| i64: std::json::too_small
+//| [1]
+//| inf: std::json::not_finite
+//| -inf: std::json::not_finite
+//| nan: std::json::not_finite
+//| []
+//| deeper: std::json::too_deep{ at = 1024 }
+//| 2048 bytes, done true
+//| true {"a":[1,-2,0.5,1e+100,-0.0,true,false,null,"x\"y\\z\n\u0001é"],"b":{},"c":[]}
+//| true []
+//| true "just a string"
+//| true -12
+//| true [[[{"":[{}]}]],18446744073709551615,-9223372036854775808]

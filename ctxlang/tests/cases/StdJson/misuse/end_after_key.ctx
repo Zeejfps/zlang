@@ -1,0 +1,17 @@
+// The writer panics for the end of an object whose last key has no value.
+
+use std::json
+
+fn main {} -> ! {
+    let mut buffer: [16]u8
+    let mut writer = json::Writer{ into = buffer[..], .. }
+    try json::begin_object{ &writer }
+    try json::write_key{ &writer, key = "a" }
+    try json::end_object{ &writer }
+}
+
+//# panic: std/json.ctx:705:47: panic: json::end_object: a key without its value
+//# path:
+//|   at std::json::shut (std/json.ctx:705:47)
+//|   at std::json::end_object (std/json.ctx:318:24)
+//|   at main (end_after_key.ctx:10:25)

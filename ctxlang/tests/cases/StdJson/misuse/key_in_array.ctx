@@ -1,0 +1,17 @@
+// The writer panics for a key in an array: JSON the program writes is the program's, so writing
+// what can't be JSON is its mistake, not a failure of its input.
+
+use std::json
+
+fn main {} -> ! {
+    let mut buffer: [16]u8
+    let mut writer = json::Writer{ into = buffer[..], .. }
+    try json::begin_array{ &writer }
+    try json::write_key{ &writer, key = "a" }
+}
+
+//# panic: std/json.ctx:624:37: panic: json::write_key: a key in an array
+//# path:
+//|   at std::json::find_separator (std/json.ctx:624:37)
+//|   at std::json::write_key (std/json.ctx:331:43)
+//|   at main (key_in_array.ctx:10:24)

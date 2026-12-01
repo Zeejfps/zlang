@@ -88,6 +88,7 @@ zultree/
 md/            reads markdown into a tree (no UI)
 syntax/        colours code: small lexers for common languages
 json_gen/      writes JSON readers and writers for marked types at build time
+  marks/       the #json_gen::codec attribute, which programs add to their sources
 ```
 
 Added to ctxlang std: a JSON reader and writer, SHA-1, base64, WebSocket (client and server),
@@ -376,8 +377,13 @@ Every agent has a mode, and the mode can change between turns:
 - The reader can skip a whole value it doesn't care about.
 - A "raw JSON" type keeps a checked piece of JSON as text, for tool inputs and unknown events.
 - std has no JSON tree type.
-- `json_gen` runs at build time. It reads types marked `#json::message` and writes a reader and a
-  writer for each. All protocol messages in `proto/` are made this way.
+- `json_gen` runs at build time. It reads structs, unions and enums marked `#json_gen::codec` and
+  writes a reader and a writer for each. All protocol messages in `proto/` are made this way.
+  - The attribute is declared in `json_gen/marks/`, which a program adds to its sources. The
+    generator itself is only compiled into build programs (`#build::sources`).
+  - A field's name is its JSON name.
+  - Unknown fields are skipped.
+  - Reading takes an allocator, for decoded strings and arrays.
   - A field with a default may be missing; a field without one is required.
   - A union is written as `{"type": "<variant>", ...}`.
 - The code that reads Claude's and Codex's output uses the reader directly.

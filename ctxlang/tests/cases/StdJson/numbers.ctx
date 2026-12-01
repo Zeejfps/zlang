@@ -1,0 +1,103 @@
+// A number token's value: decode_i64 and decode_u64 take integers only (a fraction or an
+// exponent is not_integer) and say out_of_range past their type's limits; decode_f64 rounds to
+// the nearest double, says out_of_range past its largest, and gives 0 (with its sign) below its
+// smallest. Text that isn't a JSON number is malformed at its offset. Every number token the
+// reader gives is read whole, whatever its size.
+
+use std::{Io, io, json}
+
+fn decode { mut io: Io, text: []u8 } {
+    io::print_fmt{ &io, text = @fmt("{}:", text) }
+    match json::decode_i64{ text } {
+        ok{ value } => { io::print_fmt{ &io, text = @fmt(" i64 {}", value) } }
+        err{ error } => { io::print_fmt{ &io, text = @fmt(" i64 {}", error) } }
+    }
+    match json::decode_u64{ text } {
+        ok{ value } => { io::print_fmt{ &io, text = @fmt(", u64 {}", value) } }
+        err{ error } => { io::print_fmt{ &io, text = @fmt(", u64 {}", error) } }
+    }
+    match json::decode_f64{ text } {
+        ok{ value } => { io::print_fmt{ &io, text = @fmt(", f64 {}\n", value) } }
+        err{ error } => { io::print_fmt{ &io, text = @fmt(", f64 {}\n", error) } }
+    }
+}
+
+fn main { mut io: Io } -> ! {
+    decode{ &io, text = "0" }
+    decode{ &io, text = "-0" }
+    decode{ &io, text = "42" }
+    decode{ &io, text = "-42" }
+    // i64's and u64's limits, and one past each.
+    decode{ &io, text = "9223372036854775807" }
+    decode{ &io, text = "9223372036854775808" }
+    decode{ &io, text = "-9223372036854775808" }
+    decode{ &io, text = "-9223372036854775809" }
+    decode{ &io, text = "18446744073709551615" }
+    decode{ &io, text = "18446744073709551616" }
+    decode{ &io, text = "100000000000000000000000000000" }
+    // Fractions and exponents.
+    decode{ &io, text = "1.0" }
+    decode{ &io, text = "1e2" }
+    decode{ &io, text = "-0.0" }
+    decode{ &io, text = "0.1" }
+    decode{ &io, text = "2.5E-3" }
+    decode{ &io, text = "1E+2" }
+    decode{ &io, text = "1.7976931348623157e308" }
+    decode{ &io, text = "1.8e308" }
+    decode{ &io, text = "-1e309" }
+    decode{ &io, text = "4.9e-324" }
+    decode{ &io, text = "1e-400" }
+    decode{ &io, text = "-1e-400" }
+    decode{ &io, text = "1e99999999999999999999" }
+    decode{ &io, text = "1e-99999999999999999999" }
+    decode{ &io, text = "123456789012345678901234567890e-29" }
+    // Not numbers.
+    decode{ &io, text = "" }
+    decode{ &io, text = "01" }
+    decode{ &io, text = "1 " }
+    decode{ &io, text = "+1" }
+    decode{ &io, text = "1e" }
+
+    // Tokens of any length are read, and decoded on request.
+    let mut reader = json::Reader{ input = "[1e400, -12345678901234567890123]", .. }
+    _ = try json::read_token{ &reader }
+    let big = try json::read_token{ &reader }
+    let long = try json::read_token{ &reader }
+    if big is number{ text } { decode{ &io, text } }
+    if long is number{ text } { decode{ &io, text } }
+}
+
+//# stdout:
+//| 0: i64 0, u64 0, f64 0.0
+//| -0: i64 0, u64 0, f64 -0.0
+//| 42: i64 42, u64 42, f64 42.0
+//| -42: i64 -42, u64 std::json::out_of_range, f64 -42.0
+//| 9223372036854775807: i64 9223372036854775807, u64 9223372036854775807, f64 9.223372036854776e+18
+//| 9223372036854775808: i64 std::json::out_of_range, u64 9223372036854775808, f64 9.223372036854776e+18
+//| -9223372036854775808: i64 -9223372036854775808, u64 std::json::out_of_range, f64 -9.223372036854776e+18
+//| -9223372036854775809: i64 std::json::out_of_range, u64 std::json::out_of_range, f64 -9.223372036854776e+18
+//| 18446744073709551615: i64 std::json::out_of_range, u64 18446744073709551615, f64 1.8446744073709552e+19
+//| 18446744073709551616: i64 std::json::out_of_range, u64 std::json::out_of_range, f64 1.8446744073709552e+19
+//| 100000000000000000000000000000: i64 std::json::out_of_range, u64 std::json::out_of_range, f64 1e+29
+//| 1.0: i64 std::json::not_integer, u64 std::json::not_integer, f64 1.0
+//| 1e2: i64 std::json::not_integer, u64 std::json::not_integer, f64 100.0
+//| -0.0: i64 std::json::not_integer, u64 std::json::not_integer, f64 -0.0
+//| 0.1: i64 std::json::not_integer, u64 std::json::not_integer, f64 0.1
+//| 2.5E-3: i64 std::json::not_integer, u64 std::json::not_integer, f64 0.0025
+//| 1E+2: i64 std::json::not_integer, u64 std::json::not_integer, f64 100.0
+//| 1.7976931348623157e308: i64 std::json::not_integer, u64 std::json::not_integer, f64 1.7976931348623157e+308
+//| 1.8e308: i64 std::json::not_integer, u64 std::json::not_integer, f64 std::json::out_of_range
+//| -1e309: i64 std::json::not_integer, u64 std::json::not_integer, f64 std::json::out_of_range
+//| 4.9e-324: i64 std::json::not_integer, u64 std::json::not_integer, f64 5e-324
+//| 1e-400: i64 std::json::not_integer, u64 std::json::not_integer, f64 0.0
+//| -1e-400: i64 std::json::not_integer, u64 std::json::not_integer, f64 -0.0
+//| 1e99999999999999999999: i64 std::json::not_integer, u64 std::json::not_integer, f64 std::json::out_of_range
+//| 1e-99999999999999999999: i64 std::json::not_integer, u64 std::json::not_integer, f64 0.0
+//| 123456789012345678901234567890e-29: i64 std::json::not_integer, u64 std::json::not_integer, f64 1.2345678901234567
+//| : i64 std::json::malformed{ at = 0 }, u64 std::json::malformed{ at = 0 }, f64 std::json::malformed{ at = 0 }
+//| 01: i64 std::json::malformed{ at = 1 }, u64 std::json::malformed{ at = 1 }, f64 std::json::malformed{ at = 1 }
+//| 1 : i64 std::json::malformed{ at = 1 }, u64 std::json::malformed{ at = 1 }, f64 std::json::malformed{ at = 1 }
+//| +1: i64 std::json::malformed{ at = 0 }, u64 std::json::malformed{ at = 0 }, f64 std::json::malformed{ at = 0 }
+//| 1e: i64 std::json::malformed{ at = 2 }, u64 std::json::malformed{ at = 2 }, f64 std::json::malformed{ at = 2 }
+//| 1e400: i64 std::json::not_integer, u64 std::json::not_integer, f64 std::json::out_of_range
+//| -12345678901234567890123: i64 std::json::out_of_range, u64 std::json::out_of_range, f64 -1.2345678901234568e+22
