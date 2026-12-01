@@ -13,8 +13,9 @@ on its loader.
 *Done when:* a test host loads a plugin, calls it, has its source edited, rebuilds and reloads it
 while running, and calls the new code with its state intact; a stale plugin, a changed host and a
 plugin that fails to compile each give an error that names the cause and the old code goes on
-running; a plugin edit that declares an error of its own reloads; and keeping a function value of
-the plugin's past a reload is a compile error.
+running; a plugin edit that declares an error of its own reloads, and so does one that makes the
+logic reach one more of the host's errors; and keeping a function value, or a string, of the
+plugin's past a reload is a compile error, from the host's side and from the plugin's.
 
 The slice's game logic moves into a plugin as a task of its own, after this one.
 
@@ -39,16 +40,20 @@ fn build { mut b: Build } {
 
 1. **A plugin belongs to one host.** `build::plugin{ &b, host, name, root }` returns a
    `build::Plugin` that `add_sources`, `optimize`, `trace_calls` and `deny_unchecked` take as they
-   take an `Exe`. ctxc checks the host's and its plugins' files as one program, so they have one
-   set of types, errors, consts and capability statics, then writes the executable and one shared
-   library per plugin, beside it.
+   take an `Exe`; a setting not made for the plugin is its host's. ctxc checks the host's and its
+   plugins' files as one program, so they have one set of types, errors, consts and capability
+   statics, then writes the executable and one shared library per plugin, beside it.
 2. **A plugin calls the host's code directly.** Every function the host has is exported to its
    plugins; a plugin compiles only its own files, and instances of generic functions it uses that
    the host doesn't. So a reload compiles little C. A function of the host's files that the host
    never calls, and the plugin does, is compiled into the plugin. The other way is closed: the
    host's files don't name the plugin's declarations, its types, errors, consts or functions, and
    reach its code only through its entry (rule 8). The error says so: ``rules::step is the plugin
-   `logic`'s, which a reload replaces: reach it through the plugin's entry``.
+   `logic`'s, which a reload replaces: reach it through the plugin's entry``. What the host names
+   and the plugin uses is the host's, so a split moves it back: the slice's `Input`, `Hud` and
+   `find_tick` stay in game/ when the tick's logic moves out. A generator that writes the host's
+   types, as engine/data_gen writes the World's components, refuses their declarations in a
+   plugin's files: they would change the host.
 3. **There is one runtime and one std: the host's.** The plugin's code uses the host's capability
    statics (std's heap, standard output's buffer, `task::Cancel`), its stack limit, its records
    for function values, its panic fn and its table of files for call paths, which the plugin's
@@ -70,41 +75,54 @@ fn build { mut b: Build } {
 
 ```ctx
 // host: the plugin's API, as a struct of ordinary fn values
-type LogicError = error(world::full, input::unknown_action)
 struct Logic {
-    step: fn{ mut world: World, input: Input } -> LogicError!,
-    react: fn{ mut world: World } -> LogicError!,
+    step: fn{ mut world: World, input: Input } -> plugin::HostError!,
+    react: fn{ mut world: World } -> plugin::HostError!,
+    describe_hud: fn{ world: World, heap: *mut arena::Arena } -> plugin::HostError!Hud from world,
 }
 
 // plugin: its one entry
 #plugin_entry
-fn entry {} -> Logic { return Logic{ step = step_logic, react = react_to_physics } }
+fn entry {} -> Logic { return Logic{ step = step_logic, react = react_to_physics, describe_hud } }
 
 // host
-fn run { mut plugins: Plugins, mut world: World } -> ! {
-    let mut logic = try plugin::load(Logic){ &plugins, name = "logic" }
+fn run { mut io: Io, mut plugins: Plugins, mut world: World } -> ! {
+    let mut logic = try plugin::load(Logic){ &plugins, name = "logic" }    // a plugin::Plugin(Logic)
     loop {
-        try plugin::call(Logic){ &logic }.step{ &world, input = read_input{} }
+        plugin::call(Logic){ &logic }.step{ &world, input = read_input{} } iferr err{ error } {
+            try report{ &io, error }        // here, where the handle lives: its payload may be the plugin's (rule 10)
+            return
+        }
         if changed { try plugin::reload{ &plugins, &logic } }    // the old code goes on if this fails
     }
 }
 ```
 
 7. **What crosses is ctxlang's, not C's.** The entry gives a struct of function values, so
-   results with declared sets, slices, optionals, unions and errors cross as they do between any
-   two functions of a program: both sides are one program, compiled by one ctxc. `#c_export`'s
-   limits (C types only) don't apply.
+   results that fail with the host's errors (rule 8), slices, optionals, unions and errors cross
+   as they do between any two functions of a program: both sides are one program, compiled by
+   one ctxc. `#c_export`'s limits (C types only) don't apply.
 8. **Checked while compiling.** A plugin has exactly one `#plugin_entry` fn, with no fields and no
    generic parameters, and the `T` of a host's `plugin::load(T)` for that plugin must be its
-   result type. Every error type that crosses, in the entry's result and in every type rule 9's
-   fingerprint walks, is a declared set (spec §8, Errors, rule 14): no `error`, and no `!T` that
-   declares none. Any error is a union of every error of the program, numbered in the order they
-   are declared and sized for the largest payload (spec §8, Errors, rule 13), so a plugin that
-   declares an error changes it; a declared set of the host's holds only the host's errors
-   (rule 2), whose order and payloads a plugin edit can't change. The error is at the type:
-   ``a plugin's `!` may be any error of the program, which changes when the plugin declares one:
-   declare its set, as `LogicError!` ``. A World that crosses holds no `!T` or `error` either.
-   A plugin that needs a new error at its boundary is a host that changed (rule 9).
+   result type. In an executable without plugins, as a trial that takes a plugin's files as its
+   own sources, `#plugin_entry` is an ordinary fn.
+   Every error type that crosses, in the entry's result and in every type rule 9's fingerprint
+   walks, is the host's errors, `plugin::HostError`, or a set the host declares (spec §8, Errors,
+   rule 14): no `error`, and no `!T` that declares none. Any error is a union of every error of
+   the program, numbered in the order they are declared and sized for the largest payload (spec
+   §8, Errors, rule 13), so a plugin that declares an error changes it. `plugin::HostError` is
+   every error the host's files declare, numbered in their order and sized for their largest
+   payload: neither changes unless the host's files do, which is a restart (rule 9). It is the
+   boundary's `!`: the logic may reach any of the host's errors, and an edit that makes it reach
+   one more reloads. A match on one needs `else` or `err`, as on `error` (spec §8, Errors, rule
+   10). A declared set of the host's is as stable, and gives exhaustive matches, but an edit that
+   reaches an error it lacks restarts; the slice's host only passes these errors up, so its
+   contract takes `plugin::HostError`. The error is at the type: ``a plugin's `!` may be any error
+   of the program, which changes when the plugin declares one: write `plugin::HostError!`, or a
+   set the host declares``. A World that crosses holds no `!T` or `error` either. An error the
+   plugin declares can't cross: ``the errors of `game::step_logic` include `game::bad_effect`,
+   which is the plugin's: declare it in the host, or return one of the host's``. Moving it is a
+   host change.
 9. **Checked while loading.** The plugin carries a fingerprint of the host build it was compiled
    against and of the layout of each type that crosses: the entry's result and every type its
    functions take or return, through pointers, slices, optionals and results. A plugin whose
@@ -120,9 +138,28 @@ fn run { mut plugins: Plugins, mut world: World } -> ! {
     end the loan (spec §15, Tasks, rule 7). This is the crash hot reload is known for, a pointer
     into the old library, caught while compiling. engine/PLAN.md's "rebuild anything that held the
     old module's fn values (codecs)" is then what the compiler requires.
-11. **Nothing of the plugin's runs while it is replaced.** A task that runs plugin code borrows the
-    handle, so a reload while one may run is a compile error; a reload is made where the handle is
-    held `mut` and nothing lent from it lives.
+
+    What a call through them returns is derived from the handle too, besides what its `from`
+    says, when its type holds a pointer: the slice's `describe_hud` returns `""` and
+    `"something"`, literals of the plugin's, in the `Hud` the host gets. The host uses a Hud in
+    its frame, so that costs nothing; one kept across frames is copied first, as the slice's UI
+    does. An error whose payload holds a pointer is derived from the handle the same way, so it
+    is reported where the handle lives (the example's `run`), not passed up past it to a `main`
+    that prints it once the library is unloaded. `plugin::HostError` holds such payloads (the
+    slice's `bad_field` has `[]u8`s); a declared set without them passes up freely.
+
+    From the plugin's side, its literals, its consts' storage and its function values live as
+    long as the library, which is shorter than anything a parameter reaches. A function value made
+    in the plugin's code is the plugin's whatever it names: a thunk (spec §8, Errors, rule 13), a
+    bind, or an instance of a generic function is compiled into the library. So storing one
+    through a parameter is an error at the store: ``"Saved" is in plugin `logic`'s library, which
+    a reload unloads: copy it into memory the World owns``. Passing one in a call, as
+    `realloc = heap::alloc`, is not a store.
+11. **Nothing of the plugin's runs while it is replaced.** `plugin::load(T)` gives a
+    `plugin::Plugin(T)`. A task that runs plugin code borrows it, so a reload while one may run is
+    a compile error; a reload is made where the handle is held `mut` and nothing lent from it
+    lives. The handle may be a field of a struct the host passes, as the slice's `Sync`, so that a
+    host doesn't thread it through each function as a field of its own.
 12. **A reload replaces, then frees.** `plugin::reload` loads the new library under a name of its
     own (Windows locks a loaded DLL), checks it (rule 9), takes its entry, and only then unloads the
     old one. Any failure, a missing file, a stale fingerprint or the library not loading, returns
@@ -142,14 +179,19 @@ calls by name safe means adding a handle, which is the entry again.
 ## Rebuilding and reporting
 
 13. `ctxc plugin DIR NAME [--json]` builds one plugin of the program at DIR against the host
-    already built: the host's files are checked, its C isn't compiled, and the plugin's library is
-    written where `plugin::load` looks for it. It exits 0 when it wrote one and 1 with the errors
+    already built: the plugin's files are checked against the host's saved state (How it is
+    built, Check time), the host's C isn't compiled, and the plugin's library is written where
+    `plugin::load` looks for it. It exits 0 when it wrote one and 1 with the errors
     otherwise, as `ctxc check` reports them (spec §21): the same `--json`, so a running game, a tool
     and a model read the same records.
 14. A host that rebuilds its plugins runs that command through `Proc` and shows its errors; std
     gives the command line (`plugin::rebuild_command`), so no host spells ctxc's arguments.
 15. A test may reload: a test host's script edits a plugin's file, rebuilds and reloads it, and
     checks the state across the reload, so the path the editor uses is the path the suite checks.
+16. `ctxc test` links a program's plugins into its test executable, as release does (rule 5). A
+    test in a plugin's files calls its functions directly; a test in the host's files reaches
+    them through `plugin::load`, as the host does, since rule 2 holds in tests too. The slice's
+    save_test.ctx and fixture_test.ctx, which step the World, do that.
 
 ## How it is built
 
@@ -163,8 +205,10 @@ calls by name safe means adding a handle, which is the entry again.
 - **Identity.** Each error, type, union tag and symbol that crosses the boundary must be the same
   in the executable and in a plugin built later. Errors are numbered in the order the program
   declares them (spec §8, Errors, rule 13), which a plugin's own errors would shift in any error;
-  rule 8 keeps any error off the boundary, and a declared set of the host's errors keeps their
-  order whatever the plugin declares. Types and unions that cross are the host's (rule 2), and
+  rule 8 keeps any error off the boundary, and `plugin::HostError` and a declared set of the
+  host's errors keep their order whatever the plugin declares. `plugin::HostError` is the host's
+  errors in a build with its plugins linked (rule 5) too, so a release build has the layout a
+  development build has. Types and unions that cross are the host's (rule 2), and
   their layouts are in the fingerprint. C names are not stable today: emit_c's `prepare` gives a
   second function of one mangled name `_1`, then `_2`, in the order the program lists them, so a
   plugin's function can move which host function is `_1`. A name that clashes takes a hash of its
@@ -178,6 +222,15 @@ calls by name safe means adding a handle, which is the entry again.
   call takes from the body and not the signature, with any other fact a caller's check takes from
   a body. `ctxc plugin` (rule 13) checks the plugin against that state, and refuses with the
   stale error when the host's files are newer than it. Measure where the 1.1 s goes, std, engine
-  or logic, before building it, so the state saved is the part that costs.
+  or logic, before building it, so the state saved is the part that costs. The saved state holds
+  the host's errors too, which `plugin::HostError` is.
+
+## The slice's first cut
+
+A paper test of these rules on engine/slice (2026-12-01) moved game/logic.ctx, rules.ctx and
+hud.ctx: step_logic, react_to_physics, describe_hud, and find_target and is_interactable, which
+the fuzzer aims with. Their errors today are std's `out_of_memory` and game/world.ctx's
+`missing_def`, `no_player` and `no_session`, all the host's. levels, actors, schedules, paths and
+anim stay in the host until each is split, as app/ and view/ call 40-odd of their queries.
 
 A host may have several plugins: nothing above depends on there being one.
