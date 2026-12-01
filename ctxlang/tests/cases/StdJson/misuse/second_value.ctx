@@ -1,17 +1,18 @@
 // The writer panics for a second value at the top level: one writer writes one JSON text.
 
-use std::json
+use std::{fixed, json}
 
 fn main {} -> ! {
     let mut buffer: [16]u8
-    let mut writer = json::Writer{ into = buffer[..], .. }
+    let mut heap = fixed::new{ buf = buffer[..] }
+    let mut writer = json::new_writer{ realloc = fixed::alloc, &heap }
     try json::write_null{ &writer }
     try json::write_null{ &writer }
 }
 
-//# panic: std/json.ctx:617:46: panic: json: the top-level value is already complete
+//# panic: std/json.ctx:644:46: panic: json: the top-level value is already complete
 //# path:
-//|   at std::json::find_separator (std/json.ctx:617:46)
-//|   at std::json::put_value (std/json.ctx:635:43)
-//|   at std::json::write_null (std/json.ctx:377:29)
-//|   at main (second_value.ctx:9:25)
+//|   at std::json::find_separator(std::fixed::Fixed) (std/json.ctx:644:46)
+//|   at std::json::put_value(std::fixed::Fixed) (std/json.ctx:678:43)
+//|   at std::json::write_null(std::fixed::Fixed) (std/json.ctx:398:29)
+//|   at main (second_value.ctx:10:25)

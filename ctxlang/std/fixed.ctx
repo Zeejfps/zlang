@@ -1,0 +1,52 @@
+// std: fixed. A buffer of the caller's as an allocator that can't grow past it: one block at a
+// time, at the buffer's start, which may grow and shrink in place up to the buffer's length. For
+// a growable value (a list, a json::Writer) whose most the caller knows, in memory it already
+// has, as a local array, a buffer per connection, or memory while compiling.
+//
+//   let mut mem: [4096]u8
+//   let mut heap = fixed::new{ buf = mem[..] }
+//   let mut writer = json::new_writer{ realloc = fixed::alloc, &heap }
+//
+// What an arena does differs: an arena hands out many blocks, and a block it grows is a new one
+// after the old, so a value that grows a step at a time uses about twice its size of an arena,
+// where it can use all of a fixed buffer.
+//
+// It hands out the buffer's bytes as they are the first time, so give it memory that holds
+// zeros, as a new array does; what it hands out again, after a shrink or a free, it zeroes.
+// It doesn't own the buffer, and neither it nor its block may be used after the buffer is gone.
+
+namespace std {
+    namespace fixed {
+        struct Fixed {
+            buf: alloc::Bytes,
+            held: bool,         // whether the block is out
+            handed: usize,      // the end of the bytes ever handed out: past it, buf is as it was given
+        }
+
+        fn new { buf: alloc::Bytes } -> Fixed {
+            return Fixed{ buf, held = false, handed = 0 }
+        }
+
+        // Has type alloc::Fn(Fixed). `mem` must be empty or the block it gave out. Null, with `mem`
+        // as it was, for more bytes than the buffer has, for a new block while the block is out,
+        // and where the buffer's address isn't a multiple of `align`. What it hands out past
+        // `mem`'s bytes is zero.
+        fn alloc { mut heap: Fixed, mem: alloc::Bytes, new: usize, align: usize } -> ?alloc::Bytes {
+            if new == 0 {
+                if mem.len > 0 { heap.held = false }
+                return slice::empty(u8){}
+            }
+            if mem.len == 0 and heap.held { return null }                          // one block at a time
+            if new > heap.buf.len { return null }
+            if @addr(heap.buf.ptr) % align != 0 { return null }
+            let out = heap.buf[..new]
+            // Only bytes handed out before can hold anything but zeros.
+            if new > mem.len and heap.handed > mem.len {
+                slice::fill(u8){ s = out[mem.len..@min(heap.handed, new)], v = 0 }
+            }
+            if new > heap.handed { heap.handed = new }
+            heap.held = true
+            return out
+        }
+    }
+}

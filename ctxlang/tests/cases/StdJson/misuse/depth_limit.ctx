@@ -7,7 +7,7 @@ fn main {} -> ! {
     _ = try json::read_token{ &reader }
 }
 
-//# panic: std/json.ctx:124:50: panic: json::read_token: depth_limit is past json::DEPTH_MOST
+//# panic: std/json.ctx:129:50: panic: json::read_token: depth_limit is past json::DEPTH_MOST
 //# path:
-//|   at std::json::read_token (std/json.ctx:124:50)
+//|   at std::json::read_token (std/json.ctx:129:50)
 //|   at main (depth_limit.ctx:7:29)

@@ -1,0 +1,66 @@
+// std's fixed (std/fixed.ctx): a caller's buffer as an allocator of one block at a time, at the
+// buffer's start. The block grows and shrinks in place up to the buffer's length and keeps its
+// bytes; past the buffer, a second block while one is out, and an alignment the buffer lacks are
+// null, the block as it was; what it hands out again is zero; a list over it can use all of it.
+
+use std::{Io, alloc, fixed, io, list}
+
+fn main { mut io: Io } -> i32 {
+    let mut buffer: [64]u8
+    let mut f = fixed::new{ buf = buffer[..] }
+
+    let mut a = alloc::make(u8, fixed::Fixed){ realloc = fixed::alloc, heap = &f, count = 4 } iferr { return 1 }
+    io::print_fmt{ &io, text = @fmt("{} {} {}\n", a.len, a.ptr == &buffer[0], a[3]) }
+    for i in 0..4 { a[i] = @as(u8, i + 1) }
+    a = alloc::resize(u8, fixed::Fixed){ realloc = fixed::alloc, heap = &f, mem = a, count = 64 } iferr { return 2 }
+    io::print_fmt{ &io, text = @fmt("{} {} {} {} {}\n", a.len, a.ptr == &buffer[0], a[0], a[3], a[63]) }
+
+    // Past the buffer, and a second block while the first is out.
+    let more = alloc::resize(u8, fixed::Fixed){ realloc = fixed::alloc, heap = &f, mem = a, count = 65 }
+    io::print_fmt{ &io, text = @fmt("past: {} {} {}\n", more is alloc::out_of_memory, a.len, a[3]) }
+    let second = alloc::make(u8, fixed::Fixed){ realloc = fixed::alloc, heap = &f, count = 1 }
+    io::print_fmt{ &io, text = @fmt("second: {}\n", second is alloc::out_of_memory) }
+
+    // A shrink keeps the bytes before it, and a grow after it gives zeros past them.
+    for i in 0..64 { a[i] = 7 }
+    a = alloc::resize(u8, fixed::Fixed){ realloc = fixed::alloc, heap = &f, mem = a, count = 2 } iferr { return 3 }
+    a = alloc::resize(u8, fixed::Fixed){ realloc = fixed::alloc, heap = &f, mem = a, count = 10 } iferr { return 4 }
+    io::print_fmt{ &io, text = @fmt("{} {} {} {}\n", a.len, a[1], a[2], a[9]) }
+
+    // Freed, the buffer is free for a block again, its bytes zero.
+    a = alloc::resize(u8, fixed::Fixed){ realloc = fixed::alloc, heap = &f, mem = a, count = 0 } iferr { return 5 }
+    let b = alloc::make(u64, fixed::Fixed){ realloc = fixed::alloc, heap = &f, count = 8 } iferr { return 6 }
+    io::print_fmt{ &io, text = @fmt("{} {} {} {}\n", a.len, b.len, b[0], b[7]) }
+    _ = alloc::resize(u64, fixed::Fixed){ realloc = fixed::alloc, heap = &f, mem = b, count = 0 } iferr { return 7 }
+
+    // A buffer that starts one byte in isn't aligned for a u64.
+    let mut words: [9]u64
+    let bytes = @slice(@cast(*mut u8, &words[0]), 72)
+    let mut g = fixed::new{ buf = bytes[1..] }
+    let odd = alloc::make(u64, fixed::Fixed){ realloc = fixed::alloc, heap = &g, count = 1 }
+    let one = alloc::make(u8, fixed::Fixed){ realloc = fixed::alloc, heap = &g, count = 1 } iferr { return 8 }
+    io::print_fmt{ &io, text = @fmt("align: {} {}\n", odd is alloc::out_of_memory, one.len) }
+
+    // A list whose items fill the buffer exactly: 16 i32s in 64 bytes, and none more.
+    let mut cells: [64]u8
+    let mut h = fixed::new{ buf = cells[..] }
+    let mut xs = list::new(i32){ realloc = fixed::alloc, heap = &h }
+    let mut pushed: usize = 0
+    for i in 0..20 {
+        if list::push{ list = &xs, item = @as(i32, i) } is alloc::out_of_memory { break }
+        pushed = pushed + 1
+    }
+    io::print_fmt{ &io, text = @fmt("pushed {}, last {}\n", pushed, list::items{ list = xs }[pushed - 1]) }
+    list::free{ list = &xs }
+    return 0
+}
+
+//# stdout:
+//| 4 true 0
+//| 64 true 1 4 0
+//| past: true 64 4
+//| second: true
+//| 10 7 0 0
+//| 0 8 0 0
+//| align: true 1
+//| pushed 16, last 15

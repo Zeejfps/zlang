@@ -1,17 +1,18 @@
 // The writer panics for a value where an object wants a key.
 
-use std::json
+use std::{fixed, json}
 
 fn main {} -> ! {
     let mut buffer: [16]u8
-    let mut writer = json::Writer{ into = buffer[..], .. }
+    let mut heap = fixed::new{ buf = buffer[..] }
+    let mut writer = json::new_writer{ realloc = fixed::alloc, &heap }
     try json::begin_object{ &writer }
     try json::write_i64{ &writer, n = 1 }
 }
 
-//# panic: std/json.ctx:623:37: panic: json: a value where an object wants a key
+//# panic: std/json.ctx:650:37: panic: json: a value where an object wants a key
 //# path:
-//|   at std::json::find_separator (std/json.ctx:623:37)
-//|   at std::json::put_value (std/json.ctx:635:43)
-//|   at std::json::write_i64 (std/json.ctx:356:29)
-//|   at main (value_for_key.ctx:9:24)
+//|   at std::json::find_separator(std::fixed::Fixed) (std/json.ctx:650:37)
+//|   at std::json::put_value(std::fixed::Fixed) (std/json.ctx:678:43)
+//|   at std::json::write_i64(std::fixed::Fixed) (std/json.ctx:377:29)
+//|   at main (value_for_key.ctx:10:24)

@@ -1,0 +1,65 @@
+// The writer runs while compiling, over an allocator that is pure: an arena on a local array,
+// which it grows in, and a fixed buffer, a local array it can't grow past. A `#comptime` fn
+// writes JSON and returns it in a struct a const may hold; the program prints the consts.
+// (write_f64 can't run while compiling: the shortest digits of a double are an extern fn's,
+// ascii::f64_digits.)
+
+use std::{Io, arena, fixed, io, json, slice}
+
+// A JSON text as a const holds one: its bytes in an array, and how many there are.
+struct Text { bytes: [256]u8, len: usize }
+
+fn write_event(S) { mut writer: json::Writer(S), kind: []u8 } -> ! {
+    try json::begin_object{ &writer }
+    try json::write_key{ &writer, key = "type" }
+    try json::write_string{ &writer, s = kind }
+    try json::write_key{ &writer, key = "lines" }
+    try json::begin_array{ &writer }
+    for _ in 0..5 { try json::write_string{ &writer, s = "a line of \"output\"\n" } }
+    try json::end_array{ &writer }
+    try json::write_key{ &writer, key = "n" }
+    try json::write_i64{ &writer, n = -12 }
+    try json::write_key{ &writer, key = "ok" }
+    try json::write_bool{ &writer, value = true }
+    try json::write_key{ &writer, key = "raw" }
+    try json::write_raw{ &writer, raw = json::from_literal{ "{ \"a\" : [1, 2] }" } }
+    try json::end_object{ &writer }
+}
+
+fn text_of(S) { writer: json::Writer(S) } -> Text {
+    let v = json::view{ writer }
+    let mut out = Text{ bytes = [0; 256], len = v.len }
+    slice::copy(u8){ dst = out.bytes[..v.len], src = v }
+    return out
+}
+
+#comptime
+fn from_arena {} -> !Text {
+    let mut mem: [2048]u8
+    let mut heap = arena::new{ buf = mem[..] }
+    let mut writer = json::new_writer{ realloc = arena::alloc, &heap }
+    try write_event{ &writer, kind = "arena" }
+    return text_of{ writer }
+}
+
+#comptime
+fn from_fixed {} -> !Text {
+    let mut mem: [256]u8
+    let mut heap = fixed::new{ buf = mem[..] }
+    let mut writer = json::new_writer{ realloc = fixed::alloc, &heap }
+    try write_event{ &writer, kind = "fixed" }
+    return text_of{ writer }
+}
+
+const ARENA: Text = from_arena{}
+const FIXED: Text = from_fixed{}
+
+fn main { mut io: Io } {
+    let a = ARENA
+    let f = FIXED
+    io::print_fmt{ &io, text = @fmt("{}\n{}\n", a.bytes[..a.len], f.bytes[..f.len]) }
+}
+
+//# stdout:
+//| {"type":"arena","lines":["a line of \"output\"\n","a line of \"output\"\n","a line of \"output\"\n","a line of \"output\"\n","a line of \"output\"\n"],"n":-12,"ok":true,"raw":{"a":[1,2]}}
+//| {"type":"fixed","lines":["a line of \"output\"\n","a line of \"output\"\n","a line of \"output\"\n","a line of \"output\"\n","a line of \"output\"\n"],"n":-12,"ok":true,"raw":{"a":[1,2]}}

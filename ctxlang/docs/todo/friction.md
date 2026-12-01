@@ -244,12 +244,21 @@ as the write-ups gave them.
     (spec §10, Modules) would hide the working fields, and `seq_len` would become public on
     purpose or stay utf8's. *Hit by 1:* std's json.
 
-56. **No "undo on error".** Each json writer function that can fail partway restores the
-    writer by hand so that a failed write leaves it unchanged:
-    `let kept = writer.len; _ = put_string{ .. } iferr err{ error } { writer.len = kept; return error }`.
-    An `errdefer`-like statement, run only when the function returns an error, would say it
-    once. *Hit by 1:* std's json (every writer fn).
+56. **No "undo on error".** A json write that could fail partway would have to restore the
+    writer by hand so that a failed write leaves it unchanged (`let kept = writer.len`, then
+    `writer.len = kept` in an `iferr`), as its first version did. It now finds a write's size
+    first, running the same escaping code with a put that only counts (`put_quoted`,
+    `put_compact`), grows the writer, and then writes with a put that can't fail, so nothing
+    is undone, at the cost of a second pass over a string that doesn't fit what the writer
+    holds. An `errdefer`-like statement, run only when the function returns an error, would
+    have said the restore once. *Hit by 1:* std's json (every writer fn, until it grew first).
 
 57. **No `@assert` outside tests.** The suite's std cases print booleans and match the output,
     since only a `#test` fn can check a condition with its line. *Hit by 1:* std's json (its
     suite cases).
+
+58. **Float to text and back can't run while compiling.** `ascii::f64_digits` and
+    `ascii::f64_parse` are the runtime's C (extern fns), and no extern fn runs while compiling
+    (spec §18, Comptime fns, rule 3), so `json::write_f64` and `json::decode_f64` are the only
+    parts of json a `#comptime` fn can't call; the rest is pure. Shortest round-trip printing
+    and correctly rounded parsing written in ctxlang would lift it. *Hit by 1:* std's json.

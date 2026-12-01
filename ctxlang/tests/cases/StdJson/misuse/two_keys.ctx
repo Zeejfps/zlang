@@ -1,17 +1,18 @@
 // The writer panics for a key after a key.
 
-use std::json
+use std::{fixed, json}
 
 fn main {} -> ! {
     let mut buffer: [16]u8
-    let mut writer = json::Writer{ into = buffer[..], .. }
+    let mut heap = fixed::new{ buf = buffer[..] }
+    let mut writer = json::new_writer{ realloc = fixed::alloc, &heap }
     try json::begin_object{ &writer }
     try json::write_key{ &writer, key = "a" }
     try json::write_key{ &writer, key = "b" }
 }
 
-//# panic: std/json.ctx:619:26: panic: json::write_key: a key outside an object, or after another key
+//# panic: std/json.ctx:646:26: panic: json::write_key: a key outside an object, or after another key
 //# path:
-//|   at std::json::find_separator (std/json.ctx:619:26)
-//|   at std::json::write_key (std/json.ctx:331:43)
-//|   at main (two_keys.ctx:10:24)
+//|   at std::json::find_separator(std::fixed::Fixed) (std/json.ctx:646:26)
+//|   at std::json::write_key(std::fixed::Fixed) (std/json.ctx:360:43)
+//|   at main (two_keys.ctx:11:24)

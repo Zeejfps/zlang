@@ -316,7 +316,9 @@ let p = try alloc::new(Point, arena::Arena){ realloc = arena::alloc, &heap, valu
 ```
 
 - An allocator is a function, `alloc::Fn(S)`, over state `S` the caller holds (§14, rule 3).
-  std has two: the arena, and the heap, the platform's general-purpose allocator
+  std has three: the arena; fixed, a caller's buffer as one block that grows in place up to the
+  buffer's end (`let mut heap = fixed::new{ buf = mem[..] }`, then `realloc = fixed::alloc, &heap`);
+  and the heap, the platform's general-purpose allocator
   (`let mut heap = heap::new{ &mem }`, then `realloc = heap::alloc, &heap`), whose blocks any
   `Heap` frees, from any thread: each task makes its own. `heap::count_live{ mem }` reads the
   process-wide bytes, blocks and peak bytes live, for a leak check around some work.

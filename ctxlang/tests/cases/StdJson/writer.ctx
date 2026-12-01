@@ -1,14 +1,15 @@
-// json::Writer writes compact JSON into the caller's buffer, `,` and `:` placed for it: strings
-// with `"`, `\` and control bytes escaped and UTF-8 as it is (a byte that starts no valid
-// sequence as \ufffd), integers, the shortest f64 that reads back, Raw values without their
-// whitespace. Compact text read and written again comes out the same. A buffer too small is
-// too_small, at every size, and a write that fails leaves the writer as it was; an infinity or a
-// NaN is not_finite, and a container past DEPTH_MOST too_deep.
+// json::Writer writes compact JSON into memory it grows from its allocator, `,` and `:` placed
+// for it: strings with `"`, `\` and control bytes escaped and UTF-8 as it is (a byte that starts
+// no valid sequence as \ufffd), integers, the shortest f64 that reads back, Raw values without
+// their whitespace. Compact text read and written again comes out the same. An empty writer grows
+// to megabytes; over a fixed buffer too small, at every size, a write is alloc::out_of_memory and
+// leaves the writer exactly as it was; `clear` writes again in the same memory, and `free` gives
+// it all back. An infinity or a NaN is not_finite, and a container past DEPTH_MOST too_deep.
 
-use std::{Io, io, json, math}
+use std::{Io, Mem, alloc, fixed, heap, io, json, math}
 
 // Reads `input` and writes each token again.
-fn copy { input: []u8, mut writer: json::Writer } -> ! {
+fn copy(S) { input: []u8, mut writer: json::Writer(S) } -> ! {
     let mut reader = json::Reader{ input, .. }
     let mut text: [256]u8
     while true {
@@ -35,55 +36,84 @@ fn copy { input: []u8, mut writer: json::Writer } -> ! {
     }
 }
 
-// Writes one document of every kind of item.
-fn write_all { mut writer: json::Writer } -> ! {
-    try json::begin_object{ &writer }
-    try json::write_key{ &writer, key = "s" }
-    try json::write_string{ &writer, s = "q\"b\\s/\n\r\t\x01\x1F caf\xC3\xA9 \xFF!" }
-    try json::write_key{ &writer, key = "n" }
-    try json::begin_array{ &writer }
-    try json::write_i64{ &writer, n = -9223372036854775808 }
-    try json::write_u64{ &writer, n = 18446744073709551615 }
-    try json::write_f64{ &writer, n = 0.1 }
-    try json::write_f64{ &writer, n = -0.0 }
-    try json::write_f64{ &writer, n = 1e100 }
-    try json::write_f64{ &writer, n = 3.0 }
-    try json::end_array{ &writer }
-    try json::write_key{ &writer, key = "k\"ey" }
-    try json::begin_object{ &writer }
-    try json::end_object{ &writer }
-    try json::write_key{ &writer, key = "e" }
-    try json::begin_array{ &writer }
-    try json::begin_array{ &writer }
-    try json::end_array{ &writer }
-    try json::write_bool{ &writer, value = false }
-    try json::write_null{ &writer }
-    try json::write_raw{ &writer, raw = json::from_literal{ "{ \"a\" : [ 1 ,\n 2 ], \"b c\" : \" x \\\" y \" }" } }
-    try json::end_array{ &writer }
-    try json::end_object{ &writer }
+// How many writes write_step has.
+const STEPS: usize = 24
+
+// Write `i` of one document of every kind of item.
+fn write_step(S) { mut writer: json::Writer(S), i: usize } -> ! {
+    match i {
+        0 => { try json::begin_object{ &writer } }
+        1 => { try json::write_key{ &writer, key = "s" } }
+        2 => { try json::write_string{ &writer, s = "q\"b\\s/\n\r\t\x01\x1F caf\xC3\xA9 \xFF!" } }
+        3 => { try json::write_key{ &writer, key = "n" } }
+        4 => { try json::begin_array{ &writer } }
+        5 => { try json::write_i64{ &writer, n = -9223372036854775808 } }
+        6 => { try json::write_u64{ &writer, n = 18446744073709551615 } }
+        7 => { try json::write_f64{ &writer, n = 0.1 } }
+        8 => { try json::write_f64{ &writer, n = -0.0 } }
+        9 => { try json::write_f64{ &writer, n = 1e100 } }
+        10 => { try json::write_f64{ &writer, n = 3.0 } }
+        11 => { try json::end_array{ &writer } }
+        12 => { try json::write_key{ &writer, key = "k\"ey" } }
+        13 => { try json::begin_object{ &writer } }
+        14 => { try json::end_object{ &writer } }
+        15 => { try json::write_key{ &writer, key = "e" } }
+        16 => { try json::begin_array{ &writer } }
+        17 => { try json::begin_array{ &writer } }
+        18 => { try json::end_array{ &writer } }
+        19 => { try json::write_bool{ &writer, value = false } }
+        20 => { try json::write_null{ &writer } }
+        21 => { try json::write_raw{ &writer, raw = json::from_literal{ "{ \"a\" : [ 1 ,\n 2 ], \"b c\" : \" x \\\" y \" }" } } }
+        22 => { try json::end_array{ &writer } }
+        23 => { try json::end_object{ &writer } }
+        else => {}
+    }
 }
 
-fn main { mut io: Io } -> ! {
-    let mut buffer: [512]u8
-    let mut writer = json::Writer{ into = buffer[..], .. }
+fn write_all(S) { mut writer: json::Writer(S) } -> ! {
+    for i in 0..STEPS { try write_step{ &writer, i } }
+}
+
+// Whether two writers are the same, field by field: the same memory, the same bytes written in
+// it, the same place.
+fn same(S) { a: json::Writer(S), b: json::Writer(S) } -> bool {
+    return a.bytes.ptr == b.bytes.ptr and a.bytes.len == b.bytes.len and a.len == b.len
+        and a.depth == b.depth and a.place == b.place and a.objects == b.objects
+}
+
+fn main { mut io: Io, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let before = heap::count_live{ mem }
+    let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
     try write_all{ &writer }
     let all = json::view{ writer }
     io::print_fmt{ &io, text = @fmt("{}\n{} bytes, done {}\n", all, all.len, json::is_done{ writer }) }
 
-    // Every smaller buffer is too_small, and holds a prefix of the text.
-    let mut small: [512]u8
+    // Over a fixed buffer of every size too small, the step that doesn't fit is out_of_memory and
+    // leaves the writer as it was; the steps before it were written whole, a prefix of the text.
     let mut failed: usize = 0
-    let mut prefixes: usize = 0
-    for size in 0..all.len {
-        let mut cut = json::Writer{ into = small[..size], .. }
-        if write_all{ writer = &cut } is json::too_small { failed = failed + 1 }
-        let got = json::view{ writer = cut }
-        if got == all[..got.len] { prefixes = prefixes + 1 }
+    let mut unchanged: usize = 0
+    for size in 0..all.len + 1 {
+        let mut buffer: [256]u8
+        let mut f = fixed::new{ buf = buffer[..size] }
+        let mut cut = json::new_writer{ realloc = fixed::alloc, heap = &f }
+        for i in 0..STEPS {
+            let was = cut
+            if write_step{ writer = &cut, i } is alloc::out_of_memory {
+                failed = failed + 1
+                let got = json::view{ writer = cut }
+                if same{ a = was, b = cut } and got == all[..got.len] { unchanged = unchanged + 1 }
+                break
+            }
+        }
+        if size == all.len { io::print_fmt{ &io, text = @fmt("{} bytes fit: {}\n", size, json::view{ writer = cut } == all) } }
     }
-    io::print_fmt{ &io, text = @fmt("{} sizes too small, {} prefixes\n", failed, prefixes) }
+    io::print_fmt{ &io, text = @fmt("{} sizes out of memory, {} unchanged\n", failed, unchanged) }
 
-    // A failed write leaves the writer as it was.
-    let mut tight = json::Writer{ into = small[..4], .. }
+    // A write that fails leaves the writer as it was, and a smaller one fits after it.
+    let mut buffer: [4]u8
+    let mut f = fixed::new{ buf = buffer[..] }
+    let mut tight = json::new_writer{ realloc = fixed::alloc, heap = &f }
     try json::begin_array{ writer = &tight }
     _ = json::write_string{ writer = &tight, s = "long" } iferr err{ error } { io::print_fmt{ &io, text = @fmt("string: {}\n", error) } }
     _ = json::write_raw{ writer = &tight, raw = json::from_literal{ "[1, 2]" } } iferr err{ error } { io::print_fmt{ &io, text = @fmt("raw: {}\n", error) } }
@@ -92,8 +122,48 @@ fn main { mut io: Io } -> ! {
     try json::end_array{ writer = &tight }
     io::print_fmt{ &io, text = @fmt("{}\n", json::view{ writer = tight }) }
 
+    // `clear` writes the next text in the same memory, with no new block.
+    let memory = writer.bytes
+    let live = heap::count_live{ mem }
+    json::clear{ &writer }
+    try json::begin_array{ &writer }
+    try json::write_string{ &writer, s = "again" }
+    try json::end_array{ &writer }
+    let now = heap::count_live{ mem }
+    io::print_fmt{ &io, text = @fmt("{} same memory {}, same blocks {}\n", json::view{ writer }, writer.bytes.ptr == memory.ptr and writer.bytes.len == memory.len, now.blocks == live.blocks and now.bytes == live.bytes) }
+
+    // From empty to megabytes: a string of 1 MiB, then 3000 of 1000 bytes, each of which needs
+    // escaping, so that what is written is more than what is given.
+    json::clear{ &writer }
+    let mut big = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 1 << 20 }
+    for i in 0..big.len { big[i] = 'a' + @as(u8, i % 26) }
+    big[0] = '\n'
+    try json::begin_array{ &writer }
+    try json::write_string{ &writer, s = big }
+    for _ in 0..3000 { try json::write_string{ &writer, s = big[..1000] } }
+    try json::end_array{ &writer }
+    let text = json::view{ writer }
+    let mut reader = json::Reader{ input = text, .. }
+    let mut strings: usize = 0
+    while true {
+        let token = try json::read_token{ &reader }
+        if token is end { break }
+        if token is string { strings = strings + 1 }
+    }
+    io::print_fmt{ &io, text = @fmt("{} bytes, {} strings, room for {}\n", text.len, strings, writer.bytes.len >= text.len) }
+    _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = big, count = 0 }
+
+    // `free` gives every byte back, and the writer may write again.
+    json::free{ &writer }
+    let after = heap::count_live{ mem }
+    io::print_fmt{ &io, text = @fmt("freed {} {}\n", after.bytes == before.bytes and after.blocks == before.blocks, json::view{ writer }.len) }
+    try json::write_null{ &writer }
+    io::print_fmt{ &io, text = @fmt("{}\n", json::view{ writer }) }
+    json::free{ &writer }
+
     // No text for an infinity or a NaN.
-    let mut floats = json::Writer{ into = small[..], .. }
+    let mut floats = json::new_writer{ realloc = heap::alloc, heap = &h }
+    defer json::free{ writer = &floats }
     try json::begin_array{ writer = &floats }
     _ = json::write_f64{ writer = &floats, n = math::INF } iferr err{ error } { io::print_fmt{ &io, text = @fmt("inf: {}\n", error) } }
     _ = json::write_f64{ writer = &floats, n = -math::INF } iferr err{ error } { io::print_fmt{ &io, text = @fmt("-inf: {}\n", error) } }
@@ -102,14 +172,14 @@ fn main { mut io: Io } -> ! {
     io::print_fmt{ &io, text = @fmt("{}\n", json::view{ writer = floats }) }
 
     // DEPTH_MOST containers, and one more.
-    let mut deep_buffer: [2048]u8
-    let mut deep = json::Writer{ into = deep_buffer[..], .. }
+    let mut deep = json::new_writer{ realloc = heap::alloc, heap = &h }
+    defer json::free{ writer = &deep }
     for _ in 0..json::DEPTH_MOST { try json::begin_array{ writer = &deep } }
     _ = json::begin_object{ writer = &deep } iferr err{ error } { io::print_fmt{ &io, text = @fmt("deeper: {}\n", error) } }
     for _ in 0..json::DEPTH_MOST { try json::end_array{ writer = &deep } }
     io::print_fmt{ &io, text = @fmt("{} bytes, done {}\n", json::view{ writer = deep }.len, json::is_done{ writer = deep }) }
 
-    // Compact text, read and written again.
+    // Compact text, read and written again, by one writer cleared for each.
     let texts: [_][]u8 = [
         "{\"a\":[1,-2,0.5,1e+100,-0.0,true,false,null,\"x\\\"y\\\\z\\n\\u0001\xC3\xA9\"],\"b\":{},\"c\":[]}",
         "[]",
@@ -117,8 +187,10 @@ fn main { mut io: Io } -> ! {
         "-12",
         "[[[{\"\":[{}]}]],18446744073709551615,-9223372036854775808]",
     ]
+    let mut out = json::new_writer{ realloc = heap::alloc, heap = &h }
+    defer json::free{ writer = &out }
     for text in texts {
-        let mut out = json::Writer{ into = small[..], .. }
+        json::clear{ writer = &out }
         try copy{ input = text, writer = &out }
         let again = json::view{ writer = out }
         io::print_fmt{ &io, text = @fmt("{} {}\n", again == text, again) }
@@ -128,11 +200,16 @@ fn main { mut io: Io } -> ! {
 //# stdout:
 //| {"s":"q\"b\\s/\n\r\t\u0001\u001f café \ufffd!","n":[-9223372036854775808,18446744073709551615,0.1,-0.0,1e+100,3.0],"k\"ey":{},"e":[[],false,null,{"a":[1,2],"b c":" x \" y "}]}
 //| 176 bytes, done true
-//| 176 sizes too small, 176 prefixes
-//| string: std::json::too_small
-//| raw: std::json::too_small
-//| i64: std::json::too_small
+//| 176 bytes fit: true
+//| 176 sizes out of memory, 176 unchanged
+//| string: std::alloc::out_of_memory
+//| raw: std::alloc::out_of_memory
+//| i64: std::alloc::out_of_memory
 //| [1]
+//| ["again"] same memory true, same blocks true
+//| 4060581 bytes, 3001 strings, room for true
+//| freed true 0
+//| null
 //| inf: std::json::not_finite
 //| -inf: std::json::not_finite
 //| nan: std::json::not_finite

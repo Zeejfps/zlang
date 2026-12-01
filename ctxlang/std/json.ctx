@@ -1,5 +1,5 @@
 // std: json. JSON text (RFC 8259): a reader that walks one complete text held in a buffer a
-// token at a time, a writer of compact JSON into a buffer, and Raw, a piece of text known to be
+// token at a time, a writer of compact JSON into memory it grows, and Raw, a piece of text known to be
 // one JSON value. There is no tree: a program reads the tokens it wants into its own types and
 // skips the rest.
 //
@@ -15,16 +15,20 @@
 //       }
 //   }
 //
-//   let mut buffer: [4096]u8
-//   let mut writer = json::Writer{ into = buffer[..], .. }
-//   try json::begin_object{ &writer }
+//   let mut h = heap::new{ &mem }
+//   let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+//   defer json::free{ &writer }
+//   try json::begin_object{ &writer }                         // fails with alloc::out_of_memory
 //   try json::write_key{ &writer, key = "type" }
 //   try json::write_string{ &writer, s = "user" }
 //   try json::end_object{ &writer }
 //   let line = json::view{ writer }                           // {"type":"user"}
 //
-// It is pure, with no capability and no allocator, so it runs in the interpreter and while
-// compiling.
+// It is pure, with no capability: the reader allocates nothing, and the writer allocates from
+// the allocator it is given, as a list does. A writer into a buffer of the caller's is one over
+// fixed::alloc, which can't grow past it. So both run in the interpreter, and while compiling
+// with an allocator that is pure (an arena or a fixed buffer over a local array), all but
+// write_f64 and decode_f64, whose digits are an extern fn's.
 //
 // What the reader reads is RFC 8259's JSON-text, strictly: one value with optional whitespace
 // (space, tab, line feed, carriage return) around it and nothing else, so no byte order mark,
@@ -47,9 +51,10 @@
 // depth limit, at its offset. A failed read leaves the reader as it was, so the same call
 // fails the same way again. A token's offset is `reader.at` once it is read.
 //
-// Buffers: decode_string and the writer fail with too_small when `into` is too small, rather
-// than panic as url's do: how much a decoded string or a message takes depends on the input,
-// so a short buffer is something a program meets at run time. A write that fails leaves the
+// Buffers: decode_string fails with too_small when `into` is too small, rather than panic as
+// url's do: how much a decoded string takes depends on the input, so a short buffer is
+// something a program meets at run time. The writer grows its memory before it writes, and
+// fails with alloc::out_of_memory when its allocator has no more; a write that fails leaves the
 // writer as it was. The writer panics where a program writes JSON that can't be: a key outside
 // an object or two in a row, a value where an object wants its key, an end that closes nothing
 // or the other kind, a second value at the top level.
@@ -64,7 +69,7 @@ namespace std {
         error malformed{ at: usize }        // not JSON: the offset of the first byte that can't be there
         error too_deep{ at: usize }         // a `{` or `[` past the reader's depth_limit, or the writer's DEPTH_MOST
         error no_value{ at: usize }         // read_raw or skip_value where the next token begins no value
-        error too_small                     // `into` can't hold what decode_string or a write puts there
+        error too_small                     // `into` can't hold what decode_string puts there
         error out_of_range                  // a number too large for the type decode gives
         error not_integer                   // decode_i64 or decode_u64 of a number with a fraction or an exponent
         error not_finite                    // write_f64 of an infinity or a NaN
@@ -278,15 +283,18 @@ namespace std {
 
         // ---- writing
 
-        // Compact JSON written into `into`: no whitespace, `,` and `:` where they go. `len` is how
-        // many bytes are written; the other fields are the writer's own. Make one with
-        // `json::Writer{ into = buffer[..], .. }`.
-        struct Writer {
-            into: []mut u8,
-            len: usize = 0,
-            depth: usize = 0,
-            place: Place = Place::start,
-            objects: [16]u64 = [0; 16],         // bit d set: the container at depth d + 1 is an object
+        // Compact JSON in memory it grows: no whitespace, `,` and `:` where they go. `bytes` is
+        // the memory, `len` how many of its bytes are written; it keeps its allocator, as a list
+        // does, and must not outlive the allocator's state. The other fields are the writer's
+        // own. Make one with new_writer.
+        struct Writer(S) {
+            bytes:   []mut u8,                  // what it can hold is bytes.len
+            len:     usize,
+            realloc: alloc::Fn(S),              // `fn`, not `&fn`: a bound function can't be stored here
+            heap:    *mut S,                    // the allocator's state
+            depth:   usize,
+            place:   Place,
+            objects: [16]u64,                   // bit d set: the container at depth d + 1 is an object
         }
 
         // Where the writer is.
@@ -298,42 +306,59 @@ namespace std {
             done,                               // the top-level value is complete
         }
 
+        // An empty writer, which allocates nothing until it writes.
+        fn new_writer(S) { realloc: alloc::Fn(S), heap: *mut S } -> Writer(S) {
+            return Writer{ bytes = slice::empty(u8){}, len = 0, realloc, heap, depth = 0, place = Place::start, objects = [0; 16] }
+        }
+
         // What is written so far: once the top-level value is complete, one JSON text.
-        fn view { writer: Writer } -> []u8 {
-            return writer.into[..writer.len]
+        // Invalidated by the next write, which may move it.
+        fn view(S) { writer: Writer(S) } -> []u8 {
+            return writer.bytes[..writer.len]
         }
 
         // Whether the top-level value is complete.
-        fn is_done { writer: Writer } -> bool {
+        fn is_done(S) { writer: Writer(S) } -> bool {
             return writer.place == Place::done
+        }
+
+        // Empties the writer for another text, keeping its memory.
+        fn clear(S) { mut writer: Writer(S) } {
+            writer.len = 0
+            writer.depth = 0
+            writer.place = Place::start
+            writer.objects = [0; 16]
+        }
+
+        // Frees the writer's memory and empties it; it may write again, allocating anew.
+        fn free(S) { mut writer: Writer(S) } {
+            _ = alloc::resize{ realloc = writer.realloc, heap = writer.heap, mem = writer.bytes, count = 0 }
+            writer.bytes = slice::empty(u8){}
+            clear{ &writer }
         }
 
         // `{` and `}`, `[` and `]`. A begin past DEPTH_MOST fails with too_deep{ at }, the offset
         // where it would have gone.
-        fn begin_object { mut writer: Writer } -> ! {
+        fn begin_object(S) { mut writer: Writer(S) } -> ! {
             return open{ &writer, object = true }
         }
 
-        fn end_object { mut writer: Writer } -> ! {
+        fn end_object(S) { mut writer: Writer(S) } -> ! {
             return shut{ &writer, object = true }
         }
 
-        fn begin_array { mut writer: Writer } -> ! {
+        fn begin_array(S) { mut writer: Writer(S) } -> ! {
             return open{ &writer, object = false }
         }
 
-        fn end_array { mut writer: Writer } -> ! {
+        fn end_array(S) { mut writer: Writer(S) } -> ! {
             return shut{ &writer, object = false }
         }
 
         // An object's key, written as write_string writes a string, and its `:`.
-        fn write_key { mut writer: Writer, key: []u8 } -> ! {
+        fn write_key(S) { mut writer: Writer(S), key: []u8 } -> ! {
             let separator = find_separator{ writer, key = true }
-            let kept = writer.len
-            _ = put_string{ &writer, separator, s = key, colon = true } iferr err{ error } {
-                writer.len = kept
-                return error
-            }
+            try put_string{ &writer, separator, s = key, colon = true }
             writer.place = Place::value
         }
 
@@ -341,51 +366,49 @@ namespace std {
         // for the others), valid UTF-8 as it is, and each byte that starts no valid UTF-8
         // sequence written as `\ufffd`, the replacement character, so that what is written is
         // JSON whatever the bytes are (utf8::write_json).
-        fn write_string { mut writer: Writer, s: []u8 } -> ! {
+        fn write_string(S) { mut writer: Writer(S), s: []u8 } -> ! {
             let separator = find_separator{ writer, key = false }
-            let kept = writer.len
-            _ = put_string{ &writer, separator, s, colon = false } iferr err{ error } {
-                writer.len = kept
-                return error
-            }
+            try put_string{ &writer, separator, s, colon = false }
             finish_value{ &writer }
         }
 
-        fn write_i64 { mut writer: Writer, n: i64 } -> ! {
+        fn write_i64(S) { mut writer: Writer(S), n: i64 } -> ! {
             let mut digits: [20]u8
             return put_value{ &writer, bytes = utf8::fmt_i64{ n, into = digits[..] }.bytes }
         }
 
-        fn write_u64 { mut writer: Writer, n: u64 } -> ! {
+        fn write_u64(S) { mut writer: Writer(S), n: u64 } -> ! {
             let mut digits: [20]u8
             return put_value{ &writer, bytes = utf8::fmt_u64{ n, into = digits[..] }.bytes }
         }
 
         // The shortest text that reads back as n ("0.1", "3.0", "1e+100", "-0.0"). An infinity
         // or a NaN, which JSON has no text for, is not_finite.
-        fn write_f64 { mut writer: Writer, n: f64 } -> ! {
+        fn write_f64(S) { mut writer: Writer(S), n: f64 } -> ! {
             if n != n or n == math::INF or n == -math::INF { return not_finite }
             let mut digits: [32]u8
             return put_value{ &writer, bytes = utf8::fmt_f64{ n, into = digits[..] }.bytes }
         }
 
-        fn write_bool { mut writer: Writer, value: bool } -> ! {
+        fn write_bool(S) { mut writer: Writer(S), value: bool } -> ! {
             return put_value{ &writer, bytes = if value { "true" } else { "false" } }
         }
 
-        fn write_null { mut writer: Writer } -> ! {
+        fn write_null(S) { mut writer: Writer(S) } -> ! {
             return put_value{ &writer, bytes = "null" }
         }
 
         // A Raw value without the whitespace outside its strings, so that what is written stays
         // compact, on one line, whatever the Raw was read from.
-        fn write_raw { mut writer: Writer, raw: Raw } -> ! {
+        fn write_raw(S) { mut writer: Writer(S), raw: Raw } -> ! {
             let separator = find_separator{ writer, key = false }
-            let kept = writer.len
-            _ = put_compact{ &writer, separator, text = raw.text } iferr err{ error } {
-                writer.len = kept
-                return error
+            // At most the separator and the text; exactly that much less the whitespace dropped.
+            if separator.len + raw.text.len > writer.bytes.len - writer.len {
+                let mut size: usize = 0
+                _ = put_compact{ put = add_size{ &size, _ }, separator, text = raw.text }
+                try reserve{ &writer, extra = size }
             }
+            _ = put_compact{ put = append{ &writer, _ }, separator, text = raw.text }
             finish_value{ &writer }
         }
 
@@ -610,10 +633,14 @@ namespace std {
         }
 
         // ---- internals: writing
+        //
+        // Each write finds how many bytes it adds, grows the writer to hold them (reserve), and
+        // only then writes, so a write that fails, for want of memory or past DEPTH_MOST, has
+        // changed nothing.
 
         // What goes before the next item, a key if `key`: a `,` after an item in the same
         // container, or nothing. Panics where that item can't go.
-        fn find_separator { writer: Writer, key: bool } -> []u8 {
+        fn find_separator(S) { writer: Writer(S), key: bool } -> []u8 {
             if writer.place == Place::done { @panic("json: the top-level value is already complete") }
             if writer.place == Place::start or writer.place == Place::value {
                 if key { @panic("json::write_key: a key outside an object, or after another key") }
@@ -626,31 +653,56 @@ namespace std {
         }
 
         // Where the writer is after a value.
-        fn finish_value { mut writer: Writer } {
+        fn finish_value(S) { mut writer: Writer(S) } {
             writer.place = if writer.depth == 0 { Place::done } else { Place::next }
         }
 
+        // Room for `extra` more bytes: twice what the writer holds, or what it needs where that is
+        // more or the allocator can't give twice (a fixed buffer's end). Fails with
+        // alloc::out_of_memory, leaving the writer as it was.
+        fn reserve(S) { mut writer: Writer(S), extra: usize } -> ! {
+            let need = writer.len + extra
+            if need <= writer.bytes.len { return }
+            let twice = @max(writer.bytes.len * 2, 64)
+            if twice > need {
+                if alloc::resize{ realloc = writer.realloc, heap = writer.heap, mem = writer.bytes, count = twice } is ok{ value } {
+                    writer.bytes = value
+                    return
+                }
+            }
+            writer.bytes = try alloc::resize{ realloc = writer.realloc, heap = writer.heap, mem = writer.bytes, count = need }
+        }
+
         // A value's whole text, after its separator.
-        fn put_value { mut writer: Writer, bytes: []u8 } -> ! {
+        fn put_value(S) { mut writer: Writer(S), bytes: []u8 } -> ! {
             let separator = find_separator{ writer, key = false }
-            if separator.len + bytes.len > writer.into.len - writer.len { return too_small }
-            append{ &writer, bytes = separator }
-            append{ &writer, bytes }
+            try reserve{ &writer, extra = separator.len + bytes.len }
+            _ = append{ &writer, bytes = separator }
+            _ = append{ &writer, bytes }
             finish_value{ &writer }
         }
 
-        // A string or a key after its separator, and a `:` after a key; it may have written part
-        // of it when it fails.
-        fn put_string { mut writer: Writer, separator: []u8, s: []u8, colon: bool } -> ! {
-            try put_bytes{ &writer, bytes = separator }
-            try utf8::write_json{ put = put_bytes{ &writer, _ }, s }
-            if colon { try put_bytes{ &writer, bytes = ":" } }
+        // A string or a key after its separator, and a `:` after a key.
+        fn put_string(S) { mut writer: Writer(S), separator: []u8, s: []u8, colon: bool } -> ! {
+            // At most 6 bytes for each of s's (`\u00XX`, `\ufffd`), and the quotes.
+            let colon_len: usize = if colon { 1 } else { 0 }
+            if separator.len + 6 * s.len + 2 + colon_len > writer.bytes.len - writer.len {
+                let mut size: usize = 0
+                _ = put_quoted{ put = add_size{ &size, _ }, separator, s, colon }
+                try reserve{ &writer, extra = size }
+            }
+            _ = put_quoted{ put = append{ &writer, _ }, separator, s, colon }
         }
 
-        // JSON text after its separator, without the whitespace outside its strings; it may have
-        // written part of it when it fails.
-        fn put_compact { mut writer: Writer, separator: []u8, text: []u8 } -> ! {
-            try put_bytes{ &writer, bytes = separator }
+        fn put_quoted(E: error) { put: fmt::Put(E), separator: []u8, s: []u8, colon: bool } -> E! {
+            try put{ bytes = separator }
+            try utf8::write_json{ put, s }
+            if colon { try put{ bytes = ":" } }
+        }
+
+        // JSON text after its separator, without the whitespace outside its strings.
+        fn put_compact(E: error) { put: fmt::Put(E), separator: []u8, text: []u8 } -> E! {
+            try put{ bytes = separator }
             let mut i = skip_space{ input = text, from = 0 }
             let mut string = false
             while i < text.len {
@@ -669,41 +721,41 @@ namespace std {
                     }
                     j = j + 1
                 }
-                try put_bytes{ &writer, bytes = text[i..j] }
+                try put{ bytes = text[i..j] }
                 i = skip_space{ input = text, from = j }
             }
         }
 
-        // `bytes` after what is written, or too_small.
-        fn put_bytes { mut writer: Writer, bytes: []u8 } -> ! {
-            if bytes.len > writer.into.len - writer.len { return too_small }
-            append{ &writer, bytes }
+        // A put that counts: what the bytes would take.
+        fn add_size { mut size: usize, bytes: []u8 } -> error()! {
+            size = size + bytes.len
         }
 
-        // `bytes` after what is written, where the caller has seen they fit.
-        fn append { mut writer: Writer, bytes: []u8 } {
-            slice::copy(u8){ dst = writer.into[writer.len..writer.len + bytes.len], src = bytes }
+        // A put that writes, where reserve has made room for the bytes.
+        fn append(S) { mut writer: Writer(S), bytes: []u8 } -> error()! {
+            slice::copy(u8){ dst = writer.bytes[writer.len..writer.len + bytes.len], src = bytes }
             writer.len = writer.len + bytes.len
         }
 
-        fn open { mut writer: Writer, object: bool } -> ! {
+        fn open(S) { mut writer: Writer(S), object: bool } -> ! {
             let separator = find_separator{ writer, key = false }
             if writer.depth == DEPTH_MOST { return too_deep{ at = writer.len } }
-            if separator.len + 1 > writer.into.len - writer.len { return too_small }
-            append{ &writer, bytes = separator }
-            append{ &writer, bytes = if object { "{" } else { "[" } }
+            try reserve{ &writer, extra = separator.len + 1 }
+            _ = append{ &writer, bytes = separator }
+            _ = append{ &writer, bytes = if object { "{" } else { "[" } }
             writer.depth = writer.depth + 1
             mark_kind{ objects = &writer.objects, depth = writer.depth, object }
             writer.place = Place::first
         }
 
-        fn shut { mut writer: Writer, object: bool } -> ! {
+        fn shut(S) { mut writer: Writer(S), object: bool } -> ! {
             if writer.depth == 0 or is_object{ objects = writer.objects, depth = writer.depth } != object {
                 if object { @panic("json::end_object: no object to end") }
                 @panic("json::end_array: no array to end")
             }
             if writer.place == Place::value { @panic("json::end_object: a key without its value") }
-            try put_bytes{ &writer, bytes = if object { "}" } else { "]" } }
+            try reserve{ &writer, extra = 1 }
+            _ = append{ &writer, bytes = if object { "}" } else { "]" } }
             writer.depth = writer.depth - 1
             finish_value{ &writer }
         }
