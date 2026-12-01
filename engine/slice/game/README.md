@@ -112,7 +112,7 @@ A component is a struct in `schema.ctx` with `#data::component{ kind = "quest" }
 
 - **Add a component:** the struct and the attribute. Proof: `engine/trials/component_probe` adds `Probe` to this game with one file; its control, the same struct unmarked, fails the round trip.
 - **Generated:** each codec (`read_KIND`, `write_KIND`, `make_KIND_codec`), `State`, `new_state`, `free_state`, `copy_all_rows`, `equal_states`, `destroy_entity`, `diff_state`, `apply_state`, `dump_state`, `fill_record_rows` (Quest on each `quest` record, Clock on the `session`: `#data::row_for`), `LAYOUTS`, the migration stubs, `migrate_layouts`.
-- **Read the generated code:** `kotor/tools/ctxc where engine/slice game::State` prints its path (ctxc's build directory, never the source tree).
+- **Read the generated code:** `kotor/tools/ctxc gen engine/slice` prints its path (ctxc's build directory, never the source tree).
 - **A field with a default may be left out of a record**; one without is required. `Stack{ count: i32 = 1 }` is why a placement without `count` is one item.
 - **Order in saves and dumps** is the declaration order in `schema.ctx`: `Instance` first.
 - **Table names** are the kind and an `s`, but `bodies`, `contained`, `dormant` (`#data::table`).

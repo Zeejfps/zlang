@@ -6,30 +6,17 @@ engine/data_gen writes the slice's components from `#data::component` declaratio
 to the generator. The larger generator work (types resolved, std's declarations, errors a
 generator reports) is [metaprogramming.md](metaprogramming.md).
 
-*Done when:* items 3 and 4 hold, each with its spec text and suite case, and engine and the slice
-use them: the READMEs and run_all.sh find the generated file with `ctxc gen`, and the
-data_gen_cases trials are one build program with an executable per case.
+*Done when:* item 4 holds, with its spec text and suite case, and the data_gen_cases trials are
+one build program with an executable per case.
 
 ## Items, and how each is built
 
 Built in this order, each its own commit, with the suite's affected groups run (CtxcDriver,
 BuildPrograms) and the slice's generator trials after 4. Done: 1, positions on fields, variants,
 attributes and attribute fields; 2, `Decl.source`, a file's path as build.ctx names it, which
-data_gen's comments use.
+data_gen's comments use; 3, `ctxc gen PATH`, which prints each generated file's path, as the
+engine's READMEs and run_all.sh now find it.
 
-- **3. `ctxc gen`, a fixed way to find a generated file.** (S#294.) A generated file is under
-  `build/run/<program>-<hash of its absolute path>/gen/<exe>/`, which no document can give; today
-  `ctxc where engine/slice game::State` is the way, which needs a name the file declares.
-  - *ctxc:* `ctxc gen PATH` runs the program's build program as `run` does, writing its
-    generated files where they are compiled from, and prints a line per generated file,
-    `EXE NAME PATH`, PATH being that file. Nothing is copied: the path printed is the file every
-    error in generated code names, so there is one copy to read. `--json` gives a record per
-    file. drive.ctx, `gen`, beside `graph`, over `describe`; main.ctx's dispatch and usage.
-  - *Spec* §19, rule 10.
-  - *Suite:* a CtxcDriver case: a build program that generates two files for one executable,
-    and `ctxc gen` prints both paths.
-  - *engine:* data/README.md, slice/game/README.md and CONFORMANCE.md give `ctxc gen engine/slice`;
-    run_all.sh's "tables listed once" check finds the file with it.
 - **4. Choosing the executable.** (S#301.) `ctxc run`, `exe` and `test` take a program's first
   executable only, so the generator's eight trial cases are eight directories, each with the same
   ten-line build.ctx.

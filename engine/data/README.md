@@ -103,7 +103,7 @@ Working example: `engine/trials/data_demo` (`components.ctx`, `build.ctx`). The 
 
 **Where the generated code is.** ctxc writes it in its build directory, never in the source tree (spec §19, rule 13). To read it:
 ```
-kotor/tools/ctxc where engine/slice game::State      # prints the generated file's path and line
+kotor/tools/ctxc gen engine/slice      # prints `slice components PATH`: the generated file
 ```
 It is ordinary ctxlang, with a header listing every component and its source line. Compile errors in it name that path. Fix the struct, not the file.
 

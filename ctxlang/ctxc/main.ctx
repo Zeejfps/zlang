@@ -26,6 +26,10 @@
 //                                               writes what it describes to LIST and its
 //                                               generated files to GEN, for
 //                                               tools/suite (drive.ctx)
+//   ctxc gen [--json] PATH                      runs PATH's build program as `run` does, and
+//                                               prints each file it generates: `EXE NAME PATH`,
+//                                               PATH the file compiled, which errors name
+//                                               (drive.ctx)
 //   ctxc interp [--env N=V | --env N]... PATH [-- ARGS...]
 //                                               checks the program at PATH as `run` does, and
 //                                               runs it in the interpreter (eval.ctx), in ctxc's
@@ -75,6 +79,9 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Thr
     if args.len >= 1 and slice::eq_bytes{ a = args[0], b = "graph" } {
         return drive::graph{ .. }
     }
+    if args.len >= 1 and slice::eq_bytes{ a = args[0], b = "gen" } {
+        return drive::gen{ .. }
+    }
     if args.len >= 1 and slice::eq_bytes{ a = args[0], b = "where" } {
         return drive::query{ api = false, .. }
     }
@@ -105,7 +112,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Thr
     if args.len == 3 and slice::eq_bytes{ a = args[0], b = "c" } {
         to_c = true
     } else if args.len != 2 or not slice::eq_bytes{ a = args[0], b = "roundtrip" } {
-        io::eprintln{ &io, s = utf8::from_literal{ "usage: ctxc run PATH [-- ARGS...] | ctxc exe PATH -o OUT | ctxc test PATH [ARGS...] | ctxc check PATH | ctxc graph DIR GEN LIST | ctxc where PATH NAME | ctxc api PATH FOLDER | ctxc interp PATH... [-- ARGS...] | ctxc roundtrip FILE.ir | ctxc c FILE.ir OUT.c | ctxc tokens|syntax FILE... | ctxc recover FILE FROM TO [-v] [--every N] [-- FILE...] | ctxc decls|ir STD... -- FILE... | ctxc build OUT.c STD... -- FILE... (FILE...: also --deny-unchecked, --allow-unchecked, --place DIR)" } }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: ctxc run PATH [-- ARGS...] | ctxc exe PATH -o OUT | ctxc test PATH [ARGS...] | ctxc check PATH | ctxc graph DIR GEN LIST | ctxc gen [--json] PATH | ctxc where PATH NAME | ctxc api PATH FOLDER | ctxc interp PATH... [-- ARGS...] | ctxc roundtrip FILE.ir | ctxc c FILE.ir OUT.c | ctxc tokens|syntax FILE... | ctxc recover FILE FROM TO [-v] [--every N] [-- FILE...] | ctxc decls|ir STD... -- FILE... | ctxc build OUT.c STD... -- FILE... (FILE...: also --deny-unchecked, --allow-unchecked, --place DIR)" } }
         return 2
     }
     let path = args[1]

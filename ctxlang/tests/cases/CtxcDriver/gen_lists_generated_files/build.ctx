@@ -1,0 +1,10 @@
+use std::{Build, build}
+
+// Two executables: one generates two files, the other one.
+fn build { mut b: Build } {
+    let one = build::exe{ &b, name = "one", root = "one" }
+    build::gen_file{ &b, exe = one, name = "made", text = "namespace made { fn n {} -> i64 { return 1 } }\n" }
+    build::gen_file{ &b, exe = one, name = "also", text = "namespace also { fn n {} -> i64 { return 2 } }\n" }
+    let two = build::exe{ &b, name = "two", root = "two" }
+    build::gen_file{ &b, exe = two, name = "made", text = "namespace made { fn n {} -> i64 { return 3 } }\n" }
+}

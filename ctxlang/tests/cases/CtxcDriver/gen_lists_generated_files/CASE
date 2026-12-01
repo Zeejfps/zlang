@@ -1,0 +1,21 @@
+// `ctxc gen` runs the build program and prints each file it generates: its executable, its
+// name, and the file that is compiled, which errors in it name. ctxc's own directory for the
+// program is removed before and after: the runner clears those of `ctxc run` commands only.
+//# remove {work:.}
+//# $ ctxc gen {dir}
+//# stdout:
+//| one made {work:.}/gen/one/made.ctx
+//| one also {work:.}/gen/one/also.ctx
+//| two made {work:.}/gen/two/made.ctx
+
+// As JSON, a record a line.
+//# $ ctxc gen --json {dir}
+//# stdout:
+//| {"type":"generated","exe":"one","name":"made","path":"{work:.}/gen/one/made.ctx"}
+//| {"type":"generated","exe":"one","name":"also","path":"{work:.}/gen/one/also.ctx"}
+//| {"type":"generated","exe":"two","name":"made","path":"{work:.}/gen/two/made.ctx"}
+
+// A program without a build program generates nothing, and prints nothing.
+//# $ ctxc gen {dir}/two/main.ctx
+//# stdout:
+//# remove {work:.}

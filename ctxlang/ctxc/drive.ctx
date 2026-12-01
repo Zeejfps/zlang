@@ -757,6 +757,44 @@ namespace drive {
         return if done { 0 } else { 1 }
     }
 
+    // `ctxc gen [--json] PATH`: runs the build program of the program at PATH as `run` does,
+    // writing the files it generates where they are compiled from (`generate`), and prints a line
+    // for each, `EXE NAME PATH`: its executable, its name without `.ctx`, and the file, the one
+    // that errors in generated code name, so a person or a tool reads what was compiled, at a
+    // path that doesn't change between builds. Nothing is copied. With --json, a record a line,
+    // `{"type":"generated","exe":...,"name":...,"path":...}`, and the build's diagnostics as JSON
+    // too. A program without a build program, or one that generates nothing, prints nothing.
+    fn gen { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, args: Args } -> i32 {
+        let json = args.len == 3 and slice::eq_bytes{ a = args[1], b = "--json" }
+        if args.len != 2 and not json {
+            io::eprintln{ &io, s = utf8::from_literal{ "usage: ctxc gen [--json] PATH" } }
+            return 2
+        }
+        let path = trim_slash{ path = args[args.len - 1] }
+        let pages = mem::reserve{ &mem, size = 16777216 } ifnull {
+            io::eprintln{ &io, s = utf8::from_literal{ "out of memory" } }
+            return 1
+        }
+        let mut heap = arena::new{ buf = pages }
+        let d = setup{ &io, &fs, &proc, &heap, path, builds = true, json } ifnull { return 1 }
+        let mut targets = list::new(Target){ realloc = arena::alloc, &heap }
+        let mut why = Why::failed
+        let code = describe{ &io, &fs, &mem, &proc, &threads, &heap, d, path, &targets, &why }
+        if code != 0 { return code }
+        let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+        for t in list::items{ list = targets } {
+            for g in list::items{ list = t.gens } {
+                if json {
+                    try! utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"generated\",\"exe\":{},\"name\":{},\"path\":{}}}\n", utf8::write_json{ s = t.name, _ }, utf8::write_json{ s = g.name, _ }, utf8::write_json{ s = g.path, _ }) }
+                } else {
+                    try! utf8::push_fmt{ &b, text = @fmt("{} {} {}\n", t.name, g.name, g.path) }
+                }
+            }
+        }
+        io::print{ &io, s = utf8::view{ b } }
+        return 0
+    }
+
     // LIST's status record for a graph that failed, why.
     fn status_line { mut heap: Heap, why: Why } -> []u8 {
         match why {

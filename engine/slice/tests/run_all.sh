@@ -106,12 +106,12 @@ else
 fi
 
 # No hand-written table list is left to miss: the slice's generated components.ctx (found with
-# ctxc where) diffs, applies and dumps one table per #data::component mark in game/, and no
+# ctxc gen) diffs, applies and dumps one table per #data::component mark in game/, and no
 # hand-written file of the game calls those three. Control: the same count on the hand-written
 # state.ctx from before the generator (d5b73367~1) finds its calls, so the grep can fail.
 count_calls() { grep -cE "data::$1\{" "$2"; }
 marks=$(cat engine/slice/game/*.ctx | grep -cE "^\s*#data::component\{")
-gen_file=$(kotor/tools/ctxc where engine/slice game::State 2>/dev/null | head -1 | sed -E 's/:[0-9]+:[0-9]+: .*$//')
+gen_file=$(kotor/tools/ctxc gen engine/slice 2>/dev/null | sed -n 's/^slice components //p')
 hand=$(grep -rlE "data::(diff|apply|dump)_table\{" engine/slice/game engine/slice/app engine/slice/view engine/slice/terrain)
 git show d5b73367~1:engine/slice/game/state.ctx > "$logs/state_before_generator.ctx" 2>/dev/null
 control_calls=$(count_calls diff_table "$logs/state_before_generator.ctx")
