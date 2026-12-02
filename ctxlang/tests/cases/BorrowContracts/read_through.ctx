@@ -1,0 +1,54 @@
+// The escape check (spec §14, Escape check, rule 2): a value read through a pointer or a slice
+// holds what its pointees hold. Read through a pointer to a local, it holds what the local holds,
+// and of a struct local whose parts are apart, what the part read holds.
+
+struct Pair { a: *u32, n: u32 }
+struct Named { name: []u8, at: *u32 }
+struct Link { to: *Named, n: u32 }
+
+fn through_local {} -> *u32 {
+    let x: u32 = 1
+    let mut l = &x
+    let p = &l
+    return p.*  //~ error at 5: returned value holds the address of local `x` //~ note at -3:5: `x` is declared here
+}
+
+fn through_field {} -> *u32 {
+    let x: u32 = 1
+    let mut s = Pair{ a = &x, n = 1 }
+    let p = &s
+    return p.a  //~ error at 5: returned value holds the address of local `x` //~ note at -3:5: `x` is declared here
+}
+
+fn through_two {} -> *u32 {
+    let x: u32 = 1
+    let mut s = Pair{ a = &x, n = 1 }
+    let p = &s
+    let q = &p
+    return q.*.a  //~ error at 5: returned value holds the address of local `x` //~ note at -4:5: `x` is declared here
+}
+
+fn through_slice {} -> *u32 {
+    let x: u32 = 1
+    let arr: [1]*u32 = [&x]
+    let s = arr[..]
+    return s[0]  //~ error at 5: returned value holds the address of local `x` //~ note at -3:5: `x` is declared here
+}
+
+// A part read through a pointer holds what that part holds, not what the others do.
+fn part_through { name: []u8 } -> []u8 {
+    let x: u32 = 1
+    let t = Named{ name, at = &x }
+    let p = &t
+    return p.name
+}
+
+fn part_through_two { name: []u8 } -> []u8 {
+    let x: u32 = 1
+    let t = Named{ name, at = &x }
+    let k = Link{ to = &t, n = 0 }
+    let q = &k
+    return q.to.name
+}
+
+fn main {} {}

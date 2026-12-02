@@ -1,0 +1,46 @@
+// Borrowing summaries (spec §14, Escape check, rule 2): a value a callee reads through a pointer
+// it is given, at a part of the pointee, is that part of what the argument points to: of a
+// local's whose parts are apart, what that part holds, not what its other parts do.
+
+struct Named { name: []u8, at: *u32 }
+struct Ref { to: *Named, n: u32 }
+struct Machine { mem: []u8, heap: *u32 }
+struct Reader { m: *Machine, what: []u8 }
+
+fn name_through { p: *Named } -> []u8 { return p.name }
+fn at_through { p: *Named } -> *u32 { return p.at }
+fn name_in_ref { r: Ref } -> []u8 { return r.to.name }
+fn at_in_ref { r: Ref } -> *u32 { return r.to.*.at }
+fn bytes_of { mut r: Reader } -> []u8 { return r.m.mem }
+
+fn names { name: []u8 } -> []u8 {
+    let x: u32 = 1
+    let t = Named{ name, at = &x }
+    let a = name_through{ p = &t }
+    let r = Ref{ to = &t, n = 0 }
+    let b = name_in_ref{ r }
+    if a.len > b.len { return a }
+    return b
+}
+fn at_kept { name: []u8 } -> *u32 {
+    let x: u32 = 1
+    let t = Named{ name, at = &x }
+    return at_through{ p = &t }  //~ error at 5: returned value holds the address of local `x` //~ note at -2:5: `x` is declared here
+}
+fn at_kept_in_ref { name: []u8 } -> *u32 {
+    let x: u32 = 1
+    let t = Named{ name, at = &x }
+    let r = Ref{ to = &t, n = 0 }
+    return at_in_ref{ r }  //~ error at 5: returned value holds the address of local `x` //~ note at -3:5: `x` is declared here
+}
+
+// A machine that holds a local's address, read through a reader that points to it: the bytes
+// it gives hold none of it.
+fn read_machine { mem: []u8 } -> []u8 {
+    let mut h: u32 = 0
+    let mut m = Machine{ mem, heap = &h }
+    let mut r = Reader{ m = &m, what = "" }
+    return bytes_of{ &r }
+}
+
+fn main {} {}

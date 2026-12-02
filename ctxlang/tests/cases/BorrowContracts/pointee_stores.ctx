@@ -1,0 +1,55 @@
+// The escape check (spec §14, Escape check, rule 2): a call that keeps a value where a local's
+// pointees are, `list::push{ &l, item }`, leaves it in what the local points to, which a value
+// read through the local's pointers holds, as l.items[0] does.
+
+use std::{Mem, arena, list, mem}
+
+fn first { xs: []*u32 } -> *u32 from xs { return xs[0] }
+
+fn read_back { mut heap: arena::Arena } -> !*u32 {
+    let mut x: u32 = 5
+    let mut l = list::new(*u32){ realloc = arena::alloc, &heap }
+    try list::push{ list = &l, item = &x }
+    return l.items[0]  //~ error at 5: returned value holds the address of local `x` //~ note at -3:5: `x` is declared here
+}
+
+fn read_back_items { mut heap: arena::Arena } -> !*u32 {
+    let mut x: u32 = 5
+    let mut l = list::new(*u32){ realloc = arena::alloc, &heap }
+    try list::push{ list = &l, item = &x }
+    let items = list::items{ list = l }
+    return items[0]  //~ error at 5: returned value holds the address of local `x` //~ note at -4:5: `x` is declared here
+}
+
+fn read_back_call { mut heap: arena::Arena } -> !*u32 {
+    let mut x: u32 = 5
+    let mut l = list::new(*u32){ realloc = arena::alloc, &heap }
+    try list::push{ list = &l, item = &x }
+    return first{ xs = list::items{ list = l } }  //~ error at 5: returned value holds the address of local `x` //~ note at -3:5: `x` is declared here
+}
+
+// What a function keeps in a list it makes, its result's pointees hold.
+fn boxed { mut heap: arena::Arena, x: *u32 } -> ![]*u32 {
+    let mut l = list::new(*u32){ realloc = arena::alloc, &heap }
+    try list::push{ list = &l, item = x }
+    return list::items{ list = l }
+}
+fn boxed_local { mut heap: arena::Arena } -> !*u32 {
+    let mut x: u32 = 5
+    let xs = try boxed{ &heap, x = &x }
+    return xs[0]  //~ error at 5: returned value holds the address of local `x` //~ note at -2:5: `x` is declared here
+}
+
+// What holds no pointer is fine.
+fn count { mut heap: arena::Arena } -> !usize {
+    let mut x: u32 = 5
+    let mut l = list::new(*u32){ realloc = arena::alloc, &heap }
+    try list::push{ list = &l, item = &x }
+    return l.len
+}
+
+fn main { mut mem: Mem } -> ! {
+    let pages = mem::pages{ &mem, size = 1 << 16 } ifnull { return }
+    let mut heap = arena::new{ buf = pages }
+    _ = try count{ &heap }
+}

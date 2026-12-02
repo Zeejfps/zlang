@@ -1,0 +1,28 @@
+// The escape check (spec §14, Escape check, rule 2): a pointer read out of a static points to
+// static memory, and a store through it keeps what it stores there, in a static.
+
+namespace store {
+    struct Holder { p: ?*u32 }
+    capability Keep { static slot: Holder, static at: ?*mut Holder }
+
+    // Stores x where a pointer read out of a static points.
+    fn put { mut k: Keep, x: *u32 } {
+        k.at = &k.slot
+        let h = k.at ifnull { return }
+        h.p = x
+    }
+    // Stores x in the static itself.
+    fn put_slot { mut k: Keep, x: *u32 } { k.slot.p = x }
+    // Stores what it reads out of one static in another: nothing of a caller's.
+    fn copy { mut k: Keep } {
+        let h = k.at ifnull { return }
+        k.slot.p = h.p
+    }
+}
+
+fn main { mut k: store::Keep } {
+    let mut n: u32 = 1
+    store::put{ &k, x = &n }  //~ error at 21: `store::put` keeps `x` in a static, which outlives local `n` whose address it holds //~ note at -1:5: `n` is declared here
+    store::put_slot{ &k, x = &n }  //~ error at 26: `store::put_slot` keeps `x` in a static, which outlives local `n` whose address it holds //~ note at -2:5: `n` is declared here
+    store::copy{ &k }
+}

@@ -1,0 +1,63 @@
+// Borrowing summaries (spec §14, Escape check, rule 2): a store into a part of a `mut` field's
+// place goes into that part of the place given for it, and what a function moves within the place
+// moves within the local given for it.
+
+struct Gui { name: []u8, table: *u32, cache: *u32 }
+error bad{ s: []u8 }
+error bad_ptr{ p: *u32 }
+
+fn make_gui { name: []u8, cache: *u32 } -> Gui { return Gui{ name, table = cache, cache } }
+
+// Keeps table in g.table: the local's other parts don't hold it.
+fn set_table { mut g: Gui, table: *u32 into g } { g.table = table }
+fn fail_name { mut g: Gui } -> ! { if g.name.len > 0 { return bad{ s = g.name } } }
+fn kept_in_a_part { name: []u8, cache: *u32 } -> ! {
+    let mut table: u32 = 1
+    let mut g = make_gui{ name, cache }
+    set_table{ &g, table = &table }
+    try fail_name{ &g }
+}
+
+fn fail_table { mut g: Gui } -> ! { return bad_ptr{ p = g.table } }
+fn kept_and_read { name: []u8, cache: *u32 } -> ! {
+    let mut table: u32 = 1
+    let mut g = make_gui{ name, cache }
+    set_table{ &g, table = &table }
+    try fail_table{ &g }  //~ error at 5: `try` would return an error that may hold the address of local `table` //~ note at -3:5: `table` is declared here
+}
+
+// Moves the table's address into the name's part: the name now may hold it.
+fn move_table { mut g: Gui } { g.cache = g.table }
+fn fail_cache { mut g: Gui } -> ! { if g.name.len > 0 { return bad{ s = g.name } } }
+fn ptr_of { g: Gui } -> *u32 from g { return g.cache }
+fn moved_within { name: []u8, cache: *u32 } -> *u32 {
+    let mut table: u32 = 1
+    let mut g = make_gui{ name, cache }
+    set_table{ &g, table = &table }
+    move_table{ &g }
+    return ptr_of{ g }  //~ error at 5: returned value holds the address of local `table` //~ note at -4:5: `table` is declared here
+}
+
+// An assignment to a part of a local: that part holds it.
+fn assigned_part { name: []u8, cache: *u32 } -> []u8 {
+    let mut table: u32 = 1
+    let mut g = make_gui{ name, cache }
+    g.table = &table
+    return g.name
+}
+fn assigned_part_read { name: []u8, cache: *u32 } -> *u32 {
+    let mut table: u32 = 1
+    let mut g = make_gui{ name, cache }
+    g.table = &table
+    return g.table  //~ error at 5: returned value holds the address of local `table` //~ note at -3:5: `table` is declared here
+}
+
+// A `try` of a call whose result's parts its summary tells apart gives the local those parts.
+fn try_gui { name: []u8, cache: *u32 } -> !Gui { return Gui{ name, table = cache, cache } }
+fn name_after_try { name: []u8 } -> ![]u8 {
+    let mut c: u32 = 1
+    let g = try try_gui{ name, cache = &c }
+    return g.name
+}
+
+fn main {} {}

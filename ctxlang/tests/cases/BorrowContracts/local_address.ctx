@@ -1,0 +1,56 @@
+// Borrowing summaries (spec §14, Escape check, rule 2): the address of a local of the function
+// being summarized is the local's, read through it what the local holds, and a store through it
+// a store into the local, not into what the local's value points to.
+
+struct Named { name: []u8, at: *u32 }
+
+// Its result is what x is, read through the address of l.
+fn copied { x: *u32 } -> *u32 {
+    let mut l = x
+    let p = &l
+    return p.*
+}
+fn copied_local {} -> *u32 {
+    let mut m: u32 = 1
+    return copied{ x = &m }  //~ error at 5: returned value holds the address of local `m` //~ note at -1:5: `m` is declared here
+}
+
+// A store through the address of l goes into l: its result is y, and nothing is kept where x
+// points.
+fn replaced { x: *u32, y: *u32 } -> *u32 {
+    let mut l = x
+    let p = &l
+    p.* = y
+    return l
+}
+fn replaced_keeps_nothing { x: *u32 } -> *u32 {
+    let mut m: u32 = 1
+    _ = replaced{ x = &m, y = x }
+    return replaced{ x, y = x }
+}
+fn replaced_local { x: *u32 } -> *u32 {
+    let mut m: u32 = 1
+    return replaced{ x, y = &m }  //~ error at 5: returned value holds the address of local `m` //~ note at -1:5: `m` is declared here
+}
+
+// Read through the address of a local struct, a part holds what that part was given.
+fn name_of { name: []u8, at: *u32 } -> []u8 {
+    let t = Named{ name, at }
+    let p = &t
+    return p.name
+}
+fn at_of { name: []u8, at: *u32 } -> *u32 {
+    let t = Named{ name, at }
+    let p = &t
+    return p.*.at
+}
+fn name_kept { name: []u8 } -> []u8 {
+    let x: u32 = 1
+    return name_of{ name, at = &x }
+}
+fn at_kept { name: []u8 } -> *u32 {
+    let x: u32 = 1
+    return at_of{ name, at = &x }  //~ error at 5: returned value holds the address of local `x` //~ note at -1:5: `x` is declared here
+}
+
+fn main {} {}
