@@ -3,9 +3,12 @@
 Code generation and build logic written in ctxlang, without macros and without making types
 compile-time values. Generated files, build programs of several files, `deny_unchecked`,
 `build::declarations`, attributes on fields, std's declarations in `declarations` (what was
-gap 2: `decls[own..]`, of the std the executable is compiled with), and errors a generator
+gap 2: `decls[own..]`, of the std the executable is compiled with), errors a generator
 reports (what was gap 5: `build::report_error`, which ctxc reports as its own, and then builds
-nothing) are done (spec §19).
+nothing), and types resolved (what was gap 1, "types are text": beside each type's text, a
+`build::Type` whose names are looked up as spec §10 says, a `named` one by its full path, its
+arguments and its index in `decls`, and `unknown` for a name nothing declares, as one a
+generator writes; `build::strip_aliases` follows an alias) are done (spec §19).
 
 *Done when:* `json_gen` (a top-level library, zultree/PLAN.md §7) derives `read_X` and `write_X`
 functions for the structs, unions and enums marked `#json_gen::codec`, over std's `json` reader
@@ -13,21 +16,10 @@ and writer, and zultree's `proto/` is built with them.
 
 ## What a generator needs
 
-Found while asking whether a build program could derive JSON serialization. For JSON, 1 is the
-one that matters; 6 and 7 are small, and 3 only matters for renaming enum values.
+Found while asking whether a build program could derive JSON serialization. For JSON, 6 and 7
+are small, and 3 only matters for renaming enum values.
 The generated code calls std's `json` (std/json.ctx): its reader, its writer and `json::Raw`.
 
-- **1. Types are text.** `build::declarations` gives a field's type as a string
-  (`"?game::Pos"`), so a generator can't tell what it names: a struct, an enum, or an alias of
-  something else. lib/ecs_gen (on the `ecs` branch) looks names up itself in text.ctx and matches
-  types by spelling. *Build:* `declarations` resolves names itself (from the declaration's
-  namespace outward, through `type` aliases, as spec §10 says) and gives a structured type: a
-  named one with its full path and arguments, a slice (and whether it's `mut`), an array, an
-  optional, a pointer, a fn. It keeps the written text beside it, and marks a name that resolves
-  to nothing, such as a type a generator writes. (Reflection, below, would give the checker's
-  types instead.) What lookup goes through is there now: std's declarations after the
-  executable's (`decls[own..]`), and each file's `use`s and namespaces (`build::Unit`) and every
-  namespace declared (`Declarations.namespaces`), for spec §10's Name lookup, rules 3 to 7.
 - **3. Variants have no attributes.** An enum's or a union's variants can't carry one, so
   a generator has nowhere to put per-variant data, such as a variant's JSON name. *Build:*
   attributes on variants in the parser and the checker, and `attrs` on `build::Variant`.
@@ -51,8 +43,9 @@ The generated code calls std's `json` (std/json.ctx): its reader, its writer and
 - **Cross-compiling.** `build::os` is the host's: building for another platform needs std's layer
   for it, its C compiler, and a build program run on the host but describing the target.
 - **Reflection: the checked program.** `build::declarations` gives declarations as the parser
-  sees them. What it can't give is what only the checker knows: names resolved, types as types,
-  layouts, and attributes' values folded, the `Analysis`. *Direction:* ctxc's checker answers,
+  sees them, with the names in its types resolved by lookup (spec §10). What it can't give is
+  what only the checker knows: types as types (a const's value as an array's length, an
+  inferred error set), layouts, and attributes' values folded, the `Analysis`. *Direction:* ctxc's checker answers,
   either over a two-way channel between ctxc and the running build program, or by running build
   programs in ctxc's interpreter (eval.ctx), where its calls can reach the checker directly.
   Either avoids a second copy of the front end in every build program.
@@ -60,7 +53,13 @@ The generated code calls std's `json` (std/json.ctx): its reader, its writer and
 ## Smaller gaps in `declarations`
 
 - Not in the model: a capability's inclusions (`..Base`), whether its field is a C variable or a
-  static, which generic parameters are error sets (`E: error`), and a fn's body.
+  static, which generic parameters are error sets (`E: error`), a fn's and a fn type's `from`
+  (§14, Escape check), and a fn's body. A `&thread fn` type's text is `&fn{...}`, without
+  `thread`, which its `build::Type` has.
+- A resolved type isn't checked: a name a module hides resolves as any other (spec §10,
+  Modules), as does one that a `use` and a declaration both give a file, which the checker
+  rejects (§10, `use`, rule 9). An array's length is its text: a const named there isn't
+  resolved.
 - A declaration with a syntax error in it is there as far as it parsed, beside the error.
 - The ctxc front end is in every build program, used or not (about 50 ms a run): the driver could
   add it only to build programs whose tokens name `declarations`.

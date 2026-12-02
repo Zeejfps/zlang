@@ -283,3 +283,9 @@ as the write-ups gave them.
     And a capability's statics are reached only from its own namespace, so `build::reflect`'s
     helpers can't take part, and the handling stays inline in `build::declarations`.
     *Hit by 1:* build::declarations.
+
+63. **`io::print_fmt` takes only `@fmt`, not plain text.** Printing a fixed line through it is
+    `io::print_fmt{ &io, text = @fmt("...\n") }`, so a test's printer of generated code writes
+    every `{` and `}` doubled (as friction 8 of metaprogramming.md says of generators), or
+    switches between `print_fmt` and `write` by whether a line has a value in it. A form that
+    takes a string literal too would say it. *Hit by 1:* build::declarations' resolved-types test.

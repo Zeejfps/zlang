@@ -1,0 +1,10 @@
+namespace game {
+    namespace world { struct Cell { n: i32 } }
+}
+
+namespace lib {
+    struct Used { n: i32 }
+    namespace deep { struct Inner { n: i32 } }
+    error gone
+    fn make {} -> i32 { return 1 }
+}

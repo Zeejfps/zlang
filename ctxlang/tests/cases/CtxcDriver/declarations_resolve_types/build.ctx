@@ -1,0 +1,146 @@
+use std::{Fs, Io, Mem, arena, mem, io, slice}
+use build::{Build, Decl, Type}
+
+fn build { mut b: Build, mut io: Io, mut fs: Fs, mut mem: Mem } {
+    let pages = mem::reserve{ &mem, size = 1073741824 } ifnull { return }
+    let mut heap = arena::new{ buf = pages }
+
+    let exe = build::exe{ &b, name = "t", root = "src" }
+    let found = try! build::declarations{ &b, &fs, &mem, &heap, realloc = arena::alloc, exe }
+    let decls = found.decls
+    let mut i: usize = 0
+    while i < found.own {
+        let d = decls[i]
+        io::print_fmt{ &io, text = @fmt("{} {}::{}", KINDS[@as(usize, d.kind)], d.path, d.name) }
+        if d.distinct { io::print_fmt{ &io, text = @fmt(" distinct") } }
+        if d.resolved_ty is some{ value } {
+            io::print_fmt{ &io, text = @fmt(" = {} : ", d.ty) }
+            show{ &io, decls, t = value }
+        }
+        if d.resolved_result is some{ value } {
+            io::print_fmt{ &io, text = @fmt(" -> {} : ", d.result) }
+            show{ &io, decls, t = value }
+        }
+        io::print_fmt{ &io, text = @fmt("\n") }
+        for f in d.fields { field{ &io, decls, f, indent = "  " } }
+        for v in d.variants {
+            io::print_fmt{ &io, text = @fmt("  | {}\n", v.name) }
+            for f in v.fields { field{ &io, decls, f, indent = "    " } }
+        }
+        if d.kind == build::Kind::structure and slice::eq_bytes{ a = d.name, b = "Pos" } {
+            // What strip_aliases makes of some of them: only the outer alias is followed.
+            for f in d.fields {
+                let s = try! build::strip_aliases{ &heap, realloc = arena::alloc, decls, ty = f.resolved_ty }
+                io::print_fmt{ &io, text = @fmt("  stripped {}: ", f.name) }
+                show{ &io, decls, t = s }
+                io::print_fmt{ &io, text = @fmt("\n") }
+            }
+        }
+        i = i + 1
+    }
+    // std's are resolved too, by indices into the same decls.
+    while i < decls.len {
+        let d = decls[i]
+        if slice::eq_bytes{ a = d.path, b = "std::map" } and slice::eq_bytes{ a = d.name, b = "Map" } {
+            io::print_fmt{ &io, text = @fmt("{} {}::{}\n", KINDS[@as(usize, d.kind)], d.path, d.name) }
+            for f in d.fields {
+                if slice::eq_bytes{ a = f.name, b = "slots" } or slice::eq_bytes{ a = f.name, b = "realloc" } {
+                    field{ &io, decls, f, indent = "  " }
+                    let s = try! build::strip_aliases{ &heap, realloc = arena::alloc, decls, ty = f.resolved_ty }
+                    io::print_fmt{ &io, text = @fmt("  stripped {}: ", f.name) }
+                    show{ &io, decls, t = s }
+                    io::print_fmt{ &io, text = @fmt("\n") }
+                }
+            }
+        }
+        i = i + 1
+    }
+}
+
+const KINDS: [11][]u8 = ["struct", "union", "extern union", "enum", "fn", "extern fn", "const", "type", "capability", "error", "opaque"]
+
+fn field { mut io: Io, decls: []Decl, f: build::Field, indent: []u8 } {
+    io::print_fmt{ &io, text = @fmt("{}{}: {} : ", indent, f.name, f.ty) }
+    show{ &io, decls, t = f.resolved_ty }
+    io::print_fmt{ &io, text = @fmt("\n") }
+}
+
+// A Type, each named one with its declaration's kind, and `!` if decls[decl] isn't the
+// declaration its path names.
+fn show { mut io: Io, decls: []Decl, t: Type } {
+    match t {
+        named{ path, args, decl } => {
+            let d = decls[decl]
+            let mut same = slice::eq_bytes{ a = d.path, b = "" } and slice::eq_bytes{ a = path, b = d.name }
+            if d.path.len > 0 and path.len == d.path.len + 2 + d.name.len {
+                same = slice::eq_bytes{ a = path[..d.path.len], b = d.path } and slice::eq_bytes{ a = path[d.path.len + 2..], b = d.name }
+            }
+            let ok: []u8 = if same { "" } else { "!" }
+            io::print_fmt{ &io, text = @fmt("{}[{}{}]", path, KINDS[@as(usize, d.kind)], ok) }
+            list{ &io, decls, xs = args }
+        }
+        builtin{ name } => { io::print_fmt{ &io, text = @fmt("builtin {}", name) } }
+        generic{ name } => { io::print_fmt{ &io, text = @fmt("generic {}", name) } }
+        pointer{ mutable, elem } => {
+            io::print_fmt{ &io, text = @fmt("{}", if mutable { "pointer mut (" } else { "pointer (" }) }
+            show{ &io, decls, t = elem.* }
+            io::print_fmt{ &io, text = @fmt(")") }
+        }
+        optional{ elem } => {
+            io::print_fmt{ &io, text = @fmt("optional (") }
+            show{ &io, decls, t = elem.* }
+            io::print_fmt{ &io, text = @fmt(")") }
+        }
+        slice{ mutable, elem } => {
+            io::print_fmt{ &io, text = @fmt("{}", if mutable { "slice mut (" } else { "slice (" }) }
+            show{ &io, decls, t = elem.* }
+            io::print_fmt{ &io, text = @fmt(")") }
+        }
+        array{ len, elem } => {
+            io::print_fmt{ &io, text = @fmt("array [{}] (", len) }
+            show{ &io, decls, t = elem.* }
+            io::print_fmt{ &io, text = @fmt(")") }
+        }
+        function{ bound, thread, external, params, result } => {
+            io::print_fmt{ &io, text = @fmt("function") }
+            if bound { io::print_fmt{ &io, text = @fmt(" bound") } }
+            if thread { io::print_fmt{ &io, text = @fmt(" thread") } }
+            if external { io::print_fmt{ &io, text = @fmt(" external") } }
+            io::print_fmt{ &io, text = @fmt(" {{") }
+            for p at k in params {
+                let sep: []u8 = if k == 0 { " " } else { ", " }
+                let m: []u8 = if p.mutable { "mut " } else { "" }
+                io::print_fmt{ &io, text = @fmt("{}{}{}: ", sep, m, p.name) }
+                show{ &io, decls, t = p.ty }
+            }
+            io::print_fmt{ &io, text = @fmt(" }}") }
+            if result is some{ value } {
+                io::print_fmt{ &io, text = @fmt(" -> ") }
+                show{ &io, decls, t = value.* }
+            }
+        }
+        failable{ set, elem } => {
+            io::print_fmt{ &io, text = @fmt("failable (set ") }
+            if set is some{ value } { show{ &io, decls, t = value.* } } else { io::print_fmt{ &io, text = @fmt("none") } }
+            io::print_fmt{ &io, text = @fmt(", elem ") }
+            if elem is some{ value } { show{ &io, decls, t = value.* } } else { io::print_fmt{ &io, text = @fmt("none") } }
+            io::print_fmt{ &io, text = @fmt(")") }
+        }
+        error_set{ members, open } => {
+            io::print_fmt{ &io, text = @fmt("{}", if open { "error_set open" } else { "error_set" }) }
+            list{ &io, decls, xs = members }
+            if members.len == 0 { io::print_fmt{ &io, text = @fmt("()") } }
+        }
+        unknown{ text } => { io::print_fmt{ &io, text = @fmt("unknown \"{}\"", text) } }
+    }
+}
+
+fn list { mut io: Io, decls: []Decl, xs: []Type } {
+    if xs.len == 0 { return }
+    io::print_fmt{ &io, text = @fmt("(") }
+    for x at k in xs {
+        if k > 0 { io::print_fmt{ &io, text = @fmt(", ") } }
+        show{ &io, decls, t = x }
+    }
+    io::print_fmt{ &io, text = @fmt(")") }
+}

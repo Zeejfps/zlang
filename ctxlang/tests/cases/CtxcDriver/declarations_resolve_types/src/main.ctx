@@ -1,0 +1,74 @@
+use std::{list, utf8}
+use std::utf8::String as Text
+use lib::{Used, deep::Inner as Deeper, make}
+use lib as l
+
+struct Top { n: i32 }
+struct Used { n: i32 }
+struct Shared { n: i32 }
+
+type Id = u32
+type Ref = Id
+type Slot(T) = ?[]mut T
+type Loop = Back
+type Back = Loop
+type Handle = distinct u32
+type Fails = error(bad, lib::gone, ..)
+
+error bad
+
+namespace game {
+    struct Shared { n: i32 }
+
+    namespace world {
+        struct Pos(T) {
+            shared: Shared,
+            used: Used,
+            top: Top,
+            cell: Cell,
+            up: game::Shared,
+            deeper: Deeper,
+            through: l::deep::Inner,
+            text: Text,
+            string: utf8::String,
+            full: std::utf8::String,
+            items: list::List(T, u8),
+            t: T,
+            b: bool,
+            c: cstr,
+            e: error,
+            s: strlit,
+            p: *Pos(T),
+            pm: *mut i32,
+            o: ?Ref,
+            bytes: []u8,
+            ids: []mut Id,
+            a: [4 * 2]f32,
+            f1: fn{ a: i32 } -> bool,
+            f2: &fn{ mut b: T },
+            f3: extern fn{ x: cstr } -> i32,
+            f4: &thread fn{},
+            r1: !i32,
+            r2: Fails!u8,
+            r3: !,
+            r4: bad!Top,
+            r5: error()!,
+            g: Generated,
+            gq: gen::Thing(T),
+            tg: T(u8),
+            ns: world,
+            val: make,
+            slot: Slot(u8),
+            loops: Loop,
+            h: Handle,
+            r: Ref,
+        }
+    }
+
+    union Shape(T) { circle{ r: T, at: world::Cell }, dot }
+    enum Color: u8 { red }
+    const N: [2]Id = [1, 2]
+    fn step(T, E: error) { mut pos: world::Pos(T), x: T } -> E!T { return x }
+}
+
+fn main {} {}

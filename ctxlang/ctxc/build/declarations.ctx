@@ -14,11 +14,18 @@
 //       // found.decls[..found.own]: each struct, union, enum, fn, ... of src's files, with its
 //       // attributes and fields as written; found.decls[found.own..]: std's; found.diags: their
 //       // syntax errors; found.units: each file's `use`s and namespaces
+//       for f in found.decls[0].fields {
+//           // f.ty: its type as written, "?world::Pos"; f.resolved_ty: Type::optional, of a
+//           // Type::named whose path is "game::world::Pos" and whose decl is that struct's
+//           // index in found.decls
+//       }
 //   }
 //
 // What it gives is declarations as the parser sees them, not as the checker does: nothing is
-// resolved, so a type may name what the build program has yet to generate. Its data is its own,
-// not ctxc's syntax trees, so a generator doesn't depend on ctxc's insides.
+// checked. Each type is there as written, and resolved beside it (Type): each name it has is
+// looked up as spec §10 says, among the declarations found, so a name the build program has
+// yet to generate is `unknown`. `strip_aliases` follows a `type` alias to what it names. Its
+// data is its own, not ctxc's syntax trees, so a generator doesn't depend on ctxc's insides.
 //
 // std's declarations are those of the std exe is compiled with, for its platform: the driver
 // names its files in a file, one path a line,
@@ -27,7 +34,7 @@
 // hand (`ctxc run build.ctx`, spec §19, rule 16) has no CTX_BUILD_STD: it sees no std, and
 // `own` is decls.len.
 
-use std::{Fs, Mem, Os, alloc, arena, ascii, c, fs, list, mem, os, rt, slice, utf8}
+use std::{Fs, Mem, Os, alloc, arena, ascii, c, fs, list, map, mem, os, rt, slice, utf8}
 
 namespace build {
     // What `declarations` finds: each declaration of exe's files, in the order of the files
@@ -46,7 +53,8 @@ namespace build {
 
     // A declaration, as written. A type is spelled one way (`*mut T`, `fn{ a: T } -> R`), and a
     // value is its tokens as written, with one space between two that anything came between,
-    // so a string literal keeps its text. Positions count from 1, as errors' do.
+    // so a string literal keeps its text. Beside each type's text is the type resolved (Type).
+    // Positions count from 1, as errors' do.
     struct Decl {
         kind: Kind,
         name: []u8,
@@ -57,8 +65,11 @@ namespace build {
                                     // or a fn's context
         variants: []Variant,        // a union's or an enum's
         ty: []u8,                   // a const's type, what a `type` names, or an enum's base type
+        resolved_ty: ?Type,         // ty resolved; null where ty is empty
+        distinct: bool,             // a `type` with `= distinct T`, a new type (spec §12)
         value: []u8,                // a const's value
         result: []u8,               // a fn's `-> R`; empty without one
+        resolved_result: ?Type,     // result resolved; null without one
         file: []u8,                 // its file, by its path from the working directory; std's
                                     // by the path the driver compiles it from
         source: []u8,               // its file, by its path as build.ctx names it: the directory
@@ -75,8 +86,79 @@ namespace build {
 
     // A field, with its attributes (spec §18). Only a fn's context has `mut` ones, and only a
     // struct's has a default (spec §7), its `= e` as written in `value`; empty without one.
-    // `line` and `col` are where its name is, in its Decl's file.
-    struct Field { name: []u8, ty: []u8, mutable: bool, attrs: []Attr, value: []u8, line: u32, col: u32 }
+    // `line` and `col` are where its name is, in its Decl's file. `resolved_ty` is ty resolved.
+    struct Field { name: []u8, ty: []u8, resolved_ty: Type, mutable: bool, attrs: []Attr, value: []u8, line: u32, col: u32 }
+
+    // A type, resolved: each name in it looked up as the checker looks a name in a type up
+    // (spec §10, Name lookup), from the declaration it is in: that declaration's generic
+    // parameters; its namespace and those around it, innermost first, across files (spec §10,
+    // rule 4); its file's `use`s, `as` and groups' entries too; then the top level. Only a
+    // declaration of a path's kind (rule 1) is a match: a struct, union, extern union, enum,
+    // `type` (alias, distinct or opaque), capability or error, or a namespace, which a type
+    // can't be but the first name of a longer path can (`world::Pos`, `utf8::String`). The
+    // first match wins, so a namespace's own type comes before a `use`d one, and that before
+    // one at the top level; the compiler's types are reserved (rule 8), so they come first.
+    // Nothing is checked: a name a module hides (spec §10, Modules) still resolves, and a
+    // name two declarations have, which the checker rejects, is the first one's. Where a
+    // module's api.ctx and one of its files declare one path (an opaque type and what defines
+    // it, or a restatement), it names the file's.
+    //   named: a declaration, by its full path from the top level (`std::utf8::String`,
+    //     `game::world::Pos`), with its generic arguments resolved, and `decl`, its index in
+    //     Declarations.decls
+    //   builtin: a type the compiler declares: `i8` to `i64`, `u8` to `u64`, `usize`, `f32`,
+    //     `f64`, `bool`, `strlit`, `intlit`, `floatlit`, `cstr`, or `error`, any error
+    //   generic: a generic parameter of the declaration
+    //   pointer, optional, slice, array: `*T` or `*mut T`, `?T`, `[]T` or `[]mut T`, `[N]T`,
+    //     with `len` N as written
+    //   function: `fn{ C } -> R`; `&fn` (bound), `&thread fn` (bound and thread), `extern fn`;
+    //     its context's fields, and `result` null without `-> R`
+    //   failable: `!T`, `E!T`, `!` and `E!`: `set` null without an E, `elem` without a T
+    //   error_set: `error(A, B)` (spec §8, Errors, rule 14), each member an error or a set;
+    //     `open` with `..` last; `error()` has none
+    //   unknown: what names no type: a name nothing declares, as a type the build program has
+    //     yet to generate, or std's where there is no std (a build program run by hand); a
+    //     name that is a namespace, a value or a generic parameter with arguments; a type that
+    //     didn't parse. `text` is it as written, with its arguments.
+    union Type {
+        named{ path: []u8, args: []Type, decl: usize },
+        builtin{ name: []u8 },
+        generic{ name: []u8 },
+        pointer{ mutable: bool, elem: *Type },
+        optional{ elem: *Type },
+        slice{ mutable: bool, elem: *Type },
+        array{ len: []u8, elem: *Type },
+        function{ bound: bool, thread: bool, external: bool, params: []ContextField, result: ?*Type },
+        failable{ set: ?*Type, elem: ?*Type },
+        error_set{ members: []Type, open: bool },
+        unknown{ text: []u8 },
+    }
+
+    // A field of a function type's context, `mut` or not.
+    struct ContextField { name: []u8, mutable: bool, ty: Type }
+
+    // ty with the `type` aliases it names followed to what they name: an alias of an alias to
+    // the last one's type, and a generic one's with its arguments in place of its parameters
+    // (`Slot(u8)`, of `type Slot(T) = ?[]mut T`, is `?[]mut u8`). Only ty itself is followed,
+    // not the types inside it, so a generator still sees what an element is named (`[]Id`)
+    // and strips each where it wants. A distinct type (spec §12) is a new type, not an alias,
+    // and stays, as an opaque type does. An alias that names itself, at once or through
+    // others (`type A = B`, `type B = A`), which the checker rejects, gives `unknown`, with the
+    // path of the alias the cycle was found at. decls are the Declarations' decls, which ty's
+    // `decl`s index; a substitution's types are in memory from realloc.
+    fn strip_aliases(S) { mut heap: S, realloc: alloc::Fn(S), decls: []Decl, ty: Type } -> !Type {
+        let mut t = ty
+        let mut steps: usize = 0
+        while steps <= decls.len {
+            let named{ args, decl } = t else { return t }
+            let d = decls[decl]
+            if d.kind != Kind::alias or d.distinct { return t }
+            let body = d.resolved_ty ifnull { return t }
+            t = if d.generics.len == 0 { body } else { try reflect::substituted(S){ &heap, realloc, t = body, names = d.generics, with = args } }
+            steps = steps + 1
+        }
+        let named{ path } = t else { return t }
+        return Type::unknown{ text = path }
+    }
 
     // A union's variant, with `payload` if it has braces (`v{}` too), or an enum's, with `value`
     // its `= e` if it has one; `line` and `col` where its name is.
@@ -189,16 +271,25 @@ namespace build {
             kept = b.std.found
         }
 
+        // Each type is resolved once every declaration is there, std's too, whose indices
+        // depend on how many exe's are: so std's are resolved at every call, into copies.
         let own = list::items{ list = w.decls }
         let p = kept ifnull {
-            return Declarations{ decls = own, own = own.len, diags = list::items{ list = w.diags }, files = paths, units = list::items{ list = w.units }, namespaces = list::items{ list = w.namespaces } }
+            let units = list::items{ list = w.units }
+            let namespaces = list::items{ list = w.namespaces }
+            try reflect::resolve{ &w, decls = own, units, namespaces }
+            return Declarations{ decls = own, own = own.len, diags = list::items{ list = w.diags }, files = paths, units, namespaces }
         }
         let got = p.*
         for n in got.namespaces { try reflect::add_once{ &w, list = &w.namespaces, s = n } }
+        let decls = try reflect::joined(Decl, S){ &w, a = own, b = got.decls }
+        let units = try reflect::joined(Unit, S){ &w, a = list::items{ list = w.units }, b = got.units }
+        let namespaces = list::items{ list = w.namespaces }
+        try reflect::resolve{ &w, decls, units, namespaces }
         return Declarations{
-            decls = try reflect::joined(Decl, S){ &w, a = own, b = got.decls }, own = own.len,
+            decls, own = own.len,
             diags = try reflect::joined(Diagnostic, S){ &w, a = list::items{ list = w.diags }, b = got.diags }, files = paths,
-            units = try reflect::joined(Unit, S){ &w, a = list::items{ list = w.units }, b = got.units }, namespaces = list::items{ list = w.namespaces },
+            units, namespaces,
         }
     }
 
@@ -229,7 +320,8 @@ namespace build {
             }
         }
 
-        // std's part of what `declarations` finds, as it keeps it for the run (build::Kept).
+        // std's part of what `declarations` finds, as it keeps it for the run (build::Kept). Its
+        // types are as `walk` gives them, for `resolve` to resolve at each call.
         struct Std { decls: []Decl, diags: []Diagnostic, units: []Unit, namespaces: [][]u8 }
 
         // ---- std's files, as the driver lists them in CTX_BUILD_STD's file
@@ -322,7 +414,7 @@ namespace build {
         }
 
         // a's items, then b's, in memory from w's realloc.
-        fn joined(T, S) { mut w: Walk(S), a: []T, b: []T } -> ![]T {
+        fn joined(T, S) { mut w: Walk(S), a: []T, b: []T } -> ![]mut T {
             let out = try alloc::make(T, S){ realloc = w.realloc, heap = w.heap, count = a.len + b.len }
             slice::copy(T){ dst = out[..a.len], src = a }
             slice::copy(T){ dst = out[a.len..], src = b }
@@ -538,7 +630,7 @@ namespace build {
             let at = source::position{ text = w.text, lines = w.lines, offset = x.span.start }
             let mut d = Decl{
                 kind = Kind::structure, name = "", path, generics = slice::empty([]u8){}, attrs = try attrs{ &w, xs = x.attrs },
-                fields = slice::empty(Field){}, variants = slice::empty(Variant){}, ty = "", value = "", result = "",
+                fields = slice::empty(Field){}, variants = slice::empty(Variant){}, ty = "", resolved_ty = null, distinct = false, value = "", result = "", resolved_result = null,
                 file = w.file, source = w.source, line = at.line, col = at.col, api = parser::is_api{ path = w.file },
             }
             match x.k {
@@ -552,7 +644,10 @@ namespace build {
                     d.name = name.text
                     d.generics = try names{ &w, xs = tparams }
                     d.fields = try context{ &w, xs = params }
-                    if let value = ret { d.result = try type_text{ &w, t = value } }
+                    if let value = ret {
+                        d.result = try type_text{ &w, t = value }
+                        d.resolved_result = try raw_type{ &w, t = value }
+                    }
                 }
                 record{ name, tparams, fields, untagged } => {
                     d.kind = if untagged { Kind::extern_union } else { Kind::structure }
@@ -579,6 +674,7 @@ namespace build {
                     d.kind = Kind::enumeration
                     d.name = name.text
                     d.ty = try type_text{ &w, t = base }
+                    d.resolved_ty = try raw_type{ &w, t = base }
                     let out = try alloc::make(Variant, S){ realloc = w.realloc, heap = w.heap, count = variants.len }
                     let mut k: usize = 0
                     while k < variants.len {
@@ -591,16 +687,19 @@ namespace build {
                     }
                     d.variants = out
                 }
-                alias{ name, tparams, ty } => {
+                alias{ name, tparams, ty, distinct } => {
                     d.kind = Kind::alias
                     d.name = name.text
                     d.generics = try names{ &w, xs = tparams }
                     d.ty = try type_text{ &w, t = ty }
+                    d.resolved_ty = try raw_type{ &w, t = ty }
+                    d.distinct = distinct
                 }
                 constant{ name, ty, value } => {
                     d.kind = Kind::constant
                     d.name = name.text
                     d.ty = try type_text{ &w, t = ty }
+                    d.resolved_ty = try raw_type{ &w, t = ty }
                     d.value = try squeeze{ &w, span = value.span }
                 }
                 cap{ name, fields } => {
@@ -640,7 +739,7 @@ namespace build {
             let mut i: usize = 0
             while i < xs.len {
                 let at = position{ &w, span = xs[i].name.span }
-                out[i] = Field{ name = xs[i].name.text, ty = try type_text{ &w, t = xs[i].ty }, mutable = xs[i].mutable, attrs = try attrs{ &w, xs = xs[i].attrs }, value = "", line = at.line, col = at.col }
+                out[i] = Field{ name = xs[i].name.text, ty = try type_text{ &w, t = xs[i].ty }, resolved_ty = try raw_type{ &w, t = xs[i].ty }, mutable = xs[i].mutable, attrs = try attrs{ &w, xs = xs[i].attrs }, value = "", line = at.line, col = at.col }
                 i = i + 1
             }
             return out
@@ -652,7 +751,7 @@ namespace build {
             while i < xs.len {
                 let value: []u8 = if let x = xs[i].default { try squeeze{ &w, span = x.span } } else { "" }
                 let at = position{ &w, span = xs[i].name.span }
-                out[i] = Field{ name = xs[i].name.text, ty = try type_text{ &w, t = xs[i].ty }, mutable = false, attrs = try attrs{ &w, xs = xs[i].attrs }, value, line = at.line, col = at.col }
+                out[i] = Field{ name = xs[i].name.text, ty = try type_text{ &w, t = xs[i].ty }, resolved_ty = try raw_type{ &w, t = xs[i].ty }, mutable = false, attrs = try attrs{ &w, xs = xs[i].attrs }, value, line = at.line, col = at.col }
                 i = i + 1
             }
             return out
@@ -854,6 +953,314 @@ namespace build {
                 try list::push{ list = &out, item = s[i] }
                 i = i + 1
             }
+        }
+
+        // ---- types, as the parser gives them
+
+        // A type as the parser gives it, for `resolve` to resolve once every declaration has
+        // been read: each path is `named`, whose `path` is its text as written, with its
+        // arguments (`list::List(T, S)`), each as the parser gives it, and whose `decl` is
+        // nothing yet. `error(...)` is an `error_set` of its members, and a path that can't
+        // be a type, with arguments on a name before its last or a `..` but in `error(...)`,
+        // `unknown`, as is a type that didn't parse.
+        fn raw_type(S) { mut w: Walk(S), t: syntax::TypeExpr } -> !Type {
+            match t.k {
+                error => { return Type::unknown{ text = "" } }
+                path{ segs } => {
+                    let text = try type_text{ &w, t }
+                    if segs.len == 0 { return Type::unknown{ text } }
+                    let last = segs.len - 1
+                    if segs.len == 1 and slice::eq_bytes{ a = segs[0].name.text, b = "error" } {
+                        if let targs = segs[0].targs {
+                            return Type::error_set{ members = try raw_types{ &w, xs = targs }, open = segs[0].rest }
+                        }
+                    }
+                    for s at i in segs {
+                        if s.rest or (i < last and s.targs != null) { return Type::unknown{ text } }
+                    }
+                    let args = if let targs = segs[last].targs { try raw_types{ &w, xs = targs } } else { slice::empty(Type){} }
+                    return Type::named{ path = text, args, decl = 0 }
+                }
+                ptr{ mutable, elem } => { return Type::pointer{ mutable, elem = try raw_boxed{ &w, t = elem.* } } }
+                opt{ elem } => { return Type::optional{ elem = try raw_boxed{ &w, t = elem.* } } }
+                slice{ mutable, elem } => { return Type::slice{ mutable, elem = try raw_boxed{ &w, t = elem.* } } }
+                array{ n, elem } => { return Type::array{ len = try squeeze{ &w, span = n.span }, elem = try raw_boxed{ &w, t = elem.* } } }
+                func{ bound, params, ret, external, thread } => {
+                    let out = try alloc::make(ContextField, S){ realloc = w.realloc, heap = w.heap, count = params.len }
+                    for p at i in params { out[i] = ContextField{ name = p.name.text, mutable = p.mutable, ty = try raw_type{ &w, t = p.ty } } }
+                    let mut result: ?*Type = null
+                    if let r = ret { result = try raw_boxed{ &w, t = r.* } }
+                    return Type::function{ bound, thread, external, params = out, result }
+                }
+                fail{ elem, set } => {
+                    let mut s: ?*Type = null
+                    let mut e: ?*Type = null
+                    if let x = set { s = try raw_boxed{ &w, t = x.* } }
+                    if let x = elem { e = try raw_boxed{ &w, t = x.* } }
+                    return Type::failable{ set = s, elem = e }
+                }
+            }
+        }
+
+        fn raw_types(S) { mut w: Walk(S), xs: []syntax::TypeExpr } -> ![]Type {
+            let out = try alloc::make(Type, S){ realloc = w.realloc, heap = w.heap, count = xs.len }
+            for x at i in xs { out[i] = try raw_type{ &w, t = x } }
+            return out
+        }
+
+        fn raw_boxed(S) { mut w: Walk(S), t: syntax::TypeExpr } -> !*Type {
+            return try boxed{ realloc = w.realloc, heap = w.heap, t = try raw_type{ &w, t } }
+        }
+
+        fn boxed(S) { realloc: alloc::Fn(S), mut heap: S, t: Type } -> !*Type {
+            return try alloc::new(Type, S){ realloc, &heap, value = t }
+        }
+
+        // ---- types, resolved (spec §10, Name lookup)
+
+        // What a name in a type is looked up among: each declaration's full path, by its index
+        // in decls; those of a path's kind (Name lookup, rule 1) by their full paths, and those
+        // of a value's; every namespace, by its path; and a key, which each lookup reuses.
+        struct Names(S) {
+            realloc: alloc::Fn(S), heap: *mut S,
+            fulls: [][]u8,
+            paths: map::Map([]u8, usize, S), values: map::Map([]u8, bool, S), spaces: map::Map([]u8, []u8, S),
+            key: list::List(u8, S),
+        }
+
+        // Where the names of a declaration's types are looked up from: its generic parameters,
+        // its namespace, and its file's `use`s.
+        struct Scope { generics: [][]u8, path: []u8, uses: []Use }
+
+        // Resolves each type of decls, whose files are units' and whose namespaces are
+        // namespaces: each Field's, each `resolved_ty` and `resolved_result`, which `walk` gave
+        // as the parser does (`raw_type`). A Decl's fields and variants are new copies, so
+        // std's, which are kept for the run, stay as they were.
+        fn resolve(S) { mut w: Walk(S), decls: []mut Decl, units: []Unit, namespaces: [][]u8 } -> ! {
+            let fulls = try alloc::make([]u8, S){ realloc = w.realloc, heap = w.heap, count = decls.len }
+            let mut n = Names{
+                realloc = w.realloc, heap = w.heap, fulls,
+                paths = map::new([]u8, usize){ realloc = w.realloc, heap = w.heap, hash = map::hash_bytes, eq = slice::eq_bytes },
+                values = map::new([]u8, bool){ realloc = w.realloc, heap = w.heap, hash = map::hash_bytes, eq = slice::eq_bytes },
+                spaces = map::new([]u8, []u8){ realloc = w.realloc, heap = w.heap, hash = map::hash_bytes, eq = slice::eq_bytes },
+                key = list::new(u8){ realloc = w.realloc, heap = w.heap },
+            }
+            for x in namespaces { try map::put{ m = &n.spaces, key = x, value = x } }
+            for d at i in decls {
+                let full = if d.path.len == 0 { d.name } else { try join_with{ &w, a = d.path, sep = "::", b = d.name } }
+                fulls[i] = full
+                if d.kind == Kind::function or d.kind == Kind::extern_function or d.kind == Kind::constant {
+                    try map::put{ m = &n.values, key = full, value = true }
+                } else if let k = map::get{ m = n.paths, key = full } {
+                    // An api.ctx's declaration and the one it is the contract of: the latter.
+                    if decls[k].api and not d.api { try map::put{ m = &n.paths, key = full, value = i } }
+                } else {
+                    try map::put{ m = &n.paths, key = full, value = i }
+                }
+            }
+            let mut files = map::new([]u8, usize){ realloc = w.realloc, heap = w.heap, hash = map::hash_bytes, eq = slice::eq_bytes }
+            for u at i in units { try map::put{ m = &files, key = u.file, value = i } }
+
+            let mut i: usize = 0
+            while i < decls.len {
+                let d = decls[i]
+                let uses = if let u = map::get{ m = files, key = d.file } { units[u].uses } else { slice::empty(Use){} }
+                let scope = Scope{ generics = d.generics, path = d.path, uses }
+                decls[i].fields = try resolved_fields{ &n, scope, xs = d.fields }
+                if d.variants.len > 0 {
+                    let vs = try alloc::make(Variant, S){ realloc = w.realloc, heap = w.heap, count = d.variants.len }
+                    for v at k in d.variants {
+                        vs[k] = v
+                        vs[k].fields = try resolved_fields{ &n, scope, xs = v.fields }
+                    }
+                    decls[i].variants = vs
+                }
+                if let t = d.resolved_ty { decls[i].resolved_ty = try resolved{ &n, scope, t } }
+                if let t = d.resolved_result { decls[i].resolved_result = try resolved{ &n, scope, t } }
+                i = i + 1
+            }
+        }
+
+        fn resolved_fields(S) { mut n: Names(S), scope: Scope, xs: []Field } -> ![]Field {
+            if xs.len == 0 { return xs }
+            let out = try alloc::make(Field, S){ realloc = n.realloc, heap = n.heap, count = xs.len }
+            for f at i in xs {
+                out[i] = f
+                out[i].resolved_ty = try resolved{ &n, scope, t = f.resolved_ty }
+            }
+            return out
+        }
+
+        // t, as `raw_type` gives it, with each name resolved from scope.
+        fn resolved(S) { mut n: Names(S), scope: Scope, t: Type } -> !Type {
+            match t {
+                named{ path, args } => { return try resolved_name{ &n, scope, path, args } }
+                pointer{ mutable, elem } => { return Type::pointer{ mutable, elem = try resolved_boxed{ &n, scope, t = elem.* } } }
+                optional{ elem } => { return Type::optional{ elem = try resolved_boxed{ &n, scope, t = elem.* } } }
+                slice{ mutable, elem } => { return Type::slice{ mutable, elem = try resolved_boxed{ &n, scope, t = elem.* } } }
+                array{ len, elem } => { return Type::array{ len, elem = try resolved_boxed{ &n, scope, t = elem.* } } }
+                function{ bound, thread, external, params, result } => {
+                    let out = try alloc::make(ContextField, S){ realloc = n.realloc, heap = n.heap, count = params.len }
+                    for p at i in params { out[i] = ContextField{ name = p.name, mutable = p.mutable, ty = try resolved{ &n, scope, t = p.ty } } }
+                    let mut r: ?*Type = null
+                    if let x = result { r = try resolved_boxed{ &n, scope, t = x.* } }
+                    return Type::function{ bound, thread, external, params = out, result = r }
+                }
+                failable{ set, elem } => {
+                    let mut s: ?*Type = null
+                    let mut e: ?*Type = null
+                    if let x = set { s = try resolved_boxed{ &n, scope, t = x.* } }
+                    if let x = elem { e = try resolved_boxed{ &n, scope, t = x.* } }
+                    return Type::failable{ set = s, elem = e }
+                }
+                error_set{ members, open } => { return Type::error_set{ members = try resolved_all{ &n, scope, xs = members }, open } }
+                else => { return t }
+            }
+        }
+
+        fn resolved_all(S) { mut n: Names(S), scope: Scope, xs: []Type } -> ![]Type {
+            let out = try alloc::make(Type, S){ realloc = n.realloc, heap = n.heap, count = xs.len }
+            for x at i in xs { out[i] = try resolved{ &n, scope, t = x } }
+            return out
+        }
+
+        fn resolved_boxed(S) { mut n: Names(S), scope: Scope, t: Type } -> !*Type {
+            return try boxed{ realloc = n.realloc, heap = n.heap, t = try resolved{ &n, scope, t } }
+        }
+
+        // A path written `path`, with its arguments as written, args: the first name of it as
+        // a path (`first_path`), and the names after it below that; or the compiler's type or
+        // a generic parameter it names alone.
+        fn resolved_name(S) { mut n: Names(S), scope: Scope, path: []u8, args: []Type } -> !Type {
+            let mut end: usize = 0
+            while end < path.len and path[end] != '(' { end = end + 1 }
+            let names = path[..end]
+            let mut cut: usize = 0
+            while cut < names.len and names[cut] != ':' { cut = cut + 1 }
+            let first = names[..cut]
+            let alone = cut == names.len and end == path.len
+            if is_builtin{ name = first } {
+                if alone { return Type::builtin{ name = first } }
+                return Type::unknown{ text = path }
+            }
+            for g in scope.generics {
+                if slice::eq_bytes{ a = g, b = first } {
+                    if alone { return Type::generic{ name = first } }
+                    return Type::unknown{ text = path }
+                }
+            }
+            let at = try first_path{ &n, scope, name = first } ifnull { return Type::unknown{ text = path } }
+            list::clear{ list = &n.key }
+            try put{ out = &n.key, s = at }
+            try put{ out = &n.key, s = names[cut..] }
+            let d = map::get{ m = n.paths, key = list::items{ list = n.key } } ifnull { return Type::unknown{ text = path } }
+            return Type::named{ path = n.fulls[d], args = try resolved_all{ &n, scope, xs = args }, decl = d }
+        }
+
+        // The full path of what name, the first name of a path, names, found as lookup finds
+        // it (spec §10, Name lookup, rule 3): a namespace or a declaration of a path's kind
+        // in scope's namespace or one around it, innermost first; or what a `use` of scope's
+        // gives that name, unless it names only a value (`use`, rule 5): one that names
+        // nothing found is a match, whose names are then unknown; or one at the top level.
+        // Null if nothing is.
+        fn first_path(S) { mut n: Names(S), scope: Scope, name: []u8 } -> !?[]u8 {
+            let mut p = scope.path
+            while p.len > 0 {
+                list::clear{ list = &n.key }
+                try put{ out = &n.key, s = p }
+                try put{ out = &n.key, s = "::" }
+                try put{ out = &n.key, s = name }
+                if let found = path_at{ &n, key = list::items{ list = n.key } } { return found }
+                p = enclosing{ path = p }
+            }
+            for u in scope.uses {
+                for e in u.entries {
+                    if slice::eq_bytes{ a = use_name{ e }, b = name } {
+                        if let found = path_at{ &n, key = e.full } { return found }
+                        if not map::has{ m = n.values, key = e.full } { return e.full }
+                    }
+                }
+            }
+            return path_at{ &n, key = name }
+        }
+
+        // The full path of the namespace or the declaration of a path's kind whose path is key,
+        // as Names keeps it; null if neither is.
+        fn path_at(S) { mut n: Names(S), key: []u8 } -> ?[]u8 {
+            if let s = map::get{ m = n.spaces, key } { return s }
+            if let d = map::get{ m = n.paths, key } { return n.fulls[d] }
+            return null
+        }
+
+        // The namespace around namespace path: `game` of `game::world`, and the top level,
+        // empty, of `game`.
+        fn enclosing { path: []u8 } -> []u8 {
+            let mut k = path.len
+            while k > 1 {
+                k = k - 1
+                if path[k] == ':' and path[k - 1] == ':' { return path[..k - 1] }
+            }
+            return path[..0]
+        }
+
+        // The name a `use` entry gives its file: its `as` name, or the last name of its path.
+        fn use_name { e: UseEntry } -> []u8 {
+            if e.alias.len > 0 { return e.alias }
+            let mut k = e.path.len
+            while k > 0 and e.path[k - 1] != ':' { k = k - 1 }
+            return e.path[k..]
+        }
+
+        // Whether name is one of the compiler's types (spec §10, Name lookup, rule 8).
+        fn is_builtin { name: []u8 } -> bool {
+            for b in BUILTINS { if slice::eq_bytes{ a = b, b = name } { return true } }
+            return false
+        }
+
+        const BUILTINS: [17][]u8 = ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize", "f32", "f64", "bool", "strlit", "intlit", "floatlit", "cstr", "error"]
+
+        // t, as `resolve` gives it, with each of names, a generic parameter, the type of with
+        // at its index; the rest as they are (build::strip_aliases).
+        fn substituted(S) { mut heap: S, realloc: alloc::Fn(S), t: Type, names: [][]u8, with: []Type } -> !Type {
+            match t {
+                generic{ name } => {
+                    for x at i in names {
+                        if i < with.len and slice::eq_bytes{ a = x, b = name } { return with[i] }
+                    }
+                    return t
+                }
+                named{ path, args, decl } => { return Type::named{ path, args = try substituted_all{ &heap, realloc, xs = args, names, with }, decl } }
+                pointer{ mutable, elem } => { return Type::pointer{ mutable, elem = try substituted_boxed{ &heap, realloc, t = elem.*, names, with } } }
+                optional{ elem } => { return Type::optional{ elem = try substituted_boxed{ &heap, realloc, t = elem.*, names, with } } }
+                slice{ mutable, elem } => { return Type::slice{ mutable, elem = try substituted_boxed{ &heap, realloc, t = elem.*, names, with } } }
+                array{ len, elem } => { return Type::array{ len, elem = try substituted_boxed{ &heap, realloc, t = elem.*, names, with } } }
+                function{ bound, thread, external, params, result } => {
+                    let out = try alloc::make(ContextField, S){ realloc, &heap, count = params.len }
+                    for p at i in params { out[i] = ContextField{ name = p.name, mutable = p.mutable, ty = try substituted{ &heap, realloc, t = p.ty, names, with } } }
+                    let mut r: ?*Type = null
+                    if let x = result { r = try substituted_boxed{ &heap, realloc, t = x.*, names, with } }
+                    return Type::function{ bound, thread, external, params = out, result = r }
+                }
+                failable{ set, elem } => {
+                    let mut s: ?*Type = null
+                    let mut e: ?*Type = null
+                    if let x = set { s = try substituted_boxed{ &heap, realloc, t = x.*, names, with } }
+                    if let x = elem { e = try substituted_boxed{ &heap, realloc, t = x.*, names, with } }
+                    return Type::failable{ set = s, elem = e }
+                }
+                error_set{ members, open } => { return Type::error_set{ members = try substituted_all{ &heap, realloc, xs = members, names, with }, open } }
+                else => { return t }
+            }
+        }
+
+        fn substituted_all(S) { mut heap: S, realloc: alloc::Fn(S), xs: []Type, names: [][]u8, with: []Type } -> ![]Type {
+            let out = try alloc::make(Type, S){ realloc, &heap, count = xs.len }
+            for x at i in xs { out[i] = try substituted{ &heap, realloc, t = x, names, with } }
+            return out
+        }
+
+        fn substituted_boxed(S) { mut heap: S, realloc: alloc::Fn(S), t: Type, names: [][]u8, with: []Type } -> !*Type {
+            return try boxed{ realloc, &heap, t = try substituted{ &heap, realloc, t, names, with } }
         }
     }
 }
