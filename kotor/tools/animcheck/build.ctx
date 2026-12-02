@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // The build program for animcheck: `kotor/tools/ctxc run kotor/tools/animcheck -- [ARGS]`.
 fn build { mut b: Build } {

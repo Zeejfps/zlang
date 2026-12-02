@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // The build program for texcheck: `kotor/tools/ctxc run kotor/tools/texcheck -- [DIR] [options]`.
 fn build { mut b: Build } {

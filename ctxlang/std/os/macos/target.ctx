@@ -5,7 +5,7 @@
 namespace std {
     namespace target {
         // The operating system the program runs on.
-        const OS: build::Os = build::Os::macos
+        const OS: Os = Os::macos
 
         // Whether the environment's keys are case-sensitive (proc::overridden).
         const ENV_CASE: bool = true

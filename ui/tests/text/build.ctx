@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // Stage 1's tests: fonts, measuring, wrapping, ellipsis, glyph placement and the caret. How to run them: ui/AGENTS.md.
 fn build { mut b: Build } {

@@ -1,4 +1,5 @@
-use std::{Build, Fs, Mem, arena, build, mem}
+use std::{Fs, Mem, arena, mem}
+use build::Build
 
 // The build program for examples/gen, which generates code for its executable:
 // `ctxc run examples/gen -- teal red`.

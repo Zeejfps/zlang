@@ -1,8 +1,8 @@
-// A panic of the build program's, here std's for an executable without a name.
+// A panic of the build program's, here build's for an executable without a name.
 //# project
 //# panic: build: panic: build: empty name
 //# path:
 //|   at std::rt::fail_with ({home}/std/rt.ctx:{n}:{n})
-//|   at std::build::field ({home}/std/build.ctx:{n}:{n})
-//|   at std::build::exe ({home}/std/build.ctx:{n}:{n})
+//|   at build::field ({home}/ctxc/build/describe.ctx:{n}:{n})
+//|   at build::exe ({home}/ctxc/build/describe.ctx:{n}:{n})
 //|   at build (build.ctx:4:19)

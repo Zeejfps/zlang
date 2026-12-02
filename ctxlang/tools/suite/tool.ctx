@@ -2,7 +2,7 @@
 // program is built and a process run. It does what tools/toolchain.py did for the Python tests:
 // the same compiler, flags, cache keys by hash, and stack.
 
-use std::{Fs, Io, Proc, alloc, arena, build, fs, io, list, proc, slice, utf8}
+use std::{Fs, Io, Os, Proc, alloc, arena, fs, io, list, proc, slice, utf8}
 
 namespace tool {
     // No sibling calls: clang makes them at -O1, and a call must take a frame for unbounded
@@ -29,7 +29,7 @@ namespace tool {
     // What a run of the suite knows, which each case's process reads from the run's file.
     struct Session {
         home: []u8,             // ctxlang/, absolute, with `/`
-        os: build::Os,
+        os: Os,
         ctxc: []u8,             // ctxc built from ctxc's current source
         cc: [][]u8,             // the C compiler's command
         cc_env: [][]u8,         // and the environment entries it runs with
@@ -46,7 +46,7 @@ namespace tool {
     // late; and what it wrote.
     struct Ran { started: bool, code: i32, late: bool, out: []u8, err: []u8 }
 
-    fn os_name { os: build::Os } -> []u8 {
+    fn os_name { os: Os } -> []u8 {
         match os {
             linux => { return "linux" }
             macos => { return "macos" }
@@ -54,8 +54,8 @@ namespace tool {
         }
     }
 
-    fn exe_suffix { os: build::Os } -> []u8 {
-        return if os == build::Os::windows { ".exe" } else { "" }
+    fn exe_suffix { os: Os } -> []u8 {
+        return if os == Os::windows { ".exe" } else { "" }
     }
 
     // Runs argv in directory dir ("" is this program's) with env added to the environment and
@@ -149,7 +149,7 @@ namespace tool {
 
     // The C compiler's command: `zig cc` with CTX_CC=zig, or else the first of gcc, cc and clang
     // on PATH, by its path. Null if there is none.
-    fn compiler { mut fs: Fs, mut proc: Proc, mut heap: Heap, os: build::Os } -> ?[][]u8 {
+    fn compiler { mut fs: Fs, mut proc: Proc, mut heap: Heap, os: Os } -> ?[][]u8 {
         let mut words = strs{ &heap }
         let set = proc::env{ &proc, name = "CTX_CC" } ifnull { "" }
         if eq{ a = set, b = "zig" } {
@@ -168,9 +168,9 @@ namespace tool {
     }
 
     // Where the program `name` is on PATH: DIR/name, or DIR/name.exe on Windows.
-    fn on_path { mut fs: Fs, mut proc: Proc, mut heap: Heap, name: []u8, os: build::Os } -> ?[]u8 {
+    fn on_path { mut fs: Fs, mut proc: Proc, mut heap: Heap, name: []u8, os: Os } -> ?[]u8 {
         let path = proc::env{ &proc, name = "PATH" } ifnull { return null }
-        let windows = os == build::Os::windows
+        let windows = os == Os::windows
         let file = if windows { cat{ &heap, a = name, b = ".exe" } } else { name }
         let sep: u8 = if windows { ';' } else { ':' }
         let mut start: usize = 0
@@ -188,18 +188,18 @@ namespace tool {
 
     // The C compiler's environment entries: PATH with the compiler's own directory first, so
     // that MinGW's cc1 finds its DLLs before any other MinGW's (Git Bash's). None for `zig cc`.
-    fn compiler_env { mut proc: Proc, mut heap: Heap, cc: [][]u8, os: build::Os } -> [][]u8 {
+    fn compiler_env { mut proc: Proc, mut heap: Heap, cc: [][]u8, os: Os } -> [][]u8 {
         let mut out = strs{ &heap }
         let dir = parent{ path = cc[0] }
         if dir.len == 0 { return list::items{ list = out } }
-        let sep = if os == build::Os::windows { ";" } else { ":" }
+        let sep = if os == Os::windows { ";" } else { ":" }
         let rest = proc::env{ &proc, name = "PATH" } ifnull { "" }
         try! list::push{ list = &out, item = cat3{ &heap, a = cat{ &heap, a = "PATH=", b = dir }, b = sep, c = rest } }
         return list::items{ list = out }
     }
 
     // Linker flags that reserve the stack for the main thread.
-    fn stack_flags { mut heap: Heap, os: build::Os } -> [][]u8 {
+    fn stack_flags { mut heap: Heap, os: Os } -> [][]u8 {
         let mut out = strs{ &heap }
         match os {
             windows => { try! list::push{ list = &out, item = STACK_WINDOWS } }
@@ -210,7 +210,7 @@ namespace tool {
     }
 
     // What every executable depends on besides its C: the runtime, and how it is compiled.
-    fn runtime_hash { mut fs: Fs, mut proc: Proc, mut heap: Heap, home: []u8, os: build::Os } -> []u8 {
+    fn runtime_hash { mut fs: Fs, mut proc: Proc, mut heap: Heap, home: []u8, os: Os } -> []u8 {
         let mut h = sha256::new{}
         add_tree{ &fs, &heap, &h, dir = join{ &heap, a = home, b = "ctxc/rt" }, name = "ctxc/rt" }
         for f in CFLAGS { sha256::add_field{ s = &h, bytes = f } }
@@ -282,7 +282,7 @@ namespace tool {
         for f in flags { try! list::push{ list = &argv, item = f } }
         try! list::push{ list = &argv, item = "-lm" }
         // glibc before 2.34 keeps threads in a library of their own.
-        if s.os == build::Os::linux and threads { try! list::push{ list = &argv, item = "-lpthread" } }
+        if s.os == Os::linux and threads { try! list::push{ list = &argv, item = "-lpthread" } }
         for f in stack_flags{ &heap, os = s.os } { try! list::push{ list = &argv, item = f } }
         let r = run{ &fs, &proc, &heap, &scratch, argv = list::items{ list = argv }, env = s.cc_env, dir = "", input = "", seconds = 0 }
         _ = fs::remove{ &fs, path = tmp_c } iferr {}
@@ -430,7 +430,7 @@ namespace tool {
 
     fn load { mut fs: Fs, mut heap: Heap, path: []u8 } -> ?Session {
         let all = read_file{ &fs, &heap, path } ifnull { return null }
-        let mut s = Session{ home = "", os = build::Os::linux, ctxc = "", cc = slice::empty([]u8){}, cc_env = slice::empty([]u8){}, rt = "", key = "", run = "", cache = "" }
+        let mut s = Session{ home = "", os = Os::linux, ctxc = "", cc = slice::empty([]u8){}, cc_env = slice::empty([]u8){}, rt = "", key = "", run = "", cache = "" }
         let mut cc = strs{ &heap }
         let mut cc_env = strs{ &heap }
         let mut from: usize = 0
@@ -444,7 +444,7 @@ namespace tool {
             if eq{ a = name, b = "home" } {
                 s.home = value
             } else if eq{ a = name, b = "os" } {
-                s.os = if eq{ a = value, b = "windows" } { build::Os::windows } else if eq{ a = value, b = "macos" } { build::Os::macos } else { build::Os::linux }
+                s.os = if eq{ a = value, b = "windows" } { Os::windows } else if eq{ a = value, b = "macos" } { Os::macos } else { Os::linux }
             } else if eq{ a = name, b = "ctxc" } {
                 s.ctxc = value
             } else if eq{ a = name, b = "rt" } {

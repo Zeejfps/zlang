@@ -1,7 +1,7 @@
 // One case, in a process of its own: its steps run in order, and what each expects is checked.
 // The result goes to a file the runner reads.
 
-use std::{Fs, Io, Proc, arena, ascii, build, fs, list, proc, utf8}
+use std::{Fs, Io, Os, Proc, arena, ascii, fs, list, proc, utf8}
 
 namespace work {
     // An executable a step built, by the name later steps run it by.
@@ -103,17 +103,18 @@ namespace work {
         return out
     }
 
-    // Output as it is compared: a run of `../` before `std/` is dropped, so that a position in
-    // std reads `std/list.ctx:9:5` wherever the case is.
+    // Output as it is compared: a run of `../` before `std/` or `ctxc/build/` is dropped, so
+    // that a position in std reads `std/list.ctx:9:5` wherever the case is, and one in a build
+    // program's build files (ctxc/build) `ctxc/build/describe.ctx:9:5`.
     fn settled { mut heap: Heap, s: []u8 } -> []u8 {
-        if not has{ s, part = "../std/" } { return s }
+        if not has{ s, part = "../std/" } and not has{ s, part = "../ctxc/build/" } { return s }
         let mut b = text{ &heap }
         let mut i: usize = 0
         while i < s.len {
             if starts_with{ s = s[i..], prefix = "../" } and (i == 0 or (s[i - 1] != '/' and s[i - 1] != '.')) {
                 let mut j = i
                 while starts_with{ s = s[j..], prefix = "../" } { j = j + 3 }
-                if starts_with{ s = s[j..], prefix = "std/" } {
+                if starts_with{ s = s[j..], prefix = "std/" } or starts_with{ s = s[j..], prefix = "ctxc/build/" } {
                     i = j
                     continue
                 }
@@ -562,7 +563,7 @@ namespace work {
         if starts_with{ s = want_err, prefix = "program: panic: " } { want_err = cat{ &heap, a = stem, b = want_err[7..] } }
         // A trap: Windows' illegal instruction exception, which `ctxc interp` reports as a
         // shell reports SIGILL, 132.
-        let want_code: i32 = if r.s.os == build::Os::windows and ran.code == -1073741795 { 132 } else { ran.code }
+        let want_code: i32 = if r.s.os == Os::windows and ran.code == -1073741795 { 132 } else { ran.code }
         if eq{ a = i.out, b = ran.out } and eq{ a = got_err, b = want_err } and i.code == want_code {
             try! utf8::push_bytes{ b = &r.interp, bytes = "same\n" }
             return
@@ -889,7 +890,7 @@ namespace work {
         let full = normal{ &heap, path }
         let mut h: u64 = 14695981039346656037
         for c in full {
-            let folded = if s.os == build::Os::windows { ascii::to_lower{ c } } else { c }
+            let folded = if s.os == Os::windows { ascii::to_lower{ c } } else { c }
             h = (h ^ @as(u64, folded)) *% 1099511628211
         }
         let mut name = base{ path = full }
@@ -918,7 +919,7 @@ namespace work {
     // ---- a case
 
     // Whether the case runs on this platform.
-    fn on_this_platform { mut heap: Heap, c: case::Case, os: build::Os } -> bool {
+    fn on_this_platform { mut heap: Heap, c: case::Case, os: Os } -> bool {
         if c.only.len == 0 { return true }
         let mut i: usize = 0
         while i < c.only.len {

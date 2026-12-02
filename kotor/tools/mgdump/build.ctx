@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // The build program for mgdump: `kotor/tools/ctxc run kotor/tools/mgdump`.
 fn build { mut b: Build } {

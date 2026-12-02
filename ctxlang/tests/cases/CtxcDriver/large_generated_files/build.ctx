@@ -1,5 +1,6 @@
 
-use std::{Build, Mem, arena, build, mem, utf8}
+use std::{Mem, arena, mem, utf8}
+use build::Build
 
 fn build { mut b: Build, mut mem: Mem } {
     let exe = build::exe{ &b, name = "t", root = "src" }

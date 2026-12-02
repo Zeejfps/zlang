@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // The build program for glspike: `kotor/tools/ctxc run kotor/tools/glspike -- --headless`.
 fn build { mut b: Build } {

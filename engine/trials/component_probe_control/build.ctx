@@ -1,4 +1,5 @@
-use std::{Build, Fs, Mem, build}
+use std::{Fs, Mem}
+use build::Build
 
 // The control of engine/trials/component_probe: its round_trip/ test, with Probe declared but not
 // marked #data::component (probe.ctx). It compiles, since the test names no table, and must fail

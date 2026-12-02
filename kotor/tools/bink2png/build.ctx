@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // The build program for bink2png: `kotor/tools/ctxc run kotor/tools/bink2png -- MOVIE --from N --to M`.
 fn build { mut b: Build } {

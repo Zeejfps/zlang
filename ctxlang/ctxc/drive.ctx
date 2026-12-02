@@ -13,15 +13,15 @@
 // PATH is a .ctx file, or a directory: one program of all its .ctx files, or, if it has a
 // build.ctx, the executables its build program describes (spec §19), of which `run` runs the first
 // and `exe` writes the first to OUT. A build program is compiled and run first, with CTX_BUILD_OUT
-// naming the file for its graph (std/build.ctx), CTX_BUILD_DIR build.ctx's directory, and
+// naming the file for its graph (ctxc/build/describe.ctx), CTX_BUILD_DIR build.ctx's directory, and
 // CTX_BUILD_STD a file listing std's files for the executables, one path a line, for
 // build::declarations. An executable it denies the unchecked operations (build::deny_unchecked,
 // spec §13) is checked with them as errors in its files, but for those under a directory it
 // excepts (`denied`). It is build.ctx and the .ctx files under each directory a `#build::sources`
 // on its `fn build` names, which the driver reads from build.ctx's syntax tree before compiling
-// it. A build program, this one or any program whose entry is `fn build`, has std/build/'s files
-// with std's, and ctxc's lexer and parser as files of its own (`build_extras`), for
-// build::declarations. The program `run` runs has ctxc's environment, with CTX_CTXC naming ctxc's
+// it. A build program, this one or any program whose entry is `fn build`, has ctxc/build/'s
+// files, `Build` and `build::`, and ctxc's lexer and parser, for build::declarations, as files of
+// its own top level (`build_extras`). The program `run` runs has ctxc's environment, with CTX_CTXC naming ctxc's
 // executable.
 //
 // ctxc finds std/ and ctxc/rt/ in its home: CTX_HOME if set, else the first directory holding
@@ -65,7 +65,7 @@
 // under names no other ctxc writes to (`claim`) and renamed into place, so two ctxcs building the
 // same program at once at worst do the work twice.
 
-use std::{Args, Fs, Io, Mem, Proc, Threads, alloc, arena, ascii, build, fs, io, list, mem, proc, slice, utf8}
+use std::{Args, Fs, Io, Mem, Os, Proc, Threads, alloc, arena, ascii, fs, io, list, mem, proc, slice, utf8}
 
 namespace drive {
     type Heap = arena::Arena
@@ -101,7 +101,7 @@ namespace drive {
     // about how many bytes of C a unit has, copy how small a function another unit calls must be
     // to be copied into it, and jobs how many C compilers run at once. json: the diagnostics are
     // written as JSON (`--json`, report.ctx).
-    struct Driver { home: []u8, runs: []u8, work: []u8, program: []u8, std: [][]u8, extras: [][]u8, os: build::Os, cc: [][]u8, cc_env: [][]u8, rt: u64, unit: usize, copy: usize, jobs: u32, json: bool }
+    struct Driver { home: []u8, runs: []u8, work: []u8, program: []u8, std: [][]u8, extras: [][]u8, os: Os, cc: [][]u8, cc_env: [][]u8, rt: u64, unit: usize, copy: usize, jobs: u32, json: bool }
 
     // A C compiler compiling a unit, into o_tmp, from its C in c_tmp, to be renamed to o and c.
     struct Job { child: proc::Child, c_tmp: []u8, o_tmp: []u8, c: []u8, o: []u8 }
@@ -1142,8 +1142,8 @@ namespace drive {
         try! list::push{ list = &env, item = cat{ &heap, a = "CTX_BUILD_OUT=", b = graph } }
         // build::declarations finds files from where build.ctx is, as the driver does.
         try! list::push{ list = &env, item = cat{ &heap, a = "CTX_BUILD_DIR=", b = escaped{ &heap, s = dir } } }
-        // and reads std's, those the executables are compiled with, which the build program's
-        // own std isn't (it has std/build's besides): their paths, one a line.
+        // and reads std's, those the executables are compiled with, which the build program
+        // can't list itself: their paths, one a line.
         let std_list = claim{ &io, &fs, &heap, base = join{ &heap, a = work, b = "std" }, ext = ".txt" } ifnull { return 1 }
         defer _ = fs::remove{ &fs, path = std_list }
         let mut lines = list::new(u8){ realloc = arena::alloc, &heap }
@@ -1201,15 +1201,14 @@ namespace drive {
         return true
     }
 
-    // What a build program has besides std's files (spec §19, rule 16): std/build's, which only
-    // build programs have, and the files of ctxc's front end that build::declarations parses
-    // with (FRONT), last. `analyze` adds them to a program whose entry is `fn build`, however
-    // ctxc was asked to build it (main.ctx, `builds`): std/build's as std's, whose
-    // `namespace std` joins std's, and FRONT's as the build program's own top-level files,
-    // whose namespaces a namespace of the program's of the same name joins (spec §10, rule 4).
-    // Null after saying why there are none.
+    // What a build program has besides std's files (spec §19, rule 16): ctxc/build's, `Build`
+    // and the rest of `build::`, which only build programs have, and the files of ctxc's front
+    // end that build::declarations parses with (FRONT), last. `analyze` adds them to a program
+    // whose entry is `fn build`, however ctxc was asked to build it (main.ctx, `builds`), as
+    // the build program's top-level files but not its own, whose namespaces a namespace of the
+    // program's of the same name joins (spec §10, rule 4). Null after saying why there are none.
     fn build_extras { mut io: Io, mut fs: Fs, mut heap: Heap, home: []u8 } -> ?[][]u8 {
-        let own = ctx_files{ &io, &fs, &heap, dir = join{ &heap, a = home, b = "std/build" } } ifnull { return null }
+        let own = ctx_files{ &io, &fs, &heap, dir = join{ &heap, a = home, b = "ctxc/build" } } ifnull { return null }
         let mut all = list::new([]u8){ realloc = arena::alloc, &heap }
         add_all{ xs = &all, ys = own }
         let mut i: usize = 0
@@ -1224,7 +1223,7 @@ namespace drive {
     // each `%`, as `%` and two hexadecimal digits. std's build reads it with C's getenv, which on
     // Windows gives the ANSI code page's bytes, so a path that isn't ASCII would come back as
     // other bytes; what std uses to read the environment as UTF-8 needs a Proc, which a build
-    // program needn't hold (std/build/declarations.ctx, `build_dir`).
+    // program needn't hold (ctxc/build/declarations.ctx, `build_dir`).
     fn escaped { mut heap: Heap, s: []u8 } -> []u8 {
         let digits = "0123456789ABCDEF"
         let mut out = list::new(u8){ realloc = arena::alloc, &heap }
@@ -1391,12 +1390,12 @@ namespace drive {
     // ---- a build program's files
 
     // The build program's files: build.ctx, then those under each directory a
-    // `#build::sources{ dir }` on its `fn build` names (std/build.ctx), found as add_sources's
+    // `#build::sources{ dir }` on its `fn build` names (ctxc/build/describe.ctx), found as add_sources's
     // are for an executable. The driver reads the attribute from build.ctx's syntax tree, before
     // there is a program to check, so `dir` must be a string literal; the checker checks the
     // attribute again when it compiles the build program, as any other. Null after reporting why
     // there are none.
-    fn gather_build_files { mut io: Io, mut fs: Fs, mut heap: Heap, os: build::Os, dir: []u8, build_file: []u8, as_json: bool } -> ?[][]u8 {
+    fn gather_build_files { mut io: Io, mut fs: Fs, mut heap: Heap, os: Os, dir: []u8, build_file: []u8, as_json: bool } -> ?[][]u8 {
         let mut found = Found{
             paths = list::new([]u8){ realloc = arena::alloc, &heap },
             keys = list::new([]u8){ realloc = arena::alloc, &heap },
@@ -1675,7 +1674,7 @@ namespace drive {
     // deeper, and then the directory, if its executable generates none and it is empty; and top,
     // if nothing is generated. These are copies for a person (`generate`), and only ctxc writes
     // in its build directory, so a link planted there, which this would follow, is out of scope.
-    fn remove_stale { mut fs: Fs, mut heap: Heap, os: build::Os, top: []u8, ts: []Target } {
+    fn remove_stale { mut fs: Fs, mut heap: Heap, os: Os, top: []u8, ts: []Target } {
         let dirs = fs::list{ &fs, &heap, realloc = arena::alloc, path = top } iferr { return }
         let mut any = false
         let mut i: usize = 0
@@ -1709,7 +1708,7 @@ namespace drive {
     }
 
     // Whether file is NAME.ctx for one of gens.
-    fn generates { mut heap: Heap, gens: []Gen, file: []u8, os: build::Os } -> bool {
+    fn generates { mut heap: Heap, gens: []Gen, file: []u8, os: Os } -> bool {
         let name = fold{ &heap, s = stem{ path = file }, os }
         let mut i: usize = 0
         while i < gens.len {
@@ -1767,7 +1766,7 @@ namespace drive {
     // Target t's files, for the build program in dir: its root's .ctx files, then those under
     // each directory added to it, each file once, but for those it generates. Its root may have
     // none if it generates some. Null after saying why there are none.
-    fn target_files { mut io: Io, mut fs: Fs, mut heap: Heap, os: build::Os, dir: []u8, t: Target } -> ?[][]u8 {
+    fn target_files { mut io: Io, mut fs: Fs, mut heap: Heap, os: Os, dir: []u8, t: Target } -> ?[][]u8 {
         let mut found = Found{
             paths = list::new([]u8){ realloc = arena::alloc, &heap },
             keys = list::new([]u8){ realloc = arena::alloc, &heap },
@@ -1795,12 +1794,12 @@ namespace drive {
     // Adds the .ctx files in dir to found, but none named build.ctx, and if deep those in its
     // subdirectories, at any depth. Returns how many it saw, including any found already; null
     // after saying why it can't.
-    fn add_files { mut io: Io, mut fs: Fs, mut heap: Heap, os: build::Os, mut found: Found, dir: []u8, deep: bool } -> ?usize {
+    fn add_files { mut io: Io, mut fs: Fs, mut heap: Heap, os: Os, mut found: Found, dir: []u8, deep: bool } -> ?usize {
         let key = key_of{ &io, &fs, &heap, path = dir, os } ifnull { return null }
         return add_tree{ &io, &fs, &heap, os, &found, dir, key, deep }
     }
 
-    fn add_tree { mut io: Io, mut fs: Fs, mut heap: Heap, os: build::Os, mut found: Found, dir: []u8, key: []u8, deep: bool } -> ?usize {
+    fn add_tree { mut io: Io, mut fs: Fs, mut heap: Heap, os: Os, mut found: Found, dir: []u8, key: []u8, deep: bool } -> ?usize {
         let names = fs::list{ &fs, &heap, realloc = arena::alloc, path = dir } iferr {
             cannot{ &io, path = dir, what = utf8::from_literal{ "cannot list" } }
             return null
@@ -2108,7 +2107,7 @@ namespace drive {
         }
         let hash = hex{ &heap, n = x }
         try! list::push{ list = &keep, item = hash }
-        let suffix = if d.os == build::Os::windows { ".exe" } else { "" }
+        let suffix = if d.os == Os::windows { ".exe" } else { "" }
         let exe = if out.len > 0 { out } else { cat{ &heap, a = cat{ &heap, a = cat{ &heap, a = base, b = "-" }, b = hash }, b = suffix } }
         if out.len == 0 and kind_of{ &fs, path = exe } == 1 { return exe }
 
@@ -2210,7 +2209,7 @@ namespace drive {
         if thread_obj.len > 0 { try! list::push{ list = &argv, item = thread_obj } }
         add_all{ xs = &argv, ys = ldflags }
         // glibc before 2.34 keeps threads in a library of their own
-        if thread_obj.len > 0 and d.os == build::Os::linux { try! list::push{ list = &argv, item = "-lpthread" } }
+        if thread_obj.len > 0 and d.os == Os::linux { try! list::push{ list = &argv, item = "-lpthread" } }
         let linked = compiled{ &io, &proc, d, argv = list::items{ list = argv } }
         if rsp.len > 0 { _ = fs::remove{ &fs, path = rsp } }
         if not linked {
@@ -2350,7 +2349,7 @@ namespace drive {
     // What links an executable, after its objects: the libraries its capabilities name (libs,
     // from library_flags), its build program's flags, the math library, and the main thread's
     // stack, which std's rt checks against 16 MiB (or CTX_STACK) and on Linux raises itself.
-    fn link_flags { mut heap: Heap, os: build::Os, libs: [][]u8, flags: [][]u8 } -> [][]u8 {
+    fn link_flags { mut heap: Heap, os: Os, libs: [][]u8, flags: [][]u8 } -> [][]u8 {
         let mut xs = list::new([]u8){ realloc = arena::alloc, &heap }
         add_all{ xs = &xs, ys = libs }
         add_all{ xs = &xs, ys = flags }
@@ -2368,11 +2367,11 @@ namespace drive {
     // `lib` of `:FILE`; `-framework` and LIB, on macOS alone; and an archive's absolute path
     // (`archive_path`). cc is the C compiler, which runs with cc_env. Null after saying which
     // archive isn't there and where it was looked for, or that a framework is macOS's.
-    fn library_flags { mut io: Io, mut fs: Fs, mut proc: Proc, mut heap: Heap, cc: [][]u8, cc_env: [][]u8, os: build::Os, links: []ir::Link } -> ?[][]u8 {
+    fn library_flags { mut io: Io, mut fs: Fs, mut proc: Proc, mut heap: Heap, cc: [][]u8, cc_env: [][]u8, os: Os, links: []ir::Link } -> ?[][]u8 {
         let mut xs = list::new([]u8){ realloc = arena::alloc, &heap }
         for k in links {
             if k.framework {
-                if os != build::Os::macos {
+                if os != Os::macos {
                     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
                     try! utf8::push_fmt{ &b, text = @fmt("ctxc: `#c_link{{ lib = \"{}\", framework = true }}` names a macOS framework, which a program for {} can't link", k.lib, os_name{ os }) }
                     io::eprintln{ &io, s = utf8::view{ b } }
@@ -2390,7 +2389,7 @@ namespace drive {
         return list::items{ list = xs }
     }
 
-    fn os_name { os: build::Os } -> []u8 {
+    fn os_name { os: Os } -> []u8 {
         return match os { windows => { "Windows" } macos => { "macOS" } linux => { "Linux" } }
     }
 
@@ -2398,11 +2397,11 @@ namespace drive {
     // `lib`'s `:`. It is looked for in CTX_LIB_PATH's directories, separated as PATH's are, then
     // where the C compiler finds it (`-print-file-name`), then in k's dirs. Null after saying
     // there is none, and where it was looked for.
-    fn archive_path { mut io: Io, mut fs: Fs, mut proc: Proc, mut heap: Heap, cc: [][]u8, cc_env: [][]u8, os: build::Os, k: ir::Link } -> ?[]u8 {
+    fn archive_path { mut io: Io, mut fs: Fs, mut proc: Proc, mut heap: Heap, cc: [][]u8, cc_env: [][]u8, os: Os, k: ir::Link } -> ?[]u8 {
         let name = if k.lib[0] == ':' { k.lib[1..] } else { cat{ &heap, a = cat{ &heap, a = "lib", b = k.lib }, b = ".a" } }
         let mut looked = list::new([]u8){ realloc = arena::alloc, &heap }
         let set = proc::env{ &proc, name = "CTX_LIB_PATH" } ifnull { "" }
-        let sep: u8 = if os == build::Os::windows { ';' } else { ':' }
+        let sep: u8 = if os == Os::windows { ';' } else { ':' }
         let mut start: usize = 0
         let mut i: usize = 0
         while i <= set.len {
@@ -2669,7 +2668,7 @@ namespace drive {
     // The C compiler's command: CTX_CC as it is, if it names a file, so a path may hold spaces;
     // else CTX_CC split at spaces (`zig cc`), or `cc`. A bare name found on PATH becomes the path
     // it is found at.
-    fn compiler { mut fs: Fs, mut proc: Proc, mut heap: Heap, os: build::Os } -> [][]u8 {
+    fn compiler { mut fs: Fs, mut proc: Proc, mut heap: Heap, os: Os } -> [][]u8 {
         let mut words = list::new([]u8){ realloc = arena::alloc, &heap }
         let set = proc::env{ &proc, name = "CTX_CC" }
         if set != null and set.len > 0 and kind_of{ &fs, path = set } == 1 {
@@ -2696,10 +2695,10 @@ namespace drive {
 
     // Where the program `name` is on PATH, if it is a bare name: DIR/name, or DIR/name.exe on
     // Windows.
-    fn on_path { mut fs: Fs, mut proc: Proc, mut heap: Heap, name: []u8, os: build::Os } -> ?[]u8 {
+    fn on_path { mut fs: Fs, mut proc: Proc, mut heap: Heap, name: []u8, os: Os } -> ?[]u8 {
         if base{ path = name }.len != name.len { return null }
         let path = proc::env{ &proc, name = "PATH" } ifnull { return null }
-        let windows = os == build::Os::windows
+        let windows = os == Os::windows
         let file = if windows and not ends_with{ s = name, suffix = ".exe" } { cat{ &heap, a = name, b = ".exe" } } else { name }
         let sep: u8 = if windows { ';' } else { ':' }
         let mut start: usize = 0
@@ -2720,19 +2719,19 @@ namespace drive {
     // The C compiler's environment entries: PATH with the compiler's own directory first, so that
     // MinGW's cc1 loads its own DLLs, not those of another MinGW earlier on PATH (Git Bash's),
     // which fail it without a word. None if cc is a bare name.
-    fn cc_env { mut proc: Proc, mut heap: Heap, cc: []u8, os: build::Os } -> [][]u8 {
+    fn cc_env { mut proc: Proc, mut heap: Heap, cc: []u8, os: Os } -> [][]u8 {
         let dir = parent{ path = cc }
         if dir.len == 0 { return slice::empty([]u8){} }
         let entry = cat{ &heap, a = "PATH=", b = dir }
         let rest = proc::env{ &proc, name = "PATH" } ifnull { return one{ &heap, s = entry } }
-        let sep = if os == build::Os::windows { ";" } else { ":" }
+        let sep = if os == Os::windows { ";" } else { ":" }
         return one{ &heap, s = cat{ &heap, a = cat{ &heap, a = entry, b = sep }, b = rest } }
     }
 
     // std's files, then those of its layer for os (spec §17): std/os/windows, or for Linux and
     // macOS std/os/posix, which they share, and std/os/linux or std/os/macos. For the
     // interpreter, its own layer, std/os/interp, and os's target.ctx.
-    fn std_files { mut io: Io, mut fs: Fs, mut heap: Heap, home: []u8, os: build::Os, interp: bool } -> ?[][]u8 {
+    fn std_files { mut io: Io, mut fs: Fs, mut heap: Heap, home: []u8, os: Os, interp: bool } -> ?[][]u8 {
         let std_dir = join{ &heap, a = home, b = "std" }
         let layer = match os { windows => { "os/windows" } macos => { "os/macos" } linux => { "os/linux" } }
         let top = ctx_files{ &io, &fs, &heap, dir = std_dir } ifnull { return null }
@@ -2744,7 +2743,7 @@ namespace drive {
             try! list::push{ list = &all, item = join{ &heap, a = join{ &heap, a = std_dir, b = layer }, b = "target.ctx" } }
             return list::items{ list = all }
         }
-        if os != build::Os::windows {
+        if os != Os::windows {
             let shared = ctx_files{ &io, &fs, &heap, dir = join{ &heap, a = std_dir, b = "os/posix" } } ifnull { return null }
             add_all{ xs = &all, ys = shared }
         }
@@ -2825,14 +2824,14 @@ namespace drive {
 
     // A key for the file at path: the same for every path to it, as long as no link is in the
     // way. Its absolute path, normalized, and in lower case on Windows, whose names ignore case.
-    fn key_of { mut io: Io, mut fs: Fs, mut heap: Heap, path: []u8, os: build::Os } -> ?[]u8 {
+    fn key_of { mut io: Io, mut fs: Fs, mut heap: Heap, path: []u8, os: Os } -> ?[]u8 {
         let full = absolute{ &io, &fs, &heap, path } ifnull { return null }
         return fold{ &heap, s = full, os }
     }
 
     // s in lower case on Windows, whose file names ignore case; s elsewhere.
-    fn fold { mut heap: Heap, s: []u8, os: build::Os } -> []u8 {
-        if os != build::Os::windows { return s }
+    fn fold { mut heap: Heap, s: []u8, os: Os } -> []u8 {
+        if os != Os::windows { return s }
         let out = try! alloc::make(u8, Heap){ realloc = arena::alloc, &heap, count = s.len }
         let mut i: usize = 0
         while i < s.len {

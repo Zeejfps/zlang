@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // The tween tests (plan section 11.2): the easing curves, sampled tweens, kept tweens stepped by
 // the driver's clock, motion off, and transforms at emit (goldens, the pixel properties, the

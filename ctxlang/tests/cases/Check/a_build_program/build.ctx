@@ -1,4 +1,5 @@
-use std::{Build, build, slice}
+use std::slice
+use build::Build
 
 // Two executables that share lib/, one of them with a generated file, the other denied the
 // unchecked operations.

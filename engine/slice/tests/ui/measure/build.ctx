@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // tests/ui/motion.sh's measure of a framed panel in a shot (main.ctx says what it prints):
 // `kotor/tools/ctxc exe engine/slice/tests/ui/measure -o OUT.exe`.

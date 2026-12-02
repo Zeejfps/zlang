@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // The build program for guiview: `kotor/tools/ctxc run kotor/tools/guiview`.
 fn build { mut b: Build } {

@@ -1,6 +1,6 @@
 // Run directly, a build program prints its records.
 
-use std::{Build, build}
+use build::Build
 
 fn build { mut b: Build } {
     let exe = build::exe{ &b, name = "demo", root = "src" }

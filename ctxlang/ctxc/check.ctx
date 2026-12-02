@@ -191,9 +191,10 @@ namespace check {
     struct Trace { file: u32, at: u32, k: u32, name: []u8 }
 
     // A name of std's top level (a namespace, a capability, `Args`) that a file outside std
-    // wrote alone, at offset `at`, without a `use` of it: an unknown name, whose error gets the
-    // `use` as its fix (offer_std_uses).
-    struct Miss { file: u32, at: u32, name: []u8 }
+    // wrote alone, at offset `at`, without a `use` of it, or a build program's `Build`
+    // (build_cap): an unknown name, whose error gets the `use` as its fix (offer_std_uses).
+    // base is the namespace that has it, `std` or `build`.
+    struct Miss { file: u32, at: u32, name: []u8, base: []u8 }
 
     struct Layout { size: u64, align: u64 }
 
@@ -2081,8 +2082,8 @@ namespace check {
     }
 
     // §15: the entry point exists, isn't generic, returns i32 or nothing, and takes capabilities
-    // and `args`. It is `main`, or in a build program (§19), which has no `main`, `build`. Only
-    // `build` may take a `Build`.
+    // and `args`. It is `main`, or in a build program (§19), which has no `main`, `build`. Only a
+    // build program has a `Build` (build_cap), which no fn but `build` takes.
     fn check_main { mut c: Checker } {
         let mut m = root_fn{ c, name = "main" }
         let mut entry = "main"
@@ -2110,7 +2111,6 @@ namespace check {
         if x.ret != types::VOID and x.ret != types::I32 and x.ret != types::ERROR and not exits{ c, t = x.ret } {
             errorf{ &c, at, msg = @fmt("`{}` can only return i32 (the exit code), `!` or `!i32`, not {}", entry, tstr{ c, t = x.ret }.bytes) }
         }
-        let build_cap = std_decl_top{ c, name = "Build" }
         let mut i: usize = 0
         while i < x.fields.len {
             let f = x.fields[i]
@@ -2122,9 +2122,7 @@ namespace check {
             } else if t != types::ERROR {
                 match types::get{ s = c.ty, id = t } {
                     cap{ decl } => {
-                        if decl == build_cap and slice::eq_bytes{ a = entry, b = "main" } {
-                            error{ &c, at, msg = utf8::from_literal{ "`main` cannot take a Build: only a build program's `fn build` receives one" } }
-                        } else if decl != NONE and decl == std_decl_top{ c, name = "Test" } {
+                        if decl != NONE and decl == std_decl_top{ c, name = "Test" } {
                             errorf{ &c, at, msg = @fmt("`{}` cannot take a Test: only a `test` fn and the `test_main` fn receive one", entry) }
                         } else if loaded_cap{ c, t } {
                             errorf{ &c, at, msg = @fmt("`{}` cannot take `{}`: a capability with fields comes from a function of its namespace, not the runtime", entry, tstr{ c, t }.bytes) }
@@ -2202,10 +2200,21 @@ namespace check {
         return NONE
     }
 
-    // The declaration std's top level has as `name`, such as the capability `std::Build`, or NONE.
+    // The declaration std's top level has as `name`, such as the capability `std::Test`, or NONE.
     fn std_decl_top { c: Checker, name: []u8 } -> u32 {
         if c.std_ns == NONE { return NONE }
         let decl{ i } = map::get{ m = get_space{ c, ns = c.std_ns }.paths, key = name } else { return NONE }
+        return i
+    }
+
+    // The capability `build::Build`, which only a build program has, from ctxc's build/ (spec
+    // §19, rule 16): among its files that aren't std's or its own, files[std_files..own_from].
+    // NONE in any other program, and for a `build::Build` of the program's own.
+    fn build_cap { c: Checker } -> u32 {
+        let space{ ns } = map::get{ m = get_space{ c, ns = ROOT }.paths, key = "build" } else { return NONE }
+        let decl{ i } = map::get{ m = get_space{ c, ns }.paths, key = "Build" } else { return NONE }
+        let file = @as(usize, get_decl{ c, d = i }.syn.span.file)
+        if file < c.std_files or file >= c.own_from { return NONE }
         return i
     }
 
@@ -2480,7 +2489,7 @@ namespace check {
                 continue
             }
             if types::get{ s = c.ty, id = t } is cap{ decl } {
-                if decl == std_decl_top{ c, name = "Build" } {
+                if decl == build_cap{ c } {
                     errorf{ &c, at, msg = @fmt("a `{}` fn cannot take a Build: only a build program's `fn build` receives one", name) }
                 } else if decl == std_decl_top{ c, name = "Test" } and which != Attribute::test_main {
                     errorf{ &c, at, msg = @fmt("a `{}` fn cannot take a Test: only a `test` fn and the `test_main` fn receive one", name) }
@@ -2574,7 +2583,7 @@ namespace check {
                 takes = true
             } else if types::get{ s = c.ty, id = t } is cap{ decl } {
                 if decl == test { takes = true }
-                if decl == std_decl_top{ c, name = "Build" } {
+                if decl == build_cap{ c } {
                     error{ &c, at, msg = utf8::from_literal{ "a `test` fn cannot take a Build: only a build program's `fn build` receives one" } }
                 } else if loaded_cap{ c, t } {
                     errorf{ &c, at, msg = @fmt("a `test` fn cannot take `{}`: a capability with fields comes from a function of its namespace, not the runner", tstr{ c, t }.bytes) }
@@ -5006,19 +5015,22 @@ namespace check {
     }
 
     // A name n written alone that nothing the file sees declares (spec §10, Name lookup): if
-    // it is one of std's top-level names and the file is outside std, it is noted, so that
-    // its error gets the `use` that names it (offer_std_uses).
+    // it is one of std's top-level names and the file is outside std, or a build program's
+    // `Build`, it is noted, so that its error gets the `use` that names it (offer_std_uses).
     fn note_std_miss { mut c: Checker, n: syntax::Name } {
         let file = n.span.file
         if c.std_ns == NONE or file == NO_FILE or file < c.std_files or file >= c.files.len { return }
         let sp = get_space{ c, ns = c.std_ns }
-        if not map::has{ m = sp.paths, key = n.text } and not map::has{ m = sp.values, key = n.text } { return }
-        try! list::push{ list = &c.misses, item = Miss{ file, at = n.span.start, name = n.text } }
+        if map::has{ m = sp.paths, key = n.text } or map::has{ m = sp.values, key = n.text } {
+            try! list::push{ list = &c.misses, item = Miss{ file, at = n.span.start, name = n.text, base = "std" } }
+        } else if slice::eq_bytes{ a = n.text, b = "Build" } and build_cap{ c } != NONE {
+            try! list::push{ list = &c.misses, item = Miss{ file, at = n.span.start, name = n.text, base = "build" } }
+        }
     }
 
-    // The errors of std's names that files wrote alone without a `use` (note_std_miss): each
-    // says what std's is, and has as its fix the `use` of all such names its file wrote
-    // (std_use_edit), one edit for the file, which `ctxc check --fix` applies once. A name that
+    // The errors of std's names that files wrote alone without a `use` (note_std_miss), and of
+    // `Build`'s: each says what std's (or build's) is, and has as its fix the `use` of all such
+    // names of one namespace its file wrote (use_edit), one edit for the file, which `ctxc check --fix` applies once. A name that
     // the top level or a namespace the file declares into has too would collide with its `use`
     // (spec §10, `use`, rule 9): its error says to write the whole path, and has no fix.
     fn offer_std_uses { mut c: Checker } {
@@ -5032,7 +5044,7 @@ namespace check {
             let mut at = list::new(usize){ realloc = arena::alloc, heap = c.heap }
             let mut names = list::new([]u8){ realloc = arena::alloc, heap = c.heap }
             for x at k in ms {
-                if k < i or done[k] or x.file != m.file { continue }
+                if k < i or done[k] or x.file != m.file or not slice::eq_bytes{ a = x.base, b = m.base } { continue }
                 done[k] = true
                 let d = error_at{ c, file = x.file, start = x.at } ifnull { continue }
                 let mut had = false
@@ -5045,9 +5057,9 @@ namespace check {
             let mut fixes = slice::empty(diag::Fix){}
             if names.len > 0 {
                 let edits = try! alloc::make(diag::Edit, Heap){ realloc = arena::alloc, heap = c.heap, count = 1 }
-                edits[0] = std_use_edit{ c, file = m.file, names = list::items{ list = names } }
+                edits[0] = use_edit{ c, file = m.file, base = m.base, names = list::items{ list = names } }
                 let mut what = message{ c }
-                try! utf8::push{ b = &what, s = utf8::from_literal{ "give the file a `use` of what it names of std's: " } }
+                try! utf8::push_fmt{ b = &what, text = @fmt("give the file a `use` of what it names of {}'s: ", m.base) }
                 for n at k in sorted_names{ c, xs = list::items{ list = names } } {
                     if k > 0 { try! utf8::push{ b = &what, s = utf8::from_literal{ ", " } } }
                     try! utf8::push_bytes{ b = &what, bytes = n }
@@ -5061,9 +5073,9 @@ namespace check {
                 let name = c.files[d.span.file].text[d.span.start..d.span.end]
                 let mut b = message{ c }
                 if declares_path{ c, into, name } {
-                    try! utf8::push_fmt{ &b, text = @fmt("{}: std's is `std::{}`, which this file names in full: a namespace it declares into has a `{}` of its own", d.msg.bytes, name, name) }
+                    try! utf8::push_fmt{ &b, text = @fmt("{}: {}'s is `{}::{}`, which this file names in full: a namespace it declares into has a `{}` of its own", d.msg.bytes, m.base, m.base, name, name) }
                 } else {
-                    try! utf8::push_fmt{ &b, text = @fmt("{}: std's is `std::{}`, which `use std::{}` names `{}` in this file", d.msg.bytes, name, name, name) }
+                    try! utf8::push_fmt{ &b, text = @fmt("{}: {}'s is `{}::{}`, which `use {}::{}` names `{}` in this file", d.msg.bytes, m.base, m.base, name, m.base, name, name) }
                     let mut all = list::new(diag::Fix){ realloc = arena::alloc, heap = c.heap }
                     for f in d.fixes { try! list::push{ list = &all, item = f } }
                     for f in fixes { try! list::push{ list = &all, item = f } }
@@ -5112,11 +5124,12 @@ namespace check {
         return list::items{ list = out }
     }
 
-    // The edit that gives file a `use` of names, std's top-level names: an entry of each added
-    // to its `use std::{...}` group, or to its first `use std::NAME`, which becomes a group; or
-    // else a line `use std::{A, b}` (`use std::A` for one), before its first `use`, or before
-    // its first declaration and the comment lines just above it.
-    fn std_use_edit { c: Checker, file: u32, names: [][]u8 } -> diag::Edit {
+    // The edit that gives file a `use` of names, names in top-level namespace base (`std`, or
+    // `build` for `Build`): an entry of each added to its `use std::{...}` group, or to its
+    // first `use std::NAME`, which becomes a group; or else a line `use std::{A, b}` (`use
+    // std::A` for one), before its first `use`, or before its first declaration and the
+    // comment lines just above it.
+    fn use_edit { c: Checker, file: u32, base: []u8, names: [][]u8 } -> diag::Edit {
         let text = c.files[file].text
         let ns = sorted_names{ c, xs = names }
         let mut list_text = message{ c }
@@ -5128,8 +5141,8 @@ namespace check {
         let decls = c.files[file].tree.decls
         // A group under `std`: its entries gain the names.
         for x in decls {
-            let using{ base, entries, group } = x.k else { continue }
-            if group == null or base.len != 1 or not slice::eq_bytes{ a = base[0].text, b = "std" } or entries.len == 0 { continue }
+            let using{ base = at_base, entries, group } = x.k else { continue }
+            if group == null or at_base.len != 1 or not slice::eq_bytes{ a = at_base[0].text, b = base } or entries.len == 0 { continue }
             let at = entries[entries.len - 1].span.end
             let mut b = message{ c }
             try! utf8::push_fmt{ &b, text = @fmt(", {}", joined_names) }
@@ -5140,13 +5153,13 @@ namespace check {
             let using{ entries, group } = x.k else { continue }
             if group != null or entries.len != 1 { continue }
             let e = entries[0]
-            if e.path.len != 2 or not slice::eq_bytes{ a = e.path[0].text, b = "std" } { continue }
+            if e.path.len != 2 or not slice::eq_bytes{ a = e.path[0].text, b = base } { continue }
             let mut b = message{ c }
-            try! utf8::push_fmt{ &b, text = @fmt("std::{{{}, {}}}", text[e.path[1].span.start..e.span.end], joined_names) }
+            try! utf8::push_fmt{ &b, text = @fmt("{}::{{{}, {}}}", base, text[e.path[1].span.start..e.span.end], joined_names) }
             return diag::Edit{ span = e.span, text = utf8::view{ b }.bytes }
         }
         let mut line = message{ c }
-        if ns.len == 1 { try! utf8::push_fmt{ b = &line, text = @fmt("use std::{}\n", joined_names) } } else { try! utf8::push_fmt{ b = &line, text = @fmt("use std::{{{}}}\n", joined_names) } }
+        if ns.len == 1 { try! utf8::push_fmt{ b = &line, text = @fmt("use {}::{}\n", base, joined_names) } } else { try! utf8::push_fmt{ b = &line, text = @fmt("use {}::{{{}}}\n", base, joined_names) } }
         // Before the first `use`.
         for x in decls {
             if x.k is using {
@@ -15279,7 +15292,7 @@ namespace check {
             if call.used.len > 0 {
                 let names = try! alloc::make([]u8, Heap){ realloc = arena::alloc, heap = c.heap, count = 1 }
                 names[0] = call.used
-                try! list::push{ list = &edits, item = std_use_edit{ c, file = e.span.file, names } }
+                try! list::push{ list = &edits, item = use_edit{ c, file = e.span.file, base = "std", names } }
             }
             fix_edits{ &c, edits = list::items{ list = edits }, safe = ds.len == 1, msg = utf8::view{ b = m } }
             try! utf8::push{ b = &say, s = if k == 0 { utf8::from_literal{ "" } } else if k + 1 == ds.len { utf8::from_literal{ " or " } } else { utf8::from_literal{ ", " } } }
@@ -18766,7 +18779,7 @@ namespace check {
         if call.used.len > 0 {
             let names = try! alloc::make([]u8, Heap){ realloc = arena::alloc, heap = c.heap, count = 1 }
             names[0] = call.used
-            try! list::push{ list = &edits, item = std_use_edit{ c, file = e.span.file, names } }
+            try! list::push{ list = &edits, item = use_edit{ c, file = e.span.file, base = "std", names } }
         }
         let mut m = message{ c }
         try! utf8::push_fmt{ b = &m, text = @fmt("write `{}{{ {}, {} = @fmt(...) }}`", call.text, utf8::view{ b = arg }.bytes, text_field) }

@@ -1,4 +1,4 @@
-// std remembers each executable's directories in a buffer of its own: a build that gives
+// build remembers each executable's directories in a buffer of its own: a build that gives
 // more can't call declarations, and one that doesn't call it is fine.
 // `ctxc graph` runs the build program without building the executables, whose files needn't
 // compile. ctxc's own directory for it is removed before and after: the runner clears those of
@@ -8,6 +8,6 @@
 //# exit: 1
 //# stderr:
 //| build: panic: build: too many directories for build::declarations to remember
-//|   at std::build::declarations(std::arena::Arena) ({home}/std/build/declarations.ctx:{n}:{n})
-//|   at build (build.ctx:13:48)
+//|   at build::declarations(std::arena::Arena) ({home}/ctxc/build/declarations.ctx:{n}:{n})
+//|   at build (build.ctx:14:48)
 //# remove {work:.}

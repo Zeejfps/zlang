@@ -7,7 +7,7 @@
 //   let mods = modules::find{ &io, &fs, &heap, &diags, files, own, places, os } ifnull { return 1 }
 //   let mut c = check::new{ files, modules = mods, std_files = own, &heap, &diags }
 
-use std::{Fs, Io, arena, build, list, map, slice, utf8}
+use std::{Fs, Io, Os, arena, list, map, slice, utf8}
 
 namespace modules {
     type Heap = arena::Arena
@@ -18,7 +18,7 @@ namespace modules {
     // root (spec §19, rule 13); places may be empty. A program of one file is in no module
     // (rule 12). What is wrong with them, as a module whose api.ctx isn't among the files, is
     // reported to diags. Null after saying why a path can't be resolved.
-    fn find { mut io: Io, mut fs: Fs, mut heap: Heap, mut diags: diag::Diags, files: []mut check::File, own: usize, places: [][]u8, os: build::Os } -> ?[]check::Module {
+    fn find { mut io: Io, mut fs: Fs, mut heap: Heap, mut diags: diag::Diags, files: []mut check::File, own: usize, places: [][]u8, os: Os } -> ?[]check::Module {
         if files.len <= own + 1 { return slice::empty(check::Module){} }
         let mut mods = list::new(check::Module){ realloc = arena::alloc, &heap }
         let mut index = map::new([]u8, u32){ realloc = arena::alloc, &heap, hash = map::hash_bytes, eq = slice::eq_bytes }
@@ -94,7 +94,7 @@ namespace modules {
     // The modules module m's api.ctx exposes (`expose "path"`, Re-exports, rule 2): each a
     // module whose folder is path, from m's, and whose parent module is m. One that isn't is
     // reported, and left out.
-    fn exposed { mut fs: Fs, mut heap: Heap, mut diags: diag::Diags, files: []check::File, mods: []check::Module, m: u32, index: map::Map([]u8, u32, Heap), os: build::Os } -> []check::Exposed {
+    fn exposed { mut fs: Fs, mut heap: Heap, mut diags: diag::Diags, files: []check::File, mods: []check::Module, m: u32, index: map::Map([]u8, u32, Heap), os: Os } -> []check::Exposed {
         let mut out = list::new(check::Exposed){ realloc = arena::alloc, &heap }
         let api = mods[m].api
         for x in files[api].tree.decls {

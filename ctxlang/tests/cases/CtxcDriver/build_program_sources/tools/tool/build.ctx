@@ -1,5 +1,6 @@
 
-use std::{Build, build, io}
+use std::io
+use build::Build
 
 #build::sources{ dir = "../../lib/a" }
 #build::sources{ dir = "../../lib/a/deeper" }

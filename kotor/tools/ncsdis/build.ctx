@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // The build program for ncsdis: `kotor/tools/ctxc run kotor/tools/ncsdis -- FILE.ncs|RESREF`.
 fn build { mut b: Build } {

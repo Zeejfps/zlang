@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // dlgsweep: walks every node of the install's conversations and runs their scripts, with lib/engine
 // and lib/dialog/core only (no scene, no sound): `kotor/tools/ctxc run kotor/tools/dlgsweep -- --module

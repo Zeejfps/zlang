@@ -183,13 +183,14 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args } -> 
         return 3
     }
     // What a case's result depends on besides its own files: ctxc (its name is a hash of its
-    // source), std with every layer, the runtime and how it is compiled, the C compiler, and
-    // this runner.
+    // source), std with every layer, a build program's build files (ctxc/build), the runtime
+    // and how it is compiled, the C compiler, and this runner.
     let mut h = sha256::new{}
     sha256::add_field{ s = &h, bytes = s.ctxc }
     sha256::add_field{ s = &h, bytes = s.rt }
     for w in cc { sha256::add_field{ s = &h, bytes = w } }
     tool::add_tree{ &fs, &heap, &h, dir = join{ &heap, a = home, b = "std" }, name = "std" }
+    tool::add_tree{ &fs, &heap, &h, dir = join{ &heap, a = home, b = "ctxc/build" }, name = "ctxc/build" }
     _ = tool::add_file{ &fs, &heap, &h, path = proc::exe_path{ &proc }, name = "suite" }
     s.key = tool::hex_of{ &heap, h }
     let session = join{ &heap, a = run, b = "session.txt" }

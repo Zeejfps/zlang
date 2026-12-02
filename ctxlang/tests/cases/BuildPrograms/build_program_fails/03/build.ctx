@@ -1,4 +1,5 @@
-use std::{Build, io, utf8}
+use std::{io, utf8}
+use build::Build
 
 error no_assets{ dir: []u8, tried: u32 }
 fn build { mut b: Build } -> ! {

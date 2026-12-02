@@ -222,7 +222,7 @@
 // Two files of one name, and on Windows, whose names ignore case, two executables whose
 // names differ only in case.
 //# write build.ctx:
-//| use std::{Build, build}
+//| use build::Build
 //|
 //| fn build { mut b: Build } {
 //|     let exe = build::exe{ &b, name = "t", root = "src" }
@@ -239,7 +239,7 @@
 //| build.ctx: gives executable t two files named x.ctx
 
 //# write build.ctx:
-//| use std::{Build, build}
+//| use build::Build
 //|
 //| fn build { mut b: Build } {
 //|     _ = build::exe{ &b, name = "t", root = "src" }

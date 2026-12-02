@@ -4,5 +4,5 @@
 //# exit: 1
 //# stderr:
 //| {dir}/other.ctx:1:16: error: unknown type or namespace `syntax`
-//| {dir}/main.ctx:3:40: error: no type or namespace `Decl` in `build`
+//| {dir}/main.ctx:3:33: error: unknown type or namespace `build`
 //| {dir}/other.ctx:1:38: error: unknown type or namespace `parser`

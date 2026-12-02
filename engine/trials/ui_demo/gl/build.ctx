@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // ui_demo's test scene (../scene) on ui/'s OpenGL backend, headless: the reference picture the
 // engine renderer's UI pass is compared with (engine/slice/tests/ui/backend.sh). main.ctx says how

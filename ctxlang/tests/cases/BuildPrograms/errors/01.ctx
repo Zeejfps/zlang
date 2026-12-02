@@ -1,10 +1,10 @@
-use std::{Build, build}
+use build::Build
 
 fn build { mut b: Build } { build::link{ &b, exe = build::Exe{ id = 3 }, lib = "m" } }
 
 //# panic: program: panic: build: no executable 3
 //# path:
 //|   at std::rt::fail_with (std/rt.ctx:48:17)
-//|   at std::build::check (std/build.ctx:356:30)
-//|   at std::build::link (std/build.ctx:202:18)
+//|   at build::check (ctxc/build/describe.ctx:359:26)
+//|   at build::link (ctxc/build/describe.ctx:204:14)
 //|   at build (01.ctx:3:40)

@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // Stage 2's tests: the staged level, its atlas and batching, and the dump of a Staged. How to run them: ui/AGENTS.md.
 fn build { mut b: Build } {

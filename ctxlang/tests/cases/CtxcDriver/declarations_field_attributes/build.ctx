@@ -1,4 +1,5 @@
-use std::{Build, Fs, Io, Mem, arena, build, mem, io}
+use std::{Fs, Io, Mem, arena, mem, io}
+use build::Build
 
 fn build { mut b: Build, mut io: Io, mut fs: Fs, mut mem: Mem } {
     let pages = mem::reserve{ &mem, size = 1073741824 } ifnull { return }

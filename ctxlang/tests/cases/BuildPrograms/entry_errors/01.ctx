@@ -1,3 +1,5 @@
-use std::Build
+// A program with a `main` isn't a build program, so it has no `Build`: only a build
+// program's `fn build` receives one, from ctxc's build/ (spec §19, rule 16).
+use build::Build  //~ error at 5: `use build::Build`: nothing at the top level is named `build`; a `use`'s path starts at the top level, as `std::io` does
 
-fn main { mut b: Build } {}  //~ error at 1: `main` cannot take a Build: only a build program's `fn build` receives one
+fn main { mut b: Build } {}  //~ error at 18: unknown type or namespace `Build`

@@ -1,0 +1,859 @@
+// build: declarations. A build program reads its executables' declarations (spec §19).
+//
+// This directory is for build programs alone: ctxc adds its files to a program whose entry is
+// `fn build` (ctxc/main.ctx, `builds`), and to no other, with ctxc's lexer and parser
+// (ctxc/source.ctx, diag.ctx, lexer.ctx, syntax.ctx, parser.ctx), all as files of the build
+// program, at its top level (spec §19, rule 16). Its code finds ctxc's `syntax` and `parser` by
+// lookup going outward from `build` to the top level (spec §10, Name lookup, rule 3).
+//
+//   fn build { mut b: Build, mut fs: Fs, mut mem: Mem } {
+//       let exe = build::exe{ &b, name = "game", root = "src" }
+//       let pages = mem::reserve{ &mem, size = 1073741824 } ifnull { @panic("out of memory") }
+//       let mut heap = arena::new{ buf = pages }
+//       let found = try! build::declarations{ &b, &fs, &mem, &heap, realloc = arena::alloc, exe }
+//       // found.decls[..found.own]: each struct, union, enum, fn, ... of src's files, with its
+//       // attributes and fields as written; found.decls[found.own..]: std's; found.diags: their
+//       // syntax errors; found.units: each file's `use`s and namespaces
+//   }
+//
+// What it gives is declarations as the parser sees them, not as the checker does: nothing is
+// resolved, so a type may name what the build program has yet to generate. Its data is its own,
+// not ctxc's syntax trees, so a generator doesn't depend on ctxc's insides.
+//
+// std's declarations are those of the std exe is compiled with, for its platform: the driver
+// names its files in a file, one path a line,
+// whose path is CTX_BUILD_STD, escaped as CTX_BUILD_DIR is (ctxc/drive.ctx, `build_program`).
+// They are parsed at the first call, and kept for the rest of the run. A build program run by
+// hand (`ctxc run build.ctx`, spec §19, rule 16) has no CTX_BUILD_STD: it sees no std, and
+// `own` is decls.len.
+
+use std::{Fs, Mem, Os, alloc, arena, ascii, c, fs, list, mem, os, rt, slice, utf8}
+
+namespace build {
+    // What `declarations` finds: each declaration of exe's files, in the order of the files
+    // and within each, those in namespaces where they are, then std's, the same way:
+    // decls[..own] are exe's, which a generator goes through, and decls[own..] std's, there
+    // to look up what a name of exe's names. Then the files' syntax errors; exe's files;
+    // each file read, as a Unit, exe's (units[..files.len], in files' order) then std's; and
+    // every namespace any of them declares, by its path, each once (a namespace spans files:
+    // spec §10, rule 4), in the order they come.
+    struct Declarations { decls: []Decl, own: usize, diags: []Diagnostic, files: [][]u8, units: []Unit, namespaces: [][]u8 }
+
+    // What a Decl is declared with: `struct`, `union`, `extern union`, `enum`, `fn`, `extern fn`,
+    // `const`, `type`, `capability` or `error` (spec §1), or `type Name` without `= T`, an
+    // opaque type, which only a module's api.ctx declares (spec §10, Modules).
+    enum Kind: u8 { structure, tagged_union, extern_union, enumeration, function, extern_function, constant, alias, capability_type, error, opaque_type }
+
+    // A declaration, as written. A type is spelled one way (`*mut T`, `fn{ a: T } -> R`), and a
+    // value is its tokens as written, with one space between two that anything came between,
+    // so a string literal keeps its text. Positions count from 1, as errors' do.
+    struct Decl {
+        kind: Kind,
+        name: []u8,
+        path: []u8,                 // the namespaces around it, as `game::world`; empty at the top
+        generics: [][]u8,           // its generic parameters' names
+        attrs: []Attr,
+        fields: []Field,            // a struct's, an extern union's, a capability's or an error's,
+                                    // or a fn's context
+        variants: []Variant,        // a union's or an enum's
+        ty: []u8,                   // a const's type, what a `type` names, or an enum's base type
+        value: []u8,                // a const's value
+        result: []u8,               // a fn's `-> R`; empty without one
+        file: []u8,                 // its file, by its path from the working directory; std's
+                                    // by the path the driver compiles it from
+        source: []u8,               // its file, by its path as build.ctx names it: the directory
+                                    // as `exe` or `add_sources` was given it, then the file's
+                                    // path below it (`../data/record.ctx`), the same from any
+                                    // working directory; std's, `std/` and its path below
+                                    // std's directory (`std/utf8.ctx`, `std/os/windows/fs.ctx`)
+        line: u32,                  // where its keyword is
+        col: u32,
+        // In a module's api.ctx (spec §10, Modules): the contract, which a fn or an opaque type
+        // of the module's other files may define, so its name may be another Decl's too.
+        api: bool,
+    }
+
+    // A field, with its attributes (spec §18). Only a fn's context has `mut` ones, and only a
+    // struct's has a default (spec §7), its `= e` as written in `value`; empty without one.
+    // `line` and `col` are where its name is, in its Decl's file.
+    struct Field { name: []u8, ty: []u8, mutable: bool, attrs: []Attr, value: []u8, line: u32, col: u32 }
+
+    // A union's variant, with `payload` if it has braces (`v{}` too), or an enum's, with `value`
+    // its `= e` if it has one; `line` and `col` where its name is.
+    struct Variant { name: []u8, fields: []Field, payload: bool, value: []u8, line: u32, col: u32 }
+
+    // `#name` or `#name{ field = value, ... }`, name being the path as written, `ecs::system`.
+    // Attributes aren't folded here, as the checker folds them (spec §18): a value is its text.
+    // `line` and `col` are where its `#` is.
+    struct Attr { name: []u8, fields: []AttrField, line: u32, col: u32 }
+
+    // A field of an attribute: its value as written, and as a literal if it is one; `line` and
+    // `col` where its name is.
+    struct AttrField { name: []u8, value: []u8, literal: Literal, line: u32, col: u32 }
+
+    // A string literal's bytes, an integer's or a character's value, or a bool's. `other` is
+    // any other expression, such as a const's name.
+    union Literal { other, string{ bytes: []u8 }, integer{ negative: bool, value: u64 }, boolean{ value: bool } }
+
+    // A syntax error in one of the files: `declarations` still gives what parsed around it.
+    struct Diagnostic { file: []u8, line: u32, col: u32, message: []u8 }
+
+    // A file `declarations` read, by `file` and `source` as its Decls name it, with what a
+    // name in it is looked up through besides its namespaces' declarations (spec §10, Name
+    // lookup, rule 3): its `use`s, in order, and the namespaces it declares, by their paths
+    // (`game`, `game::world`), each once, in the order they open, nested ones too. One that
+    // didn't parse is left out.
+    struct Unit { file: []u8, source: []u8, uses: []Use, namespaces: [][]u8 }
+
+    // A `use` (spec §10, `use`): a group's `base`, the path before `::{`, with each of its
+    // entries, or, for one that isn't a group, an empty base and the one entry. `line` and
+    // `col` are where `use` is.
+    struct Use { base: []u8, entries: []UseEntry, line: u32, col: u32 }
+
+    // An entry of a `use`: its path below the base as written (`io::Stream`), its `full`
+    // path from the top level, which is what it names (`std::io::Stream`), and the name `as`
+    // gives it, empty without one: the name it gives its file is `alias`, or else the last
+    // name of `path`. `line` and `col` are where its path is.
+    struct UseEntry { path: []u8, full: []u8, alias: []u8, line: u32, col: u32 }
+
+    // The declarations of exe's files as they are now: those of its root and of the directories
+    // `add_sources` gave it before this call, found as the driver finds them (spec §19, rule 5),
+    // but never its generated files; then std's, those of the files CTX_BUILD_STD lists. The
+    // result is in memory from `realloc`, and holds the files' text, but for std's part, which
+    // is parsed at the first call into memory of its own, from mem::reserve, and is the same
+    // at every call after. Parsing takes memory of its own too, which it keeps for the next
+    // call: how much the parser needs varies too much with the code to take it from realloc.
+    // Fails with fs's errors for a directory or file it can't read, or alloc::out_of_memory.
+    fn declarations(S) { mut b: Build, mut fs: Fs, mut mem: Mem, mut heap: S, realloc: alloc::Fn(S), exe: Exe } -> !Declarations {
+        check{ &b, exe }
+        if b.known.full { rt::fail{ msg = "build: too many directories for build::declarations to remember" } }
+        let mut w = reflect::start{ realloc, heap = &heap }
+        // Paths are relative to build.ctx's directory, which the driver names; or else the
+        // working directory, where it is when a person runs the build program. The driver
+        // writes it as ASCII (ctxc/drive.ctx, `escaped`), since C's getenv gives the ANSI code
+        // page's bytes on Windows, and std's UTF-8 environment needs a Proc.
+        let mut dir = "."
+        let set = getenv{ &b, name = "CTX_BUILD_DIR" }
+        if set is some{ value } and c::len{ s = value } > 0 { dir = try reflect::unescaped{ &w, s = c::bytes{ s = value } } }
+        // The root, which is the first line of exe's, then each directory.
+        let known = b.known.bytes[..b.known.len]
+        let mut root = true
+        let mut i: usize = 0
+        while i < known.len {
+            let mut tab = i
+            while known[tab] != '\t' { tab = tab + 1 }
+            let mut end = tab
+            while known[end] != '\n' { end = end + 1 }
+            if utf8::parse_u64{ s = utf8::String{ bytes = known[i..tab] } } == @as(u64, exe.id) {
+                let rel = known[tab + 1..end]
+                try reflect::add_files{ &fs, &w, dir = try reflect::place{ &w, dir, rel }, rel = try reflect::normalize{ &w, path = rel }, deep = not root }
+                root = false
+            }
+            i = end + 1
+        }
+        let paths = list::items{ list = w.paths }
+        let texts = try reflect::read_texts{ &fs, &w, paths }
+
+        // std's files, at the first call that has them: their list, and their text, in
+        // memory of their own, which a call that failed starts over in.
+        let mut kept = b.std.found
+        let pages = &b.std.heap
+        let mut sw = reflect::start{ realloc = arena::alloc, heap = pages }
+        let mut std_texts: [][]u8 = slice::empty([]u8){}
+        let listed = getenv{ &b, name = "CTX_BUILD_STD" }
+        if kept == null and listed is some{ value } and c::len{ s = value } > 0 {
+            // std's declarations, with the text they point into, are a few MiB; memory from
+            // mem::reserve costs address space until the arena reaches it.
+            if b.std.heap.buf.len == 0 {
+                b.std.heap = arena::new{ buf = mem::reserve{ &mem, size = 1073741824 } ifnull { return alloc::out_of_memory } }
+            }
+            arena::reset{ heap = pages }
+            let list_file = try reflect::unescaped{ w = &sw, s = c::bytes{ s = value } }
+            try reflect::add_std{ &fs, w = &sw, text = try fs::read_all{ &fs, heap = pages, realloc = arena::alloc, path = list_file } }
+            std_texts = try reflect::read_texts{ &fs, w = &sw, paths = list::items{ list = sw.paths } }
+        }
+
+        // The parser panics if its arena runs out, and takes from 20 bytes a byte of source to
+        // over 600, for code of nothing but `x;`. Memory from mem::reserve costs address space
+        // until the arena reaches it, so it can be ample, as ctxc's own is (ctxc/main.ctx).
+        let need = 67108864 + reflect::largest{ texts, more = std_texts } * 1024
+        if b.scratch.len < need { b.scratch = mem::reserve{ &mem, size = need } ifnull { return alloc::out_of_memory } }
+        try reflect::parse_all{ &w, texts, scratch = b.scratch }
+        if std_texts.len > 0 {
+            try reflect::parse_all{ w = &sw, texts = std_texts, scratch = b.scratch }
+            let found = try alloc::new(reflect::Std, arena::Arena){
+                realloc = arena::alloc, heap = pages,
+                value = reflect::Std{ decls = list::items{ list = sw.decls }, diags = list::items{ list = sw.diags }, units = list::items{ list = sw.units }, namespaces = list::items{ list = sw.namespaces } },
+            }
+            b.std.found = found
+            kept = b.std.found
+        }
+
+        let own = list::items{ list = w.decls }
+        let p = kept ifnull {
+            return Declarations{ decls = own, own = own.len, diags = list::items{ list = w.diags }, files = paths, units = list::items{ list = w.units }, namespaces = list::items{ list = w.namespaces } }
+        }
+        let got = p.*
+        for n in got.namespaces { try reflect::add_once{ &w, list = &w.namespaces, s = n } }
+        return Declarations{
+            decls = try reflect::joined(Decl, S){ &w, a = own, b = got.decls }, own = own.len,
+            diags = try reflect::joined(Diagnostic, S){ &w, a = list::items{ list = w.diags }, b = got.diags }, files = paths,
+            units = try reflect::joined(Unit, S){ &w, a = list::items{ list = w.units }, b = got.units }, namespaces = list::items{ list = w.namespaces },
+        }
+    }
+
+    namespace reflect {
+        // What `declarations` gathers, in memory from realloc: the files, by their paths and by
+        // keys the same for every path to a file, as the driver keeps them (ctxc/drive.ctx,
+        // `Found`); the declarations and errors of the files, a Unit for each, and the
+        // namespaces they declare; and of the file whose text, line starts and tokens it is
+        // reading, its `use`s and namespaces so far. Each file's source path (Decl.source) is
+        // beside its path.
+        struct Walk(S) {
+            realloc: alloc::Fn(S), heap: *mut S,
+            text: []u8, lines: []u32, toks: []tok::Token, file: []u8, source: []u8,
+            paths: list::List([]u8, S), sources: list::List([]u8, S), keys: list::List([]u8, S),
+            decls: list::List(Decl, S), diags: list::List(Diagnostic, S),
+            units: list::List(Unit, S), uses: list::List(Use, S), spaces: list::List([]u8, S),
+            namespaces: list::List([]u8, S),
+        }
+
+        // A Walk that has read nothing yet, in memory from realloc.
+        fn start(S) { realloc: alloc::Fn(S), heap: *mut S } -> Walk(S) {
+            return Walk{
+                realloc, heap, text = "", lines = slice::empty(u32){}, toks = slice::empty(tok::Token){}, file = "", source = "",
+                paths = list::new([]u8){ realloc, heap }, sources = list::new([]u8){ realloc, heap }, keys = list::new([]u8){ realloc, heap },
+                decls = list::new(Decl){ realloc, heap }, diags = list::new(Diagnostic){ realloc, heap },
+                units = list::new(Unit){ realloc, heap }, uses = list::new(Use){ realloc, heap }, spaces = list::new([]u8){ realloc, heap },
+                namespaces = list::new([]u8){ realloc, heap },
+            }
+        }
+
+        // std's part of what `declarations` finds, as it keeps it for the run (build::Kept).
+        struct Std { decls: []Decl, diags: []Diagnostic, units: []Unit, namespaces: [][]u8 }
+
+        // ---- std's files, as the driver lists them in CTX_BUILD_STD's file
+
+        // Adds the files text lists, one path a line. Each one's source path is `std/` and its
+        // path below std's directory, which holds the first, as it does each of std's
+        // top-level files (ctxc/drive.ctx, `std_files`).
+        fn add_std(S) { mut fs: Fs, mut w: Walk(S), text: []u8 } -> ! {
+            let mut top = ""
+            let mut i: usize = 0
+            while i < text.len {
+                let mut end = i
+                while end < text.len and text[end] != '\n' { end = end + 1 }
+                let mut path = text[i..end]
+                if path.len > 0 and path[path.len - 1] == '\r' { path = path[..path.len - 1] }
+                i = end + 1
+                if path.len == 0 { continue }
+                if top.len == 0 { top = parent{ path } }
+                let mut source = path
+                if path.len > top.len + 1 and slice::eq_bytes{ a = path[..top.len], b = top } and separator{ c = path[top.len] } {
+                    source = try join{ &w, a = "std", b = path[top.len + 1..] }
+                }
+                try list::push{ list = &w.paths, item = path }
+                try list::push{ list = &w.sources, item = source }
+            }
+        }
+
+        // path up to its last separator.
+        fn parent { path: []u8 } -> []u8 {
+            let mut k = path.len
+            while k > 0 {
+                k = k - 1
+                if separator{ c = path[k] } { return path[..k] }
+            }
+            return path[..0]
+        }
+
+        // ---- parsing
+
+        // The text of each file at paths.
+        fn read_texts(S) { mut fs: Fs, mut w: Walk(S), paths: [][]u8 } -> ![][]u8 {
+            let texts = try alloc::make([]u8, S){ realloc = w.realloc, heap = w.heap, count = paths.len }
+            let mut i: usize = 0
+            while i < paths.len {
+                texts[i] = try fs::read_all{ &fs, heap = w.heap, realloc = w.realloc, path = paths[i] }
+                i = i + 1
+            }
+            return texts
+        }
+
+        // The length of the longest text.
+        fn largest { texts: [][]u8, more: [][]u8 } -> usize {
+            let mut n: usize = 0
+            for t in texts { if t.len > n { n = t.len } }
+            for t in more { if t.len > n { n = t.len } }
+            return n
+        }
+
+        // Adds the declarations, the syntax errors and a Unit of each of w's files, whose text
+        // is texts', parsing in scratch, which it reuses for each.
+        fn parse_all(S) { mut w: Walk(S), texts: [][]u8, scratch: alloc::Bytes } -> ! {
+            let paths = list::items{ list = w.paths }
+            let mut heap = arena::new{ buf = scratch }
+            let mut i: usize = 0
+            while i < paths.len {
+                arena::reset{ &heap }
+                let text = texts[i]
+                let mut diags = diag::new{ &heap }
+                let lexed = lexer::lex{ text, file = 0, &heap, &diags }
+                let tree = parser::parse{ text, file = 0, tokens = lexed.tokens, api = parser::is_api{ path = paths[i] }, &heap, &diags }
+                w.text = text
+                w.lines = source::line_starts{ text, &heap }
+                w.toks = lexed.tokens
+                w.file = paths[i]
+                w.source = list::items{ list = w.sources }[i]
+                w.uses = list::new(Use){ realloc = w.realloc, heap = w.heap }
+                w.spaces = list::new([]u8){ realloc = w.realloc, heap = w.heap }
+                try walk{ &w, xs = tree.decls, path = "" }
+                try list::push{ list = &w.units, item = Unit{ file = w.file, source = w.source, uses = list::items{ list = w.uses }, namespaces = list::items{ list = w.spaces } } }
+                let ds = diag::items{ diags }
+                let mut k: usize = 0
+                while k < ds.len {
+                    let p = source::position{ text, lines = w.lines, offset = ds[k].span.start }
+                    let message = try copy{ &w, s = ds[k].msg.bytes }
+                    try list::push{ list = &w.diags, item = Diagnostic{ file = w.file, line = p.line, col = p.col, message } }
+                    k = k + 1
+                }
+                i = i + 1
+            }
+        }
+
+        // a's items, then b's, in memory from w's realloc.
+        fn joined(T, S) { mut w: Walk(S), a: []T, b: []T } -> ![]T {
+            let out = try alloc::make(T, S){ realloc = w.realloc, heap = w.heap, count = a.len + b.len }
+            slice::copy(T){ dst = out[..a.len], src = a }
+            slice::copy(T){ dst = out[a.len..], src = b }
+            return out
+        }
+
+        // Adds s to list unless it holds it.
+        fn add_once(S) { mut w: Walk(S), mut list: list::List([]u8, S), s: []u8 } -> ! {
+            for x in list::items{ list } { if slice::eq_bytes{ a = x, b = s } { return } }
+            try list::push{ list = &list, item = s }
+        }
+
+        // ---- the files, as the driver finds them (ctxc/drive.ctx, `target_files`)
+
+        // Adds the .ctx files in dir, but none named build.ctx, and if deep those in its
+        // subdirectories, at any depth; each file once. A file's path is dir and its name, as
+        // the driver's (`add_tree`) is, so it names the file as the driver's errors do: only a
+        // directory's path is normalized, by `place`. rel is dir as build.ctx names it, which a
+        // file's source path starts with.
+        fn add_files(S) { mut fs: Fs, mut w: Walk(S), dir: []u8, rel: []u8, deep: bool } -> ! {
+            let full = try fs::make_absolute{ &fs, w.heap, w.realloc, path = dir }
+            try add_tree{ &fs, &w, dir, rel, key = try fold{ &w, s = try normalize{ &w, path = full } }, deep }
+        }
+
+        fn add_tree(S) { mut fs: Fs, mut w: Walk(S), dir: []u8, rel: []u8, key: []u8, deep: bool } -> ! {
+            let names = try fs::list{ &fs, w.heap, w.realloc, path = dir }
+            let mut below = list::new([]u8){ w.realloc, w.heap }
+            let mut i: usize = 0
+            while i < names.len {
+                let n = names[i]
+                let p = try join{ &w, a = dir, b = n }
+                if ends_with{ s = n, suffix = ".ctx" } {
+                    if not slice::eq_bytes{ a = n, b = "build.ctx" } {
+                        try add_found{ &w, path = p, source = try below{ &w, a = rel, b = n }, key = try join{ &w, a = key, b = try fold{ &w, s = n } } }
+                    }
+                } else if deep and is_dir{ &fs, path = p } {
+                    try list::push{ list = &below, item = n }
+                }
+                i = i + 1
+            }
+            let subs = list::items{ list = below }
+            i = 0
+            while i < subs.len {
+                try add_tree{ &fs, &w, dir = try join{ &w, a = dir, b = subs[i] }, rel = try below{ &w, a = rel, b = subs[i] }, key = try join{ &w, a = key, b = try fold{ &w, s = subs[i] } }, deep }
+                i = i + 1
+            }
+        }
+
+        fn add_found(S) { mut w: Walk(S), path: []u8, source: []u8, key: []u8 } -> ! {
+            let keys = list::items{ list = w.keys }
+            let mut i: usize = 0
+            while i < keys.len {
+                if slice::eq_bytes{ a = keys[i], b = key } { return }
+                i = i + 1
+            }
+            try list::push{ list = &w.paths, item = path }
+            try list::push{ list = &w.sources, item = source }
+            try list::push{ list = &w.keys, item = key }
+        }
+
+        fn is_dir { mut fs: Fs, path: []u8 } -> bool {
+            match fs::size{ &fs, path } {
+                ok => { return false }
+                fs::is_directory => { return true }
+                else => { return false }
+            }
+        }
+
+        // Where rel, relative to directory dir unless it is absolute, is (`place` in the driver).
+        fn place(S) { mut w: Walk(S), dir: []u8, rel: []u8 } -> ![]u8 {
+            if fs::is_absolute{ path = rel } { return try normalize{ &w, path = rel } }
+            return try normalize{ &w, path = try join{ &w, a = dir, b = rel } }
+        }
+
+        // path as a person would write it, as the driver's `normalize` does: components joined
+        // by `/`, none empty or `.`, each `..` taking away the one before it where there is
+        // one, and a root kept.
+        fn normalize(S) { mut w: Walk(S), path: []u8 } -> ![]u8 {
+            let mut out = list::new(u8){ realloc = w.realloc, heap = w.heap }
+            let mut i: usize = 0
+            if path.len >= 2 and path[1] == ':' and ascii::is_alpha{ c = path[0] } {
+                try list::push{ list = &out, item = path[0] }
+                try list::push{ list = &out, item = ':' }
+                i = 2
+            }
+            let rooted = i < path.len and separator{ c = path[i] }
+            if rooted {
+                try list::push{ list = &out, item = '/' }
+                if i == 0 and path.len >= 2 and separator{ c = path[1] } { try list::push{ list = &out, item = '/' } }
+            }
+            let mut parts = list::new([]u8){ w.realloc, w.heap }
+            let mut ups: usize = 0          // leading `..`s, which no later one takes away
+            while i < path.len {
+                if separator{ c = path[i] } {
+                    i = i + 1
+                    continue
+                }
+                let start = i
+                while i < path.len and not separator{ c = path[i] } { i = i + 1 }
+                let part = path[start..i]
+                if slice::eq_bytes{ a = part, b = "." } { continue }
+                if slice::eq_bytes{ a = part, b = ".." } {
+                    if parts.len > ups {
+                        _ = list::pop{ list = &parts }
+                        continue
+                    }
+                    if rooted { continue }
+                    ups = ups + 1
+                }
+                try list::push{ list = &parts, item = part }
+            }
+            let xs = list::items{ list = parts }
+            let mut k: usize = 0
+            while k < xs.len {
+                if k > 0 { try list::push{ list = &out, item = '/' } }
+                try put{ out = &out, s = xs[k] }
+                k = k + 1
+            }
+            if out.len == 0 { try list::push{ list = &out, item = '.' } }
+            return list::items{ list = out }
+        }
+
+        fn separator { c: u8 } -> bool {
+            return c == '/' or c == '\\'
+        }
+
+        fn join(S) { mut w: Walk(S), a: []u8, b: []u8 } -> ![]u8 {
+            let mut out = list::new(u8){ realloc = w.realloc, heap = w.heap }
+            try put{ out = &out, s = a }
+            if a.len > 0 and a[a.len - 1] != '/' { try list::push{ list = &out, item = '/' } }
+            try put{ out = &out, s = b }
+            return list::items{ list = out }
+        }
+
+        // b below directory a, as build.ctx names it: b alone below `.`.
+        fn below(S) { mut w: Walk(S), a: []u8, b: []u8 } -> ![]u8 {
+            if slice::eq_bytes{ a, b = "." } { return b }
+            return try join{ &w, a, b }
+        }
+
+        // s in lower case on Windows, whose file names ignore case; s elsewhere.
+        fn fold(S) { mut w: Walk(S), s: []u8 } -> ![]u8 {
+            if os::OS != Os::windows { return s }
+            let out = try alloc::make(u8, S){ realloc = w.realloc, heap = w.heap, count = s.len }
+            let mut i: usize = 0
+            while i < s.len {
+                out[i] = ascii::to_lower{ c = s[i] }
+                i = i + 1
+            }
+            return out
+        }
+
+        fn ends_with { s: []u8, suffix: []u8 } -> bool {
+            return s.len >= suffix.len and slice::eq_bytes{ a = s[s.len - suffix.len..], b = suffix }
+        }
+
+        // ---- declarations
+
+        // Adds the declarations among xs, and those of the namespaces among them, whose names
+        // `path` gets. One whose name didn't parse is left out.
+        fn walk(S) { mut w: Walk(S), xs: []syntax::Decl, path: []u8 } -> ! {
+            let mut i: usize = 0
+            while i < xs.len {
+                let x = xs[i]
+                i = i + 1
+                match x.k {
+                    space{ name, decls } => {
+                        if name.text.len > 0 {
+                            let inner = if path.len == 0 { name.text } else { try join_with{ &w, a = path, sep = "::", b = name.text } }
+                            try add_once{ &w, list = &w.spaces, s = inner }
+                            try add_once{ &w, list = &w.namespaces, s = inner }
+                            try walk{ &w, xs = decls, path = inner }
+                        }
+                    }
+                    using{ base, entries } => { try add_use{ &w, x, base, entries } }
+                    error => {}
+                    else => { try add{ &w, x, path } }
+                }
+            }
+        }
+
+        // A `use`, of base and entries as the parser gives them.
+        fn add_use(S) { mut w: Walk(S), x: syntax::Decl, base: []syntax::Name, entries: []syntax::UseEntry } -> ! {
+            let head = try path_text{ &w, xs = base }
+            let out = try alloc::make(UseEntry, S){ realloc = w.realloc, heap = w.heap, count = entries.len }
+            let mut i: usize = 0
+            while i < entries.len {
+                let e = entries[i]
+                let below = try path_text{ &w, xs = e.path }
+                let full = if head.len == 0 { below } else { try join_with{ &w, a = head, sep = "::", b = below } }
+                let alias = if let n = e.alias { n.text } else { "" }
+                let at = position{ &w, span = e.span }
+                out[i] = UseEntry{ path = below, full, alias, line = at.line, col = at.col }
+                i = i + 1
+            }
+            let at = position{ &w, span = x.span }
+            try list::push{ list = &w.uses, item = Use{ base = head, entries = out, line = at.line, col = at.col } }
+        }
+
+        // Names as a path, `a::b`.
+        fn path_text(S) { mut w: Walk(S), xs: []syntax::Name } -> ![]u8 {
+            let mut out = list::new(u8){ realloc = w.realloc, heap = w.heap }
+            let mut i: usize = 0
+            while i < xs.len {
+                if i > 0 { try put{ &out, s = "::" } }
+                try put{ &out, s = xs[i].text }
+                i = i + 1
+            }
+            return list::items{ list = out }
+        }
+
+        fn add(S) { mut w: Walk(S), x: syntax::Decl, path: []u8 } -> ! {
+            let at = source::position{ text = w.text, lines = w.lines, offset = x.span.start }
+            let mut d = Decl{
+                kind = Kind::structure, name = "", path, generics = slice::empty([]u8){}, attrs = try attrs{ &w, xs = x.attrs },
+                fields = slice::empty(Field){}, variants = slice::empty(Variant){}, ty = "", value = "", result = "",
+                file = w.file, source = w.source, line = at.line, col = at.col, api = parser::is_api{ path = w.file },
+            }
+            match x.k {
+                opaque{ name, tparams } => {
+                    d.kind = Kind::opaque_type
+                    d.name = name.text
+                    d.generics = try names{ &w, xs = tparams }
+                }
+                func{ name, tparams, params, ret, external } => {
+                    d.kind = if external { Kind::extern_function } else { Kind::function }
+                    d.name = name.text
+                    d.generics = try names{ &w, xs = tparams }
+                    d.fields = try context{ &w, xs = params }
+                    if let value = ret { d.result = try type_text{ &w, t = value } }
+                }
+                record{ name, tparams, fields, untagged } => {
+                    d.kind = if untagged { Kind::extern_union } else { Kind::structure }
+                    d.name = name.text
+                    d.generics = try names{ &w, xs = tparams }
+                    d.fields = try field_list{ &w, xs = fields }
+                }
+                sum{ name, tparams, variants } => {
+                    d.kind = Kind::tagged_union
+                    d.name = name.text
+                    d.generics = try names{ &w, xs = tparams }
+                    let out = try alloc::make(Variant, S){ realloc = w.realloc, heap = w.heap, count = variants.len }
+                    let mut k: usize = 0
+                    while k < variants.len {
+                        let v = variants[k]
+                        let xs = v.fields ifnull { slice::empty(syntax::Field){} }
+                        let at = position{ &w, span = v.name.span }
+                        out[k] = Variant{ name = v.name.text, fields = try field_list{ &w, xs }, payload = v.fields != null, value = "", line = at.line, col = at.col }
+                        k = k + 1
+                    }
+                    d.variants = out
+                }
+                enumeration{ name, base, variants } => {
+                    d.kind = Kind::enumeration
+                    d.name = name.text
+                    d.ty = try type_text{ &w, t = base }
+                    let out = try alloc::make(Variant, S){ realloc = w.realloc, heap = w.heap, count = variants.len }
+                    let mut k: usize = 0
+                    while k < variants.len {
+                        let v = variants[k]
+                        let mut value = ""
+                        if let e = v.value { value = try squeeze{ &w, span = e.span } }
+                        let at = position{ &w, span = v.name.span }
+                        out[k] = Variant{ name = v.name.text, fields = slice::empty(Field){}, payload = false, value, line = at.line, col = at.col }
+                        k = k + 1
+                    }
+                    d.variants = out
+                }
+                alias{ name, tparams, ty } => {
+                    d.kind = Kind::alias
+                    d.name = name.text
+                    d.generics = try names{ &w, xs = tparams }
+                    d.ty = try type_text{ &w, t = ty }
+                }
+                constant{ name, ty, value } => {
+                    d.kind = Kind::constant
+                    d.name = name.text
+                    d.ty = try type_text{ &w, t = ty }
+                    d.value = try squeeze{ &w, span = value.span }
+                }
+                cap{ name, fields } => {
+                    d.kind = Kind::capability_type
+                    d.name = name.text
+                    if let value = fields { d.fields = try field_list{ &w, xs = value } }
+                }
+                fault{ name, fields } => {
+                    d.kind = Kind::error
+                    d.name = name.text
+                    if let value = fields { d.fields = try field_list{ &w, xs = value } }
+                }
+                else => { return }
+            }
+            if d.name.len == 0 { return }
+            try list::push{ list = &w.decls, item = d }
+        }
+
+        // Where span starts in the file being read, counted from 1.
+        fn position(S) { mut w: Walk(S), span: source::Span } -> source::Pos {
+            return source::position{ text = w.text, lines = w.lines, offset = span.start }
+        }
+
+        fn names(S) { mut w: Walk(S), xs: []syntax::Name } -> ![][]u8 {
+            let out = try alloc::make([]u8, S){ realloc = w.realloc, heap = w.heap, count = xs.len }
+            let mut i: usize = 0
+            while i < xs.len {
+                out[i] = xs[i].text
+                i = i + 1
+            }
+            return out
+        }
+
+        // A fn's context fields.
+        fn context(S) { mut w: Walk(S), xs: []syntax::Param } -> ![]Field {
+            let out = try alloc::make(Field, S){ realloc = w.realloc, heap = w.heap, count = xs.len }
+            let mut i: usize = 0
+            while i < xs.len {
+                let at = position{ &w, span = xs[i].name.span }
+                out[i] = Field{ name = xs[i].name.text, ty = try type_text{ &w, t = xs[i].ty }, mutable = xs[i].mutable, attrs = try attrs{ &w, xs = xs[i].attrs }, value = "", line = at.line, col = at.col }
+                i = i + 1
+            }
+            return out
+        }
+
+        fn field_list(S) { mut w: Walk(S), xs: []syntax::Field } -> ![]Field {
+            let out = try alloc::make(Field, S){ realloc = w.realloc, heap = w.heap, count = xs.len }
+            let mut i: usize = 0
+            while i < xs.len {
+                let value: []u8 = if let x = xs[i].default { try squeeze{ &w, span = x.span } } else { "" }
+                let at = position{ &w, span = xs[i].name.span }
+                out[i] = Field{ name = xs[i].name.text, ty = try type_text{ &w, t = xs[i].ty }, mutable = false, attrs = try attrs{ &w, xs = xs[i].attrs }, value, line = at.line, col = at.col }
+                i = i + 1
+            }
+            return out
+        }
+
+        // Attributes, whose values the parser makes braced literals of a path (parser.ctx,
+        // `attributes`).
+        fn attrs(S) { mut w: Walk(S), xs: []syntax::Attr } -> ![]Attr {
+            let out = try alloc::make(Attr, S){ realloc = w.realloc, heap = w.heap, count = xs.len }
+            let mut n: usize = 0
+            let mut i: usize = 0
+            while i < xs.len {
+                let braced{ callee, items } = xs[i].value.k else {
+                    i = i + 1
+                    continue
+                }
+                let path{ segs } = callee.k else {
+                    i = i + 1
+                    continue
+                }
+                let mut name = list::new(u8){ realloc = w.realloc, heap = w.heap }
+                try put_segs{ &w, out = &name, segs }
+                let fields = try alloc::make(AttrField, S){ realloc = w.realloc, heap = w.heap, count = items.len }
+                let mut k: usize = 0
+                while k < items.len {
+                    let it = items[k]
+                    let at = position{ &w, span = it.name.span }
+                    fields[k] = AttrField{ name = it.name.text, value = try squeeze{ &w, span = it.value.span }, literal = try literal{ &w, e = it.value }, line = at.line, col = at.col }
+                    k = k + 1
+                }
+                let at = position{ &w, span = xs[i].span }
+                out[n] = Attr{ name = list::items{ list = name }, fields, line = at.line, col = at.col }
+                n = n + 1
+                i = i + 1
+            }
+            return out[..n]
+        }
+
+        fn literal(S) { mut w: Walk(S), e: syntax::Expr } -> !Literal {
+            match e.k {
+                str{ bytes } => { return Literal::string{ bytes = try copy{ &w, s = bytes } } }
+                int{ negative, value } => {
+                    let n = value ifnull { return Literal::other }
+                    return Literal::integer{ negative, value = n }
+                }
+                boolean{ value } => { return Literal::boolean{ value } }
+                else => { return Literal::other }
+            }
+        }
+
+        // ---- text
+
+        // A type as text: its parts as written, spelled the one way (`*mut T`, `?T`, `[]u8`,
+        // `[N]T`, `list::List(T, S)`, `&fn{ a: T } -> R`, `E!T`), so a generator can compare it.
+        fn type_text(S) { mut w: Walk(S), t: syntax::TypeExpr } -> ![]u8 {
+            let mut out = list::new(u8){ realloc = w.realloc, heap = w.heap }
+            try put_type{ &w, &out, t }
+            return list::items{ list = out }
+        }
+
+        fn put_type(S) { mut w: Walk(S), mut out: list::List(u8, S), t: syntax::TypeExpr } -> ! {
+            match t.k {
+                error => {}
+                path{ segs } => { try put_segs{ &w, &out, segs } }
+                ptr{ mutable, elem } => {
+                    try put{ &out, s = if mutable { "*mut " } else { "*" } }
+                    try put_type{ &w, &out, t = elem.* }
+                }
+                opt{ elem } => {
+                    try put{ &out, s = "?" }
+                    try put_type{ &w, &out, t = elem.* }
+                }
+                slice{ mutable, elem } => {
+                    try put{ &out, s = if mutable { "[]mut " } else { "[]" } }
+                    try put_type{ &w, &out, t = elem.* }
+                }
+                array{ n, elem } => {
+                    try put{ &out, s = "[" }
+                    try put{ &out, s = try squeeze{ &w, span = n.span } }
+                    try put{ &out, s = "]" }
+                    try put_type{ &w, &out, t = elem.* }
+                }
+                func{ bound, params, ret, external } => {
+                    try put{ &out, s = if bound { "&fn{" } else if external { "extern fn{" } else { "fn{" } }
+                    let mut i: usize = 0
+                    while i < params.len {
+                        try put{ &out, s = if i == 0 { " " } else { ", " } }
+                        if params[i].mutable { try put{ &out, s = "mut " } }
+                        try put{ &out, s = params[i].name.text }
+                        try put{ &out, s = ": " }
+                        try put_type{ &w, &out, t = params[i].ty }
+                        i = i + 1
+                    }
+                    try put{ &out, s = if params.len > 0 { " }" } else { "}" } }
+                    if ret != null {
+                        try put{ &out, s = " -> " }
+                        try put_type{ &w, &out, t = ret.* }
+                    }
+                }
+                fail{ elem, set } => {
+                    if set != null { try put_type{ &w, &out, t = set.* } }
+                    try put{ &out, s = "!" }
+                    if elem != null { try put_type{ &w, &out, t = elem.* } }
+                }
+            }
+        }
+
+        // `a::b(T, S)`, and an open error set's `..` (`error(a, ..)`).
+        fn put_segs(S) { mut w: Walk(S), mut out: list::List(u8, S), segs: []syntax::Seg } -> ! {
+            let mut i: usize = 0
+            while i < segs.len {
+                if i > 0 { try put{ &out, s = "::" } }
+                try put{ &out, s = segs[i].name.text }
+                if let targs = segs[i].targs {
+                    try put{ &out, s = "(" }
+                    let mut k: usize = 0
+                    while k < targs.len {
+                        if k > 0 { try put{ &out, s = ", " } }
+                        try put_type{ &w, &out, t = targs[k] }
+                        k = k + 1
+                    }
+                    if segs[i].rest { try put{ &out, s = if targs.len > 0 { ", .." } else { ".." } } }
+                    try put{ &out, s = ")" }
+                }
+                i = i + 1
+            }
+        }
+
+        // The text of span's tokens, the lexer's, with one space where anything came between
+        // two of them, spaces, line breaks or comments, and none at either end. A token is as
+        // written, so a string literal keeps its text, a multi-line one its lines.
+        fn squeeze(S) { mut w: Walk(S), span: source::Span } -> ![]u8 {
+            let mut out = list::new(u8){ realloc = w.realloc, heap = w.heap }
+            // The first token at or after span's start: tokens are in order, and ends with eof.
+            let mut lo: usize = 0
+            let mut hi = w.toks.len
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2
+                if w.toks[mid].span.start < span.start { lo = mid + 1 } else { hi = mid }
+            }
+            let mut at = span.start
+            let mut i = lo
+            while i < w.toks.len and w.toks[i].kind != tok::Kind::eof and w.toks[i].span.end <= span.end {
+                let t = w.toks[i].span
+                if t.start > at and out.len > 0 { try list::push{ list = &out, item = ' ' } }
+                try put{ &out, s = w.text[@as(usize, t.start)..@as(usize, t.end)] }
+                at = t.end
+                i = i + 1
+            }
+            return list::items{ list = out }
+        }
+
+        // s with each `%` and two hexadecimal digits the byte they spell (ctxc/drive.ctx,
+        // `escaped`).
+        fn unescaped(S) { mut w: Walk(S), s: []u8 } -> ![]u8 {
+            let mut out = list::new(u8){ realloc = w.realloc, heap = w.heap }
+            let mut i: usize = 0
+            while i < s.len {
+                if s[i] == '%' and i + 2 < s.len and is_hex{ c = s[i + 1] } and is_hex{ c = s[i + 2] } {
+                    try list::push{ list = &out, item = hex_value{ c = s[i + 1] } * 16 + hex_value{ c = s[i + 2] } }
+                    i = i + 3
+                } else {
+                    try list::push{ list = &out, item = s[i] }
+                    i = i + 1
+                }
+            }
+            return list::items{ list = out }
+        }
+
+        fn is_hex { c: u8 } -> bool {
+            return ascii::is_digit{ c } or (c >= 'A' and c <= 'F') or (c >= 'a' and c <= 'f')
+        }
+
+        fn hex_value { c: u8 } -> u8 {
+            if ascii::is_digit{ c } { return c - '0' }
+            return ascii::to_upper{ c } - 'A' + 10
+        }
+
+        // a, sep and b, in one piece.
+        fn join_with(S) { mut w: Walk(S), a: []u8, sep: []u8, b: []u8 } -> ![]u8 {
+            let mut out = list::new(u8){ realloc = w.realloc, heap = w.heap }
+            try put{ &out, s = a }
+            try put{ &out, s = sep }
+            try put{ &out, s = b }
+            return list::items{ list = out }
+        }
+
+        // s in memory from realloc, as everything in a Decl is: the parser's memory is reused.
+        fn copy(S) { mut w: Walk(S), s: []u8 } -> ![]u8 {
+            let out = try alloc::make(u8, S){ realloc = w.realloc, heap = w.heap, count = s.len }
+            slice::copy(u8){ dst = out, src = s }
+            return out
+        }
+
+        fn put(S) { mut out: list::List(u8, S), s: []u8 } -> ! {
+            try list::reserve{ list = &out, extra = s.len }
+            let mut i: usize = 0
+            while i < s.len {
+                try list::push{ list = &out, item = s[i] }
+                i = i + 1
+            }
+        }
+    }
+}

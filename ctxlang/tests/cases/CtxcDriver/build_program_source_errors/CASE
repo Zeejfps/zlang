@@ -4,7 +4,7 @@
 // `ctxc graph`, for the `project` step, reports the same.
 
 //# write tools/tool/build.ctx:
-//| use std::{Build, build}
+//| use build::Build
 //|
 //| #build::sources{ dir = "../../lib/missing" }
 //| fn build { mut b: Build } {}
@@ -19,7 +19,7 @@
 //| build.ctx:3:24: error: no directory ../../lib/missing
 
 //# write tools/tool/build.ctx:
-//| use std::{Build, build}
+//| use build::Build
 //|
 //| #build::sources{ dir = "../../lib/empty" }
 //| fn build { mut b: Build } {}
@@ -34,7 +34,7 @@
 //| build.ctx:3:24: error: no .ctx files in ../../lib/empty or below
 
 //# write tools/tool/build.ctx:
-//| use std::{Build, build}
+//| use build::Build
 //|
 //| namespace n {
 //|     #build::sources{ dir = "../../lib/a" }
@@ -52,7 +52,7 @@
 //| build.ctx:4:5: error: `build::sources` applies only to the build program's `fn build`
 
 //# write tools/tool/build.ctx:
-//| use std::{Build, build}
+//| use build::Build
 //|
 //| #build::sources{ dir = "../../lib/a" }
 //| struct S {}
@@ -69,7 +69,7 @@
 
 // nor on any field, `fn build`'s own context's included
 //# write tools/tool/build.ctx:
-//| use std::{Build, build}
+//| use build::Build
 //|
 //| struct S {
 //|     #build::sources{ dir = "../../lib/a" }
@@ -87,7 +87,7 @@
 //| build.ctx:4:5: error: `build::sources` applies only to the build program's `fn build`
 
 //# write tools/tool/build.ctx:
-//| use std::{Build, build}
+//| use build::Build
 //|
 //| union U { v{
 //|     #build::sources{ dir = "../../lib/a" }
@@ -104,7 +104,7 @@
 //| build.ctx:4:5: error: `build::sources` applies only to the build program's `fn build`
 
 //# write tools/tool/build.ctx:
-//| use std::{Build, build}
+//| use build::Build
 //|
 //| fn build {
 //|     #build::sources{ dir = "../../lib/a" }
@@ -121,7 +121,7 @@
 //| build.ctx:4:5: error: `build::sources` applies only to the build program's `fn build`
 
 //# write tools/tool/build.ctx:
-//| use std::{Build, build}
+//| use build::Build
 //|
 //| const D: []u8 = "../../lib/a"
 //| #build::sources{ dir = D }
@@ -137,7 +137,7 @@
 //| build.ctx:4:24: error: `build::sources` takes `dir`, a string literal that isn't empty
 
 //# write tools/tool/build.ctx:
-//| use std::{Build, build}
+//| use build::Build
 //|
 //| #build::sources
 //| fn build { mut b: Build } {}
@@ -152,7 +152,7 @@
 //| build.ctx:3:1: error: `build::sources` takes `dir`, a string literal that isn't empty
 
 //# write tools/tool/build.ctx:
-//| use std::{Build, build}
+//| use build::Build
 //|
 //| #build::sources{ dir = "" }
 //| fn build { mut b: Build } {}
@@ -167,7 +167,7 @@
 //| build.ctx:3:24: error: `build::sources` takes `dir`, a string literal that isn't empty
 
 //# write tools/tool/build.ctx:
-//| use std::{Build, build}
+//| use build::Build
 //|
 //| #build::sources{ dir = "../../lib/a", deep = true }
 //| fn build { mut b: Build } {}

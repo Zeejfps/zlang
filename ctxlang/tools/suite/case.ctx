@@ -7,7 +7,7 @@
 // or `//~ panic at COL: MESSAGE`, and an error's marker may be followed by its notes',
 // `//~ note at COL: MESSAGE`.
 
-use std::{Fs, arena, build, list, slice, utf8}
+use std::{Fs, Os, arena, list, slice, utf8}
 
 namespace case {
     // How a text is compared with what a step wrote.
@@ -87,7 +87,7 @@ namespace case {
     }
 
     // What reading a case needs to know of where it runs.
-    struct Host { os: build::Os }
+    struct Host { os: Os }
 
     struct Parser {
         heap: *mut Heap,
@@ -429,11 +429,11 @@ namespace case {
     }
 
     // Whether a directive tagged `[tag]` applies on this platform; null for a tag that names none.
-    fn applies { tag: []u8, os: build::Os } -> ?bool {
-        if eq{ a = tag, b = "windows" } { return os == build::Os::windows }
-        if eq{ a = tag, b = "linux" } { return os == build::Os::linux }
-        if eq{ a = tag, b = "macos" } { return os == build::Os::macos }
-        if eq{ a = tag, b = "posix" } { return os != build::Os::windows }
+    fn applies { tag: []u8, os: Os } -> ?bool {
+        if eq{ a = tag, b = "windows" } { return os == Os::windows }
+        if eq{ a = tag, b = "linux" } { return os == Os::linux }
+        if eq{ a = tag, b = "macos" } { return os == Os::macos }
+        if eq{ a = tag, b = "posix" } { return os != Os::windows }
         return null
     }
 

@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // fmtcheck: the data formats' corpus test.
 //   kotor/tools/ctxc run kotor/tools/fmtcheck -- [--game DIR] [--only FORMAT] [-v]

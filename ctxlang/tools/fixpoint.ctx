@@ -20,7 +20,7 @@
 // The files' names are relative to ctxlang/, as the bootstraps' positions name them, so this
 // runs from there.
 
-use std::{Args, Fs, Io, Mem, Proc, alloc, arena, build, fs, io, list, mem, proc, slice, utf8}
+use std::{Args, Fs, Io, Mem, Os, Proc, alloc, arena, fs, io, list, mem, proc, slice, utf8}
 
 type Heap = arena::Arena
 type Strs = list::List([]u8, Heap)
@@ -241,7 +241,7 @@ fn cat { mut heap: Heap, a: []u8, b: []u8 } -> []u8 {
 }
 
 // The name std's layer for os has (std/os/NAME), as the bootstraps are named.
-fn os_name { os: build::Os } -> []u8 {
+fn os_name { os: Os } -> []u8 {
     match os {
         linux => { return "linux" }
         macos => { return "macos" }

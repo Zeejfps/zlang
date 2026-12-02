@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // savetest: round-trips the install's save files through lib/save:
 // `kotor/tools/ctxc run kotor/tools/savetest -- --out kotor/out/savetest`.

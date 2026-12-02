@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // The widgets tests: the stock widgets, the theme and the marks (stage 9), the text field (stage
 // 10), windows, popups and menus (stage 11), lists, trees, tabs and tables (stage 12). How to run

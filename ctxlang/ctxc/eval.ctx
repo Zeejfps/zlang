@@ -42,7 +42,7 @@
 // Without it too, std's panics without a position (ctx_panic_msg) and Windows' arena commit
 // (VirtualQuery) run here. Any other extern fn, and any C variable, stops the program.
 
-use std::{alloc, arena, ascii, build, io, list, map, math, os, slice, utf8}
+use std::{Os, alloc, arena, ascii, io, list, map, math, os, slice, utf8}
 
 namespace eval {
     type Heap = arena::Arena
@@ -1902,7 +1902,7 @@ namespace eval {
             let fd = try arg_bits{ &m, f, base, name = "fd" }
             let bytes = try arg_bytes{ &m, f, base, name = "bytes" }
             let to = if fd == 1 { io::Stream::out } else { io::Stream::err }
-            if m.binary or os::OS != build::Os::windows {
+            if m.binary or os::OS != Os::windows {
                 try emit{ &m, to, bytes }
             } else {
                 // C's text mode on Windows: "\n" as "\r\n"

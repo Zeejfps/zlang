@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // serve, the static file server (PLAN.md): `kotor/tools/ctxc exe serve -o serve/out/serve.exe`
 // from the repository's root. Its sources are src/; tools/load is the load generator, a

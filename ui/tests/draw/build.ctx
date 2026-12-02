@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // Stage 0's tests: the draw list, the recorder and number formatting. How to run them: ui/AGENTS.md.
 fn build { mut b: Build } {

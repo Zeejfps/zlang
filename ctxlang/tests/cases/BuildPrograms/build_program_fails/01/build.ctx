@@ -1,4 +1,5 @@
-use std::{Build, io, utf8}
+use std::{io, utf8}
+use build::Build
 
 fn build { mut b: Build } -> i32 {
     io::println{ io = &b, s = utf8::from_literal{ "said" } }

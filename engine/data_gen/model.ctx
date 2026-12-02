@@ -4,7 +4,7 @@
 // generator, so that the build reports them rather than generating code that fails to compile,
 // or a save that silently lacks a field.
 
-use std::{alloc, arena, build, list, slice, utf8, fmt}
+use std::{alloc, arena, list, slice, utf8, fmt}
 
 namespace data_gen {
     type Heap = arena::Arena

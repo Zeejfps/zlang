@@ -708,10 +708,12 @@ The language's side is spec §10, std's namespace and `use`. This is how ctxc do
   that is the universe's as the compiler's wherever it is written. Nothing is found by type:
   an `@fmt`'s pieces are written by the language or by a writer named at the hole (spec §13,
   Formatting), so a library's `@fmt` means the same in every program.
-- **Build programs.** ctxc's lexer and parser (drive.ctx, `FRONT`) are files of the build program
-  at its top level, numbered after std's and std/build's files and before the program's own:
-  `std_files` ends before them and `Checker.own_from`, where the program's own files start,
-  after them (main.ctx, `analyze`), so they are neither std's nor the program's to fix.
+- **Build programs.** ctxc/build's files, `build::` and `Build`, and ctxc's lexer and parser
+  (drive.ctx, `build_extras` and `FRONT`) are files of the build program at its top level,
+  numbered after std's files and before the program's own: `std_files` ends before them and
+  `Checker.own_from`, where the program's own files start, after them (main.ctx, `analyze`), so
+  they are neither std's nor the program's to fix. Only a build program has `build::Build`, which
+  the checker finds among them (check.ctx, `build_cap`).
 - **std's names without a `use`.** A name of std's top level (a namespace, a capability,
   `Args`) that a file outside std writes alone, with no `use` of it, is unknown, as any name
   nothing declares. Where the error is reported (`unknown`, and `resolve_segs` for a value),

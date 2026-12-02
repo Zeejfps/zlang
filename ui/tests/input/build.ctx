@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // The input tests: events, hot and active, press, focus, links, state, nodes and the scripted
 // driver (stage 7). How to run them: ui/AGENTS.md.

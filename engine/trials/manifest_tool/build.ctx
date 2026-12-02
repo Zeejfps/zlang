@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // manifest_tool: the cell manifests (PLAN.md, Assets: "each cell record lists the assets it
 // references (derived data)"; engine/slice/terrain/README.md, Streaming). README.md has the format.

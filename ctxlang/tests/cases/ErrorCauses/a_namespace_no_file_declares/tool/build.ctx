@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // A tool that uses two libraries beside it, and adds one.
 fn build { mut b: Build } {

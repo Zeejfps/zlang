@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 fn build { mut b: Build } {
     let free = build::exe{ &b, name = "free", root = "src" }

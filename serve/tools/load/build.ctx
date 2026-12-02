@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // load, serve's load generator (main.ctx): `kotor/tools/ctxc exe serve/tools/load -o
 // serve/out/load.exe` from the repository's root. Optimized as serve is, so that the client

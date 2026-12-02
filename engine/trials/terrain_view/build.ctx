@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // The terrain viewer: `kotor/tools/ctxc run engine/trials/terrain_view -- [--headless] [--view NAME]
 // [--shot FILE]` loads the valley's cells of the derived world (engine/slice/out/derived: run

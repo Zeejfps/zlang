@@ -10,7 +10,7 @@
 // A file the driver can't replace is an error, though it compiles its own copy.
 //# write build.ctx:
 //|
-//| use std::{Build, build}
+//| use build::Build
 //|
 //| fn build { mut b: Build } {
 //|     let exe = build::exe{ &b, name = "t", root = "src" }
@@ -27,7 +27,7 @@
 // A build program never sees the files it generates, though they are there.
 //# write build.ctx:
 //|
-//| use std::{Build, build}
+//| use build::Build
 //|
 //| fn build { mut b: Build } {
 //|     let exe = build::exe{ &b, name = "t", root = "src" }
@@ -42,7 +42,7 @@
 //| 4
 //# write build.ctx:
 //|
-//| use std::{Build, build}
+//| use build::Build
 //|
 //| fn build { mut b: Build } {
 //|     let exe = build::exe{ &b, name = "t", root = "src" }

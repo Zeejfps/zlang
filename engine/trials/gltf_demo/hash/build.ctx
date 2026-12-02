@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // Hashes every model the loader reads, field by field, with only the Model fields the loader had
 // before skins: anim.sh builds it against today's engine/gltf and against the loader before

@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 fn build { mut b: Build } { build::add_sources{ &b, exe = build::exe{ &b, name = "a", root = "." }, dir = "" } }
 
@@ -8,6 +8,6 @@ fn build { mut b: Build } { build::add_sources{ &b, exe = build::exe{ &b, name =
 //# panic: program: panic: build: empty directory
 //# path:
 //|   at std::rt::fail_with (std/rt.ctx:48:17)
-//|   at std::build::field (std/build.ctx:336:30)
-//|   at std::build::add_sources (std/build.ctx:102:18)
+//|   at build::field (ctxc/build/describe.ctx:339:26)
+//|   at build::add_sources (ctxc/build/describe.ctx:104:14)
 //|   at build (06.ctx:3:47)

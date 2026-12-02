@@ -29,6 +29,10 @@ namespace std {
     // state.
     capability Proc { ..os::Proc, ..Io, ..proc::State }
 
+    // An operating system a program is built for: the one this program runs on (`proc::os`), and
+    // the one a build is for (`build::os`).
+    enum Os: u32 { windows, macos, linux }
+
     namespace proc {
         // proc's state (spec §15, rule 13): the executable's path, once asked for; each thread asks
         // once, rather than two writing one slice.
@@ -100,7 +104,7 @@ namespace std {
         }
 
         // The operating system this program runs on.
-        fn os { mut proc: Proc } -> build::Os {
+        fn os { mut proc: Proc } -> Os {
             return os::OS
         }
 

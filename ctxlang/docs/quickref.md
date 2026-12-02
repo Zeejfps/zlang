@@ -459,7 +459,7 @@ unchanged units are cached. A build program names its sources:
 
 <!-- context:
 // file: gffdump/build.ctx
-use std::{Build, build}
+use build::Build
 ...
 // file: gffdump/main.ctx
 fn main {} { _ = lib::answer{} }

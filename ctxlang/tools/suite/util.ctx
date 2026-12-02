@@ -1,7 +1,7 @@
 // Text, paths and files for the suite's runner. Everything is allocated in one arena, which
 // lives as long as the process does: the runner starts a process for each case.
 
-use std::{Fs, alloc, arena, build, fs, list, os, slice, utf8}
+use std::{Fs, Os, alloc, arena, fs, list, os, slice, utf8}
 
 type Heap = arena::Arena
 type Strs = list::List([]u8, Heap)
@@ -80,7 +80,7 @@ fn copy_of { mut heap: Heap, s: []u8 } -> []u8 {
 // Whether c separates a path's names: `/`, and on Windows `\` too. Elsewhere a `\` is a
 // character of a name.
 fn separates { c: u8 } -> bool {
-    return c == '/' or (c == '\\' and os::OS == build::Os::windows)
+    return c == '/' or (c == '\\' and os::OS == Os::windows)
 }
 
 // a/b; b alone if a is empty or ".", or b is absolute.

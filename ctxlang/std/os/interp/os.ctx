@@ -19,7 +19,7 @@ namespace std {
         capability Proc
 
         // The operating system and its environment's keys, as the platform ctxc runs on has them.
-        const OS: build::Os = target::OS
+        const OS: Os = target::OS
         const ENV_CASE: bool = target::ENV_CASE
 
         // The interpreter's: it keeps what the program writes to standard output (fd 1) and error

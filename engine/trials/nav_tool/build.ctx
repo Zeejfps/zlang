@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // The navigation tool (engine/nav/README.md): `kotor/tools/ctxc run engine/trials/nav_tool -- COMMAND`.
 // `build` writes every cell's navmesh tile, the cell graph and the world graph into the derived

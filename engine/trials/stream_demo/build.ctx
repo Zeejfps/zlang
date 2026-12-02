@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // The streaming core's proof: `kotor/tools/ctxc run engine/trials/stream_demo -- COMMAND`.
 // Commands and checks: engine/stream/README.md; engine/slice/tests/world/stream.sh runs them all.

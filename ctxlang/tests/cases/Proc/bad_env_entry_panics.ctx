@@ -16,6 +16,6 @@ fn main { mut io: Io, mut proc: Proc, args: Args } -> i32 {
 
 //# panic: program: panic: proc: an environment entry is KEY=VALUE
 //# path:
-//|   at std::proc::spawn (std/proc.ctx:157:89)
-//|   at std::proc::run (std/proc.ctx:112:38)
+//|   at std::proc::spawn (std/proc.ctx:161:89)
+//|   at std::proc::run (std/proc.ctx:116:38)
 //|   at main (bad_env_entry_panics.ctx:12:18)

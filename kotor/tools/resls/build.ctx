@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // resls: list and extract the game's resources through lib/res's resource manager.
 //   kotor/tools/ctxc run kotor/tools/resls -- [--game DIR] [--module NAME] ...

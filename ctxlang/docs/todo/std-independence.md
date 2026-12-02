@@ -7,11 +7,14 @@ The checker, lowering and runtime should never name a std declaration. Still nam
 - [x] `c::symbol`, `c::callback` and `c::export` were attributes std declared (std/c.ctx) and the
   compiler acted on. They are the compiler's own now, `#c_symbol`, `#c_callback` and `#c_export`,
   beside `#comptime` and `#write`.
-- [ ] `build::sources` is an attribute std declares (std/build) that ctxc's driver reads on a
-  build program's `fn build` before compiling it (spec §19, rule 12).
+- [x] `build::sources` was an attribute std declared (std/build.ctx) that ctxc's driver reads on
+  a build program's `fn build` before compiling it (spec §19, rule 12). `build` is ctxc's own
+  now (ctxc/build), files only build programs have, beside ctxc's lexer and parser.
 - [x] `main`'s `args` was checked against std's `Args`; it is checked as `[][]u8` now, as a start
   fn's and `test_main`'s are. std's `Args` is an alias of it.
-- [ ] Only `fn build` may take std's `Build` (check.ctx, `std_decl_top{ .., name = "Build" }`).
+- [x] Only `fn build` could take std's `Build` (check.ctx, `std_decl_top{ .., name = "Build" }`).
+  `Build` is ctxc/build's `build::Build`, which the checker finds among a build program's files
+  (`build_cap`).
 - [ ] Tests: the checker names std's `Test` (no fn but a `test` fn and `test_main` may take one,
   and `@expect`/`@require` need it) and `test::Case` (the type a `case` fn returns), and checks
   that `test::check`, `test::require` and `test::stop` exist. Lowering calls `test::check`,

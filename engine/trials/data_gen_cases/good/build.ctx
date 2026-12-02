@@ -1,4 +1,5 @@
-use std::{Build, Fs, Mem, build}
+use std::{Fs, Mem}
+use build::Build
 
 // The data_gen case that must check clean (../run_cases.sh says what the cases prove): its
 // components, engine/data and the generator.

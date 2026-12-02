@@ -1,4 +1,5 @@
-use std::{Build, Fs, Io, Mem, arena, build, mem, io, slice}
+use std::{Fs, Io, Mem, arena, mem, io, slice}
+use build::Build
 
 // Two generators' calls in one run: std's part is parsed at the first and the same at the
 // second, so its declarations are where they were.

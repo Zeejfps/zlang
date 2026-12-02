@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // The layout tests: the tree, placed layout and emit (stage 5). How to run them: ui/AGENTS.md.
 fn build { mut b: Build } {

@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // lod_tool: every model's detail levels as derived data (README.md).
 //

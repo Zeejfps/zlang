@@ -1,6 +1,6 @@
 /* #build::sources{ dir = "missing" } */
 
-use std::{Build, build}
+use build::Build
 
 #build::sources { dir = "tools", }      // the generator
 // #build::sources{ dir = "missing" }

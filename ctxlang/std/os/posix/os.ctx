@@ -14,7 +14,7 @@ namespace std {
 
         // The operating system this layer is for, and whether its environment's keys are
         // case-sensitive (std/os/linux/target.ctx or std/os/macos/target.ctx).
-        const OS: build::Os = target::OS
+        const OS: Os = target::OS
         const ENV_CASE: bool = target::ENV_CASE
 
         #c_symbol{ name = "write" }

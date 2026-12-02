@@ -1,3 +1,3 @@
-use std::{Io, build}
+use std::Io
 
 fn main { mut io: Io } { let d: build::Decl }

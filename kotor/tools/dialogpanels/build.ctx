@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // The build program for dialogpanels: `kotor/tools/ctxc run kotor/tools/dialogpanels`.
 // lib/dialog/panels is a directory of its own (the rest of lib/dialog needs the world).

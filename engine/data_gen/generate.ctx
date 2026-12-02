@@ -51,7 +51,8 @@
 // changes: moving a component's declaration reorders them. Nothing the file declares may be the
 // program's too.
 
-use std::{Build, Fs, Mem, arena, build, io, list, mem}
+use std::{Fs, Mem, arena, io, list, mem}
+use build::Build
 
 namespace data_gen {
     // Writes exe's components.ctx from its declarations as they are, or reports each thing wrong

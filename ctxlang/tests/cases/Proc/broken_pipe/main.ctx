@@ -1,10 +1,10 @@
 
-use std::{Args, Io, Proc, build, io, proc, utf8}
+use std::{Args, Io, Os, Proc, io, proc, utf8}
 
 extern fn signal { mut proc: Proc, number: i32, handler: u64 } -> u64
 
 fn main { mut io: Io, mut proc: Proc, args: Args } -> i32 {
-    if proc::os{ &proc } != build::Os::windows { _ = signal{ &proc, number = 13, handler = 1 } }      // SIGPIPE, SIG_IGN
+    if proc::os{ &proc } != Os::windows { _ = signal{ &proc, number = 13, handler = 1 } }      // SIGPIPE, SIG_IGN
     let cmd: [2][]u8 = [args[0], "close_input"]
     let options = proc::Options{ stdin = proc::Stdio::pipe, stdout = proc::Stdio::pipe, .. }
     let mut child = proc::spawn{ &proc, argv = cmd[..], options } iferr { return 1 }

@@ -1,4 +1,5 @@
-use std::{Build, Fs, Mem, arena, build, mem, slice}
+use std::{Fs, Mem, arena, mem, slice}
+use build::Build
 
 // A generator that takes no attribute `#bad`: it reports each, at its `#`, with the message
 // its `why` gives, or its own, and goes on. It reports a `#twice` twice, the same error, a

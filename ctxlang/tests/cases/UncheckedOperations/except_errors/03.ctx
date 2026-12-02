@@ -1,6 +1,6 @@
 // Run directly, a build program prints its records.
 
-use std::{Build, build}
+use build::Build
 
 fn build { mut b: Build } { build::deny_unchecked{ &b, exe = build::exe{ &b, name = "a", root = "." }, except = ["x", "y/z"] } }
 

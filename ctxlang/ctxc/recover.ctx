@@ -32,10 +32,11 @@ namespace recover {
 
     type Symbols = list::List(Symbol, arena::Arena)
 
-    // The program a damaged file is checked in: its files, std's first (files[..std_files]), and
+    // The program a damaged file is checked in: its files, std's first (files[..std_files]), the
+    // program's own from own_from (after a build program's extras, main.ctx, `analyze`), and
     // the damaged one's at `at`, whose entry each copy replaces. stack is how much of ctxc's stack
     // a const's calls may take, and every how many copies make one that is checked.
-    struct Program { files: []mut check::File, modules: []check::Module, std_files: usize, at: usize, stack: u64, every: u32 }
+    struct Program { files: []mut check::File, modules: []check::Module, std_files: usize, own_from: usize, at: usize, stack: u64, every: u32 }
 
     // Returns the number of copies that fail.
     fn run { mut io: Io, mut heap: arena::Arena, path: []u8, text: []u8, from: usize, to: usize, verbose: bool, program: Program } -> u32 {
@@ -145,6 +146,7 @@ namespace recover {
         let f = program.files[program.at]
         program.files[program.at] = check::File{ name = f.name, text, lines = source::line_starts{ text, &heap }, tree, denied = f.denied, dir = f.dir, module = f.module, api = f.api }
         let mut c = check::new{ files = program.files, modules = program.modules, std_files = program.std_files, &heap, &diags }
+        c.own_from = program.own_from
         c.stack = program.stack
         check::program{ &c }
         program.files[program.at] = f

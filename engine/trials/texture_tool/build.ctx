@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // The texture tool: `kotor/tools/ctxc run engine/trials/texture_tool -- build [--out DIR] [--png]`
 // generates the engine's tileable material textures and writes them as KTX2 (BC7, BC5, R8) into

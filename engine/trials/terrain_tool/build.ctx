@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // The terrain tool: `kotor/tools/ctxc run engine/trials/terrain_tool` builds the valley of
 // engine/slice/GAME.md and writes engine/slice/content/terrain/ (heights and material PNGs per

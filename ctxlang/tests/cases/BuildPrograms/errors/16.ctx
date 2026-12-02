@@ -1,9 +1,9 @@
-use std::{Build, build}
+use build::Build
 
 fn build { mut b: Build } { build::report_error{ &b, file = "a.ctx", line = 0, col = 1, message = "wrong" } }
 
 // build::report_error's place counts from 1, as build::declarations gives it.
 //# panic: program: panic: build: a line and a column count from 1
 //# path:
-//|   at std::build::report_error (std/build.ctx:148:48)
+//|   at build::report_error (ctxc/build/describe.ctx:150:44)
 //|   at build (16.ctx:3:48)

@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // The ui libraries built beside kotor's: `kotor/tools/ctxc run kotor/tools/uicompat`. It checks
 // that ui's namespaces and `use`s do not collide with kotor's, as `use std::math` would with

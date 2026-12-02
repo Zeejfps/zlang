@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // The build program for mdlview: `kotor/tools/ctxc run kotor/tools/mdlview -- MODEL [OPTIONS]`.
 fn build { mut b: Build } {

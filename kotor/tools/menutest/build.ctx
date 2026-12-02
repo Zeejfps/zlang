@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // The build program for menutest: `kotor/tools/ctxc run kotor/tools/menutest`.
 fn build { mut b: Build } {

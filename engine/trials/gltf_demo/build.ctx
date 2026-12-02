@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // The glTF and KTX2 trial: `kotor/tools/ctxc run engine/trials/gltf_demo -- SAMPLE.glb` loads the
 // Blender sample (make_sample.py writes it), prints a summary and checks it against the scene the

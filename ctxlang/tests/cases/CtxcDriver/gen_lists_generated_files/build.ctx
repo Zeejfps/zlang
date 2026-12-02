@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // Two executables: one generates two files, the other one.
 fn build { mut b: Build } {

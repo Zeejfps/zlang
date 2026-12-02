@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // dlgcheck: reads every DLG of the install with lib/dialog's loader (the global ones, then each
 // module's) and checks what the flow relies on: links in range, scripts and sounds present, texts

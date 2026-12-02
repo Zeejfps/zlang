@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // Unit checks for lib/base: `kotor/tools/ctxc run kotor/tools/basetest`. Exits 1 on any failure.
 fn build { mut b: Build } {

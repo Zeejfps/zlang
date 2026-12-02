@@ -1,5 +1,6 @@
-use std::{Build, Test}
+use std::Test
+use build::Build
 
 #test
 fn a { mut t: Test, mut b: Build } {}  //~ error at 21: a `test` fn cannot take a Build: only a build program's `fn build` receives one
-fn main {} {}
+fn build {} {}

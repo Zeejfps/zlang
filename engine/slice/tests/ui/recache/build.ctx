@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // tests/ui/cache.sh's known-bad field cache (main.ctx says what it writes):
 // `kotor/tools/ctxc exe engine/slice/tests/ui/recache -o OUT.exe`.

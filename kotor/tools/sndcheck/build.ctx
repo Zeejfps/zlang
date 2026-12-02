@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // The build program for sndcheck: `kotor/tools/ctxc run kotor/tools/sndcheck -- [--ref]`.
 fn build { mut b: Build } {

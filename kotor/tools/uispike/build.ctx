@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // uispike: the ui library's gallery drawn through kotor's renderer (ui/PLAN.md stage 15). How to run it: the top
 // of main.ctx. It links FreeType and HarfBuzz for --font, which draws the gallery in an outline font as the library's

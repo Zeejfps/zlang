@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // Two executables, each with a main and a test: `two`'s test fails.
 fn build { mut b: Build } {

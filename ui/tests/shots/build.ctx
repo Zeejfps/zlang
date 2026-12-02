@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // Stages 3 and 4's screenshot tests: the conformance list and text in an outline font, drawn by the
 // OpenGL backend in a hidden SDL window. How to run them: ui/AGENTS.md. The package's

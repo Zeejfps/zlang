@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // The meshlet trial (engine/meshopt): `kotor/tools/ctxc run engine/trials/meshlets` prints a line
 // per test mesh and ALL PASS; `kotor/tools/ctxc test engine/trials/meshlets` runs the #test fns.

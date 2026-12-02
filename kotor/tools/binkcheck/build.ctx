@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // The build program for binkcheck: `kotor/tools/ctxc run kotor/tools/binkcheck -- [--ref] [MOVIE...]`.
 fn build { mut b: Build } {

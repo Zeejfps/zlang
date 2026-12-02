@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // The build program for uiview: `kotor/tools/ctxc run kotor/tools/uiview -- optgameplay`. guiview's libraries, and
 // the ui library's core with kotor's adapter and widget set over it (lib/ui_kotor, lib/kui).

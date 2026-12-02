@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // The build program for pazaaksim: `kotor/tools/ctxc run kotor/tools/pazaaksim -- --games 2000`.
 fn build { mut b: Build } {

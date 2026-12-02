@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // The 9-slice tests (plan section 11.1): draw::add_nine on a bare list, Box.nine and paint_nine
 // through a Ui, and the framed panel and button. How to run them: ui/AGENTS.md.

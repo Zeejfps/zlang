@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // The build program for chargentest: `kotor/tools/ctxc run kotor/tools/chargentest`.
 fn build { mut b: Build } {

@@ -15,7 +15,7 @@
 
 // A test build keeps them at any level.
 //# write t/build.ctx:
-//| use std::{Build, build}
+//| use build::Build
 //|
 //| fn build { mut b: Build } {
 //|     let exe = build::exe{ &b, name = "t", root = "." }

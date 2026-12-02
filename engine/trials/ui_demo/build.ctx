@@ -1,4 +1,4 @@
-use std::{Build, build}
+use build::Build
 
 // The UI backend's trial: ui/samples/gallery and the test scene (scene/) drawn by the engine's
 // renderer through render::Frame.ui (main.ctx says how to run it). The same scene on ui/'s

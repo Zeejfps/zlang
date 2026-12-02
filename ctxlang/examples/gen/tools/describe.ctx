@@ -1,7 +1,7 @@
 // Field lists as generated ctxlang source, from declarations a build program reads
 // (build::declarations): what a derive of Debug would write.
 
-use std::{arena, build, slice, utf8}
+use std::{arena, slice, utf8}
 
 namespace describe {
     // For each struct among decls marked `#describe`, `fields::NAME`, a fn that prints its
