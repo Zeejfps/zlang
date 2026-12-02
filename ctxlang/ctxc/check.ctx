@@ -411,6 +411,10 @@ namespace check {
         pat_errs:  map::Map(u64, u32, Heap),          // the error a pattern names, by its name's key
         borrow_ready: bool = false,
         borrows: map::Map(u32, Borrow, Heap),
+        // How many times each fn's summary was made anew, and what each direct call last found
+        // (CallMemo), by the call's expr_key.
+        borrow_versions: map::Map(u32, u32, Heap),
+        call_memo: map::Map(u64, CallMemo, Heap),
         borrow_busy: map::Map(u32, bool, Heap),
         // The cycles of calls among fns, found as their summaries are made (borrow_fn, Tarjan's
         // way): the fns whose summaries are being made, innermost last; each fn's number in the
@@ -791,6 +795,8 @@ namespace check {
             pending = list::new(Pending){ realloc = arena::alloc, &heap },
             pat_errs = map::new(u64, u32){ realloc = arena::alloc, &heap, hash = map::hash_u64, eq = map::eq_u64 },
             borrows = map::new(u32, Borrow){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
+            borrow_versions = map::new(u32, u32){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
+            call_memo = map::new(u64, CallMemo){ realloc = arena::alloc, &heap, hash = map::hash_u64, eq = map::eq_u64 },
             borrow_busy = map::new(u32, bool){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
             borrow_stack = list::new(u32){ realloc = arena::alloc, &heap },
             borrow_index = map::new(u32, u32){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
@@ -9715,6 +9721,11 @@ namespace check {
         results: map::Map(u32, BorrowValue, Heap),
         first: u32 = NONE,
         n: u32 = 0,
+        // The index in writes of the stores of each write_key, the first found.
+        wkeys: map::Map(u64, u32, Heap),
+        // Whether the walk met a loop or a `defer`, whose statements may see what statements
+        // after them do: without one, a walk sees each statement's values in order, once.
+        cyclic: bool = false,
     }
 
     // Every read-only field, and what each one's pointees hold.
@@ -9790,7 +9801,8 @@ namespace check {
         let key = if parent == NONE { (@as(u64, 1) << 63) | (if k == DEREF { @as(u64, 1) << 62 } else { 0 }) | (@as(u64, rd) << 24) | @as(u64, k & 16777215) } else { (@as(u64, parent) << 32) | @as(u64, k) }
         if let id = map::get{ m = c.sub_ids, key } { return id }
         let depth: u32 = if parent == NONE { 1 } else { list::items{ list = c.sub_paths }[parent].depth + 1 }
-        if depth > SUB_DEPTH or c.sub_paths.len >= 65535 { return NONE }
+        // A step through a pointer may follow the deepest field: what is read through it.
+        if depth > SUB_DEPTH + (if k == DEREF { @as(u32, 1) } else { 0 }) or c.sub_paths.len >= 65535 { return NONE }
         let id = @as(u32, c.sub_paths.len)
         let deref = k == DEREF or (parent != NONE and list::items{ list = c.sub_paths }[parent].deref)
         try! list::push{ list = &c.sub_paths, item = SubPath{ parent, k, ty, depth, deref } }
@@ -9838,12 +9850,13 @@ namespace check {
     fn sub_index { x: u32 } -> u32 { return core_of{ x } & 255 }
     fn sub_field { x: u32 } -> u32 { return (core_of{ x } >> 8) & 65535 }
 
-    // At most this many parts of one field, read the same way, are told apart in a set: more
-    // are all of the field (subs_bounded), which holds what they do.
+    // At most this many parts within one of the fields of a field's struct value, read the same
+    // way, are told apart in a set: more are fewer, outer parts (subs_bounded), which hold what
+    // they do. The fields themselves, as many as the struct has, are always apart.
     const SUB_MOST: usize = 8
 
-    // xs, with no part of a field it holds all of, and all of a field rather than more than
-    // SUB_MOST of its parts: what it holds, in a set whose size the fields' count bounds.
+    // xs, with no part of a field it holds all of, and no more than SUB_MOST parts within one of
+    // its struct's fields: what it holds, in a set whose size the fields' types bound.
     fn subs_bounded { c: Checker, xs: []u32 } -> []u32 {
         let mut n: usize = 0
         for x in xs { if is_sub{ x } { n = n + 1 } }
@@ -9858,30 +9871,48 @@ namespace check {
             let w = whole_of{ x }
             if has_id{ xs, n = w } or has_id{ xs = list::items{ list = done }, n = w } { continue }
             grow{ out = &done, n = w }
-            // The paths of w's parts xs holds, without one under another: more than SUB_MOST, the
-            // two whose common beginning is longest are that beginning, until they are no more.
+            // The paths of w's parts xs holds, without one under another, no more than SUB_MOST
+            // within one of its fields (capped_paths).
             let mut ps = new_set{ c }
             for y in xs { if is_sub{ x = y } and whole_of{ x = y } == w { grow{ out = &ps, n = sub_field{ x = y } } } }
-            let mut paths = outermost_paths{ c, ps = list::items{ list = ps } }
+            let paths = capped_paths{ c, ps = outermost_paths{ c, ps = list::items{ list = ps } } }
+            let flags = x - core_of{ x }
+            for p in paths { grow{ &out, n = flags + sub_origin{ i = sub_index{ x }, p } } }
+        }
+        return list::items{ list = out }
+    }
+
+    // Paths ps, none under another, with no more than SUB_MOST under one first step: where there
+    // are more, the two whose common beginning is longest are that beginning, until there are no
+    // more; it is at least the first step, which they share.
+    fn capped_paths { c: Checker, ps: []u32 } -> []u32 {
+        if ps.len <= SUB_MOST { return ps }
+        let mut tops = new_set{ c }
+        for p in ps { grow{ out = &tops, n = path_top{ c, q = p } } }
+        let mut out = new_set{ c }
+        for t in list::items{ list = tops } {
+            let mut group = new_set{ c }
+            for p in ps { if path_top{ c, q = p } == t { grow{ out = &group, n = p } } }
+            let mut paths = list::items{ list = group }
             while paths.len > SUB_MOST {
                 let m = deepest_meet{ c, ps = paths }
-                if m == NONE {
-                    paths = no_vars{}
-                    break
-                }
+                if m == NONE { break }
                 let mut next = new_set{ c }
                 grow{ out = &next, n = m }
                 for p in paths { if not path_starts{ c, a = m, b = p } { grow{ out = &next, n = p } } }
                 paths = list::items{ list = next }
             }
-            if paths.len == 0 {
-                grow{ &out, n = w }
-                continue
-            }
-            let flags = x - core_of{ x }
-            for p in paths { grow{ &out, n = flags + sub_origin{ i = sub_index{ x }, p } } }
+            for p in paths { grow{ &out, n = p } }
         }
         return list::items{ list = out }
+    }
+
+    // The first step of path q, its outermost field's path.
+    fn path_top { c: Checker, q: u32 } -> u32 {
+        let paths = list::items{ list = c.sub_paths }
+        let mut at = q
+        while at != NONE and at < paths.len and paths[at].parent != NONE { at = paths[at].parent }
+        return at
     }
 
     // ps, without a path that another of them begins.
@@ -10222,6 +10253,7 @@ namespace check {
         _ = list::pop{ list = &c.borrow_stack }
         _ = map::remove{ m = &c.borrow_busy, key = d }
         try! map::put{ m = &c.borrows, key = d, value = out }
+        bump_version{ &c, d }
         let low = map::get{ m = c.borrow_low, key = d } ifnull { n }
         if low < n { borrow_reach{ &c, d, n = low } }
         if low == n { borrow_settle{ &c, d } }
@@ -10260,6 +10292,7 @@ namespace check {
             let old = map::get{ m = c.borrows, key = f } ifnull { borrow_none{} }
             if borrow_covers{ c, old, now } { continue }
             try! map::put{ m = &c.borrows, key = f, value = now }
+            bump_version{ &c, d = f }
             for g in map::get{ m = c.borrow_callers, key = f } ifnull { no_vars{} } {
                 if not map::has{ m = queued, key = g } {
                     try! list::push{ list = &todo, item = g }
@@ -10284,7 +10317,8 @@ namespace check {
             lit = map::new(u64, []u32){ realloc = arena::alloc, heap = c.heap, hash = map::hash_u64, eq = map::eq_u64 },
             fpaths = map::new(u32, []u32){ realloc = arena::alloc, heap = c.heap, hash = map::hash_u32, eq = map::eq_u32 },
             split_of = map::new(u64, Split){ realloc = arena::alloc, heap = c.heap, hash = map::hash_u64, eq = map::eq_u64 },
-            writes = list::new(BorrowWrite){ realloc = arena::alloc, heap = c.heap }, changed = false, results, ..
+            writes = list::new(BorrowWrite){ realloc = arena::alloc, heap = c.heap }, changed = false, results,
+            wkeys = map::new(u64, u32){ realloc = arena::alloc, heap = c.heap, hash = map::hash_u64, eq = map::eq_u64 }, ..
         }
         let first = map::get{ m = c.first_var, key = d }
         if first == null { return borrow_unknown{ c, fields = x.fields } }
@@ -10301,6 +10335,7 @@ namespace check {
         while b.changed {
             b.changed = false
             borrow_block{ &c, &b, block = body }
+            if not b.cyclic { break }
         }
         // A fn that writes `from` a handle field says what its result holds of the tasks'
         // results, and is taken on its word (holder_contracts): what its body reads of the
@@ -10408,7 +10443,11 @@ namespace check {
             for o in out.ok { if not has_id{ xs = returned, n = o } { grow{ out = &more, n = o } } }
             let rest = list::items{ list = more }
             let mut parts = list::new(Part){ realloc = arena::alloc, heap = c.heap }
-            for part in b.ret_parts { try! list::push{ list = &parts, item = Part{ p = part.p, xs = subs_bounded{ c, xs = name_handle_reads{ c, fields = x.fields, xs = expand_locals{ c, b, xs = part.xs }, drop = false } } } } }
+            // A part that holds nothing but what rest does says nothing: it is left out.
+            for part in b.ret_parts {
+                let xs = subs_bounded{ c, xs = name_handle_reads{ c, fields = x.fields, xs = expand_locals{ c, b, xs = part.xs }, drop = false } }
+                if xs.len > 0 { try! list::push{ list = &parts, item = Part{ p = part.p, xs } } }
+            }
             out.ok_rest = subs_bounded{ c, xs = rest }
             out.ok_parts = list::items{ list = parts }
         }
@@ -10459,9 +10498,9 @@ namespace check {
 
     // Stores ws as a summary keeps them: their origins bounded (subs_bounded), and a store into a
     // part of a field's place, or where it points, as into all of it unless it stores what a
-    // read-only field holds, which a caller holds to where it goes (check_keeps); a field's
-    // parts are told apart in no more than SUB_MOST places. Stores of one type into the same
-    // places are one.
+    // read-only field holds, which a caller holds to where it goes (check_keeps); no more than
+    // SUB_MOST parts within one of a field's fields are told apart as places (capped_paths).
+    // Stores of one type into the same places are one.
     fn bounded_writes { c: Checker, fields: []types::Field, ws: []BorrowWrite } -> []BorrowWrite {
         let mut out = list::new(BorrowWrite){ realloc = arena::alloc, heap = c.heap }
         for w in ws {
@@ -10487,7 +10526,7 @@ namespace check {
             }
             if not found { try! list::push{ list = &out, item = BorrowWrite{ ty = w.ty, origins, into, held = w.held } } }
         }
-        // More than SUB_MOST parts of one field told apart as targets: all of the field.
+        // More than SUB_MOST parts within one of a field's fields told apart as targets: fewer, outer ones.
         let mut targets = new_set{ c }
         for w in list::items{ list = out } { for y in w.into { if is_sub{ x = y } { grow{ out = &targets, n = y } } } }
         if targets.len <= SUB_MOST { return bounded_origins{ c, ws = list::items{ list = out } } }
@@ -10496,7 +10535,7 @@ namespace check {
         let mut again = list::new(BorrowWrite){ realloc = arena::alloc, heap = c.heap }
         for w in ws {
             let mut into = new_set{ c }
-            for y in w.into { grow{ out = &into, n = if is_sub{ x = y } and not has_id{ xs = bounded, n = y } { whole_of{ x = y } } else { y } } }
+            for y in w.into { grow{ out = &into, n = if is_sub{ x = y } and not has_id{ xs = bounded, n = y } { bounded_target{ c, bounded, y } } else { y } } }
             let to = list::items{ list = into }
             let mut found = false
             for v at i in list::items{ list = again } {
@@ -10509,6 +10548,16 @@ namespace check {
             if not found { try! list::push{ list = &again, item = BorrowWrite{ ty = w.ty, origins = w.origins, into = to, held = w.held } } }
         }
         return bounded_origins{ c, ws = list::items{ list = again } }
+    }
+
+    // Target y, a part of a field's place or pointees, as the part of bounded that holds it, or
+    // all of the field.
+    fn bounded_target { c: Checker, bounded: []u32, y: u32 } -> u32 {
+        let w = whole_of{ x = y }
+        for z in bounded {
+            if is_sub{ x = z } and whole_of{ x = z } == w and path_starts{ c, a = sub_field{ x = z }, b = sub_field{ x = y } } { return z }
+        }
+        return w
     }
 
     fn bounded_origins { c: Checker, ws: []BorrowWrite } -> []BorrowWrite {
@@ -10588,13 +10637,21 @@ namespace check {
     fn borrow_put { mut c: Checker, mut b: BorrowBody, v: u32, xs: []u32 } {
         let v = root_var{ c, v }
         let old = map::get{ m = b.env, key = v } ifnull { no_vars{} }
+        let wold = map::get{ m = b.wenv, key = v } ifnull { no_vars{} }
+        // What it holds already, as it is and as a whole, changes nothing.
+        if all_in{ xs, set = old } and all_in{ xs, set = wold } and old.len > 0 { return }
         let now = subs_bounded{ c, xs = set_union{ c, a = old, b = xs } }
         if not same_set{ a = now, b = old } { b.changed = true }
         try! map::put{ m = &b.env, key = v, value = now }
-        let wold = map::get{ m = b.wenv, key = v } ifnull { no_vars{} }
         let wnow = subs_bounded{ c, xs = set_union{ c, a = wold, b = xs } }
         if not same_set{ a = wnow, b = wold } { b.changed = true }
         try! map::put{ m = &b.wenv, key = v, value = wnow }
+    }
+
+    // Whether every member of xs is in set.
+    fn all_in { xs: []u32, set: []u32 } -> bool {
+        for x in xs { if not has_id{ xs = set, n = x } { return false } }
+        return true
     }
 
     fn fenv_key { v: u32, k: u32 } -> u64 { return (@as(u64, v) << 32) | @as(u64, k) }
@@ -10630,6 +10687,9 @@ namespace check {
     fn borrow_put_field { mut c: Checker, mut b: BorrowBody, v: u32, k: u32, xs: []u32 } {
         let v = root_var{ c, v }
         let old = map::get{ m = b.env, key = v } ifnull { no_vars{} }
+        if old.len > 0 and all_in{ xs, set = old } and has_id{ xs = map::get{ m = b.fpaths, key = v } ifnull { no_vars{} }, n = k } {
+            if all_in{ xs, set = map::get{ m = b.fenv, key = fenv_key{ v, k } } ifnull { no_vars{} } } { return }
+        }
         let now = subs_bounded{ c, xs = set_union{ c, a = old, b = xs } }
         if not same_set{ a = now, b = old } { b.changed = true }
         try! map::put{ m = &b.env, key = v, value = now }
@@ -10881,6 +10941,9 @@ namespace check {
     // of fields into (WILD: a static).
     fn borrow_store { mut c: Checker, mut b: BorrowBody, t: Id, xs: []u32, into: []u32 } {
         if xs.len == 0 or not contains_ptr{ &c, t, seen = no_vars{} } { return }
+        // Its type as the call made it, the type variables of a generic call's arguments bound:
+        // a caller of this fn substitutes its own type arguments for this fn's parameters in it.
+        let t = types::zonk{ s = &c.ty, t }
         // Into a local of this body's, its place or what it points to: the local holds it.
         let mut any = false
         for y in into { if is_local{ x = y } { any = true } }
@@ -10897,17 +10960,36 @@ namespace check {
             if rest.len == 0 { return }
             into = rest
         }
-        let ws = list::items{ list = b.writes }
-        let mut i: usize = 0
-        while i < ws.len {
-            if ws[i].ty == t and same_set{ a = ws[i].into, b = into } and not ws[i].held {
-                let now = set_union{ c, a = ws[i].origins, b = xs }
-                list::at{ list = b.writes, i }.origins = now
+        // Stores of one type into the same places are one: found by their key.
+        let key = write_key{ ty = t, held = false, into }
+        if let at = map::get{ m = b.wkeys, key } {
+            let w = list::items{ list = b.writes }[at]
+            if w.ty == t and not w.held and same_set{ a = w.into, b = into } {
+                list::at{ list = b.writes, i = @as(usize, at) }.origins = set_union{ c, a = w.origins, b = xs }
                 return
             }
-            i = i + 1
+            // Another's key: look at them all.
+            let ws = list::items{ list = b.writes }
+            let mut i: usize = 0
+            while i < ws.len {
+                if ws[i].ty == t and same_set{ a = ws[i].into, b = into } and not ws[i].held {
+                    let now = set_union{ c, a = ws[i].origins, b = xs }
+                    list::at{ list = b.writes, i }.origins = now
+                    return
+                }
+                i = i + 1
+            }
+        } else {
+            try! map::put{ m = &b.wkeys, key, value = @as(u32, b.writes.len) }
         }
         try! list::push{ list = &b.writes, item = BorrowWrite{ ty = t, origins = xs, into, .. } }
+    }
+
+    // A key of stores of type ty into places into, the same whatever into's order.
+    fn write_key { ty: Id, held: bool, into: []u32 } -> u64 {
+        let mut x: u64 = @as(u64, into.len) *% 0x100000001B3
+        for y in into { x = x +% ((@as(u64, y) +% 0x9E3779B9) *% 0x9E3779B97F4A7C15) }
+        return x ^ (@as(u64, ty) *% 0xC2B2AE3D27D4EB4F) ^ (if held { @as(u64, 1) } else { 0 })
     }
 
     // Whether sets a and b have the same members.
@@ -11071,7 +11153,7 @@ namespace check {
     // its origins hold, and what was put there.
     // A local's address (LOCAL) is read through as what the local holds, and a value whose
     // pointees hold x (DEEP) gives x, and may give what holds it deeper still.
-    fn through_set { c: Checker, b: BorrowBody, xs: []u32 } -> []u32 {
+    fn through_set { mut c: Checker, b: BorrowBody, xs: []u32 } -> []u32 {
         let mut out = new_set{ c }
         let mut loads = false
         for x in xs {
@@ -11086,10 +11168,26 @@ namespace check {
                 continue
             }
             loads = true
-            grow{ &out, n = prime_of{ x } }
+            grow{ &out, n = deref_deeper{ &c, x } }
         }
         if loads { grow{ &out, n = LOAD } }
         return list::items{ list = out }
+    }
+
+    // What a value read through one that holds x holds (prime_of): of the value at a path through
+    // a pointer, which is primed already, the path one step through it further, where the
+    // value there is a pointer or a slice and the path not too deep; otherwise x, which holds
+    // what it reaches too.
+    fn deref_deeper { mut c: Checker, x: u32 } -> u32 {
+        if not (is_sub{ x } and is_primed{ x }) { return prime_of{ x } }
+        let p = sub_field{ x }
+        if not path_has_deref{ c, q = p } { return prime_of{ x } }
+        let t = list::items{ list = c.sub_paths }[p].ty
+        let pt = pointee_type{ c, t }
+        if pt == types::ERROR { return x }
+        let np = sub_path{ &c, parent = p, k = DEREF, ty = pt, root = t }
+        if np == NONE or np >= 65535 { return x }
+        return (x - core_of{ x }) + sub_origin{ i = sub_index{ x }, p = np }
     }
 
     fn borrow_origins { c: Checker, v: BorrowValue } -> []u32 { return set_union{ c, a = v.ok, b = v.err } }
@@ -11176,15 +11274,17 @@ namespace check {
                 cond{ x } => { borrow_if{ &c, &b, x } }
                 choose{ x } => { borrow_match{ &c, &b, x } }
                 loop{ c = test, body } => {
+                    b.cyclic = true
                     _ = borrow_expr{ &c, &b, e = test }
                     borrow_block{ &c, &b, block = body }
                 }
                 each{ item, by_ref, iter, hi, body } => {
+                    b.cyclic = true
                     // An element, or its place, comes from what is gone over, as `let x = s[i]`:
                     // an element of a slice is read through it, and holds what it points to.
                     let mut xs = borrow_origins{ c, v = borrow_expr{ &c, &b, e = iter } }
                     let over_array = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = type_of_expr{ c, e = iter } } } is array
-                    if not by_ref and not over_array { xs = through_set{ c, b, xs } }
+                    if not by_ref and not over_array { xs = through_set{ &c, b, xs } }
                     // `&x` of an array's element is in the array's place.
                     if by_ref and over_array { xs = set_union{ c, a = xs, b = borrow_address{ &c, &b, e = iter } } }
                     if let e = hi {
@@ -11195,7 +11295,10 @@ namespace check {
                     }
                     borrow_block{ &c, &b, block = body }
                 }
-                deferred{ body } => { borrow_block{ &c, &b, block = body } }
+                deferred{ body } => {
+                    b.cyclic = true
+                    borrow_block{ &c, &b, block = body }
+                }
                 scope{ body } => { borrow_block{ &c, &b, block = body } }
                 else => {}
             }
@@ -11269,44 +11372,67 @@ namespace check {
     // An origin x | DEEP, what the pointees of a value hold, maps to what x maps to, deepened.
     fn borrow_map_args { mut c: Checker, b: BorrowBody, xs: []u32, actual: [][]u32, places: [][]u32, tasks: []BorrowValue, subs: []SubArg } -> []u32 {
         let mut out = new_set{ c }
+        for x in xs { map_origin{ &c, b, &out, x, actual, places, tasks, subs } }
+        return list::items{ list = out }
+    }
+
+    // What origin x of a callee's summary holds in its caller, added to out (borrow_map_args).
+    fn map_origin { mut c: Checker, b: BorrowBody, mut out: list::List(u32, Heap), x: u32, actual: [][]u32, places: [][]u32, tasks: []BorrowValue, subs: []SubArg } {
+        if is_deep{ x } and not is_local{ x } {
+            let mut inner = new_set{ c }
+            map_origin{ &c, b, out = &inner, x = x - DEEP, actual, places, tasks, subs }
+            for y in list::items{ list = inner } { grow{ &out, n = if can_deepen{ x = y } { y | DEEP } else { y } } }
+            return
+        }
+        if is_sub{ x } and subs.len > 0 {
+            let si = sub_index{ x }
+            let sf = sub_field{ x }
+            for a in subs {
+                if a.i == si and a.p == sf {
+                    for y in if is_primed{ x } and not a.through { through_set{ &c, b, xs = a.xs } } else { a.xs } { grow{ &out, n = y } }
+                    return
+                }
+            }
+        }
+        if is_place{ x } {
+            let i = field_of{ x }
+            if i < places.len { for y in places[i] { grow{ &out, n = y } } }
+            return
+        }
+        let part = get_task_part{ x }
+        if part != 0 {
+            let k = get_task_field{ x }
+            if k >= tasks.len { return }
+            let ys = if part == TASK_OK { tasks[k].ok } else { tasks[k].err }
+            for y in if is_primed{ x } { through_set{ &c, b, xs = ys } } else { ys } { grow{ &out, n = y } }
+            return
+        }
+        if is_load{ x } {
+            grow{ &out, n = LOAD }
+            return
+        }
+        let i = unprime{ x }
+        if i == WILD or i >= actual.len { return }
+        for y in if is_primed{ x } { through_set{ &c, b, xs = actual[i] } } else { actual[i] } { grow{ &out, n = y } }
+    }
+
+    // What a call's summary's origins hold in its caller (borrow_map_args), each mapped once.
+    struct Mapper { actual: [][]u32, places: [][]u32, tasks: []BorrowValue, subs: []SubArg, memo: map::Map(u32, []u32, Heap) }
+
+    fn map_with { mut c: Checker, b: BorrowBody, mut m: Mapper, xs: []u32 } -> []u32 {
+        if xs.len == 0 { return xs }
+        let mut out = new_set{ c }
         for x in xs {
-            if is_deep{ x } and not is_local{ x } {
-                for y in borrow_map_args{ &c, b, xs = one_id{ c, n = x - DEEP }, actual, places, tasks, subs } {
-                    grow{ &out, n = if can_deepen{ x = y } { y | DEEP } else { y } }
-                }
-                continue
+            let mut ys = no_vars{}
+            if let got = map::get{ m = m.memo, key = x } {
+                ys = got
+            } else {
+                let mut one = new_set{ c }
+                map_origin{ &c, b, out = &one, x, actual = m.actual, places = m.places, tasks = m.tasks, subs = m.subs }
+                ys = list::items{ list = one }
+                try! map::put{ m = &m.memo, key = x, value = ys }
             }
-            if is_sub{ x } {
-                let mut found = false
-                for a in subs {
-                    if a.i == sub_index{ x } and a.p == sub_field{ x } {
-                        for y in if is_primed{ x } and not a.through { through_set{ c, b, xs = a.xs } } else { a.xs } { grow{ &out, n = y } }
-                        found = true
-                        break
-                    }
-                }
-                if found { continue }
-            }
-            if is_place{ x } {
-                let i = field_of{ x }
-                if i < places.len { for y in places[i] { grow{ &out, n = y } } }
-                continue
-            }
-            let part = get_task_part{ x }
-            if part != 0 {
-                let k = get_task_field{ x }
-                if k >= tasks.len { continue }
-                let ys = if part == TASK_OK { tasks[k].ok } else { tasks[k].err }
-                for y in if is_primed{ x } { through_set{ c, b, xs = ys } } else { ys } { grow{ &out, n = y } }
-                continue
-            }
-            if is_load{ x } {
-                grow{ &out, n = LOAD }
-                continue
-            }
-            let i = unprime{ x }
-            if i == WILD or i >= actual.len { continue }
-            for y in if is_primed{ x } { through_set{ c, b, xs = actual[i] } } else { actual[i] } { grow{ &out, n = y } }
+            for y in ys { grow{ &out, n = y } }
         }
         return list::items{ list = out }
     }
@@ -11320,25 +11446,31 @@ namespace check {
     // what the argument's field k holds, where it is known apart from its other fields.
     fn borrow_subs { mut c: Checker, mut b: BorrowBody, e: syntax::Expr, items: []syntax::Item, fields: []types::Field, s: Borrow } -> []SubArg {
         let mut out = list::new(SubArg){ realloc = arena::alloc, heap = c.heap }
-        add_subs{ &c, &b, e, items, fields, xs = s.ok, out = &out }
-        add_subs{ &c, &b, e, items, fields, xs = s.err, out = &out }
-        for w in s.writes { if not w.held { add_subs{ &c, &b, e, items, fields, xs = w.origins, out = &out } } }
+        let mut seen = map::new(u32, bool){ realloc = arena::alloc, heap = c.heap, hash = map::hash_u32, eq = map::eq_u32 }
+        add_subs{ &c, &b, e, items, fields, xs = s.ok, out = &out, &seen }
+        add_subs{ &c, &b, e, items, fields, xs = s.err, out = &out, &seen }
+        add_subs{ &c, &b, e, items, fields, xs = s.ok_deep, out = &out, &seen }
+        add_subs{ &c, &b, e, items, fields, xs = s.err_deep, out = &out, &seen }
+        add_subs{ &c, &b, e, items, fields, xs = s.ok_rest, out = &out, &seen }
+        for part in s.ok_parts { add_subs{ &c, &b, e, items, fields, xs = part.xs, out = &out, &seen } }
+        for w in s.writes { if not w.held { add_subs{ &c, &b, e, items, fields, xs = w.origins, out = &out, &seen } } }
         for r in s.results {
-            add_subs{ &c, &b, e, items, fields, xs = r.ok, out = &out }
-            add_subs{ &c, &b, e, items, fields, xs = r.err, out = &out }
+            add_subs{ &c, &b, e, items, fields, xs = r.ok, out = &out, &seen }
+            add_subs{ &c, &b, e, items, fields, xs = r.err, out = &out, &seen }
         }
         return list::items{ list = out }
     }
 
-    fn add_subs { mut c: Checker, mut b: BorrowBody, e: syntax::Expr, items: []syntax::Item, fields: []types::Field, xs: []u32, mut out: list::List(SubArg, Heap) } {
+    // seen: the subs found already, by origin without PRIME or DEEP.
+    fn add_subs { mut c: Checker, mut b: BorrowBody, e: syntax::Expr, items: []syntax::Item, fields: []types::Field, xs: []u32, mut out: list::List(SubArg, Heap), mut seen: map::Map(u32, bool, Heap) } {
         for x in xs {
             if not is_sub{ x } { continue }
             let i = sub_index{ x }
             let p = sub_field{ x }
             if i >= fields.len { continue }
-            let mut have = false
-            for a in list::items{ list = out } { if a.i == i and a.p == p { have = true } }
-            if have { continue }
+            let key = core_of{ x }
+            if map::has{ m = seen, key } { continue }
+            try! map::put{ m = &seen, key, value = true }
             if is_primed{ x } and path_has_deref{ c, q = p } {
                 if let ys = arg_deref{ &c, &b, e, items, field = fields[i], p } { try! list::push{ list = &out, item = SubArg{ i, p, xs = ys, through = true } } }
                 continue
@@ -11420,42 +11552,20 @@ namespace check {
                         continue
                     }
                 }
-                for v in through_set{ c, b, xs = one_id{ c, n = y } } { grow{ &out, n = v } }
+                for v in through_set{ &c, b, xs = one_id{ c, n = y } } { grow{ &out, n = v } }
             }
             return list::items{ list = out }
         }
         return null
     }
 
-    // The steps of path p, split at its first step through a pointer: the path before it (NONE
-    // for none), the step's own path, and the fields after it; null if another such step follows.
-    struct DerefSplit { before: u32, step: u32, after: []u32 }
-
-    fn split_deref { c: Checker, p: u32 } -> ?DerefSplit {
-        let paths = list::items{ list = c.sub_paths }
-        let ks = path_ks{ c, q = p }
-        let mut d: usize = 0
-        while d < ks.len and ks[d] != DEREF { d = d + 1 }
-        if d == ks.len { return null }
-        for k in ks[d + 1..] { if k == DEREF { return null } }
-        let mut step = p
-        let mut n = ks.len
-        while n > d + 1 {
-            step = paths[step].parent
-            n = n - 1
-        }
-        return DerefSplit{ before = paths[step].parent, step, after = ks[d + 1..] }
-    }
-
-    // What the part at path p, a path through a pointer (DEREF), of call e's argument for field
-    // holds, read through: of each of the body's locals the pointer may point to, that part; of
-    // a field of this fn's it may be, its own path through the pointer; of anything else, all
-    // it reaches. Null if it isn't known.
+    // What the part at path p, a path through pointers (DEREF), of call e's argument for field
+    // holds, read through: at each step, of each of the body's locals the pointer may point to,
+    // that part; of a field of this fn's it may be, its own path through the pointers; of
+    // anything else, all it reaches. Null if it isn't known.
     fn arg_deref { mut c: Checker, mut b: BorrowBody, e: syntax::Expr, items: []syntax::Item, field: types::Field, p: u32 } -> ?[]u32 {
-        let sp = split_deref{ c, p } ifnull { return null }
-        let paths = list::items{ list = c.sub_paths }
-        let t = paths[sp.step].ty
-        let ptr = if sp.before == NONE { field.ty } else { paths[sp.before].ty }
+        let sp = deref_steps{ c, p } ifnull { return null }
+        let ptr = if sp.before == NONE { field.ty } else { list::items{ list = c.sub_paths }[sp.before].ty }
         let mut found = false
         let mut ys = no_vars{}
         for it in items {
@@ -11476,28 +11586,94 @@ namespace check {
             }
         }
         if not found { return null }
-        let q = if sp.after.len > 0 and apart_struct{ c, t } { path_under{ &c, at = NONE, ks = sp.after, t } } else { NONE }
+        let ks = path_ks{ c, q = p }
+        let mut first: usize = 0
+        while ks[first] != DEREF { first = first + 1 }
         let mut out = new_set{ c }
-        for y in ys {
-            if is_local{ x = y } and not is_deep{ x = y } {
-                let l = local_of{ x = y }
-                let vs = if q != NONE and same_struct{ c, a = get_var{ c, v = l }.ty, b = t } { local_part{ &c, b, v = l, q } } else { map::get{ m = b.env, key = l } ifnull { no_vars{} } }
-                for v in vs { grow{ &out, n = v } }
-                for v in through_set{ c, b, xs = vs } { grow{ &out, n = v } }
-                continue
-            }
-            if field_value{ b, x = y } {
-                let at = if is_sub{ x = y } { sub_field{ x = y } } else { NONE }
-                let np = deref_path{ &c, at, ptr, t, ks = sp.after }
-                if np != NONE {
-                    grow{ &out, n = sub_origin{ i = unprime{ x = y }, p = np } | PRIME }
-                    grow{ &out, n = LOAD }
+        let mut at_step: usize = first
+        let mut j: usize = 0
+        let mut ptr_ty = ptr
+        while j < sp.steps.len {
+            let t = list::items{ list = c.sub_paths }[sp.steps[j]].ty
+            let after = sp.afters[j]
+            let q = if after.len > 0 and apart_struct{ c, t } { path_under{ &c, at = NONE, ks = after, t } } else { NONE }
+            let last = j + 1 == sp.steps.len
+            let mut next = new_set{ c }
+            for y in ys {
+                if is_local{ x = y } and not is_deep{ x = y } {
+                    let l = local_of{ x = y }
+                    let vs = if q != NONE and same_struct{ c, a = get_var{ c, v = l }.ty, b = t } { local_part{ &c, b, v = l, q } } else { map::get{ m = b.env, key = l } ifnull { no_vars{} } }
+                    if last {
+                        for v in vs { grow{ &out, n = v } }
+                        for v in through_set{ &c, b, xs = vs } { grow{ &out, n = v } }
+                    } else {
+                        for v in vs { grow{ out = &next, n = v } }
+                    }
                     continue
                 }
+                if field_value{ b, x = y } {
+                    // A field of this fn's: its own path through the pointers, the rest of p's.
+                    let at = if is_sub{ x = y } { sub_field{ x = y } } else { NONE }
+                    let np = path_through{ &c, at, ptr = ptr_ty, ks = ks[at_step..] }
+                    if np != NONE {
+                        grow{ &out, n = sub_origin{ i = unprime{ x = y }, p = np } | PRIME }
+                        grow{ &out, n = LOAD }
+                        continue
+                    }
+                }
+                let ws = through_set{ &c, b, xs = one_id{ c, n = y } }
+                if last {
+                    for v in ws { grow{ &out, n = v } }
+                } else {
+                    for v in projected_ks{ &c, b, xs = ws, t, ks = after } { grow{ out = &next, n = v } }
+                }
             }
-            for v in through_set{ c, b, xs = one_id{ c, n = y } } { grow{ &out, n = v } }
+            if last { break }
+            ys = list::items{ list = next }
+            // The next step's pointer: the value at this step's part.
+            at_step = at_step + 1 + after.len
+            ptr_ty = if q != NONE { list::items{ list = c.sub_paths }[q].ty } else { t }
+            j = j + 1
         }
         return list::items{ list = out }
+    }
+
+    // xs, what a value of type t holds, as what its part at fields ks holds (projected).
+    fn projected_ks { mut c: Checker, b: BorrowBody, xs: []u32, t: Id, ks: []u32 } -> []u32 {
+        let mut out = xs
+        let mut ty = t
+        for k in ks {
+            if not apart_struct{ c, t = ty } { return out }
+            let fs = part_fields{ &c, t = types::prune{ s = c.ty, t = ty } }
+            if k >= fs.len { return out }
+            out = projected{ &c, b, xs = out, t = ty, k }
+            ty = fs[k].ty
+        }
+        return out
+    }
+
+    // The path at, then steps ks, which begin with a step through pointer type ptr and may step
+    // through more pointers (DEREF): NONE if it is too deep, or a step isn't a struct's field or
+    // a pointer's pointee.
+    fn path_through { mut c: Checker, at: u32, ptr: Id, ks: []u32 } -> u32 {
+        let mut cur = at
+        let mut ty = ptr
+        for k in ks {
+            if k == DEREF {
+                let pt = pointee_type{ c, t = ty }
+                if pt == types::ERROR { return NONE }
+                cur = sub_path{ &c, parent = cur, k = DEREF, ty = pt, root = ty }
+                ty = pt
+            } else {
+                if not apart_struct{ c, t = ty } { return NONE }
+                let fs = part_fields{ &c, t = types::prune{ s = c.ty, t = ty } }
+                if k >= fs.len { return NONE }
+                cur = sub_path{ &c, parent = cur, k, ty = fs[k].ty, root = ty }
+                ty = fs[k].ty
+            }
+            if cur == NONE { return NONE }
+        }
+        return cur
     }
 
     // Local v, or its part at path at, is given e's value, which holds xs: with its parts apart,
@@ -11625,7 +11801,7 @@ namespace check {
                     } else if not handle_type{ c, t = fields[j].ty } {
                         // `&p`: p's place, and what it holds; another pointer, where it points.
                         list::items{ list = places }[j] = xs
-                        list::items{ list = actual }[j] = if v.k is addr{ e = x } { borrow_origins{ c, v = borrow_expr{ &c, &b, e = x.* } } } else { through_set{ c, b, xs } }
+                        list::items{ list = actual }[j] = if v.k is addr{ e = x } { borrow_origins{ c, v = borrow_expr{ &c, &b, e = x.* } } } else { through_set{ &c, b, xs } }
                         if bind { aggregate = set_union{ c, a = aggregate, b = set_union{ c, a = xs, b = list::items{ list = actual }[j] } } }
                     }
                     let mut done = false
@@ -11652,7 +11828,7 @@ namespace check {
                         // A pointer given for a `mut` field: the place is where it points, and
                         // what the place points to is where what it holds does.
                         list::items{ list = place }[j] = pointee_of{ c, xs }
-                        list::items{ list = pointee }[j] = pointee_of{ c, xs = through_set{ c, b, xs } }
+                        list::items{ list = pointee }[j] = pointee_of{ c, xs = through_set{ &c, b, xs } }
                     } else if not done {
                         list::items{ list = pointee }[j] = pointee_of{ c, xs }
                     }
@@ -11680,7 +11856,7 @@ namespace check {
                             // `&F`: a `mut` field's of this fn is its place; another local's
                             // holds what it holds; a `&x` binding is where it points.
                             let at = if is_mut_field{ c, b, v = rv } { one_id{ c, n = (rv - b.first) | PLACE } } else { xs }
-                            let has = if get_var{ c, v = rv }.indirect and not is_mut_field{ c, b, v = rv } { set_union{ c, a = xs, b = through_set{ c, b, xs } } } else { xs }
+                            let has = if get_var{ c, v = rv }.indirect and not is_mut_field{ c, b, v = rv } { set_union{ c, a = xs, b = through_set{ &c, b, xs } } } else { xs }
                             list::items{ list = places }[j] = at
                             list::items{ list = actual }[j] = has
                             if bind { aggregate = set_union{ c, a = aggregate, b = set_union{ c, a = at, b = has } } }
@@ -11742,14 +11918,51 @@ namespace check {
         let hs = list::items{ list = handles }
         let made = captured
         let subs = borrow_subs{ &c, &b, e, items, fields, s = summary }
+        // A bind of a named fn, given for a field whose value the callee calls: calling it does
+        // what a direct call of the fn with the bind's arguments does, by the fn's summary, rather
+        // than store anything it holds anywhere it points (§14, Escape check, rule 2): a bind
+        // keeps none of its fields in another it gives (rule 7).
+        if effects and d != NONE {
+            for it in items {
+                if it.spread { continue }
+                let braced{ callee = bc, items = bound, bind = is_bind } = it.value.k else { continue }
+                if not is_bind or not (nodes::get{ m = c.refs, key = expr_key{ e = bc.* } } is func) { continue }
+                let j = types::field_index{ fields, name = item_name{ c, it } } ifnull { continue }
+                if fields[j].mutable or not held_reads{ s = summary, j = @as(u32, j) } { continue }
+                _ = borrow_call{ &c, &b, e = it.value, callee = bc.*, items = bound, bind = false, effects = true }
+                list::items{ list = stored }[j] = no_vars{}
+            }
+        }
         let no_subs = slice::empty(SubArg){}
+        // A direct call found again with all it reads as it was does what it did: its effects
+        // are made again, its value is the same (CallMemo).
+        let memo = effects and d != NONE and not map::has{ m = c.lends, key = d }
+        let mut sig = new_set{ c }
+        if memo {
+            call_signature{ c, b, out = &sig, version = map::get{ m = c.borrow_versions, key = d } ifnull { 0 }, actual = args, places = ps, pointee = list::items{ list = pointee }, local = list::items{ list = local }, local_at = list::items{ list = local_at }, stored = list::items{ list = stored }, tasks = ts, handles = hs, made, subs }
+            if let m = map::get{ m = c.call_memo, key = expr_key{ e } } {
+                if same_ids{ a = m.sig, b = list::items{ list = sig } } {
+                    for x in m.effects { replay_effect{ &c, &b, x } }
+                    _ = map::remove{ m = &b.split_of, key = expr_key{ e } }
+                    if let sp = m.split { try! map::put{ m = &b.split_of, key = expr_key{ e }, value = sp } }
+                    return m.out
+                }
+            }
+        }
+        let mut done = list::new(Effect){ realloc = arena::alloc, heap = c.heap }
+        // Each origin of the summary's, mapped once for this call: by the arguments, or by what
+        // the function values given hold (held stores).
+        let mut by_args = Mapper{ actual = args, places = ps, tasks = ts, subs, memo = map::new(u32, []u32){ realloc = arena::alloc, heap = c.heap, hash = map::hash_u32, eq = map::eq_u32 } }
+        let mut by_held = Mapper{ actual = list::items{ list = stored }, places = ps, tasks = ts, subs = no_subs, memo = map::new(u32, []u32){ realloc = arena::alloc, heap = c.heap, hash = map::hash_u32, eq = map::eq_u32 } }
         // What the tasks it leaves in the handles passed to it may return (§14, Escape check,
         // rule 9): by its summary, and by what a start lends into a handle, which returns what a
         // direct call of the bind lent would. Without effects, only its result is wanted: the
         // value a task returns, whose call's stores its start's summary has.
         for r in summary.results {
             if not effects or r.field >= hs.len or hs[r.field] == NONE { continue }
-            put_results{ &c, &b, v = hs[r.field], r = BorrowValue{ ok = borrow_map_args{ &c, b, xs = r.ok, actual = args, places = ps, tasks = ts, subs }, err = borrow_map_args{ &c, b, xs = r.err, actual = args, places = ps, tasks = ts, subs } } }
+            let rok = map_with{ &c, b, m = &by_args, xs = r.ok }
+            let rerr = map_with{ &c, b, m = &by_args, xs = r.err }
+            effect{ &c, &b, &done, x = Effect{ kind = EffectKind::results, v = hs[r.field], xs = rok, ys = rerr, .. } }
         }
         if d != NONE and effects {
             for l in map::get{ m = c.lends, key = d } ifnull { slice::empty(Lend){} } {
@@ -11762,12 +11975,12 @@ namespace check {
         i = 0
         while effects and i < summary.writes.len {
             let w = summary.writes[i]
-            let t = if d == NONE { w.ty } else { types::subst{ s = &c.ty, t = w.ty, decl = d, args = targs } }
-            let xs = borrow_map_args{ &c, b, xs = w.origins, actual = if w.held { list::items{ list = stored } } else { args }, places = ps, tasks = ts, subs = if w.held { no_subs } else { subs } }
+            let t = if d == NONE or targs.len == 0 or not types::has_params{ s = c.ty, t = w.ty } { w.ty } else { types::subst{ s = &c.ty, t = w.ty, decl = d, args = targs } }
+            let xs = if w.held { map_with{ &c, b, m = &by_held, xs = w.origins } } else { map_with{ &c, b, m = &by_args, xs = w.origins } }
             if w.into.len == 0 and w.held {
-                borrow_held{ &c, &b, xs }
+                effect{ &c, &b, &done, x = Effect{ kind = EffectKind::held, xs, .. } }
             } else if w.into.len == 0 {
-                borrow_write{ &c, &b, t, xs }
+                effect{ &c, &b, &done, x = Effect{ kind = EffectKind::store, t, xs, .. } }
             } else {
                 let mut to = no_vars{}
                 // Whether every place it goes into is a local of this fn's, given as `&v`, whose
@@ -11791,7 +12004,7 @@ namespace check {
                             let deep = fields[j].mutable and is_primed{ x = y }
                             let ys = if deep { deepened{ c, xs } } else { xs }
                             let at = part_under{ &c, at = list::items{ list = local_at }[j], q, t = fields[j].ty }
-                            if at == NONE { borrow_put{ &c, &b, v, xs = ys } } else { borrow_put_field{ &c, &b, v, k = at, xs = ys } }
+                            effect{ &c, &b, &done, x = Effect{ kind = EffectKind::put, v, k = at, xs = ys, .. } }
                         }
                     } else if is_primed{ x = y } {
                         // Where a part of a `mut` field's place points: where that part of the place given does.
@@ -11804,19 +12017,21 @@ namespace check {
                     }
                 }
                 if to.len > 0 {
-                    borrow_store{ &c, &b, t, xs, into = to }
+                    effect{ &c, &b, &done, x = Effect{ kind = EffectKind::store, t, xs, ys = to, .. } }
                 } else if not locals {
-                    borrow_write{ &c, &b, t, xs }
+                    effect{ &c, &b, &done, x = Effect{ kind = EffectKind::store, t, xs, .. } }
                 }
             }
             i = i + 1
         }
         let held = list::items{ list = stored }
-        let mut ok = set_union{ c, a = borrow_map_args{ &c, b, xs = summary.ok, actual = args, places = ps, tasks = ts, subs }, b = borrow_map_args{ &c, b, xs = summary.held_ok, actual = held, places = ps, tasks = ts, subs = no_subs } }
-        let mut err = set_union{ c, a = borrow_map_args{ &c, b, xs = summary.err, actual = args, places = ps, tasks = ts, subs }, b = borrow_map_args{ &c, b, xs = summary.held_err, actual = held, places = ps, tasks = ts, subs = no_subs } }
+        let ok_held = map_with{ &c, b, m = &by_held, xs = summary.held_ok }
+        let mut ok = set_union{ c, a = map_with{ &c, b, m = &by_args, xs = summary.ok }, b = ok_held }
+        let err_held = map_with{ &c, b, m = &by_held, xs = summary.held_err }
+        let mut err = set_union{ c, a = map_with{ &c, b, m = &by_args, xs = summary.err }, b = err_held }
         // What the pointees of its result hold, as its summary says.
-        if summary.ok_deep.len > 0 { ok = set_union{ c, a = ok, b = deepened{ c, xs = borrow_map_args{ &c, b, xs = summary.ok_deep, actual = args, places = ps, tasks = ts, subs } } } }
-        if summary.err_deep.len > 0 { err = set_union{ c, a = err, b = deepened{ c, xs = borrow_map_args{ &c, b, xs = summary.err_deep, actual = args, places = ps, tasks = ts, subs } } } }
+        if summary.ok_deep.len > 0 { ok = set_union{ c, a = ok, b = deepened{ c, xs = map_with{ &c, b, m = &by_args, xs = summary.ok_deep } } } }
+        if summary.err_deep.len > 0 { err = set_union{ c, a = err, b = deepened{ c, xs = map_with{ &c, b, m = &by_args, xs = summary.err_deep } } } }
         // What the callee loaded is loaded here too. What a function value returns of what it
         // holds is derived from the places it holds (made), whatever was stored there.
         if may_load{ c, fields, xs = set_union{ c, a = summary.ok, b = summary.held_ok } } { ok = set_add{ c, xs = ok, n = LOAD } }
@@ -11824,20 +12039,139 @@ namespace check {
         let out = BorrowValue{ ok = set_union{ c, a = made, b = ok }, err = set_union{ c, a = made, b = err } }
         // The success value's parts, as the callee's summary has them.
         _ = map::remove{ m = &b.split_of, key = expr_key{ e } }
+        let mut split: ?Split = null
         if summary.ok_parts.len > 0 {
             let mut parts = list::new(Part){ realloc = arena::alloc, heap = c.heap }
-            for part in summary.ok_parts { try! list::push{ list = &parts, item = Part{ p = part.p, xs = borrow_map_args{ &c, b, xs = part.xs, actual = args, places = ps, tasks = ts, subs } } } }
-            let mut rest = set_union{ c, a = made, b = borrow_map_args{ &c, b, xs = summary.ok_rest, actual = args, places = ps, tasks = ts, subs } }
-            rest = set_union{ c, a = rest, b = borrow_map_args{ &c, b, xs = summary.held_ok, actual = held, places = ps, tasks = ts, subs = no_subs } }
+            for part in summary.ok_parts { try! list::push{ list = &parts, item = Part{ p = part.p, xs = map_with{ &c, b, m = &by_args, xs = part.xs } } } }
+            let mut rest = set_union{ c, a = made, b = map_with{ &c, b, m = &by_args, xs = summary.ok_rest } }
+            rest = set_union{ c, a = rest, b = ok_held }
             if has_id{ xs = ok, n = LOAD } { rest = set_add{ c, xs = rest, n = LOAD } }
-            try! map::put{ m = &b.split_of, key = expr_key{ e }, value = Split{ rest, parts = list::items{ list = parts } } }
+            let sp = Split{ rest, parts = list::items{ list = parts } }
+            try! map::put{ m = &b.split_of, key = expr_key{ e }, value = sp }
+            split = sp
         }
         // Only a declared !T summary distinguishes success from failure. A generic T
         // instantiated as !U carries an ordinary value, which may itself be either variant;
         // the result of a fn that returns its tasks' results is theirs, success and error apart.
-        if d != NONE and not borrow_result{ c, d } and not returns_tasks_apart{ c, d } { return borrow_project{ c, value = out } }
-        return out
+        let value = if d != NONE and not borrow_result{ c, d } and not returns_tasks_apart{ c, d } { borrow_project{ c, value = out } } else { out }
+        if memo { try! map::put{ m = &c.call_memo, key = expr_key{ e }, value = CallMemo{ sig = list::items{ list = sig }, effects = list::items{ list = done }, out = value, split } } }
+        return value
     }
+
+    // What a direct call found, by the summary it went by and what it was given (call_signature):
+    // its effects on the body summarized, in order, its value, and its success value's parts.
+    struct CallMemo { sig: []u32, effects: []Effect, out: BorrowValue, split: ?Split }
+
+    // One effect of a call on the body summarized: what the tasks in handle local v return
+    // (results: xs and ys, success and error); a held store (held); a store of a value of type t
+    // holding xs into places ys, or into memory no field reaches without ys (store); or local
+    // v's part at path k, NONE for all of it, holds xs (put).
+    enum EffectKind: u8 { results, held, store, put }
+    struct Effect { kind: EffectKind, v: u32 = NONE, k: u32 = NONE, t: Id = types::ERROR, xs: []u32 = [], ys: []u32 = [] }
+
+    fn effect { mut c: Checker, mut b: BorrowBody, mut done: list::List(Effect, Heap), x: Effect } {
+        try! list::push{ list = &done, item = x }
+        replay_effect{ &c, &b, x }
+    }
+
+    fn replay_effect { mut c: Checker, mut b: BorrowBody, x: Effect } {
+        match x.kind {
+            results => { put_results{ &c, &b, v = x.v, r = BorrowValue{ ok = x.xs, err = x.ys } } }
+            held => { borrow_held{ &c, &b, xs = x.xs } }
+            store => { if x.ys.len > 0 { borrow_store{ &c, &b, t = x.t, xs = x.xs, into = x.ys } } else { borrow_write{ &c, &b, t = x.t, xs = x.xs } } }
+            put => { if x.k == NONE { borrow_put{ &c, &b, v = x.v, xs = x.xs } } else { borrow_put_field{ &c, &b, v = x.v, k = x.k, xs = x.xs } } }
+        }
+    }
+
+    fn bump_version { mut c: Checker, d: u32 } {
+        let n = map::get{ m = c.borrow_versions, key = d } ifnull { 0 }
+        try! map::put{ m = &c.borrow_versions, key = d, value = n + 1 }
+    }
+
+    // All a direct call's mapping reads, in order, each set sorted: the callee's summary's
+    // version, what each field is given, the subs, and what each local whose address they hold
+    // holds, which a value read through it does.
+    fn call_signature { c: Checker, b: BorrowBody, mut out: list::List(u32, Heap), version: u32, actual: [][]u32, places: [][]u32, pointee: [][]u32, local: []u32, local_at: []u32, stored: [][]u32, tasks: []BorrowValue, handles: []u32, made: []u32, subs: []SubArg } {
+        push{ xs = &out, n = version }
+        let mut locals = new_set{ c }
+        let mut i: usize = 0
+        while i < actual.len {
+            sig_set{ c, &out, xs = actual[i], &locals }
+            sig_set{ c, &out, xs = places[i], &locals }
+            sig_set{ c, &out, xs = pointee[i], &locals }
+            sig_set{ c, &out, xs = stored[i], &locals }
+            sig_set{ c, &out, xs = tasks[i].ok, &locals }
+            sig_set{ c, &out, xs = tasks[i].err, &locals }
+            push{ xs = &out, n = local[i] }
+            push{ xs = &out, n = local_at[i] }
+            push{ xs = &out, n = handles[i] }
+            i = i + 1
+        }
+        sig_set{ c, &out, xs = made, &locals }
+        for a in subs {
+            push{ xs = &out, n = a.i }
+            push{ xs = &out, n = a.p }
+            push{ xs = &out, n = if a.through { 1 } else { 0 } }
+            sig_set{ c, &out, xs = a.xs, &locals }
+        }
+        // What the locals read through hold, one level, as through_set reads them.
+        let ls = list::items{ list = locals }
+        sort_ids{ xs = ls }
+        for l in ls {
+            push{ xs = &out, n = l }
+            let mut none = new_set{ c }
+            sig_set{ c, &out, xs = map::get{ m = b.env, key = l } ifnull { no_vars{} }, locals = &none }
+        }
+    }
+
+    // xs, sorted, after its length, into out; the locals whose addresses it holds into locals.
+    fn sig_set { c: Checker, mut out: list::List(u32, Heap), xs: []u32, mut locals: list::List(u32, Heap) } {
+        push{ xs = &out, n = @as(u32, xs.len) }
+        let at = out.len
+        for x in xs {
+            push{ xs = &out, n = x }
+            if is_local{ x } and not is_deep{ x } { grow{ out = &locals, n = local_of{ x } } }
+        }
+        sort_ids{ xs = list::items{ list = out }[at..] }
+    }
+
+    fn sort_ids { xs: []mut u32 } {
+        let mut i: usize = 1
+        while i < xs.len {
+            let v = xs[i]
+            let mut j = i
+            while j > 0 and xs[j - 1] > v {
+                xs[j] = xs[j - 1]
+                j = j - 1
+            }
+            xs[j] = v
+            i = i + 1
+        }
+    }
+
+    fn same_ids { a: []u32, b: []u32 } -> bool {
+        if a.len != b.len { return false }
+        let mut i: usize = 0
+        while i < a.len {
+            if a[i] != b[i] { return false }
+            i = i + 1
+        }
+        return true
+    }
+
+    // Whether summary s's held stores, or what its result reads back of them, may hold what field
+    // j's argument holds: the callee calls the function value given for j.
+    fn held_reads { s: Borrow, j: u32 } -> bool {
+        for w in s.writes {
+            if not w.held { continue }
+            for x in w.origins { if x != WILD and get_task_part{ x } == 0 and field_of{ x = undeep{ x } } == j { return true } }
+        }
+        for x in s.held_ok { if x != WILD and get_task_part{ x } == 0 and field_of{ x = undeep{ x } } == j { return true } }
+        for x in s.held_err { if x != WILD and get_task_part{ x } == 0 and field_of{ x = undeep{ x } } == j { return true } }
+        return false
+    }
+
+    fn undeep { x: u32 } -> u32 { return if is_deep{ x } and not is_local{ x } { x - DEEP } else { x } }
 
     // What a lent value returns when the task calls it: a bind of a fn returns what a direct call
     // of the fn with its arguments would, success and error apart, and any other value, a lent
@@ -11875,7 +12209,7 @@ namespace check {
     // can't hold a pointer, as borrow_expr would have it.
     fn borrow_through { mut c: Checker, b: BorrowBody, value: BorrowValue, e: syntax::Expr } -> BorrowValue {
         if not contains_ptr{ &c, t = type_of_expr{ c, e }, seen = no_vars{} } { return borrow_empty{} }
-        let origins = through_set{ c, b, xs = borrow_origins{ c, v = value } }
+        let origins = through_set{ &c, b, xs = borrow_origins{ c, v = value } }
         return BorrowValue{ ok = origins, err = origins }
     }
 
@@ -11999,7 +12333,7 @@ namespace check {
             }
         }
         if others.len > 0 {
-            let mut ys = through_set{ c, b, xs = list::items{ list = others } }
+            let mut ys = through_set{ &c, b, xs = list::items{ list = others } }
             let mut ty = t
             for k in ks {
                 if not apart_struct{ c, t = ty } { break }
@@ -12413,7 +12747,7 @@ namespace check {
         }
         for w in s.writes {
             if w.into.len == 0 { continue }
-            let t = if d == NONE { w.ty } else { types::subst{ s = &c.ty, t = w.ty, decl = d, args = targs } }
+            let t = if d == NONE or targs.len == 0 or not types::has_params{ s = c.ty, t = w.ty } { w.ty } else { types::subst{ s = &c.ty, t = w.ty, decl = d, args = targs } }
             if not contains_ptr{ &c, t, seen = no_vars{} } { continue }
             // What it moves within a `mut` field's place moves within the local given for it, whose
             // parts hold it where it goes.
@@ -12435,7 +12769,8 @@ namespace check {
                     let sub = if is_sub{ x } { item_part{ &c, items, name = fields[o].name, q = sub_field{ x } } } else { null }
                     let through = if is_sub{ x } and is_primed{ x } and path_has_deref{ c, q = sub_field{ x } } { item_deref_part{ &c, items, f = fields[o], q = sub_field{ x } } } else { null }
                     found = sub ifnull { arg_derives{ &c, e, items, name = fields[o].name } }
-                    let deep = if is_primed{ x } { arg_deep{ &c, e, items, name = fields[o].name } } else { no_vars{} }
+                    let pd = if is_sub{ x } and is_primed{ x } { item_part_deep{ &c, items, name = fields[o].name, q = sub_field{ x } } } else { null }
+                    let deep = if is_primed{ x } { pd ifnull { arg_deep{ &c, e, items, name = fields[o].name } } } else { no_vars{} }
                     if is_primed{ x } { found = set_union{ c, a = contents{ c, xs = found }, b = deep } }
                     if let ys = through { found = ys }
                     plain = found
@@ -12490,9 +12825,18 @@ namespace check {
                 xs = set_union{ c, a = xs, b = m.place }
                 continue
             }
+            // A value read at a part through a pointer: of the locals the pointer points to.
+            if is_sub{ x } and is_primed{ x } and path_has_deref{ c, q = sub_field{ x } } {
+                if let ys = item_deref_part{ &c, items, f, q = sub_field{ x } } {
+                    xs = set_union{ c, a = xs, b = ys }
+                    continue
+                }
+            }
             let part = if is_sub{ x } { item_part{ &c, items, name = f.name, q = sub_field{ x } } } else { null }
             let ys = part ifnull { m.held }
-            xs = set_union{ c, a = xs, b = if is_primed{ x } { set_union{ c, a = contents{ c, xs = ys }, b = m.deep } } else { ys } }
+            // Read through a part: what that part's pointees hold, not all the local's do.
+            let ds = if is_sub{ x } and is_primed{ x } { item_part_deep{ &c, items, name = f.name, q = sub_field{ x } } ifnull { m.deep } } else { m.deep }
+            xs = set_union{ c, a = xs, b = if is_primed{ x } { set_union{ c, a = contents{ c, xs = ys }, b = ds } } else { ys } }
         }
         if xs.len == 0 { return }
         let plain = xs
@@ -13289,8 +13633,7 @@ namespace check {
     }
 
     fn value_deref_part { mut c: Checker, value: syntax::Expr, f: types::Field, q: u32 } -> ?[]u32 {
-        let sp = split_deref{ c, p = q } ifnull { return null }
-        let t = list::items{ list = c.sub_paths }[sp.step].ty
+        let sp = deref_steps{ c, p = q } ifnull { return null }
         let mut v = value
         if f.mutable {
             let addr{ e = x } = value.k else { return null }
@@ -13305,17 +13648,68 @@ namespace check {
             ps = expr_part{ &c, e = v, q = sp.before } ifnull { split_value{ &c, e = v, q = sp.before } ifnull { return null } }
             ds = expr_part_deep{ &c, e = v, q = sp.before } ifnull { derives_deep{ &c, e = v } }
         }
-        let at = if sp.after.len > 0 and apart_struct{ c, t } { path_under{ &c, at = NONE, ks = sp.after, t } } else { NONE }
-        let mut out = ds
-        for l in ps {
-            let mut xs = derived_of{ c, v = l }
-            if at != NONE and same_struct{ c, a = get_var{ c, v = l }.ty, b = t } {
-                if let pp = part_derived{ c, v = l, q = at } { xs = pp }
+        // Each step through a pointer reads, of each local the pointer may point to, the part
+        // after it, or all of the local, and what the local's pointees hold; the last step's value
+        // is read through as well, as an origin at such a path may say.
+        let mut j: usize = 0
+        while j < sp.steps.len {
+            let t = list::items{ list = c.sub_paths }[sp.steps[j]].ty
+            let after = sp.afters[j]
+            let at = if after.len > 0 and apart_struct{ c, t } { path_under{ &c, at = NONE, ks = after, t } } else { NONE }
+            let mut vals = no_vars{}
+            for l in ps {
+                let mut xs = derived_of{ c, v = l }
+                if at != NONE and same_struct{ c, a = get_var{ c, v = l }.ty, b = t } {
+                    if let pp = part_derived{ c, v = l, q = at } { xs = pp }
+                }
+                vals = set_union{ c, a = vals, b = xs }
+                ds = set_union{ c, a = ds, b = deep_of{ c, v = l } }
             }
-            out = set_union{ c, a = out, b = set_union{ c, a = xs, b = contents{ c, xs } } }
-            out = set_union{ c, a = out, b = deep_of{ c, v = l } }
+            if j + 1 == sp.steps.len { return set_union{ c, a = ds, b = set_union{ c, a = vals, b = contents{ c, xs = vals } } } }
+            ps = vals
+            j = j + 1
         }
-        return out
+        return ds
+    }
+
+    // The steps of path p through pointers: the path before the first (NONE for none), each
+    // step's own path, and the fields after each, up to the next; null if it has none.
+    struct DerefSteps { before: u32, steps: []u32, afters: [][]u32 }
+
+    fn deref_steps { c: Checker, p: u32 } -> ?DerefSteps {
+        let paths = list::items{ list = c.sub_paths }
+        let ks = path_ks{ c, q = p }
+        let mut n: usize = 0
+        for k in ks { if k == DEREF { n = n + 1 } }
+        if n == 0 { return null }
+        // The path of each step's prefix: walk up from p, noting each step's own path.
+        let steps = try! alloc::make(u32, Heap){ realloc = arena::alloc, heap = c.heap, count = n }
+        let mut at = p
+        let mut m = n
+        let mut before = NONE
+        while at != NONE and at < paths.len {
+            if paths[at].k == DEREF {
+                m = m - 1
+                steps[m] = at
+                if m == 0 { before = paths[at].parent }
+            }
+            at = paths[at].parent
+        }
+        let afters = try! alloc::make([]u32, Heap){ realloc = arena::alloc, heap = c.heap, count = n }
+        let mut i: usize = 0
+        let mut s: usize = 0
+        while i < ks.len {
+            if ks[i] == DEREF {
+                let mut e = i + 1
+                while e < ks.len and ks[e] != DEREF { e = e + 1 }
+                afters[s] = ks[i + 1..e]
+                s = s + 1
+                i = e
+            } else {
+                i = i + 1
+            }
+        }
+        return DerefSteps{ before, steps, afters }
     }
 
     // What the part at path q of e's value holds, if its parts are known apart (check_split): a

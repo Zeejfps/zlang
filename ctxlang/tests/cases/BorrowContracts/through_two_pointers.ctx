@@ -1,0 +1,45 @@
+// The escape check (spec §14, Escape check, rule 2): a value read through a pointer read at a
+// part through another pointer, `r.m.heap.*`, holds what the locals that pointer points to hold,
+// not their addresses: what a machine reached through a reader allocates from its arena is in
+// the arena's memory, not the arena or the machine, while the arena's address read out of the
+// machine is the arena's.
+
+use std::{Mem, alloc, arena, list, mem}
+
+struct Machine { heap: *mut arena::Arena, regions: list::List([]mut u8, arena::Arena), out: []u8 }
+struct Reader { m: *mut Machine, what: []u8 }
+
+// Allocates a region from the machine's arena, keeps it, and gives it as out.
+fn run { mut m: Machine } -> ! {
+    let r = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, heap = m.heap, count = 8 }
+    try list::push{ list = &m.regions, item = r }
+    m.out = r
+}
+
+// What the reader's machine made: read through r.m, and r.m.heap where run allocates.
+fn result { mut r: Reader } -> ![]u8 {
+    try run{ m = r.m }
+    return r.m.out
+}
+
+fn arena_of { r: Reader } -> *mut arena::Arena { return r.m.heap }
+
+// out is in pages, which the arena hands out: fine.
+fn computed { pages: []mut u8 } -> ![]u8 {
+    let mut heap = arena::new{ buf = pages }
+    let mut m = Machine{ heap = &heap, regions = list::new([]mut u8){ realloc = arena::alloc, &heap }, out = "" }
+    let mut r = Reader{ m = &m, what = "x" }
+    return try result{ &r }
+}
+
+fn leaked { pages: []mut u8 } -> *mut arena::Arena {
+    let mut heap = arena::new{ buf = pages }
+    let mut m = Machine{ heap = &heap, regions = list::new([]mut u8){ realloc = arena::alloc, &heap }, out = "" }
+    return arena_of{ r = Reader{ m = &m, what = "x" } }  //~ error at 5: returned value holds the address of local `heap` //~ note at -2:5: `heap` is declared here
+}
+
+fn main { mut mem: Mem } -> ! {
+    let pages = mem::pages{ &mem, size = 1 << 16 } ifnull { return }
+    let out = try computed{ pages }
+    if out.len != 8 { @panic("bad length") }
+}

@@ -29,15 +29,6 @@ namespace comptime {
     // messages: "const `NAME`" or a `#comptime` fn's, "`NAME`".
     struct Reader { m: *mut eval::M, what: []u8, at: source::Span }
 
-    // A machine to run p in, over the interpreter's memory mem. It and its arena are in c's
-    // memory, a few hundred bytes for each run, rather than locals of the caller: what is read
-    // back through the machine, the escape check takes to point anywhere the machine points
-    // (spec §14, Escape check), so a machine that is a local would hold every result here.
-    fn machine_in { mut c: check::Checker, mem: alloc::Bytes, p: ir::Program, name: []u8 } -> *mut eval::M {
-        let heap = try! alloc::new(Heap, Heap){ realloc = arena::alloc, heap = c.heap, value = arena::new{ buf = mem } }
-        return try! alloc::new(eval::M, Heap){ realloc = arena::alloc, heap = c.heap, value = eval::machine{ heap, p, name, emulate = false, fuel = c.fuel, stack = c.stack } }
-    }
-
     // A literal argument of a call of literals (call): ty is its field's type, a strlit, an
     // intlit or a floatlit; bytes a string literal's bytes or a number literal's digits, with
     // the number's power of ten and sign (check::number_literal).
@@ -53,9 +44,10 @@ namespace comptime {
         let at = check::expr_at{ e }
         let p = lower::alone{ &c, d } ifnull { return null }
         let mem = scratch{ &c, at, what } ifnull { return null }
-        let m = machine_in{ &c, mem, p, name }
-        let out = eval::run{ m, callee = p.main, args = slice::empty([]u8){} }
-        let mut r = Reader{ m, what, at }
+        let mut heap = arena::new{ buf = mem }
+        let mut m = eval::machine{ heap = &heap, p, name, emulate = false, fuel = c.fuel, stack = c.stack }
+        let out = eval::run{ &m, callee = p.main, args = slice::empty([]u8){} }
+        let mut r = Reader{ m = &m, what, at }
         let a = result{ &c, &r, out, p } ifnull { return null }
         return back{ &c, &r, t = check::get_decl{ c, d }.ty, a }
     }
@@ -104,9 +96,10 @@ namespace comptime {
         }
         let p = lower::alone_call{ &c, e, d = f, targs } ifnull { return null }
         let mem = scratch{ &c, at, what } ifnull { return null }
-        let m = machine_in{ &c, mem, p, name = x.qual }
-        let out = eval::run{ m, callee = p.main, args = slice::empty([]u8){} }
-        let mut r = Reader{ m, what, at }
+        let mut heap = arena::new{ buf = mem }
+        let mut m = eval::machine{ heap = &heap, p, name = x.qual, emulate = false, fuel = c.fuel, stack = c.stack }
+        let out = eval::run{ &m, callee = p.main, args = slice::empty([]u8){} }
+        let mut r = Reader{ m = &m, what, at }
         let a = result{ &c, &r, out, p } ifnull { return null }
         let rt = if targs.len == 0 { x.ret } else { types::subst{ s = &c.ty, t = x.ret, decl = f, args = targs } }
         let ty = types::prune{ s = c.ty, t = rt }
@@ -145,14 +138,15 @@ namespace comptime {
         if known != null { return known }
         let p = program{ &c, f, at } ifnull { return null }
         let mem = scratch{ &c, at, what } ifnull { return null }
+        let mut heap = arena::new{ buf = mem }
         let name = check::get_decl{ c, d = f }.qual
-        let m = machine_in{ &c, mem, p, name }
+        let mut m = eval::machine{ heap = &heap, p, name, emulate = false, fuel = c.fuel, stack = c.stack }
         // Each field: a strlit is a view of the bytes in static data, with the hidden zero
         // after them; an intlit or a floatlit the struct of its digits, viewed so, its power of
         // ten and its sign (check::lit_fields).
         let mut views = list::new([]u8){ realloc = arena::alloc, heap = c.heap }
         for a in args {
-            let s = eval::literal{ m, bytes = a.bytes } iferr {
+            let s = eval::literal{ &m, bytes = a.bytes } iferr {
                 report{ &c, at, what, msg = utf8::from_literal{ "couldn't be computed while compiling: out of memory" } }
                 return null
             }
@@ -175,8 +169,8 @@ namespace comptime {
             eval::put_bits{ b = arg[neg..neg + 1], v = @as(_, a.negative) }
             try! list::push{ list = &views, item = arg }
         }
-        let out = eval::run{ m, callee = p.main, args = list::items{ list = views } }
-        let mut r = Reader{ m, what, at }
+        let out = eval::run{ &m, callee = p.main, args = list::items{ list = views } }
+        let mut r = Reader{ m = &m, what, at }
         let a = result{ &c, &r, out, p } ifnull { return null }
         let ty = types::prune{ s = c.ty, t = check::get_decl{ c, d = f }.ret }
         let v = unwrapped{ &c, &r, ty, a, failed } ifnull { return null }

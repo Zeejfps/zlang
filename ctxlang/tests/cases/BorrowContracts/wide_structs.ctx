@@ -1,0 +1,97 @@
+// The escape check (spec §14, Escape check, rule 2): a struct value's own fields are told
+// apart however many it has, so a value built by stores into each of its fields, and read
+// through a pointer, holds what the field read holds alone.
+
+struct Wide {
+    a00: ?*u32 = null,
+    a01: ?*u32 = null,
+    a02: ?*u32 = null,
+    a03: ?*u32 = null,
+    a04: ?*u32 = null,
+    a05: ?*u32 = null,
+    a06: ?*u32 = null,
+    a07: ?*u32 = null,
+    a08: ?*u32 = null,
+    a09: ?*u32 = null,
+    a10: ?*u32 = null,
+    a11: ?*u32 = null,
+    a12: ?*u32 = null,
+    a13: ?*u32 = null,
+    a14: ?*u32 = null,
+    a15: ?*u32 = null,
+    a16: ?*u32 = null,
+    a17: ?*u32 = null,
+    a18: ?*u32 = null,
+    a19: ?*u32 = null,
+    a20: ?*u32 = null,
+    a21: ?*u32 = null,
+    a22: ?*u32 = null,
+    a23: ?*u32 = null,
+    a24: ?*u32 = null,
+    a25: ?*u32 = null,
+    a26: ?*u32 = null,
+    a27: ?*u32 = null,
+    a28: ?*u32 = null,
+    a29: ?*u32 = null,
+    a30: ?*u32 = null,
+    a31: ?*u32 = null,
+    name: []u8,
+}
+
+// Each pointer field gets p, and name gets text.
+fn fill { mut w: Wide, p: *u32, text: []u8 } {
+    w.a00 = p
+    w.a01 = p
+    w.a02 = p
+    w.a03 = p
+    w.a04 = p
+    w.a05 = p
+    w.a06 = p
+    w.a07 = p
+    w.a08 = p
+    w.a09 = p
+    w.a10 = p
+    w.a11 = p
+    w.a12 = p
+    w.a13 = p
+    w.a14 = p
+    w.a15 = p
+    w.a16 = p
+    w.a17 = p
+    w.a18 = p
+    w.a19 = p
+    w.a20 = p
+    w.a21 = p
+    w.a22 = p
+    w.a23 = p
+    w.a24 = p
+    w.a25 = p
+    w.a26 = p
+    w.a27 = p
+    w.a28 = p
+    w.a29 = p
+    w.a30 = p
+    w.a31 = p
+    w.name = text
+}
+
+fn name_of { w: *Wide } -> []u8 { return w.name }
+
+// w.name holds text alone, not the address of x the other fields hold: fine.
+fn named { text: []u8 } -> []u8 {
+    let x: u32 = 5
+    let mut w = Wide{ name = "", .. }
+    fill{ &w, p = &x, text }
+    return name_of{ w = &w }
+}
+
+fn leaked {} -> ?*u32 {
+    let x: u32 = 5
+    let mut w = Wide{ name = "", .. }
+    fill{ &w, p = &x, text = "t" }
+    return w.a31  //~ error at 5: returned value holds the address of local `x` //~ note at -3:5: `x` is declared here
+}
+
+fn main {} {
+    _ = named{ text = "a" }
+}

@@ -1,0 +1,34 @@
+// The escape check (spec §14, Escape check, rule 2): a bind of a named fn, given for a field
+// whose value the callee calls, stores where it is called what a direct call of the fn would,
+// not whatever it holds wherever it points: a tally counted by a bind that holds an arena's
+// address keeps it nowhere, so what is allocated from the arena after holds none of it.
+
+use std::{Mem, alloc, arena, mem}
+
+struct Tally { n: u32 }
+
+// Counts into the tally: stores no pointer.
+fn count { mut t: Tally, heap: *mut arena::Arena } { t.n = t.n + @as(u32, heap.used) }
+
+fn call { f: &fn{} } { f{} }
+
+// Allocates from heap after calling a function value that holds heap and a tally.
+fn make { mut heap: arena::Arena, mut t: Tally } -> ![]mut u8 {
+    call{ f = count{ &t, heap = &heap, _ } }
+    return try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 4 }
+}
+
+// The bytes are in pages: neither the arena's address nor the tally's.
+fn caller { pages: []mut u8 } -> ![]mut u8 {
+    let mut heap = arena::new{ buf = pages }
+    let mut t = Tally{ n = 0 }
+    return try make{ &heap, &t }
+}
+
+fn main { mut mem: Mem } -> ! {
+    let pages = mem::pages{ &mem, size = 1 << 16 } ifnull { return }
+    let out = try caller{ pages }
+    if out.len != 4 { @panic("bad length") }
+}
+
+//# exit: 0

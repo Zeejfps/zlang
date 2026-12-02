@@ -357,9 +357,10 @@ namespace build {
         // is texts', parsing in scratch, which it reuses for each.
         fn parse_all { mut w: Walk, texts: [][]u8, scratch: alloc::Bytes } -> ! {
             let paths = list::items{ list = w.paths }
-            // The arena's state, and diags, in scratch rather than locals: what the parser
-            // makes, which w holds while it walks it, is taken to point at the places of the
-            // arena and the diags it was made with too (spec §14, Escape check).
+            // The arena's state, and diags, in scratch rather than locals: the escape check takes
+            // what is allocated from the arena, w.lines too, to hold what its memory holds (spec
+            // §14, Escape check), which holds the arena's address and diags' once the parser
+            // keeps lists there, so locals would hold all w gets of them to this frame.
             let heap = arena_in{ pages = scratch } ifnull { return alloc::out_of_memory }
             let mut i: usize = 0
             while i < paths.len {

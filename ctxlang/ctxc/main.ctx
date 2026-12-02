@@ -334,9 +334,10 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
         return 1
     }
     try! list::push{ list = &found.regions, item = pages }
-    // The arena's state, and diags, in pages rather than locals: what the analysis makes is
-    // there, and the escape check takes it to point at the places of the arena and diags it was
-    // made with (spec §14, Escape check), which a local would hold to this frame.
+    // The arena's state, and diags, in pages rather than locals: the escape check takes what is
+    // allocated from the arena to hold what its memory holds (spec §14, Escape check), and the
+    // lists and the Checker kept there hold the arena's address and diags', which as locals
+    // would hold all the analysis makes to this frame (drive::arena_in).
     let heap = drive::arena_in{ pages } ifnull {
         io::eprintln{ &io, s = utf8::from_literal{ "out of memory" } }
         return 1
@@ -710,14 +711,12 @@ fn parse_chunk { mut mem: Mem, chunk: *mut Chunk } -> ! {
     while i < chunk.texts.len {
         let text = chunk.texts[i]
         let file = chunk.first + @as(u32, i)
-        // In the chunk's memory, not a local: the escape check takes the tree to point into
-        // what the parser held, its diags' place too (spec §14, Escape check).
-        let diags = try! alloc::new(diag::Diags, arena::Arena){ realloc = arena::alloc, heap = &chunk.heap, value = diag::new{ heap = &chunk.heap } }
-        if chunk.keep_all { diag::keep_all{ diags } }
-        let lexed = lexer::lex{ text, file, heap = &chunk.heap, diags }
-        let tree = parser::parse{ text, file, tokens = lexed.tokens, api = parser::is_api{ path = chunk.names[i] }, heap = &chunk.heap, diags }
+        let mut diags = diag::new{ heap = &chunk.heap }
+        if chunk.keep_all { diag::keep_all{ &diags } }
+        let lexed = lexer::lex{ text, file, heap = &chunk.heap, &diags }
+        let tree = parser::parse{ text, file, tokens = lexed.tokens, api = parser::is_api{ path = chunk.names[i] }, heap = &chunk.heap, &diags }
         let lines = source::line_starts{ text, heap = &chunk.heap }
-        chunk.done[i] = Parsed{ tree, lines, diags = diag::items{ diags = diags.* }, errors = diags.errors, dropped = diags.dropped }
+        chunk.done[i] = Parsed{ tree, lines, diags = diag::items{ diags }, errors = diags.errors, dropped = diags.dropped }
         i = i + 1
     }
 }

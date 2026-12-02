@@ -703,10 +703,8 @@ namespace drive {
             return 1
         }
         let ts = chosen{ &io, &heap, path, targets, name = picked.name } ifnull { return 1 }
-        // A list, a local that may hold what is allocated from heap, a local too (spec §14,
-        // Escape check), where an array made through alloc::make is reached through a pointer.
-        let mut made = list::new([]u8){ realloc = arena::alloc, &heap }
-        for t in ts {
+        let exes = try! alloc::make([]u8, Heap){ realloc = arena::alloc, &heap, count = ts.len }
+        for t at k in ts {
             let files = program_files{ &io, &fs, &heap, d, path, t } ifnull { return 1 }
             let no = denied{ &io, &fs, &heap, d, dir = path, t, files } ifnull { return 1 }
             let mut flags = list::new([]u8){ realloc = arena::alloc, &heap }
@@ -714,10 +712,8 @@ namespace drive {
             add_all{ xs = &flags, ys = list::items{ list = t.libs } }
             let origin = origin_of{ &fs, &heap, path, t }
             let root = place{ &heap, dir = path, rel = t.root }
-            let exe = compile{ &io, &fs, &mem, &proc, &threads, &heap, d, dir = d.work, name = cat{ &heap, a = t.name, b = ".test" }, files, gens = list::items{ list = t.gens }, denied = no, deny = t.deny, root, level = t.level, trace = traces{ level = t.level, trace = t.trace, testing = true }, flags = list::items{ list = flags }, out = "", testing = true, origin, &why } ifnull { return 1 }
-            try! list::push{ list = &made, item = exe }
+            exes[k] = compile{ &io, &fs, &mem, &proc, &threads, &heap, d, dir = d.work, name = cat{ &heap, a = t.name, b = ".test" }, files, gens = list::items{ list = t.gens }, denied = no, deny = t.deny, root, level = t.level, trace = traces{ level = t.level, trace = t.trace, testing = true }, flags = list::items{ list = flags }, out = "", testing = true, origin, &why } ifnull { return 1 }
         }
-        let exes = list::items{ list = made }
         if d.json { report::summary{ &io, &heap, errors = 0, dropped = false, waiting = 0 } }
         let mut result: i32 = 0
         for exe at k in exes {
@@ -2811,9 +2807,11 @@ namespace drive {
 
     // An arena over pages whose own state is at their start rather than in a local: what is
     // allocated from it, and anything that holds it, points into pages, which outlive the
-    // caller's frame. The escape check takes what an allocation through alloc::Fn gives to point
-    // at the place given for its heap too (spec §14, Escape check), so an arena that is a local
-    // holds everything allocated from it to its frame. Null if pages are too small for its state.
+    // caller's frame. The escape check takes an allocation through alloc::Fn to hold what the
+    // allocator's memory holds, `from heap` read through (spec §14, Escape check), and an arena's
+    // memory holds the arena's address once a value that holds it, a list or a Checker, is kept
+    // there: an arena that is a local would hold everything allocated from it to its frame.
+    // Null if pages are too small for its state.
     fn arena_in { pages: alloc::Bytes } -> ?*mut Heap {
         let mut first = arena::new{ buf = pages }
         let bytes = arena::alloc{ heap = &first, mem = pages[..0], new = @size_of(Heap), align = @align_of(Heap) } ifnull { return null }
