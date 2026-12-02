@@ -1,5 +1,5 @@
 // Bad: a field of a type no data accessor reads.
-// expect: has a type the generated codec can't read or write
+// expect: `text: []u8` is a slice of u8, which the generated codec can't read or write
 namespace case {
     const SCHEMA: i64 = 1
 

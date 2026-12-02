@@ -88,7 +88,7 @@ Working example: `engine/trials/data_demo` (`components.ctx`, `build.ctx`). The 
 **Field rules** (generated codecs):
 - The field's name is its name in records and saves. Fields are written in the struct's order.
 - A field **with a default** (`count: i32 = 1`) may be left out of a record: it reads as the default. A field **without** one is required: a record without it is `missing_field`.
-- Types, as written: `bool`, `i32`, `i64`, `u64`, `f32`, `f64`, `data::Id`, `world::Pos`, `math::Vec3`, `math::Quat`, and an enum declared in the components' namespace (written as its variant's name; an unknown name is `wrong_type` listing the variants).
+- Types, by what they resolve to (`build::Type`), however written (a path, a `use`, a `type` alias): `bool`, `i32`, `i64`, `u64`, `f32`, `f64`, `data::Id`, `world::Pos`, `math::Vec3`, `math::Quat`, and an enum declared anywhere (written as its variant's name; an unknown name is `wrong_type` listing the variants). A layout names a type by what it is, so an alias or a `use` doesn't change it. A default is copied into the generated file as written, so it can't lean on its file's `use`s, but for an enum variant written through the field's type.
 - Any other type is a build error naming the component, the field and the type: hand-write that codec.
 - A struct without fields is a tag: its table keeps IDs only.
 - Components hold numbers, IDs and enums: `==` decides "changed" for saves.

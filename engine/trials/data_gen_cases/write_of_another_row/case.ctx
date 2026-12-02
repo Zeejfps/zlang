@@ -1,0 +1,19 @@
+// Bad: a hand-written codec whose write fn takes another row type than its read fn returns.
+// expect: `write_note` is the write fn of the hand-written codec that `read_note` reads, and so is `fn write_note { row: Note, mut b: data::Builder } -> !`
+namespace case {
+    const SCHEMA: i64 = 1
+
+    struct Note { length: i32 }
+    struct Memo { length: i32 }
+
+    #data::component{ kind = "note" }
+    fn read_note { rec: data::Record } -> !Note {
+        return Note{ length = try data::get_i32{ rec, field = "length" } }
+    }
+
+    fn write_note { row: Memo, mut b: data::Builder } -> ! {
+        try data::put_i32{ &b, field = "length", v = row.length }
+    }
+}
+
+fn main {} {}

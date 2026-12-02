@@ -21,15 +21,20 @@
 //   read_quest, write_quest and make_quest_codec, `kind` being its name in records, saves and
 //   dumps. A field's name in records is its own, and fields are written in the struct's order.
 //   A field with a default (`stage: i32 = 0`) is read with data's get_..._or and that default,
-//   as written; one without is required. Field types, as written: bool, i32, i64, u64, f32,
-//   f64, data::Id, world::Pos, math::Vec3, math::Quat, and an enum of the components'
-//   namespace, written as its variant's name (the file writes its name_, find_ and get_ fns).
-//   A struct without fields is a tag. Any other type is an error, which says to hand-write the
-//   codec.
+//   as written; one without is required. Field types, by what they resolve to (build::Type),
+//   however written (by a path, through a `use`, through a `type` alias): bool, i32, i64, u64,
+//   f32, f64, data::Id, world::Pos, math::Vec3, math::Quat, and an enum declared anywhere,
+//   written as its variant's name (the file writes its name_, find_ and get_ fns, named after
+//   the enum as the file names it: `Mood` in the components' namespace, `other::Mood` else).
+//   A distinct type is a type of its own, which only data::Id is. A default is copied into the
+//   file as written, so it must name what it names without its file's `use`s, but for an enum's
+//   variant written through the field's type (`Mood::calm`). A struct without fields is a tag.
+//   Any other type is an error, which says what the type is and to hand-write the codec.
 // - `#data::component{ kind = "volume" }` on `fn read_volume { rec: data::Record } -> !T`, the
 //   read fn of a hand-written codec, beside which the program has `fn write_volume { row: T, mut
-//   b: data::Builder } -> !`: a component of row type T as written, whose make_volume_codec the
-//   file writes, pairing them. It has no layout (below): the generator can't see what it reads.
+//   b: data::Builder } -> !`: a component of row type T (the two fns' types compared
+//   resolved), whose make_volume_codec the file writes, pairing them. It has no layout
+//   (below): the generator can't see what it reads.
 // - `#data::table{ name = "bodies" }` beside it: the State's field for the table, where it isn't
 //   the kind and an `s`.
 // - `#data::row_for{ record = "quest" }` beside it on a struct: every authored record of that
@@ -40,9 +45,10 @@
 //   one, in place of the generated stub, migrate_quest_layout, which refuses it.
 //
 // A generated codec's **layout** is its fields as `name: type`, sorted by name, and their hash
-// (data::Layout, data::hash_layout), in the file's LAYOUTS: diff_state adds those of the kinds a
-// save sets, and apply_state first gives each saved layout that differs to its kind's migration
-// (migrate_layouts). Renaming, retyping, adding or removing a field changes it; reordering or a
+// (data::Layout, data::hash_layout), in the file's LAYOUTS, a type by what it is (TYPES' text,
+// or the enum's name in the file), not as written, so an alias or a `use` changes no layout:
+// diff_state adds those of the kinds a save sets, and apply_state first gives each saved
+// layout that differs to its kind's migration (migrate_layouts). Renaming, retyping, adding or removing a field changes it; reordering or a
 // new default doesn't.
 //
 // Every component is in one namespace, the file's, which must declare `const SCHEMA` (the

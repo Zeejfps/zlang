@@ -1,0 +1,12 @@
+// Bad: a field of a struct type, which no data accessor reads; the error says what it is.
+// expect: `cell: Cell` is a struct `case::Cell`, which the generated codec can't read or write
+namespace case {
+    const SCHEMA: i64 = 1
+
+    struct Cell { x: i32, y: i32 }
+
+    #data::component{ kind = "place" }
+    struct Place { cell: Cell }
+}
+
+fn main {} {}

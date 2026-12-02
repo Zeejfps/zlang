@@ -1,5 +1,4 @@
-// data_gen: names and attributes as text. build::declarations resolves nothing, so types are
-// matched as written, and the generator looks its enums up by name in the components' namespace.
+// data_gen: names and attributes as text. Types are matched resolved (types.ctx), not as text.
 
 use std::{arena, ascii, list, utf8}
 
@@ -45,6 +44,22 @@ namespace data_gen {
                 try! list::push{ list = &out, item = ascii::to_lower{ c } }
             } else {
                 try! list::push{ list = &out, item = c }
+            }
+        }
+        return list::items{ list = out }
+    }
+
+    // s with each `::` as `_`: `world::Dir` is `world_Dir`.
+    fn replace_colons { heap: *mut Heap, s: []u8 } -> []u8 {
+        let mut out = list::new(u8){ realloc = arena::alloc, heap }
+        let mut i: usize = 0
+        while i < s.len {
+            if s[i] == ':' and i + 1 < s.len and s[i + 1] == ':' {
+                try! list::push{ list = &out, item = '_' }
+                i = i + 2
+            } else {
+                try! list::push{ list = &out, item = s[i] }
+                i = i + 1
             }
         }
         return list::items{ list = out }

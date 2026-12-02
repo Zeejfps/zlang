@@ -5,9 +5,10 @@ use build::Build
 // executable per directory, each its components, engine/data and the generator. The generator
 // runs for every one, so `ctxc check` of this directory reports each case's error, and fails.
 // `good` is a program of its own, which must check clean.
-const CASES: [7][]u8 = [
+const CASES: [10][]u8 = [
     "hand_codec_without_write", "leftover_read", "migration_of_unknown_kind", "no_schema",
-    "row_for_without_default", "two_of_one_kind", "unmappable_type",
+    "row_for_without_default", "two_of_one_kind", "unmappable_type", "unmappable_struct",
+    "unmappable_distinct", "write_of_another_row",
 ]
 
 #build::sources{ dir = "../../data_gen" }

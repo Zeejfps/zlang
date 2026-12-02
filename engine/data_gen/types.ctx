@@ -1,0 +1,214 @@
+// data_gen: types, as build::declarations resolves them (build::Type). The generator decides by
+// what a type is, not by how it is written: `data::Id`, `Id` through a `use` and an alias of
+// either are one type, matched by its full path from the top level.
+
+use std::{arena, utf8}
+
+namespace data_gen {
+    // ty with the `type` aliases it names followed (build::strip_aliases): only ty itself, not
+    // the types inside it, and not a distinct type.
+    fn strip { m: Model, ty: build::Type } -> build::Type {
+        return try! build::strip_aliases(Heap){ heap = m.heap, realloc = arena::alloc, decls = m.all, ty }
+    }
+
+    // What t is among TYPES: a compiler's type by its name, a declaration without generic
+    // arguments by its full path; null for any other type.
+    fn find_type_key { t: build::Type } -> ?[]u8 {
+        match t {
+            builtin{ name } => { return name }
+            named{ path, args } => {
+                if args.len == 0 { return path }
+                return null
+            }
+            else => { return null }
+        }
+    }
+
+    // Whether ty, through its aliases, is the declaration of full path `path`, without generic
+    // arguments: `data::Record`.
+    fn is_named { m: Model, ty: build::Type, path: []u8 } -> bool {
+        let named{ path = at, args } = strip{ m, ty } else { return false }
+        return args.len == 0 and at == path
+    }
+
+    // Whether ty, a fn's result, is `!`: failable, with neither a set nor a T.
+    fn is_bare_failable { m: Model, ty: ?build::Type } -> bool {
+        let t = ty ifnull { return false }
+        let failable{ set, elem } = strip{ m, ty = t } else { return false }
+        return set == null and elem == null
+    }
+
+    // T of ty, a fn's result, `-> !T`; null for any other result, `E!T` too.
+    fn find_failed_type { m: Model, ty: ?build::Type } -> ?build::Type {
+        let t = ty ifnull { return null }
+        let failable{ set, elem } = strip{ m, ty = t } else { return null }
+        if set != null { return null }
+        let e = elem ifnull { return null }
+        return e.*
+    }
+
+    // A type as the generated file, in namespace space, names it: a declaration without
+    // generic arguments by its name there (make_full_name), so a `use` of the program's file
+    // isn't needed; any other type as `written`.
+    fn name_type { m: Model, ty: build::Type, written: []u8, space: []u8 } -> []u8 {
+        let named{ args, decl } = ty else { return written }
+        if args.len > 0 { return written }
+        return make_full_name{ heap = m.heap, d = m.all[decl], space }
+    }
+
+    // Whether a and b are one type: each type in them through its aliases, a declaration by its
+    // full path. An array's length is compared as written, and so is a type nothing declares.
+    fn is_same_type { m: Model, a: build::Type, b: build::Type } -> bool {
+        let x = strip{ m, ty = a }
+        let y = strip{ m, ty = b }
+        match x {
+            named{ path, args } => {
+                let named{ path = p, args = q } = y else { return false }
+                return p == path and are_same_types{ m, a = args, b = q }
+            }
+            builtin{ name } => {
+                let builtin{ name = n } = y else { return false }
+                return n == name
+            }
+            generic{ name } => {
+                let generic{ name = n } = y else { return false }
+                return n == name
+            }
+            pointer{ mutable, elem } => {
+                let pointer{ mutable = u, elem = e } = y else { return false }
+                return u == mutable and is_same_type{ m, a = elem.*, b = e.* }
+            }
+            optional{ elem } => {
+                let optional{ elem = e } = y else { return false }
+                return is_same_type{ m, a = elem.*, b = e.* }
+            }
+            slice{ mutable, elem } => {
+                let slice{ mutable = u, elem = e } = y else { return false }
+                return u == mutable and is_same_type{ m, a = elem.*, b = e.* }
+            }
+            array{ len, elem } => {
+                let array{ len = n, elem = e } = y else { return false }
+                return n == len and is_same_type{ m, a = elem.*, b = e.* }
+            }
+            function{ bound, thread, external, params, result } => {
+                let function{ bound = b2, thread = t2, external = x2, params = p2, result = r2 } = y else { return false }
+                if b2 != bound or t2 != thread or x2 != external or p2.len != params.len { return false }
+                for p at i in params {
+                    if p.name != p2[i].name or p.mutable != p2[i].mutable or not is_same_type{ m, a = p.ty, b = p2[i].ty } { return false }
+                }
+                return are_same_boxed{ m, a = result, b = r2 }
+            }
+            failable{ set, elem } => {
+                let failable{ set = s2, elem = e2 } = y else { return false }
+                return are_same_boxed{ m, a = set, b = s2 } and are_same_boxed{ m, a = elem, b = e2 }
+            }
+            error_set{ members, open } => {
+                let error_set{ members = m2, open = o2 } = y else { return false }
+                return o2 == open and are_same_types{ m, a = members, b = m2 }
+            }
+            unknown{ text } => {
+                let unknown{ text = t2 } = y else { return false }
+                return t2 == text
+            }
+        }
+    }
+
+    fn are_same_types { m: Model, a: []build::Type, b: []build::Type } -> bool {
+        if a.len != b.len { return false }
+        for t at i in a {
+            if not is_same_type{ m, a = t, b = b[i] } { return false }
+        }
+        return true
+    }
+
+    fn are_same_boxed { m: Model, a: ?*build::Type, b: ?*build::Type } -> bool {
+        let x = a ifnull { return b == null }
+        let y = b ifnull { return false }
+        return is_same_type{ m, a = x.*, b = y.* }
+    }
+
+    // What ty is, for an error: "a slice of u8", "a struct `game::Foo`", "the alias `game::Hp`
+    // of a slice of u8".
+    fn describe_type { m: Model, ty: build::Type } -> []u8 {
+        let mut b = utf8::builder{ realloc = arena::alloc, heap = m.heap }
+        push_description{ m, &b, ty }
+        return utf8::view{ b }.bytes
+    }
+
+    fn push_description { m: Model, mut b: utf8::Builder(Heap), ty: build::Type } {
+        match ty {
+            named{ path, args, decl } => {
+                let d = m.all[decl]
+                let what = match d.kind {
+                    structure => "a struct",
+                    tagged_union => "a union",
+                    extern_union => "an extern union",
+                    enumeration => "an enum",
+                    alias => if d.distinct { "the distinct type" } else { "the alias" },
+                    capability_type => "a capability",
+                    error => "an error",
+                    opaque_type => "an opaque type",
+                    else => "the declaration",
+                }
+                try! utf8::push_fmt{ &b, text = @fmt("{} `", what) }
+                push_spelling{ m, &b, ty }
+                try! utf8::push_fmt{ &b, text = @fmt("`") }
+                if d.kind == build::Kind::alias {
+                    let to = strip{ m, ty }
+                    if d.distinct {
+                        if let t = d.resolved_ty {
+                            try! utf8::push_fmt{ &b, text = @fmt(" of ") }
+                            push_description{ m, &b, ty = t }
+                        }
+                    } else if not (to is named{ path = p } and p == path) {
+                        try! utf8::push_fmt{ &b, text = @fmt(" of ") }
+                        push_description{ m, &b, ty = to }
+                    }
+                }
+            }
+            builtin{ name } => { try! utf8::push_fmt{ &b, text = @fmt("{}", name) } }
+            generic{ name } => { try! utf8::push_fmt{ &b, text = @fmt("the generic parameter `{}`", name) } }
+            pointer{ mutable, elem } => {
+                try! utf8::push_fmt{ &b, text = @fmt("{}", if mutable { "a mut pointer to " } else { "a pointer to " }) }
+                push_description{ m, &b, ty = elem.* }
+            }
+            optional{ elem } => {
+                try! utf8::push_fmt{ &b, text = @fmt("an optional of ") }
+                push_description{ m, &b, ty = elem.* }
+            }
+            slice{ mutable, elem } => {
+                try! utf8::push_fmt{ &b, text = @fmt("{}", if mutable { "a mut slice of " } else { "a slice of " }) }
+                push_description{ m, &b, ty = elem.* }
+            }
+            array{ len, elem } => {
+                try! utf8::push_fmt{ &b, text = @fmt("an array of {} of ", len) }
+                push_description{ m, &b, ty = elem.* }
+            }
+            function{} => { try! utf8::push_fmt{ &b, text = @fmt("a function type") } }
+            failable{} => { try! utf8::push_fmt{ &b, text = @fmt("a failable type") } }
+            error_set{} => { try! utf8::push_fmt{ &b, text = @fmt("an error set") } }
+            unknown{ text } => { try! utf8::push_fmt{ &b, text = @fmt("`{}`, a type nothing declares (one the build program generates, or a misspelt name)", text) } }
+        }
+    }
+
+    // A declaration's full path with its generic arguments, `std::list::List(u8, Heap)`, or a
+    // compiler's type's name, for an error.
+    fn push_spelling { m: Model, mut b: utf8::Builder(Heap), ty: build::Type } {
+        match ty {
+            named{ path, args } => {
+                try! utf8::push_fmt{ &b, text = @fmt("{}", path) }
+                if args.len == 0 { return }
+                try! utf8::push_fmt{ &b, text = @fmt("(") }
+                for a at i in args {
+                    if i > 0 { try! utf8::push_fmt{ &b, text = @fmt(", ") } }
+                    push_spelling{ m, &b, ty = a }
+                }
+                try! utf8::push_fmt{ &b, text = @fmt(")") }
+            }
+            builtin{ name } => { try! utf8::push_fmt{ &b, text = @fmt("{}", name) } }
+            generic{ name } => { try! utf8::push_fmt{ &b, text = @fmt("{}", name) } }
+            unknown{ text } => { try! utf8::push_fmt{ &b, text = @fmt("{}", text) } }
+            else => { push_description{ m, &b, ty } }
+        }
+    }
+}

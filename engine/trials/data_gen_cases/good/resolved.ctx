@@ -1,0 +1,24 @@
+// Good by resolution (build::Type), each refused when data_gen matched types as written: field
+// types named through a `use` (`Id`, `Shade`), through an alias (`Hp`, `Owner`, an alias of a
+// `use`d name) and by a path from the top level (`case::Hp`); an enum of another namespace
+// (`other::Shade`), with a default written through its `use`; and a hand-written codec whose row
+// type is named through a `use` and whose write fn spells it another way.
+use data::Id
+use other::{Mark, Shade}
+
+namespace case {
+    type Hp = i32
+    type Owner = Id
+
+    #data::component{ kind = "resolved" }
+    struct Resolved { owner: Id, keeper: Owner, hp: Hp = 5, count: case::Hp = 1, shade: Shade = Shade::dark, tint: other::Shade, at: world::Pos }
+
+    #data::component{ kind = "mark" }
+    fn read_mark { rec: data::Record } -> !Mark {
+        return Mark{ n = try data::get_i32{ rec, field = "n" } }
+    }
+
+    fn write_mark { row: other::Mark, mut b: data::Builder } -> ! {
+        try data::put_i32{ &b, field = "n", v = row.n }
+    }
+}

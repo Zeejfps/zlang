@@ -1,0 +1,14 @@
+// Bad: a field whose type is an alias of a distinct type, a type of its own that no data
+// accessor reads, though it is an f32; the error follows the alias to it.
+// expect: `length: Length` is the alias `case::Length` of the distinct type `case::Meters` of f32, which the generated codec can't read or write
+namespace case {
+    const SCHEMA: i64 = 1
+
+    type Meters = distinct f32
+    type Length = Meters
+
+    #data::component{ kind = "rope" }
+    struct Rope { length: Length }
+}
+
+fn main {} {}

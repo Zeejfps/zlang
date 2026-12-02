@@ -1,0 +1,7 @@
+// For resolved.ctx: an enum and a hand-written codec's row type of another namespace, which
+// resolved.ctx names through `use`s.
+namespace other {
+    enum Shade: u8 { light, dark }
+
+    struct Mark { n: i32 }
+}

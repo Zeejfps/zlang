@@ -169,10 +169,10 @@ namespace data_gen {
         } else {
             try! utf8::push_fmt{ &b, text = @fmt("try data::get_{}", s.accessor) }
         }
-        if f.value.len == 0 {
+        if s.default.len == 0 {
             try! utf8::push_fmt{ &b, text = @fmt("{{ rec, field = \"{}\" }}", f.name) }
         } else {
-            try! utf8::push_fmt{ &b, text = @fmt("_or{{ rec, field = \"{}\", default = {} }}", f.name, f.value) }
+            try! utf8::push_fmt{ &b, text = @fmt("_or{{ rec, field = \"{}\", default = {} }}", f.name, s.default) }
         }
         return utf8::view{ b }.bytes
     }
@@ -197,8 +197,8 @@ namespace data_gen {
         let names = try! alloc::make([]u8, Heap){ realloc = arena::alloc, heap = m.heap, count = d.variants.len }
         for v at i in d.variants { names[i] = v.name }
         line{ &out, at = 0, s = "" }
-        linef{ &out, at = 0, text = @fmt("// {}, written as its variant's name: {}", d.name, name_place{ m.heap, d }) }
-        linef{ &out, at = 0, text = @fmt("fn name_{} {{ {}: {} }} -> []u8 {{", h, h, d.name) }
+        linef{ &out, at = 0, text = @fmt("// {}, written as its variant's name: {}", e.name, name_place{ m.heap, d }) }
+        linef{ &out, at = 0, text = @fmt("fn name_{} {{ {}: {} }} -> []u8 {{", h, h, e.name) }
         linef{ &out, at = 1, text = @fmt("return match {} {{", h) }
         for n in names {
             linef{ &out, at = 2, text = @fmt("{} => \"{}\",", n, n) }
@@ -206,14 +206,14 @@ namespace data_gen {
         line{ &out, at = 1, s = "}" }
         line{ &out, at = 0, s = "}" }
         line{ &out, at = 0, s = "" }
-        linef{ &out, at = 0, text = @fmt("fn find_{} {{ name: []u8 }} -> ?{} {{", h, d.name) }
+        linef{ &out, at = 0, text = @fmt("fn find_{} {{ name: []u8 }} -> ?{} {{", h, e.name) }
         for n in names {
-            linef{ &out, at = 1, text = @fmt("if name == \"{}\" {{ return {}::{} }}", n, d.name, n) }
+            linef{ &out, at = 1, text = @fmt("if name == \"{}\" {{ return {}::{} }}", n, e.name, n) }
         }
         line{ &out, at = 1, s = "return null" }
         line{ &out, at = 0, s = "}" }
         line{ &out, at = 0, s = "" }
-        linef{ &out, at = 0, text = @fmt("fn get_{} {{ rec: data::Record, field: []u8 }} -> !{} {{", h, d.name) }
+        linef{ &out, at = 0, text = @fmt("fn get_{} {{ rec: data::Record, field: []u8 }} -> !{} {{", h, e.name) }
         line{ &out, at = 1, s = "let name = try data::get_string{ rec, field }" }
         linef{ &out, at = 1, text = @fmt("return find_{}{{ name }} ifnull {{", h) }
         linef{ &out, at = 2, text = @fmt("return data::wrong_type{{ id = rec.id, name = rec.name, field, expected = \"{}\" }}", join_choices{ heap = m.heap, xs = names }) }
@@ -221,7 +221,7 @@ namespace data_gen {
         line{ &out, at = 0, s = "}" }
         if e.with_default {
             line{ &out, at = 0, s = "" }
-            linef{ &out, at = 0, text = @fmt("fn get_{}_or {{ rec: data::Record, field: []u8, default: {} }} -> !{} {{", h, d.name, d.name) }
+            linef{ &out, at = 0, text = @fmt("fn get_{}_or {{ rec: data::Record, field: []u8, default: {} }} -> !{} {{", h, e.name, e.name) }
             line{ &out, at = 1, s = "if not data::has_field{ rec, field } { return default }" }
             linef{ &out, at = 1, text = @fmt("return get_{}{{ rec, field }}", h) }
             line{ &out, at = 0, s = "}" }

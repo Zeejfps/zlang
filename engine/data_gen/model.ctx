@@ -11,8 +11,13 @@ namespace data_gen {
 
     // How the generated codec reads and writes one of a component's fields: with data's
     // accessors of a suffix (`get_i32`, `get_i32_or`, `put_i32`), or with the fns the file
-    // writes for one of the program's enums (`enumeration`, its index in Model.enums).
-    struct Slot { field: build::Field, accessor: []u8, enumeration: ?usize }
+    // writes for one of the program's enums (`enumeration`, its index in Model.enums). `ty` is
+    // the field's type in its layout, by what it is rather than how it is written: TYPES' text,
+    // or the enum's name as the file calls it, so a `use` or an alias doesn't change a layout.
+    // `default` is the field's default as written (empty without one), but for an enum's
+    // variant written through the field's type (`Mood::calm` for `mood: Mood`), which names the
+    // enum as the file does.
+    struct Slot { field: build::Field, ty: []u8, default: []u8, accessor: []u8, enumeration: ?usize }
 
     // A component: its struct, whose codec the file writes, or the read fn of its hand-written
     // codec, beside which the program has write_KIND.
@@ -32,13 +37,17 @@ namespace data_gen {
         hook_written: bool,     // the hook is the program's, not the generated stub that refuses
     }
 
-    // An enum that a component has a field of: the file writes its name_, find_ and get_ fns,
-    // and get_..._or where such a field has a default, `helper` being its name in snake case.
-    struct Enum { d: build::Decl, helper: []u8, with_default: bool }
+    // An enum that a component has a field of, declared anywhere: the file writes its name_,
+    // find_ and get_ fns, and get_..._or where such a field has a default. `at` is its index in
+    // Model.all, `name` is how the file names it (its name in the components' namespace, else
+    // its full path), and `helper` that name in snake case, `::` as `_` (`ToastKind` is
+    // `toast_kind`, `world::Dir` is `world_dir`).
+    struct Enum { d: build::Decl, at: usize, name: []u8, helper: []u8, with_default: bool }
 
     struct Model {
         heap: *mut Heap,
-        decls: []build::Decl,
+        decls: []build::Decl,                   // the executable's
+        all: []build::Decl,                     // its and std's, which a resolved type's `decl` indexes
         space: []u8,                            // the components' namespace
         comps: list::List(Component, Heap),
         enums: list::List(Enum, Heap),
@@ -48,7 +57,8 @@ namespace data_gen {
     // An error in the declarations, at line and col of file, as build::declarations names them.
     struct Problem { file: []u8, line: u32, col: u32, msg: []u8 }
 
-    // The field types data has accessors for, as written, and the accessors' suffixes.
+    // The field types data has accessors for, the compiler's by name and the others by their
+    // full paths, and the accessors' suffixes.
     const TYPES: [10][]u8 = ["bool", "i32", "i64", "u64", "f32", "f64", "data::Id", "world::Pos", "math::Vec3", "math::Quat"]
     const ACCESSORS: [10][]u8 = ["bool", "i32", "int", "u64", "f32", "f64", "id", "pos", "vec3", "quat"]
 
@@ -61,7 +71,7 @@ namespace data_gen {
 
     fn read { heap: *mut Heap, found: build::Declarations } -> Model {
         let mut m = Model{
-            heap, decls = found.decls[..found.own], space = "",
+            heap, decls = found.decls[..found.own], all = found.decls, space = "",
             comps = list::new(Component){ realloc = arena::alloc, heap },
             enums = list::new(Enum){ realloc = arena::alloc, heap },
             errors = list::new(Problem){ realloc = arena::alloc, heap },
@@ -133,16 +143,16 @@ namespace data_gen {
                 } }
             }
             function => {
-                if d.result.len < 2 or d.result[0] != '!' {
+                let row_ty = find_failed_type{ m, ty = d.resolved_result } ifnull {
                     fail{ &m, d, msg = @fmt("#data::component marks a struct, or the read fn of a hand-written codec, `fn read_{} {{ rec: data::Record }} -> !T`, and `{}` returns `{}`", kind, d.name, d.result) }
                     return
                 }
-                let row = d.result[1..]
+                let row = name_type{ m, ty = row_ty, written = d.result[1..], space = d.path }
                 if d.generics.len > 0 {
                     fail{ &m, d, msg = @fmt("the read fn `{}` can't be generic: its component's table holds one type", d.name) }
                     return
                 }
-                if d.fields.len != 1 or d.fields[0].name != "rec" or d.fields[0].ty != "data::Record" or d.fields[0].mutable {
+                if d.fields.len != 1 or d.fields[0].name != "rec" or not is_named{ m, ty = d.fields[0].resolved_ty, path = "data::Record" } or d.fields[0].mutable {
                     fail{ &m, d, msg = @fmt("the read fn `{}` takes `{{ rec: data::Record }}`, as a data::Codec's read does", d.name) }
                     return
                 }
@@ -150,7 +160,7 @@ namespace data_gen {
                     fail{ &m, d, msg = @fmt("#data::row_for makes a component's default row from its struct's defaults, and `{}` reads a hand-written codec's rows: put that record's rows in by hand", d.name) }
                     return
                 }
-                if not check_write{ &m, d, kind, row } { return }
+                if not check_write{ &m, d, kind, row, row_ty } { return }
                 add{ &m, c = Component{
                     d, kind, table, row, read = d.name, codec = join3{ heap = m.heap, a = "make_", b = kind, c = "_codec" },
                     generated = false, slots = slice::empty(Slot){}, record, layout = "", hash = 0, hook = "", hook_written = false,
@@ -163,14 +173,16 @@ namespace data_gen {
     }
 
     // Whether the hand-written codec whose read fn is d has its write_KIND beside it, as a
-    // data::Codec's write: the generated make_KIND_codec pairs them.
-    fn check_write { mut m: Model, d: build::Decl, kind: []u8, row: []u8 } -> bool {
+    // data::Codec's write: the generated make_KIND_codec pairs them. row is the row type as the
+    // generated file names it, and row_ty it resolved: write_KIND's `row` is that type however
+    // it is spelt.
+    fn check_write { mut m: Model, d: build::Decl, kind: []u8, row: []u8, row_ty: build::Type } -> bool {
         let name = join3{ heap = m.heap, a = "write_", b = kind, c = "" }
         for w in m.decls {
             if w.kind != build::Kind::function or w.name != name or w.path != d.path { continue }
             let f = w.fields
-            if w.generics.len > 0 or f.len != 2 or f[0].name != "row" or f[0].ty != row or f[0].mutable
-                or f[1].name != "b" or f[1].ty != "data::Builder" or not f[1].mutable or w.result != "!" {
+            if w.generics.len > 0 or f.len != 2 or f[0].name != "row" or not is_same_type{ m, a = f[0].resolved_ty, b = row_ty } or f[0].mutable
+                or f[1].name != "b" or not is_named{ m, ty = f[1].resolved_ty, path = "data::Builder" } or not f[1].mutable or not is_bare_failable{ m, ty = w.resolved_result } {
                 fail{ &m, d = w, msg = @fmt("`{}` is the write fn of the hand-written codec that `{}` reads, and so is `fn {} {{ row: {}, mut b: data::Builder }} -> !`", name, d.name, name, row) }
                 return false
             }
@@ -201,7 +213,7 @@ namespace data_gen {
         let mut out = utf8::builder{ realloc = arena::alloc, heap }
         for at at i in order {
             if i > 0 { try! utf8::push_fmt{ b = &out, text = @fmt(", ") } }
-            try! utf8::push_fmt{ b = &out, text = @fmt("{}: {}", slots[at].field.name, slots[at].field.ty) }
+            try! utf8::push_fmt{ b = &out, text = @fmt("{}: {}", slots[at].field.name, slots[at].ty) }
         }
         return utf8::view{ b = out }.bytes
     }
@@ -233,8 +245,8 @@ namespace data_gen {
         let kind = read_string{ &m, d, a = mark, field = "kind" } ifnull { return }
         let at = find_attr_field{ a = mark, name = "kind" } ifnull { return }       // read_string found it
         let f = d.fields
-        if d.generics.len > 0 or f.len != 2 or f[0].name != "delta" or f[0].ty != "data::Delta" or not f[0].mutable
-            or f[1].name != "saved" or f[1].ty != "data::Layout" or f[1].mutable or d.result != "!" {
+        if d.generics.len > 0 or f.len != 2 or f[0].name != "delta" or not is_named{ m, ty = f[0].resolved_ty, path = "data::Delta" } or not f[0].mutable
+            or f[1].name != "saved" or not is_named{ m, ty = f[1].resolved_ty, path = "data::Layout" } or f[1].mutable or not is_bare_failable{ m, ty = d.resolved_result } {
             fail{ &m, d, msg = @fmt("the migration `{}` is a fn {}, as the generated migrate_layouts calls it", d.name, shape) }
             return
         }
@@ -284,33 +296,62 @@ namespace data_gen {
     }
 
     // How field f of component d is read and written.
+    // By its type resolved, through `type` aliases (an alias is the type it names): one of
+    // TYPES, or an enum wherever it is declared. A distinct type is a type of its own, which
+    // data has no accessor for, but data::Id.
     fn read_slot { mut m: Model, d: build::Decl, f: build::Field, kind: []u8 } -> Slot {
-        for t at i in TYPES {
-            if f.ty == t { return Slot{ field = f, accessor = ACCESSORS[i], enumeration = null } }
+        let t = strip{ m, ty = f.resolved_ty }
+        if let key = find_type_key{ t } {
+            for name at i in TYPES {
+                if key == name { return Slot{ field = f, ty = name, default = f.value, accessor = ACCESSORS[i], enumeration = null } }
+            }
         }
-        if find_enum{ &m, path = d.path, name = f.ty, with_default = f.value.len > 0 } is some{ value } {
-            return Slot{ field = f, accessor = "", enumeration = value }
+        if t is named{ args, decl } {
+            if args.len == 0 and m.all[decl].kind == build::Kind::enumeration {
+                let at = find_enum{ &m, d, f, at = decl } ifnull { return Slot{ field = f, ty = "", default = "", accessor = "", enumeration = null } }
+                let e = m.enums.items[at]
+                return Slot{ field = f, ty = e.name, default = rename_variant{ m, f, e }, accessor = "", enumeration = at }
+            }
         }
-        let space = if d.path.len == 0 { "the top level" } else { d.path }
-        fail_at{ &m, d, line = f.line, col = f.col, msg = @fmt("the component `{}`'s field `{}: {}` has a type the generated codec can't read or write: it reads bool, i32, i64, u64, f32, f64, data::Id, world::Pos, math::Vec3, math::Quat and the enums of `{}`. Hand-write its codec: move the mark to `fn read_{} {{ rec: data::Record }} -> !{}`, beside `fn write_{} {{ row: {}, mut b: data::Builder }} -> !`", d.name, f.name, f.ty, space, kind, d.name, kind, d.name) }
-        return Slot{ field = f, accessor = "", enumeration = null }
+        fail_at{ &m, d, line = f.line, col = f.col, msg = @fmt("the component `{}`'s field `{}: {}` is {}, which the generated codec can't read or write: it reads bool, i32, i64, u64, f32, f64, data::Id, world::Pos, math::Vec3, math::Quat and enums, or an alias of one. Hand-write its codec: move the mark to `fn read_{} {{ rec: data::Record }} -> !{}`, beside `fn write_{} {{ row: {}, mut b: data::Builder }} -> !`", d.name, f.name, f.ty, describe_type{ m, ty = f.resolved_ty }, kind, d.name, kind, d.name) }
+        return Slot{ field = f, ty = "", default = "", accessor = "", enumeration = null }
     }
 
-    // The index in m.enums of the enum `name` of namespace `path`, added on first use.
-    fn find_enum { mut m: Model, path: []u8, name: []u8, with_default: bool } -> ?usize {
+    // The index in m.enums of the enum m.all[at], which field f of component d has, added on
+    // first use; null, after saying why, if its fns' names would be another enum's.
+    fn find_enum { mut m: Model, d: build::Decl, f: build::Field, at: usize } -> ?usize {
+        let with_default = f.value.len > 0
         for &e at i in list::items{ list = m.enums } {
-            if e.d.path == path and e.d.name == name {
+            if e.at == at {
                 if with_default { e.with_default = true }
                 return i
             }
         }
-        for d in m.decls {
-            if d.kind == build::Kind::enumeration and d.path == path and d.name == name {
-                try! list::push{ list = &m.enums, item = Enum{ d, helper = make_snake{ heap = m.heap, name }, with_default } }
-                return m.enums.len - 1
+        let decl = m.all[at]
+        let name = make_full_name{ heap = m.heap, d = decl, space = d.path }
+        let helper = make_snake{ heap = m.heap, name = replace_colons{ heap = m.heap, s = name } }
+        for e in list::items{ list = m.enums } {
+            if e.helper == helper {
+                fail_at{ &m, d, line = f.line, col = f.col, msg = @fmt("the enums `{}` and `{}` would both have the generated name_{}, find_{} and get_{}: rename one", e.name, name, helper, helper, helper) }
+                return null
             }
         }
-        return null
+        try! list::push{ list = &m.enums, item = Enum{ d = decl, at, name, helper, with_default } }
+        return m.enums.len - 1
+    }
+
+    // f's default, with a variant of its enum e written through f's type as written
+    // (`Mood::calm`, `world::Dir::north`) named as the generated file names e, where the
+    // default is copied: f's file may name the enum through a `use`, which the file hasn't.
+    // Any other default is copied as written.
+    fn rename_variant { m: Model, f: build::Field, e: Enum } -> []u8 {
+        let n = f.ty.len + 2
+        if f.value.len <= n or not starts_with{ s = f.value, prefix = f.ty } or f.value[f.ty.len..n] != "::" { return f.value }
+        let variant = f.value[n..]
+        for v in e.d.variants {
+            if v.name == variant { return join3{ heap = m.heap, a = e.name, b = "::", c = variant } }
+        }
+        return f.value
     }
 
     // ---- the components together
@@ -398,7 +439,7 @@ namespace data_gen {
             }
         }
         for e in list::items{ list = m.enums } {
-            let why = join3{ heap = m.heap, a = "for the enum `", b = e.d.name, c = "` that a component's field has" }
+            let why = join3{ heap = m.heap, a = "for the enum `", b = e.name, c = "` that a component's field has" }
             for prefix in ["name_", "find_", "get_"] {
                 try! list::push{ list = &out, item = Name{ name = join3{ heap = m.heap, a = prefix, b = e.helper, c = "" }, why } }
             }
