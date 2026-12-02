@@ -1,15 +1,12 @@
-use std::{Fs, Io, Mem, arena, mem, io, slice}
+use std::{Fs, Io, Mem, io, slice}
 use build::Build
 
 // Two generators' calls in one run: std's part is parsed at the first and the same at the
 // second, so its declarations are where they were.
 fn build { mut b: Build, mut io: Io, mut fs: Fs, mut mem: Mem } {
-    let pages = mem::reserve{ &mem, size = 1073741824 } ifnull { return }
-    let mut heap = arena::new{ buf = pages }
-
     let exe = build::exe{ &b, name = "t", root = "src" }
-    let first = try! build::declarations{ &b, &fs, &mem, &heap, realloc = arena::alloc, exe }
-    let again = try! build::declarations{ &b, &fs, &mem, &heap, realloc = arena::alloc, exe }
+    let first = try! build::declarations{ &b, &fs, &mem, exe }
+    let again = try! build::declarations{ &b, &fs, &mem, exe }
     show{ &io, found = first }
     io::print_fmt{ &io, text = @fmt("own is all: {}\n", first.own == first.decls.len) }
     io::print_fmt{ &io, text = @fmt("same own: {}\n", first.own == again.own and first.decls.len == again.decls.len) }
@@ -20,7 +17,7 @@ fn build { mut b: Build, mut io: Io, mut fs: Fs, mut mem: Mem } {
     }
 }
 
-fn show { mut io: Io, found: build::Declarations(arena::Arena) } {
+fn show { mut io: Io, found: build::Declarations } {
     // exe's own: its files, declarations, and the uses and namespaces of each.
     for f in found.files { io::print_fmt{ &io, text = @fmt("file {}\n", f) } }
     let mut i: usize = 0

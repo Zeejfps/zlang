@@ -256,9 +256,9 @@ namespace build {
     //   error FILE LINE COL SIZE, then SIZE bytes of message and a line break
 
     // build's state for the whole program (spec §15, rule 13): what the build program has
-    // described, what `declarations` needs to know of it, the memory it parses in, kept for
-    // its next call, and std's declarations, which it parses once (`Kept`).
-    capability State { static graph: Graph, static known: Known, static scratch: alloc::Bytes, static std: Kept }
+    // described, what `declarations` needs to know of it, the memory it parses in, the arena it
+    // keeps its results in (declarations.ctx, MEMORY), and std's, parsed once, null before.
+    capability State { static graph: Graph, static known: Known, static scratch: alloc::Bytes, static kept: arena::Arena, static std: ?*reflect::Std }
 
     // How many executables, and once `opened`, the C library's FILE for CTX_BUILD_OUT, or 0 for
     // standard output.
@@ -359,8 +359,4 @@ namespace build {
             rt::fail_with{ m }
         }
     }
-
-    // std's declarations, once `declarations` has parsed them: the arena they are in, over
-    // memory from mem::reserve, and what was found in it (declarations.ctx), null before.
-    struct Kept { heap: arena::Arena, found: ?*reflect::Std }
 }

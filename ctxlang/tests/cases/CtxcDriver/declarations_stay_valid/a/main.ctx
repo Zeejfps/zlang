@@ -1,0 +1,8 @@
+// The first executable's: a generic alias, which strip_all_aliases substitutes into new memory.
+type Slot(T) = ?[]mut T
+
+namespace game {
+    struct Probe { s: Slot(u32), t: ?[]mut u32 }
+}
+
+fn main {} {}

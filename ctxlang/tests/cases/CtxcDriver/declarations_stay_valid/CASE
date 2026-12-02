@@ -1,0 +1,28 @@
+// build::declarations keeps its results in memory of its own until the build program ends,
+// across calls: after a second call, for another executable whose names are other and longer,
+// the first call's declarations are as they were, as is what the helpers made from them
+// before it (a generic alias stripped, a type spelt), and the helpers still work on the first.
+// None of the helpers can fail, so the build program calls them without `try`.
+//# remove {work:.}
+//# $ ctxc graph . {dir}/graph-gen {dir}/graph.txt
+//# stdout:
+//| second: file z/main.ctx
+//| second: decl elsewhere::SomethingElseEntirely
+//| second:   a_much_longer_field_name: []u8
+//| second:   another_one_here: i64
+//| second: decl elsewhere::Overwritten
+//| second:   first_variant
+//| second:   second_variant
+//| second: decl ::main
+//| first: file a/main.ctx
+//| first: decl ::Slot
+//| first: decl game::Probe
+//| first:   s: Slot(u32)
+//| first:   t: ?[]mut u32
+//| first: decl ::main
+//| spelt before the second call: ?[]mut u32
+//| stripped before, spelt after: ?[]mut u32
+//| s is t: true
+//| s, outer alias: ?[]mut u32
+//| Slot from game: Slot
+//# remove {work:.}

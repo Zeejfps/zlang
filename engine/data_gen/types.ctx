@@ -5,23 +5,17 @@
 use std::{arena, utf8}
 
 namespace data_gen {
-    // ty with the `type` aliases it names followed (build::strip_aliases): only ty itself, not
-    // the types inside it, and not a distinct type.
-    fn strip { m: Model, ty: build::Type } -> build::Type {
-        return try! build::strip_aliases{ found = m.found, ty }
-    }
-
     // Whether ty, through its aliases, is the declaration of full path `path`, without generic
     // arguments: `data::Record`.
     fn is_named { m: Model, ty: build::Type, path: []u8 } -> bool {
-        let named{ path = at, args } = strip{ m, ty } else { return false }
+        let named{ path = at, args } = build::strip_aliases{ found = m.found, ty } else { return false }
         return args.len == 0 and at == path
     }
 
     // T of ty, a fn's result, `-> !T`; null for any other result, `E!T` and `!` too.
     fn find_failed_type { m: Model, ty: ?build::Type } -> ?build::Type {
         let t = ty ifnull { return null }
-        let failable{ set, elem } = strip{ m, ty = t } else { return null }
+        let failable{ set, elem } = build::strip_aliases{ found = m.found, ty = t } else { return null }
         if set != null { return null }
         let e = elem ifnull { return null }
         return e.*
@@ -30,7 +24,7 @@ namespace data_gen {
     // Whether ty, a fn's result, is `!`: failable, with neither a set nor a T.
     fn is_bare_failable { m: Model, ty: ?build::Type } -> bool {
         let t = ty ifnull { return false }
-        let failable{ set, elem } = strip{ m, ty = t } else { return false }
+        let failable{ set, elem } = build::strip_aliases{ found = m.found, ty = t } else { return false }
         return set == null and elem == null
     }
 
@@ -59,7 +53,7 @@ namespace data_gen {
                     else => "the declaration",
                 }
                 // By its full path, with its arguments: as the top level spells it.
-                let spelt = try! build::name_type{ found = m.found, ty, from = "" } ifnull { path }
+                let spelt = build::name_type{ found = m.found, ty, from = "" } ifnull { path }
                 try! utf8::push_fmt{ &b, text = @fmt("{} `{}`", what, spelt) }
                 if d.kind == build::Kind::distinct_type {
                     if let t = d.resolved_underlying {
@@ -67,7 +61,7 @@ namespace data_gen {
                         push_description{ m, &b, ty = t }
                     }
                 } else if d.kind == build::Kind::alias {
-                    let to = strip{ m, ty }
+                    let to = build::strip_aliases{ found = m.found, ty }
                     if not (to is named{ path = p } and p == path) {
                         try! utf8::push_fmt{ &b, text = @fmt(" of ") }
                         push_description{ m, &b, ty = to }

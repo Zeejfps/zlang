@@ -289,3 +289,12 @@ as the write-ups gave them.
     every `{` and `}` doubled (as friction 8 of metaprogramming.md says of generators), or
     switches between `print_fmt` and `write` by whether a line has a value in it. A form that
     takes a string literal too would say it. *Hit by 1:* build::declarations' resolved-types test.
+
+64. **An error set can't be narrowed.** `build::declarations` takes its memory from its own
+    reservation, so it never runs out of memory but when `mem::reserve` fails; yet the
+    std fns it calls (`fs::read_all`, `fs::list`, `fs::make_absolute`) allocate, their sets
+    hold `alloc::out_of_memory`, and nothing removes it: a `match` that lists
+    `out_of_memory` and then has `err{ error }` still can't return `error` into an
+    `fs::Error!T`. So `out_of_memory` stays in its declared errors, meaning only the failed
+    reservation. Narrowing the bound error to the set minus the variants matched before it
+    would say it. *Hit by 1:* build::declarations.

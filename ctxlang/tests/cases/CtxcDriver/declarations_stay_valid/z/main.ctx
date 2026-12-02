@@ -1,0 +1,8 @@
+// The second executable's: other names, longer, which would be where the first's were if the
+// second call reused their memory.
+namespace elsewhere {
+    struct SomethingElseEntirely { a_much_longer_field_name: []u8, another_one_here: i64 }
+    enum Overwritten: u8 { first_variant, second_variant }
+}
+
+fn main {} {}

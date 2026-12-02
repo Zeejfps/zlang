@@ -74,7 +74,7 @@ namespace data_gen {
             return false
         }
         let mut heap = arena::new{ buf = pages }
-        let found = build::declarations{ &b, &fs, &mem, &heap, realloc = arena::alloc, exe } iferr err{ error } {
+        let found = build::declarations{ &b, &fs, &mem, exe } iferr err{ error } {
             io::eprint_fmt{ io = &b, text = @fmt("data_gen: can't read the executable's declarations: {}\n", error) }
             return false
         }

@@ -1,12 +1,9 @@
-use std::{Fs, Io, Mem, arena, mem, io, slice}
+use std::{Fs, Io, Mem, io, slice}
 use build::{Build, Decl, Type}
 
 fn build { mut b: Build, mut io: Io, mut fs: Fs, mut mem: Mem } {
-    let pages = mem::reserve{ &mem, size = 1073741824 } ifnull { return }
-    let mut heap = arena::new{ buf = pages }
-
     let exe = build::exe{ &b, name = "t", root = "src" }
-    let found = try! build::declarations{ &b, &fs, &mem, &heap, realloc = arena::alloc, exe }
+    let found = try! build::declarations{ &b, &fs, &mem, exe }
     let decls = found.decls
     let mut i: usize = 0
     while i < found.own {
@@ -39,7 +36,7 @@ fn build { mut b: Build, mut io: Io, mut fs: Fs, mut mem: Mem } {
         if d.kind == build::Kind::structure and slice::eq_bytes{ a = d.name, b = "Pos" } {
             // What strip_aliases makes of some of them: only the outer alias is followed.
             for f in d.fields {
-                let s = try! build::strip_aliases{ found, ty = f.resolved_ty }
+                let s = build::strip_aliases{ found, ty = f.resolved_ty }
                 io::print_fmt{ &io, text = @fmt("  stripped {}: ", f.name) }
                 show{ &io, decls, t = s }
                 io::print_fmt{ &io, text = @fmt("\n") }
@@ -55,7 +52,7 @@ fn build { mut b: Build, mut io: Io, mut fs: Fs, mut mem: Mem } {
             for f in d.fields {
                 if slice::eq_bytes{ a = f.name, b = "slots" } or slice::eq_bytes{ a = f.name, b = "realloc" } {
                     field{ &io, decls, f, indent = "  " }
-                    let s = try! build::strip_aliases{ found, ty = f.resolved_ty }
+                    let s = build::strip_aliases{ found, ty = f.resolved_ty }
                     io::print_fmt{ &io, text = @fmt("  stripped {}: ", f.name) }
                     show{ &io, decls, t = s }
                     io::print_fmt{ &io, text = @fmt("\n") }

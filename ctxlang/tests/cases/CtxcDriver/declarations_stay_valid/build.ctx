@@ -1,0 +1,34 @@
+use std::{Fs, Io, Mem, io}
+use build::{Build, Declarations}
+
+// Two calls in one run, of two executables', each read after the other: the first's
+// declarations, and what the helpers made from them before the second call, are as they were.
+// The helpers can't fail: no `try`.
+fn build { mut b: Build, mut io: Io, mut fs: Fs, mut mem: Mem } {
+    let a = build::exe{ &b, name = "a", root = "a" }
+    let z = build::exe{ &b, name = "z", root = "z" }
+    let first = try! build::declarations{ &b, &fs, &mem, exe = a }
+    let probe = build::find_decl{ found = first, path = "game::Probe" } ifnull { @panic("no game::Probe") }
+    let s = first.decls[probe].fields[0].resolved_ty
+    let stripped = build::strip_all_aliases{ found = first, ty = s }
+    let before = build::name_type{ found = first, ty = stripped, from = "game" } ifnull { "-" }
+    let second = try! build::declarations{ &b, &fs, &mem, exe = z }
+    show{ &io, found = second, which = "second" }
+    show{ &io, found = first, which = "first" }
+    io::print_fmt{ &io, text = @fmt("spelt before the second call: {}\n", before) }
+    io::print_fmt{ &io, text = @fmt("stripped before, spelt after: {}\n", build::name_type{ found = first, ty = stripped, from = "game" } ifnull { "-" }) }
+    let t = first.decls[probe].fields[1].resolved_ty
+    io::print_fmt{ &io, text = @fmt("s is t: {}\n", build::is_same_type{ found = first, a = s, b = t }) }
+    io::print_fmt{ &io, text = @fmt("s, outer alias: {}\n", build::name_type{ found = first, ty = build::strip_aliases{ found = first, ty = s }, from = "" } ifnull { "-" }) }
+    let slot = build::find_decl{ found = first, path = "Slot" } ifnull { @panic("no Slot") }
+    io::print_fmt{ &io, text = @fmt("Slot from game: {}\n", build::name_decl{ found = first, decl = slot, from = "game" } ifnull { "-" }) }
+}
+
+fn show { mut io: Io, found: Declarations, which: []u8 } {
+    for f in found.files { io::print_fmt{ &io, text = @fmt("{}: file {}\n", which, f) } }
+    for d in found.decls[..found.own] {
+        io::print_fmt{ &io, text = @fmt("{}: decl {}::{}\n", which, d.path, d.name) }
+        for f in d.fields { io::print_fmt{ &io, text = @fmt("{}:   {}: {}\n", which, f.name, f.ty) } }
+        for v in d.variants { io::print_fmt{ &io, text = @fmt("{}:   {}\n", which, v.name) } }
+    }
+}

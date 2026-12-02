@@ -1,4 +1,4 @@
-use std::{Fs, Mem, arena, mem, slice}
+use std::{Fs, Mem, slice}
 use build::Build
 
 // A generator that takes no attribute `#bad`: it reports each, at its `#`, with the message
@@ -6,10 +6,8 @@ use build::Build
 // `#many` 101 times, at columns 1 to 101 of its line, and with a `#stop` anywhere it exits
 // with 3 after.
 fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
-    let pages = mem::reserve{ &mem, size = 1073741824 } ifnull { return 1 }
-    let mut heap = arena::new{ buf = pages }
     let exe = build::exe{ &b, name = "t", root = "src" }
-    let found = try! build::declarations{ &b, &fs, &mem, &heap, realloc = arena::alloc, exe }
+    let found = try! build::declarations{ &b, &fs, &mem, exe }
     let mut stop = false
     for d in found.decls[..found.own] {
         if look{ &b, file = d.file, attrs = d.attrs } { stop = true }

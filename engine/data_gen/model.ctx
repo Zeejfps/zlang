@@ -46,7 +46,7 @@ namespace data_gen {
 
     struct Model {
         heap: *mut Heap,
-        found: build::Declarations(Heap),       // the executable's, found.decls[..found.own], then std's
+        found: build::Declarations,             // the executable's, found.decls[..found.own], then std's
         space: []u8,                            // the components' namespace
         comps: list::List(Component, Heap),
         enums: list::List(Enum, Heap),
@@ -68,7 +68,7 @@ namespace data_gen {
     // fill_record_rows where one has #data::row_for.
     const API: [11][]u8 = ["State", "new_state", "free_state", "copy_all_rows", "equal_states", "destroy_entity", "diff_state", "apply_state", "dump_state", "LAYOUTS", "migrate_layouts"]
 
-    fn read { heap: *mut Heap, found: build::Declarations(Heap) } -> Model {
+    fn read { heap: *mut Heap, found: build::Declarations } -> Model {
         let mut m = Model{
             heap, found, space = "",
             comps = list::new(Component){ realloc = arena::alloc, heap },
@@ -146,7 +146,7 @@ namespace data_gen {
                     fail{ &m, d, msg = @fmt("#data::component marks a struct, or the read fn of a hand-written codec, `fn read_{} {{ rec: data::Record }} -> !T`, and `{}` returns `{}`", kind, d.name, d.result) }
                     return
                 }
-                let row = try! build::name_type{ found = m.found, ty = row_ty, from = d.path } ifnull {
+                let row = build::name_type{ found = m.found, ty = row_ty, from = d.path } ifnull {
                     fail{ &m, d, msg = @fmt("the generated file, in `{}`, can't name `{}`'s row type, {}: without the file's `use`s, lookup from there finds another declaration first: rename one", d.path, d.name, describe_type{ m, ty = row_ty }) }
                     return
                 }
@@ -183,7 +183,7 @@ namespace data_gen {
         for w in m.found.decls[..m.found.own] {
             if w.kind != build::Kind::function or w.name != name or w.path != d.path { continue }
             let f = w.fields
-            if w.generics.len > 0 or f.len != 2 or f[0].name != "row" or not try! build::is_same_type{ found = m.found, a = f[0].resolved_ty, b = row_ty } or f[0].mutable
+            if w.generics.len > 0 or f.len != 2 or f[0].name != "row" or not build::is_same_type{ found = m.found, a = f[0].resolved_ty, b = row_ty } or f[0].mutable
                 or f[1].name != "b" or not is_named{ m, ty = f[1].resolved_ty, path = "data::Builder" } or not f[1].mutable or not is_bare_failable{ m, ty = w.resolved_result } {
                 fail{ &m, d = w, msg = @fmt("`{}` is the write fn of the hand-written codec that `{}` reads, and so is `fn {} {{ row: {}, mut b: data::Builder }} -> !`", name, d.name, name, row) }
                 return false
@@ -257,7 +257,7 @@ namespace data_gen {
                 fail{ &m, d, msg = @fmt("two #data::migration fns for kind \"{}\": `{}` and `{}`", kind, c.hook, d.name) }
                 return
             }
-            c.hook = try! build::name_decl{ found = m.found, decl = at, from = m.space } ifnull {
+            c.hook = build::name_decl{ found = m.found, decl = at, from = m.space } ifnull {
                 fail{ &m, d, msg = @fmt("the generated file, in `{}`, can't name the migration `{}`: lookup from there finds another declaration first: rename one", m.space, d.name) }
                 return
             }
@@ -300,7 +300,7 @@ namespace data_gen {
     // TYPES, or an enum wherever it is declared. A distinct type is a type of its own, which
     // data has no accessor for, but data::Id.
     fn read_slot { mut m: Model, d: build::Decl, f: build::Field, kind: []u8 } -> Slot {
-        let t = strip{ m, ty = f.resolved_ty }
+        let t = build::strip_aliases{ found = m.found, ty = f.resolved_ty }
         let mut key: []u8 = ""
         if t is builtin{ name } { key = name }
         if t is named{ path, args } and args.len == 0 { key = path }
@@ -330,7 +330,7 @@ namespace data_gen {
             }
         }
         let decl = m.found.decls[at]
-        let name = try! build::name_decl{ found = m.found, decl = at, from = d.path } ifnull {
+        let name = build::name_decl{ found = m.found, decl = at, from = d.path } ifnull {
             fail_at{ &m, d, line = f.line, col = f.col, msg = @fmt("the generated file, in `{}`, can't name `{}`'s type, {}: without the file's `use`s, lookup from there finds another declaration first: rename one", d.path, f.name, describe_type{ m, ty = f.resolved_ty }) }
             return null
         }
