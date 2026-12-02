@@ -4,5 +4,5 @@ fn build { mut b: Build } { _ = build::exe{ &b, name = "t.", root = "." } }
 
 //# panic: program: panic: build: a name cannot end in .
 //# path:
-//|   at build::exe (ctxc/build/describe.ctx:91:48)
+//|   at build::exe (ctxc/build/describe.ctx:28:48)
 //|   at build (08.ctx:3:43)

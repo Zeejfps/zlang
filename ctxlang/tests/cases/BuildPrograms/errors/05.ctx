@@ -8,5 +8,5 @@ fn build { mut b: Build } { build::optimize{ &b, exe = build::exe{ &b, name = "a
 //# panic: program: panic: build: optimization level 4 is not 0, 1, 2 or 3
 //# path:
 //|   at std::rt::fail_with (std/rt.ctx:48:17)
-//|   at build::optimize (ctxc/build/describe.ctx:187:26)
+//|   at build::optimize (ctxc/build/describe.ctx:104:26)
 //|   at build (05.ctx:3:44)

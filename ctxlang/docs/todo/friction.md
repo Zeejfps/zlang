@@ -298,3 +298,22 @@ as the write-ups gave them.
     `fs::Error!T`. So `out_of_memory` stays in its declared errors, meaning only the failed
     reservation. Narrowing the bound error to the set minus the variants matched before it
     would say it. *Hit by 1:* build::declarations.
+
+65. **A capability's api half must list every include its inside has.** ctxc/build's api.ctx
+    says `capability Build { ..Io }`, and an inside `capability Build { ..Io, ..State }`, State
+    holding only statics, is "the capabilities it includes differ". So the only way to hide a
+    statics-only capability is to inline its statics into the inside's `Build` (done), or to
+    make its name public. Letting the inside add a hidden include without fields, as it may add
+    statics and externs (spec §10, Modules, rule 3), would say it. *Hit by 1:* ctxc/build as a
+    module.
+
+66. **`#thread_bound` can't be on a capability's api half.** Only `#comptime` may be on a half,
+    but `#thread_bound` is part of how callers may use `Build` (no task takes it), so api.ctx
+    says it in a comment instead. Allowing the attributes that are a contract for callers on the
+    api half would say it. *Hit by 1:* ctxc/build as a module.
+
+67. **A public struct holding an opaque value can be rebuilt from its parts.** With no private
+    fields, `build::Declarations{ decls = found.decls[..0], ..., index = found.index }` compiles,
+    so a generator can pair one call's index with other data; and `let mut e: build::Exe` makes
+    a zero opaque `Exe` that no `exe` call gave. Private fields, or a struct whose literal only
+    its module may write, would say it. *Hit by 1:* ctxc/build as a module.

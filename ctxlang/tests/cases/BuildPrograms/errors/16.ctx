@@ -5,5 +5,5 @@ fn build { mut b: Build } { build::report_error{ &b, file = "a.ctx", line = 0, c
 // build::report_error's place counts from 1, as build::declarations gives it.
 //# panic: program: panic: build: a line and a column count from 1
 //# path:
-//|   at build::report_error (ctxc/build/describe.ctx:150:44)
+//|   at build::report_error (ctxc/build/describe.ctx:68:44)
 //|   at build (16.ctx:3:48)

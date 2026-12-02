@@ -4,5 +4,5 @@ fn build { mut b: Build } { build::report_error{ &b, file = "a.ctx", line = 1, c
 
 //# panic: program: panic: build: empty message
 //# path:
-//|   at build::report_error (ctxc/build/describe.ctx:151:39)
+//|   at build::report_error (ctxc/build/describe.ctx:69:39)
 //|   at build (17.ctx:3:48)

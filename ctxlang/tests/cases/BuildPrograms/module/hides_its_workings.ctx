@@ -1,0 +1,19 @@
+// build is a module (spec §19, rule 16; §10, Modules): ctxc/build/api.ctx declares what build
+// programs name. A generator holds a Declarations, but its `index` is a build::Index, opaque,
+// so it can't look into it; an Exe comes only from build::exe; and build's own functions,
+// `reflect`, and Build's statics are hidden.
+
+use std::{Fs, Mem}
+use build::Build
+
+fn build { mut b: Build, mut fs: Fs, mut mem: Mem } {
+    let exe = build::exe{ &b, name = "t", root = "." }
+    let found = try! build::declarations{ &b, &fs, &mem, exe }
+    let kept: build::Index = found.index                // held and passed: allowed
+    let paths = found.index.paths  //~ error at 29: build::Index is opaque outside module `../../../../ctxc/build`, so it can't be looked into here: an api.ctx declares it without its fields
+    let n = build::reflect::lookup{ found }  //~ error at 29: `build::reflect::lookup` is inside module `../../../../ctxc/build`, whose api.ctx doesn't declare it
+    let other = build::Exe{ id = 3 }  //~ error at 24: build::Exe is opaque outside module `../../../../ctxc/build`, so it can't be made with a literal here: an api.ctx declares it without its fields
+    let id = exe.id  //~ error at 18: build::Exe is opaque outside module `../../../../ctxc/build`, so it can't be looked into here: an api.ctx declares it without its fields
+    build::check{ &b, exe }  //~ error at 12: `build::check` is inside module `../../../../ctxc/build`, whose api.ctx doesn't declare it
+    let g = b.graph  //~ error at 14: `graph` is a static of capability `Build`: only a function of namespace `build`, which declares it, can use it
+}

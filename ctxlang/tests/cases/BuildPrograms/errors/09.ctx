@@ -7,5 +7,5 @@ fn build { mut b: Build } { build::gen_file{ &b, exe = build::exe{ &b, name = "a
 //| exe\t0\ta\t.
 //# panic: program: panic: build: a file name cannot be build
 //# path:
-//|   at build::gen_file (ctxc/build/describe.ctx:125:57)
+//|   at build::gen_file (ctxc/build/describe.ctx:53:57)
 //|   at build (09.ctx:3:44)

@@ -1,82 +1,19 @@
-// build: what a build program describes a build with (spec §19).
+// build: describing a build. api.ctx is the contract, what build programs name of `build::`
+// (spec §19); this file defines its half of it, with what it keeps to itself: the graph,
+// which every function writes what it is told to as it goes, for the driver to read
+// (ctxc/drive.ctx), each executable's directories, which `declarations` reads again (Known),
+// and the statics behind a `Build`.
 //
-// A program that is a directory may have a `build.ctx` at its top: a build program, which the
-// driver compiles and runs first. Its entry point is `fn build` instead of `fn main`, and only it
-// receives a `Build`. This directory's files are a build program's, at its top level, besides
-// std's, and no other program's (spec §19, rule 16), so `Build` and `build::` are a build
-// program's alone. It describes what to build: each executable, from the .ctx files of a
-// directory and of any directories added to it, and how to compile and link it. Choices by
-// platform are ordinary code:
-//
-//   use build::Build
-//
-//   fn build { mut b: Build } {
-//       let exe = build::exe{ &b, name = "demo", root = "src" }
-//       build::add_sources{ &b, exe, dir = "../lib/formats" }
-//       build::optimize{ &b, exe, level = 2 }
-//       build::link{ &b, exe, lib = "glfw" }
-//       match build::os{ &b } {
-//           macos => { build::lib_path{ &b, exe, path = "/opt/homebrew/lib" } }
-//           windows => { build::link{ &b, exe, lib = "gdi32" } }
-//           linux => {}
-//       }
-//   }
-//
-// Names, roots, directories, libraries and paths are bytes without tabs or line breaks. Paths
-// are relative to the directory build.ctx is in, and may leave it with `..`. A file named
-// build.ctx is never one of an executable's files.
-//
-// A build program may be more than build.ctx: `#build::sources` on its `fn build` adds the .ctx
-// files under a directory to it, as add_sources does to an executable, so a code generator can
-// be a library several build programs share. `gen_file` gives an executable a file of ctxlang
-// source the build program wrote, which the driver keeps in its build directory:
-//
-//   #build::sources{ dir = "../lib/tables" }
-//   fn build { mut b: Build } {
-//       let exe = build::exe{ &b, name = "demo", root = "src" }
-//       let mut buf: [65536]u8
-//       let mut heap = arena::new{ buf = buf[..] }
-//       build::gen_file{ &b, exe, name = "squares", text = tables::squares{ &heap, n = 16 } }
-//   }
-//
-// A generator may read the executable's own declarations first: `declarations`, which only a
-// build program has (declarations.ctx), parses its files as they are so far.
-// A generator that finds a mistake in them, as an attribute it can't take, reports it at the
-// place `declarations` gave, and goes on to find the rest; ctxc reports each as it reports its
-// own errors once the build program ends, and then builds nothing (`report_error`):
-//
-//   build::report_error{ &b, file = d.file, line = a.line, col = a.col, message = "..." }
-//
-// `deny_unchecked` makes the unchecked operations (spec §13: `@cast`, `@slice`, pointer
-// arithmetic, C's declarations and the rest) errors in an executable's files, but for the
-// directories it excepts, so that review looks only there:
-//
-//   build::deny_unchecked{ &b, exe, except = [
-//       "../lib/platform",        // SDL's binding
-//       "src/decode",             // the decoder's inner loops
-//   ] }
+// This directory is for build programs alone: ctxc adds its files to a program whose entry is
+// `fn build`, and to no other, with ctxc's lexer and parser, all as files of the build
+// program, at its top level (spec §19, rule 16; declarations.ctx).
 
 use std::{Io, Os, alloc, arena, ascii, c, io, os, rt, slice, utf8}
 
 namespace build {
-    // Permission to describe a build: only a build program's `fn build` receives one. It includes
-    // the console, where the build's graph goes without CTX_BUILD_OUT. Its state is one thread's,
-    // so no task takes it (spec §15, Tasks).
-    #thread_bound
-    capability Build { ..Io, ..State }
-
-    // An executable the build describes.
+    // An executable, by its place among the build's, in the order `exe` described them.
     struct Exe { id: u32 }
 
-    // On a build program's `fn build`: the .ctx files under directory `dir` are the build
-    // program's too, as add_sources adds them to an executable (spec §19). The driver reads it
-    // before it compiles the build program, so `dir` is a string literal.
-    struct sources { dir: []u8 }
-
-    // An executable `name`, from the .ctx files in directory `root`, but not in its
-    // subdirectories. A name is also the name of its files, so it is ASCII letters, digits, `_`,
-    // `-` and `.`, whose case Windows folds as ASCII does, and doesn't end in `.`, which Windows
-    // drops from a file's name.
     fn exe { mut b: Build, name: []u8, root: []u8 } -> Exe {
         field{ s = name, what = "name" }
         field{ s = root, what = "root" }
@@ -97,8 +34,6 @@ namespace build {
         return exe
     }
 
-    // Adds the .ctx files under directory `dir` to exe: those in it and, at any depth, in its
-    // subdirectories. A file that two directories reach is compiled once.
     fn add_sources { mut b: Build, exe: Exe, dir: []u8 } {
         check{ &b, exe }
         field{ s = dir, what = "directory" }
@@ -106,13 +41,6 @@ namespace build {
         remember{ &b, exe, path = dir }
     }
 
-    // Gives exe a file of ctxlang source, `text`, as if it were in one of its directories: the
-    // driver writes it to NAME.ctx in the program's build directory, where errors in it point,
-    // and rewrites it only when the text changes. A name is ASCII letters, digits, `_` and `-`,
-    // but not `build` (a file named build.ctx is never an executable's) or `api` (an api.ctx is
-    // a module's, written by hand: spec §10, Modules), and one executable
-    // can't have two files of one name. The build program itself never sees the files it
-    // generates.
     fn gen_file { mut b: Build, exe: Exe, name: []u8, text: []u8 } {
         check{ &b, exe }
         field{ s = name, what = "file name" }
@@ -135,16 +63,6 @@ namespace build {
         if g.file != 0 { _ = fflush{ &b, file = g.file } }
     }
 
-    // Reports an error in the program's code at line `line` and column `col` of `file`, as
-    // ctxc reports its own: a generator that finds a mistake in what it reads, as an
-    // attribute it can't take, says so here, and goes on, to report every one it finds in
-    // one run. `file`, `line` and `col` are what `declarations` gives (Decl.file, and the
-    // line and col of a Decl, a Field, a Variant, an Attr or an AttrField), so the file is
-    // named as ctxc's own errors name it. The driver reports each error the build program
-    // reported once it ends, `FILE:LINE:COL: error: MESSAGE` or a JSON record with --json,
-    // and builds nothing: the build has errors (spec §19, rule 18). A file is bytes without
-    // a tab, a line break or a zero; a line and a column count from 1; a message is any
-    // text but none, tabs and line breaks included.
     fn report_error { mut b: Build, file: []u8, line: u32, col: u32, message: []u8 } {
         field{ s = file, what = "file" }
         if line == 0 or col == 0 { rt::fail{ msg = "build: a line and a column count from 1" } }
@@ -177,7 +95,6 @@ namespace build {
         return true
     }
 
-    // Compiles exe's C at optimization level `level`, 0 to 3 (`-O0` to `-O3`), instead of 1.
     fn optimize { mut b: Build, exe: Exe, level: u32 } {
         check{ &b, exe }
         if level > 3 {
@@ -190,35 +107,23 @@ namespace build {
         record{ &b, kind = "optimize", exe, a = digit[..], more = "" }
     }
 
-    // Whether exe keeps its call paths (spec §15, Call paths, rule 7). Unsaid, it does at
-    // optimization levels 0 and 1, and its test build at any level. Without them a panic names
-    // the function it is in, and not the calls that led there, and its calls don't pay for
-    // the path.
     fn trace_calls { mut b: Build, exe: Exe, on: bool } {
         check{ &b, exe }
         record{ &b, kind = "paths", exe, a = if on { "1" } else { "0" }, more = "" }
     }
 
-    // Links exe with library `lib`: `-l lib`.
     fn link { mut b: Build, exe: Exe, lib: []u8 } {
         check{ &b, exe }
         field{ s = lib, what = "library" }
         record{ &b, kind = "link", exe, a = lib, more = "" }
     }
 
-    // Links exe with a macOS framework: `-framework name`.
     fn framework { mut b: Build, exe: Exe, name: []u8 } {
         check{ &b, exe }
         field{ s = name, what = "framework" }
         record{ &b, kind = "framework", exe, a = name, more = "" }
     }
 
-    // Makes the unchecked operations (spec §13, Unchecked operations) errors in exe's files,
-    // those added after the call too, but for the files under each directory of `except`, at
-    // any depth: `except = []` for none. std's files are never denied them, and a file the
-    // build program generates always is, being under no directory of the program's. Each
-    // directory must hold a file of exe's, or the build fails, naming it. Without this call exe
-    // may use them anywhere; with several, a file is excepted if any of them excepts it.
     fn deny_unchecked { mut b: Build, exe: Exe, except: [][]u8 } {
         check{ &b, exe }
         let mut i: usize = 0
@@ -235,14 +140,12 @@ namespace build {
         }
     }
 
-    // Looks for exe's libraries in directory `path` too: `-L path`.
     fn lib_path { mut b: Build, exe: Exe, path: []u8 } {
         check{ &b, exe }
         field{ s = path, what = "library path" }
         record{ &b, kind = "libpath", exe, a = path, more = "" }
     }
 
-    // The operating system the build is for: the one it runs on, for now.
     fn os { mut b: Build } -> Os {
         return os::OS
     }
@@ -255,10 +158,17 @@ namespace build {
     //   gen ID NAME SIZE, then SIZE bytes of text and a line break
     //   error FILE LINE COL SIZE, then SIZE bytes of message and a line break
 
-    // build's state for the whole program (spec §15, rule 13): what the build program has
-    // described, what `declarations` needs to know of it, the memory it parses in, the arena it
-    // keeps its results in (declarations.ctx, MEMORY), and std's, parsed once, null before.
-    capability State { static graph: Graph, static known: Known, static scratch: alloc::Bytes, static kept: arena::Arena, static std: ?*reflect::Std }
+    // Permission to describe a build (api.ctx), with build's state for the whole program, in
+    // statics (spec §15, rule 13), which only this module's functions in `build` reach: what
+    // the build program has described, what `declarations` needs to know of it, the memory it
+    // parses in, the arena it keeps its results in (declarations.ctx, MEMORY), and std's,
+    // parsed once, null before. Its state is one thread's, so no task takes it.
+    #thread_bound
+    capability Build {
+        ..Io,
+        static graph: Graph, static known: Known, static scratch: alloc::Bytes, static kept: arena::Arena,
+        static std: ?*reflect::Std,
+    }
 
     // How many executables, and once `opened`, the C library's FILE for CTX_BUILD_OUT, or 0 for
     // standard output.

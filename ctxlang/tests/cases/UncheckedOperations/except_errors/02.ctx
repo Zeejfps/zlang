@@ -1,12 +1,16 @@
-// A build program run directly: an executable that isn't there is its panic.
+// A build program run directly: an executable that isn't there, as a zero Exe in a build that
+// described none, is its panic.
 
 use build::Build
 
-fn build { mut b: Build } { build::deny_unchecked{ &b, exe = build::Exe{ id = 3 }, except = [] } }
+fn build { mut b: Build } {
+    let mut exe: build::Exe
+    build::deny_unchecked{ &b, exe, except = [] }
+}
 
-//# panic: program: panic: build: no executable 3
+//# panic: program: panic: build: no executable 0
 //# path:
 //|   at std::rt::fail_with (std/rt.ctx:48:17)
-//|   at build::check (ctxc/build/describe.ctx:359:26)
-//|   at build::deny_unchecked (ctxc/build/describe.ctx:223:14)
-//|   at build (02.ctx:5:50)
+//|   at build::check (ctxc/build/describe.ctx:269:26)
+//|   at build::deny_unchecked (ctxc/build/describe.ctx:128:14)
+//|   at build (02.ctx:8:26)

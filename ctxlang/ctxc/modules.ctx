@@ -4,7 +4,7 @@
 // place decides, not the build that adds it. The checker takes it from there (check.ctx,
 // "modules").
 //
-//   let mods = modules::find{ &io, &fs, &heap, &diags, files, own, places, os } ifnull { return 1 }
+//   let mods = modules::find{ &io, &fs, &heap, &diags, files, from, own, places, os } ifnull { return 1 }
 //   let mut c = check::new{ files, modules = mods, std_files = own, &heap, &diags }
 
 use std::{Fs, Io, Os, arena, list, map, slice, utf8}
@@ -12,21 +12,27 @@ use std::{Fs, Io, Os, arena, list, map, slice, utf8}
 namespace modules {
     type Heap = arena::Arena
 
-    // Sets the module of each of files[own..], the program's own files, and returns the
-    // program's modules. places[k] is the folder files[own + k] counts as being in, where that
-    // isn't its own, as for a file a build program generates, which is in its executable's
-    // root (spec §19, rule 13); places may be empty. A program of one file is in no module
-    // (rule 12). What is wrong with them, as a module whose api.ctx isn't among the files, is
-    // reported to diags. Null after saying why a path can't be resolved.
-    fn find { mut io: Io, mut fs: Fs, mut heap: Heap, mut diags: diag::Diags, files: []mut check::File, own: usize, places: [][]u8, os: Os } -> ?[]check::Module {
-        if files.len <= own + 1 { return slice::empty(check::Module){} }
+    // Sets the module of each of files[from..], and returns the program's modules: of
+    // files[from..own], a build program's files from ctxc (spec §19, rule 16: ctxc/build's,
+    // which are a module, and ctxc's lexer and parser), and of files[own..], the program's own
+    // files. Each is in the modules its folder is in, as any file is. places[k] is the folder
+    // files[own + k] counts as being in, where that isn't its own, as for a file a build
+    // program generates, which is in its executable's root (spec §19, rule 13); places may be
+    // empty. A program of one file of its own is in no module (rule 1), though ctxc's files
+    // of a build program are in theirs. What is wrong with them, as a module whose api.ctx
+    // isn't among the files, is reported to diags. Null after saying why a path can't be
+    // resolved.
+    fn find { mut io: Io, mut fs: Fs, mut heap: Heap, mut diags: diag::Diags, files: []mut check::File, from: usize, own: usize, places: [][]u8, os: Os } -> ?[]check::Module {
+        let single = files.len <= own + 1
+        if single and from == own { return slice::empty(check::Module){} }
         let mut mods = list::new(check::Module){ realloc = arena::alloc, &heap }
         let mut index = map::new([]u8, u32){ realloc = arena::alloc, &heap, hash = map::hash_bytes, eq = slice::eq_bytes }
         let mut holds = map::new([]u8, bool){ realloc = arena::alloc, &heap, hash = map::hash_bytes, eq = slice::eq_bytes }
         let mut first_inside = list::new(u32){ realloc = arena::alloc, &heap }
-        let mut i = own
+        let mut i = from
         while i < files.len {
-            let k = i - own
+            if single and i >= own { break }
+            let k = if i >= own { i - own } else { places.len }
             let placed = k < places.len and places[k].len > 0
             if placed { files[i].api = false }
             let folder = if placed { places[k] } else { drive::parent{ path = files[i].name } }

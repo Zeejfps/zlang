@@ -10,6 +10,6 @@ fn build { mut b: Build } { build::deny_unchecked{ &b, exe = build::exe{ &b, nam
 //# panic: program: panic: build: empty directory
 //# path:
 //|   at std::rt::fail_with (std/rt.ctx:48:17)
-//|   at build::field (ctxc/build/describe.ctx:339:26)
-//|   at build::deny_unchecked (ctxc/build/describe.ctx:226:18)
+//|   at build::field (ctxc/build/describe.ctx:249:26)
+//|   at build::deny_unchecked (ctxc/build/describe.ctx:131:18)
 //|   at build (01.ctx:5:50)

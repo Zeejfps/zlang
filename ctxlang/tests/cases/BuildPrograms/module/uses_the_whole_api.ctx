@@ -1,0 +1,98 @@
+// A build program and a generator that name all of build's api (ctxc/build/api.ctx, spec §19,
+// rule 19) compile: what the module hides is nothing they need.
+
+use std::{Fs, Mem, Os, io, utf8}
+use build::{Attr, AttrField, ContextField, Decl, Declarations, Diagnostic, Exe, Field, Index, Kind, Literal, Type, Unit, Unresolved, Use, UseEntry, Variant}
+use build::Build
+
+#build::sources{ dir = "." }
+fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> ! {
+    io::println{ io = &b, s = utf8::from_literal{ "describing" } }   // Build includes Io
+    let exe: Exe = build::exe{ &b, name = "t", root = "." }
+    build::add_sources{ &b, exe, dir = "lib" }
+    build::optimize{ &b, exe, level = 2 }
+    build::trace_calls{ &b, exe, on = true }
+    build::link{ &b, exe, lib = "m" }
+    build::lib_path{ &b, exe, path = "lib" }
+    let os: Os = build::os{ &b }
+    if os == Os::macos { build::framework{ &b, exe, name = "Cocoa" } }
+    build::deny_unchecked{ &b, exe, except = ["lib"] }
+    let found: Declarations = try build::declarations{ &b, &fs, &mem, exe }
+    let index: Index = found.index
+    let diags: []Diagnostic = found.diags
+    for d in diags { build::report_error{ &b, file = d.file, line = d.line, col = d.col, message = d.message } }
+    let units: []Unit = found.units
+    for u in units {
+        let uses: []Use = u.uses
+        for x in uses { for e in x.entries { _ = look_use{ e } } }
+    }
+    let files: [][]u8 = found.files
+    let namespaces: [][]u8 = found.namespaces
+    for d in found.decls[..found.own] { look{ &b, found, d } }
+    let top = build::find_decl{ found, path = "build" }
+    build::gen_file{ &b, exe, name = "made", text = "namespace made {}\n" }
+}
+
+fn look_use { e: UseEntry } -> usize { return e.path.len + e.full.len + e.alias.len + @as(usize, e.line + e.col) }
+
+fn look { mut b: Build, found: Declarations, d: Decl } {
+    let k: Kind = d.kind
+    let n = d.name.len + d.path.len + d.generics.len + d.ty.len + d.underlying.len + d.base.len + d.value.len + d.result.len + d.source.len
+    let is_api: bool = d.api
+    for a in d.attrs { attr{ &b, file = d.file, a } }
+    for f in d.fields { field{ found, f } }
+    for v in d.variants {
+        let w: Variant = v
+        let p: bool = w.payload
+        for f in w.fields { field{ found, f } }
+    }
+    if let t = d.resolved_ty { _ = build::name_type{ found, ty = t, from = "" } }
+    if let t = d.resolved_underlying { _ = build::strip_all_aliases{ found, ty = t } }
+    if let t = d.resolved_base { _ = build::is_same_type{ found, a = t, b = t } }
+    if let t = d.resolved_result { describe{ t } }
+    _ = build::name_decl{ found, decl = 0, from = "" }
+    if k == Kind::structure and d.line > 0 and d.col > 0 { return }
+}
+
+fn attr { mut b: Build, file: []u8, a: Attr } {
+    for f in a.fields {
+        let x: AttrField = f
+        let l: Literal = x.literal
+        match l {
+            string{ bytes } => { if bytes.len == 0 { build::report_error{ &b, file, line = x.line, col = x.col, message = "empty" } } }
+            integer{ negative, value } => {}
+            boolean{ value } => {}
+            other => {}
+        }
+    }
+}
+
+fn field { found: Declarations, f: Field } {
+    let t: Type = build::strip_aliases{ found, ty = f.resolved_ty }
+    let n = f.name.len + f.ty.len + f.value.len + f.attrs.len + @as(usize, f.line + f.col)
+    let m: bool = f.mutable
+    describe{ t }
+}
+
+fn describe { t: Type } {
+    match t {
+        named{ path, args, decl } => {}
+        builtin{ name } => {}
+        generic{ name } => {}
+        pointer{ mutable, elem } => { describe{ t = elem.* } }
+        optional{ elem } => { describe{ t = elem.* } }
+        slice{ mutable, elem } => { describe{ t = elem.* } }
+        array{ len, elem } => { describe{ t = elem.* } }
+        function{ bound, thread, external, params, result, from } => {
+            for p in params {
+                let c: ContextField = p
+                if c.mutable and c.into.len > 0 { describe{ t = c.ty } }
+            }
+        }
+        failable{ set, elem } => {}
+        error_set{ members, open } => {}
+        unknown{ text, reason } => { let r: Unresolved = reason }
+    }
+}
+
+//# compiles

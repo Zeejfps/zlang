@@ -1,55 +1,24 @@
-// build: declarations. A build program reads its executables' declarations (spec §19).
+// build: declarations. api.ctx is the contract, what a build program and its generators name
+// of `build::` (spec §19); this file defines `declarations` and the functions over a
+// Declarations, with what they keep to themselves: Index, and `reflect`, which reads the
+// files, walks what ctxc's parser gives, and resolves each type.
 //
 // This directory is for build programs alone: ctxc adds its files to a program whose entry is
 // `fn build` (ctxc/main.ctx, `builds`), and to no other, with ctxc's lexer and parser
 // (ctxc/source.ctx, diag.ctx, lexer.ctx, syntax.ctx, parser.ctx), all as files of the build
 // program, at its top level (spec §19, rule 16). Its code finds ctxc's `syntax` and `parser` by
-// lookup going outward from `build` to the top level (spec §10, Name lookup, rule 3).
+// lookup going outward from `build` to the top level (spec §10, Name lookup, rule 3). This
+// directory is a module, and ctxc's files are outside it, in none: it sees all of theirs, and
+// they nothing of its.
 //
-//   fn build { mut b: Build, mut fs: Fs, mut mem: Mem } {
-//       let exe = build::exe{ &b, name = "game", root = "src" }
-//       let found = try! build::declarations{ &b, &fs, &mem, exe }
-//       // found.decls[..found.own]: each struct, union, enum, fn, ... of src's files, with its
-//       // attributes and fields as written; found.decls[found.own..]: std's; found.diags: their
-//       // syntax errors; found.units: each file's `use`s and namespaces
-//       for f in found.decls[0].fields {
-//           // f.ty: its type as written, "?world::Pos"; f.resolved_ty: Type::optional, of a
-//           // Type::named whose path is "game::world::Pos" and whose decl is that struct's
-//           // index in found.decls
-//           let t = build::strip_aliases{ found, ty = f.resolved_ty }    // through `type`s
-//           let text = build::name_type{ found, ty = t, from = "gen" }  // "?game::world::Pos"
-//       }
-//       let pos = build::find_decl{ found, path = "game::world::Pos" }    // its index, or null
-//   }
-//
-// What it gives is declarations as the parser sees them, not as the checker does: nothing is
-// checked, so it may give a program the checker later rejects (a name declared twice, a type
-// that is a value), as it is. Each type is there as written, and resolved beside it (Type):
-// each name it has is looked up as spec §10 says, among the declarations found, so a name the
-// build program has yet to generate is `unknown`, which says why (Unresolved). Its data is its
-// own, not ctxc's syntax trees, so a generator doesn't depend on ctxc's insides.
-//
-// MEMORY: `declarations` takes no allocator. A build program runs once, needs what it found
-// until it ends, and frees none of it, so `declarations` keeps its results in memory of its
-// own: an arena over a region from mem::reserve, 8 GiB of address space of which only what is
-// used is committed (reflect::REGION), kept in build's State for the run and never reset or
-// released. So whatever a call gives, and whatever the helpers below give from it, stays valid
-// until the build program ends, across any number of calls: a call that finds less room left
-// than a call is given (reflect::ROOM) reserves a new region and goes on there, leaving the old
-// one, and all the earlier calls' results in it, as they were; the helpers take from the latest
-// region, whichever call's Declarations they are given. Running out of a region once reserved
-// panics, as the parser does when its arena does (reflect::kept_alloc), so the helpers can't
-// fail; `declarations` fails with alloc::out_of_memory only where the system refuses to reserve.
-//
-// What a generator does with a type, each by the Declarations: `strip_aliases` follows a
-// `type` alias to what it names, and `strip_all_aliases` every one inside it too;
-// `is_same_type` says whether two types are one, through their aliases; `name_type` spells a
-// type for code generated into a namespace, without the `use`s of the file it was written in,
-// and `name_decl` a declaration; `find_decl` finds one by its full path.
-//
-// INDICES: a Type::named's `decl` indexes `decls`, all of it, std's part too. A generator goes
-// through `decls[..own]`, where an index is the same, but a type's `decl` may be std's, at
-// `own` or past it: index `found.decls` with it, never a slice of the executable's alone.
+// MEMORY: what `declarations` keeps (api.ctx, MEMORY) is in an arena over a region from
+// mem::reserve, 8 GiB of address space of which only what is used is committed
+// (reflect::REGION), kept in Build's statics for the run (describe.ctx) and never reset or
+// released. A call that finds less room left than a call is given (reflect::ROOM) reserves a
+// new region and goes on there, leaving the old one, and all the earlier calls' results in
+// it, as they were; the functions over a Declarations take from the latest region, whichever
+// call's Declarations they are given. Running out of a region once reserved panics, as the
+// parser does when its arena does (reflect::kept_alloc).
 //
 // std's declarations are those of the std exe is compiled with, for its platform: the driver
 // names its files in a file, one path a line,
@@ -61,141 +30,20 @@
 use std::{Fs, Mem, Os, alloc, arena, ascii, c, fs, list, map, mem, os, rt, slice, utf8}
 
 namespace build {
-    // What `declarations` finds: each declaration of exe's files, in the order of the files
-    // and within each, those in namespaces where they are, then std's, the same way:
-    // decls[..own] are exe's, which a generator goes through, and decls[own..] std's, there
-    // to look up what a name of exe's names. A Type::named's `decl` indexes decls, all of it
-    // (INDICES, above). Then the files' syntax errors; exe's files; each file read, as a Unit,
-    // exe's (units[..files.len], in files' order) then std's; and every namespace any of them
-    // declares, by its path, each once (a namespace spans files: spec §10, rule 4), in the
-    // order they come. `index` is build's own: the tables names are looked up in, and where
-    // to take memory from, which find_decl, name_type, name_decl, strip_aliases,
-    // strip_all_aliases and is_same_type use; it is not for reading. What those give is kept
-    // as the Declarations are, until the build program ends (MEMORY).
-    struct Declarations { decls: []Decl, own: usize, diags: []Diagnostic, files: [][]u8, units: []Unit, namespaces: [][]u8, index: reflect::Names }
-
-    // What a Decl is declared with: `struct`, `union`, `extern union`, `enum`, `fn`, `extern fn`,
-    // `const`, `type Name = T` (an alias, which is the type it names), `capability` or `error`
-    // (spec §1); `type Name` without `= T`, an opaque type, which only a module's api.ctx
-    // declares (spec §10, Modules); or `type Name = distinct T`, a new type (spec §12).
-    enum Kind: u8 { structure, tagged_union, extern_union, enumeration, function, extern_function, constant, alias, capability_type, error, opaque_type, distinct_type }
-
-    // A declaration, as written. A type is spelled one way (`*mut T`, `fn{ a: T } -> R`), and a
-    // value is its tokens as written, with one space between two that anything came between,
-    // so a string literal keeps its text. Beside each type's text is the type resolved (Type):
-    // `resolved_X` is X resolved, null exactly where the Decl's kind has no such type, or a fn
-    // no `-> R`, and X is empty (a Field, which always has one, has a Type); one that didn't
-    // parse is empty beside `unknown`, not_parsed. Positions count from 1, as errors' do.
-    struct Decl {
-        kind: Kind,
-        name: []u8,
-        path: []u8,                 // the namespaces around it, as `game::world`; empty at the top
-        generics: [][]u8,           // its generic parameters' names
-        attrs: []Attr,
-        fields: []Field,            // a struct's, an extern union's, a capability's or an error's,
-                                    // or a fn's context
-        variants: []Variant,        // a union's or an enum's
-        ty: []u8,                   // a const's type
-        resolved_ty: ?Type,
-        underlying: []u8,           // what an alias names, or a distinct type is made from: T of
-                                    // `type Name = T` and of `type Name = distinct T`
-        resolved_underlying: ?Type,
-        base: []u8,                 // an enum's base type, `u8` of `enum Color: u8`
-        resolved_base: ?Type,
-        value: []u8,                // a const's value
-        result: []u8,               // a fn's `-> R`; empty without one
-        resolved_result: ?Type,
-        file: []u8,                 // its file, by its path from the working directory; std's
-                                    // by the path the driver compiles it from
-        source: []u8,               // its file, by its path as build.ctx names it: the directory
-                                    // as `exe` or `add_sources` was given it, then the file's
-                                    // path below it (`../data/record.ctx`), the same from any
-                                    // working directory; std's, `std/` and its path below
-                                    // std's directory (`std/utf8.ctx`, `std/os/windows/fs.ctx`)
-        line: u32,                  // where its keyword is
-        col: u32,
-        // In a module's api.ctx (spec §10, Modules): the contract, which a fn or an opaque type
-        // of the module's other files may define, so its name may be another Decl's too.
-        api: bool,
+    // Declarations.index, opaque outside this module (api.ctx): what a name in a type is looked
+    // up among: each declaration's full path, by its index in decls; those of a path's kind (Name
+    // lookup, rule 1) by their full paths, and those of a value's; every namespace, by its
+    // path; whether std's declarations are among them; and a key, which each lookup reuses,
+    // and each public fn makes anew (`lookup`), so that two never share one. The memory is
+    // realloc's.
+    struct Index {
+        realloc: alloc::Fn(arena::Arena), heap: *mut arena::Arena,
+        fulls: [][]u8,
+        paths: map::Map([]u8, usize, arena::Arena), values: map::Map([]u8, usize, arena::Arena), spaces: map::Map([]u8, []u8, arena::Arena),
+        key: list::List(u8, arena::Arena),
+        std: bool,
     }
 
-    // A field, with its attributes (spec §18). Only a fn's context has `mut` ones, and only a
-    // struct's has a default (spec §7), its `= e` as written in `value`; empty without one.
-    // `line` and `col` are where its name is, in its Decl's file. `resolved_ty` is ty resolved.
-    struct Field { name: []u8, ty: []u8, resolved_ty: Type, mutable: bool, attrs: []Attr, value: []u8, line: u32, col: u32 }
-
-    // A type, resolved: each name in it looked up as the checker looks a name in a type up
-    // (spec §10, Name lookup), from the declaration it is in: that declaration's generic
-    // parameters; its namespace and those around it, innermost first, across files (spec §10,
-    // rule 4); its file's `use`s, `as` and groups' entries too; then the top level. Only a
-    // declaration of a path's kind (rule 1) is a match: a struct, union, extern union, enum,
-    // `type` (alias, distinct or opaque), capability or error, or a namespace, which a type
-    // can't be but the first name of a longer path can (`world::Pos`, `utf8::String`). The
-    // first match wins, so a namespace's own type comes before a `use`d one, and that before
-    // one at the top level; the compiler's types are reserved (rule 8), so they come first.
-    // Nothing is checked: a name a module hides (spec §10, Modules) still resolves, and a
-    // name two declarations have, which the checker rejects, is the first one's. Where a
-    // module's api.ctx and one of its files declare one path (an opaque type and what defines
-    // it, or a restatement), it names the file's.
-    //   named: a declaration, by its full path from the top level (`std::utf8::String`,
-    //     `game::world::Pos`), with its generic arguments resolved, and `decl`, its index in
-    //     Declarations.decls, the whole of it (INDICES, above)
-    //   builtin: a type the compiler declares: `i8` to `i64`, `u8` to `u64`, `usize`, `f32`,
-    //     `f64`, `bool`, `strlit`, `intlit`, `floatlit`, `cstr`, or `error`, any error
-    //   generic: a generic parameter of the declaration
-    //   pointer, optional, slice, array: `*T` or `*mut T`, `?T`, `[]T` or `[]mut T`, `[N]T`,
-    //     with `len` N as written
-    //   function: `fn{ C } -> R`; `&fn` (bound), `&thread fn` (bound and thread), `extern fn`;
-    //     its context's fields, `result` null without `-> R`, and its contract (spec §14,
-    //     Escape check): `from`, the fields of `-> R from a and b`, and each field's `into`
-    //   failable: `!T`, `E!T`, `!` and `E!`: `set` null without an E, `elem` without a T
-    //   error_set: `error(A, B)` (spec §8, Errors, rule 14), each member an error or a set;
-    //     `open` with `..` last; `error()` has none
-    //   unknown: what names no type, and why (Unresolved); `text` is it as written, with its
-    //     arguments, and for an alias cycle the full path of the alias stripped
-    union Type {
-        named{ path: []u8, args: []Type, decl: usize },
-        builtin{ name: []u8 },
-        generic{ name: []u8 },
-        pointer{ mutable: bool, elem: *Type },
-        optional{ elem: *Type },
-        slice{ mutable: bool, elem: *Type },
-        array{ len: []u8, elem: *Type },
-        function{ bound: bool, thread: bool, external: bool, params: []ContextField, result: ?*Type, from: [][]u8 },
-        failable{ set: ?*Type, elem: ?*Type },
-        error_set{ members: []Type, open: bool },
-        unknown{ text: []u8, reason: Unresolved },
-    }
-
-    // Why a type is `unknown`:
-    //   not_found: a name nothing declares: a type the build program has yet to generate, or a
-    //     misspelt one
-    //   no_std: a name of std's, by its path or through a `use`, in a build program run by
-    //     hand, which sees no std (spec §19, rule 16)
-    //   names_namespace: a namespace (`world`), which isn't a type
-    //   names_value: a fn or a const (`make`), by its path or through a `use`
-    //   generic_with_arguments: a generic parameter with arguments or names after it (`T(u8)`)
-    //   builtin_with_arguments: a compiler's type with arguments or names after it (`u8(T)`)
-    //   alias_cycle: an alias that names itself, at once or through others (`type A = B`,
-    //     `type B = A`), which only strip_aliases finds
-    //   not_parsed: a type that didn't parse, whose text is empty
-    //   malformed: a path that can't be a type: arguments on a name before its last
-    //     (`a(T)::B`), or `..` but last in `error(...)`
-    enum Unresolved: u8 { not_found, no_std, names_namespace, names_value, generic_with_arguments, builtin_with_arguments, alias_cycle, not_parsed, malformed }
-
-    // A field of a function type's context, `mut` or not, and the fields it is kept `into`
-    // (spec §14, Escape check, rule 5), none without `into`.
-    struct ContextField { name: []u8, mutable: bool, ty: Type, into: [][]u8 }
-
-    // ty with the `type` aliases it names followed to what they name: an alias of an alias to
-    // the last one's type, and a generic one's with its arguments in place of its parameters
-    // (`Slot(u8)`, of `type Slot(T) = ?[]mut T`, is `?[]mut u8`). Only ty itself is followed,
-    // not the types inside it, so a generator still sees what an element is named (`[]Id`)
-    // and strips each where it wants, or all at once with strip_all_aliases. A distinct type
-    // (spec §12) is a new type, not an alias, and stays, as an opaque type does. An alias that
-    // names itself, at once or through others (`type A = B`, `type B = A`), which the checker
-    // rejects, gives `unknown`, alias_cycle, whose text is the full path of ty's alias.
-    // Only a generic alias takes memory, for its substitution, kept as found is (MEMORY).
     fn strip_aliases { found: Declarations, ty: Type } -> Type {
         let mut t = ty
         let mut steps: usize = 0
@@ -211,10 +59,6 @@ namespace build {
         return Type::unknown{ text = path, reason = Unresolved::alias_cycle }
     }
 
-    // ty with every `type` alias in it followed, as strip_aliases follows ty's: its generic
-    // arguments, elements, fields, result, set and members too, at every depth. Distinct and
-    // opaque types stay, as their arguments are stripped. Each type it makes is kept as found
-    // is (MEMORY).
     fn strip_all_aliases { found: Declarations, ty: Type } -> Type {
         let t = strip_aliases{ found, ty }
         let realloc = found.index.realloc
@@ -243,15 +87,6 @@ namespace build {
         }
     }
 
-    // Whether a and b are one type, seen through the aliases in them at every depth (as
-    // strip_all_aliases sees them), never through a distinct or an opaque type: a declaration
-    // by its full path, with the same arguments; a compiler's type and a generic parameter by
-    // name; a function type by its kind, its fields' names, `mut`s, types and `into`s in order,
-    // its result and its `from`. An array's lengths are one where their texts are, or where
-    // both are integer literals of one value (`4`, `0x4`, `0b100`); any other length, as a
-    // const's name (`[N]u8`), is compared as written, since a value isn't resolved. An unknown
-    // type is one with an unknown of the same text. It takes memory only to strip a generic
-    // alias.
     fn is_same_type { found: Declarations, a: Type, b: Type } -> bool {
         let x = strip_aliases{ found, ty = a }
         let y = strip_aliases{ found, ty = b }
@@ -308,92 +143,23 @@ namespace build {
         }
     }
 
-    // The index in found.decls of the declaration whose full path from the top level is path
-    // (`game::world::Pos`, `std::utf8::String`, `Top`), of any kind; where a module's api.ctx
-    // and one of its files declare one path, the file's. Null if none is.
     fn find_decl { found: Declarations, path: []u8 } -> ?usize {
         if let d = map::get{ m = found.index.paths, key = path } { return d }
         return map::get{ m = found.index.values, key = path }
     }
 
-    // ty as code in namespace `from` (`game::world`, or empty for the top level) spells it,
-    // code that has no `use`s, as a generator's file has none of the files it reads: the
-    // shortest text that names the same type there, by spec §10's Name lookup from `from`.
-    // A declaration is the shortest end of its full path (`Pos`, `world::Pos`,
-    // `game::world::Pos`) whose first name, looked up from `from`'s namespace and then those
-    // around it, innermost first, and then the top level, leads to it (name_decl), with its
-    // generic arguments spelt the same way; every other shape is spelt as Field.ty is, with its
-    // parts spelt the same way. A compiler's type is its name, a generic parameter its name
-    // too, which only a generic declaration of that parameter has, and an unknown type its
-    // text as written, which names what it names from the file it was written in, if anything.
-    // The names are those found: a name the generated code declares itself can capture a
-    // spelling (`State` in `from`, for a top-level `State`), which the generator knows of.
-    // ctxlang has no path from the top level that a namespace can't capture, so a declaration
-    // may have no spelling from `from`: a top-level `Pos` from namespace `game`, which has its
-    // own `Pos`, or `world::Pos` from `game`, which has a `world` of its own. Then, if any part
-    // of ty has none, null. The text is kept as found is (MEMORY).
     fn name_type { found: Declarations, ty: Type, from: []u8 } -> ?[]u8 {
         let mut out = list::new(u8){ realloc = found.index.realloc, heap = found.index.heap }
         if not try! reflect::put_spelled{ found, &out, t = ty, from } { return null }
         return list::items{ list = out }
     }
 
-    // found.decls[decl] as code in namespace `from` spells it, without `use`s, as name_type
-    // spells a declaration: the shortest end of its full path that lookup from `from` leads to
-    // it, a value (a fn, an extern fn or a const) looked up as a value, any other declaration
-    // as a path; without generic arguments. Null where none does.
     fn name_decl { found: Declarations, decl: usize, from: []u8 } -> ?[]u8 {
         let mut out = list::new(u8){ realloc = found.index.realloc, heap = found.index.heap }
         if not try! reflect::put_decl_name{ found, &out, decl, from } { return null }
         return list::items{ list = out }
     }
 
-    // A union's variant, with `payload` if it has braces (`v{}` too), or an enum's, with `value`
-    // its `= e` if it has one; `line` and `col` where its name is.
-    struct Variant { name: []u8, fields: []Field, payload: bool, value: []u8, line: u32, col: u32 }
-
-    // `#name` or `#name{ field = value, ... }`, name being the path as written, `ecs::system`.
-    // Attributes aren't folded here, as the checker folds them (spec §18): a value is its text.
-    // `line` and `col` are where its `#` is.
-    struct Attr { name: []u8, fields: []AttrField, line: u32, col: u32 }
-
-    // A field of an attribute: its value as written, and as a literal if it is one; `line` and
-    // `col` where its name is.
-    struct AttrField { name: []u8, value: []u8, literal: Literal, line: u32, col: u32 }
-
-    // A string literal's bytes, an integer's or a character's value, or a bool's. `other` is
-    // any other expression, such as a const's name.
-    union Literal { other, string{ bytes: []u8 }, integer{ negative: bool, value: u64 }, boolean{ value: bool } }
-
-    // A syntax error in one of the files: `declarations` still gives what parsed around it.
-    struct Diagnostic { file: []u8, line: u32, col: u32, message: []u8 }
-
-    // A file `declarations` read, by `file` and `source` as its Decls name it, with what a
-    // name in it is looked up through besides its namespaces' declarations (spec §10, Name
-    // lookup, rule 3): its `use`s, in order, and the namespaces it declares, by their paths
-    // (`game`, `game::world`), each once, in the order they open, nested ones too. One that
-    // didn't parse is left out.
-    struct Unit { file: []u8, source: []u8, uses: []Use, namespaces: [][]u8 }
-
-    // A `use` (spec §10, `use`): a group's `base`, the path before `::{`, with each of its
-    // entries, or, for one that isn't a group, an empty base and the one entry. `line` and
-    // `col` are where `use` is.
-    struct Use { base: []u8, entries: []UseEntry, line: u32, col: u32 }
-
-    // An entry of a `use`: its path below the base as written (`io::Stream`), its `full`
-    // path from the top level, which is what it names (`std::io::Stream`), and the name `as`
-    // gives it, empty without one: the name it gives its file is `alias`, or else the last
-    // name of `path`. `line` and `col` are where its path is.
-    struct UseEntry { path: []u8, full: []u8, alias: []u8, line: u32, col: u32 }
-
-    // The declarations of exe's files as they are now: those of its root and of the directories
-    // `add_sources` gave it before this call, found as the driver finds them (spec §19, rule 5),
-    // but never its generated files; then std's, those of the files CTX_BUILD_STD lists, which
-    // are parsed at the first call and are the same at every call after. The result, and what
-    // the helpers above give from it, is in memory of declarations' own, valid until the
-    // build program ends (MEMORY, at the top). Fails with fs's errors for a directory or file
-    // it can't read, and with alloc::out_of_memory only where the system refuses the address
-    // space it reserves; memory that runs out once reserved panics.
     fn declarations { mut b: Build, mut fs: Fs, mut mem: Mem, exe: Exe } -> !Declarations {
         check{ &b, exe }
         if b.known.full { rt::fail{ msg = "build: too many directories for build::declarations to remember" } }
@@ -508,8 +274,9 @@ namespace build {
             }
         }
 
-        // std's part of what `declarations` finds, as it keeps it for the run (build::Kept). Its
-        // types are as `walk` gives them, for `resolve` to resolve at each call.
+        // std's part of what `declarations` finds, as it keeps it for the run (Build's static
+        // `std`, describe.ctx). Its types are as `walk` gives them, for `resolve` to resolve at
+        // each call.
         struct Std { decls: []Decl, diags: []Diagnostic, units: []Unit, namespaces: [][]u8 }
 
         // ---- what `declarations` keeps (MEMORY, at the top)
@@ -1242,20 +1009,6 @@ namespace build {
 
         // ---- types, resolved (spec §10, Name lookup)
 
-        // What a name in a type is looked up among, which Declarations keeps as its `index`:
-        // each declaration's full path, by its index in decls; those of a path's kind (Name
-        // lookup, rule 1) by their full paths, and those of a value's; every namespace, by its
-        // path; whether std's declarations are among them; and a key, which each lookup reuses,
-        // and each public fn makes anew (`lookup`), so that two never share one. The memory is
-        // realloc's.
-        struct Names {
-            realloc: alloc::Fn(arena::Arena), heap: *mut arena::Arena,
-            fulls: [][]u8,
-            paths: map::Map([]u8, usize, arena::Arena), values: map::Map([]u8, usize, arena::Arena), spaces: map::Map([]u8, []u8, arena::Arena),
-            key: list::List(u8, arena::Arena),
-            std: bool,
-        }
-
         // Where the names of a declaration's types are looked up from: its generic parameters,
         // its namespace, and its file's `use`s.
         struct Scope { generics: [][]u8, path: []u8, uses: []Use }
@@ -1265,9 +1018,9 @@ namespace build {
         // the parser does (`raw_type`). A Decl's fields and variants are new copies, so std's,
         // which are kept for the run, stay as they were. std is whether std's declarations are
         // among decls. Gives what the names were looked up among.
-        fn resolve { mut w: Walk, decls: []mut Decl, units: []Unit, namespaces: [][]u8, std: bool } -> !Names {
+        fn resolve { mut w: Walk, decls: []mut Decl, units: []Unit, namespaces: [][]u8, std: bool } -> !Index {
             let fulls = try alloc::make([]u8, arena::Arena){ realloc = w.realloc, heap = w.heap, count = decls.len }
-            let mut n = Names{
+            let mut n = Index{
                 realloc = w.realloc, heap = w.heap, fulls,
                 paths = map::new([]u8, usize){ realloc = w.realloc, heap = w.heap, hash = map::hash_bytes, eq = slice::eq_bytes },
                 values = map::new([]u8, usize){ realloc = w.realloc, heap = w.heap, hash = map::hash_bytes, eq = slice::eq_bytes },
@@ -1323,7 +1076,7 @@ namespace build {
             return kind == Kind::function or kind == Kind::extern_function or kind == Kind::constant
         }
 
-        fn resolved_fields { mut n: Names, scope: Scope, xs: []Field } -> ![]Field {
+        fn resolved_fields { mut n: Index, scope: Scope, xs: []Field } -> ![]Field {
             if xs.len == 0 { return xs }
             let out = try alloc::make(Field, arena::Arena){ realloc = n.realloc, heap = n.heap, count = xs.len }
             for f at i in xs {
@@ -1334,7 +1087,7 @@ namespace build {
         }
 
         // t, as `raw_type` gives it, with each name resolved from scope.
-        fn resolved { mut n: Names, scope: Scope, t: Type } -> !Type {
+        fn resolved { mut n: Index, scope: Scope, t: Type } -> !Type {
             match t {
                 named{ path, args } => { return try resolved_name{ &n, scope, path, args } }
                 pointer{ mutable, elem } => { return Type::pointer{ mutable, elem = try resolved_boxed{ &n, scope, t = elem.* } } }
@@ -1360,20 +1113,20 @@ namespace build {
             }
         }
 
-        fn resolved_all { mut n: Names, scope: Scope, xs: []Type } -> ![]Type {
+        fn resolved_all { mut n: Index, scope: Scope, xs: []Type } -> ![]Type {
             let out = try alloc::make(Type, arena::Arena){ realloc = n.realloc, heap = n.heap, count = xs.len }
             for x at i in xs { out[i] = try resolved{ &n, scope, t = x } }
             return out
         }
 
-        fn resolved_boxed { mut n: Names, scope: Scope, t: Type } -> !*Type {
+        fn resolved_boxed { mut n: Index, scope: Scope, t: Type } -> !*Type {
             return try boxed{ realloc = n.realloc, heap = n.heap, t = try resolved{ &n, scope, t } }
         }
 
         // A path written `path`, with its arguments as written, args: the first name of it as
         // a path (`first_path`), and the names after it below that; or the compiler's type or
         // a generic parameter it names alone. What names no type is `unknown`, with why.
-        fn resolved_name { mut n: Names, scope: Scope, path: []u8, args: []Type } -> !Type {
+        fn resolved_name { mut n: Index, scope: Scope, path: []u8, args: []Type } -> !Type {
             let mut end: usize = 0
             while end < path.len and path[end] != '(' { end = end + 1 }
             let names = path[..end]
@@ -1409,7 +1162,7 @@ namespace build {
 
         // Why nothing declares the full path key: it is std's, and std's declarations aren't
         // there; or it is simply not found.
-        fn missing { n: Names, key: []u8 } -> Unresolved {
+        fn missing { n: Index, key: []u8 } -> Unresolved {
             let std = "std"
             if not n.std and key.len >= std.len and slice::eq_bytes{ a = key[..std.len], b = std } and (key.len == std.len or key[std.len] == ':') {
                 return Unresolved::no_std
@@ -1423,7 +1176,7 @@ namespace build {
         // gives that name, unless it names only a value (`use`, rule 5): one that names
         // nothing found is a match, whose names are then unknown; or one at the top level.
         // Null if nothing is.
-        fn first_path { mut n: Names, scope: Scope, name: []u8 } -> !?[]u8 {
+        fn first_path { mut n: Index, scope: Scope, name: []u8 } -> !?[]u8 {
             let mut p = scope.path
             while p.len > 0 {
                 list::clear{ list = &n.key }
@@ -1446,7 +1199,7 @@ namespace build {
 
         // Whether name, alone, is a value where first_path finds no path: one in scope's
         // namespace or one around it, one a `use` of scope's gives, or one at the top level.
-        fn is_value_name { mut n: Names, scope: Scope, name: []u8 } -> !bool {
+        fn is_value_name { mut n: Index, scope: Scope, name: []u8 } -> !bool {
             let mut p = scope.path
             while p.len > 0 {
                 list::clear{ list = &n.key }
@@ -1465,8 +1218,8 @@ namespace build {
         }
 
         // The full path of the namespace or the declaration of a path's kind whose path is key,
-        // as Names keeps it; null if neither is.
-        fn path_at { mut n: Names, key: []u8 } -> ?[]u8 {
+        // as Index keeps it; null if neither is.
+        fn path_at { mut n: Index, key: []u8 } -> ?[]u8 {
             if let s = map::get{ m = n.spaces, key } { return s }
             if let d = map::get{ m = n.paths, key } { return n.fulls[d] }
             return null
@@ -1502,7 +1255,7 @@ namespace build {
         // ---- spelling (build::name_type, build::name_decl)
 
         // found's names with a key of their own, kept as found is.
-        fn lookup { found: Declarations } -> Names {
+        fn lookup { found: Declarations } -> Index {
             let mut n = found.index
             n.key = list::new(u8){ realloc = n.realloc, heap = n.heap }
             return n
@@ -1602,7 +1355,7 @@ namespace build {
 
         // Whether lookup from namespace `from`, without `use`s or generic parameters, of name,
         // a path, leads to the declaration whose full path is full, a value or a path's.
-        fn leads_to { mut n: Names, name: []u8, from: []u8, value: bool, full: []u8 } -> !bool {
+        fn leads_to { mut n: Index, name: []u8, from: []u8, value: bool, full: []u8 } -> !bool {
             let mut cut: usize = 0
             while cut < name.len and name[cut] != ':' { cut = cut + 1 }
             let first = name[..cut]

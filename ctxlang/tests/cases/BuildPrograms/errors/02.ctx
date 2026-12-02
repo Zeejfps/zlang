@@ -4,5 +4,5 @@ fn build { mut b: Build } { _ = build::exe{ &b, name = "a/b", root = "." } }
 
 //# panic: program: panic: build: a name can hold only ASCII letters, digits, _, - and .
 //# path:
-//|   at build::exe (ctxc/build/describe.ctx:88:89)
+//|   at build::exe (ctxc/build/describe.ctx:25:89)
 //|   at build (02.ctx:3:43)

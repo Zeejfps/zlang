@@ -712,8 +712,10 @@ The language's side is spec §10, std's namespace and `use`. This is how ctxc do
   (drive.ctx, `build_extras` and `FRONT`) are files of the build program at its top level,
   numbered after std's files and before the program's own: `std_files` ends before them and
   `Checker.own_from`, where the program's own files start, after them (main.ctx, `analyze`), so
-  they are neither std's nor the program's to fix. Only a build program has `build::Build`, which
-  the checker finds among them (check.ctx, `build_cap`).
+  they are neither std's nor the program's to fix. They are in modules by their folders as any
+  file is (modules.ctx, `find`, from `std_files`): ctxc/build is one, whose api.ctx is what build
+  programs and generators name, and ctxc's lexer and parser are in none. Only a build program
+  has `build::Build`, which the checker finds among them (check.ctx, `build_cap`).
 - **std's names without a `use`.** A name of std's top level (a namespace, a capability,
   `Args`) that a file outside std writes alone, with no `use` of it, is unknown, as any name
   nothing declares. Where the error is reported (`unknown`, and `resolve_segs` for a value),

@@ -7,5 +7,5 @@ fn build { mut b: Build } { build::gen_file{ &b, exe = build::exe{ &b, name = "a
 //| exe\t0\ta\t.
 //# panic: program: panic: build: a file name can hold only ASCII letters, digits, _ and -
 //# path:
-//|   at build::gen_file (ctxc/build/describe.ctx:122:77)
+//|   at build::gen_file (ctxc/build/describe.ctx:50:77)
 //|   at build (11.ctx:3:44)

@@ -1,10 +1,15 @@
 use build::Build
 
-fn build { mut b: Build } { build::link{ &b, exe = build::Exe{ id = 3 }, lib = "m" } }
+// An Exe that `build::exe` didn't give, as a zero one is: build::Exe is opaque, so only its
+// zero value can be made outside ctxc/build.
+fn build { mut b: Build } {
+    let mut exe: build::Exe
+    build::link{ &b, exe, lib = "m" }
+}
 
-//# panic: program: panic: build: no executable 3
+//# panic: program: panic: build: no executable 0
 //# path:
 //|   at std::rt::fail_with (std/rt.ctx:48:17)
-//|   at build::check (ctxc/build/describe.ctx:359:26)
-//|   at build::link (ctxc/build/describe.ctx:204:14)
-//|   at build (01.ctx:3:40)
+//|   at build::check (ctxc/build/describe.ctx:269:26)
+//|   at build::link (ctxc/build/describe.ctx:116:14)
+//|   at build (01.ctx:7:16)

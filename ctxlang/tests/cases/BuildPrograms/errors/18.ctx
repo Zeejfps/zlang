@@ -5,6 +5,6 @@ fn build { mut b: Build } { build::report_error{ &b, file = "a\tb.ctx", line = 1
 //# panic: program: panic: build: a file cannot hold a tab, a line break or a zero byte
 //# path:
 //|   at std::rt::fail_with (std/rt.ctx:48:17)
-//|   at build::field (ctxc/build/describe.ctx:348:30)
-//|   at build::report_error (ctxc/build/describe.ctx:149:14)
+//|   at build::field (ctxc/build/describe.ctx:258:30)
+//|   at build::report_error (ctxc/build/describe.ctx:67:14)
 //|   at build (18.ctx:3:48)
