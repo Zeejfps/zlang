@@ -26,7 +26,7 @@
 //# $ ctxc graph . {dir}/graph-gen {dir}/graph.txt
 //# stdout:
 //| struct ::Broken
-//|   x:  : unknown not_parsed ""
+//|   x: 5 : unknown not_parsed "5"
 //| struct ::Top
 //|   n: i32 : builtin i32
 //| struct ::Used
@@ -162,7 +162,7 @@
 //# stdout escaped:
 //| exe\t0\tt\tsrc
 //| struct ::Broken
-//|   x:  : unknown not_parsed ""
+//|   x: 5 : unknown not_parsed "5"
 //| struct ::Top
 //|   n: i32 : builtin i32
 //| struct ::Used

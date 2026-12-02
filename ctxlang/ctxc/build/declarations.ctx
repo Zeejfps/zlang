@@ -787,7 +787,8 @@ namespace build {
 
         fn put_type { mut w: Walk, mut out: list::List(u8, arena::Arena), t: syntax::TypeExpr } -> ! {
             match t.k {
-                error => {}
+                // A type that didn't parse: what was written there, so a generator can name it.
+                error => { try put{ &out, s = try bad_type_text{ &w, span = t.span } } }
                 path{ segs } => { try put_segs{ &w, &out, segs } }
                 ptr{ mutable, elem } => {
                     try put{ &out, s = if mutable { "*mut " } else { "*" } }
@@ -895,6 +896,29 @@ namespace build {
             return list::items{ list = out }
         }
 
+        // What was written where a type didn't parse: its tokens, or, where the parser took none
+        // (it reports "expected a type" before a token that can't start one, as in `x: 5`), that
+        // token, if it is where a type is written, right after `:` or `->`, and isn't one that
+        // ends a field or a list, opens a body, or the end of the file, which nobody writes as
+        // a type. Else nothing: a token the parser's recovery reached, such as a malformed
+        // attribute's, isn't a type the program wrote.
+        fn bad_type_text { mut w: Walk, span: source::Span } -> ![]u8 {
+            if span.end > span.start { return try squeeze{ &w, span } }
+            let mut lo: usize = 0
+            let mut hi = w.toks.len
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2
+                if w.toks[mid].span.start < span.start { lo = mid + 1 } else { hi = mid }
+            }
+            if lo == 0 or lo == w.toks.len { return "" }
+            let before = w.toks[lo - 1].kind
+            if before != tok::Kind::colon and before != tok::Kind::arrow { return "" }
+            let k = w.toks[lo].kind
+            if k == tok::Kind::eof or k == tok::Kind::lbrace or k == tok::Kind::rbrace or k == tok::Kind::rparen or k == tok::Kind::rbracket or k == tok::Kind::comma or k == tok::Kind::semi or k == tok::Kind::assign { return "" }
+            let t = w.toks[lo].span
+            return try copy{ &w, s = w.text[@as(usize, t.start)..@as(usize, t.end)] }
+        }
+
         // s with each `%` and two hexadecimal digits the byte they spell (ctxc/drive.ctx,
         // `escaped`).
         fn unescaped { mut w: Walk, s: []u8 } -> ![]u8 {
@@ -953,10 +977,10 @@ namespace build {
         // arguments (`list::List(T, S)`), each as the parser gives it, and whose `decl` is
         // nothing yet. `error(...)` is an `error_set` of its members, and a path that can't
         // be a type, with arguments on a name before its last or a `..` but in `error(...)`,
-        // `unknown`, as is a type that didn't parse.
+        // `unknown`, as is a type that didn't parse, whose text is its tokens as written.
         fn raw_type { mut w: Walk, t: syntax::TypeExpr } -> !Type {
             match t.k {
-                error => { return Type::unknown{ text = "", reason = Unresolved::not_parsed } }
+                error => { return Type::unknown{ text = try bad_type_text{ &w, span = t.span }, reason = Unresolved::not_parsed } }
                 path{ segs } => {
                     let text = try type_text{ &w, t }
                     if segs.len == 0 { return Type::unknown{ text, reason = Unresolved::not_parsed } }
