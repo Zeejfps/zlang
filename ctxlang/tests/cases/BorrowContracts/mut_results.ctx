@@ -1,7 +1,7 @@
 // Borrowing contracts (spec §14, Escape check, rules 2 and 5): a result may point at the place
 // given for a `mut` field, or into what that place holds, inferred as for a read-only field.
 
-use std::{arena, json}
+use std::{alloc, arena, json}
 
 // A reader as json_gen writes one: the result's strings are slices of reader.input.
 struct P { name: []u8 }
@@ -72,6 +72,19 @@ fn alloc_out_of_scope { buf: []mut u8 } -> usize {
     return kept.len
 }
 
+// Through alloc::Fn too, whose result is in what `heap` holds (`from heap and mem`): typed
+// allocation from a local arena over the caller's memory may go back to it, and from one over
+// a local buffer may not.
+fn make_from_caller { buf: []mut u8 } -> ![]mut u32 {
+    let mut a = arena::new{ buf }
+    return try alloc::make(u32, arena::Arena){ realloc = arena::alloc, heap = &a, count = 2 }
+}
+fn make_leak {} -> ![]mut u32 {
+    let mut buf: [64]u8
+    let mut a = arena::new{ buf = buf[..] }
+    return try alloc::make(u32, arena::Arena){ realloc = arena::alloc, heap = &a, count = 2 }  //~ error at 5: returned value holds the address of local `buf` //~ note at -2:5: `buf` is declared here
+}
+
 // A result may point at the place itself.
 struct Pair { a: u32, b: u32 }
 fn field_of { mut x: Pair } -> *u32 { return &x.b }
@@ -97,6 +110,8 @@ fn main {} {
     _ = alloc_from_caller{ buf = mem[..] }
     _ = alloc_within{}
     _ = alloc_out_of_scope{ buf = mem[..] }
+    _ = make_from_caller{ buf = mem[..] }
+    _ = make_leak{}
     _ = place_leak{}
     let mut q = Pair{ a = 3, b = 4 }
     _ = passed_on{ y = &q }

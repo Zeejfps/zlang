@@ -1,31 +1,48 @@
-// Borrowing contracts (spec §14, Escape check, rules 5 to 7): `from` names a `mut` field, whose
-// place, or what it holds, the result may point into; a written one is held to exactly, and a
-// function type's says it of its values, a call through one taking both.
+// Borrowing contracts (spec §14, Escape check, rules 5 to 7): `from x` of a `mut` field says the
+// result may point into what the place given for it holds, as of a read-only field's argument,
+// and `from &x` that it may point at the place itself. A written one is held to exactly, and a
+// function type's says it of its values.
 
 use std::{Threads, task}
 
 struct Pair { a: u32, b: u32 }
 struct Holder { s: []u8 }
+struct Buf { data: [4]u8, s: []u8 }
 
-fn field_of { mut x: Pair } -> *u32 from x { return &x.b }
+fn field_of { mut x: Pair } -> *u32 from &x { return &x.b }
 fn held_of { mut h: Holder } -> []u8 from h { return h.s }
-fn says_more { mut x: Pair, mut y: Pair } -> *u32 from x and y { return &x.b }
+fn either { mut h: Buf, which: bool } -> []u8 from h and &h {
+    if which { return h.s }
+    return h.data[..]
+}
+fn says_more { mut x: Pair, mut y: Pair } -> *u32 from &x and &y { return &x.b }
 fn says_less { mut x: Pair, ys: []u32 } -> *u32 from ys { return &x.b }
+fn says_held { mut x: Pair } -> *u32 from x { return &x.b }
+fn says_place { mut h: Holder } -> []u8 from &h { return h.s }
 fn says_none { mut h: Holder } -> []u8 from h { return "static" }
 fn field_inferred { mut x: Pair } -> *u32 { return &x.b }
 
-// A function type's `from` a `mut` field: a call through it may point at the place given, or
-// into what it holds.
-type Get = fn{ mut x: Pair } -> *u32 from x
+// `&` names a `mut` field's place: a read-only field's argument is the function's own copy.
+fn read_only_place { ys: []u32 } -> []u32 from &ys { return ys }
+
+// A function type's contract: a call through it may point at the place given (`from &x`), or
+// into what it holds (`from h`), and nothing else.
+type Get = fn{ mut x: Pair } -> *u32 from &x
 type GetNothing = fn{ mut x: Pair } -> *u32
+type GetHeld = fn{ mut h: Holder } -> []u8 from h
 
 fn through { get: Get } -> *u32 {
     let mut p = Pair{ a = 1, b = 2 }
     return get{ x = &p }
 }
-fn through_held { get: fn{ mut h: Holder } -> []u8 from h } -> []u8 {
+fn through_held { get: GetHeld } -> []u8 {
     let mut buf: [4]u8
     let mut h = Holder{ s = buf[..] }
+    return get{ h = &h }
+}
+// What a local holder holds is a static here, and the result isn't in the holder itself.
+fn through_held_static { get: GetHeld } -> []u8 {
+    let mut h = Holder{ s = "static" }
     return get{ h = &h }
 }
 fn through_within { get: Get } -> u32 {
@@ -33,34 +50,52 @@ fn through_within { get: Get } -> u32 {
     return get{ x = &p }.*
 }
 
-// A loan holder is named by a fn's `from` alone, for what its tasks return.
+// A loan holder is named by a fn's `from` alone, for what its tasks return, and never by `&`.
 type Waits = fn{ mut threads: Threads, mut task: task::Task(u32) } -> u32 from task
+fn waits_place { mut threads: Threads, mut task: task::Task(u32) } -> u32 from &task { return 0 }
 
-fn main {} {
+fn main { mut threads: Threads } {
     let g: Get = field_of
     let n: GetNothing = field_of
     let m: GetNothing = field_inferred
+    let held: GetHeld = held_of
+    let place: GetHeld = says_place
+    let e: fn{ mut h: Buf, which: bool } -> []u8 from h = either
     _ = through{ get = g }
-    _ = through_held{ get = held_of }
+    _ = through_held{ get = held }
+    _ = through_held_static{ get = held }
     _ = through_within{ get = g }
     let mut p = Pair{ a = 1, b = 2 }
     let mut q = Pair{ a = 1, b = 2 }
     _ = says_more{ x = &p, y = &q }
     _ = says_less{ x = &p, ys = [] }
+    _ = says_held{ x = &p }
     let mut h = Holder{ s = "" }
     _ = says_none{ &h }
+    _ = read_only_place{ ys = [] }
+    let mut t: task::Task(u32)
+    _ = waits_place{ &threads, task = &t }
     _ = n
     _ = m
+    _ = place
+    _ = e
 }
 
 //# errors:
-//| mut_contracts.ctx:37:80: error: `from task`: `task` is a loan holder, and only a fn's `from` may name one, for what its tasks return, which no function type or extern fn can say
-//| mut_contracts.ctx:41:25: error: expected fn{ mut x: Pair } -> *u32, got fn{ mut x: Pair } -> *u32 from x: by its type its result may point into `x`, which the type expected doesn't say, and a call through it goes by that type
-//| mut_contracts.ctx:24:5: error: returned value holds the address of local `p`
-//|   mut_contracts.ctx:23:5: note: `p` is declared here
-//| mut_contracts.ctx:29:5: error: returned value holds the address of local `buf`
-//|   mut_contracts.ctx:27:5: note: `buf` is declared here
-//| mut_contracts.ctx:12:4: error: `says_more`: by its body its result may point into `x`, and its contract says `from x and y`: a contract says exactly what the body keeps, so that callers can go by it; write `from x`
-//| mut_contracts.ctx:13:4: error: `says_less`: by its body its result may point into `x`, and its contract says `from ys`: a contract says exactly what the body keeps, so that callers can go by it; write `from x`
-//| mut_contracts.ctx:14:4: error: `says_none`: by its body it keeps nothing, and its contract says `from h`: a contract says exactly what the body keeps, so that callers can go by it; write nothing
-//| mut_contracts.ctx:42:25: error: `field_inferred`: its result may point into `x`, which its type here, fn{ mut x: Pair } -> *u32, doesn't say; a call through it goes by the type, so write `from x` in the type
+//| mut_contracts.ctx:54:80: error: `from task`: `task` is a loan holder, and only a fn's `from` may name one, for what its tasks return, which no function type or extern fn can say
+//| mut_contracts.ctx:26:49: error: `from &ys`: `ys` is read-only, and its argument is the function's own copy, which its result can't point at; `from ys` says the result may point where the argument does, or into what it points to
+//| mut_contracts.ctx:55:81: error: `from &task`: `task` is a loan holder, whose place no result points at; a fn's `from task` says it returns what its tasks return
+//| mut_contracts.ctx:59:25: error: expected fn{ mut x: Pair } -> *u32, got fn{ mut x: Pair } -> *u32 from &x: by its type its result may point at `&x`, which the type expected doesn't say, and a call through it goes by that type
+//| mut_contracts.ctx:62:26: error: expected fn{ mut h: Holder } -> []u8 from h, got fn{ mut h: Holder } -> []u8 from &h: by its type its result may point at `&h`, which the type expected doesn't say, and a call through it goes by that type
+//| mut_contracts.ctx:63:59: error: expected fn{ mut h: Buf, which: bool } -> []u8 from h, got fn{ mut h: Buf, which: bool } -> []u8 from h and &h: by its type its result may point at `&h`, which the type expected doesn't say, and a call through it goes by that type
+//| mut_contracts.ctx:36:5: error: returned value holds the address of local `p`
+//|   mut_contracts.ctx:35:5: note: `p` is declared here
+//| mut_contracts.ctx:41:5: error: returned value holds the address of local `buf`
+//|   mut_contracts.ctx:39:5: note: `buf` is declared here
+//| mut_contracts.ctx:18:4: error: `says_more`: by its body its result may point at `&x`, and its contract says `from &x and &y`: a contract says exactly what the body keeps, so that callers can go by it; write `from &x`
+//| mut_contracts.ctx:19:4: error: `says_less`: by its body its result may point at `&x`, and its contract says `from ys`: a contract says exactly what the body keeps, so that callers can go by it; write `from &x`
+//| mut_contracts.ctx:20:4: error: `says_held`: by its body its result may point at `&x`, and its contract says `from x`: a contract says exactly what the body keeps, so that callers can go by it; write `from &x`
+//| mut_contracts.ctx:21:4: error: `says_place`: by its body its result may point into `h`, and its contract says `from &h`: a contract says exactly what the body keeps, so that callers can go by it; write `from h`
+//| mut_contracts.ctx:22:4: error: `says_none`: by its body it keeps nothing, and its contract says `from h`: a contract says exactly what the body keeps, so that callers can go by it; write nothing
+//| mut_contracts.ctx:60:25: error: `field_inferred`: its result may point at `&x`, which its type here, fn{ mut x: Pair } -> *u32, doesn't say; a call through it goes by the type, so write `from &x` in the type
+//| mut_contracts.ctx:62:26: error: `says_place`: its result may point into `h`, which its type here, fn{ mut h: Holder } -> []u8 from &h, doesn't say; a call through it goes by the type, so write `from h` in the type

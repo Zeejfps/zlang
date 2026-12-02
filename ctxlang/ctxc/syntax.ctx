@@ -22,6 +22,10 @@ namespace syntax {
     // A name as written. A missing one has empty text.
     struct Name { id: u32, span: Span, text: []u8 }
 
+    // A field named after `from` (§14, Escape check): `a`, what its argument holds, or `&a` of a
+    // `mut` field, the place given for it (place). span is the name's.
+    struct From { name: Name, place: bool }
+
     // ---- declarations
 
     // A declaration's span starts at its keyword: its attributes, on the lines before it, have
@@ -37,9 +41,9 @@ namespace syntax {
         // An extern fn has no tparams and an empty body, where its declaration ends, as has a
         // declared one, a fn of a module's api.ctx, which a file of the module defines (spec §10,
         // Modules). tsets: which of tparams are error sets, `E: error` (§9). from: the fields
-        // named after `from` (`-> T from a and b`), which its result may point into (§14,
+        // named after `from` (`-> T from a and &b`), which its result may point into (§14,
         // Escape check).
-        func{ name: Name, tparams: []Name, tsets: []bool, params: []Param, ret: ?TypeExpr, from: []Name, body: Block, external: bool, declared: bool },
+        func{ name: Name, tparams: []Name, tsets: []bool, params: []Param, ret: ?TypeExpr, from: []From, body: Block, external: bool, declared: bool },
         record{ name: Name, tparams: []Name, fields: []Field, untagged: bool },   // struct; extern union if untagged
         sum{ name: Name, tparams: []Name, variants: []Variant },         // union
         enumeration{ name: Name, base: TypeExpr, variants: []EnumVariant },
@@ -101,7 +105,7 @@ namespace syntax {
         array{ n: *Expr, elem: *TypeExpr },
         // external: `extern fn{...}`; from: as a function declaration's.
         // thread: `&thread fn{...}`, a function value that may run on another thread (§5).
-        func{ bound: bool, params: []Param, ret: ?*TypeExpr, from: []Name, external: bool, thread: bool },
+        func{ bound: bool, params: []Param, ret: ?*TypeExpr, from: []From, external: bool, thread: bool },
         // `!T`, or `!` alone (no elem): a result or an error; `E!T` or `E!` with set E, the errors
         // it may fail with (§8, Errors, rule 14).
         fail{ elem: ?*TypeExpr, set: ?*TypeExpr },

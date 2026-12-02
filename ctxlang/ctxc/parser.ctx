@@ -148,7 +148,7 @@ namespace parser {
                 params = ctx_fields{ &p, decl = true }
             }
             let ret: ?syntax::TypeExpr = if accept{ &p, k = tok::Kind::arrow } { type_expr{ &p } } else { null }
-            let from = contract{ &p, word = "from", after = ret != null }
+            let from = from_contract{ &p, after = ret != null }
             let has_body = next_is{ p, k = tok::Kind::lbrace } and not nl{ p }
             if p.api and not p.bad and has_body {
                 // A fn of an api.ctx is its signature: the module's files define it.
@@ -181,7 +181,7 @@ namespace parser {
             if next_is{ p, k = tok::Kind::lparen } { fail{ &p, msg = utf8::from_literal{ "an extern fn cannot have generic parameters" } } }
             let params = ctx_fields{ &p, decl = true }
             let ret: ?syntax::TypeExpr = if accept{ &p, k = tok::Kind::arrow } { type_expr{ &p } } else { null }
-            let from = contract{ &p, word = "from", after = ret != null }
+            let from = from_contract{ &p, after = ret != null }
             if next_is{ p, k = tok::Kind::lbrace } and not nl{ p } { fail{ &p, msg = utf8::from_literal{ "an extern fn has no body: C provides it" } } }
             let at = prev_end{ p }
             let body = syntax::Block{ id = new_id{ &p }, span = source::Span{ file = p.file, start = at, end = at }, stmts = slice::empty(syntax::Stmt){} }
@@ -576,6 +576,38 @@ namespace parser {
         return list::items{ list = xs }
     }
 
+    // `from a and &b` after a function's result (§14, Escape check): `a`, what a field's argument
+    // holds, or `&b`, the place given for a `mut` field. Empty if `from` isn't there.
+    fn from_contract { mut p: Parser, after: bool } -> []syntax::From {
+        let none = slice::empty(syntax::From){}
+        if p.bad or not next_is{ p, k = tok::Kind::ident } or nl{ p } or not slice::eq_bytes{ a = text_of{ p, t = p.toks[p.i] }, b = "from" } { return none }
+        if not after {
+            failf{ &p, msg = @fmt("`from` names the fields a function's result may point into, so it follows the result: `-> T from a`") }
+            return none
+        }
+        skip{ &p }
+        let mut xs = list::new(syntax::From){ realloc = arena::alloc, heap = p.heap }
+        try! list::push{ list = &xs, item = from_name{ &p } }
+        while accept{ &p, k = tok::Kind::kw_and } { try! list::push{ list = &xs, item = from_name{ &p } } }
+        // `-> T from a, b {`: a list as other languages write one.
+        let more = kind{ p, ahead = 1 } == tok::Kind::ident or kind{ p, ahead = 1 } == tok::Kind::amp
+        let brace = kind{ p, ahead = 2 } == tok::Kind::lbrace or (kind{ p, ahead = 1 } == tok::Kind::amp and kind{ p, ahead = 3 } == tok::Kind::lbrace)
+        if next_is{ p, k = tok::Kind::comma } and more and brace {
+            let t = p.toks[p.i]
+            fix{ &p, start = t.span.start, end = t.span.end, text = " and", safe = true, msg = utf8::from_literal{ "join the names with `and`" } }
+            slipf{ &p, span = t.span, msg = @fmt("the fields after `from` are joined with `and`: `from a and b`") }
+            skip{ &p }
+            try! list::push{ list = &xs, item = from_name{ &p } }
+            while accept{ &p, k = tok::Kind::kw_and } { try! list::push{ list = &xs, item = from_name{ &p } } }
+        }
+        return list::items{ list = xs }
+    }
+
+    fn from_name { mut p: Parser } -> syntax::From {
+        let place = accept{ &p, k = tok::Kind::amp }
+        return syntax::From{ name = ident{ &p }, place }
+    }
+
     // Whether the next token is `from`, `into` or `ends`, which follow a type as a contract.
     fn contract_next { p: Parser } -> bool {
         if not next_is{ p, k = tok::Kind::ident } { return false }
@@ -775,7 +807,7 @@ namespace parser {
             skip{ &p }
             let params = ctx_fields{ &p, decl = false }
             let ret: ?*syntax::TypeExpr = if accept{ &p, k = tok::Kind::arrow } { box{ &p, value = type_expr{ &p } } } else { null }
-            let from = contract{ &p, word = "from", after = ret != null }
+            let from = from_contract{ &p, after = ret != null }
             t = syntax::TypeKind::func{ bound, params, ret, from, external, thread }
         } else if k == tok::Kind::ident {
             let mut segs = list::new(syntax::Seg){ realloc = arena::alloc, heap = p.heap }

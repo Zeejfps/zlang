@@ -38,11 +38,12 @@ namespace types {
     // A context field of a function type, in declaration order.
     struct Field { name: []u8, mutable: bool, ty: Id }
 
-    // One part of a function's borrowing contract (§14, Escape check): read-only field arg may
-    // be kept by the result, if into is empty (`-> T from arg`), or in field into
-    // (`arg: T into into`). A function type's are sorted (sorted_keeps), so equal contracts are
-    // equal.
-    struct Keep { arg: []u8, into: []u8 }
+    // One part of a function's borrowing contract (§14, Escape check): field arg may be kept by
+    // the result, if into is empty (`-> T from arg`), or, a read-only one, in field into
+    // (`arg: T into into`). place: the result may point at the place given for `mut` field
+    // arg (`-> T from &arg`), where without it it may point into what that place holds. A
+    // function type's are sorted (sorted_keeps), so equal contracts are equal.
+    struct Keep { arg: []u8, into: []u8, place: bool = false }
 
     // decl indexes the checker's table of declarations (check::Decl).
     union Type {
@@ -203,10 +204,12 @@ namespace types {
         return list::items{ list = out }
     }
 
-    // -1, 0 or 1 as a comes before, with or after b: by arg, then by into.
+    // -1, 0 or 1 as a comes before, with or after b: by arg, then what it holds before its
+    // place, then by into.
     fn keep_order { a: Keep, b: Keep } -> i32 {
         let c = bytes_order{ a = a.arg, b = b.arg }
         if c != 0 { return c }
+        if a.place != b.place { return if a.place { 1 } else { -1 } }
         return bytes_order{ a = a.into, b = b.into }
     }
 

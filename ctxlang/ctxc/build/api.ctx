@@ -284,7 +284,8 @@ namespace build {
     //     with `len` N as written
     //   function: `fn{ C } -> R`; `&fn` (bound), `&thread fn` (bound and thread), `extern fn`;
     //     its context's fields, `result` null without `-> R`, and its contract (spec §14,
-    //     Escape check): `from`, the fields of `-> R from a and b`, and each field's `into`
+    //     Escape check): `from`, the fields of `-> R from a and &b` as written, `&b` for a
+    //     `mut` field's place, and each field's `into`
     //   failable: `!T`, `E!T`, `!` and `E!`: `set` null without an E, `elem` without a T
     //   error_set: `error(A, B)` (spec §8, Errors, rule 14), each member an error or a set;
     //     `open` with `..` last; `error()` has none

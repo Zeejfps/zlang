@@ -246,7 +246,7 @@ namespace tree {
                 d.depth = d.depth + 1
                 param_list{ &d, xs = params }
                 opt_type{ &d, t = ret }
-                contract_list{ &d, word = "from", xs = from }
+                from_list{ &d, xs = from }
                 if not external and not declared { block{ &d, b = body } }
                 d.depth = d.depth - 1
             }
@@ -435,6 +435,18 @@ namespace tree {
         end{ &d }
     }
 
+    // `from a &b`: a place's name after `&`.
+    fn from_list { mut d: Dumper, xs: []syntax::From } {
+        if xs.len == 0 { return }
+        start{ &d, at = xs[0].name.span.start }
+        raw{ &d, s = "from" }
+        for f in xs {
+            if f.place { put{ &d, s = utf8::from_literal{ " &" } } } else { put{ &d, s = utf8::from_literal{ " " } } }
+            name{ &d, n = f.name }
+        }
+        end{ &d }
+    }
+
     fn field_list { mut d: Dumper, xs: []syntax::Field } {
         let mut i: usize = 0
         while i < xs.len {
@@ -492,7 +504,7 @@ namespace tree {
                 d.depth = d.depth + 1
                 param_list{ &d, xs = params }
                 if ret == null { none{ &d } } else { type_expr{ &d, t = ret.* } }
-                contract_list{ &d, word = "from", xs = from }
+                from_list{ &d, xs = from }
                 d.depth = d.depth - 1
             }
         }

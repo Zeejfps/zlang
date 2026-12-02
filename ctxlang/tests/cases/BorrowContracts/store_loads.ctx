@@ -1,0 +1,81 @@
+// Borrowing summaries (spec §14, Escape check, rule 2): a store into a field's place, or what
+// it points to, is read back only by a load, so only an output that may load holds what it
+// stored; one that loads nothing, as an error made of statics, holds none of it.
+
+struct Box { p: *u32 }
+error bad{ s: []u8 }
+
+// Its result loads b.p, which may be what it stored there.
+fn put_get { mut b: Box, x: *u32 } -> *u32 {
+    b.p = x
+    return b.p
+}
+fn read_back { q: *u32 } -> *u32 {
+    let mut n: u32 = 1
+    let mut bx = Box{ p = q }
+    return put_get{ b = &bx, x = &n }  //~ error at 5: returned value holds the address of local `n` //~ note at -2:5: `n` is declared here
+}
+
+// Its error loads nothing: what it stored isn't in it.
+fn store_then_fail { mut b: Box, x: *u32 } -> ! {
+    b.p = x
+    if b.p == x { return bad{ s = "stored" } }
+}
+fn fail_after_store { q: *u32 } -> ! {
+    let mut n: u32 = 1
+    let mut bx = Box{ p = q }
+    try store_then_fail{ b = &bx, x = &n }
+}
+
+// Its error loads b.p's pointee, which holds no pointer, and b.p itself, which may be x.
+error at{ p: *u32 }
+fn store_then_fail_with { mut b: Box, x: *u32 } -> ! {
+    b.p = x
+    return at{ p = b.p }
+}
+fn fail_with_stored { q: *u32 } -> ! {
+    let mut n: u32 = 1
+    let mut bx = Box{ p = q }
+    try store_then_fail_with{ b = &bx, x = &n }  //~ error at 5: `try` would return an error that may hold the address of local `n` //~ note at -2:5: `n` is declared here
+}
+
+// A store into a local of its own, given as `&v`, is in what v holds, and no store of its:
+// its error, made of statics, holds nothing of it.
+fn fill { mut out: Box, x: *u32 } { out.p = x }
+fn fill_then_fail { x: *u32 } -> ! {
+    let mut mine = Box{ p = x }
+    fill{ out = &mine, x }
+    if mine.p == x { return bad{ s = "filled" } }
+}
+fn caller_of_fill {} -> ! {
+    let mut n: u32 = 1
+    try fill_then_fail{ x = &n }
+}
+
+// A match on a `!T`: an `err` arm's binders hold what its error holds, not its success.
+fn first_or { mut b: Box } -> !*u32 {
+    if b.p == b.p { return b.p }
+    return bad{ s = "none" }
+}
+fn pass_error_on {} -> ! {
+    let mut n: u32 = 1
+    let mut bx = Box{ p = &n }
+    let p = first_or{ b = &bx } iferr err{ error } { return error }
+    _ = p
+}
+fn pass_success_on {} -> !*u32 {
+    let mut n: u32 = 1
+    let mut bx = Box{ p = &n }
+    let p = first_or{ b = &bx } iferr err{ error } { return error }
+    return p  //~ error at 5: returned value holds the address of local `n` //~ note at -3:5: `n` is declared here
+}
+
+fn main {} {
+    let k: u32 = 7
+    _ = read_back{ q = &k }
+    _ = fail_after_store{ q = &k }
+    _ = fail_with_stored{ q = &k }
+    _ = caller_of_fill{}
+    _ = pass_error_on{}
+    _ = pass_success_on{}
+}

@@ -709,6 +709,22 @@ namespace build {
             return source::position{ text = w.text, lines = w.lines, offset = span.start }
         }
 
+        // The fields after `from` as written: `&b` for a `mut` field's place.
+        fn from_names { mut w: Walk, xs: []syntax::From } -> ![][]u8 {
+            let out = try alloc::make([]u8, arena::Arena){ realloc = w.realloc, heap = w.heap, count = xs.len }
+            for x at i in xs {
+                if not x.place {
+                    out[i] = x.name.text
+                    continue
+                }
+                let s = try alloc::make(u8, arena::Arena){ realloc = w.realloc, heap = w.heap, count = x.name.text.len + 1 }
+                s[0] = '&'
+                for b at j in x.name.text { s[j + 1] = b }
+                out[i] = s
+            }
+            return out
+        }
+
         fn names { mut w: Walk, xs: []syntax::Name } -> ![][]u8 {
             let out = try alloc::make([]u8, arena::Arena){ realloc = w.realloc, heap = w.heap, count = xs.len }
             let mut i: usize = 0
@@ -838,7 +854,7 @@ namespace build {
                         try put{ &out, s = " -> " }
                         try put_type{ &w, &out, t = ret.* }
                     }
-                    try put_names{ &out, word = " from ", xs = try names{ &w, xs = from } }
+                    try put_names{ &out, word = " from ", xs = try from_names{ &w, xs = from } }
                 }
                 fail{ elem, set } => {
                     if set != null { try put_type{ &w, &out, t = set.* } }
@@ -1018,7 +1034,7 @@ namespace build {
                     for p at i in params { out[i] = ContextField{ name = p.name.text, mutable = p.mutable, ty = try raw_type{ &w, t = p.ty }, into = try names{ &w, xs = p.into } } }
                     let mut result: ?*Type = null
                     if let r = ret { result = try raw_boxed{ &w, t = r.* } }
-                    return Type::function{ bound, thread, external, params = out, result, from = try names{ &w, xs = from } }
+                    return Type::function{ bound, thread, external, params = out, result, from = try from_names{ &w, xs = from } }
                 }
                 fail{ elem, set } => {
                     let mut s: ?*Type = null

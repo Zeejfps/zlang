@@ -1,0 +1,83 @@
+// Borrowing summaries (spec §14, Escape check, rule 2): a struct value's parts are told apart, so
+// what is read out of one part holds what that part was given, not what the others were, as a
+// reader that holds an allocator's address and the text it reads gives a name it reads the
+// text's origins alone.
+
+struct Reader { text: []u8, heap: *mut u32 }
+struct Outer { r: Reader, n: u32 }
+error bad_at{ text: []u8 }
+error bad_heap{ p: *mut u32 }
+
+fn fail { r: Reader } -> error(bad_at) { return bad_at{ text = r.text } }
+fn parse { mut r: Reader } -> ! { if r.text.len == 0 { return fail{ r } } }
+fn fail_heap { mut r: Reader } -> ! { return bad_heap{ p = r.heap } }
+
+// A local reader over a local heap: its error holds the text, or the heap's address.
+fn parse_text { heap: *mut u32, text: []u8 } -> ! {
+    let mut r = Reader{ text, heap }
+    try parse{ &r }
+}
+fn parse_heap { heap: *mut u32, text: []u8 } -> ! {
+    let mut r = Reader{ text, heap }
+    try fail_heap{ &r }
+}
+fn top_text { text: []u8 } -> ! {
+    let mut h: u32 = 0
+    try parse_text{ heap = &h, text }
+}
+fn top_heap { text: []u8 } -> ! {
+    let mut h: u32 = 0
+    try parse_heap{ heap = &h, text }  //~ error at 5: `try` would return an error that may hold the address of local `h` //~ note at -1:5: `h` is declared here
+}
+
+// A struct a call makes, whose parts its summary tells apart, and a part of a part.
+fn new_reader { heap: *mut u32, text: []u8 } -> Reader { return Reader{ text, heap } }
+fn new_outer { heap: *mut u32, text: []u8 } -> Outer { return Outer{ r = new_reader{ heap, text }, n = 0 } }
+fn text_of { r: Reader } -> []u8 { return r.text }
+fn made_text { text: []u8 } -> []u8 {
+    let mut h: u32 = 0
+    let r = new_reader{ heap = &h, text }
+    return text_of{ r }
+}
+fn made_heap {} -> *mut u32 {
+    let mut h: u32 = 0
+    let r = new_reader{ heap = &h, text = "" }
+    return r.heap  //~ error at 5: returned value holds the address of local `h` //~ note at -2:5: `h` is declared here
+}
+fn nested_text { text: []u8 } -> []u8 {
+    let mut h: u32 = 0
+    let o = new_outer{ heap = &h, text }
+    return text_of{ r = o.r }
+}
+fn nested_heap {} -> *mut u32 {
+    let mut h: u32 = 0
+    let o = new_outer{ heap = &h, text = "" }
+    return o.r.heap  //~ error at 5: returned value holds the address of local `h` //~ note at -2:5: `h` is declared here
+}
+
+// A part given more: what it is given, any part read of it holds.
+fn given_later { text: []u8 } -> []u8 {
+    let mut buf: [4]u8
+    let mut h: u32 = 0
+    let mut r = new_reader{ heap = &h, text }
+    r.text = buf[..]
+    return text_of{ r }  //~ error at 5: returned value holds the address of local `buf` //~ note at -4:5: `buf` is declared here
+}
+fn given_whole { text: []u8, other: Reader } -> []u8 {
+    let mut h: u32 = 0
+    let mut r = new_reader{ heap = &h, text }
+    r = other
+    return text_of{ r }
+}
+
+fn main {} {
+    let mut h: u32 = 0
+    _ = top_text{ text = "a" }
+    _ = top_heap{ text = "a" }
+    _ = made_text{ text = "a" }
+    _ = made_heap{}
+    _ = nested_text{ text = "a" }
+    _ = nested_heap{}
+    _ = given_later{ text = "a" }
+    _ = given_whole{ text = "a", other = Reader{ text = "b", heap = &h } }
+}

@@ -924,11 +924,8 @@ namespace std {
             let old = g.held.len
             let want: usize = if old == 0 { 4 } else { old * 2 }
             let n = @min(want, @as(usize, most))
-            // heap::alloc called directly, whose result is in what `h` holds, std's heap, and not
-            // in `h`: through alloc::resize, the type alloc::Fn can't tell the two apart (§14).
             let mut h = heap::new{ mem = &threads }
-            let bytes = heap::alloc{ heap = &h, mem = slice::cast(error, u8){ s = g.held }, new = n * @size_of(error), align = @align_of(error) } ifnull { return false }
-            g.held = slice::cast(u8, error){ s = bytes }
+            g.held = alloc::resize(error, heap::Heap){ realloc = heap::alloc, heap = &h, mem = g.held, count = n } iferr { return false }
             if g.count > 0 and g.oldest > 0 {
                 let tail = old - @as(usize, g.oldest)
                 let mut i: usize = 0
@@ -953,8 +950,7 @@ namespace std {
         fn free_held { mut threads: Threads, g: *mut Group } {
             if g.held.len > 0 {
                 let mut h = heap::new{ mem = &threads }
-                _ = heap::alloc{ heap = &h, mem = slice::cast(error, u8){ s = g.held }, new = 0, align = @align_of(error) }
-                g.held = slice::empty(error){}
+                g.held = alloc::resize(error, heap::Heap){ realloc = heap::alloc, heap = &h, mem = g.held, count = 0 } iferr { return }
             }
             g.oldest = 0
             g.count = 0
