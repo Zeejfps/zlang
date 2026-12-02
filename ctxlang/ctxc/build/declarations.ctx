@@ -357,16 +357,19 @@ namespace build {
         // is texts', parsing in scratch, which it reuses for each.
         fn parse_all { mut w: Walk, texts: [][]u8, scratch: alloc::Bytes } -> ! {
             let paths = list::items{ list = w.paths }
-            let mut heap = arena::new{ buf = scratch }
+            // The arena's state, and diags, in scratch rather than locals: what the parser
+            // makes, which w holds while it walks it, is taken to point at the places of the
+            // arena and the diags it was made with too (spec §14, Escape check).
+            let heap = arena_in{ pages = scratch } ifnull { return alloc::out_of_memory }
             let mut i: usize = 0
             while i < paths.len {
-                arena::reset{ &heap }
+                arena::reset{ heap }
                 let text = texts[i]
-                let mut diags = diag::new{ &heap }
-                let lexed = lexer::lex{ text, file = 0, &heap, &diags }
-                let tree = parser::parse{ text, file = 0, tokens = lexed.tokens, api = parser::is_api{ path = paths[i] }, &heap, &diags }
+                let diags = try alloc::new(diag::Diags, arena::Arena){ realloc = arena::alloc, heap, value = diag::new{ heap } }
+                let lexed = lexer::lex{ text, file = 0, heap, diags }
+                let tree = parser::parse{ text, file = 0, tokens = lexed.tokens, api = parser::is_api{ path = paths[i] }, heap, diags }
                 w.text = text
-                w.lines = source::line_starts{ text, &heap }
+                w.lines = source::line_starts{ text, heap }
                 w.toks = lexed.tokens
                 w.file = paths[i]
                 w.source = list::items{ list = w.sources }[i]
@@ -374,7 +377,7 @@ namespace build {
                 w.spaces = list::new([]u8){ realloc = w.realloc, heap = w.heap }
                 try walk{ &w, xs = tree.decls, path = "" }
                 try list::push{ list = &w.units, item = Unit{ file = w.file, source = w.source, uses = list::items{ list = w.uses }, namespaces = list::items{ list = w.spaces } } }
-                let ds = diag::items{ diags }
+                let ds = diag::items{ diags = diags.* }
                 let mut k: usize = 0
                 while k < ds.len {
                     let p = source::position{ text, lines = w.lines, offset = ds[k].span.start }
@@ -384,6 +387,16 @@ namespace build {
                 }
                 i = i + 1
             }
+        }
+
+        // An arena over pages whose own state is at their start (ctxc's drive::arena_in). Null if
+        // pages are too small for its state.
+        fn arena_in { pages: alloc::Bytes } -> ?*mut arena::Arena {
+            let mut first = arena::new{ buf = pages }
+            let bytes = arena::alloc{ heap = &first, mem = pages[..0], new = @size_of(arena::Arena), align = @align_of(arena::Arena) } ifnull { return null }
+            let at = &slice::cast(u8, arena::Arena){ s = bytes }[0]
+            at.* = arena::new{ buf = pages[first.used..] }
+            return at
         }
 
         // a's items, then b's, in memory from w's realloc.

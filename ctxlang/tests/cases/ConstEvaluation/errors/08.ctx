@@ -4,7 +4,9 @@ fn f {} -> S {
     let mut x: i32 = 1
     let mut s = S{ p = null }
     s.p = addr{ &x }
-    return s
+    return s  //~ error at 5: returned value holds the address of local `x` //~ note at -3:5: `x` is declared here
 }
-const A: S = f{}  //~ error at 15: const `A` can't hold a pointer to the stack: it would point to memory that doesn't outlive compiling
+// `addr`'s result points at the place given for its `mut` field, so f's holds x's address, which
+// the escape check finds before the const could be computed (§14, Escape check, rule 2).
+const A: S = f{}
 fn main {} {}

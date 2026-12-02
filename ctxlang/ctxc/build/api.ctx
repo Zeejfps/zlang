@@ -333,13 +333,13 @@ namespace build {
     // names itself, at once or through others (`type A = B`, `type B = A`), which the checker
     // rejects, gives `unknown`, alias_cycle, whose text is the full path of ty's alias.
     // Only a generic alias takes memory, for its substitution, kept as found is (MEMORY).
-    fn strip_aliases { found: Declarations, ty: Type } -> Type from found and ty
+    fn strip_aliases { found: Declarations, ty: Type into found } -> Type from found and ty
 
     // ty with every `type` alias in it followed, as strip_aliases follows ty's: its generic
     // arguments, elements, fields, result, set and members too, at every depth. Distinct and
     // opaque types stay, as their arguments are stripped. Each type it makes is kept as found
     // is (MEMORY).
-    fn strip_all_aliases { found: Declarations, ty: Type } -> Type from found and ty
+    fn strip_all_aliases { found: Declarations, ty: Type into found } -> Type from found and ty
 
     // Whether a and b are one type, seen through the aliases in them at every depth (as
     // strip_all_aliases sees them), never through a distinct or an opaque type: a declaration
@@ -350,7 +350,7 @@ namespace build {
     // const's name (`[N]u8`), is compared as written, since a value isn't resolved. An unknown
     // type is one with an unknown of the same text. It takes memory only to strip a generic
     // alias.
-    fn is_same_type { found: Declarations, a: Type, b: Type } -> bool
+    fn is_same_type { found: Declarations, a: Type into found, b: Type into found } -> bool
 
     // The index in found.decls of the declaration whose full path from the top level is path
     // (`game::world::Pos`, `std::utf8::String`, `Top`), of any kind; where a module's api.ctx

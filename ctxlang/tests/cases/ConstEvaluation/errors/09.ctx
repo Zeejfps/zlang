@@ -5,7 +5,10 @@ fn made {} -> utf8::String {
     let mut buf: [4]u8 = "made"
     let mut s: utf8::String = utf8::from_literal{ "" }
     s.bytes = view{ b = &buf }
-    return s
+    return s  //~ error at 5: returned value holds the address of local `buf` //~ note at -3:5: `buf` is declared here
 }
-const A: utf8::String = made{}  //~ error at 29: const `A` can't hold a pointer to the stack: it would point to memory that doesn't outlive compiling
+// `view`'s result points into the place given for its `mut` field, so made's holds buf's
+// address, which the escape check finds before the const could be computed (§14, Escape check,
+// rule 2).
+const A: utf8::String = made{}
 fn main {} {}

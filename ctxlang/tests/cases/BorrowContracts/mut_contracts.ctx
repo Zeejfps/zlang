@@ -1,0 +1,66 @@
+// Borrowing contracts (spec §14, Escape check, rules 5 to 7): `from` names a `mut` field, whose
+// place, or what it holds, the result may point into; a written one is held to exactly, and a
+// function type's says it of its values, a call through one taking both.
+
+use std::{Threads, task}
+
+struct Pair { a: u32, b: u32 }
+struct Holder { s: []u8 }
+
+fn field_of { mut x: Pair } -> *u32 from x { return &x.b }
+fn held_of { mut h: Holder } -> []u8 from h { return h.s }
+fn says_more { mut x: Pair, mut y: Pair } -> *u32 from x and y { return &x.b }
+fn says_less { mut x: Pair, ys: []u32 } -> *u32 from ys { return &x.b }
+fn says_none { mut h: Holder } -> []u8 from h { return "static" }
+fn field_inferred { mut x: Pair } -> *u32 { return &x.b }
+
+// A function type's `from` a `mut` field: a call through it may point at the place given, or
+// into what it holds.
+type Get = fn{ mut x: Pair } -> *u32 from x
+type GetNothing = fn{ mut x: Pair } -> *u32
+
+fn through { get: Get } -> *u32 {
+    let mut p = Pair{ a = 1, b = 2 }
+    return get{ x = &p }
+}
+fn through_held { get: fn{ mut h: Holder } -> []u8 from h } -> []u8 {
+    let mut buf: [4]u8
+    let mut h = Holder{ s = buf[..] }
+    return get{ h = &h }
+}
+fn through_within { get: Get } -> u32 {
+    let mut p = Pair{ a = 1, b = 2 }
+    return get{ x = &p }.*
+}
+
+// A loan holder is named by a fn's `from` alone, for what its tasks return.
+type Waits = fn{ mut threads: Threads, mut task: task::Task(u32) } -> u32 from task
+
+fn main {} {
+    let g: Get = field_of
+    let n: GetNothing = field_of
+    let m: GetNothing = field_inferred
+    _ = through{ get = g }
+    _ = through_held{ get = held_of }
+    _ = through_within{ get = g }
+    let mut p = Pair{ a = 1, b = 2 }
+    let mut q = Pair{ a = 1, b = 2 }
+    _ = says_more{ x = &p, y = &q }
+    _ = says_less{ x = &p, ys = [] }
+    let mut h = Holder{ s = "" }
+    _ = says_none{ &h }
+    _ = n
+    _ = m
+}
+
+//# errors:
+//| mut_contracts.ctx:37:80: error: `from task`: `task` is a loan holder, and only a fn's `from` may name one, for what its tasks return, which no function type or extern fn can say
+//| mut_contracts.ctx:41:25: error: expected fn{ mut x: Pair } -> *u32, got fn{ mut x: Pair } -> *u32 from x: by its type its result may point into `x`, which the type expected doesn't say, and a call through it goes by that type
+//| mut_contracts.ctx:24:5: error: returned value holds the address of local `p`
+//|   mut_contracts.ctx:23:5: note: `p` is declared here
+//| mut_contracts.ctx:29:5: error: returned value holds the address of local `buf`
+//|   mut_contracts.ctx:27:5: note: `buf` is declared here
+//| mut_contracts.ctx:12:4: error: `says_more`: by its body its result may point into `x`, and its contract says `from x and y`: a contract says exactly what the body keeps, so that callers can go by it; write `from x`
+//| mut_contracts.ctx:13:4: error: `says_less`: by its body its result may point into `x`, and its contract says `from ys`: a contract says exactly what the body keeps, so that callers can go by it; write `from x`
+//| mut_contracts.ctx:14:4: error: `says_none`: by its body it keeps nothing, and its contract says `from h`: a contract says exactly what the body keeps, so that callers can go by it; write nothing
+//| mut_contracts.ctx:42:25: error: `field_inferred`: its result may point into `x`, which its type here, fn{ mut x: Pair } -> *u32, doesn't say; a call through it goes by the type, so write `from x` in the type

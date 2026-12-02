@@ -2,6 +2,8 @@
 use std::{alloc, arena, slice}
 
 fn ones { mut heap: arena::Arena } -> []i32 { return try! alloc::resize(i32, arena::Arena){ realloc = arena::alloc, &heap, mem = slice::empty(i32){}, count = 2 } }
-fn make {} -> []i32 { let mut mem: [64]u8; let mut heap = arena::Arena{ buf = mem[..], used = 0, handed = 0 }; return ones{ &heap } }
-const S: []i32 = make{}  //~ error at 22: const `S` can't hold a pointer to the stack: it would point to memory that doesn't outlive compiling
+fn make {} -> []i32 { let mut mem: [64]u8; let mut heap = arena::Arena{ buf = mem[..], used = 0, handed = 0 }; return ones{ &heap } }  //~ error at 112: returned value holds the address of local `mem` //~ note at 23: `mem` is declared here
+// What ones returns is in what its heap holds, mem, which the escape check finds before the
+// const could be computed (§14, Escape check, rule 2).
+const S: []i32 = make{}
 fn main {} {}

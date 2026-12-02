@@ -334,12 +334,18 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
         return 1
     }
     try! list::push{ list = &found.regions, item = pages }
-    let mut heap = arena::new{ buf = pages }
-    let mut diags = diag::new{ &heap }
+    // The arena's state, and diags, in pages rather than locals: what the analysis makes is
+    // there, and the escape check takes it to point at the places of the arena and diags it was
+    // made with (spec §14, Escape check), which a local would hold to this frame.
+    let heap = drive::arena_in{ pages } ifnull {
+        io::eprintln{ &io, s = utf8::from_literal{ "out of memory" } }
+        return 1
+    }
+    let diags = try! alloc::new(diag::Diags, arena::Arena){ realloc = arena::alloc, heap, value = diag::new{ heap } }
     let checks = mode == Mode::check or mode == Mode::fix
-    if checks { diag::keep_all{ &diags } }
-    let mut files = list::new(check::File){ realloc = arena::alloc, &heap }
-    let mut read = list::new([]u8){ realloc = arena::alloc, &heap }
+    if checks { diag::keep_all{ diags } }
+    let mut files = list::new(check::File){ realloc = arena::alloc, heap }
+    let mut read = list::new([]u8){ realloc = arena::alloc, heap }
     i = 0
     while i < paths.len {
         let path = paths[i]
@@ -347,7 +353,7 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
         if i >= given {
             text = texts[i - given]
         } else {
-            text = fs::read_all{ &fs, &heap, realloc = arena::alloc, path } iferr {
+            text = fs::read_all{ &fs, heap, realloc = arena::alloc, path } iferr {
                 cannot{ &io, path, what = utf8::from_literal{ "cannot read" } }
                 return 1
             }
@@ -359,16 +365,16 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
     // The files are parsed at once (parse_files). The program's own files' diagnostics wait until
     // it is known whether it is a build program, whose files come after the extras.
     let keep_all = checks
-    let parsed = parse_files{ &mem, &proc, &threads, &heap, names = paths, texts = all, first = 0, keep_all } ifnull {
+    let parsed = parse_files{ &mem, &proc, &threads, heap, names = paths, texts = all, first = 0, keep_all } ifnull {
         io::eprintln{ &io, s = utf8::from_literal{ "out of memory" } }
         return 1
     }
-    let mut own = diag::new{ &heap }
+    let mut own = diag::new{ heap }
     if keep_all { diag::keep_all{ diags = &own } }
     i = 0
     while i < paths.len {
         if i < std_files {
-            add_parsed{ &files, &diags, name = paths[i], text = all[i], p = parsed[i], denied = false }
+            add_parsed{ &files, diags, name = paths[i], text = all[i], p = parsed[i], denied = false }
         } else {
             add_parsed{ &files, diags = &own, name = paths[i], text = all[i], p = parsed[i], denied = i < denied.len and denied[i] }
         }
@@ -378,10 +384,10 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
     if extras.len > 0 and builds{ files = list::items{ list = files }[std_files..] } {
         // The extras, then the program's own files again, numbered after them.
         files.len = std_files
-        let mut names = list::new([]u8){ realloc = arena::alloc, &heap }
-        let mut texts = list::new([]u8){ realloc = arena::alloc, &heap }
+        let mut names = list::new([]u8){ realloc = arena::alloc, heap }
+        let mut texts = list::new([]u8){ realloc = arena::alloc, heap }
         for path in extras {
-            let ok{ value = text } = fs::read_all{ &fs, &heap, realloc = arena::alloc, path } else {
+            let ok{ value = text } = fs::read_all{ &fs, heap, realloc = arena::alloc, path } else {
                 cannot{ &io, path, what = utf8::from_literal{ "cannot read" } }
                 return 1
             }
@@ -396,7 +402,7 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
         }
         let ns = list::items{ list = names }
         let ts = list::items{ list = texts }
-        let again = parse_files{ &mem, &proc, &threads, &heap, names = ns, texts = ts, first = @as(u32, std_files), keep_all } ifnull {
+        let again = parse_files{ &mem, &proc, &threads, heap, names = ns, texts = ts, first = @as(u32, std_files), keep_all } ifnull {
             io::eprintln{ &io, s = utf8::from_literal{ "out of memory" } }
             return 1
         }
@@ -407,30 +413,31 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
                 let k = std_files + (i - extras.len)        // its index in paths
                 no = k < denied.len and denied[k]
             }
-            add_parsed{ &files, &diags, name = ns[i], text = ts[i], p = again[i], denied = no }
+            add_parsed{ &files, diags, name = ns[i], text = ts[i], p = again[i], denied = no }
             i = i + 1
         }
         own_start = std_files + extras.len
     } else {
-        diag::append{ &diags, items = diag::items{ diags = own }, errors = own.errors, dropped = own.dropped }
+        diag::append{ diags, items = diag::items{ diags = own }, errors = own.errors, dropped = own.dropped }
     }
     // A test is given the directory of its own file (spec §20, rule 12): each of the program's
     // files' directories as an absolute path, from the working directory, which the files'
     // names are relative to.
     if testing {
-        let here = drive::absolute{ &io, &fs, &heap, path = "." } ifnull { return 1 }
+        let here = drive::absolute{ &io, &fs, heap, path = "." } ifnull { return 1 }
         let own_files = list::items{ list = files }
         i = own_start
         while i < own_files.len {
-            own_files[i].dir = drive::place{ &heap, dir = here, rel = drive::parent{ path = own_files[i].name } }
+            own_files[i].dir = drive::place{ heap, dir = here, rel = drive::parent{ path = own_files[i].name } }
             i = i + 1
         }
     }
     // Modules (spec §10): which folder each of the program's own files is inside, and each of
     // a build program's files from ctxc (ctxc/build is a module).
     let own_places = if places.len > std_files { places[std_files..] } else { slice::empty([]u8){} }
-    let mods = modules::find{ &io, &fs, &heap, &diags, files = list::items{ list = files }, from = std_files, own = own_start, places = own_places, os = proc::os{ &proc } } ifnull { return 1 }
-    let mut c = check::new{ files = list::items{ list = files }, modules = mods, std_files, &heap, &diags }
+    let mods = modules::find{ &io, &fs, heap, diags, files = list::items{ list = files }, from = std_files, own = own_start, places = own_places, os = proc::os{ &proc } } ifnull { return 1 }
+    // In pages too: what is lowered from it holds what it holds (spec §14, Escape check).
+    let c = try! alloc::new(check::Checker, arena::Arena){ realloc = arena::alloc, heap, value = check::new{ files = list::items{ list = files }, modules = mods, std_files, heap, diags } }
     c.own_from = own_start
     c.stack = drive::host_stack{ &proc } / 2
     c.testing = testing
@@ -443,15 +450,15 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
         let n = utf8::parse_u64{ s = utf8::String{ bytes = fuel } }
         if n != null { c.fuel = n }
     }
-    check::program{ &c }
+    check::program{ c }
     // `ctxc where PATH NAME` (spec §10, Modules, Tooling): where the program declares `out`,
     // whatever errors it has.
     if mode == Mode::where {
-        let mut text = utf8::builder{ realloc = arena::alloc, &heap }
-        let n = modules::where{ out = &text, c, name = out }
+        let mut text = utf8::builder{ realloc = arena::alloc, heap }
+        let n = modules::where{ out = &text, c = c.*, name = out }
         io::write{ &io, to = io::Stream::out, bytes = utf8::view{ b = text }.bytes }
         if n == 0 {
-            let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+            let mut b = utf8::builder{ realloc = arena::alloc, heap }
             try! utf8::push_fmt{ &b, text = @fmt("ctxc where: nothing in the program is named `{}`", out) }
             io::eprintln{ &io, s = utf8::view{ b } }
             return 1
@@ -460,30 +467,30 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
     }
     if diags.errors > 0 and mode != Mode::ir and mode != Mode::decls {
         // The program's own files are those given by path, after std's: the rest are generated.
-        report::keep{ &found, es = report::resolve{ &heap, c, ds = diag::items{ diags }, own_end = own_start + (given - std_files), all_own = std_own } }
+        report::keep{ &found, es = report::resolve{ heap, c = c.*, ds = diag::items{ diags = diags.* }, own_end = own_start + (given - std_files), all_own = std_own } }
         found.waiting = found.waiting | c.waiting
         if diags.dropped > 0 { found.dropped = true }
         if diags.errors > 0 { return 1 }
     }
     if checks { return 0 }
-    if mode == Mode::api { return first_api{ &io, &fs, &heap, c, folder = out, own = own_start, os = proc::os{ &proc } } }
+    if mode == Mode::api { return first_api{ &io, &fs, heap, c = c.*, folder = out, own = own_start, os = proc::os{ &proc } } }
     if mode == Mode::build or mode == Mode::interp or mode == Mode::units {
         if diags.errors == 0 and mode == Mode::interp {
-            return interpret{ &io, &heap, p = lower::program{ &c }, name = out, argv, env, stack }
+            return interpret{ &io, heap, p = lower::program{ c }, name = out, argv, env, stack }
         }
         if diags.errors == 0 and mode == Mode::units {
-            let p = lower::program{ &c }
-            made = emit::units{ &heap, p, size, copy }
+            let p = lower::program{ c }
+            made = emit::units{ heap, p, size, copy }
             links = p.links
             return 0
         }
         if diags.errors == 0 {
-            let p = lower::program{ &c }
-            let mut head = list::new(u8){ realloc = arena::alloc, &heap }
+            let p = lower::program{ c }
+            let mut head = list::new(u8){ realloc = arena::alloc, heap }
             if p.links.len > 0 {
                 let os = proc::os{ &proc }
-                let cc = drive::compiler{ &fs, &proc, &heap, os }
-                let libs = drive::library_flags{ &io, &fs, &proc, &heap, cc, cc_env = drive::cc_env{ &proc, &heap, cc = cc[0], os }, os, links = p.links } ifnull { return 1 }
+                let cc = drive::compiler{ &fs, &proc, heap, os }
+                let libs = drive::library_flags{ &io, &fs, &proc, heap, cc, cc_env = drive::cc_env{ &proc, heap, cc = cc[0], os }, os, links = p.links } ifnull { return 1 }
                 for flag in libs {
                     let tag: []u8 = "// link: "
                     for ch in tag { try! list::push{ list = &head, item = ch } }
@@ -491,7 +498,7 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
                     try! list::push{ list = &head, item = '\n' }
                 }
             }
-            let code = drive::cat{ &heap, a = list::items{ list = head }, b = emit::program{ heap = &heap, p } }
+            let code = drive::cat{ heap, a = list::items{ list = head }, b = emit::program{ heap, p } }
             let ok = fs::write_all{ &fs, path = out, bytes = code } else {
                 cannot{ &io, path = out, what = utf8::from_literal{ "cannot write" } }
                 return 1
@@ -502,24 +509,24 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
     }
     if mode == Mode::ir {
         if diags.errors == 0 {
-            let p = lower::program{ &c }
-            let mut o = ir_print::out{ heap = &heap, types = p.types }
+            let p = lower::program{ c }
+            let mut o = ir_print::out{ heap, types = p.types }
             ir_print::program{ &o, p }
             io::write{ &io, to = io::Stream::out, bytes = list::items{ list = o.bytes } }
             return 0
         }
-        let mut errs = utf8::builder{ realloc = arena::alloc, &heap }
-        let ds = diag::items{ diags }
+        let mut errs = utf8::builder{ realloc = arena::alloc, heap }
+        let ds = diag::items{ diags = diags.* }
         let mut k: usize = 0
         while k < ds.len {
-            decls::diagnostic{ out = &errs, c, d = ds[k] }
+            decls::diagnostic{ out = &errs, c = c.*, d = ds[k] }
             k = k + 1
         }
         io::write{ &io, to = io::Stream::out, bytes = utf8::view{ b = errs }.bytes }
         return 1
     }
-    let mut out = utf8::builder{ realloc = arena::alloc, &heap }
-    decls::file{ &out, &c }
+    let mut out = utf8::builder{ realloc = arena::alloc, heap }
+    decls::file{ &out, c }
     io::write{ &io, to = io::Stream::out, bytes = utf8::view{ b = out }.bytes }
     return 0
 }
@@ -703,12 +710,14 @@ fn parse_chunk { mut mem: Mem, chunk: *mut Chunk } -> ! {
     while i < chunk.texts.len {
         let text = chunk.texts[i]
         let file = chunk.first + @as(u32, i)
-        let mut diags = diag::new{ heap = &chunk.heap }
-        if chunk.keep_all { diag::keep_all{ &diags } }
-        let lexed = lexer::lex{ text, file, heap = &chunk.heap, &diags }
-        let tree = parser::parse{ text, file, tokens = lexed.tokens, api = parser::is_api{ path = chunk.names[i] }, heap = &chunk.heap, &diags }
+        // In the chunk's memory, not a local: the escape check takes the tree to point into
+        // what the parser held, its diags' place too (spec §14, Escape check).
+        let diags = try! alloc::new(diag::Diags, arena::Arena){ realloc = arena::alloc, heap = &chunk.heap, value = diag::new{ heap = &chunk.heap } }
+        if chunk.keep_all { diag::keep_all{ diags } }
+        let lexed = lexer::lex{ text, file, heap = &chunk.heap, diags }
+        let tree = parser::parse{ text, file, tokens = lexed.tokens, api = parser::is_api{ path = chunk.names[i] }, heap = &chunk.heap, diags }
         let lines = source::line_starts{ text, heap = &chunk.heap }
-        chunk.done[i] = Parsed{ tree, lines, diags = diag::items{ diags }, errors = diags.errors, dropped = diags.dropped }
+        chunk.done[i] = Parsed{ tree, lines, diags = diag::items{ diags = diags.* }, errors = diags.errors, dropped = diags.dropped }
         i = i + 1
     }
 }

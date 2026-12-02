@@ -124,10 +124,12 @@ namespace recover {
     // it had errors, and its declarations. A cut copy ends at `cut`. If `checked`, the checker
     // runs on it too, in its program.
     fn one { mut heap: arena::Arena, text: []u8, cut: usize, is_cut: bool, clean: bool, symbols: []Symbol, program: Program, checked: bool } -> ?utf8::String {
-        let mut diags = diag::new{ &heap }
+        // In heap, not a local: the escape check takes the tree to point into what the parser
+        // held, its diags' place too (spec §14, Escape check).
+        let diags = try! alloc::new(diag::Diags, arena::Arena){ realloc = arena::alloc, &heap, value = diag::new{ &heap } }
         let file = @as(u32, program.at)
-        let lexed = lexer::lex{ text, file, &heap, &diags }
-        let tree = parser::parse{ text, file, tokens = lexed.tokens, api = program.files[program.at].api, &heap, &diags }
+        let lexed = lexer::lex{ text, file, &heap, diags }
+        let tree = parser::parse{ text, file, tokens = lexed.tokens, api = program.files[program.at].api, &heap, diags }
         if diags.errors > diag::CAP { return utf8::from_literal{ "more errors than the cap" } }
         let seen = try! alloc::make(u8){ realloc = arena::alloc, &heap, count = @as(usize, tree.ids) }
         slice::fill{ s = seen, v = 0 }
@@ -145,7 +147,7 @@ namespace recover {
         if not checked { return null }
         let f = program.files[program.at]
         program.files[program.at] = check::File{ name = f.name, text, lines = source::line_starts{ text, &heap }, tree, denied = f.denied, dir = f.dir, module = f.module, api = f.api }
-        let mut c = check::new{ files = program.files, modules = program.modules, std_files = program.std_files, &heap, &diags }
+        let mut c = check::new{ files = program.files, modules = program.modules, std_files = program.std_files, &heap, diags }
         c.own_from = program.own_from
         c.stack = program.stack
         check::program{ &c }

@@ -154,7 +154,7 @@
 //|   slots: []mut Slot(K, V) : slice mut (std::map::Slot[union](generic K, generic V))
 //|   stripped slots: slice mut (std::map::Slot[union](generic K, generic V))
 //|   realloc: alloc::Fn(S) : std::alloc::Fn[type](generic S)
-//|   stripped realloc: function { mut heap: generic S, mem: std::alloc::Bytes[type], new: builtin usize, align: builtin usize } -> optional (std::alloc::Bytes[type]) from mem
+//|   stripped realloc: function { mut heap: generic S, mem: std::alloc::Bytes[type], new: builtin usize, align: builtin usize } -> optional (std::alloc::Bytes[type]) from heap from mem
 //# remove {work:.}
 // Run by hand, a build program sees no std: each of std's names is unknown, no_std, `Text`
 // too, whose `use` names nothing found.

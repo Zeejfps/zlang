@@ -1,0 +1,47 @@
+// Borrowing summaries (spec §14, Escape check, rule 2): what a result holds of a `mut` field's
+// place keeps success and error apart, as for a read-only field, through `try`.
+
+struct Holder { s: []u8 }
+error bad{ s: []u8 }
+
+// Its error holds what h holds; its success, a static.
+fn check_it { mut h: Holder } -> !u32 {
+    if h.s.len == 0 { return bad{ s = h.s } }
+    return 1
+}
+// Its success holds what h holds; its error, a static.
+error empty
+fn first { mut h: Holder } -> ![]u8 {
+    if h.s.len == 0 { return empty }
+    return h.s
+}
+
+fn err_leak {} -> !u32 {
+    let mut buf: [4]u8
+    let mut h = Holder{ s = buf[..0] }
+    return try check_it{ &h }  //~ error at 12: `try` would return an error that may hold the address of local `buf` //~ note at -2:5: `buf` is declared here
+}
+fn err_handled {} -> u32 {
+    let mut buf: [4]u8
+    let mut h = Holder{ s = buf[..0] }
+    return check_it{ &h } iferr { 0 }
+}
+fn ok_try {} -> !usize {
+    let mut buf: [4]u8
+    let mut h = Holder{ s = buf[..] }
+    let s = try first{ &h }
+    return s.len
+}
+fn ok_leak {} -> ![]u8 {
+    let mut buf: [4]u8
+    let mut h = Holder{ s = buf[..] }
+    let s = try first{ &h }
+    return s  //~ error at 5: returned value holds the address of local `buf` //~ note at -3:5: `buf` is declared here
+}
+
+fn main {} {
+    _ = err_leak{}
+    _ = err_handled{}
+    _ = ok_try{}
+    _ = ok_leak{}
+}

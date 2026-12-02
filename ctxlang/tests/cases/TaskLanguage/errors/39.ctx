@@ -27,9 +27,9 @@ fn by_call_failure {} -> ! {
     return failure  //~ error at 5: returned value holds the address of local `buf` //~ note at -5:5: `buf` is declared here
 }
 
-fn by_wait_all_failures { mut threads: Threads } -> ![]mut error {
-    let mut space: [1024]u8
-    let mut heap = arena::new{ buf = space[..] }
+// The allocator is the caller's: over a local's memory, the slice would point into it too
+// (§14, Escape check, rule 2).
+fn by_wait_all_failures { mut threads: Threads, mut heap: arena::Arena } -> ![]mut error {
     let mut buf: [256]u8
     let mut g = task::Group{ failures = task::Failures::keep, .. }
     task::start_in{ &threads, group = &g, run = read_all{ buf = buf[..], _ } }
@@ -47,11 +47,9 @@ fn gather(S) { buf: []u8, realloc: alloc::Fn(S), mut heap: S } -> ![]mut error {
     return out
 }
 
-fn by_call_failures {} -> ![]mut error {
-    let mut space: [1024]u8
-    let mut heap = arena::new{ buf = space[..] }
+fn by_call_failures { mut heap: arena::Arena } -> ![]mut error {
     let mut buf: [256]u8
-    let failures = try gather{ buf = buf[..], realloc = arena::alloc, &heap }
+    let failures = try gather{ buf = buf[..], realloc = arena::alloc, &heap }  //~ error at 32: `gather` keeps `buf` in `heap`, which belongs to the caller and outlives local `buf` whose address it holds //~ note at -1:5: `buf` is declared here //~ note at -2:23: `heap` is a context field, declared here
     return failures  //~ error at 5: returned value holds the address of local `buf` //~ note at -2:5: `buf` is declared here
 }
 
@@ -72,8 +70,10 @@ fn by_call_success {} -> ![]u8 {
 fn main { mut threads: Threads } {
     by_wait_failure{ &threads } iferr {}
     by_call_failure{} iferr {}
-    _ = by_wait_all_failures{ &threads } iferr { slice::empty(error){} }
-    _ = by_call_failures{} iferr { slice::empty(error){} }
+    let mut space: [1024]u8
+    let mut heap = arena::new{ buf = space[..] }
+    _ = by_wait_all_failures{ &threads, &heap } iferr { slice::empty(error){} }
+    _ = by_call_failures{ &heap } iferr { slice::empty(error){} }
     _ = by_wait_success{ &threads } iferr { "" }
     _ = by_call_success{} iferr { "" }
 }

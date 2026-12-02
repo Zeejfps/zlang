@@ -1,0 +1,104 @@
+// Borrowing contracts (spec §14, Escape check, rules 2 and 5): a result may point at the place
+// given for a `mut` field, or into what that place holds, inferred as for a read-only field.
+
+use std::{arena, json}
+
+// A reader as json_gen writes one: the result's strings are slices of reader.input.
+struct P { name: []u8 }
+fn read_p { mut reader: json::Reader } -> !P {
+    let t = try json::read_token{ &reader }
+    if t is string{ text } { return P{ name = text } }
+    return P{ name = "" }
+}
+
+// What a local reader holds is a local buffer: the result can't leave it.
+fn leak {} -> !P {
+    let mut buf: [8]u8 = ['"', 'a', '"', 0, 0, 0, 0, 0]
+    let mut reader = json::Reader{ input = buf[..3], .. }
+    return try read_p{ &reader }  //~ error at 5: returned value holds the address of local `buf` //~ note at -2:5: `buf` is declared here
+}
+fn leak_raw {} -> !json::Raw {
+    let mut buf: [8]u8 = ['"', 'a', '"', 0, 0, 0, 0, 0]
+    let mut reader = json::Reader{ input = buf[..3], .. }
+    return try json::read_raw{ &reader }  //~ error at 5: returned value holds the address of local `buf` //~ note at -2:5: `buf` is declared here
+}
+fn leak_std {} -> !json::Token {
+    let mut buf: [8]u8 = ['"', 'a', '"', 0, 0, 0, 0, 0]
+    let mut reader = json::Reader{ input = buf[..3], .. }
+    return try json::read_token{ &reader }  //~ error at 5: returned value holds the address of local `buf` //~ note at -2:5: `buf` is declared here
+}
+
+// The reader is a local, but what it holds is the caller's: what is read may go back to it.
+fn from_caller { text: []u8 } -> !P {
+    let mut reader = json::Reader{ input = text, .. }
+    return try read_p{ &reader }
+}
+fn raw_from_caller { text: []u8 } -> !json::Raw {
+    let mut reader = json::Reader{ input = text, .. }
+    return try json::read_raw{ &reader }
+}
+
+// Used while the buffer lives: fine.
+fn within {} -> usize {
+    let mut buf: [8]u8 = ['"', 'a', '"', 0, 0, 0, 0, 0]
+    let mut reader = json::Reader{ input = buf[..3], .. }
+    let p = read_p{ &reader } iferr { return 0 }
+    return p.name.len
+}
+
+// An arena's allocation is in what the arena holds, its buffer, not in the arena.
+fn alloc_leak {} -> ?[]mut u8 {
+    let mut buf: [64]u8
+    let mut a = arena::new{ buf = buf[..] }
+    return arena::alloc{ heap = &a, mem = buf[..0], new = 8, align = 1 }  //~ error at 5: returned value holds the address of local `buf` //~ note at -2:5: `buf` is declared here
+}
+fn alloc_from_caller { buf: []mut u8 } -> ?[]mut u8 {
+    let mut a = arena::new{ buf }
+    return arena::alloc{ heap = &a, mem = buf[..0], new = 8, align = 1 }
+}
+fn alloc_within {} -> usize {
+    let mut buf: [64]u8
+    let mut a = arena::new{ buf = buf[..] }
+    let got = arena::alloc{ heap = &a, mem = buf[..0], new = 8, align = 1 } ifnull { return 0 }
+    return got.len
+}
+fn alloc_out_of_scope { buf: []mut u8 } -> usize {
+    let mut kept: []mut u8 = buf[..0]
+    if buf.len > 0 {
+        let mut mine: [64]u8
+        let mut a = arena::new{ buf = mine[..] }
+        kept = arena::alloc{ heap = &a, mem = buf[..0], new = 8, align = 1 } ifnull { buf[..0] }  //~ error at 9: `kept` outlives local `mine` whose address it would hold //~ note at -2:9: `mine` is declared here //~ note at -4:5: `kept` is declared here
+    }
+    return kept.len
+}
+
+// A result may point at the place itself.
+struct Pair { a: u32, b: u32 }
+fn field_of { mut x: Pair } -> *u32 { return &x.b }
+fn place_leak {} -> *u32 {
+    let mut p = Pair{ a = 1, b = 2 }
+    return field_of{ x = &p }  //~ error at 5: returned value holds the address of local `p` //~ note at -1:5: `p` is declared here
+}
+fn passed_on { mut y: Pair } -> *u32 { return field_of{ x = &y } }
+fn place_within {} -> u32 {
+    let mut p = Pair{ a = 1, b = 2 }
+    return field_of{ x = &p }.*
+}
+
+fn main {} {
+    _ = leak{}
+    _ = leak_raw{}
+    _ = leak_std{}
+    _ = from_caller{ text = "\"x\"" }
+    _ = raw_from_caller{ text = "1" }
+    _ = within{}
+    _ = alloc_leak{}
+    let mut mem: [16]u8
+    _ = alloc_from_caller{ buf = mem[..] }
+    _ = alloc_within{}
+    _ = alloc_out_of_scope{ buf = mem[..] }
+    _ = place_leak{}
+    let mut q = Pair{ a = 3, b = 4 }
+    _ = passed_on{ y = &q }
+    _ = place_within{}
+}

@@ -10,8 +10,8 @@ namespace std {
         //   otherwise     -> resize `mem` to `new` bytes, keeping its contents
         // The result's address is a multiple of `align`, and its bytes past the ones kept are zero:
         // memory a program hasn't written holds zero (spec §11, Initialization). Returns null on failure.
-        // Byte-level, so one allocator serves every element type.
-        type Fn(S) = fn{ mut heap: S, mem: Bytes, new: usize, align: usize } -> ?Bytes from mem
+        // Byte-level, so one allocator serves every element type. It's in what `heap` holds, or `mem`.
+        type Fn(S) = fn{ mut heap: S, mem: Bytes, new: usize, align: usize } -> ?Bytes from heap and mem
 
         // The allocator returned null: what every typed allocation fails with.
         error out_of_memory
