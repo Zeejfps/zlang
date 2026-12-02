@@ -1,0 +1,16 @@
+// json_gen (json_gen/generate.ctx) refuses what it can't read or write, each at the type's or
+// the field's place, saying what the type is (src/types.ctx), and what the generated file can't
+// name or declare (src/names.ctx): its errors are the build's, sorted by file and place, and
+// nothing is built. The build program takes json_gen by its path in the repository.
+//# write build.ctx:
+//| use std::{Fs, Mem}
+//| use build::Build
+//|
+//| #build::sources{ dir = "{repo}/json_gen" }
+//| fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
+//|     let exe = build::exe{ &b, name = "refused", root = "src" }
+//|     build::add_sources{ &b, exe, dir = "{repo}/json_gen/codec" }
+//|     if not json_gen::generate{ &b, &fs, &mem, exe } { return 1 }
+//|     return 0
+//| }
+//# project

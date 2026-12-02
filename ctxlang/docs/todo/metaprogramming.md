@@ -14,9 +14,10 @@ declaration by its full path, and `name_type` spells a type for generated code i
 without the `use`s of the file it was written in, or says it has no spelling there) are done
 (spec §19).
 
-*Done when:* `json_gen` (a top-level library, zultree/PLAN.md §7) derives `read_X` and `write_X`
-functions for the structs, unions and enums marked `#json_gen::codec`, over std's `json` reader
-and writer, and zultree's `proto/` is built with them.
+*Done when:* zultree's `proto/` is built with `json_gen`. `json_gen` itself is done: a top-level
+library (zultree/PLAN.md §7, json_gen/generate.ctx) that derives `read_X` and `write_X` functions
+for the structs, unions and enums marked `#json_gen::codec`, over std's `json` reader and writer
+(tests/cases/JsonGen).
 
 ## What a generator needs
 
@@ -30,12 +31,12 @@ The generated code calls std's `json` (std/json.ctx): its reader, its writer and
 - **6. A generator can't live inside its library.** `add_sources` takes every
   subdirectory, so a generator below a directory that executables add would be compiled into each
   of them, and those can't build it. `json_gen` turns it around: the generator is `json_gen/` and
-  its attribute is in `json_gen/marks/`, the only part executables add, so a build program that
-  takes `json_gen` with `#build::sources` compiles the marks too (harmless). *Build:*
-  `add_sources{ ..., deep = false }`, or a rule that a directory a build program takes with
-  `#build::sources` is no executable's.
+  its attribute and what its code calls are in `json_gen/codec/`, the only part executables add,
+  so a build program that takes `json_gen` with `#build::sources` compiles the codec too
+  (harmless). *Build:* `add_sources{ ..., deep = false }`, or a rule that a directory a build
+  program takes with `#build::sources` is no executable's.
 - **7. A generator can't add the library its code calls.** Only build.ctx's `fn build` names
-  directories, with paths relative to build.ctx, so every build.ctx must add `json_gen/marks`
+  directories, with paths relative to build.ctx, so every build.ctx must add `json_gen/codec`
   itself beside the generator. *Build:* a way for a generator library to add its own directories
   to an executable, by paths relative to the library.
 - **8. `@fmt` doubles every brace.** Generated ctxlang is full of `{` and `}`, so formats

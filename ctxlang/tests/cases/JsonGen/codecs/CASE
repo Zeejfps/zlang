@@ -1,0 +1,136 @@
+// json_gen, the repository's generator of JSON readers and writers (json_gen/generate.ctx),
+// run by this case's build program over src/: proto's types, which name other's, in another
+// file and namespace, through `use`s the generated file doesn't have, and main.ctx, which reads
+// lines `KIND JSON` and prints what read_X and write_X make of each. The build program takes
+// json_gen by its path in the repository.
+//# write build.ctx:
+//| use std::{Fs, Mem}
+//| use build::Build
+//|
+//| #build::sources{ dir = "{repo}/json_gen" }
+//| fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
+//|     let exe = build::exe{ &b, name = "codecs", root = "src" }
+//|     build::add_sources{ &b, exe, dir = "{repo}/json_gen/codec" }
+//|     if not json_gen::generate{ &b, &fs, &mem, exe } { return 1 }
+//|     return 0
+//| }
+//# project
+
+// The generated code compiles without an error in a program whose files have `use`s of their
+// own.
+//# $ ctxc check .
+//# stderr:
+//| check: no errors
+
+// Every type both ways: each value written, then read back and written again the same. Escaped
+// strings and keys are decoded; an unknown key is skipped, whatever its value; a raw value is
+// written compact; a missing defaulted field keeps its default (`level`, a const through a
+// `use`, and `limit`), a missing optional one is null, and a null optional field is left out
+// unless its default isn't null (`limit`). A union's "type" may come after its fields; an
+// unknown "type", or an unknown enum name, is `unknown` where the type has that variant. A
+// recursive type, and one at the top level, have theirs too.
+//# $ {codecs}
+//# stdin:
+//| all {"fl\u0061g":true,"i_8":-128,"i_16":32767,"i_32":-2147483648,"i_64":9223372036854775807,"u_8":255,"u_16":65535,"u_32":4294967295,"u_64":18446744073709551615,"size":7,"f_32":1.5,"f_64":0.1,"bytes":"a\"b\u00e9","text":"caf\u00e9 \ud83d\ude00","raw":{"a": [1, 2 ,{"b":null}]},"count":9,"extra":{"deep":[1,{"x":2}]},"pos":{"x":1,"y":2},"color":"blue","shape":{"w":3,"type":"rect","h":4,"at":null},"maybe":null,"maybe_text":"m","list":[1,-2],"grid":["","x"],"three":[1,2,3],"pairs":[[1],[]],"holes":[null,"red"],"path":[{"x":5}],"limit":null}
+//| all {"flag":false,"i_8":0,"i_16":0,"i_32":0,"i_64":-1,"u_8":0,"u_16":0,"u_32":0,"u_64":0,"size":0,"f_32":-0.25,"f_64":1e100,"bytes":"","text":"t","raw":"r","count":0,"pos":{"y":7,"x":-3},"color":"red","shape":{"type":"dot"},"list":[],"grid":[],"three":[0,0,0],"pairs":[[],[-1,2]],"holes":[],"path":[],"level":4,"nick":"n"}
+//| shape {"type":"circle","r":2.5}
+//| shape {"r":1,"type":"circle"}
+//| shape {"type":"dot","ignored":[1,{"type":"x"}]}
+//| shape {"type":"blank","x":1}
+//| shape {"type":"rect","w":1,"h":2,"at":{"x":0}}
+//| event {"type":"start","id":5}
+//| event {"type":"stop"}
+//| event {"why":"x","type":"pause"}
+//| agent "codex"
+//| agent "gemini"
+//| color "green"
+//| measure {}
+//| measure {"f":3.25,"n":-9223372036854775808}
+//| triple {"v":[1,2,255]}
+//| tree {"name":"a","children":[{"name":"b"},{"name":"c","children":[{"name":"d","children":[]}]}]}
+//| top {"pos":{"x":1}}
+//| top {"tree":{"name":"t"},"pos":{"x":2,"y":3}}
+//# stdout:
+//| all: {"flag":true,"i_8":-128,"i_16":32767,"i_32":-2147483648,"i_64":9223372036854775807,"u_8":255,"u_16":65535,"u_32":4294967295,"u_64":18446744073709551615,"size":7,"f_32":1.5,"f_64":0.1,"bytes":"a\"bé","text":"café 😀","raw":{"a":[1,2,{"b":null}]},"count":9,"pos":{"x":1,"y":2},"color":"blue","shape":{"type":"rect","w":3,"h":4},"maybe_text":"m","list":[1,-2],"grid":["","x"],"three":[1,2,3],"pairs":[[1],[]],"holes":[null,"red"],"path":[{"x":5,"y":-1}],"level":3,"limit":null}
+//| all: {"flag":false,"i_8":0,"i_16":0,"i_32":0,"i_64":-1,"u_8":0,"u_16":0,"u_32":0,"u_64":0,"size":0,"f_32":-0.25,"f_64":1e+100,"bytes":"","text":"t","raw":"r","count":0,"pos":{"x":-3,"y":7},"color":"red","shape":{"type":"dot"},"list":[],"grid":[],"three":[0,0,0],"pairs":[[],[-1,2]],"holes":[],"path":[],"level":4,"nick":"n","limit":10}
+//| shape: {"type":"circle","r":2.5}
+//| shape: {"type":"circle","r":1.0}
+//| shape: {"type":"dot"}
+//| shape: {"type":"blank"}
+//| shape: {"type":"rect","w":1,"h":2,"at":{"x":0,"y":-1}}
+//| event: {"type":"start","id":5}
+//| event: {"type":"stop"}
+//| event: {"type":"unknown"}
+//| agent: "codex"
+//| agent: "unknown"
+//| color: "green"
+//| measure: {"f":0.0,"n":0}
+//| measure: {"f":3.25,"n":-9223372036854775808}
+//| triple: {"v":[1,2,255]}
+//| tree: {"name":"a","children":[{"name":"b","children":[]},{"name":"c","children":[{"name":"d","children":[]}]}]}
+//| top: {"pos":{"x":1,"y":-1}}
+//| top: {"pos":{"x":2,"y":3},"tree":{"name":"t","children":[]}}
+
+// Each read error at its offset in the line's JSON: missing_field at the object's `}`,
+// duplicate_field at the second key, wrong_kind at the value (a number with a fraction or an
+// exponent isn't an integer), unknown_variant at the string where the type has no `unknown`,
+// wrong_length at the element past N or at the `]` before N, out_of_range at the number (past
+// an integer type's range, f32's or f64's). A union without "type" is missing it. std::json's
+// errors pass through as they are.
+//# $ {codecs}
+//# stdin:
+//| pos {"y":2}
+//| pos {"x":1,"x":2}
+//| pos {"x":"1"}
+//| pos {"x":1.5}
+//| pos {"x":1e2}
+//| pos []
+//| pos {"x":true}
+//| all {"flag":1}
+//| all {"flag":true,"i_8":0,"i_16":0,"i_32":0,"i_64":0,"u_8":0,"u_16":0,"u_32":0,"u_64":0,"size":0,"f_32":0,"f_64":0,"bytes":5}
+//| all {"flag":true,"i_8":0,"i_16":0,"i_32":0,"i_64":0,"u_8":0,"u_16":0,"u_32":0,"u_64":0,"size":0,"f_32":0,"f_64":0,"bytes":"","text":"","raw":1,"count":0,"pos":{"x":0},"color":"red","shape":{"type":"dot"},"list":{}}
+//| shape {"type":"hexagon"}
+//| shape {"r":1}
+//| shape {"type":1}
+//| shape {"type":"dot","type":"dot"}
+//| shape "circle"
+//| color "purple"
+//| color 1
+//| triple {"v":[1,2]}
+//| triple {"v":[1,2,3,4]}
+//| triple {"v":[1,256,3]}
+//| triple {"v":[1,-1,3]}
+//| measure {"f":1e39}
+//| measure {"n":9223372036854775808}
+//| measure {"f":1e400}
+//| pos {"x":1,}
+//| pos {"x":1} x
+//| pos {"x":01}
+//# stdout:
+//| pos: error json_gen::missing_field{ at = 6, name = x }
+//| pos: error json_gen::duplicate_field{ at = 7, name = x }
+//| pos: error json_gen::wrong_kind{ at = 5, expected = json_gen::Kind::number }
+//| pos: error json_gen::wrong_kind{ at = 5, expected = json_gen::Kind::integer }
+//| pos: error json_gen::wrong_kind{ at = 5, expected = json_gen::Kind::integer }
+//| pos: error json_gen::wrong_kind{ at = 0, expected = json_gen::Kind::object }
+//| pos: error json_gen::wrong_kind{ at = 5, expected = json_gen::Kind::number }
+//| all: error json_gen::wrong_kind{ at = 8, expected = json_gen::Kind::boolean }
+//| all: error json_gen::wrong_kind{ at = 118, expected = json_gen::Kind::string }
+//| all: error json_gen::wrong_kind{ at = 207, expected = json_gen::Kind::array }
+//| shape: error json_gen::unknown_variant{ at = 8 }
+//| shape: error json_gen::missing_field{ at = 6, name = type }
+//| shape: error json_gen::wrong_kind{ at = 8, expected = json_gen::Kind::string }
+//| shape: error json_gen::duplicate_field{ at = 14, name = type }
+//| shape: error json_gen::wrong_kind{ at = 0, expected = json_gen::Kind::object }
+//| color: error json_gen::unknown_variant{ at = 0 }
+//| color: error json_gen::wrong_kind{ at = 0, expected = json_gen::Kind::string }
+//| triple: error json_gen::wrong_length{ at = 9, expected = 3 }
+//| triple: error json_gen::wrong_length{ at = 12, expected = 3 }
+//| triple: error json_gen::out_of_range{ at = 8 }
+//| triple: error json_gen::out_of_range{ at = 8 }
+//| measure: error json_gen::out_of_range{ at = 5 }
+//| measure: error json_gen::out_of_range{ at = 5 }
+//| measure: error json_gen::out_of_range{ at = 5 }
+//| pos: error std::json::malformed{ at = 7, reason = std::json::Reason::trailing_comma }
+//| pos: error std::json::malformed{ at = 8, reason = std::json::Reason::expected_end }
+//| pos: error std::json::malformed{ at = 6, reason = std::json::Reason::leading_zero }

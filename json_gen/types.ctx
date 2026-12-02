@@ -1,0 +1,84 @@
+// json_gen: types described for errors, by what they are resolved (build::Type), as data_gen
+// describes them.
+
+use std::{arena, utf8}
+
+namespace json_gen {
+    // What ty is, for an error: "a slice of u8", "a struct `game::Foo`", "the alias `game::Hp`
+    // of a slice of u8".
+    fn describe_type { m: Model, ty: build::Type } -> []u8 {
+        let mut b = utf8::builder{ realloc = arena::alloc, heap = m.heap }
+        push_description{ m, &b, ty }
+        return utf8::view{ b }.bytes
+    }
+
+    fn push_description { m: Model, mut b: utf8::Builder(Heap), ty: build::Type } {
+        match ty {
+            named{ path, decl } => {
+                let d = m.found.decls[decl]
+                let what = match d.kind {
+                    structure => "a struct",
+                    tagged_union => "a union",
+                    extern_union => "an extern union",
+                    enumeration => "an enum",
+                    alias => "the alias",
+                    distinct_type => "the distinct type",
+                    capability_type => "a capability",
+                    error => "an error",
+                    opaque_type => "an opaque type",
+                    else => "the declaration",
+                }
+                // By its full path, with its arguments: as the top level spells it.
+                let spelt = build::name_type{ found = m.found, ty, from = "" } ifnull { path }
+                try! utf8::push_fmt{ &b, text = @fmt("{} `{}`", what, spelt) }
+                if d.kind == build::Kind::distinct_type {
+                    if let t = d.resolved_underlying {
+                        try! utf8::push_fmt{ &b, text = @fmt(" of ") }
+                        push_description{ m, &b, ty = t }
+                    }
+                } else if d.kind == build::Kind::alias {
+                    let to = build::strip_aliases{ found = m.found, ty }
+                    if not (to is named{ path = p } and p == path) {
+                        try! utf8::push_fmt{ &b, text = @fmt(" of ") }
+                        push_description{ m, &b, ty = to }
+                    }
+                }
+            }
+            builtin{ name } => { try! utf8::push_fmt{ &b, text = @fmt("{}", name) } }
+            generic{ name } => { try! utf8::push_fmt{ &b, text = @fmt("the generic parameter `{}`", name) } }
+            pointer{ mutable, elem } => {
+                try! utf8::push_fmt{ &b, text = @fmt("{}", if mutable { "a mut pointer to " } else { "a pointer to " }) }
+                push_description{ m, &b, ty = elem.* }
+            }
+            optional{ elem } => {
+                try! utf8::push_fmt{ &b, text = @fmt("an optional of ") }
+                push_description{ m, &b, ty = elem.* }
+            }
+            slice{ mutable, elem } => {
+                try! utf8::push_fmt{ &b, text = @fmt("{}", if mutable { "a mut slice of " } else { "a slice of " }) }
+                push_description{ m, &b, ty = elem.* }
+            }
+            array{ len, elem } => {
+                try! utf8::push_fmt{ &b, text = @fmt("an array of {} of ", len) }
+                push_description{ m, &b, ty = elem.* }
+            }
+            function{} => { try! utf8::push_fmt{ &b, text = @fmt("a function type") } }
+            failable{} => { try! utf8::push_fmt{ &b, text = @fmt("a failable type") } }
+            error_set{} => { try! utf8::push_fmt{ &b, text = @fmt("an error set") } }
+            unknown{ text, reason } => {
+                let why = match reason {
+                    not_found => "a type nothing declares (one the build program generates, or a misspelt name)",
+                    no_std => "std's, which a build program run by hand doesn't see",
+                    names_namespace => "a namespace, not a type",
+                    names_value => "a fn or a const, not a type",
+                    generic_with_arguments => "a generic parameter, which takes no arguments",
+                    builtin_with_arguments => "the compiler's type, which takes no arguments",
+                    alias_cycle => "an alias that names itself",
+                    not_parsed => "a type that didn't parse",
+                    malformed => "no type: only a path's last name takes arguments",
+                }
+                try! utf8::push_fmt{ &b, text = @fmt("`{}`, {}", text, why) }
+            }
+        }
+    }
+}

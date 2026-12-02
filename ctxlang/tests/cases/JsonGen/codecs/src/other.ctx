@@ -1,0 +1,17 @@
+// A second namespace in a second file: proto's types name these through `use`.
+
+namespace other {
+    const LEVEL: u32 = 3
+
+    type Count = u16
+
+    #json_gen::codec
+    struct Pos { x: i32, y: i32 = -1 }
+
+    #json_gen::codec
+    enum Color: u8 { red, green, blue }
+}
+
+// At the top level: its fns are too.
+#json_gen::codec
+struct Top { pos: other::Pos, tree: ?proto::Tree }

@@ -610,6 +610,8 @@ namespace case {
             open_step{ &p, kind = Kind::write, line }
             p.step.name = ws[1]
             p.step.text = if ws.len == 3 and eq{ a = ws[2], b = "escaped" } { unescaped{ &p, &heap, s = block, line } } else { block }
+            // A file that names one outside the case, as a build.ctx that takes `{repo}/lib`.
+            note_outside{ &p, ws = [p.step.name, p.step.text] }
             if ws.len > 3 or (ws.len == 3 and not eq{ a = ws[2], b = "escaped" }) or value.len > 0 { problem{ &p, line, text = "`write PATH:` or `write PATH escaped:`, then the file's text as a block" } }
             close_step{ &p }
         } else if (eq{ a = head, b = "remove" } or eq{ a = head, b = "exists" } or eq{ a = head, b = "missing" }) and ws.len == 2 and not colon {
@@ -752,7 +754,8 @@ namespace case {
         }
     }
 
-    // Notes whether the words name a file outside the case: `{home}` or `{repo}`.
+    // Notes whether the words, or a written file's path and text, name a file outside the case:
+    // `{home}` or `{repo}`.
     fn note_outside { mut p: Parser, ws: [][]u8 } {
         for w in ws {
             if has{ s = w, part = "{home}" } or has{ s = w, part = "{repo}" } { p.outside = true }

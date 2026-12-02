@@ -1,0 +1,513 @@
+// json_gen: the program as the generator sees it. `read` finds the types marked
+// #json_gen::codec among an executable's declarations, works out how each field is read and
+// written (Shape), by its type resolved (build::Type), never by its text, and collects every way
+// they are wrong for the generator, so that the build reports them rather than generating code
+// that fails to compile.
+
+use std::{alloc, arena, ascii, fmt, list, utf8}
+
+namespace json_gen {
+    type Heap = arena::Arena
+
+    // How a value of a field's type is read and written. `ty` is the type as the generated code
+    // spells it in the marked type's namespace (build::name_type), for its locals.
+    struct Shape { kind: ShapeKind, ty: []u8, elem: ?*Shape, integer: []u8, read: []u8, write: []u8 }
+
+    //   boolean: bool; integer: `integer` is its type, i8 to u64 or usize; float: f32 or f64
+    //   bytes: []u8, a string; text: utf8::String, a string; raw: json::Raw, any value
+    //   marked: a type marked #json_gen::codec, read and written by its generated fns, `read`
+    //     and `write` as the generated code spells them
+    //   optional: ?T, the value or null; slice: []T, an array; array: [N]T, an array of N
+    enum ShapeKind: u8 { boolean, integer, float, bytes, text, raw, marked, optional, slice, array }
+
+    // A field of a marked struct or of a union's variant, and how it is read and written.
+    // `defaulted`: the struct gives it a default, so it may be missing. `omit_null`: an optional
+    // field that is null is left out when written, rather than written as null: one without a
+    // default, or whose default is `null`, which reads back the same.
+    struct Slot { field: build::Field, shape: *Shape, defaulted: bool, optional: bool, omit_null: bool }
+
+    // A union's variant: its payload's fields, if it has braces.
+    struct Alt { v: build::Variant, slots: []Slot }
+
+    // A marked type: d, at index `at` of the declarations, whose fns are read_SNAKE and
+    // write_SNAKE in its namespace.
+    struct Marked { d: build::Decl, at: usize, snake: []u8, slots: []Slot, alts: []Alt, fallback: bool }
+
+    struct Model {
+        heap: *mut Heap,
+        found: build::Declarations,
+        marked: list::List(Marked, Heap),
+        uses_list: bool,                        // a slice is read: the file names std's list
+        errors: list::List(Problem, Heap),      // what is wrong, for build::report_error
+    }
+
+    // An error in the declarations, at line and col of file, as build::declarations names them.
+    struct Problem { file: []u8, line: u32, col: u32, msg: []u8 }
+
+    // What the generated file names unqualified, from each marked type's namespace: std's
+    // through its `use`, and the codec's namespace.
+    const STD_NAMES: [3][]u8 = ["alloc", "json", "list"]
+
+    // The types json_gen reads and writes, for errors.
+    const MAPPED: []u8 = "it reads and writes bool, the integer types, f32, f64, []u8, utf8::String, json::Raw, ?T, []T, [N]T and the types marked #json_gen::codec, or an alias of one"
+
+    fn read { heap: *mut Heap, found: build::Declarations } -> Model {
+        let mut m = Model{
+            heap, found, uses_list = false,
+            marked = list::new(Marked){ realloc = arena::alloc, heap },
+            errors = list::new(Problem){ realloc = arena::alloc, heap },
+        }
+        // Syntax errors: the declarations around them may be missing or cut short.
+        for g in found.diags {
+            report{ &m, file = g.file, line = g.line, col = g.col, msg = @fmt("{}", g.message) }
+        }
+        let decls = found.decls[..found.own]
+        for d at i in decls {
+            find_marked{ &m, d, at = i }
+        }
+        if m.marked.len == 0 {
+            sort_problems{ &m }
+            return m
+        }
+        for i in 0..m.marked.len {
+            read_marked{ &m, i }
+        }
+        check_names{ &m }
+        check_captures{ &m }
+        sort_problems{ &m }
+        return m
+    }
+
+    // ---- what is marked
+
+    fn find_marked { mut m: Model, d: build::Decl, at: usize } {
+        let mark = find_attr{ attrs = d.attrs, name = "json_gen::codec" } ifnull { return }
+        if d.kind != build::Kind::structure and d.kind != build::Kind::tagged_union and d.kind != build::Kind::enumeration {
+            fail_at{ &m, d, line = mark.line, col = mark.col, msg = @fmt("#json_gen::codec marks a struct, a tagged union or an enum, and `{}` is {}", d.name, describe_kind{ kind = d.kind }) }
+            return
+        }
+        if d.generics.len > 0 {
+            fail{ &m, d, msg = @fmt("json_gen writes no codec for the generic `{}`: ctxlang can't pass a codec for each type parameter", d.name) }
+            return
+        }
+        if mark.fields.len > 0 {
+            fail_at{ &m, d, line = mark.line, col = mark.col, msg = @fmt("#json_gen::codec takes no fields") }
+            return
+        }
+        if d.name == "S" {
+            fail{ &m, d, msg = @fmt("the generated fns of `S` are generic over their allocator's state `S`, which would hide the type from them: rename it") }
+            return
+        }
+        let snake = make_snake{ heap = m.heap, name = d.name }
+        try! list::push{ list = &m.marked, item = Marked{ d, at, snake, slots = no_slots{}, alts = no_alts{}, fallback = false } }
+    }
+
+    // The marked type at `i` of m.marked: its fields' or its variants' shapes.
+    fn read_marked { mut m: Model, i: usize } {
+        let k = m.marked.items[i]
+        let d = k.d
+        match d.kind {
+            structure => {
+                let slots = read_slots{ &m, d, fields = d.fields, variant = "" }
+                m.marked.items[i].slots = slots
+            }
+            tagged_union => {
+                let alts = try! alloc::make(Alt, Heap){ realloc = arena::alloc, heap = m.heap, count = d.variants.len }
+                for v at n in d.variants {
+                    alts[n] = Alt{ v, slots = read_slots{ &m, d, fields = v.fields, variant = v.name } }
+                    if v.name == "unknown" and not v.payload { m.marked.items[i].fallback = true }
+                }
+                m.marked.items[i].alts = alts
+            }
+            else => {
+                for v in d.variants {
+                    if v.name == "unknown" { m.marked.items[i].fallback = true }
+                }
+            }
+        }
+    }
+
+    // The fields of d, a struct's or its variant `variant`'s.
+    fn read_slots { mut m: Model, d: build::Decl, fields: []build::Field, variant: []u8 } -> []Slot {
+        let slots = try! alloc::make(Slot, Heap){ realloc = arena::alloc, heap = m.heap, count = fields.len }
+        for f at i in fields {
+            let shape = find_shape{ &m, d, f, variant, ty = f.resolved_ty } ifnull { continue }
+            let optional = shape.kind == ShapeKind::optional
+            let defaulted = f.value.len > 0
+            slots[i] = Slot{ field = f, shape, defaulted, optional, omit_null = optional and (not defaulted or f.value == "null") }
+        }
+        return slots
+    }
+
+    // How a value of type ty, the type of field f of d (or of a part of it), is read and
+    // written; null, once said why, where json_gen can't.
+    fn find_shape { mut m: Model, d: build::Decl, f: build::Field, variant: []u8, ty: build::Type } -> ?*Shape {
+        let t = build::strip_aliases{ found = m.found, ty }
+        let mut shape = Shape{ kind = ShapeKind::boolean, ty = "", elem = null, integer = "", read = "", write = "" }
+        let mut why: []u8 = ""
+        match t {
+            builtin{ name } => {
+                if name == "bool" {
+                    shape.kind = ShapeKind::boolean
+                } else if is_integer{ name } {
+                    shape.kind = ShapeKind::integer
+                    shape.integer = name
+                } else if name == "f32" or name == "f64" {
+                    shape.kind = ShapeKind::float
+                    shape.integer = name
+                } else {
+                    why = MAPPED
+                }
+            }
+            named{ path, args, decl } => {
+                let target = m.found.decls[decl]
+                if args.len > 0 {
+                    why = "it writes no codec for a generic type: ctxlang can't pass a codec for each type parameter"
+                } else if path == "std::utf8::String" {
+                    shape.kind = ShapeKind::text
+                } else if path == "std::json::Raw" {
+                    shape.kind = ShapeKind::raw
+                } else if let k = find_marked_index{ m, at = decl } {
+                    shape.kind = ShapeKind::marked
+                    if not name_fns{ &m, d, f, variant, k, &shape } { return null }
+                } else if target.kind == build::Kind::capability_type {
+                    why = "a capability has no JSON form"
+                } else if target.kind == build::Kind::distinct_type {
+                    why = "it doesn't see through a distinct type, a type of its own: use a marked struct around its underlying type"
+                } else if target.kind == build::Kind::structure or target.kind == build::Kind::tagged_union or target.kind == build::Kind::enumeration {
+                    why = join3{ heap = m.heap, a = "it isn't marked: mark `", b = target.name, c = "` #json_gen::codec too" }
+                } else {
+                    why = MAPPED
+                }
+            }
+            optional{ elem } => {
+                shape.kind = ShapeKind::optional
+                shape.elem = find_shape{ &m, d, f, variant, ty = elem.* } ifnull { return null }
+            }
+            slice{ mutable, elem } => {
+                if mutable {
+                    why = "a read gives read-only slices (a string's points into the input): make it `[]T`"
+                } else if build::strip_aliases{ found = m.found, ty = elem.* } is builtin{ name } and name == "u8" {
+                    shape.kind = ShapeKind::bytes
+                } else {
+                    shape.kind = ShapeKind::slice
+                    shape.elem = find_shape{ &m, d, f, variant, ty = elem.* } ifnull { return null }
+                    m.uses_list = true
+                }
+            }
+            array{ len, elem } => {
+                if not is_integer_literal{ s = len } {
+                    why = join3{ heap = m.heap, a = "its length `", b = len, c = "` isn't an integer literal: the generated code copies a length as written, and a name in it may name something else there" }
+                } else {
+                    shape.kind = ShapeKind::array
+                    shape.elem = find_shape{ &m, d, f, variant, ty = elem.* } ifnull { return null }
+                }
+            }
+            pointer{} => { why = "a pointer has no JSON form, so hold the value" }
+            function{} => { why = "a function has no JSON form" }
+            generic{} => { why = "it writes no codec for a generic type: ctxlang can't pass a codec for each type parameter" }
+            else => { why = MAPPED }
+        }
+        if why.len > 0 {
+            if is_same_type_of{ m, f, ty } {
+                fail_field{ &m, d, f, variant, msg = @fmt("is {}, which json_gen can't read or write: {}", describe_type{ m, ty }, why) }
+            } else {
+                fail_field{ &m, d, f, variant, msg = @fmt("has {} in it, which json_gen can't read or write: {}", describe_type{ m, ty }, why) }
+            }
+            return null
+        }
+        shape.ty = build::name_type{ found = m.found, ty, from = d.path } ifnull {
+            fail_field{ &m, d, f, variant, msg = @fmt("is {}, which the generated file, in `{}`, can't name: without the file's `use`s, lookup from there finds another declaration first: rename one", describe_type{ m, ty }, d.path) }
+            return null
+        }
+        if has_word{ s = shape.ty, word = "S" } {
+            fail_field{ &m, d, f, variant, msg = @fmt("is {}, which the generated fns, generic over their allocator's state `S`, would name `{}`: that `S` is their parameter there: rename it", describe_type{ m, ty }, shape.ty) }
+            return null
+        }
+        return try! alloc::new(Shape, Heap){ realloc = arena::alloc, heap = m.heap, value = shape }
+    }
+
+    // Whether s, a type as the generated code spells it, has the name `word` in it, whole.
+    fn has_word { s: []u8, word: []u8 } -> bool {
+        let mut i: usize = 0
+        while i < s.len {
+            if not is_name_byte{ c = s[i] } {
+                i = i + 1
+                continue
+            }
+            let mut j = i
+            while j < s.len and is_name_byte{ c = s[j] } { j = j + 1 }
+            if s[i..j] == word { return true }
+            i = j
+        }
+        return false
+    }
+
+    fn is_name_byte { c: u8 } -> bool {
+        return ascii::is_alpha{ c } or ascii::is_digit{ c } or c == '_'
+    }
+
+    // The generated fns of the marked type m.marked[k], as code in d's namespace spells them:
+    // the type's spelling with read_ or write_ and its snake case name in place of its own name
+    // (`other::read_pos` for `other::Pos`). False, once said why, where a declaration in a
+    // namespace between d's and the type's takes a bare name first.
+    fn name_fns { mut m: Model, d: build::Decl, f: build::Field, variant: []u8, k: usize, mut shape: Shape } -> bool {
+        let target = m.marked.items[k]
+        let spelt = build::name_decl{ found = m.found, decl = target.at, from = d.path } ifnull {
+            fail_field{ &m, d, f, variant, msg = @fmt("is `{}`, which the generated file, in `{}`, can't name: without the file's `use`s, lookup from there finds another declaration first: rename one", path_of{ heap = m.heap, d = target.d }, d.path) }
+            return false
+        }
+        let prefix = spelt[..spelt.len - target.d.name.len]
+        shape.read = join3{ heap = m.heap, a = prefix, b = "read_", c = target.snake }
+        shape.write = join3{ heap = m.heap, a = prefix, b = "write_", c = target.snake }
+        if prefix.len > 0 or target.d.path == d.path { return true }
+        // A bare name from an outer namespace: no namespace from d's out to the target's may
+        // have a fn of that name first, generated or the program's.
+        let mut space = d.path
+        while space != target.d.path and space.len > 0 {
+            for fn_name in [shape.read, shape.write] {
+                if declares{ m, space, name = fn_name } {
+                    fail_field{ &m, d, f, variant, msg = @fmt("is `{}`, whose generated `{}` the generated file, in `{}`, can't name: `{}::{}` takes that name first: rename one", path_of{ heap = m.heap, d = target.d }, fn_name, d.path, space, fn_name) }
+                    return false
+                }
+            }
+            space = parent_of{ path = space }
+        }
+        return true
+    }
+
+    // Whether namespace `space` has a declaration `name`, of the program's or generated: a
+    // marked type's read_ or write_ fn.
+    fn declares { m: Model, space: []u8, name: []u8 } -> bool {
+        if build::find_decl{ found = m.found, path = join3{ heap = m.heap, a = space, b = "::", c = name } } != null { return true }
+        for k in list::items{ list = m.marked } {
+            if k.d.path != space { continue }
+            if join3{ heap = m.heap, a = "read_", b = k.snake, c = "" } == name or join3{ heap = m.heap, a = "write_", b = k.snake, c = "" } == name { return true }
+        }
+        return false
+    }
+
+    // Whether ty is field f's whole type, not a part of it.
+    fn is_same_type_of { m: Model, f: build::Field, ty: build::Type } -> bool {
+        return build::is_same_type{ found = m.found, a = f.resolved_ty, b = ty }
+    }
+
+    fn find_marked_index { m: Model, at: usize } -> ?usize {
+        for k at i in list::items{ list = m.marked } {
+            if k.at == at { return i }
+        }
+        return null
+    }
+
+    // ---- the marked types together
+
+    // The generated fns' names are their own in each namespace: neither another marked type's
+    // nor the program's.
+    fn check_names { mut m: Model } {
+        let all = list::items{ list = m.marked }
+        for k at i in all {
+            for j in 0..i {
+                if all[j].d.path == k.d.path and all[j].snake == k.snake {
+                    fail{ &m, d = k.d, msg = @fmt("`{}` and `{}` would both have the generated read_{} and write_{}: rename one", all[j].d.name, k.d.name, k.snake, k.snake) }
+                }
+            }
+        }
+        for d in m.found.decls[..m.found.own] {
+            for k in all {
+                if d.path != k.d.path { continue }
+                if d.name == join3{ heap = m.heap, a = "read_", b = k.snake, c = "" } or d.name == join3{ heap = m.heap, a = "write_", b = k.snake, c = "" } {
+                    fail{ &m, d, msg = @fmt("`{}` is declared by the generated json_codecs.ctx too, as `{}`'s codec: remove this one", d.name, k.d.name) }
+                }
+            }
+        }
+    }
+
+    // The generated file names std's alloc, json and list through a `use`, and json_gen's
+    // errors and reads by `json_gen::`: no namespace the file declares into, nor the top level,
+    // may have a name of the `use`'s, and none but the top level json_gen.
+    fn check_captures { mut m: Model } {
+        for k in list::items{ list = m.marked } {
+            let mut space = k.d.path
+            while true {
+                for name in STD_NAMES {
+                    if name == "list" and not m.uses_list { continue }
+                    if let at = find_name{ m, space, name } {
+                        fail{ &m, d = k.d, msg = @fmt("the generated json_codecs.ctx names std's `{}` with `use std::{{{}}}`, which `{}` takes from it: rename that", name, name, at) }
+                    }
+                }
+                if space.len > 0 {
+                    if let at = find_name{ m, space, name = "json_gen" } {
+                        fail{ &m, d = k.d, msg = @fmt("the generated json_codecs.ctx, in `{}`, names json_gen's errors and reads by `json_gen::`, which `{}` takes from it: rename that", k.d.path, at) }
+                    }
+                }
+                if space.len == 0 { break }
+                space = parent_of{ path = space }
+            }
+        }
+    }
+
+    // The full path of the declaration or namespace `name` in namespace `space` (the top level if
+    // empty), if the program has one.
+    fn find_name { m: Model, space: []u8, name: []u8 } -> ?[]u8 {
+        let path = if space.len == 0 { name } else { join3{ heap = m.heap, a = space, b = "::", c = name } }
+        if build::find_decl{ found = m.found, path } != null { return path }
+        for n in m.found.namespaces {
+            if n == path { return path }
+        }
+        return null
+    }
+
+    // ---- names and text
+
+    // The attribute `name` among attrs, as written: `json_gen::codec`.
+    fn find_attr { attrs: []build::Attr, name: []u8 } -> ?build::Attr {
+        for a in attrs {
+            if a.name == name { return a }
+        }
+        return null
+    }
+
+    fn is_integer { name: []u8 } -> bool {
+        for n in ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize"] {
+            if name == n { return true }
+        }
+        return false
+    }
+
+    // Whether an array's length, as written, is an integer literal: decimal digits, or 0x, 0o
+    // or 0b and its digits, with `_` between them.
+    fn is_integer_literal { s: []u8 } -> bool {
+        if s.len == 0 or not ascii::is_digit{ c = s[0] } { return false }
+        let mut start: usize = 0
+        if s.len > 2 and s[0] == '0' and (s[1] == 'x' or s[1] == 'o' or s[1] == 'b') { start = 2 }
+        for c in s[start..] {
+            let hex = start == 2 and s[1] == 'x' and (c is 'a'..='f' or c is 'A'..='F')
+            if not (ascii::is_digit{ c } or c == '_' or hex) { return false }
+        }
+        return true
+    }
+
+    // The namespace around `path`: `a` of `a::b`, empty of `a`.
+    fn parent_of { path: []u8 } -> []u8 {
+        let mut i = path.len
+        while i >= 2 {
+            if path[i - 1] == ':' and path[i - 2] == ':' { return path[..i - 2] }
+            i = i - 1
+        }
+        return ""
+    }
+
+    // A declaration's full path from the top level.
+    fn path_of { heap: *mut Heap, d: build::Decl } -> []u8 {
+        if d.path.len == 0 { return d.name }
+        return join3{ heap, a = d.path, b = "::", c = d.name }
+    }
+
+    // name in snake case: `ToolUse` is `tool_use`, `HTTPCode` `httpcode`.
+    fn make_snake { heap: *mut Heap, name: []u8 } -> []u8 {
+        let mut out = list::new(u8){ realloc = arena::alloc, heap }
+        for c at i in name {
+            if ascii::is_upper{ c } {
+                if i > 0 and (ascii::is_lower{ c = name[i - 1] } or ascii::is_digit{ c = name[i - 1] }) {
+                    try! list::push{ list = &out, item = '_' }
+                }
+                try! list::push{ list = &out, item = ascii::to_lower{ c } }
+            } else {
+                try! list::push{ list = &out, item = c }
+            }
+        }
+        return list::items{ list = out }
+    }
+
+    // a, b and c, in one piece. The generator's memory is an arena it never frees, and running
+    // out of it is fatal: a build program has nothing better to do.
+    fn join3 { heap: *mut Heap, a: []u8, b: []u8, c: []u8 } -> []u8 {
+        let mut out = utf8::builder{ realloc = arena::alloc, heap }
+        try! utf8::push_fmt{ b = &out, text = @fmt("{}{}{}", a, b, c) }
+        return utf8::view{ b = out }.bytes
+    }
+
+    fn no_slots {} -> []Slot {
+        let none: []Slot = []
+        return none
+    }
+
+    fn no_alts {} -> []Alt {
+        let none: []Alt = []
+        return none
+    }
+
+    // ---- errors
+
+    fn describe_kind { kind: build::Kind } -> []u8 {
+        return match kind {
+            structure => "a struct",
+            tagged_union => "a union",
+            extern_union => "an extern union",
+            enumeration => "an enum",
+            function => "a fn",
+            extern_function => "an extern fn",
+            constant => "a const",
+            alias => "an alias",
+            capability_type => "a capability",
+            error => "an error",
+            opaque_type => "an opaque type",
+            distinct_type => "a distinct type",
+        }
+    }
+
+    // An error about field f of d, or of its variant `variant`: `the field `x: T` of `Msg` ...`.
+    fn fail_field { mut m: Model, d: build::Decl, f: build::Field, variant: []u8, msg: fmt::Writer(alloc::Error) } {
+        let mut b = utf8::builder{ realloc = arena::alloc, heap = m.heap }
+        if variant.len > 0 {
+            try! utf8::push_fmt{ &b, text = @fmt("the field `{}: {}` of `{}::{}` ", f.name, f.ty, d.name, variant) }
+        } else {
+            try! utf8::push_fmt{ &b, text = @fmt("the field `{}: {}` of `{}` ", f.name, f.ty, d.name) }
+        }
+        try! utf8::push_fmt{ &b, text = msg }
+        report{ &m, file = d.file, line = f.line, col = f.col, msg = @fmt("{}", utf8::view{ b }.bytes) }
+    }
+
+    fn fail { mut m: Model, d: build::Decl, msg: fmt::Writer(alloc::Error) } {
+        report{ &m, file = d.file, line = d.line, col = d.col, msg }
+    }
+
+    // An error about an attribute of d, at its position.
+    fn fail_at { mut m: Model, d: build::Decl, line: u32, col: u32, msg: fmt::Writer(alloc::Error) } {
+        report{ &m, file = d.file, line, col, msg }
+    }
+
+    // The problems in the order of their files' paths, then of their places in a file.
+    fn sort_problems { mut m: Model } {
+        let ps = list::items{ list = m.errors }
+        for i in 1..ps.len {
+            let p = ps[i]
+            let mut k = i
+            while k > 0 and is_problem_before{ a = p, b = ps[k - 1] } {
+                ps[k] = ps[k - 1]
+                k = k - 1
+            }
+            ps[k] = p
+        }
+    }
+
+    fn is_problem_before { a: Problem, b: Problem } -> bool {
+        if a.file != b.file { return is_before_bytes{ a = a.file, b = b.file } }
+        if a.line != b.line { return a.line < b.line }
+        return a.col < b.col
+    }
+
+    fn is_before_bytes { a: []u8, b: []u8 } -> bool {
+        for c at i in a {
+            if i >= b.len { return false }
+            if c != b[i] { return c < b[i] }
+        }
+        return a.len < b.len
+    }
+
+    fn report { mut m: Model, file: []u8, line: u32, col: u32, msg: fmt::Writer(alloc::Error) } {
+        let mut b = utf8::builder{ realloc = arena::alloc, heap = m.heap }
+        try! utf8::push_fmt{ &b, text = msg }
+        try! list::push{ list = &m.errors, item = Problem{ file, line, col, msg = utf8::view{ b }.bytes } }
+    }
+}

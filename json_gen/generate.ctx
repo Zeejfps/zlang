@@ -1,0 +1,148 @@
+// json_gen: JSON readers and writers for a program's own types, written at build time. A build
+// program takes the generator, and the executable takes the codec, the attribute and the reads
+// the generated code calls (json_gen/codec); then each struct, tagged union and enum marked
+// `#json_gen::codec` gets a write_X and a read_X in json_codecs.ctx (build::gen_file), over
+// std's json writer and reader:
+//
+//   // build.ctx
+//   #build::sources{ dir = "../json_gen" }
+//   fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
+//       let exe = build::exe{ &b, name = "zultree", root = "src" }
+//       build::add_sources{ &b, exe, dir = "../json_gen/codec" }
+//       if not json_gen::generate{ &b, &fs, &mem, exe } { return 1 }   // after every add_sources
+//       return 0
+//   }
+//
+//   // src/proto.ctx
+//   namespace proto {
+//       #json_gen::codec
+//       struct Hello { name: []u8, version: u32 = 1, agent: ?Agent }
+//       #json_gen::codec
+//       enum Agent: u8 { claude, codex, unknown }
+//   }
+//
+//   // generated, in namespace proto:
+//   fn write_hello(S) { mut writer: json::Writer(S), value: Hello } -> !
+//   fn read_hello(S) { mut reader: json::Reader, mut heap: S, realloc: alloc::Fn(S) } -> !Hello
+//   fn write_agent(S) ...   fn read_agent(S) ...
+//
+//   let mut reader = json::Reader{ input = line, .. }
+//   let hello = try proto::read_hello{ &reader, &heap, realloc = arena::alloc }
+//   _ = try json::read_token{ &reader }              // `end`, or malformed at what follows
+//   try proto::write_hello{ &writer, value = hello }  // {"name":"zultree","version":1}
+//
+// json_gen's build program compiles json_gen/codec too, since `#build::sources` takes a
+// directory's subdirectories; nothing there runs in it, so that is harmless.
+//
+// write_X writes one value where the writer takes one, compactly, the fields in declaration
+// order; it fails with what the writer fails with (alloc::out_of_memory, and json::not_finite
+// for an f32 or f64 infinity or NaN). read_X reads one value at the reader's position, and
+// leaves the reader after it: a caller that reads a whole text then reads json::Token::end.
+// The fns are X's name in snake case after read_ and write_ (`ToolUse`: read_tool_use), in X's
+// namespace, generic over the allocator's state S.
+//
+// MEMORY: read_X allocates from heap only for a string with an escape, which it decodes there,
+// and for a []T's elements, which it gathers in a list there (whose growth an arena keeps until
+// it is reset: read into an arena, a message's or a line's). A string without an escape is a
+// slice of the reader's input, not a copy. So what read_X gives points into both the reader's
+// input and heap's memory, and lives no longer than either. ctxlang can't say so: `from` names
+// read-only fields, and both are `mut` (spec §14, Escape check, rule 4), so the compiler
+// doesn't check it, and the caller keeps the input and the memory alive as long as the value.
+//
+// Types, by what they resolve to (build::Type), however written (by a path, through a `use`,
+// through a `type` alias):
+//
+//   marked struct    an object, a key for each field, its name, in declaration order
+//   marked enum      its variant's name, a string
+//   marked union     {"type": "<variant>", ...its payload's fields}; {"type": "<variant>"}
+//                    for a variant without payload or with an empty one
+//   bool             true or false
+//   i8 ... u64,      a number without a fraction or an exponent, in the type's range
+//     usize
+//   f32, f64         a number, the nearest f32 or f64
+//   []u8             a string, its text (UTF-8, which the reader checks)
+//   utf8::String     a string, the same
+//   json::Raw        any value, kept as its text (json::read_raw, json::write_raw)
+//   ?T               T, or null
+//   []T              an array
+//   [N]T             an array of exactly N elements
+//
+// Reading:
+// - A field without a default and not optional is required. A field with a default may be
+//   missing, and keeps the default: read_X makes the result with a literal that ends in `..`
+//   and then sets each defaulted field that was given, so a default is never copied, as text,
+//   into the generated file. A `?T` field without a default that is missing is null.
+// - A key that is no field's is skipped, whatever its value. A field's key given twice is an
+//   error, duplicate_field: RFC 8259 leaves it to the reader, and a last-wins reader and a
+//   first-wins one would read one text two ways. (An unknown key given twice is skipped twice.)
+// - A union's "type" may come anywhere among its keys: read_X finds it first, reading a copy of
+//   the reader, then reads the variant's fields. A "type" that names no variant decodes to the
+//   variant `unknown` where the union has one without payload, which skips the object; else it
+//   is unknown_variant. An enum's string the same, with a variant `unknown`.
+//
+// Writing: a `?T` field that is null is left out, where it has no default or its default is
+// `null`; one with another default is written `null`, so that it reads back null and not as
+// the default. A `?T` inside an array is written `null`.
+//
+// Errors (json_gen/codec), each at a byte offset of the reader's input: missing_field{ at, name
+// } at the object's `}`; duplicate_field{ at, name } at the second key; wrong_kind{ at, expected
+// } at a value of another kind than the type wants (Kind: object, array, string, number,
+// integer, boolean; a number with a fraction or an exponent where an integer goes is integer);
+// unknown_variant{ at } at the string; wrong_length{ at, expected } at the element past N, or at
+// the `]` before N; out_of_range{ at } at a number the type can't hold (an integer past its
+// range, a float past f32's or f64's). std::json's own errors (malformed, too_deep,
+// alloc::out_of_memory, ...) pass through as they are.
+//
+// Refused, each an error at the type's or the field's place, which says what the type is
+// (build::report_error, so the build has errors and generates nothing):
+// - #json_gen::codec on anything but a struct, a tagged union or an enum, or with fields;
+// - a generic marked type, or a field of a generic type: ctxlang can't pass a codec for each
+//   type parameter;
+// - a pointer, a function, a capability, a `[]mut T` (a read gives read-only slices), an
+//   error, an opaque or an extern type, strlit, cstr and the literal types;
+// - a struct, union or enum that isn't marked, and a distinct type, which json_gen doesn't
+//   see through: it is a type of its own, whose values its program makes as it decides, so its
+//   JSON is the program's to say, with a marked struct around its underlying type;
+// - an array whose length isn't an integer literal: the generated code copies a length as
+//   written, and a name in it may name something else from the generated file;
+// - a type the generated file, in the marked type's namespace and without its file's `use`s,
+//   can't name (build::name_type), or whose generated fns a declaration between the two
+//   namespaces hides;
+// - two marked types of one namespace with one snake case name, a declaration of the
+//   program's with a generated fn's name, and a declaration that takes a name the generated
+//   file uses (`json`, `alloc`, `list`, `json_gen`, or `S`, the fns' generic parameter) from
+//   it.
+// A union's payload field named `type`, which would meet the union's own key, can't be
+// written: `type` is a keyword, never a name.
+
+use std::{Fs, Mem, arena, io, list, mem}
+use build::Build
+
+namespace json_gen {
+    // Writes exe's json_codecs.ctx from its declarations as they are, or reports each thing
+    // wrong with them for the generator, at its place, with build::report_error, which fails the
+    // build as ctxc's own errors do (spec §19, rule 18), and writes nothing. An executable with
+    // no marked type gets no file. False if it couldn't read the declarations, after saying why
+    // on standard error: the build program should then exit with 1.
+    fn generate { mut b: Build, mut fs: Fs, mut mem: Mem, exe: build::Exe } -> bool {
+        let pages = mem::reserve{ &mem, size = 1073741824 } ifnull {
+            io::eprint_fmt{ io = &b, text = @fmt("json_gen: out of memory\n") }
+            return false
+        }
+        let mut heap = arena::new{ buf = pages }
+        let found = build::declarations{ &b, &fs, &mem, exe } iferr err{ error } {
+            io::eprint_fmt{ io = &b, text = @fmt("json_gen: can't read the executable's declarations: {}\n", error) }
+            return false
+        }
+        let m = read{ heap = &heap, found }
+        if m.errors.len > 0 {
+            for e in list::items{ list = m.errors } {
+                build::report_error{ &b, file = e.file, line = e.line, col = e.col, message = e.msg }
+            }
+            return true
+        }
+        if m.marked.len == 0 { return true }
+        build::gen_file{ &b, exe, name = "json_codecs", text = write{ m } }
+        return true
+    }
+}

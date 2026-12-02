@@ -1,0 +1,66 @@
+// The marked types, which name other's through this file's `use`s: the generated file has none
+// of them, and spells each type from `proto` (`other::Pos`). `level`'s default is a const
+// through a `use`, which the generated read never copies.
+
+use std::{json, utf8}
+use other::{Color, Count, LEVEL, Pos}
+
+namespace proto {
+    type Name = utf8::String
+
+    // Every type json_gen maps.
+    #json_gen::codec
+    struct All {
+        flag: bool,
+        i_8: i8,
+        i_16: i16,
+        i_32: i32,
+        i_64: i64,
+        u_8: u8,
+        u_16: u16,
+        u_32: u32,
+        u_64: u64,
+        size: usize,
+        f_32: f32,
+        f_64: f64,
+        bytes: []u8,
+        text: Name,
+        raw: json::Raw,
+        count: Count,
+        pos: Pos,
+        color: Color,
+        shape: Shape,
+        maybe: ?i32,
+        maybe_text: ?[]u8,
+        list: []i32,
+        grid: [][]u8,
+        three: [3]u8,
+        pairs: [2][]i32,
+        holes: []?Color,
+        path: []Pos,
+        level: u32 = LEVEL,
+        nick: ?[]u8 = null,
+        limit: ?u32 = 10,
+    }
+
+    #json_gen::codec
+    union Shape { circle{ r: f64 }, rect{ w: u32, h: u32, at: ?Pos }, dot, blank{} }
+
+    // Unknown "type"s decode to `unknown`.
+    #json_gen::codec
+    union Event { start{ id: u64 }, stop, unknown }
+
+    // Unknown names decode to `unknown`.
+    #json_gen::codec
+    enum Agent: u8 { claude, codex, unknown }
+
+    // Its read_tree and write_tree call themselves.
+    #json_gen::codec
+    struct Tree { name: []u8, children: []Tree = [] }
+
+    #json_gen::codec
+    struct Triple { v: [3]u8 }
+
+    #json_gen::codec
+    struct Measure { f: f32 = 0.0, n: i64 = 0 }
+}

@@ -1,0 +1,62 @@
+// Names the generated file can't have, or can't spell.
+
+namespace names {
+    #json_gen::codec
+    struct ToolUse { a: i32 }
+
+    #json_gen::codec
+    struct Tool_use { a: i32 }  //~ error at 5: `ToolUse` and `Tool_use` would both have the generated read_tool_use and write_tool_use: rename one
+
+    #json_gen::codec
+    struct Hello { a: i32 }
+
+    fn read_hello {} {}  //~ error at 5: `read_hello` is declared by the generated json_codecs.ctx too, as `Hello`'s codec: remove this one
+
+    #json_gen::codec
+    struct S { a: i32 }  //~ error at 5: the generated fns of `S` are generic over their allocator's state `S`, which would hide the type from them: rename it
+}
+
+namespace generic {
+    type S = u8
+
+    #json_gen::codec
+    struct Count { n: S }  //~ error at 20: the field `n: S` of `Count` is the alias `generic::S` of u8, which the generated fns, generic over their allocator's state `S`, would name `S`: that `S` is their parameter there: rename it
+}
+
+namespace outer {
+    #json_gen::codec
+    struct Pos { x: i32 }
+
+    namespace inner {
+        fn read_pos {} {}
+
+        #json_gen::codec
+        struct Line { from: Pos }  //~ error at 23: the field `from: Pos` of `Line` is `outer::Pos`, whose generated `read_pos` the generated file, in `outer::inner`, can't name: `outer::inner::read_pos` takes that name first: rename one
+    }
+}
+
+namespace captures {
+    namespace json { struct X {} }
+
+    #json_gen::codec
+    struct A { a: i32 }  //~ error at 5: the generated json_codecs.ctx names std's `json` with `use std::{json}`, which `captures::json` takes from it: rename that
+}
+
+namespace captures2 {
+    namespace json_gen { struct X {} }
+
+    #json_gen::codec
+    struct B { a: i32 }  //~ error at 5: the generated json_codecs.ctx, in `captures2`, names json_gen's errors and reads by `json_gen::`, which `captures2::json_gen` takes from it: rename that
+}
+
+#json_gen::codec
+struct Point { x: i32 }
+
+type TopPoint = Point
+
+namespace game {
+    struct Point { y: i32 }
+
+    #json_gen::codec
+    struct Uses { at: TopPoint }  //~ error at 19: the field `at: TopPoint` of `Uses` is `Point`, which the generated file, in `game`, can't name: without the file's `use`s, lookup from there finds another declaration first: rename one
+}

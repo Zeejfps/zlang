@@ -88,7 +88,8 @@ zultree/
 md/            reads markdown into a tree (no UI)
 syntax/        colours code: small lexers for common languages
 json_gen/      writes JSON readers and writers for marked types at build time
-  marks/       the #json_gen::codec attribute, which programs add to their sources
+  codec/       the #json_gen::codec attribute and what the generated code calls, which programs
+               add to their sources
 ```
 
 Added to ctxlang std: a JSON reader and writer, SHA-1, base64, WebSocket (client and server),
@@ -378,14 +379,18 @@ Every agent has a mode, and the mode can change between turns:
 - A "raw JSON" type keeps a checked piece of JSON as text, for tool inputs and unknown events.
 - std has no JSON tree type.
 - `json_gen` runs at build time. It reads structs, unions and enums marked `#json_gen::codec` and
-  writes a reader and a writer for each. All protocol messages in `proto/` are made this way.
-  - The attribute is declared in `json_gen/marks/`, which a program adds to its sources. The
-    generator itself is only compiled into build programs (`#build::sources`).
+  writes `read_X` and `write_X` for each, in the executable's `json_codecs.ctx`. All protocol
+  messages in `proto/` are made this way.
+  - The attribute, the read errors and what the generated code calls are in `json_gen/codec/`,
+    which a program adds to its sources. The generator itself is only compiled into build
+    programs (`#build::sources`).
   - A field's name is its JSON name.
-  - Unknown fields are skipped.
+  - Unknown fields are skipped. A field given twice is an error.
   - Reading takes an allocator, for decoded strings and arrays.
-  - A field with a default may be missing; a field without one is required.
-  - A union is written as `{"type": "<variant>", ...}`.
+  - A field with a default may be missing; a `?T` field without one reads as null; any other
+    field is required.
+  - A union is written as `{"type": "<variant>", ...}`. An unknown variant reads as the variant
+    `unknown`, if the union has one; otherwise it is an error. Enums the same.
 - The code that reads Claude's and Codex's output uses the reader directly.
 
 ---

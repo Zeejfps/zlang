@@ -1,0 +1,37 @@
+// Types json_gen can't read or write, and what it can't mark.
+
+use std::{Io, arena, list}
+
+namespace refused {
+    #json_gen::codec  //~ error at 5: #json_gen::codec marks a struct, a tagged union or an enum, and `not_a_type` is a fn
+    fn not_a_type {} {}
+
+    #json_gen::codec{ rename = "x" }  //~ error at 5: #json_gen::codec takes no fields
+    struct WithFields { a: i32 }
+
+    #json_gen::codec
+    struct Box(T) { item: T }  //~ error at 5: json_gen writes no codec for the generic `Box`: ctxlang can't pass a codec for each type parameter
+
+    struct Plain { a: i32 }
+    type Meters = distinct f64
+    const N: usize = 4
+
+    #json_gen::codec
+    struct Fields {
+        p: *i32,  //~ error at 9: the field `p: *i32` of `Fields` is a pointer to i32, which json_gen can't read or write: a pointer has no JSON form, so hold the value
+        f: fn{ x: i32 } -> i32,  //~ error at 9: the field `f: fn{ x: i32 } -> i32` of `Fields` is a function type, which json_gen can't read or write: a function has no JSON form
+        io: Io,  //~ error at 9: the field `io: Io` of `Fields` is a capability `std::Io`, which json_gen can't read or write: a capability has no JSON form
+        l: list::List(u8, arena::Arena),  //~ error at 9: the field `l: list::List(u8, arena::Arena)` of `Fields` is a struct `std::list::List(u8, std::arena::Arena)`, which json_gen can't read or write: it writes no codec for a generic type: ctxlang can't pass a codec for each type parameter
+        plain: Plain,  //~ error at 9: the field `plain: Plain` of `Fields` is a struct `refused::Plain`, which json_gen can't read or write: it isn't marked: mark `Plain` #json_gen::codec too
+        m: Meters,  //~ error at 9: the field `m: Meters` of `Fields` is the distinct type `refused::Meters` of f64, which json_gen can't read or write: it doesn't see through a distinct type, a type of its own: use a marked struct around its underlying type
+        b: []mut u8,  //~ error at 9: the field `b: []mut u8` of `Fields` is a mut slice of u8, which json_gen can't read or write: a read gives read-only slices (a string's points into the input): make it `[]T`
+        a: [N]u8,  //~ error at 9: the field `a: [N]u8` of `Fields` is an array of N of u8, which json_gen can't read or write: its length `N` isn't an integer literal: the generated code copies a length as written, and a name in it may name something else there
+        s: strlit,  //~ error at 9: the field `s: strlit` of `Fields` is strlit, which json_gen can't read or write: it reads and writes bool, the integer types, f32, f64, []u8, utf8::String, json::Raw, ?T, []T, [N]T and the types marked #json_gen::codec, or an alias of one
+        u: Missing,  //~ error at 9: the field `u: Missing` of `Fields` is `Missing`, a type nothing declares (one the build program generates, or a misspelt name), which json_gen can't read or write: it reads and writes bool, the integer types, f32, f64, []u8, utf8::String, json::Raw, ?T, []T, [N]T and the types marked #json_gen::codec, or an alias of one
+        o: ?[]*u8,  //~ error at 9: the field `o: ?[]*u8` of `Fields` has a pointer to u8 in it, which json_gen can't read or write: a pointer has no JSON form, so hold the value
+        ok: [0x10]u8,               // a length that is a literal, in any base, is fine
+    }
+
+    #json_gen::codec
+    union Payloads { one{ p: *u8 }, two }  //~ error at 27: the field `p: *u8` of `Payloads::one` is a pointer to u8, which json_gen can't read or write: a pointer has no JSON form, so hold the value
+}

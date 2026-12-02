@@ -1,0 +1,71 @@
+// Reads lines `KIND JSON` from standard input: each JSON is read as KIND's type with the
+// generated read_X, written with write_X, and the text written is read and written again. It
+// prints the first text written and whether the second is the same, or the read's error.
+
+use std::{Io, Mem, alloc, arena, io, json, mem}
+use proto::{Agent, All, Event, Measure, Shape, Tree, Triple}
+use other::{Color, Pos}
+
+type Read(T) = fn{ mut reader: json::Reader, mut heap: arena::Arena, realloc: alloc::Fn(arena::Arena) } -> !T
+type Write(T) = fn{ mut writer: json::Writer(arena::Arena), value: T } -> !
+
+fn main { mut io: Io, mut mem: Mem } -> ! {
+    let pages = mem::pages{ &mem, size = 1 << 22 } ifnull { return alloc::out_of_memory }
+    let mut heap = arena::new{ buf = pages }
+    let mut buf: [4096]u8
+    while true {
+        let line = io::read_line{ &io, into = buf[..] } ifnull { break }
+        let mark = arena::mark{ heap }
+        show{ &io, &heap, line = line.bytes }
+        arena::restore{ &heap, to = mark }
+    }
+}
+
+fn show { mut io: Io, mut heap: arena::Arena, line: []u8 } {
+    let mut space: usize = 0
+    while space < line.len and line[space] != ' ' { space = space + 1 }
+    let kind = line[..space]
+    let text = line[@min(space + 1, line.len)..]
+    let twice = if kind == "all" {
+        round(All){ &heap, text, read = proto::read_all, write = proto::write_all }
+    } else if kind == "shape" {
+        round(Shape){ &heap, text, read = proto::read_shape, write = proto::write_shape }
+    } else if kind == "event" {
+        round(Event){ &heap, text, read = proto::read_event, write = proto::write_event }
+    } else if kind == "agent" {
+        round(Agent){ &heap, text, read = proto::read_agent, write = proto::write_agent }
+    } else if kind == "triple" {
+        round(Triple){ &heap, text, read = proto::read_triple, write = proto::write_triple }
+    } else if kind == "measure" {
+        round(Measure){ &heap, text, read = proto::read_measure, write = proto::write_measure }
+    } else if kind == "tree" {
+        round(Tree){ &heap, text, read = proto::read_tree, write = proto::write_tree }
+    } else if kind == "top" {
+        round(Top){ &heap, text, read = read_top, write = write_top }
+    } else if kind == "pos" {
+        round(Pos){ &heap, text, read = other::read_pos, write = other::write_pos }
+    } else {
+        round(Color){ &heap, text, read = other::read_color, write = other::write_color }
+    }
+    match twice {
+        ok{ value } => { io::print_fmt{ &io, text = @fmt("{}: {}{}\n", kind, value.first, if value.same { "" } else { "  (written again, it differs)" }) } }
+        err{ error } => { io::print_fmt{ &io, text = @fmt("{}: error {}\n", kind, error) } }
+    }
+}
+
+struct Twice { first: []u8, same: bool }
+
+// text read and written, and that written read and written again.
+fn round(T) { mut heap: arena::Arena, text: []u8, read: Read(T), write: Write(T) } -> !Twice {
+    let mut reader = json::Reader{ input = text, .. }
+    let value = try read{ &reader, &heap, realloc = arena::alloc }
+    _ = try json::read_token{ &reader }             // `end`, or malformed at what follows the value
+    let mut writer = json::new_writer{ realloc = arena::alloc, &heap }
+    try write{ &writer, value }
+    let first = json::view{ writer }
+    let mut again = json::Reader{ input = first, .. }
+    let second = try read{ reader = &again, &heap, realloc = arena::alloc }
+    let mut rewriter = json::new_writer{ realloc = arena::alloc, &heap }
+    try write{ writer = &rewriter, value = second }
+    return Twice{ first, same = json::view{ writer = rewriter } == first }
+}

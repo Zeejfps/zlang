@@ -62,7 +62,8 @@ printed, as `FILE:1: skip: NAME: WHY`, and counted.
 A case that passed isn't run again until something it depends on changes: ctxc's source, std,
 the runtime, the C compiler, the runner, or the case's own files, all by hash. The summary says
 how many passes came from the cache, and `--fresh` runs every selected case. A case that names
-files outside itself (`{home}`, `{repo}`) is never cached.
+files outside itself (`{home}`, `{repo}`), in a step's words or in a file it writes, is never
+cached.
 
 ## What the runner does with a program
 

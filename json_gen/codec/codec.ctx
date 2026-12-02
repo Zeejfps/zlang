@@ -1,0 +1,191 @@
+// json_gen's codec: what a program whose types json_gen reads and writes adds to its sources,
+// beside the generator in its build program (json_gen/generate.ctx says how): the attribute
+// `#json_gen::codec`, the errors a generated read_X fails with, and the small reads the
+// generated code calls, over std's json reader. A build program that takes json_gen with
+// `#build::sources` compiles this directory too, as it takes subdirectories: that is harmless,
+// since nothing here runs there.
+//
+// Every offset `at` is a byte offset in the reader's input, as json's errors give one: the
+// first byte that can't be there.
+
+use std::{alloc, json, math, utf8}
+
+namespace json_gen {
+    // On a struct, a tagged union or an enum: the generated file has its read_X and write_X.
+    struct codec {}
+
+    // What a wrong_kind error wanted: a value of this kind, at a place where another came.
+    // `integer` is a number without a fraction or an exponent, for an integer type.
+    enum Kind: u8 { object, array, string, number, integer, boolean }
+
+    error missing_field{ at: usize, name: []u8 }     // an object without a field it needs: at its `}`
+    error duplicate_field{ at: usize, name: []u8 }   // a field given twice: at its second key
+    error wrong_kind{ at: usize, expected: Kind }    // a value of another kind than the type's: at the value
+    error unknown_variant{ at: usize }               // a union's "type", or an enum's string, that names no variant: at that string
+    error wrong_length{ at: usize, expected: usize } // an array of another length than [N]T's: at the element past N, or at the `]` before N
+    error out_of_range{ at: usize }                  // a number the field's type can't hold: at the number
+
+    // A union's "type", its text as a string token's (escapes as written) and its offset.
+    struct Tag { text: []u8, at: usize }
+
+    // ---- objects
+
+    // The `{` of an object.
+    fn begin_object { mut reader: json::Reader } -> ! {
+        let t = try json::read_token{ &reader }
+        if not (t is begin_object) { return wrong_kind{ at = reader.at, expected = Kind::object } }
+    }
+
+    // The next key's text, escapes as written (match it with json::match_string), with
+    // `reader.at` its offset; null after the object's `}`, which it reads, `reader.at` then its
+    // offset.
+    fn read_key { mut reader: json::Reader } -> !?[]u8 {
+        let t = try json::read_token{ &reader }
+        if t is key{ text } { return text }
+        return null                         // end_object: after a value in an object, nothing else reads
+    }
+
+    // The "type" of the union object at the reader, read on a copy, so the reader stays where it
+    // is: the object's keys may come in any order. Fails with wrong_kind where the value isn't an
+    // object or its "type" isn't a string, missing_field{ at, name = "type" } at the `}` where it
+    // has none, and duplicate_field where it has two.
+    fn read_type { reader: json::Reader } -> !Tag {
+        let mut ahead = reader
+        try begin_object{ reader = &ahead }
+        let mut found: ?Tag = null
+        while true {
+            let key = try read_key{ reader = &ahead } ifnull { break }
+            if not json::match_string{ text = key, s = "type" } {
+                try json::skip_value{ reader = &ahead }
+                continue
+            }
+            if found != null { return duplicate_field{ at = ahead.at, name = "type" } }
+            let t = try json::read_token{ reader = &ahead }
+            let string{ text } = t else { return wrong_kind{ at = ahead.at, expected = Kind::string } }
+            found = Tag{ text, at = ahead.at }
+        }
+        return found ifnull { missing_field{ at = ahead.at, name = "type" } }
+    }
+
+    // ---- arrays
+
+    // The `[` of an array.
+    fn begin_array { mut reader: json::Reader } -> ! {
+        let t = try json::read_token{ &reader }
+        if not (t is begin_array) { return wrong_kind{ at = reader.at, expected = Kind::array } }
+    }
+
+    // Whether the array has another element, which the reader is then before; false after its
+    // `]`, which it reads.
+    fn has_item { mut reader: json::Reader } -> !bool {
+        return try next_item{ &reader } != null
+    }
+
+    // The offset of the array's next element, which the reader is then before; null after its
+    // `]`, which it reads, `reader.at` then its offset.
+    fn next_item { mut reader: json::Reader } -> !?usize {
+        let mut ahead = reader
+        let t = try json::read_token{ reader = &ahead }
+        if t is end_array {
+            reader = ahead
+            return null
+        }
+        return ahead.at
+    }
+
+    // ---- values
+
+    // Whether the next value is `null`, which it then reads; otherwise the reader stays.
+    fn read_null { mut reader: json::Reader } -> !bool {
+        let mut ahead = reader
+        let t = try json::read_token{ reader = &ahead }
+        if not (t is null_) { return false }
+        reader = ahead
+        return true
+    }
+
+    fn read_bool { mut reader: json::Reader } -> !bool {
+        let t = try json::read_token{ &reader }
+        let boolean{ value } = t else { return wrong_kind{ at = reader.at, expected = Kind::boolean } }
+        return value
+    }
+
+    fn read_i8 { mut reader: json::Reader } -> !i8 { return @as(i8, try read_signed{ &reader, min = -128, max = 127 }) }
+    fn read_i16 { mut reader: json::Reader } -> !i16 { return @as(i16, try read_signed{ &reader, min = -32768, max = 32767 }) }
+    fn read_i32 { mut reader: json::Reader } -> !i32 { return @as(i32, try read_signed{ &reader, min = -2147483648, max = 2147483647 }) }
+    fn read_i64 { mut reader: json::Reader } -> !i64 { return try read_signed{ &reader, min = -9223372036854775808, max = 9223372036854775807 } }
+    fn read_u8 { mut reader: json::Reader } -> !u8 { return @as(u8, try read_unsigned{ &reader, max = 255 }) }
+    fn read_u16 { mut reader: json::Reader } -> !u16 { return @as(u16, try read_unsigned{ &reader, max = 65535 }) }
+    fn read_u32 { mut reader: json::Reader } -> !u32 { return @as(u32, try read_unsigned{ &reader, max = 4294967295 }) }
+    fn read_u64 { mut reader: json::Reader } -> !u64 { return try read_unsigned{ &reader, max = 18446744073709551615 } }
+    fn read_usize { mut reader: json::Reader } -> !usize { return @as(usize, try read_unsigned{ &reader, max = 18446744073709551615 }) }
+
+    // A number as the nearest f64; one past f64's range is out_of_range.
+    fn read_f64 { mut reader: json::Reader } -> !f64 {
+        let text = try read_number{ &reader }
+        return json::decode_f64{ text } iferr err{ error } {
+            if error is json::out_of_range { return out_of_range{ at = reader.at } }
+            return error
+        }
+    }
+
+    // A number as the nearest f32; one past f32's range is out_of_range.
+    fn read_f32 { mut reader: json::Reader } -> !f32 {
+        let v = @as(f32, try read_f64{ &reader })
+        if v == math::INF_F32 or v == -math::INF_F32 { return out_of_range{ at = reader.at } }
+        return v
+    }
+
+    // A string's text. Without an escape it is the string in the reader's input; with one, it
+    // is decoded into memory from heap (as many bytes as the escaped text, at most).
+    fn read_bytes(S) { mut reader: json::Reader, mut heap: S, realloc: alloc::Fn(S) } -> ![]u8 {
+        let t = try json::read_token{ &reader }
+        let string{ text, escaped } = t else { return wrong_kind{ at = reader.at, expected = Kind::string } }
+        if not escaped { return text }
+        let into = try alloc::make(u8, S){ realloc, &heap, count = text.len }
+        return try json::decode_string{ text, into }.bytes
+    }
+
+    // read_bytes, as the UTF-8 text the reader has checked it is.
+    fn read_string(S) { mut reader: json::Reader, mut heap: S, realloc: alloc::Fn(S) } -> !utf8::String {
+        return utf8::String{ bytes = try read_bytes{ &reader, &heap, realloc } }
+    }
+
+    // An enum's string, its text escapes as written (match it with json::match_string), with
+    // `reader.at` its offset.
+    fn read_name { mut reader: json::Reader } -> ![]u8 {
+        let t = try json::read_token{ &reader }
+        let string{ text } = t else { return wrong_kind{ at = reader.at, expected = Kind::string } }
+        return text
+    }
+
+    // ---- internals
+
+    fn read_number { mut reader: json::Reader } -> ![]u8 {
+        let t = try json::read_token{ &reader }
+        let number{ text } = t else { return wrong_kind{ at = reader.at, expected = Kind::number } }
+        return text
+    }
+
+    fn read_signed { mut reader: json::Reader, min: i64, max: i64 } -> !i64 {
+        let text = try read_number{ &reader }
+        let n = json::decode_i64{ text } iferr err{ error } {
+            if error is json::out_of_range { return out_of_range{ at = reader.at } }
+            if error is json::not_integer { return wrong_kind{ at = reader.at, expected = Kind::integer } }
+            return error
+        }
+        if n < min or n > max { return out_of_range{ at = reader.at } }
+        return n
+    }
+
+    fn read_unsigned { mut reader: json::Reader, max: u64 } -> !u64 {
+        let text = try read_number{ &reader }
+        let n = json::decode_u64{ text } iferr err{ error } {
+            if error is json::out_of_range { return out_of_range{ at = reader.at } }
+            if error is json::not_integer { return wrong_kind{ at = reader.at, expected = Kind::integer } }
+            return error
+        }
+        if n > max { return out_of_range{ at = reader.at } }
+        return n
+    }
+}

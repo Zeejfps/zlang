@@ -317,3 +317,40 @@ as the write-ups gave them.
     so a generator can pair one call's index with other data; and `let mut e: build::Exe` makes
     a zero opaque `Exe` that no `exe` call gave. Private fields, or a struct whose literal only
     its module may write, would say it. *Hit by 1:* ctxc/build as a module.
+
+68. **A result that points into a `mut` field's data can't say so, so nothing checks it: a
+    dangling slice compiles.** json_gen's `read_x { mut reader: json::Reader, ... } -> !X` gives
+    strings that are slices of `reader.input`, but `-> !X from reader` is refused (`from` names
+    read-only fields), and with no contract the escape check takes the result to point at
+    nothing of the caller's:
+    `fn leak {} -> !P { let mut buf: [8]u8 = ...; let mut reader = json::Reader{ input = buf[..2], .. }; return try read_p{ &reader } }`
+    compiles and returns slices of a dead local. std's `json::read_raw` has the same hole. A
+    contract that can name what a `mut` field's value holds (its slices and pointers, not the
+    place the field is), checked at calls as `from` is, would close it. *Safety, not
+    convenience.* *Hit by 2:* json_gen, std's json.
+
+69. **A generated generic fn's parameter can capture a program's type.** json_gen's
+    `fn read_x(S) { ... }` makes a user type named `S` mean the parameter inside, so the
+    generator refuses a type named `S`; no spelling of a generic parameter is safe from
+    capture. A parameter spelling no declaration can take would say it. *Hit by 1:* json_gen.
+
+70. **A generator can't ask whether a name is taken in a namespace.** json_gen's file writes
+    `use std::{alloc, json, list}` and names `json_gen::`, which a program declaration in a
+    namespace the file declares into would capture; it checks by hand with `find_decl` and
+    `Declarations.namespaces`. A `build` query for "what does NAME mean from namespace N" would
+    say it. *Hit by 1:* json_gen.
+
+71. **Attributes are matched as written.** After `use json_gen::codec`, `#codec` names the same
+    struct, but generators compare `Attr.name` to `"json_gen::codec"`, so it isn't seen (data_gen
+    the same). Attributes resolved as types are (`Attr` with its declaration's full path) would
+    say it. *Hit by 2:* json_gen, data_gen.
+
+72. **An error payload holding a slice makes every error set count as holding a pointer.**
+    json_gen's `missing_field{ at, name: []u8 }` puts a `[]u8` into the read errors, so the
+    escape check treats each `!T` that can carry them as able to point somewhere, a cost for
+    every program using json_gen. *Hit by 1:* json_gen.
+
+73. **std's json reader can't give the next token's offset without a copy of the reader.**
+    json_gen's `next_item`, `read_null` and `read_type` copy the whole `Reader` to peek. A
+    `json::peek_offset{ reader }` (or the offset on `peek_token`'s result) would say it.
+    *Hit by 1:* json_gen.
