@@ -354,3 +354,15 @@ as the write-ups gave them.
     json_gen's `next_item`, `read_null` and `read_type` copy the whole `Reader` to peek. A
     `json::peek_offset{ reader }` (or the offset on `peek_token`'s result) would say it.
     *Hit by 1:* json_gen.
+
+74. **The escape check misses three ways a local's address gets out** (found while making the
+    mut-field rule precise on the `escape-mut` branch; each is there on main too). *Safety, not
+    convenience.*
+    - A store into a local's pointees is recorded as the local itself holding it, one level too
+      shallow: `push{ &l, item = &x }; return l.items[0]` returns `&x` unchecked.
+    - A summary takes `&local` as what the local holds:
+      `fn f { x: *u32 } -> *u32 { let mut l = x; let p = &l; return p.* }` isn't caught.
+    - A value stored into memory reached through a pointer read from a static isn't checked.
+    Paths with dereference steps in the checker (following a deref to the locals it points at,
+    then into their parts), the step after the branch's struct parts, would close the first two.
+    *Hit by 1:* the escape check's own work.
