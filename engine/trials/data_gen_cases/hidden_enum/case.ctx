@@ -1,0 +1,19 @@
+// Bad: a field of the top level's enum `Mood`, named through a `use`, in a namespace with a
+// `Mood` of its own: the generated file, in `case` without the `use`, has no name for it (there
+// is no path from the top level), so the generator refuses it rather than write `Mood`, which
+// there is case::Mood.
+// expect: can't name `mood`'s type, an enum `Mood`: without the file's `use`s
+use Mood as TopMood
+
+enum Mood: u8 { calm, angry }
+
+namespace case {
+    const SCHEMA: i64 = 1
+
+    struct Mood { n: i32 }
+
+    #data::component{ kind = "feeling" }
+    struct Feeling { mood: TopMood }
+}
+
+fn main {} {}

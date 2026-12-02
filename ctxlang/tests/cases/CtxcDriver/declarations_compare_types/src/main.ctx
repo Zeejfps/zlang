@@ -1,0 +1,50 @@
+// Types for build::is_same_type to compare and build::strip_all_aliases to strip.
+use std::list
+
+type Id = u32
+type Ref = Id
+type Handle = distinct u32
+type Held = Handle
+type Slot(T) = ?[]mut T
+type Words = []Id
+const N: usize = 4
+
+struct Pair(A, B) { a: A, b: B }
+
+namespace game {
+    struct Probe {
+        u: u32,
+        id: Id,
+        r: Ref,
+        h: Handle,
+        held: Held,
+        s1: ?[]mut Id,
+        s2: Slot(Ref),
+        s3: Slot(i32),
+        p1: Pair(Id, []Ref),
+        p2: Pair(Ref, Words),
+        p3: Pair(Handle, Words),
+        a4: [4]u8,
+        a4x: [0x4]u8,
+        a4b: [0b100]u8,
+        a40: [4_0]u8,
+        a40d: [40]u8,
+        an: [N]u8,
+        an2: [N]u8,
+        a2n: [2 * 2]u8,
+        f1: fn{ x: Id } -> Ref,
+        f2: fn{ x: u32 } -> u32,
+        f3: fn{ y: u32 } -> u32,
+        f4: &fn{ x: u32 } -> u32,
+        f5: fn{ x: []u8 } -> []u8 from x,
+        f6: fn{ x: []u8 } -> []u8,
+        r1: !Ref,
+        r2: !u32,
+        g1: Generated,
+        g2: Generated,
+        l1: list::List(Id, u8),
+        l2: std::list::List(u32, u8),
+    }
+}
+
+fn main {} {}

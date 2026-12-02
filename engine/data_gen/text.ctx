@@ -33,33 +33,20 @@ namespace data_gen {
         return true
     }
 
-    // name in snake case: `ToastKind` is `toast_kind`.
+    // name in snake case, each `::` as `_`: `ToastKind` is `toast_kind`, `world::Dir` is
+    // `world_dir`.
     fn make_snake { heap: *mut Heap, name: []u8 } -> []u8 {
         let mut out = list::new(u8){ realloc = arena::alloc, heap }
         for c at i in name {
-            if ascii::is_upper{ c } {
+            if c == ':' {
+                if i > 0 and name[i - 1] == ':' { try! list::push{ list = &out, item = '_' } }
+            } else if ascii::is_upper{ c } {
                 if i > 0 and (ascii::is_lower{ c = name[i - 1] } or ascii::is_digit{ c = name[i - 1] }) {
                     try! list::push{ list = &out, item = '_' }
                 }
                 try! list::push{ list = &out, item = ascii::to_lower{ c } }
             } else {
                 try! list::push{ list = &out, item = c }
-            }
-        }
-        return list::items{ list = out }
-    }
-
-    // s with each `::` as `_`: `world::Dir` is `world_Dir`.
-    fn replace_colons { heap: *mut Heap, s: []u8 } -> []u8 {
-        let mut out = list::new(u8){ realloc = arena::alloc, heap }
-        let mut i: usize = 0
-        while i < s.len {
-            if s[i] == ':' and i + 1 < s.len and s[i + 1] == ':' {
-                try! list::push{ list = &out, item = '_' }
-                i = i + 2
-            } else {
-                try! list::push{ list = &out, item = s[i] }
-                i = i + 1
             }
         }
         return list::items{ list = out }

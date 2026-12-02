@@ -15,7 +15,7 @@ fn build { mut b: Build, mut io: Io, mut fs: Fs, mut mem: Mem } {
 
 const KINDS: [10][]u8 = ["struct", "union", "extern union", "enum", "fn", "extern fn", "const", "type", "capability", "error"]
 
-fn show { mut io: Io, found: build::Declarations } {
+fn show { mut io: Io, found: build::Declarations(arena::Arena) } {
     let mut i: usize = 0
     while i < found.files.len {
         io::print_fmt{ &io, text = @fmt("file {}\n", found.files[i]) }
@@ -34,7 +34,7 @@ fn show { mut io: Io, found: build::Declarations } {
             k = k + 1
         }
         if d.generics.len > 0 { io::print_fmt{ &io, text = @fmt(")") } }
-        if d.ty.len > 0 { io::print_fmt{ &io, text = @fmt(" : {}", d.ty) } }
+        for t in [d.ty, d.underlying, d.base] { if t.len > 0 { io::print_fmt{ &io, text = @fmt(" : {}", t) } } }
         if d.value.len > 0 { io::print_fmt{ &io, text = @fmt(" = {}", d.value) } }
         if d.result.len > 0 { io::print_fmt{ &io, text = @fmt(" -> {}", d.result) } }
         io::print_fmt{ &io, text = @fmt(" @ {}:{}:{}\n", d.file, d.line, d.col) }

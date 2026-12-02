@@ -18,14 +18,28 @@
 //           // f.ty: its type as written, "?world::Pos"; f.resolved_ty: Type::optional, of a
 //           // Type::named whose path is "game::world::Pos" and whose decl is that struct's
 //           // index in found.decls
+//           let t = try! build::strip_aliases{ found, ty = f.resolved_ty }    // through `type`s
+//           let text = try! build::name_type{ found, ty = t, from = "gen" }  // "?game::world::Pos"
 //       }
+//       let pos = build::find_decl{ found, path = "game::world::Pos" }    // its index, or null
 //   }
 //
 // What it gives is declarations as the parser sees them, not as the checker does: nothing is
-// checked. Each type is there as written, and resolved beside it (Type): each name it has is
-// looked up as spec §10 says, among the declarations found, so a name the build program has
-// yet to generate is `unknown`. `strip_aliases` follows a `type` alias to what it names. Its
-// data is its own, not ctxc's syntax trees, so a generator doesn't depend on ctxc's insides.
+// checked, so it may give a program the checker later rejects (a name declared twice, a type
+// that is a value), as it is. Each type is there as written, and resolved beside it (Type):
+// each name it has is looked up as spec §10 says, among the declarations found, so a name the
+// build program has yet to generate is `unknown`, which says why (Unresolved). Its data is its
+// own, not ctxc's syntax trees, so a generator doesn't depend on ctxc's insides.
+//
+// What a generator does with a type, each by the Declarations: `strip_aliases` follows a
+// `type` alias to what it names, and `strip_all_aliases` every one inside it too;
+// `is_same_type` says whether two types are one, through their aliases; `name_type` spells a
+// type for code generated into a namespace, without the `use`s of the file it was written in,
+// and `name_decl` a declaration; `find_decl` finds one by its full path.
+//
+// INDICES: a Type::named's `decl` indexes `decls`, all of it, std's part too. A generator goes
+// through `decls[..own]`, where an index is the same, but a type's `decl` may be std's, at
+// `own` or past it: index `found.decls` with it, never a slice of the executable's alone.
 //
 // std's declarations are those of the std exe is compiled with, for its platform: the driver
 // names its files in a file, one path a line,
@@ -40,21 +54,28 @@ namespace build {
     // What `declarations` finds: each declaration of exe's files, in the order of the files
     // and within each, those in namespaces where they are, then std's, the same way:
     // decls[..own] are exe's, which a generator goes through, and decls[own..] std's, there
-    // to look up what a name of exe's names. Then the files' syntax errors; exe's files;
-    // each file read, as a Unit, exe's (units[..files.len], in files' order) then std's; and
-    // every namespace any of them declares, by its path, each once (a namespace spans files:
-    // spec §10, rule 4), in the order they come.
-    struct Declarations { decls: []Decl, own: usize, diags: []Diagnostic, files: [][]u8, units: []Unit, namespaces: [][]u8 }
+    // to look up what a name of exe's names. A Type::named's `decl` indexes decls, all of it
+    // (INDICES, above). Then the files' syntax errors; exe's files; each file read, as a Unit,
+    // exe's (units[..files.len], in files' order) then std's; and every namespace any of them
+    // declares, by its path, each once (a namespace spans files: spec §10, rule 4), in the
+    // order they come. `index` is build's own: the allocator `declarations` was given and the
+    // tables names are looked up in, which find_decl, name_type, name_decl, strip_aliases,
+    // strip_all_aliases and is_same_type use, as a list holds its allocator; it is not for
+    // reading. What those give is in memory from that allocator, as the Declarations are.
+    struct Declarations(S) { decls: []Decl, own: usize, diags: []Diagnostic, files: [][]u8, units: []Unit, namespaces: [][]u8, index: reflect::Names(S) }
 
     // What a Decl is declared with: `struct`, `union`, `extern union`, `enum`, `fn`, `extern fn`,
-    // `const`, `type`, `capability` or `error` (spec §1), or `type Name` without `= T`, an
-    // opaque type, which only a module's api.ctx declares (spec §10, Modules).
-    enum Kind: u8 { structure, tagged_union, extern_union, enumeration, function, extern_function, constant, alias, capability_type, error, opaque_type }
+    // `const`, `type Name = T` (an alias, which is the type it names), `capability` or `error`
+    // (spec §1); `type Name` without `= T`, an opaque type, which only a module's api.ctx
+    // declares (spec §10, Modules); or `type Name = distinct T`, a new type (spec §12).
+    enum Kind: u8 { structure, tagged_union, extern_union, enumeration, function, extern_function, constant, alias, capability_type, error, opaque_type, distinct_type }
 
     // A declaration, as written. A type is spelled one way (`*mut T`, `fn{ a: T } -> R`), and a
     // value is its tokens as written, with one space between two that anything came between,
-    // so a string literal keeps its text. Beside each type's text is the type resolved (Type).
-    // Positions count from 1, as errors' do.
+    // so a string literal keeps its text. Beside each type's text is the type resolved (Type):
+    // `resolved_X` is X resolved, null exactly where the Decl's kind has no such type, or a fn
+    // no `-> R`, and X is empty (a Field, which always has one, has a Type); one that didn't
+    // parse is empty beside `unknown`, not_parsed. Positions count from 1, as errors' do.
     struct Decl {
         kind: Kind,
         name: []u8,
@@ -64,12 +85,16 @@ namespace build {
         fields: []Field,            // a struct's, an extern union's, a capability's or an error's,
                                     // or a fn's context
         variants: []Variant,        // a union's or an enum's
-        ty: []u8,                   // a const's type, what a `type` names, or an enum's base type
-        resolved_ty: ?Type,         // ty resolved; null where ty is empty
-        distinct: bool,             // a `type` with `= distinct T`, a new type (spec §12)
+        ty: []u8,                   // a const's type
+        resolved_ty: ?Type,
+        underlying: []u8,           // what an alias names, or a distinct type is made from: T of
+                                    // `type Name = T` and of `type Name = distinct T`
+        resolved_underlying: ?Type,
+        base: []u8,                 // an enum's base type, `u8` of `enum Color: u8`
+        resolved_base: ?Type,
         value: []u8,                // a const's value
         result: []u8,               // a fn's `-> R`; empty without one
-        resolved_result: ?Type,     // result resolved; null without one
+        resolved_result: ?Type,
         file: []u8,                 // its file, by its path from the working directory; std's
                                     // by the path the driver compiles it from
         source: []u8,               // its file, by its path as build.ctx names it: the directory
@@ -104,21 +129,20 @@ namespace build {
     // it, or a restatement), it names the file's.
     //   named: a declaration, by its full path from the top level (`std::utf8::String`,
     //     `game::world::Pos`), with its generic arguments resolved, and `decl`, its index in
-    //     Declarations.decls
+    //     Declarations.decls, the whole of it (INDICES, above)
     //   builtin: a type the compiler declares: `i8` to `i64`, `u8` to `u64`, `usize`, `f32`,
     //     `f64`, `bool`, `strlit`, `intlit`, `floatlit`, `cstr`, or `error`, any error
     //   generic: a generic parameter of the declaration
     //   pointer, optional, slice, array: `*T` or `*mut T`, `?T`, `[]T` or `[]mut T`, `[N]T`,
     //     with `len` N as written
     //   function: `fn{ C } -> R`; `&fn` (bound), `&thread fn` (bound and thread), `extern fn`;
-    //     its context's fields, and `result` null without `-> R`
+    //     its context's fields, `result` null without `-> R`, and its contract (spec §14,
+    //     Escape check): `from`, the fields of `-> R from a and b`, and each field's `into`
     //   failable: `!T`, `E!T`, `!` and `E!`: `set` null without an E, `elem` without a T
     //   error_set: `error(A, B)` (spec §8, Errors, rule 14), each member an error or a set;
     //     `open` with `..` last; `error()` has none
-    //   unknown: what names no type: a name nothing declares, as a type the build program has
-    //     yet to generate, or std's where there is no std (a build program run by hand); a
-    //     name that is a namespace, a value or a generic parameter with arguments; a type that
-    //     didn't parse. `text` is it as written, with its arguments.
+    //   unknown: what names no type, and why (Unresolved); `text` is it as written, with its
+    //     arguments, and for an alias cycle the full path of the alias stripped
     union Type {
         named{ path: []u8, args: []Type, decl: usize },
         builtin{ name: []u8 },
@@ -127,37 +151,193 @@ namespace build {
         optional{ elem: *Type },
         slice{ mutable: bool, elem: *Type },
         array{ len: []u8, elem: *Type },
-        function{ bound: bool, thread: bool, external: bool, params: []ContextField, result: ?*Type },
+        function{ bound: bool, thread: bool, external: bool, params: []ContextField, result: ?*Type, from: [][]u8 },
         failable{ set: ?*Type, elem: ?*Type },
         error_set{ members: []Type, open: bool },
-        unknown{ text: []u8 },
+        unknown{ text: []u8, reason: Unresolved },
     }
 
-    // A field of a function type's context, `mut` or not.
-    struct ContextField { name: []u8, mutable: bool, ty: Type }
+    // Why a type is `unknown`:
+    //   not_found: a name nothing declares: a type the build program has yet to generate, or a
+    //     misspelt one
+    //   no_std: a name of std's, by its path or through a `use`, in a build program run by
+    //     hand, which sees no std (spec §19, rule 16)
+    //   names_namespace: a namespace (`world`), which isn't a type
+    //   names_value: a fn or a const (`make`), by its path or through a `use`
+    //   generic_with_arguments: a generic parameter with arguments or names after it (`T(u8)`)
+    //   builtin_with_arguments: a compiler's type with arguments or names after it (`u8(T)`)
+    //   alias_cycle: an alias that names itself, at once or through others (`type A = B`,
+    //     `type B = A`), which only strip_aliases finds
+    //   not_parsed: a type that didn't parse, whose text is empty
+    //   malformed: a path that can't be a type: arguments on a name before its last
+    //     (`a(T)::B`), or `..` but last in `error(...)`
+    enum Unresolved: u8 { not_found, no_std, names_namespace, names_value, generic_with_arguments, builtin_with_arguments, alias_cycle, not_parsed, malformed }
+
+    // A field of a function type's context, `mut` or not, and the fields it is kept `into`
+    // (spec §14, Escape check, rule 5), none without `into`.
+    struct ContextField { name: []u8, mutable: bool, ty: Type, into: [][]u8 }
 
     // ty with the `type` aliases it names followed to what they name: an alias of an alias to
     // the last one's type, and a generic one's with its arguments in place of its parameters
     // (`Slot(u8)`, of `type Slot(T) = ?[]mut T`, is `?[]mut u8`). Only ty itself is followed,
     // not the types inside it, so a generator still sees what an element is named (`[]Id`)
-    // and strips each where it wants. A distinct type (spec §12) is a new type, not an alias,
-    // and stays, as an opaque type does. An alias that names itself, at once or through
-    // others (`type A = B`, `type B = A`), which the checker rejects, gives `unknown`, with the
-    // path of the alias the cycle was found at. decls are the Declarations' decls, which ty's
-    // `decl`s index; a substitution's types are in memory from realloc.
-    fn strip_aliases(S) { mut heap: S, realloc: alloc::Fn(S), decls: []Decl, ty: Type } -> !Type {
+    // and strips each where it wants, or all at once with strip_all_aliases. A distinct type
+    // (spec §12) is a new type, not an alias, and stays, as an opaque type does. An alias that
+    // names itself, at once or through others (`type A = B`, `type B = A`), which the checker
+    // rejects, gives `unknown`, alias_cycle, whose text is the full path of ty's alias.
+    // Only a generic alias takes memory, from found's allocator, for its substitution: it fails
+    // with alloc::out_of_memory alone.
+    fn strip_aliases(S) { found: Declarations(S), ty: Type } -> !Type {
         let mut t = ty
         let mut steps: usize = 0
-        while steps <= decls.len {
+        while steps <= found.decls.len {
             let named{ args, decl } = t else { return t }
-            let d = decls[decl]
-            if d.kind != Kind::alias or d.distinct { return t }
-            let body = d.resolved_ty ifnull { return t }
-            t = if d.generics.len == 0 { body } else { try reflect::substituted(S){ &heap, realloc, t = body, names = d.generics, with = args } }
+            let d = found.decls[decl]
+            if d.kind != Kind::alias { return t }
+            let body = d.resolved_underlying ifnull { return t }
+            t = if d.generics.len == 0 { body } else { try reflect::substituted(S){ heap = found.index.heap, realloc = found.index.realloc, t = body, names = d.generics, with = args } }
             steps = steps + 1
         }
-        let named{ path } = t else { return t }
-        return Type::unknown{ text = path }
+        let named{ path } = ty else { return t }
+        return Type::unknown{ text = path, reason = Unresolved::alias_cycle }
+    }
+
+    // ty with every `type` alias in it followed, as strip_aliases follows ty's: its generic
+    // arguments, elements, fields, result, set and members too, at every depth. Distinct and
+    // opaque types stay, as their arguments are stripped. It takes memory from found's
+    // allocator for each type it makes, and fails with alloc::out_of_memory alone.
+    fn strip_all_aliases(S) { found: Declarations(S), ty: Type } -> !Type {
+        let t = try strip_aliases{ found, ty }
+        let realloc = found.index.realloc
+        match t {
+            named{ path, args, decl } => { return Type::named{ path, args = try reflect::stripped_all{ found, xs = args }, decl } }
+            pointer{ mutable, elem } => { return Type::pointer{ mutable, elem = try reflect::boxed{ realloc, heap = found.index.heap, t = try strip_all_aliases{ found, ty = elem.* } } } }
+            optional{ elem } => { return Type::optional{ elem = try reflect::boxed{ realloc, heap = found.index.heap, t = try strip_all_aliases{ found, ty = elem.* } } } }
+            slice{ mutable, elem } => { return Type::slice{ mutable, elem = try reflect::boxed{ realloc, heap = found.index.heap, t = try strip_all_aliases{ found, ty = elem.* } } } }
+            array{ len, elem } => { return Type::array{ len, elem = try reflect::boxed{ realloc, heap = found.index.heap, t = try strip_all_aliases{ found, ty = elem.* } } } }
+            function{ bound, thread, external, params, result, from } => {
+                let out = try alloc::make(ContextField, S){ realloc, heap = found.index.heap, count = params.len }
+                for p at i in params { out[i] = ContextField{ name = p.name, mutable = p.mutable, ty = try strip_all_aliases{ found, ty = p.ty }, into = p.into } }
+                let mut r: ?*Type = null
+                if let x = result { r = try reflect::boxed{ realloc, heap = found.index.heap, t = try strip_all_aliases{ found, ty = x.* } } }
+                return Type::function{ bound, thread, external, params = out, result = r, from }
+            }
+            failable{ set, elem } => {
+                let mut s: ?*Type = null
+                let mut e: ?*Type = null
+                if let x = set { s = try reflect::boxed{ realloc, heap = found.index.heap, t = try strip_all_aliases{ found, ty = x.* } } }
+                if let x = elem { e = try reflect::boxed{ realloc, heap = found.index.heap, t = try strip_all_aliases{ found, ty = x.* } } }
+                return Type::failable{ set = s, elem = e }
+            }
+            error_set{ members, open } => { return Type::error_set{ members = try reflect::stripped_all{ found, xs = members }, open } }
+            else => { return t }
+        }
+    }
+
+    // Whether a and b are one type, seen through the aliases in them at every depth (as
+    // strip_all_aliases sees them), never through a distinct or an opaque type: a declaration
+    // by its full path, with the same arguments; a compiler's type and a generic parameter by
+    // name; a function type by its kind, its fields' names, `mut`s, types and `into`s in order,
+    // its result and its `from`. An array's lengths are one where their texts are, or where
+    // both are integer literals of one value (`4`, `0x4`, `0b100`); any other length, as a
+    // const's name (`[N]u8`), is compared as written, since a value isn't resolved. An unknown
+    // type is one with an unknown of the same text. It takes memory from found's allocator
+    // only to strip a generic alias, and fails with alloc::out_of_memory alone.
+    fn is_same_type(S) { found: Declarations(S), a: Type, b: Type } -> !bool {
+        let x = try strip_aliases{ found, ty = a }
+        let y = try strip_aliases{ found, ty = b }
+        match x {
+            named{ path, args } => {
+                let named{ path = p, args = q } = y else { return false }
+                return slice::eq_bytes{ a = p, b = path } and try reflect::are_same_types{ found, a = args, b = q }
+            }
+            builtin{ name } => {
+                let builtin{ name = n } = y else { return false }
+                return slice::eq_bytes{ a = n, b = name }
+            }
+            generic{ name } => {
+                let generic{ name = n } = y else { return false }
+                return slice::eq_bytes{ a = n, b = name }
+            }
+            pointer{ mutable, elem } => {
+                let pointer{ mutable = u, elem = e } = y else { return false }
+                return u == mutable and try is_same_type{ found, a = elem.*, b = e.* }
+            }
+            optional{ elem } => {
+                let optional{ elem = e } = y else { return false }
+                return try is_same_type{ found, a = elem.*, b = e.* }
+            }
+            slice{ mutable, elem } => {
+                let slice{ mutable = u, elem = e } = y else { return false }
+                return u == mutable and try is_same_type{ found, a = elem.*, b = e.* }
+            }
+            array{ len, elem } => {
+                let array{ len = n, elem = e } = y else { return false }
+                return reflect::are_same_lengths{ a = len, b = n } and try is_same_type{ found, a = elem.*, b = e.* }
+            }
+            function{ bound, thread, external, params, result, from } => {
+                let function{ bound = b2, thread = t2, external = x2, params = p2, result = r2, from = f2 } = y else { return false }
+                if b2 != bound or t2 != thread or x2 != external or p2.len != params.len or not reflect::are_same_names{ a = from, b = f2 } { return false }
+                for p at i in params {
+                    if not slice::eq_bytes{ a = p.name, b = p2[i].name } or p.mutable != p2[i].mutable or not reflect::are_same_names{ a = p.into, b = p2[i].into } { return false }
+                    if not try is_same_type{ found, a = p.ty, b = p2[i].ty } { return false }
+                }
+                return try reflect::are_same_boxed{ found, a = result, b = r2 }
+            }
+            failable{ set, elem } => {
+                let failable{ set = s2, elem = e2 } = y else { return false }
+                return try reflect::are_same_boxed{ found, a = set, b = s2 } and try reflect::are_same_boxed{ found, a = elem, b = e2 }
+            }
+            error_set{ members, open } => {
+                let error_set{ members = m2, open = o2 } = y else { return false }
+                return o2 == open and try reflect::are_same_types{ found, a = members, b = m2 }
+            }
+            unknown{ text } => {
+                let unknown{ text = t2 } = y else { return false }
+                return slice::eq_bytes{ a = t2, b = text }
+            }
+        }
+    }
+
+    // The index in found.decls of the declaration whose full path from the top level is path
+    // (`game::world::Pos`, `std::utf8::String`, `Top`), of any kind; where a module's api.ctx
+    // and one of its files declare one path, the file's. Null if none is.
+    fn find_decl(S) { found: Declarations(S), path: []u8 } -> ?usize {
+        if let d = map::get{ m = found.index.paths, key = path } { return d }
+        return map::get{ m = found.index.values, key = path }
+    }
+
+    // ty as code in namespace `from` (`game::world`, or empty for the top level) spells it,
+    // code that has no `use`s, as a generator's file has none of the files it reads: the
+    // shortest text that names the same type there, by spec §10's Name lookup from `from`.
+    // A declaration is the shortest end of its full path (`Pos`, `world::Pos`,
+    // `game::world::Pos`) whose first name, looked up from `from`'s namespace and then those
+    // around it, innermost first, and then the top level, leads to it (name_decl), with its
+    // generic arguments spelt the same way; every other shape is spelt as Field.ty is, with its
+    // parts spelt the same way. A compiler's type is its name, a generic parameter its name
+    // too, which only a generic declaration of that parameter has, and an unknown type its
+    // text as written, which names what it names from the file it was written in, if anything.
+    // The names are those found: a name the generated code declares itself can capture a
+    // spelling (`State` in `from`, for a top-level `State`), which the generator knows of.
+    // ctxlang has no path from the top level that a namespace can't capture, so a declaration
+    // may have no spelling from `from`: a top-level `Pos` from namespace `game`, which has its
+    // own `Pos`, or `world::Pos` from `game`, which has a `world` of its own. Then, if any part
+    // of ty has none, null. The text is in memory from found's allocator: fails with
+    // alloc::out_of_memory alone.
+    fn name_type(S) { found: Declarations(S), ty: Type, from: []u8 } -> !?[]u8 {
+        let mut out = list::new(u8){ realloc = found.index.realloc, heap = found.index.heap }
+        if not try reflect::put_spelled{ found, &out, t = ty, from } { return null }
+        return list::items{ list = out }
+    }
+
+    // found.decls[decl] as code in namespace `from` spells it, without `use`s, as name_type
+    // spells a declaration: the shortest end of its full path that lookup from `from` leads to
+    // it, a value (a fn, an extern fn or a const) looked up as a value, any other declaration
+    // as a path; without generic arguments. Null where none does.
+    fn name_decl(S) { found: Declarations(S), decl: usize, from: []u8 } -> !?[]u8 {
+        let mut out = list::new(u8){ realloc = found.index.realloc, heap = found.index.heap }
+        if not try reflect::put_decl_name{ found, &out, decl, from } { return null }
+        return list::items{ list = out }
     }
 
     // A union's variant, with `payload` if it has braces (`v{}` too), or an enum's, with `value`
@@ -206,7 +386,7 @@ namespace build {
     // at every call after. Parsing takes memory of its own too, which it keeps for the next
     // call: how much the parser needs varies too much with the code to take it from realloc.
     // Fails with fs's errors for a directory or file it can't read, or alloc::out_of_memory.
-    fn declarations(S) { mut b: Build, mut fs: Fs, mut mem: Mem, mut heap: S, realloc: alloc::Fn(S), exe: Exe } -> !Declarations {
+    fn declarations(S) { mut b: Build, mut fs: Fs, mut mem: Mem, mut heap: S, realloc: alloc::Fn(S), exe: Exe } -> !Declarations(S) {
         check{ &b, exe }
         if b.known.full { rt::fail{ msg = "build: too many directories for build::declarations to remember" } }
         let mut w = reflect::start{ realloc, heap = &heap }
@@ -277,19 +457,19 @@ namespace build {
         let p = kept ifnull {
             let units = list::items{ list = w.units }
             let namespaces = list::items{ list = w.namespaces }
-            try reflect::resolve{ &w, decls = own, units, namespaces }
-            return Declarations{ decls = own, own = own.len, diags = list::items{ list = w.diags }, files = paths, units, namespaces }
+            let index = try reflect::resolve{ &w, decls = own, units, namespaces, std = false }
+            return Declarations{ decls = own, own = own.len, diags = list::items{ list = w.diags }, files = paths, units, namespaces, index }
         }
         let got = p.*
         for n in got.namespaces { try reflect::add_once{ &w, list = &w.namespaces, s = n } }
         let decls = try reflect::joined(Decl, S){ &w, a = own, b = got.decls }
         let units = try reflect::joined(Unit, S){ &w, a = list::items{ list = w.units }, b = got.units }
         let namespaces = list::items{ list = w.namespaces }
-        try reflect::resolve{ &w, decls, units, namespaces }
+        let index = try reflect::resolve{ &w, decls, units, namespaces, std = true }
         return Declarations{
             decls, own = own.len,
             diags = try reflect::joined(Diagnostic, S){ &w, a = list::items{ list = w.diags }, b = got.diags }, files = paths,
-            units, namespaces,
+            units, namespaces, index,
         }
     }
 
@@ -630,7 +810,8 @@ namespace build {
             let at = source::position{ text = w.text, lines = w.lines, offset = x.span.start }
             let mut d = Decl{
                 kind = Kind::structure, name = "", path, generics = slice::empty([]u8){}, attrs = try attrs{ &w, xs = x.attrs },
-                fields = slice::empty(Field){}, variants = slice::empty(Variant){}, ty = "", resolved_ty = null, distinct = false, value = "", result = "", resolved_result = null,
+                fields = slice::empty(Field){}, variants = slice::empty(Variant){},
+                ty = "", resolved_ty = null, underlying = "", resolved_underlying = null, base = "", resolved_base = null, value = "", result = "", resolved_result = null,
                 file = w.file, source = w.source, line = at.line, col = at.col, api = parser::is_api{ path = w.file },
             }
             match x.k {
@@ -673,8 +854,8 @@ namespace build {
                 enumeration{ name, base, variants } => {
                     d.kind = Kind::enumeration
                     d.name = name.text
-                    d.ty = try type_text{ &w, t = base }
-                    d.resolved_ty = try raw_type{ &w, t = base }
+                    d.base = try type_text{ &w, t = base }
+                    d.resolved_base = try raw_type{ &w, t = base }
                     let out = try alloc::make(Variant, S){ realloc = w.realloc, heap = w.heap, count = variants.len }
                     let mut k: usize = 0
                     while k < variants.len {
@@ -688,12 +869,11 @@ namespace build {
                     d.variants = out
                 }
                 alias{ name, tparams, ty, distinct } => {
-                    d.kind = Kind::alias
+                    d.kind = if distinct { Kind::distinct_type } else { Kind::alias }
                     d.name = name.text
                     d.generics = try names{ &w, xs = tparams }
-                    d.ty = try type_text{ &w, t = ty }
-                    d.resolved_ty = try raw_type{ &w, t = ty }
-                    d.distinct = distinct
+                    d.underlying = try type_text{ &w, t = ty }
+                    d.resolved_underlying = try raw_type{ &w, t = ty }
                 }
                 constant{ name, ty, value } => {
                     d.kind = Kind::constant
@@ -834,8 +1014,8 @@ namespace build {
                     try put{ &out, s = "]" }
                     try put_type{ &w, &out, t = elem.* }
                 }
-                func{ bound, params, ret, external } => {
-                    try put{ &out, s = if bound { "&fn{" } else if external { "extern fn{" } else { "fn{" } }
+                func{ bound, params, ret, from, external, thread } => {
+                    try put{ &out, s = fn_keyword{ bound, thread, external } }
                     let mut i: usize = 0
                     while i < params.len {
                         try put{ &out, s = if i == 0 { " " } else { ", " } }
@@ -843,6 +1023,7 @@ namespace build {
                         try put{ &out, s = params[i].name.text }
                         try put{ &out, s = ": " }
                         try put_type{ &w, &out, t = params[i].ty }
+                        try put_names{ &out, word = " into ", xs = try names{ &w, xs = params[i].into } }
                         i = i + 1
                     }
                     try put{ &out, s = if params.len > 0 { " }" } else { "}" } }
@@ -850,12 +1031,29 @@ namespace build {
                         try put{ &out, s = " -> " }
                         try put_type{ &w, &out, t = ret.* }
                     }
+                    try put_names{ &out, word = " from ", xs = try names{ &w, xs = from } }
                 }
                 fail{ elem, set } => {
                     if set != null { try put_type{ &w, &out, t = set.* } }
                     try put{ &out, s = "!" }
                     if elem != null { try put_type{ &w, &out, t = elem.* } }
                 }
+            }
+        }
+
+        // How a function type starts: `&thread fn{`, `&fn{`, `extern fn{` or `fn{`.
+        fn fn_keyword { bound: bool, thread: bool, external: bool } -> []u8 {
+            if bound and thread { return "&thread fn{" }
+            if bound { return "&fn{" }
+            if external { return "extern fn{" }
+            return "fn{"
+        }
+
+        // A contract's names, `word` then `a and b`; nothing without any.
+        fn put_names(S) { mut out: list::List(u8, S), word: []u8, xs: [][]u8 } -> ! {
+            for x at i in xs {
+                try put{ &out, s = if i == 0 { word } else { " and " } }
+                try put{ &out, s = x }
             }
         }
 
@@ -965,10 +1163,10 @@ namespace build {
         // `unknown`, as is a type that didn't parse.
         fn raw_type(S) { mut w: Walk(S), t: syntax::TypeExpr } -> !Type {
             match t.k {
-                error => { return Type::unknown{ text = "" } }
+                error => { return Type::unknown{ text = "", reason = Unresolved::not_parsed } }
                 path{ segs } => {
                     let text = try type_text{ &w, t }
-                    if segs.len == 0 { return Type::unknown{ text } }
+                    if segs.len == 0 { return Type::unknown{ text, reason = Unresolved::not_parsed } }
                     let last = segs.len - 1
                     if segs.len == 1 and slice::eq_bytes{ a = segs[0].name.text, b = "error" } {
                         if let targs = segs[0].targs {
@@ -976,7 +1174,7 @@ namespace build {
                         }
                     }
                     for s at i in segs {
-                        if s.rest or (i < last and s.targs != null) { return Type::unknown{ text } }
+                        if s.rest or (i < last and s.targs != null) { return Type::unknown{ text, reason = Unresolved::malformed } }
                     }
                     let args = if let targs = segs[last].targs { try raw_types{ &w, xs = targs } } else { slice::empty(Type){} }
                     return Type::named{ path = text, args, decl = 0 }
@@ -985,12 +1183,12 @@ namespace build {
                 opt{ elem } => { return Type::optional{ elem = try raw_boxed{ &w, t = elem.* } } }
                 slice{ mutable, elem } => { return Type::slice{ mutable, elem = try raw_boxed{ &w, t = elem.* } } }
                 array{ n, elem } => { return Type::array{ len = try squeeze{ &w, span = n.span }, elem = try raw_boxed{ &w, t = elem.* } } }
-                func{ bound, params, ret, external, thread } => {
+                func{ bound, params, ret, from, external, thread } => {
                     let out = try alloc::make(ContextField, S){ realloc = w.realloc, heap = w.heap, count = params.len }
-                    for p at i in params { out[i] = ContextField{ name = p.name.text, mutable = p.mutable, ty = try raw_type{ &w, t = p.ty } } }
+                    for p at i in params { out[i] = ContextField{ name = p.name.text, mutable = p.mutable, ty = try raw_type{ &w, t = p.ty }, into = try names{ &w, xs = p.into } } }
                     let mut result: ?*Type = null
                     if let r = ret { result = try raw_boxed{ &w, t = r.* } }
-                    return Type::function{ bound, thread, external, params = out, result }
+                    return Type::function{ bound, thread, external, params = out, result, from = try names{ &w, xs = from } }
                 }
                 fail{ elem, set } => {
                     let mut s: ?*Type = null
@@ -1018,14 +1216,18 @@ namespace build {
 
         // ---- types, resolved (spec §10, Name lookup)
 
-        // What a name in a type is looked up among: each declaration's full path, by its index
-        // in decls; those of a path's kind (Name lookup, rule 1) by their full paths, and those
-        // of a value's; every namespace, by its path; and a key, which each lookup reuses.
+        // What a name in a type is looked up among, which Declarations keeps as its `index`:
+        // each declaration's full path, by its index in decls; those of a path's kind (Name
+        // lookup, rule 1) by their full paths, and those of a value's; every namespace, by its
+        // path; whether std's declarations are among them; and a key, which each lookup reuses,
+        // and each public fn makes anew (`lookup`), so that two never share one. The memory is
+        // realloc's.
         struct Names(S) {
             realloc: alloc::Fn(S), heap: *mut S,
             fulls: [][]u8,
-            paths: map::Map([]u8, usize, S), values: map::Map([]u8, bool, S), spaces: map::Map([]u8, []u8, S),
+            paths: map::Map([]u8, usize, S), values: map::Map([]u8, usize, S), spaces: map::Map([]u8, []u8, S),
             key: list::List(u8, S),
+            std: bool,
         }
 
         // Where the names of a declaration's types are looked up from: its generic parameters,
@@ -1033,30 +1235,25 @@ namespace build {
         struct Scope { generics: [][]u8, path: []u8, uses: []Use }
 
         // Resolves each type of decls, whose files are units' and whose namespaces are
-        // namespaces: each Field's, each `resolved_ty` and `resolved_result`, which `walk` gave
-        // as the parser does (`raw_type`). A Decl's fields and variants are new copies, so
-        // std's, which are kept for the run, stay as they were.
-        fn resolve(S) { mut w: Walk(S), decls: []mut Decl, units: []Unit, namespaces: [][]u8 } -> ! {
+        // namespaces: each Field's, and each `resolved_` type of a Decl, which `walk` gave as
+        // the parser does (`raw_type`). A Decl's fields and variants are new copies, so std's,
+        // which are kept for the run, stay as they were. std is whether std's declarations are
+        // among decls. Gives what the names were looked up among.
+        fn resolve(S) { mut w: Walk(S), decls: []mut Decl, units: []Unit, namespaces: [][]u8, std: bool } -> !Names(S) {
             let fulls = try alloc::make([]u8, S){ realloc = w.realloc, heap = w.heap, count = decls.len }
             let mut n = Names{
                 realloc = w.realloc, heap = w.heap, fulls,
                 paths = map::new([]u8, usize){ realloc = w.realloc, heap = w.heap, hash = map::hash_bytes, eq = slice::eq_bytes },
-                values = map::new([]u8, bool){ realloc = w.realloc, heap = w.heap, hash = map::hash_bytes, eq = slice::eq_bytes },
+                values = map::new([]u8, usize){ realloc = w.realloc, heap = w.heap, hash = map::hash_bytes, eq = slice::eq_bytes },
                 spaces = map::new([]u8, []u8){ realloc = w.realloc, heap = w.heap, hash = map::hash_bytes, eq = slice::eq_bytes },
                 key = list::new(u8){ realloc = w.realloc, heap = w.heap },
+                std,
             }
             for x in namespaces { try map::put{ m = &n.spaces, key = x, value = x } }
             for d at i in decls {
                 let full = if d.path.len == 0 { d.name } else { try join_with{ &w, a = d.path, sep = "::", b = d.name } }
                 fulls[i] = full
-                if d.kind == Kind::function or d.kind == Kind::extern_function or d.kind == Kind::constant {
-                    try map::put{ m = &n.values, key = full, value = true }
-                } else if let k = map::get{ m = n.paths, key = full } {
-                    // An api.ctx's declaration and the one it is the contract of: the latter.
-                    if decls[k].api and not d.api { try map::put{ m = &n.paths, key = full, value = i } }
-                } else {
-                    try map::put{ m = &n.paths, key = full, value = i }
-                }
+                if is_value{ kind = d.kind } { try add_decl{ m = &n.values, decls, full, i } } else { try add_decl{ m = &n.paths, decls, full, i } }
             }
             let mut files = map::new([]u8, usize){ realloc = w.realloc, heap = w.heap, hash = map::hash_bytes, eq = slice::eq_bytes }
             for u at i in units { try map::put{ m = &files, key = u.file, value = i } }
@@ -1076,9 +1273,28 @@ namespace build {
                     decls[i].variants = vs
                 }
                 if let t = d.resolved_ty { decls[i].resolved_ty = try resolved{ &n, scope, t } }
+                if let t = d.resolved_underlying { decls[i].resolved_underlying = try resolved{ &n, scope, t } }
+                if let t = d.resolved_base { decls[i].resolved_base = try resolved{ &n, scope, t } }
                 if let t = d.resolved_result { decls[i].resolved_result = try resolved{ &n, scope, t } }
                 i = i + 1
             }
+            return n
+        }
+
+        // Puts decls[i], whose full path is full, in m, unless m has one of that path; but an
+        // api.ctx's declaration gives way to the one it is the contract of.
+        fn add_decl(S) { mut m: map::Map([]u8, usize, S), decls: []Decl, full: []u8, i: usize } -> ! {
+            if let k = map::get{ m, key = full } {
+                if decls[k].api and not decls[i].api { try map::put{ &m, key = full, value = i } }
+                return
+            }
+            try map::put{ &m, key = full, value = i }
+        }
+
+        // Whether a declaration of kind is a value (Name lookup, rule 1): a fn, an extern fn or
+        // a const; any other is a path's.
+        fn is_value { kind: Kind } -> bool {
+            return kind == Kind::function or kind == Kind::extern_function or kind == Kind::constant
         }
 
         fn resolved_fields(S) { mut n: Names(S), scope: Scope, xs: []Field } -> ![]Field {
@@ -1099,12 +1315,12 @@ namespace build {
                 optional{ elem } => { return Type::optional{ elem = try resolved_boxed{ &n, scope, t = elem.* } } }
                 slice{ mutable, elem } => { return Type::slice{ mutable, elem = try resolved_boxed{ &n, scope, t = elem.* } } }
                 array{ len, elem } => { return Type::array{ len, elem = try resolved_boxed{ &n, scope, t = elem.* } } }
-                function{ bound, thread, external, params, result } => {
+                function{ bound, thread, external, params, result, from } => {
                     let out = try alloc::make(ContextField, S){ realloc = n.realloc, heap = n.heap, count = params.len }
-                    for p at i in params { out[i] = ContextField{ name = p.name, mutable = p.mutable, ty = try resolved{ &n, scope, t = p.ty } } }
+                    for p at i in params { out[i] = ContextField{ name = p.name, mutable = p.mutable, ty = try resolved{ &n, scope, t = p.ty }, into = p.into } }
                     let mut r: ?*Type = null
                     if let x = result { r = try resolved_boxed{ &n, scope, t = x.* } }
-                    return Type::function{ bound, thread, external, params = out, result = r }
+                    return Type::function{ bound, thread, external, params = out, result = r, from }
                 }
                 failable{ set, elem } => {
                     let mut s: ?*Type = null
@@ -1130,7 +1346,7 @@ namespace build {
 
         // A path written `path`, with its arguments as written, args: the first name of it as
         // a path (`first_path`), and the names after it below that; or the compiler's type or
-        // a generic parameter it names alone.
+        // a generic parameter it names alone. What names no type is `unknown`, with why.
         fn resolved_name(S) { mut n: Names(S), scope: Scope, path: []u8, args: []Type } -> !Type {
             let mut end: usize = 0
             while end < path.len and path[end] != '(' { end = end + 1 }
@@ -1141,20 +1357,38 @@ namespace build {
             let alone = cut == names.len and end == path.len
             if is_builtin{ name = first } {
                 if alone { return Type::builtin{ name = first } }
-                return Type::unknown{ text = path }
+                return Type::unknown{ text = path, reason = Unresolved::builtin_with_arguments }
             }
             for g in scope.generics {
                 if slice::eq_bytes{ a = g, b = first } {
                     if alone { return Type::generic{ name = first } }
-                    return Type::unknown{ text = path }
+                    return Type::unknown{ text = path, reason = Unresolved::generic_with_arguments }
                 }
             }
-            let at = try first_path{ &n, scope, name = first } ifnull { return Type::unknown{ text = path } }
+            let at = try first_path{ &n, scope, name = first } ifnull {
+                if try is_value_name{ &n, scope, name = first } { return Type::unknown{ text = path, reason = Unresolved::names_value } }
+                return Type::unknown{ text = path, reason = missing{ n, key = first } }
+            }
             list::clear{ list = &n.key }
             try put{ out = &n.key, s = at }
             try put{ out = &n.key, s = names[cut..] }
-            let d = map::get{ m = n.paths, key = list::items{ list = n.key } } ifnull { return Type::unknown{ text = path } }
+            let key = list::items{ list = n.key }
+            let d = map::get{ m = n.paths, key } ifnull {
+                if map::has{ m = n.spaces, key } { return Type::unknown{ text = path, reason = Unresolved::names_namespace } }
+                if map::has{ m = n.values, key } { return Type::unknown{ text = path, reason = Unresolved::names_value } }
+                return Type::unknown{ text = path, reason = missing{ n, key } }
+            }
             return Type::named{ path = n.fulls[d], args = try resolved_all{ &n, scope, xs = args }, decl = d }
+        }
+
+        // Why nothing declares the full path key: it is std's, and std's declarations aren't
+        // there; or it is simply not found.
+        fn missing(S) { n: Names(S), key: []u8 } -> Unresolved {
+            let std = "std"
+            if not n.std and key.len >= std.len and slice::eq_bytes{ a = key[..std.len], b = std } and (key.len == std.len or key[std.len] == ':') {
+                return Unresolved::no_std
+            }
+            return Unresolved::not_found
         }
 
         // The full path of what name, the first name of a path, names, found as lookup finds
@@ -1182,6 +1416,26 @@ namespace build {
                 }
             }
             return path_at{ &n, key = name }
+        }
+
+        // Whether name, alone, is a value where first_path finds no path: one in scope's
+        // namespace or one around it, one a `use` of scope's gives, or one at the top level.
+        fn is_value_name(S) { mut n: Names(S), scope: Scope, name: []u8 } -> !bool {
+            let mut p = scope.path
+            while p.len > 0 {
+                list::clear{ list = &n.key }
+                try put{ out = &n.key, s = p }
+                try put{ out = &n.key, s = "::" }
+                try put{ out = &n.key, s = name }
+                if map::has{ m = n.values, key = list::items{ list = n.key } } { return true }
+                p = enclosing{ path = p }
+            }
+            for u in scope.uses {
+                for e in u.entries {
+                    if slice::eq_bytes{ a = use_name{ e }, b = name } and map::has{ m = n.values, key = e.full } { return true }
+                }
+            }
+            return map::has{ m = n.values, key = name }
         }
 
         // The full path of the namespace or the declaration of a path's kind whose path is key,
@@ -1219,6 +1473,213 @@ namespace build {
 
         const BUILTINS: [17][]u8 = ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize", "f32", "f64", "bool", "strlit", "intlit", "floatlit", "cstr", "error"]
 
+        // ---- spelling (build::name_type, build::name_decl)
+
+        // found's names with a key of their own, from found's allocator.
+        fn lookup(S) { found: Declarations(S) } -> Names(S) {
+            let mut n = found.index
+            n.key = list::new(u8){ realloc = n.realloc, heap = n.heap }
+            return n
+        }
+
+        // Adds t as code in namespace `from` spells it (build::name_type); false, having added
+        // part of it, where a part has no spelling.
+        fn put_spelled(S) { found: Declarations(S), mut out: list::List(u8, S), t: Type, from: []u8 } -> !bool {
+            match t {
+                named{ args, decl } => {
+                    if not try put_decl_name{ found, &out, decl, from } { return false }
+                    if args.len == 0 { return true }
+                    try put{ &out, s = "(" }
+                    for a at i in args {
+                        if i > 0 { try put{ &out, s = ", " } }
+                        if not try put_spelled{ found, &out, t = a, from } { return false }
+                    }
+                    try put{ &out, s = ")" }
+                    return true
+                }
+                builtin{ name } => { try put{ &out, s = name } }
+                generic{ name } => { try put{ &out, s = name } }
+                pointer{ mutable, elem } => {
+                    try put{ &out, s = if mutable { "*mut " } else { "*" } }
+                    return try put_spelled{ found, &out, t = elem.*, from }
+                }
+                optional{ elem } => {
+                    try put{ &out, s = "?" }
+                    return try put_spelled{ found, &out, t = elem.*, from }
+                }
+                slice{ mutable, elem } => {
+                    try put{ &out, s = if mutable { "[]mut " } else { "[]" } }
+                    return try put_spelled{ found, &out, t = elem.*, from }
+                }
+                array{ len, elem } => {
+                    try put{ &out, s = "[" }
+                    try put{ &out, s = len }
+                    try put{ &out, s = "]" }
+                    return try put_spelled{ found, &out, t = elem.*, from }
+                }
+                function{ bound, thread, external, params, result, from = keeps } => {
+                    try put{ &out, s = fn_keyword{ bound, thread, external } }
+                    for p at i in params {
+                        try put{ &out, s = if i == 0 { " " } else { ", " } }
+                        if p.mutable { try put{ &out, s = "mut " } }
+                        try put{ &out, s = p.name }
+                        try put{ &out, s = ": " }
+                        if not try put_spelled{ found, &out, t = p.ty, from } { return false }
+                        try put_names{ &out, word = " into ", xs = p.into }
+                    }
+                    try put{ &out, s = if params.len > 0 { " }" } else { "}" } }
+                    if let r = result {
+                        try put{ &out, s = " -> " }
+                        if not try put_spelled{ found, &out, t = r.*, from } { return false }
+                    }
+                    try put_names{ &out, word = " from ", xs = keeps }
+                }
+                failable{ set, elem } => {
+                    if let x = set {
+                        if not try put_spelled{ found, &out, t = x.*, from } { return false }
+                    }
+                    try put{ &out, s = "!" }
+                    if let x = elem { return try put_spelled{ found, &out, t = x.*, from } }
+                }
+                error_set{ members, open } => {
+                    try put{ &out, s = "error(" }
+                    for m at i in members {
+                        if i > 0 { try put{ &out, s = ", " } }
+                        if not try put_spelled{ found, &out, t = m, from } { return false }
+                    }
+                    if open { try put{ &out, s = if members.len > 0 { ", .." } else { ".." } } }
+                    try put{ &out, s = ")" }
+                }
+                unknown{ text } => { try put{ &out, s = text } }
+            }
+            return true
+        }
+
+        // Adds found.decls[decl] as code in namespace `from` spells it (build::name_decl): the
+        // shortest end of its full path that lookup from `from` leads to it; false where none.
+        fn put_decl_name(S) { found: Declarations(S), mut out: list::List(u8, S), decl: usize, from: []u8 } -> !bool {
+            let mut n = lookup{ found }
+            let full = n.fulls[decl]
+            let value = is_value{ kind = found.decls[decl].kind }
+            // Each end of full, the shortest first: from the start of its last name to its start.
+            let mut start = full.len
+            while start > 0 {
+                start = start - 1
+                if start > 0 and not (full[start - 1] == ':' and start > 1 and full[start - 2] == ':') { continue }
+                if try leads_to{ &n, name = full[start..], from, value, full } {
+                    try put{ &out, s = full[start..] }
+                    return true
+                }
+            }
+            return false
+        }
+
+        // Whether lookup from namespace `from`, without `use`s or generic parameters, of name,
+        // a path, leads to the declaration whose full path is full, a value or a path's.
+        fn leads_to(S) { mut n: Names(S), name: []u8, from: []u8, value: bool, full: []u8 } -> !bool {
+            let mut cut: usize = 0
+            while cut < name.len and name[cut] != ':' { cut = cut + 1 }
+            let first = name[..cut]
+            if is_builtin{ name = first } { return false }
+            if value and cut == name.len {
+                // A value alone: in `from` or a namespace around it, innermost first, or at the
+                // top level, whatever paths of its name there are.
+                let mut p = from
+                while p.len > 0 {
+                    list::clear{ list = &n.key }
+                    try put{ out = &n.key, s = p }
+                    try put{ out = &n.key, s = "::" }
+                    try put{ out = &n.key, s = name }
+                    let key = list::items{ list = n.key }
+                    if map::has{ m = n.values, key } { return slice::eq_bytes{ a = key, b = full } }
+                    p = enclosing{ path = p }
+                }
+                return map::has{ m = n.values, key = name } and slice::eq_bytes{ a = name, b = full }
+            }
+            let scope = Scope{ generics = slice::empty([]u8){}, path = from, uses = slice::empty(Use){} }
+            let at = try first_path{ &n, scope, name = first } ifnull { return false }
+            list::clear{ list = &n.key }
+            try put{ out = &n.key, s = at }
+            try put{ out = &n.key, s = name[cut..] }
+            let key = list::items{ list = n.key }
+            let there = if value { map::has{ m = n.values, key } } else { map::has{ m = n.paths, key } }
+            return there and slice::eq_bytes{ a = key, b = full }
+        }
+
+        // ---- types compared and stripped (build::is_same_type, build::strip_all_aliases)
+
+        fn stripped_all(S) { found: Declarations(S), xs: []Type } -> ![]Type {
+            let out = try alloc::make(Type, S){ realloc = found.index.realloc, heap = found.index.heap, count = xs.len }
+            for x at i in xs { out[i] = try strip_all_aliases{ found, ty = x } }
+            return out
+        }
+
+        fn are_same_types(S) { found: Declarations(S), a: []Type, b: []Type } -> !bool {
+            if a.len != b.len { return false }
+            for t at i in a {
+                if not try is_same_type{ found, a = t, b = b[i] } { return false }
+            }
+            return true
+        }
+
+        fn are_same_boxed(S) { found: Declarations(S), a: ?*Type, b: ?*Type } -> !bool {
+            let x = a ifnull { return b == null }
+            let y = b ifnull { return false }
+            return try is_same_type{ found, a = x.*, b = y.* }
+        }
+
+        fn are_same_names { a: [][]u8, b: [][]u8 } -> bool {
+            if a.len != b.len { return false }
+            for x at i in a {
+                if not slice::eq_bytes{ a = x, b = b[i] } { return false }
+            }
+            return true
+        }
+
+        // Whether two arrays' lengths, as written, are one: the same text, or integer literals
+        // of one value.
+        fn are_same_lengths { a: []u8, b: []u8 } -> bool {
+            if slice::eq_bytes{ a, b } { return true }
+            let x = literal_value{ s = a } ifnull { return false }
+            let y = literal_value{ s = b } ifnull { return false }
+            return x == y
+        }
+
+        // The value of s, an integer literal (`42`, `1_000`, `0x2A`, `0b101`), as the lexer
+        // reads one; null for any other text, or one past u64.
+        fn literal_value { s: []u8 } -> ?u64 {
+            let mut base: u64 = 10
+            let mut i: usize = 0
+            if s.len > 2 and s[0] == '0' and (s[1] == 'x' or s[1] == 'X') {
+                base = 16
+                i = 2
+            } else if s.len > 2 and s[0] == '0' and (s[1] == 'b' or s[1] == 'B') {
+                base = 2
+                i = 2
+            }
+            let mut v: u64 = 0
+            let mut digits: usize = 0
+            while i < s.len {
+                let c = s[i]
+                i = i + 1
+                if c == '_' and digits > 0 { continue }
+                let mut d: u64 = 99
+                if ascii::is_digit{ c } {
+                    d = @as(u64, c - '0')
+                } else if c >= 'a' and c <= 'f' {
+                    d = @as(u64, c - 'a') + 10
+                } else if c >= 'A' and c <= 'F' {
+                    d = @as(u64, c - 'A') + 10
+                }
+                if d >= base { return null }
+                if v > (0xFFFFFFFFFFFFFFFF - d) / base { return null }
+                v = v * base + d
+                digits = digits + 1
+            }
+            if digits == 0 { return null }
+            return v
+        }
+
         // t, as `resolve` gives it, with each of names, a generic parameter, the type of with
         // at its index; the rest as they are (build::strip_aliases).
         fn substituted(S) { mut heap: S, realloc: alloc::Fn(S), t: Type, names: [][]u8, with: []Type } -> !Type {
@@ -1234,12 +1695,12 @@ namespace build {
                 optional{ elem } => { return Type::optional{ elem = try substituted_boxed{ &heap, realloc, t = elem.*, names, with } } }
                 slice{ mutable, elem } => { return Type::slice{ mutable, elem = try substituted_boxed{ &heap, realloc, t = elem.*, names, with } } }
                 array{ len, elem } => { return Type::array{ len, elem = try substituted_boxed{ &heap, realloc, t = elem.*, names, with } } }
-                function{ bound, thread, external, params, result } => {
+                function{ bound, thread, external, params, result, from } => {
                     let out = try alloc::make(ContextField, S){ realloc, &heap, count = params.len }
-                    for p at i in params { out[i] = ContextField{ name = p.name, mutable = p.mutable, ty = try substituted{ &heap, realloc, t = p.ty, names, with } } }
+                    for p at i in params { out[i] = ContextField{ name = p.name, mutable = p.mutable, ty = try substituted{ &heap, realloc, t = p.ty, names, with }, into = p.into } }
                     let mut r: ?*Type = null
                     if let x = result { r = try substituted_boxed{ &heap, realloc, t = x.*, names, with } }
-                    return Type::function{ bound, thread, external, params = out, result = r }
+                    return Type::function{ bound, thread, external, params = out, result = r, from }
                 }
                 failable{ set, elem } => {
                     let mut s: ?*Type = null

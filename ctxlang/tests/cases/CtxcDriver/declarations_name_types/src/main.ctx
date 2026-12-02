@@ -1,0 +1,48 @@
+// Types for build::name_type to spell from several namespaces: Probe names them through its
+// file's `use`s, which generated code hasn't.
+use game::inner::Dir
+use world::Cell as Box
+use std::utf8
+
+struct Top { n: i32 }
+struct Pos { n: i32 }
+type Alias = Pos
+error bad
+const LIMIT: usize = 4
+fn helper {} -> i32 { return 1 }
+
+namespace world {
+    struct Pos { n: i32 }
+    struct Cell(T) { v: T }
+}
+
+namespace game {
+    struct Pos { n: i32 }                       // so `Pos` in game is this one
+    fn helper {} -> i32 { return 2 }            // and `helper` this one
+    namespace world { struct Other { n: i32 } } // and `world::` this namespace
+    namespace inner { enum Dir: u8 { north } }
+}
+
+namespace probe {
+    struct Probe(T) {
+        top: Top,
+        pos: Pos,
+        wpos: world::Pos,
+        gpos: game::Pos,
+        dir: Dir,
+        boxed: Box(world::Pos),
+        alias: Alias,
+        many: ?[]mut *Box(u8),
+        arr: [LIMIT]Top,
+        f: &thread fn{ a: T, b: u8 into m, mut m: Top } -> []u8 from a,
+        ef: extern fn{ x: cstr } -> i32,
+        r: bad!Top,
+        set: error(bad, ..)!,
+        text: utf8::String,
+        t: T,
+        g: Generated,
+        b: bool,
+    }
+}
+
+fn main {} {}

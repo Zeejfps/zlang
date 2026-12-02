@@ -1,0 +1,36 @@
+use std::{Fs, Io, Mem, arena, mem, io}
+use build::Build
+
+// For each field of probe::Probe: its type as written, and as name_type spells it from each
+// of FROM, or `-` where it has no spelling there. Then values and other declarations as
+// name_decl spells them, and find_decl's finds.
+fn build { mut b: Build, mut io: Io, mut fs: Fs, mut mem: Mem } {
+    let pages = mem::reserve{ &mem, size = 1073741824 } ifnull { return }
+    let mut heap = arena::new{ buf = pages }
+
+    let exe = build::exe{ &b, name = "t", root = "src" }
+    let found = try! build::declarations{ &b, &fs, &mem, &heap, realloc = arena::alloc, exe }
+    let probe = build::find_decl{ found, path = "probe::Probe" } ifnull { @panic("no probe::Probe") }
+    for f in found.decls[probe].fields {
+        io::print_fmt{ &io, text = @fmt("{}: {}\n", f.name, f.ty) }
+        for from in FROM {
+            let spelt = try! build::name_type{ found, ty = f.resolved_ty, from }
+            io::print_fmt{ &io, text = @fmt("  from {}: {}\n", if from.len == 0 { "the top" } else { from }, spelt ifnull { "-" }) }
+        }
+    }
+    for path in ["helper", "game::helper", "LIMIT", "Pos", "game::inner::Dir", "std::utf8::String"] {
+        let d = build::find_decl{ found, path } ifnull { @panic("not found") }
+        io::print_fmt{ &io, text = @fmt("{} is {}::{}\n", path, found.decls[d].path, found.decls[d].name) }
+        for from in FROM {
+            let spelt = try! build::name_decl{ found, decl = d, from }
+            io::print_fmt{ &io, text = @fmt("  from {}: {}\n", if from.len == 0 { "the top" } else { from }, spelt ifnull { "-" }) }
+        }
+    }
+    // find_decl finds declarations alone, by their full paths.
+    for path in ["game", "Dir", "world::Cell(u8)", "Generated"] {
+        let none: []u8 = if build::find_decl{ found, path } == null { "none" } else { "found" }
+        io::print_fmt{ &io, text = @fmt("{}: {}\n", path, none) }
+    }
+}
+
+const FROM: [5][]u8 = ["", "game", "game::inner", "probe", "world"]

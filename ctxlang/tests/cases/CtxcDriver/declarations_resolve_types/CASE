@@ -7,19 +7,26 @@
 // `use`d one the top level's (`Used` is lib::Used). The compiler's types are `builtin`.
 // A named type has its full path, its arguments, std's too (`list::List(T, u8)`), and its
 // declaration's index in decls, whose path is its path (else `!` would follow its kind). What
-// names no type is `unknown`, with its text: a name nothing declares (`Generated`,
-// `gen::Thing(T)`), a generic parameter with arguments, a namespace (`world`), a value a `use`
-// gives (`make`). Every shape: pointers, optionals, slices and arrays, `mut` or not, fn types
-// (`&thread fn{}`, whose text, `&fn{}`, has no `thread`), failables with a set and without one,
-// error sets, open and empty. strip_aliases follows the outer alias only (`?Ref` stays):
-// `Ref` through `Id` to u32, `Slot(u8)` to `?[]mut u8`, a cycle (`Loop`) to unknown, and a
-// distinct type (`Handle`) stays. std's declarations are resolved too, into the same decls.
+// names no type is `unknown`, with its text and why (build::Unresolved): a name nothing
+// declares (`Generated`, `gen::Thing(T)`), not_found; a generic parameter with arguments
+// (`T(u8)`); a compiler's type with them (`u8(T)`); arguments on a name before the last
+// (`lib(T)::Used`), malformed; a namespace (`world`); a value a `use` gives (`make`); a type
+// that didn't parse (broken.ctx), not_parsed. Every shape: pointers, optionals, slices and
+// arrays, `mut` or not, fn types (`&thread fn{}`, whose text keeps `thread`, and one with a
+// contract, `into` and `from`), failables with a set and without one, error sets, open and
+// empty. Each kind's own type is apart: a const's `ty`, what a `type` names (`underlying`;
+// `Handle` is Kind::distinct_type), an enum's `base`. strip_aliases follows the outer alias
+// only (`?Ref` stays): `Ref` through `Id` to u32, `Slot(u8)` to `?[]mut u8`, a cycle (`Loop`)
+// to unknown, alias_cycle, with the alias's path, and a distinct type (`Handle`) stays. std's
+// declarations are resolved too, into the same decls.
 // `ctxc graph` runs the build program without building the executables, whose files needn't
 // compile. ctxc's own directory for it is removed before and after: the runner clears those of
 // `ctxc run` commands only.
 //# remove {work:.}
 //# $ ctxc graph . {dir}/graph-gen {dir}/graph.txt
 //# stdout:
+//| struct ::Broken
+//|   x:  : unknown not_parsed ""
 //| struct ::Top
 //|   n: i32 : builtin i32
 //| struct ::Used
@@ -62,17 +69,20 @@
 //|   f1: fn{ a: i32 } -> bool : function { a: builtin i32 } -> builtin bool
 //|   f2: &fn{ mut b: T } : function bound { mut b: generic T }
 //|   f3: extern fn{ x: cstr } -> i32 : function external { x: builtin cstr } -> builtin i32
-//|   f4: &fn{} : function bound thread { }
+//|   f4: &thread fn{} : function bound thread { }
+//|   f5: &thread fn{ a: T, b: u8 into m, mut m: Top } -> []u8 from a : function bound thread { a: generic T, b: builtin u8 into m, mut m: Top[struct] } -> slice (builtin u8) from a
 //|   r1: !i32 : failable (set none, elem builtin i32)
 //|   r2: Fails!u8 : failable (set Fails[type], elem builtin u8)
 //|   r3: ! : failable (set none, elem none)
 //|   r4: bad!Top : failable (set bad[error], elem Top[struct])
 //|   r5: error()! : failable (set error_set(), elem none)
-//|   g: Generated : unknown "Generated"
-//|   gq: gen::Thing(T) : unknown "gen::Thing(T)"
-//|   tg: T(u8) : unknown "T(u8)"
-//|   ns: world : unknown "world"
-//|   val: make : unknown "make"
+//|   g: Generated : unknown not_found "Generated"
+//|   gq: gen::Thing(T) : unknown not_found "gen::Thing(T)"
+//|   tg: T(u8) : unknown generic_with_arguments "T(u8)"
+//|   ns: world : unknown names_namespace "world"
+//|   val: make : unknown names_value "make"
+//|   bu: u8(T) : unknown builtin_with_arguments "u8(T)"
+//|   mf: lib(T)::Used : unknown malformed "lib(T)::Used"
 //|   slot: Slot(u8) : Slot[type](builtin u8)
 //|   loops: Loop : Loop[type]
 //|   h: Handle : Handle[type]
@@ -103,18 +113,21 @@
 //|   stripped f2: function bound { mut b: generic T }
 //|   stripped f3: function external { x: builtin cstr } -> builtin i32
 //|   stripped f4: function bound thread { }
+//|   stripped f5: function bound thread { a: generic T, b: builtin u8 into m, mut m: Top[struct] } -> slice (builtin u8) from a
 //|   stripped r1: failable (set none, elem builtin i32)
 //|   stripped r2: failable (set Fails[type], elem builtin u8)
 //|   stripped r3: failable (set none, elem none)
 //|   stripped r4: failable (set bad[error], elem Top[struct])
 //|   stripped r5: failable (set error_set(), elem none)
-//|   stripped g: unknown "Generated"
-//|   stripped gq: unknown "gen::Thing(T)"
-//|   stripped tg: unknown "T(u8)"
-//|   stripped ns: unknown "world"
-//|   stripped val: unknown "make"
+//|   stripped g: unknown not_found "Generated"
+//|   stripped gq: unknown not_found "gen::Thing(T)"
+//|   stripped tg: unknown generic_with_arguments "T(u8)"
+//|   stripped ns: unknown names_namespace "world"
+//|   stripped val: unknown names_value "make"
+//|   stripped bu: unknown builtin_with_arguments "u8(T)"
+//|   stripped mf: unknown malformed "lib(T)::Used"
 //|   stripped slot: optional (slice mut (builtin u8))
-//|   stripped loops: unknown "Loop"
+//|   stripped loops: unknown alias_cycle "Loop"
 //|   stripped h: Handle[type]
 //|   stripped r: builtin u32
 //| union game::Shape
@@ -122,9 +135,9 @@
 //|     r: T : generic T
 //|     at: world::Cell : game::world::Cell[struct]
 //|   | dot
-//| enum game::Color = u8 : builtin u8
+//| enum game::Color base u8 : builtin u8
 //|   | red
-//| const game::N = [2]Id : array [2] (Id[type])
+//| const game::N : [2]Id : array [2] (Id[type])
 //| fn game::step -> E!T : failable (set generic E, elem generic T)
 //|   pos: world::Pos(T) : game::world::Pos[struct](generic T)
 //|   x: T : generic T
@@ -141,13 +154,15 @@
 //|   slots: []mut Slot(K, V) : slice mut (std::map::Slot[union](generic K, generic V))
 //|   stripped slots: slice mut (std::map::Slot[union](generic K, generic V))
 //|   realloc: alloc::Fn(S) : std::alloc::Fn[type](generic S)
-//|   stripped realloc: function { mut heap: generic S, mem: std::alloc::Bytes[type], new: builtin usize, align: builtin usize } -> optional (std::alloc::Bytes[type])
+//|   stripped realloc: function { mut heap: generic S, mem: std::alloc::Bytes[type], new: builtin usize, align: builtin usize } -> optional (std::alloc::Bytes[type]) from mem
 //# remove {work:.}
-// Run by hand, a build program sees no std: each of std's names is unknown, `Text` too, whose
-// `use` names nothing found.
+// Run by hand, a build program sees no std: each of std's names is unknown, no_std, `Text`
+// too, whose `use` names nothing found.
 //# $ ctxc run build.ctx
 //# stdout escaped:
 //| exe\t0\tt\tsrc
+//| struct ::Broken
+//|   x:  : unknown not_parsed ""
 //| struct ::Top
 //|   n: i32 : builtin i32
 //| struct ::Used
@@ -172,10 +187,10 @@
 //|   up: game::Shared : game::Shared[struct]
 //|   deeper: Deeper : lib::deep::Inner[struct]
 //|   through: l::deep::Inner : lib::deep::Inner[struct]
-//|   text: Text : unknown "Text"
-//|   string: utf8::String : unknown "utf8::String"
-//|   full: std::utf8::String : unknown "std::utf8::String"
-//|   items: list::List(T, u8) : unknown "list::List(T, u8)"
+//|   text: Text : unknown no_std "Text"
+//|   string: utf8::String : unknown no_std "utf8::String"
+//|   full: std::utf8::String : unknown no_std "std::utf8::String"
+//|   items: list::List(T, u8) : unknown no_std "list::List(T, u8)"
 //|   t: T : generic T
 //|   b: bool : builtin bool
 //|   c: cstr : builtin cstr
@@ -190,17 +205,20 @@
 //|   f1: fn{ a: i32 } -> bool : function { a: builtin i32 } -> builtin bool
 //|   f2: &fn{ mut b: T } : function bound { mut b: generic T }
 //|   f3: extern fn{ x: cstr } -> i32 : function external { x: builtin cstr } -> builtin i32
-//|   f4: &fn{} : function bound thread { }
+//|   f4: &thread fn{} : function bound thread { }
+//|   f5: &thread fn{ a: T, b: u8 into m, mut m: Top } -> []u8 from a : function bound thread { a: generic T, b: builtin u8 into m, mut m: Top[struct] } -> slice (builtin u8) from a
 //|   r1: !i32 : failable (set none, elem builtin i32)
 //|   r2: Fails!u8 : failable (set Fails[type], elem builtin u8)
 //|   r3: ! : failable (set none, elem none)
 //|   r4: bad!Top : failable (set bad[error], elem Top[struct])
 //|   r5: error()! : failable (set error_set(), elem none)
-//|   g: Generated : unknown "Generated"
-//|   gq: gen::Thing(T) : unknown "gen::Thing(T)"
-//|   tg: T(u8) : unknown "T(u8)"
-//|   ns: world : unknown "world"
-//|   val: make : unknown "make"
+//|   g: Generated : unknown not_found "Generated"
+//|   gq: gen::Thing(T) : unknown not_found "gen::Thing(T)"
+//|   tg: T(u8) : unknown generic_with_arguments "T(u8)"
+//|   ns: world : unknown names_namespace "world"
+//|   val: make : unknown names_value "make"
+//|   bu: u8(T) : unknown builtin_with_arguments "u8(T)"
+//|   mf: lib(T)::Used : unknown malformed "lib(T)::Used"
 //|   slot: Slot(u8) : Slot[type](builtin u8)
 //|   loops: Loop : Loop[type]
 //|   h: Handle : Handle[type]
@@ -212,10 +230,10 @@
 //|   stripped up: game::Shared[struct]
 //|   stripped deeper: lib::deep::Inner[struct]
 //|   stripped through: lib::deep::Inner[struct]
-//|   stripped text: unknown "Text"
-//|   stripped string: unknown "utf8::String"
-//|   stripped full: unknown "std::utf8::String"
-//|   stripped items: unknown "list::List(T, u8)"
+//|   stripped text: unknown no_std "Text"
+//|   stripped string: unknown no_std "utf8::String"
+//|   stripped full: unknown no_std "std::utf8::String"
+//|   stripped items: unknown no_std "list::List(T, u8)"
 //|   stripped t: generic T
 //|   stripped b: builtin bool
 //|   stripped c: builtin cstr
@@ -231,18 +249,21 @@
 //|   stripped f2: function bound { mut b: generic T }
 //|   stripped f3: function external { x: builtin cstr } -> builtin i32
 //|   stripped f4: function bound thread { }
+//|   stripped f5: function bound thread { a: generic T, b: builtin u8 into m, mut m: Top[struct] } -> slice (builtin u8) from a
 //|   stripped r1: failable (set none, elem builtin i32)
 //|   stripped r2: failable (set Fails[type], elem builtin u8)
 //|   stripped r3: failable (set none, elem none)
 //|   stripped r4: failable (set bad[error], elem Top[struct])
 //|   stripped r5: failable (set error_set(), elem none)
-//|   stripped g: unknown "Generated"
-//|   stripped gq: unknown "gen::Thing(T)"
-//|   stripped tg: unknown "T(u8)"
-//|   stripped ns: unknown "world"
-//|   stripped val: unknown "make"
+//|   stripped g: unknown not_found "Generated"
+//|   stripped gq: unknown not_found "gen::Thing(T)"
+//|   stripped tg: unknown generic_with_arguments "T(u8)"
+//|   stripped ns: unknown names_namespace "world"
+//|   stripped val: unknown names_value "make"
+//|   stripped bu: unknown builtin_with_arguments "u8(T)"
+//|   stripped mf: unknown malformed "lib(T)::Used"
 //|   stripped slot: optional (slice mut (builtin u8))
-//|   stripped loops: unknown "Loop"
+//|   stripped loops: unknown alias_cycle "Loop"
 //|   stripped h: Handle[type]
 //|   stripped r: builtin u32
 //| union game::Shape
@@ -250,9 +271,9 @@
 //|     r: T : generic T
 //|     at: world::Cell : game::world::Cell[struct]
 //|   | dot
-//| enum game::Color = u8 : builtin u8
+//| enum game::Color base u8 : builtin u8
 //|   | red
-//| const game::N = [2]Id : array [2] (Id[type])
+//| const game::N : [2]Id : array [2] (Id[type])
 //| fn game::step -> E!T : failable (set generic E, elem generic T)
 //|   pos: world::Pos(T) : game::world::Pos[struct](generic T)
 //|   x: T : generic T

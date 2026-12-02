@@ -1,0 +1,158 @@
+// build::name_type spells a resolved type for code generated into a namespace, which has none
+// of its source file's `use`s: the shortest end of each declaration's full path that spec §10's
+// lookup from that namespace (it, those around it, then the top level) leads to the right
+// declaration, with its generic arguments spelt the same way (`Box(world::Pos)` is
+// `Cell(Pos)` from `world`), and every shape spelt as a type's text is (the `&thread fn` with
+// its contract, failables, error sets, an array's length as written); a compiler's type, a
+// generic parameter and an unknown type as they are. Where lookup can't reach a declaration,
+// null (`-`): ctxlang has no path from the top level, so the top level's `Pos` has no
+// spelling in `game`, which declares its own, nor `world::Pos` there, which has a `world` of
+// its own. name_decl does the same for a declaration, a value by value lookup (`helper`),
+// and find_decl finds one by its full path, of any kind, std's too, but no namespace and no
+// text that isn't a full path.
+//# remove {work:.}
+//# $ ctxc graph . {dir}/graph-gen {dir}/graph.txt
+//# stdout:
+//| top: Top
+//|   from the top: Top
+//|   from game: Top
+//|   from game::inner: Top
+//|   from probe: Top
+//|   from world: Top
+//| pos: Pos
+//|   from the top: Pos
+//|   from game: -
+//|   from game::inner: -
+//|   from probe: Pos
+//|   from world: -
+//| wpos: world::Pos
+//|   from the top: world::Pos
+//|   from game: -
+//|   from game::inner: -
+//|   from probe: world::Pos
+//|   from world: Pos
+//| gpos: game::Pos
+//|   from the top: game::Pos
+//|   from game: Pos
+//|   from game::inner: Pos
+//|   from probe: game::Pos
+//|   from world: game::Pos
+//| dir: Dir
+//|   from the top: game::inner::Dir
+//|   from game: inner::Dir
+//|   from game::inner: Dir
+//|   from probe: game::inner::Dir
+//|   from world: game::inner::Dir
+//| boxed: Box(world::Pos)
+//|   from the top: world::Cell(world::Pos)
+//|   from game: -
+//|   from game::inner: -
+//|   from probe: world::Cell(world::Pos)
+//|   from world: Cell(Pos)
+//| alias: Alias
+//|   from the top: Alias
+//|   from game: Alias
+//|   from game::inner: Alias
+//|   from probe: Alias
+//|   from world: Alias
+//| many: ?[]mut *Box(u8)
+//|   from the top: ?[]mut *world::Cell(u8)
+//|   from game: -
+//|   from game::inner: -
+//|   from probe: ?[]mut *world::Cell(u8)
+//|   from world: ?[]mut *Cell(u8)
+//| arr: [LIMIT]Top
+//|   from the top: [LIMIT]Top
+//|   from game: [LIMIT]Top
+//|   from game::inner: [LIMIT]Top
+//|   from probe: [LIMIT]Top
+//|   from world: [LIMIT]Top
+//| f: &thread fn{ a: T, b: u8 into m, mut m: Top } -> []u8 from a
+//|   from the top: &thread fn{ a: T, b: u8 into m, mut m: Top } -> []u8 from a
+//|   from game: &thread fn{ a: T, b: u8 into m, mut m: Top } -> []u8 from a
+//|   from game::inner: &thread fn{ a: T, b: u8 into m, mut m: Top } -> []u8 from a
+//|   from probe: &thread fn{ a: T, b: u8 into m, mut m: Top } -> []u8 from a
+//|   from world: &thread fn{ a: T, b: u8 into m, mut m: Top } -> []u8 from a
+//| ef: extern fn{ x: cstr } -> i32
+//|   from the top: extern fn{ x: cstr } -> i32
+//|   from game: extern fn{ x: cstr } -> i32
+//|   from game::inner: extern fn{ x: cstr } -> i32
+//|   from probe: extern fn{ x: cstr } -> i32
+//|   from world: extern fn{ x: cstr } -> i32
+//| r: bad!Top
+//|   from the top: bad!Top
+//|   from game: bad!Top
+//|   from game::inner: bad!Top
+//|   from probe: bad!Top
+//|   from world: bad!Top
+//| set: error(bad, ..)!
+//|   from the top: error(bad, ..)!
+//|   from game: error(bad, ..)!
+//|   from game::inner: error(bad, ..)!
+//|   from probe: error(bad, ..)!
+//|   from world: error(bad, ..)!
+//| text: utf8::String
+//|   from the top: std::utf8::String
+//|   from game: std::utf8::String
+//|   from game::inner: std::utf8::String
+//|   from probe: std::utf8::String
+//|   from world: std::utf8::String
+//| t: T
+//|   from the top: T
+//|   from game: T
+//|   from game::inner: T
+//|   from probe: T
+//|   from world: T
+//| g: Generated
+//|   from the top: Generated
+//|   from game: Generated
+//|   from game::inner: Generated
+//|   from probe: Generated
+//|   from world: Generated
+//| b: bool
+//|   from the top: bool
+//|   from game: bool
+//|   from game::inner: bool
+//|   from probe: bool
+//|   from world: bool
+//| helper is ::helper
+//|   from the top: helper
+//|   from game: -
+//|   from game::inner: -
+//|   from probe: helper
+//|   from world: helper
+//| game::helper is game::helper
+//|   from the top: game::helper
+//|   from game: helper
+//|   from game::inner: helper
+//|   from probe: game::helper
+//|   from world: game::helper
+//| LIMIT is ::LIMIT
+//|   from the top: LIMIT
+//|   from game: LIMIT
+//|   from game::inner: LIMIT
+//|   from probe: LIMIT
+//|   from world: LIMIT
+//| Pos is ::Pos
+//|   from the top: Pos
+//|   from game: -
+//|   from game::inner: -
+//|   from probe: Pos
+//|   from world: -
+//| game::inner::Dir is game::inner::Dir
+//|   from the top: game::inner::Dir
+//|   from game: inner::Dir
+//|   from game::inner: Dir
+//|   from probe: game::inner::Dir
+//|   from world: game::inner::Dir
+//| std::utf8::String is std::utf8::String
+//|   from the top: std::utf8::String
+//|   from game: std::utf8::String
+//|   from game::inner: std::utf8::String
+//|   from probe: std::utf8::String
+//|   from world: std::utf8::String
+//| game: none
+//| Dir: none
+//| world::Cell(u8): none
+//| Generated: none
+//# remove {work:.}

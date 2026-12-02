@@ -1,0 +1,38 @@
+use std::{Fs, Io, Mem, arena, mem, io}
+use build::{Build, Declarations, Type}
+
+// Pairs of probe fields' types, compared through their aliases; then some types with every
+// alias in them stripped, spelt from the top level.
+fn build { mut b: Build, mut io: Io, mut fs: Fs, mut mem: Mem } {
+    let pages = mem::reserve{ &mem, size = 1073741824 } ifnull { return }
+    let mut heap = arena::new{ buf = pages }
+
+    let exe = build::exe{ &b, name = "t", root = "src" }
+    let found = try! build::declarations{ &b, &fs, &mem, &heap, realloc = arena::alloc, exe }
+    let probe = build::find_decl{ found, path = "game::Probe" } ifnull { @panic("no game::Probe") }
+    let pairs = [
+        ["u", "id"], ["u", "r"], ["id", "r"], ["u", "h"], ["h", "held"], ["s1", "s2"], ["s2", "s3"],
+        ["p1", "p2"], ["p2", "p3"], ["a4", "a4x"], ["a4", "a4b"], ["a40", "a40d"], ["a4", "a40"],
+        ["an", "an2"], ["a4", "an"], ["a4", "a2n"], ["f1", "f2"], ["f2", "f3"], ["f2", "f4"],
+        ["f5", "f6"], ["r1", "r2"], ["g1", "g2"], ["g1", "u"], ["l1", "l2"],
+    ]
+    for p in pairs {
+        let a = field_type{ found, probe, name = p[0] }
+        let b = field_type{ found, probe, name = p[1] }
+        let same = try! build::is_same_type{ found, a, b }
+        io::print_fmt{ &io, text = @fmt("{} {} {}\n", p[0], if same { "is" } else { "isn't" }, p[1]) }
+    }
+    for name in ["r", "held", "s2", "p2", "f1", "r1", "l1"] {
+        let t = field_type{ found, probe, name }
+        let outer = try! build::name_type{ found, ty = try! build::strip_aliases{ found, ty = t }, from = "" }
+        let all = try! build::name_type{ found, ty = try! build::strip_all_aliases{ found, ty = t }, from = "" }
+        io::print_fmt{ &io, text = @fmt("{}: outer {}, all {}\n", name, outer ifnull { "-" }, all ifnull { "-" }) }
+    }
+}
+
+fn field_type { found: Declarations(arena::Arena), probe: usize, name: []u8 } -> Type {
+    for f in found.decls[probe].fields {
+        if f.name == name { return f.resolved_ty }
+    }
+    @panic("no such field")
+}

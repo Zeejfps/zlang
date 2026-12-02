@@ -25,7 +25,9 @@
 //   however written (by a path, through a `use`, through a `type` alias): bool, i32, i64, u64,
 //   f32, f64, data::Id, world::Pos, math::Vec3, math::Quat, and an enum declared anywhere,
 //   written as its variant's name (the file writes its name_, find_ and get_ fns, named after
-//   the enum as the file names it: `Mood` in the components' namespace, `other::Mood` else).
+//   the enum as the file names it, from its namespace without the `use`s, build::name_decl's
+//   spelling: `Mood` in the components' namespace, `other::Mood` else; one a declaration there
+//   hides, which the file can't name, is an error).
 //   A distinct type is a type of its own, which only data::Id is. A default is copied into the
 //   file as written, so it must name what it names without its file's `use`s, but for an enum's
 //   variant written through the field's type (`Mood::calm`). A struct without fields is a tag.

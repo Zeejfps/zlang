@@ -12,9 +12,18 @@ fn build { mut b: Build, mut io: Io, mut fs: Fs, mut mem: Mem } {
     while i < found.own {
         let d = decls[i]
         io::print_fmt{ &io, text = @fmt("{} {}::{}", KINDS[@as(usize, d.kind)], d.path, d.name) }
-        if d.distinct { io::print_fmt{ &io, text = @fmt(" distinct") } }
+        if d.kind == build::Kind::distinct_type { io::print_fmt{ &io, text = @fmt(" distinct") } }
+        // Each kind's own type: a const's, what a `type` names, an enum's base.
         if d.resolved_ty is some{ value } {
-            io::print_fmt{ &io, text = @fmt(" = {} : ", d.ty) }
+            io::print_fmt{ &io, text = @fmt(" : {} : ", d.ty) }
+            show{ &io, decls, t = value }
+        }
+        if d.resolved_underlying is some{ value } {
+            io::print_fmt{ &io, text = @fmt(" = {} : ", d.underlying) }
+            show{ &io, decls, t = value }
+        }
+        if d.resolved_base is some{ value } {
+            io::print_fmt{ &io, text = @fmt(" base {} : ", d.base) }
             show{ &io, decls, t = value }
         }
         if d.resolved_result is some{ value } {
@@ -30,7 +39,7 @@ fn build { mut b: Build, mut io: Io, mut fs: Fs, mut mem: Mem } {
         if d.kind == build::Kind::structure and slice::eq_bytes{ a = d.name, b = "Pos" } {
             // What strip_aliases makes of some of them: only the outer alias is followed.
             for f in d.fields {
-                let s = try! build::strip_aliases{ &heap, realloc = arena::alloc, decls, ty = f.resolved_ty }
+                let s = try! build::strip_aliases{ found, ty = f.resolved_ty }
                 io::print_fmt{ &io, text = @fmt("  stripped {}: ", f.name) }
                 show{ &io, decls, t = s }
                 io::print_fmt{ &io, text = @fmt("\n") }
@@ -46,7 +55,7 @@ fn build { mut b: Build, mut io: Io, mut fs: Fs, mut mem: Mem } {
             for f in d.fields {
                 if slice::eq_bytes{ a = f.name, b = "slots" } or slice::eq_bytes{ a = f.name, b = "realloc" } {
                     field{ &io, decls, f, indent = "  " }
-                    let s = try! build::strip_aliases{ &heap, realloc = arena::alloc, decls, ty = f.resolved_ty }
+                    let s = try! build::strip_aliases{ found, ty = f.resolved_ty }
                     io::print_fmt{ &io, text = @fmt("  stripped {}: ", f.name) }
                     show{ &io, decls, t = s }
                     io::print_fmt{ &io, text = @fmt("\n") }
@@ -57,7 +66,9 @@ fn build { mut b: Build, mut io: Io, mut fs: Fs, mut mem: Mem } {
     }
 }
 
-const KINDS: [11][]u8 = ["struct", "union", "extern union", "enum", "fn", "extern fn", "const", "type", "capability", "error", "opaque"]
+const KINDS: [12][]u8 = ["struct", "union", "extern union", "enum", "fn", "extern fn", "const", "type", "capability", "error", "opaque", "type"]
+
+const REASONS: [9][]u8 = ["not_found", "no_std", "names_namespace", "names_value", "generic_with_arguments", "builtin_with_arguments", "alias_cycle", "not_parsed", "malformed"]
 
 fn field { mut io: Io, decls: []Decl, f: build::Field, indent: []u8 } {
     io::print_fmt{ &io, text = @fmt("{}{}: {} : ", indent, f.name, f.ty) }
@@ -101,7 +112,7 @@ fn show { mut io: Io, decls: []Decl, t: Type } {
             show{ &io, decls, t = elem.* }
             io::print_fmt{ &io, text = @fmt(")") }
         }
-        function{ bound, thread, external, params, result } => {
+        function{ bound, thread, external, params, result, from } => {
             io::print_fmt{ &io, text = @fmt("function") }
             if bound { io::print_fmt{ &io, text = @fmt(" bound") } }
             if thread { io::print_fmt{ &io, text = @fmt(" thread") } }
@@ -112,12 +123,14 @@ fn show { mut io: Io, decls: []Decl, t: Type } {
                 let m: []u8 = if p.mutable { "mut " } else { "" }
                 io::print_fmt{ &io, text = @fmt("{}{}{}: ", sep, m, p.name) }
                 show{ &io, decls, t = p.ty }
+                for x in p.into { io::print_fmt{ &io, text = @fmt(" into {}", x) } }
             }
             io::print_fmt{ &io, text = @fmt(" }}") }
             if result is some{ value } {
                 io::print_fmt{ &io, text = @fmt(" -> ") }
                 show{ &io, decls, t = value.* }
             }
+            for x in from { io::print_fmt{ &io, text = @fmt(" from {}", x) } }
         }
         failable{ set, elem } => {
             io::print_fmt{ &io, text = @fmt("failable (set ") }
@@ -131,7 +144,7 @@ fn show { mut io: Io, decls: []Decl, t: Type } {
             list{ &io, decls, xs = members }
             if members.len == 0 { io::print_fmt{ &io, text = @fmt("()") } }
         }
-        unknown{ text } => { io::print_fmt{ &io, text = @fmt("unknown \"{}\"", text) } }
+        unknown{ text, reason } => { io::print_fmt{ &io, text = @fmt("unknown {} \"{}\"", REASONS[@as(usize, reason)], text) } }
     }
 }
 

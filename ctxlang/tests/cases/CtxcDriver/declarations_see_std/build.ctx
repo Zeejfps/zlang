@@ -20,7 +20,7 @@ fn build { mut b: Build, mut io: Io, mut fs: Fs, mut mem: Mem } {
     }
 }
 
-fn show { mut io: Io, found: build::Declarations } {
+fn show { mut io: Io, found: build::Declarations(arena::Arena) } {
     // exe's own: its files, declarations, and the uses and namespaces of each.
     for f in found.files { io::print_fmt{ &io, text = @fmt("file {}\n", f) } }
     let mut i: usize = 0

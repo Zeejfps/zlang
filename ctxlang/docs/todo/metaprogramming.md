@@ -8,7 +8,11 @@ reports (what was gap 5: `build::report_error`, which ctxc reports as its own, a
 nothing), and types resolved (what was gap 1, "types are text": beside each type's text, a
 `build::Type` whose names are looked up as spec §10 says, a `named` one by its full path, its
 arguments and its index in `decls`, and `unknown` for a name nothing declares, as one a
-generator writes; `build::strip_aliases` follows an alias) are done (spec §19).
+generator writes, with why; `build::strip_aliases` follows an alias, `strip_all_aliases` every
+one in a type, `is_same_type` compares two through their aliases, `find_decl` finds a
+declaration by its full path, and `name_type` spells a type for generated code in a namespace,
+without the `use`s of the file it was written in, or says it has no spelling there) are done
+(spec §19).
 
 *Done when:* `json_gen` (a top-level library, zultree/PLAN.md §7) derives `read_X` and `write_X`
 functions for the structs, unions and enums marked `#json_gen::codec`, over std's `json` reader
@@ -53,13 +57,25 @@ The generated code calls std's `json` (std/json.ctx): its reader, its writer and
 ## Smaller gaps in `declarations`
 
 - Not in the model: a capability's inclusions (`..Base`), whether its field is a C variable or a
-  static, which generic parameters are error sets (`E: error`), a fn's and a fn type's `from`
-  (§14, Escape check), and a fn's body. A `&thread fn` type's text is `&fn{...}`, without
-  `thread`, which its `build::Type` has.
-- A resolved type isn't checked: a name a module hides resolves as any other (spec §10,
-  Modules), as does one that a `use` and a declaration both give a file, which the checker
-  rejects (§10, `use`, rule 9). An array's length is its text: a const named there isn't
-  resolved.
+  static, which generic parameters are error sets (`E: error`), a fn's own contract, `from` and
+  its fields' `into` and `ends` (§14, Escape check; a fn type's are in its `build::Type`), and
+  a fn's body.
+- **Values are text.** Only types are resolved: a field's default, a const's value, an
+  attribute's value and an array's length are their tokens as written, and a name in them means
+  what it means in their file, through its `use`s. A generator that copies one into its own
+  file, as data_gen copies a default, writes code that may name something else there, or
+  nothing: `use data::{Id, NONE}` and `struct Probe { a: Id = NONE }` give a default `NONE`,
+  which the generated file, without the `use`, doesn't have. data_gen renames only an enum's
+  variant written through the field's type (`Mood::calm`), and an array length that is a
+  const's name compares by text in `is_same_type`. *Build:* values resolved as types are, an
+  expression's names looked up as values (spec §10, Name lookup, rule 2), and spelt for a
+  namespace as `name_type` spells a type; or the checker's answers (above).
+- **It accepts what the checker rejects.** Nothing is checked, so `declarations` gives a program
+  the checker will refuse as it is, and a generator may write code for it: a name a module hides
+  resolves as any other (spec §10, Modules), as does one that a `use` and a declaration both give
+  a file (§10, `use`, rule 9); a name two declarations have is the first's; a type that names a
+  value is `unknown`, not an error. The build then fails at the checker's error, in the
+  program's file, as long as the generated code doesn't fail first in its own.
 - A declaration with a syntax error in it is there as far as it parsed, beside the error.
 - The ctxc front end is in every build program, used or not (about 50 ms a run): the driver could
   add it only to build programs whose tokens name `declarations`.

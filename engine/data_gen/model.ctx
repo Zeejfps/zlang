@@ -39,15 +39,14 @@ namespace data_gen {
 
     // An enum that a component has a field of, declared anywhere: the file writes its name_,
     // find_ and get_ fns, and get_..._or where such a field has a default. `at` is its index in
-    // Model.all, `name` is how the file names it (its name in the components' namespace, else
-    // its full path), and `helper` that name in snake case, `::` as `_` (`ToastKind` is
-    // `toast_kind`, `world::Dir` is `world_dir`).
+    // the declarations, `name` is how the file names it in the components' namespace
+    // (build::name_decl: `Mood` there, `world::Dir` elsewhere), and `helper` that name in snake
+    // case, `::` as `_` (`ToastKind` is `toast_kind`, `world::Dir` is `world_dir`).
     struct Enum { d: build::Decl, at: usize, name: []u8, helper: []u8, with_default: bool }
 
     struct Model {
         heap: *mut Heap,
-        decls: []build::Decl,                   // the executable's
-        all: []build::Decl,                     // its and std's, which a resolved type's `decl` indexes
+        found: build::Declarations(Heap),       // the executable's, found.decls[..found.own], then std's
         space: []u8,                            // the components' namespace
         comps: list::List(Component, Heap),
         enums: list::List(Enum, Heap),
@@ -69,9 +68,9 @@ namespace data_gen {
     // fill_record_rows where one has #data::row_for.
     const API: [11][]u8 = ["State", "new_state", "free_state", "copy_all_rows", "equal_states", "destroy_entity", "diff_state", "apply_state", "dump_state", "LAYOUTS", "migrate_layouts"]
 
-    fn read { heap: *mut Heap, found: build::Declarations } -> Model {
+    fn read { heap: *mut Heap, found: build::Declarations(Heap) } -> Model {
         let mut m = Model{
-            heap, decls = found.decls[..found.own], all = found.decls, space = "",
+            heap, found, space = "",
             comps = list::new(Component){ realloc = arena::alloc, heap },
             enums = list::new(Enum){ realloc = arena::alloc, heap },
             errors = list::new(Problem){ realloc = arena::alloc, heap },
@@ -80,14 +79,14 @@ namespace data_gen {
         for g in found.diags {
             report{ &m, file = g.file, line = g.line, col = g.col, msg = @fmt("{}", g.message) }
         }
-        let decls = m.decls
+        let decls = found.decls[..found.own]
         for d in decls {
             read_component{ &m, d }
         }
         if m.comps.len == 0 { return m }
         m.space = m.comps.items[0].d.path
-        for d in decls {
-            read_migration{ &m, d }
+        for d at i in decls {
+            read_migration{ &m, d, at = i }
         }
         check_space{ &m }
         check_unique{ &m }
@@ -147,7 +146,10 @@ namespace data_gen {
                     fail{ &m, d, msg = @fmt("#data::component marks a struct, or the read fn of a hand-written codec, `fn read_{} {{ rec: data::Record }} -> !T`, and `{}` returns `{}`", kind, d.name, d.result) }
                     return
                 }
-                let row = name_type{ m, ty = row_ty, written = d.result[1..], space = d.path }
+                let row = try! build::name_type{ found = m.found, ty = row_ty, from = d.path } ifnull {
+                    fail{ &m, d, msg = @fmt("the generated file, in `{}`, can't name `{}`'s row type, {}: without the file's `use`s, lookup from there finds another declaration first: rename one", d.path, d.name, describe_type{ m, ty = row_ty }) }
+                    return
+                }
                 if d.generics.len > 0 {
                     fail{ &m, d, msg = @fmt("the read fn `{}` can't be generic: its component's table holds one type", d.name) }
                     return
@@ -178,10 +180,10 @@ namespace data_gen {
     // it is spelt.
     fn check_write { mut m: Model, d: build::Decl, kind: []u8, row: []u8, row_ty: build::Type } -> bool {
         let name = join3{ heap = m.heap, a = "write_", b = kind, c = "" }
-        for w in m.decls {
+        for w in m.found.decls[..m.found.own] {
             if w.kind != build::Kind::function or w.name != name or w.path != d.path { continue }
             let f = w.fields
-            if w.generics.len > 0 or f.len != 2 or f[0].name != "row" or not is_same_type{ m, a = f[0].resolved_ty, b = row_ty } or f[0].mutable
+            if w.generics.len > 0 or f.len != 2 or f[0].name != "row" or not try! build::is_same_type{ found = m.found, a = f[0].resolved_ty, b = row_ty } or f[0].mutable
                 or f[1].name != "b" or not is_named{ m, ty = f[1].resolved_ty, path = "data::Builder" } or not f[1].mutable or not is_bare_failable{ m, ty = w.resolved_result } {
                 fail{ &m, d = w, msg = @fmt("`{}` is the write fn of the hand-written codec that `{}` reads, and so is `fn {} {{ row: {}, mut b: data::Builder }} -> !`", name, d.name, name, row) }
                 return false
@@ -190,12 +192,6 @@ namespace data_gen {
         }
         fail{ &m, d, msg = @fmt("the hand-written codec that `{}` reads needs its write fn beside it, `fn {} {{ row: {}, mut b: data::Builder }} -> !`: the generated make_{}_codec pairs them", d.name, name, row, kind) }
         return false
-    }
-
-    // d's name as the generated file, in namespace `space`, calls it.
-    fn make_full_name { heap: *mut Heap, d: build::Decl, space: []u8 } -> []u8 {
-        if d.path == space or d.path.len == 0 { return d.name }
-        return join3{ heap, a = d.path, b = "::", c = d.name }
     }
 
     // A component's layout: its fields as `name: type`, sorted by name, joined by ", "
@@ -234,8 +230,9 @@ namespace data_gen {
         return a.len < b.len
     }
 
-    // A `#data::migration{ kind }` fn: the hook that replaces kind's generated stub.
-    fn read_migration { mut m: Model, d: build::Decl } {
+    // A `#data::migration{ kind }` fn, d, at index `at` of the declarations: the hook that
+    // replaces kind's generated stub.
+    fn read_migration { mut m: Model, d: build::Decl, at: usize } {
         let mark = find_attr{ attrs = d.attrs, name = "data::migration" } ifnull { return }
         let shape = "`{ mut delta: data::Delta, saved: data::Layout } -> !`"
         if d.kind != build::Kind::function {
@@ -243,7 +240,7 @@ namespace data_gen {
             return
         }
         let kind = read_string{ &m, d, a = mark, field = "kind" } ifnull { return }
-        let at = find_attr_field{ a = mark, name = "kind" } ifnull { return }       // read_string found it
+        let field = find_attr_field{ a = mark, name = "kind" } ifnull { return }    // read_string found it
         let f = d.fields
         if d.generics.len > 0 or f.len != 2 or f[0].name != "delta" or not is_named{ m, ty = f[0].resolved_ty, path = "data::Delta" } or not f[0].mutable
             or f[1].name != "saved" or not is_named{ m, ty = f[1].resolved_ty, path = "data::Layout" } or f[1].mutable or not is_bare_failable{ m, ty = d.resolved_result } {
@@ -253,18 +250,21 @@ namespace data_gen {
         for &c in list::items{ list = m.comps } {
             if c.kind != kind { continue }
             if not c.generated {
-                fail_at{ &m, d, line = at.line, col = at.col, msg = @fmt("#data::migration{{ kind = \"{}\" }}: that component's codec is hand-written, so saves carry no layout of it: a change to it raises SCHEMA, with a migrate_N_to_M", kind) }
+                fail_at{ &m, d, line = field.line, col = field.col, msg = @fmt("#data::migration{{ kind = \"{}\" }}: that component's codec is hand-written, so saves carry no layout of it: a change to it raises SCHEMA, with a migrate_N_to_M", kind) }
                 return
             }
             if c.hook_written {
                 fail{ &m, d, msg = @fmt("two #data::migration fns for kind \"{}\": `{}` and `{}`", kind, c.hook, d.name) }
                 return
             }
-            c.hook = make_full_name{ heap = m.heap, d, space = m.space }
+            c.hook = try! build::name_decl{ found = m.found, decl = at, from = m.space } ifnull {
+                fail{ &m, d, msg = @fmt("the generated file, in `{}`, can't name the migration `{}`: lookup from there finds another declaration first: rename one", m.space, d.name) }
+                return
+            }
             c.hook_written = true
             return
         }
-        fail_at{ &m, d, line = at.line, col = at.col, msg = @fmt("#data::migration{{ kind = \"{}\" }} on `{}`: no #data::component has that kind", kind, d.name) }
+        fail_at{ &m, d, line = field.line, col = field.col, msg = @fmt("#data::migration{{ kind = \"{}\" }} on `{}`: no #data::component has that kind", kind, d.name) }
     }
 
     fn add { mut m: Model, c: Component } {
@@ -301,13 +301,14 @@ namespace data_gen {
     // data has no accessor for, but data::Id.
     fn read_slot { mut m: Model, d: build::Decl, f: build::Field, kind: []u8 } -> Slot {
         let t = strip{ m, ty = f.resolved_ty }
-        if let key = find_type_key{ t } {
-            for name at i in TYPES {
-                if key == name { return Slot{ field = f, ty = name, default = f.value, accessor = ACCESSORS[i], enumeration = null } }
-            }
+        let mut key: []u8 = ""
+        if t is builtin{ name } { key = name }
+        if t is named{ path, args } and args.len == 0 { key = path }
+        for name at i in TYPES {
+            if key == name { return Slot{ field = f, ty = name, default = f.value, accessor = ACCESSORS[i], enumeration = null } }
         }
         if t is named{ args, decl } {
-            if args.len == 0 and m.all[decl].kind == build::Kind::enumeration {
+            if args.len == 0 and m.found.decls[decl].kind == build::Kind::enumeration {
                 let at = find_enum{ &m, d, f, at = decl } ifnull { return Slot{ field = f, ty = "", default = "", accessor = "", enumeration = null } }
                 let e = m.enums.items[at]
                 return Slot{ field = f, ty = e.name, default = rename_variant{ m, f, e }, accessor = "", enumeration = at }
@@ -317,8 +318,9 @@ namespace data_gen {
         return Slot{ field = f, ty = "", default = "", accessor = "", enumeration = null }
     }
 
-    // The index in m.enums of the enum m.all[at], which field f of component d has, added on
-    // first use; null, after saying why, if its fns' names would be another enum's.
+    // The index in m.enums of the enum m.found.decls[at], which field f of component d has,
+    // added on first use; null, after saying why, if the file can't name it or its fns' names
+    // would be another enum's.
     fn find_enum { mut m: Model, d: build::Decl, f: build::Field, at: usize } -> ?usize {
         let with_default = f.value.len > 0
         for &e at i in list::items{ list = m.enums } {
@@ -327,9 +329,12 @@ namespace data_gen {
                 return i
             }
         }
-        let decl = m.all[at]
-        let name = make_full_name{ heap = m.heap, d = decl, space = d.path }
-        let helper = make_snake{ heap = m.heap, name = replace_colons{ heap = m.heap, s = name } }
+        let decl = m.found.decls[at]
+        let name = try! build::name_decl{ found = m.found, decl = at, from = d.path } ifnull {
+            fail_at{ &m, d, line = f.line, col = f.col, msg = @fmt("the generated file, in `{}`, can't name `{}`'s type, {}: without the file's `use`s, lookup from there finds another declaration first: rename one", d.path, f.name, describe_type{ m, ty = f.resolved_ty }) }
+            return null
+        }
+        let helper = make_snake{ heap = m.heap, name }
         for e in list::items{ list = m.enums } {
             if e.helper == helper {
                 fail_at{ &m, d, line = f.line, col = f.col, msg = @fmt("the enums `{}` and `{}` would both have the generated name_{}, find_{} and get_{}: rename one", e.name, name, helper, helper, helper) }
@@ -388,7 +393,7 @@ namespace data_gen {
 
     // diff_state and dump_state write the namespace's SCHEMA into deltas.
     fn check_schema { mut m: Model } {
-        for d in m.decls {
+        for d in m.found.decls[..m.found.own] {
             if d.kind == build::Kind::constant and d.name == "SCHEMA" and d.path == m.space { return }
         }
         fail{ &m, m.comps.items[0].d, msg = @fmt("the generated diff_state and dump_state write `{}`'s const SCHEMA, the save format's version, into deltas, and it has none: declare `const SCHEMA: i64 = 1` beside the components", m.space) }
@@ -398,7 +403,7 @@ namespace data_gen {
     // beside its struct's generated one is the likely case.
     fn check_names { mut m: Model } {
         let names = list_generated_names{ m }
-        for d in m.decls {
+        for d in m.found.decls[..m.found.own] {
             if d.path != m.space { continue }
             for n in names {
                 if d.name == n.name {

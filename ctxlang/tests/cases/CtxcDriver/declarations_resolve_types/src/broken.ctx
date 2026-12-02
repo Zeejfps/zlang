@@ -1,0 +1,2 @@
+// A type that didn't parse: unknown, not_parsed, with no text.
+struct Broken { x: 5 }
