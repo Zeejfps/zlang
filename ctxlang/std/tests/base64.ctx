@@ -23,14 +23,10 @@ namespace base64_tests {
         @expect(&t, same == bytes)
     }
 
-    // Where decode refuses `text`, or null if it doesn't.
-    fn find_refusal { text: []u8, alphabet: base64::Alphabet } -> ?usize {
+    // `text` decoded into a buffer of its own: how many bytes, or why it isn't base64.
+    fn decode_scratch { text: []u8, alphabet: base64::Alphabet } -> !usize {
         let mut back: [64]u8
-        _ = base64::decode{ text, into = back[..], alphabet } iferr err{ error } {
-            if error is base64::malformed{ at } { return at }
-            return null
-        }
-        return null
+        return base64::decode{ text, into = back[..], alphabet }
     }
 
     #test
@@ -47,8 +43,8 @@ namespace base64_tests {
         round_trips{ &t, bytes, expected = "+/+/", alphabet = base64::Alphabet::standard, pad = true }
         round_trips{ &t, bytes, expected = "-_-_", alphabet = base64::Alphabet::url, pad = true }
         // Each alphabet refuses the other's two.
-        @expect(&t, find_refusal{ text = "-_-_", alphabet = base64::Alphabet::standard } == 0)
-        @expect(&t, find_refusal{ text = "+/+/", alphabet = base64::Alphabet::url } == 0)
+        @expect(&t, decode_scratch{ text = "-_-_", alphabet = base64::Alphabet::standard } is base64::malformed{ at == 0 })
+        @expect(&t, decode_scratch{ text = "+/+/", alphabet = base64::Alphabet::url } is base64::malformed{ at == 0 })
     }
 
     #test
@@ -63,19 +59,19 @@ namespace base64_tests {
     #test
     fn refuses_what_isnt_base64 { mut t: Test } {
         let standard = base64::Alphabet::standard
-        @expect(&t, find_refusal{ text = "Zm9v YmFy", alphabet = standard } == 4)
-        @expect(&t, find_refusal{ text = "Zm9v\nYmFy", alphabet = standard } == 4)
-        @expect(&t, find_refusal{ text = "Zg=a", alphabet = standard } == 2)
-        @expect(&t, find_refusal{ text = "Zg=", alphabet = standard } == 2)
-        @expect(&t, find_refusal{ text = "Zg===", alphabet = standard } == 2)
-        @expect(&t, find_refusal{ text = "Zm8==", alphabet = standard } == 3)
-        @expect(&t, find_refusal{ text = "Zm9v=", alphabet = standard } == 4)
-        @expect(&t, find_refusal{ text = "Zm9vY", alphabet = standard } == 4)
-        @expect(&t, find_refusal{ text = "=", alphabet = standard } == 0)
+        @expect(&t, decode_scratch{ text = "Zm9v YmFy", alphabet = standard } is base64::malformed{ at == 4 })
+        @expect(&t, decode_scratch{ text = "Zm9v\nYmFy", alphabet = standard } is base64::malformed{ at == 4 })
+        @expect(&t, decode_scratch{ text = "Zg=a", alphabet = standard } is base64::malformed{ at == 2 })
+        @expect(&t, decode_scratch{ text = "Zg=", alphabet = standard } is base64::malformed{ at == 2 })
+        @expect(&t, decode_scratch{ text = "Zg===", alphabet = standard } is base64::malformed{ at == 2 })
+        @expect(&t, decode_scratch{ text = "Zm8==", alphabet = standard } is base64::malformed{ at == 3 })
+        @expect(&t, decode_scratch{ text = "Zm9v=", alphabet = standard } is base64::malformed{ at == 4 })
+        @expect(&t, decode_scratch{ text = "Zm9vY", alphabet = standard } is base64::malformed{ at == 4 })
+        @expect(&t, decode_scratch{ text = "=", alphabet = standard } is base64::malformed{ at == 0 })
         // Unused bits that aren't 0: "Zh" would be "f" too.
-        @expect(&t, find_refusal{ text = "Zh==", alphabet = standard } == 1)
-        @expect(&t, find_refusal{ text = "Zm9=", alphabet = standard } == 2)
-        @expect(&t, find_refusal{ text = "Zm8=", alphabet = standard } == null)
+        @expect(&t, decode_scratch{ text = "Zh==", alphabet = standard } is base64::malformed{ at == 1 })
+        @expect(&t, decode_scratch{ text = "Zm9=", alphabet = standard } is base64::malformed{ at == 2 })
+        @expect(&t, decode_scratch{ text = "Zm8=", alphabet = standard } is ok)
     }
 
     #test{ panics = "base64::encode: into is too small" }

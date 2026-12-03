@@ -85,34 +85,25 @@ namespace websocket_tests {
         @expect(&t, padded.length == 5)
     }
 
-    // The close code of the protocol error parse_frame_head fails `frame` with, or 0.
-    fn find_refusal { frame: []u8, masked: bool } -> u16 {
-        _ = websocket::parse_frame_head{ buffer = frame, masked } iferr err{ error } {
-            if error is websocket::protocol{ code } { return code }
-            return 1
-        }
-        return 0
-    }
-
     #test
     fn refuses_what_the_rfc_refuses { mut t: Test } {
         // Reserved bits, each of the three.
-        @expect(&t, find_refusal{ frame = "\xC1\x00", masked = false } == 1002)
-        @expect(&t, find_refusal{ frame = "\xA1\x00", masked = false } == 1002)
-        @expect(&t, find_refusal{ frame = "\x91\x00", masked = false } == 1002)
+        @expect(&t, websocket::parse_frame_head{ buffer = "\xC1\x00", masked = false } is websocket::protocol{ code == 1002 })
+        @expect(&t, websocket::parse_frame_head{ buffer = "\xA1\x00", masked = false } is websocket::protocol{ code == 1002 })
+        @expect(&t, websocket::parse_frame_head{ buffer = "\x91\x00", masked = false } is websocket::protocol{ code == 1002 })
         // Opcodes 3 to 7 and 11 to 15 are reserved.
-        @expect(&t, find_refusal{ frame = "\x83\x00", masked = false } == 1002)
-        @expect(&t, find_refusal{ frame = "\x8B\x00", masked = false } == 1002)
+        @expect(&t, websocket::parse_frame_head{ buffer = "\x83\x00", masked = false } is websocket::protocol{ code == 1002 })
+        @expect(&t, websocket::parse_frame_head{ buffer = "\x8B\x00", masked = false } is websocket::protocol{ code == 1002 })
         // Masked where frames mustn't be, and unmasked where they must.
-        @expect(&t, find_refusal{ frame = "\x81\x85\x37\xfa\x21\x3d", masked = false } == 1002)
-        @expect(&t, find_refusal{ frame = "\x81\x05", masked = true } == 1002)
+        @expect(&t, websocket::parse_frame_head{ buffer = "\x81\x85\x37\xfa\x21\x3d", masked = false } is websocket::protocol{ code == 1002 })
+        @expect(&t, websocket::parse_frame_head{ buffer = "\x81\x05", masked = true } is websocket::protocol{ code == 1002 })
         // A control frame fragmented, or longer than 125 bytes.
-        @expect(&t, find_refusal{ frame = "\x09\x00", masked = false } == 1002)
-        @expect(&t, find_refusal{ frame = "\x89\x7E\x00\x7E", masked = false } == 1002)
+        @expect(&t, websocket::parse_frame_head{ buffer = "\x09\x00", masked = false } is websocket::protocol{ code == 1002 })
+        @expect(&t, websocket::parse_frame_head{ buffer = "\x89\x7E\x00\x7E", masked = false } is websocket::protocol{ code == 1002 })
         // A 64-bit length with its top bit set.
-        @expect(&t, find_refusal{ frame = "\x82\x7F\x80\x00\x00\x00\x00\x00\x00\x00", masked = false } == 1002)
+        @expect(&t, websocket::parse_frame_head{ buffer = "\x82\x7F\x80\x00\x00\x00\x00\x00\x00\x00", masked = false } is websocket::protocol{ code == 1002 })
         // A whole frame is fine.
-        @expect(&t, find_refusal{ frame = "\x8A\x00", masked = false } == 0)
+        @expect(&t, websocket::parse_frame_head{ buffer = "\x8A\x00", masked = false } is ok)
     }
 
     // The code parse_close reads, or 1 for invalid_text, 2 for a protocol error.
