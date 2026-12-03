@@ -318,17 +318,6 @@ as the write-ups gave them.
     a zero opaque `Exe` that no `exe` call gave. Private fields, or a struct whose literal only
     its module may write, would say it. *Hit by 1:* ctxc/build as a module.
 
-68. **A result that points into a `mut` field's data can't say so, so nothing checks it: a
-    dangling slice compiles.** json_gen's `read_x { mut reader: json::Reader, ... } -> !X` gives
-    strings that are slices of `reader.input`, but `-> !X from reader` is refused (`from` names
-    read-only fields), and with no contract the escape check takes the result to point at
-    nothing of the caller's:
-    `fn leak {} -> !P { let mut buf: [8]u8 = ...; let mut reader = json::Reader{ input = buf[..2], .. }; return try read_p{ &reader } }`
-    compiles and returns slices of a dead local. std's `json::read_raw` has the same hole. A
-    contract that can name what a `mut` field's value holds (its slices and pointers, not the
-    place the field is), checked at calls as `from` is, would close it. *Safety, not
-    convenience.* *Hit by 2:* json_gen, std's json.
-
 69. **A generated generic fn's parameter can capture a program's type.** json_gen's
     `fn read_x(S) { ... }` makes a user type named `S` mean the parameter inside, so the
     generator refuses a type named `S`; no spelling of a generic parameter is safe from
@@ -354,18 +343,3 @@ as the write-ups gave them.
     json_gen's `next_item`, `read_null` and `read_type` copy the whole `Reader` to peek. A
     `json::peek_offset{ reader }` (or the offset on `peek_token`'s result) would say it.
     *Hit by 1:* json_gen.
-
-74. **The escape check misses four ways a local's address gets out** (found while making the
-    mut-field rule precise on the `escape-mut` branch; each is there on main too; the branch
-    closes the first three). *Safety, not
-    convenience.*
-    - A store into a local's pointees is recorded as the local itself holding it, one level too
-      shallow: `push{ &l, item = &x }; return l.items[0]` returns `&x` unchecked.
-    - A summary takes `&local` as what the local holds:
-      `fn f { x: *u32 } -> *u32 { let mut l = x; let p = &l; return p.* }` isn't caught.
-    - A value stored into memory reached through a pointer read from a static isn't checked.
-    - A copy taken before a store misses the store:
-      `let l2 = l; list::push{ &l, item = &x }; return list::items{ list = l2 }` returns `&x`.
-    Paths with dereference steps in the checker (following a deref to the locals it points at,
-    then into their parts), the step after the branch's struct parts, would close the first two.
-    *Hit by 1:* the escape check's own work.
