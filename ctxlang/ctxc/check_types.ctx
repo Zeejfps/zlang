@@ -311,9 +311,7 @@ namespace check {
     // The error at the first use of a name the program lacks, once, however often the use is
     // resolved.
     fn lack_error { mut c: Checker, n: syntax::Name } {
-        let mut b = message{ c }
-        try! utf8::push_fmt{ &b, text = @fmt("unknown type or namespace `{}`", n.text) }
-        let msg = utf8::view{ b }
+        let msg = format{ c, msg = @fmt("unknown type or namespace `{}`", n.text) }
         for d in diag::items{ diags = c.diags.* } {
             if d.span.file == n.span.file and d.span.start == n.span.start and d.lacks.len > 0 { return }
         }

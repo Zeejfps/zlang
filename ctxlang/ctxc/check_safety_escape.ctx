@@ -629,15 +629,12 @@ namespace check {
             for k in 0..xs.len {
                 if xs[k].root == p.root and same_steps{ a = xs[k].steps, b = p.steps } { have = true }
             }
-            if not have { add_place{ xs = &out, p } }
+            if not have { push{ xs = &out, n = p } }
             i = i + 1
         }
         return list::items{ list = out }
     }
 
-    fn add_place { mut xs: list::List(Place, Heap), p: Place } {
-        try! list::push{ list = &xs, item = p }
-    }
 
     // Whether a value of type t can hold a pointer: only such values carry where they point.
     fn contains_ptr { mut c: Checker, t: Id, seen: []u32 } -> bool {
@@ -660,8 +657,7 @@ namespace check {
         match types::get{ s = c.ty, id = x } {
             ptr | slice | strlit | intlit | floatlit | param => { return true }
             func{ bound } => { return bound }
-            opt{ elem } => { return holds_ptr{ &c, t = elem, seen, unknown } }
-            array{ elem } => { return holds_ptr{ &c, t = elem, seen, unknown } }
+            opt{ elem } | array{ elem } => { return holds_ptr{ &c, t = elem, seen, unknown } }
             distinct{ base } => { return holds_ptr{ &c, t = base, seen, unknown } }
             record{ decl } => {
                 if has_id{ xs = seen, n = decl } { return false }
@@ -976,8 +972,7 @@ namespace check {
     // The type a pointer or a slice of type t points to.
     fn pointee_type { c: Checker, t: Id } -> Id {
         match types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } {
-            ptr{ elem } => { return elem }
-            slice{ elem } => { return elem }
+            ptr{ elem } | slice{ elem } => { return elem }
             else => { return types::ERROR }
         }
     }
@@ -1029,16 +1024,13 @@ namespace check {
         let mut b = e
         while access_of{ c, e = b } is field | arr {
             match b.k {
-                field{ base } => { b = base.* }
-                index{ base } => { b = base.* }
+                field{ base } | index{ base } => { b = base.* }
                 else => { return no_vars{} }
             }
         }
         if access_of{ c, e = b } is stat { return no_vars{} }
         match b.k {
-            field{ base } => { return derives_deep{ &c, e = base.* } }
-            index{ base } => { return derives_deep{ &c, e = base.* } }
-            deref{ base } => { return derives_deep{ &c, e = base.* } }
+            field{ base } | index{ base } | deref{ base } => { return derives_deep{ &c, e = base.* } }
             else => { return no_vars{} }
         }
     }
@@ -1297,17 +1289,14 @@ namespace check {
         let mut b = e
         while access_of{ c, e = b } is field | arr {
             match b.k {
-                field{ base } => { b = base.* }
-                index{ base } => { b = base.* }
+                field{ base } | index{ base } => { b = base.* }
                 else => { return no_vars{} }
             }
         }
         // A capability's static lives as long as the program, whatever holds the capability.
         if access_of{ c, e = b } is stat { return no_vars{} }
         match b.k {
-            field{ base } => { return derives_raw{ &c, e = base.* } }
-            index{ base } => { return derives_raw{ &c, e = base.* } }
-            deref{ base } => { return derives_raw{ &c, e = base.* } }
+            field{ base } | index{ base } | deref{ base } => { return derives_raw{ &c, e = base.* } }
             else => { return no_vars{} }
         }
     }
@@ -1426,7 +1415,7 @@ namespace check {
         let mut out = list::new(Place){ realloc = arena::alloc, heap = c.heap }
         let mut i: usize = 0
         while i < a.len + b.len {
-            add_place{ xs = &out, p = if i < a.len { a[i] } else { b[i - a.len] } }
+            push{ xs = &out, n = if i < a.len { a[i] } else { b[i - a.len] } }
             i = i + 1
         }
         return list::items{ list = out }
@@ -1437,9 +1426,7 @@ namespace check {
     fn describe_local { c: Checker, v: u32 } -> utf8::String {
         let x = get_var{ c, v }
         if x.kind == VarKind::literal { return utf8::from_literal{ "an array literal" } }
-        let mut b = message{ c }
-        try! utf8::push_fmt{ &b, text = @fmt("local `{}`", x.name) }
-        return utf8::view{ b }
+        return format{ c, msg = @fmt("local `{}`", x.name) }
     }
 
     // Locals in the order of their declarations, so that a message about one of several names
@@ -1468,7 +1455,7 @@ namespace check {
         let mut out = list::new(Place){ realloc = arena::alloc, heap = c.heap }
         let mut i: usize = 0
         while i < xs.len {
-            add_place{ xs = &out, p = xs[i] }
+            push{ xs = &out, n = xs[i] }
             let ys = list::items{ list = out }
             let mut k = ys.len - 1
             while k > 0 and place_less{ c, a = ys[k], b = ys[k - 1] } {
@@ -1523,9 +1510,7 @@ namespace check {
         // it is a local within its scope, which takes it.
         let outlives = through or get_var{ c, v = root }.indirect or get_var{ c, v = root }.depth < get_var{ c, v = ds[0] }.depth
         if outlives and comes_from_task{ &c, e = rhs, v = ds[0] } {
-            let mut f = message{ c }
-            try! utf8::push_fmt{ b = &f, text = @fmt("use it where {} is, or give the task data that outlives this store", name.bytes) }
-            if let m = describe_task_escape{ &c, v = ds[0], part = 0, what = "this value", fix = utf8::view{ b = f }.bytes } {
+            if let m = describe_task_escape{ &c, v = ds[0], part = 0, what = "this value", fix = format{ c, msg = @fmt("use it where {} is, or give the task data that outlives this store", name.bytes) }.bytes } {
                 escape_error{ &c, t, at, msg = m }
                 return
             }
@@ -1611,7 +1596,7 @@ namespace check {
                 if f.mutable {
                     if it.value.k is addr{ e = x } {
                         let p = place_path{ c, e = x.* }
-                        if p != null { add_ref{ xs = &refs, r = HeldRef{ p, holder = "", field = item_name{ c, it }, at = it.value.span } } }
+                        if p != null { push{ xs = &refs, n = HeldRef{ p, holder = "", field = item_name{ c, it }, at = it.value.span } } }
                     }
                 } else {
                     let holder = match it.value.k {
@@ -1629,7 +1614,7 @@ namespace check {
             while i < fw.len {
                 let f = fw[i]
                 if f.mutable {
-                    add_ref{ xs = &refs, r = HeldRef{ p = Place{ root = root_var{ c, v = f.var }, steps = slice::empty([]u8){} }, holder = "", field = f.name, at = expr_at{ e } } }
+                    push{ xs = &refs, n = HeldRef{ p = Place{ root = root_var{ c, v = f.var }, steps = slice::empty([]u8){} }, holder = "", field = f.name, at = expr_at{ e } } }
                 } else if f.conv == null {
                     held_refs{ xs = &refs, c, places = held_by{ c, v = f.var }, holder = f.name, field = f.name, at = expr_at{ e } }
                 }
@@ -1700,14 +1685,11 @@ namespace check {
         return not external
     }
 
-    fn add_ref { mut xs: list::List(HeldRef, Heap), r: HeldRef } {
-        try! list::push{ list = &xs, item = r }
-    }
 
     fn held_refs { mut xs: list::List(HeldRef, Heap), c: Checker, places: []Place, holder: []u8, field: []u8, at: source::Span } {
         let ps = places_in_order{ c, xs = places }
         for i in 0..ps.len {
-            add_ref{ &xs, r = HeldRef{ p = ps[i], holder, field, at } }
+            push{ &xs, n = HeldRef{ p = ps[i], holder, field, at } }
         }
     }
 }

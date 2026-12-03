@@ -185,11 +185,11 @@ namespace check {
             if kinds == 3 { error{ &c, at = arm.span, msg = utf8::from_literal{ "an arm can't list `ok` or `err` with errors" } } }
             restore{ &c, s = s0 }
             if skip {
-                add_branch{ xs = &bs, b = Branch{ t = types::NO_TYPE, value = Value::none } }
+                push{ xs = &bs, n = Branch{ t = types::NO_TYPE, value = Value::none } }
             } else {
-                add_branch{ xs = &bs, b = branch{ &c, b = arm.body, vars = first, facts = slice::empty(Fact){}, exp, value = value and not bare, drop } }
+                push{ xs = &bs, n = branch{ &c, b = arm.body, vars = first, facts = slice::empty(Fact){}, exp, value = value and not bare, drop } }
             }
-            add_state{ xs = &results, s = save{ c } }
+            push{ xs = &results, n = save{ c } }
         }
         let ok_seen = has_id{ xs = list::items{ list = seen }, n = 0 }
         let err_seen = has_id{ xs = list::items{ list = seen }, n = 1 }
@@ -402,9 +402,9 @@ namespace check {
     // digits, a floatlit's power of ten, and its sign.
     fn lit_fields { mut c: Checker, t: Id } -> []types::Field {
         let mut out = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
-        add_field{ xs = &out, f = types::Field{ name = "digits", mutable = false, ty = types::slice{ s = &c.ty, elem = types::U8, mutable = false } } }
-        if t == types::FLOATLIT { add_field{ xs = &out, f = types::Field{ name = "exponent", mutable = false, ty = types::I32 } } }
-        add_field{ xs = &out, f = types::Field{ name = "negative", mutable = false, ty = types::BOOL } }
+        push{ xs = &out, n = types::Field{ name = "digits", mutable = false, ty = types::slice{ s = &c.ty, elem = types::U8, mutable = false } } }
+        if t == types::FLOATLIT { push{ xs = &out, n = types::Field{ name = "exponent", mutable = false, ty = types::I32 } } }
+        push{ xs = &out, n = types::Field{ name = "negative", mutable = false, ty = types::BOOL } }
         return list::items{ list = out }
     }
 
@@ -415,45 +415,45 @@ namespace check {
             enumeration{ decl } => {
                 let names = enum_names{ c, d = decl }
                 for i in 0..names.len {
-                    add_variant{ xs = &out, v = Variant{ name = names[i], fields = null } }
+                    push{ xs = &out, n = Variant{ name = names[i], fields = null } }
                 }
             }
             opt{ elem } => {
-                add_variant{ xs = &out, v = Variant{ name = "null", fields = null } }
+                push{ xs = &out, n = Variant{ name = "null", fields = null } }
                 let mut fs = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
-                add_field{ xs = &fs, f = types::Field{ name = "value", mutable = false, ty = elem } }
-                add_variant{ xs = &out, v = Variant{ name = "some", fields = list::items{ list = fs } } }
+                push{ xs = &fs, n = types::Field{ name = "value", mutable = false, ty = elem } }
+                push{ xs = &out, n = Variant{ name = "some", fields = list::items{ list = fs } } }
             }
             sum{ decl, args } => {
                 let vs = get_decl{ c, d = decl }.variants
                 for v in vs {
                     let fs = v.fields
                     if fs == null {
-                        add_variant{ xs = &out, v }
+                        push{ xs = &out, n = v }
                     } else {
-                        add_variant{ xs = &out, v = Variant{ name = v.name, fields = subst_fields{ &c, fields = fs, decl, args } } }
+                        push{ xs = &out, n = Variant{ name = v.name, fields = subst_fields{ &c, fields = fs, decl, args } } }
                     }
                 }
             }
             // `!T`: `ok{ value }` (`ok` alone for a bare `!`) and `err{ error }`.
             res{ ok, errs } => {
                 if types::prune{ s = c.ty, t = ok } == types::VOID {
-                    add_variant{ xs = &out, v = Variant{ name = "ok", fields = null } }
+                    push{ xs = &out, n = Variant{ name = "ok", fields = null } }
                 } else {
                     let mut fs = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
-                    add_field{ xs = &fs, f = types::Field{ name = "value", mutable = false, ty = ok } }
-                    add_variant{ xs = &out, v = Variant{ name = "ok", fields = list::items{ list = fs } } }
+                    push{ xs = &fs, n = types::Field{ name = "value", mutable = false, ty = ok } }
+                    push{ xs = &out, n = Variant{ name = "ok", fields = list::items{ list = fs } } }
                 }
                 let mut es = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
-                add_field{ xs = &es, f = types::Field{ name = "error", mutable = false, ty = errs } }
-                add_variant{ xs = &out, v = Variant{ name = "err", fields = list::items{ list = es } } }
+                push{ xs = &es, n = types::Field{ name = "error", mutable = false, ty = errs } }
+                push{ xs = &out, n = Variant{ name = "err", fields = list::items{ list = es } } }
             }
             // An error: one variant per error of its set, which must be inferred by now.
             errs => { return variants_of{ &c, t = eset_of{ &c, t } } }
             eset{ errs } => {
                 for i in 0..errs.len {
                     let d = get_decl{ c, d = errs[i] }
-                    add_variant{ xs = &out, v = Variant{ name = d.qual, fields = fault_fields{ c, d = errs[i] } } }
+                    push{ xs = &out, n = Variant{ name = d.qual, fields = fault_fields{ c, d = errs[i] } } }
                 }
             }
             else => {}
@@ -465,7 +465,7 @@ namespace check {
         if args.len == 0 { return fields }
         let mut out = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
         for f in fields {
-            add_field{ xs = &out, f = types::Field{ name = f.name, mutable = f.mutable, ty = types::subst{ s = &c.ty, t = f.ty, decl, args } } }
+            push{ xs = &out, n = types::Field{ name = f.name, mutable = f.mutable, ty = types::subst{ s = &c.ty, t = f.ty, decl, args } } }
         }
         return list::items{ list = out }
     }
@@ -556,11 +556,11 @@ namespace check {
             if fl == null { return null }
             if untagged {
                 // every field at 0, as in a C union
-                push_u64{ xs = &offs, n = 0 }
+                push{ xs = &offs, n = 0 }
                 if fl.size > off { off = fl.size }
             } else {
                 off = align_up{ n = off, a = fl.align }
-                push_u64{ xs = &offs, n = off }
+                push{ xs = &offs, n = off }
                 off = off + fl.size
             }
             if fl.align > al { al = fl.align }
@@ -587,7 +587,7 @@ namespace check {
                     let fl = layout{ &c, t = fs[j].ty }
                     if fl == null { return null }
                     off = align_up{ n = off, a = fl.align }
-                    push_u64{ xs = &offs, n = off }
+                    push{ xs = &offs, n = off }
                     off = off + fl.size
                     if fl.align > pal { pal = fl.align }
                 }
@@ -780,11 +780,7 @@ namespace check {
         // A literal's type that nothing has fixed, `{integer}`, is no type to write.
         let shown = tstr{ c, t }
         if shown.bytes.len == 0 or shown.bytes[0] == '{' { return }
-        let mut w = message{ c }
-        try! utf8::push_fmt{ b = &w, text = @fmt("@as({}, {})", tstr{ c, t }.bytes, source_text{ c, span = e.span }) }
-        let mut m = message{ c }
-        try! utf8::push_fmt{ b = &m, text = @fmt("convert `{}` to {}", source_text{ c, span = e.span }, tstr{ c, t }.bytes) }
-        suggest_at{ &c, at = e.span, text = utf8::view{ b = w }.bytes, msg = utf8::view{ b = m } }
+        suggest_at{ &c, at = e.span, text = format{ c, msg = @fmt("@as({}, {})", tstr{ c, t }.bytes, source_text{ c, span = e.span }) }.bytes, msg = format{ c, msg = @fmt("convert `{}` to {}", source_text{ c, span = e.span }, tstr{ c, t }.bytes) } }
     }
 
     fn nowhere {} -> source::Span {
@@ -800,28 +796,23 @@ namespace check {
         return utf8::builder{ realloc = arena::alloc, heap = c.heap }
     }
 
+    // The text msg writes.
+    fn format { c: Checker, msg: fmt::Writer(alloc::Error) } -> utf8::String {
+        let mut b = message{ c }
+        try! utf8::push_fmt{ &b, text = msg }
+        return utf8::view{ b }
+    }
+
     fn str { s: []u8 } -> utf8::String {
         return utf8::String{ bytes = s }
     }
 
 
-    fn push { mut xs: list::List(u32, Heap), n: u32 } {
+    fn push(T) { mut xs: list::List(T, Heap), n: T } {
         try! list::push{ list = &xs, item = n }
     }
 
-    fn push_i64 { mut xs: list::List(i64, Heap), n: i64 } {
-        try! list::push{ list = &xs, item = n }
-    }
 
-    fn push_u64 { mut xs: list::List(u64, Heap), n: u64 } {
-        try! list::push{ list = &xs, item = n }
-    }
 
-    fn add_field { mut xs: list::List(types::Field, Heap), f: types::Field } {
-        try! list::push{ list = &xs, item = f }
-    }
 
-    fn add_variant { mut xs: list::List(Variant, Heap), v: Variant } {
-        try! list::push{ list = &xs, item = v }
-    }
 }

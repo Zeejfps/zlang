@@ -647,7 +647,7 @@ namespace lower {
                 let sorted = if external { fields } else { sorted_fields{ l, fields } }
                 let mut fs = list::new(types::Field){ realloc = arena::alloc, heap = l.heap }
                 for f in sorted {
-                    add_field{ xs = &fs, f = types::Field{ name = f.name, mutable = f.mutable, ty = norm{ &l, t = f.ty } } }
+                    check::push{ xs = &fs, n = types::Field{ name = f.name, mutable = f.mutable, ty = norm{ &l, t = f.ty } } }
                 }
                 // IR has no `&thread fn`: it is a `&fn` there.
                 return types::func{ s = &l.c.ty, fields = list::items{ list = fs }, ret = norm{ &l, t = ret }, bound, external, keeps = slice::empty(types::Keep){}, thread = false }
@@ -665,15 +665,12 @@ namespace lower {
         return list::items{ list = out }
     }
 
-    fn add_field { mut xs: list::List(types::Field, Heap), f: types::Field } {
-        try! list::push{ list = &xs, item = f }
-    }
 
     // A function type's fields, sorted by name.
     fn sorted_fields { l: Lower, fields: []types::Field } -> []types::Field {
         let mut out = list::new(types::Field){ realloc = arena::alloc, heap = l.heap }
         for i in 0..fields.len {
-            add_field{ xs = &out, f = fields[i] }
+            check::push{ xs = &out, n = fields[i] }
             let ys = list::items{ list = out }
             let mut k = ys.len - 1
             while k > 0 and check::bytes_less{ a = ys[k].name, b = ys[k - 1].name } {
@@ -840,8 +837,7 @@ namespace lower {
                 try utf8::push{ &b, s = utf8::from_literal{ "?" } }
                 try write_type{ l, t = elem, &b }
             }
-            record{ decl, args } => { try generic{ l, decl, args, &b } }
-            sum{ decl, args } => { try generic{ l, decl, args, &b } }
+            record{ decl, args } | sum{ decl, args } => { try generic{ l, decl, args, &b } }
             func{ fields, ret, bound } => {
                 try utf8::push{ &b, s = if bound { utf8::from_literal{ "&fn{" } } else { utf8::from_literal{ "fn{" } } }
                 for f at i in fields {
@@ -1184,12 +1180,12 @@ namespace lower {
         let mut b = list::new(u8){ realloc = arena::alloc, heap = l.heap }
         for ch in bytes {
             if ch < 128 {
-                push_byte{ xs = &b, n = ch }
+                check::push{ xs = &b, n = ch }
             } else {
-                push_byte{ xs = &b, n = '\\' }
-                push_byte{ xs = &b, n = 'x' }
-                push_byte{ xs = &b, n = hex{ d = ch / 16 } }
-                push_byte{ xs = &b, n = hex{ d = ch % 16 } }
+                check::push{ xs = &b, n = '\\' }
+                check::push{ xs = &b, n = 'x' }
+                check::push{ xs = &b, n = hex{ d = ch / 16 } }
+                check::push{ xs = &b, n = hex{ d = ch % 16 } }
             }
         }
         return list::items{ list = b }
@@ -1200,9 +1196,6 @@ namespace lower {
         return 'a' + d - 10
     }
 
-    fn push_byte { mut xs: list::List(u8, Heap), n: u8 } {
-        try! list::push{ list = &xs, item = n }
-    }
 
     fn variant_at { vs: []check::Variant, name: []u8 } -> u32 {
         let i = check::variant_index{ vs, name }
@@ -1628,7 +1621,7 @@ namespace lower {
         let mut b = message{ l }
         if w.callee == NONE {
             let func{ fields = ff, ret = fr } = get{ l, t = w.frm } else { @panic("lower: a widening of a non-function") }
-            add_field{ xs = &ctx, f = types::Field{ name = "fn", mutable = false, ty = w.frm } }
+            check::push{ xs = &ctx, n = types::Field{ name = "fn", mutable = false, ty = w.frm } }
             takes = sorted_fields{ l, fields = ff }
             cr = fr
             try! utf8::push_fmt{ &b, text = @fmt("({})", type_name{ l, t = w.frm }) }
@@ -1639,14 +1632,14 @@ namespace lower {
             cr = if q.targs.len == 0 { x.ret } else { types::subst{ s = &l.c.ty, t = x.ret, decl = q.decl, args = q.targs } }
             for f in takes {
                 let h = types::find_field{ fields = tf, name = f.name }
-                add_field{ xs = &ctx, f = types::Field{ name = f.name, mutable = f.mutable or (h != null and h.mutable), ty = f.ty } }
+                check::push{ xs = &ctx, n = types::Field{ name = f.name, mutable = f.mutable or (h != null and h.mutable), ty = f.ty } }
             }
             try! utf8::push{ &b, s = str{ s = inst_name{ l, x, targs = q.targs } } }
         }
         try! utf8::push_fmt{ &b, text = @fmt(" as {}", type_name{ l, t = w.to }) }
         let mut i: usize = 0
         while i < tf.len {
-            if types::find_field{ fields = list::items{ list = ctx }, name = tf[i].name } == null { add_field{ xs = &ctx, f = tf[i] } }
+            if types::find_field{ fields = list::items{ list = ctx }, name = tf[i].name } == null { check::push{ xs = &ctx, n = tf[i] } }
             i = i + 1
         }
         let fs = list::items{ list = ctx }
@@ -2200,10 +2193,7 @@ namespace lower {
 
     fn elem_of { l: Lower, t: Id } -> Id {
         match get{ l, t } {
-            array{ elem } => { return elem }
-            slice{ elem } => { return elem }
-            ptr{ elem } => { return elem }
-            opt{ elem } => { return elem }
+            array{ elem } | slice{ elem } | ptr{ elem } | opt{ elem } => { return elem }
             else => { @panic("lower: a type without elements") }
         }
     }
@@ -4069,7 +4059,7 @@ namespace lower {
                 add_arg{ xs = &args, a = ir::Arg{ index = @as(u32, i), value = mk{ ty = tid{ &l, t = arg_type{ &l, f, ptrs = true } }, k = ir::ExprKind::capref } } }
             } else {
                 at = @as(u32, i)
-                add_field{ xs = &left, f }
+                check::push{ xs = &left, n = f }
             }
         }
         let ret = types::prune{ s = l.c.ty, t = x.ret }
@@ -4230,7 +4220,7 @@ namespace lower {
     // A writer piece, v of type t, called with the put: converted to `&fn{ put: P } -> E!`.
     fn writer_call { mut l: Lower, w: Texts, t: Id, v: ir::Expr, at: source::Span } -> ir::Expr {
         let mut fs = list::new(types::Field){ realloc = arena::alloc, heap = l.heap }
-        add_field{ xs = &fs, f = types::Field{ name = "put", mutable = false, ty = w.p.src } }
+        check::push{ xs = &fs, n = types::Field{ name = "put", mutable = false, ty = w.p.src } }
         let wt = types::func{ s = &l.c.ty, fields = list::items{ list = fs }, ret = w.p.ret, bound = true, external = false, keeps = slice::empty(types::Keep){}, thread = false }
         let f = coerce{ &l, x = v, frm = t, to = wt, at }
         let rty = tid{ &l, t = w.p.ret }

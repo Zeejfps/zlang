@@ -1223,9 +1223,7 @@ namespace check {
                 if type_mentions{ te = f.ty, names = tparams } {
                     errorf{ &c, at = expr_at{ e = value }, msg = @fmt("field `{}` can't have a default: its type mentions a generic parameter", f.name.text) }
                 } else {
-                    let mut b = message{ c }
-                    try! utf8::push_fmt{ &b, text = @fmt("{}::{}", get_decl{ c, d }.name.text, f.name.text) }
-                    let name = syntax::Name{ id = f.name.id, span = f.name.span, text = utf8::view{ b }.bytes }
+                    let name = syntax::Name{ id = f.name.id, span = f.name.span, text = format{ c, msg = @fmt("{}::{}", get_decl{ c, d }.name.text, f.name.text) }.bytes }
                     let x = syntax::Decl{ id = f.default_id, span = f.span, attrs = slice::empty(syntax::Attr){}, k = syntax::DeclKind::constant{ name, ty = f.ty, value } }
                     k = declare{ &c, kind = Kind::constant, x, file, name, tparams = no_names{}, ns }
                     push{ xs = &c.consts, n = k }
@@ -1265,10 +1263,7 @@ namespace check {
                 }
                 return false
             }
-            ptr{ elem } => { return type_mentions{ te = elem.*, names } }
-            opt{ elem } => { return type_mentions{ te = elem.*, names } }
-            slice{ elem } => { return type_mentions{ te = elem.*, names } }
-            array{ elem } => { return type_mentions{ te = elem.*, names } }
+            ptr{ elem } | opt{ elem } | slice{ elem } | array{ elem } => { return type_mentions{ te = elem.*, names } }
             func{ params, ret } => {
                 for i in 0..params.len {
                     if type_mentions{ te = params[i].ty, names } { return true }
@@ -1327,9 +1322,7 @@ namespace check {
     fn qualify { c: Checker, ns: u32, name: []u8 } -> []u8 {
         let prefix = get_space{ c, ns }.qual
         if prefix.len == 0 { return name }
-        let mut b = message{ c }
-        try! utf8::push_fmt{ &b, text = @fmt("{}::{}", prefix, name) }
-        return utf8::view{ b }.bytes
+        return format{ c, msg = @fmt("{}::{}", prefix, name) }.bytes
     }
 
     // Names e in namespace ns. A declaration of a name already declared there is an error
@@ -1409,38 +1402,37 @@ namespace check {
     fn resolve_struct { mut c: Checker, d: u32 } {
         let x = get_decl{ c, d }
         let sc = own_scope{ &c, d }
-        let mut out = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
-        if x.syn.k is record{ fields } {
-            for f at i in fields {
-                let twice = seen_field{ fields, i }
-                if twice { duplicate{ &c, what = utf8::from_literal{ "field" }, name = f.name, at = f.span } }
-                let t = rtype{ &c, te = f.ty, sc, allow_bound = false }
-                add_field{ xs = &out, f = types::Field{ name = f.name.text, mutable = false, ty = t } }
-                if twice { poison_field{ xs = &out, name = f.name.text } }
-            }
-        }
-        list::at{ list = c.decls, i = d }.fields = list::items{ list = out }
+        let mut fields: []syntax::Field = slice::empty(syntax::Field){}
+        if x.syn.k is record{ fields = fs } { fields = fs }
+        list::at{ list = c.decls, i = d }.fields = resolve_fields{ &c, fields, sc, fault = null }
     }
 
     // An error's payload (§8, Errors), resolved as a struct's fields are.
     fn resolve_fault { mut c: Checker, d: u32 } {
         let x = get_decl{ c, d }
         let sc = own_scope{ &c, d }
+        let mut fields: []syntax::Field = slice::empty(syntax::Field){}
+        if x.syn.k is fault{ fields = fs } { if let f = fs { fields = f } }
+        list::at{ list = c.decls, i = d }.fields = resolve_fields{ &c, fields, sc, fault = x.name.text }
+    }
+
+    // The types of fields, a struct's, a variant's or, for fault, error fault's payload, which
+    // holds no `!T` or error. A duplicate's every field of its name takes the error type.
+    fn resolve_fields { mut c: Checker, fields: []syntax::Field, sc: Scope, fault: ?[]u8 } -> []types::Field {
         let mut out = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
-        if x.syn.k is fault{ fields = fs } {
-            let fields = fs ifnull { slice::empty(syntax::Field){} }
-            for f at i in fields {
-                let twice = seen_field{ fields, i }
-                if twice { duplicate{ &c, what = utf8::from_literal{ "field" }, name = f.name, at = f.span } }
-                let t = rtype{ &c, te = f.ty, sc, allow_bound = false }
+        for f at i in fields {
+            let twice = seen_field{ fields, i }
+            if twice { duplicate{ &c, what = utf8::from_literal{ "field" }, name = f.name, at = f.span } }
+            let t = rtype{ &c, te = f.ty, sc, allow_bound = false }
+            if let name = fault {
                 if holds_fail{ &c, t, depth = 0 } {
-                    errorf{ &c, at = f.span, msg = @fmt("error `{}`'s field `{}` can't hold {}: a payload holds no `!T` or error", x.name.text, f.name.text, tstr{ c, t }.bytes) }
+                    errorf{ &c, at = f.span, msg = @fmt("error `{}`'s field `{}` can't hold {}: a payload holds no `!T` or error", name, f.name.text, tstr{ c, t }.bytes) }
                 }
-                add_field{ xs = &out, f = types::Field{ name = f.name.text, mutable = false, ty = t } }
-                if twice { poison_field{ xs = &out, name = f.name.text } }
             }
+            push{ xs = &out, n = types::Field{ name = f.name.text, mutable = false, ty = t } }
+            if twice { poison_field{ xs = &out, name = f.name.text } }
         }
-        list::at{ list = c.decls, i = d }.fields = list::items{ list = out }
+        return list::items{ list = out }
     }
 
     // Whether t is or holds a `!T` or an error, as a field, an element or a payload.
@@ -1524,7 +1516,7 @@ namespace check {
                 }
                 let came = cap_member{ out = list::items{ list = out }, from = list::items{ list = from }, vars = list::items{ list = vars }, vfrom = list::items{ list = vfrom }, name = f.name.text }
                 if came != null and f.name.text.len > 0 { cap_clash{ &c, x, name = f.name, at = f.span, came } }
-                add_field{ xs = &out, f = types::Field{ name = f.name.text, mutable = false, ty = t } }
+                push{ xs = &out, n = types::Field{ name = f.name.text, mutable = false, ty = t } }
                 push{ xs = &from, n = NONE }
                 i = i + 1
             }
@@ -1668,7 +1660,7 @@ namespace check {
             let came = cap_member{ out = list::items{ list = out }, from = list::items{ list = from }, vars = list::items{ list = vars }, vfrom = list::items{ list = vfrom }, name }
             if came == null {
                 if field {
-                    add_field{ xs = &out, f = y.fields[f] }
+                    push{ xs = &out, n = y.fields[f] }
                     push{ xs = &from, n = i }
                 } else {
                     try! list::push{ list = &vars, item = y.vars[f - y.fields.len] }
@@ -1803,17 +1795,9 @@ namespace check {
                 }
                 let vfields = v.fields
                 if vfields == null {
-                    add_variant{ xs = &out, v = Variant{ name = v.name.text, fields = null } }
+                    push{ xs = &out, n = Variant{ name = v.name.text, fields = null } }
                 } else {
-                    let mut fs = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
-                    for f at j in vfields {
-                        let twice = seen_field{ fields = vfields, i = j }
-                        if twice { duplicate{ &c, what = utf8::from_literal{ "field" }, name = f.name, at = f.span } }
-                        let t = rtype{ &c, te = f.ty, sc, allow_bound = false }
-                        add_field{ xs = &fs, f = types::Field{ name = f.name.text, mutable = false, ty = t } }
-                        if twice { poison_field{ xs = &fs, name = f.name.text } }
-                    }
-                    add_variant{ xs = &out, v = Variant{ name = v.name.text, fields = list::items{ list = fs } } }
+                    push{ xs = &out, n = Variant{ name = v.name.text, fields = resolve_fields{ &c, fields = vfields, sc, fault = null } } }
                 }
                 i = i + 1
             }
@@ -1875,7 +1859,7 @@ namespace check {
                     if t != types::ERROR { enum_value{ &c, t, name = v.name, value, at = v.span, variants, before = list::items{ list = values } } }
                     if value < 9223372036854775807 { next = value + 1 }
                 }
-                push_i64{ xs = &values, n = if value == null { 0 } else { value } }
+                push{ xs = &values, n = if value == null { 0 } else { value } }
             }
         }
         list::at{ list = c.decls, i = d }.values = list::items{ list = values }
@@ -2110,7 +2094,7 @@ namespace check {
             if lit { c.lit_at = f.ty.span }
             let t = rtype{ &c, te = f.ty, sc, allow_bound = not f.mutable }
             c.lit_at = null
-            add_field{ xs = &out, f = types::Field{ name = f.name.text, mutable = f.mutable, ty = t } }
+            push{ xs = &out, n = types::Field{ name = f.name.text, mutable = f.mutable, ty = t } }
         }
         return list::items{ list = out }
     }

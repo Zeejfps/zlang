@@ -1081,8 +1081,7 @@ namespace emit {
     // function pointers.
     fn struct_members { e: E, t: ir::TypeId } -> []ir::Field {
         match ty{ e, id = t } {
-            record{ fields } => { return fields }
-            cap{ fields } => { return fields }
+            record{ fields } | cap{ fields } => { return fields }
             else => { @panic("emit: field of a non-struct") }
         }
     }
@@ -2217,8 +2216,7 @@ namespace emit {
                 nptr_member{ &e, t = a.ty }
                 put{ &e, a = if is_nptr{ e, t = a.ty } { " != 0)" } else { ".tag != 0)" } }
             }
-            widen{ e = a } => { convert_to{ &e, t = x.ty, a = a.* } }
-            trunc{ e = a } => { convert_to{ &e, t = x.ty, a = a.* } }
+            widen{ e = a } | trunc{ e = a } => { convert_to{ &e, t = x.ty, a = a.* } }
             cast{ e = a }  => { convert_to{ &e, t = x.ty, a = a.* } }
             ptraddr{ e = a } => {
                 put{ &e, a = "((uint64_t)(uintptr_t)(" }
@@ -2833,8 +2831,7 @@ namespace emit {
         let mut names: []ir::Field
         let mut payload = false
         match ty{ e, id = t } {
-            record{ fields } => { names = fields }
-            cap{ fields } => { names = fields }
+            record{ fields } | cap{ fields } => { names = fields }
             tagged{ variants } => {
                 let v = variant ifnull { @panic("emit: variant literal without a variant") }
                 put{ &e, a = " .tag = " }

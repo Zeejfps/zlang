@@ -180,8 +180,7 @@ namespace check {
                 let after = tw_expr{ &c, e = value, st }
                 return tw_place{ &c, e = place, write = true, st = after }
             }
-            eval{ e } => { return tw_expr{ &c, e, st } }
-            discard{ e } => { return tw_expr{ &c, e, st } }
+            eval{ e } | discard{ e } => { return tw_expr{ &c, e, st } }
             cond{ x } => { return tw_if{ &c, x, st } }
             loop{ label, c = cond, body } => { return tw_loop{ &c, label = if let n = label { n.text } else { "" }, cond, body, st } }
             each{ label, iter, hi, body } => {
@@ -343,9 +342,7 @@ namespace check {
             path | field | index | deref => { return tw_place{ &c, e, write = false, st } }
             addr{ e = x } => { return tw_place{ &c, e = x.*, write = false, st } }
             braced{ callee, items, bind } => { return tw_call{ &c, e, callee = callee.*, items, bind, st } }
-            neg{ e = x } => { return tw_expr{ &c, e = x.*, st } }
-            lnot{ e = x } => { return tw_expr{ &c, e = x.*, st } }
-            bnot{ e = x } => { return tw_expr{ &c, e = x.*, st } }
+            neg{ e = x } | lnot{ e = x } | bnot{ e = x } => { return tw_expr{ &c, e = x.*, st } }
             binary{ op, a, b } => {
                 let s = tw_expr{ &c, e = a.*, st }
                 let t = tw_expr{ &c, e = b.*, st = s }
@@ -413,8 +410,7 @@ namespace check {
         let mut n = e
         while true {
             match n.k {
-                field{ base } => { n = base.* }
-                deref{ base } => { n = base.* }
+                field{ base } | deref{ base } => { n = base.* }
                 index{ base, i } => {
                     s = tw_expr{ &c, e = i.*, st = s }
                     n = base.*
@@ -450,9 +446,7 @@ namespace check {
     fn tw_at { c: Checker, at: source::Span } -> utf8::String {
         let file = c.files[at.file]
         let p = source::position{ text = file.text, lines = file.lines, offset = at.start }
-        let mut b = message{ c }
-        try! utf8::push_fmt{ &b, text = @fmt("{}:{}", p.line, p.col) }
-        return utf8::view{ b }
+        return format{ c, msg = @fmt("{}:{}", p.line, p.col) }
     }
 
     fn tw_item { items: []syntax::Item, name: []u8 } -> ?syntax::Item {
@@ -690,8 +684,7 @@ namespace check {
                 scan{ &c, sc, e = place }
                 scan{ &c, sc, e = value }
             }
-            eval{ e } => { scan{ &c, sc, e } }
-            discard{ e } => { scan{ &c, sc, e } }
+            eval{ e } | discard{ e } => { scan{ &c, sc, e } }
             cond{ x } => { scan_if{ &c, sc, x } }
             loop{ c = cond, body } => {
                 scan{ &c, sc, e = cond }
@@ -704,8 +697,7 @@ namespace check {
             }
             choose{ x } => { scan_match{ &c, sc, x } }
             ret{ value } => { if value != null { scan{ &c, sc, e = value } } }
-            deferred{ body } => { scan_stmts{ &c, sc, xs = body.stmts } }
-            scope{ body } => { scan_stmts{ &c, sc, xs = body.stmts } }
+            deferred{ body } | scope{ body } => { scan_stmts{ &c, sc, xs = body.stmts } }
             else => {}
         }
     }
@@ -738,8 +730,7 @@ namespace check {
                 let mut n = e
                 while true {
                     match n.k {
-                        field{ base } => { n = base.* }
-                        deref{ base } => { n = base.* }
+                        field{ base } | deref{ base } => { n = base.* }
                         index{ base, i } => {
                             scan{ &c, sc, e = i.* }
                             n = base.*
@@ -769,10 +760,7 @@ namespace check {
                     }
                 }
             }
-            neg{ e = x } => { scan{ &c, sc, e = x.* } }
-            lnot{ e = x } => { scan{ &c, sc, e = x.* } }
-            bnot{ e = x } => { scan{ &c, sc, e = x.* } }
-            addr{ e = x } => { scan{ &c, sc, e = x.* } }
+            neg{ e = x } | lnot{ e = x } | bnot{ e = x } | addr{ e = x } => { scan{ &c, sc, e = x.* } }
             binary{ a, b } => {
                 scan{ &c, sc, e = a.* }
                 scan{ &c, sc, e = b.* }
@@ -793,8 +781,7 @@ namespace check {
                 scan{ &c, sc, e = x.* }
                 scan_stmts{ &c, sc, xs = els.stmts }
             }
-            trye{ e = x } => { scan{ &c, sc, e = x.* } }
-            isx{ e = x } => { scan{ &c, sc, e = x.* } }
+            trye{ e = x } | isx{ e = x } => { scan{ &c, sc, e = x.* } }
             else => {}
         }
     }

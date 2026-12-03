@@ -146,9 +146,7 @@ namespace check {
             return
         }
         if fields.len == 1 {
-            let mut b = message{ c }
-            try! utf8::push_fmt{ &b, text = @fmt("{} = ", fields[0].name) }
-            fix_at{ &c, at = source::Span{ file = it.span.file, start = it.span.start, end = it.span.start }, text = utf8::view{ b }.bytes, msg = utf8::from_literal{ "name the field" } }
+            fix_at{ &c, at = source::Span{ file = it.span.file, start = it.span.start, end = it.span.start }, text = format{ c, msg = @fmt("{} = ", fields[0].name) }.bytes, msg = utf8::from_literal{ "name the field" } }
             errorf{ &c, at = it.span, msg = @fmt("an argument without its name is a #comptime fn's of one field, and {} isn't #comptime: write `{} = {}`", q.bytes, fields[0].name, text.bytes) }
             return
         }
@@ -208,14 +206,12 @@ namespace check {
         }
         let ns = list::items{ list = names }
         for n in ns {
-            let mut b = message{ c }
-            try! utf8::push_fmt{ &b, text = @fmt("{} = {}", n, source_text{ c, span = it.value.span }) }
-            let mut m = message{ c }
-            try! utf8::push_fmt{ b = &m, text = @fmt("name the field, `{}`", n) }
+            let b = format{ c, msg = @fmt("{} = {}", n, source_text{ c, span = it.value.span }) }
+            let m = format{ c, msg = @fmt("name the field, `{}`", n) }
             if ns.len == 1 {
-                fix_at{ &c, at = it.span, text = utf8::view{ b }.bytes, msg = utf8::view{ b = m } }
+                fix_at{ &c, at = it.span, text = b.bytes, msg = m }
             } else {
-                suggest_at{ &c, at = it.span, text = utf8::view{ b }.bytes, msg = utf8::view{ b = m } }
+                suggest_at{ &c, at = it.span, text = b.bytes, msg = m }
             }
         }
         if ns.len > 0 {
@@ -369,7 +365,7 @@ namespace check {
                         try! list::push{ list = &fwd, item = forwarded{ &c, f, v, at = expr_at{ e }, callee = name.bytes } }
                     }
                 } else {
-                    add_field{ xs = &missing, f }
+                    push{ xs = &missing, n = f }
                 }
             }
             i = i + 1
@@ -381,7 +377,7 @@ namespace check {
         // Those a pun that names no field was told to name aren't missing for another reason.
         let mut lacking = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
         for f in gone {
-            if not offered{ c, e, name = f.name } { add_field{ xs = &lacking, f } }
+            if not offered{ c, e, name = f.name } { push{ xs = &lacking, n = f } }
         }
         let lacked = list::items{ list = lacking }
         if lacked.len > 0 and not bind and not forward {
@@ -463,12 +459,9 @@ namespace check {
                 let local{ var } = r else { return null }
                 let v = get_var{ c, v = var }
                 if v.at.file == within.file and v.at.start >= within.start and v.at.start < within.end { return null }
-                let mut b = message{ c }
-                try! utf8::push_fmt{ &b, text = @fmt("`{}` is {}", segs[0].name.text, runtime_kind{ c, v = var }) }
-                return Runtime{ at = expr_at{ e }, why = utf8::view{ b }.bytes }
+                return Runtime{ at = expr_at{ e }, why = format{ c, msg = @fmt("`{}` is {}", segs[0].name.text, runtime_kind{ c, v = var }) }.bytes }
             }
-            field{ base } => { return runtime_part{ c, e = base.*, within } }
-            deref{ base } => { return runtime_part{ c, e = base.*, within } }
+            field{ base } | deref{ base } => { return runtime_part{ c, e = base.*, within } }
             index{ base, i } => { return runtime_parts{ c, a = base.*, b = i.*, within } }
             range{ base, lo, hi } => {
                 if let r = runtime_part{ c, e = base.*, within } { return r }
@@ -486,10 +479,7 @@ namespace check {
                 for a in args { if let r = runtime_part{ c, e = a, within } { return r } }
                 return null
             }
-            neg{ e = x } => { return runtime_part{ c, e = x.*, within } }
-            lnot{ e = x } => { return runtime_part{ c, e = x.*, within } }
-            bnot{ e = x } => { return runtime_part{ c, e = x.*, within } }
-            addr{ e = x } => { return runtime_part{ c, e = x.*, within } }
+            neg{ e = x } | lnot{ e = x } | bnot{ e = x } | addr{ e = x } => { return runtime_part{ c, e = x.*, within } }
             binary{ a, b } => { return runtime_parts{ c, a = a.*, b = b.*, within } }
             array{ elems } => {
                 for x in elems { if let r = runtime_part{ c, e = x, within } { return r } }
@@ -534,8 +524,7 @@ namespace check {
             match s.k {
                 local{ init } => { if let e = init { if let r = runtime_part{ c, e, within } { return r } } }
                 assign{ place, value } => { if let r = runtime_parts{ c, a = place, b = value, within } { return r } }
-                eval{ e } => { if let r = runtime_part{ c, e, within } { return r } }
-                discard{ e } => { if let r = runtime_part{ c, e, within } { return r } }
+                eval{ e } | discard{ e } => { if let r = runtime_part{ c, e, within } { return r } }
                 ret => { return Runtime{ at = s.span, why = "a `return` leaves the function, which happens only when the program runs" } }
                 else => {}
             }
@@ -770,7 +759,7 @@ namespace check {
                     }
                     k = 0
                     while k < sf.len {
-                        add_field{ xs = &spread, f = sf[k] }
+                        push{ xs = &spread, n = sf[k] }
                         k = k + 1
                     }
                 } else if types::prune{ s = c.ty, t = st } != types::ERROR {
@@ -779,9 +768,7 @@ namespace check {
             }
             i = i + 1
         }
-        let mut b = message{ c }
-        try! utf8::push_fmt{ &b, text = @fmt("capability `{}`", x.name.text) }
-        return fields_lit{ &c, e, t, fields = x.fields, what = utf8::view{ b }, items, spread = list::items{ list = spread }, defaults = slice::empty(u32){}, forward, bind }
+        return fields_lit{ &c, e, t, fields = x.fields, what = format{ c, msg = @fmt("capability `{}`", x.name.text) }, items, spread = list::items{ list = spread }, defaults = slice::empty(u32){}, forward, bind }
     }
 
     // An extern union's literal (§12, Untagged unions) sets exactly one field; the rest of its
@@ -813,9 +800,7 @@ namespace check {
         }
         no_spread{ &c, e, items }
         let t = types::errs{ s = &c.ty, owner = NONE, one = decl }
-        let mut b = message{ c }
-        try! utf8::push_fmt{ &b, text = @fmt("error `{}`", q.bytes) }
-        return fields_lit{ &c, e, t, fields, what = utf8::view{ b }, items, spread = slice::empty(types::Field){}, defaults = slice::empty(u32){}, forward, bind }
+        return fields_lit{ &c, e, t, fields, what = format{ c, msg = @fmt("error `{}`", q.bytes) }, items, spread = slice::empty(types::Field){}, defaults = slice::empty(u32){}, forward, bind }
     }
 
     fn variant_lit { mut c: Checker, e: syntax::Expr, ut: Id, vi: u32, items: []syntax::Item, forward: bool, bind: bool, exp: Id } -> Id {
@@ -828,9 +813,7 @@ namespace check {
         }
         same_decl{ &c, t = ut, exp }
         no_spread{ &c, e, items }
-        let mut b = message{ c }
-        try! utf8::push_fmt{ &b, text = @fmt("variant `{}`", v.name) }
-        return fields_lit{ &c, e, t = ut, fields, what = utf8::view{ b }, items, spread = slice::empty(types::Field){}, defaults = slice::empty(u32){}, forward, bind }
+        return fields_lit{ &c, e, t = ut, fields, what = format{ c, msg = @fmt("variant `{}`", v.name) }, items, spread = slice::empty(types::Field){}, defaults = slice::empty(u32){}, forward, bind }
     }
 
     // A literal's items, the fields its spreads supply (a capability's, §15), and with `..` the
@@ -855,8 +838,8 @@ namespace check {
                 try! list::push{ list = &filled, item = @as(u32, i) }
             } else if has or not (c.in_attr and zero_field{ c, t = fields[i].ty }) {
                 // An attribute's number or bool left out is 0 or false, unless it has a default.
-                add_field{ xs = &missing, f = fields[i] }
-                if has { add_field{ xs = &defaulted, f = fields[i] } }
+                push{ xs = &missing, n = fields[i] }
+                if has { push{ xs = &defaulted, n = fields[i] } }
             }
             i = i + 1
         }
@@ -1246,9 +1229,7 @@ namespace check {
             func => { kind = utf8::from_literal{ "a function" } }
             else => { if x == types::BOOL { kind = utf8::from_literal{ "a bool" } } }
         }
-        let mut m = message{ c }
-        try! utf8::push_fmt{ b = &m, text = @fmt("{}, and only numbers have an order: order two of them by a number of their own, or call a function that takes the order as a `less` function", kind.bytes) }
-        return Blocker{ part = x, path = "", why = utf8::view{ b = m } }
+        return Blocker{ part = x, path = "", why = format{ c, msg = @fmt("{}, and only numbers have an order: order two of them by a number of their own, or call a function that takes the order as a `less` function", kind.bytes) } }
     }
 
     // "Line has no `==`: its `next` is a *Line, a pointer, which ..."

@@ -609,7 +609,7 @@ namespace check {
         while ps != null and i < ps.len {
             let p = ps[i]
             if not p.hole {
-                add_piece{ xs = &pieces, p }
+                push{ xs = &pieces, n = p }
             } else if k < args.len {
                 let h = args[k]
                 k = k + 1
@@ -620,7 +620,7 @@ namespace check {
                     }
                     if not fmt_parts{ &c, e = h, f = inner[0], args = inner[1..], &pieces, &holes } { ok = false }
                 } else {
-                    add_piece{ xs = &pieces, p }
+                    push{ xs = &pieces, n = p }
                     try! list::push{ list = &holes, item = h }
                 }
             }
@@ -674,12 +674,10 @@ namespace check {
         if t == types::NO_TYPE { return false }
         let x = types::prune{ s = c.ty, t }
         match types::get{ s = c.ty, id = x } {
-            ptr{ mutable } => { return mutable }
-            slice{ mutable } => { return mutable }
+            ptr{ mutable } | slice{ mutable } => { return mutable }
             param => { return true }
             func{ bound } => { return bound }
-            opt{ elem } => { return holds_mut_ptr{ &c, t = elem, seen } }
-            array{ elem } => { return holds_mut_ptr{ &c, t = elem, seen } }
+            opt{ elem } | array{ elem } => { return holds_mut_ptr{ &c, t = elem, seen } }
             distinct{ base } => { return holds_mut_ptr{ &c, t = base, seen } }
             record{ decl } => {
                 if has_id{ xs = seen, n = decl } { return false }
@@ -752,7 +750,7 @@ namespace check {
     // converts to (rule 6).
     fn writer_of_put { mut c: Checker, p: Id } -> Id {
         let mut fs = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
-        add_field{ xs = &fs, f = types::Field{ name = "put", mutable = false, ty = p } }
+        push{ xs = &fs, n = types::Field{ name = "put", mutable = false, ty = p } }
         return types::func{ s = &c.ty, fields = list::items{ list = fs }, ret = result_of{ c, t = p }, bound = true, external = false, keeps = from_put{ c }, thread = false }
     }
 
@@ -931,9 +929,7 @@ namespace check {
     fn no_writing { mut c: Checker, e: syntax::Expr, t: Id, at: source::Span } {
         let text = source_text{ c, span = e.span }
         if let f = one_written_field{ &c, t } {
-            let mut m = message{ c }
-            try! utf8::push_fmt{ b = &m, text = @fmt("write `{}`", field_of_text{ c, e, field = f }) }
-            field_fix{ &c, e, field = f, msg = utf8::view{ b = m } }
+            field_fix{ &c, e, field = f, msg = format{ c, msg = @fmt("write `{}`", field_of_text{ c, e, field = f }) } }
             errorf{ &c, at, msg = @fmt("@fmt doesn't write {} itself, and it holds one field, `{}`, which it does: write `{}`, or name a writer of it, or write `{{:?}}` for its derived text", a_type{ c, t }.bytes, f, field_of_text{ c, e, field = f }) }
             return
         }
@@ -942,9 +938,7 @@ namespace check {
         for d at k in ws {
             let call = call_name{ c, d, file = e.span.file }
             let piece = writer_piece{ c, d, name = call.text, e, value = put_value_field{ c, d } }
-            let mut m = message{ c }
-            try! utf8::push_fmt{ b = &m, text = @fmt("write `{}`", piece) }
-            suggest_at{ &c, at = e.span, text = piece, msg = utf8::view{ b = m } }
+            suggest_at{ &c, at = e.span, text = piece, msg = format{ c, msg = @fmt("write `{}`", piece) } }
             try! utf8::push{ b = &say, s = if k == 0 { utf8::from_literal{ ": " } } else if k + 1 == ws.len { utf8::from_literal{ " or " } } else { utf8::from_literal{ ", " } } }
             try! utf8::push_fmt{ b = &say, text = @fmt("`{}`", piece) }
         }
@@ -970,18 +964,13 @@ namespace check {
         for d at k in ws {
             let call = call_name{ c, d, file = e.span.file }
             let piece = writer_piece{ c, d, name = call.text, e, value = put_value_field{ c, d } }
-            let mut m = message{ c }
-            try! utf8::push_fmt{ b = &m, text = @fmt("write `{}`", piece) }
-            suggest_at{ &c, at = e.span, text = piece, msg = utf8::view{ b = m } }
+            suggest_at{ &c, at = e.span, text = piece, msg = format{ c, msg = @fmt("write `{}`", piece) } }
             try! utf8::push{ b = &say, s = if k == 0 { utf8::from_literal{ ", " } } else if k + 1 == ws.len { utf8::from_literal{ " or " } } else { utf8::from_literal{ ", " } } }
             try! utf8::push_fmt{ b = &say, text = @fmt("`{}`", piece) }
         }
-        let mut cast = message{ c }
-        try! utf8::push_fmt{ b = &cast, text = @fmt("@as({}, {})", tstr{ c, t = base }.bytes, text) }
-        let mut m = message{ c }
-        try! utf8::push_fmt{ b = &m, text = @fmt("write `{}`", utf8::view{ b = cast }.bytes) }
-        suggest_at{ &c, at = e.span, text = utf8::view{ b = cast }.bytes, msg = utf8::view{ b = m } }
-        errorf{ &c, at, msg = @fmt("@fmt doesn't write {} as its base, {}, a distinct type being named apart from it: name a writer of it in the hole{}, write `{}` for its base's text, or write `{{:?}}` for its derived text", a_type{ c, t }.bytes, tstr{ c, t = base }.bytes, utf8::view{ b = say }.bytes, utf8::view{ b = cast }.bytes) }
+        let cast = format{ c, msg = @fmt("@as({}, {})", tstr{ c, t = base }.bytes, text) }
+        suggest_at{ &c, at = e.span, text = cast.bytes, msg = format{ c, msg = @fmt("write `{}`", cast.bytes) } }
+        errorf{ &c, at, msg = @fmt("@fmt doesn't write {} as its base, {}, a distinct type being named apart from it: name a writer of it in the hole{}, write `{}` for its base's text, or write `{{:?}}` for its derived text", a_type{ c, t }.bytes, tstr{ c, t = base }.bytes, utf8::view{ b = say }.bytes, cast.bytes) }
     }
 
     // The one field of struct type t, if rule 5 writes it.
@@ -1133,24 +1122,21 @@ namespace check {
             try! utf8::push_fmt{ b = &arg, text = @fmt("{} = {}", field, sink_text) }
         }
         let call = call_name{ c, d, file = e.span.file }
-        let mut head = message{ c }
-        try! utf8::push_fmt{ b = &head, text = @fmt("{}{{ {}, {} = @fmt(", call.text, utf8::view{ b = arg }.bytes, text_field) }
+        let head = format{ c, msg = @fmt("{}{{ {}, {} = @fmt(", call.text, utf8::view{ b = arg }.bytes, text_field) }
         let mut edits = list::new(diag::Edit){ realloc = arena::alloc, heap = c.heap }
         let nothing = types::prune{ s = c.ty, t = x.ret } == types::VOID
         if nothing {
             let from = result_prefix{ c, e }
             if from < e.span.start { try! list::push{ list = &edits, item = diag::Edit{ span = source::Span{ file = e.span.file, start = from, end = e.span.start }, text = "" } } }
         }
-        try! list::push{ list = &edits, item = diag::Edit{ span = source::Span{ file = e.span.file, start = e.span.start, end = args[1].span.start }, text = utf8::view{ b = head }.bytes } }
+        try! list::push{ list = &edits, item = diag::Edit{ span = source::Span{ file = e.span.file, start = e.span.start, end = args[1].span.start }, text = head.bytes } }
         try! list::push{ list = &edits, item = diag::Edit{ span = point{ span = e.span, at = e.span.end }, text = " }" } }
         if call.used.len > 0 {
             let names = try! alloc::make([]u8, Heap){ realloc = arena::alloc, heap = c.heap, count = 1 }
             names[0] = call.used
             try! list::push{ list = &edits, item = use_edit{ c, file = e.span.file, base = "std", names } }
         }
-        let mut m = message{ c }
-        try! utf8::push_fmt{ b = &m, text = @fmt("write `{}{{ {}, {} = @fmt(...) }}`", call.text, utf8::view{ b = arg }.bytes, text_field) }
-        if own_file{ c, file = e.span.file } { fix_edits{ &c, edits = list::items{ list = edits }, safe = true, msg = utf8::view{ b = m } } }
+        if own_file{ c, file = e.span.file } { fix_edits{ &c, edits = list::items{ list = edits }, safe = true, msg = format{ c, msg = @fmt("write `{}{{ {}, {} = @fmt(...) }}`", call.text, utf8::view{ b = arg }.bytes, text_field) } } }
         errorf{ &c, at = expr_at{ e }, msg = @fmt("@fmt takes a put first, not a sink: an @fmt makes text, which a sink fn takes, so write `{}{{ {}, {} = @fmt(...) }}`", call.text, utf8::view{ b = arg }.bytes, text_field) }
     }
 
@@ -1211,7 +1197,7 @@ namespace check {
             let ch = s[i]
             let next: u8 = if i + 1 < s.len { s[i + 1] } else { 0 }
             if (ch == '{' and next == '{') or (ch == '}' and next == '}') {
-                push_byte{ xs = &text, n = ch }
+                push{ xs = &text, n = ch }
                 i = i + 2
             } else if ch == '{' {
                 let mut j = i + 1
@@ -1237,21 +1223,21 @@ namespace check {
                     return null
                 }
                 if text.len > 0 {
-                    add_piece{ xs = &out, p = Piece{ hole = false, text = list::items{ list = text }, push = "", ty = types::STRLIT, at, spec = no_spec{}, wrap = types::NO_TYPE } }
+                    push{ xs = &out, n = Piece{ hole = false, text = list::items{ list = text }, push = "", ty = types::STRLIT, at, spec = no_spec{}, wrap = types::NO_TYPE } }
                     text = list::new(u8){ realloc = arena::alloc, heap = c.heap }
                 }
-                add_piece{ xs = &out, p = Piece{ hole = true, text = "", push = "", ty = types::NO_TYPE, at, spec, wrap = types::NO_TYPE } }
+                push{ xs = &out, n = Piece{ hole = true, text = "", push = "", ty = types::NO_TYPE, at, spec, wrap = types::NO_TYPE } }
                 i = j + 1
             } else if ch == '}' {
                 error{ &c, at, msg = utf8::from_literal{ "the format has a `}` without a `{`; write `}}` for a brace" } }
                 return null
             } else {
-                push_byte{ xs = &text, n = ch }
+                push{ xs = &text, n = ch }
                 i = i + 1
             }
         }
         if text.len > 0 {
-            add_piece{ xs = &out, p = Piece{ hole = false, text = list::items{ list = text }, push = "", ty = types::STRLIT, at, spec = no_spec{}, wrap = types::NO_TYPE } }
+            push{ xs = &out, n = Piece{ hole = false, text = list::items{ list = text }, push = "", ty = types::STRLIT, at, spec = no_spec{}, wrap = types::NO_TYPE } }
         }
 
         return list::items{ list = out }
@@ -1341,13 +1327,7 @@ namespace check {
         return list::items{ list = out }
     }
 
-    fn push_byte { mut xs: list::List(u8, Heap), n: u8 } {
-        try! list::push{ list = &xs, item = n }
-    }
 
-    fn add_piece { mut xs: list::List(Piece, Heap), p: Piece } {
-        try! list::push{ list = &xs, item = p }
-    }
 
     // The site of an @fmt, or null if it has none.
     fn site_at { c: Checker, e: syntax::Expr } -> ?Site {

@@ -399,8 +399,7 @@ namespace modules {
             record{ fields } => { for f in fields { names_in{ c, inside, &want, &marked, te = f.ty } } }
             sum{ variants } => { for v in variants { if let fs = v.fields { for f in fs { names_in{ c, inside, &want, &marked, te = f.ty } } } } }
             fault{ fields } => { if let fs = fields { for f in fs { names_in{ c, inside, &want, &marked, te = f.ty } } } }
-            alias{ ty } => { names_in{ c, inside, &want, &marked, te = ty } }
-            constant{ ty } => { names_in{ c, inside, &want, &marked, te = ty } }
+            alias{ ty } | constant{ ty } => { names_in{ c, inside, &want, &marked, te = ty } }
             cap{ fields, includes } => {
                 if let fs = fields { for f in fs { if not f.stat and not f.external { names_in{ c, inside, &want, &marked, te = f.ty } } } }
                 for inc in includes { names_in{ c, inside, &want, &marked, te = inc.ty } }
@@ -419,10 +418,7 @@ namespace modules {
                     if let ts = seg.targs { for t in ts { names_in{ c, inside, &want, &marked, te = t } } }
                 }
             }
-            ptr{ elem } => { names_in{ c, inside, &want, &marked, te = elem.* } }
-            opt{ elem } => { names_in{ c, inside, &want, &marked, te = elem.* } }
-            slice{ elem } => { names_in{ c, inside, &want, &marked, te = elem.* } }
-            array{ elem } => { names_in{ c, inside, &want, &marked, te = elem.* } }
+            ptr{ elem } | opt{ elem } | slice{ elem } | array{ elem } => { names_in{ c, inside, &want, &marked, te = elem.* } }
             func{ params, ret } => {
                 for f in params { names_in{ c, inside, &want, &marked, te = f.ty } }
                 if let r = ret { names_in{ c, inside, &want, &marked, te = r.* } }

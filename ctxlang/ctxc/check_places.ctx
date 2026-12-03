@@ -15,17 +15,13 @@ namespace check {
                 if r == null { return true }       // it didn't resolve, which is reported
                 let what: utf8::String = match r { local | path => { utf8::from_literal{ "" } } constant => { utf8::from_literal{ "a const, not a place" } } else => { utf8::from_literal{ "not a place" } } }
                 if what.bytes.len == 0 { return true }
-                let mut b = message{ c }
-                try! utf8::push_fmt{ &b, text = @fmt("`{}` is {}", path_text{ c, segs }.bytes, what.bytes) }
-                msg = utf8::view{ b }
+                msg = format{ c, msg = @fmt("`{}` is {}", path_text{ c, segs }.bytes, what.bytes) }
             }
             field{ base, name } => {
                 let a = access_of{ c, e }
                 if a is field { return check_place{ &c, e = base.* } }
                 if a is null | pfield | stat { return true }
-                let mut b = message{ c }
-                try! utf8::push_fmt{ &b, text = @fmt("`.{}` is not a place", name.text) }
-                msg = utf8::view{ b }
+                msg = format{ c, msg = @fmt("`.{}` is not a place", name.text) }
             }
             index{ base } => {
                 if access_of{ c, e } is arr { return check_place{ &c, e = base.* } }
@@ -103,8 +99,7 @@ namespace check {
             else => { return true }
         }
         match types::get{ s = c.ty, id = pointer_of{ c, e } } {
-            ptr{ mutable } => { return mutable }
-            slice{ mutable } => { return mutable }
+            ptr{ mutable } | slice{ mutable } => { return mutable }
             else => { return true }
         }
     }
@@ -112,9 +107,7 @@ namespace check {
     // The pointer or slice a place through a deref goes through: the type of its base.
     fn pointer_of { c: Checker, e: syntax::Expr } -> Id {
         match e.k {
-            field{ base } => { return types::prune{ s = c.ty, t = type_of_expr{ c, e = base.* } } }
-            index{ base } => { return types::prune{ s = c.ty, t = type_of_expr{ c, e = base.* } } }
-            deref{ base } => { return types::prune{ s = c.ty, t = type_of_expr{ c, e = base.* } } }
+            field{ base } | index{ base } | deref{ base } => { return types::prune{ s = c.ty, t = type_of_expr{ c, e = base.* } } }
             else => { return types::ERROR }
         }
     }
@@ -614,8 +607,7 @@ namespace check {
             }
             param | var => { return true }
             func{ bound } => { return bound }
-            opt{ elem } => { return reaches_ptr_place{ &c, t = elem, &seen } }
-            array{ elem } => { return reaches_ptr_place{ &c, t = elem, &seen } }
+            opt{ elem } | array{ elem } => { return reaches_ptr_place{ &c, t = elem, &seen } }
             record{ decl } => {
                 if has_id{ xs = list::items{ list = seen }, n = decl } { return false }
                 push{ xs = &seen, n = decl }

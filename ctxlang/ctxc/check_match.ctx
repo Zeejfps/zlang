@@ -15,11 +15,11 @@ namespace check {
         let s0 = save{ c }
         let none = slice::empty(u32){}
         let mut bs = list::new(Branch){ realloc = arena::alloc, heap = c.heap }
-        add_branch{ xs = &bs, b = branch{ &c, b = x.then, vars = none, facts = f.yes, exp, value, drop } }
+        push{ xs = &bs, n = branch{ &c, b = x.then, vars = none, facts = f.yes, exp, value, drop } }
         let s1 = save{ c }
         restore{ &c, s = s0 }
         let els = x.els
-        if els != null { add_branch{ xs = &bs, b = branch{ &c, b = els, vars = none, facts = f.no, exp, value, drop } } }
+        if els != null { push{ xs = &bs, n = branch{ &c, b = els, vars = none, facts = f.no, exp, value, drop } } }
         let s2 = save{ c }
         restore{ &c, s = merge{ c, xs = two_states{ c, a = s1, b = s2 } } }
         if value and drop and gives_none{ bs = list::items{ list = bs } } { return types::VOID }
@@ -45,8 +45,8 @@ namespace check {
         if n > 0 { try! list::push{ list = &c.ovfs, item = e } }
         restore{ &c, s = State{ defs = s0.defs, maybe = s1.maybe, dead = s0.dead } }
         let mut bs = list::new(Branch){ realloc = arena::alloc, heap = c.heap }
-        add_branch{ xs = &bs, b = Branch{ t, value = Value::expr{ e = x } } }
-        add_branch{ xs = &bs, b = value_block{ &c, b = els, vars = slice::empty(u32){}, facts = slice::empty(Fact){}, exp = t, drop = false } }
+        push{ xs = &bs, n = Branch{ t, value = Value::expr{ e = x } } }
+        push{ xs = &bs, n = value_block{ &c, b = els, vars = slice::empty(u32){}, facts = slice::empty(Fact){}, exp = t, drop = false } }
         let s2 = save{ c }
         restore{ &c, s = merge{ c, xs = two_states{ c, a = s1, b = s2 } } }
         if t == types::ERROR or n == 0 { return types::ERROR }
@@ -98,18 +98,12 @@ namespace check {
 
     fn two_states { c: Checker, a: State, b: State } -> []State {
         let mut xs = list::new(State){ realloc = arena::alloc, heap = c.heap }
-        add_state{ &xs, s = a }
-        add_state{ &xs, s = b }
+        push{ &xs, n = a }
+        push{ &xs, n = b }
         return list::items{ list = xs }
     }
 
-    fn add_state { mut xs: list::List(State, Heap), s: State } {
-        try! list::push{ list = &xs, item = s }
-    }
 
-    fn add_branch { mut xs: list::List(Branch, Heap), b: Branch } {
-        try! list::push{ list = &xs, item = b }
-    }
 
     // A block of an `if` or `match`, which starts with vars declared or facts assumed.
     fn branch { mut c: Checker, b: syntax::Block, vars: []u32, facts: []Fact, exp: Id, value: bool, drop: bool } -> Branch {
@@ -514,8 +508,8 @@ namespace check {
                 }
             }
             restore{ &c, s = s0 }
-            add_branch{ xs = &bs, b = branch{ &c, b = arm.body, vars = first, facts = slice::empty(Fact){}, exp, value, drop } }
-            add_state{ xs = &results, s = save{ c } }
+            push{ xs = &bs, n = branch{ &c, b = arm.body, vars = first, facts = slice::empty(Fact){}, exp, value, drop } }
+            push{ xs = &results, n = save{ c } }
             if forb != null { scan_stmts{ &c, sc = Scan{ forb, via = binding_names{ c, vars = first }, at = scrut.span }, xs = arm.body.stmts } }
         }
         if ok and not has_else and seen.len < vs.len {
@@ -574,8 +568,8 @@ namespace check {
             let rs = int_pats{ &c, pats = arm.pats, t, &seen, &seen_at }
             try! list::push{ list = &out, item = rs }
             restore{ &c, s = s0 }
-            add_branch{ xs = &bs, b = branch{ &c, b = arm.body, vars = slice::empty(u32){}, facts = slice::empty(Fact){}, exp, value, drop = false } }
-            add_state{ xs = &results, s = save{ c } }
+            push{ xs = &bs, n = branch{ &c, b = arm.body, vars = slice::empty(u32){}, facts = slice::empty(Fact){}, exp, value, drop = false } }
+            push{ xs = &results, n = save{ c } }
         }
         if not has_else { error{ &c, at, msg = utf8::from_literal{ "a match on an integer needs an `else` arm" } } }
         try! map::put{ m = &c.int_cases, key = expr_key{ e = x.scrut.* }, value = list::items{ list = out } }
@@ -1104,14 +1098,14 @@ namespace check {
                     if names_null{ pats } {
                         no = alone{ c, f }
                     } else {
-                        add_fact{ xs = &xs, f }
+                        push{ xs = &xs, n = f }
                     }
                 }
                 let vars = map::get{ m = c.is_vars, key = expr_key{ e } }
                 if vars != null {
                     for i in 0..vars.len {
                         let v = get_var{ c, v = vars[i] }
-                        add_fact{ xs = &xs, f = Fact{ var = vars[i], root = NONE, steps = slice::empty([]u8){}, ty = v.ty, at = v.at, bind = true, clash = false } }
+                        push{ xs = &xs, n = Fact{ var = vars[i], root = NONE, steps = slice::empty([]u8){}, ty = v.ty, at = v.at, bind = true, clash = false } }
                     }
                 }
                 return Facts{ yes = list::items{ list = xs }, no }
@@ -1158,7 +1152,7 @@ namespace check {
     // f alone, as a list of facts.
     fn alone { c: Checker, f: Fact } -> []Fact {
         let mut one = list::new(Fact){ realloc = arena::alloc, heap = c.heap }
-        add_fact{ xs = &one, f }
+        push{ xs = &one, n = f }
         return list::items{ list = one }
     }
 
@@ -1239,9 +1233,6 @@ namespace check {
         return utf8::push_fmt{ &b, text = @fmt(": `{}` {}, so testing it for null doesn't narrow it; unwrap it with `if let v = {} {{ ... }}` or `let v = {} ifnull {{ return }}`", text.bytes, why.bytes, text.bytes, text.bytes) }
     }
 
-    fn add_fact { mut xs: list::List(Fact, Heap), f: Fact } {
-        try! list::push{ list = &xs, item = f }
-    }
 
     fn all_fields { steps: [][]u8 } -> bool {
         for i in 0..steps.len {
@@ -1258,16 +1249,16 @@ namespace check {
         while i < a.len {
             let mut f = a[i]
             if f.bind and binds_name{ c, xs = b, f } { f.clash = true }
-            add_fact{ xs = &out, f }
+            push{ xs = &out, n = f }
             i = i + 1
         }
         i = 0
         while i < b.len {
             let f = b[i]
             if f.bind {
-                if not binds_name{ c, xs = a, f } { add_fact{ xs = &out, f } }
+                if not binds_name{ c, xs = a, f } { push{ xs = &out, n = f } }
             } else if not has_fact{ xs = a, f } {
-                add_fact{ xs = &out, f }
+                push{ xs = &out, n = f }
             }
             i = i + 1
         }
@@ -1287,7 +1278,7 @@ namespace check {
     fn fact_meet { c: Checker, a: []Fact, b: []Fact } -> []Fact {
         let mut out = list::new(Fact){ realloc = arena::alloc, heap = c.heap }
         for i in 0..a.len {
-            if has_fact{ xs = b, f = a[i] } { add_fact{ xs = &out, f = a[i] } }
+            if has_fact{ xs = b, f = a[i] } { push{ xs = &out, n = a[i] } }
         }
         return list::items{ list = out }
     }

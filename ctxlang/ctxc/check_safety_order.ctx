@@ -119,7 +119,7 @@ namespace check {
     fn places_of { c: Checker, rs: []HeldRef } -> []Place {
         let mut out = list::new(Place){ realloc = arena::alloc, heap = c.heap }
         for i in 0..rs.len {
-            add_place{ xs = &out, p = rs[i].p }
+            push{ xs = &out, n = rs[i].p }
         }
         return list::items{ list = out }
     }
@@ -157,13 +157,9 @@ namespace check {
     // bind runs nothing but its arguments.
     fn calm { e: syntax::Expr } -> bool {
         match e.k {
-            field{ base } => { return calm{ e = base.* } }
-            deref{ base } => { return calm{ e = base.* } }
+            field{ base } | deref{ base } => { return calm{ e = base.* } }
             index{ base, i } => { return calm{ e = base.* } and calm{ e = i.* } }
-            addr{ e = x } => { return calm{ e = x.* } }
-            neg{ e = x } => { return calm{ e = x.* } }
-            lnot{ e = x } => { return calm{ e = x.* } }
-            bnot{ e = x } => { return calm{ e = x.* } }
+            addr{ e = x } | neg{ e = x } | lnot{ e = x } | bnot{ e = x } => { return calm{ e = x.* } }
             binary{ a, b } => { return calm{ e = a.* } and calm{ e = b.* } }
             isx{ e = x } => { return calm{ e = x.* } }
             braced{ callee, items, bind } => {
@@ -396,9 +392,7 @@ namespace check {
                 }
             }
             braced{ callee, items, bind } => { ord_braced{ &c, e, callee = callee.*, items, bind, part, &us } }
-            neg{ e = x } => { ord_expr{ &c, e = x.*, part, &us } }
-            lnot{ e = x } => { ord_expr{ &c, e = x.*, part, &us } }
-            bnot{ e = x } => { ord_expr{ &c, e = x.*, part, &us } }
+            neg{ e = x } | lnot{ e = x } | bnot{ e = x } => { ord_expr{ &c, e = x.*, part, &us } }
             binary{ a, b } => {
                 ord_expr{ &c, e = a.*, part, &us }
                 ord_expr{ &c, e = b.*, part, &us }
@@ -428,8 +422,7 @@ namespace check {
                 ord_expr{ &c, e = x.*, part, &us }
                 ord_block{ &c, b = els, part, &us }
             }
-            trye{ e = x } => { ord_expr{ &c, e = x.*, part, &us } }
-            isx{ e = x } => { ord_expr{ &c, e = x.*, part, &us } }
+            trye{ e = x } | isx{ e = x } => { ord_expr{ &c, e = x.*, part, &us } }
             else => {}
         }
     }
@@ -451,8 +444,7 @@ namespace check {
         }
         if c.ord_extracting and not addr and not (e.k is path) { c.ord_flag_now = c.ord_flag_now | if write { 3 } else { 1 } }
         match e.k {
-            field{ base } => { ord_expr{ &c, e = base.*, part, &us } }
-            deref{ base } => { ord_expr{ &c, e = base.*, part, &us } }
+            field{ base } | deref{ base } => { ord_expr{ &c, e = base.*, part, &us } }
             index{ base, i } => {
                 ord_expr{ &c, e = base.*, part, &us }
                 ord_expr{ &c, e = i.*, part, &us }
@@ -682,8 +674,7 @@ namespace check {
                 ord_expr{ &c, e = value, part, &us }
                 ord_place{ &c, e = place, part, write = true, addr = false, &us }
             }
-            eval{ e } => { ord_expr{ &c, e, part, &us } }
-            discard{ e } => { ord_expr{ &c, e, part, &us } }
+            eval{ e } | discard{ e } => { ord_expr{ &c, e, part, &us } }
             cond{ x } => { ord_if{ &c, x, part, &us } }
             loop{ c = cond, body } => {
                 ord_expr{ &c, e = cond, part, &us }
@@ -714,8 +705,7 @@ namespace check {
                 c.ord_lending = false
                 if let e = value { ord_expr{ &c, e, part, &us } }
             }
-            deferred{ body } => { ord_block{ &c, b = body, part, &us } }
-            scope{ body } => { ord_block{ &c, b = body, part, &us } }
+            deferred{ body } | scope{ body } => { ord_block{ &c, b = body, part, &us } }
             else => {}
         }
     }

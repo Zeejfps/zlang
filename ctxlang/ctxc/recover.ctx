@@ -202,8 +202,7 @@ namespace recover {
                 cap{ name, fields } => { kind = 'k'; n = name; braced = fields != null }
                 fault{ name, fields } => { kind = 'r'; n = name; braced = fields != null }
                 opaque{ name } => { kind = 'o'; n = name; braced = false }
-                expose => {}
-                using => {}
+                expose | using => {}
             }
             if kind != 0 {
                 let mut b = utf8::builder{ realloc = arena::alloc, &heap }
@@ -384,8 +383,7 @@ namespace recover {
         match t.k {
             error => {}
             path{ segs } => { seg_list{ &c, segs, lo = a, hi = b } }
-            ptr{ elem } => { type_expr{ &c, t = elem.*, lo = a, hi = b } }
-            opt{ elem } => { type_expr{ &c, t = elem.*, lo = a, hi = b } }
+            ptr{ elem } | opt{ elem } => { type_expr{ &c, t = elem.*, lo = a, hi = b } }
             fail{ elem, set } => {
                 if set != null { type_expr{ &c, t = set.*, lo = a, hi = b } }
                 if elem != null { type_expr{ &c, t = elem.*, lo = a, hi = b } }
@@ -454,8 +452,7 @@ namespace recover {
                 expr{ &c, e = place, lo = a, hi = b }
                 expr{ &c, e = value, lo = a, hi = b }
             }
-            eval{ e } => { expr{ &c, e, lo = a, hi = b } }
-            discard{ e } => { expr{ &c, e, lo = a, hi = b } }
+            eval{ e } | discard{ e } => { expr{ &c, e, lo = a, hi = b } }
             cond{ x } => { if_node{ &c, x, lo = a, hi = b } }
             loop{ label, c = cond, body } => {
                 if label != null { name{ &c, n = label, lo, hi } }
@@ -472,10 +469,8 @@ namespace recover {
             }
             choose{ x } => { match_node{ &c, x, lo = a, hi = b } }
             ret{ value } => { if value != null { expr{ &c, e = value, lo = a, hi = b } } }
-            brk{ label } => { if label != null { name{ &c, n = label, lo = a, hi = b } } }
-            cont{ label } => { if label != null { name{ &c, n = label, lo = a, hi = b } } }
-            deferred{ body } => { block{ &c, x = body, lo = a, hi = b } }
-            scope{ body } => { block{ &c, x = body, lo = a, hi = b } }
+            brk{ label } | cont{ label } => { if label != null { name{ &c, n = label, lo = a, hi = b } } }
+            deferred{ body } | scope{ body } => { block{ &c, x = body, lo = a, hi = b } }
         }
     }
 
@@ -542,10 +537,7 @@ namespace recover {
                 within{ &c, span = parens, lo = a, hi = b }
                 for x in args { expr{ &c, e = x, lo = parens.start, hi = parens.end } }
             }
-            neg{ e = x } => { expr{ &c, e = x.*, lo = a, hi = b } }
-            lnot{ e = x } => { expr{ &c, e = x.*, lo = a, hi = b } }
-            bnot{ e = x } => { expr{ &c, e = x.*, lo = a, hi = b } }
-            addr{ e = x } => { expr{ &c, e = x.*, lo = a, hi = b } }
+            neg{ e = x } | lnot{ e = x } | bnot{ e = x } | addr{ e = x } => { expr{ &c, e = x.*, lo = a, hi = b } }
             binary{ a = x, b = y } => {
                 expr{ &c, e = x.*, lo = a, hi = b }
                 expr{ &c, e = y.*, lo = a, hi = b }

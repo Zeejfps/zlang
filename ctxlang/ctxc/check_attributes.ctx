@@ -26,75 +26,31 @@ namespace check {
                 i = i + 1
                 continue
             }
-            let mut seen_comptime = false
-            let mut seen_start = false
-            let mut seen_panic = false
-            let mut seen_pure = false
-            let mut seen_bound = false
-            let mut seen_handle = false
-            let mut seen_scope = false
-            let mut seen_test = false
-            let mut seen_runner = false
-            let mut k: usize = 0
-            while k < x.attrs.len {
-                let a = x.attrs[k]
-                let which = compiler_attr{ c, a, ns }
-                if which != null {
-                    use_attr{ &c, a, which }
-                    match which {
-                        comptime => {
-                            comptime_attr{ &c, x, file, a, seen = seen_comptime }
-                            seen_comptime = true
-                        }
-                        start => {
-                            hook_attr{ &c, x, file, a, which, seen = seen_start }
-                            seen_start = true
-                        }
-                        panic => {
-                            hook_attr{ &c, x, file, a, which, seen = seen_panic }
-                            seen_panic = true
-                        }
-                        stack_limit => {
-                            error{ &c, at = a.span, msg = utf8::from_literal{ "`stack_limit` applies only to a capability's static, `static name: usize`" } }
-                        }
-                        thread_local => {
-                            error{ &c, at = a.span, msg = utf8::from_literal{ "`thread_local` applies only to a capability's static, `static name: T`" } }
-                        }
-                        pure => {
-                            pure_attr{ &c, x, file, a, seen = seen_pure }
-                            seen_pure = true
-                        }
-                        thread_bound => {
-                            bound_attr{ &c, x, file, a, seen = seen_bound }
-                            seen_bound = true
-                        }
-                        loan_holder => {
-                            handle_attr{ &c, x, file, a, seen = seen_handle }
-                            seen_handle = true
-                        }
-                        setting => {
-                            error{ &c, at = a.span, msg = SETTING_PLACE }
-                        }
-                        scope_end => {
-                            scope_attr{ &c, x, file, a, seen = seen_scope }
-                            seen_scope = true
-                        }
-                        test => {
-                            test_attr{ &c, x, file, a, seen = seen_test }
-                            seen_test = true
-                        }
-                        test_main => {
-                            hook_attr{ &c, x, file, a, which, seen = seen_runner }
-                            seen_runner = true
-                        }
-                        c_link => { link_attr{ &c, x, file, a } }
-                        // checked with the other attributes, once consts are folded (attribute_list)
-                        c_symbol | c_callback | c_export => {}
-                    }
+            // a bit for each attribute given so far
+            let mut given: u32 = 0
+            for a in x.attrs {
+                let which = compiler_attr{ c, a, ns } ifnull { continue }
+                use_attr{ &c, a, which }
+                let bit = @as(u32, 1) << @as(u32, which)
+                let seen = given & bit != 0
+                match which {
+                    comptime => { comptime_attr{ &c, x, file, a, seen } }
+                    start | panic | test_main => { hook_attr{ &c, x, file, a, which, seen } }
+                    stack_limit => { error{ &c, at = a.span, msg = utf8::from_literal{ "`stack_limit` applies only to a capability's static, `static name: usize`" } } }
+                    thread_local => { error{ &c, at = a.span, msg = utf8::from_literal{ "`thread_local` applies only to a capability's static, `static name: T`" } } }
+                    pure => { pure_attr{ &c, x, file, a, seen } }
+                    thread_bound => { bound_attr{ &c, x, file, a, seen } }
+                    loan_holder => { handle_attr{ &c, x, file, a, seen } }
+                    setting => { error{ &c, at = a.span, msg = SETTING_PLACE } }
+                    scope_end => { scope_attr{ &c, x, file, a, seen } }
+                    test => { test_attr{ &c, x, file, a, seen } }
+                    c_link => { link_attr{ &c, x, file, a } }
+                    // checked with the other attributes, once consts are folded (attribute_list)
+                    c_symbol | c_callback | c_export => {}
                 }
-                k = k + 1
+                given = given | bit
             }
-            if not seen_pure and x.k is func{ name, external } and external { pure_or_cap{ &c, x, file, name } }
+            if given & (@as(u32, 1) << @as(u32, Attribute::pure)) == 0 and x.k is func{ name, external } and external { pure_or_cap{ &c, x, file, name } }
             if x.k is record{ fields } { setting_attrs{ &c, x, file, fields, ns } }
             if x.k is space{ decls = inner } {
                 let child = map::get{ m = c.space_of, key = key{ file, id = x.id } }
@@ -143,18 +99,8 @@ namespace check {
     // place, which exists only when the program runs; its result is a value a const may hold
     // (§14, rule 1), or a `!T` of one.
     fn comptime_attr { mut c: Checker, x: syntax::Decl, file: u32, a: syntax::Attr, seen: bool } {
-        let func{ params, ret, external } = x.k else {
-            error{ &c, at = a.span, msg = utf8::from_literal{ "`comptime` applies only to a fn" } }
-            return
-        }
-        if external {
-            error{ &c, at = a.span, msg = utf8::from_literal{ "`comptime` applies only to a fn with a body, not an extern fn" } }
-            return
-        }
-        if seen {
-            error{ &c, at = a.span, msg = utf8::from_literal{ "duplicate `comptime` attribute" } }
-            return
-        }
+        if not fn_attr{ &c, x, a, name = "comptime", seen, generic = true } { return }
+        let func{ params, ret } = x.k else { return }
         let d = nodes::get{ m = c.decl_of, key = key{ file, id = x.id } } ifnull { return }
         let fd = get_decl{ c, d }
         let mut bad = false
@@ -235,22 +181,8 @@ namespace check {
     // panic fn nothing. std declares one of each, and the program's replaces std's (start_fn).
     fn hook_attr { mut c: Checker, x: syntax::Decl, file: u32, a: syntax::Attr, which: Attribute, seen: bool } {
         let name = attr_name{ a = which }
-        let func{ tparams, params, ret, external } = x.k else {
-            errorf{ &c, at = a.span, msg = @fmt("`{}` applies only to a fn", name) }
-            return
-        }
-        if external {
-            errorf{ &c, at = a.span, msg = @fmt("`{}` applies only to a fn with a body, not an extern fn", name) }
-            return
-        }
-        if seen {
-            errorf{ &c, at = a.span, msg = @fmt("duplicate `{}` attribute", name) }
-            return
-        }
-        if tparams.len > 0 {
-            errorf{ &c, at = a.span, msg = @fmt("a `{}` fn can't be generic", name) }
-            return
-        }
+        if not fn_attr{ &c, x, a, name, seen, generic = false } { return }
+        let func{ params, ret } = x.k else { return }
         let d = nodes::get{ m = c.decl_of, key = key{ file, id = x.id } } ifnull { return }
         let fd = get_decl{ c, d }
         let bad = c.diags.errors
@@ -311,22 +243,8 @@ namespace check {
     // `main`'s are, one of them a `Test`, and its result nothing or a bare `!`. std's own
     // aren't the program's tests.
     fn test_attr { mut c: Checker, x: syntax::Decl, file: u32, a: syntax::Attr, seen: bool } {
-        let func{ tparams, params, ret, external } = x.k else {
-            error{ &c, at = a.span, msg = utf8::from_literal{ "`test` applies only to a fn" } }
-            return
-        }
-        if external {
-            error{ &c, at = a.span, msg = utf8::from_literal{ "`test` applies only to a fn with a body, not an extern fn" } }
-            return
-        }
-        if seen {
-            error{ &c, at = a.span, msg = utf8::from_literal{ "duplicate `test` attribute" } }
-            return
-        }
-        if tparams.len > 0 {
-            error{ &c, at = a.span, msg = utf8::from_literal{ "a `test` fn can't be generic" } }
-            return
-        }
+        if not fn_attr{ &c, x, a, name = "test", seen, generic = false } { return }
+        let func{ params, ret } = x.k else { return }
         let d = nodes::get{ m = c.decl_of, key = key{ file, id = x.id } } ifnull { return }
         let fd = get_decl{ c, d }
         let bad = c.diags.errors
@@ -396,9 +314,7 @@ namespace check {
             let at = x.name.span
             let f = c.files[at.file]
             let p = source::position{ text = f.text, lines = f.lines, offset = at.start }
-            let mut b = message{ c }
-            try! utf8::push_fmt{ &b, text = @fmt("{}:{}: fail: {}: error: ", f.name, p.line, x.qual) }
-            exit_site{ &c, d = t.decl, before = utf8::view{ b }.bytes }
+            exit_site{ &c, d = t.decl, before = format{ c, msg = @fmt("{}:{}: fail: {}: error: ", f.name, p.line, x.qual) }.bytes }
         }
     }
 
@@ -407,14 +323,7 @@ namespace check {
     // `#thread_bound` on x: a capability whose library may be used only on the thread that made
     // it, or only on the main thread. One that includes it is thread-bound too (thread_bound).
     fn bound_attr { mut c: Checker, x: syntax::Decl, file: u32, a: syntax::Attr, seen: bool } {
-        if not (x.k is cap) {
-            error{ &c, at = a.span, msg = utf8::from_literal{ "`thread_bound` applies only to a capability" } }
-            return
-        }
-        if seen {
-            error{ &c, at = a.span, msg = utf8::from_literal{ "duplicate `thread_bound` attribute" } }
-            return
-        }
+        if not placed_once{ &c, a, ok = x.k is cap, place = "a capability", name = "thread_bound", seen } { return }
         let d = nodes::get{ m = c.decl_of, key = key{ file, id = x.id } } ifnull { return }
         list::at{ list = c.decls, i = d }.thread_bound = true
     }
@@ -526,18 +435,7 @@ namespace check {
     // `#scope_end` on x: a fn that ends a loan holder, which the end of the holder's scope calls
     // (§15, Tasks, rule 6). task_decls checks it once the contracts are known (scope_ends).
     fn scope_attr { mut c: Checker, x: syntax::Decl, file: u32, a: syntax::Attr, seen: bool } {
-        let func{ external } = x.k else {
-            error{ &c, at = a.span, msg = utf8::from_literal{ "`scope_end` applies only to a fn" } }
-            return
-        }
-        if external {
-            error{ &c, at = a.span, msg = utf8::from_literal{ "`scope_end` applies only to a fn with a body, not an extern fn" } }
-            return
-        }
-        if seen {
-            error{ &c, at = a.span, msg = utf8::from_literal{ "duplicate `scope_end` attribute" } }
-            return
-        }
+        if not fn_attr{ &c, x, a, name = "scope_end", seen, generic = true } { return }
         let d = nodes::get{ m = c.decl_of, key = key{ file, id = x.id } } ifnull { return }
         try! list::push{ list = &c.scope_marks, item = ScopeMark{ d, at = a.span } }
     }
@@ -545,17 +443,45 @@ namespace check {
     // `#loan_holder` on x: a struct that holds loans, as a task's handle or a group's does
     // (handle_type).
     fn handle_attr { mut c: Checker, x: syntax::Decl, file: u32, a: syntax::Attr, seen: bool } {
-        if not (x.k is record) {
-            error{ &c, at = a.span, msg = utf8::from_literal{ "`loan_holder` applies only to a struct" } }
-            return
-        }
-        if seen {
-            error{ &c, at = a.span, msg = utf8::from_literal{ "duplicate `loan_holder` attribute" } }
-            return
-        }
+        if not placed_once{ &c, a, ok = x.k is record, place = "a struct", name = "loan_holder", seen } { return }
         let d = nodes::get{ m = c.decl_of, key = key{ file, id = x.id } } ifnull { return }
         list::at{ list = c.decls, i = d }.task_handle = true
         try! list::push{ list = &c.handle_spaces, item = get_decl{ c, d }.ns }
+    }
+
+    // The checks of an attribute on a fn with a body: that x is one, that the attribute isn't
+    // given twice, and that x isn't generic unless generic is true; false after reporting one.
+    fn fn_attr { mut c: Checker, x: syntax::Decl, a: syntax::Attr, name: []u8, seen: bool, generic: bool } -> bool {
+        let func{ tparams, external } = x.k else {
+            errorf{ &c, at = a.span, msg = @fmt("`{}` applies only to a fn", name) }
+            return false
+        }
+        if external {
+            errorf{ &c, at = a.span, msg = @fmt("`{}` applies only to a fn with a body, not an extern fn", name) }
+            return false
+        }
+        if not once{ &c, a, name, seen } { return false }
+        if not generic and tparams.len > 0 {
+            errorf{ &c, at = a.span, msg = @fmt("a `{}` fn can't be generic", name) }
+            return false
+        }
+        return true
+    }
+
+    // The checks of attribute `name` that goes on one kind of declaration, place: that it is on
+    // one (ok) and isn't given twice; false after reporting one.
+    fn placed_once { mut c: Checker, a: syntax::Attr, ok: bool, place: []u8, name: []u8, seen: bool } -> bool {
+        if not ok {
+            errorf{ &c, at = a.span, msg = @fmt("`{}` applies only to {}", name, place) }
+            return false
+        }
+        return once{ &c, a, name, seen }
+    }
+
+    // Whether attribute `name` is given once: false after reporting it twice (seen).
+    fn once { mut c: Checker, a: syntax::Attr, name: []u8, seen: bool } -> bool {
+        if seen { errorf{ &c, at = a.span, msg = @fmt("duplicate `{}` attribute", name) } }
+        return not seen
     }
 
     const SETTING_PLACE: utf8::String = utf8::from_literal{ "`setting` applies only to a field of a loan holder, a struct with `#loan_holder`" }
@@ -602,8 +528,7 @@ namespace check {
         let x = types::prune{ s = c.ty, t }
         match types::get{ s = c.ty, id = x } {
             error | prim | enumeration => { return true }
-            opt{ elem } => { return plain_data{ &c, t = elem, seen } }
-            array{ elem } => { return plain_data{ &c, t = elem, seen } }
+            opt{ elem } | array{ elem } => { return plain_data{ &c, t = elem, seen } }
             distinct{ base } => { return plain_data{ &c, t = base, seen } }
             record{ decl } => {
                 if get_decl{ c, d = decl }.task_handle { return false }
@@ -633,10 +558,7 @@ namespace check {
     fn bound_cap { c: Checker, t: Id } -> u32 {
         match types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } {
             cap{ decl } => { return if thread_bound{ c, d = decl } { decl } else { NONE } }
-            ptr{ elem } => { return bound_cap{ c, t = elem } }
-            opt{ elem } => { return bound_cap{ c, t = elem } }
-            slice{ elem } => { return bound_cap{ c, t = elem } }
-            array{ elem } => { return bound_cap{ c, t = elem } }
+            ptr{ elem } | opt{ elem } | slice{ elem } | array{ elem } => { return bound_cap{ c, t = elem } }
             else => { return NONE }
         }
     }
@@ -652,10 +574,7 @@ namespace check {
         match types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } {
             record{ decl, args } => { return get_decl{ c, d = decl }.task_handle or any_handle{ c, ts = args } }
             sum{ args } => { return any_handle{ c, ts = args } }
-            ptr{ elem } => { return holds_handle{ c, t = elem } }
-            opt{ elem } => { return holds_handle{ c, t = elem } }
-            slice{ elem } => { return holds_handle{ c, t = elem } }
-            array{ elem } => { return holds_handle{ c, t = elem } }
+            ptr{ elem } | opt{ elem } | slice{ elem } | array{ elem } => { return holds_handle{ c, t = elem } }
             res{ ok } => { return holds_handle{ c, t = ok } }
             distinct{ base } => { return holds_handle{ c, t = base } }
             else => { return false }
@@ -784,8 +703,8 @@ namespace check {
         let p = types::ptr{ s = &c.ty, elem = types::U8, mutable = true }
         let fields = [types::Field{ name = "record", mutable = false, ty = p }, types::Field{ name = "result", mutable = false, ty = p }]
         let mut fs = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
-        add_field{ xs = &fs, f = fields[0] }
-        add_field{ xs = &fs, f = fields[1] }
+        push{ xs = &fs, n = fields[0] }
+        push{ xs = &fs, n = fields[1] }
         _ = rt
         return types::func{ s = &c.ty, fields = list::items{ list = fs }, ret = types::VOID, bound = false, external = false, keeps = slice::empty(types::Keep){}, thread = false }
     }
@@ -1083,14 +1002,7 @@ namespace check {
             error{ &c, at = a.span, msg = utf8::from_literal{ "`pure` applies only to an extern fn" } }
             return
         }
-        if not external {
-            error{ &c, at = a.span, msg = utf8::from_literal{ "`pure` applies only to an extern fn: a fn with a body shows what it touches" } }
-            return
-        }
-        if seen {
-            error{ &c, at = a.span, msg = utf8::from_literal{ "duplicate `pure` attribute" } }
-            return
-        }
+        if not placed_once{ &c, a, ok = external, place = "an extern fn: a fn with a body shows what it touches", name = "pure", seen } { return }
         let d = nodes::get{ m = c.decl_of, key = key{ file, id = x.id } } ifnull { return }
         let cap = first_cap{ c, fields = get_decl{ c, d }.fields }
         if cap != null {
@@ -1413,14 +1325,7 @@ namespace check {
     // `#stack_limit` on capability d's field f (§15, rule 13): a `usize` static, below which a
     // frame's address panics. std declares one, and the program's replaces std's.
     fn limit_attr { mut c: Checker, d: u32, f: syntax::Field, file: u32, a: syntax::Attr, seen: bool } {
-        if not f.stat {
-            error{ &c, at = a.span, msg = utf8::from_literal{ "`stack_limit` applies only to a capability's static, `static name: usize`" } }
-            return
-        }
-        if seen {
-            error{ &c, at = a.span, msg = utf8::from_literal{ "duplicate `stack_limit` attribute" } }
-            return
-        }
+        if not placed_once{ &c, a, ok = f.stat, place = "a capability's static, `static name: usize`", name = "stack_limit", seen } { return }
         let v = decl_var{ c, d, name = f.name.text } ifnull { return }
         let t = types::prune{ s = c.ty, t = v.ty }
         if t == types::ERROR { return }
@@ -1446,14 +1351,7 @@ namespace check {
     // `#thread_local` on capability d's field f (§15, rule 13): a static of which each thread
     // has its own.
     fn local_attr { mut c: Checker, d: u32, f: syntax::Field, a: syntax::Attr, seen: bool } {
-        if not f.stat {
-            error{ &c, at = a.span, msg = utf8::from_literal{ "`thread_local` applies only to a capability's static, `static name: T`" } }
-            return
-        }
-        if seen {
-            error{ &c, at = a.span, msg = utf8::from_literal{ "duplicate `thread_local` attribute" } }
-            return
-        }
+        if not placed_once{ &c, a, ok = f.stat, place = "a capability's static, `static name: T`", name = "thread_local", seen } { return }
         try! list::push{ list = &c.thread_locals, item = CVar{ name = f.name.text, ty = types::ERROR, owner = d, symbol = "", stat = true } }
     }
 
@@ -1481,10 +1379,7 @@ namespace check {
             error{ &c, at = a.span, msg = utf8::from_literal{ "`c_symbol` on a capability's field applies only to a C variable, `extern name: T`" } }
             return
         }
-        if seen {
-            error{ &c, at = a.span, msg = utf8::from_literal{ "duplicate `c_symbol` attribute" } }
-            return
-        }
+        if not once{ &c, a, name = "c_symbol", seen } { return }
         if not symbol_name{ &c, a, name } { return }
         let vs = get_decl{ c, d }.vars
         for i in 0..vs.len {
@@ -1530,14 +1425,7 @@ namespace check {
     fn symbol_attr { mut c: Checker, x: syntax::Decl, file: u32, a: syntax::Attr, name: []u8, seen: bool } {
         let mut external = false
         if x.k is func{ external = e } { external = e }
-        if not external {
-            error{ &c, at = a.span, msg = utf8::from_literal{ "`c_symbol` applies only to an extern fn" } }
-            return
-        }
-        if seen {
-            error{ &c, at = a.span, msg = utf8::from_literal{ "duplicate `c_symbol` attribute" } }
-            return
-        }
+        if not placed_once{ &c, a, ok = external, place = "an extern fn", name = "c_symbol", seen } { return }
         if not symbol_name{ &c, a, name } { return }
         let d = nodes::get{ m = c.decl_of, key = key{ file, id = x.id } }
         if d != null { list::at{ list = c.decls, i = d }.symbol = name }

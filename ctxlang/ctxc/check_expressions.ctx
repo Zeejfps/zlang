@@ -127,9 +127,7 @@ namespace check {
             // One computed by running code; one that failed its own check has its error.
             if report and map::has{ m = c.evaluated, key = x.d } {
                 let name = str{ s = source_text{ c, span = x.e.span } }
-                let mut w = message{ c }
-                try! utf8::push_fmt{ b = &w, text = @fmt("@as({}, {})", tstr{ c, t = x.to }.bytes, name.bytes) }
-                fix_at{ &c, at = x.e.span, text = utf8::view{ b = w }.bytes, msg = utf8::from_literal{ "convert it with @as" } }
+                fix_at{ &c, at = x.e.span, text = format{ c, msg = @fmt("@as({}, {})", tstr{ c, t = x.to }.bytes, name.bytes) }.bytes, msg = utf8::from_literal{ "convert it with @as" } }
                 errorf{ &c, at = expr_at{ e = x.e }, msg = @fmt("expected {}, got {}: `{}` is computed by running code, so only a const whose value is folded converts; write @as({}, {})", tstr{ c, t = x.to }.bytes, tstr{ c, t = x.from }.bytes, name.bytes, tstr{ c, t = x.to }.bytes, name.bytes) }
             }
             return false
@@ -1308,8 +1306,7 @@ namespace check {
         for d at k in ds {
             let call = call_name{ c, d, file = e.span.file }
             let text = wrap_literal{ c, e, name = call.text, lit }
-            let mut m = message{ c }
-            try! utf8::push_fmt{ b = &m, text = @fmt("write the call of `{}`", call.text) }
+            let m = format{ c, msg = @fmt("write the call of `{}`", call.text) }
             let mut edits = list::new(diag::Edit){ realloc = arena::alloc, heap = c.heap }
             try! list::push{ list = &edits, item = diag::Edit{ span = e.span, text } }
             if call.used.len > 0 {
@@ -1317,7 +1314,7 @@ namespace check {
                 names[0] = call.used
                 try! list::push{ list = &edits, item = use_edit{ c, file = e.span.file, base = "std", names } }
             }
-            fix_edits{ &c, edits = list::items{ list = edits }, safe = ds.len == 1, msg = utf8::view{ b = m } }
+            fix_edits{ &c, edits = list::items{ list = edits }, safe = ds.len == 1, msg = m }
             try! utf8::push{ b = &say, s = if k == 0 { utf8::from_literal{ "" } } else if k + 1 == ds.len { utf8::from_literal{ " or " } } else { utf8::from_literal{ ", " } } }
             try! utf8::push_fmt{ b = &say, text = @fmt("`{}{{ ... }}`", call.text) }
         }

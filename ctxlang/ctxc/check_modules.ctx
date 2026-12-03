@@ -297,9 +297,7 @@ namespace check {
         if at.file == NO_FILE or at.file >= c.files.len { return "" }
         let f = c.files[at.file]
         let p = source::position{ text = f.text, lines = f.lines, offset = at.start }
-        let mut b = message{ c }
-        try! utf8::push_fmt{ &b, text = @fmt("{}:{}:{}", f.name, p.line, p.col) }
-        return utf8::view{ b }.bytes
+        return format{ c, msg = @fmt("{}:{}:{}", f.name, p.line, p.col) }.bytes
     }
 
     // A `use` that nothing in its file named through (spec §10, `use`, rule 11): an error,
@@ -486,9 +484,7 @@ namespace check {
             let using{ base = at_base, entries, group } = x.k else { continue }
             if group == null or at_base.len != 1 or not slice::eq_bytes{ a = at_base[0].text, b = base } or entries.len == 0 { continue }
             let at = entries[entries.len - 1].span.end
-            let mut b = message{ c }
-            try! utf8::push_fmt{ &b, text = @fmt(", {}", joined_names) }
-            return diag::Edit{ span = source::Span{ file, start = at, end = at }, text = utf8::view{ b }.bytes }
+            return diag::Edit{ span = source::Span{ file, start = at, end = at }, text = format{ c, msg = @fmt(", {}", joined_names) }.bytes }
         }
         // `use std::NAME`, which becomes `use std::{NAME, ...}`.
         for x in decls {
@@ -496,9 +492,7 @@ namespace check {
             if group != null or entries.len != 1 { continue }
             let e = entries[0]
             if e.path.len != 2 or not slice::eq_bytes{ a = e.path[0].text, b = base } { continue }
-            let mut b = message{ c }
-            try! utf8::push_fmt{ &b, text = @fmt("{}::{{{}, {}}}", base, text[e.path[1].span.start..e.span.end], joined_names) }
-            return diag::Edit{ span = e.span, text = utf8::view{ b }.bytes }
+            return diag::Edit{ span = e.span, text = format{ c, msg = @fmt("{}::{{{}, {}}}", base, text[e.path[1].span.start..e.span.end], joined_names) }.bytes }
         }
         let mut line = message{ c }
         if ns.len == 1 { try! utf8::push_fmt{ b = &line, text = @fmt("use {}::{}\n", base, joined_names) } } else { try! utf8::push_fmt{ b = &line, text = @fmt("use {}::{{{}}}\n", base, joined_names) } }
@@ -647,9 +641,7 @@ namespace check {
         let x = get_decl{ c, d = a }
         let y = get_decl{ c, d }
         if x.tparams.len != y.tparams.len {
-            let mut b = message{ c }
-            try! utf8::push_fmt{ &b, text = @fmt("it has {} generic parameter{} there and {} here", x.tparams.len, if x.tparams.len == 1 { "" } else { "s" }, y.tparams.len) }
-            api_mismatch{ &c, a, d, restated, what = utf8::view{ b } }
+            api_mismatch{ &c, a, d, restated, what = format{ c, msg = @fmt("it has {} generic parameter{} there and {} here", x.tparams.len, if x.tparams.len == 1 { "" } else { "s" }, y.tparams.len) } }
             return
         }
         if x.syn.k is opaque { return }
@@ -700,9 +692,7 @@ namespace check {
             }
             sum{ variants } => {
                 if variants.len != y.variants.len {
-                    let mut b = message{ c }
-                    try! utf8::push_fmt{ &b, text = @fmt("it has {} variant{} there and {} here", variants.len, if variants.len == 1 { "" } else { "s" }, y.variants.len) }
-                    api_mismatch{ &c, a, d, restated, what = utf8::view{ b } }
+                    api_mismatch{ &c, a, d, restated, what = format{ c, msg = @fmt("it has {} variant{} there and {} here", variants.len, if variants.len == 1 { "" } else { "s" }, y.variants.len) } }
                     return
                 }
                 for v at i in variants {
@@ -742,9 +732,7 @@ namespace check {
                         if let e = v.value { if let f = w.value { same = slice::eq_bytes{ a = squeezed{ c, span = e.span }, b = squeezed{ c, span = f.span } } } }
                     }
                     if not same {
-                        let mut b = message{ c }
-                        try! utf8::push_fmt{ &b, text = @fmt("variant {} differs: `{}` there and `{}` here", i + 1, source_text{ c, span = v.span }, source_text{ c, span = w.span }) }
-                        api_mismatch{ &c, a, d, restated, what = utf8::view{ b } }
+                        api_mismatch{ &c, a, d, restated, what = format{ c, msg = @fmt("variant {} differs: `{}` there and `{}` here", i + 1, source_text{ c, span = v.span }, source_text{ c, span = w.span }) } }
                         return
                     }
                 }
@@ -755,9 +743,7 @@ namespace check {
                 let alias{ ty = yty } = ys else { return }
                 let u = rtype{ &c, te = yty, sc = own_scope{ &c, d }, allow_bound = true }
                 if t != u {
-                    let mut b = message{ c }
-                    try! utf8::push_fmt{ &b, text = @fmt("it names {} there and {} here", tstr{ c, t }.bytes, tstr{ c, t = u }.bytes) }
-                    api_mismatch{ &c, a, d, restated, what = utf8::view{ b } }
+                    api_mismatch{ &c, a, d, restated, what = format{ c, msg = @fmt("it names {} there and {} here", tstr{ c, t }.bytes, tstr{ c, t = u }.bytes) } }
                 }
             }
             constant{ ty, value } => {
@@ -765,9 +751,7 @@ namespace check {
                 let ys = y.syn.k
                 let constant{ value = yvalue } = ys else { return }
                 if t != y.ty {
-                    let mut b = message{ c }
-                    try! utf8::push_fmt{ &b, text = @fmt("its type is {} there and {} here", tstr{ c, t }.bytes, tstr{ c, t = y.ty }.bytes) }
-                    api_mismatch{ &c, a, d, restated, what = utf8::view{ b } }
+                    api_mismatch{ &c, a, d, restated, what = format{ c, msg = @fmt("its type is {} there and {} here", tstr{ c, t }.bytes, tstr{ c, t = y.ty }.bytes) } }
                 } else if not slice::eq_bytes{ a = squeezed{ c, span = value.span }, b = squeezed{ c, span = yvalue.span } } {
                     api_mismatch{ &c, a, d, restated, what = utf8::from_literal{ "its value is written differently" } }
                 }
@@ -993,8 +977,7 @@ namespace check {
                 for v in variants { if let fs = v.fields { for f in fs { leaks_in{ &c, a, region, te = f.ty } } } }
             }
             fault{ fields } => { if let fs = fields { for f in fs { leaks_in{ &c, a, region, te = f.ty } } } }
-            alias{ ty } => { leaks_in{ &c, a, region, te = ty } }
-            constant{ ty } => { leaks_in{ &c, a, region, te = ty } }
+            alias{ ty } | constant{ ty } => { leaks_in{ &c, a, region, te = ty } }
             cap{ fields, includes } => {
                 if let fs = fields { for f in fs { leaks_in{ &c, a, region, te = f.ty } } }
                 for inc in includes { leaks_in{ &c, a, region, te = inc.ty } }
@@ -1018,10 +1001,7 @@ namespace check {
                     if let ts = seg.targs { for t in ts { leaks_in{ &c, a, region, te = t } } }
                 }
             }
-            ptr{ elem } => { leaks_in{ &c, a, region, te = elem.* } }
-            opt{ elem } => { leaks_in{ &c, a, region, te = elem.* } }
-            slice{ elem } => { leaks_in{ &c, a, region, te = elem.* } }
-            array{ elem } => { leaks_in{ &c, a, region, te = elem.* } }
+            ptr{ elem } | opt{ elem } | slice{ elem } | array{ elem } => { leaks_in{ &c, a, region, te = elem.* } }
             func{ params, ret } => {
                 for f in params { leaks_in{ &c, a, region, te = f.ty } }
                 if let r = ret { leaks_in{ &c, a, region, te = r.* } }
@@ -1304,9 +1284,7 @@ namespace check {
         if c.modules.len == 0 { return false }
         let mut d = NONE
         match types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } {
-            record{ decl } => { d = decl }
-            sum{ decl } => { d = decl }
-            enumeration{ decl } => { d = decl }
+            record{ decl } | sum{ decl } | enumeration{ decl } => { d = decl }
             else => { return false }
         }
         let x = get_decl{ c, d }
@@ -1500,9 +1478,7 @@ namespace check {
                 return write_type{ c, t = elem, &b }
             }
             enumeration{ decl } => { return utf8::push{ &b, s = str{ s = get_decl{ c, d = decl }.qual } } }
-            record{ decl, args } => { return generic{ c, decl, args, &b } }
-            sum{ decl, args } => { return generic{ c, decl, args, &b } }
-            distinct{ decl, args } => { return generic{ c, decl, args, &b } }
+            record{ decl, args } | sum{ decl, args } | distinct{ decl, args } => { return generic{ c, decl, args, &b } }
             func{ fields, ret, bound, external, keeps, thread } => {
                 try utf8::push{ &b, s = if thread { utf8::from_literal{ "&thread fn{" } } else if bound { utf8::from_literal{ "&fn{" } } else if external { utf8::from_literal{ "extern fn{" } } else { utf8::from_literal{ "fn{" } } }
                 for f at i in fields {

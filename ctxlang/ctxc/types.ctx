@@ -457,36 +457,6 @@ namespace types {
         list::at{ list = s.vars, i = n }.ref = t
     }
 
-    // Whether variable n occurs in t.
-    fn occurs { s: Store, n: u32, t: Id } -> bool {
-        match get{ s, id = prune{ s, t } } {
-            var{ n = k } => { return k == n }
-            ptr{ elem } => { return occurs{ s, n, t = elem } }
-            slice{ elem } => { return occurs{ s, n, t = elem } }
-            opt{ elem } => { return occurs{ s, n, t = elem } }
-            array{ elem } => { return occurs{ s, n, t = elem } }
-            record{ args } => { return any_occurs{ s, n, ts = args } }
-            sum{ args } => { return any_occurs{ s, n, ts = args } }
-            distinct{ args, base } => { return any_occurs{ s, n, ts = args } or occurs{ s, n, t = base } }
-            res{ ok, errs } => { return occurs{ s, n, t = ok } or occurs{ s, n, t = errs } }
-            func{ fields, ret } => {
-                if occurs{ s, n, t = ret } { return true }
-                for i in 0..fields.len {
-                    if occurs{ s, n, t = fields[i].ty } { return true }
-                }
-                return false
-            }
-            else => { return false }
-        }
-    }
-
-    fn any_occurs { s: Store, n: u32, ts: []Id } -> bool {
-        for i in 0..ts.len {
-            if occurs{ s, n, t = ts[i] } { return true }
-        }
-        return false
-    }
-
     // Binds variable n to t, if its kind allows (ctxi's _bind).
     fn bind { mut s: Store, n: u32, t: Id } -> bool {
         let v = var_of{ s, n }
@@ -702,22 +672,23 @@ namespace types {
         }
     }
 
-    // Whether t holds an unbound variable.
-    fn has_vars { s: Store, t: Id } -> bool {
+    // What finds looks for in a type: inference variable n, any variable, or any generic
+    // parameter.
+    union Find { var{ n: u32 }, any_var, any_param }
+
+    // Whether t holds what. Generic parameters aren't looked for in a distinct type.
+    fn finds { s: Store, t: Id, what: Find } -> bool {
         match get{ s, id = prune{ s, t } } {
-            var => { return true }
-            ptr{ elem } => { return has_vars{ s, t = elem } }
-            slice{ elem } => { return has_vars{ s, t = elem } }
-            opt{ elem } => { return has_vars{ s, t = elem } }
-            array{ elem } => { return has_vars{ s, t = elem } }
-            record{ args } => { return any_vars{ s, ts = args } }
-            sum{ args } => { return any_vars{ s, ts = args } }
-            distinct{ args, base } => { return any_vars{ s, ts = args } or has_vars{ s, t = base } }
-            res{ ok, errs } => { return has_vars{ s, t = ok } or has_vars{ s, t = errs } }
+            var{ n } => { return if what is var{ n = m } { n == m } else { what is any_var } }
+            param => { return what is any_param }
+            ptr{ elem } | slice{ elem } | opt{ elem } | array{ elem } => { return finds{ s, t = elem, what } }
+            record{ args } | sum{ args } => { return finds_any{ s, ts = args, what } }
+            distinct{ args, base } => { return not (what is any_param) and (finds_any{ s, ts = args, what } or finds{ s, t = base, what }) }
+            res{ ok, errs } => { return finds{ s, t = ok, what } or finds{ s, t = errs, what } }
             func{ fields, ret } => {
-                if has_vars{ s, t = ret } { return true }
-                for i in 0..fields.len {
-                    if has_vars{ s, t = fields[i].ty } { return true }
+                if finds{ s, t = ret, what } { return true }
+                for f in fields {
+                    if finds{ s, t = f.ty, what } { return true }
                 }
                 return false
             }
@@ -725,52 +696,34 @@ namespace types {
         }
     }
 
-    fn any_vars { s: Store, ts: []Id } -> bool {
-        for i in 0..ts.len {
-            if has_vars{ s, t = ts[i] } { return true }
+    fn finds_any { s: Store, ts: []Id, what: Find } -> bool {
+        for t in ts {
+            if finds{ s, t, what } { return true }
         }
         return false
+    }
+
+    // Whether variable n occurs in t.
+    fn occurs { s: Store, n: u32, t: Id } -> bool {
+        return finds{ s, t, what = Find::var{ n } }
+    }
+
+    // Whether t holds an unbound variable.
+    fn has_vars { s: Store, t: Id } -> bool {
+        return finds{ s, t, what = Find::any_var }
     }
 
     // Whether t mentions a generic parameter, of any declaration.
     fn has_params { s: Store, t: Id } -> bool {
-        match get{ s, id = prune{ s, t } } {
-            param => { return true }
-            ptr{ elem } => { return has_params{ s, t = elem } }
-            slice{ elem } => { return has_params{ s, t = elem } }
-            opt{ elem } => { return has_params{ s, t = elem } }
-            array{ elem } => { return has_params{ s, t = elem } }
-            record{ args } => { return any_params{ s, ts = args } }
-            sum{ args } => { return any_params{ s, ts = args } }
-            res{ ok, errs } => { return has_params{ s, t = ok } or has_params{ s, t = errs } }
-            func{ fields, ret } => {
-                if has_params{ s, t = ret } { return true }
-                for i in 0..fields.len {
-                    if has_params{ s, t = fields[i].ty } { return true }
-                }
-                return false
-            }
-            else => { return false }
-        }
-    }
-
-    fn any_params { s: Store, ts: []Id } -> bool {
-        for i in 0..ts.len {
-            if has_params{ s, t = ts[i] } { return true }
-        }
-        return false
+        return finds{ s, t, what = Find::any_param }
     }
 
     // Whether t is, or holds as an element or generic argument, a bound function type.
     fn has_bound_fn { s: Store, t: Id } -> bool {
         match get{ s, id = prune{ s, t } } {
             func{ bound } => { return bound }
-            ptr{ elem } => { return has_bound_fn{ s, t = elem } }
-            slice{ elem } => { return has_bound_fn{ s, t = elem } }
-            opt{ elem } => { return has_bound_fn{ s, t = elem } }
-            array{ elem } => { return has_bound_fn{ s, t = elem } }
-            record{ args } => { return any_bound_fn{ s, ts = args } }
-            sum{ args } => { return any_bound_fn{ s, ts = args } }
+            ptr{ elem } | slice{ elem } | opt{ elem } | array{ elem } => { return has_bound_fn{ s, t = elem } }
+            record{ args } | sum{ args } => { return any_bound_fn{ s, ts = args } }
             distinct{ base } => { return has_bound_fn{ s, t = base } }
             res{ ok } => { return has_bound_fn{ s, t = ok } }
             else => { return false }

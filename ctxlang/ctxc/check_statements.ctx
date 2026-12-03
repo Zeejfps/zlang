@@ -545,9 +545,7 @@ namespace check {
                     assume{ &c, facts = facts{ c, e = args[1] }.yes, after_if = true }
                     return
                 }
-                let mut b = message{ c }
-                try! utf8::push_fmt{ &b, text = @fmt("@{}", n.text) }
-                name = utf8::view{ b }
+                name = format{ c, msg = @fmt("@{}", n.text) }
             }
             trye{ e = x, panics } => {
                 // `try f{ ... }`: a call whose error is passed up, or with `try!` panics.
@@ -567,9 +565,7 @@ namespace check {
                     }
                     builtin{ name = n } => {
                         call = slice::eq_bytes{ a = n.text, b = "fmt" }
-                        let mut b = message{ c }
-                        try! utf8::push_fmt{ &b, text = @fmt("{} @fmt", word.bytes) }
-                        name = utf8::view{ b }
+                        name = format{ c, msg = @fmt("{} @fmt", word.bytes) }
                     }
                     else => {}
                 }

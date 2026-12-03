@@ -273,9 +273,7 @@ namespace check {
     }
 
     fn message_u64 { c: Checker, n: u64 } -> utf8::String {
-        let mut b = message{ c }
-        try! utf8::push_fmt{ &b, text = @fmt("{}", n) }
-        return utf8::view{ b }
+        return format{ c, msg = @fmt("{}", n) }
     }
 
     fn source_text { c: Checker, span: source::Span } -> []u8 {
@@ -344,9 +342,7 @@ namespace check {
         match e.k {
             error | int | float | boolean | nil => { return true }
             str => { return true }
-            neg{ e = x } => { return const_ok{ &c, e = x.*, strict } }
-            lnot{ e = x } => { return const_ok{ &c, e = x.*, strict } }
-            bnot{ e = x } => { return const_ok{ &c, e = x.*, strict } }
+            neg{ e = x } | lnot{ e = x } | bnot{ e = x } => { return const_ok{ &c, e = x.*, strict } }
             binary{ op, a, b } => {
                 let x = const_ok{ &c, e = a.*, strict }
                 let y = const_ok{ &c, e = b.*, strict }
@@ -526,13 +522,10 @@ namespace check {
 
     fn one_val { c: Checker, v: Val } -> []Val {
         let mut out = list::new(Val){ realloc = arena::alloc, heap = c.heap }
-        add_val{ xs = &out, v }
+        push{ xs = &out, n = v }
         return list::items{ list = out }
     }
 
-    fn add_val { mut xs: list::List(Val, Heap), v: Val } {
-        try! list::push{ list = &xs, item = v }
-    }
 
     fn fold_node { mut c: Checker, e: syntax::Expr } -> ?Val {
         // A distinct type's value is its base's (§12).
@@ -597,7 +590,7 @@ namespace check {
                 for i in 0..elems.len {
                     let v = fold_to{ &c, e = elems[i], t = et }
                     if v == null { return null }
-                    add_val{ xs = &out, v }
+                    push{ xs = &out, n = v }
                 }
                 let v = Val::array{ ty = at, elems = list::items{ list = out } }
                 return if w == null { v } else { wrap_view{ c, t, v } }
@@ -679,16 +672,16 @@ namespace check {
                 let d = field_default{ c, t, i }
                 let v = const_value{ &c, d, at = expr_at{ e } }
                 if v == null { return null }
-                add_val{ xs = &out, v = retype{ c, v, t = types::prune{ s = c.ty, t = fields[i].ty } } }
+                push{ xs = &out, n = retype{ c, v, t = types::prune{ s = c.ty, t = fields[i].ty } } }
                 continue
             }
             if found == NONE {
                 // An attribute's field left out (zero_field): false or 0.
                 let ft = types::prune{ s = c.ty, t = fields[i].ty }
                 if ft == types::BOOL {
-                    add_val{ xs = &out, v = Val::boolean{ ty = ft, value = false } }
+                    push{ xs = &out, n = Val::boolean{ ty = ft, value = false } }
                 } else if types::is_int{ s = c.ty, t = ft } {
-                    add_val{ xs = &out, v = Val::int{ ty = ft, negative = false, magnitude = 0 } }
+                    push{ xs = &out, n = Val::int{ ty = ft, negative = false, magnitude = 0 } }
                 } else {
                     return null
                 }
@@ -696,7 +689,7 @@ namespace check {
             }
             let v = fold_to{ &c, e = items[found].value, t = fields[i].ty }
             if v == null { return null }
-            add_val{ xs = &out, v }
+            push{ xs = &out, n = v }
         }
         if index == NONE { return Val::record{ ty = t, fields = list::items{ list = out } } }
         return Val::variant{ ty = t, index, fields = list::items{ list = out } }

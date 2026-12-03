@@ -2394,9 +2394,7 @@ namespace eval {
         return match ts[t] {
             prim{ p } => { bit_width{ p } / 8 }
             arr{ n, elem } => { n * size{ ts, t = elem } }
-            record{ size = s } => { s }
-            tagged{ size = s } => { s }
-            cap{ size = s } => { s }
+            record{ size = s } | tagged{ size = s } | cap{ size = s } => { s }
             void => { 0 }
             else => { 8 }
         }
@@ -2406,9 +2404,7 @@ namespace eval {
         return match ts[t] {
             prim{ p } => { bit_width{ p } / 8 }
             arr{ elem } => { align{ ts, t = elem } }
-            record{ align = a } => { a }
-            tagged{ align = a } => { a }
-            cap{ align = a } => { a }
+            record{ align = a } | tagged{ align = a } | cap{ align = a } => { a }
             void => { 1 }
             else => { 8 }
         }
@@ -2417,8 +2413,7 @@ namespace eval {
     // The fields of a struct or a capability.
     fn members { ts: []ir::Type, t: ir::TypeId } -> []ir::Field {
         return match ts[t] {
-            record{ fields } => { fields }
-            cap{ fields } => { fields }
+            record{ fields } | cap{ fields } => { fields }
             else => { slice::empty(ir::Field){} }
         }
     }

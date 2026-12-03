@@ -2478,9 +2478,7 @@ namespace parser {
     fn pun_place { e: syntax::Expr } -> bool {
         match e.k {
             path{ segs } => { return segs.len == 1 and segs[0].targs == null }
-            field{ base } => { return pun_place{ e = base.* } }
-            index{ base } => { return pun_place{ e = base.* } }
-            deref{ base } => { return pun_place{ e = base.* } }
+            field{ base } | index{ base } | deref{ base } => { return pun_place{ e = base.* } }
             else => { return false }
         }
     }
