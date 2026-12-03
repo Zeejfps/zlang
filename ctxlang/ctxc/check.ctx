@@ -1431,9 +1431,11 @@ namespace check {
             let mut i: usize = 0
             while i < fields.len {
                 let f = fields[i]
-                if seen_field{ fields, i } { duplicate{ &c, what = utf8::from_literal{ "field" }, name = f.name, at = f.span } }
+                let twice = seen_field{ fields, i }
+                if twice { duplicate{ &c, what = utf8::from_literal{ "field" }, name = f.name, at = f.span } }
                 let t = rtype{ &c, te = f.ty, sc, allow_bound = false }
                 add_field{ xs = &out, f = types::Field{ name = f.name.text, mutable = false, ty = t } }
+                if twice { poison_field{ xs = &out, name = f.name.text } }
                 i = i + 1
             }
         }
@@ -1450,12 +1452,14 @@ namespace check {
             let mut i: usize = 0
             while i < fields.len {
                 let f = fields[i]
-                if seen_field{ fields, i } { duplicate{ &c, what = utf8::from_literal{ "field" }, name = f.name, at = f.span } }
+                let twice = seen_field{ fields, i }
+                if twice { duplicate{ &c, what = utf8::from_literal{ "field" }, name = f.name, at = f.span } }
                 let t = rtype{ &c, te = f.ty, sc, allow_bound = false }
                 if holds_fail{ &c, t, depth = 0 } {
                     errorf{ &c, at = f.span, msg = @fmt("error `{}`'s field `{}` can't hold {}: a payload holds no `!T` or error", x.name.text, f.name.text, tstr{ c, t }.bytes) }
                 }
                 add_field{ xs = &out, f = types::Field{ name = f.name.text, mutable = false, ty = t } }
+                if twice { poison_field{ xs = &out, name = f.name.text } }
                 i = i + 1
             }
         }
@@ -1855,9 +1859,11 @@ namespace check {
                     let mut j: usize = 0
                     while j < vfields.len {
                         let f = vfields[j]
-                        if seen_field{ fields = vfields, i = j } { duplicate{ &c, what = utf8::from_literal{ "field" }, name = f.name, at = f.span } }
+                        let twice = seen_field{ fields = vfields, i = j }
+                        if twice { duplicate{ &c, what = utf8::from_literal{ "field" }, name = f.name, at = f.span } }
                         let t = rtype{ &c, te = f.ty, sc, allow_bound = false }
                         add_field{ xs = &fs, f = types::Field{ name = f.name.text, mutable = false, ty = t } }
+                        if twice { poison_field{ xs = &fs, name = f.name.text } }
                         j = j + 1
                     }
                     add_variant{ xs = &out, v = Variant{ name = v.name.text, fields = list::items{ list = fs } } }
@@ -1877,6 +1883,17 @@ namespace check {
             k = k + 1
         }
         return false
+    }
+
+    // After "duplicate field `a`": every field named `a` takes the error type. A lookup finds the
+    // first, whose type need not be the one meant, so each use of the name would be checked
+    // against a guess and report errors far from the cause; with the error type it reports none.
+    fn poison_field { mut xs: list::List(types::Field, Heap), name: []u8 } {
+        let mut k: usize = 0
+        while k < xs.len {
+            if slice::eq_bytes{ a = list::at{ list = xs, i = k }.name, b = name } { list::at{ list = xs, i = k }.ty = types::ERROR }
+            k = k + 1
+        }
     }
 
     // "duplicate field `a`"
