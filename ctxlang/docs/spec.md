@@ -1128,8 +1128,8 @@ step  := .field | [index]
 
 ### Initialization
 
-1. `let x: T` without an initializer: `x` must be assigned exactly once on every path before it is read. An assignment inside a loop is allowed only if no path leads from it back to the loop's next iteration, for example because a `break` follows it.
-2. `let mut x: T` without an initializer: if `T` has a zero value, `x` starts as that value. Otherwise `x` must be assigned on every path before it is read.
+1. `let x: T` or `let mut x: T` without an initializer, where `T` has a zero value (rule 3): `x` starts as that value, `mut` or not; `mut` only says whether it may be assigned afterwards. So a read-only one is that zero wherever it is in scope: `let zero: [32]u8` is 32 zero bytes, and assigning it is an error, which says to give it its value where it is declared (`if` and `match` have values) or to declare it `let mut`.
+2. Where `T` has no zero value (a pointer, a function, a capability), `x` must be assigned on every path before it is read: a `let x: T` exactly once, a `let mut x: T` any number of times. An assignment of a `let x: T` inside a loop is allowed only if no path leads from it back to the loop's next iteration, for example because a `break` follows it.
 3. Zero values: a type has one exactly when its bytes all zero are a value of it, which is what memory a program hasn't written holds (a `let` without an initializer, a static, an allocation).
 
 | Type | Zero value |

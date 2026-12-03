@@ -1,12 +1,14 @@
-fn f { c: bool } -> i32 {
-    let x: i32
+// A pointer has no zero value, so a `let` of one is assigned before it is read (spec §11,
+// Initialization, rule 2).
+fn f { c: bool, p: *i32 } -> i32 {
+    let x: *i32
     while c {
-        let y: i32
-        y = 1
-        if y > 0 { break }
+        let y: *i32
+        y = p
+        if y.* > 0 { break }
     }
-    x = 1
-    return x
+    x = p
+    return x.*
 }
 fn main {} {}
 

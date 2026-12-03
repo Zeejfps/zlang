@@ -2,9 +2,10 @@
 use std::{Io, io}
 
 fn main { mut io: Io } {
-    let x: i32
-    while true { x = 7; break }
-    io::println_i64{ &io, n = x }
+    let seven: i64 = 7
+    let x: *i64
+    while true { x = &seven; break }
+    io::println_i64{ &io, n = x.* }
 }
 
 //# stdout:

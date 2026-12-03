@@ -9,7 +9,7 @@ namespace check {
     fn new_var { mut c: Checker, name: []u8, ty: Id, kind: VarKind, mutable: bool, at: source::Span } -> u32 {
         let v = @as(u32, c.vars.len)
         let item = Var{
-            name, ty, kind, mutable, indirect = false, each = false, tracked = false, narrow_of = NONE,
+            name, ty, kind, mutable, indirect = false, each = false, tracked = false, zeroed = false, narrow_of = NONE,
             depth = c.depth, loop_depth = c.loop_depth, at,
             derived = new_derived{ &c, xs = slice::empty(u32){} },
             held = new_held{ &c, xs = slice::empty(Place){} },
@@ -423,7 +423,9 @@ namespace check {
         if holds_handle{ c, t } { mark_tasky{ &c } }
         let mut held: []Place = slice::empty(Place){}
         if init == null {
-            if not (mutable and has_zero{ &c, t, depth = 0 }) { list::at{ list = c.vars, i = v }.tracked = true }
+            // A local without a value starts as its type's zero, `mut` or not (§11, Initialization);
+            // one of a type without a zero value is assigned before it is read.
+            if has_zero{ &c, t, depth = 0 } { list::at{ list = c.vars, i = v }.zeroed = true } else { list::at{ list = c.vars, i = v }.tracked = true }
         } else {
             let ds = derives{ &c, e = init }
             held = held_of{ c, e = init }
@@ -462,6 +464,8 @@ namespace check {
                     utf8::from_literal{ "set by its `for` each time round; change a copy of it, a `let mut`" }
                 } else if x.indirect {
                     utf8::from_literal{ "bound through a read-only pointer" }
+                } else if x.zeroed {
+                    utf8::from_literal{ "read-only, and started as its type's zero: give it its value where it is declared (`if` and `match` have values), or declare it `let mut`" }
                 } else {
                     utf8::from_literal{ "read-only" }
                 }

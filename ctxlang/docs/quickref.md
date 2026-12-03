@@ -182,10 +182,11 @@ types). Through a pointer, `p.x` is the field and `p.*` the value: no `->`, no `
   Hex `0x1F`, binary `0b101`, and `_` between digits (`1_000_000`). A float literal too big for
   its type is an error (`let y: f32 = 1e300`); infinities and NaNs are `math::INF`,
   `math::NAN`, `math::INF_F32` and `math::NAN_F32`.
-- Structs, unions and arrays are values: assignment copies (§14, rule 5). `let mut x: T`
-  zero-initialises if every field has a zero value; field defaults don't apply there, only in
-  literals. Everything has one but pointers, functions and capabilities (so not a `list::List`
-  or a `map::Map`, which hold pointers): an enum's is its variant 0, a union's its first variant
+- Structs, unions and arrays are values: assignment copies (§14, rule 5). `let x: T` and
+  `let mut x: T` zero-initialise if every field has a zero value, and without `mut` it stays
+  zero; field defaults don't apply there, only in literals. Everything has one but pointers,
+  functions and capabilities (so not a `list::List` or a `map::Map`, which hold pointers): an
+  enum's is its variant 0, a union's its first variant
   (§11, Initialization).
 
 ## Control flow (§11)

@@ -1,6 +1,8 @@
-fn f {} {
-    let x: i32
-    defer { if true { x = 1 } }  //~ error at 5: cannot assign `x` in a defer: declare it with `let mut`
-    x = 2
+// A pointer has no zero value, so a `let` of one is assigned before it is read (spec §11,
+// Initialization, rule 2).
+fn f { p: *i32, q: *i32 } {
+    let x: *i32
+    defer { if true { x = p } }  //~ error at 5: cannot assign `x` in a defer: declare it with `let mut`
+    x = q
 }
 fn main {} {}

@@ -1,0 +1,9 @@
+// A read-only `let` without a value is its type's zero, and assigning it is an error that says
+// what to write instead (spec §11, Initialization, rule 1).
+
+fn f { c: bool } -> i32 {
+    let x: i32
+    if c { x = 1 } else { x = 2 }  //~ error at 12: cannot assign to `x`: it is read-only, and started as its type's zero: give it its value where it is declared (`if` and `match` have values), or declare it `let mut` //~ error at 27: cannot assign to `x`: it is read-only, and started as its type's zero: give it its value where it is declared (`if` and `match` have values), or declare it `let mut`
+    return x
+}
+fn main {} {}

@@ -1,5 +1,7 @@
+// A pointer has no zero value, so a `let` of one is assigned before it is read (spec §11,
+// Initialization, rule 2).
 fn f {} -> i32 {
-    let x: i32
-    return x  //~ error at 12: `x` may be read before it is assigned
+    let x: *i32
+    return x.*  //~ error at 12: `x` may be read before it is assigned
 }
 fn main {} {}

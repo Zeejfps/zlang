@@ -1,7 +1,9 @@
-fn f { c: bool } -> i32 {
-    let x: i32
-    if c { x = 1 } else { @panic() }
-    return x
+// A pointer has no zero value, so a `let` of one is assigned before it is read (spec §11,
+// Initialization, rule 2).
+fn f { c: bool, p: *i32 } -> i32 {
+    let x: *i32
+    if c { x = p } else { @panic() }
+    return x.*
 }
 fn main {} {}
 

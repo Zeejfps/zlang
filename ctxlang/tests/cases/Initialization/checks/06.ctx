@@ -1,11 +1,13 @@
+// A pointer has no zero value, so a `let` of one is assigned before it is read (spec §11,
+// Initialization, rule 2).
 union U { a{ n: i32 }, b }
-fn f { u: U } -> i32 {
-    let x: i32
+fn f { u: U, p: *i32, q: *i32 } -> i32 {
+    let x: *i32
     match u {
-        a{ n } => { x = n }
-        b => { x = 0 }
+        a{ n } => { x = if n > 0 { p } else { q } }
+        b => { x = q }
     }
-    return x
+    return x.*
 }
 fn main {} {}
 

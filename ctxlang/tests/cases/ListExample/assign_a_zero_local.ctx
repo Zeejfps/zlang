@@ -45,7 +45,9 @@ fn main { mut io: Io } {
     let mut nums = list::new(i32){ realloc = arena::alloc, &heap }
     let mut total = 0
 
+    // A `let` without a value starts as its type's zero, Event's first variant, push{ value = 0 },
+    // and without `mut` it stays that (spec §11, Initialization, rule 1).
     let ev: Event
-    if total > 100 { ev = Event::clear }
-    apply{ &nums, ev, .. }  //~ error at 19: `ev` may be read before it is assigned //~ error at 10: the result of `apply` (!) is unused: use it, or discard it with `_ = ...`
+    if total > 100 { ev = Event::clear }  //~ error at 22: cannot assign to `ev`: it is read-only, and started as its type's zero: give it its value where it is declared (`if` and `match` have values), or declare it `let mut`
+    apply{ &nums, ev, .. }  //~ error at 10: the result of `apply` (!) is unused: use it, or discard it with `_ = ...`
 }

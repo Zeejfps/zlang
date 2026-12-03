@@ -1,4 +1,4 @@
 
 use std::Io
 
-fn main { mut io: Io } { let x: i32; x = 1; x = 2 }  //~ error at 45: `x` may be assigned more than once
+fn main { mut io: Io } { let n = 1; let x: *i32; x = &n; x = &n }  //~ error at 58: `x` may be assigned more than once

@@ -625,7 +625,8 @@ namespace check {
         mutable:    bool,
         indirect:   bool,           // it holds a pointer to the place: a `mut` field, a `&f` binding
         each:       bool,           // a `for` sets it each time round: `x`, `&x` or the index
-        tracked:    bool,           // `let x: T` without a value, which must be assigned before use
+        tracked:    bool,           // `let x: T` without a value, of a type with no zero value: assigned before use
+        zeroed:     bool,           // `let x: T` without a value, of a type with a zero value: it starts as that
         narrow_of:  u32,            // what a narrowed view narrows, or NONE
         depth:      u32,
         loop_depth: u32,
@@ -657,8 +658,8 @@ namespace check {
 
     // The flow state at a point of a body (ctxi's State): the tracked locals assigned on every
     // path to it (defs) and on some path (maybe), and whether every path has ended (dead). A
-    // local is tracked if it is declared without a value (`let x: T`), and only tracked locals
-    // are in the sets. The sets are never changed in place, so a saved state stays as it was.
+    // local is tracked if it is declared without a value (`let x: T`) and its type has no zero
+    // value to start as (§11, Initialization), and only tracked locals are in the sets. The sets are never changed in place, so a saved state stays as it was.
     struct State { defs: []u32, maybe: []u32, dead: bool }
 
     // How a field, index or `.len` expression reaches its value (ctxi's Field.kind and

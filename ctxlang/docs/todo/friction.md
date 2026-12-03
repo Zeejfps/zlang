@@ -350,13 +350,6 @@ as the write-ups gave them.
     `json::peek_offset{ reader }` (or the offset on `peek_token`'s result) would say it.
     *Hit by 1:* json_gen.
 
-75. **A read-only array declared without a value isn't its zero.** `let zero: [32]u8`, then
-    `a != zero`, is "`zero` may be read before it is assigned", where `let mut zero: [32]u8`
-    zero-initialises (spec §11, Initialization): a value never written needs `mut` to be read.
-    Written `let mut zero` (or `[0; 32]`). The error naming either, or a read-only declaration
-    without a value being its zero as a `let mut`'s is, would say it. *Hit by 1:* std's random
-    and websocket tests (3 sites).
-
 77. **A value shared with a running task is reached through a pointer, and the error doesn't
     say so.** After `task::start{ &threads, task = &t, run = bump{ shared = &shared, _ } }`,
     `bump` taking `shared: *mut Shared`, the starter's own `mutex::lock{ mutex = &shared.lock }`

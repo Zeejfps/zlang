@@ -1,6 +1,8 @@
-fn f { c: bool } {
-    let x: i32
-    if c { x = 1 }
-    x = 2  //~ error at 5: `x` may be assigned more than once
+// A pointer has no zero value, so a `let` of one is assigned before it is read (spec §11,
+// Initialization, rule 2).
+fn f { c: bool, p: *i32, q: *i32 } {
+    let x: *i32
+    if c { x = p }
+    x = q  //~ error at 5: `x` may be assigned more than once
 }
 fn main {} {}

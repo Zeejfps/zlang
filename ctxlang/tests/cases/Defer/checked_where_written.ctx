@@ -2,7 +2,8 @@
 use std::{Io, io}
 
 fn main { mut io: Io } {
-    let x: i32
-    defer io::println_i64{ &io, n = x }  //~ error at 37: `x` may be read before it is assigned
-    x = 2
+    let two: i32 = 2
+    let x: *i32
+    defer io::println_i64{ &io, n = x.* }  //~ error at 37: `x` may be read before it is assigned
+    x = &two
 }

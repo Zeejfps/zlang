@@ -1,7 +1,9 @@
-fn f { c: bool } {
-    let x: i32
+// A pointer has no zero value, so a `let` of one is assigned before it is read (spec §11,
+// Initialization, rule 2).
+fn f { c: bool, p: *i32 } {
+    let x: *i32
     while c {  //~ error at 5: `x` may be assigned more than once: it is assigned in a loop that can repeat; declare it with `let mut`
-        x = 1
+        x = p
     }
 }
 fn main {} {}

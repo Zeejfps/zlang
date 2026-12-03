@@ -1,0 +1,24 @@
+// A `let` without a value starts as its type's zero, `mut` or not; without `mut` it stays that
+// (spec §11, Initialization, rule 1).
+
+use std::{Io, io}
+
+struct P { x: i32, y: f64 = 1.5, on: bool }
+union U { a{ n: i32 }, b }
+
+fn main { mut io: Io } {
+    let zero: [32]u8
+    let n: i32
+    let o: ?i32
+    let p: P
+    let u: U
+    let s: []u8
+    let mut buf: [4]u8
+    buf[1] = 7
+    let same = zero == [0; 32] and n == 0 and o == null and p.x == 0 and p.y == 0.0 and not p.on and s.len == 0
+    let first = if u is a{ n = k } { k == 0 } else { false }
+    io::print_fmt{ &io, text = @fmt("{} {} {} {}\n", same, first, buf[0], buf[1]) }
+}
+
+//# stdout:
+//| true true 0 7

@@ -4,7 +4,8 @@ use std::{Io, io}
 
 fn main { mut io: Io } {
     let a: i32 = 5
-    let x: i32
-    let y = a * (if a > 3 { x = 1; 2 } else { x = 2; 3 }) ifoverflow 0
-    io::print_fmt{ &io, text = @fmt("{} {}\n", x, y) }  //~ error at 48: `x` may be read before it is assigned
+    let one: i32 = 1
+    let x: *i32
+    let y = a * (if a > 3 { x = &one; 2 } else { x = &one; 3 }) ifoverflow 0
+    io::print_fmt{ &io, text = @fmt("{} {}\n", x.*, y) }  //~ error at 48: `x` may be read before it is assigned
 }
