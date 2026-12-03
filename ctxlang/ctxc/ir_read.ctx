@@ -137,7 +137,7 @@ namespace ir_read {
         let tag = sym{ &r }
         let mut t = ir::Type::void
         if spells{ s = tag, lit = "prim" } {
-            t = ir::Type::prim{ p = prim{ &r } }
+            t = ir::Type::prim{ p = @as(ir::Prim, named{ &r, names = ir::PRIMS[..] }) }
         } else if spells{ s = tag, lit = "ptr" } {
             t = ir::Type::ptr{ elem = id32{ &r } }
         } else if spells{ s = tag, lit = "arr" } {
@@ -181,21 +181,14 @@ namespace ir_read {
         return t
     }
 
-    fn prim { mut r: Reader } -> ir::Prim {
+    // The index in names of the symbol r reads; the last one's after failing, if it is none.
+    fn named { mut r: Reader, names: [][]u8 } -> usize {
         let s = sym{ &r }
-        if spells{ s, lit = "i8" } { return ir::Prim::i8 }
-        if spells{ s, lit = "i16" } { return ir::Prim::i16 }
-        if spells{ s, lit = "i32" } { return ir::Prim::i32 }
-        if spells{ s, lit = "i64" } { return ir::Prim::i64 }
-        if spells{ s, lit = "u8" } { return ir::Prim::u8 }
-        if spells{ s, lit = "u16" } { return ir::Prim::u16 }
-        if spells{ s, lit = "u32" } { return ir::Prim::u32 }
-        if spells{ s, lit = "u64" } { return ir::Prim::u64 }
-        if spells{ s, lit = "usize" } { return ir::Prim::usize }
-        if spells{ s, lit = "f32" } { return ir::Prim::f32 }
-        if spells{ s, lit = "f64" } { return ir::Prim::f64 }
-        if not spells{ s, lit = "bool" } { fail{ &r, problem = Problem::unknown_tag } }
-        return ir::Prim::bool
+        for n at i in names {
+            if spells{ s, lit = n } { return i }
+        }
+        fail{ &r, problem = Problem::unknown_tag }
+        return names.len - 1
     }
 
     // [(NAME T OFFSET)...]
@@ -474,21 +467,21 @@ namespace ir_read {
             let negative = eat{ &r, c = '-' }
             k = ir::ExprKind::int{ negative, value = num{ &r } }
         } else if spells{ s = tag, lit = "cmp" } {
-            let op = cmp_op{ &r }
+            let op = @as(ir::CmpOp, named{ &r, names = ir::CMP_OPS[..] })
             let a = try sub{ &r }
             k = ir::ExprKind::cmp{ op, a, b = try sub{ &r } }
         } else if spells{ s = tag, lit = "arith" } {
-            let op = arith_op{ &r }
+            let op = @as(ir::ArithOp, named{ &r, names = ir::ARITH_OPS[..] })
             let a = try sub{ &r }
             let b = try sub{ &r }
             let at = pos{ &r }
             k = ir::ExprKind::arith{ op, a, b, pos = at, trap = trap{ &r } }
         } else if spells{ s = tag, lit = "bits" } {
-            let op = bit_op{ &r }
+            let op = @as(ir::BitOp, named{ &r, names = ir::BIT_OPS[..] })
             let a = try sub{ &r }
             k = ir::ExprKind::bits{ op, a, b = try sub{ &r } }
         } else if spells{ s = tag, lit = "shift" } {
-            let op = shift_op{ &r }
+            let op = @as(ir::ShiftOp, named{ &r, names = ir::SHIFT_OPS[..] })
             let a = try sub{ &r }
             let b = try sub{ &r }
             k = ir::ExprKind::shift{ op, a, b, pos = pos{ &r } }
@@ -592,7 +585,7 @@ namespace ir_read {
         } else if spells{ s = tag, lit = "trunc" } {
             k = ir::ExprKind::trunc{ e = try sub{ &r } }
         } else if spells{ s = tag, lit = "wrap" } {
-            let op = arith_op{ &r }
+            let op = @as(ir::ArithOp, named{ &r, names = ir::ARITH_OPS[..] })
             let a = try sub{ &r }
             k = ir::ExprKind::wrap{ op, a, b = try sub{ &r } }
         } else if spells{ s = tag, lit = "fnconv" } {
@@ -614,7 +607,7 @@ namespace ir_read {
             let callee = try sub{ &r }
             k = ir::ExprKind::dbind{ callee, args = try args{ &r } }
         } else if spells{ s = tag, lit = "atomic" } {
-            let op = atomic_op{ &r }
+            let op = @as(ir::AtomicOp, named{ &r, names = ir::ATOMIC_OPS[..] })
             let order = id32{ &r }
             if order > 4 { fail{ &r, problem = Problem::expected_int } }
             k = ir::ExprKind::atomic{ op, order = @trunc(u8, order), args = try exprs{ &r } }
@@ -659,55 +652,6 @@ namespace ir_read {
         }
         expect{ &r, c = ']' }
         return list::items{ list = xs }
-    }
-
-    fn arith_op { mut r: Reader } -> ir::ArithOp {
-        let s = sym{ &r }
-        if spells{ s, lit = "add" } { return ir::ArithOp::add }
-        if spells{ s, lit = "sub" } { return ir::ArithOp::sub }
-        if spells{ s, lit = "mul" } { return ir::ArithOp::mul }
-        if spells{ s, lit = "div" } { return ir::ArithOp::div }
-        if not spells{ s, lit = "rem" } { fail{ &r, problem = Problem::unknown_tag } }
-        return ir::ArithOp::rem
-    }
-
-    fn atomic_op { mut r: Reader } -> ir::AtomicOp {
-        let s = sym{ &r }
-        if spells{ s, lit = "load" } { return ir::AtomicOp::load }
-        if spells{ s, lit = "store" } { return ir::AtomicOp::store }
-        if spells{ s, lit = "exchange" } { return ir::AtomicOp::exchange }
-        if spells{ s, lit = "compare_exchange" } { return ir::AtomicOp::compare_exchange }
-        if spells{ s, lit = "add" } { return ir::AtomicOp::add }
-        if spells{ s, lit = "subtract" } { return ir::AtomicOp::subtract }
-        if not spells{ s, lit = "fence" } { fail{ &r, problem = Problem::unknown_tag } }
-        return ir::AtomicOp::fence
-    }
-
-    fn bit_op { mut r: Reader } -> ir::BitOp {
-        let s = sym{ &r }
-        if spells{ s, lit = "and" } { return ir::BitOp::bit_and }
-        if spells{ s, lit = "or" } { return ir::BitOp::bit_or }
-        if not spells{ s, lit = "xor" } { fail{ &r, problem = Problem::unknown_tag } }
-        return ir::BitOp::bit_xor
-    }
-
-    fn shift_op { mut r: Reader } -> ir::ShiftOp {
-        let s = sym{ &r }
-        if spells{ s, lit = "shl" } { return ir::ShiftOp::shl }
-        if spells{ s, lit = "wrap_shl" } { return ir::ShiftOp::wrap_shl }
-        if not spells{ s, lit = "shr" } { fail{ &r, problem = Problem::unknown_tag } }
-        return ir::ShiftOp::shr
-    }
-
-    fn cmp_op { mut r: Reader } -> ir::CmpOp {
-        let s = sym{ &r }
-        if spells{ s, lit = "eq" } { return ir::CmpOp::eq }
-        if spells{ s, lit = "ne" } { return ir::CmpOp::ne }
-        if spells{ s, lit = "lt" } { return ir::CmpOp::lt }
-        if spells{ s, lit = "le" } { return ir::CmpOp::le }
-        if spells{ s, lit = "gt" } { return ir::CmpOp::gt }
-        if not spells{ s, lit = "ge" } { fail{ &r, problem = Problem::unknown_tag } }
-        return ir::CmpOp::ge
     }
 
     // A float literal of type `ty`: an f32 is read as an f32, so it rounds once.

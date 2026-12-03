@@ -192,17 +192,15 @@ namespace check {
         if k != null { end_lives{ &c, from = k, end } }
         let fs = list::items{ list = c.fmts }
         let lits = list::items{ list = c.lits }
-        let mut i: usize = 0
-        while i < lits.len {
+        for i in 0..lits.len {
             let t = type_of_expr{ c, e = lits[i] }
             let v = types::unbound{ s = c.ty, t }
             if v != null {
                 let float = types::var_of{ s = c.ty, n = v }.kind == types::VarKind::float
                 _ = types::unify{ s = &c.ty, a = t, b = if float { types::prim{ p = types::Prim::f64 } } else { types::I32 } }
             }
-            i = i + 1
         }
-        i = 0
+        let mut i: usize = 0
         while i < fs.len {
             fmt_calls{ &c, e = fs[i] }
             i = i + 1
@@ -210,16 +208,12 @@ namespace check {
         derived_checks{ &c }
         // A `/` counted as signed while its type wasn't known may be unsigned now.
         let os = list::items{ list = c.ovfs }
-        i = 0
-        while i < os.len {
+        for i in 0..os.len {
             if os[i].k is overflow{ e = x } {
                 if cover{ &c, e = x.*, region = expr_key{ e = os[i] } } == 0 { nothing_covered{ &c, e = os[i] } }
             }
-            i = i + 1
         }
-        i = 0
-        while i < lits.len {
-            let e = lits[i]
+        for e in lits {
             if e.k is int{ negative, value } {
                 let t = types::prune{ s = c.ty, t = type_of_expr{ c, e } }
                 let p = types::prim_of{ s = c.ty, t = op_type{ c, t } }
@@ -253,12 +247,9 @@ namespace check {
                     }
                 }
             }
-            i = i + 1
         }
         let gs = list::items{ list = c.gvars }
-        i = 0
-        while i < gs.len {
-            let g = gs[i]
+        for g in gs {
             if types::has_vars{ s = c.ty, t = g.v } {
                 errorf{ &c, at = g.at, msg = @fmt("cannot infer type parameter `{}` of `{}`", g.param, g.owner) }
             } else if g.set and not is_set_type{ c, t = g.v } {
@@ -267,7 +258,6 @@ namespace check {
             if types::has_bound_fn{ s = c.ty, t = g.v } {
                 errorf{ &c, at = g.at, msg = @fmt("type parameter `{}` of `{}` cannot be a `&fn` type", g.param, g.owner) }
             }
-            i = i + 1
         }
         list::clear{ list = &c.gvars }
     }

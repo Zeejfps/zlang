@@ -14,31 +14,23 @@ namespace dump {
 
     fn tokens { mut out: Out, mut heap: arena::Arena, text: []u8, lexed: lexer::Lexed, diags: diag::Diags } {
         let lines = source::line_starts{ text, &heap }
-        let mut i: usize = 0
-        while i < lexed.tokens.len {
+        for i in 0..lexed.tokens.len {
             token{ &out, &heap, text, lines, t = lexed.tokens[i] }
-            i = i + 1
         }
-        i = 0
-        while i < lexed.comments.len {
-            let s = lexed.comments[i]
+        for s in lexed.comments {
             pos{ &out, p = source::position{ text, lines, offset = s.start } }
             put{ &out, s = utf8::from_literal{ "-" } }
             pos{ &out, p = source::position{ text, lines, offset = s.end } }
             put{ &out, s = utf8::from_literal{ " comment\n" } }
-            i = i + 1
         }
         let ds = diag::items{ diags }
-        i = 0
-        while i < ds.len {
-            let d = ds[i]
+        for d in ds {
             pos{ &out, p = source::position{ text, lines, offset = d.span.start } }
             put{ &out, s = utf8::from_literal{ " error " } }
             for c in d.msg.bytes {
                 if c == '\n' { put{ &out, s = utf8::from_literal{ "\\n" } } } else { byte{ &out, c } }
             }
             put{ &out, s = utf8::from_literal{ "\n" } }
-            i = i + 1
         }
     }
 
@@ -47,10 +39,8 @@ namespace dump {
         pos{ &out, p = source::position{ text, lines, offset = t.span.start } }
         put{ &out, s = utf8::from_literal{ "+" } }
         let mut width: u64 = 0
-        let mut i: usize = 0
-        while i < s.len {
+        for i in 0..s.len {
             if not utf8::is_cont{ b = s[i] } { width = width + 1 }
-            i = i + 1
         }
         _ = utf8::push_u64{ b = &out, n = width }
         if t.nl { put{ &out, s = utf8::from_literal{ " nl" } } }
@@ -85,9 +75,7 @@ namespace dump {
         } else {
             put{ &out, s = utf8::from_literal{ " str \"" } }
             let bytes = lexer::str_value{ &heap, text = s }
-            i = 0
-            while i < bytes.len {
-                let c = bytes[i]
+            for c in bytes {
                 if c >= 32 and c < 127 and c != '"' and c != '\\' {
                     byte{ &out, c }
                 } else {
@@ -95,7 +83,6 @@ namespace dump {
                     byte{ &out, c = hex_digit{ n = c / 16 } }
                     byte{ &out, c = hex_digit{ n = c % 16 } }
                 }
-                i = i + 1
             }
             put{ &out, s = utf8::from_literal{ "\"" } }
         }
@@ -144,22 +131,17 @@ namespace tree {
     fn file { mut out: dump::Out, mut heap: arena::Arena, text: []u8, f: syntax::File, diags: diag::Diags } {
         let lines = source::line_starts{ text, &heap }
         let mut d = Dumper{ out = &out, text, lines, depth = 0 }
-        let mut i: usize = 0
-        while i < f.decls.len {
+        for i in 0..f.decls.len {
             decl{ &d, x = f.decls[i] }
-            i = i + 1
         }
         let ds = diag::items{ diags }
-        i = 0
-        while i < ds.len {
-            let g = ds[i]
+        for g in ds {
             dump::pos{ &out, p = source::position{ text, lines, offset = g.span.start } }
             dump::put{ &out, s = utf8::from_literal{ " error " } }
             for c in g.msg.bytes {
                 if c == '\n' { dump::put{ &out, s = utf8::from_literal{ "\\n" } } } else { dump::byte{ &out, c } }
             }
             dump::put{ &out, s = utf8::from_literal{ "\n" } }
-            i = i + 1
         }
     }
 
@@ -1088,20 +1070,14 @@ namespace decls {
                 let o = check::struct_offsets{ &c, t = types::cap{ s = &c.ty, decl = i } }
                 if d.fields.len > 0 and o != null { try! utf8::push_fmt{ b = &out, text = @fmt(" {} {}", o.layout.size, o.layout.align) } }
                 dump::put{ &out, s = utf8::from_literal{ "\n" } }
-                let mut j: usize = 0
-                while j < d.fields.len {
-                    let f = d.fields[j]
+                for f at j in d.fields {
                     try! utf8::push_fmt{ b = &out, text = @fmt("  {}: {}", f.name, check::tstr{ c, t = f.ty }.bytes) }
                     if o != null and j < o.offs.len { try! utf8::push_fmt{ b = &out, text = @fmt(" @{}", o.offs[j]) } }
                     dump::put{ &out, s = utf8::from_literal{ "\n" } }
-                    j = j + 1
                 }
-                j = 0
-                while j < d.vars.len {
-                    let v = d.vars[j]
+                for v in d.vars {
                     let kw = if v.stat { "static" } else { "extern" }
                     try! utf8::push_fmt{ b = &out, text = @fmt("  {} {}: {}\n", kw, v.name, check::tstr{ c, t = v.ty }.bytes) }
-                    j = j + 1
                 }
             }
             external => {
@@ -1474,12 +1450,10 @@ namespace decls {
                 // How an @fmt writes each piece of its format (check_builtins.ctx, put_calls).
                 let ps = check::site_pieces{ c, e }
                 if ps != null {
-                    i = 0
-                    while i < ps.len {
+                    for i in 0..ps.len {
                         indent{ &out, depth = d + 1 }
                         try! utf8::push_fmt{ b = &out, text = @fmt("fmt {}", ps[i].push) }
                         try! utf8::push_fmt{ b = &out, text = @fmt("\n") }
-                        i = i + 1
                     }
                 }
                 return

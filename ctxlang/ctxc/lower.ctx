@@ -151,10 +151,7 @@ namespace lower {
     // The main of alone_call's program: `return` the call, as d's instance returns it.
     fn computing { mut l: Lower, id: u32, inst: Inst } -> ir::Func {
         let x = check::get_decl{ c = l.c.*, d = inst.decl }
-        l.decl = inst.decl
-        l.targs = no_ids{}
-        map::clear{ m = &l.slots }
-        l.locals = list::new(ir::Local){ realloc = arena::alloc, heap = l.heap }
+        begin{ &l, d = inst.decl, targs = no_ids{} }
         let ts = T_all{ &l, ts = inst.targs }
         l.ret = T{ &l, t = if ts.len == 0 { x.ret } else { types::subst{ s = &l.c.ty, t = x.ret, decl = inst.decl, args = ts } } }
         let mut xs = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }
@@ -546,10 +543,7 @@ namespace lower {
     // A const's initializer as a function: `return e`, with no context.
     fn const_fn { mut l: Lower, id: u32, d: u32 } -> ir::Func {
         let x = check::get_decl{ c = l.c.*, d }
-        l.decl = d
-        l.targs = no_ids{}
-        map::clear{ m = &l.slots }
-        l.locals = list::new(ir::Local){ realloc = arena::alloc, heap = l.heap }
+        begin{ &l, d = d, targs = no_ids{} }
         l.ret = T{ &l, t = x.ty }
         let mut xs = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }
         if x.syn.k is constant{ value } {
@@ -566,10 +560,7 @@ namespace lower {
 
     fn function { mut l: Lower, id: u32, inst: Inst } -> ir::Func {
         let x = check::get_decl{ c = l.c.*, d = inst.decl }
-        l.decl = inst.decl
-        l.targs = inst.targs
-        map::clear{ m = &l.slots }
-        l.locals = list::new(ir::Local){ realloc = arena::alloc, heap = l.heap }
+        begin{ &l, d = inst.decl, targs = inst.targs }
         l.ret = T{ &l, t = x.ret }
         let first = map::get{ m = l.c.first_var, key = inst.decl }
         let mut params = list::new(ir::Param){ realloc = arena::alloc, heap = l.heap }
@@ -702,7 +693,7 @@ namespace lower {
 
     fn type_def { mut l: Lower, t: Id } -> ir::Type {
         match types::get{ s = l.c.ty, id = t } {
-            prim{ p } => { return ir::Type::prim{ p = ir_prim{ p } } }
+            prim{ p } => { return ir::Type::prim{ p = @as(ir::Prim, @as(usize, p)) } }
             ptr{ elem } => { return ir::Type::ptr{ elem = tid{ &l, t = elem } } }
             array{ n, elem } => { return ir::Type::arr{ n, elem = tid{ &l, t = elem } } }
             cap{ decl } => {
@@ -795,21 +786,12 @@ namespace lower {
         try! list::push{ list = &xs, item = f }
     }
 
-    fn ir_prim { p: types::Prim } -> ir::Prim {
-        match p {
-            i8 => { return ir::Prim::i8 }
-            i16 => { return ir::Prim::i16 }
-            i32 => { return ir::Prim::i32 }
-            i64 => { return ir::Prim::i64 }
-            u8 => { return ir::Prim::u8 }
-            u16 => { return ir::Prim::u16 }
-            u32 => { return ir::Prim::u32 }
-            u64 => { return ir::Prim::u64 }
-            usize => { return ir::Prim::usize }
-            f32 => { return ir::Prim::f32 }
-            f64 => { return ir::Prim::f64 }
-            bool => { return ir::Prim::bool }
-        }
+    // Starts a function of decl d's, with generic arguments targs, without locals.
+    fn begin { mut l: Lower, d: u32, targs: []Id } {
+        l.decl = d
+        l.targs = targs
+        map::clear{ m = &l.slots }
+        l.locals = list::new(ir::Local){ realloc = arena::alloc, heap = l.heap }
     }
 
     // A type's name in the IR: as messages write it, but without pointer mutability.
@@ -1292,11 +1274,9 @@ namespace lower {
         let vs = check::variants_of{ c = l.c, t = st }
         let bare = x.is_iferr and types::prune{ s = l.c.ty, t = ok } == types::VOID
         let mut listed = false
-        let mut i: usize = 0
-        while i < x.arms.len {
+        for i in 0..x.arms.len {
             let pats = x.arms[i].pats
             if pats.len > 0 and is_error_pat{ l, p = pats[0] } { listed = true }
-            i = i + 1
         }
         if not listed and not bare { return arms{ &l, x, vs, t, value } }
         let mut out = list::new(ir::Arm){ realloc = arena::alloc, heap = l.heap }
@@ -1312,21 +1292,16 @@ namespace lower {
         // The slot `err` binds the error to: its own binding's, or a new one.
         let et = tid{ &l, t = errs }
         let mut slot = NONE
-        i = 0
-        while i < x.arms.len {
-            let arm = x.arms[i]
+        for arm in x.arms {
             if arm.pats.len > 0 and arm.pats[0].quals.len == 0 and slice::eq_bytes{ a = arm.pats[0].variant.text, b = "err" } {
                 let bs = arm.pats[0].binders
                 if bs.len > 0 { slot = slot{ &l, v = local_of{ l, k = check::name_key{ n = bs[0].field } } } }
             }
-            i = i + 1
         }
         if slot == NONE { slot = temp{ &l, ty = et } }
         let set = check::set_of{ c = l.c.*, t = errs }
         let mut inner = list::new(ir::Arm){ realloc = arena::alloc, heap = l.heap }
-        i = 0
-        while i < x.arms.len {
-            let arm = x.arms[i]
+        for arm in x.arms {
             let body = if value { value_block{ &l, b = arm.body, t } } else { block{ &l, b = arm.body } }
             if arm.pats.len == 0 or slice::eq_bytes{ a = arm.pats[0].variant.text, b = "err" } and arm.pats[0].quals.len == 0 {
                 add_arm{ l, xs = &inner, pats = slice::empty(ir::Pat){}, body }
@@ -1340,7 +1315,6 @@ namespace lower {
                 }
                 add_arm{ l, xs = &out, pats = list::items{ list = pats }, body }
             }
-            i = i + 1
         }
         let scrut = mk{ ty = et, k = ir::ExprKind::local{ slot } }
         let mut binds = list::new(ir::Bind){ realloc = arena::alloc, heap = l.heap }
@@ -1609,10 +1583,7 @@ namespace lower {
     fn widening { mut l: Lower, id: u32, inst: Inst } -> ir::Func {
         let w = inst.widen ifnull { @panic("lower: a widening thunk that isn't one") }
         let d = check::get_decl{ c = l.c.*, d = inst.decl }
-        l.decl = inst.decl
-        l.targs = no_ids{}
-        map::clear{ m = &l.slots }
-        l.locals = list::new(ir::Local){ realloc = arena::alloc, heap = l.heap }
+        begin{ &l, d = inst.decl, targs = no_ids{} }
         let func{ fields = tf, ret = tr } = get{ l, t = w.to } else { @panic("lower: a widening to a non-function") }
         l.ret = tr
         let mut ctx = list::new(types::Field){ realloc = arena::alloc, heap = l.heap }
@@ -1637,14 +1608,12 @@ namespace lower {
             try! utf8::push{ &b, s = str{ s = inst_name{ l, x, targs = q.targs } } }
         }
         try! utf8::push_fmt{ &b, text = @fmt(" as {}", type_name{ l, t = w.to }) }
-        let mut i: usize = 0
-        while i < tf.len {
+        for i in 0..tf.len {
             if types::find_field{ fields = list::items{ list = ctx }, name = tf[i].name } == null { check::push{ xs = &ctx, n = tf[i] } }
-            i = i + 1
         }
         let fs = list::items{ list = ctx }
         let mut params = list::new(ir::Param){ realloc = arena::alloc, heap = l.heap }
-        i = 0
+        let mut i: usize = 0
         while i < fs.len {
             let f = fs[i]
             try! list::push{ list = &params, item = ir::Param{ name = f.name, mutable = f.mutable, ty = tid{ &l, t = f.ty } } }
@@ -1654,11 +1623,9 @@ namespace lower {
         }
         let mut body = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }
         let mut args = list::new(ir::Arg){ realloc = arena::alloc, heap = l.heap }
-        i = 0
-        while i < takes.len {
+        for i in 0..takes.len {
             let s = types::field_index{ fields = fs, name = takes[i].name } ifnull { @panic("lower: a widening thunk without a field its callee takes") }
             add_arg{ xs = &args, a = ir::Arg{ index = @as(u32, i), value = taken{ &l, f = takes[i], own = fs[s], slot = @as(u32, s), &body } } }
-            i = i + 1
         }
         let ct = tid{ &l, t = cr }
         let call = if w.callee == NONE {
@@ -1739,10 +1706,7 @@ namespace lower {
     // record as a `&fn{} -> R` and storing its result at `result`.
     fn entering { mut l: Lower, id: u32, inst: Inst } -> ir::Func {
         let d = check::get_decl{ c = l.c.*, d = inst.decl }
-        l.decl = inst.decl
-        l.targs = no_ids{}
-        map::clear{ m = &l.slots }
-        l.locals = list::new(ir::Local){ realloc = arena::alloc, heap = l.heap }
+        begin{ &l, d = inst.decl, targs = no_ids{} }
         let r = inst.entry
         l.ret = types::VOID
         let bytes = types::ptr{ s = &l.c.ty, elem = types::U8, mutable = true }
@@ -3042,12 +3006,10 @@ namespace lower {
     fn default_args { mut l: Lower, e: syntax::Expr, t: Id, fields: []types::Field, args: []ir::Arg } -> []ir::Arg {
         let filled = map::get{ m = l.c.filled, key = check::expr_key{ e } } ifnull { return args }
         let mut out = list::new(ir::Arg){ realloc = arena::alloc, heap = l.heap }
-        let mut i: usize = 0
-        while i < args.len {
+        for i in 0..args.len {
             add_arg{ xs = &out, a = args[i] }
-            i = i + 1
         }
-        i = 0
+        let mut i: usize = 0
         while i < filled.len {
             let fi = @as(usize, filled[i])
             let d = check::field_default{ c = l.c.*, t, i = fi }
@@ -3088,10 +3050,8 @@ namespace lower {
             i = i + 1
         }
         let named = item_args{ &l, e, items, fields, ptrs = false }
-        i = 0
-        while i < named.len {
+        for i in 0..named.len {
             add_arg{ xs = &out, a = named[i] }
-            i = i + 1
         }
         let mut r = mk{ ty, k = ir::ExprKind::record{ items = list::items{ list = out } } }
         let ss = list::items{ list = slots }
@@ -3108,25 +3068,20 @@ namespace lower {
     // converted to its field's type, a pointer to it for a call's `mut` field (ptrs).
     fn item_args { mut l: Lower, e: syntax::Expr, items: []syntax::Item, fields: []types::Field, ptrs: bool } -> []ir::Arg {
         let mut out = list::new(ir::Arg){ realloc = arena::alloc, heap = l.heap }
-        let mut i: usize = 0
-        while i < items.len {
+        for i in 0..items.len {
             if not items[i].spread {
                 let fi = field_pos{ fields, name = check::item_name{ c = l.c.*, it = items[i] } }
                 let x = conv{ &l, e = items[i].value, to = arg_type{ &l, f = fields[fi], ptrs } }
                 add_arg{ xs = &out, a = ir::Arg{ index = @as(u32, fi), value = x } }
             }
-            i = i + 1
         }
         let fw = map::get{ m = l.c.forwards, key = check::expr_key{ e } }
         if fw != null {
             let at = check::expr_at{ e }
-            i = 0
-            while i < fw.len {
-                let f = fw[i]
+            for f in fw {
                 let fi = field_pos{ fields, name = f.name }
                 let x = forwarded{ &l, f, at, to = arg_type{ &l, f = fields[fi], ptrs } }
                 add_arg{ xs = &out, a = ir::Arg{ index = @as(u32, fi), value = x } }
-                i = i + 1
             }
         }
         return list::items{ list = out }
@@ -3362,10 +3317,7 @@ namespace lower {
     // variant, then that variant's fields; padding is never read.
     fn deriving { mut l: Lower, id: u32, inst: Inst } -> ir::Func {
         let d = check::get_decl{ c = l.c.*, d = inst.decl }
-        l.decl = inst.decl
-        l.targs = no_ids{}
-        map::clear{ m = &l.slots }
-        l.locals = list::new(ir::Local){ realloc = arena::alloc, heap = l.heap }
+        begin{ &l, d = inst.decl, targs = no_ids{} }
         let hash = inst.site == DERIVED_HASH
         let t = inst.entry
         let ty = tid{ &l, t }
@@ -3739,18 +3691,10 @@ namespace lower {
         }
         let vs = list::items{ list = xs }
         let n = parts.op
-        let op = if slice::eq_bytes{ a = n, b = "atomic_load" } {
-            ir::AtomicOp::load
-        } else if slice::eq_bytes{ a = n, b = "atomic_store" } {
-            ir::AtomicOp::store
-        } else if slice::eq_bytes{ a = n, b = "atomic_exchange" } {
-            ir::AtomicOp::exchange
-        } else if slice::eq_bytes{ a = n, b = "atomic_add" } {
-            ir::AtomicOp::add
-        } else if slice::eq_bytes{ a = n, b = "atomic_subtract" } {
-            ir::AtomicOp::subtract
-        } else {
-            ir::AtomicOp::compare_exchange
+        // parser::ATOMIC_OPS is in ir::AtomicOp's order.
+        let mut op = ir::AtomicOp::compare_exchange
+        for name at i in parser::ATOMIC_OPS {
+            if slice::eq_bytes{ a = n, b = name } { op = @as(ir::AtomicOp, i) }
         }
         if not (op is compare_exchange) { return mk{ ty, k = ir::ExprKind::atomic{ op, order = o, args = vs } } }
         let et = tid{ &l, t = elem }
@@ -3843,10 +3787,7 @@ namespace lower {
     fn hidden { mut l: Lower, id: u32, inst: Inst } -> ir::Func {
         let x = check::get_decl{ c = l.c.*, d = inst.decl }
         let st = list::items{ list = l.c.sites }[inst.site]
-        l.decl = inst.decl
-        l.targs = inst.targs
-        map::clear{ m = &l.slots }
-        l.locals = list::new(ir::Local){ realloc = arena::alloc, heap = l.heap }
+        begin{ &l, d = inst.decl, targs = inst.targs }
         let func{ fields, ret } = get{ l, t = T{ &l, t = st.ty } } else { @panic("lower: a writer that isn't a function") }
         l.ret = ret
         let mut params = list::new(ir::Param){ realloc = arena::alloc, heap = l.heap }
@@ -4305,10 +4246,7 @@ namespace lower {
     fn text_of { mut l: Lower, id: u32, inst: Inst } -> ir::Func {
         let d = check::get_decl{ c = l.c.*, d = inst.decl }
         let put = map::get{ m = l.derived_puts, key = id } ifnull { @panic("lower: derived text without its put") }
-        l.decl = inst.decl
-        l.targs = no_ids{}
-        map::clear{ m = &l.slots }
-        l.locals = list::new(ir::Local){ realloc = arena::alloc, heap = l.heap }
+        begin{ &l, d = inst.decl, targs = no_ids{} }
         let t = inst.entry
         let func{ ret } = get{ l, t = put } else { @panic("lower: a put that isn't a function") }
         l.ret = ret
@@ -4437,10 +4375,7 @@ namespace lower {
     fn special { mut l: Lower, id: u32, inst: Inst } -> ir::Func {
         let sp = map::get{ m = l.specials, key = id } ifnull { @panic("lower: an instance for an @fmt without its @fmt") }
         let x = check::get_decl{ c = l.c.*, d = inst.decl }
-        l.decl = inst.decl
-        l.targs = inst.targs
-        map::clear{ m = &l.slots }
-        l.locals = list::new(ir::Local){ realloc = arena::alloc, heap = l.heap }
+        begin{ &l, d = inst.decl, targs = inst.targs }
         l.ret = T{ &l, t = x.ret }
         let first = map::get{ m = l.c.first_var, key = inst.decl } ifnull { @panic("lower: an instance for an @fmt of a fn without fields") }
         let mut params = list::new(ir::Param){ realloc = arena::alloc, heap = l.heap }
@@ -4555,10 +4490,7 @@ namespace lower {
         let x = check::get_decl{ c = l.c.*, d = inst.decl }
         let si = map::get{ m = l.c.exit_sites, key = inst.decl } ifnull { @panic("lower: a fn's exit code without its site") }
         let st = list::items{ list = l.c.sites }[si]
-        l.decl = inst.decl
-        l.targs = no_ids{}
-        map::clear{ m = &l.slots }
-        l.locals = list::new(ir::Local){ realloc = arena::alloc, heap = l.heap }
+        begin{ &l, d = inst.decl, targs = no_ids{} }
         l.ret = types::I32
         let i32t = tid{ &l, t = types::I32 }
         let mut params = list::new(ir::Param){ realloc = arena::alloc, heap = l.heap }

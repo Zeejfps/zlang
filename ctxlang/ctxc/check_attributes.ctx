@@ -1599,15 +1599,13 @@ namespace check {
                 j = j + 1
             }
             let caps = list::items{ list = c.caps }
-            j = 0
-            while j < caps.len {
+            for j in 0..caps.len {
                 let vs = get_decl{ c, d = caps[j] }.vars
                 for k in 0..vs.len {
                     if vs[k].owner == caps[j] and not vs[k].stat and slice::eq_bytes{ a = x.export, b = vs[k].symbol } {
                         errorf{ &c, at = x.name.span, msg = @fmt("`{}` exports C symbol `{}`, which C variable `{}` of `{}` reads", x.qual, x.export, vs[k].name, get_decl{ c, d = caps[j] }.qual) }
                     }
                 }
-                j = j + 1
             }
         }
     }

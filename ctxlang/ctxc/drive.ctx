@@ -865,16 +865,14 @@ namespace drive {
             if gens.len > 0 and (not made{ &io, &fs, path = gen } or not made{ &io, &fs, path = at }) { return false }
             let mut copies = list::new([]u8){ realloc = arena::alloc, &heap }
             add_all{ xs = &copies, ys = files }
-            let mut k: usize = 0
-            while k < gens.len {
+            for k in 0..gens.len {
                 let name = cat{ &heap, a = gens[k].name, b = cat{ &heap, a = "-", b = hex{ &heap, n = mix{ h = FNV_BASIS, bytes = gens[k].text } } } }
                 let copy = join{ &heap, a = at, b = cat{ &heap, a = name, b = ".ctx" } }
                 if not write_changed{ &io, &fs, &heap, path = copy, text = gens[k].text } { return false }
                 try! list::push{ list = &copies, item = copy }
-                k = k + 1
             }
             let xs = list::items{ list = copies }
-            k = 0
+            let mut k: usize = 0
             while k < xs.len {
                 let full = absolute{ &io, &fs, &heap, path = xs[k] } ifnull { return false }
                 // A generated file is under no directory of the program's, so nothing excepts it.
@@ -895,10 +893,8 @@ namespace drive {
                 k = k + 1
             }
             let ls = list::items{ list = t.libs }
-            k = 0
-            while k < ls.len {
+            for k in 0..ls.len {
                 add_bytes{ xs = &text, s = cat{ &heap, a = "\nflag\t", b = ls[k] } }
-                k = k + 1
             }
             add_bytes{ xs = &text, s = "\n" }
         }
@@ -1763,9 +1759,7 @@ namespace drive {
         }
         let mut seen: usize = 0
         let mut below = list::new([]u8){ realloc = arena::alloc, &heap }
-        let mut i: usize = 0
-        while i < names.len {
-            let n = names[i]
+        for n in names {
             let p = join{ &heap, a = dir, b = n }
             if ends_with{ s = n, suffix = ".ctx" } {
                 if not slice::eq_bytes{ a = n, b = "build.ctx" } {
@@ -1775,17 +1769,13 @@ namespace drive {
             } else if deep and kind_of{ &fs, path = p } == 2 {
                 try! list::push{ list = &below, item = n }
             }
-            i = i + 1
         }
         let subs = list::items{ list = below }
-        i = 0
-        while i < subs.len {
-            let sub = subs[i]
+        for sub in subs {
             let sub_dir = join{ &heap, a = dir, b = sub }
             let sub_key = join{ &heap, a = key, b = fold{ &heap, s = sub, os } }
             let m = add_tree{ &io, &fs, &heap, os, &found, dir = sub_dir, key = sub_key, deep } ifnull { return null }
             seen = seen + m
-            i = i + 1
         }
         return seen
     }
@@ -1821,13 +1811,11 @@ namespace drive {
             let at = place{ &heap, dir, rel = dirs[k] }
             let key = key_of{ &io, &fs, &heap, path = at, os = d.os } ifnull { return null }
             let mut holds = false
-            i = 0
-            while i < ks.len {
+            for i in 0..ks.len {
                 if under{ file = ks[i], dir = key } {
                     out[i] = false
                     holds = true
                 }
-                i = i + 1
             }
             if not holds {
                 let head = cat{ &heap, a = "holds no file of executable ", b = t.name }
@@ -2049,12 +2037,10 @@ namespace drive {
         h = mix_all{ h, xs = one{ &heap, s = name } }
         let mut keep = list::new([]u8){ realloc = arena::alloc, &heap }
         let mut x = mix_all{ h, xs = ldflags }
-        let mut i: usize = 0
-        while i < units.len {
+        for i in 0..units.len {
             let u = hex{ &heap, n = mix{ h, bytes = units[i] } }
             try! list::push{ list = &keep, item = u }
             x = mix{ h = x, bytes = u }
-            i = i + 1
         }
         let hash = hex{ &heap, n = x }
         try! list::push{ list = &keep, item = hash }
@@ -2069,7 +2055,7 @@ namespace drive {
         let mut jobs = list::new(Job){ realloc = arena::alloc, &heap }
         let mut waited: usize = 0                   // jobs[..waited] are done
         let mut good = true
-        i = 0
+        let mut i: usize = 0
         while i < units.len {
             let unit = units[i]
             let tag = cat{ &heap, a = cat{ &heap, a = base, b = "-" }, b = hashes[i] }
@@ -2484,10 +2470,8 @@ namespace drive {
         }
         let rest = file[at + 16..]
         if not (slice::eq_bytes{ a = rest, b = ".o" } or slice::eq_bytes{ a = rest, b = ".c" } or slice::eq_bytes{ a = rest, b = suffix }) { return false }
-        i = 0
-        while i < keep.len {
+        for i in 0..keep.len {
             if slice::eq_bytes{ a = hash, b = keep[i] } { return false }
-            i = i + 1
         }
         return true
     }

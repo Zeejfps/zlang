@@ -77,7 +77,8 @@ namespace ir {
 
     // ---- types
 
-    union Prim { i8, i16, i32, i64, u8, u16, u32, u64, usize, f32, f64, bool }
+    enum Prim: u8 { i8, i16, i32, i64, u8, u16, u32, u64, usize, f32, f64, bool }
+    const PRIMS: [_][]u8 = ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize", "f32", "f64", "bool"]
 
     struct Field { name: Bytes, ty: TypeId, offset: u64 }
 
@@ -186,13 +187,21 @@ namespace ir {
     // unique in a program. The text form writes one after the position, only if there is one.
     const NO_TRAP: u32 = 0xFFFFFFFF
 
-    union ArithOp { add, sub, mul, div, rem }
-    union BitOp { bit_and, bit_or, bit_xor }                    // (bits T and|or|xor E E)
-    union ShiftOp { shl, wrap_shl, shr }                        // shl (`<<`) panics on lost bits; wrap_shl (`<<%`) drops them
-    union CmpOp { eq, ne, lt, le, gt, ge }
+    // Each op's names in the text form are in the const after it, in the op's order.
+    enum ArithOp: u8 { add, sub, mul, div, rem }
+    const ARITH_OPS: [_][]u8 = ["add", "sub", "mul", "div", "rem"]
+    enum BitOp: u8 { bit_and, bit_or, bit_xor }
+    const BIT_OPS: [_][]u8 = ["and", "or", "xor"]
+    // shl (`<<`) panics on lost bits; wrap_shl (`<<%`) drops them
+    enum ShiftOp: u8 { shl, wrap_shl, shr }
+    const SHIFT_OPS: [_][]u8 = ["shl", "wrap_shl", "shr"]
+    enum CmpOp: u8 { eq, ne, lt, le, gt, ge }
+    const CMP_OPS: [_][]u8 = ["eq", "ne", "lt", "le", "gt", "ge"]
     // An atomic operation (§13), whose args are the pointer and the values, in the builtin's
     // order. compare_exchange gives the value it found, which is the expected one if it stored.
-    union AtomicOp { load, store, exchange, compare_exchange, add, subtract, fence }
+    // In parser::ATOMIC_OPS's order.
+    enum AtomicOp: u8 { load, store, exchange, compare_exchange, add, subtract, fence }
+    const ATOMIC_OPS: [_][]u8 = ["load", "store", "exchange", "compare_exchange", "add", "subtract", "fence"]
 
     // A call's argument, a literal's field: `index` is the param, field or struct field.
     struct Arg { index: u32, value: Expr }

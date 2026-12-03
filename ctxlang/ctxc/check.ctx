@@ -1782,9 +1782,7 @@ namespace check {
         let sc = own_scope{ &c, d }
         let mut out = list::new(Variant){ realloc = arena::alloc, heap = c.heap }
         if x.syn.k is sum{ variants } {
-            let mut i: usize = 0
-            while i < variants.len {
-                let v = variants[i]
+            for v at i in variants {
                 let mut k: usize = 0
                 while k < i {
                     if slice::eq_bytes{ a = variants[k].name.text, b = v.name.text } and v.name.text.len > 0 {
@@ -1799,7 +1797,6 @@ namespace check {
                 } else {
                     push{ xs = &out, n = Variant{ name = v.name.text, fields = resolve_fields{ &c, fields = vfields, sc, fault = null } } }
                 }
-                i = i + 1
             }
         }
         list::at{ list = c.decls, i = d }.variants = list::items{ list = out }

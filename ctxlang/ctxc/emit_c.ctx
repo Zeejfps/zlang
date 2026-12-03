@@ -195,20 +195,18 @@ namespace emit {
         }
         e.split = true
         let g = group{ &e, size }
-        let mut k: usize = 0
         let mut from: usize = 0
-        while k < g.ends.len {
+        for k in 0..g.ends.len {
             let to = list::items{ list = g.ends }[k]
             let fs = list::items{ list = g.fns }[from..to]
             for j in 0..fs.len {
                 list::items{ list = e.unit_of }[fs[j]] = @as(u32, k)
             }
             from = to
-            k = k + 1
         }
         let c = share{ &e, g, copy }
         from = 0
-        k = 0
+        let mut k: usize = 0
         while k < g.ends.len {
             let to = list::items{ list = g.ends }[k]
             let first: usize = if k == 0 { 0 } else { list::items{ list = c.ends }[k - 1] }
@@ -258,29 +256,21 @@ namespace emit {
             try! list::push{ list = &e.files, item = fnv32{ bytes = p.files[i] } | 2147483648 }
             i = i + 1
         }
-        i = 0
-        while i < p.types.len {
+        for i in 0..p.types.len {
             try! list::push{ list = &e.marks, item = 0 }
-            i = i + 1
         }
         // The exported callbacks come first, so that a conversion of one to its own type is the
         // same C function, as C may compare their addresses.
-        i = 0
-        while i < p.exports.len {
-            let x = p.exports[i]
+        for x in p.exports {
             try! list::push{ list = &e.callbacks, item = Callback{ callee = x.callee, ty = x.ty, export = x.name } }
-            i = i + 1
         }
-        i = 0
-        while i < p.fns.len {
-            let f = p.fns[i]
+        for f in p.fns {
             e.o = ir_print::out{ heap, types = p.types }
             e.aux = ir_print::out{ heap, types = p.types }
             e.nodes = 0
             if f.symbol.len == 0 { function{ &e, f } }
             try! list::push{ list = &e.bodies, item = Body{ text = list::items{ list = e.o.bytes }, aux = list::items{ list = e.aux.bytes }, uses = list::items{ list = e.uses }, nodes = e.nodes } }
             e.uses = list::new(u32){ realloc = arena::alloc, heap }
-            i = i + 1
         }
         e.o = ir_print::out{ heap, types = p.types }
         entry{ &e }
@@ -385,15 +375,11 @@ namespace emit {
 
     fn mangle { heap: *mut ir::Heap, prefix: []u8, name: ir::Bytes } -> []u8 {
         let mut b = list::new(u8){ realloc = arena::alloc, heap }
-        let mut i: usize = 0
-        while i < prefix.len {
+        for i in 0..prefix.len {
             try! list::push{ list = &b, item = prefix[i] }
-            i = i + 1
         }
         let mut lossy = false
-        i = 0
-        while i < name.len {
-            let c = name[i]
+        for c in name {
             if ascii::is_alnum{ c } or c == '_' {
                 try! list::push{ list = &b, item = c }
             } else if c == ':' {
@@ -401,7 +387,6 @@ namespace emit {
             } else {
                 lossy = true
             }
-            i = i + 1
         }
         if b.len > 64 {
             b.len = 64
@@ -452,16 +437,14 @@ namespace emit {
         let heap = e.heap
         let mut g = Groups{ fns = list::new(u32){ realloc = arena::alloc, heap }, ends = list::new(usize){ realloc = arena::alloc, heap } }
         let mut all = list::new(u32){ realloc = arena::alloc, heap }
-        let mut i: usize = 0
-        while i < e.p.fns.len {
+        for i in 0..e.p.fns.len {
             if e.p.fns[i].symbol.len == 0 { try! list::push{ list = &all, item = @as(u32, i) } }
-            i = i + 1
         }
         let fs = list::items{ list = all }
         sort{ e, xs = fs }
         let mut pack: usize = 0                     // bytes since the last unit ended
         let mut dir = ""
-        i = 0
+        let mut i: usize = 0
         while i < fs.len {
             let unit = e.p.fns[fs[i]].unit
             let mut j = i
@@ -804,15 +787,13 @@ namespace emit {
         if title {
             if fns.len == 0 { ir_print::text{ o = &all, a = ": the entry point" } }
             let mut last = ""
-            i = 0
-            while i < fns.len {
+            for i in 0..fns.len {
                 let u = e.p.fns[fns[i]].unit
                 if i == 0 or not slice::eq_bytes{ a = u, b = last } {
                     ir_print::text{ o = &all, a = if i == 0 { " from " } else { ", " } }
                     ir_print::bytes{ o = &all, b = u }
                     last = u
                 }
-                i = i + 1
             }
         }
         ir_print::text{ o = &all, a = ". Compile with ctxc/rt/ctxrt.c, ctxthread.c if it is threaded, and ctxfloat.c if it uses floats as text.\n" }
@@ -964,7 +945,7 @@ namespace emit {
             }
             prim{ p } => {
                 put{ &e, a = "typedef " }
-                ctype{ &e, p }
+                put{ &e, a = CTYPES[@as(usize, p)] }
             }
             ptr{ elem } => {
                 typedef{ &e, id = elem }
@@ -995,22 +976,8 @@ namespace emit {
         put{ &e, a = ";\n" }
     }
 
-    fn ctype { mut e: E, p: ir::Prim } {
-        match p {
-            i8    => { put{ &e, a = "int8_t " } }
-            i16   => { put{ &e, a = "int16_t " } }
-            i32   => { put{ &e, a = "int32_t " } }
-            i64   => { put{ &e, a = "int64_t " } }
-            u8    => { put{ &e, a = "uint8_t " } }
-            u16   => { put{ &e, a = "uint16_t " } }
-            u32   => { put{ &e, a = "uint32_t " } }
-            u64   => { put{ &e, a = "uint64_t " } }
-            usize => { put{ &e, a = "uint64_t " } }
-            f32   => { put{ &e, a = "float " } }
-            f64   => { put{ &e, a = "double " } }
-            bool  => { put{ &e, a = "bool " } }
-        }
-    }
+    // Each ir::Prim's C type, in its order.
+    const CTYPES: [_][]u8 = ["int8_t ", "int16_t ", "int32_t ", "int64_t ", "uint8_t ", "uint16_t ", "uint32_t ", "uint64_t ", "uint64_t ", "float ", "double ", "bool "]
 
     // `struct tN { ... };` for arrays, structs, unions and capabilities, after its typedef and
     // the structs it holds by value.
@@ -1050,8 +1017,7 @@ namespace emit {
                 put{ &e, a = "uint32_t tag; " }
                 if payload {
                     put{ &e, a = "union { " }
-                    i = 0
-                    while i < variants.len {
+                    for i in 0..variants.len {
                         let fs = variants[i].fields
                         if fs != null {
                             put{ &e, a = "struct { " }
@@ -1060,7 +1026,6 @@ namespace emit {
                             num{ &e, n = i }
                             put{ &e, a = "; " }
                         }
-                        i = i + 1
                     }
                     put{ &e, a = "} p; " }
                 }
@@ -1123,11 +1088,9 @@ namespace emit {
         put{ &e, a = " (*c" }
         num{ &e, n = number{ l = &e.lt, id } }
         put{ &e, a = ")(CTX_UP ctx_fn *" }
-        j = 0
-        while j < params.len {
+        for j in 0..params.len {
             put{ &e, a = ", " }
             code_param{ &e, q = params[j] }
-            j = j + 1
         }
         put{ &e, a = ");\n" }
     }
@@ -1434,8 +1397,7 @@ namespace emit {
         let body = list::items{ list = e.o.bytes }
         e.o = head
         let slots = list::items{ list = e.slots }
-        i = 0
-        while i < slots.len {
+        for i in 0..slots.len {
             nl{ &e }
             let adapter = slots[i] >= SLOT_ADAPTER
             let k = if adapter { slots[i] - SLOT_ADAPTER } else { slots[i] }
@@ -1448,7 +1410,6 @@ namespace emit {
             put{ &e, a = " _r" }
             num{ &e, n = k }
             ch{ &e, c = ';' }
-            i = i + 1
         }
         if e.stacked {
             nl{ &e }
@@ -1592,9 +1553,7 @@ namespace emit {
         if b.result != null {
             nl{ &e }
             tmp{ &e, k = res }
-            put{ &e, a = " = " }
-            expr{ &e, x = b.result.* }
-            ch{ &e, c = ';' }
+            around{ &e, a = " = ", x = b.result.*, b = ";" }
         }
         close_block{ &e }
         ch{ &e, c = '}' }
@@ -1693,17 +1652,13 @@ namespace emit {
                 // ctxi computes the value, then the place.
                 if pure{ e, x = value } or fixed_place{ x = place } {
                     expr{ &e, x = place }
-                    put{ &e, a = " = " }
-                    expr{ &e, x = value }
-                    ch{ &e, c = ';' }
+                    around{ &e, a = " = ", x = value, b = ";" }
                 } else {
                     let k = fresh{ &e }
                     put{ &e, a = "{ " }
                     declare{ &e, t = value.ty, k }
                     expr{ &e, x = value }
-                    put{ &e, a = "; " }
-                    expr{ &e, x = place }
-                    put{ &e, a = " = " }
+                    around{ &e, a = "; ", x = place, b = " = " }
                     tmp{ &e, k }
                     put{ &e, a = "; }" }
                 }
@@ -1714,9 +1669,7 @@ namespace emit {
                 ch{ &e, c = ';' }
             }
             cond{ c, then, els } => {
-                put{ &e, a = "if (" }
-                expr{ &e, x = c }
-                put{ &e, a = ") " }
+                around{ &e, a = "if (", x = c, b = ") " }
                 block{ &e, b = then }
                 if els != null {
                     put{ &e, a = " else " }
@@ -1815,9 +1768,7 @@ namespace emit {
             return
         }
         if not deferred {
-            put{ &e, a = "return " }
-            expr{ &e, x = v }
-            ch{ &e, c = ';' }
+            around{ &e, a = "return ", x = v, b = ";" }
             return
         }
         let k = fresh{ &e }
@@ -1866,8 +1817,7 @@ namespace emit {
                     int_lit{ &e, t, n = c.values[j] }
                     j = j + 1
                 }
-                j = 0
-                while j < c.ranges.len {
+                for j in 0..c.ranges.len {
                     if j > 0 or c.values.len > 0 { put{ &e, a = " || " } }
                     put{ &e, a = "(" }
                     tmp{ &e, k }
@@ -1878,7 +1828,6 @@ namespace emit {
                     put{ &e, a = " <= " }
                     int_lit{ &e, t, n = c.ranges[j].hi }
                     put{ &e, a = ")" }
-                    j = j + 1
                 }
                 put{ &e, a = ") " }
             }
@@ -2081,14 +2030,10 @@ namespace emit {
             }
             capref => { put{ &e, a = "({ static char cap[1]; (void *)cap; })" } }
             deref{ ptr } => {
-                put{ &e, a = "(*" }
-                expr{ &e, x = ptr.* }
-                ch{ &e, c = ')' }
+                around{ &e, a = "(*", x = ptr.*, b = ")" }
             }
             field{ base, index } => {
-                ch{ &e, c = '(' }
-                expr{ &e, x = base.* }
-                put{ &e, a = ").m_" }
+                around{ &e, a = "(", x = base.*, b = ").m_" }
                 raw{ &e, b = struct_members{ e, t = base.ty }[index].name }
             }
             index{ base, i, pos } => { index{ &e, base = base.*, i = i.*, pos } }
@@ -2105,14 +2050,10 @@ namespace emit {
                 }
             }
             addr{ place } => {
-                put{ &e, a = "(&" }
-                expr{ &e, x = place.* }
-                ch{ &e, c = ')' }
+                around{ &e, a = "(&", x = place.*, b = ")" }
             }
             seq{ first, then } => {
-                put{ &e, a = "({ (void)(" }
-                expr{ &e, x = first.* }
-                put{ &e, a = "); " }
+                around{ &e, a = "({ (void)(", x = first.*, b = "); " }
                 expr{ &e, x = then.* }
                 put{ &e, a = "; })" }
             }
@@ -2128,13 +2069,9 @@ namespace emit {
                     put{ &e, a = ");" }
                 } else {
                     target{ &e, slot }
-                    put{ &e, a = " = " }
-                    expr{ &e, x = init.* }
-                    put{ &e, a = ";" }
+                    around{ &e, a = " = ", x = init.*, b = ";" }
                 }
-                put{ &e, a = " " }
-                expr{ &e, x = body.* }
-                put{ &e, a = "; })" }
+                around{ &e, a = " ", x = body.*, b = "; })" }
             }
             neg{ e = a, pos, trap } => {
                 let p = prim_of{ e, t = x.ty } ifnull { @panic("emit: neg of a non-number") }
@@ -2145,32 +2082,24 @@ namespace emit {
                     result_var{ &e, t = x.ty, k }
                     put{ &e, a = "if (__builtin_sub_overflow(" }
                     cast_open{ &e, t = x.ty }
-                    put{ &e, a = "0)), " }
-                    expr{ &e, x = a.* }
-                    put{ &e, a = ", &" }
+                    around{ &e, a = "0)), ", x = a.*, b = ", &" }
                     tmp{ &e, k }
                     put{ &e, a = ")) " }
                     goto_trap{ &e, trap }
                     tmp{ &e, k }
                     put{ &e, a = "; })" }
                 } else if is_float{ p } {
-                    put{ &e, a = "(-(" }
-                    expr{ &e, x = a.* }
-                    put{ &e, a = "))" }
+                    around{ &e, a = "(-(", x = a.*, b = "))" }
                 } else {
                     put{ &e, a = "ctx_neg_" }
                     suffix{ &e, p }
-                    ch{ &e, c = '(' }
-                    expr{ &e, x = a.* }
-                    put{ &e, a = ", " }
+                    around{ &e, a = "(", x = a.*, b = ", " }
                     position{ &e, pos }
                     ch{ &e, c = ')' }
                 }
             }
             lnot{ e = a } => {
-                put{ &e, a = "(!" }
-                expr{ &e, x = a.* }
-                ch{ &e, c = ')' }
+                around{ &e, a = "(!", x = a.*, b = ")" }
             }
             // C's && and || already go left to right, and must not evaluate b early.
             land{ a, b } => { logical{ &e, a = a.*, op = " && ", b = b.* } }
@@ -2178,24 +2107,14 @@ namespace emit {
             arith{ op, a, b, pos, trap } => { arith{ &e, t = x.ty, op, a = a.*, b = b.*, pos, trap } }
             bits{ op, a, b } => {
                 cast_open{ &e, t = x.ty }
-                match op {
-                    bit_and => { infix{ &e, a = a.*, op = " & ", b = b.* } }
-                    bit_or  => { infix{ &e, a = a.*, op = " | ", b = b.* } }
-                    bit_xor => { infix{ &e, a = a.*, op = " ^ ", b = b.* } }
-                }
+                let ops: [3][]u8 = [" & ", " | ", " ^ "]
+                infix{ &e, a = a.*, op = ops[@as(usize, op)], b = b.* }
                 put{ &e, a = "))" }
             }
             shift{ op, a, b, pos } => { shift{ &e, t = x.ty, op, a = a.*, b = b.*, pos } }
             cmp{ op, a, b } => {
-                let text = match op {
-                    eq => { 0 } ne => { 1 } lt => { 2 } le => { 3 } gt => { 4 } ge => { 5 }
-                }
-                if text == 0 { infix{ &e, a = a.*, op = " == ", b = b.* } }
-                if text == 1 { infix{ &e, a = a.*, op = " != ", b = b.* } }
-                if text == 2 { infix{ &e, a = a.*, op = " < ", b = b.* } }
-                if text == 3 { infix{ &e, a = a.*, op = " <= ", b = b.* } }
-                if text == 4 { infix{ &e, a = a.*, op = " > ", b = b.* } }
-                if text == 5 { infix{ &e, a = a.*, op = " >= ", b = b.* } }
+                let ops: [6][]u8 = [" == ", " != ", " < ", " <= ", " > ", " >= "]
+                infix{ &e, a = a.*, op = ops[@as(usize, op)], b = b.* }
             }
             ptradd{ p, n } => {
                 // C's pointer arithmetic needs the type pointed to.
@@ -2203,25 +2122,19 @@ namespace emit {
                 infix{ &e, a = p.*, op = " + ", b = n.* }
             }
             isnull{ e = a } => {
-                put{ &e, a = "((" }
-                expr{ &e, x = a.* }
-                ch{ &e, c = ')' }
+                around{ &e, a = "((", x = a.*, b = ")" }
                 nptr_member{ &e, t = a.ty }
                 put{ &e, a = if is_nptr{ e, t = a.ty } { " == 0)" } else { ".tag == 0)" } }
             }
             notnull{ e = a } => {
-                put{ &e, a = "((" }
-                expr{ &e, x = a.* }
-                ch{ &e, c = ')' }
+                around{ &e, a = "((", x = a.*, b = ")" }
                 nptr_member{ &e, t = a.ty }
                 put{ &e, a = if is_nptr{ e, t = a.ty } { " != 0)" } else { ".tag != 0)" } }
             }
             widen{ e = a } | trunc{ e = a } => { convert_to{ &e, t = x.ty, a = a.* } }
             cast{ e = a }  => { convert_to{ &e, t = x.ty, a = a.* } }
             ptraddr{ e = a } => {
-                put{ &e, a = "((uint64_t)(uintptr_t)(" }
-                expr{ &e, x = a.* }
-                put{ &e, a = "))" }
+                around{ &e, a = "((uint64_t)(uintptr_t)(", x = a.*, b = "))" }
             }
             atomic{ op, order, args } => { atomic{ &e, op, order, args } }
             some{ e = a } => {
@@ -2231,9 +2144,7 @@ namespace emit {
                     convert_to{ &e, t = x.ty, a = a.* }
                 } else {
                     compound{ &e, t = x.ty }
-                    put{ &e, a = " .tag = 1, .p.v1.m_value = " }
-                    expr{ &e, x = a.* }
-                    put{ &e, a = " })" }
+                    around{ &e, a = " .tag = 1, .p.v1.m_value = ", x = a.*, b = " })" }
                 }
             }
             fnconv{ e = a } => { fnconv{ &e, to = x.ty, a = a.*, given } }
@@ -2246,14 +2157,10 @@ namespace emit {
                 bind{ &e, t = x.ty, callee, args, given, sized = true }
             }
             rsize{ e = a } => {
-                put{ &e, a = "((ctx_task_rec *)(" }
-                expr{ &e, x = a.* }
-                put{ &e, a = "))->size" }
+                around{ &e, a = "((ctx_task_rec *)(", x = a.*, b = "))->size" }
             }
             rcopy{ e = a, into } => {
-                put{ &e, a = "({ __auto_type _into = " }
-                expr{ &e, x = into.* }
-                put{ &e, a = "; ctx_rec_copy(_into.m_ptr, _into.m_len, " }
+                around{ &e, a = "({ __auto_type _into = ", x = into.*, b = "; ctx_rec_copy(_into.m_ptr, _into.m_len, " }
                 expr{ &e, x = a.* }
                 put{ &e, a = "); })" }
             }
@@ -2281,9 +2188,7 @@ namespace emit {
                 let res = fresh{ &e }
                 put{ &e, a = "({ " }
                 result_var{ &e, t = x.ty, k = res }
-                put{ &e, a = "if (" }
-                expr{ &e, x = c.* }
-                put{ &e, a = ") " }
+                around{ &e, a = "if (", x = c.*, b = ") " }
                 value_block{ &e, b = then, res }
                 put{ &e, a = " else " }
                 value_block{ &e, b = els, res }
@@ -2304,9 +2209,7 @@ namespace emit {
                 put{ &e, a = "; " }
                 result_var{ &e, t = x.ty, k = res }
                 tmp{ &e, k = res }
-                put{ &e, a = " = " }
-                expr{ &e, x = a.* }
-                put{ &e, a = "; goto " }
+                around{ &e, a = " = ", x = a.*, b = "; goto " }
                 trap_label{ &e, trap, done = true }
                 put{ &e, a = "; " }
                 trap_label{ &e, trap, done = false }
@@ -2531,13 +2434,9 @@ namespace emit {
         tn{ &e, t = base.ty }
         ch{ &e, c = ' ' }
         tmp{ &e, k = ks }
-        put{ &e, a = " = (" }
-        expr{ &e, x = base }
-        put{ &e, a = "); uint64_t " }
+        around{ &e, a = " = (", x = base, b = "); uint64_t " }
         tmp{ &e, k = ki }
-        put{ &e, a = " = " }
-        expr{ &e, x = i }
-        put{ &e, a = "; " }
+        around{ &e, a = " = ", x = i, b = "; " }
         tmp{ &e, k = ks }
         put{ &e, a = ".m_ptr + " }
         idx_call{ &e, i }
@@ -2561,13 +2460,9 @@ namespace emit {
         tn{ &e, t }
         ch{ &e, c = ' ' }
         tmp{ &e, k = ks }
-        put{ &e, a = " = (" }
-        expr{ &e, x = base }
-        put{ &e, a = "); uint64_t " }
+        around{ &e, a = " = (", x = base, b = "); uint64_t " }
         tmp{ &e, k = kl }
-        put{ &e, a = " = " }
-        expr{ &e, x = lo }
-        put{ &e, a = "; uint64_t " }
+        around{ &e, a = " = ", x = lo, b = "; uint64_t " }
         tmp{ &e, k = kh }
         put{ &e, a = " = " }
         match hi {
@@ -2627,9 +2522,7 @@ namespace emit {
     fn index { mut e: E, base: ir::Expr, i: ir::Expr, pos: ir::Pos } {
         let arr{ n } = ty{ e, id = base.ty } else { @panic("emit: index of a non-array") }
         if not ordered{ e, a = base, b = i } {
-            ch{ &e, c = '(' }
-            expr{ &e, x = base }
-            put{ &e, a = ").a[" }
+            around{ &e, a = "(", x = base, b = ").a[" }
             idx_call{ &e, i }
             expr{ &e, x = i }
             put{ &e, a = ", " }
@@ -2650,9 +2543,7 @@ namespace emit {
         expr{ &e, x = base }
         put{ &e, a = "); uint64_t " }
         tmp{ &e, k = ki }
-        put{ &e, a = " = " }
-        expr{ &e, x = i }
-        put{ &e, a = "; " }
+        around{ &e, a = " = ", x = i, b = "; " }
         if place { ch{ &e, c = '&' } }
         tmp{ &e, k = kb }
         put{ &e, a = if place { "->a[" } else { ".a[" } }
@@ -2736,9 +2627,7 @@ namespace emit {
             limit{ &e, p = dst, low = false }
         } else if is_signed{ p = src } {
             // ctx_as_s(v, LO, HI); a u64 destination's HI is INT64_MAX, all an i64 can reach.
-            put{ &e, a = "ctx_as_s((int64_t)(" }
-            expr{ &e, x = a }
-            put{ &e, a = "), " }
+            around{ &e, a = "ctx_as_s((int64_t)(", x = a, b = "), " }
             if signed_dst {
                 limit{ &e, p = dst, low = true }
                 put{ &e, a = ", " }
@@ -2750,9 +2639,7 @@ namespace emit {
                 limit{ &e, p = dst, low = false }
             }
         } else {
-            put{ &e, a = "ctx_as_u((uint64_t)(" }
-            expr{ &e, x = a }
-            put{ &e, a = "), " }
+            around{ &e, a = "ctx_as_u((uint64_t)(", x = a, b = "), " }
             limit{ &e, p = dst, low = false }
         }
         put{ &e, a = ", \"" }
@@ -2818,9 +2705,7 @@ namespace emit {
                 num{ &e, n = k }
                 put{ &e, a = ".m_" }
                 raw{ &e, b = fields[items[0].index].name }
-                put{ &e, a = " = " }
-                expr{ &e, x = items[0].value }
-                put{ &e, a = "; _t" }
+                around{ &e, a = " = ", x = items[0].value, b = "; _t" }
                 num{ &e, n = k }
                 put{ &e, a = "; })" }
                 return
@@ -2894,9 +2779,7 @@ namespace emit {
             if n > 0 {
                 put{ &e, a = "{ [0 ... " }
                 num{ &e, n = n - 1 }
-                put{ &e, a = "] = " }
-                expr{ &e, x = elem }
-                put{ &e, a = " }" }
+                around{ &e, a = "] = ", x = elem, b = " }" }
             }
             put{ &e, a = "})" }
             return
@@ -3128,10 +3011,8 @@ namespace emit {
             i = i + 1
         }
         c_block{ &e, b = f.body }
-        i = 0
-        while i < f.locals.len {
+        for i in 0..f.locals.len {
             if list::items{ list = e.confined }[i] == UNSEEN { list::items{ list = e.confined }[i] = LOOSE }
-            i = i + 1
         }
     }
 
@@ -3316,9 +3197,7 @@ namespace emit {
                 // A thunk of a `fn` value alone (lower.ctx, widen_fn): an adapter's
                 // layout, one for each value.
                 if inner == null and args.len == 1 and ty{ e, id = args[0].value.ty } is func {
-                    put{ &e, a = "ctx_adapt(" }
-                    expr{ &e, x = args[0].value }
-                    put{ &e, a = ", (void (*)(void))" }
+                    around{ &e, a = "ctx_adapt(", x = args[0].value, b = ", (void (*)(void))" }
                     mark_id{ &e, kind = 'b', id = k }
                     put{ &e, a = "_code)" }
                     return
@@ -3625,14 +3504,10 @@ namespace emit {
             if a.k is fnref {
                 put{ &e, a = "({ static ctx_adapter _r = { { (void (*)(void))" }
                 mark_id{ &e, kind = 'a', id = @as(u32, k) }
-                put{ &e, a = "_code }, " }
-                expr{ &e, x = a }
-                put{ &e, a = " }; &_r.base; })" }
+                around{ &e, a = "_code }, ", x = a, b = " }; &_r.base; })" }
                 return
             }
-            put{ &e, a = "ctx_adapt(" }
-            expr{ &e, x = a }
-            put{ &e, a = ", (void (*)(void))" }
+            around{ &e, a = "ctx_adapt(", x = a, b = ", (void (*)(void))" }
             mark_id{ &e, kind = 'a', id = @as(u32, k) }
             put{ &e, a = "_code)" }
             return
@@ -3666,9 +3541,7 @@ namespace emit {
         mark_id{ &e, kind = 'a', id = @as(u32, k) }
         put{ &e, a = "_code; " }
         tmp{ &e, k = kr }
-        put{ &e, a = "->inner = " }
-        expr{ &e, x = a }
-        put{ &e, a = "; &" }
+        around{ &e, a = "->inner = ", x = a, b = "; &" }
         tmp{ &e, k = kr }
         put{ &e, a = "->base; })" }
     }
@@ -3808,13 +3681,11 @@ namespace emit {
         let base = e.temp
         e.temp = e.temp + @as(u32, args.len)
         put{ &e, a = "({ " }
-        i = 0
-        while i < args.len {
+        for i in 0..args.len {
             let x = args[i].value
             declare{ &e, t = x.ty, k = base + @as(u32, i) }
             expr{ &e, x }
             put{ &e, a = "; " }
-            i = i + 1
         }
         return Temps{ on = true, base }
     }
@@ -3833,13 +3704,10 @@ namespace emit {
         let base = e.temp
         e.temp = e.temp + @as(u32, xs.len)
         put{ &e, a = "({ " }
-        i = 0
-        while i < xs.len {
-            let x = xs[i]
+        for x at i in xs {
             declare{ &e, t = x.ty, k = base + @as(u32, i) }
             expr{ &e, x }
             put{ &e, a = "; " }
-            i = i + 1
         }
         return Temps{ on = true, base }
     }
@@ -4061,8 +3929,7 @@ namespace emit {
         let base = e.temp
         e.temp = e.temp + @as(u32, args.len)
         put{ &e, a = "({ " }
-        i = 0
-        while i < args.len {
+        for i in 0..args.len {
             let x = args[i].value
             tn{ &e, t = x.ty }
             if pass{ e, args, i, c } is place {
@@ -4078,7 +3945,6 @@ namespace emit {
                 expr{ &e, x }
             }
             put{ &e, a = "; " }
-            i = i + 1
         }
         return Temps{ on = true, base }
     }
@@ -4202,20 +4068,7 @@ namespace emit {
     }
 
     fn prim_name { mut e: E, p: ir::Prim } {
-        match p {
-            i8    => { put{ &e, a = "i8" } }
-            i16   => { put{ &e, a = "i16" } }
-            i32   => { put{ &e, a = "i32" } }
-            i64   => { put{ &e, a = "i64" } }
-            u8    => { put{ &e, a = "u8" } }
-            u16   => { put{ &e, a = "u16" } }
-            u32   => { put{ &e, a = "u32" } }
-            u64   => { put{ &e, a = "u64" } }
-            usize => { put{ &e, a = "usize" } }
-            f32   => { put{ &e, a = "f32" } }
-            f64   => { put{ &e, a = "f64" } }
-            bool  => { put{ &e, a = "bool" } }
-        }
+        put{ &e, a = ir::PRIMS[@as(usize, p)] }
     }
 
     // ---- text
@@ -4348,6 +4201,13 @@ namespace emit {
             put{ &e, a = "    " }
             i = i + 1
         }
+    }
+
+    // a, then expression x, then b.
+    fn around { mut e: E, a: []u8, x: ir::Expr, b: []u8 } {
+        put{ &e, a }
+        expr{ &e, x }
+        put{ &e, a = b }
     }
 
     fn put { mut e: E, a: []u8 } {

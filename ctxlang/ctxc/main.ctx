@@ -348,9 +348,7 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
     if checks { diag::keep_all{ diags } }
     let mut files = list::new(check::File){ realloc = arena::alloc, heap }
     let mut read = list::new([]u8){ realloc = arena::alloc, heap }
-    i = 0
-    while i < paths.len {
-        let path = paths[i]
+    for path at i in paths {
         let mut text = ""
         if i >= given {
             text = texts[i - given]
@@ -361,7 +359,6 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
             }
         }
         try! list::push{ list = &read, item = text }
-        i = i + 1
     }
     let all = list::items{ list = read }
     // The files are parsed at once (parse_files). The program's own files' diagnostics wait until
@@ -408,15 +405,13 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
             io::eprintln{ &io, s = utf8::from_literal{ "out of memory" } }
             return 1
         }
-        i = 0
-        while i < ns.len {
+        for i in 0..ns.len {
             let mut no = false
             if i >= extras.len {
                 let k = std_files + (i - extras.len)        // its index in paths
                 no = k < denied.len and denied[k]
             }
             add_parsed{ &files, diags, name = ns[i], text = ts[i], p = again[i], denied = no }
-            i = i + 1
         }
         own_start = std_files + extras.len
     } else {
@@ -801,12 +796,10 @@ fn recovery { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args }
     }
     if not in_std {
         if given.len == 0 { given = drive::one{ heap = &names, s = path } }
-        i = 0
-        while i < given.len {
+        for i in 0..given.len {
             try! list::push{ list = &paths, item = given[i] }
             let k = drive::key_of{ &io, &fs, heap = &names, path = given[i], os } ifnull { return 1 }
             if slice::eq_bytes{ a = k, b = key } { src = std.len + i }
-            i = i + 1
         }
     }
     if src == NOT_FOUND {
@@ -833,14 +826,12 @@ fn recovery { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args }
     }
     let mut heap = arena::new{ buf = big }
     let mut texts = list::new([]u8){ realloc = arena::alloc, &heap }
-    i = 0
-    while i < all.len {
+    for i in 0..all.len {
         let ok{ value = text } = fs::read_all{ &fs, &heap, realloc = arena::alloc, path = all[i] } else {
             cannot{ &io, path = all[i], what = utf8::from_literal{ "cannot read" } }
             return 1
         }
         try! list::push{ list = &texts, item = text }
-        i = i + 1
     }
     let read = list::items{ list = texts }
     let mut diags = diag::new{ &heap }
@@ -865,14 +856,12 @@ fn recovery { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args }
         let build = builds{ files = list::items{ list = own } }
         arena::restore{ &heap, to = mark }
         if build {
-            i = 0
-            while i < extras.len {
+            for i in 0..extras.len {
                 let ok{ value = text } = fs::read_all{ &fs, &heap, realloc = arena::alloc, path = extras[i] } else {
                     cannot{ &io, path = extras[i], what = utf8::from_literal{ "cannot read" } }
                     return 1
                 }
                 add_file{ &files, &heap, &diags, name = extras[i], text, denied = false }
-                i = i + 1
             }
             own_start = std.len + extras.len
         }

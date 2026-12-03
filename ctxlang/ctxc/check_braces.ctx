@@ -161,13 +161,11 @@ namespace check {
         let addr = it.value.k is addr
         let mut fit: usize = 0
         let mut open: usize = 0
-        let mut i: usize = 0
-        while i < fields.len {
+        for i in 0..fields.len {
             if not given{ c, items, name = fields[i].name } {
                 open = open + 1
                 if fields[i].mutable == addr { fit = fit + 1 }
             }
-            i = i + 1
         }
         if open == 0 {
             if fields.len == 0 { return }
@@ -178,15 +176,12 @@ namespace check {
         let text = str{ s = source_text{ c, span = it.value.span } }
         try utf8::push{ &b, s = utf8::from_literal{ ": write " } }
         let mut n: usize = 0
-        i = 0
-        while i < fields.len {
-            let f = fields[i]
+        for f in fields {
             if not given{ c, items, name = f.name } and (fit == 0 or f.mutable == addr) {
                 if n > 0 { try utf8::push{ &b, s = utf8::from_literal{ " or " } } }
                 try utf8::push_fmt{ &b, text = @fmt("`{} = {}`", f.name, text.bytes) }
                 n = n + 1
             }
-            i = i + 1
         }
     }
 
@@ -308,9 +303,7 @@ namespace check {
         let mut b = message{ c }
         try! utf8::push_fmt{ &b, text = @fmt("`{}`", name.bytes) }
         supplied{ &c, e, items, fields, what = utf8::view{ b }, d = call_decl }
-        let mut i: usize = 0
-        while i < items.len {
-            let it = items[i]
+        for it in items {
             let f = types::find_field{ fields, name = item_name{ c, it } }
             if f != null {
                 if f.mutable {
@@ -349,13 +342,10 @@ namespace check {
                     expect{ &c, e = it.value, t = f.ty }
                 }
             }
-            i = i + 1
         }
         let mut missing = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
         let mut fwd = list::new(Forward){ realloc = arena::alloc, heap = c.heap }
-        i = 0
-        while i < fields.len {
-            let f = fields[i]
+        for f in fields {
             if not given{ c, items, name = f.name } {
                 if forward {
                     let v = lookup_local{ c, name = f.name, callable = false }
@@ -368,7 +358,6 @@ namespace check {
                     push{ xs = &missing, n = f }
                 }
             }
-            i = i + 1
         }
         if fwd.len > 0 {
             try! map::put{ m = &c.forwards, key = expr_key{ e }, value = list::items{ list = fwd } }
@@ -726,14 +715,12 @@ namespace check {
         }
         let fs = get_decl{ c, d = owner }.fields
         let mut holds = false
-        let mut i: usize = 0
-        while i < fs.len {
+        for i in 0..fs.len {
             match types::get{ s = c.ty, id = types::prune{ s = c.ty, t = fs[i].ty } } {
                 cap => { holds = true }
                 func{ bound } => { if bound { holds = true } }
                 else => {}
             }
-            i = i + 1
         }
         if not holds {
             errorf{ &c, at = seg.name.span, msg = @fmt("capability `{}` can only be made by a function that holds a capability or a bound function: `{}` takes neither", seg.name.text, get_decl{ c, d = owner }.name.text) }
@@ -742,9 +729,7 @@ namespace check {
         same_decl{ &c, t, exp }
         // `..e` supplies the fields of a capability t includes, each once.
         let mut spread = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
-        i = 0
-        while i < items.len {
-            let it = items[i]
+        for it in items {
             if it.spread {
                 let st = expr{ &c, e = it.value, exp = types::NO_TYPE }
                 if includes_cap{ c, a = t, b = st } {
@@ -757,16 +742,13 @@ namespace check {
                         }
                         k = k + 1
                     }
-                    k = 0
-                    while k < sf.len {
+                    for k in 0..sf.len {
                         push{ xs = &spread, n = sf[k] }
-                        k = k + 1
                     }
                 } else if types::prune{ s = c.ty, t = st } != types::ERROR {
                     errorf{ &c, at = expr_at{ e = it.value }, msg = @fmt("`..{}` has type {}, which capability `{}` doesn't include", source_text{ c, span = it.value.span }, tstr{ c, t = st }.bytes, x.name.text) }
                 }
             }
-            i = i + 1
         }
         return fields_lit{ &c, e, t, fields = x.fields, what = format{ c, msg = @fmt("capability `{}`", x.name.text) }, items, spread = list::items{ list = spread }, defaults = slice::empty(u32){}, forward, bind }
     }
@@ -860,11 +842,9 @@ namespace check {
             }
             error{ &c, at = expr_at{ e }, msg = utf8::view{ b } }
         }
-        i = 0
-        while i < items.len {
+        for i in 0..items.len {
             let f = types::find_field{ fields, name = item_name{ c, it = items[i] } }
             if f != null { expect{ &c, e = items[i].value, t = f.ty } }
-            i = i + 1
         }
         return t
     }

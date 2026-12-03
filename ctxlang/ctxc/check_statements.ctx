@@ -244,10 +244,8 @@ namespace check {
             i = i + 1
         }
         if not live {
-            i = 0
-            while i < xs.len {
+            for i in 0..xs.len {
                 defs = set_union{ c, a = defs, b = xs[i].defs }
-                i = i + 1
             }
         }
         return State{ defs, maybe, dead = not live }
@@ -844,10 +842,8 @@ namespace check {
             maybe = set_union{ c, a = maybe, b = breaks[i].maybe }
             i = i + 1
         }
-        i = 0
-        while i < conts.len {
+        for i in 0..conts.len {
             maybe = set_union{ c, a = maybe, b = conts[i].maybe }
-            i = i + 1
         }
         if forever {
             // `while true` leaves only through a break; without one it ends the path.

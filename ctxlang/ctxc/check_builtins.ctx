@@ -591,10 +591,8 @@ namespace check {
         }
         if ps != null {
             let mut n: usize = 0
-            i = 0
-            while i < ps.len {
+            for i in 0..ps.len {
                 if ps[i].hole { n = n + 1 }
-                i = i + 1
             }
             if n != args.len {
                 let s1: utf8::String = if n == 1 { utf8::from_literal{ "" } } else { utf8::from_literal{ "s" } }

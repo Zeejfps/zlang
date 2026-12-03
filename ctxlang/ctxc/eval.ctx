@@ -638,21 +638,16 @@ namespace eval {
         let p = prim{ ts = m.types, t }
         for c in cases {
             if c.values.len == 0 and c.ranges.len == 0 { return block{ &m, b = c.body, res } }
-            let mut j: usize = 0
-            while j < c.values.len {
+            for j in 0..c.values.len {
                 if int_bits{ negative = c.values[j].negative, n = c.values[j].value, p } == v { return block{ &m, b = c.body, res } }
-                j = j + 1
             }
             // Ordered as unsigned, with a signed type's sign bit flipped.
             let flip: u64 = if signed{ p } { 9223372036854775808 } else { 0 }
-            j = 0
-            while j < c.ranges.len {
-                let r = c.ranges[j]
+            for r in c.ranges {
                 let lo = int_bits{ negative = r.lo.negative, n = r.lo.value, p } ^ flip
                 let hi = int_bits{ negative = r.hi.negative, n = r.hi.value, p } ^ flip
                 let x = v ^ flip
                 if lo <= x and x <= hi { return block{ &m, b = c.body, res } }
-                j = j + 1
             }
         }
         fail{ &m, msg = "eval: no case of a match holds its value" }
@@ -1250,11 +1245,9 @@ namespace eval {
             try! list::push{ list = &m.argv, item = 0 }
             i = i + 1
         }
-        i = 0
-        while i < args.len {
+        for i in 0..args.len {
             let v = try value{ &m, x = args[i].value }
             list::items{ list = m.argv }[base + args[i].index] = v
-            i = i + 1
         }
         return base
     }
@@ -1464,14 +1457,12 @@ namespace eval {
         try store{ &m, a = rec, n = 8, v = c }
         if sized { try store{ &m, a = rec + 8, n = 8, v = end } } else if start == 16 { try store{ &m, a = rec + 8, n = 8, v = inner } }
         let mut off = start
-        i = 0
-        while i < args.len {
+        for i in 0..args.len {
             let at_t = args[i].value.ty
             off = up{ n = off, to = align{ ts = m.types, t = at_t } }
             let src = list::items{ list = m.argv }[base + i]
             try copy{ &m, dst = rec + off, src, n = size{ ts = m.types, t = at_t } }
             off = off + size{ ts = m.types, t = at_t }
-            i = i + 1
         }
         m.argv.len = base
         let r = try temp{ &m, t }
@@ -1720,7 +1711,7 @@ namespace eval {
         let args = list::items{ list = m.argv }
         let xa = try get{ &m, a = args[base], t = f.params[0].ty }
         if n == 1 {
-            let k = math1{ name } ifnull { return false }
+            let k = index_of{ names = MATH1[..], name } ifnull { return false }
             if single {
                 try store{ &m, a = res, n = 4, v = f32_bits{ x = call1f{ k, x = f32_of{ v = xa } } } }
             } else {
@@ -1728,7 +1719,7 @@ namespace eval {
             }
             return true
         }
-        let k = math2{ name } ifnull { return false }
+        let k = index_of{ names = MATH2[..], name } ifnull { return false }
         let ya = try get{ &m, a = args[base + 1], t = f.params[1].ty }
         if single {
             try store{ &m, a = res, n = 4, v = f32_bits{ x = call2f{ k, x = f32_of{ v = xa }, y = f32_of{ v = ya } } } }
@@ -1743,16 +1734,10 @@ namespace eval {
     const MATH1: [_][]u8 = ["sqrt", "cbrt", "exp", "exp2", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "floor", "ceil", "round", "trunc", "fabs"]
     const MATH2: [_][]u8 = ["hypot", "pow", "atan2", "fmod", "fmin", "fmax", "copysign"]
 
-    fn math1 { name: []u8 } -> ?usize {
-        for i in 0..MATH1.len {
-            if slice::eq_bytes{ a = MATH1[i], b = name } { return i }
-        }
-        return null
-    }
-
-    fn math2 { name: []u8 } -> ?usize {
-        for i in 0..MATH2.len {
-            if slice::eq_bytes{ a = MATH2[i], b = name } { return i }
+    // The index of name in names.
+    fn index_of { names: [][]u8, name: []u8 } -> ?usize {
+        for n at i in names {
+            if slice::eq_bytes{ a = n, b = name } { return i }
         }
         return null
     }
@@ -2376,11 +2361,7 @@ namespace eval {
 
     // The runtime's name for a type in @as's message: usize is usize.
     fn prim_name { p: ir::Prim } -> utf8::String {
-        return match p {
-            i8 => { utf8::from_literal{ "i8" } } i16 => { utf8::from_literal{ "i16" } } i32 => { utf8::from_literal{ "i32" } } i64 => { utf8::from_literal{ "i64" } }
-            u8 => { utf8::from_literal{ "u8" } } u16 => { utf8::from_literal{ "u16" } } u32 => { utf8::from_literal{ "u32" } } u64 => { utf8::from_literal{ "u64" } } usize => { utf8::from_literal{ "usize" } }
-            f32 => { utf8::from_literal{ "f32" } } f64 => { utf8::from_literal{ "f64" } } bool => { utf8::from_literal{ "bool" } }
-        }
+        return utf8::String{ bytes = ir::PRIMS[@as(usize, p)] }
     }
 
     // ---- types

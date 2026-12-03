@@ -248,9 +248,7 @@ namespace check {
         // gets as `&p` it gets as the place, once it runs.
         let d = if callee.k is path { call_fn{ c, e = callee } } else { NONE }
         let fields = map::get{ m = c.braces, key = expr_key{ e } } ifnull { slice::empty(types::Field){} }
-        let mut i: usize = 0
-        while i < items.len {
-            let it = items[i]
+        for it at i in items {
             let part = @as(u32, i + 1)
             let f = types::find_field{ fields, name = item_name{ c, it } }
             let mutable = if let x = f { x.mutable } else { false }
@@ -261,9 +259,8 @@ namespace check {
             } else {
                 ord_expr{ &c, e = it.value, part, &us }
             }
-            i = i + 1
         }
-        i = 0
+        let mut i: usize = 0
         while i < fw.len {
             if not fw[i].mutable {
                 let p = Place{ root = root_var{ c, v = fw[i].var }, steps = slice::empty([]u8){} }
@@ -272,8 +269,7 @@ namespace check {
             i = i + 1
         }
         let xs = list::items{ list = us }
-        i = 0
-        while i < xs.len {
+        for i in 0..xs.len {
             let mut j = i + 1
             while j < xs.len {
                 let a = xs[i]
@@ -286,7 +282,6 @@ namespace check {
                 }
                 j = j + 1
             }
-            i = i + 1
         }
         return null
     }
@@ -552,8 +547,7 @@ namespace check {
             i = i + 1
         }
         if let fw = map::get{ m = c.forwards, key = expr_key{ e } } {
-            i = 0
-            while i < fw.len {
+            for i in 0..fw.len {
                 let p = Place{ root = root_var{ c, v = fw[i].var }, steps = slice::empty([]u8){} }
                 if fw[i].mutable {
                     if not bind { ord_param{ &c, d, name = fw[i].name, p, mutable = true, part, at = expr_at{ e }, &us } }
@@ -561,7 +555,6 @@ namespace check {
                     ord_param{ &c, d, name = fw[i].name, p, mutable = false, part, at = expr_at{ e }, &us }
                     if not bind and fw[i].conv == null { ord_held{ &c, places = held_by{ c, v = fw[i].var }, part, at = expr_at{ e }, &us } }
                 }
-                i = i + 1
             }
         }
     }
@@ -780,10 +773,8 @@ namespace check {
                 }
             }
         }
-        i = 0
-        while i < fs.len {
+        for i in 0..fs.len {
             try! map::put{ m = &c.ord_state, key = fs[i], value = 2 }
-            i = i + 1
         }
     }
 
@@ -839,26 +830,21 @@ namespace check {
         let callees = map::get{ m = c.ord_callees, key = d } ifnull { slice::empty(u32){} }
         let before = map::get{ m = c.ord_flags, key = d } ifnull { 0 }
         let mut fl = before
-        let mut i: usize = 0
-        while i < callees.len {
+        for i in 0..callees.len {
             fl = fl | (map::get{ m = c.ord_flags, key = callees[i] } ifnull { 3 })
-            i = i + 1
         }
         if fl != before {
             try! map::put{ m = &c.ord_flags, key = d, value = fl }
             grew = true
         }
         let none = slice::empty([]u8){}
-        i = 0
-        while i < calls.len {
-            let k = calls[i]
+        for k in calls {
             if k.lent {
                 let kf = map::get{ m = c.ord_flags, key = k.callee } ifnull { 3 }
                 if kf & 1 != 0 and ord_add{ &c, d, out, field = k.field, a = k.steps, b = none, write = false, lent = false, at = k.at, by = k.callee } { grew = true }
                 if kf & 2 != 0 and k.mutable and ord_add{ &c, d, out, field = k.field, a = k.steps, b = none, write = true, lent = false, at = k.at, by = k.callee } { grew = true }
                 // The callee may also hand the address back, or on, without using it.
                 if ord_add{ &c, d, out, field = k.field, a = k.steps, b = none, write = k.mutable, lent = true, at = k.at, by = k.callee } { grew = true }
-                i = i + 1
                 continue
             }
             // Only what the callee's summary gained since this call last passed it on. It is
@@ -872,7 +858,6 @@ namespace check {
                 j = j + 1
             }
             list::items{ list = c.ord_seen }[k.id] = j
-            i = i + 1
         }
         return grew
     }

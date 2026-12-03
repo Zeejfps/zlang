@@ -855,9 +855,7 @@ namespace check {
                 }
                 let fw = map::get{ m = c.forwards, key = expr_key{ e } }
                 if fw != null {
-                    i = 0
-                    while i < fw.len {
-                        let f = fw[i]
+                    for f in fw {
                         if not f.mutable {
                             let h = borrow_field{ fields, summary, name = f.name, err, success, quiet = false }
                             let conv_to = if f.conv == null { f.ty } else { conv_target{ conv = f.conv } }
@@ -867,7 +865,6 @@ namespace check {
                             if bind { h.place = false }
                             out = set_union{ c, a = out, b = mut_derives{ &c, e, items, name = f.name, h } }
                         }
-                        i = i + 1
                     }
                 }
                 // What the tasks in the handles it is given return, as its summary says it
@@ -881,8 +878,7 @@ namespace check {
                     let tsuccess = apart and c.borrow_success and not bind
                     let tsum = if c.borrow_ready and bind { direct_borrow{ &c, callee = callee.* } } else { summary }
                     let parts: [2]u32 = [TASK_OK, TASK_ERR]
-                    i = 0
-                    while i < fields.len {
+                    for i in 0..fields.len {
                         if fields[i].mutable and handle_type{ c, t = fields[i].ty } {
                             let h = find_handle_arg{ c, e, items, name = fields[i].name }
                             if h != NONE {
@@ -892,7 +888,6 @@ namespace check {
                                 }
                             }
                         }
-                        i = i + 1
                     }
                 }
                 return out
@@ -1588,9 +1583,7 @@ namespace check {
                 held_refs{ xs = &refs, c, places = held_by{ c, v = var }, holder = get_var{ c, v = var }.name, field = "", at = ce.span }
             }
         }
-        let mut i: usize = 0
-        while i < items.len {
-            let it = items[i]
+        for it in items {
             let f = types::find_field{ fields, name = item_name{ c, it } }
             if f != null {
                 if f.mutable {
@@ -1606,19 +1599,15 @@ namespace check {
                     held_refs{ xs = &refs, c, places = held_of{ c, e = it.value }, holder, field = item_name{ c, it }, at = it.value.span }
                 }
             }
-            i = i + 1
         }
         let fw = map::get{ m = c.forwards, key = expr_key{ e } }
         if fw != null {
-            i = 0
-            while i < fw.len {
-                let f = fw[i]
+            for f in fw {
                 if f.mutable {
                     push{ xs = &refs, n = HeldRef{ p = Place{ root = root_var{ c, v = f.var }, steps = slice::empty([]u8){} }, holder = "", field = f.name, at = expr_at{ e } } }
                 } else if f.conv == null {
                     held_refs{ xs = &refs, c, places = held_by{ c, v = f.var }, holder = f.name, field = f.name, at = expr_at{ e } }
                 }
-                i = i + 1
             }
         }
         let rs = list::items{ list = refs }

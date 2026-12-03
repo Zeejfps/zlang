@@ -194,14 +194,12 @@ namespace check {
             i = i + 1
         }
         let hs = places_in_order{ c, xs = held_value{ c, v } }
-        i = 0
-        while i < hs.len {
+        for i in 0..hs.len {
             let r = get_var{ c, v = hs[i].root }
             if r.depth == c.depth {
                 flow_errorf{ &c, at, msg = @fmt("the value of this branch holds `{}`, which ends with the branch", r.name) }
                 return
             }
-            i = i + 1
         }
     }
 
@@ -297,9 +295,7 @@ namespace check {
                 return types::ERROR
             }
         }
-        i = 0
-        while i < bs.len {
-            let br = bs[i]
+        for br in bs {
             if br.t != types::NO_TYPE {
                 match br.value {
                     expr{ e } => { coerce_node{ &c, e, at = br.t, t = target } }
@@ -307,7 +303,6 @@ namespace check {
                     none => {}
                 }
             }
-            i = i + 1
         }
         return target
     }
@@ -357,11 +352,8 @@ namespace check {
             i = i + 1
         }
         if hint == types::NO_TYPE { return }
-        i = 0
-        while i < bs.len {
-            let br = bs[i]
+        for br at i in bs {
             if br.t != types::NO_TYPE and literal_kind{ c, v = br.value } == 1 and br.value is expr{ e } { bs[i].t = expr{ &c, e, exp = hint } }
-            i = i + 1
         }
     }
 
@@ -751,13 +743,11 @@ namespace check {
     // refers to the first pattern's local.
     fn same_binds { mut c: Checker, first_name: []u8, first: []u32, variant: []u8, mine: []u32, binders: []syntax::Binder, at: source::Span, within: []u8 } {
         let mut used = list::new(bool){ realloc = arena::alloc, heap = c.heap }
-        let mut i: usize = 0
-        while i < mine.len {
+        for i in 0..mine.len {
             try! list::push{ list = &used, item = false }
-            i = i + 1
         }
         let flags = list::items{ list = used }
-        i = 0
+        let mut i: usize = 0
         while i < first.len {
             let fv = get_var{ c, v = first[i] }
             let mut j = mine.len
@@ -785,14 +775,12 @@ namespace check {
             }
             i = i + 1
         }
-        i = 0
-        while i < mine.len {
+        for i in 0..mine.len {
             if not flags[i] {
                 let v = get_var{ c, v = mine[i] }
                 errorf{ &c, at = v.at, msg = @fmt("`{}` binds `{}`, which `{}` in the same {} does not", variant, v.name, first_name, within) }
                 return
             }
-            i = i + 1
         }
     }
 
@@ -1245,22 +1233,17 @@ namespace check {
     // bind clashes, and stays once.
     fn fact_union { c: Checker, a: []Fact, b: []Fact } -> []Fact {
         let mut out = list::new(Fact){ realloc = arena::alloc, heap = c.heap }
-        let mut i: usize = 0
-        while i < a.len {
+        for i in 0..a.len {
             let mut f = a[i]
             if f.bind and binds_name{ c, xs = b, f } { f.clash = true }
             push{ xs = &out, n = f }
-            i = i + 1
         }
-        i = 0
-        while i < b.len {
-            let f = b[i]
+        for f in b {
             if f.bind {
                 if not binds_name{ c, xs = a, f } { push{ xs = &out, n = f } }
             } else if not has_fact{ xs = a, f } {
                 push{ xs = &out, n = f }
             }
-            i = i + 1
         }
         return list::items{ list = out }
     }

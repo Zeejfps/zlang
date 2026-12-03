@@ -218,29 +218,22 @@ namespace check {
     fn infer_sets { mut c: Checker } {
         let mut owners = list::new(u32){ realloc = arena::alloc, heap = c.heap }
         let ds = list::items{ list = c.fns }
-        let mut i: usize = 0
-        while i < ds.len {
+        for i in 0..ds.len {
             push{ xs = &owners, n = ds[i] }
-            i = i + 1
         }
         let fs = list::items{ list = owners }
         let mut any = map::new(u32, bool){ realloc = arena::alloc, heap = c.heap, hash = map::hash_u32, eq = map::eq_u32 }
-        i = 0
-        while i < fs.len {
-            let d = fs[i]
+        for d in fs {
             let f = map::get{ m = c.flows, key = d }
             if f != null {
                 try! map::put{ m = &c.sets, key = d, value = f.atoms }
                 if f.any { put_bool{ m = &any, k = d } }
             }
-            i = i + 1
         }
         let mut changed = true
         while changed {
             changed = false
-            i = 0
-            while i < fs.len {
-                let d = fs[i]
+            for d in fs {
                 let f = map::get{ m = c.flows, key = d }
                 if f != null and f.any and not map::has{ m = any, key = d } {
                     put_bool{ m = &any, k = d }
@@ -283,18 +276,14 @@ namespace check {
                     }
                     try! map::put{ m = &c.sets, key = d, value = cur }
                 }
-                i = i + 1
             }
         }
-        i = 0
-        while i < fs.len {
-            let d = fs[i]
+        for d in fs {
             // A set that may be any error is every error the program declares, and open: it
             // may be one declared later too (rule 15).
             if map::has{ m = any, key = d } { put_bool{ m = &c.open_sets, k = d } }
             let set = if map::has{ m = any, key = d } { list::items{ list = c.faults } } else { map::get{ m = c.sets, key = d } ifnull { no_vars{} } }
             try! map::put{ m = &c.sets, key = d, value = sorted_ids{ c, xs = set } }
-            i = i + 1
         }
     }
 
@@ -345,10 +334,8 @@ namespace check {
                 continue
             }
             let mut missing = list::new(u32){ realloc = arena::alloc, heap = c.heap }
-            j = 0
-            while j < set.len {
+            for j in 0..set.len {
                 if not has_id{ xs = p.listed, n = set[j] } { push{ xs = &missing, n = set[j] } }
-                j = j + 1
             }
             let rest = p.rest
             let open = open_set{ c, t = p.errs }
@@ -577,8 +564,7 @@ namespace check {
         let mut rel = list::new([]mut u64){ realloc = arena::alloc, heap = c.heap }
         let mut pal: u64 = 1
         let mut psize: u64 = 0
-        let mut i: usize = 0
-        while i < vs.len {
+        for i in 0..vs.len {
             let fs = vs[i].fields
             let mut offs = list::new(u64){ realloc = arena::alloc, heap = c.heap }
             if fs != null {
@@ -594,18 +580,14 @@ namespace check {
                 if off > psize { psize = off }
             }
             try! list::push{ list = &rel, item = list::items{ list = offs } }
-            i = i + 1
         }
         let al: u64 = if pal > 4 { pal } else { 4 }
         let pay = align_up{ n = 4, a = pal }
         let all = list::items{ list = rel }
-        i = 0
-        while i < all.len {
-            let xs = all[i]
+        for xs in all {
             for j in 0..xs.len {
                 xs[j] = xs[j] + pay
             }
-            i = i + 1
         }
         return UnionOffsets{ layout = Layout{ size = align_up{ n = pay + psize, a = al }, align = al }, pay_off = pay, offs = all }
     }

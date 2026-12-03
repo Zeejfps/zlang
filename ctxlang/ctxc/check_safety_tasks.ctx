@@ -97,12 +97,10 @@ namespace check {
             }
             // A fn that touches no task leaves its handle fields as they were.
             let quiet = not busy and not x.tasky
-            i = 0
-            while i < x.fields.len {
+            for i in 0..x.fields.len {
                 if x.fields[i].mutable and handle_type{ c, t = x.fields[i].ty } and not quiet {
                     try! list::push{ list = &out, item = SumField{ field = @as(u32, i), ends = false, holds = list::items{ list = holds }, reads = list::items{ list = all } } }
                 }
-                i = i + 1
             }
             return TaskSum{ fields = list::items{ list = out } }
         }
@@ -130,11 +128,9 @@ namespace check {
                                 if l.holds[h].root >= first and f < x.fields.len and not has_id{ xs = list::items{ list = holds }, n = f } { push{ xs = &holds, n = f } }
                                 h = h + 1
                             }
-                            h = 0
-                            while h < l.reads.len {
+                            for h in 0..l.reads.len {
                                 let f = l.reads[h] - first
                                 if l.reads[h] >= first and f < x.fields.len and not has_id{ xs = list::items{ list = reads }, n = f } { push{ xs = &reads, n = f } }
-                                h = h + 1
                             }
                         }
                     }
@@ -287,10 +283,8 @@ namespace check {
         if let e = cond { forever = e.k is boolean{ value } and value }
         if not forever { try! list::push{ list = &outs, item = s } }
         let bs = list::items{ list = l.breaks }
-        i = 0
-        while i < bs.len {
+        for i in 0..bs.len {
             try! list::push{ list = &outs, item = tw_leave{ c, st = bs[i], span = body.span } }
-            i = i + 1
         }
         let none = slice::empty(u32){}
         let out = if outs.len == 0 { TState{ loans = none, ended = none, dead = true } } else { tw_merge{ c, xs = list::items{ list = outs } } }
@@ -312,10 +306,8 @@ namespace check {
             i = i + 1
         }
         if not live {
-            i = 0
-            while i < xs.len {
+            for i in 0..xs.len {
                 loans = set_union{ c, a = loans, b = xs[i].loans }
-                i = i + 1
             }
         }
         return TState{ loans, ended, dead = not live }
@@ -479,11 +471,9 @@ namespace check {
             i = i + 1
         }
         if let fw = map::get{ m = c.forwards, key = expr_key{ e } } {
-            i = 0
-            while i < fw.len {
+            for i in 0..fw.len {
                 let p = TPath{ place = Place{ root = root_var{ c, v = fw[i].var }, steps = slice::empty([]u8){} }, through = false }
                 tw_use{ &c, p, write = fw[i].mutable, at = expr_at{ e }, st = s }
-                i = i + 1
             }
         }
         if bind or d == NONE or s.dead { return s }
@@ -558,11 +548,9 @@ namespace check {
         }
         let ds = derives{ &c, e = run.value }
         let mut reads = list::new(u32){ realloc = arena::alloc, heap = c.heap }
-        i = 0
-        while i < ds.len {
+        for i in 0..ds.len {
             let r = root_var{ c, v = ds[i] }
             if not has_id{ xs = list::items{ list = reads }, n = r } { push{ xs = &reads, n = r } }
-            i = i + 1
         }
         let n = tw_loan{ &c, key, l = Loan{ handle = h, holds = list::items{ list = holds }, reads = list::items{ list = reads }, at = expr_at{ e } } }
         return TState{ loans = set_add{ c, xs = st.loans, n }, ended = st.ended, dead = st.dead }
@@ -638,8 +626,7 @@ namespace check {
                         if let p = tw_handle{ c, item = tw_item{ items, name = x.fields[sf.holds[k]].name } } { try! list::push{ list = &holds, item = p } }
                         k = k + 1
                     }
-                    k = 0
-                    while k < sf.reads.len {
+                    for k in 0..sf.reads.len {
                         let f = x.fields[sf.reads[k]]
                         if let it = tw_item{ items, name = f.name } {
                             if f.mutable {
@@ -652,7 +639,6 @@ namespace check {
                                 }
                             }
                         }
-                        k = k + 1
                     }
                     let n = tw_loan{ &c, key = expr_key{ e } +% @as(u64, sf.field + 1) *% 0x9E3779B97F4A7C15, l = Loan{ handle = hp, holds = list::items{ list = holds }, reads = list::items{ list = reads }, at = expr_at{ e } } }
                     s = TState{ loans = set_add{ c, xs = s.loans, n }, ended = s.ended, dead = s.dead }
@@ -752,11 +738,9 @@ namespace check {
                 // What `..` supplies is a use of each local it names.
                 let fw = map::get{ m = c.forwards, key = expr_key{ e } }
                 if fw != null {
-                    i = 0
-                    while i < fw.len {
+                    for i in 0..fw.len {
                         let p = Place{ root = root_var{ c, v = fw[i].var }, steps = slice::empty([]u8){} }
                         if overlap{ p, q = sc.forb } { forbidden{ &c, sc, at = expr_at{ e } } }
-                        i = i + 1
                     }
                 }
             }

@@ -27,14 +27,12 @@ namespace ir_print {
             i = i + 1
         }
         text{ &o, a = "])\n" }
-        i = 0
-        while i < p.types.len {
+        for i in 0..p.types.len {
             text{ &o, a = "(type " }
             num{ &o, n = i }
             char{ &o, c = ' ' }
             type_def{ &o, t = p.types[i] }
             text{ &o, a = ")\n" }
-            i = i + 1
         }
         i = 0
         while i < p.consts.len {
@@ -49,9 +47,7 @@ namespace ir_print {
             text{ &o, a = ")\n" }
             i = i + 1
         }
-        i = 0
-        while i < p.vars.len {
-            let v = p.vars[i]
+        for v at i in p.vars {
             text{ &o, a = "(var " }
             num{ &o, n = i }
             char{ &o, c = ' ' }
@@ -60,7 +56,6 @@ namespace ir_print {
             quote{ &o, b = v.symbol }
             spaced{ &o, n = v.ty }
             text{ &o, a = ")\n" }
-            i = i + 1
         }
         i = 0
         while i < p.statics.len {
@@ -75,46 +70,23 @@ namespace ir_print {
             text{ &o, a = ")\n" }
             i = i + 1
         }
-        i = 0
-        while i < p.fns.len {
+        for i in 0..p.fns.len {
             function{ &o, f = p.fns[i] }
-            i = i + 1
         }
-        if p.start != lower::NONE {
-            text{ &o, a = "(start " }
-            num{ &o, n = p.start }
-            text{ &o, a = ")\n" }
-        }
-        if p.panic != lower::NONE {
-            text{ &o, a = "(panic " }
-            num{ &o, n = p.panic }
-            text{ &o, a = ")\n" }
-        }
-        if p.entry != lower::NONE {
-            text{ &o, a = "(entry " }
-            num{ &o, n = p.entry }
-            text{ &o, a = ")\n" }
-        }
-        if p.on_panic != lower::NONE {
-            text{ &o, a = "(on_panic " }
-            num{ &o, n = p.on_panic }
-            text{ &o, a = ")\n" }
-        }
+        top_id{ &o, name = "start", n = p.start }
+        top_id{ &o, name = "panic", n = p.panic }
+        top_id{ &o, name = "entry", n = p.entry }
+        top_id{ &o, name = "on_panic", n = p.on_panic }
         if p.threaded { text{ &o, a = "(threaded)\n" } }
-        i = 0
-        while i < p.exports.len {
-            let x = p.exports[i]
+        for x in p.exports {
             text{ &o, a = "(export " }
             num{ &o, n = x.callee }
             spaced{ &o, n = x.ty }
             char{ &o, c = ' ' }
             quote{ &o, b = x.name }
             text{ &o, a = ")\n" }
-            i = i + 1
         }
-        i = 0
-        while i < p.links.len {
-            let x = p.links[i]
+        for x in p.links {
             text{ &o, a = "(link " }
             quote{ &o, b = x.lib }
             char{ &o, c = ' ' }
@@ -127,13 +99,8 @@ namespace ir_print {
                 quote{ &o, b = x.dirs[k] }
             }
             text{ &o, a = "])\n" }
-            i = i + 1
         }
-        if p.stack_limit != lower::NONE {
-            text{ &o, a = "(stack_limit " }
-            num{ &o, n = p.stack_limit }
-            text{ &o, a = ")\n" }
-        }
+        top_id{ &o, name = "stack_limit", n = p.stack_limit }
         text{ &o, a = "(main " }
         num{ &o, n = p.main }
         text{ &o, a = ")\n" }
@@ -143,7 +110,7 @@ namespace ir_print {
         match t {
             prim{ p } => {
                 text{ &o, a = "(prim " }
-                prim{ &o, p }
+                text{ &o, a = ir::PRIMS[@as(usize, p)] }
             }
             ptr{ elem } => {
                 text{ &o, a = "(ptr " }
@@ -222,23 +189,6 @@ namespace ir_print {
             void => { text{ &o, a = "(void" } }
         }
         char{ &o, c = ')' }
-    }
-
-    fn prim { mut o: Out, p: ir::Prim } {
-        match p {
-            i8    => { text{ &o, a = "i8" } }
-            i16   => { text{ &o, a = "i16" } }
-            i32   => { text{ &o, a = "i32" } }
-            i64   => { text{ &o, a = "i64" } }
-            u8    => { text{ &o, a = "u8" } }
-            u16   => { text{ &o, a = "u16" } }
-            u32   => { text{ &o, a = "u32" } }
-            u64   => { text{ &o, a = "u64" } }
-            usize => { text{ &o, a = "usize" } }
-            f32   => { text{ &o, a = "f32" } }
-            f64   => { text{ &o, a = "f64" } }
-            bool  => { text{ &o, a = "bool" } }
-        }
     }
 
     // [(NAME T OFFSET)...]
@@ -573,7 +523,7 @@ namespace ir_print {
             arith{ op, a, b, pos, trap } => {
                 head{ &o, e, a = "arith" }
                 char{ &o, c = ' ' }
-                arith_op{ &o, op }
+                text{ &o, a = ir::ARITH_OPS[@as(usize, op)] }
                 sub{ &o, e = a, depth }
                 sub{ &o, e = b, depth }
                 position{ &o, pos }
@@ -582,22 +532,14 @@ namespace ir_print {
             bits{ op, a, b }          => {
                 head{ &o, e, a = "bits" }
                 char{ &o, c = ' ' }
-                match op {
-                    bit_and => { text{ &o, a = "and" } }
-                    bit_or  => { text{ &o, a = "or" } }
-                    bit_xor => { text{ &o, a = "xor" } }
-                }
+                text{ &o, a = ir::BIT_OPS[@as(usize, op)] }
                 sub{ &o, e = a, depth }
                 sub{ &o, e = b, depth }
             }
             shift{ op, a, b, pos }    => {
                 head{ &o, e, a = "shift" }
                 char{ &o, c = ' ' }
-                match op {
-                    shl => { text{ &o, a = "shl" } }
-                    wrap_shl => { text{ &o, a = "wrap_shl" } }
-                    shr => { text{ &o, a = "shr" } }
-                }
+                text{ &o, a = ir::SHIFT_OPS[@as(usize, op)] }
                 sub{ &o, e = a, depth }
                 sub{ &o, e = b, depth }
                 position{ &o, pos }
@@ -605,7 +547,7 @@ namespace ir_print {
             cmp{ op, a, b }           => {
                 head{ &o, e, a = "cmp" }
                 char{ &o, c = ' ' }
-                cmp_op{ &o, op }
+                text{ &o, a = ir::CMP_OPS[@as(usize, op)] }
                 sub{ &o, e = a, depth }
                 sub{ &o, e = b, depth }
             }
@@ -669,7 +611,7 @@ namespace ir_print {
             wrap{ op, a, b }          => {
                 head{ &o, e, a = "wrap" }
                 char{ &o, c = ' ' }
-                arith_op{ &o, op }
+                text{ &o, a = ir::ARITH_OPS[@as(usize, op)] }
                 sub{ &o, e = a, depth }
                 sub{ &o, e = b, depth }
             }
@@ -678,7 +620,7 @@ namespace ir_print {
             atomic{ op, order, args } => {
                 head{ &o, e, a = "atomic" }
                 char{ &o, c = ' ' }
-                atomic_op{ &o, op }
+                text{ &o, a = ir::ATOMIC_OPS[@as(usize, op)] }
                 spaced{ &o, n = order }
                 text{ &o, a = " [" }
                 for i in 0..args.len {
@@ -729,39 +671,6 @@ namespace ir_print {
             char{ &o, c = ')' }
         }
         char{ &o, c = ']' }
-    }
-
-    fn arith_op { mut o: Out, op: ir::ArithOp } {
-        match op {
-            add => { text{ &o, a = "add" } }
-            sub => { text{ &o, a = "sub" } }
-            mul => { text{ &o, a = "mul" } }
-            div => { text{ &o, a = "div" } }
-            rem => { text{ &o, a = "rem" } }
-        }
-    }
-
-    fn atomic_op { mut o: Out, op: ir::AtomicOp } {
-        match op {
-            load => { text{ &o, a = "load" } }
-            store => { text{ &o, a = "store" } }
-            exchange => { text{ &o, a = "exchange" } }
-            compare_exchange => { text{ &o, a = "compare_exchange" } }
-            add => { text{ &o, a = "add" } }
-            subtract => { text{ &o, a = "subtract" } }
-            fence => { text{ &o, a = "fence" } }
-        }
-    }
-
-    fn cmp_op { mut o: Out, op: ir::CmpOp } {
-        match op {
-            eq => { text{ &o, a = "eq" } }
-            ne => { text{ &o, a = "ne" } }
-            lt => { text{ &o, a = "lt" } }
-            le => { text{ &o, a = "le" } }
-            gt => { text{ &o, a = "gt" } }
-            ge => { text{ &o, a = "ge" } }
-        }
     }
 
     // ---- atoms
@@ -829,6 +738,15 @@ namespace ir_print {
     }
 
     // A space, then n.
+    // `(name N)` and a newline, unless n is lower::NONE.
+    fn top_id { mut o: Out, name: []u8, n: u32 } {
+        if n == lower::NONE { return }
+        char{ &o, c = '(' }
+        text{ &o, a = name }
+        spaced{ &o, n }
+        text{ &o, a = ")\n" }
+    }
+
     fn spaced { mut o: Out, n: u64 } {
         char{ &o, c = ' ' }
         num{ &o, n }

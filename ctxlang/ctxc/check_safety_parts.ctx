@@ -1118,10 +1118,8 @@ namespace check {
         // By field: what a held store of its argument goes on to hold, which is nothing for a
         // function value that holds no places (quiet_writer).
         let mut stored = list::new([]u32){ realloc = arena::alloc, heap = c.heap }
-        i = 0
-        while i < fields.len {
+        for i in 0..fields.len {
             try! list::push{ list = &stored, item = no_vars{} }
-            i = i + 1
         }
         let mut aggregate = captured
         let lit_call = map::get{ m = c.literal, key = expr_key{ e } } ifnull { false }
@@ -1176,9 +1174,7 @@ namespace check {
         }
         let fw = map::get{ m = c.forwards, key = expr_key{ e } }
         if fw != null {
-            i = 0
-            while i < fw.len {
-                let f = fw[i]
+            for f in fw {
                 let rv = root_var{ c, v = f.var }
                 let xs = map::get{ m = b.env, key = rv } ifnull { no_vars{} }
                 if not f.mutable { aggregate = set_union{ c, a = aggregate, b = xs } }
@@ -1212,7 +1208,6 @@ namespace check {
                         }
                     }
                 }
-                i = i + 1
             }
         }
         let literal = map::get{ m = c.literal, key = expr_key{ e } }

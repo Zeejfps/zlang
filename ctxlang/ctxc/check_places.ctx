@@ -827,10 +827,8 @@ namespace check {
         if first == null { return borrow_unknown{ c, fields = x.fields } }
         b.first = first
         b.n = @as(u32, x.fields.len)
-        let mut i: usize = 0
-        while i < x.fields.len {
+        for i in 0..x.fields.len {
             borrow_put{ &c, &b, v = first + @as(u32, i), xs = one_id{ c, n = @as(u32, i) } }
-            i = i + 1
         }
         // Monotone local sets also cover values carried around loops. Control dependencies
         // do not borrow: looking up a key does not make the selected cell borrow that key.
@@ -845,7 +843,7 @@ namespace check {
         // handle's fields is no store it makes.
         let froms = map::get{ m = c.task_from, key = d }
         let mut ws = list::items{ list = b.writes }
-        i = 0
+        let mut i: usize = 0
         while i < ws.len {
             ws[i].origins = name_handle_reads{ c, fields = x.fields, xs = expand_locals{ c, b, xs = ws[i].origins }, drop = froms != null }
             i = i + 1
@@ -860,8 +858,7 @@ namespace check {
         let mut taint = no_vars{}
         let mut seen = no_vars{}
         let mut held = no_vars{}
-        i = 0
-        while i < ws.len {
+        for i in 0..ws.len {
             if ws[i].held {
                 held = set_union{ c, a = held, b = ws[i].origins }
             } else if ws[i].into.len == 0 {
@@ -876,7 +873,6 @@ namespace check {
                 for o in ws[i].origins { if j == NONE or not own_origin{ x = o, j, place = pointees } { grow{ out = &more, n = o } } }
                 seen = set_union{ c, a = seen, b = list::items{ list = more } }
             }
-            i = i + 1
         }
         // A success value that is only sites' addresses is fresh memory, which points where
         // they do (fresh_site), and holds what they do.
