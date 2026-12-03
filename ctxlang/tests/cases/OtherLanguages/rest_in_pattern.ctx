@@ -1,0 +1,16 @@
+// `..` in a pattern, as Rust leaves fields out, is one error, which `--fix` removes (fixes, d.ctx):
+// a pattern binds only the fields it names (spec §8, Match, rule 4). The parse goes on after it,
+// so the rest is checked.
+
+union Shape { circle{ r: i32 }, rect{ w: i32, h: i32 } }
+
+fn area { s: Shape } -> i32 {
+    let rect{ w, .. } = s else { return 0 }  //~ error at 18: `..` isn't ctxlang in a pattern: a pattern binds only the fields it names, so leave it out
+    if s is rect{ .., h } { return w * h }  //~ error at 19: `..` isn't ctxlang in a pattern: a pattern binds only the fields it names, so leave it out
+    return match s {
+        circle{ .. } => 0  //~ error at 17: `..` isn't ctxlang in a pattern: a pattern binds only the fields it names, so leave it out
+        rect{ w } => w
+    }
+}
+
+fn main {} -> i32 { return area{ s = Shape::circle{ r = 1 } } + undefined }  //~ error at 65: unknown name `undefined`

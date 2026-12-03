@@ -1330,6 +1330,11 @@ namespace parser {
         let mut xs = list::new(syntax::Binder){ realloc = arena::alloc, heap = p.heap }
         expect{ &p, k = tok::Kind::lbrace }
         while more{ p, close = tok::Kind::rbrace } {
+            if next_is{ p, k = tok::Kind::dots } {
+                rest_in_pattern{ &p }
+                if not accept{ &p, k = tok::Kind::comma } { break }
+                continue
+            }
             let start = p.i
             let by_ref = accept{ &p, k = tok::Kind::amp }
             let field = ident{ &p }
@@ -1339,6 +1344,26 @@ namespace parser {
         }
         expect{ &p, k = tok::Kind::rbrace }
         return list::items{ list = xs }
+    }
+
+    // `v{ f, .. }`, as Rust writes a pattern that leaves fields out: a pattern binds the fields it
+    // names, any of them (spec §8, Match, rule 4). One error, whose fix removes the `..` with
+    // the comma before it, or after it where it comes first, or leaves `v{}` for `v{ .. }`; the
+    // parse goes on after it.
+    fn rest_in_pattern { mut p: Parser } {
+        let i = p.i
+        let t = p.toks[i]
+        let before = p.toks[i - 1].kind
+        let after = p.toks[i + 1].kind
+        if before == tok::Kind::comma {
+            fix{ &p, start = p.toks[i - 2].span.end, end = t.span.end, text = "", safe = true, msg = utf8::from_literal{ "remove it" } }
+        } else if after == tok::Kind::comma {
+            fix{ &p, start = t.span.start, end = p.toks[i + 2].span.start, text = "", safe = true, msg = utf8::from_literal{ "remove it" } }
+        } else if after == tok::Kind::rbrace {
+            fix{ &p, start = p.toks[i - 1].span.end, end = p.toks[i + 1].span.start, text = "", safe = true, msg = utf8::from_literal{ "remove it" } }
+        }
+        slip{ &p, span = t.span, msg = utf8::from_literal{ "`..` isn't ctxlang in a pattern: a pattern binds only the fields it names, so leave it out" } }
+        skip{ &p }
     }
 
     // Whether the `{ ... }` starting here is followed by another `{`.

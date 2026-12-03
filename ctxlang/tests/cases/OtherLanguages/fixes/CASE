@@ -80,3 +80,28 @@
 //|     _ = same{ a = k == K::a, d = p.y }
 //|     io::println{ &io, s = utf8::from_literal{ "hi" } }
 //| }
+// `..` in a pattern is removed, with the comma before it, or after it where it comes first:
+// a pattern binds only the fields it names.
+//# write d.ctx:
+//| union E { pair{ a: i32, b: i32 }, none }
+//| fn main {} -> i32 {
+//|     let e = E::pair{ a = 1, b = 2 }
+//|     let pair{ a, .. } = e else { return 1 }
+//|     if e is pair{ .., b } and b == 2 {
+//|         return match e { pair{ .. } => a, none => 0 }
+//|     }
+//|     return 0
+//| }
+//# $ ctxc check --fix {dir}/d.ctx
+//# stderr has:
+//| check: no errors
+//# file d.ctx:
+//| union E { pair{ a: i32, b: i32 }, none }
+//| fn main {} -> i32 {
+//|     let e = E::pair{ a = 1, b = 2 }
+//|     let pair{ a } = e else { return 1 }
+//|     if e is pair{ b } and b == 2 {
+//|         return match e { pair{} => a, none => 0 }
+//|     }
+//|     return 0
+//| }

@@ -107,7 +107,7 @@ namespace proto_tests {
         let r = try read_whole(proto::Record){ &heap, text = "{\"n\":1,\"time\":2,\"agent\":1,\"event\":{\"type\":\"tool_started\",\"kind\":\"command\",\"input\":{}}}", read = proto::read_record }
         @expect(&t, r.event is unknown)
         let e = try read_whole(proto::Event){ &heap, text = "{\"type\":\"turn_ended\",\"turn\":1,\"end\":\"paused\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}", read = proto::read_event }
-        let turn_ended{ turn, end, usage } = e else {
+        let turn_ended{ end } = e else {
             @expect(&t, false)
             return
         }

@@ -193,6 +193,7 @@ types). Through a pointer, `p.x` is the field and `p.*` the value: no `->`, no `
 <!-- context:
 use std::{arena, list, map}
 union Value { int{ v: i64 }, text{ s: []u8 }, none }
+union Shape { circle{ r: f64 }, rect{ w: f64, h: f64 } }
 enum Kind: u8 { byte, char, word }
 struct P { x: i32 }
 error bad
@@ -203,7 +204,7 @@ fn parse { s: []u8 } -> !P {
 fn keep { v: i64 } {}
 fn load { s: []u8 } -> i64 { return 1 }
 fn f {} {}
-fn sample { a: bool, c: bool, n: usize, xs: []mut i32, value: Value, kind: Kind, r: Value, m: map::Map(u32, i32, arena::Arena), key: u32, s: []u8, mut words: list::List(u32, arena::Arena) } -> !?i32 {
+fn sample { a: bool, c: bool, n: usize, xs: []mut i32, value: Value, kind: Kind, r: Value, shape: Shape, m: map::Map(u32, i32, arena::Arena), key: u32, s: []u8, mut words: list::List(u32, arena::Arena) } -> !?i32 {
     let mut i: usize = 0
     ...
     return v
@@ -221,6 +222,7 @@ match value { int{ v } => {} text{ s } => {} none => {} }      // exhaustive
 match kind { byte | char => {} else => {} }                     // enums too
 let name = match kind { byte => "byte", char => "char", else => return null }   // arms without braces
 if r is int{ v } { keep{ v } }                    // test one variant and bind (§8, Is)
+let rect{ w } = shape else { return null }        // a pattern binds the fields it names, any of them
 let k = map::get{ m, key } ifnull { return null } // ?T: default or leave
 let p = parse{ s } iferr err{ error } { return 1 }     // !T: handle the error
 let ok{ value = d } = parse{ s } else err{ error } { return error }
@@ -619,7 +621,7 @@ What a first draft gets wrong, from the agents' write-ups ([friction.md](todo/fr
 habits of other languages.
 
 From other languages. ctxc says what to write for each, in one error (§21, rule 7), and
-`ctxc check --fix` writes the first twelve; the rest need a choice it leaves to you:
+`ctxc check --fix` writes the first thirteen; the rest need a choice it leaves to you:
 
 | Written | Write |
 |---|---|
@@ -635,6 +637,7 @@ From other languages. ctxc says what to write for each, in one error (§21, rule
 | `K.a`, `io.println` | `K::a`, `io::println` (§10) |
 | `pub fn`, `export struct` | `fn`, `struct`: a name is public unless a module's `api.ctx` leaves it out (§10, Modules) |
 | `double`, `boolean`, `byte`, `size_t` | `f64`, `bool`, `u8`, `usize` |
+| `let rect{ w, .. } = s` | `let rect{ w } = s`: a pattern binds the fields it names (§8, Match) |
 | `add(1, 2)`, `two()` | `add{ a = 1, b = 2 }`, `two{}`: a call names its fields (§3) |
 | `Point(1, 2)` | `Point{ x = 1, y = 2 }` (§7) |
 | `enum K { a, b }` | `enum K: u8 { a, b }`, or `union K { a, b }` if the values don't matter (§12, Enums) |
