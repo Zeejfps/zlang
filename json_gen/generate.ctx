@@ -45,9 +45,15 @@
 // and for a []T's elements, which it gathers in a list there (whose growth an arena keeps until
 // it is reset: read into an arena, a message's or a line's). A string without an escape is a
 // slice of the reader's input, not a copy. So what read_X gives points into both the reader's
-// input and heap's memory, and lives no longer than either. ctxlang can't say so: `from` names
-// read-only fields, and both are `mut` (spec §14, Escape check, rule 4), so the compiler
-// doesn't check it, and the caller keeps the input and the memory alive as long as the value.
+// input and heap's memory, and lives no longer than either. The compiler checks it: read_X's
+// contract is inferred from its body (spec §14, Escape check, rule 6), `from heap and reader`
+// for a type that holds strings, less for one that doesn't (an enum's keeps nothing), so a
+// direct call's value can't outlive the input or the memory. A function type that read_X is
+// named as a value of must say what it keeps, since a call through it goes by the type (rule
+// 7); `from heap and reader` takes every read_X:
+//
+//   type Read(T) = fn{ mut reader: json::Reader, mut heap: arena::Arena, realloc: alloc::Fn(arena::Arena) } -> !T from heap and reader
+//   let read: Read(proto::Hello) = proto::read_hello
 //
 // Types, by what they resolve to (build::Type), however written (by a path, through a `use`,
 // through a `type` alias):

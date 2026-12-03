@@ -18,8 +18,8 @@ namespace png {
     fn save(S) { mut fs: Fs, realloc: alloc::Fn(S), mut heap: S, path: []u8, image: Image, alpha: bool, bottom_up: bool } -> error(fs::Error, alloc::out_of_memory)!
 
     // Gray PNGs of width * height samples, top row first, into memory from the allocator.
-    fn encode_gray8(S) { realloc: alloc::Fn(S), mut heap: S, width: u32, height: u32, pixels: []u8 } -> error(alloc::out_of_memory)![]mut u8
-    fn encode_gray16(S) { realloc: alloc::Fn(S), mut heap: S, width: u32, height: u32, pixels: []u16 } -> error(alloc::out_of_memory)![]mut u8
+    fn encode_gray8(S) { realloc: alloc::Fn(S), mut heap: S, width: u32, height: u32, pixels: []u8 } -> error(alloc::out_of_memory)![]mut u8 from heap
+    fn encode_gray16(S) { realloc: alloc::Fn(S), mut heap: S, width: u32, height: u32, pixels: []u16 } -> error(alloc::out_of_memory)![]mut u8 from heap
     fn save_gray8(S) { mut fs: Fs, realloc: alloc::Fn(S), mut heap: S, path: []u8, width: u32, height: u32, pixels: []u8 } -> error(fs::Error, alloc::out_of_memory)!
     fn save_gray16(S) { mut fs: Fs, realloc: alloc::Fn(S), mut heap: S, path: []u8, width: u32, height: u32, pixels: []u16 } -> error(fs::Error, alloc::out_of_memory)!
 
@@ -38,7 +38,7 @@ namespace png {
     const MAX_SIDE: u32 = 16384
 
     // 8-bit gray, RGB and RGBA and 16-bit gray, not interlaced. Bad data is an error, never a panic.
-    fn decode(S) { realloc: alloc::Fn(S), mut heap: S, bytes: []u8 } -> error(malformed, unsupported, alloc::out_of_memory)!Decoded
+    fn decode(S) { realloc: alloc::Fn(S), mut heap: S, bytes: []u8 } -> error(malformed, unsupported, alloc::out_of_memory)!Decoded from heap
     fn free_decoded(S) { realloc: alloc::Fn(S), mut heap: S, image: Decoded }
     fn bytes_per_pixel { format: Format } -> usize
     // The 16-bit sample at (x, y), y = 0 the top row.

@@ -153,15 +153,28 @@ namespace app {
             io::print_fmt{ &io, text = @fmt("; {} held, {} dormant\n", count_held_rows{ world }, data::count_rows{ table = world.now.dormant }) }
             return null
         }
+        // A save or load that fails is reported here, naming the seed and the step as a broken
+        // invariant is, and not passed up: its error may hold `path`, a slice of `f`, and `f` is
+        // the caller's copy of the command's state, gone once this returns. A save's error may
+        // too, once a load has run: rows are read from records that name their file, and
+        // data::Codec's `from rec` doesn't say which part of the record a row keeps.
         let path = f.path[..f.path_len]
         if f.k == f.save_at {
-            _ = try game::save_state{ world, &fs, path, scratch }
+            _ = game::save_state{ world, &fs, path, scratch } iferr err{ error } {
+                say_where{ &io, run, line = run.line }
+                io::print_fmt{ &io, text = @fmt("fuzz seed {} step {} (tick {}): save {} failed: {}\n", f.seed, f.k, game::find_tick{ world }, path, error) }
+                return script_failed{ line = run.line.number }
+            }
             f.saves = f.saves + 1
             f.load_at = f.k + 20 + random_below{ state = &f.rng, n = 120 }
             f.save_at = f.k + 1500 + random_below{ state = &f.rng, n = 1500 }
         }
         if f.k == f.load_at {
-            try load_game{ &io, &fs, &world, &sync, &trace, path, scratch }
+            load_game{ &io, &fs, &world, &sync, &trace, path, scratch } iferr err{ error } {
+                say_where{ &io, run, line = run.line }
+                io::print_fmt{ &io, text = @fmt("fuzz seed {} step {} (tick {}): load {} failed: {}\n", f.seed, f.k, game::find_tick{ world }, path, error) }
+                return script_failed{ line = run.line.number }
+            }
             f.loads = f.loads + 1
         }
         if f.goal_left == 0 {

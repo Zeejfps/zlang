@@ -246,7 +246,7 @@ namespace far_scene {
         for c in p.colors { _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = c, count = 0 } }
     }
 
-    fn view_levels { colors: [8][]mut u8 into out, out: []mut []u8 } -> [][]u8 from colors and out {
+    fn view_levels { colors: [8][]mut u8 into out, out: []mut []u8 } -> [][]u8 from out {
         for c at k in colors { out[k] = c }
         return out[..COLOR_LEVELS]
     }

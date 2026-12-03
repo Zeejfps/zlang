@@ -6,7 +6,7 @@ use std::{Io, Mem, alloc, arena, io, json, mem}
 use proto::{Agent, All, Event, Measure, Shape, Tree, Triple}
 use other::{Color, Pos}
 
-type Read(T) = fn{ mut reader: json::Reader, mut heap: arena::Arena, realloc: alloc::Fn(arena::Arena) } -> !T
+type Read(T) = fn{ mut reader: json::Reader, mut heap: arena::Arena, realloc: alloc::Fn(arena::Arena) } -> !T from heap and reader
 type Write(T) = fn{ mut writer: json::Writer(arena::Arena), value: T } -> !
 
 fn main { mut io: Io, mut mem: Mem } -> ! {

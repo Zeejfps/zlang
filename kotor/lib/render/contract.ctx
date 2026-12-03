@@ -9,7 +9,7 @@ use std::{alloc, arena}
 
 namespace render_contract {
     fn check {} {
-        let open: fn{ mut sdl: sdl::Sdl, realloc: alloc::Fn(arena::Arena), mut heap: arena::Arena, config: render::Config } -> !gpu::Device from config = gpu::open
+        let open: fn{ mut sdl: sdl::Sdl, realloc: alloc::Fn(arena::Arena), mut heap: arena::Arena, config: render::Config } -> !gpu::Device from heap and config = gpu::open
         let describe: fn{ dev: gpu::Device } -> render::Info from dev = gpu::describe
         let get_stats: fn{ dev: gpu::Device } -> render::Stats = gpu::get_stats
         let shadow_info: fn{ dev: gpu::Device } -> render::ShadowInfo = gpu::shadow_info
