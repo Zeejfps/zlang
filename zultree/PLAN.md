@@ -416,63 +416,75 @@ connection changes. Test 5 never runs by default.
 ## 9. Milestones
 
 Each step is one piece of work. It is checked, then committed when the owner says so, before the
-next one starts.
+next one starts. A step's box is ticked when it is committed, and a milestone's when all its
+steps are.
 
-### M0: Find out how the agents behave (done)
+- [x] M0: Find out how the agents behave
+- [x] M1: JSON
+- [ ] M2: WebSocket
+- [ ] M3: First working version, end to end
+- [ ] M4: Full server
+- [ ] M5: Building blocks
+- [ ] M6: `ui/` pieces
+- [ ] M7: Full desktop app
+- [ ] M8: Encryption (TLS)
+- [ ] M9: Android app
+
+### M0: Find out how the agents behave
 
 Done 2026-12-01. What was found is in section 10; the recorded sessions are in `zultree/fixtures/`.
 
-### M1: JSON (done)
+### M1: JSON
 
 Done 2026-12-03. The messages are in `zultree/proto/proto.ctx`; `ctxc test zultree/proto` runs
 their tests.
 
-1. std's JSON reader and writer and the raw JSON type.
-2. `json_gen`.
-3. `proto/` with the first message, the version check, and a few events.
+- [x] 1. std's JSON reader and writer and the raw JSON type.
+- [x] 2. `json_gen`.
+- [x] 3. `proto/` with the first message, the version check, and a few events.
 
 **Done when:** reader and writer tests pass, including bad input; a `proto` type goes to JSON and
 back unchanged; an unknown field and an unknown variant are handled as section 5.3 says.
 
 ### M2: WebSocket
 
-1. SHA-1 and base64 in std.
-2. http: after a `101 Switching Protocols`, the handler takes over the connection.
-3. WebSocket messages: framing, masking, messages split across frames, ping and pong, closing.
-4. A WebSocket server connection and a client connection.
+- [ ] 1. SHA-1 and base64 in std.
+- [ ] 2. http: after a `101 Switching Protocols`, the handler takes over the connection.
+- [ ] 3. WebSocket messages: framing, masking, messages split across frames, ping and pong, closing.
+- [ ] 4. A WebSocket server connection and a client connection.
 
 **Done when:** tests pass against the examples in the WebSocket spec (RFC 6455), and the client and
 server talk to each other and to `websocat`.
 
 ### M3: First working version, end to end
 
-1. Server: Claude only, one agent per thread, a pool of one slot, the log, the sending task,
-   pairing.
-2. fakeagent, with one recorded Claude session.
-3. Desktop: thread list, plain-text transcript, one-line composer, using `ui/`'s existing widgets.
-4. End-to-end test: the desktop's `core/` sends a prompt to a server running fakeagent and gets
-   every event back.
+- [ ] 1. Server: Claude only, one agent per thread, a pool of one slot, the log, the sending task,
+  pairing.
+- [ ] 2. fakeagent, with one recorded Claude session.
+- [ ] 3. Desktop: thread list, plain-text transcript, one-line composer, using `ui/`'s existing widgets.
+- [ ] 4. End-to-end test: the desktop's `core/` sends a prompt to a server running fakeagent and gets
+  every event back.
 
 **Done when:** a real prompt to real Claude shows its reply in the desktop app, and the end-to-end
 test passes.
 
 ### M4: Full server
 
-1. Codex.
-2. The full pool: settings, setup and teardown scripts, archive and unarchive.
-3. Checkpoints and revert.
-4. Approvals and modes.
-5. Closing idle agents, resume, stopping turns.
-6. `service install`, starting a detached server, devices and revoking.
+- [ ] 1. Codex.
+- [ ] 2. The full pool: settings, setup and teardown scripts, archive and unarchive.
+- [ ] 3. Checkpoints and revert.
+- [ ] 4. Approvals and modes.
+- [ ] 5. Closing idle agents, resume, stopping turns.
+- [ ] 6. `service install`, starting a detached server, devices and revoking.
 
 **Done when:** each item has fakeagent tests that pass, and both real agents work through it.
 
 ### M5: Building blocks
 
-1. Several agents in a thread, catching an agent up, switching model or provider.
-2. Todo lists.
-3. The zultree tools over MCP, with thread tokens and device tokens.
-4. Roles: saving, versions, copying, and the research step for a new role.
+- [ ] 1. Several agents in a thread, catching an agent up, switching model or provider.
+- [ ] 2. Todo lists.
+- [ ] 3. The zultree tools over MCP, with thread tokens and device tokens.
+- [ ] 4. Roles: saving, versions, copying, and the research step for a new role.
 
 **Done when:** each item has fakeagent tests that pass, and a real Claude, told to "have Codex
 review this", starts a Codex thread with the tools and reads its result.
@@ -481,42 +493,42 @@ review this", starts a Codex thread with the tools and reads its result.
 
 One stage each, in this order:
 
-1. Waking the window from another thread.
-2. The list that only draws what is visible, with its height cache and pinned scrolling.
-3. Selectable text.
-4. The multi-line editor.
-5. `md/` and markdown display.
-6. `syntax/` and coloured code.
-7. Images from the clipboard and dropped files.
-8. Desktop notifications.
+- [ ] 1. Waking the window from another thread.
+- [ ] 2. The list that only draws what is visible, with its height cache and pinned scrolling.
+- [ ] 3. Selectable text.
+- [ ] 4. The multi-line editor.
+- [ ] 5. `md/` and markdown display.
+- [ ] 6. `syntax/` and coloured code.
+- [ ] 7. Images from the clipboard and dropped files.
+- [ ] 8. Desktop notifications.
 
 **Done when:** each stage's tests pass and the gallery shows it.
 
 ### M7: Full desktop app
 
-1. The real transcript (section 6.2).
-2. The composer (section 6.3).
-3. Approval cards.
-4. Todo lists (section 6.4).
-5. The diff view (section 6.5).
-6. Several servers at once.
+- [ ] 1. The real transcript (section 6.2).
+- [ ] 2. The composer (section 6.3).
+- [ ] 3. Approval cards.
+- [ ] 4. Todo lists (section 6.4).
+- [ ] 5. The diff view (section 6.5).
+- [ ] 6. Several servers at once.
 
 **Done when:** you use it for daily work on zlang.
 
 ### M8: Encryption (TLS)
 
-1. net.md steps 9 to 11: OpenSSL on Windows, Linux and macOS.
-2. zultree over `wss://`, with the server's certificate pinned by each device when it pairs.
+- [ ] 1. net.md steps 9 to 11: OpenSSL on Windows, Linux and macOS.
+- [ ] 2. zultree over `wss://`, with the server's certificate pinned by each device when it pairs.
 
 **Done when:** a device connects without a tunnel, and a wrong certificate is refused.
 
 ### M9: Android app
 
-1. ctxlang builds for Android (NDK).
-2. std's system layer for Android.
-3. An SDL host for Android, OpenGL ES, touch input, the on-screen keyboard, the app being paused
-   and resumed.
-4. The Android app's own design, on `proto/` and `core/`.
+- [ ] 1. ctxlang builds for Android (NDK).
+- [ ] 2. std's system layer for Android.
+- [ ] 3. An SDL host for Android, OpenGL ES, touch input, the on-screen keyboard, the app being paused
+  and resumed.
+- [ ] 4. The Android app's own design, on `proto/` and `core/`.
 
 **Done when:** the phone pairs with a server, follows a thread, and answers an approval.
 
