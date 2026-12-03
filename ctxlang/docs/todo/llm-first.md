@@ -42,6 +42,14 @@ entries are cited by number, e.g. F#24) and [kotor/docs/tooling-gaps.md](../../.
   lengths from any folded const (F#37). Take them as they come up; each has its entry in
   friction.md.
 
+- **5. Source files a model can read whole.**
+  Keep a source file under about 3,000 lines, split by topic, so an agent reads a topic in one
+  piece, its exact-string edits stay unambiguous, and two changes to different topics don't touch
+  one file. A namespace can span files (spec §10, rule 4), so a split is a pure move: the checker
+  is check.ctx and a check_*.ctx for each of its topics.
+  - *Done when:* no ctxc source file is over about 3,000 lines. Still over: lower.ctx (5,144),
+    emit_c.ctx (4,487), parser.ctx (3,120); drive.ctx (2,982) and eval.ctx (2,675) are close.
+
 ## Not adding
 
 Methods, macros, traits, implicit conversions and default arguments, for brevity's sake. The

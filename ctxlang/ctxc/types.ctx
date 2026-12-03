@@ -1,5 +1,6 @@
 // Semantic types, a port of the data half of ctxi/types.py. The checker's half (printing,
-// layout, fields of a declared type) needs its declarations and lives in check.ctx.
+// layout, fields of a declared type) needs its declarations and lives in the checker:
+// check_modules.ctx (types as text) and check_errors.ctx (fields and layout).
 //
 // Types are interned in a Store: each distinct type has one Id, so two types are equal exactly
 // when their ids are. Ids for the error type, `no value`, `null`, the primitives, `strlit`,

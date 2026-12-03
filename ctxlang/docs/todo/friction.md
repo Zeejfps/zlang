@@ -139,7 +139,7 @@ as the write-ups gave them.
     *Hit by 1:* audio.
 
 37. **An array length or enum value can't use every folded const.** §14 says they can use any
-    folded const, but ctxc's early folder for them (`const_int`, check.ctx) works in untyped i64
+    folded const, but ctxc's early folder for them (`const_int`, check_types.ctx) works in untyped i64
     and knows only literals, consts, unary `-` and the plain binary operators. So `const N: usize =
     @size_of(u32)` or `const N: u8 = 255 +% 2`, both folded, is "an array length must be a
     compile-time integer constant" in `[N]u8`. Folding them with the typed folder, or the spec

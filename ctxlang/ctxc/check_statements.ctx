@@ -1,0 +1,881 @@
+// The checker (check.ctx): scopes and locals, the flow state and definite initialization
+// (§11), and statements.
+
+use std::{arena, list, map, slice, utf8}
+
+namespace check {
+    // ---- scopes and locals (ctxi's scopes, VarInfo and declare)
+
+    fn new_var { mut c: Checker, name: []u8, ty: Id, kind: VarKind, mutable: bool, at: source::Span } -> u32 {
+        let v = @as(u32, c.vars.len)
+        let item = Var{
+            name, ty, kind, mutable, indirect = false, each = false, tracked = false, narrow_of = NONE,
+            depth = c.depth, loop_depth = c.loop_depth, at,
+            derived = new_derived{ &c, xs = slice::empty(u32){} },
+            held = new_held{ &c, xs = slice::empty(Place){} },
+        }
+        try! list::push{ list = &c.vars, item }
+        return v
+    }
+
+    // Local v's type, where v may be a site (fresh_site), which is of none.
+    fn local_ty { c: Checker, v: u32 } -> Id {
+        if v >= c.vars.len { return types::ERROR }
+        return get_var{ c, v }.ty
+    }
+
+    fn get_var { c: Checker, v: u32 } -> Var {
+        return list::items{ list = c.vars }[v]
+    }
+
+    // What narrowed view v is a view of, through any number of narrowings.
+    fn root_var { c: Checker, v: u32 } -> u32 {
+        // A site (fresh_site) is no local of the program's: it is its own.
+        if v >= c.vars.len { return v }
+        let mut x = v
+        while get_var{ c, v = x }.narrow_of != NONE { x = get_var{ c, v = x }.narrow_of }
+        return x
+    }
+
+    fn open { mut c: Checker } {
+        add_mark{ &c, n = c.scope.len }
+        try! list::push{ list = &c.live_marks, item = c.lives.len }
+        c.depth = c.depth + 1
+    }
+
+    // Closes the innermost scope, which ends at the offset `end`.
+    fn close { mut c: Checker, end: u32 } {
+        let m = list::pop{ list = &c.marks }
+        if m != null { c.scope.len = m }
+        let k = list::pop{ list = &c.live_marks }
+        if k != null { end_lives{ &c, from = k, end } }
+        c.depth = c.depth - 1
+    }
+
+    // Ends the lives from index `from` on that are still open at the offset `end`.
+    fn end_lives { mut c: Checker, from: usize, end: u32 } {
+        let xs = list::items{ list = c.lives }
+        let mut i = from
+        while i < xs.len {
+            if xs[i].to == NONE { xs[i].to = end }
+            i = i + 1
+        }
+    }
+
+    fn add_mark { mut c: Checker, n: usize } {
+        try! list::push{ list = &c.marks, item = n }
+    }
+
+    fn add_binding { mut c: Checker, b: Binding } {
+        try! list::push{ list = &c.scope, item = b }
+    }
+
+    // Puts local var in the innermost scope as `name`, over any earlier one there.
+    // Its name is in scope from c.live_from.
+    fn bind_name { mut c: Checker, name: []u8, var: u32 } {
+        add_binding{ &c, b = Binding::local{ name, var } }
+        if name.len > 0 { try! list::push{ list = &c.lives, item = Live{ var, from = c.live_from, to = NONE } } }
+    }
+
+    // Declares local v in the innermost scope. Only a narrowed view of a local from an outer
+    // scope, made by narrowing after an `if`, may already have its name there.
+    fn declare_var { mut c: Checker, v: u32 } {
+        let x = get_var{ c, v }
+        let old = in_scope{ c, name = x.name }
+        if old != NONE and x.name.len > 0 {
+            let o = get_var{ c, v = old }
+            if not (o.kind == VarKind::narrow and get_var{ c, v = root_var{ c, v = old } }.depth < c.depth) {
+                notef{ &c, at = o.at, msg = @fmt("the earlier `{}` is declared here", x.name) }
+                errorf{ &c, at = x.at, msg = @fmt("`{}` is already declared in this scope", x.name) }
+            }
+        }
+        let at = list::at{ list = c.vars, i = v }
+        at.depth = c.depth
+        at.loop_depth = c.loop_depth
+        bind_name{ &c, name = x.name, var = v }
+    }
+
+    fn declare_all { mut c: Checker, vars: []u32 } {
+        let mut i: usize = 0
+        while i < vars.len {
+            declare_var{ &c, v = vars[i] }
+            i = i + 1
+        }
+    }
+
+    // The local the innermost scope has as `name`, or NONE.
+    fn in_scope { c: Checker, name: []u8 } -> u32 {
+        let xs = list::items{ list = c.scope }
+        let marks = list::items{ list = c.marks }
+        let start = if marks.len == 0 { 0 } else { marks[marks.len - 1] }
+        let mut i = xs.len
+        while i > start {
+            i = i - 1
+            match xs[i] {
+                local{ name = n, var } => { if slice::eq_bytes{ a = n, b = name } { return var } }
+                path => {}
+            }
+        }
+        return NONE
+    }
+
+    // The local named `name`, innermost scope first, or NONE (ctxi's lookup_local). A scope
+    // holds only its latest local of a name. With callable, only one that holds a function
+    // counts.
+    fn lookup_local { c: Checker, name: []u8, callable: bool } -> u32 {
+        let xs = list::items{ list = c.scope }
+        let marks = list::items{ list = c.marks }
+        let mut s = marks.len
+        let mut end = xs.len
+        while s > 0 {
+            s = s - 1
+            let start = marks[s]
+            let mut i = end
+            while i > start {
+                i = i - 1
+                let mut found = NONE
+                match xs[i] {
+                    local{ name = n, var } => { if slice::eq_bytes{ a = n, b = name } { found = var } }
+                    path => {}
+                }
+                if found != NONE {
+                    if not callable or is_fn{ c, t = get_var{ c, v = found }.ty } { return found }
+                    break
+                }
+            }
+            end = start
+        }
+        return NONE
+    }
+
+    fn is_fn { c: Checker, t: Id } -> bool {
+        return types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } is func
+    }
+
+    // The local a name in an expression refers to, or NONE. In a call or literal, a local that
+    // doesn't hold a function gives way to an outer one that does, or else to a function or
+    // type of the same name (§10).
+    fn local_named { c: Checker, name: []u8, call: bool } -> u32 {
+        let v = lookup_local{ c, name, callable = false }
+        if v == NONE or not call or is_fn{ c, t = get_var{ c, v }.ty } { return v }
+        let alt = lookup_local{ c, name, callable = true }
+        if alt != NONE { return alt }
+        if lookup_value{ c, ns = c.sc.ns, name, from = c.sc.from, file = c.sc.file } != null or lookup_path{ c, ns = c.sc.ns, name, from = c.sc.from, file = c.sc.file } != null { return NONE }
+        return v
+    }
+
+    fn put_local { mut c: Checker, key: u64, v: u32 } {
+        try! nodes::put{ m = &c.local_of, key, value = v }
+    }
+
+    // No node's key: a file's index is never this high.
+    const NO_KEY: u64 = 0xFFFFFFFFFFFFFFFF
+
+    fn stmt_key { s: syntax::Stmt } -> u64 {
+        return key{ file = s.span.file, id = s.id }
+    }
+
+    fn name_key { n: syntax::Name } -> u64 {
+        return key{ file = n.span.file, id = n.id }
+    }
+
+    // Whether t has a zero value (§11, Initialization): what its bytes all zero are, a value of
+    // its. An enum's is its variant 0, and a union's its first variant, with a zero payload.
+    // depth stops a struct that holds itself.
+    fn has_zero { mut c: Checker, t: Id, depth: u32 } -> bool {
+        if depth > 64 { return false }
+        let x = types::prune{ s = c.ty, t }
+        match types::get{ s = c.ty, id = x } {
+            error | prim | opt | slice => { return true }
+            array{ elem } => { return has_zero{ &c, t = elem, depth = depth + 1 } }
+            distinct{ base } => { return has_zero{ &c, t = base, depth = depth + 1 } }
+            record{ decl } => {
+                // A handle's zero is no task, whose result isn't there to read (§15, Tasks).
+                if get_decl{ c, d = decl }.task_handle { return true }
+                let fs = struct_fields{ &c, t = x }
+                let mut i: usize = 0
+                while i < fs.len {
+                    if not has_zero{ &c, t = fs[i].ty, depth = depth + 1 } { return false }
+                    i = i + 1
+                }
+                return true
+            }
+            enumeration{ decl } => {
+                let vs = get_decl{ c, d = decl }.values
+                let mut i: usize = 0
+                while i < vs.len {
+                    if vs[i] == 0 { return true }
+                    i = i + 1
+                }
+                return false
+            }
+            sum => {
+                let vs = variants_of{ &c, t = x }
+                if vs.len == 0 { return false }
+                let fs = vs[0].fields ifnull { return true }
+                let mut i: usize = 0
+                while i < fs.len {
+                    if not has_zero{ &c, t = fs[i].ty, depth = depth + 1 } { return false }
+                    i = i + 1
+                }
+                return true
+            }
+            else => { return false }
+        }
+    }
+
+    // ---- the flow state and definite initialization (§11, Initialization)
+
+    fn save { c: Checker } -> State {
+        return State{ defs = c.defs, maybe = c.maybe, dead = c.dead }
+    }
+
+    fn restore { mut c: Checker, s: State } {
+        c.defs = s.defs
+        c.maybe = s.maybe
+        c.dead = s.dead
+    }
+
+    // Where paths join: a local is assigned if it is on every path that goes on, and maybe
+    // assigned if it is on any. If none goes on, neither does the join.
+    fn merge { c: Checker, xs: []State } -> State {
+        let mut maybe: []u32 = slice::empty(u32){}
+        let mut defs: []u32 = slice::empty(u32){}
+        let mut live = false
+        let mut i: usize = 0
+        while i < xs.len {
+            maybe = set_union{ c, a = maybe, b = xs[i].maybe }
+            if not xs[i].dead {
+                defs = if live { set_meet{ c, a = defs, b = xs[i].defs } } else { xs[i].defs }
+                live = true
+            }
+            i = i + 1
+        }
+        if not live {
+            i = 0
+            while i < xs.len {
+                defs = set_union{ c, a = defs, b = xs[i].defs }
+                i = i + 1
+            }
+        }
+        return State{ defs, maybe, dead = not live }
+    }
+
+    fn set_add { c: Checker, xs: []u32, n: u32 } -> []u32 {
+        if has_id{ xs, n } { return xs }
+        let mut out = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+        let mut i: usize = 0
+        while i < xs.len {
+            push{ xs = &out, n = xs[i] }
+            i = i + 1
+        }
+        push{ xs = &out, n }
+        return list::items{ list = out }
+    }
+
+    // a, then the members of b it doesn't have, in their order: a itself if that is all, and
+    // otherwise one new slice.
+    fn set_union { c: Checker, a: []u32, b: []u32 } -> []u32 {
+        let mut i: usize = 0
+        while i < b.len and has_id{ xs = a, n = b[i] } { i = i + 1 }
+        if i == b.len { return a }
+        let mut out = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+        for x in a { push{ xs = &out, n = x } }
+        while i < b.len {
+            if not has_id{ xs = list::items{ list = out }, n = b[i] } { push{ xs = &out, n = b[i] } }
+            i = i + 1
+        }
+        return list::items{ list = out }
+    }
+
+    fn set_meet { c: Checker, a: []u32, b: []u32 } -> []u32 {
+        let mut out = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+        let mut i: usize = 0
+        while i < a.len {
+            if has_id{ xs = b, n = a[i] } { push{ xs = &out, n = a[i] } }
+            i = i + 1
+        }
+        return list::items{ list = out }
+    }
+
+    // Reports a flow error, unless the body already has another error: what flow checks find
+    // after a type error is mostly noise.
+    fn flow_error { mut c: Checker, at: source::Span, msg: utf8::String } {
+        if c.quiet {
+            diag::unstage{ diags = c.diags }
+            return
+        }
+        if c.recording {
+            let notes = copied(diag::Note){ c, xs = list::items{ list = c.diags.staged } }
+            let fixes = copied(diag::Fix){ c, xs = list::items{ list = c.diags.fixes } }
+            late{ &c, x = Late::flow{ at, msg, notes, fixes } }
+        }
+        if c.diags.errors != c.body_errors + c.flow_errors {
+            diag::unstage{ diags = c.diags }
+            return
+        }
+        error{ &c, at, msg }
+        c.flow_errors = c.diags.errors - c.body_errors
+    }
+
+    // A read of local v, which must be assigned by then if it is tracked.
+    fn check_read { mut c: Checker, v: u32, at: source::Span } {
+        let r = root_var{ c, v }
+        let x = get_var{ c, v = r }
+        if x.tracked and not has_id{ xs = c.defs, n = r } and not c.dead {
+            flow_errorf{ &c, at, msg = @fmt("`{}` may be read before it is assigned", x.name) }
+        }
+    }
+
+    // A tracked local that `since` doesn't have as maybe assigned but `now` does, and that may
+    // be assigned only once: declared with `let`, outside loops deeper than max_loop. NONE if
+    // there is none.
+    fn assigned_since { c: Checker, vars: []u32, since: []u32, max_loop: u32 } -> u32 {
+        let now = vars_in_order{ c, xs = vars }
+        let mut i: usize = 0
+        while i < now.len {
+            let x = get_var{ c, v = now[i] }
+            if not has_id{ xs = since, n = now[i] } and x.tracked and not x.mutable and x.loop_depth <= max_loop { return now[i] }
+            i = i + 1
+        }
+        return NONE
+    }
+
+    // ---- statements (ctxi's s_* methods)
+
+    fn block { mut c: Checker, b: syntax::Block } {
+        open{ &c }
+        stmts{ &c, xs = b.stmts }
+        close{ &c, end = b.span.end }
+    }
+
+    // A statement's views are its block's, also in a branch's value (value_depth).
+    fn stmts { mut c: Checker, xs: []syntax::Stmt } {
+        let outer = c.value_depth
+        c.value_depth = NONE
+        let mut i: usize = 0
+        while i < xs.len {
+            stmt{ &c, s = xs[i] }
+            i = i + 1
+        }
+        c.value_depth = outer
+    }
+
+    fn stmt { mut c: Checker, s: syntax::Stmt } {
+        match s.k {
+            error => {}
+            local{ mutable, name, ty, init } => { let_stmt{ &c, s, mutable, name, ty, init } }
+            let_else{ variant, binders, init, els_variant, els_binders, els } => {
+                let_else{ &c, s, variant, binders, init, els_variant, els_binders, els }
+            }
+            assign{ place, value } => { assign{ &c, place, value, at = s.span } }
+            eval{ e } => { eval_stmt{ &c, e } }
+            discard{ e } => { discard{ &c, e } }
+            cond{ x } => { _ = check_if{ &c, x, at = s.span, exp = types::NO_TYPE, value = false, may_leave = false, drop = false } }
+            loop{ label, c = cond, body } => { while_stmt{ &c, label, cond, body, at = s.span, k = stmt_key{ s } } }
+            each{ label, item, by_ref, index, iter, hi, body } => { for_stmt{ &c, s, label, item, by_ref, index, iter, hi, body } }
+            choose{ x } => { _ = check_match{ &c, x, at = s.span, exp = types::NO_TYPE, value = false, may_leave = false, drop = false } }
+            ret{ value } => { return_stmt{ &c, value, at = s.span } }
+            brk{ label } => { jump{ &c, word = utf8::from_literal{ "break" }, label, at = s.span, k = stmt_key{ s } } }
+            cont{ label } => { jump{ &c, word = utf8::from_literal{ "continue" }, label, at = s.span, k = stmt_key{ s } } }
+            deferred{ body } => {
+                // Checked where it is, but it runs later, so the path goes on as before it. A
+                // jump in it sees only the loops inside it.
+                let s0 = save{ c }
+                let base = c.loop_base
+                c.loop_base = c.loops.len
+                c.defers = c.defers + 1
+                block{ &c, b = body }
+                c.defers = c.defers - 1
+                c.loop_base = base
+                let v = assigned_since{ c, vars = c.maybe, since = s0.maybe, max_loop = 4294967295 }
+                if v != NONE {
+                    flow_errorf{ &c, at = s.span, msg = @fmt("cannot assign `{}` in a defer: declare it with `let mut`", get_var{ c, v }.name) }
+                }
+                restore{ &c, s = s0 }
+            }
+            scope{ body } => { block{ &c, b = body } }
+        }
+    }
+
+    // `_ = e` (§11, rule 6) drops e's value. An `ifnull` or `iferr` whose fallback gives no value
+    // has none then, as one on a bare `!` has none, and is a statement.
+    fn discard { mut c: Checker, e: syntax::Expr } {
+        let fallback = e.k is matchx{ x } and (x.is_ifnull or x.is_iferr)
+        let outer = c.dropping
+        if fallback { c.dropping = expr_key{ e } }
+        let t = typed{ &c, e }
+        c.dropping = outer
+        if t == types::VOID and not fallback { error{ &c, at = expr_at{ e }, msg = utf8::from_literal{ "nothing to discard: this returns no value" } } }
+    }
+
+    fn let_stmt { mut c: Checker, s: syntax::Stmt, mutable: bool, name: syntax::Name, ty: ?syntax::TypeExpr, init: ?syntax::Expr } {
+        let mut t = types::ERROR
+        // A loan holder's literal may be the initializer itself, nothing inside it (handle_lit).
+        let outer_init = c.let_init
+        let outer_handle = c.handle_init
+        let outer_misplaced = c.misplaced
+        c.let_init = null
+        if let e = init { c.let_init = expr_key{ e } }
+        c.handle_init = false
+        c.misplaced = false
+        if ty != null {
+            t = sized_type{ &c, te = ty, init, sc = c.sc, allow_bound = true }
+            if init != null { expect{ &c, e = init, t } }
+        } else if init != null {
+            t = value_type{ &c, e = init }
+        }
+        let literal = c.handle_init
+        let misplaced = c.misplaced
+        c.let_init = outer_init
+        c.handle_init = outer_handle
+        c.misplaced = outer_misplaced
+        if literal and not mutable {
+            errorf{ &c, at = s.span, msg = @fmt("`{}` is a handle, declared with `let mut`: its tasks write into it", name.text) }
+        }
+        // A holder's literal elsewhere in the initializer was reported where it is.
+        if not misplaced { handle_local{ &c, t, value = init != null and not literal, at = s.span } }
+        let v = new_var{ &c, name = name.text, ty = t, kind = VarKind::local, mutable, at = s.span }
+        if holds_handle{ c, t } { mark_tasky{ &c } }
+        let mut held: []Place = slice::empty(Place){}
+        if init == null {
+            if not (mutable and has_zero{ &c, t, depth = 0 }) { list::at{ list = c.vars, i = v }.tracked = true }
+        } else {
+            let ds = derives{ &c, e = init }
+            held = held_of{ c, e = init }
+            let d = new_derived{ &c, xs = ds }
+            late{ &c, x = Late::derive{ d, e = init } }
+            late{ &c, x = Late::copy{ v, e = init } }
+            if apart_struct{ c, t } { late{ &c, x = Late::parts{ v, e = init } } }
+            let h = new_held{ &c, xs = held }
+            let at = list::at{ list = c.vars, i = v }
+            at.derived = d
+            at.held = h
+        }
+        c.live_from = s.span.end
+        declare_var{ &c, v }
+        put_local{ &c, key = stmt_key{ s }, v }
+        if held.len > 0 { check_bound_scope{ &c, v, places = held, at = s.span } }
+    }
+
+    fn assign { mut c: Checker, place: syntax::Expr, value: syntax::Expr, at: source::Span } {
+        let mut v = NONE
+        if place.k is path{ segs } {
+            let s0 = segs[0]
+            if segs.len == 1 and s0.targs == null and s0.name.text.len > 0 {
+                v = lookup_local{ c, name = s0.name.text, callable = false }
+                if v != NONE { record_ref{ &c, n = s0.name, r = Ref::local{ var = v } } }
+            }
+        }
+        if v != NONE {
+            let x = get_var{ c, v }
+            put_ref{ &c, e = place, r = PathRef::local{ var = v } }
+            set_type{ &c, e = place, t = x.ty }
+            if not x.mutable and not x.tracked {
+                let why: utf8::String = if x.each and x.indirect {
+                    utf8::from_literal{ "an element of a read-only array or slice; `for &x` changes the elements of a `let mut` array or a `[]mut T`" }
+                } else if x.each {
+                    utf8::from_literal{ "set by its `for` each time round; change a copy of it, a `let mut`" }
+                } else if x.indirect {
+                    utf8::from_literal{ "bound through a read-only pointer" }
+                } else {
+                    utf8::from_literal{ "read-only" }
+                }
+                errorf{ &c, at = expr_at{ e = place }, msg = @fmt("cannot assign to `{}`: it is {}", x.name, why.bytes) }
+            }
+            let outer_misplaced = c.misplaced
+            c.misplaced = false
+            expect{ &c, e = value, t = x.ty }
+            let misplaced = c.misplaced
+            c.misplaced = outer_misplaced
+            check_cap_assign{ &c, t = x.ty, once = x.tracked and not x.mutable, at = expr_at{ e = place } }
+            if not misplaced { handle_local{ &c, t = x.ty, value = true, at = expr_at{ e = place } } }
+            if x.tracked {
+                if not x.mutable and has_id{ xs = c.maybe, n = v } and not c.dead {
+                    flow_errorf{ &c, at, msg = @fmt("`{}` may be assigned more than once", x.name) }
+                }
+                c.defs = set_add{ c, xs = c.defs, n = v }
+                c.maybe = set_add{ c, xs = c.maybe, n = v }
+            }
+            check_store{ &c, root = v, through = false, rhs = value, at, part = NONE }
+            if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = x.ty } } is func{ bound } {
+                if bound {
+                    let held = held_of{ c, e = value }
+                    add_held{ &c, v, xs = held }
+                    check_bound_scope{ &c, v, places = held, at }
+                }
+            }
+            return
+        }
+        let lt = expr{ &c, e = place, exp = types::NO_TYPE }
+        check_mutable{ &c, e = place }
+        let outer_misplaced = c.misplaced
+        c.misplaced = false
+        expect{ &c, e = value, t = lt }
+        let misplaced = c.misplaced
+        c.misplaced = outer_misplaced
+        check_cap_assign{ &c, t = lt, once = false, at = expr_at{ e = place } }
+        if not misplaced { handle_local{ &c, t = lt, value = true, at = expr_at{ e = place } } }
+        let p = place_path{ c, e = place }
+        // Into a part of a local, `v.a.b`: that part holds it (§14, Escape check, rule 2).
+        let mut part = NONE
+        if let pp = p {
+            let ch = field_chain{ &c, e = place }
+            if ch.v == root_var{ c, v = pp.root } { part = ch.p }
+        }
+        check_store{ &c, root = if p == null { NONE } else { p.root }, through = p == null, rhs = value, at, part }
+    }
+
+    // A statement of an expression alone: a call or a builtin that returns nothing.
+    fn eval_stmt { mut c: Checker, e: syntax::Expr } {
+        let mut name = str{ s = "this call" }
+        let mut t = types::ERROR
+        match e.k {
+            error => { return }
+            paren_call => {
+                _ = typed{ &c, e }     // a call with parentheses: its error says what to write
+                return
+            }
+            braced{ callee } => {
+                t = typed{ &c, e }
+                let lit = map::get{ m = c.literal, key = expr_key{ e } }
+                if lit != null and lit {
+                    error{ &c, at = expr_at{ e }, msg = utf8::from_literal{ "an expression statement must be a call" } }
+                    return
+                }
+                if callee.k is path{ segs } { name = path_text{ c, segs } }
+            }
+            builtin{ name = n, args } => {
+                c.stmt = expr_key{ e }
+                t = typed{ &c, e }
+                c.stmt = null
+                if slice::eq_bytes{ a = n.text, b = "panic" } { c.dead = true }
+                // `@expect(&t, c)` alone is a check that goes on: whether it held may be dropped.
+                if slice::eq_bytes{ a = n.text, b = "expect" } { return }
+                // `@require(&t, c)`: the test ends there unless c holds, so what c narrows when
+                // true holds to the end of the block, as after `if not c { return }` (§8).
+                if slice::eq_bytes{ a = n.text, b = "require" } and t == types::VOID and args.len == 2 and not c.dead {
+                    c.live_from = e.span.end
+                    assume{ &c, facts = facts{ c, e = args[1] }.yes, after_if = true }
+                    return
+                }
+                let mut b = message{ c }
+                try! utf8::push_fmt{ &b, text = @fmt("@{}", n.text) }
+                name = utf8::view{ b }
+            }
+            trye{ e = x, panics } => {
+                // `try f{ ... }`: a call whose error is passed up, or with `try!` panics.
+                t = typed{ &c, e }
+                let word: utf8::String = if panics { utf8::from_literal{ "try!" } } else { utf8::from_literal{ "try" } }
+                let mut call = false
+                match x.k {
+                    braced{ callee } => {
+                        let lit = map::get{ m = c.literal, key = expr_key{ e = x.* } }
+                        call = lit == null or not lit
+                        let mut b = message{ c }
+                        match callee.k {
+                            path{ segs } => { try! utf8::push_fmt{ &b, text = @fmt("{} {}", word.bytes, path_text{ c, segs }.bytes) } }
+                            else => { try! utf8::push{ &b, s = word } }
+                        }
+                        name = utf8::view{ b }
+                    }
+                    builtin{ name = n } => {
+                        call = slice::eq_bytes{ a = n.text, b = "fmt" }
+                        let mut b = message{ c }
+                        try! utf8::push_fmt{ &b, text = @fmt("{} @fmt", word.bytes) }
+                        name = utf8::view{ b }
+                    }
+                    else => {}
+                }
+                if not call {
+                    error{ &c, at = expr_at{ e }, msg = utf8::from_literal{ "an expression statement must be a call: `try` one, as in `try f{ ... }`" } }
+                    return
+                }
+            }
+            matchx{ x } => {
+                if not x.is_iferr {
+                    error{ &c, at = expr_at{ e }, msg = utf8::from_literal{ "an expression statement must be a call" } }
+                    _ = expr{ &c, e, exp = types::NO_TYPE }
+                    return
+                }
+                // Checked as a discard's, so that a fallback with no value isn't the error.
+                let outer = c.dropping
+                c.dropping = expr_key{ e }
+                let it = typed{ &c, e }
+                c.dropping = outer
+                let st = type_of_expr{ c, e = x.scrut.* }
+                if it != types::ERROR and types::get{ s = c.ty, id = types::prune{ s = c.ty, t = st } } is res{ ok } and types::prune{ s = c.ty, t = ok } != types::VOID {
+                    fix_at{ &c, at = point{ span = e.span, at = e.span.start }, text = "_ = ", msg = utf8::from_literal{ "discard the value" } }
+                    errorf{ &c, at = expr_at{ e }, msg = @fmt("the value of this `iferr` ({}) is unused: use it, or discard it with `_ = ...`", tstr{ c, t = ok }.bytes) }
+                }
+                return
+            }
+            else => {
+                if e.k is path{ segs } and segs[segs.len - 1].targs != null {
+                    // `bump(n)`, a call with parentheses of names to a function without
+                    // generic parameters: its own error says what to write.
+                    let d = callee_decl{ c, segs }
+                    if d != NONE {
+                        let x = get_decl{ c, d }
+                        if (x.kind == Kind::func or x.kind == Kind::external) and x.tparams.len == 0 {
+                            _ = expr{ &c, e, exp = types::NO_TYPE }
+                            return
+                        }
+                    }
+                }
+                error{ &c, at = expr_at{ e }, msg = utf8::from_literal{ "an expression statement must be a call" } }
+                _ = expr{ &c, e, exp = types::NO_TYPE }
+                return
+            }
+        }
+        if t != types::VOID and t != types::ERROR {
+            fix_at{ &c, at = point{ span = e.span, at = e.span.start }, text = "_ = ", msg = utf8::from_literal{ "discard the result" } }
+            errorf{ &c, at = expr_at{ e }, msg = @fmt("the result of `{}` ({}) is unused: use it, or discard it with `_ = ...`", name.bytes, tstr{ c, t }.bytes) }
+        }
+    }
+
+    fn return_stmt { mut c: Checker, value: ?syntax::Expr, at: source::Span } {
+        if c.defers > 0 { error{ &c, at, msg = utf8::from_literal{ "cannot `return` from a defer" } } }
+        if value == null {
+            if c.ret != types::VOID and c.ret != types::ERROR and not void_result{ c, t = c.ret } { error{ &c, at, msg = utf8::from_literal{ "`return` needs a value here" } } }
+        } else if c.ret == types::VOID {
+            // `return f{}` of a call that returns nothing: the call, then `return`.
+            if typed{ &c, e = value } != types::VOID { error{ &c, at, msg = utf8::from_literal{ "this function has no return type" } } }
+        } else {
+            let t = expr{ &c, e = value, exp = c.ret }
+            // In a function returning a bare `!`, `return e` of an e without a value, such as
+            // `try f{}` of a bare `!`, is e, then `return`.
+            if t == types::VOID and void_result{ c, t = c.ret } {
+                c.dead = true
+                return
+            }
+            coerce_node{ &c, e = value, at = t, t = c.ret }
+            late{ &c, x = Late::give{ value, at } }
+            give_escape{ &c, value, at }
+        }
+        c.dead = true
+    }
+
+    // `return value` can't hand the caller the address of a local.
+    fn give_escape { mut c: Checker, value: syntax::Expr, at: source::Span } {
+        let found = derives{ &c, e = value }
+        if found.len > 0 {
+            let ds = vars_in_order{ c, xs = found }
+            if comes_from_task{ &c, e = value, v = ds[0] } {
+                if let m = describe_task_escape{ &c, v = ds[0], part = 0, what = "the returned value", fix = "use it here, or give the task data that outlives this function" } {
+                    escape_error{ &c, t = value_ty{ c, k = expr_key{ e = value } }, at, msg = m }
+                    return
+                }
+            }
+            note_local{ &c, v = ds[0] }
+            escape_errorf{ &c, t = value_ty{ c, k = expr_key{ e = value } }, at, msg = @fmt("returned value holds the address of {}", describe_local{ c, v = ds[0] }.bytes) }
+        }
+    }
+
+    // `break` or `continue`, with the loop it leaves.
+    fn jump { mut c: Checker, word: utf8::String, label: ?syntax::Name, at: source::Span, k: u64 } {
+        let in_defer: utf8::String = if c.defers > 0 { utf8::from_literal{ " in this defer" } } else { utf8::from_literal{ "" } }
+        if c.loops.len == c.loop_base {
+            errorf{ &c, at, msg = @fmt("`{}` outside a loop{}", word.bytes, in_defer.bytes) }
+            c.dead = true
+            return
+        }
+        let mut target = c.loops.len - 1
+        if label != null {
+            let loops = list::items{ list = c.loops }
+            let mut found = false
+            let mut i = loops.len
+            while i > c.loop_base {
+                i = i - 1
+                if slice::eq_bytes{ a = loops[i].label, b = label.text } {
+                    target = i
+                    found = true
+                    if i < loops.len - 1 { name_jump{ &c, loop_key = loops[i].key, jump_key = k } }
+                    break
+                }
+            }
+            if not found {
+                errorf{ &c, at, msg = @fmt("no enclosing loop is labeled `{}`{}", label.text, in_defer.bytes) }
+                c.dead = true
+                return
+            }
+        }
+        let l = list::at{ list = c.loops, i = target }
+        let jumps = if slice::eq_bytes{ a = word.bytes, b = "break" } { &l.breaks } else { &l.conts }
+        try! list::push{ list = jumps, item = save{ c } }
+        c.dead = true
+    }
+
+    // A jump from an inner loop to an outer one: the outer one gets an id if it has none.
+    fn name_jump { mut c: Checker, loop_key: u64, jump_key: u64 } {
+        let known = map::get{ m = c.loop_ids, key = loop_key }
+        let mut id: u32 = 0
+        if known == null {
+            c.label_ids = c.label_ids + 1
+            id = c.label_ids
+            try! map::put{ m = &c.loop_ids, key = loop_key, value = id }
+        } else {
+            id = known
+        }
+        try! map::put{ m = &c.jump_ids, key = jump_key, value = id }
+    }
+
+    fn while_stmt { mut c: Checker, label: ?syntax::Name, cond: syntax::Expr, body: syntax::Block, at: source::Span, k: u64 } {
+        let name = loop_label{ &c, label }
+        expect{ &c, e = cond, t = types::BOOL }
+        let f = facts{ c, e = cond }
+        let mut forever = false
+        if cond.k is boolean{ value } { forever = value }
+        loop_body{ &c, name, facts = f.yes, vars = no_vars{}, forever, body, at, k }
+    }
+
+    // A loop's label, or "" without one. An enclosing loop can't have it already.
+    fn loop_label { mut c: Checker, label: ?syntax::Name } -> []u8 {
+        let mut name = ""
+        if label != null {
+            name = label.text
+            let loops = list::items{ list = c.loops }
+            let mut i = c.loop_base
+            while i < loops.len {
+                if name.len > 0 and slice::eq_bytes{ a = loops[i].label, b = name } {
+                    errorf{ &c, at = label.span, msg = @fmt("loop label `{}` is already used by an enclosing loop", name) }
+                    break
+                }
+                i = i + 1
+            }
+        }
+        return name
+    }
+
+    // `for` (§11, For). A range's bounds, or what is gone over, are evaluated once, before the
+    // loop, and the names are the body's: set anew each time round, so not assignable.
+    fn for_stmt { mut c: Checker, s: syntax::Stmt, label: ?syntax::Name, item: syntax::Name, by_ref: bool, index: ?syntax::Name, iter: syntax::Expr, hi: ?syntax::Expr, body: syntax::Block } {
+        let name = loop_label{ &c, label }
+        let mut vars = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+        if let end = hi {
+            // `lo..hi`: integers of one type, after widening as a comparison's operands.
+            let lt = expr{ &c, e = iter, exp = types::NO_TYPE }
+            let rt = expr{ &c, e = end, exp = lt }
+            let mut t = operand_type{ &c, lt, rt, a = iter, b = end }
+            if t == types::NO_TYPE {
+                errorf{ &c, at = expr_at{ e = iter }, msg = @fmt("a `for`'s range needs bounds of one integer type, got {} and {}: convert one with @as", tstr{ c, t = lt }.bytes, tstr{ c, t = rt }.bytes) }
+                t = types::ERROR
+            } else if not is_int{ c, t = op_type{ c, t } } {
+                let float: utf8::String = if is_num{ c, t = op_type{ c, t } } { utf8::from_literal{ ": count with an integer, and convert it with @as in the body" } } else { utf8::from_literal{ "" } }
+                errorf{ &c, at = expr_at{ e = iter }, msg = @fmt("a `for`'s range counts integers, got {}{}", tstr{ c, t }.bytes, float.bytes) }
+                t = types::ERROR
+            }
+            push{ xs = &vars, n = each_var{ &c, name = item, t, by_ref = false, mutable = false, origins = no_vars{} } }
+        } else {
+            let mut st = types::ERROR
+            if iter.k is array | repeat {
+                // A literal is a view of its array where a slice is expected (§11, Literals).
+                let any = types::fresh{ s = &c.ty, kind = types::VarKind::any }
+                let want = types::slice{ s = &c.ty, elem = any, mutable = false }
+                let got = expr{ &c, e = iter, exp = want }
+                st = types::prune{ s = c.ty, t = got }
+            } else {
+                c.each_iter = expr_key{ e = iter }
+                st = typed{ &c, e = iter }
+                c.each_iter = NO_KEY
+            }
+            let mut elem = types::ERROR
+            let mut mutable = false
+            if types::get{ s = c.ty, id = st } is slice{ elem = x, mutable = m } {
+                elem = x
+                mutable = m
+            }
+            if holds_handle{ c, t = elem } {
+                error{ &c, at = item.span, msg = utf8::from_literal{ "a `for` can't go over tasks' handles, which are never copied or renamed: count the indexes, `for i in 0..tasks.len`, and write `tasks[i]`" } }
+                elem = types::ERROR
+            }
+            // `&x` points into what is gone over, as `&s[i]` does; an element's copy holds what
+            // the elements hold, the locals what is gone over points to hold (contents), not
+            // their addresses.
+            let mut origins = derives{ &c, e = iter }
+            if not by_ref { origins = contents{ c, xs = origins } }
+            let v = each_var{ &c, name = item, t = elem, by_ref, mutable = by_ref and mutable, origins }
+            late{ &c, x = Late::each{ d = get_var{ c, v }.derived, iter, by_ref } }
+            push{ xs = &vars, n = v }
+            if let ix = index { push{ xs = &vars, n = each_var{ &c, name = ix, t = types::USIZE, by_ref = false, mutable = false, origins = no_vars{} } } }
+        }
+        loop_body{ &c, name, facts = slice::empty(Fact){}, vars = list::items{ list = vars }, forever = false, body, at = s.span, k = stmt_key{ s } }
+    }
+
+    // A local that a `for` sets each time round: an element's copy, its index or a range's
+    // number, or, by_ref, the element's place.
+    fn each_var { mut c: Checker, name: syntax::Name, t: Id, by_ref: bool, mutable: bool, origins: []u32 } -> u32 {
+        // `_` declares nothing: the local has no name.
+        let text = if slice::eq_bytes{ a = name.text, b = "_" } { name.text[..0] } else { name.text }
+        let v = new_var{ &c, name = text, ty = t, kind = VarKind::bind, mutable, at = name.span }
+        let d = new_derived{ &c, xs = origins }
+        let at = list::at{ list = c.vars, i = v }
+        at.indirect = by_ref
+        at.each = true
+        at.derived = d
+        put_local{ &c, key = name_key{ n = name }, v }
+        return v
+    }
+
+    // A loop's body, which may run any number of times: with `facts` assumed in it, and `vars`
+    // declared in it. `forever` is a loop that leaves only through a `break`.
+    fn loop_body { mut c: Checker, name: []u8, facts: []Fact, vars: []u32, forever: bool, body: syntax::Block, at: source::Span, k: u64 } {
+        let s0 = save{ c }
+        let lp = Loop{
+            label = name,
+            key = k,
+            breaks = list::new(State){ realloc = arena::alloc, heap = c.heap },
+            conts = list::new(State){ realloc = arena::alloc, heap = c.heap },
+        }
+        try! list::push{ list = &c.loops, item = lp }
+        c.loop_depth = c.loop_depth + 1
+        open{ &c }
+        c.live_from = body.span.start
+        let mut n: usize = 0
+        while n < vars.len {
+            declare_var{ &c, v = vars[n] }
+            n = n + 1
+        }
+        assume{ &c, facts, after_if = false }
+        stmts{ &c, xs = body.stmts }
+        close{ &c, end = body.span.end }
+        c.loop_depth = c.loop_depth - 1
+        let popped = list::pop{ list = &c.loops }
+        let l = if popped == null { lp } else { popped }
+        let breaks = list::items{ list = l.breaks }
+        let conts = list::items{ list = l.conts }
+        // A `let x: T` from outside the loop must not be assigned on a path that can repeat it:
+        // the end of the body, or a `continue`.
+        let mut i: usize = 0
+        while i <= conts.len {
+            let back = if i == 0 { save{ c } } else { conts[i - 1] }
+            if not back.dead {
+                let v = assigned_since{ c, vars = back.maybe, since = s0.maybe, max_loop = c.loop_depth }
+                if v != NONE {
+                    flow_errorf{ &c, at, msg = @fmt("`{}` may be assigned more than once: it is assigned in a loop that can repeat; declare it with `let mut`", get_var{ c, v }.name) }
+                    break
+                }
+            }
+            i = i + 1
+        }
+        let mut maybe = set_union{ c, a = s0.maybe, b = c.maybe }
+        i = 0
+        while i < breaks.len {
+            maybe = set_union{ c, a = maybe, b = breaks[i].maybe }
+            i = i + 1
+        }
+        i = 0
+        while i < conts.len {
+            maybe = set_union{ c, a = maybe, b = conts[i].maybe }
+            i = i + 1
+        }
+        if forever {
+            // `while true` leaves only through a break; without one it ends the path.
+            let none = slice::empty(u32){}
+            let after = if breaks.len > 0 { merge{ c, xs = breaks } } else { State{ defs = s0.defs, maybe = none, dead = true } }
+            restore{ &c, s = State{ defs = after.defs, maybe, dead = s0.dead or after.dead } }
+        } else {
+            restore{ &c, s = State{ defs = s0.defs, maybe, dead = s0.dead } }
+        }
+    }
+}

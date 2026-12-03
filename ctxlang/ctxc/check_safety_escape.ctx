@@ -1,0 +1,1750 @@
+// The checker's safety checks (check.ctx): escape analysis (§14), bound-function scope (§6)
+// and exclusivity (§3.1); a local's parts apart, and reading through a pointer (§14, Escape
+// check, rule 2).
+
+use std::{alloc, arena, list, map, slice, utf8}
+
+namespace check {
+    // ---- safety: escape analysis (§14), bound-function scope (§6) and exclusivity (§3.1)
+
+    fn new_derived { mut c: Checker, xs: []u32 } -> u32 {
+        let i = @as(u32, c.derived.len)
+        try! list::push{ list = &c.derived, item = xs }
+        try! list::push{ list = &c.plain, item = xs }
+        try! list::push{ list = &c.deep, item = no_vars{} }
+        try! list::push{ list = &c.deep_plain, item = no_vars{} }
+        return i
+    }
+
+    // What the pointees of local v hold the addresses of (Checker.deep); with tasks_off, by any
+    // other way than what a task returns.
+    fn deep_of { c: Checker, v: u32 } -> []u32 {
+        if c.tasks_off { return list::items{ list = c.deep_plain }[get_var{ c, v }.derived] }
+        return list::items{ list = c.deep }[get_var{ c, v }.derived]
+    }
+
+    // Local v's pointees hold the addresses of xs too: what is read through any part of it.
+    fn add_local_deep { mut c: Checker, v: u32, xs: []u32, plain: []u32 } {
+        for r in copies_of{ c, v } {
+            add_deep{ &c, i = get_var{ c, v = r }.derived, xs, plain }
+            if let rest = map::get{ m = c.crest, key = r } { add_deep{ &c, i = rest, xs, plain } }
+        }
+    }
+
+    // Local v, and the locals that share its pointees, given a copy of its value or it of
+    // theirs, at any remove (copy_links): a store where one points is where the others do.
+    fn copies_of { c: Checker, v: u32 } -> []u32 {
+        let r = root_var{ c, v }
+        let mut out = one_id{ c, n = r }
+        if map::len{ m = c.copy_links } == 0 { return out }
+        let mut at: usize = 0
+        while at < out.len {
+            for w in map::get{ m = c.copy_links, key = out[at] } ifnull { no_vars{} } { out = set_add{ c, xs = out, n = w } }
+            at = at + 1
+        }
+        return out
+    }
+
+    // Local v is given e's value: it shares the pointees of the locals whose values e's holds as
+    // they are (copied_from).
+    fn link_copies { mut c: Checker, v: u32, e: syntax::Expr } {
+        let r = root_var{ c, v }
+        // Only pointees that can hold a pointer are a store's.
+        if not local_reaches{ &c, v = r } { return }
+        for l in copied_from{ &c, e } {
+            if l == r or not local_reaches{ &c, v = l } { continue }
+            try! map::put{ m = &c.copy_links, key = r, value = set_add{ c, xs = map::get{ m = c.copy_links, key = r } ifnull { no_vars{} }, n = l } }
+            try! map::put{ m = &c.copy_links, key = l, value = set_add{ c, xs = map::get{ m = c.copy_links, key = l } ifnull { no_vars{} }, n = r } }
+        }
+    }
+
+    // Whether local v's value reaches a place that can hold a pointer (reaches_ptr_place).
+    fn local_reaches { mut c: Checker, v: u32 } -> bool {
+        let t = types::prune{ s = c.ty, t = get_var{ c, v }.ty }
+        if let r = map::get{ m = c.reach_memo, key = t } { return r }
+        let mut seen = new_set{ c }
+        let r = reaches_ptr_place{ &c, t, &seen }
+        try! map::put{ m = &c.reach_memo, key = t, value = r }
+        return r
+    }
+
+    // The locals whose values e's value holds as they are, a copy of a pointer of theirs, so
+    // that it points where they do (§14, Escape check, rule 2): a local, a part of one not read
+    // through a pointer, and an argument a call's result holds as it is, by its summary.
+    fn copied_from { mut c: Checker, e: syntax::Expr } -> []u32 {
+        match e.k {
+            path => {
+                let local{ var } = nodes::get{ m = c.refs, key = expr_key{ e } } else { return no_vars{} }
+                if get_var{ c, v = var }.indirect { return no_vars{} }
+                return one_id{ c, n = root_var{ c, v = var } }
+            }
+            field{ base } => {
+                if access_of{ c, e } is field { return copied_from{ &c, e = base.* } }
+                return no_vars{}
+            }
+            index{ base } => {
+                if access_of{ c, e } is arr { return copied_from{ &c, e = base.* } }
+                return no_vars{}
+            }
+            trye{ e = x } => { return copied_from{ &c, e = x.* } }
+            braced{ callee, items, bind } => {
+                if bind or map::has{ m = c.ct_calls, key = expr_key{ e } } { return no_vars{} }
+                let lit = map::get{ m = c.literal, key = expr_key{ e } } ifnull { false }
+                let fields = callee_fields{ c, e }
+                let s: ?Borrow = if lit or not c.borrow_ready { null } else { direct_borrow{ &c, callee = callee.* } }
+                if not lit and s == null { return no_vars{} }
+                let mut out = no_vars{}
+                for it in items {
+                    if it.spread { continue }
+                    let k = types::field_index{ fields, name = item_name{ c, it } } ifnull { continue }
+                    if let sm = s {
+                        if not has_field{ xs = set_union{ c, a = sm.ok, b = sm.err }, n = @as(u32, k), through = false, subs = true } { continue }
+                    }
+                    // `&x` given for a `mut` field is x's place, whose value the callee has; for
+                    // another, it is x's address, no copy of its value.
+                    let mut v = it.value
+                    if it.value.k is addr{ e = x } {
+                        if not fields[k].mutable { continue }
+                        v = x.*
+                    }
+                    out = set_union{ c, a = out, b = copied_from{ &c, e = v } }
+                }
+                return out
+            }
+            else => { return no_vars{} }
+        }
+    }
+
+    // Derived set i's pointees hold the addresses of xs too, and so it does; plain of them by
+    // any other way than what a task returns.
+    fn add_deep { mut c: Checker, i: u32, xs: []u32, plain: []u32 } {
+        if xs.len == 0 { return }
+        list::items{ list = c.deep }[i] = set_union{ c, a = list::items{ list = c.deep }[i], b = xs }
+        list::items{ list = c.derived }[i] = set_union{ c, a = list::items{ list = c.derived }[i], b = xs }
+        list::items{ list = c.plain }[i] = set_union{ c, a = list::items{ list = c.plain }[i], b = plain }
+        list::items{ list = c.deep_plain }[i] = set_union{ c, a = list::items{ list = c.deep_plain }[i], b = plain }
+    }
+
+    // Derived set d is what e's value holds, and its plain set what it holds by any other way
+    // than what a task returns, which a message about an escape tells apart.
+    // contents_of: an element of e read through it, its copy (each).
+    fn derive_set { mut c: Checker, d: u32, e: syntax::Expr, contents_of: bool } {
+        let mut xs = derives{ &c, e }
+        let mut deep = derives_deep{ &c, e }
+        if contents_of {
+            let mut ds = deep
+            for l in xs { ds = set_union{ c, a = ds, b = deep_of{ c, v = l } } }
+            xs = set_union{ c, a = contents{ c, xs }, b = deep }
+            deep = ds
+        }
+        list::items{ list = c.derived }[d] = set_union{ c, a = xs, b = deep }
+        _ = map::remove{ m = &c.fresh_top, key = d }
+        if not contents_of {
+            if let top = fresh_points{ &c, e } { try! map::put{ m = &c.fresh_top, key = d, value = top } }
+        }
+        let mut plain = set_union{ c, a = xs, b = deep }
+        let mut pdeep = deep
+        if map::len{ m = c.task_results } > 0 {
+            let off = c.tasks_off
+            c.tasks_off = true
+            pdeep = derives_deep{ &c, e }
+            if contents_of {
+                let ps = derives{ &c, e }
+                let mut ds = pdeep
+                for l in ps { ds = set_union{ c, a = ds, b = deep_of{ c, v = l } } }
+                pdeep = ds
+            }
+            c.tasks_off = off
+            plain = set_union{ c, a = derive_plain{ &c, e, contents_of }, b = pdeep }
+        }
+        list::items{ list = c.plain }[d] = plain
+        list::items{ list = c.deep }[d] = deep
+        list::items{ list = c.deep_plain }[d] = pdeep
+    }
+
+    // Derived set i, of a local given fresh memory, is given xs too, which it may point into.
+    fn add_fresh_top { mut c: Checker, i: u32, xs: []u32 } {
+        let top = map::get{ m = c.fresh_top, key = i } ifnull { return }
+        try! map::put{ m = &c.fresh_top, key = i, value = set_union{ c, a = top, b = xs } }
+    }
+
+    // The locals whose memory e's value may point into, where e's value is fresh memory (§14,
+    // Escape check, rule 5), a call's whose summary says so, through `try`, or a local's given
+    // one: where its memory is (Borrow.ok_region), apart from the locals what it holds holds,
+    // which its derived set has too. Null for any other e.
+    fn fresh_points { mut c: Checker, e: syntax::Expr } -> ?[]u32 {
+        match e.k {
+            trye{ e = x } => { return fresh_points{ &c, e = x.* } }
+            path => {
+                let local{ var } = nodes::get{ m = c.refs, key = expr_key{ e } } else { return null }
+                return map::get{ m = c.fresh_top, key = get_var{ c, v = root_var{ c, v = var } }.derived }
+            }
+            braced{ callee, items, bind } => {
+                if bind or not c.borrow_ready or map::has{ m = c.ct_calls, key = expr_key{ e } } { return null }
+                if map::get{ m = c.literal, key = expr_key{ e } } ifnull { false } { return null }
+                let s = direct_borrow{ &c, callee = callee.* } ifnull { return null }
+                if not s.fresh { return null }
+                let fields = callee_fields{ c, e }
+                let mut out = map_summary{ &c, e, items, fields, xs = s.ok_region, note = null }
+                // The function value called, and what it holds.
+                if not (nodes::get{ m = c.refs, key = expr_key{ e = callee.* } } is func) { out = set_union{ c, a = out, b = derives{ &c, e = callee.* } } }
+                return out
+            }
+            else => { return null }
+        }
+    }
+
+    // The locals pointer e may point to: of fresh memory, those whose memory it is in
+    // (fresh_points); of any other, all it holds the addresses of.
+    fn points_of { mut c: Checker, e: syntax::Expr } -> []u32 {
+        return fresh_points{ &c, e } ifnull { derives{ &c, e } }
+    }
+
+    // Derived set d is what `!T` e's error holds, or its success: a call's, by its callee's
+    // summary, which tells them apart (§14, Escape check, rule 2), and all e holds otherwise.
+    fn derive_part_set { mut c: Checker, d: u32, e: syntax::Expr, error: bool } {
+        let err = c.borrow_error
+        let success = c.borrow_success
+        c.borrow_error = error
+        c.borrow_success = not error
+        derive_set{ &c, d, e, contents_of = false }
+        c.borrow_error = err
+        c.borrow_success = success
+    }
+
+    // A new derived set of what `!T` e's error holds, or its success (derive_part_set), the
+    // binders of an `err` or an `ok` pattern on it: made again once the summaries are known.
+    fn new_part { mut c: Checker, e: syntax::Expr, error: bool } -> u32 {
+        let err = c.borrow_error
+        let success = c.borrow_success
+        c.borrow_error = error
+        c.borrow_success = not error
+        let xs = derives{ &c, e }
+        c.borrow_error = err
+        c.borrow_success = success
+        let d = new_derived{ &c, xs }
+        late{ &c, x = Late::derive_part{ d, e, error } }
+        return d
+    }
+
+    // The locals e's value holds the addresses of by any other way than what a task returns.
+    fn derive_plain { mut c: Checker, e: syntax::Expr, contents_of: bool } -> []u32 {
+        let off = c.tasks_off
+        c.tasks_off = true
+        let mut xs = derives{ &c, e }
+        if contents_of { xs = contents{ c, xs } }
+        c.tasks_off = off
+        return xs
+    }
+
+    fn new_held { mut c: Checker, xs: []Place } -> u32 {
+        let i = @as(u32, c.held.len)
+        try! list::push{ list = &c.held, item = xs }
+        return i
+    }
+
+    // What local v holds the addresses of; with tasks_off, by any other way than what a task
+    // returns.
+    fn derived_of { c: Checker, v: u32 } -> []u32 {
+        if c.tasks_off { return list::items{ list = c.plain }[get_var{ c, v }.derived] }
+        return list::items{ list = c.derived }[get_var{ c, v }.derived]
+    }
+
+    fn held_by { c: Checker, v: u32 } -> []Place {
+        return list::items{ list = c.held }[get_var{ c, v }.held]
+    }
+
+    // Local v holds the addresses of xs too, plain of them by any other way than what a task
+    // returns.
+    fn add_derived { mut c: Checker, v: u32, xs: []u32, plain: []u32 } {
+        let i = get_var{ c, v }.derived
+        add_fresh_top{ &c, i, xs }
+        let now = set_union{ c, a = list::items{ list = c.derived }[i], b = xs }
+        list::items{ list = c.derived }[i] = now
+        list::items{ list = c.plain }[i] = set_union{ c, a = list::items{ list = c.plain }[i], b = plain }
+        // What a local with parts is given as a whole, any part may hold.
+        if let r = map::get{ m = c.crest, key = root_var{ c, v } } {
+            if r != i { add_set{ &c, i = r, xs } }
+        }
+    }
+
+    // Local v's part at path at holds the addresses of xs too, plain of them by any other way than
+    // what a task returns: v does, and if its parts are apart, that part, not the others.
+    fn add_derived_part { mut c: Checker, v: u32, at: u32, xs: []u32, plain: []u32 } {
+        let r = root_var{ c, v }
+        let i = get_var{ c, v = r }.derived
+        add_fresh_top{ &c, i, xs }
+        list::items{ list = c.derived }[i] = set_union{ c, a = list::items{ list = c.derived }[i], b = xs }
+        list::items{ list = c.plain }[i] = set_union{ c, a = list::items{ list = c.plain }[i], b = plain }
+        if not map::has{ m = c.crest, key = r } { return }
+        let mut ps = list::new(CPart){ realloc = arena::alloc, heap = c.heap }
+        let mut d = NONE
+        for q in map::get{ m = c.cparts, key = r } ifnull { slice::empty(CPart){} } {
+            try! list::push{ list = &ps, item = q }
+            if q.p == at { d = q.d }
+        }
+        if d == NONE {
+            d = new_derived{ &c, xs = no_vars{} }
+            try! list::push{ list = &ps, item = CPart{ p = at, d } }
+            try! map::put{ m = &c.cparts, key = r, value = list::items{ list = ps } }
+        }
+        add_set{ &c, i = d, xs }
+    }
+
+    // ---- a local's parts, apart (§14, Escape check, rule 2)
+
+    struct CPart { p: u32, d: u32 }
+    // What the parts of a value hold apart: rest, what any part holds besides; each part, at its
+    // path, what it holds.
+    // deep: what their pointees hold (Checker.deep).
+    struct CSplit { rest: []u32, parts: []CPartVal, rest_deep: []u32 = [] }
+    struct CPartVal { p: u32, xs: []u32, deep: []u32 = [] }
+
+    // Local v's parts are what e's value's are, if it has them apart: a struct literal's items,
+    // a call's whose callee's summary has them, or another local's.
+    fn derive_parts { mut c: Checker, v: u32, e: syntax::Expr } {
+        let sp = check_split{ &c, e } ifnull { return }
+        let r = root_var{ c, v }
+        let rest = map::get{ m = c.crest, key = r } ifnull { new_derived{ &c, xs = no_vars{} } }
+        try! map::put{ m = &c.crest, key = r, value = rest }
+        add_set{ &c, i = rest, xs = sp.rest }
+        set_deep{ &c, i = rest, xs = sp.rest_deep }
+        let mut ps = list::new(CPart){ realloc = arena::alloc, heap = c.heap }
+        for q in map::get{ m = c.cparts, key = r } ifnull { slice::empty(CPart){} } { try! list::push{ list = &ps, item = q } }
+        for part in sp.parts {
+            let mut d = NONE
+            for q in list::items{ list = ps } { if q.p == part.p { d = q.d } }
+            if d == NONE {
+                d = new_derived{ &c, xs = no_vars{} }
+                try! list::push{ list = &ps, item = CPart{ p = part.p, d } }
+            }
+            add_set{ &c, i = d, xs = part.xs }
+            set_deep{ &c, i = d, xs = part.deep }
+        }
+        try! map::put{ m = &c.cparts, key = r, value = list::items{ list = ps } }
+    }
+
+    // Derived set i's pointees hold the addresses of xs too, and so it does, by any way.
+    fn set_deep { mut c: Checker, i: u32, xs: []u32 } {
+        if xs.len == 0 { return }
+        add_set{ &c, i, xs }
+        list::items{ list = c.deep }[i] = set_union{ c, a = list::items{ list = c.deep }[i], b = xs }
+        list::items{ list = c.deep_plain }[i] = set_union{ c, a = list::items{ list = c.deep_plain }[i], b = xs }
+    }
+
+    // What the pointees of local v's part at path q hold (part_derived's Checker.deep), if v's
+    // parts are apart; null if they aren't.
+    fn part_deep { c: Checker, v: u32, q: u32 } -> ?[]u32 {
+        let r = root_var{ c, v }
+        let ps = map::get{ m = c.cparts, key = r } ifnull { return null }
+        let rest = map::get{ m = c.crest, key = r } ifnull { return null }
+        let sets = if c.tasks_off { list::items{ list = c.deep_plain } } else { list::items{ list = c.deep } }
+        let mut out = sets[rest]
+        for part in ps {
+            if path_starts{ c, a = q, b = part.p } or path_starts{ c, a = part.p, b = q } { out = set_union{ c, a = out, b = sets[part.d] } }
+        }
+        return out
+    }
+
+    // What the pointees of the part at path q of value e hold, as expr_part has what it holds.
+    fn expr_part_deep { mut c: Checker, e: syntax::Expr, q: u32 } -> ?[]u32 {
+        let mut v = e
+        if v.k is addr{ e = x } { v = x.* }
+        let ch = field_chain{ &c, e = v }
+        if ch.v == NONE { return null }
+        let t = type_of_expr{ c, e = v }
+        let p = if ch.p == NONE { q } else { path_under{ &c, at = ch.p, ks = path_ks{ c, q }, t } }
+        if p == NONE { return null }
+        return part_deep{ c, v = ch.v, q = p }
+    }
+
+    // What the part at path q, a path through a pointer (DEREF), of the argument given for field
+    // f holds, read through (an origin with such a path is primed): of each local the pointer
+    // points to, of the type read, that part, as it is and what it reaches, and what the
+    // pointer's pointees hold. Null if it isn't known.
+    fn item_deref_part { mut c: Checker, items: []syntax::Item, f: types::Field, q: u32 } -> ?[]u32 {
+        for it in items {
+            if it.spread or not slice::eq_bytes{ a = item_name{ c, it }, b = f.name } { continue }
+            return value_deref_part{ &c, value = it.value, f, q }
+        }
+        return null
+    }
+
+    fn value_deref_part { mut c: Checker, value: syntax::Expr, f: types::Field, q: u32 } -> ?[]u32 {
+        let sp = deref_steps{ c, p = q } ifnull { return null }
+        let mut v = value
+        if f.mutable {
+            let addr{ e = x } = value.k else { return null }
+            v = x.*
+        }
+        let mut ps = no_vars{}
+        let mut ds = no_vars{}
+        if sp.before == NONE {
+            ps = derives_input{ &c, e = v }
+            ds = derives_deep{ &c, e = v }
+        } else {
+            ps = expr_part{ &c, e = v, q = sp.before } ifnull { split_value{ &c, e = v, q = sp.before } ifnull { return null } }
+            ds = expr_part_deep{ &c, e = v, q = sp.before } ifnull { derives_deep{ &c, e = v } }
+        }
+        // Each step through a pointer reads, of each local the pointer may point to, the part
+        // after it, or all of the local, and what the local's pointees hold; the last step's value
+        // is read through as well, as an origin at such a path may say.
+        let mut j: usize = 0
+        while j < sp.steps.len {
+            let t = list::items{ list = c.sub_paths }[sp.steps[j]].ty
+            let after = sp.afters[j]
+            let at = if after.len > 0 and apart_struct{ c, t } { path_under{ &c, at = NONE, ks = after, t } } else { NONE }
+            let mut vals = no_vars{}
+            for l in ps {
+                let mut xs = derived_of{ c, v = l }
+                if at != NONE and same_struct{ c, a = get_var{ c, v = l }.ty, b = t } {
+                    if let pp = part_derived{ c, v = l, q = at } { xs = pp }
+                }
+                vals = set_union{ c, a = vals, b = xs }
+                ds = set_union{ c, a = ds, b = deep_of{ c, v = l } }
+            }
+            if j + 1 == sp.steps.len { return set_union{ c, a = ds, b = set_union{ c, a = vals, b = contents{ c, xs = vals } } } }
+            ps = vals
+            j = j + 1
+        }
+        return ds
+    }
+
+    // The steps of path p through pointers: the path before the first (NONE for none), each
+    // step's own path, and the fields after each, up to the next; null if it has none.
+    struct DerefSteps { before: u32, steps: []u32, afters: [][]u32 }
+
+    fn deref_steps { c: Checker, p: u32 } -> ?DerefSteps {
+        let paths = list::items{ list = c.sub_paths }
+        let ks = path_ks{ c, q = p }
+        let mut n: usize = 0
+        for k in ks { if k == DEREF { n = n + 1 } }
+        if n == 0 { return null }
+        // The path of each step's prefix: walk up from p, noting each step's own path.
+        let steps = try! alloc::make(u32, Heap){ realloc = arena::alloc, heap = c.heap, count = n }
+        let mut at = p
+        let mut m = n
+        let mut before = NONE
+        while at != NONE and at < paths.len {
+            if paths[at].k == DEREF {
+                m = m - 1
+                steps[m] = at
+                if m == 0 { before = paths[at].parent }
+            }
+            at = paths[at].parent
+        }
+        let afters = try! alloc::make([]u32, Heap){ realloc = arena::alloc, heap = c.heap, count = n }
+        let mut i: usize = 0
+        let mut s: usize = 0
+        while i < ks.len {
+            if ks[i] == DEREF {
+                let mut e = i + 1
+                while e < ks.len and ks[e] != DEREF { e = e + 1 }
+                afters[s] = ks[i + 1..e]
+                s = s + 1
+                i = e
+            } else {
+                i = i + 1
+            }
+        }
+        return DerefSteps{ before, steps, afters }
+    }
+
+    // What the part at path q of e's value holds, if its parts are known apart (check_split): a
+    // struct literal's, or a call's.
+    fn split_value { mut c: Checker, e: syntax::Expr, q: u32 } -> ?[]u32 {
+        let sp = check_split{ &c, e } ifnull { return null }
+        let mut out = sp.rest
+        for part in sp.parts {
+            if path_starts{ c, a = q, b = part.p } or path_starts{ c, a = part.p, b = q } { out = set_union{ c, a = out, b = part.xs } }
+        }
+        return out
+    }
+
+    fn item_part_deep { mut c: Checker, items: []syntax::Item, name: []u8, q: u32 } -> ?[]u32 {
+        for it in items {
+            if it.spread or not slice::eq_bytes{ a = item_name{ c, it }, b = name } { continue }
+            return expr_part_deep{ &c, e = it.value, q }
+        }
+        return null
+    }
+
+    // What the pointees of a value holding callee origins xs hold, of call e (map_summary's
+    // Checker.deep): of an argument the value holds, its pointees'; of one the value reads
+    // through, all it reaches; of one in its pointees (DEEP), the argument too.
+    fn map_deep { mut c: Checker, e: syntax::Expr, items: []syntax::Item, fields: []types::Field, xs: []u32 } -> []u32 {
+        let mut out = no_vars{}
+        for x in xs {
+            let deep = is_deep{ x } and not is_local{ x } and x != NONE
+            let y = if deep { x - DEEP } else { x }
+            if y == WILD or is_load{ x = y } or is_local{ x = y } or get_task_part{ x = y } != 0 { continue }
+            let k = field_of{ x = y }
+            if k >= fields.len { continue }
+            let name = fields[k].name
+            if fields[k].mutable and handle_type{ c, t = fields[k].ty } { continue }
+            if is_place{ x = y } {
+                if deep { out = set_union{ c, a = out, b = mut_given{ &c, e, items, name }.place } }
+                continue
+            }
+            let mut ps = no_vars{}
+            let mut ds = no_vars{}
+            if fields[k].mutable {
+                let m = mut_given{ &c, e, items, name }
+                ps = m.held
+                ds = m.deep
+            } else {
+                ps = arg_derives{ &c, e, items, name }
+                ds = arg_deep{ &c, e, items, name }
+            }
+            if is_sub{ x = y } and is_primed{ x = y } and path_has_deref{ c, q = sub_field{ x = y } } {
+                if let ys = item_deref_part{ &c, items, f = fields[k], q = sub_field{ x = y } } {
+                    out = set_union{ c, a = out, b = ys }
+                    continue
+                }
+            }
+            if is_sub{ x = y } {
+                if let pp = item_part{ &c, items, name, q = sub_field{ x = y } } { ps = pp }
+                if let pd = item_part_deep{ &c, items, name, q = sub_field{ x = y } } { ds = pd }
+            }
+            if deep {
+                out = set_union{ c, a = out, b = set_union{ c, a = if is_primed{ x = y } { contents{ c, xs = ps } } else { ps }, b = ds } }
+            } else if is_primed{ x = y } {
+                out = set_union{ c, a = out, b = set_union{ c, a = contents{ c, xs = ps }, b = ds } }
+            } else {
+                out = set_union{ c, a = out, b = ds }
+            }
+        }
+        return out
+    }
+
+    // What local v's part at path q holds, if v's parts are apart: what any part holds, and
+    // the parts at q, under it and above it. Null if they aren't.
+    fn part_derived { c: Checker, v: u32, q: u32 } -> ?[]u32 {
+        let r = root_var{ c, v }
+        let ps = map::get{ m = c.cparts, key = r } ifnull { return null }
+        let rest = map::get{ m = c.crest, key = r } ifnull { return null }
+        let sets = list::items{ list = c.derived }
+        let mut out = sets[rest]
+        for part in ps {
+            if path_starts{ c, a = q, b = part.p } or path_starts{ c, a = part.p, b = q } { out = set_union{ c, a = out, b = sets[part.d] } }
+        }
+        return out
+    }
+
+    // What the part at path q of value e holds, if it is a local's, or a part of one, whose
+    // parts are apart; null otherwise.
+    fn expr_part { mut c: Checker, e: syntax::Expr, q: u32 } -> ?[]u32 {
+        let mut v = e
+        if v.k is addr{ e = x } { v = x.* }
+        let ch = field_chain{ &c, e = v }
+        if ch.v == NONE { return null }
+        let t = type_of_expr{ c, e = v }
+        let p = if ch.p == NONE { q } else { path_under{ &c, at = ch.p, ks = path_ks{ c, q }, t } }
+        if p == NONE { return null }
+        return part_derived{ c, v = ch.v, q = p }
+    }
+
+    // What e's value's parts hold apart, if they are known so: a struct literal's items, a
+    // local's parts, or a call's success parts, by its callee's summary.
+    fn check_split { mut c: Checker, e: syntax::Expr } -> ?CSplit {
+        return check_split_of{ &c, e, t = type_of_expr{ c, e } }
+    }
+
+    // check_split of e, whose value is of struct type t: a `try`'s operand's success is.
+    fn check_split_of { mut c: Checker, e: syntax::Expr, t: Id } -> ?CSplit {
+        if not apart_struct{ c, t } { return null }
+        match e.k {
+            trye{ e = x } => { return check_split_of{ &c, e = x.*, t } }
+            path => {
+                let ch = field_chain{ &c, e }
+                if ch.v == NONE { return null }
+                let ps = map::get{ m = c.cparts, key = ch.v } ifnull { return null }
+                let rest = map::get{ m = c.crest, key = ch.v } ifnull { return null }
+                let mut parts = list::new(CPartVal){ realloc = arena::alloc, heap = c.heap }
+                for part in ps { try! list::push{ list = &parts, item = CPartVal{ p = part.p, xs = list::items{ list = c.derived }[part.d], deep = list::items{ list = c.deep }[part.d] } } }
+                return CSplit{ rest = list::items{ list = c.derived }[rest], parts = list::items{ list = parts }, rest_deep = list::items{ list = c.deep }[rest] }
+            }
+            braced{ callee, items, bind } => {
+                if bind { return null }
+                let lit = map::get{ m = c.literal, key = expr_key{ e } } ifnull { false }
+                let fs = part_fields{ &c, t = types::prune{ s = c.ty, t } }
+                if lit {
+                    let mut parts = list::new(CPartVal){ realloc = arena::alloc, heap = c.heap }
+                    let mut rest = no_vars{}
+                    let mut rest_deep = no_vars{}
+                    for it in items {
+                        let xs = derives_input{ &c, e = it.value }
+                        let ds = derives_deep{ &c, e = it.value }
+                        let k = if it.spread { NONE } else { struct_field_index{ &c, t, name = item_name{ c, it } } }
+                        let at = if k == NONE { NONE } else { sub_path{ &c, parent = NONE, k, ty = fs[k].ty, root = t } }
+                        if at == NONE {
+                            rest = set_union{ c, a = rest, b = xs }
+                            rest_deep = set_union{ c, a = rest_deep, b = ds }
+                            continue
+                        }
+                        if let sp = check_split{ &c, e = it.value } {
+                            try! list::push{ list = &parts, item = CPartVal{ p = at, xs = sp.rest, deep = sp.rest_deep } }
+                            for part in sp.parts {
+                                let q = path_under{ &c, at, ks = path_ks{ c, q = part.p }, t = fs[k].ty }
+                                try! list::push{ list = &parts, item = CPartVal{ p = if q == NONE { at } else { q }, xs = part.xs, deep = part.deep } }
+                            }
+                        } else {
+                            try! list::push{ list = &parts, item = CPartVal{ p = at, xs, deep = ds } }
+                        }
+                    }
+                    return CSplit{ rest, parts = list::items{ list = parts }, rest_deep }
+                }
+                if not c.borrow_ready { return null }
+                if not (nodes::get{ m = c.refs, key = expr_key{ e = callee.* } } is func) { return null }
+                let s = direct_borrow{ &c, callee = callee.* } ifnull { return null }
+                if s.ok_parts.len == 0 { return null }
+                let fields = callee_fields{ c, e }
+                let mut parts = list::new(CPartVal){ realloc = arena::alloc, heap = c.heap }
+                for part in s.ok_parts {
+                    let xs = map_summary{ &c, e, items, fields, xs = part.xs, note = null }
+                    let deep = map_deep{ &c, e, items, fields, xs = part.xs }
+                    try! list::push{ list = &parts, item = CPartVal{ p = part.p, xs, deep } }
+                }
+                let rs = set_union{ c, a = s.ok_rest, b = s.held_ok }
+                let rest = map_summary{ &c, e, items, fields, xs = rs, note = null }
+                return CSplit{ rest, parts = list::items{ list = parts }, rest_deep = map_deep{ &c, e, items, fields, xs = set_union{ c, a = rs, b = deepened{ c, xs = s.held_ok } } } }
+            }
+            else => {}
+        }
+        return null
+    }
+
+    fn add_held { mut c: Checker, v: u32, xs: []Place } {
+        let i = get_var{ c, v }.held
+        let now = place_union{ c, a = list::items{ list = c.held }[i], b = xs }
+        list::items{ list = c.held }[i] = now
+    }
+
+    // The places of a, then those of b that a doesn't have.
+    fn place_union { c: Checker, a: []Place, b: []Place } -> []Place {
+        let mut out = list::new(Place){ realloc = arena::alloc, heap = c.heap }
+        let mut i: usize = 0
+        while i < a.len + b.len {
+            let p = if i < a.len { a[i] } else { b[i - a.len] }
+            let xs: []Place = list::items{ list = out }
+            let mut have = false
+            let mut k: usize = 0
+            while k < xs.len {
+                if xs[k].root == p.root and same_steps{ a = xs[k].steps, b = p.steps } { have = true }
+                k = k + 1
+            }
+            if not have { add_place{ xs = &out, p } }
+            i = i + 1
+        }
+        return list::items{ list = out }
+    }
+
+    fn add_place { mut xs: list::List(Place, Heap), p: Place } {
+        try! list::push{ list = &xs, item = p }
+    }
+
+    // Whether a value of type t can hold a pointer: only such values carry where they point.
+    fn contains_ptr { mut c: Checker, t: Id, seen: []u32 } -> bool {
+        if not c.ptr_settled or seen.len > 0 or t == types::NO_TYPE { return holds_ptr{ &c, t, seen, unknown = true } }
+        let x = types::prune{ s = c.ty, t }
+        if let known = map::get{ m = c.ptr_known, key = x } { return known }
+        let r = holds_ptr{ &c, t = x, seen, unknown = true }
+        try! map::put{ m = &c.ptr_known, key = x, value = r }
+        return r
+    }
+
+    // Whether t can hold a pointer. An error type holds one if an error of its set has a payload
+    // that does (§8, Errors). A function's set is unknown until infer_sets: until then, with
+    // unknown, it counts as holding one if any error of the program does, which keeps what values
+    // are derived from sound, and without, as holding none, which leaves what is certain. A bound
+    // function holds what its bind's read-only arguments were derived from (§6).
+    fn holds_ptr { mut c: Checker, t: Id, seen: []u32, unknown: bool } -> bool {
+        if t == types::NO_TYPE { return false }
+        let x = types::prune{ s = c.ty, t }
+        match types::get{ s = c.ty, id = x } {
+            ptr | slice | strlit | intlit | floatlit | param => { return true }
+            func{ bound } => { return bound }
+            opt{ elem } => { return holds_ptr{ &c, t = elem, seen, unknown } }
+            array{ elem } => { return holds_ptr{ &c, t = elem, seen, unknown } }
+            distinct{ base } => { return holds_ptr{ &c, t = base, seen, unknown } }
+            record{ decl } => {
+                if has_id{ xs = seen, n = decl } { return false }
+                let inner = set_add{ c, xs = seen, n = decl }
+                let fs = part_fields{ &c, t = x }
+                let mut i: usize = 0
+                while i < fs.len {
+                    if holds_ptr{ &c, t = fs[i].ty, seen = inner, unknown } { return true }
+                    i = i + 1
+                }
+                return false
+            }
+            sum{ decl } => {
+                if has_id{ xs = seen, n = decl } { return false }
+                let inner = set_add{ c, xs = seen, n = decl }
+                let vs = variants_of{ &c, t = x }
+                let mut i: usize = 0
+                while i < vs.len {
+                    let fs = vs[i].fields
+                    if fs != null {
+                        let mut j: usize = 0
+                        while j < fs.len {
+                            if holds_ptr{ &c, t = fs[j].ty, seen = inner, unknown } { return true }
+                            j = j + 1
+                        }
+                    }
+                    i = i + 1
+                }
+                return false
+            }
+            res{ ok, errs } => { return holds_ptr{ &c, t = ok, seen, unknown } or holds_ptr{ &c, t = errs, seen, unknown } }
+            errs{ owner, one } => {
+                if one != NONE { return faults_hold_ptr{ &c, ds = one_id{ c, n = one } } }
+                if owner == NONE { return c.ptr_faults }        // any error
+                let set = map::get{ m = c.sets, key = owner }
+                if set != null { return faults_hold_ptr{ &c, ds = set } }
+                return unknown and c.ptr_faults
+            }
+            eset{ errs } => { return faults_hold_ptr{ &c, ds = errs } }
+            else => { return false }
+        }
+    }
+
+    // Whether one of errors ds has a payload that can hold a pointer. A payload holds no error
+    // (resolve_fault), so this doesn't come back to one.
+    fn faults_hold_ptr { mut c: Checker, ds: []u32 } -> bool {
+        let mut i: usize = 0
+        while i < ds.len {
+            let fs = get_decl{ c, d = ds[i] }.fields
+            let mut j: usize = 0
+            while j < fs.len {
+                if contains_ptr{ &c, t = fs[j].ty, seen = no_vars{} } { return true }
+                j = j + 1
+            }
+            i = i + 1
+        }
+        return false
+    }
+
+    // Reports an escape error (§14) about a value of type t: now if t holds a pointer for certain,
+    // or, if only a function's error set can make it hold one, once the sets are inferred
+    // (finish_escapes).
+    fn escape_error { mut c: Checker, t: Id, at: source::Span, msg: utf8::String } {
+        if c.quiet or (not c.borrow_ready and c.fn_decl != NONE) {
+            diag::unstage{ diags = c.diags }
+            return
+        }
+        if holds_ptr{ &c, t, seen = no_vars{}, unknown = false } {
+            flow_error{ &c, at, msg }
+            return
+        }
+        let report = c.diags.errors == c.body_errors + c.flow_errors        // as flow_error decides
+        let notes: []diag::Note = try! list::take{ list = &c.diags.staged }
+        try! list::push{ list = &c.escapes, item = Escape{ t, at, msg, report, notes } }
+    }
+
+    // The escape errors that waited on the sets: each is real if its value's type holds a pointer
+    // now that they are known.
+    fn finish_escapes { mut c: Checker } {
+        let xs = list::items{ list = c.escapes }
+        let mut i: usize = 0
+        while i < xs.len {
+            let x = xs[i]
+            if x.report and holds_ptr{ &c, t = x.t, seen = no_vars{}, unknown = false } {
+                for n in x.notes { diag::note{ diags = c.diags, span = n.span, msg = n.msg } }
+                error{ &c, at = x.at, msg = x.msg }
+            }
+            i = i + 1
+        }
+    }
+
+    fn one_id { c: Checker, n: u32 } -> []u32 {
+        return set_add{ c, xs = no_vars{}, n }
+    }
+
+    // The type e's value has after any conversion.
+    fn value_ty { c: Checker, k: u64 } -> Id {
+        let conv = nodes::get{ m = c.convs, key = k }
+        if conv != null { return conv_target{ conv } }
+        let t = nodes::get{ m = c.expr_ty, key = k }
+        return if t == null { types::NO_TYPE } else { t }
+    }
+
+    fn no_vars {} -> []u32 {
+        return slice::empty(u32){}
+    }
+
+    // The locals whose addresses e's value may hold (ctxi's derives).
+    fn derives { mut c: Checker, e: syntax::Expr } -> []u32 {
+        if not contains_ptr{ &c, t = value_ty{ c, k = expr_key{ e } }, seen = no_vars{} } { return no_vars{} }
+        return derives_raw{ &c, e }
+    }
+
+    // Inputs are ordinary values even when the containing call selects its error output.
+    fn derives_input { mut c: Checker, e: syntax::Expr } -> []u32 {
+        let err = c.borrow_error
+        let success = c.borrow_success
+        c.borrow_error = false
+        c.borrow_success = false
+        let out = derives{ &c, e }
+        c.borrow_error = err
+        c.borrow_success = success
+        return out
+    }
+
+    fn derives_raw { mut c: Checker, e: syntax::Expr } -> []u32 {
+        if nodes::get{ m = c.convs, key = expr_key{ e } } is addr_slice { return derive_addr{ &c, e } }
+        match e.k {
+            addr{ e = x } => { return derive_addr{ &c, e = x.* } }
+            path => {
+                if nodes::get{ m = c.refs, key = expr_key{ e } } is local{ var } {
+                    // What is read out of a handle is what its tasks return.
+                    if c.tasks_off or not map::has{ m = c.task_results, key = root_var{ c, v = var } } { return derived_of{ c, v = var } }
+                    let both = set_union{ c, a = get_handle_found{ c, v = var, part = TASK_OK }, b = get_handle_found{ c, v = var, part = TASK_ERR } }
+                    return set_union{ c, a = derived_of{ c, v = var }, b = both }
+                }
+            }
+            range{ base } => { return derives_raw{ &c, e = base.* } }
+            field{ base } => {
+                // A part of a local whose parts are apart holds what that part does.
+                if access_of{ c, e } is field and not c.tasks_off {
+                    let ch = field_chain{ &c, e }
+                    if ch.v != NONE and ch.p != NONE and not map::has{ m = c.task_results, key = ch.v } {
+                        if let xs = part_derived{ c, v = ch.v, q = ch.p } { return xs }
+                    }
+                }
+                // A value read through a pointer holds what its pointees hold, a part of a local
+                // what that part holds (§14, Escape check, rule 2).
+                if access_of{ c, e } is field | pfield {
+                    if let xs = through_part{ &c, e, ks = no_vars{} } { return xs }
+                }
+                if access_of{ c, e } is sptr | field | lit { return derives_raw{ &c, e = base.* } }
+            }
+            deref{ base } => { return read_plain{ &c, base = base.*, ks = no_vars{} } }
+            index{ base } => {
+                if access_of{ c, e } is arr { return derives_raw{ &c, e = base.* } }
+                if access_of{ c, e } is slice | parr | ptr { return read_plain{ &c, base = base.*, ks = no_vars{} } }
+            }
+            builtin{ name, args } => {
+                if args.len > 0 and (slice::eq_bytes{ a = name.text, b = "slice" } or slice::eq_bytes{ a = name.text, b = "cast" }) {
+                    return derives_raw{ &c, e = args[0] }
+                }
+                // A writer copies its holes' values, as a bind does.
+                let st = site_at{ c, e }
+                if st != null and st.value {
+                    let mut out = no_vars{}
+                    let mut i: usize = 0
+                    while i < st.holes.len {
+                        out = set_union{ c, a = out, b = derives{ &c, e = st.holes[i] } }
+                        i = i + 1
+                    }
+                    return out
+                }
+            }
+            braced{ callee, items, bind } => {
+                // A `#comptime` call's value is static, computed while compiling.
+                if map::has{ m = c.ct_calls, key = expr_key{ e } } { return no_vars{} }
+                let lit = map::get{ m = c.literal, key = expr_key{ e } }
+                let is_lit = lit != null and lit
+                let fields = callee_fields{ c, e }
+                let summary = if c.borrow_ready and not is_lit and not bind { direct_borrow{ &c, callee = callee.* } } else { null }
+                let mut select = false
+                if nodes::get{ m = c.refs, key = expr_key{ e = callee.* } } is func{ decl } { select = borrow_result{ c, d = decl } }
+                let err = select and c.borrow_error
+                let success = select and c.borrow_success
+                let mut out = if is_lit { no_vars{} } else { derives_input{ &c, e = callee.* } }
+                if not is_lit and not bind and not (nodes::get{ m = c.refs, key = expr_key{ e = callee.* } } is func) {
+                    out = set_union{ c, a = out, b = bound_roots{ c, e = callee.* } }
+                }
+                let mut i: usize = 0
+                while i < items.len {
+                    if is_lit {
+                        out = set_union{ c, a = out, b = derives_input{ &c, e = items[i].value } }
+                    } else if not field_is_mut{ fields, name = item_name{ c, it = items[i] } } {
+                        let quiet = quiet_writer{ &c, e = items[i].value }
+                        let h = borrow_field_whole{ fields, summary, name = item_name{ c, it = items[i] }, err, success, quiet }
+                        let deep = derives_deep{ &c, e = items[i].value }
+                        if h.direct or h.through { out = set_union{ c, a = out, b = held_derives{ c, xs = derives_input{ &c, e = items[i].value }, deep, h } } }
+                        out = set_union{ c, a = out, b = sub_derives{ &c, value = items[i].value, fields, summary, name = item_name{ c, it = items[i] }, err, success, quiet, held = null, deep } }
+                    } else if plain_mut_field{ c, fields, name = item_name{ c, it = items[i] } } and not items[i].spread {
+                        let mut h = borrow_field_whole{ fields, summary, name = item_name{ c, it = items[i] }, err, success, quiet = false }
+                        // A bind holds the place itself (§6), which a call through it may point
+                        // at (bound_roots): its value is derived from what the place holds.
+                        if bind { h.place = false }
+                        out = set_union{ c, a = out, b = mut_derives{ &c, e, items, name = item_name{ c, it = items[i] }, h } }
+                        let m = mut_given{ &c, e, items, name = item_name{ c, it = items[i] } }
+                        out = set_union{ c, a = out, b = sub_derives{ &c, value = items[i].value, fields, summary, name = item_name{ c, it = items[i] }, err, success, quiet = false, held = m.held, deep = m.deep } }
+                    }
+                    i = i + 1
+                }
+                let fw = map::get{ m = c.forwards, key = expr_key{ e } }
+                if fw != null {
+                    i = 0
+                    while i < fw.len {
+                        let f = fw[i]
+                        if not f.mutable {
+                            let h = borrow_field{ fields, summary, name = f.name, err, success, quiet = false }
+                            let conv_to = if f.conv == null { f.ty } else { conv_target{ conv = f.conv } }
+                            if (h.direct or h.through) and contains_ptr{ &c, t = conv_to, seen = no_vars{} } { out = set_union{ c, a = out, b = held_derives{ c, xs = derived_of{ c, v = f.var }, deep = deep_of{ c, v = f.var }, h } } }
+                        } else if plain_mut_field{ c, fields, name = f.name } {
+                            let mut h = borrow_field{ fields, summary, name = f.name, err, success, quiet = false }
+                            if bind { h.place = false }
+                            out = set_union{ c, a = out, b = mut_derives{ &c, e, items, name = f.name, h } }
+                        }
+                        i = i + 1
+                    }
+                }
+                // What the tasks in the handles it is given return, as its summary says it
+                // returns them (§14, Escape check, rule 9); a fn that returns them as their own
+                // keeps their success and error apart, whatever its result's type. A bind holds
+                // what calling it returns of them, either part.
+                if not is_lit and not c.tasks_off {
+                    let mut apart = select
+                    if nodes::get{ m = c.refs, key = expr_key{ e = callee.* } } is func{ decl } { apart = select or returns_tasks_apart{ c, d = decl } }
+                    let terr = apart and c.borrow_error and not bind
+                    let tsuccess = apart and c.borrow_success and not bind
+                    let tsum = if c.borrow_ready and bind { direct_borrow{ &c, callee = callee.* } } else { summary }
+                    let parts: [2]u32 = [TASK_OK, TASK_ERR]
+                    i = 0
+                    while i < fields.len {
+                        if fields[i].mutable and handle_type{ c, t = fields[i].ty } {
+                            let h = find_handle_arg{ c, e, items, name = fields[i].name }
+                            if h != NONE {
+                                for p in parts {
+                                    let held = get_task_held{ s = tsum, k = @as(u32, i), p, err = terr, success = tsuccess }
+                                    out = set_union{ c, a = out, b = held_derives{ c, xs = get_handle_found{ c, v = h, part = p }, deep = no_vars{}, h = held } }
+                                }
+                            }
+                        }
+                        i = i + 1
+                    }
+                }
+                return out
+            }
+            binary{ op, a } => {
+                if is_arith{ op } and types::get{ s = c.ty, id = types::prune{ s = c.ty, t = type_of_expr{ c, e = a.* } } } is ptr { return derives_raw{ &c, e = a.* } }
+            }
+            // An array literal's view (View) is derived from its hidden local, and from what its
+            // elements are; a static one from nothing.
+            array{ elems } => {
+                let w = map::get{ m = c.views, key = expr_key{ e } }
+                if w != null and w.local == NONE { return no_vars{} }
+                let mut out = if w == null { no_vars{} } else { one_id{ c, n = w.local } }
+                let mut i: usize = 0
+                while i < elems.len {
+                    out = set_union{ c, a = out, b = derives{ &c, e = elems[i] } }
+                    i = i + 1
+                }
+                return out
+            }
+            repeat{ elem } => {
+                let w = map::get{ m = c.views, key = expr_key{ e } }
+                if w != null and w.local == NONE { return no_vars{} }
+                let out = derives{ &c, e = elem.* }
+                return if w == null { out } else { set_add{ c, xs = out, n = w.local } }
+            }
+            ifx{ x } => { return derives_if{ &c, x } }
+            matchx{ x } => { return derives_match{ &c, x } }
+            overflow{ e = x, els } => {
+                let a = derives{ &c, e = x.* }
+                return set_union{ c, a, b = derives_block{ &c, b = els } }
+            }
+            trye{ e = x } => {
+                let saved = c.borrow_error
+                let saved_success = c.borrow_success
+                c.borrow_error = false
+                c.borrow_success = true
+                let out = derives_raw{ &c, e = x.* }
+                c.borrow_error = saved
+                c.borrow_success = saved_success
+                return out
+            }
+            else => {}
+        }
+        return no_vars{}
+    }
+
+    // ---- reading through a pointer (§14, Escape check, rule 2)
+
+    // What the part at fields ks of e's value holds, where e is read through a pointer, `p.a`,
+    // `p.*` or a field of one: null for any other e.
+    fn through_part { mut c: Checker, e: syntax::Expr, ks: []u32 } -> ?[]u32 {
+        match e.k {
+            field{ base, name } => {
+                let a = access_of{ c, e }
+                if a is field {
+                    let k = struct_field_index{ &c, t = type_of_expr{ c, e = base.* }, name = name.text }
+                    if k == NONE { return null }
+                    return through_part{ &c, e = base.*, ks = prepend{ c, k, ks } }
+                }
+                if a is pfield {
+                    let k = struct_field_index{ &c, t = pointee_type{ c, t = type_of_expr{ c, e = base.* } }, name = name.text }
+                    return read_plain{ &c, base = base.*, ks = if k == NONE { no_vars{} } else { prepend{ c, k, ks } } }
+                }
+            }
+            deref{ base } => { return read_plain{ &c, base = base.*, ks } }
+            else => {}
+        }
+        return null
+    }
+
+    fn prepend { c: Checker, k: u32, ks: []u32 } -> []u32 {
+        let mut out = new_set{ c }
+        push{ xs = &out, n = k }
+        for x in ks { push{ xs = &out, n = x } }
+        return list::items{ list = out }
+    }
+
+    // The type a pointer or a slice of type t points to.
+    fn pointee_type { c: Checker, t: Id } -> Id {
+        match types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } {
+            ptr{ elem } => { return elem }
+            slice{ elem } => { return elem }
+            else => { return types::ERROR }
+        }
+    }
+
+    // What the part at fields ks of a value read through pointer base holds: of each local base
+    // points to, that part, if the local is of the type read and its parts are apart, or all it
+    // holds; and what base's pointees, memory no local is, hold (Checker.deep).
+    fn read_plain { mut c: Checker, base: syntax::Expr, ks: []u32 } -> []u32 {
+        let ps = derives{ &c, e = base }
+        let mut out = derives_deep{ &c, e = base }
+        let t = pointee_type{ c, t = type_of_expr{ c, e = base } }
+        let q = if ks.len > 0 and apart_struct{ c, t } { path_under{ &c, at = NONE, ks, t } } else { NONE }
+        for l in ps {
+            if q != NONE and same_struct{ c, a = get_var{ c, v = l }.ty, b = t } and not map::has{ m = c.task_results, key = root_var{ c, v = l } } {
+                if let xs = part_derived{ c, v = l, q } {
+                    out = set_union{ c, a = out, b = xs }
+                    continue
+                }
+            }
+            out = set_union{ c, a = out, b = derived_of{ c, v = l } }
+        }
+        return out
+    }
+
+    fn same_struct { c: Checker, a: Id, b: Id } -> bool {
+        let d = record_decl{ c, t = a }
+        return d != NONE and d == record_decl{ c, t = b }
+    }
+
+    // What the pointees of a value read through pointer base hold: what those of the locals base
+    // points to do, and those of base's pointees.
+    fn read_deep { mut c: Checker, e: syntax::Expr } -> []u32 {
+        let mut out = derives_deep{ &c, e }
+        for l in derives{ &c, e } { out = set_union{ c, a = out, b = deep_of{ c, v = l } } }
+        return out
+    }
+
+    // The locals whose addresses what the pointees of e's value hold, memory no local is, may
+    // hold (Checker.deep), as derives has what it holds.
+    fn derives_deep { mut c: Checker, e: syntax::Expr } -> []u32 {
+        if not contains_ptr{ &c, t = value_ty{ c, k = expr_key{ e } }, seen = no_vars{} } { return no_vars{} }
+        return derives_deep_raw{ &c, e }
+    }
+
+    // A pointer to place e: what its pointees' pointees hold. A local's place is no memory of
+    // that kind, whose values read through the pointer give (read_plain); a place through a
+    // pointer is in what that pointer's pointees are.
+    fn place_deep { mut c: Checker, e: syntax::Expr } -> []u32 {
+        let mut b = e
+        while access_of{ c, e = b } is field | arr {
+            match b.k {
+                field{ base } => { b = base.* }
+                index{ base } => { b = base.* }
+                else => { return no_vars{} }
+            }
+        }
+        if access_of{ c, e = b } is stat { return no_vars{} }
+        match b.k {
+            field{ base } => { return derives_deep{ &c, e = base.* } }
+            index{ base } => { return derives_deep{ &c, e = base.* } }
+            deref{ base } => { return derives_deep{ &c, e = base.* } }
+            else => { return no_vars{} }
+        }
+    }
+
+    fn derives_deep_raw { mut c: Checker, e: syntax::Expr } -> []u32 {
+        if nodes::get{ m = c.convs, key = expr_key{ e } } is addr_slice { return place_deep{ &c, e } }
+        match e.k {
+            addr{ e = x } => { return place_deep{ &c, e = x.* } }
+            path => {
+                if nodes::get{ m = c.refs, key = expr_key{ e } } is local{ var } { return deep_of{ c, v = var } }
+            }
+            range{ base } => {
+                if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = type_of_expr{ c, e = base.* } } } is array { return place_deep{ &c, e = base.* } }
+                return derives_deep_raw{ &c, e = base.* }
+            }
+            field{ base } => {
+                if access_of{ c, e } is pfield { return read_deep{ &c, e = base.* } }
+                if access_of{ c, e } is field {
+                    let ch = field_chain{ &c, e }
+                    if ch.v != NONE and ch.p != NONE {
+                        if let ds = part_deep{ c, v = ch.v, q = ch.p } { return ds }
+                    }
+                }
+                if access_of{ c, e } is sptr | field | lit { return derives_deep_raw{ &c, e = base.* } }
+            }
+            deref{ base } => { return read_deep{ &c, e = base.* } }
+            index{ base } => {
+                if access_of{ c, e } is arr { return derives_deep_raw{ &c, e = base.* } }
+                if access_of{ c, e } is slice | parr | ptr { return read_deep{ &c, e = base.* } }
+            }
+            builtin{ name, args } => {
+                if args.len > 0 and (slice::eq_bytes{ a = name.text, b = "slice" } or slice::eq_bytes{ a = name.text, b = "cast" }) { return derives_deep_raw{ &c, e = args[0] } }
+                let st = site_at{ c, e }
+                if st != null and st.value {
+                    let mut out = no_vars{}
+                    for h in st.holes { out = set_union{ c, a = out, b = derives_deep{ &c, e = h } } }
+                    return out
+                }
+            }
+            braced => { return call_deep{ &c, e } }
+            binary{ op, a } => {
+                if is_arith{ op } and types::get{ s = c.ty, id = types::prune{ s = c.ty, t = type_of_expr{ c, e = a.* } } } is ptr { return derives_deep_raw{ &c, e = a.* } }
+            }
+            // A view's pointees, its hidden local, hold what its elements do.
+            array{ elems } => {
+                let mut out = no_vars{}
+                for x in elems {
+                    let ds = derives_deep{ &c, e = x }
+                    out = set_union{ c, a = out, b = set_union{ c, a = derives{ &c, e = x }, b = ds } }
+                }
+                return out
+            }
+            repeat{ elem } => {
+                let ds = derives_deep{ &c, e = elem.* }
+                return set_union{ c, a = derives{ &c, e = elem.* }, b = ds }
+            }
+            ifx{ x } => {
+                let mut out = deep_block{ &c, b = x.then }
+                if let els = x.els { out = set_union{ c, a = out, b = deep_block{ &c, b = els } } }
+                return out
+            }
+            matchx{ x } => {
+                let mut out = no_vars{}
+                for a in x.arms { out = set_union{ c, a = out, b = deep_block{ &c, b = a.body } } }
+                return out
+            }
+            overflow{ e = x, els } => {
+                let ds = derives_deep{ &c, e = x.* }
+                return set_union{ c, a = ds, b = deep_block{ &c, b = els } }
+            }
+            trye{ e = x } => {
+                let saved = c.borrow_error
+                let saved_success = c.borrow_success
+                c.borrow_error = false
+                c.borrow_success = true
+                let out = derives_deep_raw{ &c, e = x.* }
+                c.borrow_error = saved
+                c.borrow_success = saved_success
+                return out
+            }
+            else => {}
+        }
+        return no_vars{}
+    }
+
+    fn deep_block { mut c: Checker, b: syntax::Block } -> []u32 {
+        if b.stmts.len == 0 { return no_vars{} }
+        match branch_value{ s = b.stmts[b.stmts.len - 1] } {
+            expr{ e } => { return derives_deep{ &c, e } }
+            nested{ s } => {
+                match s.k {
+                    cond{ x } => {
+                        let mut out = deep_block{ &c, b = x.then }
+                        if let els = x.els { out = set_union{ c, a = out, b = deep_block{ &c, b = els } } }
+                        return out
+                    }
+                    choose{ x } => {
+                        let mut out = no_vars{}
+                        for a in x.arms { out = set_union{ c, a = out, b = deep_block{ &c, b = a.body } } }
+                        return out
+                    }
+                    else => {}
+                }
+            }
+            none => {}
+        }
+        return no_vars{}
+    }
+
+    // What the pointees of call e's result hold (Checker.deep): by the callee's summary, what
+    // those of an argument the result holds hold; all an argument reaches, where the result
+    // holds what its pointees hold, or its pointees may hold the argument (Borrow.ok_deep).
+    // A literal's, what its items' pointees hold.
+    fn call_deep { mut c: Checker, e: syntax::Expr } -> []u32 {
+        let braced{ callee, items, bind } = e.k else { return no_vars{} }
+        if map::has{ m = c.ct_calls, key = expr_key{ e } } { return no_vars{} }
+        let lit = map::get{ m = c.literal, key = expr_key{ e } } ifnull { false }
+        let mut out = no_vars{}
+        if lit or bind {
+            for it in items { out = set_union{ c, a = out, b = derives_deep{ &c, e = it.value } } }
+            return out
+        }
+        let fields = callee_fields{ c, e }
+        let summary = if c.borrow_ready { direct_borrow{ &c, callee = callee.* } } else { null }
+        let mut select = false
+        if nodes::get{ m = c.refs, key = expr_key{ e = callee.* } } is func{ decl } { select = borrow_result{ c, d = decl } }
+        let err = select and c.borrow_error
+        let success = select and c.borrow_success
+        for it in items {
+            if it.spread { continue }
+            let name = item_name{ c, it }
+            if not field_is_mut{ fields, name } {
+                let ps = derives_input{ &c, e = it.value }
+                let ds = derives_deep{ &c, e = it.value }
+                out = set_union{ c, a = out, b = deep_given{ &c, items, fields, summary, name, err, success, ps, ds } }
+            } else if plain_mut_field{ c, fields, name } {
+                let m = mut_given{ &c, e, items, name }
+                out = set_union{ c, a = out, b = deep_given{ &c, items, fields, summary, name, err, success, ps = m.held, ds = m.deep } }
+            }
+        }
+        if let fw = map::get{ m = c.forwards, key = expr_key{ e } } {
+            for f in fw {
+                if not f.mutable {
+                    out = set_union{ c, a = out, b = deep_given{ &c, items, fields, summary, name = f.name, err, success, ps = derived_of{ c, v = f.var }, ds = deep_of{ c, v = f.var } } }
+                } else if plain_mut_field{ c, fields, name = f.name } {
+                    let m = mut_given{ &c, e, items, name = f.name }
+                    out = set_union{ c, a = out, b = deep_given{ &c, items, fields, summary, name = f.name, err, success, ps = m.held, ds = m.deep } }
+                }
+            }
+        }
+        // What the tasks in a handle it is given return, all of it.
+        if not c.tasks_off {
+            let mut i: usize = 0
+            while i < fields.len {
+                if fields[i].mutable and handle_type{ c, t = fields[i].ty } {
+                    let h = find_handle_arg{ c, e, items, name = fields[i].name }
+                    if h != NONE {
+                        for p in [TASK_OK, TASK_ERR] {
+                            let found = get_handle_found{ c, v = h, part = p }
+                            out = set_union{ c, a = out, b = set_union{ c, a = found, b = contents{ c, xs = found } } }
+                        }
+                    }
+                }
+                i = i + 1
+            }
+        }
+        return out
+    }
+
+    // What the pointees of a call's result hold of field name's argument, which holds the
+    // addresses of ps and whose pointees hold those of ds, by summary: a part of the argument,
+    // of a local whose parts are apart, what that part holds (item_part).
+    fn deep_given { mut c: Checker, items: []syntax::Item, fields: []types::Field, summary: ?Borrow, name: []u8, err: bool, success: bool, ps: []u32, ds: []u32 } -> []u32 {
+        let all = set_union{ c, a = set_union{ c, a = ps, b = contents{ c, xs = ps } }, b = ds }
+        let s = summary ifnull { return all }
+        let n = types::field_index{ fields, name } ifnull { return all }
+        let i = @as(u32, n)
+        let mut sets = list::new([]u32){ realloc = arena::alloc, heap = c.heap }
+        let mut deeps = list::new([]u32){ realloc = arena::alloc, heap = c.heap }
+        if not success {
+            try! list::push{ list = &sets, item = s.err }
+            try! list::push{ list = &sets, item = s.held_err }
+            try! list::push{ list = &deeps, item = s.err_deep }
+        }
+        if not err {
+            try! list::push{ list = &sets, item = s.ok }
+            try! list::push{ list = &sets, item = s.held_ok }
+            try! list::push{ list = &deeps, item = s.ok_deep }
+        }
+        let mut out = no_vars{}
+        for xs in list::items{ list = sets } {
+            for d in xs {
+                let x = if is_deep{ x = d } and not is_local{ x = d } and d != NONE { d - DEEP } else { d }
+                if x == WILD or is_place{ x } or is_local{ x } or get_task_part{ x } != 0 or is_load{ x } or unprime{ x } != i { continue }
+                if is_sub{ x } and is_primed{ x } and path_has_deref{ c, q = sub_field{ x } } {
+                    if let ys = item_deref_part{ &c, items, f = fields[n], q = sub_field{ x } } {
+                        out = set_union{ c, a = out, b = ys }
+                        continue
+                    }
+                }
+                let pp = if is_sub{ x } { item_part{ &c, items, name, q = sub_field{ x } } } else { null }
+                let pd = if is_sub{ x } { item_part_deep{ &c, items, name, q = sub_field{ x } } } else { null }
+                let dd = pd ifnull { ds }
+                out = set_union{ c, a = out, b = if is_primed{ x } { set_union{ c, a = contents{ c, xs = pp ifnull { ps } }, b = dd } } else { dd } }
+            }
+        }
+        for xs in list::items{ list = deeps } {
+            for x in xs {
+                if x == WILD or is_place{ x } or is_local{ x } or get_task_part{ x } != 0 or is_load{ x } or unprime{ x } != i { continue }
+                if is_sub{ x } and is_primed{ x } and path_has_deref{ c, q = sub_field{ x } } {
+                    if let ys = item_deref_part{ &c, items, f = fields[n], q = sub_field{ x } } {
+                        out = set_union{ c, a = out, b = ys }
+                        continue
+                    }
+                }
+                let part = if is_sub{ x } { item_part{ &c, items, name, q = sub_field{ x } } } else { null }
+                let pd = if is_sub{ x } { item_part_deep{ &c, items, name, q = sub_field{ x } } } else { null }
+                let ys = part ifnull { ps }
+                out = set_union{ c, a = out, b = set_union{ c, a = if is_primed{ x } { contents{ c, xs = ys } } else { ys }, b = pd ifnull { ds } } }
+            }
+        }
+        return out
+    }
+
+    fn conv_target { conv: ?Conv } -> Id {
+        // `conv != null` first: on a ?Conv, `some` names the optional's own variant.
+        if conv != null and conv is some{ to } | slice{ to } | addr_slice{ to } { return to }
+        return types::NO_TYPE
+    }
+
+    // The operators whose left side may be a pointer, for pointer arithmetic.
+    fn is_arith { op: tok::Kind } -> bool {
+        return op == tok::Kind::plus or op == tok::Kind::minus or op == tok::Kind::star or op == tok::Kind::slash
+            or op == tok::Kind::percent or op == tok::Kind::amp or op == tok::Kind::pipe or op == tok::Kind::caret
+    }
+
+    // The context fields of the function a call calls.
+    fn callee_fields { c: Checker, e: syntax::Expr } -> []types::Field {
+        if e.k is braced{ callee } and types::get{ s = c.ty, id = types::prune{ s = c.ty, t = type_of_expr{ c, e = callee.* } } } is func{ fields } { return fields }
+        return slice::empty(types::Field){}
+    }
+
+    fn field_is_mut { fields: []types::Field, name: []u8 } -> bool {
+        let f = types::find_field{ fields, name }
+        return f != null and f.mutable
+    }
+
+    // `&x`: a stack pointer to x's root local, unless it points into the caller; through a
+    // deref, whatever the pointer is derived from.
+    fn derive_addr { mut c: Checker, e: syntax::Expr } -> []u32 {
+        let p = place_path{ c, e }
+        if p != null {
+            // A `for`'s `&x` points into what the loop goes over, as `&s[i]` does.
+            if get_var{ c, v = p.root }.each and get_var{ c, v = p.root }.indirect { return derived_of{ c, v = p.root } }
+            if get_var{ c, v = p.root }.indirect { return no_vars{} }
+            return set_add{ c, xs = no_vars{}, n = p.root }
+        }
+        let mut b = e
+        while access_of{ c, e = b } is field | arr {
+            match b.k {
+                field{ base } => { b = base.* }
+                index{ base } => { b = base.* }
+                else => { return no_vars{} }
+            }
+        }
+        // A capability's static lives as long as the program, whatever holds the capability.
+        if access_of{ c, e = b } is stat { return no_vars{} }
+        match b.k {
+            field{ base } => { return derives_raw{ &c, e = base.* } }
+            index{ base } => { return derives_raw{ &c, e = base.* } }
+            deref{ base } => { return derives_raw{ &c, e = base.* } }
+            else => { return no_vars{} }
+        }
+    }
+
+    fn derives_if { mut c: Checker, x: syntax::If } -> []u32 {
+        let mut out = derives_block{ &c, b = x.then }
+        let els = x.els
+        if els != null { out = set_union{ c, a = out, b = derives_block{ &c, b = els } } }
+        return out
+    }
+
+    fn derives_match { mut c: Checker, x: syntax::Match } -> []u32 {
+        let mut out = no_vars{}
+        let mut i: usize = 0
+        while i < x.arms.len {
+            out = set_union{ c, a = out, b = derives_block{ &c, b = x.arms[i].body } }
+            i = i + 1
+        }
+        return out
+    }
+
+    // What the value of a branch of an `if` or `match` expression is derived from.
+    fn derives_block { mut c: Checker, b: syntax::Block } -> []u32 {
+        if b.stmts.len == 0 { return no_vars{} }
+        return derives_value{ &c, v = branch_value{ s = b.stmts[b.stmts.len - 1] } }
+    }
+
+    fn derives_value { mut c: Checker, v: Value } -> []u32 {
+        match v {
+            expr{ e } => { return derives{ &c, e } }
+            nested{ s } => {
+                if not contains_ptr{ &c, t = value_ty{ c, k = stmt_key{ s } }, seen = no_vars{} } { return no_vars{} }
+                match s.k {
+                    cond{ x } => { return derives_if{ &c, x } }
+                    choose{ x } => { return derives_match{ &c, x } }
+                    else => {}
+                }
+            }
+            none => {}
+        }
+        return no_vars{}
+    }
+
+    // The places a `&fn` value holds: a `&fn` local's, a bind's, or those of the branches of an
+    // `if` or `match` expression.
+    fn held_of { c: Checker, e: syntax::Expr } -> []Place {
+        let none: []Place = slice::empty(Place){}
+        if nodes::get{ m = c.convs, key = expr_key{ e } } != null { return none }
+        match e.k {
+            path => {
+                if nodes::get{ m = c.refs, key = expr_key{ e } } is local{ var } { return held_by{ c, v = var } }
+            }
+            braced{ bind } => {
+                if bind {
+                    let h = map::get{ m = c.holds, key = expr_key{ e } }
+                    if h != null { return h }
+                }
+            }
+            builtin => {
+                // A writer, an @fmt without a put, holds what its holes hold.
+                let h = map::get{ m = c.holds, key = expr_key{ e } }
+                if h != null { return h }
+            }
+            ifx{ x } => {
+                let mut out = held_block{ c, b = x.then }
+                let els = x.els
+                if els != null { out = place_concat{ c, a = out, b = held_block{ c, b = els } } }
+                return out
+            }
+            matchx{ x } => {
+                let mut out = none
+                let mut i: usize = 0
+                while i < x.arms.len {
+                    out = place_concat{ c, a = out, b = held_block{ c, b = x.arms[i].body } }
+                    i = i + 1
+                }
+                return out
+            }
+            overflow{ els } => { return held_block{ c, b = els } }
+            else => {}
+        }
+        return none
+    }
+
+    fn held_block { c: Checker, b: syntax::Block } -> []Place {
+        if b.stmts.len == 0 { return slice::empty(Place){} }
+        return held_value{ c, v = branch_value{ s = b.stmts[b.stmts.len - 1] } }
+    }
+
+    fn held_value { c: Checker, v: Value } -> []Place {
+        let none: []Place = slice::empty(Place){}
+        match v {
+            expr{ e } => { return held_of{ c, e } }
+            nested{ s } => {
+                if nodes::get{ m = c.convs, key = stmt_key{ s } } != null { return none }
+                match s.k {
+                    cond{ x } => {
+                        let mut out = held_block{ c, b = x.then }
+                        let els = x.els
+                        if els != null { out = place_concat{ c, a = out, b = held_block{ c, b = els } } }
+                        return out
+                    }
+                    choose{ x } => {
+                        let mut out = none
+                        let mut i: usize = 0
+                        while i < x.arms.len {
+                            out = place_concat{ c, a = out, b = held_block{ c, b = x.arms[i].body } }
+                            i = i + 1
+                        }
+                        return out
+                    }
+                    else => {}
+                }
+            }
+            none => {}
+        }
+        return none
+    }
+
+    fn place_concat { c: Checker, a: []Place, b: []Place } -> []Place {
+        if b.len == 0 { return a }
+        let mut out = list::new(Place){ realloc = arena::alloc, heap = c.heap }
+        let mut i: usize = 0
+        while i < a.len + b.len {
+            add_place{ xs = &out, p = if i < a.len { a[i] } else { b[i - a.len] } }
+            i = i + 1
+        }
+        return list::items{ list = out }
+    }
+
+    // Local v as the escape check's messages name it: "local `x`", or "an array literal" for the
+    // hidden local of an array literal's view (View).
+    fn describe_local { c: Checker, v: u32 } -> utf8::String {
+        let x = get_var{ c, v }
+        if x.kind == VarKind::literal { return utf8::from_literal{ "an array literal" } }
+        let mut b = message{ c }
+        try! utf8::push_fmt{ &b, text = @fmt("local `{}`", x.name) }
+        return utf8::view{ b }
+    }
+
+    // Locals in the order of their declarations, so that a message about one of several names
+    // the one ctxi names.
+    fn vars_in_order { c: Checker, xs: []u32 } -> []u32 {
+        let mut out = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+        let mut i: usize = 0
+        while i < xs.len {
+            push{ xs = &out, n = xs[i] }
+            let ys = list::items{ list = out }
+            let mut k = ys.len - 1
+            while k > 0 and get_var{ c, v = ys[k] }.at.start < get_var{ c, v = ys[k - 1] }.at.start {
+                let t = ys[k]
+                ys[k] = ys[k - 1]
+                ys[k - 1] = t
+                k = k - 1
+            }
+            i = i + 1
+        }
+        return list::items{ list = out }
+    }
+
+    // Places ordered by their roots' declarations, then by their steps: a field before an index,
+    // fields by name, a prefix first.
+    fn places_in_order { c: Checker, xs: []Place } -> []Place {
+        let mut out = list::new(Place){ realloc = arena::alloc, heap = c.heap }
+        let mut i: usize = 0
+        while i < xs.len {
+            add_place{ xs = &out, p = xs[i] }
+            let ys = list::items{ list = out }
+            let mut k = ys.len - 1
+            while k > 0 and place_less{ c, a = ys[k], b = ys[k - 1] } {
+                let t = ys[k]
+                ys[k] = ys[k - 1]
+                ys[k - 1] = t
+                k = k - 1
+            }
+            i = i + 1
+        }
+        return list::items{ list = out }
+    }
+
+    fn place_less { c: Checker, a: Place, b: Place } -> bool {
+        let ra = get_var{ c, v = a.root }.at.start
+        let rb = get_var{ c, v = b.root }.at.start
+        if ra != rb { return ra < rb }
+        let mut i: usize = 0
+        while i < a.steps.len and i < b.steps.len {
+            let x = a.steps[i]
+            let y = b.steps[i]
+            let xi = slice::eq_bytes{ a = x, b = "[" }
+            let yi = slice::eq_bytes{ a = y, b = "[" }
+            if xi != yi { return yi }
+            if not xi and not slice::eq_bytes{ a = x, b = y } { return bytes_less{ a = x, b = y } }
+            i = i + 1
+        }
+        return a.steps.len < b.steps.len
+    }
+
+    fn bytes_less { a: []u8, b: []u8 } -> bool {
+        let mut i: usize = 0
+        while i < a.len and i < b.len {
+            if a[i] != b[i] { return a[i] < b[i] }
+            i = i + 1
+        }
+        return a.len < b.len
+    }
+
+    // A store of rhs into a place rooted at local root, or through a pointer (through). The
+    // place can't hold the address of a local that ends before it, or that is the caller's.
+    // part: the path of the part of root's place it goes into, or NONE for all of it.
+    fn check_store { mut c: Checker, root: u32, through: bool, rhs: syntax::Expr, at: source::Span, part: u32 } {
+        late{ &c, x = Late::store{ root, through, rhs, at, part } }
+        if not through { link_copies{ &c, v = root, e = rhs } }
+        let found = derives{ &c, e = rhs }
+        if found.len == 0 { return }
+        let t = value_ty{ c, k = expr_key{ e = rhs } }
+        let ds = vars_in_order{ c, xs = found }
+        let name = describe_local{ c, v = ds[0] }
+        // One that holds it through what a task returns says so: the store outlives it, unless
+        // it is a local within its scope, which takes it.
+        let outlives = through or get_var{ c, v = root }.indirect or get_var{ c, v = root }.depth < get_var{ c, v = ds[0] }.depth
+        if outlives and comes_from_task{ &c, e = rhs, v = ds[0] } {
+            let mut f = message{ c }
+            try! utf8::push_fmt{ b = &f, text = @fmt("use it where {} is, or give the task data that outlives this store", name.bytes) }
+            if let m = describe_task_escape{ &c, v = ds[0], part = 0, what = "this value", fix = utf8::view{ b = f }.bytes } {
+                escape_error{ &c, t, at, msg = m }
+                return
+            }
+        }
+        if through {
+            note_local{ &c, v = ds[0] }
+            escape_errorf{ &c, t, at, msg = @fmt("cannot store the address of {} through a pointer", name.bytes) }
+            return
+        }
+        let r = get_var{ c, v = root }
+        if r.indirect {
+            note_local{ &c, v = ds[0] }
+            note_local{ &c, v = root }
+            escape_errorf{ &c, t, at, msg = @fmt("cannot store the address of {} in `{}`, which belongs to the caller", name.bytes, r.name) }
+            return
+        }
+        let mut i: usize = 0
+        while i < ds.len {
+            let l = get_var{ c, v = ds[i] }
+            if r.depth < l.depth {
+                note_local{ &c, v = ds[i] }
+                note_local{ &c, v = root }
+                escape_errorf{ &c, t, at, msg = @fmt("`{}` outlives {} whose address it would hold", r.name, describe_local{ c, v = ds[i] }.bytes) }
+                return
+            }
+            i = i + 1
+        }
+        let plain = if map::len{ m = c.task_results } == 0 { ds } else { derive_plain{ &c, e = rhs, contents_of = false } }
+        if part == NONE { add_derived{ &c, v = root, xs = ds, plain } } else { add_derived_part{ &c, v = root, at = part, xs = ds, plain } }
+        // What the value's pointees hold, the local's pointees do.
+        let deep = derives_deep{ &c, e = rhs }
+        if deep.len > 0 { add_local_deep{ &c, v = root, xs = deep, plain = deep } }
+    }
+
+    // A bound function stored in local v can't hold a place that ends before v does (§6).
+    fn check_bound_scope { mut c: Checker, v: u32, places: []Place, at: source::Span } {
+        let held = places_in_order{ c, xs = places }
+        let x = get_var{ c, v }
+        let mut i: usize = 0
+        while i < held.len {
+            let r = get_var{ c, v = held[i].root }
+            if x.depth < r.depth {
+                note_local{ &c, v = held[i].root }
+                note_local{ &c, v }
+                flow_errorf{ &c, at, msg = @fmt("bound function stored in `{}` holds `{}`, which does not live as long", x.name, r.name) }
+                return
+            }
+            i = i + 1
+        }
+    }
+
+    // A call's mut references, `&p` for a `mut` field (holder empty), and the places held by its
+    // bound-function arguments (holder names the argument), which must not overlap (§3.1) but
+    // where the callee uses them apart. field is the callee's field each is given for.
+    // at is where the call names it: the argument, the `..` that forwards it, or the callee.
+    struct HeldRef { p: Place, holder: []u8, field: []u8, at: source::Span }
+
+    // The note for an error about two of a call's mut references: where the call is given r.
+    fn note_ref { mut c: Checker, r: HeldRef } {
+        if r.holder.len == 0 {
+            if r.field.len == 0 {
+                notef{ &c, at = r.at, msg = @fmt("`{}` is given here", place_str{ c, p = r.p }.bytes) }
+            } else {
+                notef{ &c, at = r.at, msg = @fmt("`{}` is given here, for `{}`", place_str{ c, p = r.p }.bytes, r.field) }
+            }
+        } else if r.field.len == 0 {
+            notef{ &c, at = r.at, msg = @fmt("`{}`, which holds `{}`, is here", r.holder, place_str{ c, p = r.p }.bytes) }
+        } else {
+            notef{ &c, at = r.at, msg = @fmt("`{}`, which holds `{}`, is given here, for `{}`", r.holder, place_str{ c, p = r.p }.bytes, r.field) }
+        }
+    }
+
+    // callee is the fn the call names, or NONE, and name how messages name it.
+    fn check_exclusive { mut c: Checker, e: syntax::Expr, items: []syntax::Item, fields: []types::Field, callee: u32, name: utf8::String } -> []Place {
+        let mut refs = list::new(HeldRef){ realloc = arena::alloc, heap = c.heap }
+        // What a bound function that is called holds, it is given too (no field).
+        if e.k is braced{ callee = ce } {
+            if nodes::get{ m = c.refs, key = expr_key{ e = ce.* } } is local{ var } {
+                held_refs{ xs = &refs, c, places = held_by{ c, v = var }, holder = get_var{ c, v = var }.name, field = "", at = ce.span }
+            }
+        }
+        let mut i: usize = 0
+        while i < items.len {
+            let it = items[i]
+            let f = types::find_field{ fields, name = item_name{ c, it } }
+            if f != null {
+                if f.mutable {
+                    if it.value.k is addr{ e = x } {
+                        let p = place_path{ c, e = x.* }
+                        if p != null { add_ref{ xs = &refs, r = HeldRef{ p, holder = "", field = item_name{ c, it }, at = it.value.span } } }
+                    }
+                } else {
+                    let holder = match it.value.k {
+                        path{ segs } => { if nodes::get{ m = c.convs, key = expr_key{ e = it.value } } == null { segs[0].name.text } else { item_name{ c, it } } }
+                        else => { item_name{ c, it } }
+                    }
+                    held_refs{ xs = &refs, c, places = held_of{ c, e = it.value }, holder, field = item_name{ c, it }, at = it.value.span }
+                }
+            }
+            i = i + 1
+        }
+        let fw = map::get{ m = c.forwards, key = expr_key{ e } }
+        if fw != null {
+            i = 0
+            while i < fw.len {
+                let f = fw[i]
+                if f.mutable {
+                    add_ref{ xs = &refs, r = HeldRef{ p = Place{ root = root_var{ c, v = f.var }, steps = slice::empty([]u8){} }, holder = "", field = f.name, at = expr_at{ e } } }
+                } else if f.conv == null {
+                    held_refs{ xs = &refs, c, places = held_by{ c, v = f.var }, holder = f.name, field = f.name, at = expr_at{ e } }
+                }
+                i = i + 1
+            }
+        }
+        let rs = list::items{ list = refs }
+        overlapping{ &c, e, rs, callee, name }
+        return places_of{ c, rs }
+    }
+
+    // Call e's mut references rs that overlap (§3.1, rules 4 and 8). Where the callee is a fn
+    // with a body, a pair with a `&p` in it is kept for split_post, which knows what the fn does
+    // through each of its fields; the first other pair is an error now. An `@fmt` has no name.
+    fn overlapping { mut c: Checker, e: syntax::Expr, rs: []HeldRef, callee: u32, name: utf8::String } {
+        let known = has_body{ c, d = callee }
+        let mut i: usize = 0
+        while i < rs.len {
+            let mut j = i + 1
+            while j < rs.len {
+                let a = rs[i]
+                let b = rs[j]
+                // A capability never changes (§15, rule 8): two references to one don't conflict,
+                // and a start's task shares those its starter passes on (§15, Tasks, rule 9).
+                let shared = a.p.steps.len == 0 and types::get{ s = c.ty, id = types::prune{ s = c.ty, t = get_var{ c, v = a.p.root }.ty } } is cap
+                // One bound function's places are held together: its binds were checked.
+                let together = a.holder.len > 0 and slice::eq_bytes{ a = a.holder, b = b.holder }
+                if overlap{ p = a.p, q = b.p } and not shared and not together {
+                    if known and (a.holder.len == 0 or b.holder.len == 0) {
+                        try! list::push{ list = &c.split_cands, item = SplitCand{ e, callee, name, a, b } }
+                    } else {
+                        let mut m = message{ c }
+                        try! split_head{ c, a, b, m = &m }
+                        let called = (a.holder.len > 0 and a.field.len == 0) or (b.holder.len > 0 and b.field.len == 0)
+                        if name.bytes.len > 0 and called {
+                            try! utf8::push{ b = &m, s = utf8::from_literal{ ", the bound function called: it can't be given a place it holds; pass another, or call the function it was bound from" } }
+                        } else if name.bytes.len > 0 and a.holder.len > 0 and b.holder.len > 0 {
+                            try! utf8::push_fmt{ b = &m, text = @fmt(": `{}` may change it too, whenever it is called; pass one of them", a.holder) }
+                        } else if name.bytes.len > 0 {
+                            try! utf8::push{ b = &m, s = SPLIT_UNKNOWN }
+                        }
+                        note_ref{ &c, r = a }
+                        note_ref{ &c, r = b }
+                        flow_error{ &c, at = expr_at{ e }, msg = utf8::view{ b = m } }
+                        return
+                    }
+                }
+                j = j + 1
+            }
+            i = i + 1
+        }
+    }
+
+    // After the start of a message about two places given to a callee with no body to look at.
+    const SPLIT_UNKNOWN: utf8::String = utf8::from_literal{ ": only a call to a named function with a body may be given places that overlap, and only where the function uses them apart; pass one of them" }
+
+    // How a message starts about a and b, which overlap.
+    fn split_head { c: Checker, a: HeldRef, b: HeldRef, mut m: utf8::Builder(Heap) } -> ! {
+        if a.holder.len == 0 and b.holder.len == 0 { return utf8::push_fmt{ b = &m, text = @fmt("two mut references to `{}` in one call", place_str{ c, p = a.p }.bytes) } }
+        let holder = if b.holder.len > 0 { b.holder } else { a.holder }
+        let place = if a.holder.len == 0 { a.p } else { b.p }
+        return utf8::push_fmt{ b = &m, text = @fmt("`{}` overlaps a place held by `{}`", place_str{ c, p = place }.bytes, holder) }
+    }
+
+    // Whether d is a fn declared with a body: one whose summary can say what it does with its
+    // fields.
+    fn has_body { c: Checker, d: u32 } -> bool {
+        if d == NONE { return false }
+        let func{ external } = get_decl{ c, d }.syn.k else { return false }
+        return not external
+    }
+
+    fn add_ref { mut xs: list::List(HeldRef, Heap), r: HeldRef } {
+        try! list::push{ list = &xs, item = r }
+    }
+
+    fn held_refs { mut xs: list::List(HeldRef, Heap), c: Checker, places: []Place, holder: []u8, field: []u8, at: source::Span } {
+        let ps = places_in_order{ c, xs = places }
+        let mut i: usize = 0
+        while i < ps.len {
+            add_ref{ &xs, r = HeldRef{ p = ps[i], holder, field, at } }
+            i = i + 1
+        }
+    }
+}

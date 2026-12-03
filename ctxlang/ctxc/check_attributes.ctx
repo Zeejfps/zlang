@@ -1,0 +1,1830 @@
+// The checker (check.ctx): the attributes the compiler declares, tests (§20), tasks (§15)
+// and attributes (§18), with what build::declarations gives generators of them (§19).
+
+use std::{arena, ascii, list, map, slice, utf8}
+
+namespace check {
+    // ---- the attributes the compiler declares: `#comptime` and the rest
+
+    // The fns with `#comptime`, checked once their signatures are resolved: a call of one is
+    // computed while compiling (call_args), in a const's initializer too, so they are known
+    // before any body is checked.
+    fn compiler_attributes { mut c: Checker } {
+        let mut f: usize = 0
+        while f < c.files.len {
+            compiler_attr_list{ &c, file = @as(u32, f), decls = c.files[f].tree.decls, ns = ROOT }
+            f = f + 1
+        }
+    }
+
+    fn compiler_attr_list { mut c: Checker, file: u32, decls: []syntax::Decl, ns: u32 } {
+        let mut i: usize = 0
+        while i < decls.len {
+            let x = decls[i]
+            // An api.ctx's half: its attributes are checked against its definition's (halves).
+            if is_half{ c, file, x } {
+                i = i + 1
+                continue
+            }
+            let mut seen_comptime = false
+            let mut seen_start = false
+            let mut seen_panic = false
+            let mut seen_pure = false
+            let mut seen_bound = false
+            let mut seen_handle = false
+            let mut seen_scope = false
+            let mut seen_test = false
+            let mut seen_runner = false
+            let mut k: usize = 0
+            while k < x.attrs.len {
+                let a = x.attrs[k]
+                let which = compiler_attr{ c, a, ns }
+                if which != null {
+                    use_attr{ &c, a, which }
+                    match which {
+                        comptime => {
+                            comptime_attr{ &c, x, file, a, seen = seen_comptime }
+                            seen_comptime = true
+                        }
+                        start => {
+                            hook_attr{ &c, x, file, a, which, seen = seen_start }
+                            seen_start = true
+                        }
+                        panic => {
+                            hook_attr{ &c, x, file, a, which, seen = seen_panic }
+                            seen_panic = true
+                        }
+                        stack_limit => {
+                            error{ &c, at = a.span, msg = utf8::from_literal{ "`stack_limit` applies only to a capability's static, `static name: usize`" } }
+                        }
+                        thread_local => {
+                            error{ &c, at = a.span, msg = utf8::from_literal{ "`thread_local` applies only to a capability's static, `static name: T`" } }
+                        }
+                        pure => {
+                            pure_attr{ &c, x, file, a, seen = seen_pure }
+                            seen_pure = true
+                        }
+                        thread_bound => {
+                            bound_attr{ &c, x, file, a, seen = seen_bound }
+                            seen_bound = true
+                        }
+                        loan_holder => {
+                            handle_attr{ &c, x, file, a, seen = seen_handle }
+                            seen_handle = true
+                        }
+                        setting => {
+                            error{ &c, at = a.span, msg = SETTING_PLACE }
+                        }
+                        scope_end => {
+                            scope_attr{ &c, x, file, a, seen = seen_scope }
+                            seen_scope = true
+                        }
+                        test => {
+                            test_attr{ &c, x, file, a, seen = seen_test }
+                            seen_test = true
+                        }
+                        test_main => {
+                            hook_attr{ &c, x, file, a, which, seen = seen_runner }
+                            seen_runner = true
+                        }
+                        c_link => { link_attr{ &c, x, file, a } }
+                        // checked with the other attributes, once consts are folded (attribute_list)
+                        c_symbol | c_callback | c_export => {}
+                    }
+                }
+                k = k + 1
+            }
+            if not seen_pure and x.k is func{ name, external } and external { pure_or_cap{ &c, x, file, name } }
+            if x.k is record{ fields } { setting_attrs{ &c, x, file, fields, ns } }
+            if x.k is space{ decls = inner } {
+                let child = map::get{ m = c.space_of, key = key{ file, id = x.id } }
+                if child != null { compiler_attr_list{ &c, file, decls = inner, ns = child } }
+            }
+            i = i + 1
+        }
+    }
+
+    // A compiler attribute's name, for messages.
+    fn attr_name { a: Attribute } -> []u8 {
+        return match a { comptime => { "comptime" } start => { "start" } panic => { "panic" } stack_limit => { "stack_limit" } thread_local => { "thread_local" } pure => { "pure" } thread_bound => { "thread_bound" } test => { "test" } test_main => { "test_main" } c_symbol => { "c_symbol" } c_callback => { "c_callback" } c_export => { "c_export" } c_link => { "c_link" } loan_holder => { "loan_holder" } setting => { "setting" } scope_end => { "scope_end" } }
+    }
+
+    // The attribute the compiler declares that a names, if it is one: `#comptime`, `#test`
+    // (§18, Attributes, rule 4). An attribute names a struct, so its lookup passes over every
+    // other kind, as `#test` passes over std's namespace `test`, and no struct can take a
+    // compiler attribute's name (reserved): the name is the compiler's wherever it is written.
+    fn compiler_attr { c: Checker, a: syntax::Attr, ns: u32 } -> ?Attribute {
+        let braced{ callee } = a.value.k else { return null }
+        let path{ segs } = callee.k else { return null }
+        if segs.len != 1 or segs[0].targs != null { return null }
+        let attr{ a = which } = map::get{ m = get_space{ c, ns = UNIVERSE }.paths, key = segs[0].name.text } else { return null }
+        return which
+    }
+
+    // Records what a compiler attribute's name refers to. It takes no fields: `#comptime`
+    // alone.
+    fn use_attr { mut c: Checker, a: syntax::Attr, which: Attribute } {
+        let braced{ callee, items } = a.value.k else { return }
+        let path{ segs } = callee.k else { return }
+        record_ref{ &c, n = segs[0].name, r = Ref::attr{ a = which } }
+        // `#test{ panics = "text" }` and the C attributes take fields (test_attr, c_fields).
+        if items.len > 0 and not takes_fields{ a = which } {
+            errorf{ &c, at = items[0].span, msg = @fmt("`{}` takes no fields", segs[0].name.text) }
+        }
+    }
+
+    fn takes_fields { a: Attribute } -> bool {
+        return a == Attribute::test or a == Attribute::c_symbol or a == Attribute::c_callback or a == Attribute::c_export or a == Attribute::c_link
+    }
+
+    // `#comptime` on x (§18, Comptime fns): a fn with a body, generic or not, whose every call
+    // is computed while compiling. Its context holds no capability, since nothing that reaches
+    // outside the program runs while compiling, and no `mut` field, whose argument would be a
+    // place, which exists only when the program runs; its result is a value a const may hold
+    // (§14, rule 1), or a `!T` of one.
+    fn comptime_attr { mut c: Checker, x: syntax::Decl, file: u32, a: syntax::Attr, seen: bool } {
+        let func{ params, ret, external } = x.k else {
+            error{ &c, at = a.span, msg = utf8::from_literal{ "`comptime` applies only to a fn" } }
+            return
+        }
+        if external {
+            error{ &c, at = a.span, msg = utf8::from_literal{ "`comptime` applies only to a fn with a body, not an extern fn" } }
+            return
+        }
+        if seen {
+            error{ &c, at = a.span, msg = utf8::from_literal{ "duplicate `comptime` attribute" } }
+            return
+        }
+        let d = nodes::get{ m = c.decl_of, key = key{ file, id = x.id } } ifnull { return }
+        let fd = get_decl{ c, d }
+        let mut bad = false
+        for f at i in fd.fields {
+            let at = if i < params.len { params[i].name.span } else { x.span }
+            if f.mutable {
+                errorf{ &c, at, msg = @fmt("a `comptime` fn's fields are read-only: `mut {}` takes a place, which exists only when the program runs", f.name) }
+                bad = true
+            } else if reaches_cap{ &c, t = f.ty, depth = 0 } {
+                errorf{ &c, at, msg = @fmt("a `comptime` fn's context holds no capability, since nothing that reaches outside the program runs while compiling: `{}` has type {}", f.name, tstr{ c, t = f.ty }.bytes) }
+                bad = true
+            }
+        }
+        let t = converts_to{ c, f = d }
+        if t == types::ERROR { return }
+        let ret_at = if ret == null { x.span } else { ret.span }
+        if t == types::VOID {
+            error{ &c, at = ret_at, msg = utf8::from_literal{ "a `comptime` fn returns a value, a T or a !T: what its call is while compiling" } }
+            return
+        }
+        if holds_fn{ &c, t, depth = 0 } {
+            errorf{ &c, at = ret_at, msg = @fmt("a `comptime` fn's result is a value a const may hold, and {} holds a function value, which would point to memory that doesn't outlive compiling", tstr{ c, t }.bytes) }
+            return
+        }
+        if bad { return }
+        try! map::put{ m = &c.comptimes, key = d, value = true }
+        push{ xs = &c.ct_fns, n = d }
+    }
+
+    // Whether fn d is `#comptime` (comptime_attr), so that its every call is computed while
+    // compiling (§18, Comptime fns).
+    fn is_comptime { c: Checker, d: u32 } -> bool {
+        return d != NONE and map::has{ m = c.comptimes, key = d }
+    }
+
+    // Whether a value of type t is, points to or holds a capability.
+    fn reaches_cap { mut c: Checker, t: Id, depth: u32 } -> bool {
+        if depth > 64 { return false }
+        let x = types::prune{ s = c.ty, t }
+        match types::get{ s = c.ty, id = x } {
+            cap => { return true }
+            ptr{ elem } | slice{ elem } | array{ elem } | opt{ elem } => { return reaches_cap{ &c, t = elem, depth = depth + 1 } }
+            distinct{ base } => { return reaches_cap{ &c, t = base, depth = depth + 1 } }
+            record => {
+                for f in struct_fields{ &c, t = x } { if reaches_cap{ &c, t = f.ty, depth = depth + 1 } { return true } }
+                return false
+            }
+            else => { return false }
+        }
+    }
+
+    // Whether a value of type t is or holds a function value.
+    fn holds_fn { mut c: Checker, t: Id, depth: u32 } -> bool {
+        if depth > 64 { return false }
+        let x = types::prune{ s = c.ty, t }
+        match types::get{ s = c.ty, id = x } {
+            func => { return true }
+            slice{ elem } | array{ elem } | opt{ elem } => { return holds_fn{ &c, t = elem, depth = depth + 1 } }
+            distinct{ base } => { return holds_fn{ &c, t = base, depth = depth + 1 } }
+            record => {
+                for f in struct_fields{ &c, t = x } { if holds_fn{ &c, t = f.ty, depth = depth + 1 } { return true } }
+                return false
+            }
+            sum => {
+                for v in variants_of{ &c, t = x } {
+                    let fs = v.fields ifnull { continue }
+                    for f in fs { if holds_fn{ &c, t = f.ty, depth = depth + 1 } { return true } }
+                }
+                return false
+            }
+            else => { return false }
+        }
+    }
+
+    // `#start` or `#panic` on x (§15, Entry point): a fn with a body and no generic
+    // parameters. The runtime calls it, and supplies its context: capabilities without fields,
+    // as `main`'s, and the fields hook_field names. A start fn returns the exit code, and a
+    // panic fn nothing. std declares one of each, and the program's replaces std's (start_fn).
+    fn hook_attr { mut c: Checker, x: syntax::Decl, file: u32, a: syntax::Attr, which: Attribute, seen: bool } {
+        let name = attr_name{ a = which }
+        let func{ tparams, params, ret, external } = x.k else {
+            errorf{ &c, at = a.span, msg = @fmt("`{}` applies only to a fn", name) }
+            return
+        }
+        if external {
+            errorf{ &c, at = a.span, msg = @fmt("`{}` applies only to a fn with a body, not an extern fn", name) }
+            return
+        }
+        if seen {
+            errorf{ &c, at = a.span, msg = @fmt("duplicate `{}` attribute", name) }
+            return
+        }
+        if tparams.len > 0 {
+            errorf{ &c, at = a.span, msg = @fmt("a `{}` fn can't be generic", name) }
+            return
+        }
+        let d = nodes::get{ m = c.decl_of, key = key{ file, id = x.id } } ifnull { return }
+        let fd = get_decl{ c, d }
+        let bad = c.diags.errors
+        let r = types::prune{ s = c.ty, t = fd.ret }
+        let ret_at = if ret == null { x.span } else { ret.span }
+        if which == Attribute::start and r != types::I32 and r != types::ERROR {
+            error{ &c, at = ret_at, msg = utf8::from_literal{ "a `start` fn returns the exit code, an i32" } }
+        }
+        if which == Attribute::test_main and r != types::I32 and r != types::ERROR {
+            error{ &c, at = ret_at, msg = utf8::from_literal{ "a `test_main` fn returns the exit code, an i32" } }
+        }
+        if which == Attribute::panic and r != types::VOID and r != types::ERROR {
+            error{ &c, at = ret_at, msg = utf8::from_literal{ "a `panic` fn returns nothing" } }
+        }
+        let mut i: usize = 0
+        while i < fd.fields.len {
+            let f = fd.fields[i]
+            let t = types::prune{ s = c.ty, t = f.ty }
+            let at = if i < params.len { params[i].span } else { x.span }
+            if t == types::ERROR {
+                i = i + 1
+                continue
+            }
+            if types::get{ s = c.ty, id = t } is cap{ decl } {
+                if decl == build_cap{ c } {
+                    errorf{ &c, at, msg = @fmt("a `{}` fn cannot take a Build: only a build program's `fn build` receives one", name) }
+                } else if decl == std_decl_top{ c, name = "Test" } and which != Attribute::test_main {
+                    errorf{ &c, at, msg = @fmt("a `{}` fn cannot take a Test: only a `test` fn and the `test_main` fn receive one", name) }
+                } else if loaded_cap{ c, t } {
+                    errorf{ &c, at, msg = @fmt("a `{}` fn cannot take `{}`: a capability with fields comes from a function of its namespace, not the runtime", name, tstr{ c, t }.bytes) }
+                }
+            } else if f.mutable or not hook_field{ &c, which, name = f.name, t } {
+                if which == Attribute::start {
+                    errorf{ &c, at, msg = @fmt("a `start` fn's context is capabilities, `argc: i32`, `argv: *?*u8` and `main: &fn{{ args: [][]u8 }} -> i32`, not `{}: {}`", f.name, tstr{ c, t }.bytes) }
+                } else if which == Attribute::test_main {
+                    errorf{ &c, at, msg = @fmt("a `test_main` fn's context is capabilities, `args: [][]u8`, `count: usize`, `case: &fn{{ index: usize }} -> test::Case` and `run: &fn{{ index: usize }} -> i32`, not `{}: {}`", f.name, tstr{ c, t }.bytes) }
+                } else {
+                    errorf{ &c, at, msg = @fmt("a `panic` fn's context is capabilities, `msg: []u8`, `file: []u8`, `line: u32` and `col: u32`, not `{}: {}`", f.name, tstr{ c, t }.bytes) }
+                }
+            }
+            i = i + 1
+        }
+        if c.diags.errors != bad { return }
+        let own: usize = if file < c.std_files { 0 } else { 1 }
+        let had = if which == Attribute::start { c.starts[own] } else if which == Attribute::test_main { c.test_mains[own] } else { c.panics[own] }
+        if had != NONE {
+            let whose = if own == 0 { "std's" } else { "the program's" }
+            errorf{ &c, at = a.span, msg = @fmt("a second `{}` fn: `{}` is {} already", name, get_decl{ c, d = had }.name.text, whose) }
+            return
+        }
+        if which == Attribute::start { c.starts[own] = d } else if which == Attribute::test_main { c.test_mains[own] = d } else { c.panics[own] = d }
+    }
+
+    // ---- tests (§20)
+
+    // A `#test` fn of the program's: with `#test{ panics = "text" }`, the text its panic's
+    // message must contain, and with `#test{ skip = "why" }`, why it isn't run.
+    struct TestFn { decl: u32, panics: ?[]u8, skip: ?[]u8 }
+
+    // `#test` on x (§20): a fn with a body and no generic parameters, which a test build
+    // runs. Its context is capabilities without fields, which the runner's process supplies as
+    // `main`'s are, one of them a `Test`, and its result nothing or a bare `!`. std's own
+    // aren't the program's tests.
+    fn test_attr { mut c: Checker, x: syntax::Decl, file: u32, a: syntax::Attr, seen: bool } {
+        let func{ tparams, params, ret, external } = x.k else {
+            error{ &c, at = a.span, msg = utf8::from_literal{ "`test` applies only to a fn" } }
+            return
+        }
+        if external {
+            error{ &c, at = a.span, msg = utf8::from_literal{ "`test` applies only to a fn with a body, not an extern fn" } }
+            return
+        }
+        if seen {
+            error{ &c, at = a.span, msg = utf8::from_literal{ "duplicate `test` attribute" } }
+            return
+        }
+        if tparams.len > 0 {
+            error{ &c, at = a.span, msg = utf8::from_literal{ "a `test` fn can't be generic" } }
+            return
+        }
+        let d = nodes::get{ m = c.decl_of, key = key{ file, id = x.id } } ifnull { return }
+        let fd = get_decl{ c, d }
+        let bad = c.diags.errors
+        // `#test{ panics = "text" }`, `#test{ skip = "why" }`, or both
+        let mut panics: ?[]u8 = null
+        let mut skip: ?[]u8 = null
+        let mut wrong = false
+        if a.value.k is braced{ items } {
+            for item in items {
+                if slice::eq_bytes{ a = item.name.text, b = "panics" } and not item.pun and not item.spread and item.value.k is str{ bytes } {
+                    if panics != null { error{ &c, at = item.span, msg = utf8::from_literal{ "`panics` is given twice" } } }
+                    panics = bytes
+                } else if slice::eq_bytes{ a = item.name.text, b = "skip" } and not item.pun and not item.spread and item.value.k is str{ bytes } {
+                    if skip != null { error{ &c, at = item.span, msg = utf8::from_literal{ "`skip` is given twice" } } }
+                    if bytes.len == 0 { error{ &c, at = item.span, msg = utf8::from_literal{ "`skip` says why the test isn't run: its text is empty" } } }
+                    skip = bytes
+                } else {
+                    wrong = true
+                    error{ &c, at = item.span, msg = utf8::from_literal{ "`test` takes two fields, each a string literal: `panics = \"text\"`, which the message of the test's panic must contain, and `skip = \"why\"`, for a test that isn't run" } }
+                }
+            }
+        }
+        let r = types::prune{ s = c.ty, t = fd.ret }
+        if r != types::VOID and r != types::ERROR and not void_result{ c, t = r } {
+            let ret_at = if ret == null { x.span } else { ret.span }
+            errorf{ &c, at = ret_at, msg = @fmt("a `test` fn returns nothing, or a `!` for the errors it passes up, not {}", tstr{ c, t = r }.bytes) }
+        }
+        let test = std_decl_top{ c, name = "Test" }
+        let mut takes = false
+        let mut i: usize = 0
+        while i < fd.fields.len {
+            let f = fd.fields[i]
+            let t = types::prune{ s = c.ty, t = f.ty }
+            let at = if i < params.len { params[i].span } else { x.span }
+            if t == types::ERROR {
+                takes = true
+            } else if types::get{ s = c.ty, id = t } is cap{ decl } {
+                if decl == test { takes = true }
+                if decl == build_cap{ c } {
+                    error{ &c, at, msg = utf8::from_literal{ "a `test` fn cannot take a Build: only a build program's `fn build` receives one" } }
+                } else if loaded_cap{ c, t } {
+                    errorf{ &c, at, msg = @fmt("a `test` fn cannot take `{}`: a capability with fields comes from a function of its namespace, not the runner", tstr{ c, t }.bytes) }
+                }
+            } else {
+                errorf{ &c, at, msg = @fmt("a `test` fn's context is capabilities, which the runner supplies as `main`'s are, and `{}` is {}: make it in the test", f.name, a_type{ c, t }.bytes) }
+            }
+            i = i + 1
+        }
+        // A test that must panic passes by that, and may check nothing. A skipped one is
+        // checked as the test it is when it runs again.
+        if not takes and test != NONE and panics == null and not wrong {
+            errorf{ &c, at = fd.name.span, msg = @fmt("a `test` fn takes a `Test`, as `mut t: Test`, which its checks report to: a test passes by what `@expect(&t, ...)` checks, and `{}` could check nothing", fd.name.text) }
+        }
+        if c.diags.errors != bad or file < c.std_files { return }
+        try! list::push{ list = &c.tests, item = TestFn{ decl = d, panics, skip } }
+    }
+
+    // The fn a test build runs in place of `main` (§20): the program's `#test_main` fn, or
+    // std's; NONE for neither.
+    fn test_main_fn { c: Checker } -> u32 {
+        return if c.test_mains[1] != NONE { c.test_mains[1] } else { c.test_mains[0] }
+    }
+
+    // In a test build, each `#test` fn that returns a `!` gets the site that writes its error
+    // (exit_site), as a failure's line: `FILE:LINE: fail: NAME: error: ` and the error.
+    fn test_sites { mut c: Checker } {
+        for t in list::items{ list = c.tests } {
+            let x = get_decl{ c, d = t.decl }
+            if not void_result{ c, t = x.ret } { continue }
+            let at = x.name.span
+            let f = c.files[at.file]
+            let p = source::position{ text = f.text, lines = f.lines, offset = at.start }
+            let mut b = message{ c }
+            try! utf8::push_fmt{ &b, text = @fmt("{}:{}: fail: {}: error: ", f.name, p.line, x.qual) }
+            exit_site{ &c, d = t.decl, before = utf8::view{ b }.bytes }
+        }
+    }
+
+    // ---- tasks (§15, Tasks)
+
+    // `#thread_bound` on x: a capability whose library may be used only on the thread that made
+    // it, or only on the main thread. One that includes it is thread-bound too (thread_bound).
+    fn bound_attr { mut c: Checker, x: syntax::Decl, file: u32, a: syntax::Attr, seen: bool } {
+        if not (x.k is cap) {
+            error{ &c, at = a.span, msg = utf8::from_literal{ "`thread_bound` applies only to a capability" } }
+            return
+        }
+        if seen {
+            error{ &c, at = a.span, msg = utf8::from_literal{ "duplicate `thread_bound` attribute" } }
+            return
+        }
+        let d = nodes::get{ m = c.decl_of, key = key{ file, id = x.id } } ifnull { return }
+        list::at{ list = c.decls, i = d }.thread_bound = true
+    }
+
+    const LINK_PLACE: utf8::String = utf8::from_literal{ "`c_link` applies only to a capability, whose extern fns need the library" }
+
+    // `#c_link{ lib, archive = false, framework = false, dirs = [] }` on x, a capability: a C
+    // library its extern fns need (§18, Extern functions, rule 11). Several may be given, each
+    // a library, in the order they are linked. Each field is a literal: `lib` a string, the
+    // library's name as `-l` takes it, or `:FILE` for a file of that name; `archive` and
+    // `framework` booleans, not both; and `dirs` an array of strings, where an archive is
+    // looked for after CTX_LIB_PATH's directories and the C compiler's own.
+    fn link_attr { mut c: Checker, x: syntax::Decl, file: u32, a: syntax::Attr } {
+        if not (x.k is cap) {
+            error{ &c, at = a.span, msg = LINK_PLACE }
+            return
+        }
+        let shape = "`lib = \"name\"`, a string literal, and, each of which may be left out, `archive = true` or `false`, `framework = true` or `false` and `dirs = [\"dir\", ...]`, string literals"
+        let mut got = Link{ lib = "", archive = false, framework = false, dirs = slice::empty([]u8){} }
+        let mut has_lib = false
+        let mut has_archive = false
+        let mut has_framework = false
+        let mut has_dirs = false
+        let mut dirs_at = a.span
+        let mut ok = true
+        if a.value.k is braced{ items } {
+            for item in items {
+                let plain = not item.pun and not item.spread
+                let name = item.name.text
+                let mut known = plain
+                let mut twice = false
+                if plain and slice::eq_bytes{ a = name, b = "lib" } and item.value.k is str{ bytes } {
+                    twice = has_lib
+                    has_lib = true
+                    got.lib = bytes
+                } else if plain and slice::eq_bytes{ a = name, b = "archive" } and item.value.k is boolean{ value } {
+                    twice = has_archive
+                    has_archive = true
+                    got.archive = value
+                } else if plain and slice::eq_bytes{ a = name, b = "framework" } and item.value.k is boolean{ value } {
+                    twice = has_framework
+                    has_framework = true
+                    got.framework = value
+                } else if plain and slice::eq_bytes{ a = name, b = "dirs" } and item.value.k is array{ elems } {
+                    let mut dirs = list::new([]u8){ realloc = arena::alloc, heap = c.heap }
+                    for e in elems {
+                        if e.k is str{ bytes } and bytes.len > 0 {
+                            try! list::push{ list = &dirs, item = bytes }
+                        } else {
+                            error{ &c, at = expr_at{ e }, msg = utf8::from_literal{ "`dirs` holds string literals, each a directory an archive is looked for in" } }
+                            ok = false
+                        }
+                    }
+                    twice = has_dirs
+                    has_dirs = true
+                    dirs_at = item.span
+                    got.dirs = list::items{ list = dirs }
+                } else {
+                    known = false
+                }
+                if not known {
+                    errorf{ &c, at = item.span, msg = @fmt("`c_link` takes {}", shape) }
+                    ok = false
+                } else if twice {
+                    errorf{ &c, at = item.span, msg = @fmt("`{}` is given twice", name) }
+                    ok = false
+                }
+            }
+        }
+        if not ok { return }
+        if not has_lib {
+            errorf{ &c, at = a.span, msg = @fmt("`c_link` takes {}", shape) }
+            return
+        }
+        let name = if got.lib.len > 0 and got.lib[0] == ':' { got.lib[1..] } else { got.lib }
+        if name.len == 0 or got.lib[0] == '-' or not link_name{ s = name } {
+            error{ &c, at = a.span, msg = utf8::from_literal{ "`lib` is a library's name as `-l` takes it, or `:` and its file's: not empty, and without `-` first, a space, a control character, `/` or `\\`" } }
+            return
+        }
+        if got.archive and got.framework {
+            error{ &c, at = a.span, msg = utf8::from_literal{ "a library is an archive or a framework, not both" } }
+            return
+        }
+        if got.framework and got.lib[0] == ':' {
+            error{ &c, at = a.span, msg = utf8::from_literal{ "a framework is named without `:`, which names a library's file" } }
+            return
+        }
+        if got.dirs.len > 0 and not got.archive {
+            error{ &c, at = dirs_at, msg = utf8::from_literal{ "`dirs` are where an archive is looked for: they go with `archive = true`" } }
+            return
+        }
+        let d = nodes::get{ m = c.decl_of, key = key{ file, id = x.id } } ifnull { return }
+        let at = list::at{ list = c.decls, i = d }
+        let mut all = list::new(Link){ realloc = arena::alloc, heap = c.heap }
+        for l in at.links { try! list::push{ list = &all, item = l } }
+        try! list::push{ list = &all, item = got }
+        at.links = list::items{ list = all }
+    }
+
+    // Whether s can be a library's name: no space, control character or path separator, which
+    // neither `-l` nor a file in a directory takes.
+    fn link_name { s: []u8 } -> bool {
+        for b in s {
+            if b <= ' ' or b == 127 or b == '/' or b == '\\' { return false }
+        }
+        return true
+    }
+
+    // `#scope_end` on x: a fn that ends a loan holder, which the end of the holder's scope calls
+    // (§15, Tasks, rule 6). task_decls checks it once the contracts are known (scope_ends).
+    fn scope_attr { mut c: Checker, x: syntax::Decl, file: u32, a: syntax::Attr, seen: bool } {
+        let func{ external } = x.k else {
+            error{ &c, at = a.span, msg = utf8::from_literal{ "`scope_end` applies only to a fn" } }
+            return
+        }
+        if external {
+            error{ &c, at = a.span, msg = utf8::from_literal{ "`scope_end` applies only to a fn with a body, not an extern fn" } }
+            return
+        }
+        if seen {
+            error{ &c, at = a.span, msg = utf8::from_literal{ "duplicate `scope_end` attribute" } }
+            return
+        }
+        let d = nodes::get{ m = c.decl_of, key = key{ file, id = x.id } } ifnull { return }
+        try! list::push{ list = &c.scope_marks, item = ScopeMark{ d, at = a.span } }
+    }
+
+    // `#loan_holder` on x: a struct that holds loans, as a task's handle or a group's does
+    // (handle_type).
+    fn handle_attr { mut c: Checker, x: syntax::Decl, file: u32, a: syntax::Attr, seen: bool } {
+        if not (x.k is record) {
+            error{ &c, at = a.span, msg = utf8::from_literal{ "`loan_holder` applies only to a struct" } }
+            return
+        }
+        if seen {
+            error{ &c, at = a.span, msg = utf8::from_literal{ "duplicate `loan_holder` attribute" } }
+            return
+        }
+        let d = nodes::get{ m = c.decl_of, key = key{ file, id = x.id } } ifnull { return }
+        list::at{ list = c.decls, i = d }.task_handle = true
+        try! list::push{ list = &c.handle_spaces, item = get_decl{ c, d }.ns }
+    }
+
+    const SETTING_PLACE: utf8::String = utf8::from_literal{ "`setting` applies only to a field of a loan holder, a struct with `#loan_holder`" }
+
+    // The fields of struct x with `#setting` (§15, Tasks, rule 4): the fields of a loan holder
+    // that its literal may give, each plain data without a default. A loan holder's other fields
+    // have no default either: a handle starts zero but for the settings its literal gives.
+    fn setting_attrs { mut c: Checker, x: syntax::Decl, file: u32, fields: []syntax::Field, ns: u32 } {
+        let d = nodes::get{ m = c.decl_of, key = key{ file, id = x.id } } ifnull { return }
+        let holder = get_decl{ c, d }.task_handle
+        let mut settings = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+        for f in fields {
+            if holder and f.default != null {
+                errorf{ &c, at = f.span, msg = @fmt("loan holder `{}`'s field `{}` has a default: a handle starts zero but for the settings its literal gives, so zero is each field's default", get_decl{ c, d }.name.text, f.name.text) }
+            }
+            let mut seen = false
+            for a in f.attrs {
+                let which = compiler_attr{ c, a, ns } ifnull { continue }
+                if which != Attribute::setting { continue }
+                if not holder {
+                    error{ &c, at = a.span, msg = SETTING_PLACE }
+                    continue
+                }
+                if seen {
+                    error{ &c, at = a.span, msg = utf8::from_literal{ "duplicate `setting` attribute" } }
+                    continue
+                }
+                seen = true
+                let fi = types::field_index{ fields = get_decl{ c, d }.fields, name = f.name.text } ifnull { continue }
+                let t = get_decl{ c, d }.fields[fi].ty
+                if not plain_data{ &c, t, seen = no_vars{} } {
+                    errorf{ &c, at = f.span, msg = @fmt("setting `{}` has type {}, which isn't plain data: a setting holds numbers, bools and enums, in arrays, optionals and structs, so that a handle borrows only what its tasks borrow", f.name.text, tstr{ c, t }.bytes) }
+                    continue
+                }
+                push{ xs = &settings, n = @as(u32, fi) }
+            }
+        }
+        if settings.len > 0 { list::at{ list = c.decls, i = d }.settings = list::items{ list = settings } }
+    }
+
+    // Whether t is plain data, which holds no address, function, capability, error or handle:
+    // numbers, bools and enums, and arrays, optionals, distinct types and structs of them.
+    fn plain_data { mut c: Checker, t: Id, seen: []u32 } -> bool {
+        let x = types::prune{ s = c.ty, t }
+        match types::get{ s = c.ty, id = x } {
+            error | prim | enumeration => { return true }
+            opt{ elem } => { return plain_data{ &c, t = elem, seen } }
+            array{ elem } => { return plain_data{ &c, t = elem, seen } }
+            distinct{ base } => { return plain_data{ &c, t = base, seen } }
+            record{ decl } => {
+                if get_decl{ c, d = decl }.task_handle { return false }
+                if has_id{ xs = seen, n = decl } { return true }
+                let inner = set_add{ c, xs = seen, n = decl }
+                for f in struct_fields{ &c, t = x } {
+                    if not plain_data{ &c, t = f.ty, seen = inner } { return false }
+                }
+                return true
+            }
+            else => { return false }
+        }
+    }
+
+    // Whether capability d is thread-bound: it has `#thread_bound`, or includes one that has.
+    fn thread_bound { c: Checker, d: u32 } -> bool {
+        let x = get_decl{ c, d }
+        if x.thread_bound { return true }
+        let mut i: usize = 0
+        while i < x.includes.len {
+            if get_decl{ c, d = x.includes[i] }.thread_bound { return true }
+            i = i + 1
+        }
+        return false
+    }
+
+    // The thread-bound capability t is or reaches as a pointer's, optional's, slice's or
+    // array's element, or NONE.
+    fn bound_cap { c: Checker, t: Id } -> u32 {
+        match types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } {
+            cap{ decl } => { return if thread_bound{ c, d = decl } { decl } else { NONE } }
+            ptr{ elem } => { return bound_cap{ c, t = elem } }
+            opt{ elem } => { return bound_cap{ c, t = elem } }
+            slice{ elem } => { return bound_cap{ c, t = elem } }
+            array{ elem } => { return bound_cap{ c, t = elem } }
+            else => { return NONE }
+        }
+    }
+
+    // Whether t is a loan holder (`#loan_holder`), as a task's or a group's handle is.
+    fn handle_type { c: Checker, t: Id } -> bool {
+        return types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } is record{ decl } and get_decl{ c, d = decl }.task_handle
+    }
+
+    // Whether t is or holds a handle: as an element, a pointer's or an optional's, a generic
+    // argument, a result's success.
+    fn holds_handle { c: Checker, t: Id } -> bool {
+        match types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } {
+            record{ decl, args } => { return get_decl{ c, d = decl }.task_handle or any_handle{ c, ts = args } }
+            sum{ args } => { return any_handle{ c, ts = args } }
+            ptr{ elem } => { return holds_handle{ c, t = elem } }
+            opt{ elem } => { return holds_handle{ c, t = elem } }
+            slice{ elem } => { return holds_handle{ c, t = elem } }
+            array{ elem } => { return holds_handle{ c, t = elem } }
+            res{ ok } => { return holds_handle{ c, t = ok } }
+            distinct{ base } => { return holds_handle{ c, t = base } }
+            else => { return false }
+        }
+    }
+
+    fn any_handle { c: Checker, ts: []Id } -> bool {
+        let mut i: usize = 0
+        while i < ts.len {
+            if holds_handle{ c, t = ts[i] } { return true }
+            i = i + 1
+        }
+        return false
+    }
+
+    // Whether namespace ns declares a handle type: the handles' implementation, std's task,
+    // which keeps pointers to them and copies their results (spec §15, Tasks, rule 4).
+    fn handles_own { c: Checker, ns: u32 } -> bool {
+        return has_id{ xs = list::items{ list = c.handle_spaces }, n = ns }
+    }
+
+    // Whether t may be a local's type, holding a handle: a handle, or an array of them.
+    fn local_handle { c: Checker, t: Id } -> bool {
+        match types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } {
+            record{ decl, args } => { return get_decl{ c, d = decl }.task_handle and not any_handle{ c, ts = args } }
+            array{ elem } => { return local_handle{ c, t = elem } }
+            else => { return false }
+        }
+    }
+
+    const HANDLE_PLACES: []u8 = "a task's handle is only a local, a local array's element, or a `mut` field, and is never copied"
+
+    // Fields of a declaration that may hold no handle: a struct's, a union variant's, an
+    // error's, a function's read-only ones.
+    fn no_handle_fields { mut c: Checker, x: Decl, fields: []types::Field, what: []u8, mut_ok: bool } {
+        let mut i: usize = 0
+        while i < fields.len {
+            let f = fields[i]
+            if not (mut_ok and f.mutable) and holds_handle{ c, t = f.ty } {
+                errorf{ &c, at = x.name.span, msg = @fmt("{} `{}`'s field `{}` holds a task handle: {}", what, x.qual, f.name, HANDLE_PLACES) }
+            }
+            i = i + 1
+        }
+    }
+
+    // A local of type t, with a value or not, or an assignment to a place of type t (assign):
+    // a handle is declared without a value or with its literal (handle_lit), which is no task,
+    // and never copied or replaced.
+    fn handle_local { mut c: Checker, t: Id, value: bool, at: source::Span } {
+        if not holds_handle{ c, t } { return }
+        if c.fn_decl != NONE and handles_own{ c, ns = get_decl{ c, d = c.fn_decl }.ns } { return }
+        if value {
+            errorf{ &c, at, msg = @fmt("{} holds a task handle, which is never copied: declare it without a value, or a handle with its literal, and start a task into it", tstr{ c, t }.bytes) }
+        } else if not local_handle{ c, t } {
+            errorf{ &c, at, msg = @fmt("{} holds a task handle: {}", tstr{ c, t }.bytes, HANDLE_PLACES) }
+        }
+    }
+
+    // A start's `run` (§15, Tasks): a bind written in the call, of a task fn, supplying every
+    // field, as its type `&fn{} -> R` makes it. So the compiler sees what the task receives.
+    fn task_run { mut c: Checker, e: syntax::Expr } {
+        let msg: utf8::String = utf8::from_literal{ "a lent function value is a bind written here, supplying every field, so that what it borrows is seen: `run = f{ ..., _ }`" }
+        // A fn passes on the task it lends itself, which its caller wrote: a start's own `run`, or
+        // what a fn writes `into` a loan holder.
+        if c.fn_decl != NONE and e.k is path{ segs } and segs.len == 1 and lent_field{ c, d = c.fn_decl, name = segs[0].name.text } {
+            if let r = nodes::get{ m = c.refs, key = expr_key{ e } } { if r is local{ var } and get_var{ c, v = var }.kind == VarKind::ctx { return } }
+        }
+        let braced{ callee, bind } = e.k else {
+            error{ &c, at = expr_at{ e }, msg }
+            return
+        }
+        if not bind {
+            error{ &c, at = expr_at{ e }, msg }
+            return
+        }
+        let r = nodes::get{ m = c.refs, key = expr_key{ e = callee.* } } ifnull {
+            error{ &c, at = expr_at{ e }, msg }
+            return
+        }
+        let func{ decl, targs } = r else {
+            error{ &c, at = expr_at{ e }, msg }
+            return
+        }
+        // A lent function value's thread-bound capabilities are its type's to refuse (thread_bind).
+    }
+
+    // Whether exp is a `&thread fn`, or a `?` of one.
+    fn wants_thread { c: Checker, exp: Id } -> bool {
+        if exp == types::NO_TYPE { return false }
+        let mut want = types::prune{ s = c.ty, t = exp }
+        if types::get{ s = c.ty, id = want } is opt{ elem } { want = types::prune{ s = c.ty, t = elem } }
+        return types::get{ s = c.ty, id = want } is func{ thread } and thread
+    }
+
+    // A bind that becomes a `&thread fn` (§5): it may run on another thread, so neither what it
+    // binds nor what its caller gives it is a thread-bound capability, as fn type ft says.
+    fn thread_bind { mut c: Checker, e: syntax::Expr, ft: Id } {
+        let func{ fields } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = ft } } else { return }
+        for f in fields {
+            let b = bound_cap{ c, t = f.ty }
+            if b != NONE {
+                let cap = get_decl{ c, d = b }.qual
+                if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = f.ty } } is cap {
+                    errorf{ &c, at = expr_at{ e }, msg = @fmt("this bind may run on another thread, a `&thread fn`, and its `{}` is `{}`, a thread-bound capability", f.name, cap) }
+                } else {
+                    errorf{ &c, at = expr_at{ e }, msg = @fmt("this bind may run on another thread, a `&thread fn`, and its `{}`, {}, reaches `{}`, a thread-bound capability", f.name, a_type{ c, t = f.ty }.bytes, cap) }
+                }
+                return
+            }
+        }
+    }
+
+    // @record_size(run) or @record_copy(run, into) (§15, Tasks): only of a function value the fn
+    // lends (lent_fn), whose borrows the loan keeps while the copy runs. The size of run's record, a usize; or a copy of it into `into`, a []mut u8 at
+    // least that long, aligned for any record, and the fn that runs the copy and writes what it
+    // returns to `result`.
+    fn task_record { mut c: Checker, e: syntax::Expr, n: []u8, args: []syntax::Expr } -> Id {
+        let copy = slice::eq_bytes{ a = n, b = "record_copy" }
+        if args.len < (if copy { 2 } else { 1 }) { return types::ERROR }
+        let rt = expr{ &c, e = args[0], exp = types::NO_TYPE }
+        let mut own = false
+        if c.fn_decl != NONE and args[0].k is path{ segs } and segs.len == 1 and lent_fn{ c, d = c.fn_decl, name = segs[0].name.text } {
+            if let r = nodes::get{ m = c.refs, key = expr_key{ e = args[0] } } { own = r is local{ var } and get_var{ c, v = var }.kind == VarKind::ctx }
+        }
+        if not own {
+            errorf{ &c, at = expr_at{ e }, msg = @fmt("@{} is only of a function value its fn lends: a start's own `run`, or a field written `into` a loan holder", n) }
+        }
+        if not copy { return types::USIZE }
+        unchecked{ &c, at = expr_at{ e }, what = utf8::from_literal{ "`@record_copy`" }, checked = utf8::from_literal{ "start tasks with std's `task::start`" } }
+        expect{ &c, e = args[1], t = types::slice{ s = &c.ty, elem = types::U8, mutable = true } }
+        let p = types::ptr{ s = &c.ty, elem = types::U8, mutable = true }
+        let fields = [types::Field{ name = "record", mutable = false, ty = p }, types::Field{ name = "result", mutable = false, ty = p }]
+        let mut fs = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
+        add_field{ xs = &fs, f = fields[0] }
+        add_field{ xs = &fs, f = fields[1] }
+        _ = rt
+        return types::func{ s = &c.ty, fields = list::items{ list = fs }, ret = types::VOID, bound = false, external = false, keeps = slice::empty(types::Keep){}, thread = false }
+    }
+
+    // The fn a call's callee path names, or NONE.
+    fn call_fn { c: Checker, e: syntax::Expr } -> u32 {
+        let r = nodes::get{ m = c.refs, key = expr_key{ e } } ifnull { return NONE }
+        let func{ decl } = r else { return NONE }
+        return decl
+    }
+
+    // `&x` passed to a field of a call: a fn that passes a local holding a loan holder touches
+    // loans, and its body is walked for them (task_borrows).
+    fn handle_flow { mut c: Checker, e: syntax::Expr } {
+        let path{ segs } = e.k else { return }
+        if segs.len != 1 { return }
+        let r = nodes::get{ m = c.refs, key = expr_key{ e } } ifnull { return }
+        let local{ var } = r else { return }
+        if holds_handle{ c, t = get_var{ c, v = var }.ty } { mark_tasky{ &c } }
+    }
+
+    // A call's generic arguments hold no handle: a generic fn may copy what it takes.
+    fn no_handle_targs { mut c: Checker, targs: []Id, at: source::Span } {
+        if any_handle{ c, ts = targs } {
+            errorf{ &c, at, msg = @fmt("a generic argument holds a task handle: {}", HANDLE_PLACES) }
+        }
+    }
+
+    // Once every attribute is known: the loan contracts and scope ends, and no declaration holds
+    // a handle but where a local or a `mut` field may.
+    fn task_decls { mut c: Checker } {
+        holder_contracts{ &c }
+        let mut d: usize = 0
+        while d < c.decls.len {
+            let x = get_decl{ c, d = @as(u32, d) }
+            if x.half {
+                d = d + 1
+                continue
+            }
+            let own = handles_own{ c, ns = x.ns }
+            if own {} else { match x.kind {
+                record => { if not x.task_handle { no_handle_fields{ &c, x, fields = x.fields, what = "struct", mut_ok = false } } }
+                fault => { no_handle_fields{ &c, x, fields = x.fields, what = "error", mut_ok = false } }
+                sum => {
+                    let mut k: usize = 0
+                    while k < x.variants.len {
+                        if let fs = x.variants[k].fields { no_handle_fields{ &c, x, fields = fs, what = "union", mut_ok = false } }
+                        k = k + 1
+                    }
+                }
+                func => {
+                    no_handle_fields{ &c, x, fields = x.fields, what = "fn", mut_ok = true }
+                    if holds_handle{ c, t = x.ret } {
+                        errorf{ &c, at = x.name.span, msg = @fmt("fn `{}` returns a task handle: {}", x.qual, HANDLE_PLACES) }
+                    }
+                }
+                else => {}
+            } }
+            d = d + 1
+        }
+        scope_ends{ &c }
+    }
+
+    // What a fn lends into, and ends of, its loan holder fields (§15, Tasks): `x: T into h` for a
+    // holder h is a loan, not a keep (§14), and `mut h: H ends` ends h's loans. Neither can be
+    // checked against the body, which hands its task to a thread, so each is taken on its word:
+    // an unchecked declaration (§13).
+    struct Lend { arg: u32, holder: u32 }
+    struct ScopeMark { d: u32, at: source::Span }
+
+    fn holder_contracts { mut c: Checker } {
+        let mut d: usize = 0
+        while d < c.decls.len {
+            let x = get_decl{ c, d = @as(u32, d) }
+            let func{ params, external } = x.syn.k else {
+                d = d + 1
+                continue
+            }
+            if x.half or x.kind != Kind::func {
+                d = d + 1
+                continue
+            }
+            let mut ends = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+            for p in params {
+                let at = p.ends ifnull { continue }
+                let fi = types::field_index{ fields = x.fields, name = p.name.text } ifnull { continue }
+                let f = x.fields[fi]
+                if not f.mutable or not handle_type{ c, t = f.ty } {
+                    error{ &c, at, msg = utf8::from_literal{ "`ends` follows a `mut` field of a loan holder type, whose loans the function ends: `mut task: Task(R) ends`" } }
+                    continue
+                }
+                unchecked{ &c, at, what = utf8::from_literal{ "`ends`" }, checked = utf8::from_literal{ "" } }
+                push{ xs = &ends, n = @as(u32, fi) }
+            }
+            let mut lends = list::new(Lend){ realloc = arena::alloc, heap = c.heap }
+            let mut froms = list::new(TaskFrom){ realloc = arena::alloc, heap = c.heap }
+            let mut kept = list::new(types::Keep){ realloc = arena::alloc, heap = c.heap }
+            for k in x.keeps {
+                if k.into.len == 0 {
+                    if let hi = types::field_index{ fields = x.fields, name = k.arg } {
+                        if x.fields[hi].mutable and handle_type{ c, t = x.fields[hi].ty } {
+                            try! list::push{ list = &froms, item = TaskFrom{ field = @as(u32, hi), split = false } }
+                            unchecked{ &c, at = find_from_span{ syn = x.syn, name = k.arg }, what = utf8::from_literal{ "`from` a loan holder" }, checked = utf8::from_literal{ "" } }
+                            continue
+                        }
+                    }
+                }
+                if k.into.len > 0 {
+                    if let hi = types::field_index{ fields = x.fields, name = k.into } {
+                        if x.fields[hi].mutable and handle_type{ c, t = x.fields[hi].ty } {
+                            if let ai = types::field_index{ fields = x.fields, name = k.arg } {
+                                try! list::push{ list = &lends, item = Lend{ arg = @as(u32, ai), holder = @as(u32, hi) } }
+                                unchecked{ &c, at = into_span{ params, arg = k.arg, into = k.into }, what = utf8::from_literal{ "`into` a loan holder" }, checked = utf8::from_literal{ "" } }
+                                continue
+                            }
+                        }
+                    }
+                }
+                try! list::push{ list = &kept, item = k }
+            }
+            if lends.len + froms.len > 0 or kept.len != x.keeps.len {
+                let at = list::at{ list = c.decls, i = @as(u32, d) }
+                at.keeps = list::items{ list = kept }
+                at.contract = external or kept.len > 0
+            }
+            if lends.len > 0 { try! map::put{ m = &c.lends, key = @as(u32, d), value = list::items{ list = lends } } }
+            if froms.len > 0 { try! map::put{ m = &c.task_from, key = @as(u32, d), value = list::items{ list = froms } } }
+            if ends.len > 0 { try! map::put{ m = &c.ends_of, key = @as(u32, d), value = list::items{ list = ends } } }
+            d = d + 1
+        }
+        // Whether each returns its tasks' results as their own, which needs every lend known.
+        d = 0
+        while d < c.decls.len {
+            if let fs = map::get{ m = c.task_from, key = @as(u32, d) } {
+                let mut now = list::new(TaskFrom){ realloc = arena::alloc, heap = c.heap }
+                for f in fs { try! list::push{ list = &now, item = TaskFrom{ field = f.field, split = returns_tasks_result{ c, d = @as(u32, d), k = f.field } } } }
+                try! map::put{ m = &c.task_from, key = @as(u32, d), value = list::items{ list = now } }
+            }
+            d = d + 1
+        }
+    }
+
+    // A fn's `-> R from h`, h a `mut` loan holder field (§14, Escape check, rule 5): it returns
+    // what the tasks in h return. split: its result is of their type, so its success is theirs
+    // and its error theirs, as `task::wait`'s is; otherwise any part of its result may hold
+    // either, as `task::wait_failure`'s holds their errors in its success.
+    struct TaskFrom { field: u32, split: bool }
+
+    // Where fn syn's `from` names `name`.
+    fn find_from_span { syn: syntax::Decl, name: []u8 } -> source::Span {
+        let func{ from } = syn.k else { return syn.span }
+        for n in from { if not n.fresh and slice::eq_bytes{ a = n.name.text, b = name } { return n.name.span } }
+        return syn.span
+    }
+
+    // Whether fn d's result is of the type of what the tasks in its handle field k return: of
+    // the function value a fn lends into a holder of that type, `run: &thread fn{} -> R into
+    // task`, whose result is one of the holder's generic arguments (`Task(R)`'s) or a type of
+    // its own (`Group`'s `!`).
+    fn returns_tasks_result { c: Checker, d: u32, k: u32 } -> bool {
+        let x = get_decl{ c, d }
+        let record{ decl = hd, args = ha } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = x.fields[k].ty } } else { return false }
+        let r = types::prune{ s = c.ty, t = x.ret }
+        let mut e: usize = 0
+        while e < c.decls.len {
+            let ls = map::get{ m = c.lends, key = @as(u32, e) } ifnull {
+                e = e + 1
+                continue
+            }
+            let y = get_decl{ c, d = @as(u32, e) }
+            for l in ls {
+                let record{ decl = h2, args = a2 } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = y.fields[l.holder].ty } } else { continue }
+                if h2 != hd { continue }
+                let func{ ret = lr } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = y.fields[l.arg].ty } } else { continue }
+                let lt = types::prune{ s = c.ty, t = lr }
+                let mut i: usize = 0
+                let mut arg = false
+                while i < a2.len {
+                    if types::prune{ s = c.ty, t = a2[i] } == lt {
+                        arg = true
+                        if i < ha.len and types::prune{ s = c.ty, t = ha[i] } == r { return true }
+                    }
+                    i = i + 1
+                }
+                if not arg and is_same_result{ c, a = lt, b = r } { return true }
+            }
+            e = e + 1
+        }
+        return false
+    }
+
+    // Whether a and b are one result type: the same, or `!T`s of one T, whatever errors each
+    // fails with.
+    fn is_same_result { c: Checker, a: Id, b: Id } -> bool {
+        if a == b { return true }
+        let res{ ok = x } = types::get{ s = c.ty, id = a } else { return false }
+        let res{ ok = y } = types::get{ s = c.ty, id = b } else { return false }
+        return types::prune{ s = c.ty, t = x } == types::prune{ s = c.ty, t = y }
+    }
+
+    // Where `arg: T into ... into ...` names `into`.
+    fn into_span { params: []syntax::Param, arg: []u8, into: []u8 } -> source::Span {
+        for p in params {
+            if not slice::eq_bytes{ a = p.name.text, b = arg } { continue }
+            for n in p.into { if slice::eq_bytes{ a = n.text, b = into } { return n.span } }
+            return p.span
+        }
+        return params[0].span
+    }
+
+    // Whether fn d lends its field `name`, a function value, so a call passes it as a bind written
+    // there, whose borrows the loan holds (§15, Tasks, rule 7): a start's `run`, or a bound
+    // function written `into` a loan holder.
+    fn lent_fn { c: Checker, d: u32, name: []u8 } -> bool {
+        if not lent_field{ c, d, name } { return false }
+        let f = types::find_field{ fields = get_decl{ c, d }.fields, name } ifnull { return false }
+        return types::get{ s = c.ty, id = types::prune{ s = c.ty, t = f.ty } } is func{ bound } and bound
+    }
+
+    // The fields of fn d that lent_fn says are lent function values, for lowering's records.
+    fn lent_fns { c: Checker, d: u32 } -> []u32 {
+        let x = get_decl{ c, d }
+        let mut out = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+        let mut i: usize = 0
+        while i < x.fields.len {
+            if lent_fn{ c, d, name = x.fields[i].name } { push{ xs = &out, n = @as(u32, i) } }
+            i = i + 1
+        }
+        return list::items{ list = out }
+    }
+
+    // Whether fn d's field `name` is one it writes `into` a loan holder: it lends it.
+    fn lent_field { c: Checker, d: u32, name: []u8 } -> bool {
+        let x = get_decl{ c, d }
+        let ls = map::get{ m = c.lends, key = d } ifnull { return false }
+        for l in ls { if slice::eq_bytes{ a = x.fields[l.arg].name, b = name } { return true } }
+        return false
+    }
+
+    // Whether fn d lends into, or ends, a loan holder by a written contract: it is then only
+    // called, as a start is, since a call through a value couldn't apply it.
+    fn lends_or_ends { c: Checker, d: u32 } -> bool {
+        return map::has{ m = c.lends, key = d } or map::has{ m = c.ends_of, key = d }
+    }
+
+    // Each `#scope_end` fn ends one loan holder, as `fn end(R) { mut threads: Threads, mut task:
+    // Task(R) ends }` does: one `ends` field, the holder, whose generic arguments are the fn's
+    // own in order, and otherwise capabilities without fields, which a scope's end makes from
+    // nothing; it returns nothing. Each holder has exactly one.
+    fn scope_ends { mut c: Checker } {
+        for m in list::items{ list = c.scope_marks } {
+            let x = get_decl{ c, d = m.d }
+            let ends = map::get{ m = c.ends_of, key = m.d } ifnull { slice::empty(u32){} }
+            if ends.len != 1 {
+                error{ &c, at = m.at, msg = utf8::from_literal{ "a `scope_end` fn ends one loan holder: it has one field with `ends`, as `mut task: Task(R) ends`" } }
+                continue
+            }
+            let hf = x.fields[ends[0]]
+            let record{ decl = hd, args } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = hf.ty } } else { continue }
+            let bad = c.diags.errors
+            if types::prune{ s = c.ty, t = x.ret } != types::VOID {
+                errorf{ &c, at = x.name.span, msg = @fmt("a `scope_end` fn returns nothing and can't fail, since a scope's end has nowhere to give it: `{}` returns {}", x.qual, tstr{ c, t = x.ret }.bytes) }
+            }
+            let mut i: usize = 0
+            while i < x.fields.len {
+                let f = x.fields[i]
+                let t = types::prune{ s = c.ty, t = f.ty }
+                if i != ends[0] and t != types::ERROR and (not (types::get{ s = c.ty, id = t } is cap) or loaded_cap{ c, t }) {
+                    errorf{ &c, at = x.name.span, msg = @fmt("a `scope_end` fn takes its loan holder and capabilities without fields, which a scope's end makes from nothing, not `{}: {}`", f.name, tstr{ c, t }.bytes) }
+                }
+                i = i + 1
+            }
+            let mut own = x.tparams.len == args.len
+            i = 0
+            while own and i < args.len {
+                own = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = args[i] } } is param{ decl = pd, index } and pd == m.d and index == i
+                i = i + 1
+            }
+            if not own {
+                errorf{ &c, at = x.name.span, msg = @fmt("a `scope_end` fn's generic parameters are its loan holder's, in order, as `fn end(R) {{ mut task: Task(R) ends }}`: `{}` takes {}", x.qual, tstr{ c, t = hf.ty }.bytes) }
+            }
+            if c.diags.errors != bad { continue }
+            if let had = map::get{ m = c.scope_ends, key = hd } {
+                errorf{ &c, at = m.at, msg = @fmt("a second `scope_end` fn for `{}`: `{}` is its scope's end already", get_decl{ c, d = hd }.qual, get_decl{ c, d = had }.qual) }
+                continue
+            }
+            try! map::put{ m = &c.scope_ends, key = hd, value = m.d }
+        }
+        let mut d: usize = 0
+        while d < c.decls.len {
+            let x = get_decl{ c, d = @as(u32, d) }
+            if x.task_handle and not x.half and not map::has{ m = c.scope_ends, key = @as(u32, d) } {
+                errorf{ &c, at = x.name.span, msg = @fmt("loan holder `{}` has no `scope_end` fn, which ends what it still holds where its scope ends: mark one with `#scope_end`", x.qual) }
+            }
+            d = d + 1
+        }
+    }
+
+    // `#pure` on x (§18, Extern functions, rule 8): an extern fn without a capability field,
+    // which says the C function reaches nothing but its arguments and the memory their pointers
+    // reach. Nothing checks the C side.
+    fn pure_attr { mut c: Checker, x: syntax::Decl, file: u32, a: syntax::Attr, seen: bool } {
+        let func{ external } = x.k else {
+            error{ &c, at = a.span, msg = utf8::from_literal{ "`pure` applies only to an extern fn" } }
+            return
+        }
+        if not external {
+            error{ &c, at = a.span, msg = utf8::from_literal{ "`pure` applies only to an extern fn: a fn with a body shows what it touches" } }
+            return
+        }
+        if seen {
+            error{ &c, at = a.span, msg = utf8::from_literal{ "duplicate `pure` attribute" } }
+            return
+        }
+        let d = nodes::get{ m = c.decl_of, key = key{ file, id = x.id } } ifnull { return }
+        let cap = first_cap{ c, fields = get_decl{ c, d }.fields }
+        if cap != null {
+            errorf{ &c, at = a.span, msg = @fmt("a `pure` extern fn takes no capability, and this one takes `{}`: drop one", cap) }
+        }
+    }
+
+    // Extern fn x without `#pure` (§18, Extern functions, rule 8) must take a capability: what
+    // C does is said in its signature, either way. Those that don't are reported last
+    // (unmarked_externs), after what else is wrong with the program.
+    fn pure_or_cap { mut c: Checker, x: syntax::Decl, file: u32, name: syntax::Name } {
+        let d = nodes::get{ m = c.decl_of, key = key{ file, id = x.id } } ifnull { return }
+        let fields = get_decl{ c, d }.fields
+        if first_cap{ c, fields } != null { return }
+        let mut i: usize = 0
+        while i < fields.len {
+            if types::prune{ s = c.ty, t = fields[i].ty } == types::ERROR { return }
+            i = i + 1
+        }
+        try! list::push{ list = &c.unmarked, item = name }
+    }
+
+    fn unmarked_externs { mut c: Checker } {
+        let xs = list::items{ list = c.unmarked }
+        let mut i: usize = 0
+        while i < xs.len {
+            errorf{ &c, at = xs[i].span, msg = @fmt("extern fn `{}` takes no capability: add a capability field for what it touches, or `#pure` if it touches only its arguments and the memory they point to", xs[i].text) }
+            i = i + 1
+        }
+    }
+
+    // The name of the first field of fields that has a capability type, or null.
+    fn first_cap { c: Checker, fields: []types::Field } -> ?[]u8 {
+        let mut i: usize = 0
+        while i < fields.len {
+            if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = fields[i].ty } } is cap { return fields[i].name }
+            i = i + 1
+        }
+        return null
+    }
+
+    // Whether a read-only field `name: t` is one the runtime gives a `#start` or `#panic` fn.
+    // A start fn may take `argc` and `argv`, C's, and `main`, which calls the program's entry
+    // point with its capabilities and `args`. A panic fn may take the message, the file, line
+    // and column of the panic, which are 0 for a panic without a position.
+    fn hook_field { mut c: Checker, which: Attribute, name: []u8, t: Id } -> bool {
+        if which == Attribute::start {
+            if slice::eq_bytes{ a = name, b = "argc" } { return t == types::I32 }
+            if slice::eq_bytes{ a = name, b = "argv" } {
+                let ptr{ elem = p, mutable = pm } = types::get{ s = c.ty, id = t } else { return false }
+                let opt{ elem = q } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = p } } else { return false }
+                let ptr{ elem = b, mutable = qm } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = q } } else { return false }
+                return not pm and not qm and types::prune{ s = c.ty, t = b } == types::U8
+            }
+            if slice::eq_bytes{ a = name, b = "main" } {
+                let func{ fields, ret, external } = types::get{ s = c.ty, id = t } else { return false }
+                if external or fields.len != 1 or types::prune{ s = c.ty, t = ret } != types::I32 { return false }
+                let arg = fields[0]
+                if arg.mutable or not slice::eq_bytes{ a = arg.name, b = "args" } { return false }
+                return args_type{ c, t = arg.ty }
+            }
+            return false
+        }
+        if which == Attribute::test_main {
+            // `args`, as `main`'s; how many tests the program has; test `index`'s name and
+            // position, a `test::Case`; and the fn that runs test `index` and gives its exit code.
+            if slice::eq_bytes{ a = name, b = "args" } { return args_type{ c, t } }
+            if slice::eq_bytes{ a = name, b = "count" } { return t == types::USIZE }
+            if slice::eq_bytes{ a = name, b = "case" } or slice::eq_bytes{ a = name, b = "run" } {
+                let func{ fields, ret, external } = types::get{ s = c.ty, id = t } else { return false }
+                if external or fields.len != 1 or fields[0].mutable or not slice::eq_bytes{ a = fields[0].name, b = "index" } { return false }
+                if types::prune{ s = c.ty, t = fields[0].ty } != types::USIZE { return false }
+                let r = types::prune{ s = c.ty, t = ret }
+                if slice::eq_bytes{ a = name, b = "run" } { return r == types::I32 }
+                return r != types::ERROR and r == std_type_in{ &c, space = "test", name = "Case" }
+            }
+            return false
+        }
+        if slice::eq_bytes{ a = name, b = "msg" } or slice::eq_bytes{ a = name, b = "file" } { return is_bytes{ c, t } }
+        if slice::eq_bytes{ a = name, b = "line" } or slice::eq_bytes{ a = name, b = "col" } { return t == types::U32 }
+        return false
+    }
+
+    // Whether t is `[]u8`.
+    // Whether t is `[][]u8`, an entry point's `args`: the program's arguments, read-only.
+    fn args_type { c: Checker, t: Id } -> bool {
+        let slice{ elem, mutable } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } else { return false }
+        return not mutable and is_bytes{ c, t = elem }
+    }
+
+    fn is_bytes { c: Checker, t: Id } -> bool {
+        let slice{ elem, mutable } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } else { return false }
+        return not mutable and types::prune{ s = c.ty, t = elem } == types::U8
+    }
+
+    // The fn the runtime calls for `#start` or `#panic`: the program's, or std's if it has
+    // none; NONE for neither.
+    fn start_fn { c: Checker } -> u32 {
+        return if c.starts[1] != NONE { c.starts[1] } else { c.starts[0] }
+    }
+
+    fn panic_fn { c: Checker } -> u32 {
+        return if c.panics[1] != NONE { c.panics[1] } else { c.panics[0] }
+    }
+
+    // The type conversion f gives a literal: its result's T, or VOID if it has none.
+    fn converts_to { c: Checker, f: u32 } -> Id {
+        let r = types::prune{ s = c.ty, t = get_decl{ c, d = f }.ret }
+        if types::get{ s = c.ty, id = r } is res{ ok } { return types::prune{ s = c.ty, t = ok } }
+        return r
+    }
+
+    // Whether namespace outer is inner or around it.
+    fn encloses { c: Checker, outer: u32, inner: u32 } -> bool {
+        let mut n = inner
+        while n != NONE {
+            if n == outer { return true }
+            n = get_space{ c, ns = n }.parent
+        }
+        return false
+    }
+
+
+    // The value of `#comptime` call e (§18, Comptime fns): what its fn gives for its
+    // arguments, computed while compiling (comptime::call) the first time it is needed, once
+    // the bodies are checked. Null if it has none, after reporting why.
+    fn comptime_value { mut c: Checker, e: syntax::Expr } -> ?Val {
+        let k = expr_key{ e }
+        if let known = map::get{ m = c.ct_values, key = k } { return known }
+        let f = map::get{ m = c.ct_calls, key = k } ifnull { return null }
+        if f == NONE or not c.can_eval { return null }
+        for b in list::items{ list = c.ct_busy } {
+            if b == k {
+                errorf{ &c, at = expr_at{ e }, msg = @fmt("this call of {} needs its own value while compiling", get_decl{ c, d = f }.qual) }
+                try! map::put{ m = &c.ct_calls, key = k, value = NONE }
+                return null
+            }
+        }
+        try! list::push{ list = &c.ct_busy, item = k }
+        let before = c.diags.errors
+        let v = comptime::call{ &c, f, e }
+        _ = list::pop{ list = &c.ct_busy }
+        let got = v ifnull {
+            try! map::put{ m = &c.ct_calls, key = k, value = NONE }
+            if c.diags.errors == before { errorf{ &c, at = expr_at{ e }, msg = @fmt("this call of {} couldn't be computed while compiling", get_decl{ c, d = f }.qual) } }
+            return null
+        }
+        try! map::put{ m = &c.ct_values, key = k, value = got }
+        return got
+    }
+
+    // The value of array literal e's static view (View): a Val::view of its array's value,
+    // folded the first time it is needed, once the bodies are checked. Null if it has none,
+    // after reporting why.
+    fn fold_view { mut c: Checker, e: syntax::Expr } -> ?Val {
+        let k = expr_key{ e }
+        let known = map::get{ m = c.view_values, key = k }
+        if known != null { return known }
+        let w = map::get{ m = c.views, key = k } ifnull { return null }
+        if w.local != NONE or not c.can_eval { return null }
+        let before = c.diags.errors
+        let v = fold_node{ &c, e } ifnull {
+            if c.diags.errors == before { error{ &c, at = expr_at{ e }, msg = utf8::from_literal{ "array literal couldn't be computed while compiling" } } }
+            return null
+        }
+        try! map::put{ m = &c.view_values, key = k, value = v }
+        return v
+    }
+
+    // ---- attributes (§18; build::declarations gives them to generators, §19)
+
+    // Every declaration's attributes, and its fields': the compiler's `c_symbol`, `c_callback` and
+    // `c_export`, which it acts on, and each of the rest that isn't the compiler's checked as a
+    // const literal of the struct it names, and then ignored.
+    fn attributes { mut c: Checker } {
+        let mut f: usize = 0
+        while f < c.files.len {
+            attribute_list{ &c, file = @as(u32, f), decls = c.files[f].tree.decls, ns = ROOT }
+            f = f + 1
+        }
+    }
+
+    fn attribute_list { mut c: Checker, file: u32, decls: []syntax::Decl, ns: u32 } {
+        let mut i: usize = 0
+        while i < decls.len {
+            let x = decls[i]
+            if is_half{ c, file, x } {
+                i = i + 1
+                continue
+            }
+            let mut seen = false
+            let mut seen_callback = false
+            let mut seen_export = false
+            let mut k: usize = 0
+            while k < x.attrs.len {
+                let a = x.attrs[k]
+                if let w = compiler_attr{ c, a, ns } {
+                    // The C attributes; the rest are checked with the signatures (compiler_attributes).
+                    if w == Attribute::c_symbol {
+                        if let f = c_fields{ &c, a, which = w } { symbol_attr{ &c, x, file, a, name = f.name, seen } }
+                        seen = true
+                    } else if w == Attribute::c_callback {
+                        if let f = c_fields{ &c, a, which = w } {
+                            if callback_attr{ &c, x, file, a, f, export = false, seen = seen_callback, other = seen_export } { seen_callback = true }
+                        }
+                    } else if w == Attribute::c_export {
+                        if let f = c_fields{ &c, a, which = w } {
+                            if callback_attr{ &c, x, file, a, f, export = true, seen = seen_export, other = seen_callback } { seen_export = true }
+                        }
+                    }
+                } else {
+                    _ = attribute{ &c, a, ns }
+                }
+                k = k + 1
+            }
+            unchecked_decl{ &c, x, callback = seen_callback, export = seen_export }
+            match x.k {
+                space{ decls = inner } => {
+                    let child = map::get{ m = c.space_of, key = key{ file, id = x.id } }
+                    if child != null { attribute_list{ &c, file, decls = inner, ns = child } }
+                }
+                cap{ fields } => {
+                    if fields != null { field_attributes{ &c, x, file, fields, ns } }
+                }
+                record{ fields } => { check_data_fields{ &c, fields, ns, record = true } }
+                sum{ variants } => {
+                    let mut v: usize = 0
+                    while v < variants.len {
+                        let fields = variants[v].fields
+                        if fields != null { check_data_fields{ &c, fields, ns, record = false } }
+                        v = v + 1
+                    }
+                }
+                fault{ fields } => {
+                    if fields != null { check_data_fields{ &c, fields, ns, record = false } }
+                }
+                func{ params } => {
+                    let mut p: usize = 0
+                    while p < params.len {
+                        check_data_attrs{ &c, attrs = params[p].attrs, ns, record = false }
+                        p = p + 1
+                    }
+                }
+                else => {}
+            }
+            i = i + 1
+        }
+    }
+
+    // The attributes of the fields of a struct (record), an extern union, a union's variant or an
+    // error.
+    fn check_data_fields { mut c: Checker, fields: []syntax::Field, ns: u32, record: bool } {
+        let mut i: usize = 0
+        while i < fields.len {
+            check_data_attrs{ &c, attrs = fields[i].attrs, ns, record }
+            i = i + 1
+        }
+    }
+
+    // The attributes of a field that isn't a capability's: of a struct, an extern union, a
+    // union's variant, an error or a fn's context. They are data alone (§18, rule 3), so one the
+    // compiler acts on is misplaced there, as it is on a declaration it doesn't apply to, but a
+    // struct's `setting`, which setting_attrs checks.
+    fn check_data_attrs { mut c: Checker, attrs: []syntax::Attr, ns: u32, record: bool } {
+        let mut k: usize = 0
+        while k < attrs.len {
+            let a = attrs[k]
+            let which = compiler_attr{ c, a, ns }
+            if which != null {
+                use_attr{ &c, a, which }
+                match which {
+                    stack_limit => {
+                        error{ &c, at = a.span, msg = utf8::from_literal{ "`stack_limit` applies only to a capability's static, `static name: usize`" } }
+                    }
+                    thread_local => {
+                        error{ &c, at = a.span, msg = utf8::from_literal{ "`thread_local` applies only to a capability's static, `static name: T`" } }
+                    }
+                    c_symbol => {
+                        error{ &c, at = a.span, msg = utf8::from_literal{ "`c_symbol` on a field applies only to a capability's C variable, `extern name: T`" } }
+                    }
+                    c_link => {
+                        error{ &c, at = a.span, msg = LINK_PLACE }
+                    }
+                    setting => {
+                        if not record { error{ &c, at = a.span, msg = SETTING_PLACE } }
+                    }
+                    else => {
+                        errorf{ &c, at = a.span, msg = @fmt("`{}` applies only to a fn", attr_name{ a = which }) }
+                    }
+                }
+            } else {
+                _ = attribute{ &c, a, ns }
+            }
+            k = k + 1
+        }
+    }
+
+    // The attributes of capability x's fields: `c_symbol` on a C variable gives its symbol (§15,
+    // rule 12), and the rest but `c_callback` and `c_export` are checked and ignored.
+    fn field_attributes { mut c: Checker, x: syntax::Decl, file: u32, fields: []syntax::Field, ns: u32 } {
+        let d = nodes::get{ m = c.decl_of, key = key{ file, id = x.id } } ifnull { return }
+        let mut i: usize = 0
+        while i < fields.len {
+            let f = fields[i]
+            let mut seen = false
+            let mut seen_limit = false
+            let mut seen_local = false
+            let mut k: usize = 0
+            while k < f.attrs.len {
+                let a = f.attrs[k]
+                let which = compiler_attr{ c, a, ns }
+                if which != null {
+                    use_attr{ &c, a, which }
+                    if which == Attribute::stack_limit {
+                        limit_attr{ &c, d, f, file, a, seen = seen_limit }
+                        seen_limit = true
+                    } else if which == Attribute::thread_local {
+                        local_attr{ &c, d, f, a, seen = seen_local }
+                        seen_local = true
+                    } else if which == Attribute::pure {
+                        error{ &c, at = a.span, msg = utf8::from_literal{ "`pure` applies only to an extern fn" } }
+                    } else if which == Attribute::c_symbol {
+                        if let got = c_fields{ &c, a, which } { var_symbol_attr{ &c, d, f, a, name = got.name, seen } }
+                        seen = true
+                    } else if which == Attribute::c_link {
+                        error{ &c, at = a.span, msg = LINK_PLACE }
+                    } else if which == Attribute::setting {
+                        error{ &c, at = a.span, msg = SETTING_PLACE }
+                    } else {
+                        errorf{ &c, at = a.span, msg = @fmt("`{}` applies only to a fn", attr_name{ a = which }) }
+                    }
+                } else {
+                    _ = attribute{ &c, a, ns }
+                }
+                k = k + 1
+            }
+            i = i + 1
+        }
+    }
+
+    // `#stack_limit` on capability d's field f (§15, rule 13): a `usize` static, below which a
+    // frame's address panics. std declares one, and the program's replaces std's.
+    fn limit_attr { mut c: Checker, d: u32, f: syntax::Field, file: u32, a: syntax::Attr, seen: bool } {
+        if not f.stat {
+            error{ &c, at = a.span, msg = utf8::from_literal{ "`stack_limit` applies only to a capability's static, `static name: usize`" } }
+            return
+        }
+        if seen {
+            error{ &c, at = a.span, msg = utf8::from_literal{ "duplicate `stack_limit` attribute" } }
+            return
+        }
+        let v = decl_var{ c, d, name = f.name.text } ifnull { return }
+        let t = types::prune{ s = c.ty, t = v.ty }
+        if t == types::ERROR { return }
+        if t != types::USIZE {
+            errorf{ &c, at = f.span, msg = @fmt("a `stack_limit` static is a usize, an address, not {}", tstr{ c, t }.bytes) }
+            return
+        }
+        let own: usize = if file < c.std_files { 0 } else { 1 }
+        // std's start sets std's limit, so a program's needs a start of its own to set it.
+        if own == 1 and c.starts[1] == NONE {
+            error{ &c, at = a.span, msg = utf8::from_literal{ "a program's `stack_limit` static needs the program's own `start` fn, which sets it: std's sets std's" } }
+            return
+        }
+        if c.limit_caps[own] != NONE {
+            let whose = if own == 0 { "std's" } else { "the program's" }
+            errorf{ &c, at = a.span, msg = @fmt("a second `stack_limit` static: `{}` is {} already", c.limit_names[own], whose) }
+            return
+        }
+        c.limit_caps[own] = d
+        c.limit_names[own] = f.name.text
+    }
+
+    // `#thread_local` on capability d's field f (§15, rule 13): a static of which each thread
+    // has its own.
+    fn local_attr { mut c: Checker, d: u32, f: syntax::Field, a: syntax::Attr, seen: bool } {
+        if not f.stat {
+            error{ &c, at = a.span, msg = utf8::from_literal{ "`thread_local` applies only to a capability's static, `static name: T`" } }
+            return
+        }
+        if seen {
+            error{ &c, at = a.span, msg = utf8::from_literal{ "duplicate `thread_local` attribute" } }
+            return
+        }
+        try! list::push{ list = &c.thread_locals, item = CVar{ name = f.name.text, ty = types::ERROR, owner = d, symbol = "", stat = true } }
+    }
+
+    // Whether static v is `#thread_local`: each thread has its own.
+    fn thread_local { c: Checker, v: CVar } -> bool {
+        let xs = list::items{ list = c.thread_locals }
+        let mut i: usize = 0
+        while i < xs.len {
+            if xs[i].owner == v.owner and slice::eq_bytes{ a = xs[i].name, b = v.name } { return true }
+            i = i + 1
+        }
+        return false
+    }
+
+    // The static that `#stack_limit` makes the stack limit, as its capability's decl and name:
+    // the program's, or std's if it has none; null for neither.
+    fn stack_limit { c: Checker } -> ?CVar {
+        let own: usize = @as(_, c.limit_caps[1] != NONE)
+        let d = c.limit_caps[own]
+        if d == NONE { return null }
+        return decl_var{ c, d, name = c.limit_names[own] }
+    }
+
+    // `#c_symbol{ name }` on capability d's field f: the symbol of the C variable it is.
+    fn var_symbol_attr { mut c: Checker, d: u32, f: syntax::Field, a: syntax::Attr, name: []u8, seen: bool } {
+        if not f.external {
+            error{ &c, at = a.span, msg = utf8::from_literal{ "`c_symbol` on a capability's field applies only to a C variable, `extern name: T`" } }
+            return
+        }
+        if seen {
+            error{ &c, at = a.span, msg = utf8::from_literal{ "duplicate `c_symbol` attribute" } }
+            return
+        }
+        if not symbol_name{ &c, a, name } { return }
+        let vs = get_decl{ c, d }.vars
+        let mut i: usize = 0
+        while i < vs.len {
+            if vs[i].owner == d and slice::eq_bytes{ a = vs[i].name, b = f.name.text } { vs[i].symbol = name }
+            i = i + 1
+        }
+    }
+
+    // The C symbol a capability's variable v reads: its own entry's, in the capability that
+    // declares it, which `#c_symbol` may have set after v was copied into others.
+    fn var_symbol { c: Checker, v: CVar } -> []u8 {
+        let vs = get_decl{ c, d = v.owner }.vars
+        let mut i: usize = 0
+        while i < vs.len {
+            if vs[i].owner == v.owner and slice::eq_bytes{ a = vs[i].name, b = v.name } { return vs[i].symbol }
+            i = i + 1
+        }
+        return v.symbol
+    }
+
+    // An attribute's value: a const literal of a struct (§14), or null after reporting why not.
+    fn attribute { mut c: Checker, a: syntax::Attr, ns: u32 } -> ?Val {
+        begin_body{ &c, sc = Scope{ ns, owner = NONE, names = no_names{}, args = slice::empty(Id){}, from = module_at{ c, at = a.span }, file = a.span.file }, ret = types::VOID }
+        let before = c.diags.errors
+        c.in_attr = true
+        let t = expr{ &c, e = a.value, exp = types::NO_TYPE }
+        c.in_attr = false
+        finish{ &c, end = a.value.span.end }
+        if c.diags.errors != before { return null }
+        let lit = map::get{ m = c.literal, key = expr_key{ e = a.value } }
+        if lit == null or not lit or record_decl{ c, t } == NONE {
+            error{ &c, at = expr_at{ e = a.value }, msg = utf8::from_literal{ "an attribute must be a struct literal" } }
+            return null
+        }
+        _ = const_ok{ &c, e = a.value, strict = true }
+        if c.diags.errors != before { return null }
+        let v = fold{ &c, e = a.value }
+        if v == null and c.unfolded != NONE {
+            errorf{ &c, at = expr_at{ e = a.value }, msg = @fmt("an attribute can't use `{}`: its value is computed by running code", get_decl{ c, d = c.unfolded }.name.text) }
+            c.unfolded = NONE
+        }
+        return v
+    }
+
+    // `#c_symbol{ name }` on an extern fn: the C symbol it calls.
+    fn symbol_attr { mut c: Checker, x: syntax::Decl, file: u32, a: syntax::Attr, name: []u8, seen: bool } {
+        let mut external = false
+        if x.k is func{ external = e } { external = e }
+        if not external {
+            error{ &c, at = a.span, msg = utf8::from_literal{ "`c_symbol` applies only to an extern fn" } }
+            return
+        }
+        if seen {
+            error{ &c, at = a.span, msg = utf8::from_literal{ "duplicate `c_symbol` attribute" } }
+            return
+        }
+        if not symbol_name{ &c, a, name } { return }
+        let d = nodes::get{ m = c.decl_of, key = key{ file, id = x.id } }
+        if d != null { list::at{ list = c.decls, i = d }.symbol = name }
+    }
+
+    // Whether name, a `c_symbol` attribute a's, is a C identifier, after reporting that it isn't.
+    fn symbol_name { mut c: Checker, a: syntax::Attr, name: []u8 } -> bool {
+        if not c_ident{ s = name } {
+            errorf{ &c, at = a.span, msg = @fmt("`{}` is not a C identifier", name) }
+            return false
+        }
+        return true
+    }
+
+    // The fields of a C attribute: `#c_symbol{ name = "..." }`, `#c_callback` or
+    // `#c_callback{ any_thread = true }`, and `#c_export{ name = "...", any_thread = true }`, whose
+    // `any_thread` may be left out, as `false`. Each is a literal, as `#test`'s are; null after
+    // reporting a field that isn't one of these, or a missing `name`.
+    struct CFields { name: []u8, any_thread: bool }
+
+    fn c_fields { mut c: Checker, a: syntax::Attr, which: Attribute } -> ?CFields {
+        let named = which != Attribute::c_callback
+        let threads = which != Attribute::c_symbol
+        let attr = attr_name{ a = which }
+        let shape = if which == Attribute::c_symbol { "one field, a string literal: `name = \"symbol\"`" } else if which == Attribute::c_callback { "one field, which may be left out: `any_thread = true` or `false`" } else { "`name = \"symbol\"`, a string literal, and `any_thread = true` or `false`, which may be left out" }
+        let mut got = CFields{ name = "", any_thread = false }
+        let mut has_name = false
+        let mut has_thread = false
+        let mut ok = true
+        if a.value.k is braced{ items } {
+            for item in items {
+                let plain = not item.pun and not item.spread
+                if named and plain and slice::eq_bytes{ a = item.name.text, b = "name" } and item.value.k is str{ bytes } {
+                    if has_name {
+                        error{ &c, at = item.span, msg = utf8::from_literal{ "`name` is given twice" } }
+                        ok = false
+                    }
+                    got.name = bytes
+                    has_name = true
+                } else if threads and plain and slice::eq_bytes{ a = item.name.text, b = "any_thread" } and item.value.k is boolean{ value } {
+                    if has_thread {
+                        error{ &c, at = item.span, msg = utf8::from_literal{ "`any_thread` is given twice" } }
+                        ok = false
+                    }
+                    got.any_thread = value
+                    has_thread = true
+                } else {
+                    errorf{ &c, at = item.span, msg = @fmt("`{}` takes {}", attr, shape) }
+                    ok = false
+                }
+            }
+        }
+        if named and not has_name and ok {
+            errorf{ &c, at = a.span, msg = @fmt("`{}` takes {}", attr, shape) }
+            ok = false
+        }
+        if not ok { return null }
+        return got
+    }
+
+    // `#c_callback` on a fn: C may call it through a pointer, so it converts to an extern fn
+    // type (§12, C function pointers) whose fields include its own. Its fields and result must
+    // have C equivalents, and it can't be generic: C's pointer is to one function.
+    // `#c_export{ name }` (`export`) makes it a callback that C may also call as the public
+    // symbol `name` (§18, Callbacks, rule 8), so a fn has one or the other (`other`). Whether
+    // it counts as the fn's attribute, for `seen` and `other` on the next.
+    fn callback_attr { mut c: Checker, x: syntax::Decl, file: u32, a: syntax::Attr, f: CFields, export: bool, seen: bool, other: bool } -> bool {
+        let attr = if export { "c_export" } else { "c_callback" }
+        let func{ tparams, params, ret, external } = x.k else {
+            errorf{ &c, at = a.span, msg = @fmt("`{}` applies only to a fn", attr) }
+            return false
+        }
+        if external {
+            errorf{ &c, at = a.span, msg = @fmt("`{}` applies only to a fn with a body, not an extern fn", attr) }
+            return false
+        }
+        if seen {
+            errorf{ &c, at = a.span, msg = @fmt("duplicate `{}` attribute", attr) }
+            return true
+        }
+        if other {
+            error{ &c, at = a.span, msg = utf8::from_literal{ "a fn has `c_callback` or `c_export`, not both: an exported fn is a callback already" } }
+            return true
+        }
+        if tparams.len > 0 {
+            errorf{ &c, at = a.span, msg = @fmt("a `{}` fn can't be generic", attr) }
+            return true
+        }
+        let any_thread = f.any_thread
+        let name = f.name
+        if export and not export_name{ &c, at = a.span, name } { return true }
+        let d = nodes::get{ m = c.decl_of, key = key{ file, id = x.id } }
+        if d == null { return true }
+        let at = list::at{ list = c.decls, i = d }
+        at.callback = true
+        if export { at.export = name }
+        let mut what = message{ c }
+        try! utf8::push_fmt{ b = &what, text = @fmt("callback `{}`", at.name.text) }
+        let ret_at: ?source::Span = if ret == null { null } else { ret.span }
+        c_signature{ &c, what = utf8::view{ b = what }, params, ret_at, fields = at.fields, r = at.ret }
+        let lf = loaded_field{ c, fields = at.fields }
+        if lf != null {
+            errorf{ &c, at = x.span, msg = @fmt("callback `{}` can't take `{}`: capability {} {}", at.name.text, lf.name, tstr{ c, t = lf.ty }.bytes, NO_THUNK) }
+        }
+        // `any_thread = true` (§18, Callbacks, rule 6): C may call it from any thread, which holds
+        // no capability.
+        if any_thread {
+            at.any_thread = true
+            let mut k: usize = 0
+            while k < at.fields.len {
+                let f = at.fields[k]
+                if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = f.ty } } is cap {
+                    errorf{ &c, at = x.span, msg = @fmt("callback `{}` can't take `{}`: C may call it from any thread, and a thread the program didn't start holds no capability", at.name.text, f.name) }
+                    return true
+                }
+                k = k + 1
+            }
+        }
+        return true
+    }
+
+    // Whether name may be an exported fn's C symbol (§18, Callbacks, rule 8), after reporting
+    // why not. The thunk C calls has it as its assembler name, so it may not be one the program's
+    // C has already: C's `main`, the runtime's, which start with `ctx_` or `CTX_`, or ctxc's
+    // own, a lowercase letter and then a digit or `_` (emit_c.ctx: tN, f_NAME and the rest).
+    fn export_name { mut c: Checker, at: source::Span, name: []u8 } -> bool {
+        if not c_ident{ s = name } {
+            errorf{ &c, at, msg = @fmt("`{}` is not a C identifier", name) }
+            return false
+        }
+        let mut why = ""
+        if slice::eq_bytes{ a = name, b = "main" } {
+            why = "the program's C defines `main`, which calls its start fn"
+        } else if name.len >= 4 and (slice::eq_bytes{ a = name[..4], b = "ctx_" } or slice::eq_bytes{ a = name[..4], b = "CTX_" }) {
+            why = "a name starting with `ctx_` or `CTX_` is the runtime's"
+        } else if name.len > 1 and ascii::is_lower{ c = name[0] } and (ascii::is_digit{ c = name[1] } or name[1] == '_') {
+            why = "a lowercase letter and then a digit or `_` starts the names ctxc gives its own C"
+        }
+        if why.len > 0 {
+            errorf{ &c, at, msg = @fmt("`{}` can't be an exported fn's C symbol: {}", name, why) }
+            return false
+        }
+        return true
+    }
+
+    // Each exported fn's symbol is C's name of one function (§18, Callbacks, rule 8): no other
+    // exported fn's, and none that an extern fn calls or a C variable reads, which would be the
+    // program's own.
+    fn export_symbols { mut c: Checker } {
+        let fns = list::items{ list = c.fns }
+        let mut i: usize = 0
+        while i < fns.len {
+            let x = get_decl{ c, d = fns[i] }
+            if x.export.len == 0 {
+                i = i + 1
+                continue
+            }
+            let mut j: usize = 0
+            while j < i {
+                let y = get_decl{ c, d = fns[j] }
+                if slice::eq_bytes{ a = x.export, b = y.export } {
+                    errorf{ &c, at = x.name.span, msg = @fmt("`{}` exports C symbol `{}`, which `{}` exports already", x.qual, x.export, y.qual) }
+                }
+                j = j + 1
+            }
+            let externs = list::items{ list = c.externs }
+            j = 0
+            while j < externs.len {
+                let y = get_decl{ c, d = externs[j] }
+                if slice::eq_bytes{ a = x.export, b = y.symbol } {
+                    errorf{ &c, at = x.name.span, msg = @fmt("`{}` exports C symbol `{}`, which extern fn `{}` calls: C would call the export", x.qual, x.export, y.qual) }
+                }
+                j = j + 1
+            }
+            let caps = list::items{ list = c.caps }
+            j = 0
+            while j < caps.len {
+                let vs = get_decl{ c, d = caps[j] }.vars
+                let mut k: usize = 0
+                while k < vs.len {
+                    if vs[k].owner == caps[j] and not vs[k].stat and slice::eq_bytes{ a = x.export, b = vs[k].symbol } {
+                        errorf{ &c, at = x.name.span, msg = @fmt("`{}` exports C symbol `{}`, which C variable `{}` of `{}` reads", x.qual, x.export, vs[k].name, get_decl{ c, d = caps[j] }.qual) }
+                    }
+                    k = k + 1
+                }
+                j = j + 1
+            }
+            i = i + 1
+        }
+    }
+
+    // Why a callback can't receive a capability with fields.
+    const NO_THUNK: []u8 = "has fields, and nothing can supply one when C calls the callback"
+
+    // A letter or `_`, then letters, digits and `_`.
+    fn c_ident { s: []u8 } -> bool {
+        if s.len == 0 or ascii::is_digit{ c = s[0] } { return false }
+        let mut i: usize = 0
+        while i < s.len {
+            if not ascii::is_alnum{ c = s[i] } and s[i] != '_' { return false }
+            i = i + 1
+        }
+        return true
+    }
+
+    // Whether struct declaration d is an extern union, whose fields all start at offset 0 (§12,
+    // Untagged unions).
+    fn is_untagged { c: Checker, d: u32 } -> bool {
+        return get_decl{ c, d }.syn.k is record{ untagged } and untagged
+    }
+
+    fn untagged_type { c: Checker, t: Id } -> bool {
+        let d = record_decl{ c, t }
+        return d != NONE and is_untagged{ c, d }
+    }
+
+    // The struct declaration of type t, or NONE if it isn't a struct.
+    fn record_decl { c: Checker, t: Id } -> u32 {
+        match types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } {
+            record{ decl } => { return decl }
+            else => { return NONE }
+        }
+    }
+
+    // The declaration std's namespace `space` has as `name`, `std::fmt::Writer`, or NONE.
+    fn std_decl { c: Checker, space: []u8, name: []u8 } -> u32 {
+        if c.std_ns == NONE { return NONE }
+        let space{ ns } = map::get{ m = get_space{ c, ns = c.std_ns }.paths, key = space } else { return NONE }
+        let decl{ i } = map::get{ m = get_space{ c, ns }.paths, key = name } else { return NONE }
+        return i
+    }
+
+    // The fn std's namespace `space` has as `name`, `std::test::check`, or NONE.
+    fn std_fn { c: Checker, space: []u8, name: []u8 } -> u32 {
+        if c.std_ns == NONE { return NONE }
+        let space{ ns } = map::get{ m = get_space{ c, ns = c.std_ns }.paths, key = space } else { return NONE }
+        let decl{ i } = map::get{ m = get_space{ c, ns }.values, key = name } else { return NONE }
+        return i
+    }
+}

@@ -1,0 +1,1460 @@
+// The checker (check.ctx): `if` and `match`, as statements and as expressions, match on
+// integers, and narrowing (§8).
+
+use std::{arena, list, map, slice, utf8}
+
+namespace check {
+    // ---- `if` and `match`, as statements and as expressions
+
+    // An `if`. As an expression (value), its type, or NO_TYPE if every branch leaves and that
+    // is allowed (may_leave, for one that is the value of an enclosing branch).
+    fn check_if { mut c: Checker, x: syntax::If, at: source::Span, exp: Id, value: bool, may_leave: bool, drop: bool } -> Id {
+        let cond = x.c.*
+        expect{ &c, e = cond, t = types::BOOL }
+        let f = facts{ c, e = cond }
+        let s0 = save{ c }
+        let none = slice::empty(u32){}
+        let mut bs = list::new(Branch){ realloc = arena::alloc, heap = c.heap }
+        add_branch{ xs = &bs, b = branch{ &c, b = x.then, vars = none, facts = f.yes, exp, value, drop } }
+        let s1 = save{ c }
+        restore{ &c, s = s0 }
+        let els = x.els
+        if els != null { add_branch{ xs = &bs, b = branch{ &c, b = els, vars = none, facts = f.no, exp, value, drop } } }
+        let s2 = save{ c }
+        restore{ &c, s = merge{ c, xs = two_states{ c, a = s1, b = s2 } } }
+        if value and drop and gives_none{ bs = list::items{ list = bs } } { return types::VOID }
+        if value { return join{ &c, at, bs = list::items{ list = bs }, exp, may_leave } }
+        if not s0.dead {
+            // If one branch always leaves, what the other assumes holds to the end of the block.
+            c.live_from = at.end
+            if s1.dead { assume{ &c, facts = f.no, after_if = true } }
+            if els != null and s2.dead { assume{ &c, facts = f.yes, after_if = true } }
+        }
+        return types::NO_TYPE
+    }
+
+    // `x ifoverflow els` (§11, Overflow): x, unless an operation it covers (cover) overflows,
+    // and then els, a branch as for `if`. The handler may run after any of x's covered
+    // operations, so it starts from the state before x, with what x assigns maybe assigned.
+    fn check_overflow { mut c: Checker, e: syntax::Expr, x: syntax::Expr, els: syntax::Block, exp: Id } -> Id {
+        let s0 = save{ c }
+        let t = expr{ &c, e = x, exp }
+        let s1 = save{ c }
+        let n = cover{ &c, e = x, region = expr_key{ e } }
+        if t != types::ERROR and n == 0 { nothing_covered{ &c, e } }
+        if n > 0 { try! list::push{ list = &c.ovfs, item = e } }
+        restore{ &c, s = State{ defs = s0.defs, maybe = s1.maybe, dead = s0.dead } }
+        let mut bs = list::new(Branch){ realloc = arena::alloc, heap = c.heap }
+        add_branch{ xs = &bs, b = Branch{ t, value = Value::expr{ e = x } } }
+        add_branch{ xs = &bs, b = value_block{ &c, b = els, vars = slice::empty(u32){}, facts = slice::empty(Fact){}, exp = t, drop = false } }
+        let s2 = save{ c }
+        restore{ &c, s = merge{ c, xs = two_states{ c, a = s1, b = s2 } } }
+        if t == types::ERROR or n == 0 { return types::ERROR }
+        return join{ &c, at = expr_at{ e }, bs = list::items{ list = bs }, exp = t, may_leave = false }
+    }
+
+    fn nothing_covered { mut c: Checker, e: syntax::Expr } {
+        error{ &c, at = expr_at{ e }, msg = utf8::from_literal{ "nothing before `ifoverflow` can overflow: it covers the integer `+`, `-`, `*` and `/`, unary `-`, and `@as` and `@round` to an integer written before it, and the operands of those in turn" } }
+    }
+
+    // The operations of e that the `ifoverflow` whose key is region covers, recorded in
+    // c.traps, and how many: e's if it is an integer `+`, `-`, `*`, a signed `/`, a unary `-` or
+    // an `@as` to an integer, and those of the operands of these and of the other integer
+    // operators (`%`, `&`, `|`, `^`, `<<`, `>>`, `<<%`), in turn. Anything else is evaluated as usual: a
+    // call's arguments, an index, a nested `ifoverflow`.
+    fn cover { mut c: Checker, e: syntax::Expr, region: u64 } -> u32 {
+        let t = type_of_expr{ c, e }
+        if t == types::ERROR or not is_int{ c, t = op_type{ c, t } } { return 0 }
+        match e.k {
+            binary{ op, a, b } => {
+                let mut n: u32 = 0
+                if op == tok::Kind::plus or op == tok::Kind::minus or op == tok::Kind::star or (op == tok::Kind::slash and signed_type{ c, t }) {
+                    try! map::put{ m = &c.traps, key = expr_key{ e }, value = region }
+                    n = 1
+                } else if op == tok::Kind::slash {
+                    _ = map::remove{ m = &c.traps, key = expr_key{ e } }
+                } else if not (op == tok::Kind::slash or op == tok::Kind::percent or op == tok::Kind::amp or op == tok::Kind::pipe
+                               or op == tok::Kind::caret or op == tok::Kind::shl or op == tok::Kind::shr or op == tok::Kind::shl_wrap
+                               or wrapping{ op }) {
+                    return 0
+                }
+                return n + cover{ &c, e = a.*, region } + cover{ &c, e = b.*, region }
+            }
+            neg{ e = x } => {
+                try! map::put{ m = &c.traps, key = expr_key{ e }, value = region }
+                return 1 + cover{ &c, e = x.*, region }
+            }
+            bnot{ e = x } => { return cover{ &c, e = x.*, region } }
+            builtin{ name, args } => {
+                if not (slice::eq_bytes{ a = name.text, b = "as" } or slice::eq_bytes{ a = name.text, b = "round" }) or args.len != 1 { return 0 }
+                // A bool's 0 or 1 fits every integer type.
+                if types::prune{ s = c.ty, t = type_of_expr{ c, e = args[0] } } == types::BOOL { return 0 }
+                try! map::put{ m = &c.traps, key = expr_key{ e }, value = region }
+                return 1 + cover{ &c, e = args[0], region }
+            }
+            else => { return 0 }
+        }
+    }
+
+    fn two_states { c: Checker, a: State, b: State } -> []State {
+        let mut xs = list::new(State){ realloc = arena::alloc, heap = c.heap }
+        add_state{ &xs, s = a }
+        add_state{ &xs, s = b }
+        return list::items{ list = xs }
+    }
+
+    fn add_state { mut xs: list::List(State, Heap), s: State } {
+        try! list::push{ list = &xs, item = s }
+    }
+
+    fn add_branch { mut xs: list::List(Branch, Heap), b: Branch } {
+        try! list::push{ list = &xs, item = b }
+    }
+
+    // A block of an `if` or `match`, which starts with vars declared or facts assumed.
+    fn branch { mut c: Checker, b: syntax::Block, vars: []u32, facts: []Fact, exp: Id, value: bool, drop: bool } -> Branch {
+        if value { return value_block{ &c, b, vars, facts, exp, drop } }
+        open{ &c }
+        c.live_from = b.span.start
+        declare_all{ &c, vars }
+        assume{ &c, facts, after_if = false }
+        stmts{ &c, xs = b.stmts }
+        close{ &c, end = b.span.end }
+        return Branch{ t = types::NO_TYPE, value = Value::none }
+    }
+
+    // A branch of an `if` or `match` expression: its last statement gives its value. A trailing
+    // `if` with an `else`, or `match`, is itself the value, unless every one of its branches
+    // leaves. Its type is NO_TYPE if the branch never finishes. With drop, the value of a
+    // discard's `ifnull` or `iferr`, it may give none: its type is then VOID.
+    fn value_block { mut c: Checker, b: syntax::Block, vars: []u32, facts: []Fact, exp: Id, drop: bool } -> Branch {
+        let entry = c.dead
+        open{ &c }
+        c.live_from = b.span.start
+        declare_all{ &c, vars }
+        assume{ &c, facts, after_if = false }
+        let xs = b.stmts
+        let v = if xs.len == 0 { Value::none } else { branch_value{ s = xs[xs.len - 1] } }
+        let has = not (v is none)
+        stmts{ &c, xs = if has { xs[..xs.len - 1] } else { xs } }
+        // The value leaves the branch, so a view in it lives in the block around the `if` or
+        // `match` (add_view), or around the outermost one this is the value of.
+        let outer = c.value_depth
+        if outer == NONE { c.value_depth = c.depth - 1 }
+        let mut t = types::NO_TYPE
+        match v {
+            nested{ s } => {
+                t = nested_value{ &c, s, exp, drop }
+                if t != types::NO_TYPE { put_type{ &c, k = stmt_key{ s }, t } }
+            }
+            expr{ e } => {
+                // In `_ = a ifnull b ifnull { ... }`, b's fallback is dropped too.
+                let outer_drop = c.dropping
+                if drop and e.k is matchx{ x } and (x.is_ifnull or x.is_iferr) { c.dropping = expr_key{ e } }
+                t = expr{ &c, e, exp }
+                c.dropping = outer_drop
+                if t == types::VOID and not drop {
+                    error{ &c, at = expr_at{ e }, msg = utf8::from_literal{ "this branch has no value: its last expression returns nothing" } }
+                    t = types::ERROR
+                }
+            }
+            none => {}
+        }
+        c.value_depth = outer
+        if has and t != types::NO_TYPE and t != types::VOID {
+            branch_escape{ &c, v }
+        } else if drop and not c.dead {
+            t = types::VOID
+        } else if not c.dead {
+            error{ &c, at = b.span, msg = utf8::from_literal{ "this branch must end in a value, or leave with `return`, `break`, `continue` or `@panic()`" } }
+        }
+        close{ &c, end = b.span.end }
+        if c.dead and not entry { t = types::NO_TYPE }
+        return Branch{ t, value = v }
+    }
+
+    // A branch's value must not hold the address of a local of the branch, or a bound function
+    // holding one (§11, If and match expressions, rule 8).
+    fn branch_escape { mut c: Checker, v: Value } {
+        late{ &c, x = Late::branch{ v, depth = c.depth } }
+        // Its flow error is the branch's, which the replay reports where it reports this.
+        let recording = c.recording
+        c.recording = false
+        branch_value_escape{ &c, v }
+        c.recording = recording
+    }
+
+    fn branch_value_escape { mut c: Checker, v: Value } {
+        let at = match v { expr{ e } => { expr_at{ e } } nested{ s } => { s.span } none => { nowhere{} } }
+        let t = match v { expr{ e } => { value_ty{ c, k = expr_key{ e } } } nested{ s } => { value_ty{ c, k = stmt_key{ s } } } none => { types::NO_TYPE } }
+        let found = derives_value{ &c, v }
+        let ds = vars_in_order{ c, xs = found }
+        let mut i: usize = 0
+        while i < ds.len {
+            let l = get_var{ c, v = ds[i] }
+            if l.depth == c.depth {
+                note_local{ &c, v = ds[i] }
+                escape_errorf{ &c, t, at, msg = @fmt("the value of this branch holds the address of {}, which ends with the branch", describe_local{ c, v = ds[i] }.bytes) }
+                return
+            }
+            i = i + 1
+        }
+        let hs = places_in_order{ c, xs = held_value{ c, v } }
+        i = 0
+        while i < hs.len {
+            let r = get_var{ c, v = hs[i].root }
+            if r.depth == c.depth {
+                flow_errorf{ &c, at, msg = @fmt("the value of this branch holds `{}`, which ends with the branch", r.name) }
+                return
+            }
+            i = i + 1
+        }
+    }
+
+    // What gives a branch its value, if s is its last statement.
+    fn branch_value { s: syntax::Stmt } -> Value {
+        match s.k {
+            choose => { return Value::nested{ s } }
+            cond{ x } => { if x.els != null { return Value::nested{ s } } }
+            eval{ e } => {
+                if e.k is builtin{ name } and slice::eq_bytes{ a = name.text, b = "panic" } { return Value::none }
+                return Value::expr{ e }
+            }
+            else => {}
+        }
+        return Value::none
+    }
+
+    // With drop, s ends a branch of a discard's `ifnull` or `iferr`, whose branches may give no value.
+    fn nested_value { mut c: Checker, s: syntax::Stmt, exp: Id, drop: bool } -> Id {
+        match s.k {
+            cond{ x } => { return check_if{ &c, x, at = s.span, exp, value = true, may_leave = true, drop } }
+            choose{ x } => { return check_match{ &c, x, at = s.span, exp, value = true, may_leave = true, drop } }
+            else => { return types::NO_TYPE }
+        }
+    }
+
+    fn put_type { mut c: Checker, k: u64, t: Id } {
+        try! nodes::put{ m = &c.expr_ty, key = k, value = t }
+    }
+
+    // The type of an `if` or `match` expression, from its branches: with an expected type that
+    // every branch converts to, that type. Otherwise the first branch type that every other
+    // converts to (widening, `null` and T to ?T). Each branch's value is converted to it.
+    fn join { mut c: Checker, at: source::Span, bs: []mut Branch, exp: Id, may_leave: bool } -> Id {
+        let mut live: usize = 0
+        let mut first = NONE
+        let mut i: usize = 0
+        while i < bs.len {
+            if bs[i].t != types::NO_TYPE {
+                if first == NONE { first = @as(u32, i) }
+                live = live + 1
+            }
+            i = i + 1
+        }
+        if live == 0 {
+            if may_leave { return types::NO_TYPE }
+            error{ &c, at, msg = utf8::from_literal{ "no branch of this expression produces a value; use a statement instead" } }
+            return types::ERROR
+        }
+        view_literals{ &c, bs }
+        let mut target = types::NO_TYPE
+        if exp != types::NO_TYPE and all_convert{ &c, bs, t = exp } {
+            target = exp
+        } else {
+            let mut has_null = false
+            i = 0
+            while i < bs.len {
+                if bs[i].t != types::NO_TYPE and types::prune{ s = c.ty, t = bs[i].t } == types::NULL { has_null = true }
+                i = i + 1
+            }
+            i = 0
+            while i < bs.len and target == types::NO_TYPE {
+                if bs[i].t != types::NO_TYPE {
+                    let mut cand = types::prune{ s = c.ty, t = bs[i].t }
+                    if cand != types::NULL {
+                        if has_null and not is_opt{ c, t = cand } { cand = types::opt{ s = &c.ty, elem = cand } }
+                        if all_convert{ &c, bs, t = cand } { target = cand }
+                    }
+                }
+                i = i + 1
+            }
+            if target == types::NO_TYPE {
+                let mut all_null = true
+                i = 0
+                while i < bs.len {
+                    if bs[i].t != types::NO_TYPE and types::prune{ s = c.ty, t = bs[i].t } != types::NULL { all_null = false }
+                    i = i + 1
+                }
+                if all_null { return types::NULL }
+                let a = bs[first].t
+                let mut other = types::NO_TYPE
+                i = @as(usize, first) + 1
+                while i < bs.len {
+                    if bs[i].t != types::NO_TYPE {
+                        let ok = coerce{ &c, a = bs[i].t, e = a }
+                        if ok is fail { other = bs[i].t }
+                        if other != types::NO_TYPE { break }
+                    }
+                    i = i + 1
+                }
+                if other == types::NO_TYPE { other = a }
+                errorf{ &c, at, msg = @fmt("branches have different types: {} and {}", tstr{ c, t = a }.bytes, tstr{ c, t = other }.bytes) }
+                return types::ERROR
+            }
+        }
+        i = 0
+        while i < bs.len {
+            let br = bs[i]
+            if br.t != types::NO_TYPE {
+                match br.value {
+                    expr{ e } => { coerce_node{ &c, e, at = br.t, t = target } }
+                    nested{ s } => { coerce_key{ &c, k = stmt_key{ s }, pos = s.span, a = br.t, t = target } }
+                    none => {}
+                }
+            }
+            i = i + 1
+        }
+        return target
+    }
+
+    // Whether every branch with a value converts to t, trying them in order. It only tries:
+    // what would join a declared set joins it when the branches convert (coerce_node).
+    fn all_convert { mut c: Checker, bs: []mut Branch, t: Id } -> bool {
+        let tried = c.declared.len
+        defer c.declared.len = tried
+        let mut i: usize = 0
+        while i < bs.len {
+            if bs[i].t != types::NO_TYPE and coerce{ &c, a = bs[i].t, e = t } is fail {
+                // A branch that is an integer const's name converts where its value fits.
+                let expr{ e } = bs[i].value else { return false }
+                if not const_would{ &c, e, at = bs[i].t, t } { return false }
+            }
+            i = i + 1
+        }
+        return true
+    }
+
+    fn is_opt { c: Checker, t: Id } -> bool {
+        return types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } is opt
+    }
+
+    // Branches that are bare string literals, retyped when another branch is of a type a
+    // literal can be, a strlit, a []u8 or one with a conversion (spec §18):
+    // `match p { a => { name } b => { "text" } }` gives a utf8::String when `name` is one.
+    fn view_literals { mut c: Checker, bs: []mut Branch } {
+        let mut hint = types::NO_TYPE
+        let mut i: usize = 0
+        while i < bs.len and hint == types::NO_TYPE {
+            let br = bs[i]
+            if br.t != types::NO_TYPE {
+                let lit = literal_kind{ c, v = br.value }
+                if lit == 2 {
+                    hint = br.t
+                } else if lit == 0 {
+                    let mut u = types::prune{ s = c.ty, t = br.t }
+                    if types::get{ s = c.ty, id = u } is opt{ elem } { u = types::prune{ s = c.ty, t = elem } }
+                    match types::get{ s = c.ty, id = u } {
+                        strlit => { hint = br.t }
+                        slice{ elem } => { if types::prune{ s = c.ty, t = elem } == types::U8 { hint = br.t } }
+                        ptr{ c_string } => { if c_string { hint = br.t } }
+                        else => {}
+                    }
+                }
+            }
+            i = i + 1
+        }
+        if hint == types::NO_TYPE { return }
+        i = 0
+        while i < bs.len {
+            let br = bs[i]
+            if br.t != types::NO_TYPE and literal_kind{ c, v = br.value } == 1 and br.value is expr{ e } { bs[i].t = expr{ &c, e, exp = hint } }
+            i = i + 1
+        }
+    }
+
+    // 1 if a branch's value is a string literal that became a []u8 with no type expected, 2 if
+    // one that became the type expected of it, 0 if it isn't one.
+    fn literal_kind { c: Checker, v: Value } -> u32 {
+        if v is expr{ e } {
+            if e.k is str {
+                if map::has{ m = c.lit_default, key = expr_key{ e } } { return 1 }
+                return 2
+            }
+        }
+        return 0
+    }
+
+    // What to write where `ifnull` (opt), or `iferr`, is given a scrut of type t it can't
+    // take, for the two cases that have one answer (§11, Expressions, rule 7): a `!?T` or a
+    // `?!T` handled inside out, and a handler after one of its own kind, which left it nothing
+    // to handle; and `null` alone, the right side of the handler before. Empty for any other.
+    fn handler_fix { mut c: Checker, scrut: syntax::Expr, t: Id, opt: bool } -> utf8::String {
+        let mut inner = types::ERROR
+        match types::get{ s = c.ty, id = t } {
+            res{ ok } => { if opt { inner = types::prune{ s = c.ty, t = ok } } }
+            opt{ elem } => { if not opt { inner = types::prune{ s = c.ty, t = elem } } }
+            else => {}
+        }
+        let mut b = utf8::builder{ realloc = arena::alloc, heap = c.heap }
+        let text = str{ s = source_text{ c, span = scrut.span } }
+        if opt and inner != types::ERROR and is_opt{ c, t = inner } {
+            try! utf8::push_fmt{ &b, text = @fmt(": handle its error first, as `{} iferr {{ ... }} ifnull {{ ... }}`", text.bytes) }
+        } else if not opt and inner != types::ERROR and is_res{ c, t = inner } {
+            try! utf8::push_fmt{ &b, text = @fmt(": handle its null first, as `{} ifnull {{ ... }} iferr {{ ... }}`", text.bytes) }
+        } else if scrut.k is nil {
+            // `e iferr null ifnull x`: the `null` is this handler's left side
+            try! utf8::push_fmt{ &b, text = @fmt(": a handler's expression takes the handlers after it, so put the handler before in parentheses, as `(e iferr null) ifnull x`") }
+        } else if scrut.k is matchx{ x } and ((opt and x.is_ifnull) or (not opt and x.is_iferr)) {
+            try! utf8::push_fmt{ &b, text = @fmt(": this `{}` has handled it, and the one after it has nothing left to handle", if opt { "ifnull" } else { "iferr" }) }
+        }
+        return utf8::view{ b }
+    }
+
+    // A `match` (§8, Match), through a pointer if the scrutinee is one. As an expression (value),
+    // its type as for check_if.
+    // With drop, x is a discard's `ifnull` or `iferr`, whose fallback may give no value.
+    fn check_match { mut c: Checker, x: syntax::Match, at: source::Span, exp: Id, value: bool, may_leave: bool, drop: bool } -> Id {
+        let scrut = x.scrut.*
+        let st = typed{ &c, e = scrut }
+        let mut ut = st
+        let mut through = false
+        let mut ptr_mut = false
+        if types::get{ s = c.ty, id = st } is ptr{ elem, mutable } {
+            through = true
+            ptr_mut = mutable
+            ut = types::prune{ s = c.ty, t = elem }
+        }
+        let mut ok = st != types::ERROR and ut != types::ERROR
+        if ok and (x.is_ifnull or x.is_iflet) and not is_opt{ c, t = ut } and is_narrowed{ c, e = scrut } {
+            narrowed_test{ &c, e = scrut, t = st, test = if x.is_ifnull { "ifnull" } else { "if let" } }
+            ok = false
+        } else if ok and x.is_ifnull and not is_opt{ c, t = st } {
+            errorf{ &c, at = expr_at{ e = scrut }, msg = @fmt("`ifnull` needs an optional value, got {}{}", tstr{ c, t = st }.bytes, handler_fix{ &c, scrut, t = st, opt = true }.bytes) }
+            ok = false
+        } else if ok and x.is_iflet and not is_opt{ c, t = ut } {
+            errorf{ &c, at = expr_at{ e = scrut }, msg = @fmt("`if let` needs an optional value, got {}", tstr{ c, t = st }.bytes) }
+            ok = false
+        } else if ok and x.is_iflet and not through and x.arms[0].pats[0].binders[0].by_ref {
+            // `if let &v = e`: v is a place inside e's value, so e must point to it.
+            let b = x.arms[0].pats[0].binders[0]
+            let name = b.local ifnull b.field
+            let text = str{ s = source_text{ c, span = scrut.span } }
+            if scrut.k is path | field | index | deref { fix_at{ &c, at = point{ span = scrut.span, at = scrut.span.start }, text = "&", msg = utf8::from_literal{ "take the optional's address" } } }
+            errorf{ &c, at = expr_at{ e = scrut }, msg = @fmt("`if let &{}` binds a place inside the optional, so it needs a pointer to one: write `if let &{} = &{}`", name.text, name.text, text.bytes) }
+            ok = false
+        } else if ok and x.is_iferr and not is_res{ c, t = st } {
+            errorf{ &c, at = expr_at{ e = scrut }, msg = @fmt("`iferr` needs a `!T` value, got {}{}", tstr{ c, t = st }.bytes, handler_fix{ &c, scrut, t = st, opt = false }.bytes) }
+            ok = false
+        } else if ok and (is_res{ c, t = ut } or is_errs{ c, t = ut }) {
+            if not through { return check_fail_match{ &c, x, at, exp, value, may_leave, t = ut, drop } }
+            deref_fix{ &c, e = scrut }
+            error{ &c, at = expr_at{ e = scrut }, msg = utf8::from_literal{ "match cannot go through a pointer to a `!T` or an error; match on the value with `.*`" } }
+            ok = false
+        } else if ok and through and is_enum{ c, t = ut } {
+            deref_fix{ &c, e = scrut }
+            error{ &c, at = expr_at{ e = scrut }, msg = utf8::from_literal{ "match cannot go through a pointer to an enum; match on the value with `.*`" } }
+            ok = false
+        } else if ok and int_type{ c, t = ut } {
+            if not through { return check_int_match{ &c, x, at, exp, value, may_leave, t = ut } }
+            deref_fix{ &c, e = scrut }
+            error{ &c, at = expr_at{ e = scrut }, msg = utf8::from_literal{ "match cannot go through a pointer to an integer; match on the value with `.*`" } }
+            ok = false
+        } else if ok and untagged_type{ c, t = ut } {
+            error{ &c, at = expr_at{ e = scrut }, msg = utf8::from_literal{ "an extern union has no tag to match on: read the field you know it holds" } }
+            ok = false
+        } else if ok and not has_variants{ c, t = ut } {
+            errorf{ &c, at = expr_at{ e = scrut }, msg = @fmt("match needs a union, enum, optional or integer value, got {}", tstr{ c, t = st }.bytes) }
+            ok = false
+        }
+        if ok and opaque_here{ &c, t = ut, at = expr_at{ e = scrut }, what = utf8::from_literal{ "matched on" } } { ok = false }
+        let vs: []Variant = if ok { variants_of{ &c, t = ut } } else { slice::empty(Variant){} }
+        // With `match &p`, nothing in the arms may reach p but their bindings.
+        let forb: ?Place = match scrut.k { addr{ e = inner } => { place_path{ c, e = inner.* } } else => { null } }
+        let scrut_derived = new_derived{ &c, xs = if through { no_vars{} } else { derives{ &c, e = scrut } } }
+        if not through { late{ &c, x = Late::derive{ d = scrut_derived, e = scrut } } }
+        let s0 = save{ c }
+        let mut seen = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+        let mut has_else = false
+        let mut results = list::new(State){ realloc = arena::alloc, heap = c.heap }
+        let mut bs = list::new(Branch){ realloc = arena::alloc, heap = c.heap }
+        let arms = x.arms
+        let mut i: usize = 0
+        while i < arms.len {
+            let arm = arms[i]
+            let mut first: []u32 = slice::empty(u32){}
+            let mut first_name = ""
+            if arm.pats.len == 0 {
+                if i != arms.len - 1 {
+                    error{ &c, at = arm.span, msg = utf8::from_literal{ "`else` must be the last arm" } }
+                } else if ok and seen.len == vs.len {
+                    error{ &c, at = arm.span, msg = utf8::from_literal{ "`else` is unreachable: every variant is already listed" } }
+                }
+                has_else = true
+            }
+            let mut k: usize = 0
+            while k < arm.pats.len {
+                let p = arm.pats[k]
+                let vi = if int_pattern{ p } { NONE } else { variant_index{ vs, name = p.variant.text } }
+                let mut known = ok
+                if ok and int_pattern{ p } {
+                    errorf{ &c, at = p.span, msg = @fmt("an integer pattern needs an integer to match, got {}", tstr{ c, t = ut }.bytes) }
+                    known = false
+                } else if ok and vi == NONE {
+                    if p.variant.text.len > 0 {
+                        errorf{ &c, at = p.span, msg = @fmt("{} has no variant `{}`", tstr{ c, t = ut }.bytes, p.variant.text) }
+                    }
+                    known = false
+                } else if ok and has_id{ xs = list::items{ list = seen }, n = vi } {
+                    errorf{ &c, at = p.span, msg = @fmt("variant `{}` appears in more than one arm", p.variant.text) }
+                } else if ok {
+                    push{ xs = &seen, n = vi }
+                }
+                let fields: ?[]types::Field = if known { vs[vi].fields } else { null }
+                let bv = pattern_vars{ &c, variant = p.variant.text, known, fields, binders = p.binders, through, ptr_mut, derived = scrut_derived, at = p.span }
+                if k == 0 {
+                    first = bv
+                    first_name = p.variant.text
+                } else {
+                    same_binds{ &c, first_name, first, variant = p.variant.text, mine = bv, binders = p.binders, at = p.span, within = "arm" }
+                }
+                k = k + 1
+            }
+            restore{ &c, s = s0 }
+            add_branch{ xs = &bs, b = branch{ &c, b = arm.body, vars = first, facts = slice::empty(Fact){}, exp, value, drop } }
+            add_state{ xs = &results, s = save{ c } }
+            if forb != null { scan_stmts{ &c, sc = Scan{ forb, via = binding_names{ c, vars = first }, at = scrut.span }, xs = arm.body.stmts } }
+            i = i + 1
+        }
+        if ok and not has_else and seen.len < vs.len {
+            let mut b = message{ c }
+            try! utf8::push{ &b, s = utf8::from_literal{ "match isn't exhaustive: missing " } }
+            let mut n: usize = 0
+            let mut j: usize = 0
+            while j < vs.len {
+                if not has_id{ xs = list::items{ list = seen }, n = @as(u32, j) } {
+                    if n > 0 { try! utf8::push{ &b, s = utf8::from_literal{ ", " } } }
+                    try! utf8::push{ &b, s = str{ s = vs[j].name } }
+                    n = n + 1
+                }
+                j = j + 1
+            }
+            error{ &c, at, msg = utf8::view{ b } }
+        }
+        restore{ &c, s = merge{ c, xs = list::items{ list = results } } }
+        if value and drop and gives_none{ bs = list::items{ list = bs } } { return types::VOID }
+        if value { return join{ &c, at, bs = list::items{ list = bs }, exp, may_leave } }
+        return types::NO_TYPE
+    }
+
+    // Whether a branch of a discard's `ifnull` or `iferr` gives no value: it then has none.
+    fn gives_none { bs: []Branch } -> bool {
+        let mut i: usize = 0
+        while i < bs.len {
+            if bs[i].t == types::VOID { return true }
+            i = i + 1
+        }
+        return false
+    }
+
+    // ---- match on integers (§8, Match on integers)
+
+    // A literal or a range, which only an integer can match.
+    fn int_pattern { p: syntax::Pattern } -> bool {
+        return p.upto != null or (p.value != null and p.variant.text.len == 0)
+    }
+
+    fn int_type { c: Checker, t: Id } -> bool {
+        let x = op_type{ c, t }
+        return x != types::ERROR and is_int{ c, t = x }
+    }
+
+    // A match on an integer: each arm's patterns as ranges (int_pats), recorded for lowering.
+    fn check_int_match { mut c: Checker, x: syntax::Match, at: source::Span, exp: Id, value: bool, may_leave: bool, t: Id } -> Id {
+        let s0 = save{ c }
+        let mut seen = list::new(ir::Range){ realloc = arena::alloc, heap = c.heap }
+        let mut seen_at = list::new(source::Span){ realloc = arena::alloc, heap = c.heap }
+        let mut out = list::new([]ir::Range){ realloc = arena::alloc, heap = c.heap }
+        let mut has_else = false
+        let mut results = list::new(State){ realloc = arena::alloc, heap = c.heap }
+        let mut bs = list::new(Branch){ realloc = arena::alloc, heap = c.heap }
+        let mut i: usize = 0
+        while i < x.arms.len {
+            let arm = x.arms[i]
+            if arm.pats.len == 0 {
+                if i != x.arms.len - 1 { error{ &c, at = arm.span, msg = utf8::from_literal{ "`else` must be the last arm" } } }
+                has_else = true
+            }
+            let rs = int_pats{ &c, pats = arm.pats, t, &seen, &seen_at }
+            try! list::push{ list = &out, item = rs }
+            restore{ &c, s = s0 }
+            add_branch{ xs = &bs, b = branch{ &c, b = arm.body, vars = slice::empty(u32){}, facts = slice::empty(Fact){}, exp, value, drop = false } }
+            add_state{ xs = &results, s = save{ c } }
+            i = i + 1
+        }
+        if not has_else { error{ &c, at, msg = utf8::from_literal{ "a match on an integer needs an `else` arm" } } }
+        try! map::put{ m = &c.int_cases, key = expr_key{ e = x.scrut.* }, value = list::items{ list = out } }
+        restore{ &c, s = merge{ c, xs = list::items{ list = results } } }
+        if value { return join{ &c, at, bs = list::items{ list = bs }, exp, may_leave } }
+        return types::NO_TYPE
+    }
+
+    // `e is P | Q` on an integer.
+    fn check_int_is { mut c: Checker, e: syntax::Expr, pats: []syntax::Pattern, t: Id } -> Id {
+        let mut seen = list::new(ir::Range){ realloc = arena::alloc, heap = c.heap }
+        let mut seen_at = list::new(source::Span){ realloc = arena::alloc, heap = c.heap }
+        let mut out = list::new([]ir::Range){ realloc = arena::alloc, heap = c.heap }
+        let rs = int_pats{ &c, pats, t, &seen, &seen_at }
+        try! list::push{ list = &out, item = rs }
+        try! map::put{ m = &c.int_cases, key = expr_key{ e }, value = list::items{ list = out } }
+        try! map::put{ m = &c.is_vars, key = expr_key{ e }, value = slice::empty(u32){} }
+        return types::BOOL
+    }
+
+    // The ranges of an arm's integer patterns (a value is a range of one), none of which may
+    // overlap one seen in an earlier pattern.
+    // seen_at is where each of seen is written.
+    fn int_pats { mut c: Checker, pats: []syntax::Pattern, t: Id, mut seen: list::List(ir::Range, Heap), mut seen_at: list::List(source::Span, Heap) } -> []ir::Range {
+        let mut out = list::new(ir::Range){ realloc = arena::alloc, heap = c.heap }
+        let s = signed_type{ c, t }
+        let mut k: usize = 0
+        while k < pats.len {
+            let p = pats[k]
+            k = k + 1
+            let lo_e = p.value
+            if lo_e == null {
+                if p.variant.text.len > 0 { error{ &c, at = p.span, msg = utf8::from_literal{ "an integer pattern is a literal, a const or a range `lo..=hi`, with no bindings" } } }
+                continue
+            }
+            let lo = pat_int{ &c, e = lo_e.*, t }
+            let up = p.upto
+            let hi = if up != null { pat_int{ &c, e = up.*, t } } else { lo }
+            if lo == null or hi == null { continue }
+            if int_key{ n = hi, s } < int_key{ n = lo, s } {
+                errorf{ &c, at = p.span, msg = @fmt("range {}{}..={}{} is empty", sign{ n = lo }.bytes, lo.value, sign{ n = hi }.bytes, hi.value) }
+                continue
+            }
+            let r = ir::Range{ lo, hi }
+            let mut j: usize = 0
+            let mut clash = false
+            while j < seen.len {
+                let q = list::items{ list = seen }[j]
+                if int_key{ n = r.lo, s } <= int_key{ n = q.hi, s } and int_key{ n = q.lo, s } <= int_key{ n = r.hi, s } {
+                    if not clash { note{ &c, at = list::items{ list = seen_at }[j], msg = utf8::from_literal{ "the earlier pattern is here" } } }
+                    clash = true
+                }
+                j = j + 1
+            }
+            if clash {
+                if up == null {
+                    errorf{ &c, at = p.span, msg = @fmt("{}{} is already matched by an earlier pattern", sign{ n = lo }.bytes, lo.value) }
+                } else {
+                    errorf{ &c, at = p.span, msg = @fmt("range {}{}..={}{} overlaps an earlier pattern", sign{ n = lo }.bytes, lo.value, sign{ n = hi }.bytes, hi.value) }
+                }
+                continue
+            }
+            try! list::push{ list = &seen, item = r }
+            try! list::push{ list = &seen_at, item = p.span }
+            try! list::push{ list = &out, item = r }
+        }
+        return list::items{ list = out }
+    }
+
+    // The value of an integer pattern, e, which must convert to t and be folded (§14).
+    fn pat_int { mut c: Checker, e: syntax::Expr, t: Id } -> ?ir::Int {
+        expect{ &c, e, t }
+        if types::prune{ s = c.ty, t = type_of_expr{ c, e } } == types::ERROR { return null }
+        let v = fold_to{ &c, e, t }
+        if v != null {
+            if v is int{ negative, magnitude } { return ir::Int{ negative = negative and magnitude != 0, value = magnitude } }
+        }
+        error{ &c, at = expr_at{ e }, msg = utf8::from_literal{ "an integer pattern must be a literal or a const whose value is folded" } }
+        return null
+    }
+
+    fn signed_type { c: Checker, t: Id } -> bool {
+        if types::get{ s = c.ty, id = op_type{ c, t } } is prim{ p } { return types::signed{ p } }
+        return true
+    }
+
+    // n's order among the integers of a type, signed or not, as an unsigned number.
+    fn int_key { n: ir::Int, s: bool } -> u64 {
+        if not s { return n.value }
+        if n.negative { return 9223372036854775808 -% n.value }
+        return 9223372036854775808 +% n.value
+    }
+
+    fn sign { n: ir::Int } -> utf8::String {
+        return if n.negative { utf8::from_literal{ "-" } } else { utf8::from_literal{ "" } }
+    }
+
+    // "`a`, `b`", or "the arm bindings" if there are none.
+    fn binding_names { c: Checker, vars: []u32 } -> utf8::String {
+        if vars.len == 0 { return utf8::from_literal{ "the arm bindings" } }
+        let mut b = message{ c }
+        let mut i: usize = 0
+        while i < vars.len {
+            if i > 0 { try! utf8::push{ &b, s = utf8::from_literal{ ", " } } }
+            try! utf8::push_fmt{ &b, text = @fmt("`{}`", get_var{ c, v = vars[i] }.name) }
+            i = i + 1
+        }
+        return utf8::view{ b }
+    }
+
+    fn has_variants { c: Checker, t: Id } -> bool {
+        return types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } is sum | opt | enumeration
+    }
+
+    fn variant_index { vs: []Variant, name: []u8 } -> u32 {
+        let mut i: usize = 0
+        while i < vs.len {
+            if slice::eq_bytes{ a = vs[i].name, b = name } { return @as(u32, i) }
+            i = i + 1
+        }
+        return NONE
+    }
+
+    fn has_id { xs: []u32, n: u32 } -> bool {
+        let mut i: usize = 0
+        while i < xs.len {
+            if xs[i] == n { return true }
+            i = i + 1
+        }
+        return false
+    }
+
+    // The locals a pattern for a variant binds. fields are the variant's payload, if it is
+    // known. Through a pointer scrutinee, `&f` binds the field as a place, mutable through a
+    // `*mut`.
+    fn pattern_vars { mut c: Checker, variant: []u8, known: bool, fields: ?[]types::Field, binders: []syntax::Binder, through: bool, ptr_mut: bool, derived: u32, at: source::Span } -> []u32 {
+        let mut out = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+        if known and binders.len > 0 and fields == null {
+            errorf{ &c, at, msg = @fmt("variant `{}` has no payload", variant) }
+        }
+        let mut i: usize = 0
+        while i < binders.len {
+            let bd = binders[i]
+            let field = bd.field.text
+            let mut ft = types::ERROR
+            if known and fields != null {
+                let f = types::find_field{ fields, name = field }
+                if f == null {
+                    if field.len > 0 {
+                        errorf{ &c, at = bd.span, msg = @fmt("variant `{}` has no field `{}`", variant, field) }
+                    }
+                } else {
+                    ft = f.ty
+                    if bound_before{ binders, i } {
+                        errorf{ &c, at = bd.span, msg = @fmt("`{}` is bound twice", field) }
+                    }
+                }
+            }
+            if known and bd.by_ref and not through {
+                errorf{ &c, at = bd.span, msg = @fmt("`&{}` needs a pointer scrutinee", field) }
+            }
+            let local = bd.local
+            let name = if local == null { field } else { local.text }
+            let v = new_var{ &c, name, ty = ft, kind = VarKind::bind, mutable = bd.by_ref and ptr_mut, at = bd.span }
+            let at_v = list::at{ list = c.vars, i = v }
+            at_v.indirect = bd.by_ref
+            at_v.derived = derived
+            put_local{ &c, key = name_key{ n = bd.field }, v }
+            push{ xs = &out, n = v }
+            i = i + 1
+        }
+        return list::items{ list = out }
+    }
+
+    // Whether binders[i]'s field is bound earlier in the pattern.
+    fn bound_before { binders: []syntax::Binder, i: usize } -> bool {
+        let mut k: usize = 0
+        while k < i {
+            if slice::eq_bytes{ a = binders[k].field.text, b = binders[i].field.text } { return true }
+            k = k + 1
+        }
+        return false
+    }
+
+    // A later pattern of an arm, or of an `is` (within names which), must bind what its first
+    // pattern does, each name with the same type and bound the same way. Each of its names then
+    // refers to the first pattern's local.
+    fn same_binds { mut c: Checker, first_name: []u8, first: []u32, variant: []u8, mine: []u32, binders: []syntax::Binder, at: source::Span, within: []u8 } {
+        let mut used = list::new(bool){ realloc = arena::alloc, heap = c.heap }
+        let mut i: usize = 0
+        while i < mine.len {
+            try! list::push{ list = &used, item = false }
+            i = i + 1
+        }
+        let flags = list::items{ list = used }
+        i = 0
+        while i < first.len {
+            let fv = get_var{ c, v = first[i] }
+            let mut j = mine.len
+            let mut found = NONE
+            while j > 0 {
+                j = j - 1
+                if not flags[j] and slice::eq_bytes{ a = get_var{ c, v = mine[j] }.name, b = fv.name } {
+                    found = @as(u32, j)
+                    break
+                }
+            }
+            if found == NONE {
+                errorf{ &c, at, msg = @fmt("`{}` must bind `{}`, as `{}` in the same {} does", variant, fv.name, first_name, within) }
+            } else {
+                let mut k: usize = 0
+                while k < mine.len {
+                    if slice::eq_bytes{ a = get_var{ c, v = mine[k] }.name, b = fv.name } { flags[k] = true }
+                    k = k + 1
+                }
+                let v = get_var{ c, v = mine[found] }
+                if not types::unify{ s = &c.ty, a = v.ty, b = fv.ty } {
+                    errorf{ &c, at = v.at, msg = @fmt("`{}` is {} in `{}` but {} in `{}`", fv.name, tstr{ c, t = fv.ty }.bytes, first_name, tstr{ c, t = v.ty }.bytes, variant) }
+                } else if v.indirect != fv.indirect {
+                    errorf{ &c, at = v.at, msg = @fmt("`{}` must be bound with `&` in both `{}` and `{}`, or in neither", fv.name, first_name, variant) }
+                }
+                put_local{ &c, key = name_key{ n = binders[found].field }, v = first[i] }
+            }
+            i = i + 1
+        }
+        i = 0
+        while i < mine.len {
+            if not flags[i] {
+                let v = get_var{ c, v = mine[i] }
+                errorf{ &c, at = v.at, msg = @fmt("`{}` binds `{}`, which `{}` in the same {} does not", variant, v.name, first_name, within) }
+                return
+            }
+            i = i + 1
+        }
+    }
+
+    // `let variant{ ... } = e else { ... }`: the bindings live on in the enclosing block, and
+    // the else block, which runs for every other variant, must leave (§11, Let-else).
+    fn let_else { mut c: Checker, s: syntax::Stmt, variant: syntax::Name, binders: []syntax::Binder, init: syntax::Expr, els_variant: ?syntax::Name, els_binders: []syntax::Binder, els: syntax::Block } {
+        let vt = value_type{ &c, e = init }
+        let t = types::prune{ s = c.ty, t = vt }
+        let mut ok = t != types::ERROR
+        match types::get{ s = c.ty, id = t } {
+            ptr => {
+                error{ &c, at = expr_at{ e = init }, msg = utf8::from_literal{ "a `let` pattern cannot match through a pointer; use `match`" } }
+                ok = false
+            }
+            sum | opt | res => {}
+            else => {
+                if ok and untagged_type{ c, t } {
+                    error{ &c, at = expr_at{ e = init }, msg = utf8::from_literal{ "an extern union has no tag to match on: read the field you know it holds" } }
+                    ok = false
+                } else if ok {
+                    errorf{ &c, at = expr_at{ e = init }, msg = @fmt("a `let` pattern needs a union or optional value, got {}", tstr{ c, t }.bytes) }
+                    ok = false
+                }
+            }
+        }
+        if ok and opaque_here{ &c, t, at = expr_at{ e = init }, what = utf8::from_literal{ "matched on" } } { ok = false }
+        let mut vs: []Variant = if ok { variants_of{ &c, t } } else { slice::empty(Variant){} }
+        let mut vi = variant_index{ vs, name = variant.text }
+        // On a `?U` for a union U, a variant of U: null goes to the else block with U's others.
+        let mut deep = false
+        if ok and vi == NONE {
+            if types::get{ s = c.ty, id = t } is opt{ elem } {
+                let u = types::prune{ s = c.ty, t = elem }
+                if types::get{ s = c.ty, id = u } is sum {
+                    let uvs = variants_of{ &c, t = u }
+                    let ui = variant_index{ vs = uvs, name = variant.text }
+                    if ui != NONE {
+                        vs = uvs
+                        vi = ui
+                        deep = true
+                    }
+                }
+            }
+        }
+        let mut known = ok
+        if ok and vi == NONE {
+            if variant.text.len > 0 {
+                errorf{ &c, at = s.span, msg = @fmt("{} has no variant `{}`", tstr{ c, t }.bytes, variant.text) }
+            }
+            known = false
+        }
+        let fields: ?[]types::Field = if known { vs[vi].fields } else { null }
+        let derived = new_derived{ &c, xs = derives{ &c, e = init } }
+        late{ &c, x = Late::derive{ d = derived, e = init } }
+        // On a `!T`, `ok`'s binders hold what its success does, an error's what its error does.
+        let is_r = ok and types::get{ s = c.ty, id = t } is res
+        let ok_derived = if is_r { new_part{ &c, e = init, error = false } } else { derived }
+        let err_derived = if is_r { new_part{ &c, e = init, error = true } } else { derived }
+        let bvars = pattern_vars{ &c, variant = variant.text, known, fields, binders, through = false, ptr_mut = false, derived = if slice::eq_bytes{ a = variant.text, b = "ok" } { ok_derived } else { err_derived }, at = s.span }
+        let mut evars: []u32 = slice::empty(u32){}
+        if els_variant != null {
+            let ev = els_variant.text
+            let evi = variant_index{ vs, name = ev }
+            let mut eknown = known and evi != NONE and not deep
+            if known and deep {
+                errorf{ &c, at = els.span, msg = @fmt("`else {}` can't follow `{}` of an optional's value: the `else` takes null too", ev, variant.text) }
+            } else if known and evi == NONE {
+                if ev.len > 0 {
+                    errorf{ &c, at = els.span, msg = @fmt("{} has no variant `{}`", tstr{ c, t }.bytes, ev) }
+                }
+            } else if known and slice::eq_bytes{ a = ev, b = variant.text } {
+                errorf{ &c, at = els.span, msg = @fmt("variant `{}` appears on both sides of the `else`", variant.text) }
+            } else if known and vs.len != 2 {
+                let mut b = message{ c }
+                try! utf8::push_fmt{ &b, text = @fmt("`else {}` would skip ", ev) }
+                let mut n: usize = 0
+                let mut j: usize = 0
+                while j < vs.len {
+                    if not slice::eq_bytes{ a = vs[j].name, b = variant.text } and not slice::eq_bytes{ a = vs[j].name, b = ev } {
+                        if n > 0 { try! utf8::push{ &b, s = utf8::from_literal{ ", " } } }
+                        try! utf8::push{ &b, s = str{ s = vs[j].name } }
+                        n = n + 1
+                    }
+                    j = j + 1
+                }
+                try! utf8::push{ &b, s = utf8::from_literal{ "; a pattern after `else` must name the only other variant" } }
+                error{ &c, at = els.span, msg = utf8::view{ b } }
+            }
+            let efields: ?[]types::Field = if eknown { vs[evi].fields } else { null }
+            evars = pattern_vars{ &c, variant = ev, known = eknown, fields = efields, binders = els_binders, through = false, ptr_mut = false, derived = if slice::eq_bytes{ a = ev, b = "ok" } { ok_derived } else { err_derived }, at = els.span }
+        }
+        let s0 = save{ c }
+        open{ &c }
+        c.live_from = els.span.start
+        declare_all{ &c, vars = evars }
+        stmts{ &c, xs = els.stmts }
+        close{ &c, end = els.span.end }
+        if not c.dead {
+            error{ &c, at = els.span, msg = utf8::from_literal{ "the `else` of a `let` pattern must leave: end it with `return`, `break`, `continue` or `@panic()`" } }
+        }
+        restore{ &c, s = State{ defs = s0.defs, maybe = set_union{ c, a = s0.maybe, b = c.maybe }, dead = s0.dead } }
+        c.live_from = s.span.end
+        declare_all{ &c, vars = bvars }
+    }
+
+    // e, `x is P` (§8, Is): whether x holds one of the patterns' variants. On a `?U` for a union or
+    // enum U, a pattern other than `null` or `some` names one of U's variants. Every pattern binds
+    // what the first does, as in a match arm, and its locals are declared where the test is known
+    // true (facts).
+    fn check_is { mut c: Checker, e: syntax::Expr, x: syntax::Expr, pats: []syntax::Pattern } -> Id {
+        let t = typed{ &c, e = x }
+        let mut ok = t != types::ERROR
+        let gone = if ok { optional_pattern{ &c, t, pats } } else { null }
+        if gone != null and is_narrowed{ c, e = x } {
+            narrowed_test{ &c, e = x, t, test = if slice::eq_bytes{ a = gone, b = "null" } { "is null" } else { "is some" } }
+            ok = false
+        } else if int_type{ c, t } {
+            return check_int_is{ &c, e, pats, t }
+        }
+        if ok {
+            match types::get{ s = c.ty, id = t } {
+                ptr => {
+                    error{ &c, at = expr_at{ e = x }, msg = utf8::from_literal{ "`is` cannot test through a pointer; use `match`" } }
+                    ok = false
+                }
+                sum | opt | enumeration => {}
+                else => {
+                    if is_res{ c, t } or is_errs{ c, t } {
+                        return check_fail_is{ &c, e, x, pats, t }
+                    } else if untagged_type{ c, t } {
+                        error{ &c, at = expr_at{ e = x }, msg = utf8::from_literal{ "an extern union has no tag to match on: read the field you know it holds" } }
+                    } else {
+                        errorf{ &c, at = expr_at{ e = x }, msg = @fmt("`is` needs a union, enum or optional value, got {}", tstr{ c, t }.bytes) }
+                    }
+                    ok = false
+                }
+            }
+        }
+        if ok and opaque_here{ &c, t, at = expr_at{ e = x }, what = utf8::from_literal{ "matched on" } } { ok = false }
+        let vs: []Variant = if ok { variants_of{ &c, t } } else { slice::empty(Variant){} }
+        let mut inner: []Variant = slice::empty(Variant){}
+        if ok {
+            if types::get{ s = c.ty, id = t } is opt{ elem } {
+                let u = types::prune{ s = c.ty, t = elem }
+                if types::get{ s = c.ty, id = u } is sum | enumeration { inner = variants_of{ &c, t = u } }
+            }
+        }
+        let derived = new_derived{ &c, xs = derives{ &c, e = x } }
+        late{ &c, x = Late::derive{ d = derived, e = x } }
+        let mut first: []u32 = slice::empty(u32){}
+        let mut i: usize = 0
+        while i < pats.len {
+            let p = pats[i]
+            let name = p.variant.text
+            let mut from = vs
+            let mut vi = variant_index{ vs, name }
+            if vi == NONE and inner.len > 0 {
+                from = inner
+                vi = variant_index{ vs = inner, name }
+            }
+            let mut known = ok
+            if ok and int_pattern{ p } {
+                errorf{ &c, at = p.span, msg = @fmt("an integer pattern needs an integer to test, got {}", tstr{ c, t }.bytes) }
+                known = false
+            } else if p.quals.len > 0 {
+                if p.binders.len == 0 { fix_at{ &c, at = p.span, text = name, msg = utf8::from_literal{ "name the variant alone" } } }
+                errorf{ &c, at = p.span, msg = @fmt("`is` names a variant alone: write `{}`", name) }
+                known = false
+            } else if ok and vi == NONE {
+                if name.len > 0 {
+                    errorf{ &c, at = p.span, msg = @fmt("{} has no variant `{}`", tstr{ c, t }.bytes, name) }
+                }
+                known = false
+            } else if ok and listed_before{ pats, i } {
+                errorf{ &c, at = p.span, msg = @fmt("variant `{}` is listed twice", name) }
+            }
+            let fields: ?[]types::Field = if known { from[vi].fields } else { null }
+            let bv = pattern_vars{ &c, variant = name, known, fields, binders = p.binders, through = false, ptr_mut = false, derived, at = p.span }
+            if i == 0 {
+                first = bv
+                try! map::put{ m = &c.is_vars, key = expr_key{ e }, value = bv }
+            } else {
+                same_binds{ &c, first_name = pats[0].variant.text, first, variant = name, mine = bv, binders = p.binders, at = p.span, within = "test" }
+            }
+            i = i + 1
+        }
+        return types::BOOL
+    }
+
+    // e, `x is P` for an x of type t, a `!T` or an error (§8, Is): on a `!T`, P is `ok`, `err` or
+    // errors, and on an error, errors. Each error listed must be one x can be, which is checked
+    // once the sets are inferred, as a match's are; they needn't be all of them.
+    fn check_fail_is { mut c: Checker, e: syntax::Expr, x: syntax::Expr, pats: []syntax::Pattern, t: Id } -> Id {
+        let is_r = is_res{ c, t }
+        let mut vs: []Variant = slice::empty(Variant){}
+        let mut errs = t
+        if types::get{ s = c.ty, id = t } is res{ errs = es } {
+            vs = variants_of{ &c, t }
+            errs = es
+        }
+        let derived = new_derived{ &c, xs = derives{ &c, e = x } }
+        late{ &c, x = Late::derive{ d = derived, e = x } }
+        let mut listed = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+        let mut spans = list::new(source::Span){ realloc = arena::alloc, heap = c.heap }
+        let mut kinds: u32 = 0          // 1: `ok` or `err`, 2: errors
+        let mut first: []u32 = slice::empty(u32){}
+        let mut i: usize = 0
+        while i < pats.len {
+            let p = pats[i]
+            let word = p.variant.text
+            let mut fields: ?[]types::Field = null
+            let mut known = true
+            if int_pattern{ p } {
+                errorf{ &c, at = p.span, msg = @fmt("an integer pattern needs an integer to test, got {}", tstr{ c, t }.bytes) }
+                known = false
+            } else if is_r and p.quals.len == 0 and (slice::eq_bytes{ a = word, b = "ok" } or slice::eq_bytes{ a = word, b = "err" }) {
+                kinds = kinds | 1
+                if listed_before{ pats, i } { errorf{ &c, at = p.span, msg = @fmt("variant `{}` is listed twice", word) } }
+                fields = vs[if slice::eq_bytes{ a = word, b = "ok" } { 0 } else { 1 }].fields
+            } else {
+                kinds = kinds | 2
+                let d = fault_named{ &c, p }
+                if d == NONE {
+                    known = false
+                } else {
+                    if has_id{ xs = list::items{ list = listed }, n = d } {
+                        errorf{ &c, at = p.span, msg = @fmt("error `{}` is listed twice", get_decl{ c, d }.qual) }
+                    } else {
+                        push{ xs = &listed, n = d }
+                        try! list::push{ list = &spans, item = p.span }
+                    }
+                    fields = fault_fields{ c, d }
+                    try! map::put{ m = &c.pat_errs, key = name_key{ n = p.variant }, value = d }
+                }
+            }
+            let bv = pattern_vars{ &c, variant = word, known, fields, binders = p.binders, through = false, ptr_mut = false, derived, at = p.span }
+            if i == 0 {
+                first = bv
+                try! map::put{ m = &c.is_vars, key = expr_key{ e }, value = bv }
+            } else {
+                same_binds{ &c, first_name = pats[0].variant.text, first, variant = word, mine = bv, binders = p.binders, at = p.span, within = "test" }
+            }
+            i = i + 1
+        }
+        if kinds == 3 { error{ &c, at = expr_at{ e }, msg = utf8::from_literal{ "a test can't list `ok` or `err` with errors" } } }
+        if listed.len > 0 {
+            let p = Pending{
+                at = expr_at{ e }, errs, listed = list::items{ list = listed }, spans = list::items{ list = spans },
+                rest = null, rest_word = "", test = true,
+            }
+            try! list::push{ list = &c.pending, item = p }
+        }
+        return types::BOOL
+    }
+
+    // Whether pats[i]'s variant is named earlier.
+    fn listed_before { pats: []syntax::Pattern, i: usize } -> bool {
+        let mut k: usize = 0
+        while k < i {
+            if slice::eq_bytes{ a = pats[k].variant.text, b = pats[i].variant.text } { return true }
+            k = k + 1
+        }
+        return false
+    }
+
+    // ---- narrowing (§8, Optional)
+
+    // What the checked condition e narrows when it is true and when it is false.
+    fn facts { c: Checker, e: syntax::Expr } -> Facts {
+        let none = slice::empty(Fact){}
+        match e.k {
+            lnot{ e = x } => {
+                let f = facts{ c, e = x.* }
+                return Facts{ yes = f.no, no = f.yes }
+            }
+            binary{ op, a, b } => {
+                if op == tok::Kind::kw_and or op == tok::Kind::kw_or {
+                    let f1 = facts{ c, e = a.* }
+                    let f2 = facts{ c, e = b.* }
+                    if op == tok::Kind::kw_and {
+                        return Facts{ yes = fact_union{ c, a = f1.yes, b = f2.yes }, no = fact_meet{ c, a = f1.no, b = f2.no } }
+                    }
+                    return Facts{ yes = fact_meet{ c, a = f1.yes, b = f2.yes }, no = fact_union{ c, a = f1.no, b = f2.no } }
+                }
+                let an = is_null{ e = a.* }
+                if (op == tok::Kind::eq or op == tok::Kind::ne) and an != is_null{ e = b.* } {
+                    let f = fact{ c, e = if an { b.* } else { a.* } }
+                    if f == null { return Facts{ yes = none, no = none } }
+                    let xs = alone{ c, f }
+                    if op == tok::Kind::ne { return Facts{ yes = xs, no = none } }
+                    return Facts{ yes = none, no = xs }
+                }
+                // `x == v`, for a v that isn't optional, narrows x when true, and `x != v` when
+                // false.
+                let ao = is_opt{ c, t = type_of_expr{ c, e = a.* } }
+                if (op == tok::Kind::eq or op == tok::Kind::ne) and not an and ao != is_opt{ c, t = type_of_expr{ c, e = b.* } } {
+                    let f = fact{ c, e = if ao { a.* } else { b.* } }
+                    if f == null { return Facts{ yes = none, no = none } }
+                    let xs = alone{ c, f }
+                    if op == tok::Kind::eq { return Facts{ yes = xs, no = none } }
+                    return Facts{ yes = none, no = xs }
+                }
+            }
+            isx{ e = x, pats } => {
+                // x itself narrows as `x != null` would: when true, or when false if a pattern
+                // is `null`.
+                let mut xs = list::new(Fact){ realloc = arena::alloc, heap = c.heap }
+                let mut no: []Fact = none
+                let f = fact{ c, e = x.* }
+                if f != null {
+                    if names_null{ pats } {
+                        no = alone{ c, f }
+                    } else {
+                        add_fact{ xs = &xs, f }
+                    }
+                }
+                let vars = map::get{ m = c.is_vars, key = expr_key{ e } }
+                if vars != null {
+                    let mut i: usize = 0
+                    while i < vars.len {
+                        let v = get_var{ c, v = vars[i] }
+                        add_fact{ xs = &xs, f = Fact{ var = vars[i], root = NONE, steps = slice::empty([]u8){}, ty = v.ty, at = v.at, bind = true, clash = false } }
+                        i = i + 1
+                    }
+                }
+                return Facts{ yes = list::items{ list = xs }, no }
+            }
+            else => {}
+        }
+        return Facts{ yes = none, no = none }
+    }
+
+    // Whether one of an `is`'s patterns is `null`.
+    // Whether e is a ?T place narrowed to its T here (§8, Optional, rule 3): a local, or a path
+    // of fields, that a test showed isn't null.
+    fn is_narrowed { c: Checker, e: syntax::Expr } -> bool {
+        if map::has{ m = c.narrowed, key = expr_key{ e } } { return true }
+        if nodes::get{ m = c.refs, key = expr_key{ e } } is local{ var } { return get_var{ c, v = var }.kind == VarKind::narrow }
+        return false
+    }
+
+    // `some` or `null`, if one of pats names it and t, which isn't an optional, has no variant
+    // of that name.
+    fn optional_pattern { mut c: Checker, t: Id, pats: []syntax::Pattern } -> ?[]u8 {
+        if is_opt{ c, t } { return null }
+        let own = if types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } is sum | enumeration { variants_of{ &c, t } } else { slice::empty(Variant){} }
+        let mut i: usize = 0
+        while i < pats.len {
+            let name = pats[i].variant.text
+            if (slice::eq_bytes{ a = name, b = "some" } or slice::eq_bytes{ a = name, b = "null" }) and variant_index{ vs = own, name } == NONE { return name }
+            i = i + 1
+        }
+        return null
+    }
+
+    // The error for test (`ifnull`, `if let`, `is some`) of e, a ?T narrowed to t: it holds a
+    // value here, so it is used as it is.
+    fn narrowed_test { mut c: Checker, e: syntax::Expr, t: Id, test: []u8 } {
+        errorf{ &c, at = expr_at{ e }, msg = @fmt("`{}` isn't null here, where a test narrowed it to {}: use it as it is, without `{}`", source_text{ c, span = e.span }, tstr{ c, t }.bytes, test) }
+    }
+
+    fn names_null { pats: []syntax::Pattern } -> bool {
+        let mut i: usize = 0
+        while i < pats.len {
+            if slice::eq_bytes{ a = pats[i].variant.text, b = "null" } { return true }
+            i = i + 1
+        }
+        return false
+    }
+
+    // f alone, as a list of facts.
+    fn alone { c: Checker, f: Fact } -> []Fact {
+        let mut one = list::new(Fact){ realloc = arena::alloc, heap = c.heap }
+        add_fact{ xs = &one, f }
+        return list::items{ list = one }
+    }
+
+    // The fact that e is not null, if e can be narrowed: a read-only local or context field,
+    // or a path of struct fields from one.
+    fn fact { c: Checker, e: syntax::Expr } -> ?Fact {
+        let t = types::prune{ s = c.ty, t = type_of_expr{ c, e } }
+        let mut elem = types::NO_TYPE
+        match types::get{ s = c.ty, id = t } { opt{ elem = x } => { elem = x } else => { return null } }
+        match e.k {
+            path => {
+                if nodes::get{ m = c.refs, key = expr_key{ e } } is local{ var } {
+                    if get_var{ c, v = var }.mutable { return null }
+                    return Fact{ var, root = NONE, steps = slice::empty([]u8){}, ty = elem, at = expr_at{ e }, bind = false, clash = false }
+                }
+            }
+            field => {
+                if access_of{ c, e } is field {
+                    let p = place_path{ c, e }
+                    if p != null {
+                        let root = get_var{ c, v = p.root }
+                        if not root.mutable and not root.indirect and all_fields{ steps = p.steps } {
+                            return Fact{ var = NONE, root = p.root, steps = p.steps, ty = elem, at = expr_at{ e }, bind = false, clash = false }
+                        }
+                    }
+                }
+            }
+            else => {}
+        }
+        return null
+    }
+
+    // Why e, a ?T place, doesn't narrow where a `let` local or a read-only field would (rule 3):
+    // it is mutable, reached through a pointer, or reached through an index. Null if it narrows
+    // or isn't such a place.
+    fn why_unnarrowed { c: Checker, e: syntax::Expr } -> ?utf8::String {
+        let t = types::prune{ s = c.ty, t = type_of_expr{ c, e } }
+        if not (types::get{ s = c.ty, id = t } is opt) { return null }
+        if fact{ c, e } != null { return null }
+        match e.k {
+            path => {
+                if nodes::get{ m = c.refs, key = expr_key{ e } } is local{ var } {
+                    if get_var{ c, v = var }.mutable { return utf8::from_literal{ "is mutable" } }
+                }
+            }
+            field | index => {
+                let p = place_path{ c, e }
+                if p != null {
+                    let root = get_var{ c, v = p.root }
+                    if root.mutable { return utf8::from_literal{ "is mutable" } }
+                    if root.indirect { return utf8::from_literal{ "is reached through a pointer" } }
+                    if not all_fields{ steps = p.steps } { return utf8::from_literal{ "is reached through an index" } }
+                } else if through_pointer{ c, e } {
+                    return utf8::from_literal{ "is reached through a pointer" }
+                }
+            }
+            else => {}
+        }
+        return null
+    }
+
+    // Whether field or index path e takes a step through a pointer or a slice.
+    fn through_pointer { c: Checker, e: syntax::Expr } -> bool {
+        match e.k {
+            field{ base } => { return access_of{ c, e } is pfield or through_pointer{ c, e = base.* } }
+            index{ base } => { return access_of{ c, e } is slice | ptr | parr or through_pointer{ c, e = base.* } }
+            deref => { return true }
+            else => { return false }
+        }
+    }
+
+    // After an error at a use of e as the T inside its ?T: if e is a place that doesn't narrow,
+    // why, and the forms that unwrap it.
+    fn unnarrowed { c: Checker, e: syntax::Expr, mut b: utf8::Builder(Heap) } -> ! {
+        let why = why_unnarrowed{ c, e }
+        if why == null { return }
+        let text = str{ s = source_text{ c, span = e.span } }
+        return utf8::push_fmt{ &b, text = @fmt(": `{}` {}, so testing it for null doesn't narrow it; unwrap it with `if let v = {} {{ ... }}` or `let v = {} ifnull {{ return }}`", text.bytes, why.bytes, text.bytes, text.bytes) }
+    }
+
+    fn add_fact { mut xs: list::List(Fact, Heap), f: Fact } {
+        try! list::push{ list = &xs, item = f }
+    }
+
+    fn all_fields { steps: [][]u8 } -> bool {
+        let mut i: usize = 0
+        while i < steps.len {
+            if slice::eq_bytes{ a = steps[i], b = "[" } { return false }
+            i = i + 1
+        }
+        return true
+    }
+
+    // Facts of a, then those of b whose local or path a doesn't have. A binding whose name both
+    // bind clashes, and stays once.
+    fn fact_union { c: Checker, a: []Fact, b: []Fact } -> []Fact {
+        let mut out = list::new(Fact){ realloc = arena::alloc, heap = c.heap }
+        let mut i: usize = 0
+        while i < a.len {
+            let mut f = a[i]
+            if f.bind and binds_name{ c, xs = b, f } { f.clash = true }
+            add_fact{ xs = &out, f }
+            i = i + 1
+        }
+        i = 0
+        while i < b.len {
+            let f = b[i]
+            if f.bind {
+                if not binds_name{ c, xs = a, f } { add_fact{ xs = &out, f } }
+            } else if not has_fact{ xs = a, f } {
+                add_fact{ xs = &out, f }
+            }
+            i = i + 1
+        }
+        return list::items{ list = out }
+    }
+
+    // Whether xs has a binding of f's name.
+    fn binds_name { c: Checker, xs: []Fact, f: Fact } -> bool {
+        let name = get_var{ c, v = f.var }.name
+        let mut i: usize = 0
+        while i < xs.len {
+            if xs[i].bind and slice::eq_bytes{ a = get_var{ c, v = xs[i].var }.name, b = name } { return true }
+            i = i + 1
+        }
+        return false
+    }
+
+    // Facts of a whose local or path b also has.
+    fn fact_meet { c: Checker, a: []Fact, b: []Fact } -> []Fact {
+        let mut out = list::new(Fact){ realloc = arena::alloc, heap = c.heap }
+        let mut i: usize = 0
+        while i < a.len {
+            if has_fact{ xs = b, f = a[i] } { add_fact{ xs = &out, f = a[i] } }
+            i = i + 1
+        }
+        return list::items{ list = out }
+    }
+
+    fn has_fact { xs: []Fact, f: Fact } -> bool {
+        let mut i: usize = 0
+        while i < xs.len {
+            let g = xs[i]
+            if f.var != NONE or g.var != NONE {
+                if f.var == g.var { return true }
+            } else if f.root == g.root and same_steps{ a = f.steps, b = g.steps } {
+                return true
+            }
+            i = i + 1
+        }
+        return false
+    }
+
+    fn same_steps { a: [][]u8, b: [][]u8 } -> bool {
+        if a.len != b.len { return false }
+        let mut i: usize = 0
+        while i < a.len {
+            if not slice::eq_bytes{ a = a[i], b = b[i] } { return false }
+            i = i + 1
+        }
+        return true
+    }
+
+    // Narrows each fact's local or path in the innermost scope. After an `if`, a local's
+    // narrowed view replaces it there, or shadows it if it is from an outer scope. A binding is
+    // declared there.
+    fn assume { mut c: Checker, facts: []Fact, after_if: bool } {
+        let mut i: usize = 0
+        while i < facts.len {
+            let f = facts[i]
+            if f.bind {
+                // As a let-else's binding, after an `if` too.
+                if not f.clash { declare_var{ &c, v = f.var } }
+            } else if f.var == NONE {
+                add_binding{ &c, b = Binding::path{ root = f.root, steps = f.steps, ty = f.ty } }
+            } else {
+                let name = get_var{ c, v = f.var }.name
+                let nv = new_var{ &c, name, ty = f.ty, kind = VarKind::narrow, mutable = false, at = f.at }
+                let at = list::at{ list = c.vars, i = nv }
+                at.narrow_of = f.var
+                at.derived = get_var{ c, v = f.var }.derived
+                if after_if { bind_name{ &c, name, var = nv } } else { declare_var{ &c, v = nv } }
+            }
+            i = i + 1
+        }
+    }
+
+    // A place that doesn't go through a deref (§3.1): its root local, and its steps, a field's
+    // name or `[` for an index.
+    struct Place { root: u32, steps: [][]u8 }
+
+    fn place_path { c: Checker, e: syntax::Expr } -> ?Place {
+        match e.k {
+            path => {
+                if nodes::get{ m = c.refs, key = expr_key{ e } } is local{ var } { return Place{ root = root_var{ c, v = var }, steps = slice::empty([]u8){} } }
+            }
+            field{ base, name } => {
+                if access_of{ c, e } is field {
+                    let p = place_path{ c, e = base.* }
+                    if p != null {
+                        // An extern union's fields share their bytes: `|` marks such a step, and
+                        // overlap counts any two of them at one depth as the same.
+                        let step = if untagged_type{ c, t = type_of_expr{ c, e = base.* } } { union_step{ c, name = name.text } } else { name.text }
+                        return Place{ root = p.root, steps = add_step{ c, steps = p.steps, step } }
+                    }
+                }
+            }
+            index{ base } => {
+                if access_of{ c, e } is arr {
+                    let p = place_path{ c, e = base.* }
+                    if p != null { return Place{ root = p.root, steps = add_step{ c, steps = p.steps, step = "[" } } }
+                }
+            }
+            else => {}
+        }
+        return null
+    }
+
+    fn union_step { c: Checker, name: []u8 } -> []u8 {
+        let mut b = message{ c }
+        try! utf8::push{ &b, s = utf8::from_literal{ "|" } }
+        try! utf8::push{ &b, s = str{ s = name } }
+        return utf8::view{ b }.bytes
+    }
+
+    fn add_step { c: Checker, steps: [][]u8, step: []u8 } -> [][]u8 {
+        let mut out = list::new([]u8){ realloc = arena::alloc, heap = c.heap }
+        let mut i: usize = 0
+        while i <= steps.len {
+            let s = if i < steps.len { steps[i] } else { step }
+            try! list::push{ list = &out, item = s }
+            i = i + 1
+        }
+        return list::items{ list = out }
+    }
+
+    // The narrowed type of field path e, or NO_TYPE.
+    fn narrowed_path { c: Checker, e: syntax::Expr } -> Id {
+        let p = place_path{ c, e }
+        if p == null { return types::NO_TYPE }
+        let xs = list::items{ list = c.scope }
+        let mut i = xs.len
+        while i > 0 {
+            i = i - 1
+            match xs[i] {
+                path{ root, steps, ty } => { if root == p.root and same_steps{ a = steps, b = p.steps } { return ty } }
+                local => {}
+            }
+        }
+        return types::NO_TYPE
+    }
+
+    fn access_of { c: Checker, e: syntax::Expr } -> ?Access {
+        return nodes::get{ m = c.access, key = expr_key{ e } }
+    }
+
+    fn put_access { mut c: Checker, e: syntax::Expr, a: Access } {
+        try! nodes::put{ m = &c.access, key = expr_key{ e }, value = a }
+    }
+}

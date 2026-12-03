@@ -1,0 +1,958 @@
+// The checker (check.ctx): bodies, const initializers' and functions', and const values (§14)
+// computed at compile time.
+
+use std::{alloc, arena, list, map, math, slice, utf8}
+
+namespace check {
+    // ---- bodies: const initializers and functions (ctxi's check_const and check_fn)
+
+    fn check_const { mut c: Checker, d: u32 } {
+        let x = get_decl{ c, d }
+        if x.syn.k is constant{ value } {
+            begin_body{ &c, sc = Scope{ ns = x.ns, owner = NONE, names = no_names{}, args = slice::empty(Id){}, from = x.module, file = x.syn.span.file }, ret = types::VOID }
+            let before = c.diags.errors
+            expect{ &c, e = value, t = x.ty }
+            finish{ &c, end = value.span.end }
+            if c.diags.errors == before {
+                let folds = const_ok{ &c, e = value, strict = false }
+                if c.diags.errors == before {
+                    if folds { put_bool{ m = &c.foldable, k = d } } else { put_bool{ m = &c.evaluated, k = d } }
+                }
+            }
+        }
+    }
+
+    // A function's body, with its context fields in the outermost scope.
+    fn check_fn { mut c: Checker, d: u32 } {
+        let x = get_decl{ c, d }
+        if x.syn.k is func{ params, body } {
+            begin_body{ &c, sc = own_scope{ &c, d }, ret = x.ret }
+            c.fn_decl = d
+            try! map::put{ m = &c.first_var, key = d, value = @as(u32, c.vars.len) }
+            let from = c.lates.len
+            let sets = c.derived.len
+            c.recording = true
+            c.live_from = body.span.start
+            let mut i: usize = 0
+            while i < x.fields.len and i < params.len {
+                let f = x.fields[i]
+                let v = new_var{ &c, name = f.name, ty = f.ty, kind = VarKind::ctx, mutable = f.mutable, at = params[i].span }
+                list::at{ list = c.vars, i = v }.indirect = f.mutable
+                bind_name{ &c, name = f.name, var = v }
+                i = i + 1
+            }
+            block{ &c, b = body }
+            // A body whose syntax is broken may have lost its `return` with it.
+            let whole = x.syn.span.file != NO_FILE and not syntax_error_in{ c, file = x.syn.span.file, start = body.span.start, end = body.span.end }
+            if x.ret != types::VOID and x.ret != types::ERROR and not c.dead and not void_result{ c, t = x.ret } and whole {
+                errorf{ &c, at = x.syn.span, msg = @fmt("`{}` must end every path in `return` or `@panic()`", x.name.text) }
+            }
+            finish{ &c, end = body.span.end }
+            c.recording = false
+            try! list::push{ list = &c.replays, item = Replay{ d, from, to = c.lates.len, sets, sets_to = c.derived.len } }
+        }
+    }
+
+    // Records a part of the check of a fn's body that waits for the summaries (Late).
+    fn late { mut c: Checker, x: Late } {
+        if c.recording { try! list::push{ list = &c.lates, item = x } }
+    }
+
+    // A copy of xs, which a list's items are not once it is cleared.
+    fn copied(T) { c: Checker, xs: []T } -> []T {
+        let out = try! alloc::make(T, Heap){ realloc = arena::alloc, heap = c.heap, count = xs.len }
+        slice::copy{ dst = out, src = xs }
+        return out
+    }
+
+    // Each body's Lates, done again once the summaries are known, as a second check of every
+    // body would do them: in the order the check met them, with the body's derived sets made
+    // again from where each was made, and its flow errors counted from the start of the body as
+    // begin_body counts them.
+    //
+    // A body that starts a task is done twice, the first time quietly, for what its starts find:
+    // what a handle's tasks return is known at a wait before a start that a loop brings round
+    // again (§14, Escape check, rule 9). The second time starts from the handles' sets as the
+    // first left them, and every other set made again.
+    fn replay_bodies { mut c: Checker } {
+        let lates = list::items{ list = c.lates }
+        for r in list::items{ list = c.replays } {
+            c.fn_decl = r.d
+            c.body_errors = c.diags.errors
+            c.flow_errors = 0
+            let mut starts = false
+            let mut i = r.from
+            while i < r.to and not starts {
+                starts = lates[i] is lend
+                i = i + 1
+            }
+            clear_sets{ &c, from = r.sets, to = r.sets_to, keep = false }
+            if starts {
+                c.quiet = true
+                i = r.from
+                while i < r.to {
+                    replay{ &c, x = lates[i] }
+                    i = i + 1
+                }
+                c.quiet = false
+                clear_sets{ &c, from = r.sets, to = r.sets_to, keep = true }
+                c.body_errors = c.diags.errors
+                c.flow_errors = 0
+            }
+            i = r.from
+            while i < r.to {
+                replay{ &c, x = lates[i] }
+                i = i + 1
+            }
+        }
+        c.fn_decl = NONE
+        c.depth = 0
+    }
+
+    // Empties the derived sets from..to, but with keep those of what handles' tasks return.
+    fn clear_sets { mut c: Checker, from: usize, to: usize, keep: bool } {
+        let sets = list::items{ list = c.derived }
+        let plain = list::items{ list = c.plain }
+        let deep = list::items{ list = c.deep }
+        let deep_plain = list::items{ list = c.deep_plain }
+        let mut i = from
+        while i < to {
+            if not (keep and map::has{ m = c.task_sets, key = @as(u32, i) }) { sets[i] = no_vars{} }
+            plain[i] = no_vars{}
+            deep[i] = no_vars{}
+            deep_plain[i] = no_vars{}
+            _ = map::remove{ m = &c.fresh_top, key = @as(u32, i) }
+            i = i + 1
+        }
+    }
+
+    fn replay { mut c: Checker, x: Late } {
+        match x {
+            derive{ d, e } => { derive_set{ &c, d, e, contents_of = false } }
+            copy{ v, e } => { link_copies{ &c, v, e } }
+            derive_part{ d, e, error } => { derive_part_set{ &c, d, e, error } }
+            parts{ v, e } => { derive_parts{ &c, v, e } }
+            each{ d, iter, by_ref } => { derive_set{ &c, d, e = iter, contents_of = not by_ref } }
+            give{ value, at } => { give_escape{ &c, value, at } }
+            branch{ v, depth } => {
+                c.depth = depth
+                branch_escape{ &c, v }
+            }
+            store{ root, through, rhs, at, part } => { check_store{ &c, root, through, rhs, at, part } }
+            trying{ e, x = tried, errs } => { try_escape{ &c, e, x = tried, errs } }
+            keeps{ e, callee, items, fields, name } => { check_keeps{ &c, e, callee, items, fields, name } }
+            lend{ e, d, items } => { lend_results{ &c, e, d, items } }
+            order{ e, callee, items } => {
+                if c.quiet { return }
+                check_order{ &c, e, callee, items }
+            }
+            flow{ at, msg, notes, fixes } => {
+                if c.quiet { return }
+                for n in notes { diag::note{ diags = c.diags, span = n.span, msg = n.msg } }
+                for f in fixes { diag::fix{ diags = c.diags, safe = f.safe, msg = f.msg, edits = f.edits } }
+                flow_error{ &c, at, msg }
+            }
+        }
+    }
+
+    fn begin_body { mut c: Checker, sc: Scope, ret: Id } {
+        c.sc = sc
+        c.ret = ret
+        c.fn_decl = NONE
+        list::clear{ list = &c.lits }
+        list::clear{ list = &c.ovfs }
+        list::clear{ list = &c.gvars }
+        list::clear{ list = &c.fmts }
+        list::clear{ list = &c.eq_uses }
+        list::clear{ list = &c.scope }
+        list::clear{ list = &c.marks }
+        list::clear{ list = &c.loops }
+        list::clear{ list = &c.live_marks }
+        add_mark{ &c, n = 0 }
+        try! list::push{ list = &c.live_marks, item = c.lives.len }
+        c.depth = 0
+        c.value_depth = NONE
+        c.loop_depth = 0
+        c.loop_base = 0
+        c.defers = 0
+        c.dead = false
+        c.defs = slice::empty(u32){}
+        c.maybe = slice::empty(u32){}
+        c.body_errors = c.diags.errors
+        c.flow_errors = 0
+        c.label_ids = 0
+    }
+
+    // Settles the body's literals: those whose type nothing fixed get the defaults, i32 and
+    // f64, and each integer must fit its type. Then each @fmt settles how its pieces
+    // are written, for the settled types (put_calls). Last, every generic argument must be known.
+    // Finishes the body, which ends at the offset `end`.
+    fn finish { mut c: Checker, end: u32 } {
+        let k = list::pop{ list = &c.live_marks }
+        if k != null { end_lives{ &c, from = k, end } }
+        let fs = list::items{ list = c.fmts }
+        let lits = list::items{ list = c.lits }
+        let mut i: usize = 0
+        while i < lits.len {
+            let t = type_of_expr{ c, e = lits[i] }
+            let v = types::unbound{ s = c.ty, t }
+            if v != null {
+                let float = types::var_of{ s = c.ty, n = v }.kind == types::VarKind::float
+                _ = types::unify{ s = &c.ty, a = t, b = if float { types::prim{ p = types::Prim::f64 } } else { types::I32 } }
+            }
+            i = i + 1
+        }
+        i = 0
+        while i < fs.len {
+            fmt_calls{ &c, e = fs[i] }
+            i = i + 1
+        }
+        derived_checks{ &c }
+        // A `/` counted as signed while its type wasn't known may be unsigned now.
+        let os = list::items{ list = c.ovfs }
+        i = 0
+        while i < os.len {
+            if os[i].k is overflow{ e = x } {
+                if cover{ &c, e = x.*, region = expr_key{ e = os[i] } } == 0 { nothing_covered{ &c, e = os[i] } }
+            }
+            i = i + 1
+        }
+        i = 0
+        while i < lits.len {
+            let e = lits[i]
+            if e.k is int{ negative, value } {
+                let t = types::prune{ s = c.ty, t = type_of_expr{ c, e } }
+                let p = types::prim_of{ s = c.ty, t = op_type{ c, t } }
+                if p != null and (value == null or not types::fits{ p, negative, magnitude = value }) {
+                    let mut b = message{ c }
+                    let sign: utf8::String = if negative { utf8::from_literal{ "-" } } else { utf8::from_literal{ "" } }
+                    let digits = if value == null { str{ s = source_text{ c, span = e.span } } } else { message_u64{ c, n = value } }
+                    try! utf8::push_fmt{ &b, text = @fmt("literal {}{} does not fit in {}", sign.bytes, digits.bytes, tstr{ c, t }.bytes) }
+                    try! fixed_by{ c, t = type_of_expr{ c, e }, &b }
+                    error{ &c, at = expr_at{ e }, msg = utf8::view{ b } }
+                }
+            }
+            // A float literal rounds to the nearest value of its type, but not to an infinity
+            // (§11, Literals, rule 2): `let y: f32 = 1e300` would be `inf` without a word.
+            if e.k is float{ negative, value } {
+                let t = types::prune{ s = c.ty, t = type_of_expr{ c, e } }
+                let narrow = is_f32{ t = op_type{ c, t } }
+                if math::is_inf{ x = if narrow { f32r{ x = value } } else { value } } {
+                    let text = str{ s = source_text{ c, span = e.span } }
+                    let sign: utf8::String = if negative { utf8::from_literal{ "-" } } else { utf8::from_literal{ "" } }
+                    // std's named infinity, unless a `math` of the program's own hides it.
+                    let hidden = map::get{ m = get_space{ c, ns = ROOT }.paths, key = "math" } != null
+                    if narrow and hidden {
+                        errorf{ &c, at = expr_at{ e }, msg = @fmt("{} doesn't fit f32 (its largest value is about 3.4e38): write `@as(f32, {})` if infinity is meant", text.bytes, text.bytes) }
+                    } else if narrow {
+                        errorf{ &c, at = expr_at{ e }, msg = @fmt("{} doesn't fit f32 (its largest value is about 3.4e38): write `{}math::INF_F32` if infinity is meant", text.bytes, sign.bytes) }
+                    } else if hidden {
+                        errorf{ &c, at = expr_at{ e }, msg = @fmt("{} doesn't fit f64 (its largest value is about 1.8e308): write `@as(f32, {}1e300)`, which widens to f64, if infinity is meant", text.bytes, sign.bytes) }
+                    } else {
+                        errorf{ &c, at = expr_at{ e }, msg = @fmt("{} doesn't fit f64 (its largest value is about 1.8e308): write `{}math::INF` if infinity is meant", text.bytes, sign.bytes) }
+                    }
+                }
+            }
+            i = i + 1
+        }
+        let gs = list::items{ list = c.gvars }
+        i = 0
+        while i < gs.len {
+            let g = gs[i]
+            if types::has_vars{ s = c.ty, t = g.v } {
+                errorf{ &c, at = g.at, msg = @fmt("cannot infer type parameter `{}` of `{}`", g.param, g.owner) }
+            } else if g.set and not is_set_type{ c, t = g.v } {
+                kind_error{ &c, param = g.param, owner = g.owner, t = g.v, at = g.at }
+            }
+            if types::has_bound_fn{ s = c.ty, t = g.v } {
+                errorf{ &c, at = g.at, msg = @fmt("type parameter `{}` of `{}` cannot be a `&fn` type", g.param, g.owner) }
+            }
+            i = i + 1
+        }
+        list::clear{ list = &c.gvars }
+    }
+
+    fn message_u64 { c: Checker, n: u64 } -> utf8::String {
+        let mut b = message{ c }
+        try! utf8::push_fmt{ &b, text = @fmt("{}", n) }
+        return utf8::view{ b }
+    }
+
+    fn source_text { c: Checker, span: source::Span } -> []u8 {
+        return c.files[span.file].text[span.start..span.end]
+    }
+
+    // `, which it gets from `n` at 3:9`: why a literal of type t has its type, if an operand
+    // fixed it.
+    fn fixed_by { c: Checker, t: Id, mut b: utf8::Builder(Heap) } -> ! {
+        let mut x = t
+        while true {
+            match types::get{ s = c.ty, id = x } {
+                var{ n } => {
+                    let v = types::var_of{ s = c.ty, n }
+                    let f = v.fixed
+                    if f != null {
+                        let file = c.files[f.at.file]
+                        let p = source::position{ text = file.text, lines = file.lines, offset = f.at.start }
+                        if f.path.len > 0 {
+                            return utf8::push_fmt{ &b, text = @fmt(", which it gets from `{}` at {}:{}", f.path, p.line, p.col) }
+                        }
+                        return utf8::push_fmt{ &b, text = @fmt(", which it gets from the operand at {}:{}", p.line, p.col) }
+                    }
+                    if v.ref == types::NO_TYPE { return }
+                    x = v.ref
+                }
+                else => { return }
+            }
+        }
+    }
+
+    // A generic argument to infer by the end of the body.
+    fn generic_var { mut c: Checker, v: Id, param: syntax::Name, owner: syntax::Name, at: source::Span, set: bool } {
+        try! list::push{ list = &c.gvars, item = GVar{ v, param = param.text, owner = owner.text, at, set } }
+    }
+
+    // Whether generic parameter index of decl d is an error set, `E: error` (§9).
+    fn set_param { c: Checker, d: u32, index: usize } -> bool {
+        let ts = get_decl{ c, d }.tsets
+        return index < ts.len and ts[index]
+    }
+
+    // Whether t is an error set: a set, an error alone, any error, or a generic parameter that
+    // is one.
+    fn is_set_type { c: Checker, t: Id } -> bool {
+        match types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } {
+            error | errs | eset => { return true }
+            param{ decl, index } => { return set_param{ c, d = decl, index = index } }
+            else => { return false }
+        }
+    }
+
+    // A generic argument of the wrong kind: an error set's must be a set (§9).
+    fn kind_error { mut c: Checker, param: []u8, owner: []u8, t: Id, at: source::Span } {
+        errorf{ &c, at, msg = @fmt("type parameter `{}` of `{}` is an error set, `{}: error`, not {}", param, owner, param, tstr{ c, t }.bytes) }
+    }
+
+    // §14: whether folding can compute a const's initializer: literals, other consts, enum
+    // values, operators, `@size_of`, `@align_of`, and literals of these. What it can't is
+    // evaluated (comptime.ctx), or, in an attribute (strict), an error.
+    fn const_ok { mut c: Checker, e: syntax::Expr, strict: bool } -> bool {
+        let at = expr_at{ e }
+        if nodes::get{ m = c.convs, key = expr_key{ e } } is slice {
+            return unfoldable{ &c, at, strict, msg = "must be computable at compile time" }
+        }
+        match e.k {
+            error | int | float | boolean | nil => { return true }
+            str => { return true }
+            neg{ e = x } => { return const_ok{ &c, e = x.*, strict } }
+            lnot{ e = x } => { return const_ok{ &c, e = x.*, strict } }
+            bnot{ e = x } => { return const_ok{ &c, e = x.*, strict } }
+            binary{ op, a, b } => {
+                let x = const_ok{ &c, e = a.*, strict }
+                let y = const_ok{ &c, e = b.*, strict }
+                // A derived `==`, of a struct, a union, an array or a slice, is run, not folded.
+                if (op == tok::Kind::eq or op == tok::Kind::ne) and not is_null{ e = a.* } and not is_null{ e = b.* } {
+                    let mut t = op_type{ c, t = type_of_expr{ c, e = a.* } }
+                    if types::get{ s = c.ty, id = t } is opt{ elem } { t = op_type{ c, t = elem } }
+                    if types::get{ s = c.ty, id = t } is record | sum | array | slice | strlit {
+                        return unfoldable{ &c, at, strict, msg = "can't compare structs, unions, arrays or slices: its value is computed before any code runs" }
+                    }
+                }
+                return x and y
+            }
+            array{ elems } => { return const_list{ &c, xs = elems, strict } }
+            repeat{ elem } => { return const_ok{ &c, e = elem.*, strict } }
+            path => {
+                let r = nodes::get{ m = c.refs, key = expr_key{ e } }
+                if not (r is constant | variant | enumval) { return unfoldable{ &c, at, strict, msg = "may only refer to consts" } }
+                return true
+            }
+            builtin{ name, args } => {
+                let mut ok = true
+                if slice::eq_bytes{ a = name.text, b = "offset_of" } { return true }       // its arg is a field's name
+                if not slice::eq_bytes{ a = name.text, b = "size_of" } and not slice::eq_bytes{ a = name.text, b = "align_of" } {
+                    if strict {
+                        errorf{ &c, at, msg = @fmt("@{} is not allowed in an attribute", name.text) }
+                    }
+                    ok = false
+                }
+                return const_list{ &c, xs = args, strict } and ok
+            }
+            braced{ items } => {
+                let lit = map::get{ m = c.literal, key = expr_key{ e } }
+                let mut ok = true
+                if lit == null or not lit {
+                    ok = unfoldable{ &c, at, strict, msg = "cannot call a function" }
+                    if not strict { return false }
+                } else if untagged_type{ c, t = type_of_expr{ c, e } } {
+                    // In a function's body an array literal's view asks (is_known), and there
+                    // the literal only doesn't fold.
+                    if strict or c.fn_decl == NONE {
+                        error{ &c, at, msg = if strict { utf8::from_literal{ "an attribute cannot hold an extern union" } } else { utf8::from_literal{ "a const cannot hold an extern union" } } }
+                    }
+                    return false
+                }
+                let mut i: usize = 0
+                while i < items.len {
+                    if not const_ok{ &c, e = items[i].value, strict } { ok = false }
+                    i = i + 1
+                }
+                return ok
+            }
+            else => { return unfoldable{ &c, at, strict, msg = "must be computable at compile time" } }
+        }
+    }
+
+    // False, after reporting `an attribute MSG` if strict.
+    fn unfoldable { mut c: Checker, at: source::Span, strict: bool, msg: []u8 } -> bool {
+        if strict {
+            errorf{ &c, at, msg = @fmt("an attribute {}", msg) }
+        }
+        return false
+    }
+
+    fn const_list { mut c: Checker, xs: []syntax::Expr, strict: bool } -> bool {
+        let mut ok = true
+        let mut i: usize = 0
+        while i < xs.len {
+            if not const_ok{ &c, e = xs[i], strict } { ok = false }
+            i = i + 1
+        }
+        return ok
+    }
+
+    // ---- const values (§14), computed at compile time (ctxi's Checker.fold)
+    //
+    // The operations are the runtime's, and what would panic at run time is a compile error at
+    // the operation. An integer is a sign and a magnitude, so every value of every integer type
+    // fits, and an intermediate result too large for a u64 overflows every type.
+
+    union Val {
+        int{ ty: Id, negative: bool, magnitude: u64 },
+        float{ ty: Id, value: f64 },            // an f32's value is one an f32 holds
+        boolean{ ty: Id, value: bool },
+        str{ ty: Id, bytes: []u8 },             // a [N]u8
+        sbytes{ ty: Id, bytes: []u8 },          // a view of static bytes
+        cstr{ ty: Id, bytes: []u8 },            // a *u8 to static bytes with a NUL after them
+        nil{ ty: Id },
+        record{ ty: Id, fields: []Val },        // a struct's fields, in order
+        variant{ ty: Id, index: u32, fields: []Val },
+        array{ ty: Id, elems: []Val },
+        repeat{ ty: Id, elem: *Val },           // N copies, N from the array type
+        view{ ty: Id, array: *Val },            // a []T viewing a static array: an array literal's (View)
+        empty{ ty: Id },                        // an empty slice of any element type: its zero value
+    }
+
+    struct Num { negative: bool, magnitude: u64 }
+
+    fn put_bool { mut m: map::Map(u32, bool, Heap), k: u32 } {
+        try! map::put{ m = &m, key = k, value = true }
+    }
+
+    // The value of const d, computed the first time it is needed; null if its initializer has
+    // an error, or computing it did. at is where it is needed, for a cycle. An evaluated const
+    // has none until the bodies are checked: folding that meets one notes it in unfolded, and
+    // the consts folding it was for are evaluated too.
+    fn const_value { mut c: Checker, d: u32, at: source::Span } -> ?Val {
+        let known = map::get{ m = c.values, key = d }
+        if known != null { return known }
+        let folds = map::has{ m = c.foldable, key = d }
+        if not folds and not map::has{ m = c.evaluated, key = d } { return null }
+        if not folds and not c.can_eval {
+            c.unfolded = d
+            return null
+        }
+        let x = get_decl{ c, d }
+        if has_id{ xs = list::items{ list = c.folding }, n = d } {
+            errorf{ &c, at, msg = @fmt("const `{}` refers to itself", x.name.text) }
+            return null
+        }
+        push{ xs = &c.folding, n = d }
+        let mut v: ?Val = null
+        if x.syn.k is constant{ value } {
+            if folds {
+                v = fold_to{ &c, e = value, t = x.ty }
+            } else {
+                // A value missing without an error would reach lowering, which has none to give.
+                let before = c.diags.errors
+                v = comptime::value{ &c, d, e = value }
+                if v == null and c.diags.errors == before {
+                    errorf{ &c, at = expr_at{ e = value }, msg = @fmt("const `{}` couldn't be computed while compiling", x.qual) }
+                }
+            }
+        }
+        _ = list::pop{ list = &c.folding }
+        let got = v
+        if got == null {
+            _ = map::remove{ m = &c.foldable, key = d }
+            _ = map::remove{ m = &c.evaluated, key = d }
+            if folds and c.unfolded != NONE { put_bool{ m = &c.evaluated, k = d } }
+            return null
+        }
+        try! map::put{ m = &c.values, key = d, value = got }
+        return got
+    }
+
+    // e's value, as a value of type t, which it widens to.
+    fn fold_to { mut c: Checker, e: syntax::Expr, t: Id } -> ?Val {
+        let v = fold{ &c, e }
+        if v == null { return null }
+        return retype{ c, v, t = types::prune{ s = c.ty, t } }
+    }
+
+    fn retype { c: Checker, v: Val, t: Id } -> Val {
+        if not (types::get{ s = c.ty, id = op_type{ c, t } } is prim | enumeration) { return v }
+        match v {
+            int{ negative, magnitude } => { return Val::int{ ty = t, negative, magnitude } }
+            float{ value } => { return Val::float{ ty = t, value } }
+            else => { return v }
+        }
+    }
+
+    // e's value, inside the conversion the checker recorded for it.
+    fn fold { mut c: Checker, e: syntax::Expr } -> ?Val {
+        let conv = nodes::get{ m = c.convs, key = expr_key{ e } }
+        if conv != null {
+            match conv {
+                some{ to } => {
+                    let t = types::prune{ s = c.ty, t = to }
+                    let mut elem = types::ERROR
+                    if types::get{ s = c.ty, id = t } is opt{ elem = x } { elem = x }
+                    let inner = fold_node{ &c, e }
+                    if inner == null { return null }
+                    return Val::variant{ ty = t, index = 1, fields = one_val{ c, v = retype{ c, v = inner, t = types::prune{ s = c.ty, t = elem } } } }
+                }
+                else => { return null }
+            }
+        }
+        return fold_node{ &c, e }
+    }
+
+    fn one_val { c: Checker, v: Val } -> []Val {
+        let mut out = list::new(Val){ realloc = arena::alloc, heap = c.heap }
+        add_val{ xs = &out, v }
+        return list::items{ list = out }
+    }
+
+    fn add_val { mut xs: list::List(Val, Heap), v: Val } {
+        try! list::push{ list = &xs, item = v }
+    }
+
+    fn fold_node { mut c: Checker, e: syntax::Expr } -> ?Val {
+        // A distinct type's value is its base's (§12).
+        let t = op_type{ c, t = type_of_expr{ c, e } }
+        match e.k {
+            int{ negative, value } => {
+                let m = if value == null { 0 } else { value }
+                return Val::int{ ty = t, negative = negative and m != 0, magnitude = m }
+            }
+            float{ negative, value } => {
+                let v = if negative { -value } else { value }
+                return Val::float{ ty = t, value = if is_f32{ t } { f32r{ x = v } } else { v } }
+            }
+            boolean{ value } => { return Val::boolean{ ty = t, value } }
+            nil => { return Val::nil{ ty = t } }
+            str{ bytes } => {
+                match types::get{ s = c.ty, id = t } {
+                    array => { return Val::str{ ty = t, bytes } }
+                    slice | strlit => { return Val::sbytes{ ty = t, bytes } }
+                    ptr => { return Val::cstr{ ty = t, bytes } }
+                    else => { return null }
+                }
+            }
+            path => {
+                let r = nodes::get{ m = c.refs, key = expr_key{ e } }
+                if r == null { return null }
+                match r {
+                    constant{ decl } => {
+                        let v = const_value{ &c, d = decl, at = expr_at{ e } }
+                        // An integer const's name that converted has the type it converted to.
+                        let to = map::get{ m = c.const_as, key = expr_key{ e } }
+                        if v != null and to != null {
+                            if v is int{ negative, magnitude } { return Val::int{ ty = to, negative, magnitude } }
+                        }
+                        return v
+                    }
+                    enumval{ ty, index } => {
+                        match types::get{ s = c.ty, id = ty } {
+                            enumeration{ decl } => {
+                                let v = get_decl{ c, d = decl }.values[index]
+                                return Val::int{ ty = t, negative = v < 0, magnitude = magnitude{ v } }
+                            }
+                            else => { return null }
+                        }
+                    }
+                    variant{ index } => { return Val::variant{ ty = t, index, fields = slice::empty(Val){} } }
+                    else => { return null }
+                }
+            }
+            braced{ callee, items } => {
+                // A `#comptime` call isn't folded in a const: it runs (const_ok). An array
+                // literal's static view holds its value (is_known), once it can run.
+                if map::has{ m = c.ct_calls, key = expr_key{ e } } { return comptime_value{ &c, e } }
+                return fold_literal{ &c, e, callee = callee.*, items, t }
+            }
+            // A literal that is a view (View) is the view of its array's value.
+            array{ elems } => {
+                let w = map::get{ m = c.views, key = expr_key{ e } }
+                let at = if w == null { t } else { types::prune{ s = c.ty, t = w.array } }
+                let et = elem_type{ c, t = at }
+                let mut out = list::new(Val){ realloc = arena::alloc, heap = c.heap }
+                let mut i: usize = 0
+                while i < elems.len {
+                    let v = fold_to{ &c, e = elems[i], t = et }
+                    if v == null { return null }
+                    add_val{ xs = &out, v }
+                    i = i + 1
+                }
+                let v = Val::array{ ty = at, elems = list::items{ list = out } }
+                return if w == null { v } else { wrap_view{ c, t, v } }
+            }
+            repeat{ elem } => {
+                let w = map::get{ m = c.views, key = expr_key{ e } }
+                let at = if w == null { t } else { types::prune{ s = c.ty, t = w.array } }
+                let x = fold_to{ &c, e = elem.*, t = elem_type{ c, t = at } }
+                if x == null { return null }
+                let p = try! alloc::new{ realloc = arena::alloc, heap = c.heap, value = x }
+                let v = Val::repeat{ ty = at, elem = p }
+                return if w == null { v } else { wrap_view{ c, t, v } }
+            }
+            builtin{ name, targ, args } => {
+                if targ == null { return null }
+                let te = targ.*
+                let tt = nodes::get{ m = c.type_of, key = key{ file = te.span.file, id = te.id } }
+                if tt == null { return null }
+                if slice::eq_bytes{ a = name.text, b = "offset_of" } {
+                    if args.len != 1 { return null }
+                    let off = offset_of{ &c, t = tt, arg = args[0], report = false } ifnull { return null }
+                    return Val::int{ ty = t, negative = false, magnitude = off }
+                }
+                let lay = layout{ &c, t = types::prune{ s = c.ty, t = tt } }
+                if lay == null { return null }
+                let n = if slice::eq_bytes{ a = name.text, b = "size_of" } { lay.size } else { lay.align }
+                return Val::int{ ty = t, negative = false, magnitude = n }
+            }
+            lnot{ e = x } => {
+                let v = fold{ &c, e = x.* }
+                if v == null { return null }
+                return Val::boolean{ ty = t, value = not bool_of{ v } }
+            }
+            neg{ e = x } => {
+                let v = fold{ &c, e = x.* }
+                if v == null { return null }
+                if v is float{ value } { return Val::float{ ty = t, value = -value } }
+                let n = num_of{ v }
+                return fits_in{ &c, n = Num{ negative = not n.negative and n.magnitude != 0, magnitude = n.magnitude }, t, at = expr_at{ e } }
+            }
+            bnot{ e = x } => {
+                let v = fold{ &c, e = x.* }
+                if v == null { return null }
+                let p = types::prim_of{ s = c.ty, t }
+                if p == null { return null }
+                return wrapped{ ty = t, p, x = bits_of{ n = num_of{ v } } ^ 18446744073709551615 }
+            }
+            binary{ op, a, b } => { return fold_binary{ &c, e, op, a = a.*, b = b.*, t } }
+            else => { return null }
+        }
+    }
+
+    // A view, of slice type t, of static array v.
+    fn wrap_view { c: Checker, t: Id, v: Val } -> Val {
+        return Val::view{ ty = t, array = try! alloc::new{ realloc = arena::alloc, heap = c.heap, value = v } }
+    }
+
+    // A struct or variant literal: its fields' values in the order of the fields.
+    fn fold_literal { mut c: Checker, e: syntax::Expr, callee: syntax::Expr, items: []syntax::Item, t: Id } -> ?Val {
+        let mut fields = struct_fields{ &c, t }
+        let mut index = NONE
+        if nodes::get{ m = c.refs, key = expr_key{ e = callee } } is variant{ index = vi } {
+            index = vi
+            let fs = variants_of{ &c, t }[vi].fields
+            fields = if fs == null { slice::empty(types::Field){} } else { fs }
+        }
+        let mut out = list::new(Val){ realloc = arena::alloc, heap = c.heap }
+        let mut i: usize = 0
+        while i < fields.len {
+            let mut k = items.len
+            let mut found = NONE
+            while k > 0 {
+                k = k - 1
+                if slice::eq_bytes{ a = item_name{ c, it = items[k] }, b = fields[i].name } {
+                    found = @as(u32, k)
+                    break
+                }
+            }
+            if found == NONE and index == NONE and defaulted{ c, e, i } {
+                let d = field_default{ c, t, i }
+                let v = const_value{ &c, d, at = expr_at{ e } }
+                if v == null { return null }
+                add_val{ xs = &out, v = retype{ c, v, t = types::prune{ s = c.ty, t = fields[i].ty } } }
+                i = i + 1
+                continue
+            }
+            if found == NONE {
+                // An attribute's field left out (zero_field): false or 0.
+                let ft = types::prune{ s = c.ty, t = fields[i].ty }
+                if ft == types::BOOL {
+                    add_val{ xs = &out, v = Val::boolean{ ty = ft, value = false } }
+                } else if types::is_int{ s = c.ty, t = ft } {
+                    add_val{ xs = &out, v = Val::int{ ty = ft, negative = false, magnitude = 0 } }
+                } else {
+                    return null
+                }
+                i = i + 1
+                continue
+            }
+            let v = fold_to{ &c, e = items[found].value, t = fields[i].ty }
+            if v == null { return null }
+            add_val{ xs = &out, v }
+            i = i + 1
+        }
+        if index == NONE { return Val::record{ ty = t, fields = list::items{ list = out } } }
+        return Val::variant{ ty = t, index, fields = list::items{ list = out } }
+    }
+
+    // Whether struct literal e's `..` takes field i from its default.
+    fn defaulted { c: Checker, e: syntax::Expr, i: usize } -> bool {
+        let xs = map::get{ m = c.filled, key = expr_key{ e } } ifnull { return false }
+        return has_id{ xs, n = @as(u32, i) }
+    }
+
+    fn fold_binary { mut c: Checker, e: syntax::Expr, op: tok::Kind, a: syntax::Expr, b: syntax::Expr, t: Id } -> ?Val {
+        let at = expr_at{ e }
+        if op == tok::Kind::kw_and or op == tok::Kind::kw_or {
+            // As at run time, the right side counts only if the left doesn't decide.
+            let x = fold{ &c, e = a }
+            if x == null { return null }
+            let l = bool_of{ v = x }
+            if l == (op == tok::Kind::kw_or) { return Val::boolean{ ty = t, value = l } }
+            let y = fold{ &c, e = b }
+            if y == null { return null }
+            return Val::boolean{ ty = t, value = bool_of{ v = y } }
+        }
+        let an = is_null{ e = a }
+        if (op == tok::Kind::eq or op == tok::Kind::ne) and (an or is_null{ e = b }) {
+            let x = fold{ &c, e = if an { b } else { a } }
+            if x == null { return null }
+            let null_now = x is nil
+            return Val::boolean{ ty = t, value = null_now == (op == tok::Kind::eq) }
+        }
+        let x = fold{ &c, e = a }
+        if x == null { return null }
+        let y = fold{ &c, e = b }
+        if y == null { return null }
+        if (op == tok::Kind::eq or op == tok::Kind::ne) and (x is nil or y is nil) {
+            // A ?T and a T or another ?T: equal if both are null (§11, Expressions, rule 5).
+            return Val::boolean{ ty = t, value = (x is nil and y is nil) == (op == tok::Kind::eq) }
+        }
+        if op == tok::Kind::eq or op == tok::Kind::ne or op == tok::Kind::lt or op == tok::Kind::le or op == tok::Kind::gt or op == tok::Kind::ge {
+            // A struct's, a union's, an array's or a slice's derived `==` isn't folded: the
+            // const is run instead (§14, rule 1).
+            if not (unwrap_some{ c, v = x } is int | float | boolean) { return null }
+            return Val::boolean{ ty = t, value = compare{ op, x = unwrap_some{ c, v = x }, y = unwrap_some{ c, v = y } } }
+        }
+        if is_float_type{ c, t } {
+            let p = float_of{ v = x }
+            let q = float_of{ v = y }
+            let r = if op == tok::Kind::plus { p + q } else if op == tok::Kind::minus { p - q } else if op == tok::Kind::star { p * q } else if op == tok::Kind::slash { p / q } else { p % q }
+            return Val::float{ ty = t, value = if is_f32{ t } { f32r{ x = r } } else { r } }
+        }
+        let p = num_of{ v = x }
+        let q = num_of{ v = y }
+        let prim = types::prim_of{ s = c.ty, t }
+        if prim == null { return null }
+        if op == tok::Kind::amp or op == tok::Kind::pipe or op == tok::Kind::caret {
+            let u = bits_of{ n = p }
+            let v = bits_of{ n = q }
+            let r = if op == tok::Kind::amp { u & v } else if op == tok::Kind::pipe { u | v } else { u ^ v }
+            return int_val{ ty = t, n = from_bits{ x = r, signed = types::signed{ p = prim } } }
+        }
+        if op == tok::Kind::shl or op == tok::Kind::shr or op == tok::Kind::shl_wrap {
+            let w = @as(u64, types::bits{ p = prim })
+            if q.negative or q.magnitude >= w {
+                error{ &c, at, msg = utf8::from_literal{ "shift count out of range in constant" } }
+                return null
+            }
+            let n = @as(u32, q.magnitude)
+            // `<<%` keeps the low bits, as the wrapping operators below do
+            if op == tok::Kind::shl_wrap { return wrapped{ ty = t, p = prim, x = bits_of{ n = p } <<% n } }
+            if op == tok::Kind::shr {
+                if types::signed{ p = prim } {
+                    let s = @trunc(i64, bits_of{ n = p }) >> n
+                    return int_val{ ty = t, n = from_bits{ x = @trunc(u64, s), signed = true } }
+                }
+                return int_val{ ty = t, n = Num{ negative = false, magnitude = p.magnitude >> n } }
+            }
+            // as p * 2^n, which panics where it doesn't fit
+            let r = num_mul{ a = p, b = Num{ negative = false, magnitude = @as(u64, 1) << n } }
+            if r == null {
+                error{ &c, at, msg = utf8::from_literal{ "integer overflow in constant" } }
+                return null
+            }
+            return fits_in{ &c, n = r, t, at }
+        }
+        if wrapping{ op } {
+            let u = bits_of{ n = p }
+            let v = bits_of{ n = q }
+            let r = if op == tok::Kind::plus_wrap { u +% v } else if op == tok::Kind::minus_wrap { u -% v } else { u *% v }
+            return wrapped{ ty = t, p = prim, x = r }
+        }
+        if op == tok::Kind::slash or op == tok::Kind::percent {
+            if q.magnitude == 0 {
+                error{ &c, at, msg = utf8::from_literal{ "division by zero in constant" } }
+                return null
+            }
+            if op == tok::Kind::percent {
+                let m = p.magnitude % q.magnitude
+                return int_val{ ty = t, n = Num{ negative = p.negative and m != 0, magnitude = m } }
+            }
+            let d = p.magnitude / q.magnitude
+            return fits_in{ &c, n = Num{ negative = p.negative != q.negative and d != 0, magnitude = d }, t, at }
+        }
+        let r = if op == tok::Kind::plus { num_add{ a = p, b = q } } else if op == tok::Kind::minus { num_add{ a = p, b = num_neg{ n = q } } } else { num_mul{ a = p, b = q } }
+        if r == null {
+            error{ &c, at, msg = utf8::from_literal{ "integer overflow in constant" } }
+            return null
+        }
+        return fits_in{ &c, n = r, t, at }
+    }
+
+    // The integer of type ty, of prim p, whose bits are x's low ones.
+    fn wrapped { ty: Id, p: types::Prim, x: u64 } -> Val {
+        let w = @as(u64, types::bits{ p })
+        let mut r = x
+        if w < 64 { r = r & ((@as(u64, 1) << @as(u32, w)) - 1) }
+        if types::signed{ p } and w < 64 and r >= @as(u64, 1) << @as(u32, w - 1) {
+            return int_val{ ty, n = Num{ negative = true, magnitude = (@as(u64, 1) << @as(u32, w)) - r } }
+        }
+        return int_val{ ty, n = from_bits{ x = r, signed = types::signed{ p } and w == 64 } }
+    }
+
+    fn int_val { ty: Id, n: Num } -> Val {
+        return Val::int{ ty, negative = n.negative, magnitude = n.magnitude }
+    }
+
+    // n as a value of integer type t, after reporting at `at` that it doesn't fit.
+    fn fits_in { mut c: Checker, n: Num, t: Id, at: source::Span } -> ?Val {
+        let p = types::prim_of{ s = c.ty, t }
+        if p == null or not types::fits{ p, negative = n.negative, magnitude = n.magnitude } {
+            error{ &c, at, msg = utf8::from_literal{ "integer overflow in constant" } }
+            return null
+        }
+        return int_val{ ty = t, n }
+    }
+
+    fn num_of { v: Val } -> Num {
+        match v {
+            int{ negative, magnitude } => { return Num{ negative, magnitude } }
+            else => { return Num{ negative = false, magnitude = 0 } }
+        }
+    }
+
+    fn float_of { v: Val } -> f64 {
+        match v {
+            float{ value } => { return value }
+            else => { return 0.0 }
+        }
+    }
+
+    fn bool_of { v: Val } -> bool {
+        return v is boolean{ value } and value
+    }
+
+    fn num_neg { n: Num } -> Num {
+        return Num{ negative = not n.negative and n.magnitude != 0, magnitude = n.magnitude }
+    }
+
+    // a + b, or null if its magnitude is past a u64's.
+    fn num_add { a: Num, b: Num } -> ?Num {
+        if a.negative == b.negative {
+            let m = a.magnitude + b.magnitude ifoverflow { return null }
+            return Num{ negative = a.negative and m != 0, magnitude = m }
+        }
+        if a.magnitude >= b.magnitude {
+            let m = a.magnitude - b.magnitude
+            return Num{ negative = a.negative and m != 0, magnitude = m }
+        }
+        return Num{ negative = b.negative, magnitude = b.magnitude - a.magnitude }
+    }
+
+    // a * b, or null as num_add.
+    fn num_mul { a: Num, b: Num } -> ?Num {
+        let m = a.magnitude * b.magnitude ifoverflow { return null }
+        return Num{ negative = a.negative != b.negative and m != 0, magnitude = m }
+    }
+
+    fn num_less { a: Num, b: Num } -> bool {
+        if a.negative != b.negative { return a.negative }
+        if a.negative { return a.magnitude > b.magnitude }
+        return a.magnitude < b.magnitude
+    }
+
+    // n's two's complement bits, which an integer of any type up to 64 bits has sign-extended.
+    fn bits_of { n: Num } -> u64 {
+        return if n.negative { 0 -% n.magnitude } else { n.magnitude }
+    }
+
+    fn from_bits { x: u64, signed: bool } -> Num {
+        if signed and x >= 9223372036854775808 { return Num{ negative = true, magnitude = 0 -% x } }
+        return Num{ negative = false, magnitude = x }
+    }
+
+    // The value an optional's v holds, or v if it isn't an optional's.
+    fn unwrap_some { c: Checker, v: Val } -> Val {
+        if v is variant{ ty, fields } and is_opt{ c, t = ty } { return fields[0] }
+        return v
+    }
+
+    fn compare { op: tok::Kind, x: Val, y: Val } -> bool {
+        let mut less = false
+        let mut same = false
+        match x {
+            int => {
+                let p = num_of{ v = x }
+                let q = num_of{ v = y }
+                less = num_less{ a = p, b = q }
+                same = p.negative == q.negative and p.magnitude == q.magnitude
+            }
+            float{ value } => {
+                // IEEE: every comparison with a NaN is false, but != is true.
+                let q = float_of{ v = y }
+                if op == tok::Kind::eq { return value == q }
+                if op == tok::Kind::ne { return value != q }
+                if op == tok::Kind::lt { return value < q }
+                if op == tok::Kind::le { return value <= q }
+                if op == tok::Kind::gt { return value > q }
+                return value >= q
+            }
+            boolean{ value } => { same = value == bool_of{ v = y } }
+            else => {}
+        }
+        if op == tok::Kind::eq { return same }
+        if op == tok::Kind::ne { return not same }
+        if op == tok::Kind::lt { return less }
+        if op == tok::Kind::le { return less or same }
+        if op == tok::Kind::gt { return not less and not same }
+        return not less
+    }
+
+    fn is_float_type { c: Checker, t: Id } -> bool {
+        return types::is_float{ s = c.ty, t }
+    }
+
+    fn is_f32 { t: Id } -> bool {
+        return t == types::prim{ p = types::Prim::f32 }
+    }
+
+    // x rounded to the nearest f32, as an f32 operation's result is.
+    fn f32r { x: f64 } -> f64 {
+        return @as(f64, @as(f32, x))
+    }
+
+    fn elem_type { c: Checker, t: Id } -> Id {
+        match types::get{ s = c.ty, id = t } {
+            array{ elem } => { return types::prune{ s = c.ty, t = elem } }
+            else => { return types::ERROR }
+        }
+    }
+}

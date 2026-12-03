@@ -4278,7 +4278,7 @@ namespace lower {
         return derived_call{ &l, w, t, v }
     }
 
-    // v, a value of type t that rule 5 writes as kind (check.ctx, written_as), with spec's
+    // v, a value of type t that rule 5 writes as kind (check_builtins.ctx, written_as), with spec's
     // spec if it has one: its bytes through the put, from std's fmt functions for a number.
     fn write_rule5 { mut l: Lower, w: Texts, kind: []u8, t: Id, v: ir::Expr, spec: ?check::Piece, at: source::Span } -> ir::Expr {
         let bytes_ty = u8_slice{ &l }
@@ -4779,7 +4779,7 @@ namespace lower {
 
     // `@expect(t, c)`: c's value, after std's `test::check` has counted it and, for one that
     // didn't hold, started the failure's line, which the site's pieces then end
-    // (check.ctx, expect_builtin). The sides of a comparison are evaluated once, the left
+    // (check_builtins.ctx, expect_builtin). The sides of a comparison are evaluated once, the left
     // first, into locals that the comparison and the pieces both read. `@require(t, c)`, hard,
     // is the same with std's `test::require` for `test::check`, and after the pieces a call of
     // std's `test::stop`, with its `Test` from nothing, which ends the test's process;

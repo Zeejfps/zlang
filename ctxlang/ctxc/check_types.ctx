@@ -1,0 +1,621 @@
+// The checker (check.ctx): type expressions, and compile-time integers (array lengths and
+// enum values).
+
+use std::{arena, list, map, slice, utf8}
+
+namespace check {
+    // ---- type expressions
+
+    fn rtype { mut c: Checker, te: syntax::TypeExpr, sc: Scope, allow_bound: bool } -> Id {
+        let t = resolve{ &c, te, sc, allow_bound }
+        try! nodes::put{ m = &c.type_of, key = key{ file = te.span.file, id = te.id }, value = t }
+        return t
+    }
+
+    // A let's or a const's type, where `[_]T` takes its length from the initializer, an array
+    // or string literal (§11, Literals).
+    fn sized_type { mut c: Checker, te: syntax::TypeExpr, init: ?syntax::Expr, sc: Scope, allow_bound: bool } -> Id {
+        let array{ n, elem } = te.k else { return rtype{ &c, te, sc, allow_bound } }
+        if not is_any_len{ e = n.* } { return rtype{ &c, te, sc, allow_bound } }
+        let et = rtype{ &c, te = elem.*, sc, allow_bound = false }
+        let mut t = types::ERROR
+        let len = literal_len{ init }
+        if len == null {
+            error{ &c, at = te.span, msg = utf8::from_literal{ "`[_]` takes its length from an initializer that is an array or string literal" } }
+        } else if et != types::ERROR {
+            t = types::array{ s = &c.ty, n = len, elem = et }
+        }
+        try! nodes::put{ m = &c.type_of, key = key{ file = te.span.file, id = te.id }, value = t }
+        return t
+    }
+
+    // The number of elements an array or string literal has.
+    fn literal_len { init: ?syntax::Expr } -> ?usize {
+        if init == null { return null }
+        match init.k {
+            array{ elems } => { return elems.len }
+            str{ bytes } => { return bytes.len }
+            else => { return null }
+        }
+    }
+
+    // `_` as an array's length, which only sized_type takes.
+    fn is_any_len { e: syntax::Expr } -> bool {
+        return e.k is path{ segs } and is_infer{ segs }
+    }
+
+    fn resolve { mut c: Checker, te: syntax::TypeExpr, sc: Scope, allow_bound: bool } -> Id {
+        match te.k {
+            error => { return types::ERROR }
+            path{ segs } => { return path_type{ &c, segs, sc, allow_bound } }
+            ptr{ mutable, elem } => {
+                let t = rtype{ &c, te = elem.*, sc, allow_bound = false }
+                return types::ptr{ s = &c.ty, elem = t, mutable }
+            }
+            opt{ elem } => {
+                let t = rtype{ &c, te = elem.*, sc, allow_bound = false }
+                return types::opt{ s = &c.ty, elem = t }
+            }
+            slice{ mutable, elem } => {
+                let t = rtype{ &c, te = elem.*, sc, allow_bound = false }
+                return types::slice{ s = &c.ty, elem = t, mutable }
+            }
+            array{ n, elem } => {
+                if is_any_len{ e = n.* } {
+                    error{ &c, at = te.span, msg = utf8::from_literal{ "`[_]` is only a let's or a const's type, whose initializer gives the length" } }
+                    return types::ERROR
+                }
+                let len = const_int{ &c, e = n.*, ns = sc.ns, what = utf8::from_literal{ "an array length" } }
+                let mut ok = len != null
+                if len != null and len < 0 {
+                    error{ &c, at = te.span, msg = utf8::from_literal{ "array length must not be negative" } }
+                    ok = false
+                }
+                let t = rtype{ &c, te = elem.*, sc, allow_bound = false }
+                if len == null or not ok { return types::ERROR }
+                return types::array{ s = &c.ty, n = @as(u64, len), elem = t }
+            }
+            func{ bound, params, ret, from, external, thread } => {
+                let fields = context{ &c, params, sc, lit = false }
+                let mut r = types::VOID
+                if ret != null { r = ret_type{ &c, te = ret.*, sc, owner = NONE } }
+                let keeps = keeps_of{ &c, params, from, fields, decl = false }
+                if bound and not allow_bound {
+                    error{ &c, at = te.span, msg = utf8::from_literal{ "`&fn` can only be the type of a local or a read-only context field" } }
+                    return types::ERROR
+                }
+                if external {
+                    let ret_at: ?source::Span = if ret == null { null } else { ret.span }
+                    c_signature{ &c, what = utf8::from_literal{ "an extern fn type" }, params, ret_at, fields, r }
+                }
+                return types::func{ s = &c.ty, fields, ret = r, bound, external, keeps, thread }
+            }
+            // `!T` anywhere but a function's own result, where there is no body to infer a set
+            // from, fails with any error; `E!T`, with set E's.
+            fail{ elem, set } => {
+                let mut errs = types::errs{ s = &c.ty, owner = NONE, one = NONE }
+                if set != null {
+                    let d = declared_set{ &c, te = set.*, sc }
+                    if d != types::ERROR { errs = d }
+                }
+                let ok = if elem == null { types::VOID } else { rtype{ &c, te = elem.*, sc, allow_bound = false } }
+                return types::res{ s = &c.ty, ok, errs }
+            }
+        }
+    }
+
+    // A function's result type. `!T` there fails with the errors owner's body can produce, or
+    // with any error in a function type (owner NONE), which has no body to infer them from.
+    fn ret_type { mut c: Checker, te: syntax::TypeExpr, sc: Scope, owner: u32 } -> Id {
+        let fail{ elem, set } = te.k else { return rtype{ &c, te, sc, allow_bound = false } }
+        let ok = if elem == null { types::VOID } else { rtype{ &c, te = elem.*, sc, allow_bound = false } }
+        let mut errs = types::errs{ s = &c.ty, owner, one = NONE }
+        if set != null {
+            // A declared set (§8, Errors, rule 14), a function's or a function type's.
+            errs = declared_set{ &c, te = set.*, sc }
+            if errs == types::ERROR { errs = types::errs{ s = &c.ty, owner, one = NONE } }
+        }
+        let t = types::res{ s = &c.ty, ok, errs }
+        try! nodes::put{ m = &c.type_of, key = key{ file = te.span.file, id = te.id }, value = t }
+        return t
+    }
+
+    // Set E of `E!T` (§8, Errors, rule 14): a declared set, `error(...)` or an alias of one, or
+    // one error alone, as an eset; `error` itself is any error.
+    fn declared_set { mut c: Checker, te: syntax::TypeExpr, sc: Scope } -> Id {
+        if te.k is path{ segs } and segs.len > 0 and segs[segs.len - 1].targs == null and not names_type{ c, segs, sc } {
+            let one = error_named{ &c, segs, sc }
+            if one != NONE { return types::eset{ s = &c.ty, errs = one_id{ c, n = one }, open = false } }
+        }
+        let t = rtype{ &c, te, sc, allow_bound = false }
+        match types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } {
+            eset => { return t }
+            param{ decl, index } => { if set_param{ c, d = decl, index = index } { return t } }
+            errs{ owner, one } => {
+                if one != NONE { return types::eset{ s = &c.ty, errs = one_id{ c, n = one }, open = false } }
+                if owner == NONE { return t }
+            }
+            else => {}
+        }
+        if t != types::ERROR { errorf{ &c, at = te.span, msg = @fmt("{} is not an error set: a set is `error(...)`, an alias of one, or one error", tstr{ c, t }.bytes) } }
+        return types::ERROR
+    }
+
+    // Whether a path names a type, which a type's path means before an error of the same name
+    // (§10); a namespace of the name doesn't hide one.
+    fn names_type { c: Checker, segs: []syntax::Seg, sc: Scope } -> bool {
+        if segs.len == 1 {
+            let mut k: usize = 0
+            while k < sc.names.len {
+                if slice::eq_bytes{ a = sc.names[k].text, b = segs[0].name.text } { return true }
+                k = k + 1
+            }
+        }
+        let mut e = lookup_path{ c, ns = sc.ns, name = segs[0].name.text, from = sc.from, file = segs[0].name.span.file } ifnull { return false }
+        let mut i: usize = 1
+        while i < segs.len {
+            let space{ ns } = e else { return false }
+            e = member{ c, ns, values = false, name = segs[i].name.text, from = sc.from } ifnull { return false }
+            i = i + 1
+        }
+        return not (e is space | attr)
+    }
+
+    // The error a path names, `name` or `a::b::name`, or NONE if it names none (without saying so).
+    fn error_named { mut c: Checker, segs: []syntax::Seg, sc: Scope } -> u32 {
+        let last = segs[segs.len - 1]
+        let mut found: ?Entry = null
+        let mut head: ?Entry = null
+        if segs.len == 1 {
+            found = lookup_value{ c, ns = sc.ns, name = last.name.text, from = sc.from, file = last.name.span.file }
+        } else {
+            let mut e = lookup_path{ c, ns = sc.ns, name = segs[0].name.text, from = sc.from, file = segs[0].name.span.file } ifnull { return NONE }
+            head = e
+            let mut i: usize = 1
+            while i < segs.len {
+                let space{ ns } = e else { return NONE }
+                if i + 1 == segs.len {
+                    found = member{ c, ns, values = true, name = last.name.text, from = sc.from }
+                } else {
+                    e = member{ c, ns, values = false, name = segs[i].name.text, from = sc.from } ifnull { return NONE }
+                }
+                i = i + 1
+            }
+        }
+        let f = found
+        if f is decl{ i } and get_decl{ c, d = i }.kind == Kind::fault {
+            if let h = head { refer{ &c, n = segs[0].name, e = h } }
+            refer{ &c, n = last.name, e = f }
+            return i
+        }
+        return NONE
+    }
+
+    // `error(A, B, ...)`: the set of errors A, B, ..., each an error or a set whose errors it
+    // takes (§8, Errors, rule 14).
+    fn error_set { mut c: Checker, targs: []syntax::TypeExpr, sc: Scope, rest: bool } -> Id {
+        let mut errs: []u32 = no_vars{}
+        let mut open = rest
+        let mut bad = false
+        let mut k: usize = 0
+        while k < targs.len {
+            let t = declared_set{ &c, te = targs[k], sc }
+            if types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } is eset{ errs = more, open = o } {
+                errs = set_union{ c, a = errs, b = more }
+                open = open or o
+            } else if t == types::ERROR {
+                bad = true
+            } else {
+                error{ &c, at = targs[k].span, msg = utf8::from_literal{ "`error` is every error already: a set lists errors and sets" } }
+                bad = true
+            }
+            k = k + 1
+        }
+        if bad { return types::ERROR }
+        return types::eset{ s = &c.ty, errs = sorted_ids{ c, xs = errs }, open }
+    }
+
+    fn path_type { mut c: Checker, segs: []syntax::Seg, sc: Scope, allow_bound: bool } -> Id {
+        let s0 = segs[0]
+        if missing{ segs } { return types::ERROR }
+        if segs.len == 1 {
+            let mut k: usize = 0
+            while k < sc.names.len {
+                if slice::eq_bytes{ a = sc.names[k].text, b = s0.name.text } {
+                    record_ref{ &c, n = s0.name, r = Ref::param{ decl = sc.owner, index = @as(u32, k) } }
+                    if s0.targs != null {
+                        errorf{ &c, at = s0.name.span, msg = @fmt("generic parameter `{}` takes no type arguments", s0.name.text) }
+                        return types::ERROR
+                    }
+                    return sc.args[k]
+                }
+                k = k + 1
+            }
+        }
+        let first = lookup_path{ c, ns = sc.ns, name = s0.name.text, from = sc.from, file = s0.name.span.file }
+        if first == null {
+            if segs.len == 1 and is_infer{ segs } {
+                error{ &c, at = s0.name.span, msg = utf8::from_literal{ "`_` is a type only as the type argument of @as, @trunc or @cast, where it is the type expected" } }
+                return types::ERROR
+            }
+            unknown{ &c, n = s0.name, qualified = segs.len > 1 }
+            return types::ERROR
+        }
+        let mut e = first
+        refer{ &c, n = s0.name, e }
+        let mut i: usize = 1
+        while i < segs.len {
+            let prev = segs[i - 1]
+            let s = segs[i]
+            let mut inner = NONE
+            if e is space{ ns } { inner = ns }
+            if prev.targs != null or inner == NONE {
+                errorf{ &c, at = prev.name.span, msg = @fmt("`{}` is not a namespace", prev.name.text) }
+                return types::ERROR
+            }
+            let next = member{ c, ns = inner, values = false, name = s.name.text, from = sc.from }
+            if next == null {
+                errorf{ &c, at = s.name.span, msg = @fmt("no type or namespace `{}` in `{}`", s.name.text, prev.name.text) }
+                return types::ERROR
+            }
+            e = next
+            refer{ &c, n = s.name, e }
+            i = i + 1
+        }
+        let last = segs[segs.len - 1]
+        let targs = last.targs
+        if e is anyerr and targs != null { return error_set{ &c, targs, sc, rest = last.rest } }
+        if last.rest { error{ &c, at = last.name.span, msg = utf8::from_literal{ "`..` follows only the errors of a set, `error(a, b, ..)`" } } }
+        let mut args: ?[]Id = null
+        if targs != null {
+            let mut xs = list::new(Id){ realloc = arena::alloc, heap = c.heap }
+            let mut k: usize = 0
+            while k < targs.len {
+                push{ xs = &xs, n = rtype{ &c, te = targs[k], sc, allow_bound = false } }
+                k = k + 1
+            }
+            args = list::items{ list = xs }
+        }
+        return decl_type{ &c, e, name = last.name, args, at = last.name.span, partial = false, allow_bound }
+    }
+
+    // Whether a path has a missing name, which the parser has reported.
+    fn missing { segs: []syntax::Seg } -> bool {
+        let mut i: usize = 0
+        while i < segs.len {
+            if segs[i].name.text.len == 0 { return true }
+            i = i + 1
+        }
+        return false
+    }
+
+    // Nothing declares n, the first name of a path. Before a `::` (qualified) it is a namespace
+    // or a type the whole program lacks, as when a build.ctx doesn't add a library's
+    // directory, and every use has that one cause: the first use has the error, which says
+    // what it lacks for the driver to look for (diag::Diag.lacks), and the others are counted
+    // into it (count_lacks). A name alone may be a different mistake at each place, and each
+    // is reported.
+    fn unknown { mut c: Checker, n: syntax::Name, qualified: bool } {
+        note_std_miss{ &c, n }
+        if not qualified {
+            if foreign_type{ &c, n } { return }
+            errorf{ &c, at = n.span, msg = @fmt("unknown type or namespace `{}`", n.text) }
+            return
+        }
+        let at = key{ file = n.span.file, id = n.span.start }
+        let had = map::get{ m = c.lacks, key = n.text } ifnull {
+            try! map::put{ m = &c.lacks, key = n.text, value = Lack{ first = at, uses = 1 } }
+            try! map::put{ m = &c.lack_at, key = at, value = true }
+            lack_error{ &c, n }
+            return
+        }
+        if had.first == at {
+            lack_error{ &c, n }
+            return
+        }
+        if map::has{ m = c.lack_at, key = at } { return }
+        try! map::put{ m = &c.lack_at, key = at, value = true }
+        try! map::put{ m = &c.lacks, key = n.text, value = Lack{ first = had.first, uses = had.uses + 1 } }
+    }
+
+    // The error at the first use of a name the program lacks, once, however often the use is
+    // resolved.
+    fn lack_error { mut c: Checker, n: syntax::Name } {
+        let mut b = message{ c }
+        try! utf8::push_fmt{ &b, text = @fmt("unknown type or namespace `{}`", n.text) }
+        let msg = utf8::view{ b }
+        for d in diag::items{ diags = c.diags.* } {
+            if d.span.file == n.span.file and d.span.start == n.span.start and d.lacks.len > 0 { return }
+        }
+        diag::add{ diags = c.diags, d = diag::Diag{ severity = diag::Severity::error, span = n.span, msg, notes = slice::empty(diag::Note){}, lacks = n.text, fixes = slice::empty(diag::Fix){} } }
+    }
+
+    // Says in each error about a name the program lacks how many more places use it.
+    fn count_lacks { mut c: Checker } {
+        let mut i: usize = 0
+        while i < c.diags.items.len {
+            let d = list::at{ list = c.diags.items, i }
+            i = i + 1
+            if d.lacks.len == 0 { continue }
+            let l = map::get{ m = c.lacks, key = d.lacks } ifnull { continue }
+            if l.uses < 2 { continue }
+            let mut b = message{ c }
+            let more = l.uses - 1
+            try! utf8::push_fmt{ &b, text = @fmt("{}, used here and at {} more {}", d.msg.bytes, more, if more == 1 { "place" } else { "places" }) }
+            d.msg = utf8::view{ b }
+        }
+    }
+
+    // The type that path entry e names, with args if it was given any. If partial, as where a
+    // literal or a variant names a generic type, the arguments not given are inferred: each is a
+    // new variable, which must be bound by the end of the body.
+    fn decl_type { mut c: Checker, e: Entry, name: syntax::Name, args: ?[]Id, at: source::Span, partial: bool, allow_bound: bool } -> Id {
+        let given: usize = if args == null { 0 } else { args.len }
+        match e {
+            prim{ p } => {
+                if given > 0 { no_targs{ &c, what = types::PRIM_NAMES[@as(usize, p)], at } }
+                return types::prim{ p }
+            }
+            anyerr => {
+                if given > 0 { no_targs{ &c, what = "error", at } }
+                return types::errs{ s = &c.ty, owner = NONE, one = NONE }
+            }
+            strlit => {
+                if given > 0 { no_targs{ &c, what = "strlit", at } }
+                return types::STRLIT
+            }
+            intlit => {
+                if given > 0 { no_targs{ &c, what = "intlit", at } }
+                return lit_type{ &c, t = types::INTLIT, at }
+            }
+            floatlit => {
+                if given > 0 { no_targs{ &c, what = "floatlit", at } }
+                return lit_type{ &c, t = types::FLOATLIT, at }
+            }
+            cstr => {
+                if given > 0 { no_targs{ &c, what = "cstr", at } }
+                return types::CSTR
+            }
+            attr => {
+                errorf{ &c, at, msg = @fmt("`{}` is an attribute, not a type", name.text) }
+                return types::ERROR
+            }
+            space{ ns } => {
+                errorf{ &c, at, msg = @fmt("namespace `{}` used as a type", get_space{ c, ns }.name) }
+                return types::ERROR
+            }
+            decl{ i } => {
+                let x = get_decl{ c, d = i }
+                if x.kind == Kind::cap {
+                    if given > 0 { no_targs{ &c, what = x.name.text, at } }
+                    return types::cap{ s = &c.ty, decl = i }
+                }
+                let n = x.tparams.len
+                if given > n or (given < n and not partial) {
+                    errorf{ &c, at, msg = @fmt("`{}` expects {} type argument(s), got {}", x.name.text, n, given) }
+                    return types::ERROR
+                }
+                let mut all = list::new(Id){ realloc = arena::alloc, heap = c.heap }
+                if args != null {
+                    let mut k: usize = 0
+                    while k < args.len {
+                        // An alias's error set takes a set (§9, rule 5), as a function's does.
+                        if x.kind == Kind::alias and set_param{ c, d = i, index = k } and types::prune{ s = c.ty, t = args[k] } != types::ERROR and not is_set_type{ c, t = args[k] } {
+                            kind_error{ &c, param = x.tparams[k].text, owner = x.name.text, t = args[k], at }
+                            return types::ERROR
+                        }
+                        push{ xs = &all, n = args[k] }
+                        k = k + 1
+                    }
+                }
+                while all.len < n {
+                    let v = types::fresh{ s = &c.ty, kind = types::VarKind::any }
+                    generic_var{ &c, v, param = x.tparams[all.len], owner = x.name, at, set = set_param{ c, d = i, index = all.len } }
+                    push{ xs = &all, n = v }
+                }
+                let xs: []Id = list::items{ list = all }
+                match x.kind {
+                    record => { return types::record{ s = &c.ty, decl = i, args = xs } }
+                    sum => { return types::sum{ s = &c.ty, decl = i, args = xs } }
+                    enumeration => { return types::intern{ s = &c.ty, t = types::Type::enumeration{ decl = i } } }
+                    alias => {
+                        let items = list::items{ list = c.alias_stack }
+                        let mut k: usize = 0
+                        while k < items.len {
+                            if items[k] == i {
+                                errorf{ &c, at, msg = @fmt("type alias `{}` refers to itself", x.name.text) }
+                                return types::ERROR
+                            }
+                            k = k + 1
+                        }
+                        push{ xs = &c.alias_stack, n = i }
+                        let mut t = types::ERROR
+                        if x.syn.k is alias{ ty, distinct } {
+                            t = rtype{ &c, te = ty, sc = Scope{ ns = x.ns, owner = i, names = x.tparams, args = xs, from = x.module, file = x.syn.span.file }, allow_bound }
+                            // A distinct type (§12) is a type of its own, of t's representation.
+                            if distinct and t != types::ERROR { t = types::distinct{ s = &c.ty, decl = i, args = xs, base = t } }
+                        }
+                        _ = list::pop{ list = &c.alias_stack }
+                        return t
+                    }
+                    else => { @panic("check: a value in a path table") }
+                }
+            }
+        }
+    }
+
+    fn no_targs { mut c: Checker, what: []u8, at: source::Span } {
+        errorf{ &c, at, msg = @fmt("`{}` takes no type arguments", what) }
+    }
+
+    // ---- compile-time integers: array lengths and enum values (ctxi's const_int)
+
+    // The value of e, or null after reporting why it has none. `what` names what it is for.
+    fn const_int { mut c: Checker, e: syntax::Expr, ns: u32, what: utf8::String } -> ?i64 {
+        let at = expr_at{ e }
+        match e.k {
+            error => { return null }
+            int{ negative, value } => {
+                if value == null or value > 9223372036854775808 or (value == 9223372036854775808 and not negative) {
+                    too_large{ &c, at }
+                    return null
+                }
+                if value == 9223372036854775808 { return -9223372036854775807 - 1 }
+                let v = @as(i64, value)
+                return if negative { -v } else { v }
+            }
+            neg{ e = inner } => {
+                let v = const_int{ &c, e = inner.*, ns, what }
+                if v == null { return null }
+                if v == -9223372036854775807 - 1 {
+                    too_large{ &c, at }
+                    return null
+                }
+                return -v
+            }
+            bnot{ e = inner } => {
+                let v = const_int{ &c, e = inner.*, ns, what }
+                if v == null { return null }
+                return v ^ -1
+            }
+            binary{ op, a, b } => {
+                if is_const_op{ op } {
+                    let x = const_int{ &c, e = a.*, ns, what }
+                    let y = const_int{ &c, e = b.*, ns, what }
+                    if x == null or y == null { return null }
+                    return arith{ &c, op, x, y, at }
+                }
+            }
+            path{ segs } => {
+                let d = const_decl{ &c, segs, ns, at }
+                if d != null and d != NONE {
+                    let x = get_decl{ c, d }
+                    let items = list::items{ list = c.const_stack }
+                    let mut k: usize = 0
+                    while k < items.len {
+                        if items[k] == d {
+                            errorf{ &c, at, msg = @fmt("const `{}` refers to itself", x.name.text) }
+                            return null
+                        }
+                        k = k + 1
+                    }
+                    let mut v: ?i64 = null
+                    if x.syn.k is constant{ value } {
+                        if calls{ e = value } {
+                            // It is evaluated (§14), long after the declarations need it.
+                            errorf{ &c, at, msg = @fmt("{} can't use `{}`: its value is computed by calling a function", what.bytes, x.name.text) }
+                            return null
+                        }
+                        push{ xs = &c.const_stack, n = d }
+                        v = const_int{ &c, e = value, ns = x.ns, what }
+                        _ = list::pop{ list = &c.const_stack }
+                    }
+                    return v
+                }
+                if d == null { return null }
+            }
+            else => {}
+        }
+        errorf{ &c, at, msg = @fmt("{} must be a compile-time integer constant", what.bytes) }
+        return null
+    }
+
+    // Whether an integer initializer calls a function: braces where an integer is are a call.
+    fn calls { e: syntax::Expr } -> bool {
+        match e.k {
+            braced => { return true }
+            neg{ e = x } | bnot{ e = x } => { return calls{ e = x.* } }
+            binary{ a, b } => { return calls{ e = a.* } or calls{ e = b.* } }
+            else => { return false }
+        }
+    }
+
+    fn too_large { mut c: Checker, at: source::Span } {
+        error{ &c, at, msg = utf8::from_literal{ "integer constant is too large" } }
+    }
+
+    fn is_const_op { op: tok::Kind } -> bool {
+        return op == tok::Kind::plus or op == tok::Kind::minus or op == tok::Kind::star or op == tok::Kind::slash
+            or op == tok::Kind::percent or op == tok::Kind::amp or op == tok::Kind::pipe or op == tok::Kind::caret
+            or op == tok::Kind::shl or op == tok::Kind::shr
+    }
+
+    fn arith { mut c: Checker, op: tok::Kind, x: i64, y: i64, at: source::Span } -> ?i64 {
+        let min: i64 = -9223372036854775807 - 1
+        if op == tok::Kind::slash or op == tok::Kind::percent {
+            if y == 0 {
+                error{ &c, at, msg = utf8::from_literal{ "division by zero in constant" } }
+                return null
+            }
+            if x == min and y == -1 {
+                if op == tok::Kind::percent { return 0 }
+                too_large{ &c, at }
+                return null
+            }
+            return if op == tok::Kind::slash { x / y } else { x % y }
+        }
+        if op == tok::Kind::shl or op == tok::Kind::shr {
+            if y < 0 or y >= 64 {
+                error{ &c, at, msg = utf8::from_literal{ "shift count out of range in constant" } }
+                return null
+            }
+            if op == tok::Kind::shr { return x >> y }
+            // x << y holds x * 2^y when the bits from 63 - y up are all x's sign
+            let h = x >> (63 - y)
+            if h != 0 and h != -1 {
+                too_large{ &c, at }
+                return null
+            }
+            return x << y
+        }
+        if op == tok::Kind::amp { return x & y }
+        if op == tok::Kind::pipe { return x | y }
+        if op == tok::Kind::caret { return x ^ y }
+        let r = if op == tok::Kind::plus { x +% y } else if op == tok::Kind::minus { x -% y } else { x *% y }
+        let over = if op == tok::Kind::plus {
+            (x >= 0) == (y >= 0) and (r >= 0) != (x >= 0)
+        } else if op == tok::Kind::minus {
+            (x >= 0) != (y >= 0) and (r >= 0) != (x >= 0)
+        } else {
+            x != 0 and ((x == -1 and y == min) or (y == min and x != 1) or r / x != y)
+        }
+        if over {
+            too_large{ &c, at }
+            return null
+        }
+        return r
+    }
+
+    // The const a path names: its Decl, NONE if it names something else, or null after an
+    // error. As in ctxi, a name is looked up among values and a longer path through namespaces.
+    fn const_decl { mut c: Checker, segs: []syntax::Seg, ns: u32, at: source::Span } -> ?u32 {
+        if missing{ segs } { return null }
+        let last = segs[segs.len - 1]
+        let mut found: ?Entry = null
+        let from = module_at{ c, at = last.name.span }
+        if segs.len == 1 {
+            found = lookup_value{ c, ns, name = last.name.text, from, file = last.name.span.file }
+        } else {
+            let first = lookup_path{ c, ns, name = segs[0].name.text, from, file = segs[0].name.span.file }
+            if first == null {
+                unknown{ &c, n = segs[0].name, qualified = true }
+                return null
+            }
+            let mut p: ?Entry = first
+            let mut i: usize = 1
+            while i < segs.len - 1 {
+                p = if p is space{ ns = n } { member{ c, ns = n, values = false, name = segs[i].name.text, from } } else { null }
+                i = i + 1
+            }
+            if p is space{ ns = n } { found = member{ c, ns = n, values = true, name = last.name.text, from } }
+        }
+        if found is decl{ i } and get_decl{ c, d = i }.kind == Kind::constant {
+            if segs.len > 1 {
+                if let first = lookup_path{ c, ns, name = segs[0].name.text, from, file = segs[0].name.span.file } { refer{ &c, n = segs[0].name, e = first } }
+            }
+            record_ref{ &c, n = last.name, r = Ref::decl{ i } }
+            return i
+        }
+        return NONE
+    }
+}

@@ -1,0 +1,870 @@
+// The checker's safety checks (check.ctx): tasks over time (§15, Tasks: Scoping), and the
+// accesses inside the arms of `match &p` (§8, Match, rule 7).
+
+use std::{arena, list, map, slice, utf8}
+
+namespace check {
+    // ---- tasks over time (§15, Tasks: Scoping, rules 2 and 4)
+    //
+    // Once the bodies are checked, a walk over each function that touches tasks follows, in
+    // evaluation order, the loans its starts make. A start's bind holds the places it takes as
+    // `&p` and reads the locals its read-only arguments come from (§14), until the handle is
+    // waited on or cancelled, or the handle's scope ends. Meanwhile any use of a held place, or a
+    // write of a read local, is an error, and the handle must be in a scope within each borrow's.
+    // Loops run to a fixpoint before what they do is reported. A function that leaves tasks in a
+    // `mut` handle field, or waits on one, says so in its summary (task_sum), which its callers
+    // apply at their calls.
+
+    // A task's loan: its handle's place, what it holds and reads, and where it started. A handle
+    // that is an array's element is ended only by its scope, since which element a wait names
+    // isn't known.
+    struct Loan { handle: Place, holds: []Place, reads: []u32, at: source::Span, element: bool }
+
+    // A path's state: the loans that may be live, and the `mut` handle fields waited on or
+    // cancelled on every path to here.
+    struct TState { loans: []u32, ended: []u32, dead: bool }
+
+    // A loop's exits, while its body is walked.
+    struct TLoop { label: []u8, breaks: list::List(TState, Heap), conts: list::List(TState, Heap) }
+
+    // What a function does to its `mut` handle fields, for its callers: for each, whether it
+    // waits on or cancels it on every path, and which of its fields the tasks it leaves in it
+    // hold and read.
+    struct TaskSum { fields: []SumField }
+    struct SumField { field: u32, ends: bool, holds: []u32, reads: []u32 }
+
+    // A place reached from e, and whether it goes through a pointer or a slice, where neither
+    // holds nor writes are checked (rule 5).
+    struct TPath { place: Place, through: bool }
+
+    fn mark_tasky { mut c: Checker } {
+        if c.fn_decl == NONE { return }
+        let x = list::at{ list = c.decls, i = c.fn_decl }
+        if x.tasky { return }
+        x.tasky = true
+        push{ xs = &c.tasky, n = c.fn_decl }
+    }
+
+    fn task_borrows { mut c: Checker } {
+        if c.diags.errors > 0 {
+            c.waiting = c.waiting | WAIT_TASKS
+            return
+        }
+        let ds = list::items{ list = c.tasky }
+        let mut i: usize = 0
+        while i < ds.len {
+            c.treport = true
+            _ = tw_fn{ &c, d = ds[i] }
+            c.treport = false
+            i = i + 1
+        }
+    }
+
+    // Walks fn d's body: the states at its returns.
+    fn tw_fn { mut c: Checker, d: u32 } -> []TState {
+        let x = get_decl{ c, d }
+        let func{ body } = x.syn.k else { return slice::empty(TState){} }
+        let rets = c.trets
+        let loops = c.tloops
+        let walking = c.tdecl
+        c.tdecl = d
+        c.trets = list::new(TState){ realloc = arena::alloc, heap = c.heap }
+        c.tloops = list::new(TLoop){ realloc = arena::alloc, heap = c.heap }
+        let none = slice::empty(u32){}
+        let end = tw_block{ &c, b = body, st = TState{ loans = none, ended = none, dead = false } }
+        if not end.dead { try! list::push{ list = &c.trets, item = end } }
+        let out = list::items{ list = c.trets }
+        c.trets = rets
+        c.tloops = loops
+        c.tdecl = walking
+        return out
+    }
+
+    // Function d's summary, for its `mut` handle fields. While it is computed, a recursive call
+    // assumes the worst: no field ended, each holding every `mut` field and reading all.
+    fn task_sum { mut c: Checker, d: u32 } -> TaskSum {
+        if let s = map::get{ m = c.tsums, key = d } { return s }
+        let x = get_decl{ c, d }
+        let mut out = list::new(SumField){ realloc = arena::alloc, heap = c.heap }
+        let busy = map::get{ m = c.tsum_busy, key = d } ifnull { false }
+        let first = map::get{ m = c.first_var, key = d } ifnull { NONE }
+        if busy or first == NONE or not x.tasky {
+            let mut holds = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+            let mut all = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+            let mut i: usize = 0
+            while i < x.fields.len {
+                if x.fields[i].mutable and not handle_type{ c, t = x.fields[i].ty } and not (types::get{ s = c.ty, id = types::prune{ s = c.ty, t = x.fields[i].ty } } is cap) { push{ xs = &holds, n = @as(u32, i) } }
+                push{ xs = &all, n = @as(u32, i) }
+                i = i + 1
+            }
+            // A fn that touches no task leaves its handle fields as they were.
+            let quiet = not busy and not x.tasky
+            i = 0
+            while i < x.fields.len {
+                if x.fields[i].mutable and handle_type{ c, t = x.fields[i].ty } and not quiet {
+                    try! list::push{ list = &out, item = SumField{ field = @as(u32, i), ends = false, holds = list::items{ list = holds }, reads = list::items{ list = all } } }
+                }
+                i = i + 1
+            }
+            return TaskSum{ fields = list::items{ list = out } }
+        }
+        try! map::put{ m = &c.tsum_busy, key = d, value = true }
+        let report = c.treport
+        c.treport = false
+        let rets = tw_fn{ &c, d }
+        c.treport = report
+        try! map::put{ m = &c.tsum_busy, key = d, value = false }
+        let mut i: usize = 0
+        while i < x.fields.len {
+            if x.fields[i].mutable and handle_type{ c, t = x.fields[i].ty } {
+                let v = first + @as(u32, i)
+                let mut ends = true
+                let mut holds = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+                let mut reads = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+                let mut r: usize = 0
+                while r < rets.len {
+                    if not has_id{ xs = rets[r].ended, n = v } { ends = false }
+                    let ls = rets[r].loans
+                    let mut k: usize = 0
+                    while k < ls.len {
+                        let l = list::items{ list = c.loans }[ls[k]]
+                        if l.handle.root == v {
+                            let mut h: usize = 0
+                            while h < l.holds.len {
+                                let f = l.holds[h].root - first
+                                if l.holds[h].root >= first and f < x.fields.len and not has_id{ xs = list::items{ list = holds }, n = f } { push{ xs = &holds, n = f } }
+                                h = h + 1
+                            }
+                            h = 0
+                            while h < l.reads.len {
+                                let f = l.reads[h] - first
+                                if l.reads[h] >= first and f < x.fields.len and not has_id{ xs = list::items{ list = reads }, n = f } { push{ xs = &reads, n = f } }
+                                h = h + 1
+                            }
+                        }
+                        k = k + 1
+                    }
+                    r = r + 1
+                }
+                try! list::push{ list = &out, item = SumField{ field = @as(u32, i), ends = ends and rets.len > 0, holds = list::items{ list = holds }, reads = list::items{ list = reads } } }
+            }
+            i = i + 1
+        }
+        let s = TaskSum{ fields = list::items{ list = out } }
+        try! map::put{ m = &c.tsums, key = d, value = s }
+        return s
+    }
+
+    fn tw_block { mut c: Checker, b: syntax::Block, st: TState } -> TState {
+        let mut s = st
+        let mut i: usize = 0
+        while i < b.stmts.len and not s.dead {
+            s = tw_stmt{ &c, s = b.stmts[i], st = s }
+            i = i + 1
+        }
+        return tw_leave{ c, st = s, span = b.span }
+    }
+
+    // st without the loans of handles declared in span, whose scope ends there.
+    fn tw_leave { c: Checker, st: TState, span: source::Span } -> TState {
+        let mut keep = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+        let mut i: usize = 0
+        while i < st.loans.len {
+            let v = get_var{ c, v = list::items{ list = c.loans }[st.loans[i]].handle.root }
+            let inside = v.kind == VarKind::local and v.at.file == span.file and v.at.start >= span.start and v.at.start < span.end
+            if not inside { push{ xs = &keep, n = st.loans[i] } }
+            i = i + 1
+        }
+        return TState{ loans = list::items{ list = keep }, ended = st.ended, dead = st.dead }
+    }
+
+    fn tw_stmt { mut c: Checker, s: syntax::Stmt, st: TState } -> TState {
+        match s.k {
+            local{ init } => { if let e = init { return tw_expr{ &c, e, st } } }
+            let_else{ init, els } => {
+                let after = tw_expr{ &c, e = init, st }
+                _ = tw_block{ &c, b = els, st = after }
+                return after
+            }
+            assign{ place, value } => {
+                let after = tw_expr{ &c, e = value, st }
+                return tw_place{ &c, e = place, write = true, st = after }
+            }
+            eval{ e } => { return tw_expr{ &c, e, st } }
+            discard{ e } => { return tw_expr{ &c, e, st } }
+            cond{ x } => { return tw_if{ &c, x, st } }
+            loop{ label, c = cond, body } => { return tw_loop{ &c, label = if let n = label { n.text } else { "" }, cond, body, st } }
+            each{ label, iter, hi, body } => {
+                // What is gone over is evaluated once, then the body any number of times.
+                let first = tw_expr{ &c, e = iter, st }
+                let from = if let e = hi { tw_expr{ &c, e, st = first } } else { first }
+                return tw_loop{ &c, label = if let n = label { n.text } else { "" }, cond = null, body, st = from }
+            }
+            choose{ x } => { return tw_match{ &c, x, st } }
+            ret{ value } => {
+                let after = if let e = value { tw_expr{ &c, e, st } } else { st }
+                if not after.dead { try! list::push{ list = &c.trets, item = after } }
+                return tw_dead{ st = after }
+            }
+            brk{ label } => {
+                if let l = tw_loop_of{ c, label = if let n = label { n.text } else { "" } } { try! list::push{ list = &l.breaks, item = st } }
+                return tw_dead{ st }
+            }
+            cont{ label } => {
+                if let l = tw_loop_of{ c, label = if let n = label { n.text } else { "" } } { try! list::push{ list = &l.conts, item = st } }
+                return tw_dead{ st }
+            }
+            // A defer runs where its scope ends, maybe while a task started after it still
+            // runs (a `try` that leaves first): what it uses is checked against the loans here.
+            deferred{ body } => {
+                _ = tw_block{ &c, b = body, st }
+                return st
+            }
+            scope{ body } => { return tw_block{ &c, b = body, st } }
+            error => {}
+        }
+        return st
+    }
+
+    fn tw_dead { st: TState } -> TState {
+        return TState{ loans = st.loans, ended = st.ended, dead = true }
+    }
+
+    fn tw_loop_of { c: Checker, label: []u8 } -> ?*mut TLoop {
+        let mut i = c.tloops.len
+        while i > 0 {
+            i = i - 1
+            let l = list::at{ list = c.tloops, i }
+            if label.len == 0 or slice::eq_bytes{ a = l.label, b = label } { return l }
+        }
+        return null
+    }
+
+    fn tw_if { mut c: Checker, x: syntax::If, st: TState } -> TState {
+        let s = tw_expr{ &c, e = x.c.*, st }
+        let a = tw_block{ &c, b = x.then, st = s }
+        let b = if let els = x.els { tw_block{ &c, b = els, st = s } } else { s }
+        return tw_two{ c, a = a, b = b }
+    }
+
+    fn tw_match { mut c: Checker, x: syntax::Match, st: TState } -> TState {
+        let s = tw_expr{ &c, e = x.scrut.*, st }
+        if x.arms.len == 0 { return s }
+        let mut outs = list::new(TState){ realloc = arena::alloc, heap = c.heap }
+        let mut i: usize = 0
+        while i < x.arms.len {
+            try! list::push{ list = &outs, item = tw_block{ &c, b = x.arms[i].body, st = s } }
+            i = i + 1
+        }
+        return tw_merge{ c, xs = list::items{ list = outs } }
+    }
+
+    // A loop: its body walked from what may come in, the first time or after any number of
+    // times round, until that stops growing; then once more, reporting.
+    fn tw_loop { mut c: Checker, label: []u8, cond: ?syntax::Expr, body: syntax::Block, st: TState } -> TState {
+        let report = c.treport
+        c.treport = false
+        let mut head = st
+        let mut rounds = 0
+        while rounds < 64 {
+            let r = tw_round{ &c, label, cond, body, head }
+            let next = tw_two{ c, a = st, b = r.again }
+            rounds = rounds + 1
+            if types::same_ids{ a = next.loans, b = head.loans } and types::same_ids{ a = next.ended, b = head.ended } { break }
+            head = next
+        }
+        c.treport = report
+        let r = tw_round{ &c, label, cond, body, head }
+        return r.out
+    }
+
+    // One walk of a loop from head: the state going round again, and the state after it.
+    struct TRound { again: TState, out: TState }
+
+    // cond is a `while`'s condition; a `for` has none, and may always end.
+    fn tw_round { mut c: Checker, label: []u8, cond: ?syntax::Expr, body: syntax::Block, head: TState } -> TRound {
+        try! list::push{ list = &c.tloops, item = TLoop{ label, breaks = list::new(TState){ realloc = arena::alloc, heap = c.heap }, conts = list::new(TState){ realloc = arena::alloc, heap = c.heap } } }
+        let s = if let e = cond { tw_expr{ &c, e, st = head } } else { head }
+        let end = tw_block{ &c, b = body, st = s }
+        let l = list::pop{ list = &c.tloops } ifnull { @panic("check: a loop's exits lost") }
+        let mut again = list::new(TState){ realloc = arena::alloc, heap = c.heap }
+        try! list::push{ list = &again, item = end }
+        let cs = list::items{ list = l.conts }
+        let mut i: usize = 0
+        while i < cs.len {
+            try! list::push{ list = &again, item = tw_leave{ c, st = cs[i], span = body.span } }
+            i = i + 1
+        }
+        let mut outs = list::new(TState){ realloc = arena::alloc, heap = c.heap }
+        let mut forever = false
+        if let e = cond { forever = e.k is boolean{ value } and value }
+        if not forever { try! list::push{ list = &outs, item = s } }
+        let bs = list::items{ list = l.breaks }
+        i = 0
+        while i < bs.len {
+            try! list::push{ list = &outs, item = tw_leave{ c, st = bs[i], span = body.span } }
+            i = i + 1
+        }
+        let none = slice::empty(u32){}
+        let out = if outs.len == 0 { TState{ loans = none, ended = none, dead = true } } else { tw_merge{ c, xs = list::items{ list = outs } } }
+        return TRound{ again = tw_merge{ c, xs = list::items{ list = again } }, out }
+    }
+
+    // Where paths join: the loans of any that goes on, the fields ended on every one.
+    fn tw_merge { c: Checker, xs: []TState } -> TState {
+        let mut loans: []u32 = slice::empty(u32){}
+        let mut ended: []u32 = slice::empty(u32){}
+        let mut live = false
+        let mut i: usize = 0
+        while i < xs.len {
+            if not xs[i].dead {
+                loans = set_union{ c, a = loans, b = xs[i].loans }
+                ended = if live { set_meet{ c, a = ended, b = xs[i].ended } } else { xs[i].ended }
+                live = true
+            }
+            i = i + 1
+        }
+        if not live {
+            i = 0
+            while i < xs.len {
+                loans = set_union{ c, a = loans, b = xs[i].loans }
+                i = i + 1
+            }
+        }
+        return TState{ loans, ended, dead = not live }
+    }
+
+    fn tw_two { c: Checker, a: TState, b: TState } -> TState {
+        let mut xs = list::new(TState){ realloc = arena::alloc, heap = c.heap }
+        try! list::push{ list = &xs, item = a }
+        try! list::push{ list = &xs, item = b }
+        return tw_merge{ c, xs = list::items{ list = xs } }
+    }
+
+    fn tw_list { mut c: Checker, xs: []syntax::Expr, st: TState } -> TState {
+        let mut s = st
+        let mut i: usize = 0
+        while i < xs.len {
+            s = tw_expr{ &c, e = xs[i], st = s }
+            i = i + 1
+        }
+        return s
+    }
+
+    fn tw_expr { mut c: Checker, e: syntax::Expr, st: TState } -> TState {
+        if st.dead { return st }
+        match e.k {
+            path | field | index | deref => { return tw_place{ &c, e, write = false, st } }
+            addr{ e = x } => { return tw_place{ &c, e = x.*, write = false, st } }
+            braced{ callee, items, bind } => { return tw_call{ &c, e, callee = callee.*, items, bind, st } }
+            neg{ e = x } => { return tw_expr{ &c, e = x.*, st } }
+            lnot{ e = x } => { return tw_expr{ &c, e = x.*, st } }
+            bnot{ e = x } => { return tw_expr{ &c, e = x.*, st } }
+            binary{ op, a, b } => {
+                let s = tw_expr{ &c, e = a.*, st }
+                let t = tw_expr{ &c, e = b.*, st = s }
+                // `and`, `or`: b may not run
+                if op == tok::Kind::kw_and or op == tok::Kind::kw_or { return tw_two{ c, a = s, b = t } }
+                return t
+            }
+            array{ elems } => { return tw_list{ &c, xs = elems, st } }
+            repeat{ elem, count } => { return tw_expr{ &c, e = count.*, st = tw_expr{ &c, e = elem.*, st } } }
+            range{ base, lo, hi } => {
+                let mut s = tw_place{ &c, e = base.*, write = false, st }
+                if let x = lo { s = tw_expr{ &c, e = x.*, st = s } }
+                if let x = hi { s = tw_expr{ &c, e = x.*, st = s } }
+                return s
+            }
+            builtin{ args } => { return tw_list{ &c, xs = args, st } }
+            ifx{ x } => { return tw_if{ &c, x, st } }
+            matchx{ x } => { return tw_match{ &c, x, st } }
+            overflow{ e = x, els } => {
+                let s = tw_expr{ &c, e = x.*, st }
+                let h = tw_block{ &c, b = els, st = tw_two{ c, a = st, b = s } }
+                return tw_two{ c, a = s, b = h }
+            }
+            trye{ e = x } => {
+                let s = tw_expr{ &c, e = x.*, st }
+                if not s.dead { try! list::push{ list = &c.trets, item = s } }
+                return s
+            }
+            isx{ e = x } => { return tw_expr{ &c, e = x.*, st } }
+            else => { return st }
+        }
+    }
+
+    // The place e names, if it is one: through a pointer or a slice where any step is.
+    fn tw_path { c: Checker, e: syntax::Expr } -> ?TPath {
+        match e.k {
+            path => {
+                if nodes::get{ m = c.refs, key = expr_key{ e } } is local{ var } {
+                    let v = root_var{ c, v = var }
+                    return TPath{ place = Place{ root = v, steps = slice::empty([]u8){} }, through = get_var{ c, v }.indirect and get_var{ c, v }.kind != VarKind::ctx }
+                }
+            }
+            field{ base, name } => {
+                let p = tw_path{ c, e = base.* } ifnull { return null }
+                if access_of{ c, e } is field { return TPath{ place = Place{ root = p.place.root, steps = add_step{ c, steps = p.place.steps, step = name.text } }, through = p.through } }
+                return TPath{ place = p.place, through = true }
+            }
+            index{ base } => {
+                let p = tw_path{ c, e = base.* } ifnull { return null }
+                if access_of{ c, e } is arr { return TPath{ place = Place{ root = p.place.root, steps = add_step{ c, steps = p.place.steps, step = "[" } }, through = p.through } }
+                return TPath{ place = p.place, through = true }
+            }
+            deref{ base } => {
+                let p = tw_path{ c, e = base.* } ifnull { return null }
+                return TPath{ place = p.place, through = true }
+            }
+            else => {}
+        }
+        return null
+    }
+
+    // A use of e, a place or not: its parts in order, then the place itself.
+    fn tw_place { mut c: Checker, e: syntax::Expr, write: bool, st: TState } -> TState {
+        let mut s = st
+        let mut n = e
+        while true {
+            match n.k {
+                field{ base } => { n = base.* }
+                deref{ base } => { n = base.* }
+                index{ base, i } => {
+                    s = tw_expr{ &c, e = i.*, st = s }
+                    n = base.*
+                }
+                else => { break }
+            }
+        }
+        if not (n.k is path) { s = tw_expr{ &c, e = n, st = s } }
+        if let p = tw_path{ c, e } { tw_use{ &c, p, write, at = expr_at{ e }, st = s } }
+        return s
+    }
+
+    // A use of place p: an error if a live loan holds a place that overlaps it, or, for a write,
+    // reads its root. Through a pointer it is only a read of the pointer.
+    fn tw_use { mut c: Checker, p: TPath, write: bool, at: source::Span, st: TState } {
+        if not c.treport { return }
+        let w = write and not p.through
+        let mut i: usize = 0
+        while i < st.loans.len {
+            let l = list::items{ list = c.loans }[st.loans[i]]
+            let mut k: usize = 0
+            while k < l.holds.len {
+                if overlap{ p = l.holds[k], q = p.place } {
+                    errorf{ &c, at, msg = @fmt("`{}` is lent into `{}` at {}, and held until `{}` is ended", place_str{ c, p = p.place }.bytes, place_str{ c, p = l.handle }.bytes, tw_at{ c, at = l.at }.bytes, place_str{ c, p = l.handle }.bytes) }
+                    return
+                }
+                k = k + 1
+            }
+            if w and has_id{ xs = l.reads, n = p.place.root } {
+                errorf{ &c, at, msg = @fmt("`{}` is read by what was lent into `{}` at {}: it can't be written until `{}` is ended", get_var{ c, v = p.place.root }.name, place_str{ c, p = l.handle }.bytes, tw_at{ c, at = l.at }.bytes, place_str{ c, p = l.handle }.bytes) }
+                return
+            }
+            i = i + 1
+        }
+    }
+
+    fn tw_at { c: Checker, at: source::Span } -> utf8::String {
+        let file = c.files[at.file]
+        let p = source::position{ text = file.text, lines = file.lines, offset = at.start }
+        let mut b = message{ c }
+        try! utf8::push_fmt{ &b, text = @fmt("{}:{}", p.line, p.col) }
+        return utf8::view{ b }
+    }
+
+    fn tw_item { items: []syntax::Item, name: []u8 } -> ?syntax::Item {
+        let mut i: usize = 0
+        while i < items.len {
+            if slice::eq_bytes{ a = items[i].name.text, b = name } { return items[i] }
+            i = i + 1
+        }
+        return null
+    }
+
+    // A call or a bind: the callee, the items in order (an `&p` to a `mut` field is a write of
+    // p), what `..` supplies; then what a start, a wait or a summary does.
+    fn tw_call { mut c: Checker, e: syntax::Expr, callee: syntax::Expr, items: []syntax::Item, bind: bool, st: TState } -> TState {
+        let mut s = st
+        let d = if callee.k is path { call_fn{ c, e = callee } } else { NONE }
+        if d == NONE {
+            if callee.k is path { s = tw_place{ &c, e = callee, write = false, st = s } } else { s = tw_expr{ &c, e = callee, st = s } }
+        }
+        let fields = map::get{ m = c.braces, key = expr_key{ e } } ifnull { slice::empty(types::Field){} }
+        let mut i: usize = 0
+        while i < items.len {
+            let it = items[i]
+            let f = types::find_field{ fields, name = item_name{ c, it } }
+            let mutable = if let x = f { x.mutable } else { false }
+            if mutable and it.value.k is addr {
+                let addr{ e = x } = it.value.k else { @panic("check: not an address") }
+                s = tw_place{ &c, e = x.*, write = true, st = s }
+            } else {
+                s = tw_expr{ &c, e = it.value, st = s }
+            }
+            i = i + 1
+        }
+        if let fw = map::get{ m = c.forwards, key = expr_key{ e } } {
+            i = 0
+            while i < fw.len {
+                let p = TPath{ place = Place{ root = root_var{ c, v = fw[i].var }, steps = slice::empty([]u8){} }, through = false }
+                tw_use{ &c, p, write = fw[i].mutable, at = expr_at{ e }, st = s }
+                i = i + 1
+            }
+        }
+        if bind or d == NONE or s.dead { return s }
+        let x = get_decl{ c, d }
+        // A written loan contract: what the call ends, then what it lends.
+        if lends_or_ends{ c, d } {
+            let es = map::get{ m = c.ends_of, key = d } ifnull { slice::empty(u32){} }
+            for f in es { s = tw_end{ &c, item = tw_item{ items, name = x.fields[f].name }, st = s } }
+            let ls = map::get{ m = c.lends, key = d } ifnull { slice::empty(Lend){} }
+            let mut k: u64 = 0
+            for l in ls {
+                k = k + 1
+                s = tw_lend{ &c, e, key = expr_key{ e } +% k *% 0x9E3779B97F4A7C15, value = tw_item{ items, name = x.fields[l.arg].name }, holder = tw_item{ items, name = x.fields[l.holder].name }, st = s }
+            }
+            return s
+        }
+        if x.tasky or has_handle_field{ c, x } { return tw_summary{ &c, e, d, items, st = s } }
+        return s
+    }
+
+    fn has_handle_field { c: Checker, x: Decl } -> bool {
+        let mut i: usize = 0
+        while i < x.fields.len {
+            if x.fields[i].mutable and handle_type{ c, t = x.fields[i].ty } { return true }
+            i = i + 1
+        }
+        return false
+    }
+
+    // The handle an item passes as `&h`, if it does.
+    fn tw_handle { c: Checker, item: ?syntax::Item } -> ?Place {
+        let it = item ifnull { return null }
+        let addr{ e } = it.value.k else { return null }
+        let p = tw_path{ c, e = e.* } ifnull { return null }
+        if p.through { return null }
+        return p.place
+    }
+
+    fn is_element { p: Place } -> bool {
+        let mut i: usize = 0
+        while i < p.steps.len {
+            if slice::eq_bytes{ a = p.steps[i], b = "[" } { return true }
+            i = i + 1
+        }
+        return false
+    }
+
+    // An `ends` of the holder item gives: its loans end, unless it is an array's element, and a
+    // `mut` holder field is ended.
+    fn tw_end { mut c: Checker, item: ?syntax::Item, st: TState } -> TState {
+        let h = tw_handle{ c, item } ifnull { return st }
+        if is_element{ p = h } { return st }
+        let mut keep = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+        let mut i: usize = 0
+        while i < st.loans.len {
+            if not overlap{ p = list::items{ list = c.loans }[st.loans[i]].handle, q = h } { push{ xs = &keep, n = st.loans[i] } }
+            i = i + 1
+        }
+        let ended = if get_var{ c, v = h.root }.kind == VarKind::ctx { set_add{ c, xs = st.ended, n = h.root } } else { st.ended }
+        return TState{ loans = list::items{ list = keep }, ended, dead = st.dead }
+    }
+
+    // An `into` a holder: a loan of what the value holds as a bind (capabilities aside) and
+    // reads, into the holder item gives.
+    fn tw_lend { mut c: Checker, e: syntax::Expr, key: u64, value: ?syntax::Item, holder: ?syntax::Item, st: TState } -> TState {
+        let run = value ifnull { return st }
+        if passed_on{ c, e = run.value } { return st }
+        let h = tw_handle{ c, item = holder } ifnull { return st }
+        let hs = map::get{ m = c.holds, key = expr_key{ e = run.value } } ifnull { slice::empty(Place){} }
+        let mut holds = list::new(Place){ realloc = arena::alloc, heap = c.heap }
+        let mut i: usize = 0
+        while i < hs.len {
+            let p = hs[i]
+            let root = root_var{ c, v = p.root }
+            let cap = p.steps.len == 0 and types::get{ s = c.ty, id = types::prune{ s = c.ty, t = get_var{ c, v = root }.ty } } is cap
+            if not cap { try! list::push{ list = &holds, item = Place{ root, steps = p.steps } } }
+            i = i + 1
+        }
+        let ds = derives{ &c, e = run.value }
+        let mut reads = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+        i = 0
+        while i < ds.len {
+            let r = root_var{ c, v = ds[i] }
+            if not has_id{ xs = list::items{ list = reads }, n = r } { push{ xs = &reads, n = r } }
+            i = i + 1
+        }
+        let n = tw_loan{ &c, key, l = Loan{ handle = h, holds = list::items{ list = holds }, reads = list::items{ list = reads }, at = expr_at{ e }, element = is_element{ p = h } } }
+        return TState{ loans = set_add{ c, xs = st.loans, n }, ended = st.ended, dead = st.dead }
+    }
+
+    // Whether e is a field the fn being walked lends itself, passed on to another lend: its
+    // caller's loan holds what it holds (a start's own `run`, passed to another start).
+    fn passed_on { c: Checker, e: syntax::Expr } -> bool {
+        let path{ segs } = e.k else { return false }
+        if segs.len != 1 or c.tdecl == NONE { return false }
+        let r = nodes::get{ m = c.refs, key = expr_key{ e } } ifnull { return false }
+        let local{ var } = r else { return false }
+        let v = get_var{ c, v = var }
+        if v.kind != VarKind::ctx { return false }
+        let ls = map::get{ m = c.lends, key = c.tdecl } ifnull { return false }
+        let fields = get_decl{ c, d = c.tdecl }.fields
+        for l in ls { if slice::eq_bytes{ a = fields[l.arg].name, b = v.name } { return true } }
+        return false
+    }
+
+    // The loan made at key, the first time; rule 2 checked for it.
+    fn tw_loan { mut c: Checker, key: u64, l: Loan } -> u32 {
+        if let n = map::get{ m = c.loan_at, key } {
+            if c.treport { tw_scope{ &c, l } }
+            return n
+        }
+        let n = @as(u32, c.loans.len)
+        try! list::push{ list = &c.loans, item = l }
+        try! map::put{ m = &c.loan_at, key, value = n }
+        if c.treport { tw_scope{ &c, l } }
+        return n
+    }
+
+    // Rule 2: the handle can't outlive what its task borrows. A local handle is declared in a
+    // scope within each borrowed local's; a `mut` handle field, the caller's, borrows only from
+    // the caller, through `mut` fields.
+    fn tw_scope { mut c: Checker, l: Loan } {
+        let hv = get_var{ c, v = l.handle.root }
+        let mut i: usize = 0
+        while i < l.holds.len + l.reads.len {
+            let r = if i < l.holds.len { l.holds[i].root } else { l.reads[i - l.holds.len] }
+            let v = get_var{ c, v = r }
+            if hv.kind == VarKind::ctx {
+                if not (v.kind == VarKind::ctx and v.indirect) {
+                    errorf{ &c, at = l.at, msg = @fmt("`{}` is the caller's loan holder, and what is lent into it borrows `{}`, which ends when this fn returns", hv.name, v.name) }
+                    return
+                }
+            } else if v.kind != VarKind::ctx and v.depth > hv.depth {
+                errorf{ &c, at = l.at, msg = @fmt("`{}` is declared outside the scope of `{}`, which what is lent into it borrows: declare `{}` where `{}` is, or inside", hv.name, v.name, hv.name, v.name) }
+                return
+            }
+            i = i + 1
+        }
+    }
+
+    // A call of d, which has `mut` handle fields: what its summary says it does to the handles
+    // passed to them, in terms of this call's arguments.
+    fn tw_summary { mut c: Checker, e: syntax::Expr, d: u32, items: []syntax::Item, st: TState } -> TState {
+        let sum = task_sum{ &c, d }
+        let x = get_decl{ c, d }
+        let mut s = st
+        let mut i: usize = 0
+        while i < sum.fields.len {
+            let sf = sum.fields[i]
+            let h = tw_handle{ c, item = tw_item{ items, name = x.fields[sf.field].name } }
+            if let hp = h {
+                if sf.ends and not is_element{ p = hp } {
+                    s = tw_end{ &c, item = tw_item{ items, name = x.fields[sf.field].name }, st = s }
+                }
+                if sf.holds.len + sf.reads.len > 0 {
+                    let mut holds = list::new(Place){ realloc = arena::alloc, heap = c.heap }
+                    let mut reads = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+                    let mut k: usize = 0
+                    while k < sf.holds.len {
+                        if let p = tw_handle{ c, item = tw_item{ items, name = x.fields[sf.holds[k]].name } } { try! list::push{ list = &holds, item = p } }
+                        k = k + 1
+                    }
+                    k = 0
+                    while k < sf.reads.len {
+                        let f = x.fields[sf.reads[k]]
+                        if let it = tw_item{ items, name = f.name } {
+                            if f.mutable {
+                                if let p = tw_handle{ c, item = it } { if not has_id{ xs = list::items{ list = reads }, n = p.root } { push{ xs = &reads, n = p.root } } }
+                            } else {
+                                let ds = derives{ &c, e = it.value }
+                                let mut j: usize = 0
+                                while j < ds.len {
+                                    let r = root_var{ c, v = ds[j] }
+                                    if not has_id{ xs = list::items{ list = reads }, n = r } { push{ xs = &reads, n = r } }
+                                    j = j + 1
+                                }
+                            }
+                        }
+                        k = k + 1
+                    }
+                    let n = tw_loan{ &c, key = expr_key{ e } +% @as(u64, sf.field + 1) *% 0x9E3779B97F4A7C15, l = Loan{ handle = hp, holds = list::items{ list = holds }, reads = list::items{ list = reads }, at = expr_at{ e }, element = is_element{ p = hp } } }
+                    s = TState{ loans = set_add{ c, xs = s.loans, n }, ended = s.ended, dead = s.dead }
+                }
+            }
+            i = i + 1
+        }
+        return s
+    }
+
+    // ---- accesses inside the arms of `match &p` (§8, Match, rule 7): none may overlap p except
+    // through the arm's bindings.
+
+    struct Scan { forb: Place, via: utf8::String, at: source::Span }       // at: the scrutinee
+
+    fn scan_stmts { mut c: Checker, sc: Scan, xs: []syntax::Stmt } {
+        let mut i: usize = 0
+        while i < xs.len {
+            scan_stmt{ &c, sc, s = xs[i] }
+            i = i + 1
+        }
+    }
+
+    fn scan_stmt { mut c: Checker, sc: Scan, s: syntax::Stmt } {
+        match s.k {
+            local{ init } => { if init != null { scan{ &c, sc, e = init } } }
+            let_else{ init, els } => {
+                scan{ &c, sc, e = init }
+                scan_stmts{ &c, sc, xs = els.stmts }
+            }
+            assign{ place, value } => {
+                scan{ &c, sc, e = place }
+                scan{ &c, sc, e = value }
+            }
+            eval{ e } => { scan{ &c, sc, e } }
+            discard{ e } => { scan{ &c, sc, e } }
+            cond{ x } => { scan_if{ &c, sc, x } }
+            loop{ c = cond, body } => {
+                scan{ &c, sc, e = cond }
+                scan_stmts{ &c, sc, xs = body.stmts }
+            }
+            each{ iter, hi, body } => {
+                scan{ &c, sc, e = iter }
+                if let e = hi { scan{ &c, sc, e } }
+                scan_stmts{ &c, sc, xs = body.stmts }
+            }
+            choose{ x } => { scan_match{ &c, sc, x } }
+            ret{ value } => { if value != null { scan{ &c, sc, e = value } } }
+            deferred{ body } => { scan_stmts{ &c, sc, xs = body.stmts } }
+            scope{ body } => { scan_stmts{ &c, sc, xs = body.stmts } }
+            else => {}
+        }
+    }
+
+    fn scan_if { mut c: Checker, sc: Scan, x: syntax::If } {
+        scan{ &c, sc, e = x.c.* }
+        scan_stmts{ &c, sc, xs = x.then.stmts }
+        let els = x.els
+        if els != null { scan_stmts{ &c, sc, xs = els.stmts } }
+    }
+
+    fn scan_match { mut c: Checker, sc: Scan, x: syntax::Match } {
+        scan{ &c, sc, e = x.scrut.* }
+        let mut i: usize = 0
+        while i < x.arms.len {
+            scan_stmts{ &c, sc, xs = x.arms[i].body.stmts }
+            i = i + 1
+        }
+    }
+
+    fn scan_list { mut c: Checker, sc: Scan, xs: []syntax::Expr } {
+        let mut i: usize = 0
+        while i < xs.len {
+            scan{ &c, sc, e = xs[i] }
+            i = i + 1
+        }
+    }
+
+    fn scan { mut c: Checker, sc: Scan, e: syntax::Expr } {
+        match e.k {
+            path | field | index | deref => {
+                let ap = access_path{ c, e }
+                if ap != null and overlap{ p = ap, q = sc.forb } { forbidden{ &c, sc, at = expr_at{ e } } }
+                let mut n = e
+                while true {
+                    match n.k {
+                        field{ base } => { n = base.* }
+                        deref{ base } => { n = base.* }
+                        index{ base, i } => {
+                            scan{ &c, sc, e = i.* }
+                            n = base.*
+                        }
+                        else => { break }
+                    }
+                }
+                if not (n.k is path) { scan{ &c, sc, e = n } }
+            }
+            braced{ callee, items } => {
+                let mut scan_callee = true
+                if callee.k is path { scan_callee = nodes::get{ m = c.refs, key = expr_key{ e = callee.* } } is local }
+                if scan_callee { scan{ &c, sc, e = callee.* } }
+                let mut i: usize = 0
+                while i < items.len {
+                    scan{ &c, sc, e = items[i].value }
+                    i = i + 1
+                }
+                // What `..` supplies is a use of each local it names.
+                let fw = map::get{ m = c.forwards, key = expr_key{ e } }
+                if fw != null {
+                    i = 0
+                    while i < fw.len {
+                        let p = Place{ root = root_var{ c, v = fw[i].var }, steps = slice::empty([]u8){} }
+                        if overlap{ p, q = sc.forb } { forbidden{ &c, sc, at = expr_at{ e } } }
+                        i = i + 1
+                    }
+                }
+            }
+            neg{ e = x } => { scan{ &c, sc, e = x.* } }
+            lnot{ e = x } => { scan{ &c, sc, e = x.* } }
+            bnot{ e = x } => { scan{ &c, sc, e = x.* } }
+            addr{ e = x } => { scan{ &c, sc, e = x.* } }
+            binary{ a, b } => {
+                scan{ &c, sc, e = a.* }
+                scan{ &c, sc, e = b.* }
+            }
+            array{ elems } => { scan_list{ &c, sc, xs = elems } }
+            repeat{ elem } => { scan{ &c, sc, e = elem.* } }
+            builtin{ name, args } => {
+                if not slice::eq_bytes{ a = name.text, b = "offset_of" } { scan_list{ &c, sc, xs = args } }
+            }
+            range{ base, lo, hi } => {
+                scan{ &c, sc, e = base.* }
+                if lo != null { scan{ &c, sc, e = lo.* } }
+                if hi != null { scan{ &c, sc, e = hi.* } }
+            }
+            ifx{ x } => { scan_if{ &c, sc, x } }
+            matchx{ x } => { scan_match{ &c, sc, x } }
+            overflow{ e = x, els } => {
+                scan{ &c, sc, e = x.* }
+                scan_stmts{ &c, sc, xs = els.stmts }
+            }
+            trye{ e = x } => { scan{ &c, sc, e = x.* } }
+            isx{ e = x } => { scan{ &c, sc, e = x.* } }
+            else => {}
+        }
+    }
+
+    fn forbidden { mut c: Checker, sc: Scan, at: source::Span } {
+        note{ &c, at = sc.at, msg = utf8::from_literal{ "the match's scrutinee is here" } }
+        flow_errorf{ &c, at, msg = @fmt("{} overlaps the match scrutinee; access it only through {}", place_str{ c, p = sc.forb }.bytes, sc.via.bytes) }
+    }
+
+    // The place an access reads, as far as it is known: through a pointer or slice, the place
+    // of the pointer (ctxi's access_path).
+    fn access_path { c: Checker, e: syntax::Expr } -> ?Place {
+        match e.k {
+            path => {
+                if nodes::get{ m = c.refs, key = expr_key{ e } } is local{ var } { return Place{ root = root_var{ c, v = var }, steps = slice::empty([]u8){} } }
+            }
+            field{ base, name } => {
+                let ap = access_path{ c, e = base.* }
+                if ap != null and access_of{ c, e } is field {
+                    return Place{ root = ap.root, steps = add_step{ c, steps = ap.steps, step = name.text } }
+                }
+                return ap
+            }
+            index{ base } => {
+                let ap = access_path{ c, e = base.* }
+                if ap != null and access_of{ c, e } is arr {
+                    return Place{ root = ap.root, steps = add_step{ c, steps = ap.steps, step = "[" } }
+                }
+                return ap
+            }
+            deref{ base } => { return access_path{ c, e = base.* } }
+            else => {}
+        }
+        return null
+    }
+}

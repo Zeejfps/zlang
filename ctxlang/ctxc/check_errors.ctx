@@ -1,0 +1,865 @@
+// The checker (check.ctx): errors (§8), the fields of declared types, layout, diagnostics,
+// and unchecked operations (§13).
+
+use std::{alloc, arena, fmt, list, map, slice, utf8}
+
+namespace check {
+    // ---- errors (§8, Errors)
+
+    fn is_res { c: Checker, t: Id } -> bool {
+        return types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } is res
+    }
+
+    fn is_errs { c: Checker, t: Id } -> bool {
+        match types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } {
+            errs | eset => { return true }
+            param{ decl, index } => { return set_param{ c, d = decl, index = index } }
+            else => { return false }
+        }
+    }
+
+    // Whether t is a bare `!`: a function returning it returns no value, or fails.
+    fn void_result { c: Checker, t: Id } -> bool {
+        return types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } is res{ ok } and types::prune{ s = c.ty, t = ok } == types::VOID
+    }
+
+    // The errors an error of type t may be, once the sets are inferred: a function's set, one
+    // error, or every error of the program.
+    fn set_of { c: Checker, t: Id } -> []u32 {
+        match types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } {
+            errs{ owner, one } => {
+                if one != NONE { return one_id{ c, n = one } }
+                if owner == NONE { return list::items{ list = c.faults } }
+                return map::get{ m = c.sets, key = owner } ifnull { no_vars{} }
+            }
+            eset{ errs } => { return errs }
+            else => { return no_vars{} }
+        }
+    }
+
+    // An error type as its set: the type lowering gives it, shared by every type with its errors.
+    fn eset_of { mut c: Checker, t: Id } -> Id {
+        return types::eset{ s = &c.ty, errs = set_of{ c, t }, open = false }
+    }
+
+    // The error a pattern names, `name` or `a::b::name`, or NONE after saying why it names none.
+    fn fault_named { mut c: Checker, p: syntax::Pattern } -> u32 {
+        let n = p.variant
+        if n.text.len == 0 { return NONE }
+        let mut found: ?Entry = null
+        if p.quals.len == 0 {
+            found = lookup_value{ c, ns = c.sc.ns, name = n.text, from = c.sc.from, file = n.span.file }
+        } else {
+            let q0 = p.quals[0]
+            if q0.text.len == 0 { return NONE }
+            let first = lookup_path{ c, ns = c.sc.ns, name = q0.text, from = c.sc.from, file = q0.span.file } ifnull {
+                unknown{ &c, n = q0, qualified = true }
+                return NONE
+            }
+            refer{ &c, n = q0, e = first }
+            let mut e = first
+            let mut i: usize = 0
+            while i < p.quals.len {
+                let prev = p.quals[i]
+                let space{ ns } = e else {
+                    errorf{ &c, at = prev.span, msg = @fmt("`{}` is not a namespace", prev.text) }
+                    return NONE
+                }
+                if i + 1 == p.quals.len {
+                    found = member{ c, ns, values = true, name = n.text, from = c.sc.from }
+                } else {
+                    let q = p.quals[i + 1]
+                    e = member{ c, ns, values = false, name = q.text, from = c.sc.from } ifnull {
+                        errorf{ &c, at = q.span, msg = @fmt("no namespace `{}` in `{}`", q.text, prev.text) }
+                        return NONE
+                    }
+                    refer{ &c, n = q, e }
+                }
+                i = i + 1
+            }
+        }
+        let f = found
+        if f is decl{ i } and get_decl{ c, d = i }.kind == Kind::fault {
+            refer{ &c, n, e = f }
+            return i
+        }
+        let mut b = message{ c }
+        try! utf8::push{ &b, s = if f == null { utf8::from_literal{ "no error `" } } else { utf8::from_literal{ "`" } } }
+        let mut i: usize = 0
+        while i < p.quals.len {
+            try! utf8::push_fmt{ &b, text = @fmt("{}::", p.quals[i].text) }
+            i = i + 1
+        }
+        try! utf8::push{ &b, s = str{ s = n.text } }
+        try! utf8::push{ &b, s = if f == null { utf8::from_literal{ "`" } } else { utf8::from_literal{ "` is not an error" } } }
+        error{ &c, at = p.span, msg = utf8::view{ b } }
+        return NONE
+    }
+
+    // A match on a `!T` or an error (§8, Errors). On a `!T`, `ok` and `err` are its variants,
+    // and errors may be listed next to `ok`: then an `else`, or an `err` arm, which binds the
+    // error, takes the rest. On an error, the arms list errors. Whether each listed error can
+    // happen, and whether every one that can is listed, waits for the sets (finish_matches). As
+    // `iferr` on a bare `!`, it has no value, and its `ok` arm is skipped.
+    fn check_fail_match { mut c: Checker, x: syntax::Match, at: source::Span, exp: Id, value: bool, may_leave: bool, t: Id, drop: bool } -> Id {
+        let scrut = x.scrut.*
+        let mut vs: []Variant = slice::empty(Variant){}
+        let mut errs = t
+        let mut bare = false
+        if types::get{ s = c.ty, id = t } is res{ ok, errs = e } {
+            vs = variants_of{ &c, t }
+            errs = e
+            bare = x.is_iferr and types::prune{ s = c.ty, t = ok } == types::VOID
+        }
+        let is_r = vs.len > 0
+        let scrut_derived = new_derived{ &c, xs = derives{ &c, e = scrut } }
+        late{ &c, x = Late::derive{ d = scrut_derived, e = scrut } }
+        // An `ok` arm's binders hold what its success does, the others' what its error does.
+        let ok_derived = if is_r { new_part{ &c, e = scrut, error = false } } else { scrut_derived }
+        let err_derived = if is_r { new_part{ &c, e = scrut, error = true } } else { scrut_derived }
+        let s0 = save{ c }
+        let mut seen = list::new(u32){ realloc = arena::alloc, heap = c.heap }       // 0 for `ok`, 1 for `err`
+        let mut listed = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+        let mut spans = list::new(source::Span){ realloc = arena::alloc, heap = c.heap }
+        let mut rest: ?source::Span = null
+        let mut rest_word = "else"
+        let mut has_else = false
+        let mut results = list::new(State){ realloc = arena::alloc, heap = c.heap }
+        let mut bs = list::new(Branch){ realloc = arena::alloc, heap = c.heap }
+        let arms = x.arms
+        let mut i: usize = 0
+        while i < arms.len {
+            let arm = arms[i]
+            let skip = bare and i == 0
+            let mut first: []u32 = slice::empty(u32){}
+            let mut first_name = ""
+            if arm.pats.len == 0 {
+                if i != arms.len - 1 {
+                    error{ &c, at = arm.span, msg = utf8::from_literal{ "`else` must be the last arm" } }
+                } else if seen.len == 2 {
+                    error{ &c, at = arm.span, msg = utf8::from_literal{ "`else` is unreachable: every variant is already listed" } }
+                }
+                has_else = true
+                rest = arm.span
+                rest_word = "else"
+            }
+            let mut kinds: u32 = 0          // 1: `ok` or `err`, 2: errors
+            let mut k: usize = 0
+            while k < arm.pats.len {
+                let p = arm.pats[k]
+                let word = p.variant.text
+                let mut fields: ?[]types::Field = null
+                let mut known = true
+                if is_r and p.quals.len == 0 and (slice::eq_bytes{ a = word, b = "ok" } or slice::eq_bytes{ a = word, b = "err" }) {
+                    kinds = kinds | 1
+                    let vi: u32 = if slice::eq_bytes{ a = word, b = "ok" } { 0 } else { 1 }
+                    if has_id{ xs = list::items{ list = seen }, n = vi } {
+                        errorf{ &c, at = p.span, msg = @fmt("variant `{}` appears in more than one arm", word) }
+                    } else {
+                        push{ xs = &seen, n = vi }
+                    }
+                    if vi == 1 {
+                        rest = p.span
+                        rest_word = "err"
+                    }
+                    fields = vs[vi].fields
+                } else {
+                    kinds = kinds | 2
+                    let d = fault_named{ &c, p }
+                    if d == NONE {
+                        known = false
+                    } else {
+                        let q = str{ s = get_decl{ c, d }.qual }
+                        if has_id{ xs = list::items{ list = seen }, n = 1 } {
+                            errorf{ &c, at = p.span, msg = @fmt("error `{}` comes after `err`, which takes every error", q.bytes) }
+                        } else if has_id{ xs = list::items{ list = listed }, n = d } {
+                            errorf{ &c, at = p.span, msg = @fmt("error `{}` appears in more than one arm", q.bytes) }
+                        } else {
+                            push{ xs = &listed, n = d }
+                            try! list::push{ list = &spans, item = p.span }
+                        }
+                        fields = fault_fields{ c, d }
+                        try! map::put{ m = &c.pat_errs, key = name_key{ n = p.variant }, value = d }
+                    }
+                }
+                let part = if is_r and p.quals.len == 0 and slice::eq_bytes{ a = word, b = "ok" } { ok_derived } else { err_derived }
+                let bv = if skip { no_vars{} } else { pattern_vars{ &c, variant = word, known, fields, binders = p.binders, through = false, ptr_mut = false, derived = part, at = p.span } }
+                if k == 0 {
+                    first = bv
+                    first_name = word
+                } else {
+                    same_binds{ &c, first_name, first, variant = word, mine = bv, binders = p.binders, at = p.span, within = "arm" }
+                }
+                k = k + 1
+            }
+            if kinds == 3 { error{ &c, at = arm.span, msg = utf8::from_literal{ "an arm can't list `ok` or `err` with errors" } } }
+            restore{ &c, s = s0 }
+            if skip {
+                add_branch{ xs = &bs, b = Branch{ t = types::NO_TYPE, value = Value::none } }
+            } else {
+                add_branch{ xs = &bs, b = branch{ &c, b = arm.body, vars = first, facts = slice::empty(Fact){}, exp, value = value and not bare, drop } }
+            }
+            add_state{ xs = &results, s = save{ c } }
+            i = i + 1
+        }
+        let ok_seen = has_id{ xs = list::items{ list = seen }, n = 0 }
+        let err_seen = has_id{ xs = list::items{ list = seen }, n = 1 }
+        if is_r and listed.len > 0 and not ok_seen {
+            error{ &c, at, msg = utf8::from_literal{ "a match that lists errors must list `ok` too" } }
+        } else if is_r and not has_else and (not ok_seen or (not err_seen and listed.len == 0)) {
+            let missing: utf8::String = if not ok_seen and not err_seen and listed.len == 0 { utf8::from_literal{ "ok, err" } } else if not ok_seen { utf8::from_literal{ "ok" } } else { utf8::from_literal{ "err" } }
+            errorf{ &c, at, msg = @fmt("match isn't exhaustive: missing {}", missing.bytes) }
+        }
+        if listed.len > 0 or not is_r {
+            let p = Pending{
+                at, errs, listed = list::items{ list = listed }, spans = list::items{ list = spans },
+                rest = if has_else or err_seen { rest } else { null }, rest_word, test = false,
+            }
+            try! list::push{ list = &c.pending, item = p }
+        }
+        restore{ &c, s = merge{ c, xs = list::items{ list = results } } }
+        if bare or (value and drop and gives_none{ bs = list::items{ list = bs } }) { return types::VOID }
+        if value { return join{ &c, at, bs = list::items{ list = bs }, exp, may_leave } }
+        return types::NO_TYPE
+    }
+
+    // Each function's error set: the errors that flow into it, and the sets of the functions
+    // whose errors flow into it, until no set grows. Sets only grow and are finite, so this ends, through recursion too. A set is in declaration
+    // order: each error's number.
+    fn infer_sets { mut c: Checker } {
+        let mut owners = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+        let ds = list::items{ list = c.fns }
+        let mut i: usize = 0
+        while i < ds.len {
+            push{ xs = &owners, n = ds[i] }
+            i = i + 1
+        }
+        let fs = list::items{ list = owners }
+        let mut any = map::new(u32, bool){ realloc = arena::alloc, heap = c.heap, hash = map::hash_u32, eq = map::eq_u32 }
+        i = 0
+        while i < fs.len {
+            let d = fs[i]
+            let f = map::get{ m = c.flows, key = d }
+            if f != null {
+                try! map::put{ m = &c.sets, key = d, value = f.atoms }
+                if f.any { put_bool{ m = &any, k = d } }
+            }
+            i = i + 1
+        }
+        let mut changed = true
+        while changed {
+            changed = false
+            i = 0
+            while i < fs.len {
+                let d = fs[i]
+                let f = map::get{ m = c.flows, key = d }
+                if f != null and f.any and not map::has{ m = any, key = d } {
+                    put_bool{ m = &any, k = d }
+                    changed = true
+                }
+                if f != null and not map::has{ m = c.open_sets, key = d } {
+                    let mut open = f.open
+                    let mut k: usize = 0
+                    while k < f.subs.len and not open {
+                        open = map::has{ m = c.open_sets, key = f.subs[k] }
+                        k = k + 1
+                    }
+                    if open {
+                        put_bool{ m = &c.open_sets, k = d }
+                        changed = true
+                    }
+                }
+                if f != null and not map::has{ m = any, key = d } {
+                    let mut cur = map::get{ m = c.sets, key = d } ifnull { no_vars{} }
+                    let grown = set_union{ c, a = cur, b = f.atoms }
+                    if grown.len != cur.len {
+                        cur = grown
+                        changed = true
+                    }
+                    let mut k: usize = 0
+                    while k < f.subs.len {
+                        let sub = f.subs[k]
+                        if map::has{ m = any, key = sub } {
+                            put_bool{ m = &any, k = d }
+                            changed = true
+                            break
+                        }
+                        let theirs = map::get{ m = c.sets, key = sub } ifnull { no_vars{} }
+                        let n = set_union{ c, a = cur, b = theirs }
+                        if n.len != cur.len {
+                            cur = n
+                            changed = true
+                        }
+                        k = k + 1
+                    }
+                    try! map::put{ m = &c.sets, key = d, value = cur }
+                }
+                i = i + 1
+            }
+        }
+        i = 0
+        while i < fs.len {
+            let d = fs[i]
+            // A set that may be any error is every error the program declares, and open: it
+            // may be one declared later too (rule 15).
+            if map::has{ m = any, key = d } { put_bool{ m = &c.open_sets, k = d } }
+            let set = if map::has{ m = any, key = d } { list::items{ list = c.faults } } else { map::get{ m = c.sets, key = d } ifnull { no_vars{} } }
+            try! map::put{ m = &c.sets, key = d, value = sorted_ids{ c, xs = set } }
+            i = i + 1
+        }
+    }
+
+    fn sorted_ids { c: Checker, xs: []u32 } -> []u32 {
+        let mut out = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+        let mut i: usize = 0
+        while i < xs.len {
+            push{ xs = &out, n = xs[i] }
+            let ys = list::items{ list = out }
+            let mut k = ys.len - 1
+            while k > 0 and ys[k] < ys[k - 1] {
+                let tmp = ys[k]
+                ys[k] = ys[k - 1]
+                ys[k - 1] = tmp
+                k = k - 1
+            }
+            i = i + 1
+        }
+        return list::items{ list = out }
+    }
+
+    // The matches on errors, against the inferred sets: each error listed must be one that can
+    // happen, and without an `else` or `err` arm every one that can must be listed. An `is` needs
+    // only the first.
+    fn finish_matches { mut c: Checker } {
+        let ps = list::items{ list = c.pending }
+        let mut i: usize = 0
+        while i < ps.len {
+            let p = ps[i]
+            let set = set_of{ c, t = p.errs }
+            let mut j: usize = 0
+            while j < p.listed.len {
+                if not has_id{ xs = set, n = p.listed[j] } {
+                    let mut b = message{ c }
+                    try! utf8::push_fmt{ &b, text = @fmt("error `{}` can't happen here: ", get_decl{ c, d = p.listed[j] }.qual) }
+                    if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = p.errs } } is param {
+                        try! write_type{ c, t = p.errs, &b }
+                        try! utf8::push{ &b, s = utf8::from_literal{ " is a generic set, whose errors are its argument's" } }
+                    } else if set.len == 0 {
+                        try! utf8::push{ &b, s = utf8::from_literal{ "this can't fail" } }
+                    } else {
+                        try! utf8::push{ &b, s = utf8::from_literal{ "this fails only with " } }
+                        try! fault_names{ c, ds = set, &b }
+                    }
+                    error{ &c, at = p.spans[j], msg = utf8::view{ b } }
+                }
+                j = j + 1
+            }
+            if p.test {
+                i = i + 1
+                continue
+            }
+            let mut missing = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+            j = 0
+            while j < set.len {
+                if not has_id{ xs = p.listed, n = set[j] } { push{ xs = &missing, n = set[j] } }
+                j = j + 1
+            }
+            let rest = p.rest
+            let open = open_set{ c, t = p.errs }
+            if rest == null and open {
+                let mut b = message{ c }
+                try! utf8::push{ &b, s = utf8::from_literal{ "a match on an open error set needs `else` or `err`: " } }
+                try! write_type{ c, t = p.errs, &b }
+                try! utf8::push{ &b, s = utf8::from_literal{ " may gain errors" } }
+                error{ &c, at = p.at, msg = utf8::view{ b } }
+            } else if rest == null {
+                if missing.len > 0 {
+                    let mut b = message{ c }
+                    try! utf8::push{ &b, s = utf8::from_literal{ "match isn't exhaustive: missing " } }
+                    try! fault_names{ c, ds = list::items{ list = missing }, &b }
+                    error{ &c, at = p.at, msg = utf8::view{ b } }
+                }
+            } else if missing.len == 0 and not open {
+                errorf{ &c, at = rest, msg = @fmt("`{}` is unreachable: every error is already listed", p.rest_word) }
+            }
+            i = i + 1
+        }
+    }
+
+    // "a::x, b::y"
+    fn fault_names { c: Checker, ds: []u32, mut b: utf8::Builder(Heap) } -> ! {
+        let mut i: usize = 0
+        while i < ds.len {
+            if i > 0 { try utf8::push{ &b, s = utf8::from_literal{ ", " } } }
+            try utf8::push{ &b, s = str{ s = get_decl{ c, d = ds[i] }.qual } }
+            i = i + 1
+        }
+    }
+
+    // ---- the fields of declared types
+
+    // The type a non-generic struct or union declaration declares.
+    fn types_of_decl { mut c: Checker, d: u32 } -> Id {
+        let none = slice::empty(Id){}
+        if get_decl{ c, d }.kind == Kind::record { return types::record{ s = &c.ty, decl = d, args = none } }
+        return types::sum{ s = &c.ty, decl = d, args = none }
+    }
+
+    // A struct type's fields, with its generic arguments in place.
+    fn struct_fields { mut c: Checker, t: Id } -> []types::Field {
+        match types::get{ s = c.ty, id = t } {
+            record{ decl, args } => { return subst_fields{ &c, fields = get_decl{ c, d = decl }.fields, decl, args } }
+            cap{ decl } => { return get_decl{ c, d = decl }.fields }
+            intlit | floatlit => { return lit_fields{ &c, t } }
+            else => { return slice::empty(types::Field){} }
+        }
+    }
+
+    // The fields of an `intlit` or a `floatlit`, t (§12): the value's magnitude in decimal
+    // digits, a floatlit's power of ten, and its sign.
+    fn lit_fields { mut c: Checker, t: Id } -> []types::Field {
+        let mut out = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
+        add_field{ xs = &out, f = types::Field{ name = "digits", mutable = false, ty = types::slice{ s = &c.ty, elem = types::U8, mutable = false } } }
+        if t == types::FLOATLIT { add_field{ xs = &out, f = types::Field{ name = "exponent", mutable = false, ty = types::I32 } } }
+        add_field{ xs = &out, f = types::Field{ name = "negative", mutable = false, ty = types::BOOL } }
+        return list::items{ list = out }
+    }
+
+    // A union's or optional's variants, with generic arguments in place, or an enum's.
+    fn variants_of { mut c: Checker, t: Id } -> []Variant {
+        let mut out = list::new(Variant){ realloc = arena::alloc, heap = c.heap }
+        match types::get{ s = c.ty, id = t } {
+            enumeration{ decl } => {
+                let names = enum_names{ c, d = decl }
+                let mut i: usize = 0
+                while i < names.len {
+                    add_variant{ xs = &out, v = Variant{ name = names[i], fields = null } }
+                    i = i + 1
+                }
+            }
+            opt{ elem } => {
+                add_variant{ xs = &out, v = Variant{ name = "null", fields = null } }
+                let mut fs = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
+                add_field{ xs = &fs, f = types::Field{ name = "value", mutable = false, ty = elem } }
+                add_variant{ xs = &out, v = Variant{ name = "some", fields = list::items{ list = fs } } }
+            }
+            sum{ decl, args } => {
+                let vs = get_decl{ c, d = decl }.variants
+                let mut i: usize = 0
+                while i < vs.len {
+                    let v = vs[i]
+                    let fs = v.fields
+                    if fs == null {
+                        add_variant{ xs = &out, v }
+                    } else {
+                        add_variant{ xs = &out, v = Variant{ name = v.name, fields = subst_fields{ &c, fields = fs, decl, args } } }
+                    }
+                    i = i + 1
+                }
+            }
+            // `!T`: `ok{ value }` (`ok` alone for a bare `!`) and `err{ error }`.
+            res{ ok, errs } => {
+                if types::prune{ s = c.ty, t = ok } == types::VOID {
+                    add_variant{ xs = &out, v = Variant{ name = "ok", fields = null } }
+                } else {
+                    let mut fs = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
+                    add_field{ xs = &fs, f = types::Field{ name = "value", mutable = false, ty = ok } }
+                    add_variant{ xs = &out, v = Variant{ name = "ok", fields = list::items{ list = fs } } }
+                }
+                let mut es = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
+                add_field{ xs = &es, f = types::Field{ name = "error", mutable = false, ty = errs } }
+                add_variant{ xs = &out, v = Variant{ name = "err", fields = list::items{ list = es } } }
+            }
+            // An error: one variant per error of its set, which must be inferred by now.
+            errs => { return variants_of{ &c, t = eset_of{ &c, t } } }
+            eset{ errs } => {
+                let mut i: usize = 0
+                while i < errs.len {
+                    let d = get_decl{ c, d = errs[i] }
+                    add_variant{ xs = &out, v = Variant{ name = d.qual, fields = fault_fields{ c, d = errs[i] } } }
+                    i = i + 1
+                }
+            }
+            else => {}
+        }
+        return list::items{ list = out }
+    }
+
+    fn subst_fields { mut c: Checker, fields: []types::Field, decl: u32, args: []Id } -> []types::Field {
+        if args.len == 0 { return fields }
+        let mut out = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
+        let mut i: usize = 0
+        while i < fields.len {
+            let f = fields[i]
+            add_field{ xs = &out, f = types::Field{ name = f.name, mutable = f.mutable, ty = types::subst{ s = &c.ty, t = f.ty, decl, args } } }
+            i = i + 1
+        }
+        return list::items{ list = out }
+    }
+
+    // ---- layout (ctxi's Runtime.layout)
+
+    // The size and alignment of t, or null if it has none: it is generic, erroneous, or of
+    // infinite size.
+    fn layout { mut c: Checker, t: Id } -> ?Layout {
+        let known = map::get{ m = c.layouts, key = t }
+        if known != null { return known }
+        if map::has{ m = c.busy, key = t } { return null }
+        try! map::put{ m = &c.busy, key = t, value = true }
+        let lay = compute{ &c, t }
+        _ = map::remove{ m = &c.busy, key = t }
+        if lay != null {
+            try! map::put{ m = &c.layouts, key = t, value = lay }
+        }
+        return lay
+    }
+
+    fn compute { mut c: Checker, t: Id } -> ?Layout {
+        match types::get{ s = c.ty, id = t } {
+            prim{ p } => {
+                let n = @as(u64, types::bits{ p } / 8)
+                return Layout{ size = n, align = n }
+            }
+            ptr | func => { return Layout{ size = 8, align = 8 } }
+            slice | strlit => { return Layout{ size = 16, align = 8 } }
+            cap{ decl } => {
+                if get_decl{ c, d = decl }.fields.len == 0 { return Layout{ size = 0, align = 1 } }
+                let offs = struct_offsets{ &c, t }
+                if offs == null { return null }
+                return offs.layout
+            }
+            void => { return Layout{ size = 0, align = 1 } }
+            enumeration{ decl } => { return layout{ &c, t = get_decl{ c, d = decl }.ty } }
+            distinct{ base } => { return layout{ &c, t = base } }
+            array{ n, elem } => {
+                let el = layout{ &c, t = elem }
+                if el == null { return null }
+                if el.size != 0 and n > 18446744073709551615 / el.size { return null }
+                return Layout{ size = n * el.size, align = el.align }
+            }
+            record | intlit | floatlit => {
+                let offs = struct_offsets{ &c, t }
+                if offs == null { return null }
+                return offs.layout
+            }
+            opt | sum | res | eset => {
+                if nullable_ptr{ c, t } { return Layout{ size = 8, align = 8 } }
+                let u = union_offsets{ &c, t }
+                if u == null { return null }
+                return u.layout
+            }
+            errs => { return layout{ &c, t = eset_of{ &c, t } } }
+            else => { return null }
+        }
+    }
+
+    // Whether t is a `?*T` or `?*mut T`, which is a pointer whose null is the address 0: a `*T`
+    // is never null (§12), so the tag isn't needed, and the layout is C's. So are a `?extern fn`
+    // and a `?cstr`, which are pointers too.
+    fn nullable_ptr { c: Checker, t: Id } -> bool {
+        match types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } {
+            opt{ elem } => {
+                match types::get{ s = c.ty, id = types::undistinct{ s = c.ty, t = elem } } {
+                    ptr => { return true }
+                    func{ external } => { return external }
+                    else => { return false }
+                }
+            }
+            else => { return false }
+        }
+    }
+
+    // A struct's layout and the offset of each field.
+    struct Offsets { layout: Layout, offs: []u64 }
+
+    fn struct_offsets { mut c: Checker, t: Id } -> ?Offsets {
+        let fields = struct_fields{ &c, t }
+        let untagged = untagged_type{ c, t }
+        let mut offs = list::new(u64){ realloc = arena::alloc, heap = c.heap }
+        let mut off: u64 = 0
+        let mut al: u64 = 1
+        let mut i: usize = 0
+        while i < fields.len {
+            let fl = layout{ &c, t = fields[i].ty }
+            if fl == null { return null }
+            if untagged {
+                // every field at 0, as in a C union
+                push_u64{ xs = &offs, n = 0 }
+                if fl.size > off { off = fl.size }
+            } else {
+                off = align_up{ n = off, a = fl.align }
+                push_u64{ xs = &offs, n = off }
+                off = off + fl.size
+            }
+            if fl.align > al { al = fl.align }
+            i = i + 1
+        }
+        return Offsets{ layout = Layout{ size = align_up{ n = off, a = al }, align = al }, offs = list::items{ list = offs } }
+    }
+
+    // A union's layout: the tag is a u32 at 0, and the payload at pay_off. offs holds each
+    // variant's field offsets, from the start of the union.
+    struct UnionOffsets { layout: Layout, pay_off: u64, offs: [][]mut u64 }
+
+    fn union_offsets { mut c: Checker, t: Id } -> ?UnionOffsets {
+        let vs = variants_of{ &c, t }
+        let mut rel = list::new([]mut u64){ realloc = arena::alloc, heap = c.heap }
+        let mut pal: u64 = 1
+        let mut psize: u64 = 0
+        let mut i: usize = 0
+        while i < vs.len {
+            let fs = vs[i].fields
+            let mut offs = list::new(u64){ realloc = arena::alloc, heap = c.heap }
+            if fs != null {
+                let mut off: u64 = 0
+                let mut j: usize = 0
+                while j < fs.len {
+                    let fl = layout{ &c, t = fs[j].ty }
+                    if fl == null { return null }
+                    off = align_up{ n = off, a = fl.align }
+                    push_u64{ xs = &offs, n = off }
+                    off = off + fl.size
+                    if fl.align > pal { pal = fl.align }
+                    j = j + 1
+                }
+                if off > psize { psize = off }
+            }
+            try! list::push{ list = &rel, item = list::items{ list = offs } }
+            i = i + 1
+        }
+        let al: u64 = if pal > 4 { pal } else { 4 }
+        let pay = align_up{ n = 4, a = pal }
+        let all = list::items{ list = rel }
+        i = 0
+        while i < all.len {
+            let xs = all[i]
+            let mut j: usize = 0
+            while j < xs.len {
+                xs[j] = xs[j] + pay
+                j = j + 1
+            }
+            i = i + 1
+        }
+        return UnionOffsets{ layout = Layout{ size = align_up{ n = pay + psize, a = al }, align = al }, pay_off = pay, offs = all }
+    }
+
+    fn align_up { n: u64, a: u64 } -> u64 {
+        return (n + a - 1) / a * a
+    }
+
+    // ---- diagnostics
+
+    // Reports msg at the start of span at, unless the same message is already there: a type
+    // alias is resolved at each use, and its errors would repeat.
+    // ---- unchecked operations (§13): errors in a file its build denies them in (§19)
+
+    // An error at `at` if its file is denied: `what` is unchecked, and `checked` is the checked
+    // form to write instead, or empty if it has none.
+    fn unchecked { mut c: Checker, at: source::Span, what: utf8::String, checked: utf8::String } {
+        if at.file == NO_FILE or not c.files[at.file].denied { return }
+        if checked.bytes.len == 0 {
+            errorf{ &c, at, msg = @fmt("{} is unchecked, and `build::deny_unchecked` in build.ctx denies it here: it has no checked form, so write it in a directory its `except` lists", what.bytes) }
+        } else {
+            errorf{ &c, at, msg = @fmt("{} is unchecked, and `build::deny_unchecked` in build.ctx denies it here: {}, or write it in a directory its `except` lists", what.bytes, checked.bytes) }
+        }
+    }
+
+    // The declarations that bring in what C says, which nothing checks against C: an extern fn,
+    // an extern union, a capability's C variable and a `#c_callback` or `#c_export` fn.
+    fn unchecked_decl { mut c: Checker, x: syntax::Decl, callback: bool, export: bool } {
+        match x.k {
+            func{ name, external } => {
+                if external {
+                    unchecked{ &c, at = name.span, what = utf8::from_literal{ "an extern fn" }, checked = utf8::from_literal{ "" } }
+                } else if callback {
+                    unchecked{ &c, at = name.span, what = utf8::from_literal{ "a `#c_callback` fn" }, checked = utf8::from_literal{ "" } }
+                } else if export {
+                    unchecked{ &c, at = name.span, what = utf8::from_literal{ "a `#c_export` fn" }, checked = utf8::from_literal{ "" } }
+                }
+            }
+            record{ name, untagged } => {
+                if untagged { unchecked{ &c, at = name.span, what = utf8::from_literal{ "an extern union" }, checked = utf8::from_literal{ "use a `union`, which says which variant it holds" } } }
+            }
+            cap{ fields } => {
+                if fields != null {
+                    let mut i: usize = 0
+                    while i < fields.len {
+                        if fields[i].external { unchecked{ &c, at = fields[i].name.span, what = utf8::from_literal{ "a C variable" }, checked = utf8::from_literal{ "" } } }
+                        i = i + 1
+                    }
+                }
+            }
+            else => {}
+        }
+    }
+
+    // Reports msg at `at`, once: replay_bodies reports a body's flow errors again, and a check
+    // may meet one mistake more than once. The notes said before it (`note`) go with it.
+    fn error { mut c: Checker, at: source::Span, msg: utf8::String } {
+        let ds = diag::items{ diags = c.diags.* }
+        let mut i: usize = 0
+        while i < ds.len {
+            let d = ds[i]
+            if d.span.file == at.file and d.span.start == at.start and utf8::eq{ a = d.msg, b = msg } {
+                diag::unstage{ diags = c.diags }
+                return
+            }
+            i = i + 1
+        }
+        diag::error{ diags = c.diags, span = at, msg }
+    }
+
+    // A related place for the error reported next, as where a local is declared (diag::note):
+    // said just before `error` or what calls it. A span of no file adds nothing.
+    fn note { mut c: Checker, at: source::Span, msg: utf8::String } {
+        if at.file == NO_FILE or at.file >= c.files.len { return }
+        diag::note{ diags = c.diags, span = at, msg }
+    }
+
+    // note, with a message that msg writes: `notef{ &c, at, msg = @fmt("`{}` is declared here", name) }`.
+    fn notef { mut c: Checker, at: source::Span, msg: fmt::Writer(alloc::Error) } {
+        let mut b = message{ c }
+        try! utf8::push_fmt{ &b, text = msg }
+        note{ &c, at, msg = utf8::view{ b } }
+    }
+
+    // A fix for the error reported next (diag::Fix), said just before it as a note is: the
+    // bytes of `at` become text. It is what the error's message says to write, and
+    // `ctxc check --fix` applies it. msg says what it does.
+    fn fix_at { mut c: Checker, at: source::Span, text: []u8, msg: utf8::String } {
+        diag::fix_one{ diags = c.diags, safe = true, msg, span = at, text }
+    }
+
+    // A fix that isn't applied without being chosen: one of several ways to go on, or a guess.
+    fn suggest_at { mut c: Checker, at: source::Span, text: []u8, msg: utf8::String } {
+        diag::fix_one{ diags = c.diags, safe = false, msg, span = at, text }
+    }
+
+    // A fix of several edits.
+    fn fix_edits { mut c: Checker, edits: []diag::Edit, safe: bool, msg: utf8::String } {
+        diag::fix{ diags = c.diags, safe, msg, edits }
+    }
+
+    // The span of nothing at offset `at` of the file span is in: where an edit inserts.
+    fn point { span: source::Span, at: u32 } -> source::Span {
+        return source::Span{ file = span.file, start = at, end = at }
+    }
+
+    // a and b as one text.
+    fn joined { c: Checker, a: []u8, b: []u8 } -> []u8 {
+        let mut m = message{ c }
+        try! utf8::push_bytes{ b = &m, bytes = a }
+        try! utf8::push_bytes{ b = &m, bytes = b }
+        return utf8::view{ b = m }.bytes
+    }
+
+    // The note for an error about local v, at its declaration: "`v` is declared here", or for
+    // an array literal's hidden local, at the literal.
+    fn note_local { mut c: Checker, v: u32 } {
+        let x = get_var{ c, v }
+        if x.kind == VarKind::literal {
+            note{ &c, at = x.at, msg = utf8::from_literal{ "the array literal is here" } }
+        } else if x.kind == VarKind::ctx {
+            notef{ &c, at = x.at, msg = @fmt("`{}` is a context field, declared here", x.name) }
+        } else {
+            notef{ &c, at = x.at, msg = @fmt("`{}` is declared here", x.name) }
+        }
+    }
+
+    // error, with a message that msg writes: `errorf{ &c, at, msg = @fmt("no `{}`", name) }`.
+    fn errorf { mut c: Checker, at: source::Span, msg: fmt::Writer(alloc::Error) } {
+        let mut b = message{ c }
+        try! utf8::push_fmt{ &b, text = msg }
+        error{ &c, at, msg = utf8::view{ b } }
+    }
+
+    // flow_error, with a message that msg writes.
+    fn flow_errorf { mut c: Checker, at: source::Span, msg: fmt::Writer(alloc::Error) } {
+        let mut b = message{ c }
+        try! utf8::push_fmt{ &b, text = msg }
+        flow_error{ &c, at, msg = utf8::view{ b } }
+    }
+
+    // escape_error, with a message that msg writes.
+    fn escape_errorf { mut c: Checker, t: Id, at: source::Span, msg: fmt::Writer(alloc::Error) } {
+        let mut b = message{ c }
+        try! utf8::push_fmt{ &b, text = msg }
+        escape_error{ &c, t, at, msg = utf8::view{ b } }
+    }
+
+    // Whether the lexer or the parser reported an error in file's bytes from start up to end:
+    // what was written there isn't what was parsed, so an error about what it lacks would
+    // follow from that one.
+    fn syntax_error_in { c: Checker, file: u32, start: u32, end: u32 } -> bool {
+        let ds = diag::items{ diags = c.diags.* }
+        let mut i: usize = 0
+        while i < c.parsed and i < ds.len {
+            let s = ds[i].span
+            if s.file == file and s.start >= start and s.start <= end { return true }
+            i = i + 1
+        }
+        return false
+    }
+
+    // Whether one of the program's own files has a syntax error.
+    fn syntax_errors { c: Checker } -> bool {
+        let ds = diag::items{ diags = c.diags.* }
+        let mut i: usize = 0
+        while i < c.parsed and i < ds.len {
+            if ds[i].span.file != NO_FILE and ds[i].span.file >= c.own_from { return true }
+            i = i + 1
+        }
+        return false
+    }
+
+    // A suggestion for the error reported next: e converted to t, `@as(t, e)`. One of two,
+    // where either of two operands may be the one to convert.
+    fn as_suggestion { mut c: Checker, e: syntax::Expr, t: Id } {
+        // A literal's type that nothing has fixed, `{integer}`, is no type to write.
+        let shown = tstr{ c, t }
+        if shown.bytes.len == 0 or shown.bytes[0] == '{' { return }
+        let mut w = message{ c }
+        try! utf8::push_fmt{ b = &w, text = @fmt("@as({}, {})", tstr{ c, t }.bytes, source_text{ c, span = e.span }) }
+        let mut m = message{ c }
+        try! utf8::push_fmt{ b = &m, text = @fmt("convert `{}` to {}", source_text{ c, span = e.span }, tstr{ c, t }.bytes) }
+        suggest_at{ &c, at = e.span, text = utf8::view{ b = w }.bytes, msg = utf8::view{ b = m } }
+    }
+
+    fn nowhere {} -> source::Span {
+        return source::Span{ file = NO_FILE, start = 0, end = 0 }
+    }
+
+    // Where diagnostics about expression e point: its `at`.
+    fn expr_at { e: syntax::Expr } -> source::Span {
+        return source::Span{ file = e.span.file, start = e.at, end = e.span.end }
+    }
+
+    fn message { c: Checker } -> utf8::Builder(Heap) {
+        return utf8::builder{ realloc = arena::alloc, heap = c.heap }
+    }
+
+    fn str { s: []u8 } -> utf8::String {
+        return utf8::String{ bytes = s }
+    }
+
+
+    fn push { mut xs: list::List(u32, Heap), n: u32 } {
+        try! list::push{ list = &xs, item = n }
+    }
+
+    fn push_i64 { mut xs: list::List(i64, Heap), n: i64 } {
+        try! list::push{ list = &xs, item = n }
+    }
+
+    fn push_u64 { mut xs: list::List(u64, Heap), n: u64 } {
+        try! list::push{ list = &xs, item = n }
+    }
+
+    fn add_field { mut xs: list::List(types::Field, Heap), f: types::Field } {
+        try! list::push{ list = &xs, item = f }
+    }
+
+    fn add_variant { mut xs: list::List(Variant, Heap), v: Variant } {
+        try! list::push{ list = &xs, item = v }
+    }
+}

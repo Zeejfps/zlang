@@ -130,7 +130,7 @@ still to be decided. The patches were left in a session's scratch directory and 
 these numbers are the record.
 
 **As rule 4 words it, alone.** An unbound `fn`, an `extern fn` and a capability with fields hold
-what they are derived from (`holds_ptr` in ctxc/check.ctx says they hold nothing today), and a
+what they are derived from (`holds_ptr` in ctxc/check_safety_escape.ctx says they hold nothing today), and a
 call through a function value is derived from what the value holds (spec §14, Escape check,
 rule 2, unchanged). It costs about 1% of check time and gives 51 new error sites over ctxlang's
 suite, std/tests, ctxc, engine/slice, kotor, serve, every engine/trials program and the examples.

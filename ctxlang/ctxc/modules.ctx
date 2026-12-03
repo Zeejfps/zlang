@@ -1,7 +1,7 @@
 // Modules (spec §10, Modules): which folders of a program are modules, and which module each
 // of its files is inside. A folder that holds a file named api.ctx is a module, wherever it is
 // on disk, and a file is inside every module whose folder holds it, at any depth: the file's
-// place decides, not the build that adds it. The checker takes it from there (check.ctx,
+// place decides, not the build that adds it. The checker takes it from there (check_modules.ctx,
 // "modules").
 //
 //   let mods = modules::find{ &io, &fs, &heap, &diags, files, from, own, places, os } ifnull { return 1 }

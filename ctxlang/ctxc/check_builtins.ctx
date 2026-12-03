@@ -1,0 +1,1414 @@
+// The checker (check.ctx): builtins, atomics (§13), and @fmt (§13, Formatting).
+
+use std::{alloc, arena, list, map, slice, utf8}
+
+namespace check {
+    // ---- builtins (the parser has checked each name and its number of arguments)
+
+    // `_` alone: as the type argument of @as, @trunc or @cast, the type expected (§13).
+    fn is_infer { segs: []syntax::Seg } -> bool {
+        return segs.len == 1 and segs[0].targs == null and slice::eq_bytes{ a = segs[0].name.text, b = "_" }
+    }
+
+    // `@offset_of(T, f)` (§13): the offset of field f of struct T, f being the path arg. Null if
+    // there is none, after reporting why if report.
+    fn offset_of { mut c: Checker, t: Id, arg: syntax::Expr, report: bool } -> ?u64 {
+        let st = types::prune{ s = c.ty, t }
+        let mut name = ""
+        if arg.k is path{ segs } {
+            if segs.len == 1 and segs[0].targs == null { name = segs[0].name.text }
+        }
+        if name.len == 0 {
+            if report { error{ &c, at = expr_at{ e = arg }, msg = utf8::from_literal{ "@offset_of takes a field's name: @offset_of(T, field)" } } }
+            return null
+        }
+        if not (types::get{ s = c.ty, id = st } is record) {
+            if report { errorf{ &c, at = expr_at{ e = arg }, msg = @fmt("@offset_of needs a struct, got {}", tstr{ c, t = st }.bytes) } }
+            return null
+        }
+        if opaque_here{ &c, t = st, at = expr_at{ e = arg }, what = utf8::from_literal{ "looked into" } } { return null }
+        let fields = struct_fields{ &c, t = st }
+        let mut i: usize = 0
+        while i < fields.len and not slice::eq_bytes{ a = fields[i].name, b = name } { i = i + 1 }
+        if i == fields.len {
+            if report { errorf{ &c, at = expr_at{ e = arg }, msg = @fmt("{} has no field `{}`", tstr{ c, t = st }.bytes, name) } }
+            return null
+        }
+        let offs = struct_offsets{ &c, t = st } ifnull { return null }
+        return offs.offs[i]
+    }
+
+    // The type `_` stands for in @as, @trunc or @cast: the type expected, or its payload if that
+    // is optional, as for a string literal (§11 Literals).
+    fn expected_targ { mut c: Checker, name: []u8, exp: Id, at: source::Span } -> Id {
+        if exp != types::NO_TYPE {
+            let mut want = types::prune{ s = c.ty, t = exp }
+            if types::get{ s = c.ty, id = want } is opt{ elem } { want = types::prune{ s = c.ty, t = elem } }
+            match types::get{ s = c.ty, id = want } {
+                var => {}
+                error => { return types::ERROR }
+                else => { return want }
+            }
+        }
+        errorf{ &c, at, msg = @fmt("@{}(_, ...) takes the type expected here, and nothing here expects one: write the type", name) }
+        return types::ERROR
+    }
+
+    fn builtin { mut c: Checker, e: syntax::Expr, name: syntax::Name, targ: ?*syntax::TypeExpr, args: []syntax::Expr, exp: Id } -> Id {
+        let at = expr_at{ e }
+        let n = name.text
+        let to_int = to_int_name{ n }
+        let typed_arg = slice::eq_bytes{ a = n, b = "as" } or slice::eq_bytes{ a = n, b = "trunc" } or slice::eq_bytes{ a = n, b = "cast" } or to_int
+        let mut tt = types::NO_TYPE
+        if targ != null {
+            let te = targ.*
+            let infer = match te.k { path{ segs } => { is_infer{ segs } } else => { false } }
+            if infer and typed_arg {
+                tt = expected_targ{ &c, name = n, exp, at = te.span }
+                try! nodes::put{ m = &c.type_of, key = key{ file = te.span.file, id = te.id }, value = tt }
+            } else {
+                tt = rtype{ &c, te, sc = c.sc, allow_bound = false }
+            }
+        }
+        if slice::eq_bytes{ a = n, b = "size_of" } or slice::eq_bytes{ a = n, b = "align_of" } { return types::USIZE }
+        if slice::eq_bytes{ a = n, b = "record_size" } or slice::eq_bytes{ a = n, b = "record_copy" } { return task_record{ &c, e, n, args } }
+        if atomic_name{ n } { return atomic_builtin{ &c, e, n, args } }
+        if slice::eq_bytes{ a = n, b = "offset_of" } {
+            if tt != types::ERROR and tt != types::NO_TYPE and args.len == 1 { _ = offset_of{ &c, t = tt, arg = args[0], report = true } }
+            return types::USIZE
+        }
+        // After a syntax error, a builtin may lack arguments the parser has reported missing.
+        let need: usize = if typed_arg or slice::eq_bytes{ a = n, b = "addr" } or slice::eq_bytes{ a = n, b = "hash" } { 1 } else if slice::eq_bytes{ a = n, b = "panic" } or slice::eq_bytes{ a = n, b = "fmt" } { 0 } else if slice::eq_bytes{ a = n, b = "clamp" } { 3 } else { 2 }
+        if args.len < need or (typed_arg and targ == null) { return types::ERROR }
+        if slice::eq_bytes{ a = n, b = "panic" } {
+            if args.len > 0 {
+                if not (args[0].k is str) { error{ &c, at = expr_at{ e = args[0] }, msg = utf8::from_literal{ "@panic takes a string literal" } } }
+                _ = expr{ &c, e = args[0], exp = types::NO_TYPE }
+            }
+            return types::VOID
+        }
+        if slice::eq_bytes{ a = n, b = "fmt" } { return fmt_builtin{ &c, e, args, exp } }
+        if slice::eq_bytes{ a = n, b = "expect" } { return expect_builtin{ &c, e, args, hard = false } }
+        if slice::eq_bytes{ a = n, b = "require" } { return expect_builtin{ &c, e, args, hard = true } }
+        if slice::eq_bytes{ a = n, b = "as" } {
+            let x = args[0]
+            // A distinct type converts to and from its base only (§12, Distinct types).
+            if is_distinct{ c, t = tt } {
+                let base = distinct_base{ c, t = tt }
+                let src = expr{ &c, e = x, exp = base }
+                if src == types::ERROR or types::unify{ s = &c.ty, a = src, b = tt } or types::unify{ s = &c.ty, a = src, b = base } { return tt }
+                // Down from a distinct type whose base is this one.
+                if is_distinct{ c, t = src } and types::unify{ s = &c.ty, a = distinct_base{ c, t = src }, b = tt } { return tt }
+                errorf{ &c, at = expr_at{ e = x }, msg = @fmt("@as converts to {} only from its base, {}, got {}", tstr{ c, t = tt }.bytes, tstr{ c, t = base }.bytes, tstr{ c, t = src }.bytes) }
+                return tt
+            }
+            let src = typed{ &c, e = x }
+            if tt == types::ERROR or src == types::ERROR { return tt }
+            if is_distinct{ c, t = src } {
+                let base = distinct_base{ c, t = src }
+                if not types::unify{ s = &c.ty, a = tt, b = base } {
+                    errorf{ &c, at, msg = @fmt("@as converts {} only to its base, {}, not {}", tstr{ c, t = src }.bytes, tstr{ c, t = base }.bytes, tstr{ c, t = tt }.bytes) }
+                }
+                return tt
+            }
+            if is_enum{ c, t = tt } {
+                if opaque_here{ &c, t = tt, at, what = utf8::from_literal{ "made with @as" } } { return tt }
+                if not is_int{ c, t = src } {
+                    errorf{ &c, at = expr_at{ e = x }, msg = @fmt("@as to an enum takes an integer, got {}", tstr{ c, t = src }.bytes) }
+                }
+                return tt
+            }
+            if is_enum{ c, t = src } {
+                if opaque_here{ &c, t = src, at = expr_at{ e = x }, what = utf8::from_literal{ "looked into with @as" } } { return tt }
+                if not is_int{ c, t = tt } {
+                    errorf{ &c, at, msg = @fmt("@as converts an enum to an integer type, not {}", tstr{ c, t = tt }.bytes) }
+                }
+                return tt
+            }
+            if types::prune{ s = c.ty, t = src } == types::BOOL {
+                // `false` is 0 and `true` 1, in an integer type (§13).
+                if not types::is_int{ s = c.ty, t = types::prune{ s = c.ty, t = tt } } {
+                    errorf{ &c, at, msg = @fmt("@as converts a bool to an integer type, 0 or 1, not to {}", tstr{ c, t = tt }.bytes) }
+                }
+                return tt
+            }
+            if not is_num{ c, t = tt } {
+                errorf{ &c, at, msg = @fmt("@as needs a numeric target type, got {}", tstr{ c, t = tt }.bytes) }
+            } else if not is_num{ c, t = src } {
+                error{ &c, at = expr_at{ e = x }, msg = utf8::from_literal{ "@as converts numbers only" } }
+            }
+            return tt
+        }
+        if to_int {
+            // A number to an integer type, rounding or clamping (§13): @round and
+            // @round_saturate take a float, @saturate an integer too.
+            let label = str{ s = n }
+            if not is_int{ c, t = tt } {
+                errorf{ &c, at, msg = @fmt("@{} needs an integer target type, got {}", label.bytes, tstr{ c, t = tt }.bytes) }
+            }
+            let src = typed{ &c, e = args[0] }
+            if src == types::ERROR { return tt }
+            if slice::eq_bytes{ a = n, b = "saturate" } {
+                if not is_num{ c, t = src } {
+                    errorf{ &c, at = expr_at{ e = args[0] }, msg = @fmt("@saturate converts a number, got {}", tstr{ c, t = src }.bytes) }
+                }
+            } else if is_int{ c, t = src } {
+                errorf{ &c, at = expr_at{ e = args[0] }, msg = @fmt("@{} rounds a float, and this is an integer, {}: write `@as` to convert it, or `@saturate` to clamp it", label.bytes, tstr{ c, t = src }.bytes) }
+            } else if not is_num{ c, t = src } {
+                errorf{ &c, at = expr_at{ e = args[0] }, msg = @fmt("@{} rounds a float, got {}", label.bytes, tstr{ c, t = src }.bytes) }
+            }
+            return tt
+        }
+        if slice::eq_bytes{ a = n, b = "hash" } {
+            // A u64 that equal values share (§13): of any type with `==` that holds no float.
+            let t = value_type{ &c, e = args[0] }
+            if t != types::ERROR { derived_use{ &c, t, what = Derived::hash, at = expr_at{ e = args[0] } } }
+            return types::prim{ p = types::Prim::u64 }
+        }
+        if slice::eq_bytes{ a = n, b = "min" } or slice::eq_bytes{ a = n, b = "max" } {
+            // Two numbers of one type after widening, as a comparison's operands (§13).
+            let lt = expr{ &c, e = args[0], exp }
+            let rt = expr{ &c, e = args[1], exp = lt }
+            if lt == types::ERROR or rt == types::ERROR { return types::ERROR }
+            let t = operand_type{ &c, lt, rt, a = args[0], b = args[1] }
+            if t == types::NO_TYPE {
+                errorf{ &c, at, msg = @fmt("@{} needs two numbers of one type, got {} and {}: convert one with @as", n, tstr{ c, t = lt }.bytes, tstr{ c, t = rt }.bytes) }
+                return types::ERROR
+            }
+            if not is_num{ c, t = op_type{ c, t } } {
+                errorf{ &c, at, msg = @fmt("@{} needs numbers, got {}", n, tstr{ c, t }.bytes) }
+                return types::ERROR
+            }
+            return t
+        }
+        if slice::eq_bytes{ a = n, b = "clamp" } {
+            // The value and each bound pair as a comparison's operands do, and the result has
+            // the widest of the types (§13).
+            let xt = expr{ &c, e = args[0], exp }
+            let lot = expr{ &c, e = args[1], exp = xt }
+            let hit = expr{ &c, e = args[2], exp = xt }
+            if xt == types::ERROR or lot == types::ERROR or hit == types::ERROR { return types::ERROR }
+            let t1 = operand_type{ &c, lt = xt, rt = lot, a = args[0], b = args[1] }
+            let t2 = if t1 == types::NO_TYPE { types::NO_TYPE } else { operand_type{ &c, lt = xt, rt = hit, a = args[0], b = args[2] } }
+            let mut t = types::NO_TYPE
+            if t1 != types::NO_TYPE and t2 != types::NO_TYPE {
+                if types::unify{ s = &c.ty, a = t1, b = t2 } or types::widens{ s = &c.ty, a = t2, b = t1 } {
+                    t = types::prune{ s = c.ty, t = t1 }
+                } else if types::widens{ s = &c.ty, a = t1, b = t2 } {
+                    t = types::prune{ s = c.ty, t = t2 }
+                }
+            }
+            if t == types::NO_TYPE {
+                errorf{ &c, at, msg = @fmt("@clamp needs three numbers of one type, got {}, {} and {}: convert with @as", tstr{ c, t = xt }.bytes, tstr{ c, t = lot }.bytes, tstr{ c, t = hit }.bytes) }
+                return types::ERROR
+            }
+            if not is_num{ c, t = op_type{ c, t } } {
+                errorf{ &c, at, msg = @fmt("@clamp needs numbers, got {}", tstr{ c, t }.bytes) }
+                return types::ERROR
+            }
+            // Two integer literals out of order would panic every time.
+            if args[1].k is int{ negative = ln, value = lv } and args[2].k is int{ negative = hn, value = hv } {
+                let l = lv ifnull 0
+                let h = hv ifnull 0
+                let above = if ln != hn { hn } else if ln { l < h } else { l > h }
+                if lv != null and hv != null and above {
+                    let two = try! alloc::make(diag::Edit, Heap){ realloc = arena::alloc, heap = c.heap, count = 2 }
+                    two[0] = diag::Edit{ span = args[1].span, text = source_text{ c, span = args[2].span } }
+                    two[1] = diag::Edit{ span = args[2].span, text = source_text{ c, span = args[1].span } }
+                    fix_edits{ &c, edits = two, safe = true, msg = utf8::from_literal{ "put the low bound first" } }
+                    errorf{ &c, at = expr_at{ e = args[1] }, msg = @fmt("@clamp's low bound, {}, is above its high bound, {}: write `@clamp(x, {}, {})`", source_text{ c, span = args[1].span }, source_text{ c, span = args[2].span }, source_text{ c, span = args[2].span }, source_text{ c, span = args[1].span }) }
+                }
+            }
+            return t
+        }
+        if slice::eq_bytes{ a = n, b = "trunc" } {
+            if not is_int{ c, t = tt } {
+                errorf{ &c, at, msg = @fmt("@trunc needs an integer target type, got {}", tstr{ c, t = tt }.bytes) }
+            }
+            let at0 = expr{ &c, e = args[0], exp = types::NO_TYPE }
+            if not is_int{ c, t = at0 } {
+                error{ &c, at = expr_at{ e = args[0] }, msg = utf8::from_literal{ "@trunc converts integers only" } }
+            }
+            return tt
+        }
+        if slice::eq_bytes{ a = n, b = "cast" } {
+            unchecked{ &c, at, what = utf8::from_literal{ "`@cast`" }, checked = utf8::from_literal{ "" } }
+            // Pointers and C function pointers (extern fn types) cast to each other.
+            let target = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = tt } }
+            let mut to_mut = false
+            let mut ok = tt == types::ERROR
+            match target {
+                ptr{ mutable } => { ok = true; to_mut = mutable }
+                func{ external } => { ok = external }
+                else => {}
+            }
+            if not ok {
+                errorf{ &c, at, msg = @fmt("@cast needs a pointer or extern fn target type, got {}", tstr{ c, t = tt }.bytes) }
+            }
+            let src = typed{ &c, e = args[0] }
+            if src != types::ERROR {
+                match types::get{ s = c.ty, id = src } {
+                    ptr{ mutable } => {
+                        if ok and to_mut and not mutable {
+                            errorf{ &c, at = expr_at{ e = args[0] }, msg = @fmt("@cast cannot make {} writable", tstr{ c, t = src }.bytes) }
+                        }
+                    }
+                    func{ external } => {
+                        if not external { error{ &c, at = expr_at{ e = args[0] }, msg = utf8::from_literal{ "@cast can't take a ctxlang function: only a pointer or an extern fn value" } } }
+                    }
+                    opt => {
+                        let msg: utf8::String = if nullable_ptr{ c, t = src } { utf8::from_literal{ "@cast needs a value that isn't null: check the optional first" } } else { utf8::from_literal{ "@cast needs a pointer or extern fn argument" } }
+                        error{ &c, at = expr_at{ e = args[0] }, msg }
+                    }
+                    else => { error{ &c, at = expr_at{ e = args[0] }, msg = utf8::from_literal{ "@cast needs a pointer or extern fn argument" } } }
+                }
+            }
+            return tt
+        }
+        if slice::eq_bytes{ a = n, b = "slice" } {
+            unchecked{ &c, at, what = utf8::from_literal{ "`@slice`" }, checked = utf8::from_literal{ "slice an array or a slice (`a[lo..hi]`, which is bounds-checked)" } }
+            let pt = typed{ &c, e = args[0] }
+            let mut out = types::ERROR
+            match types::get{ s = c.ty, id = pt } {
+                ptr{ elem, mutable } => { out = types::slice{ s = &c.ty, elem, mutable } }
+                error => {}
+                else => {
+                    errorf{ &c, at = expr_at{ e = args[0] }, msg = @fmt("@slice needs a pointer, got {}", tstr{ c, t = pt }.bytes) }
+                }
+            }
+            expect{ &c, e = args[1], t = types::USIZE }
+            return out
+        }
+        if slice::eq_bytes{ a = n, b = "addr" } {
+            let pt = typed{ &c, e = args[0] }
+            if not (types::get{ s = c.ty, id = pt } is ptr | error) { error{ &c, at = expr_at{ e = args[0] }, msg = utf8::from_literal{ "@addr needs a pointer argument" } } }
+            return types::USIZE
+        }
+        @panic("check: a builtin the parser doesn't know")
+    }
+
+    fn is_enum { c: Checker, t: Id } -> bool {
+        return types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } is enumeration
+    }
+
+    // @round, @saturate or @round_saturate: a number to an integer type (§13).
+    fn to_int_name { n: []u8 } -> bool {
+        return slice::eq_bytes{ a = n, b = "round" } or slice::eq_bytes{ a = n, b = "saturate" } or slice::eq_bytes{ a = n, b = "round_saturate" }
+    }
+
+    // ---- atomics (§13): @atomic_load and the rest, and @fence
+
+    // An atomic builtin's operation and order, from its name: `atomic_load`, `fence` and the rest
+    // are sequentially consistent, and a suffix names a weaker order, `atomic_load_acquire`. The
+    // parser knows only the names whose order the operation can have (parser.ctx, BUILTINS).
+    struct AtomicName { op: []u8, order: u8 }
+
+    // The order of an AtomicName, C11's memory orders as IR's `atomic` and emit_c take them: 0
+    // relaxed, 1 acquire, 2 release, 3 acquire_release (ATOMIC_ORDERS' indexes) and 4
+    // sequentially consistent.
+    const ORDER_SEQ_CST: u8 = 4
+
+    const ATOMIC_ORDERS: [_][]u8 = ["relaxed", "acquire", "release", "acquire_release"]
+
+    fn atomic_parts { n: []u8 } -> ?AtomicName {
+        for op in parser::ATOMIC_OPS {
+            if slice::eq_bytes{ a = n, b = op } { return AtomicName{ op, order = ORDER_SEQ_CST } }
+            if n.len > op.len + 1 and slice::eq_bytes{ a = n[..op.len], b = op } and n[op.len] == '_' {
+                let rest = n[op.len + 1..]
+                let mut o: usize = 0
+                while o < ATOMIC_ORDERS.len {
+                    if slice::eq_bytes{ a = rest, b = ATOMIC_ORDERS[o] } { return AtomicName{ op, order = @trunc(u8, o) } }
+                    o = o + 1
+                }
+            }
+        }
+        return null
+    }
+
+    fn atomic_name { n: []u8 } -> bool {
+        return atomic_parts{ n } != null
+    }
+
+    // The arguments an atomic takes: the pointer and the values.
+    fn atomic_arity { op: []u8 } -> usize {
+        if slice::eq_bytes{ a = op, b = "fence" } { return 0 }
+        if slice::eq_bytes{ a = op, b = "atomic_load" } { return 1 }
+        if slice::eq_bytes{ a = op, b = "atomic_compare_exchange" } { return 3 }
+        return 2
+    }
+
+    // `@atomic_OP(p, values...)` on the T that p, a `*T` for a load and a `*mut T` otherwise,
+    // points to: an integer, a `bool`, an enum or a pointer, an integer for add and subtract.
+    // `@fence()` takes nothing.
+    fn atomic_builtin { mut c: Checker, e: syntax::Expr, n: []u8, args: []syntax::Expr } -> Id {
+        let parts = atomic_parts{ n } ifnull { @panic("check: an atomic the parser doesn't know") }
+        let op = parts.op
+        let k = atomic_arity{ op }
+        if args.len < k { return types::ERROR }         // the parser has reported it
+        let load = slice::eq_bytes{ a = op, b = "atomic_load" }
+        let arith = slice::eq_bytes{ a = op, b = "atomic_add" } or slice::eq_bytes{ a = op, b = "atomic_subtract" }
+        let mut t = types::ERROR
+        if k > 0 {
+            let pt = typed{ &c, e = args[0] }
+            match types::get{ s = c.ty, id = pt } {
+                ptr{ elem, mutable } => {
+                    t = types::prune{ s = c.ty, t = elem }
+                    if not load and not mutable {
+                        errorf{ &c, at = expr_at{ e = args[0] }, msg = @fmt("@{} writes through its pointer, which must be a *mut T, not {}", n, tstr{ c, t = pt }.bytes) }
+                    }
+                }
+                error => {}
+                else => { errorf{ &c, at = expr_at{ e = args[0] }, msg = @fmt("@{} needs a pointer, got {}", n, tstr{ c, t = pt }.bytes) } }
+            }
+            if t != types::ERROR {
+                if arith and not is_int{ c, t } {
+                    errorf{ &c, at = expr_at{ e = args[0] }, msg = @fmt("@{} needs a pointer to an integer, not to {}", n, tstr{ c, t }.bytes) }
+                    t = types::ERROR
+                } else if not atomic_type{ c, t } {
+                    errorf{ &c, at = expr_at{ e = args[0] }, msg = @fmt("@{} works on an integer, a bool, an enum or a pointer, not {}", n, tstr{ c, t }.bytes) }
+                    t = types::ERROR
+                }
+            }
+            let mut i: usize = 1
+            while i < k {
+                if t == types::ERROR { _ = expr{ &c, e = args[i], exp = types::NO_TYPE } } else { expect{ &c, e = args[i], t } }
+                i = i + 1
+            }
+            // What is stored through p can't hold a local's address (§14, Escape check).
+            if k > 1 and not arith and t != types::ERROR { check_store{ &c, root = NONE, through = true, rhs = args[k - 1], at = expr_at{ e = args[k - 1] }, part = NONE } }
+        }
+        if k == 0 or slice::eq_bytes{ a = op, b = "atomic_store" } { return types::VOID }
+        if t == types::ERROR { return types::ERROR }
+        if slice::eq_bytes{ a = op, b = "atomic_compare_exchange" } { return types::opt{ s = &c.ty, elem = t } }
+        return t
+    }
+
+    // Whether atomics work on a T: one machine word or less that C's atomics take.
+    fn atomic_type { c: Checker, t: Id } -> bool {
+        let x = types::prune{ s = c.ty, t }
+        match types::get{ s = c.ty, id = x } {
+            ptr | enumeration => { return true }
+            prim{ p } => { return types::is_int{ s = c.ty, t = x } or p == types::Prim::bool }
+            opt{ elem } => { return types::get{ s = c.ty, id = types::prune{ s = c.ty, t = elem } } is ptr }
+            var{ n } => { return types::var_of{ s = c.ty, n }.kind == types::VarKind::int }
+            else => { return false }
+        }
+    }
+
+    // A type std declares in its namespace `space`, such as `fmt::Put`; ERROR without one.
+    fn std_type_in { mut c: Checker, space: []u8, name: []u8 } -> Id {
+        let d = std_decl{ c, space, name }
+        if d == NONE { return types::ERROR }
+        let n = syntax::Name{ id = NONE, span = nowhere{}, text = name }
+        return decl_type{ &c, e = Entry::decl{ i = d }, name = n, args = null, at = nowhere{}, partial = false, allow_bound = false }
+    }
+
+    // ---- @fmt (§13, Formatting): text, a `fmt::Writer(E)`, or written through a put at once
+
+    // An @fmt: where it is, the namespace it is in, its put's type (sink): the writer's field's,
+    // for one without a put first (value, of type ty, a `fmt::Writer(E)`), or the put's, whose
+    // result is ty; and its format's pieces, with the holes' values in order. A hole that is an
+    // @fmt without a put is replaced by its own pieces and holes (fmt_parts). Each piece's push
+    // is lit, bytes, cstr, int, uint, f64, f32, bool, fault, writer or derived (put_calls): its
+    // errors are its put's. One the compiler makes to write a value itself (rule 11) has
+    // put_fn, a fn of std's that is its put, bound to an Io from nothing (std's io::write_err),
+    // and its sides' push is side.
+    struct Site {
+        at: source::Span, ns: u32, sink: Id, pieces: []mut Piece, holes: []syntax::Expr, value: bool, ty: Id,
+        put_fn: u32 = 4294967295,
+    }
+
+    // `@fmt("format", args...)` where a `fmt::Writer(E)` is expected is one: text waiting for a
+    // put. `@fmt(put, "format", args...)` writes the text through put, a `fmt::Put(E)`, at once,
+    // and is put's result. Anything else is an error that says what to write; a sink first,
+    // `&b`, is an error whose fix is b's sink fn's call (sink_rewrite).
+    fn fmt_builtin { mut c: Checker, e: syntax::Expr, args: []syntax::Expr, exp: Id } -> Id {
+        if args.len == 0 { return types::ERROR }         // the parser has reported it
+        if args[0].k is str {
+            let p = writer_put{ c, t = exp }
+            if p != types::NO_TYPE { return fmt_text{ &c, e, args, put = p, ty = exp, value = true } }
+            if exp == types::NO_TYPE {
+                error{ &c, at = expr_at{ e }, msg = utf8::from_literal{ "an @fmt without a put is text waiting for one, a `fmt::Writer(E)`, so it needs a type to be: give it where a writer is expected, as a sink fn's `text = @fmt(...)`" } }
+            } else if types::prune{ s = c.ty, t = exp } != types::ERROR {
+                errorf{ &c, at = expr_at{ e }, msg = @fmt("an @fmt without a put is a writer, `fmt::Writer(E)`: `&fn{{ put: fmt::Put(E) }} -> E!`, not {}", tstr{ c, t = exp }.bytes) }
+            }
+            fmt_unchecked{ &c, e, args, first = 0 }
+            return types::ERROR
+        }
+        let bt = typed{ &c, e = args[0] }
+        if is_put{ c, t = bt } { return fmt_text{ &c, e, args, put = bt, ty = result_of{ c, t = bt }, value = false } }
+        if bt != types::ERROR {
+            let sink = sink_of{ c, t = bt }
+            if args.len < 2 or slice::eq_bytes{ a = written_as{ c, t = bt }, b = "bytes" } {
+                // Text first, not a literal: the format, as it is meant to be.
+                error{ &c, at = expr_at{ e = args[0] }, msg = utf8::from_literal{ "@fmt takes its format as a string literal" } }
+                for a in args[1..] { _ = typed{ &c, e = a } }
+                return types::ERROR
+            } else if sink != types::NO_TYPE and types::prune{ s = c.ty, t = sink } != types::ERROR {
+                sink_rewrite{ &c, e, args, sink }
+            } else {
+                errorf{ &c, at = expr_at{ e = args[0] }, msg = @fmt("@fmt takes a put first, a `fmt::Put(E)`, `&fn{{ bytes: []u8 }} -> E!`, or its format, a string literal, without one, and this is {}", tstr{ c, t = bt }.bytes) }
+            }
+        }
+        fmt_unchecked{ &c, e, args, first = 1 }
+        return types::ERROR
+    }
+
+    // The format and holes of an @fmt that is an error already: checked, so that what is
+    // wrong in them is said too.
+    fn fmt_unchecked { mut c: Checker, e: syntax::Expr, args: []syntax::Expr, first: usize } {
+        if args.len <= first { return }
+        let mut pieces = list::new(Piece){ realloc = arena::alloc, heap = c.heap }
+        let mut holes = list::new(syntax::Expr){ realloc = arena::alloc, heap = c.heap }
+        _ = fmt_parts{ &c, e, f = args[first], args = args[first + 1..], &pieces, &holes }
+    }
+
+    // `@expect(t, c)` (§13, Checks): t is a `*mut Test`, and c a condition; its value is c's.
+    // `@require(t, c)`, hard, is the same check with no value: std's `test::require` is its
+    // `test::check`, and after the failure's line std's `test::stop` ends the test.
+    // If c doesn't hold, std's `test::check` counts the failure and starts its line, and the
+    // rest of the line is a site's, through std's io::write_err: for a comparison `: `, both
+    // sides with the operator between them, and a line break; for any other condition the line
+    // break alone. The sides are holes whose push is `side`: each is written by the language
+    // (rule 5) or as its derived text (rule 11), which lowering decides once the types are those
+    // of an instance (lower.ctx, expect). A side that is `null` is written as that.
+    fn expect_builtin { mut c: Checker, e: syntax::Expr, args: []syntax::Expr, hard: bool } -> Id {
+        let word: utf8::String = if hard { utf8::from_literal{ "require" } } else { utf8::from_literal{ "expect" } }
+        let mut ty = if hard { types::VOID } else { types::BOOL }
+        if hard and c.stmt != expr_key{ e } {
+            error{ &c, at = expr_at{ e }, msg = utf8::from_literal{ "@require has no value: it is a statement, and the test ends there if its condition doesn't hold; `@expect` gives whether its condition held" } }
+            ty = types::ERROR
+        }
+        let test = std_decl_top{ c, name = "Test" }
+        let tt = typed{ &c, e = args[0] }
+        let mut ok = tt != types::ERROR
+        if ok {
+            let mut is_test = false
+            let mut writable = false
+            let mut known = true
+            if types::get{ s = c.ty, id = tt } is ptr{ elem, mutable } {
+                let to = types::prune{ s = c.ty, t = elem }
+                if types::get{ s = c.ty, id = to } is cap{ decl } { is_test = test != NONE and decl == test }
+                writable = mutable
+                known = to != types::ERROR
+            }
+            if not known {
+                // `&t` for a `t` that has an error of its own.
+                ok = false
+            } else if not is_test {
+                errorf{ &c, at = expr_at{ e = args[0] }, msg = @fmt("@{} takes the test it reports to first, a `*mut Test`, as `@{}(&t, a == b)`, got {}", word.bytes, word.bytes, tstr{ c, t = tt }.bytes) }
+                ok = false
+            } else if not writable {
+                if args[0].k is addr{ e = x } {
+                    check_mutable{ &c, e = x.* }
+                } else {
+                    errorf{ &c, at = expr_at{ e = args[0] }, msg = @fmt("@{} takes the test it reports to first, a `*mut Test`, as `@{}(&t, a == b)`, got {}", word.bytes, word.bytes, tstr{ c, t = tt }.bytes) }
+                }
+                ok = false
+            }
+        }
+        let ct = expr{ &c, e = args[1], exp = types::BOOL }
+        if ct != types::ERROR and not types::unify{ s = &c.ty, a = ct, b = types::BOOL } {
+            errorf{ &c, at = expr_at{ e = args[1] }, msg = @fmt("@{} checks a condition, a bool, got {}", word.bytes, tstr{ c, t = ct }.bytes) }
+            ok = false
+        }
+        if not ok or ct == types::ERROR { return ty }
+        let at = expr_at{ e }
+        let put = std_fn{ c, space = "io", name = "write_err" }
+        if hard and (put == NONE or std_fn{ c, space = "test", name = "require" } == NONE or std_fn{ c, space = "test", name = "stop" } == NONE) {
+            error{ &c, at, msg = utf8::from_literal{ "@require needs std's `test::require`, `test::stop` and `io::write_err`, which this program's std doesn't declare" } }
+            return ty
+        }
+        if put == NONE or std_fn{ c, space = "test", name = "check" } == NONE {
+            error{ &c, at, msg = utf8::from_literal{ "@expect needs std's `test::check` and `io::write_err`, which this program's std doesn't declare" } }
+            return ty
+        }
+        let mut pieces = list::new(Piece){ realloc = arena::alloc, heap = c.heap }
+        let mut holes = list::new(syntax::Expr){ realloc = arena::alloc, heap = c.heap }
+        if args[1].k is binary{ op, a, b } {
+            let word = compare_word{ op }
+            if word.len > 0 {
+                try! list::push{ list = &pieces, item = Piece{ hole = false, text = ": ", push = "lit", ty = types::STRLIT, at, spec = no_spec{}, wrap = types::NO_TYPE } }
+                expect_side{ &c, e = a.*, &pieces, &holes }
+                try! list::push{ list = &pieces, item = Piece{ hole = false, text = word, push = "lit", ty = types::STRLIT, at, spec = no_spec{}, wrap = types::NO_TYPE } }
+                expect_side{ &c, e = b.*, &pieces, &holes }
+            }
+        }
+        try! list::push{ list = &pieces, item = Piece{ hole = false, text = "\n", push = "lit", ty = types::STRLIT, at, spec = no_spec{}, wrap = types::NO_TYPE } }
+        let si = @as(u32, c.sites.len)
+        let st = Site{
+            at, ns = c.sc.ns, sink = types::NO_TYPE,
+            pieces = list::items{ list = pieces }, holes = list::items{ list = holes }, value = false,
+            ty = types::prune{ s = c.ty, t = get_decl{ c, d = put }.ret }, put_fn = put,
+        }
+        try! list::push{ list = &c.sites, item = st }
+        try! map::put{ m = &c.site_of, key = expr_key{ e }, value = si }
+        return ty
+    }
+
+    // A comparison's operator, with a space each side, or nothing for any other operator.
+    fn compare_word { op: tok::Kind } -> []u8 {
+        if op == tok::Kind::eq { return " == " }
+        if op == tok::Kind::ne { return " != " }
+        if op == tok::Kind::lt { return " < " }
+        if op == tok::Kind::le { return " <= " }
+        if op == tok::Kind::gt { return " > " }
+        if op == tok::Kind::ge { return " >= " }
+        return ""
+    }
+
+    // One side of an @expect's comparison: `null` as text, or a hole for its value.
+    fn expect_side { mut c: Checker, e: syntax::Expr, mut pieces: list::List(Piece, Heap), mut holes: list::List(syntax::Expr, Heap) } {
+        let at = expr_at{ e }
+        if is_null{ e } {
+            try! list::push{ list = &pieces, item = Piece{ hole = false, text = "null", push = "lit", ty = types::STRLIT, at, spec = no_spec{}, wrap = types::NO_TYPE } }
+            return
+        }
+        try! list::push{ list = &pieces, item = Piece{ hole = true, text = "", push = "side", ty = types::NO_TYPE, at, spec = no_spec{}, wrap = types::NO_TYPE } }
+        try! list::push{ list = &holes, item = e }
+    }
+
+    // The pieces of format f, after the arguments' values in holes, each typed: a string
+    // literal as the text is, a strlit. An argument that is an @fmt without a put isn't a
+    // value: its own pieces and arguments take its hole's place, so that writers nest. Whether
+    // all is well, after reporting what isn't.
+    fn fmt_parts { mut c: Checker, e: syntax::Expr, f: syntax::Expr, args: []syntax::Expr, mut pieces: list::List(Piece, Heap), mut holes: list::List(syntax::Expr, Heap) } -> bool {
+        let ps: ?[]mut Piece = match f.k {
+            str{ bytes } => { fmt_pieces{ &c, s = bytes, at = expr_at{ e = f } } }
+            error => { null }
+            else => {
+                error{ &c, at = expr_at{ e = f }, msg = utf8::from_literal{ "@fmt takes its format as a string literal" } }
+                null
+            }
+        }
+        let mut ok = ps != null
+        let mut i: usize = 0
+        while i < args.len {
+            let h = args[i]
+            if not is_writer_fmt{ e = h } {
+                let want = match h.k { str => { types::STRLIT } else => { types::NO_TYPE } }
+                _ = expr{ &c, e = h, exp = want }
+            }
+            i = i + 1
+        }
+        if ps != null {
+            let mut n: usize = 0
+            i = 0
+            while i < ps.len {
+                if ps[i].hole { n = n + 1 }
+                i = i + 1
+            }
+            if n != args.len {
+                let s1: utf8::String = if n == 1 { utf8::from_literal{ "" } } else { utf8::from_literal{ "s" } }
+                let s2: utf8::String = if args.len == 1 { utf8::from_literal{ "" } } else { utf8::from_literal{ "s" } }
+                let s3: utf8::String = if args.len == 1 { utf8::from_literal{ "s" } } else { utf8::from_literal{ "" } }
+                errorf{ &c, at = expr_at{ e }, msg = @fmt("the format has {} hole{} but {} argument{} follow{} it", n, s1.bytes, args.len, s2.bytes, s3.bytes) }
+                ok = false
+            }
+        }
+        let mut k: usize = 0
+        i = 0
+        while ps != null and i < ps.len {
+            let p = ps[i]
+            if not p.hole {
+                add_piece{ xs = &pieces, p }
+            } else if k < args.len {
+                let h = args[k]
+                k = k + 1
+                if h.k is builtin{ args = inner } and is_writer_fmt{ e = h } {
+                    if p.spec.given {
+                        errorf{ &c, at = expr_at{ e = h }, msg = @fmt("`{}` has a spec, which is for an integer, a float or a string, and this argument is an @fmt: write `{{}}`, and the spec in the inner format", shown_hole{ c, hole = p.spec.text }) }
+                        ok = false
+                    }
+                    if not fmt_parts{ &c, e = h, f = inner[0], args = inner[1..], &pieces, &holes } { ok = false }
+                } else {
+                    add_piece{ xs = &pieces, p }
+                    try! list::push{ list = &holes, item = h }
+                }
+            }
+            i = i + 1
+        }
+        // The arguments past the holes, which are an error, are still checked.
+        while k < args.len {
+            let h = args[k]
+            if h.k is builtin{ args = inner } and is_writer_fmt{ e = h } {
+                let mut ignored = list::new(Piece){ realloc = arena::alloc, heap = c.heap }
+                let mut also = list::new(syntax::Expr){ realloc = arena::alloc, heap = c.heap }
+                _ = fmt_parts{ &c, e = h, f = inner[0], args = inner[1..], pieces = &ignored, holes = &also }
+            }
+            k = k + 1
+        }
+        return ok
+    }
+
+    // Whether e is an @fmt without a put: its format, a string literal, comes first.
+    fn is_writer_fmt { e: syntax::Expr } -> bool {
+        let builtin{ name, args } = e.k else { return false }
+        return slice::eq_bytes{ a = name.text, b = "fmt" } and args.len > 0 and args[0].k is str
+    }
+
+    // Whether e is a writer that holds no places, so that calling it stores nothing anywhere
+    // but through the put it is given (a held store's, borrow_call): an @fmt without a put whose
+    // holes are values, which the language writes, quiet writers, or binds whose arguments hold
+    // no place they could store into.
+    fn quiet_writer { mut c: Checker, e: syntax::Expr } -> bool {
+        if not is_writer_fmt{ e } or held_of{ c, e }.len > 0 { return false }
+        let builtin{ args } = e.k else { return false }
+        for h in args[1..] {
+            if is_writer_fmt{ e = h } {
+                if not quiet_writer{ &c, e = h } { return false }
+                continue
+            }
+            let t = types::prune{ s = c.ty, t = type_of_expr{ c, e = h } }
+            if not (types::get{ s = c.ty, id = t } is func) { continue }
+            let braced{ items, bind } = h.k else { return false }
+            if not bind { return false }
+            for it in items {
+                if it.spread or holds_mut_ptr{ &c, t = type_of_expr{ c, e = it.value }, seen = no_vars{} } { return false }
+            }
+        }
+        return true
+    }
+
+    // Whether a value of type t can hold a pointer to memory it may change: a `*mut`, a
+    // `[]mut`, a bound function, or a type parameter's value, which may be one.
+    fn holds_mut_ptr { mut c: Checker, t: Id, seen: []u32 } -> bool {
+        if t == types::NO_TYPE { return false }
+        let x = types::prune{ s = c.ty, t }
+        match types::get{ s = c.ty, id = x } {
+            ptr{ mutable } => { return mutable }
+            slice{ mutable } => { return mutable }
+            param => { return true }
+            func{ bound } => { return bound }
+            opt{ elem } => { return holds_mut_ptr{ &c, t = elem, seen } }
+            array{ elem } => { return holds_mut_ptr{ &c, t = elem, seen } }
+            distinct{ base } => { return holds_mut_ptr{ &c, t = base, seen } }
+            record{ decl } => {
+                if has_id{ xs = seen, n = decl } { return false }
+                let inner = set_add{ c, xs = seen, n = decl }
+                for f in struct_fields{ &c, t = x } {
+                    if holds_mut_ptr{ &c, t = f.ty, seen = inner } { return true }
+                }
+                return false
+            }
+            sum{ decl } => {
+                if has_id{ xs = seen, n = decl } { return false }
+                let inner = set_add{ c, xs = seen, n = decl }
+                for v in variants_of{ &c, t = x } {
+                    let fs = v.fields ifnull { continue }
+                    for f in fs {
+                        if holds_mut_ptr{ &c, t = f.ty, seen = inner } { return true }
+                    }
+                }
+                return false
+            }
+            strlit | intlit | floatlit => { return false }
+            else => { return holds_ptr{ &c, t, seen, unknown = true } }
+        }
+    }
+
+    // B, for an old sink of type t, `*B` or `*mut B` (sink_rewrite); NO_TYPE for anything else.
+    fn sink_of { c: Checker, t: Id } -> Id {
+        if types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } is ptr{ elem } { return types::prune{ s = c.ty, t = elem } }
+        return types::NO_TYPE
+    }
+
+    // A name, or a path of fields from one: evaluating it again gives the same place, so
+    // lowering needs no temporary for it.
+    fn simple_place { e: syntax::Expr } -> bool {
+        let mut x = e
+        while true {
+            match x.k {
+                field{ base } => { x = base.* }
+                path{ segs } => { return segs.len == 1 and segs[0].targs == null }
+                else => { return false }
+            }
+        }
+        return false
+    }
+
+    // The places the put and the holes' bound functions hold are one call's mut references
+    // (§3.1): `@fmt(utf8::push_bytes{ &b, _ }, "{}", w{ &b, _ })` is two. The holes' are what a
+    // writer holds, as a bind's are.
+    fn fmt_exclusive { mut c: Checker, e: syntax::Expr, sink: ?syntax::Expr, holes: []syntax::Expr } -> []Place {
+        let mut refs = list::new(HeldRef){ realloc = arena::alloc, heap = c.heap }
+        if sink != null and sink.k is addr{ e = x } {
+            let p = place_path{ c, e = x.* }
+            if p != null { add_ref{ xs = &refs, r = HeldRef{ p, holder = "", field = "", at = x.span } } }
+        }
+        let mut i: usize = 0
+        while i < holes.len {
+            let h = holes[i]
+            let holder = match h.k {
+                path{ segs } => { if nodes::get{ m = c.convs, key = expr_key{ e = h } } == null { segs[0].name.text } else { source_text{ c, span = h.span } } }
+                else => { source_text{ c, span = h.span } }
+            }
+            held_refs{ xs = &refs, c, places = held_of{ c, e = h }, holder, field = "", at = h.span }
+            i = i + 1
+        }
+        overlapping{ &c, e, rs = list::items{ list = refs }, callee = NONE, name = utf8::from_literal{ "" } }
+        return places_of{ c, rs = list::items{ list = refs } }
+    }
+
+    // ---- an @fmt that makes text (§13, Formatting): a `fmt::Writer(E)`, or written through a put
+
+    // Whether t is a put, `fmt::Put(E)`: a function of one read-only `[]u8` field that returns a
+    // bare `!`.
+    fn is_put { c: Checker, t: Id } -> bool {
+        let func{ fields, ret, external } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } else { return false }
+        if external or fields.len != 1 or fields[0].mutable or not void_result{ c, t = ret } { return false }
+        let slice{ elem, mutable } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = fields[0].ty } } else { return false }
+        return not mutable and types::prune{ s = c.ty, t = elem } == types::U8
+    }
+
+    // The put of writer type t, `fmt::Writer(E)`: a bound function of one read-only field, a put,
+    // that returns a bare `!`. NO_TYPE if t isn't one.
+    fn writer_put { c: Checker, t: Id } -> Id {
+        if t == types::NO_TYPE { return types::NO_TYPE }
+        let func{ fields, ret, bound, external } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } else { return types::NO_TYPE }
+        if not bound or external or fields.len != 1 or fields[0].mutable or not void_result{ c, t = ret } { return types::NO_TYPE }
+        if not is_put{ c, t = fields[0].ty } { return types::NO_TYPE }
+        return types::prune{ s = c.ty, t = fields[0].ty }
+    }
+
+    // The writer type of put p, `&fn{ put: P } -> E!`, with p's result: what a writer piece
+    // converts to (rule 6).
+    fn writer_of_put { mut c: Checker, p: Id } -> Id {
+        let mut fs = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
+        add_field{ xs = &fs, f = types::Field{ name = "put", mutable = false, ty = p } }
+        return types::func{ s = &c.ty, fields = list::items{ list = fs }, ret = result_of{ c, t = p }, bound = true, external = false, keeps = from_put{ c }, thread = false }
+    }
+
+    // A writer's contract, `from put`: it passes its put's errors up, which may hold what the
+    // put does (§14, Escape check, rule 7).
+    fn from_put { c: Checker } -> []types::Keep {
+        let mut ks = list::new(types::Keep){ realloc = arena::alloc, heap = c.heap }
+        try! list::push{ list = &ks, item = types::Keep{ arg = "put", into = "", place = false, .. } }
+        return list::items{ list = ks }
+    }
+
+    // `@fmt("format", args...)` where a writer is expected, `fmt::Writer(E)` (value), or
+    // `@fmt(put, "format", args...)`, whose put is a `fmt::Put(E)`: put is the put's type, and
+    // ty the @fmt's, the writer's or the put's result.
+    fn fmt_text { mut c: Checker, e: syntax::Expr, args: []syntax::Expr, put: Id, ty: Id, value: bool } -> Id {
+        let first: usize = if value { 0 } else { 1 }
+        let mut ok = true
+        if not value and args.len < 2 {
+            error{ &c, at = expr_at{ e }, msg = utf8::from_literal{ "@fmt needs a format after its put: a string literal" } }
+            ok = false
+        }
+        let mut pieces = list::new(Piece){ realloc = arena::alloc, heap = c.heap }
+        let mut holes = list::new(syntax::Expr){ realloc = arena::alloc, heap = c.heap }
+        if args.len > first {
+            if not fmt_parts{ &c, e, f = args[first], args = args[first + 1..], &pieces, &holes } { ok = false }
+        }
+        let hs = list::items{ list = holes }
+        // The put's places and the holes' are one call's (§3.1), as a bind's are.
+        let mut all = list::new(syntax::Expr){ realloc = arena::alloc, heap = c.heap }
+        if not value { try! list::push{ list = &all, item = args[0] } }
+        for h in hs { try! list::push{ list = &all, item = h } }
+        let held = fmt_exclusive{ &c, e, sink = null, holes = list::items{ list = all } }
+        if value and ok and not holds_errors{ c, big = result_of{ c, t = ty }, small = result_of{ c, t = put } } {
+            errorf{ &c, at = expr_at{ e }, msg = @fmt("an @fmt's writer fails with its put's errors, and {} can't hold them", tstr{ c, t = ty }.bytes) }
+            ok = false
+        }
+        if not ok { return ty }
+        let si = @as(u32, c.sites.len)
+        let st = Site{
+            at = expr_at{ e }, ns = c.sc.ns, sink = put,
+            pieces = list::items{ list = pieces }, holes = hs, value, ty, ..
+        }
+        try! list::push{ list = &c.sites, item = st }
+        try! map::put{ m = &c.site_of, key = expr_key{ e }, value = si }
+        try! list::push{ list = &c.fmts, item = e }
+        if value { try! map::put{ m = &c.holds, key = expr_key{ e }, value = held } }
+        return ty
+    }
+
+    // Whether result big, a `!`, holds the errors of result small: any error, the same set, or
+    // a set of the errors small's set has.
+    fn holds_errors { c: Checker, big: Id, small: Id } -> bool {
+        let res{ errs = b } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = big } } else { return false }
+        let res{ errs = s } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = small } } else { return false }
+        let bs = types::prune{ s = c.ty, t = b }
+        let ss = types::prune{ s = c.ty, t = s }
+        if bs == ss or any_error{ c, t = bs } { return true }
+        if types::get{ s = c.ty, id = bs } is eset{ errs = big_errs, open = big_open } {
+            match types::get{ s = c.ty, id = ss } {
+                eset{ errs = small_errs, open = small_open } => {
+                    if small_open and not big_open { return false }
+                    for d in small_errs { if not has_id{ xs = big_errs, n = d } { return false } }
+                    return true
+                }
+                else => { return false }
+            }
+        }
+        return false
+    }
+
+    // How rule 5 writes a value of type t, in the language: `bytes` for a strlit, a `[]u8` or a
+    // `[]mut u8`, `cstr`, `int` for a signed integer and `uint` for an unsigned one, `f64`,
+    // `f32`, `bool`, and `fault` for an error; the same for a distinct type over one of them.
+    // Empty for any other type, which only a writer writes.
+    fn written_as { c: Checker, t: Id } -> []u8 {
+        let x = types::undistinct{ s = c.ty, t }
+        if x == types::STRLIT { return "bytes" }
+        if x == types::CSTR { return "cstr" }
+        if is_errs{ c, t = x } { return "fault" }
+        match types::get{ s = c.ty, id = x } {
+            slice{ elem } => { if types::prune{ s = c.ty, t = elem } == types::U8 { return "bytes" } }
+            prim{ p } => {
+                return match p {
+                    bool => { "bool" }
+                    f32 => { "f32" }
+                    f64 => { "f64" }
+                    else => { if types::signed{ p } { "int" } else { "uint" } }
+                }
+            }
+            else => {}
+        }
+        return ""
+    }
+
+    // How each piece of an @fmt that makes text is written, once the body's types are settled
+    // (rules 5 to 7a): text as its bytes, a hole by the language, as a writer piece or as
+    // derived text; anything else is an error that says what to write.
+    fn put_calls { mut c: Checker, st: Site } {
+        let ps = st.pieces
+        let mut h: usize = 0
+        let mut i: usize = 0
+        while i < ps.len {
+            let p = ps[i]
+            i = i + 1
+            if not p.hole {
+                fmt_text_ok{ &c, text = p.text, at = p.at }
+                ps[i - 1].push = "lit"
+                continue
+            }
+            let e = st.holes[h]
+            h = h + 1
+            let t = types::zonk{ s = &c.ty, t = type_of_expr{ c, e } }
+            let at = expr_at{ e }
+            ps[i - 1].ty = t
+            ps[i - 1].at = at
+            if t == types::ERROR { continue }
+            if e.k is str{ bytes } { fmt_text_ok{ &c, text = bytes, at } }
+            if p.spec.derived {
+                ps[i - 1].push = "derived"
+                continue
+            }
+            // A distinct type isn't written as its base (rule 7): it was named apart from it.
+            if is_distinct{ c, t } {
+                no_distinct{ &c, e, t, at }
+                continue
+            }
+            let kind = written_as{ c, t }
+            if kind.len > 0 {
+                ps[i - 1].push = kind
+                if p.spec.given {
+                    let wrap = spec_type{ &c, spec = p.spec, t, at } ifnull { continue }
+                    ps[i - 1].wrap = wrap
+                    // A signed integer's bits in another base are an unsigned one's.
+                    if slice::eq_bytes{ a = kind, b = "int" } and p.spec.base != 10 { ps[i - 1].push = "uint" }
+                }
+                continue
+            }
+            if types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } is func{ external } and not external {
+                if p.spec.given {
+                    errorf{ &c, at, msg = @fmt("`{}` has a spec, which is for an integer, a float or a string, and this argument is a function: write `{{}}`, and give the writer what the spec says", shown_hole{ c, hole = p.spec.text }) }
+                    continue
+                }
+                writer_hole{ &c, e, t, put = st.sink, at }
+                ps[i - 1].push = "writer"
+                continue
+            }
+            // A spec on anything else says which part doesn't apply (rule 8).
+            if p.spec.given {
+                _ = spec_type{ &c, spec = p.spec, t, at }
+                continue
+            }
+            no_writing{ &c, e, t, at }
+        }
+    }
+
+    // A function in a hole is a writer piece (rule 6): it converts to `&fn{ put: P } -> E!`, P
+    // being the @fmt's put, which it is called with.
+    fn writer_hole { mut c: Checker, e: syntax::Expr, t: Id, put: Id, at: source::Span } {
+        let w = writer_of_put{ &c, p = put }
+        c.conv_at = at
+        if coerce{ &c, a = t, e = w } is fail {
+            let mut set = types::ERROR
+            if types::get{ s = c.ty, id = result_of{ c, t = put } } is res{ errs } { set = errs }
+            errorf{ &c, at, msg = @fmt("a function in a hole is a writer, which @fmt calls with its put: a `fmt::Writer(E)` with E = {}, and this is {}", tstr{ c, t = set }.bytes, tstr{ c, t }.bytes) }
+            return
+        }
+        // It is called as w, whose contract says what it keeps (check_fn_values).
+        try! map::put{ m = &c.pieces_as, key = expr_key{ e }, value = w }
+    }
+
+    // A hole of type t that the language doesn't write and no writer piece names (rule 7): an
+    // error that says what to write. A struct of one field that rule 5 writes has that field
+    // as its safe fix (`name.bytes` for a utf8::String). Otherwise the error names the fns of
+    // the program whose context is a put and a t, each as a suggestion, and never picks one;
+    // and `{:?}`.
+    fn no_writing { mut c: Checker, e: syntax::Expr, t: Id, at: source::Span } {
+        let text = source_text{ c, span = e.span }
+        if let f = one_written_field{ &c, t } {
+            let mut m = message{ c }
+            try! utf8::push_fmt{ b = &m, text = @fmt("write `{}`", field_of_text{ c, e, field = f }) }
+            field_fix{ &c, e, field = f, msg = utf8::view{ b = m } }
+            errorf{ &c, at, msg = @fmt("@fmt doesn't write {} itself, and it holds one field, `{}`, which it does: write `{}`, or name a writer of it, or write `{{:?}}` for its derived text", a_type{ c, t }.bytes, f, field_of_text{ c, e, field = f }) }
+            return
+        }
+        let mut say = message{ c }
+        let ws = put_writers{ &c, t }
+        for d at k in ws {
+            let call = call_name{ c, d, file = e.span.file }
+            let piece = writer_piece{ c, d, name = call.text, e, value = put_value_field{ c, d } }
+            let mut m = message{ c }
+            try! utf8::push_fmt{ b = &m, text = @fmt("write `{}`", piece) }
+            suggest_at{ &c, at = e.span, text = piece, msg = utf8::view{ b = m } }
+            try! utf8::push{ b = &say, s = if k == 0 { utf8::from_literal{ ": " } } else if k + 1 == ws.len { utf8::from_literal{ " or " } } else { utf8::from_literal{ ", " } } }
+            try! utf8::push_fmt{ b = &say, text = @fmt("`{}`", piece) }
+        }
+        let mut hint = message{ c }
+        if is_enum{ c, t } {
+            try! utf8::push{ b = &hint, s = utf8::from_literal{ "; an enum converts to an integer with `@as`" } }
+        } else if types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } is opt {
+            try! utf8::push{ b = &hint, s = utf8::from_literal{ "; an optional gives a value with `ifnull`" } }
+        }
+        errorf{ &c, at, msg = @fmt("@fmt doesn't write {} itself: name a writer of it in the hole, a fn of a put and the value bound to it{}, or write `{{:?}}` for its derived text{}", a_type{ c, t }.bytes, utf8::view{ b = say }.bytes, utf8::view{ b = hint }.bytes) }
+        _ = text
+    }
+
+    // A hole of distinct type t, with or without a spec (rule 7): an error. Written as its base
+    // it would read as a plain number or text, which a `data::Id` printed as `8193` showed. The
+    // error names t's writers, each a suggestion, `@as(BASE, x)` for its base's text, a
+    // suggestion too, and `{:?}`; it picks none.
+    fn no_distinct { mut c: Checker, e: syntax::Expr, t: Id, at: source::Span } {
+        let base = distinct_base{ c, t }
+        let text = source_text{ c, span = e.span }
+        let mut say = message{ c }
+        let ws = put_writers{ &c, t }
+        for d at k in ws {
+            let call = call_name{ c, d, file = e.span.file }
+            let piece = writer_piece{ c, d, name = call.text, e, value = put_value_field{ c, d } }
+            let mut m = message{ c }
+            try! utf8::push_fmt{ b = &m, text = @fmt("write `{}`", piece) }
+            suggest_at{ &c, at = e.span, text = piece, msg = utf8::view{ b = m } }
+            try! utf8::push{ b = &say, s = if k == 0 { utf8::from_literal{ ", " } } else if k + 1 == ws.len { utf8::from_literal{ " or " } } else { utf8::from_literal{ ", " } } }
+            try! utf8::push_fmt{ b = &say, text = @fmt("`{}`", piece) }
+        }
+        let mut cast = message{ c }
+        try! utf8::push_fmt{ b = &cast, text = @fmt("@as({}, {})", tstr{ c, t = base }.bytes, text) }
+        let mut m = message{ c }
+        try! utf8::push_fmt{ b = &m, text = @fmt("write `{}`", utf8::view{ b = cast }.bytes) }
+        suggest_at{ &c, at = e.span, text = utf8::view{ b = cast }.bytes, msg = utf8::view{ b = m } }
+        errorf{ &c, at, msg = @fmt("@fmt doesn't write {} as its base, {}, a distinct type being named apart from it: name a writer of it in the hole{}, write `{}` for its base's text, or write `{{:?}}` for its derived text", a_type{ c, t }.bytes, tstr{ c, t = base }.bytes, utf8::view{ b = say }.bytes, utf8::view{ b = cast }.bytes) }
+    }
+
+    // The one field of struct type t, if rule 5 writes it.
+    fn one_written_field { mut c: Checker, t: Id } -> ?[]u8 {
+        let x = types::undistinct{ s = c.ty, t }
+        let record{ decl, args } = types::get{ s = c.ty, id = x } else { return null }
+        let fields = subst_fields{ &c, fields = get_decl{ c, d = decl }.fields, decl, args }
+        if fields.len != 1 or written_as{ c, t = fields[0].ty }.len == 0 { return null }
+        return fields[0].name
+    }
+
+    // x's text with `.field` after it, in parentheses unless x is a name, a field, a call or an index.
+    fn field_of_text { c: Checker, e: syntax::Expr, field: []u8 } -> []u8 {
+        let mut m = message{ c }
+        let text = str{ s = source_text{ c, span = e.span } }
+        if postfix_ok{ e } { try! utf8::push_fmt{ b = &m, text = @fmt("{}.{}", text.bytes, field) } } else { try! utf8::push_fmt{ b = &m, text = @fmt("({}).{}", text.bytes, field) } }
+        return utf8::view{ b = m }.bytes
+    }
+
+    fn postfix_ok { e: syntax::Expr } -> bool {
+        return e.k is path | field | deref | index | braced | builtin
+    }
+
+    // The safe fix that writes x's field: `.field` after it, or x in parentheses and then it.
+    fn field_fix { mut c: Checker, e: syntax::Expr, field: []u8, msg: utf8::String } {
+        let mut after = message{ c }
+        if postfix_ok{ e } {
+            try! utf8::push_fmt{ b = &after, text = @fmt(".{}", field) }
+            fix_at{ &c, at = point{ span = e.span, at = e.span.end }, text = utf8::view{ b = after }.bytes, msg }
+            return
+        }
+        try! utf8::push_fmt{ b = &after, text = @fmt(").{}", field) }
+        let mut edits = list::new(diag::Edit){ realloc = arena::alloc, heap = c.heap }
+        try! list::push{ list = &edits, item = diag::Edit{ span = point{ span = e.span, at = e.span.start }, text = "(" } }
+        try! list::push{ list = &edits, item = diag::Edit{ span = point{ span = e.span, at = e.span.end }, text = utf8::view{ b = after }.bytes } }
+        fix_edits{ &c, edits = list::items{ list = edits }, safe = true, msg }
+    }
+
+    // A writer piece of fn d, named `name`, for hole x: `name{ value = x, _ }`, or with x a name
+    // that is the value field's, `name{ x, _ }`.
+    fn writer_piece { c: Checker, d: u32, name: []u8, e: syntax::Expr, value: []u8 } -> []u8 {
+        let mut m = message{ c }
+        let text = source_text{ c, span = e.span }
+        let pun = e.k is path{ segs } and segs.len == 1 and slice::eq_bytes{ a = text, b = value }
+        if pun { try! utf8::push_fmt{ b = &m, text = @fmt("{}{{ {}, _ }}", name, text) } } else { try! utf8::push_fmt{ b = &m, text = @fmt("{}{{ {} = {}, _ }}", name, value, text) } }
+        _ = d
+        return utf8::view{ b = m }.bytes
+    }
+
+    // The fns of the program, in order, that write a t to a put: two read-only fields, a put
+    // and a t, as code here sees them (rule 7).
+    fn put_writers { mut c: Checker, t: Id } -> []u32 {
+        let mut out = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+        for d in list::items{ list = c.fns } {
+            let x = get_decl{ c, d }
+            if x.kind != Kind::func or x.fields.len != 2 or x.fields[0].mutable or x.fields[1].mutable { continue }
+            if not sees{ c, from = c.sc.from, scope = x.scope } { continue }
+            let p: usize = if is_put{ c, t = x.fields[0].ty } { 0 } else if is_put{ c, t = x.fields[1].ty } { 1 } else { 2 }
+            if p == 2 { continue }
+            let args = no_args{ &c, n = x.tparams.len }
+            if types::instance{ s = c.ty, p = x.fields[1 - p].ty, t, decl = d, args } { push{ xs = &out, n = d } }
+        }
+        return list::items{ list = out }
+    }
+
+    // The value field of a put writer d: the field that isn't its put.
+    fn put_value_field { c: Checker, d: u32 } -> []u8 {
+        let fs = get_decl{ c, d }.fields
+        return if is_put{ c, t = fs[0].ty } { fs[1].name } else { fs[0].name }
+    }
+
+    // The std type a hole with a spec gives std's fmt functions for a value of type t
+    // (rule 8): fmt::Int for a signed integer, fmt::Uint for an unsigned one and for any
+    // integer's bits in another base, fmt::F64 or fmt::F32, and fmt::Text for a string literal,
+    // a `[]u8` or a `[]mut u8`. Null after reporting at `at` that the spec doesn't apply.
+    fn spec_type { mut c: Checker, spec: HoleSpec, t: Id, at: source::Span } -> ?Id {
+        let hole = str{ s = shown_hole{ c, hole = spec.text } }
+        let bt = op_type{ c, t }
+        let p = types::prim_of{ s = c.ty, t = bt }
+        let integer = types::is_int{ s = c.ty, t = bt }
+        let float = types::is_float{ s = c.ty, t = bt }
+        let text = slice::eq_bytes{ a = written_as{ c, t }, b = "bytes" }
+        if not integer and not float and not text {
+            errorf{ &c, at, msg = @fmt("`{}` has a spec, which is for an integer, a float or a string, and this argument is {}: write `{{}}`", hole.bytes, a_type{ c, t }.bytes) }
+            return null
+        }
+        if spec.base != 10 and not integer {
+            errorf{ &c, at, msg = @fmt("`{}` writes an integer in base {}, and this argument is {}: drop the `{}`", hole.bytes, spec.base, a_type{ c, t }.bytes, spec.text[spec.text.len - 2..spec.text.len - 1]) }
+            return null
+        }
+        if spec.precision >= 0 and not float {
+            let fix: utf8::String = if integer { utf8::from_literal{ ": drop the precision, or convert the argument with `@as(f64, ...)`" } } else { utf8::from_literal{ ": drop the precision" } }
+            errorf{ &c, at, msg = @fmt("`{}` has a precision, which is a float's digits after the point, and this argument is {}{}", hole.bytes, a_type{ c, t }.bytes, fix.bytes) }
+            return null
+        }
+        if spec.zero and text {
+            errorf{ &c, at, msg = @fmt("`{}` pads with zeros, which is for a number, and this argument is {}: drop the `0`", hole.bytes, a_type{ c, t }.bytes) }
+            return null
+        }
+        let name = if text { "Text" } else if float { if is_f32{ t = bt } { "F32" } else { "F64" } } else if spec.base != 10 or (p != null and not types::signed{ p }) { "Uint" } else { "Int" }
+        let wrap = std_type_in{ &c, space = "fmt", name }
+        if wrap == types::ERROR {
+            errorf{ &c, at, msg = @fmt("`{}` needs std's `fmt::{}`, which this program's std doesn't declare", hole.bytes, name) }
+            return null
+        }
+        return wrap
+    }
+
+    // ---- an @fmt with a sink first, the old form: its fix is its sink fn's call (spec §21)
+
+    // `@fmt(&b, "format", args...)` is an error whose fix is `SINK_FN{ &b, text = @fmt("format",
+    // args...) }`: std's io::print_fmt for an Io, and otherwise the one fn of the program whose
+    // context is a `mut` B and a writer, a program's own before std's. A sink fn that returns
+    // nothing takes the `_ = `, `try` or `try!` before the @fmt with it.
+    fn sink_rewrite { mut c: Checker, e: syntax::Expr, args: []syntax::Expr, sink: Id } {
+        let io = std_decl_top{ c, name = "Io" }
+        let b = types::prune{ s = c.ty, t = sink }
+        let mut d = NONE
+        if types::get{ s = c.ty, id = b } is cap{ decl } and decl == io {
+            d = std_fn{ c, space = "io", name = "print_fmt" }
+        } else {
+            let mut found = sink_fns{ &c, b }
+            // A program's own sink fn for its type comes before std's generic one.
+            if found.len > 1 {
+                let mut own = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+                for f in found {
+                    if not (c.std_ns != NONE and encloses{ c, outer = c.std_ns, inner = get_decl{ c, d = f }.ns }) { push{ xs = &own, n = f } }
+                }
+                if own.len > 0 { found = list::items{ list = own } }
+            }
+            if found.len == 1 { d = found[0] }
+            if found.len > 1 {
+                errorf{ &c, at = expr_at{ e }, msg = @fmt("@fmt takes a put first, not a sink, and more than one fn takes {} and a `fmt::Writer`: call the one meant with `text = @fmt(...)`", a_type{ c, t = b }.bytes) }
+                return
+            }
+        }
+        if d == NONE {
+            errorf{ &c, at = expr_at{ e }, msg = @fmt("@fmt takes a put first, not a sink, and no fn takes {} and a `fmt::Writer`: declare a sink fn, `fn NAME {{ mut b: {}, text: fmt::Writer(E) }}`, and call it with `text = @fmt(...)`", a_type{ c, t = b }.bytes, tstr{ c, t = b }.bytes) }
+            return
+        }
+        let x = get_decl{ c, d }
+        let field = if x.fields[0].mutable { x.fields[0].name } else { x.fields[1].name }
+        let text_field = if x.fields[0].mutable { x.fields[1].name } else { x.fields[0].name }
+        let sink_text = source_text{ c, span = args[0].span }
+        let mut arg = message{ c }
+        if args[0].k is addr{ e = y } and y.k is path{ segs } and segs.len == 1 and slice::eq_bytes{ a = segs[0].name.text, b = field } {
+            try! utf8::push_fmt{ b = &arg, text = @fmt("{}", sink_text) }
+        } else {
+            try! utf8::push_fmt{ b = &arg, text = @fmt("{} = {}", field, sink_text) }
+        }
+        let call = call_name{ c, d, file = e.span.file }
+        let mut head = message{ c }
+        try! utf8::push_fmt{ b = &head, text = @fmt("{}{{ {}, {} = @fmt(", call.text, utf8::view{ b = arg }.bytes, text_field) }
+        let mut edits = list::new(diag::Edit){ realloc = arena::alloc, heap = c.heap }
+        let nothing = types::prune{ s = c.ty, t = x.ret } == types::VOID
+        if nothing {
+            let from = result_prefix{ c, e }
+            if from < e.span.start { try! list::push{ list = &edits, item = diag::Edit{ span = source::Span{ file = e.span.file, start = from, end = e.span.start }, text = "" } } }
+        }
+        try! list::push{ list = &edits, item = diag::Edit{ span = source::Span{ file = e.span.file, start = e.span.start, end = args[1].span.start }, text = utf8::view{ b = head }.bytes } }
+        try! list::push{ list = &edits, item = diag::Edit{ span = point{ span = e.span, at = e.span.end }, text = " }" } }
+        if call.used.len > 0 {
+            let names = try! alloc::make([]u8, Heap){ realloc = arena::alloc, heap = c.heap, count = 1 }
+            names[0] = call.used
+            try! list::push{ list = &edits, item = use_edit{ c, file = e.span.file, base = "std", names } }
+        }
+        let mut m = message{ c }
+        try! utf8::push_fmt{ b = &m, text = @fmt("write `{}{{ {}, {} = @fmt(...) }}`", call.text, utf8::view{ b = arg }.bytes, text_field) }
+        if own_file{ c, file = e.span.file } { fix_edits{ &c, edits = list::items{ list = edits }, safe = true, msg = utf8::view{ b = m } } }
+        errorf{ &c, at = expr_at{ e }, msg = @fmt("@fmt takes a put first, not a sink: an @fmt makes text, which a sink fn takes, so write `{}{{ {}, {} = @fmt(...) }}`", call.text, utf8::view{ b = arg }.bytes, text_field) }
+    }
+
+    // The fns of the program whose context is a `mut` b, the sink, and a writer.
+    fn sink_fns { mut c: Checker, b: Id } -> []u32 {
+        let mut out = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+        for d in list::items{ list = c.fns } {
+            let x = get_decl{ c, d }
+            if x.kind != Kind::func or x.fields.len != 2 or x.fields[0].mutable == x.fields[1].mutable { continue }
+            if not sees{ c, from = c.sc.from, scope = x.scope } { continue }
+            let s = if x.fields[0].mutable { x.fields[0] } else { x.fields[1] }
+            let w = if x.fields[0].mutable { x.fields[1] } else { x.fields[0] }
+            if writer_put{ c, t = w.ty } == types::NO_TYPE { continue }
+            let args = no_args{ &c, n = x.tparams.len }
+            if types::instance{ s = c.ty, p = s.ty, t = b, decl = d, args } { push{ xs = &out, n = d } }
+        }
+        return list::items{ list = out }
+    }
+
+    // Where the `_ = `, `try` or `try!` right before @fmt e starts, or e's start if there is
+    // none: what a sink fn that returns nothing takes away with the @fmt's result.
+    fn result_prefix { c: Checker, e: syntax::Expr } -> u32 {
+        let text = c.files[e.span.file].text
+        let mut i = @as(usize, e.span.start)
+        while i > 0 and (text[i - 1] == ' ' or text[i - 1] == '\t') { i = i - 1 }
+        if i >= 4 and slice::eq_bytes{ a = text[i - 4..i], b = "try!" } and (i == 4 or not ident_byte{ b = text[i - 5] }) { return @as(u32, i - 4) }
+        if i >= 3 and slice::eq_bytes{ a = text[i - 3..i], b = "try" } and (i == 3 or not ident_byte{ b = text[i - 4] }) { return @as(u32, i - 3) }
+        if i >= 1 and text[i - 1] == '=' {
+            let mut j = i - 1
+            while j > 0 and (text[j - 1] == ' ' or text[j - 1] == '\t') { j = j - 1 }
+            if j >= 1 and text[j - 1] == '_' and (j == 1 or not ident_byte{ b = text[j - 2] }) { return @as(u32, j - 1) }
+        }
+        return e.span.start
+    }
+
+    fn ident_byte { b: u8 } -> bool {
+        return (b >= 'a' and b <= 'z') or (b >= 'A' and b <= 'Z') or (b >= '0' and b <= '9') or b == '_'
+    }
+
+    // n generic arguments, none known yet.
+    fn no_args { mut c: Checker, n: usize } -> []mut Id {
+        let mut out = list::new(Id){ realloc = arena::alloc, heap = c.heap }
+        let mut i: usize = 0
+        while i < n {
+            try! list::push{ list = &out, item = types::NO_TYPE }
+            i = i + 1
+        }
+        return list::items{ list = out }
+    }
+
+    // The pieces of a format: text as it is, except that `{{` and `}}` stand for braces, and
+    // holes, `{}`. Null after reporting at `at` what is wrong with it.
+    fn fmt_pieces { mut c: Checker, s: []u8, at: source::Span } -> ?[]mut Piece {
+        let mut out = list::new(Piece){ realloc = arena::alloc, heap = c.heap }
+        let mut text = list::new(u8){ realloc = arena::alloc, heap = c.heap }
+        let mut i: usize = 0
+        while i < s.len {
+            let ch = s[i]
+            let next: u8 = if i + 1 < s.len { s[i + 1] } else { 0 }
+            if (ch == '{' and next == '{') or (ch == '}' and next == '}') {
+                push_byte{ xs = &text, n = ch }
+                i = i + 2
+            } else if ch == '{' {
+                let mut j = i + 1
+                while j < s.len and s[j] != '}' { j = j + 1 }
+                if j >= s.len {
+                    error{ &c, at, msg = utf8::from_literal{ "the format has a `{` without a `}`; write `{{` for a brace" } }
+                    return null
+                }
+                let mut spec = no_spec{}
+                if j != i + 1 and s[i + 1] == ':' {
+                    spec = hole_spec{ &c, hole = s[i..j + 1], at } ifnull { return null }
+                } else if j != i + 1 {
+                    let mut m = message{ c }
+                    try! utf8::push{ b = &m, s = utf8::from_literal{ "bad hole `" } }
+                    let mut q = i
+                    while q <= j {
+                        let code: u32 = if s[q] < 128 { s[q] } else { 65533 }      // as ctxi's "replace"
+                        try! utf8::push_char{ b = &m, c = code }
+                        q = q + 1
+                    }
+                    try! utf8::push{ b = &m, s = utf8::from_literal{ "` in the format: a hole is `{}`, or with a spec after a colon `{:>8}`, `{:08x}` or `{:.3}`, and a function writes a value another way, as `utf8::write_char{ c, _ }`" } }
+                    error{ &c, at, msg = utf8::view{ b = m } }
+                    return null
+                }
+                if text.len > 0 {
+                    add_piece{ xs = &out, p = Piece{ hole = false, text = list::items{ list = text }, push = "", ty = types::STRLIT, at, spec = no_spec{}, wrap = types::NO_TYPE } }
+                    text = list::new(u8){ realloc = arena::alloc, heap = c.heap }
+                }
+                add_piece{ xs = &out, p = Piece{ hole = true, text = "", push = "", ty = types::NO_TYPE, at, spec, wrap = types::NO_TYPE } }
+                i = j + 1
+            } else if ch == '}' {
+                error{ &c, at, msg = utf8::from_literal{ "the format has a `}` without a `{`; write `}}` for a brace" } }
+                return null
+            } else {
+                push_byte{ xs = &text, n = ch }
+                i = i + 1
+            }
+        }
+        if text.len > 0 {
+            add_piece{ xs = &out, p = Piece{ hole = false, text = list::items{ list = text }, push = "", ty = types::STRLIT, at, spec = no_spec{}, wrap = types::NO_TYPE } }
+        }
+
+        return list::items{ list = out }
+    }
+
+    // The spec of hole `{:...}`, or null after reporting at `at` what is wrong with it:
+    // `[<>^][0][width][.precision][x|X|b|o]`, in that order, each part optional but not all.
+    fn hole_spec { mut c: Checker, hole: []u8, at: source::Span } -> ?HoleSpec {
+        let s = hole[2..hole.len - 1]
+        let mut sp = no_spec{}
+        sp.given = true
+        sp.text = hole
+        let shown = str{ s = shown_hole{ c, hole } }
+        // `{:?}`: derived text (rule 7a), which takes no other part.
+        if slice::eq_bytes{ a = s, b = "?" } {
+            sp.derived = true
+            return sp
+        }
+        for b in s {
+            if b == '?' {
+                errorf{ &c, at, msg = @fmt("bad format spec `{}`: `?` writes the value's derived text, and is a spec of its own: write `{{:?}}`", shown.bytes) }
+                return null
+            }
+        }
+        let mut i: usize = 0
+        if i < s.len and (s[i] == '<' or s[i] == '>' or s[i] == '^') {
+            sp.align = if s[i] == '<' { 1 } else if s[i] == '>' { 2 } else { 3 }
+            i = i + 1
+        }
+        if i < s.len and s[i] == '0' {
+            sp.zero = true
+            i = i + 1
+        }
+        let mut digits: usize = 0
+        while i < s.len and s[i] >= '0' and s[i] <= '9' {
+            if digits == 0 and s[i] == '0' { break }
+            if sp.width <= 255 { sp.width = sp.width * 10 + (s[i] - '0') }
+            digits = digits + 1
+            i = i + 1
+        }
+        if i < s.len and s[i] == '.' {
+            i = i + 1
+            let from = i
+            let mut n: i32 = 0
+            while i < s.len and s[i] >= '0' and s[i] <= '9' {
+                if n <= 30 { n = n * 10 + (s[i] - '0') }
+                i = i + 1
+            }
+            if i == from {
+                errorf{ &c, at, msg = @fmt("bad format spec `{}`: a precision is digits after the `.`, as `{{:.3}}`", shown.bytes) }
+                return null
+            }
+            sp.precision = n
+        }
+        if i < s.len and (s[i] == 'x' or s[i] == 'X' or s[i] == 'b' or s[i] == 'o') {
+            sp.base = if s[i] == 'b' { 2 } else if s[i] == 'o' { 8 } else { 16 }
+            sp.upper = s[i] == 'X'
+            i = i + 1
+        }
+        if i < s.len or s.len == 0 {
+            errorf{ &c, at, msg = @fmt("bad format spec `{}`: a spec is `{{:[<>^][0][width][.precision][x|X|b|o]}}`, in that order, as `{{:>8}}`, `{{:08x}}` or `{{:.3}}`; a hole without one is `{{}}`", shown.bytes) }
+            return null
+        }
+        if sp.width > 255 {
+            errorf{ &c, at, msg = @fmt("bad format spec `{}`: a width is at most 255", shown.bytes) }
+            return null
+        }
+        if sp.precision > 30 {
+            errorf{ &c, at, msg = @fmt("bad format spec `{}`: a precision is at most 30", shown.bytes) }
+            return null
+        }
+        if sp.zero and sp.width == 0 {
+            errorf{ &c, at, msg = @fmt("bad format spec `{}`: `0` pads a number with zeros up to a width, and there is none: write the width, as `{{:08}}`", shown.bytes) }
+            return null
+        }
+        if sp.zero and sp.align != 0 {
+            errorf{ &c, at, msg = @fmt("bad format spec `{}`: `0` puts zeros between a number's sign and its digits, so it takes no `<`, `>` or `^`: write `{{:{}}}`", shown.bytes, s[1..]) }
+            return null
+        }
+        return sp
+    }
+
+    // A hole as a message shows it: a byte that isn't ASCII as `?`.
+    fn shown_hole { c: Checker, hole: []u8 } -> []u8 {
+        let mut out = list::new(u8){ realloc = arena::alloc, heap = c.heap }
+        for b in hole { try! list::push{ list = &out, item = if b < 128 { b } else { '?' } } }
+        return list::items{ list = out }
+    }
+
+    fn push_byte { mut xs: list::List(u8, Heap), n: u8 } {
+        try! list::push{ list = &xs, item = n }
+    }
+
+    fn add_piece { mut xs: list::List(Piece, Heap), p: Piece } {
+        try! list::push{ list = &xs, item = p }
+    }
+
+    // The site of an @fmt, or null if it has none.
+    fn site_at { c: Checker, e: syntax::Expr } -> ?Site {
+        let si = map::get{ m = c.site_of, key = expr_key{ e } } ifnull { return null }
+        return list::items{ list = c.sites }[si]
+    }
+
+    // The pieces of an @fmt, or null if it has no site.
+    fn site_pieces { c: Checker, e: syntax::Expr } -> ?[]mut Piece {
+        let st = site_at{ c, e } ifnull { return null }
+        return st.pieces
+    }
+
+    // How each piece of an @fmt is written, once the body's types are settled (put_calls).
+    fn fmt_calls { mut c: Checker, e: syntax::Expr } {
+        let si = map::get{ m = c.site_of, key = expr_key{ e } } ifnull { return }
+        put_calls{ &c, st = list::items{ list = c.sites }[si] }
+    }
+
+    // "an i32", "a utf8::String": a type with its article, for a message.
+    fn a_type { c: Checker, t: Id } -> utf8::String {
+        let mut m = message{ c }
+        let name = tstr{ c, t }
+        let first: u8 = if name.bytes.len > 0 { name.bytes[0] } else { 0 }
+        // As it is said: "an f64" and "an i32", "a u8" and "a utf8::String".
+        let floating = name.bytes.len == 3 and first == 'f'
+        let vowel = first == 'a' or first == 'e' or first == 'i' or first == 'o' or first == 'A' or first == 'E' or first == 'I' or first == 'O' or floating
+        try! utf8::push_fmt{ b = &m, text = @fmt("{} {}", if vowel { "an" } else { "a" }, name.bytes) }
+        return utf8::view{ b = m }
+    }
+
+    // Text must be valid UTF-8: the checker rejects a format that isn't, whatever the sink.
+    fn fmt_text_ok { mut c: Checker, text: []u8, at: source::Span } {
+        match utf8::from{ bytes = text } {
+            ok => {}
+            utf8::invalid{ at = bad } => {
+                errorf{ &c, at, msg = @fmt("string literal is not valid UTF-8 (byte {})", bad) }
+            }
+        }
+    }
+}

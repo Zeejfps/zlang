@@ -1,0 +1,1657 @@
+// The checker (check.ctx): braces (calls, binds and literals), operators, derived `==` and
+// `@hash` and a parameter's order (§11, §13), and postfix expressions.
+
+use std::{arena, list, map, slice, utf8}
+
+namespace check {
+    // ---- braces: calls, binds and literals
+
+    // Braces after callee: a call, a bind or a literal. `..e` supplies fields only in a
+    // capability's literal (§15). Each kind checks its spreads before its other items, and
+    // those of braces that turned out to be none, or an error, are checked here.
+    fn braced { mut c: Checker, e: syntax::Expr, callee: syntax::Expr, items: []syntax::Item, forward: bool, bind: bool, exp: Id } -> Id {
+        let t = braced_as{ &c, e, callee, items, forward, bind, exp }
+        if not map::has{ m = c.spreads, key = expr_key{ e } } { no_spread{ &c, e, items } }
+        if t != types::ERROR { check_order{ &c, e, callee, items } }
+        return t
+    }
+
+    fn braced_as { mut c: Checker, e: syntax::Expr, callee: syntax::Expr, items: []syntax::Item, forward: bool, bind: bool, exp: Id } -> Id {
+        let mut ct = types::ERROR
+        let mut name = str{ s = "function" }
+        let mut starting = false
+        match callee.k {
+            path{ segs } => {
+                let r = resolve_path{ &c, e = callee, segs, call = true }
+                if r == null { return types::ERROR }
+                name = path_text{ c, segs }
+                match r {
+                    path{ e = d, seg } => { return struct_lit{ &c, e, d, seg, items, forward, bind, exp } }
+                    variant{ ty, index } => { return variant_lit{ &c, e, ut = ty, vi = index, items, forward, bind, exp } }
+                    enumval => {
+                        unbrace{ &c, e, items }
+                        errorf{ &c, at = expr_at{ e }, msg = @fmt("`{}` is an enum value; write it without braces", name.bytes) }
+                        return types::ERROR
+                    }
+                    func{ decl, targs } => {
+                        ct = fn_type{ &c, d = decl, targs }
+                        starting = map::has{ m = c.lends, key = decl }
+                        if bind and starting {
+                            errorf{ &c, at = expr_at{ e }, msg = @fmt("`{}` lends into a loan holder, and is only called, not bound", name.bytes) }
+                        }
+                        if not starting and not (c.fn_decl != NONE and handles_own{ c, ns = get_decl{ c, d = c.fn_decl }.ns }) { no_handle_targs{ &c, targs, at = expr_at{ e = callee } } }
+                    }
+                    fault{ decl } => { return fault_lit{ &c, e, decl, items, forward, bind } }
+                    constant{ decl } => { ct = get_decl{ c, d = decl }.ty }
+                    local{ var } => {
+                        check_read{ &c, v = var, at = expr_at{ e = callee } }
+                        ct = get_var{ c, v = var }.ty
+                    }
+                }
+                set_type{ &c, e = callee, t = ct }
+            }
+            else => {
+                let outer = c.calling
+                c.calling = expr_key{ e = callee }
+                ct = expr{ &c, e = callee, exp = types::NO_TYPE }
+                c.calling = outer
+                // Calling through a capability's field needs the capability mutable, as passing
+                // it as a `mut` field does.
+                if callee.k is field{ base } and cap_base{ c, e = base.* } { check_mutable{ &c, e = callee } }
+            }
+        }
+        let ft = types::prune{ s = c.ty, t = ct }
+        if ft == types::ERROR { return types::ERROR }
+        if not (types::get{ s = c.ty, id = ft } is func) {
+            errorf{ &c, at = expr_at{ e = callee }, msg = @fmt("`{}` has type {} and cannot be called", name.bytes, tstr{ c, t = ct }.bytes) }
+            return types::ERROR
+        }
+        c.starting = starting
+        c.call_decl = if callee.k is path { call_fn{ c, e = callee } } else { NONE }
+        return call_args{ &c, e, ft, name, items, forward, bind, exp }
+    }
+
+    // The fix for braces e that should not be there and hold nothing: they go.
+    fn unbrace { mut c: Checker, e: syntax::Expr, items: []syntax::Item } {
+        if items.len > 0 or e.span.end <= e.at { return }
+        fix_at{ &c, at = source::Span{ file = e.span.file, start = e.at, end = e.span.end }, text = "", msg = utf8::from_literal{ "write it without braces" } }
+    }
+
+    fn set_literal { mut c: Checker, e: syntax::Expr, literal: bool } {
+        try! map::put{ m = &c.literal, key = expr_key{ e }, value = literal }
+    }
+
+    // The fields supplied in braces e must exist and be supplied once. `what` names the callee,
+    // fn d if it is a call of one, or NONE. e takes fields, for an editor (docs/todo/lsp.md).
+    fn supplied { mut c: Checker, e: syntax::Expr, items: []syntax::Item, fields: []types::Field, what: utf8::String, d: u32 } {
+        try! map::put{ m = &c.braces, key = expr_key{ e }, value = fields }
+        let mut i: usize = 0
+        while i < items.len {
+            let it = items[i]
+            let name = item_name{ c, it }
+            if it.spread {
+                // a capability literal's, which cap_lit checks
+            } else if name.len == 0 {
+                // an item that names no field, which the parser reported (parser.ctx, long_pun),
+                // or a bare one that isn't a #comptime fn's argument
+                if it.bare { not_bare{ &c, it, fields, d } }
+            } else if types::find_field{ fields, name } == null {
+                let mut b = message{ c }
+                try! utf8::push_fmt{ &b, text = @fmt("{} has no field `{}`", what.bytes, name) }
+                if it.pun {
+                    try! pun_hint{ c, items, fields, it, b = &b }
+                    pun_fixes{ &c, e, items, fields, it }
+                }
+                error{ &c, at = it.span, msg = utf8::view{ b } }
+            } else {
+                let mut k: usize = 0
+                while k < i {
+                    if slice::eq_bytes{ a = item_name{ c, it = items[k] }, b = name } {
+                        errorf{ &c, at = it.span, msg = @fmt("`{}` is supplied more than once", name) }
+                        break
+                    }
+                    k = k + 1
+                }
+            }
+            i = i + 1
+        }
+    }
+
+    // The field item it supplies: its name, or for the argument of a `#comptime` fn of one
+    // field given without one, that field's (bare_arg).
+    fn item_name { c: Checker, it: syntax::Item } -> []u8 {
+        if map::len{ m = c.bare_args } > 0 {
+            if let n = map::get{ m = c.bare_args, key = expr_key{ e = it.value } } { return n }
+        }
+        return it.name.text
+    }
+
+    // The only item of a call of `#comptime` fn of one field f, if it is an argument without
+    // its name (§3, rule 11): a bare item, or a pun of another name than the field's, as
+    // `units::from_ms{ TICK }`. It then supplies f (item_name).
+    fn bare_arg { mut c: Checker, it: syntax::Item, f: types::Field } {
+        if it.spread { return }
+        let pun = it.pun and not (it.value.k is addr) and not slice::eq_bytes{ a = it.name.text, b = f.name }
+        if it.bare or pun { try! map::put{ m = &c.bare_args, key = expr_key{ e = it.value }, value = f.name } }
+    }
+
+    // A bare item, it, that is no argument: only a `#comptime` fn of one field takes one
+    // (§3, rule 11). In braces of fn d, or of a literal (NONE), whose fields are `fields`.
+    fn not_bare { mut c: Checker, it: syntax::Item, fields: []types::Field, d: u32 } {
+        let text = str{ s = source_text{ c, span = it.value.span } }
+        if d == NONE {
+            error{ &c, at = it.span, msg = parser::not_a_pun{ heap = c.heap, text = c.files[it.span.file].text, value = it.value } }
+            return
+        }
+        let q = str{ s = get_decl{ c, d }.qual }
+        if is_comptime{ c, d } {
+            errorf{ &c, at = it.span, msg = @fmt("an argument without its name is a #comptime fn's of one field, and {} has {}: write the field's name, as `name = {}`", q.bytes, fields.len, text.bytes) }
+            return
+        }
+        if fields.len == 1 {
+            let mut b = message{ c }
+            try! utf8::push_fmt{ &b, text = @fmt("{} = ", fields[0].name) }
+            fix_at{ &c, at = source::Span{ file = it.span.file, start = it.span.start, end = it.span.start }, text = utf8::view{ b }.bytes, msg = utf8::from_literal{ "name the field" } }
+            errorf{ &c, at = it.span, msg = @fmt("an argument without its name is a #comptime fn's of one field, and {} isn't #comptime: write `{} = {}`", q.bytes, fields[0].name, text.bytes) }
+            return
+        }
+        errorf{ &c, at = it.span, msg = @fmt("an argument without its name is a #comptime fn's of one field, and {} isn't #comptime: write the field's name, as `name = {}`", q.bytes, text.bytes) }
+    }
+
+    // After "has no field `x`" for a pun it, `x` or `&x`, or one of a longer place, `&g.x`: what
+    // to write instead, with each field nothing supplies that is `mut` if it is `&x` and
+    // read-only if not, or with each field nothing supplies if none is; or the fields there
+    // are, if all are supplied.
+    fn pun_hint { c: Checker, items: []syntax::Item, fields: []types::Field, it: syntax::Item, mut b: utf8::Builder(Heap) } -> ! {
+        let addr = it.value.k is addr
+        let mut fit: usize = 0
+        let mut open: usize = 0
+        let mut i: usize = 0
+        while i < fields.len {
+            if not given{ c, items, name = fields[i].name } {
+                open = open + 1
+                if fields[i].mutable == addr { fit = fit + 1 }
+            }
+            i = i + 1
+        }
+        if open == 0 {
+            if fields.len == 0 { return }
+            try utf8::push{ &b, s = if fields.len == 1 { utf8::from_literal{ ": its field, " } } else { utf8::from_literal{ ": its fields, " } } }
+            try names{ fields, &b }
+            return utf8::push{ &b, s = if fields.len == 1 { utf8::from_literal{ ", is supplied already" } } else { utf8::from_literal{ ", are all supplied already" } } }
+        }
+        let text = str{ s = source_text{ c, span = it.value.span } }
+        try utf8::push{ &b, s = utf8::from_literal{ ": write " } }
+        let mut n: usize = 0
+        i = 0
+        while i < fields.len {
+            let f = fields[i]
+            if not given{ c, items, name = f.name } and (fit == 0 or f.mutable == addr) {
+                if n > 0 { try utf8::push{ &b, s = utf8::from_literal{ " or " } } }
+                try utf8::push_fmt{ &b, text = @fmt("`{} = {}`", f.name, text.bytes) }
+                n = n + 1
+            }
+            i = i + 1
+        }
+    }
+
+    // The fixes for a pun that names no field, with what pun_hint says to write: `name = it`
+    // for each field it names, a fix if it is the only one and a suggestion each if there are
+    // several. Those fields aren't also reported as missing from braces e (`offered`): the
+    // pun is why.
+    fn pun_fixes { mut c: Checker, e: syntax::Expr, items: []syntax::Item, fields: []types::Field, it: syntax::Item } {
+        let addr = it.value.k is addr
+        let mut fit: usize = 0
+        for f in fields {
+            if not given{ c, items, name = f.name } and f.mutable == addr { fit = fit + 1 }
+        }
+        let mut names = list::new([]u8){ realloc = arena::alloc, heap = c.heap }
+        for f in fields {
+            if not given{ c, items, name = f.name } and (fit == 0 or f.mutable == addr) { try! list::push{ list = &names, item = f.name } }
+        }
+        let ns = list::items{ list = names }
+        for n in ns {
+            let mut b = message{ c }
+            try! utf8::push_fmt{ &b, text = @fmt("{} = {}", n, source_text{ c, span = it.value.span }) }
+            let mut m = message{ c }
+            try! utf8::push_fmt{ b = &m, text = @fmt("name the field, `{}`", n) }
+            if ns.len == 1 {
+                fix_at{ &c, at = it.span, text = utf8::view{ b }.bytes, msg = utf8::view{ b = m } }
+            } else {
+                suggest_at{ &c, at = it.span, text = utf8::view{ b }.bytes, msg = utf8::view{ b = m } }
+            }
+        }
+        if ns.len > 0 {
+            let had = map::get{ m = c.offered, key = expr_key{ e } } ifnull { slice::empty([]u8){} }
+            let mut all = list::new([]u8){ realloc = arena::alloc, heap = c.heap }
+            for n in had { try! list::push{ list = &all, item = n } }
+            for n in ns { try! list::push{ list = &all, item = n } }
+            try! map::put{ m = &c.offered, key = expr_key{ e }, value = list::items{ list = all } }
+        }
+    }
+
+    // Whether a pun of braces e that names no field was told to name field `name` (pun_fixes).
+    fn offered { c: Checker, e: syntax::Expr, name: []u8 } -> bool {
+        let ns = map::get{ m = c.offered, key = expr_key{ e } } ifnull { return false }
+        for n in ns {
+            if slice::eq_bytes{ a = n, b = name } { return true }
+        }
+        return false
+    }
+
+    // The fix for braces e that lack fields which a `..` at their end supplies (§3, rule 7):
+    // the `..`, after the last item.
+    fn forward_fix { mut c: Checker, e: syntax::Expr, items: []syntax::Item, msg: utf8::String } {
+        let text = c.files[e.span.file].text
+        let close = e.span.end - 1
+        if e.span.end <= e.at or text[close] != '}' { return }
+        if items.len == 0 {
+            fix_at{ &c, at = source::Span{ file = e.span.file, start = e.at + 1, end = close }, text = " .. ", msg }
+            return
+        }
+        // After the comma that follows the last item, if one does.
+        let last = items[items.len - 1].span.end
+        let mut k = last
+        while k < close and (text[k] == ' ' or text[k] == '\t' or text[k] == '\r' or text[k] == '\n') { k = k + 1 }
+        if k < close and text[k] == ',' {
+            fix_at{ &c, at = point{ span = e.span, at = k + 1 }, text = " ..", msg }
+        } else {
+            fix_at{ &c, at = point{ span = e.span, at = last }, text = ", ..", msg }
+        }
+    }
+
+    // Each `..e` of braces e that aren't a capability's literal: an error.
+    fn no_spread { mut c: Checker, e: syntax::Expr, items: []syntax::Item } {
+        spreads_checked{ &c, e }
+        let mut i: usize = 0
+        while i < items.len {
+            let it = items[i]
+            if it.spread {
+                _ = expr{ &c, e = it.value, exp = types::NO_TYPE }
+                errorf{ &c, at = it.span, msg = @fmt("`..{}` is allowed only in a capability's literal", source_text{ c, span = it.value.span }) }
+            }
+            i = i + 1
+        }
+    }
+
+    fn spreads_checked { mut c: Checker, e: syntax::Expr } {
+        try! map::put{ m = &c.spreads, key = expr_key{ e }, value = true }
+    }
+
+    // Whether an item supplies the field `name`. An item that names no field, which the parser
+    // reported (parser.ctx, long_pun), may be meant for any.
+    fn given { c: Checker, items: []syntax::Item, name: []u8 } -> bool {
+        let mut i: usize = 0
+        while i < items.len {
+            if slice::eq_bytes{ a = item_name{ c, it = items[i] }, b = name } { return true }
+            if items[i].name.text.len == 0 and not items[i].spread { return true }
+            i = i + 1
+        }
+        return false
+    }
+
+    // A call or a bind of function type ft (ctxi's call_args).
+    fn call_args { mut c: Checker, e: syntax::Expr, ft: Id, name: utf8::String, items: []syntax::Item, forward: bool, bind: bool, exp: Id } -> Id {
+        let starting = c.starting
+        c.starting = false
+        let call_decl = c.call_decl
+        c.call_decl = NONE
+        set_literal{ &c, e, literal = false }
+        no_spread{ &c, e, items }
+        let mut fields: []types::Field = slice::empty(types::Field){}
+        let mut ret = types::VOID
+        if types::get{ s = c.ty, id = ft } is func{ fields = fs, ret = r, external } {
+            fields = fs
+            ret = r
+            if bind and external {
+                error{ &c, at = expr_at{ e }, msg = utf8::from_literal{ "a C function pointer can't be bound with `_`: call it with every field" } }
+                return types::ERROR
+            }
+        }
+        // A `#comptime` fn's call is computed while compiling (§18, Comptime fns), but in such
+        // a fn's own body, which runs while compiling: there it is an ordinary call.
+        let comptime = is_comptime{ c, d = call_decl }
+        let computed = comptime and not (c.fn_decl != NONE and is_comptime{ c, d = c.fn_decl })
+        if comptime and fields.len == 1 and items.len == 1 and not forward { bare_arg{ &c, it = items[0], f = fields[0] } }
+        if computed and bind {
+            errorf{ &c, at = expr_at{ e }, msg = @fmt("{} is #comptime, so it is only called, and every call is computed while compiling: a bind would call it when the program runs", get_decl{ c, d = call_decl }.qual) }
+            return types::ERROR
+        }
+        let mut b = message{ c }
+        try! utf8::push_fmt{ &b, text = @fmt("`{}`", name.bytes) }
+        supplied{ &c, e, items, fields, what = utf8::view{ b }, d = call_decl }
+        let mut i: usize = 0
+        while i < items.len {
+            let it = items[i]
+            let f = types::find_field{ fields, name = item_name{ c, it } }
+            if f != null {
+                if f.mutable {
+                    let want = types::ptr{ s = &c.ty, elem = f.ty, mutable = true }
+                    match it.value.k {
+                        addr{ e = x } => {
+                            // `&p`: p must be a mutable place.
+                            let at = expr{ &c, e = it.value, exp = types::NO_TYPE }
+                            if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = at } } is ptr{ elem } and types::prune{ s = c.ty, t = elem } == want {
+                                // p is the pointer the field takes: one error, where two
+                                // (not a mutable place; a pointer to a pointer) named no cause.
+                                let p = source_text{ c, span = x.span }
+                                if it.value.span.start < x.span.start {
+                                    fix_at{ &c, at = source::Span{ file = x.span.file, start = it.value.span.start, end = x.span.start }, text = "", msg = utf8::from_literal{ "pass the pointer as it is" } }
+                                }
+                                errorf{ &c, at = expr_at{ e = it.value }, msg = @fmt("`{}` is {} already, which is what `mut {}` takes: pass it as it is, without the `&`", p, a_type{ c, t = want }.bytes, f.name) }
+                            } else if not mut_slice_hint{ &c, f, arg = at, place = x.*, given = it.value, callee = name.bytes, addr = true } {
+                                check_mutable{ &c, e = x.* }
+                                mut_arg{ &c, e = it.value, at, t = want }
+                            }
+                            handle_flow{ &c, e = x.* }
+                        }
+                        else => {
+                            let at = expr{ &c, e = it.value, exp = want }
+                            if not mut_slice_hint{ &c, f, arg = at, place = it.value, given = it.value, callee = name.bytes, addr = false } { mut_arg{ &c, e = it.value, at, t = want } }
+                        }
+                    }
+                } else if call_decl != NONE and lent_fn{ c, d = call_decl, name = f.name } {
+                    mark_tasky{ &c }
+                    let had = c.diags.errors
+                    expect{ &c, e = it.value, t = f.ty }
+                    if c.diags.errors == had { task_run{ &c, e = it.value } }
+                } else if lit_wanted{ c, exp = f.ty } != types::NO_TYPE {
+                    lit_arg{ &c, e = it.value, t = types::prune{ s = c.ty, t = f.ty }, name = f.name }
+                } else {
+                    expect{ &c, e = it.value, t = f.ty }
+                }
+            }
+            i = i + 1
+        }
+        let mut missing = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
+        let mut fwd = list::new(Forward){ realloc = arena::alloc, heap = c.heap }
+        i = 0
+        while i < fields.len {
+            let f = fields[i]
+            if not given{ c, items, name = f.name } {
+                if forward {
+                    let v = lookup_local{ c, name = f.name, callable = false }
+                    if v == NONE {
+                        errorf{ &c, at = expr_at{ e }, msg = @fmt("`..` cannot supply `{}`: no local or context field named `{}`", f.name, f.name) }
+                    } else {
+                        try! list::push{ list = &fwd, item = forwarded{ &c, f, v, at = expr_at{ e }, callee = name.bytes } }
+                    }
+                } else {
+                    add_field{ xs = &missing, f }
+                }
+            }
+            i = i + 1
+        }
+        if fwd.len > 0 {
+            try! map::put{ m = &c.forwards, key = expr_key{ e }, value = list::items{ list = fwd } }
+        }
+        let gone = list::items{ list = missing }
+        // Those a pun that names no field was told to name aren't missing for another reason.
+        let mut lacking = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
+        for f in gone {
+            if not offered{ c, e, name = f.name } { add_field{ xs = &lacking, f } }
+        }
+        let lacked = list::items{ list = lacking }
+        if lacked.len > 0 and not bind and not forward {
+            let mut m = message{ c }
+            try! utf8::push_fmt{ b = &m, text = @fmt("call to `{}` is missing ", name.bytes) }
+            try! names{ fields = lacked, b = &m }
+            // A local of each one's name and type is what `..` passes: the fix, if every one has it.
+            let mut all = lacked.len == gone.len
+            for f in lacked {
+                let v = lookup_local{ c, name = f.name, callable = false }
+                if v == NONE {
+                    all = false
+                } else {
+                    let x = get_var{ c, v }
+                    if types::prune{ s = c.ty, t = x.ty } != types::prune{ s = c.ty, t = f.ty } or (f.mutable and not x.mutable) { all = false }
+                }
+            }
+            if all { forward_fix{ &c, e, items, msg = utf8::from_literal{ "pass the locals of the missing fields' names, with `..`" } } }
+            error{ &c, at = expr_at{ e }, msg = utf8::view{ b = m } }
+        }
+        // A call that lends a function value shares capabilities with it, as a start does.
+        c.cap_shared = starting
+        let refs = check_exclusive{ &c, e, items, fields, callee = call_decl, name }
+        c.cap_shared = false
+        if not bind and not starting { if e.k is braced{ callee } { late{ &c, x = Late::keeps{ e, callee = callee.*, items, fields, name } } } }
+        if not bind and starting {
+            late{ &c, x = Late::lend{ e, d = call_decl, items } }
+            lend_results{ &c, e, d = call_decl, items }
+        }
+        if bind {
+            try! map::put{ m = &c.holds, key = expr_key{ e }, value = refs }
+            let mut given = list::new([]u8){ realloc = arena::alloc, heap = c.heap }
+            for f in fields { if types::find_field{ fields = gone, name = f.name } == null { try! list::push{ list = &given, item = f.name } } }
+            if c.recording and not starting { try! list::push{ list = &c.fn_values, item = FnValue{ key = expr_key{ e }, d = call_decl, at = expr_at{ e }, bound = list::items{ list = given }, callee = ft, typed = exp_func{ c, exp } } } }
+            // Bound where a `&thread fn` is expected, it may run on another thread (§5).
+            let thread = wants_thread{ c, exp }
+            if thread { thread_bind{ &c, e, ft } }
+            return types::func{ s = &c.ty, fields = gone, ret, bound = true, external = false, keeps = bind_keeps{ c, ft, gone, exp }, thread }
+        }
+        if computed {
+            check_comptime_args{ &c, e, d = call_decl, items }
+            if not map::has{ m = c.ct_calls, key = expr_key{ e } } { try! list::push{ list = &c.ct_list, item = e } }
+            try! map::put{ m = &c.ct_calls, key = expr_key{ e }, value = call_decl }
+            // Its value is a T, even where the fn returns a !T: an error is a compile error at
+            // the call (rule 7).
+            let r = types::prune{ s = c.ty, t = ret }
+            if types::get{ s = c.ty, id = r } is res{ ok } { return ok }
+        }
+        return ret
+    }
+
+    // The arguments of call e of `#comptime` fn d, each known while compiling (§18, Comptime
+    // fns, rule 6): a string literal, or anything a const's initializer may be, calls of other
+    // `#comptime` fns included. A local, a context field or what `..` supplies from them exists
+    // only when the program runs, and so does leaving the function with `return` or `try`.
+    fn check_comptime_args { mut c: Checker, e: syntax::Expr, d: u32, items: []syntax::Item } {
+        let q = str{ s = get_decl{ c, d }.qual }
+        if let fw = map::get{ m = c.forwards, key = expr_key{ e } } {
+            for f in fw {
+                errorf{ &c, at = expr_at{ e }, msg = @fmt("{} is #comptime, so its fields are known while compiling; `..` passes `{}`, {}", q.bytes, f.name, runtime_kind{ c, v = f.var }) }
+                return
+            }
+        }
+        for it in items {
+            if it.spread { continue }
+            if let r = runtime_part{ c, e = it.value, within = it.value.span } {
+                errorf{ &c, at = r.at, msg = @fmt("{} is #comptime, so its fields are known while compiling; {}", q.bytes, r.why) }
+                return
+            }
+        }
+    }
+
+    // What part of an argument, e, exists only when the program runs (check_comptime_args):
+    // where it is and why, or null. A local declared within the span `within`, the argument's
+    // own, is computed with it.
+    struct Runtime { at: source::Span, why: []u8 }
+
+    fn runtime_part { c: Checker, e: syntax::Expr, within: source::Span } -> ?Runtime {
+        match e.k {
+            path{ segs } => {
+                let r = nodes::get{ m = c.refs, key = expr_key{ e } } ifnull { return null }
+                let local{ var } = r else { return null }
+                let v = get_var{ c, v = var }
+                if v.at.file == within.file and v.at.start >= within.start and v.at.start < within.end { return null }
+                let mut b = message{ c }
+                try! utf8::push_fmt{ &b, text = @fmt("`{}` is {}", segs[0].name.text, runtime_kind{ c, v = var }) }
+                return Runtime{ at = expr_at{ e }, why = utf8::view{ b }.bytes }
+            }
+            field{ base } => { return runtime_part{ c, e = base.*, within } }
+            deref{ base } => { return runtime_part{ c, e = base.*, within } }
+            index{ base, i } => { return runtime_parts{ c, a = base.*, b = i.*, within } }
+            range{ base, lo, hi } => {
+                if let r = runtime_part{ c, e = base.*, within } { return r }
+                if let x = lo { if let r = runtime_part{ c, e = x.*, within } { return r } }
+                if let x = hi { if let r = runtime_part{ c, e = x.*, within } { return r } }
+                return null
+            }
+            braced{ callee, items } => {
+                if let r = runtime_part{ c, e = callee.*, within } { return r }
+                for it in items { if let r = runtime_part{ c, e = it.value, within } { return r } }
+                return null
+            }
+            paren_call{ callee, args } => {
+                if let r = runtime_part{ c, e = callee.*, within } { return r }
+                for a in args { if let r = runtime_part{ c, e = a, within } { return r } }
+                return null
+            }
+            neg{ e = x } => { return runtime_part{ c, e = x.*, within } }
+            lnot{ e = x } => { return runtime_part{ c, e = x.*, within } }
+            bnot{ e = x } => { return runtime_part{ c, e = x.*, within } }
+            addr{ e = x } => { return runtime_part{ c, e = x.*, within } }
+            binary{ a, b } => { return runtime_parts{ c, a = a.*, b = b.*, within } }
+            array{ elems } => {
+                for x in elems { if let r = runtime_part{ c, e = x, within } { return r } }
+                return null
+            }
+            repeat{ elem, count } => { return runtime_parts{ c, a = elem.*, b = count.*, within } }
+            builtin{ args } => {
+                for x in args { if let r = runtime_part{ c, e = x, within } { return r } }
+                return null
+            }
+            ifx{ x } => {
+                if let r = runtime_part{ c, e = x.c.*, within } { return r }
+                if let r = runtime_block{ c, b = x.then, within } { return r }
+                if let b = x.els { return runtime_block{ c, b, within } }
+                return null
+            }
+            matchx{ x } => {
+                if let r = runtime_part{ c, e = x.scrut.*, within } { return r }
+                for a in x.arms { if let r = runtime_block{ c, b = a.body, within } { return r } }
+                return null
+            }
+            overflow{ e = x, els } => {
+                if let r = runtime_part{ c, e = x.*, within } { return r }
+                return runtime_block{ c, b = els, within }
+            }
+            trye{ e = x, panics } => {
+                if not panics { return Runtime{ at = expr_at{ e }, why = "a `try` returns from the function, which happens only when the program runs" } }
+                return runtime_part{ c, e = x.*, within }
+            }
+            isx{ e = x } => { return runtime_part{ c, e = x.*, within } }
+            else => { return null }
+        }
+    }
+
+    fn runtime_parts { c: Checker, a: syntax::Expr, b: syntax::Expr, within: source::Span } -> ?Runtime {
+        if let r = runtime_part{ c, e = a, within } { return r }
+        return runtime_part{ c, e = b, within }
+    }
+
+    fn runtime_block { c: Checker, b: syntax::Block, within: source::Span } -> ?Runtime {
+        for s in b.stmts {
+            match s.k {
+                local{ init } => { if let e = init { if let r = runtime_part{ c, e, within } { return r } } }
+                assign{ place, value } => { if let r = runtime_parts{ c, a = place, b = value, within } { return r } }
+                eval{ e } => { if let r = runtime_part{ c, e, within } { return r } }
+                discard{ e } => { if let r = runtime_part{ c, e, within } { return r } }
+                ret => { return Runtime{ at = s.span, why = "a `return` leaves the function, which happens only when the program runs" } }
+                else => {}
+            }
+        }
+        return null
+    }
+
+    // How a local the program has only when it runs is described: a context field or a local.
+    fn runtime_kind { c: Checker, v: u32 } -> []u8 {
+        let mut x = get_var{ c, v }
+        while x.kind == VarKind::narrow and x.narrow_of != NONE { x = get_var{ c, v = x.narrow_of } }
+        return if x.kind == VarKind::ctx { "a context field" } else { "a local" }
+    }
+
+    // The contract of a bind of a function of type ft, whose fields gone aren't given (§14,
+    // Escape check): the one of exp, the type it is to have, if that is a function type, which
+    // check_fn_values holds it to, and otherwise ft's, of its fields gone.
+    fn bind_keeps { c: Checker, ft: Id, gone: []types::Field, exp: Id } -> []types::Keep {
+        if exp != types::NO_TYPE {
+            let mut want = types::prune{ s = c.ty, t = exp }
+            if types::get{ s = c.ty, id = want } is opt{ elem } { want = types::prune{ s = c.ty, t = elem } }
+            if types::get{ s = c.ty, id = want } is func{ keeps } { return keeps }
+        }
+        let func{ keeps } = types::get{ s = c.ty, id = ft } else { return slice::empty(types::Keep){} }
+        let mut out = list::new(types::Keep){ realloc = arena::alloc, heap = c.heap }
+        for k in keeps {
+            // What a call of the bind returns is what one of the fn returns: fresh memory too.
+            if k.fresh {
+                try! list::push{ list = &out, item = k }
+                continue
+            }
+            if types::find_field{ fields = gone, name = k.arg } == null { continue }
+            if k.into.len > 0 and types::find_field{ fields = gone, name = k.into } == null { continue }
+            try! list::push{ list = &out, item = k }
+        }
+        return list::items{ list = out }
+    }
+
+    // A `mut` field of `[]mut` type given what a caller that writes only the slice's elements
+    // passes: `&s` of a place that isn't mutable (addr), or the slice s itself. One error, which
+    // says what the `mut` is for; false, with nothing reported, for any other argument.
+    fn mut_slice_hint { mut c: Checker, f: types::Field, arg: Id, place: syntax::Expr, given: syntax::Expr, callee: []u8, addr: bool } -> bool {
+        let ft = types::prune{ s = c.ty, t = f.ty }
+        let slice{ mutable } = types::get{ s = c.ty, id = ft } else { return false }
+        if not mutable { return false }
+        let mut t = types::prune{ s = c.ty, t = arg }
+        if addr {
+            let ptr{ elem, mutable = pm } = types::get{ s = c.ty, id = t } else { return false }
+            if pm or place_mutable{ c, e = place } { return false }
+            t = elem
+        }
+        return mut_slice_says{ &c, f, t, place = source_text{ c, span = place.span }, callee, at = expr_at{ e = given } }
+    }
+
+    // mut_slice_hint's error, at `at`, if f is of `[]mut` type and t, the type of `place`, is
+    // f's: whether it is reported.
+    fn mut_slice_says { mut c: Checker, f: types::Field, t: Id, place: []u8, callee: []u8, at: source::Span } -> bool {
+        let ft = types::prune{ s = c.ty, t = f.ty }
+        let slice{ mutable } = types::get{ s = c.ty, id = ft } else { return false }
+        if not mutable or not types::unify{ s = &c.ty, a = t, b = ft } { return false }
+        errorf{ &c, at, msg = @fmt("`{}` is a `mut` parameter: the caller passes `&{}`, and `{}` may replace the slice. To write only its elements, drop `mut`: a `{}` already lets `{}` write them.", f.name, place, callee, tstr{ c, t = ft }.bytes, callee) }
+        return true
+    }
+
+    // A `mut` field's argument, of type at where t is wanted: the types match, or at points to a
+    // capability that includes the one t points to (§15).
+    fn mut_arg { mut c: Checker, e: syntax::Expr, at: Id, t: Id } {
+        if includes_cap_ptr{ c, a = at, b = t } { return }
+        c.mut_conv = true
+        coerce_node{ &c, e, at, t }
+        c.mut_conv = false
+    }
+
+    // What `..` supplies for field f: local v, or `&v` if f is `mut` (§3, rule 7).
+    fn forwarded { mut c: Checker, f: types::Field, v: u32, at: source::Span, callee: []u8 } -> Forward {
+        check_read{ &c, v, at }
+        let x = get_var{ c, v }
+        if f.mutable {
+            let arg = types::ptr{ s = &c.ty, elem = x.ty, mutable = x.mutable }
+            // A `[]mut` slice that isn't mutable, for a `mut` field of its type: one error, as
+            // for an argument (mut_slice_hint).
+            if not x.mutable and mut_slice_says{ &c, f, t = x.ty, place = x.name, callee, at } {
+                return Forward{ name = f.name, var = v, mutable = true, ty = x.ty, arg, conv = null }
+            }
+            if not x.mutable {
+                let why: utf8::String = if x.indirect { utf8::from_literal{ ": it is bound through a read-only pointer" } } else { utf8::from_literal{ "" } }
+                errorf{ &c, at, msg = @fmt("`{}` is not a mutable place{}", x.name, why.bytes) }
+            }
+            let want = types::ptr{ s = &c.ty, elem = f.ty, mutable = true }
+            let mut how = Coercion::same
+            if not includes_cap_ptr{ c, a = arg, b = want } {
+                c.mut_conv = true
+                how = convert{ &c, a = arg, t = want, pos = at }
+                c.mut_conv = false
+            }
+            return Forward{ name = f.name, var = v, mutable = true, ty = x.ty, arg, conv = conv_of{ how, t = want } }
+        }
+        let to = inner_target{ c, a = x.ty, t = f.ty }
+        let how = convert{ &c, a = x.ty, t = f.ty, pos = at }
+        return Forward{ name = f.name, var = v, mutable = false, ty = x.ty, arg = x.ty, conv = conv_of{ how, t = to } }
+    }
+
+    // "`a`, `b`"
+    fn names { fields: []types::Field, mut b: utf8::Builder(Heap) } -> ! {
+        let mut i: usize = 0
+        while i < fields.len {
+            if i > 0 { try utf8::push{ &b, s = utf8::from_literal{ ", " } } }
+            try utf8::push_fmt{ &b, text = @fmt("`{}`", fields[i].name) }
+            i = i + 1
+        }
+    }
+
+    fn struct_lit { mut c: Checker, e: syntax::Expr, d: Entry, seg: syntax::Seg, items: []syntax::Item, forward: bool, bind: bool, exp: Id } -> Id {
+        let dt = decl_type{ &c, e = d, name = seg.name, args = targs_of{ &c, seg }, at = seg.name.span, partial = true, allow_bound = false }
+        let t = types::prune{ s = c.ty, t = dt }
+        if t == types::ERROR { return types::ERROR }
+        let mut decl = NONE
+        match types::get{ s = c.ty, id = t } {
+            record{ decl = x } => { decl = x }
+            cap{ decl = x } => {
+                if not loaded_cap{ c, t } {
+                    errorf{ &c, at = seg.name.span, msg = @fmt("`{}` is a capability: only `main` receives one, from the runtime", seg.name.text) }
+                    return types::ERROR
+                }
+                return cap_lit{ &c, e, t, decl = x, seg, items, forward, bind, exp }
+            }
+            else => {}
+        }
+        if decl == NONE {
+            errorf{ &c, at = seg.name.span, msg = @fmt("`{}` is not a struct", seg.name.text) }
+            return types::ERROR
+        }
+        if opaque_here{ &c, t, at = seg.name.span, what = utf8::from_literal{ "made with a literal" } } { return types::ERROR }
+        same_decl{ &c, t, exp }
+        no_spread{ &c, e, items }
+        let mut b = message{ c }
+        if is_untagged{ c, d = decl } {
+            try! utf8::push_fmt{ &b, text = @fmt("extern union `{}`", get_decl{ c, d = decl }.name.text) }
+            return untagged_lit{ &c, e, t, fields = struct_fields{ &c, t }, what = utf8::view{ b }, items, forward, bind }
+        }
+        try! utf8::push_fmt{ &b, text = @fmt("struct `{}`", get_decl{ c, d = decl }.name.text) }
+        if get_decl{ c, d = decl }.task_handle and not (c.fn_decl != NONE and handles_own{ c, ns = get_decl{ c, d = c.fn_decl }.ns }) {
+            return handle_lit{ &c, e, t, decl, fields = struct_fields{ &c, t }, what = utf8::view{ b }, items, forward, bind }
+        }
+        return fields_lit{ &c, e, t, fields = struct_fields{ &c, t }, what = utf8::view{ b }, items, spread = slice::empty(types::Field){}, defaults = get_decl{ c, d = decl }.defaults, forward, bind }
+    }
+
+    // A loan holder's literal (§15, Tasks, rule 4): only the value of the `let mut` that
+    // declares the handle, so it is built where the handle lives and never moves. It gives
+    // some of the holder's settings, and its `..` leaves each field it doesn't give zero, as a
+    // handle declared without a value is: no task.
+    fn handle_lit { mut c: Checker, e: syntax::Expr, t: Id, decl: u32, fields: []types::Field, what: utf8::String, items: []syntax::Item, forward: bool, bind: bool } -> Id {
+        set_literal{ &c, e, literal = true }
+        let mut at_let = false
+        if let k = c.let_init { at_let = k == expr_key{ e } }
+        if at_let {
+            c.handle_init = true
+        } else {
+            c.misplaced = true
+            errorf{ &c, at = expr_at{ e }, msg = @fmt("{} is a loan holder, whose literal is only the value of the `let mut` that declares a handle: it is built there and never moves", what.bytes) }
+        }
+        if bind {
+            error{ &c, at = expr_at{ e }, msg = utf8::from_literal{ "`_` is not allowed in a literal" } }
+        } else if not forward {
+            errorf{ &c, at = expr_at{ e }, msg = @fmt("{}'s literal ends in `..`, which leaves the fields it doesn't give zero", what.bytes) }
+        }
+        supplied{ &c, e, items, fields, what, d = NONE }
+        let settings = get_decl{ c, d = decl }.settings
+        for it in items {
+            let fi = types::field_index{ fields, name = item_name{ c, it } } ifnull { continue }
+            if not has_id{ xs = settings, n = @as(u32, fi) } {
+                errorf{ &c, at = it.span, msg = @fmt("`{}` isn't a setting of {}: a handle's literal gives only the fields with `#setting`, and the rest start zero", item_name{ c, it }, what.bytes) }
+            }
+            expect{ &c, e = it.value, t = fields[fi].ty }
+        }
+        return t
+    }
+
+    // A capability with fields (§15): only a function of the namespace that declares it, which
+    // isn't pure, can make one, so code that holds no capability can't. Effects reach a function
+    // through a capability or a bound function, which may hold one (§1.3).
+    fn cap_lit { mut c: Checker, e: syntax::Expr, t: Id, decl: u32, seg: syntax::Seg, items: []syntax::Item, forward: bool, bind: bool, exp: Id } -> Id {
+        spreads_checked{ &c, e }
+        let x = get_decl{ c, d = decl }
+        let owner = c.sc.owner
+        let in_fn = owner != NONE and get_decl{ c, d = owner }.kind == Kind::func
+        if not in_fn or get_decl{ c, d = owner }.ns != x.ns {
+            let qual = get_space{ c, ns = x.ns }.qual
+            let mut b = message{ c }
+            if qual.len == 0 {
+                try! utf8::push_fmt{ &b, text = @fmt("capability `{}` can only be made by a function at the top level, which declares it", seg.name.text) }
+            } else {
+                try! utf8::push_fmt{ &b, text = @fmt("capability `{}` can only be made by a function of namespace `{}`, which declares it", seg.name.text, qual) }
+            }
+            error{ &c, at = seg.name.span, msg = utf8::view{ b } }
+            return types::ERROR
+        }
+        if not sees{ c, from = get_decl{ c, d = owner }.module, scope = x.module } {
+            errorf{ &c, at = seg.name.span, msg = @fmt("capability `{}` can only be made by a function of namespace `{}` inside module `{}`, which declares it", seg.name.text, get_space{ c, ns = x.ns }.qual, c.modules[x.module].dir) }
+            return types::ERROR
+        }
+        let fs = get_decl{ c, d = owner }.fields
+        let mut holds = false
+        let mut i: usize = 0
+        while i < fs.len {
+            match types::get{ s = c.ty, id = types::prune{ s = c.ty, t = fs[i].ty } } {
+                cap => { holds = true }
+                func{ bound } => { if bound { holds = true } }
+                else => {}
+            }
+            i = i + 1
+        }
+        if not holds {
+            errorf{ &c, at = seg.name.span, msg = @fmt("capability `{}` can only be made by a function that holds a capability or a bound function: `{}` takes neither", seg.name.text, get_decl{ c, d = owner }.name.text) }
+            return types::ERROR
+        }
+        same_decl{ &c, t, exp }
+        // `..e` supplies the fields of a capability t includes, each once.
+        let mut spread = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
+        i = 0
+        while i < items.len {
+            let it = items[i]
+            if it.spread {
+                let st = expr{ &c, e = it.value, exp = types::NO_TYPE }
+                if includes_cap{ c, a = t, b = st } {
+                    let sf = cap_fields{ c, t = st }
+                    let mut k: usize = 0
+                    while k < sf.len {
+                        if given{ c, items, name = sf[k].name } or types::find_field{ fields = list::items{ list = spread }, name = sf[k].name } != null {
+                            errorf{ &c, at = it.span, msg = @fmt("`{}` is supplied more than once", sf[k].name) }
+                            break
+                        }
+                        k = k + 1
+                    }
+                    k = 0
+                    while k < sf.len {
+                        add_field{ xs = &spread, f = sf[k] }
+                        k = k + 1
+                    }
+                } else if types::prune{ s = c.ty, t = st } != types::ERROR {
+                    errorf{ &c, at = expr_at{ e = it.value }, msg = @fmt("`..{}` has type {}, which capability `{}` doesn't include", source_text{ c, span = it.value.span }, tstr{ c, t = st }.bytes, x.name.text) }
+                }
+            }
+            i = i + 1
+        }
+        let mut b = message{ c }
+        try! utf8::push_fmt{ &b, text = @fmt("capability `{}`", x.name.text) }
+        return fields_lit{ &c, e, t, fields = x.fields, what = utf8::view{ b }, items, spread = list::items{ list = spread }, defaults = slice::empty(u32){}, forward, bind }
+    }
+
+    // An extern union's literal (§12, Untagged unions) sets exactly one field; the rest of its
+    // bytes are zero.
+    fn untagged_lit { mut c: Checker, e: syntax::Expr, t: Id, fields: []types::Field, what: utf8::String, items: []syntax::Item, forward: bool, bind: bool } -> Id {
+        set_literal{ &c, e, literal = true }
+        if forward or bind {
+            let word: utf8::String = if forward { utf8::from_literal{ ".." } } else { utf8::from_literal{ "_" } }
+            errorf{ &c, at = expr_at{ e }, msg = @fmt("`{}` is not allowed in a literal", word.bytes) }
+        }
+        supplied{ &c, e, items, fields, what, d = NONE }
+        if items.len != 1 {
+            errorf{ &c, at = expr_at{ e }, msg = @fmt("{} literal must set exactly one field", what.bytes) }
+        }
+        let mut i: usize = 0
+        while i < items.len {
+            let f = types::find_field{ fields, name = item_name{ c, it = items[i] } }
+            if f != null { expect{ &c, e = items[i].value, t = f.ty } }
+            i = i + 1
+        }
+        return t
+    }
+
+    // An error with its payload, `fs::os{ code = c }`: an error of its own alone.
+    fn fault_lit { mut c: Checker, e: syntax::Expr, decl: u32, items: []syntax::Item, forward: bool, bind: bool } -> Id {
+        let q = str{ s = get_decl{ c, d = decl }.qual }
+        let fields = fault_fields{ c, d = decl } ifnull {
+            unbrace{ &c, e, items }
+            errorf{ &c, at = expr_at{ e }, msg = @fmt("error `{}` has no payload; write it without braces", q.bytes) }
+            return types::ERROR
+        }
+        no_spread{ &c, e, items }
+        let t = types::errs{ s = &c.ty, owner = NONE, one = decl }
+        let mut b = message{ c }
+        try! utf8::push_fmt{ &b, text = @fmt("error `{}`", q.bytes) }
+        return fields_lit{ &c, e, t, fields, what = utf8::view{ b }, items, spread = slice::empty(types::Field){}, defaults = slice::empty(u32){}, forward, bind }
+    }
+
+    fn variant_lit { mut c: Checker, e: syntax::Expr, ut: Id, vi: u32, items: []syntax::Item, forward: bool, bind: bool, exp: Id } -> Id {
+        let v = variants_of{ &c, t = ut }[vi]
+        let fields = v.fields
+        if fields == null {
+            unbrace{ &c, e, items }
+            errorf{ &c, at = expr_at{ e }, msg = @fmt("variant `{}` has no payload; write it without braces", v.name) }
+            return types::ERROR
+        }
+        same_decl{ &c, t = ut, exp }
+        no_spread{ &c, e, items }
+        let mut b = message{ c }
+        try! utf8::push_fmt{ &b, text = @fmt("variant `{}`", v.name) }
+        return fields_lit{ &c, e, t = ut, fields, what = utf8::view{ b }, items, spread = slice::empty(types::Field){}, defaults = slice::empty(u32){}, forward, bind }
+    }
+
+    // A literal's items, the fields its spreads supply (a capability's, §15), and with `..` the
+    // fields it takes from their defaults (a struct's, §7), by field: the const or NONE.
+    fn fields_lit { mut c: Checker, e: syntax::Expr, t: Id, fields: []types::Field, what: utf8::String, items: []syntax::Item, spread: []types::Field, defaults: []u32, forward: bool, bind: bool } -> Id {
+        set_literal{ &c, e, literal = true }
+        if bind {
+            error{ &c, at = expr_at{ e }, msg = utf8::from_literal{ "`_` is not allowed in a literal" } }
+        } else if forward and defaults.len == 0 {
+            errorf{ &c, at = expr_at{ e }, msg = @fmt("`..` takes fields from their defaults, and {} has none", what.bytes) }
+        }
+        supplied{ &c, e, items, fields, what, d = NONE }
+        let mut missing = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
+        let mut defaulted = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
+        let mut filled = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+        let mut i: usize = 0
+        while i < fields.len {
+            let has = i < defaults.len and defaults[i] != NONE
+            if given{ c, items, name = fields[i].name } or types::find_field{ fields = spread, name = fields[i].name } != null or offered{ c, e, name = fields[i].name } {
+                // supplied, or what a pun that names no field was told to name
+            } else if has and forward {
+                try! list::push{ list = &filled, item = @as(u32, i) }
+            } else if has or not (c.in_attr and zero_field{ c, t = fields[i].ty }) {
+                // An attribute's number or bool left out is 0 or false, unless it has a default.
+                add_field{ xs = &missing, f = fields[i] }
+                if has { add_field{ xs = &defaulted, f = fields[i] } }
+            }
+            i = i + 1
+        }
+        if filled.len > 0 { try! map::put{ m = &c.filled, key = expr_key{ e }, value = list::items{ list = filled } } }
+        let gone = list::items{ list = missing }
+        if gone.len > 0 {
+            let mut b = message{ c }
+            try! utf8::push_fmt{ &b, text = @fmt("{} is missing ", what.bytes) }
+            try! names{ fields = gone, &b }
+            let dft = list::items{ list = defaulted }
+            if dft.len > 0 and dft.len == gone.len {
+                try! utf8::push{ &b, s = if dft.len == 1 { utf8::from_literal{ ": `..` at the end takes it from its default" } } else { utf8::from_literal{ ": `..` at the end takes them from their defaults" } } }
+                if not forward { forward_fix{ &c, e, items, msg = utf8::from_literal{ "take the missing fields from their defaults, with `..`" } } }
+            } else if dft.len > 0 {
+                try! utf8::push{ &b, s = utf8::from_literal{ " (`..` at the end takes " } }
+                try! names{ fields = dft, &b }
+                try! utf8::push{ &b, s = if dft.len == 1 { utf8::from_literal{ " from its default)" } } else { utf8::from_literal{ " from their defaults)" } } }
+            }
+            error{ &c, at = expr_at{ e }, msg = utf8::view{ b } }
+        }
+        i = 0
+        while i < items.len {
+            let f = types::find_field{ fields, name = item_name{ c, it = items[i] } }
+            if f != null { expect{ &c, e = items[i].value, t = f.ty } }
+            i = i + 1
+        }
+        return t
+    }
+
+    // Whether an attribute may leave out a field of type t, which is then false or 0 (§18,
+    // Attributes, rule 2).
+    fn zero_field { c: Checker, t: Id } -> bool {
+        let x = types::prune{ s = c.ty, t }
+        return types::is_int{ s = c.ty, t = x } or x == types::BOOL
+    }
+
+    // ---- operators
+
+    fn binary { mut c: Checker, e: syntax::Expr, op: tok::Kind, a: syntax::Expr, b: syntax::Expr, exp: Id } -> Id {
+        let at = expr_at{ e }
+        let opname = str{ s = parser::kind_text{ k = op } }
+        if op == tok::Kind::kw_and or op == tok::Kind::kw_or {
+            expect{ &c, e = a, t = types::BOOL }
+            // The right side runs only if the left is true (`and`) or false (`or`).
+            open{ &c }
+            let f = facts{ c, e = a }
+            c.live_from = b.span.start
+            assume{ &c, facts = if op == tok::Kind::kw_and { f.yes } else { f.no }, after_if = false }
+            expect{ &c, e = b, t = types::BOOL }
+            close{ &c, end = b.span.end }
+            return types::BOOL
+        }
+        if op == tok::Kind::eq or op == tok::Kind::ne {
+            let ln = is_null{ e = a }
+            let rn = is_null{ e = b }
+            if ln or rn {
+                if ln and rn {
+                    error{ &c, at, msg = utf8::from_literal{ "cannot compare null with null" } }
+                    return types::BOOL
+                }
+                let x = if ln { b } else { a }
+                let xt = typed{ &c, e = x }
+                if xt != types::ERROR and not (types::get{ s = c.ty, id = xt } is opt) {
+                    errorf{ &c, at, msg = @fmt("only an optional can be compared with null, got {}", tstr{ c, t = xt }.bytes) }
+                }
+                set_type{ &c, e = if ln { a } else { b }, t = xt }
+                return types::BOOL
+            }
+            let lt = expr{ &c, e = a, exp = types::NO_TYPE }
+            let rt = expr{ &c, e = b, exp = lt }
+            // A ?T compares by its value with a T or another ?T (§11, Expressions, rule 5).
+            let lo = opt_payload{ c, t = lt }
+            let ro = opt_payload{ c, t = rt }
+            // Two integers compare by their values, whatever their types (rule 1).
+            let t = if lo == null and ro == null { compared_type{ &c, lt, rt, a, b } ifnull { return types::BOOL } } else { operand_type{ &c, lt = lo ifnull lt, rt = ro ifnull rt, a, b } }
+            if t == types::NO_TYPE {
+                cannot_compare{ &c, lt, rt, at }
+                return types::BOOL
+            }
+            let bt = op_type{ c, t }
+            let eq = is_num{ c, t = bt } or bt == types::BOOL or types::get{ s = c.ty, id = bt } is ptr | enumeration
+            if not eq {
+                // A value type's `==` is derived from its parts' (§11, Expressions, rule 5).
+                let shown = if lo != null { lt } else if ro != null { rt } else { t }
+                derived_use{ &c, t = shown, what = Derived::eq, at }
+            }
+            return types::BOOL
+        }
+        if op == tok::Kind::lt or op == tok::Kind::le or op == tok::Kind::gt or op == tok::Kind::ge {
+            let lt = expr{ &c, e = a, exp = types::NO_TYPE }
+            let rt = expr{ &c, e = b, exp = lt }
+            let t = compared_type{ &c, lt, rt, a, b } ifnull { return types::BOOL }
+            if t == types::NO_TYPE {
+                cannot_compare{ &c, lt, rt, at }
+            } else if types::get{ s = c.ty, id = op_type{ c, t } } is param {
+                // A generic parameter's order is its type argument's (§11, Expressions, rule 1).
+                derived_use{ &c, t, what = Derived::order, at }
+            } else if not is_num{ c, t = op_type{ c, t } } {
+                errorf{ &c, at, msg = @fmt("`{}` needs numbers, got {}", opname.bytes, tstr{ c, t }.bytes) }
+            }
+            return types::BOOL
+        }
+        if op == tok::Kind::shl or op == tok::Kind::shr or op == tok::Kind::shl_wrap {
+            let t = expr{ &c, e = a, exp }
+            if not is_int{ c, t = op_type{ c, t } } {
+                errorf{ &c, at, msg = @fmt("`{}` needs an integer to shift, got {}", opname.bytes, tstr{ c, t }.bytes) }
+            }
+            let ct = expr{ &c, e = b, exp = types::NO_TYPE }
+            if not is_int{ c, t = ct } {
+                errorf{ &c, at, msg = @fmt("a shift count must be an integer, got {}", tstr{ c, t = ct }.bytes) }
+            }
+            return t
+        }
+        let lt = expr{ &c, e = a, exp }
+        let plt = types::prune{ s = c.ty, t = lt }
+        if types::get{ s = c.ty, id = plt } is ptr {
+            if op != tok::Kind::plus {
+                errorf{ &c, at, msg = @fmt("`{}` is not defined on pointers", opname.bytes) }
+            } else {
+                unchecked{ &c, at, what = utf8::from_literal{ "pointer arithmetic" }, checked = utf8::from_literal{ "index an array or a slice (`s[i]`, which is bounds-checked)" } }
+            }
+            expect{ &c, e = b, t = types::USIZE }
+            return plt
+        }
+        let rt = expr{ &c, e = b, exp = lt }
+        let t = operand_type{ &c, lt, rt, a, b }
+        if t == types::NO_TYPE {
+            let l = types::prune{ s = c.ty, t = lt }
+            let r = types::prune{ s = c.ty, t = rt }
+            if (types::is_int{ s = c.ty, t = l } or types::is_float{ s = c.ty, t = l }) and (types::is_int{ s = c.ty, t = r } or types::is_float{ s = c.ty, t = r }) {
+                as_suggestion{ &c, e = a, t = r }
+                as_suggestion{ &c, e = b, t = l }
+            }
+            if op == tok::Kind::plus and (is_text{ c, t = lt } or is_text{ c, t = rt }) {
+                text_plus{ &c, at }
+                return types::ERROR
+            }
+            errorf{ &c, at, msg = @fmt("operands of `{}` have incompatible types: {} and {}; convert one with @as", opname.bytes, tstr{ c, t = lt }.bytes, tstr{ c, t = rt }.bytes) }
+            return types::ERROR
+        }
+        if op == tok::Kind::amp or op == tok::Kind::pipe or op == tok::Kind::caret or wrapping{ op } {
+            if not is_int{ c, t = op_type{ c, t } } {
+                errorf{ &c, at, msg = @fmt("`{}` needs integers, got {}", opname.bytes, tstr{ c, t }.bytes) }
+            }
+        } else if op == tok::Kind::plus and is_text{ c, t } {
+            text_plus{ &c, at }
+        } else if not is_num{ c, t = op_type{ c, t } } {
+            errorf{ &c, at, msg = @fmt("`{}` needs numbers, got {}", opname.bytes, tstr{ c, t }.bytes) }
+        }
+        return t
+    }
+
+    // ---- derived `==` and `@hash`, and a parameter's order (§11, Expressions, rules 1 and 5; §13)
+
+    // What a type may be asked to have: `==` (and `!=`), `@hash`, or an order, which is `<`,
+    // `<=`, `>` and `>=`. A value type's `==` and `@hash` are derived from its parts'; an order
+    // never is, and only numbers have one.
+    enum Derived: u8 { eq, hash, order }
+
+    // As an error names it: an order is `<`, whichever of the four was written.
+    fn derived_name { what: Derived } -> utf8::String {
+        if what == Derived::eq { return utf8::from_literal{ "==" } }
+        if what == Derived::hash { return utf8::from_literal{ "@hash" } }
+        return utf8::from_literal{ "<" }
+    }
+
+    // What stops a type from having `==`, `@hash` or an order: the part that has none, the
+    // way to it from the type (`pos.owner`, `kids[]`), and why. The generic parameters the
+    // answer depends on are collected apart (Need).
+    struct Blocker { part: Id, path: []u8, why: utf8::String }
+
+    // Generic parameter `index` of decl must have `what`: something in decl's body compares,
+    // hashes or orders a value whose type has it in it. at is where.
+    struct Need { decl: u32, index: u32, what: Derived, at: source::Span }
+
+    // A generic fn named with type arguments, which may be inference variables until its body
+    // is done: its parameters' needs become the arguments' (derived_needs).
+    struct GenericUse { decl: u32, targs: []Id, at: source::Span }
+
+    // `==` or `!=`, `@hash`, or one of `<`, `<=`, `>` and `>=` on a value of type t, in the
+    // body being checked.
+    struct EqUse { t: Id, what: Derived, at: source::Span }
+
+    // A generic fn's needs reach its callers: where a fn named with type arguments has a
+    // parameter that needs `==`, `@hash` or an order, the argument must have it, and an argument that is
+    // itself made of generic parameters passes the need on to their fn. Run once every body is
+    // checked; the error is where the fn is named, and says whose need it is.
+    fn derived_needs { mut c: Checker } {
+        let uses = list::items{ list = c.generic_uses }
+        let mut changed = true
+        let mut rounds = 0
+        while changed and rounds < 64 {
+            changed = false
+            rounds = rounds + 1
+            for u in uses {
+                for what in [Derived::order, Derived::eq, Derived::hash] {
+                    for t at i in u.targs {
+                        if not needed{ c, decl = u.decl, index = @as(u32, i), what } { continue }
+                        let mut params = list::new(Id){ realloc = arena::alloc, heap = c.heap }
+                        if blocker_of{ &c, t = types::zonk{ s = &c.ty, t }, what, &params } != null { continue }
+                        for q in list::items{ list = params } {
+                            if types::get{ s = c.ty, id = q } is param{ decl, index } {
+                                if not needed{ c, decl, index, what } {
+                                    try! list::push{ list = &c.needs, item = Need{ decl, index, what, at = u.at } }
+                                    changed = true
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for u in uses {
+            let mut reported = false
+            for what in [Derived::order, Derived::eq, Derived::hash] {
+                for t at i in u.targs {
+                    if reported or not needed{ c, decl = u.decl, index = @as(u32, i), what } { continue }
+                    let arg = types::zonk{ s = &c.ty, t }
+                    let mut params = list::new(Id){ realloc = arena::alloc, heap = c.heap }
+                    let found = blocker_of{ &c, t = arg, what, &params } ifnull { continue }
+                    let x = get_decl{ c, d = u.decl }
+                    let mut m = message{ c }
+                    try! utf8::push_fmt{ b = &m, text = @fmt("`{}` uses `{}` on its `{}`, and ", x.qual, derived_name{ what }.bytes, x.tparams[i].text) }
+                    try! utf8::push{ b = &m, s = blocked_text{ &c, t = arg, what, b = found } }
+                    error{ &c, at = u.at, msg = utf8::view{ b = m } }
+                    // One error for a use, its order's first: a type without `==` has no
+                    // `@hash` either, and one with an order has both.
+                    reported = true
+                }
+            }
+        }
+    }
+
+    fn needed { c: Checker, decl: u32, index: u32, what: Derived } -> bool {
+        for n in list::items{ list = c.needs } {
+            if n.decl == decl and n.index == index and n.what == what { return true }
+        }
+        return false
+    }
+
+    // A use of `==` or `!=`, of `@hash` or of an order on a value of type t, at `at`: an error if
+    // t has none, saying which part stops it; and where t has a generic parameter in it, a
+    // need of the parameter's fn, which its callers' type arguments must meet.
+    fn derived_use { mut c: Checker, t: Id, what: Derived, at: source::Span } {
+        try! list::push{ list = &c.eq_uses, item = EqUse{ t, what, at } }
+    }
+
+    // The body's uses, once its types are settled.
+    fn derived_checks { mut c: Checker } {
+        let us = list::items{ list = c.eq_uses }
+        for u in us { derived_check{ &c, t = types::zonk{ s = &c.ty, t = u.t }, what = u.what, at = u.at } }
+    }
+
+    fn derived_check { mut c: Checker, t: Id, what: Derived, at: source::Span } {
+        let mut params = list::new(Id){ realloc = arena::alloc, heap = c.heap }
+        let found = blocker_of{ &c, t, what, &params }
+        if found != null {
+            let text = blocked_text{ &c, t, what, b = found }
+            error{ &c, at, msg = text }
+            return
+        }
+        for q in list::items{ list = params } {
+            if types::get{ s = c.ty, id = q } is param{ decl, index } {
+                try! list::push{ list = &c.needs, item = Need{ decl, index, what, at } }
+            }
+        }
+    }
+
+    // The first part of t without `what`, or null if t has it. The
+    // generic parameters met on the way go in params: t has it if they do.
+    fn blocker_of { mut c: Checker, t: Id, what: Derived, mut params: list::List(Id, Heap) } -> ?Blocker {
+        let mut seen = list::new(Id){ realloc = arena::alloc, heap = c.heap }
+        let mut path = message{ c }
+        if what == Derived::order { return unordered{ &c, t, &params } }
+        let hash = what == Derived::hash
+        return blocker_in{ &c, t, hash, top = true, &seen, &params, &path }
+    }
+
+    fn blocker_in { mut c: Checker, t: Id, hash: bool, top: bool, mut seen: list::List(Id, Heap), mut params: list::List(Id, Heap), mut path: utf8::Builder(Heap) } -> ?Blocker {
+        let x = op_type{ c, t }
+        if x == types::ERROR { return null }
+        let here = utf8::view{ b = path }.bytes
+        match types::get{ s = c.ty, id = x } {
+            prim{ p } => {
+                if hash and p is f32 | f64 {
+                    return Blocker{ part = x, path = here, why = utf8::from_literal{ "a float, and a NaN equals nothing, itself included, so a key that holds one could never be found again: hash its bits, as `math::f64_to_bits` gives them" } }
+                }
+                return null
+            }
+            var{ n } => {
+                if hash and types::var_of{ s = c.ty, n }.kind == types::VarKind::float {
+                    return Blocker{ part = x, path = here, why = utf8::from_literal{ "a float, and a NaN equals nothing, itself included, so a key that holds one could never be found again: hash its bits, as `math::f64_to_bits` gives them" } }
+                }
+                return null
+            }
+            enumeration | strlit => { return null }
+            param => {
+                try! list::push{ list = &params, item = x }
+                return null
+            }
+            ptr => {
+                if top { return null }
+                return Blocker{ part = x, path = here, why = utf8::from_literal{ "a pointer, which a value's `==` neither follows nor compares: compare the fields by hand, the pointer by its address or by what it points to" } }
+            }
+            opt{ elem } => {
+                if types::get{ s = c.ty, id = op_type{ c, t = elem } } is opt {
+                    return Blocker{ part = x, path = here, why = utf8::from_literal{ "an optional of an optional, which compares only with `null`" } }
+                }
+                return blocker_in{ &c, t = elem, hash, top, &seen, &params, &path }
+            }
+            slice{ elem } => {
+                try! utf8::push{ b = &path, s = utf8::from_literal{ "[]" } }
+                return blocker_in{ &c, t = elem, hash, top = false, &seen, &params, &path }
+            }
+            array{ elem } => {
+                try! utf8::push{ b = &path, s = utf8::from_literal{ "[]" } }
+                return blocker_in{ &c, t = elem, hash, top = false, &seen, &params, &path }
+            }
+            record{ decl, args } => {
+                if is_untagged{ c, d = decl } {
+                    return Blocker{ part = x, path = here, why = utf8::from_literal{ "an extern union, and which of its fields holds its value isn't known" } }
+                }
+                // A type met again on the way down, through a slice of itself, adds nothing.
+                for s in list::items{ list = seen } {
+                    if s == x { return null }
+                }
+                try! list::push{ list = &seen, item = x }
+                let fields = subst_fields{ &c, fields = get_decl{ c, d = decl }.fields, decl, args }
+                for f in fields {
+                    let mut sub = message{ c }
+                    try! utf8::push{ b = &sub, s = utf8::String{ bytes = here } }
+                    if here.len > 0 { try! utf8::push{ b = &sub, s = utf8::from_literal{ "." } } }
+                    try! utf8::push_bytes{ b = &sub, bytes = f.name }
+                    let found = blocker_in{ &c, t = f.ty, hash, top = false, &seen, &params, path = &sub }
+                    if found != null { return found }
+                }
+                return null
+            }
+            sum => {
+                for s in list::items{ list = seen } {
+                    if s == x { return null }
+                }
+                try! list::push{ list = &seen, item = x }
+                let vs = variants_of{ &c, t = x }
+                for v in vs {
+                    let fields = v.fields ifnull { slice::empty(types::Field){} }
+                    for f in fields {
+                        let mut sub = message{ c }
+                        try! utf8::push{ b = &sub, s = utf8::String{ bytes = here } }
+                        if here.len > 0 { try! utf8::push{ b = &sub, s = utf8::from_literal{ "." } } }
+                        try! utf8::push_bytes{ b = &sub, bytes = v.name }
+                        try! utf8::push{ b = &sub, s = utf8::from_literal{ "." } }
+                        try! utf8::push_bytes{ b = &sub, bytes = f.name }
+                        let found = blocker_in{ &c, t = f.ty, hash, top = false, &seen, &params, path = &sub }
+                        if found != null { return found }
+                    }
+                }
+                return null
+            }
+            func => { return Blocker{ part = x, path = here, why = utf8::from_literal{ "a function, which has no `==`" } } }
+            cap => { return Blocker{ part = x, path = here, why = utf8::from_literal{ "a capability, which has no `==`" } } }
+            errs | eset | res => { return Blocker{ part = x, path = here, why = utf8::from_literal{ "an error or a result, which `is` and `match` test: it has no `==`" } } }
+            else => { return Blocker{ part = x, path = here, why = utf8::from_literal{ "a type without values to compare" } } }
+        }
+    }
+
+    // What stops t from having an order, or null if it has one: it is no number, nor a distinct
+    // type of one (§11, Expressions, rule 1). No order is derived for a struct, a union, an
+    // array or a slice, which the order of its fields would set without a word, and an enum has
+    // none (§12, Enums). A generic parameter has its argument's, and goes in params.
+    fn unordered { mut c: Checker, t: Id, mut params: list::List(Id, Heap) } -> ?Blocker {
+        let x = op_type{ c, t }
+        if x == types::ERROR or is_num{ c, t = x } { return null }
+        let mut kind: utf8::String = utf8::from_literal{ "a type that isn't a number" }
+        match types::get{ s = c.ty, id = x } {
+            param => {
+                try! list::push{ list = &params, item = x }
+                return null
+            }
+            record{ decl } => { kind = if is_untagged{ c, d = decl } { utf8::from_literal{ "an extern union" } } else { utf8::from_literal{ "a struct" } } }
+            sum => { kind = utf8::from_literal{ "a union" } }
+            array => { kind = utf8::from_literal{ "an array" } }
+            slice | strlit => { kind = utf8::from_literal{ "a slice" } }
+            enumeration => { kind = utf8::from_literal{ "an enum" } }
+            ptr => { kind = utf8::from_literal{ "a pointer" } }
+            opt => { kind = utf8::from_literal{ "an optional" } }
+            func => { kind = utf8::from_literal{ "a function" } }
+            else => { if x == types::BOOL { kind = utf8::from_literal{ "a bool" } } }
+        }
+        let mut m = message{ c }
+        try! utf8::push_fmt{ b = &m, text = @fmt("{}, and only numbers have an order: order two of them by a number of their own, or call a function that takes the order as a `less` function", kind.bytes) }
+        return Blocker{ part = x, path = "", why = utf8::view{ b = m } }
+    }
+
+    // "Line has no `==`: its `next` is a *Line, a pointer, which ..."
+    fn blocked_text { mut c: Checker, t: Id, what: Derived, b: Blocker } -> utf8::String {
+        let mut m = message{ c }
+        let op = derived_name{ what }
+        if b.path.len == 0 {
+            try! utf8::push_fmt{ b = &m, text = @fmt("{} has no `{}`: it is {}", tstr{ c, t }.bytes, op.bytes, b.why.bytes) }
+        } else {
+            try! utf8::push_fmt{ b = &m, text = @fmt("{} has no `{}`: its `{}` is {}, {}", tstr{ c, t }.bytes, op.bytes, b.path, a_type{ c, t = b.part }.bytes, b.why.bytes) }
+        }
+        return utf8::view{ b = m }
+    }
+
+    // `+%`, `-%` or `*%`: arithmetic that wraps (§11, Expressions, rule 2).
+    fn wrapping { op: tok::Kind } -> bool {
+        return op == tok::Kind::plus_wrap or op == tok::Kind::minus_wrap or op == tok::Kind::star_wrap
+    }
+
+    fn is_null { e: syntax::Expr } -> bool {
+        return e.k is nil
+    }
+
+    // T, for t a ?T; null for any other t.
+    fn opt_payload { c: Checker, t: Id } -> ?Id {
+        let opt{ elem } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } else { return null }
+        return elem
+    }
+
+    fn cannot_compare { mut c: Checker, lt: Id, rt: Id, at: source::Span } {
+        errorf{ &c, at, msg = @fmt("cannot compare {} with {}", tstr{ c, t = lt }.bytes, tstr{ c, t = rt }.bytes) }
+    }
+
+    // The common type of two operands: equal types, or the one the other widens to, or NO_TYPE.
+    // A literal whose type the other operand fixes remembers that operand, for finish.
+    fn operand_type { mut c: Checker, lt: Id, rt: Id, a: syntax::Expr, b: syntax::Expr } -> Id {
+        let pl = types::prune{ s = c.ty, t = lt }
+        let pr = types::prune{ s = c.ty, t = rt }
+        let vl = types::unbound{ s = c.ty, t = pl }
+        let vr = types::unbound{ s = c.ty, t = pr }
+        if vl != null and types::prim_of{ s = c.ty, t = pr } != null { fix{ &c, n = vl, by = b } }
+        if vr != null and types::prim_of{ s = c.ty, t = pl } != null { fix{ &c, n = vr, by = a } }
+        if types::unify{ s = &c.ty, a = lt, b = rt } { return types::prune{ s = c.ty, t = lt } }
+        if types::widens{ s = &c.ty, a = rt, b = lt } { return types::prune{ s = c.ty, t = lt } }
+        if types::widens{ s = &c.ty, a = lt, b = rt } { return types::prune{ s = c.ty, t = rt } }
+        // An integer const's name converts to the other operand's type where its value fits
+        // (const_as): the right one first; if neither fits, the error says so.
+        let mut strict = false
+        while true {
+            let kb = const_as{ &c, e = b, at = rt, t = lt, strict }
+            if kb != types::NO_TYPE { return kb }
+            let ka = const_as{ &c, e = a, at = lt, t = rt, strict }
+            if ka != types::NO_TYPE { return ka }
+            if strict { break }
+            strict = true
+        }
+        return types::NO_TYPE
+    }
+
+    // The type two compared operands are compared in, as operand_type's; or null for two
+    // integers neither of whose types widens to the other's, as an `i32` and a `u32`, which a
+    // comparison takes as they are and compares by their values (§11, Expressions, rule 1).
+    // A folded const's name converts as a literal of its value would, or is the error that it
+    // doesn't fit (§11, Widening, rule 7), so that a const and a literal compare alike.
+    fn compared_type { mut c: Checker, lt: Id, rt: Id, a: syntax::Expr, b: syntax::Expr } -> ?Id {
+        let pl = types::prune{ s = c.ty, t = lt }
+        let pr = types::prune{ s = c.ty, t = rt }
+        let ints = pl != pr and types::is_int{ s = c.ty, t = pl } and types::is_int{ s = c.ty, t = pr }
+        if ints and not types::widens{ s = &c.ty, a = pl, b = pr } and not types::widens{ s = &c.ty, a = pr, b = pl } {
+            if not folded_name{ &c, e = b, at = rt, t = lt } and not folded_name{ &c, e = a, at = lt, t = rt } { return null }
+        }
+        return operand_type{ &c, lt, rt, a, b }
+    }
+
+    // Whether e is a const's name that const_as converts or reports, of type at where a t is
+    // wanted: one whose value is folded, or may be while consts are still being checked.
+    fn folded_name { mut c: Checker, e: syntax::Expr, at: Id, t: Id } -> bool {
+        let x = const_probe{ &c, e, at, t } ifnull { return false }
+        return not c.consts_done or map::has{ m = c.foldable, key = x.d }
+    }
+
+    fn fix { mut c: Checker, n: u32, by: syntax::Expr } {
+        let mut path = ""
+        if by.k is path{ segs } { path = path_text{ c, segs }.bytes }
+        list::at{ list = c.ty.vars, i = n }.fixed = types::Fixed{ at = expr_at{ e = by }, path }
+    }
+
+    // `[a, b, c]`: a [3]T array, of the element type an expected array gives; where a slice is
+    // expected, a view of that array (view_from_expected, add_view), so an empty one is the empty
+    // view.
+    fn array_lit { mut c: Checker, e: syntax::Expr, elems: []syntax::Expr, exp: Id } -> Id {
+        _ = map::remove{ m = &c.views, key = expr_key{ e } }
+        let st = view_from_expected{ &c, e, exp }
+        let mut et = types::NO_TYPE
+        if st != types::NO_TYPE {
+            if types::get{ s = c.ty, id = st } is slice{ elem } { et = elem }
+        } else if exp != types::NO_TYPE and types::get{ s = c.ty, id = types::prune{ s = c.ty, t = exp } } is array{ elem } {
+            et = elem
+        }
+        if elems.len == 0 {
+            if et == types::NO_TYPE {
+                error{ &c, at = expr_at{ e }, msg = utf8::from_literal{ "an empty array literal needs a known type" } }
+                return types::ERROR
+            }
+            let empty = types::array{ s = &c.ty, n = 0, elem = et }
+            if st != types::NO_TYPE { return add_view{ &c, e, array = empty, st, fixed = true } }
+            return empty
+        }
+        let mut fixed = true
+        let mut i: usize = 0
+        while i < elems.len {
+            if et == types::NO_TYPE { et = value_type{ &c, e = elems[i] } } else { expect{ &c, e = elems[i], t = et } }
+            if st != types::NO_TYPE and not is_known{ &c, e = elems[i] } { fixed = false }
+            i = i + 1
+        }
+        let array = types::array{ s = &c.ty, n = elems.len, elem = et }
+        if st != types::NO_TYPE { return add_view{ &c, e, array, st, fixed } }
+        return array
+    }
+
+    // `[x; N]`, as an array literal of N copies of x.
+    fn repeat { mut c: Checker, e: syntax::Expr, elem: syntax::Expr, count: syntax::Expr, exp: Id } -> Id {
+        _ = map::remove{ m = &c.views, key = expr_key{ e } }
+        let n = const_int{ &c, e = count, ns = c.sc.ns, what = utf8::from_literal{ "an array length" } }
+        let st = view_from_expected{ &c, e, exp }
+        let mut et = types::NO_TYPE
+        if st != types::NO_TYPE {
+            if types::get{ s = c.ty, id = st } is slice{ elem = x } { et = x }
+        } else if exp != types::NO_TYPE and types::get{ s = c.ty, id = types::prune{ s = c.ty, t = exp } } is array{ elem = x } {
+            et = x
+        }
+        if et != types::NO_TYPE { expect{ &c, e = elem, t = et } } else { et = value_type{ &c, e = elem } }
+        if n == null or n < 0 { return types::ERROR }
+        let array = types::array{ s = &c.ty, n = @as(u64, n), elem = et }
+        if st != types::NO_TYPE { return add_view{ &c, e, array, st, fixed = is_known{ &c, e = elem } } }
+        return array
+    }
+
+    // The slice type an array literal e is a view of where a value of type exp is expected
+    // (§11, Literals): the []T expected, also inside a ?[]T or a ![]T; NO_TYPE where it is an
+    // array value. The view is read-only, so a []mut T is an error, as for a string literal.
+    fn view_from_expected { mut c: Checker, e: syntax::Expr, exp: Id } -> Id {
+        if exp == types::NO_TYPE { return types::NO_TYPE }
+        let mut want = types::prune{ s = c.ty, t = exp }
+        if types::get{ s = c.ty, id = want } is res{ ok } { want = types::prune{ s = c.ty, t = ok } }
+        if types::get{ s = c.ty, id = want } is opt{ elem } { want = types::prune{ s = c.ty, t = elem } }
+        let slice{ elem, mutable } = types::get{ s = c.ty, id = want } else { return types::NO_TYPE }
+        if mutable {
+            errorf{ &c, at = expr_at{ e }, msg = @fmt("an array literal is read-only; it cannot be a {}", tstr{ c, t = want }.bytes) }
+        }
+        return types::slice{ s = &c.ty, elem, mutable = false }
+    }
+
+    // Array literal e as a view, of type st, of its array, of type `array`. If every element is
+    // known while compiling (fixed), the array is static and the view derives from nothing (§14);
+    // otherwise the array is a hidden local of the innermost block, which the view derives from
+    // (derives_raw), as `&x[..]` does from x; in a branch's value, of the block around the `if`
+    // or `match` (value_depth). A static array is folded once, for every instance
+    // of a generic function alike, so there, where an element may depend on the type arguments
+    // (`@size_of(T)`), the array is always a local.
+    fn add_view { mut c: Checker, e: syntax::Expr, array: Id, st: Id, fixed: bool } -> Id {
+        let mut local = NONE
+        if fixed and c.sc.args.len == 0 {
+            try! list::push{ list = &c.view_list, item = e }
+        } else {
+            local = new_var{ &c, name = "", ty = array, kind = VarKind::literal, mutable = false, at = expr_at{ e } }
+            if c.value_depth != NONE { list::at{ list = c.vars, i = local }.depth = c.value_depth }
+        }
+        try! map::put{ m = &c.views, key = expr_key{ e }, value = View{ array, local } }
+        return st
+    }
+
+    // Whether element e of an array literal's view is known while compiling: what folding
+    // computes (const_ok, §14), a converted string literal, whose conversion runs while
+    // compiling, or a static view itself.
+    fn is_known { mut c: Checker, e: syntax::Expr } -> bool {
+        let w = map::get{ m = c.views, key = expr_key{ e } }
+        if w != null { return w.local == NONE }
+        if e.k is braced and map::has{ m = c.ct_calls, key = expr_key{ e } } { return true }
+        return const_ok{ &c, e, strict = false }
+    }
+
+    // ---- postfix
+
+    fn field_expr { mut c: Checker, e: syntax::Expr, base: syntax::Expr, name: syntax::Name } -> Id {
+        // `K.a` for a variant, `io.println` for a namespace's member: `::` (§21, rule 7). A
+        // local or a field of the name, whatever its type, is what the name is.
+        let local = if base.k is path{ segs } { segs.len == 1 and local_named{ c, name = segs[0].name.text, call = false } != NONE } else { true }
+        if base.k is path{ segs } and name.text.len > 0 and not local {
+            if let entry = callee_entry{ c, segs } {
+                let mut what = str{ s = "" }
+                if entry is space { what = str{ s = "a namespace's member" } }
+                if entry is decl{ i } {
+                    let k = get_decl{ c, d = i }.kind
+                    if k == Kind::enumeration or k == Kind::sum { what = str{ s = "a variant" } }
+                }
+                if what.bytes.len > 0 {
+                    let dot = source::Span{ file = e.span.file, start = e.at, end = e.at + 1 }
+                    diag::fix_one{ diags = c.diags, safe = true, msg = utf8::from_literal{ "write `::`" }, span = dot, text = "::" }
+                    errorf{ &c, at = dot, msg = @fmt("{} is reached with `::` in ctxlang: write `{}::{}`", what.bytes, source_text{ c, span = base.span }, name.text) }
+                    return types::ERROR
+                }
+            }
+        }
+        let bt = typed{ &c, e = base }
+        if bt == types::ERROR or name.text.len == 0 { return types::ERROR }
+        let is_len = slice::eq_bytes{ a = name.text, b = "len" }
+        match types::get{ s = c.ty, id = bt } {
+            ptr{ elem } => {
+                let inner = types::prune{ s = c.ty, t = elem }
+                match types::get{ s = c.ty, id = inner } {
+                    record => {
+                        put_access{ &c, e, a = Access::pfield }
+                        return field_type{ &c, st = inner, e, name }
+                    }
+                    cap => {
+                        let v = cap_var{ c, t = inner, name = name.text }
+                        if v != null { return use_cvar{ &c, e, v } }
+                        if loaded_cap{ c, t = inner } {
+                            put_access{ &c, e, a = Access::pfield }
+                            return cap_field{ &c, st = inner, e, name }
+                        }
+                    }
+                    array => {
+                        if is_len {
+                            put_access{ &c, e, a = Access::plen }
+                            return types::USIZE
+                        }
+                    }
+                    else => {}
+                }
+            }
+            cap => {
+                let v = cap_var{ c, t = bt, name = name.text }
+                if v != null { return use_cvar{ &c, e, v } }
+                if loaded_cap{ c, t = bt } {
+                    put_access{ &c, e, a = Access::field }
+                    return cap_field{ &c, st = bt, e, name }
+                }
+            }
+            record => {
+                put_access{ &c, e, a = Access::field }
+                let ft = field_type{ &c, st = bt, e, name }
+                if ft == types::ERROR { return ft }
+                // A narrowed field path (§8): the expression is the ?T field's payload.
+                let nt = narrowed_path{ c, e }
+                if nt != types::NO_TYPE {
+                    try! map::put{ m = &c.narrowed, key = expr_key{ e }, value = ft }
+                    return nt
+                }
+                return ft
+            }
+            array => {
+                if is_len {
+                    put_access{ &c, e, a = Access::len }
+                    return types::USIZE
+                }
+            }
+            slice{ elem, mutable } => {
+                if is_len {
+                    put_access{ &c, e, a = Access::slen }
+                    return types::USIZE
+                }
+                if slice::eq_bytes{ a = name.text, b = "ptr" } {
+                    put_access{ &c, e, a = Access::sptr }
+                    return types::ptr{ s = &c.ty, elem, mutable }
+                }
+            }
+            // A number literal's parts (§12), each a field of the record it is.
+            intlit | floatlit => {
+                put_access{ &c, e, a = Access::field }
+                return field_type{ &c, st = bt, e, name }
+            }
+            // A literal's bytes, which like a slice's `.ptr` aren't a place: nothing replaces them.
+            strlit => {
+                if slice::eq_bytes{ a = name.text, b = "bytes" } {
+                    put_access{ &c, e, a = Access::lit }
+                    return types::slice{ s = &c.ty, elem = types::U8, mutable = false }
+                }
+            }
+            var => {
+                errorf{ &c, at = expr_at{ e }, msg = @fmt("the type of this expression must be known before `.{}`", name.text) }
+                return types::ERROR
+            }
+            else => {}
+        }
+        return no_field{ &c, t = bt, e, name }
+    }
+
+    fn field_type { mut c: Checker, st: Id, e: syntax::Expr, name: syntax::Name } -> Id {
+        if opaque_here{ &c, t = st, at = name.span, what = utf8::from_literal{ "looked into" } } { return types::ERROR }
+        let f = types::find_field{ fields = struct_fields{ &c, t = st }, name = name.text }
+        if f != null { return f.ty }
+        return no_field{ &c, t = st, e, name }
+    }
+
+    // A capability's field (§15) can only be called: read as a value, it could reach code whose
+    // signature doesn't name the capability.
+    fn cap_field { mut c: Checker, st: Id, e: syntax::Expr, name: syntax::Name } -> Id {
+        let ft = field_type{ &c, st, e, name }
+        if ft != types::ERROR and c.calling != expr_key{ e } {
+            errorf{ &c, at = expr_at{ e }, msg = @fmt("`{}` is a field of capability {}: it can only be called, as `{}{{ ... }}`", name.text, tstr{ c, t = st }.bytes, source_text{ c, span = e.span }) }
+        }
+        return ft
+    }
+
+    // Capability t's C variable or static `name` (§15), its own or one it includes, or null.
+    fn cap_var { c: Checker, t: Id, name: []u8 } -> ?CVar {
+        if types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } is cap{ decl } { return decl_var{ c, d = decl, name } }
+        return null
+    }
+
+    // Capability d's C variable or static `name`, or null.
+    fn decl_var { c: Checker, d: u32, name: []u8 } -> ?CVar {
+        let vs = get_decl{ c, d }.vars
+        let mut i: usize = 0
+        while i < vs.len {
+            if slice::eq_bytes{ a = vs[i].name, b = name } { return vs[i] }
+            i = i + 1
+        }
+        return null
+    }
+
+    // A use of a capability's C variable or static v (§15). Only a function of the namespace
+    // that declares v's capability may use it, so that namespace wraps it for everyone else. A
+    // C variable's is its value, not a place: neither assigned nor addressed. A static's is a
+    // place, as through a pointer: mutable if the capability is (place_mutable).
+    fn use_cvar { mut c: Checker, e: syntax::Expr, v: CVar } -> Id {
+        put_access{ &c, e, a = if v.stat { Access::stat } else { Access::cvar } }
+        let x = get_decl{ c, d = v.owner }
+        let f = c.fn_decl
+        if f == NONE or get_decl{ c, d = f }.kind != Kind::func or get_decl{ c, d = f }.ns != x.ns {
+            let qual = get_space{ c, ns = x.ns }.qual
+            let what: utf8::String = if v.stat { utf8::from_literal{ "a static" } } else { utf8::from_literal{ "a C variable" } }
+            let verb: utf8::String = if v.stat { utf8::from_literal{ "use" } } else { utf8::from_literal{ "read" } }
+            let mut b = message{ c }
+            if qual.len == 0 {
+                try! utf8::push_fmt{ &b, text = @fmt("`{}` is {} of capability `{}`: only a function at the top level, which declares it, can {} it", v.name, what.bytes, x.name.text, verb.bytes) }
+            } else {
+                try! utf8::push_fmt{ &b, text = @fmt("`{}` is {} of capability `{}`: only a function of namespace `{}`, which declares it, can {} it", v.name, what.bytes, x.name.text, qual, verb.bytes) }
+            }
+            error{ &c, at = expr_at{ e }, msg = utf8::view{ b } }
+        } else if not sees{ c, from = get_decl{ c, d = f }.module, scope = x.module } {
+            let what: utf8::String = if v.stat { utf8::from_literal{ "a static" } } else { utf8::from_literal{ "a C variable" } }
+            let verb: utf8::String = if v.stat { utf8::from_literal{ "use" } } else { utf8::from_literal{ "read" } }
+            errorf{ &c, at = expr_at{ e }, msg = @fmt("`{}` is {} of capability `{}`: only a function of its namespace inside module `{}`, which declares it, can {} it", v.name, what.bytes, x.name.text, c.modules[x.module].dir, verb.bytes) }
+        }
+        return v.ty
+    }
+
+    // Whether e is a capability with fields, or a pointer to one.
+    fn cap_base { c: Checker, e: syntax::Expr } -> bool {
+        let t = types::prune{ s = c.ty, t = type_of_expr{ c, e } }
+        match types::get{ s = c.ty, id = t } {
+            ptr{ elem } => { return loaded_cap{ c, t = elem } }
+            else => { return loaded_cap{ c, t } }
+        }
+    }
+
+    fn no_field { mut c: Checker, t: Id, e: syntax::Expr, name: syntax::Name } -> Id {
+        if is_distinct{ c, t } {
+            errorf{ &c, at = expr_at{ e }, msg = @fmt("{} has no field `{}`: a distinct type has none of its own; convert it with @as({}, x)", tstr{ c, t }.bytes, name.text, tstr{ c, t = distinct_base{ c, t } }.bytes) }
+            return types::ERROR
+        }
+        if e.k is field{ base } and base.k is path{ segs } and segs.len == 1 {
+            // `io.println` where `io` is a field and `io::println` a function: `::`. The
+            // namespace is the one the file names `io`, or else the one beside the field's
+            // capability, as std's `io` is beside `Io`.
+            let mut ns = lookup_path{ c, ns = c.sc.ns, name = segs[0].name.text, from = c.sc.from, file = segs[0].name.span.file }
+            if ns == null {
+                if types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } is cap{ decl } {
+                    ns = member{ c, ns = get_decl{ c, d = decl }.ns, values = false, name = segs[0].name.text, from = c.sc.from }
+                }
+            }
+            if ns is space{ ns = inner } and map::has{ m = get_space{ c, ns = inner }.values, key = name.text } {
+                let dot = source::Span{ file = e.span.file, start = e.at, end = e.at + 1 }
+                diag::fix_one{ diags = c.diags, safe = true, msg = utf8::from_literal{ "write `::`" }, span = dot, text = "::" }
+                errorf{ &c, at = dot, msg = @fmt("`{}` here is a local, of type {}, which has no field `{}`; the namespace's member is reached with `::`: write `{}::{}`", segs[0].name.text, tstr{ c, t }.bytes, name.text, segs[0].name.text, name.text) }
+                return types::ERROR
+            }
+        }
+        let mut b = message{ c }
+        try! utf8::push_fmt{ &b, text = @fmt("{} has no field `{}`", tstr{ c, t }.bytes, name.text) }
+        match e.k {
+            field{ base } => { try! unnarrowed{ c, e = base.*, &b } }
+            else => {}
+        }
+        error{ &c, at = expr_at{ e }, msg = utf8::view{ b } }
+        return types::ERROR
+    }
+}

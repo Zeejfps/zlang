@@ -1,0 +1,1579 @@
+// The checker (check.ctx): looking names up, `use` and modules (§10), and types as text.
+
+use std::{alloc, arena, list, map, slice, utf8}
+
+namespace check {
+    // ---- lookup
+
+    // A namespace or type, from namespace ns outward, as code inside module `from` sees it
+    // (spec §10, Modules), in file `file`, whose `use`s give it names (spec §10, `use`): the
+    // first declaration of the name it sees, or if it sees none, the first it doesn't, whose
+    // use is an error that names the boundary (record_ref).
+    fn lookup_path { c: Checker, ns: u32, name: []u8, from: u32, file: u32 } -> ?Entry {
+        return lookup{ c, ns, values = false, name, from, file }
+    }
+
+    // A function or const, from namespace ns outward, as lookup_path finds a path.
+    fn lookup_value { c: Checker, ns: u32, name: []u8, from: u32, file: u32 } -> ?Entry {
+        return lookup{ c, ns, values = true, name, from, file }
+    }
+
+    // The file's `use`s are a scope between its namespaces and the top level (spec §10, Name
+    // lookup, rule 3).
+    fn lookup { c: Checker, ns: u32, values: bool, name: []u8, from: u32, file: u32 } -> ?Entry {
+        let mut hidden: ?Entry = null
+        let mut n = ns
+        while n != NONE {
+            if n == ROOT {
+                let k = use_index{ c, file, name }
+                if k != NONE {
+                    let u = list::items{ list = c.use_names }[k]
+                    let e = if values { u.values } else { u.paths }
+                    if e != null { return e }
+                }
+            }
+            let sp = get_space{ c, ns = n }
+            let e = map::get{ m = if values { sp.values } else { sp.paths }, key = name }
+            if e != null {
+                let seen = seen_entry{ c, e, from }
+                if seen != null { return seen }
+                if hidden == null { hidden = e }
+            }
+            n = sp.parent
+        }
+        return hidden
+    }
+
+    // The entry of file's `use`s, in use_names, that gives it `name`; NONE if none does.
+    fn use_index { c: Checker, file: u32, name: []u8 } -> u32 {
+        if file == NO_FILE or file >= c.use_at.len { return NONE }
+        let m = c.use_at[file]
+        if m == NONE { return NONE }
+        return map::get{ m = list::items{ list = c.use_maps }[m], key = name } ifnull { return NONE }
+    }
+
+    // Name in namespace ns's own table, its paths or its values, as code inside module `from`
+    // sees it: as lookup_path finds one, but in ns alone, as `a::name` names it.
+    fn member { c: Checker, ns: u32, values: bool, name: []u8, from: u32 } -> ?Entry {
+        let sp = get_space{ c, ns }
+        let e = map::get{ m = if values { sp.values } else { sp.paths }, key = name }
+        let seen = seen_entry{ c, e, from }
+        if seen != null { return seen }
+        return e
+    }
+
+    // ---- `use` (spec §10, `use`)
+
+    // Each file's `use`s, once every declaration is named and the modules' scopes are settled
+    // (settle_modules): what each entry's path names from the top level, and the name it gives
+    // its file, which no other `use` of the file gives, and no declaration of its kind has at
+    // the top level or in a namespace the file declares into (spec §10, `use`, rule 9).
+    fn resolve_uses { mut c: Checker } {
+        let at = try! alloc::make(u32, Heap){ realloc = arena::alloc, heap = c.heap, count = c.files.len }
+        for &x in at { x = NONE }
+        c.use_at = at
+        for f at i in c.files {
+            let file = @as(u32, i)
+            let first = c.use_names.len
+            for x in f.tree.decls {
+                let using{ base, entries } = x.k else { continue }
+                for e at k in entries { add_use{ &c, file, x, base, e, index = k } }
+            }
+            if c.use_names.len == first { continue }
+            let into = declared_into{ c, file }
+            let mut k = first
+            while k < c.use_names.len {
+                use_collision{ &c, k = @as(u32, k), first, into }
+                k = k + 1
+            }
+        }
+    }
+
+    // Entry e of `use` x, in file, under the `use`'s base: resolved, and named in the file's
+    // table, unless a name of its path is missing, which the parser reported.
+    fn add_use { mut c: Checker, file: u32, x: syntax::Decl, base: []syntax::Name, e: syntax::UseEntry, index: usize } {
+        let mut all = list::new(syntax::Name){ realloc = arena::alloc, heap = c.heap }
+        for n in base { try! list::push{ list = &all, item = n } }
+        for n in e.path { try! list::push{ list = &all, item = n } }
+        let names = list::items{ list = all }
+        for n in names { if n.text.len == 0 { return } }
+        let mut given = names[names.len - 1]
+        if let a = e.alias {
+            if a.text.len == 0 { return }
+            given = a
+        }
+        let mut b = message{ c }
+        for n at i in names {
+            if i > 0 { try! utf8::push{ &b, s = utf8::from_literal{ "::" } } }
+            try! utf8::push_bytes{ &b, bytes = n.text }
+        }
+        let path = utf8::view{ b }.bytes
+        // From the top level, through namespaces: a full path, wherever the `use` is (rule 1).
+        let from = c.files[file].module
+        let mut ns = ROOT
+        let mut paths: ?Entry = null
+        let mut values: ?Entry = null
+        let mut ok = true
+        for n at i in names {
+            let last = i + 1 == names.len
+            let p = member{ c, ns, values = false, name = n.text, from }
+            if last {
+                paths = p
+                values = member{ c, ns, values = true, name = n.text, from }
+                if paths == null and values == null {
+                    if ns == ROOT {
+                        errorf{ &c, at = n.span, msg = @fmt("`use {}`: nothing at the top level is named `{}`; a `use`'s path starts at the top level, as `std::io` does", path, n.text) }
+                    } else {
+                        errorf{ &c, at = n.span, msg = @fmt("`use {}`: namespace `{}` has nothing named `{}`", path, get_space{ c, ns }.qual, n.text) }
+                    }
+                    ok = false
+                }
+                // What the path gives: its path, else its value, for the side table.
+                if let pe = paths {
+                    refer_in_use{ &c, n, e = pe }
+                    if let ve = values { if ve is decl{ i = d } { hidden_use{ &c, n, d } } }
+                } else if let ve = values {
+                    refer_in_use{ &c, n, e = ve }
+                }
+                break
+            }
+            let got = p ifnull {
+                if ns == ROOT {
+                    errorf{ &c, at = n.span, msg = @fmt("`use {}`: nothing at the top level is named `{}`; a `use`'s path starts at the top level, as `std::io` does", path, n.text) }
+                } else {
+                    errorf{ &c, at = n.span, msg = @fmt("`use {}`: namespace `{}` has nothing named `{}`", path, get_space{ c, ns }.qual, n.text) }
+                }
+                ok = false
+                break
+            }
+            refer_in_use{ &c, n, e = got }
+            let space{ ns = inner } = got else {
+                // A variant isn't a `use`'s target (rule 5): its type is.
+                let mut variants = false
+                if got is decl{ i = d } {
+                    let k = get_decl{ c, d }.kind
+                    variants = (k == Kind::sum or k == Kind::enumeration) and i + 2 == names.len
+                }
+                let mut head = message{ c }
+                for m at j in names[..i + 1] {
+                    if j > 0 { try! utf8::push{ b = &head, s = utf8::from_literal{ "::" } } }
+                    try! utf8::push_bytes{ b = &head, bytes = m.text }
+                }
+                let typ = str{ s = utf8::view{ b = head }.bytes }
+                if variants {
+                    errorf{ &c, at = names[i + 1].span, msg = @fmt("a variant isn't a `use`'s target: `use {}`, and write `{}::{}`", typ.bytes, n.text, names[i + 1].text) }
+                } else {
+                    errorf{ &c, at = n.span, msg = @fmt("`use {}`: `{}` is not a namespace", path, typ.bytes) }
+                }
+                ok = false
+                break
+            }
+            ns = inner
+        }
+        // A compiler type's name is reserved (§10, Name lookup, rule 8): a `use` doesn't give it
+        // to a path.
+        if ok and paths != null {
+            let r = map::get{ m = get_space{ c, ns = UNIVERSE }.paths, key = given.text }
+            if r is prim | anyerr | strlit | cstr | intlit | floatlit {
+                errorf{ &c, at = given.span, msg = @fmt("`use {}` gives the name {}, the compiler's type, which nothing can take: give it another, with `as`", path, given.text) }
+                paths = null
+            }
+        }
+        let u = UseName{ file, name = given.text, at = e.span, path, alias = e.alias != null, paths = if ok { paths } else { null }, values = if ok { values } else { null }, used = false, decl = x, index }
+        let k = @as(u32, c.use_names.len)
+        try! list::push{ list = &c.use_names, item = u }
+        if c.use_at[file] == NONE {
+            c.use_at[file] = @as(u32, c.use_maps.len)
+            try! list::push{ list = &c.use_maps, item = map::new([]u8, u32){ realloc = arena::alloc, heap = c.heap, hash = map::hash_bytes, eq = slice::eq_bytes } }
+        }
+        let m = list::at{ list = c.use_maps, i = c.use_at[file] }
+        if not map::has{ m = m.*, key = given.text } { try! map::put{ m, key = given.text, value = k } }
+    }
+
+    // The namespaces file declares into: those its `namespace` declarations open, at any depth.
+    fn declared_into { c: Checker, file: u32 } -> []u32 {
+        let mut out = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+        spaces_in{ c, file, decls = c.files[file].tree.decls, &out }
+        return list::items{ list = out }
+    }
+
+    fn spaces_in { c: Checker, file: u32, decls: []syntax::Decl, mut out: list::List(u32, Heap) } {
+        for x in decls {
+            let space{ decls = inner } = x.k else { continue }
+            let ns = map::get{ m = c.space_of, key = key{ file, id = x.id } } ifnull { continue }
+            try! list::push{ list = &out, item = ns }
+            spaces_in{ c, file, decls = inner, &out }
+        }
+    }
+
+    // Whether entry k of use_names, the file's from `first` on, gives a name another of the
+    // file's `use`s gives, or a declaration of its kind has at the top level or in a
+    // namespace in `into`: an error that names both and says how to rename it (Names that
+    // collide, rule 1).
+    fn use_collision { mut c: Checker, k: u32, first: usize, into: []u32 } {
+        let u = list::items{ list = c.use_names }[k]
+        if u.paths == null and u.values == null { return }
+        let mut j = first
+        while j < k {
+            let v = list::items{ list = c.use_names }[j]
+            j = j + 1
+            if (v.paths != null or v.values != null) and slice::eq_bytes{ a = v.name, b = u.name } {
+                let mut what = message{ c }
+                try! utf8::push_fmt{ b = &what, text = @fmt("use {} ({})", v.path, place_text{ c, at = v.at }) }
+                use_clash{ &c, u, what = utf8::view{ b = what } }
+                return
+            }
+        }
+        let from = c.files[u.file].module
+        let mut k2: usize = 0
+        while k2 <= into.len {
+            let ns = if k2 == into.len { ROOT } else { into[k2] }
+            k2 = k2 + 1
+            let sp = get_space{ c, ns }
+            let mut found: ?Entry = null
+            if u.paths != null { found = seen_entry{ c, e = map::get{ m = sp.paths, key = u.name }, from } }
+            if found == null and u.values != null { found = seen_entry{ c, e = map::get{ m = sp.values, key = u.name }, from } }
+            let e = found ifnull { continue }
+            let mut what = message{ c }
+            match e {
+                space{ ns = s } => { try! utf8::push_fmt{ b = &what, text = @fmt("namespace {} ({})", get_space{ c, ns = s }.qual, str{ s = place_text{ c, at = get_space{ c, ns = s }.at } }.bytes) } }
+                decl{ i } => {
+                    let x = get_decl{ c, d = i }
+                    try! utf8::push_fmt{ b = &what, text = @fmt("{} {} ({})", decl_word{ c, d = i }, x.qual, place_text{ c, at = x.name.span }) }
+                }
+                else => { continue }
+            }
+            use_clash{ &c, u, what = utf8::view{ b = what } }
+            return
+        }
+    }
+
+    // The error of `use` entry u, whose name `what` has too, with `as` and another name as its
+    // fix, for a person to choose.
+    fn use_clash { mut c: Checker, u: UseName, what: utf8::String } {
+        let mut other = message{ c }
+        let mut cut = u.path.len
+        while cut > 0 and u.path[cut - 1] != ':' { cut = cut - 1 }
+        let before = if cut >= 2 { u.path[..cut - 2] } else { u.path[..0] }
+        let mut parent = before.len
+        while parent > 0 and before[parent - 1] != ':' { parent = parent - 1 }
+        if before.len > 0 {
+            try! utf8::push_fmt{ b = &other, text = @fmt("{}_{}", before[parent..], u.path[cut..]) }
+        } else {
+            try! utf8::push_fmt{ b = &other, text = @fmt("{}_", u.path[cut..]) }
+        }
+        let alt = utf8::view{ b = other }
+        let mut text = message{ c }
+        try! utf8::push_fmt{ b = &text, text = @fmt("{} as {}", entry_text{ c, u }, alt.bytes) }
+        suggest_at{ &c, at = u.at, text = utf8::view{ b = text }.bytes, msg = utf8::from_literal{ "give it another name" } }
+        errorf{ &c, at = u.at, msg = @fmt("use {} gives the name {}, which {} has; rename it: use {} as {}", u.path, u.name, what.bytes, u.path, alt.bytes) }
+    }
+
+    // Entry u's path as its `use` writes it, without `as`: the entry's own names in a group.
+    fn entry_text { c: Checker, u: UseName } -> []u8 {
+        let using{ entries } = u.decl.k else { return u.path }
+        let e = entries[u.index]
+        return c.files[u.file].text[e.path[0].span.start..e.path[e.path.len - 1].span.end]
+    }
+
+    // What declaration d is, in a message: `fn`, `struct`, `capability` and the rest.
+    fn decl_word { c: Checker, d: u32 } -> []u8 {
+        let x = get_decl{ c, d }
+        match x.kind {
+            func => { return "fn" }
+            external => { return "extern fn" }
+            record => { return if x.syn.k is record{ untagged } and untagged { "extern union" } else { "struct" } }
+            sum => { return "union" }
+            enumeration => { return "enum" }
+            alias => { return "type" }
+            constant => { return "const" }
+            cap => { return "capability" }
+            fault => { return "error" }
+        }
+    }
+
+    // `FILE:LINE:COL` of at, as messages name a place.
+    fn place_text { c: Checker, at: source::Span } -> []u8 {
+        if at.file == NO_FILE or at.file >= c.files.len { return "" }
+        let f = c.files[at.file]
+        let p = source::position{ text = f.text, lines = f.lines, offset = at.start }
+        let mut b = message{ c }
+        try! utf8::push_fmt{ &b, text = @fmt("{}:{}:{}", f.name, p.line, p.col) }
+        return utf8::view{ b }.bytes
+    }
+
+    // A `use` that nothing in its file named through (spec §10, `use`, rule 11): an error,
+    // with its removal as the fix. Not in a file with another error, where what wasn't parsed
+    // or checked may be what named it: an unused `use` is reported once its file has none.
+    fn unused_uses { mut c: Checker } {
+        if c.use_names.len == 0 { return }
+        let erred = try! alloc::make(bool, Heap){ realloc = arena::alloc, heap = c.heap, count = c.files.len }
+        for d in diag::items{ diags = c.diags.* } {
+            if d.severity is error and d.span.file != NO_FILE and d.span.file < erred.len { erred[d.span.file] = true }
+        }
+        for u in list::items{ list = c.use_names } {
+            if u.used or (u.paths == null and u.values == null) or erred[u.file] { continue }
+            let edit = use_removal{ c, u }
+            let whole = edit.start <= u.decl.span.start and edit.end >= u.decl.span.end
+            fix_at{ &c, at = edit, text = "", msg = if whole { utf8::from_literal{ "remove the `use`" } } else { utf8::from_literal{ "remove the entry" } } }
+            errorf{ &c, at = u.at, msg = @fmt("nothing in this file names `{}`, which `use {}` gives it: remove it", u.name, u.path) }
+        }
+    }
+
+    // What removing entry u of its `use` deletes: the whole line of a `use` that isn't a group,
+    // or whose entries are all unused; else the entry, and the `, ` that joins it to the next
+    // one, or to the one before for the last.
+    fn use_removal { c: Checker, u: UseName } -> source::Span {
+        let text = c.files[u.file].text
+        let using{ entries } = u.decl.k else { return u.at }
+        let mut all = true
+        for v in list::items{ list = c.use_names } {
+            if v.file == u.file and v.decl.id == u.decl.id and v.used { all = false }
+        }
+        if entries.len == 1 or all {
+            let mut start: usize = u.decl.span.start
+            while start > 0 and text[start - 1] != '\n' { start = start - 1 }
+            let mut end: usize = u.decl.span.end
+            while end < text.len and text[end] != '\n' { end = end + 1 }
+            if end < text.len { end = end + 1 }
+            // The file's last `use`, when none of its `use`s is used: the blank line after it
+            // goes too, which separated the `use`s from the rest.
+            let mut last = true
+            let mut none = true
+            for v in list::items{ list = c.use_names } {
+                if v.file != u.file { continue }
+                if v.used { none = false }
+                if v.decl.span.start > u.decl.span.start { last = false }
+            }
+            if last and none {
+                let mut k = end
+                while k < text.len and (text[k] == ' ' or text[k] == '\t' or text[k] == '\r') { k = k + 1 }
+                if k < text.len and text[k] == '\n' { end = k + 1 }
+            }
+            return source::Span{ file = u.file, start = @as(u32, start), end = @as(u32, end) }
+        }
+        if u.index + 1 < entries.len { return source::Span{ file = u.file, start = u.at.start, end = entries[u.index + 1].span.start } }
+        return source::Span{ file = u.file, start = entries[u.index - 1].span.end, end = u.at.end }
+    }
+
+    // A name n written alone that nothing the file sees declares (spec §10, Name lookup): if
+    // it is one of std's top-level names and the file is outside std, or a build program's
+    // `Build`, it is noted, so that its error gets the `use` that names it (offer_std_uses).
+    fn note_std_miss { mut c: Checker, n: syntax::Name } {
+        let file = n.span.file
+        if c.std_ns == NONE or file == NO_FILE or file < c.std_files or file >= c.files.len { return }
+        let sp = get_space{ c, ns = c.std_ns }
+        if map::has{ m = sp.paths, key = n.text } or map::has{ m = sp.values, key = n.text } {
+            try! list::push{ list = &c.misses, item = Miss{ file, at = n.span.start, name = n.text, base = "std" } }
+        } else if slice::eq_bytes{ a = n.text, b = "Build" } and build_cap{ c } != NONE {
+            try! list::push{ list = &c.misses, item = Miss{ file, at = n.span.start, name = n.text, base = "build" } }
+        }
+    }
+
+    // The errors of std's names that files wrote alone without a `use` (note_std_miss), and of
+    // `Build`'s: each says what std's (or build's) is, and has as its fix the `use` of all such
+    // names of one namespace its file wrote (use_edit), one edit for the file, which `ctxc check --fix` applies once. A name that
+    // the top level or a namespace the file declares into has too would collide with its `use`
+    // (spec §10, `use`, rule 9): its error says to write the whole path, and has no fix.
+    fn offer_std_uses { mut c: Checker } {
+        let ms = list::items{ list = c.misses }
+        if ms.len == 0 { return }
+        let done = try! alloc::make(bool, Heap){ realloc = arena::alloc, heap = c.heap, count = ms.len }
+        for m at i in ms {
+            if done[i] { continue }
+            let into = declared_into{ c, file = m.file }
+            // The file's errors at its misses, and the names among them a `use` can give.
+            let mut at = list::new(usize){ realloc = arena::alloc, heap = c.heap }
+            let mut names = list::new([]u8){ realloc = arena::alloc, heap = c.heap }
+            for x at k in ms {
+                if k < i or done[k] or x.file != m.file or not slice::eq_bytes{ a = x.base, b = m.base } { continue }
+                done[k] = true
+                let d = error_at{ c, file = x.file, start = x.at } ifnull { continue }
+                let mut had = false
+                for y in list::items{ list = at } { if y == d { had = true } }
+                if had { continue }
+                try! list::push{ list = &at, item = d }
+                if not declares_path{ c, into, name = x.name } { try! list::push{ list = &names, item = x.name } }
+            }
+            if at.len == 0 { continue }
+            let mut fixes = slice::empty(diag::Fix){}
+            if names.len > 0 {
+                let edits = try! alloc::make(diag::Edit, Heap){ realloc = arena::alloc, heap = c.heap, count = 1 }
+                edits[0] = use_edit{ c, file = m.file, base = m.base, names = list::items{ list = names } }
+                let mut what = message{ c }
+                try! utf8::push_fmt{ b = &what, text = @fmt("give the file a `use` of what it names of {}'s: ", m.base) }
+                for n at k in sorted_names{ c, xs = list::items{ list = names } } {
+                    if k > 0 { try! utf8::push{ b = &what, s = utf8::from_literal{ ", " } } }
+                    try! utf8::push_bytes{ b = &what, bytes = n }
+                }
+                let one = try! alloc::make(diag::Fix, Heap){ realloc = arena::alloc, heap = c.heap, count = 1 }
+                one[0] = diag::Fix{ safe = true, msg = utf8::view{ b = what }, edits }
+                fixes = one
+            }
+            for k in list::items{ list = at } {
+                let d = list::at{ list = c.diags.items, i = k }
+                let name = c.files[d.span.file].text[d.span.start..d.span.end]
+                let mut b = message{ c }
+                if declares_path{ c, into, name } {
+                    try! utf8::push_fmt{ &b, text = @fmt("{}: {}'s is `{}::{}`, which this file names in full: a namespace it declares into has a `{}` of its own", d.msg.bytes, m.base, m.base, name, name) }
+                } else {
+                    try! utf8::push_fmt{ &b, text = @fmt("{}: {}'s is `{}::{}`, which `use {}::{}` names `{}` in this file", d.msg.bytes, m.base, m.base, name, m.base, name, name) }
+                    let mut all = list::new(diag::Fix){ realloc = arena::alloc, heap = c.heap }
+                    for f in d.fixes { try! list::push{ list = &all, item = f } }
+                    for f in fixes { try! list::push{ list = &all, item = f } }
+                    d.fixes = list::items{ list = all }
+                }
+                d.msg = utf8::view{ b }
+                // Not a namespace the program lacks, which the driver would look for in its files.
+                d.lacks = ""
+            }
+        }
+    }
+
+    // The index in c.diags of the error at file's offset start, if there is one.
+    fn error_at { c: Checker, file: u32, start: u32 } -> ?usize {
+        for d at k in diag::items{ diags = c.diags.* } {
+            if d.severity is error and d.span.file == file and d.span.start == start { return k }
+        }
+        return null
+    }
+
+    // Whether the top level, or a namespace in `into`, declares a path `name`.
+    fn declares_path { c: Checker, into: []u32, name: []u8 } -> bool {
+        if map::has{ m = get_space{ c, ns = ROOT }.paths, key = name } { return true }
+        for ns in into {
+            if map::has{ m = get_space{ c, ns }.paths, key = name } { return true }
+        }
+        return false
+    }
+
+    // names, sorted by their bytes, each once.
+    fn sorted_names { c: Checker, xs: [][]u8 } -> [][]u8 {
+        let mut out = list::new([]u8){ realloc = arena::alloc, heap = c.heap }
+        for x in xs {
+            let mut had = false
+            for y in list::items{ list = out } { if slice::eq_bytes{ a = x, b = y } { had = true } }
+            if had { continue }
+            let mut at = out.len
+            try! list::push{ list = &out, item = x }
+            let ys = list::items{ list = out }
+            while at > 0 and bytes_before{ a = x, b = ys[at - 1] } {
+                ys[at] = ys[at - 1]
+                at = at - 1
+            }
+            ys[at] = x
+        }
+        return list::items{ list = out }
+    }
+
+    // The edit that gives file a `use` of names, names in top-level namespace base (`std`, or
+    // `build` for `Build`): an entry of each added to its `use std::{...}` group, or to its
+    // first `use std::NAME`, which becomes a group; or else a line `use std::{A, b}` (`use
+    // std::A` for one), before its first `use`, or before its first declaration and the
+    // comment lines just above it.
+    fn use_edit { c: Checker, file: u32, base: []u8, names: [][]u8 } -> diag::Edit {
+        let text = c.files[file].text
+        let ns = sorted_names{ c, xs = names }
+        let mut list_text = message{ c }
+        for n at k in ns {
+            if k > 0 { try! utf8::push{ b = &list_text, s = utf8::from_literal{ ", " } } }
+            try! utf8::push_bytes{ b = &list_text, bytes = n }
+        }
+        let joined_names = utf8::view{ b = list_text }.bytes
+        let decls = c.files[file].tree.decls
+        // A group under `std`: its entries gain the names.
+        for x in decls {
+            let using{ base = at_base, entries, group } = x.k else { continue }
+            if group == null or at_base.len != 1 or not slice::eq_bytes{ a = at_base[0].text, b = base } or entries.len == 0 { continue }
+            let at = entries[entries.len - 1].span.end
+            let mut b = message{ c }
+            try! utf8::push_fmt{ &b, text = @fmt(", {}", joined_names) }
+            return diag::Edit{ span = source::Span{ file, start = at, end = at }, text = utf8::view{ b }.bytes }
+        }
+        // `use std::NAME`, which becomes `use std::{NAME, ...}`.
+        for x in decls {
+            let using{ entries, group } = x.k else { continue }
+            if group != null or entries.len != 1 { continue }
+            let e = entries[0]
+            if e.path.len != 2 or not slice::eq_bytes{ a = e.path[0].text, b = base } { continue }
+            let mut b = message{ c }
+            try! utf8::push_fmt{ &b, text = @fmt("{}::{{{}, {}}}", base, text[e.path[1].span.start..e.span.end], joined_names) }
+            return diag::Edit{ span = e.span, text = utf8::view{ b }.bytes }
+        }
+        let mut line = message{ c }
+        if ns.len == 1 { try! utf8::push_fmt{ b = &line, text = @fmt("use {}::{}\n", base, joined_names) } } else { try! utf8::push_fmt{ b = &line, text = @fmt("use {}::{{{}}}\n", base, joined_names) } }
+        // Before the first `use`.
+        for x in decls {
+            if x.k is using {
+                let at = line_start{ text, at = x.span.start }
+                return diag::Edit{ span = source::Span{ file, start = at, end = at }, text = utf8::view{ b = line }.bytes }
+            }
+        }
+        // Before the first declaration, and the comment lines just above it, its attributes'
+        // too, which say what it is; then a blank line. Those above a namespace say what the
+        // file is, and stay above the `use`, with a blank line between.
+        let mut first: u32 = @as(u32, text.len)
+        let mut space = false
+        if decls.len > 0 {
+            first = decls[0].span.start
+            for a in decls[0].attrs { if a.span.start < first { first = a.span.start } }
+            space = decls[0].k is space
+        }
+        let mut at = line_start{ text, at = first }
+        while at > 0 and not space {
+            let above = line_start{ text, at = at - 1 }
+            let mut k: usize = above
+            while k < text.len and (text[k] == ' ' or text[k] == '\t') { k = k + 1 }
+            if k + 1 < text.len and text[k] == '/' and text[k + 1] == '/' { at = above } else { break }
+        }
+        try! utf8::push{ b = &line, s = utf8::from_literal{ "\n" } }
+        let mut put = utf8::view{ b = line }.bytes
+        if at > 0 {
+            let above = line_start{ text, at = at - 1 }
+            let mut k: usize = above
+            while k < at and (text[k] == ' ' or text[k] == '\t' or text[k] == '\r' or text[k] == '\n') { k = k + 1 }
+            if k < at { put = joined{ c, a = "\n", b = put } }
+        }
+        return diag::Edit{ span = source::Span{ file, start = at, end = at }, text = put }
+    }
+
+    // Whether bytes a sort before bytes b.
+    fn bytes_before { a: []u8, b: []u8 } -> bool {
+        let mut i: usize = 0
+        while i < a.len and i < b.len {
+            if a[i] != b[i] { return a[i] < b[i] }
+            i = i + 1
+        }
+        return a.len < b.len
+    }
+
+    // Where the line holding offset `at` of text starts.
+    fn line_start { text: []u8, at: u32 } -> u32 {
+        let mut k: usize = at
+        if k > text.len { k = text.len }
+        while k > 0 and text[k - 1] != '\n' { k = k - 1 }
+        return @as(u32, k)
+    }
+    // ---- modules (spec §10, Modules)
+
+    // Once the bodies' error sets are inferred, each api.ctx declaration: a half against what it
+    // declares (rule 3, Re-exports rule 1), what it names against where it is visible (rule
+    // 4), a fn's errors (rule 5), and what an api.ctx doesn't hold.
+    fn check_apis { mut c: Checker } {
+        for a in list::items{ list = c.api_decls } {
+            let x = get_decl{ c, d = a }
+            api_attributes{ &c, a }
+            if x.syn.k is cap{ fields } {
+                if let fs = fields {
+                    for f in fs {
+                        if f.stat or f.external {
+                            let what: utf8::String = if f.stat { utf8::from_literal{ "static" } } else { utf8::from_literal{ "extern" } }
+                            errorf{ &c, at = f.span, msg = @fmt("`{} {}` goes in capability `{}`'s declaration in a file of its module: its api.ctx declares the capability without its statics and C variables", what.bytes, f.name.text, x.name.text) }
+                        }
+                    }
+                }
+            }
+            if x.half {
+                let restated = map_has{ xs = list::items{ list = c.restates }, n = a }
+                compare_half{ &c, a, d = x.api, restated }
+                if not restated { result_set{ &c, a } }
+                leaks{ &c, a, region = get_decl{ c, d = x.api }.scope }
+            } else if map_named{ c, d = a } {
+                leaks{ &c, a, region = x.scope }
+            }
+        }
+    }
+
+    // Whether n is among xs.
+    fn map_has { xs: []u32, n: u32 } -> bool {
+        for x in xs { if x == n { return true } }
+        return false
+    }
+
+    // Whether declaration d has its name in its table: it was enlisted.
+    fn map_named { c: Checker, d: u32 } -> bool {
+        let x = get_decl{ c, d }
+        let values = x.kind == Kind::func or x.kind == Kind::external or x.kind == Kind::constant or x.kind == Kind::fault
+        let sp = get_space{ c, ns = x.ns }
+        let head = map::get{ m = if values { sp.values } else { sp.paths }, key = x.name.text }
+        let decl{ i } = head else { return false }
+        let mut k = i
+        while k != NONE {
+            if k == d { return true }
+            k = get_decl{ c, d = k }.next
+        }
+        return false
+    }
+
+    // The attributes of api.ctx declaration a. A half's is `#comptime` alone, which changes how
+    // callers use a fn, and its definition has the same (D5); the definition has the rest. No `#test` fn is in an api.ctx (rule 6).
+    fn api_attributes { mut c: Checker, a: u32 } {
+        let x = get_decl{ c, d = a }
+        let mut comptime = false
+        for attr in x.syn.attrs {
+            let which = compiler_attr{ c, a = attr, ns = x.ns }
+            let mut w = Attribute::pure
+            let mut known = false
+            if let found = which {
+                w = found
+                known = true
+            }
+            if known and (w == Attribute::test or w == Attribute::test_main) {
+                error{ &c, at = attr.span, msg = utf8::from_literal{ "a `#test` fn isn't declared in an api.ctx: it is a fn of the module's files, or of a file outside it, which tests what the api.ctx declares" } }
+                continue
+            }
+            if not x.half { continue }
+            if known and w == Attribute::comptime {
+                comptime = true
+            } else {
+                errorf{ &c, at = attr.span, msg = @fmt("only `#comptime` goes on `{}` in api.ctx, where it tells callers how it is used: its definition has the rest", x.name.text) }
+            }
+        }
+        if not x.half or not (x.syn.k is func) { return }
+        let y = get_decl{ c, d = x.api }
+        attribute_differs{ &c, a, there = comptime, here = is_comptime{ c, d = x.api }, name = "comptime" }
+    }
+
+    fn attribute_differs { mut c: Checker, a: u32, there: bool, here: bool, name: []u8 } {
+        if there == here { return }
+        let mut b = message{ c }
+        if there { try! utf8::push_fmt{ &b, text = @fmt("it is `#{}` there and not here", name) } } else { try! utf8::push_fmt{ &b, text = @fmt("it is `#{}` here and not there", name) } }
+        api_mismatch{ &c, a, d = get_decl{ c, d = a }.api, restated = map_has{ xs = list::items{ list = c.restates }, n = a }, what = utf8::view{ b } }
+    }
+
+    // Half a against d, what it declares: its definition, or for a restatement, the nested
+    // module's declaration it restates.
+    fn compare_half { mut c: Checker, a: u32, d: u32, restated: bool } {
+        let x = get_decl{ c, d = a }
+        let y = get_decl{ c, d }
+        if x.tparams.len != y.tparams.len {
+            let mut b = message{ c }
+            try! utf8::push_fmt{ &b, text = @fmt("it has {} generic parameter{} there and {} here", x.tparams.len, if x.tparams.len == 1 { "" } else { "s" }, y.tparams.len) }
+            api_mismatch{ &c, a, d, restated, what = utf8::view{ b } }
+            return
+        }
+        if x.syn.k is opaque { return }
+        let sc = Scope{ ns = x.ns, owner = d, names = x.tparams, args = own_scope{ &c, d }.args, from = x.module, file = x.syn.span.file }
+        match x.syn.k {
+            func{ params, ret, tsets } => {
+                let mut sets = tsets.len == y.tsets.len
+                for t at i in tsets { if sets and t != y.tsets[i] { sets = false } }
+                if not sets {
+                    api_mismatch{ &c, a, d, restated, what = utf8::from_literal{ "its generic parameters that are error sets differ" } }
+                    return
+                }
+                let fields = context{ &c, params, sc, lit = marked_comptime{ c, x } }
+                if let what = fields_differ{ &c, there = fields, here = y.fields, what = "context field" } {
+                    api_mismatch{ &c, a, d, restated, what }
+                    return
+                }
+                let mut r = types::VOID
+                if let te = ret { r = ret_type{ &c, te, sc, owner = d } }
+                if not same_result{ c, a = r, b = y.ret } {
+                    let mut b = message{ c }
+                    let there = result_text{ c, t = r, ns = x.ns, from = x.module }
+                    let here = result_text{ c, t = y.ret, ns = x.ns, from = x.module }
+                    let mut opened = false
+                    if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = r } } is res{ errs = te } {
+                        if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = y.ret } } is res{ errs = be } { opened = open_set{ c, t = be } and not open_set{ c, t = te } }
+                    }
+                    if opened {
+                        // The body's errors are open (§8, Errors, rule 15): an open set joined
+                        // them, through a call. Its contract says so.
+                        if let te_at = ret {
+                            let text = here.bytes[1..here.bytes.len - 1]
+                            suggest_at{ &c, at = te_at.span, text, msg = utf8::from_literal{ "declare the open set its body fails with" } }
+                        }
+                        try! utf8::push_fmt{ &b, text = @fmt("its errors are an open set here, which a call joined to them (a match on them needs an `else`), and a closed one there: its result is {} here", here.bytes) }
+                    } else {
+                        try! utf8::push_fmt{ &b, text = @fmt("its result is {} there and {} here", there.bytes, here.bytes) }
+                    }
+                    api_mismatch{ &c, a, d, restated, what = utf8::view{ b } }
+                }
+            }
+            record{ fields } => {
+                if let what = fields_differ{ &c, there = syntax_fields{ &c, fields, sc }, here = y.fields, what = "field" } { api_mismatch{ &c, a, d, restated, what } }
+            }
+            fault{ fields } => {
+                let fs = fields ifnull { slice::empty(syntax::Field){} }
+                if let what = fields_differ{ &c, there = syntax_fields{ &c, fields = fs, sc }, here = y.fields, what = "field" } { api_mismatch{ &c, a, d, restated, what } }
+            }
+            sum{ variants } => {
+                if variants.len != y.variants.len {
+                    let mut b = message{ c }
+                    try! utf8::push_fmt{ &b, text = @fmt("it has {} variant{} there and {} here", variants.len, if variants.len == 1 { "" } else { "s" }, y.variants.len) }
+                    api_mismatch{ &c, a, d, restated, what = utf8::view{ b } }
+                    return
+                }
+                for v at i in variants {
+                    let w = y.variants[i]
+                    let mut b = message{ c }
+                    if not slice::eq_bytes{ a = v.name.text, b = w.name } {
+                        try! utf8::push_fmt{ &b, text = @fmt("variant {} is `{}` there and `{}` here", i + 1, v.name.text, w.name) }
+                        api_mismatch{ &c, a, d, restated, what = utf8::view{ b } }
+                        return
+                    }
+                    let mine = v.fields
+                    let theirs = w.fields
+                    if (mine == null) != (theirs == null) {
+                        try! utf8::push_fmt{ &b, text = @fmt("variant `{}` has a payload in one and not the other", v.name.text) }
+                        api_mismatch{ &c, a, d, restated, what = utf8::view{ b } }
+                        return
+                    }
+                    if let fs = mine {
+                        if let what = fields_differ{ &c, there = syntax_fields{ &c, fields = fs, sc }, here = theirs ifnull { slice::empty(types::Field){} }, what = "field" } {
+                            api_mismatch{ &c, a, d, restated, what }
+                            return
+                        }
+                    }
+                }
+            }
+            enumeration{ base, variants } => {
+                let ys = y.syn.k
+                let enumeration{ base = ybase, variants = yvariants } = ys else { return }
+                if not slice::eq_bytes{ a = squeezed{ c, span = base.span }, b = squeezed{ c, span = ybase.span } } or variants.len != yvariants.len {
+                    api_mismatch{ &c, a, d, restated, what = utf8::from_literal{ "its base type or its variants differ" } }
+                    return
+                }
+                for v at i in variants {
+                    let w = yvariants[i]
+                    let mut same = slice::eq_bytes{ a = v.name.text, b = w.name.text } and (v.value == null) == (w.value == null)
+                    if same {
+                        if let e = v.value { if let f = w.value { same = slice::eq_bytes{ a = squeezed{ c, span = e.span }, b = squeezed{ c, span = f.span } } } }
+                    }
+                    if not same {
+                        let mut b = message{ c }
+                        try! utf8::push_fmt{ &b, text = @fmt("variant {} differs: `{}` there and `{}` here", i + 1, source_text{ c, span = v.span }, source_text{ c, span = w.span }) }
+                        api_mismatch{ &c, a, d, restated, what = utf8::view{ b } }
+                        return
+                    }
+                }
+            }
+            alias{ ty } => {
+                let t = rtype{ &c, te = ty, sc, allow_bound = true }
+                let ys = y.syn.k
+                let alias{ ty = yty } = ys else { return }
+                let u = rtype{ &c, te = yty, sc = own_scope{ &c, d }, allow_bound = true }
+                if t != u {
+                    let mut b = message{ c }
+                    try! utf8::push_fmt{ &b, text = @fmt("it names {} there and {} here", tstr{ c, t }.bytes, tstr{ c, t = u }.bytes) }
+                    api_mismatch{ &c, a, d, restated, what = utf8::view{ b } }
+                }
+            }
+            constant{ ty, value } => {
+                let t = rtype{ &c, te = ty, sc, allow_bound = false }
+                let ys = y.syn.k
+                let constant{ value = yvalue } = ys else { return }
+                if t != y.ty {
+                    let mut b = message{ c }
+                    try! utf8::push_fmt{ &b, text = @fmt("its type is {} there and {} here", tstr{ c, t }.bytes, tstr{ c, t = y.ty }.bytes) }
+                    api_mismatch{ &c, a, d, restated, what = utf8::view{ b } }
+                } else if not slice::eq_bytes{ a = squeezed{ c, span = value.span }, b = squeezed{ c, span = yvalue.span } } {
+                    api_mismatch{ &c, a, d, restated, what = utf8::from_literal{ "its value is written differently" } }
+                }
+            }
+            cap{ fields, includes } => {
+                let ys = y.syn.k
+                let cap{ fields = yfields, includes = yincludes } = ys else { return }
+                let mine = cap_own{ &c, fields = fields ifnull { slice::empty(syntax::Field){} }, sc }
+                let theirs = cap_own{ &c, fields = yfields ifnull { slice::empty(syntax::Field){} }, sc = own_scope{ &c, d } }
+                if let what = fields_differ{ &c, there = mine, here = theirs, what = "field" } {
+                    api_mismatch{ &c, a, d, restated, what }
+                    return
+                }
+                let mut same = includes.len == yincludes.len
+                for inc at i in includes {
+                    if same {
+                        let t = rtype{ &c, te = inc.ty, sc, allow_bound = false }
+                        let u = rtype{ &c, te = yincludes[i].ty, sc = own_scope{ &c, d }, allow_bound = false }
+                        same = t == u
+                    }
+                }
+                if not same { api_mismatch{ &c, a, d, restated, what = utf8::from_literal{ "the capabilities it includes differ" } } }
+            }
+            else => {}
+        }
+    }
+
+    // A capability's own fields, its C function pointers: not its statics and C variables.
+    fn cap_own { mut c: Checker, fields: []syntax::Field, sc: Scope } -> []types::Field {
+        let mut out = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
+        for f in fields {
+            if f.stat or f.external { continue }
+            try! list::push{ list = &out, item = types::Field{ name = f.name.text, mutable = false, ty = rtype{ &c, te = f.ty, sc, allow_bound = false } } }
+        }
+        return list::items{ list = out }
+    }
+
+    fn syntax_fields { mut c: Checker, fields: []syntax::Field, sc: Scope } -> []types::Field {
+        let mut out = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
+        for f in fields {
+            try! list::push{ list = &out, item = types::Field{ name = f.name.text, mutable = false, ty = rtype{ &c, te = f.ty, sc, allow_bound = false } } }
+        }
+        return list::items{ list = out }
+    }
+
+    // How fields `there`, an api.ctx's, differ from `here`, what it declares; null if they
+    // don't. what names one: "field", "context field".
+    fn fields_differ { mut c: Checker, there: []types::Field, here: []types::Field, what: []u8 } -> ?utf8::String {
+        let mut b = message{ c }
+        if there.len != here.len {
+            try! utf8::push_fmt{ &b, text = @fmt("it has {} {}{} there and {} here", there.len, what, if there.len == 1 { "" } else { "s" }, here.len) }
+            return utf8::view{ b }
+        }
+        for f at i in there {
+            let g = here[i]
+            if not slice::eq_bytes{ a = f.name, b = g.name } {
+                try! utf8::push_fmt{ &b, text = @fmt("{} {} is `{}` there and `{}` here", what, i + 1, f.name, g.name) }
+                return utf8::view{ b }
+            }
+            if f.mutable != g.mutable {
+                if f.mutable {
+                    try! utf8::push_fmt{ &b, text = @fmt("{} `{}` is `mut` there and not here", what, f.name) }
+                } else {
+                    try! utf8::push_fmt{ &b, text = @fmt("{} `{}` is `mut` here and not there", what, f.name) }
+                }
+                return utf8::view{ b }
+            }
+            if f.ty != g.ty and f.ty != types::ERROR and g.ty != types::ERROR {
+                try! utf8::push_fmt{ &b, text = @fmt("{} `{}` is {} there and {} here", what, f.name, tstr{ c, t = f.ty }.bytes, tstr{ c, t = g.ty }.bytes) }
+                return utf8::view{ b }
+            }
+        }
+        return null
+    }
+
+    // Whether results a and b are the same type: `!T`s whose errors are the same set, inferred
+    // or written.
+    fn same_result { c: Checker, a: Id, b: Id } -> bool {
+        if a == b or a == types::ERROR or b == types::ERROR { return true }
+        let res{ ok = ao, errs = ae } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = a } } else { return false }
+        let res{ ok = bo, errs = be } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = b } } else { return false }
+        if ao != bo { return false }
+        // Open or not alike (§8, Errors, rule 15): a body whose errors an open set joined has an
+        // open set, and its contract says so, so a caller's match has an `else`.
+        if open_set{ c, t = ae } != open_set{ c, t = be } { return false }
+        // `error`, any error at all, is what an open set may be.
+        if every_error{ c, t = ae } or every_error{ c, t = be } { return true }
+        let xs = set_of{ c, t = ae }
+        let ys = set_of{ c, t = be }
+        if xs.len != ys.len { return false }
+        for x at i in xs { if x != ys[i] { return false } }
+        return true
+    }
+
+    // Whether t is `error`: any error, with none named.
+    fn every_error { c: Checker, t: Id } -> bool {
+        return types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } is errs{ owner, one } and owner == NONE and one == NONE
+    }
+
+    // A result as messages write it: a `!T` with its errors as a contract writes them.
+    fn result_text { c: Checker, t: Id, ns: u32, from: u32 } -> utf8::String {
+        let res{ ok, errs } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } else { return tstr{ c, t } }
+        let mut b = message{ c }
+        try! utf8::push{ &b, s = utf8::from_literal{ "`" } }
+        if every_error{ c, t = errs } { try! utf8::push{ &b, s = utf8::from_literal{ "error" } } } else { try! utf8::push_bytes{ &b, bytes = written_set{ c, errs = set_of{ c, t = errs }, open = open_set{ c, t = errs }, ns, from } } }
+        try! utf8::push{ &b, s = utf8::from_literal{ "!" } }
+        if ok != types::VOID { try! write_type{ c, t = ok, &b } }
+        try! utf8::push{ &b, s = utf8::from_literal{ "`" } }
+        return utf8::view{ b }
+    }
+
+    // A set of errors as a contract writes it (rule 5), in the fewest names. Each set alias that
+    // code inside module `from` sees, of two errors or more, all of whose errors are in it
+    // (std's `fs::Error`, an api's own), stands for them, largest first; then its other errors;
+    // then `..` if it is open and no open alias says so. An open alias stands only in an open
+    // set. One alias that is the whole set is written alone, `ReadError`; anything else as
+    // `error(...)`. Each name is as namespace ns names it.
+    fn written_set { c: Checker, errs: []u32, open: bool, ns: u32, from: u32 } -> []u8 {
+        let mut left = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+        for e in errs { try! list::push{ list = &left, item = e } }
+        let mut names = list::new([]u8){ realloc = arena::alloc, heap = c.heap }
+        let mut opened = false
+        let mut aliases: usize = 0
+        while true {
+            let mut best = NONE
+            let mut size: usize = 1
+            for d in list::items{ list = c.aliases } {
+                let x = get_decl{ c, d }
+                if x.tparams.len > 0 or x.half or not sees{ c, from, scope = x.scope } { continue }
+                let eset{ errs = theirs, open = o } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = x.ty } } else { continue }
+                if theirs.len <= size or (o and not open) { continue }
+                let mut all = true
+                for t in theirs { if all and not map_has{ xs = list::items{ list = left }, n = t } { all = false } }
+                if all {
+                    best = d
+                    size = theirs.len
+                }
+            }
+            if best == NONE { break }
+            let x = get_decl{ c, d = best }
+            let eset{ errs = theirs, open = o } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = x.ty } } else { break }
+            try! list::push{ list = &names, item = if x.ns == ns { x.name.text } else { x.qual } }
+            aliases = aliases + 1
+            if o { opened = true }
+            let mut kept = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+            for e in list::items{ list = left } { if not map_has{ xs = theirs, n = e } { try! list::push{ list = &kept, item = e } } }
+            left = kept
+        }
+        for e in list::items{ list = left } {
+            let f = get_decl{ c, d = e }
+            try! list::push{ list = &names, item = if f.ns == ns { f.name.text } else { f.qual } }
+        }
+        if open and not opened { try! list::push{ list = &names, item = ".." } }
+        // One alias alone is the set: `ReadError!u32`.
+        if aliases == 1 and names.len == 1 { return list::items{ list = names }[0] }
+        let mut b = message{ c }
+        try! utf8::push{ &b, s = utf8::from_literal{ "error(" } }
+        for n at i in list::items{ list = names } {
+            if i > 0 { try! utf8::push{ &b, s = utf8::from_literal{ ", " } } }
+            try! utf8::push_bytes{ &b, bytes = n }
+        }
+        try! utf8::push{ &b, s = utf8::from_literal{ ")" } }
+        return utf8::view{ b }.bytes
+    }
+
+    // The bytes of span without spaces, tabs and line breaks: how two texts of a value compare.
+    fn squeezed { c: Checker, span: source::Span } -> []u8 {
+        let text = source_text{ c, span }
+        let mut out = list::new(u8){ realloc = arena::alloc, heap = c.heap }
+        for ch in text {
+            if ch != ' ' and ch != '\t' and ch != '\n' and ch != '\r' { try! list::push{ list = &out, item = ch } }
+        }
+        return list::items{ list = out }
+    }
+
+    // Half a doesn't match d, what it declares (compare_half), as `what` says.
+    fn api_mismatch { mut c: Checker, a: u32, d: u32, restated: bool, what: utf8::String } {
+        let x = get_decl{ c, d = a }
+        let y = get_decl{ c, d }
+        if restated {
+            notef{ &c, at = y.name.span, msg = @fmt("`{}` is declared here", y.qual) }
+            errorf{ &c, at = x.name.span, msg = @fmt("`{}` is restated differently from its declaration: {}", y.qual, what.bytes) }
+        } else {
+            notef{ &c, at = x.name.span, msg = @fmt("`{}` is declared in api.ctx here", y.qual) }
+            errorf{ &c, at = y.name.span, msg = @fmt("`{}` doesn't match its declaration in api.ctx: {}", y.qual, what.bytes) }
+        }
+    }
+
+    // Rule 5: fn half a, of an api.ctx, says which errors its definition fails with: `E!T`,
+    // not `!T`, which would leave them to the body. An open set (§8, Errors, rule 15) is
+    // written open: with the open alias that made it so, or `..`.
+    fn result_set { mut c: Checker, a: u32 } {
+        let x = get_decl{ c, d = a }
+        let func{ ret } = x.syn.k else { return }
+        let te = ret ifnull { return }
+        let fail{ set } = te.k else { return }
+        if set != null { return }
+        let y = get_decl{ c, d = x.api }
+        let res{ errs } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = y.ret } } else { return }
+        let errors = set_of{ c, t = errs }
+        let open = open_set{ c, t = errs }
+        let written = source_text{ c, span = te.span }
+        if every_error{ c, t = errs } or (errors.len == 0 and not open) {
+            errorf{ &c, at = te.span, msg = @fmt("`{}` in an api.ctx says which errors it fails with, as `error(a, b)!T`: its callers read them here", x.qual) }
+            return
+        }
+        let text = written_set{ c, errs = errors, open, ns = x.ns, from = x.module }
+        fix_at{ &c, at = point{ span = te.span, at = te.span.start }, text, msg = utf8::from_literal{ "write the errors its definition fails with" } }
+        errorf{ &c, at = te.span, msg = @fmt("`{}` in an api.ctx says which errors it fails with, so its callers read them here: write `{}{}`", x.qual, text, written) }
+    }
+
+    // Rule 4: what api.ctx declaration a names in its types is visible wherever a makes what
+    // it declares visible, inside module region (NONE: everywhere).
+    fn leaks { mut c: Checker, a: u32, region: u32 } {
+        let x = get_decl{ c, d = a }
+        match x.syn.k {
+            func{ params, ret } => {
+                for f in params { leaks_in{ &c, a, region, te = f.ty } }
+                if let te = ret { leaks_in{ &c, a, region, te } }
+            }
+            record{ fields } => { for f in fields { leaks_in{ &c, a, region, te = f.ty } } }
+            sum{ variants } => {
+                for v in variants { if let fs = v.fields { for f in fs { leaks_in{ &c, a, region, te = f.ty } } } }
+            }
+            fault{ fields } => { if let fs = fields { for f in fs { leaks_in{ &c, a, region, te = f.ty } } } }
+            alias{ ty } => { leaks_in{ &c, a, region, te = ty } }
+            constant{ ty } => { leaks_in{ &c, a, region, te = ty } }
+            cap{ fields, includes } => {
+                if let fs = fields { for f in fs { leaks_in{ &c, a, region, te = f.ty } } }
+                for inc in includes { leaks_in{ &c, a, region, te = inc.ty } }
+            }
+            else => {}
+        }
+    }
+
+    fn leaks_in { mut c: Checker, a: u32, region: u32, te: syntax::TypeExpr } {
+        match te.k {
+            path{ segs } => {
+                for seg in segs {
+                    if seg.name.id != NONE {
+                        if map::get{ m = c.uses, key = key{ file = seg.name.span.file, id = seg.name.id } } is decl{ i } {
+                            let k = get_decl{ c, d = i }
+                            if k.scope != NONE and (region == NONE or not sees{ c, from = region, scope = k.scope }) {
+                                errorf{ &c, at = seg.name.span, msg = @fmt("`{}` names `{}`, which module `{}` hides: an api.ctx declares what its declarations name, in full or as an opaque `type`", get_decl{ c, d = a }.qual, k.qual, c.modules[k.scope].dir) }
+                            }
+                        }
+                    }
+                    if let ts = seg.targs { for t in ts { leaks_in{ &c, a, region, te = t } } }
+                }
+            }
+            ptr{ elem } => { leaks_in{ &c, a, region, te = elem.* } }
+            opt{ elem } => { leaks_in{ &c, a, region, te = elem.* } }
+            slice{ elem } => { leaks_in{ &c, a, region, te = elem.* } }
+            array{ elem } => { leaks_in{ &c, a, region, te = elem.* } }
+            func{ params, ret } => {
+                for f in params { leaks_in{ &c, a, region, te = f.ty } }
+                if let r = ret { leaks_in{ &c, a, region, te = r.* } }
+            }
+            fail{ elem, set } => {
+                if let x = elem { leaks_in{ &c, a, region, te = x.* } }
+                if let x = set { leaks_in{ &c, a, region, te = x.* } }
+            }
+            else => {}
+        }
+    }
+
+    // Whether syntax declaration x of file is an api.ctx's half (Decl.half).
+    fn is_half { c: Checker, file: u32, x: syntax::Decl } -> bool {
+        if not c.files[file].api { return false }
+        let d = nodes::get{ m = c.decl_of, key = key{ file, id = x.id } } ifnull { return false }
+        return get_decl{ c, d }.half
+    }
+
+    // What each api.ctx's declarations are (rule 3, Re-exports), its modules' deepest first, so
+    // that a module's api sees what the apis of those nested in it make visible inside it: a
+    // fn's or an opaque type's signature, whose definition is in the module's files; a
+    // capability's fields, whose statics are; a restatement of a nested module's declaration;
+    // or a declaration complete in the api alone. Each makes what it declares visible inside
+    // the module's parent module, or everywhere if it has none.
+    fn settle_modules { mut c: Checker } {
+        if c.modules.len == 0 { return }
+        let depths = try! alloc::make(u32, Heap){ realloc = arena::alloc, heap = c.heap, count = c.modules.len }
+        let mut deepest: u32 = 0
+        for m at i in c.modules {
+            let mut d: u32 = 0
+            let mut p = m.parent
+            while p != NONE {
+                d = d + 1
+                p = c.modules[p].parent
+            }
+            depths[i] = d
+            if d > deepest { deepest = d }
+        }
+        let api = list::items{ list = c.api_decls }
+        let mut level = deepest
+        while true {
+            for depth at m in depths {
+                if depth != level { continue }
+                for a in api {
+                    if get_decl{ c, d = a }.module == m { settle_api{ &c, a } }
+                }
+                for x in c.modules[m].exposes { expose_module{ &c, m = @as(u32, m), x } }
+            }
+            if level == 0 { break }
+            level = level - 1
+        }
+    }
+
+    // What api.ctx declaration a, of module m, declares (settle_modules).
+    fn settle_api { mut c: Checker, a: u32 } {
+        let x = get_decl{ c, d = a }
+        let m = x.module
+        let outer = c.modules[m].parent
+        let values = x.kind == Kind::func or x.kind == Kind::external or x.kind == Kind::constant or x.kind == Kind::fault
+        let opaque = x.syn.k is opaque
+        let half = (x.kind == Kind::func or opaque) and not (x.syn.k is func{ external } and external)
+        // Of the declarations of its name that code in m sees: one of m's own files' (own),
+        // and one a nested module's api makes visible inside m (nested). One from anywhere
+        // else is a clash, which naming it reports (enlist).
+        let mut own = NONE
+        let mut nested = NONE
+        let sp = get_space{ c, ns = x.ns }
+        let head = map::get{ m = if values { sp.values } else { sp.paths }, key = x.name.text }
+        if head is decl{ i } {
+            let mut d = i
+            while d != NONE {
+                let y = get_decl{ c, d }
+                if sees{ c, from = m, scope = y.scope } {
+                    if y.module == m and not c.files[y.name.span.file].api {
+                        if own == NONE { own = d }
+                    } else if y.module != m and y.scope == m {
+                        if nested == NONE { nested = d }
+                    }
+                }
+                d = y.next
+            }
+        }
+        let kind_ok = matches_kind{ c, a = x, d = if own != NONE { own } else { nested } }
+        if own != NONE and (half or (x.kind == Kind::cap and kind_ok)) {
+            let y = get_decl{ c, d = own }
+            if not kind_ok {
+                not_defined{ &c, a, found = own }
+                return
+            }
+            if y.api != NONE {
+                twice{ &c, a, earlier = y.api }
+                return
+            }
+            list::at{ list = c.decls, i = own }.api = a
+            let at = list::at{ list = c.decls, i = a }
+            at.api = own
+            at.half = true
+            widen{ &c, d = own, to = outer, narrow = opaque }
+            return
+        }
+        if nested != NONE {
+            if not kind_ok {
+                notef{ &c, at = get_decl{ c, d = nested }.name.span, msg = @fmt("`{}` is declared here", get_decl{ c, d = nested }.qual) }
+                errorf{ &c, at = x.name.span, msg = @fmt("`{}` restates a declaration of another kind: a restatement in an api.ctx declares what it restates as that does, or a struct, a union or an enum as an opaque `type`", x.qual) }
+                return
+            }
+            if get_decl{ c, d = nested }.scope != m {
+                twice{ &c, a, earlier = NONE }
+                return
+            }
+            let at = list::at{ list = c.decls, i = a }
+            at.api = nested
+            at.half = true
+            push{ xs = &c.restates, n = a }
+            widen{ &c, d = nested, to = outer, narrow = opaque }
+            return
+        }
+        if half {
+            not_defined{ &c, a, found = NONE }
+            return
+        }
+        // Complete in the api alone: visible as the api makes it.
+        let at = list::at{ list = c.decls, i = a }
+        at.scope = outer
+        at.open = outer
+        enlist{ &c, d = a }
+    }
+
+    // Whether api.ctx declaration a may declare d, the declaration of its name it found: a fn
+    // with a body for a fn, a struct, union or enum for an opaque type, and otherwise one of
+    // its own kind.
+    fn matches_kind { c: Checker, a: Decl, d: u32 } -> bool {
+        if d == NONE { return false }
+        let y = get_decl{ c, d }
+        if a.syn.k is opaque {
+            if y.syn.k is record{ untagged } { return not untagged }
+            return y.kind == Kind::sum or y.kind == Kind::enumeration
+        }
+        if y.half { return false }
+        return a.kind == y.kind
+    }
+
+    // A fn or an opaque type of an api.ctx that no file of its module defines: found is the
+    // declaration of its name that isn't one, or NONE.
+    fn not_defined { mut c: Checker, a: u32, found: u32 } {
+        let x = get_decl{ c, d = a }
+        let dir = str{ s = c.modules[x.module].dir }
+        if found != NONE {
+            let y = get_decl{ c, d = found }
+            notef{ &c, at = y.name.span, msg = @fmt("`{}` is declared here", y.qual) }
+            if x.syn.k is opaque {
+                errorf{ &c, at = x.name.span, msg = @fmt("opaque type `{}` is defined as a struct, a union or an enum by a file of module `{}`, not as this", x.qual, dir.bytes)  }
+            } else {
+                errorf{ &c, at = x.name.span, msg = @fmt("`{}` is declared as a fn in api.ctx: a file of module `{}` defines it as one, with this signature", x.qual, dir.bytes) }
+            }
+            return
+        }
+        // One boundary at a time (Re-exports, rule 3): a module nested deeper declares it, in
+        // an api.ctx that the module between doesn't restate it from.
+        let values = x.kind == Kind::func or x.kind == Kind::external or x.kind == Kind::constant or x.kind == Kind::fault
+        let sp = get_space{ c, ns = x.ns }
+        if map::get{ m = if values { sp.values } else { sp.paths }, key = x.name.text } is decl{ i } {
+            let mut k = i
+            while k != NONE {
+                let y = get_decl{ c, d = k }
+                if y.module != x.module and y.scope != NONE and y.scope != x.module and sees{ c, from = y.module, scope = x.module } {
+                    notef{ &c, at = y.name.span, msg = @fmt("`{}` is declared here", y.qual) }
+                    errorf{ &c, at = x.name.span, msg = @fmt("`{}` is visible inside module `{}` only, whose api.ctx doesn't declare it: an api.ctx restates what it sees, one boundary at a time", x.qual, c.modules[y.scope].dir) }
+                    return
+                }
+                k = y.next
+            }
+        }
+        let what: utf8::String = if x.syn.k is opaque { utf8::from_literal{ "opaque type" } } else { utf8::from_literal{ "fn" } }
+        errorf{ &c, at = x.name.span, msg = @fmt("{} `{}` is declared in api.ctx, but no file of module `{}` defines it", what.bytes, x.qual, dir.bytes) }
+    }
+
+    // A second declaration in an api.ctx of what one already declares (earlier, or NONE if
+    // that was a restatement).
+    fn twice { mut c: Checker, a: u32, earlier: u32 } {
+        let x = get_decl{ c, d = a }
+        if earlier != NONE { notef{ &c, at = get_decl{ c, d = earlier }.name.span, msg = @fmt("the earlier `{}` is declared here", x.name.text) } }
+        errorf{ &c, at = x.name.span, msg = @fmt("`{}` is already declared in this api.ctx", x.name.text) }
+    }
+
+    // Declaration d is visible inside module `to` (NONE: everywhere), where an api.ctx makes it
+    // so; and its fields or variants too, unless narrow, if they were wherever it was.
+    fn widen { mut c: Checker, d: u32, to: u32, narrow: bool } {
+        let at = list::at{ list = c.decls, i = d }
+        let was = at.scope
+        at.scope = to
+        if not narrow and at.open == was { at.open = to }
+        reclash{ &c, d }
+    }
+
+    // Declaration d, now visible in more of the program, against the others of its name.
+    fn reclash { mut c: Checker, d: u32 } {
+        let x = get_decl{ c, d }
+        let values = x.kind == Kind::func or x.kind == Kind::external or x.kind == Kind::constant or x.kind == Kind::fault
+        let sp = get_space{ c, ns = x.ns }
+        let head = map::get{ m = if values { sp.values } else { sp.paths }, key = x.name.text }
+        let decl{ i } = head else { return }
+        let mut k = i
+        while k != NONE {
+            let y = get_decl{ c, d = k }
+            if k != d and overlaps{ c, a = x.scope, b = y.scope } {
+                // A clash is said once, though both of its declarations may widen.
+                let pair = if k < d { (@as(u64, k) << 32) | d } else { (@as(u64, d) << 32) | k }
+                if map::has{ m = c.clashes, key = pair } { return }
+                try! map::put{ m = &c.clashes, key = pair, value = true }
+                notef{ &c, at = y.name.span, msg = @fmt("the other `{}` is declared here", x.name.text) }
+                let at = if x.api != NONE { get_decl{ c, d = x.api }.name.span } else { x.name.span }
+                errorf{ &c, at, msg = @fmt("`{}` is already declared where this makes it visible", x.name.text) }
+                return
+            }
+            k = y.next
+        }
+    }
+
+    // `expose "path"` in module m's api.ctx (Re-exports, rule 2): what module x.module's api
+    // makes visible inside m is visible where m's api makes its own.
+    fn expose_module { mut c: Checker, m: u32, x: Exposed } {
+        let n = x.module
+        for a in list::items{ list = c.restates } {
+            let y = get_decl{ c, d = a }
+            if y.module == m and sees{ c, from = get_decl{ c, d = y.api }.module, scope = n } {
+                notef{ &c, at = y.name.span, msg = @fmt("`{}` is restated here", y.qual) }
+                errorf{ &c, at = x.at, msg = @fmt("module `{}` is restated from in this api.ctx, and exposed: a module is either, not both", c.modules[n].dir) }
+                return
+            }
+        }
+        let outer = c.modules[m].parent
+        let mut d: usize = 0
+        while d < c.decls.len {
+            let y = get_decl{ c, d = @as(u32, d) }
+            if not y.half and y.scope == m and y.module != NONE and sees{ c, from = y.module, scope = n } {
+                widen{ &c, d = @as(u32, d), to = outer, narrow = false }
+            }
+            d = d + 1
+        }
+    }
+
+
+    // The module code at `at` is inside: its file's innermost, or NONE.
+    fn module_at { c: Checker, at: source::Span } -> u32 {
+        if at.file == NO_FILE or at.file >= c.files.len { return NONE }
+        return c.files[at.file].module
+    }
+
+    // Whether code inside module `from` (NONE: inside none) sees what is visible inside module
+    // scope (NONE: everywhere): from is scope or inside it.
+    fn sees { c: Checker, from: u32, scope: u32 } -> bool {
+        if scope == NONE { return true }
+        let mut m = from
+        while m != NONE {
+            if m == scope { return true }
+            m = c.modules[m].parent
+        }
+        return false
+    }
+
+    // Of the declarations of one name in one table, chained from e (Decl.next), the first that
+    // code inside module `from` sees; e itself if it isn't a declaration; null if none.
+    fn seen_entry { c: Checker, e: ?Entry, from: u32 } -> ?Entry {
+        let first = e ifnull { return null }
+        let decl{ i } = first else { return first }
+        let mut d = i
+        while d != NONE {
+            let x = get_decl{ c, d }
+            if sees{ c, from, scope = x.scope } { return Entry::decl{ i = d } }
+            d = x.next
+        }
+        return null
+    }
+
+    // Whether t is a struct, a union or an enum whose fields or variants code at `at` doesn't
+    // see (rule 3: an opaque type), after saying it can't be `what`.
+    fn opaque_here { mut c: Checker, t: Id, at: source::Span, what: utf8::String } -> bool {
+        if c.modules.len == 0 { return false }
+        let mut d = NONE
+        match types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } {
+            record{ decl } => { d = decl }
+            sum{ decl } => { d = decl }
+            enumeration{ decl } => { d = decl }
+            else => { return false }
+        }
+        let x = get_decl{ c, d }
+        if sees{ c, from = module_at{ c, at }, scope = x.open } or c.modules[x.open].api == NONE { return false }
+        let parts: utf8::String = if x.kind == Kind::record { utf8::from_literal{ "fields" } } else { utf8::from_literal{ "variants" } }
+        errorf{ &c, at, msg = @fmt("{} is opaque outside module `{}`, so it can't be {} here: an api.ctx declares it without its {}", tstr{ c, t }.bytes, c.modules[x.open].dir, what.bytes, parts.bytes) }
+        return true
+    }
+
+    // A use of declaration d at name n, which code there can't see: what its module hides
+    // (spec §10, Modules, rule 10).
+    fn hidden_use { mut c: Checker, n: syntax::Name, d: u32 } {
+        if c.modules.len == 0 { return }
+        let x = get_decl{ c, d }
+        if sees{ c, from = module_at{ c, at = n.span }, scope = x.scope } { return }
+        // A module whose api.ctx the program lacks has no contract to name: the driver has
+        // said so (modules::find).
+        if c.modules[x.scope].api == NONE { return }
+        errorf{ &c, at = n.span, msg = @fmt("`{}` is inside module `{}`, whose api.ctx doesn't declare it", x.qual, c.modules[x.scope].dir) }
+    }
+
+    // Records what name n refers to.
+    fn record_ref { mut c: Checker, n: syntax::Name, r: Ref } {
+        if n.id == NONE { return }
+        // A name through a `use` whose path is hidden has its error at the `use` (add_use).
+        if r is decl{ i } and not through_use{ c, n, r } { hidden_use{ &c, n, d = i } }
+        try! map::put{ m = &c.uses, key = key{ file = n.span.file, id = n.id }, value = r }
+        trace_use{ &c, n, r }
+    }
+
+    // Records what a name of a `use`'s path refers to: as record_ref does, but the `use`
+    // itself doesn't name anything through a `use` (trace_use).
+    fn refer_in_use { mut c: Checker, n: syntax::Name, e: Entry } {
+        if n.id == NONE { return }
+        let mut r = Ref::anyerr
+        match e {
+            space{ ns } => { r = Ref::space{ ns } }
+            decl{ i } => {
+                hidden_use{ &c, n, d = i }
+                r = Ref::decl{ i }
+            }
+            else => { return }
+        }
+        try! map::put{ m = &c.uses, key = key{ file = n.span.file, id = n.id }, value = r }
+    }
+
+    fn refer { mut c: Checker, n: syntax::Name, e: Entry } {
+        match e {
+            space{ ns } => { record_ref{ &c, n, r = Ref::space{ ns } } }
+            decl{ i } => { record_ref{ &c, n, r = Ref::decl{ i } } }
+            prim{ p } => { record_ref{ &c, n, r = Ref::prim{ p } } }
+            anyerr => { record_ref{ &c, n, r = Ref::anyerr } }
+            strlit => { record_ref{ &c, n, r = Ref::strlit } }
+            cstr => { record_ref{ &c, n, r = Ref::cstr } }
+            intlit => { record_ref{ &c, n, r = Ref::intlit } }
+            floatlit => { record_ref{ &c, n, r = Ref::floatlit } }
+            attr{ a } => { record_ref{ &c, n, r = Ref::attr{ a } } }
+        }
+    }
+
+    // What name n, written alone, reached through: an entry of its file's `use`s, which is
+    // then used (spec §10, `use`, rule 11).
+    fn trace_use { mut c: Checker, n: syntax::Name, r: Ref } {
+        let file = n.span.file
+        if file == NO_FILE or file >= c.files.len or after_colons{ c, n } { return }
+        let k = use_index{ c, file, name = n.text }
+        if k != NONE {
+            let u = list::at{ list = c.use_names, i = k }
+            if names_ref{ e = u.paths, r } or names_ref{ e = u.values, r } {
+                u.used = true
+                try! list::push{ list = &c.traces, item = Trace{ file, at = n.span.start, k, name = n.text } }
+            }
+        }
+    }
+
+    // Whether name n, written alone, reached r through its file's `use`s.
+    fn through_use { c: Checker, n: syntax::Name, r: Ref } -> bool {
+        let file = n.span.file
+        if file == NO_FILE or file >= c.files.len or after_colons{ c, n } { return false }
+        let k = use_index{ c, file, name = n.text }
+        if k == NONE { return false }
+        let u = list::items{ list = c.use_names }[k]
+        return names_ref{ e = u.paths, r } or names_ref{ e = u.values, r }
+    }
+
+    // Whether e, a `use`'s path or value, is what r refers to.
+    fn names_ref { e: ?Entry, r: Ref } -> bool {
+        let x = e ifnull { return false }
+        match x {
+            space{ ns } => { return r is space{ ns = m } and m == ns }
+            decl{ i } => { return r is decl{ i = d } and d == i }
+            else => { return false }
+        }
+    }
+
+    // Whether name n comes after `::` in its file: a later name of a path, not one written alone.
+    fn after_colons { c: Checker, n: syntax::Name } -> bool {
+        let text = c.files[n.span.file].text
+        let mut i: usize = n.span.start
+        if i > text.len { return false }
+        while i > 0 and (text[i - 1] == ' ' or text[i - 1] == '\t' or text[i - 1] == '\r' or text[i - 1] == '\n') { i = i - 1 }
+        return i >= 2 and text[i - 1] == ':' and text[i - 2] == ':'
+    }
+
+    fn key { file: u32, id: u32 } -> u64 {
+        return (@as(u64, file) << 32) | id
+    }
+
+    // Where each file's slots start in a table of nodes (nodes.ctx), and after the last file's,
+    // how many there are: the files' node ids, one after another.
+    fn place_nodes { mut heap: Heap, files: []File } -> []u64 {
+        let starts = try! alloc::make(u64, Heap){ realloc = arena::alloc, &heap, count = files.len + 1 }
+        let mut f: usize = 0
+        while f < files.len {
+            starts[f + 1] = starts[f] + @as(u64, files[f].tree.ids)
+            f = f + 1
+        }
+        return starts
+    }
+
+    fn get_space { c: Checker, ns: u32 } -> Space {
+        return list::items{ list = c.spaces }[ns]
+    }
+
+    fn get_decl { c: Checker, d: u32 } -> Decl {
+        return list::items{ list = c.decls }[d]
+    }
+
+    // ---- types as text (ctxi's tstr)
+
+    fn tstr { c: Checker, t: Id } -> utf8::String {
+        let mut b = message{ c }
+        try! write_type{ c, t, &b }
+        return utf8::view{ b }
+    }
+
+    // ` from a and b`, what contract keeps says a function's result keeps, if anything.
+    fn write_from { keeps: []types::Keep, mut b: utf8::Builder(Heap) } -> ! {
+        if types::is_fresh{ xs = keeps } { try utf8::push{ &b, s = utf8::from_literal{ " fresh" } } }
+        let mut n: usize = 0
+        for k in keeps {
+            if k.into.len > 0 or k.fresh { continue }
+            try utf8::push{ &b, s = if n == 0 { utf8::from_literal{ " from " } } else { utf8::from_literal{ " and " } } }
+            if k.place { try utf8::push{ &b, s = utf8::from_literal{ "&" } } }
+            try utf8::push{ &b, s = str{ s = k.arg } }
+            n = n + 1
+        }
+    }
+
+    // ` into a and b`, where contract keeps says field arg is kept, if anywhere.
+    fn write_into { keeps: []types::Keep, arg: []u8, mut b: utf8::Builder(Heap) } -> ! {
+        let mut n: usize = 0
+        for k in keeps {
+            if k.into.len == 0 or not slice::eq_bytes{ a = k.arg, b = arg } { continue }
+            try utf8::push{ &b, s = if n == 0 { utf8::from_literal{ " into " } } else { utf8::from_literal{ " and " } } }
+            try utf8::push{ &b, s = str{ s = k.into } }
+            n = n + 1
+        }
+    }
+
+    fn write_type { c: Checker, t: Id, mut b: utf8::Builder(Heap) } -> ! {
+        match types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } {
+            var{ n } => {
+                match types::var_of{ s = c.ty, n }.kind {
+                    int => { return utf8::push{ &b, s = utf8::from_literal{ "{integer}" } } }
+                    float => { return utf8::push{ &b, s = utf8::from_literal{ "{float}" } } }
+                    any => { return utf8::push{ &b, s = utf8::from_literal{ "_" } } }
+                }
+            }
+            error => { return utf8::push{ &b, s = utf8::from_literal{ "{error}" } } }
+            void => { return utf8::push{ &b, s = utf8::from_literal{ "no value" } } }
+            nil => { return utf8::push{ &b, s = utf8::from_literal{ "null" } } }
+            strlit => { return utf8::push{ &b, s = utf8::from_literal{ "strlit" } } }
+            intlit => { return utf8::push{ &b, s = utf8::from_literal{ "intlit" } } }
+            floatlit => { return utf8::push{ &b, s = utf8::from_literal{ "floatlit" } } }
+            prim{ p } => { return utf8::push{ &b, s = str{ s = types::PRIM_NAMES[@as(usize, p)] } } }
+            cap{ decl } => { return utf8::push{ &b, s = str{ s = get_decl{ c, d = decl }.name.text } } }
+            ptr{ elem, mutable, c_string } => {
+                if c_string { return utf8::push{ &b, s = utf8::from_literal{ "cstr" } } }
+                try utf8::push{ &b, s = if mutable { utf8::from_literal{ "*mut " } } else { utf8::from_literal{ "*" } } }
+                return write_type{ c, t = elem, &b }
+            }
+            slice{ elem, mutable } => {
+                try utf8::push{ &b, s = if mutable { utf8::from_literal{ "[]mut " } } else { utf8::from_literal{ "[]" } } }
+                return write_type{ c, t = elem, &b }
+            }
+            array{ n, elem } => {
+                try utf8::push_fmt{ &b, text = @fmt("[{}]", n) }
+                return write_type{ c, t = elem, &b }
+            }
+            opt{ elem } => {
+                try utf8::push{ &b, s = utf8::from_literal{ "?" } }
+                return write_type{ c, t = elem, &b }
+            }
+            enumeration{ decl } => { return utf8::push{ &b, s = str{ s = get_decl{ c, d = decl }.qual } } }
+            record{ decl, args } => { return generic{ c, decl, args, &b } }
+            sum{ decl, args } => { return generic{ c, decl, args, &b } }
+            distinct{ decl, args } => { return generic{ c, decl, args, &b } }
+            func{ fields, ret, bound, external, keeps, thread } => {
+                try utf8::push{ &b, s = if thread { utf8::from_literal{ "&thread fn{" } } else if bound { utf8::from_literal{ "&fn{" } } else if external { utf8::from_literal{ "extern fn{" } } else { utf8::from_literal{ "fn{" } } }
+                let mut i: usize = 0
+                while i < fields.len {
+                    let f = fields[i]
+                    try utf8::push{ &b, s = if i == 0 { utf8::from_literal{ " " } } else { utf8::from_literal{ ", " } } }
+                    try utf8::push{ &b, s = if f.mutable { utf8::from_literal{ "mut " } } else { utf8::from_literal{ "" } } }
+                    try utf8::push_fmt{ &b, text = @fmt("{}: ", f.name) }
+                    try write_type{ c, t = f.ty, &b }
+                    try write_into{ keeps, arg = f.name, &b }
+                    i = i + 1
+                }
+                if fields.len > 0 { try utf8::push{ &b, s = utf8::from_literal{ " " } } }
+                try utf8::push{ &b, s = utf8::from_literal{ "}" } }
+                if ret != types::VOID {
+                    try utf8::push{ &b, s = utf8::from_literal{ " -> " } }
+                    try write_type{ c, t = ret, &b }
+                }
+                try write_from{ keeps, &b }
+            }
+            param{ decl, index } => { return utf8::push{ &b, s = str{ s = get_decl{ c, d = decl }.tparams[index].text } } }
+            errs{ owner, one } => {
+                if one != NONE { return utf8::push{ &b, s = str{ s = get_decl{ c, d = one }.qual } } }
+                if owner == NONE { return utf8::push{ &b, s = utf8::from_literal{ "error" } } }
+                return utf8::push_fmt{ &b, text = @fmt("error of `{}`", get_decl{ c, d = owner }.qual) }
+            }
+            eset{ errs, open } => {
+                try utf8::push{ &b, s = utf8::from_literal{ "error(" } }
+                let mut i: usize = 0
+                while i < errs.len {
+                    if i > 0 { try utf8::push{ &b, s = utf8::from_literal{ ", " } } }
+                    try utf8::push{ &b, s = str{ s = get_decl{ c, d = errs[i] }.qual } }
+                    i = i + 1
+                }
+                if open { try utf8::push{ &b, s = if errs.len > 0 { utf8::from_literal{ ", .." } } else { utf8::from_literal{ ".." } } } }
+                return utf8::push{ &b, s = utf8::from_literal{ ")" } }
+            }
+            res{ ok, errs } => {
+                if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = errs } } is eset | param { try write_type{ c, t = errs, &b } }
+                try utf8::push{ &b, s = utf8::from_literal{ "!" } }
+                if ok != types::VOID { try write_type{ c, t = ok, &b } }
+            }
+        }
+    }
+
+    // What errors of type t (an errs) may be, for messages: "the errors of `f`", "`fs::eof`" or
+    // "any error".
+    fn set_text { c: Checker, t: Id, mut b: utf8::Builder(Heap) } -> ! {
+        match types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } {
+            errs{ owner, one } => {
+                if one != NONE { return utf8::push_fmt{ &b, text = @fmt("`{}`", get_decl{ c, d = one }.qual) } }
+                if owner == NONE { return utf8::push{ &b, s = utf8::from_literal{ "any error" } } }
+                return utf8::push_fmt{ &b, text = @fmt("the errors of `{}`", get_decl{ c, d = owner }.qual) }
+            }
+            else => { return write_type{ c, t, &b } }
+        }
+    }
+
+    // `name(A, B)`, or `name` without arguments.
+    fn generic { c: Checker, decl: u32, args: []Id, mut b: utf8::Builder(Heap) } -> ! {
+        try utf8::push{ &b, s = str{ s = get_decl{ c, d = decl }.qual } }
+        if args.len == 0 { return }
+        try utf8::push{ &b, s = utf8::from_literal{ "(" } }
+        let mut i: usize = 0
+        while i < args.len {
+            if i > 0 { try utf8::push{ &b, s = utf8::from_literal{ ", " } } }
+            try write_type{ c, t = args[i], &b }
+            i = i + 1
+        }
+        return utf8::push{ &b, s = utf8::from_literal{ ")" } }
+    }
+}
