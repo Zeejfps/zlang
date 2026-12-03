@@ -27,7 +27,7 @@ namespace random_tests {
     // generator seeded with zeros gives in order, in pieces of any size.
     #test
     fn generates_the_keystream { mut t: Test } {
-        let mut zero: [32]u8
+        let zero: [32]u8
         let mut generator = random::seed_from{ bytes = zero }
         let mut got: [128]u8
         // Pieces of 7, across the blocks' boundary.
@@ -57,7 +57,7 @@ namespace random_tests {
         random::fill{ &random, into = a[..] }
         random::fill{ &random, into = b[..] }
         @expect(&t, a != b)
-        let mut zero: [300]u8
+        let zero: [300]u8
         @expect(&t, a != zero)
         @expect(&t, b != zero)
         // Two seeded generators differ too.

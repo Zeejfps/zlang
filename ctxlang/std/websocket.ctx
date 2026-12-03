@@ -348,7 +348,7 @@ namespace std {
             ]
             try http::send_response{ &net, conn = exchange.conn, status = 101, headers = fields[..if protocol.len > 0 { 4 } else { 3 }], body = http::Body::none, close = false }
             let taken = http::take_over{ conn = exchange.conn }
-            let mut unused: [32]u8
+            let unused: [32]u8
             return open_socket{ stream = taken.stream, client = false, protocol = null, buffer = taken.buffer, start = 0, end = taken.received,
                                 masking = random::seed_from{ bytes = unused } }
         }
