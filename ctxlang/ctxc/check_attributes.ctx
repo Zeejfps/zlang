@@ -109,7 +109,7 @@ namespace check {
             if f.mutable {
                 errorf{ &c, at, msg = @fmt("a `comptime` fn's fields are read-only: `mut {}` takes a place, which exists only when the program runs", f.name) }
                 bad = true
-            } else if reaches_cap{ &c, t = f.ty, depth = 0 } {
+            } else if holds{ &c, t = f.ty, hit = Hit::cap, depth = 0 } {
                 errorf{ &c, at, msg = @fmt("a `comptime` fn's context holds no capability, since nothing that reaches outside the program runs while compiling: `{}` has type {}", f.name, tstr{ c, t = f.ty }.bytes) }
                 bad = true
             }
@@ -121,7 +121,7 @@ namespace check {
             error{ &c, at = ret_at, msg = utf8::from_literal{ "a `comptime` fn returns a value, a T or a !T: what its call is while compiling" } }
             return
         }
-        if holds_fn{ &c, t, depth = 0 } {
+        if holds{ &c, t, hit = Hit::func, depth = 0 } {
             errorf{ &c, at = ret_at, msg = @fmt("a `comptime` fn's result is a value a const may hold, and {} holds a function value, which would point to memory that doesn't outlive compiling", tstr{ c, t }.bytes) }
             return
         }
@@ -134,45 +134,6 @@ namespace check {
     // compiling (§18, Comptime fns).
     fn is_comptime { c: Checker, d: u32 } -> bool {
         return d != NONE and map::has{ m = c.comptimes, key = d }
-    }
-
-    // Whether a value of type t is, points to or holds a capability.
-    fn reaches_cap { mut c: Checker, t: Id, depth: u32 } -> bool {
-        if depth > 64 { return false }
-        let x = types::prune{ s = c.ty, t }
-        match types::get{ s = c.ty, id = x } {
-            cap => { return true }
-            ptr{ elem } | slice{ elem } | array{ elem } | opt{ elem } => { return reaches_cap{ &c, t = elem, depth = depth + 1 } }
-            distinct{ base } => { return reaches_cap{ &c, t = base, depth = depth + 1 } }
-            record => {
-                for f in struct_fields{ &c, t = x } { if reaches_cap{ &c, t = f.ty, depth = depth + 1 } { return true } }
-                return false
-            }
-            else => { return false }
-        }
-    }
-
-    // Whether a value of type t is or holds a function value.
-    fn holds_fn { mut c: Checker, t: Id, depth: u32 } -> bool {
-        if depth > 64 { return false }
-        let x = types::prune{ s = c.ty, t }
-        match types::get{ s = c.ty, id = x } {
-            func => { return true }
-            slice{ elem } | array{ elem } | opt{ elem } => { return holds_fn{ &c, t = elem, depth = depth + 1 } }
-            distinct{ base } => { return holds_fn{ &c, t = base, depth = depth + 1 } }
-            record => {
-                for f in struct_fields{ &c, t = x } { if holds_fn{ &c, t = f.ty, depth = depth + 1 } { return true } }
-                return false
-            }
-            sum => {
-                for v in variants_of{ &c, t = x } {
-                    let fs = v.fields ifnull { continue }
-                    for f in fs { if holds_fn{ &c, t = f.ty, depth = depth + 1 } { return true } }
-                }
-                return false
-            }
-            else => { return false }
-        }
     }
 
     // `#start` or `#panic` on x (§15, Entry point): a fn with a body and no generic

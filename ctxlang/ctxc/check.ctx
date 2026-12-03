@@ -1425,7 +1425,7 @@ namespace check {
             if twice { duplicate{ &c, what = utf8::from_literal{ "field" }, name = f.name, at = f.span } }
             let t = rtype{ &c, te = f.ty, sc, allow_bound = false }
             if let name = fault {
-                if holds_fail{ &c, t, depth = 0 } {
+                if holds{ &c, t, hit = Hit::fail, depth = 0 } {
                     errorf{ &c, at = f.span, msg = @fmt("error `{}`'s field `{}` can't hold {}: a payload holds no `!T` or error", name, f.name.text, tstr{ c, t }.bytes) }
                 }
             }
@@ -1435,27 +1435,41 @@ namespace check {
         return list::items{ list = out }
     }
 
-    // Whether t is or holds a `!T` or an error, as a field, an element or a payload.
-    fn holds_fail { mut c: Checker, t: Id, depth: u32 } -> bool {
+    // What holds looks for: a `!T` or an error, a function value, any capability, or a
+    // capability with fields (loaded_cap).
+    enum Hit: u8 { fail, func, cap, loaded_cap }
+
+    // Whether a value of type t is, or holds as a field, an element or a payload, what hit names.
+    // Only a capability is looked for through a pointer, and through a slice only it and a
+    // function value; a union's payloads aren't looked in for a capability.
+    fn holds { mut c: Checker, t: Id, hit: Hit, depth: u32 } -> bool {
         if depth > 64 { return false }
         let x = types::prune{ s = c.ty, t }
-        match types::get{ s = c.ty, id = x } {
-            res | errs | eset => { return true }
-            array{ elem } | opt{ elem } => { return holds_fail{ &c, t = elem, depth = depth + 1 } }
-            distinct{ base } => { return holds_fail{ &c, t = base, depth = depth + 1 } }
+        let k = types::get{ s = c.ty, id = x }
+        let found = match hit {
+            fail => { k is res or k is errs or k is eset }
+            func => { k is func }
+            cap => { k is cap }
+            loaded_cap => { loaded_cap{ c, t = x } }
+        }
+        if found { return true }
+        match k {
+            ptr{ elem } => { return hit == Hit::cap and holds{ &c, t = elem, hit, depth = depth + 1 } }
+            slice{ elem } => { return (hit == Hit::cap or hit == Hit::func) and holds{ &c, t = elem, hit, depth = depth + 1 } }
+            array{ elem } | opt{ elem } => { return holds{ &c, t = elem, hit, depth = depth + 1 } }
+            distinct{ base } => { return holds{ &c, t = base, hit, depth = depth + 1 } }
             record => {
-                let fs = struct_fields{ &c, t = x }
-                for i in 0..fs.len {
-                    if holds_fail{ &c, t = fs[i].ty, depth = depth + 1 } { return true }
+                for f in struct_fields{ &c, t = x } {
+                    if holds{ &c, t = f.ty, hit, depth = depth + 1 } { return true }
                 }
                 return false
             }
             sum => {
-                let vs = variants_of{ &c, t = x }
-                for i in 0..vs.len {
-                    let fs = vs[i].fields ifnull { slice::empty(types::Field){} }
-                    for j in 0..fs.len {
-                        if holds_fail{ &c, t = fs[j].ty, depth = depth + 1 } { return true }
+                if hit == Hit::cap { return false }
+                for v in variants_of{ &c, t = x } {
+                    let fs = v.fields ifnull { continue }
+                    for f in fs {
+                        if holds{ &c, t = f.ty, hit, depth = depth + 1 } { return true }
                     }
                 }
                 return false
@@ -1731,40 +1745,10 @@ namespace check {
         return types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } is cap{ decl } and get_decl{ c, d = decl }.fields.len > 0
     }
 
-    // Whether a value of type t is or holds a capability with fields, as a field, an element or
-    // a payload. A place of such a type is assigned only once (§15): a `mut` field may have been
-    // given a copy of the capability, which replacing it would leave behind.
-    fn holds_cap { mut c: Checker, t: Id, depth: u32 } -> bool {
-        if depth > 64 { return false }
-        let x = types::prune{ s = c.ty, t }
-        if loaded_cap{ c, t = x } { return true }
-        match types::get{ s = c.ty, id = x } {
-            array{ elem } | opt{ elem } => { return holds_cap{ &c, t = elem, depth = depth + 1 } }
-            distinct{ base } => { return holds_cap{ &c, t = base, depth = depth + 1 } }
-            record => { return fields_hold_cap{ &c, fields = struct_fields{ &c, t = x }, depth } }
-            sum => {
-                let vs = variants_of{ &c, t = x }
-                for i in 0..vs.len {
-                    let fs = vs[i].fields ifnull { slice::empty(types::Field){} }
-                    if fields_hold_cap{ &c, fields = fs, depth } { return true }
-                }
-                return false
-            }
-            else => { return false }
-        }
-    }
-
-    fn fields_hold_cap { mut c: Checker, fields: []types::Field, depth: u32 } -> bool {
-        for i in 0..fields.len {
-            if holds_cap{ &c, t = fields[i].ty, depth = depth + 1 } { return true }
-        }
-        return false
-    }
-
     // An assignment to a place of type t, which mustn't replace a capability with fields unless
     // it is the one assignment of a `let x: T` (once).
     fn check_cap_assign { mut c: Checker, t: Id, once: bool, at: source::Span } {
-        if once or not holds_cap{ &c, t, depth = 0 } { return }
+        if once or not holds{ &c, t, hit = Hit::loaded_cap, depth = 0 } { return }
         let what: utf8::String = if loaded_cap{ c, t } { utf8::from_literal{ "is" } } else { utf8::from_literal{ "holds" } }
         errorf{ &c, at, msg = @fmt("cannot assign {}, which {} a capability with fields: one is never replaced, only declared with its value or assigned once to a `let x: T`", tstr{ c, t }.bytes, what.bytes) }
     }
@@ -1894,7 +1878,7 @@ namespace check {
         if x.syn.k is constant{ ty, value } {
             let empty = Scope{ ns = x.ns, owner = NONE, names = no_names{}, args = slice::empty(Id){}, from = x.module, file = x.syn.span.file }
             let mut t = sized_type{ &c, te = ty, init = value, sc = empty, allow_bound = false }
-            if holds_fail{ &c, t, depth = 0 } {
+            if holds{ &c, t, hit = Hit::fail, depth = 0 } {
                 error{ &c, at = ty.span, msg = utf8::from_literal{ "a const can't hold a `!T` or an error" } }
                 t = types::ERROR
             }
