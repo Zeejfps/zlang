@@ -1,0 +1,72 @@
+// Tests of std's random (spec §17): ChaCha20's block function against RFC 8439's vectors, the
+// generator's keystream, and the system's source on this machine.
+
+use std::{Random, Test, random, slice}
+
+namespace random_tests {
+    // RFC 8439 §2.3.2: the key 00 01 .. 1f, the nonce 00:00:00:09:00:00:00:4a:00:00:00:00 and
+    // block 1.
+    #test
+    fn computes_the_rfc_block { mut t: Test } {
+        let mut key: [8]u32
+        for k in 0..8 {
+            let b = @as(u32, 4 * k)
+            key[k] = b | ((b + 1) << 8) | ((b + 2) << 16) | ((b + 3) << 24)
+        }
+        let block = random::compute_block{ key, counter = 1, nonce = [0x09000000, 0x4a000000, 0] }
+        let expected: [64]u8 = [
+            0x10, 0xf1, 0xe7, 0xe4, 0xd1, 0x3b, 0x59, 0x15, 0x50, 0x0f, 0xdd, 0x1f, 0xa3, 0x20, 0x71, 0xc4,
+            0xc7, 0xd1, 0xf4, 0xc7, 0x33, 0xc0, 0x68, 0x03, 0x04, 0x22, 0xaa, 0x9a, 0xc3, 0xd4, 0x6c, 0x4e,
+            0xd2, 0x82, 0x64, 0x46, 0x07, 0x9f, 0xaa, 0x09, 0x14, 0xc2, 0xd7, 0x05, 0xd9, 0x8b, 0x02, 0xa2,
+            0xb5, 0x12, 0x9c, 0xd1, 0xde, 0x16, 0x4e, 0xb9, 0xcb, 0xd0, 0x83, 0xe8, 0xa2, 0x50, 0x3c, 0x4e,
+        ]
+        @expect(&t, block == expected)
+    }
+
+    // RFC 8439 §A.1's first two vectors: the all-zero key and nonce, blocks 0 and 1, which a
+    // generator seeded with zeros gives in order, in pieces of any size.
+    #test
+    fn generates_the_keystream { mut t: Test } {
+        let mut zero: [32]u8
+        let mut generator = random::seed_from{ bytes = zero }
+        let mut got: [128]u8
+        // Pieces of 7, across the blocks' boundary.
+        let mut i: usize = 0
+        while i < got.len {
+            let n = @min(7, got.len - i)
+            random::generate{ &generator, into = got[i..i + n] }
+            i = i + n
+        }
+        let first: [64]u8 = [
+            0x76, 0xb8, 0xe0, 0xad, 0xa0, 0xf1, 0x3d, 0x90, 0x40, 0x5d, 0x6a, 0xe5, 0x53, 0x86, 0xbd, 0x28,
+            0xbd, 0xd2, 0x19, 0xb8, 0xa0, 0x8d, 0xed, 0x1a, 0xa8, 0x36, 0xef, 0xcc, 0x8b, 0x77, 0x0d, 0xc7,
+            0xda, 0x41, 0x59, 0x7c, 0x51, 0x57, 0x48, 0x8d, 0x77, 0x24, 0xe0, 0x3f, 0xb8, 0xd8, 0x4a, 0x37,
+            0x6a, 0x43, 0xb8, 0xf4, 0x15, 0x18, 0xa1, 0x1c, 0xc3, 0x87, 0xb6, 0x69, 0xb2, 0xee, 0x65, 0x86,
+        ]
+        let second: [16]u8 = [0x9f, 0x07, 0xe7, 0xbe, 0x55, 0x51, 0x38, 0x7a, 0x98, 0xba, 0x97, 0x7c, 0x73, 0x2d, 0x08, 0x0d]
+        @expect(&t, slice::eq_bytes{ a = got[..64], b = first[..] })
+        @expect(&t, slice::eq_bytes{ a = got[64..80], b = second[..] })
+    }
+
+    // The system's source: two draws of 300 bytes (more than getentropy gives a call) differ,
+    // and neither is all zeros. Each could by chance, once in 2^2400.
+    #test
+    fn reads_the_system_source { mut t: Test, mut random: Random } {
+        let mut a: [300]u8
+        let mut b: [300]u8
+        random::fill{ &random, into = a[..] }
+        random::fill{ &random, into = b[..] }
+        @expect(&t, a != b)
+        let mut zero: [300]u8
+        @expect(&t, a != zero)
+        @expect(&t, b != zero)
+        // Two seeded generators differ too.
+        let mut g = random::seed{ &random }
+        let mut h = random::seed{ &random }
+        let mut x: [16]u8
+        let mut y: [16]u8
+        random::generate{ generator = &g, into = x[..] }
+        random::generate{ generator = &h, into = y[..] }
+        @expect(&t, x != y)
+    }
+}

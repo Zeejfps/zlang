@@ -1,0 +1,139 @@
+// std: base64. Bytes as text and back, as RFC 4648 §4 and §5 define it, into buffers of the
+// caller's. Pure, with no capability, so it runs in the interpreter and while compiling.
+//
+//   let mut text: [24]u8
+//   let n = base64::encode{ bytes = key, into = text[..], alphabet = base64::Alphabet::standard, pad = true }
+//   let mut back: [16]u8
+//   let m = try base64::decode{ text = text[..n], into = back[..], alphabet = base64::Alphabet::standard }
+//
+// The standard alphabet ends in `+` and `/`, the URL one (RFC 4648 §5) in `-` and `_`. Each 3
+// bytes are 4 characters; a last group of 1 or 2 bytes is 2 or 3 characters, followed by `=`s
+// up to 4 when padded. "foobar" is "Zm9vYmFy".
+//
+// decode reads either form, padded or not, and refuses (malformed{ at }) anything else: a byte
+// outside the alphabet, a space or a line break among them, a `=` anywhere but the end or too
+// many of them, a length no encoding gives (a last group of 1 character), and a last character
+// whose unused bits aren't 0, so that each text decodes from one encoding only (RFC 4648 §3.5).
+//
+// Buffers: `into` too small panics, as utf8's and url's writers do: count_encoded and
+// count_decoded say how much is enough before the call.
+
+namespace std {
+    namespace base64 {
+        enum Alphabet: u8 { standard, url }
+
+        error malformed{ at: usize }        // not base64: the offset of the first byte that can't be there
+
+        const STANDARD: []u8 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        const URL: []u8 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+        // How many characters `encode` writes for `count` bytes, padded or not.
+        fn count_encoded { count: usize, pad: bool } -> usize {
+            let whole = count / 3 * 4
+            let rest = count % 3
+            if rest == 0 { return whole }
+            return whole + (if pad { 4 } else { rest + 1 })
+        }
+
+        // How many bytes `decode` writes at most for `count` characters: enough for any text of
+        // that length.
+        fn count_decoded { count: usize } -> usize {
+            return count / 4 * 3 + (count % 4) * 3 / 4
+        }
+
+        // `bytes` as base64 into `into`, with `=`s after a last short group if `pad`: how many
+        // characters. Panics if `into` is shorter than count_encoded says.
+        fn encode { bytes: []u8, into: []mut u8, alphabet: Alphabet, pad: bool } -> usize {
+            let n = count_encoded{ count = bytes.len, pad }
+            if into.len < n { @panic("base64::encode: into is too small") }
+            let table = if alphabet == Alphabet::url { URL } else { STANDARD }
+            let mut i: usize = 0
+            let mut o: usize = 0
+            while bytes.len - i >= 3 {
+                let v = (@as(u32, bytes[i]) << 16) | (@as(u32, bytes[i + 1]) << 8) | @as(u32, bytes[i + 2])
+                into[o] = table[(v >> 18) & 63]
+                into[o + 1] = table[(v >> 12) & 63]
+                into[o + 2] = table[(v >> 6) & 63]
+                into[o + 3] = table[v & 63]
+                i = i + 3
+                o = o + 4
+            }
+            let rest = bytes.len - i
+            if rest > 0 {
+                let mut v = @as(u32, bytes[i]) << 16
+                if rest == 2 { v = v | (@as(u32, bytes[i + 1]) << 8) }
+                into[o] = table[(v >> 18) & 63]
+                into[o + 1] = table[(v >> 12) & 63]
+                o = o + 2
+                if rest == 2 {
+                    into[o] = table[(v >> 6) & 63]
+                    o = o + 1
+                }
+                if pad {
+                    while o < n {
+                        into[o] = '='
+                        o = o + 1
+                    }
+                }
+            }
+            return o
+        }
+
+        // The bytes base64 `text` stands for into `into`: how many. The header says what is
+        // refused. Panics if `into` is shorter than the bytes need, which count_decoded{ count =
+        // text.len } always covers.
+        fn decode { text: []u8, into: []mut u8, alphabet: Alphabet } -> !usize {
+            // Without its padding: `=`s only at the end, making the length a multiple of 4.
+            let mut end = text.len
+            while end > 0 and text[end - 1] == '=' { end = end - 1 }
+            let padding = text.len - end
+            // A byte outside the alphabet is wrong wherever it is, so it is found first.
+            for k in 0..end { _ = try read_digit{ text, at = k, alphabet } }
+            if padding > 0 and (padding > 2 or text.len % 4 != 0) { return malformed{ at = end } }
+            if end % 4 == 1 { return malformed{ at = end - 1 } }
+            let n = end / 4 * 3 + (end % 4) * 3 / 4
+            if into.len < n { @panic("base64::decode: into is too small") }
+            let mut i: usize = 0
+            let mut o: usize = 0
+            while end - i >= 4 {
+                let mut v: u32 = 0
+                for k in 0..4 { v = (v << 6) | try read_digit{ text, at = i + k, alphabet } }
+                into[o] = @trunc(u8, v >> 16)
+                into[o + 1] = @trunc(u8, v >> 8)
+                into[o + 2] = @trunc(u8, v)
+                i = i + 4
+                o = o + 3
+            }
+            let rest = end - i
+            if rest > 0 {
+                let mut v: u32 = 0
+                for k in 0..rest { v = (v << 6) | try read_digit{ text, at = i + k, alphabet } }
+                // 2 characters are 12 bits for 1 byte, 3 are 18 for 2: the bits left over are 0.
+                let unused: u32 = if rest == 2 { 4 } else { 2 }
+                if (v & ((@as(u32, 1) << unused) - 1)) != 0 { return malformed{ at = end - 1 } }
+                v = v >> unused
+                if rest == 3 {
+                    into[o] = @trunc(u8, v >> 8)
+                    into[o + 1] = @trunc(u8, v)
+                    o = o + 2
+                } else {
+                    into[o] = @trunc(u8, v)
+                    o = o + 1
+                }
+            }
+            return o
+        }
+
+        // The value of the character at text[at] in `alphabet`.
+        fn read_digit { text: []u8, at: usize, alphabet: Alphabet } -> !u32 {
+            let c = text[at]
+            if c >= 'A' and c <= 'Z' { return @as(u32, c - 'A') }
+            if c >= 'a' and c <= 'z' { return @as(u32, c - 'a') + 26 }
+            if c >= '0' and c <= '9' { return @as(u32, c - '0') + 52 }
+            let url = alphabet == Alphabet::url
+            if c == (if url { '-' } else { '+' }) { return 62 }
+            if c == (if url { '_' } else { '/' }) { return 63 }
+            return malformed{ at }
+        }
+    }
+}

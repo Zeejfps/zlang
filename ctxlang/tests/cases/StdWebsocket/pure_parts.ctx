@@ -1,0 +1,61 @@
+// The pure parts of std's WebSocket, compiled and in the interpreter alike (docs/todo/http.md,
+// The interpreter): sha1 on FIPS 180's "abc" and a million `a`s, base64 both ways on RFC
+// 4648's "foobar", RFC 6455 §1.3's accept key, §5.7's masked "Hello" read and unmasked, and
+// ChaCha20's block for RFC 8439's zero key, which a random::Generator gives.
+//# stdout:
+//| sha1 abc: a9993e364706816aba3e25717850c26c9cd0d89d
+//| sha1 million: 34aa973cd4c4daa4f61eeb2bdbad27316534016f
+//| base64: Zm9vYmFy Zm9vYg -> foobar
+//| accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
+//| frame: fin true, 5 bytes, masked true: Hello
+//| chacha20: 76b8e0ada0f13d90
+
+use std::{Io, base64, io, random, sha1, websocket}
+
+const HEX: []u8 = "0123456789abcdef"
+
+fn print_hex { mut io: Io, bytes: []u8 } {
+    let mut out: [64]u8
+    for b at i in bytes {
+        out[2 * i] = HEX[b >> 4]
+        out[2 * i + 1] = HEX[b & 15]
+    }
+    io::print_fmt{ &io, text = @fmt("{}\n", out[..2 * bytes.len]) }
+}
+
+fn main { mut io: Io } -> ! {
+    io::print_fmt{ &io, text = @fmt("sha1 abc: ") }
+    let abc = sha1::hash{ bytes = "abc" }
+    print_hex{ &io, bytes = abc[..] }
+    let mut piece: [1000]u8
+    for &c in piece { c = 'a' }
+    let mut sha = sha1::new{}
+    for _ in 0..1000 { sha1::update{ &sha, bytes = piece[..] } }
+    let million = sha1::finish{ sha }
+    io::print_fmt{ &io, text = @fmt("sha1 million: ") }
+    print_hex{ &io, bytes = million[..] }
+
+    let mut text: [16]u8
+    let n = base64::encode{ bytes = "foobar", into = text[..], alphabet = base64::Alphabet::standard, pad = true }
+    let mut short: [16]u8
+    let m = base64::encode{ bytes = "foob", into = short[..], alphabet = base64::Alphabet::standard, pad = false }
+    let mut back: [16]u8
+    let k = try base64::decode{ text = text[..n], into = back[..], alphabet = base64::Alphabet::standard }
+    io::print_fmt{ &io, text = @fmt("base64: {} {} -> {}\n", text[..n], short[..m], back[..k]) }
+
+    let accept = websocket::compute_accept{ key = "dGhlIHNhbXBsZSBub25jZQ==" }
+    io::print_fmt{ &io, text = @fmt("accept: {}\n", accept[..]) }
+
+    let mut frame: [11]u8 = "\x81\x85\x37\xfa\x21\x3d\x7f\x9f\x4d\x51\x58"
+    let head = try websocket::parse_frame_head{ buffer = frame[..], masked = true } ifnull { return }
+    let payload = frame[head.size..]
+    if let key = head.mask { websocket::apply_mask{ bytes = payload, mask = key, offset = 0 } }
+    io::print_fmt{ &io, text = @fmt("frame: fin {}, {} bytes, masked {}: {}\n", head.fin, head.length, head.mask != null, payload) }
+
+    let mut zero: [32]u8
+    let mut generator = random::seed_from{ bytes = zero }
+    let mut stream: [8]u8
+    random::generate{ &generator, into = stream[..] }
+    io::print_fmt{ &io, text = @fmt("chacha20: ") }
+    print_hex{ &io, bytes = stream[..] }
+}

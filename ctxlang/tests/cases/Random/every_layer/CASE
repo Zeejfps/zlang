@@ -1,0 +1,43 @@
+// std's random over each platform's layer (std/os/PLATFORM, spec §17), as Clock/every_layer
+// builds the clock's: main.ctx reads the system's random source, and is built here for each
+// layer from any machine; the C written for Linux and macOS is compiled as far as C's syntax
+// and types go. Reading it starts no thread, so a program that does isn't threaded (spec §15,
+// Entry point, rule 8), and only Windows' names a library, bcrypt.
+
+// windows: BCryptGenRandom, linked from bcrypt.
+//# $ ctxc build windows.c {std:windows} -- main.ctx
+//# exit: 0
+//# file windows.c has:
+//| CTX_SYMBOL("BCryptGenRandom")
+//# file windows.c has:
+//| // link: -lbcrypt
+//# $ ctxc ir {std:windows} -- main.ctx
+//# exit: 0
+//# stdout lacks:
+//| (threaded)
+
+// linux: getentropy.
+//# $ ctxc build linux.c {std:linux} -- main.ctx
+//# exit: 0
+//# file linux.c has:
+//| CTX_SYMBOL("getentropy")
+//# file linux.c lacks:
+//| // link:
+//# $ cc {cflags} -fsyntax-only -I {home}/ctxc/rt linux.c
+//# exit: 0
+
+// macos: the same.
+//# $ ctxc build macos.c {std:macos} -- main.ctx
+//# exit: 0
+//# file macos.c has:
+//| CTX_SYMBOL("getentropy")
+//# $ cc {cflags} -fsyntax-only -I {home}/ctxc/rt macos.c
+//# exit: 0
+
+// interp: reading it stops the run, so it declares no C source.
+//# $ ctxc build interp.c {std:interp} -- main.ctx
+//# exit: 0
+//# file interp.c lacks:
+//| CTX_SYMBOL("getentropy")
+//# file interp.c lacks:
+//| CTX_SYMBOL("BCryptGenRandom")

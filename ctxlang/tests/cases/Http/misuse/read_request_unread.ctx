@@ -12,7 +12,7 @@ fn main { mut net: Net } {
     _ = http::read_request{ &net, &conn, &headers }
 }
 
-//# panic: std/http.ctx:611:45: panic: http::read_request: the last request's body is unread: read or discard it first
+//# panic: std/http.ctx:613:45: panic: http::read_request: the last request's body is unread: read or discard it first
 //# path:
-//|   at std::http::read_request (std/http.ctx:611:45)
+//|   at std::http::read_request (std/http.ctx:613:45)
 //|   at main (read_request_unread.ctx:12:27)

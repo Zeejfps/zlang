@@ -1,0 +1,31 @@
+// std's random (spec §17, random), read on this machine: two draws from the system's source
+// differ and aren't all zeros (by chance once in 2^2400), and two generators it seeds give
+// different bytes. The interpreter has no random source: the first draw stops the run there.
+//# interp: cannot run
+//# stdout:
+//| two draws differ
+//| neither is zeros
+//| two generators differ
+
+use std::{Io, Random, io, random, utf8}
+
+fn main { mut io: Io, mut random: Random } -> i32 {
+    let mut a: [300]u8
+    let mut b: [300]u8
+    random::fill{ &random, into = a[..] }
+    random::fill{ &random, into = b[..] }
+    if a == b { return 1 }
+    io::println{ &io, s = utf8::from_literal{ "two draws differ" } }
+    let mut zero: [300]u8
+    if a == zero or b == zero { return 2 }
+    io::println{ &io, s = utf8::from_literal{ "neither is zeros" } }
+    let mut g = random::seed{ &random }
+    let mut h = random::seed{ &random }
+    let mut x: [16]u8
+    let mut y: [16]u8
+    random::generate{ generator = &g, into = x[..] }
+    random::generate{ generator = &h, into = y[..] }
+    if x == y { return 3 }
+    io::println{ &io, s = utf8::from_literal{ "two generators differ" } }
+    return 0
+}

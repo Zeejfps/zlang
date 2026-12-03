@@ -1,0 +1,1013 @@
+// Tests of std's websocket (spec §17, http.md's WebSocket): the core against RFC 6455's
+// examples (§1.3's key, §5.7's frames); a server and a client of std's talking to each other
+// over loopback, with a reader and a writer task on each socket; each of them against a peer
+// written here byte by byte, which sends the RFC's frames and what the RFC refuses; and both
+// against websocat, when its path is given:
+//
+//   kotor/tools/ctxc test ctxlang/std/tests websocat -- PATH_TO_WEBSOCAT
+
+use std::{Mem, Net, Proc, Random, Test, Threads, alloc, base64, condition, http, mem, mutex, net, proc, slice, task, test, thread, utf8, websocket}
+
+namespace websocket_tests {
+    error not_upgraded                      // serve_one: the connection didn't end in an upgrade
+    error wrong_reply                       // a raw peer read something other than what it expected
+
+    // ---- the core
+
+    #test
+    fn computes_the_rfc_accept_key { mut t: Test } {
+        let accept = websocket::compute_accept{ key = "dGhlIHNhbXBsZSBub25jZQ==" }
+        @expect(&t, accept == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+    }
+
+    // A frame of RFC 6455 §5.7: its head as `parse_frame_head` reads it, its payload unmasked, and
+    // its head written back the same.
+    fn reads_example { mut t: Test, frame: []u8, masked: bool, fin: bool, opcode: websocket::Opcode, payload: []u8 } {
+        let got = websocket::parse_frame_head{ buffer = frame, masked } iferr { null }
+        @require(&t, got != null)
+        let head = got
+        @expect(&t, head.fin == fin)
+        @expect(&t, head.opcode == opcode)
+        @expect(&t, head.length == payload.len)
+        @expect(&t, head.size + payload.len == frame.len)
+        let mut body: [256]u8
+        let p = body[..payload.len]
+        slice::copy(u8){ dst = p, src = frame[head.size..] }
+        if let key = head.mask { websocket::apply_mask{ bytes = p, mask = key, offset = 0 } }
+        let unmasked: []u8 = p
+        @expect(&t, unmasked == payload)
+        let mut written: [14]u8
+        let n = websocket::write_frame_head{ into = written[..], fin, opcode, length = payload.len, mask = head.mask }
+        let w: []u8 = written[..n]
+        @expect(&t, w == frame[..head.size])
+        // Every shorter prefix of the head is incomplete.
+        for k in 0..head.size {
+            @expect(&t, websocket::parse_frame_head{ buffer = frame[..k], masked } iferr { null } == null)
+        }
+    }
+
+    #test
+    fn reads_the_rfc_frames { mut t: Test } {
+        let text = websocket::Opcode::text
+        // A single-frame unmasked text message, and the same masked.
+        reads_example{ &t, frame = "\x81\x05\x48\x65\x6c\x6c\x6f", masked = false, fin = true, opcode = text, payload = "Hello" }
+        reads_example{ &t, frame = "\x81\x85\x37\xfa\x21\x3d\x7f\x9f\x4d\x51\x58", masked = true, fin = true, opcode = text, payload = "Hello" }
+        // A fragmented unmasked text message.
+        reads_example{ &t, frame = "\x01\x03\x48\x65\x6c", masked = false, fin = false, opcode = text, payload = "Hel" }
+        reads_example{ &t, frame = "\x80\x02\x6c\x6f", masked = false, fin = true, opcode = websocket::Opcode::continuation, payload = "lo" }
+        // An unmasked ping, and a masked pong answering it.
+        reads_example{ &t, frame = "\x89\x05\x48\x65\x6c\x6c\x6f", masked = false, fin = true, opcode = websocket::Opcode::ping, payload = "Hello" }
+        reads_example{ &t, frame = "\x8a\x85\x37\xfa\x21\x3d\x7f\x9f\x4d\x51\x58", masked = true, fin = true, opcode = websocket::Opcode::pong, payload = "Hello" }
+    }
+
+    #test
+    fn reads_the_rfc_lengths { mut t: Test } {
+        // 256 bytes of binary in one unmasked frame: a 16-bit length.
+        let short = websocket::parse_frame_head{ buffer = "\x82\x7E\x01\x00", masked = false } iferr { null } ifnull { websocket::FrameHead{ fin = false, opcode = websocket::Opcode::text, mask = null, length = 0, size = 0 } }
+        @expect(&t, short.length == 256)
+        @expect(&t, short.size == 4)
+        @expect(&t, short.opcode == websocket::Opcode::binary)
+        // 64 KiB: a 64-bit length.
+        let long = websocket::parse_frame_head{ buffer = "\x82\x7F\x00\x00\x00\x00\x00\x01\x00\x00", masked = false } iferr { null } ifnull { websocket::FrameHead{ fin = false, opcode = websocket::Opcode::text, mask = null, length = 0, size = 0 } }
+        @expect(&t, long.length == 65536)
+        @expect(&t, long.size == 10)
+        // The writer chooses the fewest bytes: 125 in 7 bits, 126 and 65535 in 16, 65536 in 64.
+        let mut head: [14]u8
+        @expect(&t, websocket::write_frame_head{ into = head[..], fin = true, opcode = websocket::Opcode::binary, length = 125, mask = null } == 2)
+        @expect(&t, websocket::write_frame_head{ into = head[..], fin = true, opcode = websocket::Opcode::binary, length = 126, mask = null } == 4)
+        @expect(&t, websocket::write_frame_head{ into = head[..], fin = true, opcode = websocket::Opcode::binary, length = 65535, mask = null } == 4)
+        @expect(&t, websocket::write_frame_head{ into = head[..], fin = true, opcode = websocket::Opcode::binary, length = 65536, mask = null } == 10)
+        let w: []u8 = head[..10]
+        @expect(&t, w == "\x82\x7F\x00\x00\x00\x00\x00\x01\x00\x00")
+        @expect(&t, websocket::write_frame_head{ into = head[..], fin = true, opcode = websocket::Opcode::binary, length = 65536, mask = [1, 2, 3, 4] } == 14)
+        // A length that isn't minimal is read all the same.
+        let padded = websocket::parse_frame_head{ buffer = "\x82\x7E\x00\x05", masked = false } iferr { null } ifnull { websocket::FrameHead{ fin = false, opcode = websocket::Opcode::text, mask = null, length = 0, size = 0 } }
+        @expect(&t, padded.length == 5)
+    }
+
+    // The close code of the protocol error parse_frame_head fails `frame` with, or 0.
+    fn find_refusal { frame: []u8, masked: bool } -> u16 {
+        _ = websocket::parse_frame_head{ buffer = frame, masked } iferr err{ error } {
+            if error is websocket::protocol{ code } { return code }
+            return 1
+        }
+        return 0
+    }
+
+    #test
+    fn refuses_what_the_rfc_refuses { mut t: Test } {
+        // Reserved bits, each of the three.
+        @expect(&t, find_refusal{ frame = "\xC1\x00", masked = false } == 1002)
+        @expect(&t, find_refusal{ frame = "\xA1\x00", masked = false } == 1002)
+        @expect(&t, find_refusal{ frame = "\x91\x00", masked = false } == 1002)
+        // Opcodes 3 to 7 and 11 to 15 are reserved.
+        @expect(&t, find_refusal{ frame = "\x83\x00", masked = false } == 1002)
+        @expect(&t, find_refusal{ frame = "\x8B\x00", masked = false } == 1002)
+        // Masked where frames mustn't be, and unmasked where they must.
+        @expect(&t, find_refusal{ frame = "\x81\x85\x37\xfa\x21\x3d", masked = false } == 1002)
+        @expect(&t, find_refusal{ frame = "\x81\x05", masked = true } == 1002)
+        // A control frame fragmented, or longer than 125 bytes.
+        @expect(&t, find_refusal{ frame = "\x09\x00", masked = false } == 1002)
+        @expect(&t, find_refusal{ frame = "\x89\x7E\x00\x7E", masked = false } == 1002)
+        // A 64-bit length with its top bit set.
+        @expect(&t, find_refusal{ frame = "\x82\x7F\x80\x00\x00\x00\x00\x00\x00\x00", masked = false } == 1002)
+        // A whole frame is fine.
+        @expect(&t, find_refusal{ frame = "\x8A\x00", masked = false } == 0)
+    }
+
+    // The code parse_close reads, or 1 for invalid_text, 2 for a protocol error.
+    fn read_close_code { payload: []u8 } -> u16 {
+        let c = websocket::parse_close{ payload } iferr err{ error } {
+            if error is websocket::invalid_text { return 1 }
+            if error is websocket::protocol{ code } { return 2 }
+            return 3
+        }
+        return c.code
+    }
+
+    #test
+    fn reads_and_writes_close_payloads { mut t: Test } {
+        @expect(&t, read_close_code{ payload = "" } == 1005)
+        @expect(&t, read_close_code{ payload = "\x03" } == 2)
+        @expect(&t, read_close_code{ payload = "\x03\xe8" } == 1000)
+        @expect(&t, read_close_code{ payload = "\x0f\xa0bye" } == 4000)
+        // Codes that are never sent, and one below the range.
+        @expect(&t, read_close_code{ payload = "\x03\xed" } == 2)
+        @expect(&t, read_close_code{ payload = "\x03\xee" } == 2)
+        @expect(&t, read_close_code{ payload = "\x03\xe7" } == 2)
+        @expect(&t, read_close_code{ payload = "\x13\x88" } == 2)
+        // A reason that isn't UTF-8.
+        @expect(&t, read_close_code{ payload = "\x03\xe8\xff" } == 1)
+        let mut payload: [125]u8
+        let n = websocket::write_close{ into = payload[..], code = 1001, reason = "gone" }
+        let p: []u8 = payload[..n]
+        @expect(&t, p == "\x03\xe9gone")
+    }
+
+    #test
+    fn masks_in_pieces { mut t: Test } {
+        let mask: [4]u8 = [0x37, 0xfa, 0x21, 0x3d]
+        let mut whole: [11]u8 = "Hello world"
+        websocket::apply_mask{ bytes = whole[..], mask, offset = 0 }
+        let mut pieces: [11]u8 = "Hello world"
+        websocket::apply_mask{ bytes = pieces[..3], mask, offset = 0 }
+        websocket::apply_mask{ bytes = pieces[3..10], mask, offset = 3 }
+        websocket::apply_mask{ bytes = pieces[10..], mask, offset = 10 }
+        @expect(&t, whole == pieces)
+        websocket::apply_mask{ bytes = whole[..], mask, offset = 0 }
+        @expect(&t, whole == "Hello world")
+    }
+
+    #test{ panics = "websocket::write_frame_head: a control frame is whole and at most 125 bytes" }
+    fn panics_on_a_long_control_frame { mut t: Test } {
+        let mut head: [14]u8
+        _ = websocket::write_frame_head{ into = head[..], fin = true, opcode = websocket::Opcode::ping, length = 126, mask = null }
+    }
+
+    #test{ panics = "websocket::write_close: a Close's code is 1000 to 1003, 1007 to 1014, or 3000 to 4999" }
+    fn panics_on_a_code_never_sent { mut t: Test } {
+        let mut payload: [125]u8
+        _ = websocket::write_close{ into = payload[..], code = 1005, reason = "" }
+    }
+
+    // ---- a server of std's
+
+    // What a server's handler does after the handshake: echo every message, and push `events`
+    // text messages from a task of its own meanwhile; or answer "close please" by closing first.
+    enum Mode: u8 { echo, close_first }
+
+    // What the server saw, for the test to check once its task has ended.
+    struct Report {
+        messages: u32 = 0,
+        close: u16 = 0,                     // the client's Close's code
+        reason: [64]u8 = [0; 64],
+        reason_len: usize = 0,
+        failure: u16 = 0,                   // the code receive failed the connection with, 1 for another error
+        protocol: [16]u8 = [0; 16],         // the protocol it chose
+        protocol_len: usize = 0,
+    }
+
+    // The close code an error fails a connection with, or 1 for another error.
+    fn code_of { error: error } -> u16 {
+        if error is websocket::protocol{ code } { return code }
+        if error is websocket::invalid_text { return 1007 }
+        if error is websocket::message_too_large { return 1009 }
+        if error is websocket::handshake_refused{ status } { return status }
+        return 1
+    }
+
+    // Serves one connection with `answer`, which ends in an upgrade.
+    fn serve_one { mut net: Net, mut threads: Threads, mut mem: Mem, listener: net::Listener, mode: Mode, events: u32, limit: usize, report: *mut Report } -> ! {
+        let socket = try net::accept{ &net, listener }
+        defer net::close{ &net, socket }
+        let mut buffer: [16384]u8
+        let mut fields: [100]http::Header
+        let mut headers = fields[..]
+        let mut conn = http::open{ stream = http::Stream::plain{ socket }, buffer = buffer[..] }
+        let ending = try http::serve_connection{ &net, &conn, &headers, limits = http::Limits{ .. }, handle = answer{ &threads, &mem, mode, events, limit, report, _ } }
+        if not (ending is upgraded) { return not_upgraded }
+    }
+
+    // A handler: accepts a WebSocket, offering "superchat" when asked for it.
+    fn answer { mut threads: Threads, mut mem: Mem, mode: Mode, events: u32, limit: usize, report: *mut Report, mut net: Net, exchange: http::Exchange } -> ! {
+        if not websocket::is_handshake{ request = exchange.request } {
+            return http::respond{ &net, exchange, status = 404, headers = [], body = "" }
+        }
+        let offered = http::find_header{ headers = exchange.request.headers, name = "sec-websocket-protocol" } ifnull { "" }
+        let protocol: []u8 = if http::has_token{ value = offered, token = "superchat" } { "superchat" } else { "" }
+        slice::copy(u8){ dst = report.protocol[..protocol.len], src = protocol }
+        report.protocol_len = protocol.len
+        let mut socket = websocket::accept{ &net, exchange, protocol } iferr err{ error } {
+            report.failure = code_of{ error }
+            return error
+        }
+        let s: *mut websocket::Socket = &socket
+        defer websocket::free{ socket = s }
+        let into = mem::pages{ &mem, size = @max(limit, 1) } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages = into }
+        let mut pusher: task::Task(!)
+        try task::start_concurrent{ &threads, task = &pusher, run = push_events{ &net, socket = s, count = events, _ } }
+        while true {
+            let message = websocket::receive{ &net, socket = s, into = into[..limit] } iferr err{ error } {
+                report.failure = code_of{ error }
+                return error
+            }
+            match message {
+                text{ text } => {
+                    report.messages = report.messages + 1
+                    if mode == Mode::close_first and text.bytes == "close please" {
+                        try websocket::close{ &net, socket = s, code = 4000, reason = utf8::from_literal{ "server bye" } }
+                    } else {
+                        try websocket::send_text{ &net, socket = s, text }
+                    }
+                }
+                binary{ bytes } => {
+                    report.messages = report.messages + 1
+                    try websocket::send_binary{ &net, socket = s, bytes }
+                }
+                close{ code, reason } => {
+                    report.close = code
+                    slice::copy(u8){ dst = report.reason[..reason.len], src = reason }
+                    report.reason_len = reason.len
+                    break
+                }
+            }
+        }
+        try task::wait{ &threads, task = &pusher }
+    }
+
+    // "event 0" to "event N-1", then "events done", unless N is 0.
+    fn push_events { mut net: Net, socket: *mut websocket::Socket, count: u32 } -> ! {
+        if count == 0 { return }
+        for i in 0..count {
+            let mut text: [32]u8
+            let n = write_event{ into = text[..], n = i }
+            try websocket::send_text{ &net, socket, text = try utf8::from{ bytes = text[..n] } }
+        }
+        try websocket::send_text{ &net, socket, text = utf8::from_literal{ "events done" } }
+    }
+
+    // "event N" into `into`: how many bytes.
+    fn write_event { into: []mut u8, n: u32 } -> usize {
+        slice::copy(u8){ dst = into[..6], src = "event " }
+        let mut digits: [10]u8
+        let mut k: usize = 10
+        let mut x = n
+        while true {
+            k = k - 1
+            digits[k] = '0' + @trunc(u8, x % 10)
+            x = x / 10
+            if x == 0 { break }
+        }
+        let d = 10 - k
+        slice::copy(u8){ dst = into[6..6 + d], src = digits[k..] }
+        return 6 + d
+    }
+
+    // The number after "event ", or null.
+    fn read_event { text: []u8 } -> ?u32 {
+        if text.len < 7 or not slice::eq_bytes{ a = text[..6], b = "event " } { return null }
+        let mut n: u32 = 0
+        for c in text[6..] {
+            if c < '0' or c > '9' { return null }
+            n = n * 10 + (c - '0')
+        }
+        return n
+    }
+
+    // A big message's bytes, by its index and its seed.
+    fn fill_pattern { into: []mut u8, seed: u32 } {
+        for &b at i in into { b = @trunc(u8, i * 31 + i / 997 + seed) }
+    }
+
+    fn is_pattern { bytes: []u8, seed: u32, len: usize } -> bool {
+        if bytes.len != len { return false }
+        for b at i in bytes {
+            if b != @trunc(u8, i * 31 + i / 997 + seed) { return false }
+        }
+        return true
+    }
+
+    // ---- a client of std's
+
+    // What the client's reader saw, under `lock`, which the writer waits on with `changed`.
+    struct Seen {
+        lock: mutex::Mutex,
+        changed: condition::Condition,
+        events: u32 = 0,                    // "event N" in order
+        events_done: bool = false,
+        echoes: u32 = 0,                    // echoes of what the writer sent, in order
+        wrong: u32 = 0,                     // messages that weren't what they should be
+        close: u16 = 0,                     // the server's Close's code, once it came
+        reason: [64]u8 = [0; 64],
+        reason_len: usize = 0,
+        failure: u16 = 0,
+        ended: bool = false,
+    }
+
+    const BIG: usize = 1048576
+    const FRAGMENTED: usize = 307200
+
+    // Whether `message` is the echo of what the writer sent `index`th (talk's order).
+    fn is_echo { message: websocket::Message, index: u32 } -> bool {
+        match message {
+            text{ text } => {
+                let s = text.bytes
+                return (index == 0 and s == "hello") or (index == 2 and s == "fragmented") or (index == 5 and s == "done")
+                    or (index == 6 and s == "caf\xc3\xa9, split inside its \xc3\xa9")
+            }
+            binary{ bytes } => {
+                if index == 1 { return is_pattern{ bytes, seed = 0, len = 256 } }
+                if index == 3 { return is_pattern{ bytes, seed = 1, len = BIG } }
+                if index == 4 { return is_pattern{ bytes, seed = 2, len = FRAGMENTED } }
+                return false
+            }
+            close => { return false }
+        }
+        return false
+    }
+
+    // The client's reader: every message until the server's Close, into `seen`.
+    fn read_client { mut net: Net, socket: *mut websocket::Socket, into: []mut u8, seen: *mut Seen } -> ! {
+        while true {
+            let message = websocket::receive{ &net, socket, into } iferr err{ error } {
+                mutex::lock{ mutex = &seen.lock }
+                seen.failure = code_of{ error }
+                seen.ended = true
+                condition::broadcast{ condition = &seen.changed }
+                mutex::unlock{ mutex = &seen.lock }
+                return error
+            }
+            mutex::lock{ mutex = &seen.lock }
+            defer mutex::unlock{ mutex = &seen.lock }
+            defer condition::broadcast{ condition = &seen.changed }
+            if message is close{ code, reason } {
+                seen.close = code
+                slice::copy(u8){ dst = seen.reason[..reason.len], src = reason }
+                seen.reason_len = reason.len
+                seen.ended = true
+                return
+            }
+            if message is text{ text } {
+                if let n = read_event{ text = text.bytes } {
+                    if n != seen.events { seen.wrong = seen.wrong + 1 }
+                    seen.events = seen.events + 1
+                    continue
+                }
+                if text.bytes == "events done" {
+                    seen.events_done = true
+                    continue
+                }
+            }
+            if not is_echo{ message, index = seen.echoes } { seen.wrong = seen.wrong + 1 }
+            seen.echoes = seen.echoes + 1
+        }
+    }
+
+    // Waits until the reader has `echoes` echoes and the events are done, or it ended.
+    fn wait_for_echoes { seen: *mut Seen, echoes: u32, events: bool } {
+        mutex::lock{ mutex = &seen.lock }
+        while not seen.ended and (seen.echoes < echoes or (events and not seen.events_done)) {
+            condition::wait{ condition = &seen.changed, mutex = &seen.lock }
+        }
+        mutex::unlock{ mutex = &seen.lock }
+    }
+
+    // Everything the writer sends, in order: text, binary, a text in three fragments with a ping
+    // between two, 1 MiB of binary, 300 KiB of binary in fragments of 10 KiB, "done", and a text
+    // whose fragments split a character.
+    fn talk { mut net: Net, mut mem: Mem, socket: *mut websocket::Socket } -> ! {
+        try websocket::send_text{ &net, socket, text = utf8::from_literal{ "hello" } }
+        let mut small: [256]u8
+        fill_pattern{ into = small[..], seed = 0 }
+        try websocket::send_binary{ &net, socket, bytes = small[..] }
+        try websocket::send_fragment{ &net, socket, kind = websocket::Kind::text, bytes = "frag", last = false }
+        try websocket::send_ping{ &net, socket, bytes = "between fragments" }
+        try websocket::send_fragment{ &net, socket, kind = websocket::Kind::text, bytes = "ment", last = false }
+        try websocket::send_fragment{ &net, socket, kind = websocket::Kind::text, bytes = "ed", last = true }
+        let big = mem::pages{ &mem, size = BIG } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages = big }
+        fill_pattern{ into = big, seed = 1 }
+        try websocket::send_binary{ &net, socket, bytes = big }
+        fill_pattern{ into = big[..FRAGMENTED], seed = 2 }
+        let mut at: usize = 0
+        while at < FRAGMENTED {
+            let n = @min(10240, FRAGMENTED - at)
+            try websocket::send_fragment{ &net, socket, kind = websocket::Kind::binary, bytes = big[at..at + n], last = at + n == FRAGMENTED }
+            at = at + n
+        }
+        try websocket::send_ping{ &net, socket, bytes = "" }
+        try websocket::send_text{ &net, socket, text = utf8::from_literal{ "done" } }
+        let split: []u8 = "caf\xc3\xa9, split inside its \xc3\xa9"
+        try websocket::send_fragment{ &net, socket, kind = websocket::Kind::text, bytes = split[..4], last = false }
+        try websocket::send_fragment{ &net, socket, kind = websocket::Kind::text, bytes = split[4..split.len - 1], last = false }
+        try websocket::send_fragment{ &net, socket, kind = websocket::Kind::text, bytes = split[split.len - 1..], last = true }
+    }
+
+    fn listen_loopback { mut net: Net } -> !net::Listener {
+        return net::listen{ &net, address = net::from_literal{ "127.0.0.1:0" }, backlog = 0 }
+    }
+
+    // The server and the client of std's, each with a reader and a writer task: everything talk
+    // sends comes back, the server's events arrive in order meanwhile, and the client closes.
+    #test
+    fn talks_to_itself_and_the_client_closes { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut random: Random } -> ! {
+        let listener = try listen_loopback{ &net }
+        defer net::close_listener{ &net, listener }
+        let at = try net::listener_address{ &net, listener }
+        let mut report = Report{ .. }
+        let r: *mut Report = &report
+        let mut server: task::Task(!)
+        try task::start_concurrent{ &threads, task = &server, run = serve_one{ &net, &threads, &mem, listener, mode = Mode::echo, events = 100, limit = 2 * BIG, report = r, _ } }
+
+        let tcp = try net::connect{ &net, address = at }
+        defer net::close{ &net, socket = tcp }
+        let mut buffer: [4096]u8
+        let mut socket = try websocket::connect{ &net, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1",
+                                                 target = "/", protocols = ["chat", "superchat"], headers = [] }
+        let s: *mut websocket::Socket = &socket
+        defer websocket::free{ socket = s }
+        @expect(&t, s.protocol == 1)
+        let into = mem::pages{ &mem, size = 2 * BIG } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages = into }
+        let mut seen = Seen{ lock = mutex::make{}, changed = condition::make{}, .. }
+        let sp: *mut Seen = &seen
+        let mut reader: task::Task(!)
+        try task::start_concurrent{ &threads, task = &reader, run = read_client{ &net, socket = s, into, seen = sp, _ } }
+
+        try talk{ &net, &mem, socket = s }
+        wait_for_echoes{ seen = sp, echoes = 7, events = true }
+        try websocket::close{ &net, socket = s, code = 1000, reason = utf8::from_literal{ "client bye" } }
+        // Nothing can be sent after the Close.
+        @expect(&t, websocket::send_text{ &net, socket = s, text = utf8::from_literal{ "late" } } is websocket::closed)
+        try task::wait{ &threads, task = &reader }
+        try task::wait{ &threads, task = &server }
+
+        @expect(&t, sp.wrong == 0)
+        @expect(&t, sp.echoes == 7)
+        @expect(&t, sp.events == 100)
+        @expect(&t, sp.events_done)
+        // The server answered with the client's code.
+        @expect(&t, sp.close == 1000)
+        @expect(&t, sp.reason_len == 0)
+        @expect(&t, r.messages == 7)
+        @expect(&t, r.close == 1000)
+        let reason: []u8 = r.reason[..r.reason_len]
+        @expect(&t, reason == "client bye")
+        let protocol: []u8 = r.protocol[..r.protocol_len]
+        @expect(&t, protocol == "superchat")
+        @expect(&t, r.failure == 0)
+    }
+
+    // The server closes first, when the client asks it to: the client's reader gets its Close and
+    // answers it, and the server's gets the answer.
+    #test
+    fn talks_to_itself_and_the_server_closes { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut random: Random } -> ! {
+        let listener = try listen_loopback{ &net }
+        defer net::close_listener{ &net, listener }
+        let at = try net::listener_address{ &net, listener }
+        let mut report = Report{ .. }
+        let r: *mut Report = &report
+        let mut server: task::Task(!)
+        try task::start_concurrent{ &threads, task = &server, run = serve_one{ &net, &threads, &mem, listener, mode = Mode::close_first, events = 0, limit = 65536, report = r, _ } }
+
+        let tcp = try net::connect{ &net, address = at }
+        defer net::close{ &net, socket = tcp }
+        let mut buffer: [4096]u8
+        let mut socket = try websocket::connect{ &net, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1",
+                                                 target = "/", protocols = [], headers = [] }
+        let s: *mut websocket::Socket = &socket
+        defer websocket::free{ socket = s }
+        @expect(&t, s.protocol == null)
+        let mut into: [65536]u8
+        let mut seen = Seen{ lock = mutex::make{}, changed = condition::make{}, .. }
+        let sp: *mut Seen = &seen
+        let mut reader: task::Task(!)
+        try task::start_concurrent{ &threads, task = &reader, run = read_client{ &net, socket = s, into = into[..], seen = sp, _ } }
+
+        try websocket::send_text{ &net, socket = s, text = utf8::from_literal{ "hello" } }
+        try websocket::send_text{ &net, socket = s, text = utf8::from_literal{ "close please" } }
+        try task::wait{ &threads, task = &reader }
+        try task::wait{ &threads, task = &server }
+
+        @expect(&t, sp.wrong == 0)
+        @expect(&t, sp.echoes == 1)
+        @expect(&t, sp.close == 4000)
+        let reason: []u8 = sp.reason[..sp.reason_len]
+        @expect(&t, reason == "server bye")
+        // The client answered with the server's code, and its own sends end there.
+        @expect(&t, r.close == 4000)
+        @expect(&t, r.reason_len == 0)
+        @expect(&t, websocket::send_text{ &net, socket = s, text = utf8::from_literal{ "late" } } is websocket::closed)
+    }
+
+    // ---- peers written byte by byte
+
+    // Reads until `into` is full: false if the peer finished sending first.
+    fn read_exact { mut net: Net, socket: net::Socket, into: []mut u8 } -> !bool {
+        let mut got: usize = 0
+        while got < into.len {
+            let n = try net::receive{ &net, socket, into = into[got..] }
+            if n == 0 { return false }
+            got = got + n
+        }
+        return true
+    }
+
+    // Reads an HTTP head, up to and including its empty line, a byte at a time so that nothing
+    // after it is taken: its length.
+    fn read_head_raw { mut net: Net, socket: net::Socket, into: []mut u8 } -> !usize {
+        let mut n: usize = 0
+        while n < into.len {
+            if not try read_exact{ &net, socket, into = into[n..n + 1] } { return wrong_reply }
+            n = n + 1
+            if n >= 4 and slice::eq_bytes{ a = into[n - 4..n], b = "\r\n\r\n" } { return n }
+        }
+        return wrong_reply
+    }
+
+    // Whether the next bytes from the peer are `expected`.
+    fn reads { mut net: Net, socket: net::Socket, expected: []u8 } -> !bool {
+        let mut got: [64]u8
+        if not try read_exact{ &net, socket, into = got[..expected.len] } { return false }
+        return slice::eq_bytes{ a = got[..expected.len], b = expected }
+    }
+
+    // A client's frame, masked with a fixed key: how many bytes it took of `into`.
+    fn write_masked { into: []mut u8, b0: u8, payload: []u8 } -> usize {
+        let key: [4]u8 = [0x37, 0xfa, 0x21, 0x3d]
+        let opcode: u8 = b0 & 0x0F
+        into[0] = b0
+        into[1] = 0x80 | @trunc(u8, payload.len)
+        slice::copy(u8){ dst = into[2..6], src = key[..] }
+        slice::copy(u8){ dst = into[6..6 + payload.len], src = payload }
+        websocket::apply_mask{ bytes = into[6..6 + payload.len], mask = key, offset = 0 }
+        _ = opcode
+        return 6 + payload.len
+    }
+
+    const RFC_REQUEST: []u8 = "GET /chat HTTP/1.1\r\nHost: server.example.com\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: http://example.com\r\nSec-WebSocket-Version: 13\r\n\r\n"
+
+    // Starts a server of std's on a new listener: where it listens.
+    fn find_head_field { head: []u8, field: []u8 } -> bool {
+        if field.len > head.len { return false }
+        for i in 0..head.len - field.len + 1 {
+            if slice::eq_bytes{ a = head[i..i + field.len], b = field } { return true }
+        }
+        return false
+    }
+
+    // The RFC's opening handshake (§1.3), with the RFC's masked "Hello" right behind it in the same
+    // send, then fragments with a ping between them, then a frame the server must refuse.
+    #test
+    fn server_reads_the_rfc_handshake_and_frames { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem } -> ! {
+        let listener = try listen_loopback{ &net }
+        defer net::close_listener{ &net, listener }
+        let at = try net::listener_address{ &net, listener }
+        let mut report = Report{ .. }
+        let r: *mut Report = &report
+        let mut server: task::Task(!)
+        try task::start_concurrent{ &threads, task = &server, run = serve_one{ &net, &threads, &mem, listener, mode = Mode::echo, events = 0, limit = 65536, report = r, _ } }
+        let socket = try net::connect{ &net, address = at }
+        defer net::close{ &net, socket }
+
+        let mut out: [512]u8
+        slice::copy(u8){ dst = out[..RFC_REQUEST.len], src = RFC_REQUEST }
+        let hello: []u8 = "\x81\x85\x37\xfa\x21\x3d\x7f\x9f\x4d\x51\x58"
+        slice::copy(u8){ dst = out[RFC_REQUEST.len..RFC_REQUEST.len + hello.len], src = hello }
+        _ = try net::send{ &net, socket, bytes = out[..RFC_REQUEST.len + hello.len] }
+        let mut head: [1024]u8
+        let n = try read_head_raw{ &net, socket, into = head[..] }
+        let response: []u8 = head[..n]
+        @expect(&t, find_head_field{ head = response, field = "HTTP/1.1 101 Switching Protocols\r\n" })
+        @expect(&t, find_head_field{ head = response, field = "\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n" })
+        @expect(&t, find_head_field{ head = response, field = "\r\nUpgrade: websocket\r\n" })
+        @expect(&t, find_head_field{ head = response, field = "\r\nConnection: Upgrade\r\n" })
+        // The echo, unmasked from the server: §5.7's first example.
+        @expect(&t, try reads{ &net, socket, expected = "\x81\x05\x48\x65\x6c\x6c\x6f" })
+
+        // "Hel", a ping, "lo": the pong comes first, then the echo of the message.
+        let mut frames: [64]u8
+        let mut k = write_masked{ into = frames[..], b0 = 0x01, payload = "Hel" }
+        k = k + write_masked{ into = frames[k..], b0 = 0x89, payload = "Hello" }
+        k = k + write_masked{ into = frames[k..], b0 = 0x80, payload = "lo" }
+        _ = try net::send{ &net, socket, bytes = frames[..k] }
+        @expect(&t, try reads{ &net, socket, expected = "\x8a\x05\x48\x65\x6c\x6c\x6f" })
+        @expect(&t, try reads{ &net, socket, expected = "\x81\x05\x48\x65\x6c\x6c\x6f" })
+
+        // An unmasked frame from a client fails the connection with 1002.
+        _ = try net::send{ &net, socket, bytes = "\x81\x05\x48\x65\x6c\x6c\x6f" }
+        @expect(&t, try reads{ &net, socket, expected = "\x88\x02\x03\xea" })
+        // The server waits for this end to finish sending before it closes.
+        try net::shutdown{ &net, socket, how = net::Shutdown::send }
+        @expect(&t, task::wait{ &threads, task = &server } is websocket::protocol)
+        @expect(&t, r.failure == 1002)
+    }
+
+    // One connection to a server of std's that receives into `limit` bytes: the RFC's handshake,
+    // then `frame`, which the server must answer with a Close of `code`.
+    fn expect_failure { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, frame: []u8, limit: usize, code: u16 } -> ! {
+        let listener = try listen_loopback{ &net }
+        defer net::close_listener{ &net, listener }
+        let at = try net::listener_address{ &net, listener }
+        let mut report = Report{ .. }
+        let r: *mut Report = &report
+        let mut server: task::Task(!)
+        try task::start_concurrent{ &threads, task = &server, run = serve_one{ &net, &threads, &mem, listener, mode = Mode::echo, events = 0, limit, report = r, _ } }
+        let socket = try net::connect{ &net, address = at }
+        defer net::close{ &net, socket }
+        _ = try net::send{ &net, socket, bytes = RFC_REQUEST }
+        let mut head: [1024]u8
+        _ = try read_head_raw{ &net, socket, into = head[..] }
+        _ = try net::send{ &net, socket, bytes = frame }
+        let expected: [4]u8 = [0x88, 0x02, @trunc(u8, code >> 8), @trunc(u8, code)]
+        @expect(&t, try reads{ &net, socket, expected = expected[..] })
+        try net::shutdown{ &net, socket, how = net::Shutdown::send }
+        _ = task::wait{ &threads, task = &server } iferr {}
+        @expect(&t, r.failure == code)
+    }
+
+    #test
+    fn server_fails_what_the_rfc_refuses { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut frame: [64]u8
+        // Text that isn't UTF-8: 1007.
+        {
+            let n = write_masked{ into = frame[..], b0 = 0x81, payload = "ok\xff" }
+            try expect_failure{ &t, &net, &threads, &mem, frame = frame[..n], limit = 64, code = 1007 }
+        }
+        // A message past the server's limit of 16 bytes: 1009.
+        {
+            let n = write_masked{ into = frame[..], b0 = 0x82, payload = "seventeen bytes!!" }
+            try expect_failure{ &t, &net, &threads, &mem, frame = frame[..n], limit = 16, code = 1009 }
+        }
+        // The same past the limit in two fragments of 10: 1009.
+        {
+            let mut n = write_masked{ into = frame[..], b0 = 0x02, payload = "ten bytes!" }
+            n = n + write_masked{ into = frame[n..], b0 = 0x80, payload = "ten bytes!" }
+            try expect_failure{ &t, &net, &threads, &mem, frame = frame[..n], limit = 16, code = 1009 }
+        }
+        // A reserved bit: 1002.
+        {
+            let n = write_masked{ into = frame[..], b0 = 0xC1, payload = "x" }
+            try expect_failure{ &t, &net, &threads, &mem, frame = frame[..n], limit = 64, code = 1002 }
+        }
+        // A continuation with no message begun: 1002.
+        {
+            let n = write_masked{ into = frame[..], b0 = 0x80, payload = "x" }
+            try expect_failure{ &t, &net, &threads, &mem, frame = frame[..n], limit = 64, code = 1002 }
+        }
+        // A new message inside a fragmented one: 1002.
+        {
+            let mut n = write_masked{ into = frame[..], b0 = 0x01, payload = "a" }
+            n = n + write_masked{ into = frame[n..], b0 = 0x81, payload = "b" }
+            try expect_failure{ &t, &net, &threads, &mem, frame = frame[..n], limit = 64, code = 1002 }
+        }
+        // A Close with one byte of payload, and one with a code never sent: 1002.
+        {
+            let n = write_masked{ into = frame[..], b0 = 0x88, payload = "\x03" }
+            try expect_failure{ &t, &net, &threads, &mem, frame = frame[..n], limit = 64, code = 1002 }
+        }
+        {
+            let n = write_masked{ into = frame[..], b0 = 0x88, payload = "\x03\xed" }
+            try expect_failure{ &t, &net, &threads, &mem, frame = frame[..n], limit = 64, code = 1002 }
+        }
+        // A Close whose reason isn't UTF-8: 1007.
+        {
+            let n = write_masked{ into = frame[..], b0 = 0x88, payload = "\x03\xe8\xc3" }
+            try expect_failure{ &t, &net, &threads, &mem, frame = frame[..n], limit = 64, code = 1007 }
+        }
+    }
+
+    // A handshake a server of std's refuses: what it answers.
+    fn refused_with { mut net: Net, mut threads: Threads, mut mem: Mem, request: []u8 } -> ![]u8 {
+        let listener = try listen_loopback{ &net }
+        defer net::close_listener{ &net, listener }
+        let at = try net::listener_address{ &net, listener }
+        let mut report = Report{ .. }
+        let mut server: task::Task(!)
+        try task::start_concurrent{ &threads, task = &server, run = serve_one{ &net, &threads, &mem, listener, mode = Mode::echo, events = 0, limit = 64, report = &report, _ } }
+        let socket = try net::connect{ &net, address = at }
+        defer net::close{ &net, socket }
+        _ = try net::send{ &net, socket, bytes = request }
+        let mut head: [1024]u8
+        let n = try read_head_raw{ &net, socket, into = head[..] }
+        _ = task::wait{ &threads, task = &server } iferr {}
+        // The status line's status.
+        if n < 12 { return wrong_reply }
+        if slice::eq_bytes{ a = head[..12], b = "HTTP/1.1 426" } {
+            if not find_head_field{ head = head[..n], field = "\r\nSec-WebSocket-Version: 13\r\n" } { return wrong_reply }
+            return "426"
+        }
+        if slice::eq_bytes{ a = head[..12], b = "HTTP/1.1 400" } { return "400" }
+        return "other"
+    }
+
+    #test
+    fn server_refuses_bad_handshakes { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem } -> ! {
+        @expect(&t, try refused_with{ &net, &threads, &mem, request = "GET / HTTP/1.1\r\nHost: a\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 8\r\n\r\n" } == "426")
+        @expect(&t, try refused_with{ &net, &threads, &mem, request = "GET / HTTP/1.1\r\nHost: a\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\r\n" } == "400")
+        @expect(&t, try refused_with{ &net, &threads, &mem, request = "GET / HTTP/1.1\r\nHost: a\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: c2hvcnQ=\r\nSec-WebSocket-Version: 13\r\n\r\n" } == "400")
+        @expect(&t, try refused_with{ &net, &threads, &mem, request = "GET / HTTP/1.1\r\nHost: a\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n" } == "400")
+        @expect(&t, try refused_with{ &net, &threads, &mem, request = "POST / HTTP/1.1\r\nHost: a\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n" } == "400")
+    }
+
+    // What a raw server does with the one connection it accepts.
+    enum Script: u8 { rfc_frames, refuse, wrong_accept, extension }
+
+    // What a raw server read from a client of std's.
+    struct Heard { pong: bool = false, close: u16 = 0, key_ok: bool = false }
+
+    // A server written byte by byte: reads the handshake, and answers it as `script` says. With
+    // rfc_frames, the 101 is followed in the same send by RFC 6455 §5.7's unmasked frames ("Hello";
+    // "Hel", a ping and "lo"; 256 bytes; 64 KiB) and then a masked frame, which a client refuses;
+    // it then reads the client's pong and Close.
+    fn serve_raw { mut net: Net, mut mem: Mem, listener: net::Listener, script: Script, heard: *mut Heard } -> ! {
+        let socket = try net::accept{ &net, listener }
+        defer net::close{ &net, socket }
+        let mut request: [2048]u8
+        let n = try read_head_raw{ &net, socket, into = request[..] }
+        let mut fields: [32]http::Header
+        let mut headers = fields[..]
+        let head = try http::parse_request_head{ buffer = request[..n], &headers } ifnull { return wrong_reply }
+        let key = http::find_header{ headers = head.headers, name = "sec-websocket-key" } ifnull { return wrong_reply }
+        let mut nonce: [18]u8
+        heard.key_ok = key.len == 24 and (base64::decode{ text = key, into = nonce[..], alphabet = base64::Alphabet::standard } iferr { 0 }) == 16
+            and http::find_header{ headers = head.headers, name = "sec-websocket-version" } == "13"
+        let accept = if script == Script::wrong_accept { websocket::compute_accept{ key = "dGhlIHNhbXBsZSBub25jZQ==" } } else { websocket::compute_accept{ key } }
+        let out = mem::pages{ &mem, size = 131072 } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages = out }
+        let mut k: usize = 0
+        if script == Script::refuse {
+            _ = try net::send{ &net, socket, bytes = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n" }
+            return
+        }
+        k = put{ into = out, at = k, s = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " }
+        k = put{ into = out, at = k, s = accept[..] }
+        k = put{ into = out, at = k, s = "\r\n" }
+        if script == Script::extension { k = put{ into = out, at = k, s = "Sec-WebSocket-Extensions: permessage-deflate\r\n" } }
+        k = put{ into = out, at = k, s = "\r\n" }
+        if script != Script::rfc_frames {
+            _ = try net::send{ &net, socket, bytes = out[..k] }
+            return
+        }
+        k = put{ into = out, at = k, s = "\x81\x05\x48\x65\x6c\x6c\x6f" }
+        k = put{ into = out, at = k, s = "\x01\x03\x48\x65\x6c" }
+        k = put{ into = out, at = k, s = "\x89\x05\x48\x65\x6c\x6c\x6f" }
+        k = put{ into = out, at = k, s = "\x80\x02\x6c\x6f" }
+        k = put{ into = out, at = k, s = "\x82\x7E\x01\x00" }
+        fill_pattern{ into = out[k..k + 256], seed = 3 }
+        k = k + 256
+        k = put{ into = out, at = k, s = "\x82\x7F\x00\x00\x00\x00\x00\x01\x00\x00" }
+        fill_pattern{ into = out[k..k + 65536], seed = 4 }
+        k = k + 65536
+        k = put{ into = out, at = k, s = "\x81\x85\x37\xfa\x21\x3d\x7f\x9f\x4d\x51\x58" }
+        _ = try net::send{ &net, socket, bytes = out[..k] }
+        // The client's pong, masked, with the ping's "Hello".
+        let mut frame: [11]u8
+        if not try read_exact{ &net, socket, into = frame[..] } { return wrong_reply }
+        if frame[0] == 0x8a and frame[1] == 0x85 {
+            let mut key4: [4]u8 = [frame[2], frame[3], frame[4], frame[5]]
+            websocket::apply_mask{ bytes = frame[6..], mask = key4, offset = 0 }
+            heard.pong = slice::eq_bytes{ a = frame[6..], b = "Hello" }
+        }
+        // Its Close, masked, with 1002.
+        let mut close: [8]u8
+        if not try read_exact{ &net, socket, into = close[..] } { return wrong_reply }
+        if close[0] == 0x88 and close[1] == 0x82 {
+            let key4: [4]u8 = [close[2], close[3], close[4], close[5]]
+            websocket::apply_mask{ bytes = close[6..], mask = key4, offset = 0 }
+            heard.close = (@as(u16, close[6]) << 8) | close[7]
+        }
+    }
+
+    // `s` into into[at..]: where it ends.
+    fn put { into: []mut u8, at: usize, s: []u8 } -> usize {
+        slice::copy(u8){ dst = into[at..at + s.len], src = s }
+        return at + s.len
+    }
+
+    // A client of std's over a connection to a raw server running `script`.
+    fn connect_raw { mut net: Net, mut random: Random, tcp: net::Socket, buffer: []mut u8 } -> !websocket::Socket {
+        return websocket::connect{ &net, &random, stream = http::Stream::plain{ socket = tcp }, buffer, host = "127.0.0.1", target = "/", protocols = [], headers = [] }
+    }
+
+    #test
+    fn client_reads_the_rfc_frames { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut random: Random } -> ! {
+        let listener = try listen_loopback{ &net }
+        defer net::close_listener{ &net, listener }
+        let at = try net::listener_address{ &net, listener }
+        let mut heard = Heard{ .. }
+        let h: *mut Heard = &heard
+        let mut server: task::Task(!)
+        try task::start_concurrent{ &threads, task = &server, run = serve_raw{ &net, &mem, listener, script = Script::rfc_frames, heard = h, _ } }
+        let tcp = try net::connect{ &net, address = at }
+        defer net::close{ &net, socket = tcp }
+        // A buffer smaller than what follows the 101, so frames arrive across receives.
+        let mut buffer: [1024]u8
+        let mut socket = try connect_raw{ &net, &random, tcp, buffer = buffer[..] }
+        defer websocket::free{ &socket }
+        let into = mem::pages{ &mem, size = 131072 } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages = into }
+        let first = try websocket::receive{ &net, &socket, into }
+        @expect(&t, first is text{ text } and text.bytes == "Hello")
+        let second = try websocket::receive{ &net, &socket, into }
+        @expect(&t, second is text{ text } and text.bytes == "Hello")
+        let third = try websocket::receive{ &net, &socket, into }
+        @expect(&t, third is binary{ bytes } and is_pattern{ bytes, seed = 3, len = 256 })
+        let fourth = try websocket::receive{ &net, &socket, into }
+        @expect(&t, fourth is binary{ bytes } and is_pattern{ bytes, seed = 4, len = 65536 })
+        // A masked frame from the server.
+        @expect(&t, websocket::receive{ &net, &socket, into } is websocket::protocol{ code })
+        try task::wait{ &threads, task = &server }
+        @expect(&t, h.key_ok)
+        @expect(&t, h.pong)
+        @expect(&t, h.close == 1002)
+    }
+
+    // What connect fails with against a raw server running `script`, as a number: a refusal's
+    // status, 1 for bad_handshake, 2 for another error, 0 for none.
+    fn connect_fails { mut net: Net, mut threads: Threads, mut mem: Mem, mut random: Random, script: Script } -> !u16 {
+        let listener = try listen_loopback{ &net }
+        defer net::close_listener{ &net, listener }
+        let at = try net::listener_address{ &net, listener }
+        let mut heard = Heard{ .. }
+        let mut server: task::Task(!)
+        try task::start_concurrent{ &threads, task = &server, run = serve_raw{ &net, &mem, listener, script, heard = &heard, _ } }
+        let tcp = try net::connect{ &net, address = at }
+        defer net::close{ &net, socket = tcp }
+        let mut buffer: [1024]u8
+        let mut code: u16 = 0
+        let got = connect_raw{ &net, &random, tcp, buffer = buffer[..] }
+        match got {
+            ok{ value = s } => {
+                let mut socket = s
+                websocket::free{ &socket }
+            }
+            websocket::handshake_refused{ status } => { code = status }
+            websocket::bad_handshake => { code = 1 }
+            else => { code = 2 }
+        }
+        _ = task::wait{ &threads, task = &server } iferr {}
+        return code
+    }
+
+    #test
+    fn client_refuses_bad_handshakes { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut random: Random } -> ! {
+        @expect(&t, try connect_fails{ &net, &threads, &mem, &random, script = Script::refuse } == 404)
+        @expect(&t, try connect_fails{ &net, &threads, &mem, &random, script = Script::wrong_accept } == 1)
+        @expect(&t, try connect_fails{ &net, &threads, &mem, &random, script = Script::extension } == 1)
+    }
+
+    // ---- websocat
+
+    // A free port on loopback, by listening on one the system picks and closing it.
+    fn find_port { mut net: Net } -> !u16 {
+        let listener = try listen_loopback{ &net }
+        defer net::close_listener{ &net, listener }
+        return (try net::listener_address{ &net, listener }).port
+    }
+
+    // websocat as a client of a server of std's: `websocat ws://127.0.0.1:PORT/`, its standard
+    // input three lines, which it sends as text messages; it prints the echoes, and on the end of
+    // its input closes, which the server reads as a Close.
+    #test
+    fn websocat_talks_to_the_server { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut proc: Proc } -> ! {
+        let args = test::args{ &t }
+        if args.len == 0 {
+            test::skip{ &t, why = "no websocat: give its path, ctxc test ctxlang/std/tests websocat -- PATH" }
+            return
+        }
+        let listener = try listen_loopback{ &net }
+        defer net::close_listener{ &net, listener }
+        let at = try net::listener_address{ &net, listener }
+        let mut report = Report{ .. }
+        let r: *mut Report = &report
+        let mut server: task::Task(!)
+        try task::start_concurrent{ &threads, task = &server, run = serve_one{ &net, &threads, &mem, listener, mode = Mode::echo, events = 0, limit = 65536, report = r, _ } }
+        let mut text: [64]u8
+        let n = write_url{ into = text[..], port = at.port }
+        let options = proc::Options{ stdin = proc::Stdio::pipe, stdout = proc::Stdio::pipe, .. }
+        let mut child = try proc::spawn{ &proc, argv = [args[0], text[..n]], options }
+        if let w = child.stdin { _ = try proc::write{ &proc, pipe = w, bytes = "hello\nfrom websocat\ndone\n" } }
+        proc::close{ &proc, pipe = &child.stdin }
+        let mut out: [256]u8
+        let mut got: usize = 0
+        if let rd = child.stdout {
+            while got < out.len {
+                let k = try proc::read{ &proc, pipe = rd, into = out[got..] }
+                if k == 0 { break }
+                got = got + k
+            }
+        }
+        let code = try proc::wait{ &proc, &child }
+        try task::wait{ &threads, task = &server }
+        let printed: []u8 = out[..got]
+        @expect(&t, printed == "hello\nfrom websocat\ndone\n")
+        @expect(&t, code == 0)
+        @expect(&t, r.messages == 3)
+        @expect(&t, r.close == 1000 or r.close == 1005)
+        @expect(&t, r.failure == 0)
+    }
+
+    // websocat as a server, echoing (`websocat --text ws-l:127.0.0.1:PORT mirror:`), and a client of
+    // std's talking to it: texts, a fragmented one, a ping, and a close.
+    #test
+    fn talks_to_websocat_as_a_server { mut t: Test, mut net: Net, mut threads: Threads, mut proc: Proc, mut random: Random } -> ! {
+        let args = test::args{ &t }
+        if args.len == 0 {
+            test::skip{ &t, why = "no websocat: give its path, ctxc test ctxlang/std/tests websocat -- PATH" }
+            return
+        }
+        let port = try find_port{ &net }
+        let mut listen: [64]u8
+        let n = write_listen{ into = listen[..], port }
+        let mut child = try proc::spawn{ &proc, argv = [args[0], "--text", listen[..n], "mirror:"], options = proc::Options{ .. } }
+        defer {
+            _ = proc::kill{ &proc, child } iferr {}
+            _ = proc::wait{ &proc, &child } iferr { 0 }
+        }
+        // websocat listens a moment after it starts: connect until it does.
+        let address = net::Address{ ip = net::from_literal{ "127.0.0.1:0" }.ip, port }
+        let mut tcp = net::Socket{ id = 0 }
+        let mut tries: u32 = 0
+        while true {
+            let attempt = net::connect{ &net, address }
+            if attempt is ok{ value } {
+                tcp = value
+                break
+            }
+            tries = tries + 1
+            if tries > 100 { return wrong_reply }
+            thread::sleep{ &threads, nanoseconds = 100000000 }
+        }
+        defer net::close{ &net, socket = tcp }
+        let mut buffer: [4096]u8
+        let mut socket = try websocket::connect{ &net, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
+        defer websocket::free{ &socket }
+        let mut into: [65536]u8
+        try websocket::send_text{ &net, &socket, text = utf8::from_literal{ "hello websocat" } }
+        let first = try websocket::receive{ &net, &socket, into = into[..] }
+        @expect(&t, first is text{ text } and text.bytes == "hello websocat")
+        try websocket::send_fragment{ &net, &socket, kind = websocket::Kind::text, bytes = "in ", last = false }
+        try websocket::send_ping{ &net, &socket, bytes = "ping" }
+        try websocket::send_fragment{ &net, &socket, kind = websocket::Kind::text, bytes = "pieces", last = true }
+        let second = try websocket::receive{ &net, &socket, into = into[..] }
+        @expect(&t, second is text{ text } and text.bytes == "in pieces")
+        let mut long: [20000]u8
+        for &c at i in long { c = 'a' + @trunc(u8, i % 26) }
+        try websocket::send_text{ &net, &socket, text = try utf8::from{ bytes = long[..] } }
+        let third = try websocket::receive{ &net, &socket, into = into[..] }
+        @expect(&t, third is text{ text } and text.bytes == long[..])
+        try websocket::close{ &net, &socket, code = 1000, reason = utf8::from_literal{ "bye" } }
+        let last = try websocket::receive{ &net, &socket, into = into[..] }
+        // websocat answers with the code, or with a Close without one.
+        @expect(&t, last is close{ code } and (code == 1000 or code == 1005))
+    }
+
+    // "ws://127.0.0.1:PORT/" into `into`: how many bytes.
+    fn write_url { into: []mut u8, port: u16 } -> usize {
+        let mut k = put{ into, at = 0, s = "ws://127.0.0.1:" }
+        k = put_port{ into, at = k, port }
+        return put{ into, at = k, s = "/" }
+    }
+
+    // "ws-l:127.0.0.1:PORT" into `into`: how many bytes.
+    fn write_listen { into: []mut u8, port: u16 } -> usize {
+        let k = put{ into, at = 0, s = "ws-l:127.0.0.1:" }
+        return put_port{ into, at = k, port }
+    }
+
+    // `port` in decimal into into[at..]: where it ends.
+    fn put_port { into: []mut u8, at: usize, port: u16 } -> usize {
+        let mut digits: [5]u8
+        let mut k: usize = 5
+        let mut x = port
+        while true {
+            k = k - 1
+            digits[k] = '0' + @trunc(u8, x % 10)
+            x = x / 10
+            if x == 0 { break }
+        }
+        return put{ into, at, s = digits[k..] }
+    }
+}

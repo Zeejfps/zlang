@@ -9,7 +9,7 @@ fn main { mut net: Net } {
     _ = http::send_response{ &net, &conn, status = 200, headers = [], body = http::Body::none, close = false }
 }
 
-//# panic: std/http.ctx:653:33: panic: http::send_response: the request has its response already
+//# panic: std/http.ctx:656:33: panic: http::send_response: the request has its response already
 //# path:
-//|   at std::http::send_response (std/http.ctx:653:33)
+//|   at std::http::send_response (std/http.ctx:656:33)
 //|   at main (respond_twice.ctx:9:28)

@@ -7,7 +7,7 @@ fn main {} {
     _ = http::open{ stream = http::Stream::plain{ socket = net::Socket{ id = 0 } }, buffer = buf[..0] }
 }
 
-//# panic: std/http.ctx:475:34: panic: http::open: the buffer is empty
+//# panic: std/http.ctx:477:34: panic: http::open: the buffer is empty
 //# path:
-//|   at std::http::open (std/http.ctx:475:34)
+//|   at std::http::open (std/http.ctx:477:34)
 //|   at main (open_empty.ctx:7:19)

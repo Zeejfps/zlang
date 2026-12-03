@@ -1,0 +1,15 @@
+// take_over panics for a request that wasn't answered 101 Switching Protocols: the connection
+// still carries HTTP, which a handler can't take over.
+
+use std::{Net, http, net}
+
+fn main { mut net: Net } {
+    let mut buf: [64]u8
+    let mut conn = http::open{ stream = http::Stream::plain{ socket = net::Socket{ id = 0 } }, buffer = buf[..] }
+    _ = http::take_over{ &conn }
+}
+
+//# panic: std/http.ctx:820:36: panic: http::take_over: the request wasn't answered 101 Switching Protocols
+//# path:
+//|   at std::http::take_over (std/http.ctx:820:36)
+//|   at main (take_over_without_101.ctx:9:24)

@@ -1875,6 +1875,31 @@ namespace std {
             return (ticks - UNIX_EPOCH_FILETIME) * 100
         }
 
+        // ---- for std's random: bcrypt's generator. A program reaches bcrypt only through
+        // extern fns that take Random, so one that doesn't read it doesn't link it.
+
+        // What std's Random holds on Windows: nothing.
+        #c_link{ lib = "bcrypt" }
+        capability Random
+
+        // NTSTATUS BCryptGenRandom(BCRYPT_ALG_HANDLE, PUCHAR, ULONG, ULONG): 0 on success.
+        extern fn BCryptGenRandom { mut random: Random, algorithm: ?*u8, buffer: *mut u8, size: u32, flags: u32 } -> i32
+
+        // The system's preferred generator, without an algorithm's handle.
+        const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 2
+
+        // Fills `into` from the system's generator, in pieces a ULONG counts. It doesn't fail on
+        // any Windows since Vista with valid arguments: if it does, the program stops.
+        fn random_fill { mut random: Random, into: []mut u8 } {
+            let mut i: usize = 0
+            while i < into.len {
+                let n = @min(into.len - i, 1 << 30)
+                let status = BCryptGenRandom{ &random, algorithm = null, buffer = into[i..].ptr, size = @as(u32, n), flags = BCRYPT_USE_SYSTEM_PREFERRED_RNG }
+                if status != 0 { @panic("random::fill: the system's random source failed") }
+                i = i + n
+            }
+        }
+
         // ---- threads (std/task.ctx, std/thread.ctx): kernel32's
 
         // Permission to start threads, which std's Threads includes.

@@ -8,7 +8,7 @@ fn main { mut net: Net } {
     _ = http::send_response{ &net, &conn, status = 204, headers = [], body = http::Body::bytes{ bytes = "x" }, close = false }
 }
 
-//# panic: std/http.ctx:655:50: panic: http::send_response: a 1xx, 204 or 304 response has no body
+//# panic: std/http.ctx:658:50: panic: http::send_response: a 1xx, 204 or 304 response has no body
 //# path:
-//|   at std::http::send_response (std/http.ctx:655:50)
+//|   at std::http::send_response (std/http.ctx:658:50)
 //|   at main (bodiless.ctx:8:28)

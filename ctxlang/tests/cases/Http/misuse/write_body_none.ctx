@@ -10,7 +10,7 @@ fn main { mut net: Net } {
     _ = http::write_body{ &net, &conn, bytes = "more" }
 }
 
-//# panic: std/http.ctx:553:27: panic: http::write_body: no body is being written: send it with Body::length or Body::chunked
+//# panic: std/http.ctx:555:27: panic: http::write_body: no body is being written: send it with Body::length or Body::chunked
 //# path:
-//|   at std::http::write_body (std/http.ctx:553:27)
+//|   at std::http::write_body (std/http.ctx:555:27)
 //|   at main (write_body_none.ctx:10:25)

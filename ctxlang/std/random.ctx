@@ -1,0 +1,132 @@
+// std: random. Bytes no one can predict: the operating system's random source, and a generator
+// seeded from it for many small draws.
+//
+//   fn main { mut io: Io, mut random: Random } {
+//       let mut token: [32]u8
+//       random::fill{ &random, into = token[..] }               // from the system, each time
+//
+//       let mut generator = random::seed{ &random }            // 32 bytes from the system
+//       let mut key: [4]u8
+//       random::generate{ &generator, into = key[..] }         // then from the generator alone
+//   }
+//
+// `fill` asks the system each time: BCryptGenRandom with the system's preferred generator on
+// Windows, getentropy on Linux and macOS, at most 256 bytes a call. Both are the system's
+// cryptographic generator, which doesn't fail (getentropy waits, early in boot, until the
+// system has gathered entropy): a failure panics, since a program has nothing better to do
+// than stop when it can't have unpredictable bytes (Go's crypto/rand does the same).
+//
+// A Generator is ChaCha20's keystream (RFC 8439) under a key `seed` takes from the system,
+// with the block counter as its position: as unpredictable as the key, for draws too many or too
+// small to ask the system for each, as WebSocket's masking keys are. It is one task's at a time,
+// as any value is, and isn't for keys that must stay secret after the program's memory is read.
+//
+// Reading the system's source takes a Random, which starts no thread. The interpreter has none:
+// `fill` and `seed` stop the run, as not supported by interp, since a run there is the same each
+// time. A Generator's own draws are pure, and run there.
+
+namespace std {
+    // Permission to read the system's random source. It includes what its platform's layer
+    // needs, os::Random (std/os).
+    capability Random { ..os::Random }
+
+    namespace random {
+        // Fills `into` with bytes from the system's random source.
+        fn fill { mut random: Random, into: []mut u8 } {
+            os::random_fill{ &random, into }
+        }
+
+        // ChaCha20's keystream, as a source of bytes: made by `seed`.
+        struct Generator {
+            key: [8]u32,
+            counter: u64,               // the next block's number
+            block: [64]u8,              // the block being given out
+            used: usize,                // block[..used] has been given; 64 before the first
+        }
+
+        // A generator under a key from the system's random source.
+        fn seed { mut random: Random } -> Generator {
+            let mut bytes: [32]u8
+            fill{ &random, into = bytes[..] }
+            return seed_from{ bytes }
+        }
+
+        // A generator under the key `bytes`, little-endian words as RFC 8439 reads a key. The
+        // same key gives the same bytes: for tests, and for a key the program has from elsewhere.
+        fn seed_from { bytes: [32]u8 } -> Generator {
+            let mut key: [8]u32
+            for k in 0..8 { key[k] = read_word{ bytes = bytes[..], at = 4 * k } }
+            let mut block: [64]u8
+            return Generator{ key, counter = 0, block, used = 64 }
+        }
+
+        // Fills `into` with the generator's next bytes.
+        fn generate { mut generator: Generator, into: []mut u8 } {
+            let mut i: usize = 0
+            while i < into.len {
+                if generator.used == 64 {
+                    // The counter's low word is the block counter, its high word the nonce's first
+                    // (RFC 8439 §2.3, with a 64-bit counter as ChaCha's first form had it).
+                    generator.block = compute_block{ key = generator.key, counter = @trunc(u32, generator.counter),
+                                                     nonce = [@trunc(u32, generator.counter >> 32), 0, 0] }
+                    generator.counter = generator.counter + 1
+                    generator.used = 0
+                }
+                let take = @min(64 - generator.used, into.len - i)
+                slice::copy(u8){ dst = into[i..i + take], src = generator.block[generator.used..generator.used + take] }
+                generator.used = generator.used + take
+                i = i + take
+            }
+        }
+
+        // ChaCha20's block function (RFC 8439 §2.3): the 64 bytes of keystream for `key`,
+        // `counter` and `nonce`.
+        fn compute_block { key: [8]u32, counter: u32, nonce: [3]u32 } -> [64]u8 {
+            let mut s: [16]u32 = [0x61707865, 0x3320646E, 0x79622D32, 0x6B206574,
+                                  key[0], key[1], key[2], key[3], key[4], key[5], key[6], key[7],
+                                  counter, nonce[0], nonce[1], nonce[2]]
+            let initial = s
+            for _ in 0..10 {
+                mix{ &s, a = 0, b = 4, c = 8, d = 12 }
+                mix{ &s, a = 1, b = 5, c = 9, d = 13 }
+                mix{ &s, a = 2, b = 6, c = 10, d = 14 }
+                mix{ &s, a = 3, b = 7, c = 11, d = 15 }
+                mix{ &s, a = 0, b = 5, c = 10, d = 15 }
+                mix{ &s, a = 1, b = 6, c = 11, d = 12 }
+                mix{ &s, a = 2, b = 7, c = 8, d = 13 }
+                mix{ &s, a = 3, b = 4, c = 9, d = 14 }
+            }
+            let mut out: [64]u8
+            for k in 0..16 {
+                let w = s[k] +% initial[k]
+                out[4 * k] = @trunc(u8, w)
+                out[4 * k + 1] = @trunc(u8, w >> 8)
+                out[4 * k + 2] = @trunc(u8, w >> 16)
+                out[4 * k + 3] = @trunc(u8, w >> 24)
+            }
+            return out
+        }
+
+        // ChaCha's quarter round on four of the state's words (RFC 8439 §2.1).
+        fn mix { mut s: [16]u32, a: usize, b: usize, c: usize, d: usize } {
+            s[a] = s[a] +% s[b]
+            s[d] = rotate{ x = s[d] ^ s[a], n = 16 }
+            s[c] = s[c] +% s[d]
+            s[b] = rotate{ x = s[b] ^ s[c], n = 12 }
+            s[a] = s[a] +% s[b]
+            s[d] = rotate{ x = s[d] ^ s[a], n = 8 }
+            s[c] = s[c] +% s[d]
+            s[b] = rotate{ x = s[b] ^ s[c], n = 7 }
+        }
+
+        // `x` rotated left by `n` bits, 0 < n < 32.
+        fn rotate { x: u32, n: u32 } -> u32 {
+            return (x <<% n) | (x >> (32 - n))
+        }
+
+        // The little-endian word at bytes[at..at + 4].
+        fn read_word { bytes: []u8, at: usize } -> u32 {
+            return @as(u32, bytes[at]) | (@as(u32, bytes[at + 1]) << 8) | (@as(u32, bytes[at + 2]) << 16) | (@as(u32, bytes[at + 3]) << 24)
+        }
+    }
+}

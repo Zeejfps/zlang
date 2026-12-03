@@ -1,0 +1,99 @@
+// Tests of std's base64 (spec §17) against RFC 4648 §10's vectors, and what decode refuses.
+
+use std::{Test, base64, slice}
+
+namespace base64_tests {
+    // The RFC's vectors: each prefix of "foobar".
+    const PLAIN: [7][]u8 = ["", "f", "fo", "foo", "foob", "fooba", "foobar"]
+    const PADDED: [7][]u8 = ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy"]
+    const UNPADDED: [7][]u8 = ["", "Zg", "Zm8", "Zm9v", "Zm9vYg", "Zm9vYmE", "Zm9vYmFy"]
+
+    // Whether `text` encodes as `expected`, and decodes back.
+    fn round_trips { mut t: Test, bytes: []u8, expected: []u8, alphabet: base64::Alphabet, pad: bool } {
+        let mut text: [64]u8
+        let n = base64::encode{ bytes, into = text[..], alphabet, pad }
+        @expect(&t, n == base64::count_encoded{ count = bytes.len, pad })
+        let got: []u8 = text[..n]
+        @expect(&t, got == expected)
+        let mut back: [64]u8
+        @require(&t, base64::decode{ text = got, into = back[..], alphabet } is ok)
+        let m = base64::decode{ text = got, into = back[..], alphabet } iferr { 0 }
+        @expect(&t, m <= base64::count_decoded{ count = got.len })
+        let same: []u8 = back[..m]
+        @expect(&t, same == bytes)
+    }
+
+    // Where decode refuses `text`, or null if it doesn't.
+    fn find_refusal { text: []u8, alphabet: base64::Alphabet } -> ?usize {
+        let mut back: [64]u8
+        _ = base64::decode{ text, into = back[..], alphabet } iferr err{ error } {
+            if error is base64::malformed{ at } { return at }
+            return null
+        }
+        return null
+    }
+
+    #test
+    fn encodes_the_rfc_vectors { mut t: Test } {
+        for plain at i in PLAIN {
+            round_trips{ &t, bytes = plain, expected = PADDED[i], alphabet = base64::Alphabet::standard, pad = true }
+            round_trips{ &t, bytes = plain, expected = UNPADDED[i], alphabet = base64::Alphabet::standard, pad = false }
+        }
+    }
+
+    #test
+    fn uses_the_url_alphabet { mut t: Test } {
+        let bytes: []u8 = "\xfb\xff\xbf"
+        round_trips{ &t, bytes, expected = "+/+/", alphabet = base64::Alphabet::standard, pad = true }
+        round_trips{ &t, bytes, expected = "-_-_", alphabet = base64::Alphabet::url, pad = true }
+        // Each alphabet refuses the other's two.
+        @expect(&t, find_refusal{ text = "-_-_", alphabet = base64::Alphabet::standard } == 0)
+        @expect(&t, find_refusal{ text = "+/+/", alphabet = base64::Alphabet::url } == 0)
+    }
+
+    #test
+    fn decodes_websockets_key { mut t: Test } {
+        // RFC 6455 §1.3's key: 16 bytes.
+        let mut back: [18]u8
+        let n = base64::decode{ text = "dGhlIHNhbXBsZSBub25jZQ==", into = back[..], alphabet = base64::Alphabet::standard } iferr { 0 }
+        let got: []u8 = back[..n]
+        @expect(&t, got == "the sample nonce")
+    }
+
+    #test
+    fn refuses_what_isnt_base64 { mut t: Test } {
+        let standard = base64::Alphabet::standard
+        @expect(&t, find_refusal{ text = "Zm9v YmFy", alphabet = standard } == 4)
+        @expect(&t, find_refusal{ text = "Zm9v\nYmFy", alphabet = standard } == 4)
+        @expect(&t, find_refusal{ text = "Zg=a", alphabet = standard } == 2)
+        @expect(&t, find_refusal{ text = "Zg=", alphabet = standard } == 2)
+        @expect(&t, find_refusal{ text = "Zg===", alphabet = standard } == 2)
+        @expect(&t, find_refusal{ text = "Zm8==", alphabet = standard } == 3)
+        @expect(&t, find_refusal{ text = "Zm9v=", alphabet = standard } == 4)
+        @expect(&t, find_refusal{ text = "Zm9vY", alphabet = standard } == 4)
+        @expect(&t, find_refusal{ text = "=", alphabet = standard } == 0)
+        // Unused bits that aren't 0: "Zh" would be "f" too.
+        @expect(&t, find_refusal{ text = "Zh==", alphabet = standard } == 1)
+        @expect(&t, find_refusal{ text = "Zm9=", alphabet = standard } == 2)
+        @expect(&t, find_refusal{ text = "Zm8=", alphabet = standard } == null)
+    }
+
+    #test{ panics = "base64::encode: into is too small" }
+    fn panics_on_a_short_buffer { mut t: Test } {
+        let mut text: [3]u8
+        _ = base64::encode{ bytes = "f", into = text[..], alphabet = base64::Alphabet::standard, pad = true }
+    }
+
+    #test
+    fn runs_while_compiling { mut t: Test } {
+        @expect(&t, slice::eq_bytes{ a = FOOBAR[..6], b = "foobar" })
+    }
+
+    const FOOBAR: [6]u8 = decode_foobar{}
+
+    fn decode_foobar {} -> [6]u8 {
+        let mut out: [6]u8
+        _ = base64::decode{ text = "Zm9vYmFy", into = out[..], alphabet = base64::Alphabet::standard } iferr { 0 }
+        return out
+    }
+}

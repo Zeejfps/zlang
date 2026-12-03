@@ -1,0 +1,9 @@
+// The system's random source, read, so that each layer's is checked and lowered.
+
+use std::{Io, Random, io, random}
+
+fn main { mut io: Io, mut random: Random } {
+    let mut bytes: [8]u8
+    random::fill{ &random, into = bytes[..] }
+    io::print_fmt{ &io, text = @fmt("{}\n", bytes[0]) }
+}

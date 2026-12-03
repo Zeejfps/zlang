@@ -463,6 +463,8 @@ namespace std {
             version: u8,                    // the peer's last message's HTTP version, 10 or 11
             responded: bool,                // a server's: the last request's response has begun
             continue_due: bool,             // a server's: the last request expects 100 Continue, not yet sent
+            switched: bool,                 // a server's: the last request was answered 101 Switching Protocols
+            taken: bool,                    // a server's: its handler took the connection over after the 101 (take_over)
         }
 
         error ended_early                   // the connection ended inside a message, or a `length` body wasn't all written
@@ -475,7 +477,7 @@ namespace std {
             if buffer.len == 0 { @panic("http::open: the buffer is empty") }
             return Connection{ stream, buffer, start = 0, end = 0, kept = 0, reading = Framing::none, chunked = Chunked{ .. },
                                writing = Framing::none, method_head = false, keep = true, version = 11,
-                               responded = false, continue_due = false }
+                               responded = false, continue_due = false, switched = false, taken = false }
         }
 
         // Reads at most into.len bytes of the body being read: how many, 0 at its end (and for an
@@ -646,8 +648,9 @@ namespace std {
         // A 1xx status other than 101 is informational: it is written with no body, it isn't the
         // response, and an HTTP/1.0 client, which can't read one, isn't sent it (RFC 9110 §15.2).
         // 101 switches the connection to another protocol (an Upgrade), so it carries no more
-        // HTTP. 204, 304 and 1xx have no body: another `body` than none panics, as a second
-        // response to one request does.
+        // HTTP: the handler may then take it over (take_over) and speak that protocol. 204, 304
+        // and 1xx have no body: another `body` than none panics, as a second response to one
+        // request does.
         fn send_response { mut net: Net, mut conn: Connection, status: u16, headers: []Header, body: Body, close: bool } -> ! {
             if status < 100 or status > 599 { @panic("http::send_response: a status is 100 to 599") }
             if conn.responded { @panic("http::send_response: the request has its response already") }
@@ -674,6 +677,7 @@ namespace std {
             let said_close = is_closing{ headers }
             conn.keep = conn.keep and not close and not said_close and not (framing is until_close) and status != 101
             conn.responded = true
+            conn.switched = status == 101
             move_to_front{ &conn }
             let free = conn.buffer[conn.end..]
             // write_response_head writes Connection: close for until_close itself.
@@ -719,13 +723,16 @@ namespace std {
             idle,                                   // no byte of a next request arrived within Limits.head_ns
             closed,                                 // a response ended it: Connection: close from either end, an until_close body, 101, Limits.requests' last
             refused{ status: u16, why: error },     // a request it couldn't read, answered with `status`; `why` is what was wrong with it
+            upgraded,                               // a handler answered 101, took the connection over (take_over) and returned
         }
 
         // Answers one connection's requests, each with `handle`, until the connection ends, and
         // says how it ended: the peer finished sending between requests (peer_finished), no byte
         // of a next request arrived within `limits.head_ns` (idle: how a browser's kept-alive
         // connection ends), a response ended it (closed: `close`, the request's, an until_close
-        // body, 101, `Limits.requests`), or a request was refused (refused). The program closes the
+        // body, 101, `Limits.requests`), a request was refused (refused), or a handler that
+        // answered 101 took the connection over and has returned (upgraded: the stream was its
+        // own, and nothing more is done with it here, no linger). The program closes the
         // connection's stream then.
         //
         // A request it can't read is answered, which ends the connection, refused{ status, why }
@@ -738,7 +745,8 @@ namespace std {
         // head that stalled (timed_out: some of it arrived, but not all within `limits.head_ns`), a
         // peer that finished sending inside a head (ended_early), a handler's, a response's body
         // cut short, a deadline the caller put around it (task::deadline_passed) and a cancel
-        // (task::cancelled). A handler that fails is answered 500 if it sent nothing, and its error
+        // (task::cancelled). A handler that fails is answered 500 if it sent nothing, the
+        // connection ends (lingering, below, unless the handler took it over), and its error is
         // returned. One that returns having sent nothing is answered 500, and the connection goes
         // on; one that left its response's body unfinished ends it, ended_early. A request's body
         // the handler didn't read is discarded, up to DISCARD_MOST bytes, before the next request;
@@ -766,13 +774,15 @@ namespace std {
                 served = served + 1
                 if limits.requests != 0 and served >= limits.requests { conn.keep = false }
                 handle{ &net, exchange = Exchange{ conn = &conn, request } } iferr err{ error } {
+                    if conn.taken { return error }
+                    conn.keep = false
                     if not conn.responded {
-                        conn.keep = false
                         send_response{ &net, &conn, status = 500, headers = [], body = Body::none, close = true } iferr { return error }
-                        linger{ &net, &conn }
                     }
+                    linger{ &net, &conn }
                     return error
                 }
+                if conn.taken { return Ending::upgraded }
                 if not conn.responded { try send_response{ &net, &conn, status = 500, headers = [], body = Body::none, close = false } }
                 // A response to HEAD has no body to finish, whatever its head said.
                 if not conn.method_head and not (conn.writing is none or conn.writing == Framing::length{ n = 0 }) {
@@ -790,6 +800,29 @@ namespace std {
                 }
             }
             return Ending::closed
+        }
+
+        // What a handler that answered 101 gets from take_over: the connection's stream, and the
+        // part of the connection's buffer that the request's head doesn't hold, whose first
+        // `received` bytes arrived past the head. Those are the new protocol's first bytes, which a
+        // client may send right behind its request, as a WebSocket client may send its first
+        // frame. Both are the handler's until it returns, the buffer to receive into as it likes.
+        struct Upgrade { stream: Stream, buffer: []mut u8, received: usize }
+
+        // Hands the connection to a handler that answered 101 Switching Protocols, for the
+        // protocol its response switched to: HTTP is over on it. serve_connection returns
+        // Ending::upgraded once the handler returns, and does nothing more with the stream (no
+        // linger: how the protocol ends is the handler's). The request's head stays where it is,
+        // so the Incoming's slices still read it. It panics without a 101 sent, when called a
+        // second time, and with the request's body unread, which is HTTP's and not the new
+        // protocol's: read or discard it first.
+        fn take_over { mut conn: Connection } -> Upgrade {
+            if not conn.switched { @panic("http::take_over: the request wasn't answered 101 Switching Protocols") }
+            if conn.taken { @panic("http::take_over: the connection was taken over already") }
+            if not (conn.reading is none) { @panic("http::take_over: the request's body is unread: read or discard it first") }
+            conn.taken = true
+            move_to_front{ &conn }
+            return Upgrade{ stream = conn.stream, buffer = conn.buffer[conn.kept..], received = conn.end - conn.kept }
         }
 
         // A whole response, for a handler: `status`, `headers`, and `body`, with its Content-Length.
@@ -933,6 +966,7 @@ namespace std {
             conn.version = head.version
             conn.keep = is_kept_alive{ version = head.version, headers = head.headers }
             conn.responded = false
+            conn.switched = false
             // An HTTP/1.0 client can't read a 1xx response (RFC 9110 §10.1.1).
             let expects = head.version == 11 and has_token{ value = find_header{ headers = head.headers, name = "expect" } ifnull { "" }, token = "100-continue" }
             conn.continue_due = expects and not empty

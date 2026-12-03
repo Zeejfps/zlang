@@ -1349,6 +1349,26 @@ namespace std {
             return t.sec * 1000000000 + t.nsec
         }
 
+        // ---- for std's random: getentropy, in glibc since 2.25 and macOS since 10.12
+
+        // What std's Random holds on Linux and macOS: nothing.
+        capability Random
+
+        // int getentropy(void *, size_t): at most 256 bytes a call; 0 on success.
+        extern fn getentropy { mut random: Random, buffer: *mut u8, size: usize } -> i32
+
+        // Fills `into` from the system's generator, 256 bytes at a time. getentropy waits until
+        // the system has gathered entropy at boot, and fails only for arguments these never are,
+        // or a kernel without getrandom (Linux before 3.17): then the program stops.
+        fn random_fill { mut random: Random, into: []mut u8 } {
+            let mut i: usize = 0
+            while i < into.len {
+                let n = @min(into.len - i, 256)
+                if getentropy{ &random, buffer = into[i..].ptr, size = n } != 0 { @panic("random::fill: the system's random source failed") }
+                i = i + n
+            }
+        }
+
         // ---- threads (std/task.ctx, std/thread.ctx): pthreads
 
         // Permission to start threads, which std's Threads includes.

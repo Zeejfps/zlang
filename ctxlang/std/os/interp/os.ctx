@@ -261,6 +261,14 @@ namespace std {
         fn clock_monotonic { mut clock: Clock } -> u64 { return @as(u64, unsupported{ what = "the clock" }) }
         fn clock_wall { mut clock: Clock } -> i64 { return @as(i64, unsupported{ what = "the clock" }) }
 
+        // ---- for std's random: not supported by interp, for the clock's reason: a run here is
+        // the same each time. A Generator's draws are pure, and run here.
+
+        // What std's Random holds here: nothing.
+        capability Random
+
+        fn random_fill { mut random: Random, into: []mut u8 } { _ = unsupported{ what = "the system's random source" } }
+
         // ---- threads (std/thread.ctx): one at a time
         //
         // A thread runs to its end inside os::thread_create, before its starter goes on, with its own

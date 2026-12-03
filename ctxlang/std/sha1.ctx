@@ -1,0 +1,134 @@
+// std: sha1. SHA-1 as FIPS 180-4 defines it: a 20-byte digest of any bytes. Pure, with no
+// capability, so it runs in the interpreter and while compiling.
+//
+//   let digest = sha1::hash{ bytes }                           // [20]u8
+//
+//   let mut sha = sha1::new{}                                  // the same, in pieces
+//   sha1::update{ &sha, bytes = first }
+//   sha1::update{ &sha, bytes = second }
+//   let digest = sha1::finish{ sha }
+//
+// SHA-1 is broken for signatures and certificates: two inputs with the same digest can be made.
+// It is here for what a protocol fixes it for, as WebSocket's handshake does (RFC 6455 §4.2.2),
+// and must not be used where an attacker choosing the input matters. "abc" gives
+// a9993e364706816aba3e25717850c26c9cd0d89d.
+
+namespace std {
+    namespace sha1 {
+        // A digest's size in bytes, and a block's: what the hash works on at a time.
+        const SIZE: usize = 20
+        const BLOCK: usize = 64
+
+        // A hash in progress, made by `new`: the state after the whole blocks so far, the bytes
+        // of the block not yet whole, and how many bytes were given in all.
+        struct Sha1 {
+            state: [5]u32,
+            block: [64]u8,
+            filled: usize,              // block[..filled] waits for the rest of its block
+            length: u64,                // bytes given so far
+        }
+
+        // A hash of nothing yet.
+        fn new {} -> Sha1 {
+            let mut block: [64]u8
+            return Sha1{ state = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0], block, filled = 0, length = 0 }
+        }
+
+        // Adds `bytes` to what the hash has been given.
+        fn update { mut sha: Sha1, bytes: []u8 } {
+            sha.length = sha.length +% bytes.len
+            let mut i: usize = 0
+            if sha.filled > 0 {
+                let take = @min(BLOCK - sha.filled, bytes.len)
+                slice::copy(u8){ dst = sha.block[sha.filled..sha.filled + take], src = bytes[..take] }
+                sha.filled = sha.filled + take
+                i = take
+                if sha.filled < BLOCK { return }
+                compress{ state = &sha.state, block = sha.block[..] }
+                sha.filled = 0
+            }
+            while bytes.len - i >= BLOCK {
+                compress{ state = &sha.state, block = bytes[i..i + BLOCK] }
+                i = i + BLOCK
+            }
+            let rest = bytes.len - i
+            slice::copy(u8){ dst = sha.block[..rest], src = bytes[i..] }
+            sha.filled = rest
+        }
+
+        // The digest of everything the hash was given: the padding (a 1 bit, zeros, and the length
+        // in bits as a big-endian u64) and the state's words, big-endian.
+        fn finish { sha: Sha1 } -> [20]u8 {
+            let mut s = sha
+            let bits = s.length *% 8
+            let mut pad: [72]u8
+            pad[0] = 0x80
+            // Zeros up to 56 bytes into a block, then the length.
+            let zeros = if s.filled < 56 { 56 - s.filled } else { 120 - s.filled }
+            for k in 0..8 { pad[zeros + k] = @trunc(u8, bits >> (56 - 8 * k)) }
+            update{ sha = &s, bytes = pad[..zeros + 8] }
+            let mut digest: [20]u8
+            for w at k in s.state {
+                digest[4 * k] = @trunc(u8, w >> 24)
+                digest[4 * k + 1] = @trunc(u8, w >> 16)
+                digest[4 * k + 2] = @trunc(u8, w >> 8)
+                digest[4 * k + 3] = @trunc(u8, w)
+            }
+            return digest
+        }
+
+        // The digest of `bytes`.
+        fn hash { bytes: []u8 } -> [20]u8 {
+            let mut sha = new{}
+            update{ &sha, bytes }
+            return finish{ sha }
+        }
+
+        // `x` rotated left by `n` bits, 0 < n < 32.
+        fn rotate { x: u32, n: u32 } -> u32 {
+            return (x <<% n) | (x >> (32 - n))
+        }
+
+        // One 64-byte block into the state (FIPS 180-4 §6.1.2).
+        fn compress { mut state: [5]u32, block: []u8 } {
+            let mut w: [80]u32
+            for t in 0..16 {
+                w[t] = (@as(u32, block[4 * t]) << 24) | (@as(u32, block[4 * t + 1]) << 16) | (@as(u32, block[4 * t + 2]) << 8) | @as(u32, block[4 * t + 3])
+            }
+            for t in 16..80 { w[t] = rotate{ x = w[t - 3] ^ w[t - 8] ^ w[t - 14] ^ w[t - 16], n = 1 } }
+            let mut a = state[0]
+            let mut b = state[1]
+            let mut c = state[2]
+            let mut d = state[3]
+            let mut e = state[4]
+            for t in 0..80 {
+                let mut f: u32 = 0
+                let mut k: u32 = 0
+                if t < 20 {
+                    f = (b & c) | (~b & d)
+                    k = 0x5A827999
+                } else if t < 40 {
+                    f = b ^ c ^ d
+                    k = 0x6ED9EBA1
+                } else if t < 60 {
+                    f = (b & c) | (b & d) | (c & d)
+                    k = 0x8F1BBCDC
+                } else {
+                    f = b ^ c ^ d
+                    k = 0xCA62C1D6
+                }
+                let next = rotate{ x = a, n = 5 } +% f +% e +% k +% w[t]
+                e = d
+                d = c
+                c = rotate{ x = b, n = 30 }
+                b = a
+                a = next
+            }
+            state[0] = state[0] +% a
+            state[1] = state[1] +% b
+            state[2] = state[2] +% c
+            state[3] = state[3] +% d
+            state[4] = state[4] +% e
+        }
+    }
+}

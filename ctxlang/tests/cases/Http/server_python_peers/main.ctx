@@ -142,6 +142,7 @@ fn connection { mut net: Net, mut threads: Threads, socket: net::Socket, limits:
         idle => { _ = utf8::push_fmt{ &b, text = @fmt("idle") } }
         closed => { _ = utf8::push_fmt{ &b, text = @fmt("closed") } }
         refused{ status, why } => { _ = utf8::push_fmt{ &b, text = @fmt("refused {}: {}", status, why) } }
+        upgraded => { _ = utf8::push_fmt{ &b, text = @fmt("upgraded") } }
     }
     note_ending{ endings, port, text = utf8::view{ b }.bytes }
 }

@@ -1,8 +1,10 @@
 # HTTP: design
 
 Status: **design**, threads.md's item 1, after net.md. **Built: `url`** (Order of work, 1), as
-std/url.ctx, **the core** (2 and 3), and **the server** (6) with the part of the connections it
-needs, as std/http.ctx; the client (4 and 5) and WebSocket (7 and 8) aren't. HTTP/1.1, client and
+std/url.ctx, **the core** (2 and 3), **the server** (6) with the part of the connections it
+needs, as std/http.ctx, and **base64, sha1 and WebSocket** (7 and 8), as std/base64.ctx,
+std/sha1.ctx and std/websocket.ctx, with std/random.ctx for the client's keys; the client (4
+and 5) isn't. HTTP/1.1, client and
 server, written in ctxlang over `net` and `tls` (net.md), with URLs (`url`) and WebSocket
 (`websocket`) beside it.
 
@@ -890,6 +892,184 @@ The handshake's key is base64 of SHA-1, so this package adds `base64` (encode an
 URL alphabets, into caller buffers) and `sha1` (pure, for this and for nothing security-bearing; SHA-1
 is broken for signatures) to std.
 
+### Built
+
+Built (Order of work, 7 and 8) for zultree's M2 (zultree/PLAN.md), in std/sha1.ctx,
+std/base64.ctx, std/random.ctx and std/websocket.ctx, whose headers say them in full, with
+`take_over` in std/http.ctx:
+
+```text
+namespace http {
+    struct Upgrade { stream: Stream, buffer: []mut u8, received: usize }
+    fn take_over { mut conn: Connection } -> Upgrade
+    union Ending { peer_finished, idle, closed, refused{ status: u16, why: error }, upgraded }
+}
+
+namespace sha1 {
+    struct Sha1 { state: [5]u32, block: [64]u8, filled: usize, length: u64 }
+    fn new {} -> Sha1
+    fn update { mut sha: Sha1, bytes: []u8 }
+    fn finish { sha: Sha1 } -> [20]u8
+    fn hash { bytes: []u8 } -> [20]u8
+}
+
+namespace base64 {
+    enum Alphabet: u8 { standard, url }
+    error malformed{ at: usize }
+    fn count_encoded { count: usize, pad: bool } -> usize
+    fn count_decoded { count: usize } -> usize
+    fn encode { bytes: []u8, into: []mut u8, alphabet: Alphabet, pad: bool } -> usize
+    fn decode { text: []u8, into: []mut u8, alphabet: Alphabet } -> !usize
+}
+
+capability Random { ..os::Random }
+namespace random {
+    fn fill { mut random: Random, into: []mut u8 }
+    struct Generator { key: [8]u32, counter: u64, block: [64]u8, used: usize }
+    fn seed { mut random: Random } -> Generator
+    fn seed_from { bytes: [32]u8 } -> Generator
+    fn generate { mut generator: Generator, into: []mut u8 }
+    fn compute_block { key: [8]u32, counter: u32, nonce: [3]u32 } -> [64]u8
+}
+
+namespace websocket {
+    enum Opcode: u8 { continuation = 0, text = 1, binary = 2, close = 8, ping = 9, pong = 10 }
+    struct FrameHead { fin: bool, opcode: Opcode, mask: ?[4]u8, length: u64, size: usize }
+    struct Close { code: u16, reason: []u8 }
+    fn parse_frame_head { buffer: []u8, masked: bool } -> !?FrameHead
+    fn write_frame_head { into: []mut u8, fin: bool, opcode: Opcode, length: u64, mask: ?[4]u8 } -> usize
+    fn apply_mask { bytes: []mut u8, mask: [4]u8, offset: u64 }
+    fn compute_accept { key: []u8 } -> [28]u8
+    fn parse_close { payload: []u8 } -> !Close
+    fn write_close { into: []mut u8, code: u16, reason: []u8 } -> usize
+    fn is_valid_code { code: u16 } -> bool
+
+    enum Kind: u8 { text, binary }
+    union Message { text{ text: utf8::String }, binary{ bytes: []u8 }, close{ code: u16, reason: []u8 } }
+    struct Socket { stream: http::Stream, client: bool, protocol: ?usize, ... }
+    fn is_handshake { request: http::Incoming } -> bool
+    fn accept { mut net: Net, exchange: http::Exchange, protocol: []u8 } -> !Socket
+    fn connect { mut net: Net, mut random: Random, stream: http::Stream, buffer: []mut u8, host: []u8, target: []u8, protocols: [][]u8, headers: []http::Header } -> !Socket
+    fn receive { mut net: Net, mut socket: Socket, into: []mut u8 } -> !Message
+    fn send_text { mut net: Net, mut socket: Socket, text: utf8::String } -> !
+    fn send_binary { mut net: Net, mut socket: Socket, bytes: []u8 } -> !
+    fn send_fragment { mut net: Net, mut socket: Socket, kind: Kind, bytes: []u8, last: bool } -> !
+    fn send_ping { mut net: Net, mut socket: Socket, bytes: []u8 } -> !
+    fn close { mut net: Net, mut socket: Socket, code: u16, reason: utf8::String } -> !
+    fn free { mut socket: Socket }
+}
+```
+
+Against the design above:
+
+- **The server's half is a handler's, over `take_over`.** A handler answers 101 (`accept` does,
+  with the accept key) and calls `http::take_over{ conn = exchange.conn }`, which gives it the
+  connection's stream and the part of its buffer the request's head doesn't hold, whose first
+  `received` bytes arrived past the head: a client may send its first frame right behind its
+  request, in the same packet. The head stays where it is, so `exchange.request` still reads it.
+  The handler keeps the connection for as long as it runs, on the connection's thread or with
+  tasks it starts; `serve_connection` returns `Ending::upgraded` once it returns, and does nothing
+  more with the stream, no linger. Rejected: `serve_connection` returning the stream and the bytes
+  in its `Ending`, for the program's connection task to go on with. What the protocol needs from
+  the request (its target, the chosen subprotocol) is the handler's, which would have to pass it
+  out through a bind, and the program would hold a WebSocket's state in two places. And 101
+  without `take_over` still ends the connection as before (closed, with a linger).
+- **A handler that fails ends the connection with a linger** now, whether or not it responded:
+  `accept`'s refusal (400 or 426, `Connection: close`) is a response followed by the handler's
+  error, and closing at once could reset the connection before the client reads it.
+- **`accept` takes the exchange read-only**, as `respond` does, and the protocol the handler
+  chose, "" for none: the handler reads the offer from the request. `is_handshake` tells a
+  handler that serves pages too which requests ask for a WebSocket.
+- **`connect` takes a stream and a buffer, not a Connection**: http's client (Order of work, 4)
+  isn't built, and a WebSocket client needs only a request's head written (`write_request_head`
+  and `put_field`) and a response's parsed, which the core does; its buffer then holds the
+  received frames. It takes `Random`, for its key and to seed its masking keys' generator.
+- **`receive` gives a `Message`, a union**: `text{ text }` (a `utf8::String`, checked),
+  `binary{ bytes }`, slices of `into`, or `close{ code, reason }`, the peer's Close, rather than
+  null and a separate place for the code: after it the closing handshake is over. `into.len` is
+  the message's limit (`message_too_large`, closed with 1009). A text message is checked as
+  UTF-8 once its last fragment is in.
+- **`send_text`, `send_binary`, `send_fragment`, `send_ping`** in place of `send{ kind }` and
+  `ping`: text takes a `utf8::String`, so what it sends is text by its type; a fragment takes bytes
+  and `last`, since a character may be split between fragments.
+- **One task receives, any task sends**: a frame is written whole by one task at a time. A sender
+  waits on the socket's condition while another's frame is being written, claims the stream under
+  the mutex (drawing a client's masking key there too), writes without holding it, and gives it
+  back. A mutex held across the write would leave a sender that waits on it unable to be
+  cancelled, as `mutex::lock` can't be; with the condition, it waits only until the frame being
+  written is written or fails, and the task writing it can be cancelled. `receive` sends its
+  pongs and its answering Close the same way, so they never land inside another task's frame,
+  only between frames, which may be between a message's fragments (RFC 6455 §5.4). A message's
+  fragments are one task's: `send_text` while a fragmented message is open panics.
+- **Closing**: `close` only sends the Close; the peer's answer comes to `receive`, in whichever
+  task reads, as `Message::close`. A Close from the peer is answered with its code. After the
+  handshake a server's socket shuts its sending side, and a client's waits up to
+  `CLOSE_WAIT_NS`, 2 s, for the server to close the TCP connection, as RFC 6455 §7.1.1 asks.
+- **Masking keys come from a ChaCha20 generator** (std/random.ctx's `Generator`) that `connect`
+  seeds with 32 bytes from the system: unpredictable as RFC 6455 §10.3 asks, without a capability
+  in every send, which may be another task's. The key in the handshake is 16 bytes from the
+  system itself. Rejected: `Random` in every send (a server's would take it for nothing, and a
+  program's writer task would need it), and the system's source for each frame, which needs it too.
+- **`random` is new**: std had no source of unpredictable bytes. `Random` is a capability, as
+  `Clock` is, over BCryptGenRandom on Windows (linking bcrypt only into a program that reads it)
+  and getentropy on Linux and macOS; the interpreter stops the run, since a run there is the same
+  each time.
+
+Tested in std/tests (`ctxc test ctxlang/std/tests sha1`, `base64`, `random`, `websocket`):
+FIPS 180's examples ("", "abc", 448 and 896 bits, a million `a`s) and every split of one; RFC
+4648 §10's vectors both ways, padded and not, both alphabets, and what decode refuses; RFC
+8439's ChaCha20 block and keystream vectors; RFC 6455 §1.3's key and §5.7's frames, parsed,
+unmasked and written back, the lengths of 7, 16 and 64 bits, and each refusal. Over loopback:
+a server and a client of std's, each with a reader and a writer task, the server pushing 100
+events from a third task while it echoes, the client sending text, binary, a text in three
+fragments with a ping between them, 1 MiB in one frame, 300 KiB in fragments of 10 KiB and a
+text whose fragments split a character, then closing; and the same with the server closing
+first. Each against a peer written byte by byte in the test: the RFC's handshake with its
+masked "Hello" in the same packet, fragments with a ping between them (the pong comes back
+first), and an unmasked frame (1002); invalid UTF-8 in a message and in a Close's reason (1007),
+a message past the server's limit whole and in fragments (1009), a reserved bit, a stray
+continuation, a message inside a message, a Close of one byte and one with code 1005 (1002);
+refused handshakes (426 for version 8 with `Sec-WebSocket-Version: 13`, 400 for no key, a short
+key, no `Connection: Upgrade`, POST); a client reading the RFC's unmasked frames right behind the
+101, through a buffer smaller than they are, answering the ping with a masked pong, and failing
+a masked frame with a masked Close of 1002; a client refusing a 404, a wrong accept key and an
+extension it didn't offer. Against websocat when its path is given (`ctxc test
+ctxlang/std/tests websocat -- PATH`): websocat as a client of std's server, and as an echoing
+server (`mirror:`) for std's client. Not tested: TLS (`Stream` has no `secure` yet), and Python
+as a peer (Testing 4 planned one; the peer written in the test speaks the RFC's bytes instead).
+
+Left out, or done leniently, each on purpose:
+
+- **Extensions**, and so permessage-deflate: std has no deflate. No extension is ever offered or
+  agreed; a client refuses a 101 that names one, and a server serves a client that offers one
+  without it.
+- **TLS (`wss://`)**: `http::Stream` has no `secure` variant yet (net.md, steps 9 to 11; zultree's
+  M8).
+- **Pongs reach no one**: `receive` drops them, so a program can't time a ping or see that a peer
+  answered one. A program that needs it watches for any message instead.
+- **Lengths that aren't minimal are read**: RFC 6455 §5.2 says a sender uses the fewest bytes,
+  and `write_frame_head` does, but a 16- or 64-bit length that would fit fewer is accepted, not
+  refused.
+- **A text message is checked as UTF-8 once it is whole**, not fragment by fragment: a message
+  whose first fragment is already invalid is read to its end before it fails with 1007 (§8.1
+  allows either).
+- **Waits that can't be cancelled while they last**: a sender waiting for another task's frame
+  (until that frame is written or its write fails; cancelling the writing task ends it), and the
+  waits after a closing handshake or a failure, bounded by `CLOSE_WAIT_NS`. A peer that never
+  answers a Close is the caller's deadline (`task::run_within`). If a peer stops reading, the
+  sending task blocks in its write, and the reading task blocks behind it when it must send a
+  pong: the program cancels the sending task to free both.
+- **`accept`'s room to receive in is what the request's head leaves of the connection's buffer.**
+  A socket's buffer must hold a frame's head (14 bytes, or `open_socket` panics); writing the 101
+  needs about 130 bytes of the same space, so a head that leaves less fails `accept` with
+  head_too_large before `take_over`, and no client can make the server panic. A check of its own
+  in `accept` would say that rather than lean on the 101's size.
+- **websocket reaches http's helpers** (`put`, `put_field`, `is_tchar`, `send_to`,
+  `receive_from`, `drain`, `finish_sending`), since std has no module boundary (friction 55).
+- **Python as a peer** (Testing 4): the byte-by-byte peers in std/tests send the same RFC bytes.
+- **websocat**: its two tests skip until its path is given, and haven't run yet: websocat isn't
+  installed where this was built.
+
 ## Out of scope
 
 Each with its reason; none is "later":
@@ -1000,8 +1180,9 @@ After net.md's packages 1 to 8 (1, `task::wait_all_for`, for 6), and its 9 to 11
    plain, `Connection`, `open`, `read_body`, `write_body`, `finish_body`, `discard_body`; Connections,
    Built).
 7. **base64 and sha1.** std/base64.ctx, std/sha1.ctx. Verified: RFC 4648's and FIPS 180's test vectors,
-   interpreted and compiled.
-8. **WebSocket.** std/websocket.ctx. Verified: Testing 4.
+   interpreted and compiled. **Built** (WebSocket, Built).
+8. **WebSocket.** std/websocket.ctx. Verified: Testing 4. **Built** (WebSocket, Built), before the
+   client (4), whose handshake it writes with the core.
 
 Each package also updates spec §17's table for what it adds.
 

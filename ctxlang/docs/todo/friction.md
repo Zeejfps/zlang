@@ -232,8 +232,12 @@ as the write-ups gave them.
     `r is json::no_value{ at = 1 }` don't parse, so a reader of JSON keys binds first and
     compares after: `if token is key{ text } and text == "id"`, or
     `let name = if token is key{ text } { text } else { "" }`. A literal in a pattern's field,
-    matched by `==`, would say it in one step. *Hit by 1:* std's json (key dispatch, and its
-    tests' error checks).
+    matched by `==`, would say it in one step. Nor can an error's payload be compared where it is
+    tested: `base64::decode{ ... } == base64::malformed{ at = 4 }` is "cannot compare !usize with
+    std::base64::malformed", so tests write a helper per kind of error that returns its payload
+    as a number (`find_refusal`, `read_close_code`, `code_of`); `==` between a `!T` and an error
+    value would say that. *Hit by 2:* std's json (key dispatch, and its tests' error checks);
+    std's base64 and websocket tests (about 40 checks through 4 helpers).
 
 55. **std has no `api.ctx`, so a std namespace's internals are everyone's.** `json::Reader`'s
     working fields (`at`, `offset`, `depth`, `expect`, `objects`) can be set in a literal, and
@@ -242,7 +246,9 @@ as the write-ups gave them.
     reader's option is a field with a default in that same literal:
     `json::Reader{ input, depth_limit = 32, .. }`. A module boundary for std's namespaces
     (spec §10, Modules) would hide the working fields, and `seq_len` would become public on
-    purpose or stay utf8's. *Hit by 1:* std's json.
+    purpose or stay utf8's. websocket likewise writes its handshake with http's `put`, `put_field`
+    and `is_tchar` and moves bytes with `send_to`, `receive_from`, `drain` and `finish_sending`,
+    which are http's workings, not its api. *Hit by 2:* std's json, std's websocket.
 
 56. **No "undo on error".** A json write that could fail partway would have to restore the
     writer by hand so that a failed write leaves it unchanged (`let kept = writer.len`, then
@@ -343,3 +349,22 @@ as the write-ups gave them.
     json_gen's `next_item`, `read_null` and `read_type` copy the whole `Reader` to peek. A
     `json::peek_offset{ reader }` (or the offset on `peek_token`'s result) would say it.
     *Hit by 1:* json_gen.
+
+75. **A read-only array declared without a value isn't its zero.** `let zero: [32]u8`, then
+    `a != zero`, is "`zero` may be read before it is assigned", where `let mut zero: [32]u8`
+    zero-initialises (spec §11, Initialization): a value never written needs `mut` to be read.
+    Written `let mut zero` (or `[0; 32]`). The error naming either, or a read-only declaration
+    without a value being its zero as a `let mut`'s is, would say it. *Hit by 1:* std's random
+    and websocket tests (3 sites).
+
+77. **A value shared with a running task is reached through a pointer, and the error doesn't
+    say so.** After `task::start{ &threads, task = &t, run = bump{ shared = &shared, _ } }`,
+    `bump` taking `shared: *mut Shared`, the starter's own `mutex::lock{ mutex = &shared.lock }`
+    is "`shared` is read by what was lent into `t` at 14:16: it can't be written until `t` is
+    ended", though the mutex is what guards it. Places through a pointer aren't checked (spec
+    §15, Tasks, rule 9), so the way is `let s: *mut Shared = &shared` before the start and `s`
+    after it, in the task and the starter alike: a WebSocket's reader task, its writer and the
+    handler that started them all call `websocket::receive{ &net, socket = s, into }` through
+    one pointer. The error naming that way ("share it through a `*mut` local taken before the
+    start") would say it. *Hit by 1:* std's websocket tests (each test's socket, Seen and
+    Report).
