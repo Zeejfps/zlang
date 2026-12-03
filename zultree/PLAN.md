@@ -422,7 +422,10 @@ next one starts.
 
 Done 2026-12-01. What was found is in section 10; the recorded sessions are in `zultree/fixtures/`.
 
-### M1: JSON
+### M1: JSON (done)
+
+Done 2026-12-03. The messages are in `zultree/proto/proto.ctx`; `ctxc test zultree/proto` runs
+their tests.
 
 1. std's JSON reader and writer and the raw JSON type.
 2. `json_gen`.

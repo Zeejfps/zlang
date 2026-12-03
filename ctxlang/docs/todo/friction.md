@@ -343,3 +343,8 @@ as the write-ups gave them.
     json_gen's `next_item`, `read_null` and `read_type` copy the whole `Reader` to peek. A
     `json::peek_offset{ reader }` (or the offset on `peek_token`'s result) would say it.
     *Hit by 1:* json_gen.
+74. **A pattern names every field of its variant.** `let turn_ended{ end, .. } = event else
+    { ... }` is "expected a name, found '..'", so a test that checks one field of a variant
+    binds the others too, unused: `let turn_ended{ turn, end, usage } = event else { ... }`.
+    A literal leaves fields out with `..`; a pattern taking `..` for the fields it doesn't bind
+    would say it. *Hit by 1:* zultree's proto tests.

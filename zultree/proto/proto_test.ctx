@@ -1,0 +1,143 @@
+// proto's messages: each goes to JSON and back unchanged, unknown fields are skipped, unknown
+// variants read as `unknown`, and check_hello answers a first message of any version.
+
+use std::{Mem, Test, alloc, arena, json, mem}
+
+namespace proto_tests {
+    type Read(T) = fn{ mut reader: json::Reader, mut heap: arena::Arena, realloc: alloc::Fn(arena::Arena) } -> !T from heap and reader
+    type Write(T) = fn{ mut writer: json::Writer(arena::Arena), value: T } -> !
+
+    // text read as a T and written again is text.
+    fn check_same(T) { mut t: Test, mut heap: arena::Arena, text: []u8, read: Read(T), write: Write(T) } -> ! {
+        let value = try read_whole(T){ &heap, text, read }
+        let mut writer = json::new_writer{ realloc = arena::alloc, &heap }
+        try write{ &writer, value }
+        @expect(&t, json::view{ writer } == text)
+    }
+
+    // text, the whole of it, read as a T.
+    fn read_whole(T) { mut heap: arena::Arena, text: []u8, read: Read(T) } -> !T from heap and text {
+        let mut reader = json::Reader{ input = text, .. }
+        let value = try read{ &reader, &heap, realloc = arena::alloc }
+        _ = try json::read_token{ &reader }             // `end`, or malformed at what follows the value
+        return value
+    }
+
+    fn new_heap { mut mem: Mem } -> !arena::Arena {
+        let pages = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
+        return arena::new{ buf = pages }
+    }
+
+    #test
+    fn messages_go_to_json_and_back { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try new_heap{ &mem }
+        let to_server: [_][]u8 = [
+            "{\"type\":\"hello\",\"version\":1,\"token\":\"k3y\"}",
+        ]
+        for text in to_server {
+            try check_same(proto::ToServer){ &t, &heap, text, read = proto::read_to_server, write = proto::write_to_server }
+        }
+        let to_client: [_][]u8 = [
+            "{\"type\":\"welcome\",\"version\":1}",
+            "{\"type\":\"refused\",\"reason\":\"wrong_version\",\"version\":1}",
+            "{\"type\":\"events\",\"thread\":7,\"records\":[]}",
+            "{\"type\":\"events\",\"thread\":7,\"records\":[{\"n\":1,\"time\":1764590400000,\"agent\":1,\"event\":{\"type\":\"user_text\",\"text\":\"hi \\\"you\\\"\\n\"}},{\"n\":2,\"time\":1764590400001,\"agent\":1,\"event\":{\"type\":\"turn_started\",\"turn\":1}},{\"n\":3,\"time\":1764590400002,\"agent\":1,\"event\":{\"type\":\"text_delta\",\"item\":1,\"text\":\"Hel\"}},{\"n\":4,\"time\":1764590400003,\"agent\":1,\"event\":{\"type\":\"text\",\"item\":1,\"text\":\"Hello\"}},{\"n\":5,\"time\":1764590400004,\"agent\":1,\"event\":{\"type\":\"other\",\"raw\":{\"type\":\"rate_limit_event\",\"used\":[1,2.5,null]}}},{\"n\":6,\"time\":1764590400005,\"agent\":1,\"event\":{\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"cost_usd\":0.25}}},{\"n\":7,\"time\":1764590400006,\"event\":{\"type\":\"turn_ended\",\"turn\":2,\"end\":\"interrupted\",\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}]}",
+        ]
+        for text in to_client {
+            try check_same(proto::ToClient){ &t, &heap, text, read = proto::read_to_client, write = proto::write_to_client }
+        }
+    }
+
+    // A message made in code is written as the protocol says, and reads back the same.
+    #test
+    fn a_record_is_written_as_the_log_line { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try new_heap{ &mem }
+        let record = proto::Record{
+            n = 3,
+            time = 1000,
+            agent = 2,
+            event = proto::Event::turn_ended{ turn = 4, end = proto::TurnEnd::failed, usage = proto::Usage{ input_tokens = 5, output_tokens = 6, cost_usd = null } },
+        }
+        let mut writer = json::new_writer{ realloc = arena::alloc, &heap }
+        try proto::write_record{ &writer, value = record }
+        let text = json::view{ writer }
+        @expect(&t, text == "{\"n\":3,\"time\":1000,\"agent\":2,\"event\":{\"type\":\"turn_ended\",\"turn\":4,\"end\":\"failed\",\"usage\":{\"input_tokens\":5,\"output_tokens\":6}}}")
+        let back = try read_whole(proto::Record){ &heap, text, read = proto::read_record }
+        @expect(&t, back.n == 3)
+        @expect(&t, back.agent == 2)
+        let turn_ended{ turn, end, usage } = back.event else {
+            @expect(&t, false)
+            return
+        }
+        @expect(&t, turn == 4)
+        @expect(&t, end == proto::TurnEnd::failed)
+        @expect(&t, usage.cost_usd == null)
+    }
+
+    // A field the reader doesn't know is skipped, whatever its value.
+    #test
+    fn unknown_fields_are_skipped { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try new_heap{ &mem }
+        let m = try read_whole(proto::ToServer){ &heap, text = "{\"device\":{\"name\":\"phone\",\"tags\":[1,{}]},\"type\":\"hello\",\"token\":\"k\",\"version\":1,\"z\":null}", read = proto::read_to_server }
+        let hello{ version, token } = m else {
+            @expect(&t, false)
+            return
+        }
+        @expect(&t, version == 1)
+        @expect(&t, token == "k")
+        let r = try read_whole(proto::Record){ &heap, text = "{\"n\":1,\"time\":2,\"seen\":true,\"event\":{\"type\":\"text\",\"item\":3,\"text\":\"x\",\"lang\":\"en\"}}", read = proto::read_record }
+        @expect(&t, r.agent == null)
+        @expect(&t, r.event is text)
+    }
+
+    // A message, an event or a name the reader doesn't know reads as `unknown`, not an error.
+    #test
+    fn unknown_variants_are_unknown { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try new_heap{ &mem }
+        let s = try read_whole(proto::ToServer){ &heap, text = "{\"type\":\"subscribe\",\"thread\":1,\"after\":5}", read = proto::read_to_server }
+        @expect(&t, s is unknown)
+        let c = try read_whole(proto::ToClient){ &heap, text = "{\"type\":\"todo_changed\",\"list\":{\"groups\":[]}}", read = proto::read_to_client }
+        @expect(&t, c is unknown)
+        let refused{ reason, version } = try read_whole(proto::ToClient){ &heap, text = "{\"type\":\"refused\",\"reason\":\"banned\",\"version\":9}", read = proto::read_to_client } else {
+            @expect(&t, false)
+            return
+        }
+        @expect(&t, reason == proto::Refusal::unknown)
+        @expect(&t, version == 9)
+        let r = try read_whole(proto::Record){ &heap, text = "{\"n\":1,\"time\":2,\"agent\":1,\"event\":{\"type\":\"tool_started\",\"kind\":\"command\",\"input\":{}}}", read = proto::read_record }
+        @expect(&t, r.event is unknown)
+        let e = try read_whole(proto::Event){ &heap, text = "{\"type\":\"turn_ended\",\"turn\":1,\"end\":\"paused\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}", read = proto::read_event }
+        let turn_ended{ turn, end, usage } = e else {
+            @expect(&t, false)
+            return
+        }
+        @expect(&t, end == proto::TurnEnd::unknown)
+    }
+
+    // check_hello's answer to each first message.
+    #test
+    fn check_hello_answers_any_version { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try new_heap{ &mem }
+        let ok = proto::check_hello{ text = "{\"type\":\"hello\",\"version\":1,\"token\":\"k\"}", &heap, realloc = arena::alloc }
+        @expect(&t, ok == null)
+        // A later version's hello, without a token and with fields of its own.
+        let later = proto::check_hello{ text = "{\"type\":\"hello\",\"version\":2,\"key\":{\"id\":1}}", &heap, realloc = arena::alloc }
+        @expect(&t, later == proto::Refusal::wrong_version)
+        let older = proto::check_hello{ text = "{\"version\":0,\"type\":\"hello\"}", &heap, realloc = arena::alloc }
+        @expect(&t, older == proto::Refusal::wrong_version)
+        let not_hellos: [_][]u8 = [
+            "{\"type\":\"subscribe\",\"thread\":1,\"after\":0}",
+            "{\"type\":\"hello\"}",
+            "{\"type\":\"hello\",\"version\":\"1\"}",
+            "{\"type\":\"hello\",\"version\":1} {}",
+            "{\"version\":1}",
+            "[]",
+            "",
+            "hello",
+        ]
+        for text in not_hellos {
+            let r = proto::check_hello{ text, &heap, realloc = arena::alloc }
+            @expect(&t, r == proto::Refusal::not_hello)
+        }
+    }
+}
