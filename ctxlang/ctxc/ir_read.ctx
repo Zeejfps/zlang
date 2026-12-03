@@ -16,7 +16,6 @@ namespace ir_read {
         expected_int,
         int_too_large,
         expected_symbol,
-        expected_string,
         bad_escape,
         bad_float,
         unknown_tag,                // a node whose tag isn't valid here

@@ -392,10 +392,8 @@ namespace check {
                     }
                     return false
                 }
-                let mut i: usize = 0
-                while i < items.len {
+                for i in 0..items.len {
                     if not const_ok{ &c, e = items[i].value, strict } { ok = false }
-                    i = i + 1
                 }
                 return ok
             }
@@ -413,10 +411,8 @@ namespace check {
 
     fn const_list { mut c: Checker, xs: []syntax::Expr, strict: bool } -> bool {
         let mut ok = true
-        let mut i: usize = 0
-        while i < xs.len {
+        for i in 0..xs.len {
             if not const_ok{ &c, e = xs[i], strict } { ok = false }
-            i = i + 1
         }
         return ok
     }
@@ -598,12 +594,10 @@ namespace check {
                 let at = if w == null { t } else { types::prune{ s = c.ty, t = w.array } }
                 let et = elem_type{ c, t = at }
                 let mut out = list::new(Val){ realloc = arena::alloc, heap = c.heap }
-                let mut i: usize = 0
-                while i < elems.len {
+                for i in 0..elems.len {
                     let v = fold_to{ &c, e = elems[i], t = et }
                     if v == null { return null }
                     add_val{ xs = &out, v }
-                    i = i + 1
                 }
                 let v = Val::array{ ty = at, elems = list::items{ list = out } }
                 return if w == null { v } else { wrap_view{ c, t, v } }
@@ -671,8 +665,7 @@ namespace check {
             fields = if fs == null { slice::empty(types::Field){} } else { fs }
         }
         let mut out = list::new(Val){ realloc = arena::alloc, heap = c.heap }
-        let mut i: usize = 0
-        while i < fields.len {
+        for i in 0..fields.len {
             let mut k = items.len
             let mut found = NONE
             while k > 0 {
@@ -687,7 +680,6 @@ namespace check {
                 let v = const_value{ &c, d, at = expr_at{ e } }
                 if v == null { return null }
                 add_val{ xs = &out, v = retype{ c, v, t = types::prune{ s = c.ty, t = fields[i].ty } } }
-                i = i + 1
                 continue
             }
             if found == NONE {
@@ -700,13 +692,11 @@ namespace check {
                 } else {
                     return null
                 }
-                i = i + 1
                 continue
             }
             let v = fold_to{ &c, e = items[found].value, t = fields[i].ty }
             if v == null { return null }
             add_val{ xs = &out, v }
-            i = i + 1
         }
         if index == NONE { return Val::record{ ty = t, fields = list::items{ list = out } } }
         return Val::variant{ ty = t, index, fields = list::items{ list = out } }

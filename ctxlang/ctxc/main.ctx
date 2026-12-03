@@ -518,10 +518,8 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
         }
         let mut errs = utf8::builder{ realloc = arena::alloc, heap }
         let ds = diag::items{ diags = diags.* }
-        let mut k: usize = 0
-        while k < ds.len {
+        for k in 0..ds.len {
             decls::diagnostic{ out = &errs, c, d = ds[k] }
-            k = k + 1
         }
         io::write{ &io, to = io::Stream::out, bytes = utf8::view{ b = errs }.bytes }
         return 1
@@ -612,11 +610,9 @@ fn interpret { mut io: Io, mut heap: arena::Arena, p: ir::Program, name: []u8, a
     m.env = env
     let r = eval::main{ &m, argv }
     let out = list::items{ list = m.out }
-    let mut i: usize = 0
-    while i < m.chunks.len {
+    for i in 0..m.chunks.len {
         let c = list::items{ list = m.chunks }[i]
         io::write{ &io, to = c.to, bytes = out[c.start..c.start + c.len] }
-        i = i + 1
     }
     match r {
         ok{ value } => { return eval::exit_code{ value } }
@@ -640,18 +636,14 @@ fn interpret { mut io: Io, mut heap: arena::Arena, p: ir::Program, name: []u8, a
 // top-level `fn build`, with no top-level `fn main`.
 fn builds { files: []check::File } -> bool {
     let mut build = false
-    let mut i: usize = 0
-    while i < files.len {
+    for i in 0..files.len {
         let decls = files[i].tree.decls
-        let mut k: usize = 0
-        while k < decls.len {
+        for k in 0..decls.len {
             if decls[k].k is func{ name, external } and not external {
                 if slice::eq_bytes{ a = name.text, b = "main" } { return false }
                 if slice::eq_bytes{ a = name.text, b = "build" } { build = true }
             }
-            k = k + 1
         }
-        i = i + 1
     }
     return build
 }
@@ -694,10 +686,8 @@ fn parse_files { mut mem: Mem, mut proc: Proc, mut threads: Threads, mut heap: a
     }
     let cs = list::items{ list = chunks }
     let mut group: task::Group
-    let mut i: usize = 0
-    while i < cs.len {
+    for i in 0..cs.len {
         task::start_in{ &threads, group = &group, run = parse_chunk{ &mem, chunk = &cs[i], _ } }
-        i = i + 1
     }
     task::wait_all{ &threads, group = &group } iferr { return null }
     return done
@@ -790,8 +780,7 @@ fn recovery { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args }
     let dir = drive::parent{ path = key }
     let mut in_std = slice::eq_bytes{ a = dir, b = std_dir }
     let layers: [5][]u8 = ["windows", "linux", "macos", "posix", "interp"]
-    let mut l: usize = 0
-    while l < layers.len {
+    for l in 0..layers.len {
         if slice::eq_bytes{ a = dir, b = drive::join{ heap = &names, a = std_dir, b = drive::cat{ heap = &names, a = "os/", b = layers[l] } } } {
             in_std = true
             if l == 0 { layer = Os::windows }
@@ -799,7 +788,6 @@ fn recovery { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args }
             if l == 2 { layer = Os::macos }
             if l == 4 { interp = true }
         }
-        l = l + 1
     }
     let std = drive::std_files{ &io, &fs, heap = &names, home, os = layer, interp } ifnull { return 1 }
     let mut paths = list::new([]u8){ realloc = arena::alloc, heap = &names }
@@ -938,7 +926,6 @@ fn report { mut io: Io, path: []u8, text: []u8, at: usize, problem: ir_read::Pro
         }
         int_too_large   => { _ = utf8::push{ &b, s = utf8::from_literal{ "integer too large" } } }
         expected_symbol => { _ = utf8::push{ &b, s = utf8::from_literal{ "expected a symbol" } } }
-        expected_string => { _ = utf8::push{ &b, s = utf8::from_literal{ "expected a string" } } }
         bad_escape      => { _ = utf8::push{ &b, s = utf8::from_literal{ "invalid escape in string" } } }
         bad_float       => { _ = utf8::push{ &b, s = utf8::from_literal{ "invalid float" } } }
         unknown_tag     => { _ = utf8::push{ &b, s = utf8::from_literal{ "unexpected tag" } } }

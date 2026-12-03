@@ -254,9 +254,7 @@ namespace check {
     // Each is reported once, where it first joined.
     fn check_declared { mut c: Checker } {
         let ds = list::items{ list = c.declared }
-        let mut i: usize = 0
-        while i < ds.len {
-            let d = ds[i]
+        for d at i in ds {
             let mut seen = false
             let mut j: usize = 0
             while j < i and not seen {
@@ -264,7 +262,6 @@ namespace check {
                 j = j + 1
             }
             if seen {
-                i = i + 1
                 continue
             }
             let holds = set_of{ c, t = d.into }
@@ -277,11 +274,9 @@ namespace check {
                 try! write_type{ c, t = d.into, &b }
                 try! utf8::push{ &b, s = utf8::from_literal{ " can't hold: it may gain errors" } }
                 error{ &c, at = d.at, msg = utf8::view{ b } }
-                i = i + 1
                 continue
             }
-            let mut k: usize = 0
-            while k < theirs.len {
+            for k in 0..theirs.len {
                 if not has_id{ xs = holds, n = theirs[k] } {
                     let mut b = message{ c }
                     let set = types::errs{ s = &c.ty, owner = d.owner, one = NONE }
@@ -292,9 +287,7 @@ namespace check {
                     error{ &c, at = d.at, msg = utf8::view{ b } }
                     break
                 }
-                k = k + 1
             }
-            i = i + 1
         }
     }
 
@@ -432,12 +425,9 @@ namespace check {
             func{ fields = gf, ret = gr } => {
                 match types::get{ s = c.ty, id = s } {
                     func{ fields = sf, ret = sr } => {
-                        let mut i: usize = 0
-                        while i < gf.len {
-                            let f = gf[i]
+                        for f in gf {
                             let h = types::find_field{ fields = sf, name = f.name }
                             if h == null or (f.mutable != h.mutable and (f.mutable or not thunk)) or not types::unify{ s = &c.ty, a = f.ty, b = h.ty } { return false }
-                            i = i + 1
                         }
                         // What it keeps, the type it becomes must say it may (§14, Escape check).
                         if types::get{ s = c.ty, id = g } is func{ keeps = gk } {
@@ -517,16 +507,13 @@ namespace check {
                     return write_type{ c, t = y, &b }
                 }
                 if not (ab and not eb) and not ae {
-                    let mut i: usize = 0
-                    while i < af.len {
-                        let f = af[i]
+                    for f in af {
                         if types::find_field{ fields = ef, name = f.name } == null {
                             let m: utf8::String = if f.mutable { utf8::from_literal{ "mut " } } else { utf8::from_literal{ "" } }
                             try utf8::push_fmt{ &b, text = @fmt("function needs `{}{}`, which ", m.bytes, f.name) }
                             try write_type{ c, t = y, &b }
                             return utf8::push_fmt{ &b, text = @fmt(" doesn't provide") }
                         }
-                        i = i + 1
                     }
                 }
                 // What it keeps, which the type it is to be doesn't say it may (§14, Escape check).
@@ -1420,9 +1407,7 @@ namespace check {
         // are a step in already.
         let alone = k == e.span.start
         try! utf8::push_fmt{ &b, text = @fmt("{}{{\n{}    ", name, indent) }
-        let mut i: usize = 0
-        while i < lit.len {
-            let ch = lit[i]
+        for ch at i in lit {
             if ch == '\r' and i + 1 < lit.len and lit[i + 1] == '\n' {
                 // The file's line breaks are its own, which `--fix` writes (drive::mend).
             } else if ch == '\n' {
@@ -1430,7 +1415,6 @@ namespace check {
             } else {
                 try! utf8::push_bytes{ &b, bytes = lit[i..i + 1] }
             }
-            i = i + 1
         }
         try! utf8::push_fmt{ &b, text = @fmt("\n{}}}", indent) }
         return utf8::view{ b }.bytes
@@ -1438,11 +1422,9 @@ namespace check {
 
     fn path_text { c: Checker, segs: []syntax::Seg } -> utf8::String {
         let mut b = message{ c }
-        let mut i: usize = 0
-        while i < segs.len {
+        for i in 0..segs.len {
             if i > 0 { try! utf8::push{ &b, s = utf8::from_literal{ "::" } } }
             try! utf8::push{ &b, s = str{ s = segs[i].name.text } }
-            i = i + 1
         }
         return utf8::view{ b }
     }
@@ -1791,10 +1773,8 @@ namespace check {
         let targs = seg.targs
         if targs == null { return null }
         let mut xs = list::new(Id){ realloc = arena::alloc, heap = c.heap }
-        let mut k: usize = 0
-        while k < targs.len {
+        for k in 0..targs.len {
             push{ xs = &xs, n = rtype{ &c, te = targs[k], sc = c.sc, allow_bound = false } }
-            k = k + 1
         }
         return list::items{ list = xs }
     }
@@ -1895,13 +1875,11 @@ namespace check {
                         error{ &c, at = s.name.span, msg = utf8::from_literal{ "a variant takes no type arguments" } }
                         return null
                     }
-                    let mut k: usize = 0
-                    while k < names.len {
+                    for k in 0..names.len {
                         if slice::eq_bytes{ a = names[k], b = s.name.text } {
                             if is_enum { return PathRef::enumval{ ty = t, index = @as(u32, k) } }
                             return PathRef::variant{ ty = t, index = @as(u32, k) }
                         }
-                        k = k + 1
                     }
                     errorf{ &c, at = s.name.span, msg = @fmt("{} has no variant `{}`", tstr{ c, t }.bytes, s.name.text) }
                     return null
@@ -1920,10 +1898,8 @@ namespace check {
     fn variant_names { mut c: Checker, t: Id } -> [][]u8 {
         let vs = variants_of{ &c, t }
         let mut out = list::new([]u8){ realloc = arena::alloc, heap = c.heap }
-        let mut i: usize = 0
-        while i < vs.len {
+        for i in 0..vs.len {
             try! list::push{ list = &out, item = vs[i].name }
-            i = i + 1
         }
         return list::items{ list = out }
     }
@@ -1931,10 +1907,8 @@ namespace check {
     fn enum_names { c: Checker, d: u32 } -> [][]u8 {
         let mut out = list::new([]u8){ realloc = arena::alloc, heap = c.heap }
         if get_decl{ c, d }.syn.k is enumeration{ variants } {
-            let mut i: usize = 0
-            while i < variants.len {
+            for i in 0..variants.len {
                 try! list::push{ list = &out, item = variants[i].name.text }
-                i = i + 1
             }
         }
         return list::items{ list = out }
@@ -1980,13 +1954,11 @@ namespace check {
                         errorf{ &c, at = seg.name.span, msg = @fmt("`{}` expects at most {} type argument(s), got {}", x.name.text, x.tparams.len, explicit.len) }
                         return null
                     }
-                    let mut k: usize = 0
-                    while k < explicit.len {
+                    for k in 0..explicit.len {
                         if set_param{ c, d = i, index = k } and not is_set_type{ c, t = explicit[k] } {
                             kind_error{ &c, param = x.tparams[k].text, owner = x.name.text, t = explicit[k], at = seg.name.span }
                         }
                         push{ xs = &all, n = explicit[k] }
-                        k = k + 1
                     }
                 }
                 while all.len < x.tparams.len {

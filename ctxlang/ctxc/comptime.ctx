@@ -268,11 +268,9 @@ namespace comptime {
         try utf8::push{ &b, s = check::str{ s = vs[index].name } }
         let fields = vs[index].fields ifnull { return }
         if fields.len == 0 { return }
-        let mut i: usize = 0
-        while i < fields.len {
+        for i in 0..fields.len {
             try utf8::push_fmt{ &b, text = @fmt("{}{} = ", check::str{ s = if i == 0 { "{ " } else { ", " } }.bytes, fields[i].name) }
             try field_text{ &c, &r, t = fields[i].ty, a = a + u.offs[index][i], &b }
-            i = i + 1
         }
         try utf8::push{ &b, s = utf8::from_literal{ " }" } }
     }
@@ -396,11 +394,9 @@ namespace comptime {
                 let fields = check::struct_fields{ &c, t = ty }
                 let offs = check::struct_offsets{ &c, t = ty } ifnull { return unknown{ &c, r, t = ty } }
                 let mut out = list::new(check::Val){ realloc = arena::alloc, heap = c.heap }
-                let mut i: usize = 0
-                while i < fields.len {
+                for i in 0..fields.len {
                     let v = back{ &c, &r, t = fields[i].ty, a = a + offs.offs[i] } ifnull { return null }
                     try! list::push{ list = &out, item = v }
-                    i = i + 1
                 }
                 return check::Val::record{ ty, fields = list::items{ list = out } }
             }
@@ -444,11 +440,9 @@ namespace comptime {
         if tag >= vs.len { return no_variant{ &c, r, t = ty, tag } }
         let fields = vs[index].fields ifnull { return check::Val::variant{ ty, index, fields = slice::empty(check::Val){} } }
         let mut out = list::new(check::Val){ realloc = arena::alloc, heap = c.heap }
-        let mut j: usize = 0
-        while j < fields.len {
+        for j in 0..fields.len {
             let v = back{ &c, &r, t = fields[j].ty, a = a + u.offs[index][j] } ifnull { return null }
             try! list::push{ list = &out, item = v }
-            j = j + 1
         }
         return check::Val::variant{ ty, index, fields = list::items{ list = out } }
     }

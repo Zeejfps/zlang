@@ -265,13 +265,10 @@ namespace check {
         if which == Attribute::panic and r != types::VOID and r != types::ERROR {
             error{ &c, at = ret_at, msg = utf8::from_literal{ "a `panic` fn returns nothing" } }
         }
-        let mut i: usize = 0
-        while i < fd.fields.len {
-            let f = fd.fields[i]
+        for f at i in fd.fields {
             let t = types::prune{ s = c.ty, t = f.ty }
             let at = if i < params.len { params[i].span } else { x.span }
             if t == types::ERROR {
-                i = i + 1
                 continue
             }
             if types::get{ s = c.ty, id = t } is cap{ decl } {
@@ -291,7 +288,6 @@ namespace check {
                     errorf{ &c, at, msg = @fmt("a `panic` fn's context is capabilities, `msg: []u8`, `file: []u8`, `line: u32` and `col: u32`, not `{}: {}`", f.name, tstr{ c, t }.bytes) }
                 }
             }
-            i = i + 1
         }
         if c.diags.errors != bad { return }
         let own: usize = if file < c.std_files { 0 } else { 1 }
@@ -360,9 +356,7 @@ namespace check {
         }
         let test = std_decl_top{ c, name = "Test" }
         let mut takes = false
-        let mut i: usize = 0
-        while i < fd.fields.len {
-            let f = fd.fields[i]
+        for f at i in fd.fields {
             let t = types::prune{ s = c.ty, t = f.ty }
             let at = if i < params.len { params[i].span } else { x.span }
             if t == types::ERROR {
@@ -377,7 +371,6 @@ namespace check {
             } else {
                 errorf{ &c, at, msg = @fmt("a `test` fn's context is capabilities, which the runner supplies as `main`'s are, and `{}` is {}: make it in the test", f.name, a_type{ c, t }.bytes) }
             }
-            i = i + 1
         }
         // A test that must panic passes by that, and may check nothing. A skipped one is
         // checked as the test it is when it runs again.
@@ -629,10 +622,8 @@ namespace check {
     fn thread_bound { c: Checker, d: u32 } -> bool {
         let x = get_decl{ c, d }
         if x.thread_bound { return true }
-        let mut i: usize = 0
-        while i < x.includes.len {
+        for i in 0..x.includes.len {
             if get_decl{ c, d = x.includes[i] }.thread_bound { return true }
-            i = i + 1
         }
         return false
     }
@@ -672,10 +663,8 @@ namespace check {
     }
 
     fn any_handle { c: Checker, ts: []Id } -> bool {
-        let mut i: usize = 0
-        while i < ts.len {
+        for i in 0..ts.len {
             if holds_handle{ c, t = ts[i] } { return true }
-            i = i + 1
         }
         return false
     }
@@ -700,13 +689,10 @@ namespace check {
     // Fields of a declaration that may hold no handle: a struct's, a union variant's, an
     // error's, a function's read-only ones.
     fn no_handle_fields { mut c: Checker, x: Decl, fields: []types::Field, what: []u8, mut_ok: bool } {
-        let mut i: usize = 0
-        while i < fields.len {
-            let f = fields[i]
+        for f in fields {
             if not (mut_ok and f.mutable) and holds_handle{ c, t = f.ty } {
                 errorf{ &c, at = x.name.span, msg = @fmt("{} `{}`'s field `{}` holds a task handle: {}", what, x.qual, f.name, HANDLE_PLACES) }
             }
-            i = i + 1
         }
     }
 
@@ -844,10 +830,8 @@ namespace check {
                 record => { if not x.task_handle { no_handle_fields{ &c, x, fields = x.fields, what = "struct", mut_ok = false } } }
                 fault => { no_handle_fields{ &c, x, fields = x.fields, what = "error", mut_ok = false } }
                 sum => {
-                    let mut k: usize = 0
-                    while k < x.variants.len {
+                    for k in 0..x.variants.len {
                         if let fs = x.variants[k].fields { no_handle_fields{ &c, x, fields = fs, what = "union", mut_ok = false } }
-                        k = k + 1
                     }
                 }
                 func => {
@@ -963,10 +947,8 @@ namespace check {
         let x = get_decl{ c, d }
         let record{ decl = hd, args = ha } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = x.fields[k].ty } } else { return false }
         let r = types::prune{ s = c.ty, t = x.ret }
-        let mut e: usize = 0
-        while e < c.decls.len {
+        for e in 0..c.decls.len {
             let ls = map::get{ m = c.lends, key = @as(u32, e) } ifnull {
-                e = e + 1
                 continue
             }
             let y = get_decl{ c, d = @as(u32, e) }
@@ -975,18 +957,15 @@ namespace check {
                 if h2 != hd { continue }
                 let func{ ret = lr } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = y.fields[l.arg].ty } } else { continue }
                 let lt = types::prune{ s = c.ty, t = lr }
-                let mut i: usize = 0
                 let mut arg = false
-                while i < a2.len {
+                for i in 0..a2.len {
                     if types::prune{ s = c.ty, t = a2[i] } == lt {
                         arg = true
                         if i < ha.len and types::prune{ s = c.ty, t = ha[i] } == r { return true }
                     }
-                    i = i + 1
                 }
                 if not arg and is_same_result{ c, a = lt, b = r } { return true }
             }
-            e = e + 1
         }
         return false
     }
@@ -1023,10 +1002,8 @@ namespace check {
     fn lent_fns { c: Checker, d: u32 } -> []u32 {
         let x = get_decl{ c, d }
         let mut out = list::new(u32){ realloc = arena::alloc, heap = c.heap }
-        let mut i: usize = 0
-        while i < x.fields.len {
+        for i in 0..x.fields.len {
             if lent_fn{ c, d, name = x.fields[i].name } { push{ xs = &out, n = @as(u32, i) } }
-            i = i + 1
         }
         return list::items{ list = out }
     }
@@ -1128,29 +1105,23 @@ namespace check {
         let d = nodes::get{ m = c.decl_of, key = key{ file, id = x.id } } ifnull { return }
         let fields = get_decl{ c, d }.fields
         if first_cap{ c, fields } != null { return }
-        let mut i: usize = 0
-        while i < fields.len {
+        for i in 0..fields.len {
             if types::prune{ s = c.ty, t = fields[i].ty } == types::ERROR { return }
-            i = i + 1
         }
         try! list::push{ list = &c.unmarked, item = name }
     }
 
     fn unmarked_externs { mut c: Checker } {
         let xs = list::items{ list = c.unmarked }
-        let mut i: usize = 0
-        while i < xs.len {
+        for i in 0..xs.len {
             errorf{ &c, at = xs[i].span, msg = @fmt("extern fn `{}` takes no capability: add a capability field for what it touches, or `#pure` if it touches only its arguments and the memory they point to", xs[i].text) }
-            i = i + 1
         }
     }
 
     // The name of the first field of fields that has a capability type, or null.
     fn first_cap { c: Checker, fields: []types::Field } -> ?[]u8 {
-        let mut i: usize = 0
-        while i < fields.len {
+        for i in 0..fields.len {
             if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = fields[i].ty } } is cap { return fields[i].name }
-            i = i + 1
         }
         return null
     }
@@ -1340,21 +1311,17 @@ namespace check {
                 }
                 record{ fields } => { check_data_fields{ &c, fields, ns, record = true } }
                 sum{ variants } => {
-                    let mut v: usize = 0
-                    while v < variants.len {
+                    for v in 0..variants.len {
                         let fields = variants[v].fields
                         if fields != null { check_data_fields{ &c, fields, ns, record = false } }
-                        v = v + 1
                     }
                 }
                 fault{ fields } => {
                     if fields != null { check_data_fields{ &c, fields, ns, record = false } }
                 }
                 func{ params } => {
-                    let mut p: usize = 0
-                    while p < params.len {
+                    for p in 0..params.len {
                         check_data_attrs{ &c, attrs = params[p].attrs, ns, record = false }
-                        p = p + 1
                     }
                 }
                 else => {}
@@ -1366,10 +1333,8 @@ namespace check {
     // The attributes of the fields of a struct (record), an extern union, a union's variant or an
     // error.
     fn check_data_fields { mut c: Checker, fields: []syntax::Field, ns: u32, record: bool } {
-        let mut i: usize = 0
-        while i < fields.len {
+        for i in 0..fields.len {
             check_data_attrs{ &c, attrs = fields[i].attrs, ns, record }
-            i = i + 1
         }
     }
 
@@ -1378,9 +1343,7 @@ namespace check {
     // compiler acts on is misplaced there, as it is on a declaration it doesn't apply to, but a
     // struct's `setting`, which setting_attrs checks.
     fn check_data_attrs { mut c: Checker, attrs: []syntax::Attr, ns: u32, record: bool } {
-        let mut k: usize = 0
-        while k < attrs.len {
-            let a = attrs[k]
+        for a in attrs {
             let which = compiler_attr{ c, a, ns }
             if which != null {
                 use_attr{ &c, a, which }
@@ -1407,7 +1370,6 @@ namespace check {
             } else {
                 _ = attribute{ &c, a, ns }
             }
-            k = k + 1
         }
     }
 
@@ -1415,15 +1377,11 @@ namespace check {
     // rule 12), and the rest but `c_callback` and `c_export` are checked and ignored.
     fn field_attributes { mut c: Checker, x: syntax::Decl, file: u32, fields: []syntax::Field, ns: u32 } {
         let d = nodes::get{ m = c.decl_of, key = key{ file, id = x.id } } ifnull { return }
-        let mut i: usize = 0
-        while i < fields.len {
-            let f = fields[i]
+        for f in fields {
             let mut seen = false
             let mut seen_limit = false
             let mut seen_local = false
-            let mut k: usize = 0
-            while k < f.attrs.len {
-                let a = f.attrs[k]
+            for a in f.attrs {
                 let which = compiler_attr{ c, a, ns }
                 if which != null {
                     use_attr{ &c, a, which }
@@ -1448,9 +1406,7 @@ namespace check {
                 } else {
                     _ = attribute{ &c, a, ns }
                 }
-                k = k + 1
             }
-            i = i + 1
         }
     }
 
@@ -1504,10 +1460,8 @@ namespace check {
     // Whether static v is `#thread_local`: each thread has its own.
     fn thread_local { c: Checker, v: CVar } -> bool {
         let xs = list::items{ list = c.thread_locals }
-        let mut i: usize = 0
-        while i < xs.len {
+        for i in 0..xs.len {
             if xs[i].owner == v.owner and slice::eq_bytes{ a = xs[i].name, b = v.name } { return true }
-            i = i + 1
         }
         return false
     }
@@ -1533,10 +1487,8 @@ namespace check {
         }
         if not symbol_name{ &c, a, name } { return }
         let vs = get_decl{ c, d }.vars
-        let mut i: usize = 0
-        while i < vs.len {
+        for i in 0..vs.len {
             if vs[i].owner == d and slice::eq_bytes{ a = vs[i].name, b = f.name.text } { vs[i].symbol = name }
-            i = i + 1
         }
     }
 
@@ -1544,10 +1496,8 @@ namespace check {
     // declares it, which `#c_symbol` may have set after v was copied into others.
     fn var_symbol { c: Checker, v: CVar } -> []u8 {
         let vs = get_decl{ c, d = v.owner }.vars
-        let mut i: usize = 0
-        while i < vs.len {
+        for i in 0..vs.len {
             if vs[i].owner == v.owner and slice::eq_bytes{ a = vs[i].name, b = v.name } { return vs[i].symbol }
-            i = i + 1
         }
         return v.symbol
     }
@@ -1738,11 +1688,9 @@ namespace check {
     // program's own.
     fn export_symbols { mut c: Checker } {
         let fns = list::items{ list = c.fns }
-        let mut i: usize = 0
-        while i < fns.len {
+        for i in 0..fns.len {
             let x = get_decl{ c, d = fns[i] }
             if x.export.len == 0 {
-                i = i + 1
                 continue
             }
             let mut j: usize = 0
@@ -1766,16 +1714,13 @@ namespace check {
             j = 0
             while j < caps.len {
                 let vs = get_decl{ c, d = caps[j] }.vars
-                let mut k: usize = 0
-                while k < vs.len {
+                for k in 0..vs.len {
                     if vs[k].owner == caps[j] and not vs[k].stat and slice::eq_bytes{ a = x.export, b = vs[k].symbol } {
                         errorf{ &c, at = x.name.span, msg = @fmt("`{}` exports C symbol `{}`, which C variable `{}` of `{}` reads", x.qual, x.export, vs[k].name, get_decl{ c, d = caps[j] }.qual) }
                     }
-                    k = k + 1
                 }
                 j = j + 1
             }
-            i = i + 1
         }
     }
 
@@ -1785,10 +1730,8 @@ namespace check {
     // A letter or `_`, then letters, digits and `_`.
     fn c_ident { s: []u8 } -> bool {
         if s.len == 0 or ascii::is_digit{ c = s[0] } { return false }
-        let mut i: usize = 0
-        while i < s.len {
+        for i in 0..s.len {
             if not ascii::is_alnum{ c = s[i] } and s[i] != '_' { return false }
-            i = i + 1
         }
         return true
     }

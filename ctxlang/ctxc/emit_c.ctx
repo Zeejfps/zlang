@@ -171,10 +171,8 @@ namespace emit {
     // Every function, in the IR's order, and main, as one unit.
     fn whole { mut e: E } -> ir::Bytes {
         let mut fs = list::new(u32){ realloc = arena::alloc, heap = e.heap }
-        let mut i: usize = 0
-        while i < e.p.fns.len {
+        for i in 0..e.p.fns.len {
             if e.p.fns[i].symbol.len == 0 { try! list::push{ list = &fs, item = @as(u32, i) } }
-            i = i + 1
         }
         return unit_text{ &e, fns = list::items{ list = fs }, copies = slice::empty(u32){}, entry = true, unit = 0, title = false }
     }
@@ -187,11 +185,9 @@ namespace emit {
         let mut e = start{ heap = &heap, p }
         let mut out = list::new([]u8){ realloc = arena::alloc, &heap }
         let mut total: usize = 0
-        let mut i: usize = 0
-        while i < e.bodies.len {
+        for i in 0..e.bodies.len {
             let b = list::items{ list = e.bodies }[i]
             total = total + b.text.len + b.aux.len
-            i = i + 1
         }
         if total < size * 2 {
             try! list::push{ list = &out, item = whole{ &e } }
@@ -204,10 +200,8 @@ namespace emit {
         while k < g.ends.len {
             let to = list::items{ list = g.ends }[k]
             let fs = list::items{ list = g.fns }[from..to]
-            let mut j: usize = 0
-            while j < fs.len {
+            for j in 0..fs.len {
                 list::items{ list = e.unit_of }[fs[j]] = @as(u32, k)
-                j = j + 1
             }
             from = to
             k = k + 1
@@ -322,10 +316,8 @@ namespace emit {
     fn clear_locals { mut l: Locals } {
         let ids = list::items{ list = l.ids }
         let order = list::items{ list = l.order }
-        let mut i: usize = 0
-        while i < order.len {
+        for i in 0..order.len {
             ids[order[i]] = 0
-            i = i + 1
         }
         list::clear{ list = &l.order }
     }
@@ -432,10 +424,8 @@ namespace emit {
     // apart functions whose names `mangle` cut.
     fn fnv32 { bytes: []u8 } -> u32 {
         let mut h: u32 = 2166136261
-        let mut i: usize = 0
-        while i < bytes.len {
+        for i in 0..bytes.len {
             h = (h ^ @as(u32, bytes[i])) *% 16777619
-            i = i + 1
         }
         return h
     }
@@ -670,10 +660,8 @@ namespace emit {
             let b = list::items{ list = e.bodies }[if i < fns.len { fns[i] } else { copies[i - fns.len] }]
             rewrite{ &e, src = b.aux, into = &body }
             rewrite{ &e, src = b.text, into = &body }
-            let mut k: usize = 0
-            while k < b.uses.len {
+            for k in 0..b.uses.len {
                 _ = number{ l = &e.lt, id = b.uses[k] }
-                k = k + 1
             }
             i = i + 1
         }
@@ -843,10 +831,8 @@ namespace emit {
 
     fn clear_unit { mut e: E } {
         let ts = list::items{ list = e.lt.order }
-        let mut i: usize = 0
-        while i < ts.len {
+        for i in 0..ts.len {
             list::items{ list = e.marks }[ts[i]] = 0
-            i = i + 1
         }
         clear_locals{ l = &e.lt }
         clear_locals{ l = &e.lc }
@@ -1104,10 +1090,8 @@ namespace emit {
     // What fields of these types need: a definition of each type held by value, and a typedef
     // of each.
     fn define_fields { mut e: E, fields: []ir::Field } {
-        let mut i = 0
-        while i < fields.len {
+        for i in 0..fields.len {
             define{ &e, id = fields[i].ty }
-            i = i + 1
         }
     }
 
@@ -1118,14 +1102,11 @@ namespace emit {
     }
 
     fn members { mut e: E, fields: []ir::Field } {
-        let mut i = 0
-        while i < fields.len {
-            let f = fields[i]
+        for f in fields {
             tn{ &e, t = f.ty }
             put{ &e, a = " m_" }
             raw{ &e, b = f.name }
             put{ &e, a = "; " }
-            i = i + 1
         }
     }
 
@@ -1157,34 +1138,24 @@ namespace emit {
         match ty{ e, id } {
             record{ size, align, fields } => {
                 size_assert{ &e, id, size, align }
-                let mut i = 0
-                while i < fields.len {
-                    let f = fields[i]
+                for f in fields {
                     offset_assert{ &e, id, variant = null, f }
-                    i = i + 1
                 }
             }
             cap{ size, align, fields } => {
                 if fields.len == 0 { return }
                 size_assert{ &e, id, size, align }
-                let mut i = 0
-                while i < fields.len {
+                for i in 0..fields.len {
                     offset_assert{ &e, id, variant = null, f = fields[i] }
-                    i = i + 1
                 }
             }
             tagged{ size, align, variants } => {
                 size_assert{ &e, id, size, align }
-                let mut i = 0
-                while i < variants.len {
-                    let v = variants[i]
-                    let fields = v.fields ifnull { i = i + 1; continue }
-                    let mut j = 0
-                    while j < fields.len {
+                for v at i in variants {
+                    let fields = v.fields ifnull { continue }
+                    for j in 0..fields.len {
                         offset_assert{ &e, id, variant = @as(u32, i), f = fields[j] }
-                        j = j + 1
                     }
-                    i = i + 1
                 }
             }
             else => {}
@@ -1278,14 +1249,12 @@ namespace emit {
     // A C function's parameter types: no capabilities, a `mut` one as a pointer.
     fn c_params { mut e: E, params: []ir::Param } {
         let mut first = true
-        let mut i = 0
-        while i < params.len {
+        for i in 0..params.len {
             if not is_cap{ e, t = params[i].ty } {
                 if not first { put{ &e, a = ", " } }
                 param_type{ &e, q = params[i] }
                 first = false
             }
-            i = i + 1
         }
         if first { put{ &e, a = "void" } }
     }
@@ -1308,17 +1277,13 @@ namespace emit {
             constref{ id } => { const_defs{ &e, id, &defs } }
             addr{ place = a } | cast{ e = a } | some{ e = a } | widen{ e = a } | repeat{ elem = a } => { define_refs{ &e, x = a.*, &defs } }
             record{ items } | variant{ items } => {
-                let mut i: usize = 0
-                while i < items.len {
+                for i in 0..items.len {
                     define_refs{ &e, x = items[i].value, &defs }
-                    i = i + 1
                 }
             }
             array{ elems } => {
-                let mut i: usize = 0
-                while i < elems.len {
+                for i in 0..elems.len {
                     define_refs{ &e, x = elems[i], &defs }
-                    i = i + 1
                 }
             }
             else => {}
@@ -1354,8 +1319,7 @@ namespace emit {
         mark_id{ &e, kind = 'f', id = f.id }
         ch{ &e, c = '(' }
         put{ &e, a = if f.params.len == 0 { "CTX_UP0" } else { "CTX_UP " } }
-        let mut i = 0
-        while i < f.params.len {
+        for i in 0..f.params.len {
             if i > 0 { put{ &e, a = ", " } }
             if f.symbol.len > 0 {
                 param_type{ &e, q = f.params[i] }
@@ -1365,7 +1329,6 @@ namespace emit {
             }
             put{ &e, a = " l" }
             num{ &e, n = i }
-            i = i + 1
         }
         ch{ &e, c = ')' }
     }
@@ -1382,15 +1345,13 @@ namespace emit {
         mark_id{ &e, kind = 'x', id = f.id }
         ch{ &e, c = '(' }
         let mut first = true
-        let mut i = 0
-        while i < f.params.len {
+        for i in 0..f.params.len {
             if not is_cap{ e, t = f.params[i].ty } {
                 if not first { put{ &e, a = ", " } }
                 ch{ &e, c = 'l' }
                 num{ &e, n = i }
                 first = false
             }
-            i = i + 1
         }
         put{ &e, a = ");\n}\n\n" }
     }
@@ -1418,8 +1379,7 @@ namespace emit {
         tmp{ &e, k = kf }
         ch{ &e, c = '(' }
         let mut first = true
-        let mut j = 0
-        while j < params.len {
+        for j in 0..params.len {
             if not is_cap{ e, t = params[j].ty } {
                 if not first { put{ &e, a = ", " } }
                 first = false
@@ -1429,7 +1389,6 @@ namespace emit {
                     i = i + 1
                 }
             }
-            j = j + 1
         }
         ch{ &e, c = ')' }
         close_temps{ &e, tt }
@@ -1554,10 +1513,8 @@ namespace emit {
     // Whether evaluating one of args may call a function, which would note its own position
     // after the call they are for noted its: then they go into temporaries first.
     fn args_call { e: E, args: []ir::Arg } -> bool {
-        let mut i = 0
-        while i < args.len {
+        for i in 0..args.len {
             if writes{ e, x = args[i].value } { return true }
-            i = i + 1
         }
         return false
     }
@@ -1600,8 +1557,7 @@ namespace emit {
 
     // f's args from the C variables of their names, converted to the fields' C types.
     fn c_names { mut e: E, f: ir::Func } {
-        let mut i = 0
-        while i < f.params.len {
+        for i in 0..f.params.len {
             if i > 0 { put{ &e, a = ", " } }
             let q = f.params[i]
             put{ &e, a = "CTX_BITCAST(" }
@@ -1609,7 +1565,6 @@ namespace emit {
             put{ &e, a = ", " }
             raw{ &e, b = q.name }
             ch{ &e, c = ')' }
-            i = i + 1
         }
     }
 
@@ -1619,11 +1574,9 @@ namespace emit {
     fn block { mut e: E, b: ir::Block } {
         ch{ &e, c = '{' }
         open_block{ &e }
-        let mut i = 0
-        while i < b.stmts.len {
+        for i in 0..b.stmts.len {
             nl{ &e }
             stmt{ &e, s = b.stmts[i] }
-            i = i + 1
         }
         close_block{ &e }
         ch{ &e, c = '}' }
@@ -1633,11 +1586,9 @@ namespace emit {
     fn value_block { mut e: E, b: ir::Block, res: u32 } {
         ch{ &e, c = '{' }
         open_block{ &e }
-        let mut i = 0
-        while i < b.stmts.len {
+        for i in 0..b.stmts.len {
             nl{ &e }
             stmt{ &e, s = b.stmts[i] }
-            i = i + 1
         }
         if b.result != null {
             nl{ &e }
@@ -1884,9 +1835,7 @@ namespace emit {
     // The arms of a match on _tK: an if-else chain, since `break` inside a C switch would leave
     // the switch, not the loop. With res, each arm is a value block into _tRES.
     fn arm_chain { mut e: E, arms: []ir::Arm, k: u32, through: bool, union_t: ir::TypeId, res: ?u32 } {
-        let mut i = 0
-        while i < arms.len {
-            let a = arms[i]
+        for a at i in arms {
             ch{ &e, c = ' ' }
             if i > 0 { put{ &e, a = "else " } }
             if a.pats.len > 0 {
@@ -1900,15 +1849,12 @@ namespace emit {
                 put{ &e, a = ") " }
             }
             arm_body{ &e, a, k, through, union_t, res }
-            i = i + 1
         }
     }
 
     // The cases of a switch on _tK, of integer type t: an if-else chain, as for a match.
     fn case_chain { mut e: E, cases: []ir::Case, k: u32, t: ir::TypeId, res: ?u32 } {
-        let mut i: usize = 0
-        while i < cases.len {
-            let c = cases[i]
+        for c at i in cases {
             ch{ &e, c = ' ' }
             if i > 0 { put{ &e, a = "else " } }
             if c.values.len > 0 or c.ranges.len > 0 {
@@ -1943,7 +1889,6 @@ namespace emit {
                 some{ value } => { value_block{ &e, b = c.body, res = value } }
             }
             put{ &e, a = " }" }
-            i = i + 1
         }
     }
 
@@ -2026,9 +1971,7 @@ namespace emit {
 
     // Each binding's slot gets its field of variant `variant` of _tK, or the field's address.
     fn bind_all { mut e: E, binds: []ir::Bind, k: u32, through: bool, union_t: ir::TypeId, variant: u32 } {
-        let mut i = 0
-        while i < binds.len {
-            let b = binds[i]
+        for b in binds {
             target{ &e, slot = b.slot }
             put{ &e, a = " = " }
             if b.by_ref { ch{ &e, c = '&' } }
@@ -2043,7 +1986,6 @@ namespace emit {
                 payload_member{ &e, union_t, variant, field = b.field }
             }
             put{ &e, a = "; " }
-            i = i + 1
         }
     }
 
@@ -3121,14 +3063,11 @@ namespace emit {
         put{ &e, a = " { ctx_fn base; " }
         if inner { put{ &e, a = "ctx_fn *inner; " } }
         if sized { put{ &e, a = "uint64_t size; ctx_slice name; const ctx_where *in; uint32_t line, col; " } }
-        let mut i = 0
-        while i < args.len {
-            let a = args[i]
+        for a in args {
             tn{ &e, t = a.value.ty }
             put{ &e, a = " c" }
             num{ &e, n = a.index }
             put{ &e, a = "; " }
-            i = i + 1
         }
         put{ &e, a = "};\n" }
         to_aux{ &e }
@@ -3204,40 +3143,32 @@ namespace emit {
     }
 
     fn c_block { mut e: E, b: ir::Block } {
-        let mut i = 0
-        while i < b.stmts.len {
+        for i in 0..b.stmts.len {
             c_stmt{ &e, s = b.stmts[i] }
-            i = i + 1
         }
         if b.result != null { c_expr{ &e, x = b.result.*, taken = false } }
     }
 
     fn c_binds { mut e: E, binds: []ir::Bind } {
-        let mut i = 0
-        while i < binds.len {
+        for i in 0..binds.len {
             loose{ &e, slot = binds[i].slot }
-            i = i + 1
         }
     }
 
     fn c_arms { mut e: E, arms: []ir::Arm } {
-        let mut i = 0
-        while i < arms.len {
+        for i in 0..arms.len {
             let mut j = 0
             while j < arms[i].pats.len {
                 c_binds{ &e, binds = arms[i].pats[j].binds }
                 j = j + 1
             }
             c_block{ &e, b = arms[i].body }
-            i = i + 1
         }
     }
 
     fn c_cases { mut e: E, cases: []ir::Case } {
-        let mut i = 0
-        while i < cases.len {
+        for i in 0..cases.len {
             c_block{ &e, b = cases[i].body }
-            i = i + 1
         }
     }
 
@@ -3292,10 +3223,8 @@ namespace emit {
     }
 
     fn c_args { mut e: E, args: []ir::Arg, taken: bool } {
-        let mut i = 0
-        while i < args.len {
+        for i in 0..args.len {
             c_expr{ &e, x = args[i].value, taken }
-            i = i + 1
         }
     }
 
@@ -3353,17 +3282,13 @@ namespace emit {
             }
             record{ items } | variant{ items } => { c_args{ &e, args = items, taken = false } }
             array{ elems } => {
-                let mut i = 0
-                while i < elems.len {
+                for i in 0..elems.len {
                     c_expr{ &e, x = elems[i], taken = false }
-                    i = i + 1
                 }
             }
             atomic{ args = elems } => {
-                let mut i = 0
-                while i < elems.len {
+                for i in 0..elems.len {
                     c_expr{ &e, x = elems[i], taken = false }
-                    i = i + 1
                 }
             }
             ifx{ c, then, els } => {
@@ -3482,9 +3407,7 @@ namespace emit {
             }
             null => {}
         }
-        let mut i = 0
-        while i < args.len {
-            let a = args[i]
+        for a in args {
             tmp{ &e, k = kr }
             put{ &e, a = to }
             ch{ &e, c = 'c' }
@@ -3493,7 +3416,6 @@ namespace emit {
             e.given = g
             expr{ &e, x = a.value }
             put{ &e, a = "; " }
-            i = i + 1
         }
         if s is slot {
             try! list::push{ list = &e.slots, item = k }
@@ -3517,13 +3439,11 @@ namespace emit {
         ch{ &e, c = ' ' }
         mark_id{ &e, kind, id }
         put{ &e, a = "_code(CTX_UP ctx_fn *self" }
-        let mut i = 0
-        while i < params.len {
+        for i in 0..params.len {
             put{ &e, a = ", " }
             code_param{ &e, q = params[i] }
             put{ &e, a = " a" }
             num{ &e, n = i }
-            i = i + 1
         }
         put{ &e, a = ") {\n" }
     }
@@ -3532,15 +3452,12 @@ namespace emit {
     // A param the target takes by reference (§14.6; never one of an extern fn: ext) gets an
     // address.
     fn forward { mut e: E, target: []ir::Param, ext: bool, args: []ir::Arg, given: []ir::Param } {
-        let mut j = 0
-        while j < target.len {
+        for j in 0..target.len {
             if j > 0 { put{ &e, a = ", " } }
             let to_ref = not ext and by_ref{ e, q = target[j] }
             let mut captured = false
-            let mut i = 0
-            while i < args.len {
+            for i in 0..args.len {
                 if args[i].index == j { captured = true }
-                i = i + 1
             }
             if captured {
                 if to_ref { ch{ &e, c = '&' } }
@@ -3549,7 +3466,6 @@ namespace emit {
             } else {
                 by_name{ &e, name = target[j].name, params = given, c = false, to_ref }
             }
-            j = j + 1
         }
     }
 
@@ -3557,8 +3473,7 @@ namespace emit {
     // code doesn't, its value if the code does and the target doesn't. The code's params are a
     // C function type's if c.
     fn by_name { mut e: E, name: ir::Bytes, params: []ir::Param, c: bool, to_ref: bool } {
-        let mut i = 0
-        while i < params.len {
+        for i in 0..params.len {
             if slice::eq_bytes{ a = params[i].name, b = name } {
                 let from_ref = not c and by_ref{ e, q = params[i] }
                 if to_ref and not from_ref { ch{ &e, c = '&' } }
@@ -3568,7 +3483,6 @@ namespace emit {
                 if from_ref and not to_ref { ch{ &e, c = ')' } }
                 return
             }
-            i = i + 1
         }
         @panic("emit: a function value's param is missing")
     }
@@ -3623,8 +3537,7 @@ namespace emit {
         mark_id{ &e, kind = 'k', id = k }
         ch{ &e, c = '(' }
         let mut first = true
-        let mut i = 0
-        while i < params.len {
+        for i in 0..params.len {
             if not is_cap{ e, t = params[i].ty } {
                 if not first { put{ &e, a = ", " } }
                 param_type{ &e, q = params[i] }
@@ -3632,7 +3545,6 @@ namespace emit {
                 num{ &e, n = i }
                 first = false
             }
-            i = i + 1
         }
         if first { put{ &e, a = "void" } }
         ch{ &e, c = ')' }
@@ -3650,13 +3562,11 @@ namespace emit {
         ch{ &e, c = '\n' }
         callback_head{ &e, k }
         put{ &e, a = " {\n    " }
-        let mut i = 0
-        while i < f.params.len {
+        for i in 0..f.params.len {
             if f.params[i].mutable and is_cap{ e, t = f.params[i].ty } {
                 put{ &e, a = "static char cap[1];\n    " }
                 break
             }
-            i = i + 1
         }
         // In a threaded program, C may call it on a thread the runtime has no state for (one
         // the program didn't start), which it gets until the callback returns (ctxrt.h).
@@ -3671,8 +3581,7 @@ namespace emit {
         } else if not entered and not is_void{ e, t = ret } { put{ &e, a = "return " } }
         mark_id{ &e, kind = 'f', id = c.callee }
         put{ &e, a = if f.params.len == 0 { "(CTX_ME0" } else { "(CTX_ME " } }
-        let mut j = 0
-        while j < f.params.len {
+        for j in 0..f.params.len {
             if j > 0 { put{ &e, a = ", " } }
             let q = f.params[j]
             if is_cap{ e, t = q.ty } {
@@ -3686,7 +3595,6 @@ namespace emit {
             } else {
                 by_name{ &e, name = q.name, params, c = true, to_ref = by_ref{ e, q } }
             }
-            j = j + 1
         }
         if entered {
             put{ &e, a = ");\n    CTX_BACK();\n    if (_entered) ctx_thread_leave(&_thread);\n" }
@@ -3809,12 +3717,10 @@ namespace emit {
         let base = e.temp
         e.temp = e.temp + @as(u32, args.len)
         put{ &e, a = "({ " }
-        let mut i = 0
-        while i < args.len {
+        for i in 0..args.len {
             declare{ &e, t = args[i].ty, k = base + @as(u32, i) }
             expr{ &e, x = args[i] }
             put{ &e, a = "; " }
-            i = i + 1
         }
         put{ &e, a = match op {
             load => { "__atomic_load_n(" }
@@ -3988,14 +3894,12 @@ namespace emit {
             constant => { return Pass::place }
             other => { return Pass::copy }
         }
-        let mut j = 0
-        while j < args.len {
+        for j in 0..args.len {
             if j != i {
                 let y = args[j].value
                 if j > i and writes{ e, x = y } { return Pass::copy }
                 if reaches{ e, x = y, slot } { return Pass::copy }
             }
-            j = j + 1
         }
         match c.value {
             some{ value } => { if reaches{ e, x = value, slot } { return Pass::copy } }
@@ -4037,10 +3941,8 @@ namespace emit {
             record{ items } | variant{ items } => { reaches_args{ e, args = items, slot } }
             call{ args } => { reaches_args{ e, args, slot } }
             array{ elems } => {
-                let mut i = 0
-                while i < elems.len {
+                for i in 0..elems.len {
                     if reaches{ e, x = elems[i], slot } { return true }
-                    i = i + 1
                 }
                 false
             }
@@ -4049,10 +3951,8 @@ namespace emit {
     }
 
     fn reaches_args { e: E, args: []ir::Arg, slot: u32 } -> bool {
-        let mut i = 0
-        while i < args.len {
+        for i in 0..args.len {
             if reaches{ e, x = args[i].value, slot } { return true }
-            i = i + 1
         }
         return false
     }
@@ -4079,11 +3979,9 @@ namespace emit {
             arr{ elem } => { has_ptr{ e, t = elem } }
             record{ fields } => { fields_ptr{ e, fields } }
             tagged{ variants } => {
-                let mut i = 0
-                while i < variants.len {
+                for i in 0..variants.len {
                     let fs = variants[i].fields
                     if fs != null and fields_ptr{ e, fields = fs } { return true }
-                    i = i + 1
                 }
                 false
             }
@@ -4092,10 +3990,8 @@ namespace emit {
     }
 
     fn fields_ptr { e: E, fields: []ir::Field } -> bool {
-        let mut i = 0
-        while i < fields.len {
+        for i in 0..fields.len {
             if has_ptr{ e, t = fields[i].ty } { return true }
-            i = i + 1
         }
         return false
     }
@@ -4120,18 +4016,14 @@ namespace emit {
                 writes{ e, x = base.* } or writes{ e, x = lo.* } or h
             }
             record{ items } | variant{ items } | bind{ args = items } | tbind{ args = items } => {
-                let mut i = 0
-                while i < items.len {
+                for i in 0..items.len {
                     if writes{ e, x = items[i].value } { return true }
-                    i = i + 1
                 }
                 false
             }
             array{ elems } => {
-                let mut i = 0
-                while i < elems.len {
+                for i in 0..elems.len {
                     if writes{ e, x = elems[i] } { return true }
-                    i = i + 1
                 }
                 false
             }
@@ -4230,11 +4122,9 @@ namespace emit {
             record{ items }    => { pure_args{ e, args = items } }
             variant{ items }   => { pure_args{ e, args = items } }
             array{ elems }     => {
-                let mut i = 0
                 let mut ok = true
-                while i < elems.len {
+                for i in 0..elems.len {
                     if not pure{ e, x = elems[i] } { ok = false }
-                    i = i + 1
                 }
                 ok
             }
@@ -4243,10 +4133,8 @@ namespace emit {
     }
 
     fn pure_args { e: E, args: []ir::Arg } -> bool {
-        let mut i = 0
-        while i < args.len {
+        for i in 0..args.len {
             if not pure{ e, x = args[i].value } { return false }
-            i = i + 1
         }
         return true
     }
@@ -4443,9 +4331,7 @@ namespace emit {
     // A C string literal: printable ASCII as is, except `"`, `\` and `?`; other bytes as octal.
     fn cstr { mut e: E, b: ir::Bytes } {
         ch{ &e, c = '"' }
-        let mut i = 0
-        while i < b.len {
-            let c = b[i]
+        for c in b {
             if c >= 32 and c <= 126 and c != '"' and c != '\\' and c != '?' {
                 ch{ &e, c }
             } else {
@@ -4454,7 +4340,6 @@ namespace emit {
                 ch{ &e, c = '0' + c / 8 % 8 }
                 ch{ &e, c = '0' + c % 8 }
             }
-            i = i + 1
         }
         ch{ &e, c = '"' }
     }

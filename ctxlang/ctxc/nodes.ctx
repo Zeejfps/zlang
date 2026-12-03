@@ -35,10 +35,6 @@ namespace nodes {
         return map::get{ m = m.others, key }
     }
 
-    fn has(V) { m: Table(V), key: u64 } -> bool {
-        return get{ m, key } != null
-    }
-
     // Fails with alloc::out_of_memory only for a key that is no file's node, as map::put.
     fn put(V) { mut m: Table(V), key: u64, value: V } -> ! {
         if let i = find{ m, key } {

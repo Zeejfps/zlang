@@ -290,14 +290,12 @@ namespace check {
             }
             // Another's key: look at them all.
             let ws = list::items{ list = b.writes }
-            let mut i: usize = 0
-            while i < ws.len {
+            for i in 0..ws.len {
                 if ws[i].ty == t and same_set{ a = ws[i].into, b = into } and not ws[i].held {
                     let now = set_union{ c, a = ws[i].origins, b = xs }
                     list::at{ list = b.writes, i }.origins = now
                     return
                 }
-                i = i + 1
             }
         } else {
             try! map::put{ m = &b.wkeys, key, value = @as(u32, b.writes.len) }
@@ -529,11 +527,9 @@ namespace check {
                 break
             }
         }
-        let mut i: usize = 0
-        while i < binders.len {
+        for i in 0..binders.len {
             let v = nodes::get{ m = c.local_of, key = name_key{ n = binders[i].field } }
             if v != null { borrow_put{ &c, &b, v, xs = if binders[i].by_ref { place } else { xs } } }
-            i = i + 1
         }
     }
 
@@ -673,17 +669,11 @@ namespace check {
     fn borrow_match_value { mut c: Checker, mut b: BorrowBody, x: syntax::Match } -> BorrowValue {
         let scrut = borrow_expr{ &c, &b, e = x.scrut.* }
         let mut out = borrow_empty{}
-        let mut i: usize = 0
-        while i < x.arms.len {
-            let a = x.arms[i]
-            let mut j: usize = 0
-            while j < a.pats.len {
-                let p = a.pats[j]
+        for a in x.arms {
+            for p in a.pats {
                 borrow_binders_of{ &c, &b, binders = p.binders, xs = part_origins{ c, scrut = x.scrut.*, v = scrut, word = p.variant.text, quals = p.quals.len }, scrut = x.scrut.* }
-                j = j + 1
             }
             out = borrow_merge{ c, a = out, b = borrow_branch{ &c, &b, block = a.body } }
-            i = i + 1
         }
         return out
     }
@@ -941,9 +931,8 @@ namespace check {
         while ks[first] != DEREF { first = first + 1 }
         let mut out = new_set{ c }
         let mut at_step: usize = first
-        let mut j: usize = 0
         let mut ptr_ty = ptr
-        while j < sp.steps.len {
+        for j in 0..sp.steps.len {
             let t = list::items{ list = c.sub_paths }[sp.steps[j]].ty
             let after = sp.afters[j]
             let q = if after.len > 0 and apart_struct{ c, t } { path_under{ &c, at = NONE, ks = after, t } } else { NONE }
@@ -983,7 +972,6 @@ namespace check {
             // The next step's pointer: the value at this step's part.
             at_step = at_step + 1 + after.len
             ptr_ty = if q != NONE { list::items{ list = c.sub_paths }[q].ty } else { t }
-            j = j + 1
         }
         return list::items{ list = out }
     }
@@ -1143,8 +1131,7 @@ namespace check {
             let xs = borrow_origins{ c, v = borrow_expr{ &c, &b, e = v } }
             if lit_call { try! map::put{ m = &b.lit, key = expr_key{ e = v }, value = xs } }
             if not field_is_mut{ fields, name = item_name{ c, it = items[i] } } { aggregate = set_union{ c, a = aggregate, b = xs } }
-            let mut j: usize = 0
-            while j < fields.len {
+            for j in 0..fields.len {
                 if slice::eq_bytes{ a = fields[j].name, b = item_name{ c, it = items[i] } } {
                     if not fields[j].mutable {
                         list::items{ list = actual }[j] = xs
@@ -1184,7 +1171,6 @@ namespace check {
                         list::items{ list = pointee }[j] = pointee_of{ c, xs }
                     }
                 }
-                j = j + 1
             }
             i = i + 1
         }
@@ -1196,8 +1182,7 @@ namespace check {
                 let rv = root_var{ c, v = f.var }
                 let xs = map::get{ m = b.env, key = rv } ifnull { no_vars{} }
                 if not f.mutable { aggregate = set_union{ c, a = aggregate, b = xs } }
-                let mut j: usize = 0
-                while j < fields.len {
+                for j in 0..fields.len {
                     if slice::eq_bytes{ a = fields[j].name, b = f.name } {
                         if f.mutable and handle_type{ c, t = fields[j].ty } {
                             list::items{ list = handles }[j] = rv
@@ -1226,7 +1211,6 @@ namespace check {
                             list::items{ list = local }[j] = rv
                         }
                     }
-                    j = j + 1
                 }
                 i = i + 1
             }
@@ -1594,10 +1578,8 @@ namespace check {
 
     fn same_ids { a: []u32, b: []u32 } -> bool {
         if a.len != b.len { return false }
-        let mut i: usize = 0
-        while i < a.len {
+        for i in 0..a.len {
             if a[i] != b[i] { return false }
-            i = i + 1
         }
         return true
     }
@@ -1868,10 +1850,8 @@ namespace check {
             }
             braced{ callee, items, bind } => { out = borrow_call{ &c, &b, e, callee = callee.*, items, bind, effects = true } }
             array{ elems } => {
-                let mut i: usize = 0
-                while i < elems.len {
+                for i in 0..elems.len {
                     out = borrow_merge{ c, a = out, b = borrow_expr{ &c, &b, e = elems[i] } }
-                    i = i + 1
                 }
             }
             repeat{ elem, count } => {
@@ -1879,10 +1859,8 @@ namespace check {
                 _ = borrow_expr{ &c, &b, e = count.* }
             }
             builtin{ args } => {
-                let mut i: usize = 0
-                while i < args.len {
+                for i in 0..args.len {
                     out = borrow_merge{ c, a = out, b = borrow_expr{ &c, &b, e = args[i] } }
-                    i = i + 1
                 }
             }
             ifx{ x } => { out = borrow_if_value{ &c, &b, x } }
@@ -1899,10 +1877,8 @@ namespace check {
             }
             isx{ e = x, pats } => {
                 let xs = borrow_origins{ c, v = borrow_expr{ &c, &b, e = x.* } }
-                let mut i: usize = 0
-                while i < pats.len {
+                for i in 0..pats.len {
                     borrow_binders_of{ &c, &b, binders = pats[i].binders, xs, scrut = x.* }
-                    i = i + 1
                 }
             }
             else => {}
@@ -2717,8 +2693,7 @@ namespace check {
 
     fn borrow_field { fields: []types::Field, summary: ?Borrow, name: []u8, err: bool, success: bool, quiet: bool } -> Held {
         if summary == null { return Held{ direct = true, through = true, place = true } }
-        let mut i: usize = 0
-        while i < fields.len {
+        for i in 0..fields.len {
             if slice::eq_bytes{ a = fields[i].name, b = name } {
                 let n = @as(u32, i)
                 let mut direct = (not success and has_field{ xs = summary.err, n, through = false, subs = true }) or (not err and has_field{ xs = summary.ok, n, through = false, subs = true })
@@ -2731,7 +2706,6 @@ namespace check {
                 }
                 return Held{ direct, through, place }
             }
-            i = i + 1
         }
         return Held{ direct = true, through = true, place = true }
     }
@@ -2740,8 +2714,7 @@ namespace check {
     // field_sub_paths gives.
     fn borrow_field_whole { fields: []types::Field, summary: ?Borrow, name: []u8, err: bool, success: bool, quiet: bool } -> Held {
         if summary == null { return Held{ direct = true, through = true, place = true } }
-        let mut i: usize = 0
-        while i < fields.len {
+        for i in 0..fields.len {
             if slice::eq_bytes{ a = fields[i].name, b = name } {
                 let n = @as(u32, i)
                 let mut direct = (not success and has_field{ xs = summary.err, n, through = false, subs = false }) or (not err and has_field{ xs = summary.ok, n, through = false, subs = false })
@@ -2754,7 +2727,6 @@ namespace check {
                 }
                 return Held{ direct, through, place }
             }
-            i = i + 1
         }
         return Held{ direct = true, through = true, place = true }
     }

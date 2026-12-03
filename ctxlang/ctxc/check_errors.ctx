@@ -58,9 +58,7 @@ namespace check {
             }
             refer{ &c, n = q0, e = first }
             let mut e = first
-            let mut i: usize = 0
-            while i < p.quals.len {
-                let prev = p.quals[i]
+            for prev at i in p.quals {
                 let space{ ns } = e else {
                     errorf{ &c, at = prev.span, msg = @fmt("`{}` is not a namespace", prev.text) }
                     return NONE
@@ -75,7 +73,6 @@ namespace check {
                     }
                     refer{ &c, n = q, e }
                 }
-                i = i + 1
             }
         }
         let f = found
@@ -85,10 +82,8 @@ namespace check {
         }
         let mut b = message{ c }
         try! utf8::push{ &b, s = if f == null { utf8::from_literal{ "no error `" } } else { utf8::from_literal{ "`" } } }
-        let mut i: usize = 0
-        while i < p.quals.len {
+        for i in 0..p.quals.len {
             try! utf8::push_fmt{ &b, text = @fmt("{}::", p.quals[i].text) }
-            i = i + 1
         }
         try! utf8::push{ &b, s = str{ s = n.text } }
         try! utf8::push{ &b, s = if f == null { utf8::from_literal{ "`" } } else { utf8::from_literal{ "` is not an error" } } }
@@ -127,9 +122,7 @@ namespace check {
         let mut results = list::new(State){ realloc = arena::alloc, heap = c.heap }
         let mut bs = list::new(Branch){ realloc = arena::alloc, heap = c.heap }
         let arms = x.arms
-        let mut i: usize = 0
-        while i < arms.len {
-            let arm = arms[i]
+        for arm at i in arms {
             let skip = bare and i == 0
             let mut first: []u32 = slice::empty(u32){}
             let mut first_name = ""
@@ -144,9 +137,7 @@ namespace check {
                 rest_word = "else"
             }
             let mut kinds: u32 = 0          // 1: `ok` or `err`, 2: errors
-            let mut k: usize = 0
-            while k < arm.pats.len {
-                let p = arm.pats[k]
+            for p at k in arm.pats {
                 let word = p.variant.text
                 let mut fields: ?[]types::Field = null
                 let mut known = true
@@ -190,7 +181,6 @@ namespace check {
                 } else {
                     same_binds{ &c, first_name, first, variant = word, mine = bv, binders = p.binders, at = p.span, within = "arm" }
                 }
-                k = k + 1
             }
             if kinds == 3 { error{ &c, at = arm.span, msg = utf8::from_literal{ "an arm can't list `ok` or `err` with errors" } } }
             restore{ &c, s = s0 }
@@ -200,7 +190,6 @@ namespace check {
                 add_branch{ xs = &bs, b = branch{ &c, b = arm.body, vars = first, facts = slice::empty(Fact){}, exp, value = value and not bare, drop } }
             }
             add_state{ xs = &results, s = save{ c } }
-            i = i + 1
         }
         let ok_seen = has_id{ xs = list::items{ list = seen }, n = 0 }
         let err_seen = has_id{ xs = list::items{ list = seen }, n = 1 }
@@ -332,9 +321,7 @@ namespace check {
     // only the first.
     fn finish_matches { mut c: Checker } {
         let ps = list::items{ list = c.pending }
-        let mut i: usize = 0
-        while i < ps.len {
-            let p = ps[i]
+        for p in ps {
             let set = set_of{ c, t = p.errs }
             let mut j: usize = 0
             while j < p.listed.len {
@@ -355,7 +342,6 @@ namespace check {
                 j = j + 1
             }
             if p.test {
-                i = i + 1
                 continue
             }
             let mut missing = list::new(u32){ realloc = arena::alloc, heap = c.heap }
@@ -382,17 +368,14 @@ namespace check {
             } else if missing.len == 0 and not open {
                 errorf{ &c, at = rest, msg = @fmt("`{}` is unreachable: every error is already listed", p.rest_word) }
             }
-            i = i + 1
         }
     }
 
     // "a::x, b::y"
     fn fault_names { c: Checker, ds: []u32, mut b: utf8::Builder(Heap) } -> ! {
-        let mut i: usize = 0
-        while i < ds.len {
+        for i in 0..ds.len {
             if i > 0 { try utf8::push{ &b, s = utf8::from_literal{ ", " } } }
             try utf8::push{ &b, s = str{ s = get_decl{ c, d = ds[i] }.qual } }
-            i = i + 1
         }
     }
 
@@ -431,10 +414,8 @@ namespace check {
         match types::get{ s = c.ty, id = t } {
             enumeration{ decl } => {
                 let names = enum_names{ c, d = decl }
-                let mut i: usize = 0
-                while i < names.len {
+                for i in 0..names.len {
                     add_variant{ xs = &out, v = Variant{ name = names[i], fields = null } }
-                    i = i + 1
                 }
             }
             opt{ elem } => {
@@ -445,16 +426,13 @@ namespace check {
             }
             sum{ decl, args } => {
                 let vs = get_decl{ c, d = decl }.variants
-                let mut i: usize = 0
-                while i < vs.len {
-                    let v = vs[i]
+                for v in vs {
                     let fs = v.fields
                     if fs == null {
                         add_variant{ xs = &out, v }
                     } else {
                         add_variant{ xs = &out, v = Variant{ name = v.name, fields = subst_fields{ &c, fields = fs, decl, args } } }
                     }
-                    i = i + 1
                 }
             }
             // `!T`: `ok{ value }` (`ok` alone for a bare `!`) and `err{ error }`.
@@ -473,11 +451,9 @@ namespace check {
             // An error: one variant per error of its set, which must be inferred by now.
             errs => { return variants_of{ &c, t = eset_of{ &c, t } } }
             eset{ errs } => {
-                let mut i: usize = 0
-                while i < errs.len {
+                for i in 0..errs.len {
                     let d = get_decl{ c, d = errs[i] }
                     add_variant{ xs = &out, v = Variant{ name = d.qual, fields = fault_fields{ c, d = errs[i] } } }
-                    i = i + 1
                 }
             }
             else => {}
@@ -488,11 +464,8 @@ namespace check {
     fn subst_fields { mut c: Checker, fields: []types::Field, decl: u32, args: []Id } -> []types::Field {
         if args.len == 0 { return fields }
         let mut out = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
-        let mut i: usize = 0
-        while i < fields.len {
-            let f = fields[i]
+        for f in fields {
             add_field{ xs = &out, f = types::Field{ name = f.name, mutable = f.mutable, ty = types::subst{ s = &c.ty, t = f.ty, decl, args } } }
-            i = i + 1
         }
         return list::items{ list = out }
     }
@@ -578,8 +551,7 @@ namespace check {
         let mut offs = list::new(u64){ realloc = arena::alloc, heap = c.heap }
         let mut off: u64 = 0
         let mut al: u64 = 1
-        let mut i: usize = 0
-        while i < fields.len {
+        for i in 0..fields.len {
             let fl = layout{ &c, t = fields[i].ty }
             if fl == null { return null }
             if untagged {
@@ -592,7 +564,6 @@ namespace check {
                 off = off + fl.size
             }
             if fl.align > al { al = fl.align }
-            i = i + 1
         }
         return Offsets{ layout = Layout{ size = align_up{ n = off, a = al }, align = al }, offs = list::items{ list = offs } }
     }
@@ -612,15 +583,13 @@ namespace check {
             let mut offs = list::new(u64){ realloc = arena::alloc, heap = c.heap }
             if fs != null {
                 let mut off: u64 = 0
-                let mut j: usize = 0
-                while j < fs.len {
+                for j in 0..fs.len {
                     let fl = layout{ &c, t = fs[j].ty }
                     if fl == null { return null }
                     off = align_up{ n = off, a = fl.align }
                     push_u64{ xs = &offs, n = off }
                     off = off + fl.size
                     if fl.align > pal { pal = fl.align }
-                    j = j + 1
                 }
                 if off > psize { psize = off }
             }
@@ -633,10 +602,8 @@ namespace check {
         i = 0
         while i < all.len {
             let xs = all[i]
-            let mut j: usize = 0
-            while j < xs.len {
+            for j in 0..xs.len {
                 xs[j] = xs[j] + pay
-                j = j + 1
             }
             i = i + 1
         }
@@ -682,10 +649,8 @@ namespace check {
             }
             cap{ fields } => {
                 if fields != null {
-                    let mut i: usize = 0
-                    while i < fields.len {
+                    for i in 0..fields.len {
                         if fields[i].external { unchecked{ &c, at = fields[i].name.span, what = utf8::from_literal{ "a C variable" }, checked = utf8::from_literal{ "" } } }
-                        i = i + 1
                     }
                 }
             }
@@ -697,14 +662,11 @@ namespace check {
     // may meet one mistake more than once. The notes said before it (`note`) go with it.
     fn error { mut c: Checker, at: source::Span, msg: utf8::String } {
         let ds = diag::items{ diags = c.diags.* }
-        let mut i: usize = 0
-        while i < ds.len {
-            let d = ds[i]
+        for d in ds {
             if d.span.file == at.file and d.span.start == at.start and utf8::eq{ a = d.msg, b = msg } {
                 diag::unstage{ diags = c.diags }
                 return
             }
-            i = i + 1
         }
         diag::error{ diags = c.diags, span = at, msg }
     }

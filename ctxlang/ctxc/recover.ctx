@@ -50,11 +50,9 @@ namespace recover {
         let symbols = list::items{ list = syms }
         let toks = lexed.tokens
         let mut widest: usize = 0
-        let mut i: usize = 0
-        while i < toks.len {
+        for i in 0..toks.len {
             let w = @as(usize, toks[i].span.end - toks[i].span.start)
             if w > widest { widest = w }
-            i = i + 1
         }
         let buf = try! alloc::make(u8){ realloc = arena::alloc, &heap, count = text.len + widest + 1 }
         let mut count: u32 = 0
@@ -132,10 +130,8 @@ namespace recover {
         let seen = try! alloc::make(u8){ realloc = arena::alloc, &heap, count = @as(usize, tree.ids) }
         slice::fill{ s = seen, v = 0 }
         let mut shape = Check{ ids = tree.ids, seen, problem = null }
-        let mut i: usize = 0
-        while i < tree.decls.len {
+        for i in 0..tree.decls.len {
             decl{ c = &shape, x = tree.decls[i], lo = 0, hi = @as(u32, text.len) }
-            i = i + 1
         }
         if shape.problem != null { return shape.problem }
         if clean and is_cut {
@@ -160,9 +156,7 @@ namespace recover {
         collect{ &syms, &heap, prefix = "", decls = tree.decls }
         let have = list::items{ list = syms }
         let mut k: usize = 0
-        let mut i: usize = 0
-        while i < symbols.len {
-            let s = symbols[i]
+        for s in symbols {
             if s.span.start < cut and cut < s.span.end and s.braced and errors == 0 and not fieldless{ have, s } {
                 return utf8::from_literal{ "no error for a cut inside a declaration" }
             }
@@ -170,7 +164,6 @@ namespace recover {
                 while k < have.len and not same{ a = have[k], b = s } { k = k + 1 }
                 if k == have.len { return utf8::from_literal{ "a declaration before the cut is missing" } }
             }
-            i = i + 1
         }
         return null
     }
@@ -178,10 +171,8 @@ namespace recover {
     // Whether a capability or an error with fields, s, is one without in have: cut before its
     // braces.
     fn fieldless { have: []Symbol, s: Symbol } -> bool {
-        let mut i: usize = 0
-        while i < have.len {
+        for i in 0..have.len {
             if (have[i].kind == 'k' or have[i].kind == 'r') and not have[i].braced and same{ a = have[i], b = s } { return true }
-            i = i + 1
         }
         return false
     }
@@ -257,10 +248,8 @@ namespace recover {
     }
 
     fn names { mut c: Check, xs: []syntax::Name, lo: u32, hi: u32 } {
-        let mut i: usize = 0
-        while i < xs.len {
+        for i in 0..xs.len {
             name{ &c, n = xs[i], lo, hi }
-            i = i + 1
         }
     }
 
@@ -307,27 +296,21 @@ namespace recover {
             sum{ name = n, tparams, variants } => {
                 name{ &c, n, lo = a, hi = b }
                 names{ &c, xs = tparams, lo = a, hi = b }
-                let mut i: usize = 0
-                while i < variants.len {
-                    let v = variants[i]
+                for v in variants {
                     within{ &c, span = v.span, lo = a, hi = b }
                     name{ &c, n = v.name, lo = v.span.start, hi = v.span.end }
                     let fields = v.fields
                     if fields != null { field_list{ &c, xs = fields, lo = v.span.start, hi = v.span.end } }
-                    i = i + 1
                 }
             }
             enumeration{ name = n, base, variants } => {
                 name{ &c, n, lo = a, hi = b }
                 type_expr{ &c, t = base, lo = a, hi = b }
-                let mut i: usize = 0
-                while i < variants.len {
-                    let v = variants[i]
+                for v in variants {
                     within{ &c, span = v.span, lo = a, hi = b }
                     name{ &c, n = v.name, lo = v.span.start, hi = v.span.end }
                     let value = v.value
                     if value != null { expr{ &c, e = value, lo = v.span.start, hi = v.span.end } }
-                    i = i + 1
                 }
             }
             alias{ name = n, tparams, ty } => {
@@ -343,11 +326,9 @@ namespace recover {
             cap{ name = n, fields, includes } => {
                 name{ &c, n, lo = a, hi = b }
                 if fields != null { field_list{ &c, xs = fields, lo = a, hi = b } }
-                let mut i: usize = 0
-                while i < includes.len {
+                for i in 0..includes.len {
                     within{ &c, span = includes[i].span, lo = a, hi = b }
                     type_expr{ &c, t = includes[i].ty, lo = includes[i].span.start, hi = includes[i].span.end }
-                    i = i + 1
                 }
             }
             fault{ name = n, fields } => {
@@ -356,10 +337,8 @@ namespace recover {
             }
             space{ name = n, decls } => {
                 name{ &c, n, lo = a, hi = b }
-                let mut i: usize = 0
-                while i < decls.len {
+                for i in 0..decls.len {
                     decl{ &c, x = decls[i], lo = a, hi = b }
-                    i = i + 1
                 }
             }
         }
@@ -379,13 +358,10 @@ namespace recover {
 
     // The attributes of a field that starts at `at`, all before it.
     fn field_attrs { mut c: Check, xs: []syntax::Attr, at: u32, lo: u32, hi: u32 } {
-        let mut k: usize = 0
-        while k < xs.len {
-            let a = xs[k]
+        for a in xs {
             within{ &c, span = a.span, lo, hi }
             if a.span.end > at { fail{ &c, msg = utf8::from_literal{ "an attribute after its field's start" } } }
             expr{ &c, e = a.value, lo = a.span.start, hi = a.span.end }
-            k = k + 1
         }
     }
 
@@ -427,40 +403,30 @@ namespace recover {
     }
 
     fn seg_list { mut c: Check, segs: []syntax::Seg, lo: u32, hi: u32 } {
-        let mut i: usize = 0
-        while i < segs.len {
-            let s = segs[i]
+        for s in segs {
             name{ &c, n = s.name, lo, hi }
             let targs = s.targs
             if targs != null {
-                let mut k: usize = 0
-                while k < targs.len {
+                for k in 0..targs.len {
                     type_expr{ &c, t = targs[k], lo, hi }
-                    k = k + 1
                 }
             }
-            i = i + 1
         }
     }
 
     fn block { mut c: Check, x: syntax::Block, lo: u32, hi: u32 } {
         node{ &c, id = x.id, span = x.span, lo, hi }
-        let mut i: usize = 0
-        while i < x.stmts.len {
+        for i in 0..x.stmts.len {
             stmt{ &c, s = x.stmts[i], lo = x.span.start, hi = x.span.end }
-            i = i + 1
         }
     }
 
     fn binder_list { mut c: Check, xs: []syntax::Binder, lo: u32, hi: u32 } {
-        let mut i: usize = 0
-        while i < xs.len {
-            let x = xs[i]
+        for x in xs {
             within{ &c, span = x.span, lo, hi }
             name{ &c, n = x.field, lo = x.span.start, hi = x.span.end }
             let local = x.local
             if local != null { name{ &c, n = local, lo = x.span.start, hi = x.span.end } }
-            i = i + 1
         }
     }
 
@@ -526,10 +492,8 @@ namespace recover {
         while i < x.arms.len {
             let arm = x.arms[i]
             within{ &c, span = arm.span, lo, hi }
-            let mut k: usize = 0
-            while k < arm.pats.len {
+            for k in 0..arm.pats.len {
                 pattern{ &c, pat = arm.pats[k], lo = arm.span.start, hi = arm.span.end }
-                k = k + 1
             }
             block{ &c, x = arm.body, lo = arm.span.start, hi = arm.span.end }
             i = i + 1
@@ -567,13 +531,10 @@ namespace recover {
             }
             braced{ callee, items } => {
                 expr{ &c, e = callee.*, lo = a, hi = b }
-                let mut i: usize = 0
-                while i < items.len {
-                    let item = items[i]
+                for item in items {
                     within{ &c, span = item.span, lo = a, hi = b }
                     name{ &c, n = item.name, lo = item.span.start, hi = item.span.end }
                     expr{ &c, e = item.value, lo = item.span.start, hi = item.span.end }
-                    i = i + 1
                 }
             }
             paren_call{ callee, args, parens } => {
@@ -590,10 +551,8 @@ namespace recover {
                 expr{ &c, e = y.*, lo = a, hi = b }
             }
             array{ elems } => {
-                let mut i: usize = 0
-                while i < elems.len {
+                for i in 0..elems.len {
                     expr{ &c, e = elems[i], lo = a, hi = b }
-                    i = i + 1
                 }
             }
             repeat{ elem, count } => {
@@ -603,10 +562,8 @@ namespace recover {
             builtin{ name = n, targ, args } => {
                 name{ &c, n, lo = a, hi = b }
                 if targ != null { type_expr{ &c, t = targ.*, lo = a, hi = b } }
-                let mut i: usize = 0
-                while i < args.len {
+                for i in 0..args.len {
                     expr{ &c, e = args[i], lo = a, hi = b }
-                    i = i + 1
                 }
             }
             ifx{ x } => { if_node{ &c, x, lo = a, hi = b } }
@@ -618,10 +575,8 @@ namespace recover {
             trye{ e = x } => { expr{ &c, e = x.*, lo = a, hi = b } }
             isx{ e = x, pats } => {
                 expr{ &c, e = x.*, lo = a, hi = b }
-                let mut i: usize = 0
-                while i < pats.len {
+                for i in 0..pats.len {
                     pattern{ &c, pat = pats[i], lo = a, hi = b }
-                    i = i + 1
                 }
             }
         }

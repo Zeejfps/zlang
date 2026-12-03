@@ -203,10 +203,8 @@ namespace check {
     // Every read-only field, and what each one's pointees hold.
     fn borrow_all { c: Checker, fields: []types::Field } -> []u32 {
         let mut out = no_vars{}
-        let mut i: usize = 0
-        while i < fields.len {
+        for i in 0..fields.len {
             if not fields[i].mutable { out = set_add{ c, xs = out, n = @as(u32, i) } }
-            i = i + 1
         }
         return set_union{ c, a = out, b = primed{ c, xs = out } }
     }
@@ -418,8 +416,7 @@ namespace check {
         let paths = list::items{ list = c.sub_paths }
         let mut best = NONE
         let mut depth: u32 = 0
-        let mut i: usize = 0
-        while i < ps.len {
+        for i in 0..ps.len {
             let mut j = i + 1
             while j < ps.len {
                 let m = path_meet{ c, a = ps[i], b = ps[j] }
@@ -429,7 +426,6 @@ namespace check {
                 }
                 j = j + 1
             }
-            i = i + 1
         }
         return best
     }
@@ -624,10 +620,8 @@ namespace check {
                 if has_id{ xs = list::items{ list = seen }, n = decl } { return false }
                 push{ xs = &seen, n = decl }
                 let fs = struct_fields{ &c, t = x }
-                let mut i: usize = 0
-                while i < fs.len {
+                for i in 0..fs.len {
                     if reaches_ptr_place{ &c, t = fs[i].ty, &seen } { return true }
-                    i = i + 1
                 }
                 return false
             }
@@ -635,17 +629,13 @@ namespace check {
                 if has_id{ xs = list::items{ list = seen }, n = decl } { return false }
                 push{ xs = &seen, n = decl }
                 let vs = variants_of{ &c, t = x }
-                let mut i: usize = 0
-                while i < vs.len {
+                for i in 0..vs.len {
                     let fs = vs[i].fields
                     if fs != null {
-                        let mut j: usize = 0
-                        while j < fs.len {
+                        for j in 0..fs.len {
                             if reaches_ptr_place{ &c, t = fs[j].ty, &seen } { return true }
-                            j = j + 1
                         }
                     }
-                    i = i + 1
                 }
                 return false
             }
@@ -720,15 +710,6 @@ namespace check {
             if is_sub{ x = y } and whole_of{ x = y } == w and path_starts{ c, a = sub_field{ x = y }, b = sub_field{ x } } { return true }
         }
         return false
-    }
-
-    // How much a summary holds: one made again from summaries that only grew holds what it
-    // held, and more if this is more.
-    fn borrow_size { s: Borrow } -> usize {
-        let mut n = s.ok.len + s.err.len
-        for w in s.writes { n = n + 1 + w.origins.len + w.into.len }
-        for r in s.results { n = n + 1 + r.ok.len + r.err.len }
-        return n
     }
 
     // The fn whose body calls d, in a cycle with it, reaches number n: its lowest goes down to
@@ -1164,14 +1145,12 @@ namespace check {
     // What the tasks a fn starts into its `mut` handle fields may return, by its body b.
     fn collect_own_results { c: Checker, b: BorrowBody, fields: []types::Field } -> []BorrowResult {
         let mut out = list::new(BorrowResult){ realloc = arena::alloc, heap = c.heap }
-        let mut i: usize = 0
-        while i < fields.len {
+        for i in 0..fields.len {
             if fields[i].mutable and handle_type{ c, t = fields[i].ty } {
                 if let r = map::get{ m = b.results, key = b.first + @as(u32, i) } {
                     if r.ok.len + r.err.len > 0 { try! list::push{ list = &out, item = BorrowResult{ field = @as(u32, i), ok = undeeped{ c, xs = expand_locals{ c, b, xs = r.ok } }, err = undeeped{ c, xs = expand_locals{ c, b, xs = r.err } } } } }
                 }
             }
-            i = i + 1
         }
         return list::items{ list = out }
     }

@@ -122,11 +122,9 @@ namespace ir_print {
             char{ &o, c = ' ' }
             flag{ &o, b = x.framework }
             text{ &o, a = " [" }
-            let mut k: usize = 0
-            while k < x.dirs.len {
+            for k in 0..x.dirs.len {
                 if k > 0 { char{ &o, c = ' ' } }
                 quote{ &o, b = x.dirs[k] }
-                k = k + 1
             }
             text{ &o, a = "])\n" }
             i = i + 1
@@ -177,8 +175,7 @@ namespace ir_print {
                 char{ &o, c = ' ' }
                 num{ &o, n = pay_off }
                 text{ &o, a = " [" }
-                let mut i = 0
-                while i < variants.len {
+                for i in 0..variants.len {
                     if i > 0 { char{ &o, c = ' ' } }
                     let v = variants[i]
                     char{ &o, c = '(' }
@@ -189,7 +186,6 @@ namespace ir_print {
                         some{ value }  => { field_list{ &o, fields = value } }
                     }
                     char{ &o, c = ')' }
-                    i = i + 1
                 }
                 char{ &o, c = ']' }
             }
@@ -248,8 +244,7 @@ namespace ir_print {
     // [(NAME T OFFSET)...]
     fn field_list { mut o: Out, fields: []ir::Field } {
         char{ &o, c = '[' }
-        let mut i = 0
-        while i < fields.len {
+        for i in 0..fields.len {
             if i > 0 { char{ &o, c = ' ' } }
             let f = fields[i]
             char{ &o, c = '(' }
@@ -259,7 +254,6 @@ namespace ir_print {
             char{ &o, c = ' ' }
             num{ &o, n = f.offset }
             char{ &o, c = ')' }
-            i = i + 1
         }
         char{ &o, c = ']' }
     }
@@ -267,8 +261,7 @@ namespace ir_print {
     // [(NAME MUT T)...]
     fn param_list { mut o: Out, params: []ir::Param } {
         char{ &o, c = '[' }
-        let mut i = 0
-        while i < params.len {
+        for i in 0..params.len {
             if i > 0 { char{ &o, c = ' ' } }
             let p = params[i]
             char{ &o, c = '(' }
@@ -278,7 +271,6 @@ namespace ir_print {
             char{ &o, c = ' ' }
             num{ &o, n = p.ty }
             char{ &o, c = ')' }
-            i = i + 1
         }
         char{ &o, c = ']' }
     }
@@ -306,8 +298,7 @@ namespace ir_print {
         num{ &o, n = f.ret }
         if not external {
             text{ &o, a = " [" }
-            let mut i = 0
-            while i < f.locals.len {
+            for i in 0..f.locals.len {
                 if i > 0 { char{ &o, c = ' ' } }
                 let l = f.locals[i]
                 char{ &o, c = '(' }
@@ -315,7 +306,6 @@ namespace ir_print {
                 char{ &o, c = ' ' }
                 num{ &o, n = l.ty }
                 char{ &o, c = ')' }
-                i = i + 1
             }
             text{ &o, a = "] " }
             block{ &o, b = f.body, depth = 0 }
@@ -332,11 +322,9 @@ namespace ir_print {
             return
         }
         char{ &o, c = '{' }
-        let mut i = 0
-        while i < b.stmts.len {
+        for i in 0..b.stmts.len {
             newline{ &o, depth = depth + 1 }
             stmt{ &o, s = b.stmts[i], depth = depth + 1 }
-            i = i + 1
         }
         if b.result != null {
             newline{ &o, depth = depth + 1 }
@@ -457,8 +445,7 @@ namespace ir_print {
     // A case's values, then its ranges `LO..HI` (both included); `_` for `else`.
     fn case_list { mut o: Out, cases: []ir::Case, depth: u32 } {
         char{ &o, c = '[' }
-        let mut i: usize = 0
-        while i < cases.len {
+        for i in 0..cases.len {
             if i > 0 { char{ &o, c = ' ' } }
             let c = cases[i]
             char{ &o, c = '(' }
@@ -485,15 +472,13 @@ namespace ir_print {
             char{ &o, c = ' ' }
             block{ &o, b = c.body, depth }
             char{ &o, c = ')' }
-            i = i + 1
         }
         char{ &o, c = ']' }
     }
 
     fn arm_list { mut o: Out, arms: []ir::Arm, depth: u32 } {
         char{ &o, c = '[' }
-        let mut i = 0
-        while i < arms.len {
+        for i in 0..arms.len {
             if i > 0 { char{ &o, c = ' ' } }
             let a = arms[i]
             char{ &o, c = '(' }
@@ -501,8 +486,7 @@ namespace ir_print {
                 char{ &o, c = '_' }
             } else {
                 char{ &o, c = '[' }
-                let mut j = 0
-                while j < a.pats.len {
+                for j in 0..a.pats.len {
                     if j > 0 { char{ &o, c = ' ' } }
                     let p = a.pats[j]
                     char{ &o, c = '(' }
@@ -510,14 +494,12 @@ namespace ir_print {
                     char{ &o, c = ' ' }
                     bind_list{ &o, binds = p.binds }
                     char{ &o, c = ')' }
-                    j = j + 1
                 }
                 char{ &o, c = ']' }
             }
             char{ &o, c = ' ' }
             block{ &o, b = a.body, depth }
             char{ &o, c = ')' }
-            i = i + 1
         }
         char{ &o, c = ']' }
     }
@@ -525,8 +507,7 @@ namespace ir_print {
     // [(SLOT FIELD BYREF)...]
     fn bind_list { mut o: Out, binds: []ir::Bind } {
         char{ &o, c = '[' }
-        let mut i = 0
-        while i < binds.len {
+        for i in 0..binds.len {
             if i > 0 { char{ &o, c = ' ' } }
             let b = binds[i]
             char{ &o, c = '(' }
@@ -536,7 +517,6 @@ namespace ir_print {
             char{ &o, c = ' ' }
             flag{ &o, b = b.by_ref }
             char{ &o, c = ')' }
-            i = i + 1
         }
         char{ &o, c = ']' }
     }
@@ -648,11 +628,9 @@ namespace ir_print {
             array{ elems }            => {
                 head{ &o, e, a = "array" }
                 text{ &o, a = " [" }
-                let mut i = 0
-                while i < elems.len {
+                for i in 0..elems.len {
                     if i > 0 { char{ &o, c = ' ' } }
                     expr{ &o, e = elems[i], depth }
-                    i = i + 1
                 }
                 char{ &o, c = ']' }
             }
@@ -703,11 +681,9 @@ namespace ir_print {
                 atomic_op{ &o, op }
                 spaced{ &o, n = order }
                 text{ &o, a = " [" }
-                let mut i = 0
-                while i < args.len {
+                for i in 0..args.len {
                     if i > 0 { char{ &o, c = ' ' } }
                     expr{ &o, e = args[i], depth }
-                    i = i + 1
                 }
                 char{ &o, c = ']' }
             }
@@ -743,8 +719,7 @@ namespace ir_print {
     // ` [(INDEX E)...]`
     fn arg_list { mut o: Out, args: []ir::Arg, depth: u32 } {
         text{ &o, a = " [" }
-        let mut i = 0
-        while i < args.len {
+        for i in 0..args.len {
             if i > 0 { char{ &o, c = ' ' } }
             let a = args[i]
             char{ &o, c = '(' }
@@ -752,7 +727,6 @@ namespace ir_print {
             char{ &o, c = ' ' }
             expr{ &o, e = a.value, depth }
             char{ &o, c = ')' }
-            i = i + 1
         }
         char{ &o, c = ']' }
     }
@@ -836,9 +810,7 @@ namespace ir_print {
     // A string: printable ASCII other than `"` and `\` as is, every other byte as \xHH.
     fn quote { mut o: Out, b: ir::Bytes } {
         char{ &o, c = '"' }
-        let mut i = 0
-        while i < b.len {
-            let c = b[i]
+        for c in b {
             if c >= 32 and c <= 126 and c != '"' and c != '\\' {
                 char{ &o, c }
             } else {
@@ -847,7 +819,6 @@ namespace ir_print {
                 char{ &o, c = hex{ d = c / 16 } }
                 char{ &o, c = hex{ d = c % 16 } }
             }
-            i = i + 1
         }
         char{ &o, c = '"' }
     }

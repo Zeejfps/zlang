@@ -19,10 +19,8 @@ namespace check {
 
     fn split_post { mut c: Checker } {
         let xs = list::items{ list = c.split_cands }
-        let mut i: usize = 0
-        while i < xs.len {
+        for i in 0..xs.len {
             split_check{ &c, k = xs[i] }
-            i = i + 1
         }
     }
 
@@ -41,17 +39,13 @@ namespace check {
         let second = if k.a.holder.len == 0 { k.b } else { k.a }
         let xs = split_uses{ &c, k, r = first }
         let ys = split_uses{ &c, k, r = second }
-        let mut i: usize = 0
-        while i < xs.len {
-            let mut j: usize = 0
-            while j < ys.len {
+        for i in 0..xs.len {
+            for j in 0..ys.len {
                 if (xs[i].write or ys[j].write) and overlap{ p = xs[i].p, q = ys[j].p } {
                     split_error{ &c, k, first, second, x = xs[i], y = ys[j] }
                     return
                 }
-                j = j + 1
             }
-            i = i + 1
         }
     }
 
@@ -63,13 +57,11 @@ namespace check {
             return list::items{ list = out }
         }
         let s = fn_uses{ &c, d = k.callee }
-        let mut i: usize = 0
-        while i < s.len {
+        for i in 0..s.len {
             // What is lent out may be read, or changed, through the address: a use like any.
             if slice::eq_bytes{ a = s[i].field, b = r.field } {
                 try! list::push{ list = &out, item = SplitUse{ p = ord_extend{ c, p = r.p, steps = s[i].steps }, write = s[i].write, u = s[i] } }
             }
-            i = i + 1
         }
         return list::items{ list = out }
     }
@@ -126,10 +118,8 @@ namespace check {
 
     fn places_of { c: Checker, rs: []HeldRef } -> []Place {
         let mut out = list::new(Place){ realloc = arena::alloc, heap = c.heap }
-        let mut i: usize = 0
-        while i < rs.len {
+        for i in 0..rs.len {
             add_place{ xs = &out, p = rs[i].p }
-            i = i + 1
         }
         return list::items{ list = out }
     }
@@ -178,10 +168,8 @@ namespace check {
             isx{ e = x } => { return calm{ e = x.* } }
             braced{ callee, items, bind } => {
                 if not bind or not calm{ e = callee.* } { return false }
-                let mut i: usize = 0
-                while i < items.len {
+                for i in 0..items.len {
                     if not calm{ e = items[i].value } { return false }
-                    i = i + 1
                 }
                 return true
             }
@@ -219,11 +207,8 @@ namespace check {
         c.ord_precise = true
         split_post{ &c }
         let xs = list::items{ list = c.ord_cands }
-        let mut i: usize = 0
-        while i < xs.len {
-            let k = xs[i]
+        for k in xs {
             if let x = order_clash{ &c, e = k.e, callee = k.callee, items = k.items } { order_error{ &c, e = k.e, callee = k.callee, items = k.items, x } }
-            i = i + 1
         }
         c.ord_precise = false
     }
@@ -312,16 +297,12 @@ namespace check {
 
     // A write of part pa and one of part pb that overlap, if there are.
     fn both_write { xs: []Use, pa: u32, pb: u32 } -> ?Clash {
-        let mut i: usize = 0
-        while i < xs.len {
+        for i in 0..xs.len {
             if xs[i].write and xs[i].part == pa {
-                let mut j: usize = 0
-                while j < xs.len {
+                for j in 0..xs.len {
                     if xs[j].write and xs[j].part == pb and overlap{ p = xs[i].p, q = xs[j].p } { return Clash{ w = xs[i], r = xs[j] } }
-                    j = j + 1
                 }
             }
-            i = i + 1
         }
         return null
     }
@@ -454,10 +435,8 @@ namespace check {
     }
 
     fn ord_list { mut c: Checker, xs: []syntax::Expr, part: u32, mut us: list::List(Use, Heap) } {
-        let mut i: usize = 0
-        while i < xs.len {
+        for i in 0..xs.len {
             ord_expr{ &c, e = xs[i], part, &us }
-            i = i + 1
         }
     }
 
@@ -521,10 +500,8 @@ namespace check {
             return
         }
         let s = fn_uses{ &c, d }
-        let mut i: usize = 0
-        while i < s.len {
+        for i in 0..s.len {
             if not s[i].lent and slice::eq_bytes{ a = s[i].field, b = name } { ord_use{ &c, p = ord_extend{ c, p, steps = s[i].steps }, part, write = s[i].write and mutable, at, &us } }
-            i = i + 1
         }
     }
 
@@ -623,10 +600,8 @@ namespace check {
     }
 
     fn ord_held { mut c: Checker, places: []Place, part: u32, at: source::Span, mut us: list::List(Use, Heap) } {
-        let mut i: usize = 0
-        while i < places.len {
+        for i in 0..places.len {
             ord_use{ &c, p = places[i], part, write = true, at, &us }
-            i = i + 1
         }
     }
 
@@ -641,12 +616,9 @@ namespace check {
         let lending = c.ord_lending
         if sink or atomic { c.ord_lending = true }
         defer c.ord_lending = lending
-        let mut i: usize = 0
-        while i < args.len {
-            let a = args[i]
+        for a in args {
             ord_expr{ &c, e = a, part, &us }
             if sink { ord_held{ &c, places = held_of{ c, e = a }, part, at = a.span, &us } }
-            i = i + 1
         }
     }
 
@@ -668,21 +640,15 @@ namespace check {
         }
         if not viewed { ord_expr{ &c, e = x.scrut.*, part, &us } }
         let mut by_ref = false
-        let mut i: usize = 0
-        while i < x.arms.len {
+        for i in 0..x.arms.len {
             let ps = x.arms[i].pats
-            let mut k: usize = 0
-            while k < ps.len {
+            for k in 0..ps.len {
                 let bs = ps[k].binders
-                let mut j: usize = 0
-                while j < bs.len {
+                for j in 0..bs.len {
                     if bs[j].by_ref { by_ref = true }
-                    j = j + 1
                 }
-                k = k + 1
             }
             ord_block{ &c, b = x.arms[i].body, part, &us }
-            i = i + 1
         }
         if by_ref and x.scrut.*.k is addr{ e = y } {
             if let p = place_path{ c, e = y.* } { ord_use{ &c, p, part, write = true, at = y.*.span, &us } }
@@ -690,10 +656,8 @@ namespace check {
     }
 
     fn ord_block { mut c: Checker, b: syntax::Block, part: u32, mut us: list::List(Use, Heap) } {
-        let mut i: usize = 0
-        while i < b.stmts.len {
+        for i in 0..b.stmts.len {
             ord_stmt{ &c, s = b.stmts[i], part, &us }
-            i = i + 1
         }
     }
 
@@ -797,13 +761,10 @@ namespace check {
             try! map::put{ m = &c.ord_state, key = g, value = 1 }
             push{ xs = &found, n = g }
             let callees = ord_extract{ &c, d = g }
-            let mut i: usize = 0
-            while i < callees.len {
-                let h = callees[i]
+            for h in callees {
                 let deps = map::get{ m = c.ord_deps, key = h } ifnull { slice::empty(u32){} }
                 if not has_id{ xs = deps, n = g } { try! map::put{ m = &c.ord_deps, key = h, value = set_add{ c, xs = deps, n = g } } }
                 if map::get{ m = c.ord_state, key = h } == null { push{ xs = &stack, n = h } }
-                i = i + 1
             }
         }
         // Grow them until none grows: a fn whose summary grew has its callers grown again.
@@ -821,13 +782,11 @@ namespace check {
             try! map::put{ m = &queued, key = g, value = false }
             if ord_grow{ &c, d = g } {
                 let deps = map::get{ m = c.ord_deps, key = g } ifnull { slice::empty(u32){} }
-                let mut k: usize = 0
-                while k < deps.len {
+                for k in 0..deps.len {
                     if map::get{ m = c.ord_state, key = deps[k] } == 1 and map::get{ m = queued, key = deps[k] } != true {
                         push{ xs = &queue, n = deps[k] }
                         try! map::put{ m = &queued, key = deps[k], value = true }
                     }
-                    k = k + 1
                 }
             }
         }
@@ -866,12 +825,10 @@ namespace check {
         let xs = list::items{ list = us }
         let out = list::at{ list = c.ord_lists, i = @as(usize, ix) }
         let none = slice::empty([]u8){}
-        let mut i: usize = 0
-        while i < xs.len {
+        for i in 0..xs.len {
             if let f = ord_field{ c, d, first, root = xs[i].p.root } {
                 _ = ord_add{ &c, d, out, field = f, a = xs[i].p.steps, b = none, write = xs[i].write, lent = xs[i].lent, at = xs[i].at, by = d }
             }
-            i = i + 1
         }
         return list::items{ list = c.ord_callees_now }
     }
@@ -939,10 +896,8 @@ namespace check {
     // FNV-1a over bytes, from h.
     fn ord_hash { h: u64, bytes: []u8 } -> u64 {
         let mut x = h
-        let mut i: usize = 0
-        while i < bytes.len {
+        for i in 0..bytes.len {
             x = (x ^ @as(u64, bytes[i])) *% 1099511628211
-            i = i + 1
         }
         return x
     }
@@ -996,8 +951,7 @@ namespace check {
     fn place_str { c: Checker, p: Place } -> utf8::String {
         let mut b = message{ c }
         try! utf8::push{ &b, s = str{ s = get_var{ c, v = p.root }.name } }
-        let mut i: usize = 0
-        while i < p.steps.len {
+        for i in 0..p.steps.len {
             if slice::eq_bytes{ a = p.steps[i], b = "[" } {
                 try! utf8::push{ &b, s = utf8::from_literal{ "[_]" } }
             } else if p.steps[i].len > 0 and p.steps[i][0] == '|' {
@@ -1007,7 +961,6 @@ namespace check {
                 try! utf8::push{ &b, s = utf8::from_literal{ "." } }
                 try! utf8::push{ &b, s = str{ s = p.steps[i] } }
             }
-            i = i + 1
         }
         return utf8::view{ b }
     }

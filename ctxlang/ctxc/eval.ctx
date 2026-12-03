@@ -208,10 +208,8 @@ namespace eval {
         // Without the memory for a stack, every call fails as too deep.
         let stack = alloc::resize(u8, Heap){ realloc = arena::alloc, heap, mem = none, count = @as(usize, STACK_SIZE) } iferr { none }
         try! list::push{ list = &m.regions, item = Region{ bytes = stack, used = 0, writable = true } }
-        let mut i: usize = 0
-        while i < p.fns.len {
+        for i in 0..p.fns.len {
             try! list::push{ list = &m.frames, item = Frame{ offs = slice::empty(u64){}, size = 0, known = false } }
-            i = i + 1
         }
         return m
     }
@@ -247,9 +245,7 @@ namespace eval {
     // the last.
     fn entry_args { mut m: M, f: ir::Func, argv: [][]u8 } -> ![][]u8 {
         let mut out = list::new([]u8){ realloc = arena::alloc, heap = m.heap }
-        let mut i: usize = 0
-        while i < f.params.len {
-            let q = f.params[i]
+        for q in f.params {
             let b = host_bytes{ &m, n = size{ ts = m.types, t = q.ty } }
             if slice::eq_bytes{ a = q.name, b = "argc" } {
                 put_bits{ b, v = argv.len + 1 }
@@ -266,7 +262,6 @@ namespace eval {
                 put_bits{ b, v = items }
             }
             try! list::push{ list = &out, item = b }
-            i = i + 1
         }
         return list::items{ list = out }
     }
@@ -284,9 +279,7 @@ namespace eval {
             col = p.col
         }
         let mut out = list::new([]u8){ realloc = arena::alloc, heap = m.heap }
-        let mut i: usize = 0
-        while i < f.params.len {
-            let q = f.params[i]
+        for q in f.params {
             let b = host_bytes{ &m, n = size{ ts = m.types, t = q.ty } }
             if slice::eq_bytes{ a = q.name, b = "msg" } or slice::eq_bytes{ a = q.name, b = "file" } {
                 let s = if slice::eq_bytes{ a = q.name, b = "msg" } { msg } else { file }
@@ -300,7 +293,6 @@ namespace eval {
                 put_bits{ b, v = col }
             }
             try! list::push{ list = &out, item = b }
-            i = i + 1
         }
         return list::items{ list = out }
     }
@@ -332,12 +324,10 @@ namespace eval {
             return halt
         }
         let base = m.argv.len
-        let mut i: usize = 0
-        while i < args.len {
+        for i in 0..args.len {
             let a = try reserve{ &m, n = @as(u64, args[i].len), align = 16 }
             slice::copy(u8){ dst = try at{ &m, a, n = @as(u64, args[i].len) }, src = args[i] }
             try! list::push{ list = &m.argv, item = a }
-            i = i + 1
         }
         let res = try temp{ &m, t = f.ret }
         try invoke{ &m, callee, base, res }
@@ -369,11 +359,9 @@ namespace eval {
         }
         let frame = list::items{ list = m.regions }[STACK].bytes[@as(usize, start)..@as(usize, start + fr.size)]
         slice::fill(u8){ s = frame, v = 0 }
-        let mut i: usize = 0
-        while i < f.params.len {
+        for i in 0..f.params.len {
             let src = list::items{ list = m.argv }[base + i]
             try copy{ &m, dst = addr_of{ region = STACK, off = start + fr.offs[i] }, src, n = size{ ts = m.types, t = f.locals[i].ty } }
-            i = i + 1
         }
         let saved_frame = m.frame
         let saved_offs = m.offs
@@ -441,13 +429,11 @@ namespace eval {
         let f = m.p.fns[callee]
         let mut offs = list::new(u64){ realloc = arena::alloc, heap = m.heap }
         let mut off: u64 = 0
-        let mut i: usize = 0
-        while i < f.locals.len {
+        for i in 0..f.locals.len {
             let t = f.locals[i].ty
             off = up{ n = off, to = align{ ts = m.types, t } }
             try! list::push{ list = &offs, item = off }
             off = off + size{ ts = m.types, t }
-            i = i + 1
         }
         let fr = Frame{ offs = list::items{ list = offs }, size = up{ n = off, to = 16 }, known = true }
         list::items{ list = m.frames }[callee] = fr
@@ -488,12 +474,10 @@ namespace eval {
     }
 
     fn steps { mut m: M, b: ir::Block, res: Addr } -> ! {
-        let mut i: usize = 0
-        while i < b.stmts.len {
+        for i in 0..b.stmts.len {
             let mark = m.sp
             try stmt{ &m, s = b.stmts[i] }
             m.sp = if mark > m.floor { mark } else { m.floor }
-            i = i + 1
         }
         if res != 0 and b.result != null {
             let x = b.result.*
@@ -635,21 +619,15 @@ namespace eval {
             }
             ut = elem
         }
-        let mut i: usize = 0
-        while i < arms.len {
-            let a = arms[i]
+        for a in arms {
             if a.pats.len == 0 { return block{ &m, b = a.body, res } }
-            let mut j: usize = 0
-            while j < a.pats.len {
-                let q = a.pats[j]
+            for q in a.pats {
                 let held = try holds{ &m, u, t = ut, variant = q.variant }
                 if held {
                     try bind_all{ &m, binds = q.binds, u, t = ut, variant = q.variant }
                     return block{ &m, b = a.body, res }
                 }
-                j = j + 1
             }
-            i = i + 1
         }
         fail{ &m, msg = "eval: no arm of a match holds its value" }
         return halt
@@ -658,9 +636,7 @@ namespace eval {
     // The case of `cases` for v, an integer of type t.
     fn case_of { mut m: M, v: u64, t: ir::TypeId, cases: []ir::Case, res: Addr } -> ! {
         let p = prim{ ts = m.types, t }
-        let mut i: usize = 0
-        while i < cases.len {
-            let c = cases[i]
+        for c in cases {
             if c.values.len == 0 and c.ranges.len == 0 { return block{ &m, b = c.body, res } }
             let mut j: usize = 0
             while j < c.values.len {
@@ -678,7 +654,6 @@ namespace eval {
                 if lo <= x and x <= hi { return block{ &m, b = c.body, res } }
                 j = j + 1
             }
-            i = i + 1
         }
         fail{ &m, msg = "eval: no case of a match holds its value" }
         return halt
@@ -697,9 +672,7 @@ namespace eval {
     // Each binding's slot gets its payload field of `variant` of the union at u, or the field's
     // address. A ?*T's payload is the pointer itself.
     fn bind_all { mut m: M, binds: []ir::Bind, u: Addr, t: ir::TypeId, variant: u32 } -> ! {
-        let mut i: usize = 0
-        while i < binds.len {
-            let b = binds[i]
+        for b in binds {
             let mut src = u
             if m.types[t] is tagged{ variants } {
                 let fields = variants[variant].fields ifnull {
@@ -714,7 +687,6 @@ namespace eval {
             } else {
                 try copy{ &m, dst, src, n = size{ ts = m.types, t = m.locals[b.slot].ty } }
             }
-            i = i + 1
         }
     }
 
@@ -881,11 +853,9 @@ namespace eval {
                     return halt
                 }
                 let n = size{ ts = m.types, t = elem }
-                let mut i: usize = 0
-                while i < elems.len {
+                for i in 0..elems.len {
                     let v = try value{ &m, x = elems[i] }
                     try copy{ &m, dst = r + n * @as(u64, i), src = v, n }
-                    i = i + 1
                 }
                 return r
             }
@@ -1216,12 +1186,9 @@ namespace eval {
             try store{ &m, a = r, n = 4, v = v }
             fields = variants[v].fields ifnull { slice::empty(ir::Field){} }
         }
-        let mut i: usize = 0
-        while i < items.len {
-            let a = items[i]
+        for a in items {
             let v = try value{ &m, x = a.value }
             try copy{ &m, dst = r + fields[a.index].offset, src = v, n = size{ ts = m.types, t = a.value.ty } }
-            i = i + 1
         }
         return r
     }
@@ -1267,11 +1234,8 @@ namespace eval {
     // them), or null if a isn't in a literal's static bytes.
     fn literal_rest { m: M, a: Addr } -> ?[]u8 {
         let ls = list::items{ list = m.literals }
-        let mut i: usize = 0
-        while i < ls.len {
-            let x = ls[i]
+        for x in ls {
             if a >= x.at and a - x.at <= x.bytes.len { return x.bytes[@as(usize, a - x.at)..] }
-            i = i + 1
         }
         return null
     }
@@ -1417,13 +1381,11 @@ namespace eval {
     // where they start in argv.
     fn forward { mut m: M, target: []ir::Param, args: []ir::Arg, rec: Addr, start: u64, given: []ir::Param, base: usize } -> !usize {
         let nb = m.argv.len
-        let mut j: usize = 0
-        while j < target.len {
+        for j in 0..target.len {
             let mut a: Addr = 0
             let mut found = false
             let mut off = start
-            let mut i: usize = 0
-            while i < args.len {
+            for i in 0..args.len {
                 let t = args[i].value.ty
                 off = up{ n = off, to = align{ ts = m.types, t } }
                 if args[i].index == j {
@@ -1431,7 +1393,6 @@ namespace eval {
                     found = true
                 }
                 off = off + size{ ts = m.types, t }
-                i = i + 1
             }
             if not found {
                 let k = by_name{ params = given, name = target[j].name } ifnull {
@@ -1441,16 +1402,13 @@ namespace eval {
                 a = list::items{ list = m.argv }[base + k]
             }
             try! list::push{ list = &m.argv, item = a }
-            j = j + 1
         }
         return nb
     }
 
     fn by_name { params: []ir::Param, name: []u8 } -> ?usize {
-        let mut i: usize = 0
-        while i < params.len {
+        for i in 0..params.len {
             if slice::eq_bytes{ a = params[i].name, b = name } { return i }
-            i = i + 1
         }
         return null
     }
@@ -1571,9 +1529,7 @@ namespace eval {
         }
         let f = m.p.fns[id]
         let nb = m.argv.len
-        let mut j: usize = 0
-        while j < f.params.len {
-            let q = f.params[j]
+        for q at j in f.params {
             let mut v: Addr = 0
             if m.types[q.ty] is cap {
                 if q.mutable {
@@ -1591,7 +1547,6 @@ namespace eval {
                 v = list::items{ list = m.argv }[base + k]
             }
             try! list::push{ list = &m.argv, item = v }
-            j = j + 1
         }
         at_call{ &m, pos }
         // A callback is called by its C function, whose step says so (emit_c.ctx, callback_def).
@@ -1613,16 +1568,13 @@ namespace eval {
         }
         let f = m.p.fns[id]
         let nb = m.argv.len
-        let mut j: usize = 0
-        while j < f.params.len {
-            let q = f.params[j]
+        for q at j in f.params {
             let v = try temp{ &m, t = f.locals[j].ty }
             if q.mutable {
                 let c_at = try cap{ &m }
                 try store{ &m, a = v, n = 8, v = c_at }
             }
             try! list::push{ list = &m.argv, item = v }
-            j = j + 1
         }
         let r = try temp{ &m, t = f.ret }
         try! list::push{ list = &m.path, item = Step{ f = C_CODE, line = 0, col = 0 } }
@@ -1792,19 +1744,15 @@ namespace eval {
     const MATH2: [_][]u8 = ["hypot", "pow", "atan2", "fmod", "fmin", "fmax", "copysign"]
 
     fn math1 { name: []u8 } -> ?usize {
-        let mut i: usize = 0
-        while i < MATH1.len {
+        for i in 0..MATH1.len {
             if slice::eq_bytes{ a = MATH1[i], b = name } { return i }
-            i = i + 1
         }
         return null
     }
 
     fn math2 { name: []u8 } -> ?usize {
-        let mut i: usize = 0
-        while i < MATH2.len {
+        for i in 0..MATH2.len {
             if slice::eq_bytes{ a = MATH2[i], b = name } { return i }
-            i = i + 1
         }
         return null
     }

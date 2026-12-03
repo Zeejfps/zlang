@@ -145,10 +145,8 @@ namespace check {
     // (§10); a namespace of the name doesn't hide one.
     fn names_type { c: Checker, segs: []syntax::Seg, sc: Scope } -> bool {
         if segs.len == 1 {
-            let mut k: usize = 0
-            while k < sc.names.len {
+            for k in 0..sc.names.len {
                 if slice::eq_bytes{ a = sc.names[k].text, b = segs[0].name.text } { return true }
-                k = k + 1
             }
         }
         let mut e = lookup_path{ c, ns = sc.ns, name = segs[0].name.text, from = sc.from, file = segs[0].name.span.file } ifnull { return false }
@@ -197,8 +195,7 @@ namespace check {
         let mut errs: []u32 = no_vars{}
         let mut open = rest
         let mut bad = false
-        let mut k: usize = 0
-        while k < targs.len {
+        for k in 0..targs.len {
             let t = declared_set{ &c, te = targs[k], sc }
             if types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } is eset{ errs = more, open = o } {
                 errs = set_union{ c, a = errs, b = more }
@@ -209,7 +206,6 @@ namespace check {
                 error{ &c, at = targs[k].span, msg = utf8::from_literal{ "`error` is every error already: a set lists errors and sets" } }
                 bad = true
             }
-            k = k + 1
         }
         if bad { return types::ERROR }
         return types::eset{ s = &c.ty, errs = sorted_ids{ c, xs = errs }, open }
@@ -219,8 +215,7 @@ namespace check {
         let s0 = segs[0]
         if missing{ segs } { return types::ERROR }
         if segs.len == 1 {
-            let mut k: usize = 0
-            while k < sc.names.len {
+            for k in 0..sc.names.len {
                 if slice::eq_bytes{ a = sc.names[k].text, b = s0.name.text } {
                     record_ref{ &c, n = s0.name, r = Ref::param{ decl = sc.owner, index = @as(u32, k) } }
                     if s0.targs != null {
@@ -229,7 +224,6 @@ namespace check {
                     }
                     return sc.args[k]
                 }
-                k = k + 1
             }
         }
         let first = lookup_path{ c, ns = sc.ns, name = s0.name.text, from = sc.from, file = s0.name.span.file }
@@ -269,10 +263,8 @@ namespace check {
         let mut args: ?[]Id = null
         if targs != null {
             let mut xs = list::new(Id){ realloc = arena::alloc, heap = c.heap }
-            let mut k: usize = 0
-            while k < targs.len {
+            for k in 0..targs.len {
                 push{ xs = &xs, n = rtype{ &c, te = targs[k], sc, allow_bound = false } }
-                k = k + 1
             }
             args = list::items{ list = xs }
         }
@@ -281,10 +273,8 @@ namespace check {
 
     // Whether a path has a missing name, which the parser has reported.
     fn missing { segs: []syntax::Seg } -> bool {
-        let mut i: usize = 0
-        while i < segs.len {
+        for i in 0..segs.len {
             if segs[i].name.text.len == 0 { return true }
-            i = i + 1
         }
         return false
     }
@@ -397,15 +387,13 @@ namespace check {
                 }
                 let mut all = list::new(Id){ realloc = arena::alloc, heap = c.heap }
                 if args != null {
-                    let mut k: usize = 0
-                    while k < args.len {
+                    for k in 0..args.len {
                         // An alias's error set takes a set (§9, rule 5), as a function's does.
                         if x.kind == Kind::alias and set_param{ c, d = i, index = k } and types::prune{ s = c.ty, t = args[k] } != types::ERROR and not is_set_type{ c, t = args[k] } {
                             kind_error{ &c, param = x.tparams[k].text, owner = x.name.text, t = args[k], at }
                             return types::ERROR
                         }
                         push{ xs = &all, n = args[k] }
-                        k = k + 1
                     }
                 }
                 while all.len < n {

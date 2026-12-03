@@ -96,10 +96,8 @@ namespace check {
     }
 
     fn declare_all { mut c: Checker, vars: []u32 } {
-        let mut i: usize = 0
-        while i < vars.len {
+        for i in 0..vars.len {
             declare_var{ &c, v = vars[i] }
-            i = i + 1
         }
     }
 
@@ -193,19 +191,15 @@ namespace check {
                 // A handle's zero is no task, whose result isn't there to read (§15, Tasks).
                 if get_decl{ c, d = decl }.task_handle { return true }
                 let fs = struct_fields{ &c, t = x }
-                let mut i: usize = 0
-                while i < fs.len {
+                for i in 0..fs.len {
                     if not has_zero{ &c, t = fs[i].ty, depth = depth + 1 } { return false }
-                    i = i + 1
                 }
                 return true
             }
             enumeration{ decl } => {
                 let vs = get_decl{ c, d = decl }.values
-                let mut i: usize = 0
-                while i < vs.len {
+                for i in 0..vs.len {
                     if vs[i] == 0 { return true }
-                    i = i + 1
                 }
                 return false
             }
@@ -213,10 +207,8 @@ namespace check {
                 let vs = variants_of{ &c, t = x }
                 if vs.len == 0 { return false }
                 let fs = vs[0].fields ifnull { return true }
-                let mut i: usize = 0
-                while i < fs.len {
+                for i in 0..fs.len {
                     if not has_zero{ &c, t = fs[i].ty, depth = depth + 1 } { return false }
-                    i = i + 1
                 }
                 return true
             }
@@ -290,10 +282,8 @@ namespace check {
 
     fn set_meet { c: Checker, a: []u32, b: []u32 } -> []u32 {
         let mut out = list::new(u32){ realloc = arena::alloc, heap = c.heap }
-        let mut i: usize = 0
-        while i < a.len {
+        for i in 0..a.len {
             if has_id{ xs = b, n = a[i] } { push{ xs = &out, n = a[i] } }
-            i = i + 1
         }
         return list::items{ list = out }
     }
@@ -332,11 +322,9 @@ namespace check {
     // there is none.
     fn assigned_since { c: Checker, vars: []u32, since: []u32, max_loop: u32 } -> u32 {
         let now = vars_in_order{ c, xs = vars }
-        let mut i: usize = 0
-        while i < now.len {
+        for i in 0..now.len {
             let x = get_var{ c, v = now[i] }
             if not has_id{ xs = since, n = now[i] } and x.tracked and not x.mutable and x.loop_depth <= max_loop { return now[i] }
-            i = i + 1
         }
         return NONE
     }
@@ -353,10 +341,8 @@ namespace check {
     fn stmts { mut c: Checker, xs: []syntax::Stmt } {
         let outer = c.value_depth
         c.value_depth = NONE
-        let mut i: usize = 0
-        while i < xs.len {
+        for i in 0..xs.len {
             stmt{ &c, s = xs[i] }
-            i = i + 1
         }
         c.value_depth = outer
     }
@@ -831,10 +817,8 @@ namespace check {
         c.loop_depth = c.loop_depth + 1
         open{ &c }
         c.live_from = body.span.start
-        let mut n: usize = 0
-        while n < vars.len {
+        for n in 0..vars.len {
             declare_var{ &c, v = vars[n] }
-            n = n + 1
         }
         assume{ &c, facts, after_if = false }
         stmts{ &c, xs = body.stmts }

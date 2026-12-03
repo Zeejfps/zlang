@@ -323,14 +323,12 @@ namespace check {
     fn all_convert { mut c: Checker, bs: []mut Branch, t: Id } -> bool {
         let tried = c.declared.len
         defer c.declared.len = tried
-        let mut i: usize = 0
-        while i < bs.len {
+        for i in 0..bs.len {
             if bs[i].t != types::NO_TYPE and coerce{ &c, a = bs[i].t, e = t } is fail {
                 // A branch that is an integer const's name converts where its value fits.
                 let expr{ e } = bs[i].value else { return false }
                 if not const_would{ &c, e, at = bs[i].t, t } { return false }
             }
-            i = i + 1
         }
         return true
     }
@@ -479,9 +477,7 @@ namespace check {
         let mut results = list::new(State){ realloc = arena::alloc, heap = c.heap }
         let mut bs = list::new(Branch){ realloc = arena::alloc, heap = c.heap }
         let arms = x.arms
-        let mut i: usize = 0
-        while i < arms.len {
-            let arm = arms[i]
+        for arm at i in arms {
             let mut first: []u32 = slice::empty(u32){}
             let mut first_name = ""
             if arm.pats.len == 0 {
@@ -492,9 +488,7 @@ namespace check {
                 }
                 has_else = true
             }
-            let mut k: usize = 0
-            while k < arm.pats.len {
-                let p = arm.pats[k]
+            for p at k in arm.pats {
                 let vi = if int_pattern{ p } { NONE } else { variant_index{ vs, name = p.variant.text } }
                 let mut known = ok
                 if ok and int_pattern{ p } {
@@ -518,26 +512,22 @@ namespace check {
                 } else {
                     same_binds{ &c, first_name, first, variant = p.variant.text, mine = bv, binders = p.binders, at = p.span, within = "arm" }
                 }
-                k = k + 1
             }
             restore{ &c, s = s0 }
             add_branch{ xs = &bs, b = branch{ &c, b = arm.body, vars = first, facts = slice::empty(Fact){}, exp, value, drop } }
             add_state{ xs = &results, s = save{ c } }
             if forb != null { scan_stmts{ &c, sc = Scan{ forb, via = binding_names{ c, vars = first }, at = scrut.span }, xs = arm.body.stmts } }
-            i = i + 1
         }
         if ok and not has_else and seen.len < vs.len {
             let mut b = message{ c }
             try! utf8::push{ &b, s = utf8::from_literal{ "match isn't exhaustive: missing " } }
             let mut n: usize = 0
-            let mut j: usize = 0
-            while j < vs.len {
+            for j in 0..vs.len {
                 if not has_id{ xs = list::items{ list = seen }, n = @as(u32, j) } {
                     if n > 0 { try! utf8::push{ &b, s = utf8::from_literal{ ", " } } }
                     try! utf8::push{ &b, s = str{ s = vs[j].name } }
                     n = n + 1
                 }
-                j = j + 1
             }
             error{ &c, at, msg = utf8::view{ b } }
         }
@@ -549,10 +539,8 @@ namespace check {
 
     // Whether a branch of a discard's `ifnull` or `iferr` gives no value: it then has none.
     fn gives_none { bs: []Branch } -> bool {
-        let mut i: usize = 0
-        while i < bs.len {
+        for i in 0..bs.len {
             if bs[i].t == types::VOID { return true }
-            i = i + 1
         }
         return false
     }
@@ -578,9 +566,7 @@ namespace check {
         let mut has_else = false
         let mut results = list::new(State){ realloc = arena::alloc, heap = c.heap }
         let mut bs = list::new(Branch){ realloc = arena::alloc, heap = c.heap }
-        let mut i: usize = 0
-        while i < x.arms.len {
-            let arm = x.arms[i]
+        for arm at i in x.arms {
             if arm.pats.len == 0 {
                 if i != x.arms.len - 1 { error{ &c, at = arm.span, msg = utf8::from_literal{ "`else` must be the last arm" } } }
                 has_else = true
@@ -590,7 +576,6 @@ namespace check {
             restore{ &c, s = s0 }
             add_branch{ xs = &bs, b = branch{ &c, b = arm.body, vars = slice::empty(u32){}, facts = slice::empty(Fact){}, exp, value, drop = false } }
             add_state{ xs = &results, s = save{ c } }
-            i = i + 1
         }
         if not has_else { error{ &c, at, msg = utf8::from_literal{ "a match on an integer needs an `else` arm" } } }
         try! map::put{ m = &c.int_cases, key = expr_key{ e = x.scrut.* }, value = list::items{ list = out } }
@@ -635,15 +620,13 @@ namespace check {
                 continue
             }
             let r = ir::Range{ lo, hi }
-            let mut j: usize = 0
             let mut clash = false
-            while j < seen.len {
+            for j in 0..seen.len {
                 let q = list::items{ list = seen }[j]
                 if int_key{ n = r.lo, s } <= int_key{ n = q.hi, s } and int_key{ n = q.lo, s } <= int_key{ n = r.hi, s } {
                     if not clash { note{ &c, at = list::items{ list = seen_at }[j], msg = utf8::from_literal{ "the earlier pattern is here" } } }
                     clash = true
                 }
-                j = j + 1
             }
             if clash {
                 if up == null {
@@ -692,11 +675,9 @@ namespace check {
     fn binding_names { c: Checker, vars: []u32 } -> utf8::String {
         if vars.len == 0 { return utf8::from_literal{ "the arm bindings" } }
         let mut b = message{ c }
-        let mut i: usize = 0
-        while i < vars.len {
+        for i in 0..vars.len {
             if i > 0 { try! utf8::push{ &b, s = utf8::from_literal{ ", " } } }
             try! utf8::push_fmt{ &b, text = @fmt("`{}`", get_var{ c, v = vars[i] }.name) }
-            i = i + 1
         }
         return utf8::view{ b }
     }
@@ -706,19 +687,15 @@ namespace check {
     }
 
     fn variant_index { vs: []Variant, name: []u8 } -> u32 {
-        let mut i: usize = 0
-        while i < vs.len {
+        for i in 0..vs.len {
             if slice::eq_bytes{ a = vs[i].name, b = name } { return @as(u32, i) }
-            i = i + 1
         }
         return NONE
     }
 
     fn has_id { xs: []u32, n: u32 } -> bool {
-        let mut i: usize = 0
-        while i < xs.len {
+        for i in 0..xs.len {
             if xs[i] == n { return true }
-            i = i + 1
         }
         return false
     }
@@ -801,10 +778,8 @@ namespace check {
             if found == NONE {
                 errorf{ &c, at, msg = @fmt("`{}` must bind `{}`, as `{}` in the same {} does", variant, fv.name, first_name, within) }
             } else {
-                let mut k: usize = 0
-                while k < mine.len {
+                for k in 0..mine.len {
                     if slice::eq_bytes{ a = get_var{ c, v = mine[k] }.name, b = fv.name } { flags[k] = true }
-                    k = k + 1
                 }
                 let v = get_var{ c, v = mine[found] }
                 if not types::unify{ s = &c.ty, a = v.ty, b = fv.ty } {
@@ -900,14 +875,12 @@ namespace check {
                 let mut b = message{ c }
                 try! utf8::push_fmt{ &b, text = @fmt("`else {}` would skip ", ev) }
                 let mut n: usize = 0
-                let mut j: usize = 0
-                while j < vs.len {
+                for j in 0..vs.len {
                     if not slice::eq_bytes{ a = vs[j].name, b = variant.text } and not slice::eq_bytes{ a = vs[j].name, b = ev } {
                         if n > 0 { try! utf8::push{ &b, s = utf8::from_literal{ ", " } } }
                         try! utf8::push{ &b, s = str{ s = vs[j].name } }
                         n = n + 1
                     }
-                    j = j + 1
                 }
                 try! utf8::push{ &b, s = utf8::from_literal{ "; a pattern after `else` must name the only other variant" } }
                 error{ &c, at = els.span, msg = utf8::view{ b } }
@@ -974,9 +947,7 @@ namespace check {
         let derived = new_derived{ &c, xs = derives{ &c, e = x } }
         late{ &c, x = Late::derive{ d = derived, e = x } }
         let mut first: []u32 = slice::empty(u32){}
-        let mut i: usize = 0
-        while i < pats.len {
-            let p = pats[i]
+        for p at i in pats {
             let name = p.variant.text
             let mut from = vs
             let mut vi = variant_index{ vs, name }
@@ -1008,7 +979,6 @@ namespace check {
             } else {
                 same_binds{ &c, first_name = pats[0].variant.text, first, variant = name, mine = bv, binders = p.binders, at = p.span, within = "test" }
             }
-            i = i + 1
         }
         return types::BOOL
     }
@@ -1030,9 +1000,7 @@ namespace check {
         let mut spans = list::new(source::Span){ realloc = arena::alloc, heap = c.heap }
         let mut kinds: u32 = 0          // 1: `ok` or `err`, 2: errors
         let mut first: []u32 = slice::empty(u32){}
-        let mut i: usize = 0
-        while i < pats.len {
-            let p = pats[i]
+        for p at i in pats {
             let word = p.variant.text
             let mut fields: ?[]types::Field = null
             let mut known = true
@@ -1066,7 +1034,6 @@ namespace check {
             } else {
                 same_binds{ &c, first_name = pats[0].variant.text, first, variant = word, mine = bv, binders = p.binders, at = p.span, within = "test" }
             }
-            i = i + 1
         }
         if kinds == 3 { error{ &c, at = expr_at{ e }, msg = utf8::from_literal{ "a test can't list `ok` or `err` with errors" } } }
         if listed.len > 0 {
@@ -1142,11 +1109,9 @@ namespace check {
                 }
                 let vars = map::get{ m = c.is_vars, key = expr_key{ e } }
                 if vars != null {
-                    let mut i: usize = 0
-                    while i < vars.len {
+                    for i in 0..vars.len {
                         let v = get_var{ c, v = vars[i] }
                         add_fact{ xs = &xs, f = Fact{ var = vars[i], root = NONE, steps = slice::empty([]u8){}, ty = v.ty, at = v.at, bind = true, clash = false } }
-                        i = i + 1
                     }
                 }
                 return Facts{ yes = list::items{ list = xs }, no }
@@ -1170,11 +1135,9 @@ namespace check {
     fn optional_pattern { mut c: Checker, t: Id, pats: []syntax::Pattern } -> ?[]u8 {
         if is_opt{ c, t } { return null }
         let own = if types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } is sum | enumeration { variants_of{ &c, t } } else { slice::empty(Variant){} }
-        let mut i: usize = 0
-        while i < pats.len {
+        for i in 0..pats.len {
             let name = pats[i].variant.text
             if (slice::eq_bytes{ a = name, b = "some" } or slice::eq_bytes{ a = name, b = "null" }) and variant_index{ vs = own, name } == NONE { return name }
-            i = i + 1
         }
         return null
     }
@@ -1186,10 +1149,8 @@ namespace check {
     }
 
     fn names_null { pats: []syntax::Pattern } -> bool {
-        let mut i: usize = 0
-        while i < pats.len {
+        for i in 0..pats.len {
             if slice::eq_bytes{ a = pats[i].variant.text, b = "null" } { return true }
-            i = i + 1
         }
         return false
     }
@@ -1283,10 +1244,8 @@ namespace check {
     }
 
     fn all_fields { steps: [][]u8 } -> bool {
-        let mut i: usize = 0
-        while i < steps.len {
+        for i in 0..steps.len {
             if slice::eq_bytes{ a = steps[i], b = "[" } { return false }
-            i = i + 1
         }
         return true
     }
@@ -1318,10 +1277,8 @@ namespace check {
     // Whether xs has a binding of f's name.
     fn binds_name { c: Checker, xs: []Fact, f: Fact } -> bool {
         let name = get_var{ c, v = f.var }.name
-        let mut i: usize = 0
-        while i < xs.len {
+        for i in 0..xs.len {
             if xs[i].bind and slice::eq_bytes{ a = get_var{ c, v = xs[i].var }.name, b = name } { return true }
-            i = i + 1
         }
         return false
     }
@@ -1329,24 +1286,19 @@ namespace check {
     // Facts of a whose local or path b also has.
     fn fact_meet { c: Checker, a: []Fact, b: []Fact } -> []Fact {
         let mut out = list::new(Fact){ realloc = arena::alloc, heap = c.heap }
-        let mut i: usize = 0
-        while i < a.len {
+        for i in 0..a.len {
             if has_fact{ xs = b, f = a[i] } { add_fact{ xs = &out, f = a[i] } }
-            i = i + 1
         }
         return list::items{ list = out }
     }
 
     fn has_fact { xs: []Fact, f: Fact } -> bool {
-        let mut i: usize = 0
-        while i < xs.len {
-            let g = xs[i]
+        for g in xs {
             if f.var != NONE or g.var != NONE {
                 if f.var == g.var { return true }
             } else if f.root == g.root and same_steps{ a = f.steps, b = g.steps } {
                 return true
             }
-            i = i + 1
         }
         return false
     }

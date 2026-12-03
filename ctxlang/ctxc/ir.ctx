@@ -266,8 +266,4 @@ namespace ir {
         // sequentially consistent.
         atomic{ op: AtomicOp, order: u8, args: []Expr },
     }
-
-    fn type_of { p: Program, id: TypeId } -> Type {
-        return p.types[id]
-    }
 }

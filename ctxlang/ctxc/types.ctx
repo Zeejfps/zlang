@@ -268,8 +268,6 @@ namespace types {
         return intern{ &s, t = Type::distinct{ decl, args = copy(Id){ s, xs = args }, base } }
     }
 
-    const NONE: u32 = 4294967295
-
     fn errs { mut s: Store, owner: u32, one: u32 } -> Id {
         return intern{ &s, t = Type::errs{ owner, one } }
     }
@@ -590,35 +588,6 @@ namespace types {
             }
             else => { return false }
         }
-    }
-
-    // Whether t mentions generic parameter `index` of decl.
-    fn mentions { s: Store, t: Id, decl: u32, index: u32 } -> bool {
-        match get{ s, id = prune{ s, t } } {
-            param{ decl = d, index = i } => { return d == decl and i == index }
-            ptr{ elem } => { return mentions{ s, t = elem, decl, index } }
-            slice{ elem } => { return mentions{ s, t = elem, decl, index } }
-            opt{ elem } => { return mentions{ s, t = elem, decl, index } }
-            array{ elem } => { return mentions{ s, t = elem, decl, index } }
-            record{ args } => { return any_mentions{ s, ts = args, decl, index } }
-            sum{ args } => { return any_mentions{ s, ts = args, decl, index } }
-            distinct{ args, base } => { return any_mentions{ s, ts = args, decl, index } or mentions{ s, t = base, decl, index } }
-            res{ ok, errs } => { return mentions{ s, t = ok, decl, index } or mentions{ s, t = errs, decl, index } }
-            func{ fields, ret } => {
-                for i in 0..fields.len {
-                    if mentions{ s, t = fields[i].ty, decl, index } { return true }
-                }
-                return mentions{ s, t = ret, decl, index }
-            }
-            else => { return false }
-        }
-    }
-
-    fn any_mentions { s: Store, ts: []Id, decl: u32, index: u32 } -> bool {
-        for i in 0..ts.len {
-            if mentions{ s, t = ts[i], decl, index } { return true }
-        }
-        return false
     }
 
     fn instances { s: Store, ps: []Id, ts: []Id, decl: u32, args: []mut Id } -> bool {

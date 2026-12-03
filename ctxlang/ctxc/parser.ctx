@@ -1317,10 +1317,8 @@ namespace parser {
     // The path expression `a::b::name`, from token start.
     fn path_of { mut p: Parser, quals: []syntax::Name, name: syntax::Name, start: usize } -> syntax::Expr {
         let mut segs = list::new(syntax::Seg){ realloc = arena::alloc, heap = p.heap }
-        let mut i: usize = 0
-        while i < quals.len {
+        for i in 0..quals.len {
             try! list::push{ list = &segs, item = syntax::Seg{ name = quals[i], targs = null, rest = false } }
-            i = i + 1
         }
         try! list::push{ list = &segs, item = syntax::Seg{ name, targs = null, rest = false } }
         let k = syntax::ExprKind::path{ segs = list::items{ list = segs } }
@@ -2305,10 +2303,8 @@ namespace parser {
     fn path_tail { mut p: Parser, start: usize, e: syntax::Expr, segs: []syntax::Seg } -> syntax::Expr {
         if not next_is{ p, k = tok::Kind::colons } and not (next_is{ p, k = tok::Kind::lparen } and not nl{ p }) { return e }
         let mut xs = list::new(syntax::Seg){ realloc = arena::alloc, heap = p.heap }
-        let mut i: usize = 0
-        while i < segs.len {
+        for i in 0..segs.len {
             try! list::push{ list = &xs, item = segs[i] }
-            i = i + 1
         }
         while true {
             if accept{ &p, k = tok::Kind::colons } {

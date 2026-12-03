@@ -18,10 +18,8 @@ namespace source {
     fn line_starts { text: []u8, mut heap: arena::Arena } -> []u32 {
         let mut xs = list::new(u32){ realloc = arena::alloc, &heap }
         try! list::push{ list = &xs, item = 0 }
-        let mut i: usize = 0
-        while i < text.len {
+        for i in 0..text.len {
             if text[i] == '\n' { try! list::push{ list = &xs, item = @as(u32, i + 1) } }
-            i = i + 1
         }
         return list::items{ list = xs }
     }

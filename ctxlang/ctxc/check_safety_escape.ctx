@@ -389,8 +389,7 @@ namespace check {
         // Each step through a pointer reads, of each local the pointer may point to, the part
         // after it, or all of the local, and what the local's pointees hold; the last step's value
         // is read through as well, as an origin at such a path may say.
-        let mut j: usize = 0
-        while j < sp.steps.len {
+        for j in 0..sp.steps.len {
             let t = list::items{ list = c.sub_paths }[sp.steps[j]].ty
             let after = sp.afters[j]
             let at = if after.len > 0 and apart_struct{ c, t } { path_under{ &c, at = NONE, ks = after, t } } else { NONE }
@@ -405,7 +404,6 @@ namespace check {
             }
             if j + 1 == sp.steps.len { return set_union{ c, a = ds, b = set_union{ c, a = vals, b = contents{ c, xs = vals } } } }
             ps = vals
-            j = j + 1
         }
         return ds
     }
@@ -628,10 +626,8 @@ namespace check {
             let p = if i < a.len { a[i] } else { b[i - a.len] }
             let xs: []Place = list::items{ list = out }
             let mut have = false
-            let mut k: usize = 0
-            while k < xs.len {
+            for k in 0..xs.len {
                 if xs[k].root == p.root and same_steps{ a = xs[k].steps, b = p.steps } { have = true }
-                k = k + 1
             }
             if not have { add_place{ xs = &out, p } }
             i = i + 1
@@ -671,10 +667,8 @@ namespace check {
                 if has_id{ xs = seen, n = decl } { return false }
                 let inner = set_add{ c, xs = seen, n = decl }
                 let fs = part_fields{ &c, t = x }
-                let mut i: usize = 0
-                while i < fs.len {
+                for i in 0..fs.len {
                     if holds_ptr{ &c, t = fs[i].ty, seen = inner, unknown } { return true }
-                    i = i + 1
                 }
                 return false
             }
@@ -682,17 +676,13 @@ namespace check {
                 if has_id{ xs = seen, n = decl } { return false }
                 let inner = set_add{ c, xs = seen, n = decl }
                 let vs = variants_of{ &c, t = x }
-                let mut i: usize = 0
-                while i < vs.len {
+                for i in 0..vs.len {
                     let fs = vs[i].fields
                     if fs != null {
-                        let mut j: usize = 0
-                        while j < fs.len {
+                        for j in 0..fs.len {
                             if holds_ptr{ &c, t = fs[j].ty, seen = inner, unknown } { return true }
-                            j = j + 1
                         }
                     }
-                    i = i + 1
                 }
                 return false
             }
@@ -712,15 +702,11 @@ namespace check {
     // Whether one of errors ds has a payload that can hold a pointer. A payload holds no error
     // (resolve_fault), so this doesn't come back to one.
     fn faults_hold_ptr { mut c: Checker, ds: []u32 } -> bool {
-        let mut i: usize = 0
-        while i < ds.len {
+        for i in 0..ds.len {
             let fs = get_decl{ c, d = ds[i] }.fields
-            let mut j: usize = 0
-            while j < fs.len {
+            for j in 0..fs.len {
                 if contains_ptr{ &c, t = fs[j].ty, seen = no_vars{} } { return true }
-                j = j + 1
             }
-            i = i + 1
         }
         return false
     }
@@ -746,14 +732,11 @@ namespace check {
     // now that they are known.
     fn finish_escapes { mut c: Checker } {
         let xs = list::items{ list = c.escapes }
-        let mut i: usize = 0
-        while i < xs.len {
-            let x = xs[i]
+        for x in xs {
             if x.report and holds_ptr{ &c, t = x.t, seen = no_vars{}, unknown = false } {
                 for n in x.notes { diag::note{ diags = c.diags, span = n.span, msg = n.msg } }
                 error{ &c, at = x.at, msg = x.msg }
             }
-            i = i + 1
         }
     }
 
@@ -832,10 +815,8 @@ namespace check {
                 let st = site_at{ c, e }
                 if st != null and st.value {
                     let mut out = no_vars{}
-                    let mut i: usize = 0
-                    while i < st.holes.len {
+                    for i in 0..st.holes.len {
                         out = set_union{ c, a = out, b = derives{ &c, e = st.holes[i] } }
-                        i = i + 1
                     }
                     return out
                 }
@@ -929,10 +910,8 @@ namespace check {
                 let w = map::get{ m = c.views, key = expr_key{ e } }
                 if w != null and w.local == NONE { return no_vars{} }
                 let mut out = if w == null { no_vars{} } else { one_id{ c, n = w.local } }
-                let mut i: usize = 0
-                while i < elems.len {
+                for i in 0..elems.len {
                     out = set_union{ c, a = out, b = derives{ &c, e = elems[i] } }
-                    i = i + 1
                 }
                 return out
             }
@@ -1212,8 +1191,7 @@ namespace check {
         }
         // What the tasks in a handle it is given return, all of it.
         if not c.tasks_off {
-            let mut i: usize = 0
-            while i < fields.len {
+            for i in 0..fields.len {
                 if fields[i].mutable and handle_type{ c, t = fields[i].ty } {
                     let h = find_handle_arg{ c, e, items, name = fields[i].name }
                     if h != NONE {
@@ -1223,7 +1201,6 @@ namespace check {
                         }
                     }
                 }
-                i = i + 1
             }
         }
         return out
@@ -1344,10 +1321,8 @@ namespace check {
 
     fn derives_match { mut c: Checker, x: syntax::Match } -> []u32 {
         let mut out = no_vars{}
-        let mut i: usize = 0
-        while i < x.arms.len {
+        for i in 0..x.arms.len {
             out = set_union{ c, a = out, b = derives_block{ &c, b = x.arms[i].body } }
-            i = i + 1
         }
         return out
     }
@@ -1402,10 +1377,8 @@ namespace check {
             }
             matchx{ x } => {
                 let mut out = none
-                let mut i: usize = 0
-                while i < x.arms.len {
+                for i in 0..x.arms.len {
                     out = place_concat{ c, a = out, b = held_block{ c, b = x.arms[i].body } }
-                    i = i + 1
                 }
                 return out
             }
@@ -1435,10 +1408,8 @@ namespace check {
                     }
                     choose{ x } => {
                         let mut out = none
-                        let mut i: usize = 0
-                        while i < x.arms.len {
+                        for i in 0..x.arms.len {
                             out = place_concat{ c, a = out, b = held_block{ c, b = x.arms[i].body } }
-                            i = i + 1
                         }
                         return out
                     }
@@ -1571,8 +1542,7 @@ namespace check {
             escape_errorf{ &c, t, at, msg = @fmt("cannot store the address of {} in `{}`, which belongs to the caller", name.bytes, r.name) }
             return
         }
-        let mut i: usize = 0
-        while i < ds.len {
+        for i in 0..ds.len {
             let l = get_var{ c, v = ds[i] }
             if r.depth < l.depth {
                 note_local{ &c, v = ds[i] }
@@ -1580,7 +1550,6 @@ namespace check {
                 escape_errorf{ &c, t, at, msg = @fmt("`{}` outlives {} whose address it would hold", r.name, describe_local{ c, v = ds[i] }.bytes) }
                 return
             }
-            i = i + 1
         }
         let plain = if map::len{ m = c.task_results } == 0 { ds } else { derive_plain{ &c, e = rhs, contents_of = false } }
         if part == NONE { add_derived{ &c, v = root, xs = ds, plain } } else { add_derived_part{ &c, v = root, at = part, xs = ds, plain } }
@@ -1593,8 +1562,7 @@ namespace check {
     fn check_bound_scope { mut c: Checker, v: u32, places: []Place, at: source::Span } {
         let held = places_in_order{ c, xs = places }
         let x = get_var{ c, v }
-        let mut i: usize = 0
-        while i < held.len {
+        for i in 0..held.len {
             let r = get_var{ c, v = held[i].root }
             if x.depth < r.depth {
                 note_local{ &c, v = held[i].root }
@@ -1602,7 +1570,6 @@ namespace check {
                 flow_errorf{ &c, at, msg = @fmt("bound function stored in `{}` holds `{}`, which does not live as long", x.name, r.name) }
                 return
             }
-            i = i + 1
         }
     }
 
@@ -1679,8 +1646,7 @@ namespace check {
     // through each of its fields; the first other pair is an error now. An `@fmt` has no name.
     fn overlapping { mut c: Checker, e: syntax::Expr, rs: []HeldRef, callee: u32, name: utf8::String } {
         let known = has_body{ c, d = callee }
-        let mut i: usize = 0
-        while i < rs.len {
+        for i in 0..rs.len {
             let mut j = i + 1
             while j < rs.len {
                 let a = rs[i]
@@ -1712,7 +1678,6 @@ namespace check {
                 }
                 j = j + 1
             }
-            i = i + 1
         }
     }
 
@@ -1741,10 +1706,8 @@ namespace check {
 
     fn held_refs { mut xs: list::List(HeldRef, Heap), c: Checker, places: []Place, holder: []u8, field: []u8, at: source::Span } {
         let ps = places_in_order{ c, xs = places }
-        let mut i: usize = 0
-        while i < ps.len {
+        for i in 0..ps.len {
             add_ref{ &xs, r = HeldRef{ p = ps[i], holder, field, at } }
-            i = i + 1
         }
     }
 }

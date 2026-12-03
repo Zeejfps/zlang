@@ -1419,10 +1419,8 @@ namespace check {
     // how many there are: the files' node ids, one after another.
     fn place_nodes { mut heap: Heap, files: []File } -> []u64 {
         let starts = try! alloc::make(u64, Heap){ realloc = arena::alloc, &heap, count = files.len + 1 }
-        let mut f: usize = 0
-        while f < files.len {
+        for f in 0..files.len {
             starts[f + 1] = starts[f] + @as(u64, files[f].tree.ids)
-            f = f + 1
         }
         return starts
     }
@@ -1507,15 +1505,12 @@ namespace check {
             distinct{ decl, args } => { return generic{ c, decl, args, &b } }
             func{ fields, ret, bound, external, keeps, thread } => {
                 try utf8::push{ &b, s = if thread { utf8::from_literal{ "&thread fn{" } } else if bound { utf8::from_literal{ "&fn{" } } else if external { utf8::from_literal{ "extern fn{" } } else { utf8::from_literal{ "fn{" } } }
-                let mut i: usize = 0
-                while i < fields.len {
-                    let f = fields[i]
+                for f at i in fields {
                     try utf8::push{ &b, s = if i == 0 { utf8::from_literal{ " " } } else { utf8::from_literal{ ", " } } }
                     try utf8::push{ &b, s = if f.mutable { utf8::from_literal{ "mut " } } else { utf8::from_literal{ "" } } }
                     try utf8::push_fmt{ &b, text = @fmt("{}: ", f.name) }
                     try write_type{ c, t = f.ty, &b }
                     try write_into{ keeps, arg = f.name, &b }
-                    i = i + 1
                 }
                 if fields.len > 0 { try utf8::push{ &b, s = utf8::from_literal{ " " } } }
                 try utf8::push{ &b, s = utf8::from_literal{ "}" } }
@@ -1533,11 +1528,9 @@ namespace check {
             }
             eset{ errs, open } => {
                 try utf8::push{ &b, s = utf8::from_literal{ "error(" } }
-                let mut i: usize = 0
-                while i < errs.len {
+                for i in 0..errs.len {
                     if i > 0 { try utf8::push{ &b, s = utf8::from_literal{ ", " } } }
                     try utf8::push{ &b, s = str{ s = get_decl{ c, d = errs[i] }.qual } }
-                    i = i + 1
                 }
                 if open { try utf8::push{ &b, s = if errs.len > 0 { utf8::from_literal{ ", .." } } else { utf8::from_literal{ ".." } } } }
                 return utf8::push{ &b, s = utf8::from_literal{ ")" } }
@@ -1568,11 +1561,9 @@ namespace check {
         try utf8::push{ &b, s = str{ s = get_decl{ c, d = decl }.qual } }
         if args.len == 0 { return }
         try utf8::push{ &b, s = utf8::from_literal{ "(" } }
-        let mut i: usize = 0
-        while i < args.len {
+        for i in 0..args.len {
             if i > 0 { try utf8::push{ &b, s = utf8::from_literal{ ", " } } }
             try write_type{ c, t = args[i], &b }
-            i = i + 1
         }
         return utf8::push{ &b, s = utf8::from_literal{ ")" } }
     }

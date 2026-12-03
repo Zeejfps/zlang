@@ -85,9 +85,7 @@ namespace check {
     // fn d if it is a call of one, or NONE. e takes fields, for an editor (docs/todo/lsp.md).
     fn supplied { mut c: Checker, e: syntax::Expr, items: []syntax::Item, fields: []types::Field, what: utf8::String, d: u32 } {
         try! map::put{ m = &c.braces, key = expr_key{ e }, value = fields }
-        let mut i: usize = 0
-        while i < items.len {
-            let it = items[i]
+        for it at i in items {
             let name = item_name{ c, it }
             if it.spread {
                 // a capability literal's, which cap_lit checks
@@ -113,7 +111,6 @@ namespace check {
                     k = k + 1
                 }
             }
-            i = i + 1
         }
     }
 
@@ -263,14 +260,11 @@ namespace check {
     // Each `..e` of braces e that aren't a capability's literal: an error.
     fn no_spread { mut c: Checker, e: syntax::Expr, items: []syntax::Item } {
         spreads_checked{ &c, e }
-        let mut i: usize = 0
-        while i < items.len {
-            let it = items[i]
+        for it in items {
             if it.spread {
                 _ = expr{ &c, e = it.value, exp = types::NO_TYPE }
                 errorf{ &c, at = it.span, msg = @fmt("`..{}` is allowed only in a capability's literal", source_text{ c, span = it.value.span }) }
             }
-            i = i + 1
         }
     }
 
@@ -281,11 +275,9 @@ namespace check {
     // Whether an item supplies the field `name`. An item that names no field, which the parser
     // reported (parser.ctx, long_pun), may be meant for any.
     fn given { c: Checker, items: []syntax::Item, name: []u8 } -> bool {
-        let mut i: usize = 0
-        while i < items.len {
+        for i in 0..items.len {
             if slice::eq_bytes{ a = item_name{ c, it = items[i] }, b = name } { return true }
             if items[i].name.text.len == 0 and not items[i].spread { return true }
-            i = i + 1
         }
         return false
     }
@@ -410,10 +402,7 @@ namespace check {
             if all { forward_fix{ &c, e, items, msg = utf8::from_literal{ "pass the locals of the missing fields' names, with `..`" } } }
             error{ &c, at = expr_at{ e }, msg = utf8::view{ b = m } }
         }
-        // A call that lends a function value shares capabilities with it, as a start does.
-        c.cap_shared = starting
         let refs = check_exclusive{ &c, e, items, fields, callee = call_decl, name }
-        c.cap_shared = false
         if not bind and not starting { if e.k is braced{ callee } { late{ &c, x = Late::keeps{ e, callee = callee.*, items, fields, name } } } }
         if not bind and starting {
             late{ &c, x = Late::lend{ e, d = call_decl, items } }
@@ -651,11 +640,9 @@ namespace check {
 
     // "`a`, `b`"
     fn names { fields: []types::Field, mut b: utf8::Builder(Heap) } -> ! {
-        let mut i: usize = 0
-        while i < fields.len {
+        for i in 0..fields.len {
             if i > 0 { try utf8::push{ &b, s = utf8::from_literal{ ", " } } }
             try utf8::push_fmt{ &b, text = @fmt("`{}`", fields[i].name) }
-            i = i + 1
         }
     }
 
@@ -809,11 +796,9 @@ namespace check {
         if items.len != 1 {
             errorf{ &c, at = expr_at{ e }, msg = @fmt("{} literal must set exactly one field", what.bytes) }
         }
-        let mut i: usize = 0
-        while i < items.len {
+        for i in 0..items.len {
             let f = types::find_field{ fields, name = item_name{ c, it = items[i] } }
             if f != null { expect{ &c, e = items[i].value, t = f.ty } }
-            i = i + 1
         }
         return t
     }
@@ -1373,11 +1358,9 @@ namespace check {
             return empty
         }
         let mut fixed = true
-        let mut i: usize = 0
-        while i < elems.len {
+        for i in 0..elems.len {
             if et == types::NO_TYPE { et = value_type{ &c, e = elems[i] } } else { expect{ &c, e = elems[i], t = et } }
             if st != types::NO_TYPE and not is_known{ &c, e = elems[i] } { fixed = false }
-            i = i + 1
         }
         let array = types::array{ s = &c.ty, n = elems.len, elem = et }
         if st != types::NO_TYPE { return add_view{ &c, e, array, st, fixed } }
@@ -1579,10 +1562,8 @@ namespace check {
     // Capability d's C variable or static `name`, or null.
     fn decl_var { c: Checker, d: u32, name: []u8 } -> ?CVar {
         let vs = get_decl{ c, d }.vars
-        let mut i: usize = 0
-        while i < vs.len {
+        for i in 0..vs.len {
             if slice::eq_bytes{ a = vs[i].name, b = name } { return vs[i] }
-            i = i + 1
         }
         return null
     }

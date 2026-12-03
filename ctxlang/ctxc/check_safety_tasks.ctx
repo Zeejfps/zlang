@@ -18,7 +18,7 @@ namespace check {
     // A task's loan: its handle's place, what it holds and reads, and where it started. A handle
     // that is an array's element is ended only by its scope, since which element a wait names
     // isn't known.
-    struct Loan { handle: Place, holds: []Place, reads: []u32, at: source::Span, element: bool }
+    struct Loan { handle: Place, holds: []Place, reads: []u32, at: source::Span }
 
     // A path's state: the loans that may be live, and the `mut` handle fields waited on or
     // cancelled on every path to here.
@@ -51,12 +51,10 @@ namespace check {
             return
         }
         let ds = list::items{ list = c.tasky }
-        let mut i: usize = 0
-        while i < ds.len {
+        for i in 0..ds.len {
             c.treport = true
             _ = tw_fn{ &c, d = ds[i] }
             c.treport = false
-            i = i + 1
         }
     }
 
@@ -114,19 +112,16 @@ namespace check {
         let rets = tw_fn{ &c, d }
         c.treport = report
         try! map::put{ m = &c.tsum_busy, key = d, value = false }
-        let mut i: usize = 0
-        while i < x.fields.len {
+        for i in 0..x.fields.len {
             if x.fields[i].mutable and handle_type{ c, t = x.fields[i].ty } {
                 let v = first + @as(u32, i)
                 let mut ends = true
                 let mut holds = list::new(u32){ realloc = arena::alloc, heap = c.heap }
                 let mut reads = list::new(u32){ realloc = arena::alloc, heap = c.heap }
-                let mut r: usize = 0
-                while r < rets.len {
+                for r in 0..rets.len {
                     if not has_id{ xs = rets[r].ended, n = v } { ends = false }
                     let ls = rets[r].loans
-                    let mut k: usize = 0
-                    while k < ls.len {
+                    for k in 0..ls.len {
                         let l = list::items{ list = c.loans }[ls[k]]
                         if l.handle.root == v {
                             let mut h: usize = 0
@@ -142,13 +137,10 @@ namespace check {
                                 h = h + 1
                             }
                         }
-                        k = k + 1
                     }
-                    r = r + 1
                 }
                 try! list::push{ list = &out, item = SumField{ field = @as(u32, i), ends = ends and rets.len > 0, holds = list::items{ list = holds }, reads = list::items{ list = reads } } }
             }
-            i = i + 1
         }
         let s = TaskSum{ fields = list::items{ list = out } }
         try! map::put{ m = &c.tsums, key = d, value = s }
@@ -168,12 +160,10 @@ namespace check {
     // st without the loans of handles declared in span, whose scope ends there.
     fn tw_leave { c: Checker, st: TState, span: source::Span } -> TState {
         let mut keep = list::new(u32){ realloc = arena::alloc, heap = c.heap }
-        let mut i: usize = 0
-        while i < st.loans.len {
+        for i in 0..st.loans.len {
             let v = get_var{ c, v = list::items{ list = c.loans }[st.loans[i]].handle.root }
             let inside = v.kind == VarKind::local and v.at.file == span.file and v.at.start >= span.start and v.at.start < span.end
             if not inside { push{ xs = &keep, n = st.loans[i] } }
-            i = i + 1
         }
         return TState{ loans = list::items{ list = keep }, ended = st.ended, dead = st.dead }
     }
@@ -251,10 +241,8 @@ namespace check {
         let s = tw_expr{ &c, e = x.scrut.*, st }
         if x.arms.len == 0 { return s }
         let mut outs = list::new(TState){ realloc = arena::alloc, heap = c.heap }
-        let mut i: usize = 0
-        while i < x.arms.len {
+        for i in 0..x.arms.len {
             try! list::push{ list = &outs, item = tw_block{ &c, b = x.arms[i].body, st = s } }
-            i = i + 1
         }
         return tw_merge{ c, xs = list::items{ list = outs } }
     }
@@ -343,10 +331,8 @@ namespace check {
 
     fn tw_list { mut c: Checker, xs: []syntax::Expr, st: TState } -> TState {
         let mut s = st
-        let mut i: usize = 0
-        while i < xs.len {
+        for i in 0..xs.len {
             s = tw_expr{ &c, e = xs[i], st = s }
-            i = i + 1
         }
         return s
     }
@@ -446,22 +432,18 @@ namespace check {
     fn tw_use { mut c: Checker, p: TPath, write: bool, at: source::Span, st: TState } {
         if not c.treport { return }
         let w = write and not p.through
-        let mut i: usize = 0
-        while i < st.loans.len {
+        for i in 0..st.loans.len {
             let l = list::items{ list = c.loans }[st.loans[i]]
-            let mut k: usize = 0
-            while k < l.holds.len {
+            for k in 0..l.holds.len {
                 if overlap{ p = l.holds[k], q = p.place } {
                     errorf{ &c, at, msg = @fmt("`{}` is lent into `{}` at {}, and held until `{}` is ended", place_str{ c, p = p.place }.bytes, place_str{ c, p = l.handle }.bytes, tw_at{ c, at = l.at }.bytes, place_str{ c, p = l.handle }.bytes) }
                     return
                 }
-                k = k + 1
             }
             if w and has_id{ xs = l.reads, n = p.place.root } {
                 errorf{ &c, at, msg = @fmt("`{}` is read by what was lent into `{}` at {}: it can't be written until `{}` is ended", get_var{ c, v = p.place.root }.name, place_str{ c, p = l.handle }.bytes, tw_at{ c, at = l.at }.bytes, place_str{ c, p = l.handle }.bytes) }
                 return
             }
-            i = i + 1
         }
     }
 
@@ -474,10 +456,8 @@ namespace check {
     }
 
     fn tw_item { items: []syntax::Item, name: []u8 } -> ?syntax::Item {
-        let mut i: usize = 0
-        while i < items.len {
+        for i in 0..items.len {
             if slice::eq_bytes{ a = items[i].name.text, b = name } { return items[i] }
-            i = i + 1
         }
         return null
     }
@@ -531,10 +511,8 @@ namespace check {
     }
 
     fn has_handle_field { c: Checker, x: Decl } -> bool {
-        let mut i: usize = 0
-        while i < x.fields.len {
+        for i in 0..x.fields.len {
             if x.fields[i].mutable and handle_type{ c, t = x.fields[i].ty } { return true }
-            i = i + 1
         }
         return false
     }
@@ -549,10 +527,8 @@ namespace check {
     }
 
     fn is_element { p: Place } -> bool {
-        let mut i: usize = 0
-        while i < p.steps.len {
+        for i in 0..p.steps.len {
             if slice::eq_bytes{ a = p.steps[i], b = "[" } { return true }
-            i = i + 1
         }
         return false
     }
@@ -563,10 +539,8 @@ namespace check {
         let h = tw_handle{ c, item } ifnull { return st }
         if is_element{ p = h } { return st }
         let mut keep = list::new(u32){ realloc = arena::alloc, heap = c.heap }
-        let mut i: usize = 0
-        while i < st.loans.len {
+        for i in 0..st.loans.len {
             if not overlap{ p = list::items{ list = c.loans }[st.loans[i]].handle, q = h } { push{ xs = &keep, n = st.loans[i] } }
-            i = i + 1
         }
         let ended = if get_var{ c, v = h.root }.kind == VarKind::ctx { set_add{ c, xs = st.ended, n = h.root } } else { st.ended }
         return TState{ loans = list::items{ list = keep }, ended, dead = st.dead }
@@ -596,7 +570,7 @@ namespace check {
             if not has_id{ xs = list::items{ list = reads }, n = r } { push{ xs = &reads, n = r } }
             i = i + 1
         }
-        let n = tw_loan{ &c, key, l = Loan{ handle = h, holds = list::items{ list = holds }, reads = list::items{ list = reads }, at = expr_at{ e }, element = is_element{ p = h } } }
+        let n = tw_loan{ &c, key, l = Loan{ handle = h, holds = list::items{ list = holds }, reads = list::items{ list = reads }, at = expr_at{ e } } }
         return TState{ loans = set_add{ c, xs = st.loans, n }, ended = st.ended, dead = st.dead }
     }
 
@@ -656,9 +630,7 @@ namespace check {
         let sum = task_sum{ &c, d }
         let x = get_decl{ c, d }
         let mut s = st
-        let mut i: usize = 0
-        while i < sum.fields.len {
-            let sf = sum.fields[i]
+        for sf in sum.fields {
             let h = tw_handle{ c, item = tw_item{ items, name = x.fields[sf.field].name } }
             if let hp = h {
                 if sf.ends and not is_element{ p = hp } {
@@ -680,21 +652,18 @@ namespace check {
                                 if let p = tw_handle{ c, item = it } { if not has_id{ xs = list::items{ list = reads }, n = p.root } { push{ xs = &reads, n = p.root } } }
                             } else {
                                 let ds = derives{ &c, e = it.value }
-                                let mut j: usize = 0
-                                while j < ds.len {
+                                for j in 0..ds.len {
                                     let r = root_var{ c, v = ds[j] }
                                     if not has_id{ xs = list::items{ list = reads }, n = r } { push{ xs = &reads, n = r } }
-                                    j = j + 1
                                 }
                             }
                         }
                         k = k + 1
                     }
-                    let n = tw_loan{ &c, key = expr_key{ e } +% @as(u64, sf.field + 1) *% 0x9E3779B97F4A7C15, l = Loan{ handle = hp, holds = list::items{ list = holds }, reads = list::items{ list = reads }, at = expr_at{ e }, element = is_element{ p = hp } } }
+                    let n = tw_loan{ &c, key = expr_key{ e } +% @as(u64, sf.field + 1) *% 0x9E3779B97F4A7C15, l = Loan{ handle = hp, holds = list::items{ list = holds }, reads = list::items{ list = reads }, at = expr_at{ e } } }
                     s = TState{ loans = set_add{ c, xs = s.loans, n }, ended = s.ended, dead = s.dead }
                 }
             }
-            i = i + 1
         }
         return s
     }
@@ -705,10 +674,8 @@ namespace check {
     struct Scan { forb: Place, via: utf8::String, at: source::Span }       // at: the scrutinee
 
     fn scan_stmts { mut c: Checker, sc: Scan, xs: []syntax::Stmt } {
-        let mut i: usize = 0
-        while i < xs.len {
+        for i in 0..xs.len {
             scan_stmt{ &c, sc, s = xs[i] }
-            i = i + 1
         }
     }
 
@@ -752,18 +719,14 @@ namespace check {
 
     fn scan_match { mut c: Checker, sc: Scan, x: syntax::Match } {
         scan{ &c, sc, e = x.scrut.* }
-        let mut i: usize = 0
-        while i < x.arms.len {
+        for i in 0..x.arms.len {
             scan_stmts{ &c, sc, xs = x.arms[i].body.stmts }
-            i = i + 1
         }
     }
 
     fn scan_list { mut c: Checker, sc: Scan, xs: []syntax::Expr } {
-        let mut i: usize = 0
-        while i < xs.len {
+        for i in 0..xs.len {
             scan{ &c, sc, e = xs[i] }
-            i = i + 1
         }
     }
 

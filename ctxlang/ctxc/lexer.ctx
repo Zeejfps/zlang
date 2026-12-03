@@ -79,20 +79,16 @@ namespace tok {
 
     fn keyword_kinds {} -> [31]Kind {
         let mut out: [31]Kind = [Kind::eof; 31]
-        let mut i: usize = 0
-        while i < out.len {
+        for i in 0..out.len {
             out[i] = @as(Kind, @as(usize, Kind::kw_fn) + i)
-            i = i + 1
         }
         return out
     }
 
     fn op_kinds {} -> [39]Kind {
         let mut out: [39]Kind = [Kind::eof; 39]
-        let mut i: usize = 0
-        while i < out.len {
+        for i in 0..out.len {
             out[i] = @as(Kind, @as(usize, Kind::shl_wrap) + i)
-            i = i + 1
         }
         return out
     }
@@ -790,10 +786,8 @@ namespace lexer {
 
     fn float_value { mut heap: arena::Arena, text: []u8 } -> f64 {
         let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-        let mut i: usize = 0
-        while i < text.len {
+        for i in 0..text.len {
             if text[i] != '_' { _ = utf8::push_char{ &b, c = text[i] } }
-            i = i + 1
         }
         return ascii::f64_parse{ text = utf8::view{ b }.bytes }
     }

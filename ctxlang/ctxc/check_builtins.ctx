@@ -315,10 +315,8 @@ namespace check {
             if slice::eq_bytes{ a = n, b = op } { return AtomicName{ op, order = ORDER_SEQ_CST } }
             if n.len > op.len + 1 and slice::eq_bytes{ a = n[..op.len], b = op } and n[op.len] == '_' {
                 let rest = n[op.len + 1..]
-                let mut o: usize = 0
-                while o < ATOMIC_ORDERS.len {
+                for o in 0..ATOMIC_ORDERS.len {
                     if slice::eq_bytes{ a = rest, b = ATOMIC_ORDERS[o] } { return AtomicName{ op, order = @trunc(u8, o) } }
-                    o = o + 1
                 }
             }
         }
@@ -713,38 +711,17 @@ namespace check {
         return types::NO_TYPE
     }
 
-    // A name, or a path of fields from one: evaluating it again gives the same place, so
-    // lowering needs no temporary for it.
-    fn simple_place { e: syntax::Expr } -> bool {
-        let mut x = e
-        while true {
-            match x.k {
-                field{ base } => { x = base.* }
-                path{ segs } => { return segs.len == 1 and segs[0].targs == null }
-                else => { return false }
-            }
-        }
-        return false
-    }
-
     // The places the put and the holes' bound functions hold are one call's mut references
     // (§3.1): `@fmt(utf8::push_bytes{ &b, _ }, "{}", w{ &b, _ })` is two. The holes' are what a
     // writer holds, as a bind's are.
-    fn fmt_exclusive { mut c: Checker, e: syntax::Expr, sink: ?syntax::Expr, holes: []syntax::Expr } -> []Place {
+    fn fmt_exclusive { mut c: Checker, e: syntax::Expr, holes: []syntax::Expr } -> []Place {
         let mut refs = list::new(HeldRef){ realloc = arena::alloc, heap = c.heap }
-        if sink != null and sink.k is addr{ e = x } {
-            let p = place_path{ c, e = x.* }
-            if p != null { add_ref{ xs = &refs, r = HeldRef{ p, holder = "", field = "", at = x.span } } }
-        }
-        let mut i: usize = 0
-        while i < holes.len {
-            let h = holes[i]
+        for h in holes {
             let holder = match h.k {
                 path{ segs } => { if nodes::get{ m = c.convs, key = expr_key{ e = h } } == null { segs[0].name.text } else { source_text{ c, span = h.span } } }
                 else => { source_text{ c, span = h.span } }
             }
             held_refs{ xs = &refs, c, places = held_of{ c, e = h }, holder, field = "", at = h.span }
-            i = i + 1
         }
         overlapping{ &c, e, rs = list::items{ list = refs }, callee = NONE, name = utf8::from_literal{ "" } }
         return places_of{ c, rs = list::items{ list = refs } }
@@ -807,7 +784,7 @@ namespace check {
         let mut all = list::new(syntax::Expr){ realloc = arena::alloc, heap = c.heap }
         if not value { try! list::push{ list = &all, item = args[0] } }
         for h in hs { try! list::push{ list = &all, item = h } }
-        let held = fmt_exclusive{ &c, e, sink = null, holes = list::items{ list = all } }
+        let held = fmt_exclusive{ &c, e, holes = list::items{ list = all } }
         if value and ok and not holds_errors{ c, big = result_of{ c, t = ty }, small = result_of{ c, t = put } } {
             errorf{ &c, at = expr_at{ e }, msg = @fmt("an @fmt's writer fails with its put's errors, and {} can't hold them", tstr{ c, t = ty }.bytes) }
             ok = false

@@ -257,10 +257,8 @@ namespace lower {
     // start a thread is one.
     fn threaded_program { l: Lower } -> bool {
         let q = list::items{ list = l.queue }
-        let mut i: usize = 0
-        while i < q.len {
+        for i in 0..q.len {
             if q[i].site == NONE and q[i].widen == null and q[i].entry == NONE and check::get_decl{ c = l.c.*, d = q[i].decl }.any_thread { return true }
-            i = i + 1
         }
         return false
     }
@@ -303,11 +301,9 @@ namespace lower {
                 let mut a = adapter{ l }
                 let mut given = list::new(Given){ realloc = arena::alloc, heap = l.heap }
                 for g in tests { try! list::push{ list = &given, item = g } }
-                let mut i: usize = 0
-                while i < params.len {
+                for i in 0..params.len {
                     try! list::push{ list = &a.locals, item = ir::Local{ name = params[i].name, ty = params[i].ty } }
                     try! list::push{ list = &given, item = Given{ name = params[i].name, value = mk{ ty = params[i].ty, k = ir::ExprKind::local{ slot = @as(u32, i) } } } }
-                    i = i + 1
                 }
                 returns_code{ &l, &a, call = supply_call{ &l, &a, f = m, given = list::items{ list = given } }, i32t }
                 let id = add_adapter{ &l, a, name = "<main value>", params, ret = i32t, near = m, shown = ir::Shown::root }
@@ -321,9 +317,7 @@ namespace lower {
         let mut given = list::new(Given){ realloc = arena::alloc, heap = l.heap }
         if start != NONE {
             let s = list::items{ list = l.fns }[start]
-            let mut i: usize = 0
-            while i < s.params.len {
-                let q = s.params[i]
+            for q in s.params {
                 if slice::eq_bytes{ a = q.name, b = "main" } and not cap_type{ l, t = q.ty } {
                     if let v = value { try! list::push{ list = &given, item = Given{ name = q.name, value = v } } }
                 } else if not cap_type{ l, t = q.ty } {
@@ -332,7 +326,6 @@ namespace lower {
                     try! list::push{ list = &a.locals, item = ir::Local{ name = q.name, ty = q.ty } }
                     try! list::push{ list = &given, item = Given{ name = q.name, value = mk{ ty = q.ty, k = ir::ExprKind::local{ slot } } } }
                 }
-                i = i + 1
             }
             let call = supply_call{ &l, &a, f = s, given = list::items{ list = given } }
             try! list::push{ list = &a.stmts, item = ir::Stmt::ret{ value = call } }
@@ -348,16 +341,13 @@ namespace lower {
             let mut b = adapter{ l }
             let mut ps = list::new(ir::Param){ realloc = arena::alloc, heap = l.heap }
             let mut gs = list::new(Given){ realloc = arena::alloc, heap = l.heap }
-            let mut i: usize = 0
-            while i < h.params.len {
-                let q = h.params[i]
+            for q in h.params {
                 if not cap_type{ l, t = q.ty } {
                     let slot = @as(u32, b.locals.len)
                     try! list::push{ list = &ps, item = q }
                     try! list::push{ list = &b.locals, item = ir::Local{ name = q.name, ty = q.ty } }
                     try! list::push{ list = &gs, item = Given{ name = q.name, value = mk{ ty = q.ty, k = ir::ExprKind::local{ slot } } } }
                 }
-                i = i + 1
             }
             if limit != NONE {
                 let st = list::items{ list = l.statics }[limit].ty
@@ -381,17 +371,13 @@ namespace lower {
     // other fields from given, by name, or zeroed in a local without one.
     fn supply_call { mut l: Lower, mut a: Adapter, f: ir::Func, given: []Given } -> ir::Expr {
         let mut args = list::new(ir::Arg){ realloc = arena::alloc, heap = l.heap }
-        let mut i: usize = 0
-        while i < f.params.len {
-            let q = f.params[i]
+        for q at i in f.params {
             let mut v: ?ir::Expr = null
             if q.mutable and cap_type{ l, t = q.ty } {
                 v = mk{ ty = f.locals[i].ty, k = ir::ExprKind::capref }
             } else if not cap_type{ l, t = q.ty } {
-                let mut k: usize = 0
-                while k < given.len {
+                for k in 0..given.len {
                     if slice::eq_bytes{ a = given[k].name, b = q.name } { v = given[k].value }
-                    k = k + 1
                 }
             }
             let value = v ifnull {
@@ -401,7 +387,6 @@ namespace lower {
                 mk{ ty = q.ty, k = ir::ExprKind::local{ slot } }
             }
             add_arg{ xs = &args, a = ir::Arg{ index = @as(u32, i), value } }
-            i = i + 1
         }
         return mk{ ty = f.ret, k = ir::ExprKind::call{ callee = f.id, args = list::items{ list = args }, pos = nowhere{} } }
     }
@@ -431,10 +416,8 @@ namespace lower {
     }
 
     fn param_at { ps: []ir::Param, name: []u8 } -> u32 {
-        let mut i: usize = 0
-        while i < ps.len {
+        for i in 0..ps.len {
             if slice::eq_bytes{ a = ps[i].name, b = name } { return @as(u32, i) }
-            i = i + 1
         }
         return NONE
     }
@@ -492,10 +475,8 @@ namespace lower {
     fn site_fn { mut l: Lower, site: u32 } -> u32 {
         let mut b = list::new(u8){ realloc = arena::alloc, heap = l.heap }
         let k = inst_key{ &l, decl = l.decl, targs = l.targs }
-        let mut i: usize = 0
-        while i < k.len {
+        for i in 0..k.len {
             try! list::push{ list = &b, item = k[i] }
-            i = i + 1
         }
         put_u32{ xs = &b, n = NONE }         // no type's id: no other key has it here
         put_u32{ xs = &b, n = site }
@@ -512,10 +493,8 @@ namespace lower {
     fn inst_key { mut l: Lower, decl: u32, targs: []Id } -> []u8 {
         let mut b = list::new(u8){ realloc = arena::alloc, heap = l.heap }
         put_u32{ xs = &b, n = decl }
-        let mut i: usize = 0
-        while i < targs.len {
+        for i in 0..targs.len {
             put_u32{ xs = &b, n = norm{ &l, t = targs[i] } }
-            i = i + 1
         }
         return list::items{ list = b }
     }
@@ -557,12 +536,9 @@ namespace lower {
 
     fn params_of { mut l: Lower, fields: []types::Field } -> []ir::Param {
         let mut out = list::new(ir::Param){ realloc = arena::alloc, heap = l.heap }
-        let mut i: usize = 0
-        while i < fields.len {
-            let f = fields[i]
+        for f in fields {
             let t = tid{ &l, t = T{ &l, t = f.ty } }
             try! list::push{ list = &out, item = ir::Param{ name = f.name, mutable = f.mutable, ty = t } }
-            i = i + 1
         }
         return list::items{ list = out }
     }
@@ -610,10 +586,8 @@ namespace lower {
         if check::void_result{ c = l.c.*, t = l.ret } {
             // A function returning a bare `!` that reaches its end returns `ok`.
             let mut xs = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }
-            let mut i: usize = 0
-            while i < body.stmts.len {
+            for i in 0..body.stmts.len {
                 try! list::push{ list = &xs, item = body.stmts[i] }
-                i = i + 1
             }
             try! list::push{ list = &xs, item = ir::Stmt::ret{ value = ok_unit{ &l } } }
             body = ir::Block{ stmts = list::items{ list = xs }, result = null }
@@ -631,11 +605,9 @@ namespace lower {
         if targs.len == 0 { return x.qual }
         let mut b = message{ l }
         try! utf8::push_fmt{ &b, text = @fmt("{}(", x.qual) }
-        let mut i: usize = 0
-        while i < targs.len {
+        for i in 0..targs.len {
             if i > 0 { try! utf8::push{ &b, s = utf8::from_literal{ ", " } } }
             try! utf8::push{ &b, s = check::tstr{ c = l.c.*, t = targs[i] } }
-            i = i + 1
         }
         try! utf8::push{ &b, s = utf8::from_literal{ ")" } }
         return utf8::view{ b }.bytes
@@ -674,11 +646,8 @@ namespace lower {
             func{ fields, ret, bound, external } => {
                 let sorted = if external { fields } else { sorted_fields{ l, fields } }
                 let mut fs = list::new(types::Field){ realloc = arena::alloc, heap = l.heap }
-                let mut i: usize = 0
-                while i < sorted.len {
-                    let f = sorted[i]
+                for f in sorted {
                     add_field{ xs = &fs, f = types::Field{ name = f.name, mutable = f.mutable, ty = norm{ &l, t = f.ty } } }
-                    i = i + 1
                 }
                 // IR has no `&thread fn`: it is a `&fn` there.
                 return types::func{ s = &l.c.ty, fields = list::items{ list = fs }, ret = norm{ &l, t = ret }, bound, external, keeps = slice::empty(types::Keep){}, thread = false }
@@ -689,11 +658,9 @@ namespace lower {
 
     fn norm_all { mut l: Lower, ts: []Id } -> []Id {
         let mut out = list::new(Id){ realloc = arena::alloc, heap = l.heap }
-        let mut i: usize = 0
-        while i < ts.len {
+        for i in 0..ts.len {
             let n = norm{ &l, t = ts[i] }
             try! list::push{ list = &out, item = n }
-            i = i + 1
         }
         return list::items{ list = out }
     }
@@ -705,8 +672,7 @@ namespace lower {
     // A function type's fields, sorted by name.
     fn sorted_fields { l: Lower, fields: []types::Field } -> []types::Field {
         let mut out = list::new(types::Field){ realloc = arena::alloc, heap = l.heap }
-        let mut i: usize = 0
-        while i < fields.len {
+        for i in 0..fields.len {
             add_field{ xs = &out, f = fields[i] }
             let ys = list::items{ list = out }
             let mut k = ys.len - 1
@@ -716,7 +682,6 @@ namespace lower {
                 ys[k - 1] = tmp
                 k = k - 1
             }
-            i = i + 1
         }
         return list::items{ list = out }
     }
@@ -750,11 +715,9 @@ namespace lower {
                 if fields.len == 0 { return ir::Type::cap{ name, size = 0, align = 1, fields = list::items{ list = fs } } }
                 let offs = check::struct_offsets{ c = l.c, t }
                 if offs == null { @panic("lower: a capability without a layout") }
-                let mut i: usize = 0
-                while i < fields.len {
+                for i in 0..fields.len {
                     let ft = tid{ &l, t = fields[i].ty }
                     add_ir_field{ xs = &fs, f = ir::Field{ name = fields[i].name, ty = ft, offset = offs.offs[i] } }
-                    i = i + 1
                 }
                 return ir::Type::cap{ name, size = offs.layout.size, align = offs.layout.align, fields = list::items{ list = fs } }
             }
@@ -762,12 +725,9 @@ namespace lower {
             func{ fields, ret, bound, external } => {
                 let sorted = if external { fields } else { sorted_fields{ l, fields } }
                 let mut ps = list::new(ir::Param){ realloc = arena::alloc, heap = l.heap }
-                let mut i: usize = 0
-                while i < sorted.len {
-                    let f = sorted[i]
+                for f in sorted {
                     let ft = tid{ &l, t = f.ty }
                     try! list::push{ list = &ps, item = ir::Param{ name = f.name, mutable = f.mutable, ty = ft } }
-                    i = i + 1
                 }
                 if external { return ir::Type::cfn{ params = list::items{ list = ps }, ret = tid{ &l, t = ret } } }
                 return ir::Type::func{ bound, params = list::items{ list = ps }, ret = tid{ &l, t = ret } }
@@ -788,11 +748,9 @@ namespace lower {
                 let name = type_name{ l, t }
                 let fields = check::struct_fields{ c = l.c, t }
                 let mut fs = list::new(ir::Field){ realloc = arena::alloc, heap = l.heap }
-                let mut i: usize = 0
-                while i < fields.len {
+                for i in 0..fields.len {
                     let ft = tid{ &l, t = fields[i].ty }
                     add_ir_field{ xs = &fs, f = ir::Field{ name = fields[i].name, ty = ft, offset = offs.offs[i] } }
-                    i = i + 1
                 }
                 return ir::Type::record{ name, size = offs.layout.size, align = offs.layout.align, fields = list::items{ list = fs }, untagged = check::untagged_type{ c = l.c.*, t } }
             }
@@ -816,22 +774,18 @@ namespace lower {
                 let name = type_name{ l, t }
                 let vs = check::variants_of{ c = l.c, t }
                 let mut out = list::new(ir::Variant){ realloc = arena::alloc, heap = l.heap }
-                let mut i: usize = 0
-                while i < vs.len {
+                for i in 0..vs.len {
                     let fields = vs[i].fields
                     let mut v = ir::Variant{ name = vs[i].name, fields = null }
                     if fields != null {
                         let mut fs = list::new(ir::Field){ realloc = arena::alloc, heap = l.heap }
-                        let mut j: usize = 0
-                        while j < fields.len {
+                        for j in 0..fields.len {
                             let ft = tid{ &l, t = fields[j].ty }
                             add_ir_field{ xs = &fs, f = ir::Field{ name = fields[j].name, ty = ft, offset = u.offs[i][j] } }
-                            j = j + 1
                         }
                         v.fields = list::items{ list = fs }
                     }
                     try! list::push{ list = &out, item = v }
-                    i = i + 1
                 }
                 return ir::Type::tagged{ name, size = u.layout.size, align = u.layout.align, pay_off = u.pay_off, variants = list::items{ list = out } }
             }
@@ -890,12 +844,9 @@ namespace lower {
             sum{ decl, args } => { try generic{ l, decl, args, &b } }
             func{ fields, ret, bound } => {
                 try utf8::push{ &b, s = if bound { utf8::from_literal{ "&fn{" } } else { utf8::from_literal{ "fn{" } } }
-                let mut i: usize = 0
-                while i < fields.len {
-                    let f = fields[i]
+                for f at i in fields {
                     try utf8::push_fmt{ &b, text = @fmt("{}{}{}: ", if i == 0 { " " } else { ", " }, if f.mutable { "mut " } else { "" }, f.name) }
                     try write_type{ l, t = f.ty, &b }
-                    i = i + 1
                 }
                 if fields.len > 0 { try utf8::push{ &b, s = utf8::from_literal{ " " } } }
                 try utf8::push{ &b, s = utf8::from_literal{ "}" } }
@@ -912,11 +863,9 @@ namespace lower {
         try utf8::push{ &b, s = str{ s = check::get_decl{ c = l.c.*, d = decl }.qual } }
         if args.len == 0 { return }
         try utf8::push{ &b, s = utf8::from_literal{ "(" } }
-        let mut i: usize = 0
-        while i < args.len {
+        for i in 0..args.len {
             if i > 0 { try utf8::push{ &b, s = utf8::from_literal{ ", " } } }
             try write_type{ l, t = args[i], &b }
-            i = i + 1
         }
         try utf8::push{ &b, s = utf8::from_literal{ ")" } }
     }
@@ -1049,10 +998,8 @@ namespace lower {
             c = mk{ ty = bool_ty, k = ir::ExprKind::cmp{ op = ir::CmpOp::lt, a = box{ l, e = nv }, b = box{ l, e = len } } }
         }
         let rest = stmts{ &l, xs = body.stmts }
-        let mut i: usize = 0
-        while i < rest.len {
+        for i in 0..rest.len {
             try! list::push{ list = &inner, item = rest[i] }
-            i = i + 1
         }
         let label = map::get{ m = l.c.loop_ids, key = check::stmt_key{ s } }
         try! list::push{ list = &xs, item = ir::Stmt::loop{ c, body = ir::Block{ stmts = list::items{ list = inner }, result = null }, label } }
@@ -1235,9 +1182,7 @@ namespace lower {
 
     fn escaped { l: Lower, bytes: []u8 } -> []u8 {
         let mut b = list::new(u8){ realloc = arena::alloc, heap = l.heap }
-        let mut i: usize = 0
-        while i < bytes.len {
-            let ch = bytes[i]
+        for ch in bytes {
             if ch < 128 {
                 push_byte{ xs = &b, n = ch }
             } else {
@@ -1246,7 +1191,6 @@ namespace lower {
                 push_byte{ xs = &b, n = hex{ d = ch / 16 } }
                 push_byte{ xs = &b, n = hex{ d = ch % 16 } }
             }
-            i = i + 1
         }
         return list::items{ list = b }
     }
@@ -1269,13 +1213,10 @@ namespace lower {
     // A pattern's bindings, each binder's field as its slot.
     fn binds { mut l: Lower, binders: []syntax::Binder, fields: ?[]types::Field } -> []ir::Bind {
         let mut out = list::new(ir::Bind){ realloc = arena::alloc, heap = l.heap }
-        let mut i: usize = 0
-        while i < binders.len {
-            let bd = binders[i]
+        for bd in binders {
             let v = local_of{ l, k = check::name_key{ n = bd.field } }
             let s = slot{ &l, v }
             add_bind{ xs = &out, b = ir::Bind{ slot = s, field = field_at{ fields, name = bd.field.text }, by_ref = bd.by_ref } }
-            i = i + 1
         }
         return list::items{ list = out }
     }
@@ -1286,10 +1227,8 @@ namespace lower {
 
     fn field_at { fields: ?[]types::Field, name: []u8 } -> u32 {
         if fields == null { @panic("lower: a binding in a variant without a payload") }
-        let mut i: usize = 0
-        while i < fields.len {
+        for i in 0..fields.len {
             if slice::eq_bytes{ a = fields[i].name, b = name } { return @as(u32, i) }
-            i = i + 1
         }
         @panic("lower: a binding of no field")
     }
@@ -1298,8 +1237,7 @@ namespace lower {
     // field this pattern binds under the same name (ctxi's same_binds).
     fn alt_binds { mut l: Lower, first: []syntax::Binder, binders: []syntax::Binder, fields: ?[]types::Field } -> []ir::Bind {
         let mut out = list::new(ir::Bind){ realloc = arena::alloc, heap = l.heap }
-        let mut i: usize = 0
-        while i < first.len {
+        for i in 0..first.len {
             let fv = local_of{ l, k = check::name_key{ n = first[i].field } }
             let name = check::get_var{ c = l.c.*, v = fv }.name
             let mut j = binders.len
@@ -1315,7 +1253,6 @@ namespace lower {
             let bd = binders[found]
             let s = slot{ &l, v = fv }
             add_bind{ xs = &out, b = ir::Bind{ slot = s, field = field_at{ fields, name = bd.field.text }, by_ref = bd.by_ref } }
-            i = i + 1
         }
         return list::items{ list = out }
     }
@@ -1404,12 +1341,9 @@ namespace lower {
                 add_arm{ l, xs = &inner, pats = error_pats{ &l, pats = arm.pats, set }, body }
             } else {
                 let mut pats = list::new(ir::Pat){ realloc = arena::alloc, heap = l.heap }
-                let mut k: usize = 0
-                while k < arm.pats.len {
-                    let p = arm.pats[k]
+                for p at k in arm.pats {
                     let bs = if k == 0 { binds{ &l, binders = p.binders, fields = vs[0].fields } } else { alt_binds{ &l, first = arm.pats[0].binders, binders = p.binders, fields = vs[0].fields } }
                     try! list::push{ list = &pats, item = ir::Pat{ variant = 0, binds = bs } }
-                    k = k + 1
                 }
                 add_arm{ l, xs = &out, pats = list::items{ list = pats }, body }
             }
@@ -1434,13 +1368,10 @@ namespace lower {
     // The arms of a match on an error of set `set`: each error listed is its place in the set.
     fn error_arms { mut l: Lower, arms: []syntax::Arm, set: []u32, t: Id, value: bool } -> []ir::Arm {
         let mut out = list::new(ir::Arm){ realloc = arena::alloc, heap = l.heap }
-        let mut i: usize = 0
-        while i < arms.len {
-            let arm = arms[i]
+        for arm in arms {
             let pats = if arm.pats.len == 0 { slice::empty(ir::Pat){} } else { error_pats{ &l, pats = arm.pats, set } }
             let body = if value { value_block{ &l, b = arm.body, t } } else { block{ &l, b = arm.body } }
             add_arm{ l, xs = &out, pats, body }
-            i = i + 1
         }
         return list::items{ list = out }
     }
@@ -1448,14 +1379,11 @@ namespace lower {
     // An arm's or an `is`'s patterns, each an error of `set`, each binding what the first does.
     fn error_pats { mut l: Lower, pats: []syntax::Pattern, set: []u32 } -> []ir::Pat {
         let mut out = list::new(ir::Pat){ realloc = arena::alloc, heap = l.heap }
-        let mut k: usize = 0
-        while k < pats.len {
-            let p = pats[k]
+        for p at k in pats {
             let d = map::get{ m = l.c.pat_errs, key = check::name_key{ n = p.variant } } ifnull { @panic("lower: an error pattern that wasn't resolved") }
             let fields = check::fault_fields{ c = l.c.*, d }
             let bs = if k == 0 { binds{ &l, binders = p.binders, fields } } else { alt_binds{ &l, first = pats[0].binders, binders = p.binders, fields } }
             try! list::push{ list = &out, item = ir::Pat{ variant = set_index{ set, d }, binds = bs } }
-            k = k + 1
         }
         return list::items{ list = out }
     }
@@ -1466,10 +1394,8 @@ namespace lower {
 
     // Error d's variant in an error type of `set`.
     fn set_index { set: []u32, d: u32 } -> u32 {
-        let mut i: usize = 0
-        while i < set.len {
+        for i in 0..set.len {
             if set[i] == d { return @as(u32, i) }
-            i = i + 1
         }
         @panic("lower: an error outside its set")
     }
@@ -1531,14 +1457,12 @@ namespace lower {
         let set = check::set_of{ c = l.c.*, t = errs }
         let et = tid{ &l, t = errs }
         let mut arms = list::new(ir::Arm){ realloc = arena::alloc, heap = l.heap }
-        let mut i: usize = 0
-        while i < set.len {
+        for i in 0..set.len {
             let mut b = message{ l }
             try! utf8::push_fmt{ &b, text = @fmt("try! failed: {}", check::get_decl{ c = l.c.*, d = set[i] }.qual) }
             let mut st = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }
             try! list::push{ list = &st, item = ir::Stmt::panic{ pos, msg = utf8::view{ b }.bytes } }
             add_arm{ l, xs = &arms, pats = one_pat{ l, p = ir::Pat{ variant = @as(u32, i), binds = slice::empty(ir::Bind){} } }, body = ir::Block{ stmts = list::items{ list = st }, result = null } }
-            i = i + 1
         }
         let mut st = list::new(ir::Stmt){ realloc = arena::alloc, heap = l.heap }
         let scrut = mk{ ty = et, k = ir::ExprKind::local{ slot } }
@@ -1560,8 +1484,7 @@ namespace lower {
         let ts = check::set_of{ c = l.c.*, t = to }
         let ty = tid{ &l, t = to }
         let mut out = list::new(ir::Arm){ realloc = arena::alloc, heap = l.heap }
-        let mut i: usize = 0
-        while i < fs.len {
+        for i in 0..fs.len {
             let fields = check::fault_fields{ c = l.c.*, d = fs[i] } ifnull { slice::empty(types::Field){} }
             let mut bs = list::new(ir::Bind){ realloc = arena::alloc, heap = l.heap }
             let mut items = list::new(ir::Arg){ realloc = arena::alloc, heap = l.heap }
@@ -1575,7 +1498,6 @@ namespace lower {
             }
             let v = mk{ ty, k = ir::ExprKind::variant{ index = set_index{ set = ts, d = fs[i] }, items = list::items{ list = items } } }
             add_arm{ l, xs = &out, pats = one_pat{ l, p = ir::Pat{ variant = @as(u32, i), binds = list::items{ list = bs } } }, body = ir::Block{ stmts = slice::empty(ir::Stmt){}, result = box{ l, e = v } } }
-            i = i + 1
         }
         return mk{ ty, k = ir::ExprKind::matchx{ scrut = box{ l, e = x }, through = false, arms = list::items{ list = out } } }
     }
@@ -1622,11 +1544,9 @@ namespace lower {
     fn reads { l: Lower, a: Id, b: Id } -> bool {
         let func{ fields = fa } = get{ l, t = a } else { return false }
         let func{ fields = fb } = get{ l, t = b } else { return false }
-        let mut i: usize = 0
-        while i < fa.len {
+        for i in 0..fa.len {
             let h = types::find_field{ fields = fb, name = fa[i].name }
             if h != null and h.mutable and not fa[i].mutable { return true }
-            i = i + 1
         }
         return false
     }
@@ -1665,10 +1585,8 @@ namespace lower {
     fn supplies { l: Lower, callee: u32, args: []ir::Arg, to: Id } -> bool {
         let func{ fields } = get{ l, t = to } else { return false }
         let own = check::get_decl{ c = l.c.*, d = list::items{ list = l.queue }[callee].decl }.fields
-        let mut i: usize = 0
-        while i < args.len {
+        for i in 0..args.len {
             if types::find_field{ fields, name = own[args[i].index].name } != null { return true }
-            i = i + 1
         }
         return false
     }
@@ -1719,12 +1637,9 @@ namespace lower {
             let x = check::get_decl{ c = l.c.*, d = q.decl }
             takes = check::subst_fields{ c = l.c, fields = x.fields, decl = q.decl, args = q.targs }
             cr = if q.targs.len == 0 { x.ret } else { types::subst{ s = &l.c.ty, t = x.ret, decl = q.decl, args = q.targs } }
-            let mut i: usize = 0
-            while i < takes.len {
-                let f = takes[i]
+            for f in takes {
                 let h = types::find_field{ fields = tf, name = f.name }
                 add_field{ xs = &ctx, f = types::Field{ name = f.name, mutable = f.mutable or (h != null and h.mutable), ty = f.ty } }
-                i = i + 1
             }
             try! utf8::push{ &b, s = str{ s = inst_name{ l, x, targs = q.targs } } }
         }
@@ -1882,13 +1797,9 @@ namespace lower {
 
     fn arms { mut l: Lower, x: syntax::Match, vs: []check::Variant, t: Id, value: bool } -> []ir::Arm {
         let mut out = list::new(ir::Arm){ realloc = arena::alloc, heap = l.heap }
-        let mut i: usize = 0
-        while i < x.arms.len {
-            let arm = x.arms[i]
+        for arm in x.arms {
             let mut pats = list::new(ir::Pat){ realloc = arena::alloc, heap = l.heap }
-            let mut k: usize = 0
-            while k < arm.pats.len {
-                let p = arm.pats[k]
+            for p at k in arm.pats {
                 let vi = variant_at{ vs, name = p.variant.text }
                 let bs = if k == 0 {
                     binds{ &l, binders = p.binders, fields = vs[vi].fields }
@@ -1896,11 +1807,9 @@ namespace lower {
                     alt_binds{ &l, first = arm.pats[0].binders, binders = p.binders, fields = vs[vi].fields }
                 }
                 try! list::push{ list = &pats, item = ir::Pat{ variant = vi, binds = bs } }
-                k = k + 1
             }
             let body = if value { value_block{ &l, b = arm.body, t } } else { block{ &l, b = arm.body } }
             try! list::push{ list = &out, item = ir::Arm{ pats = list::items{ list = pats }, body } }
-            i = i + 1
         }
         return list::items{ list = out }
     }
@@ -1910,19 +1819,14 @@ namespace lower {
         let d = check::get_decl{ c = l.c.*, d = decl }
         let names = check::enum_names{ c = l.c.*, d = decl }
         let mut out = list::new(ir::Case){ realloc = arena::alloc, heap = l.heap }
-        let mut i: usize = 0
-        while i < x.arms.len {
-            let arm = x.arms[i]
+        for arm in x.arms {
             let mut vals = list::new(ir::Int){ realloc = arena::alloc, heap = l.heap }
-            let mut k: usize = 0
-            while k < arm.pats.len {
+            for k in 0..arm.pats.len {
                 let vi = name_index{ names, name = arm.pats[k].variant.text }
                 try! list::push{ list = &vals, item = int_of{ v = d.values[vi] } }
-                k = k + 1
             }
             let body = if value { value_block{ &l, b = arm.body, t } } else { block{ &l, b = arm.body } }
             try! list::push{ list = &out, item = ir::Case{ values = list::items{ list = vals }, ranges = slice::empty(ir::Range){}, body } }
-            i = i + 1
         }
         return list::items{ list = out }
     }
@@ -1931,12 +1835,9 @@ namespace lower {
     // rs, a range of one being a value.
     fn int_cases { mut l: Lower, x: syntax::Match, rs: [][]ir::Range, t: Id, value: bool } -> []ir::Case {
         let mut out = list::new(ir::Case){ realloc = arena::alloc, heap = l.heap }
-        let mut i: usize = 0
-        while i < x.arms.len {
-            let arm = x.arms[i]
+        for arm at i in x.arms {
             let body = if value { value_block{ &l, b = arm.body, t } } else { block{ &l, b = arm.body } }
             try! list::push{ list = &out, item = int_case{ &l, rs = rs[i], body } }
-            i = i + 1
         }
         return list::items{ list = out }
     }
@@ -1944,15 +1845,12 @@ namespace lower {
     fn int_case { mut l: Lower, rs: []ir::Range, body: ir::Block } -> ir::Case {
         let mut vals = list::new(ir::Int){ realloc = arena::alloc, heap = l.heap }
         let mut ranges = list::new(ir::Range){ realloc = arena::alloc, heap = l.heap }
-        let mut k: usize = 0
-        while k < rs.len {
-            let r = rs[k]
+        for r in rs {
             if r.lo.negative == r.hi.negative and r.lo.value == r.hi.value {
                 try! list::push{ list = &vals, item = r.lo }
             } else {
                 try! list::push{ list = &ranges, item = r }
             }
-            k = k + 1
         }
         return ir::Case{ values = list::items{ list = vals }, ranges = list::items{ list = ranges }, body }
     }
@@ -1967,10 +1865,8 @@ namespace lower {
     }
 
     fn name_index { names: [][]u8, name: []u8 } -> usize {
-        let mut i: usize = 0
-        while i < names.len {
+        for i in 0..names.len {
             if slice::eq_bytes{ a = names[i], b = name } { return i }
-            i = i + 1
         }
         @panic("lower: no such enum variant")
     }
@@ -2213,13 +2109,11 @@ namespace lower {
     // field of that name of src, a capability of type frm.
     fn cap_args { mut l: Lower, src: ir::Expr, frm: Id, names: []types::Field, into: []types::Field, mut out: list::List(ir::Arg, Heap) } {
         let from = check::cap_fields{ c = l.c.*, t = frm }
-        let mut i: usize = 0
-        while i < names.len {
+        for i in 0..names.len {
             let ft = tid{ &l, t = names[i].ty }
             let j = field_pos{ fields = from, name = names[i].name }
             let v = mk{ ty = ft, k = ir::ExprKind::field{ base = box{ l, e = src }, index = @as(u32, j) } }
             add_arg{ xs = &out, a = ir::Arg{ index = @as(u32, field_pos{ fields = into, name = names[i].name }), value = v } }
-            i = i + 1
         }
     }
 
@@ -2431,11 +2325,9 @@ namespace lower {
         let vs = check::variants_of{ c = l.c, t }
         let mut own = list::new(syntax::Pattern){ realloc = arena::alloc, heap = l.heap }
         let mut deep = list::new(syntax::Pattern){ realloc = arena::alloc, heap = l.heap }
-        let mut i: usize = 0
-        while i < pats.len {
+        for i in 0..pats.len {
             let xs = if check::variant_index{ vs, name = pats[i].variant.text } == NONE { &deep } else { &own }
             try! list::push{ list = xs, item = pats[i] }
-            i = i + 1
         }
         let first = pats[0].binders
         if deep.len == 0 { return test{ &l, scrut, t, vs, pats, first } }
@@ -2496,10 +2388,8 @@ namespace lower {
             let d = check::get_decl{ c = l.c.*, d = decl }
             let names = check::enum_names{ c = l.c.*, d = decl }
             let mut vals = list::new(ir::Int){ realloc = arena::alloc, heap = l.heap }
-            let mut i: usize = 0
-            while i < pats.len {
+            for i in 0..pats.len {
                 try! list::push{ list = &vals, item = int_of{ v = d.values[name_index{ names, name = pats[i].variant.text }] } }
-                i = i + 1
             }
             let mut cases = list::new(ir::Case){ realloc = arena::alloc, heap = l.heap }
             try! list::push{ list = &cases, item = ir::Case{ values = list::items{ list = vals }, ranges = slice::empty(ir::Range){}, body = bool_block{ &l, value = true } } }
@@ -2507,12 +2397,10 @@ namespace lower {
             return mk{ ty, k = ir::ExprKind::switchx{ scrut = box{ l, e = scrut }, cases = list::items{ list = cases } } }
         }
         let mut ps = list::new(ir::Pat){ realloc = arena::alloc, heap = l.heap }
-        let mut i: usize = 0
-        while i < pats.len {
+        for i in 0..pats.len {
             let vi = variant_at{ vs, name = pats[i].variant.text }
             let bs = alt_binds{ &l, first, binders = pats[i].binders, fields = vs[vi].fields }
             try! list::push{ list = &ps, item = ir::Pat{ variant = vi, binds = bs } }
-            i = i + 1
         }
         let mut out = list::new(ir::Arm){ realloc = arena::alloc, heap = l.heap }
         add_arm{ l, xs = &out, pats = list::items{ list = ps }, body = bool_block{ &l, value = true } }
@@ -2533,10 +2421,8 @@ namespace lower {
 
     // The one of pats that names variant `name`, if any.
     fn pat_named { pats: []syntax::Pattern, name: []u8 } -> ?syntax::Pattern {
-        let mut i: usize = 0
-        while i < pats.len {
+        for i in 0..pats.len {
             if slice::eq_bytes{ a = pats[i].variant.text, b = name } { return pats[i] }
-            i = i + 1
         }
         return null
     }
@@ -2548,11 +2434,9 @@ namespace lower {
         match e.k {
             array{ elems } => {
                 let mut out = list::new(ir::Expr){ realloc = arena::alloc, heap = l.heap }
-                let mut i: usize = 0
-                while i < elems.len {
+                for i in 0..elems.len {
                     let x = conv{ &l, e = elems[i], to = et }
                     try! list::push{ list = &out, item = x }
-                    i = i + 1
                 }
                 return mk{ ty, k = ir::ExprKind::array{ elems = list::items{ list = out } } }
             }
@@ -2670,11 +2554,9 @@ namespace lower {
 
     fn T_all { mut l: Lower, ts: []Id } -> []Id {
         let mut out = list::new(Id){ realloc = arena::alloc, heap = l.heap }
-        let mut i: usize = 0
-        while i < ts.len {
+        for i in 0..ts.len {
             let x = T{ &l, t = ts[i] }
             try! list::push{ list = &out, item = x }
-            i = i + 1
         }
         return list::items{ list = out }
     }
@@ -2703,10 +2585,8 @@ namespace lower {
         let v = check::cap_var{ c = l.c.*, t = ct, name } ifnull { @panic("lower: no such C variable") }
         let vs = list::items{ list = l.vars }
         let owners = list::items{ list = l.var_owners }
-        let mut i: usize = 0
-        while i < vs.len {
+        for i in 0..vs.len {
             if owners[i] == v.owner and slice::eq_bytes{ a = vs[i].name, b = name } { return @as(u32, i) }
-            i = i + 1
         }
         let ty = tid{ &l, t = T{ &l, t = v.ty } }
         try! list::push{ list = &l.vars, item = ir::Var{ name = v.name, symbol = check::var_symbol{ c = l.c.*, v }, ty } }
@@ -2727,10 +2607,8 @@ namespace lower {
     fn static_of { mut l: Lower, v: check::CVar } -> u32 {
         let owners = list::items{ list = l.static_owners }
         let names = list::items{ list = l.static_names }
-        let mut i: usize = 0
-        while i < owners.len {
+        for i in 0..owners.len {
             if owners[i] == v.owner and slice::eq_bytes{ a = names[i], b = v.name } { return @as(u32, i) }
-            i = i + 1
         }
         let ty = tid{ &l, t = T{ &l, t = v.ty } }
         let mut b = utf8::builder{ realloc = arena::alloc, heap = l.heap }
@@ -2775,11 +2653,9 @@ namespace lower {
             array{ ty, elems } => {
                 let id = tid{ &l, t = ty }
                 let mut out = list::new(ir::Expr){ realloc = arena::alloc, heap = l.heap }
-                let mut i: usize = 0
-                while i < elems.len {
+                for i in 0..elems.len {
                     let x = value{ &l, v = elems[i] }
                     try! list::push{ list = &out, item = x }
-                    i = i + 1
                 }
                 return mk{ ty = id, k = ir::ExprKind::array{ elems = list::items{ list = out } } }
             }
@@ -2879,10 +2755,8 @@ namespace lower {
 
     fn field_index { mut l: Lower, t: Id, name: []u8 } -> u32 {
         let fs = check::struct_fields{ c = l.c, t = types::prune{ s = l.c.ty, t } }
-        let mut i: usize = 0
-        while i < fs.len {
+        for i in 0..fs.len {
             if slice::eq_bytes{ a = fs[i].name, b = name } { return @as(u32, i) }
-            i = i + 1
         }
         @panic("lower: no such field")
     }
@@ -3195,10 +3069,8 @@ namespace lower {
     }
 
     fn has_spread { items: []syntax::Item } -> bool {
-        let mut i: usize = 0
-        while i < items.len {
+        for i in 0..items.len {
             if items[i].spread { return true }
-            i = i + 1
         }
         return false
     }
@@ -3930,9 +3802,7 @@ namespace lower {
         let d = check::get_decl{ c = l.c.*, d = decl }
         let p = types::prim_of{ s = l.c.ty, t = types::prune{ s = l.c.ty, t = src } }
         let mut out = list::new(ir::Case){ realloc = arena::alloc, heap = l.heap }
-        let mut i: usize = 0
-        while i < d.values.len {
-            let v = d.values[i]
+        for v in d.values {
             if p != null and types::fits{ p, negative = v < 0, magnitude = check::magnitude{ v } } {
                 let value = mk{ ty = tid{ &l, t }, k = ir::ExprKind::int{ negative = v < 0, value = check::magnitude{ v } } }
                 let mut vals = list::new(ir::Int){ realloc = arena::alloc, heap = l.heap }
@@ -3940,7 +3810,6 @@ namespace lower {
                 let body = ir::Block{ stmts = slice::empty(ir::Stmt){}, result = box{ l, e = value } }
                 try! list::push{ list = &out, item = ir::Case{ values = list::items{ list = vals }, ranges = slice::empty(ir::Range){}, body } }
             }
-            i = i + 1
         }
         let mut b = message{ l }
         try! utf8::push_fmt{ &b, text = @fmt("@as: no variant of {} has this value", d.qual) }
@@ -3971,11 +3840,8 @@ namespace lower {
     fn writer { mut l: Lower, e: syntax::Expr, st: check::Site, si: u32 } -> ir::Expr {
         let fid = site_fn{ &l, site = si }
         let mut args = list::new(ir::Arg){ realloc = arena::alloc, heap = l.heap }
-        let mut i: usize = 0
-        while i < st.holes.len {
-            let h = st.holes[i]
+        for h at i in st.holes {
             add_arg{ xs = &args, a = ir::Arg{ index = @as(u32, i), value = conv{ &l, e = h, to = after{ &l, e = h } } } }
-            i = i + 1
         }
         return mk{ ty = tid{ &l, t = T{ &l, t = st.ty } }, k = ir::ExprKind::bind{ callee = fid, args = list::items{ list = args } } }
     }
@@ -3996,8 +3862,7 @@ namespace lower {
         let mut params = list::new(ir::Param){ realloc = arena::alloc, heap = l.heap }
         let mut vals = list::new(ir::Expr){ realloc = arena::alloc, heap = l.heap }
         let mut tys = list::new(Id){ realloc = arena::alloc, heap = l.heap }
-        let mut i: usize = 0
-        while i < st.holes.len {
+        for i in 0..st.holes.len {
             let t = after{ &l, e = st.holes[i] }
             let ty = tid{ &l, t }
             let mut b = message{ l }
@@ -4007,7 +3872,6 @@ namespace lower {
             try! list::push{ list = &l.locals, item = ir::Local{ name, ty } }
             try! list::push{ list = &vals, item = mk{ ty, k = ir::ExprKind::local{ slot = @as(u32, i) } } }
             try! list::push{ list = &tys, item = t }
-            i = i + 1
         }
         // The put, the writer's one field, read-only, after the holes. Named after its instance,
         // so that the C backend can tell apart those of instances of one generic fn.
