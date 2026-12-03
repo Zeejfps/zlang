@@ -578,15 +578,26 @@ namespace parser {
 
     // `from a and &b` after a function's result (§14, Escape check): `a`, what a field's argument
     // holds, or `&b`, the place given for a `mut` field. Empty if `from` isn't there.
+    // `fresh` before it, or alone, says the result is fresh memory: a From whose fresh is set,
+    // first in the list. `fresh` is a name everywhere else, as `from` is.
     fn from_contract { mut p: Parser, after: bool } -> []syntax::From {
         let none = slice::empty(syntax::From){}
-        if p.bad or not next_is{ p, k = tok::Kind::ident } or nl{ p } or not slice::eq_bytes{ a = text_of{ p, t = p.toks[p.i] }, b = "from" } { return none }
+        if p.bad or not next_is{ p, k = tok::Kind::ident } or nl{ p } { return none }
+        let mut xs = list::new(syntax::From){ realloc = arena::alloc, heap = p.heap }
+        if slice::eq_bytes{ a = text_of{ p, t = p.toks[p.i] }, b = "fresh" } {
+            if not after {
+                failf{ &p, msg = @fmt("`fresh` says a function's result is fresh memory, so it follows the result: `-> T fresh from a`") }
+                return none
+            }
+            try! list::push{ list = &xs, item = syntax::From{ name = ident{ &p }, place = false, fresh = true } }
+            if p.bad or not next_is{ p, k = tok::Kind::ident } or nl{ p } or not slice::eq_bytes{ a = text_of{ p, t = p.toks[p.i] }, b = "from" } { return list::items{ list = xs } }
+        }
+        if not slice::eq_bytes{ a = text_of{ p, t = p.toks[p.i] }, b = "from" } { return none }
         if not after {
             failf{ &p, msg = @fmt("`from` names the fields a function's result may point into, so it follows the result: `-> T from a`") }
             return none
         }
         skip{ &p }
-        let mut xs = list::new(syntax::From){ realloc = arena::alloc, heap = p.heap }
         try! list::push{ list = &xs, item = from_name{ &p } }
         while accept{ &p, k = tok::Kind::kw_and } { try! list::push{ list = &xs, item = from_name{ &p } } }
         // `-> T from a, b {`: a list as other languages write one.
@@ -605,14 +616,14 @@ namespace parser {
 
     fn from_name { mut p: Parser } -> syntax::From {
         let place = accept{ &p, k = tok::Kind::amp }
-        return syntax::From{ name = ident{ &p }, place }
+        return syntax::From{ name = ident{ &p }, place, .. }
     }
 
-    // Whether the next token is `from`, `into` or `ends`, which follow a type as a contract.
+    // Whether the next token is `fresh`, `from`, `into` or `ends`, which follow a type as a contract.
     fn contract_next { p: Parser } -> bool {
         if not next_is{ p, k = tok::Kind::ident } { return false }
         let w = text_of{ p, t = p.toks[p.i] }
-        return slice::eq_bytes{ a = w, b = "from" } or slice::eq_bytes{ a = w, b = "into" } or slice::eq_bytes{ a = w, b = "ends" }
+        return slice::eq_bytes{ a = w, b = "fresh" } or slice::eq_bytes{ a = w, b = "from" } or slice::eq_bytes{ a = w, b = "into" } or slice::eq_bytes{ a = w, b = "ends" }
     }
 
     // `ends` after a context field's type, on the same line (§15, Tasks): where it is, or null.

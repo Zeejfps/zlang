@@ -332,6 +332,9 @@ let p = try alloc::new(Point, arena::Arena){ realloc = arena::alloc, &heap, valu
   `item: T into list` (it may store `item` in `list`). Inferred from the body; written in an
   api.ctx (`ctxc check --fix` writes it), and in a function type, where unwritten means it
   keeps nothing: `lookup: &fn{ name: []u8 } -> ?*Model` takes a key in a local buffer.
+- What an allocator returns is fresh (`-> ?Bytes fresh from heap and mem`): it holds nothing
+  of what the arena's memory held, so a record allocated from an arena that also holds a
+  reader holding `&heap` doesn't hold `&heap`. Every allocator promises it, one of your own too.
 - Arenas (`arena::new{ buf }`) for scratch, with `let m = arena::mark{ heap }` and
   `arena::restore{ &heap, to = m }` around each item; a heap for everything with a lifetime of
   its own. For a big arena's buffer, `mem::reserve{ &mem, size }` commits only what the arena

@@ -1,0 +1,55 @@
+// A copy of a value shares its pointees (spec §14, Escape check, rule 2): what a call stores
+// where one points, the other's pointees hold too, whichever was made first (friction 74).
+use std::{alloc, arena, list}
+
+fn copy_before { buf: alloc::Bytes } -> ![]*u32 {
+    let mut heap = arena::new{ buf }
+    let x: u32 = 1
+    let mut l = list::new(*u32){ realloc = arena::alloc, &heap }
+    let l2 = l
+    try list::push{ list = &l, item = &x }
+    return list::items{ list = l2 }  //~ error at 5: returned value holds the address of local `x` //~ note at -4:5: `x` is declared here
+}
+
+fn copy_after { buf: alloc::Bytes } -> ![]*u32 {
+    let mut heap = arena::new{ buf }
+    let x: u32 = 1
+    let mut l = list::new(*u32){ realloc = arena::alloc, &heap }
+    try list::push{ list = &l, item = &x }
+    let l2 = l
+    return list::items{ list = l2 }  //~ error at 5: returned value holds the address of local `x` //~ note at -4:5: `x` is declared here
+}
+
+// A copy of a field points where the caller's value does.
+fn copy_of_field { l: list::List(*u32, arena::Arena) } -> ! {
+    let x: u32 = 1
+    let mut l2 = l
+    try list::push{ list = &l2, item = &x }  //~ error at 33: `list::push` keeps `item` where `l2` points, which `l` points to too, a copy of it, and which may outlive local `x` whose address it holds //~ note at -2:5: `x` is declared here //~ note at -3:20: `l` is a context field, declared here
+}
+
+// A summary says it too: what is stored where a copy points is in the result read from the
+// other, and in what a field points to.
+fn leak { x: *u32, buf: alloc::Bytes } -> ![]*u32 {
+    let mut heap = arena::new{ buf }
+    let mut l = list::new(*u32){ realloc = arena::alloc, &heap }
+    let l2 = l
+    try list::push{ list = &l, item = x }
+    return list::items{ list = l2 }
+}
+
+fn leaks { buf: alloc::Bytes } -> ![]*u32 {
+    let y: u32 = 2
+    return try leak{ x = &y, buf }  //~ error at 5: returned value holds the address of local `y` //~ note at -1:5: `y` is declared here
+}
+
+fn into_field { mut l: list::List(*u32, arena::Arena), x: *u32 } -> ! {
+    let mut l2 = l
+    try list::push{ list = &l2, item = x }
+}
+
+fn calls_into { mut l: list::List(*u32, arena::Arena) } -> ! {
+    let z: u32 = 3
+    try into_field{ &l, x = &z }  //~ error at 25: `into_field` keeps `x` in `l`, which belongs to the caller and outlives local `z` whose address it holds //~ note at -1:5: `z` is declared here //~ note at -2:17: `l` is a context field, declared here
+}
+
+fn main {} {}

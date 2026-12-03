@@ -334,10 +334,10 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
         return 1
     }
     try! list::push{ list = &found.regions, item = pages }
-    // The arena's state, and diags, in pages rather than locals: the escape check takes what is
-    // allocated from the arena to hold what its memory holds (spec §14, Escape check), and the
-    // lists and the Checker kept there hold the arena's address and diags', which as locals
-    // would hold all the analysis makes to this frame (drive::arena_in).
+    // The arena's state, and diags, in pages rather than locals: the Checker holds both, and
+    // what lower::program and report::resolve return may hold what it holds (spec §14, Escape
+    // check, rule 2: their summaries don't tell its parts apart), which as locals' addresses
+    // would hold the program and the entries to this frame (drive::arena_in).
     let heap = drive::arena_in{ pages } ifnull {
         io::eprintln{ &io, s = utf8::from_literal{ "out of memory" } }
         return 1
@@ -437,8 +437,7 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
     // a build program's files from ctxc (ctxc/build is a module).
     let own_places = if places.len > std_files { places[std_files..] } else { slice::empty([]u8){} }
     let mods = modules::find{ &io, &fs, heap, diags, files = list::items{ list = files }, from = std_files, own = own_start, places = own_places, os = proc::os{ &proc } } ifnull { return 1 }
-    // In pages too: what is lowered from it holds what it holds (spec §14, Escape check).
-    let c = try! alloc::new(check::Checker, arena::Arena){ realloc = arena::alloc, heap, value = check::new{ files = list::items{ list = files }, modules = mods, std_files, heap, diags } }
+    let mut c = check::new{ files = list::items{ list = files }, modules = mods, std_files, heap, diags }
     c.own_from = own_start
     c.stack = drive::host_stack{ &proc } / 2
     c.testing = testing
@@ -451,12 +450,12 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
         let n = utf8::parse_u64{ s = utf8::String{ bytes = fuel } }
         if n != null { c.fuel = n }
     }
-    check::program{ c }
+    check::program{ &c }
     // `ctxc where PATH NAME` (spec §10, Modules, Tooling): where the program declares `out`,
     // whatever errors it has.
     if mode == Mode::where {
         let mut text = utf8::builder{ realloc = arena::alloc, heap }
-        let n = modules::where{ out = &text, c = c.*, name = out }
+        let n = modules::where{ out = &text, c, name = out }
         io::write{ &io, to = io::Stream::out, bytes = utf8::view{ b = text }.bytes }
         if n == 0 {
             let mut b = utf8::builder{ realloc = arena::alloc, heap }
@@ -468,25 +467,25 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
     }
     if diags.errors > 0 and mode != Mode::ir and mode != Mode::decls {
         // The program's own files are those given by path, after std's: the rest are generated.
-        report::keep{ &found, es = report::resolve{ heap, c = c.*, ds = diag::items{ diags = diags.* }, own_end = own_start + (given - std_files), all_own = std_own } }
+        report::keep{ &found, es = report::resolve{ heap, c, ds = diag::items{ diags = diags.* }, own_end = own_start + (given - std_files), all_own = std_own } }
         found.waiting = found.waiting | c.waiting
         if diags.dropped > 0 { found.dropped = true }
         if diags.errors > 0 { return 1 }
     }
     if checks { return 0 }
-    if mode == Mode::api { return first_api{ &io, &fs, heap, c = c.*, folder = out, own = own_start, os = proc::os{ &proc } } }
+    if mode == Mode::api { return first_api{ &io, &fs, heap, c, folder = out, own = own_start, os = proc::os{ &proc } } }
     if mode == Mode::build or mode == Mode::interp or mode == Mode::units {
         if diags.errors == 0 and mode == Mode::interp {
-            return interpret{ &io, heap, p = lower::program{ c }, name = out, argv, env, stack }
+            return interpret{ &io, heap, p = lower::program{ &c }, name = out, argv, env, stack }
         }
         if diags.errors == 0 and mode == Mode::units {
-            let p = lower::program{ c }
+            let p = lower::program{ &c }
             made = emit::units{ heap, p, size, copy }
             links = p.links
             return 0
         }
         if diags.errors == 0 {
-            let p = lower::program{ c }
+            let p = lower::program{ &c }
             let mut head = list::new(u8){ realloc = arena::alloc, heap }
             if p.links.len > 0 {
                 let os = proc::os{ &proc }
@@ -510,7 +509,7 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
     }
     if mode == Mode::ir {
         if diags.errors == 0 {
-            let p = lower::program{ c }
+            let p = lower::program{ &c }
             let mut o = ir_print::out{ heap, types = p.types }
             ir_print::program{ &o, p }
             io::write{ &io, to = io::Stream::out, bytes = list::items{ list = o.bytes } }
@@ -520,14 +519,14 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
         let ds = diag::items{ diags = diags.* }
         let mut k: usize = 0
         while k < ds.len {
-            decls::diagnostic{ out = &errs, c = c.*, d = ds[k] }
+            decls::diagnostic{ out = &errs, c, d = ds[k] }
             k = k + 1
         }
         io::write{ &io, to = io::Stream::out, bytes = utf8::view{ b = errs }.bytes }
         return 1
     }
     let mut out = utf8::builder{ realloc = arena::alloc, heap }
-    decls::file{ &out, c }
+    decls::file{ &out, &c }
     io::write{ &io, to = io::Stream::out, bytes = utf8::view{ b = out }.bytes }
     return 0
 }

@@ -31,7 +31,7 @@ namespace std {
         // as it was, for more bytes than the buffer has, for a new block while the block is out,
         // and where the buffer's address isn't a multiple of `align`. What it hands out past
         // `mem`'s bytes is zero.
-        fn alloc { mut heap: Fixed, mem: alloc::Bytes, new: usize, align: usize } -> ?alloc::Bytes {
+        fn alloc { mut heap: Fixed, mem: alloc::Bytes, new: usize, align: usize } -> ?alloc::Bytes fresh from heap {
             if new == 0 {
                 if mem.len > 0 { heap.held = false }
                 return slice::empty(u8){}

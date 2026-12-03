@@ -24,7 +24,9 @@ namespace syntax {
 
     // A field named after `from` (§14, Escape check): `a`, what its argument holds, or `&a` of a
     // `mut` field, the place given for it (place). span is the name's.
-    struct From { name: Name, place: bool }
+    // fresh: not a field but the word `fresh` before `from`, or alone, first in the list: the
+    // result is fresh memory (§14, Escape check, rule 5). name is the word.
+    struct From { name: Name, place: bool, fresh: bool = false }
 
     // ---- declarations
 

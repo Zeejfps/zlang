@@ -815,6 +815,19 @@ The language's side is spec §18, Comptime fns, and §11, Literals. This is how 
   is, or what its pointees hold (`PRIME`), so a value read through `&doc` holds what `doc`
   holds, not `doc`; a local's origins put there by a call that stores through `&local` are
   marked `DEEP`, what its pointees hold, so that they don't say where a store through it goes.
+  A call whose callee's summary or contract says its result is fresh memory (spec §14, Escape
+  check, rule 5) gives the result a site (`fresh_site`), a local of the body summarized,
+  numbered down from `LOCAL_MOST` past the program's locals: the result is its address, a store
+  through it goes into it, and what leaves the body holds where its memory is (`site_region`)
+  and what it holds (`expand_locals`), not what that memory held. A body whose success values
+  are sites' addresses alone is fresh itself (`fresh_sites`). In a body's escape check a local
+  given fresh memory points only where that memory is (`fresh_points`), which is where a
+  call's store through it goes (`move_parts`), not into the locals what it holds reaches.
+  Locals that hold copies of one value share its pointees: a store where one points goes where
+  the others do (`spread_deep` over `BorrowBody.copies` in a summary, a field's pointees
+  among them; `add_local_deep` over `copy_links` in a body's check). What a call maps of a
+  summary's parts is found once for each version of the summary (`summary_subs`), and a
+  local's part once for each change of its sets (`local_part`, `BorrowBody.vers`).
   What the tasks in a handle return (spec §14, Escape check, rule 9) is kept apart from what
   they borrow, which the task walk follows. In a summary, origin `k | TASK_OK` is what the
   tasks in `mut` handle field k return when they succeed and `k | TASK_ERR` what they fail

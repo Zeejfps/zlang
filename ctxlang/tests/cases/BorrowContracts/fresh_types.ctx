@@ -1,0 +1,13 @@
+// `fresh` (spec §14, Escape check, rule 5) is a promise a function type makes for every
+// function of the type: a value of a type that doesn't make it isn't one that does.
+use std::{alloc, arena}
+
+struct Rec { name: []u8, n: u32 }
+
+// A function value whose type doesn't say `fresh` isn't an allocator: its memory may hold
+// anything.
+fn not_fresh { g: fn{ mut heap: arena::Arena, mem: alloc::Bytes, new: usize, align: usize } -> ?alloc::Bytes from heap and mem, mut heap: arena::Arena } -> !*mut Rec {
+    return try alloc::new(Rec, arena::Arena){ realloc = g, &heap, value = Rec{ name = "x", n = 1 } }  //~ error at 57: expected fn{ mut heap: std::arena::Arena, mem: []mut u8, new: usize, align: usize } -> ?[]mut u8 fresh from heap and mem, got fn{ mut heap: std::arena::Arena, mem: []mut u8, new: usize, align: usize } -> ?[]mut u8 from heap and mem: the type expected says its result is fresh memory, which this one doesn't promise, and a call through it goes by that type
+}
+
+fn main {} {}

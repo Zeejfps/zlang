@@ -25,7 +25,7 @@ namespace std {
 
         // Has type alloc::Fn(Arena). What it hands out past `mem`'s bytes is zero, though the arena
         // may have handed it out before a `reset` or `restore`.
-        fn alloc { mut heap: Arena, mem: alloc::Bytes, new: usize, align: usize } -> ?alloc::Bytes {
+        fn alloc { mut heap: Arena, mem: alloc::Bytes, new: usize, align: usize } -> ?alloc::Bytes fresh from heap and mem {
             if new == 0 { return slice::empty(u8){} }                              // individual frees are no-ops
             if new <= mem.len { return mem[..new] }                                // shrink in place
             if heap.buf.len == 0 { return null }                                   // empty buffer

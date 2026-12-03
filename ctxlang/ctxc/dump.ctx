@@ -435,12 +435,16 @@ namespace tree {
         end{ &d }
     }
 
-    // `from a &b`: a place's name after `&`.
+    // `from a &b`: a place's name after `&`; `fresh`, the word, first.
     fn from_list { mut d: Dumper, xs: []syntax::From } {
         if xs.len == 0 { return }
         start{ &d, at = xs[0].name.span.start }
         raw{ &d, s = "from" }
         for f in xs {
+            if f.fresh {
+                put{ &d, s = utf8::from_literal{ " fresh" } }
+                continue
+            }
             if f.place { put{ &d, s = utf8::from_literal{ " &" } } } else { put{ &d, s = utf8::from_literal{ " " } } }
             name{ &d, n = f.name }
         }

@@ -75,7 +75,7 @@ namespace std {
         // was given out with, and `align` the one it was given out with. Null, with `mem` as it was,
         // if the platform's heap has no room, if `new` is more than MAX_SIZE, or if `align` isn't a
         // power of two or the room an alignment above 16 needs doesn't fit in a usize.
-        fn alloc { mut heap: Heap, mem: alloc::Bytes, new: usize, align: usize } -> ?alloc::Bytes {
+        fn alloc { mut heap: Heap, mem: alloc::Bytes, new: usize, align: usize } -> ?alloc::Bytes fresh from mem {
             if align == 0 or align & (align - 1) != 0 { return null }
             if new == 0 {
                 if mem.len > 0 {

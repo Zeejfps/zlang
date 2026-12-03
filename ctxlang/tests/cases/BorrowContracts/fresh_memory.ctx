@@ -1,0 +1,98 @@
+// Fresh memory (spec §14, Escape check, rule 5): what an allocator returns holds nothing yet, so
+// what is allocated from an arena holds nothing of what the arena's memory held before, not the
+// arena's address that a reader kept there holds. It still points into the arena's memory, which
+// can't outlive the buffer under it, and what is stored in it, it holds.
+use std::{alloc, arena, list, slice}
+
+struct Reader { heap: *mut arena::Arena, n: u32 }
+struct Rec { name: []u8, n: u32 }
+error bad{ name: []u8 }
+
+// The arena's memory holds a reader that holds the arena's address: a record allocated after
+// holds nothing of it.
+fn keeps_record { buf: alloc::Bytes } -> !*mut Rec {
+    let mut heap = arena::new{ buf }
+    let r = try alloc::new(Reader, arena::Arena){ realloc = arena::alloc, &heap, value = Reader{ heap = &heap, n = 0 } }
+    _ = r
+    let rec = try alloc::new(Rec, arena::Arena){ realloc = arena::alloc, &heap, value = Rec{ name = "x", n = 1 } }
+    return rec
+}
+
+// A list that holds the arena's address, kept in its memory, and grown there.
+fn keeps_list { buf: alloc::Bytes } -> !*mut Rec {
+    let mut heap = arena::new{ buf }
+    let lp = try alloc::new(list::List(u32, arena::Arena), arena::Arena){ realloc = arena::alloc, &heap, value = list::new(u32){ realloc = arena::alloc, &heap } }
+    try list::push{ list = lp, item = 3 }
+    let rec = try alloc::new(Rec, arena::Arena){ realloc = arena::alloc, &heap, value = Rec{ name = "x", n = 1 } }
+    return rec
+}
+
+// An error read out of memory from the arena holds nothing of the reader there either.
+fn reads { mut heap: arena::Arena, r: *Rec } -> !*mut Rec {
+    let rec = try alloc::new(Rec, arena::Arena){ realloc = arena::alloc, &heap, value = Rec{ name = r.name, n = 1 } }
+    if rec.n == 0 { return bad{ name = rec.name } }
+    return rec
+}
+
+fn tries { buf: alloc::Bytes } -> !u32 {
+    let mut heap = arena::new{ buf }
+    let r = try alloc::new(Reader, arena::Arena){ realloc = arena::alloc, &heap, value = Reader{ heap = &heap, n = 0 } }
+    _ = r
+    let first = try alloc::new(Rec, arena::Arena){ realloc = arena::alloc, &heap, value = Rec{ name = "x", n = 1 } }
+    let rec = try reads{ &heap, r = first }
+    return rec.n
+}
+
+// A hand-written allocator is one by its type: its memory is fresh too.
+fn bump { mut heap: arena::Arena, mem: alloc::Bytes, new: usize, align: usize } -> ?alloc::Bytes {
+    return arena::alloc{ &heap, mem, new, align }
+}
+
+fn by_hand { buf: alloc::Bytes } -> !*mut Rec {
+    let mut heap = arena::new{ buf }
+    let r = try alloc::new(Reader, arena::Arena){ realloc = bump, &heap, value = Reader{ heap = &heap, n = 0 } }
+    _ = r
+    return try alloc::new(Rec, arena::Arena){ realloc = bump, &heap, value = Rec{ name = "x", n = 1 } }
+}
+
+// Memory from an arena over a local buffer can't outlive the buffer.
+fn local_buffer {} -> !*mut Rec {
+    let mut buf: [64]u8
+    let mut heap = arena::new{ buf = buf[..] }
+    let rec = try alloc::new(Rec, arena::Arena){ realloc = arena::alloc, &heap, value = Rec{ name = "x", n = 1 } }
+    return rec  //~ error at 5: returned value holds the address of local `buf` //~ note at -3:5: `buf` is declared here
+}
+
+// What is stored in fresh memory, it holds.
+fn stores_local { buf: alloc::Bytes } -> !*mut *u32 {
+    let mut heap = arena::new{ buf }
+    let x: u32 = 1
+    let p = try alloc::new(*u32, arena::Arena){ realloc = arena::alloc, &heap, value = &x }
+    return p  //~ error at 5: returned value holds the address of local `x` //~ note at -2:5: `x` is declared here
+}
+
+fn stores_arena { buf: alloc::Bytes } -> !*mut Reader {
+    let mut heap = arena::new{ buf }
+    let p = try alloc::new(Reader, arena::Arena){ realloc = arena::alloc, &heap, value = Reader{ heap = &heap, n = 0 } }
+    return p  //~ error at 5: returned value holds the address of local `heap` //~ note at -2:5: `heap` is declared here
+}
+
+// A fn that writes `fresh` is taken on its word, as an allocator is; its callers go by it.
+fn grab { mut heap: arena::Arena, n: usize } -> ?alloc::Bytes fresh from heap {
+    return arena::alloc{ &heap, mem = slice::empty(u8){}, new = n, align = 1 }
+}
+
+fn grabs { buf: alloc::Bytes } -> ?alloc::Bytes {
+    let mut heap = arena::new{ buf }
+    let r = alloc::new(Reader, arena::Arena){ realloc = arena::alloc, &heap, value = Reader{ heap = &heap, n = 0 } } iferr { return null }
+    _ = r
+    return grab{ &heap, n = 8 }
+}
+
+// `fresh` is taken on its word, but what the result points into is still held to the body.
+fn wrong { mut heap: arena::Arena, s: []u8 } -> []u8 fresh from heap {  //~ error at 4: `wrong`: by its body its result may point into `s`, and its contract says `fresh from heap`: a contract says exactly what the body keeps, so that callers can go by it; write `fresh from s`
+    _ = heap
+    return s
+}
+
+fn main {} {}

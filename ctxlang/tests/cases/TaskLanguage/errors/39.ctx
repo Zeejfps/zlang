@@ -49,8 +49,9 @@ fn gather(S) { buf: []u8, realloc: alloc::Fn(S), mut heap: S } -> ![]mut error {
 
 fn by_call_failures { mut heap: arena::Arena } -> ![]mut error {
     let mut buf: [256]u8
-    let failures = try gather{ buf = buf[..], realloc = arena::alloc, &heap }  //~ error at 32: `gather` keeps `buf` in `heap`, which belongs to the caller and outlives local `buf` whose address it holds //~ note at -1:5: `buf` is declared here //~ note at -2:23: `heap` is a context field, declared here
-    return failures  //~ error at 5: returned value holds the address of local `buf` //~ note at -2:5: `buf` is declared here
+    // gather's memory is fresh (spec §14, Escape check, rule 5): the error is in it, not kept in heap.
+    let failures = try gather{ buf = buf[..], realloc = arena::alloc, &heap }
+    return failures  //~ error at 5: returned value holds the address of local `buf` //~ note at -3:5: `buf` is declared here
 }
 
 fn by_wait_success { mut threads: Threads } -> ![]u8 {

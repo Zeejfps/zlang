@@ -382,7 +382,7 @@ namespace std {
         #c_symbol{ name = "calloc" }
         extern fn c_calloc { mut mem: Mem, count: usize, size: usize } -> ?*mut u8
         #c_symbol{ name = "realloc" }
-        extern fn c_realloc { mut mem: Mem, p: *mut u8, size: usize } -> ?*mut u8
+        extern fn c_realloc { mut mem: Mem, p: *mut u8, size: usize } -> ?*mut u8 from p
         #c_symbol{ name = "free" }
         extern fn c_free_block { mut mem: Mem, p: *mut u8 }
 

@@ -2805,13 +2805,10 @@ namespace drive {
         }
     }
 
-    // An arena over pages whose own state is at their start rather than in a local: what is
-    // allocated from it, and anything that holds it, points into pages, which outlive the
-    // caller's frame. The escape check takes an allocation through alloc::Fn to hold what the
-    // allocator's memory holds, `from heap` read through (spec §14, Escape check), and an arena's
-    // memory holds the arena's address once a value that holds it, a list or a Checker, is kept
-    // there: an arena that is a local would hold everything allocated from it to its frame.
-    // Null if pages are too small for its state.
+    // An arena over pages whose own state is at their start rather than in a local: anything
+    // that holds it points into pages, which outlive the caller's frame, rather than at a local
+    // whose address a value that may hold what it holds would hold to that frame (analyze's
+    // Checker). Null if pages are too small for its state.
     fn arena_in { pages: alloc::Bytes } -> ?*mut Heap {
         let mut first = arena::new{ buf = pages }
         let bytes = arena::alloc{ heap = &first, mem = pages[..0], new = @size_of(Heap), align = @align_of(Heap) } ifnull { return null }

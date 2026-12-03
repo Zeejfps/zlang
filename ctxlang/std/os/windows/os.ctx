@@ -112,7 +112,7 @@ namespace std {
         #c_symbol{ name = "HeapAlloc" }
         extern fn heap_alloc { mut mem: Mem, heap: u64, flags: u32, size: usize } -> ?*mut u8
         #c_symbol{ name = "HeapReAlloc" }
-        extern fn heap_realloc { mut mem: Mem, heap: u64, flags: u32, p: *mut u8, size: usize } -> ?*mut u8
+        extern fn heap_realloc { mut mem: Mem, heap: u64, flags: u32, p: *mut u8, size: usize } -> ?*mut u8 from p
         #c_symbol{ name = "HeapFree" }
         extern fn heap_release { mut mem: Mem, heap: u64, flags: u32, p: *mut u8 } -> i32
 

@@ -43,7 +43,9 @@ namespace types {
     // (`arg: T into into`). place: the result may point at the place given for `mut` field
     // arg (`-> T from &arg`), where without it it may point into what that place holds. A
     // function type's are sorted (sorted_keeps), so equal contracts are equal.
-    struct Keep { arg: []u8, into: []u8, place: bool = false }
+    // fresh: not a field's but the contract's `fresh` (arg and into empty): the result is fresh
+    // memory, which holds nothing yet (§14, Escape check, rule 5). It is first when sorted.
+    struct Keep { arg: []u8, into: []u8, place: bool = false, fresh: bool = false }
 
     // decl indexes the checker's table of declarations (check::Decl).
     union Type {
@@ -207,6 +209,7 @@ namespace types {
     // -1, 0 or 1 as a comes before, with or after b: by arg, then what it holds before its
     // place, then by into.
     fn keep_order { a: Keep, b: Keep } -> i32 {
+        if a.fresh != b.fresh { return if a.fresh { -1 } else { 1 } }
         let c = bytes_order{ a = a.arg, b = b.arg }
         if c != 0 { return c }
         if a.place != b.place { return if a.place { 1 } else { -1 } }
@@ -239,10 +242,17 @@ namespace types {
         return false
     }
 
-    // Whether every part of contract a is in contract b.
+    // Whether every part of contract a is in contract b: what a function of contract a keeps,
+    // b says it may. `fresh` is a promise rather than a keep: b may make it only if a does.
     fn keeps_within { a: []Keep, b: []Keep } -> bool {
-        for k in a { if not has_keep{ xs = b, k } { return false } }
-        return true
+        for k in a { if not k.fresh and not has_keep{ xs = b, k } { return false } }
+        return is_fresh{ xs = a } or not is_fresh{ xs = b }
+    }
+
+    // Whether contract xs says its result is fresh memory (`-> R fresh`).
+    fn is_fresh { xs: []Keep } -> bool {
+        for k in xs { if k.fresh { return true } }
+        return false
     }
 
     fn record { mut s: Store, decl: u32, args: []Id } -> Id {
