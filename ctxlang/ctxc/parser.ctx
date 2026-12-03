@@ -1073,7 +1073,7 @@ namespace parser {
             fail_at{ &p, msg = utf8::from_literal{ "`_` is not a name: `_ = e` discards a value without declaring anything" }, t }
         }
         if not mutable and next_is{ p, k = tok::Kind::lbrace } {
-            let bs = binder_list{ &p }
+            let bs = binder_list{ &p, compares = false }
             return let_else{ &p, id, start, variant = name, binders = bs }
         }
         let ty: ?syntax::TypeExpr = if accept{ &p, k = tok::Kind::colon } { type_expr{ &p } } else { null }
@@ -1104,7 +1104,7 @@ namespace parser {
         if not next_is{ p, k = tok::Kind::lbrace } {
             // `else v { ... }` binds nothing; `else v{ ... } { ... }` has bindings, then the block.
             els_variant = if next_is{ p, k = tok::Kind::kw_null } { keyword_name{ &p } } else { ident{ &p } }
-            if braces_then_brace{ p } { els_binders = binder_list{ &p } }
+            if braces_then_brace{ p } { els_binders = binder_list{ &p, compares = false } }
         }
         let els = block{ &p }
         let k = syntax::StmtKind::let_else{ variant, binders, init, els_variant, els_binders, els }
@@ -1275,7 +1275,7 @@ namespace parser {
         }
         let mut bs: []syntax::Binder = none
         if next_is{ p, k = tok::Kind::lbrace } and (not test or (not nl{ p } and (not p.in_cond or brace_is_call{ &p }))) {
-            bs = binder_list{ &p }
+            bs = binder_list{ &p, compares = test }
         }
         let qs = list::items{ list = quals }
         let mut value: ?*syntax::Expr = null
@@ -1325,8 +1325,10 @@ namespace parser {
         return syntax::Expr{ id = new_id{ &p }, span = span_from{ p, start }, at = start_of{ p, start }, k }
     }
 
-    // `{ f, &g, h = x, &k = y }`: the payload fields a pattern binds.
-    fn binder_list { mut p: Parser } -> []syntax::Binder {
+    // `{ f, &g, h = x, &k = y }`: the payload fields a pattern binds; with `compares`, in an `is`
+    // test, `f == e` too, which compares f with e (§8, Is) through a hidden local, which is_expr
+    // reads. Elsewhere `f == e` is an error, and the parse goes on past it.
+    fn binder_list { mut p: Parser, compares: bool } -> []syntax::Binder {
         let mut xs = list::new(syntax::Binder){ realloc = arena::alloc, heap = p.heap }
         expect{ &p, k = tok::Kind::lbrace }
         while more{ p, close = tok::Kind::rbrace } {
@@ -1338,8 +1340,26 @@ namespace parser {
             let start = p.i
             let by_ref = accept{ &p, k = tok::Kind::amp }
             let field = ident{ &p }
+            if next_is{ p, k = tok::Kind::eq } {
+                let op = take{ &p }
+                let outer = p.in_cond
+                p.in_cond = false
+                let value = bin_expr{ &p, level = 0 }
+                p.in_cond = outer
+                if not compares {
+                    slip{ &p, span = op.span, msg = utf8::from_literal{ "`==` in a pattern makes it a test, which only `is` takes: a match arm and a `let`'s pattern take their whole variant, so bind the field and compare it after" } }
+                } else if by_ref {
+                    slip{ &p, span = op.span, msg = utf8::from_literal{ "a field a test compares isn't bound: write it without the `&`" } }
+                }
+                let mut b = message{ p }
+                try! utf8::push_fmt{ &b, text = @fmt("=={}@{}", field.text, field.span.start) }
+                let hidden = made_name{ &p, at = op.span, text = utf8::view{ b }.bytes }       // at the `==`, where its errors are
+                try! list::push{ list = &xs, item = syntax::Binder{ span = span_from{ p, start }, by_ref = false, field, local = hidden, compare = box{ &p, value } } }
+                if not accept{ &p, k = tok::Kind::comma } { break }
+                continue
+            }
             let local: ?syntax::Name = if accept{ &p, k = tok::Kind::assign } { ident{ &p } } else { null }
-            try! list::push{ list = &xs, item = syntax::Binder{ span = span_from{ p, start }, by_ref, field, local } }
+            try! list::push{ list = &xs, item = syntax::Binder{ span = span_from{ p, start }, by_ref, field, local, compare = null } }
             if not accept{ &p, k = tok::Kind::comma } { break }
         }
         expect{ &p, k = tok::Kind::rbrace }
@@ -1564,7 +1584,7 @@ namespace parser {
         let then = block{ &p }
         let no_quals = slice::empty(syntax::Name){}
         let mut binders = list::new(syntax::Binder){ realloc = arena::alloc, heap = p.heap }
-        try! list::push{ list = &binders, item = syntax::Binder{ span = pat_span, by_ref, field = made_name{ &p, at = name.span, text = "value" }, local = name } }
+        try! list::push{ list = &binders, item = syntax::Binder{ span = pat_span, by_ref, field = made_name{ &p, at = name.span, text = "value" }, local = name, compare = null } }
         let mut somes = list::new(syntax::Pattern){ realloc = arena::alloc, heap = p.heap }
         try! list::push{ list = &somes, item = syntax::Pattern{ span = pat_span, quals = no_quals, variant = made_name{ &p, at = pat_span, text = "some" }, binders = list::items{ list = binders }, value = null, upto = null } }
         let mut arms = list::new(syntax::Arm){ realloc = arena::alloc, heap = p.heap }
@@ -1856,8 +1876,50 @@ namespace parser {
         let mut pats = list::new(syntax::Pattern){ realloc = arena::alloc, heap = p.heap }
         try! list::push{ list = &pats, item = pattern{ &p, test = true } }
         while accept{ &p, k = tok::Kind::pipe } { try! list::push{ list = &pats, item = pattern{ &p, test = true } } }
-        let k = syntax::ExprKind::isx{ e = box{ &p, value = e }, pats = list::items{ list = pats } }
-        return syntax::Expr{ id = new_id{ &p }, span = span_from{ p, start }, at = t.span.start, k }
+        let mut ps: []syntax::Pattern = list::items{ list = pats }
+        if ps.len > 1 { ps = drop_compares{ &p, pats = ps } }
+        let k = syntax::ExprKind::isx{ e = box{ &p, value = e }, pats = ps }
+        let mut test = syntax::Expr{ id = new_id{ &p }, span = span_from{ p, start }, at = t.span.start, k }
+        // `e is v{ f == x }` is `(e is v{ f = H }) and H == x`, H a local no name can spell: the
+        // test binds the field, and its `and` compares it, as `if t is key{ text } and text ==
+        // "id"` does by hand (§8, Is). Comparisons in order, after the variant's test.
+        for pat in ps {
+            for bd in pat.binders {
+                let value = bd.compare ifnull { continue }
+                let hidden = bd.local ifnull { continue }
+                let held = syntax::Expr{ id = new_id{ &p }, span = bd.field.span, at = bd.field.span.start, k = syntax::ExprKind::path{ segs = one_seg{ &p, name = hidden } } }
+                let eq = syntax::Expr{ id = new_id{ &p }, span = bd.span, at = hidden.span.start, k = syntax::ExprKind::binary{ op = tok::Kind::eq, a = box{ &p, value = held }, b = value } }
+                test = syntax::Expr{ id = new_id{ &p }, span = span_from{ p, start }, at = hidden.span.start, k = syntax::ExprKind::binary{ op = tok::Kind::kw_and, a = box{ &p, value = test }, b = box{ &p, value = eq } } }
+            }
+        }
+        return test
+    }
+
+    // A test of several variants that compares a field is an error: one is reported for each
+    // comparison, which is dropped, so that no error follows from its hidden local.
+    fn drop_compares { mut p: Parser, pats: []syntax::Pattern } -> []syntax::Pattern {
+        let mut out = list::new(syntax::Pattern){ realloc = arena::alloc, heap = p.heap }
+        for pat in pats {
+            let mut kept = list::new(syntax::Binder){ realloc = arena::alloc, heap = p.heap }
+            for bd in pat.binders {
+                if bd.compare == null {
+                    try! list::push{ list = &kept, item = bd }
+                } else {
+                    slip{ &p, span = bd.span, msg = utf8::from_literal{ "a test that compares a field names one variant: test each with its own `is`, joined with `or`" } }
+                }
+            }
+            let mut q = pat
+            q.binders = list::items{ list = kept }
+            try! list::push{ list = &out, item = q }
+        }
+        return list::items{ list = out }
+    }
+
+    // A path of one segment, `name`.
+    fn one_seg { mut p: Parser, name: syntax::Name } -> []syntax::Seg {
+        let mut segs = list::new(syntax::Seg){ realloc = arena::alloc, heap = p.heap }
+        try! list::push{ list = &segs, item = syntax::Seg{ name, targs = null, rest = false } }
+        return list::items{ list = segs }
     }
 
     fn is_cmp { k: tok::Kind } -> bool {
@@ -1917,7 +1979,7 @@ namespace parser {
         let no_quals = slice::empty(syntax::Name){}
         let mut binders = list::new(syntax::Binder){ realloc = arena::alloc, heap = p.heap }
         let field = made_name{ &p, at = here, text = "value" }
-        try! list::push{ list = &binders, item = syntax::Binder{ span = here, by_ref = false, field, local = null } }
+        try! list::push{ list = &binders, item = syntax::Binder{ span = here, by_ref = false, field, local = null, compare = null } }
         let mut pats = list::new(syntax::Pattern){ realloc = arena::alloc, heap = p.heap }
         let has = if is_null { "some" } else { "ok" }
         try! list::push{ list = &pats, item = syntax::Pattern{ span = here, quals = no_quals, variant = made_name{ &p, at = here, text = has }, binders = list::items{ list = binders }, value = null, upto = null } }
@@ -1931,7 +1993,7 @@ namespace parser {
         } else if err_pattern{ p } {
             let pat_start = p.i
             let name = ident{ &p }
-            let bs = binder_list{ &p }
+            let bs = binder_list{ &p, compares = false }
             try! list::push{ list = &nulls, item = syntax::Pattern{ span = span_from{ p, start = pat_start }, quals = no_quals, variant = name, binders = bs, value = null, upto = null } }
         } else {
             try! list::push{ list = &nulls, item = syntax::Pattern{ span = here, quals = no_quals, variant = made_name{ &p, at = here, text = "err" }, binders = slice::empty(syntax::Binder){}, value = null, upto = null } }

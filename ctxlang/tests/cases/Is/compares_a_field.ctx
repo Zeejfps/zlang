@@ -1,0 +1,45 @@
+// A test's pattern compares a field with `==` (spec §8, Is, rule 10): on a union, through a ?U,
+// on an error and a `!T`'s error, against a const, a string and an expression, beside a field it
+// binds. The value is evaluated only when the variant matches, and the comparisons in order.
+
+use std::{Io, base64, io}
+
+union Shape { circle{ r: i32 }, rect{ w: i32, h: i32 } }
+union Token { key{ text: []u8, escaped: bool }, end }
+const WIDE: i32 = 10
+
+fn count { mut calls: i32, n: i32 } -> i32 {
+    calls = calls + 1
+    return n
+}
+
+fn area { s: Shape } -> i32 {
+    if not (s is rect{ w == 3, h }) { return 0 }
+    return 3 * h                                            // h is bound after the test
+}
+
+fn width { s: Shape } -> i32 {
+    return match s { rect{ w } => w, circle => 0 }
+}
+
+fn main { mut io: Io } {
+    let s = Shape::rect{ w = 3, h = 4 }
+    let t = Token::key{ text = "id", escaped = false }
+    let o: ?Shape = Shape::rect{ w = 10, h = 1 }
+    let mut into: [8]u8
+    let r = base64::decode{ text = "AAAA!", into = into[..], alphabet = base64::Alphabet::standard }
+    let mut calls = 0
+    let a = s is rect{ w == 3 }
+    let b = s is rect{ w == 3, h == 5 }
+    let c = if s is rect{ w == 1 + 2, h } { h } else { 0 }
+    let d = t is key{ text == "id" } and not (t is key{ text == "other" })
+    let e = r is base64::malformed{ at == 4 } and not (r is base64::malformed{ at == 3 })
+    let f = if o is rect{ w == WIDE } { width{ s = o } } else { -1 }  // o narrows to Shape
+    let g = s is circle{ r == count{ &calls, n = 3 } }      // not a circle: count isn't called
+    let h = s is rect{ w == count{ &calls, n = 9 }, h == count{ &calls, n = 4 } }   // w differs: one call
+    let i = t is key{ escaped == false, text == "id" }
+    io::print_fmt{ &io, text = @fmt("{} {} {} {} {} {} {} {} {} calls {} area {}\n", a, b, c, d, e, f, g, h, i, calls, area{ s }) }
+}
+
+//# stdout:
+//| true false 4 true true 10 false false true calls 1 area 12

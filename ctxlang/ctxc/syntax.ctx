@@ -166,8 +166,10 @@ namespace syntax {
     // empty, or the path a name pattern without binders spells; upto is a range's end.
     struct Pattern { span: Span, quals: []Name, variant: Name, binders: []Binder, value: ?*Expr, upto: ?*Expr }
 
-    // `f`, `&f`, `f = x` or `&f = x`: the local is null unless it is renamed.
-    struct Binder { span: Span, by_ref: bool, field: Name, local: ?Name }
+    // `f`, `&f`, `f = x` or `&f = x`: the local is null unless it is renamed. `f == e`, in an
+    // `is` test only, compares the field with e (§8, Is): `compare` is e, and the local is a
+    // hidden one, which the parser's test reads (parser.ctx, is_expr).
+    struct Binder { span: Span, by_ref: bool, field: Name, local: ?Name, compare: ?*Expr }
 
     // ---- expressions
 

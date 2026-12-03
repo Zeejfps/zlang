@@ -262,7 +262,7 @@ let name = match k { a => "A", b => "B" }       // arms without braces
 1. The scrutinee is a union, a `?T`, an enum (§12, Enums) or an integer (below). The arms must be exhaustive. `else` matches every variant not listed, and must come last. `else` is an error if every variant is already listed.
 2. Each variant appears in at most one arm, and at most once in it.
 3. An arm may list several patterns separated by `|`; its body runs for any of them. Every pattern must bind the same names, and each name must have the same type and be bound the same way (with or without `&`) in all of them. `else` can't be combined with other patterns.
-4. A pattern `variant{ f }` binds payload field `f` as a read-only local. `variant{ f = x }` binds it under the name `x` instead. A pattern may bind a subset of the fields.
+4. A pattern `variant{ f }` binds payload field `f` as a read-only local. `variant{ f = x }` binds it under the name `x` instead. A pattern may bind a subset of the fields. `variant{ f == x }` compares the field instead, in an `is` test only (§8, Is, rule 10).
 5. If the scrutinee has type `*U` or `*mut U` for a union `U`, the match goes through the pointer. In its arms, `&f` binds payload field `f` as a place, and `&f = x` binds it as `x`. The place is mutable only through a `*mut U`.
 6. `&f` in a pattern is an error unless the scrutinee is a pointer.
 7. If the scrutinee is `&p`, no place that overlaps `p` (§3.1) may be accessed inside an arm except through that arm's bindings. For other pointer scrutinees this isn't checked.
@@ -374,6 +374,7 @@ if r is local { take{ r } }                     // r: Ref here
 let found = map::get{ m, key } is field         // ?Kind for an enum Kind: null doesn't match
 if not (r is local{ var }) { return }           // var is bound from here to the end of the block
 keep{ var }
+if r is local{ var == 0 } {}                    // compares the field: `(r is local{ var = H }) and H == 0`
 ```
 
 1. `e is P` is a `bool`: true when `e` holds `P`'s variant. `P` is a pattern as in a match arm (§8, Match), its variant named alone, or several separated by `|`: then it is true for any of them, and each must bind the same names, each with the same type, as an arm's patterns do (§8, Match, rule 3). A binding is read-only: `&f` is an error.
@@ -385,6 +386,7 @@ keep{ var }
 7. `x is P`, for an `x` of type `?T` that can narrow (§8, Optional, rule 3), narrows `x` to `T` where it is known true, for a `P` that doesn't list `null`: `if r is local { take{ r } }`. A `P` that lists `null`, as `x is null` does, narrows `x` where the test is known false, as `x == null` does. This is the narrowing of §8, Optional, so it combines with `and`, `or` and `not` and holds where any narrowing would. A `let mut` local or a mutable field doesn't narrow, but its pattern's bindings still bind: `w.tlk is some{ value = t }` gives a `t` of type `T` either way. Alone in an `if`, that is `if let t = w.tlk` (§11, If let).
 8. `is` binds at the level of `==` and doesn't chain with comparisons (§11, Expressions). `not e is P` is `not (e is P)`, and `a is x and b is y` needs no parentheses.
 9. `is` is the operator only after an expression, and a name anywhere else: `let is = f{}`, `fn is{ a, b }` and a field `is` are allowed, and `u is is` tests for a variant `is`. After an expression on its line it is always the operator, since no name can follow an expression there. At the start of a line it is the operator when a pattern follows it on that line (a name, `null`, or an integer literal, with a `-` or not), as a test that goes on from the line before does (§11, rule 3); before anything else it is a name that begins a statement, as `is = 1`, `is{ ... }` and `is.x = 1` do.
+10. A test's pattern may compare a field instead of binding it: `e is v{ f == x }` is true when `e` holds `v` and its field `f` equals `x` by `==` (§11, Expressions). It is `(e is v{ f = H }) and H == x`, for a local `H` that no name can spell, so `x` is evaluated only when `e` holds `v`, and several comparisons go in the order written, each only if those before it held. `x` is an operand of `==`, an expression of the level of `|` and tighter: `at == n + 1`, `text == "id"`, `code == http::NOT_FOUND`. Other fields may be bound beside it, `t is key{ text == "id", escaped }`, and an error's fields are compared as a variant's, `r is json::no_value{ at == 1 }`. A compared field isn't bound, so `&f == x` is an error, as is a comparison in a test of several patterns (`a{ f == 1 } | b`): test each with its own `is`. A match arm's pattern and a let-else's can't compare (`==` there is an error): each takes its whole variant, and an arm that compared wouldn't cover it, so bind the field there and compare it after.
 
 ### Errors
 

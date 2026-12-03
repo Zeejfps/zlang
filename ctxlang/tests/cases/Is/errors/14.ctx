@@ -1,0 +1,14 @@
+// `==` in a pattern only in an `is` test of one variant, comparing a field it doesn't bind, with a
+// value `==` takes (spec §8, Is, rule 10).
+
+union Shape { circle{ r: i32 }, rect{ w: i32, h: i32 } }
+
+fn f { s: Shape } -> i32 {
+    let a = match s { rect{ w == 3 } => 1, else => 0 }  //~ error at 31: `==` in a pattern makes it a test, which only `is` takes: a match arm and a `let`'s pattern take their whole variant, so bind the field and compare it after
+    let rect{ w == 3, h } = s else { return 0 }  //~ error at 17: `==` in a pattern makes it a test, which only `is` takes: a match arm and a `let`'s pattern take their whole variant, so bind the field and compare it after
+    let b = s is rect{ w == 3 } | circle  //~ error at 24: a test that compares a field names one variant: test each with its own `is`, joined with `or`
+    let c = s is rect{ &w == 3 }  //~ error at 27: a field a test compares isn't bound: write it without the `&`
+    let d = s is rect{ w == "x" }  //~ error at 26: cannot compare i32 with []u8
+    return a + h
+}
+fn main {} {}

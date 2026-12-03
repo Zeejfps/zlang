@@ -223,6 +223,7 @@ match value { int{ v } => {} text{ s } => {} none => {} }      // exhaustive
 match kind { byte | char => {} else => {} }                     // enums too
 let name = match kind { byte => "byte", char => "char", else => return null }   // arms without braces
 if r is int{ v } { keep{ v } }                    // test one variant and bind (§8, Is)
+if r is int{ v == 0 } {}                          // and compare a field: `is` only, not match or let-else
 let rect{ w } = shape else { return null }        // a pattern binds the fields it names, any of them
 let k = map::get{ m, key } ifnull { return null } // ?T: default or leave
 let p = parse{ s } iferr err{ error } { return 1 }     // !T: handle the error

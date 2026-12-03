@@ -228,17 +228,6 @@ as the write-ups gave them.
     marked as written before it is read, as `let x: T` is checked (spec §11, Initialization),
     would say it. *Hit by 1:* deadlines' tests.
 
-54. **A pattern can't hold a literal.** `token is key{ text = "id" }` and
-    `r is json::no_value{ at = 1 }` don't parse, so a reader of JSON keys binds first and
-    compares after: `if token is key{ text } and text == "id"`, or
-    `let name = if token is key{ text } { text } else { "" }`. A literal in a pattern's field,
-    matched by `==`, would say it in one step. Nor can an error's payload be compared where it is
-    tested: `base64::decode{ ... } == base64::malformed{ at = 4 }` is "cannot compare !usize with
-    std::base64::malformed", so tests write a helper per kind of error that returns its payload
-    as a number (`find_refusal`, `read_close_code`, `code_of`); `==` between a `!T` and an error
-    value would say that. *Hit by 2:* std's json (key dispatch, and its tests' error checks);
-    std's base64 and websocket tests (about 40 checks through 4 helpers).
-
 55. **std has no `api.ctx`, so a std namespace's internals are everyone's.** `json::Reader`'s
     working fields (`at`, `offset`, `depth`, `expect`, `objects`) can be set in a literal, and
     json reaches utf8's `seq_len` (the length of the valid sequence at a position), which sits in

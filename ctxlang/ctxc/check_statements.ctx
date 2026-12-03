@@ -74,7 +74,9 @@ namespace check {
     // Its name is in scope from c.live_from.
     fn bind_name { mut c: Checker, name: []u8, var: u32 } {
         add_binding{ &c, b = Binding::local{ name, var } }
-        if name.len > 0 { try! list::push{ list = &c.lives, item = Live{ var, from = c.live_from, to = NONE } } }
+        // A test's hidden local (parser.ctx, is_expr), `==f@N`, is no name an editor offers.
+        let hidden = name.len > 1 and name[0] == '=' and name[1] == '='
+        if name.len > 0 and not hidden { try! list::push{ list = &c.lives, item = Live{ var, from = c.live_from, to = NONE } } }
     }
 
     // Declares local v in the innermost scope. Only a narrowed view of a local from an outer
