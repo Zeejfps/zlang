@@ -92,8 +92,8 @@ json_gen/      writes JSON readers and writers for marked types at build time
                add to their sources
 ```
 
-Added to ctxlang std: a JSON reader and writer, SHA-1, base64, WebSocket (client and server),
-starting a process that outlives its parent.
+Added to ctxlang std: a JSON reader and writer, SHA-1, base64, the system's random source,
+WebSocket (client and server), starting a process that outlives its parent.
 
 Added to `ui/`: a multi-line text editor, selectable text, a list that only draws what is on
 screen and handles rows of any height, markdown display, coloured code, images from the
@@ -448,10 +448,15 @@ back unchanged; an unknown field and an unknown variant are handled as section 5
 
 ### M2: WebSocket
 
-- [ ] 1. SHA-1 and base64 in std.
-- [ ] 2. http: after a `101 Switching Protocols`, the handler takes over the connection.
-- [ ] 3. WebSocket messages: framing, masking, messages split across frames, ping and pong, closing.
-- [ ] 4. A WebSocket server connection and a client connection.
+All four steps are built (2026-12-03): std's `sha1`, `base64`, `random`, `websocket`, and
+`http::take_over`. What was left out, and why, is in `ctxlang/docs/todo/http.md` (WebSocket,
+Built). Left before M2 is done: the two tests against `websocat`, which skip until it is installed
+(`kotor/tools/ctxc test ctxlang/std/tests websocat -- PATH_TO_WEBSOCAT`).
+
+- [x] 1. SHA-1 and base64 in std.
+- [x] 2. http: after a `101 Switching Protocols`, the handler takes over the connection.
+- [x] 3. WebSocket messages: framing, masking, messages split across frames, ping and pong, closing.
+- [x] 4. A WebSocket server connection and a client connection.
 
 **Done when:** tests pass against the examples in the WebSocket spec (RFC 6455), and the client and
 server talk to each other and to `websocat`.
