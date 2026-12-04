@@ -12,7 +12,7 @@ namespace check {
 
     fn is_errs { c: Checker, t: Id } -> bool {
         match types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } {
-            errs | eset => { return true }
+            errs | eset | ejoin => { return true }
             param{ decl, index } => { return set_param{ c, d = decl, index = index } }
             else => { return false }
         }
@@ -24,7 +24,8 @@ namespace check {
     }
 
     // The errors an error of type t may be, once the sets are inferred: a function's set, one
-    // error, or every error of the program.
+    // error, or every error of the program. A generic set's errors are its argument's, none of
+    // which are known in its fn.
     fn set_of { c: Checker, t: Id } -> []u32 {
         match types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } {
             errs{ owner, one } => {
@@ -33,7 +34,25 @@ namespace check {
                 return map::get{ m = c.sets, key = owner } ifnull { no_vars{} }
             }
             eset{ errs } => { return errs }
+            ejoin{ sets, errs } => {
+                let mut all = errs
+                for p in sets { all = set_union{ c, a = all, b = set_of{ c, t = p } } }
+                return sorted_ids{ c, xs = all }
+            }
             else => { return no_vars{} }
+        }
+    }
+
+    // Whether errors of type t may be a generic set's (§9, rule 5), whose errors are its
+    // argument's: E, or a set that names one, `error(E, a)`.
+    fn generic_set { c: Checker, t: Id } -> bool {
+        match types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } {
+            param => { return true }
+            ejoin{ sets } => {
+                for p in sets { if generic_set{ c, t = p } { return true } }
+                return false
+            }
+            else => { return false }
         }
     }
 
@@ -320,6 +339,9 @@ namespace check {
                     if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = p.errs } } is param {
                         try! write_type{ c, t = p.errs, &b }
                         try! utf8::push{ &b, s = utf8::from_literal{ " is a generic set, whose errors are its argument's" } }
+                    } else if generic_set{ c, t = p.errs } {
+                        try! write_type{ c, t = p.errs, &b }
+                        try! utf8::push{ &b, s = utf8::from_literal{ " holds the errors it names and its generic set's, which are its argument's" } }
                     } else if set.len == 0 {
                         try! utf8::push{ &b, s = utf8::from_literal{ "this can't fail" } }
                     } else {
@@ -339,7 +361,15 @@ namespace check {
             }
             let rest = p.rest
             let open = open_set{ c, t = p.errs }
-            if rest == null and open {
+            if rest == null and open and types::get{ s = c.ty, id = types::prune{ s = c.ty, t = p.errs } } is ejoin and generic_set{ c, t = p.errs } {
+                // A set that names a generic set (§9, rule 5): its argument's errors aren't
+                // known here.
+                let mut b = message{ c }
+                try! utf8::push{ &b, s = utf8::from_literal{ "a match on a set that names a generic set needs `else` or `err`: " } }
+                try! write_type{ c, t = p.errs, &b }
+                try! utf8::push{ &b, s = utf8::from_literal{ " holds its argument's errors, which aren't known here" } }
+                error{ &c, at = p.at, msg = utf8::view{ b } }
+            } else if rest == null and open {
                 let mut b = message{ c }
                 try! utf8::push{ &b, s = utf8::from_literal{ "a match on an open error set needs `else` or `err`: " } }
                 try! write_type{ c, t = p.errs, &b }
@@ -436,7 +466,7 @@ namespace check {
                 push{ xs = &out, n = Variant{ name = "err", fields = list::items{ list = es } } }
             }
             // An error: one variant per error of its set, which must be inferred by now.
-            errs => { return variants_of{ &c, t = eset_of{ &c, t } } }
+            errs | ejoin => { return variants_of{ &c, t = eset_of{ &c, t } } }
             eset{ errs } => {
                 for i in 0..errs.len {
                     let d = get_decl{ c, d = errs[i] }
@@ -508,7 +538,7 @@ namespace check {
                 if u == null { return null }
                 return u.layout
             }
-            errs => { return layout{ &c, t = eset_of{ &c, t } } }
+            errs | ejoin => { return layout{ &c, t = eset_of{ &c, t } } }
             else => { return null }
         }
     }

@@ -1,0 +1,12 @@
+error cancelled
+error a
+error b{ n: u64 }
+// An instance's set is its argument's errors and the named ones, all of which a match lists.
+fn db {} -> error(b)!u64 { return b{ n = 7 } }
+fn lift(E: error) { run: &fn{} -> E!u64 } -> error(E, cancelled)!u64 { return run{} }
+fn main {} {
+    match lift{ run = db } {  //~ error at 5: match isn't exhaustive: missing b
+        ok => {}
+        cancelled => {}
+    }
+}

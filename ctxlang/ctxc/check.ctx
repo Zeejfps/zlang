@@ -572,9 +572,10 @@ namespace check {
     // whether an open set joins it (§8, Errors, rule 15), which makes it open.
     struct Flow { atoms: []u32, subs: []u32, any: bool, open: bool }
 
-    // Function owner's inferred set, which must be in set into, a declared one (an eset): where
-    // its errors join it.
-    struct Declared { owner: u32, into: Id, at: source::Span }
+    // Function owner's inferred set, which must be in set into, a declared one (an eset, or an
+    // ejoin): where its errors join it. With owner NONE, errors atoms instead, open or not, that
+    // join an ejoin whose sets hold a function's inferred set, known only once it is.
+    struct Declared { owner: u32, into: Id, at: source::Span, atoms: []u32, open: bool }
 
     // A match on errors, whose arms are checked against the set once it is inferred: the errors
     // it lists, where, and the arm that takes the rest (`else` or `err`), if any.
@@ -1470,7 +1471,7 @@ namespace check {
         let x = types::prune{ s = c.ty, t }
         let k = types::get{ s = c.ty, id = x }
         let found = match hit {
-            fail => { k is res or k is errs or k is eset }
+            fail => { k is res or k is errs or k is eset or k is ejoin }
             func => { k is func }
             cap => { k is cap }
             loaded_cap => { loaded_cap{ c, t = x } }

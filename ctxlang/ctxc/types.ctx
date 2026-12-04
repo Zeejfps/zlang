@@ -84,6 +84,13 @@ namespace types {
         // errs becomes once the sets are inferred.
         // open: `error(..., ..)`, a set that may gain errors (§8, Errors, rule 15).
         eset{ errs: []u32, open: bool },
+        // A set that holds sets not known where it is: `error(E, a)`, whose E is a generic set
+        // parameter (§9, rule 5), or, in an instance, the inferred set of a function its
+        // argument names. sets: those, each a param, an errs with an owner or a variable, sorted
+        // by id and none twice; errs: the errors it names besides, in declaration order; open:
+        // written `..`, or an open set joined it. join makes one, which is an eset once every
+        // set in it is known.
+        ejoin{ sets: []Id, errs: []u32, open: bool },
         // `!T`: a T, or an error of type errs (an errs). ok is VOID for a bare `!`.
         res{ ok: Id, errs: Id },
         // A string literal's type (§11): its bytes, `.bytes`, with the hidden zero after them.
@@ -281,6 +288,87 @@ namespace types {
         return intern{ &s, t = Type::eset{ errs = copy(u32){ s, xs = errs }, open } }
     }
 
+    // The set of sets and errs (§8, Errors, rule 14), each set an eset, an errs, a param, an
+    // ejoin or a variable: any error if one of them is; the error type if one is; an eset if
+    // each of them is known; the one set alone if that is all it holds; otherwise an ejoin of
+    // the sets that aren't known, with every error the others hold.
+    fn join { mut s: Store, sets: []Id, errs: []u32, open: bool } -> Id {
+        let mut j = Joining{
+            sets = list::new(Id){ realloc = arena::alloc, heap = s.heap },
+            errs = list::new(u32){ realloc = arena::alloc, heap = s.heap },
+            open, any = false, bad = false,
+        }
+        for e in errs { join_error{ &j, e } }
+        for t in sets { join_set{ s, &j, t } }
+        if j.bad { return ERROR }
+        if j.any { return errs{ &s, owner = NONE_DECL, one = NONE_DECL } }
+        let ps = sorted_u32{ s, xs = list::items{ list = j.sets } }
+        let es = sorted_u32{ s, xs = list::items{ list = j.errs } }
+        if ps.len == 0 { return eset{ &s, errs = es, open = j.open } }
+        if ps.len == 1 and es.len == 0 and not j.open { return ps[0] }
+        return intern{ &s, t = Type::ejoin{ sets = ps, errs = es, open = j.open } }
+    }
+
+    // A join being made: what join makes it of so far.
+    struct Joining { sets: list::List(Id, Heap), errs: list::List(u32, Heap), open: bool, any: bool, bad: bool }
+
+    const NONE_DECL: u32 = 4294967295
+
+    fn join_error { mut j: Joining, e: u32 } {
+        for x in list::items{ list = j.errs } { if x == e { return } }
+        try! list::push{ list = &j.errs, item = e }
+    }
+
+    fn join_set { s: Store, mut j: Joining, t: Id } {
+        let x = prune{ s, t }
+        match get{ s, id = x } {
+            error => { j.bad = true }
+            eset{ errs, open } => {
+                for e in errs { join_error{ &j, e } }
+                if open { j.open = true }
+            }
+            errs{ owner, one } => {
+                if one != NONE_DECL {
+                    join_error{ &j, e = one }
+                } else if owner == NONE_DECL {
+                    j.any = true
+                } else {
+                    join_part{ &j, t = x }
+                }
+            }
+            ejoin{ sets, errs, open } => {
+                for p in sets { join_set{ s, &j, t = p } }
+                for e in errs { join_error{ &j, e } }
+                if open { j.open = true }
+            }
+            else => { join_part{ &j, t = x } }      // a generic set, or a variable
+        }
+    }
+
+    fn join_part { mut j: Joining, t: Id } {
+        for x in list::items{ list = j.sets } { if x == t { return } }
+        try! list::push{ list = &j.sets, item = t }
+    }
+
+    // xs sorted: a new slice in s's heap.
+    fn sorted_u32 { s: Store, xs: []u32 } -> []u32 {
+        if xs.len == 0 { return xs }
+        let out = try! alloc::make(u32){ realloc = arena::alloc, heap = s.heap, count = xs.len }
+        slice::copy{ dst = out, src = xs }
+        let mut i: usize = 1
+        while i < out.len {
+            let mut k = i
+            while k > 0 and out[k] < out[k - 1] {
+                let tmp = out[k]
+                out[k] = out[k - 1]
+                out[k - 1] = tmp
+                k = k - 1
+            }
+            i = i + 1
+        }
+        return out
+    }
+
     fn res { mut s: Store, ok: Id, errs: Id } -> Id {
         return intern{ &s, t = Type::res{ ok, errs } }
     }
@@ -329,6 +417,8 @@ namespace types {
                 let now = subst{ &s, t = ok, decl, args }
                 return res{ &s, ok = now, errs = subst{ &s, t = errs, decl, args } }
             }
+            // A set that names one: the argument's errors join the ones it names.
+            ejoin{ sets, errs, open } => { return join{ &s, sets = subst_all{ &s, ts = sets, decl, args }, errs, open } }
             else => { return t }
         }
     }
@@ -446,6 +536,7 @@ namespace types {
                 let now = zonk{ &s, t = ok }
                 return res{ &s, ok = now, errs = zonk{ &s, t = errs } }
             }
+            ejoin{ sets, errs, open } => { return join{ &s, sets = zonk_all{ &s, ts = sets }, errs, open } }
             else => { return x }
         }
     }
@@ -490,8 +581,20 @@ namespace types {
     // Makes a and b the same type by binding variables, if they can be. The error type is the
     // same as every type. As in ctxi, a failed attempt may leave some variables bound.
     fn unify { mut s: Store, a: Id, b: Id } -> bool {
-        let x = prune{ s, t = a }
-        let y = prune{ s, t = b }
+        let mut x = prune{ s, t = a }
+        let mut y = prune{ s, t = b }
+        // A set that names sets meets another type with what its variables are bound to now
+        // (join), which may be a set without any; two that name sets pair them up, below.
+        let xj = get{ s, id = x } is ejoin
+        let yj = get{ s, id = y } is ejoin
+        if xj and not yj {
+            let z = zonk{ &s, t = x }
+            x = prune{ s, t = z }
+        }
+        if yj and not xj {
+            let z = zonk{ &s, t = y }
+            y = prune{ s, t = z }
+        }
         if x == y or x == ERROR or y == ERROR { return true }
         let vx = unbound{ s, t = x }
         if vx != null { return bind{ &s, n = vx, t = y } }
@@ -510,6 +613,16 @@ namespace types {
             // Two results are the same type only with the same errors: an error set flows into
             // another only where the checker allows it (check::coerce).
             res{ ok, errs } => { return tb is res{ ok = o, errs = e } and (errs == e or unify{ &s, a = errs, b = e }) and unify{ &s, a = ok, b = o } }
+            // Two sets that name sets not known are the same with the same errors and the same
+            // sets, which pair up in order, inferring what they can; or, failing that, if they are
+            // one set with what their variables are bound to now (join).
+            ejoin{ sets, errs, open } => {
+                let ejoin{ sets = ss, errs = es, open = o } = tb else { return false }
+                if open == o and same_ids{ a = errs, b = es } and sets.len == ss.len and unify_all{ &s, a = sets, b = ss } { return true }
+                let zx = zonk{ &s, t = x }
+                let zy = zonk{ &s, t = y }
+                return prune{ s, t = zx } == prune{ s, t = zy }
+            }
             func{ fields, ret, bound, external, keeps, thread } => {
                 if not (tb is func{ fields = fs, ret = r, bound = bd, external = ex, keeps = ks, thread = th }) or bound != bd or external != ex or thread != th or fields.len != fs.len { return false }
                 if not same_keeps{ a = keeps, b = ks } { return false }
@@ -550,6 +663,7 @@ namespace types {
             sum{ decl = r, args = ps } => { return tb is sum{ decl = d, args = ts } and r == d and instances{ s, ps, ts, decl, args } }
             distinct{ decl = r, args = ps } => { return tb is distinct{ decl = d, args = ts } and r == d and instances{ s, ps, ts, decl, args } }
             res{ ok, errs } => { return tb is res{ ok = o, errs = e } and (errs == e or instance{ s, p = errs, t = e, decl, args }) and instance{ s, p = ok, t = o, decl, args } }
+            ejoin{ sets, errs, open } => { return tb is ejoin{ sets = ss, errs = es, open = o } and open == o and same_ids{ a = errs, b = es } and instances{ s, ps = sets, ts = ss, decl, args } }
             func{ fields, ret, bound, external, keeps, thread } => {
                 if not (tb is func{ fields = fs, ret = r, bound = bd, external = ex, keeps = ks, thread = th }) or bound != bd or external != ex or thread != th or fields.len != fs.len { return false }
                 if not same_keeps{ a = keeps, b = ks } { return false }
@@ -690,6 +804,7 @@ namespace types {
             record{ args } | sum{ args } => { return finds_any{ s, ts = args, what } }
             distinct{ args, base } => { return not (what is any_param) and (finds_any{ s, ts = args, what } or finds{ s, t = base, what }) }
             res{ ok, errs } => { return finds{ s, t = ok, what } or finds{ s, t = errs, what } }
+            ejoin{ sets } => { return finds_any{ s, ts = sets, what } }
             func{ fields, ret } => {
                 if finds{ s, t = ret, what } { return true }
                 for f in fields {

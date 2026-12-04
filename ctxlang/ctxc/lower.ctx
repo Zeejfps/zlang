@@ -633,7 +633,7 @@ namespace lower {
             sum{ decl, args } => { return types::sum{ s = &l.c.ty, decl, args = norm_all{ &l, ts = args } } }
             // An error is its set: errors of two functions with the same set are one IR type.
             res{ ok, errs } => { return types::res{ s = &l.c.ty, ok = norm{ &l, t = ok }, errs = norm{ &l, t = errs } } }
-            errs => { return check::eset_of{ c = l.c, t = x } }
+            errs | ejoin => { return check::eset_of{ c = l.c, t = x } }
             func{ fields, ret, bound, external } => {
                 let sorted = if external { fields } else { sorted_fields{ l, fields } }
                 let mut fs = list::new(types::Field){ realloc = arena::alloc, heap = l.heap }
@@ -747,7 +747,7 @@ namespace lower {
                 return tagged{ &l, t }
             }
             sum | res | eset => { return tagged{ &l, t } }
-            errs => { return tagged{ &l, t = check::eset_of{ c = l.c, t } } }
+            errs | ejoin => { return tagged{ &l, t = check::eset_of{ c = l.c, t } } }
             else => { @panic("lower: a type that isn't concrete") }
         }
         return ir::Type::void
@@ -1259,7 +1259,7 @@ namespace lower {
     fn fail_scrut { mut l: Lower, x: syntax::Match } -> Id {
         let t = types::prune{ s = l.c.ty, t = T{ &l, t = check::type_of_expr{ c = l.c.*, e = x.scrut.* } } }
         match types::get{ s = l.c.ty, id = t } {
-            res | errs | eset => { return t }
+            res | errs | eset | ejoin => { return t }
             else => { return types::NO_TYPE }
         }
     }
@@ -1984,7 +1984,7 @@ namespace lower {
             res{ ok = u, errs = into } => {
                 match get{ l, t = a } {
                     res => { return res_remap{ &l, x, frm = a, to = b } }
-                    errs | eset => {
+                    errs | eset | ejoin => {
                         let v = remap{ &l, x, frm = a, to = into }
                         return mk{ ty = tid{ &l, t = b }, k = ir::ExprKind::variant{ index = 1, items = one_arg{ l, v } } }
                     }
@@ -1994,8 +1994,8 @@ namespace lower {
                     }
                 }
             }
-            errs | eset => {
-                if get{ l, t = a } is errs | eset { return remap{ &l, x, frm = a, to = b } }
+            errs | eset | ejoin => {
+                if get{ l, t = a } is errs | eset | ejoin { return remap{ &l, x, frm = a, to = b } }
             }
             else => {}
         }
@@ -2275,7 +2275,7 @@ namespace lower {
     fn is_ex { mut l: Lower, x: syntax::Expr, pats: []syntax::Pattern } -> ir::Expr {
         let scrut = ex{ &l, e = x }
         let t = types::prune{ s = l.c.ty, t = T{ &l, t = check::type_of_expr{ c = l.c.*, e = x } } }
-        if types::get{ s = l.c.ty, id = t } is res | errs | eset { return fail_is{ &l, scrut, t, pats } }
+        if types::get{ s = l.c.ty, id = t } is res | errs | eset | ejoin { return fail_is{ &l, scrut, t, pats } }
         let vs = check::variants_of{ c = l.c, t }
         let mut own = list::new(syntax::Pattern){ realloc = arena::alloc, heap = l.heap }
         let mut deep = list::new(syntax::Pattern){ realloc = arena::alloc, heap = l.heap }

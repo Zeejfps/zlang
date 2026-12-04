@@ -1958,7 +1958,7 @@ namespace check {
                 if not contains_ptr{ &c, t = ok, seen = no_vars{} } { out.ok = no_vars{} }
                 if not contains_ptr{ &c, t = errs, seen = no_vars{} } { out.err = no_vars{} }
             }
-            errs | eset => {
+            errs | eset | ejoin => {
                 out.err = borrow_origins{ c, v = out }
                 out.ok = no_vars{}
             }

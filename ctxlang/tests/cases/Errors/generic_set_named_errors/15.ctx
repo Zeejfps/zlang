@@ -1,0 +1,14 @@
+error cancelled
+error a
+error b{ n: u64 }
+// An instance with an open argument is open: a caller's match on it needs `else`.
+type Opened = error(a, ..)
+fn dopen {} -> Opened!u64 { return a }
+fn lift(E: error) { run: &fn{} -> E!u64 } -> error(E, cancelled)!u64 { return run{} }
+fn main {} {
+    match lift{ run = dopen } {  //~ error at 5: a match on an open error set needs `else` or `err`: error(cancelled, a, ..) may gain errors
+        ok => {}
+        a => {}
+        cancelled => {}
+    }
+}

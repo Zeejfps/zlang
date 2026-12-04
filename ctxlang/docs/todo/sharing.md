@@ -213,7 +213,11 @@ Each step is built, reviewed, committed and the bootstraps refreshed before the 
 2. **`#shared` types** (section 2): spec §15, §13, §10; ctxc's attribute, `alone`, construction in
    place, the no-copy rule, shared borrows in the loan walk, errors; friction 77's note. Done when
    each rule has a case, with a shared type of a test module's own.
-3. **std's concurrency module and `sync`** (section 3): `std/task/` with its api; Monitor, Guarded,
+3. **std's concurrency module and `sync`** (section 3), in three parts, since each needs the
+   bootstraps to know what the next uses: 3a, std's folders with an `api.ctx` are modules (done);
+   3c, two compiler prerequisites `sync` needs, an error set that names a generic error parameter
+   (`error(E, task::cancelled)!R`, for `when`) and `@atomic_*` on a generic `T`, checked at each
+   instantiation as `==` is (for `Atomic(T)`); 3b, the module itself: `std/task/` with its api; Monitor, Guarded,
    Atomic; task's Waking and slot link; os::Events. Done when its tests cover `with`, `when`
    (cancelled, deadline, a wake), `get`, `swap` and `Atomic` across tasks, and std's tests that
    shared through pointers use `sync`.

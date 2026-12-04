@@ -1,0 +1,12 @@
+error cancelled
+error a
+error b{ n: u64 }
+// An instance whose E is a function's inferred set: that set must be in a declared one it
+// joins, checked once it is inferred.
+fn dmix { k: u64 } -> !u64 {
+    if k == 0 { return b{ n = 5 } }
+    return k
+}
+fn lift(E: error) { run: &fn{} -> E!u64 } -> error(E, cancelled)!u64 { return run{} }
+fn h {} -> error(a, cancelled)!u64 { return lift{ run = dmix{ k = 1, _ } } }  //~ error at 49: the errors of `dmix` include `b`, which isn't one of error(cancelled, a): a declared set holds only its own errors
+fn main {} {}

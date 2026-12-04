@@ -1,0 +1,7 @@
+namespace jobs {
+    fn run_checked(T, E: error) { run: &fn{} -> E!T, stop: bool } -> error(E, cancelled)!T {
+        if stop { return cancelled }
+        return run{}
+    }
+    fn run_aliased(E: error) { run: &fn{} -> E!u64 } -> error(cancelled, E)!u64 { return run{} }
+}

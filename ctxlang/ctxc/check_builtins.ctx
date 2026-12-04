@@ -358,7 +358,11 @@ namespace check {
                 error => {}
                 else => { errorf{ &c, at = expr_at{ e = args[0] }, msg = @fmt("@{} needs a pointer, got {}", n, tstr{ c, t = pt }.bytes) } }
             }
-            if t != types::ERROR {
+            if t != types::ERROR and types::get{ s = c.ty, id = t } is param {
+                // A generic parameter's argument must be a type the atomic takes, as each use
+                // of its fn gives it (§9, rule 6).
+                need_atomic{ &c, t, op = n, int = arith, at = expr_at{ e = args[0] } }
+            } else if t != types::ERROR {
                 if arith and not is_int{ c, t } {
                     errorf{ &c, at = expr_at{ e = args[0] }, msg = @fmt("@{} needs a pointer to an integer, not to {}", n, tstr{ c, t }.bytes) }
                     t = types::ERROR
@@ -806,6 +810,31 @@ namespace check {
         let bs = types::prune{ s = c.ty, t = b }
         let ss = types::prune{ s = c.ty, t = s }
         if bs == ss or any_error{ c, t = bs } { return true }
+        // A set that names sets not known here (§9, rule 5): each of small's is one of them, and
+        // the rest of its errors are big's own.
+        if types::get{ s = c.ty, id = bs } is ejoin{ sets = big_sets, errs = big_errs } {
+            let mut small_errs: []u32 = no_vars{}
+            let mut small_open = false
+            match types::get{ s = c.ty, id = ss } {
+                eset{ errs, open } => {
+                    small_errs = errs
+                    small_open = open
+                }
+                ejoin{ sets, errs, open } => {
+                    for p in sets { if not has_id{ xs = big_sets, n = p } { return false } }
+                    small_errs = errs
+                    small_open = open
+                }
+                errs{ one } => {
+                    if one == NONE { return has_id{ xs = big_sets, n = ss } }
+                    small_errs = one_id{ c, n = one }
+                }
+                else => { return has_id{ xs = big_sets, n = ss } }
+            }
+            if small_open and not takes_open{ c, t = bs } { return false }
+            for d in small_errs { if not has_id{ xs = big_errs, n = d } { return false } }
+            return true
+        }
         if types::get{ s = c.ty, id = bs } is eset{ errs = big_errs, open = big_open } {
             match types::get{ s = c.ty, id = ss } {
                 eset{ errs = small_errs, open = small_open } => {

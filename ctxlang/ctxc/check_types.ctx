@@ -129,7 +129,7 @@ namespace check {
         }
         let t = rtype{ &c, te, sc, allow_bound = false }
         match types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } {
-            eset => { return t }
+            eset | ejoin => { return t }
             param{ decl, index } => { if set_param{ c, d = decl, index = index } { return t } }
             errs{ owner, one } => {
                 if one != NONE { return types::eset{ s = &c.ty, errs = one_id{ c, n = one }, open = false } }
@@ -190,25 +190,31 @@ namespace check {
     }
 
     // `error(A, B, ...)`: the set of errors A, B, ..., each an error or a set whose errors it
-    // takes (§8, Errors, rule 14).
+    // takes (§8, Errors, rule 14). A generic set parameter among them (§9, rule 5) makes a set
+    // that holds its argument's errors and the others (types::join).
     fn error_set { mut c: Checker, targs: []syntax::TypeExpr, sc: Scope, rest: bool } -> Id {
         let mut errs: []u32 = no_vars{}
+        let mut sets = list::new(Id){ realloc = arena::alloc, heap = c.heap }
         let mut open = rest
         let mut bad = false
         for k in 0..targs.len {
             let t = declared_set{ &c, te = targs[k], sc }
-            if types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } is eset{ errs = more, open = o } {
-                errs = set_union{ c, a = errs, b = more }
-                open = open or o
-            } else if t == types::ERROR {
-                bad = true
-            } else {
-                error{ &c, at = targs[k].span, msg = utf8::from_literal{ "`error` is every error already: a set lists errors and sets" } }
-                bad = true
+            match types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } {
+                eset{ errs = more, open = o } => {
+                    errs = set_union{ c, a = errs, b = more }
+                    open = open or o
+                }
+                param | ejoin => { try! list::push{ list = &sets, item = t } }
+                error => { bad = true }
+                else => {
+                    // Any error: no set holds it beside others.
+                    errorf{ &c, at = targs[k].span, msg = @fmt("a set can't hold `{}`, which is every error: write `error` alone for any error, or list the errors and sets this one holds", source_text{ c, span = targs[k].span }) }
+                    bad = true
+                }
             }
         }
         if bad { return types::ERROR }
-        return types::eset{ s = &c.ty, errs = sorted_ids{ c, xs = errs }, open }
+        return types::join{ s = &c.ty, sets = list::items{ list = sets }, errs, open }
     }
 
     fn path_type { mut c: Checker, segs: []syntax::Seg, sc: Scope, allow_bound: bool } -> Id {

@@ -1,0 +1,6 @@
+namespace jobs {
+    error cancelled
+    type Checked(E: error) = error(E, cancelled)
+    fn run_checked(T, E: error) { run: &fn{} -> E!T, stop: bool } -> error(E, cancelled)!T from run
+    fn run_aliased(E: error) { run: &fn{} -> E!u64 } -> Checked(E)!u64 from run
+}

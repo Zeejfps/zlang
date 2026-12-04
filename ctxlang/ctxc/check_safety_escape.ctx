@@ -691,6 +691,11 @@ namespace check {
                 return unknown and c.ptr_faults
             }
             eset{ errs } => { return faults_hold_ptr{ &c, ds = errs } }
+            // Its sets' errors, a generic one's taken to hold one, and its own.
+            ejoin{ sets, errs } => {
+                for p in sets { if holds_ptr{ &c, t = p, seen, unknown } { return true } }
+                return faults_hold_ptr{ &c, ds = errs }
+            }
             else => { return false }
         }
     }

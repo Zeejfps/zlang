@@ -1,0 +1,7 @@
+// A use of a generic fn gives its T a type the atomic takes: a struct isn't one.
+struct Point { x: i32 }
+fn load(T) { p: *T } -> T { return @atomic_load(p) }
+fn main {} {
+    let pt = Point{ x = 1 }
+    _ = load{ p = &pt }  //~ error at 9: `load` uses `@atomic_load` on its `T`, which works on an integer, a bool, an enum or a pointer, not Point
+}

@@ -1,0 +1,9 @@
+error cancelled
+error a
+error b{ n: u64 }
+// An open set joins only an open one: E's argument may be closed.
+type Opened = error(a, ..)
+fn dopen {} -> Opened!u64 { return a }
+fn f(E: error) { run: &fn{} -> E!u64 } -> error(E, a)!u64 { return try dopen{} }  //~ error at 68: `try` passes up error(a, ..), an open set, which closed error(E, a) can't hold: it may gain errors
+fn g(E: error) { run: &fn{} -> E!u64 } -> error(E, a, ..)!u64 { return try dopen{} }
+fn main {} {}

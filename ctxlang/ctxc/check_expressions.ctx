@@ -178,9 +178,41 @@ namespace check {
     // errors only there, or when it is any error: a function type's, which has no body to infer
     // a set from.
     fn flows { mut c: Checker, from: Id, into: Id } -> bool {
-        let x = types::prune{ s = c.ty, t = from }
-        let y = types::prune{ s = c.ty, t = into }
+        // A set that names sets is taken with what inference has resolved them to since it was
+        // made (types::join).
+        let x = settled{ &c, t = from }
+        let y = settled{ &c, t = into }
         if x == y { return true }
+        // A set that names sets not known here (§9, rule 5) flows as they and its own errors
+        // each do.
+        if types::get{ s = c.ty, id = x } is ejoin{ sets, errs, open } {
+            for p in sets {
+                if not flows{ &c, from = p, into = y } { return false }
+            }
+            return flows{ &c, from = types::eset{ s = &c.ty, errs, open }, into = y }
+        }
+        // Into one: the sets it names, and its own errors.
+        if types::get{ s = c.ty, id = y } is ejoin{ sets = theirs, errs = holds } {
+            match types::get{ s = c.ty, id = x } {
+                eset{ errs, open } => {
+                    if within{ xs = errs, ys = holds } and (takes_open{ c, t = y } or not open) { return true }
+                    return defer_into{ &c, y, atoms = errs, open }
+                }
+                errs{ owner, one } => {
+                    if one != NONE {
+                        if has_id{ xs = holds, n = one } { return true }
+                        return defer_into{ &c, y, atoms = one_id{ c, n = one }, open = false }
+                    }
+                    if owner == NONE { return false }
+                    if has_id{ xs = theirs, n = x } { return true }
+                    // A function's inferred set: checked once it is (check_declared).
+                    try! list::push{ list = &c.declared, item = Declared{ owner, into = y, at = c.conv_at, atoms = no_vars{}, open = false } }
+                    return true
+                }
+                // A generic set, or one not yet inferred, only into a set that names it.
+                else => { return has_id{ xs = theirs, n = x } }
+            }
+        }
         // A declared set holds only its own errors: now, if what joins it is known, or once a
         // function's set is inferred (check_declared).
         if types::get{ s = c.ty, id = y } is eset{ errs = holds, open = into_open } {
@@ -190,7 +222,7 @@ namespace check {
                 errs{ owner, one } => {
                     if one != NONE { return has_id{ xs = holds, n = one } }
                     if owner == NONE { return false }
-                    try! list::push{ list = &c.declared, item = Declared{ owner, into = y, at = c.conv_at } }
+                    try! list::push{ list = &c.declared, item = Declared{ owner, into = y, at = c.conv_at, atoms = no_vars{}, open = false } }
                     return true
                 }
                 else => { return false }
@@ -226,12 +258,57 @@ namespace check {
         return true
     }
 
+    // t pruned, and a set that names sets rebuilt with what the variables among them are bound
+    // to now: an eset once they are all known.
+    fn settled { mut c: Checker, t: Id } -> Id {
+        let x = types::prune{ s = c.ty, t }
+        if types::get{ s = c.ty, id = x } is ejoin {
+            let z = types::zonk{ s = &c.ty, t = x }
+            return types::prune{ s = c.ty, t = z }
+        }
+        return x
+    }
+
+    // Errors atoms, open or not, that set y, an ejoin, doesn't hold by what is known of it now:
+    // if a set in it is a function's set still being inferred, they may be its, and are checked
+    // once it is (check_declared); otherwise they don't join it.
+    fn defer_into { mut c: Checker, y: Id, atoms: []u32, open: bool } -> bool {
+        let ejoin{ sets } = types::get{ s = c.ty, id = y } else { return false }
+        let mut inferred = false
+        for p in sets {
+            if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = p } } is errs{ owner } and owner != NONE { inferred = true }
+        }
+        if not inferred { return false }
+        try! list::push{ list = &c.declared, item = Declared{ owner = NONE, into = y, at = c.conv_at, atoms, open } }
+        return true
+    }
+
+    // Whether an open set may join errors of type t (§8, Errors, rule 15): it is open itself, or
+    // any error. A set that names a generic set (§9, rule 5) is open only by what else it holds:
+    // its argument may be closed.
+    fn takes_open { c: Checker, t: Id } -> bool {
+        match types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } {
+            ejoin{ sets, open } => {
+                if open { return true }
+                for p in sets { if not generic_set{ c, t = p } and open_set{ c, t = p } { return true } }
+                return false
+            }
+            param => { return false }
+            else => { return open_set{ c, t } }
+        }
+    }
+
     // Whether an error of type t may be one its set doesn't list yet (§8, Errors, rule 15): a
     // declared open set, any error, or an inferred one that an open one joined.
     fn open_set { c: Checker, t: Id } -> bool {
         match types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } {
             eset{ open } => { return open }
             param => { return true }           // a generic set, which may be any
+            ejoin{ sets, open } => {
+                if open { return true }
+                for p in sets { if open_set{ c, t = p } { return true } }
+                return false
+            }
             // Any error, `error` or a function type's `!T`, is open: it may be one declared later.
             errs{ owner, one } => { return one == NONE and (owner == NONE or map::has{ m = c.open_sets, key = owner }) }
             else => { return false }
@@ -263,8 +340,32 @@ namespace check {
                 continue
             }
             let holds = set_of{ c, t = d.into }
+            if d.owner == NONE {
+                // Errors that joined a set with an inferred set in it (defer_into).
+                if d.open and not takes_open{ c, t = d.into } {
+                    let opened = types::eset{ s = &c.ty, errs = d.atoms, open = true }
+                    let mut b = message{ c }
+                    try! write_type{ c, t = opened, &b }
+                    try! utf8::push{ &b, s = utf8::from_literal{ " is an open set, which closed " } }
+                    try! write_type{ c, t = d.into, &b }
+                    try! utf8::push{ &b, s = utf8::from_literal{ " can't hold: it may gain errors" } }
+                    error{ &c, at = d.at, msg = utf8::view{ b } }
+                    continue
+                }
+                for e in d.atoms {
+                    if not has_id{ xs = holds, n = e } {
+                        let mut b = message{ c }
+                        try! utf8::push_fmt{ &b, text = @fmt("`{}` isn't one of ", get_decl{ c, d = e }.qual) }
+                        try! write_type{ c, t = d.into, &b }
+                        try! utf8::push{ &b, s = utf8::from_literal{ ": it holds only the errors it names and those of the sets it names" } }
+                        error{ &c, at = d.at, msg = utf8::view{ b } }
+                        break
+                    }
+                }
+                continue
+            }
             let theirs = map::get{ m = c.sets, key = d.owner } ifnull { no_vars{} }
-            if map::has{ m = c.open_sets, key = d.owner } and not open_set{ c, t = d.into } {
+            if map::has{ m = c.open_sets, key = d.owner } and not takes_open{ c, t = d.into } {
                 let mut b = message{ c }
                 let set = types::errs{ s = &c.ty, owner = d.owner, one = NONE }
                 try! set_text{ c, t = set, &b }
@@ -344,7 +445,7 @@ namespace check {
                         }
                         return if flows{ &c, from, into } { Coercion::same } else { Coercion::fail }
                     }
-                    errs | eset | param => {
+                    errs | eset | param | ejoin => {
                         // An error, or a generic set's: a plain T param is a value, below.
                         if is_errs{ c, t = x } { return if flows{ &c, from = x, into } { Coercion::same } else { Coercion::fail } }
                     }
@@ -358,7 +459,7 @@ namespace check {
                 if types::prune{ s = c.ty, t = u } == types::VOID { return Coercion::fail }
                 return coerce{ &c, a = x, e = u }
             }
-            errs | eset | param => {
+            errs | eset | param | ejoin => {
                 if is_errs{ c, t = y } and is_errs{ c, t = x } { return if flows{ &c, from = x, into = y } { Coercion::same } else { Coercion::fail } }
             }
             else => {}
@@ -457,7 +558,7 @@ namespace check {
             if any_error{ c, t = fe } { return false }
             return types::unify{ s = &c.ty, a, b }
         }
-        if not (types::get{ s = c.ty, id = types::prune{ s = c.ty, t = te } } is eset) { return false }
+        if not (types::get{ s = c.ty, id = types::prune{ s = c.ty, t = te } } is eset | ejoin) { return false }
         return types::unify{ s = &c.ty, a, b } and flows{ &c, from = fe, into = te }
     }
 
@@ -564,13 +665,22 @@ namespace check {
             if types::get{ s = c.ty, id = yr } is res{ ok = yo } { oks = oks and oks_narrow{ &c, f = x, xo, yo } }
         }
         // An error a generic set doesn't hold: it holds only its argument's.
-        if oks and types::get{ s = c.ty, id = into } is param and types::get{ s = c.ty, id = from } is errs | eset {
+        if oks and types::get{ s = c.ty, id = into } is ejoin and is_errs{ c, t = from } {
+            try set_text{ c, t = from, &b }
+            try utf8::push{ &b, s = utf8::from_literal{ " can't join " } }
+            try write_type{ c, t = into, &b }
+            if types::get{ s = c.ty, id = into } is ejoin{ open = into_open } and not into_open and not generic_set{ c, t = from } and open_set{ c, t = from } and within{ xs = set_of{ c, t = from }, ys = set_of{ c, t = into } } {
+                return utf8::push{ &b, s = utf8::from_literal{ ": it is open, and may gain errors a closed set doesn't hold" } }
+            }
+            return utf8::push{ &b, s = utf8::from_literal{ ": it holds only the errors it names and those of its generic set's argument" } }
+        }
+        if oks and types::get{ s = c.ty, id = into } is param and types::get{ s = c.ty, id = from } is errs | eset | ejoin {
             try set_text{ c, t = from, &b }
             try utf8::push{ &b, s = utf8::from_literal{ " can't join " } }
             try write_type{ c, t = into, &b }
             return utf8::push{ &b, s = utf8::from_literal{ ": a generic set holds only the errors of its argument" } }
         }
-        if oks and types::get{ s = c.ty, id = into } is eset and types::get{ s = c.ty, id = from } is errs | eset {
+        if oks and types::get{ s = c.ty, id = into } is eset and types::get{ s = c.ty, id = from } is errs | eset | ejoin {
             try set_text{ c, t = from, &b }
             try utf8::push{ &b, s = utf8::from_literal{ " can't join " } }
             try write_type{ c, t = into, &b }
@@ -878,7 +988,7 @@ namespace check {
             let mut b = message{ c }
             try! utf8::push{ &b, s = utf8::from_literal{ "`try` passes up " } }
             try! set_text{ c, t = errs, &b }
-            if open_set{ c, t = errs } and not open_set{ c, t = own } and within{ xs = set_of{ c, t = errs }, ys = set_of{ c, t = own } } {
+            if open_set{ c, t = errs } and not takes_open{ c, t = own } and within{ xs = set_of{ c, t = errs }, ys = set_of{ c, t = own } } {
                 try! utf8::push{ &b, s = utf8::from_literal{ ", an open set, which closed " } }
                 try! write_type{ c, t = own, &b }
                 try! utf8::push{ &b, s = utf8::from_literal{ " can't hold: it may gain errors" } }

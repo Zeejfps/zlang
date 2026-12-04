@@ -1,0 +1,10 @@
+error cancelled
+error a
+error b{ n: u64 }
+// An error the set names holds a pointer: returning one derived from a local is an error.
+error held{ s: []u8 }
+fn keep(E: error) { run: &fn{} -> E!u64 } -> error(E, held)!u64 {
+    let buf: [4]u8 = [1, 2, 3, 4]
+    return held{ s = buf[..] }  //~ error at 5: returned value holds the address of local `buf` //~ note at -1:5: `buf` is declared here
+}
+fn main {} {}

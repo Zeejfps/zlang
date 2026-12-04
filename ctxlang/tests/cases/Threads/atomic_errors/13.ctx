@@ -1,0 +1,10 @@
+// A generic struct's field of the parameter's type: the use of the fn decides it.
+struct Box(T) { v: T }
+struct Point { x: i32 }
+fn take(T) { b: *mut Box(T), v: T } -> T { return @atomic_exchange(&b.v, v) }
+fn main {} {
+    let mut ok = Box{ v = 1 }
+    _ = take{ b = &ok, v = 2 }
+    let mut bad = Box{ v = Point{ x = 1 } }
+    _ = take{ b = &bad, v = Point{ x = 2 } }  //~ error at 9: `take` uses `@atomic_exchange` on its `T`, which works on an integer, a bool, an enum or a pointer, not Point
+}

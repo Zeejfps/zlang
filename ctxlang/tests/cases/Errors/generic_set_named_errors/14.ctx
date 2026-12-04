@@ -1,0 +1,8 @@
+error cancelled
+error a
+error b{ n: u64 }
+// E isn't inferred from a set that names it: the set expected could split many ways.
+fn mk(E: error) { n: u64 } -> error(E, cancelled)!u64 { return n }
+fn main {} {
+    let x: error(a, cancelled)!u64 = mk{ n = 1 }  //~ error at 40: error(_, cancelled) can't join error(cancelled, a): a declared set holds only its own errors //~ error at 38: cannot infer type parameter `E` of `mk`
+}

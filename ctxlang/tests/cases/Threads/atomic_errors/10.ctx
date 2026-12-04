@@ -1,0 +1,9 @@
+// `@atomic_add` and `@atomic_subtract` take an integer only, through a generic too.
+fn add(T) { p: *mut T, n: T } -> T { return @atomic_add(p, n) }
+fn sub(T) { p: *mut T, n: T } -> T { return @atomic_subtract_relaxed(p, n) }
+fn main {} {
+    let mut b = false
+    _ = add{ p = &b, n = true }  //~ error at 9: `add` uses `@atomic_add` on its `T`, which works on an integer, not bool
+    let mut f: f64 = 1.0
+    _ = sub(f64){ p = &f, n = 1.0 }  //~ error at 9: `sub` uses `@atomic_subtract_relaxed` on its `T`, which works on an integer, not f64
+}

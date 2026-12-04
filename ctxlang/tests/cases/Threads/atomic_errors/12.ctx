@@ -1,0 +1,6 @@
+// The error names the atomic as written, its order too, and the type.
+fn cas(T) { p: *mut T, old: T, new: T } -> ?T { return @atomic_compare_exchange_acquire_release(p, old, new) }
+fn main {} {
+    let mut f: f64 = 0.0
+    _ = cas{ p = &f, old = 0.0, new = 1.0 }  //~ error at 9: `cas` uses `@atomic_compare_exchange_acquire_release` on its `T`, which works on an integer, a bool, an enum or a pointer, not f64
+}

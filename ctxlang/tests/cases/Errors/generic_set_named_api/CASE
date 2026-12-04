@@ -1,0 +1,17 @@
+// A fn in an api.ctx may say its set names a generic set (spec §10, Modules, rule 5; §9, rule
+// 5), `error(E, cancelled)!T` or an alias that does: its callers read their argument's errors
+// and `cancelled`, and match them without `else`. Its definition says the same set: an open
+// one, one that names another generic set, or E alone, doesn't match.
+//# program: main.ctx lib/jobs/api.ctx lib/jobs/run.ctx
+//# stdout:
+//| cancelled
+//| a
+
+//# program: drift.ctx lib/drift/api.ctx lib/drift/run.ctx
+//# errors:
+//| lib/drift/run.ctx:2:8: error: `drift::opened` doesn't match its declaration in api.ctx: its result is `error(E, drift::cancelled)!u64` there and `error(E, drift::cancelled, ..)!u64` here
+//|   lib/drift/api.ctx:3:8: note: `drift::opened` is declared in api.ctx here
+//| lib/drift/run.ctx:3:8: error: `drift::other` doesn't match its declaration in api.ctx: its result is `error(F, drift::cancelled)!u64` there and `error(E, drift::cancelled)!u64` here
+//|   lib/drift/api.ctx:4:8: note: `drift::other` is declared in api.ctx here
+//| lib/drift/run.ctx:4:8: error: `drift::bare` doesn't match its declaration in api.ctx: its result is `E!u64` there and `error(E, drift::cancelled)!u64` here
+//|   lib/drift/api.ctx:5:8: note: `drift::bare` is declared in api.ctx here

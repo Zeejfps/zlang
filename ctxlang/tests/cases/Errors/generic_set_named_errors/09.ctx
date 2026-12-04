@@ -1,0 +1,13 @@
+error cancelled
+error a
+error b{ n: u64 }
+// A match lists only errors the set may be: `a` is neither named nor known to be E's.
+fn lift(E: error) { run: &fn{} -> E!u64 } -> error(E, cancelled)!u64 { return run{} }
+fn f(E: error) { run: &fn{} -> E!u64 } -> u64 {
+    match lift{ run } {
+        ok{ value } => { return value }
+        a => { return 1 }  //~ error at 9: error `a` can't happen here: error(E, cancelled) holds the errors it names and its generic set's, which are its argument's
+        else => { return 2 }
+    }
+}
+fn main {} {}

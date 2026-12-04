@@ -106,7 +106,9 @@ fn main { mut io: Io, mut mem: Mem } -> !i32 {        // capabilities come in th
 - **No methods,** operator overloading or traits: `list::push{ list = &xs, item }`, not
   `xs.push`. A generic fn may use `==`, `@hash` and `<` (`<=`, `>`, `>=`) on values of its `T`,
   and every use of the fn must then give a type that has them (§9, rule 6): only numbers have
-  an order. For another type the fn takes functions (`hash`, `eq`, `less`).
+  an order. For another type the fn takes functions (`hash`, `eq`, `less`). Every `@atomic_*`
+  works on a generic `T` the same way: each use gives an integer, bool, enum or pointer (an
+  integer for `@atomic_add` and `@atomic_subtract`), or the use is the error (§13, Atomics).
 - **A keyword can't be a name** (§1, rule 4), and the error says which word it is: name the
   field `kind`, not `type`, and the local `found`, not `match`. `is`, `in`, `at`, `error`,
   `distinct` and `static` are keywords only in their own place, and names everywhere else.
@@ -265,7 +267,9 @@ error (for out-of-memory and invariants).
 `_ = f{} iferr err{ error } { log{ error } }` (drop the value, handle the error, any `!T`),
 `if f{} is ok`, `r is fs::not_found | fs::exists` (test, payloads bind as in a match), and
 `return try f{}` in a function returning a bare `!`. Parsers return errors on bad data, never
-panic.
+panic. A set may name a generic set: `fn run_checked(T, E: error) { run: &fn{} -> E!T } ->
+error(E, task::cancelled)!T` fails with the callback's errors and `task::cancelled`, which a
+caller matches without `else`; inside, a match on it needs `else` (§9, rule 5).
 
 A fallible function is a value of a function type whose `!T` has the same T (§5):
 `let run: fn{ s: []u8 } -> !u64 = parse_number`, in a struct field, an array, a `?fn`, or an

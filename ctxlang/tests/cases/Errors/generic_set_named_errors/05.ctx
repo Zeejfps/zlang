@@ -1,0 +1,6 @@
+error cancelled
+error a
+error b{ n: u64 }
+// Any error isn't one of a set's errors: it is written alone.
+fn f {} -> error(error, a)!u64 { return 1 }  //~ error at 18: a set can't hold `error`, which is every error: write `error` alone for any error, or list the errors and sets this one holds
+fn main {} {}

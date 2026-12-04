@@ -1,0 +1,78 @@
+// A need passes along a chain of generics of any length: 70 helpers here, the last applying
+// an atomic, are used with a struct directly and named as a function value.
+struct Point { x: i32 }
+fn f0(T) { p: *T } -> T { return f1(T){ p } }
+fn f1(T) { p: *T } -> T { return f2(T){ p } }
+fn f2(T) { p: *T } -> T { return f3(T){ p } }
+fn f3(T) { p: *T } -> T { return f4(T){ p } }
+fn f4(T) { p: *T } -> T { return f5(T){ p } }
+fn f5(T) { p: *T } -> T { return f6(T){ p } }
+fn f6(T) { p: *T } -> T { return f7(T){ p } }
+fn f7(T) { p: *T } -> T { return f8(T){ p } }
+fn f8(T) { p: *T } -> T { return f9(T){ p } }
+fn f9(T) { p: *T } -> T { return f10(T){ p } }
+fn f10(T) { p: *T } -> T { return f11(T){ p } }
+fn f11(T) { p: *T } -> T { return f12(T){ p } }
+fn f12(T) { p: *T } -> T { return f13(T){ p } }
+fn f13(T) { p: *T } -> T { return f14(T){ p } }
+fn f14(T) { p: *T } -> T { return f15(T){ p } }
+fn f15(T) { p: *T } -> T { return f16(T){ p } }
+fn f16(T) { p: *T } -> T { return f17(T){ p } }
+fn f17(T) { p: *T } -> T { return f18(T){ p } }
+fn f18(T) { p: *T } -> T { return f19(T){ p } }
+fn f19(T) { p: *T } -> T { return f20(T){ p } }
+fn f20(T) { p: *T } -> T { return f21(T){ p } }
+fn f21(T) { p: *T } -> T { return f22(T){ p } }
+fn f22(T) { p: *T } -> T { return f23(T){ p } }
+fn f23(T) { p: *T } -> T { return f24(T){ p } }
+fn f24(T) { p: *T } -> T { return f25(T){ p } }
+fn f25(T) { p: *T } -> T { return f26(T){ p } }
+fn f26(T) { p: *T } -> T { return f27(T){ p } }
+fn f27(T) { p: *T } -> T { return f28(T){ p } }
+fn f28(T) { p: *T } -> T { return f29(T){ p } }
+fn f29(T) { p: *T } -> T { return f30(T){ p } }
+fn f30(T) { p: *T } -> T { return f31(T){ p } }
+fn f31(T) { p: *T } -> T { return f32(T){ p } }
+fn f32(T) { p: *T } -> T { return f33(T){ p } }
+fn f33(T) { p: *T } -> T { return f34(T){ p } }
+fn f34(T) { p: *T } -> T { return f35(T){ p } }
+fn f35(T) { p: *T } -> T { return f36(T){ p } }
+fn f36(T) { p: *T } -> T { return f37(T){ p } }
+fn f37(T) { p: *T } -> T { return f38(T){ p } }
+fn f38(T) { p: *T } -> T { return f39(T){ p } }
+fn f39(T) { p: *T } -> T { return f40(T){ p } }
+fn f40(T) { p: *T } -> T { return f41(T){ p } }
+fn f41(T) { p: *T } -> T { return f42(T){ p } }
+fn f42(T) { p: *T } -> T { return f43(T){ p } }
+fn f43(T) { p: *T } -> T { return f44(T){ p } }
+fn f44(T) { p: *T } -> T { return f45(T){ p } }
+fn f45(T) { p: *T } -> T { return f46(T){ p } }
+fn f46(T) { p: *T } -> T { return f47(T){ p } }
+fn f47(T) { p: *T } -> T { return f48(T){ p } }
+fn f48(T) { p: *T } -> T { return f49(T){ p } }
+fn f49(T) { p: *T } -> T { return f50(T){ p } }
+fn f50(T) { p: *T } -> T { return f51(T){ p } }
+fn f51(T) { p: *T } -> T { return f52(T){ p } }
+fn f52(T) { p: *T } -> T { return f53(T){ p } }
+fn f53(T) { p: *T } -> T { return f54(T){ p } }
+fn f54(T) { p: *T } -> T { return f55(T){ p } }
+fn f55(T) { p: *T } -> T { return f56(T){ p } }
+fn f56(T) { p: *T } -> T { return f57(T){ p } }
+fn f57(T) { p: *T } -> T { return f58(T){ p } }
+fn f58(T) { p: *T } -> T { return f59(T){ p } }
+fn f59(T) { p: *T } -> T { return f60(T){ p } }
+fn f60(T) { p: *T } -> T { return f61(T){ p } }
+fn f61(T) { p: *T } -> T { return f62(T){ p } }
+fn f62(T) { p: *T } -> T { return f63(T){ p } }
+fn f63(T) { p: *T } -> T { return f64(T){ p } }
+fn f64(T) { p: *T } -> T { return f65(T){ p } }
+fn f65(T) { p: *T } -> T { return f66(T){ p } }
+fn f66(T) { p: *T } -> T { return f67(T){ p } }
+fn f67(T) { p: *T } -> T { return f68(T){ p } }
+fn f68(T) { p: *T } -> T { return f69(T){ p } }
+fn f69(T) { p: *T } -> T { return @atomic_load(p) }
+fn main {} {
+    let pt = Point{ x = 1 }
+    _ = f0{ p = &pt }  //~ error at 9: `f0` uses `@atomic_load` on its `T`, which works on an integer, a bool, an enum or a pointer, not Point
+    let g = f0(Point)  //~ error at 13: `f0` uses `@atomic_load` on its `T`, which works on an integer, a bool, an enum or a pointer, not Point
+}

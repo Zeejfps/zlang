@@ -384,3 +384,12 @@ as the write-ups gave them.
     = heap::new{ &mem } }`. A way to say a local outlives what it is kept in, or to build such a
     value in place, would say it. *Hit by 9:* kotor's game (main, play), chargen's previews and
     chargenview, dlgsweep, enginetest, savetest, engine/slice and view_demo.
+
+81. **A generic set isn't inferred from a `!T` value.** `fn same(F: error) { r: F!u64 } -> F!u64`
+    called as `same{ r = da{} }` says "expected !u64 failing with _, got one failing with
+    error(a)" and "cannot infer type parameter `F`": a set parameter is inferred from a function
+    value's `E!T` or from the result expected, but a `!T` argument goes through the conversion
+    that joins sets (check::flows), which takes a set only into a known one. Unifying a set
+    parameter's variable with the argument's set there, as a function value's result does,
+    would say it. *Hit by 1:* the cases of `error(E, a)` (spec §9, rule 5), where a generic
+    taking a set that names E as its own F had to be written `same(error(E, cancelled))`.

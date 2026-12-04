@@ -646,7 +646,7 @@ namespace check {
             }
             res{ ok, errs } => { return reaches_ptr_place{ &c, t = ok, &seen } or reaches_ptr_place{ &c, t = errs, &seen } }
             // A payload's pointers are taken as reaching one.
-            errs | eset => { return contains_ptr{ &c, t = x, seen = no_vars{} } }
+            errs | eset | ejoin => { return contains_ptr{ &c, t = x, seen = no_vars{} } }
             else => { return false }
         }
     }

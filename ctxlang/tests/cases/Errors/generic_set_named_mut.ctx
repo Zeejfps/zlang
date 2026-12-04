@@ -1,0 +1,28 @@
+// Two sets that name E are one type when they hold the same errors once inference resolves
+// them, though their E's differ (spec §9, rule 5): `r`'s E is `da`'s set and `out`'s is
+// `wa`'s, and each is error(a, cancelled), so `r` is a `mut` argument for `out`, which
+// takes no widening.
+
+use std::{Io, io}
+
+error cancelled
+error a
+
+fn da {} -> error(a)!u64 { return a }
+fn wa {} -> error(a, cancelled)!u64 { return cancelled }
+
+fn lift(E: error) { run: &fn{} -> E!u64 } -> error(E, cancelled)!u64 { return run{} }
+fn target(E: error) { source: &fn{} -> E!u64, mut out: error(E, cancelled)!u64 } { out = source{} }
+
+fn main { mut io: Io } {
+    let mut r = lift{ run = da }
+    target{ source = wa, out = &r }
+    match r {
+        ok => {}
+        a => {}
+        cancelled => { io::print_fmt{ &io, text = @fmt("cancelled\n") } }
+    }
+}
+
+//# stdout:
+//| cancelled

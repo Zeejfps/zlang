@@ -1,0 +1,5 @@
+namespace drift {
+    fn opened(E: error) { run: &fn{} -> E!u64 } -> error(E, cancelled, ..)!u64 { return run{} }
+    fn other(E: error, F: error) { run: &fn{} -> E!u64 } -> error(E, cancelled)!u64 { return run{} }
+    fn bare(E: error) { run: &fn{} -> E!u64 } -> error(E, cancelled)!u64 { return run{} }
+}

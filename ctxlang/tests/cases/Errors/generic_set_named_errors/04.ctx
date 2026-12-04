@@ -1,0 +1,9 @@
+error cancelled
+error a
+error b{ n: u64 }
+// Nor through a function value: a function type of E's errors can't hold `a`.
+fn f(E: error) { run: &fn{} -> error(E, a)!u64 } -> u64 {
+    let g: &fn{} -> E!u64 = run  //~ error at 29: error(E, a) can't join E: a generic set holds only the errors of its argument
+    return g{} iferr 0
+}
+fn main {} {}

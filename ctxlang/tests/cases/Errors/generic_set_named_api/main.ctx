@@ -1,0 +1,18 @@
+use std::{Io, io}
+
+error a
+
+fn da {} -> error(a)!u64 { return a }
+
+fn main { mut io: Io } {
+    match jobs::run_checked{ run = da, stop = true } {
+        ok => {}
+        a => {}
+        jobs::cancelled => { io::print_fmt{ &io, text = @fmt("cancelled\n") } }
+    }
+    match jobs::run_aliased{ run = da } {
+        ok => {}
+        a => { io::print_fmt{ &io, text = @fmt("a\n") } }
+        jobs::cancelled => {}
+    }
+}

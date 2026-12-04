@@ -860,6 +860,10 @@ namespace check {
         let res{ ok = ao, errs = ae } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = a } } else { return false }
         let res{ ok = bo, errs = be } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = b } } else { return false }
         if ao != bo { return false }
+        // A generic set, or one that names one (§9, rule 5), is the same only as itself.
+        if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = ae } } is param | ejoin or types::get{ s = c.ty, id = types::prune{ s = c.ty, t = be } } is param | ejoin {
+            return types::prune{ s = c.ty, t = ae } == types::prune{ s = c.ty, t = be }
+        }
         // Open or not alike (§8, Errors, rule 15): a body whose errors an open set joined has an
         // open set, and its contract says so, so a caller's match has an `else`.
         if open_set{ c, t = ae } != open_set{ c, t = be } { return false }
@@ -882,7 +886,13 @@ namespace check {
         let res{ ok, errs } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } else { return tstr{ c, t } }
         let mut b = message{ c }
         try! utf8::push{ &b, s = utf8::from_literal{ "`" } }
-        if every_error{ c, t = errs } { try! utf8::push{ &b, s = utf8::from_literal{ "error" } } } else { try! utf8::push_bytes{ &b, bytes = written_set{ c, errs = set_of{ c, t = errs }, open = open_set{ c, t = errs }, ns, from } } }
+        if every_error{ c, t = errs } {
+            try! utf8::push{ &b, s = utf8::from_literal{ "error" } }
+        } else if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = errs } } is param | ejoin {
+            try! write_type{ c, t = errs, &b }
+        } else {
+            try! utf8::push_bytes{ &b, bytes = written_set{ c, errs = set_of{ c, t = errs }, open = open_set{ c, t = errs }, ns, from } }
+        }
         try! utf8::push{ &b, s = utf8::from_literal{ "!" } }
         if ok != types::VOID { try! write_type{ c, t = ok, &b } }
         try! utf8::push{ &b, s = utf8::from_literal{ "`" } }
@@ -1558,8 +1568,41 @@ namespace check {
                 if open { try utf8::push{ &b, s = if errs.len > 0 { utf8::from_literal{ ", .." } } else { utf8::from_literal{ ".." } } } }
                 return utf8::push{ &b, s = utf8::from_literal{ ")" } }
             }
+            // `error(E, a)`: the sets it names that aren't known, then its errors, with those of
+            // a set it names that a variable now stands for.
+            ejoin{ sets, errs, open } => {
+                let mut all = errs
+                let mut opened = open
+                let mut names = list::new(Id){ realloc = arena::alloc, heap = c.heap }
+                for p in sets {
+                    match types::get{ s = c.ty, id = types::prune{ s = c.ty, t = p } } {
+                        eset{ errs = more, open = o } => {
+                            all = set_union{ c, a = all, b = more }
+                            opened = opened or o
+                        }
+                        else => { try list::push{ list = &names, item = p } }
+                    }
+                }
+                let shown = list::items{ list = names }
+                let es = sorted_ids{ c, xs = all }
+                if shown.len == 1 and es.len == 0 and not opened { return write_type{ c, t = shown[0], &b } }
+                try utf8::push{ &b, s = utf8::from_literal{ "error(" } }
+                let mut first = true
+                for p in shown {
+                    if not first { try utf8::push{ &b, s = utf8::from_literal{ ", " } } }
+                    first = false
+                    try write_type{ c, t = p, &b }
+                }
+                for e in es {
+                    if not first { try utf8::push{ &b, s = utf8::from_literal{ ", " } } }
+                    first = false
+                    try utf8::push{ &b, s = str{ s = get_decl{ c, d = e }.qual } }
+                }
+                if opened { try utf8::push{ &b, s = if first { utf8::from_literal{ ".." } } else { utf8::from_literal{ ", .." } } } }
+                return utf8::push{ &b, s = utf8::from_literal{ ")" } }
+            }
             res{ ok, errs } => {
-                if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = errs } } is eset | param { try write_type{ c, t = errs, &b } }
+                if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = errs } } is eset | param | ejoin { try write_type{ c, t = errs, &b } }
                 try utf8::push{ &b, s = utf8::from_literal{ "!" } }
                 if ok != types::VOID { try write_type{ c, t = ok, &b } }
             }

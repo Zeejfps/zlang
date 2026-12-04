@@ -1,0 +1,6 @@
+error cancelled
+error a
+error b{ n: u64 }
+// A set names a generic parameter only if it is an error set, `E: error`.
+fn f(T) { x: T } -> error(T, a)!u64 { return 1 }  //~ error at 27: T is not an error set: a set is `error(...)`, an alias of one, or one error
+fn main {} {}

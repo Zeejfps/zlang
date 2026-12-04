@@ -1,0 +1,59 @@
+// A generic fn may apply every atomic to its T (spec §13, Atomics, rule 1; §9, rule 6): each
+// use of the fn gives a type the atomic takes, an integer, a bool, an enum, a pointer or a
+// `?*T`, and an integer for `@atomic_add` and `@atomic_subtract`. An order suffix is the same
+// atomic, and a generic passes its own parameter on.
+
+use std::{Io, io}
+
+enum Color: u8 { red, green, blue }
+
+fn load(T) { p: *T } -> T { return @atomic_load(p) }
+fn load_acquire(T) { p: *T } -> T { return @atomic_load_acquire(p) }
+fn store(T) { p: *mut T, v: T } { @atomic_store_release(p, v) }
+fn swap(T) { p: *mut T, v: T } -> T { return @atomic_exchange(p, v) }
+fn cas(T) { p: *mut T, old: T, new: T } -> ?T { return @atomic_compare_exchange_acquire_release(p, old, new) }
+fn add(T) { p: *mut T, n: T } -> T { return @atomic_add(p, n) }
+fn sub(T) { p: *mut T, n: T } -> T { return @atomic_subtract_relaxed(p, n) }
+
+// A generic that gives its own T to another.
+fn bump(U) { p: *mut U, n: U } -> U {
+    _ = add(U){ p, n }
+    return load_acquire{ p }
+}
+
+fn main { mut io: Io } {
+    let mut a: u64 = 5
+    _ = add{ p = &a, n = 10 }
+    _ = sub{ p = &a, n = 3 }
+    io::print_fmt{ &io, text = @fmt("{}\n", load{ p = &a }) }
+    io::print_fmt{ &io, text = @fmt("{}\n", bump{ p = &a, n = 8 }) }
+    let mut b = false
+    store{ p = &b, v = true }
+    io::print_fmt{ &io, text = @fmt("{}\n", swap{ p = &b, v = false }) }
+    let mut c = Color::red
+    let r = cas{ p = &c, old = Color::red, new = Color::blue }
+    io::print_fmt{ &io, text = @fmt("{} {}\n", r == null, load{ p = &c } == Color::blue) }
+    let missed = cas{ p = &c, old = Color::red, new = Color::green }
+    if let was = missed { io::print_fmt{ &io, text = @fmt("{}\n", was == Color::blue) } }
+    let x: i32 = 7
+    let y: i32 = 8
+    let mut q: *i32 = &x
+    _ = swap{ p = &q, v = &y }
+    io::print_fmt{ &io, text = @fmt("{}\n", q.*) }
+    let mut o: ?*i32 = null
+    store{ p = &o, v = &x }
+    if let z = load{ p = &o } { io::print_fmt{ &io, text = @fmt("{}\n", z.*) } }
+    let mut s: i8 = -3
+    _ = add{ p = &s, n = -2 }
+    io::print_fmt{ &io, text = @fmt("{}\n", load{ p = &s }) }
+}
+
+//# stdout:
+//| 12
+//| 20
+//| true
+//| true true
+//| true
+//| 8
+//| 7
+//| -5

@@ -1,0 +1,6 @@
+error cancelled
+error a
+error b{ n: u64 }
+// One generic set's errors don't join a set that names another.
+fn f(E: error, F: error) { run: &fn{} -> E!u64 } -> error(F, a)!u64 { return run{} }  //~ error at 81: E can't join error(F, a): it holds only the errors it names and those of its generic set's argument
+fn main {} {}

@@ -1,0 +1,15 @@
+error cancelled
+error a
+error b{ n: u64 }
+// An error that isn't the instance's, though E is an inferred set: checked once it is.
+fn dmix { k: u64 } -> !u64 {
+    if k == 0 { return b{ n = 5 } }
+    return k
+}
+fn lift(E: error) { run: &fn{} -> E!u64 } -> error(E, cancelled)!u64 { return run{} }
+fn main {} {
+    let mut q = lift{ run = dmix{ k = 1, _ } }
+    q = a  //~ error at 9: `a` isn't one of error(error of `dmix`, cancelled): it holds only the errors it names and those of the sets it names
+    let mut r = lift{ run = dmix{ k = 1, _ } }
+    r = b{ n = 1 }
+}

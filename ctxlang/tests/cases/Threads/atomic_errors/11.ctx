@@ -1,0 +1,10 @@
+// A generic that gives its own T to one that applies an atomic needs the same of it: the error
+// is where a use makes T a struct, two generics away.
+struct Point { x: i32 }
+fn load(T) { p: *T } -> T { return @atomic_load_relaxed(p) }
+fn middle(U) { p: *U } -> U { return load(U){ p } }
+fn outer(V) { p: *V } -> V { return middle{ p } }
+fn main {} {
+    let pt = Point{ x = 1 }
+    _ = outer{ p = &pt }  //~ error at 9: `outer` uses `@atomic_load_relaxed` on its `V`, which works on an integer, a bool, an enum or a pointer, not Point
+}

@@ -1,0 +1,9 @@
+// A T that both an add and a load need: the add's is the error, for a bool has the load's.
+fn both(T) { p: *mut T, n: T } -> T {
+    _ = @atomic_add(p, n)
+    return @atomic_load(p)
+}
+fn main {} {
+    let mut b = false
+    _ = both{ p = &b, n = true }  //~ error at 9: `both` uses `@atomic_add` on its `T`, which works on an integer, not bool
+}

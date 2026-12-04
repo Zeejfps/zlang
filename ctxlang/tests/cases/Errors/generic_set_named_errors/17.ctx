@@ -1,0 +1,17 @@
+error cancelled
+error a
+error b{ n: u64 }
+// The errors an `err` arm or `iferr` binds are the whole set's, E's and `cancelled`, even
+// after an arm took `cancelled`: they don't go back into E.
+fn lift(E: error) { run: &fn{} -> E!u64 } -> error(E, cancelled)!u64 { return run{} }
+fn rest(E: error) { run: &fn{} -> E!u64 } -> E!u64 {
+    match lift{ run } {
+        ok{ value } => { return value }
+        cancelled => { return 0 }
+        err{ error } => { return error }  //~ error at 34: error(E, cancelled) can't join E: a generic set holds only the errors of its argument
+    }
+}
+fn rest2(E: error) { run: &fn{} -> E!u64 } -> E!u64 {
+    return lift{ run } iferr err{ error } { return error }  //~ error at 52: error(E, cancelled) can't join E: a generic set holds only the errors of its argument
+}
+fn main {} {}

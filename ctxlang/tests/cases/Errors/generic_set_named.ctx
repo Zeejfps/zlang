@@ -1,0 +1,157 @@
+// A set may name a generic set parameter, `error(E, cancelled)` (spec §9, rule 5): inside the
+// fn it holds E's errors and `cancelled`, and at each use of the fn its argument's errors and
+// `cancelled`, which a caller matches without `else`. E's argument may be a declared set, an
+// inferred one, one given, an open one or any error; the set may be an alias's; `try` passes
+// E's errors on; a function value's E widens into it; and a generic passes its E on to
+// another, or a set that names it.
+
+use std::{Io, io}
+
+error cancelled
+error a
+error b{ n: u64 }
+error c{ x: u32 }
+error late
+
+type Opened = error(a, ..)
+type Checked(E: error) = error(E, cancelled)
+
+fn da {} -> error(a)!u64 { return a }
+fn db {} -> error(b)!u64 { return b{ n = 7 } }
+fn dopen {} -> Opened!u64 { return a }
+fn dany {} -> error!u64 { return b{ n = 3 } }
+fn dmix { k: u64 } -> !u64 {
+    if k == 0 { return b{ n = 5 } }
+    if k == 1 { return c{ x = 3 } }
+    return k
+}
+
+fn run_checked(T, E: error) { run: &fn{} -> E!T, stop: bool } -> error(E, cancelled)!T {
+    if stop { return cancelled }
+    return run{}
+}
+
+// `try` passes E's errors up into the set that names E.
+fn tried(T, E: error) { run: &fn{} -> E!T } -> Checked(E)!T {
+    let v = try run{}
+    return v
+}
+
+// Inside the fn, E's errors aren't known: the match has `else`.
+fn inspect(E: error) { run: &fn{} -> E!u64 } -> u64 {
+    match run_checked{ run, stop = false } {
+        ok{ value } => { return value }
+        cancelled => { return 100 }
+        else => { return 200 }
+    }
+}
+
+// A generic passes its E on, and a set that names it.
+fn outer(E: error) { run: &fn{} -> E!u64 } -> error(E, cancelled, late)!u64 {
+    let v = try run_checked{ run, stop = false }
+    if v == 0 { return late }
+    return v
+}
+fn lift(E: error) { run: &fn{} -> E!u64 } -> error(E, late)!u64 { return run{} }
+fn outer2(E: error) { run: &fn{} -> error(E, late)!u64 } -> error(E, late, cancelled)!u64 {
+    return run_checked{ run, stop = true }
+}
+
+// A function value: its E widens into a function type's set that names E.
+fn widen(E: error) { run: &fn{} -> E!u64 } -> u64 {
+    let g: &fn{} -> error(E, cancelled)!u64 = run
+    match g{} {
+        ok{ value } => { return value }
+        cancelled => { return 1 }
+        else => { return 2 }
+    }
+}
+
+// A field's function type names E: an argument of that type gives E.
+fn call_named(E: error) { run: &fn{} -> error(E, cancelled)!u64 } -> error(E, cancelled)!u64 { return run{} }
+
+// A set the fn infers itself serves every instance, so it may be any error.
+fn inferred(E: error) { run: &fn{} -> E!u64 } -> !u64 { return try run_checked{ run, stop = false } }
+
+fn main { mut io: Io } {
+    match run_checked{ run = da, stop = false } {
+        ok => {}
+        a => { io::print_fmt{ &io, text = @fmt("1 a\n") } }
+        cancelled => {}
+    }
+    match run_checked{ run = db, stop = true } {
+        ok => {}
+        b => {}
+        cancelled => { io::print_fmt{ &io, text = @fmt("2 cancelled\n") } }
+    }
+    match run_checked{ run = dmix{ k = 1, _ }, stop = false } {
+        ok => {}
+        b => {}
+        c{ x } => { io::print_fmt{ &io, text = @fmt("3 c {}\n", x) } }
+        cancelled => {}
+    }
+    match tried{ run = db } {
+        ok => {}
+        b{ n } => { io::print_fmt{ &io, text = @fmt("4 b {}\n", n) } }
+        cancelled => {}
+    }
+    io::print_fmt{ &io, text = @fmt("5 {} {}\n", inspect{ run = da }, inspect{ run = dmix{ k = 9, _ } }) }
+    match run_checked(u64, error(a, b)){ run = da, stop = false } {
+        ok => {}
+        a | b => { io::print_fmt{ &io, text = @fmt("6 a or b\n") } }
+        cancelled => {}
+    }
+    match outer{ run = db } {
+        ok => {}
+        b{ n } => { io::print_fmt{ &io, text = @fmt("7 {}\n", n) } }
+        cancelled | late => {}
+    }
+    match outer2{ run = lift{ run = da, _ } } {
+        ok => {}
+        a | late => {}
+        cancelled => { io::print_fmt{ &io, text = @fmt("8 cancelled\n") } }
+    }
+    io::print_fmt{ &io, text = @fmt("9 {} {}\n", widen{ run = da }, widen{ run = dany }) }
+    match run_checked{ run = dopen, stop = false } {
+        ok => {}
+        a => { io::print_fmt{ &io, text = @fmt("10 a\n") } }
+        cancelled => {}
+        else => {}
+    }
+    match run_checked{ run = dany, stop = false } {
+        ok => {}
+        b{ n } => { io::print_fmt{ &io, text = @fmt("11 {}\n", n) } }
+        else => {}
+    }
+    match inferred{ run = db } {
+        ok => {}
+        err{ error } => { io::print_fmt{ &io, text = @fmt("12 {}\n", error) } }
+    }
+    let r: error(a, cancelled)!u64 = run_checked(u64, error(a)){ run = da, stop = true }
+    match r {
+        ok => {}
+        a => {}
+        cancelled => { io::print_fmt{ &io, text = @fmt("13 cancelled\n") } }
+    }
+    match call_named{ run = run_checked{ run = db, stop = true, _ } } {
+        ok => {}
+        b => {}
+        cancelled => { io::print_fmt{ &io, text = @fmt("14 cancelled\n") } }
+    }
+}
+
+//# stdout:
+//| 1 a
+//| 2 cancelled
+//| 3 c 3
+//| 4 b 7
+//| 5 200 9
+//| 6 a or b
+//| 7 7
+//| 8 cancelled
+//| 9 2 2
+//| 10 a
+//| 11 3
+//| 12 b{ n = 7 }
+//| 13 cancelled
+//| 14 cancelled

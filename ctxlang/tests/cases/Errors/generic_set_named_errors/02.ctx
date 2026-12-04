@@ -1,0 +1,10 @@
+error cancelled
+error a
+error b{ n: u64 }
+// `try` passes up only errors the set holds.
+fn db {} -> error(b)!u64 { return b{ n = 7 } }
+fn f(E: error) { run: &fn{} -> E!u64 } -> error(E, cancelled)!u64 {
+    let v = try db{}  //~ error at 13: `try` passes up error(b), not all of which are in error(E, cancelled): a declared set holds only its own errors
+    return v
+}
+fn main {} {}

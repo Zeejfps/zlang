@@ -1017,8 +1017,13 @@ namespace check {
 
     // What a type may be asked to have: `==` (and `!=`), `@hash`, or an order, which is `<`,
     // `<=`, `>` and `>=`. A value type's `==` and `@hash` are derived from its parts'; an order
-    // never is, and only numbers have one.
-    enum Derived: u8 { eq, hash, order }
+    // never is, and only numbers have one. atomic: the `@atomic_*` builtins (§13, Atomics), which
+    // take an integer, a bool, an enum or a pointer; atomic_int: `@atomic_add` and
+    // `@atomic_subtract`, which take an integer.
+    enum Derived: u8 { eq, hash, order, atomic, atomic_int }
+
+    // Each one a generic parameter may need, in the order a use reports them.
+    const EVERY_DERIVED: [5]Derived = [Derived::order, Derived::eq, Derived::hash, Derived::atomic_int, Derived::atomic]
 
     // As an error names it: an order is `<`, whichever of the four was written.
     fn derived_name { what: Derived } -> utf8::String {
@@ -1033,8 +1038,10 @@ namespace check {
     struct Blocker { part: Id, path: []u8, why: utf8::String }
 
     // Generic parameter `index` of decl must have `what`: something in decl's body compares,
-    // hashes or orders a value whose type has it in it. at is where.
-    struct Need { decl: u32, index: u32, what: Derived, at: source::Span }
+    // hashes or orders a value whose type has it in it, or applies an atomic to it. at is where.
+    // op: for an atomic, the builtin's name as written (`atomic_load_acquire`), which a caller's
+    // need passed on from it keeps.
+    struct Need { decl: u32, index: u32, what: Derived, at: source::Span, op: []u8 = "" }
 
     // A generic fn named with type arguments, which may be inference variables until its body
     // is done: its parameters' needs become the arguments' (derived_needs).
@@ -1050,13 +1057,13 @@ namespace check {
     // checked; the error is where the fn is named, and says whose need it is.
     fn derived_needs { mut c: Checker } {
         let uses = list::items{ list = c.generic_uses }
+        // To a fixed point: each round that changes adds a need, of which there are finitely many
+        // (a parameter of a generic fn, for each of EVERY_DERIVED), so it ends.
         let mut changed = true
-        let mut rounds = 0
-        while changed and rounds < 64 {
+        while changed {
             changed = false
-            rounds = rounds + 1
             for u in uses {
-                for what in [Derived::order, Derived::eq, Derived::hash] {
+                for what in EVERY_DERIVED {
                     for t at i in u.targs {
                         if not needed{ c, decl = u.decl, index = @as(u32, i), what } { continue }
                         let mut params = list::new(Id){ realloc = arena::alloc, heap = c.heap }
@@ -1064,7 +1071,8 @@ namespace check {
                         for q in list::items{ list = params } {
                             if types::get{ s = c.ty, id = q } is param{ decl, index } {
                                 if not needed{ c, decl, index, what } {
-                                    try! list::push{ list = &c.needs, item = Need{ decl, index, what, at = u.at } }
+                                    let op = need_op{ c, decl = u.decl, index = @as(u32, i), what }
+                                    try! list::push{ list = &c.needs, item = Need{ decl, index, what, at = u.at, op } }
                                     changed = true
                                 }
                             }
@@ -1075,7 +1083,7 @@ namespace check {
         }
         for u in uses {
             let mut reported = false
-            for what in [Derived::order, Derived::eq, Derived::hash] {
+            for what in EVERY_DERIVED {
                 for t at i in u.targs {
                     if reported or not needed{ c, decl = u.decl, index = @as(u32, i), what } { continue }
                     let arg = types::zonk{ s = &c.ty, t }
@@ -1083,6 +1091,15 @@ namespace check {
                     let found = blocker_of{ &c, t = arg, what, &params } ifnull { continue }
                     let x = get_decl{ c, d = u.decl }
                     let mut m = message{ c }
+                    if what == Derived::atomic or what == Derived::atomic_int {
+                        // An atomic names the builtin, as written in the fn that needs it.
+                        let op = need_op{ c, decl = u.decl, index = @as(u32, i), what }
+                        let wants: []u8 = if what == Derived::atomic_int { "an integer" } else { "an integer, a bool, an enum or a pointer" }
+                        try! utf8::push_fmt{ b = &m, text = @fmt("`{}` uses `@{}` on its `{}`, which works on {}, not {}", x.qual, op, x.tparams[i].text, wants, tstr{ c, t = arg }.bytes) }
+                        error{ &c, at = u.at, msg = utf8::view{ b = m } }
+                        reported = true
+                        continue
+                    }
                     try! utf8::push_fmt{ b = &m, text = @fmt("`{}` uses `{}` on its `{}`, and ", x.qual, derived_name{ what }.bytes, x.tparams[i].text) }
                     try! utf8::push{ b = &m, s = blocked_text{ &c, t = arg, what, b = found } }
                     error{ &c, at = u.at, msg = utf8::view{ b = m } }
@@ -1099,6 +1116,25 @@ namespace check {
             if n.decl == decl and n.index == index and n.what == what { return true }
         }
         return false
+    }
+
+    // The builtin the first need of `what` on parameter index of decl records: an atomic's name
+    // as written, empty for `==`, `@hash` and an order.
+    fn need_op { c: Checker, decl: u32, index: u32, what: Derived } -> []u8 {
+        for n in list::items{ list = c.needs } {
+            if n.decl == decl and n.index == index and n.what == what { return n.op }
+        }
+        return ""
+    }
+
+    // An atomic, op as written, on a value of generic parameter t's type (§13, Atomics, rule
+    // 1): a need of the parameter's fn, which every use of it must meet, as `==`'s is (§9, rule
+    // 6). int: `@atomic_add` or `@atomic_subtract`, which take an integer only.
+    fn need_atomic { mut c: Checker, t: Id, op: []u8, int: bool, at: source::Span } {
+        let param{ decl, index } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } else { return }
+        let what = if int { Derived::atomic_int } else { Derived::atomic }
+        if needed{ c, decl, index, what } { return }
+        try! list::push{ list = &c.needs, item = Need{ decl, index, what, at, op } }
     }
 
     // A use of `==` or `!=`, of `@hash` or of an order on a value of type t, at `at`: an error if
@@ -1124,7 +1160,7 @@ namespace check {
         }
         for q in list::items{ list = params } {
             if types::get{ s = c.ty, id = q } is param{ decl, index } {
-                try! list::push{ list = &c.needs, item = Need{ decl, index, what, at } }
+                try! list::push{ list = &c.needs, item = Need{ decl, index, what, at, .. } }
             }
         }
     }
@@ -1135,6 +1171,7 @@ namespace check {
         let mut seen = list::new(Id){ realloc = arena::alloc, heap = c.heap }
         let mut path = message{ c }
         if what == Derived::order { return unordered{ &c, t, &params } }
+        if what == Derived::atomic or what == Derived::atomic_int { return unatomic{ &c, t, int = what == Derived::atomic_int, &params } }
         let hash = what == Derived::hash
         return blocker_in{ &c, t, hash, top = true, &seen, &params, &path }
     }
@@ -1222,7 +1259,7 @@ namespace check {
             }
             func => { return Blocker{ part = x, path = here, why = utf8::from_literal{ "a function, which has no `==`" } } }
             cap => { return Blocker{ part = x, path = here, why = utf8::from_literal{ "a capability, which has no `==`" } } }
-            errs | eset | res => { return Blocker{ part = x, path = here, why = utf8::from_literal{ "an error or a result, which `is` and `match` test: it has no `==`" } } }
+            errs | eset | ejoin | res => { return Blocker{ part = x, path = here, why = utf8::from_literal{ "an error or a result, which `is` and `match` test: it has no `==`" } } }
             else => { return Blocker{ part = x, path = here, why = utf8::from_literal{ "a type without values to compare" } } }
         }
     }
@@ -1251,6 +1288,20 @@ namespace check {
             else => { if x == types::BOOL { kind = utf8::from_literal{ "a bool" } } }
         }
         return Blocker{ part = x, path = "", why = format{ c, msg = @fmt("{}, and only numbers have an order: order two of them by a number of their own, or call a function that takes the order as a `less` function", kind.bytes) } }
+    }
+
+    // What stops the atomics from working on t, or null if they work: a generic parameter's
+    // argument decides, and goes in params (§13, Atomics, rule 1). int: an integer only.
+    fn unatomic { mut c: Checker, t: Id, int: bool, mut params: list::List(Id, Heap) } -> ?Blocker {
+        let x = types::prune{ s = c.ty, t }
+        if x == types::ERROR { return null }
+        if types::get{ s = c.ty, id = x } is param {
+            try! list::push{ list = &params, item = x }
+            return null
+        }
+        if int and is_int{ c, t = x } { return null }
+        if not int and atomic_type{ c, t = x } { return null }
+        return Blocker{ part = x, path = "", why = utf8::from_literal{ "no type the atomics take" } }
     }
 
     // "Line has no `==`: its `next` is a *Line, a pointer, which ..."

@@ -1,0 +1,50 @@
+// A set that names E holds what inference resolved E to, whichever field resolved it first
+// (spec §9, rule 5): `source` gives E, and `wrapped`'s set is then E's errors and `cancelled`.
+// A result whose set names E takes one of E's errors once E is known, an inferred set's
+// included, which is checked once that set is.
+
+use std::{Io, io}
+
+error cancelled
+error a
+error b{ n: u64 }
+
+fn da {} -> error(a)!u64 { return a }
+fn wa {} -> error(a, cancelled)!u64 { return cancelled }
+fn dmix { k: u64 } -> !u64 {
+    if k == 0 { return b{ n = 5 } }
+    return k
+}
+
+fn accept(E: error) { source: &fn{} -> E!u64, wrapped: &fn{} -> error(E, cancelled)!u64 } -> error(E, cancelled)!u64 {
+    _ = source{} iferr 0
+    return wrapped{}
+}
+fn lift(E: error) { run: &fn{} -> E!u64 } -> error(E, cancelled)!u64 { return run{} }
+
+fn main { mut io: Io } {
+    match accept{ source = da, wrapped = wa } {
+        ok => {}
+        a => {}
+        cancelled => { io::print_fmt{ &io, text = @fmt("1 cancelled\n") } }
+    }
+    let mut r = lift{ run = da }
+    r = a
+    match r {
+        ok => {}
+        a => { io::print_fmt{ &io, text = @fmt("2 a\n") } }
+        cancelled => {}
+    }
+    let mut q = lift{ run = dmix{ k = 1, _ } }
+    q = b{ n = 3 }
+    match q {
+        ok => {}
+        b{ n } => { io::print_fmt{ &io, text = @fmt("3 b {}\n", n) } }
+        cancelled => {}
+    }
+}
+
+//# stdout:
+//| 1 cancelled
+//| 2 a
+//| 3 b 3
