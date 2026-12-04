@@ -347,4 +347,5 @@ as the write-ups gave them.
     started them all reach one socket through `s`, correct by the socket's own locking alone.
     A way to say "shared between tasks, guarded by this lock" that the compiler checks would
     say it. *Hit by 1:* std's websocket tests (each test's socket, Seen and Report); every
-    zultree connection, with a reading and a sending task, will be written this way.
+    zultree connection, with a reading and a sending task, will be written this way. Designed
+    in sharing.md: `#shared` types and std's `sync`.
