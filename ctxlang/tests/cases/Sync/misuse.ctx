@@ -1,0 +1,28 @@
+// What a program can't do with std's sync (std/task/sync.ctx): a callback can't keep the
+// guarded value's place past the lock, in what it captures or in what it returns, and an
+// atomic of a pointer can't keep a local's address that ends before it.
+use std::{Threads, sync}
+
+struct Cell { n: u64 }
+
+fn leak { mut value: Cell, mut out: ?*mut u64 } -> bool {
+    out = &value.n
+    return true
+}
+
+fn give { mut value: Cell } -> *mut u64 { return &value.n }
+
+fn keep_local { mut a: sync::Atomic(?*mut u64) } {
+    let mut n: u64 = 1
+    sync::store{ atomic = &a, value = &n }  //~ error at 31: `sync::store` keeps `value` in `a`, which belongs to the caller and outlives local `n` whose address it holds //~ note at -1:5: `n` is declared here //~ note at -2:17: `a` is a context field, declared here
+}
+
+fn main { mut threads: Threads } {
+    let empty: Cell
+    let mut g = sync::make(Cell){ &threads, value = empty }
+    let mut out: ?*mut u64 = null
+    _ = sync::with{ guarded = &g, run = leak{ out = &out, _ } }  //~ error at 45: `leak`: it keeps `value`'s place in what it captures, which its type here, &fn{ mut value: Cell &into value } -> bool captures into value, doesn't say; a call through it goes by the type, so write `value &into captures` in the type
+    let p = sync::with{ guarded = &g, run = give{ _ } }  //~ error at 49: `give`: its result may point at `&value`, which its type here, &fn{ mut value: Cell &into value } -> *mut u64 captures into value, doesn't say; a call through it goes by the type, so write `from &value` in the type
+    let mut a = sync::atomic(?*mut u64){ value = null }
+    keep_local{ &a }
+}

@@ -398,7 +398,15 @@ race-free (an unchecked declaration). Outside its module it is built in place,
 returned, passed read-only, zeroed or pointed to. A `mut` field of it is a shared access, and
 `mut c: Counter alone` an exclusive one; `&c` given to shared accesses in starts is borrowed
 shared, so the starter and other tasks keep giving `&c` to shared accesses until the waits, and
-an exclusive access takes it once no loan lasts; a shared access never becomes exclusive. The
+an exclusive access takes it once no loan lasts; a shared access never becomes exclusive. std's
+are `sync`'s (§17): `let mut count = sync::make(u64){ &threads, value = 0 }`, a value under a
+lock, reached by `sync::with{ guarded = &count, run = add_one{ _ } }` (`run` gets
+`mut value: T` under the lock, then the waiters wake), `sync::when{ &threads, guarded = &count,
+ready = is_done{ _ }, run = take{ _ } }` (waits until `ready` holds of the value; fails with
+`task::cancelled` or `task::deadline_passed`), `sync::get` and `sync::swap` (copies); and
+`let mut n = sync::atomic(u64){ value = 0 }` with `sync::add(u64){ atomic = &n, value = 1 }`,
+`load`, `store`, `exchange`, `compare_exchange`, and their `_relaxed`, `_acquire` and `_release`
+forms. Callbacks are short and never wait. The
 unchecked way is a pointer taken before the start, `let p: *mut Shared = &shared`, which both
 use under a mutex or with atomics (`run = bump{ shared = p, _ }`); an array through a slice of
 it. Places through a pointer or a slice aren't checked (§15, Tasks, rule 9).

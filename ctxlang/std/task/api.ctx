@@ -1,0 +1,221 @@
+// std's concurrency: tasks, threads, mutexes, conditions, and what tasks share (sync). This
+// folder is a module (spec §10, Modules), and this file its contract: all that code outside it,
+// the rest of std and the platform layers included, names of `task::`, `thread::`, `mutex::`,
+// `condition::` and `sync::`. task.ctx, thread.ctx and sync.ctx define it, with what they keep
+// to themselves: the backend's table and its workers, and a monitor's wait list.
+namespace std {
+    // Permission to run tasks (task.ctx), and threads, and to wait for them. Only `main`
+    // receives it; a program that starts a thread is threaded, by the platform layer's thread
+    // entry (spec §15, Entry point, rule 8). It includes the platform layer's permission to start
+    // threads, Mem, since the task backend keeps its table in pages, what a wake of tasks that
+    // wait on a monitor needs (task::Waking, the backend's state among it), and a task's cancel
+    // state.
+    capability Threads { ..os::Threads, ..Mem, ..task::Waking, ..task::Cancel }
+
+    namespace task {
+        // Whether the calling thread runs a task, and which, and its deadline: what std's
+        // blocking calls check. Its statics are inside.
+        capability Cancel
+
+        // The backend's state: the table of tasks, inside.
+        capability State
+
+        // What waking the tasks that wait on a `sync::Guarded` needs: the table, and the platform
+        // layer's permission to signal their cancel objects. A guarded value keeps one, so that
+        // `sync::with` and `sync::swap` take no capability.
+        capability Waking { ..State, ..os::Events }
+
+        // A task's handle and, once it has ended, its result. Zero is no task, as `Task(R){ .. }` is:
+        // no field is a setting (spec §15, Tasks, rule 4). Only a local, a local array's element, or
+        // a `mut` field: never copied, so it never moves while its task writes its result into it.
+        #loan_holder
+        struct Task(R) {
+            slot: u32,                  // the task's slot in the table, from 1, while RUNNING
+            generation: u32,            // the slot's, when the task started in it
+            state: u32,                 // NONE, RUNNING or ENDED (it ran at once: result holds its result)
+            result: R,                  // the task's result, once it has ended
+        }
+
+        // Tasks that end together. Zero is an empty group whose first failure cancels the others, as
+        // `Group{ .. }` is; `Group{ failures = Failures::keep, .. }` keeps its tasks' failures instead,
+        // and `kept` bounds how many it holds at once (spec §15, Tasks, rule 4: these two are its
+        // settings). The same places as a Task.
+        #loan_holder
+        struct Group {
+            #setting
+            failures: Failures,         // what a failing task does to the others
+            #setting
+            kept: u32,                  // keep: the most failures held at once; 0 means KEPT
+            tasks: u32,                 // tasks of the group that haven't ended
+            first: u32,                 // the slot of one of them, the head of their list; 0 if none
+            failed: bool,               // stop: whether `error` holds the first error of its tasks
+            cancelling: bool,           // whether it is being cancelled: new tasks start cancelled
+            error: !,                   // stop: the first error of its tasks
+            held: []mut error,          // keep: the failures held, a ring on std's heap; empty before the first
+            oldest: u32,                // keep: the index in `held` of the oldest failure held
+            count: u32,                 // keep: how many failures `held` holds
+            dropped: u64,               // keep: failures not held, past the most or for want of memory
+        }
+
+        // What a group's failing task does to the others.
+        enum Failures: u8 {
+            stop,                       // the first failure is the group's: it cancels the others, and wait_all returns it
+            keep,                       // a failure cancels nothing, and is held for wait_failure and wait_all_failures
+        }
+
+        error cancelled             // what a blocking call fails with, in a task that is cancelled
+        error deadline_passed       // what a blocking call fails with once the deadline it runs under has passed (run_within)
+        error out_of_resources      // no thread, or no room in the table
+
+        // What a blocking call fails with when it stops before its operation is done: its task
+        // was asked to stop, or its deadline passed. A cancel wins when both are so.
+        type Stopped = error(cancelled, deadline_passed)
+
+        // A wait's time that has no end: get_time_left's without a deadline.
+        const FOREVER: u64 = 18446744073709551615
+
+        fn start(R) { mut threads: Threads, mut task: Task(R), run: &thread fn{} -> R into task }
+        fn start_concurrent(R) { mut threads: Threads, mut task: Task(R), run: &thread fn{} -> R into task } -> out_of_resources!
+        fn start_blocking(R) { mut threads: Threads, mut task: Task(R), run: &thread fn{} -> R into task } -> out_of_resources!
+        fn wait(R) { mut threads: Threads, mut task: Task(R) ends } -> R from task
+        fn wait_for(R) { mut threads: Threads, mut task: Task(R), nanoseconds: u64 } -> bool
+        fn cancel(R) { mut threads: Threads, mut task: Task(R) ends } -> R from task
+        fn end(R) { mut threads: Threads, mut task: Task(R) ends }
+
+        fn start_in { mut threads: Threads, mut group: Group, run: &thread fn{} -> ! into group }
+        fn start_concurrent_in { mut threads: Threads, mut group: Group, run: &thread fn{} -> ! into group } -> out_of_resources!
+        fn start_blocking_in { mut threads: Threads, mut group: Group, run: &thread fn{} -> ! into group } -> out_of_resources!
+        fn wait_all { mut threads: Threads, mut group: Group ends } -> error! from group
+        fn wait_all_for { mut threads: Threads, mut group: Group, nanoseconds: u64 } -> bool
+        fn cancel_all { mut threads: Threads, mut group: Group ends }
+        fn wait_failure { mut threads: Threads, mut group: Group } -> Stopped!?error from group
+        fn wait_all_failures(S) { mut threads: Threads, mut group: Group ends, realloc: alloc::Fn(S), mut heap: S } -> alloc::out_of_memory![]mut error from group and heap
+        fn count_dropped { mut threads: Threads, mut group: Group } -> u64
+
+        fn check_cancelled { mut threads: Threads } -> Stopped!
+        fn run_within(T, E: error) { mut cancel: Cancel, nanoseconds: u64, run: &fn{} -> E!T } -> E!T from run
+        fn set_limit { mut threads: Threads, workers: u32 }
+        fn set_stack { mut threads: Threads, bytes: usize }
+
+        // What std's blocking calls use, the platform layers' among them (internals.md, Tasks,
+        // Capabilities).
+        fn check { mut cancel: Cancel } -> Stopped!
+        fn get_stop_error { mut cancel: Cancel } -> Stopped
+        fn can_stop { mut cancel: Cancel } -> bool
+        fn get_time_left { mut cancel: Cancel } -> u64
+        fn get_cancel_object { mut cancel: Cancel } -> u64
+        fn begin_synchronous { mut cancel: Cancel } -> cancelled!
+        fn end_synchronous { mut cancel: Cancel }
+    }
+
+    namespace thread {
+        // A thread's handle and, once it has been joined, its result. Zero is no thread. Only a
+        // local, a local array's element, or a `mut` field: never copied, so it never moves while
+        // its thread writes its result into it.
+        #loan_holder
+        struct Handle(R) {
+            os: u64,                    // the platform layer's handle, while RUNNING
+            record: []mut u8,           // the copy of what it runs, from task's records
+            state: u32,                 // NONE or RUNNING
+            result: R,                  // what it returned, once joined
+        }
+
+        error out_of_resources          // no thread, or no room for what it runs
+
+        fn sleep { mut threads: Threads, nanoseconds: u64 }
+        fn yield_now { mut threads: Threads }
+        fn current_id { mut threads: Threads } -> u64
+        fn spawn(R) { mut threads: Threads, mut handle: Handle(R), run: &thread fn{} -> R into handle } -> out_of_resources!
+        fn join(R) { mut threads: Threads, mut handle: Handle(R) ends } -> R
+        fn end(R) { mut threads: Threads, mut handle: Handle(R) ends }
+
+        // The platform layer's first call on a thread it started (os::thread_create): a task's
+        // worker or a spawned thread, as `start`'s first field says.
+        fn entry { start: *mut u8 }
+    }
+
+    // A lock that one thread at a time holds: Windows' slim reader/writer lock, or a
+    // pthread_mutex_t. It lives in the memory the threads share, and doesn't move while one is
+    // locked or waited on. Not recursive: locking one the calling thread holds never returns.
+    namespace mutex {
+        type Mutex = os::Mutex
+
+        fn make {} -> Mutex
+        fn lock { mut mutex: Mutex }
+        fn try_lock { mut mutex: Mutex } -> bool
+        fn unlock { mut mutex: Mutex }
+        fn free { mut mutex: Mutex }
+    }
+
+    // A condition that threads wait on, with a mutex: Windows' condition variable, or a
+    // pthread_cond_t. It lives in the memory the threads share, as a mutex does.
+    namespace condition {
+        type Condition = os::Condition
+
+        fn make {} -> Condition
+        fn wait { mut condition: Condition, mut mutex: mutex::Mutex }
+        fn wait_for { mut threads: Threads, mut condition: Condition, mut mutex: mutex::Mutex, nanoseconds: u64 } -> bool
+        fn signal { mut condition: Condition }
+        fn broadcast { mut condition: Condition }
+        fn free { mut condition: Condition }
+    }
+
+    // What several tasks and their starter use at once, checked (spec §15, Tasks, rules 12 to
+    // 18): a value under a lock, and atomics (sync.ctx).
+    namespace sync {
+        // A T under a lock, which tasks and their starter share: reached only through `with`,
+        // `when`, `get` and `swap`, each under the lock.
+        #shared
+        type Guarded(T)
+
+        // What `with` runs on the value, under the lock: it may keep the value's place, or a part
+        // of it, in the value, and what it captures in the value.
+        type Action(T, R) = &fn{ mut value: T &into value } -> R captures into value
+
+        fn make(T) { mut threads: Threads, value: T } -> Guarded(T) from value
+        fn with(T, R) { mut guarded: Guarded(T) &into guarded, run: Action(T, R) into guarded } -> R from run
+        fn when(T, R, E: error) { mut threads: Threads, mut guarded: Guarded(T) &into guarded, ready: &fn{ value: T } -> bool, run: &fn{ mut value: T &into value } -> E!R captures into value into guarded } -> error(E, task::cancelled, task::deadline_passed)!R from run
+        fn get(T) { mut guarded: Guarded(T) } -> T from guarded
+        fn swap(T) { mut guarded: Guarded(T), next: T into guarded } -> T from guarded and next
+
+        // A T that tasks read and write at once, each access atomic (spec §13, Atomics): an
+        // integer, a bool, an enum or a pointer. What its stores keep is checked as any store's
+        // (`into atomic`); the atomic access guards a pointer itself, not what it points to.
+        #shared
+        type Atomic(T)
+
+        fn atomic(T) { value: T } -> Atomic(T) from value
+
+        fn load(T) { mut atomic: Atomic(T) } -> T from atomic
+        fn load_relaxed(T) { mut atomic: Atomic(T) } -> T from atomic
+        fn load_acquire(T) { mut atomic: Atomic(T) } -> T from atomic
+
+        fn store(T) { mut atomic: Atomic(T), value: T into atomic }
+        fn store_relaxed(T) { mut atomic: Atomic(T), value: T into atomic }
+        fn store_release(T) { mut atomic: Atomic(T), value: T into atomic }
+
+        fn exchange(T) { mut atomic: Atomic(T), value: T into atomic } -> T from atomic and value
+        fn exchange_relaxed(T) { mut atomic: Atomic(T), value: T into atomic } -> T from atomic and value
+        fn exchange_acquire(T) { mut atomic: Atomic(T), value: T into atomic } -> T from atomic and value
+        fn exchange_release(T) { mut atomic: Atomic(T), value: T into atomic } -> T from atomic and value
+        fn exchange_acquire_release(T) { mut atomic: Atomic(T), value: T into atomic } -> T from atomic and value
+
+        fn compare_exchange(T) { mut atomic: Atomic(T), expected: T, desired: T into atomic } -> ?T from atomic and desired
+        fn compare_exchange_relaxed(T) { mut atomic: Atomic(T), expected: T, desired: T into atomic } -> ?T from atomic and desired
+        fn compare_exchange_acquire(T) { mut atomic: Atomic(T), expected: T, desired: T into atomic } -> ?T from atomic and desired
+        fn compare_exchange_release(T) { mut atomic: Atomic(T), expected: T, desired: T into atomic } -> ?T from atomic and desired
+        fn compare_exchange_acquire_release(T) { mut atomic: Atomic(T), expected: T, desired: T into atomic } -> ?T from atomic and desired
+
+        fn add(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value
+        fn add_relaxed(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value
+        fn add_acquire(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value
+        fn add_release(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value
+        fn add_acquire_release(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value
+
+        fn subtract(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value
+        fn subtract_relaxed(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value
+        fn subtract_acquire(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value
+        fn subtract_release(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value
+        fn subtract_acquire_release(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value
+    }
+}

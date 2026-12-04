@@ -41,7 +41,7 @@ namespace std {
 
         // Reads some of standard input into `into`, which isn't empty. Returns how many; 0 at the end
         // or after an error, and in a task asked to stop or once a deadline has passed
-        // (std/task.ctx). There a console is waited on with the task's cancel object and until the
+        // (std/task/task.ctx). There a console is waited on with the task's cancel object and until the
         // deadline (await_handle), and its events that aren't key presses are dropped, until a key
         // press begins the read, which then waits for its line; an inherited pipe can't be
         // overlapped, so its read is a synchronous call that a stop interrupts, and that a deadline
@@ -1900,10 +1900,14 @@ namespace std {
             }
         }
 
-        // ---- threads (std/task.ctx, std/thread.ctx): kernel32's
+        // ---- threads (std/task/task.ctx, std/task/thread.ctx): kernel32's
 
         // Permission to start threads, which std's Threads includes.
         capability Threads
+
+        // Permission to signal and reset tasks' cancel objects, which std's task::Waking includes:
+        // what a wake of a monitor's waiters needs (std/task/sync.ctx), short of starting threads.
+        capability Events
 
         // Whether tasks may run concurrently: not only in the interpreter.
         const CONCURRENT: bool = true
@@ -1914,9 +1918,9 @@ namespace std {
         #c_symbol{ name = "CreateEventW" }
         extern fn create_event { mut threads: Threads, security: ?*u8, manual: i32, initial: i32, name: ?*u16 } -> u64
         #c_symbol{ name = "SetEvent" }
-        extern fn set_event { mut threads: Threads, event: u64 } -> i32
+        extern fn set_event { mut events: Events, event: u64 } -> i32
         #c_symbol{ name = "ResetEvent" }
-        extern fn reset_event { mut threads: Threads, event: u64 } -> i32
+        extern fn reset_event { mut events: Events, event: u64 } -> i32
         #c_symbol{ name = "GetTickCount64" }
         extern fn tick_count { mut threads: Threads } -> u64
         #c_symbol{ name = "GetCurrentProcess" }
@@ -1926,14 +1930,14 @@ namespace std {
         #c_symbol{ name = "CancelSynchronousIo" }
         extern fn cancel_synchronous_io { mut threads: Threads, thread: u64 } -> i32
 
-        // A task's cancel object (std/task.ctx): a manual-reset event, not signalled, or 0 if
+        // A task's cancel object (std/task/task.ctx): a manual-reset event, not signalled, or 0 if
         // Windows won't make one.
         fn event_make { mut threads: Threads } -> u64 {
             return create_event{ &threads, security = null, manual = 1, initial = 0, name = null }
         }
 
-        fn event_signal { mut threads: Threads, event: u64 } { _ = set_event{ &threads, event } }
-        fn event_reset { mut threads: Threads, event: u64 } { _ = reset_event{ &threads, event } }
+        fn event_signal { mut events: Events, event: u64 } { _ = set_event{ &events, event } }
+        fn event_reset { mut events: Events, event: u64 } { _ = reset_event{ &events, event } }
 
         // What a wait waits on for it: the event's handle.
         fn event_waitable { event: u64 } -> u64 { return event }
@@ -2102,7 +2106,7 @@ namespace std {
             _ = set_thread_description{ &threads, thread = current_thread{ &threads }, name = &wide[0] }
         }
 
-        // ---- mutexes and conditions (std/thread.ctx): slim reader/writer locks, zero when free,
+        // ---- mutexes and conditions (std/task/thread.ctx): slim reader/writer locks, zero when free,
         // and condition variables, zero too.
 
         struct Mutex { lock: usize }

@@ -1,0 +1,19 @@
+// A compare and exchange keeps only `desired` in its atomic: a local's address given only as
+// `expected` is compared, not kept, and what it gives back holds what the atomic holds, not
+// what `expected` points to (spec §17, `sync`; §13, Atomics, rule 3).
+use std::{Io, io, sync}
+
+fn try_swap { mut a: sync::Atomic(?*mut u64), next: *mut u64 } -> ?*mut u64 {
+    let mut n: u64 = 1
+    let found = sync::compare_exchange{ atomic = &a, expected = &n, desired = next } ifnull { return null }
+    return found
+}
+
+fn main { mut io: Io } {
+    let mut target: u64 = 7
+    let mut a = sync::atomic(?*mut u64){ value = null }
+    let found = try_swap{ &a, next = &target }
+    io::println_fmt{ &io, text = @fmt("{} {}", found == null, sync::load{ atomic = &a } == null) }
+}
+//# stdout:
+//| true true

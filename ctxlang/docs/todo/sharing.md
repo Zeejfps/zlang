@@ -138,21 +138,31 @@ namespace sync {
     fn with(T, R) { mut guarded: Guarded(T) &into guarded, run: Action(T, R) into guarded } -> R from run
     fn when(T, R, E: error) { mut threads: Threads, mut guarded: Guarded(T) &into guarded, ready: &fn{ value: T } -> bool, run: &fn{ mut value: T &into value } -> E!R captures into value into guarded } -> error(E, task::cancelled, task::deadline_passed)!R from run
     fn get(T) { mut guarded: Guarded(T) } -> T from guarded
-    fn swap(T) { mut guarded: Guarded(T), next: T into guarded } -> T from guarded
+    fn swap(T) { mut guarded: Guarded(T), next: T into guarded } -> T from guarded and next
 
     #shared
-    type Atomic(T)        // T an integer, bool or enum
+    type Atomic(T)        // T an integer, bool, enum or pointer, as the builtins take
 
-    fn atomic(T) { value: T } -> Atomic(T)
-    fn load(T) { mut atomic: Atomic(T) } -> T
-    fn store(T) { mut atomic: Atomic(T), value: T }
-    fn exchange(T) { mut atomic: Atomic(T), value: T } -> T
-    fn compare_exchange(T) { mut atomic: Atomic(T), expected: T, desired: T } -> ?T
-    fn add(T) { mut atomic: Atomic(T), value: T } -> T
-    fn subtract(T) { mut atomic: Atomic(T), value: T } -> T
+    fn atomic(T) { value: T } -> Atomic(T) from value
+    fn load(T) { mut atomic: Atomic(T) } -> T from atomic
+    fn store(T) { mut atomic: Atomic(T), value: T into atomic }
+    fn exchange(T) { mut atomic: Atomic(T), value: T into atomic } -> T from atomic and value
+    fn compare_exchange(T) { mut atomic: Atomic(T), expected: T, desired: T into atomic } -> ?T from atomic and desired
+    fn add(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value
+    fn subtract(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value
     // each also _relaxed, _acquire, _release, _acquire_release where the builtin has it
 }
 ```
+
+`Atomic(T)` takes a pointer too (decided at step 3, once step 3d made the escape check follow
+the atomics): what a store keeps is checked as `into atomic` says, and what a load gives holds
+what the atomic holds. The atomic access guards the pointer itself, not what it points to.
+
+These are the contracts std/task/api.ctx has, which an api is held to exactly (§14, rule 6):
+some say more than the operation needs, because the body's inferred contract does. `swap`'s,
+`exchange`'s and `compare_exchange`'s results may come from what was stored (`and next`, `and
+value`, `and desired`), and `add`'s and `subtract`'s, integers only, from the atomic's place
+(`from &atomic`). Each is sound, only wider than a hand-written one would be.
 
 - `Guarded(T)` guards T's own bytes. What T reaches through a pointer or slice is shared as any
   pointer's target, unchecked; `get` and `swap` copy T. A T whose parts point at each other (a

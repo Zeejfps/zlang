@@ -1,4 +1,4 @@
-// A deadline on net's blocking calls (task::run_within, std/task.ctx): an accept with no client,
+// A deadline on net's blocking calls (task::run_within, std/task/task.ctx): an accept with no client,
 // a receive from a peer that sends nothing, a send to a peer that doesn't read (once the
 // sockets' buffers are full), and a connect to 192.0.2.1, TEST-NET-1, which no host answers.
 // They run on main's thread, in no task: a deadline is the calling thread's. Each fails with

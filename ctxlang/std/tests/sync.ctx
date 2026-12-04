@@ -1,0 +1,357 @@
+// Tests of std's sync (std/task/sync.ctx): a Guarded value and Atomics that tasks and their
+// starter share, checked, with no pointer. Each `when` is tried where it waits on a task's cancel
+// object (in a task) and where it waits on the monitor's condition (on the test's own thread).
+// The stress tests race wakes against stops and deadlines many times over: a lost stop or a
+// lost wake hangs the test, which then fails at its time limit, and a wake of a reused slot
+// panics (task::wake_waiters).
+
+use std::{Test, Threads, alloc, arena, list, sync, task, thread}
+
+namespace sync_tests {
+    const MS: u64 = 1000000
+
+    // ---- what the callbacks do
+
+    fn add_one { mut value: u64 } -> u64 {
+        value = value + 1
+        return value
+    }
+
+    fn read { mut value: u64 } -> !u64 { return value }
+
+    fn is_at_least { value: u64, n: u64 } -> bool { return value >= n }
+
+    fn never { value: u64 } -> bool { return false }
+
+    fn fail_after_adding { mut value: u64 } -> alloc::out_of_memory!u64 {
+        value = value + 1
+        return alloc::out_of_memory
+    }
+
+    fn bump { mut count: sync::Guarded(u64), times: u32 } -> ! {
+        for _ in 0..times { _ = sync::with{ guarded = &count, run = add_one{ _ } } }
+    }
+
+    fn wait_for { mut threads: Threads, mut count: sync::Guarded(u64), n: u64 } -> !u64 {
+        return try sync::when{ &threads, guarded = &count, ready = is_at_least{ n, _ }, run = read{ _ } }
+    }
+
+    fn wait_within { mut threads: Threads, mut count: sync::Guarded(u64), n: u64, nanoseconds: u64 } -> !u64 {
+        return try task::run_within{ cancel = &threads, nanoseconds, run = wait_for{ &threads, &count, n, _ } }
+    }
+
+    // ---- with, get and swap
+
+    #test
+    fn with_runs_one_task_at_a_time { mut t: Test, mut threads: Threads } -> ! {
+        let mut count = sync::make(u64){ &threads, value = 0 }
+        let mut g = task::Group{ .. }
+        for _ in 0..8 { try task::start_concurrent_in{ &threads, group = &g, run = bump{ count = &count, times = 2000, _ } } }
+        // The starter uses it meanwhile, shared too.
+        try bump{ count = &count, times = 2000 }
+        try task::wait_all{ &threads, group = &g }
+        @expect(&t, sync::get{ guarded = &count } == 18000)
+    }
+
+    #test
+    fn with_gives_a_failure_and_keeps_what_ran { mut t: Test, mut threads: Threads } {
+        let mut count = sync::make(u64){ &threads, value = 1 }
+        @expect(&t, sync::with{ guarded = &count, run = fail_after_adding{ _ } } is alloc::out_of_memory)
+        @expect(&t, sync::get{ guarded = &count } == 2)
+    }
+
+    #test
+    fn swap_gives_the_old_value_and_wakes { mut t: Test, mut threads: Threads } -> ! {
+        let mut count = sync::make(u64){ &threads, value = 3 }
+        let mut w: task::Task(!u64)
+        try task::start_concurrent{ &threads, task = &w, run = wait_for{ &threads, &count, n = 10, _ } }
+        thread::sleep{ &threads, nanoseconds = 20 * MS }
+        @expect(&t, sync::swap{ guarded = &count, next = 10 } == 3)
+        @expect(&t, try task::wait{ &threads, task = &w } == 10)
+        @expect(&t, sync::get{ guarded = &count } == 10)
+    }
+
+    // ---- when
+
+    #test
+    fn when_runs_at_once_when_ready_already { mut t: Test, mut threads: Threads } -> ! {
+        let mut count = sync::make(u64){ &threads, value = 5 }
+        @expect(&t, try wait_for{ &threads, &count, n = 5 } == 5)
+        let mut w: task::Task(!u64)
+        try task::start_concurrent{ &threads, task = &w, run = wait_for{ &threads, &count, n = 1, _ } }
+        @expect(&t, try task::wait{ &threads, task = &w } == 5)
+    }
+
+    #test
+    fn when_waits_for_a_wake { mut t: Test, mut threads: Threads } -> ! {
+        let mut count = sync::make(u64){ &threads, value = 0 }
+        let mut w: task::Task(!u64)
+        try task::start_concurrent{ &threads, task = &w, run = wait_for{ &threads, &count, n = 2, _ } }
+        thread::sleep{ &threads, nanoseconds = 20 * MS }
+        _ = sync::with{ guarded = &count, run = add_one{ _ } }
+        thread::sleep{ &threads, nanoseconds = 20 * MS }
+        // One wake isn't enough: it looks again, and waits on.
+        @expect(&t, not task::wait_for{ &threads, task = &w, nanoseconds = 0 })
+        _ = sync::with{ guarded = &count, run = add_one{ _ } }
+        @expect(&t, try task::wait{ &threads, task = &w } == 2)
+    }
+
+    #test
+    fn when_on_a_thread_outside_a_task_waits_for_a_wake { mut t: Test, mut threads: Threads } -> ! {
+        let mut count = sync::make(u64){ &threads, value = 0 }
+        let mut b: task::Task(!)
+        try task::start_concurrent{ &threads, task = &b, run = bump_late{ &threads, &count, _ } }
+        @expect(&t, try wait_for{ &threads, &count, n = 3 } == 3)
+        try task::wait{ &threads, task = &b }
+    }
+
+    fn bump_late { mut threads: Threads, mut count: sync::Guarded(u64) } -> ! {
+        for _ in 0..3 {
+            thread::sleep{ &threads, nanoseconds = 10 * MS }
+            _ = sync::with{ guarded = &count, run = add_one{ _ } }
+        }
+    }
+
+    #test
+    fn when_fails_when_its_task_is_cancelled { mut t: Test, mut threads: Threads } -> ! {
+        let mut count = sync::make(u64){ &threads, value = 0 }
+        let mut w: task::Task(!u64)
+        try task::start_concurrent{ &threads, task = &w, run = wait_for{ &threads, &count, n = 1, _ } }
+        thread::sleep{ &threads, nanoseconds = 20 * MS }
+        @expect(&t, task::cancel{ &threads, task = &w } is task::cancelled)
+        // It ran nothing.
+        @expect(&t, sync::get{ guarded = &count } == 0)
+    }
+
+    #test
+    fn when_fails_past_its_deadline { mut t: Test, mut threads: Threads } -> ! {
+        let mut count = sync::make(u64){ &threads, value = 0 }
+        // On the test's thread, on the condition.
+        @expect(&t, wait_within{ &threads, &count, n = 1, nanoseconds = 20 * MS } is task::deadline_passed)
+        // In a task, on its cancel object.
+        let mut w: task::Task(!u64)
+        try task::start_concurrent{ &threads, task = &w, run = wait_within{ &threads, &count, n = 1, nanoseconds = 20 * MS, _ } }
+        @expect(&t, task::wait{ &threads, task = &w } is task::deadline_passed)
+        // A deadline passed already fails before `ready` is looked at, even a `ready` that holds.
+        _ = sync::with{ guarded = &count, run = add_one{ _ } }
+        @expect(&t, wait_within{ &threads, &count, n = 1, nanoseconds = 0 } is task::deadline_passed)
+        @expect(&t, sync::get{ guarded = &count } == 1)
+    }
+
+    // ---- a value whose parts point at each other, set up in place
+
+    struct Inbox { bytes: [1024]u8, heap: arena::Arena, items: ?list::List(u32, arena::Arena) }
+
+    // The list keeps the arena's address, and the arena the bytes': both are the value's.
+    fn set_up { mut value: Inbox } -> bool {
+        value.heap = arena::new{ buf = value.bytes[..] }
+        value.items = list::new(u32, arena::Arena){ realloc = arena::alloc, heap = &value.heap }
+        return true
+    }
+
+    fn put_item { mut value: Inbox, item: u32 } -> ! {
+        let mut items = value.items ifnull { return }
+        try list::push{ list = &items, item }
+        value.items = items
+    }
+
+    fn total { mut value: Inbox } -> u64 {
+        let items = value.items ifnull { return 0 }
+        let mut sum: u64 = 0
+        for x in list::items{ list = items } { sum = sum + @as(u64, x) }
+        return sum
+    }
+
+    fn count_items { mut value: Inbox } -> usize {
+        let items = value.items ifnull { return 0 }
+        return list::items{ list = items }.len
+    }
+
+    fn put_items { mut inbox: sync::Guarded(Inbox), from: u32 } -> ! {
+        for k in from..from + 4 { try sync::with{ guarded = &inbox, run = put_item{ item = k, _ } } }
+    }
+
+    #test
+    fn a_list_set_up_in_place_inside_with { mut t: Test, mut threads: Threads } -> ! {
+        let empty: Inbox
+        let mut inbox = sync::make(Inbox){ &threads, value = empty }
+        @require(&t, sync::with{ guarded = &inbox, run = set_up{ _ } })
+        let mut g = task::Group{ .. }
+        for i in 0..4 { try task::start_concurrent_in{ &threads, group = &g, run = put_items{ inbox = &inbox, from = @as(u32, i) * 4, _ } } }
+        try task::wait_all{ &threads, group = &g }
+        @expect(&t, sync::with{ guarded = &inbox, run = count_items{ _ } } == 16)
+        @expect(&t, sync::with{ guarded = &inbox, run = total{ _ } } == 120)
+    }
+
+    // ---- atomics
+
+    enum Phase: u8 { idle, running, done }
+
+    fn add_many { mut n: sync::Atomic(u64), times: u32 } -> ! {
+        for _ in 0..times {
+            _ = sync::add_relaxed(u64){ atomic = &n, value = 1 }
+            _ = sync::subtract_acquire_release(u64){ atomic = &n, value = 0 }
+        }
+    }
+
+    // Exactly one task takes the phase from idle to running.
+    fn claim { mut phase: sync::Atomic(Phase), mut winners: sync::Atomic(u32) } -> ! {
+        if sync::compare_exchange_acquire_release{ atomic = &phase, expected = Phase::idle, desired = Phase::running } == null {
+            _ = sync::add(u32){ atomic = &winners, value = 1 }
+        }
+    }
+
+    #test
+    fn atomics_across_tasks { mut t: Test, mut threads: Threads } -> ! {
+        let mut n = sync::atomic(u64){ value = 0 }
+        let mut phase = sync::atomic(Phase){ value = Phase::idle }
+        let mut winners = sync::atomic(u32){ value = 0 }
+        let mut g = task::Group{ .. }
+        for _ in 0..8 {
+            try task::start_concurrent_in{ &threads, group = &g, run = add_many{ &n, times = 10000, _ } }
+            try task::start_concurrent_in{ &threads, group = &g, run = claim{ &phase, &winners, _ } }
+        }
+        try task::wait_all{ &threads, group = &g }
+        @expect(&t, sync::load_acquire{ atomic = &n } == 80000)
+        @expect(&t, sync::load{ atomic = &winners } == 1)
+        @expect(&t, sync::exchange{ atomic = &phase, value = Phase::done } == Phase::running)
+        @expect(&t, sync::compare_exchange{ atomic = &phase, expected = Phase::idle, desired = Phase::running } == Phase::done)
+        sync::store_release(u64){ atomic = &n, value = 7 }
+        @expect(&t, sync::subtract(u64){ atomic = &n, value = 2 } == 7)
+        @expect(&t, sync::load_relaxed{ atomic = &n } == 5)
+        let mut flag = sync::atomic(bool){ value = false }
+        @expect(&t, not sync::exchange_acquire{ atomic = &flag, value = true })
+        @expect(&t, sync::load{ atomic = &flag })
+    }
+
+    // ---- races: wakes against stops and deadlines
+
+    // Waits for what never comes until stopped; then a later blocking call still sees the stop:
+    // a sleep of a minute returns at once, and another `when` fails with `cancelled`.
+    fn wait_until_stopped { mut threads: Threads, mut count: sync::Guarded(u64), mut stops: sync::Atomic(u32) } -> ! {
+        while true {
+            _ = sync::when{ &threads, guarded = &count, ready = never{ _ }, run = read{ _ } } iferr err{ error } {
+                if error is task::cancelled { break }
+                return error
+            }
+        }
+        thread::sleep{ &threads, nanoseconds = 60000 * MS }
+        if sync::when{ &threads, guarded = &count, ready = never{ _ }, run = read{ _ } } is task::cancelled {
+            _ = sync::add(u32){ atomic = &stops, value = 1 }
+        }
+    }
+
+    // As wait_until_stopped, under a deadline: once it passes, every later wait fails with it.
+    fn wait_until_late { mut threads: Threads, mut count: sync::Guarded(u64), mut lates: sync::Atomic(u32), nanoseconds: u64 } -> ! {
+        let r = task::run_within{ cancel = &threads, nanoseconds, run = wait_twice{ &threads, &count, _ } }
+        if r is task::deadline_passed { _ = sync::add(u32){ atomic = &lates, value = 1 } }
+    }
+
+    fn wait_twice { mut threads: Threads, mut count: sync::Guarded(u64) } -> ! {
+        _ = sync::when{ &threads, guarded = &count, ready = never{ _ }, run = read{ _ } } iferr err{ error } {
+            if not (error is task::deadline_passed) { return error }
+        }
+        _ = try sync::when{ &threads, guarded = &count, ready = never{ _ }, run = read{ _ } }
+    }
+
+    // Wakes the waiters as fast as it can, until told to stop. Each 64th wake starts and waits
+    // for a task inside its callback, under the monitor's lock, taking the table's mutex there,
+    // while other tasks are being cancelled: the monitor never takes the table's mutex, so the
+    // two never wait on each other.
+    fn wake_until_done { mut threads: Threads, mut count: sync::Guarded(u64), mut done: sync::Atomic(bool) } -> ! {
+        let mut k: u32 = 0
+        while not sync::load_acquire{ atomic = &done } {
+            if k % 64 == 0 {
+                _ = sync::with{ guarded = &count, run = start_inside{ &threads, _ } }
+            } else {
+                _ = sync::with{ guarded = &count, run = add_one{ _ } }
+            }
+            k = k + 1
+        }
+    }
+
+    fn start_inside { mut threads: Threads, mut value: u64 } -> u64 {
+        let mut inner: task::Task(u64)
+        task::start{ &threads, task = &inner, run = twice{ n = value, _ } }
+        value = task::wait{ &threads, task = &inner } / 2 + 1
+        return value
+    }
+
+    fn twice { n: u64 } -> u64 { return n * 2 }
+
+    // Wakes the waiters `times` times, as fast as it can, then ends.
+    fn wake_burst { mut count: sync::Guarded(u64), times: u32 } -> ! {
+        for _ in 0..times { _ = sync::with{ guarded = &count, run = add_one{ _ } } }
+    }
+
+    // Each round races a burst of wakes against a stop of the waiters, at a different point of
+    // their waits each round: before they wait, while they link, while they sleep, as they
+    // wake. The burst ends by itself, so nothing but the stop wakes a waiter after it: a stop
+    // that a wait lost would hang the round.
+    #test
+    fn stops_are_never_lost_to_wakes { mut t: Test, mut threads: Threads } -> ! {
+        let mut count = sync::make(u64){ &threads, value = 0 }
+        let mut stops = sync::atomic(u32){ value = 0 }
+        let rounds: u32 = 300
+        for round in 0..rounds {
+            let mut waiters = task::Group{ .. }
+            let mut waker: task::Task(!)
+            for _ in 0..4 { try task::start_concurrent_in{ &threads, group = &waiters, run = wait_until_stopped{ &threads, &count, &stops, _ } } }
+            try task::start_concurrent{ &threads, task = &waker, run = wake_burst{ &count, times = (round % 13) * 8, _ } }
+            for _ in 0..round % 17 { thread::yield_now{ &threads } }
+            if round % 5 == 0 { thread::sleep{ &threads, nanoseconds = @as(u64, round % 3) * MS } }
+            task::cancel_all{ &threads, group = &waiters }
+            try task::wait{ &threads, task = &waker }
+        }
+        @expect(&t, sync::load{ atomic = &stops } == rounds * 4)
+    }
+
+    // A wake of tasks that wait for what a waker's callback, holding the monitor's lock, starts
+    // and waits for (start_inside): the monitor never takes the table's mutex, and a stop takes
+    // no monitor's lock, so neither waits on the other while waiters are cancelled.
+    #test
+    fn wakes_that_start_tasks_under_the_lock_race_stops { mut t: Test, mut threads: Threads } -> ! {
+        let mut count = sync::make(u64){ &threads, value = 0 }
+        let mut done = sync::atomic(bool){ value = false }
+        let mut stops = sync::atomic(u32){ value = 0 }
+        let mut wakers = task::Group{ .. }
+        for _ in 0..2 { try task::start_concurrent_in{ &threads, group = &wakers, run = wake_until_done{ &threads, &count, &done, _ } } }
+        let rounds: u32 = 100
+        for round in 0..rounds {
+            let mut waiters = task::Group{ .. }
+            for _ in 0..4 { try task::start_concurrent_in{ &threads, group = &waiters, run = wait_until_stopped{ &threads, &count, &stops, _ } } }
+            for _ in 0..round % 11 { thread::yield_now{ &threads } }
+            task::cancel_all{ &threads, group = &waiters }
+        }
+        sync::store_release(bool){ atomic = &done, value = true }
+        try task::wait_all{ &threads, group = &wakers }
+        @expect(&t, sync::load{ atomic = &stops } == rounds * 4)
+    }
+
+    #test
+    fn deadlines_are_never_lost_to_wakes { mut t: Test, mut threads: Threads } -> ! {
+        let mut count = sync::make(u64){ &threads, value = 0 }
+        let mut done = sync::atomic(bool){ value = false }
+        let mut lates = sync::atomic(u32){ value = 0 }
+        let mut wakers = task::Group{ .. }
+        for _ in 0..2 { try task::start_concurrent_in{ &threads, group = &wakers, run = wake_until_done{ &threads, &count, &done, _ } } }
+        let rounds: u32 = 100
+        for round in 0..rounds {
+            let mut waiters = task::Group{ .. }
+            for i in 0..4 {
+                // From none at all to a few milliseconds: some pass before the first wait.
+                let ns = @as(u64, (round + i) % 7) * 300000
+                try task::start_concurrent_in{ &threads, group = &waiters, run = wait_until_late{ &threads, &count, &lates, nanoseconds = ns, _ } }
+            }
+            try task::wait_all{ &threads, group = &waiters }
+        }
+        // And on the test's own thread, where it waits on the condition.
+        for round in 0..20 {
+            let r = task::run_within{ cancel = &threads, nanoseconds = @as(u64, round % 4) * 500000, run = wait_twice{ &threads, &count, _ } }
+            if r is task::deadline_passed { _ = sync::add(u32){ atomic = &lates, value = 1 } }
+        }
+        sync::store_release(bool){ atomic = &done, value = true }
+        try task::wait_all{ &threads, group = &wakers }
+        @expect(&t, sync::load{ atomic = &lates } == rounds * 4 + 20)
+    }
+}

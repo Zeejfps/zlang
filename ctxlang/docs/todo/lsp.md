@@ -33,7 +33,7 @@ stay read-only and std's needn't be reparsed after an edit: its trees stay in th
 
 Design notes:
 - **Threads.** One thread reads stdin and queues messages; the main thread takes them, and waits
-  with `condition::wait_for` to debounce a run of changes into one check (std/thread.ctx).
+  with `condition::wait_for` to debounce a run of changes into one check (std/task/thread.ctx).
 - **Positions.** Spans are byte offsets; the server converts to whatever the client negotiated:
   UTF-8 if it accepts `positionEncoding`, UTF-16 otherwise.
 - **Workspace.** A program is a directory of `.ctx` files plus std (§10). An open file joins the

@@ -346,9 +346,9 @@ namespace std {
         #c_symbol{ name = "eventfd" }
         extern fn eventfd { mut threads: os::Threads, initval: u32, flags: i32 } -> i32
         #c_symbol{ name = "read" }
-        extern fn event_read { mut threads: os::Threads, fd: i32, buf: *mut u64, count: usize } -> i64
+        extern fn event_read { mut events: os::Events, fd: i32, buf: *mut u64, count: usize } -> i64
         #c_symbol{ name = "write" }
-        extern fn event_write { mut threads: os::Threads, fd: i32, buf: *u64, count: usize } -> i64
+        extern fn event_write { mut events: os::Events, fd: i32, buf: *u64, count: usize } -> i64
 
         const EFD_CLOEXEC: i32 = 524288
         const EFD_NONBLOCK: i32 = 2048
@@ -359,14 +359,14 @@ namespace std {
             return @as(u64, fd) + 1
         }
 
-        fn event_signal { mut threads: os::Threads, event: u64 } {
+        fn event_signal { mut events: os::Events, event: u64 } {
             let one: u64 = 1
-            _ = event_write{ &threads, fd = @as(i32, event - 1), buf = &one, count = 8 }
+            _ = event_write{ &events, fd = @as(i32, event - 1), buf = &one, count = 8 }
         }
 
-        fn event_reset { mut threads: os::Threads, event: u64 } {
+        fn event_reset { mut events: os::Events, event: u64 } {
             let mut n: u64 = 0
-            _ = event_read{ &threads, fd = @as(i32, event - 1), buf = &n, count = 8 }
+            _ = event_read{ &events, fd = @as(i32, event - 1), buf = &n, count = 8 }
         }
 
         // ---- for os's stop (std's stop): the object a signal handler signals, an eventfd as a

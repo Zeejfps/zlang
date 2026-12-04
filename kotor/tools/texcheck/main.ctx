@@ -8,7 +8,7 @@
 // (G:/Dev/zlang/kotor/extract/tex by default: `<container>__<resref>.tpc|tga|txi`); there is no
 // resource manager in ctxlang yet.
 //
-// Without --png it reads every .tpc and .tga there, on WORKERS tasks at once (std/task.ctx), each
+// Without --png it reads every .tpc and .tga there, on WORKERS tasks at once (std/task/task.ctx), each
 // its share of the textures with memory of its own, and decodes every level of every image (cube face,
 // flipbook frame) to RGBA8, turns each flipbook into an atlas, and with a TGA reads its standalone
 // TXI (a water map's grid). It prints each failure with its error, then tallies (format, kind,

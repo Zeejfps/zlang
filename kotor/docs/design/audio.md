@@ -3,7 +3,7 @@
 `kotor/lib/audio` plays every sound the game has: it decodes KOTOR's `.wav` files (PCM, IMA ADPCM
 and MP3 behind two KOTOR-specific wrappers, [formats/audio.md](../formats/audio.md)), mixes the
 sounds playing at once into 16-bit stereo, and keeps SDL's audio queue topped up from a task of
-its own, on a worker thread (ctxlang/std/task.ctx). Everything is ctxlang; SDL only takes the finished samples.
+its own, on a worker thread (ctxlang/std/task/task.ctx). Everything is ctxlang; SDL only takes the finished samples.
 
 | File | Namespace | What |
 |---|---|---|

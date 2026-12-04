@@ -11,7 +11,7 @@
 //       ... game update: mix::play, mix::set_listener, ...
 //   }
 //
-// The task's handle is the caller's, so the task can't outlive it (std/task.ctx). With the task,
+// The task's handle is the caller's, so the task can't outlive it (std/task/task.ctx). With the task,
 // the queue is `latency_ms` ahead of the speakers whatever the frames take, as Miles mixed on a
 // thread of its own in the original; the mixer's lock (mix.ctx) lets the game
 // change sounds meanwhile. Without it (a program that doesn't take Threads, or the task

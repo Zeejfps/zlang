@@ -249,9 +249,9 @@ namespace std {
         #c_symbol{ name = "fcntl" }
         extern fn event_fcntl { mut threads: os::Threads, fd: i32, cmd: i32, arg: i64, r3: u64, r4: u64, r5: u64, r6: u64, r7: u64, stacked: i64 } -> i32
         #c_symbol{ name = "read" }
-        extern fn event_read { mut threads: os::Threads, fd: i32, buf: *mut u8, count: usize } -> i64
+        extern fn event_read { mut events: os::Events, fd: i32, buf: *mut u8, count: usize } -> i64
         #c_symbol{ name = "write" }
-        extern fn event_write { mut threads: os::Threads, fd: i32, buf: *u8, count: usize } -> i64
+        extern fn event_write { mut events: os::Events, fd: i32, buf: *u8, count: usize } -> i64
 
         // fcntl's command that sets a descriptor's status flags, and its flag for one that doesn't
         // block; the error for one with nothing yet; a kqueue's filter for a readable descriptor.
@@ -272,14 +272,14 @@ namespace std {
             return (@as(u64, fds[0]) + 1) | ((@as(u64, fds[1]) + 1) << 32)
         }
 
-        fn event_signal { mut threads: os::Threads, event: u64 } {
+        fn event_signal { mut events: os::Events, event: u64 } {
             let one: u8 = 1
-            _ = event_write{ &threads, fd = @as(i32, (event >> 32) - 1), buf = &one, count = 1 }
+            _ = event_write{ &events, fd = @as(i32, (event >> 32) - 1), buf = &one, count = 1 }
         }
 
-        fn event_reset { mut threads: os::Threads, event: u64 } {
+        fn event_reset { mut events: os::Events, event: u64 } {
             let mut buf: [64]u8
-            while event_read{ &threads, fd = @as(i32, (event & 0xFFFFFFFF) - 1), buf = &buf[0], count = 64 } > 0 {}
+            while event_read{ &events, fd = @as(i32, (event & 0xFFFFFFFF) - 1), buf = &buf[0], count = 64 } > 0 {}
         }
 
         // ---- for os's stop (std's stop): the object a signal handler signals, a pipe numbered as

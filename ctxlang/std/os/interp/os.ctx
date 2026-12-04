@@ -269,7 +269,7 @@ namespace std {
 
         fn random_fill { mut random: Random, into: []mut u8 } { _ = unsupported{ what = "the system's random source" } }
 
-        // ---- threads (std/thread.ctx): one at a time
+        // ---- threads (std/task/thread.ctx): one at a time
         //
         // A thread runs to its end inside os::thread_create, before its starter goes on, with its own
         // `#thread_local` statics (ctx_interp_thread_enter and _leave): one schedule a program's
@@ -279,14 +279,17 @@ namespace std {
         // Permission to start threads, which std's Threads includes.
         capability Threads
 
+        // Permission to signal and reset tasks' cancel objects, which std's task::Waking includes.
+        capability Events
+
         // Tasks run at once: one thread can't keep a promise to run them concurrently.
         const CONCURRENT: bool = false
 
         fn concurrency_unsupported { what: []u8 } { _ = unsupported{ what } }
 
         fn event_make { mut threads: Threads } -> u64 { return 1 }
-        fn event_signal { mut threads: Threads, event: u64 } {}
-        fn event_reset { mut threads: Threads, event: u64 } {}
+        fn event_signal { mut events: Events, event: u64 } {}
+        fn event_reset { mut events: Events, event: u64 } {}
         fn event_waitable { event: u64 } -> u64 { return 0 }
         fn event_wait { mut threads: Threads, waitable: u64, nanoseconds: u64 } {}
         fn now { mut threads: Threads } -> u64 { return 0 }

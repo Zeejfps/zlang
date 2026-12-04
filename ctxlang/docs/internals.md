@@ -140,7 +140,7 @@ program asks for one (spec §19).
 
 ## Tasks: the Threaded backend
 
-The language's side is spec §15, Tasks; the API is std/task.ctx. What isn't built (the Evented
+The language's side is spec §15, Tasks; the API is std/task/task.ctx. What isn't built (the Evented
 backend, and open questions) is in [threads.md](todo/threads.md). This section is how the built backend
 behaves, and why.
 
@@ -149,8 +149,9 @@ behaves, and why.
 `Io`, `Fs`, `Proc` (through `Io`) and `Threads` include `task::Cancel`, whose `#thread_local` statics
 are `current`, the running task's slot, and `deadline`, the calling thread's deadline (Deadlines,
 below), and so do `Net` (net.md) and `Stop`. `Threads` is
-`{ ..os::Threads, ..Mem, ..task::State, ..task::Cancel }`: permission to run tasks, with the
-backend's state, and `Mem` because the table lives in pages. Each is a capability without fields, so
+`{ ..os::Threads, ..Mem, ..task::Waking, ..task::Cancel }`: permission to run tasks, with the
+backend's state (`task::Waking` is `{ ..task::State, ..os::Events }`, what waking a guarded
+value's waiters needs, below), and `Mem` because the table lives in pages. Each is a capability without fields, so
 `main` receives them. Everything a capability std hands out reaches is safe from many threads at
 once: per-thread (`io`'s output buffer), behind a lock, or atomic. Only namespace `task` reads
 `current` and `deadline`; the platform's layers call `task::check`, `get_stop_error`, `can_stop`,
@@ -373,6 +374,46 @@ group whose tasks fail alone, as a server's connections do:
   `wait_all` say `from task` and `from group`, so what they give may point into what the group's
   tasks read, and can't outlive it (spec §14, Escape check, rule 9); keeping several adds no
   case of its own.
+
+### Waiting on a guarded value
+
+`sync::Guarded(T)` (spec §17, `sync`) is `{ monitor: Monitor, value: T }`, and its `Monitor`, a
+shared type of the module that the api doesn't export, is `{ lock, first, generation, changed,
+waking }`: the lock, the head of a wait list, a condition, and the `task::Waking` that
+`sync::make` was given, kept so that `with` and `swap` take no capability.
+
+- **One wait for a wake and a stop.** A task in `when` waits on its cancel object, which a stop
+  already signals (Cancellation), so a wake signals it too: the task sleeps in one wait that
+  either ends. A thread outside a task has no cancel object and waits on `changed`, with the
+  time left before its deadline.
+- **The list** chains the waiting tasks' slots by id and generation through a field of each
+  slot of its own, `wait_link` (not the group's `next` and `prev`, nor `waiting`), and only the
+  monitor's lock guards it. Each task links itself and unlinks itself before its wait returns,
+  so a listed slot's task is waiting and its slot can't end or be reused; `wake_waiters` panics
+  on a listed slot whose generation isn't the list's. A slot is in one list at a time, since
+  its task waits on one monitor at a time. Nothing takes the table's mutex: a listed slot's page
+  was made before its task began, and its cancel object with it, so the monitor's lock and the
+  table's are never held together by the monitor, and a stop (`ask_stop`, under the table's
+  mutex) takes no monitor's lock.
+- **The wait**, under the lock: clear the cancel object, then read the flag (acquire), and if it
+  is set signal the object again and fail `cancelled` (`task::settle`); fail `deadline_passed`
+  past the deadline; link the slot; unlock; wait on the object for the time left; lock; then
+  unlink, clear, read the flag, and if it is set signal again and fail `cancelled`. A stop sets
+  the flag before it signals, so a stop that came before a clear is seen by the read after it,
+  and one that comes after the read leaves the object signalled: no later blocking call misses
+  it. A wake can't come between the caller's look at the value and the link, which the lock
+  keeps together; one after the link finds the slot listed. The second clear drops a wake that
+  came late, so a later `thread::sleep` on the object doesn't end early for it.
+- **`when`** checks cancellation and the deadline (`task::check`) on every round before `ready`,
+  so a wait that ended for the deadline, or for nothing, fails there or looks again.
+- **`wake_all`**, under the lock, signals each listed slot's cancel object and broadcasts
+  `changed`, and keeps no slot past the lock.
+- **No destruction.** The lock and condition are `mutex::make`'s and `condition::make`'s static
+  initial values, valid to move until first used; nothing destroys them (spec §15, Tasks, rule
+  18), and on std's platforms nothing needs to.
+
+std's tests (std/tests/sync.ctx) race bursts of wakes against stops and deadlines hundreds of
+times: a lost stop hangs a round, and a wake of a reused slot panics.
 
 ### The interpreter
 

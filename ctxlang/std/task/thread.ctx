@@ -1,6 +1,7 @@
-// std: thread, atomic, mutex and condition. What runs concurrently is a task (std/task.ctx), on
-// a thread of the operating system; these are what threads share memory with: the atomics (spec
-// §13), a mutex or a condition, and what a thread does to itself, sleep and yield.
+// std: thread, mutex and condition. What runs concurrently is a task (task.ctx), on a thread of
+// the operating system; these are what threads share memory with, a mutex or a condition, and
+// what a thread does to itself, sleep and yield. What tasks share, checked, is sync's
+// (sync.ctx); this module's api is api.ctx.
 //
 //   struct Counter { lock: mutex::Mutex, n: u64 }
 //
@@ -20,15 +21,9 @@
 //   }
 
 namespace std {
-    // Permission to run tasks (std/task.ctx), and threads, and to wait for them. Only `main`
-    // receives it; a program that starts a thread is threaded, by the platform layer's thread
-    // entry (spec §15, Entry point, rule 8). It includes the platform layer's permission to start
-    // threads, Mem, since the task backend keeps its table in pages, and the backend's state.
-    capability Threads { ..os::Threads, ..Mem, ..task::State, ..task::Cancel }
-
     namespace thread {
         // The calling thread waits at least this long, or, in a task asked to stop, until then
-        // (std/task.ctx): it waits on the task's cancel object. Under a deadline (task::run_within)
+        // (task.ctx): it waits on the task's cancel object. Under a deadline (task::run_within)
         // it returns at the deadline, if that comes first, and at once once it has passed.
         fn sleep { mut threads: Threads, nanoseconds: u64 } {
             if task::check{ cancel = &threads } is err { return }
@@ -67,21 +62,8 @@ namespace std {
         // A thread that outlives every scope, as the task backend's workers do, starts through the
         // platform layer (os::thread_create), which is unchecked.
 
-        // A thread's handle and, once it has been joined, its result. Zero is no thread. Only a
-        // local, a local array's element, or a `mut` field: never copied, so it never moves while
-        // its thread writes its result into it.
-        #loan_holder
-        struct Handle(R) {
-            os: u64,                    // the platform layer's handle, while RUNNING
-            record: []mut u8,           // the copy of what it runs, from task's records
-            state: u32,                 // NONE or RUNNING
-            result: R,                  // what it returned, once joined
-        }
-
         const NONE: u32 = 0
         const RUNNING: u32 = 1
-
-        error out_of_resources          // no thread, or no room for what it runs
 
         // What a new thread is given, in its starter's frame until it has copied it. Its first field
         // says whose it is, a task's worker (task::Start) or a spawned thread's (Start), which
@@ -159,8 +141,6 @@ namespace std {
     // pthread_mutex_t. It lives in the memory the threads share, and doesn't move while one is
     // locked or waited on. Not recursive: locking one the calling thread holds never returns.
     namespace mutex {
-        type Mutex = os::Mutex
-
         fn make {} -> Mutex {
             return os::mutex_make{}
         }
@@ -191,8 +171,6 @@ namespace std {
     //   defer mutex::unlock{ mutex = &q.lock }
     //   while q.count == 0 { condition::wait{ condition = &q.not_empty, mutex = &q.lock } }
     namespace condition {
-        type Condition = os::Condition
-
         fn make {} -> Condition {
             return os::condition_make{}
         }

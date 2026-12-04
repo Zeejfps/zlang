@@ -4,6 +4,10 @@
 // handle is a local of the starter's, and the task never outlives the handle's scope: leaving it
 // without waiting cancels the task and waits for it there.
 //
+// This folder is a module, std/task/: api.ctx is what code outside it names of task, thread,
+// mutex, condition and sync, and the table below, its workers and a monitor's wait list are
+// its own.
+//
 //   fn load { mut fs: Fs, path: []u8, into: *mut Buffer } -> !usize { ... }
 //
 //   fn load_two { mut fs: Fs, mut threads: Threads, a: *mut Buffer, b: *mut Buffer } -> !usize {
@@ -49,55 +53,9 @@ namespace std {
             static table: Table
         }
 
-        // A task's handle and, once it has ended, its result. Zero is no task, as `Task(R){ .. }` is:
-        // no field is a setting (spec §15, Tasks, rule 4). Only a local, a local array's element, or
-        // a `mut` field: never copied, so it never moves while its task writes its result into it.
-        #loan_holder
-        struct Task(R) {
-            slot: u32,                  // the task's slot in the table, from 1, while RUNNING
-            generation: u32,            // the slot's, when the task started in it
-            state: u32,                 // NONE, RUNNING or ENDED (it ran at once: result holds its result)
-            result: R,                  // the task's result, once it has ended
-        }
-
-        // Tasks that end together. Zero is an empty group whose first failure cancels the others, as
-        // `Group{ .. }` is; `Group{ failures = Failures::keep, .. }` keeps its tasks' failures instead,
-        // and `kept` bounds how many it holds at once (spec §15, Tasks, rule 4: these two are its
-        // settings). The same places as a Task.
-        #loan_holder
-        struct Group {
-            #setting
-            failures: Failures,         // what a failing task does to the others
-            #setting
-            kept: u32,                  // keep: the most failures held at once; 0 means KEPT
-            tasks: u32,                 // tasks of the group that haven't ended
-            first: u32,                 // the slot of one of them, the head of their list; 0 if none
-            failed: bool,               // stop: whether `error` holds the first error of its tasks
-            cancelling: bool,           // whether it is being cancelled: new tasks start cancelled
-            error: !,                   // stop: the first error of its tasks
-            held: []mut error,          // keep: the failures held, a ring on std's heap; empty before the first
-            oldest: u32,                // keep: the index in `held` of the oldest failure held
-            count: u32,                 // keep: how many failures `held` holds
-            dropped: u64,               // keep: failures not held, past the most or for want of memory
-        }
-
-        // What a group's failing task does to the others.
-        enum Failures: u8 {
-            stop,                       // the first failure is the group's: it cancels the others, and wait_all returns it
-            keep,                       // a failure cancels nothing, and is held for wait_failure and wait_all_failures
-        }
-
         const NONE: u32 = 0
         const RUNNING: u32 = 1
         const ENDED: u32 = 2
-
-        error cancelled             // what a blocking call fails with, in a task that is cancelled
-        error deadline_passed       // what a blocking call fails with once the deadline it runs under has passed (run_within)
-        error out_of_resources      // no thread, or no room in the table
-
-        // What a blocking call fails with when it stops before its operation is done: its task
-        // was asked to stop, or its deadline passed. A cancel wins when both are so.
-        type Stopped = error(cancelled, deadline_passed)
 
         // ---- the API
 
@@ -407,7 +365,7 @@ namespace std {
         // passes cancels what it waits for, as a waiter asked to stop does; a task run at once is
         // part of its starter, and runs under it. A cancel wins over a deadline: in a task asked to
         // stop, calls fail with `cancelled`.
-        fn run_within(T, E: error) { mut cancel: Cancel, nanoseconds: u64, run: &fn{} -> E!T } -> E!T {
+        fn run_within(T, E: error) { mut cancel: Cancel, nanoseconds: u64, run: &fn{} -> E!T } -> E!T from run {
             let outer = cancel.deadline
             let now = os::read_deadline_clock{ &cancel }
             let mine = if nanoseconds > FOREVER - now { FOREVER } else { now + nanoseconds }
@@ -532,9 +490,6 @@ namespace std {
         // How long an idle worker waits for a task before it ends: 10 seconds.
         const IDLE: u64 = 10000000000
 
-        // A wait's time that has no end: get_time_left's without a deadline, and await's.
-        const FOREVER: u64 = 18446744073709551615
-
         // Slots per page of the table, and pages at most: 65536 tasks at once.
         const PER_PAGE: u32 = 64
         const PAGES: u32 = 1024
@@ -582,7 +537,12 @@ namespace std {
             sync_lock: u32,                     // held while sync changes, and while it is acted on
             next_free: u32,
             gresult: !,                         // a group's task's result
+            wait_link: Link,                    // the next waiter on the monitor its task waits on (sync.ctx)
         }
+
+        // A slot in a monitor's wait list, as its id and the generation it had when it was linked:
+        // 0 for none.
+        struct Link { id: u32, generation: u32 }
 
         // A worker: a thread that runs one task at a time, on its own stack.
         struct Worker {
@@ -629,7 +589,7 @@ namespace std {
             if t.free != 0 {
                 let f = slot_ptr{ t, id = t.free }
                 t.free = f.next_free
-                os::event_reset{ &threads, event = f.object }
+                os::event_reset{ events = &threads, event = f.object }
                 s = f
             } else {
                 if t.made == PER_PAGE * PAGES { return null }
@@ -656,6 +616,7 @@ namespace std {
             f.sync = false
             f.next = 0
             f.prev = 0
+            f.wait_link = Link{ id = 0, generation = 0 }
             return f
         }
 
@@ -743,7 +704,7 @@ namespace std {
             // The stack is larger than what the worker may use, so a frame that crosses the limit
             // still reaches the check, and the panic can be reported.
             let room: usize = if usable / 4 > 1048576 { usable / 4 } else { 1048576 }
-            let mut start = Start{ kind = thread::WORKER, slot = s, usable, started = 0 }
+            let mut start = Start{ kind = thread::WORKER, slot = s.id, usable, started = 0 }
             let handle = os::thread_create{ &threads, start = @cast(*mut u8, &start), stack_size = usable + room } ifnull { return false }
             // start is this frame's: the worker copies it before it says it has started.
             while @atomic_load_acquire(&start.started) == 0 { os::thread_yield{ &threads } }
@@ -753,8 +714,9 @@ namespace std {
 
         // What a new worker starts with, in its starter's frame until it has copied it.
         // kind first, which says to the platform layer's thread entry that it is a worker's
-        // (thread::entry).
-        struct Start { kind: u32, slot: *mut Slot, usable: usize, started: u32 }
+        // (thread::entry). The slot is its id, which begin finds in the table: what C hands the
+        // thread holds nothing the worker keeps.
+        struct Start { kind: u32, slot: u32, usable: usize, started: u32 }
 
         // A worker's first fn, which the platform's layer calls on the new thread (os::thread_create):
         // its stack limit and its label for a panic's report, then its first task. When the thread
@@ -766,7 +728,7 @@ namespace std {
             let mut threads = @cast(*Threads, start).*
             let mut io = @cast(*Io, start).*
             let s = @cast(*mut Start, start)
-            let first = s.slot
+            let first = slot_ptr{ t = table{ state = &threads }, id = s.slot }
             rt::thread_begin{ &threads, usable = s.usable, name = "task worker" }
             os::thread_name{ &threads, name = "task worker" }
             @atomic_store_release(&s.started, 1)
@@ -972,7 +934,7 @@ namespace std {
         fn ask_stop { mut threads: Threads, s: *mut Slot } {
             if s.state != RUNNING { return }
             @atomic_store_release(&s.flag, 1)
-            os::event_signal{ &threads, event = s.object }
+            os::event_signal{ events = &threads, event = s.object }
             if let c = s.waiting { condition::broadcast{ condition = c } }
             _ = interrupt{ &threads, s }
         }
@@ -1073,6 +1035,80 @@ namespace std {
         // passed.
         fn stopping { mut threads: Threads } -> bool {
             return check{ cancel = &threads } is err
+        }
+
+        // ---- a monitor's wait list (sync.ctx)
+        //
+        // A sync::Guarded's monitor lists the tasks that wait on it, so that a change wakes them
+        // through their cancel objects, which a stop signals too: one wait, for either. The list
+        // chains their slots through `wait_link`, its head in the monitor, and only the monitor's
+        // lock guards it: each task links itself, and unlinks itself before its wait returns, so
+        // a listed slot's task is waiting, and its slot can't end or be reused meanwhile. A slot
+        // is in one list at a time, since its task waits on one monitor at a time. Nothing here
+        // takes the table's mutex: a listed slot's page was made before its task began.
+
+        // The calling task's slot, which a monitor's wait lists, or null outside a task.
+        fn get_waiter { mut cancel: Cancel } -> ?*mut Slot {
+            return cancel.current
+        }
+
+        // Clears slot s's cancel object of wakes, under its monitor's lock, and keeps a stop:
+        // after the reset, it reads s's flag, and a stop that came meanwhile, or before, signals
+        // the object again, so that every later wait on it still returns at once. Then fails with
+        // `cancelled`. A stop sets the flag before it signals (ask_stop), so one that comes after
+        // the read leaves the object signalled.
+        fn settle { mut waking: Waking, s: *mut Slot } -> cancelled! {
+            os::event_reset{ events = &waking, event = s.object }
+            if @atomic_load_acquire(&s.flag) != 0 {
+                os::event_signal{ events = &waking, event = s.object }
+                return cancelled
+            }
+        }
+
+        // Links slot s first in the wait list whose head is first and generation, under its
+        // monitor's lock.
+        fn link_waiter { s: *mut Slot, mut first: u32, mut generation: u32 } {
+            s.wait_link = Link{ id = first, generation }
+            first = s.id
+            generation = s.generation
+        }
+
+        // Unlinks slot s from the wait list whose head is first and generation, under its
+        // monitor's lock. It is in it.
+        fn unlink_waiter { mut waking: Waking, s: *mut Slot, mut first: u32, mut generation: u32 } {
+            let next = s.wait_link
+            s.wait_link = Link{ id = 0, generation = 0 }
+            if first == s.id and generation == s.generation {
+                first = next.id
+                generation = next.generation
+                return
+            }
+            let t = table{ state = &waking }
+            let mut at = first
+            while at != 0 {
+                let p = slot_ptr{ t, id = at }
+                if p.wait_link.id == s.id and p.wait_link.generation == s.generation {
+                    p.wait_link = next
+                    return
+                }
+                at = p.wait_link.id
+            }
+            rt::fail{ msg = "task: a waiter that isn't in its monitor's wait list" }
+        }
+
+        // Signals the cancel object of each slot in the wait list whose head is first and
+        // generation, under its monitor's lock, and keeps no slot past it. A listed slot can't
+        // end, so one whose generation isn't the list's is a broken invariant: a panic.
+        fn wake_waiters { mut waking: Waking, first: u32, generation: u32 } {
+            if first == 0 { return }
+            let t = table{ state = &waking }
+            let mut at = Link{ id = first, generation }
+            while at.id != 0 {
+                let s = slot_ptr{ t, id = at.id }
+                if s.generation != at.generation { rt::fail{ msg = "task: a monitor's wait list holds a slot that was reused" } }
+                os::event_signal{ events = &waking, event = s.object }
+                at = s.wait_link
+            }
         }
     }
 }

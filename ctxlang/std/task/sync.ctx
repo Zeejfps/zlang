@@ -1,0 +1,191 @@
+// std: sync. What several tasks and their starter use at once, checked (spec §15, Tasks, rules
+// 12 to 18): `Guarded(T)`, a value under a lock, and `Atomic(T)`. Each is a shared type of this
+// module: built in place, never copied outside it, and reached only through its functions,
+// which are race-free whatever tasks call them at once.
+//
+//   fn bump { mut count: sync::Guarded(u64), times: u64 } -> ! {
+//       for _ in 0..times { sync::with{ guarded = &count, run = add_one{ _ } } }
+//   }
+//
+//   let mut count = sync::make(u64){ &threads, value = 0 }
+//   let mut a: task::Task(!)
+//   task::start{ &threads, task = &a, run = bump{ count = &count, times = 1000, _ } }
+//   sync::with{ guarded = &count, run = add_one{ _ } }        // meanwhile, shared too
+//   try task::wait{ &threads, task = &a }
+//
+// A Guarded(T) guards T's own bytes. What T reaches through a pointer or a slice is shared as
+// any pointer's target, unchecked: `get` and `swap` copy T, pointers and all. A T whose parts
+// point at each other (a list over an arena in T) is set up in place after `make`, inside
+// `with`, whose `run` may keep the value's place in the value.
+//
+// `with` runs its `run` under the lock, then wakes the tasks waiting in `when`, on every path,
+// failures included: nothing is rolled back. `when` waits until its `ready` holds of the value,
+// then runs as `with`; on every round, its first and each after a wake, it checks cancellation
+// and the deadline first (task::check), then `ready`. `ready` must depend only on the value,
+// and callbacks are to be short and never wait. Taking the lock isn't cancellable.
+//
+// Neither needs destroying: the lock and the condition are Windows' slim reader/writer lock and
+// condition variable, which need none, or a pthread mutex and condition initialised statically
+// (mutex::make, condition::make), which hold nothing out of line on glibc and macOS, and which
+// nothing destroys. Their memory goes with their place (spec §15, Tasks, rule 18).
+
+namespace std {
+    namespace sync {
+        #shared
+        struct Guarded(T) { monitor: Monitor, value: T }
+
+        // The lock a Guarded's value is under, and who waits for it to change: the tasks in
+        // `when`, listed through their slots (task.ctx, a monitor's wait list), whose head is
+        // `first` and `generation`, and threads outside a task, on `changed`. `waking` is the
+        // permission `make` was given, kept so that `with` and `swap` take none. Its own, not
+        // the api's.
+        #shared
+        struct Monitor {
+            lock: mutex::Mutex,
+            first: u32,
+            generation: u32,
+            changed: condition::Condition,
+            waking: task::Waking,
+        }
+
+        #shared
+        struct Atomic(T) { value: T }
+
+        // A Guarded holding `value`, built in place: `let mut g = sync::make(T){ &threads, value }`.
+        // Its lock and condition are their static initial values, valid to move until first used.
+        fn make(T) { mut threads: Threads, value: T } -> Guarded(T) from value {
+            return Guarded(T){ monitor = Monitor{ lock = mutex::make{}, first = 0, generation = 0, changed = condition::make{}, waking = threads }, value }
+        }
+
+        // Runs `run` on the value under the lock, wakes the tasks waiting in `when`, and gives
+        // what `run` returned, a failure too.
+        fn with(T, R) { mut guarded: Guarded(T) &into guarded, run: Action(T, R) into guarded } -> R from run {
+            mutex::lock{ mutex = &guarded.monitor.lock }
+            defer mutex::unlock{ mutex = &guarded.monitor.lock }
+            let r = run{ value = &guarded.value }
+            wake_all{ monitor = &guarded.monitor }
+            return r
+        }
+
+        // Waits until `ready` holds of the value, then runs `run` on it as `with` does: under the
+        // lock, waking the others, and gives what it returned. Fails with task::cancelled in a
+        // task asked to stop, and task::deadline_passed past the deadline it runs under
+        // (task::run_within), each checked before `ready` on every round, having run nothing.
+        fn when(T, R, E: error) { mut threads: Threads, mut guarded: Guarded(T) &into guarded, ready: &fn{ value: T } -> bool, run: &fn{ mut value: T &into value } -> E!R captures into value into guarded } -> error(E, task::cancelled, task::deadline_passed)!R from run {
+            mutex::lock{ mutex = &guarded.monitor.lock }
+            defer mutex::unlock{ mutex = &guarded.monitor.lock }
+            while true {
+                try task::check{ cancel = &threads }
+                if ready{ value = guarded.value } { break }
+                try wait{ &threads, monitor = &guarded.monitor }
+            }
+            let r = run{ value = &guarded.value }
+            wake_all{ monitor = &guarded.monitor }
+            return r
+        }
+
+        // A copy of the value, under the lock.
+        fn get(T) { mut guarded: Guarded(T) } -> T from guarded {
+            mutex::lock{ mutex = &guarded.monitor.lock }
+            defer mutex::unlock{ mutex = &guarded.monitor.lock }
+            return guarded.value
+        }
+
+        // Puts `next` in place of the value, under the lock, wakes the tasks waiting in `when`,
+        // and gives the value it replaced.
+        fn swap(T) { mut guarded: Guarded(T), next: T into guarded } -> T from guarded and next {
+            mutex::lock{ mutex = &guarded.monitor.lock }
+            defer mutex::unlock{ mutex = &guarded.monitor.lock }
+            let old = guarded.value
+            guarded.value = next
+            wake_all{ monitor = &guarded.monitor }
+            return old
+        }
+
+        // ---- the monitor
+
+        // Waits, under the monitor's lock, for a wake (wake_all), a stop or the deadline, and
+        // returns under it again, for its caller to look at the value again: maybe at once, or
+        // for nothing. Fails with task::cancelled if the calling task has been asked to stop, and
+        // task::deadline_passed once the deadline has passed.
+        //
+        // In a task it waits on the task's cancel object, which a wake and a stop both signal:
+        // it clears the object (task::settle, which keeps a stop), checks the deadline, links the
+        // task's slot, unlocks, waits for at most the time left, locks, then unlinks it and
+        // clears the object again, keeping a stop. A wake can't come between the caller's look at
+        // the value and the link, which the lock keeps apart; one that comes after it finds the
+        // slot listed, and signals the object, which nothing clears until the wait has ended.
+        // Every return holds the lock, with the slot not listed. Outside a task it waits on
+        // `changed`, which a wake broadcasts, for at most the time left.
+        fn wait { mut threads: Threads, mut monitor: Monitor } -> task::Stopped! {
+            let left = task::get_time_left{ cancel = &threads }
+            let s = task::get_waiter{ cancel = &threads } ifnull {
+                if left == 0 { return task::deadline_passed }
+                if left == task::FOREVER {
+                    condition::wait{ condition = &monitor.changed, mutex = &monitor.lock }
+                } else {
+                    _ = condition::wait_for{ &threads, condition = &monitor.changed, mutex = &monitor.lock, nanoseconds = left }
+                }
+                return
+            }
+            try task::settle{ waking = &threads, s }
+            if left == 0 { return task::deadline_passed }
+            task::link_waiter{ s, first = &monitor.first, generation = &monitor.generation }
+            mutex::unlock{ mutex = &monitor.lock }
+            os::event_wait{ &threads, waitable = os::event_waitable{ event = s.object }, nanoseconds = left }
+            mutex::lock{ mutex = &monitor.lock }
+            task::unlink_waiter{ waking = &threads, s, first = &monitor.first, generation = &monitor.generation }
+            try task::settle{ waking = &threads, s }
+        }
+
+        // Wakes every task and thread that waits on the monitor, under its lock: signals each
+        // listed slot's cancel object, and broadcasts `changed`.
+        fn wake_all { mut monitor: Monitor } {
+            task::wake_waiters{ waking = &monitor.waking, first = monitor.first, generation = monitor.generation }
+            condition::broadcast{ condition = &monitor.changed }
+        }
+
+        // ---- atomics: spec §13, Atomics, through a shared place
+
+        // An Atomic holding `value`, built in place: `let mut n = sync::atomic(u64){ value = 0 }`.
+        fn atomic(T) { value: T } -> Atomic(T) from value {
+            return Atomic(T){ value }
+        }
+
+        fn load(T) { mut atomic: Atomic(T) } -> T from atomic { return @atomic_load(&atomic.value) }
+        fn load_relaxed(T) { mut atomic: Atomic(T) } -> T from atomic { return @atomic_load_relaxed(&atomic.value) }
+        fn load_acquire(T) { mut atomic: Atomic(T) } -> T from atomic { return @atomic_load_acquire(&atomic.value) }
+
+        fn store(T) { mut atomic: Atomic(T), value: T into atomic } { @atomic_store(&atomic.value, value) }
+        fn store_relaxed(T) { mut atomic: Atomic(T), value: T into atomic } { @atomic_store_relaxed(&atomic.value, value) }
+        fn store_release(T) { mut atomic: Atomic(T), value: T into atomic } { @atomic_store_release(&atomic.value, value) }
+
+        // Each gives the value it replaced.
+        fn exchange(T) { mut atomic: Atomic(T), value: T into atomic } -> T from atomic and value { return @atomic_exchange(&atomic.value, value) }
+        fn exchange_relaxed(T) { mut atomic: Atomic(T), value: T into atomic } -> T from atomic and value { return @atomic_exchange_relaxed(&atomic.value, value) }
+        fn exchange_acquire(T) { mut atomic: Atomic(T), value: T into atomic } -> T from atomic and value { return @atomic_exchange_acquire(&atomic.value, value) }
+        fn exchange_release(T) { mut atomic: Atomic(T), value: T into atomic } -> T from atomic and value { return @atomic_exchange_release(&atomic.value, value) }
+        fn exchange_acquire_release(T) { mut atomic: Atomic(T), value: T into atomic } -> T from atomic and value { return @atomic_exchange_acquire_release(&atomic.value, value) }
+
+        // Stores `desired` if the value is `expected`: null if it did, and otherwise the value
+        // it found.
+        fn compare_exchange(T) { mut atomic: Atomic(T), expected: T, desired: T into atomic } -> ?T from atomic and desired { return @atomic_compare_exchange(&atomic.value, expected, desired) }
+        fn compare_exchange_relaxed(T) { mut atomic: Atomic(T), expected: T, desired: T into atomic } -> ?T from atomic and desired { return @atomic_compare_exchange_relaxed(&atomic.value, expected, desired) }
+        fn compare_exchange_acquire(T) { mut atomic: Atomic(T), expected: T, desired: T into atomic } -> ?T from atomic and desired { return @atomic_compare_exchange_acquire(&atomic.value, expected, desired) }
+        fn compare_exchange_release(T) { mut atomic: Atomic(T), expected: T, desired: T into atomic } -> ?T from atomic and desired { return @atomic_compare_exchange_release(&atomic.value, expected, desired) }
+        fn compare_exchange_acquire_release(T) { mut atomic: Atomic(T), expected: T, desired: T into atomic } -> ?T from atomic and desired { return @atomic_compare_exchange_acquire_release(&atomic.value, expected, desired) }
+
+        // Each gives the value before, and wraps as `+%` and `-%` do. T is an integer type.
+        fn add(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value { return @atomic_add(&atomic.value, value) }
+        fn add_relaxed(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value { return @atomic_add_relaxed(&atomic.value, value) }
+        fn add_acquire(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value { return @atomic_add_acquire(&atomic.value, value) }
+        fn add_release(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value { return @atomic_add_release(&atomic.value, value) }
+        fn add_acquire_release(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value { return @atomic_add_acquire_release(&atomic.value, value) }
+
+        fn subtract(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value { return @atomic_subtract(&atomic.value, value) }
+        fn subtract_relaxed(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value { return @atomic_subtract_relaxed(&atomic.value, value) }
+        fn subtract_acquire(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value { return @atomic_subtract_acquire(&atomic.value, value) }
+        fn subtract_release(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value { return @atomic_subtract_release(&atomic.value, value) }
+        fn subtract_acquire_release(T) { mut atomic: Atomic(T), value: T } -> T from &atomic and value { return @atomic_subtract_acquire_release(&atomic.value, value) }
+    }
+}

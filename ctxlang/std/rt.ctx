@@ -99,7 +99,7 @@ namespace std {
         #c_symbol{ name = "ctx_pages_set" }
         extern fn pages_set { mut mem: Mem, pages: Pages }
 
-        // ---- threads (std/thread.ctx)
+        // ---- threads (std/task/thread.ctx)
 
         // What the runtime calls when a task's worker, or a thread that called a
         // callback, ends: its standard output, written out. The runtime calls it only within
@@ -129,12 +129,12 @@ namespace std {
         extern fn thread_rename { mut threads: Threads, name: []u8 }
 
         // The task the calling thread, which task::begin started, runs from here on: its record
-        // (std/task.ctx, a copy of one), or null for none. A panic's call path on the thread then
+        // (std/task/task.ctx, a copy of one), or null for none. A panic's call path on the thread then
         // ends with where the task was started.
         #c_symbol{ name = "ctx_thread_task" }
         extern fn thread_runs { mut threads: Threads, record: ?*u8 }
 
-        // The name of the task fn whose record `record` is (std/task.ctx, a copy of one).
+        // The name of the task fn whose record `record` is (std/task/task.ctx, a copy of one).
         #c_symbol{ name = "ctx_task_name" }
         #pure
         extern fn task_name { record: *u8 } -> []u8

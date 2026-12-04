@@ -19,7 +19,7 @@
 //   }
 //
 // Calls block: `connect`, `accept`, `receive` and `send` wait, and in a task asked to stop they
-// fail with task::cancelled (std/task.ctx). A deadline is put on them with task::run_within,
+// fail with task::cancelled (std/task/task.ctx). A deadline is put on them with task::run_within,
 // past which they fail with task::deadline_passed: a deadline is cancellation at a time, the
 // caller's, not the socket's. A socket is a number, as a file is, which the program closes
 // once, when no task uses it. A socket may be used by two tasks at once, one receiving and one

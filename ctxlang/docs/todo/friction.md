@@ -240,8 +240,10 @@ as the write-ups gave them.
     which are http's workings, not its api. *Hit by 2:* std's json, std's websocket.
     *Begun:* a folder in std that holds an api.ctx is now a module, its files found at any
     depth (spec §17, rule 1; ctxc's driver, the suite, the fixpoint and toolchain.py list them
-    alike), so std's namespaces can draw the boundary; std's concurrency code becomes the first,
-    `std/task/` (docs/todo/sharing.md, section 3), once the bootstraps know of module folders.
+    alike), so std's namespaces can draw the boundary. The first is `std/task/` (sharing.md,
+    section 3): task, thread, mutex, condition and sync behind one `api.ctx`, which the rest of std
+    and the platform layers go through too; its table, workers, records and monitors' wait lists
+    are no longer anyone else's. json, utf8, http and websocket are still open.
 
 56. **No "undo on error".** A json write that could fail partway would have to restore the
     writer by hand so that a failed write leaves it unchanged (`let kept = writer.len`, then
@@ -352,7 +354,11 @@ as the write-ups gave them.
     A way to say "shared between tasks, guarded by this lock" that the compiler checks would
     say it. *Hit by 1:* std's websocket tests (each test's socket, Seen and Report); every
     zultree connection, with a reading and a sending task, will be written this way. Designed
-    in sharing.md: `#shared` types and std's `sync`.
+    in sharing.md: `#shared` types and std's `sync`. *Mostly fixed:* `#shared` types (spec §15,
+    Tasks, rules 12 to 18) and std's `sync::Guarded(T)` and `sync::Atomic(T)` (§17) share a
+    value checked, with no pointer; std's sync tests do. websocket's tests still reach their
+    socket, Seen and Report through pointers, until its Receiver and Sender split (sharing.md,
+    section 4).
 
 78. **ctxc can't say why a fn's summary keeps a field.** An error at a call, `` `back` keeps `r`
     in `c` ``, names the keep but not the store in the callee's body, or the callee of the

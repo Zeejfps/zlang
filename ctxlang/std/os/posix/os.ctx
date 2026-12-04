@@ -35,7 +35,7 @@ namespace std {
         // Reads some of standard input into `into`, which isn't empty. Returns how many; 0 at the end
         // or after an error.
         // In a task, or under a deadline, it first waits until standard input is readable, the task
-        // is asked to stop or the deadline passes (std/task.ctx), and then returns 0 as at the end.
+        // is asked to stop or the deadline passes (std/task/task.ctx), and then returns 0 as at the end.
         // Descriptor 0 stays blocking: other programs share it.
         fn read { mut io: Io, into: []mut u8 } -> usize {
             if task::can_stop{ cancel = &io } {
@@ -580,7 +580,7 @@ namespace std {
                         made[s] = theirs
                         ours[s] = if s == 0 { writes } else { reads }
                         // This program's end doesn't block: pipe_read and pipe_write poll it, with a
-                        // task's cancel object (std/task.ctx).
+                        // task's cancel object (std/task/task.ctx).
                         if sys::fcntl{ &proc, fd = ours[s], cmd = F_SETFL, arg = sys::O_NONBLOCK } < 0 { return proc_failed{ code = sys::proc_errno{ &proc }.* } }
                         fds[s] = theirs
                     }
@@ -1369,10 +1369,14 @@ namespace std {
             }
         }
 
-        // ---- threads (std/task.ctx, std/thread.ctx): pthreads
+        // ---- threads (std/task/task.ctx, std/task/thread.ctx): pthreads
 
         // Permission to start threads, which std's Threads includes.
         capability Threads
+
+        // Permission to signal and reset tasks' cancel objects, which std's task::Waking includes:
+        // what a wake of a monitor's waiters needs (std/task/sync.ctx), short of starting threads.
+        capability Events
 
         // Whether tasks may run concurrently: not only in the interpreter.
         const CONCURRENT: bool = true
@@ -1380,11 +1384,11 @@ namespace std {
         // What only the interpreter can't do.
         fn concurrency_unsupported { what: []u8 } { rt::fail{ msg = what } }
 
-        // A task's cancel object (std/task.ctx): an eventfd on Linux, a pipe on macOS, not
+        // A task's cancel object (std/task/task.ctx): an eventfd on Linux, a pipe on macOS, not
         // signalled; 0 if the system won't make one (sys::event_make).
         fn event_make { mut threads: Threads } -> u64 { return sys::event_make{ &threads } }
-        fn event_signal { mut threads: Threads, event: u64 } { sys::event_signal{ &threads, event } }
-        fn event_reset { mut threads: Threads, event: u64 } { sys::event_reset{ &threads, event } }
+        fn event_signal { mut events: Events, event: u64 } { sys::event_signal{ &events, event } }
+        fn event_reset { mut events: Events, event: u64 } { sys::event_reset{ &events, event } }
 
         // What poll waits on for it: a descriptor that is readable once it is signalled.
         fn event_waitable { event: u64 } -> u64 { return (event & 0xFFFFFFFF) - 1 }
@@ -1482,7 +1486,7 @@ namespace std {
             sys::set_thread_name{ &threads, name = &buf[0] }
         }
 
-        // ---- mutexes and conditions (std/thread.ctx): a pthread_mutex_t, 40 or 48 bytes on Linux
+        // ---- mutexes and conditions (std/task/thread.ctx): a pthread_mutex_t, 40 or 48 bytes on Linux
         // and 64 on macOS, and a pthread_cond_t, 48, as their static initializers make them.
 
         struct Mutex { sig: i64, rest: [7]u64 }
