@@ -44,12 +44,34 @@ _native = None            # path of the native ctxc, once built or found
 
 
 def std_files(platform=HOST):
-    """std's files, then its layer's for platform, relative to ROOT, as the names positions in
+    """std's files, its modules', then its layer's for platform, relative to ROOT, as the names positions in
     them use."""
     def ctx(*d):
-        return sorted(os.path.relpath(p, ROOT).replace(os.sep, '/') for p in glob.glob(os.path.join(ROOT, *d, '*.ctx')))
+        return ctx_files_in(os.path.join(ROOT, *d))
     shared = [] if platform == 'windows' else ctx('std', 'os', 'posix')
-    return ctx('std') + shared + ctx('std', 'os', platform)
+    return ctx('std') + std_module_files() + shared + ctx('std', 'os', platform)
+
+
+def std_module_files():
+    """The files of std's modules, relative to ROOT, as the driver finds them (spec §17, rule 1):
+    each folder in std that holds an api.ctx, with every file in it, at any depth: a folder's
+    own files, sorted, then its folders', in the order of their names."""
+    def tree(*d):
+        here = os.path.join(ROOT, *d)
+        own = ctx_files_in(here)
+        below = sorted(n for n in os.listdir(here) if os.path.isdir(os.path.join(here, n)))
+        return own + [f for n in below for f in tree(*d, n)]
+    return [f for n in sorted(os.listdir(os.path.join(ROOT, 'std')))
+            if os.path.isfile(os.path.join(ROOT, 'std', n, 'api.ctx')) for f in tree('std', n)]
+
+
+def ctx_files_in(here):
+    """The .ctx files directly in folder `here`, relative to ROOT, as the native loaders pick them
+    (fs::list, sorted): every file whose name ends in `.ctx`, case-sensitively, hidden ones too. Not
+    glob, which skips names starting with `.` and, on Windows, matches `.CTX`: a different set
+    would compile different C."""
+    return sorted(os.path.relpath(os.path.join(here, n), ROOT).replace(os.sep, '/')
+                  for n in os.listdir(here) if n.endswith('.ctx') and os.path.isfile(os.path.join(here, n)))
 
 
 def ctxc_files():

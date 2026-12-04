@@ -2649,15 +2649,26 @@ namespace drive {
         return one{ &heap, s = cat{ &heap, a = cat{ &heap, a = entry, b = sep }, b = rest } }
     }
 
-    // std's files, then those of its layer for os (spec §17): std/os/windows, or for Linux and
-    // macOS std/os/posix, which they share, and std/os/linux or std/os/macos. For the
-    // interpreter, its own layer, std/os/interp, and os's target.ctx.
+    // std's files, then those of its modules, then those of its layer for os (spec §17):
+    // std/os/windows, or for Linux and macOS std/os/posix, which they share, and std/os/linux or
+    // std/os/macos. For the interpreter, its own layer, std/os/interp, and os's target.ctx. A
+    // module of std's is a folder in std that holds an api.ctx (spec §10, Modules), with every
+    // file in it, at any depth.
     fn std_files { mut io: Io, mut fs: Fs, mut heap: Heap, home: []u8, os: Os, interp: bool } -> ?[][]u8 {
         let std_dir = join{ &heap, a = home, b = "std" }
         let layer = match os { windows => { "os/windows" } macos => { "os/macos" } linux => { "os/linux" } }
         let top = ctx_files{ &io, &fs, &heap, dir = std_dir } ifnull { return null }
         let mut all = list::new([]u8){ realloc = arena::alloc, &heap }
         add_all{ xs = &all, ys = top }
+        let names = fs::list{ &fs, &heap, realloc = arena::alloc, path = std_dir } iferr {
+            cannot{ &io, path = std_dir, what = utf8::from_literal{ "cannot list" } }
+            return null
+        }
+        for name in names {
+            let dir = join{ &heap, a = std_dir, b = name }
+            if kind_of{ &fs, path = dir } != 2 or kind_of{ &fs, path = join{ &heap, a = dir, b = "api.ctx" } } != 1 { continue }
+            if not add_tree_files{ &io, &fs, &heap, dir, xs = &all } { return null }
+        }
         if interp {
             let own = ctx_files{ &io, &fs, &heap, dir = join{ &heap, a = std_dir, b = "os/interp" } } ifnull { return null }
             add_all{ xs = &all, ys = own }
@@ -2671,6 +2682,25 @@ namespace drive {
         let own = ctx_files{ &io, &fs, &heap, dir = join{ &heap, a = std_dir, b = layer } } ifnull { return null }
         add_all{ xs = &all, ys = own }
         return list::items{ list = all }
+    }
+
+    // Adds the .ctx files in dir and in every folder below it to xs: each folder's own, sorted,
+    // then its folders', in the order of their names. False after saying why one can't be
+    // listed.
+    fn add_tree_files { mut io: Io, mut fs: Fs, mut heap: Heap, dir: []u8, mut xs: Strs } -> bool {
+        let own = ctx_files{ &io, &fs, &heap, dir } ifnull { return false }
+        add_all{ &xs, ys = own }
+        let names = fs::list{ &fs, &heap, realloc = arena::alloc, path = dir } iferr {
+            cannot{ &io, path = dir, what = utf8::from_literal{ "cannot list" } }
+            return false
+        }
+        for name in names {
+            let below = join{ &heap, a = dir, b = name }
+            if kind_of{ &fs, path = below } == 2 {
+                if not add_tree_files{ &io, &fs, &heap, dir = below, &xs } { return false }
+            }
+        }
+        return true
     }
 
     // The .ctx files in dir, as paths under it, sorted.

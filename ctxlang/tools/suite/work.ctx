@@ -619,6 +619,7 @@ namespace work {
                     tool::std_files{ &fs, &heap, home = r.s.home, up = cat{ &heap, a = r.s.home, b = "/" }, platform = host, &out }
                 } else if eq{ a = which, b = "interp" } {
                     tool::ctx_files{ &fs, &heap, home = r.s.home, up, dir = "std", &out }
+                    tool::std_module_files{ &fs, &heap, home = r.s.home, up, &out }
                     tool::ctx_files{ &fs, &heap, home = r.s.home, up, dir = "std/os/interp", &out }
                     try! list::push{ list = &out, item = cat{ &heap, a = up, b = cat3{ &heap, a = "std/os/", b = host, c = "/target.ctx" } } }
                 } else {

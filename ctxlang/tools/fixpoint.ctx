@@ -144,6 +144,7 @@ fn ctxc_build { mut io: Io, mut fs: Fs, mut proc: Proc, mut heap: Heap, ctxc: []
     try! list::push{ list = &argv, item = "build" }
     try! list::push{ list = &argv, item = out }
     if not ctx_files{ &io, &fs, &heap, dir = "std", xs = &argv } { return false }
+    if not module_files{ &io, &fs, &heap, dir = "std", xs = &argv } { return false }
     if not slice::eq_bytes{ a = platform, b = "windows" } {
         if not ctx_files{ &io, &fs, &heap, dir = "std/os/posix", xs = &argv } { return false }
     }
@@ -186,6 +187,39 @@ fn ctx_files { mut io: Io, mut fs: Fs, mut heap: Heap, dir: []u8, mut xs: Strs }
     return true
 }
 
+// Adds the files of each module in dir, a folder in it that holds an api.ctx, as the driver
+// finds std's (spec §17, rule 1): each folder's .ctx files, sorted, then its folders', in the
+// order of their names, at any depth. False after saying one can't be listed.
+fn module_files { mut io: Io, mut fs: Fs, mut heap: Heap, dir: []u8, mut xs: Strs } -> bool {
+    let names = fs::list(Heap){ &fs, &heap, realloc = arena::alloc, path = dir } iferr {
+        cannot{ &io, path = dir, what = "cannot list" }
+        return false
+    }
+    for name in names {
+        let below = cat{ &heap, a = cat{ &heap, a = dir, b = "/" }, b = name }
+        if is_dir{ &fs, path = below } and is_file{ &fs, path = cat{ &heap, a = below, b = "/api.ctx" } } {
+            if not tree_files{ &io, &fs, &heap, dir = below, &xs } { return false }
+        }
+    }
+    return true
+}
+
+// Adds dir's .ctx files, then those of the folders below it, at any depth, to xs.
+fn tree_files { mut io: Io, mut fs: Fs, mut heap: Heap, dir: []u8, mut xs: Strs } -> bool {
+    if not ctx_files{ &io, &fs, &heap, dir, &xs } { return false }
+    let names = fs::list(Heap){ &fs, &heap, realloc = arena::alloc, path = dir } iferr {
+        cannot{ &io, path = dir, what = "cannot list" }
+        return false
+    }
+    for name in names {
+        let below = cat{ &heap, a = cat{ &heap, a = dir, b = "/" }, b = name }
+        if is_dir{ &fs, path = below } {
+            if not tree_files{ &io, &fs, &heap, dir = below, &xs } { return false }
+        }
+    }
+    return true
+}
+
 // Where a and b first differ: "first difference at byte N, line L".
 fn difference { mut io: Io, a: []u8, b: []u8 } {
     let n = if a.len < b.len { a.len } else { b.len }
@@ -213,6 +247,10 @@ fn is_file { mut fs: Fs, path: []u8 } -> bool {
         ok => { return true }
         else => { return false }
     }
+}
+
+fn is_dir { mut fs: Fs, path: []u8 } -> bool {
+    return fs::size{ &fs, path } is fs::is_directory
 }
 
 // Creates directory path unless it is there; false after saying why it can't.

@@ -300,11 +300,33 @@ namespace tool {
     // ---- ctxc
 
     // std's files for platform's layer, as paths from `up` (a run of `../`, or HOME and a `/`):
-    // std's, then std/os/posix's unless it is Windows', then std/os/PLATFORM's, each sorted.
+    // std's, then its modules', then std/os/posix's unless it is Windows', then std/os/PLATFORM's,
+    // each sorted.
     fn std_files { mut fs: Fs, mut heap: Heap, home: []u8, up: []u8, platform: []u8, mut out: Strs } {
         ctx_files{ &fs, &heap, home, up, dir = "std", &out }
+        std_module_files{ &fs, &heap, home, up, &out }
         if not eq{ a = platform, b = "windows" } { ctx_files{ &fs, &heap, home, up, dir = "std/os/posix", &out } }
         ctx_files{ &fs, &heap, home, up, dir = cat{ &heap, a = "std/os/", b = platform }, &out }
+    }
+
+    // Adds the files of std's modules to out, as the driver finds them (spec §17, rule 1): each
+    // folder in std that holds an api.ctx, with every file in it, at any depth.
+    fn std_module_files { mut fs: Fs, mut heap: Heap, home: []u8, up: []u8, mut out: Strs } {
+        for name in names_in{ &fs, &heap, path = join{ &heap, a = home, b = "std" } } {
+            let dir = cat3{ &heap, a = "std", b = "/", c = name }
+            if kind_of{ &fs, path = join{ &heap, a = home, b = dir } } == 2 and kind_of{ &fs, path = join{ &heap, a = home, b = cat{ &heap, a = dir, b = "/api.ctx" } } } == 1 {
+                tree_files{ &fs, &heap, home, up, dir, &out }
+            }
+        }
+    }
+
+    // Adds HOME/dir's .ctx files to out, then those of the folders below it, at any depth.
+    fn tree_files { mut fs: Fs, mut heap: Heap, home: []u8, up: []u8, dir: []u8, mut out: Strs } {
+        ctx_files{ &fs, &heap, home, up, dir, &out }
+        for name in names_in{ &fs, &heap, path = join{ &heap, a = home, b = dir } } {
+            let below = cat3{ &heap, a = dir, b = "/", c = name }
+            if kind_of{ &fs, path = join{ &heap, a = home, b = below } } == 2 { tree_files{ &fs, &heap, home, up, dir = below, &out } }
+        }
     }
 
     // Adds HOME/dir's .ctx files to out, as UP + dir/NAME, sorted by name.

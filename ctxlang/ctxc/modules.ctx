@@ -13,9 +13,9 @@ namespace modules {
     type Heap = arena::Arena
 
     // Sets the module of each of files[from..], and returns the program's modules: of
-    // files[from..own], a build program's files from ctxc (spec §19, rule 16: ctxc/build's,
-    // which are a module, and ctxc's lexer and parser), and of files[own..], the program's own
-    // files. Each is in the modules its folder is in, as any file is. places[k] is the folder
+    // files[from..own], std's (its modules, spec §17, rule 1) and a build program's files from
+    // ctxc (spec §19, rule 16: ctxc/build's, which are a module, and ctxc's lexer and parser),
+    // and of files[own..], the program's own files. Each is in the modules its folder is in, as any file is. places[k] is the folder
     // files[own + k] counts as being in, where that isn't its own, as for a file a build
     // program generates, which is in its executable's root (spec §19, rule 13); places may be
     // empty. A program of one file of its own is in no module (rule 1), though ctxc's files

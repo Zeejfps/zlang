@@ -429,10 +429,10 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
             i = i + 1
         }
     }
-    // Modules (spec §10): which folder each of the program's own files is inside, and each of
-    // a build program's files from ctxc (ctxc/build is a module).
+    // Modules (spec §10): which folder each of the program's files is inside: std's (std's
+    // modules, spec §17), a build program's from ctxc (ctxc/build is a module), and its own.
     let own_places = if places.len > std_files { places[std_files..] } else { slice::empty([]u8){} }
-    let mods = modules::find{ &io, &fs, heap, diags, files = list::items{ list = files }, from = std_files, own = own_start, places = own_places, os = proc::os{ &proc } } ifnull { return 1 }
+    let mods = modules::find{ &io, &fs, heap, diags, files = list::items{ list = files }, from = 0, own = own_start, places = own_places, os = proc::os{ &proc } } ifnull { return 1 }
     let mut c = check::new{ files = list::items{ list = files }, modules = mods, std_files, heap, diags }
     c.own_from = own_start
     c.stack = drive::host_stack{ &proc } / 2
@@ -872,7 +872,7 @@ fn recovery { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args }
         }
     }
     let at = if src < std.len { src } else { src + own_start - std.len }
-    let mods = modules::find{ &io, &fs, heap = &names, diags = &diags, files = list::items{ list = files }, from = std.len, own = own_start, places = slice::empty([]u8){}, os } ifnull { return 1 }
+    let mods = modules::find{ &io, &fs, heap = &names, diags = &diags, files = list::items{ list = files }, from = 0, own = own_start, places = slice::empty([]u8){}, os } ifnull { return 1 }
     let mut program = recover::Program{ files = list::items{ list = files }, modules = mods, std_files = std.len, own_from = own_start, at, stack = drive::host_stack{ &proc } / 2, every = @as(u32, every) }
     let failures = recover::run{ &io, &heap, path, text = read[src], from = @as(usize, from), to = @as(usize, to), verbose, &program }
     return @as(_, failures > 0)

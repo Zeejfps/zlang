@@ -238,6 +238,10 @@ as the write-ups gave them.
     purpose or stay utf8's. websocket likewise writes its handshake with http's `put`, `put_field`
     and `is_tchar` and moves bytes with `send_to`, `receive_from`, `drain` and `finish_sending`,
     which are http's workings, not its api. *Hit by 2:* std's json, std's websocket.
+    *Begun:* a folder in std that holds an api.ctx is now a module, its files found at any
+    depth (spec §17, rule 1; ctxc's driver, the suite, the fixpoint and toolchain.py list them
+    alike), so std's namespaces can draw the boundary; std's concurrency code becomes the first,
+    `std/task/` (docs/todo/sharing.md, section 3), once the bootstraps know of module folders.
 
 56. **No "undo on error".** A json write that could fail partway would have to restore the
     writer by hand so that a failed write leaves it unchanged (`let kept = writer.len`, then

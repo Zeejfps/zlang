@@ -28,7 +28,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
 
-from toolchain import native_ctxc, std_files  # noqa: E402
+from toolchain import native_ctxc, std_files, std_module_files  # noqa: E402
 
 WORK = 50_000_000     # bytes per chunk: copies times what each parses and checks
 CTXC_EVERY = 50       # check every Nth copy of ctxc's files
@@ -36,7 +36,7 @@ TIMEOUT = 900         # seconds a chunk may take before it counts as hung
 
 
 def files(corpus, k):
-    """(label, path, program, every) for each file of the corpus, std/, std/os/*/ and ctxc/:
+    """(label, path, program, every) for each file of the corpus, std/, std's modules, std/os/*/ and ctxc/:
     program is the files it is checked with, [] for std's, and every says which copies are."""
     out = []
     if os.path.isdir(corpus):
@@ -50,6 +50,8 @@ def files(corpus, k):
     for sub in (('std',), ('std', 'os', '*')):
         for p in sorted(glob.glob(os.path.join(ROOT, *sub, '*.ctx'))):
             out.append((os.path.relpath(p, ROOT).replace(os.sep, '/'), p, [], 1))
+    for rel in std_module_files():
+        out.append((rel, os.path.join(ROOT, rel), [], 1))
     ctxc = sorted(glob.glob(os.path.join(ROOT, 'ctxc', '*.ctx')))
     for p in ctxc:
         out.append((os.path.relpath(p, ROOT).replace(os.sep, '/'), p, ctxc, CTXC_EVERY))
