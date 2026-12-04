@@ -21,6 +21,16 @@ fn bump(U) { p: *mut U, n: U } -> U {
     return load_acquire{ p }
 }
 
+// A pointer and a `?*T`: what is stored is the caller's, which outlives the locals it is kept in.
+fn pointers { mut io: Io, x: *i32, y: *i32 } {
+    let mut q: *i32 = x
+    _ = swap{ p = &q, v = y }
+    io::print_fmt{ &io, text = @fmt("{}\n", q.*) }
+    let mut o: ?*i32 = null
+    store{ p = &o, v = x }
+    if let z = load{ p = &o } { io::print_fmt{ &io, text = @fmt("{}\n", z.*) } }
+}
+
 fn main { mut io: Io } {
     let mut a: u64 = 5
     _ = add{ p = &a, n = 10 }
@@ -37,12 +47,7 @@ fn main { mut io: Io } {
     if let was = missed { io::print_fmt{ &io, text = @fmt("{}\n", was == Color::blue) } }
     let x: i32 = 7
     let y: i32 = 8
-    let mut q: *i32 = &x
-    _ = swap{ p = &q, v = &y }
-    io::print_fmt{ &io, text = @fmt("{}\n", q.*) }
-    let mut o: ?*i32 = null
-    store{ p = &o, v = &x }
-    if let z = load{ p = &o } { io::print_fmt{ &io, text = @fmt("{}\n", z.*) } }
+    pointers{ &io, x = &x, y = &y }
     let mut s: i8 = -3
     _ = add{ p = &s, n = -2 }
     io::print_fmt{ &io, text = @fmt("{}\n", load{ p = &s }) }

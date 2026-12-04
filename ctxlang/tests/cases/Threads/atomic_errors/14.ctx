@@ -2,5 +2,5 @@
 struct Point { x: i32 }
 fn store(T) { p: *mut T, v: T } { @atomic_store(p, v) }
 fn main {} {
-    let f = store(Point)  //~ error at 13: `store` uses `@atomic_store` on its `T`, which works on an integer, a bool, an enum or a pointer, not Point
+    let f = store(Point)  //~ error at 13: `store`: it keeps `v` in `p`, and a function value's type says what it keeps: give it one that says so, fn{ p: *mut Point, v: Point into p } //~ error at 13: `store` uses `@atomic_store` on its `T`, which works on an integer, a bool, an enum or a pointer, not Point
 }

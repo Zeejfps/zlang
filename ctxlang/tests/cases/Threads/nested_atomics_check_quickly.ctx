@@ -1,0 +1,11 @@
+// Nested atomics are checked in time linear in their depth: each of an atomic's arguments is
+// walked once, its first and last kept for what it reads and stores (spec §13, Atomics, rule 3).
+fn nest { p: *mut ?*mut u64, v: ?*mut u64 } {
+    @atomic_store(p, @atomic_exchange(p, @atomic_exchange(p, @atomic_exchange(p, @atomic_exchange(p, @atomic_exchange(p, @atomic_exchange(p, @atomic_exchange(p, @atomic_exchange(p, @atomic_exchange(p, @atomic_exchange(p, @atomic_exchange(p, @atomic_exchange(p, @atomic_exchange(p, @atomic_exchange(p, @atomic_exchange(p, @atomic_exchange(p, @atomic_exchange(p, @atomic_exchange(p, @atomic_exchange(p, @atomic_exchange(p, @atomic_exchange(p, @atomic_exchange(p, @atomic_exchange(p, @atomic_exchange(p, @atomic_exchange(p, @atomic_exchange(p, @atomic_exchange(p, @atomic_exchange(p, @atomic_exchange(p, @atomic_exchange(p, v)))))))))))))))))))))))))))))))
+}
+fn main {} {
+    let mut q: ?*mut u64 = null
+    nest{ p = &q, v = null }
+}
+
+//# compiles

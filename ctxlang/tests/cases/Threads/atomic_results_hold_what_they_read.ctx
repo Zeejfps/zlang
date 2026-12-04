@@ -1,0 +1,48 @@
+// An atomic that reads gives what its pointer points to holds, as `p.*` does (spec §13, Atomics,
+// rule 3): a load's, an exchange's or a compare and exchange's value may hold a local's address,
+// returned directly, from a fn whose summary says so, or through a fn value whose type does.
+fn load { p: **mut u64 } -> *mut u64 { return @atomic_load_acquire(p) }
+fn swap { p: *mut *mut u64, v: *mut u64 } -> *mut u64 { return @atomic_exchange(p, v) }
+fn swap_in { p: *mut ?*mut u64, v: *mut u64 } -> ?*mut u64 { return @atomic_compare_exchange(p, null, v) ifnull { return null } }
+fn direct {} -> *mut u64 {
+    let mut n: u64 = 1
+    let mut p: *mut u64 = &n
+    return @atomic_load(&p)  //~ error at 5: returned value holds the address of local `n` //~ note at -2:5: `n` is declared here
+}
+fn exchanged { v: *mut u64 } -> *mut u64 {
+    let mut n: u64 = 1
+    let mut p: *mut u64 = &n
+    return @atomic_exchange_relaxed(&p, v)  //~ error at 5: returned value holds the address of local `n` //~ note at -2:5: `n` is declared here
+}
+fn compared { v: *mut u64 } -> *mut u64 {
+    let mut n: u64 = 1
+    let mut p: *mut u64 = &n
+    if let was = @atomic_compare_exchange_acquire_release(&p, v, v) {
+        return was  //~ error at 9: returned value holds the address of local `n` //~ note at -3:5: `n` is declared here
+    }
+    return v
+}
+fn by_load {} -> *mut u64 {
+    let mut n: u64 = 1
+    let mut p: *mut u64 = &n
+    return load{ p = &p }  //~ error at 5: returned value holds the address of local `n` //~ note at -2:5: `n` is declared here
+}
+fn by_swap { v: *mut u64 } -> *mut u64 {
+    let mut n: u64 = 1
+    let mut p: *mut u64 = &n
+    return swap{ p = &p, v }  //~ error at 5: returned value holds the address of local `n` //~ note at -2:5: `n` is declared here
+}
+fn by_swap_in { v: *mut u64 } -> ?*mut u64 {
+    let mut n: u64 = 1
+    let mut p: ?*mut u64 = &n
+    return swap_in{ p = &p, v }  //~ error at 5: returned value holds the address of local `n` //~ note at -2:5: `n` is declared here
+}
+fn by_value {} -> *mut u64 {
+    let mut n: u64 = 1
+    let mut p: *mut u64 = &n
+    let f: fn{ p: **mut u64 } -> *mut u64 from p = load
+    return f{ p = &p }  //~ error at 5: returned value holds the address of local `n` //~ note at -3:5: `n` is declared here
+}
+fn main {} {
+    let f: fn{ p: **mut u64 } -> *mut u64 = load  //~ error at 45: `load`: its result may point into `p`, which its type here, fn{ p: **mut u64 } -> *mut u64, doesn't say; a call through it goes by the type, so write `from p` in the type
+}

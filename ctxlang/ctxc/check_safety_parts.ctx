@@ -356,6 +356,24 @@ namespace check {
         return no_vars{}
     }
 
+    // Whether builtin `name` is an atomic that stores its last argument through its first: a
+    // store, an exchange or a compare and exchange, of any order.
+    fn stores_atomically { name: []u8 } -> bool {
+        for op in ["atomic_store", "atomic_exchange", "atomic_compare_exchange"] {
+            if name.len >= op.len and slice::eq_bytes{ a = name[..op.len], b = op } { return true }
+        }
+        return false
+    }
+
+    // Whether builtin `name` is an atomic whose value is what its first argument points to held:
+    // a load, an exchange or a compare and exchange, of any order.
+    fn reads_atomically { name: []u8 } -> bool {
+        for op in ["atomic_load", "atomic_exchange", "atomic_compare_exchange"] {
+            if name.len >= op.len and slice::eq_bytes{ a = name[..op.len], b = op } { return true }
+        }
+        return false
+    }
+
     // Where a pointer value that holds what xs say points: the memory its origins reach.
     // LOAD says no field: memory reached only by a loaded pointer that no field's origin says
     // more of is memory no field reaches.
@@ -1923,9 +1941,26 @@ namespace check {
                 out = borrow_expr{ &c, &b, e = elem.* }
                 _ = borrow_expr{ &c, &b, e = count.* }
             }
-            builtin{ args } => {
+            builtin{ name, args } => {
+                // Each argument is walked once: an atomic's first and last are kept for below,
+                // since walking them again doubles the work at every nested atomic.
+                let mut first = borrow_empty{}
+                let mut last = borrow_empty{}
                 for i in 0..args.len {
-                    out = borrow_merge{ c, a = out, b = borrow_expr{ &c, &b, e = args[i] } }
+                    let v = borrow_expr{ &c, &b, e = args[i] }
+                    if i == 0 { first = v }
+                    if i + 1 == args.len { last = v }
+                    out = borrow_merge{ c, a = out, b = v }
+                }
+                // An atomic that reads gives what its pointer points to holds, as `p.*` does,
+                // before what it stores is there (§13, Atomics, rule 3).
+                if args.len > 0 and reads_atomically{ name = name.text } { out = borrow_through{ &c, b, value = first, e } }
+                // An atomic that stores keeps its last value where its pointer points, as
+                // `p.* = v` does.
+                if args.len > 1 and stores_atomically{ name = name.text } {
+                    let v = args[args.len - 1]
+                    let into = pointee_of{ c, xs = borrow_origins{ c, v = first } }
+                    borrow_store{ &c, &b, t = value_ty{ c, k = expr_key{ e = v } }, xs = borrow_origins{ c, v = last }, into }
                 }
             }
             ifx{ x } => { out = borrow_if_value{ &c, &b, x } }

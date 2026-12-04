@@ -812,6 +812,9 @@ namespace check {
                 if args.len > 0 and (slice::eq_bytes{ a = name.text, b = "slice" } or slice::eq_bytes{ a = name.text, b = "cast" }) {
                     return derives_raw{ &c, e = args[0] }
                 }
+                // An atomic that reads gives what its pointer points to holds, as `p.*` does
+                // (§13, Atomics, rule 3).
+                if args.len > 0 and reads_atomically{ name = name.text } { return read_plain{ &c, base = args[0], ks = no_vars{} } }
                 // A writer copies its holes' values, as a bind does.
                 let st = site_at{ c, e }
                 if st != null and st.value {
@@ -1063,6 +1066,7 @@ namespace check {
             }
             builtin{ name, args } => {
                 if args.len > 0 and (slice::eq_bytes{ a = name.text, b = "slice" } or slice::eq_bytes{ a = name.text, b = "cast" }) { return derives_deep_raw{ &c, e = args[0] } }
+                if args.len > 0 and reads_atomically{ name = name.text } { return read_deep{ &c, e = args[0] } }
                 let st = site_at{ c, e }
                 if st != null and st.value {
                     let mut out = no_vars{}

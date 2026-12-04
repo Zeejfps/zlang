@@ -393,3 +393,14 @@ as the write-ups gave them.
     parameter's variable with the argument's set there, as a function value's result does,
     would say it. *Hit by 1:* the cases of `error(E, a)` (spec §9, rule 5), where a generic
     taking a set that names E as its own F had to be written `same(error(E, cancelled))`.
+
+82. **A generic fn's keeps are judged on its `T`, not on the instance.** `fn store(T) { p: *mut
+    T, v: T } { p.* = v }` keeps `v` where `p` points, since a `T` may be a pointer, and so does
+    `@atomic_store(p, v)` once atomics' stores were kept (spec §13, Atomics, rule 3). Named as a
+    value with `T = Point`, which holds no pointer, `let f = store(Point)` says "`store`: it keeps
+    `v` in `p` … give it one that says so, fn{ p: *mut Point, v: Point into p }", and that type is
+    refused: "`into p`: `p` is read-only, of type *mut Point, which reaches no `*mut` or `[]mut`
+    that can hold a pointer, so nothing can be kept in it". No type the fn value can have is
+    accepted. Judging keeps per instance, or dropping those whose types can't hold a pointer for
+    an instance, would say it. *Hit by 1:* the case Threads/atomic_errors/14, which now expects
+    both errors.
