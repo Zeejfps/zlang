@@ -1,0 +1,5 @@
+namespace raw {
+    #shared
+    type Lock
+    fn lock {} -> Lock
+}

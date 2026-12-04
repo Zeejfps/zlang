@@ -1,0 +1,8 @@
+// What the check of shared types follows has no fixed depth (spec §15, Tasks, rules 14 and 15):
+// a shared type nested in 33 arrays is still found, and so is a copy at the end of a chain of
+// 40 generic fns, each giving its argument to the next.
+//# program: main.ctx lib/counter/api.ctx lib/counter/counter.ctx
+//# errors:
+//| main.ctx:79:5: error: [1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1]counter::Counter holds counter::Counter, a shared type, so outside module `lib/counter` a value of it is never given its zero value: initialize it with a call of its module's, `let mut x = f{ ... }`
+//| main.ctx:81:5: error: counter::Counter is a shared type, used outside module `lib/counter` only through `&x` given to `mut` fields, and `pass40` copies, moves, points to or zeroes a value of its `T`
+//|   main.ctx:76:29: note: `pass40` uses its `T` so here

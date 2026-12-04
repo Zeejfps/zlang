@@ -1,0 +1,9 @@
+// A shared type (spec §15, Tasks, rules 12 to 18) of a module's own: built in place by its
+// constructor, used through its operations, shared by tasks and their starter at once, and
+// given to an exclusive access once no loan of it lasts.
+//# program: main.ctx lib/counter/api.ctx lib/counter/counter.ctx
+//# stdout:
+//| 2005
+//| 0
+//| 0 5
+//| 11 12

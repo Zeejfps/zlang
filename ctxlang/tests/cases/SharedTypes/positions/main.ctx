@@ -1,0 +1,28 @@
+use std::Io
+
+// Where a value of a shared type may be, outside its module: a local, a struct's field, an
+// array's element, a distinct type's base. Not an optional's, a union's or an error's payload,
+// a pointer's or a slice's target, a const or a static.
+struct Pair { left: counter::Counter, right: [2]counter::Counter }
+type Wrapped = distinct counter::Counter
+struct Holder { c: ?counter::Counter }
+struct Ptr { p: *mut counter::Counter }
+union U { one{ c: counter::Counter }, none }
+error bad{ c: counter::Counter }
+type Alias = []counter::Counter
+const C: counter::Counter = counter::make{ start = 1 }
+capability Store { static c: counter::Counter }
+type Callback = fn{ c: counter::Counter }
+
+// A generic type given one is checked as its declaration places it.
+struct Box(T) { v: ?T }
+union Maybe(T) { some{ v: T }, none }
+struct Plain(T) { v: T }
+
+fn main {} {
+    let mut c = counter::make{ start = 0 }
+    let p: *mut counter::Counter = &c
+    let mut b: Box(counter::Counter)
+    let mut m: Maybe(counter::Counter)
+    let mut ok = Plain(counter::Counter){ v = counter::make{ start = 1 } }
+}

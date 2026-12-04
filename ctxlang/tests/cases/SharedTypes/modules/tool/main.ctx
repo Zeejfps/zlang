@@ -1,0 +1,4 @@
+fn main {} {
+    let mut g = gate::make{}
+    gate::pass{ gate = &g }
+}

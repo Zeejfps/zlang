@@ -155,7 +155,8 @@ types). Through a pointer, `p.x` is the field and `p.*` the value: no `->`, no `
   `(s.ptr + i).*` skips a slice's check. Keep these to hot loops whose bounds are checked once.
 - The **unchecked operations** (§13, Unchecked operations) are `@cast`, `@slice`, pointer
   arithmetic (`q + n`, so `(q + i).*` too), and declaring an
-  `extern fn`, an `extern union`, a C variable or a `#c_callback` or `#c_export` fn. A build
+  `extern fn`, an `extern union`, a C variable, a `#c_callback` or `#c_export` fn, or a
+  `#shared` type. A build
   can make them errors outside the directories it names (`build::deny_unchecked`, §19); the
   error names the checked form: `s[i]` and `a[lo..hi]`, `alloc::free` for one object from
   `alloc::new`, std's `math` for libm. A `cstr` from a `*u8` is a `@cast`; a string literal
@@ -385,10 +386,18 @@ fields and leaves the rest zero, `let mut g = task::Group{ .. }`. It is never as
 returned or kept in a struct, only passed to a `mut` field, `task = &t`.
 `task::start{ &threads, task = &t, run = load{ &fs, path, _ } }` lends what the bind borrows
 until `task::wait` ends it, or the handle's scope does, which cancels and waits.
-What a task and its starter both use while it runs, under a mutex or with atomics, is reached
-through a pointer taken before the start, `let p: *mut Shared = &shared`, which both use
-(`run = bump{ shared = p, _ }`, then `mutex::lock{ mutex = &p.lock }`); an array through a slice
-of it. Places through a pointer or a slice aren't checked (§15, Tasks, rule 9).
+What several tasks and their starter use at once is a **shared type**'s place (§15, Tasks,
+rules 12 to 18): a struct with `#shared`, declared in a module whose api.ctx says
+`#shared type Counter`, and reached only through its module's fns, which are trusted to be
+race-free (an unchecked declaration). Outside its module it is built in place,
+`let mut c = counter::make{ ... }` (`try` for a `E!T`), and never copied, assigned, compared,
+returned, passed read-only, zeroed or pointed to. A `mut` field of it is a shared access, and
+`mut c: Counter alone` an exclusive one; `&c` given to shared accesses in starts is borrowed
+shared, so the starter and other tasks keep giving `&c` to shared accesses until the waits, and
+an exclusive access takes it once no loan lasts; a shared access never becomes exclusive. The
+unchecked way is a pointer taken before the start, `let p: *mut Shared = &shared`, which both
+use under a mutex or with atomics (`run = bump{ shared = p, _ }`); an array through a slice of
+it. Places through a pointer or a slice aren't checked (§15, Tasks, rule 9).
 A group's first failure cancels the others; `let mut g = task::Group{ failures =
 task::Failures::keep, .. }` keeps them instead, on std's heap, at most `kept` at once (0 for 64),
 for `task::wait_failure{ &threads, group = &g }` (the oldest, or null once the group is empty) and

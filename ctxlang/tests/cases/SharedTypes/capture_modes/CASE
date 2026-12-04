@@ -1,0 +1,9 @@
+// A captured place keeps the mode of the field it was given to, not its type's (spec §15,
+// Tasks, rule 17), through a bind in a start, a local, a summary, a generic instance and `..`:
+// a starter that captures `&c` only through shared accesses still gives it to shared ones.
+//# program: main.ctx lib/counter/api.ctx lib/counter/counter.ctx
+//# errors:
+//| main.ctx:28:30: error: `c` is lent into `a` at 27:10, and held until `a` is ended
+//| main.ctx:32:30: error: `c` is lent into `a` at 31:16, and held until `a` is ended
+//| main.ctx:37:11: error: `c` is shared with what was lent into `a` at 36:16: until `a` is ended, it is given only as `&c` to shared accesses, `mut` fields of its shared type without `alone`
+//| main.ctx:38:13: error: `c` is shared with what was lent into `a` at 36:16: until `a` is ended, it is given only as `&c` to shared accesses, `mut` fields of its shared type without `alone`

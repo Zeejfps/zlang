@@ -1,0 +1,7 @@
+namespace gate {
+    // A gate tasks pass through at once.
+    #shared
+    struct Gate { n: u32 }
+    fn make {} -> Gate { return Gate{ n = 0 } }
+    fn pass { mut gate: Gate } { _ = @atomic_add(&gate.n, 1) }
+}

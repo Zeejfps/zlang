@@ -1,0 +1,6 @@
+namespace gate {
+    #shared
+    struct Gate { n: u32 }
+    fn make {} -> Gate { return Gate{ n = 0 } }
+    fn reset { mut gate: Gate alone } { gate.n = 0 }
+}

@@ -37,7 +37,9 @@ namespace types {
     const FLOATLIT: Id = 18
 
     // A context field of a function type, in declaration order.
-    struct Field { name: []u8, mutable: bool, ty: Id }
+    // alone: written `alone` after its type, an exclusive access to a shared type's place (spec
+    // §15, Tasks): part of a function type, as `mut` is.
+    struct Field { name: []u8, mutable: bool, ty: Id, alone: bool = false }
 
     // One part of a function's borrowing contract (§14, Escape check): field arg may be kept by
     // the result, if into is empty (`-> T from arg`), or in field into (`arg: T into into`), what
@@ -318,7 +320,7 @@ namespace types {
                 let mut fs = list::new(Field){ realloc = arena::alloc, heap = s.heap }
                 for i in 0..fields.len {
                     let f = fields[i]
-                    try! list::push{ list = &fs, item = Field{ name = f.name, mutable = f.mutable, ty = subst{ &s, t = f.ty, decl, args } } }
+                    try! list::push{ list = &fs, item = Field{ name = f.name, mutable = f.mutable, ty = subst{ &s, t = f.ty, decl, args }, alone = f.alone } }
                 }
                 return func{ &s, fields = list::items{ list = fs }, ret = subst{ &s, t = ret, decl, args }, bound, external, keeps, thread }
             }
@@ -436,7 +438,7 @@ namespace types {
                 let mut fs = list::new(Field){ realloc = arena::alloc, heap = s.heap }
                 for i in 0..fields.len {
                     let f = fields[i]
-                    try! list::push{ list = &fs, item = Field{ name = f.name, mutable = f.mutable, ty = zonk{ &s, t = f.ty } } }
+                    try! list::push{ list = &fs, item = Field{ name = f.name, mutable = f.mutable, ty = zonk{ &s, t = f.ty }, alone = f.alone } }
                 }
                 return func{ &s, fields = list::items{ list = fs }, ret = zonk{ &s, t = ret }, bound, external, keeps, thread }
             }
@@ -515,7 +517,7 @@ namespace types {
                     let f = fields[i]
                     // A C function's fields pair up in order; a ctxlang function's by name.
                     let g: ?Field = if external { fs[i] } else { find_field{ fields = fs, name = f.name } }
-                    if g == null or g.mutable != f.mutable or not unify{ &s, a = f.ty, b = g.ty } { return false }
+                    if g == null or g.mutable != f.mutable or g.alone != f.alone or not unify{ &s, a = f.ty, b = g.ty } { return false }
                     if external and not slice::eq_bytes{ a = f.name, b = g.name } { return false }
                 }
                 return unify{ &s, a = ret, b = r }
@@ -554,7 +556,7 @@ namespace types {
                 for i in 0..fields.len {
                     let f = fields[i]
                     let g: ?Field = if external { fs[i] } else { find_field{ fields = fs, name = f.name } }
-                    if g == null or g.mutable != f.mutable or not instance{ s, p = f.ty, t = g.ty, decl, args } { return false }
+                    if g == null or g.mutable != f.mutable or g.alone != f.alone or not instance{ s, p = f.ty, t = g.ty, decl, args } { return false }
                     if external and not slice::eq_bytes{ a = f.name, b = g.name } { return false }
                 }
                 return instance{ s, p = ret, t = r, decl, args }

@@ -1,0 +1,12 @@
+namespace inner {
+    #shared
+    struct Good { n: u32 }
+    struct Plain { n: u32 }
+    #shared
+    struct Unmarked { n: u32 }
+    #shared
+    struct Again { n: u32 }
+    fn good {} -> Good { return Good{ n = 0 } }
+    fn reset { mut good: Good } { good.n = 0 }
+    fn peek { mut good: Good alone } { _ = good.n }
+}

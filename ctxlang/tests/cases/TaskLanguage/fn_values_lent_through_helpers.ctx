@@ -1,0 +1,78 @@
+use std::{Threads, task}
+
+// What a function value a fn lends may be, its own read-only fields among them, reaches every
+// caller's loan however it is passed on (spec §15, Tasks, rule 10): in a bind given to another
+// helper, by `..`, through a function value whose type says it lends it (`into t`), and through
+// one that captures it (`captures into t`). Each caller then can't write what the value it gave
+// holds, nor let the handle outlive it, while the task may run.
+fn run_it { work: &fn{} } -> ! { work{} }
+fn invoke { work: &fn{} } { work{} }
+fn spawn { mut threads: Threads, mut t: task::Task(!), work: &fn{} } {
+    task::start{ &threads, task = &t, run = run_it{ work, _ } }
+}
+type Submit = fn{ mut threads: Threads, mut t: task::Task(!), work: &fn{} into t }
+type Go = &fn{ mut threads: Threads, mut t: task::Task(!) } captures into t
+
+fn nested { mut threads: Threads, mut t: task::Task(!), work: &fn{} } {
+    spawn{ &threads, t = &t, work = invoke{ work, _ } }
+}
+fn forwarded { mut threads: Threads, mut t: task::Task(!), work: &fn{} } {
+    spawn{ &threads, t = &t, .. }
+}
+fn indirect { mut threads: Threads, mut t: task::Task(!), work: &fn{}, submit: Submit } {
+    submit{ &threads, t = &t, work = invoke{ work, _ } }
+}
+fn captured { mut threads: Threads, mut t: task::Task(!), work: &fn{} } {
+    let go: Go = spawn{ work = invoke{ work, _ }, _ }
+    go{ &threads, t = &t }
+}
+fn setter { mut n: u64 } { n = 1 }
+
+fn main { mut threads: Threads } -> ! {
+    let mut n: u64 = 0
+    let mut a: task::Task(!)
+    nested{ &threads, t = &a, work = setter{ n = &n, _ } }
+    n = 1  //~ error at 5: `n` is lent into `a` at 34:11, and held until `a` is ended
+    try task::wait{ &threads, task = &a }
+    forwarded{ &threads, t = &a, work = setter{ n = &n, _ } }
+    n = 2  //~ error at 5: `n` is lent into `a` at 37:14, and held until `a` is ended
+    try task::wait{ &threads, task = &a }
+    indirect{ &threads, t = &a, work = setter{ n = &n, _ }, submit = spawn }
+    n = 3  //~ error at 5: `n` is lent into `a` at 40:13, and held until `a` is ended
+    try task::wait{ &threads, task = &a }
+    captured{ &threads, t = &a, work = setter{ n = &n, _ } }
+    n = 4  //~ error at 5: `n` is lent into `a` at 43:13, and held until `a` is ended
+    try task::wait{ &threads, task = &a }
+}
+
+fn outlive_nested { mut threads: Threads } {
+    let mut a: task::Task(!)
+    {
+        let mut n: u64 = 0
+        nested{ &threads, t = &a, work = setter{ n = &n, _ } }  //~ error at 15: `a` is declared outside the scope of `n`, which what is lent into it borrows: declare `a` where `n` is, or inside
+    }
+}
+
+fn outlive_forwarded { mut threads: Threads } {
+    let mut a: task::Task(!)
+    {
+        let mut n: u64 = 0
+        forwarded{ &threads, t = &a, work = setter{ n = &n, _ } }  //~ error at 18: `a` is declared outside the scope of `n`, which what is lent into it borrows: declare `a` where `n` is, or inside
+    }
+}
+
+fn outlive_indirect { mut threads: Threads } {
+    let mut a: task::Task(!)
+    {
+        let mut n: u64 = 0
+        indirect{ &threads, t = &a, work = setter{ n = &n, _ }, submit = spawn }  //~ error at 17: `a` is declared outside the scope of `n`, which what is lent into it borrows: declare `a` where `n` is, or inside
+    }
+}
+
+fn outlive_captured { mut threads: Threads } {
+    let mut a: task::Task(!)
+    {
+        let mut n: u64 = 0
+        captured{ &threads, t = &a, work = setter{ n = &n, _ } }  //~ error at 17: `a` is declared outside the scope of `n`, which what is lent into it borrows: declare `a` where `n` is, or inside
+    }
+}

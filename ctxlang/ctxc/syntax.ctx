@@ -81,7 +81,7 @@ namespace syntax {
     // Escape check); place_into: those after `&into` (`mut x: T &into y`), where it may keep the
     // place given for a `mut` field. ends: `ends` after the type (`mut task: Task(R) ends`),
     // which says the function ends every loan in the loan holder the field is (§15, Tasks).
-    struct Param { span: Span, attrs: []Attr, mutable: bool, name: Name, ty: TypeExpr, into: []Name, ends: ?Span, place_into: []Name = [] }
+    struct Param { span: Span, attrs: []Attr, mutable: bool, name: Name, ty: TypeExpr, into: []Name, ends: ?Span, place_into: []Name = [], alone: ?Span = null }
 
     // A field of a struct, an extern union, a union variant's payload, an error or a capability,
     // with its attributes, on the lines before its span, as a declaration has. In a capability's

@@ -1,0 +1,4 @@
+fn main {} {
+    let mut b = game::board{}
+    let mut l = raw::lock{}
+}

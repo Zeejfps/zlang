@@ -1,0 +1,12 @@
+namespace gate {
+    #shared
+    type Gate
+    // Holds a gate: a type holding a shared type is built in place too.
+    type Pair
+    error closed
+
+    fn open { fail: bool } -> error(closed)!Gate
+    fn pair { n: u32 } -> error(closed)!Pair
+    fn count { mut gate: Gate } -> u32
+    fn first { mut pair: Pair } -> u32
+}

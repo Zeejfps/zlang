@@ -1,0 +1,20 @@
+use std::{Threads, task}
+
+// A function value that holds a place (spec §6) uses it when it is called, or passed on to what
+// may call it, by name or by `..`: while a task holds the place, that is an error, as using the
+// place is (§15, Tasks, rule 9).
+fn set { mut n: u64 } { n = 1 }
+fn work { mut n: u64 } -> ! { n = 2 }
+fn call { f: &fn{} } { f{} }
+
+fn main { mut threads: Threads } -> ! {
+    let mut n: u64 = 0
+    let f = set{ n = &n, _ }
+    let mut t: task::Task(!)
+    task::start{ &threads, task = &t, run = work{ n = &n, _ } }
+    f{}  //~ error at 5: `n` is lent into `t` at 14:16, and held until `t` is ended
+    call{ f }  //~ error at 11: `n` is lent into `t` at 14:16, and held until `t` is ended
+    call{ .. }  //~ error at 9: `n` is lent into `t` at 14:16, and held until `t` is ended
+    try task::wait{ &threads, task = &t }
+    f{}
+}

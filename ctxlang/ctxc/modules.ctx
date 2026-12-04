@@ -351,6 +351,8 @@ namespace modules {
         match x.syn.k {
             func{ external } => { stays = not external }
             cap{ fields } => { if let fs = fields { for g in fs { if g.stat or g.external { stays = true } } } }
+            // A shared type is opaque in its api, with its attribute (spec §15, Tasks).
+            record => { stays = x.shared }
             else => {}
         }
         if not stays {
@@ -360,6 +362,7 @@ namespace modules {
         for a in x.syn.attrs { if is_hook{ c, a, ns = x.ns } { try! list::push{ list = &out, item = a.span } } }
         match x.syn.k {
             func{ body } => { try! list::push{ list = &out, item = source::Span{ file = x.syn.span.file, start = x.syn.span.start, end = body.span.start } } }
+            record{ name } => { try! list::push{ list = &out, item = name.span } }
             cap{ fields, includes } => {
                 for inc in includes { try! list::push{ list = &out, item = inc.span } }
                 if let fs = fields { for g in fs { if not g.stat and not g.external { try! list::push{ list = &out, item = g.span } } } }
@@ -472,6 +475,8 @@ namespace modules {
         match x.syn.k {
             func{ external } => { stays = not external }
             cap{ fields } => { if let fs = fields { for g in fs { if g.stat or g.external { stays = true } } } }
+            // A shared type is opaque in its api, with its attribute (spec §15, Tasks).
+            record => { stays = x.shared }
             else => {}
         }
         if not stays {
@@ -529,6 +534,23 @@ namespace modules {
                     }
                     try! utf8::push{ &b, s = utf8::from_literal{ " }" } }
                 }
+                indent{ &out, depth }
+                try! utf8::push_bytes{ b = &out, bytes = utf8::view{ b }.bytes }
+                try! utf8::push{ b = &out, s = utf8::from_literal{ "\n" } }
+            }
+            record{ name, tparams } => {
+                let mut b = utf8::builder{ realloc = arena::alloc, heap = c.heap }
+                try! utf8::push_fmt{ &b, text = @fmt("type {}", s{ b = name.text }.bytes) }
+                if tparams.len > 0 {
+                    try! utf8::push{ &b, s = utf8::from_literal{ "(" } }
+                    for t at i in tparams {
+                        if i > 0 { try! utf8::push{ &b, s = utf8::from_literal{ ", " } } }
+                        try! utf8::push_bytes{ &b, bytes = t.text }
+                    }
+                    try! utf8::push{ &b, s = utf8::from_literal{ ")" } }
+                }
+                indent{ &out, depth }
+                try! utf8::push{ b = &out, s = utf8::from_literal{ "#shared\n" } }
                 indent{ &out, depth }
                 try! utf8::push_bytes{ b = &out, bytes = utf8::view{ b }.bytes }
                 try! utf8::push{ b = &out, s = utf8::from_literal{ "\n" } }

@@ -90,6 +90,7 @@ namespace check {
         any_thread: bool = false,       // and `any_thread = true`: from any thread, holding no capability
         thread_bound: bool = false,     // a capability with `#thread_bound`, not those that include one
         task_handle: bool = false,      // a struct with `#loan_holder`: std's task::Task(R) and Group
+        shared:   bool = false,         // a struct with `#shared`, or its api.ctx's `#shared type` (§15, Tasks)
         settings: []u32 = [],           // a loan holder's fields with `#setting`, by index: what its literal may give
         tasky:    bool = false,         // a fn whose body starts tasks or passes handles (task_borrows)
         includes: []u32,                // what a capability includes, directly or not (§15)
@@ -147,9 +148,9 @@ namespace check {
     // The attributes the compiler declares, in the universe: `#comptime` (§18, Comptime fns),
     // `#start` and `#panic` (§15, Entry point), `#stack_limit` and `#thread_local` on a static (§15, rule 13), `#pure` on an extern fn (§18, Extern functions, rule 8), and tasks' (§15, Tasks):
     // `#thread_bound` on a capability, `#loan_holder` on a struct, `#setting` on a loan holder's
-    // field, and `#scope_end` on a holder's fn. The C
+    // field, `#scope_end` on a holder's fn, and `#shared` on a struct. The C
     // attributes (§18): `#c_symbol`, `#c_callback`, `#c_export`, and `#c_link` on a capability.
-    enum Attribute: u8 { comptime, start, panic, stack_limit, thread_local, pure, thread_bound, loan_holder, setting, scope_end, test, test_main, c_symbol, c_callback, c_export, c_link }
+    enum Attribute: u8 { comptime, start, panic, stack_limit, thread_local, pure, thread_bound, loan_holder, setting, scope_end, test, test_main, c_symbol, c_callback, c_export, c_link, shared }
 
     struct Space {
         name:   []u8,
@@ -286,6 +287,11 @@ namespace check {
         fmts:      list::List(syntax::Expr, Heap),    // the body's @fmt calls, whose pieces are settled at the end (put_calls)
         eq_uses:   list::List(EqUse, Heap),           // the body's `==`, `@hash` and `<` that need a type to have them, checked at its end
         needs:     list::List(Need, Heap),            // generic parameters that must have `==`, `@hash` or an order
+        moves:     list::List(Moves, Heap),           // generic parameters whose values a body copies or moves (check_shared.ctx)
+        sv_fn:     u32 = NONE,                        // the fn whose body or signature check_shared.ctx walks
+        sv_from:   u32 = NONE,                        // the module the code it walks is in
+        sv_leaves: map::Map(u32, []Leaf, Heap),       // what each type holds by value (shared_leaves)
+        any_shared: bool = false,                     // whether the program declares a shared type
         generic_uses: list::List(GenericUse, Heap),   // generic fns named with type arguments, in every body
         vars:      list::List(Var, Heap),             // the locals of every body, by index
         scope:     list::List(Binding, Heap),         // what is in scope, innermost last
@@ -771,6 +777,7 @@ namespace check {
             tests = list::new(TestFn){ realloc = arena::alloc, &heap },
             eq_uses = list::new(EqUse){ realloc = arena::alloc, &heap },
             needs = list::new(Need){ realloc = arena::alloc, &heap },
+            moves = list::new(Moves){ realloc = arena::alloc, &heap },
             generic_uses = list::new(GenericUse){ realloc = arena::alloc, &heap },
             vars = list::new(Var){ realloc = arena::alloc, &heap },
             scope = list::new(Binding){ realloc = arena::alloc, &heap },
@@ -875,6 +882,7 @@ namespace check {
             trets = list::new(TState){ realloc = arena::alloc, &heap },
             tloops = list::new(TLoop){ realloc = arena::alloc, &heap },
             tsums = map::new(u32, TaskSum){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
+            sv_leaves = map::new(u32, []Leaf){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
             tsum_busy = map::new(u32, bool){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
             lends = map::new(u32, []Lend){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
             ends_of = map::new(u32, []u32){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
@@ -921,6 +929,7 @@ namespace check {
         put_name{ &c, ns = UNIVERSE, values = false, name = "pure", e = Entry::attr{ a = Attribute::pure } }
         put_name{ &c, ns = UNIVERSE, values = false, name = "thread_bound", e = Entry::attr{ a = Attribute::thread_bound } }
         put_name{ &c, ns = UNIVERSE, values = false, name = "loan_holder", e = Entry::attr{ a = Attribute::loan_holder } }
+        put_name{ &c, ns = UNIVERSE, values = false, name = "shared", e = Entry::attr{ a = Attribute::shared } }
         put_name{ &c, ns = UNIVERSE, values = false, name = "setting", e = Entry::attr{ a = Attribute::setting } }
         put_name{ &c, ns = UNIVERSE, values = false, name = "scope_end", e = Entry::attr{ a = Attribute::scope_end } }
         put_name{ &c, ns = UNIVERSE, values = false, name = "test", e = Entry::attr{ a = Attribute::test } }
@@ -960,6 +969,8 @@ namespace check {
         check_apis{ &c }
         check_contracts{ &c }
         check_fn_values{ &c }
+        shared_bodies{ &c }
+        shared_moves{ &c }
         derived_needs{ &c }
         check_declared{ &c }
         finish_escapes{ &c }
@@ -1024,6 +1035,7 @@ namespace check {
         each{ &c, xs = c.externs, what = Phase::sigs }
         compiler_attributes{ &c }
         task_decls{ &c }
+        shared_decls{ &c }
         c.ptr_faults = faults_hold_ptr{ &c, ds = list::items{ list = c.faults } }
     }
 
@@ -1440,7 +1452,7 @@ namespace check {
                     errorf{ &c, at = f.span, msg = @fmt("error `{}`'s field `{}` can't hold {}: a payload holds no `!T` or error", name, f.name.text, tstr{ c, t }.bytes) }
                 }
             }
-            push{ xs = &out, n = types::Field{ name = f.name.text, mutable = false, ty = t } }
+            push{ xs = &out, n = types::Field{ name = f.name.text, mutable = false, ty = t, .. } }
             if twice { poison_field{ xs = &out, name = f.name.text } }
         }
         return list::items{ list = out }
@@ -1541,7 +1553,7 @@ namespace check {
                 }
                 let came = cap_member{ out = list::items{ list = out }, from = list::items{ list = from }, vars = list::items{ list = vars }, vfrom = list::items{ list = vfrom }, name = f.name.text }
                 if came != null and f.name.text.len > 0 { cap_clash{ &c, x, name = f.name, at = f.span, came } }
-                push{ xs = &out, n = types::Field{ name = f.name.text, mutable = false, ty = t } }
+                push{ xs = &out, n = types::Field{ name = f.name.text, mutable = false, ty = t, .. } }
                 push{ xs = &from, n = NONE }
                 i = i + 1
             }
@@ -1995,6 +2007,17 @@ namespace check {
         return types::ERROR
     }
 
+    // Whether t is a struct written with `#shared` (§15, Tasks), before the attributes are
+    // applied.
+    fn marked_shared { c: Checker, t: Id } -> bool {
+        let record{ decl } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } else { return false }
+        let x = get_decl{ c, d = decl }
+        for a in x.syn.attrs {
+            if let w = compiler_attr{ c, a, ns = x.ns } { if w == Attribute::shared { return true } }
+        }
+        return false
+    }
+
     // Whether t is a struct written with `#loan_holder`, before the attributes are applied.
     fn marked_holder { c: Checker, t: Id } -> bool {
         let record{ decl } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } else { return false }
@@ -2116,7 +2139,14 @@ namespace check {
             if lit { c.lit_at = f.ty.span }
             let t = rtype{ &c, te = f.ty, sc, allow_bound = not f.mutable }
             c.lit_at = null
-            push{ xs = &out, n = types::Field{ name = f.name.text, mutable = f.mutable, ty = t } }
+            // `alone`: an exclusive access to a shared type's place (§15, Tasks). A `mut` field of
+            // a type that holds one is exclusive already.
+            if let at = f.alone {
+                if not f.mutable or not marked_shared{ c, t } {
+                    errorf{ &c, at, msg = @fmt("`alone` applies only to a `mut` field of a shared type, an exclusive access to its place: `mut {}: S alone`, where `S` is a `#shared` struct", f.name.text) }
+                }
+            }
+            push{ xs = &out, n = types::Field{ name = f.name.text, mutable = f.mutable, ty = t, alone = f.alone != null } }
         }
         return list::items{ list = out }
     }

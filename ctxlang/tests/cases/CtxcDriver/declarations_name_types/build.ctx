@@ -6,6 +6,7 @@ use build::Build
 // name_decl spells them, and find_decl's finds.
 fn build { mut b: Build, mut io: Io, mut fs: Fs, mut mem: Mem } {
     let exe = build::exe{ &b, name = "t", root = "src" }
+    build::add_sources{ &b, exe, dir = "src/gate" }
     let found = try! build::declarations{ &b, &fs, &mem, exe }
     let probe = build::find_decl{ found, path = "probe::Probe" } ifnull { @panic("no probe::Probe") }
     for f in found.decls[probe].fields {
@@ -22,6 +23,15 @@ fn build { mut b: Build, mut io: Io, mut fs: Fs, mut mem: Mem } {
             let spelt = build::name_decl{ found, decl = d, from }
             io::print_fmt{ &io, text = @fmt("  from {}: {}\n", if from.len == 0 { "the top" } else { from }, spelt ifnull { "-" }) }
         }
+    }
+    // A shared type's Decl has its `#shared` among its attributes, its api.ctx's opaque one too;
+    // a fn's context field says whether it is `alone`.
+    for d in found.decls {
+        if d.name == "reset" and d.path == "gate" {
+            for f in d.fields { io::print_fmt{ &io, text = @fmt("gate::reset{}: {} alone: {}\n", if d.api { " in api.ctx" } else { "" }, f.name, f.alone) } }
+        }
+        if d.name != "Gate" { continue }
+        for a in d.attrs { io::print_fmt{ &io, text = @fmt("gate::Gate{}: #{}\n", if d.api { " in api.ctx" } else { "" }, a.name) } }
     }
     // find_decl finds declarations alone, by their full paths.
     for path in ["game", "Dir", "world::Cell(u8)", "Generated"] {

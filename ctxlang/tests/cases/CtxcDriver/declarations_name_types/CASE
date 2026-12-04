@@ -9,7 +9,8 @@
 // spelling in `game`, which declares its own, nor `world::Pos` there, which has a `world` of
 // its own. name_decl does the same for a declaration, a value by value lookup (`helper`),
 // and find_decl finds one by its full path, of any kind, std's too, but no namespace and no
-// text that isn't a full path.
+// text that isn't a full path. A field's `alone` is spelt (spec §15, Tasks, rule 16), and a
+// shared type's Decl has `#shared` among its attributes.
 //# remove {work:.}
 //# $ ctxc graph . {dir}/graph-gen {dir}/graph.txt
 //# stdout:
@@ -121,6 +122,12 @@
 //|   from game::inner: bool
 //|   from probe: bool
 //|   from world: bool
+//| alone: fn{ mut g: gate::Gate alone, mut h: gate::Gate }
+//|   from the top: fn{ mut g: gate::Gate alone, mut h: gate::Gate }
+//|   from game: fn{ mut g: gate::Gate alone, mut h: gate::Gate }
+//|   from game::inner: fn{ mut g: gate::Gate alone, mut h: gate::Gate }
+//|   from probe: fn{ mut g: gate::Gate alone, mut h: gate::Gate }
+//|   from world: fn{ mut g: gate::Gate alone, mut h: gate::Gate }
 //| helper is ::helper
 //|   from the top: helper
 //|   from game: -
@@ -157,6 +164,10 @@
 //|   from game::inner: std::utf8::String
 //|   from probe: std::utf8::String
 //|   from world: std::utf8::String
+//| gate::Gate in api.ctx: #shared
+//| gate::reset in api.ctx: gate alone: true
+//| gate::Gate: #shared
+//| gate::reset: gate alone: true
 //| game: none
 //| Dir: none
 //| world::Cell(u8): none

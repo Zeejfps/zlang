@@ -1,0 +1,16 @@
+namespace full {
+    #shared
+    enum Kind: u8 { a, b }
+    #shared
+    fn f {} {}
+}
+
+namespace full {
+    // Not both, in either order.
+    #shared
+    #loan_holder
+    struct First { n: u32 }
+    #loan_holder
+    #shared
+    struct Second { n: u32 }
+}

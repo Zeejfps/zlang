@@ -32,6 +32,6 @@ fn main { mut threads: Threads } {
 
 //# errors:
 //| contents_through_locals.ctx:23:8: error: `buf` is read by what was lent into `t` at 22:14: it can't be written until `t` is ended
-//|   contents_through_locals.ctx:22:14: note: lent here; to share `buf` with the task while it runs, under a mutex or with atomics, take a slice before this, `let s: []mut u8 = buf[..]`, and use `s` in the task and after
+//|   contents_through_locals.ctx:22:14: note: lent here; to share `buf` with the task while it runs, give it a `#shared` type (§15, Tasks), or take a slice before this, `let s: []mut u8 = buf[..]`, unchecked, and use `s` in the task and after, under a mutex or with atomics
 //| contents_through_locals.ctx:26:8: error: `buf` is read by what was lent into `t` at 25:13: it can't be written until `t` is ended
-//|   contents_through_locals.ctx:25:13: note: lent here; to share `buf` with the task while it runs, under a mutex or with atomics, take a slice before this, `let s: []mut u8 = buf[..]`, and use `s` in the task and after
+//|   contents_through_locals.ctx:25:13: note: lent here; to share `buf` with the task while it runs, give it a `#shared` type (§15, Tasks), or take a slice before this, `let s: []mut u8 = buf[..]`, unchecked, and use `s` in the task and after, under a mutex or with atomics

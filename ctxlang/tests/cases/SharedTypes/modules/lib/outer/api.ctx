@@ -1,0 +1,7 @@
+// A restatement keeps the attribute, at every level the type reaches.
+namespace inner {
+    #shared
+    type Good
+    type Again
+    fn good {} -> Good
+}

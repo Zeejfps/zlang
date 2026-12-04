@@ -376,6 +376,11 @@ namespace tree {
             end{ &d }
             sub_type{ &d, t = f.ty }
             d.depth = d.depth + 1
+            if let at = f.alone {
+                start{ &d, at = at.start }
+                raw{ &d, s = "alone" }
+                end{ &d }
+            }
             if let at = f.ends {
                 start{ &d, at = at.start }
                 raw{ &d, s = "ends" }

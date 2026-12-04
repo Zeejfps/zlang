@@ -604,6 +604,7 @@ namespace check {
     fn api_attributes { mut c: Checker, a: u32 } {
         let x = get_decl{ c, d = a }
         let mut comptime = false
+        let mut shared = false
         for attr in x.syn.attrs {
             let which = compiler_attr{ c, a = attr, ns = x.ns }
             let mut w = Attribute::pure
@@ -619,13 +620,32 @@ namespace check {
             if not x.half { continue }
             if known and w == Attribute::comptime {
                 comptime = true
+            } else if known and w == Attribute::shared and x.syn.k is opaque {
+                use_attr{ &c, a = attr, which = w }
+                shared = true
             } else {
-                errorf{ &c, at = attr.span, msg = @fmt("only `#comptime` goes on `{}` in api.ctx, where it tells callers how it is used: its definition has the rest", x.name.text) }
+                errorf{ &c, at = attr.span, msg = @fmt("only `#comptime` on a fn, and `#shared` on an opaque type, go on `{}` in api.ctx, where they tell callers how it is used: its definition has the rest", x.name.text) }
             }
         }
+        // A shared type is restated with its attribute, at every level it reaches (§15, Tasks).
+        if x.half and x.syn.k is opaque { attribute_differs{ &c, a, there = shared, here = shared_decl{ c, d = x.api }, name = "shared" } }
         if not x.half or not (x.syn.k is func) { return }
         let y = get_decl{ c, d = x.api }
         attribute_differs{ &c, a, there = comptime, here = is_comptime{ c, d = x.api }, name = "comptime" }
+    }
+
+    // Whether declaration d, or what the api.ctx half d declares, through any restatements, is a
+    // shared type (`#shared`, §15, Tasks).
+    fn shared_decl { c: Checker, d: u32 } -> bool {
+        let mut k = d
+        let mut n = 0
+        while k != NONE and n < 64 {
+            let x = get_decl{ c, d = k }
+            if not x.half { return x.shared }
+            k = x.api
+            n = n + 1
+        }
+        return false
     }
 
     fn attribute_differs { mut c: Checker, a: u32, there: bool, here: bool, name: []u8 } {
@@ -784,7 +804,7 @@ namespace check {
         let mut out = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
         for f in fields {
             if f.stat or f.external { continue }
-            try! list::push{ list = &out, item = types::Field{ name = f.name.text, mutable = false, ty = rtype{ &c, te = f.ty, sc, allow_bound = false } } }
+            try! list::push{ list = &out, item = types::Field{ name = f.name.text, mutable = false, ty = rtype{ &c, te = f.ty, sc, allow_bound = false }, .. } }
         }
         return list::items{ list = out }
     }
@@ -792,7 +812,7 @@ namespace check {
     fn syntax_fields { mut c: Checker, fields: []syntax::Field, sc: Scope } -> []types::Field {
         let mut out = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
         for f in fields {
-            try! list::push{ list = &out, item = types::Field{ name = f.name.text, mutable = false, ty = rtype{ &c, te = f.ty, sc, allow_bound = false } } }
+            try! list::push{ list = &out, item = types::Field{ name = f.name.text, mutable = false, ty = rtype{ &c, te = f.ty, sc, allow_bound = false }, .. } }
         }
         return list::items{ list = out }
     }
@@ -821,6 +841,12 @@ namespace check {
             }
             if f.ty != g.ty and f.ty != types::ERROR and g.ty != types::ERROR {
                 try! utf8::push_fmt{ &b, text = @fmt("{} `{}` is {} there and {} here", what, f.name, tstr{ c, t = f.ty }.bytes, tstr{ c, t = g.ty }.bytes) }
+                return utf8::view{ b }
+            }
+            if f.alone != g.alone {
+                let side = if f.alone { "there" } else { "here" }
+                let other = if f.alone { "here" } else { "there" }
+                try! utf8::push_fmt{ &b, text = @fmt("{} `{}` is `alone` {} and not {}: its access mode is part of the signature", what, f.name, side, other) }
                 return utf8::view{ b }
             }
         }
@@ -1505,6 +1531,7 @@ namespace check {
                     try utf8::push{ &b, s = if f.mutable { utf8::from_literal{ "mut " } } else { utf8::from_literal{ "" } } }
                     try utf8::push_fmt{ &b, text = @fmt("{}: ", f.name) }
                     try write_type{ c, t = f.ty, &b }
+                    if f.alone { try utf8::push{ &b, s = utf8::from_literal{ " alone" } } }
                     try write_into{ keeps, arg = f.name, &b }
                 }
                 if fields.len > 0 { try utf8::push{ &b, s = utf8::from_literal{ " " } } }

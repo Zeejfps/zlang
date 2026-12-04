@@ -19,7 +19,9 @@ namespace check {
     // that is an array's element is ended only by its scope, since which element a wait names
     // isn't known.
     // site: the call that made it (an expr_key), whose summary's Lent says what it was given.
-    struct Loan { handle: Place, holds: []Place, reads: []u32, at: source::Span, site: u64 = 0 }
+    // shares: the places it borrows shared, each given as `&p` to a shared access, a `mut` field
+    // of a shared type (§15, Tasks, rule 17): other shared accesses may use them meanwhile.
+    struct Loan { handle: Place, holds: []Place, reads: []u32, at: source::Span, site: u64 = 0, shares: []Place = [] }
 
     // A path's state: the loans that may be live, and the `mut` handle fields waited on or
     // cancelled on every path to here.
@@ -35,7 +37,8 @@ namespace check {
     // contents: what the tasks were given of `mut` fields' places, copied, as summary origins (a
     // field's, or a part of one, as it is or read through): a caller's loan reads what that holds
     // of the place it gave, not the place.
-    struct SumField { field: u32, ends: bool, holds: []u32, reads: []u32, contents: []u32 = [] }
+    // shares: the fields whose places the tasks borrow shared (Loan.shares), apart from holds.
+    struct SumField { field: u32, ends: bool, holds: []u32, reads: []u32, contents: []u32 = [], shares: []u32 = [] }
 
     // A place reached from e, and whether it goes through a pointer or a slice, where neither
     // holds nor writes are checked (rule 5).
@@ -92,10 +95,14 @@ namespace check {
         let first = map::get{ m = c.first_var, key = d } ifnull { NONE }
         if busy or first == NONE or not x.tasky {
             let mut holds = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+            let mut shares = list::new(u32){ realloc = arena::alloc, heap = c.heap }
             let mut all = list::new(u32){ realloc = arena::alloc, heap = c.heap }
             let mut i: usize = 0
             while i < x.fields.len {
-                if x.fields[i].mutable and not handle_type{ c, t = x.fields[i].ty } and not (types::get{ s = c.ty, id = types::prune{ s = c.ty, t = x.fields[i].ty } } is cap) { push{ xs = &holds, n = @as(u32, i) } }
+                // A shared access is only ever lent shared: it never upgrades.
+                if shared_access{ c, f = x.fields[i] } {
+                    push{ xs = &shares, n = @as(u32, i) }
+                } else if x.fields[i].mutable and not handle_type{ c, t = x.fields[i].ty } and not (types::get{ s = c.ty, id = types::prune{ s = c.ty, t = x.fields[i].ty } } is cap) { push{ xs = &holds, n = @as(u32, i) } }
                 push{ xs = &all, n = @as(u32, i) }
                 i = i + 1
             }
@@ -103,7 +110,7 @@ namespace check {
             let quiet = not busy and not x.tasky
             for i in 0..x.fields.len {
                 if x.fields[i].mutable and handle_type{ c, t = x.fields[i].ty } and not quiet {
-                    try! list::push{ list = &out, item = SumField{ field = @as(u32, i), ends = false, holds = list::items{ list = holds }, reads = list::items{ list = all }, .. } }
+                    try! list::push{ list = &out, item = SumField{ field = @as(u32, i), ends = false, holds = list::items{ list = holds }, reads = list::items{ list = all }, shares = list::items{ list = shares }, .. } }
                 }
             }
             return TaskSum{ fields = list::items{ list = out } }
@@ -119,6 +126,7 @@ namespace check {
                 let v = first + @as(u32, i)
                 let mut ends = true
                 let mut holds = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+                let mut shares = list::new(u32){ realloc = arena::alloc, heap = c.heap }
                 let mut reads = list::new(u32){ realloc = arena::alloc, heap = c.heap }
                 for r in 0..rets.len {
                     if not has_id{ xs = rets[r].ended, n = v } { ends = false }
@@ -131,6 +139,10 @@ namespace check {
                                 let f = l.holds[h].root - first
                                 if l.holds[h].root >= first and f < x.fields.len and not has_id{ xs = list::items{ list = holds }, n = f } { push{ xs = &holds, n = f } }
                                 h = h + 1
+                            }
+                            for p in l.shares {
+                                let f = p.root - first
+                                if p.root >= first and f < x.fields.len and not has_id{ xs = list::items{ list = shares }, n = f } { push{ xs = &shares, n = f } }
                             }
                             for h in 0..l.reads.len {
                                 let f = l.reads[h] - first
@@ -166,7 +178,7 @@ namespace check {
                         }
                     }
                 }
-                try! list::push{ list = &out, item = SumField{ field = @as(u32, i), ends = ends and rets.len > 0, holds = list::items{ list = holds }, reads = list::items{ list = reads }, contents = list::items{ list = contents } } }
+                try! list::push{ list = &out, item = SumField{ field = @as(u32, i), ends = ends and rets.len > 0, holds = list::items{ list = holds }, reads = list::items{ list = reads }, contents = list::items{ list = contents }, shares = list::items{ list = shares } } }
             }
         }
         let s = TaskSum{ fields = list::items{ list = out } }
@@ -205,7 +217,7 @@ namespace check {
             }
             assign{ place, value } => {
                 let after = tw_expr{ &c, e = value, st }
-                return tw_place{ &c, e = place, write = true, st = after }
+                return tw_place{ &c, e = place, write = true, shared = false, st = after }
             }
             eval{ e } | discard{ e } => { return tw_expr{ &c, e, st } }
             cond{ x } => { return tw_if{ &c, x, st } }
@@ -362,8 +374,13 @@ namespace check {
     fn tw_expr { mut c: Checker, e: syntax::Expr, st: TState } -> TState {
         if st.dead { return st }
         match e.k {
-            path | field | index | deref => { return tw_place{ &c, e, write = false, st } }
-            addr{ e = x } => { return tw_place{ &c, e = x.*, write = false, st } }
+            path => {
+                let s = tw_place{ &c, e, write = false, shared = false, st }
+                tw_fn_uses{ &c, e, st = s }
+                return s
+            }
+            field | index | deref => { return tw_place{ &c, e, write = false, shared = false, st } }
+            addr{ e = x } => { return tw_place{ &c, e = x.*, write = false, shared = false, st } }
             braced{ callee, items, bind } => { return tw_call{ &c, e, callee = callee.*, items, bind, st } }
             neg{ e = x } | lnot{ e = x } | bnot{ e = x } => { return tw_expr{ &c, e = x.*, st } }
             binary{ op, a, b } => {
@@ -376,7 +393,7 @@ namespace check {
             array{ elems } => { return tw_list{ &c, xs = elems, st } }
             repeat{ elem, count } => { return tw_expr{ &c, e = count.*, st = tw_expr{ &c, e = elem.*, st } } }
             range{ base, lo, hi } => {
-                let mut s = tw_place{ &c, e = base.*, write = false, st }
+                let mut s = tw_place{ &c, e = base.*, write = false, shared = false, st }
                 if let x = lo { s = tw_expr{ &c, e = x.*, st = s } }
                 if let x = hi { s = tw_expr{ &c, e = x.*, st = s } }
                 return s
@@ -427,8 +444,9 @@ namespace check {
         return null
     }
 
-    // A use of e, a place or not: its parts in order, then the place itself.
-    fn tw_place { mut c: Checker, e: syntax::Expr, write: bool, st: TState } -> TState {
+    // A use of e, a place or not: its parts in order, then the place itself. shared: e is given as
+    // `&e` to a shared access (tw_use).
+    fn tw_place { mut c: Checker, e: syntax::Expr, write: bool, shared: bool, st: TState } -> TState {
         let mut s = st
         let mut n = e
         while true {
@@ -442,13 +460,44 @@ namespace check {
             }
         }
         if not (n.k is path) { s = tw_expr{ &c, e = n, st = s } }
-        if let p = tw_path{ c, e } { tw_use{ &c, p, write, at = expr_at{ e }, st = s } }
+        if let p = tw_path{ c, e } { tw_use{ &c, p, write, shared, at = expr_at{ e }, st = s } }
         return s
     }
 
+    // A use of function value e, a local that may hold places (§6): calling it, or passing it on
+    // to what may call it, uses each place it holds as its bind gave it, `&p` to a `mut` field
+    // (rule 9): shared where each bind it may be gave it only to shared accesses.
+    fn tw_fn_uses { mut c: Checker, e: syntax::Expr, st: TState } {
+        if not c.treport or st.dead { return }
+        if not (nodes::get{ m = c.refs, key = expr_key{ e } } is local) { return }
+        if not bound_fn_type{ c, t = type_of_expr{ c, e } } { return }
+        tw_held_uses{ &c, sp = tw_value_split{ c, e, ps = tw_holds_of{ c, e } }, at = expr_at{ e }, st }
+    }
+
+    // A function value that local v holds, given on by `..`: a use of the places it holds, as
+    // tw_fn_uses.
+    fn tw_var_uses { mut c: Checker, v: u32, at: source::Span, st: TState } {
+        if not c.treport or st.dead { return }
+        if not bound_fn_type{ c, t = get_var{ c, v }.ty } { return }
+        let mut ps = list::new(Place){ realloc = arena::alloc, heap = c.heap }
+        for p in held_by{ c, v } {
+            let root = root_var{ c, v = p.root }
+            if p.steps.len == 0 and types::get{ s = c.ty, id = types::prune{ s = c.ty, t = get_var{ c, v = root }.ty } } is cap { continue }
+            try! list::push{ list = &ps, item = Place{ root, steps = p.steps } }
+        }
+        tw_held_uses{ &c, sp = tw_var_split{ c, v, ps = list::items{ list = ps } }, at, st }
+    }
+
+    fn tw_held_uses { mut c: Checker, sp: TSplit, at: source::Span, st: TState } {
+        for q in sp.holds { tw_use{ &c, p = TPath{ place = q, through = false }, write = true, shared = false, at, st } }
+        for q in sp.shares { tw_use{ &c, p = TPath{ place = q, through = false }, write = true, shared = true, at, st } }
+    }
+
     // A use of place p: an error if a live loan holds a place that overlaps it, or, for a write,
-    // reads its root. Through a pointer it is only a read of the pointer.
-    fn tw_use { mut c: Checker, p: TPath, write: bool, at: source::Span, st: TState } {
+    // reads its root. Through a pointer it is only a read of the pointer. A place a loan borrows
+    // shared is given meanwhile only to shared accesses (shared), which touch only its own
+    // bytes, under its module's synchronisation: they leave what the loan reads alone.
+    fn tw_use { mut c: Checker, p: TPath, write: bool, shared: bool, at: source::Span, st: TState } {
         if not c.treport { return }
         let w = write and not p.through
         for i in 0..st.loans.len {
@@ -459,7 +508,15 @@ namespace check {
                     return
                 }
             }
-            if w and has_id{ xs = l.reads, n = p.place.root } {
+            if not shared {
+                for q in l.shares {
+                    if overlap{ p = q, q = p.place } {
+                        errorf{ &c, at, msg = @fmt("`{}` is shared with what was lent into `{}` at {}: until `{}` is ended, it is given only as `&{}` to shared accesses, `mut` fields of its shared type without `alone`", place_str{ c, p = p.place }.bytes, place_str{ c, p = l.handle }.bytes, tw_at{ c, at = l.at }.bytes, place_str{ c, p = l.handle }.bytes, place_str{ c, p = q }.bytes) }
+                        return
+                    }
+                }
+            }
+            if w and not shared and has_id{ xs = l.reads, n = p.place.root } {
                 share_note{ &c, root = p.place.root, at = l.at }
                 errorf{ &c, at, msg = @fmt("`{}` is read by what was lent into `{}` at {}: it can't be written until `{}` is ended", get_var{ c, v = p.place.root }.name, place_str{ c, p = l.handle }.bytes, tw_at{ c, at = l.at }.bytes, place_str{ c, p = l.handle }.bytes) }
                 return
@@ -468,19 +525,19 @@ namespace check {
     }
 
     // The note under a write of what a running task reads, at the start that lent it: the way to
-    // share it with the task while it runs is a pointer taken before the start, since places
-    // through one aren't checked (§15, Tasks, rule 9), as when the task takes `p: *mut T` and
-    // was given `&x`. Not under a place the task holds, which a `mut` field gave it alone. Only
+    // share it with the task while it runs is a shared type, whose places tasks borrow shared
+    // (§15, Tasks, rule 17), or, unchecked, a pointer taken before the start, since places
+    // through one aren't checked (rule 9), as when the task takes `p: *mut T` and was given `&x`. Not under a place the task holds, which a `mut` field gave it alone. Only
     // for a local with a name.
     fn share_note { mut c: Checker, root: u32, at: source::Span } {
         let v = get_var{ c, v = root }
         if v.name.len == 0 { return }
         // An array is shared through a slice of it, which is unchecked as a pointer is.
         if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = v.ty } } is array{ elem } {
-            notef{ &c, at, msg = @fmt("lent here; to share `{}` with the task while it runs, under a mutex or with atomics, take a slice before this, `let s: []mut {} = {}[..]`, and use `s` in the task and after", v.name, tstr{ c, t = elem }.bytes, v.name) }
+            notef{ &c, at, msg = @fmt("lent here; to share `{}` with the task while it runs, give it a `#shared` type (§15, Tasks), or take a slice before this, `let s: []mut {} = {}[..]`, unchecked, and use `s` in the task and after, under a mutex or with atomics", v.name, tstr{ c, t = elem }.bytes, v.name) }
             return
         }
-        notef{ &c, at, msg = @fmt("lent here; to share `{}` with the task while it runs, under a mutex or with atomics, take a pointer before this, `let p: *mut {} = &{}`, and use `p` in the task and after", v.name, tstr{ c, t = v.ty }.bytes, v.name) }
+        notef{ &c, at, msg = @fmt("lent here; to share `{}` with the task while it runs, give it a `#shared` type (§15, Tasks), or take a pointer before this, `let p: *mut {} = &{}`, unchecked, and use `p` in the task and after, under a mutex or with atomics", v.name, tstr{ c, t = v.ty }.bytes, v.name) }
     }
 
     fn tw_at { c: Checker, at: source::Span } -> utf8::String {
@@ -502,7 +559,10 @@ namespace check {
         let mut s = st
         let d = if callee.k is path { call_fn{ c, e = callee } } else { NONE }
         if d == NONE {
-            if callee.k is path { s = tw_place{ &c, e = callee, write = false, st = s } } else { s = tw_expr{ &c, e = callee, st = s } }
+            if callee.k is path {
+                s = tw_place{ &c, e = callee, write = false, shared = false, st = s }
+                tw_fn_uses{ &c, e = callee, st = s }
+            } else { s = tw_expr{ &c, e = callee, st = s } }
         }
         let fields = map::get{ m = c.braces, key = expr_key{ e } } ifnull { slice::empty(types::Field){} }
         let mut i: usize = 0
@@ -512,7 +572,8 @@ namespace check {
             let mutable = if let x = f { x.mutable } else { false }
             if mutable and it.value.k is addr {
                 let addr{ e = x } = it.value.k else { @panic("check: not an address") }
-                s = tw_place{ &c, e = x.*, write = true, st = s }
+                s = tw_place{ &c, e = x.*, write = true, shared = if let fx = f { shared_access{ c, f = fx } } else { false }, st = s }
+                if x.k is path { tw_fn_uses{ &c, e = x.*, st = s } }
             } else {
                 s = tw_expr{ &c, e = it.value, st = s }
             }
@@ -521,7 +582,12 @@ namespace check {
         if let fw = map::get{ m = c.forwards, key = expr_key{ e } } {
             for i in 0..fw.len {
                 let p = TPath{ place = Place{ root = root_var{ c, v = fw[i].var }, steps = slice::empty([]u8){} }, through = false }
-                tw_use{ &c, p, write = fw[i].mutable, at = expr_at{ e }, st = s }
+                let fx = types::find_field{ fields, name = fw[i].name }
+                let shared = fw[i].mutable and fx != null and shared_access{ c, f = fx }
+                tw_use{ &c, p, write = fw[i].mutable, shared, at = expr_at{ e }, st = s }
+                // A function value given on by `..` is a use of what it holds, as one given by
+                // name is (tw_fn_uses).
+                tw_var_uses{ &c, v = fw[i].var, at = expr_at{ e }, st = s }
             }
         }
         if not bind and d == NONE and not s.dead { return tw_value_lends{ &c, e, callee, items, fields, st = s } }
@@ -578,13 +644,18 @@ namespace check {
             if not f.mutable or not handle_type{ c, t = f.ty } { continue }
             let hp = tw_field_handle{ c, e, items, name = f.name } ifnull { continue }
             let mut holds = list::new(Place){ realloc = arena::alloc, heap = c.heap }
+            let mut shares = list::new(Place){ realloc = arena::alloc, heap = c.heap }
             let mut reads = list::new(u32){ realloc = arena::alloc, heap = c.heap }
             let mut lends = false
             for k in keeps {
                 if not slice::eq_bytes{ a = k.into, b = f.name } { continue }
                 lends = true
                 if k.captures {
-                    for p in tw_holds_of{ c, e = callee } { try! list::push{ list = &holds, item = p } }
+                    // Each in the mode its bind gave it (rule 17).
+                    let sp = tw_value_split{ c, e = callee, ps = tw_holds_of{ c, e = callee } }
+                    for p in sp.holds { try! list::push{ list = &holds, item = p } }
+                    for p in sp.shares { try! list::push{ list = &shares, item = p } }
+                    tw_split_reads{ c, sp, out = &reads }
                     for v in derives{ &c, e = callee } { push_root{ c, xs = &reads, v } }
                     // A context field the value may be, as given or through locals: its callers'
                     // loans hold what they gave for it. A local's own record isn't lent.
@@ -593,8 +664,9 @@ namespace check {
                 }
                 let a = types::find_field{ fields, name = k.arg } ifnull { continue }
                 if a.mutable and k.place {
-                    // The place, held, and what it holds, which the task reads through it.
-                    if let p = tw_field_handle{ c, e, items, name = a.name } { try! list::push{ list = &holds, item = p } }
+                    // The place, held, or shared where the field is a shared access, and what it
+                    // holds, which the task reads through it.
+                    if let p = tw_field_handle{ c, e, items, name = a.name } { try! list::push{ list = if shared_access{ c, f = a } { &shares } else { &holds }, item = p } }
                     for v in mut_given{ &c, e, items, name = a.name }.held { push_root{ c, xs = &reads, v } }
                     continue
                 }
@@ -607,13 +679,16 @@ namespace check {
                 // A function value lent: the places its bind holds, and the context fields it may
                 // be, whose callers' loans hold what they gave (as tw_summary has it).
                 if bound_fn_type{ c, t = a.ty } {
-                    for p in tw_field_holds{ c, e, items, name = a.name } { try! list::push{ list = &holds, item = p } }
+                    let sp = tw_field_split{ c, e, items, name = a.name }
+                    for p in sp.holds { try! list::push{ list = &holds, item = p } }
+                    for p in sp.shares { try! list::push{ list = &shares, item = p } }
+                    tw_split_reads{ c, sp, out = &reads }
                     for v in arg_bounds{ c, e, items, name = a.name }.fields { push_root{ c, xs = &reads, v } }
                 }
             }
             // A loan though nothing of this fn's is in it: what the caller gave is (task_sum).
             if not lends { continue }
-            let n = tw_loan{ &c, key = expr_key{ e } +% @as(u64, hi + 1) *% 0x9E3779B97F4A7C15, l = Loan{ handle = hp, holds = list::items{ list = holds }, reads = list::items{ list = reads }, at = expr_at{ e }, site = expr_key{ e } } }
+            let n = tw_loan{ &c, key = expr_key{ e } +% @as(u64, hi + 1) *% 0x9E3779B97F4A7C15, l = Loan{ handle = hp, holds = list::items{ list = holds }, reads = list::items{ list = reads }, at = expr_at{ e }, site = expr_key{ e }, shares = list::items{ list = shares } } }
             s = TState{ loans = set_add{ c, xs = s.loans, n }, ended = s.ended, dead = s.dead }
         }
         return s
@@ -650,6 +725,20 @@ namespace check {
             }
         }
         return list::items{ list = out }
+    }
+
+    // tw_field_holds, each place in the mode its bind gave it (tw_given).
+    fn tw_field_split { c: Checker, e: syntax::Expr, items: []syntax::Item, name: []u8 } -> TSplit {
+        let ps = tw_field_holds{ c, e, items, name }
+        if let it = tw_item{ items, name } { return tw_value_split{ c, e = it.value, ps } }
+        if let fw = map::get{ m = c.forwards, key = expr_key{ e } } {
+            for f in fw {
+                if not f.mutable and slice::eq_bytes{ a = f.name, b = name } { return tw_var_split{ c, v = f.var, ps } }
+            }
+        }
+        let mut g = tw_given_new{ c }
+        g.complete = false
+        return tw_split{ c, ps, g }
     }
 
     // The place call e gives `mut` field name, by `&p` or `..`, if it is one not through a pointer.
@@ -725,12 +814,24 @@ namespace check {
         let h = holder ifnull { return st }
         let hs = map::get{ m = c.holds, key = expr_key{ e = run.value } } ifnull { slice::empty(Place){} }
         let mut holds = list::new(Place){ realloc = arena::alloc, heap = c.heap }
+        let mut shares = list::new(Place){ realloc = arena::alloc, heap = c.heap }
+        // The places the bind, or a bind written in it, gives shared accesses, and those it
+        // gives any other `mut` field: a place only ever given shared accesses is borrowed shared.
+        let mut g = tw_given_new{ c }
+        tw_given{ c, e = run.value, &g }
         let mut i: usize = 0
         while i < hs.len {
             let p = hs[i]
             let root = root_var{ c, v = p.root }
             let cap = p.steps.len == 0 and types::get{ s = c.ty, id = types::prune{ s = c.ty, t = get_var{ c, v = root }.ty } } is cap
-            if not cap { try! list::push{ list = &holds, item = Place{ root, steps = p.steps } } }
+            let q = Place{ root, steps = p.steps }
+            if not cap {
+                if g.complete and same_place_in{ xs = list::items{ list = g.shared }, p = q } and not same_place_in{ xs = list::items{ list = g.alone }, p = q } {
+                    try! list::push{ list = &shares, item = q }
+                } else {
+                    try! list::push{ list = &holds, item = q }
+                }
+            }
             i = i + 1
         }
         let ds = derives{ &c, e = run.value }
@@ -739,8 +840,207 @@ namespace check {
             let r = root_var{ c, v = ds[i] }
             if not has_id{ xs = list::items{ list = reads }, n = r } { push{ xs = &reads, n = r } }
         }
-        let n = tw_loan{ &c, key, l = Loan{ handle = h, holds = list::items{ list = holds }, reads = list::items{ list = reads }, at = expr_at{ e }, site = expr_key{ e } } }
+        // A function value of a read-only context field the task may call: its caller's loan
+        // holds what the value the caller gave captures (rule 10, task_sum).
+        tw_ctx_reads{ c, g, out = &reads }
+        let n = tw_loan{ &c, key, l = Loan{ handle = h, holds = list::items{ list = holds }, reads = list::items{ list = reads }, at = expr_at{ e }, site = expr_key{ e }, shares = list::items{ list = shares } } }
         return TState{ loans = set_add{ c, xs = st.loans, n }, ended = st.ended, dead = st.dead }
+    }
+
+    // What a function value may hold, by every value it may be (§15, Tasks, rule 17): the
+    // places its binds give shared accesses (shared) and any other `mut` field (alone), the
+    // read-only context fields of a function type it may be (ctxs, whose callers know what
+    // they hold), and whether every value it may be was found (complete). A local is followed
+    // once (seen). A place is shared only where the walk is complete and every bind that gives
+    // it gives it to shared accesses.
+    struct TGiven { shared: list::List(Place, Heap), alone: list::List(Place, Heap), ctxs: list::List(u32, Heap), seen: list::List(u32, Heap), complete: bool }
+
+    fn tw_given_new { c: Checker } -> TGiven {
+        return TGiven{
+            shared = list::new(Place){ realloc = arena::alloc, heap = c.heap },
+            alone = list::new(Place){ realloc = arena::alloc, heap = c.heap },
+            ctxs = list::new(u32){ realloc = arena::alloc, heap = c.heap },
+            seen = list::new(u32){ realloc = arena::alloc, heap = c.heap },
+            complete = true,
+        }
+    }
+
+    // Each value function value e may be: a bind written there (a rebind's value too), a named
+    // fn, a local's values, a context field, the branches of an `if` or a `match`. Anything
+    // else is a value not known here.
+    fn tw_given { c: Checker, e: syntax::Expr, mut g: TGiven } {
+        match e.k {
+            braced{ callee, items, bind } => {
+                if not bind {
+                    g.complete = false
+                    return
+                }
+                let fields = map::get{ m = c.braces, key = expr_key{ e } } ifnull { slice::empty(types::Field){} }
+                if not (nodes::get{ m = c.refs, key = expr_key{ e = callee.* } } is func) { tw_given{ c, e = callee.*, &g } }
+                tw_given_items{ c, items, fields, &g }
+                if let fw = map::get{ m = c.forwards, key = expr_key{ e } } { tw_given_forwards{ c, fw, fields, &g } }
+            }
+            path => {
+                let r = nodes::get{ m = c.refs, key = expr_key{ e } } ifnull {
+                    g.complete = false
+                    return
+                }
+                match r {
+                    func => {}
+                    local{ var } => { tw_var_given{ c, v = var, &g } }
+                    else => { g.complete = false }
+                }
+            }
+            ifx{ x } => {
+                tw_given_block{ c, b = x.then, &g }
+                if let els = x.els { tw_given_block{ c, b = els, &g } } else { g.complete = false }
+            }
+            matchx{ x } => { for a in x.arms { tw_given_block{ c, b = a.body, &g } } }
+            else => { g.complete = false }
+        }
+    }
+
+    // A branch's value: its last statement's; one that leaves (`return`, `break`, `continue`,
+    // `@panic`) gives none.
+    fn tw_given_block { c: Checker, b: syntax::Block, mut g: TGiven } {
+        if b.stmts.len == 0 {
+            g.complete = false
+            return
+        }
+        let last = b.stmts[b.stmts.len - 1]
+        match branch_value{ s = last } {
+            expr{ e } => { tw_given{ c, e, &g } }
+            nested{ s } => {
+                match s.k {
+                    cond{ x } => {
+                        tw_given_block{ c, b = x.then, &g }
+                        if let els = x.els { tw_given_block{ c, b = els, &g } } else { g.complete = false }
+                    }
+                    choose{ x } => { for a in x.arms { tw_given_block{ c, b = a.body, &g } } }
+                    else => { g.complete = false }
+                }
+            }
+            none => {
+                let leaves = last.k is ret or last.k is brk or last.k is cont or (last.k is eval{ e } and e.k is builtin{ name } and slice::eq_bytes{ a = name.text, b = "panic" })
+                if not leaves { g.complete = false }
+            }
+        }
+    }
+
+    // What local v may be: a context field, or each value it is given (bounds_of).
+    fn tw_var_given { c: Checker, v: u32, mut g: TGiven } {
+        let r = root_var{ c, v }
+        if has_id{ xs = list::items{ list = g.seen }, n = r } { return }
+        push{ xs = &g.seen, n = r }
+        if get_var{ c, v = r }.kind == VarKind::ctx {
+            if bound_fn_type{ c, t = get_var{ c, v = r }.ty } and not has_id{ xs = list::items{ list = g.ctxs }, n = r } { push{ xs = &g.ctxs, n = r } }
+            return
+        }
+        let given = map::get{ m = c.bounds, key = r } ifnull {
+            g.complete = false
+            return
+        }
+        for x in given { tw_given{ c, e = x, &g } }
+    }
+
+    fn tw_given_items { c: Checker, items: []syntax::Item, fields: []types::Field, mut g: TGiven } {
+        for it in items {
+            let f = types::find_field{ fields, name = item_name{ c, it } }
+            if let fx = f {
+                if fx.mutable and it.value.k is addr{ e = x } {
+                    if let p = tw_path{ c, e = x.* } {
+                        let q = Place{ root = root_var{ c, v = p.place.root }, steps = p.place.steps }
+                        try! list::push{ list = if shared_access{ c, f = fx } { &g.shared } else { &g.alone }, item = q }
+                    }
+                    continue
+                }
+                // Only a function value given an item holds places, or is a context field.
+                if not bound_fn_type{ c, t = fx.ty } { continue }
+            }
+            tw_given{ c, e = it.value, &g }
+        }
+    }
+
+    fn tw_given_forwards { c: Checker, fw: []Forward, fields: []types::Field, mut g: TGiven } {
+        for f in fw {
+            if not f.mutable {
+                if bound_fn_type{ c, t = f.ty } { tw_var_given{ c, v = f.var, &g } }
+                continue
+            }
+            let q = Place{ root = root_var{ c, v = f.var }, steps = slice::empty([]u8){} }
+            let fx = types::find_field{ fields, name = f.name }
+            try! list::push{ list = if fx != null and shared_access{ c, f = fx } { &g.shared } else { &g.alone }, item = q }
+        }
+    }
+
+    // The read-only context fields of a function type that a lent function value may be or
+    // hold, for the loan's reads (task_sum): where not every value it may be is known, each
+    // such field of the fn walked, as any of them may be among it.
+    fn tw_ctx_reads { c: Checker, g: TGiven, mut out: list::List(u32, Heap) } {
+        tw_origin_reads{ c, ctxs = list::items{ list = g.ctxs }, complete = g.complete, &out }
+    }
+
+    // A split value's symbolic origins, into a loan's reads, as tw_ctx_reads.
+    fn tw_split_reads { c: Checker, sp: TSplit, mut out: list::List(u32, Heap) } {
+        tw_origin_reads{ c, ctxs = sp.ctxs, complete = sp.complete, &out }
+    }
+
+    fn tw_origin_reads { c: Checker, ctxs: []u32, complete: bool, mut out: list::List(u32, Heap) } {
+        for v in ctxs { if not has_id{ xs = list::items{ list = out }, n = v } { push{ xs = &out, n = v } } }
+        if complete or c.tdecl == NONE { return }
+        let first = map::get{ m = c.first_var, key = c.tdecl } ifnull { return }
+        let x = get_decl{ c, d = c.tdecl }
+        for f at i in x.fields {
+            let v = first + @as(u32, i)
+            if not f.mutable and bound_fn_type{ c, t = f.ty } and not has_id{ xs = list::items{ list = out }, n = v } { push{ xs = &out, n = v } }
+        }
+    }
+
+    // Places ps, which a value holds, split by tw_given's modes into holds and shares; and the
+    // read-only function-value fields of the fn walked that the value may be or hold (ctxs),
+    // with whether every value it may be was found (complete), for the loan's reads
+    // (tw_split_reads).
+    struct TSplit { holds: []Place, shares: []Place, ctxs: []u32 = [], complete: bool = true }
+
+    fn tw_split { c: Checker, ps: []Place, g: TGiven } -> TSplit {
+        let mut holds = list::new(Place){ realloc = arena::alloc, heap = c.heap }
+        let mut shares = list::new(Place){ realloc = arena::alloc, heap = c.heap }
+        let shared = list::items{ list = g.shared }
+        let alone = list::items{ list = g.alone }
+        for p in ps {
+            let q = Place{ root = root_var{ c, v = p.root }, steps = p.steps }
+            if g.complete and same_place_in{ xs = shared, p = q } and not same_place_in{ xs = alone, p = q } { try! list::push{ list = &shares, item = q } } else { try! list::push{ list = &holds, item = q } }
+        }
+        return TSplit{ holds = list::items{ list = holds }, shares = list::items{ list = shares }, ctxs = list::items{ list = g.ctxs }, complete = g.complete }
+    }
+
+    // The places function value e holds (tw_holds_of), split by mode.
+    fn tw_value_split { c: Checker, e: syntax::Expr, ps: []Place } -> TSplit {
+        let mut g = tw_given_new{ c }
+        tw_given{ c, e, &g }
+        return tw_split{ c, ps, g }
+    }
+
+    // The places local v holds, a function value given by `..` (held_by), split by mode.
+    fn tw_var_split { c: Checker, v: u32, ps: []Place } -> TSplit {
+        let mut g = tw_given_new{ c }
+        tw_var_given{ c, v, &g }
+        return tw_split{ c, ps, g }
+    }
+
+    fn callee_of { e: syntax::Expr } -> syntax::Expr {
+        let braced{ callee } = e.k else { return e }
+        return callee.*
+    }
+
+    fn same_place_in { xs: []Place, p: Place } -> bool {
+        for q in xs {
+            if q.root != p.root or q.steps.len != p.steps.len { continue }
+            let mut same = true
+            for s at i in q.steps { if not slice::eq_bytes{ a = s, b = p.steps[i] } { same = false } }
+            if same { return true }
+        }
+        return false
     }
 
     // Whether e is a field the fn being walked lends itself, passed on to another lend: its
@@ -771,7 +1071,10 @@ namespace check {
                 for q in old.holds { if q.root == p.root and overlap{ p = q, q = p } and overlap{ p, q } { have = true } }
                 if not have { try! list::push{ list = &holds, item = p } }
             }
-            let merged = Loan{ handle = old.handle, holds = list::items{ list = holds }, reads = set_union{ c, a = old.reads, b = l.reads }, at = old.at, site = old.site }
+            let mut shares = list::new(Place){ realloc = arena::alloc, heap = c.heap }
+            for p in old.shares { try! list::push{ list = &shares, item = p } }
+            for p in l.shares { if not same_place_in{ xs = old.shares, p } { try! list::push{ list = &shares, item = p } } }
+            let merged = Loan{ handle = old.handle, holds = list::items{ list = holds }, reads = set_union{ c, a = old.reads, b = l.reads }, at = old.at, site = old.site, shares = list::items{ list = shares } }
             list::items{ list = c.loans }[n] = merged
             if c.treport { tw_scope{ &c, l = merged } }
             return n
@@ -789,8 +1092,8 @@ namespace check {
     fn tw_scope { mut c: Checker, l: Loan } {
         let hv = get_var{ c, v = l.handle.root }
         let mut i: usize = 0
-        while i < l.holds.len + l.reads.len {
-            let r = if i < l.holds.len { l.holds[i].root } else { l.reads[i - l.holds.len] }
+        while i < l.holds.len + l.reads.len + l.shares.len {
+            let r = if i < l.holds.len { l.holds[i].root } else if i < l.holds.len + l.reads.len { l.reads[i - l.holds.len] } else { l.shares[i - l.holds.len - l.reads.len].root }
             let v = get_var{ c, v = r }
             if hv.kind == VarKind::ctx {
                 // A `mut` field's place is the caller's, and so is what a function value its
@@ -818,11 +1121,20 @@ namespace check {
         for sf in sum.fields {
             let hp = tw_field_handle{ c, e, items, name = x.fields[sf.field].name } ifnull { continue }
             if sf.ends and not is_element{ p = hp } { s = tw_end_at{ &c, h = hp, st = s } }
-            if sf.holds.len + sf.reads.len + sf.contents.len == 0 { continue }
+            if sf.holds.len + sf.reads.len + sf.contents.len + sf.shares.len == 0 { continue }
             let mut holds = list::new(Place){ realloc = arena::alloc, heap = c.heap }
+            let mut shares = list::new(Place){ realloc = arena::alloc, heap = c.heap }
             let mut reads = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+            // A field that is a shared access at this call, its generic arguments substituted,
+            // is only ever lent shared: the summary's kind, or shared.
+            let called = map::get{ m = c.braces, key = expr_key{ e } } ifnull { slice::empty(types::Field){} }
             for k in sf.holds {
-                if let p = tw_field_handle{ c, e, items, name = x.fields[k].name } { try! list::push{ list = &holds, item = p } }
+                let here = types::find_field{ fields = called, name = x.fields[k].name }
+                let share = here != null and shared_access{ c, f = here }
+                if let p = tw_field_handle{ c, e, items, name = x.fields[k].name } { try! list::push{ list = if share { &shares } else { &holds }, item = p } }
+            }
+            for k in sf.shares {
+                if let p = tw_field_handle{ c, e, items, name = x.fields[k].name } { try! list::push{ list = &shares, item = p } }
             }
             for k in sf.reads {
                 let f = x.fields[k]
@@ -837,7 +1149,10 @@ namespace check {
                 // given or passed on with `..`, and the context fields it may be, as given or
                 // through locals, whose callers' loans hold what they gave.
                 if bound_fn_type{ c, t = f.ty } {
-                    for p in tw_field_holds{ c, e, items, name = f.name } { try! list::push{ list = &holds, item = p } }
+                    let sp = tw_field_split{ c, e, items, name = f.name }
+                    for p in sp.holds { try! list::push{ list = &holds, item = p } }
+                    for p in sp.shares { try! list::push{ list = &shares, item = p } }
+                    tw_split_reads{ c, sp, out = &reads }
                     for v in arg_bounds{ c, e, items, name = f.name }.fields { push_root{ c, xs = &reads, v } }
                 }
             }
@@ -849,7 +1164,7 @@ namespace check {
                 if is_primed{ x = o } { ys = set_union{ c, a = contents{ c, xs = ys }, b = m.deep } }
                 for v in ys { push_root{ c, xs = &reads, v } }
             }
-            let n = tw_loan{ &c, key = expr_key{ e } +% @as(u64, sf.field + 1) *% 0x9E3779B97F4A7C15 +% salt *% 0xC2B2AE3D27D4EB4F, l = Loan{ handle = hp, holds = list::items{ list = holds }, reads = list::items{ list = reads }, at = expr_at{ e }, site = expr_key{ e } } }
+            let n = tw_loan{ &c, key = expr_key{ e } +% @as(u64, sf.field + 1) *% 0x9E3779B97F4A7C15 +% salt *% 0xC2B2AE3D27D4EB4F, l = Loan{ handle = hp, holds = list::items{ list = holds }, reads = list::items{ list = reads }, at = expr_at{ e }, site = expr_key{ e }, shares = list::items{ list = shares } } }
             s = TState{ loans = set_add{ c, xs = s.loans, n }, ended = s.ended, dead = s.dead }
         }
         return s

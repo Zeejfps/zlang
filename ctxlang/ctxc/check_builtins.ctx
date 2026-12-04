@@ -748,7 +748,7 @@ namespace check {
     // converts to (rule 6).
     fn writer_of_put { mut c: Checker, p: Id } -> Id {
         let mut fs = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
-        push{ xs = &fs, n = types::Field{ name = "put", mutable = false, ty = p } }
+        push{ xs = &fs, n = types::Field{ name = "put", mutable = false, ty = p, .. } }
         return types::func{ s = &c.ty, fields = list::items{ list = fs }, ret = result_of{ c, t = p }, bound = true, external = false, keeps = from_put{ c }, thread = false }
     }
 

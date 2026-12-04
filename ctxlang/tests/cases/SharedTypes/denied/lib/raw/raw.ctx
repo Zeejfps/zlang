@@ -1,0 +1,5 @@
+namespace raw {
+    #shared
+    struct Lock { n: u32 }
+    fn lock {} -> Lock { return Lock{ n = 0 } }
+}

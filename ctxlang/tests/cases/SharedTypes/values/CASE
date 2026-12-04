@@ -1,0 +1,23 @@
+// Outside its module, a value of a shared type, or of a type holding one (spec §15, Tasks,
+// rule 14), is never read whole, assigned, compared, passed to a read-only field or returned;
+// it is built in place by a call of its module's that initializes a `let mut`, or a field or
+// element of a literal that does, and has no zero value. `for x in` copies; `for &x in` doesn't.
+//# program: main.ctx lib/counter/api.ctx lib/counter/counter.ctx
+//# errors:
+//| main.ctx:5:4: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never passed to a read-only field: make the field `mut`, and give it `&x`
+//| main.ctx:6:4: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never returned: a fn of its module makes one, which a `let mut` places
+//| main.ctx:6:71: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never read whole: give it as `&x` to a `mut` field of one of its module's functions
+//| main.ctx:10:5: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never a `let`'s: write `let mut`, whose initializer builds it in place
+//| main.ctx:11:5: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never given its zero value: initialize it with a call of its module's, `let mut x = f{ ... }`
+//| main.ctx:12:17: error: counter::Counter is built in place, never copied: by a call of its module's that initializes it, `let mut x = f{ ... }` (`try` for a `E!T`), or a literal of such calls, and inside its module by `return` of a literal of it or another such call
+//| main.ctx:13:5: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never assigned: it is built in place, by a `let mut`'s initializer
+//| main.ctx:14:9: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never compared
+//| main.ctx:14:14: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never compared
+//| main.ctx:15:22: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never made but where it is placed: a call that makes one initializes a `let mut`, `let mut x = f{ ... }` (with `try` for a `E!T`), or a field or element of a literal that does
+//| main.ctx:16:66: error: counter::Counter is built in place, never copied: by a call of its module's that initializes it, `let mut x = f{ ... }` (`try` for a `E!T`), or a literal of such calls, and inside its module by `return` of a literal of it or another such call
+//| main.ctx:17:17: error: Pair is built in place, never copied: by a call of its module's that initializes it, `let mut x = f{ ... }` (`try` for a `E!T`), or a literal of such calls, and inside its module by `return` of a literal of it or another such call
+//| main.ctx:19:14: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never copied by `for x in`: write `for &x in`, which names each element's place
+//| main.ctx:20:31: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never made but where it is placed: a call that makes one initializes a `let mut`, `let mut x = f{ ... }` (with `try` for a `E!T`), or a field or element of a literal that does
+//| main.ctx:21:17: error: counter::Counter is built in place, never copied: by a call of its module's that initializes it, `let mut x = f{ ... }` (`try` for a `E!T`), or a literal of such calls, and inside its module by `return` of a literal of it or another such call
+//| main.ctx:22:47: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never read whole: give it as `&x` to a `mut` field of one of its module's functions
+//| main.ctx:23:15: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never read whole: give it as `&x` to a `mut` field of one of its module's functions

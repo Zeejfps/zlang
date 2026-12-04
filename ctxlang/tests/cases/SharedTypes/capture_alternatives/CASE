@@ -1,0 +1,8 @@
+// A captured place is shared only where every value a function value may be gives it to shared
+// accesses (spec §15, Tasks, rule 17): an `if`'s branches, a `match`'s arms and aliases at any
+// depth are each followed, and one that gives it alone makes it held.
+//# program: main.ctx lib/counter/api.ctx lib/counter/counter.ctx
+//# errors:
+//| main.ctx:58:5: error: `c` is shared with what was lent into `t` at 57:16: until `t` is ended, it is given only as `&c` to shared accesses, `mut` fields of its shared type without `alone`
+//| main.ctx:59:5: error: `c` is shared with what was lent into `t` at 57:16: until `t` is ended, it is given only as `&c` to shared accesses, `mut` fields of its shared type without `alone`
+//| main.ctx:60:5: error: `c` is shared with what was lent into `t` at 57:16: until `t` is ended, it is given only as `&c` to shared accesses, `mut` fields of its shared type without `alone`

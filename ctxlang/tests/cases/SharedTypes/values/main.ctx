@@ -1,0 +1,24 @@
+use std::{Io, io}
+
+struct Pair { left: counter::Counter, right: counter::Counter }
+
+fn read_only { c: counter::Counter } {}
+fn give_back { mut c: counter::Counter } -> counter::Counter { return c }
+
+fn main { mut io: Io } {
+    let mut c = counter::make{ start = 0 }
+    let d = counter::make{ start = 0 }
+    let mut e: counter::Counter
+    let mut f = c
+    c = counter::make{ start = 2 }
+    _ = c == c
+    _ = counter::make{ start = 3 }
+    let mut p = Pair{ left = counter::make{ start = 3 }, right = c }
+    let mut q = p
+    let mut xs = [counter::make{ start = 1 }, counter::make{ start = 2 }]
+    for x in xs { counter::add{ counter = &xs[0], n = 1 } }
+    let mut r = [counter::make{ start = 1 }; 2]
+    let mut s = if true { counter::make{ start = 1 } } else { counter::make{ start = 2 } }
+    io::println_fmt{ &io, text = @fmt("{:?}", c) }
+    _ = @hash(c)
+}

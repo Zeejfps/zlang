@@ -41,6 +41,7 @@ namespace check {
                     pure => { pure_attr{ &c, x, file, a, seen } }
                     thread_bound => { bound_attr{ &c, x, file, a, seen } }
                     loan_holder => { handle_attr{ &c, x, file, a, seen } }
+                    shared => { shared_attr{ &c, x, file, a, seen } }
                     setting => { error{ &c, at = a.span, msg = SETTING_PLACE } }
                     scope_end => { scope_attr{ &c, x, file, a, seen } }
                     test => { test_attr{ &c, x, file, a, seen } }
@@ -51,6 +52,12 @@ namespace check {
                 given = given | bit
             }
             if given & (@as(u32, 1) << @as(u32, Attribute::pure)) == 0 and x.k is func{ name, external } and external { pure_or_cap{ &c, x, file, name } }
+            // In either order: a handle's place is its tasks', a shared type's its module's.
+            let both = (@as(u32, 1) << @as(u32, Attribute::shared)) | (@as(u32, 1) << @as(u32, Attribute::loan_holder))
+            if given & both == both and x.k is record{ name } {
+                errorf{ &c, at = name.span, msg = @fmt("`{}` isn't both `#shared` and `#loan_holder`: a handle holds its tasks' loans, and a shared type's place is shared by them", name.text) }
+                if let d = nodes::get{ m = c.decl_of, key = key{ file, id = x.id } } { list::at{ list = c.decls, i = d }.shared = false }
+            }
             if x.k is record{ fields } { setting_attrs{ &c, x, file, fields, ns } }
             if x.k is space{ decls = inner } {
                 let child = map::get{ m = c.space_of, key = key{ file, id = x.id } }
@@ -62,7 +69,7 @@ namespace check {
 
     // A compiler attribute's name, for messages.
     fn attr_name { a: Attribute } -> []u8 {
-        return match a { comptime => { "comptime" } start => { "start" } panic => { "panic" } stack_limit => { "stack_limit" } thread_local => { "thread_local" } pure => { "pure" } thread_bound => { "thread_bound" } test => { "test" } test_main => { "test_main" } c_symbol => { "c_symbol" } c_callback => { "c_callback" } c_export => { "c_export" } c_link => { "c_link" } loan_holder => { "loan_holder" } setting => { "setting" } scope_end => { "scope_end" } }
+        return match a { comptime => { "comptime" } start => { "start" } panic => { "panic" } stack_limit => { "stack_limit" } thread_local => { "thread_local" } pure => { "pure" } thread_bound => { "thread_bound" } test => { "test" } test_main => { "test_main" } c_symbol => { "c_symbol" } c_callback => { "c_callback" } c_export => { "c_export" } c_link => { "c_link" } loan_holder => { "loan_holder" } shared => { "shared" } setting => { "setting" } scope_end => { "scope_end" } }
     }
 
     // The attribute the compiler declares that a names, if it is one: `#comptime`, `#test`
@@ -410,6 +417,29 @@ namespace check {
         try! list::push{ list = &c.handle_spaces, item = get_decl{ c, d }.ns }
     }
 
+    // `#shared` on x: a struct whose places tasks share, reached only through its module's
+    // functions (spec §15, Tasks, rules 12 and 13). It is declared in a module, in one of its files, and
+    // its api.ctx, if it exports it, declares it opaque with the attribute (api_attributes).
+    // Declaring one is an unchecked declaration (§13): its module is trusted to be race-free.
+    fn shared_attr { mut c: Checker, x: syntax::Decl, file: u32, a: syntax::Attr, seen: bool } {
+        let mut plain = false
+        if x.k is record{ untagged } { plain = not untagged }
+        if not placed_once{ &c, a, ok = plain, place = "a struct", name = "shared", seen } { return }
+        let d = nodes::get{ m = c.decl_of, key = key{ file, id = x.id } } ifnull { return }
+        let y = get_decl{ c, d }
+        if c.files[file].api {
+            errorf{ &c, at = a.span, msg = @fmt("shared type `{}` is opaque in its api.ctx: write `#shared type {}` here, and the struct in a file of its module", y.name.text, y.name.text) }
+            return
+        }
+        if c.files[file].module == NONE {
+            errorf{ &c, at = a.span, msg = @fmt("shared type `{}` is declared in a module, whose functions are its only operations: put it in a folder with an api.ctx", y.name.text) }
+            return
+        }
+        list::at{ list = c.decls, i = d }.shared = true
+        c.any_shared = true
+        unchecked{ &c, at = y.name.span, what = utf8::from_literal{ "a `#shared` type" }, checked = utf8::from_literal{ "" } }
+    }
+
     // The checks of an attribute on a fn with a body: that x is one, that the attribute isn't
     // given twice, and that x isn't generic unless generic is true; false after reporting one.
     fn fn_attr { mut c: Checker, x: syntax::Decl, a: syntax::Attr, name: []u8, seen: bool, generic: bool } -> bool {
@@ -662,7 +692,7 @@ namespace check {
         unchecked{ &c, at = expr_at{ e }, what = utf8::from_literal{ "`@record_copy`" }, checked = utf8::from_literal{ "start tasks with std's `task::start`" } }
         expect{ &c, e = args[1], t = types::slice{ s = &c.ty, elem = types::U8, mutable = true } }
         let p = types::ptr{ s = &c.ty, elem = types::U8, mutable = true }
-        let fields = [types::Field{ name = "record", mutable = false, ty = p }, types::Field{ name = "result", mutable = false, ty = p }]
+        let fields = [types::Field{ name = "record", mutable = false, ty = p, .. }, types::Field{ name = "result", mutable = false, ty = p, .. }]
         let mut fs = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
         push{ xs = &fs, n = fields[0] }
         push{ xs = &fs, n = fields[1] }

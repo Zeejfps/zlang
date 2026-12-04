@@ -659,6 +659,15 @@ namespace parser {
         return contract{ &p, word = "into", after = true }
     }
 
+    // `alone` after a context field's type, on the same line (§15, Tasks): an exclusive access
+    // to a shared type's place, where it is, or null. `alone` is a name everywhere else.
+    fn alone_word { mut p: Parser } -> ?source::Span {
+        if p.bad or not next_is{ p, k = tok::Kind::ident } or nl{ p } or not slice::eq_bytes{ a = text_of{ p, t = p.toks[p.i] }, b = "alone" } { return null }
+        let t = p.toks[p.i]
+        skip{ &p }
+        return t.span
+    }
+
     // `ends` after a context field's type, on the same line (§15, Tasks): where it is, or null.
     // `ends` is a name everywhere else, as `into` is.
     fn ends_word { mut p: Parser } -> ?source::Span {
@@ -703,11 +712,12 @@ namespace parser {
             let name = ident{ &p }
             expect{ &p, k = tok::Kind::colon }
             let ty = type_expr{ &p }
+            let alone = alone_word{ &p }
             let ends = ends_word{ &p }
             let mut into = contract{ &p, word = "into", after = true }
             let place_into = place_contract{ &p }
             if into.len == 0 { into = contract{ &p, word = "into", after = true } }
-            try! list::push{ list = &xs, item = syntax::Param{ span = span_from{ p, start }, attrs, mutable, name, ty, into, ends, place_into } }
+            try! list::push{ list = &xs, item = syntax::Param{ span = span_from{ p, start }, attrs, mutable, name, ty, into, ends, place_into, alone } }
             if not accept{ &p, k = tok::Kind::comma } and not lacks_comma{ &p } { break }
         }
         expect{ &p, k = close }

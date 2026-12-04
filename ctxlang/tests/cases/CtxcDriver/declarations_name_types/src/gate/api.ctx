@@ -1,0 +1,6 @@
+namespace gate {
+    #shared
+    type Gate
+    fn make {} -> Gate
+    fn reset { mut gate: Gate alone }
+}

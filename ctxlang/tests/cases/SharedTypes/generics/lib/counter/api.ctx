@@ -1,0 +1,9 @@
+namespace counter {
+    #shared
+    type Counter
+
+    fn make { start: u64 } -> Counter
+    fn add { mut counter: Counter, n: u64 }
+    fn get { mut counter: Counter } -> u64
+    fn reset { mut counter: Counter alone }
+}

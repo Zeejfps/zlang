@@ -27,4 +27,4 @@ fn main { mut threads: Threads } { _ = through{ &threads, f = go } }
 
 //# errors:
 //| place_lent_with_contents.ctx:19:8: error: `buf` is read by what was lent into `t` at 18:6: it can't be written until `t` is ended
-//|   place_lent_with_contents.ctx:18:6: note: lent here; to share `buf` with the task while it runs, under a mutex or with atomics, take a slice before this, `let s: []mut u8 = buf[..]`, and use `s` in the task and after
+//|   place_lent_with_contents.ctx:18:6: note: lent here; to share `buf` with the task while it runs, give it a `#shared` type (§15, Tasks), or take a slice before this, `let s: []mut u8 = buf[..]`, unchecked, and use `s` in the task and after, under a mutex or with atomics

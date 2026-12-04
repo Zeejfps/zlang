@@ -1,0 +1,8 @@
+// A shared type is built in place (spec §15, Tasks, rule 14): by a call of its module's that
+// initializes a `let mut`, or a field or element of a literal that does; a constructor's `E!T`
+// is placed by `try` (or `try!`). Inside the module, a constructor returns a literal of it or
+// forwards another constructor's call. A type holding one is built the same way.
+//# program: main.ctx lib/gate/api.ctx lib/gate/gate.ctx
+//# stdout:
+//| 1 3 4 1
+//| gate::closed

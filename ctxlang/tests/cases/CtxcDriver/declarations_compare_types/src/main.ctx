@@ -43,6 +43,8 @@ namespace game {
         f9: &fn{ mut x: Words } captures into x,
         f10: &fn{ mut x: Words },
         f11: &fn{ mut x: Words into captures },
+        f12: fn{ mut g: gate::Gate alone },
+        f13: fn{ mut g: gate::Gate },
         r1: !Ref,
         r2: !u32,
         g1: Generated,

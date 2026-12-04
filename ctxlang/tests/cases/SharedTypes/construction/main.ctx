@@ -1,0 +1,18 @@
+use std::{Io, io}
+
+struct Both { gate: gate::Gate, pair: gate::Pair }
+
+fn run { mut io: Io } -> ! {
+    // A constructor's `E!T` is placed by `try`, and never held as a union.
+    let mut g = try gate::open{ fail = false }
+    let mut p = try gate::pair{ n = 2 }
+    let mut b = Both{ gate = try gate::open{ fail = false }, pair = try gate::pair{ n = 3 } }
+    let mut gs = [try gate::open{ fail = false }, try! gate::open{ fail = false }]
+    io::println_fmt{ &io, text = @fmt("{} {} {} {}", gate::count{ gate = &g }, gate::first{ pair = &p }, gate::first{ pair = &b.pair }, gate::count{ gate = &gs[1] }) }
+    let mut no = try gate::open{ fail = true }
+    io::println_fmt{ &io, text = @fmt("{}", gate::count{ gate = &no }) }
+}
+
+fn main { mut io: Io } {
+    run{ &io } iferr err{ error } { io::println_fmt{ &io, text = @fmt("{}", error) } }
+}

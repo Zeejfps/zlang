@@ -1,0 +1,30 @@
+use std::{Io, io}
+
+// Only `&x` given to `mut` fields: a shared type may be its argument.
+fn each(T) { mut xs: [2]T, f: &fn{ mut x: T } } {
+    for &x in xs { f{ &x } }
+}
+fn twice(T) { mut x: T, f: &fn{ mut x: T } } {
+    f{ &x }
+    f{ &x }
+}
+
+// Each of these copies, moves, points to or zeroes a value of its `T`.
+fn copy(T) { mut x: T } -> T { return x }
+fn zero(T) {} { let mut z: T }
+fn point(T) { mut x: T } { let p: ?*mut T = &x }
+// What a generic fn it calls does with the argument it gives is its own.
+fn indirect(U) { mut x: U } { _ = copy(U){ &x } }
+
+fn add { mut counter: counter::Counter } { counter::add{ &counter, n = 1 } }
+
+fn main { mut io: Io } {
+    let mut cs = [counter::make{ start = 1 }, counter::make{ start = 2 }]
+    each(counter::Counter){ xs = &cs, f = add }
+    twice(counter::Counter){ x = &cs[0], f = add }
+    io::println_fmt{ &io, text = @fmt("{} {}", counter::get{ counter = &cs[0] }, counter::get{ counter = &cs[1] }) }
+    let mut y = copy(counter::Counter){ x = &cs[0] }
+    zero(counter::Counter){}
+    point(counter::Counter){ x = &cs[0] }
+    indirect(counter::Counter){ x = &cs[0] }
+}

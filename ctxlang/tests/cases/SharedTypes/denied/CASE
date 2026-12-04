@@ -1,0 +1,7 @@
+// Declaring a shared type is an unchecked declaration (spec §13, Unchecked operations): its
+// module is trusted to be race-free. `build::deny_unchecked` denies it outside the directories
+// its `except` lists.
+//# $ ctxc run .
+//# exit: 1
+//# stderr:
+//| lib/game/game.ctx:3:12: error: a `#shared` type is unchecked, and `build::deny_unchecked` in build.ctx denies it here: it has no checked form, so write it in a directory its `except` lists

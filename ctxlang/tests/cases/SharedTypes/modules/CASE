@@ -1,0 +1,49 @@
+// A shared type is declared in a module (spec §15, Tasks, rule 13): its api.ctx, if it exports
+// it, declares it opaque with the attribute, `#shared type Name`, and so does every restatement;
+// its fns' access modes are part of their signatures. `#shared` goes only on a struct, and
+// never with `#loan_holder`, in either order.
+//# $ ctxc check .
+//# exit: 1
+//# stderr:
+//| ./main.ctx:2:1: error: shared type `Loose` is declared in a module, whose functions are its only operations: put it in a folder with an api.ctx
+//| lib/full/api.ctx:2:5: error: shared type `Open` is opaque in its api.ctx: write `#shared type Open` here, and the struct in a file of its module
+//| lib/full/full.ctx:2:5: error: `shared` applies only to a struct
+//| lib/full/full.ctx:4:5: error: `shared` applies only to a struct
+//| lib/full/full.ctx:12:12: error: `First` isn't both `#shared` and `#loan_holder`: a handle holds its tasks' loans, and a shared type's place is shared by them
+//| lib/full/full.ctx:15:12: error: `Second` isn't both `#shared` and `#loan_holder`: a handle holds its tasks' loans, and a shared type's place is shared by them
+//| lib/full/full.ctx:12:12: error: loan holder `full::First` has no `scope_end` fn, which ends what it still holds where its scope ends: mark one with `#scope_end`
+//| lib/full/full.ctx:15:12: error: loan holder `full::Second` has no `scope_end` fn, which ends what it still holds where its scope ends: mark one with `#scope_end`
+//| lib/outer/api.ctx:5:10: error: `inner::Again` is restated differently from its declaration: it is `#shared` here and not there
+//|   lib/outer/inner/inner.ctx:8:12: note: `inner::Again` is declared here
+//| lib/outer/inner/inner.ctx:4:12: error: `inner::Plain` doesn't match its declaration in api.ctx: it is `#shared` there and not here
+//|   lib/outer/inner/api.ctx:5:10: note: `inner::Plain` is declared in api.ctx here
+//| lib/outer/inner/inner.ctx:6:12: error: `inner::Unmarked` doesn't match its declaration in api.ctx: it is `#shared` here and not there
+//|   lib/outer/inner/api.ctx:6:10: note: `inner::Unmarked` is declared in api.ctx here
+//| lib/outer/inner/inner.ctx:10:8: error: `inner::reset` doesn't match its declaration in api.ctx: context field `good` is `alone` there and not here: its access mode is part of the signature
+//|   lib/outer/inner/api.ctx:10:8: note: `inner::reset` is declared in api.ctx here
+//| lib/outer/inner/inner.ctx:11:8: error: `inner::peek` doesn't match its declaration in api.ctx: context field `good` is `alone` here and not there: its access mode is part of the signature
+//|   lib/outer/inner/api.ctx:11:8: note: `inner::peek` is declared in api.ctx here
+//| check: 13 errors; not checked until the program has no other error: the order of a call's fields, what tasks borrow, consts computed by running code
+
+// `ctxc api` writes a shared type opaque, with its attribute: here for a folder inside a module,
+// where the type may be declared before the folder has an api.ctx of its own.
+//# $ ctxc check .
+//# cwd: tool
+//# stderr:
+//| check: no errors
+//# $ ctxc api . lib/outer/gate
+//# cwd: tool
+//# stdout:
+//| wrote lib/outer/gate/api.ctx: 3 declarations
+//# file tool/lib/outer/gate/api.ctx:
+//| namespace gate {
+//|     // A gate tasks pass through at once.
+//|     #shared
+//|     type Gate
+//|     fn make {} -> Gate
+//|     fn pass { mut gate: Gate }
+//| }
+//# $ ctxc check .
+//# cwd: tool
+//# stderr:
+//| check: no errors

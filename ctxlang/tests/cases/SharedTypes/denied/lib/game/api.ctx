@@ -1,0 +1,5 @@
+namespace game {
+    #shared
+    type Board
+    fn board {} -> Board
+}

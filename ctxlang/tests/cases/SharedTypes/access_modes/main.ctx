@@ -1,0 +1,52 @@
+use std::{Threads, task}
+
+// `alone` goes after the type of a `mut` field of a shared type: an exclusive access.
+fn on_number { mut n: u64 alone } {}
+fn on_read_only { c: counter::Counter alone } {}
+struct Pair { left: counter::Counter, right: counter::Counter }
+fn on_holder { mut pair: Pair alone } {}
+
+// A shared access never becomes an exclusive one: given directly, through a bind, through
+// `..`, through a function value, or to a task.
+fn direct { mut counter: counter::Counter } { counter::reset{ counter = &counter } }
+fn bound { mut counter: counter::Counter } {
+    let r = counter::reset{ counter = &counter, _ }
+    r{}
+}
+fn forwarded { mut counter: counter::Counter } { counter::reset{ .. } }
+fn through_value { mut counter: counter::Counter } {
+    let r = counter::reset{ _ }
+    r{ &counter }
+}
+fn zero { mut counter: counter::Counter alone } -> ! { counter::reset{ &counter } }
+fn started { mut threads: Threads, mut counter: counter::Counter } -> ! {
+    let mut t: task::Task(!)
+    task::start{ &threads, task = &t, run = zero{ &counter, _ } }
+    try task::wait{ &threads, task = &t }
+}
+
+// An exclusive access passes on as either; a `mut` field of a type holding a shared type is
+// exclusive over all of it.
+fn exclusive { mut counter: counter::Counter alone } {
+    counter::reset{ .. }
+    counter::add{ &counter, n = 1 }
+    let r = counter::reset{ _ }
+    r{ &counter }
+}
+fn whole { mut pair: Pair } {
+    counter::reset{ counter = &pair.left }
+    counter::add{ counter = &pair.right, n = 1 }
+}
+
+// An access mode is part of a function type: a fn that needs a place only shared is a value of
+// a type that gives it alone, and not the other way.
+fn peek { mut counter: counter::Counter } {}
+fn values {} {
+    let f: fn{ mut counter: counter::Counter } = counter::reset
+    let g: fn{ mut counter: counter::Counter alone } = peek
+    let h: fn{ mut counter: counter::Counter alone } = counter::reset
+    let alone = 1
+    _ = alone
+}
+
+fn main {} {}

@@ -1,0 +1,41 @@
+use std::{Io, Threads, io, task}
+
+// A shared access: tasks may each have one of the same counter at once.
+fn bump { mut counter: counter::Counter, times: u64 } -> ! {
+    for _ in 0..times { counter::add{ &counter, n = 1 } }
+}
+
+// A struct holding a shared type is built in place too, by a literal of constructor calls.
+struct Pair { left: counter::Counter, right: counter::Counter }
+
+// A `mut` field of a type holding a shared type is exclusive over all of it, and passes that
+// on, as a shared or an exclusive access.
+fn clear { mut pair: Pair } {
+    counter::reset{ counter = &pair.left }
+    counter::add{ counter = &pair.right, n = 1 }
+}
+
+fn main { mut io: Io, mut threads: Threads } -> ! {
+    let mut c = counter::make{ start = 0 }
+    let mut a: task::Task(!)
+    let mut b: task::Task(!)
+    // Two tasks share `c`, and the starter uses it meanwhile, through shared accesses.
+    task::start{ &threads, task = &a, run = bump{ counter = &c, times = 1000, _ } }
+    task::start{ &threads, task = &b, run = bump{ counter = &c, times = 1000, _ } }
+    counter::add{ counter = &c, n = 5 }
+    try task::wait{ &threads, task = &a }
+    try task::wait{ &threads, task = &b }
+    io::println_fmt{ &io, text = @fmt("{}", counter::get{ counter = &c }) }
+    // Once no loan of it lasts, its owner gives it to an exclusive access.
+    counter::reset{ counter = &c }
+    // A fn that needs it only shared is a value of a type that gives it alone.
+    let give: fn{ mut counter: counter::Counter alone, n: u64 } = counter::add
+    give{ counter = &c, n = 0 }
+    io::println_fmt{ &io, text = @fmt("{}", counter::get{ counter = &c }) }
+    let mut pair = Pair{ left = counter::make{ start = 3 }, right = counter::make{ start = 4 } }
+    clear{ &pair }
+    io::println_fmt{ &io, text = @fmt("{} {}", counter::get{ counter = &pair.left }, counter::get{ counter = &pair.right }) }
+    let mut cs = [counter::make{ start = 1 }, counter::make{ start = 2 }]
+    for &x in cs { counter::add{ counter = &x, n = 10 } }
+    io::println_fmt{ &io, text = @fmt("{} {}", counter::get{ counter = &cs[0] }, counter::get{ counter = &cs[1] }) }
+}

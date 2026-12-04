@@ -259,7 +259,9 @@ namespace build {
     // A field, with its attributes (spec §18). Only a fn's context has `mut` ones, and only a
     // struct's has a default (spec §7), its `= e` as written in `value`; empty without one.
     // `line` and `col` are where its name is, in its Decl's file. `resolved_ty` is ty resolved.
-    struct Field { name: []u8, ty: []u8, resolved_ty: Type, mutable: bool, attrs: []Attr, value: []u8, line: u32, col: u32 }
+    // `alone`: a fn's `mut` field written `alone` after its type, an exclusive access to a
+    // shared type's place (spec §15, Tasks, rule 16), which `ty` doesn't hold.
+    struct Field { name: []u8, ty: []u8, resolved_ty: Type, mutable: bool, attrs: []Attr, value: []u8, line: u32, col: u32, alone: bool = false }
 
     // A type, resolved: each name in it looked up as the checker looks a name in a type up
     // (spec §10, Name lookup), from the declaration it is in: that declaration's generic
@@ -325,8 +327,9 @@ namespace build {
 
     // A field of a function type's context, `mut` or not, the fields it is kept `into` and,
     // a `mut` one's place, `&into` (spec §14, Escape check, rules 4 and 5), none without them;
-    // `into captures` is `captures` among into.
-    struct ContextField { name: []u8, mutable: bool, ty: Type, into: [][]u8, place_into: [][]u8 = [] }
+    // `into captures` is `captures` among into. `alone`: written `alone` after its type, an
+    // exclusive access to a shared type's place (spec §15, Tasks, rule 16), part of the type.
+    struct ContextField { name: []u8, mutable: bool, ty: Type, into: [][]u8, place_into: [][]u8 = [], alone: bool = false }
 
     // ty with the `type` aliases it names followed to what they name: an alias of an alias to
     // the last one's type, and a generic one's with its arguments in place of its parameters

@@ -23,4 +23,4 @@ fn main { mut threads: Threads } {
 
 //# errors:
 //| symbolic_loans.ctx:20:8: error: `buf` is read by what was lent into `t` at 19:10: it can't be written until `t` is ended
-//|   symbolic_loans.ctx:19:10: note: lent here; to share `buf` with the task while it runs, under a mutex or with atomics, take a slice before this, `let s: []mut u8 = buf[..]`, and use `s` in the task and after
+//|   symbolic_loans.ctx:19:10: note: lent here; to share `buf` with the task while it runs, give it a `#shared` type (§15, Tasks), or take a slice before this, `let s: []mut u8 = buf[..]`, unchecked, and use `s` in the task and after, under a mutex or with atomics

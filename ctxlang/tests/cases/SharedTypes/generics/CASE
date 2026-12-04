@@ -1,0 +1,16 @@
+// A shared type is a generic fn's argument only where the fn's body neither copies nor moves
+// its value (spec §15, Tasks, rule 15): one that only gives `&x` to `mut` fields takes it; one
+// that copies, moves, points to or zeroes a value of its parameter, itself or through a generic
+// fn it calls, doesn't, outside the shared type's module.
+//# program: main.ctx lib/counter/api.ctx lib/counter/counter.ctx
+//# errors:
+//| main.ctx:23:43: error: function needs `mut counter`, which &fn{ mut x: counter::Counter } doesn't provide
+//| main.ctx:24:46: error: function needs `mut counter`, which &fn{ mut x: counter::Counter } doesn't provide
+//| main.ctx:26:17: error: counter::Counter is a shared type, used outside module `lib/counter` only through `&x` given to `mut` fields, and `copy` copies, moves, points to or zeroes a value of its `T`
+//|   main.ctx:13:4: note: `copy` uses its `T` so here
+//| main.ctx:27:5: error: counter::Counter is a shared type, used outside module `lib/counter` only through `&x` given to `mut` fields, and `zero` copies, moves, points to or zeroes a value of its `T`
+//|   main.ctx:14:17: note: `zero` uses its `T` so here
+//| main.ctx:28:5: error: counter::Counter is a shared type, used outside module `lib/counter` only through `&x` given to `mut` fields, and `point` copies, moves, points to or zeroes a value of its `T`
+//|   main.ctx:15:28: note: `point` uses its `T` so here
+//| main.ctx:29:5: error: counter::Counter is a shared type, used outside module `lib/counter` only through `&x` given to `mut` fields, and `indirect` copies, moves, points to or zeroes a value of its `U`
+//|   main.ctx:17:42: note: `indirect` uses its `U` so here

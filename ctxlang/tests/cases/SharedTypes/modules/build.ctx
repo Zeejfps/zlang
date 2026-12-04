@@ -1,0 +1,6 @@
+use build::Build
+
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "modules", root = "." }
+    build::add_sources{ &b, exe, dir = "lib" }
+}

@@ -1,0 +1,16 @@
+use std::{Threads, task}
+
+// A generic fn's `alone` field stays exclusive at every instance (spec §15, Tasks, rule 16):
+// in a call, a bind and a conversion (a loan: capture_modes).
+fn reset_tag(T) { mut counter: counter::Counter alone, tag: T } -> ! { counter::reset{ &counter } }
+
+fn called { mut counter: counter::Counter } -> ! { try reset_tag(u32){ &counter, tag = 0 } }
+fn bound { mut counter: counter::Counter } -> ! {
+    let r = reset_tag(u32){ &counter, tag = 0, _ }
+    try r{}
+}
+fn converted {} {
+    let f: fn{ mut counter: counter::Counter, tag: u32 } -> ! = reset_tag(u32)
+}
+
+fn main {} {}

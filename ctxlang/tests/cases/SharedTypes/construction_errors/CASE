@@ -1,0 +1,12 @@
+// A constructor's `E!T` is the one union that holds a shared type (spec §15, Tasks, rule 14),
+// and only until `try` places its success: it is never held, handled or tested as a union.
+// Inside its module, a constructor returns a literal of it or another constructor's call, never
+// a local's value.
+//# program: main.ctx lib/gate/api.ctx lib/gate/gate.ctx
+//# errors:
+//| main.ctx:3:5: error: gate::Gate is a shared type, so outside module `lib/gate` a value of it is never a union's or an error's payload: only a constructor's `E!T` holds one, which `try` places at once
+//| main.ctx:4:44: error: gate::Gate is built in place, never copied: by a call of its module's that initializes it, `let mut x = f{ ... }` (`try` for a `E!T`), or a literal of such calls, and inside its module by `return` of a literal of it or another such call
+//| main.ctx:4:27: error: error(gate::closed)!gate::Gate holds gate::Gate, a shared type, so outside module `lib/gate` a value of it is never made but where it is placed: a call that makes one initializes a `let mut`, `let mut x = f{ ... }` (with `try` for a `E!T`), or a field or element of a literal that does
+//| main.ctx:5:19: error: error(gate::closed)!gate::Gate holds gate::Gate, a shared type, so outside module `lib/gate` a value of it is never made but where it is placed: a call that makes one initializes a `let mut`, `let mut x = f{ ... }` (with `try` for a `E!T`), or a field or element of a literal that does
+//| main.ctx:6:18: error: error(gate::closed)!gate::Gate holds gate::Gate, a shared type, so outside module `lib/gate` a value of it is never made but where it is placed: a call that makes one initializes a `let mut`, `let mut x = f{ ... }` (with `try` for a `E!T`), or a field or element of a literal that does
+//| lib/gate/gate.ctx:29:16: error: gate::Gate is built in place, never copied: by a call of its module's that initializes it, `let mut x = f{ ... }` (`try` for a `E!T`), or a literal of such calls, and inside its module by `return` of a literal of it or another such call

@@ -1,0 +1,5 @@
+namespace game {
+    #shared
+    struct Board { n: u32 }
+    fn board {} -> Board { return Board{ n = 0 } }
+}

@@ -1,0 +1,9 @@
+fn run {} -> ! {
+    // A union holding one: never held, only placed by `try`.
+    let r = gate::open{ fail = false }
+    let mut g = gate::open{ fail = false } iferr { return }
+    _ = gate::open{ fail = false }
+    if gate::open{ fail = true } is ok {}
+}
+
+fn main {} {}

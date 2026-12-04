@@ -1,0 +1,12 @@
+namespace inner {
+    #shared
+    type Good
+    #shared
+    type Plain
+    type Unmarked
+    #shared
+    type Again
+    fn good {} -> Good
+    fn reset { mut good: Good alone }
+    fn peek { mut good: Good }
+}

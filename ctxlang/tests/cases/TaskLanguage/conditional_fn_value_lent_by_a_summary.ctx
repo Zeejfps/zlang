@@ -1,0 +1,35 @@
+use std::{Threads, task}
+
+// A summary carries each function value its fn may lend, through an `if` or a `match` too
+// (spec §15, Tasks, rule 10): the caller's loan holds what the value it gave captures, so it
+// can't write it, and the handle can't outlive it, while the task may still run.
+fn run_it { work: &fn{} } -> ! { work{} }
+fn noop {} {}
+fn spawn { mut threads: Threads, mut t: task::Task(!), work: &fn{}, pick: bool } {
+    let chosen = if pick { work } else { noop{ _ } }
+    task::start{ &threads, task = &t, run = run_it{ work = chosen, _ } }
+}
+fn spawn_match { mut threads: Threads, mut t: task::Task(!), work: &fn{}, k: u8 } {
+    let chosen = match k { 0 => noop{ _ }, else => work }
+    task::start{ &threads, task = &t, run = run_it{ work = chosen, _ } }
+}
+fn setter { mut n: u64 } { n = 1 }
+
+fn main { mut threads: Threads } -> ! {
+    let mut n: u64 = 0
+    let mut a: task::Task(!)
+    spawn{ &threads, t = &a, work = setter{ n = &n, _ }, pick = true }
+    n = 5  //~ error at 5: `n` is lent into `a` at 21:10, and held until `a` is ended
+    try task::wait{ &threads, task = &a }
+    spawn_match{ &threads, t = &a, work = setter{ n = &n, _ }, k = 1 }
+    n = 6  //~ error at 5: `n` is lent into `a` at 24:16, and held until `a` is ended
+    try task::wait{ &threads, task = &a }
+}
+
+fn outlive { mut threads: Threads } {
+    let mut a: task::Task(!)
+    {
+        let mut n: u64 = 0
+        spawn{ &threads, t = &a, work = setter{ n = &n, _ }, pick = true }  //~ error at 14: `a` is declared outside the scope of `n`, which what is lent into it borrows: declare `a` where `n` is, or inside
+    }
+}

@@ -1,0 +1,31 @@
+namespace gate {
+    #shared
+    struct Gate { n: u32 }
+    struct Pair { left: Gate, right: Gate }
+
+    fn open { fail: bool } -> error(closed)!Gate {
+        if fail { return closed }
+        return Gate{ n = 1 }
+    }
+
+    // Inside its module, a constructor forwards another's call, `try` included, or returns a
+    // literal of its calls.
+    fn pair { n: u32 } -> error(closed)!Pair {
+        if n == 0 { return closed }
+        return Pair{ left = try open{ fail = false }, right = Gate{ n } }
+    }
+
+    fn again {} -> error(closed)!Gate { return open{ fail = false } }
+
+    fn count { mut gate: Gate } -> u32 { return gate.n }
+    fn first { mut pair: Pair } -> u32 { return pair.left.n + pair.right.n }
+}
+
+namespace gate {
+    // Inside its module too, a constructor builds the value where it returns it: a local's
+    // value, made and then returned, would move.
+    fn moved {} -> Gate {
+        let mut g = Gate{ n = 2 }
+        return g
+    }
+}

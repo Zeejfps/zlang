@@ -1,0 +1,7 @@
+// Generic substitution keeps a field's access mode (spec §15, Tasks, rule 16): `alone` on a
+// generic fn's field is exclusive in each instance, called, bound or converted (lent: capture_modes).
+//# program: main.ctx lib/counter/api.ctx lib/counter/counter.ctx
+//# errors:
+//| main.ctx:13:65: error: expected fn{ mut counter: counter::Counter, tag: u32 } -> !, got fn{ mut counter: counter::Counter alone, tag: u32 } -> !
+//| main.ctx:7:72: error: `counter` is a shared access, which never becomes an exclusive one, and field `counter` here is exclusive: write `alone` after `counter`'s type, `mut counter: counter::Counter alone`, to take it alone
+//| main.ctx:9:29: error: `counter` is a shared access, which never becomes an exclusive one, and field `counter` here is exclusive: write `alone` after `counter`'s type, `mut counter: counter::Counter alone`, to take it alone

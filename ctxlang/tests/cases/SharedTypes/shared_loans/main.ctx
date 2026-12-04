@@ -1,0 +1,49 @@
+use std::{Threads, task}
+
+fn bump { mut counter: counter::Counter } -> ! { counter::add{ &counter, n = 1 } }
+fn zero { mut counter: counter::Counter alone } -> ! { counter::reset{ &counter } }
+
+// Starts a task into its caller's handle, sharing what the caller gave: its summary says so.
+fn spawn { mut threads: Threads, mut t: task::Task(!), mut counter: counter::Counter } {
+    task::start{ &threads, task = &t, run = bump{ &counter, _ } }
+}
+
+fn run { mut threads: Threads } -> ! {
+    let mut c = counter::make{ start = 0 }
+    let mut a: task::Task(!)
+    let mut b: task::Task(!)
+    // While a shared loan lasts, the owner gives the place only to shared accesses.
+    task::start{ &threads, task = &a, run = bump{ counter = &c, _ } }
+    counter::add{ counter = &c, n = 1 }
+    counter::reset{ counter = &c }
+    task::start{ &threads, task = &b, run = zero{ counter = &c, _ } }
+    try task::wait{ &threads, task = &a }
+    try task::wait{ &threads, task = &b }
+    // A task that holds it alone shuts out shared accesses.
+    task::start{ &threads, task = &a, run = zero{ counter = &c, _ } }
+    counter::add{ counter = &c, n = 1 }
+    try task::wait{ &threads, task = &a }
+    // Through a summary, which keeps the kind of the loan.
+    spawn{ &threads, t = &a, counter = &c }
+    counter::add{ counter = &c, n = 1 }
+    counter::reset{ counter = &c }
+    try task::wait{ &threads, task = &a }
+    // A bind that holds it alone, called while a task shares it.
+    let r = counter::reset{ counter = &c, _ }
+    let s = counter::add{ counter = &c, n = 1, _ }
+    task::start{ &threads, task = &a, run = bump{ counter = &c, _ } }
+    s{}
+    r{}
+    try task::wait{ &threads, task = &a }
+}
+
+// The handle can't outlive what its task shares.
+fn outlive { mut threads: Threads } {
+    let mut h: task::Task(!)
+    {
+        let mut c = counter::make{ start = 0 }
+        task::start{ &threads, task = &h, run = bump{ counter = &c, _ } }
+    }
+}
+
+fn main {} {}

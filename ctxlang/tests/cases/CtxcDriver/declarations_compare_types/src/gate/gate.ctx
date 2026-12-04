@@ -1,0 +1,5 @@
+namespace gate {
+    #shared
+    struct Gate { n: u32 }
+    fn make {} -> Gate { return Gate{ n = 0 } }
+}

@@ -425,7 +425,10 @@ namespace check {
                     func{ fields = sf, ret = sr } => {
                         for f in gf {
                             let h = types::find_field{ fields = sf, name = f.name }
-                            if h == null or (f.mutable != h.mutable and (f.mutable or not thunk)) or not types::unify{ s = &c.ty, a = f.ty, b = h.ty } { return false }
+                            // An access mode is part of the type (§15, Tasks): a function that needs a
+                            // field alone is no value of a type that gives it shared, but one that needs
+                            // it only shared is a value of a type that gives it alone.
+                            if h == null or (f.mutable != h.mutable and (f.mutable or not thunk)) or (f.alone and not h.alone) or not types::unify{ s = &c.ty, a = f.ty, b = h.ty } { return false }
                         }
                         // What it keeps, the type it becomes must say it may (§14, Escape check).
                         if types::get{ s = c.ty, id = g } is func{ keeps = gk } {

@@ -96,10 +96,12 @@ undefined behaviour. That exemption goes.
    initializer; a field of a struct literal or an element of an array literal that is itself such
    an initializer, nested to any depth; and, inside the module, `return` of a literal of it or of
    another constructor's call (forwarding). A constructor's `E!T` is the one union whose payload
-   may be one: its success is placed once, through `try` (`let mut s = try websocket::connect{
-   ... }`), and never held as a union. The module makes the value valid at its final place before
-   anything uses it (part of the trusted declaration, as `mutex::make` already is). Once placed it
-   never moves. It has no zero value outside its module and isn't an optional's or union's
+   may be one: its success goes to its place through `try` (`let mut s = try websocket::connect{
+   ... }`), and is never held as a union. On its way there the value may be moved (a result, a
+   `try`'s success, a literal's field are copied into the place as any value is): the module
+   makes its representation valid to move until it is first used, as `mutex::make` already
+   does, part of the trusted declaration. Once it is in its place and used, nothing moves it.
+   (Decided at step 2's review, instead of construction in the caller's place in lowering.) It has no zero value outside its module and isn't an optional's or union's
    payload or a pointer's target there. It may be a generic
    argument where the instantiated body neither copies nor moves it.
 4. **Access modes**, part of signatures and so of function types, binds, generic substitution, api

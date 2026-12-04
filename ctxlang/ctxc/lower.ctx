@@ -638,7 +638,7 @@ namespace lower {
                 let sorted = if external { fields } else { sorted_fields{ l, fields } }
                 let mut fs = list::new(types::Field){ realloc = arena::alloc, heap = l.heap }
                 for f in sorted {
-                    check::push{ xs = &fs, n = types::Field{ name = f.name, mutable = f.mutable, ty = norm{ &l, t = f.ty } } }
+                    check::push{ xs = &fs, n = types::Field{ name = f.name, mutable = f.mutable, ty = norm{ &l, t = f.ty }, alone = false } }
                 }
                 // IR has no `&thread fn`: it is a `&fn` there.
                 return types::func{ s = &l.c.ty, fields = list::items{ list = fs }, ret = norm{ &l, t = ret }, bound, external, keeps = slice::empty(types::Keep){}, thread = false }
@@ -1592,7 +1592,7 @@ namespace lower {
         let mut b = message{ l }
         if w.callee == NONE {
             let func{ fields = ff, ret = fr } = get{ l, t = w.frm } else { @panic("lower: a widening of a non-function") }
-            check::push{ xs = &ctx, n = types::Field{ name = "fn", mutable = false, ty = w.frm } }
+            check::push{ xs = &ctx, n = types::Field{ name = "fn", mutable = false, ty = w.frm, .. } }
             takes = sorted_fields{ l, fields = ff }
             cr = fr
             try! utf8::push_fmt{ &b, text = @fmt("({})", type_name{ l, t = w.frm }) }
@@ -1603,7 +1603,7 @@ namespace lower {
             cr = if q.targs.len == 0 { x.ret } else { types::subst{ s = &l.c.ty, t = x.ret, decl = q.decl, args = q.targs } }
             for f in takes {
                 let h = types::find_field{ fields = tf, name = f.name }
-                check::push{ xs = &ctx, n = types::Field{ name = f.name, mutable = f.mutable or (h != null and h.mutable), ty = f.ty } }
+                check::push{ xs = &ctx, n = types::Field{ name = f.name, mutable = f.mutable or (h != null and h.mutable), ty = f.ty, alone = f.alone } }
             }
             try! utf8::push{ &b, s = str{ s = inst_name{ l, x, targs = q.targs } } }
         }
@@ -4161,7 +4161,7 @@ namespace lower {
     // A writer piece, v of type t, called with the put: converted to `&fn{ put: P } -> E!`.
     fn writer_call { mut l: Lower, w: Texts, t: Id, v: ir::Expr, at: source::Span } -> ir::Expr {
         let mut fs = list::new(types::Field){ realloc = arena::alloc, heap = l.heap }
-        check::push{ xs = &fs, n = types::Field{ name = "put", mutable = false, ty = w.p.src } }
+        check::push{ xs = &fs, n = types::Field{ name = "put", mutable = false, ty = w.p.src, .. } }
         let wt = types::func{ s = &l.c.ty, fields = list::items{ list = fs }, ret = w.p.ret, bound = true, external = false, keeps = slice::empty(types::Keep){}, thread = false }
         let f = coerce{ &l, x = v, frm = t, to = wt, at }
         let rty = tid{ &l, t = w.p.ret }

@@ -1,0 +1,82 @@
+type W0 = counter::Counter
+type W1 = [1]W0
+type W2 = [1]W1
+type W3 = [1]W2
+type W4 = [1]W3
+type W5 = [1]W4
+type W6 = [1]W5
+type W7 = [1]W6
+type W8 = [1]W7
+type W9 = [1]W8
+type W10 = [1]W9
+type W11 = [1]W10
+type W12 = [1]W11
+type W13 = [1]W12
+type W14 = [1]W13
+type W15 = [1]W14
+type W16 = [1]W15
+type W17 = [1]W16
+type W18 = [1]W17
+type W19 = [1]W18
+type W20 = [1]W19
+type W21 = [1]W20
+type W22 = [1]W21
+type W23 = [1]W22
+type W24 = [1]W23
+type W25 = [1]W24
+type W26 = [1]W25
+type W27 = [1]W26
+type W28 = [1]W27
+type W29 = [1]W28
+type W30 = [1]W29
+type W31 = [1]W30
+type W32 = [1]W31
+type W33 = [1]W32
+
+fn pass0(T) { mut x: T } { let y = x }
+fn pass1(T) { mut x: T } { pass0(T){ &x } }
+fn pass2(T) { mut x: T } { pass1(T){ &x } }
+fn pass3(T) { mut x: T } { pass2(T){ &x } }
+fn pass4(T) { mut x: T } { pass3(T){ &x } }
+fn pass5(T) { mut x: T } { pass4(T){ &x } }
+fn pass6(T) { mut x: T } { pass5(T){ &x } }
+fn pass7(T) { mut x: T } { pass6(T){ &x } }
+fn pass8(T) { mut x: T } { pass7(T){ &x } }
+fn pass9(T) { mut x: T } { pass8(T){ &x } }
+fn pass10(T) { mut x: T } { pass9(T){ &x } }
+fn pass11(T) { mut x: T } { pass10(T){ &x } }
+fn pass12(T) { mut x: T } { pass11(T){ &x } }
+fn pass13(T) { mut x: T } { pass12(T){ &x } }
+fn pass14(T) { mut x: T } { pass13(T){ &x } }
+fn pass15(T) { mut x: T } { pass14(T){ &x } }
+fn pass16(T) { mut x: T } { pass15(T){ &x } }
+fn pass17(T) { mut x: T } { pass16(T){ &x } }
+fn pass18(T) { mut x: T } { pass17(T){ &x } }
+fn pass19(T) { mut x: T } { pass18(T){ &x } }
+fn pass20(T) { mut x: T } { pass19(T){ &x } }
+fn pass21(T) { mut x: T } { pass20(T){ &x } }
+fn pass22(T) { mut x: T } { pass21(T){ &x } }
+fn pass23(T) { mut x: T } { pass22(T){ &x } }
+fn pass24(T) { mut x: T } { pass23(T){ &x } }
+fn pass25(T) { mut x: T } { pass24(T){ &x } }
+fn pass26(T) { mut x: T } { pass25(T){ &x } }
+fn pass27(T) { mut x: T } { pass26(T){ &x } }
+fn pass28(T) { mut x: T } { pass27(T){ &x } }
+fn pass29(T) { mut x: T } { pass28(T){ &x } }
+fn pass30(T) { mut x: T } { pass29(T){ &x } }
+fn pass31(T) { mut x: T } { pass30(T){ &x } }
+fn pass32(T) { mut x: T } { pass31(T){ &x } }
+fn pass33(T) { mut x: T } { pass32(T){ &x } }
+fn pass34(T) { mut x: T } { pass33(T){ &x } }
+fn pass35(T) { mut x: T } { pass34(T){ &x } }
+fn pass36(T) { mut x: T } { pass35(T){ &x } }
+fn pass37(T) { mut x: T } { pass36(T){ &x } }
+fn pass38(T) { mut x: T } { pass37(T){ &x } }
+fn pass39(T) { mut x: T } { pass38(T){ &x } }
+fn pass40(T) { mut x: T } { pass39(T){ &x } }
+
+fn main {} {
+    let mut a: W33
+    let mut c = counter::make{ start = 0 }
+    pass40(counter::Counter){ x = &c }
+}

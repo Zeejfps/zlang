@@ -1,0 +1,5 @@
+// Only a module declares a shared type.
+#shared
+struct Loose { n: u32 }
+
+fn main {} {}

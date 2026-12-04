@@ -1,0 +1,18 @@
+use std::{Io, io}
+
+// `alone` is a name everywhere but after a context field's type (spec §5, rule 6): a type's,
+// after `!` and `E!` too, a field's and a local's.
+type alone = u32
+error bad
+
+fn plain {} -> !alone { return 1 }
+fn set {} -> error(bad)!alone { return 2 }
+fn named { alone: alone } -> alone { return alone + 1 }
+
+fn main { mut io: Io } -> ! {
+    let alone = try plain{} + try set{}
+    io::println_fmt{ &io, text = @fmt("{}", named{ alone }) }
+}
+
+//# stdout:
+//| 4

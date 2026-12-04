@@ -22,4 +22,4 @@
 //|   lib/gff/api.ctx:12:8: note: `gff::result` is declared in api.ctx here
 //| lib/gff/api.ctx:14:29: error: `gff::header` names `gff::Header`, which module `lib/gff` hides: an api.ctx declares what its declarations name, in full or as an opaque `type`
 //| lib/gff/api.ctx:16:5: error: a `#test` fn isn't declared in an api.ctx: it is a fn of the module's files, or of a file outside it, which tests what the api.ctx declares
-//| lib/gff/api.ctx:18:5: error: only `#comptime` goes on `quiet` in api.ctx, where it tells callers how it is used: its definition has the rest
+//| lib/gff/api.ctx:18:5: error: only `#comptime` on a fn, and `#shared` on an opaque type, go on `quiet` in api.ctx, where they tell callers how it is used: its definition has the rest

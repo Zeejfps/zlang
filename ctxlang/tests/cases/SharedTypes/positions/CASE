@@ -1,0 +1,17 @@
+// A shared type outside its module (spec §15, Tasks, rule 14) is a local's, a struct's field's,
+// an array's element's or a distinct type's base's type, but never an optional's, a union's or
+// an error's payload, a pointer's or a slice's target, a read-only field, a const or a static;
+// a generic type given one is checked as its declaration places its parameter.
+//# program: main.ctx lib/counter/api.ctx lib/counter/counter.ctx
+//# errors:
+//| main.ctx:8:8: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never an optional's payload
+//| main.ctx:9:8: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never a pointer's or a slice's target: give its place as `&x` to a `mut` field instead
+//| main.ctx:10:7: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never a union's or an error's payload: only a constructor's `E!T` holds one, which `try` places at once
+//| main.ctx:11:7: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never a union's or an error's payload: only a constructor's `E!T` holds one, which `try` places at once
+//| main.ctx:12:6: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never a pointer's or a slice's target: give its place as `&x` to a `mut` field instead
+//| main.ctx:13:7: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never a const's value
+//| main.ctx:14:12: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never a static, which starts as its zero value
+//| main.ctx:15:6: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never passed to a read-only field: make the field `mut`, and give it `&x`
+//| main.ctx:24:5: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never a pointer's or a slice's target: give its place as `&x` to a `mut` field instead
+//| main.ctx:25:5: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never an optional's payload
+//| main.ctx:26:5: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never a union's or an error's payload: only a constructor's `E!T` holds one, which `try` places at once

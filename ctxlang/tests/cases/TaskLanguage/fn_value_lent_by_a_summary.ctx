@@ -1,0 +1,19 @@
+use std::{Threads, task}
+
+// A fn that lends its read-only function value field into a task says so in its summary: its
+// caller's loan holds what the value it gave captures (spec §15, Tasks, rule 10).
+fn run_it { work: &fn{} } -> ! { work{} }
+fn spawn { mut threads: Threads, mut t: task::Task(!), work: &fn{} } {
+    task::start{ &threads, task = &t, run = run_it{ work, _ } }
+}
+fn setter { mut n: u64 } { n = 1 }
+
+fn main { mut threads: Threads } -> ! {
+    let mut n: u64 = 0
+    let mut a: task::Task(!)
+    let set = setter{ n = &n, _ }
+    spawn{ &threads, t = &a, work = set }
+    n = 5  //~ error at 5: `n` is lent into `a` at 15:10, and held until `a` is ended
+    try task::wait{ &threads, task = &a }
+    n = 6
+}

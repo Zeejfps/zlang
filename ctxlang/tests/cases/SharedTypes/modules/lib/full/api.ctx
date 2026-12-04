@@ -1,0 +1,4 @@
+namespace full {
+    #shared
+    struct Open { n: u32 }
+}

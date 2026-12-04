@@ -1,0 +1,42 @@
+use std::{Threads, task}
+
+// A captured place keeps the mode of the field it was given to (spec §15, Tasks, rule 17):
+// shared through `counter::add{ ..., _ }`, held through `counter::reset{ ..., _ }`, whether the
+// bind is written in the start, given as a local, given on by a summary or by `..`.
+fn run_it { work: &fn{} } -> ! { work{} }
+fn spawn { mut threads: Threads, mut t: task::Task(!), work: &fn{} } {
+    task::start{ &threads, task = &t, run = run_it{ work, _ } }
+}
+fn invoke { work: &fn{} } { work{} }
+fn reset_tag(T) { mut counter: counter::Counter alone, tag: T } -> ! { counter::reset{ &counter } }
+
+fn run { mut threads: Threads } -> ! {
+    let mut c = counter::make{ start = 0 }
+    let mut a: task::Task(!)
+    let mut b: task::Task(!)
+    // Captured only through shared accesses: the starter's shared uses go on.
+    let add = counter::add{ counter = &c, n = 1, _ }
+    task::start{ &threads, task = &a, run = run_it{ work = add, _ } }
+    spawn{ &threads, t = &b, work = add }
+    counter::add{ counter = &c, n = 2 }
+    add{}
+    try task::wait{ &threads, task = &a }
+    try task::wait{ &threads, task = &b }
+    // Captured through an exclusive access: held.
+    let reset = counter::reset{ counter = &c, _ }
+    spawn{ &threads, t = &a, work = reset }
+    counter::add{ counter = &c, n = 3 }
+    try task::wait{ &threads, task = &a }
+    // A generic fn's `alone` field, lent: held.
+    task::start{ &threads, task = &a, run = reset_tag(u32){ counter = &c, tag = 0, _ } }
+    counter::add{ counter = &c, n = 4 }
+    try task::wait{ &threads, task = &a }
+    // A bind given on by `..` is a use of what it holds, as one given by name.
+    let work = reset
+    task::start{ &threads, task = &a, run = run_it{ work = add, _ } }
+    invoke{ .. }
+    invoke{ work }
+    try task::wait{ &threads, task = &a }
+}
+
+fn main {} {}

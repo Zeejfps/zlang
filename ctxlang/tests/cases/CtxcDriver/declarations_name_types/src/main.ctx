@@ -43,6 +43,7 @@ namespace probe {
         t: T,
         g: Generated,
         b: bool,
+        alone: fn{ mut g: gate::Gate alone, mut h: gate::Gate },
     }
 }
 

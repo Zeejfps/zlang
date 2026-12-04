@@ -1,0 +1,12 @@
+// A counter that tasks add to at once: its operations are atomic, so its module is race-free
+// as its `#shared` declaration says.
+namespace counter {
+    #shared
+    struct Counter { n: u64 }
+
+    fn make { start: u64 } -> Counter { return Counter{ n = start } }
+    fn add { mut counter: Counter, n: u64 } { _ = @atomic_add(&counter.n, n) }
+    fn get { mut counter: Counter } -> u64 { return @atomic_load(&counter.n) }
+    // Exclusive: no task can be adding meanwhile.
+    fn reset { mut counter: Counter alone } { counter.n = 0 }
+}

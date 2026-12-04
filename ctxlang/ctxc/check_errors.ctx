@@ -389,9 +389,9 @@ namespace check {
     // digits, a floatlit's power of ten, and its sign.
     fn lit_fields { mut c: Checker, t: Id } -> []types::Field {
         let mut out = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
-        push{ xs = &out, n = types::Field{ name = "digits", mutable = false, ty = types::slice{ s = &c.ty, elem = types::U8, mutable = false } } }
-        if t == types::FLOATLIT { push{ xs = &out, n = types::Field{ name = "exponent", mutable = false, ty = types::I32 } } }
-        push{ xs = &out, n = types::Field{ name = "negative", mutable = false, ty = types::BOOL } }
+        push{ xs = &out, n = types::Field{ name = "digits", mutable = false, ty = types::slice{ s = &c.ty, elem = types::U8, mutable = false }, .. } }
+        if t == types::FLOATLIT { push{ xs = &out, n = types::Field{ name = "exponent", mutable = false, ty = types::I32, .. } } }
+        push{ xs = &out, n = types::Field{ name = "negative", mutable = false, ty = types::BOOL, .. } }
         return list::items{ list = out }
     }
 
@@ -408,7 +408,7 @@ namespace check {
             opt{ elem } => {
                 push{ xs = &out, n = Variant{ name = "null", fields = null } }
                 let mut fs = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
-                push{ xs = &fs, n = types::Field{ name = "value", mutable = false, ty = elem } }
+                push{ xs = &fs, n = types::Field{ name = "value", mutable = false, ty = elem, .. } }
                 push{ xs = &out, n = Variant{ name = "some", fields = list::items{ list = fs } } }
             }
             sum{ decl, args } => {
@@ -428,11 +428,11 @@ namespace check {
                     push{ xs = &out, n = Variant{ name = "ok", fields = null } }
                 } else {
                     let mut fs = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
-                    push{ xs = &fs, n = types::Field{ name = "value", mutable = false, ty = ok } }
+                    push{ xs = &fs, n = types::Field{ name = "value", mutable = false, ty = ok, .. } }
                     push{ xs = &out, n = Variant{ name = "ok", fields = list::items{ list = fs } } }
                 }
                 let mut es = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
-                push{ xs = &es, n = types::Field{ name = "error", mutable = false, ty = errs } }
+                push{ xs = &es, n = types::Field{ name = "error", mutable = false, ty = errs, .. } }
                 push{ xs = &out, n = Variant{ name = "err", fields = list::items{ list = es } } }
             }
             // An error: one variant per error of its set, which must be inferred by now.
@@ -452,7 +452,7 @@ namespace check {
         if args.len == 0 { return fields }
         let mut out = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
         for f in fields {
-            push{ xs = &out, n = types::Field{ name = f.name, mutable = f.mutable, ty = types::subst{ s = &c.ty, t = f.ty, decl, args } } }
+            push{ xs = &out, n = types::Field{ name = f.name, mutable = f.mutable, ty = types::subst{ s = &c.ty, t = f.ty, decl, args }, alone = f.alone } }
         }
         return list::items{ list = out }
     }

@@ -1,0 +1,673 @@
+// The checker (check.ctx): shared types (spec §15, Tasks, rules 12 to 18). A struct with
+// `#shared` is reached outside its module only through its module's functions: never read
+// whole, assigned, compared, passed to a read-only field or returned there, built in place by a
+// call of its module's that initializes a `let mut`, and never an optional's or a union's
+// payload or a pointer's target there (shared_decls, shared_bodies). A generic fn takes one as
+// an argument only where its body neither copies nor moves it (shared_moves). Access modes,
+// a `mut` field of a shared type (shared) or `alone` after its type (exclusive), are checked
+// at each `&p` given to a field (sv_upgrade); shared loans are the task walk's
+// (check_safety_tasks.ctx).
+
+use std::{arena, list, map, slice}
+
+namespace check {
+    // A generic fn's parameter `index` whose value its body copies or moves, at `at`: a type
+    // argument that is or holds a shared type is refused where the fn is outside that type's
+    // module (shared_moves).
+    struct Moves { decl: u32, index: u32, at: source::Span }
+
+    // What a type holds by value: a shared type (index NONE), or generic parameter index of
+    // decl.
+    struct Leaf { decl: u32, index: u32 }
+
+    // How an expression is used, for the walk of a body: its value read (value), its place named
+    // (place: the base of a field, an index or a slice, or `&e`), or as what initializes a
+    // place (init: a `let mut`'s initializer, or a field or element of a literal that is one),
+    // or as what an error already reported (part: only its parts are walked).
+    enum Usage: u8 { value, place, init, part }
+
+    // Whether t is a shared type.
+    fn shared_type { c: Checker, t: Id } -> bool {
+        return types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } is record{ decl } and get_decl{ c, d = decl }.shared
+    }
+
+    // Whether field f is a shared access: a `mut` field of a shared type without `alone`.
+    fn shared_access { c: Checker, f: types::Field } -> bool {
+        return f.mutable and not f.alone and shared_type{ c, t = f.ty }
+    }
+
+    // Whether field f is an exclusive access: a `mut` field of a shared type with `alone`, or of
+    // a type that holds one.
+    fn exclusive_access { mut c: Checker, f: types::Field } -> bool {
+        if not f.mutable { return false }
+        if shared_type{ c, t = f.ty } { return f.alone }
+        for l in shared_leaves{ &c, t = f.ty } { if l.index == NONE { return true } }
+        return false
+    }
+
+    // What t is or holds by value, as a field, an element, an optional's or a union's payload, a
+    // result's success or a distinct type's base: the shared types, and the generic parameters.
+    fn shared_leaves { mut c: Checker, t: Id } -> []Leaf {
+        let k = types::prune{ s = c.ty, t }
+        if let known = map::get{ m = c.sv_leaves, key = k } { return known }
+        let mut out = list::new(Leaf){ realloc = arena::alloc, heap = c.heap }
+        let mut seen = list::new(Id){ realloc = arena::alloc, heap = c.heap }
+        leaves_in{ &c, t = k, &out, &seen, depth = 0 }
+        // A type with an inference variable in it may be another once the variable is bound.
+        if not types::finds{ s = c.ty, t = k, what = types::Find::any_var } { try! map::put{ m = &c.sv_leaves, key = k, value = list::items{ list = out } } }
+        return list::items{ list = out }
+    }
+
+    fn leaves_in { mut c: Checker, t: Id, mut out: list::List(Leaf, Heap), mut seen: list::List(Id, Heap), depth: u32 } {
+        // A struct or a union is looked into once (seen), so only a type nested without end, by
+        // value, reaches this: refused, as one holding a shared type it can't tell.
+        if depth > DEEPEST {
+            add_leaf{ &out, l = Leaf{ decl = TOO_DEEP, index = NONE } }
+            return
+        }
+        let x = types::prune{ s = c.ty, t }
+        match types::get{ s = c.ty, id = x } {
+            record{ decl } => {
+                if get_decl{ c, d = decl }.shared {
+                    add_leaf{ &out, l = Leaf{ decl, index = NONE } }
+                    return
+                }
+                if has_type{ xs = list::items{ list = seen }, t = x } { return }
+                try! list::push{ list = &seen, item = x }
+                for f in struct_fields{ &c, t = x } { leaves_in{ &c, t = f.ty, &out, &seen, depth = depth + 1 } }
+            }
+            sum => {
+                if has_type{ xs = list::items{ list = seen }, t = x } { return }
+                try! list::push{ list = &seen, item = x }
+                for v in variants_of{ &c, t = x } {
+                    let fs = v.fields ifnull { continue }
+                    for f in fs { leaves_in{ &c, t = f.ty, &out, &seen, depth = depth + 1 } }
+                }
+            }
+            array{ elem } | opt{ elem } => { leaves_in{ &c, t = elem, &out, &seen, depth = depth + 1 } }
+            res{ ok } => { leaves_in{ &c, t = ok, &out, &seen, depth = depth + 1 } }
+            distinct{ base } => { leaves_in{ &c, t = base, &out, &seen, depth = depth + 1 } }
+            param{ decl, index } => { add_leaf{ &out, l = Leaf{ decl, index } } }
+            else => {}
+        }
+    }
+
+    // How deep a type's parts are followed before the type is refused (TOO_DEEP).
+    const DEEPEST: u32 = 4096
+    // The leaf of a type nested deeper than DEEPEST: it may hold a shared type, and is refused
+    // wherever one is.
+    const TOO_DEEP: u32 = 0xFFFFFFFE
+
+    fn add_leaf { mut out: list::List(Leaf, Heap), l: Leaf } {
+        for x in list::items{ list = out } { if x.decl == l.decl and x.index == l.index { return } }
+        try! list::push{ list = &out, item = l }
+    }
+
+    fn has_type { xs: []Id, t: Id } -> bool {
+        for x in xs { if x == t { return true } }
+        return false
+    }
+
+    // Whether t holds a shared type that code inside module `from` is outside of, or a generic
+    // parameter of the fn being walked.
+    fn holds_foreign { mut c: Checker, t: Id } -> bool {
+        for l in shared_leaves{ &c, t } {
+            if l.index != NONE {
+                if l.decl == c.sv_fn and c.sv_fn != NONE { return true }
+                continue
+            }
+            if l.decl == TOO_DEEP or not sees{ c, from = c.sv_from, scope = get_decl{ c, d = l.decl }.module } { return true }
+        }
+        return false
+    }
+
+    // A value of type t is `what` at `at`: an error if t is or holds a shared type whose module
+    // the code is outside of; for a generic parameter of the fn being walked, a move of it
+    // (Moves), which its callers' type arguments answer for. Whether it was an error.
+    fn sv_report { mut c: Checker, t: Id, at: source::Span, what: []u8 } -> bool {
+        for l in shared_leaves{ &c, t } {
+            if l.index != NONE {
+                if l.decl == c.sv_fn and c.sv_fn != NONE { add_move{ &c, decl = l.decl, index = l.index, at } }
+                continue
+            }
+            if l.decl == TOO_DEEP {
+                too_deep{ &c, t, at }
+                return true
+            }
+            let x = get_decl{ c, d = l.decl }
+            if sees{ c, from = c.sv_from, scope = x.module } { continue }
+            let dir = c.modules[x.module].dir
+            if shared_type{ c, t } {
+                errorf{ &c, at, msg = @fmt("{} is a shared type, so outside module `{}` a value of it is never {}", tstr{ c, t }.bytes, dir, what) }
+            } else {
+                errorf{ &c, at, msg = @fmt("{} holds {}, a shared type, so outside module `{}` a value of it is never {}", tstr{ c, t }.bytes, x.qual, dir, what) }
+            }
+            return true
+        }
+        return false
+    }
+
+    // Type t, met at `at`, nests deeper than the check follows: refused, as it may hold a
+    // shared type where none may be.
+    fn too_deep { mut c: Checker, t: Id, at: source::Span } {
+        errorf{ &c, at, msg = @fmt("{} nests its types more than {} deep, past where the check of shared types (§15, Tasks) follows them: nest it less", tstr{ c, t }.bytes, DEEPEST) }
+    }
+
+    fn add_move { mut c: Checker, decl: u32, index: u32, at: source::Span } {
+        if moved{ c, decl, index } { return }
+        try! list::push{ list = &c.moves, item = Moves{ decl, index, at } }
+    }
+
+    fn moved { c: Checker, decl: u32, index: u32 } -> bool {
+        for m in list::items{ list = c.moves } { if m.decl == decl and m.index == index { return true } }
+        return false
+    }
+
+    const SV_READ: []u8 = "read whole: give it as `&x` to a `mut` field of one of its module's functions"
+    const SV_READ_ONLY: []u8 = "passed to a read-only field: make the field `mut`, and give it `&x`"
+    const SV_TARGET: []u8 = "a pointer's or a slice's target: give its place as `&x` to a `mut` field instead"
+    const SV_OPTIONAL: []u8 = "an optional's payload"
+    const SV_UNION: []u8 = "a union's or an error's payload: only a constructor's `E!T` holds one, which `try` places at once"
+    const SV_MADE: []u8 = "made but where it is placed: a call that makes one initializes a `let mut`, `let mut x = f{ ... }` (with `try` for a `E!T`), or a field or element of a literal that does"
+
+    // Type t, written or met at `at`, in a place it may be: never an optional's or a union's
+    // payload, a pointer's or a slice's target or a read-only field of a function type, where
+    // it holds a shared type the code is outside the module of. top: t is a fn's result, whose
+    // `E!T` is a constructor's.
+    fn sv_pos { mut c: Checker, t: Id, at: source::Span, top: bool, depth: u32 } -> bool {
+        let mut seen = list::new(Id){ realloc = arena::alloc, heap = c.heap }
+        return sv_pos_in{ &c, t, at, top, &seen, depth }
+    }
+
+    // sv_pos, with the generic types whose parts it is looking into (seen): one met again
+    // inside itself, through a pointer, adds nothing.
+    fn sv_pos_in { mut c: Checker, t: Id, at: source::Span, top: bool, mut seen: list::List(Id, Heap), depth: u32 } -> bool {
+        if depth > DEEPEST {
+            too_deep{ &c, t, at }
+            return true
+        }
+        let x = types::prune{ s = c.ty, t }
+        match types::get{ s = c.ty, id = x } {
+            opt{ elem } => {
+                if sv_report{ &c, t = elem, at, what = SV_OPTIONAL } { return true }
+                return sv_pos_in{ &c, t = elem, at, top = false, &seen, depth = depth + 1 }
+            }
+            ptr{ elem } | slice{ elem } => {
+                if sv_report{ &c, t = elem, at, what = SV_TARGET } { return true }
+                return sv_pos_in{ &c, t = elem, at, top = false, &seen, depth = depth + 1 }
+            }
+            array{ elem } => { return sv_pos_in{ &c, t = elem, at, top = false, &seen, depth = depth + 1 } }
+            distinct{ base } => { return sv_pos_in{ &c, t = base, at, top = false, &seen, depth = depth + 1 } }
+            res{ ok } => {
+                if not top and sv_report{ &c, t = ok, at, what = SV_UNION } { return true }
+                return sv_pos_in{ &c, t = ok, at, top = false, &seen, depth = depth + 1 }
+            }
+            func{ fields, ret } => {
+                for f in fields {
+                    if not f.mutable and sv_report{ &c, t = f.ty, at, what = SV_READ_ONLY } { return true }
+                    if sv_pos_in{ &c, t = f.ty, at, top = false, &seen, depth = depth + 1 } { return true }
+                }
+                return sv_pos_in{ &c, t = ret, at, top = true, &seen, depth = depth + 1 }
+            }
+            // A generic type given an argument that holds one: its fields or variants, as its
+            // declaration's place sees them.
+            record{ decl, args } | sum{ decl, args } => {
+                if get_decl{ c, d = decl }.shared or args.len == 0 { return false }
+                let mut any = false
+                for a in args { if shared_leaves{ &c, t = a }.len > 0 { any = true } }
+                if not any or has_type{ xs = list::items{ list = seen }, t = x } { return false }
+                try! list::push{ list = &seen, item = x }
+                let from = c.sv_from
+                c.sv_from = get_decl{ c, d = decl }.module
+                let mut found = false
+                if types::get{ s = c.ty, id = x } is sum {
+                    for v in variants_of{ &c, t = x } {
+                        let fs = v.fields ifnull { continue }
+                        for f in fs {
+                            if not found and (sv_report{ &c, t = f.ty, at, what = SV_UNION } or sv_pos_in{ &c, t = f.ty, at, top = false, &seen, depth = depth + 1 }) { found = true }
+                        }
+                    }
+                } else {
+                    for f in struct_fields{ &c, t = x } {
+                        if not found and sv_pos_in{ &c, t = f.ty, at, top = false, &seen, depth = depth + 1 } { found = true }
+                    }
+                }
+                c.sv_from = from
+                return found
+            }
+            else => { return false }
+        }
+    }
+
+    // ---- declarations
+
+    // Every declaration's types, where they place a shared type: a struct's fields, a union's
+    // and an error's payloads, a fn's fields and result, an alias, a const, a static. A generic
+    // fn's that place its parameter there are moves of it (Moves).
+    fn shared_decls { mut c: Checker } {
+        // Without a shared type in the program, no value is one, and no access is an exclusive
+        // one by holding one.
+        if not c.any_shared { return }
+        let mut d: usize = 0
+        while d < c.decls.len {
+            let i = @as(u32, d)
+            d = d + 1
+            let x = get_decl{ c, d = i }
+            if x.half { continue }
+            c.sv_from = x.module
+            c.sv_fn = if x.kind == Kind::func or x.kind == Kind::external { i } else { NONE }
+            let at = x.name.span
+            match x.kind {
+                record => { for f in x.fields { _ = sv_pos{ &c, t = f.ty, at, top = false, depth = 0 } } }
+                sum => {
+                    for v in x.variants {
+                        let fs = v.fields ifnull { continue }
+                        for f in fs { if not sv_report{ &c, t = f.ty, at, what = SV_UNION } { _ = sv_pos{ &c, t = f.ty, at, top = false, depth = 0 } } }
+                    }
+                }
+                fault => { for f in x.fields { if not sv_report{ &c, t = f.ty, at, what = SV_UNION } { _ = sv_pos{ &c, t = f.ty, at, top = false, depth = 0 } } } }
+                func | external => {
+                    for f in x.fields {
+                        if not f.mutable and sv_report{ &c, t = f.ty, at, what = SV_READ_ONLY } { continue }
+                        _ = sv_pos{ &c, t = f.ty, at, top = false, depth = 0 }
+                    }
+                    if not sv_report{ &c, t = x.ret, at, what = "returned: a fn of its module makes one, which a `let mut` places" } { _ = sv_pos{ &c, t = x.ret, at, top = true, depth = 0 } }
+                }
+                alias => { if x.tparams.len == 0 { _ = sv_pos{ &c, t = x.ty, at, top = false, depth = 0 } } }
+                constant => { if not sv_report{ &c, t = x.ty, at, what = "a const's value" } { _ = sv_pos{ &c, t = x.ty, at, top = false, depth = 0 } } }
+                cap => {
+                    for v in x.vars {
+                        if v.owner == i and v.stat { _ = sv_report{ &c, t = v.ty, at, what = "a static, which starts as its zero value" } }
+                    }
+                }
+                else => {}
+            }
+        }
+        c.sv_fn = NONE
+        c.sv_from = NONE
+    }
+
+    // ---- bodies
+
+    // Each fn's body, once the bodies are checked: what it does with the values of shared types
+    // (Usage), and the access modes of the places it gives `mut` fields (sv_upgrade).
+    fn shared_bodies { mut c: Checker } {
+        // Without a shared type in the program, no value is one, and no access is an exclusive
+        // one by holding one.
+        if not c.any_shared { return }
+        for d in list::items{ list = c.fns } {
+            let x = get_decl{ c, d }
+            if x.half { continue }
+            let func{ body } = x.syn.k else { continue }
+            c.sv_fn = d
+            c.sv_from = x.module
+            sv_block{ &c, b = body }
+        }
+        c.sv_fn = NONE
+        c.sv_from = NONE
+    }
+
+    fn sv_block { mut c: Checker, b: syntax::Block } {
+        for s in b.stmts { sv_stmt{ &c, s } }
+    }
+
+    fn sv_stmt { mut c: Checker, s: syntax::Stmt } {
+        match s.k {
+            local{ mutable, init } => {
+                let v = nodes::get{ m = c.local_of, key = stmt_key{ s } } ifnull {
+                    if let e = init { sv_expr{ &c, e, u = Usage::value, what = SV_READ } }
+                    return
+                }
+                let t = get_var{ c, v }.ty
+                if sv_pos{ &c, t, at = s.span, top = false, depth = 0 } { return }
+                if not holds_foreign{ &c, t } {
+                    if let e = init { sv_expr{ &c, e, u = Usage::value, what = SV_READ } }
+                    return
+                }
+                let e = init ifnull {
+                    _ = sv_report{ &c, t, at = s.span, what = "given its zero value: initialize it with a call of its module's, `let mut x = f{ ... }`" }
+                    return
+                }
+                if not mutable {
+                    _ = sv_report{ &c, t, at = s.span, what = "a `let`'s: write `let mut`, whose initializer builds it in place" }
+                    return
+                }
+                sv_expr{ &c, e, u = Usage::init, what = SV_READ }
+            }
+            let_else{ init, els } => {
+                sv_expr{ &c, e = init, u = Usage::value, what = SV_READ }
+                sv_block{ &c, b = els }
+            }
+            assign{ place, value } => {
+                if not sv_report{ &c, t = type_of_expr{ c, e = place }, at = expr_at{ e = place }, what = "assigned: it is built in place, by a `let mut`'s initializer" } {
+                    sv_expr{ &c, e = place, u = Usage::place, what = SV_READ }
+                    sv_expr{ &c, e = value, u = Usage::value, what = SV_READ }
+                    return
+                }
+                sv_expr{ &c, e = value, u = Usage::part, what = SV_READ }
+            }
+            eval{ e } | discard{ e } => { sv_expr{ &c, e, u = Usage::value, what = SV_READ } }
+            cond{ x } => { sv_if{ &c, x } }
+            loop{ c = cond, body } => {
+                sv_expr{ &c, e = cond, u = Usage::value, what = SV_READ }
+                sv_block{ &c, b = body }
+            }
+            each{ by_ref, iter, hi, body } => {
+                if let h = hi {
+                    sv_expr{ &c, e = iter, u = Usage::value, what = SV_READ }
+                    sv_expr{ &c, e = h, u = Usage::value, what = SV_READ }
+                } else if iter.k is range{ base, lo, hi = top } and lo == null and top == null {
+                    // `for x in e` copies each element; `for &x in e` names its place.
+                    sv_expr{ &c, e = base.*, u = Usage::place, what = SV_READ }
+                    if not by_ref {
+                        _ = sv_report{ &c, t = elem_of{ c, t = type_of_expr{ c, e = iter } }, at = expr_at{ e = iter }, what = "copied by `for x in`: write `for &x in`, which names each element's place" }
+                    }
+                } else {
+                    sv_expr{ &c, e = iter, u = Usage::value, what = SV_READ }
+                }
+                sv_block{ &c, b = body }
+            }
+            choose{ x } => { sv_match{ &c, x } }
+            ret{ value } => {
+                let e = value ifnull { return }
+                let r = type_of_expr{ c, e }
+                // Inside the module, a constructor returns a literal of it or another
+                // constructor's call (forwarding), as a `let mut`'s initializer builds one. An
+                // error a `E!T` fn returns holds none.
+                if not holds_foreign{ &c, t = r } and has_shared{ &c, t = r } {
+                    if not init_form{ e } {
+                        _ = sv_made{ &c, t = r, e }
+                    }
+                    sv_expr{ &c, e, u = Usage::init, what = SV_READ }
+                    return
+                }
+                sv_expr{ &c, e, u = Usage::value, what = SV_READ }
+            }
+            deferred{ body } | scope{ body } => { sv_block{ &c, b = body } }
+            else => {}
+        }
+    }
+
+    // The element type of slice or array t, or the error type.
+    fn elem_of { c: Checker, t: Id } -> Id {
+        match types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } {
+            slice{ elem } | array{ elem } => { return elem }
+            ptr{ elem } => { return elem_of{ c, t = elem } }
+            else => { return types::ERROR }
+        }
+    }
+
+    // Whether t is or holds a shared type.
+    fn has_shared { mut c: Checker, t: Id } -> bool {
+        for l in shared_leaves{ &c, t } { if l.index == NONE { return true } }
+        return false
+    }
+
+    // Whether e is a form that builds a value in place: a call, `try` of one, or a struct or an
+    // array literal (whose parts are checked as they are walked).
+    fn init_form { e: syntax::Expr } -> bool {
+        match e.k {
+            braced{ bind } => { return not bind }
+            array => { return true }
+            trye{ e = x } => { return x.k is braced{ bind } and not bind }
+            else => { return false }
+        }
+    }
+
+    // e, of type t, initializes a place without being a form that builds it there.
+    fn sv_made { mut c: Checker, t: Id, e: syntax::Expr } -> bool {
+        let x = shared_leaves{ &c, t }
+        for l in x {
+            if l.index != NONE { continue }
+            errorf{ &c, at = expr_at{ e }, msg = @fmt("{} is built in place, never copied: by a call of its module's that initializes it, `let mut x = f{{ ... }}` (`try` for a `E!T`), or a literal of such calls, and inside its module by `return` of a literal of it or another such call", tstr{ c, t }.bytes) }
+            return true
+        }
+        return false
+    }
+
+    fn sv_if { mut c: Checker, x: syntax::If } {
+        sv_expr{ &c, e = x.c.*, u = Usage::value, what = SV_READ }
+        sv_block{ &c, b = x.then }
+        if let els = x.els { sv_block{ &c, b = els } }
+    }
+
+    fn sv_match { mut c: Checker, x: syntax::Match } {
+        sv_expr{ &c, e = x.scrut.*, u = Usage::value, what = SV_READ }
+        for a in x.arms { sv_block{ &c, b = a.body } }
+    }
+
+    // A branch of an `if` or a `match` expression: its last statement, its value, unreported
+    // where the whole was (quiet).
+    fn sv_tail { mut c: Checker, b: syntax::Block, quiet: bool } {
+        for s at i in b.stmts {
+            if quiet and i + 1 == b.stmts.len and s.k is eval{ e } {
+                sv_expr{ &c, e, u = Usage::part, what = SV_READ }
+                continue
+            }
+            sv_stmt{ &c, s }
+        }
+    }
+
+    fn sv_list { mut c: Checker, xs: []syntax::Expr, u: Usage } {
+        for e in xs { sv_expr{ &c, e, u, what = SV_READ } }
+    }
+
+    // Expression e, used as u says; `what` is what a value it reads is, for the error.
+    fn sv_expr { mut c: Checker, e: syntax::Expr, u: Usage, what: []u8 } {
+        let t = type_of_expr{ c, e }
+        match e.k {
+            path => {
+                if u == Usage::value {
+                    if nodes::get{ m = c.refs, key = expr_key{ e } } is func { _ = sv_pos{ &c, t, at = expr_at{ e }, top = false, depth = 0 } } else { _ = sv_value{ &c, t, e, what } }
+                } else if u == Usage::init {
+                    _ = sv_made{ &c, t, e } or sv_value{ &c, t, e, what }
+                }
+            }
+            field{ base } | deref{ base } => {
+                sv_expr{ &c, e = base.*, u = if e.k is field { Usage::place } else { Usage::value }, what = SV_READ }
+                if u == Usage::value { _ = sv_value{ &c, t, e, what } } else if u == Usage::init { _ = sv_made{ &c, t, e } }
+            }
+            index{ base, i } => {
+                sv_expr{ &c, e = base.*, u = Usage::place, what = SV_READ }
+                sv_expr{ &c, e = i.*, u = Usage::value, what = SV_READ }
+                if u == Usage::value { _ = sv_value{ &c, t, e, what } } else if u == Usage::init { _ = sv_made{ &c, t, e } }
+            }
+            range{ base, lo, hi } => {
+                sv_expr{ &c, e = base.*, u = Usage::place, what = SV_READ }
+                if let x = lo { sv_expr{ &c, e = x.*, u = Usage::value, what = SV_READ } }
+                if let x = hi { sv_expr{ &c, e = x.*, u = Usage::value, what = SV_READ } }
+                _ = sv_pos{ &c, t, at = expr_at{ e }, top = false, depth = 0 }
+            }
+            addr{ e = x } => {
+                sv_expr{ &c, e = x.*, u = Usage::place, what = SV_READ }
+                // `&p` as a value, a pointer, not given to a `mut` field (sv_braced).
+                _ = sv_pos{ &c, t, at = expr_at{ e }, top = false, depth = 0 }
+            }
+            braced{ callee, items, bind } => { sv_braced{ &c, e, callee = callee.*, items, bind, u, what } }
+            neg{ e = x } | lnot{ e = x } | bnot{ e = x } => { sv_expr{ &c, e = x.*, u = Usage::value, what = SV_READ } }
+            binary{ a, b } => {
+                sv_expr{ &c, e = a.*, u = Usage::value, what = "compared" }
+                sv_expr{ &c, e = b.*, u = Usage::value, what = "compared" }
+            }
+            array{ elems } => {
+                sv_list{ &c, xs = elems, u = if u == Usage::init or u == Usage::part { u } else { Usage::value } }
+                if u == Usage::value { _ = sv_value{ &c, t, e, what } }
+            }
+            repeat{ elem, count } => {
+                sv_expr{ &c, e = elem.*, u = Usage::value, what = "copied into each element of `[e; n]`" }
+                sv_expr{ &c, e = count.*, u = Usage::value, what = SV_READ }
+            }
+            builtin{ name, args } => {
+                let n = name.text
+                if not (slice::eq_bytes{ a = n, b = "size_of" } or slice::eq_bytes{ a = n, b = "align_of" } or slice::eq_bytes{ a = n, b = "offset_of" }) { sv_list{ &c, xs = args, u = Usage::value } }
+                if u == Usage::value { _ = sv_value{ &c, t, e, what } }
+            }
+            // A branch's value is what the `if` or the `match` gives: once reported, as the whole's.
+            ifx{ x } => {
+                let bad = if u == Usage::init { sv_made{ &c, t, e } } else if u == Usage::value { sv_value{ &c, t, e, what } } else { false }
+                sv_expr{ &c, e = x.c.*, u = Usage::value, what = SV_READ }
+                sv_tail{ &c, b = x.then, quiet = bad }
+                if let els = x.els { sv_tail{ &c, b = els, quiet = bad } }
+            }
+            matchx{ x } => {
+                let bad = if u == Usage::init { sv_made{ &c, t, e } } else if u == Usage::value { sv_value{ &c, t, e, what } } else { false }
+                sv_expr{ &c, e = x.scrut.*, u = Usage::value, what = SV_READ }
+                for a in x.arms { sv_tail{ &c, b = a.body, quiet = bad } }
+            }
+            overflow{ e = x, els } => {
+                sv_expr{ &c, e = x.*, u = Usage::value, what = SV_READ }
+                sv_block{ &c, b = els }
+            }
+            trye{ e = x } => {
+                // A constructor's `E!T`, placed at once by `try`.
+                if u == Usage::part or (u == Usage::init and x.k is braced{ bind } and not bind) {
+                    sv_expr{ &c, e = x.*, u, what }
+                } else {
+                    sv_expr{ &c, e = x.*, u = Usage::value, what = SV_MADE }
+                }
+            }
+            isx{ e = x } => { sv_expr{ &c, e = x.*, u = Usage::value, what = SV_READ } }
+            else => {}
+        }
+    }
+
+    // A value of type t that e reads: an error if it is or holds a shared type outside its
+    // module, then where it is, its positions.
+    fn sv_value { mut c: Checker, t: Id, e: syntax::Expr, what: []u8 } -> bool {
+        if sv_report{ &c, t, at = expr_at{ e }, what } { return true }
+        return sv_pos{ &c, t, at = expr_at{ e }, top = false, depth = 0 }
+    }
+
+    // A call, a bind or a literal: its callee, each item as its field takes it, what `..`
+    // supplies; then what it makes.
+    fn sv_braced { mut c: Checker, e: syntax::Expr, callee: syntax::Expr, items: []syntax::Item, bind: bool, u: Usage, what: []u8 } {
+        let k = expr_key{ e }
+        let fields = map::get{ m = c.braces, key = k } ifnull { slice::empty(types::Field){} }
+        let literal = map::get{ m = c.literal, key = k } ifnull { false }
+        let r = nodes::get{ m = c.refs, key = expr_key{ e = callee } }
+        let mut named = false
+        if let x = r { named = not (x is local) }
+        if not named { sv_expr{ &c, e = callee, u = Usage::value, what = SV_READ } }
+        for it in items {
+            let f = types::find_field{ fields, name = item_name{ c, it } }
+            if let fx = f {
+                if fx.mutable and it.value.k is addr{ e = x } {
+                    sv_expr{ &c, e = x.*, u = Usage::place, what = SV_READ }
+                    sv_upgrade{ &c, f = fx, place = x.*, at = expr_at{ e = it.value } }
+                    continue
+                }
+                if literal {
+                    sv_expr{ &c, e = it.value, u = if u == Usage::init or u == Usage::part { u } else { Usage::value }, what }
+                } else {
+                    sv_expr{ &c, e = it.value, u = Usage::value, what = if fx.mutable { SV_READ } else { SV_READ_ONLY } }
+                }
+                continue
+            }
+            sv_expr{ &c, e = it.value, u = Usage::value, what = SV_READ }
+        }
+        if let fw = map::get{ m = c.forwards, key = k } {
+            for f in fw {
+                if f.mutable {
+                    if let fx = types::find_field{ fields, name = f.name } { sv_upgrade_var{ &c, f = fx, v = f.var, at = expr_at{ e } } }
+                    continue
+                }
+                _ = sv_report{ &c, t = f.ty, at = expr_at{ e }, what = SV_READ_ONLY }
+            }
+        }
+        let t = type_of_expr{ c, e }
+        if literal {
+            // `..` fills a field from its default, which a shared value never is.
+            for f in fields {
+                if given{ c, items, name = f.name } { continue }
+                if sv_report{ &c, t = f.ty, at = expr_at{ e }, what = "filled by `..`: give the field a call of its module's" } { break }
+            }
+            if u == Usage::value { _ = sv_value{ &c, t, e, what } }
+            return
+        }
+        if bind {
+            _ = sv_pos{ &c, t, at = expr_at{ e }, top = false, depth = 0 }
+            return
+        }
+        if u == Usage::init or u == Usage::part {
+            _ = sv_pos{ &c, t, at = expr_at{ e }, top = true, depth = 0 }
+            return
+        }
+        if sv_report{ &c, t, at = expr_at{ e }, what = SV_MADE } { return }
+        _ = sv_pos{ &c, t, at = expr_at{ e }, top = u == Usage::place, depth = 0 }
+    }
+
+    // `&place` given to field f: an exclusive access (`alone`, or a `mut` field of a type that
+    // holds a shared type) takes no place of a shared access, a `mut` field of a shared type
+    // without `alone`: a shared access never upgrades (§15, Tasks).
+    fn sv_upgrade { mut c: Checker, f: types::Field, place: syntax::Expr, at: source::Span } {
+        let p = tw_path{ c, e = place } ifnull { return }
+        sv_upgrade_var{ &c, f, v = p.place.root, at }
+    }
+
+    fn sv_upgrade_var { mut c: Checker, f: types::Field, v: u32, at: source::Span } {
+        if c.sv_fn == NONE or not exclusive_access{ &c, f } { return }
+        let r = root_var{ c, v }
+        let x = get_var{ c, v = r }
+        if x.kind != VarKind::ctx { return }
+        let own = types::find_field{ fields = get_decl{ c, d = c.sv_fn }.fields, name = x.name } ifnull { return }
+        if not shared_access{ c, f = own } { return }
+        errorf{ &c, at, msg = @fmt("`{}` is a shared access, which never becomes an exclusive one, and field `{}` here is exclusive: write `alone` after `{}`'s type, `mut {}: {} alone`, to take it alone", x.name, f.name, x.name, x.name, tstr{ c, t = own.ty }.bytes) }
+    }
+
+    // ---- generic fns
+
+    // Each generic fn named with type arguments, once every body is walked: a fn whose body
+    // copies or moves its parameter's value (Moves) takes no argument that is or holds a shared
+    // type outside whose module the fn is; an argument made of the caller's own parameters
+    // passes the move on to them (as derived_needs does for `==`).
+    fn shared_moves { mut c: Checker } {
+        // Without a shared type in the program, no value is one, and no access is an exclusive
+        // one by holding one.
+        if not c.any_shared { return }
+        let uses = list::items{ list = c.generic_uses }
+        let mut changed = true
+        // Each round adds a move, of the finitely many, or ends it.
+        while changed {
+            changed = false
+            for u in uses {
+                for t at i in u.targs {
+                    if not moved{ c, decl = u.decl, index = @as(u32, i) } { continue }
+                    for l in shared_leaves{ &c, t = types::zonk{ s = &c.ty, t } } {
+                        if l.index == NONE or l.decl == TOO_DEEP or moved{ c, decl = l.decl, index = l.index } { continue }
+                        try! list::push{ list = &c.moves, item = Moves{ decl = l.decl, index = l.index, at = u.at } }
+                        changed = true
+                    }
+                }
+            }
+        }
+        for u in uses {
+            let g = get_decl{ c, d = u.decl }
+            for t at i in u.targs {
+                if not moved{ c, decl = u.decl, index = @as(u32, i) } { continue }
+                let arg = types::zonk{ s = &c.ty, t }
+                let mut found = false
+                for l in shared_leaves{ &c, t = arg } {
+                    if found or l.index != NONE { continue }
+                    if l.decl == TOO_DEEP {
+                        too_deep{ &c, t = arg, at = u.at }
+                        found = true
+                        continue
+                    }
+                    let s = get_decl{ c, d = l.decl }
+                    if sees{ c, from = g.module, scope = s.module } { continue }
+                    let at = move_at{ c, decl = u.decl, index = @as(u32, i) }
+                    note{ &c, at, msg = format{ c, msg = @fmt("`{}` uses its `{}` so here", g.qual, g.tparams[i].text) } }
+                    let which: []u8 = if shared_type{ c, t = arg } { "is a shared type" } else { "holds one" }
+                    errorf{ &c, at = u.at, msg = @fmt("{} {}, used outside module `{}` only through `&x` given to `mut` fields, and `{}` copies, moves, points to or zeroes a value of its `{}`", tstr{ c, t = arg }.bytes, which, c.modules[s.module].dir, g.qual, g.tparams[i].text) }
+                    found = true
+                }
+                if found { break }
+            }
+        }
+    }
+
+    fn move_at { c: Checker, decl: u32, index: u32 } -> source::Span {
+        for m in list::items{ list = c.moves } { if m.decl == decl and m.index == index { return m.at } }
+        return get_decl{ c, d = decl }.name.span
+    }
+}
