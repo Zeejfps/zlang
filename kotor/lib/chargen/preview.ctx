@@ -8,10 +8,10 @@
 //   main panel       Kind::main  charrec_light, `camerahook` raised to the creature's camera hook
 //   portrait step    Kind::head  cghead_light, `camerahookm` / `camerahookf` raised the same way
 //
-//   let mut p = try preview3d::make{ &fs, &dev, buf, rm, &models, &mats, appearance_2da, heads_2da,
-//       appearance = 138, head = -1, female = false, kind = preview3d::Kind::body, alignment = 50, seed = 1 }
-//   each frame:  preview3d::update{ preview = &p, dt };  preview3d::turn{ preview = &p, radians };
-//                _ = preview3d::add_to_frame{ preview = &p, frame = &frame, viewport }
+//   let p = try preview3d::make{ &fs, &dev, buf, rm, &models, &mats, appearance_2da, heads_2da,
+//       appearance = 138, head = -1, female = false, kind = preview3d::Kind::body, alignment = 50, seed = 1, heap = &h }
+//   each frame:  preview3d::update{ preview = p, dt };  preview3d::turn{ preview = p, radians };
+//                _ = preview3d::add_to_frame{ preview = p, frame = &frame, viewport }
 //   another portrait or class:
 //                try preview3d::set_appearance{ preview = &p, &fs, &dev, rm, &models, &mats, appearance, head }
 //   when the screen goes:       preview3d::free{ preview = &p, &dev }
@@ -32,7 +32,7 @@
 // and the textures in `mats`, the caller's caches, which must outlive the preview; so must the two
 // tables. `free` gives back the GPU meshes; the arenas are `buf`, the caller's.
 
-use std::{Fs, alloc, arena}
+use std::{Fs, alloc, arena, heap}
 
 namespace preview3d {
     error no_appearance
@@ -105,16 +105,34 @@ namespace preview3d {
         mut fs: Fs, mut dev: gpu::Device, buf: alloc::Bytes, rm: res::Manager,
         mut models: mdl_cache::Cache, mut mats: material::Cache,
         appearance_2da: twoda::Table, heads_2da: twoda::Table,
-        appearance: i32, head: i32, female: bool, kind: Kind, alignment: i32, seed: u32,
-    } -> !Preview {
-        let mut p = try make_scene{ &fs, &dev, buf, rm, &models, &mats, appearance_2da, heads_2da, female, kind, alignment, camera_node = "" }
-        p.play_pose = false
-        p.rng = ltr::seed_rng{ seed }
-        build_creature{ preview = &p, &fs, &dev, rm, &models, &mats, appearance, head } iferr err{ error } {
-            free{ preview = &p, &dev }
+        appearance: i32, head: i32, female: bool, kind: Kind, alignment: i32, seed: u32, heap: *mut heap::Heap,
+    } -> !*mut Preview {
+        let mut scene = try make_scene{ &fs, &dev, buf, rm, &models, &mats, appearance_2da, heads_2da, female, kind, alignment, camera_node = "" }
+        scene.play_pose = false
+        scene.rng = ltr::seed_rng{ seed }
+        let p = place{ &dev, scene, heap } iferr err{ error } { return error }
+        build_creature{ preview = p, &fs, &dev, rm, &models, &mats, appearance, head } iferr err{ error } {
+            drop{ preview = p, &dev, heap }
             return error
         }
         return p
+    }
+
+    // The preview, in a block of heap's of its own, where it is built and stays: the creature's
+    // parts keep the address of its arena, a field of it (spec §14, Escape check, rule 4).
+    fn place { mut dev: gpu::Device, scene: Preview, heap: *mut heap::Heap } -> !*mut Preview {
+        let p = alloc::new(Preview, heap::Heap){ realloc = heap::alloc, heap, value = scene } iferr err{ error } {
+            let mut lost = scene
+            free{ preview = &lost, &dev }
+            return error
+        }
+        return p
+    }
+
+    // Frees preview p and its block.
+    fn drop { preview: *mut Preview, mut dev: gpu::Device, heap: *mut heap::Heap } {
+        free{ preview, &dev }
+        alloc::free(Preview, heap::Heap){ realloc = heap::alloc, heap, p = preview }
     }
 
     // A preview of a creature given by `look`. `camera_node` names the light model's camera node
@@ -123,11 +141,12 @@ namespace preview3d {
         mut fs: Fs, mut dev: gpu::Device, buf: alloc::Bytes, rm: res::Manager,
         mut models: mdl_cache::Cache, mut mats: material::Cache,
         appearance_2da: twoda::Table, heads_2da: twoda::Table,
-        kind: Kind, alignment: i32, camera_node: []u8, look: Look,
-    } -> !Preview {
-        let mut p = try make_scene{ &fs, &dev, buf, rm, &models, &mats, appearance_2da, heads_2da, female = false, kind, alignment, camera_node }
-        build_look{ preview = &p, &fs, &dev, rm, &models, &mats, look } iferr err{ error } {
-            free{ preview = &p, &dev }
+        kind: Kind, alignment: i32, camera_node: []u8, look: Look, heap: *mut heap::Heap,
+    } -> !*mut Preview {
+        let scene = try make_scene{ &fs, &dev, buf, rm, &models, &mats, appearance_2da, heads_2da, female = false, kind, alignment, camera_node }
+        let p = place{ &dev, scene, heap } iferr err{ error } { return error }
+        build_look{ preview = p, &fs, &dev, rm, &models, &mats, look } iferr err{ error } {
+            drop{ preview = p, &dev, heap }
             return error
         }
         return p

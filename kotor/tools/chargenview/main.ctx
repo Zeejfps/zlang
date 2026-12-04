@@ -66,7 +66,9 @@ fn run {
 } -> ! {
     let mut rm = try res::open{ &fs, heap = &h, game = opts.game }
     defer res::close{ &fs, &rm }
-    let mut models = mdl_cache::new{ rm, keep = &heap }
+    // In an arena block, as the game's previews have it: the preview's parts keep its address
+    // (spec §14, Escape check, rule 4).
+    let models = try alloc::new(mdl_cache::Cache, arena::Arena){ realloc = arena::alloc, &heap, value = mdl_cache::new{ rm, keep = &heap } }
     let appearance_2da = try load_table{ &fs, heap = &h, rm, name = "appearance" }
     let heads_2da = try load_table{ &fs, heap = &h, rm, name = "heads" }
 
@@ -82,11 +84,11 @@ fn run {
     let mut frame = try render::make_frame(arena::Arena){ realloc = arena::alloc, &heap, cap = render::default_capacity{} }
     make_dir{ &fs, path = opts.out }
 
-    let mut preview = try preview3d::make{
-        &fs, &dev, buf = preview_pages, rm, &models, &mats, appearance_2da, heads_2da,
-        appearance = opts.appearance, head = opts.head, female = opts.female, kind = opts.kind, alignment = opts.alignment, seed = 1,
+    let preview = try preview3d::make{
+        &fs, &dev, buf = preview_pages, rm, models, &mats, appearance_2da, heads_2da,
+        appearance = opts.appearance, head = opts.head, female = opts.female, kind = opts.kind, alignment = opts.alignment, seed = 1, heap = &h,
     }
-    defer preview3d::free{ &preview, &dev }
+    defer preview3d::drop{ preview, &dev, heap = &h }
     io::print_fmt{ &io, text = @fmt("appearance {}: {} textures ({} missing); light scene {} bytes, creature {} bytes\n",
         opts.appearance, mats.loaded, mats.missing, preview.fixed.used, preview.creature.used) }
 
@@ -95,21 +97,21 @@ fn run {
     let mut k: u32 = 0
     while opts.change >= 0 and k < opts.repeat {
         let a = if k % 2 == 0 { opts.change } else { opts.appearance }
-        try preview3d::set_appearance{ &preview, &fs, &dev, rm, &models, &mats, appearance = a, head = -1 }
+        try preview3d::set_appearance{ preview, &fs, &dev, rm, models, &mats, appearance = a, head = -1 }
         k = k + 1
     }
     if opts.change >= 0 {
         io::print_fmt{ &io, text = @fmt("after {} changes: creature arena {} bytes used, {} textures, {} meshes on the GPU\n", opts.repeat, preview.creature.used, mats.loaded, live_meshes{ dev }) }
     }
-    preview3d::turn{ &preview, radians = math::radians{ degrees = opts.turn_degrees } }
+    preview3d::turn{ preview, radians = math::radians{ degrees = opts.turn_degrees } }
     let dt: f32 = 1.0 / 30.0
     let mut t: f32 = 0.0
     while t + 0.5 * dt < opts.at {
-        preview3d::update{ &preview, dt }
+        preview3d::update{ preview, dt }
         t = t + dt
     }
 
-    try shoot{ &io, &fs, &dev, &frame, &heap, &preview, opts, t }
+    try shoot{ &io, &fs, &dev, &frame, &heap, preview, opts, t }
 }
 
 // One picture: the preview in a viewport at the top left of the screen, cropped out and saved.

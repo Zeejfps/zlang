@@ -55,7 +55,7 @@ namespace ui_test {
     struct ScriptRun { lines: u32 = 0, failed: u32 = 0, frames: u32 = 0, stopped: bool = false }
 
     // Runs `text` against `ui`. `dt` is the frame time the host steps with, which `wait` counts in.
-    fn run_script { mut io: Io, mut ui: ui::Ui, text: []u8, dt: f32, host: &fn{ mut ui: ui::Ui, action: ScriptAction } -> bool } -> ScriptRun {
+    fn run_script { mut io: Io, mut ui: ui::Ui, text: []u8, dt: f32, host: &fn{ mut ui: ui::Ui into captures, action: ScriptAction } -> bool } -> ScriptRun {
         let mut run = ScriptRun{ .. }
         let mut start: usize = 0
         let mut number: u32 = 0
@@ -78,7 +78,7 @@ namespace ui_test {
     }
 
     // One line's command. False when it failed.
-    fn run_line { mut io: Io, mut ui: ui::Ui, mut run: ScriptRun, words: [][]u8, dt: f32, host: &fn{ mut ui: ui::Ui, action: ScriptAction } -> bool } -> bool {
+    fn run_line { mut io: Io, mut ui: ui::Ui, mut run: ScriptRun, words: [][]u8, dt: f32, host: &fn{ mut ui: ui::Ui into captures, action: ScriptAction } -> bool } -> bool {
         let verb = words[0]
         if is_word{ a = verb, b = "frames" } and words.len == 2 {
             let n = parse_int{ s = words[1] } ifnull { return false }
@@ -197,7 +197,7 @@ namespace ui_test {
     }
 
     // `count` frames; false, and the script stopped, when the host could not run one.
-    fn step_script { mut ui: ui::Ui, mut run: ScriptRun, host: &fn{ mut ui: ui::Ui, action: ScriptAction } -> bool, count: i32 } -> bool {
+    fn step_script { mut ui: ui::Ui, mut run: ScriptRun, host: &fn{ mut ui: ui::Ui into captures, action: ScriptAction } -> bool, count: i32 } -> bool {
         for _ in 0..count {
             if not host{ &ui, action = ScriptAction::step } {
                 run.stopped = true
@@ -210,7 +210,7 @@ namespace ui_test {
 
     // A click (`moves` false) or a drag on the node at `path`, as the driver's `click` and `drag`
     // do it, with the host running the frames.
-    fn drag_script { mut ui: ui::Ui, mut run: ScriptRun, host: &fn{ mut ui: ui::Ui, action: ScriptAction } -> bool, path: []u8, dx: i32, dy: i32, moves: bool } -> bool {
+    fn drag_script { mut ui: ui::Ui, mut run: ScriptRun, host: &fn{ mut ui: ui::Ui into captures, action: ScriptAction } -> bool, path: []u8, dx: i32, dy: i32, moves: bool } -> bool {
         let at = find_center{ ui, path } ifnull { return false }
         _ = move_pointer{ &ui, x = at.x, y = at.y }
         if not step_script{ &ui, &run, host, count = 1 } { return false }

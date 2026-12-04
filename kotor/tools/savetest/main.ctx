@@ -29,17 +29,22 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
         }
         i = i + 1
     }
-    let mut heap = heap::new{ &mem }
+    // What the world keeps the address of, the heap, the arenas and the resource manager, lives in
+    // blocks of its own rather than in main's locals: the world is allocated from the heap, and a
+    // local's address can't be kept there (spec §14, Escape check, rule 4).
+    let mut boot = heap::new{ &mem }
+    let heap = alloc::new(heap::Heap, heap::Heap){ realloc = heap::alloc, heap = &boot, value = heap::new{ &mem } } iferr { return 1 }
     let module_pages = mem::pages{ &mem, size = 67108864 } ifnull { return 1 }
     let scratch_pages = mem::pages{ &mem, size = 33554432 } ifnull { return 1 }
-    let mut module_arena = arena::new{ buf = module_pages }
-    let mut scratch = arena::new{ buf = scratch_pages }
-    let mut rm = res::open{ &fs, &heap, game } iferr err{ error } {
+    let module_arena = alloc::new(arena::Arena, heap::Heap){ realloc = heap::alloc, heap, value = arena::new{ buf = module_pages } } iferr { return 1 }
+    let scratch = alloc::new(arena::Arena, heap::Heap){ realloc = heap::alloc, heap, value = arena::new{ buf = scratch_pages } } iferr { return 1 }
+    let opened = res::open{ &fs, heap, game } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("savetest: no game data at {}: {}\n", game, error) }
         io::flush{ &io }
         return 1
     }
-    let failures = run{ &io, &fs, &heap, &rm, &module_arena, &scratch, save_dir, out_dir } iferr err{ error } {
+    let rm = alloc::new(res::Manager, heap::Heap){ realloc = heap::alloc, heap, value = opened } iferr { return 1 }
+    let failures = run{ &io, &fs, heap, rm, module_arena, scratch, save_dir, out_dir } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("savetest: failed: {}\n", error) }
         io::flush{ &io }
         return 1

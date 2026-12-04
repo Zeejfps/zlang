@@ -122,15 +122,14 @@ namespace lvl {
         let keep = alloc::new(arena::Arena, heap::Heap){ realloc = heap::alloc, heap, value = arena::new{ buf = mem } } iferr { return null }
         let models = alloc::new(mdl_cache::Cache, heap::Heap){ realloc = heap::alloc, heap, value = mdl_cache::new{ rm = w.rm.*, keep } } iferr { return null }
         let pmem = alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = PREVIEW_MEMORY } iferr { return null }
-        let p = preview3d::make_with{
+        let slot = preview3d::make_with{
             fs = &w.fs, &dev, buf = pmem, rm = w.rm.*, models, mats = g.cache,
             appearance_2da = w.tables.appearance, heads_2da = w.tables.heads,
-            kind = preview3d::Kind::main, alignment = @as(i32, c.good_evil), camera_node, look,
+            kind = preview3d::Kind::main, alignment = @as(i32, c.good_evil), camera_node, look, heap,
         } iferr err{ error } {
             io::print_fmt{ io = &w.io, text = @fmt("kotor: creature view: {}\n", error) }
             return null
         }
-        let slot = alloc::new(preview3d::Preview, heap::Heap){ realloc = heap::alloc, heap, value = p } iferr { return null }
         return alloc::new(View, heap::Heap){ realloc = heap::alloc, heap, value = View{ heap, mem, keep, models, pmem, preview = slot } } iferr { return null }
     }
 

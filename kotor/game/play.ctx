@@ -14,7 +14,10 @@ namespace play {
         try sdl::init{ &sdl, flags = sdl::INIT_VIDEO | sdl::INIT_EVENTS }
         defer sdl::quit{ &sdl }
         let scene_pages = mem::pages{ &mem, size = 805306368 } ifnull { return 1 }
-        let mut scene_arena = arena::new{ buf = scene_pages }
+        // The scene and its arena live in heap blocks, not in locals: what the scene builds in its
+        // arena keeps their addresses, as its emitters do the scene's materials (spec §14, Escape
+        // check, rule 4).
+        let scene_arena = try alloc::new(arena::Arena, heap::Heap){ realloc = heap::alloc, heap = w.heap, value = arena::new{ buf = scene_pages } }
         let device_pages = mem::pages{ &mem, size = 134217728 } ifnull { return 1 }
         let mut device_arena = arena::new{ buf = device_pages }
         let texture_scratch = mem::pages{ &mem, size = 100663296 } ifnull { return 1 }
@@ -113,9 +116,9 @@ namespace play {
                 }
             }
         }
-        let mut sc = scene::make{ arena = &scene_arena, heap = w.heap, scratch = texture_scratch, rm = w.rm.* }
+        let sc = try alloc::new(scene::Scene, heap::Heap){ realloc = heap::alloc, heap = w.heap, value = scene::make{ arena = scene_arena, heap = w.heap, scratch = texture_scratch, rm = w.rm.* } }
         let mut vx = vfx::Vfx{ .. }
-        try scene::load_area{ &sc, &w, &dev }
+        try scene::load_area{ sc, &w, &dev }
         loading::step{ l = ld, &w, &dev, &sdl, &frame, opts, percent = 75 }
         let mut camera = cam::new{}
         let mut test_camera = ""       // `FRAME cam ...`: a camera for pictures (see place_test_camera)
@@ -143,8 +146,9 @@ namespace play {
         ambience::start_area{ a = &amb, &w }
         brace_sound{ &sdl, adev, mixer }
         // HOOK(minigames): a minigame area has a run, its own stage and its own frames (game/minigame*.ctx).
-        let mut mg_models = mdl_cache::new{ rm = w.rm.*, keep = w.mod_arena }
-        _ = try mg_game::enter{ &w, models = &mg_models }
+        // In a heap block: the world keeps its address (spec §14, Escape check, rule 4).
+        let mg_models = try alloc::new(mdl_cache::Cache, heap::Heap){ realloc = heap::alloc, heap = w.heap, value = mdl_cache::new{ rm = w.rm.*, keep = w.mod_arena } }
+        _ = try mg_game::enter{ &w, models = mg_models }
         let mut mg_stage = mg_game::Stage{ .. }
         let mut mg_mouse = mg_game::Mouse{ .. }
         // HOOK(ingame): the HUD and the in-game menus (docs/design/hud.md).
@@ -286,13 +290,13 @@ namespace play {
             sc.emitters_on = disp.applied.emitters      // the Emitters option: the world's emitters too (lib/scene/emitters.ctx)
             // Another texture pack: the area's textures are loaded again from it, as a load does (the world stays).
             if reload_scene and w.transition == null {
-                dlgview::leave{ v = &dview, w = &w, sc = &sc, &ui.g }
+                dlgview::leave{ v = &dview, w = &w, sc, &ui.g }
                 ambience::stop_area{ a = &amb }
-                scene::release{ &sc, &dev }
-                arena::reset{ heap = &scene_arena }
+                scene::release{ sc, &dev }
+                arena::reset{ heap = scene_arena }
                 vfx::reset{ v = &vx }
-                sc = scene::make{ arena = &scene_arena, heap = w.heap, scratch = texture_scratch, rm = w.rm.* }
-                try scene::load_area{ &sc, &w, &dev }
+                sc.* = scene::make{ arena = scene_arena, heap = w.heap, scratch = texture_scratch, rm = w.rm.* }
+                try scene::load_area{ sc, &w, &dev }
                 ambience::start_area{ a = &amb, &w }
                 brace_sound{ &sdl, adev, mixer }
             }
@@ -325,11 +329,11 @@ namespace play {
                     show_for_save{ ld, &w, &dev, &sdl, &frame, opts, folder }
                     // As a transition: no conversation survives the world it ran in.
                     dlg::abort{ &w, &vm }
-                    dlgview::leave{ v = &dview, w = &w, sc = &sc, &ui.g }
+                    dlgview::leave{ v = &dview, w = &w, sc, &ui.g }
                     ambience::stop_area{ a = &amb }
                     _ = ambience::set_mode{ a = &amb, mode = ambience::MODE_PLAY }
-                    scene::release{ &sc, &dev }
-                    arena::reset{ heap = &scene_arena }
+                    scene::release{ sc, &dev }
+                    arena::reset{ heap = scene_arena }
                     vfx::reset{ v = &vx }
                     death::abort{ d = &wipe, ui, &w }
                     clock::set_pause{ c = &w.clock, bit = clock::PAUSE_ENGINE, on = false }
@@ -338,8 +342,8 @@ namespace play {
                         return 1
                     }
                     loading::step{ l = ld, &w, &dev, &sdl, &frame, opts, percent = 40 }
-                    sc = scene::make{ arena = &scene_arena, heap = w.heap, scratch = texture_scratch, rm = w.rm.* }
-                    try scene::load_area{ &sc, &w, &dev }
+                    sc.* = scene::make{ arena = scene_arena, heap = w.heap, scratch = texture_scratch, rm = w.rm.* }
+                    try scene::load_area{ sc, &w, &dev }
                     loading::step{ l = ld, &w, &dev, &sdl, &frame, opts, percent = 80 }
                     last = sdl::counter{ &sdl }
                     camera = cam::new{}
@@ -404,7 +408,7 @@ namespace play {
                     last = sdl::counter{ &sdl }
                 }
                 mg_mouse.reverse_y = ingame::reverse_minigame_y{ ui }    // HOOK(ingame)
-                let leaving = try mg_game::frame{ &sdl, &w, &vm, &dev, &frame, &sc, stage = &mg_stage, &amb, mixer, adev, silent, rate, opts, keys, mouse = &mg_mouse, dt, frame_no, shot_heap = &scene_arena, dview = &dview, &ui.g, disp = &disp }
+                let leaving = try mg_game::frame{ &sdl, &w, &vm, &dev, &frame, sc, stage = &mg_stage, &amb, mixer, adev, silent, rate, opts, keys, mouse = &mg_mouse, dt, frame_no, shot_heap = scene_arena, dview = &dview, &ui.g, disp = &disp }
                 if not leaving { continue }
             }
             // 3-6. The world. The party wipe's slow motion sets the game speed first (gameloop.md 6.6).
@@ -446,10 +450,10 @@ namespace play {
                 loading::step{ l = ld, &w, &dev, &sdl, &frame, opts, percent = 3 }
                 // A conversation doesn't cross a module change (its objects go).
                 dlg::abort{ &w, &vm }
-                dlgview::leave{ v = &dview, w = &w, sc = &sc, &ui.g }
+                dlgview::leave{ v = &dview, w = &w, sc, &ui.g }
                 ambience::stop_area{ a = &amb }
-                scene::release{ &sc, &dev }
-                arena::reset{ heap = &scene_arena }
+                scene::release{ sc, &dev }
+                arena::reset{ heap = scene_arena }
                 vfx::reset{ v = &vx }
                 let moved = modload::take_transition{ &w, &vm } iferr err{ error } {
                     io::print_fmt{ io = &w.io, text = @fmt("kotor: transition failed: {}\n", error) }
@@ -457,8 +461,8 @@ namespace play {
                 }
                 if moved {
                     loading::step{ l = ld, &w, &dev, &sdl, &frame, opts, percent = 40 }
-                    sc = scene::make{ arena = &scene_arena, heap = w.heap, scratch = texture_scratch, rm = w.rm.* }
-                    try scene::load_area{ &sc, &w, &dev }
+                    sc.* = scene::make{ arena = scene_arena, heap = w.heap, scratch = texture_scratch, rm = w.rm.* }
+                    try scene::load_area{ sc, &w, &dev }
                     loading::step{ l = ld, &w, &dev, &sdl, &frame, opts, percent = 80 }
                     last = sdl::counter{ &sdl }
                     camera = cam::new{}
@@ -474,7 +478,7 @@ namespace play {
                     // The new area fades in after 0.5 s over 1 s, unless its OnEnter script fades itself (gameloop.md 5.5 step 1).
                     outbox::post{ out = &w.out, note = outbox::Note::fade{ out = false, wait = 0.5, length = 1.0, color = math::vec3::zero{} } }
                     mg_stage = mg_game::Stage{ .. }
-                    _ = try mg_game::enter{ &w, models = &mg_models }
+                    _ = try mg_game::enter{ &w, models = mg_models }
                 }
             }
             // 8. The outbox: sounds to the ambience (HOOK(gui): fades, movies, text).
@@ -486,7 +490,7 @@ namespace play {
                 ambience::take{ a = &amb, &w, note = notes[n] }
                 ingame::take{ ui, &w, note = notes[n] }    // HOOK(ingame)
                 dlgview::take_note{ v = &dview, w = &w, &ui.g, dev = &dev, note = notes[n] }
-                vfx::take{ v = &vx, &sc, &w, &dev, note = notes[n] }
+                vfx::take{ v = &vx, sc, &w, &dev, note = notes[n] }
                 cam::take_note{ c = &camera, w = &w, note = notes[n] }
                 if let asked = pz_game::request_of{ note = notes[n] } { pazaak_asked = asked }
                 n = n + 1
@@ -518,8 +522,8 @@ namespace play {
             // The skipped ticks' time: the scene's animations and the mixer's voices advance by it before this tick's own
             // presentation starts anything new (a voice that starts now plays one tick, not N); the camera takes it with its step.
             if owed.dt > 0.0 {
-                scene::sync{ &sc, &w, &dev, dt = owed.clock_dt }
-                vfx::update{ v = &vx, &sc, &w, &dev, dt = owed.clock_dt }
+                scene::sync{ sc, &w, &dev, dt = owed.clock_dt }
+                vfx::update{ v = &vx, sc, &w, &dev, dt = owed.clock_dt }
                 if adev == null { speed::mix_seconds{ mixer, silent, rate, seconds = owed.dt } }
             }
             let camera_dt = dt + owed.dt
@@ -529,10 +533,10 @@ namespace play {
             if w.arrival > 0 { camera.started = false }
             // The dialogue layer's fade, bars and bark clocks take the skipped ticks' time too: a script's fade after a conversation ran 8
             // times too slowly under --speed 8 (a 2 s fade-in still black 15 s later in the pictures).
-            dlgview::pre_sync{ v = &dview, w = &w, sc = &sc, dev = &dev, &ui.g, dt = w.clock.dt + owed_clock_dt }
-            scene::sync{ &sc, &w, &dev, dt = w.clock.dt }
-            vfx::update{ v = &vx, &sc, &w, &dev, dt = w.clock.dt }
-            dlgview::post_sync{ v = &dview, w = &w, sc = &sc, dt = w.clock.dt }
+            dlgview::pre_sync{ v = &dview, w = &w, sc, dev = &dev, &ui.g, dt = w.clock.dt + owed_clock_dt }
+            scene::sync{ sc, &w, &dev, dt = w.clock.dt }
+            vfx::update{ v = &vx, sc, &w, &dev, dt = w.clock.dt }
+            dlgview::post_sync{ v = &dview, w = &w, sc, dt = w.clock.dt }
             let look_height = leader_height{ w = &w }
             // Combat mode: the combat camera (camerastyle.2da row 8) while the leader fights, the area's
             // chase camera otherwise (movement.md 2.1, 2.2, 2.4). Free look keeps the area's row.
@@ -588,11 +592,11 @@ namespace play {
             }
             was_freelook = mouse.freelook
             was_talking = talking
-            cam::update{ c = &camera, w = &w, sc = &sc, target = w.pc, look_height, input, dt = camera_dt }
-            dlgview::apply_camera{ v = &dview, w = &w, sc = &sc, camera = &camera }
+            cam::update{ c = &camera, w = &w, sc, target = w.pc, look_height, input, dt = camera_dt }
+            dlgview::apply_camera{ v = &dview, w = &w, sc, camera = &camera }
             if test_camera.len > 0 {
                 if ci::starts_with{ s = test_camera, prefix = "probe" } {
-                    cam::probe{ c = &camera, w = &w, sc = &sc, target = w.pc, look_height }
+                    cam::probe{ c = &camera, w = &w, sc, target = w.pc, look_height }
                     test_camera = ""
                 } else if ci::starts_with{ s = test_camera, prefix = "trace" } {
                     // One line a camera update: where the eye is from the look-at point, for finding jitter.
@@ -602,9 +606,9 @@ namespace play {
                     }
                 } else { place_test_camera{ &w, spec = test_camera, &camera } }
             }
-            death::place_camera{ d = &wipe, c = &camera, w = &w, sc = &sc, dt = camera_dt }
+            death::place_camera{ d = &wipe, c = &camera, w = &w, sc, dt = camera_dt }
             // The conversation's focus (game/focus.ctx), eased every tick so pictures taken without rendering see it too.
-            let view_focus = focus::update{ f = &fcs, eye = camera.eye, at = dlgview::focus_point{ v = &dview, w = &w, sc = &sc, eye = camera.eye, forward = camera.dir, fov = camera.style.fov }, dt = camera_dt }
+            let view_focus = focus::update{ f = &fcs, eye = camera.eye, at = dlgview::focus_point{ v = &dview, w = &w, sc, eye = camera.eye, forward = camera.dir, fov = camera.style.fov }, dt = camera_dt }
             let pc = world::object{ w = &w, id = w.pc }
             let player_room = if pc != null { walkmap::room_under{ m = &w.walk, x = pc.position.x, y = pc.position.y } } else { -1 }
             // A point outside every walkmesh leaves the room as it was (UpdateAreaSoundEnvironment
@@ -612,10 +616,10 @@ namespace play {
             // camera hung outside the walkmeshes shows what the last room saw, not every room.
             let found = dlgview::view_room{ v = &dview, w = &w, player_room }
             let room = if found >= 0 { found } else { sc.current_room }
-            scene::update_visibility{ &sc, w = &w, room }
+            scene::update_visibility{ sc, w = &w, room }
             ui.fade_busy = dlgpanel::fade_running{ p = dview.panels }    // the status summary waits for a fade
             ui.frame_dt = dt
-            ingame::update{ ui, &w, &dev, sc, camera, dt = camera_dt }    // HOOK(ingame): under --speed the GUI's clocks (feedback fade, tooltips) get the ticks it skipped
+            ingame::update{ ui, &w, &dev, sc = sc.*, camera, dt = camera_dt }    // HOOK(ingame): under --speed the GUI's clocks (feedback fade, tooltips) get the ticks it skipped
             if ingame::wants_quit{ ui } {    // HOOK(ingame)
                 quit = true
                 to_menu = menu_allowed
@@ -689,14 +693,14 @@ namespace play {
                 view.video = dlgview::video_effect_of{ w = &w }
                 view.ambient = sc.ambient
                 view.fog = sc.fog
-                view.sun = scene::sun_of{ &sc, w = &w, at = camera.look }
+                view.sun = scene::sun_of{ sc, w = &w, at = camera.look }
                 view.focus = view_focus
-                view.grade = scene::grade_of{ &sc, &w, &dev }
-                view.height_fog = scene::height_fog_of{ &sc, w = &w }
+                view.grade = scene::grade_of{ sc, &w, &dev }
+                view.height_fog = scene::height_fog_of{ sc, w = &w }
                 let vi = render::add_view{ &frame, view } ifnull { 0 }
-                scene::update_light{ &sc, &w }
-                scene::draw{ &sc, w = &w, &frame, view = vi }
-                vfx::draw{ v = &vx, &sc, &frame, view = vi }
+                scene::update_light{ sc, &w }
+                scene::draw{ sc, w = &w, &frame, view = vi }
+                vfx::draw{ v = &vx, sc, &frame, view = vi }
                 dlgview::draw{ v = &dview, frame = &frame }
                 ingame::draw{ ui, &w, &dev, &frame }    // HOOK(ingame)
                 if disp.applied.fx_timing { fxhud::draw{ h = &fxh, &w, &dev, &frame } }
@@ -705,17 +709,17 @@ namespace play {
                     io::print_fmt{ io = &w.io, text = @fmt("kotor: submit failed: {}\n", error) }
                     return 1
                 }
-                if w.log.shadows { log_shadows{ &w, dev, sc = &sc } }
+                if w.log.shadows { log_shadows{ &w, dev, sc } }
             }
             let mut s: usize = 0
             while s < opts.shot_count {
                 if opts.shots[s].frame == frame_no {
-                    try screenshot{ &w, &dev, heap = &scene_arena, path = opts.shots[s].path, frame_no }
+                    try screenshot{ &w, &dev, heap = scene_arena, path = opts.shots[s].path, frame_no }
                     io::print_fmt{ io = &w.io, text = @fmt("  frame: {} draws, {} shadows, {} lights, {} emitters, {} particles\n", frame.draw_count, frame.shadow_count, frame.light_count, frame.emitter_count, frame.particle_count) }
                     io::print_fmt{ io = &w.io, text = @fmt("  world emitters: {} drawn, {} particles\n", sc.drawn_emitters, sc.drawn_particles) }
                     fxhud::log{ &w, dev }
-                    if frame.view_count > 0 { scene::log_sun{ sc = &sc, &w, sun = frame.views[0].sun } }
-                    if let c = scene::light_of{ sc = &sc, id = w.pc } {
+                    if frame.view_count > 0 { scene::log_sun{ sc, &w, sun = frame.views[0].sun } }
+                    if let c = scene::light_of{ sc, id = w.pc } {
                         io::print_fmt{ io = &w.io, text = @fmt("  leader's room light: +x {} {} {} -x {} {} {} +y {} {} {} -y {} {} {} +z {} {} {} -z {} {} {}\n",
                             c.pos_x.x, c.pos_x.y, c.pos_x.z, c.neg_x.x, c.neg_x.y, c.neg_x.z, c.pos_y.x, c.pos_y.y, c.pos_y.z,
                             c.neg_y.x, c.neg_y.y, c.neg_y.z, c.pos_z.x, c.pos_z.y, c.pos_z.z, c.neg_z.x, c.neg_z.y, c.neg_z.z) }
@@ -734,7 +738,7 @@ namespace play {
             }
             if want_save.len > 0 {
                 let size = gpu::screen_size{ dev }
-                let pixels = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, heap = &scene_arena, count = @as(usize, size.width) * @as(usize, size.height) * 4 }
+                let pixels = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, heap = scene_arena, count = @as(usize, size.width) * @as(usize, size.height) * 4 }
                 _ = gpu::read_screen{ &dev, into = pixels } iferr { size }
                 // RequestSaveGame (0x004b58a0) pushes sound mode 3 and DoSaveGame (0x004b3110) pops it: nothing plays while the save is written.
                 let mode_before = enter_sound_mode{ &w, a = &amb, mode = ambience::MODE_MOVIE }
@@ -748,7 +752,7 @@ namespace play {
                     }
                 }
                 _ = enter_sound_mode{ &w, a = &amb, mode = mode_before }
-                _ = alloc::resize(u8, arena::Arena){ realloc = arena::alloc, heap = &scene_arena, mem = pixels, count = 0 }
+                _ = alloc::resize(u8, arena::Arena){ realloc = arena::alloc, heap = scene_arena, mem = pixels, count = 0 }
                 want_save = ""
                 want_slot = -1
             }
@@ -796,11 +800,11 @@ namespace play {
         // next pass (the original unloads the module, destroys the server and shows the menu: gameloop.md 6.6).
         io::print_fmt{ io = &w.io, text = @fmt("to the main menu\n") }
         dlg::abort{ &w, &vm }
-        dlgview::leave{ v = &dview, w = &w, sc = &sc, &ui.g }
+        dlgview::leave{ v = &dview, w = &w, sc, &ui.g }
         ambience::stop_area{ a = &amb }
         mix::stop_all{ m = mixer, group = null, fade = 0.5 }
-        scene::release{ &sc, &dev }
-        arena::reset{ heap = &scene_arena }
+        scene::release{ sc, &dev }
+        arena::reset{ heap = scene_arena }
         vfx::reset{ v = &vx }
         death::abort{ d = &wipe, ui, &w }
         try restart_world{ &w, opts }

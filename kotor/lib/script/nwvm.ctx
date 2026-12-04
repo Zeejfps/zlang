@@ -502,8 +502,9 @@ namespace nwvm {
 
     // The engine, as the VM sees it: one function, usually the engine's own bound to its state
     // (`world::script_call{ &world, _ }`). It may run other scripts on the same VM
-    // (ExecuteScript runs one nested).
-    type Engine = &fn{ mut vm: Vm, call: Call } -> Reply
+    // (ExecuteScript runs one nested). It may keep what the VM holds in its state, and what its
+    // state holds in the VM: a string a script passes, an action's situation.
+    type Engine = &fn{ mut vm: Vm into captures, call: Call } -> Reply captures into vm
 
     // ---- running
 

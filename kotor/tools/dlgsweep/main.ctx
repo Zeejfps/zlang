@@ -1,4 +1,4 @@
-use std::{Args, Fs, Io, Mem, arena, fs, heap, io, list, mem, slice, utf8}
+use std::{Args, Fs, Io, Mem, alloc, arena, fs, heap, io, list, mem, slice, utf8}
 
 // dlgsweep: walks every node of the conversations the install carries and runs their scripts.
 //
@@ -45,17 +45,22 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
         io::eprintln{ &io, s = utf8::from_literal{ "dlgsweep: --module or --list-global" } }
         return 2
     }
-    let mut heap = heap::new{ &mem }
+    // What the world keeps the address of, the heap, the arenas and the resource manager, lives in
+    // blocks of its own rather than in main's locals: the world is allocated from the heap, and a
+    // local's address can't be kept there (spec §14, Escape check, rule 4).
+    let mut boot = heap::new{ &mem }
+    let heap = alloc::new(heap::Heap, heap::Heap){ realloc = heap::alloc, heap = &boot, value = heap::new{ &mem } } iferr { return 1 }
     let module_pages = mem::pages{ &mem, size = 268435456 } ifnull { return 1 }
     let scratch_pages = mem::pages{ &mem, size = 134217728 } ifnull { return 1 }
-    let mut module_arena = arena::new{ buf = module_pages }
-    let mut scratch = arena::new{ buf = scratch_pages }
-    let mut rm = res::open{ &fs, &heap, game = o.game } iferr err{ error } {
+    let module_arena = alloc::new(arena::Arena, heap::Heap){ realloc = heap::alloc, heap, value = arena::new{ buf = module_pages } } iferr { return 1 }
+    let scratch = alloc::new(arena::Arena, heap::Heap){ realloc = heap::alloc, heap, value = arena::new{ buf = scratch_pages } } iferr { return 1 }
+    let opened = res::open{ &fs, heap, game = o.game } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("dlgsweep: no game data at {}: {}\n", o.game, error) }
         io::flush{ &io }
         return 1
     }
-    run{ &io, &fs, &heap, &rm, &module_arena, &scratch, o } iferr err{ error } {
+    let rm = alloc::new(res::Manager, heap::Heap){ realloc = heap::alloc, heap, value = opened } iferr { return 1 }
+    run{ &io, &fs, heap, rm, module_arena, scratch, o } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("dlgsweep: failed: {}\n", error) }
         io::flush{ &io }
         return 1

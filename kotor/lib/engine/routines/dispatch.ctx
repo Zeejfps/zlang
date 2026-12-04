@@ -12,8 +12,9 @@
 use std::io
 
 namespace routines {
-    // A category file's `run`.
-    type Category = fn{ mut w: world::World, mut vm: nwvm::Vm, routine: u16, argc: u8 } -> !bool
+    // A category file's `run`. It may keep what the VM holds in the world, as a string a script
+    // passes, and what the world holds in the VM.
+    type Category = fn{ mut w: world::World into vm &into vm, mut vm: nwvm::Vm into w, routine: u16, argc: u8 } -> !bool
 
     // The nwvm::Engine: `nwvm::run{ &vm, program, self, engine = routines::call{ &w, _ } }`.
     fn call { mut w: world::World, mut vm: nwvm::Vm, call: nwvm::Call } -> nwvm::Reply {

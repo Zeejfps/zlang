@@ -56,16 +56,12 @@ namespace chargen {
             return
         }
         let mem = alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = st.heap, count = PREVIEW_MEMORY } iferr { return }
-        let p = preview3d::make{
+        let slot = preview3d::make{
             &fs, &dev, buf = mem, rm = g.rm, models, mats = g.cache,
             appearance_2da = st.data.appearance.t, heads_2da = st.data.heads.t, appearance, head = -1, female, kind, alignment = 50,
             // Each preview its own idle draws, from the run's seed without taking from its draws.
-            seed = st.rng.state +% (@as(u32, which) + 1) *% 2654435761,
+            seed = st.rng.state +% (@as(u32, which) + 1) *% 2654435761, heap = st.heap,
         } iferr {
-            free_bytes{ b = mem, heap = st.heap }
-            return
-        }
-        let slot = alloc::new(preview3d::Preview, heap::Heap){ realloc = heap::alloc, heap = st.heap, value = p } iferr {
             free_bytes{ b = mem, heap = st.heap }
             return
         }

@@ -1,4 +1,4 @@
-use std::{Args, Fs, Io, Mem, Threads, arena, heap, io, mem, utf8}
+use std::{Args, Fs, Io, Mem, Threads, alloc, arena, heap, io, mem, utf8}
 
 // The game: start-up and the frame loop (docs/design/engine.md, "The frame").
 //
@@ -9,17 +9,22 @@ use std::{Args, Fs, Io, Mem, Threads, arena, heap, io, mem, utf8}
 // empty the device's queue.
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut threads: Threads, args: Args } -> i32 {
     let opts = options::parse{ &io, args } ifnull { return 2 }
-    let mut h = heap::new{ &mem }
+    // What the world keeps the address of, the heap, the arenas and the resource manager, lives in
+    // blocks of its own rather than in main's locals: the world is allocated from the heap, and a
+    // local's address can't be kept there (spec §14, Escape check, rule 4).
+    let mut boot = heap::new{ &mem }
+    let h = alloc::new(heap::Heap, heap::Heap){ realloc = heap::alloc, heap = &boot, value = heap::new{ &mem } } iferr { return oom{ &io } }
     let module_pages = mem::pages{ &mem, size = 268435456 } ifnull { return oom{ &io } }
     let scratch_pages = mem::pages{ &mem, size = 134217728 } ifnull { return oom{ &io } }
-    let mut module_arena = arena::new{ buf = module_pages }
-    let mut scratch = arena::new{ buf = scratch_pages }
-    let mut rm = res::open{ &fs, heap = &h, game = opts.game } iferr err{ error } {
+    let module_arena = alloc::new(arena::Arena, heap::Heap){ realloc = heap::alloc, heap = h, value = arena::new{ buf = module_pages } } iferr { return oom{ &io } }
+    let scratch = alloc::new(arena::Arena, heap::Heap){ realloc = heap::alloc, heap = h, value = arena::new{ buf = scratch_pages } } iferr { return oom{ &io } }
+    let opened = res::open{ &fs, heap = h, game = opts.game } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("kotor: no game data at {}: {}\n", opts.game, error) }
         io::flush{ &io }
         return 1
     }
-    let code = run{ &io, &fs, &mem, &sdl, &threads, &h, &rm, &module_arena, &scratch, opts } iferr err{ error } {
+    let rm = alloc::new(res::Manager, heap::Heap){ realloc = heap::alloc, heap = h, value = opened } iferr { return oom{ &io } }
+    let code = run{ &io, &fs, &mem, &sdl, &threads, h, rm, module_arena, scratch, opts } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("kotor: failed: {}\n", error) }
         io::flush{ &io }
         1
@@ -52,8 +57,9 @@ fn run {
         if opts.run_script.len > 0 { _ = scripts::run{ w, &vm, name = resref::truncate{ name = opts.run_script }, self = w.area } }
     }
     // HOOK(minigames): a minigame area gets its run (game/minigame.ctx); the scene does the same in play.ctx.
-    let mut mg_models = mdl_cache::new{ rm = w.rm.*, keep = &module_arena }
-    if opts.engine_only and w.module != obj::INVALID { _ = try mg_game::enter{ w, models = &mg_models } }
+    // In a heap block: the world keeps its address (spec §14, Escape check, rule 4).
+    let mg_models = try alloc::new(mdl_cache::Cache, heap::Heap){ realloc = heap::alloc, heap = &h, value = mdl_cache::new{ rm = w.rm.*, keep = &module_arena } }
+    if opts.engine_only and w.module != obj::INVALID { _ = try mg_game::enter{ w, models = mg_models } }
 
     if opts.engine_only {
         let mut frame: u64 = 0
