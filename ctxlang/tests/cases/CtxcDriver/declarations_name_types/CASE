@@ -73,6 +73,12 @@
 //|   from game::inner: &thread fn{ a: T, b: u8 into m, mut m: Top } -> []u8 from a
 //|   from probe: &thread fn{ a: T, b: u8 into m, mut m: Top } -> []u8 from a
 //|   from world: &thread fn{ a: T, b: u8 into m, mut m: Top } -> []u8 from a
+//| k: &fn{ mut x: Top &into x, y: []u8 into captures } -> u8 captures into x
+//|   from the top: &fn{ mut x: Top &into x, y: []u8 into captures } -> u8 captures into x
+//|   from game: &fn{ mut x: Top &into x, y: []u8 into captures } -> u8 captures into x
+//|   from game::inner: &fn{ mut x: Top &into x, y: []u8 into captures } -> u8 captures into x
+//|   from probe: &fn{ mut x: Top &into x, y: []u8 into captures } -> u8 captures into x
+//|   from world: &fn{ mut x: Top &into x, y: []u8 into captures } -> u8 captures into x
 //| ef: extern fn{ x: cstr } -> i32
 //|   from the top: extern fn{ x: cstr } -> i32
 //|   from game: extern fn{ x: cstr } -> i32

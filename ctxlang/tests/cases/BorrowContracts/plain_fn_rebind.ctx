@@ -1,0 +1,23 @@
+// A value whose values aren't known is open (spec §14, Escape check, rule 7): a plain `fn` local
+// is known as what it is given, and a bind of it is checked at its call as the fn's call.
+
+struct Box { name: []u8 }
+fn set { mut w: Box, name: []u8 } { w.name = name }
+
+fn rebind { mut outer: Box } {
+    let mut buf: [4]u8
+    let base: fn{ mut w: Box, name: []u8 into w } = set
+    let g = base{ w = &outer, _ }
+    g{ name = buf[..] }
+}
+
+fn main {} {
+    let mut b = Box{ name = "" }
+    rebind{ outer = &b }
+}
+
+//# errors:
+//| plain_fn_rebind.ctx:11:8: error: `set` keeps `name` in `outer`, which belongs to the caller and outlives local `buf` whose address it holds
+//|   plain_fn_rebind.ctx:11:6: note: called through `g`, of type &fn{ name: []u8 into captures }, whose contract the call is held to as well
+//|   plain_fn_rebind.ctx:8:5: note: `buf` is declared here
+//|   plain_fn_rebind.ctx:7:13: note: `outer` is a context field, declared here

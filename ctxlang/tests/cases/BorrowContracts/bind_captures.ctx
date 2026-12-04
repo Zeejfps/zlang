@@ -1,0 +1,95 @@
+// What a bind keeps (spec §5 and §14, Escape check, rule 7), by where a store's source and
+// destination are: a field the bind gives (captured) or one it leaves to the call (unbound).
+// Unbound into unbound, the type's own fields' contract says it; unbound into captured, the
+// type's `x into captures`; captured into unbound, the type's `captures into`; captured into
+// captured, checked where the bind is made and at each call of the value, as a direct call of
+// the fn with the bind's arguments and the call's is.
+
+struct Box { name: []u8 }
+struct Ref { p: ?*[]u8 }
+
+fn set { mut w: Box, name: []u8, tag: u32 } { w.name = name }
+fn link { mut b: Box, mut r: Ref } { r.p = &b.name }
+fn call { f: &fn{} } { f{} }
+
+type Keeper = &fn{ mut w: Box, tag: u32 } captures into w
+
+// Its type says where a value keeps what it captures, so this keeps f in w.
+fn call_keeper { f: Keeper, mut w: Box } { f{ &w, tag = 0 } }
+
+fn rows { mut out: Box, mut ref_out: Ref } {
+    let mut buf: [4]u8
+    let mut mine = Box{ name = "" }
+    let mut ref_in = Ref{ p = null }
+    // Unbound into unbound: the type says it, or doesn't.
+    let a: &fn{ mut w: Box, name: []u8 into w } = set{ tag = 1, _ }
+    let a2: &fn{ mut w: Box, name: []u8 } = set{ tag = 1, _ }
+    // Unbound into captured: `into captures`, which a call through the value is held to.
+    let b: &fn{ name: []u8, tag: u32 } = set{ w = &mine, _ }
+    let b2: &fn{ mut b: Box } = link{ r = &ref_in, _ }
+    let b3: &fn{ name: []u8 into captures, tag: u32 } = set{ w = &out, _ }
+    b3{ name = buf[..], tag = 1 }
+    let b4: &fn{ mut b: Box &into captures } = link{ r = &ref_in, _ }
+    b4{ b = &mine }
+    // Captured into unbound: `captures into`, which a call through the value is held to.
+    let c: Keeper = set{ name = buf[..], _ }
+    c{ w = &mine, tag = 1 }
+    c{ w = &out, tag = 2 }
+    let c2: &fn{ mut w: Box, tag: u32 } = set{ name = buf[..], _ }
+    let c3 = set{ name = buf[..], _ }
+    let mut other = Box{ name = "" }
+    let c4: &fn{ mut r: Ref } captures into r = link{ b = &other, _ }
+    c4{ r = &ref_in }
+    c4{ r = &ref_out }
+    call_keeper{ f = set{ name = buf[..], _ }, w = &mine }
+    call_keeper{ f = set{ name = buf[..], _ }, w = &out }
+    _ = a
+    _ = a2
+    _ = b
+    _ = b2
+    _ = c2
+    _ = c3
+}
+
+// Captured into captured: calling it stores buf in mine, as `set{ w = &mine, name = buf[..] }`
+// would, which then holds buf's address.
+fn both_captured {} -> []u8 {
+    let mut buf: [4]u8
+    let mut mine = Box{ name = "" }
+    call{ f = set{ w = &mine, name = buf[..], tag = 1, _ } }
+    return mine.name
+}
+
+fn main {} {
+    let mut out = Box{ name = "" }
+    let mut r = Ref{ p = null }
+    rows{ &out, ref_out = &r }
+    _ = both_captured{}
+}
+
+
+
+
+//# errors:
+//| bind_captures.ctx:31:9: error: `set` keeps `name` in `out`, which belongs to the caller and outlives local `buf` whose address it holds
+//|   bind_captures.ctx:31:7: note: called through `b3`, of type &fn{ name: []u8 into captures, tag: u32 }, whose contract the call is held to as well
+//|   bind_captures.ctx:21:5: note: `buf` is declared here
+//|   bind_captures.ctx:20:11: note: `out` is a context field, declared here
+//| bind_captures.ctx:37:6: error: `set` keeps `name` in `out`, which belongs to the caller and outlives local `buf` whose address it holds
+//|   bind_captures.ctx:37:6: note: called through `c`, of type &fn{ mut w: Box, tag: u32 } captures into w, whose contract the call is held to as well
+//|   bind_captures.ctx:21:5: note: `buf` is declared here
+//|   bind_captures.ctx:20:11: note: `out` is a context field, declared here
+//| bind_captures.ctx:43:7: error: `link` keeps `b`'s place in `ref_out`, which belongs to the caller and outlives local `other` whose address it holds
+//|   bind_captures.ctx:43:7: note: called through `c4`, of type &fn{ mut r: Ref } captures into r, whose contract the call is held to as well
+//|   bind_captures.ctx:40:5: note: `other` is declared here
+//|   bind_captures.ctx:20:25: note: `ref_out` is a context field, declared here
+//| bind_captures.ctx:45:18: error: `call_keeper` keeps `f` in `out`, which belongs to the caller and outlives local `buf` whose address it holds
+//|   bind_captures.ctx:21:5: note: `buf` is declared here
+//|   bind_captures.ctx:20:11: note: `out` is a context field, declared here
+//| bind_captures.ctx:60:5: error: returned value holds the address of local `buf`
+//|   bind_captures.ctx:57:5: note: `buf` is declared here
+//| bind_captures.ctx:26:48: error: `set`: it keeps `name` in `w`, which its type here, &fn{ mut w: Box, name: []u8 }, doesn't say; a call through it goes by the type, so write `name into w` in the type
+//| bind_captures.ctx:28:45: error: `set`: it keeps `name` in what it captures, which its type here, &fn{ name: []u8, tag: u32 }, doesn't say; a call through it goes by the type, so write `name into captures` in the type
+//| bind_captures.ctx:29:37: error: `link`: it keeps `b`'s place in what it captures, which its type here, &fn{ mut b: Box }, doesn't say; a call through it goes by the type, so write `b &into captures` in the type
+//| bind_captures.ctx:38:46: error: `set`: it keeps what it captures in `w`, which its type here, &fn{ mut w: Box, tag: u32 }, doesn't say; a call through it goes by the type, so write `captures into w` in the type
+//| bind_captures.ctx:39:17: error: `set`: it keeps what it captures in `w`, and a function value's type says what it keeps: give it one that says so, &fn{ mut w: Box, tag: u32 } captures into w

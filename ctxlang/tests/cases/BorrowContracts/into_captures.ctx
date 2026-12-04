@@ -1,0 +1,79 @@
+// `x into captures` (spec §5; §14, Escape check, rule 7): a function type says that a value of
+// it may keep what the place given for a `mut` field holds in what the value captures. A call
+// through it is checked against the places its bind captured, known where the bind was made; a
+// fn that receives such a value and calls it keeps what it gives in that field's captures, its
+// contract says so, and its callers check it against the bind they gave. Without it, a bind
+// that keeps a field it leaves in one it gives is no value of the type.
+
+struct Vm { text: []u8 }
+struct World { last: []u8 }
+type Engine = &fn{ mut vm: Vm into captures, n: u32 } -> u32
+
+fn call { mut w: World, mut vm: Vm, n: u32 } -> u32 { w.last = vm.text; return n }
+fn run { mut vm: Vm, engine: Engine } -> u32 { return engine{ &vm, n = 1 } }
+
+fn fine { mut w: World } -> u32 {
+    let mut vm = Vm{ text = "static" }
+    return run{ &vm, engine = call{ &w, _ } }
+}
+fn leaks { mut w: World } -> u32 {
+    let mut buf: [4]u8
+    let mut vm = Vm{ text = buf[..] }
+    return run{ &vm, engine = call{ &w, _ } }
+}
+fn local_value { mut w: World } -> u32 {
+    let mut buf: [4]u8
+    let mut vm = Vm{ text = buf[..] }
+    let e: Engine = call{ &w, _ }
+    return e{ &vm, n = 2 }
+}
+fn inner { mut w: World } -> []u8 {
+    let mut buf: [4]u8
+    let mut mine = World{ last = "" }
+    let mut vm = Vm{ text = buf[..] }
+    _ = run{ &vm, engine = call{ w = &mine, _ } }
+    return mine.last
+}
+fn untyped { mut w: World } -> u32 {
+    let e2: &fn{ mut vm: Vm, n: u32 } -> u32 = call{ &w, _ }
+    let mut vm = Vm{ text = "s" }
+    return e2{ &vm, n = 1 }
+}
+// The effect survives a rebind, and a conversion to a type that doesn't say it is an error.
+fn rebound { mut w: World } -> u32 {
+    let mut buf: [4]u8
+    let mut vm = Vm{ text = buf[..] }
+    let e: Engine = call{ &w, _ }
+    let one = e{ n = 1, _ }
+    let lost: &fn{ mut vm: Vm, n: u32 } -> u32 = e
+    _ = lost
+    return one{ &vm }
+}
+fn main {} {
+    let mut w = World{ last = "" }
+    _ = fine{ &w }
+    _ = leaks{ &w }
+    _ = local_value{ &w }
+    _ = inner{ &w }
+    _ = untyped{ &w }
+    _ = rebound{ &w }
+}
+
+
+
+//# errors:
+//| into_captures.ctx:48:50: error: expected &fn{ mut vm: Vm, n: u32 } -> u32, got &fn{ mut vm: Vm into captures, n: u32 } -> u32: by its type it keeps `vm` in what it captures, which the type expected doesn't say, and a call through it goes by that type
+//| into_captures.ctx:22:31: error: `run` keeps `vm` in `w`, which belongs to the caller and outlives local `buf` whose address it holds
+//|   into_captures.ctx:20:5: note: `buf` is declared here
+//|   into_captures.ctx:19:12: note: `w` is a context field, declared here
+//| into_captures.ctx:28:15: error: `call` keeps `vm` in `w`, which belongs to the caller and outlives local `buf` whose address it holds
+//|   into_captures.ctx:28:13: note: called through `e`, of type &fn{ mut vm: Vm into captures, n: u32 } -> u32, whose contract the call is held to as well
+//|   into_captures.ctx:25:5: note: `buf` is declared here
+//|   into_captures.ctx:24:18: note: `w` is a context field, declared here
+//| into_captures.ctx:35:5: error: returned value holds the address of local `buf`
+//|   into_captures.ctx:31:5: note: `buf` is declared here
+//| into_captures.ctx:50:17: error: `call` keeps `vm` in `w`, which belongs to the caller and outlives local `buf` whose address it holds
+//|   into_captures.ctx:50:15: note: called through `one`, of type &fn{ mut vm: Vm into captures } -> u32, whose contract the call is held to as well
+//|   into_captures.ctx:44:5: note: `buf` is declared here
+//|   into_captures.ctx:43:14: note: `w` is a context field, declared here
+//| into_captures.ctx:38:52: error: `call`: it keeps `vm` in what it captures, which its type here, &fn{ mut vm: Vm, n: u32 } -> u32, doesn't say; a call through it goes by the type, so write `vm into captures` in the type

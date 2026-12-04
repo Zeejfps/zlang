@@ -1,7 +1,7 @@
 // The checker's safety checks (check.ctx): a struct value's parts, which escape analysis
 // follows apart (§14, Escape check, rule 2).
 
-use std::{alloc, arena, list, map, slice, utf8}
+use std::{alloc, arena, ascii, list, map, slice, utf8}
 
 namespace check {
     // ---- a struct value's parts (§14, Escape check, rule 2)
@@ -1167,6 +1167,12 @@ namespace check {
                         list::items{ list = pointee }[j] = pointee_of{ c, xs = through_set{ &c, b, xs } }
                     } else if not done {
                         list::items{ list = pointee }[j] = pointee_of{ c, xs }
+                        // A function value: where it keeps what it captures, the places its
+                        // bind gives and where the values it gives point, not where what those
+                        // places hold points (§5).
+                        if bound_fn_type{ c, t = fields[j].ty } {
+                            if let ps = value_pointees{ &c, &b, v } { list::items{ list = pointee }[j] = ps }
+                        }
                     }
                 }
             }
@@ -1300,6 +1306,13 @@ namespace check {
                 let run = tw_item{ items, name = fields[l.arg].name } ifnull { continue }
                 if h == NONE { continue }
                 put_results{ &c, &b, v = h, r = borrow_lent{ &c, &b, value = run.value } }
+                // What the value lent holds, which its task reads.
+                effect{ &c, &b, &done, x = Effect{ kind = EffectKind::lend, v = h, xs = args[l.arg], site = expr_key{ e }, .. } }
+            }
+            // What a fn lends into the handles it is passed, by its summary.
+            for lr in summary.lent {
+                if lr.field >= hs.len or hs[lr.field] == NONE { continue }
+                effect{ &c, &b, &done, x = Effect{ kind = EffectKind::lend, v = hs[lr.field], xs = map_with{ &c, b, m = &by_args, xs = lr.xs }, site = expr_key{ e }, .. } }
             }
         }
         i = 0
@@ -1353,6 +1366,61 @@ namespace check {
                 }
             }
             i = i + 1
+        }
+        // A function value whose type says `captures into j` may store what it holds in the
+        // place given for field j, or where it points (§5).
+        if effects and d == NONE and captured.len > 0 {
+            if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = type_of_expr{ c, e = callee } } } is func{ keeps } {
+                let pt = types::ptr{ s = &c.ty, elem = types::U8, mutable = false }
+                for k in keeps {
+                    if not k.captures { continue }
+                    if k.arg.len > 0 {
+                        // `x into captures`: what the call gives x, or its place, kept where the
+                        // value's captured places are, or where its captured values point.
+                        let a = types::field_index{ fields, name = k.arg } ifnull { continue }
+                        let xs = if k.place { list::items{ list = places }[a] } else { set_union{ c, a = args[a], b = through_set{ &c, b, xs = args[a] } } }
+                        if xs.len > 0 { effect{ &c, &b, &done, x = Effect{ kind = EffectKind::store, t = pt, xs, ys = primed{ c, xs = captured }, .. } } }
+                        continue
+                    }
+                    let j = types::field_index{ fields, name = k.into } ifnull { continue }
+                    let v = list::items{ list = local }[j]
+                    if v != NONE {
+                        let at = part_under{ &c, at = list::items{ list = local_at }[j], q = NONE, t = fields[j].ty }
+                        effect{ &c, &b, &done, x = Effect{ kind = EffectKind::put, v, k = at, xs = captured, deep = false, .. } }
+                        effect{ &c, &b, &done, x = Effect{ kind = EffectKind::put, v, k = at, xs = deepened{ c, xs = captured }, deep = true, .. } }
+                        continue
+                    }
+                    let to = set_union{ c, a = list::items{ list = place }[j], b = list::items{ list = pointee }[j] }
+                    if to.len > 0 {
+                        effect{ &c, &b, &done, x = Effect{ kind = EffectKind::store, t = pt, xs = captured, ys = to, .. } }
+                    } else {
+                        effect{ &c, &b, &done, x = Effect{ kind = EffectKind::store, t = pt, xs = captured, .. } }
+                    }
+                }
+            }
+        }
+        // A function value whose type says it lends into a handle it is given: the tasks in it
+        // may return what it lends, a place, what it holds and what that reaches, success and
+        // error alike, as no type says what they return (§14, Escape check, rule 9).
+        if effects and d == NONE {
+            if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = type_of_expr{ c, e = callee } } } is func{ keeps } {
+                for k in keeps {
+                    let hj = types::field_index{ fields, name = k.into } ifnull { continue }
+                    if hj >= hs.len or hs[hj] == NONE { continue }
+                    let mut xs = no_vars{}
+                    if k.captures {
+                        xs = set_union{ c, a = captured, b = through_set{ &c, b, xs = captured } }
+                    } else {
+                        let a = types::field_index{ fields, name = k.arg } ifnull { continue }
+                        xs = set_union{ c, a = args[a], b = through_set{ &c, b, xs = args[a] } }
+                        if fields[a].mutable { xs = set_union{ c, a = xs, b = list::items{ list = places }[a] } }
+                    }
+                    if xs.len > 0 {
+                        effect{ &c, &b, &done, x = Effect{ kind = EffectKind::results, v = hs[hj], xs, ys = xs, .. } }
+                        effect{ &c, &b, &done, x = Effect{ kind = EffectKind::lend, v = hs[hj], xs, site = expr_key{ e }, .. } }
+                    }
+                }
+            }
         }
         let held = list::items{ list = stored }
         let ok_held = map_with{ &c, b, m = &by_held, xs = summary.held_ok }
@@ -1450,10 +1518,11 @@ namespace check {
     // (results: xs and ys, success and error); a held store (held); a store of a value of type t
     // holding xs into places ys, or into memory no field reaches without ys (store); or local
     // v's part at path k, NONE for all of it, holds xs (put).
-    enum EffectKind: u8 { results, held, store, put }
+    enum EffectKind: u8 { results, held, store, put, lend }
     // deep: of put, xs is what is stored where v points, which the locals that share its
     // pointees hold too (spread_deep).
-    struct Effect { kind: EffectKind, v: u32 = NONE, k: u32 = NONE, t: Id = types::ERROR, xs: []u32 = [], ys: []u32 = [], deep: bool = false }
+    // site: of lend, the call that lends (Lent).
+    struct Effect { kind: EffectKind, v: u32 = NONE, k: u32 = NONE, t: Id = types::ERROR, xs: []u32 = [], ys: []u32 = [], deep: bool = false, site: u64 = 0 }
 
     fn effect { mut c: Checker, mut b: BorrowBody, mut done: list::List(Effect, Heap), x: Effect } {
         try! list::push{ list = &done, item = x }
@@ -1463,6 +1532,7 @@ namespace check {
     fn replay_effect { mut c: Checker, mut b: BorrowBody, x: Effect } {
         match x.kind {
             results => { put_results{ &c, &b, v = x.v, r = BorrowValue{ ok = x.xs, err = x.ys } } }
+            lend => { try! list::push{ list = &b.lent, item = Lent{ field = x.v, site = x.site, xs = x.xs } } }
             held => { borrow_held{ &c, &b, xs = x.xs } }
             store => { if x.ys.len > 0 { borrow_store{ &c, &b, t = x.t, xs = x.xs, into = x.ys } } else { borrow_write{ &c, &b, t = x.t, xs = x.xs } } }
             put => {
@@ -1912,29 +1982,68 @@ namespace check {
         return null
     }
     // What fn d keeps of its fields, by its summary, as a contract would say it (§14,
-    // Escape check): what its result may point into, and where it stores each. A store into a
-    // static is in no contract: wild is the first field so stored, or "".
-    struct Kept { keeps: []types::Keep, wild: []u8 }
+    // Escape check): what its result may point into, and where it stores each. Two stores are in
+    // no contract: wild, the fields it stores in a static, and through, the `mut` fields whose
+    // places it stores where they point, in memory they don't own (rule 4), which `&into` the
+    // field doesn't say: it keeps the place in the field alone.
+    struct Kept { keeps: []types::Keep, wild: [][]u8 = [], through: [][]u8 = [] }
 
     fn borrow_keeps { mut c: Checker, d: u32 } -> Kept {
         let x = get_decl{ c, d }
-        if x.kind == Kind::external { return Kept{ keeps = x.keeps, wild = "" } }
+        if x.kind == Kind::external { return Kept{ keeps = x.keeps, .. } }
         let s = borrow_fn{ &c, d }
-        return summary_keeps{ c, fields = x.fields, s }
+        let mut k = summary_keeps{ &c, fields = x.fields, s }
+        k.keeps = lend_keeps{ &c, d, keeps = k.keeps }
+        return k
+    }
+
+    // keeps, with what fn d lends into its `mut` handle fields, by its loans' summary (§15,
+    // Tasks, rule 10): lending is a keep (§14, Escape check, rule 9). The place given for a
+    // `mut` field the tasks hold, `&into` the handle; a field whose argument they read, `into`
+    // it, but one it lends as written (rule 7), which isn't checked.
+    fn lend_keeps { mut c: Checker, d: u32, keeps: []types::Keep } -> []types::Keep {
+        let x = get_decl{ c, d }
+        if not has_handle_field{ c, x } or not (x.syn.k is func) { return keeps }
+        let sum = task_sum{ &c, d }
+        let lends = map::get{ m = c.lends, key = d } ifnull { slice::empty(Lend){} }
+        let mut out = list::new(types::Keep){ realloc = arena::alloc, heap = c.heap }
+        for k in keeps { try! list::push{ list = &out, item = k } }
+        for sf in sum.fields {
+            if sf.field >= x.fields.len { continue }
+            let h = x.fields[sf.field].name
+            for f in sf.holds {
+                if f < x.fields.len { try! list::push{ list = &out, item = types::Keep{ arg = x.fields[f].name, into = h, place = true, .. } } }
+            }
+            let mut fs = sf.reads
+            for o in sf.contents { fs = set_add{ c, xs = fs, n = field_of{ x = o } } }
+            for f in fs {
+                if f >= x.fields.len or f == sf.field { continue }
+                let mut written = false
+                for l in lends { if l.arg == f and l.holder == sf.field { written = true } }
+                if written or (x.fields[f].mutable and handle_type{ c, t = x.fields[f].ty }) { continue }
+                // A place the tasks hold, `&into` the handle, they read what it holds through:
+                // that says it (§15, Tasks, rule 10).
+                if x.fields[f].mutable and has_id{ xs = sf.holds, n = f } { continue }
+                try! list::push{ list = &out, item = types::Keep{ arg = x.fields[f].name, into = h, place = false, .. } }
+            }
+        }
+        if out.len == keeps.len { return keeps }
+        return types::sorted_keeps{ s = c.ty, xs = list::items{ list = out } }
     }
 
     // What fn d keeps once the program is checked: its contract if it is held to one, and
     // otherwise what its body does (for `ctxc api`).
-    fn kept_of { c: Checker, d: u32 } -> []types::Keep {
+    fn kept_of { mut c: Checker, d: u32 } -> []types::Keep {
         let x = get_decl{ c, d }
         if x.kind == Kind::external or x.contract { return x.keeps }
         let s = map::get{ m = c.borrows, key = d } ifnull { return slice::empty(types::Keep){} }
-        return summary_keeps{ c, fields = x.fields, s }.keeps
+        return lend_keeps{ &c, d, keeps = summary_keeps{ &c, fields = x.fields, s }.keeps }
     }
 
-    fn summary_keeps { c: Checker, fields: []types::Field, s: Borrow } -> Kept {
+    fn summary_keeps { mut c: Checker, fields: []types::Field, s: Borrow } -> Kept {
         let mut out = list::new(types::Keep){ realloc = arena::alloc, heap = c.heap }
-        let mut wild: []u8 = ""
+        let mut wild = list::new([]u8){ realloc = arena::alloc, heap = c.heap }
+        let mut through = list::new([]u8){ realloc = arena::alloc, heap = c.heap }
         // A `mut` field's place, or what it holds, counts as a read-only field's argument does
         // (§14, Escape check, rule 5); what a handle's tasks return its summary says apart.
         for x in s.body_ok ifnull { set_union{ c, a = s.ok, b = s.err } } {
@@ -1943,22 +2052,89 @@ namespace check {
         }
         for w in s.writes {
             for x in undeeped{ c, xs = w.origins } {
-                let o = unprime{ x }
-                if o >= fields.len or fields[o].mutable { continue }
+                if x == WILD or get_task_part{ x } != 0 or is_load{ x } or is_local{ x } { continue }
+                let place = is_place{ x }
+                let o = field_of{ x }
+                if o >= fields.len or (fields[o].mutable and handle_type{ c, t = fields[o].ty }) { continue }
                 for y in w.into {
                     if y == WILD {
-                        if wild.len == 0 { wild = fields[o].name }
+                        add_kept_name{ c, xs = &wild, name = fields[o].name }
                         continue
                     }
+                    if is_local{ x = y } { continue }
                     let j = unprime{ x = y }
-                    if j >= fields.len or j == o { continue }
-                    try! list::push{ list = &out, item = types::Keep{ arg = fields[o].name, into = fields[j].name, place = false, .. } }
+                    if j >= fields.len or not keeps_in{ &c, f = fields[j] } { continue }
+                    if j == o {
+                        // What a field holds, stored back where it is or where it points, keeps
+                        // nothing new; a `mut` field's place kept in itself is `&into` itself, and
+                        // kept where it points, in memory it doesn't own, is no keep a contract
+                        // says (rule 4).
+                        if not place { continue }
+                        if is_primed{ x = y } {
+                            add_kept_name{ c, xs = &through, name = fields[o].name }
+                            continue
+                        }
+                    }
+                    try! list::push{ list = &out, item = types::Keep{ arg = fields[o].name, into = fields[j].name, place, .. } }
                 }
             }
         }
         // A result that is fresh memory (§14, Escape check, rule 5).
         if s.fresh { try! list::push{ list = &out, item = types::Keep{ arg = "", into = "", fresh = true, .. } } }
-        return Kept{ keeps = types::sorted_keeps{ s = c.ty, xs = list::items{ list = out } }, wild }
+        return Kept{ keeps = types::sorted_keeps{ s = c.ty, xs = list::items{ list = out } }, wild = list::items{ list = wild }, through = list::items{ list = through } }
+    }
+
+    fn add_kept_name { c: Checker, mut xs: list::List([]u8, Heap), name: []u8 } {
+        for x in list::items{ list = xs } { if slice::eq_bytes{ a = x, b = name } { return } }
+        try! list::push{ list = &xs, item = name }
+    }
+
+    // The first of names that a bind doesn't give (bound), or "".
+    fn first_unbound { names: [][]u8, bound: [][]u8 } -> []u8 {
+        for n in names { if not has_name{ xs = bound, name = n } { return n } }
+        return ""
+    }
+
+    // Where function value v keeps what it captures, if its binds are known and their arguments
+    // are places and values read without a call: the places they give, and where the values
+    // they give point.
+    fn value_pointees { mut c: Checker, mut b: BorrowBody, v: syntax::Expr } -> ?[]u32 {
+        let bs = bounds_of{ c, e = v }
+        if bs.open { return null }
+        for bd in bs.xs { for it in bd.items { if not plain_read{ e = it.value } { return null } } }
+        let mut out = no_vars{}
+        for bd in bs.xs {
+            for it in bd.items { out = set_union{ c, a = out, b = pointee_of{ c, xs = borrow_origins{ c, v = borrow_expr{ &c, &b, e = it.value } } } } }
+        }
+        return out
+    }
+
+    // Whether e reads a value or takes an address without a call or a block.
+    fn plain_read { e: syntax::Expr } -> bool {
+        match e.k {
+            path | str | int | float | boolean | nil => { return true }
+            field{ base } | deref{ base } => { return plain_read{ e = base.* } }
+            addr{ e = x } => { return plain_read{ e = x.* } }
+            index{ base, i } => { return plain_read{ e = base.* } and plain_read{ e = i.* } }
+            range{ base, lo, hi } => {
+                if let x = lo { if not plain_read{ e = x.* } { return false } }
+                if let x = hi { if not plain_read{ e = x.* } { return false } }
+                return plain_read{ e = base.* }
+            }
+            else => { return false }
+        }
+    }
+
+    // Whether anything can be kept in field f (§14, Escape check, rule 5): a `mut` field's place,
+    // or where a read-only one points, if its type reaches a `*mut` or a `[]mut` that can hold
+    // a pointer. A store a summary says goes where a read-only `[]u8` points goes nowhere.
+    fn keeps_in { mut c: Checker, f: types::Field } -> bool {
+        // A capability is never assigned (§15, rule 8): what goes into its statics goes into a
+        // static.
+        if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = f.ty } } is cap { return false }
+        if f.mutable { return true }
+        let mut seen = new_set{ c }
+        return reaches_ptr_place{ &c, t = f.ty, &seen }
     }
 
     // contract keeps without its `fresh`: what a function keeps, which a written contract is
@@ -1984,7 +2160,15 @@ namespace check {
         for k in keeps {
             if k.into.len == 0 { continue }
             if n > 0 { try! utf8::push{ &b, s = utf8::from_literal{ ", " } } }
-            try! utf8::push_fmt{ &b, text = @fmt("`{} into {}`", k.arg, k.into) }
+            if k.captures and k.arg.len > 0 {
+                try! utf8::push_fmt{ &b, text = @fmt("`{} {} captures`", k.arg, if k.place { "&into" } else { "into" }) }
+            } else if k.captures {
+                try! utf8::push_fmt{ &b, text = @fmt("`captures into {}`", k.into) }
+            } else if k.place {
+                try! utf8::push_fmt{ &b, text = @fmt("`{} &into {}`", k.arg, k.into) }
+            } else {
+                try! utf8::push_fmt{ &b, text = @fmt("`{} into {}`", k.arg, k.into) }
+            }
             n = n + 1
         }
         if n == 0 { try! utf8::push{ &b, s = utf8::from_literal{ "nothing" } } }
@@ -2010,7 +2194,15 @@ namespace check {
         for k in keeps {
             if k.into.len == 0 { continue }
             if n + m > 0 { try! utf8::push{ &b, s = utf8::from_literal{ ", and " } } }
-            try! utf8::push_fmt{ &b, text = @fmt("it keeps `{}` in `{}`", k.arg, k.into) }
+            if k.captures and k.arg.len > 0 {
+                try! utf8::push_fmt{ &b, text = @fmt("it keeps `{}`{} in what it captures", k.arg, if k.place { "'s place" } else { "" }) }
+            } else if k.captures {
+                try! utf8::push_fmt{ &b, text = @fmt("it keeps what it captures in `{}`", k.into) }
+            } else if k.place {
+                try! utf8::push_fmt{ &b, text = @fmt("it keeps `{}`'s place in `{}`", k.arg, k.into) }
+            } else {
+                try! utf8::push_fmt{ &b, text = @fmt("it keeps `{}` in `{}`", k.arg, k.into) }
+            }
             m = m + 1
         }
         if n + m == 0 { try! utf8::push{ &b, s = utf8::from_literal{ "it keeps nothing" } } }
@@ -2026,7 +2218,12 @@ namespace check {
             let mut k = borrow_keeps{ &c, d }
             let w = if x.api != NONE { get_decl{ c, d = x.api } } else { x }
             if k.wild.len > 0 {
-                errorf{ &c, at = w.name.span, msg = @fmt("`{}` stores `{}` in a static, which outlives every caller's locals: no contract says that, so it can't keep it there; store a copy", x.qual, k.wild) }
+                errorf{ &c, at = w.name.span, msg = @fmt("`{}` stores `{}` in a static, which outlives every caller's locals: no contract says that, so it can't keep it there; store a copy", x.qual, k.wild[0]) }
+                continue
+            }
+            if k.through.len > 0 {
+                let f = k.through[0]
+                errorf{ &c, at = w.name.span, msg = @fmt("`{}` keeps `{}`'s place where `{}` points, in memory it doesn't own: no contract says that, since `&into {}` keeps it in `{}` alone; keep it in another field's place, or leave the contract unwritten", x.qual, f, f, f, f) }
                 continue
             }
             // `fresh` is a promise the contract may make or not, which the body needn't show:
@@ -2055,7 +2252,8 @@ namespace check {
             contract_edit{ &c, edits = &edits, at = source::Span{ file = te.span.file, start = te.span.end, end }, text = utf8::view{ b }.bytes }
         }
         for p in params {
-            let end = if p.into.len > 0 { p.into[p.into.len - 1].span.end } else { p.ty.span.end }
+            let mut end = if p.into.len > 0 { p.into[p.into.len - 1].span.end } else { p.ty.span.end }
+            if p.place_into.len > 0 and p.place_into[p.place_into.len - 1].span.end > end { end = p.place_into[p.place_into.len - 1].span.end }
             let mut b = message{ c }
             try! write_into{ keeps, arg = p.name.text, &b }
             contract_edit{ &c, edits = &edits, at = source::Span{ file = p.ty.span.file, start = p.ty.span.end, end }, text = utf8::view{ b }.bytes }
@@ -2080,7 +2278,7 @@ namespace check {
             let func{ keeps = want, fields = tf, ret } = types::get{ s = c.ty, id = t } else { continue }
             // What its result keeps matters only if the result can hold a pointer, as this type has it.
             let result_holds = contains_ptr{ &c, t = ret, seen = no_vars{} }
-            let mut kept = Kept{ keeps = slice::empty(types::Keep){}, wild = "" }
+            let mut kept = Kept{ keeps = slice::empty(types::Keep){}, .. }
             let mut name: []u8 = "the function"
             if v.d != NONE {
                 // What the tasks in a handle return, no function type says (§14, Escape check,
@@ -2098,32 +2296,99 @@ namespace check {
                 kept = borrow_keeps{ &c, d = v.d }
                 name = get_decl{ c, d = v.d }.qual
             } else if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = v.callee } } is func{ keeps } {
-                kept = Kept{ keeps, wild = "" }
+                kept = Kept{ keeps, .. }
+                // A bind of a function value: named as written before its braces.
+                let text = c.files[v.at.file].text
+                let end = @as(usize, v.at.start)
+                let mut n = end
+                while n > 0 and (ascii::is_alnum{ c = text[n - 1] } or text[n - 1] == '_') { n = n - 1 }
+                if n < end { name = text[n..end] }
             } else {
                 continue
             }
-            if kept.wild.len > 0 and not has_name{ xs = v.bound, name = kept.wild } {
-                errorf{ &c, at = v.at, msg = @fmt("`{}` stores `{}` in a static, which no function type's contract says: it can't be a value of {}", name, kept.wild, tstr{ c, t }.bytes) }
+            // What it stores of a field it leaves to the call in a static, or of a `mut` one's place
+            // where the field points, no type says; of one it gives, it is checked where the
+            // value is made and called (check_keeps).
+            let wild = first_unbound{ names = kept.wild, bound = v.bound }
+            if wild.len > 0 {
+                errorf{ &c, at = v.at, msg = @fmt("`{}` stores `{}` in a static, which no function type's contract says: it can't be a value of {}", name, wild, tstr{ c, t }.bytes) }
                 continue
             }
+            let through = first_unbound{ names = kept.through, bound = v.bound }
+            if through.len > 0 {
+                errorf{ &c, at = v.at, msg = @fmt("`{}` keeps `{}`'s place where `{}` points, in memory it doesn't own, which no function type's contract can say: a type's `&into {}` keeps it in itself alone; call `{}` rather than make it a value", name, through, through, through, name) }
+                continue
+            }
+            // The fields of the fn or function value bound, the bound ones among them.
+            let own_fields = if v.d != NONE { get_decl{ c, d = v.d }.fields } else if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = v.callee } } is func{ fields } { fields } else { tf }
             let mut extra = list::new(types::Keep){ realloc = arena::alloc, heap = c.heap }
             let mut held = false
             for k in kept.keeps {
                 // `fresh` is a promise: a fn's own may go unsaid, and a type's is taken on its
                 // word for every fn of the type, as an allocator's is (§14, Escape check, rule 5).
                 if k.fresh { continue }
-                // A bound argument is the bind's, which holds what it holds (§6).
-                if has_name{ xs = v.bound, name = k.arg } { continue }
-                let f = types::find_field{ fields = tf, name = k.arg } ifnull { continue }
-                // A `mut` field's place may be pointed at whatever it holds.
-                if not k.place and not contains_ptr{ &c, t = f.ty, seen = no_vars{} } { continue }
-                if k.into.len == 0 and not result_holds { continue }
-                if k.into.len > 0 and has_name{ xs = v.bound, name = k.into } {
-                    errorf{ &c, at = v.at, msg = @fmt("`{}` keeps `{}` in `{}`, which the bind holds, and no function type's contract can say that: give `{}` when calling it instead", name, k.arg, k.into, k.into) }
-                    held = true
+                // What a function value bound captures: kept where its type says, which a bind
+                // of it captures too.
+                if k.captures {
+                    if k.arg.len > 0 {
+                        // `x into captures`: the bind gives x now, or the type says it still.
+                        if has_name{ xs = v.bound, name = k.arg } { continue }
+                    } else if has_name{ xs = v.bound, name = k.into } {
+                        // What it captured, kept in a field the bind gives now: a loan into a
+                        // handle a bind holds is followed from no call (§15, Tasks, rule 7).
+                        if let h = types::find_field{ fields = own_fields, name = k.into } {
+                            if h.mutable and handle_type{ c, t = h.ty } {
+                                errorf{ &c, at = v.at, msg = @fmt("`{}` lends what it captures into `{}`, which the bind holds: what is lent into a handle is followed only from the call that lends it; give `{}` when calling it instead", name, k.into, k.into) }
+                                held = true
+                            }
+                        }
+                        continue
+                    }
+                    if not types::has_keep{ xs = want, k } { try! list::push{ list = &extra, item = k } }
                     continue
                 }
-                if not types::has_keep{ xs = want, k } { try! list::push{ list = &extra, item = k } }
+                let f = types::find_field{ fields = own_fields, name = k.arg } ifnull { continue }
+                // A `mut` field's place may be pointed at whatever it holds.
+                if not k.place and not contains_ptr{ &c, t = f.ty, seen = no_vars{} } { continue }
+                let src = has_name{ xs = v.bound, name = k.arg }
+                if k.into.len == 0 {
+                    // A bound argument is the bind's, which holds what it holds (§6).
+                    if src or not result_holds { continue }
+                    if not types::has_keep{ xs = want, k } { try! list::push{ list = &extra, item = k } }
+                    continue
+                }
+                let dst = has_name{ xs = v.bound, name = k.into }
+                let shown = if k.place { format{ c, msg = @fmt("`{}`'s place", k.arg) } } else { format{ c, msg = @fmt("`{}`", k.arg) } }
+                if src and dst {
+                    // Both are the bind's: a store is followed where the value is called, as a
+                    // direct call of the fn would make it (rule 2), but a loan only from the call
+                    // that lends it (§15, Tasks, rule 7).
+                    if let h = types::find_field{ fields = own_fields, name = k.into } {
+                        if h.mutable and handle_type{ c, t = h.ty } {
+                            errorf{ &c, at = v.at, msg = @fmt("`{}` lends {} into `{}`, and the bind holds both: what is lent into a handle is followed only from the call that lends it; give `{}` when calling it instead", name, shown.bytes, k.into, k.into) }
+                            held = true
+                        }
+                    }
+                    continue
+                }
+                if dst {
+                    // A field it leaves, kept in one the bind gives: the type's `x into captures`
+                    // says so (§5), but of a handle, a loan, which no call would follow.
+                    if let h = types::find_field{ fields = own_fields, name = k.into } {
+                        if h.mutable and handle_type{ c, t = h.ty } {
+                            errorf{ &c, at = v.at, msg = @fmt("`{}` lends {} into `{}`, which the bind holds: what is lent into a handle is followed only from the call that lends it; give `{}` when calling it instead", name, shown.bytes, k.into, k.into) }
+                            held = true
+                            continue
+                        }
+                    }
+                    let say = types::Keep{ arg = k.arg, into = "captures", place = k.place, captures = true, .. }
+                    if not types::has_keep{ xs = want, k = say } { try! list::push{ list = &extra, item = say } }
+                    continue
+                }
+                // What the bind captures, kept in a field it doesn't give: the type's `captures
+                // into` says where (§5).
+                let say = if src { types::Keep{ arg = "", into = k.into, captures = true, .. } } else { k }
+                if not types::has_keep{ xs = want, k = say } { try! list::push{ list = &extra, item = say } }
             }
             if held or extra.len == 0 { continue }
             let more = types::sorted_keeps{ s = c.ty, xs = list::items{ list = extra } }
@@ -2164,15 +2429,83 @@ namespace check {
     // A call keeps what its callee says it does (§14, Escape check, `into`): an argument that
     // holds a local's address can't be kept where it outlives the local. What the tasks it
     // leaves in the handles it is passed may return grows by what its summary says.
-    fn check_keeps { mut c: Checker, e: syntax::Expr, callee: syntax::Expr, items: []syntax::Item, fields: []types::Field, name: utf8::String } {
-        let s = direct_borrow{ &c, callee } ifnull { return }
+    fn check_keeps { mut c: Checker, e: syntax::Expr, callee: syntax::Expr, items: []syntax::Item, fields: []types::Field, name: utf8::String, bind: bool } {
+        check_keeps_of{ &c, e, callee, items, own = items, fields, name, bind }
+    }
+
+    // check_keeps, of call e or, with bind, of a bind e of a named fn given for a field whose
+    // value its callee calls: calling it keeps what a direct call of the fn with the bind's
+    // arguments would, where the callee calls it (§14, Escape check, rule 2), of the fields the
+    // bind gives; what it keeps in one it doesn't give, its type says (§5).
+    // own: the items written in e itself, where an error about one is reported.
+    fn check_keeps_of { mut c: Checker, e: syntax::Expr, callee: syntax::Expr, items: []syntax::Item, own: []syntax::Item, fields: []types::Field, name: utf8::String, bind: bool } {
         let mut d = NONE
         let mut targs: []Id = slice::empty(Id){}
         if nodes::get{ m = c.refs, key = expr_key{ e = callee } } is func{ decl, targs = ts } {
             d = decl
             targs = ts
         }
+        // A call through a function value, or a bind of one: each value it may be that is known
+        // is a call of its fn with its bind's arguments and the call's (§14, Escape check, rule
+        // 7), and the call goes by the value's type's contract besides, whatever is known.
+        let mut values_open = true
+        if d == NONE {
+            let bs = if bind { bounds_of{ c, e } } else { bounds_of{ c, e = callee } }
+            values_open = bs.open
+            {
+                for b in bs.xs {
+                    // Named as the fn the value calls, as where it is bound.
+                    let bname = format{ c, msg = @fmt("{}", source_text{ c, span = b.callee.span }) }
+                    if bind {
+                        check_keeps_of{ &c, e = b.callee, callee = b.callee, items = b.items, own = b.items, fields = bound_fields{ c, b }, name = bname, bind }
+                    } else {
+                        c.via_value = source_text{ c, span = callee.span }
+                        c.via_type = type_of_expr{ c, e = callee }
+                        c.via_at = expr_at{ e }
+                        check_keeps_of{ &c, e, callee = b.callee, items = merged_items{ c, b, items }, own = items, fields = bound_fields{ c, b }, name = bname, bind }
+                        c.via_value = ""
+                    }
+                }
+            }
+            if bind {
+                // A bind of a value not known here gives a field its type keeps in what the value
+                // captures: where that is no type would say (§14, Escape check, rule 7).
+                if bs.open {
+                    // Of a value not known here, a bind that gives either end of what its type
+                    // says it keeps, `into`, `&into`, `captures into` or `into captures`: the
+                    // bind's own type can't say where that goes, so it is refused.
+                    if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = type_of_expr{ c, e = callee } } } is func{ keeps } {
+                        for k in keeps {
+                            if k.fresh or (k.into.len == 0 and not k.captures) { continue }
+                            let src = k.arg.len > 0 and given_field{ c, e, items, name = k.arg }
+                            let dst = not (k.captures and k.arg.len > 0) and given_field{ c, e, items, name = k.into }
+                            if not src and not dst { continue }
+                            let vname = source_text{ c, span = callee.span }
+                            let given = if src { k.arg } else { k.into }
+                            errorf{ &c, at = expr_at{ e }, msg = @fmt("`{}` isn't known here, and its type says it keeps {}: a bind that gives `{}` would hide where, which no type says; give `{}` when calling `{}` instead", vname, keeps_text{ c, keeps = one_keep{ c, k } }.bytes, given, given, vname) }
+                            return
+                        }
+                    }
+                }
+                return
+            }
+        }
+        let s = direct_borrow{ &c, callee } ifnull { return }
+        // A function value given for a field the callee calls: what calling it keeps of the
+        // fields its bind gives, both fixed by the bind, where the callee calls it (rule 2).
+        if d != NONE and not bind {
+            for j in 0..fields.len {
+                if fields[j].mutable or not held_reads{ s, j = @as(u32, j) } { continue }
+                let bs = arg_bounds{ c, e, items, name = fields[j].name }
+                for b in bs.xs {
+                    if b.items.len == 0 { continue }
+                    let bname = format{ c, msg = @fmt("{}", source_text{ c, span = b.callee.span }) }
+                    check_keeps_of{ &c, e = b.callee, callee = b.callee, items = b.items, own = b.items, fields = bound_fields{ c, b }, name = bname, bind = true }
+                }
+            }
+        }
         for r in s.results {
+            if bind { break }
             if r.field >= fields.len { continue }
             let h = find_handle_arg{ c, e, items, name = fields[r.field].name }
             if h == NONE { continue }
@@ -2187,23 +2520,46 @@ namespace check {
             // What it moves within a `mut` field's place moves within the local given for it, whose
             // parts hold it where it goes.
             let sj = self_store{ c, fields, w }
-            if sj != NONE { move_parts{ &c, e, items, fields, j = sj, w } }
+            if sj != NONE and (not bind or given_field{ c, e, items, name = fields[sj].name }) { move_parts{ &c, e, items, fields, j = sj, w } }
             for x in undeeped{ c, xs = w.origins } {
                 let mut o = unprime{ x }
                 let mut found = no_vars{}
                 // What it holds by any other way than what a task returns.
                 let mut plain = no_vars{}
+                // A `mut` field's place (PLACE), kept as `&into` (§14, Escape check, rule 4).
+                let place = is_place{ x }
                 if get_task_part{ x } != 0 {
                     // What the tasks in a handle it is passed return, stored where it keeps it.
                     o = get_task_field{ x }
                     if o >= fields.len { continue }
                     found = map_summary{ &c, e, items, fields, xs = one_id{ c, n = x }, note = null }
+                } else if place {
+                    o = field_of{ x }
+                    if o >= fields.len or not fields[o].mutable or handle_type{ c, t = fields[o].ty } { continue }
+                    // The locals the place given is a stack pointer to: none for a place of the
+                    // caller's caller, given on through a `mut` context field.
+                    found = mut_given{ &c, e, items, name = fields[o].name }.place
+                    plain = found
+                } else if o < fields.len and fields[o].mutable {
+                    if handle_type{ c, t = fields[o].ty } { continue }
+                    // What the place given holds, as a read-only field's argument; read through,
+                    // what its pointees hold.
+                    let m = mut_given{ &c, e, items, name = fields[o].name }
+                    // A part of it, of a local whose parts are apart, holds what that part does;
+                    // read at a part through a pointer, of the locals the pointer points to.
+                    let sub = if is_sub{ x } { item_part{ &c, items, name = fields[o].name, q = sub_field{ x } } } else { null }
+                    let through = if is_sub{ x } and is_primed{ x } and path_has_deref{ c, q = sub_field{ x } } { item_deref_part{ &c, items, f = fields[o], q = sub_field{ x } } } else { null }
+                    found = sub ifnull { m.held }
+                    let pd = if is_sub{ x } and is_primed{ x } { item_part_deep{ &c, items, name = fields[o].name, q = sub_field{ x } } } else { null }
+                    if is_primed{ x } { found = set_union{ c, a = contents{ c, xs = found }, b = pd ifnull { m.deep } } }
+                    if let ys = through { found = ys }
+                    plain = found
                 } else {
-                    if o >= fields.len or fields[o].mutable { continue }
+                    if o >= fields.len { continue }
                     // A part of the argument, of a local whose parts are apart, holds what it does.
                     let sub = if is_sub{ x } { item_part{ &c, items, name = fields[o].name, q = sub_field{ x } } } else { null }
                     let through = if is_sub{ x } and is_primed{ x } and path_has_deref{ c, q = sub_field{ x } } { item_deref_part{ &c, items, f = fields[o], q = sub_field{ x } } } else { null }
-                    found = sub ifnull { arg_derives{ &c, e, items, name = fields[o].name } }
+                    found = sub ifnull { arg_holds{ &c, e, items, f = fields[o] } }
                     let pd = if is_sub{ x } and is_primed{ x } { item_part_deep{ &c, items, name = fields[o].name, q = sub_field{ x } } } else { null }
                     let deep = if is_primed{ x } { pd ifnull { arg_deep{ &c, e, items, name = fields[o].name } } } else { no_vars{} }
                     if is_primed{ x } { found = set_union{ c, a = contents{ c, xs = found }, b = deep } }
@@ -2212,23 +2568,246 @@ namespace check {
                     if map::len{ m = c.task_results } > 0 {
                         c.tasks_off = true
                         let psub = if is_sub{ x } { item_part{ &c, items, name = fields[o].name, q = sub_field{ x } } } else { null }
-                        plain = psub ifnull { arg_derives{ &c, e, items, name = fields[o].name } }
+                        plain = psub ifnull { arg_holds{ &c, e, items, f = fields[o] } }
                         if is_primed{ x } { plain = set_union{ c, a = contents{ c, xs = plain }, b = deep } }
                         c.tasks_off = false
                     }
                 }
                 if found.len == 0 { continue }
                 let arg = fields[o].name
+                let shown = if place { format{ c, msg = @fmt("`{}`'s place", arg) } } else { format{ c, msg = @fmt("`{}`", arg) } }
                 for y in w.into {
                     let j = unprime{ x = y }
-                    // A store back into what the argument itself points to keeps nothing new.
-                    if j == o { continue }
+                    // What a `mut` field lends into a handle the loans check (§15, Tasks, rule 10).
+                    if j != WILD and j < fields.len and fields[j].mutable and handle_type{ c, t = fields[j].ty } { continue }
+                    if j != WILD and j < fields.len and not keeps_in{ &c, f = fields[j] } { continue }
+                    // A bind's call keeps it in a field the bind doesn't give, as its type says.
+                    if bind and j != WILD and (j >= fields.len or not given_field{ c, e, items, name = fields[j].name }) { continue }
+                    // A store back into what the argument itself points to keeps nothing new, and
+                    // nor does what a `mut` field holds moved within it (move_parts); its place
+                    // kept in itself is kept by the local given for it (keep_into).
+                    if j == o and not place { continue }
+                    if j == o and is_primed{ x = y } {
+                        // Its place kept where it points, which it doesn't own: never in itself.
+                        self_pointee{ &c, e, items = own, arg, found, callee = name }
+                        return
+                    }
+                    // Into what a function value given for a read-only field captures: where its
+                    // bind keeps what it is called with (`into captures`, §5).
+                    if j != WILD and j < fields.len and bound_fn_type{ c, t = fields[j].ty } and j != o {
+                        if keep_into_captures{ &c, e, items, bs = arg_bounds{ c, e, items, name = fields[j].name }, found, plain, shown = shown.bytes, value = fields[j].name, callee = name } { return }
+                        continue
+                    }
                     // Into a part's place, or where it points: that part holds it.
                     let q = if j != WILD and is_sub{ x = y } { sub_field{ x = y } } else { NONE }
-                    if keep_into{ &c, e, items, fields, arg, j, q, pointee = j != WILD and is_primed{ x = y }, found, plain, callee = name } { return }
+                    if keep_into{ &c, e, items, own, fields, arg, shown = shown.bytes, j, q, pointee = j != WILD and is_primed{ x = y }, found, plain, callee = name } { return }
                 }
             }
         }
+        // What the call gives a field the value's type keeps in what it captures (`into
+        // captures`), where some value it may be isn't known here: no local of this fn's may be
+        // kept there, and what the caller gave goes into this fn's contract (its summary).
+        if d == NONE and not bind and values_open {
+            if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = type_of_expr{ c, e = callee } } } is func{ keeps } {
+                for k in keeps {
+                    if not k.captures or k.arg.len == 0 { continue }
+                    let a = types::find_field{ fields, name = k.arg } ifnull { continue }
+                    let mut xs = no_vars{}
+                    if a.mutable {
+                        let m = mut_given{ &c, e, items, name = a.name }
+                        xs = if k.place { m.place } else { set_union{ c, a = m.held, b = set_union{ c, a = contents{ c, xs = m.held }, b = m.deep } } }
+                    } else {
+                        let ys = arg_holds{ &c, e, items, f = a }
+                        xs = set_union{ c, a = ys, b = set_union{ c, a = contents{ c, xs = ys }, b = arg_deep{ &c, e, items, name = a.name } } }
+                    }
+                    if xs.len == 0 { continue }
+                    if unknown_captures{ &c, e, items, found = xs, arg = a.name, callee = name } { return }
+                }
+            }
+        }
+        // A function value whose type says it lends into a handle given: the tasks in it may
+        // return what it lends, success and error alike (§14, Escape check, rule 9).
+        if d == NONE and not bind {
+            if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = type_of_expr{ c, e = callee } } } is func{ keeps } {
+                for k in keeps {
+                    let hj = types::field_index{ fields, name = k.into } ifnull { continue }
+                    if not fields[hj].mutable or not handle_type{ c, t = fields[hj].ty } { continue }
+                    let h = find_handle_arg{ c, e, items, name = k.into }
+                    if h == NONE { continue }
+                    let mut xs = no_vars{}
+                    if k.captures {
+                        xs = set_union{ c, a = derives{ &c, e = callee }, b = bound_roots{ c, e = callee } }
+                    } else {
+                        let a = types::find_field{ fields, name = k.arg } ifnull { continue }
+                        if a.mutable {
+                            let m = mut_given{ &c, e, items, name = a.name }
+                            xs = set_union{ c, a = m.place, b = set_union{ c, a = m.held, b = m.deep } }
+                        } else {
+                            // A function value lent: what its tasks return may point at the
+                            // places its bind holds.
+                            let ys = arg_holds{ &c, e, items, f = a }
+                            xs = set_union{ c, a = ys, b = arg_deep{ &c, e, items, name = a.name } }
+                        }
+                    }
+                    xs = set_union{ c, a = xs, b = contents{ c, xs } }
+                    if xs.len == 0 { continue }
+                    let at = get_handle_sets{ &c, v = h }
+                    add_set{ &c, i = at, xs }
+                    add_set{ &c, i = at + 1, xs }
+                }
+            }
+        }
+        // What a function value keeps of what it captures (§5): where its type says, in the
+        // places given for those fields, or where they point.
+        if d == NONE and not bind {
+            let ft = types::prune{ s = c.ty, t = type_of_expr{ c, e = callee } }
+            if types::get{ s = c.ty, id = ft } is func{ keeps } {
+                // What it holds: the locals its captured values come from, and the places it holds.
+                let held = set_union{ c, a = derives{ &c, e = callee }, b = bound_roots{ c, e = callee } }
+                if held.len > 0 {
+                    for k in keeps {
+                        if not k.captures { continue }
+                        let j = types::field_index{ fields, name = k.into } ifnull { continue }
+                        for pointee in [false, true] {
+                            if keep_into{ &c, e, items, own, fields, arg = "", shown = "what it captures", j = @as(u32, j), q = NONE, pointee, found = held, plain = held, callee = name } { return }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Whether t is a `&fn` type, a value of which captures what its bind gives (§5).
+    fn bound_fn_type { c: Checker, t: Id } -> bool {
+        return types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } is func{ bound } and bound
+    }
+
+    // Call e keeps what holds found where the function value it gives for field value keeps what
+    // it is called with (`into captures`, §5): in the places its bind gives for the fields its fn
+    // keeps a field it leaves in, which are checked as a direct call's are. A value not known
+    // here, a context field's, is its caller's to check (its contract says so); any other is an
+    // error. Whether it reported one.
+    fn keep_into_captures { mut c: Checker, e: syntax::Expr, items: []syntax::Item, bs: Bounds, found: []u32, plain: []u32, shown: []u8, value: []u8, callee: utf8::String } -> bool {
+        if bs.open {
+            note_local{ &c, v = vars_in_order{ c, xs = found }[0] }
+            escape_errorf{ &c, t = types::ptr{ s = &c.ty, elem = types::U8, mutable = false }, at = expr_at{ e }, msg = @fmt("`{}` keeps {} where the function value given for `{}` keeps what it is called with, which isn't known here and may outlive {}: give `{}` a bind written here or held in a local, or keep what the caller gave", callee.bytes, shown, value, describe_local{ c, v = vars_in_order{ c, xs = found }[0] }.bytes, value) }
+            return true
+        }
+        for b in bs.xs {
+            let fb = bound_fields{ c, b }
+            let sb = direct_borrow{ &c, callee = b.callee } ifnull { continue }
+            for w in sb.writes {
+                for x in undeeped{ c, xs = w.origins } {
+                    let o = field_of{ x }
+                    if o >= fb.len or given_field{ c, e = b.callee, items = b.items, name = fb[o].name } { continue }
+                    for y in w.into {
+                        let j = unprime{ x = y }
+                        if j == WILD or j >= fb.len or not given_field{ c, e = b.callee, items = b.items, name = fb[j].name } { continue }
+                        if (fb[j].mutable and handle_type{ c, t = fb[j].ty }) or not keeps_in{ &c, f = fb[j] } { continue }
+                        let q = if is_sub{ x = y } { sub_field{ x = y } } else { NONE }
+                        if keep_into{ &c, e = b.callee, items = b.items, own = items, fields = fb, arg = "", shown, j, q, pointee = is_primed{ x = y }, found, plain, callee } { return true }
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    // Call e through a function value not known here keeps what holds the locals found in what
+    // the value captures (`arg into captures`): an error, since where that is isn't known, and it
+    // may outlive them. Whether it reported one.
+    fn unknown_captures { mut c: Checker, e: syntax::Expr, items: []syntax::Item, found: []u32, arg: []u8, callee: utf8::String } -> bool {
+        let ds = vars_in_order{ c, xs = found }
+        let mut at = expr_at{ e }
+        for it in items { if not it.spread and slice::eq_bytes{ a = item_name{ c, it }, b = arg } { at = it.span } }
+        note_local{ &c, v = ds[0] }
+        escape_errorf{ &c, t = types::ptr{ s = &c.ty, elem = types::U8, mutable = false }, at, msg = @fmt("`{}` keeps `{}` in what it captures, which isn't known here and may outlive {}: give it what the caller gave, or call a bind written here or held in a local", callee.bytes, arg, describe_local{ c, v = ds[0] }.bytes) }
+        return true
+    }
+
+    // Whether call e gives field name a read-only context field of the fn it is in, whose callers
+    // know what it is.
+    fn passes_field { c: Checker, e: syntax::Expr, items: []syntax::Item, name: []u8 } -> bool {
+        for it in items {
+            if it.spread or not slice::eq_bytes{ a = item_name{ c, it }, b = name } { continue }
+            if nodes::get{ m = c.refs, key = expr_key{ e = it.value } } is local{ var } { return get_var{ c, v = root_var{ c, v = var } }.kind == VarKind::ctx }
+            return false
+        }
+        if let fw = map::get{ m = c.forwards, key = expr_key{ e } } {
+            for f in fw { if slice::eq_bytes{ a = f.name, b = name } { return get_var{ c, v = root_var{ c, v = f.var } }.kind == VarKind::ctx } }
+        }
+        return false
+    }
+
+    // The locals whose places the function value call e gives field name holds (bound_roots),
+    // by an item or `..`.
+    fn arg_bound_roots { c: Checker, e: syntax::Expr, items: []syntax::Item, name: []u8 } -> []u32 {
+        for it in items { if not it.spread and slice::eq_bytes{ a = item_name{ c, it }, b = name } { return bound_roots{ c, e = it.value } } }
+        let mut out = no_vars{}
+        if let fw = map::get{ m = c.forwards, key = expr_key{ e } } {
+            for f in fw {
+                if not slice::eq_bytes{ a = f.name, b = name } { continue }
+                for p in held_by{ c, v = f.var } {
+                    let r = root_var{ c, v = p.root }
+                    if not get_var{ c, v = r }.indirect { out = set_add{ c, xs = out, n = r } }
+                }
+            }
+        }
+        return out
+    }
+
+    // The function values call e gives field name: its item's, or `..`'s local's (bounds_of).
+    fn arg_bounds { c: Checker, e: syntax::Expr, items: []syntax::Item, name: []u8 } -> Bounds {
+        for it in items { if not it.spread and slice::eq_bytes{ a = item_name{ c, it }, b = name } { return bounds_of{ c, e = it.value } } }
+        if let fw = map::get{ m = c.forwards, key = expr_key{ e } } {
+            for f in fw {
+                if not slice::eq_bytes{ a = f.name, b = name } { continue }
+                let v = root_var{ c, v = f.var }
+                if get_var{ c, v }.kind == VarKind::ctx { return Bounds{ xs = slice::empty(Bound){}, open = true, fields = one_id{ c, n = v } } }
+                // The local's values, as a path to it has them.
+                let given = map::get{ m = c.bounds, key = v } ifnull { return no_bounds{ open = true } }
+                let mut out = no_bounds{ open = false }
+                let mut seen = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+                push{ xs = &seen, n = v }
+                for x in given { out = bounds_union{ c, a = out, b = bounds_walk{ c, e = x, &seen } } }
+                return out
+            }
+        }
+        return no_bounds{ open = true }
+    }
+
+    fn one_keep { c: Checker, k: types::Keep } -> []types::Keep {
+        let mut out = list::new(types::Keep){ realloc = arena::alloc, heap = c.heap }
+        try! list::push{ list = &out, item = k }
+        return list::items{ list = out }
+    }
+
+    // Whether call e gives field name, by an item or `..`.
+    fn given_field { c: Checker, e: syntax::Expr, items: []syntax::Item, name: []u8 } -> bool {
+        for it in items { if not it.spread and slice::eq_bytes{ a = item_name{ c, it }, b = name } { return true } }
+        if let fw = map::get{ m = c.forwards, key = expr_key{ e } } {
+            for f in fw { if slice::eq_bytes{ a = f.name, b = name } { return true } }
+        }
+        return false
+    }
+
+    // Call e keeps the place given for its `mut` field arg, which holds the addresses of locals
+    // found, where that place points: memory the place doesn't own, which may outlive them
+    // (§14, Escape check, rule 4).
+    fn self_pointee { mut c: Checker, e: syntax::Expr, items: []syntax::Item, arg: []u8, found: []u32, callee: utf8::String } {
+        let ds = vars_in_order{ c, xs = found }
+        let mut at = expr_at{ e }
+        let mut t = types::ERROR
+        for it in items {
+            if slice::eq_bytes{ a = item_name{ c, it }, b = arg } {
+                at = it.span
+                t = value_ty{ c, k = expr_key{ e = it.value } }
+            }
+        }
+        // The place given is a pointer, whatever the item's type here.
+        if t == types::ERROR { t = types::ptr{ s = &c.ty, elem = types::U8, mutable = false } }
+        note_local{ &c, v = ds[0] }
+        escape_errorf{ &c, t, at, msg = @fmt("`{}` keeps `{}`'s place where `{}` points, in memory {} doesn't own, which may outlive it: keep it in another field's place, or pass a place that outlives what `{}` points to", callee.bytes, arg, arg, describe_local{ c, v = ds[0] }.bytes, arg) }
     }
 
     // Store w of a call e moves what `mut` field j's place holds within it, or into where it
@@ -2256,10 +2835,8 @@ namespace check {
         for d in w.origins {
             if not own_origin{ x = d, j, place = only_pointees{ w } } { continue }
             let x = if is_deep{ x = d } { d - DEEP } else { d }
-            if is_place{ x } {
-                xs = set_union{ c, a = xs, b = m.place }
-                continue
-            }
+            // Its place, kept in itself or where it points, check_keeps has (keep_into).
+            if is_place{ x } { continue }
             // A value read at a part through a pointer: of the locals the pointer points to.
             if is_sub{ x } and is_primed{ x } and path_has_deref{ c, q = sub_field{ x } } {
                 if let ys = item_deref_part{ &c, items, f, q = sub_field{ x } } {
@@ -2382,7 +2959,7 @@ namespace check {
                     if handle_type{ c, t = fields[k].ty } { continue }
                     found = mut_derives{ &c, e, items, name = fields[k].name, h = Held{ direct = not is_place{ x } and not is_primed{ x }, through = is_primed{ x }, place = is_place{ x } } }
                 } else {
-                    found = arg_derives{ &c, e, items, name = fields[k].name }
+                    found = arg_holds{ &c, e, items, f = fields[k] }
                     if is_primed{ x } { found = set_union{ c, a = contents{ c, xs = found }, b = arg_deep{ &c, e, items, name = fields[k].name } } }
                 }
             }
@@ -2534,6 +3111,15 @@ namespace check {
         return no_vars{}
     }
 
+    // What the argument of call e's read-only field f holds the addresses of (arg_derives) and,
+    // a function value, the places its bind holds (arg_bound_roots): what a callee's origin of f
+    // is, as the locals they are.
+    fn arg_holds { mut c: Checker, e: syntax::Expr, items: []syntax::Item, f: types::Field } -> []u32 {
+        let xs = arg_derives{ &c, e, items, name = f.name }
+        if not bound_fn_type{ c, t = f.ty } { return xs }
+        return set_union{ c, a = xs, b = arg_bound_roots{ c, e, items, name = f.name } }
+    }
+
     // What the pointees of the argument of call e's read-only field name hold (Checker.deep).
     fn arg_deep { mut c: Checker, e: syntax::Expr, items: []syntax::Item, name: []u8 } -> []u32 {
         for it in items {
@@ -2551,24 +3137,31 @@ namespace check {
     // pointee (WILD: a static): an error if that outlives one of them. Whether it reported one.
     // q: the path of the part of field j's place it goes into, or NONE for all of it.
     // pointee: into what the place points to, whose pointees then hold it (Checker.deep).
-    fn keep_into { mut c: Checker, e: syntax::Expr, items: []syntax::Item, fields: []types::Field, arg: []u8, j: u32, q: u32, pointee: bool, found: []u32, plain: []u32, callee: utf8::String } -> bool {
+    // shown: what is kept, as a message names it: `arg`, `arg`'s place, or what a function value
+    // captures (arg empty).
+    // own: the items where an error is reported, of the call written there.
+    fn keep_into { mut c: Checker, e: syntax::Expr, items: []syntax::Item, own: []syntax::Item, fields: []types::Field, arg: []u8, shown: []u8, j: u32, q: u32, pointee: bool, found: []u32, plain: []u32, callee: utf8::String } -> bool {
         let ds = vars_in_order{ c, xs = found }
         let local = describe_local{ c, v = ds[0] }
         let mut at = expr_at{ e }
         let mut t = types::ERROR
         for it in items {
-            if slice::eq_bytes{ a = item_name{ c, it }, b = arg } {
-                at = it.span
-                t = value_ty{ c, k = expr_key{ e = it.value } }
-            }
+            if slice::eq_bytes{ a = item_name{ c, it }, b = arg } { t = value_ty{ c, k = expr_key{ e = it.value } } }
+        }
+        for it in own {
+            if slice::eq_bytes{ a = item_name{ c, it }, b = arg } { at = it.span }
         }
         if t == types::ERROR {
             let f = types::find_field{ fields, name = arg }
             if f != null { t = f.ty }
         }
+        // What a function value captures holds a pointer, as the value does.
+        if arg.len == 0 { t = types::ptr{ s = &c.ty, elem = types::U8, mutable = false } }
         if j == WILD {
+            if keep_reported{ &c, t, at, local = ds[0], dest = WILD } { return true }
+            via_note{ &c }
             note_local{ &c, v = ds[0] }
-            escape_errorf{ &c, t, at, msg = @fmt("`{}` keeps `{}` in a static, which outlives {} whose address it holds", callee.bytes, arg, local.bytes) }
+            escape_errorf{ &c, t, at, msg = @fmt("`{}` keeps {} in a static, which outlives {} whose address it holds", callee.bytes, shown, local.bytes) }
             return true
         }
         let f = fields[j]
@@ -2601,22 +3194,28 @@ namespace check {
             }
         }
         if through {
+            if keep_reported{ &c, t, at, local = ds[0], dest = item_at{ c, items, name = f.name } } { return true }
+            via_note{ &c }
             note_local{ &c, v = ds[0] }
-            escape_errorf{ &c, t, at, msg = @fmt("`{}` keeps `{}` where `{}` points, which may outlive {} whose address it holds", callee.bytes, arg, f.name, local.bytes) }
+            escape_errorf{ &c, t, at, msg = @fmt("`{}` keeps {} where `{}` points, which may outlive {} whose address it holds", callee.bytes, shown, f.name, local.bytes) }
             return true
         }
         let r = get_var{ c, v = root }
         if r.indirect {
+            if keep_reported{ &c, t, at, local = ds[0], dest = root_var{ c, v = root } } { return true }
+            via_note{ &c }
             note_local{ &c, v = ds[0] }
             note_local{ &c, v = root }
-            escape_errorf{ &c, t, at, msg = @fmt("`{}` keeps `{}` in `{}`, which belongs to the caller and outlives {} whose address it holds", callee.bytes, arg, r.name, local.bytes) }
+            escape_errorf{ &c, t, at, msg = @fmt("`{}` keeps {} in `{}`, which belongs to the caller and outlives {} whose address it holds", callee.bytes, shown, r.name, local.bytes) }
             return true
         }
         for l in ds {
             if r.depth < get_var{ c, v = l }.depth {
+                if keep_reported{ &c, t, at, local = l, dest = root_var{ c, v = root } } { return true }
+                via_note{ &c }
                 note_local{ &c, v = l }
                 note_local{ &c, v = root }
-                escape_errorf{ &c, t, at, msg = @fmt("`{}` keeps `{}` in `{}`, which outlives {} whose address it would hold", callee.bytes, arg, r.name, describe_local{ c, v = l }.bytes) }
+                escape_errorf{ &c, t, at, msg = @fmt("`{}` keeps {} in `{}`, which outlives {} whose address it would hold", callee.bytes, shown, r.name, describe_local{ c, v = l }.bytes) }
                 return true
             }
         }
@@ -2629,14 +3228,14 @@ namespace check {
                 if o.indirect or o.kind == VarKind::ctx {
                     note_local{ &c, v = ds[0] }
                     note_local{ &c, v = w }
-                    escape_errorf{ &c, t, at, msg = @fmt("`{}` keeps `{}` where `{}` points, which `{}` points to too, a copy of it, and which may outlive {} whose address it holds", callee.bytes, arg, r.name, o.name, local.bytes) }
+                    escape_errorf{ &c, t, at, msg = @fmt("`{}` keeps {} where `{}` points, which `{}` points to too, a copy of it, and which may outlive {} whose address it holds", callee.bytes, shown, r.name, o.name, local.bytes) }
                     return true
                 }
                 for l in ds {
                     if o.depth < get_var{ c, v = l }.depth {
                         note_local{ &c, v = l }
                         note_local{ &c, v = w }
-                        escape_errorf{ &c, t, at, msg = @fmt("`{}` keeps `{}` where `{}` points, which `{}` points to too, a copy of it, and which outlives {} whose address it would hold", callee.bytes, arg, r.name, o.name, describe_local{ c, v = l }.bytes) }
+                        escape_errorf{ &c, t, at, msg = @fmt("`{}` keeps {} where `{}` points, which `{}` points to too, a copy of it, and which outlives {} whose address it would hold", callee.bytes, shown, r.name, o.name, describe_local{ c, v = l }.bytes) }
                         return true
                     }
                 }
@@ -2645,6 +3244,32 @@ namespace check {
         if part == NONE { add_derived{ &c, v = root, xs = ds, plain } } else { add_derived_part{ &c, v = root, at = part, xs = ds, plain } }
         if pointee { add_local_deep{ &c, v = root, xs = ds, plain } }
         return false
+    }
+
+    // Whether a keep of what holds local's address at dest (a local or field's var, WILD, or an
+    // argument's position) was reported at at already, by the other way the call is checked (a
+    // function value's bind, or its type's contract): one error for one failure.
+    // Only an error reported now counts: not one of a pass that reports nothing (a replay), nor
+    // one that waits for the error sets (escape_error).
+    fn keep_reported { mut c: Checker, t: Id, at: source::Span, local: u32, dest: u32 } -> bool {
+        if c.quiet or (not c.borrow_ready and c.fn_decl != NONE) { return false }
+        if not holds_ptr{ &c, t, seen = no_vars{}, unknown = false } { return false }
+        let key = (@as(u64, at.file) << 48) ^ (@as(u64, at.start) << 24) ^ (@as(u64, local) *% 0x9E3779B97F4A7C15) ^ (@as(u64, dest) *% 0xC2B2AE3D27D4EB4F)
+        if map::has{ m = c.keep_errors, key } { return true }
+        try! map::put{ m = &c.keep_errors, key, value = true }
+        return false
+    }
+
+    // Where call items give field name, or 0.
+    fn item_at { c: Checker, items: []syntax::Item, name: []u8 } -> u32 {
+        for it in items { if not it.spread and slice::eq_bytes{ a = item_name{ c, it }, b = name } { return it.span.start } }
+        return 0
+    }
+
+    // A note under a keep reported of a call through a function value, its bind known: the type
+    // the call goes by too.
+    fn via_note { mut c: Checker } {
+        if c.via_value.len > 0 { notef{ &c, at = c.via_at, msg = @fmt("called through `{}`, of type {}, whose contract the call is held to as well", c.via_value, tstr{ c, t = c.via_type }.bytes) } }
     }
 
     // The locals whose addresses the locals xs hold, at any depth: what a value read through a

@@ -1,0 +1,35 @@
+// A call through a value that may be one of several binds (spec §15, Tasks, rule 10): each is
+// walked from the state the call starts in, and what any lends is lent, so each place stays
+// held until the handle is ended.
+
+use std::{Threads, task}
+
+struct S { n: u32 }
+fn work { mut s: S } -> u32 {
+    s.n = s.n + 1
+    return s.n
+}
+fn go { mut threads: Threads, mut h: task::Task(u32), mut s: S } {
+    task::start{ &threads, task = &h, run = work{ &s, _ } }
+}
+type Starter = &fn{ mut threads: Threads, mut h: task::Task(u32) } captures into h
+
+fn pick { mut threads: Threads, which: bool } {
+    let mut a = S{ n = 0 }
+    let mut b = S{ n = 0 }
+    let mut h: task::Task(u32)
+    let f: Starter = if which { go{ s = &a, _ } } else { go{ s = &b, _ } }
+    f{ &threads, &h }
+    a.n = 1
+    b.n = 1
+    _ = task::wait{ &threads, task = &h }
+}
+
+fn main { mut threads: Threads } { pick{ &threads, which = true } }
+
+
+
+
+//# errors:
+//| alternative_starters.ctx:23:6: error: `a.n` is lent into `h` at 22:6, and held until `h` is ended
+//| alternative_starters.ctx:24:6: error: `b.n` is lent into `h` at 22:6, and held until `h` is ended

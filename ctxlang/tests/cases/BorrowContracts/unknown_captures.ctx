@@ -1,0 +1,41 @@
+// `x into captures` where the value isn't known here (spec §14, Escape check, rule 7): what
+// the call gives x may be kept wherever the caller's bind captured, so it can't hold this fn's
+// locals, given directly or passed on to a fn that calls the value; what the caller gave is
+// kept so, and this fn's contract says it.
+
+struct Vm { text: []u8 }
+struct World { last: []u8 }
+type Engine = &fn{ mut vm: Vm into captures } -> u32
+
+fn call { mut w: World, mut vm: Vm } -> u32 {
+    w.last = vm.text
+    return 1
+}
+fn run { mut vm: Vm, engine: Engine } -> u32 { return engine{ &vm } }
+
+fn bad { engine: Engine } -> u32 {
+    let mut buf: [4]u8
+    let mut vm = Vm{ text = buf[..] }
+    return engine{ &vm }
+}
+fn bad_relayed { engine: Engine } -> u32 {
+    let mut buf: [4]u8
+    let mut vm = Vm{ text = buf[..] }
+    return run{ &vm, engine }
+}
+// The caller's vm: kept, and its contract says so.
+fn passes { mut vm: Vm, engine: Engine } -> u32 { return engine{ &vm } }
+
+fn main {} {
+    let mut w = World{ last = "" }
+    let mut vm = Vm{ text = "s" }
+    _ = bad{ engine = call{ &w, _ } }
+    _ = bad_relayed{ engine = call{ &w, _ } }
+    _ = passes{ &vm, engine = call{ &w, _ } }
+}
+
+//# errors:
+//| unknown_captures.ctx:19:20: error: `engine` keeps `vm` in what it captures, which isn't known here and may outlive local `buf`: give it what the caller gave, or call a bind written here or held in a local
+//|   unknown_captures.ctx:17:5: note: `buf` is declared here
+//| unknown_captures.ctx:24:15: error: `run` keeps `vm` where the function value given for `engine` keeps what it is called with, which isn't known here and may outlive local `buf`: give `engine` a bind written here or held in a local, or keep what the caller gave
+//|   unknown_captures.ctx:22:5: note: `buf` is declared here

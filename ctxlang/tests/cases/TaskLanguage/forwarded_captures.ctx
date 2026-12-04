@@ -1,0 +1,29 @@
+// A function value passed on with `..` to a fn that calls it (spec §3, rule 7; §15, Tasks, rule
+// 10): its caller's loan holds the places the value captures, as for one written.
+
+use std::{Threads, task}
+
+struct S { n: u32 }
+fn work { mut s: S } -> u32 {
+    s.n = s.n + 1
+    return s.n
+}
+fn go { mut threads: Threads, mut h: task::Task(u32), mut s: S } {
+    task::start{ &threads, task = &h, run = work{ &s, _ } }
+}
+type Starter = &fn{ mut threads: Threads, mut h: task::Task(u32) } captures into h
+
+fn relay { mut threads: Threads, mut h: task::Task(u32), f: Starter } { f{ &threads, &h } }
+
+fn main { mut threads: Threads } {
+    let mut s = S{ n = 0 }
+    let mut h: task::Task(u32)
+    let f: Starter = go{ &s, _ }
+    relay{ &threads, h = &h, .. }
+    s.n = 1
+    _ = task::wait{ &threads, task = &h }
+}
+
+
+//# errors:
+//| forwarded_captures.ctx:23:6: error: `s.n` is lent into `h` at 22:10, and held until `h` is ended

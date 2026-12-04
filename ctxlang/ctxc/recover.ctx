@@ -38,8 +38,10 @@ namespace recover {
     // a const's calls may take, and every how many copies make one that is checked.
     struct Program { files: []mut check::File, modules: []check::Module, std_files: usize, own_from: usize, at: usize, stack: u64, every: u32 }
 
-    // Returns the number of copies that fail.
-    fn run { mut io: Io, mut heap: arena::Arena, path: []u8, text: []u8, from: usize, to: usize, verbose: bool, program: Program } -> u32 {
+    // Returns the number of copies that fail. program is `mut`: the checker run on a copy keeps
+    // `heap`'s place in what program's files reach, which its caller's own program then holds
+    // (spec §14, Escape check, rule 4), where a read-only one's pointees would outlive `heap`.
+    fn run { mut io: Io, mut heap: arena::Arena, path: []u8, text: []u8, from: usize, to: usize, verbose: bool, mut program: Program } -> u32 {
         let lines = source::line_starts{ text, &heap }
         let mut diags = diag::new{ &heap }
         let lexed = lexer::lex{ text, file = 0, &heap, &diags }
@@ -77,7 +79,7 @@ namespace recover {
                     n = put{ buf, at = n + 1, bytes = text[s..] }
                 }
                 if verbose { say{ &io, how, j, err = true, path, text, lines, at = s } }
-                let problem = one{ &heap, text = buf[..n], cut = s, is_cut = how == 0, clean, symbols, program, checked = count % program.every == 0 }
+                let problem = one{ &heap, text = buf[..n], cut = s, is_cut = how == 0, clean, symbols, &program, checked = count % program.every == 0 }
                 if problem != null {
                     say{ &io, how, j, err = false, path, text, lines, at = s }
                     io::println{ &io, s = problem }
@@ -121,7 +123,7 @@ namespace recover {
     // Parses one damaged copy and checks it, with what is known about the undamaged file: whether
     // it had errors, and its declarations. A cut copy ends at `cut`. If `checked`, the checker
     // runs on it too, in its program.
-    fn one { mut heap: arena::Arena, text: []u8, cut: usize, is_cut: bool, clean: bool, symbols: []Symbol, program: Program, checked: bool } -> ?utf8::String {
+    fn one { mut heap: arena::Arena, text: []u8, cut: usize, is_cut: bool, clean: bool, symbols: []Symbol, mut program: Program, checked: bool } -> ?utf8::String {
         let mut diags = diag::new{ &heap }
         let file = @as(u32, program.at)
         let lexed = lexer::lex{ text, file, &heap, &diags }

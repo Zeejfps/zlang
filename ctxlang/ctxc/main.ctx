@@ -469,7 +469,7 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
         if diags.errors > 0 { return 1 }
     }
     if checks { return 0 }
-    if mode == Mode::api { return first_api{ &io, &fs, heap, c, folder = out, own = own_start, os = proc::os{ &proc } } }
+    if mode == Mode::api { return first_api{ &io, &fs, heap, &c, folder = out, own = own_start, os = proc::os{ &proc } } }
     if mode == Mode::build or mode == Mode::interp or mode == Mode::units {
         if diags.errors == 0 and mode == Mode::interp {
             return interpret{ &io, heap, p = lower::program{ &c }, name = out, argv, env, stack }
@@ -527,7 +527,7 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
 
 // `ctxc api PATH FOLDER` (spec §10, Modules, Tooling): writes FOLDER/api.ctx, a first
 // contract for FOLDER from what the rest of c's program names of its files (modules::first_api).
-fn first_api { mut io: Io, mut fs: Fs, mut heap: arena::Arena, c: check::Checker, folder: []u8, own: usize, os: Os } -> i32 {
+fn first_api { mut io: Io, mut fs: Fs, mut heap: arena::Arena, mut c: check::Checker, folder: []u8, own: usize, os: Os } -> i32 {
     let key = drive::key_of{ &io, &fs, &heap, path = folder, os } ifnull { return 1 }
     let inside = try! alloc::make(bool, arena::Arena){ realloc = arena::alloc, &heap, count = c.files.len }
     for f at i in c.files {
@@ -539,7 +539,7 @@ fn first_api { mut io: Io, mut fs: Fs, mut heap: arena::Arena, c: check::Checker
     let mut text = utf8::builder{ realloc = arena::alloc, &heap }
     let mut count: usize = 0
     let mut moves = list::new(source::Span){ realloc = arena::alloc, &heap }
-    modules::first_api{ out = &text, c, inside, &count, &moves }
+    modules::first_api{ out = &text, &c, inside, &count, &moves }
     let path = drive::join{ &heap, a = folder, b = "api.ctx" }
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
     if count == 0 {
@@ -873,8 +873,8 @@ fn recovery { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args }
     }
     let at = if src < std.len { src } else { src + own_start - std.len }
     let mods = modules::find{ &io, &fs, heap = &names, diags = &diags, files = list::items{ list = files }, from = std.len, own = own_start, places = slice::empty([]u8){}, os } ifnull { return 1 }
-    let program = recover::Program{ files = list::items{ list = files }, modules = mods, std_files = std.len, own_from = own_start, at, stack = drive::host_stack{ &proc } / 2, every = @as(u32, every) }
-    let failures = recover::run{ &io, &heap, path, text = read[src], from = @as(usize, from), to = @as(usize, to), verbose, program }
+    let mut program = recover::Program{ files = list::items{ list = files }, modules = mods, std_files = std.len, own_from = own_start, at, stack = drive::host_stack{ &proc } / 2, every = @as(u32, every) }
+    let failures = recover::run{ &io, &heap, path, text = read[src], from = @as(usize, from), to = @as(usize, to), verbose, &program }
     return @as(_, failures > 0)
 }
 

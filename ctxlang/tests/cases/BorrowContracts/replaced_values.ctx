@@ -1,0 +1,25 @@
+// A local holding a function value given to a `mut` field of a call may be given another value
+// there (spec §14, Escape check, rule 7): it is any value from then on, and a bind of it after,
+// one not known, is refused where it gives an end of what its type keeps.
+
+struct Box { name: []u8 }
+type F = fn{ mut w: Box, name: []u8 into w }
+fn noop { mut w: Box, name: []u8 } {}
+fn set { mut w: Box, name: []u8 } { w.name = name }
+fn replace { mut f: F } { f = set }
+
+fn swapped { mut outer: Box } {
+    let mut f: F = noop
+    replace{ &f }
+    let g = f{ w = &outer, _ }
+    let mut buf: [4]u8
+    g{ name = buf[..] }
+}
+
+fn main {} {
+    let mut b = Box{ name = "" }
+    swapped{ outer = &b }
+}
+
+//# errors:
+//| replaced_values.ctx:14:14: error: `f` isn't known here, and its type says it keeps `name into w`: a bind that gives `w` would hide where, which no type says; give `w` when calling `f` instead

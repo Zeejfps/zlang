@@ -336,6 +336,17 @@ let p = try alloc::new(Point, arena::Arena){ realloc = arena::alloc, &heap, valu
   `item: T into list` (it may store `item` in `list`). Inferred from the body; written in an
   api.ctx (`ctxc check --fix` writes it), and in a function type, where unwritten means it
   keeps nothing: `lookup: &fn{ name: []u8 } -> ?*Model` takes a key in a local buffer.
+- A `mut` field's keeps are in it too: `mut x: T into y` (what x holds, kept in y) and
+  `mut x: T &into y` (x's place itself, or `&x.f`), `&into x` for x itself, after which the
+  caller's local holds its own address. A store through a pointer x merely starts from
+  (`x.p.q = &x.n`) isn't into x: a caller can't pass a local there. What a fn lends into a
+  `mut` handle field is in it as `&into h` (§15, Tasks).
+- A function type says where a value keeps what it captures: `&fn{ mut v: T } captures into v`.
+  A bind that keeps a field it gives in one it leaves needs it (`let f: &fn{ mut w: World }
+  captures into w = set{ name = buf[..], _ }`); one that keeps a field it leaves in one it gives
+  needs `x into captures` (`engine: &fn{ mut vm: Vm into captures }`), and a call is checked
+  against what the bind captured, at each call; a fn that calls such a value says it in its own
+  contract (`mut vm: Vm into engine`).
 - What an allocator returns is fresh (`-> ?Bytes fresh from heap and mem`): it holds nothing
   of what the arena's memory held, so a record allocated from an arena that also holds a
   reader holding `&heap` doesn't hold `&heap`. Every allocator promises it, one of your own too.

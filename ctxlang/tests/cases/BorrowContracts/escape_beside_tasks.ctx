@@ -1,0 +1,27 @@
+// One failure is one error (spec §14, Escape check, rule 7), counted only where it is reported:
+// a fn that starts a task is checked twice, once without reporting, and its escape is still
+// reported.
+
+use std::{Threads, task}
+
+struct Box { name: []u8 }
+fn set { mut w: Box, name: []u8 } { w.name = name }
+fn work {} -> u32 { return 1 }
+
+fn both { mut threads: Threads, mut outer: Box } {
+    let mut buf: [4]u8
+    set{ w = &outer, name = buf[..] }
+    let mut t: task::Task(u32)
+    task::start{ &threads, task = &t, run = work{ _ } }
+    _ = task::wait{ &threads, task = &t }
+}
+
+fn main { mut threads: Threads } {
+    let mut b = Box{ name = "" }
+    both{ &threads, outer = &b }
+}
+
+//# errors:
+//| escape_beside_tasks.ctx:13:22: error: `set` keeps `name` in `outer`, which belongs to the caller and outlives local `buf` whose address it holds
+//|   escape_beside_tasks.ctx:12:5: note: `buf` is declared here
+//|   escape_beside_tasks.ctx:11:33: note: `outer` is a context field, declared here

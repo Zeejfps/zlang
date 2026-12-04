@@ -1,0 +1,23 @@
+// A call through a function value whose bind is known is checked as a call of its fn and by the
+// value's type (spec §14, Escape check, rule 7): one failure is one error, the fn's, with the
+// type as a note.
+
+struct Box { name: []u8 }
+fn set { mut w: Box, name: []u8 } { w.name = name }
+
+fn keeper { mut out: Box } {
+    let mut buf: [4]u8
+    let c: &fn{ mut w: Box } captures into w = set{ name = buf[..], _ }
+    c{ w = &out }
+}
+
+fn main {} {
+    let mut b = Box{ name = "" }
+    keeper{ out = &b }
+}
+
+//# errors:
+//| one_error_per_keep.ctx:11:6: error: `set` keeps `name` in `out`, which belongs to the caller and outlives local `buf` whose address it holds
+//|   one_error_per_keep.ctx:11:6: note: called through `c`, of type &fn{ mut w: Box } captures into w, whose contract the call is held to as well
+//|   one_error_per_keep.ctx:9:5: note: `buf` is declared here
+//|   one_error_per_keep.ctx:8:13: note: `out` is a context field, declared here

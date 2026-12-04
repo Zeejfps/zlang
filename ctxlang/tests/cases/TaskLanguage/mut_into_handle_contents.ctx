@@ -1,0 +1,42 @@
+// What the place given for a `mut` field holds, lent `into` a handle (spec §15, Tasks, rules 9
+// and 10): the tasks read it, and what it points into can't be written while they run, through
+// a wrapper's summary or a function type's contract.
+
+use std::{Threads, task}
+
+struct Input { data: []u8 }
+fn sum { src: Input } -> u32 { return @as(u32, src.data.len) }
+fn go { mut threads: Threads, mut h: task::Task(u32), mut src: Input } {
+    task::start{ &threads, task = &h, run = sum{ src, _ } }
+}
+type Go = fn{ mut threads: Threads, mut h: task::Task(u32), mut src: Input into h }
+
+fn direct { mut threads: Threads } -> u32 {
+    let mut buf: [4]u8
+    let mut src = Input{ data = buf[..] }
+    let mut t: task::Task(u32)
+    go{ &threads, h = &t, &src }
+    buf[0] = 1
+    return task::wait{ &threads, task = &t }
+}
+fn through { mut threads: Threads, f: Go } -> u32 {
+    let mut buf: [4]u8
+    let mut src = Input{ data = buf[..] }
+    let mut t: task::Task(u32)
+    f{ &threads, h = &t, &src }
+    buf[0] = 1
+    return task::wait{ &threads, task = &t }
+}
+fn main { mut threads: Threads } {
+    _ = direct{ &threads }
+    _ = through{ &threads, f = go }
+}
+
+
+
+
+//# errors:
+//| mut_into_handle_contents.ctx:19:8: error: `buf` is read by what was lent into `t` at 18:7: it can't be written until `t` is ended
+//|   mut_into_handle_contents.ctx:18:7: note: lent here; to share `buf` with the task while it runs, under a mutex or with atomics, take a slice before this, `let s: []mut u8 = buf[..]`, and use `s` in the task and after
+//| mut_into_handle_contents.ctx:27:8: error: `buf` is read by what was lent into `t` at 26:6: it can't be written until `t` is ended
+//|   mut_into_handle_contents.ctx:26:6: note: lent here; to share `buf` with the task while it runs, under a mutex or with atomics, take a slice before this, `let s: []mut u8 = buf[..]`, and use `s` in the task and after

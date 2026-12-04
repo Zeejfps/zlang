@@ -1,0 +1,34 @@
+// A bind of a value not known here that gives either end of what its type says it keeps (spec
+// §14, Escape check, rule 7): refused, `captures into` as `into`, whichever end it gives.
+
+struct Box { name: []u8 }
+type Keeper = &fn{ mut out: Box } captures into out
+type Copy = &fn{ mut src: Box into dst, mut dst: Box }
+
+fn keeper { mut out: Box, f: Keeper } {
+    let g = f{ &out, _ }
+    g{}
+}
+fn both_ends { mut outer: Box, copy: Copy } {
+    let mut mine = Box{ name = "" }
+    let g = copy{ src = &mine, dst = &outer, _ }
+    g{}
+}
+fn source_first { mut outer: Box, copy: Copy } {
+    let mut mine = Box{ name = "" }
+    let g = copy{ src = &mine, _ }
+    g{ dst = &outer }
+}
+fn destination_first { mut outer: Box, copy: Copy } {
+    let mut mine = Box{ name = "" }
+    let g = copy{ dst = &outer, _ }
+    g{ src = &mine }
+}
+
+fn main {} {}
+
+//# errors:
+//| unknown_rebind_ends.ctx:9:14: error: `f` isn't known here, and its type says it keeps `captures into out`: a bind that gives `out` would hide where, which no type says; give `out` when calling `f` instead
+//| unknown_rebind_ends.ctx:14:17: error: `copy` isn't known here, and its type says it keeps `src into dst`: a bind that gives `src` would hide where, which no type says; give `src` when calling `copy` instead
+//| unknown_rebind_ends.ctx:19:17: error: `copy` isn't known here, and its type says it keeps `src into dst`: a bind that gives `src` would hide where, which no type says; give `src` when calling `copy` instead
+//| unknown_rebind_ends.ctx:24:17: error: `copy` isn't known here, and its type says it keeps `src into dst`: a bind that gives `dst` would hide where, which no type says; give `dst` when calling `copy` instead

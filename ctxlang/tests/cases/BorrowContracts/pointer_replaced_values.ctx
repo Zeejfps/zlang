@@ -1,0 +1,36 @@
+// A local holding a function value whose address is taken (spec §14, Escape check, rule 7): it
+// may be given another value through the pointer, by a call or an assignment, so it is any value,
+// and a bind of it that gives an end of what its type keeps is refused.
+
+struct Box { name: []u8 }
+type F = fn{ mut w: Box, name: []u8 into w }
+fn noop { mut w: Box, name: []u8 } {}
+fn set { mut w: Box, name: []u8 } { w.name = name }
+fn replace { mut f: F } { f = set }
+
+fn through_call { mut outer: Box } {
+    let mut f: F = noop
+    let p: *mut F = &f
+    replace{ f = p }
+    let g = f{ w = &outer, _ }
+    let mut buf: [4]u8
+    g{ name = buf[..] }
+}
+fn through_store { mut outer: Box } {
+    let mut f: F = noop
+    let p: *mut F = &f
+    p.* = set
+    let g = f{ w = &outer, _ }
+    let mut buf: [4]u8
+    g{ name = buf[..] }
+}
+
+fn main {} {
+    let mut b = Box{ name = "" }
+    through_call{ outer = &b }
+    through_store{ outer = &b }
+}
+
+//# errors:
+//| pointer_replaced_values.ctx:15:14: error: `f` isn't known here, and its type says it keeps `name into w`: a bind that gives `w` would hide where, which no type says; give `w` when calling `f` instead
+//| pointer_replaced_values.ctx:23:14: error: `f` isn't known here, and its type says it keeps `name into w`: a bind that gives `w` would hide where, which no type says; give `w` when calling `f` instead

@@ -771,10 +771,16 @@ namespace check {
                         }
                     }
                 }
-                if k.into.len > 0 {
+                // A read-only field's `into` a loan holder lends it, unchecked (§15, Tasks, rule
+                // 7); a `mut` field's is a contract as any, which its body is held to.
+                if k.into.len > 0 and not k.captures {
                     if let hi = types::field_index{ fields = x.fields, name = k.into } {
                         if x.fields[hi].mutable and handle_type{ c, t = x.fields[hi].ty } {
                             if let ai = types::field_index{ fields = x.fields, name = k.arg } {
+                                if x.fields[ai].mutable {
+                                    try! list::push{ list = &kept, item = k }
+                                    continue
+                                }
                                 try! list::push{ list = &lends, item = Lend{ arg = @as(u32, ai), holder = @as(u32, hi) } }
                                 unchecked{ &c, at = into_span{ params, arg = k.arg, into = k.into }, what = utf8::from_literal{ "`into` a loan holder" }, checked = utf8::from_literal{ "" } }
                                 continue

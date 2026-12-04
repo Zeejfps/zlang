@@ -1,0 +1,18 @@
+// A bind of a function value not known here that gives a field its type keeps in what the value
+// captures (spec §14, Escape check, rule 7): refused, since no type of the bind would say where
+// what it was given is kept.
+
+struct Vm { text: []u8 }
+
+fn bad { engine: &fn{ mut vm: Vm into captures } } {
+    let mut buf: [4]u8
+    let mut vm = Vm{ text = buf[..] }
+    let f = engine{ &vm, _ }
+    f{}
+}
+
+fn main {} {}
+
+
+//# errors:
+//| unknown_rebind.ctx:10:19: error: `engine` isn't known here, and its type says it keeps `vm into captures`: a bind that gives `vm` would hide where, which no type says; give `vm` when calling `engine` instead

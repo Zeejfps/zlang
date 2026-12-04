@@ -1,0 +1,36 @@
+// A starter passed on to another helper, as written or through a local alias (spec §15, Tasks,
+// rule 10): its caller's loan still holds what the bind it gave captures.
+
+use std::{Threads, task}
+
+struct S { n: u32 }
+fn work { mut s: S } -> u32 {
+    s.n = s.n + 1
+    return s.n
+}
+fn go { mut threads: Threads, mut h: task::Task(u32), mut s: S } {
+    task::start{ &threads, task = &h, run = work{ &s, _ } }
+}
+type Starter = &fn{ mut threads: Threads, mut h: task::Task(u32) } captures into h
+
+fn relay { mut threads: Threads, mut h: task::Task(u32), f: Starter } { f{ &threads, &h } }
+fn relay2 { mut threads: Threads, mut h: task::Task(u32), f: Starter } { relay{ &threads, &h, f = f } }
+fn relay3 { mut threads: Threads, mut h: task::Task(u32), f: Starter } {
+    let g = f
+    relay{ &threads, &h, f = g }
+}
+
+fn main { mut threads: Threads } {
+    let mut s = S{ n = 0 }
+    let mut t: task::Task(u32)
+    relay2{ &threads, h = &t, f = go{ &s, _ } }
+    s.n = 1
+    _ = task::wait{ &threads, task = &t }
+    relay3{ &threads, h = &t, f = go{ &s, _ } }
+    s.n = 2
+    _ = task::wait{ &threads, task = &t }
+}
+
+//# errors:
+//| callbacks_through_helpers.ctx:27:6: error: `s.n` is lent into `t` at 26:11, and held until `t` is ended
+//| callbacks_through_helpers.ctx:30:6: error: `s.n` is lent into `t` at 29:11, and held until `t` is ended

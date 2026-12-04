@@ -1,0 +1,30 @@
+// A starter held in a local of a wrapper (spec §15, Tasks, rule 10): what it lends is what it
+// captures, the caller's place, and not the local that holds it, so the caller's handle may hold
+// the loan.
+
+use std::{Io, Threads, io, task}
+
+struct S { n: u32 }
+fn work { mut s: S } -> u32 {
+    s.n = s.n + 1
+    return s.n
+}
+fn go { mut threads: Threads, mut h: task::Task(u32), mut s: S } {
+    task::start{ &threads, task = &h, run = work{ &s, _ } }
+}
+type Starter = &fn{ mut threads: Threads, mut h: task::Task(u32) } captures into h
+
+fn relay { mut threads: Threads, mut h: task::Task(u32), mut s: S } {
+    let f: Starter = go{ &s, _ }
+    f{ &threads, &h }
+}
+
+fn main { mut io: Io, mut threads: Threads } {
+    let mut s = S{ n = 4 }
+    let mut h: task::Task(u32)
+    relay{ &threads, &h, &s }
+    io::println_u64{ &io, n = @as(u64, task::wait{ &threads, task = &h }) }
+}
+
+//# stdout:
+//| 5

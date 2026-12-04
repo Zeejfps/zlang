@@ -1,0 +1,42 @@
+// Lending is a keep (spec §14, Escape check, rule 9; §15, Tasks, rules 7 and 10): what a fn lends
+// into a `mut` handle field through its other fields is part of its contract, `&into` the handle
+// for a place its tasks hold, which a function type must say for the fn to be a value of it, and
+// which a written contract is held to.
+
+use std::{Threads, task}
+
+struct S { n: u32 }
+fn work { mut s: S } -> u32 {
+    s.n = s.n + 1
+    return s.n
+}
+
+fn go { mut threads: Threads, mut h: task::Task(u32), mut s: S } {
+    task::start{ &threads, task = &h, run = work{ &s, _ } }
+}
+fn says { mut threads: Threads, mut h: task::Task(u32), mut s: S &into h } {
+    task::start{ &threads, task = &h, run = work{ &s, _ } }
+}
+fn forgets { mut threads: Threads, mut h: task::Task(u32), mut s: S } -> u32 from s {  //~ error at 4: `forgets`: by its body it keeps `s`'s place in `h`, and its contract says `from s`: a contract says exactly what the body keeps, so that callers can go by it; write `s &into h`
+    task::start{ &threads, task = &h, run = work{ &s, _ } }
+    return 0
+}
+
+type Go = fn{ mut threads: Threads, mut h: task::Task(u32), mut s: S &into h }
+
+fn main { mut threads: Threads } {
+    let a: Go = go
+    let b: Go = says
+    let c: fn{ mut threads: Threads, mut h: task::Task(u32), mut s: S } = go  //~ error at 75: `go`: it keeps `s`'s place in `h`, which its type here, fn{ mut threads: Threads, mut h: std::task::Task(u32), mut s: S }, doesn't say; a call through it goes by the type, so write `s &into h` in the type
+    let mut s = S{ n = 0 }
+    let mut t: task::Task(u32)
+    // A bind that holds both what is lent and the handle: a loan is followed from a call alone.
+    let d: &fn{ mut threads: Threads } = go{ h = &t, &s, _ }  //~ error at 44: `go` lends `s`'s place into `h`, and the bind holds both: what is lent into a handle is followed only from the call that lends it; give `h` when calling it instead
+    // The handle left to the call: the type says what it lends there.
+    let e: &fn{ mut threads: Threads, mut h: task::Task(u32) } captures into h = go{ &s, _ }
+    _ = a
+    _ = b
+    _ = c
+    _ = d
+    _ = e
+}

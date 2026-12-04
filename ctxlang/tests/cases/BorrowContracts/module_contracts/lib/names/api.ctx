@@ -7,4 +7,7 @@ namespace names {
     fn pick { a: []u8, b: []u8 } -> []u8 from b
     fn same { s: []u8 } -> []u8 from s
     fn twice { s: []u8 } -> []u8
+    struct Ref { p: ?*[]u8 }
+    fn move { mut a: World, mut b: World }
+    fn refer { mut w: World, mut r: Ref }
 }

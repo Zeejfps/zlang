@@ -700,8 +700,10 @@ namespace drive {
             return 1
         }
         let ts = chosen{ &io, &heap, path, targets, name = picked.name } ifnull { return 1 }
-        let exes = try! alloc::make([]u8, Heap){ realloc = arena::alloc, &heap, count = ts.len }
-        for t at k in ts {
+        // A list, not a slice stored through: what `compile` returns may hold `heap`'s address, by
+        // what the targets hold of it (spec §14, Escape check, rule 4), which a local may hold.
+        let mut built = list::new([]u8){ realloc = arena::alloc, &heap }
+        for t in ts {
             let files = program_files{ &io, &fs, &heap, d, path, t } ifnull { return 1 }
             let no = denied{ &io, &fs, &heap, d, dir = path, t, files } ifnull { return 1 }
             let mut flags = list::new([]u8){ realloc = arena::alloc, &heap }
@@ -709,8 +711,10 @@ namespace drive {
             add_all{ xs = &flags, ys = list::items{ list = t.libs } }
             let origin = origin_of{ &fs, &heap, path, t }
             let root = place{ &heap, dir = path, rel = t.root }
-            exes[k] = compile{ &io, &fs, &mem, &proc, &threads, &heap, d, dir = d.work, name = cat{ &heap, a = t.name, b = ".test" }, files, gens = list::items{ list = t.gens }, denied = no, deny = t.deny, root, level = t.level, trace = traces{ level = t.level, trace = t.trace, testing = true }, flags = list::items{ list = flags }, out = "", testing = true, origin, &why } ifnull { return 1 }
+            let exe = compile{ &io, &fs, &mem, &proc, &threads, &heap, d, dir = d.work, name = cat{ &heap, a = t.name, b = ".test" }, files, gens = list::items{ list = t.gens }, denied = no, deny = t.deny, root, level = t.level, trace = traces{ level = t.level, trace = t.trace, testing = true }, flags = list::items{ list = flags }, out = "", testing = true, origin, &why } ifnull { return 1 }
+            try! list::push{ list = &built, item = exe }
         }
+        let exes = list::items{ list = built }
         if d.json { report::summary{ &io, &heap, errors = 0, dropped = false, waiting = 0 } }
         let mut result: i32 = 0
         for exe at k in exes {

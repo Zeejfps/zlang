@@ -1,0 +1,26 @@
+// A function value lent through another's type, `f: Job into h` (spec §15, Tasks, rule 10):
+// the loan holds the places its bind captures, as a start's does.
+
+use std::{Threads, task}
+
+struct S { n: u32 }
+fn work { mut s: S } -> u32 {
+    s.n = s.n + 1
+    return s.n
+}
+// One that keeps nothing fits the type too; the call goes by the type.
+fn submit { mut threads: Threads, mut h: task::Task(u32), f: &thread fn{} -> u32 } {}
+type Submit = fn{ mut threads: Threads, mut h: task::Task(u32), f: &thread fn{} -> u32 into h }
+
+fn indirect { mut threads: Threads, launch: Submit } -> u32 {
+    let mut s = S{ n = 0 }
+    let mut t: task::Task(u32)
+    launch{ &threads, h = &t, f = work{ &s, _ } }
+    s.n = 1
+    return task::wait{ &threads, task = &t }
+}
+
+fn main { mut threads: Threads } { _ = indirect{ &threads, launch = submit } }
+
+//# errors:
+//| submitted_callbacks.ctx:19:6: error: `s.n` is lent into `t` at 18:11, and held until `t` is ended

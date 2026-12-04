@@ -1,0 +1,24 @@
+// What a fn lends that it ends before it returns (spec §15, Tasks, rule 10): its caller's loan
+// holds nothing of it after the call, so the caller may write what it read.
+
+use std::{Io, Threads, io, task}
+
+struct Input { data: []u8 }
+fn read { data: []u8 } -> u32 { return @as(u32, data.len) }
+fn start_and_wait { mut threads: Threads, mut h: task::Task(u32), mut src: Input } -> u32 {
+    let data = src.data
+    task::start{ &threads, task = &h, run = read{ data, _ } }
+    return task::wait{ &threads, task = &h }
+}
+
+fn main { mut io: Io, mut threads: Threads } {
+    let mut buf: [4]u8
+    let mut src = Input{ data = buf[..] }
+    let mut h: task::Task(u32)
+    let n = start_and_wait{ &threads, &h, &src }
+    buf[0] = 1
+    io::println_u64{ &io, n = @as(u64, n + @as(u32, buf[0])) }
+}
+
+//# stdout:
+//| 5

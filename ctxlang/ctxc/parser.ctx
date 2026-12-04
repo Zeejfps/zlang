@@ -619,11 +619,44 @@ namespace parser {
         return syntax::From{ name = ident{ &p }, place, .. }
     }
 
-    // Whether the next token is `fresh`, `from`, `into` or `ends`, which follow a type as a contract.
+    // Whether the next token is `fresh`, `from`, `into`, `ends` or `captures`, or `&into`, which
+    // follow a type as a contract.
     fn contract_next { p: Parser } -> bool {
+        if place_into_next{ p } { return true }
         if not next_is{ p, k = tok::Kind::ident } { return false }
         let w = text_of{ p, t = p.toks[p.i] }
+        if slice::eq_bytes{ a = w, b = "captures" } {
+            // `captures into`, not `captures` alone, which is a name: `-> !captures`.
+            return kind{ p, ahead = 1 } == tok::Kind::ident and slice::eq_bytes{ a = text_of{ p, t = p.toks[p.i + 1] }, b = "into" }
+        }
         return slice::eq_bytes{ a = w, b = "fresh" } or slice::eq_bytes{ a = w, b = "from" } or slice::eq_bytes{ a = w, b = "into" } or slice::eq_bytes{ a = w, b = "ends" }
+    }
+
+    // Whether `&into` comes next, on the same line.
+    fn place_into_next { p: Parser } -> bool {
+        if p.bad or not next_is{ p, k = tok::Kind::amp } or nl{ p } { return false }
+        if kind{ p, ahead = 1 } != tok::Kind::ident { return false }
+        return slice::eq_bytes{ a = text_of{ p, t = p.toks[p.i + 1] }, b = "into" }
+    }
+
+    // `&into a and b` after a context field's type, on the same line: the fields in whose places,
+    // or where they point, the function may keep the place given for a `mut` field (§14, Escape
+    // check, rule 5). Empty if it isn't there.
+    fn place_contract { mut p: Parser } -> []syntax::Name {
+        if not place_into_next{ p } { return slice::empty(syntax::Name){} }
+        skip{ &p }
+        return contract{ &p, word = "into", after = true }
+    }
+
+    // `captures into a and b` after a function type's result, or its fields where it has none:
+    // the fields where a value of the type may keep what it captures (§5). `captures` is a name
+    // everywhere else, as `into` is.
+    fn captures_contract { mut p: Parser } -> []syntax::Name {
+        let none = slice::empty(syntax::Name){}
+        if p.bad or not next_is{ p, k = tok::Kind::ident } or nl{ p } or not slice::eq_bytes{ a = text_of{ p, t = p.toks[p.i] }, b = "captures" } { return none }
+        if kind{ p, ahead = 1 } != tok::Kind::ident or not slice::eq_bytes{ a = text_of{ p, t = p.toks[p.i + 1] }, b = "into" } { return none }
+        skip{ &p }
+        return contract{ &p, word = "into", after = true }
     }
 
     // `ends` after a context field's type, on the same line (§15, Tasks): where it is, or null.
@@ -671,8 +704,10 @@ namespace parser {
             expect{ &p, k = tok::Kind::colon }
             let ty = type_expr{ &p }
             let ends = ends_word{ &p }
-            let into = contract{ &p, word = "into", after = true }
-            try! list::push{ list = &xs, item = syntax::Param{ span = span_from{ p, start }, attrs, mutable, name, ty, into, ends } }
+            let mut into = contract{ &p, word = "into", after = true }
+            let place_into = place_contract{ &p }
+            if into.len == 0 { into = contract{ &p, word = "into", after = true } }
+            try! list::push{ list = &xs, item = syntax::Param{ span = span_from{ p, start }, attrs, mutable, name, ty, into, ends, place_into } }
             if not accept{ &p, k = tok::Kind::comma } and not lacks_comma{ &p } { break }
         }
         expect{ &p, k = close }
@@ -819,7 +854,8 @@ namespace parser {
             let params = ctx_fields{ &p, decl = false }
             let ret: ?*syntax::TypeExpr = if accept{ &p, k = tok::Kind::arrow } { box{ &p, value = type_expr{ &p } } } else { null }
             let from = from_contract{ &p, after = ret != null }
-            t = syntax::TypeKind::func{ bound, params, ret, from, external, thread }
+            let captures = captures_contract{ &p }
+            t = syntax::TypeKind::func{ bound, params, ret, from, external, thread, captures }
         } else if k == tok::Kind::ident {
             let mut segs = list::new(syntax::Seg){ realloc = arena::alloc, heap = p.heap }
             try! list::push{ list = &segs, item = type_seg{ &p } }

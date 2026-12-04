@@ -349,3 +349,34 @@ as the write-ups gave them.
     say it. *Hit by 1:* std's websocket tests (each test's socket, Seen and Report); every
     zultree connection, with a reading and a sending task, will be written this way. Designed
     in sharing.md: `#shared` types and std's `sync`.
+
+78. **ctxc can't say why a fn's summary keeps a field.** An error at a call, `` `back` keeps `r`
+    in `c` ``, names the keep but not the store in the callee's body, or the callee of the
+    callee, that made it; when the summary is wider than the code (a value read through a
+    pointer holds all its pointee holds, a store of one type into a field merges with another's),
+    the only way to find the store was to build ctxc with a temporary dump of the summaries, or
+    to write wrong contracts on each callee and read their "by its body" errors. A note under
+    the error naming the store and the calls that lead to it, as split borrows' errors name the
+    access (spec §3.1, rule 8), would say it. *Hit by 1:* contracts that follow `mut` fields
+    (sharing.md, step 1), finding why ctxc's comptime, drive and recover, kotor's scene and the
+    ui samples keep what they keep.
+
+79. **A struct read through a slice holds all its fields hold.** A value read through a pointer
+    or a slice has no parts (spec §14, Escape check, rule 2), so `t.gens` of a `Target` read from
+    `ts[i]` holds what all of `t` holds: the arena's address its other lists keep. Once contracts
+    followed `mut` fields, a call that keeps `gens` where `heap` points made `heap` hold its own
+    address, and a later `exes[k] = compile{ ... }` was a store of `heap`'s address through a
+    pointer; ctxc's drive.ctx now pushes onto a local list instead. Parts read through a pointer
+    to memory no local is, as through one to a local, would say it. *Hit by 1:* ctxc's
+    drive.ctx (`test`).
+
+80. **What a heap-allocated value points back to can't be a local.** Once contracts followed
+    `mut` fields, a local whose address ends up in memory reached through a pointer (an arena's,
+    a heap block's) is an error, since the check can't show the local outlives that memory: the
+    world, allocated from the heap, keeps the heap's, the arenas' and the resource manager's
+    addresses, the scene's emitters keep its materials', a preview's parts its arena's. Each
+    became a heap block of its own, made with `alloc::new` and passed as a pointer, which the
+    check doesn't follow: `let h = alloc::new(heap::Heap, heap::Heap){ ..., heap = &boot, value
+    = heap::new{ &mem } }`. A way to say a local outlives what it is kept in, or to build such a
+    value in place, would say it. *Hit by 9:* kotor's game (main, play), chargen's previews and
+    chargenview, dlgsweep, enginetest, savetest, engine/slice and view_demo.

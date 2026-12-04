@@ -140,7 +140,7 @@ namespace check {
             }
             store{ root, through, rhs, at, part } => { check_store{ &c, root, through, rhs, at, part } }
             trying{ e, x = tried, errs } => { try_escape{ &c, e, x = tried, errs } }
-            keeps{ e, callee, items, fields, name } => { check_keeps{ &c, e, callee, items, fields, name } }
+            keeps{ e, callee, items, fields, name, bind } => { check_keeps{ &c, e, callee, items, fields, name, bind } }
             lend{ e, d, items } => { lend_results{ &c, e, d, items } }
             order{ e, callee, items } => {
                 if c.quiet { return }

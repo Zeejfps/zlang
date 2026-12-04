@@ -1,7 +1,40 @@
 // Borrowing contracts' words (spec §14, Escape check, rule 5): the fields after `from` or
 // `into` are joined with `and`, and a list as other languages write one is told so, with a fix.
-// `from` and `into` are names everywhere else.
+// `&into` follows a `mut` field's type, after `into` or before it, and `captures into` a
+// function type's result, or its fields where it has none (§5). `from`, `into` and `captures`
+// are names everywhere else.
+
+struct Box { s: []u8 }
+struct Ref { p: ?*[]u8 }
+// `captures` alone is a name, here a type's, even after `!` and `E!`.
+type captures = u32
+error oops
+type Oops = error(oops)
+fn fails {} -> !captures { return 1 }
+fn fails_with {} -> Oops!captures { return 2 }
 
 fn two { a: []u8, b: []u8 } -> []u8 from a, b { return if a.len > 0 { a } else { b } }  //~ error at 43: the fields after `from` are joined with `and`: `from a and b`
 fn from { into: []u8 } -> []u8 from into { return into }
-fn main {} { _ = from{ into = "x" } }
+fn captures { captures: u32 } -> u32 { return captures }
+fn both { mut a: Box into b &into r, mut b: Box, mut r: Ref } {
+    b.s = a.s
+    r.p = &a.s
+}
+fn other_order { mut a: Box &into r into b, mut b: Box, mut r: Ref } {
+    b.s = a.s
+    r.p = &a.s
+}
+type Fails = &fn{ mut b: Box } -> ! captures into b
+type Plain = &fn{ mut b: Box } captures into b
+type Both = fn{ mut a: Box into b &into r and b, mut b: Box, mut r: Ref }
+
+fn main {} {
+    _ = from{ into = "x" }
+    _ = captures{ captures = 1 }
+    _ = fails{} iferr { 0 }
+    _ = fails_with{} iferr { 0 }
+    let x: Both = both
+    let y: Both = other_order
+    _ = x
+    _ = y
+}

@@ -319,6 +319,7 @@ namespace check {
         filled:    map::Map(u64, []u32, Heap),        // the fields a struct literal's `..` takes from their defaults
         site_of:   map::Map(u64, u32, Heap),          // an @fmt's site, by its key
         holds:     map::Map(u64, []Place, Heap),      // the places a bind holds
+        bounds:    map::Map(u32, []syntax::Expr, Heap),  // the values a `&fn` local is given (bounds_of)
         int_cases: map::Map(u64, [][]ir::Range, Heap),  // by arm, a match's (by its scrutinee) or `is`'s integer patterns
         traps:     map::Map(u64, u64, Heap),          // an operation an `ifoverflow` covers: that ifoverflow's key
         // A loop that a jump from an inner loop leaves or repeats has an id (1, 2, ... in each
@@ -427,6 +428,13 @@ namespace check {
         open_sets: map::Map(u32, bool, Heap),         // the inferred sets an open one joined (rule 15)
         pat_errs:  map::Map(u64, u32, Heap),          // the error a pattern names, by its name's key
         borrow_ready: bool = false,
+        // The keeps reported, one error for one failure (keep_reported); and, while a call
+        // through a function value is checked as its bind's fn's, the value, its type and the
+        // call (via_note).
+        keep_errors: map::Map(u64, bool, Heap),
+        via_value: []u8 = "",
+        via_type: Id = types::ERROR,
+        via_at: source::Span = source::Span{ file = 0, start = 0, end = 0 },
         borrows: map::Map(u32, Borrow, Heap),
         // How many times each fn's summary was made anew, and what each direct call last found
         // (CallMemo), by the call's expr_key.
@@ -594,7 +602,7 @@ namespace check {
         branch{ v: Value, depth: u32 },
         store{ root: u32, through: bool, rhs: syntax::Expr, at: source::Span, part: u32 },
         trying{ e: syntax::Expr, x: syntax::Expr, errs: Id },
-        keeps{ e: syntax::Expr, callee: syntax::Expr, items: []syntax::Item, fields: []types::Field, name: utf8::String },
+        keeps{ e: syntax::Expr, callee: syntax::Expr, items: []syntax::Item, fields: []types::Field, name: utf8::String, bind: bool },
         lend{ e: syntax::Expr, d: u32, items: []syntax::Item },
         order{ e: syntax::Expr, callee: syntax::Expr, items: []syntax::Item },
         flow{ at: source::Span, msg: utf8::String, notes: []diag::Note, fixes: []diag::Fix },
@@ -780,6 +788,8 @@ namespace check {
             filled = map::new(u64, []u32){ realloc = arena::alloc, &heap, hash = map::hash_u64, eq = map::eq_u64 },
             site_of = map::new(u64, u32){ realloc = arena::alloc, &heap, hash = map::hash_u64, eq = map::eq_u64 },
             holds = map::new(u64, []Place){ realloc = arena::alloc, &heap, hash = map::hash_u64, eq = map::eq_u64 },
+            bounds = map::new(u32, []syntax::Expr){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
+            keep_errors = map::new(u64, bool){ realloc = arena::alloc, &heap, hash = map::hash_u64, eq = map::eq_u64 },
             int_cases = map::new(u64, [][]ir::Range){ realloc = arena::alloc, &heap, hash = map::hash_u64, eq = map::eq_u64 },
             traps = map::new(u64, u64){ realloc = arena::alloc, &heap, hash = map::hash_u64, eq = map::eq_u64 },
             loop_ids = map::new(u64, u32){ realloc = arena::alloc, &heap, hash = map::hash_u64, eq = map::eq_u64 },
@@ -1895,14 +1905,14 @@ namespace check {
             let fields = context{ &c, params, sc, lit = marked_comptime{ c, x } }
             let mut r = types::VOID
             if ret != null { r = ret_type{ &c, te = ret, sc, owner = d } }
-            let own = keeps_of{ &c, params, from, fields, decl = not external }
+            let own = keeps_of{ &c, params, from, fields, decl = not external, captures = slice::empty(syntax::Name){} }
             let mut keeps = own
             let mut contract = external or keeps.len > 0
             // A definition is held to its api.ctx half's contract, whose fields are its own
             // (compare_half).
             if x.api != NONE {
                 if get_decl{ c, d = x.api }.syn.k is func{ params = hp, from = hf } {
-                    keeps = keeps_of{ &c, params = hp, from = hf, fields, decl = true }
+                    keeps = keeps_of{ &c, params = hp, from = hf, fields, decl = true, captures = slice::empty(syntax::Name){} }
                     contract = true
                 }
             }
@@ -1961,7 +1971,7 @@ namespace check {
 
     fn written_into { params: []syntax::Param } -> usize {
         let mut n: usize = 0
-        for p in params { n = n + p.into.len }
+        for p in params { n = n + p.into.len + p.place_into.len }
         return n
     }
 
@@ -1996,11 +2006,12 @@ namespace check {
     }
 
     // The contract written on a function or a function type (§14, Escape check): `from` after
-    // its result, and `into` after its fields, whose types are fields. `from` may name a `mut`
-    // field, `a` for what its place holds or `&a` for the place itself, which the result may
-    // point into; a fn's (decl) may name one of a loan holder type, whose tasks' results it
-    // returns (rule 5).
-    fn keeps_of { mut c: Checker, params: []syntax::Param, from: []syntax::From, fields: []types::Field, decl: bool } -> []types::Keep {
+    // its result, and `into` and `&into` after its fields, whose types are fields; a function
+    // type's `captures into` after its result. `from` may name a `mut` field, `a` for what its
+    // place holds or `&a` for the place itself, which the result may point into; a fn's (decl)
+    // may name one of a loan holder type, whose tasks' results it returns (rule 5). `into`
+    // follows any field, what a `mut` one's place holds, and `&into` a `mut` one, its place.
+    fn keeps_of { mut c: Checker, params: []syntax::Param, from: []syntax::From, fields: []types::Field, decl: bool, captures: []syntax::Name } -> []types::Keep {
         let mut out = list::new(types::Keep){ realloc = arena::alloc, heap = c.heap }
         for fr in from {
             if fr.fresh {
@@ -2035,27 +2046,56 @@ namespace check {
             try! list::push{ list = &out, item = types::Keep{ arg = n.text, into = "", place = fr.place, .. } }
         }
         for p in params {
-            for n in p.into {
-                if n.text.len == 0 or p.name.text.len == 0 { continue }
-                if p.mutable {
-                    errorf{ &c, at = n.span, msg = @fmt("`{} into {}`: `{}` is a `mut` field, a place of the caller's, which the function can't keep; `into` follows a read-only field whose argument it keeps", p.name.text, n.text, p.name.text) }
-                    continue
+            if p.name.text.len == 0 { continue }
+            for place in [false, true] {
+                let names = if place { p.place_into } else { p.into }
+                let word: []u8 = if place { "&into" } else { "into" }
+                for n in names {
+                    if n.text.len == 0 { continue }
+                    if place and not p.mutable {
+                        errorf{ &c, at = n.span, msg = @fmt("`{} &into {}`: `{}` is read-only, and its argument is the function's own copy, whose place no function keeps; `{} into {}` says it keeps the argument", p.name.text, n.text, p.name.text, p.name.text, n.text) }
+                        continue
+                    }
+                    // `into captures`: in what a value of the function type captures (§5), unless
+                    // a field is named so.
+                    if slice::eq_bytes{ a = n.text, b = "captures" } and types::find_field{ fields, name = n.text } == null {
+                        if decl {
+                            errorf{ &c, at = n.span, msg = @fmt("`{} {} captures`: only a function type's value captures what a bind gives; a fn keeps a field in another of its fields, `{} {}` that field", p.name.text, word, p.name.text, word) }
+                            continue
+                        }
+                        try! list::push{ list = &out, item = types::Keep{ arg = p.name.text, into = "captures", place, captures = true, .. } }
+                        continue
+                    }
+                    let g = types::find_field{ fields, name = n.text } ifnull {
+                        errorf{ &c, at = n.span, msg = @fmt("`{} {}`: the function has no field `{}`", word, n.text, n.text) }
+                        continue
+                    }
+                    // A `mut` field's place kept in itself is an effect as any (`&into x`); what it
+                    // holds, stored back in it, is no keep.
+                    if not place and slice::eq_bytes{ a = n.text, b = p.name.text } {
+                        errorf{ &c, at = n.span, msg = @fmt("`{} into {}`: a field isn't kept in itself", p.name.text, n.text) }
+                        continue
+                    }
+                    let mut seen = new_set{ c }
+                    if not g.mutable and not reaches_ptr_place{ &c, t = g.ty, &seen } {
+                        errorf{ &c, at = n.span, msg = @fmt("`{} {}`: `{}` is read-only, of type {}, which reaches no `*mut` or `[]mut` that can hold a pointer, so nothing can be kept in it", word, n.text, n.text, tstr{ c, t = g.ty }.bytes) }
+                        continue
+                    }
+                    try! list::push{ list = &out, item = types::Keep{ arg = p.name.text, into = n.text, place, .. } }
                 }
-                let g = types::find_field{ fields, name = n.text } ifnull {
-                    errorf{ &c, at = n.span, msg = @fmt("`into {}`: the function has no field `{}`", n.text, n.text) }
-                    continue
-                }
-                if slice::eq_bytes{ a = n.text, b = p.name.text } {
-                    errorf{ &c, at = n.span, msg = @fmt("`{} into {}`: a field isn't kept in itself", p.name.text, n.text) }
-                    continue
-                }
-                let mut seen = new_set{ c }
-                if not g.mutable and not reaches_ptr_place{ &c, t = g.ty, &seen } {
-                    errorf{ &c, at = n.span, msg = @fmt("`into {}`: `{}` is read-only, of type {}, which reaches no `*mut` or `[]mut` that can hold a pointer, so nothing can be kept in it", n.text, n.text, tstr{ c, t = g.ty }.bytes) }
-                    continue
-                }
-                try! list::push{ list = &out, item = types::Keep{ arg = p.name.text, into = n.text, place = false, .. } }
             }
+        }
+        for n in captures {
+            if n.text.len == 0 { continue }
+            let g = types::find_field{ fields, name = n.text } ifnull {
+                errorf{ &c, at = n.span, msg = @fmt("`captures into {}`: the function type has no field `{}`", n.text, n.text) }
+                continue
+            }
+            if not g.mutable {
+                errorf{ &c, at = n.span, msg = @fmt("`captures into {}`: `{}` is read-only; a value keeps what it captures only in the places of the type's `mut` fields, or where they point: `mut {}: {}`", n.text, n.text, n.text, tstr{ c, t = g.ty }.bytes) }
+                continue
+            }
+            try! list::push{ list = &out, item = types::Keep{ arg = "", into = n.text, captures = true, .. } }
         }
         return list::items{ list = out }
     }

@@ -11,7 +11,7 @@ fn build { mut b: Build, mut io: Io, mut fs: Fs, mut mem: Mem } {
         ["u", "id"], ["u", "r"], ["id", "r"], ["u", "h"], ["h", "held"], ["s1", "s2"], ["s2", "s3"],
         ["p1", "p2"], ["p2", "p3"], ["a4", "a4x"], ["a4", "a4b"], ["a40", "a40d"], ["a4", "a40"],
         ["an", "an2"], ["a4", "an"], ["a4", "a2n"], ["f1", "f2"], ["f2", "f3"], ["f2", "f4"],
-        ["f5", "f6"], ["r1", "r2"], ["g1", "g2"], ["g1", "u"], ["l1", "l2"],
+        ["f5", "f6"], ["f7", "f8"], ["f9", "f10"], ["f11", "f10"], ["f9", "f9"], ["r1", "r2"], ["g1", "g2"], ["g1", "u"], ["l1", "l2"],
     ]
     for p in pairs {
         let a = field_type{ found, probe, name = p[0] }
@@ -19,7 +19,7 @@ fn build { mut b: Build, mut io: Io, mut fs: Fs, mut mem: Mem } {
         let same = build::is_same_type{ found, a, b }
         io::print_fmt{ &io, text = @fmt("{} {} {}\n", p[0], if same { "is" } else { "isn't" }, p[1]) }
     }
-    for name in ["r", "held", "s2", "p2", "f1", "r1", "l1"] {
+    for name in ["r", "held", "s2", "p2", "f1", "f7", "f9", "f11", "r1", "l1"] {
         let t = field_type{ found, probe, name }
         let outer = build::name_type{ found, ty = build::strip_aliases{ found, ty = t }, from = "" }
         let all = build::name_type{ found, ty = build::strip_all_aliases{ found, ty = t }, from = "" }

@@ -1,0 +1,20 @@
+// A capability a function value captures is shared, not held, by the loan of what it lends
+// (spec §15, Tasks, rule 9): its starter waits with the same `threads`.
+
+use std::{Io, Threads, io, task}
+
+fn noop { mut threads: Threads } -> u32 { return 7 }
+fn starter { mut threads: Threads, mut h: task::Task(u32) } {
+    task::start{ &threads, task = &h, run = noop{ &threads, _ } }
+}
+type Starter = &fn{ mut h: task::Task(u32) } captures into h
+
+fn main { mut io: Io, mut threads: Threads } {
+    let f: Starter = starter{ &threads, _ }
+    let mut t: task::Task(u32)
+    f{ h = &t }
+    io::println_u64{ &io, n = @as(u64, task::wait{ &threads, task = &t }) }
+}
+
+//# stdout:
+//| 7

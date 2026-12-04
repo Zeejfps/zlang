@@ -382,6 +382,7 @@ namespace tree {
                 end{ &d }
             }
             contract_list{ &d, word = "into", xs = f.into }
+            contract_list{ &d, word = "&into", xs = f.place_into }
             d.depth = d.depth - 1
             i = i + 1
         }
@@ -467,12 +468,13 @@ namespace tree {
                 type_expr{ &d, t = elem.* }
                 d.depth = d.depth - 1
             }
-            func{ bound, params, ret, from, external, thread } => {
+            func{ bound, params, ret, from, external, thread, captures } => {
                 line{ &d, at, s = if thread { utf8::from_literal{ "tfn thread" } } else if bound { utf8::from_literal{ "tfn bound" } } else if external { utf8::from_literal{ "tfn extern" } } else { utf8::from_literal{ "tfn" } } }
                 d.depth = d.depth + 1
                 param_list{ &d, xs = params }
                 if ret == null { none{ &d } } else { type_expr{ &d, t = ret.* } }
                 from_list{ &d, xs = from }
+                contract_list{ &d, word = "captures into", xs = captures }
                 d.depth = d.depth - 1
             }
         }

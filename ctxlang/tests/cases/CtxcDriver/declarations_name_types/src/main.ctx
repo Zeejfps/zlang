@@ -35,6 +35,7 @@ namespace probe {
         many: ?[]mut *Box(u8),
         arr: [LIMIT]Top,
         f: &thread fn{ a: T, b: u8 into m, mut m: Top } -> []u8 from a,
+        k: &fn{ mut x: Top &into x, y: []u8 into captures } -> u8 captures into x,
         ef: extern fn{ x: cstr } -> i32,
         r: bad!Top,
         set: error(bad, ..)!,

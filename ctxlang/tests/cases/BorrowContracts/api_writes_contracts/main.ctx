@@ -1,7 +1,16 @@
-fn main {} -> i32 {
+use std::{Threads, task}
+
+fn main { mut threads: Threads } -> i32 {
     let names: [2][]u8 = ["one", "three"]
     let t = table::Table{ names = names[..] }
     let mut last = table::Last{ name = "" }
     table::note{ &last, name = table::at{ t, i = 1 } }
-    return @as(i32, last.name.len + table::count{ t = table::whole{ t } })
+    let mut other = table::Last{ name = "" }
+    let mut third = table::Last{ name = "" }
+    let mut r = table::Ref{ name = null }
+    table::copy{ a = &last, b = &other, c = &third, &r }
+    let mut h: task::Task(u32)
+    table::measure{ &threads, &h, &last }
+    let n = task::wait{ &threads, task = &h }
+    return @as(i32, n + @as(u32, table::count{ t = table::whole{ t } }) - 3)
 }

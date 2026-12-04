@@ -138,7 +138,10 @@ namespace check {
     // holds both, for what goes by it alone. A call gives it a site (fresh_site).
     // body_ok: of a fn whose written contract says `fresh`, which its callers go by, what its
     // body returns, which the contract's `from` is held to (summary_keeps).
-    struct Borrow { ok: []u32, err: []u32, writes: []BorrowWrite, results: []BorrowResult, held_ok: []u32, held_err: []u32, ok_rest: []u32 = [], ok_parts: []Part = [], ok_deep: []u32 = [], err_deep: []u32 = [], fresh: bool = false, ok_region: []u32 = [], body_ok: ?[]u32 = null }
+    // lent: by `mut` handle field and the call that lends, what the values lent into it may hold
+    // of the fn's fields, so that what the tasks read is known through locals and calls; only
+    // the loans still live where the fn returns count (task_sum).
+    struct Borrow { lent: []Lent = [], ok: []u32, err: []u32, writes: []BorrowWrite, results: []BorrowResult, held_ok: []u32, held_err: []u32, ok_rest: []u32 = [], ok_parts: []Part = [], ok_deep: []u32 = [], err_deep: []u32 = [], fresh: bool = false, ok_region: []u32 = [], body_ok: ?[]u32 = null }
     // The part of a struct value at path p (SubPath) holds xs.
     struct Part { p: u32, xs: []u32 }
     // A value's parts, apart: rest is what every part holds besides.
@@ -173,6 +176,8 @@ namespace check {
         writes: list::List(BorrowWrite, Heap),
         changed: bool,
         results: map::Map(u32, BorrowValue, Heap),
+        // By handle, a local or a field: what a value lent into it holds (Borrow.lent).
+        lent: list::List(Lent, Heap),
         first: u32 = NONE,
         n: u32 = 0,
         // The index in writes of the stores of each write_key, the first found.
@@ -551,7 +556,8 @@ namespace check {
         let mut writes = list::new(BorrowWrite){ realloc = arena::alloc, heap = c.heap }
         let fresh = fresh_contract{ &c, fields, keeps }
         for k in keeps {
-            if k.fresh { continue }
+            // What a function value captures, its caller has (borrow_call, check_keeps).
+            if k.fresh or k.captures { continue }
             let a = types::field_index{ fields, name = k.arg } ifnull { continue }
             if k.into.len == 0 and fresh != null { continue }
             let both = set_add{ c, xs = one_id{ c, n = @as(u32, a) }, n = @as(u32, a) | PRIME }
@@ -561,6 +567,13 @@ namespace check {
             }
             let t = types::field_index{ fields, name = k.into } ifnull { continue }
             let to = set_add{ c, xs = one_id{ c, n = @as(u32, t) }, n = @as(u32, t) | PRIME }
+            if k.place {
+                // `&into`: the place given for `mut` field a, a pointer to it; kept in itself, in
+                // its place alone, as nothing else is its own (§14, Escape check, rule 4).
+                let into = if t == a { one_id{ c, n = @as(u32, t) } } else { to }
+                try! list::push{ list = &writes, item = BorrowWrite{ ty = types::ptr{ s = &c.ty, elem = fields[a].ty, mutable = true }, origins = one_id{ c, n = @as(u32, a) | PLACE }, into, .. } }
+                continue
+            }
             try! list::push{ list = &writes, item = BorrowWrite{ ty = fields[a].ty, origins = both, into = to, .. } }
         }
         if let f = fresh {
@@ -670,6 +683,11 @@ namespace check {
                     break
                 }
             }
+            if not found { return false }
+        }
+        for r in now.lent {
+            let mut found = false
+            for q in old.lent { if q.field == r.field and q.site == r.site and set_covers{ c, old = q.xs, now = r.xs } { found = true } }
             if not found { return false }
         }
         for r in now.results {
@@ -818,6 +836,7 @@ namespace check {
             fpaths = map::new(u32, []u32){ realloc = arena::alloc, heap = c.heap, hash = map::hash_u32, eq = map::eq_u32 },
             split_of = map::new(u64, Split){ realloc = arena::alloc, heap = c.heap, hash = map::hash_u64, eq = map::eq_u64 },
             writes = list::new(BorrowWrite){ realloc = arena::alloc, heap = c.heap }, changed = false, results,
+            lent = list::new(Lent){ realloc = arena::alloc, heap = c.heap },
             wkeys = map::new(u64, u32){ realloc = arena::alloc, heap = c.heap, hash = map::hash_u64, eq = map::eq_u64 },
             copies = map::new(u32, []u32){ realloc = arena::alloc, heap = c.heap, hash = map::hash_u32, eq = map::eq_u32 },
             vers = map::new(u32, u32){ realloc = arena::alloc, heap = c.heap, hash = map::hash_u32, eq = map::eq_u32 },
@@ -884,7 +903,8 @@ namespace check {
             err = name_handle_reads{ c, fields = x.fields, xs = undeeped{ c, xs = err_all }, drop = false },
             writes = ws, results = collect_own_results{ c, b, fields = x.fields },
             held_ok = no_vars{}, held_err = no_vars{},
-            ok_deep = deep_part{ c, xs = ok_all }, err_deep = deep_part{ c, xs = err_all }, ..
+            ok_deep = deep_part{ c, xs = ok_all }, err_deep = deep_part{ c, xs = err_all },
+            lent = own_lent{ c, b }, ..
         }
         let ret = types::get{ s = c.ty, id = types::prune{ s = c.ty, t = x.ret } }
         // An output that holds what a store no caller sees put somewhere may have loaded it.
@@ -991,6 +1011,29 @@ namespace check {
             try! map::put{ m = &c.borrow_results, key = d, value = b.results }
         }
         return out
+    }
+
+    // What a value lent into handle field (a local or field's var, in a body) at the call site (an
+    // expr_key) holds.
+    struct Lent { field: u32, site: u64, xs: []u32 }
+
+    // What the values lent into the fn's own handle fields hold, by field and call, as its origins.
+    fn own_lent { c: Checker, b: BorrowBody } -> []Lent {
+        let mut out = list::new(Lent){ realloc = arena::alloc, heap = c.heap }
+        for r in list::items{ list = b.lent } {
+            if b.first == NONE or r.field < b.first or r.field >= b.first + b.n { continue }
+            let f = r.field - b.first
+            let xs = expand_locals{ c, b, xs = r.xs }
+            let mut found = false
+            for q at i in list::items{ list = out } {
+                if q.field == f and q.site == r.site {
+                    list::items{ list = out }[i].xs = set_union{ c, a = q.xs, b = xs }
+                    found = true
+                }
+            }
+            if not found { try! list::push{ list = &out, item = Lent{ field = f, site = r.site, xs } } }
+        }
+        return list::items{ list = out }
     }
 
     // The `mut` field whose place, or a part of it, or where they point, store w puts what the

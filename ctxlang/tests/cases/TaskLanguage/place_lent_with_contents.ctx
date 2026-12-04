@@ -1,0 +1,30 @@
+// A `mut` field's place lent `&into` a handle (spec §15, Tasks, rules 9 and 10): its task holds
+// the place and reads what the place holds, through a function type's contract as through a
+// direct start.
+
+use std::{Threads, task}
+
+struct Input { data: []u8 }
+fn sum { mut src: Input } -> u32 { return @as(u32, src.data.len) }
+fn go { mut threads: Threads, mut h: task::Task(u32), mut src: Input } {
+    task::start{ &threads, task = &h, run = sum{ &src, _ } }
+}
+type Go = fn{ mut threads: Threads, mut h: task::Task(u32), mut src: Input &into h }
+
+fn through { mut threads: Threads, f: Go } -> u32 {
+    let mut buf: [4]u8
+    let mut src = Input{ data = buf[..] }
+    let mut t: task::Task(u32)
+    f{ &threads, h = &t, &src }
+    buf[0] = 1
+    return task::wait{ &threads, task = &t }
+}
+fn main { mut threads: Threads } { _ = through{ &threads, f = go } }
+
+
+
+
+
+//# errors:
+//| place_lent_with_contents.ctx:19:8: error: `buf` is read by what was lent into `t` at 18:6: it can't be written until `t` is ended
+//|   place_lent_with_contents.ctx:18:6: note: lent here; to share `buf` with the task while it runs, under a mutex or with atomics, take a slice before this, `let s: []mut u8 = buf[..]`, and use `s` in the task and after

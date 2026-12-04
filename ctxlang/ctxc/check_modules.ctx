@@ -1432,12 +1432,31 @@ namespace check {
         }
     }
 
-    // ` into a and b`, where contract keeps says field arg is kept, if anywhere.
+    // ` into a and b &into c`, where contract keeps says field arg is kept, if anywhere: what
+    // it holds, then a `mut` one's place.
     fn write_into { keeps: []types::Keep, arg: []u8, mut b: utf8::Builder(Heap) } -> ! {
+        for place in [false, true] {
+            let mut n: usize = 0
+            for k in keeps {
+                if k.place != place or not slice::eq_bytes{ a = k.arg, b = arg } { continue }
+                // `x into captures`: in what a value of the type captures (into is "captures").
+                let into = k.into
+                if into.len == 0 or arg.len == 0 { continue }
+                let word = if place { utf8::from_literal{ " &into " } } else { utf8::from_literal{ " into " } }
+                try utf8::push{ &b, s = if n == 0 { word } else { utf8::from_literal{ " and " } } }
+                try utf8::push{ &b, s = str{ s = into } }
+                n = n + 1
+            }
+        }
+    }
+
+    // ` captures into a and b`, where a function type's contract keeps says a value of it may
+    // keep what it captures, if anywhere (§5).
+    fn write_captures { keeps: []types::Keep, mut b: utf8::Builder(Heap) } -> ! {
         let mut n: usize = 0
         for k in keeps {
-            if k.into.len == 0 or not slice::eq_bytes{ a = k.arg, b = arg } { continue }
-            try utf8::push{ &b, s = if n == 0 { utf8::from_literal{ " into " } } else { utf8::from_literal{ " and " } } }
+            if not k.captures or k.arg.len > 0 { continue }
+            try utf8::push{ &b, s = if n == 0 { utf8::from_literal{ " captures into " } } else { utf8::from_literal{ " and " } } }
             try utf8::push{ &b, s = str{ s = k.into } }
             n = n + 1
         }
@@ -1495,6 +1514,7 @@ namespace check {
                     try write_type{ c, t = ret, &b }
                 }
                 try write_from{ keeps, &b }
+                try write_captures{ keeps, &b }
             }
             param{ decl, index } => { return utf8::push{ &b, s = str{ s = get_decl{ c, d = decl }.tparams[index].text } } }
             errs{ owner, one } => {

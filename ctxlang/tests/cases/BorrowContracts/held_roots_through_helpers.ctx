@@ -1,0 +1,32 @@
+// A function value given to a named fn that calls it: what the fn's contract says it keeps of
+// the value keeps the places the value's bind holds as well (spec §14, Escape check, rule 7),
+// given or passed on with `..`.
+
+struct Ref { p: ?*u32 }
+type Keeper = &fn{ mut out: Ref } captures into out
+fn link { mut x: u32, mut out: Ref } { out.p = &x }
+fn invoke { f: Keeper, mut out: Ref } { f{ &out } }
+
+fn given { mut out: Ref } {
+    let mut x: u32 = 0
+    invoke{ f = link{ &x, _ }, &out }
+}
+fn forwarded { mut out: Ref } {
+    let mut x: u32 = 0
+    let f: Keeper = link{ &x, _ }
+    invoke{ &out, .. }
+}
+
+fn main {} {
+    let mut r = Ref{ p = null }
+    given{ out = &r }
+    forwarded{ out = &r }
+}
+
+//# errors:
+//| held_roots_through_helpers.ctx:12:13: error: `invoke` keeps `f` in `out`, which belongs to the caller and outlives local `x` whose address it holds
+//|   held_roots_through_helpers.ctx:11:5: note: `x` is declared here
+//|   held_roots_through_helpers.ctx:10:12: note: `out` is a context field, declared here
+//| held_roots_through_helpers.ctx:17:11: error: `invoke` keeps `f` in `out`, which belongs to the caller and outlives local `x` whose address it holds
+//|   held_roots_through_helpers.ctx:15:5: note: `x` is declared here
+//|   held_roots_through_helpers.ctx:14:16: note: `out` is a context field, declared here

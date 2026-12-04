@@ -1,12 +1,14 @@
 // Borrowing summaries and callback records (provenance and callback lifetimes):
 // callback capture store effect: rejected. It is never run: it would use a dangling pointer.
+// What the bind keeps of `s` where `h` points is checked where the bind is made and where it
+// is called (spec §14, Escape check, rule 7), and so is what the call returns.
 
 struct Holder { s: []u8 }
 fn put { mut h: Holder, s: []u8 } { h.s = s }
 fn invoke { f: &fn{}, h: *Holder } -> []u8 { f{}; return h.s }
 fn load { h: *mut Holder } -> []u8 {
     let buf: [3]u8 = [1,2,3]
-    let callback = put{ h, s = buf[..], _ }
+    let callback = put{ h, s = buf[..], _ }  //~ error at 28: `put` keeps `s` where `h` points, which may outlive local `buf` whose address it holds //~ note at -1:5: `buf` is declared here
     return invoke{ f = callback, h }  //~ error at 5: returned value holds the address of local `buf` //~ note at -2:5: `buf` is declared here
 }
 fn main {} { let mut h: Holder; _ = load{ h = &h } }

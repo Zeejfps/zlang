@@ -1372,6 +1372,131 @@ namespace check {
         return none
     }
 
+    // ---- what a function value calls, with what (§5; §14, Escape check, rules 2 and 7)
+
+    // A function value a `&fn` value may be: fn callee, named, called with items, those of its
+    // bind and of each bind of it after (rebinds); fields: the fn's, as its bind takes them.
+    struct Bound { callee: syntax::Expr, items: []syntax::Item, fields: []types::Field }
+    // The function values a `&fn` value may be; open: or one not known here, as a read-only
+    // context field's, whose callers know it.
+    // fields: the read-only context fields among the values it may be, whose callers know them.
+    struct Bounds { xs: []Bound, open: bool, fields: []u32 = [] }
+
+    fn no_bounds { open: bool } -> Bounds { return Bounds{ xs = slice::empty(Bound){}, open, .. } }
+
+    fn bounds_union { c: Checker, a: Bounds, b: Bounds } -> Bounds {
+        let fields = set_union{ c, a = a.fields, b = b.fields }
+        if b.xs.len == 0 { return Bounds{ xs = a.xs, open = a.open or b.open, fields } }
+        if a.xs.len == 0 { return Bounds{ xs = b.xs, open = a.open or b.open, fields } }
+        let mut out = list::new(Bound){ realloc = arena::alloc, heap = c.heap }
+        for x in a.xs { try! list::push{ list = &out, item = x } }
+        for x in b.xs { try! list::push{ list = &out, item = x } }
+        return Bounds{ xs = list::items{ list = out }, open = a.open or b.open, fields }
+    }
+
+    // The function values e may be: a named fn, a bind of one, a rebind of a value, a `&fn`
+    // local's, or the branches of an `if` or a `match`; anything else is open. A local's are
+    // those of every value it is given anywhere in the body, followed through the locals they
+    // name until none is new, so a value given in a loop after a call counts for it too.
+    fn bounds_of { c: Checker, e: syntax::Expr } -> Bounds {
+        let mut seen = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+        return bounds_walk{ c, e, &seen }
+    }
+
+    fn bounds_walk { c: Checker, e: syntax::Expr, mut seen: list::List(u32, Heap) } -> Bounds {
+        match e.k {
+            path => {
+                let r = nodes::get{ m = c.refs, key = expr_key{ e } } ifnull { return no_bounds{ open = true } }
+                match r {
+                    func => { return Bounds{ xs = one_bound{ c, b = Bound{ callee = e, items = slice::empty(syntax::Item){}, fields = slice::empty(types::Field){} } }, open = false, .. } }
+                    local{ var } => {
+                        let v = root_var{ c, v = var }
+                        if get_var{ c, v }.kind == VarKind::ctx { return Bounds{ xs = slice::empty(Bound){}, open = true, fields = one_id{ c, n = v } } }
+                        // A local whose values aren't known, given none here, is open; on a cycle
+                        // of locals given each other, the path back adds nothing new.
+                        let given = map::get{ m = c.bounds, key = v } ifnull { return no_bounds{ open = true } }
+                        if has_id{ xs = list::items{ list = seen }, n = v } { return no_bounds{ open = false } }
+                        push{ xs = &seen, n = v }
+                        let mut out = no_bounds{ open = false }
+                        for x in given { out = bounds_union{ c, a = out, b = bounds_walk{ c, e = x, &seen } } }
+                        _ = list::pop{ list = &seen }
+                        return out
+                    }
+                    else => {}
+                }
+            }
+            braced{ callee, items, bind } => {
+                if not bind { return no_bounds{ open = true } }
+                let fields = map::get{ m = c.braces, key = expr_key{ e } } ifnull { slice::empty(types::Field){} }
+                if nodes::get{ m = c.refs, key = expr_key{ e = callee.* } } is func {
+                    return Bounds{ xs = one_bound{ c, b = Bound{ callee = callee.*, items, fields } }, open = false, .. }
+                }
+                let inner = bounds_walk{ c, e = callee.*, &seen }
+                let mut out = list::new(Bound){ realloc = arena::alloc, heap = c.heap }
+                for b in inner.xs {
+                    let mut all = list::new(syntax::Item){ realloc = arena::alloc, heap = c.heap }
+                    for it in b.items { try! list::push{ list = &all, item = it } }
+                    for it in items { try! list::push{ list = &all, item = it } }
+                    try! list::push{ list = &out, item = Bound{ callee = b.callee, items = list::items{ list = all }, fields = b.fields } }
+                }
+                return Bounds{ xs = list::items{ list = out }, open = inner.open, fields = inner.fields }
+            }
+            ifx{ x } => {
+                let mut out = bounds_block{ c, b = x.then, &seen }
+                if let els = x.els { out = bounds_union{ c, a = out, b = bounds_block{ c, b = els, &seen } } }
+                return out
+            }
+            matchx{ x } => {
+                let mut out = no_bounds{ open = false }
+                for a in x.arms { out = bounds_union{ c, a = out, b = bounds_block{ c, b = a.body, &seen } } }
+                return out
+            }
+            else => {}
+        }
+        return no_bounds{ open = true }
+    }
+
+    fn bounds_block { c: Checker, b: syntax::Block, mut seen: list::List(u32, Heap) } -> Bounds {
+        if b.stmts.len == 0 { return no_bounds{ open = false } }
+        match branch_value{ s = b.stmts[b.stmts.len - 1] } {
+            expr{ e } => { return bounds_walk{ c, e, &seen } }
+            else => {}
+        }
+        return no_bounds{ open = true }
+    }
+
+    fn one_bound { c: Checker, b: Bound } -> []Bound {
+        let mut out = list::new(Bound){ realloc = arena::alloc, heap = c.heap }
+        try! list::push{ list = &out, item = b }
+        return list::items{ list = out }
+    }
+
+    // Local v is given e too.
+    fn add_bounds { mut c: Checker, v: u32, e: syntax::Expr } {
+        let r = root_var{ c, v }
+        let now = map::get{ m = c.bounds, key = r } ifnull { slice::empty(syntax::Expr){} }
+        let mut all = list::new(syntax::Expr){ realloc = arena::alloc, heap = c.heap }
+        for x in now { try! list::push{ list = &all, item = x } }
+        try! list::push{ list = &all, item = e }
+        try! map::put{ m = &c.bounds, key = r, value = list::items{ list = all } }
+    }
+
+    // The fields fn value b's callee takes: its bind's, or the fn's own.
+    fn bound_fields { c: Checker, b: Bound } -> []types::Field {
+        if b.fields.len > 0 { return b.fields }
+        if nodes::get{ m = c.refs, key = expr_key{ e = b.callee } } is func{ decl } { return get_decl{ c, d = decl }.fields }
+        return b.fields
+    }
+
+    // The items of a call through b with items: b's, then the call's.
+    fn merged_items { c: Checker, b: Bound, items: []syntax::Item } -> []syntax::Item {
+        if b.items.len == 0 { return items }
+        let mut all = list::new(syntax::Item){ realloc = arena::alloc, heap = c.heap }
+        for it in b.items { try! list::push{ list = &all, item = it } }
+        for it in items { try! list::push{ list = &all, item = it } }
+        return list::items{ list = all }
+    }
+
     fn held_block { c: Checker, b: syntax::Block } -> []Place {
         if b.stmts.len == 0 { return slice::empty(Place){} }
         return held_value{ c, v = branch_value{ s = b.stmts[b.stmts.len - 1] } }
@@ -1505,7 +1630,7 @@ namespace check {
         // it is a local within its scope, which takes it.
         let outlives = through or get_var{ c, v = root }.indirect or get_var{ c, v = root }.depth < get_var{ c, v = ds[0] }.depth
         if outlives and comes_from_task{ &c, e = rhs, v = ds[0] } {
-            if let m = describe_task_escape{ &c, v = ds[0], part = 0, what = "this value", fix = format{ c, msg = @fmt("use it where {} is, or give the task data that outlives this store", name.bytes) }.bytes } {
+            if let m = describe_task_escape{ &c, v = ds[0], part = value_part{ c, t }, what = "this value", fix = format{ c, msg = @fmt("use it where {} is, or give the task data that outlives this store", name.bytes) }.bytes } {
                 escape_error{ &c, t, at, msg = m }
                 return
             }

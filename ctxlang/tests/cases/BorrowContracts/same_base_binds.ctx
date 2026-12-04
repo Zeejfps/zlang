@@ -1,0 +1,24 @@
+// Several binds of one value (spec §14, Escape check, rule 7): each is checked with what it
+// gives, whichever branch made it.
+
+struct Box { name: []u8 }
+fn set { mut w: Box, name: []u8 } { w.name = name }
+
+fn pick { mut outer: Box, which: bool } {
+    let mut buf: [4]u8
+    let mut mine = Box{ name = "" }
+    let base: &fn{ mut w: Box, name: []u8 into w } = set
+    let f = if which { base{ w = &mine, _ } } else { base{ w = &outer, _ } }
+    f{ name = buf[..] }
+}
+
+fn main {} {
+    let mut b = Box{ name = "" }
+    pick{ outer = &b, which = true }
+}
+
+//# errors:
+//| same_base_binds.ctx:12:8: error: `set` keeps `name` in `outer`, which belongs to the caller and outlives local `buf` whose address it holds
+//|   same_base_binds.ctx:12:6: note: called through `f`, of type &fn{ name: []u8 into captures }, whose contract the call is held to as well
+//|   same_base_binds.ctx:8:5: note: `buf` is declared here
+//|   same_base_binds.ctx:7:11: note: `outer` is a context field, declared here

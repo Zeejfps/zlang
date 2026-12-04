@@ -1,3 +1,5 @@
+use std::{Threads, task}
+
 namespace table {
     struct Table { names: [][]u8 }
     struct Last { name: []u8 }
@@ -8,4 +10,15 @@ namespace table {
     fn count { t: Table } -> usize { return t.names.len }
     // Already says so.
     fn whole { t: Table } -> Table from t { return t }
+    struct Ref { name: ?*[]u8 }
+    // Copies what one holds into the other, and points at the place of a third.
+    fn copy { mut a: Last, mut b: Last, mut c: Last, mut r: Ref } {
+        b.name = a.name
+        r.name = &c.name
+    }
+    fn size_of { mut last: Last } -> u32 { return @as(u32, last.name.len) }
+    // Starts a task that holds `last` until `h` is ended.
+    fn measure { mut threads: Threads, mut h: task::Task(u32), mut last: Last } {
+        task::start{ &threads, task = &h, run = size_of{ &last, _ } }
+    }
 }

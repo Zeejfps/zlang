@@ -1,0 +1,37 @@
+// What no contract says (spec §14, Escape check, rules 4 and 6): a `mut` field's place kept where
+// the field points, and a field kept in a static. A fn that does either for several fields is
+// no value of a function type while the bind leaves any of them, and binding one doesn't hide
+// another's; what it does with the fields the bind gives is checked where it is made.
+
+struct Cell { p: ?*u32 }
+struct Node { p: *mut Cell, n: u32 }
+struct Tab { s: []u8 }
+capability Store { static last: Tab }
+
+// Both fields' places, kept where each points.
+fn both { mut x: Node, mut y: Node } {
+    x.p.p = &x.n
+    y.p.p = &y.n
+}
+type OnY = &fn{ mut y: Node &into y }
+
+// Both fields, kept in a static.
+fn stash { mut st: Store, a: []u8, b: []u8 } {
+    st.last.s = a
+    st.last.s = b
+}
+
+fn main { mut st: Store } {
+    let mut cx = Cell{ p = null }
+    let mut nx = Node{ p = &cx, n = 1 }
+    let f: OnY = both{ x = &nx, _ }
+    let g: &fn{ mut st: Store, b: []u8 } = stash{ a = "x", _ }
+    _ = f
+    _ = g
+}
+
+//# errors:
+//| outward_stores.ctx:27:24: error: `both` keeps `x`'s place where `x` points, in memory local `nx` doesn't own, which may outlive it: keep it in another field's place, or pass a place that outlives what `x` points to
+//|   outward_stores.ctx:26:5: note: `nx` is declared here
+//| outward_stores.ctx:27:22: error: `both` keeps `y`'s place where `y` points, in memory it doesn't own, which no function type's contract can say: a type's `&into y` keeps it in itself alone; call `both` rather than make it a value
+//| outward_stores.ctx:28:49: error: `stash` stores `b` in a static, which no function type's contract says: it can't be a value of &fn{ mut st: Store, b: []u8 }

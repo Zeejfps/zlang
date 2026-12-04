@@ -267,7 +267,7 @@ namespace modules {
     // and C variables (rule 7). A starting point for a contract, not one kept up to date: it
     // declares every struct, union and enum in full. count is set to how many it declares, and
     // moves has the places of those that move to it from their files (declaration).
-    fn first_api { mut out: utf8::Builder(Heap), c: check::Checker, inside: []bool, mut count: usize, mut moves: list::List(source::Span, Heap) } {
+    fn first_api { mut out: utf8::Builder(Heap), mut c: check::Checker, inside: []bool, mut count: usize, mut moves: list::List(source::Span, Heap) } {
         let mut want = list::new(u32){ realloc = arena::alloc, heap = c.heap }
         let mut marked = map::new(u32, bool){ realloc = arena::alloc, heap = c.heap, hash = map::hash_u32, eq = map::eq_u32 }
         let mut cursor: usize = 0
@@ -304,7 +304,7 @@ namespace modules {
                 try! utf8::push_fmt{ b = &out, text = @fmt("namespace {} {{\n", s{ b = p }.bytes) }
             }
             for x in ds {
-                if check::get_decl{ c, d = x }.ns == ns { declaration{ &out, c, d = x, depth = parts.len, &moves } }
+                if check::get_decl{ c, d = x }.ns == ns { declaration{ &out, &c, d = x, depth = parts.len, &moves } }
             }
             let mut j = parts.len
             while j > 0 {
@@ -462,7 +462,7 @@ namespace modules {
     // lines above it, and its place in its file is added to moves. A fn's signature is copied,
     // with its inferred errors written out and its comment lines; a capability with statics or
     // C variables is declared without them, and they stay.
-    fn declaration { mut out: utf8::Builder(Heap), c: check::Checker, d: u32, depth: usize, mut moves: list::List(source::Span, Heap) } {
+    fn declaration { mut out: utf8::Builder(Heap), mut c: check::Checker, d: u32, depth: usize, mut moves: list::List(source::Span, Heap) } {
         let x = check::get_decl{ c, d }
         let f = c.files[x.syn.span.file]
         let text = f.text
@@ -493,10 +493,10 @@ namespace modules {
                 // What the signature gains, in order: the errors it fails with, and what it
                 // keeps (spec §14, Escape check), where it doesn't say so itself.
                 let mut adds = list::new(Insert){ realloc = arena::alloc, heap = c.heap }
-                let keeps = check::kept_of{ c, d }
+                let keeps = check::kept_of{ &c, d }
                 let start = x.syn.span.start
                 for p in params {
-                    if p.into.len > 0 { continue }
+                    if p.into.len + p.place_into.len > 0 { continue }
                     let mut b = utf8::builder{ realloc = arena::alloc, heap = c.heap }
                     try! check::write_into{ keeps, arg = p.name.text, &b }
                     if b.bytes.len > 0 { try! list::push{ list = &adds, item = Insert{ at = p.ty.span.end - start, text = utf8::view{ b }.bytes } } }

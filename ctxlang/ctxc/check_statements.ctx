@@ -439,6 +439,7 @@ namespace check {
             let at = list::at{ list = c.vars, i = v }
             at.derived = d
             at.held = h
+            if types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } is func { add_bounds{ &c, v, e = init } }
         }
         c.live_from = s.span.end
         declare_var{ &c, v }
@@ -489,6 +490,7 @@ namespace check {
             }
             check_store{ &c, root = v, through = false, rhs = value, at, part = NONE }
             if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = x.ty } } is func{ bound } {
+                add_bounds{ &c, v, e = value }
                 if bound {
                     let held = held_of{ c, e = value }
                     add_held{ &c, v, xs = held }
@@ -648,7 +650,7 @@ namespace check {
         if found.len > 0 {
             let ds = vars_in_order{ c, xs = found }
             if comes_from_task{ &c, e = value, v = ds[0] } {
-                if let m = describe_task_escape{ &c, v = ds[0], part = 0, what = "the returned value", fix = "use it here, or give the task data that outlives this function" } {
+                if let m = describe_task_escape{ &c, v = ds[0], part = value_part{ c, t = value_ty{ c, k = expr_key{ e = value } } }, what = "the returned value", fix = "use it here, or give the task data that outlives this function" } {
                     escape_error{ &c, t = value_ty{ c, k = expr_key{ e = value } }, at, msg = m }
                     return
                 }

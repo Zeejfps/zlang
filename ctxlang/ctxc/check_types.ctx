@@ -75,11 +75,11 @@ namespace check {
                 if len == null or not ok { return types::ERROR }
                 return types::array{ s = &c.ty, n = @as(u64, len), elem = t }
             }
-            func{ bound, params, ret, from, external, thread } => {
+            func{ bound, params, ret, from, external, thread, captures } => {
                 let fields = context{ &c, params, sc, lit = false }
                 let mut r = types::VOID
                 if ret != null { r = ret_type{ &c, te = ret.*, sc, owner = NONE } }
-                let keeps = keeps_of{ &c, params, from, fields, decl = false }
+                let keeps = keeps_of{ &c, params, from, fields, decl = false, captures }
                 if bound and not allow_bound {
                     error{ &c, at = te.span, msg = utf8::from_literal{ "`&fn` can only be the type of a local or a read-only context field" } }
                     return types::ERROR

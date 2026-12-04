@@ -11,7 +11,7 @@
 //
 // idle: N ticks standing still, timed (std clock), with the heap's live bytes before and after.
 
-use std::{Clock, Fs, Io, Mem, arena, clock, heap, math as libm, utf8, io}
+use std::{Clock, Fs, Io, Mem, alloc, arena, clock, heap, math as libm, slice, utf8, io}
 
 namespace app {
     // The highest the player may be: the world's highest summit (332.4 m) + 8 m.
@@ -158,7 +158,10 @@ namespace app {
         // the caller's copy of the command's state, gone once this returns. A save's error may
         // too, once a load has run: rows are read from records that name their file, and
         // data::Codec's `from rec` doesn't say which part of the record a row keeps.
-        let path = f.path[..f.path_len]
+        // A copy in scratch: what a save or load keeps of the path there must not be a slice of
+        // `f`, the caller's copy of the command's state (spec §14, Escape check, rule 4).
+        let path = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, heap = scratch, count = f.path_len }
+        slice::copy(u8){ dst = path, src = f.path[..f.path_len] }
         if f.k == f.save_at {
             _ = game::save_state{ world, &fs, path, scratch } iferr err{ error } {
                 say_where{ &io, run, line = run.line }

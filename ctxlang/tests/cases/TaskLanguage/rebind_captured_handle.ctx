@@ -1,0 +1,29 @@
+// A value whose type says it lends what it captures into a handle it is given (spec §14, Escape
+// check, rule 7; §15, Tasks, rule 10): rebound with the handle, the bind holds the handle, and a
+// loan into a handle a bind holds is followed from no call, so it is an error, as for a bind
+// that gives both.
+
+use std::{Threads, task}
+
+struct S { n: u32 }
+fn work { mut s: S } -> u32 {
+    s.n = s.n + 1
+    return s.n
+}
+fn go { mut threads: Threads, mut h: task::Task(u32), mut s: S } {
+    task::start{ &threads, task = &h, run = work{ &s, _ } }
+}
+type Starter = &fn{ mut threads: Threads, mut h: task::Task(u32) } captures into h
+
+fn main { mut threads: Threads } {
+    let mut s = S{ n = 0 }
+    let mut t: task::Task(u32)
+    let f: Starter = go{ &s, _ }
+    let g = f{ h = &t, _ }
+    let k = g{ _ }
+    k{ &threads }
+}
+
+
+//# errors:
+//| rebind_captured_handle.ctx:22:14: error: `f` lends what it captures into `h`, which the bind holds: what is lent into a handle is followed only from the call that lends it; give `h` when calling it instead

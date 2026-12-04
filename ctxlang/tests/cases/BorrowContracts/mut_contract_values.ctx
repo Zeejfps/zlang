@@ -1,0 +1,72 @@
+// Contracts follow `mut` fields through function values (spec §14, Escape check, rule 7, and
+// §5): what a fn keeps of a `mut` field, what it holds (`into`) or its place (`&into`), a function
+// type must say for the fn to be a value of it, and a call through the value goes by the type.
+
+struct Box { name: []u8 }
+struct Ref { p: ?*[]u8 }
+struct Ring { me: ?*u32, n: u32 }
+struct Cell { p: ?*u32 }
+struct Node { p: *mut Cell, n: u32 }
+
+fn copy { mut b: Box, mut c: Box } { c.name = b.name }
+fn link { mut b: Box, mut r: Ref } { r.p = &b.name }
+fn self_place { mut g: Ring } { g.me = &g.n }
+fn through { mut x: Node } { x.p.p = &x.n }
+
+type Copy = fn{ mut b: Box into c, mut c: Box }
+type Link = fn{ mut b: Box &into r, mut r: Ref }
+type SelfPlace = fn{ mut g: Ring &into g }
+
+// A call through a value goes by its type: b's place kept in r, which outlives it.
+fn through_link { f: Link, mut r: Ref } {
+    let mut b = Box{ name = "" }
+    f{ &b, &r }
+}
+// What b holds, kept in the caller's c.
+fn through_copy { f: Copy, mut c: Box } {
+    let mut buf: [4]u8
+    let mut b = Box{ name = buf[..] }
+    f{ &b, &c }
+}
+// Kept in itself: the place passed holds its own address.
+fn through_self { f: SelfPlace } -> Ring {
+    let mut g = Ring{ me = null, n = 1 }
+    f{ &g }
+    return g
+}
+
+fn main {} {
+    let a: Copy = copy
+    let b: Link = link
+    let s: SelfPlace = self_place
+    let wrong: fn{ mut b: Box, mut c: Box } = copy
+    let forgot: fn{ mut b: Box, mut r: Ref } = link
+    let held: fn{ mut b: Box into r, mut r: Ref } = link
+    let loose: fn{ mut b: Box, mut r: Ref } = b
+    let never: fn{ mut x: Node &into x } = through
+    let mut r = Ref{ p = null }
+    through_link{ f = b, &r }
+    let mut c = Box{ name = "" }
+    through_copy{ f = a, &c }
+    _ = through_self{ f = s }
+    _ = wrong
+    _ = forgot
+    _ = held
+    _ = loose
+    _ = never
+}
+
+//# errors:
+//| mut_contract_values.ctx:45:47: error: expected fn{ mut b: Box, mut r: Ref }, got fn{ mut b: Box &into r, mut r: Ref }: by its type it keeps `b`'s place in `r`, which the type expected doesn't say, and a call through it goes by that type
+//| mut_contract_values.ctx:23:8: error: `f` keeps `b`'s place in `r`, which belongs to the caller and outlives local `b` whose address it holds
+//|   mut_contract_values.ctx:22:5: note: `b` is declared here
+//|   mut_contract_values.ctx:21:28: note: `r` is a context field, declared here
+//| mut_contract_values.ctx:29:8: error: `f` keeps `b` in `c`, which belongs to the caller and outlives local `buf` whose address it holds
+//|   mut_contract_values.ctx:27:5: note: `buf` is declared here
+//|   mut_contract_values.ctx:26:28: note: `c` is a context field, declared here
+//| mut_contract_values.ctx:35:5: error: returned value holds the address of local `g`
+//|   mut_contract_values.ctx:33:5: note: `g` is declared here
+//| mut_contract_values.ctx:42:47: error: `copy`: it keeps `b` in `c`, which its type here, fn{ mut b: Box, mut c: Box }, doesn't say; a call through it goes by the type, so write `b into c` in the type
+//| mut_contract_values.ctx:43:48: error: `link`: it keeps `b`'s place in `r`, which its type here, fn{ mut b: Box, mut r: Ref }, doesn't say; a call through it goes by the type, so write `b &into r` in the type
+//| mut_contract_values.ctx:44:53: error: `link`: it keeps `b`'s place in `r`, which its type here, fn{ mut b: Box into r, mut r: Ref }, doesn't say; a call through it goes by the type, so write `b &into r` in the type
+//| mut_contract_values.ctx:46:44: error: `through` keeps `x`'s place where `x` points, in memory it doesn't own, which no function type's contract can say: a type's `&into x` keeps it in itself alone; call `through` rather than make it a value

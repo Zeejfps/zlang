@@ -1,15 +1,39 @@
-// Borrowing contracts (spec §14, Escape check, rules 5 and 6): what `from` and `into` may name,
-// and a written contract is held to exactly.
+// Borrowing contracts (spec §14, Escape check, rules 5 and 6): what `from`, `into` and `&into`
+// may name, and a written contract is held to exactly.
 
 struct Box { name: []u8 }
+struct Ref { p: ?*[]u8 }
+struct Ring { me: ?*u32, n: u32 }
+struct Cell { p: ?*u32 }
+struct Node { p: *mut Cell, n: u32 }
 fn first { xs: []u32 } -> *u32 from xs { return &xs[0] }
 fn keep { mut b: Box, name: []u8 into b } { b.name = name }
 fn mut_from { mut b: Box } -> []u8 from b { return b.name }
-fn mut_into { mut b: Box into c, mut c: Box } {}  //~ error at 31: `b into c`: `b` is a `mut` field, a place of the caller's, which the function can't keep; `into` follows a read-only field whose argument it keeps
+fn mut_into { mut b: Box into c, mut c: Box } { c.name = b.name }
+fn mut_place { mut b: Box &into r, mut r: Ref } { r.p = &b.name }
+fn both { mut b: Box into c &into r, mut c: Box, mut r: Ref } {
+    c.name = b.name
+    r.p = &b.name
+}
+fn self_place { mut g: Ring &into g } { g.me = &g.n }
 fn unknown { xs: []u8 } -> []u8 from ys { return xs }  //~ error at 38: `from ys`: the function has no field `ys`
 fn itself { p: *mut []u8 into p } {}  //~ error at 31: `p into p`: a field isn't kept in itself
+fn mut_itself { mut b: Box into b } {}  //~ error at 33: `b into b`: a field isn't kept in itself
+fn read_only_place { s: []u8 &into r, mut r: Ref } {}  //~ error at 36: `s &into r`: `s` is read-only, and its argument is the function's own copy, whose place no function keeps; `s into r` says it keeps the argument
+fn place_nowhere { mut b: Box &into t, t: []u8 } {}  //~ error at 37: `&into t`: `t` is read-only, of type []u8, which reaches no `*mut` or `[]mut` that can hold a pointer, so nothing can be kept in it
+fn place_unknown { mut b: Box &into q } {}  //~ error at 37: `&into q`: the function has no field `q`
 fn nowhere { s: []u8 into t, t: []u8 } {}  //~ error at 27: `into t`: `t` is read-only, of type []u8, which reaches no `*mut` or `[]mut` that can hold a pointer, so nothing can be kept in it
+// Its place where it points, memory it doesn't own: no contract says that, `&into x` included
+// (rule 4), so one that says anything is wrong.
+fn through { mut x: Node &into x } { x.p.p = &x.n }  //~ error at 4: `through` keeps `x`'s place where `x` points, in memory it doesn't own: no contract says that, since `&into x` keeps it in `x` alone; keep it in another field's place, or leave the contract unwritten
+fn through_unwritten { mut x: Node } { x.p.p = &x.n }
 fn says_less { xs: []u32 } -> *u32 { return &xs[0] }
 fn says_more { xs: []u32, ys: []u32 } -> *u32 from xs and ys { return &xs[0] }  //~ error at 4: `says_more`: by its body its result may point into `xs`, and its contract says `from xs and ys`: a contract says exactly what the body keeps, so that callers can go by it; write `from xs`
 fn says_less_written { xs: []u32, ys: []u32 } -> *u32 from ys { return &xs[0] }  //~ error at 4: `says_less_written`: by its body its result may point into `xs`, and its contract says `from ys`: a contract says exactly what the body keeps, so that callers can go by it; write `from xs`
+// A `mut` field's keeps are held to as a read-only one's are: what it holds and its place apart.
+fn forgets { mut b: Box into c, mut c: Box, mut r: Ref } {  //~ error at 4: `forgets`: by its body it keeps `b` in `c`, and it keeps `b`'s place in `r`, and its contract says `b into c`: a contract says exactly what the body keeps, so that callers can go by it; write `b into c`, `b &into r`
+    c.name = b.name
+    r.p = &b.name
+}
+fn place_for_held { mut b: Box &into c, mut c: Box } { c.name = b.name }  //~ error at 4: `place_for_held`: by its body it keeps `b` in `c`, and its contract says `b &into c`: a contract says exactly what the body keeps, so that callers can go by it; write `b into c`
 fn main {} {}

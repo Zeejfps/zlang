@@ -1,0 +1,32 @@
+// `x into captures` where the value isn't known here (spec §14, Escape check, rule 7), given a
+// function value for x: what it keeps holds the places the value's bind holds, so they can't be
+// this fn's locals, given directly or passed on with `..`.
+
+struct Slot { p: ?*mut u32 }
+type Point = &fn{} -> *mut u32
+type Hold = &fn{ g: Point into captures }
+
+fn point { mut x: u32 } -> *mut u32 { return &x }
+fn store { mut slot: Slot, g: Point } { slot.p = g{} }
+
+fn given { keep: Hold } {
+    let mut x: u32 = 0
+    keep{ g = point{ &x, _ } }
+}
+fn forwarded { keep: Hold } {
+    let mut x: u32 = 0
+    let g: Point = point{ &x, _ }
+    keep{ .. }
+}
+
+fn main {} {
+    let mut slot = Slot{ p = null }
+    given{ keep = store{ &slot, _ } }
+    forwarded{ keep = store{ &slot, _ } }
+}
+
+//# errors:
+//| unknown_held_captures.ctx:14:11: error: `keep` keeps `g` in what it captures, which isn't known here and may outlive local `x`: give it what the caller gave, or call a bind written here or held in a local
+//|   unknown_held_captures.ctx:13:5: note: `x` is declared here
+//| unknown_held_captures.ctx:19:9: error: `keep` keeps `g` in what it captures, which isn't known here and may outlive local `x`: give it what the caller gave, or call a bind written here or held in a local
+//|   unknown_held_captures.ctx:17:5: note: `x` is declared here

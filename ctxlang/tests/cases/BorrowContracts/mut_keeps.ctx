@@ -1,0 +1,74 @@
+// Contracts follow `mut` fields (spec §14, Escape check, rules 4 and 5): what a function keeps of a
+// `mut` field is part of its contract, `into` for what the place given holds and `&into` for the
+// place itself, and a caller checks it as it checks what it keeps of a read-only field.
+
+struct Pair { a: u32, b: u32 }
+struct Ref { p: ?*u32 }
+struct Holder { s: []u8 }
+struct Ring { me: ?*u32, n: u32 }
+struct Node { p: *mut Ref, n: u32 }
+
+// What x holds, kept in y's place: `mut x: Holder into y`.
+fn keep_held { mut x: Holder, mut y: Holder } { y.s = x.s }
+// x's place, a part of it, kept in y's place: `mut x: Pair &into y`.
+fn keep_place { mut x: Pair, mut y: Ref } { y.p = &x.b }
+// x's place kept in x itself, the reflexive `&into x`.
+fn keep_self { mut x: Ring } { x.me = &x.n }
+// Through a pointer that starts from x, `x.p.p`: memory x doesn't own, so never x itself.
+fn keep_through { mut x: Node } { x.p.p = &x.n }
+// A caller's own `mut` field passed on: its summary says the same of it.
+fn pass_on { mut x: Pair, mut y: Ref } { keep_place{ &x, &y } }
+
+fn held_outlives { mut out: Holder } {
+    let mut buf: [4]u8
+    let mut h = Holder{ s = buf[..] }
+    keep_held{ x = &h, y = &out }  //~ error at 16: `keep_held` keeps `x` in `out`, which belongs to the caller and outlives local `buf` whose address it holds //~ note at -2:5: `buf` is declared here //~ note at -3:20: `out` is a context field, declared here
+}
+fn place_outlives { mut out: Ref } {
+    let mut p = Pair{ a = 1, b = 2 }
+    keep_place{ x = &p, y = &out }  //~ error at 17: `keep_place` keeps `x`'s place in `out`, which belongs to the caller and outlives local `p` whose address it holds //~ note at -1:5: `p` is declared here //~ note at -2:21: `out` is a context field, declared here
+}
+// In a local of the same scope: fine, and the local then holds p's address.
+fn place_inside {} -> ?*u32 {
+    let mut p = Pair{ a = 1, b = 2 }
+    let mut r = Ref{ p = null }
+    keep_place{ x = &p, y = &r }
+    return r.p  //~ error at 5: returned value holds the address of local `p` //~ note at -3:5: `p` is declared here
+}
+fn place_inner_scope {} {
+    let mut r = Ref{ p = null }
+    {
+        let mut p = Pair{ a = 1, b = 2 }
+        pass_on{ x = &p, y = &r }  //~ error at 18: `pass_on` keeps `x`'s place in `r`, which outlives local `p` whose address it would hold //~ note at -1:9: `p` is declared here //~ note at -3:5: `r` is declared here
+    }
+}
+// Kept in itself, the place the caller passed holds its own address.
+fn self_kept {} -> u32 {
+    let mut g = Ring{ me = null, n = 1 }
+    keep_self{ x = &g }
+    return g.n
+}
+fn self_returned {} -> Ring {
+    let mut g = Ring{ me = null, n = 1 }
+    keep_self{ x = &g }
+    return g  //~ error at 5: returned value holds the address of local `g` //~ note at -2:5: `g` is declared here
+}
+fn through_local { mut target: Ref } -> u32 {
+    let mut n = Node{ p = &target, n = 1 }
+    keep_through{ x = &n }  //~ error at 19: `keep_through` keeps `x`'s place where `x` points, in memory local `n` doesn't own, which may outlive it: keep it in another field's place, or pass a place that outlives what `x` points to //~ note at -1:5: `n` is declared here
+    return n.n
+}
+// Given on, it is the caller's caller's to check.
+fn through_field { mut x: Node } { keep_through{ &x } }
+
+fn main {} {
+    let mut out = Holder{ s = "" }
+    held_outlives{ &out }
+    let mut r = Ref{ p = null }
+    place_outlives{ out = &r }
+    _ = place_inside{}
+    place_inner_scope{}
+    _ = self_kept{}
+    _ = self_returned{}
+    _ = through_local{ target = &r }
+}

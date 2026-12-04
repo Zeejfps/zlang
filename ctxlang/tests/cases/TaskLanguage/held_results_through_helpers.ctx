@@ -1,0 +1,64 @@
+// What the tasks a function value starts return, given to a named fn that starts them (spec
+// §14, Escape check, rule 9): the fn's contract carries the value, and with it the places its
+// bind holds, success and error alike, given or passed on with `..`.
+
+use std::{Threads, task}
+
+struct S { n: u32 }
+error bad{ p: *mut S }
+fn point { mut s: S } -> *mut S { return &s }
+fn fail { mut s: S } -> ! { return bad{ p = &s } }
+fn submit { mut threads: Threads, mut h: task::Task(*mut S), f: &thread fn{} -> *mut S } {}
+fn submit_err { mut threads: Threads, mut h: task::Task(!), f: &thread fn{} -> ! } {}
+type Submit = fn{ mut threads: Threads, mut h: task::Task(*mut S), f: &thread fn{} -> *mut S into h }
+type SubmitErr = fn{ mut threads: Threads, mut h: task::Task(!), f: &thread fn{} -> ! into h }
+fn relay { mut threads: Threads, mut h: task::Task(*mut S), launch: Submit, f: &thread fn{} -> *mut S } { launch{ &threads, &h, f } }
+fn relay_err { mut threads: Threads, mut h: task::Task(!), launch: SubmitErr, f: &thread fn{} -> ! } { launch{ &threads, &h, f } }
+
+fn ok_result { mut threads: Threads, launch: Submit } -> *mut S {
+    let mut s = S{ n = 0 }
+    let mut h: task::Task(*mut S)
+    relay{ &threads, &h, launch, f = point{ &s, _ } }
+    return task::wait{ &threads, task = &h }
+}
+fn err_result { mut threads: Threads, launch: SubmitErr } -> ! {
+    let mut s = S{ n = 0 }
+    let mut h: task::Task(!)
+    relay_err{ &threads, &h, launch, f = fail{ &s, _ } }
+    try task::wait{ &threads, task = &h }
+}
+fn forwarded { mut threads: Threads, launch: Submit } -> *mut S {
+    let mut s = S{ n = 0 }
+    let mut h: task::Task(*mut S)
+    let f: &thread fn{} -> *mut S = point{ &s, _ }
+    relay{ &threads, &h, launch, .. }
+    return task::wait{ &threads, task = &h }
+}
+fn forwarded_err { mut threads: Threads, launch: SubmitErr } -> ! {
+    let mut s = S{ n = 0 }
+    let mut h: task::Task(!)
+    let f: &thread fn{} -> ! = fail{ &s, _ }
+    relay_err{ &threads, &h, launch, .. }
+    try task::wait{ &threads, task = &h }
+}
+
+fn main { mut threads: Threads } {
+    _ = ok_result{ &threads, launch = submit }
+    err_result{ &threads, launch = submit_err } iferr {}
+    _ = forwarded{ &threads, launch = submit }
+    forwarded_err{ &threads, launch = submit_err } iferr {}
+}
+
+//# errors:
+//| held_results_through_helpers.ctx:22:5: error: the returned value may point into `s`, which the task read: the task `relay` starts may return its `f`; use it here, or give the task data that outlives this function
+//|   held_results_through_helpers.ctx:19:5: note: `s` is declared here
+//|   held_results_through_helpers.ctx:21:10: note: the task that reads it starts here
+//| held_results_through_helpers.ctx:28:5: error: this error may point into `s`, which the task read: the task `relay_err` starts may return its `f` in its error; handle the error here, or give the task data that outlives this function
+//|   held_results_through_helpers.ctx:25:5: note: `s` is declared here
+//|   held_results_through_helpers.ctx:27:14: note: the task that reads it starts here
+//| held_results_through_helpers.ctx:35:5: error: the returned value may point into `s`, which the task read: the task `relay` starts may return its `f`; use it here, or give the task data that outlives this function
+//|   held_results_through_helpers.ctx:31:5: note: `s` is declared here
+//|   held_results_through_helpers.ctx:34:10: note: the task that reads it starts here
+//| held_results_through_helpers.ctx:42:5: error: this error may point into `s`, which the task read: the task `relay_err` starts may return its `f` in its error; handle the error here, or give the task data that outlives this function
+//|   held_results_through_helpers.ctx:38:5: note: `s` is declared here
+//|   held_results_through_helpers.ctx:41:14: note: the task that reads it starts here

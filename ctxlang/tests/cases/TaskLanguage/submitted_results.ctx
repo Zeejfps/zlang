@@ -1,0 +1,47 @@
+// What the tasks a lent function value starts return (spec §14, Escape check, rule 9): they may
+// point at the places its bind holds, success and error alike, given or passed on with `..`.
+
+use std::{Threads, task}
+
+struct S { n: u32 }
+error bad{ p: *mut S }
+fn point { mut s: S } -> *mut S { return &s }
+fn fail { mut s: S } -> ! { return bad{ p = &s } }
+fn submit { mut threads: Threads, mut h: task::Task(*mut S), f: &thread fn{} -> *mut S } {}
+fn submit_err { mut threads: Threads, mut h: task::Task(!), f: &thread fn{} -> ! } {}
+type Submit = fn{ mut threads: Threads, mut h: task::Task(*mut S), f: &thread fn{} -> *mut S into h }
+type SubmitErr = fn{ mut threads: Threads, mut h: task::Task(!), f: &thread fn{} -> ! into h }
+
+fn ok_result { mut threads: Threads, launch: Submit } -> *mut S {
+    let mut s = S{ n = 0 }
+    let mut h: task::Task(*mut S)
+    launch{ &threads, &h, f = point{ &s, _ } }
+    return task::wait{ &threads, task = &h }
+}
+fn err_result { mut threads: Threads, launch: SubmitErr } -> ! {
+    let mut s = S{ n = 0 }
+    let mut h: task::Task(!)
+    launch{ &threads, &h, f = fail{ &s, _ } }
+    try task::wait{ &threads, task = &h }
+}
+fn forwarded { mut threads: Threads, launch: Submit } -> *mut S {
+    let mut s = S{ n = 0 }
+    let mut h: task::Task(*mut S)
+    let f: &thread fn{} -> *mut S = point{ &s, _ }
+    launch{ &threads, &h, .. }
+    return task::wait{ &threads, task = &h }
+}
+
+fn main { mut threads: Threads } {
+    _ = ok_result{ &threads, launch = submit }
+    err_result{ &threads, launch = submit_err } iferr {}
+    _ = forwarded{ &threads, launch = submit }
+}
+
+//# errors:
+//| submitted_results.ctx:19:5: error: returned value holds the address of local `s`
+//|   submitted_results.ctx:16:5: note: `s` is declared here
+//| submitted_results.ctx:25:5: error: `try` would return an error that may hold the address of local `s`
+//|   submitted_results.ctx:22:5: note: `s` is declared here
+//| submitted_results.ctx:32:5: error: returned value holds the address of local `s`
+//|   submitted_results.ctx:28:5: note: `s` is declared here

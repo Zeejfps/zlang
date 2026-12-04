@@ -40,13 +40,15 @@ namespace types {
     struct Field { name: []u8, mutable: bool, ty: Id }
 
     // One part of a function's borrowing contract (§14, Escape check): field arg may be kept by
-    // the result, if into is empty (`-> T from arg`), or, a read-only one, in field into
-    // (`arg: T into into`). place: the result may point at the place given for `mut` field
-    // arg (`-> T from &arg`), where without it it may point into what that place holds. A
-    // function type's are sorted (sorted_keeps), so equal contracts are equal.
+    // the result, if into is empty (`-> T from arg`), or in field into (`arg: T into into`), what
+    // it holds for a `mut` one. place: the place given for `mut` field arg itself, which the
+    // result may point at (`-> T from &arg`), or which may be kept in field into (`mut arg: T
+    // &into into`). A function type's are sorted (sorted_keeps), so equal contracts are equal.
     // fresh: not a field's but the contract's `fresh` (arg and into empty): the result is fresh
     // memory, which holds nothing yet (§14, Escape check, rule 5). It is first when sorted.
-    struct Keep { arg: []u8, into: []u8, place: bool = false, fresh: bool = false }
+    // captures: not a field's but a function type's `captures into into` (arg empty): a value of
+    // the type may keep what it captures in field into (§5). After fresh when sorted.
+    struct Keep { arg: []u8, into: []u8, place: bool = false, fresh: bool = false, captures: bool = false }
 
     // decl indexes the checker's table of declarations (check::Decl).
     union Type {
@@ -211,6 +213,7 @@ namespace types {
     // place, then by into.
     fn keep_order { a: Keep, b: Keep } -> i32 {
         if a.fresh != b.fresh { return if a.fresh { -1 } else { 1 } }
+        if a.captures != b.captures { return if a.captures { -1 } else { 1 } }
         let c = bytes_order{ a = a.arg, b = b.arg }
         if c != 0 { return c }
         if a.place != b.place { return if a.place { 1 } else { -1 } }

@@ -1,0 +1,48 @@
+// A call through a value that may be several (spec §14, Escape check, rule 7): each known one is
+// checked as a call of its fn, from the values given anywhere in the body, loops included, and
+// the value's type's contract besides, for any not known here.
+
+struct World { last: []u8 }
+fn copy { mut a: World, mut b: World } { b.last = a.last }
+fn store { mut w: World, mut vm: World } { w.last = vm.last }
+fn noop { mut vm: World } {}
+type Engine = &fn{ mut vm: World into captures }
+
+// A known value among unknown ones: still checked.
+fn mixed { mut outer: World, supplied: &fn{}, which: bool } {
+    let mut src = World{ last = "" }
+    let known = copy{ a = &src, b = &outer, _ }
+    let f = if which { supplied } else { known }
+    let mut buf: [4]u8
+    src.last = buf[..]
+    f{}
+}
+// A value given in a loop after the call that uses it, through an alias.
+fn looped { mut outer: World } {
+    let mut buf: [4]u8
+    let mut vm = World{ last = buf[..] }
+    let mut f: Engine = noop
+    let mut g: Engine = noop
+    for _ in 0..2 {
+        g = f
+        f = store{ w = &outer, _ }
+        g{ &vm }
+    }
+}
+
+fn main {} {
+    let mut w = World{ last = "" }
+    mixed{ outer = &w, supplied = noop{ vm = &w, _ }, which = true }
+    looped{ outer = &w }
+}
+
+
+//# errors:
+//| captured_alternatives.ctx:18:6: error: `copy` keeps `a` in `outer`, which belongs to the caller and outlives local `buf` whose address it holds
+//|   captured_alternatives.ctx:18:6: note: called through `f`, of type &fn{}, whose contract the call is held to as well
+//|   captured_alternatives.ctx:16:5: note: `buf` is declared here
+//|   captured_alternatives.ctx:12:12: note: `outer` is a context field, declared here
+//| captured_alternatives.ctx:29:12: error: `store` keeps `vm` in `outer`, which belongs to the caller and outlives local `buf` whose address it holds
+//|   captured_alternatives.ctx:29:10: note: called through `g`, of type &fn{ mut vm: World into captures }, whose contract the call is held to as well
+//|   captured_alternatives.ctx:22:5: note: `buf` is declared here
+//|   captured_alternatives.ctx:21:13: note: `outer` is a context field, declared here

@@ -1,0 +1,40 @@
+// A call through a function value whose type says it lends into a handle it is given (spec §5;
+// §15, Tasks, rules 7 to 10) lends as a direct call of a fn that does: what it holds is the
+// task's until the handle is ended.
+
+use std::{Threads, task}
+
+struct S { n: u32 }
+fn work { mut s: S } -> u32 {
+    s.n = s.n + 1
+    return s.n
+}
+fn go { mut threads: Threads, mut h: task::Task(u32), mut s: S } {
+    task::start{ &threads, task = &h, run = work{ &s, _ } }
+}
+
+type Go = fn{ mut threads: Threads, mut h: task::Task(u32), mut s: S &into h }
+type Starter = &fn{ mut threads: Threads, mut h: task::Task(u32) } captures into h
+
+fn through { mut threads: Threads, f: Go } -> u32 {
+    let mut s = S{ n = 0 }
+    let mut t: task::Task(u32)
+    f{ &threads, h = &t, &s }
+    s.n = 5  //~ error at 6: `s.n` is lent into `t` at 22:6, and held until `t` is ended
+    return task::wait{ &threads, task = &t }
+}
+fn captured { mut threads: Threads, f: Starter } -> u32 {
+    let mut t: task::Task(u32)
+    f{ &threads, h = &t }
+    return task::wait{ &threads, task = &t }
+}
+fn bound { mut threads: Threads } -> u32 {
+    let mut s = S{ n = 0 }
+    let n = captured{ &threads, f = go{ &s, _ } }
+    return n + s.n
+}
+
+fn main { mut threads: Threads } {
+    _ = through{ &threads, f = go }
+    _ = bound{ &threads }
+}

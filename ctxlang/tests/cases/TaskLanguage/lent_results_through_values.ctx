@@ -1,0 +1,41 @@
+// What the tasks a call through a function value starts return (spec §14, Escape check, rule
+// 9): no type says it, so it may be what the value lends, its places and what they hold, in
+// the tasks' success and their error alike.
+
+use std::{Threads, task}
+
+struct S { n: u32 }
+error bad{ p: *mut S }
+fn point { mut s: S } -> *mut S { return &s }
+fn fail { mut s: S } -> ! { return bad{ p = &s } }
+fn go { mut threads: Threads, mut h: task::Task(*mut S), mut s: S } {
+    task::start{ &threads, task = &h, run = point{ &s, _ } }
+}
+fn go_err { mut threads: Threads, mut h: task::Task(!), mut s: S } {
+    task::start{ &threads, task = &h, run = fail{ &s, _ } }
+}
+type Go = fn{ mut threads: Threads, mut h: task::Task(*mut S), mut s: S &into h }
+type GoErr = fn{ mut threads: Threads, mut h: task::Task(!), mut s: S &into h }
+
+fn ok_result { mut threads: Threads, f: Go } -> *mut S {
+    let mut s = S{ n = 0 }
+    let mut h: task::Task(*mut S)
+    f{ &threads, &h, &s }
+    return task::wait{ &threads, task = &h }
+}
+fn err_result { mut threads: Threads, f: GoErr } -> ! {
+    let mut s = S{ n = 0 }
+    let mut h: task::Task(!)
+    f{ &threads, &h, &s }
+    try task::wait{ &threads, task = &h }
+}
+fn main { mut threads: Threads } {
+    _ = ok_result{ &threads, f = go }
+    err_result{ &threads, f = go_err } iferr {}
+}
+
+//# errors:
+//| lent_results_through_values.ctx:24:5: error: returned value holds the address of local `s`
+//|   lent_results_through_values.ctx:21:5: note: `s` is declared here
+//| lent_results_through_values.ctx:30:5: error: `try` would return an error that may hold the address of local `s`
+//|   lent_results_through_values.ctx:27:5: note: `s` is declared here

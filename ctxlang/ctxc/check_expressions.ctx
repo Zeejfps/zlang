@@ -788,6 +788,9 @@ namespace check {
                 let t = expr{ &c, e = x.*, exp = types::NO_TYPE }
                 if not check_place{ &c, e = x.* } { return types::ERROR }
                 let m = place_mutable{ c, e = x.* }
+                // A local holding a function value whose address is taken may be given another
+                // value through it, which no assignment here shows (fn_place_given).
+                if m { fn_place_given{ &c, place = x.* } }
                 return types::ptr{ s = &c.ty, elem = t, mutable = m }
             }
             ifx{ x } => { return check_if{ &c, x, at = expr_at{ e }, exp, value = true, may_leave = false, drop = false } }
@@ -915,6 +918,12 @@ namespace check {
         let plain = derives_raw{ &c, e }
         c.tasks_off = false
         return not has_id{ xs = plain, n = v }
+    }
+
+    // Which part of what a task returns a value of type t is most likely from: an error's,
+    // TASK_ERR; any other value's, TASK_OK.
+    fn value_part { c: Checker, t: Id } -> u32 {
+        return if is_set_type{ c, t } { TASK_ERR } else { TASK_OK }
     }
 
     // The message about a value, `what`, that may point into local v through what a task returns

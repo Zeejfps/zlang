@@ -1,0 +1,26 @@
+// A fn that lends what its caller gave through a function value (spec §15, Tasks, rule 10):
+// nothing of its own is in the loan, but its caller's loan reads what the caller gave.
+
+use std::{Threads, task}
+
+struct Input { data: []u8 }
+fn sum { src: Input } -> u32 { return @as(u32, src.data.len) }
+fn go { mut threads: Threads, mut h: task::Task(u32), mut src: Input } {
+    task::start{ &threads, task = &h, run = sum{ src, _ } }
+}
+type Go = fn{ mut threads: Threads, mut h: task::Task(u32), mut src: Input into h }
+
+fn relay { mut threads: Threads, mut src: Input, mut h: task::Task(u32), f: Go } { f{ &threads, &h, &src } }
+
+fn main { mut threads: Threads } {
+    let mut buf: [4]u8
+    let mut src = Input{ data = buf[..] }
+    let mut t: task::Task(u32)
+    relay{ &threads, &src, h = &t, f = go }
+    buf[0] = 1
+    _ = task::wait{ &threads, task = &t }
+}
+
+//# errors:
+//| symbolic_loans.ctx:20:8: error: `buf` is read by what was lent into `t` at 19:10: it can't be written until `t` is ended
+//|   symbolic_loans.ctx:19:10: note: lent here; to share `buf` with the task while it runs, under a mutex or with atomics, take a slice before this, `let s: []mut u8 = buf[..]`, and use `s` in the task and after

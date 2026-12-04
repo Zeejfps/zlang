@@ -63,13 +63,15 @@ fn parse_options { args: Args } -> !Options {
 
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut gpu: render::Gpu, args: Args } -> !i32 {
     let opts = try parse_options{ args }
-    let mut heap = heap::new{ &mem }
     let mut recs = try data::reserve_arena{ &mem, size = 128 << 20 }
     defer data::release_arena{ &mem, a = &recs }
+    // The heap's state lives in recs: what is allocated from the heap keeps its address, which
+    // can't be a local's (spec §14, Escape check, rule 4).
+    let heap = try alloc::new(heap::Heap, arena::Arena){ realloc = arena::alloc, heap = &recs, value = heap::new{ &mem } }
     let mut scratch = try data::reserve_arena{ &mem, size = 64 << 20 }
     defer data::release_arena{ &mem, a = &scratch }
     // Errors name records by bytes in the arenas: report one before they are released.
-    run{ &io, &fs, &mem, &clock, gpu, &heap, &recs, &scratch, opts } iferr err{ error } {
+    run{ &io, &fs, &mem, &clock, gpu, heap, &recs, &scratch, opts } iferr err{ error } {
         io::eprint_fmt{ &io, text = @fmt("view_demo: FAIL: {}\n", error) }
         return 1
     }

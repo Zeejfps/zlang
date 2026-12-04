@@ -1,0 +1,37 @@
+// What a task is given that was read out of a `mut` field's place, through a local or a call
+// (spec §15, Tasks, rules 9 and 10): the wrapper's loan reads what the field's place holds, and
+// its caller's loan what the caller gave for it.
+
+use std::{Threads, task}
+
+struct Input { data: []u8 }
+fn read { data: []u8 } -> u32 { return @as(u32, data.len) }
+fn identity { s: []u8 } -> []u8 { return s }
+fn via_local { mut threads: Threads, mut h: task::Task(u32), mut src: Input } {
+    let data = src.data
+    task::start{ &threads, task = &h, run = read{ data, _ } }
+}
+fn via_call { mut threads: Threads, mut h: task::Task(u32), mut src: Input } {
+    task::start{ &threads, task = &h, run = read{ data = identity{ s = src.data }, _ } }
+}
+
+fn main { mut threads: Threads } {
+    let mut buf: [4]u8
+    let mut src = Input{ data = buf[..] }
+    let mut t: task::Task(u32)
+    via_local{ &threads, h = &t, &src }
+    buf[0] = 1
+    _ = task::wait{ &threads, task = &t }
+    via_call{ &threads, h = &t, &src }
+    buf[0] = 2
+    _ = task::wait{ &threads, task = &t }
+}
+
+
+
+
+//# errors:
+//| contents_through_locals.ctx:23:8: error: `buf` is read by what was lent into `t` at 22:14: it can't be written until `t` is ended
+//|   contents_through_locals.ctx:22:14: note: lent here; to share `buf` with the task while it runs, under a mutex or with atomics, take a slice before this, `let s: []mut u8 = buf[..]`, and use `s` in the task and after
+//| contents_through_locals.ctx:26:8: error: `buf` is read by what was lent into `t` at 25:13: it can't be written until `t` is ended
+//|   contents_through_locals.ctx:25:13: note: lent here; to share `buf` with the task while it runs, under a mutex or with atomics, take a slice before this, `let s: []mut u8 = buf[..]`, and use `s` in the task and after

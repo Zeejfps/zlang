@@ -66,12 +66,20 @@ undefined behaviour. That exemption goes.
    | Source | Destination | Rule |
    |---|---|---|
    | unbound | unbound | the type's own field contracts |
-   | unbound | captured | an error (no type can say it) |
+   | unbound | captured | the type must write `mut x: T into captures` (else an error) |
    | captured | unbound | the type must write `captures into y` |
    | captured | captured | checked at each call of the value, as today |
 
    A bind whose fn lends a captured field into a captured handle is an error; a start's own
    `run`, lent into the start's handle field, isn't such a bind.
+
+   `into captures` (added after step 1's review) says the function may keep what its argument
+   for that field holds in what the value captures. A call through such a value is checked
+   against the actual captured destinations, known where the bind was made; a fn that receives
+   such a value and calls it carries the effect in its own contract (what it passes is kept into
+   its fn-valued field's captures), so its callers check it against the bind they gave. It
+   survives conversion and rebinding. Captured handles stay refused: a loan into a captured
+   handle has no destination a type can name.
 
 ## 2. `#shared` types (§15, Tasks, new rules)
 

@@ -2,7 +2,7 @@
 // (`Slot(Ref)` is `?[]mut Id`, `Pair(Ref, Words)` is `Pair(Id, []Ref)`), never through a
 // distinct type (`Handle` isn't u32, but `Held`, its alias, is `Handle`): a declaration by its
 // full path (`list::List` is `std::list::List`), a function type by its fields' names, its
-// kind and its contract (`from x`) too, an unknown type by its text. Array lengths are one where
+// kind and its contract (`from x`, `&into`, `captures into`, `into captures`) too, an unknown type by its text. Array lengths are one where
 // their texts are or both are integer literals of one value (`4`, `0x4`, `0b100`; `4_0` and
 // `40`); any other length is compared as written (`[N]`, `[2 * 2]`). strip_aliases follows the
 // outer alias only, strip_all_aliases each at every depth, its arguments, elements, fields and
@@ -30,6 +30,10 @@
 //| f2 isn't f3
 //| f2 isn't f4
 //| f5 isn't f6
+//| f7 isn't f8
+//| f9 isn't f10
+//| f11 isn't f10
+//| f9 is f9
 //| r1 is r2
 //| g1 is g2
 //| g1 isn't u
@@ -39,6 +43,9 @@
 //| s2: outer ?[]mut Ref, all ?[]mut u32
 //| p2: outer Pair(Ref, Words), all Pair(u32, []u32)
 //| f1: outer fn{ x: Id } -> Ref, all fn{ x: u32 } -> u32
+//| f7: outer fn{ mut x: Words &into y, mut y: Words }, all fn{ mut x: []u32 &into y, mut y: []u32 }
+//| f9: outer &fn{ mut x: Words } captures into x, all &fn{ mut x: []u32 } captures into x
+//| f11: outer &fn{ mut x: Words into captures }, all &fn{ mut x: []u32 into captures }
 //| r1: outer !Ref, all !u32
 //| l1: outer std::list::List(Id, u8), all std::list::List(u32, u8)
 //# remove {work:.}

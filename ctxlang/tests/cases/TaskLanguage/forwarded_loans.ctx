@@ -1,0 +1,25 @@
+// A handle and a place passed on with `..` (spec §3, rule 7) lend as when written (§15, Tasks,
+// rule 10): the wrapper's summary holds the place, and its caller's loan does.
+
+use std::{Threads, task}
+
+struct S { n: u32 }
+fn work { mut s: S } -> u32 {
+    s.n = s.n + 1
+    return s.n
+}
+fn go { mut threads: Threads, mut h: task::Task(u32), mut s: S } {
+    task::start{ &threads, task = &h, run = work{ &s, _ } }
+}
+fn fwd { mut threads: Threads, mut h: task::Task(u32), mut s: S } { go{ .. } }
+
+fn main { mut threads: Threads } {
+    let mut s = S{ n = 0 }
+    let mut t: task::Task(u32)
+    fwd{ &threads, h = &t, &s }
+    s.n = 3
+    _ = task::wait{ &threads, task = &t }
+}
+
+//# errors:
+//| forwarded_loans.ctx:20:6: error: `s.n` is lent into `t` at 19:8, and held until `t` is ended

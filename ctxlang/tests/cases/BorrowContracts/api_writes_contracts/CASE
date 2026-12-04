@@ -1,10 +1,14 @@
 // `ctxc api` writes, in a folder's first api.ctx, what each fn keeps (spec §14, Escape check,
-// rule 6), where its signature doesn't say it already: `from` after its result and `into`
-// after a field's type. The program builds with the api.ctx it wrote.
+// rule 6), where its signature doesn't say it already: `from` after its result, and `into` and
+// `&into` after a field's type, of a `mut` field's too, what a fn lends into a handle among
+// them. The program builds and runs with the api.ctx it wrote, which its bodies are held to.
 //# $ ctxc api . lib/table
 //# stdout:
-//| wrote lib/table/api.ctx: 6 declarations
+//| wrote lib/table/api.ctx: 9 declarations
 //# file lib/table/api.ctx:
+//| use std::Threads
+//| use std::task
+//|
 //| namespace table {
 //|     struct Table { names: [][]u8 }
 //|     struct Last { name: []u8 }
@@ -15,6 +19,11 @@
 //|     fn count { t: Table } -> usize
 //|     // Already says so.
 //|     fn whole { t: Table } -> Table from t
+//|     struct Ref { name: ?*[]u8 }
+//|     // Copies what one holds into the other, and points at the place of a third.
+//|     fn copy { mut a: Last into b, mut b: Last, mut c: Last &into r, mut r: Ref }
+//|     // Starts a task that holds `last` until `h` is ended.
+//|     fn measure { mut threads: Threads, mut h: task::Task(u32), mut last: Last &into h }
 //| }
 //# $ ctxc run .
-//# exit: 7
+//# exit: 4

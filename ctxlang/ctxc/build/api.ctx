@@ -300,7 +300,8 @@ namespace build {
         optional{ elem: *Type },
         slice{ mutable: bool, elem: *Type },
         array{ len: []u8, elem: *Type },
-        function{ bound: bool, thread: bool, external: bool, params: []ContextField, result: ?*Type, fresh: bool, from: [][]u8 },
+        // captures: the fields after `captures into`, where a value keeps what it captures (§5).
+        function{ bound: bool, thread: bool, external: bool, params: []ContextField, result: ?*Type, fresh: bool, from: [][]u8, captures: [][]u8 },
         failable{ set: ?*Type, elem: ?*Type },
         error_set{ members: []Type, open: bool },
         unknown{ text: []u8, reason: Unresolved },
@@ -322,9 +323,10 @@ namespace build {
     //     (`a(T)::B`), or `..` but last in `error(...)`
     enum Unresolved: u8 { not_found, no_std, names_namespace, names_value, generic_with_arguments, builtin_with_arguments, alias_cycle, not_parsed, malformed }
 
-    // A field of a function type's context, `mut` or not, and the fields it is kept `into`
-    // (spec §14, Escape check, rule 5), none without `into`.
-    struct ContextField { name: []u8, mutable: bool, ty: Type, into: [][]u8 }
+    // A field of a function type's context, `mut` or not, the fields it is kept `into` and,
+    // a `mut` one's place, `&into` (spec §14, Escape check, rules 4 and 5), none without them;
+    // `into captures` is `captures` among into.
+    struct ContextField { name: []u8, mutable: bool, ty: Type, into: [][]u8, place_into: [][]u8 = [] }
 
     // ty with the `type` aliases it names followed to what they name: an alias of an alias to
     // the last one's type, and a generic one's with its arguments in place of its parameters

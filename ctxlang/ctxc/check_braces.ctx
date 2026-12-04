@@ -325,6 +325,7 @@ namespace check {
                                 mut_arg{ &c, e = it.value, at, t = want }
                             }
                             handle_flow{ &c, e = x.* }
+                            fn_place_given{ &c, place = x.* }
                         }
                         else => {
                             let at = expr{ &c, e = it.value, exp = want }
@@ -388,7 +389,7 @@ namespace check {
             error{ &c, at = expr_at{ e }, msg = utf8::view{ b = m } }
         }
         let refs = check_exclusive{ &c, e, items, fields, callee = call_decl, name }
-        if not bind and not starting { if e.k is braced{ callee } { late{ &c, x = Late::keeps{ e, callee = callee.*, items, fields, name } } } }
+        if not starting { if e.k is braced{ callee } { late{ &c, x = Late::keeps{ e, callee = callee.*, items, fields, name, bind } } } }
         if not bind and starting {
             late{ &c, x = Late::lend{ e, d = call_decl, items } }
             lend_results{ &c, e, d = call_decl, items }
@@ -545,8 +546,29 @@ namespace check {
                 try! list::push{ list = &out, item = k }
                 continue
             }
-            if types::find_field{ fields = gone, name = k.arg } == null { continue }
-            if k.into.len > 0 and types::find_field{ fields = gone, name = k.into } == null { continue }
+            let to_gone = k.into.len > 0 and types::find_field{ fields = gone, name = k.into } != null
+            let arg_gone = k.arg.len > 0 and types::find_field{ fields = gone, name = k.arg } != null
+            // What a value bound keeps in what it captures: still so of a field the bind leaves,
+            // and what it captures, still where it did if the bind leaves that.
+            if k.captures {
+                if (k.arg.len > 0 and arg_gone) or (k.arg.len == 0 and to_gone) { try! list::push{ list = &out, item = k } }
+                continue
+            }
+            if k.into.len > 0 {
+                // A field the bind gives, kept in one it leaves: what it captures, kept there;
+                // one it leaves, kept in one it gives: kept in what it captures (§5).
+                if arg_gone and to_gone {
+                    try! list::push{ list = &out, item = k }
+                } else if to_gone {
+                    try! list::push{ list = &out, item = types::Keep{ arg = "", into = k.into, captures = true, .. } }
+                } else if arg_gone and not k.place {
+                    try! list::push{ list = &out, item = types::Keep{ arg = k.arg, into = "captures", captures = true, .. } }
+                } else if arg_gone {
+                    try! list::push{ list = &out, item = types::Keep{ arg = k.arg, into = "captures", place = true, captures = true, .. } }
+                }
+                continue
+            }
+            if not arg_gone { continue }
             try! list::push{ list = &out, item = k }
         }
         return list::items{ list = out }
@@ -578,6 +600,21 @@ namespace check {
         return true
     }
 
+    // `&p` taken, as for a `mut` field of a call: a local holding a function value may be given
+    // another value through the pointer, which no assignment here shows. It is any value from
+    // then on (bounds_of): what is known of its values only adds checks.
+    fn fn_place_given { mut c: Checker, place: syntax::Expr } {
+        let p = place_path{ c, e = place } ifnull { return }
+        let v = root_var{ c, v = p.root }
+        if get_var{ c, v }.kind == VarKind::ctx { return }
+        if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = get_var{ c, v }.ty } } is func { add_bounds{ &c, v, e = open_bound{ c } } }
+    }
+
+    // A value no bind is: a call's, which bounds_of takes as any value.
+    fn open_bound { c: Checker } -> syntax::Expr {
+        return syntax::Expr{ id = 0, span = source::Span{ file = 0, start = 0, end = 0 }, at = 0, k = syntax::ExprKind::nil }
+    }
+
     // A `mut` field's argument, of type at where t is wanted: the types match, or at points to a
     // capability that includes the one t points to (§15).
     fn mut_arg { mut c: Checker, e: syntax::Expr, at: Id, t: Id } {
@@ -591,6 +628,10 @@ namespace check {
     fn forwarded { mut c: Checker, f: types::Field, v: u32, at: source::Span, callee: []u8 } -> Forward {
         check_read{ &c, v, at }
         let x = get_var{ c, v }
+        // A handle passed on touches loans, as `&h` does (handle_flow).
+        if holds_handle{ c, t = x.ty } { mark_tasky{ &c } }
+        // A function value given to a `mut` field may be replaced by the call (fn_place_given).
+        if f.mutable and types::get{ s = c.ty, id = types::prune{ s = c.ty, t = x.ty } } is func { add_bounds{ &c, v, e = open_bound{ c } } }
         if f.mutable {
             let arg = types::ptr{ s = &c.ty, elem = x.ty, mutable = x.mutable }
             // A `[]mut` slice that isn't mutable, for a `mut` field of its type: one error, as
