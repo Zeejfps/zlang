@@ -429,10 +429,27 @@ namespace check {
                 }
             }
             if w and has_id{ xs = l.reads, n = p.place.root } {
+                share_note{ &c, root = p.place.root, at = l.at }
                 errorf{ &c, at, msg = @fmt("`{}` is read by what was lent into `{}` at {}: it can't be written until `{}` is ended", get_var{ c, v = p.place.root }.name, place_str{ c, p = l.handle }.bytes, tw_at{ c, at = l.at }.bytes, place_str{ c, p = l.handle }.bytes) }
                 return
             }
         }
+    }
+
+    // The note under a write of what a running task reads, at the start that lent it: the way to
+    // share it with the task while it runs is a pointer taken before the start, since places
+    // through one aren't checked (§15, Tasks, rule 9), as when the task takes `p: *mut T` and
+    // was given `&x`. Not under a place the task holds, which a `mut` field gave it alone. Only
+    // for a local with a name.
+    fn share_note { mut c: Checker, root: u32, at: source::Span } {
+        let v = get_var{ c, v = root }
+        if v.name.len == 0 { return }
+        // An array is shared through a slice of it, which is unchecked as a pointer is.
+        if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = v.ty } } is array{ elem } {
+            notef{ &c, at, msg = @fmt("lent here; to share `{}` with the task while it runs, under a mutex or with atomics, take a slice before this, `let s: []mut {} = {}[..]`, and use `s` in the task and after", v.name, tstr{ c, t = elem }.bytes, v.name) }
+            return
+        }
+        notef{ &c, at, msg = @fmt("lent here; to share `{}` with the task while it runs, under a mutex or with atomics, take a pointer before this, `let p: *mut {} = &{}`, and use `p` in the task and after", v.name, tstr{ c, t = v.ty }.bytes, v.name) }
     }
 
     fn tw_at { c: Checker, at: source::Span } -> utf8::String {

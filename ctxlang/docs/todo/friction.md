@@ -339,14 +339,12 @@ as the write-ups gave them.
     `json::peek_offset{ reader }` (or the offset on `peek_token`'s result) would say it.
     *Hit by 1:* json_gen.
 
-77. **A value shared with a running task is reached through a pointer, and the error doesn't
-    say so.** After `task::start{ &threads, task = &t, run = bump{ shared = &shared, _ } }`,
-    `bump` taking `shared: *mut Shared`, the starter's own `mutex::lock{ mutex = &shared.lock }`
-    is "`shared` is read by what was lent into `t` at 14:16: it can't be written until `t` is
-    ended", though the mutex is what guards it. Places through a pointer aren't checked (spec
-    §15, Tasks, rule 9), so the way is `let s: *mut Shared = &shared` before the start and `s`
-    after it, in the task and the starter alike: a WebSocket's reader task, its writer and the
-    handler that started them all call `websocket::receive{ &net, socket = s, into }` through
-    one pointer. The error naming that way ("share it through a `*mut` local taken before the
-    start") would say it. *Hit by 1:* std's websocket tests (each test's socket, Seen and
-    Report).
+77. **What tasks share is unchecked.** A value a task and its starter both use while it runs is
+    reached through a pointer taken before the start, `let s: *mut Shared = &shared`, since
+    places through a pointer aren't checked (spec §15, Tasks, rule 9); the error for writing
+    what a running task reads says so in a note. But then nothing checks that the shared value
+    is only touched under its mutex: a WebSocket's reader task, its writer and the handler that
+    started them all reach one socket through `s`, correct by the socket's own locking alone.
+    A way to say "shared between tasks, guarded by this lock" that the compiler checks would
+    say it. *Hit by 1:* std's websocket tests (each test's socket, Seen and Report); every
+    zultree connection, with a reading and a sending task, will be written this way.

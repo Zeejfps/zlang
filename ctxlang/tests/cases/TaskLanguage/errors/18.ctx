@@ -12,5 +12,5 @@ fn main { mut threads: Threads } {
     let mut t: task::Task(!u64)
     task::start{ &threads, task = &t, run = look{ s = data[..], _ } }
     let y = data[0]
-    data[0] = 1  //~ error at 9: `data` is read by what was lent into `t` at 13:16: it can't be written until `t` is ended
+    data[0] = 1  //~ error at 9: `data` is read by what was lent into `t` at 13:16: it can't be written until `t` is ended //~ note at -2:16: lent here; to share `data` with the task while it runs, under a mutex or with atomics, take a slice before this, `let s: []mut u8 = data[..]`, and use `s` in the task and after
 }

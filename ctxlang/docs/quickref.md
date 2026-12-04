@@ -374,6 +374,10 @@ fields and leaves the rest zero, `let mut g = task::Group{ .. }`. It is never as
 returned or kept in a struct, only passed to a `mut` field, `task = &t`.
 `task::start{ &threads, task = &t, run = load{ &fs, path, _ } }` lends what the bind borrows
 until `task::wait` ends it, or the handle's scope does, which cancels and waits.
+What a task and its starter both use while it runs, under a mutex or with atomics, is reached
+through a pointer taken before the start, `let p: *mut Shared = &shared`, which both use
+(`run = bump{ shared = p, _ }`, then `mutex::lock{ mutex = &p.lock }`); an array through a slice
+of it. Places through a pointer or a slice aren't checked (§15, Tasks, rule 9).
 A group's first failure cancels the others; `let mut g = task::Group{ failures =
 task::Failures::keep, .. }` keeps them instead, on std's heap, at most `kept` at once (0 for 64),
 for `task::wait_failure{ &threads, group = &g }` (the oldest, or null once the group is empty) and

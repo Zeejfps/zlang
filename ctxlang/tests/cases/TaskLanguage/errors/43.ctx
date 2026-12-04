@@ -1,0 +1,21 @@
+// A task that takes a pointer, given `&shared` in its start, reads `shared` while it runs, so the
+// starter can't write it, even under the mutex inside it; the note says to take the pointer
+// before the start and use it on both sides (spec §15, Tasks, rule 9).
+
+use std::{Threads, mutex, task}
+
+struct Shared { lock: mutex::Mutex, n: i32 }
+
+fn bump { shared: *mut Shared } -> ! {
+    mutex::lock{ mutex = &shared.lock }
+    shared.n = shared.n + 1
+    mutex::unlock{ mutex = &shared.lock }
+}
+
+fn main { mut threads: Threads } {
+    let mut shared = Shared{ lock = mutex::make{}, n = 0 }
+    let mut t: task::Task(!)
+    task::start{ &threads, task = &t, run = bump{ shared = &shared, _ } }
+    shared.n = 2  //~ error at 11: `shared` is read by what was lent into `t` at 18:16: it can't be written until `t` is ended //~ note at -1:16: lent here; to share `shared` with the task while it runs, under a mutex or with atomics, take a pointer before this, `let p: *mut Shared = &shared`, and use `p` in the task and after
+    task::wait{ &threads, task = &t } iferr {}
+}
