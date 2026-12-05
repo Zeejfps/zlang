@@ -143,10 +143,9 @@ namespace sync_tests {
     struct Inbox { bytes: [1024]u8, heap: arena::Arena, items: ?list::List(u32, arena::Arena) }
 
     // The list keeps the arena's address, and the arena the bytes': both are the value's.
-    fn set_up { mut value: Inbox } -> bool {
+    fn set_up { mut value: Inbox } {
         value.heap = arena::new{ buf = value.bytes[..] }
         value.items = list::new(u32, arena::Arena){ realloc = arena::alloc, heap = &value.heap }
-        return true
     }
 
     fn put_item { mut value: Inbox, item: u32 } -> ! {
@@ -175,7 +174,7 @@ namespace sync_tests {
     fn a_list_set_up_in_place_inside_with { mut t: Test, mut threads: Threads } -> ! {
         let empty: Inbox
         let mut inbox = sync::make(Inbox){ &threads, value = empty }
-        @require(&t, sync::with{ guarded = &inbox, run = set_up{ _ } })
+        sync::with{ guarded = &inbox, run = set_up{ _ } }
         let mut g = task::Group{ .. }
         for i in 0..4 { try task::start_concurrent_in{ &threads, group = &g, run = put_items{ inbox = &inbox, from = @as(u32, i) * 4, _ } } }
         try task::wait_all{ &threads, group = &g }

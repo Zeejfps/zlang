@@ -628,10 +628,10 @@ namespace std {
         fn send_frame { mut net: Net, mut threads: Threads, mut sender: Sender, opcode: Opcode, fin: bool, bytes: []u8, data: ?Kind, whole: bool } -> ! {
             let claimed = try sync::when{ &threads, guarded = &sender.state, ready = is_free{ _ }, run = claim{ opcode, fin, data, whole, _ } }
             write_frame{ &net, stream = sender.stream, opcode = claimed.opcode, fin, bytes, mask = claimed.mask } iferr err{ error } {
-                _ = sync::with{ guarded = &sender.state, run = release{ closing = true, _ } }
+                sync::with{ guarded = &sender.state, run = release{ closing = true, _ } }
                 return error
             }
-            _ = sync::with{ guarded = &sender.state, run = release{ closing = opcode == Opcode::close, _ } }
+            sync::with{ guarded = &sender.state, run = release{ closing = opcode == Opcode::close, _ } }
         }
 
         // What a frame that claimed the stream is written with.
@@ -668,11 +668,10 @@ namespace std {
         }
 
         // Gives the stream back after a frame, under the sender's lock (sync::with then wakes the
-        // senders that wait); `closing` if nothing may follow it. Whether a frame may follow.
-        fn release { mut value: SendState, closing: bool } -> bool {
+        // senders that wait); `closing` if nothing may follow it.
+        fn release { mut value: SendState, closing: bool } {
             value.writing = false
             if closing { value.closing = true }
-            return not value.closing
         }
 
         // A frame's head and `bytes` on `stream`, masked with `mask` if there is one: in one send

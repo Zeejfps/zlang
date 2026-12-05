@@ -341,10 +341,9 @@ namespace websocket_tests {
     }
 
     // The reader's failure, under the lock.
-    fn note_failure { mut value: Seen, code: u16 } -> bool {
+    fn note_failure { mut value: Seen, code: u16 } {
         value.failure = code
         value.ended = true
-        return true
     }
 
     // A message the reader received, under the lock: whether it was the server's Close.
@@ -377,7 +376,7 @@ namespace websocket_tests {
     fn read_client { mut net: Net, mut threads: Threads, mut receiver: websocket::Receiver, mut sender: websocket::Sender, into: []mut u8, mut seen: sync::Guarded(Seen) } -> ! {
         while true {
             let message = websocket::receive{ &net, &threads, &receiver, &sender, into } iferr err{ error } {
-                _ = sync::with{ guarded = &seen, run = note_failure{ code = code_of{ error }, _ } }
+                sync::with{ guarded = &seen, run = note_failure{ code = code_of{ error }, _ } }
                 return error
             }
             if sync::with{ guarded = &seen, run = note_message{ message, _ } } { return }
