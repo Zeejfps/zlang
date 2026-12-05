@@ -1,24 +1,28 @@
 // std: websocket. The WebSocket protocol (RFC 6455): messages both ways on one connection, after
-// an HTTP/1.1 handshake. A sans-IO core, and sockets that drive it over http's streams.
+// an HTTP/1.1 handshake. A sans-IO core, and sockets that drive it over http's streams. This
+// folder is a module (spec §10, Modules), and api.ctx its contract: what code outside it names.
 //
 // The core (The core): frame heads parsed from a buffer and written into one, masking, the
 // handshake's Sec-WebSocket-Accept, and a Close's payload. It is pure, with no capability, so it
 // runs in the interpreter and while compiling.
 //
-// A server's socket comes from a handler of http::serve_connection, which accepts the
-// handshake and takes the connection over (http::take_over):
+// A socket is two sides, apart: `receiver`, which receive takes, and which one task at a time
+// holds, checked (it holds a ReceiverMark, so it is never copied or built outside this module);
+// and `sender`, a shared type (spec §15, Tasks, rules 12 to 18), which the sends take, and
+// receive too, for the frames it must send, and which any tasks share. A server's socket comes
+// from a handler of http::serve_connection (`handle = answer{ &threads, _ }`), which accepts the
+// handshake and takes the connection over (http::take_over), built in place:
 //
-//   fn answer { mut net: Net, exchange: http::Exchange } -> ! {
+//   fn answer { mut threads: Threads, mut net: Net, exchange: http::Exchange } -> ! {
 //       if not websocket::is_handshake{ request = exchange.request } {
 //           return http::respond{ &net, exchange, status = 404, headers = [], body = "" }
 //       }
-//       let mut socket = try websocket::accept{ &net, exchange, protocol = "" }
-//       defer websocket::free{ &socket }
+//       let mut socket = try websocket::accept{ &net, &threads, exchange, protocol = "" }
 //       let mut message: [65536]u8
 //       while true {
-//           match try websocket::receive{ &net, &socket, into = message[..] } {
-//               text{ text } => { try websocket::send_text{ &net, &socket, text } }
-//               binary{ bytes } => { try websocket::send_binary{ &net, &socket, bytes } }
+//           match try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = message[..] } {
+//               text{ text } => { try websocket::send_text{ &net, &threads, sender = &socket.sender, text } }
+//               binary{ bytes } => { try websocket::send_binary{ &net, &threads, sender = &socket.sender, bytes } }
 //               close => { return }
 //           }
 //       }
@@ -27,33 +31,34 @@
 // and a client's from connect, over a stream the program connected, with a buffer of its own:
 //
 //   let mut buffer: [16384]u8
-//   let mut socket = try websocket::connect{ &net, &random, stream = http::Stream::plain{ socket = tcp },
+//   let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp },
 //                                            buffer = buffer[..], host = "example.com", target = "/chat",
 //                                            protocols = [], headers = [] }
 //
 // One task receives and any task sends. A WebSocket's point is that either end sends at any
-// time, so a program receives in one task (receive, which only one task calls at a time) and
-// sends from another, or several: send_text, send_binary, send_fragment, send_ping and close may
-// be called from any task, at the same time as receive and each other. Each frame is written
-// whole, while the socket's mutex says a frame is being written: a sender waits on the socket's
-// condition until the frame before it is done, then claims the stream for its own, writes it
-// without holding the mutex, and gives the stream back. receive writes the frames it must (the
-// pong a ping asks for, the Close that answers one) the same way, so they never land inside a
-// frame another task is writing. They may land between the fragments of a message, as RFC 6455
-// §5.4 allows. A message's fragments are one task's to send, since another message's frames
-// can't come between them: send_text or send_binary while a fragmented message is open panics.
-// The masking keys of a client's frames are drawn under the same mutex. A sender waiting for
-// another's frame waits until that frame is written or its write fails, cancelled or not: a
-// task that writes stops when it is cancelled, or the stream fails, and the waiter goes on.
-// The tasks share the socket through a pointer, taken before the first starts (spec §15,
-// Tasks, rule 9), and the task that started them uses it the same way:
+// time, so a program receives in one task and sends from another, or several: the receiving
+// task holds `&socket.receiver` and shares `&socket.sender`, and every sending task, and the
+// task that started them, share `&socket.sender`, with no pointer:
 //
-//   let s: *mut websocket::Socket = &socket
 //   let mut reader: task::Task(!)
-//   try task::start_concurrent{ &threads, task = &reader, run = read_all{ &net, socket = s, _ } }
-//   try websocket::send_text{ &net, socket = s, text }        // while read_all receives
-//   try websocket::close{ &net, socket = s, code = websocket::NORMAL, reason = utf8::from_literal{ "bye" } }
-//   try task::wait{ &threads, task = &reader }                // read_all ends at Message::close
+//   try task::start_concurrent{ &threads, task = &reader,
+//                               run = read_all{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, _ } }
+//   try websocket::send_text{ &net, &threads, sender = &socket.sender, text }      // while read_all receives
+//   try websocket::close{ &net, &threads, sender = &socket.sender, code = websocket::NORMAL, reason = utf8::from_literal{ "bye" } }
+//   try task::wait{ &threads, task = &reader }                                     // read_all ends at Message::close
+//
+// Each frame is written whole, one at a time. The sender's state is a sync::Guarded: a frame
+// claims the stream in it (sync::when, once no frame is being written), drawing a client's
+// masking key there, is written outside the lock, and gives the stream back (sync::with), which
+// wakes the senders that wait. receive sends its frames (the pong a ping asks for, the Close
+// that answers one) the same way, so they never land inside a frame another task is writing.
+// They may land between the fragments of a message, as RFC 6455 §5.4 allows. A message's
+// fragments are one task's to send, since another message's frames can't come between them:
+// send_text or send_binary while a fragmented message is open panics. A sender waiting for
+// another's frame stops, having sent nothing, when its task is cancelled or its deadline passes
+// (task::cancelled, task::deadline_passed); a task that writes stops when it is cancelled, or the
+// stream fails, and gives the stream back. This module is trusted to keep that protocol, as a
+// shared type's module is (spec §15, Tasks, rule 13): nothing but a claim writes to the stream.
 //
 // What receive reads and refuses (RFC 6455 §5): every frame head is checked as it arrives, and
 // a frame that breaks the protocol fails the connection, as §7.1.7 says: the socket sends a
@@ -72,7 +77,8 @@
 // answered with the same code, unless this end sent one first, and then given as
 // Message::close too. Either way the closing handshake is over then: a server's socket shuts
 // its sending side, and a client's waits up to CLOSE_WAIT_NS for the server to close the TCP
-// connection first, as §7.1.1 asks. The program closes the stream after it, and frees the socket.
+// connection first, as §7.1.1 asks. The program closes the stream after it. A socket needs no
+// freeing: its memory goes with its place (spec §15, Tasks, rule 18).
 // A connection that ends without a Close is http::ended_early. receive and connect block: a
 // deadline is the caller's (task::run_within), as is one for a peer that never answers a Close.
 //
@@ -85,57 +91,11 @@ namespace std {
     namespace websocket {
         // ---- the core
 
-        // The only version of the protocol (RFC 6455 §4.1), and the GUID its accept key is made with.
-        const VERSION: []u8 = "13"
-        const GUID: []u8 = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-
-        // A frame head's most bytes: 2, a 64-bit length and a masking key.
-        const FRAME_HEAD_MOST: usize = 14
-        // A control frame's most payload, and a Close's reason's after its code.
-        const CONTROL_MOST: usize = 125
-        const REASON_MOST: usize = 123
-
-        // Status codes a Close carries (RFC 6455 §7.4.1). NO_STATUS is never sent: it is what a
-        // Close without a code is read as.
-        const NORMAL: u16 = 1000
-        const GOING_AWAY: u16 = 1001
-        const PROTOCOL_ERROR: u16 = 1002
-        const UNSUPPORTED_DATA: u16 = 1003
-        const NO_STATUS: u16 = 1005
-        const INVALID_DATA: u16 = 1007
-        const POLICY_VIOLATION: u16 = 1008
-        const TOO_LARGE: u16 = 1009
-        const MISSING_EXTENSION: u16 = 1010
-        const INTERNAL_ERROR: u16 = 1011
-
-        // A frame's opcode (RFC 6455 §5.2). Those from close on are control frames.
-        enum Opcode: u8 { continuation = 0, text = 1, binary = 2, close = 8, ping = 9, pong = 10 }
-
-        // A frame's head: whether it is its message's last, its opcode, its masking key if it is
-        // masked, its payload's length, and how many bytes the head took.
-        struct FrameHead {
-            fin: bool,
-            opcode: Opcode,
-            mask: ?[4]u8,
-            length: u64,
-            size: usize,
-        }
-
-        // A Close's payload: its code (NO_STATUS when it has none) and its reason, UTF-8.
-        struct Close { code: u16, reason: []u8 }
-
-        error protocol{ code: u16 }         // the peer broke RFC 6455: the code of the Close this end sent it
-        error invalid_text                  // a text message, or a Close's reason, that isn't UTF-8: closed with 1007
-        error message_too_large             // a message longer than receive's `into`: closed with 1009
-        error handshake_refused{ status: u16 }  // a client's: the server answered `status`, not 101; a server's: accept refused the request with `status`
-        error bad_handshake                 // a client's: a 101 whose fields don't complete the handshake (RFC 6455 §4.1)
-        error closed                        // a send once this end has sent its Close, or after a frame's write failed
-
         // A frame's head at the start of `buffer`: null while it is incomplete. `masked` is whether
         // frames must be masked, which they must be from a client and mustn't from a server: a
         // server reads with masked true. The header says what is refused, as protocol{ code =
         // PROTOCOL_ERROR }.
-        fn parse_frame_head { buffer: []u8, masked: bool } -> !?FrameHead {
+        fn parse_frame_head { buffer: []u8, masked: bool } -> error(protocol)!?FrameHead {
             if buffer.len < 2 { return null }
             let b0 = buffer[0]
             let b1 = buffer[1]
@@ -226,7 +186,7 @@ namespace std {
         // A Close frame's payload (RFC 6455 §5.5.1): empty is NO_STATUS; otherwise a code that may
         // be sent (is_valid_code) and a UTF-8 reason. One byte, or a code that can't be sent, is
         // protocol{ code = PROTOCOL_ERROR }; a reason that isn't UTF-8 is invalid_text.
-        fn parse_close { payload: []u8 } -> !Close {
+        fn parse_close { payload: []u8 } -> error(protocol, invalid_text)!Close from payload {
             if payload.len == 0 { return Close{ code = NO_STATUS, reason = payload } }
             if payload.len == 1 { return protocol{ code = PROTOCOL_ERROR } }
             let code = @as(u16, read_big{ bytes = payload[..2] })
@@ -278,42 +238,34 @@ namespace std {
             }
         }
 
-        // ---- sockets
+        // ---- sockets: Socket, Receiver, Message, Kind and CLOSE_WAIT_NS are in api.ctx
 
-        // What a message holds.
-        enum Kind: u8 { text, binary }
-
-        // What receive gives: a message, or the peer's Close, which ends the closing handshake.
-        union Message {
-            text{ text: utf8::String },                 // a slice of `into`, checked UTF-8
-            binary{ bytes: []u8 },                      // a slice of `into`
-            close{ code: u16, reason: []u8 },           // the peer's code (NO_STATUS if it gave none), and its reason, copied to `into` as far as it fits
+        // A socket's sending side, which any tasks share (`&socket.sender`): what may be sent,
+        // under a lock, and the stream, which only the frame that claimed it in `state` writes to
+        // (send_frame), and only receive, given the receiver, reads from. The stream is set when
+        // the socket is built, and never changes.
+        #shared
+        struct Sender {
+            state: sync::Guarded(SendState),
+            stream: http::Stream,
         }
 
-        // One WebSocket connection, a client's or a server's, made by connect or accept. It owns
-        // neither its stream nor its buffer: the program closes the one and owns the other. It
-        // doesn't move while its tasks use it, since they share its mutex.
-        struct Socket {
-            stream: http::Stream,
-            client: bool,                   // a client's: it masks what it sends, and refuses masked frames
-            protocol: ?usize,               // a client's: the index in connect's `protocols` of the one the server chose
-            // receive's, which one task at a time calls:
-            buffer: []mut u8,               // received bytes not yet consumed are buffer[start..end]
-            start: usize,
-            end: usize,
-            ended: bool,                    // the closing handshake is over, or receive failed: nothing more is read
-            // The senders', under `lock`:
-            lock: mutex::Mutex,
-            idle: condition::Condition,     // signalled when `writing` turns false
-            writing: bool,                  // a frame is being written
+        // A Receiver's mark, which only open_socket makes: the socket's stream, its connection's
+        // identity, which receive checks against the sender's. A Receiver holds one, so outside
+        // this module it is never copied, assigned, compared or built (spec §15, Tasks, rule 14),
+        // and a `mut` field of it is exclusive over all of it (rule 16): the one Receiver of a
+        // socket is its place, which one task holds, and it is given with its own sender only.
+        #shared
+        struct ReceiverMark { stream: http::Stream }
+
+        // What a Sender's lock guards.
+        struct SendState {
+            client: bool,                   // a client's: it masks what it sends
+            writing: bool,                  // a frame has claimed the stream and is being written
             message: ?Kind,                 // a fragmented message being sent: its kind, until its last fragment
             closing: bool,                  // no frame may follow: a Close was sent, or a frame's write failed
             masking: random::Generator,     // a client's masking keys (RFC 6455 §5.3); unused by a server's
         }
-
-        // How long a client's socket waits, after the closing handshake, for the server to close
-        // the TCP connection (RFC 6455 §7.1.1).
-        const CLOSE_WAIT_NS: u64 = 2000000000
 
         // Whether a request asks to be a WebSocket: an Upgrade field with the token `websocket`.
         // accept checks the rest.
@@ -329,9 +281,9 @@ namespace std {
         // handshake is refused, with 426 and Sec-WebSocket-Version: 13 for a version other than 13,
         // and 400 for anything else (not GET, not HTTP/1.1, a body, no Upgrade: websocket or
         // Connection: Upgrade, no version, a key that isn't 16 bytes in base64 or two of them), which
-        // closes the connection: handshake_refused{ status } says which. The socket frees with
-        // `free` once its tasks are done with it.
-        fn accept { mut net: Net, exchange: http::Exchange, protocol: []u8 } -> !Socket {
+        // closes the connection: handshake_refused{ status } says which. The socket is built in
+        // place: `let mut socket = try websocket::accept{ ... }`.
+        fn accept { mut net: Net, mut threads: Threads, exchange: http::Exchange, protocol: []u8 } -> error(net::Error, http::malformed, http::head_too_large, handshake_refused)!Socket from exchange {
             let status = check_request{ request = exchange.request }
             if status != 0 {
                 let version: [1]http::Header = [http::Header{ name = "Sec-WebSocket-Version", value = VERSION }]
@@ -349,7 +301,7 @@ namespace std {
             try http::send_response{ &net, conn = exchange.conn, status = 101, headers = fields[..if protocol.len > 0 { 4 } else { 3 }], body = http::Body::none, close = false }
             let taken = http::take_over{ conn = exchange.conn }
             let unused: [32]u8
-            return open_socket{ stream = taken.stream, client = false, protocol = null, buffer = taken.buffer, start = 0, end = taken.received,
+            return open_socket{ &threads, stream = taken.stream, client = false, protocol = null, buffer = taken.buffer, start = 0, end = taken.received,
                                 masking = random::seed_from{ bytes = unused } }
         }
 
@@ -360,13 +312,13 @@ namespace std {
         // `buffer` holds the request's head, then the response's, and is the socket's to receive
         // into from then on: 4 KiB is plenty for a handshake. The response must be 101 with
         // Upgrade: websocket, Connection: Upgrade and the accept key for the key sent, no
-        // extension, and none or one of `protocols`, whose index the socket's `protocol` is:
+        // extension, and none or one of `protocols`, whose index the receiver's `protocol` is:
         // handshake_refused{ status } for another status, bad_handshake for a 101 that is wrong.
         // A head that doesn't fit the buffer is http::head_too_large, and http's parser's errors
         // are as parse_response_head's. The masking keys come from a generator the system's random
-        // source seeds here (random::seed). The socket frees with `free` once its tasks are done
-        // with it.
-        fn connect { mut net: Net, mut random: Random, stream: http::Stream, buffer: []mut u8, host: []u8, target: []u8, protocols: [][]u8, headers: []http::Header } -> !Socket {
+        // source seeds here (random::seed). The socket is built in place: `let mut socket = try
+        // websocket::connect{ ... }`.
+        fn connect { mut net: Net, mut threads: Threads, mut random: Random, stream: http::Stream, buffer: []mut u8, host: []u8, target: []u8, protocols: [][]u8, headers: []http::Header } -> error(net::Error, http::malformed, http::head_too_large, http::too_many_headers, http::unsupported_version, http::unsupported_coding, http::ended_early, handshake_refused, bad_handshake)!Socket from buffer {
             let mut nonce: [16]u8
             random::fill{ &random, into = nonce[..] }
             let mut key: [24]u8
@@ -401,7 +353,7 @@ namespace std {
                 if let head = try http::parse_response_head{ buffer = buffer[..end], headers = &found } {
                     if head.status != 101 { return handshake_refused{ status = head.status } }
                     let protocol = try check_response{ headers = head.headers, expected = expected[..], protocols }
-                    return open_socket{ stream, client = true, protocol, buffer, start = head.size, end, masking = random::seed{ &random } }
+                    return open_socket{ &threads, stream, client = true, protocol, buffer, start = head.size, end, masking = random::seed{ &random } }
                 }
                 if end == buffer.len { return http::head_too_large }
                 let got = try http::receive_from{ &net, stream, into = buffer[end..] }
@@ -411,43 +363,46 @@ namespace std {
             return http::ended_early
         }
 
-        // Frees the socket's mutex and condition, once no task uses it or will.
-        fn free { mut socket: Socket } {
-            mutex::free{ mutex = &socket.lock }
-            condition::free{ condition = &socket.idle }
-        }
-
-        // The next message, into `into`, or the peer's Close. Fragments are joined, pings answered,
-        // and pongs dropped on the way. The header says what is refused, and how a connection
-        // ends: after Message::close, or an error, the connection has ended, and a further
-        // receive panics. One task at a time calls it.
-        fn receive { mut net: Net, mut socket: Socket, into: []mut u8 } -> !Message {
-            if socket.ended { @panic("websocket::receive: the connection has ended: nothing more arrives") }
-            let got = read_message{ &net, &socket, into }
+        // The next message, into `into`, or the peer's Close. Fragments are joined, pings answered
+        // through `sender`, and pongs dropped on the way. The header says what is refused, and how
+        // a connection ends: after Message::close, or an error, the connection has ended, and a
+        // further receive panics. The task that holds the receiver calls it, with the same
+        // socket's sender: another socket's panics, having read nothing.
+        fn receive { mut net: Net, mut threads: Threads, mut receiver: Receiver, mut sender: Sender &into sender, into: []mut u8 } -> error(net::Error, http::ended_early, protocol, invalid_text, message_too_large, closed)!Message from into {
+            // Before anything is read: a receiver with another socket's sender would read that
+            // socket's stream beside its own receiver.
+            if receiver.mark.stream != sender.stream { @panic("websocket::receive: the receiver and the sender are two sockets': give one socket's receiver and its sender") }
+            if receiver.ended { @panic("websocket::receive: the connection has ended: nothing more arrives") }
+            let got = read_message{ &net, &threads, &receiver, &sender, into }
             if got is err{ error } {
                 // A failure ends the connection. One that is the peer's fault fails it as RFC 6455
                 // §7.1.7 says: a Close that says why, if one can still be sent.
-                socket.ended = true
+                receiver.ended = true
                 let mut code: u16 = 0
                 if error is protocol{ code = c } { code = c }
                 if error is invalid_text { code = INVALID_DATA }
                 if error is message_too_large { code = TOO_LARGE }
                 if code != 0 {
-                    send_close{ &net, &socket, code, reason = "" } iferr {}
-                    finish_closing{ &net, &socket, linger = true }
+                    let sent = send_close{ &net, &threads, &sender, code, reason = "" }
+                    // Stopped before its turn came, the Close isn't sent, and another task may be
+                    // writing a frame: the sending side stays open under it. Otherwise nothing more
+                    // is sent.
+                    if not (sent is task::cancelled or sent is task::deadline_passed) {
+                        finish_closing{ &net, stream = sender.stream, client = receiver.client, linger = true }
+                    }
                 }
             }
             return got
         }
 
         // Sends a text message, in one frame.
-        fn send_text { mut net: Net, mut socket: Socket, text: utf8::String } -> ! {
-            return send_data{ &net, &socket, kind = Kind::text, bytes = text.bytes, whole = true, last = true }
+        fn send_text { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, text: utf8::String } -> error(net::Error, closed)! {
+            return send_data{ &net, &threads, &sender, kind = Kind::text, bytes = text.bytes, whole = true, last = true }
         }
 
         // Sends a binary message, in one frame.
-        fn send_binary { mut net: Net, mut socket: Socket, bytes: []u8 } -> ! {
-            return send_data{ &net, &socket, kind = Kind::binary, bytes, whole = true, last = true }
+        fn send_binary { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, bytes: []u8 } -> error(net::Error, closed)! {
+            return send_data{ &net, &threads, &sender, kind = Kind::binary, bytes, whole = true, last = true }
         }
 
         // Sends one fragment of a message of `kind`, its last if `last`: a message sent as it is
@@ -456,32 +411,34 @@ namespace std {
         // peer checks. Until the last, no other message can be sent, and send_text or send_binary
         // panics, as a fragment of another kind does; control frames (pings, a Close) may still go
         // between them.
-        fn send_fragment { mut net: Net, mut socket: Socket, kind: Kind, bytes: []u8, last: bool } -> ! {
-            return send_data{ &net, &socket, kind, bytes, whole = false, last }
+        fn send_fragment { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, kind: Kind, bytes: []u8, last: bool } -> error(net::Error, closed)! {
+            return send_data{ &net, &threads, &sender, kind, bytes, whole = false, last }
         }
 
         // Sends a ping with `bytes`, at most CONTROL_MOST of them, which the peer answers with a
         // pong (dropped by receive). More bytes panic.
-        fn send_ping { mut net: Net, mut socket: Socket, bytes: []u8 } -> ! {
+        fn send_ping { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, bytes: []u8 } -> error(net::Error, closed)! {
             if bytes.len > CONTROL_MOST { @panic("websocket::send_ping: a ping's payload is at most 125 bytes") }
-            return send_frame{ &net, &socket, opcode = Opcode::ping, fin = true, bytes, data = null, whole = false }
+            return send_frame{ &net, &threads, &sender, opcode = Opcode::ping, fin = true, bytes, data = null, whole = false }
         }
 
         // Begins the closing handshake: sends a Close with `code` and `reason`, after which nothing
         // more can be sent. receive gives the peer's answering Close as Message::close. A code that
         // can't be sent (is_valid_code), or a reason longer than REASON_MOST bytes, panics. closed if
         // this end has sent its Close already.
-        fn close { mut net: Net, mut socket: Socket, code: u16, reason: utf8::String } -> ! {
-            return send_close{ &net, &socket, code, reason = reason.bytes }
+        fn close { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, code: u16, reason: utf8::String } -> error(net::Error, closed)! {
+            return send_close{ &net, &threads, &sender, code, reason = reason.bytes }
         }
 
         // ---- sockets' parts
 
         // A socket over `stream`, whose received bytes not yet read are buffer[start..end].
-        fn open_socket { stream: http::Stream, client: bool, protocol: ?usize, buffer: []mut u8, start: usize, end: usize, masking: random::Generator } -> Socket {
+        fn open_socket { mut threads: Threads, stream: http::Stream, client: bool, protocol: ?usize, buffer: []mut u8, start: usize, end: usize, masking: random::Generator } -> Socket {
             if buffer.len < FRAME_HEAD_MOST { @panic("websocket: a socket's buffer holds a frame's head, 14 bytes at least") }
-            return Socket{ stream, client, protocol, buffer, start, end, ended = false,
-                           lock = mutex::make{}, idle = condition::make{}, writing = false, message = null, closing = false, masking }
+            return Socket{
+                receiver = Receiver{ client, protocol, buffer, start, end, ended = false, mark = ReceiverMark{ stream } },
+                sender = Sender{ state = sync::make(SendState){ &threads, value = SendState{ client, writing = false, message = null, closing = false, masking } }, stream },
+            }
         }
 
         // Whether any field named `name` holds `token` (http::has_token), for fields that may repeat.
@@ -546,18 +503,18 @@ namespace std {
         }
 
         // The next message or Close, as receive gives it, failing as it does.
-        fn read_message { mut net: Net, mut socket: Socket, into: []mut u8 } -> !Message {
+        fn read_message { mut net: Net, mut threads: Threads, mut receiver: Receiver, mut sender: Sender, into: []mut u8 } -> !Message {
             let mut kind: ?Kind = null              // the message being read, once its first frame is
             let mut len: usize = 0                  // its bytes so far, into[..len]
             while true {
-                let head = try read_head{ &net, &socket }
+                let head = try read_head{ &net, &receiver, stream = sender.stream }
                 if is_control{ opcode = head.opcode } {
                     let mut payload: [125]u8
                     let p = payload[..head.length]
-                    try read_payload{ &net, &socket, into = p, mask = head.mask }
+                    try read_payload{ &net, &receiver, stream = sender.stream, into = p, mask = head.mask }
                     if head.opcode == Opcode::ping {
                         // Once this end's Close is sent, a ping goes unanswered (RFC 6455 §5.5.2).
-                        send_frame{ &net, &socket, opcode = Opcode::pong, fin = true, bytes = p, data = null, whole = false } iferr err{ error } {
+                        send_frame{ &net, &threads, &sender, opcode = Opcode::pong, fin = true, bytes = p, data = null, whole = false } iferr err{ error } {
                             if not (error is closed) { return error }
                         }
                     } else if head.opcode == Opcode::close {
@@ -565,11 +522,11 @@ namespace std {
                         // The answering Close has the peer's code, or none for none; a Close this end sent
                         // first is the handshake's other half already.
                         let code = if c.code == NO_STATUS { 0 } else { c.code }
-                        send_close{ &net, &socket, code, reason = "" } iferr err{ error } {
+                        send_close{ &net, &threads, &sender, code, reason = "" } iferr err{ error } {
                             if not (error is closed) { return error }
                         }
-                        socket.ended = true
-                        finish_closing{ &net, &socket, linger = false }
+                        receiver.ended = true
+                        finish_closing{ &net, stream = sender.stream, client = receiver.client, linger = false }
                         let k = @min(c.reason.len, into.len)
                         slice::copy(u8){ dst = into[..k], src = c.reason[..k] }
                         return Message::close{ code = c.code, reason = into[..k] }
@@ -584,7 +541,7 @@ namespace std {
                 }
                 if head.length > into.len - len { return message_too_large }
                 let n = @as(usize, head.length)
-                try read_payload{ &net, &socket, into = into[len..len + n], mask = head.mask }
+                try read_payload{ &net, &receiver, stream = sender.stream, into = into[len..len + n], mask = head.mask }
                 len = len + n
                 if head.fin {
                     if kind == Kind::binary { return Message::binary{ bytes = into[..len] } }
@@ -595,125 +552,127 @@ namespace std {
             return http::ended_early
         }
 
-        // The next frame's head, receiving until it is whole.
-        fn read_head { mut net: Net, mut socket: Socket } -> !FrameHead {
+        // The next frame's head, receiving from `stream` until it is whole.
+        fn read_head { mut net: Net, mut receiver: Receiver, stream: http::Stream } -> !FrameHead {
             while true {
-                if let head = try parse_frame_head{ buffer = socket.buffer[socket.start..socket.end], masked = not socket.client } {
-                    socket.start = socket.start + head.size
+                if let head = try parse_frame_head{ buffer = receiver.buffer[receiver.start..receiver.end], masked = not receiver.client } {
+                    receiver.start = receiver.start + head.size
                     return head
                 }
-                if try receive_more{ &net, &socket } == 0 { return http::ended_early }
+                if try receive_more{ &net, &receiver, stream } == 0 { return http::ended_early }
             }
             return http::ended_early
         }
 
-        // A frame's payload into all of `into`: what the buffer holds of it, then received straight
-        // into `into`, unmasked with `mask` if it has one.
-        fn read_payload { mut net: Net, mut socket: Socket, into: []mut u8, mask: ?[4]u8 } -> ! {
-            let have = @min(socket.end - socket.start, into.len)
-            slice::copy(u8){ dst = into[..have], src = socket.buffer[socket.start..socket.start + have] }
-            socket.start = socket.start + have
+        // A frame's payload into all of `into`: what the buffer holds of it, then received from
+        // `stream` straight into `into`, unmasked with `mask` if it has one.
+        fn read_payload { mut net: Net, mut receiver: Receiver, stream: http::Stream, into: []mut u8, mask: ?[4]u8 } -> ! {
+            let have = @min(receiver.end - receiver.start, into.len)
+            slice::copy(u8){ dst = into[..have], src = receiver.buffer[receiver.start..receiver.start + have] }
+            receiver.start = receiver.start + have
             let mut got = have
             while got < into.len {
-                let n = try http::receive_from{ &net, stream = socket.stream, into = into[got..] }
+                let n = try http::receive_from{ &net, stream, into = into[got..] }
                 if n == 0 { return http::ended_early }
                 got = got + n
             }
             if let key = mask { apply_mask{ bytes = into, mask = key, offset = 0 } }
         }
 
-        // Receives into the buffer after the bytes it holds, which move to its start first: how
-        // many, 0 once the peer finished sending.
-        fn receive_more { mut net: Net, mut socket: Socket } -> !usize {
-            if socket.start > 0 {
-                let k = socket.end - socket.start
-                for i in 0..k { socket.buffer[i] = socket.buffer[socket.start + i] }
-                socket.start = 0
-                socket.end = k
+        // Receives from `stream` into the buffer after the bytes it holds, which move to its start
+        // first: how many, 0 once the peer finished sending.
+        fn receive_more { mut net: Net, mut receiver: Receiver, stream: http::Stream } -> !usize {
+            if receiver.start > 0 {
+                let k = receiver.end - receiver.start
+                for i in 0..k { receiver.buffer[i] = receiver.buffer[receiver.start + i] }
+                receiver.start = 0
+                receiver.end = k
             }
-            let n = try http::receive_from{ &net, stream = socket.stream, into = socket.buffer[socket.end..] }
-            socket.end = socket.end + n
+            let n = try http::receive_from{ &net, stream, into = receiver.buffer[receiver.end..] }
+            receiver.end = receiver.end + n
             return n
         }
 
-        // After the closing handshake, or a Close that failed the connection: a server's socket
-        // shuts its sending side, and a client's waits for the server to close the connection, up
-        // to CLOSE_WAIT_NS, dropping what arrives. With `linger`, a server's waits so too, for the
-        // peer to finish sending: closing a socket with bytes unread resets the connection, which
-        // can destroy the Close before the peer reads it, as a message refused for its size leaves
-        // the rest of it unread.
-        fn finish_closing { mut net: Net, mut socket: Socket, linger: bool } {
-            if not socket.client {
-                http::finish_sending{ &net, stream = socket.stream } iferr { return }
+        // After the closing handshake, or a Close that failed the connection, once nothing more
+        // is sent: a server's socket shuts its sending side, and a client's waits for the server
+        // to close the connection, up to CLOSE_WAIT_NS, dropping what arrives. With `linger`, a
+        // server's waits so too, for the peer to finish sending: closing a socket with bytes
+        // unread resets the connection, which can destroy the Close before the peer reads it, as
+        // a message refused for its size leaves the rest of it unread.
+        fn finish_closing { mut net: Net, stream: http::Stream, client: bool, linger: bool } {
+            if not client {
+                http::finish_sending{ &net, stream } iferr { return }
                 if not linger { return }
             }
-            task::run_within{ cancel = &net, nanoseconds = CLOSE_WAIT_NS, run = http::drain{ &net, stream = socket.stream, _ } } iferr {}
+            task::run_within{ cancel = &net, nanoseconds = CLOSE_WAIT_NS, run = http::drain{ &net, stream, _ } } iferr {}
         }
 
         // Sends a Close with `code` and `reason`, or with no payload for a code of 0.
-        fn send_close { mut net: Net, mut socket: Socket, code: u16, reason: []u8 } -> ! {
+        fn send_close { mut net: Net, mut threads: Threads, mut sender: Sender, code: u16, reason: []u8 } -> ! {
             let mut payload: [125]u8
             let n = if code == 0 { 0 } else { write_close{ into = payload[..], code, reason } }
-            return send_frame{ &net, &socket, opcode = Opcode::close, fin = true, bytes = payload[..n], data = null, whole = false }
+            return send_frame{ &net, &threads, &sender, opcode = Opcode::close, fin = true, bytes = payload[..n], data = null, whole = false }
         }
 
         // Sends a data frame: a whole message, or a fragment of one.
-        fn send_data { mut net: Net, mut socket: Socket, kind: Kind, bytes: []u8, whole: bool, last: bool } -> ! {
-            return send_frame{ &net, &socket, opcode = if kind == Kind::text { Opcode::text } else { Opcode::binary }, fin = last, bytes, data = kind, whole }
+        fn send_data { mut net: Net, mut threads: Threads, mut sender: Sender, kind: Kind, bytes: []u8, whole: bool, last: bool } -> ! {
+            return send_frame{ &net, &threads, &sender, opcode = if kind == Kind::text { Opcode::text } else { Opcode::binary }, fin = last, bytes, data = kind, whole }
         }
 
-        // Sends one frame, whole, once no other is being written: the frame's opcode for a data
-        // frame (`data` its message's kind) is the message's or a continuation, as the message
-        // being sent says. A Close ends what can be sent; so does a write that fails, since the
-        // stream then holds part of a frame.
-        fn send_frame { mut net: Net, mut socket: Socket, opcode: Opcode, fin: bool, bytes: []u8, data: ?Kind, whole: bool } -> ! {
-            let claim = try begin_frame{ &socket, opcode, fin, data, whole }
-            write_frame{ &net, stream = socket.stream, opcode = claim.opcode, fin, bytes, mask = claim.mask } iferr err{ error } {
-                end_frame{ &socket, closing = true }
+        // Sends one frame, whole, once no other is being written: claims the stream (claim, once
+        // is_free), writes the frame without the lock, and gives the stream back (release). The
+        // frame's opcode for a data frame (`data` its message's kind) is the message's or a
+        // continuation, as the message being sent says. A Close ends what can be sent; so does a
+        // write that fails, since the stream then holds part of a frame. Stopped while it waits
+        // for its turn (task::cancelled, task::deadline_passed), it has claimed and sent nothing.
+        fn send_frame { mut net: Net, mut threads: Threads, mut sender: Sender, opcode: Opcode, fin: bool, bytes: []u8, data: ?Kind, whole: bool } -> ! {
+            let claimed = try sync::when{ &threads, guarded = &sender.state, ready = is_free{ _ }, run = claim{ opcode, fin, data, whole, _ } }
+            write_frame{ &net, stream = sender.stream, opcode = claimed.opcode, fin, bytes, mask = claimed.mask } iferr err{ error } {
+                _ = sync::with{ guarded = &sender.state, run = release{ closing = true, _ } }
                 return error
             }
-            end_frame{ &socket, closing = opcode == Opcode::close }
+            _ = sync::with{ guarded = &sender.state, run = release{ closing = opcode == Opcode::close, _ } }
         }
 
         // What a frame that claimed the stream is written with.
-        struct Claim { opcode: Opcode, mask: ?[4]u8 }
+        struct Claimed { opcode: Opcode, mask: ?[4]u8 }
 
-        // Waits until no frame is being written, and claims the stream for this one: its opcode
-        // (a continuation for a message's later fragments) and a client's masking key. closed once
-        // this end's Close was sent. Under the socket's mutex, which isn't held while the frame is
-        // written.
-        fn begin_frame { mut socket: Socket, opcode: Opcode, fin: bool, data: ?Kind, whole: bool } -> !Claim {
-            mutex::lock{ mutex = &socket.lock }
-            defer mutex::unlock{ mutex = &socket.lock }
-            while socket.writing { condition::wait{ condition = &socket.idle, mutex = &socket.lock } }
-            if socket.closing { return closed }
+        // Whether a frame may claim the stream, or learn that none may: none is being written.
+        // Once `closing`, none ever is.
+        fn is_free { value: SendState } -> bool {
+            return not value.writing
+        }
+
+        // Claims the stream for a frame, under the sender's lock, once is_free: its opcode (a
+        // continuation for a message's later fragments) and a client's masking key. closed once
+        // this end's Close was sent, or a write failed.
+        fn claim { mut value: SendState, opcode: Opcode, fin: bool, data: ?Kind, whole: bool } -> closed!Claimed {
+            if value.closing { return closed }
             let mut written = opcode
             if let kind = data {
-                if let open = socket.message {
+                if let open = value.message {
                     if whole { @panic("websocket::send_text: a fragmented message is being sent: finish it with send_fragment's last") }
                     if open != kind { @panic("websocket::send_fragment: a message's fragments are all of its kind") }
                     written = Opcode::continuation
                 }
-                socket.message = if whole or fin { null } else { kind }
+                value.message = if whole or fin { null } else { kind }
             }
-            socket.writing = true
+            value.writing = true
             let mut mask: ?[4]u8 = null
-            if socket.client {
+            if value.client {
                 let mut key: [4]u8
-                random::generate{ generator = &socket.masking, into = key[..] }
+                random::generate{ generator = &value.masking, into = key[..] }
                 mask = key
             }
-            return Claim{ opcode = written, mask }
+            return Claimed{ opcode = written, mask }
         }
 
-        // Gives the stream back after a frame, waking a sender that waits; `closing` if nothing may
-        // follow it.
-        fn end_frame { mut socket: Socket, closing: bool } {
-            mutex::lock{ mutex = &socket.lock }
-            socket.writing = false
-            if closing { socket.closing = true }
-            condition::broadcast{ condition = &socket.idle }
-            mutex::unlock{ mutex = &socket.lock }
+        // Gives the stream back after a frame, under the sender's lock (sync::with then wakes the
+        // senders that wait); `closing` if nothing may follow it. Whether a frame may follow.
+        fn release { mut value: SendState, closing: bool } -> bool {
+            value.writing = false
+            if closing { value.closing = true }
+            return not value.closing
         }
 
         // A frame's head and `bytes` on `stream`, masked with `mask` if there is one: in one send

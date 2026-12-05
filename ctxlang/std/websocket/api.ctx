@@ -1,0 +1,128 @@
+// std's WebSocket (RFC 6455): a sans-IO core, and sockets over http's streams. This folder is a
+// module (spec §10, Modules), and this file its contract: all that code outside it names of
+// `websocket::`. websocket.ctx defines it, and says what it does, with what it keeps to itself:
+// the sending side's state and its claim on the stream, and the parts of the handshake and of
+// receiving.
+namespace std {
+    namespace websocket {
+        // ---- the core
+
+        // The only version of the protocol (RFC 6455 §4.1), and the GUID its accept key is made with.
+        const VERSION: []u8 = "13"
+        const GUID: []u8 = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+        // A frame head's most bytes: 2, a 64-bit length and a masking key.
+        const FRAME_HEAD_MOST: usize = 14
+        // A control frame's most payload, and a Close's reason's after its code.
+        const CONTROL_MOST: usize = 125
+        const REASON_MOST: usize = 123
+
+        // Status codes a Close carries (RFC 6455 §7.4.1). NO_STATUS is never sent: it is what a
+        // Close without a code is read as.
+        const NORMAL: u16 = 1000
+        const GOING_AWAY: u16 = 1001
+        const PROTOCOL_ERROR: u16 = 1002
+        const UNSUPPORTED_DATA: u16 = 1003
+        const NO_STATUS: u16 = 1005
+        const INVALID_DATA: u16 = 1007
+        const POLICY_VIOLATION: u16 = 1008
+        const TOO_LARGE: u16 = 1009
+        const MISSING_EXTENSION: u16 = 1010
+        const INTERNAL_ERROR: u16 = 1011
+
+        // A frame's opcode (RFC 6455 §5.2). Those from close on are control frames.
+        enum Opcode: u8 { continuation = 0, text = 1, binary = 2, close = 8, ping = 9, pong = 10 }
+
+        // A frame's head: whether it is its message's last, its opcode, its masking key if it is
+        // masked, its payload's length, and how many bytes the head took.
+        struct FrameHead {
+            fin: bool,
+            opcode: Opcode,
+            mask: ?[4]u8,
+            length: u64,
+            size: usize,
+        }
+
+        // A Close's payload: its code (NO_STATUS when it has none) and its reason, UTF-8.
+        struct Close { code: u16, reason: []u8 }
+
+        error protocol{ code: u16 }         // the peer broke RFC 6455: the code of the Close this end sent it
+        error invalid_text                  // a text message, or a Close's reason, that isn't UTF-8: closed with 1007
+        error message_too_large             // a message longer than receive's `into`: closed with 1009
+        error handshake_refused{ status: u16 }  // a client's: the server answered `status`, not 101; a server's: accept refused the request with `status`
+        error bad_handshake                 // a client's: a 101 whose fields don't complete the handshake (RFC 6455 §4.1)
+        error closed                        // a send once this end has sent its Close, or after a frame's write failed
+
+        fn parse_frame_head { buffer: []u8, masked: bool } -> error(protocol)!?FrameHead
+        fn write_frame_head { into: []mut u8, fin: bool, opcode: Opcode, length: u64, mask: ?[4]u8 } -> usize
+        fn apply_mask { bytes: []mut u8, mask: [4]u8, offset: u64 }
+        fn compute_accept { key: []u8 } -> [28]u8
+        fn parse_close { payload: []u8 } -> error(protocol, invalid_text)!Close from payload
+        fn write_close { into: []mut u8, code: u16, reason: []u8 } -> usize
+        fn is_valid_code { code: u16 } -> bool
+
+        // ---- sockets
+
+        // What a message holds.
+        enum Kind: u8 { text, binary }
+
+        // What receive gives: a message, or the peer's Close, which ends the closing handshake.
+        union Message {
+            text{ text: utf8::String },                 // a slice of `into`, checked UTF-8
+            binary{ bytes: []u8 },                      // a slice of `into`
+            close{ code: u16, reason: []u8 },           // the peer's code (NO_STATUS if it gave none), and its reason, copied to `into` as far as it fits
+        }
+
+        // One WebSocket connection, a client's or a server's, built in place by connect or accept
+        // (`let mut socket = try websocket::connect{ ... }`): its receiving side, which one task at
+        // a time holds, and its sending side, which tasks share. It owns neither its stream nor
+        // its buffer: the program closes the one and owns the other.
+        struct Socket {
+            receiver: Receiver,
+            sender: Sender,
+        }
+
+        // A socket's receiving side: receive's, given `&socket.receiver` by the one task that
+        // receives. The stream it reads is the sender's. It is ordinary but uncopyable: it holds a
+        // ReceiverMark, so a socket's one receiver is its place, `socket.receiver`, which one task
+        // at a time holds. Its fields may be read; `protocol` is the one a program needs.
+        struct Receiver {
+            client: bool,                   // a client's: it refuses masked frames
+            protocol: ?usize,               // a client's: the index in connect's `protocols` of the one the server chose
+            buffer: []mut u8,               // received bytes not yet consumed are buffer[start..end]
+            start: usize,
+            end: usize,
+            ended: bool,                    // the closing handshake is over, or receive failed: nothing more is read
+            mark: ReceiverMark,             // the module's: makes a Receiver uncopyable, and only accept and connect make one
+        }
+
+        // What makes a Receiver uncopyable and ties it to its socket: a shared type, opaque, which
+        // only accept and connect make, holding the socket's identity, which receive checks
+        // against the sender's (another socket's panics, having read nothing). A Receiver isn't
+        // shared itself (spec §15, Tasks, rule 12), but holding one, it is never copied,
+        // assigned, compared or built outside this module (rule 14), and a `mut` field of it is
+        // exclusive over all of it (rule 16).
+        #shared
+        type ReceiverMark
+
+        // A socket's sending side, which any tasks share (`&socket.sender`): the sends take it,
+        // and receive, for the pongs and the Close it sends. Each frame is written whole, one at
+        // a time.
+        #shared
+        type Sender
+
+        // How long a client's socket waits, after the closing handshake, for the server to close
+        // the TCP connection (RFC 6455 §7.1.1).
+        const CLOSE_WAIT_NS: u64 = 2000000000
+
+        fn is_handshake { request: http::Incoming } -> bool
+        fn accept { mut net: Net, mut threads: Threads, exchange: http::Exchange, protocol: []u8 } -> error(net::Error, http::malformed, http::head_too_large, handshake_refused)!Socket from exchange
+        fn connect { mut net: Net, mut threads: Threads, mut random: Random, stream: http::Stream, buffer: []mut u8, host: []u8, target: []u8, protocols: [][]u8, headers: []http::Header } -> error(net::Error, http::malformed, http::head_too_large, http::too_many_headers, http::unsupported_version, http::unsupported_coding, http::ended_early, handshake_refused, bad_handshake)!Socket from buffer
+        fn receive { mut net: Net, mut threads: Threads, mut receiver: Receiver, mut sender: Sender &into sender, into: []mut u8 } -> error(net::Error, http::ended_early, protocol, invalid_text, message_too_large, closed)!Message from into
+        fn send_text { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, text: utf8::String } -> error(net::Error, closed)!
+        fn send_binary { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, bytes: []u8 } -> error(net::Error, closed)!
+        fn send_fragment { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, kind: Kind, bytes: []u8, last: bool } -> error(net::Error, closed)!
+        fn send_ping { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, bytes: []u8 } -> error(net::Error, closed)!
+        fn close { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, code: u16, reason: utf8::String } -> error(net::Error, closed)!
+    }
+}

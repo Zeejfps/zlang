@@ -1,12 +1,14 @@
 // Tests of std's websocket (spec §17, http.md's WebSocket): the core against RFC 6455's
 // examples (§1.3's key, §5.7's frames); a server and a client of std's talking to each other
 // over loopback, with a reader and a writer task on each socket; each of them against a peer
-// written here byte by byte, which sends the RFC's frames and what the RFC refuses; and both
-// against websocat, when its path is given:
+// written here byte by byte, which sends the RFC's frames and what the RFC refuses; a client
+// with many writer tasks against a peer that reads every frame, racing pings and both ends'
+// Closes; and both against websocat, when its path is given. No socket is shared through a
+// pointer: a reader holds `&socket.receiver`, and every task shares `&socket.sender`.
 //
 //   kotor/tools/ctxc test ctxlang/std/tests websocat -- PATH_TO_WEBSOCAT
 
-use std::{Mem, Net, Proc, Random, Test, Threads, alloc, base64, condition, http, mem, mutex, net, proc, slice, task, test, thread, utf8, websocket}
+use std::{Mem, Net, Proc, Random, Test, Threads, alloc, base64, http, mem, net, proc, slice, sync, task, test, thread, utf8, websocket}
 
 namespace websocket_tests {
     error not_upgraded                      // serve_one: the connection didn't end in an upgrade
@@ -173,7 +175,7 @@ namespace websocket_tests {
         close: u16 = 0,                     // the client's Close's code
         reason: [64]u8 = [0; 64],
         reason_len: usize = 0,
-        failure: u16 = 0,                   // the code receive failed the connection with, 1 for another error
+        failure: u16 = 0,                   // the code the handler failed with (code_of), 0 if it didn't
         protocol: [16]u8 = [0; 16],         // the protocol it chose
         protocol_len: usize = 0,
     }
@@ -187,20 +189,21 @@ namespace websocket_tests {
         return 1
     }
 
-    // Serves one connection with `answer`, which ends in an upgrade.
-    fn serve_one { mut net: Net, mut threads: Threads, mut mem: Mem, listener: net::Listener, mode: Mode, events: u32, limit: usize, report: *mut Report } -> ! {
+    // Serves one connection with `answer`, which ends in an upgrade. The task that runs it holds
+    // the report until the test waits for it.
+    fn serve_one { mut net: Net, mut threads: Threads, mut mem: Mem, listener: net::Listener, mode: Mode, events: u32, limit: usize, mut report: Report } -> ! {
         let socket = try net::accept{ &net, listener }
         defer net::close{ &net, socket }
         let mut buffer: [16384]u8
         let mut fields: [100]http::Header
         let mut headers = fields[..]
         let mut conn = http::open{ stream = http::Stream::plain{ socket }, buffer = buffer[..] }
-        let ending = try http::serve_connection{ &net, &conn, &headers, limits = http::Limits{ .. }, handle = answer{ &threads, &mem, mode, events, limit, report, _ } }
+        let ending = try http::serve_connection{ &net, &conn, &headers, limits = http::Limits{ .. }, handle = answer{ &threads, &mem, mode, events, limit, &report, _ } }
         if not (ending is upgraded) { return not_upgraded }
     }
 
-    // A handler: accepts a WebSocket, offering "superchat" when asked for it.
-    fn answer { mut threads: Threads, mut mem: Mem, mode: Mode, events: u32, limit: usize, report: *mut Report, mut net: Net, exchange: http::Exchange } -> ! {
+    // A handler: accepts a WebSocket, offering "superchat" when asked for it, and serves it.
+    fn answer { mut threads: Threads, mut mem: Mem, mode: Mode, events: u32, limit: usize, mut report: Report, mut net: Net, exchange: http::Exchange } -> ! {
         if not websocket::is_handshake{ request = exchange.request } {
             return http::respond{ &net, exchange, status = 404, headers = [], body = "" }
         }
@@ -208,33 +211,34 @@ namespace websocket_tests {
         let protocol: []u8 = if http::has_token{ value = offered, token = "superchat" } { "superchat" } else { "" }
         slice::copy(u8){ dst = report.protocol[..protocol.len], src = protocol }
         report.protocol_len = protocol.len
-        let mut socket = websocket::accept{ &net, exchange, protocol } iferr err{ error } {
+        serve_socket{ &threads, &mem, mode, events, limit, &report, &net, exchange, protocol } iferr err{ error } {
             report.failure = code_of{ error }
             return error
         }
-        let s: *mut websocket::Socket = &socket
-        defer websocket::free{ socket = s }
+    }
+
+    // The socket accept builds in place: the handler receives on it and echoes, holding its
+    // receiver and sharing its sender, while a task of its own pushes events, sharing the sender.
+    fn serve_socket { mut threads: Threads, mut mem: Mem, mode: Mode, events: u32, limit: usize, mut report: Report, mut net: Net, exchange: http::Exchange, protocol: []u8 } -> ! {
+        let mut socket = try websocket::accept{ &net, &threads, exchange, protocol }
         let into = mem::pages{ &mem, size = @max(limit, 1) } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages = into }
         let mut pusher: task::Task(!)
-        try task::start_concurrent{ &threads, task = &pusher, run = push_events{ &net, socket = s, count = events, _ } }
+        try task::start_concurrent{ &threads, task = &pusher, run = push_events{ &net, &threads, sender = &socket.sender, count = events, _ } }
         while true {
-            let message = websocket::receive{ &net, socket = s, into = into[..limit] } iferr err{ error } {
-                report.failure = code_of{ error }
-                return error
-            }
+            let message = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..limit] }
             match message {
                 text{ text } => {
                     report.messages = report.messages + 1
                     if mode == Mode::close_first and text.bytes == "close please" {
-                        try websocket::close{ &net, socket = s, code = 4000, reason = utf8::from_literal{ "server bye" } }
+                        try websocket::close{ &net, &threads, sender = &socket.sender, code = 4000, reason = utf8::from_literal{ "server bye" } }
                     } else {
-                        try websocket::send_text{ &net, socket = s, text }
+                        try websocket::send_text{ &net, &threads, sender = &socket.sender, text }
                     }
                 }
                 binary{ bytes } => {
                     report.messages = report.messages + 1
-                    try websocket::send_binary{ &net, socket = s, bytes }
+                    try websocket::send_binary{ &net, &threads, sender = &socket.sender, bytes }
                 }
                 close{ code, reason } => {
                     report.close = code
@@ -248,14 +252,14 @@ namespace websocket_tests {
     }
 
     // "event 0" to "event N-1", then "events done", unless N is 0.
-    fn push_events { mut net: Net, socket: *mut websocket::Socket, count: u32 } -> ! {
+    fn push_events { mut net: Net, mut threads: Threads, mut sender: websocket::Sender, count: u32 } -> ! {
         if count == 0 { return }
         for i in 0..count {
             let mut text: [32]u8
             let n = write_event{ into = text[..], n = i }
-            try websocket::send_text{ &net, socket, text = try utf8::from{ bytes = text[..n] } }
+            try websocket::send_text{ &net, &threads, &sender, text = try utf8::from{ bytes = text[..n] } }
         }
-        try websocket::send_text{ &net, socket, text = utf8::from_literal{ "events done" } }
+        try websocket::send_text{ &net, &threads, &sender, text = utf8::from_literal{ "events done" } }
     }
 
     // "event N" into `into`: how many bytes.
@@ -301,10 +305,8 @@ namespace websocket_tests {
 
     // ---- a client of std's
 
-    // What the client's reader saw, under `lock`, which the writer waits on with `changed`.
+    // What the client's reader saw, under a sync::Guarded that the writer waits on.
     struct Seen {
-        lock: mutex::Mutex,
-        changed: condition::Condition,
         events: u32 = 0,                    // "event N" in order
         events_done: bool = false,
         echoes: u32 = 0,                    // echoes of what the writer sent, in order
@@ -338,81 +340,90 @@ namespace websocket_tests {
         return false
     }
 
-    // The client's reader: every message until the server's Close, into `seen`.
-    fn read_client { mut net: Net, socket: *mut websocket::Socket, into: []mut u8, seen: *mut Seen } -> ! {
+    // The reader's failure, under the lock.
+    fn note_failure { mut value: Seen, code: u16 } -> bool {
+        value.failure = code
+        value.ended = true
+        return true
+    }
+
+    // A message the reader received, under the lock: whether it was the server's Close.
+    fn note_message { mut value: Seen, message: websocket::Message } -> bool {
+        if message is close{ code, reason } {
+            value.close = code
+            slice::copy(u8){ dst = value.reason[..reason.len], src = reason }
+            value.reason_len = reason.len
+            value.ended = true
+            return true
+        }
+        if message is text{ text } {
+            if let n = read_event{ text = text.bytes } {
+                if n != value.events { value.wrong = value.wrong + 1 }
+                value.events = value.events + 1
+                return false
+            }
+            if text.bytes == "events done" {
+                value.events_done = true
+                return false
+            }
+        }
+        if not is_echo{ message, index = value.echoes } { value.wrong = value.wrong + 1 }
+        value.echoes = value.echoes + 1
+        return false
+    }
+
+    // The client's reader: every message until the server's Close, into `seen`. It holds the
+    // socket's receiver, and shares its sender, for the pongs and the Close it sends.
+    fn read_client { mut net: Net, mut threads: Threads, mut receiver: websocket::Receiver, mut sender: websocket::Sender, into: []mut u8, mut seen: sync::Guarded(Seen) } -> ! {
         while true {
-            let message = websocket::receive{ &net, socket, into } iferr err{ error } {
-                mutex::lock{ mutex = &seen.lock }
-                seen.failure = code_of{ error }
-                seen.ended = true
-                condition::broadcast{ condition = &seen.changed }
-                mutex::unlock{ mutex = &seen.lock }
+            let message = websocket::receive{ &net, &threads, &receiver, &sender, into } iferr err{ error } {
+                _ = sync::with{ guarded = &seen, run = note_failure{ code = code_of{ error }, _ } }
                 return error
             }
-            mutex::lock{ mutex = &seen.lock }
-            defer mutex::unlock{ mutex = &seen.lock }
-            defer condition::broadcast{ condition = &seen.changed }
-            if message is close{ code, reason } {
-                seen.close = code
-                slice::copy(u8){ dst = seen.reason[..reason.len], src = reason }
-                seen.reason_len = reason.len
-                seen.ended = true
-                return
-            }
-            if message is text{ text } {
-                if let n = read_event{ text = text.bytes } {
-                    if n != seen.events { seen.wrong = seen.wrong + 1 }
-                    seen.events = seen.events + 1
-                    continue
-                }
-                if text.bytes == "events done" {
-                    seen.events_done = true
-                    continue
-                }
-            }
-            if not is_echo{ message, index = seen.echoes } { seen.wrong = seen.wrong + 1 }
-            seen.echoes = seen.echoes + 1
+            if sync::with{ guarded = &seen, run = note_message{ message, _ } } { return }
         }
     }
 
+    fn has_echoes { value: Seen, echoes: u32, events: bool } -> bool {
+        return value.ended or (value.echoes >= echoes and (not events or value.events_done))
+    }
+
+    fn see { mut value: Seen } -> !bool { return value.ended }
+
     // Waits until the reader has `echoes` echoes and the events are done, or it ended.
-    fn wait_for_echoes { seen: *mut Seen, echoes: u32, events: bool } {
-        mutex::lock{ mutex = &seen.lock }
-        while not seen.ended and (seen.echoes < echoes or (events and not seen.events_done)) {
-            condition::wait{ condition = &seen.changed, mutex = &seen.lock }
-        }
-        mutex::unlock{ mutex = &seen.lock }
+    fn wait_for_echoes { mut threads: Threads, mut seen: sync::Guarded(Seen), echoes: u32, events: bool } -> ! {
+        _ = try sync::when{ &threads, guarded = &seen, ready = has_echoes{ echoes, events, _ }, run = see{ _ } }
     }
 
     // Everything the writer sends, in order: text, binary, a text in three fragments with a ping
     // between two, 1 MiB of binary, 300 KiB of binary in fragments of 10 KiB, "done", and a text
     // whose fragments split a character.
-    fn talk { mut net: Net, mut mem: Mem, socket: *mut websocket::Socket } -> ! {
-        try websocket::send_text{ &net, socket, text = utf8::from_literal{ "hello" } }
+    fn talk { mut net: Net, mut threads: Threads, mut mem: Mem, mut sender: websocket::Sender } -> ! {
+        try websocket::send_text{ &net, &threads, &sender, text = utf8::from_literal{ "hello" } }
         let mut small: [256]u8
         fill_pattern{ into = small[..], seed = 0 }
-        try websocket::send_binary{ &net, socket, bytes = small[..] }
-        try websocket::send_fragment{ &net, socket, kind = websocket::Kind::text, bytes = "frag", last = false }
-        try websocket::send_ping{ &net, socket, bytes = "between fragments" }
-        try websocket::send_fragment{ &net, socket, kind = websocket::Kind::text, bytes = "ment", last = false }
-        try websocket::send_fragment{ &net, socket, kind = websocket::Kind::text, bytes = "ed", last = true }
+        try websocket::send_binary{ &net, &threads, &sender, bytes = small[..] }
+        try websocket::send_fragment{ &net, &threads, &sender, kind = websocket::Kind::text, bytes = "frag", last = false }
+        try websocket::send_ping{ &net, &threads, &sender, bytes = "between fragments" }
+        try websocket::send_fragment{ &net, &threads, &sender, kind = websocket::Kind::text, bytes = "ment", last = false }
+        try websocket::send_fragment{ &net, &threads, &sender, kind = websocket::Kind::text, bytes = "ed", last = true }
         let big = mem::pages{ &mem, size = BIG } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages = big }
         fill_pattern{ into = big, seed = 1 }
-        try websocket::send_binary{ &net, socket, bytes = big }
+        try websocket::send_binary{ &net, &threads, &sender, bytes = big }
         fill_pattern{ into = big[..FRAGMENTED], seed = 2 }
         let mut at: usize = 0
         while at < FRAGMENTED {
             let n = @min(10240, FRAGMENTED - at)
-            try websocket::send_fragment{ &net, socket, kind = websocket::Kind::binary, bytes = big[at..at + n], last = at + n == FRAGMENTED }
+            try websocket::send_fragment{ &net, &threads, &sender, kind = websocket::Kind::binary, bytes = big[at..at + n], last = at + n == FRAGMENTED }
             at = at + n
         }
-        try websocket::send_ping{ &net, socket, bytes = "" }
-        try websocket::send_text{ &net, socket, text = utf8::from_literal{ "done" } }
+        try websocket::send_ping{ &net, &threads, &sender, bytes = "" }
+        try websocket::send_text{ &net, &threads, &sender, text = utf8::from_literal{ "done" } }
         let split: []u8 = "caf\xc3\xa9, split inside its \xc3\xa9"
-        try websocket::send_fragment{ &net, socket, kind = websocket::Kind::text, bytes = split[..4], last = false }
-        try websocket::send_fragment{ &net, socket, kind = websocket::Kind::text, bytes = split[4..split.len - 1], last = false }
-        try websocket::send_fragment{ &net, socket, kind = websocket::Kind::text, bytes = split[split.len - 1..], last = true }
+        try websocket::send_fragment{ &net, &threads, &sender, kind = websocket::Kind::text, bytes = split[..4], last = false }
+        try websocket::send_fragment{ &net, &threads, &sender, kind = websocket::Kind::text, bytes = split[4..split.len - 1], last = false }
+        try websocket::send_fragment{ &net, &threads, &sender, kind = websocket::Kind::text, bytes = split[split.len - 1..], last = true }
     }
 
     fn listen_loopback { mut net: Net } -> !net::Listener {
@@ -421,53 +432,52 @@ namespace websocket_tests {
 
     // The server and the client of std's, each with a reader and a writer task: everything talk
     // sends comes back, the server's events arrive in order meanwhile, and the client closes.
+    // Nothing is shared through a pointer: the client's reader holds `&socket.receiver`, and it
+    // and the writer (the test) share `&socket.sender`, as the server's handler and its pusher do.
     #test
     fn talks_to_itself_and_the_client_closes { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut random: Random } -> ! {
         let listener = try listen_loopback{ &net }
         defer net::close_listener{ &net, listener }
         let at = try net::listener_address{ &net, listener }
         let mut report = Report{ .. }
-        let r: *mut Report = &report
         let mut server: task::Task(!)
-        try task::start_concurrent{ &threads, task = &server, run = serve_one{ &net, &threads, &mem, listener, mode = Mode::echo, events = 100, limit = 2 * BIG, report = r, _ } }
+        try task::start_concurrent{ &threads, task = &server, run = serve_one{ &net, &threads, &mem, listener, mode = Mode::echo, events = 100, limit = 2 * BIG, report = &report, _ } }
 
         let tcp = try net::connect{ &net, address = at }
         defer net::close{ &net, socket = tcp }
         let mut buffer: [4096]u8
-        let mut socket = try websocket::connect{ &net, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1",
+        let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1",
                                                  target = "/", protocols = ["chat", "superchat"], headers = [] }
-        let s: *mut websocket::Socket = &socket
-        defer websocket::free{ socket = s }
-        @expect(&t, s.protocol == 1)
+        @expect(&t, socket.receiver.protocol == 1)
         let into = mem::pages{ &mem, size = 2 * BIG } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages = into }
-        let mut seen = Seen{ lock = mutex::make{}, changed = condition::make{}, .. }
-        let sp: *mut Seen = &seen
+        let mut seen = sync::make(Seen){ &threads, value = Seen{ .. } }
         let mut reader: task::Task(!)
-        try task::start_concurrent{ &threads, task = &reader, run = read_client{ &net, socket = s, into, seen = sp, _ } }
+        try task::start_concurrent{ &threads, task = &reader, run = read_client{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into, seen = &seen, _ } }
 
-        try talk{ &net, &mem, socket = s }
-        wait_for_echoes{ seen = sp, echoes = 7, events = true }
-        try websocket::close{ &net, socket = s, code = 1000, reason = utf8::from_literal{ "client bye" } }
+        try talk{ &net, &threads, &mem, sender = &socket.sender }
+        try wait_for_echoes{ &threads, seen = &seen, echoes = 7, events = true }
+        try websocket::close{ &net, &threads, sender = &socket.sender, code = 1000, reason = utf8::from_literal{ "client bye" } }
         // Nothing can be sent after the Close.
-        @expect(&t, websocket::send_text{ &net, socket = s, text = utf8::from_literal{ "late" } } is websocket::closed)
+        @expect(&t, websocket::send_text{ &net, &threads, sender = &socket.sender, text = utf8::from_literal{ "late" } } is websocket::closed)
         try task::wait{ &threads, task = &reader }
         try task::wait{ &threads, task = &server }
 
-        @expect(&t, sp.wrong == 0)
-        @expect(&t, sp.echoes == 7)
-        @expect(&t, sp.events == 100)
-        @expect(&t, sp.events_done)
+        let s = sync::get{ guarded = &seen }
+        @expect(&t, s.wrong == 0)
+        @expect(&t, s.echoes == 7)
+        @expect(&t, s.events == 100)
+        @expect(&t, s.events_done)
         // The server answered with the client's code.
-        @expect(&t, sp.close == 1000)
-        @expect(&t, sp.reason_len == 0)
-        @expect(&t, r.messages == 7)
-        @expect(&t, r.close == 1000)
-        let reason: []u8 = r.reason[..r.reason_len]
+        @expect(&t, s.close == 1000)
+        @expect(&t, s.reason_len == 0)
+        @expect(&t, report.messages == 7)
+        @expect(&t, report.close == 1000)
+        let reason: []u8 = report.reason[..report.reason_len]
         @expect(&t, reason == "client bye")
-        let protocol: []u8 = r.protocol[..r.protocol_len]
+        let protocol: []u8 = report.protocol[..report.protocol_len]
         @expect(&t, protocol == "superchat")
-        @expect(&t, r.failure == 0)
+        @expect(&t, report.failure == 0)
     }
 
     // The server closes first, when the client asks it to: the client's reader gets its Close and
@@ -478,38 +488,39 @@ namespace websocket_tests {
         defer net::close_listener{ &net, listener }
         let at = try net::listener_address{ &net, listener }
         let mut report = Report{ .. }
-        let r: *mut Report = &report
         let mut server: task::Task(!)
-        try task::start_concurrent{ &threads, task = &server, run = serve_one{ &net, &threads, &mem, listener, mode = Mode::close_first, events = 0, limit = 65536, report = r, _ } }
+        try task::start_concurrent{ &threads, task = &server, run = serve_one{ &net, &threads, &mem, listener, mode = Mode::close_first, events = 0, limit = 65536, report = &report, _ } }
 
         let tcp = try net::connect{ &net, address = at }
         defer net::close{ &net, socket = tcp }
         let mut buffer: [4096]u8
-        let mut socket = try websocket::connect{ &net, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1",
+        let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1",
                                                  target = "/", protocols = [], headers = [] }
-        let s: *mut websocket::Socket = &socket
-        defer websocket::free{ socket = s }
-        @expect(&t, s.protocol == null)
+        @expect(&t, socket.receiver.protocol == null)
         let mut into: [65536]u8
-        let mut seen = Seen{ lock = mutex::make{}, changed = condition::make{}, .. }
-        let sp: *mut Seen = &seen
+        let mut seen = sync::make(Seen){ &threads, value = Seen{ .. } }
         let mut reader: task::Task(!)
-        try task::start_concurrent{ &threads, task = &reader, run = read_client{ &net, socket = s, into = into[..], seen = sp, _ } }
+        try task::start_concurrent{ &threads, task = &reader, run = read_client{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..], seen = &seen, _ } }
 
-        try websocket::send_text{ &net, socket = s, text = utf8::from_literal{ "hello" } }
-        try websocket::send_text{ &net, socket = s, text = utf8::from_literal{ "close please" } }
+        try websocket::send_text{ &net, &threads, sender = &socket.sender, text = utf8::from_literal{ "hello" } }
+        try websocket::send_text{ &net, &threads, sender = &socket.sender, text = utf8::from_literal{ "close please" } }
         try task::wait{ &threads, task = &reader }
         try task::wait{ &threads, task = &server }
 
-        @expect(&t, sp.wrong == 0)
-        @expect(&t, sp.echoes == 1)
-        @expect(&t, sp.close == 4000)
-        let reason: []u8 = sp.reason[..sp.reason_len]
+        let s = sync::get{ guarded = &seen }
+        @expect(&t, s.wrong == 0)
+        @expect(&t, s.echoes == 1)
+        @expect(&t, s.close == 4000)
+        let reason: []u8 = s.reason[..s.reason_len]
         @expect(&t, reason == "server bye")
         // The client answered with the server's code, and its own sends end there.
-        @expect(&t, r.close == 4000)
-        @expect(&t, r.reason_len == 0)
-        @expect(&t, websocket::send_text{ &net, socket = s, text = utf8::from_literal{ "late" } } is websocket::closed)
+        @expect(&t, report.close == 4000)
+        @expect(&t, report.reason_len == 0)
+        @expect(&t, websocket::send_text{ &net, &threads, sender = &socket.sender, text = utf8::from_literal{ "late" } } is websocket::closed)
+        @expect(&t, websocket::send_binary{ &net, &threads, sender = &socket.sender, bytes = "late" } is websocket::closed)
+        @expect(&t, websocket::send_fragment{ &net, &threads, sender = &socket.sender, kind = websocket::Kind::text, bytes = "late", last = false } is websocket::closed)
+        @expect(&t, websocket::send_ping{ &net, &threads, sender = &socket.sender, bytes = "late" } is websocket::closed)
+        @expect(&t, websocket::close{ &net, &threads, sender = &socket.sender, code = 1000, reason = utf8::from_literal{ "late" } } is websocket::closed)
     }
 
     // ---- peers written byte by byte
@@ -576,9 +587,8 @@ namespace websocket_tests {
         defer net::close_listener{ &net, listener }
         let at = try net::listener_address{ &net, listener }
         let mut report = Report{ .. }
-        let r: *mut Report = &report
         let mut server: task::Task(!)
-        try task::start_concurrent{ &threads, task = &server, run = serve_one{ &net, &threads, &mem, listener, mode = Mode::echo, events = 0, limit = 65536, report = r, _ } }
+        try task::start_concurrent{ &threads, task = &server, run = serve_one{ &net, &threads, &mem, listener, mode = Mode::echo, events = 0, limit = 65536, report = &report, _ } }
         let socket = try net::connect{ &net, address = at }
         defer net::close{ &net, socket }
 
@@ -612,7 +622,7 @@ namespace websocket_tests {
         // The server waits for this end to finish sending before it closes.
         try net::shutdown{ &net, socket, how = net::Shutdown::send }
         @expect(&t, task::wait{ &threads, task = &server } is websocket::protocol)
-        @expect(&t, r.failure == 1002)
+        @expect(&t, report.failure == 1002)
     }
 
     // One connection to a server of std's that receives into `limit` bytes: the RFC's handshake,
@@ -622,9 +632,8 @@ namespace websocket_tests {
         defer net::close_listener{ &net, listener }
         let at = try net::listener_address{ &net, listener }
         let mut report = Report{ .. }
-        let r: *mut Report = &report
         let mut server: task::Task(!)
-        try task::start_concurrent{ &threads, task = &server, run = serve_one{ &net, &threads, &mem, listener, mode = Mode::echo, events = 0, limit, report = r, _ } }
+        try task::start_concurrent{ &threads, task = &server, run = serve_one{ &net, &threads, &mem, listener, mode = Mode::echo, events = 0, limit, report = &report, _ } }
         let socket = try net::connect{ &net, address = at }
         defer net::close{ &net, socket }
         _ = try net::send{ &net, socket, bytes = RFC_REQUEST }
@@ -635,7 +644,7 @@ namespace websocket_tests {
         @expect(&t, try reads{ &net, socket, expected = expected[..] })
         try net::shutdown{ &net, socket, how = net::Shutdown::send }
         _ = task::wait{ &threads, task = &server } iferr {}
-        @expect(&t, r.failure == code)
+        @expect(&t, report.failure == code)
     }
 
     #test
@@ -732,7 +741,7 @@ namespace websocket_tests {
     // rfc_frames, the 101 is followed in the same send by RFC 6455 §5.7's unmasked frames ("Hello";
     // "Hel", a ping and "lo"; 256 bytes; 64 KiB) and then a masked frame, which a client refuses;
     // it then reads the client's pong and Close.
-    fn serve_raw { mut net: Net, mut mem: Mem, listener: net::Listener, script: Script, heard: *mut Heard } -> ! {
+    fn serve_raw { mut net: Net, mut mem: Mem, listener: net::Listener, script: Script, mut heard: Heard } -> ! {
         let socket = try net::accept{ &net, listener }
         defer net::close{ &net, socket }
         let mut request: [2048]u8
@@ -797,9 +806,12 @@ namespace websocket_tests {
         return at + s.len
     }
 
-    // A client of std's over a connection to a raw server running `script`.
-    fn connect_raw { mut net: Net, mut random: Random, tcp: net::Socket, buffer: []mut u8 } -> !websocket::Socket {
-        return websocket::connect{ &net, &random, stream = http::Stream::plain{ socket = tcp }, buffer, host = "127.0.0.1", target = "/", protocols = [], headers = [] }
+    // A client of std's connecting over `tcp` to a raw server running a script, and nothing more.
+    // A socket is built in place, never returned or held as a union (spec §15, Tasks, rule 14):
+    // what connect failed with is this fn's.
+    fn connect_only { mut net: Net, mut threads: Threads, mut random: Random, tcp: net::Socket, buffer: []mut u8 } -> ! {
+        let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer, host = "127.0.0.1", target = "/", protocols = [], headers = [] }
+        _ = socket.receiver.protocol
     }
 
     #test
@@ -808,31 +820,30 @@ namespace websocket_tests {
         defer net::close_listener{ &net, listener }
         let at = try net::listener_address{ &net, listener }
         let mut heard = Heard{ .. }
-        let h: *mut Heard = &heard
         let mut server: task::Task(!)
-        try task::start_concurrent{ &threads, task = &server, run = serve_raw{ &net, &mem, listener, script = Script::rfc_frames, heard = h, _ } }
+        try task::start_concurrent{ &threads, task = &server, run = serve_raw{ &net, &mem, listener, script = Script::rfc_frames, heard = &heard, _ } }
         let tcp = try net::connect{ &net, address = at }
         defer net::close{ &net, socket = tcp }
         // A buffer smaller than what follows the 101, so frames arrive across receives.
         let mut buffer: [1024]u8
-        let mut socket = try connect_raw{ &net, &random, tcp, buffer = buffer[..] }
-        defer websocket::free{ &socket }
+        let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1",
+                                                 target = "/", protocols = [], headers = [] }
         let into = mem::pages{ &mem, size = 131072 } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages = into }
-        let first = try websocket::receive{ &net, &socket, into }
+        let first = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into }
         @expect(&t, first is text{ text } and text.bytes == "Hello")
-        let second = try websocket::receive{ &net, &socket, into }
+        let second = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into }
         @expect(&t, second is text{ text } and text.bytes == "Hello")
-        let third = try websocket::receive{ &net, &socket, into }
+        let third = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into }
         @expect(&t, third is binary{ bytes } and is_pattern{ bytes, seed = 3, len = 256 })
-        let fourth = try websocket::receive{ &net, &socket, into }
+        let fourth = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into }
         @expect(&t, fourth is binary{ bytes } and is_pattern{ bytes, seed = 4, len = 65536 })
         // A masked frame from the server.
-        @expect(&t, websocket::receive{ &net, &socket, into } is websocket::protocol{ code })
+        @expect(&t, websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into } is websocket::protocol{ code })
         try task::wait{ &threads, task = &server }
-        @expect(&t, h.key_ok)
-        @expect(&t, h.pong)
-        @expect(&t, h.close == 1002)
+        @expect(&t, heard.key_ok)
+        @expect(&t, heard.pong)
+        @expect(&t, heard.close == 1002)
     }
 
     // What connect fails with against a raw server running `script`, as a number: a refusal's
@@ -848,12 +859,9 @@ namespace websocket_tests {
         defer net::close{ &net, socket = tcp }
         let mut buffer: [1024]u8
         let mut code: u16 = 0
-        let got = connect_raw{ &net, &random, tcp, buffer = buffer[..] }
+        let got = connect_only{ &net, &threads, &random, tcp, buffer = buffer[..] }
         match got {
-            ok{ value = s } => {
-                let mut socket = s
-                websocket::free{ &socket }
-            }
+            ok => {}
             websocket::handshake_refused{ status } => { code = status }
             websocket::bad_handshake => { code = 1 }
             else => { code = 2 }
@@ -867,6 +875,322 @@ namespace websocket_tests {
         @expect(&t, try connect_fails{ &net, &threads, &mem, &random, script = Script::refuse } == 404)
         @expect(&t, try connect_fails{ &net, &threads, &mem, &random, script = Script::wrong_accept } == 1)
         @expect(&t, try connect_fails{ &net, &threads, &mem, &random, script = Script::extension } == 1)
+    }
+
+    // ---- many writers, against a peer written byte by byte
+
+    // What serve_frames read from a client of std's.
+    struct Frames {
+        data: u32 = 0,                      // data messages, each whole and the next of its writer's
+        wrong: u32 = 0,                     // frames that weren't what they should have been
+        pongs: u32 = 0,                     // pongs, each with the payload of its ping, in order
+        close: u16 = 0,                     // the client's Close's code
+        after_close: bool = false,          // a byte arrived after the client's Close
+    }
+
+    const MS: u64 = 1000000
+    const WRITERS: u32 = 3
+    const MESSAGE_MOST: usize = 20000
+
+    // Writer `writer`'s message `seq` into `into`: the writer, the number, big-endian, and a
+    // pattern of both, 5 to MESSAGE_MOST bytes long, most of them past what a masked frame is
+    // written in at once (write_frame's 8 KiB): how many bytes.
+    fn write_message { into: []mut u8, writer: u32, seq: u32 } -> usize {
+        let n = 5 + @as(usize, (@as(u64, seq) * 7919 + @as(u64, writer) * 104729) % @as(u64, MESSAGE_MOST - 4))
+        into[0] = @trunc(u8, writer)
+        into[1] = @trunc(u8, seq >> 24)
+        into[2] = @trunc(u8, seq >> 16)
+        into[3] = @trunc(u8, seq >> 8)
+        into[4] = @trunc(u8, seq)
+        fill_pattern{ into = into[5..n], seed = writer * 1000 + seq }
+        return n
+    }
+
+    fn is_message { bytes: []u8, writer: u32, seq: u32 } -> bool {
+        let mut expected: [MESSAGE_MOST]u8
+        let n = write_message{ into = expected[..], writer, seq }
+        return slice::eq_bytes{ a = bytes, b = expected[..n] }
+    }
+
+    fn add_one { mut value: u32 } -> u32 {
+        value = value + 1
+        return value
+    }
+
+    fn is_at_least { value: u32, n: u32 } -> bool { return value >= n }
+
+    fn read_count { mut value: u32 } -> !u32 { return value }
+
+    // A client's writer: its messages, up to `count`, each counted in `sent` once it is written.
+    // It stops at the first that finds the socket closed, its turn having come after a Close.
+    fn write_messages { mut net: Net, mut threads: Threads, mut sender: websocket::Sender, writer: u32, count: u32, mut sent: sync::Guarded(u32) } -> ! {
+        let mut message: [MESSAGE_MOST]u8
+        for seq in 0..count {
+            let n = write_message{ into = message[..], writer, seq }
+            websocket::send_binary{ &net, &threads, &sender, bytes = message[..n] } iferr err{ error } {
+                if error is websocket::closed { return }
+                return error
+            }
+            _ = sync::with{ guarded = &sent, run = add_one{ _ } }
+        }
+    }
+
+    // A client's reader, against a peer that sends only pings and a Close: the Close's code.
+    fn read_to_close { mut net: Net, mut threads: Threads, mut receiver: websocket::Receiver, mut sender: websocket::Sender, into: []mut u8 } -> !u16 {
+        let message = try websocket::receive{ &net, &threads, &receiver, &sender, into }
+        if message is close{ code } { return code }
+        return wrong_reply
+    }
+
+    // The next frame from a client: its head, its payload unmasked into `into`; null if the client
+    // finished sending first.
+    fn read_frame { mut net: Net, socket: net::Socket, into: []mut u8 } -> !?websocket::FrameHead {
+        let mut bytes: [14]u8
+        if not try read_exact{ &net, socket, into = bytes[..2] } { return null }
+        let length = bytes[1] & 0x7F
+        let size: usize = 2 + (if length == 126 { 2 } else if length == 127 { 8 } else { 0 }) + (if (bytes[1] & 0x80) != 0 { 4 } else { 0 })
+        if not try read_exact{ &net, socket, into = bytes[2..size] } { return wrong_reply }
+        let head = try websocket::parse_frame_head{ buffer = bytes[..size], masked = true } ifnull { return wrong_reply }
+        if head.length > into.len { return wrong_reply }
+        let payload = into[..@as(usize, head.length)]
+        if not try read_exact{ &net, socket, into = payload } { return wrong_reply }
+        if let key = head.mask { websocket::apply_mask{ bytes = payload, mask = key, offset = 0 } }
+        return head
+    }
+
+    // Reads a client's handshake and answers it with 101.
+    fn answer_raw { mut net: Net, socket: net::Socket } -> ! {
+        let mut request: [2048]u8
+        let n = try read_head_raw{ &net, socket, into = request[..] }
+        let mut fields: [32]http::Header
+        let mut headers = fields[..]
+        let head = try http::parse_request_head{ buffer = request[..n], &headers } ifnull { return wrong_reply }
+        let key = http::find_header{ headers = head.headers, name = "sec-websocket-key" } ifnull { return wrong_reply }
+        let accept = websocket::compute_accept{ key }
+        let mut out: [256]u8
+        let mut k = put{ into = out[..], at = 0, s = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " }
+        k = put{ into = out[..], at = k, s = accept[..] }
+        k = put{ into = out[..], at = k, s = "\r\n\r\n" }
+        _ = try net::send{ &net, socket, bytes = out[..k] }
+    }
+
+    // `count` pings, "event 0" to "event N-1", a millisecond apart.
+    fn send_pings { mut net: Net, mut threads: Threads, socket: net::Socket, count: u32 } -> ! {
+        for i in 0..count {
+            let mut frame: [32]u8
+            let n = write_event{ into = frame[2..], n = i }
+            frame[0] = 0x89
+            frame[1] = @trunc(u8, n)
+            _ = try net::send{ &net, socket, bytes = frame[..2 + n] }
+            thread::sleep{ &threads, nanoseconds = MS }
+        }
+    }
+
+    // A server written byte by byte, for a client with many writers: answers the handshake, pings
+    // the client `pings` times from a task of its own, and reads every frame, each data message
+    // whole and the next of its writer's, each pong with its ping's payload. With `close_at`, it
+    // sends its Close (4001) once it has read that many messages and a pong for every ping;
+    // without, it waits for the client's. It reads to the client's Close, checks that no byte
+    // follows it, and answers it if it didn't close first.
+    fn serve_frames { mut net: Net, mut threads: Threads, mut mem: Mem, listener: net::Listener, pings: u32, close_at: ?u32, mut frames: Frames } -> ! {
+        let socket = try net::accept{ &net, listener }
+        defer net::close{ &net, socket }
+        try answer_raw{ &net, socket }
+        let payload = mem::pages{ &mem, size = 65536 } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages = payload }
+        let mut pinger: task::Task(!)
+        try task::start_concurrent{ &threads, task = &pinger, run = send_pings{ &net, &threads, socket, count = pings, _ } }
+        let mut next: [WRITERS]u32 = [0; WRITERS]
+        let mut closed_first = false
+        while true {
+            if let n = close_at {
+                if not closed_first and frames.data >= n and frames.pongs == pings {
+                    // Every ping is sent, so none follows the Close.
+                    try task::wait{ &threads, task = &pinger }
+                    _ = try net::send{ &net, socket, bytes = "\x88\x02\x0f\xa1" }
+                    closed_first = true
+                }
+            }
+            let head = try read_frame{ &net, socket, into = payload } ifnull { return wrong_reply }
+            let p = payload[..@as(usize, head.length)]
+            if head.opcode == websocket::Opcode::binary and head.fin and p.len >= 5 and p[0] < WRITERS {
+                let w = p[0]
+                let seq = (@as(u32, p[1]) << 24) | (@as(u32, p[2]) << 16) | (@as(u32, p[3]) << 8) | p[4]
+                if seq == next[w] and is_message{ bytes = p, writer = w, seq } { frames.data = frames.data + 1 } else { frames.wrong = frames.wrong + 1 }
+                next[w] = seq + 1
+            } else if head.opcode == websocket::Opcode::pong {
+                let mut text: [32]u8
+                let n = write_event{ into = text[..], n = frames.pongs }
+                if not slice::eq_bytes{ a = p, b = text[..n] } { frames.wrong = frames.wrong + 1 }
+                frames.pongs = frames.pongs + 1
+            } else if head.opcode == websocket::Opcode::close {
+                frames.close = if p.len >= 2 { (@as(u16, p[0]) << 8) | p[1] } else { 1005 }
+                break
+            } else {
+                frames.wrong = frames.wrong + 1
+            }
+        }
+        // Nothing follows the client's Close: no byte within 200 ms.
+        let mut one: [1]u8
+        let more = task::run_within{ cancel = &net, nanoseconds = 200 * MS, run = read_exact{ &net, socket, into = one[..], _ } }
+        if more is ok{ value } { frames.after_close = value }
+        if not closed_first {
+            try task::wait{ &threads, task = &pinger }
+            let answer: [4]u8 = [0x88, 0x02, @trunc(u8, frames.close >> 8), @trunc(u8, frames.close)]
+            _ = try net::send{ &net, socket, bytes = answer[..] }
+        }
+    }
+
+    // A client of std's against serve_frames: its reader task holds the receiver, WRITERS writer
+    // tasks share the sender, sending up to `count` messages each, and the test closes once
+    // `close_at` messages are sent, if it is given. What the reader's Close said, and how many
+    // messages the writers sent.
+    struct Run { close: u16, sent: u32 }
+
+    fn run_writers { mut net: Net, mut threads: Threads, mut random: Random, at: net::Address, count: u32, close_at: ?u32 } -> !Run {
+        let tcp = try net::connect{ &net, address = at }
+        defer net::close{ &net, socket = tcp }
+        let mut buffer: [4096]u8
+        let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1",
+                                                 target = "/", protocols = [], headers = [] }
+        let mut into: [256]u8
+        let mut reader: task::Task(!u16)
+        try task::start_concurrent{ &threads, task = &reader, run = read_to_close{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..], _ } }
+        let mut sent = sync::make(u32){ &threads, value = 0 }
+        let mut writers = task::Group{ .. }
+        for w in 0..WRITERS {
+            try task::start_concurrent_in{ &threads, group = &writers, run = write_messages{ &net, &threads, sender = &socket.sender, writer = w, count, sent = &sent, _ } }
+        }
+        if let n = close_at {
+            _ = try sync::when{ &threads, guarded = &sent, ready = is_at_least{ n, _ }, run = read_count{ _ } }
+            // While the writers go on: their frames before the Close are whole, and none after it.
+            // The reader may have answered the server's Close first: then this end's is sent.
+            websocket::close{ &net, &threads, sender = &socket.sender, code = 1000, reason = utf8::from_literal{ "enough" } } iferr err{ error } {
+                if not (error is websocket::closed) { return error }
+            }
+        }
+        try task::wait_all{ &threads, group = &writers }
+        let close = try task::wait{ &threads, task = &reader }
+        return Run{ close, sent = sync::get{ guarded = &sent } }
+    }
+
+    // Three writer tasks send 40 messages each while the reader answers 20 pings: the peer reads
+    // every frame whole, each writer's in order, none inside another's, and every pong, in
+    // order. Then it closes, and the reader answers.
+    #test
+    fn frames_never_interleave_and_pongs_are_never_lost { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut random: Random } -> ! {
+        let listener = try listen_loopback{ &net }
+        defer net::close_listener{ &net, listener }
+        let at = try net::listener_address{ &net, listener }
+        let mut frames = Frames{ .. }
+        let mut server: task::Task(!)
+        try task::start_concurrent{ &threads, task = &server, run = serve_frames{ &net, &threads, &mem, listener, pings = 20, close_at = WRITERS * 40, frames = &frames, _ } }
+        let run = try run_writers{ &net, &threads, &random, at, count = 40, close_at = null }
+        try task::wait{ &threads, task = &server }
+        @expect(&t, run.close == 4001)
+        @expect(&t, run.sent == WRITERS * 40)
+        @expect(&t, frames.data == WRITERS * 40)
+        @expect(&t, frames.wrong == 0)
+        @expect(&t, frames.pongs == 20)
+        @expect(&t, frames.close == 4001)
+        @expect(&t, not frames.after_close)
+    }
+
+    // The client closes while three writers send: each frame before the Close is whole, every
+    // message a writer was told it sent arrived, no byte follows the Close, and each writer
+    // stops at `closed`.
+    #test
+    fn the_client_closes_while_its_writers_send { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut random: Random } -> ! {
+        let listener = try listen_loopback{ &net }
+        defer net::close_listener{ &net, listener }
+        let at = try net::listener_address{ &net, listener }
+        let mut frames = Frames{ .. }
+        let mut server: task::Task(!)
+        try task::start_concurrent{ &threads, task = &server, run = serve_frames{ &net, &threads, &mem, listener, pings = 0, close_at = null, frames = &frames, _ } }
+        let run = try run_writers{ &net, &threads, &random, at, count = 1000000, close_at = 30 }
+        try task::wait{ &threads, task = &server }
+        @expect(&t, run.close == 1000)
+        @expect(&t, run.sent >= 30)
+        @expect(&t, frames.data == run.sent)
+        @expect(&t, frames.wrong == 0)
+        @expect(&t, frames.close == 1000)
+        @expect(&t, not frames.after_close)
+    }
+
+    // The server closes while three writers send: the reader answers the Close as the writers
+    // race it, and the same holds.
+    #test
+    fn the_server_closes_while_the_writers_send { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut random: Random } -> ! {
+        let listener = try listen_loopback{ &net }
+        defer net::close_listener{ &net, listener }
+        let at = try net::listener_address{ &net, listener }
+        let mut frames = Frames{ .. }
+        let mut server: task::Task(!)
+        try task::start_concurrent{ &threads, task = &server, run = serve_frames{ &net, &threads, &mem, listener, pings = 0, close_at = 30, frames = &frames, _ } }
+        let run = try run_writers{ &net, &threads, &random, at, count = 1000000, close_at = null }
+        try task::wait{ &threads, task = &server }
+        @expect(&t, run.close == 4001)
+        @expect(&t, run.sent >= 30)
+        @expect(&t, frames.data == run.sent)
+        @expect(&t, frames.wrong == 0)
+        @expect(&t, frames.close == 4001)
+        @expect(&t, not frames.after_close)
+    }
+
+    // Both ends close at once, ten times over: the server's Close and the client's cross, and
+    // exactly one Close leaves the client, whichever goes first, its own or the answer.
+    #test
+    fn both_ends_close_at_once { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut random: Random } -> ! {
+        for _ in 0..10 {
+            let listener = try listen_loopback{ &net }
+            defer net::close_listener{ &net, listener }
+            let at = try net::listener_address{ &net, listener }
+            let mut frames = Frames{ .. }
+            let mut server: task::Task(!)
+            try task::start_concurrent{ &threads, task = &server, run = serve_frames{ &net, &threads, &mem, listener, pings = 0, close_at = 0, frames = &frames, _ } }
+            let run = try run_writers{ &net, &threads, &random, at, count = 0, close_at = 0 }
+            try task::wait{ &threads, task = &server }
+            @expect(&t, run.close == 4001)
+            @expect(&t, frames.close == 1000 or frames.close == 4001)
+            @expect(&t, frames.wrong == 0)
+            @expect(&t, not frames.after_close)
+        }
+    }
+
+    // Accepts `count` connections and answers each one's handshake, then holds them open until
+    // the client finishes sending on the last.
+    fn accept_many { mut net: Net, listener: net::Listener, count: u32 } -> ! {
+        let mut sockets: [4]net::Socket
+        for i in 0..count {
+            sockets[i] = try net::accept{ &net, listener }
+            try answer_raw{ &net, socket = sockets[i] }
+        }
+        let mut one: [1]u8
+        _ = try read_exact{ &net, socket = sockets[count - 1], into = one[..] }
+        for i in 0..count { net::close{ &net, socket = sockets[i] } }
+    }
+
+    // A receiver given with another socket's sender: it would read that socket's stream beside
+    // that socket's own receiver. It panics before it reads anything.
+    #test{ panics = "websocket::receive: the receiver and the sender are two sockets': give one socket's receiver and its sender" }
+    fn refuses_a_receiver_with_another_sockets_sender { mut t: Test, mut net: Net, mut threads: Threads, mut random: Random } -> ! {
+        let listener = try listen_loopback{ &net }
+        defer net::close_listener{ &net, listener }
+        let at = try net::listener_address{ &net, listener }
+        let mut server: task::Task(!)
+        try task::start_concurrent{ &threads, task = &server, run = accept_many{ &net, listener, count = 2, _ } }
+        let tcp_a = try net::connect{ &net, address = at }
+        defer net::close{ &net, socket = tcp_a }
+        let mut buffer_a: [4096]u8
+        let mut a = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp_a }, buffer = buffer_a[..], host = "127.0.0.1",
+                                            target = "/", protocols = [], headers = [] }
+        let tcp_b = try net::connect{ &net, address = at }
+        defer net::close{ &net, socket = tcp_b }
+        let mut buffer_b: [4096]u8
+        let mut b = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp_b }, buffer = buffer_b[..], host = "127.0.0.1",
+                                            target = "/", protocols = [], headers = [] }
+        let mut into: [256]u8
+        _ = try websocket::receive{ &net, &threads, receiver = &a.receiver, sender = &b.sender, into = into[..] }
     }
 
     // ---- websocat
@@ -892,9 +1216,8 @@ namespace websocket_tests {
         defer net::close_listener{ &net, listener }
         let at = try net::listener_address{ &net, listener }
         let mut report = Report{ .. }
-        let r: *mut Report = &report
         let mut server: task::Task(!)
-        try task::start_concurrent{ &threads, task = &server, run = serve_one{ &net, &threads, &mem, listener, mode = Mode::echo, events = 0, limit = 65536, report = r, _ } }
+        try task::start_concurrent{ &threads, task = &server, run = serve_one{ &net, &threads, &mem, listener, mode = Mode::echo, events = 0, limit = 65536, report = &report, _ } }
         let mut text: [64]u8
         let n = write_url{ into = text[..], port = at.port }
         let options = proc::Options{ stdin = proc::Stdio::pipe, stdout = proc::Stdio::pipe, .. }
@@ -915,9 +1238,9 @@ namespace websocket_tests {
         let printed: []u8 = out[..got]
         @expect(&t, printed == "hello\nfrom websocat\ndone\n")
         @expect(&t, code == 0)
-        @expect(&t, r.messages == 3)
-        @expect(&t, r.close == 1000 or r.close == 1005)
-        @expect(&t, r.failure == 0)
+        @expect(&t, report.messages == 3)
+        @expect(&t, report.close == 1000 or report.close == 1005)
+        @expect(&t, report.failure == 0)
     }
 
     // websocat as a server, echoing (`websocat --text ws-l:127.0.0.1:PORT mirror:`), and a client of
@@ -953,24 +1276,23 @@ namespace websocket_tests {
         }
         defer net::close{ &net, socket = tcp }
         let mut buffer: [4096]u8
-        let mut socket = try websocket::connect{ &net, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
-        defer websocket::free{ &socket }
+        let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
         let mut into: [65536]u8
-        try websocket::send_text{ &net, &socket, text = utf8::from_literal{ "hello websocat" } }
-        let first = try websocket::receive{ &net, &socket, into = into[..] }
+        try websocket::send_text{ &net, &threads, sender = &socket.sender, text = utf8::from_literal{ "hello websocat" } }
+        let first = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..] }
         @expect(&t, first is text{ text } and text.bytes == "hello websocat")
-        try websocket::send_fragment{ &net, &socket, kind = websocket::Kind::text, bytes = "in ", last = false }
-        try websocket::send_ping{ &net, &socket, bytes = "ping" }
-        try websocket::send_fragment{ &net, &socket, kind = websocket::Kind::text, bytes = "pieces", last = true }
-        let second = try websocket::receive{ &net, &socket, into = into[..] }
+        try websocket::send_fragment{ &net, &threads, sender = &socket.sender, kind = websocket::Kind::text, bytes = "in ", last = false }
+        try websocket::send_ping{ &net, &threads, sender = &socket.sender, bytes = "ping" }
+        try websocket::send_fragment{ &net, &threads, sender = &socket.sender, kind = websocket::Kind::text, bytes = "pieces", last = true }
+        let second = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..] }
         @expect(&t, second is text{ text } and text.bytes == "in pieces")
         let mut long: [20000]u8
         for &c at i in long { c = 'a' + @trunc(u8, i % 26) }
-        try websocket::send_text{ &net, &socket, text = try utf8::from{ bytes = long[..] } }
-        let third = try websocket::receive{ &net, &socket, into = into[..] }
+        try websocket::send_text{ &net, &threads, sender = &socket.sender, text = try utf8::from{ bytes = long[..] } }
+        let third = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..] }
         @expect(&t, third is text{ text } and text.bytes == long[..])
-        try websocket::close{ &net, &socket, code = 1000, reason = utf8::from_literal{ "bye" } }
-        let last = try websocket::receive{ &net, &socket, into = into[..] }
+        try websocket::close{ &net, &threads, sender = &socket.sender, code = 1000, reason = utf8::from_literal{ "bye" } }
+        let last = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..] }
         // websocat answers with the code, or with a Close without one.
         @expect(&t, last is close{ code } and (code == 1000 or code == 1005))
     }

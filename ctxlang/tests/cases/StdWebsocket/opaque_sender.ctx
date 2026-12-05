@@ -1,0 +1,28 @@
+// A WebSocket's sender is opaque outside std's websocket module, and a shared type: nothing
+// reaches its state or its stream but the module's own sends, which claim the stream first
+// (std/websocket/, spec §15, Tasks, rules 13 and 14), and neither it nor the socket holding it is
+// ever copied. Its receiver holds the module's ReceiverMark, so it is never copied or built
+// outside the module either: a socket's one receiver is its place.
+use std::{websocket}
+
+// A receiver is never built by hand: its mark is the module's to make.
+fn build_receiver { buffer: []mut u8 } {
+    let mut r4 = websocket::Receiver{ client = true, protocol = null, buffer, start = 0, end = 0, ended = false, mark = websocket::ReceiverMark{} }  //~ error at 132: std::websocket::ReceiverMark is opaque outside module `std/websocket`, so it can't be made with a literal here: an api.ctx declares it without its fields
+}
+
+// The sender is opaque, and a socket is never copied.
+fn reach { mut s: websocket::Socket } {
+    let state = s.sender.state  //~ error at 26: std::websocket::Sender is opaque outside module `std/websocket`, so it can't be looked into here: an api.ctx declares it without its fields
+    let stream = s.sender.stream  //~ error at 27: std::websocket::Sender is opaque outside module `std/websocket`, so it can't be looked into here: an api.ctx declares it without its fields
+    let copy = s.sender  //~ error at 5: std::websocket::Sender is a shared type, so outside module `std/websocket` a value of it is never a `let`'s: write `let mut`, whose initializer builds it in place
+    let whole = s  //~ error at 5: std::websocket::Socket holds std::websocket::ReceiverMark, a shared type, so outside module `std/websocket` a value of it is never a `let`'s: write `let mut`, whose initializer builds it in place
+}
+
+// A second receiver can't be made from the socket's.
+fn copy_receiver { mut s: websocket::Socket } {
+    let r2 = s.receiver  //~ error at 5: std::websocket::Receiver holds std::websocket::ReceiverMark, a shared type, so outside module `std/websocket` a value of it is never a `let`'s: write `let mut`, whose initializer builds it in place
+    let mut r3 = s.receiver  //~ error at 19: std::websocket::Receiver is built in place, never copied: by a call of its module's that initializes it, `let mut x = f{ ... }` (`try` for a `E!T`), or a literal of such calls, and inside its module by `return` of a literal of it or another such call
+    _ = s.receiver.protocol
+}
+
+fn main {} {}

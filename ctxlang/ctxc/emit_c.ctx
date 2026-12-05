@@ -1368,6 +1368,12 @@ namespace emit {
         e.depth = 1
         let mut i = f.params.len
         while i < f.locals.len {
+            // A local of no value (a generic fn's `let r = run{ ... }` for an R of none) is no
+            // C variable: its writes are their values' evaluation, its reads nothing.
+            if is_void{ e, t = f.locals[i].ty } {
+                i = i + 1
+                continue
+            }
             nl{ &e }
             tn{ &e, t = f.locals[i].ty }
             put{ &e, a = " l" }
@@ -1550,10 +1556,16 @@ namespace emit {
             nl{ &e }
             stmt{ &e, s = b.stmts[i] }
         }
-        if b.result != null {
+        if let v = b.result {
             nl{ &e }
-            tmp{ &e, k = res }
-            around{ &e, a = " = ", x = b.result.*, b = ";" }
+            if is_void{ e, t = v.ty } {
+                // A result of no value: evaluated for its effects, into no result variable.
+                expr{ &e, x = v.* }
+                ch{ &e, c = ';' }
+            } else {
+                tmp{ &e, k = res }
+                around{ &e, a = " = ", x = v.*, b = ";" }
+            }
         }
         close_block{ &e }
         ch{ &e, c = '}' }
@@ -1635,6 +1647,11 @@ namespace emit {
         e.nodes = e.nodes + 1
         match s {
             define{ slot, init } => {
+                if void_slot{ e, slot } {
+                    expr{ &e, x = init }
+                    ch{ &e, c = ';' }
+                    return
+                }
                 target{ &e, slot }
                 put{ &e, a = " = " }
                 if list::items{ list = e.confined }[slot] == CONFINED { e.given = Given::local }
@@ -1642,6 +1659,10 @@ namespace emit {
                 ch{ &e, c = ';' }
             }
             zero{ slot } => {
+                if void_slot{ e, slot } {
+                    ch{ &e, c = ';' }
+                    return
+                }
                 put{ &e, a = "memset(&" }
                 target{ &e, slot }
                 put{ &e, a = ", 0, sizeof " }
@@ -1649,6 +1670,11 @@ namespace emit {
                 put{ &e, a = ");" }
             }
             assign{ place, value } => {
+                if place.k is local{ slot } and void_slot{ e, slot } {
+                    expr{ &e, x = value }
+                    ch{ &e, c = ';' }
+                    return
+                }
                 // ctxi computes the value, then the place.
                 if pure{ e, x = value } or fixed_place{ x = place } {
                     expr{ &e, x = place }
@@ -2067,6 +2093,9 @@ namespace emit {
                     put{ &e, a = ", 0, sizeof " }
                     target{ &e, slot }
                     put{ &e, a = ");" }
+                } else if void_slot{ e, slot } {
+                    expr{ &e, x = init.* }
+                    ch{ &e, c = ';' }
                 } else {
                     target{ &e, slot }
                     around{ &e, a = " = ", x = init.*, b = ";" }
@@ -2192,9 +2221,7 @@ namespace emit {
                 value_block{ &e, b = then, res }
                 put{ &e, a = " else " }
                 value_block{ &e, b = els, res }
-                ch{ &e, c = ' ' }
-                tmp{ &e, k = res }
-                put{ &e, a = "; })" }
+                result_end{ &e, t = x.ty, k = res }
             }
             ovf{ trap, e = a, els } => {
                 // `({ __label__ ctx_trap_N, ctx_done_N; tT _tR; _tR = A; goto ctx_done_N;
@@ -2208,8 +2235,11 @@ namespace emit {
                 trap_label{ &e, trap, done = true }
                 put{ &e, a = "; " }
                 result_var{ &e, t = x.ty, k = res }
-                tmp{ &e, k = res }
-                around{ &e, a = " = ", x = a.*, b = "; goto " }
+                if not is_void{ e, t = x.ty } {
+                    tmp{ &e, k = res }
+                    put{ &e, a = " = " }
+                }
+                around{ &e, a = "", x = a.*, b = "; goto " }
                 trap_label{ &e, trap, done = true }
                 put{ &e, a = "; " }
                 trap_label{ &e, trap, done = false }
@@ -2217,9 +2247,8 @@ namespace emit {
                 value_block{ &e, b = els, res }
                 ch{ &e, c = ' ' }
                 trap_label{ &e, trap, done = true }
-                put{ &e, a = ": ; " }
-                tmp{ &e, k = res }
-                put{ &e, a = "; })" }
+                put{ &e, a = ": ;" }
+                result_end{ &e, t = x.ty, k = res }
             }
             matchx{ scrut, through, arms } => {
                 let res = fresh{ &e }
@@ -2232,9 +2261,7 @@ namespace emit {
                 expr{ &e, x = scrut.* }
                 ch{ &e, c = ';' }
                 arm_chain{ &e, arms, k, through, union_t, res }
-                ch{ &e, c = ' ' }
-                tmp{ &e, k = res }
-                put{ &e, a = "; })" }
+                result_end{ &e, t = x.ty, k = res }
             }
             switchx{ scrut, cases } => {
                 let res = fresh{ &e }
@@ -2245,9 +2272,7 @@ namespace emit {
                 expr{ &e, x = scrut.* }
                 ch{ &e, c = ';' }
                 case_chain{ &e, cases, k, t = scrut.ty, res }
-                ch{ &e, c = ' ' }
-                tmp{ &e, k = res }
-                put{ &e, a = "; })" }
+                result_end{ &e, t = x.ty, k = res }
             }
             convert{ e = a, pos, trap } => { as{ &e, t = x.ty, a = a.*, pos, trap } }
             wrap{ op, a, b } => {
@@ -4087,12 +4112,26 @@ namespace emit {
         put{ &e, a = " = " }
     }
 
-    // `tT _tK; `, the result of an `if` or `match` expression.
+    // `tT _tK; `, the result of an `if` or `match` expression; nothing for one of no value, which
+    // is evaluated for its effects alone (value_block).
     fn result_var { mut e: E, t: ir::TypeId, k: u32 } {
+        if is_void{ e, t } { return }
         tn{ &e, t }
         ch{ &e, c = ' ' }
         tmp{ &e, k }
         put{ &e, a = "; " }
+    }
+
+    // ` _tK; })`, the end of an `if` or `match` expression giving its result; ` })` for one of no
+    // value.
+    fn result_end { mut e: E, t: ir::TypeId, k: u32 } {
+        if is_void{ e, t } {
+            put{ &e, a = " })" }
+            return
+        }
+        ch{ &e, c = ' ' }
+        tmp{ &e, k }
+        put{ &e, a = "; })" }
     }
 
     // `goto ctx_trap_N; `: an operation an `ifoverflow` covers, overflowing.
@@ -4115,6 +4154,10 @@ namespace emit {
 
     // Slot `slot`'s value: lN, or (*lN) for a param passed by reference.
     fn local { mut e: E, slot: u32 } {
+        if void_slot{ e, slot } {
+            put{ &e, a = "((void)0)" }
+            return
+        }
         let r = ref_slot{ e, slot }
         if r { put{ &e, a = "(*" } }
         ch{ &e, c = 'l' }
@@ -4126,6 +4169,11 @@ namespace emit {
     fn target { mut e: E, slot: u32 } {
         if ref_slot{ e, slot } { @panic("emit: a write to a param passed by reference") }
         local{ &e, slot }
+    }
+
+    // Whether slot `slot` holds no value: no C variable is declared for it (function).
+    fn void_slot { e: E, slot: u32 } -> bool {
+        return slot >= e.f.params.len and is_void{ e, t = e.f.locals[slot].ty }
     }
 
     fn ref_slot { e: E, slot: u32 } -> bool {

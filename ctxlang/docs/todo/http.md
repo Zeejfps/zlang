@@ -3,7 +3,7 @@
 Status: **design**, threads.md's item 1, after net.md. **Built: `url`** (Order of work, 1), as
 std/url.ctx, **the core** (2 and 3), **the server** (6) with the part of the connections it
 needs, as std/http.ctx, and **base64, sha1 and WebSocket** (7 and 8), as std/base64.ctx,
-std/sha1.ctx and std/websocket.ctx, with std/random.ctx for the client's keys; the client (4
+std/sha1.ctx and std/websocket/ (a module), with std/random.ctx for the client's keys; the client (4
 and 5) isn't. HTTP/1.1, client and
 server, written in ctxlang over `net` and `tls` (net.md), with URLs (`url`) and WebSocket
 (`websocket`) beside it.
@@ -895,8 +895,10 @@ is broken for signatures) to std.
 ### Built
 
 Built (Order of work, 7 and 8) for zultree's M2 (zultree/PLAN.md), in std/sha1.ctx,
-std/base64.ctx, std/random.ctx and std/websocket.ctx, whose headers say them in full, with
-`take_over` in std/http.ctx:
+std/base64.ctx, std/random.ctx and std/websocket/, a module (spec §10, Modules) whose api.ctx is
+what code outside it names and whose websocket.ctx says it in full, with `take_over` in
+std/http.ctx. A socket's receiving and sending sides were split later, by sharing.md's step 4, so
+that the tasks that use one are checked:
 
 ```text
 namespace http {
@@ -946,19 +948,25 @@ namespace websocket {
 
     enum Kind: u8 { text, binary }
     union Message { text{ text: utf8::String }, binary{ bytes: []u8 }, close{ code: u16, reason: []u8 } }
-    struct Socket { stream: http::Stream, client: bool, protocol: ?usize, ... }
+    struct Socket { receiver: Receiver, sender: Sender }
+    struct Receiver { client: bool, protocol: ?usize, buffer: []mut u8, start: usize, end: usize, ended: bool, mark: ReceiverMark }
+    #shared
+    type ReceiverMark   // inside: { stream: http::Stream }, the socket's identity
+    #shared
+    type Sender         // inside: { state: sync::Guarded(SendState), stream: http::Stream }
     fn is_handshake { request: http::Incoming } -> bool
-    fn accept { mut net: Net, exchange: http::Exchange, protocol: []u8 } -> !Socket
-    fn connect { mut net: Net, mut random: Random, stream: http::Stream, buffer: []mut u8, host: []u8, target: []u8, protocols: [][]u8, headers: []http::Header } -> !Socket
-    fn receive { mut net: Net, mut socket: Socket, into: []mut u8 } -> !Message
-    fn send_text { mut net: Net, mut socket: Socket, text: utf8::String } -> !
-    fn send_binary { mut net: Net, mut socket: Socket, bytes: []u8 } -> !
-    fn send_fragment { mut net: Net, mut socket: Socket, kind: Kind, bytes: []u8, last: bool } -> !
-    fn send_ping { mut net: Net, mut socket: Socket, bytes: []u8 } -> !
-    fn close { mut net: Net, mut socket: Socket, code: u16, reason: utf8::String } -> !
-    fn free { mut socket: Socket }
+    fn accept { mut net: Net, mut threads: Threads, exchange: http::Exchange, protocol: []u8 } -> !Socket from exchange
+    fn connect { mut net: Net, mut threads: Threads, mut random: Random, stream: http::Stream, buffer: []mut u8, host: []u8, target: []u8, protocols: [][]u8, headers: []http::Header } -> !Socket from buffer
+    fn receive { mut net: Net, mut threads: Threads, mut receiver: Receiver, mut sender: Sender &into sender, into: []mut u8 } -> !Message from into
+    fn send_text { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, text: utf8::String } -> !
+    fn send_binary { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, bytes: []u8 } -> !
+    fn send_fragment { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, kind: Kind, bytes: []u8, last: bool } -> !
+    fn send_ping { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, bytes: []u8 } -> !
+    fn close { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, code: u16, reason: utf8::String } -> !
 }
 ```
+
+(api.ctx writes each error set out: `error(net::Error, closed)!` for the sends, and so on.)
 
 Against the design above:
 
@@ -992,15 +1000,38 @@ Against the design above:
 - **`send_text`, `send_binary`, `send_fragment`, `send_ping`** in place of `send{ kind }` and
   `ping`: text takes a `utf8::String`, so what it sends is text by its type; a fragment takes bytes
   and `last`, since a character may be split between fragments.
-- **One task receives, any task sends**: a frame is written whole by one task at a time. A sender
-  waits on the socket's condition while another's frame is being written, claims the stream under
-  the mutex (drawing a client's masking key there too), writes without holding it, and gives it
-  back. A mutex held across the write would leave a sender that waits on it unable to be
-  cancelled, as `mutex::lock` can't be; with the condition, it waits only until the frame being
-  written is written or fails, and the task writing it can be cancelled. `receive` sends its
-  pongs and its answering Close the same way, so they never land inside another task's frame,
-  only between frames, which may be between a message's fragments (RFC 6455 §5.4). A message's
-  fragments are one task's: `send_text` while a fragmented message is open panics.
+- **One task receives, any task sends, checked**: a `Socket` is `{ receiver, sender }`, built in
+  place by `accept` or `connect`. The `Receiver` is ordinary: `receive` takes it `mut`, so the
+  task that receives holds `&socket.receiver`, and a second receiver, in another task or the
+  starter, is a compile error (spec §15, Tasks, rule 9). The `Sender` is a shared type of the
+  module (rules 12 to 18), `{ state: sync::Guarded(SendState), stream: http::Stream }`, opaque:
+  the sends take it, and `receive` too, for the frames it must send, and any tasks share
+  `&socket.sender` at once, the receiving task and the starter among them, with no pointer; an
+  `alone` access to it, or a `mut` one to the whole socket, is refused while they do. A frame is
+  written whole by one task at a time: a send claims the stream in the guarded state
+  (`sync::when{ ready = is_free{ _ }, run = claim{ ... } }`, which draws a client's masking key
+  there too), writes without the lock, and gives the stream back (`sync::with{ run =
+  release{ ... } }`), which wakes the senders that wait. A lock held across the write would leave
+  a sender that waits on it unable to be cancelled, as taking a lock can't be; `sync::when` is, so
+  a send waiting its turn fails with `task::cancelled` or `task::deadline_passed`, having sent
+  nothing, and the task writing can be cancelled too. `receive` sends its pongs and its answering
+  Close the same way, so they never land inside another task's frame, only between frames, which
+  may be between a message's fragments (RFC 6455 §5.4). A message's fragments are one task's:
+  `send_text` while a fragmented message is open panics. The module is trusted to keep the claim
+  (spec §15, Tasks, rule 13): only a claimed frame writes to the stream. Sockets take `Threads`
+  as well as `Net`, since `sync::make` and `sync::when` do, and need no `free`: nothing is
+  destroyed (rule 18). Rejected: the stream in the `Receiver` too, which the program could then
+  reach and write to around the claim; it is read through the sender, where it never changes.
+  The `Receiver` is ordinary but uncopyable: it holds a `ReceiverMark`, a shared type of the
+  module, opaque, that only `accept` and `connect` make, so outside the module it is never
+  copied, assigned, compared or built (spec §15, Tasks, rule 14), and a socket's one receiver is
+  its place, which one task holds. Without it, a copy made before the reader started, or one
+  built by hand, would have been a second receiver of the same stream, sharing its buffer through
+  a slice, unchecked. The mark also holds the socket's identity, its stream, which `receive`
+  checks against the sender's before it reads anything: a receiver given with another socket's
+  sender, which would read that socket's stream beside its own receiver, panics, as websocket's
+  other misuses do. A stream is told apart by its handle, which no other open stream has: the
+  program closes a socket's stream only once its tasks are done with it.
 - **Closing**: `close` only sends the Close; the peer's answer comes to `receive`, in whichever
   task reads, as `Message::close`. A Close from the peer is answered with its code. After the
   handshake a server's socket shuts its sending side, and a client's waits up to
@@ -1033,9 +1064,19 @@ refused handshakes (426 for version 8 with `Sec-WebSocket-Version: 13`, 400 for 
 key, no `Connection: Upgrade`, POST); a client reading the RFC's unmasked frames right behind the
 101, through a buffer smaller than they are, answering the ping with a masked pong, and failing
 a masked frame with a masked Close of 1002; a client refusing a 404, a wrong accept key and an
-extension it didn't offer. Against websocat when its path is given (`ctxc test
-ctxlang/std/tests websocat -- PATH`): websocat as a client of std's server, and as an echoing
-server (`mirror:`) for std's client. Not tested: TLS (`Stream` has no `secure` yet), and Python
+extension it didn't offer. Against a peer that parses every frame, a client with three writer
+tasks sharing the sender and a reader holding the receiver: 40 messages each of up to 20000
+bytes, masked in pieces, while the reader answers 20 pings, every frame whole, each writer's in
+order, every pong in order; the client closing while its writers send, and the server closing
+while they send, each writer stopping at `closed`, every message it was told it sent arriving and
+no byte after the Close; and both ends closing at once, ten times over, one Close leaving the
+client. A receiver given with another socket's sender panics, having read nothing. Cases
+(tests/cases/StdWebsocket): a second receiver refused while a task holds one, an
+`alone` access to the sender and a `mut` one to the socket refused while tasks share it, the
+sender's state and stream unreachable outside the module, and a receiver neither copied nor built
+by hand there. Against websocat when its path is given (`ctxc test ctxlang/std/tests websocat
+-- PATH`): websocat as a client of std's server, and as an echoing server (`mirror:`) for std's
+client. Not tested: TLS (`Stream` has no `secure` yet), and Python
 as a peer (Testing 4 planned one; the peer written in the test speaks the RFC's bytes instead).
 
 Left out, or done leniently, each on purpose:
@@ -1053,9 +1094,9 @@ Left out, or done leniently, each on purpose:
 - **A text message is checked as UTF-8 once it is whole**, not fragment by fragment: a message
   whose first fragment is already invalid is read to its end before it fails with 1007 (§8.1
   allows either).
-- **Waits that can't be cancelled while they last**: a sender waiting for another task's frame
-  (until that frame is written or its write fails; cancelling the writing task ends it), and the
-  waits after a closing handshake or a failure, bounded by `CLOSE_WAIT_NS`. A peer that never
+- **Waits that can't be cancelled while they last**: the waits after a closing handshake or a
+  failure, bounded by `CLOSE_WAIT_NS`. (A sender waiting for another task's frame can be: it waits
+  in `sync::when`.) A peer that never
   answers a Close is the caller's deadline (`task::run_within`). If a peer stops reading, the
   sending task blocks in its write, and the reading task blocks behind it when it must send a
   pong: the program cancels the sending task to free both.
@@ -1065,7 +1106,8 @@ Left out, or done leniently, each on purpose:
   head_too_large before `take_over`, and no client can make the server panic. A check of its own
   in `accept` would say that rather than lean on the 101's size.
 - **websocket reaches http's helpers** (`put`, `put_field`, `is_tchar`, `send_to`,
-  `receive_from`, `drain`, `finish_sending`), since std has no module boundary (friction 55).
+  `receive_from`, `drain`, `finish_sending`), since http has no module boundary yet (friction
+  55); websocket's own is std/websocket/api.ctx.
 - **Python as a peer** (Testing 4): the byte-by-byte peers in std/tests send the same RFC bytes.
 - **websocat**: its two tests skip until its path is given, and haven't run yet: websocat isn't
   installed where this was built.
@@ -1181,7 +1223,7 @@ After net.md's packages 1 to 8 (1, `task::wait_all_for`, for 6), and its 9 to 11
    Built).
 7. **base64 and sha1.** std/base64.ctx, std/sha1.ctx. Verified: RFC 4648's and FIPS 180's test vectors,
    interpreted and compiled. **Built** (WebSocket, Built).
-8. **WebSocket.** std/websocket.ctx. Verified: Testing 4. **Built** (WebSocket, Built), before the
+8. **WebSocket.** std/websocket/. Verified: Testing 4. **Built** (WebSocket, Built), before the
    client (4), whose handshake it writes with the core.
 
 Each package also updates spec §17's table for what it adds.

@@ -1185,9 +1185,13 @@ namespace lower {
         return i
     }
 
-    // A pattern's bindings, each binder's field as its slot.
+    // A pattern's bindings, each binder's field as its slot. A variant without a payload binds
+    // nothing: it is a generic fn's `ok{ value }` of an `E!R` whose R has no value, and the
+    // binder's local, of no value too, is never written and holds nothing (emit_c.ctx,
+    // void_slot), as try_arms' temp.
     fn binds { mut l: Lower, binders: []syntax::Binder, fields: ?[]types::Field } -> []ir::Bind {
         let mut out = list::new(ir::Bind){ realloc = arena::alloc, heap = l.heap }
+        if fields == null { return list::items{ list = out } }
         for bd in binders {
             let v = local_of{ l, k = check::name_key{ n = bd.field } }
             let s = slot{ &l, v }
@@ -1209,9 +1213,11 @@ namespace lower {
     }
 
     // A later pattern of an arm binds its first pattern's locals, in their order, each from the
-    // field this pattern binds under the same name (ctxi's same_binds).
+    // field this pattern binds under the same name (ctxi's same_binds). A variant without a
+    // payload binds nothing, as in binds.
     fn alt_binds { mut l: Lower, first: []syntax::Binder, binders: []syntax::Binder, fields: ?[]types::Field } -> []ir::Bind {
         let mut out = list::new(ir::Bind){ realloc = arena::alloc, heap = l.heap }
+        if fields == null { return list::items{ list = out } }
         for i in 0..first.len {
             let fv = local_of{ l, k = check::name_key{ n = first[i].field } }
             let name = check::get_var{ c = l.c.*, v = fv }.name
@@ -1392,7 +1398,9 @@ namespace lower {
         if value {
             let s = temp{ &l, ty = tid{ &l, t = ok } }
             let mut bs = list::new(ir::Bind){ realloc = arena::alloc, heap = l.heap }
-            add_bind{ xs = &bs, b = ir::Bind{ slot = s, field = 0, by_ref = false } }
+            // An ok of no value (a generic fn's `try` for an R of none) has no payload to bind:
+            // the value is the temp, never written, which holds nothing.
+            if types::prune{ s = l.c.ty, t = ok } != types::VOID { add_bind{ xs = &bs, b = ir::Bind{ slot = s, field = 0, by_ref = false } } }
             let v = mk{ ty = tid{ &l, t = ok }, k = ir::ExprKind::local{ slot = s } }
             add_arm{ l, xs = &out, pats = one_pat{ l, p = ir::Pat{ variant = 0, binds = list::items{ list = bs } } }, body = ir::Block{ stmts = none, result = box{ l, e = v } } }
         } else {

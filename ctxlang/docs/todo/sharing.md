@@ -1,8 +1,8 @@
 # Sharing between tasks: design
 
-Status: **design**, agreed 2026-12-04 after six rounds of review with Codex. Nothing is built.
-Built in the order of Order of work, below, one step at a time. It resolves friction 77, and is
-std's first module boundary (friction 55).
+Status: **built**, all four steps of Order of work, from the design agreed 2026-12-04 after six
+rounds of review with Codex; built in that order, one step at a time. It resolves friction 77,
+and is std's first module boundary (friction 55).
 
 ## Why
 
@@ -207,8 +207,14 @@ value`, `and desired`), and `add`'s and `subtract`'s, integers only, from the at
   websocket module, built on the public `sync::Guarded`: `{ state: sync::Guarded(SendState),
   stream: http::Stream }`; a send claims the stream with `sync::when{ ready = is_free{ _ }, run =
   claim{ _ } }`, writes the frame outside the lock, and releases it with `sync::with`; the
-  websocket module is trusted for that protocol (2.2). `receive{ &net, receiver =
-  &s.receiver, sender = &s.sender, into }`.
+  websocket module is trusted for that protocol (2.2). `receive{ &net, &threads, receiver =
+  &s.receiver, sender = &s.sender, into }`. (Built at step 4: `std/websocket/` with its api.ctx;
+  sockets take `mut threads: Threads`, as `sync::make` and `sync::when` do; the stream is read
+  through the sender, so `Receiver` holds none; `Receiver` is ordinary but uncopyable: it holds a
+  private shared marker, `ReceiverMark`, which only `accept` and `connect` make, so a copy or a
+  hand-built one can't be a second receiver; the marker holds the socket's stream, which
+  `receive` checks against the sender's, panicking for another socket's; nothing needs
+  freeing.)
 - zultree's server: per connection the reading task holds `&socket.receiver`; the sending task and
   any task pushing events share `&socket.sender`; every connection task shares `&server`, a
   `sync::Guarded(State)`; the sending task waits with `sync::when`.

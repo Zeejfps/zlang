@@ -1,0 +1,130 @@
+// A generic fn's local of its result type, for a result of no value: `sync::with` whose `run`
+// returns nothing, and generic fns that keep, copy, reassign and zero-declare such a local, or
+// give it the value of an `if`, a `match` (on an integer), a `try` (alone and in an `if`) or an
+// `iferr`; and an `ok{ value }` of such a result bound by a `match`, a let-else and an `is`. The C
+// backend declares no variable for it, and an `if` or a `match` of no value no result variable:
+// each is evaluated for its effects (emit_c.ctx, void_slot, value_block); an ok of no value has
+// no payload to bind, so `try` and a binder bind nothing (lower.ctx, try_arms, binds).
+//# stdout:
+//| count 7
+//| n 1
+//| n 2
+//| n 3
+//| n 4
+//| n 5
+//| n 6
+//| n 7
+//| n 8
+//| n 9
+//| n 10
+//| n 11
+//| n 12
+//| n 13
+//| n 14
+//| n 15
+//| n 16
+
+use std::{Io, Threads, io, sync}
+
+struct Count { n: u64 }
+
+fn bump { mut value: Count, by: u64 } {
+    value.n = value.n + by
+}
+
+fn keep(R) { run: &fn{ n: u64 } -> R } -> R {
+    let r = run{ n = 1 }
+    return r
+}
+
+fn last(R) { run: &fn{ n: u64 } -> R } -> R {
+    let mut r = run{ n = 2 }
+    r = run{ n = 3 }
+    let s = r
+    return s
+}
+
+fn zeroed(R) { run: &fn{ n: u64 } -> R } -> R {
+    let mut r: R
+    r = run{ n = 4 }
+    return r
+}
+
+fn choose(R) { b: bool, run: &fn{ n: u64 } -> R } -> R {
+    let r = if b { run{ n = 5 } } else { run{ n = 6 } }
+    return r
+}
+
+fn pick(R) { k: u32, run: &fn{ n: u64 } -> R } -> R {
+    let r = match k {
+        0 => run{ n = 7 }
+        1 => run{ n = 8 }
+        else => run{ n = 9 }
+    }
+    return r
+}
+
+fn tried(R) { run: &fn{ n: u64 } -> !R } -> !R {
+    let r = try run{ n = 10 }
+    return r
+}
+
+fn tried_in_if(R) { b: bool, run: &fn{ n: u64 } -> !R } -> !R {
+    let r = if b { try run{ n = 11 } } else { try run{ n = 12 } }
+    return r
+}
+
+fn handled(R) { run: &fn{ n: u64 } -> !R } -> !R {
+    let r = run{ n = 13 } iferr err{ error } { return error }
+    return r
+}
+
+fn unpack(R) { run: &fn{ n: u64 } -> !R } -> !R {
+    let r = match run{ n = 14 } {
+        ok{ value } => { value }
+        err{ error } => { return error }
+    }
+    return r
+}
+
+fn unpack_else(R) { run: &fn{ n: u64 } -> !R } -> !R {
+    let got = run{ n = 15 }
+    let ok{ value } = got else { return got }
+    return value
+}
+
+fn unpack_if(R) { run: &fn{ n: u64 } -> !R } -> !R {
+    let got = run{ n = 16 }
+    if got is ok{ value } { return value }
+    return got
+}
+
+fn show { mut io: Io, n: u64 } {
+    io::println_fmt{ &io, text = @fmt("n {}", n) }
+}
+
+fn show_or_fail { mut io: Io, n: u64 } -> ! {
+    io::println_fmt{ &io, text = @fmt("n {}", n) }
+}
+
+fn main { mut io: Io, mut threads: Threads } -> ! {
+    let mut g = sync::make(Count){ &threads, value = Count{ n = 0 } }
+    sync::with{ guarded = &g, run = bump{ by = 5, _ } }
+    sync::with{ guarded = &g, run = bump{ by = 2, _ } }
+    io::println_fmt{ &io, text = @fmt("count {}", sync::get{ guarded = &g }.n) }
+    keep{ run = show{ &io, _ } }
+    last{ run = show{ &io, _ } }
+    zeroed{ run = show{ &io, _ } }
+    choose{ b = true, run = show{ &io, _ } }
+    choose{ b = false, run = show{ &io, _ } }
+    pick{ k = 0, run = show{ &io, _ } }
+    pick{ k = 1, run = show{ &io, _ } }
+    pick{ k = 5, run = show{ &io, _ } }
+    try tried{ run = show_or_fail{ &io, _ } }
+    try tried_in_if{ b = true, run = show_or_fail{ &io, _ } }
+    try tried_in_if{ b = false, run = show_or_fail{ &io, _ } }
+    try handled{ run = show_or_fail{ &io, _ } }
+    try unpack{ run = show_or_fail{ &io, _ } }
+    try unpack_else{ run = show_or_fail{ &io, _ } }
+    try unpack_if{ run = show_or_fail{ &io, _ } }
+}

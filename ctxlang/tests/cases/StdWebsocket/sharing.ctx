@@ -1,0 +1,47 @@
+// What a program can't do with std's WebSocket (std/websocket/, spec §17, `websocket`): its
+// socket's receiver is one task's, so a second receiver is refused while one holds it; and its
+// sender is shared, so an exclusive access to it, or to the whole socket, is refused while tasks
+// share it.
+use std::{Net, Random, Threads, http, net, task, utf8, websocket}
+
+fn read_all { mut net: Net, mut threads: Threads, mut receiver: websocket::Receiver, mut sender: websocket::Sender } -> ! {
+    let mut into: [1024]u8
+    while true {
+        if try websocket::receive{ &net, &threads, &receiver, &sender, into = into[..] } is close { return }
+    }
+}
+
+fn write_one { mut net: Net, mut threads: Threads, mut sender: websocket::Sender } -> ! {
+    try websocket::send_text{ &net, &threads, &sender, text = utf8::from_literal{ "hi" } }
+}
+
+// An exclusive access to the sender, and one to the whole socket, which holds it.
+fn hold_sender { mut sender: websocket::Sender alone } {}
+fn hold_socket { mut socket: websocket::Socket } {}
+
+fn client { mut net: Net, mut threads: Threads, mut random: Random, tcp: net::Socket } -> ! {
+    let mut buffer: [4096]u8
+    let mut s = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "h", target = "/", protocols = [], headers = [] }
+    let mut into: [1024]u8
+    let mut reader: task::Task(!)
+    let mut second: task::Task(!)
+    let mut writer: task::Task(!)
+    task::start{ &threads, task = &reader, run = read_all{ &net, &threads, receiver = &s.receiver, sender = &s.sender, _ } }
+    task::start{ &threads, task = &writer, run = write_one{ &net, &threads, sender = &s.sender, _ } }
+    // Sharing the sender is fine, from the starter too.
+    try websocket::send_text{ &net, &threads, sender = &s.sender, text = utf8::from_literal{ "hello" } }
+    // A second receiver, in the starter or in another task.
+    _ = try websocket::receive{ &net, &threads, receiver = &s.receiver, sender = &s.sender, into = into[..] }  //~ error at 62: `s.receiver` is lent into `reader` at 29:16, and held until `reader` is ended
+    task::start{ &threads, task = &second, run = read_all{ &net, &threads, receiver = &s.receiver, sender = &s.sender, _ } }  //~ error at 89: `s.receiver` is lent into `reader` at 29:16, and held until `reader` is ended
+    // Alone while tasks share it.
+    hold_sender{ sender = &s.sender }  //~ error at 29: `s.sender` is shared with what was lent into `reader` at 29:16: until `reader` is ended, it is given only as `&s.sender` to shared accesses, `mut` fields of its shared type without `alone`
+    hold_socket{ socket = &s }  //~ error at 28: `s` is lent into `reader` at 29:16, and held until `reader` is ended
+    try task::wait{ &threads, task = &second }
+    try task::wait{ &threads, task = &writer }
+    try task::wait{ &threads, task = &reader }
+    // Once no loan lasts, it may be had alone.
+    hold_sender{ sender = &s.sender }
+    hold_socket{ socket = &s }
+}
+
+fn main {} {}
