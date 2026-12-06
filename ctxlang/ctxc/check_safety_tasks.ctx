@@ -1221,6 +1221,7 @@ namespace check {
                 if let r = reach_path{ c, e } {
                     if overlap{ p = r.place, q = sc.forb } { forbidden{ &c, sc, at = expr_at{ e } } }
                 }
+                if e.k is path { scan_held{ &c, sc, e } }
                 let mut n = e
                 while true {
                     match n.k {
@@ -1249,6 +1250,7 @@ namespace check {
                     for i in 0..fw.len {
                         let p = Place{ root = root_var{ c, v = fw[i].var }, steps = slice::empty([]u8){} }
                         if overlap{ p, q = sc.forb } { forbidden{ &c, sc, at = expr_at{ e } } }
+                        scan_held_var{ &c, sc, v = fw[i].var, at = expr_at{ e } }
                     }
                 }
             }
@@ -1275,6 +1277,30 @@ namespace check {
             }
             trye{ e = x } | isx{ e = x } => { scan{ &c, sc, e = x.* } }
             else => {}
+        }
+    }
+
+    // A function value named in the arm, to call it or pass it on, may change what it holds
+    // (§3.1, rule 3): a place that overlaps p is reached around the arm's bindings, as `g{}` for
+    // a `g` bound to `&p`, which may make p another variant while a binding points into it.
+    fn scan_held { mut c: Checker, sc: Scan, e: syntax::Expr } {
+        if nodes::get{ m = c.refs, key = expr_key{ e } } is local{ var } { scan_held_var{ &c, sc, v = var, at = expr_at{ e } } }
+    }
+
+    fn scan_held_var { mut c: Checker, sc: Scan, v: u32, at: source::Span } {
+        if not bound_fn_type{ c, t = get_var{ c, v }.ty } { return }
+        held_use{ &c, sc, v, at }
+        late{ &c, x = Late::held_use{ v, forb = sc.forb, via = sc.via, at, scrut = sc.at } }
+    }
+
+    // What v holds so far, against p.
+    fn held_use { mut c: Checker, sc: Scan, v: u32, at: source::Span } {
+        for q in held_by{ c, v } {
+            if overlap{ p = q, q = sc.forb } {
+                note{ &c, at = sc.at, msg = utf8::from_literal{ "the match's scrutinee is here" } }
+                flow_errorf{ &c, at, msg = @fmt("`{}` holds `{}`, which overlaps the match scrutinee: calling or passing it may change `{}` around the arm's bindings; access it only through {}", get_var{ c, v }.name, place_str{ c, p = q }.bytes, place_str{ c, p = sc.forb }.bytes, sc.via.bytes) }
+                return
+            }
         }
     }
 

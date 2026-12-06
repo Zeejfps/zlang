@@ -291,7 +291,7 @@ let name = match k { a => "A", b => "B" }       // arms without braces
 4. A pattern `variant{ f }` binds payload field `f` as a read-only local. `variant{ f = x }` binds it under the name `x` instead. A pattern may bind a subset of the fields. `variant{ f == x }` compares the field instead, in an `is` test only (§8, Is, rule 10).
 5. If the scrutinee has type `*U` or `*mut U` for a union `U`, the match goes through the pointer. In its arms, `&f` binds payload field `f` as a place, and `&f = x` binds it as `x`. The place is mutable only through a `*mut U`.
 6. `&f` in a pattern is an error unless the scrutinee is a pointer.
-7. If the scrutinee is `&p`, no place that overlaps `p` (§3.1) may be accessed inside an arm except through that arm's bindings. For other pointer scrutinees this isn't checked.
+7. If the scrutinee is `&p`, no place that overlaps `p` (§3.1) may be accessed inside an arm except through that arm's bindings, and no function value that holds one (§3.1, rule 3) may be called or passed there: it may make `p` another variant while a binding points into the one it was. For other pointer scrutinees this isn't checked.
 8. `match` is a statement, and can also be an expression (§11, If and match expressions).
 9. To take one variant apart and leave on any other, use `let` with a pattern (§11, Let-else). To test for one, use `is` (§8, Is).
 10. A union's zero value is its first variant, with every payload field zero, if those fields all have zero values (§11, Initialization).

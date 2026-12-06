@@ -152,6 +152,10 @@ namespace check {
                 for f in fixes { diag::fix{ diags = c.diags, safe = f.safe, msg = f.msg, edits = f.edits } }
                 flow_error{ &c, at, msg }
             }
+            held_use{ v, forb, via, at, scrut } => {
+                if c.quiet { return }
+                held_use{ &c, sc = Scan{ forb, via, at = scrut }, v, at }
+            }
         }
     }
 

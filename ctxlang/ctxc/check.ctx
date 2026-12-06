@@ -613,6 +613,10 @@ namespace check {
         lend{ e: syntax::Expr, d: u32, items: []syntax::Item },
         order{ e: syntax::Expr, callee: syntax::Expr, items: []syntax::Item },
         flow{ at: source::Span, msg: utf8::String, notes: []diag::Note, fixes: []diag::Fix },
+        // Function-value local v, named at `at` in an arm of a match on `&p`, may hold no place
+        // that overlaps p (held_use): checked again once the body is, when all v may hold is
+        // known, since a loop may bind it after the arm.
+        held_use{ v: u32, forb: Place, via: utf8::String, at: source::Span, scrut: source::Span },
     }
 
     // A body's Lates, lates[from..to], and the derived sets its check made, derived[sets..sets_to].

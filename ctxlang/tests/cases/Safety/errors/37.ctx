@@ -1,0 +1,59 @@
+// A function value that holds the scrutinee of `match &p` reaches p around the arm's bindings
+// (spec §8, Match, rule 7): calling or passing it in an arm may make p another variant while a
+// binding points into the one it was.
+union Shape { circle{ r: i32 }, square{ side: i32 } }
+fn flip { mut s: Shape } { s = Shape::square{ side = 9 } }
+fn run { f: &fn{} } { f{} }
+fn twice { f: &fn{}, n: i32 } { f{} }
+
+fn called { mut s: Shape } {
+    let g = flip{ s = &s, _ }
+    match &s {
+        circle{ &r } => {
+            g{}  //~ error at 13: `g` holds `s`, which overlaps the match scrutinee: calling or passing it may change `s` around the arm's bindings; access it only through `r` //~ note at -2:11: the match's scrutinee is here
+            r = 5
+        }
+        square => {}
+    }
+}
+
+fn passed { mut s: Shape } {
+    let g = flip{ s = &s, _ }
+    match &s {
+        circle{ &r } => { run{ f = g } }  //~ error at 36: `g` holds `s`, which overlaps the match scrutinee: calling or passing it may change `s` around the arm's bindings; access it only through `r` //~ note at -1:11: the match's scrutinee is here
+        square => {}
+    }
+}
+
+fn forwarded { mut s: Shape } {
+    let f = flip{ s = &s, _ }
+    let n: i32 = 1
+    match &s {
+        circle{ &r } => { twice{ .. } }  //~ error at 32: `f` holds `s`, which overlaps the match scrutinee: calling or passing it may change `s` around the arm's bindings; access it only through `r` //~ note at -1:11: the match's scrutinee is here
+        square => {}
+    }
+}
+
+// g holds s only from a later turn of the loop, bound after the match: what the arm names is
+// checked again once the body is, when all g may hold is known.
+fn later { mut s: Shape, mut other: Shape } {
+    let mut g = flip{ s = &other, _ }
+    for _ in 0..2 {
+        match &s {
+            circle{ &r } => { g{} }  //~ error at 31: `g` holds `s`, which overlaps the match scrutinee: calling or passing it may change `s` around the arm's bindings; access it only through `r` //~ note at -1:15: the match's scrutinee is here
+            square => {}
+        }
+        g = flip{ s = &s, _ }
+    }
+}
+
+// A function value that holds another place is no use of the scrutinee.
+fn fine { mut s: Shape, mut other: Shape } {
+    let g = flip{ s = &other, _ }
+    match &s {
+        circle{ &r } => { g{}; r = 2 }
+        square => {}
+    }
+}
+
+fn main {} {}
