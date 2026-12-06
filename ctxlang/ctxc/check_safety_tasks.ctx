@@ -418,30 +418,10 @@ namespace check {
 
     // The place e names, if it is one: through a pointer or a slice where any step is.
     fn tw_path { c: Checker, e: syntax::Expr } -> ?TPath {
-        match e.k {
-            path => {
-                if nodes::get{ m = c.refs, key = expr_key{ e } } is local{ var } {
-                    let v = root_var{ c, v = var }
-                    return TPath{ place = Place{ root = v, steps = slice::empty([]u8){} }, through = get_var{ c, v }.indirect and get_var{ c, v }.kind != VarKind::ctx }
-                }
-            }
-            field{ base, name } => {
-                let p = tw_path{ c, e = base.* } ifnull { return null }
-                if access_of{ c, e } is field { return TPath{ place = Place{ root = p.place.root, steps = add_step{ c, steps = p.place.steps, step = name.text } }, through = p.through } }
-                return TPath{ place = p.place, through = true }
-            }
-            index{ base } => {
-                let p = tw_path{ c, e = base.* } ifnull { return null }
-                if access_of{ c, e } is arr { return TPath{ place = Place{ root = p.place.root, steps = add_step{ c, steps = p.place.steps, step = "[" } }, through = p.through } }
-                return TPath{ place = p.place, through = true }
-            }
-            deref{ base } => {
-                let p = tw_path{ c, e = base.* } ifnull { return null }
-                return TPath{ place = p.place, through = true }
-            }
-            else => {}
-        }
-        return null
+        let r = reach_path{ c, e } ifnull { return null }
+        // A `&` binding of a match is a place through the scrutinee's pointer.
+        let v = get_var{ c, v = r.place.root }
+        return TPath{ place = r.place, through = r.through or (v.indirect and v.kind != VarKind::ctx) }
     }
 
     // A use of e, a place or not: its parts in order, then the place itself. shared: e is given as
@@ -948,9 +928,13 @@ namespace check {
             let f = types::find_field{ fields, name = item_name{ c, it } }
             if let fx = f {
                 if fx.mutable and it.value.k is addr{ e = x } {
-                    if let p = tw_path{ c, e = x.* } {
-                        let q = Place{ root = root_var{ c, v = p.place.root }, steps = p.place.steps }
-                        try! list::push{ list = if shared_access{ c, f = fx } { &g.shared } else { &g.alone }, item = q }
+                    // A place through a pointer gives the field what the pointer points to,
+                    // which no loan holds, not the pointer's place.
+                    if let r = reach_path{ c, e = x.* } {
+                        if not r.through {
+                            let q = Place{ root = root_var{ c, v = r.place.root }, steps = r.place.steps }
+                            try! list::push{ list = if shared_access{ c, f = fx } { &g.shared } else { &g.alone }, item = q }
+                        }
                     }
                     continue
                 }
@@ -1233,8 +1217,10 @@ namespace check {
     fn scan { mut c: Checker, sc: Scan, e: syntax::Expr } {
         match e.k {
             path | field | index | deref => {
-                let ap = access_path{ c, e }
-                if ap != null and overlap{ p = ap, q = sc.forb } { forbidden{ &c, sc, at = expr_at{ e } } }
+                // Through a pointer or a slice, the place of the pointer (reach_path).
+                if let r = reach_path{ c, e } {
+                    if overlap{ p = r.place, q = sc.forb } { forbidden{ &c, sc, at = expr_at{ e } } }
+                }
                 let mut n = e
                 while true {
                     match n.k {
@@ -1295,32 +1281,5 @@ namespace check {
     fn forbidden { mut c: Checker, sc: Scan, at: source::Span } {
         note{ &c, at = sc.at, msg = utf8::from_literal{ "the match's scrutinee is here" } }
         flow_errorf{ &c, at, msg = @fmt("{} overlaps the match scrutinee; access it only through {}", place_str{ c, p = sc.forb }.bytes, sc.via.bytes) }
-    }
-
-    // The place an access reads, as far as it is known: through a pointer or slice, the place
-    // of the pointer (ctxi's access_path).
-    fn access_path { c: Checker, e: syntax::Expr } -> ?Place {
-        match e.k {
-            path => {
-                if nodes::get{ m = c.refs, key = expr_key{ e } } is local{ var } { return Place{ root = root_var{ c, v = var }, steps = slice::empty([]u8){} } }
-            }
-            field{ base, name } => {
-                let ap = access_path{ c, e = base.* }
-                if ap != null and access_of{ c, e } is field {
-                    return Place{ root = ap.root, steps = add_step{ c, steps = ap.steps, step = name.text } }
-                }
-                return ap
-            }
-            index{ base } => {
-                let ap = access_path{ c, e = base.* }
-                if ap != null and access_of{ c, e } is arr {
-                    return Place{ root = ap.root, steps = add_step{ c, steps = ap.steps, step = "[" } }
-                }
-                return ap
-            }
-            deref{ base } => { return access_path{ c, e = base.* } }
-            else => {}
-        }
-        return null
     }
 }

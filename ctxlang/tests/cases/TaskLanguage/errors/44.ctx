@@ -1,0 +1,18 @@
+// An extern union's fields are the same bytes (spec §12, Untagged unions, rule 6): what a task
+// holds of one is held of every other, and of what is in them.
+use std::{Threads, task}
+
+struct Color { r: f32, g: f32 }
+struct Depth { depth: f32, stencil: u32 }
+extern union Clear { color: Color, depth: Depth }
+
+fn paint { mut c: Color } -> ! { c.r = 1.0 }
+
+fn main { mut threads: Threads } -> ! {
+    let mut v = Clear{ color = Color{ r = 0.0, g = 0.0 } }
+    let mut t: task::Task(!)
+    task::start{ &threads, task = &t, run = paint{ c = &v.color, _ } }
+    v.color.r = 2.0  //~ error at 12: `v.color.r` is lent into `t` at 14:16, and held until `t` is ended
+    v.depth.depth = 3.0  //~ error at 12: `v.depth.depth` is lent into `t` at 14:16, and held until `t` is ended
+    try task::wait{ &threads, task = &t }
+}

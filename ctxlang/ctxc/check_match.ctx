@@ -1315,31 +1315,45 @@ namespace check {
     // name or `[` for an index.
     struct Place { root: u32, steps: [][]u8 }
 
-    fn place_path { c: Checker, e: syntax::Expr } -> ?Place {
+    // The checked part of the place an expression names (spec §3.1, rules 1 and 6): its root, a
+    // local with its narrowing undone, then the fields and array elements it reaches directly.
+    // Going on through a deref, a pointer's field, a slice's element or a static ends it, since
+    // the rest isn't checked, and `through` says the expression went on. Every check that
+    // compares places builds them here, so they agree. Null where it names no local's place.
+    struct Reach { place: Place, through: bool }
+
+    fn reach_path { c: Checker, e: syntax::Expr } -> ?Reach {
         match e.k {
             path => {
-                if nodes::get{ m = c.refs, key = expr_key{ e } } is local{ var } { return Place{ root = root_var{ c, v = var }, steps = slice::empty([]u8){} } }
+                if nodes::get{ m = c.refs, key = expr_key{ e } } is local{ var } { return Reach{ place = Place{ root = root_var{ c, v = var }, steps = slice::empty([]u8){} }, through = false } }
             }
             field{ base, name } => {
-                if access_of{ c, e } is field {
-                    let p = place_path{ c, e = base.* }
-                    if p != null {
-                        // An extern union's fields share their bytes: `|` marks such a step, and
-                        // overlap counts any two of them at one depth as the same.
-                        let step = if untagged_type{ c, t = type_of_expr{ c, e = base.* } } { union_step{ c, name = name.text } } else { name.text }
-                        return Place{ root = p.root, steps = add_step{ c, steps = p.steps, step } }
-                    }
-                }
+                let r = reach_path{ c, e = base.* } ifnull { return null }
+                if r.through or not (access_of{ c, e } is field) { return Reach{ place = r.place, through = true } }
+                // An extern union's fields share their bytes: `|` marks such a step, and
+                // overlap counts any two of them at one depth as the same.
+                let step = if untagged_type{ c, t = type_of_expr{ c, e = base.* } } { union_step{ c, name = name.text } } else { name.text }
+                return Reach{ place = Place{ root = r.place.root, steps = add_step{ c, steps = r.place.steps, step } }, through = false }
             }
             index{ base } => {
-                if access_of{ c, e } is arr {
-                    let p = place_path{ c, e = base.* }
-                    if p != null { return Place{ root = p.root, steps = add_step{ c, steps = p.steps, step = "[" } } }
-                }
+                let r = reach_path{ c, e = base.* } ifnull { return null }
+                if r.through or not (access_of{ c, e } is arr) { return Reach{ place = r.place, through = true } }
+                return Reach{ place = Place{ root = r.place.root, steps = add_step{ c, steps = r.place.steps, step = "[" } }, through = false }
+            }
+            deref{ base } => {
+                let r = reach_path{ c, e = base.* } ifnull { return null }
+                return Reach{ place = r.place, through = true }
             }
             else => {}
         }
         return null
+    }
+
+    // The place an expression names, where all of it is checked (reach_path).
+    fn place_path { c: Checker, e: syntax::Expr } -> ?Place {
+        let r = reach_path{ c, e } ifnull { return null }
+        if r.through { return null }
+        return r.place
     }
 
     fn union_step { c: Checker, name: []u8 } -> []u8 {

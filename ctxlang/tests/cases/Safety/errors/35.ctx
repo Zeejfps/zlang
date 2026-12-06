@@ -1,0 +1,11 @@
+// An extern union's fields are the same bytes (spec §12, Untagged unions, rule 6): in a match on
+// one of them, an arm can't reach the scrutinee through another.
+union Slot { full{ n: u32 }, empty }
+extern union Word { slot: Slot, raw: u64 }
+fn main {} {
+    let mut w = Word{ raw = 0 }
+    match &w.slot {
+        full{ &n } => { w.raw = 7 }  //~ error at 26: w.slot overlaps the match scrutinee; access it only through `n` //~ note at -1:11: the match's scrutinee is here
+        empty => {}
+    }
+}
