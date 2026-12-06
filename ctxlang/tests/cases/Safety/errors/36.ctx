@@ -1,0 +1,17 @@
+// Two different fields of one extern union overlap, and so does everything in them (spec §12,
+// Untagged unions, rule 6): color.r and depth.depth are the same four bytes, and color.r and
+// depth.stencil are taken as overlapping too, since which bytes each covers isn't compared.
+struct Color { r: f32, g: f32 }
+struct Depth { depth: f32, stencil: u32 }
+extern union Clear { color: Color, depth: Depth }
+
+fn two { mut a: f32, mut b: f32 } { a = 1.0; b = 2.0 }
+fn mixed { mut a: f32, mut b: u32 } { a = 1.0; b = 2 }
+fn pair { mut a: Color, mut b: Depth } { a.r = 1.0; b.depth = 2.0 }
+
+fn main {} {
+    let mut v = Clear{ color = Color{ r = 0.0, g = 0.0 } }
+    two{ a = &v.color.r, b = &v.depth.depth }  //~ error at 8: two mut references to `v.color.r` in one call: `two` changes `v.color.r` through its field `a` at 8:37, and changes `v.depth.depth` through its field `b` at 8:46; pass one of them, or change `two` to use `v.color.r` through one of them only //~ note at -6:37: `two` changes `v.color.r` here, through `a` //~ note at -6:46: `two` changes `v.depth.depth` here, through `b`
+    mixed{ a = &v.color.r, b = &v.depth.stencil }  //~ error at 10: two mut references to `v.color.r` in one call: `mixed` changes `v.color.r` through its field `a` at 9:39, and changes `v.depth.stencil` through its field `b` at 9:48; pass one of them, or change `mixed` to use `v.color.r` through one of them only //~ note at -6:39: `mixed` changes `v.color.r` here, through `a` //~ note at -6:48: `mixed` changes `v.depth.stencil` here, through `b`
+    pair{ a = &v.color, b = &v.depth }  //~ error at 9: two mut references to `v.color` in one call: `pair` changes `v.color.r` through its field `a` at 10:42, and changes `v.depth.depth` through its field `b` at 10:53; pass one of them, or change `pair` to use `v.color.r` through one of them only //~ note at -6:42: `pair` changes `v.color.r` here, through `a` //~ note at -6:53: `pair` changes `v.depth.depth` here, through `b`
+}

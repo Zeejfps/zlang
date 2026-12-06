@@ -95,7 +95,7 @@ v = Vec3{ x = rand{ &rng }, y = rand{ &rng }, z = 0.0 }   // error: `x` and `y` 
 ### 3.1 Exclusivity
 
 1. Only places (§11) that don't go through a deref are checked. Their root is a local, context field or match binding.
-2. Two places **overlap** if one's steps are a prefix of the other's, with the same root. Any two `[index]` steps count as equal.
+2. Two places **overlap** if one's steps are a prefix of the other's, with the same root. Any two `[index]` steps count as equal, and two different fields of one extern union overlap, with everything in them (§12, Untagged unions, rule 6).
 3. A call's **mut references** are each place `p` supplied as `&p` to a `mut` field, each place `p` held as `&p` by a bound-function argument, and each place held by the bound function that is called.
    - A bind holds every place it takes as `&p`, plus every place held by its `&fn` arguments, and by the bound function it binds further.
    - A `&fn` local holds every place held by any bind assigned to it.
@@ -1348,7 +1348,7 @@ fn depth_of {} -> f32 {
 3. A literal sets exactly one field, and the rest of the bytes are zero.
 4. Its zero value is every byte zero, if every field type has a zero value (§11, Initialization).
 5. A const can't hold one (§14).
-6. Two fields of one extern union are the same place for §3.1: `&v.color` and `&v.depth_stencil` given to `mut` fields of one call overlap, an error unless the callee uses them apart (§3.1, rule 8). A value read from a field is derived from whatever the union is (§14).
+6. Two fields of one extern union are the same place for §3.1, and so is everything in them: both start at its first byte, so `&v.color` and `&v.depth_stencil`, or `&v.color.r` and `&v.depth_stencil.stencil`, given to `mut` fields of one call overlap, an error unless the callee uses them apart (§3.1, rule 8). Which bytes each covers isn't compared: that is the target's layout, where a pointer or a `usize` is 4 or 8 bytes, and a program checks the same on every target. Within one field, places compare as a struct's do: `&v.color.r` and `&v.color.g` don't overlap. A value read from a field is derived from whatever the union is (§14).
 7. For a union of the language's own, which says which variant it holds, use `union` (§8).
 
 ### Slices

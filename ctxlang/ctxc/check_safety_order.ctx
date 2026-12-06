@@ -908,15 +908,18 @@ namespace check {
     }
 
     // Two places overlap if one's steps are a prefix of the other's, from the same root. Any two
-    // index steps count as the same.
+    // index steps count as the same. Two different fields of one extern union (`|` steps at one
+    // depth) start at its first byte, so they overlap, and so does everything in them, whatever
+    // steps follow: comparing the bytes each covers would make it the target's layout's to say.
     fn overlap { p: Place, q: Place } -> bool {
         if p.root != q.root { return false }
         let mut i: usize = 0
         while i < p.steps.len and i < q.steps.len {
             let a = p.steps[i]
             let b = q.steps[i]
-            let both_union = a.len > 0 and b.len > 0 and a[0] == '|' and b[0] == '|'
-            if not both_union and not slice::eq_bytes{ a, b } { return false }
+            if not slice::eq_bytes{ a, b } {
+                return a.len > 0 and b.len > 0 and a[0] == '|' and b[0] == '|'
+            }
             i = i + 1
         }
         return true

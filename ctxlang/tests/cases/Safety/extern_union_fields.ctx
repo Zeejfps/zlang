@@ -1,0 +1,17 @@
+// Within one field of an extern union, places compare as a struct's do: color.r and color.g are
+// apart (spec §12, Untagged unions, rule 6).
+use std::{Io, io}
+
+struct Color { r: f32, g: f32 }
+struct Depth { depth: f32, stencil: u32 }
+extern union Clear { color: Color, depth: Depth }
+
+fn two { mut a: f32, mut b: f32 } { a = 1.5; b = 2.5 }
+
+fn main { mut io: Io } {
+    let mut v = Clear{ color = Color{ r = 0.0, g = 0.0 } }
+    two{ a = &v.color.r, b = &v.color.g }
+    io::println_fmt{ &io, text = @fmt("{} {}", v.color.r, v.color.g) }
+}
+//# stdout:
+//| 1.5 2.5

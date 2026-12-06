@@ -1,0 +1,18 @@
+// What a task holds inside one field of an extern union, it holds of everything in the others
+// (spec §12, Untagged unions, rule 6). Within its own field, color.g is apart from color.r.
+use std::{Threads, task}
+
+struct Color { r: f32, g: f32 }
+struct Depth { depth: f32, stencil: u32 }
+extern union Clear { color: Color, depth: Depth }
+
+fn set { mut x: f32 } -> ! { x = 1.0 }
+
+fn main { mut threads: Threads } -> ! {
+    let mut v = Clear{ color = Color{ r = 0.0, g = 0.0 } }
+    let mut t: task::Task(!)
+    task::start{ &threads, task = &t, run = set{ x = &v.color.r, _ } }
+    v.depth.depth = 3.0  //~ error at 12: `v.depth.depth` is lent into `t` at 14:16, and held until `t` is ended
+    v.color.g = 2.0
+    try task::wait{ &threads, task = &t }
+}
