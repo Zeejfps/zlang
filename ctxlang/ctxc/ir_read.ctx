@@ -330,13 +330,6 @@ namespace ir_read {
         } else if spells{ s = tag, lit = "switch" } {
             let scrut = try expr{ &r }
             s = ir::Stmt::switch{ scrut, cases = try cases{ &r } }
-        } else if spells{ s = tag, lit = "letelse" } {
-            let init = try expr{ &r }
-            let variant = id32{ &r }
-            let binds = try bind_list{ &r }
-            let els_variant = opt_id{ &r }
-            let els_binds = try bind_list{ &r }
-            s = ir::Stmt::let_else{ init, variant, binds, els_variant, els_binds, els = try block{ &r } }
         } else if spells{ s = tag, lit = "defer" } {
             s = ir::Stmt::deferred{ body = try block{ &r } }
         } else if spells{ s = tag, lit = "panic" } {

@@ -10,13 +10,19 @@ namespace check {
     // is allowed (may_leave, for one that is the value of an enclosing branch).
     fn check_if { mut c: Checker, x: syntax::If, at: source::Span, exp: Id, value: bool, may_leave: bool, drop: bool } -> Id {
         let cond = x.c.*
+        let outer = c.let_is
+        if x.from_let { c.let_is = let_test_key{ e = cond } }
         expect{ &c, e = cond, t = types::BOOL }
+        c.let_is = outer
         let f = facts{ c, e = cond }
         let s0 = save{ c }
         let none = slice::empty(u32){}
         let mut bs = list::new(Branch){ realloc = arena::alloc, heap = c.heap }
         push{ xs = &bs, n = branch{ &c, b = x.then, vars = none, facts = f.yes, exp, value, drop } }
         let s1 = save{ c }
+        if x.from_let and not s1.dead and not s0.dead {
+            error{ &c, at = x.then.span, msg = utf8::from_literal{ "the `else` of a `let` pattern must leave: end it with `return`, `break`, `continue` or `@panic()`" } }
+        }
         restore{ &c, s = s0 }
         let els = x.els
         if els != null { push{ xs = &bs, n = branch{ &c, b = els, vars = none, facts = f.no, exp, value, drop } } }
@@ -31,6 +37,20 @@ namespace check {
             if els != null and s2.dead { assume{ &c, facts = f.yes, after_if = true } }
         }
         return types::NO_TYPE
+    }
+
+    // The `is` test in `not (e is P)`, or `not ((e is P) and H == x)` for a P that compares, which
+    // a `let` pattern's statement is (§11, Let-else).
+    fn let_test_key { e: syntax::Expr } -> u64 {
+        let mut n = e
+        if n.k is lnot{ e = x } { n = x.* }
+        while n.k is binary{ a } { n = a.* }
+        return expr_key{ e = n }
+    }
+
+    // How an error names the `is` test e: as the `let` pattern it was written as, if it was one.
+    fn is_word { c: Checker, e: syntax::Expr } -> []u8 {
+        return if expr_key{ e } == c.let_is { "a `let` pattern" } else { "`is`" }
     }
 
     // `x ifoverflow els` (§11, Overflow): x, unless an operation it covers (cover) overflows,
@@ -784,106 +804,6 @@ namespace check {
         }
     }
 
-    // `let variant{ ... } = e else { ... }`: the bindings live on in the enclosing block, and
-    // the else block, which runs for every other variant, must leave (§11, Let-else).
-    fn let_else { mut c: Checker, s: syntax::Stmt, variant: syntax::Name, binders: []syntax::Binder, init: syntax::Expr, els_variant: ?syntax::Name, els_binders: []syntax::Binder, els: syntax::Block } {
-        let vt = value_type{ &c, e = init }
-        let t = types::prune{ s = c.ty, t = vt }
-        let mut ok = t != types::ERROR
-        match types::get{ s = c.ty, id = t } {
-            ptr => {
-                error{ &c, at = expr_at{ e = init }, msg = utf8::from_literal{ "a `let` pattern cannot match through a pointer; use `match`" } }
-                ok = false
-            }
-            sum | opt | res => {}
-            else => {
-                if ok and untagged_type{ c, t } {
-                    error{ &c, at = expr_at{ e = init }, msg = utf8::from_literal{ "an extern union has no tag to match on: read the field you know it holds" } }
-                    ok = false
-                } else if ok {
-                    errorf{ &c, at = expr_at{ e = init }, msg = @fmt("a `let` pattern needs a union or optional value, got {}", tstr{ c, t }.bytes) }
-                    ok = false
-                }
-            }
-        }
-        if ok and opaque_here{ &c, t, at = expr_at{ e = init }, what = utf8::from_literal{ "matched on" } } { ok = false }
-        let mut vs: []Variant = if ok { variants_of{ &c, t } } else { slice::empty(Variant){} }
-        let mut vi = variant_index{ vs, name = variant.text }
-        // On a `?U` for a union U, a variant of U: null goes to the else block with U's others.
-        let mut deep = false
-        if ok and vi == NONE {
-            if types::get{ s = c.ty, id = t } is opt{ elem } {
-                let u = types::prune{ s = c.ty, t = elem }
-                if types::get{ s = c.ty, id = u } is sum {
-                    let uvs = variants_of{ &c, t = u }
-                    let ui = variant_index{ vs = uvs, name = variant.text }
-                    if ui != NONE {
-                        vs = uvs
-                        vi = ui
-                        deep = true
-                    }
-                }
-            }
-        }
-        let mut known = ok
-        if ok and vi == NONE {
-            if variant.text.len > 0 {
-                errorf{ &c, at = s.span, msg = @fmt("{} has no variant `{}`", tstr{ c, t }.bytes, variant.text) }
-            }
-            known = false
-        }
-        let fields: ?[]types::Field = if known { vs[vi].fields } else { null }
-        let derived = new_derived{ &c, xs = derives{ &c, e = init } }
-        late{ &c, x = Late::derive{ d = derived, e = init } }
-        // On a `!T`, `ok`'s binders hold what its success does, an error's what its error does.
-        let is_r = ok and types::get{ s = c.ty, id = t } is res
-        let ok_derived = if is_r { new_part{ &c, e = init, error = false } } else { derived }
-        let err_derived = if is_r { new_part{ &c, e = init, error = true } } else { derived }
-        let bvars = pattern_vars{ &c, variant = variant.text, known, fields, binders, through = false, ptr_mut = false, derived = if slice::eq_bytes{ a = variant.text, b = "ok" } { ok_derived } else { err_derived }, at = s.span }
-        let mut evars: []u32 = slice::empty(u32){}
-        if els_variant != null {
-            let ev = els_variant.text
-            let evi = variant_index{ vs, name = ev }
-            let mut eknown = known and evi != NONE and not deep
-            if known and deep {
-                errorf{ &c, at = els.span, msg = @fmt("`else {}` can't follow `{}` of an optional's value: the `else` takes null too", ev, variant.text) }
-            } else if known and evi == NONE {
-                if ev.len > 0 {
-                    errorf{ &c, at = els.span, msg = @fmt("{} has no variant `{}`", tstr{ c, t }.bytes, ev) }
-                }
-            } else if known and slice::eq_bytes{ a = ev, b = variant.text } {
-                errorf{ &c, at = els.span, msg = @fmt("variant `{}` appears on both sides of the `else`", variant.text) }
-            } else if known and vs.len != 2 {
-                let mut b = message{ c }
-                try! utf8::push_fmt{ &b, text = @fmt("`else {}` would skip ", ev) }
-                let mut n: usize = 0
-                for j in 0..vs.len {
-                    if not slice::eq_bytes{ a = vs[j].name, b = variant.text } and not slice::eq_bytes{ a = vs[j].name, b = ev } {
-                        if n > 0 { try! utf8::push{ &b, s = utf8::from_literal{ ", " } } }
-                        try! utf8::push{ &b, s = str{ s = vs[j].name } }
-                        n = n + 1
-                    }
-                }
-                try! utf8::push{ &b, s = utf8::from_literal{ "; a pattern after `else` must name the only other variant" } }
-                error{ &c, at = els.span, msg = utf8::view{ b } }
-            }
-            let efields: ?[]types::Field = if eknown { vs[evi].fields } else { null }
-            evars = pattern_vars{ &c, variant = ev, known = eknown, fields = efields, binders = els_binders, through = false, ptr_mut = false, derived = if slice::eq_bytes{ a = ev, b = "ok" } { ok_derived } else { err_derived }, at = els.span }
-        }
-        let s0 = save{ c }
-        open{ &c }
-        c.live_from = els.span.start
-        declare_all{ &c, vars = evars }
-        stmts{ &c, xs = els.stmts }
-        close{ &c, end = els.span.end }
-        if not c.dead {
-            error{ &c, at = els.span, msg = utf8::from_literal{ "the `else` of a `let` pattern must leave: end it with `return`, `break`, `continue` or `@panic()`" } }
-        }
-        restore{ &c, s = State{ defs = s0.defs, maybe = set_union{ c, a = s0.maybe, b = c.maybe }, dead = s0.dead } }
-        c.live_from = s.span.end
-        declare_all{ &c, vars = bvars }
-    }
-
     // e, `x is P` (§8, Is): whether x holds one of the patterns' variants. On a `?U` for a union or
     // enum U, a pattern other than `null` or `some` names one of U's variants. Every pattern binds
     // what the first does, as in a match arm, and its locals are declared where the test is known
@@ -901,7 +821,7 @@ namespace check {
         if ok {
             match types::get{ s = c.ty, id = t } {
                 ptr => {
-                    error{ &c, at = expr_at{ e = x }, msg = utf8::from_literal{ "`is` cannot test through a pointer; use `match`" } }
+                    errorf{ &c, at = expr_at{ e = x }, msg = @fmt("{} cannot test through a pointer; use `match`", is_word{ c, e }) }
                     ok = false
                 }
                 sum | opt | enumeration => {}
@@ -911,7 +831,7 @@ namespace check {
                     } else if untagged_type{ c, t } {
                         error{ &c, at = expr_at{ e = x }, msg = utf8::from_literal{ "an extern union has no tag to match on: read the field you know it holds" } }
                     } else {
-                        errorf{ &c, at = expr_at{ e = x }, msg = @fmt("`is` needs a union, enum or optional value, got {}", tstr{ c, t }.bytes) }
+                        errorf{ &c, at = expr_at{ e = x }, msg = @fmt("{} needs a union, enum, optional, integer, `!T` or error value, got {}", is_word{ c, e }, tstr{ c, t }.bytes) }
                     }
                     ok = false
                 }
@@ -943,7 +863,7 @@ namespace check {
                 known = false
             } else if p.quals.len > 0 {
                 if p.binders.len == 0 { fix_at{ &c, at = p.span, text = name, msg = utf8::from_literal{ "name the variant alone" } } }
-                errorf{ &c, at = p.span, msg = @fmt("`is` names a variant alone: write `{}`", name) }
+                errorf{ &c, at = p.span, msg = @fmt("{} names a variant alone: write `{}`", is_word{ c, e }, name) }
                 known = false
             } else if ok and vi == NONE {
                 if name.len > 0 {

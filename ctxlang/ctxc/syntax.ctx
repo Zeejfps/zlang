@@ -129,8 +129,6 @@ namespace syntax {
     union StmtKind {
         error,
         local{ mutable: bool, name: Name, ty: ?TypeExpr, init: ?Expr },                // let
-        let_else{ variant: Name, binders: []Binder, init: Expr,
-                  els_variant: ?Name, els_binders: []Binder, els: Block },
         assign{ place: Expr, value: Expr },
         eval{ e: Expr },                                // an expression statement
         discard{ e: Expr },                             // _ = e
@@ -148,8 +146,9 @@ namespace syntax {
         scope{ body: Block },                           // `{ ... }` as a statement
     }
 
-    // `else if` is an else block holding the next `if`.
-    struct If { c: *Expr, then: Block, els: ?Block }
+    // `else if` is an else block holding the next `if`. `let P = e else { B }` is `if not (e is
+    // P) { B }` marked from_let, whose then block must leave (§11, Let-else).
+    struct If { c: *Expr, then: Block, els: ?Block, from_let: bool = false }
 
     // `e ifnull x` is a match marked is_ifnull, with the arms `some{ value } => { value }` and
     // `null => { x }`. The first arm is zero-width at the `ifnull`, and so is the second's

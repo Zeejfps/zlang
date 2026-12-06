@@ -531,6 +531,7 @@ namespace check {
         scope_ends: map::Map(u32, u32, Heap),          // a loan holder's `#scope_end` fn
         scope_marks: list::List(ScopeMark, Heap),     // the `#scope_end` fns, checked in task_decls
         tdecl:     u32 = NONE,                         // the fn the task walk is in
+        let_is:    u64 = 0,                            // the `is` test a `let` pattern's statement makes (check_if)
         // Argument order (§3, rule 10; order_post): the braces the first walk finds a conflict
         // in, then, walking them again precisely, the fns' summaries of what they read and
         // change of their context fields, computed to a fixpoint over a queue.

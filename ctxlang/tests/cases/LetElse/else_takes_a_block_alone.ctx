@@ -1,0 +1,12 @@
+// A `let` pattern's `else` is a block alone (spec §11, Let-else): what took the other variant
+// apart there, `else err{ error } { ... }`, is `try`, `iferr` or a `match` now.
+error odd
+fn half { n: u32 } -> !u32 {
+    if n % 2 == 1 { return odd }
+    return n / 2
+}
+
+fn main {} {
+    let ok{ value } = half{ n = 4 } else err{ error } { return }  //~ error at 42: a `let` pattern's `else` takes a block alone: for the error of a `!T`, use `try`, `iferr` or `match`
+    _ = value
+}

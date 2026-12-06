@@ -256,11 +256,6 @@ namespace check {
     fn tw_stmt { mut c: Checker, s: syntax::Stmt, st: TState } -> TState {
         match s.k {
             local{ init } => { if let e = init { return tw_expr{ &c, e, st } } }
-            let_else{ init, els } => {
-                let after = tw_expr{ &c, e = init, st }
-                _ = tw_block{ &c, b = els, st = after }
-                return after
-            }
             assign{ place, value } => {
                 let after = tw_expr{ &c, e = value, st }
                 return tw_place{ &c, e = place, write = true, shared = false, st = after }
@@ -1234,10 +1229,6 @@ namespace check {
     fn scan_stmt { mut c: Checker, sc: Scan, s: syntax::Stmt } {
         match s.k {
             local{ init } => { if init != null { scan{ &c, sc, e = init } } }
-            let_else{ init, els } => {
-                scan{ &c, sc, e = init }
-                scan_stmts{ &c, sc, xs = els.stmts }
-            }
             assign{ place, value } => {
                 scan{ &c, sc, e = place }
                 scan{ &c, sc, e = value }

@@ -11,5 +11,5 @@ fn find { n: i32 } -> ?Ref {
 fn main {} {
     let r = find{ n = 1 }
     let c = Color::red
-    if true is local { }  //~ error at 8: `is` needs a union, enum or optional value, got bool
+    if true is local { }  //~ error at 8: `is` needs a union, enum, optional, integer, `!T` or error value, got bool
 }

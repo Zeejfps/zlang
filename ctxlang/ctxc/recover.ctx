@@ -442,14 +442,6 @@ namespace recover {
                 if ty != null { type_expr{ &c, t = ty, lo = a, hi = b } }
                 if init != null { expr{ &c, e = init, lo = a, hi = b } }
             }
-            let_else{ variant, binders, init, els_variant, els_binders, els } => {
-                name{ &c, n = variant, lo = a, hi = b }
-                binder_list{ &c, xs = binders, lo = a, hi = b }
-                expr{ &c, e = init, lo = a, hi = b }
-                if els_variant != null { name{ &c, n = els_variant, lo = a, hi = b } }
-                binder_list{ &c, xs = els_binders, lo = a, hi = b }
-                block{ &c, x = els, lo = a, hi = b }
-            }
             assign{ place, value } => {
                 expr{ &c, e = place, lo = a, hi = b }
                 expr{ &c, e = value, lo = a, hi = b }

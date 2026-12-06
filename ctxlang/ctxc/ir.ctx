@@ -176,8 +176,6 @@ namespace ir {
         panic{ pos: Pos, msg: Bytes },
         choose{ scrut: Expr, through: bool, arms: []Arm },       // (match ...)
         switch{ scrut: Expr, cases: []Case },
-        let_else{ init: Expr, variant: u32, binds: []Bind,
-                  els_variant: ?u32, els_binds: []Bind, els: Block },
     }
 
     // ---- expressions

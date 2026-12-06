@@ -1760,23 +1760,6 @@ namespace emit {
                 case_chain{ &e, cases, k, t = scrut.ty, res = null }
                 put{ &e, a = " }" }
             }
-            let_else{ init, variant, binds, els_variant, els_binds, els } => {
-                let k = fresh{ &e }
-                let u = init.ty
-                put{ &e, a = "{ " }
-                declare{ &e, t = u, k }
-                expr{ &e, x = init }
-                put{ &e, a = "; if (!" }
-                tag_is{ &e, k, through = false, union_t = u, variant }
-                put{ &e, a = ") { " }
-                if els_variant != null {
-                    bind_all{ &e, binds = els_binds, k, through = false, union_t = u, variant = els_variant }
-                }
-                block{ &e, b = els }
-                put{ &e, a = " } " }
-                bind_all{ &e, binds, k, through = false, union_t = u, variant }
-                ch{ &e, c = '}' }
-            }
         }
     }
 
@@ -3115,12 +3098,6 @@ namespace emit {
             switch{ scrut, cases } => {
                 c_expr{ &e, x = scrut, taken = false }
                 c_cases{ &e, cases }
-            }
-            let_else{ init, binds, els_binds, els } => {
-                c_expr{ &e, x = init, taken = false }
-                c_binds{ &e, binds }
-                c_binds{ &e, binds = els_binds }
-                c_block{ &e, b = els }
             }
         }
     }

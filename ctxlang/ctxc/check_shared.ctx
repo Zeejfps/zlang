@@ -334,10 +334,6 @@ namespace check {
                 }
                 sv_expr{ &c, e, u = Usage::init, what = SV_READ }
             }
-            let_else{ init, els } => {
-                sv_expr{ &c, e = init, u = Usage::value, what = SV_READ }
-                sv_block{ &c, b = els }
-            }
             assign{ place, value } => {
                 if not sv_report{ &c, t = type_of_expr{ c, e = place }, at = expr_at{ e = place }, what = "assigned: it is built in place, by a `let mut`'s initializer" } {
                     sv_expr{ &c, e = place, u = Usage::place, what = SV_READ }

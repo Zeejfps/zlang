@@ -557,15 +557,6 @@ namespace eval {
                 let v = try scalar{ &m, x = scrut }
                 try case_of{ &m, v, t = scrut.ty, cases, res = 0 }
             }
-            let_else{ init, variant, binds, els_variant, els_binds, els } => {
-                let k = try value{ &m, x = init }
-                let held = try holds{ &m, u = k, t = init.ty, variant }
-                if not held {
-                    if els_variant != null { try bind_all{ &m, binds = els_binds, u = k, t = init.ty, variant = els_variant } }
-                    return try block{ &m, b = els, res = 0 }
-                }
-                try bind_all{ &m, binds, u = k, t = init.ty, variant }
-            }
         }
     }
 

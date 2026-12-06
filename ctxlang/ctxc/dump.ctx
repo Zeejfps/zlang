@@ -570,27 +570,6 @@ namespace tree {
                 opt_expr{ &d, e = init }
                 d.depth = d.depth - 1
             }
-            let_else{ variant, binders, init, els_variant, els_binders, els } => {
-                start{ &d, at }
-                put{ &d, s = utf8::from_literal{ "letelse " } }
-                name{ &d, n = variant }
-                end{ &d }
-                d.depth = d.depth + 1
-                binder_list{ &d, xs = binders }
-                expr{ &d, e = init }
-                indent{ &d }
-                put{ &d, s = utf8::from_literal{ "else" } }
-                if els_variant != null {
-                    put{ &d, s = utf8::from_literal{ " " } }
-                    name{ &d, n = els_variant }
-                }
-                end{ &d }
-                d.depth = d.depth + 1
-                binder_list{ &d, xs = els_binders }
-                d.depth = d.depth - 1
-                block{ &d, b = els }
-                d.depth = d.depth - 1
-            }
             assign{ place, value } => {
                 line{ &d, at, s = utf8::from_literal{ "assign" } }
                 d.depth = d.depth + 1
@@ -1125,15 +1104,6 @@ namespace decls {
                 let m: utf8::String = if mutable { utf8::from_literal{ "mut " } } else { utf8::from_literal{ "" } }
                 try! utf8::push_fmt{ b = &out, text = @fmt("let {}{}: {}\n", m.bytes, name.text, local_ty{ c, k = check::stmt_key{ s } }.bytes) }
                 if init != null { expr{ &out, c, e = init, depth = d } }
-            }
-            let_else{ variant, binders, init, els_variant, els_binders, els } => {
-                indent{ &out, depth }
-                try! utf8::push_fmt{ b = &out, text = @fmt("letelse {}\n", variant.text) }
-                expr{ &out, c, e = init, depth = d }
-                binds{ &out, c, xs = binders, depth = d }
-                labeled{ &out, depth = d, word = utf8::from_literal{ "else" }, label = els_variant }
-                binds{ &out, c, xs = els_binders, depth = d + 1 }
-                stmts{ &out, c, xs = els.stmts, depth = d + 1 }
             }
             assign{ place, value } => {
                 line{ &out, depth, s = utf8::from_literal{ "assign" } }

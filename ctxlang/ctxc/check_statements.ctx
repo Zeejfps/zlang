@@ -351,9 +351,6 @@ namespace check {
         match s.k {
             error => {}
             local{ mutable, name, ty, init } => { let_stmt{ &c, s, mutable, name, ty, init } }
-            let_else{ variant, binders, init, els_variant, els_binders, els } => {
-                let_else{ &c, s, variant, binders, init, els_variant, els_binders, els }
-            }
             assign{ place, value } => { assign{ &c, place, value, at = s.span } }
             eval{ e } => { eval_stmt{ &c, e } }
             discard{ e } => { discard{ &c, e } }

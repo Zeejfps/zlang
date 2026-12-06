@@ -572,13 +572,6 @@ namespace check {
                         }
                     }
                 }
-                let_else{ variant, init, binders, els_variant, els_binders, els } => {
-                    let v = borrow_expr{ &c, &b, e = init }
-                    borrow_binders_of{ &c, &b, binders, xs = part_origins{ c, scrut = init, v, word = variant.text, quals = 0 }, scrut = init }
-                    let ev = if let n = els_variant { n.text } else { "" }
-                    borrow_binders_of{ &c, &b, binders = els_binders, xs = part_origins{ c, scrut = init, v, word = ev, quals = 0 }, scrut = init }
-                    borrow_block{ &c, &b, block = els }
-                }
                 assign{ place, value } => {
                     let mut root = NONE
                     let mut steps: [][]u8 = slice::empty([]u8){}

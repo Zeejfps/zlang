@@ -367,20 +367,6 @@ namespace ir_print {
                 char{ &o, c = ' ' }
                 case_list{ &o, cases, depth }
             }
-            let_else{ init, variant, binds, els_variant, els_binds, els } => {
-                text{ &o, a = "(letelse " }
-                expr{ &o, e = init, depth }
-                char{ &o, c = ' ' }
-                num{ &o, n = variant }
-                char{ &o, c = ' ' }
-                bind_list{ &o, binds }
-                char{ &o, c = ' ' }
-                opt_id{ &o, id = els_variant }
-                char{ &o, c = ' ' }
-                bind_list{ &o, binds = els_binds }
-                char{ &o, c = ' ' }
-                block{ &o, b = els, depth }
-            }
         }
         char{ &o, c = ')' }
     }

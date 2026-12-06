@@ -1069,30 +1069,6 @@ namespace lower {
                 let t = check::get_var{ c = l.c.*, v }.ty
                 return ir::Stmt::define{ slot = sl, init = conv{ &l, e = init, to = t } }
             }
-            let_else{ variant, binders, init, els_variant, els_binders, els } => {
-                if through_opt{ &l, init, variant = variant.text } {
-                    // On a `?U`, for a variant of U: `if not (init is variant{ ... }) { els }`.
-                    let mut pats = list::new(syntax::Pattern){ realloc = arena::alloc, heap = l.heap }
-                    try! list::push{ list = &pats, item = syntax::Pattern{ span = s.span, quals = slice::empty(syntax::Name){}, variant, binders, value = null, upto = null } }
-                    let test = is_ex{ &l, x = init, pats = list::items{ list = pats } }
-                    let c = mk{ ty = test.ty, k = ir::ExprKind::lnot{ e = box{ l, e = test } } }
-                    return ir::Stmt::cond{ c, then = block{ &l, b = els }, els = null }
-                }
-                let x = ex{ &l, e = init }
-                let ut = T{ &l, t = check::type_of_expr{ c = l.c.*, e = init } }
-                let vs = check::variants_of{ c = l.c, t = types::prune{ s = l.c.ty, t = ut } }
-                let mut ev: ?u32 = null
-                let mut ebinds: []ir::Bind = slice::empty(ir::Bind){}
-                if els_variant != null {
-                    let evi = variant_at{ vs, name = els_variant.text }
-                    ev = evi
-                    ebinds = binds{ &l, binders = els_binders, fields = vs[evi].fields }
-                }
-                let e = block{ &l, b = els }
-                let vi = variant_at{ vs, name = variant.text }
-                let bs = binds{ &l, binders, fields = vs[vi].fields }
-                return ir::Stmt::let_else{ init = x, variant = vi, binds = bs, els_variant = ev, els_binds = ebinds, els = e }
-            }
             assign{ place, value } => {
                 let p = ex{ &l, e = place }
                 return ir::Stmt::assign{ place = p, value = conv{ &l, e = value, to = check::type_of_expr{ c = l.c.*, e = place } } }
@@ -1132,14 +1108,6 @@ namespace lower {
             }
             choose{ x } => { return match_stmt{ &l, x, t = types::NO_TYPE, leaving = false } }
             error => { @panic("lower: a statement that didn't parse") }
-        }
-    }
-
-    // Whether a let-else's variant is one of the U of init's `?U`.
-    fn through_opt { mut l: Lower, init: syntax::Expr, variant: []u8 } -> bool {
-        match get{ l, t = T{ &l, t = check::type_of_expr{ c = l.c.*, e = init } } } {
-            opt => { return not slice::eq_bytes{ a = variant, b = "null" } and not slice::eq_bytes{ a = variant, b = "some" } }
-            else => { return false }
         }
     }
 

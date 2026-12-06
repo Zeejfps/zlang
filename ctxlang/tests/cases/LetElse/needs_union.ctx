@@ -1,5 +1,6 @@
+struct S { n: i32 }
 
 fn main {} {
-    let x = 1
-    let some = x else { return }  //~ error at 16: a `let` pattern needs a union or optional value, got {integer}
+    let x = S{ n = 1 }
+    let some = x else { return }  //~ error at 16: a `let` pattern needs a union, enum, optional, integer, `!T` or error value, got S
 }

@@ -7,5 +7,5 @@ enum Kind: u8 {
 }
 
 enum Sign: i8 { minus = -1, zero, plus }
-fn f { k: Kind } { let ident = k else { return } }  //~ error at 32: a `let` pattern needs a union or optional value, got Kind
+fn f { k: Kind } { let ident{ n } = k else { return } }  //~ error at 24: variant `ident` has no payload
 fn main {} {}

@@ -1038,7 +1038,7 @@ namespace parser {
             } else {
                 // Any statement that can run later by itself (§11, Defer, rule 1).
                 let inner = stmt{ &p }
-                if inner.k is local | let_else {
+                if inner.k is local or let_pattern{ s = inner } {
                     fail_at{ &p, msg = utf8::from_literal{ "`defer let` declares a local that nothing could use: put the `let` and what uses it in a block, `defer { ... }`" }, t }
                 } else if inner.k is ret | brk | cont {
                     fail_at{ &p, msg = utf8::from_literal{ "a deferred body can't leave: `defer` takes a call, an assignment, `_ = e`, an `if`, a `match`, a loop or a block" }, t }
@@ -1110,51 +1110,76 @@ namespace parser {
         let start = p.i
         let t = take{ &p }
         let mutable = var or accept{ &p, k = tok::Kind::kw_mut }
-        if not mutable and next_is{ p, k = tok::Kind::kw_null } {
-            let pat = pattern{ &p, test = false }
-            return let_else{ &p, id, start, variant = pat.variant, binders = pat.binders }
+        if not mutable and (next_is{ p, k = tok::Kind::kw_null } or int_pat_at{ p, i = p.i }) {
+            let pat = pattern{ &p, test = true }
+            return let_else{ &p, id, start, first = pat }
         }
         let name = ident{ &p }
         if slice::eq_bytes{ a = name.text, b = "_" } {
             fail_at{ &p, msg = utf8::from_literal{ "`_` is not a name: `_ = e` discards a value without declaring anything" }, t }
         }
-        if not mutable and next_is{ p, k = tok::Kind::lbrace } {
-            let bs = binder_list{ &p, compares = false }
-            return let_else{ &p, id, start, variant = name, binders = bs }
+        if not mutable and (next_is{ p, k = tok::Kind::lbrace } or next_is{ p, k = tok::Kind::pipe }) {
+            let bs = if next_is{ p, k = tok::Kind::lbrace } { binder_list{ &p, compares = true } } else { slice::empty(syntax::Binder){} }
+            return let_else{ &p, id, start, first = let_pat{ p, name, binders = bs } }
         }
         let ty: ?syntax::TypeExpr = if accept{ &p, k = tok::Kind::colon } { type_expr{ &p } } else { null }
         let init: ?syntax::Expr = if accept{ &p, k = tok::Kind::assign } { expr{ &p } } else { null }
         if ty == null and init == null {
             failf_at{ &p, msg = @fmt("`let {}` needs a type or an initializer", name.text), t }
         }
-        if init != null and ty == null and not mutable and next_is{ p, k = tok::Kind::kw_else } {
-            // `let variant = e else ...`
-            return let_else_tail{ &p, id, start, variant = name, binders = slice::empty(syntax::Binder){}, init }
+        if let e = init {
+            if ty == null and not mutable and next_is{ p, k = tok::Kind::kw_else } {
+                // `let variant = e else ...`
+                let pats = one_pat{ &p, pat = let_pat{ p, name, binders = slice::empty(syntax::Binder){} } }
+                return let_else_tail{ &p, id, start, pats, init = e }
+            }
         }
         return syntax::Stmt{ id, span = span_from{ p, start }, k = syntax::StmtKind::local{ mutable, name, ty, init } }
     }
 
-    // `let variant{ binders } = init else ...`, after the pattern.
-    fn let_else { mut p: Parser, id: u32, start: usize, variant: syntax::Name, binders: []syntax::Binder } -> syntax::Stmt {
+    // The pattern `let name{ binders }` begins with, its name already taken.
+    fn let_pat { p: Parser, name: syntax::Name, binders: []syntax::Binder } -> syntax::Pattern {
+        return syntax::Pattern{ span = source::Span{ file = p.file, start = name.span.start, end = p.toks[p.i - 1].span.end }, quals = slice::empty(syntax::Name){}, variant = name, binders, value = null, upto = null }
+    }
+
+    fn one_pat { mut p: Parser, pat: syntax::Pattern } -> []syntax::Pattern {
+        let mut xs = list::new(syntax::Pattern){ realloc = arena::alloc, heap = p.heap }
+        try! list::push{ list = &xs, item = pat }
+        return list::items{ list = xs }
+    }
+
+    // `let P = init else { B }`, after P's first pattern: any others, `| q`, then the rest.
+    fn let_else { mut p: Parser, id: u32, start: usize, first: syntax::Pattern } -> syntax::Stmt {
+        let mut pats = list::new(syntax::Pattern){ realloc = arena::alloc, heap = p.heap }
+        try! list::push{ list = &pats, item = first }
+        while accept{ &p, k = tok::Kind::pipe } { try! list::push{ list = &pats, item = pattern{ &p, test = true } } }
         expect{ &p, k = tok::Kind::assign }
         let init = expr{ &p }
         if not next_is{ p, k = tok::Kind::kw_else } { fail{ &p, msg = utf8::from_literal{ "a `let` with a pattern needs an `else`" } } }
-        return let_else_tail{ &p, id, start, variant, binders, init }
+        return let_else_tail{ &p, id, start, pats = list::items{ list = pats }, init }
     }
 
-    // From the `else`: an optional pattern for the other variant, then the block.
-    fn let_else_tail { mut p: Parser, id: u32, start: usize, variant: syntax::Name, binders: []syntax::Binder, init: syntax::Expr } -> syntax::Stmt {
-        expect{ &p, k = tok::Kind::kw_else }
-        let mut els_variant: ?syntax::Name = null
-        let mut els_binders: []syntax::Binder = slice::empty(syntax::Binder){}
+    // From the `else`: the block, and the statement, `if not (init is P) { B }` (§11, Let-else).
+    fn let_else_tail { mut p: Parser, id: u32, start: usize, pats: []syntax::Pattern, init: syntax::Expr } -> syntax::Stmt {
+        let t = take{ &p }
         if not next_is{ p, k = tok::Kind::lbrace } {
-            // `else v { ... }` binds nothing; `else v{ ... } { ... }` has bindings, then the block.
-            els_variant = if next_is{ p, k = tok::Kind::kw_null } { keyword_name{ &p } } else { ident{ &p } }
-            if braces_then_brace{ p } { els_binders = binder_list{ &p, compares = false } }
+            // The `else err{ error } { ... }` that took the other variant apart is gone.
+            let at = p.i
+            if next_is{ p, k = tok::Kind::kw_null } { _ = keyword_name{ &p } } else { _ = ident{ &p } }
+            if braces_then_brace{ p } { _ = binder_list{ &p, compares = false } }
+            let span = source::Span{ file = p.file, start = p.toks[at].span.start, end = p.toks[p.i - 1].span.end }
+            slip{ &p, span, msg = utf8::from_literal{ "a `let` pattern's `else` takes a block alone: for the error of a `!T`, use `try`, `iferr` or `match`" } }
         }
-        let els = block{ &p }
-        let k = syntax::StmtKind::let_else{ variant, binders, init, els_variant, els_binders, els }
-        return syntax::Stmt{ id, span = span_from{ p, start }, k }
+        let then = block{ &p }
+        let test = is_test{ &p, start, at = t.span.start, e = init, pats }
+        let c = syntax::Expr{ id = new_id{ &p }, span = test.span, at = test.at, k = syntax::ExprKind::lnot{ e = box{ &p, value = test } } }
+        let x = syntax::If{ c = box{ &p, value = c }, then, els = null, from_let = true }
+        return syntax::Stmt{ id, span = span_from{ p, start }, k = syntax::StmtKind::cond{ x } }
+    }
+
+    // A `let` with a pattern (§11, Let-else), which the parser makes an `if`.
+    fn let_pattern { s: syntax::Stmt } -> bool {
+        return s.k is cond{ x } and x.from_let
     }
 
     // `loop { ... }`: `while true { ... }`.
@@ -1393,7 +1418,7 @@ namespace parser {
                 let value = bin_expr{ &p, level = 0 }
                 p.in_cond = outer
                 if not compares {
-                    slip{ &p, span = op.span, msg = utf8::from_literal{ "`==` in a pattern makes it a test, which only `is` takes: a match arm and a `let`'s pattern take their whole variant, so bind the field and compare it after" } }
+                    slip{ &p, span = op.span, msg = utf8::from_literal{ "`==` in a pattern makes it a test, which a match arm doesn't take: an arm takes its whole variant, so bind the field and compare it after, or test it with `is`" } }
                 } else if by_ref {
                     slip{ &p, span = op.span, msg = utf8::from_literal{ "a field a test compares isn't bound: write it without the `&`" } }
                 }
@@ -1597,7 +1622,7 @@ namespace parser {
         if accept{ &p, k = tok::Kind::kw_else } {
             els = if next_is{ p, k = tok::Kind::kw_if } { else_if_stmt{ &p } } else { block{ &p } }
         }
-        return syntax::If{ c, then, els }
+        return syntax::If{ c, then, els, .. }
     }
 
     // An `if` or `if let` statement.
@@ -1669,7 +1694,7 @@ namespace parser {
         let then = block{ &p }
         if not accept{ &p, k = tok::Kind::kw_else } { fail_at{ &p, msg = utf8::from_literal{ "an `if` expression needs an `else`" }, t } }
         let els = if next_is{ p, k = tok::Kind::kw_if } { else_if{ &p } } else { block{ &p } }
-        let k = syntax::ExprKind::ifx{ x = syntax::If{ c, then, els } }
+        let k = syntax::ExprKind::ifx{ x = syntax::If{ c, then, els, .. } }
         return syntax::Expr{ id, span = span_from{ p, start }, at = start_of{ p, start }, k }
     }
 
@@ -1722,7 +1747,7 @@ namespace parser {
         p.arm_end = arm_end{ p }
         let s = stmt{ &p }
         p.arm_end = outer
-        if s.k is local | let_else | deferred {
+        if s.k is local | deferred or let_pattern{ s } {
             fail_at{ &p, msg = utf8::from_literal{ "a match arm without braces is an expression or one statement, and not a `let` or a `defer`, which need a block: write `=> { ... }`" }, t }
         }
         return one{ &p, s }
@@ -1898,6 +1923,13 @@ namespace parser {
     // before a pattern on that line, a name, `null` or an integer literal, `-` and one too: a
     // statement that begins with the name `is` goes on with something else (`is = 1`,
     // `is{ ... }`, `is.x`).
+    fn int_pat_at { p: Parser, i: usize } -> bool {
+        if i >= p.toks.len { return false }
+        let k = p.toks[i].kind
+        if k == tok::Kind::minus and i + 1 < p.toks.len { return p.toks[i + 1].kind == tok::Kind::int or p.toks[i + 1].kind == tok::Kind::char }
+        return k == tok::Kind::int or k == tok::Kind::char
+    }
+
     fn is_at { p: Parser, i: usize } -> bool {
         let t = p.toks[i]
         if t.kind != tok::Kind::ident or not slice::eq_bytes{ a = text_of{ p, t }, b = "is" } { return false }
@@ -1922,10 +1954,15 @@ namespace parser {
         let mut pats = list::new(syntax::Pattern){ realloc = arena::alloc, heap = p.heap }
         try! list::push{ list = &pats, item = pattern{ &p, test = true } }
         while accept{ &p, k = tok::Kind::pipe } { try! list::push{ list = &pats, item = pattern{ &p, test = true } } }
-        let mut ps: []syntax::Pattern = list::items{ list = pats }
+        return is_test{ &p, start, at = t.span.start, e, pats = list::items{ list = pats } }
+    }
+
+    // `e is P`, P's patterns pats, of `is` at at, or of a `let` pattern's `else` there.
+    fn is_test { mut p: Parser, start: usize, at: u32, e: syntax::Expr, pats: []syntax::Pattern } -> syntax::Expr {
+        let mut ps = pats
         if ps.len > 1 { ps = drop_compares{ &p, pats = ps } }
         let k = syntax::ExprKind::isx{ e = box{ &p, value = e }, pats = ps }
-        let mut test = syntax::Expr{ id = new_id{ &p }, span = span_from{ p, start }, at = t.span.start, k }
+        let mut test = syntax::Expr{ id = new_id{ &p }, span = span_from{ p, start }, at, k }
         // `e is v{ f == x }` is `(e is v{ f = H }) and H == x`, H a local no name can spell: the
         // test binds the field, and its `and` compares it, as `if t is key{ text } and text ==
         // "id"` does by hand (§8, Is). Comparisons in order, after the variant's test.

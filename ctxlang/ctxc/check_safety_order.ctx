@@ -656,12 +656,6 @@ namespace check {
                 c.ord_lending = true
                 if let e = init { ord_expr{ &c, e, part, &us } }
             }
-            let_else{ init, els } => {
-                c.ord_lending = true
-                ord_expr{ &c, e = init, part, &us }
-                c.ord_lending = lending
-                ord_block{ &c, b = els, part, &us }
-            }
             assign{ place, value } => {
                 c.ord_lending = true
                 ord_expr{ &c, e = value, part, &us }

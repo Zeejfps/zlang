@@ -1,0 +1,50 @@
+// `let P = e else { B }` is `if not (e is P) { B }` (spec §11, Let-else): it takes any pattern
+// `is` does, on any value `is` tests.
+use std::{Io, io}
+
+enum Color: u8 { red, green }
+union Shape { circle{ r: i32 }, square{ side: i32 }, none }
+error odd
+fn half { n: u32 } -> !u32 {
+    if n % 2 == 1 { return odd }
+    return n / 2
+}
+
+fn size { s: Shape } -> i32 {
+    let circle{ r = n } | square{ side = n } = s else { return 0 }   // several variants
+    return n
+}
+
+fn small { s: Shape } -> i32 {
+    let circle{ r == 1 } = s else { return 0 }                       // a field compared
+    return 1
+}
+
+fn red { c: Color } -> i32 {
+    let red = c else { return 0 }                                    // an enum
+    return 1
+}
+
+fn halved { n: u32 } -> u32 {
+    let odd = half{ n } else { return 0 }                            // an error of a `!T`
+    return 1
+}
+
+fn zero { n: i32 } -> i32 {
+    let 0 = n else { return 1 }                                      // an integer
+    return 0
+}
+
+fn main { mut io: Io } {
+    io::println_fmt{ &io, text = @fmt("{} {} {}", size{ s = Shape::circle{ r = 3 } }, size{ s = Shape::square{ side = 4 } }, size{ s = Shape::none }) }
+    io::println_fmt{ &io, text = @fmt("{} {}", small{ s = Shape::circle{ r = 1 } }, small{ s = Shape::circle{ r = 2 } }) }
+    io::println_fmt{ &io, text = @fmt("{} {}", red{ c = Color::red }, red{ c = Color::green }) }
+    io::println_fmt{ &io, text = @fmt("{} {}", halved{ n = 3 }, halved{ n = 4 }) }
+    io::println_fmt{ &io, text = @fmt("{} {}", zero{ n = 0 }, zero{ n = 5 }) }
+}
+//# stdout:
+//| 3 4 0
+//| 1 0
+//| 1 0
+//| 1 0
+//| 0 1
