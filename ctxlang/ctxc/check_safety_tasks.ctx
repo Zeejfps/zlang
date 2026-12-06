@@ -27,8 +27,12 @@ namespace check {
     // cancelled on every path to here.
     struct TState { loans: []u32, ended: []u32, dead: bool }
 
-    // A loop's exits, while its body is walked.
-    struct TLoop { label: []u8, breaks: list::List(TState, Heap), conts: list::List(TState, Heap) }
+    // A loop's exits, while its body is walked. frames: how many blocks the walk was in at the
+    // loop, which a `break` or `continue` leaves the rest of.
+    struct TLoop { label: []u8, breaks: list::List(TState, Heap), conts: list::List(TState, Heap), frames: usize }
+
+    // A defer reached in block frame of the walk (tframes), written at at.
+    struct TDefer { frame: u32, at: u32, body: syntax::Block }
 
     // What a function does to its `mut` handle fields, for its callers: for each, whether it
     // waits on or cancels it on every path, and which of its fields the tasks it leaves in it
@@ -71,16 +75,22 @@ namespace check {
         let func{ body } = x.syn.k else { return slice::empty(TState){} }
         let rets = c.trets
         let loops = c.tloops
+        let frames = c.tframes
+        let defers = c.tdefers
         let walking = c.tdecl
         c.tdecl = d
         c.trets = list::new(TState){ realloc = arena::alloc, heap = c.heap }
         c.tloops = list::new(TLoop){ realloc = arena::alloc, heap = c.heap }
+        c.tframes = list::new(source::Span){ realloc = arena::alloc, heap = c.heap }
+        c.tdefers = list::new(TDefer){ realloc = arena::alloc, heap = c.heap }
         let none = slice::empty(u32){}
         let end = tw_block{ &c, b = body, st = TState{ loans = none, ended = none, dead = false } }
         if not end.dead { try! list::push{ list = &c.trets, item = end } }
         let out = list::items{ list = c.trets }
         c.trets = rets
         c.tloops = loops
+        c.tframes = frames
+        c.tdefers = defers
         c.tdecl = walking
         return out
     }
@@ -187,13 +197,49 @@ namespace check {
     }
 
     fn tw_block { mut c: Checker, b: syntax::Block, st: TState } -> TState {
+        let f = c.tframes.len
+        try! list::push{ list = &c.tframes, item = b.span }
         let mut s = st
         let mut i: usize = 0
         while i < b.stmts.len and not s.dead {
             s = tw_stmt{ &c, s = b.stmts[i], st = s }
             i = i + 1
         }
-        return tw_leave{ c, st = s, span = b.span }
+        // A path that left earlier ran this block's cleanups where it left (tw_exit).
+        s = if s.dead { tw_leave{ c, st = s, span = b.span } } else { tw_exit{ &c, from = f, st = s, at = source::Span{ file = b.span.file, start = b.span.end - 1, end = b.span.end } } }
+        while c.tdefers.len > 0 and list::items{ list = c.tdefers }[c.tdefers.len - 1].frame >= @as(u32, f) { _ = list::pop{ list = &c.tdefers } }
+        while c.tframes.len > f { _ = list::pop{ list = &c.tframes } }
+        return s
+    }
+
+    // st, leaving the blocks tframes[from..], innermost first: each block's cleanups run in
+    // reverse order of where they were written (§11, Defer, rule 2; §15, Tasks, rule 6), a
+    // deferred body after the scope ends of the handles declared after it, and those of the rest
+    // of its handles last. What each body does is checked against the loans live as it runs.
+    fn tw_exit { mut c: Checker, from: usize, st: TState, at: source::Span } -> TState {
+        let mut s = st
+        let outer = c.texit
+        let mut k = c.tdefers.len
+        let mut f = c.tframes.len
+        while f > from {
+            f = f - 1
+            let span = list::items{ list = c.tframes }[f]
+            while k > 0 and list::items{ list = c.tdefers }[k - 1].frame == @as(u32, f) and not s.dead {
+                k = k - 1
+                let d = list::items{ list = c.tdefers }[k]
+                s = tw_leave{ c, st = s, span = source::Span{ file = span.file, start = d.at, end = span.end } }
+                c.texit = at
+                s = tw_block{ &c, b = d.body, st = s }
+                c.texit = outer
+            }
+            s = tw_leave{ c, st = s, span }
+        }
+        return s
+    }
+
+    // Where the deferred body an error is in runs from, for the error reported next.
+    fn tw_exit_note { mut c: Checker } {
+        if let at = c.texit { note{ &c, at, msg = utf8::from_literal{ "the defer runs here, where its block is left" } } }
     }
 
     // st without the loans of handles declared in span, whose scope ends there.
@@ -230,22 +276,35 @@ namespace check {
             }
             choose{ x } => { return tw_match{ &c, x, st } }
             ret{ value } => {
-                let after = if let e = value { tw_expr{ &c, e, st } } else { st }
-                if not after.dead { try! list::push{ list = &c.trets, item = after } }
+                let mut after = if let e = value { tw_expr{ &c, e, st } } else { st }
+                if not after.dead {
+                    after = tw_exit{ &c, from = 0, st = after, at = s.span }
+                    if not after.dead { try! list::push{ list = &c.trets, item = after } }
+                }
                 return tw_dead{ st = after }
             }
             brk{ label } => {
-                if let l = tw_loop_of{ c, label = if let n = label { n.text } else { "" } } { try! list::push{ list = &l.breaks, item = st } }
+                let name = if let n = label { n.text } else { "" }
+                if let l = tw_loop_of{ c, label = name } {
+                    let out = tw_exit{ &c, from = l.frames, st, at = s.span }
+                    // The walk of the cleanups may have moved the loops' list.
+                    if let l = tw_loop_of{ c, label = name } { try! list::push{ list = &l.breaks, item = out } }
+                }
                 return tw_dead{ st }
             }
             cont{ label } => {
-                if let l = tw_loop_of{ c, label = if let n = label { n.text } else { "" } } { try! list::push{ list = &l.conts, item = st } }
+                let name = if let n = label { n.text } else { "" }
+                if let l = tw_loop_of{ c, label = name } {
+                    let out = tw_exit{ &c, from = l.frames, st, at = s.span }
+                    if let l = tw_loop_of{ c, label = name } { try! list::push{ list = &l.conts, item = out } }
+                }
                 return tw_dead{ st }
             }
-            // A defer runs where its scope ends, maybe while a task started after it still
-            // runs (a `try` that leaves first): what it uses is checked against the loans here.
+            // A defer runs at each exit of its block that reaches it, maybe while a task
+            // started after it still runs (a `try` that leaves first): what it uses is checked
+            // there, against the loans live then (tw_exit).
             deferred{ body } => {
-                _ = tw_block{ &c, b = body, st }
+                try! list::push{ list = &c.tdefers, item = TDefer{ frame = @as(u32, c.tframes.len - 1), at = s.span.start, body } }
                 return st
             }
             scope{ body } => { return tw_block{ &c, b = body, st } }
@@ -309,7 +368,7 @@ namespace check {
 
     // cond is a `while`'s condition; a `for` has none, and may always end.
     fn tw_round { mut c: Checker, label: []u8, cond: ?syntax::Expr, body: syntax::Block, head: TState } -> TRound {
-        try! list::push{ list = &c.tloops, item = TLoop{ label, breaks = list::new(TState){ realloc = arena::alloc, heap = c.heap }, conts = list::new(TState){ realloc = arena::alloc, heap = c.heap } } }
+        try! list::push{ list = &c.tloops, item = TLoop{ label, breaks = list::new(TState){ realloc = arena::alloc, heap = c.heap }, conts = list::new(TState){ realloc = arena::alloc, heap = c.heap }, frames = c.tframes.len } }
         let s = if let e = cond { tw_expr{ &c, e, st = head } } else { head }
         let end = tw_block{ &c, b = body, st = s }
         let l = list::pop{ list = &c.tloops } ifnull { @panic("check: a loop's exits lost") }
@@ -406,9 +465,13 @@ namespace check {
                 let h = tw_block{ &c, b = els, st = tw_two{ c, a = st, b = s } }
                 return tw_two{ c, a = s, b = h }
             }
-            trye{ e = x } => {
+            trye{ e = x, panics } => {
                 let s = tw_expr{ &c, e = x.*, st }
-                if not s.dead { try! list::push{ list = &c.trets, item = s } }
+                // `try` returns the error, running the cleanups; `try!` panics, running none.
+                if not s.dead {
+                    let out = if panics { s } else { tw_exit{ &c, from = 0, st = s, at = expr_at{ e } } }
+                    if not out.dead { try! list::push{ list = &c.trets, item = out } }
+                }
                 return s
             }
             isx{ e = x } => { return tw_expr{ &c, e = x.*, st } }
@@ -484,6 +547,7 @@ namespace check {
             let l = list::items{ list = c.loans }[st.loans[i]]
             for k in 0..l.holds.len {
                 if overlap{ p = l.holds[k], q = p.place } {
+                    tw_exit_note{ &c }
                     errorf{ &c, at, msg = @fmt("`{}` is lent into `{}` at {}, and held until `{}` is ended", place_str{ c, p = p.place }.bytes, place_str{ c, p = l.handle }.bytes, tw_at{ c, at = l.at }.bytes, place_str{ c, p = l.handle }.bytes) }
                     return
                 }
@@ -491,6 +555,7 @@ namespace check {
             if not shared {
                 for q in l.shares {
                     if overlap{ p = q, q = p.place } {
+                        tw_exit_note{ &c }
                         errorf{ &c, at, msg = @fmt("`{}` is shared with what was lent into `{}` at {}: until `{}` is ended, it is given only as `&{}` to shared accesses, `mut` fields of its shared type without `alone`", place_str{ c, p = p.place }.bytes, place_str{ c, p = l.handle }.bytes, tw_at{ c, at = l.at }.bytes, place_str{ c, p = l.handle }.bytes, place_str{ c, p = q }.bytes) }
                         return
                     }
@@ -498,6 +563,7 @@ namespace check {
             }
             if w and not shared and has_id{ xs = l.reads, n = p.place.root } {
                 share_note{ &c, root = p.place.root, at = l.at }
+                tw_exit_note{ &c }
                 errorf{ &c, at, msg = @fmt("`{}` is read by what was lent into `{}` at {}: it can't be written until `{}` is ended", get_var{ c, v = p.place.root }.name, place_str{ c, p = l.handle }.bytes, tw_at{ c, at = l.at }.bytes, place_str{ c, p = l.handle }.bytes) }
                 return
             }

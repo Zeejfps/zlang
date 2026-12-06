@@ -517,6 +517,9 @@ namespace check {
         loan_at:   map::Map(u64, u32, Heap),
         trets:     list::List(TState, Heap),
         tloops:    list::List(TLoop, Heap),
+        tframes:   list::List(source::Span, Heap),     // the blocks the walk is in, outermost first
+        tdefers:   list::List(TDefer, Heap),          // the defers they have reached, in order
+        texit:     ?source::Span = null,               // where the deferred body being walked runs from
         treport:   bool = false,
         tsums:     map::Map(u32, TaskSum, Heap),
         tsum_busy: map::Map(u32, bool, Heap),
@@ -886,6 +889,8 @@ namespace check {
             loan_at = map::new(u64, u32){ realloc = arena::alloc, &heap, hash = map::hash_u64, eq = map::eq_u64 },
             trets = list::new(TState){ realloc = arena::alloc, &heap },
             tloops = list::new(TLoop){ realloc = arena::alloc, &heap },
+            tframes = list::new(source::Span){ realloc = arena::alloc, &heap },
+            tdefers = list::new(TDefer){ realloc = arena::alloc, &heap },
             tsums = map::new(u32, TaskSum){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
             sv_leaves = map::new(u32, []Leaf){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
             tsum_busy = map::new(u32, bool){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },

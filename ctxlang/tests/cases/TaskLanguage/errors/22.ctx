@@ -1,16 +1,13 @@
-
+// A defer runs where its block is left (spec §15, Tasks, rule 11), and the scope end of a handle
+// declared before it runs after it (rule 6): at main's end, t still holds buf when the defer
+// writes it.
 use std::{Threads, task}
 
 fn fill { mut buf: [8]u8, n: u8 } -> ! { buf[0] = n }
-
-fn look { s: []u8 } -> !u64 { return @as(u64, s.len) }
-
-fn sq { n: u64 } -> !u64 { return n * n }
 
 fn main { mut threads: Threads } {
     let mut buf: [8]u8
     let mut t: task::Task(!)
     task::start{ &threads, task = &t, run = fill{ &buf, n = 1, _ } }
-    defer buf[0] = 1  //~ error at 14: `buf[_]` is lent into `t` at 13:16, and held until `t` is ended
-    task::wait{ &threads, task = &t } iferr {}
+    defer buf[0] = 1  //~ error at 14: `buf[_]` is lent into `t` at 11:16, and held until `t` is ended //~ note at +1:1: the defer runs here, where its block is left
 }

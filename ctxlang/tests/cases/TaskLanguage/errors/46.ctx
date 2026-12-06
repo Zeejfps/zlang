@@ -1,0 +1,34 @@
+// A defer runs at each exit of its block that reaches it (spec §15, Tasks, rule 11): where a
+// `try` or a `break` leaves, the task started after the defer still holds n. A handle's scope
+// end would end it first only for a handle declared after the defer (rule 6).
+use std::{Threads, task}
+
+error no
+
+fn set { mut n: i32 } -> ! { n = 1 }
+fn fail {} -> ! { return no }
+
+fn early { mut threads: Threads } -> ! {
+    let mut n: i32 = 0
+    let mut t: task::Task(!)
+    defer n = 5  //~ error at 11: `n` is lent into `t` at 15:16, and held until `t` is ended //~ note at +2:5: the defer runs here, where its block is left
+    task::start{ &threads, task = &t, run = set{ n = &n, _ } }
+    try fail{}
+    task::wait{ &threads, task = &t } iferr {}
+}
+
+fn broken { mut threads: Threads, stop: bool } {
+    let mut n: i32 = 0
+    let mut t: task::Task(!)
+    for _ in 0..2 {
+        defer n = 6  //~ error at 15: `n` is lent into `t` at 25:20, and held until `t` is ended //~ note at +2:19: the defer runs here, where its block is left
+        task::start{ &threads, task = &t, run = set{ n = &n, _ } }
+        if stop { break }
+        task::wait{ &threads, task = &t } iferr {}
+    }
+}
+
+fn main { mut threads: Threads } {
+    early{ &threads } iferr {}
+    broken{ &threads, stop = true }
+}

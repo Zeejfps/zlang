@@ -1,0 +1,29 @@
+// A defer is checked where it runs (spec §15, Tasks, rule 11): in main after the wait has ended
+// the task that held buf, and in early, at the return, after t's scope end, since t is declared
+// after the defer.
+use std::{Io, Threads, io, task}
+
+fn fill { mut buf: [8]u8, n: u8 } -> ! { buf[0] = n }
+
+fn early { mut threads: Threads, mut buf: [8]u8, mut out: u8 } {
+    defer out = buf[1]
+    let mut t: task::Task(!)
+    task::start{ &threads, task = &t, run = fill{ &buf, n = 3, _ } }
+    if out == 0 { return }
+    task::wait{ &threads, task = &t } iferr {}
+}
+
+fn main { mut io: Io, mut threads: Threads } {
+    let mut buf: [8]u8 = [0; 8]
+    let mut out: u8 = 0
+    {
+        let mut t: task::Task(!)
+        task::start{ &threads, task = &t, run = fill{ &buf, n = 1, _ } }
+        defer buf[1] = 2
+        task::wait{ &threads, task = &t } iferr {}
+    }
+    early{ &threads, &buf, &out }
+    io::println_fmt{ &io, text = @fmt("{}", out) }
+}
+//# stdout:
+//| 2
