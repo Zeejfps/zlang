@@ -1,0 +1,83 @@
+// The log: lines pushed come back whole and in order, load reads what append wrote, cuts off a
+// half-written last line in the file too, and refuses a line that isn't numbered next. Its
+// files are made beside this one, and removed.
+
+use std::{Fs, Mem, Test, alloc, arena, fs, heap, mem, test, utf8}
+
+namespace log_tests {
+    const ONE: []u8 = "{\"n\":1,\"time\":5,\"agent\":1,\"event\":{\"type\":\"user_text\",\"text\":\"hi\"}}\n"
+    const TWO: []u8 = "{\"n\":2,\"time\":6,\"agent\":1,\"event\":{\"type\":\"turn_started\",\"turn\":1}}\n"
+
+    // A file beside the test, by name.
+    fn path_of { mut t: Test, mut heap: arena::Arena, name: []u8 } -> ![]u8 {
+        let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+        try utf8::push_fmt{ &b, text = @fmt("{}/{}", test::dir{ &t }, name) }
+        return utf8::view{ b }.bytes
+    }
+
+    fn new_arena { mut mem: Mem } -> !arena::Arena {
+        let pages = mem::pages{ &mem, size = 65536 } ifnull { return alloc::out_of_memory }
+        return arena::new{ buf = pages }
+    }
+
+    #test
+    fn pushed_lines_come_back { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut lines = log::new_lines{ heap = &h }
+        defer log::free_lines{ &lines }
+        @expect(&t, log::count{ lines } == 0)
+        @expect(&t, log::get_from{ lines, from = 1 } == "")
+        try log::push{ &lines, line = ONE }
+        try log::push{ &lines, line = TWO }
+        @expect(&t, log::count{ lines } == 2)
+        @expect(&t, log::get{ lines, n = 1 } == ONE)
+        @expect(&t, log::get{ lines, n = 2 } == TWO)
+        @expect(&t, log::get_from{ lines, from = 2 } == TWO)
+        @expect(&t, log::get_from{ lines, from = 3 } == "")
+    }
+
+    #test
+    fn load_reads_what_append_wrote_and_cuts_a_half_line { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut scratch = try new_arena{ &mem }
+        let path = try path_of{ &t, heap = &scratch, name = "log_test_half.jsonl" }
+        defer _ = fs::remove{ &fs, path } iferr {}
+        let file = try fs::open{ &fs, path, mode = fs::Mode::append }
+        try log::append{ &fs, file, line = ONE }
+        try log::append{ &fs, file, line = TWO }
+        try log::append{ &fs, file, line = "{\"n\":3,\"ti" }
+        try fs::close{ &fs, file }
+
+        let mut h = heap::new{ &mem }
+        let mut lines = log::new_lines{ heap = &h }
+        defer log::free_lines{ &lines }
+        try log::load{ &fs, &mem, heap = &h, &lines, path }
+        @expect(&t, log::count{ lines } == 2)
+        @expect(&t, log::get{ lines, n = 2 } == TWO)
+        @expect(&t, try fs::size{ &fs, path } == ONE.len + TWO.len)
+    }
+
+    #test
+    fn load_of_no_file_is_empty { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut scratch = try new_arena{ &mem }
+        let path = try path_of{ &t, heap = &scratch, name = "log_test_none.jsonl" }
+        let mut h = heap::new{ &mem }
+        let mut lines = log::new_lines{ heap = &h }
+        defer log::free_lines{ &lines }
+        try log::load{ &fs, &mem, heap = &h, &lines, path }
+        @expect(&t, log::count{ lines } == 0)
+    }
+
+    #test
+    fn load_refuses_a_line_out_of_order { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut scratch = try new_arena{ &mem }
+        let path = try path_of{ &t, heap = &scratch, name = "log_test_order.jsonl" }
+        defer _ = fs::remove{ &fs, path } iferr {}
+        let file = try fs::open{ &fs, path, mode = fs::Mode::write }
+        try log::append{ &fs, file, line = TWO }
+        try fs::close{ &fs, file }
+        let mut h = heap::new{ &mem }
+        let mut lines = log::new_lines{ heap = &h }
+        defer log::free_lines{ &lines }
+        @expect(&t, log::load{ &fs, &mem, heap = &h, &lines, path } is log::bad_line{ n == 1 })
+    }
+}

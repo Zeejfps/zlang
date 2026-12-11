@@ -1,0 +1,114 @@
+// A thread's log (PLAN.md §4.7): events.jsonl, one proto::Record a line, numbered 1, 2, 3...
+// in order, the only source of truth for the thread. It is kept in memory as the lines' text,
+// which is what clients are sent, and appended to on disk before anyone is sent a new line.
+//
+// A line is written whole, with its line feed, in one write. A server that stops in the middle
+// of one leaves a last line without its line feed: load cuts it off.
+
+use std::{Fs, Mem, alloc, arena, fs, heap, json, list, mem}
+
+namespace log {
+    // A complete line of events.jsonl that isn't a record, or isn't numbered next.
+    error bad_line{ n: u64 }
+
+    // Scratch memory for checking one line while loading: what a record's strings decode to.
+    const CHECK_MOST: usize = 1073741824
+
+    // A log's lines in memory: their text, each with its line feed, one after another, and where
+    // each ends. Line n (from 1) is text[ends[n - 2]..ends[n - 1]], from 0 for the first.
+    struct Lines {
+        text: list::List(u8, heap::Heap),
+        ends: list::List(usize, heap::Heap),
+    }
+
+    fn new_lines { heap: *mut heap::Heap } -> Lines {
+        return Lines{ text = list::new(u8){ realloc = heap::alloc, heap }, ends = list::new(usize){ realloc = heap::alloc, heap } }
+    }
+
+    fn free_lines { mut lines: Lines } {
+        list::free{ list = &lines.text }
+        list::free{ list = &lines.ends }
+    }
+
+    // How many lines: the number of the last event.
+    fn count { lines: Lines } -> u64 {
+        return @as(u64, lines.ends.len)
+    }
+
+    // Line n's text with its line feed, n from 1 to count. It lives until the next push.
+    fn get { lines: Lines, n: u64 } -> []u8 from lines {
+        let ends = list::items{ list = lines.ends }
+        let text = list::items{ list = lines.text }
+        let start = if n == 1 { 0 } else { ends[n - 2] }
+        return text[start..ends[n - 1]]
+    }
+
+    // Lines from..count, with their line feeds, as one piece of text, from from 1.
+    fn get_from { lines: Lines, from: u64 } -> []u8 from lines {
+        let ends = list::items{ list = lines.ends }
+        let text = list::items{ list = lines.text }
+        if from > count{ lines } { return text[text.len..] }
+        let start = if from == 1 { 0 } else { ends[from - 2] }
+        return text[start..]
+    }
+
+    // Adds a line, which ends with its line feed and holds no other.
+    fn push { mut lines: Lines, line: []u8 } -> ! {
+        if line.len == 0 or line[line.len - 1] != '\n' { @panic("log::push: a line ends with its line feed") }
+        try list::reserve{ list = &lines.ends, extra = 1 }
+        for c in line { try list::push{ list = &lines.text, item = c } }
+        try list::push{ list = &lines.ends, item = lines.text.len }
+    }
+
+    // Reads the log at `path` into `lines`, which are empty, checking that each line is a record
+    // numbered next. A file that isn't there is an empty log. A last line without its line feed
+    // is cut off, in the file too: the file is rewritten without it and renamed over the old.
+    fn load { mut fs: Fs, mut mem: Mem, mut heap: heap::Heap, mut lines: Lines, path: []u8 } -> ! {
+        let size = fs::size{ &fs, path } iferr err{ error } {
+            if error is fs::not_found { return }
+            return error
+        }
+        if size == 0 { return }
+        let bytes = try fs::read_all{ &fs, &heap, realloc = heap::alloc, path }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = bytes, count = 0 }
+        let check = mem::reserve{ &mem, size = CHECK_MOST } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages = check }
+        let mut arena = arena::new{ buf = check }
+        let mut start: usize = 0
+        for c at i in bytes {
+            if c != '\n' { continue }
+            let line = bytes[start..i + 1]
+            let n = count{ lines } + 1
+            let m = arena::mark{ heap = arena }
+            let mut reader = json::Reader{ input = line, .. }
+            let record = proto::read_record{ &reader, heap = &arena, realloc = arena::alloc } iferr { return bad_line{ n } }
+            _ = json::read_token{ &reader } iferr { return bad_line{ n } }
+            if record.n != n { return bad_line{ n } }
+            arena::restore{ heap = &arena, to = m }
+            try push{ &lines, line }
+            start = i + 1
+        }
+        if start < bytes.len {
+            let kept = try make_path{ &heap, path, suffix = ".new" }
+            defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = kept, count = 0 }
+            _ = try fs::write_all{ &fs, path = kept, bytes = bytes[..start] }
+            try fs::rename{ &fs, from = kept, to = path }
+        }
+    }
+
+    // Writes a line, which ends with its line feed, at the end of the open log, whole.
+    fn append { mut fs: Fs, file: fs::File, line: []u8 } -> ! {
+        let mut done: usize = 0
+        while done < line.len {
+            done = done + try fs::write{ &fs, file, bytes = line[done..] }
+        }
+    }
+
+    // path followed by suffix, from the heap.
+    fn make_path { mut heap: heap::Heap, path: []u8, suffix: []u8 } -> !alloc::Bytes {
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = path.len + suffix.len }
+        for c at i in path { out[i] = c }
+        for c at i in suffix { out[path.len + i] = c }
+        return out
+    }
+}

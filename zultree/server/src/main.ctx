@@ -1,0 +1,52 @@
+// zultree-server (zultree/PLAN.md §4, §5): runs Claude for zultree's clients.
+//
+//   zultree-server [--data DIR]
+//
+// DIR is the data folder (§4.7): %LOCALAPPDATA%\zultree on Windows, ~/.local/share/zultree
+// elsewhere, unless it is given. Only one server uses a data folder at a time.
+
+use std::{Args, Fs, Io, Mem, Proc, io, slice}
+
+const USAGE: []u8 = "usage: zultree-server [--data DIR]\n"
+
+struct Options { data: ?[]u8 }
+
+error bad_usage{ why: []u8 }
+
+fn parse_options { args: Args } -> !Options {
+    let mut data: ?[]u8 = null
+    let mut i: usize = 0
+    while i < args.len {
+        let a = args[i]
+        if slice::eq_bytes{ a, b = "--data" } and i + 1 < args.len {
+            data = args[i + 1]
+            i = i + 2
+        } else {
+            return bad_usage{ why = "unknown option, or one without its value" }
+        }
+    }
+    return Options{ data }
+}
+
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args } -> i32 {
+    let options = parse_options{ args } iferr err{ error } {
+        if error is bad_usage{ why } { io::eprint_fmt{ &io, text = @fmt("zultree-server: {}\n", why) } }
+        io::eprint_fmt{ &io, text = @fmt("{}", USAGE) }
+        return 2
+    }
+    let mut buf: [4096]u8
+    let dir = data::find_folder{ &proc, given = options.data, into = buf[..] } ifnull {
+        io::eprint_fmt{ &io, text = @fmt("zultree-server: no data folder: give one with --data\n") }
+        return 1
+    }
+    let lock = data::open{ &fs, dir } iferr err{ error } {
+        io::eprint_fmt{ &io, text = @fmt("zultree-server: can't use the data folder {}: {}\n", dir, error) }
+        return 1
+    } ifnull {
+        io::eprint_fmt{ &io, text = @fmt("zultree-server: another server uses the data folder {}\n", dir) }
+        return 1
+    }
+    defer _ = std::fs::close{ &fs, file = lock } iferr {}
+    io::print_fmt{ &io, text = @fmt("zultree-server: data folder {}\n", dir) }
+    return 0
+}

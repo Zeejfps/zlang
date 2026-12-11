@@ -1,0 +1,56 @@
+// The server's data folder (PLAN.md §4.7) and its lock: only one server uses a folder at a time.
+
+use std::{Fs, Proc, fs, proc, slice}
+
+namespace data {
+    // The data folder: `given` if there is one, else %LOCALAPPDATA%\zultree on Windows and
+    // $HOME/.local/share/zultree elsewhere, written into `into`. Null if the variable it needs
+    // isn't set, or the path doesn't fit.
+    fn find_folder { mut proc: Proc, given: ?[]u8, into: []mut u8 } -> ?[]u8 from given and into {
+        if let g = given { return g }
+        let windows = proc::os{ &proc } == std::Os::windows
+        let base = proc::env{ &proc, name = if windows { "LOCALAPPDATA" } else { "HOME" } } ifnull { return null }
+        let rest: []u8 = if windows { "\\zultree" } else { "/.local/share/zultree" }
+        if base.len == 0 or base.len + rest.len > into.len { return null }
+        slice::copy(u8){ dst = into[..base.len], src = base }
+        slice::copy(u8){ dst = into[base.len..base.len + rest.len], src = rest }
+        return into[..base.len + rest.len]
+    }
+
+    // Makes the data folder, and the folders it is in, if they aren't there, and locks it: the
+    // file `lock` in it, held open while the server runs. Null if another server holds it.
+    fn open { mut fs: Fs, dir: []u8 } -> !?fs::File {
+        try make_dirs{ &fs, dir }
+        let mut buf: [4096]u8
+        let path = try join{ into = buf[..], dir, name = "lock" }
+        return try fs::open_locked{ &fs, path }
+    }
+
+    error too_long
+
+    // dir, a separator, then name, written into `into`.
+    fn join { into: []mut u8, dir: []u8, name: []u8 } -> ![]u8 from into {
+        let n = dir.len + 1 + name.len
+        if n > into.len { return too_long }
+        slice::copy(u8){ dst = into[..dir.len], src = dir }
+        into[dir.len] = '/'
+        slice::copy(u8){ dst = into[dir.len + 1..n], src = name }
+        return into[..n]
+    }
+
+    // Makes `dir` and each folder on the way to it that isn't there.
+    fn make_dirs { mut fs: Fs, dir: []u8 } -> ! {
+        for c at i in dir {
+            if (c == '/' or c == '\\') and i > 0 and dir[i - 1] != ':' and dir[i - 1] != '/' and dir[i - 1] != '\\' {
+                try make_one{ &fs, dir = dir[..i] }
+            }
+        }
+        try make_one{ &fs, dir }
+    }
+
+    fn make_one { mut fs: Fs, dir: []u8 } -> ! {
+        fs::make_dir{ &fs, path = dir } iferr err{ error } {
+            if not (error is fs::exists) { return error }
+        }
+    }
+}
