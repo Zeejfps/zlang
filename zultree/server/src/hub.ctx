@@ -1,0 +1,142 @@
+// The server's state that its tasks share (PLAN.md §4.10): the threads, each with its log in
+// memory, its open events.jsonl, the messages waiting for its agent, and whether its agent
+// runs. It is one value under a lock, a sync::Guarded(Hub): every task reaches it through
+// sync::with and sync::when, with callbacks that are short and never wait.
+//
+// Every event of a thread goes through `record`, under the lock, which numbers it, writes its
+// line to events.jsonl and then adds it to the log in memory, so the numbers follow the file,
+// and nobody is sent an event that isn't on disk. Its write is a short one, to the system's
+// file cache.
+
+use std::{Fs, Mem, fs, heap, json, list, slice}
+
+namespace hub {
+    // What a thread's agent is doing.
+    enum Agent: u8 {
+        idle,           // no process: a message starts one
+        wanted,         // messages wait and no process runs: the agents' task starts one
+        running,        // a process runs, with its task
+    }
+
+    // A message waiting for its thread's agent: its text, from the hub's heap.
+    struct Message { text: []mut u8 }
+
+    struct Thread {
+        id: u64,
+        dir: []mut u8,                          // its folder in the data folder
+        cwd: []mut u8,                          // where its agent works
+        events: fs::File,                       // its events.jsonl, open to append
+        lines: log::Lines,                      // its log
+        inbox: list::List(Message, heap::Heap), // messages for its agent, oldest first
+        agent: Agent,
+        session: list::List(u8, heap::Heap),    // its agent's session, as its last `session` event said
+        item: u32,                              // its last item's number
+        turn: u32,                              // its last turn's number
+        ended: u32,                             // how many turns have ended
+        exited: bool,                           // its agent's process has ended, and its task hasn't seen it yet
+    }
+
+    // The threads, from a heap that lives as long as the hub, and the next thread's id.
+    struct Hub {
+        heap: *mut heap::Heap,
+        threads: list::List(Thread, heap::Heap),
+        next_id: u64,
+    }
+
+    error no_thread{ id: u64 }
+
+    fn new { heap: *mut heap::Heap } -> Hub {
+        return Hub{ heap, threads = list::new(Thread){ realloc = heap::alloc, heap }, next_id = 1 }
+    }
+
+    // The thread with id `id`, or null.
+    fn find { value: Hub, id: u64 } -> ?*mut Thread from value {
+        let threads = list::items{ list = value.threads }
+        for &t in threads { if t.id == id { return &t } }
+        return null
+    }
+
+    // A copy of `bytes` from the hub's heap.
+    fn copy { value: Hub, bytes: []u8 } -> ![]mut u8 {
+        let out = try std::alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = value.heap, count = bytes.len }
+        slice::copy(u8){ dst = out, src = bytes }
+        return out
+    }
+
+    // Adds a new thread, whose folder `dir` is made and whose agent works in `cwd`, and gives
+    // its id. Its events.jsonl is opened to append.
+    fn add_thread { mut value: Hub, mut fs: Fs, dir: []u8, cwd: []u8 } -> !u64 {
+        fs::make_dir{ &fs, path = dir } iferr err{ error } { if not (error is fs::exists) { return error } }
+        let mut path: [4096]u8
+        let events = try fs::open{ &fs, path = try data::join{ into = path[..], dir, name = "events.jsonl" }, mode = fs::Mode::append }
+        let id = value.next_id
+        value.next_id = id + 1
+        try list::push{ list = &value.threads, item = Thread{
+            id,
+            dir = try copy{ value, bytes = dir },
+            cwd = try copy{ value, bytes = cwd },
+            events,
+            lines = log::new_lines{ heap = value.heap },
+            inbox = list::new(Message){ realloc = heap::alloc, heap = value.heap },
+            agent = Agent::idle,
+            session = list::new(u8){ realloc = heap::alloc, heap = value.heap },
+            item = 0,
+            turn = 0,
+            ended = 0,
+            exited = false,
+        } }
+        return id
+    }
+
+    // Closes every thread's events.jsonl, as the server stops.
+    fn close_files { mut value: Hub, mut fs: Fs } {
+        for t in list::items{ list = value.threads } { _ = fs::close{ &fs, file = t.events } iferr {} }
+    }
+
+    // Numbers `event`, writes it to the thread's events.jsonl, and adds it to its log: its
+    // number. `agent` is the agent it came from or went to; `time` is milliseconds since 1970.
+    fn record { mut value: Hub, mut fs: Fs, mut mem: Mem, thread: u64, agent: ?u32, time: u64, event: proto::Event } -> !u64 {
+        let t = find{ value, id = thread } ifnull { return no_thread{ id = thread } }
+        let n = log::count{ lines = t.lines } + 1
+        let mut h = heap::new{ &mem }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ &writer }
+        try proto::write_record{ &writer, value = proto::Record{ n, time, agent, event } }
+        try json::end_line{ &writer }
+        let line = json::view{ writer }
+        try log::append{ &fs, file = t.events, line }
+        try log::push{ lines = &t.lines, line }
+        try note{ t, event }
+        return n
+    }
+
+    // What the thread keeps of an event besides its line: the session, the last item and turn.
+    fn note { t: *mut Thread, event: proto::Event } -> ! {
+        match event {
+            session{ id } => {
+                list::clear{ list = &t.session }
+                for c in id { try list::push{ list = &t.session, item = c } }
+            }
+            turn_started{ turn } => { t.turn = turn }
+            turn_ended => { t.ended = t.ended + 1 }
+            text_delta{ item } => { t.item = @max(t.item, item) }
+            text{ item } => { t.item = @max(t.item, item) }
+            reasoning_delta{ item } => { t.item = @max(t.item, item) }
+            reasoning{ item } => { t.item = @max(t.item, item) }
+            tool_started{ item } => { t.item = @max(t.item, item) }
+            tool_ended{ item } => { t.item = @max(t.item, item) }
+            else => {}
+        }
+    }
+
+    // Your message to the thread's agent: its `user_text` event, and the message waiting in the
+    // thread's inbox, which wakes the agents' task when no agent runs.
+    fn send { mut value: Hub, mut fs: Fs, mut mem: Mem, thread: u64, time: u64, text: []u8 } -> ! {
+        if find{ value, id = thread } == null { return no_thread{ id = thread } }
+        let message = Message{ text = try copy{ value, bytes = text } }
+        _ = try record{ &value, &fs, &mem, thread, agent = 1, time, event = proto::Event::user_text{ text } }
+        let t = find{ value, id = thread } ifnull { return no_thread{ id = thread } }
+        try list::push{ list = &t.inbox, item = message }
+        if t.agent == Agent::idle { t.agent = Agent::wanted }
+    }
+}

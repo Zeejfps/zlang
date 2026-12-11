@@ -1,0 +1,231 @@
+// The threads' agents (PLAN.md §4.1, §4.10): a Claude process for each thread whose messages
+// wait, started by the agents' task, run_all. Each agent has two tasks: run_one starts Claude,
+// writes your messages to its standard input, one a line, and ends it; read_output reads its
+// standard output, a line at a time, keeps each line in raw.jsonl, and records the events it
+// stands for (claude::convert, hub::record). Claude's standard error goes to stderr.log in the
+// thread's folder.
+//
+// Claude runs in full mode (bypassPermissions) until approvals are built (milestone M4). A
+// process stays while the server runs; one that ends is started again, resuming its session,
+// at the thread's next message.
+
+use std::{Clock, Fs, Mem, Proc, Threads, alloc, arena, clock, fs, heap, json, list, mem, proc, slice, sync, task, utf8}
+
+namespace agent {
+    // How much of Claude's output is read at once, and the scratch memory one line is decoded
+    // into.
+    const CHUNK: usize = 65536
+    const SCRATCH_MOST: usize = 1073741824
+
+    // Runs the threads' agents until it is cancelled, which cancels them: starts a task for each
+    // thread whose messages wait with no agent running. `claude` is the program to run.
+    fn run_all { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), claude: []u8 } -> ! {
+        let mut agents = task::Group{ failures = task::Failures::keep, .. }
+        while true {
+            let id = try sync::when{ &threads, guarded = &hub, ready = has_wanted{ _ }, run = claim{ _ } }
+            try task::start_concurrent_in{ &threads, group = &agents, run = run_one{ &threads, &proc, &fs, &mem, &clock, &hub, claude, thread = id, _ } }
+        }
+    }
+
+    fn has_wanted { value: hub::Hub } -> bool {
+        for t in list::items{ list = value.threads } { if t.agent == hub::Agent::wanted { return true } }
+        return false
+    }
+
+    // A thread whose agent is wanted, now running.
+    fn claim { mut value: hub::Hub } -> !u64 {
+        for &t in list::items{ list = value.threads } {
+            if t.agent == hub::Agent::wanted {
+                t.agent = hub::Agent::running
+                return t.id
+            }
+        }
+        @panic("agent::claim: no thread wants an agent")
+    }
+
+    // One thread's agent, until its process ends or the task is cancelled. A failure is the
+    // thread's `error` event. Then the thread's agent is idle, or wanted again if messages wait.
+    fn run_one { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), claude: []u8, thread: u64 } -> ! {
+        let r = run_process{ &threads, &proc, &fs, &mem, &clock, &hub, claude, thread }
+        if r is err{ error } and not (error is task::cancelled) {
+            let mut buf: [1024]u8
+            let mut fixed = std::fixed::new{ buf = buf[..] }
+            let mut b = utf8::builder{ realloc = std::fixed::alloc, heap = &fixed }
+            utf8::push_fmt{ &b, text = @fmt("the agent failed: {}", error) } iferr {}
+            try emit_event{ &fs, &mem, &clock, &hub, thread, event = proto::Event::error{ text = utf8::view{ b }.bytes } }
+        }
+        try sync::with{ guarded = &hub, run = settle{ thread, _ } }
+    }
+
+    fn settle { mut value: hub::Hub, thread: u64 } -> ! {
+        let t = hub::find{ value, id = thread } ifnull { return }
+        t.exited = false
+        t.agent = if t.inbox.len > 0 { hub::Agent::wanted } else { hub::Agent::idle }
+    }
+
+    // What an agent's process starts from, copied out of the hub into memory of its own, from
+    // std's heap.
+    struct Start { dir: []mut u8, cwd: []mut u8, session: []mut u8, item: u32, turn: u32 }
+
+    fn read_start { mut value: hub::Hub, mut mem: Mem, thread: u64 } -> !Start {
+        let mut heap = heap::new{ &mem }
+        let t = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
+        let dir = try copy{ &heap, bytes = t.dir }
+        let cwd = try copy{ &heap, bytes = t.cwd }
+        let session = try copy{ &heap, bytes = list::items{ list = t.session } }
+        return Start{ dir, cwd, session, item = t.item, turn = t.turn }
+    }
+
+    fn copy { mut heap: heap::Heap, bytes: []u8 } -> ![]mut u8 {
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = bytes.len }
+        slice::copy(u8){ dst = out, src = bytes }
+        return out
+    }
+
+    // dir/name, from the heap.
+    fn join { mut heap: heap::Heap, dir: []u8, name: []u8 } -> ![]mut u8 {
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = dir.len + 1 + name.len }
+        slice::copy(u8){ dst = out[..dir.len], src = dir }
+        out[dir.len] = '/'
+        slice::copy(u8){ dst = out[dir.len + 1..], src = name }
+        return out
+    }
+
+    // Starts Claude in the thread's folder and runs it: your messages in, its output read by a
+    // task of its own, until its output ends.
+    fn run_process { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), claude: []u8, thread: u64 } -> ! {
+        let mut h = heap::new{ &mem }
+        let start = try sync::with{ guarded = &hub, run = read_start{ &mem, thread, _ } }
+        let raw = try fs::open{ &fs, path = try join{ heap = &h, dir = start.dir, name = "raw.jsonl" }, mode = fs::Mode::append }
+        defer _ = fs::close{ &fs, file = raw } iferr {}
+        let err = try fs::open{ &fs, path = try join{ heap = &h, dir = start.dir, name = "stderr.log" }, mode = fs::Mode::append }
+        defer _ = fs::close{ &fs, file = err } iferr {}
+
+        let mut argv: [12][]u8
+        let fixed: [_][]u8 = [claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", "bypassPermissions"]
+        for a at i in fixed { argv[i] = a }
+        let mut n = fixed.len
+        if start.session.len > 0 {
+            argv[n] = "--resume"
+            argv[n + 1] = start.session
+            n = n + 2
+        }
+        let options = proc::Options{ dir = start.cwd, stdin = proc::Stdio::pipe, stdout = proc::Stdio::pipe, stderr = proc::Stdio::file{ file = err }, group = true, die_with_parent = true, .. }
+        let mut child = try proc::spawn{ &proc, argv = argv[..n], options }
+        let stdin = child.stdin ifnull { @panic("agent::run_process: no pipe to Claude's input") }
+        let stdout = child.stdout ifnull { @panic("agent::run_process: no pipe from Claude's output") }
+
+        let mut reader: task::Task(!)
+        let started = task::start_concurrent{ &threads, task = &reader, run = read_output{ &proc, &fs, &mem, &clock, &hub, thread, stdout, raw, item = start.item, turn = start.turn, session = start.session, _ } }
+        if started is err{ error } {
+            _ = proc::kill{ &proc, child } iferr {}
+            _ = proc::wait{ &proc, &child } iferr {}
+            return error
+        }
+        let fed = feed{ &threads, &proc, &mem, &hub, thread, stdin }
+        if fed is err{ error } {
+            // A cancel or a failed write: Claude is ended, and the reader ends with its output.
+            _ = proc::kill{ &proc, child } iferr {}
+        }
+        proc::close{ &proc, pipe = &child.stdin }
+        let read = task::wait{ &threads, task = &reader }
+        _ = try proc::wait{ &proc, &child }
+        if fed is err{ error } { return error }
+        if read is err{ error } { return error }
+    }
+
+    // Writes the thread's messages to Claude's input as they come, until its output ends.
+    fn feed { mut threads: Threads, mut proc: Proc, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), thread: u64, stdin: proc::Pipe } -> ! {
+        let mut h = heap::new{ &mem }
+        while true {
+            let message = try sync::when{ &threads, guarded = &hub, ready = has_input{ thread, _ }, run = take_input{ &mem, thread, _ } }
+            let text = message ifnull { return }
+            defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = text, count = 0 }
+            let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+            defer json::free{ &writer }
+            let content: [1]claude::InputBlock = [claude::InputBlock::text{ text }]
+            try claude::write_input{ &writer, value = claude::Input::user{ message = claude::InputMessage{ role = "user", content = content[..] } } }
+            try json::end_line{ &writer }
+            _ = try proc::write{ &proc, pipe = stdin, bytes = json::view{ writer } }
+        }
+    }
+
+    fn has_input { value: hub::Hub, thread: u64 } -> bool {
+        for t in list::items{ list = value.threads } {
+            if t.id == thread { return t.inbox.len > 0 or t.exited }
+        }
+        return true
+    }
+
+    // The thread's oldest message, which leaves its inbox, copied into memory from std's heap,
+    // the caller's to free; null once Claude's output has ended.
+    fn take_input { mut value: hub::Hub, mut mem: Mem, thread: u64 } -> !?[]mut u8 {
+        let mut heap = heap::new{ &mem }
+        let t = hub::find{ value, id = thread } ifnull { return null }
+        if t.exited { return null }
+        let inbox = list::items{ list = t.inbox }
+        let first = inbox[0]
+        let text = try copy{ &heap, bytes = first.text }
+        for i in 1..inbox.len { inbox[i - 1] = inbox[i] }
+        _ = list::pop{ list = &t.inbox }
+        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = value.heap, mem = first.text, count = 0 }
+        return text
+    }
+
+    // Reads Claude's output until it ends, a line at a time, then tells the thread's agent task.
+    fn read_output { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), thread: u64, stdout: proc::Pipe, raw: fs::File, item: u32, turn: u32, session: []u8 } -> ! {
+        let r = read_lines{ &proc, &fs, &mem, &clock, &hub, thread, stdout, raw, item, turn, session }
+        try sync::with{ guarded = &hub, run = mark_exited{ thread, _ } }
+        return r
+    }
+
+    fn mark_exited { mut value: hub::Hub, thread: u64 } -> ! {
+        let t = hub::find{ value, id = thread } ifnull { return }
+        t.exited = true
+    }
+
+    fn read_lines { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), thread: u64, stdout: proc::Pipe, raw: fs::File, item: u32, turn: u32, session: []u8 } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut state = claude::new_state{ heap = &h, item, turn }
+        defer claude::free_state{ &state }
+        try claude::set_session{ &state, id = session }
+        let pages = mem::reserve{ &mem, size = SCRATCH_MOST } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages }
+        let mut pending = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &pending }
+        let mut chunk: [CHUNK]u8
+        while true {
+            let got = try proc::read{ &proc, pipe = stdout, into = chunk[..] }
+            if got == 0 { break }
+            let mut start: usize = 0
+            for c at i in chunk[..got] {
+                if c != '\n' { continue }
+                for b in chunk[start..i] { try list::push{ list = &pending, item = b } }
+                try take_line{ &fs, &mem, &clock, &hub, thread, raw, &state, &scratch, line = list::items{ list = pending } }
+                list::clear{ list = &pending }
+                start = i + 1
+            }
+            for b in chunk[start..got] { try list::push{ list = &pending, item = b } }
+        }
+        if pending.len > 0 { try take_line{ &fs, &mem, &clock, &hub, thread, raw, &state, &scratch, line = list::items{ list = pending } } }
+    }
+
+    // One line of Claude's output, without its line feed: kept in raw.jsonl, then recorded as
+    // the events it stands for.
+    fn take_line { mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), thread: u64, raw: fs::File, mut state: claude::State, mut scratch: arena::Arena, line: []u8 } -> ! {
+        let mut text = line
+        if text.len > 0 and text[text.len - 1] == '\r' { text = text[..text.len - 1] }
+        if text.len == 0 { return }
+        try log::append{ &fs, file = raw, line = text }
+        try log::append{ &fs, file = raw, line = "\n" }
+        arena::reset{ heap = &scratch }
+        try claude::convert{ &state, line = text, &scratch, emit = emit_event{ &fs, &mem, &clock, &hub, thread, _ } }
+    }
+
+    // Records an event from the thread's agent, at the time it is recorded.
+    fn emit_event { mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), thread: u64, event: proto::Event } -> ! {
+        let time = @as(u64, clock::read_wall{ &clock } / 1000000)
+        _ = try sync::with{ guarded = &hub, run = hub::record{ &fs, &mem, thread, agent = 1, time, event, _ } }
+    }
+}

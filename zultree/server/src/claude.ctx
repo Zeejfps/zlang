@@ -91,6 +91,16 @@ namespace claude {
         cache_read_input_tokens: u64 = 0,
     }
 
+    // What Claude reads on its standard input (`--input-format stream-json`): your messages.
+    #json_gen::codec
+    union Input { user{ message: InputMessage }, unknown }
+
+    #json_gen::codec
+    struct InputMessage { role: []u8, content: []InputBlock }
+
+    #json_gen::codec
+    union InputBlock { text{ text: []u8 }, unknown }
+
     // ---- the conversion
 
     // What gets each event.

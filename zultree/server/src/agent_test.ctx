@@ -1,0 +1,89 @@
+// The agents, with the real Claude (PLAN.md §8, live tests): never run by default. Give Claude's
+// program after `--`: `ctxc test zultree/server live -- claude`. Claude runs in a folder made
+// beside this file, empty, which the test removes with what it wrote there.
+
+use std::{Clock, Fs, Mem, Proc, Test, Threads, alloc, fs, heap, list, slice, sync, task, test, utf8}
+
+namespace agent_tests {
+    const SECOND: u64 = 1000000000
+
+    fn turns_ended { value: hub::Hub, thread: u64, n: u32 } -> bool {
+        for t in list::items{ list = value.threads } { if t.id == thread { return t.ended >= n } }
+        return false
+    }
+
+    fn read_log { mut value: hub::Hub, mut mem: Mem, thread: u64 } -> ![]mut u8 {
+        let mut h = heap::new{ &mem }
+        let t = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
+        let text = log::get_from{ lines = t.lines, from = 1 }
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = text.len }
+        slice::copy(u8){ dst = out, src = text }
+        return out
+    }
+
+    fn wait_turns { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), thread: u64, n: u32 } -> ! {
+        try sync::when{ &threads, guarded = &hub, ready = turns_ended{ thread, n, _ }, run = nothing{ _ } }
+    }
+
+    fn nothing { mut value: hub::Hub } -> ! {}
+
+    fn contains { text: []u8, part: []u8 } -> bool {
+        if part.len > text.len { return false }
+        for i in 0..text.len - part.len + 1 { if text[i..i + part.len] == part { return true } }
+        return false
+    }
+
+    fn send { mut hub: sync::Guarded(hub::Hub), mut fs: Fs, mut mem: Mem, thread: u64, text: []u8 } -> ! {
+        try sync::with{ guarded = &hub, run = hub::send{ &fs, &mem, thread, time = 0, text, _ } }
+    }
+
+    // One message, a turn, then a second message after the agent's task was cancelled: the
+    // second process resumes the session, and remembers the first message.
+    #test
+    fn live_claude_turn_and_resume { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let args = test::args{ &t }
+        if args.len == 0 {
+            test::skip{ &t, why = "live: give Claude's program after --" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ &b, text = @fmt("{}/live_thread", test::dir{ &t }) }
+        let dir = utf8::view{ b }.bytes
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let id = try sync::with{ guarded = &hub, run = hub::add_thread{ &fs, dir, cwd = dir, _ } }
+        defer remove_thread{ &fs, &mem, dir }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+
+        let mut agents: task::Task(!)
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, claude = args[0], _ } }
+        try send{ &hub, &fs, &mem, thread = id, text = "Remember the word PELICAN. Reply with exactly: live ok" }
+        try task::run_within{ cancel = &threads, nanoseconds = 120 * SECOND, run = wait_turns{ &threads, &hub, thread = id, n = 1, _ } }
+        _ = task::cancel{ &threads, task = &agents }
+
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, claude = args[0], _ } }
+        try send{ &hub, &fs, &mem, thread = id, text = "Which word did I ask you to remember? Reply with the word alone." }
+        try task::run_within{ cancel = &threads, nanoseconds = 120 * SECOND, run = wait_turns{ &threads, &hub, thread = id, n = 2, _ } }
+        _ = task::cancel{ &threads, task = &agents }
+
+        let text: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = id, _ } }
+        @expect(&t, contains{ text, part = "\"type\":\"session\"" })
+        @expect(&t, contains{ text, part = "\"type\":\"user_text\",\"text\":\"Remember the word PELICAN." })
+        @expect(&t, contains{ text, part = "\"type\":\"text\",\"item\":1,\"text\":\"live ok\"" })
+        @expect(&t, contains{ text, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\"" })
+        @expect(&t, contains{ text, part = "PELICAN\"}" })
+        @expect(&t, contains{ text, part = "\"type\":\"turn_ended\",\"turn\":2,\"end\":\"done\"" })
+    }
+
+    // The thread's folder and the files the server and Claude's process wrote there.
+    fn remove_thread { mut fs: Fs, mut mem: Mem, dir: []u8 } {
+        let mut h = heap::new{ &mem }
+        let names = fs::list{ &fs, heap = &h, realloc = heap::alloc, path = dir } iferr { return }
+        for name in names {
+            let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+            utf8::push_fmt{ &b, text = @fmt("{}/{}", dir, name) } iferr { continue }
+            _ = fs::remove{ &fs, path = utf8::view{ b }.bytes } iferr {}
+        }
+        _ = fs::remove_dir{ &fs, path = dir } iferr {}
+    }
+}
