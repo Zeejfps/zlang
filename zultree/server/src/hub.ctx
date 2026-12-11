@@ -21,8 +21,13 @@ namespace hub {
     // A message waiting for its thread's agent: its text, from the hub's heap.
     struct Message { text: []mut u8 }
 
+    // A git repo whose threads work in its slot (slot.ctx): `holder` is the thread that has the
+    // slot, 0 while it is free.
+    struct Project { id: u32, repo: []mut u8, slot: []mut u8, holder: u64 }
+
     struct Thread {
         id: u64,
+        project: u32,                           // its project's id; 0 for none
         dir: []mut u8,                          // its folder in the data folder
         cwd: []mut u8,                          // where its agent works
         events: fs::File,                       // its events.jsonl, open to append
@@ -36,17 +41,74 @@ namespace hub {
         exited: bool,                           // its agent's process has ended, and its task hasn't seen it yet
     }
 
-    // The threads, from a heap that lives as long as the hub, and the next thread's id.
+    // The projects and the threads, from a heap that lives as long as the hub, and the next
+    // project's and thread's ids.
     struct Hub {
         heap: *mut heap::Heap,
+        projects: list::List(Project, heap::Heap),
         threads: list::List(Thread, heap::Heap),
+        next_project: u32,
         next_id: u64,
     }
 
     error no_thread{ id: u64 }
+    error no_project{ id: u32 }
+    error slot_busy{ thread: u64 }          // the project's slot is another thread's (one slot until the full pool, M4)
 
     fn new { heap: *mut heap::Heap } -> Hub {
-        return Hub{ heap, threads = list::new(Thread){ realloc = heap::alloc, heap }, next_id = 1 }
+        return Hub{
+            heap,
+            projects = list::new(Project){ realloc = heap::alloc, heap },
+            threads = list::new(Thread){ realloc = heap::alloc, heap },
+            next_project = 1,
+            next_id = 1,
+        }
+    }
+
+    // Adds the project of the git repo at `repo`, whose slot is at `slot`: its id.
+    fn add_project { mut value: Hub, repo: []u8, slot: []u8 } -> !u32 {
+        let id = value.next_project
+        let r = try copy{ value, bytes = repo }
+        let s = try copy{ value, bytes = slot }
+        try list::push{ list = &value.projects, item = Project{ id, repo = r, slot = s, holder = 0 } }
+        value.next_project = id + 1
+        return id
+    }
+
+    fn find_project { value: Hub, id: u32 } -> ?*mut Project from value {
+        for &p in list::items{ list = value.projects } { if p.id == id { return &p } }
+        return null
+    }
+
+    // A new thread's id, and the project's slot claimed for it: its repo's and slot's paths,
+    // copied into memory from std's heap, the caller's to free.
+    struct Claim { id: u64, repo: []mut u8, slot: []mut u8 }
+
+    fn claim_slot { mut value: Hub, mut mem: Mem, project: u32 } -> !Claim {
+        let p = find_project{ value, id = project } ifnull { return no_project{ id = project } }
+        if p.holder != 0 { return slot_busy{ thread = p.holder } }
+        let mut h = heap::new{ &mem }
+        let repo = try std::alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = p.repo.len }
+        slice::copy(u8){ dst = repo, src = p.repo }
+        let slot = try std::alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = p.slot.len }
+        slice::copy(u8){ dst = slot, src = p.slot }
+        let id = value.next_id
+        value.next_id = id + 1
+        p.holder = id
+        return Claim{ id, repo, slot }
+    }
+
+    // Gives back the slot claimed for thread `thread`, whose making failed.
+    fn release_slot { mut value: Hub, project: u32, thread: u64 } {
+        let p = find_project{ value, id = project } ifnull { return }
+        if p.holder == thread { p.holder = 0 }
+    }
+
+    // A new thread's id, for a thread of no project.
+    fn take_id { mut value: Hub } -> u64 {
+        let id = value.next_id
+        value.next_id = id + 1
+        return id
     }
 
     // The thread with id `id`, or null.
@@ -63,16 +125,15 @@ namespace hub {
         return out
     }
 
-    // Adds a new thread, whose folder `dir` is made and whose agent works in `cwd`, and gives
-    // its id. Its events.jsonl is opened to append.
-    fn add_thread { mut value: Hub, mut fs: Fs, dir: []u8, cwd: []u8 } -> !u64 {
+    // Adds thread `id` (take_id, claim_slot) of `project`, whose folder `dir` is made and whose
+    // agent works in `cwd`. Its events.jsonl is opened to append.
+    fn add_thread { mut value: Hub, mut fs: Fs, id: u64, project: u32, dir: []u8, cwd: []u8 } -> ! {
         fs::make_dir{ &fs, path = dir } iferr err{ error } { if not (error is fs::exists) { return error } }
         let mut path: [4096]u8
         let events = try fs::open{ &fs, path = try data::join{ into = path[..], dir, name = "events.jsonl" }, mode = fs::Mode::append }
-        let id = value.next_id
-        value.next_id = id + 1
         try list::push{ list = &value.threads, item = Thread{
             id,
+            project,
             dir = try copy{ value, bytes = dir },
             cwd = try copy{ value, bytes = cwd },
             events,
@@ -85,7 +146,6 @@ namespace hub {
             ended = 0,
             exited = false,
         } }
-        return id
     }
 
     // Closes every thread's events.jsonl, as the server stops.

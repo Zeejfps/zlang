@@ -1,0 +1,140 @@
+// A project's worktree slot (PLAN.md §4.8), one per project until the full pool (milestone M4):
+// `<repo>-pool/1`, a git worktree of the project's repo, made the first time a thread needs it.
+// A new thread gets it clean, on a branch of its own, `agent/<thread>`, made from the branch the
+// project's folder has checked out (or its commit, if none is):
+//
+//   git -C REPO worktree add --detach SLOT BASE     only the first time
+//   git -C SLOT reset --hard
+//   git -C SLOT clean -fd                            ignored files stay, so builds stay fast
+//   git -C SLOT switch -c agent/THREAD BASE
+//
+// zultree never commits, merges or pushes, and never passes --force.
+
+use std::{Fs, Mem, Proc, alloc, fmt, fs, heap, proc, slice, sync, utf8}
+
+namespace slot {
+    // What git said: its exit code, and its standard output then its standard error, as much of
+    // them as fits.
+    struct Said { code: i32, out: [4096]u8, len: usize }
+
+    // A git command that failed: which step, and `said` holds what git said.
+    error git_failed{ step: []u8 }
+    error too_long
+
+    // The slot's path for the repo at `repo`: `<repo>-pool/1`, written into `into`.
+    fn path_of { repo: []u8, into: []mut u8 } -> ![]u8 from into {
+        let mut end = repo.len
+        while end > 1 and (repo[end - 1] == '/' or repo[end - 1] == '\\') { end = end - 1 }
+        let rest: []u8 = "-pool/1"
+        if end + rest.len > into.len { return too_long }
+        slice::copy(u8){ dst = into[..end], src = repo[..end] }
+        slice::copy(u8){ dst = into[end..end + rest.len], src = rest }
+        return into[..end + rest.len]
+    }
+
+    // Runs git in `dir` with `args`, at most 12, and gives what it said. Its error output is read
+    // after its output: the commands here say little, never enough to fill a pipe.
+    fn git { mut proc: Proc, dir: []u8, args: [][]u8, mut said: Said } -> ! {
+        let mut argv: [15][]u8
+        argv[0] = "git"
+        argv[1] = "-C"
+        argv[2] = dir
+        if args.len > 12 { @panic("slot::git: at most 12 arguments") }
+        for a at i in args { argv[3 + i] = a }
+        let options = proc::Options{ stdin = proc::Stdio::ignore, stdout = proc::Stdio::pipe, stderr = proc::Stdio::pipe, .. }
+        let mut child = try proc::spawn{ &proc, argv = argv[..3 + args.len], options }
+        said.len = 0
+        if let out = child.stdout { try read_into{ &proc, pipe = out, &said } }
+        if let err = child.stderr { try read_into{ &proc, pipe = err, &said } }
+        said.code = try proc::wait{ &proc, &child }
+    }
+
+    // What a pipe gives until it ends, after what `said` holds, as much as fits; the rest is read
+    // and dropped, so the child never waits for the pipe to be read.
+    fn read_into { mut proc: Proc, pipe: proc::Pipe, mut said: Said } -> ! {
+        let mut chunk: [1024]u8
+        while true {
+            let n = try proc::read{ &proc, pipe, into = chunk[..] }
+            if n == 0 { return }
+            let room = said.out.len - said.len
+            let k = @min(n, room)
+            slice::copy(u8){ dst = said.out[said.len..said.len + k], src = chunk[..k] }
+            said.len = said.len + k
+        }
+    }
+
+    // How much of what git said is text, without the line feeds at its end:
+    // `said.out[..slot::text_len{ said }]`.
+    fn text_len { said: Said } -> usize {
+        let mut n = said.len
+        while n > 0 and (said.out[n - 1] == '\n' or said.out[n - 1] == '\r') { n = n - 1 }
+        return n
+    }
+
+    // Runs a step that must succeed: git_failed{ step } otherwise, and `said` says why.
+    fn step { mut proc: Proc, dir: []u8, args: [][]u8, name: []u8, mut said: Said } -> ! {
+        try git{ &proc, dir, args, &said }
+        if said.code != 0 { return git_failed{ step = name } }
+    }
+
+    // Readies the slot at `slot` of the repo at `repo` for a thread, on a new branch `branch`
+    // made from the repo's checked-out branch, as the header says. On git_failed, `said` holds
+    // what git said.
+    fn prepare { mut proc: Proc, mut fs: Fs, repo: []u8, slot: []u8, branch: []u8, mut said: Said } -> ! {
+        // The base: the checked-out branch, or the commit where none is.
+        let mut base: [256]u8
+        let mut base_len: usize = 0
+        try git{ &proc, dir = repo, args = ["symbolic-ref", "--short", "-q", "HEAD"], &said }
+        if said.code != 0 { try step{ &proc, dir = repo, args = ["rev-parse", "HEAD"], name = "find the project's commit", &said } }
+        let b = said.out[..text_len{ said }]
+        if b.len == 0 or b.len > base.len { return git_failed{ step = "find the project's branch" } }
+        slice::copy(u8){ dst = base[..b.len], src = b }
+        base_len = b.len
+        let from = base[..base_len]
+
+        if fs::size{ &fs, path = slot } is fs::not_found {
+            try step{ &proc, dir = repo, args = ["worktree", "add", "--detach", slot, from], name = "make the slot", &said }
+        }
+        try step{ &proc, dir = slot, args = ["reset", "--hard", "-q"], name = "reset the slot", &said }
+        try step{ &proc, dir = slot, args = ["clean", "-fdq"], name = "clean the slot", &said }
+        try step{ &proc, dir = slot, args = ["switch", "-q", "-c", branch, from], name = "make the thread's branch", &said }
+    }
+}
+
+namespace slot {
+    // Makes a new thread of `project`, in its slot (claim_slot, prepare, add_thread): its id. Its
+    // folder is `threads/<id>` in the data folder `data`, which holds `threads`. On git_failed,
+    // `said` holds what git said, and the slot is free again.
+    fn start_thread { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, project: u32, mut said: Said } -> !u64 {
+        let claim = try sync::with{ guarded = &hub, run = hub::claim_slot{ &mem, project, _ } }
+        let mut h = heap::new{ &mem }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = claim.repo, count = 0 }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = claim.slot, count = 0 }
+        let made = make_thread{ &proc, &fs, &hub, data, project, claim, &said }
+        if made is err{ error } {
+            sync::with{ guarded = &hub, run = hub::release_slot{ project, thread = claim.id, _ } }
+            return error
+        }
+        return claim.id
+    }
+
+    fn make_thread { mut proc: Proc, mut fs: Fs, mut hub: sync::Guarded(hub::Hub), data: []u8, project: u32, claim: hub::Claim, mut said: Said } -> ! {
+        let mut branch: [64]u8
+        let mut dir: [4096]u8
+        let mut threads_dir: [4096]u8
+        let b = try write_fmt{ into = branch[..], text = @fmt("agent/{}", claim.id) }
+        let parent = try data::join{ into = threads_dir[..], dir = data, name = "threads" }
+        try data::make_dirs{ &fs, dir = parent }
+        let d = try write_fmt{ into = dir[..], text = @fmt("{}/{}", parent, claim.id) }
+        try prepare{ &proc, &fs, repo = claim.repo, slot = claim.slot, branch = b, &said }
+        try sync::with{ guarded = &hub, run = hub::add_thread{ &fs, id = claim.id, project, dir = d, cwd = claim.slot, _ } }
+    }
+
+    // `text` written into `into`.
+    fn write_fmt { into: []mut u8, text: fmt::Writer(alloc::Error) } -> ![]u8 {
+        let mut fixed = std::fixed::new{ buf = into }
+        let mut b = utf8::builder{ realloc = std::fixed::alloc, heap = &fixed }
+        utf8::push_fmt{ &b, text } iferr { return too_long }
+        return utf8::view{ b }.bytes
+    }
+}

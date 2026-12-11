@@ -51,7 +51,8 @@ namespace agent_tests {
         try utf8::push_fmt{ &b, text = @fmt("{}/live_thread", test::dir{ &t }) }
         let dir = utf8::view{ b }.bytes
         let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
-        let id = try sync::with{ guarded = &hub, run = hub::add_thread{ &fs, dir, cwd = dir, _ } }
+        let id = sync::with{ guarded = &hub, run = hub::take_id{ _ } }
+        try sync::with{ guarded = &hub, run = hub::add_thread{ &fs, id, project = 0, dir, cwd = dir, _ } }
         defer remove_thread{ &fs, &mem, dir }
         defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
 

@@ -1,0 +1,141 @@
+// The slot, over a repo made beside this file and removed after: a thread's slot is made on
+// its branch with the repo's files, and the next thread's is clean, on a branch of its own.
+// Needs git on PATH, and skips without it.
+
+use std::{Fs, Mem, Proc, Test, Threads, fs, heap, sync, test, utf8}
+
+namespace slot_tests {
+    fn path_in { mut t: Test, mut b: utf8::Builder(heap::Heap), name: []u8 } -> ![]u8 {
+        try utf8::push_fmt{ &b, text = @fmt("{}/{}", test::dir{ &t }, name) }
+        return utf8::view{ b }.bytes
+    }
+
+    fn run { mut t: Test, mut proc: Proc, dir: []u8, args: [][]u8 } -> ! {
+        let mut said: slot::Said
+        try slot::git{ &proc, dir, args, &said }
+        @require(&t, said.code == 0)
+    }
+
+    #test
+    fn a_slot_per_thread_on_its_branch { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut said: slot::Said
+        slot::git{ &proc, dir = ".", args = ["--version"], &said } iferr {
+            test::skip{ &t, why = "needs git on PATH" }
+            return
+        }
+        let mut rb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let repo = try path_in{ &t, b = &rb, name = "slot_repo" }
+        let mut pb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let pool = try path_in{ &t, b = &pb, name = "slot_repo-pool" }
+        defer remove_tree{ &fs, &mem, dir = pool }
+        defer remove_tree{ &fs, &mem, dir = repo }
+        try fs::make_dir{ &fs, path = repo }
+        try run{ &t, &proc, dir = repo, args = ["init", "-q", "-b", "main"] }
+        try run{ &t, &proc, dir = repo, args = ["config", "user.email", "test@example.com"] }
+        try run{ &t, &proc, dir = repo, args = ["config", "user.name", "test"] }
+        try run{ &t, &proc, dir = repo, args = ["config", "core.autocrlf", "false"] }
+        let mut ab = utf8::builder{ realloc = heap::alloc, heap = &h }
+        _ = try fs::write_all{ &fs, path = try path_in{ &t, b = &ab, name = "slot_repo/a.txt" }, bytes = "one\n" }
+        try run{ &t, &proc, dir = repo, args = ["add", "a.txt"] }
+        try run{ &t, &proc, dir = repo, args = ["commit", "-q", "-m", "first"] }
+
+        let mut buf: [4096]u8
+        let slot = try slot::path_of{ repo, into = buf[..] }
+        try slot::prepare{ &proc, &fs, repo, slot, branch = "agent/1", &said }
+        try slot::git{ &proc, dir = slot, args = ["symbolic-ref", "--short", "HEAD"], &said }
+        let first: []u8 = said.out[..slot::text_len{ said }]
+        @expect(&t, first == "agent/1")
+        let mut sb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &sb, text = @fmt("{}/a.txt", slot) }
+        let a = utf8::view{ b = sb }.bytes
+        @expect(&t, try fs::size{ &fs, path = a } == 4)
+
+        // The first thread's work, changed and new, is gone from the next thread's slot.
+        _ = try fs::write_all{ &fs, path = a, bytes = "changed\n" }
+        let mut nb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &nb, text = @fmt("{}/new.txt", slot) }
+        _ = try fs::write_all{ &fs, path = utf8::view{ b = nb }.bytes, bytes = "new\n" }
+        try slot::prepare{ &proc, &fs, repo, slot, branch = "agent/2", &said }
+        try slot::git{ &proc, dir = slot, args = ["symbolic-ref", "--short", "HEAD"], &said }
+        let second: []u8 = said.out[..slot::text_len{ said }]
+        @expect(&t, second == "agent/2")
+        @expect(&t, try fs::size{ &fs, path = a } == 4)
+        @expect(&t, fs::size{ &fs, path = utf8::view{ b = nb }.bytes } is fs::not_found)
+
+        // A branch that is there already fails, and says so.
+        @expect(&t, slot::prepare{ &proc, &fs, repo, slot, branch = "agent/1", &said } is slot::git_failed)
+        @expect(&t, said.code != 0)
+    }
+
+    fn cwd_of { mut value: hub::Hub, mut mem: Mem, thread: u64 } -> ![]mut u8 {
+        let mut h = heap::new{ &mem }
+        let t = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
+        let out = try std::alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = t.cwd.len }
+        std::slice::copy(u8){ dst = out, src = t.cwd }
+        return out
+    }
+
+    // A project's first thread gets its slot, on its own branch; a second, while the first has
+    // it, is refused.
+    #test
+    fn a_project_slot_for_one_thread { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut said: slot::Said
+        slot::git{ &proc, dir = ".", args = ["--version"], &said } iferr {
+            test::skip{ &t, why = "needs git on PATH" }
+            return
+        }
+        let mut rb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let repo = try path_in{ &t, b = &rb, name = "start_repo" }
+        let mut pb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let pool = try path_in{ &t, b = &pb, name = "start_repo-pool" }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try path_in{ &t, b = &db, name = "start_data" }
+        defer remove_tree{ &fs, &mem, dir = data }
+        defer remove_tree{ &fs, &mem, dir = pool }
+        defer remove_tree{ &fs, &mem, dir = repo }
+        try fs::make_dir{ &fs, path = repo }
+        try run{ &t, &proc, dir = repo, args = ["init", "-q", "-b", "main"] }
+        try run{ &t, &proc, dir = repo, args = ["config", "user.email", "test@example.com"] }
+        try run{ &t, &proc, dir = repo, args = ["config", "user.name", "test"] }
+        try run{ &t, &proc, dir = repo, args = ["commit", "-q", "--allow-empty", "-m", "first"] }
+
+        let mut buf: [4096]u8
+        let slot_path = try slot::path_of{ repo, into = buf[..] }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        let project = try sync::with{ guarded = &hub, run = hub::add_project{ repo, slot = slot_path, _ } }
+        let first = slot::start_thread{ &proc, &fs, &mem, &hub, data, project, &said } iferr {
+            @expect(&t, false)
+            return
+        }
+        let cwd: []u8 = sync::with{ guarded = &hub, run = cwd_of{ &mem, thread = first, _ } } iferr {
+            @expect(&t, false)
+            return
+        }
+        @expect(&t, cwd == slot_path)
+        try slot::git{ &proc, dir = slot_path, args = ["symbolic-ref", "--short", "HEAD"], &said }
+        let branch: []u8 = said.out[..slot::text_len{ said }]
+        @expect(&t, branch == "agent/1")
+        @expect(&t, slot::start_thread{ &proc, &fs, &mem, &hub, data, project, &said } is hub::slot_busy{ thread == first })
+    }
+
+    // A folder and everything in it.
+    fn remove_tree { mut fs: Fs, mut mem: Mem, dir: []u8 } {
+        let mut h = heap::new{ &mem }
+        let names = fs::list{ &fs, heap = &h, realloc = heap::alloc, path = dir } iferr { return }
+        defer fs::list_free{ heap = &h, realloc = heap::alloc, names }
+        for name in names {
+            let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+            utf8::push_fmt{ &b, text = @fmt("{}/{}", dir, name) } iferr { continue }
+            let path = utf8::view{ b }.bytes
+            if fs::size{ &fs, path } is fs::is_directory {
+                remove_tree{ &fs, &mem, dir = path }
+            } else {
+                _ = fs::remove{ &fs, path } iferr {}
+            }
+        }
+        _ = fs::remove_dir{ &fs, path = dir } iferr {}
+    }
+}
