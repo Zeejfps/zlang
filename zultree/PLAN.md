@@ -421,7 +421,7 @@ steps are.
 
 - [x] M0: Find out how the agents behave
 - [x] M1: JSON
-- [ ] M2: WebSocket
+- [x] M2: WebSocket
 - [ ] M3: First working version, end to end
 - [ ] M4: Full server
 - [ ] M5: Building blocks
@@ -448,10 +448,10 @@ back unchanged; an unknown field and an unknown variant are handled as section 5
 
 ### M2: WebSocket
 
-All four steps are built (2026-12-03): std's `sha1`, `base64`, `random`, `websocket`, and
-`http::take_over`. What was left out, and why, is in `ctxlang/docs/todo/http.md` (WebSocket,
-Built). Left before M2 is done: the two tests against `websocat`, which skip until it is installed
-(`kotor/tools/ctxc test ctxlang/std/tests websocat -- PATH_TO_WEBSOCAT`).
+Done 2026-12-11. std's `sha1`, `base64`, `random`, `websocket`, and `http::take_over`. What was
+left out, and why, is in `ctxlang/docs/todo/http.md` (WebSocket, Built). The two tests against
+`websocat` run with `kotor/tools/ctxc test ctxlang/std/tests websocat -- PATH_TO_WEBSOCAT` and skip
+without it.
 
 - [x] 1. SHA-1 and base64 in std.
 - [x] 2. http: after a `101 Switching Protocols`, the handler takes over the connection.
