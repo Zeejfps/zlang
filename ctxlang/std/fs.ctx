@@ -119,7 +119,8 @@ namespace std {
             return try os::file_size{ &fs, path }
         }
 
-        // Deletes the file at `path`.
+        // Deletes the file at `path`, a read-only one too, as POSIX's unlink does: on Windows,
+        // where DeleteFileW refuses one, its read-only attribute is cleared first.
         fn remove { mut fs: Fs, path: []u8 } -> ! {
             try task::check{ cancel = &fs }
             if path.len == 0 { return not_found }

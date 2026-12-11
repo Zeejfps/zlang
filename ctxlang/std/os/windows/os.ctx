@@ -331,8 +331,21 @@ namespace std {
             let p = try wide_path{ &fs, path, small = small[..] }
             defer free_wide{ &fs, wide = p }
             if is_dir{ &fs, path = p.ptr } { return fs::is_directory }
-            if DeleteFileW{ &fs, name = p.ptr } == 0 { return failed{ code = GetLastError{ &fs } } }
+            if DeleteFileW{ &fs, name = p.ptr } != 0 { return }
+            let e = GetLastError{ &fs }
+            // A read-only file: unlink deletes one, so remove does too.
+            let a = GetFileAttributesW{ &fs, name = p.ptr }
+            if e != ERROR_ACCESS_DENIED or a == INVALID_ATTRIBUTES or (a & ATTRIBUTE_READONLY) == 0 { return failed{ code = e } }
+            if SetFileAttributesW{ &fs, name = p.ptr, attributes = a & ~ATTRIBUTE_READONLY } == 0 { return failed{ code = e } }
+            if DeleteFileW{ &fs, name = p.ptr } == 0 {
+                let again = GetLastError{ &fs }
+                _ = SetFileAttributesW{ &fs, name = p.ptr, attributes = a }
+                return failed{ code = again }
+            }
         }
+
+        extern fn SetFileAttributesW { mut fs: Fs, name: *u16, attributes: u32 } -> i32
+        const ATTRIBUTE_READONLY: u32 = 0x1
 
         fn make_dir { mut fs: Fs, path: []u8 } -> fs::Error! {
             let mut small: [SMALL_PATH]u16

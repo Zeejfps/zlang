@@ -1,7 +1,7 @@
 // Tests of std's fs on a file kept beside this one, words.txt, which `test::dir` finds
 // wherever the tests are run from (spec §20, rule 12).
 
-use std::{Fs, Mem, Test, alloc, arena, fs, mem, test, utf8}
+use std::{Fs, Mem, Proc, Test, alloc, arena, fs, mem, proc, test, utf8}
 
 namespace fs_tests {
     #test
@@ -24,6 +24,22 @@ namespace fs_tests {
         let mut path = utf8::builder{ realloc = arena::alloc, &heap }
         try utf8::push_fmt{ b = &path, text = @fmt("{}/no_such_file.txt", test::dir{ &t }) }
         @expect(&t, fs::size{ &fs, path = utf8::view{ b = path }.bytes } is fs::not_found)
+    }
+
+    // A read-only file is removed as any other, as POSIX's unlink removes it. The file is made
+    // beside the test, made read-only by the system's own command, and removed.
+    #test
+    fn removes_a_read_only_file { mut t: Test, mut fs: Fs, mut mem: Mem, mut proc: Proc } -> ! {
+        let pages = mem::pages{ &mem, size = 65536 } ifnull { return alloc::out_of_memory }
+        let mut heap = arena::new{ buf = pages }
+        let mut path = utf8::builder{ realloc = arena::alloc, &heap }
+        try utf8::push_fmt{ b = &path, text = @fmt("{}/read_only_test.txt", test::dir{ &t }) }
+        let file = utf8::view{ b = path }.bytes
+        _ = try fs::write_all{ &fs, path = file, bytes = "x" }
+        let argv: [3][]u8 = if proc::os{ &proc } == std::Os::windows { ["attrib", "+R", file] } else { ["chmod", "a-w", file] }
+        @require(&t, try proc::run{ &proc, argv = argv[..], env = [] } == 0)
+        try fs::remove{ &fs, path = file }
+        @expect(&t, fs::size{ &fs, path = file } is fs::not_found)
     }
 
     // A second open_locked of a file gets nothing while the first holds it, and the lock once
