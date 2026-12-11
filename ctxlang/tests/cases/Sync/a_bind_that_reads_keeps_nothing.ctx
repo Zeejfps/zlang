@@ -1,0 +1,30 @@
+// A bind given to `sync::with`'s `run` whose fn reads what the bind gives and stores none of it
+// in the value keeps none of it there (§14, Escape check, rule 7): a callback that counts
+// borrowed text into the guarded value, given a local's bytes through a function value whose
+// type keeps nothing, and a literal (check_safety_parts.ctx, bind_keeps_captures).
+//# stdout:
+//| 11
+
+use std::{Io, Threads, io, sync}
+
+struct Total { n: u64 }
+
+fn add_len { mut value: Total, text: []u8 } {
+    value.n = value.n + @as(u64, text.len)
+}
+
+fn count { mut total: sync::Guarded(Total), text: []u8 } {
+    sync::with{ guarded = &total, run = add_len{ text, _ } }
+}
+
+fn each { emit: &fn{ text: []u8 } } {
+    let buf: [6]u8 = [97, 98, 99, 100, 101, 102]
+    emit{ text = buf[..] }
+    emit{ text = "hello" }
+}
+
+fn main { mut io: Io, mut threads: Threads } {
+    let mut total = sync::make(Total){ &threads, value = Total{ n = 0 } }
+    each{ emit = count{ &total, _ } }
+    io::println_fmt{ &io, text = @fmt("{}", sync::get{ guarded = &total }.n) }
+}

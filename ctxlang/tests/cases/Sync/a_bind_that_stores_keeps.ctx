@@ -1,0 +1,31 @@
+// A bind given to `sync::with`'s `run` whose fn stores what the bind gives in the value keeps it
+// there: a fn can't give it a local's bytes for a value its caller owns, and a value whose type
+// keeps nothing can't call it.
+
+use std::{Threads, sync}
+
+struct Last { text: []u8 }
+
+fn keep_text { mut value: Last, text: []u8 } {
+    value.text = text
+}
+
+fn remember { mut last: sync::Guarded(Last), text: []u8 } {
+    sync::with{ guarded = &last, run = keep_text{ text, _ } }
+}
+
+fn each { emit: &fn{ text: []u8 } } {
+    emit{ text = "hello" }
+}
+
+fn remember_local { mut last: sync::Guarded(Last) } {
+    let local: [3]u8 = [1, 2, 3]
+    remember{ &last, text = local[..] }  //~ error at 22: `remember` keeps `text` in `last`, which belongs to the caller and outlives local `local` whose address it holds //~ note at -1:5: `local` is declared here //~ note at -2:21: `last` is a context field, declared here
+}
+
+fn main { mut threads: Threads } {
+    let empty: Last
+    let mut last = sync::make(Last){ &threads, value = empty }
+    remember_local{ &last }
+    each{ emit = remember{ &last, _ } }  //~ error at 26: `remember`: it keeps `text` in what it captures, which its type here, &fn{ text: []u8 }, doesn't say; a call through it goes by the type, so write `text into captures` in the type
+}

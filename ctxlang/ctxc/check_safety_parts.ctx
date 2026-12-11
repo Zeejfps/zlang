@@ -1326,11 +1326,24 @@ namespace check {
                 effect{ &c, &b, &done, x = Effect{ kind = EffectKind::lend, v = hs[lr.field], xs = map_with{ &c, b, m = &by_args, xs = lr.xs }, site = expr_key{ e }, .. } }
             }
         }
+        // The `&fn` fields given a bind that lets out nothing it captures (bind_keeps_captures):
+        // the callee's stores of what they hold are the calls it makes of them, which do what
+        // a direct call of the bind's fn does, made above.
+        let mut quiet = list::new(bool){ realloc = arena::alloc, heap = c.heap }
+        for f in fields {
+            let q = effects and d != NONE and not f.mutable and bound_fn_type{ c, t = f.ty } and not bind_keeps_captures{ &c, items, name = f.name }
+            try! list::push{ list = &quiet, item = q }
+        }
         i = 0
         while effects and i < summary.writes.len {
             let w = summary.writes[i]
             let t = if d == NONE or targs.len == 0 or not types::has_params{ s = c.ty, t = w.ty } { w.ty } else { types::subst{ s = &c.ty, t = w.ty, decl = d, args = targs } }
-            let xs = if w.held { map_with{ &c, b, m = &by_held, xs = w.origins } } else { map_with{ &c, b, m = &by_args, xs = w.origins } }
+            let origins = if w.held { w.origins } else { drop_quiet{ c, xs = w.origins, quiet = list::items{ list = quiet } } }
+            if origins.len == 0 and w.origins.len > 0 {
+                i = i + 1
+                continue
+            }
+            let xs = if w.held { map_with{ &c, b, m = &by_held, xs = origins } } else { map_with{ &c, b, m = &by_args, xs = origins } }
             if w.into.len == 0 and w.held {
                 effect{ &c, &b, &done, x = Effect{ kind = EffectKind::held, xs, .. } }
             } else if w.into.len == 0 {
@@ -2584,6 +2597,9 @@ namespace check {
                     plain = found
                 } else {
                     if o >= fields.len { continue }
+                    // A bind that lets out nothing it captures, given for a `&fn` field: a store
+                    // of what it holds is the callee's call of it, checked as a direct call above.
+                    if d != NONE and not bind and bound_fn_type{ c, t = fields[o].ty } and not bind_keeps_captures{ &c, items, name = fields[o].name } { continue }
                     // A part of the argument, of a local whose parts are apart, holds what it does.
                     let sub = if is_sub{ x } { item_part{ &c, items, name = fields[o].name, q = sub_field{ x } } } else { null }
                     let through = if is_sub{ x } and is_primed{ x } and path_has_deref{ c, q = sub_field{ x } } { item_deref_part{ &c, items, f = fields[o], q = sub_field{ x } } } else { null }
@@ -2703,6 +2719,72 @@ namespace check {
                 }
             }
         }
+    }
+
+    // Whether a call of the function value given for read-only field `name` by items may let out
+    // of it what its bind captures: true but for a bind of a named fn written there, whose fn
+    // stores what the bind gives only in fields the bind gives, returns none of it, holds none of
+    // it for a function value to store, and starts no task. A bound `&fn` value is never stored
+    // (§6, rule 1), so where its callee keeps it (`run into guarded`) is where the calls the callee makes
+    // of it keep what they are given and what it captures: of such a bind, only what a direct
+    // call of its fn keeps, which the bind's call checks (§14, Escape check, rule 7).
+    fn bind_keeps_captures { mut c: Checker, items: []syntax::Item, name: []u8 } -> bool {
+        for it in items {
+            if it.spread or not slice::eq_bytes{ a = item_name{ c, it }, b = name } { continue }
+            let braced{ callee = bc, items = bound, bind = is_bind } = it.value.k else { return true }
+            if not is_bind { return true }
+            let r = nodes::get{ m = c.refs, key = expr_key{ e = bc.* } } ifnull { return true }
+            let func{ decl } = r else { return true }
+            let s = borrow_fn{ &c, d = decl }
+            if s.lent.len > 0 or s.results.len > 0 or s.fresh { return true }
+            let fb = map::get{ m = c.braces, key = expr_key{ e = it.value } } ifnull { get_decl{ c, d = decl }.fields }
+            for o in 0..fb.len {
+                if not given_field{ c, e = it.value, items = bound, name = fb[o].name } { continue }
+                if lets_out{ c, s, fb, e = it.value, items = bound, o = @as(u32, o) } { return true }
+            }
+            return false
+        }
+        return true
+    }
+
+    // Whether summary s of a fn with fields fb, bound by bind e with items, lets out what field
+    // o's argument holds, or its place: stores it where the bind gives no field, or holds it for
+    // a function value to store, or returns it.
+    fn lets_out { c: Checker, s: Borrow, fb: []types::Field, e: syntax::Expr, items: []syntax::Item, o: u32 } -> bool {
+        for w in s.writes {
+            if not has_origin_of{ xs = w.origins, o } { continue }
+            if w.held or w.into.len == 0 { return true }
+            for y in w.into {
+                if y == WILD { return true }
+                let j = unprime{ x = y }
+                if j >= fb.len or not given_field{ c, e, items, name = fb[j].name } { return true }
+            }
+        }
+        return has_origin_of{ xs = s.ok, o } or has_origin_of{ xs = s.err, o } or has_origin_of{ xs = s.held_ok, o } or has_origin_of{ xs = s.held_err, o } or has_origin_of{ xs = s.ok_deep, o } or has_origin_of{ xs = s.err_deep, o } or has_origin_of{ xs = s.ok_rest, o }
+    }
+
+    // Whether origins xs hold field o's argument, its place or what its pointees hold; a task's
+    // part, of a handle field, counts as every field's.
+    fn has_origin_of { xs: []u32, o: u32 } -> bool {
+        for x in xs {
+            if x == WILD or x == NONE or is_load{ x } { continue }
+            if get_task_part{ x } != 0 { return true }
+            if field_of{ x = undeep{ x } } == o { return true }
+        }
+        return false
+    }
+
+    // Origins xs without those of the fields marked quiet.
+    fn drop_quiet { c: Checker, xs: []u32, quiet: []bool } -> []u32 {
+        let mut out = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+        for x in xs {
+            if x != WILD and x != NONE and not is_load{ x } and get_task_part{ x } == 0 {
+                let f = field_of{ x = undeep{ x } }
+                if f < quiet.len and quiet[f] { continue }
+            }
+            push{ xs = &out, n = x }
+        }
+        return list::items{ list = out }
     }
 
     // Whether t is a `&fn` type, a value of which captures what its bind gives (§5).
