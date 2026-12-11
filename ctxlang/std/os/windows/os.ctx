@@ -284,6 +284,30 @@ namespace std {
             if CloseHandle{ &fs, handle = file } == 0 { return failed{ code = GetLastError{ &fs } } }
         }
 
+        extern fn LockFileEx { mut fs: Fs, file: u64, flags: u32, reserved: u32, low: u32, high: u32, overlapped: *u8 } -> i32
+
+        // LockFileEx's flags for an exclusive lock that fails rather than waits, and its error when
+        // another handle holds one.
+        const LOCKFILE_EXCLUSIVE_FAIL_IMMEDIATELY: u32 = 3
+        const ERROR_LOCK_VIOLATION: u32 = 33
+
+        // Opens the file to read and write (OPEN_ALWAYS), and locks all the bytes it may ever
+        // have: offset 0, length 2^64 - 1. Null, the handle closed, if another handle holds them.
+        fn file_open_locked { mut fs: Fs, path: []u8 } -> fs::Error!?u64 {
+            let mut small: [SMALL_PATH]u16
+            let p = try wide_path{ &fs, path, small = small[..] }
+            defer free_wide{ &fs, wide = p }
+            if is_dir{ &fs, path = p.ptr } { return fs::is_directory }
+            let h = CreateFileW{ &fs, name = p.ptr, access = GENERIC_READ | GENERIC_WRITE, share = SHARE_ALL, security = null, disposition = OPEN_ALWAYS, flags = ATTRIBUTE_NORMAL, template = 0 }
+            if h == INVALID_HANDLE { return failed{ code = GetLastError{ &fs } } }
+            let o = Overlapped{ internal = 0, internal_high = 0, offset = 0, offset_high = 0, event = 0 }
+            if LockFileEx{ &fs, file = h, flags = LOCKFILE_EXCLUSIVE_FAIL_IMMEDIATELY, reserved = 0, low = 0xFFFFFFFF, high = 0xFFFFFFFF, overlapped = @cast(*u8, &o) } != 0 { return h }
+            let e = GetLastError{ &fs }
+            _ = CloseHandle{ &fs, handle = h }
+            if e == ERROR_LOCK_VIOLATION { return null }
+            return failed{ code = e }
+        }
+
         // Moves the position to `offset` from the start (FILE_BEGIN).
         fn file_seek { mut fs: Fs, file: u64, offset: u64 } -> fs::Error! {
             if offset > 9223372036854775807 { return failed{ code = 131 } }      // ERROR_NEGATIVE_SEEK

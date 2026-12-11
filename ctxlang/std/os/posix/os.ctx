@@ -252,6 +252,32 @@ namespace std {
             if fd_close{ &fs, fd } < 0 { return failed{ code = sys::errno{ &fs }.* } }
         }
 
+        extern fn flock { mut fs: Fs, fd: i32, operation: i32 } -> i32
+
+        // flock's exclusive lock, and its flag that fails with EWOULDBLOCK (EAGAIN) rather than wait.
+        const LOCK_EX: i32 = 2
+        const LOCK_NB: i32 = 4
+
+        // Opens the file to read and write, creating it, and flocks it. Null, the descriptor
+        // closed, if another open of it holds the lock.
+        fn file_open_locked { mut fs: Fs, path: []u8 } -> fs::Error!?u64 {
+            let mut buf: [4096]u8
+            let p = c_path{ path, buf = buf[..] } ifnull { return failed{ code = sys::ENAMETOOLONG } }
+            if is_dir{ &fs, path = p } { return fs::is_directory }
+            let fd = sys::open{ &fs, path = p, flags = O_RDWR | sys::O_CREAT, mode = 438 }     // 0666, less the umask
+            if fd < 0 { return failed{ code = sys::errno{ &fs }.* } }
+            while true {
+                if flock{ &fs, fd, operation = LOCK_EX | LOCK_NB } == 0 { return @as(u64, fd) }
+                let e = sys::errno{ &fs }.*
+                if e != EINTR {
+                    _ = fd_close{ &fs, fd }
+                    if e == sys::EAGAIN { return null }
+                    return failed{ code = e }
+                }
+            }
+            return null
+        }
+
         // Moves the position to `offset` from the start (SEEK_SET).
         fn file_seek { mut fs: Fs, file: u64, offset: u64 } -> fs::Error! {
             let fd = descriptor{ file } ifnull { return fs::bad_file }

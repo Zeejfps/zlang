@@ -98,6 +98,20 @@ namespace std {
             try os::file_close{ &fs, file = file.id }
         }
 
+        // Opens the file at `path` to read and write, creating it if it isn't there and keeping
+        // what it holds if it is, and locks it, without waiting: null, with nothing left open, if
+        // another open_locked of the file holds the lock, in this program or another. The lock
+        // lasts until the file is closed or the program ends, however it ends, so a lock file says
+        // that a program is running, and one that crashed leaves no stale lock. On Windows it locks
+        // the file's bytes (LockFileEx), so no other open of it may read or write them meanwhile;
+        // elsewhere it is flock's, which only other locks see.
+        fn open_locked { mut fs: Fs, path: []u8 } -> !?File {
+            try task::check{ cancel = &fs }
+            if path.len == 0 { return not_found }
+            let id = try os::file_open_locked{ &fs, path } ifnull { return null }
+            return File{ id }
+        }
+
         // The size of the file at `path`, in bytes.
         fn size { mut fs: Fs, path: []u8 } -> !u64 {
             try task::check{ cancel = &fs }

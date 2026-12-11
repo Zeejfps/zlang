@@ -25,4 +25,23 @@ namespace fs_tests {
         try utf8::push_fmt{ b = &path, text = @fmt("{}/no_such_file.txt", test::dir{ &t }) }
         @expect(&t, fs::size{ &fs, path = utf8::view{ b = path }.bytes } is fs::not_found)
     }
+
+    // A second open_locked of a file gets nothing while the first holds it, and the lock once
+    // the first is closed. The file is made beside the test, and removed.
+    #test
+    fn one_open_of_a_file_holds_its_lock { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let pages = mem::pages{ &mem, size = 65536 } ifnull { return alloc::out_of_memory }
+        let mut heap = arena::new{ buf = pages }
+        let mut path = utf8::builder{ realloc = arena::alloc, &heap }
+        try utf8::push_fmt{ b = &path, text = @fmt("{}/lock_test.lock", test::dir{ &t }) }
+        let lock = utf8::view{ b = path }.bytes
+        defer _ = fs::remove{ &fs, path = lock } iferr {}
+        let first = try fs::open_locked{ &fs, path = lock }
+        @require(&t, first != null)
+        @expect(&t, try fs::open_locked{ &fs, path = lock } == null)
+        try fs::close{ &fs, file = first }
+        let second = try fs::open_locked{ &fs, path = lock }
+        @require(&t, second != null)
+        try fs::close{ &fs, file = second }
+    }
 }
