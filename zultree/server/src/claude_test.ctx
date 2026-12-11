@@ -1,0 +1,276 @@
+// The conversion of Claude's output, over the sessions recorded in zultree/fixtures: each
+// session's events, summed up one a line, are what the conversion should give.
+
+use std::{Fs, Io, Mem, Test, alloc, arena, fs, heap, io, json, mem, test, utf8}
+
+namespace claude_tests {
+    // A recorded session's row (zultree/fixtures/README.md).
+    #json_gen::codec
+    struct Row { dir: []u8, line: []u8 }
+
+    // What each recorded session gives, summed up.
+    const SLOT_PLAIN: []u8 =
+        \\session 9e51980b-4ba8-4709-9317-7cccc0536217
+        \\turn_started 1
+        \\text 1 slot ok
+        \\other rate_limit_event
+        \\turn_ended 1 proto::TurnEnd::done in=33123 out=6 cost=true
+
+    const APPROVE: []u8 =
+        \\session 4cd6e47a-351e-406f-b796-ff2b67e59c7c
+        \\turn_started 1
+        \\tool_started 1 Write proto::ToolKind::file_edit
+        \\other control_request
+        \\other rate_limit_event
+        \\tool_ended 1 failed=false
+        \\text_delta 2 x5
+        \\text 2 I created `notes.txt` in the project dir
+        \\turn_ended 1 proto::TurnEnd::done in=70495 out=183 cost=true
+        \\turn_started 2
+        \\tool_started 3 Bash proto::ToolKind::command
+        \\tool_ended 3 failed=false
+        \\text_delta 4 x12
+        \\text 4 Output of `git status --short`:
+        \\turn_ended 2 proto::TurnEnd::done in=75504 out=151 cost=true
+        \\turn_started 3
+        \\text_delta 5 x57
+        \\text 5 1
+        \\turn_ended 3 proto::TurnEnd::interrupted in=0 out=0 cost=true
+        \\turn_started 4
+        \\text_delta 6
+        \\text 6 first
+        \\turn_ended 4 proto::TurnEnd::done in=38510 out=3 cost=true
+        \\turn_started 5
+        \\text_delta 7
+        \\text 7 second
+        \\turn_ended 5 proto::TurnEnd::done in=38549 out=3 cost=true
+
+    const DENY: []u8 =
+        \\session b9f52847-5481-45d7-835a-5194a253eff0
+        \\turn_started 1
+        \\tool_started 1 Bash proto::ToolKind::command
+        \\other rate_limit_event
+        \\other control_request
+        \\tool_ended 1 failed=true
+        \\text 2 The `git add notes.txt` command was refu
+        \\turn_ended 1 proto::TurnEnd::done in=70360 out=275 cost=true
+        \\turn_started 2
+        \\tool_started 3 Bash proto::ToolKind::command
+        \\other control_request
+        \\tool_started 4 Bash proto::ToolKind::command
+        \\tool_ended 3 failed=false
+        \\tool_ended 4 failed=false
+        \\text 5 I created the `art` folder with `mkdir a
+        \\turn_ended 2 proto::TurnEnd::done in=75830 out=293 cost=true
+
+    const ERR_MODEL: []u8 =
+        \\session 6d98dc74-107d-4974-b531-3a84b1fc97e4
+        \\turn_started 1
+        \\error There's an issue with the selected model
+        \\turn_ended 1 proto::TurnEnd::failed in=0 out=0 cost=false
+
+    const ERR_RESUME: []u8 =
+        \\turn_started 1
+        \\error No conversation found with session ID: 0
+        \\turn_ended 1 proto::TurnEnd::failed in=0 out=0 cost=false
+
+    const MCP: []u8 =
+        \\session d9f2d263-ae06-46a9-ad5e-e27aa398af5d
+        \\turn_started 1
+        \\tool_started 1 ToolSearch proto::ToolKind::other
+        \\tool_ended 1 failed=false
+        \\other rate_limit_event
+        \\tool_started 2 mcp__zultree__todo_add proto::ToolKind::zultree
+        \\other control_request
+        \\tool_ended 2 failed=false
+        \\text 3 My codename is HERON.
+        \\turn_ended 1 proto::TurnEnd::done in=112142 out=234 cost=true
+
+    const MCP_ALLOWED: []u8 =
+        \\session a3292982-34fe-45be-8775-9b28b6d227a5
+        \\turn_started 1
+        \\tool_started 1 ToolSearch proto::ToolKind::other
+        \\tool_ended 1 failed=false
+        \\other rate_limit_event
+        \\tool_started 2 mcp__zultree__todo_add proto::ToolKind::zultree
+        \\tool_ended 2 failed=false
+        \\text 3 Zultree replied: "added item 7: paint th
+        \\turn_ended 1 proto::TurnEnd::done in=112744 out=196 cost=true
+
+    const RESUME: []u8 =
+        \\session 4cd6e47a-351e-406f-b796-ff2b67e59c7c
+        \\turn_started 1
+        \\text_delta 1
+        \\text 1 notes.txt
+        \\other rate_limit_event
+        \\turn_ended 1 proto::TurnEnd::done in=39224 out=7 cost=true
+
+    const INITIALIZE: []u8 = ""
+
+    // An event's line in a summary: its type and what tells it apart, with a run of pieces of
+    // one item as one line.
+    fn write_event { mut b: utf8::Builder(arena::Arena), event: proto::Event } -> ! {
+        match event {
+            turn_started{ turn } => { try utf8::push_fmt{ &b, text = @fmt("turn_started {}", turn) } }
+            turn_ended{ turn, end, usage } => {
+                try utf8::push_fmt{ &b, text = @fmt("turn_ended {} {:?} in={} out={} cost={}", turn, end, usage.input_tokens, usage.output_tokens, usage.cost_usd != null) }
+            }
+            user_text => { try utf8::push_fmt{ &b, text = @fmt("user_text") } }
+            text_delta{ item } => { try utf8::push_fmt{ &b, text = @fmt("text_delta {}", item) } }
+            text{ item, text } => { try utf8::push_fmt{ &b, text = @fmt("text {} {}", item, first_line{ text }) } }
+            reasoning_delta{ item } => { try utf8::push_fmt{ &b, text = @fmt("reasoning_delta {}", item) } }
+            reasoning{ item } => { try utf8::push_fmt{ &b, text = @fmt("reasoning {}", item) } }
+            tool_started{ item, name, kind } => { try utf8::push_fmt{ &b, text = @fmt("tool_started {} {} {:?}", item, name, kind) } }
+            tool_ended{ item, failed } => { try utf8::push_fmt{ &b, text = @fmt("tool_ended {} failed={}", item, failed) } }
+            session{ id } => { try utf8::push_fmt{ &b, text = @fmt("session {}", id) } }
+            error{ text } => { try utf8::push_fmt{ &b, text = @fmt("error {}", first_line{ text }) } }
+            other{ raw } => { try utf8::push_fmt{ &b, text = @fmt("other {}", type_of{ raw }) } }
+            unknown => { try utf8::push_fmt{ &b, text = @fmt("unknown") } }
+        }
+    }
+
+    // text up to its first line feed, and at most 40 bytes of it.
+    fn first_line { text: []u8 } -> []u8 from text {
+        let mut n: usize = 0
+        while n < text.len and n < 40 and text[n] != '\n' { n = n + 1 }
+        return text[..n]
+    }
+
+    // A message's "type", for an `other`.
+    fn type_of { raw: json::Raw } -> []u8 from raw {
+        let mut reader = json::Reader{ input = raw.text, .. }
+        _ = json::read_token{ &reader } iferr { return "?" }
+        while true {
+            let k = json::read_token{ &reader } iferr { return "?" }
+            let key{ text } = k else { return "?" }
+            if json::match_string{ text, s = "type" } {
+                let string{ text } = json::read_token{ &reader } iferr { return "?" } else { return "?" }
+                return text
+            }
+            json::skip_value{ &reader } iferr { return "?" }
+        }
+        return "?"
+    }
+
+    // What collects the summary: the lines so far, and the last line and how many times it came.
+    struct Summary { b: utf8::Builder(arena::Arena), last: [256]u8, last_len: usize, times: u32 }
+
+    fn add { mut summary: Summary, mut line: arena::Arena, event: proto::Event } -> ! {
+        let mut one = utf8::builder{ realloc = arena::alloc, heap = &line }
+        try write_event{ b = &one, event }
+        let text = utf8::view{ b = one }.bytes
+        let n = @min(text.len, 256)
+        if summary.times > 0 and summary.last[..summary.last_len] == text[..n] and is_piece{ event } {
+            summary.times = summary.times + 1
+            return
+        }
+        try flush{ &summary }
+        for c at i in text[..n] { summary.last[i] = c }
+        summary.last_len = n
+        summary.times = 1
+    }
+
+    fn is_piece { event: proto::Event } -> bool {
+        return event is text_delta or event is reasoning_delta
+    }
+
+    fn flush { mut summary: Summary } -> ! {
+        if summary.times == 0 { return }
+        try utf8::push_fmt{ b = &summary.b, text = @fmt("{}", summary.last[..summary.last_len]) }
+        if summary.times > 1 { try utf8::push_fmt{ b = &summary.b, text = @fmt(" x{}", summary.times) } }
+        try utf8::push_fmt{ b = &summary.b, text = @fmt("\n") }
+        summary.times = 0
+    }
+
+    // A session's summary: the conversion of every line Claude wrote in fixtures/NAME.
+    fn summarize { mut t: Test, mut fs: Fs, mut mem: Mem, mut heap: arena::Arena, name: []u8 } -> ![]u8 {
+        let mut path = utf8::builder{ realloc = arena::alloc, &heap }
+        try utf8::push_fmt{ b = &path, text = @fmt("{}/../../fixtures/{}", test::dir{ &t }, name) }
+        let text = try fs::read_all{ &fs, &heap, realloc = arena::alloc, path = utf8::view{ b = path }.bytes }
+        let mut h = heap::new{ &mem }
+        let mut state = claude::new_state{ heap = &h, item = 0, turn = 0 }
+        defer claude::free_state{ &state }
+        let pages = mem::pages{ &mem, size = 4 << 20 } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages[..2 << 20] }
+        let mut lines = arena::new{ buf = pages[2 << 20..] }
+        let mut summary = Summary{ b = utf8::builder{ realloc = arena::alloc, &heap }, last = [0; 256], last_len = 0, times = 0 }
+        let mut start: usize = 0
+        for c at i in text {
+            if c != '\n' { continue }
+            let line = text[start..i]
+            start = i + 1
+            arena::reset{ heap = &scratch }
+            let mut reader = json::Reader{ input = line, .. }
+            let row = try read_row{ &reader, heap = &scratch, realloc = arena::alloc }
+            if row.dir != "out" { continue }
+            arena::reset{ heap = &lines }
+            try claude::convert{ &state, line = row.line, &scratch, emit = add{ &summary, line = &lines, _ } }
+        }
+        try flush{ &summary }
+        let all = utf8::view{ b = summary.b }.bytes
+        return if all.len > 0 { all[..all.len - 1] } else { all }
+    }
+
+    fn new_arena { mut mem: Mem } -> !arena::Arena {
+        let pages = mem::pages{ &mem, size = 16 << 20 } ifnull { return alloc::out_of_memory }
+        return arena::new{ buf = pages }
+    }
+
+    // Checks that session `name`'s summary is `want`.
+    fn check { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, name: []u8, want: []u8 } -> ! {
+        let mut heap = try new_arena{ &mem }
+        defer mem::release{ &mem, pages = heap.buf }
+        let got = summarize{ &t, &fs, &mem, &heap, name } iferr err{ error } {
+            io::eprint_fmt{ &io, text = @fmt("{}: {}\n", name, error) }
+            @expect(&t, false)
+            return
+        }
+        @expect(&t, got == want)
+    }
+
+    #test
+    fn a_plain_session { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+        try check{ &t, &io, &fs, &mem, name = "claude_slot_plain.jsonl", want = SLOT_PLAIN }
+    }
+
+    #test
+    fn session_approve { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+        try check{ &t, &io, &fs, &mem, name = "claude_approve.jsonl", want = APPROVE }
+    }
+
+    #test
+    fn session_deny { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+        try check{ &t, &io, &fs, &mem, name = "claude_deny.jsonl", want = DENY }
+    }
+
+    #test
+    fn session_err_model { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+        try check{ &t, &io, &fs, &mem, name = "claude_err_model.jsonl", want = ERR_MODEL }
+    }
+
+    #test
+    fn session_err_resume { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+        try check{ &t, &io, &fs, &mem, name = "claude_err_resume.jsonl", want = ERR_RESUME }
+    }
+
+    #test
+    fn session_mcp { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+        try check{ &t, &io, &fs, &mem, name = "claude_mcp.jsonl", want = MCP }
+    }
+
+    #test
+    fn session_mcp_allowed { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+        try check{ &t, &io, &fs, &mem, name = "claude_mcp_allowed.jsonl", want = MCP_ALLOWED }
+    }
+
+    #test
+    fn session_resume { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+        try check{ &t, &io, &fs, &mem, name = "claude_resume.jsonl", want = RESUME }
+    }
+
+    #test
+    fn session_initialize { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+        try check{ &t, &io, &fs, &mem, name = "claude_initialize.jsonl", want = INITIALIZE }
+    }
+}

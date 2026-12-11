@@ -43,6 +43,17 @@ namespace proto_tests {
             "{\"type\":\"events\",\"thread\":7,\"records\":[]}",
             "{\"type\":\"events\",\"thread\":7,\"records\":[{\"n\":1,\"time\":1764590400000,\"agent\":1,\"event\":{\"type\":\"user_text\",\"text\":\"hi \\\"you\\\"\\n\"}},{\"n\":2,\"time\":1764590400001,\"agent\":1,\"event\":{\"type\":\"turn_started\",\"turn\":1}},{\"n\":3,\"time\":1764590400002,\"agent\":1,\"event\":{\"type\":\"text_delta\",\"item\":1,\"text\":\"Hel\"}},{\"n\":4,\"time\":1764590400003,\"agent\":1,\"event\":{\"type\":\"text\",\"item\":1,\"text\":\"Hello\"}},{\"n\":5,\"time\":1764590400004,\"agent\":1,\"event\":{\"type\":\"other\",\"raw\":{\"type\":\"rate_limit_event\",\"used\":[1,2.5,null]}}},{\"n\":6,\"time\":1764590400005,\"agent\":1,\"event\":{\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"cost_usd\":0.25}}},{\"n\":7,\"time\":1764590400006,\"event\":{\"type\":\"turn_ended\",\"turn\":2,\"end\":\"interrupted\",\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}]}",
         ]
+        let events: [_][]u8 = [
+            "{\"type\":\"reasoning_delta\",\"item\":2,\"text\":\"Hm\"}",
+            "{\"type\":\"reasoning\",\"item\":2,\"text\":\"Hmm\"}",
+            "{\"type\":\"tool_started\",\"item\":3,\"id\":\"toolu_1\",\"name\":\"Bash\",\"kind\":\"command\",\"input\":{\"command\":\"ls\"}}",
+            "{\"type\":\"tool_ended\",\"item\":3,\"output\":[{\"type\":\"text\",\"text\":\"a\"}],\"failed\":false}",
+            "{\"type\":\"session\",\"id\":\"9e51980b\"}",
+            "{\"type\":\"error\",\"text\":\"no such model\"}",
+        ]
+        for text in events {
+            try check_same(proto::Event){ &t, &heap, text, read = proto::read_event, write = proto::write_event }
+        }
         for text in to_client {
             try check_same(proto::ToClient){ &t, &heap, text, read = proto::read_to_client, write = proto::write_to_client }
         }
@@ -104,7 +115,7 @@ namespace proto_tests {
         }
         @expect(&t, reason == proto::Refusal::unknown)
         @expect(&t, version == 9)
-        let r = try read_whole(proto::Record){ &heap, text = "{\"n\":1,\"time\":2,\"agent\":1,\"event\":{\"type\":\"tool_started\",\"kind\":\"command\",\"input\":{}}}", read = proto::read_record }
+        let r = try read_whole(proto::Record){ &heap, text = "{\"n\":1,\"time\":2,\"agent\":1,\"event\":{\"type\":\"approval_asked\",\"kind\":\"command\",\"input\":{}}}", read = proto::read_record }
         @expect(&t, r.event is unknown)
         let e = try read_whole(proto::Event){ &heap, text = "{\"type\":\"turn_ended\",\"turn\":1,\"end\":\"paused\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}", read = proto::read_event }
         let turn_ended{ end } = e else {

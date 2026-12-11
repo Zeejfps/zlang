@@ -69,6 +69,19 @@ namespace proto {
         text_delta{ item: u32, text: []u8 },
         // An agent's whole text, after its pieces.
         text{ item: u32, text: []u8 },
+        // A piece of an agent's reasoning summary, and the whole of it after its pieces.
+        reasoning_delta{ item: u32, text: []u8 },
+        reasoning{ item: u32, text: []u8 },
+        // An agent started a tool: the agent's id for the call, the tool's name, what kind of
+        // tool it is, and its input.
+        tool_started{ item: u32, id: []u8, name: []u8, kind: ToolKind, input: json::Raw },
+        // A tool ended: what it gave back, as the agent sent it, and whether it failed or was
+        // refused.
+        tool_ended{ item: u32, output: json::Raw, failed: bool },
+        // The agent's session, which resuming it needs: at its first turn, and when it changes.
+        session{ id: []u8 },
+        // Something went wrong in a turn, in the agent's words.
+        error{ text: []u8 },
         // Something from an agent that no other event fits: the line it sent.
         other{ raw: json::Raw },
         unknown,
@@ -76,6 +89,10 @@ namespace proto {
 
     #json_gen::codec
     enum TurnEnd: u8 { done, interrupted, failed, unknown }
+
+    // What a tool does.
+    #json_gen::codec
+    enum ToolKind: u8 { command, file_edit, file_read, search, web, mcp, sub_agent, zultree, other, unknown }
 
     // What a turn used. Codex gives no cost.
     #json_gen::codec

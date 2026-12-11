@@ -1,0 +1,374 @@
+// Claude's output, turned into the thread's events (PLAN.md §4.6, §10). Claude Code writes one
+// JSON message a line on its standard output (`--output-format stream-json --verbose
+// --include-partial-messages`); `convert` reads one line and gives the events it stands for,
+// in order, through `emit`. What it needs to remember between lines (the open item, the tools
+// still running, the session) is a State.
+//
+// What becomes what:
+// - system/init, at the start of every turn: `session` if the session is new or changed, then
+//   `turn_started`. system/status and system/thinking_tokens: nothing.
+// - stream_event content_block_start: a new item. content_block_delta: `text_delta` or
+//   `reasoning_delta` for that item (empty pieces skipped). Other stream events: nothing.
+// - assistant, a whole block: `text`, `reasoning` (when not empty) or `tool_started`, for the
+//   item its pieces went to, or a new item without pieces. A made-up message (model
+//   `<synthetic>`, an API error's) is left out: the turn's `error` says the same.
+// - user, a tool's result: `tool_ended` for the tool's item. Its text (`[Request interrupted
+//   by user]`) is Claude's own echo: nothing.
+// - result, at the end of every turn: `error` when the turn failed, then `turn_ended`, with
+//   `turn_started` first if no turn was open (a resume that failed at once). A turn is
+//   interrupted when Claude says `aborted_streaming`, failed when it says it is an error, and
+//   done otherwise. Its input tokens are what the model read, cached or not; its cost is
+//   model_usage_since_last_result's, since total_cost_usd counts the whole session.
+// - control_response: nothing (answers to the server's own requests). Anything else,
+//   control_request and rate_limit_event among them: `other`, with the line.
+// - A line that isn't JSON: `error`. raw.jsonl keeps every line as it came.
+
+use std::{arena, heap, json, list, slice}
+
+namespace claude {
+    // ---- Claude's messages: the fields the conversion reads. json_gen skips the rest.
+
+    #json_gen::codec
+    union Line {
+        system{ subtype: []u8, session_id: ?[]u8 },
+        stream_event{ event: StreamEvent },
+        assistant{ message: Message },
+        user{ message: UserMessage },
+        result{
+            subtype: []u8,
+            is_error: ?bool,
+            terminal_reason: ?[]u8,
+            errors: ?[][]u8,
+            result: ?[]u8,
+            usage: ?Usage,
+            model_usage_since_last_result: ?json::Raw,
+        },
+        control_response,
+        unknown,
+    }
+
+    #json_gen::codec
+    union StreamEvent {
+        content_block_start{ index: u32, content_block: Block },
+        content_block_delta{ index: u32, delta: Delta },
+        unknown,
+    }
+
+    #json_gen::codec
+    union Delta {
+        text_delta{ text: []u8 },
+        thinking_delta{ thinking: []u8 },
+        unknown,
+    }
+
+    #json_gen::codec
+    struct Message { model: ?[]u8, content: []Block }
+
+    #json_gen::codec
+    union Block {
+        text{ text: []u8 },
+        thinking{ thinking: []u8 },
+        tool_use{ id: []u8, name: []u8, input: json::Raw },
+        unknown,
+    }
+
+    // A user message's content is a string or an array of blocks: kept raw, and read as blocks
+    // when it is an array.
+    #json_gen::codec
+    struct UserMessage { content: json::Raw }
+
+    #json_gen::codec
+    union UserBlock {
+        tool_result{ tool_use_id: []u8, content: ?json::Raw, is_error: ?bool },
+        unknown,
+    }
+
+    #json_gen::codec
+    struct Usage {
+        input_tokens: u64 = 0,
+        output_tokens: u64 = 0,
+        cache_creation_input_tokens: u64 = 0,
+        cache_read_input_tokens: u64 = 0,
+    }
+
+    // ---- the conversion
+
+    // What gets each event.
+    type Emit = &fn{ event: proto::Event } -> !
+
+    enum Kind: u8 { text, thinking, tool_use }
+
+    // The block whose pieces are streaming: its item, 0 until its first piece, and what kind of
+    // block it is. A block gets an item only when it gives an event, so an empty one takes no
+    // number.
+    struct Open { item: u32, kind: Kind }
+
+    // A tool that has started and not ended: Claude's id for the call, and its item. An id past
+    // ID_MOST bytes isn't kept, and its result gets an item of its own.
+    const ID_MOST: usize = 64
+    struct Tool { id: [64]u8, len: usize, item: u32 }
+
+    // What the conversion remembers between lines. `item` and `turn` are the thread's last item
+    // and turn numbers, which a new thread starts at 0 and a loaded one takes from its log.
+    struct State {
+        item: u32,
+        turn: u32,
+        in_turn: bool,
+        open: ?Open,
+        tools: list::List(Tool, heap::Heap),
+        session: list::List(u8, heap::Heap),
+    }
+
+    fn new_state { heap: *mut heap::Heap, item: u32, turn: u32 } -> State {
+        return State{
+            item, turn, in_turn = false, open = null,
+            tools = list::new(Tool){ realloc = heap::alloc, heap },
+            session = list::new(u8){ realloc = heap::alloc, heap },
+        }
+    }
+
+    fn free_state { mut state: State } {
+        list::free{ list = &state.tools }
+        list::free{ list = &state.session }
+    }
+
+    // The session Claude said it is in, empty before its first turn: what `--resume` takes.
+    fn get_session { state: State } -> []u8 from state {
+        return list::items{ list = state.session }
+    }
+
+    // Sets the session, as a loaded thread's log last said it.
+    fn set_session { mut state: State, id: []u8 } -> ! {
+        list::clear{ list = &state.session }
+        for c in id { try list::push{ list = &state.session, item = c } }
+    }
+
+    // Turns one line of Claude's output, without its line feed, into events. What it reads is
+    // decoded into `scratch`, which the events point into, as they point into `line`: emit
+    // copies what it keeps.
+    fn convert { mut state: State, line: []u8, mut scratch: arena::Arena, emit: Emit } -> ! {
+        let mut reader = json::Reader{ input = line, .. }
+        let read = read_line{ &reader, heap = &scratch, realloc = arena::alloc } iferr {
+            let raw = json::from{ text = line } iferr {
+                return emit{ event = proto::Event::error{ text = "claude wrote a line that isn't JSON" } }
+            }
+            return emit{ event = proto::Event::other{ raw } }
+        }
+        match read {
+            system{ subtype, session_id } => {
+                if subtype == "init" {
+                    let id = session_id ifnull ""
+                    if id.len > 0 and not slice::eq_bytes{ a = id, b = get_session{ state } } {
+                        try set_session{ &state, id }
+                        try emit{ event = proto::Event::session{ id } }
+                    }
+                    try start_turn{ &state, emit }
+                } else if subtype != "status" and subtype != "thinking_tokens" {
+                    try emit{ event = proto::Event::other{ raw = json::Raw{ text = line } } }
+                }
+            }
+            stream_event{ event } => { try convert_stream{ &state, event, emit } }
+            assistant{ message } => {
+                if (message.model ifnull "") == "<synthetic>" { return }
+                for block in message.content { try convert_block{ &state, block, emit } }
+            }
+            user{ message } => { try convert_results{ &state, content = message.content, &scratch, emit } }
+            result{ subtype, is_error, terminal_reason, errors, result, usage, model_usage_since_last_result } => {
+                if not state.in_turn { try start_turn{ &state, emit } }
+                let reason = terminal_reason ifnull ""
+                let end = if reason == "aborted_streaming" {
+                    proto::TurnEnd::interrupted
+                } else if (is_error ifnull false) or subtype != "success" {
+                    proto::TurnEnd::failed
+                } else {
+                    proto::TurnEnd::done
+                }
+                if end == proto::TurnEnd::failed {
+                    let mut text: []u8 = subtype
+                    if let r = result { text = r }
+                    if let es = errors { if es.len > 0 { text = es[0] } }
+                    try emit{ event = proto::Event::error{ text } }
+                }
+                let u = usage ifnull Usage{ .. }
+                let mut cost: ?f64 = null
+                if let raw = model_usage_since_last_result { cost = sum_cost{ raw } iferr { null } }
+                state.in_turn = false
+                state.open = null
+                try emit{ event = proto::Event::turn_ended{
+                    turn = state.turn,
+                    end,
+                    usage = proto::Usage{
+                        input_tokens = u.input_tokens + u.cache_creation_input_tokens + u.cache_read_input_tokens,
+                        output_tokens = u.output_tokens,
+                        cost_usd = cost,
+                    },
+                } }
+            }
+            control_response => {}
+            unknown => { try emit{ event = proto::Event::other{ raw = json::Raw{ text = line } } } }
+        }
+    }
+
+    fn start_turn { mut state: State, emit: Emit } -> ! {
+        state.turn = state.turn + 1
+        state.in_turn = true
+        state.open = null
+        try emit{ event = proto::Event::turn_started{ turn = state.turn } }
+    }
+
+    fn new_item { mut state: State } -> u32 {
+        state.item = state.item + 1
+        return state.item
+    }
+
+    fn convert_stream { mut state: State, event: StreamEvent, emit: Emit } -> ! {
+        match event {
+            content_block_start{ content_block } => {
+                let kind = match content_block {
+                    text => Kind::text,
+                    thinking => Kind::thinking,
+                    tool_use => Kind::tool_use,
+                    unknown => { return }
+                }
+                state.open = Open{ item = 0, kind }
+            }
+            content_block_delta{ delta } => {
+                let open = state.open ifnull { return }
+                match delta {
+                    text_delta{ text } => {
+                        if open.kind == Kind::text and text.len > 0 {
+                            try emit{ event = proto::Event::text_delta{ item = take_open_item{ &state }, text } }
+                        }
+                    }
+                    thinking_delta{ thinking } => {
+                        if open.kind == Kind::thinking and thinking.len > 0 {
+                            try emit{ event = proto::Event::reasoning_delta{ item = take_open_item{ &state }, text = thinking } }
+                        }
+                    }
+                    unknown => {}
+                }
+            }
+            unknown => {}
+        }
+    }
+
+    // The open block's item, numbered at its first piece. There is an open block.
+    fn take_open_item { mut state: State } -> u32 {
+        let open = state.open ifnull { @panic("claude::take_open_item: no open block") }
+        if open.item != 0 { return open.item }
+        let item = new_item{ &state }
+        state.open = Open{ item, kind = open.kind }
+        return item
+    }
+
+    // The item for a whole block of `kind`, which closes the open block: the open block's, if it
+    // is of that kind and its pieces had an item, or a new one.
+    fn take_item { mut state: State, kind: Kind } -> u32 {
+        let open = state.open ifnull { return new_item{ &state } }
+        state.open = null
+        if open.kind != kind or open.item == 0 { return new_item{ &state } }
+        return open.item
+    }
+
+    fn convert_block { mut state: State, block: Block, emit: Emit } -> ! {
+        match block {
+            text{ text } => {
+                let item = take_item{ &state, kind = Kind::text }
+                try emit{ event = proto::Event::text{ item, text } }
+            }
+            thinking{ thinking } => {
+                if thinking.len == 0 {
+                    state.open = null
+                    return
+                }
+                let item = take_item{ &state, kind = Kind::thinking }
+                try emit{ event = proto::Event::reasoning{ item, text = thinking } }
+            }
+            tool_use{ id, name, input } => {
+                let item = take_item{ &state, kind = Kind::tool_use }
+                if id.len <= ID_MOST {
+                    let mut tool = Tool{ id = [0; 64], len = id.len, item }
+                    slice::copy(u8){ dst = tool.id[..id.len], src = id }
+                    try list::push{ list = &state.tools, item = tool }
+                }
+                try emit{ event = proto::Event::tool_started{ item, id, name, kind = kind_of{ name }, input } }
+            }
+            unknown => {}
+        }
+    }
+
+    // The tools' results in a user message's content, each the end of its tool.
+    fn convert_results { mut state: State, content: json::Raw, mut scratch: arena::Arena, emit: Emit } -> ! {
+        let mut reader = json::Reader{ input = content.text, .. }
+        if not (try json::read_token{ &reader } is begin_array) { return }
+        while not (try json::peek_token{ reader } is end_array) {
+            let block = try read_user_block{ &reader, heap = &scratch, realloc = arena::alloc }
+            let tool_result{ tool_use_id, content, is_error } = block else { continue }
+            let item = end_tool{ &state, id = tool_use_id } ifnull new_item{ &state }
+            let output = content ifnull json::Raw{ text = "null" }
+            try emit{ event = proto::Event::tool_ended{ item, output, failed = is_error ifnull false } }
+        }
+    }
+
+    // The item of the running tool `id`, which ends: null if none has that id.
+    fn end_tool { mut state: State, id: []u8 } -> ?u32 {
+        let tools = list::items{ list = state.tools }
+        for tool at i in tools {
+            if tool.id[..tool.len] == id {
+                let item = tool.item
+                tools[i] = tools[tools.len - 1]
+                _ = list::pop{ list = &state.tools }
+                return item
+            }
+        }
+        return null
+    }
+
+    // The sum of the costUSD of each model in model_usage_since_last_result, an object of
+    // objects by the model's name; null if none has one.
+    fn sum_cost { raw: json::Raw } -> !?f64 {
+        let mut reader = json::Reader{ input = raw.text, .. }
+        if not (try json::read_token{ &reader } is begin_object) { return null }
+        let mut sum: f64 = 0.0
+        let mut found = false
+        while try json::read_token{ &reader } is key {
+            if not (try json::read_token{ &reader } is begin_object) { return null }
+            while true {
+                let k = try json::read_token{ &reader }
+                if k is end_object { break }
+                if k is key{ text } and json::match_string{ text, s = "costUSD" } {
+                    let cost = try read_number{ &reader } ifnull { return null }
+                    sum = sum + cost
+                    found = true
+                } else {
+                    try json::skip_value{ &reader }
+                }
+            }
+        }
+        if not found { return null }
+        return sum
+    }
+
+    // The number the reader is at; null for another value, which it reads.
+    fn read_number { mut reader: json::Reader } -> !?f64 {
+        let number{ text } = try json::read_token{ &reader } else { return null }
+        return try json::decode_f64{ text }
+    }
+
+    // What kind of tool Claude Code's tool `name` is.
+    fn kind_of { name: []u8 } -> proto::ToolKind {
+        if starts_with{ s = name, prefix = "mcp__zultree__" } { return proto::ToolKind::zultree }
+        if starts_with{ s = name, prefix = "mcp__" } { return proto::ToolKind::mcp }
+        if name == "Bash" or name == "PowerShell" or name == "BashOutput" or name == "KillShell" or name == "Monitor" { return proto::ToolKind::command }
+        if name == "Edit" or name == "Write" or name == "MultiEdit" or name == "NotebookEdit" { return proto::ToolKind::file_edit }
+        if name == "Read" { return proto::ToolKind::file_read }
+        if name == "Grep" or name == "Glob" or name == "LS" { return proto::ToolKind::search }
+        if name == "WebFetch" or name == "WebSearch" { return proto::ToolKind::web }
+        if name == "Task" or name == "Agent" { return proto::ToolKind::sub_agent }
+        return proto::ToolKind::other
+    }
+
+    fn starts_with { s: []u8, prefix: []u8 } -> bool {
+        return s.len >= prefix.len and s[..prefix.len] == prefix
+    }
+}

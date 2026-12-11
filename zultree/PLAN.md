@@ -391,7 +391,8 @@ Every agent has a mode, and the mode can change between turns:
     field is required.
   - A union is written as `{"type": "<variant>", ...}`. An unknown variant reads as the variant
     `unknown`, if the union has one; otherwise it is an error. Enums the same.
-- The code that reads Claude's and Codex's output uses the reader directly.
+- The code that reads Claude's and Codex's output declares the fields it reads as
+  `#json_gen::codec` types too.
 
 ---
 
