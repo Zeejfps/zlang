@@ -28,6 +28,9 @@ namespace slot_tests {
         let repo = try path_in{ &t, b = &rb, name = "slot_repo" }
         let mut pb = utf8::builder{ realloc = heap::alloc, heap = &h }
         let pool = try path_in{ &t, b = &pb, name = "slot_repo-pool" }
+        // What a run that crashed left.
+        remove_tree{ &fs, &mem, dir = pool }
+        remove_tree{ &fs, &mem, dir = repo }
         defer remove_tree{ &fs, &mem, dir = pool }
         defer remove_tree{ &fs, &mem, dir = repo }
         try fs::make_dir{ &fs, path = repo }
@@ -92,6 +95,10 @@ namespace slot_tests {
         let pool = try path_in{ &t, b = &pb, name = "start_repo-pool" }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
         let data = try path_in{ &t, b = &db, name = "start_data" }
+        // What a run that crashed left.
+        remove_tree{ &fs, &mem, dir = data }
+        remove_tree{ &fs, &mem, dir = pool }
+        remove_tree{ &fs, &mem, dir = repo }
         defer remove_tree{ &fs, &mem, dir = data }
         defer remove_tree{ &fs, &mem, dir = pool }
         defer remove_tree{ &fs, &mem, dir = repo }

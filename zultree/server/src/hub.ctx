@@ -7,8 +7,12 @@
 // line to events.jsonl and then adds it to the log in memory, so the numbers follow the file,
 // and nobody is sent an event that isn't on disk. Its write is a short one, to the system's
 // file cache.
+//
+// What clients are sent comes from here too (conn.ctx): `projects_version` and
+// `threads_version` count the changes to the project and thread lists, and each connection says
+// which version of each it was sent, which threads it follows, and how far it was sent each.
 
-use std::{Fs, Mem, fs, heap, json, list, slice}
+use std::{Fs, Mem, fs, heap, json, list, slice, utf8}
 
 namespace hub {
     // What a thread's agent is doing.
@@ -39,7 +43,20 @@ namespace hub {
         turn: u32,                              // its last turn's number
         ended: u32,                             // how many turns have ended
         exited: bool,                           // its agent's process has ended, and its task hasn't seen it yet
+        busy: bool,                             // a turn has started and not ended
+        pending: u32,                           // your messages whose turns haven't started
+        title: list::List(u8, heap::Heap),      // the first line of its first message, at most TITLE_MOST bytes
+        last_time: u64,                         // its last event's time
     }
+
+    // A title's most bytes.
+    const TITLE_MOST: usize = 120
+
+    // A thread a connection follows, and the number of the last of its events it was sent.
+    struct Sub { thread: u64, sent: u64 }
+
+    // A client's connection: the versions of the lists it was sent, and the threads it follows.
+    struct Conn { id: u64, seen_projects: u64, seen_threads: u64, subs: list::List(Sub, heap::Heap) }
 
     // The projects and the threads, from a heap that lives as long as the hub, and the next
     // project's and thread's ids.
@@ -49,6 +66,10 @@ namespace hub {
         threads: list::List(Thread, heap::Heap),
         next_project: u32,
         next_id: u64,
+        projects_version: u64,                  // counts the changes to the project list
+        threads_version: u64,                   // counts the changes to the thread list
+        conns: list::List(Conn, heap::Heap),
+        next_conn: u64,
     }
 
     error no_thread{ id: u64 }
@@ -62,6 +83,10 @@ namespace hub {
             threads = list::new(Thread){ realloc = heap::alloc, heap },
             next_project = 1,
             next_id = 1,
+            projects_version = 1,
+            threads_version = 1,
+            conns = list::new(Conn){ realloc = heap::alloc, heap },
+            next_conn = 1,
         }
     }
 
@@ -72,6 +97,7 @@ namespace hub {
         let s = try copy{ value, bytes = slot }
         try list::push{ list = &value.projects, item = Project{ id, repo = r, slot = s, holder = 0 } }
         value.next_project = id + 1
+        value.projects_version = value.projects_version + 1
         return id
     }
 
@@ -145,7 +171,12 @@ namespace hub {
             turn = 0,
             ended = 0,
             exited = false,
+            busy = false,
+            pending = 0,
+            title = list::new(u8){ realloc = heap::alloc, heap = value.heap },
+            last_time = 0,
         } }
+        value.threads_version = value.threads_version + 1
     }
 
     // Closes every thread's events.jsonl, as the server stops.
@@ -166,19 +197,37 @@ namespace hub {
         let line = json::view{ writer }
         try log::append{ &fs, file = t.events, line }
         try log::push{ lines = &t.lines, line }
-        try note{ t, event }
+        if try note{ t, time, event } { value.threads_version = value.threads_version + 1 }
         return n
     }
 
-    // What the thread keeps of an event besides its line: the session, the last item and turn.
-    fn note { t: *mut Thread, event: proto::Event } -> ! {
+    // What the thread keeps of an event besides its line: the session, the last item and turn,
+    // its title and whether a turn runs, and its time. Whether the thread list changed.
+    fn note { t: *mut Thread, time: u64, event: proto::Event } -> !bool {
+        t.last_time = time
         match event {
             session{ id } => {
                 list::clear{ list = &t.session }
                 for c in id { try list::push{ list = &t.session, item = c } }
             }
-            turn_started{ turn } => { t.turn = turn }
-            turn_ended => { t.ended = t.ended + 1 }
+            user_text{ text } => {
+                t.pending = t.pending + 1
+                if t.title.len > 0 { return true }
+                let line = first_line{ text }
+                for c in line { try list::push{ list = &t.title, item = c } }
+                return true
+            }
+            turn_started{ turn } => {
+                t.turn = turn
+                t.busy = true
+                if t.pending > 0 { t.pending = t.pending - 1 }
+                return true
+            }
+            turn_ended => {
+                t.ended = t.ended + 1
+                t.busy = false
+                return true
+            }
             text_delta{ item } => { t.item = @max(t.item, item) }
             text{ item } => { t.item = @max(t.item, item) }
             reasoning_delta{ item } => { t.item = @max(t.item, item) }
@@ -187,6 +236,19 @@ namespace hub {
             tool_ended{ item } => { t.item = @max(t.item, item) }
             else => {}
         }
+        return false
+    }
+
+    // A title from a message: its first line, at most TITLE_MOST bytes, ended where a character
+    // starts.
+    fn first_line { text: []u8 } -> []u8 from text {
+        let mut n: usize = 0
+        while n < text.len and text[n] != '\n' and text[n] != '\r' { n = n + 1 }
+        if n > TITLE_MOST {
+            n = TITLE_MOST
+            while n > 0 and not utf8::is_boundary{ s = utf8::of{ chars = text }, i = n } { n = n - 1 }
+        }
+        return text[..n]
     }
 
     // Your message to the thread's agent: its `user_text` event, and the message waiting in the

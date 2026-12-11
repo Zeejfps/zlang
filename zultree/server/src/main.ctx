@@ -1,34 +1,49 @@
 // zultree-server (zultree/PLAN.md §4, §5): runs Claude for zultree's clients.
 //
-//   zultree-server [--data DIR]
+//   zultree-server [--data DIR] [--port N] [--claude PROGRAM]
 //
 // DIR is the data folder (§4.7): %LOCALAPPDATA%\zultree on Windows, ~/.local/share/zultree
-// elsewhere, unless it is given. Only one server uses a data folder at a time.
+// elsewhere, unless it is given. Only one server uses a data folder at a time. The server
+// listens on this machine only, 127.0.0.1, on port N (7421 unless it is given), for WebSocket
+// connections (conn.ctx). A client on this machine connects with the token in DIR/token, which
+// the server makes the first time. PROGRAM is Claude Code's program, `claude` on PATH unless it
+// is given. Ctrl-C stops it.
 
-use std::{Args, Fs, Io, Mem, Proc, io, slice}
+use std::{Args, Clock, Fs, Io, Mem, Net, Proc, Random, Stop, Threads, fs, heap, io, net, random, slice, stop, sync, task, utf8}
 
-const USAGE: []u8 = "usage: zultree-server [--data DIR]\n"
+const USAGE: []u8 = "usage: zultree-server [--data DIR] [--port N] [--claude PROGRAM]\n"
+const PORT: u16 = 7421
+const TOKEN_BYTES: usize = 32
 
-struct Options { data: ?[]u8 }
+struct Options { data: ?[]u8, port: u16, claude: []u8 }
 
 error bad_usage{ why: []u8 }
 
 fn parse_options { args: Args } -> !Options {
     let mut data: ?[]u8 = null
+    let mut port = PORT
+    let mut claude: []u8 = "claude"
     let mut i: usize = 0
     while i < args.len {
         let a = args[i]
-        if slice::eq_bytes{ a, b = "--data" } and i + 1 < args.len {
+        let has_value = i + 1 < args.len
+        if slice::eq_bytes{ a, b = "--data" } and has_value {
             data = args[i + 1]
-            i = i + 2
+        } else if slice::eq_bytes{ a, b = "--port" } and has_value {
+            let n = utf8::parse_u64{ s = utf8::of{ chars = args[i + 1] } } ifnull { return bad_usage{ why = "--port takes a number" } }
+            if n > 65535 { return bad_usage{ why = "--port is at most 65535" } }
+            port = @as(u16, n)
+        } else if slice::eq_bytes{ a, b = "--claude" } and has_value {
+            claude = args[i + 1]
         } else {
             return bad_usage{ why = "unknown option, or one without its value" }
         }
+        i = i + 2
     }
-    return Options{ data }
+    return Options{ data, port, claude }
 }
 
-fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args } -> i32 {
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mut threads: Threads, mut clock: Clock, mut random: Random, mut stop: Stop, args: Args } -> i32 {
     let options = parse_options{ args } iferr err{ error } {
         if error is bad_usage{ why } { io::eprint_fmt{ &io, text = @fmt("zultree-server: {}\n", why) } }
         io::eprint_fmt{ &io, text = @fmt("{}", USAGE) }
@@ -46,7 +61,75 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args } -> 
         io::eprint_fmt{ &io, text = @fmt("zultree-server: another server uses the data folder {}\n", dir) }
         return 1
     }
-    defer _ = std::fs::close{ &fs, file = lock } iferr {}
-    io::print_fmt{ &io, text = @fmt("zultree-server: data folder {}\n", dir) }
+    defer _ = fs::close{ &fs, file = lock } iferr {}
+    let mut token: [64]u8
+    read_token{ &fs, &random, dir, into = &token } iferr err{ error } {
+        io::eprint_fmt{ &io, text = @fmt("zultree-server: can't read or make the token in {}: {}\n", dir, error) }
+        return 1
+    }
+    let mut h = heap::new{ &mem }
+    let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+    defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+    sync::with{ guarded = &hub, run = store::load{ &fs, &mem, data = dir, _ } } iferr err{ error } {
+        io::eprint_fmt{ &io, text = @fmt("zultree-server: can't read the data folder {}: {}\n", dir, error) }
+        return 1
+    }
+    let address = net::Address{ ip = net::LOOPBACK_V4, port = options.port }
+    let listener = net::listen{ &net, address, backlog = 0 } iferr err{ error } {
+        io::eprint_fmt{ &io, text = @fmt("zultree-server: can't listen on {}: {}\n", net::push_address{ address, _ }, error) }
+        return 1
+    }
+    defer net::close_listener{ &net, listener }
+    let at = net::listener_address{ &net, listener } iferr { address }
+    io::println_fmt{ &io, text = @fmt("zultree-server: data folder {}, listening on ws://{}/", dir, net::push_address{ address = at, _ }) }
+
+    let r = run{ &net, &threads, &proc, &fs, &mem, &clock, &stop, &hub, listener, server = conn::Server{ data = dir, token = token[..] }, claude = options.claude }
+    if r is err{ error } {
+        io::eprint_fmt{ &io, text = @fmt("zultree-server: {}\n", error) }
+        return 1
+    }
     return 0
+}
+
+// Runs the agents and the connections until the program is asked to stop.
+fn run { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut stop: Stop, mut hub: sync::Guarded(hub::Hub), listener: net::Listener, server: conn::Server, claude: []u8 } -> ! {
+    let mut agents: task::Task(!)
+    try task::start_concurrent{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, claude, _ } }
+    let mut serving: task::Task(!)
+    try task::start_concurrent{ &threads, task = &serving, run = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &hub, listener, server, _ } }
+    _ = try stop::wait{ &stop }
+    _ = task::cancel{ &threads, task = &serving }
+    _ = task::cancel{ &threads, task = &agents }
+}
+
+// The token in the data folder's file `token`, made from the system's random source the first
+// time: TOKEN_BYTES bytes, as 64 hex digits.
+error bad_token
+
+fn read_token { mut fs: Fs, mut random: Random, dir: []u8, mut into: [64]u8 } -> ! {
+    let mut pb: [4096]u8
+    let path = try data::join{ into = pb[..], dir, name = "token" }
+    let file = fs::open{ &fs, path, mode = fs::Mode::read } iferr err{ error } {
+        if not (error is fs::not_found) { return error }
+        let mut bytes: [TOKEN_BYTES]u8
+        random::fill{ &random, into = bytes[..] }
+        let digits: []u8 = "0123456789abcdef"
+        for b at i in bytes {
+            into[2 * i] = digits[b >> 4]
+            into[2 * i + 1] = digits[b & 15]
+        }
+        _ = try fs::write_all{ &fs, path, bytes = into[..] }
+        return
+    }
+    defer _ = fs::close{ &fs, file } iferr {}
+    let mut text: [130]u8
+    let mut n: usize = 0
+    while n < text.len {
+        let got = try fs::read{ &fs, file, into = text[n..] }
+        if got == 0 { break }
+        n = n + got
+    }
+    while n > 0 and (text[n - 1] == '\n' or text[n - 1] == '\r' or text[n - 1] == ' ') { n = n - 1 }
+    if n != 64 { return bad_token }
+    for c at i in text[..64] { into[i] = c }
 }

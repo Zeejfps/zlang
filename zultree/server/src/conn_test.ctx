@@ -1,0 +1,153 @@
+// Connections (PLAN.md §8, connection tests): a client with no window talks to the server's
+// connections over WebSocket, on this machine, with no agent running: a wrong token is refused;
+// with the right one, the client is welcomed and sent the lists, adds a project (a repo made
+// beside this file), starts a thread in it, follows it, and gets back the message it sends.
+// Needs git on PATH, and skips without it.
+
+use std::{Clock, Fs, Mem, Net, Proc, Random, Test, Threads, alloc, arena, fs, heap, http, json, mem, net, sync, task, test, utf8, websocket}
+
+namespace conn_tests {
+    const TOKEN: []u8 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+    // The next message the server sends whose type is `kind`, or any if `kind` is empty, read
+    // into `into`; those before it are skipped.
+    fn next_of { mut net: Net, mut threads: Threads, mut socket: websocket::Socket, mut heap: arena::Arena, into: []mut u8, kind: []u8 } -> !proto::ToClient {
+        while true {
+            let message = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into }
+            let text{ text } = message else { return proto_closed }
+            let mut reader = json::Reader{ input = text.bytes, .. }
+            let m = try proto::read_to_client{ &reader, &heap, realloc = arena::alloc }
+            if kind.len == 0 or type_is{ m, kind } { return m }
+        }
+        return proto_closed
+    }
+
+    error proto_closed
+
+    fn type_is { m: proto::ToClient, kind: []u8 } -> bool {
+        return match m {
+            welcome => kind == "welcome",
+            refused => kind == "refused",
+            events => kind == "events",
+            reply => kind == "reply",
+            projects => kind == "projects",
+            threads => kind == "threads",
+            unknown => false,
+        }
+    }
+
+    fn say { mut net: Net, mut threads: Threads, mut socket: websocket::Socket, mut mem: Mem, message: proto::ToServer } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ &writer }
+        try proto::write_to_server{ &writer, value = message }
+        try websocket::send_text{ &net, &threads, sender = &socket.sender, text = utf8::of{ chars = json::view{ writer } } }
+    }
+
+    // A client on `at`: a hello with `token`, then what `run` checks.
+    fn connect_and { mut net: Net, mut threads: Threads, mut random: Random, at: net::Address, run: &fn{ mut socket: websocket::Socket &into socket } -> ! } -> ! {
+        let tcp = try net::connect{ &net, address = at }
+        defer net::close{ &net, socket = tcp }
+        let mut buffer: [16384]u8
+        let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
+        try run{ &socket }
+    }
+
+    fn wrong_token { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut heap: arena::Arena, into: []mut u8, mut socket: websocket::Socket } -> ! {
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::hello{ version = proto::VERSION, token = "nope" } }
+        let m = try next_of{ &net, &threads, &socket, &heap, into, kind = "refused" }
+        @expect(&t, m is refused{ reason == proto::Refusal::wrong_token })
+    }
+
+    fn a_session { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut heap: arena::Arena, into: []mut u8, repo: []u8, mut socket: websocket::Socket } -> ! {
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::hello{ version = proto::VERSION, token = TOKEN } }
+        @expect(&t, try next_of{ &net, &threads, &socket, &heap, into, kind = "welcome" } is welcome)
+        let first = try next_of{ &net, &threads, &socket, &heap, into, kind = "projects" }
+        let projects{ projects = none } = first else { return proto_closed }
+        @expect(&t, none.len == 0)
+
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::add_project{ request = 1, path = repo } }
+        let added = try next_of{ &net, &threads, &socket, &heap, into, kind = "reply" }
+        @expect(&t, added is reply{ request == 1 })
+        @expect(&t, added is reply{ project == 1 })
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::add_project{ request = 2, path = "/no/such/folder" } }
+        let refused = try next_of{ &net, &threads, &socket, &heap, into, kind = "reply" }
+        @expect(&t, refused is reply{ request == 2 })
+        @expect(&t, not (refused is reply{ error == null }))
+
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::new_thread{ request = 3, project = 1 } }
+        let made = try next_of{ &net, &threads, &socket, &heap, into, kind = "reply" }
+        @expect(&t, made is reply{ thread == 1 })
+
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::subscribe{ thread = 1, after = 0 } }
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::send{ request = 4, thread = 1, text = "hello there\nsecond line" } }
+        @expect(&t, try next_of{ &net, &threads, &socket, &heap, into, kind = "reply" } is reply{ error == null })
+        // The message comes back as the thread's first event, and the thread list says its
+        // title and that a message waits for its agent, in either order.
+        let mut got_event = false
+        let mut got_title = false
+        while not (got_event and got_title) {
+            let m = try next_of{ &net, &threads, &socket, &heap, into, kind = "" }
+            if m is events{ thread, records } {
+                @expect(&t, thread == 1)
+                @require(&t, records.len == 1)
+                @expect(&t, records[0].n == 1)
+                @expect(&t, records[0].event is user_text)
+                got_event = true
+            }
+            if m is threads{ threads = ts } {
+                if ts.len == 1 and ts[0].title == "hello there" {
+                    @expect(&t, ts[0].status == proto::Status::running)
+                    @expect(&t, ts[0].last_event == 1)
+                    got_title = true
+                }
+            }
+        }
+        try websocket::close{ &net, &threads, sender = &socket.sender, code = websocket::NORMAL, reason = utf8::from_literal{ "bye" } }
+    }
+
+    #test
+    fn a_client_adds_a_project_starts_a_thread_and_follows_it { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut random: Random, mut proc: Proc, mut fs: Fs, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut said: slot::Said
+        slot::git{ &proc, dir = ".", args = ["--version"], &said } iferr {
+            test::skip{ &t, why = "needs git on PATH" }
+            return
+        }
+        let mut rb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let repo = try slot_tests::path_in{ &t, b = &rb, name = "conn_repo" }
+        let mut pb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let pool = try slot_tests::path_in{ &t, b = &pb, name = "conn_repo-pool" }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try slot_tests::path_in{ &t, b = &db, name = "conn_data" }
+        // What a run that crashed left.
+        slot_tests::remove_tree{ &fs, &mem, dir = data }
+        slot_tests::remove_tree{ &fs, &mem, dir = pool }
+        slot_tests::remove_tree{ &fs, &mem, dir = repo }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = data }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = pool }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = repo }
+        try fs::make_dir{ &fs, path = repo }
+        try fs::make_dir{ &fs, path = data }
+        try slot_tests::run{ &t, &proc, dir = repo, args = ["init", "-q", "-b", "main"] }
+        try slot_tests::run{ &t, &proc, dir = repo, args = ["config", "user.email", "test@example.com"] }
+        try slot_tests::run{ &t, &proc, dir = repo, args = ["config", "user.name", "test"] }
+        try slot_tests::run{ &t, &proc, dir = repo, args = ["commit", "-q", "--allow-empty", "-m", "first"] }
+
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        let listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
+        defer net::close_listener{ &net, listener }
+        let at = try net::listener_address{ &net, listener }
+        let mut serving: task::Task(!)
+        try task::start_concurrent{ &threads, task = &serving, run = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &hub, listener, server = conn::Server{ data, token = TOKEN }, _ } }
+
+        let pages = mem::pages{ &mem, size = 8 << 20 } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages[..4 << 20] }
+        let into = pages[4 << 20..]
+        try connect_and{ &net, &threads, &random, at, run = wrong_token{ &t, &net, &threads, &mem, heap = &scratch, into, _ } }
+        try connect_and{ &net, &threads, &random, at, run = a_session{ &t, &net, &threads, &mem, heap = &scratch, into, repo, _ } }
+        _ = task::cancel{ &threads, task = &serving }
+    }
+}

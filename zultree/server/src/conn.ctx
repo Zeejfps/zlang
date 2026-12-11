@@ -1,0 +1,364 @@
+// Clients' connections (PLAN.md §5.3): WebSocket over HTTP, JSON messages (proto). `serve`
+// accepts, and runs each connection in a task of its own:
+//
+// - The handshake, then the client's first message within HELLO_NS: a hello of this protocol's
+//   version with the server's token, answered `welcome`. Anything else is answered `refused`,
+//   a wrong token after WRONG_TOKEN_NS, and the connection closes.
+// - Then two tasks (§4.10): this one reads the client's messages and answers each request with
+//   a `reply`; the sending task sends the project and thread lists whenever they change, and the
+//   events of the threads the client follows, each after the last it was sent. It waits for
+//   either in the hub (sync::when), and sends outside the lock.
+
+use std::{Clock, Fs, Mem, Net, Proc, Threads, alloc, arena, clock, fixed, heap, http, json, list, mem, net, slice, sync, task, thread, utf8, websocket}
+
+namespace conn {
+    const SECOND: u64 = 1000000000
+    const HELLO_NS: u64 = 10 * SECOND
+    const WRONG_TOKEN_NS: u64 = SECOND
+    // The longest message a client may send, whose buffer each connection holds, and the most
+    // events text one message sends (a single longer event is sent alone).
+    const MESSAGE_MOST: usize = 4194304
+    const EVENTS_MOST: usize = 1048576
+    // Scratch memory a client's message is decoded into.
+    const SCRATCH_MOST: usize = 268435456
+
+    // What a connection needs to know of the server: its data folder and its token.
+    struct Server { data: []u8, token: []u8 }
+
+    // Accepts connections until cancelled, which cancels them.
+    fn serve { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), listener: net::Listener, server: Server } -> ! {
+        let mut conns = task::Group{ failures = task::Failures::keep, .. }
+        while true {
+            let socket = net::accept{ &net, listener } iferr err{ error } {
+                if error is net::aborted { continue }
+                if error is net::too_many_open {
+                    thread::sleep{ &threads, nanoseconds = SECOND / 10 }
+                    continue
+                }
+                return error
+            }
+            task::start_concurrent_in{ &threads, group = &conns, run = connection{ &net, &threads, &proc, &fs, &mem, &clock, &hub, socket, server, _ } } iferr {
+                net::close{ &net, socket }
+            }
+        }
+    }
+
+    fn connection { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), socket: net::Socket, server: Server } -> ! {
+        defer net::close{ &net, socket }
+        let mut buffer: [16384]u8
+        let mut fields: [100]http::Header
+        let mut headers = fields[..]
+        let mut conn = http::open{ stream = http::Stream::plain{ socket }, buffer = buffer[..] }
+        _ = try http::serve_connection{ &net, &conn, &headers, limits = http::Limits{ .. }, handle = answer{ &threads, &proc, &fs, &mem, &clock, &hub, server, _ } }
+    }
+
+    fn answer { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), server: Server, mut net: Net, exchange: http::Exchange } -> ! {
+        if not websocket::is_handshake{ request = exchange.request } {
+            return http::respond{ &net, exchange, status = 404, headers = [], body = "zultree-server: connect with WebSocket\n" }
+        }
+        let mut socket = try websocket::accept{ &net, &threads, exchange, protocol = "" }
+        // A connection that fails ends; what it failed with is its own.
+        talk{ &net, &threads, &proc, &fs, &mem, &clock, &hub, server, receiver = &socket.receiver, sender = &socket.sender } iferr {}
+    }
+
+    // A message the server sends, written as JSON into memory from std's heap.
+    fn send { mut net: Net, mut threads: Threads, mut mem: Mem, mut sender: websocket::Sender, message: proto::ToClient } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ &writer }
+        try proto::write_to_client{ &writer, value = message }
+        try websocket::send_text{ &net, &threads, &sender, text = utf8::of{ chars = json::view{ writer } } }
+    }
+
+    // A connection, from the client's first message.
+    fn talk { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), server: Server, mut receiver: websocket::Receiver, mut sender: websocket::Sender } -> ! {
+        let into = mem::pages{ &mem, size = MESSAGE_MOST } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages = into }
+        let pages = mem::reserve{ &mem, size = SCRATCH_MOST } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages }
+
+        let first = task::run_within{ cancel = &threads, nanoseconds = HELLO_NS, run = websocket::receive{ &net, &threads, &receiver, &sender, into, _ } } iferr { return }
+        let text{ text } = first else { return }
+        if let reason = proto::check_hello{ text = text.bytes, heap = &scratch, realloc = arena::alloc } {
+            return refuse{ &net, &threads, &mem, &sender, reason }
+        }
+        let mut reader = json::Reader{ input = text.bytes, .. }
+        let hello = try proto::read_to_server{ &reader, heap = &scratch, realloc = arena::alloc }
+        let hello{ token } = hello else { return refuse{ &net, &threads, &mem, &sender, reason = proto::Refusal::not_hello } }
+        if not slice::eq_bytes{ a = token, b = server.token } {
+            thread::sleep{ &threads, nanoseconds = WRONG_TOKEN_NS }
+            return refuse{ &net, &threads, &mem, &sender, reason = proto::Refusal::wrong_token }
+        }
+        try send{ &net, &threads, &mem, &sender, message = proto::ToClient::welcome{ version = proto::VERSION } }
+
+        let id = try sync::with{ guarded = &hub, run = add_conn{ _ } }
+        let mut sending: task::Task(!)
+        try task::start_concurrent{ &threads, task = &sending, run = send_all{ &net, &threads, &mem, &hub, &sender, conn = id, _ } }
+        // However this ends, the sending task ends with it: its connection is gone from the hub.
+        defer sync::with{ guarded = &hub, run = remove_conn{ conn = id, _ } }
+        while true {
+            arena::reset{ heap = &scratch }
+            let message = try websocket::receive{ &net, &threads, &receiver, &sender, into }
+            match message {
+                text{ text } => {
+                    let mut r = json::Reader{ input = text.bytes, .. }
+                    let request = proto::read_to_server{ reader = &r, heap = &scratch, realloc = arena::alloc } iferr { continue }
+                    try handle{ &net, &threads, &proc, &fs, &mem, &clock, &hub, server, &sender, conn = id, request }
+                }
+                binary => {}
+                close => { break }
+            }
+        }
+        sync::with{ guarded = &hub, run = remove_conn{ conn = id, _ } }
+        try task::wait{ &threads, task = &sending }
+    }
+
+    // Refuses a first message, says why, and closes.
+    fn refuse { mut net: Net, mut threads: Threads, mut mem: Mem, mut sender: websocket::Sender, reason: proto::Refusal } -> ! {
+        try send{ &net, &threads, &mem, &sender, message = proto::ToClient::refused{ reason, version = proto::VERSION } }
+        try websocket::close{ &net, &threads, &sender, code = websocket::POLICY_VIOLATION, reason = utf8::from_literal{ "refused" } }
+    }
+
+    // One of the client's messages, after its hello.
+    fn handle { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), server: Server, mut sender: websocket::Sender, conn: u64, request: proto::ToServer } -> ! {
+        let mut why: [4096]u8
+        match request {
+            add_project{ request, path } => {
+                let made = add_project{ &proc, &fs, &mem, &hub, server, path, why = why[..] }
+                match made {
+                    ok{ value } => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = value, thread = null } }
+                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = why[..] } }
+                }
+            }
+            new_thread{ request, project } => {
+                let mut said: slot::Said
+                let made = slot::start_thread{ &proc, &fs, &mem, &hub, data = server.data, project, &said }
+                match made {
+                    ok{ value } => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread = value } }
+                    err{ error } => {
+                        let n = said_into{ error, &said, into = why[..] }
+                        try reply_failure{ &net, &threads, &mem, &sender, request, error, why = why[..n] }
+                    }
+                }
+            }
+            send{ request, thread, text } => {
+                let time = @as(u64, clock::read_wall{ &clock } / 1000000)
+                let sent = sync::with{ guarded = &hub, run = hub::send{ &fs, &mem, thread, time, text, _ } }
+                match sent {
+                    ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread = null } }
+                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = why[..0] } }
+                }
+            }
+            subscribe{ thread, after } => { try sync::with{ guarded = &hub, run = subscribe{ conn, thread, after, _ } } }
+            hello => {}
+            unknown => {}
+        }
+    }
+
+    // What git said about a failed step, as the reply's reason: its length in `into`.
+    fn said_into { error: error, mut said: slot::Said, into: []mut u8 } -> usize {
+        if error is slot::git_failed{ step } {
+            let mut fixed = fixed::new{ buf = into }
+            let mut b = utf8::builder{ realloc = fixed::alloc, heap = &fixed }
+            let n = slot::text_len{ said }
+            utf8::push_fmt{ &b, text = @fmt("can't {}: {}", step, said.out[..n]) } iferr {}
+            return utf8::view{ b }.bytes.len
+        }
+        return 0
+    }
+
+    fn reply { mut net: Net, mut threads: Threads, mut mem: Mem, mut sender: websocket::Sender, request: u32, error: ?[]u8, project: ?u32, thread: ?u64 } -> ! {
+        try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error, project, thread } }
+    }
+
+    // A reply that a request failed: `why` if there is one, otherwise the error's name.
+    fn reply_failure { mut net: Net, mut threads: Threads, mut mem: Mem, mut sender: websocket::Sender, request: u32, error: error, why: []u8 } -> ! {
+        let mut buf: [1024]u8
+        let mut text: []u8 = why
+        if text.len == 0 {
+            let mut fixed = fixed::new{ buf = buf[..] }
+            let mut b = utf8::builder{ realloc = fixed::alloc, heap = &fixed }
+            utf8::push_fmt{ &b, text = @fmt("{}", error) } iferr {}
+            text = utf8::view{ b }.bytes
+        }
+        try reply{ &net, &threads, &mem, &sender, request, error = text, project = null, thread = null }
+    }
+
+    error not_a_repo
+
+    // Adds the project of the git repo `path` is in, at the repo's top folder, and saves the
+    // projects: its id. On not_a_repo, `why` says what git said.
+    fn add_project { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), server: Server, path: []u8, why: []mut u8 } -> !u32 {
+        let mut said: slot::Said
+        try slot::git{ &proc, dir = path, args = ["rev-parse", "--show-toplevel"], &said }
+        let n = slot::text_len{ said }
+        if said.code != 0 or n == 0 {
+            let k = @min(n, why.len)
+            slice::copy(u8){ dst = why[..k], src = said.out[..k] }
+            return not_a_repo
+        }
+        let mut rb: [4096]u8
+        let repo = rb[..n]
+        slice::copy(u8){ dst = repo, src = said.out[..n] }
+        let mut sb: [4096]u8
+        let slot_path = try slot::path_of{ repo, into = sb[..] }
+        let id = try sync::with{ guarded = &hub, run = hub::add_project{ repo, slot = slot_path, _ } }
+        try sync::with{ guarded = &hub, run = store::save_projects{ &fs, &mem, data = server.data, _ } }
+        return id
+    }
+
+    // ---- the connections in the hub
+
+    fn add_conn { mut value: hub::Hub } -> !u64 {
+        let id = value.next_conn
+        value.next_conn = id + 1
+        try list::push{ list = &value.conns, item = hub::Conn{ id, seen_projects = 0, seen_threads = 0, subs = list::new(hub::Sub){ realloc = heap::alloc, heap = value.heap } } }
+        return id
+    }
+
+    // Takes the connection out of the hub, which ends its sending task; nothing, if it is out.
+    fn remove_conn { mut value: hub::Hub, conn: u64 } {
+        let conns = list::items{ list = value.conns }
+        for c at i in conns {
+            if c.id != conn { continue }
+            var_free{ c }
+            conns[i] = conns[conns.len - 1]
+            _ = list::pop{ list = &value.conns }
+            return
+        }
+    }
+
+    fn var_free { c: hub::Conn } {
+        let mut subs = c.subs
+        list::free{ list = &subs }
+    }
+
+    fn find_conn { value: hub::Hub, conn: u64 } -> ?*mut hub::Conn from value {
+        for &c in list::items{ list = value.conns } { if c.id == conn { return &c } }
+        return null
+    }
+
+    // The client follows `thread` from event `after` on; a thread that isn't there is ignored.
+    fn subscribe { mut value: hub::Hub, conn: u64, thread: u64, after: u64 } -> ! {
+        let c = find_conn{ value, conn } ifnull { return }
+        let t = hub::find{ value, id = thread } ifnull { return }
+        let sent = @min(after, log::count{ lines = t.lines })
+        for &s in list::items{ list = c.subs } {
+            if s.thread == thread {
+                s.sent = sent
+                return
+            }
+        }
+        try list::push{ list = &c.subs, item = hub::Sub{ thread, sent } }
+    }
+
+    // Whether the connection has something to send, or is gone.
+    fn has_work { value: hub::Hub, conn: u64 } -> bool {
+        for c in list::items{ list = value.conns } {
+            if c.id != conn { continue }
+            if c.seen_projects < value.projects_version or c.seen_threads < value.threads_version { return true }
+            for s in list::items{ list = c.subs } {
+                for t in list::items{ list = value.threads } {
+                    if t.id == s.thread and log::count{ lines = t.lines } > s.sent { return true }
+                }
+            }
+            return false
+        }
+        return true
+    }
+
+    // The next message to send the connection, in memory from std's heap that the caller frees;
+    // null once the connection is gone.
+    fn take_one { mut value: hub::Hub, mut mem: Mem, conn: u64 } -> !?[]mut u8 {
+        let c = find_conn{ value, conn } ifnull { return null }
+        let mut h = heap::new{ &mem }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ &writer }
+        if c.seen_projects < value.projects_version {
+            c.seen_projects = value.projects_version
+            try write_projects{ value, &writer, &mem }
+            return try copy{ &mem, bytes = json::view{ writer } }
+        }
+        if c.seen_threads < value.threads_version {
+            c.seen_threads = value.threads_version
+            try write_threads{ value, &writer, &mem }
+            return try copy{ &mem, bytes = json::view{ writer } }
+        }
+        for &s in list::items{ list = c.subs } {
+            let t = hub::find{ value, id = s.thread } ifnull { continue }
+            let count = log::count{ lines = t.lines }
+            if count <= s.sent { continue }
+            return try write_events{ &mem, t, &s, count }
+        }
+        return try copy{ &mem, bytes = "" }
+    }
+
+    // `{"type":"events","thread":N,"records":[...]}` of the events after s.sent, at most
+    // EVENTS_MOST bytes of them but at least one, which s.sent then is the last of.
+    fn write_events { mut mem: Mem, t: *mut hub::Thread, mut s: hub::Sub, count: u64 } -> ![]mut u8 {
+        let mut h = heap::new{ &mem }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ &b }
+        try utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"events\",\"thread\":{},\"records\":[", t.id) }
+        let mut n = s.sent + 1
+        let mut size: usize = 0
+        while n <= count {
+            let line = log::get{ lines = t.lines, n }
+            let record = line[..line.len - 1]
+            if size > 0 and size + record.len > EVENTS_MOST { break }
+            if size > 0 { try utf8::push_fmt{ &b, text = @fmt(",") } }
+            try utf8::push_fmt{ &b, text = @fmt("{}", record) }
+            size = size + record.len + 1
+            n = n + 1
+        }
+        try utf8::push_fmt{ &b, text = @fmt("]}}") }
+        s.sent = n - 1
+        return try copy{ &mem, bytes = utf8::view{ b }.bytes }
+    }
+
+    fn write_projects { value: hub::Hub, mut writer: json::Writer(heap::Heap), mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let projects = list::items{ list = value.projects }
+        let out = try alloc::make(proto::Project, heap::Heap){ realloc = heap::alloc, heap = &h, count = projects.len }
+        defer _ = alloc::resize(proto::Project, heap::Heap){ realloc = heap::alloc, heap = &h, mem = out, count = 0 }
+        for p at i in projects { out[i] = proto::Project{ id = p.id, path = p.repo } }
+        try proto::write_to_client{ &writer, value = proto::ToClient::projects{ projects = out } }
+    }
+
+    fn write_threads { value: hub::Hub, mut writer: json::Writer(heap::Heap), mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let threads = list::items{ list = value.threads }
+        let out = try alloc::make(proto::Thread, heap::Heap){ realloc = heap::alloc, heap = &h, count = threads.len }
+        defer _ = alloc::resize(proto::Thread, heap::Heap){ realloc = heap::alloc, heap = &h, mem = out, count = 0 }
+        for t at i in threads {
+            out[i] = proto::Thread{
+                id = t.id,
+                project = t.project,
+                title = list::items{ list = t.title },
+                status = if t.busy or t.pending > 0 { proto::Status::running } else { proto::Status::idle },
+                last_event = log::count{ lines = t.lines },
+                last_time = t.last_time,
+            }
+        }
+        try proto::write_to_client{ &writer, value = proto::ToClient::threads{ threads = out } }
+    }
+
+    fn copy { mut mem: Mem, bytes: []u8 } -> ![]mut u8 {
+        let mut h = heap::new{ &mem }
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = bytes.len }
+        slice::copy(u8){ dst = out, src = bytes }
+        return out
+    }
+
+    // Sends the connection what the hub has for it, until it is gone.
+    fn send_all { mut net: Net, mut threads: Threads, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), mut sender: websocket::Sender, conn: u64 } -> ! {
+        let mut h = heap::new{ &mem }
+        while true {
+            let took = try sync::when{ &threads, guarded = &hub, ready = has_work{ conn, _ }, run = take_one{ &mem, conn, _ } }
+            let bytes = took ifnull { return }
+            defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = bytes, count = 0 }
+            if bytes.len > 0 { try websocket::send_text{ &net, &threads, &sender, text = utf8::of{ chars = bytes } } }
+        }
+    }
+}

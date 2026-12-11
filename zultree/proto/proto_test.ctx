@@ -33,6 +33,10 @@ namespace proto_tests {
         let mut heap = try new_heap{ &mem }
         let to_server: [_][]u8 = [
             "{\"type\":\"hello\",\"version\":1,\"token\":\"k3y\"}",
+            "{\"type\":\"add_project\",\"request\":1,\"path\":\"C:\\\\work\\\\proj\"}",
+            "{\"type\":\"new_thread\",\"request\":2,\"project\":1}",
+            "{\"type\":\"send\",\"request\":3,\"thread\":4,\"text\":\"hi\"}",
+            "{\"type\":\"subscribe\",\"thread\":4,\"after\":0}",
         ]
         for text in to_server {
             try check_same(proto::ToServer){ &t, &heap, text, read = proto::read_to_server, write = proto::write_to_server }
@@ -41,6 +45,10 @@ namespace proto_tests {
             "{\"type\":\"welcome\",\"version\":1}",
             "{\"type\":\"refused\",\"reason\":\"wrong_version\",\"version\":1}",
             "{\"type\":\"events\",\"thread\":7,\"records\":[]}",
+            "{\"type\":\"reply\",\"request\":2,\"thread\":4}",
+            "{\"type\":\"reply\",\"request\":3,\"error\":\"no such thread\"}",
+            "{\"type\":\"projects\",\"projects\":[{\"id\":1,\"path\":\"/work/proj\"}]}",
+            "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"running\",\"last_event\":3,\"last_time\":1764590400000}]}",
             "{\"type\":\"events\",\"thread\":7,\"records\":[{\"n\":1,\"time\":1764590400000,\"agent\":1,\"event\":{\"type\":\"user_text\",\"text\":\"hi \\\"you\\\"\\n\"}},{\"n\":2,\"time\":1764590400001,\"agent\":1,\"event\":{\"type\":\"turn_started\",\"turn\":1}},{\"n\":3,\"time\":1764590400002,\"agent\":1,\"event\":{\"type\":\"text_delta\",\"item\":1,\"text\":\"Hel\"}},{\"n\":4,\"time\":1764590400003,\"agent\":1,\"event\":{\"type\":\"text\",\"item\":1,\"text\":\"Hello\"}},{\"n\":5,\"time\":1764590400004,\"agent\":1,\"event\":{\"type\":\"other\",\"raw\":{\"type\":\"rate_limit_event\",\"used\":[1,2.5,null]}}},{\"n\":6,\"time\":1764590400005,\"agent\":1,\"event\":{\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"cost_usd\":0.25}}},{\"n\":7,\"time\":1764590400006,\"event\":{\"type\":\"turn_ended\",\"turn\":2,\"end\":\"interrupted\",\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}]}",
         ]
         let events: [_][]u8 = [
@@ -105,7 +113,7 @@ namespace proto_tests {
     #test
     fn unknown_variants_are_unknown { mut t: Test, mut mem: Mem } -> ! {
         let mut heap = try new_heap{ &mem }
-        let s = try read_whole(proto::ToServer){ &heap, text = "{\"type\":\"subscribe\",\"thread\":1,\"after\":5}", read = proto::read_to_server }
+        let s = try read_whole(proto::ToServer){ &heap, text = "{\"type\":\"archive\",\"thread\":1}", read = proto::read_to_server }
         @expect(&t, s is unknown)
         let c = try read_whole(proto::ToClient){ &heap, text = "{\"type\":\"todo_changed\",\"list\":{\"groups\":[]}}", read = proto::read_to_client }
         @expect(&t, c is unknown)

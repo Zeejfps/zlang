@@ -20,6 +20,14 @@ namespace proto {
     union ToServer {
         // The first message: the protocol version the client speaks and its device's token.
         hello{ version: u32, token: []u8 },
+        // Adds the git repo at `path`, a path on the server's machine, as a project.
+        add_project{ request: u32, path: []u8 },
+        // Starts a thread in the project, in its slot.
+        new_thread{ request: u32, project: u32 },
+        // Your message to the thread's agent.
+        send{ request: u32, thread: u64, text: []u8 },
+        // Follows a thread: every event after number `after`, then each new one.
+        subscribe{ thread: u64, after: u64 },
         unknown,
     }
 
@@ -38,8 +46,26 @@ namespace proto {
         refused{ reason: Refusal, version: u32 },
         // Events of a thread, in order.
         events{ thread: u64, records: []Record },
+        // The answer to the request numbered `request`: `error` says why it failed, and is null
+        // when it worked; `project` and `thread` are what it made.
+        reply{ request: u32, error: ?[]u8, project: ?u32, thread: ?u64 },
+        // Every project, on connecting and when one is added.
+        projects{ projects: []Project },
+        // Every thread, on connecting and when one is added or changes.
+        threads{ threads: []Thread },
         unknown,
     }
+
+    #json_gen::codec
+    struct Project { id: u32, path: []u8 }
+
+    // A thread: its project, its title (the first line of its first message, empty before one),
+    // whether its agent is working, and its last event's number and time.
+    #json_gen::codec
+    struct Thread { id: u64, project: u32, title: []u8, status: Status, last_event: u64, last_time: u64 }
+
+    #json_gen::codec
+    enum Status: u8 { idle, running, unknown }
 
     #json_gen::codec
     enum Refusal: u8 {

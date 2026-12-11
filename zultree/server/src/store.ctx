@@ -1,0 +1,131 @@
+// What the server keeps on disk besides threads' logs (PLAN.md §4.7): the projects, in
+// state.json in the data folder, and each thread's meta.json in its folder (its project and
+// where its agent works), written when the thread is made. Each is written whole to a new file,
+// then renamed over the old.
+//
+// On start, `load` reads them back, and each thread's log (log::load), whose events give the
+// rest: its title, its agent's session, its last item and turn. A project's slot is its newest
+// thread's.
+
+use std::{Fs, Mem, alloc, arena, fs, heap, json, list, mem, slice, utf8}
+
+namespace store {
+    #json_gen::codec
+    struct Saved { projects: []SavedProject }
+
+    #json_gen::codec
+    struct SavedProject { id: u32, repo: []u8, slot: []u8 }
+
+    #json_gen::codec
+    struct ThreadMeta { id: u64, project: u32, cwd: []u8 }
+
+    error bad_file{ path: []u8 }
+
+    // Scratch memory for reading a saved file, and a log's records.
+    const SCRATCH_MOST: usize = 1073741824
+
+    // Writes `bytes` to `path` whole: to `path`.new, then renamed over `path`.
+    fn replace { mut fs: Fs, path: []u8, bytes: []u8 } -> ! {
+        let mut buf: [4096]u8
+        if path.len + 4 > buf.len { return data::too_long }
+        slice::copy(u8){ dst = buf[..path.len], src = path }
+        slice::copy(u8){ dst = buf[path.len..path.len + 4], src = ".new" }
+        let fresh = buf[..path.len + 4]
+        _ = try fs::write_all{ &fs, path = fresh, bytes }
+        try fs::rename{ &fs, from = fresh, to = path }
+    }
+
+    // Saves the projects to the data folder's state.json.
+    fn save_projects { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8 } -> ! {
+        let mut h = heap::new{ &mem }
+        let projects = list::items{ list = value.projects }
+        let saved = try alloc::make(SavedProject, heap::Heap){ realloc = heap::alloc, heap = &h, count = projects.len }
+        defer _ = alloc::resize(SavedProject, heap::Heap){ realloc = heap::alloc, heap = &h, mem = saved, count = 0 }
+        for p at i in projects { saved[i] = SavedProject{ id = p.id, repo = p.repo, slot = p.slot } }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ &writer }
+        try write_saved{ &writer, value = Saved{ projects = saved } }
+        try json::end_line{ &writer }
+        let mut buf: [4096]u8
+        try replace{ &fs, path = try data::join{ into = buf[..], dir = data, name = "state.json" }, bytes = json::view{ writer } }
+    }
+
+    // Writes thread `id`'s meta.json into its folder `dir`.
+    fn write_meta { mut fs: Fs, mut mem: Mem, dir: []u8, id: u64, project: u32, cwd: []u8 } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ &writer }
+        try write_thread_meta{ &writer, value = ThreadMeta{ id, project, cwd } }
+        try json::end_line{ &writer }
+        let mut buf: [4096]u8
+        try replace{ &fs, path = try data::join{ into = buf[..], dir, name = "meta.json" }, bytes = json::view{ writer } }
+    }
+
+    // Reads the projects and the threads in the data folder `data` into the hub, which is empty.
+    fn load { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8 } -> ! {
+        let pages = mem::reserve{ &mem, size = SCRATCH_MOST } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages }
+        let mut buf: [4096]u8
+        let state = try data::join{ into = buf[..], dir = data, name = "state.json" }
+        if not (fs::size{ &fs, path = state } is fs::not_found) {
+            let text = try fs::read_all{ &fs, heap = &scratch, realloc = arena::alloc, path = state }
+            let mut reader = json::Reader{ input = text, .. }
+            let saved = read_saved{ &reader, heap = &scratch, realloc = arena::alloc } iferr { return bad_file{ path = "state.json" } }
+            for p in saved.projects {
+                let id = try hub::add_project{ &value, repo = p.repo, slot = p.slot }
+                // add_project numbers projects as they come; the saved ids are kept.
+                let made = hub::find_project{ value, id } ifnull { continue }
+                made.id = p.id
+                value.next_project = @max(value.next_project, p.id + 1)
+            }
+        }
+        arena::reset{ heap = &scratch }
+
+        let mut tb: [4096]u8
+        let threads_dir = try data::join{ into = tb[..], dir = data, name = "threads" }
+        let names = fs::list{ &fs, heap = &scratch, realloc = arena::alloc, path = threads_dir } iferr err{ error } {
+            if error is fs::not_found { return }
+            return error
+        }
+        for name in names {
+            let id = utf8::parse_u64{ s = utf8::of{ chars = name } } ifnull { continue }
+            let m = arena::mark{ heap = scratch }
+            try load_thread{ &value, &fs, &mem, &scratch, threads_dir, name, id }
+            arena::restore{ heap = &scratch, to = m }
+        }
+    }
+
+    // Reads thread `id`, in folder `name` of `threads_dir`, into the hub.
+    fn load_thread { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, mut scratch: arena::Arena, threads_dir: []u8, name: []u8, id: u64 } -> ! {
+        let mut db: [4096]u8
+        let dir = try data::join{ into = db[..], dir = threads_dir, name }
+        let mut mb: [4096]u8
+        let meta_path = try data::join{ into = mb[..], dir, name = "meta.json" }
+        let text = fs::read_all{ &fs, heap = &scratch, realloc = arena::alloc, path = meta_path } iferr err{ error } {
+            if error is fs::not_found { return }        // a thread whose making failed before its meta
+            return error
+        }
+        let mut reader = json::Reader{ input = text, .. }
+        let meta = read_thread_meta{ &reader, heap = &scratch, realloc = arena::alloc } iferr { return bad_file{ path = "meta.json" } }
+        try hub::add_thread{ &value, &fs, id, project = meta.project, dir, cwd = meta.cwd }
+        value.next_id = @max(value.next_id, id + 1)
+        let t = hub::find{ value, id } ifnull { return }
+        let mut eb: [4096]u8
+        try log::load{ &fs, &mem, heap = value.heap, lines = &t.lines, path = try data::join{ into = eb[..], dir, name = "events.jsonl" } }
+        // What the events say of the thread.
+        for n in 1..log::count{ lines = t.lines } + 1 {
+            let m = arena::mark{ heap = scratch }
+            let mut lr = json::Reader{ input = log::get{ lines = t.lines, n }, .. }
+            let record = try proto::read_record{ reader = &lr, heap = &scratch, realloc = arena::alloc }
+            _ = try hub::note{ t, time = record.time, event = record.event }
+            arena::restore{ heap = &scratch, to = m }
+        }
+        // A turn running when the server stopped ended then.
+        t.busy = false
+        t.pending = 0
+        if meta.project != 0 {
+            if let p = hub::find_project{ value, id = meta.project } { p.holder = @max(p.holder, id) }
+        }
+    }
+}
