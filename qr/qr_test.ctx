@@ -1,0 +1,127 @@
+// qr's codes against segno 1.6.6's (a Python QR encoder), compared by the CRC-32 of their
+// modules, row by row, a byte each (1 where dark). segno's write_padding_bits was corrected
+// first: where the bits already end a byte it adds 8 zero bits, not none. FORCED holds every version at every level,
+// with the mask given. The cases of the_smallest_version... are texts at segno's smallest
+// version, each with the mask whose code (segno's, with that mask) has the lowest penalty as
+// qr scores it: segno scores masks its own way, before the format bits are drawn, and picks
+// others.
+
+use std::{Test, crc32, fixed, utf8}
+
+namespace qr_tests {
+    // [level][version - 1]: version v, mask v % 8, text "zultree".
+    const FORCED: [4][40]u32 = [
+        [0x8141e601, 0x85e04878, 0x0033068f, 0x8318add5, 0x4f9ed712, 0x34e43b57, 0x3085bc70, 0x6907b220, 0x61ecb04a, 0xbe6c09d8, 0x2433b470, 0x4e2cc1b8, 0xc68a3447, 0xdeca0877, 0x05c7e521, 0x1456c642, 0x9f26073f, 0x88d10bf1, 0xeec7e535, 0xca77d3bf, 0x97905a35, 0xa0660b46, 0x97d760de, 0x507a4c04, 0x258ea538, 0x4e8ac403, 0xfa688b65, 0x97af4147, 0xde5d0574, 0x73600654, 0x1a0176b8, 0xb5861442, 0xa058770b, 0xa9493bb4, 0x867f45fc, 0xe1014095, 0x61953837, 0x4426105e, 0x9b748b73, 0xfcef372d],
+        [0xe45b3eeb, 0xe56e8269, 0x80baf846, 0xb6b197ae, 0xd4919aee, 0x33920912, 0x54804683, 0x2bf106f6, 0xf2a9da97, 0x25c47297, 0x083687dd, 0x4d626c36, 0x359cf271, 0xb216a45e, 0x5ea8f3e5, 0x1984bd31, 0x5ba1086d, 0x54c45c9b, 0x5a9b408d, 0xd67f8522, 0xa6a98045, 0x3d226bcc, 0xbb91b144, 0x9f8816b3, 0x74ec4817, 0x110e1f95, 0x5b75573d, 0x925ffec9, 0x711f17da, 0x5ba362b1, 0xae080fb2, 0x92b05f54, 0x634b0cb8, 0xdb1d9d05, 0xa0ff0227, 0x4d4bcb94, 0xfff47aab, 0x832c3bd4, 0x57c0499b, 0x9380f03b],
+        [0x09c77694, 0x4e91929c, 0x86d49314, 0x2b05d8b3, 0x50de7161, 0xaa4a2475, 0xe3ebcba3, 0x75ff0490, 0x4520370f, 0xa54c8685, 0x251054a1, 0x4ca42d32, 0x2f46e8b0, 0xefd69a69, 0xa59421e4, 0xe88c1f45, 0x51384ded, 0x518c9e2d, 0x1f53e13b, 0x9c15c044, 0x1a8bc3ca, 0x1ee1de70, 0x5d20198d, 0xe8a3f1cd, 0x7a33a1e1, 0xe33ba296, 0x8800c34b, 0xc822ccff, 0xad76fe08, 0x8d6c2c18, 0xc421e35c, 0xa9216899, 0x0fb57f29, 0xc23f77c8, 0x5f463223, 0xa3171ecb, 0x462a6fd9, 0x797e491d, 0xac311e6a, 0xf0bc93e1],
+        [0x15a5d372, 0x0b1b0358, 0xafa45a19, 0x5b4b3f65, 0x55bc3870, 0x2ad26fb6, 0x47c79ef6, 0x90d99be1, 0x6d1dfe1b, 0xabde53b2, 0xcf130b3b, 0xb1493091, 0x162ba204, 0xf6ea485b, 0x762409cd, 0x6f2744a2, 0x31f65232, 0x5cd676dc, 0x9a39a177, 0x2bf332d3, 0x65c1c5d4, 0x886bb752, 0x55056b1d, 0xbb4d6983, 0xa36d907a, 0xad490b24, 0xd52b41d3, 0x21a9d6a4, 0x802764e6, 0xb5e33fc0, 0x43505707, 0x38a55509, 0x220a405d, 0xcfb96610, 0x63a3e84c, 0x90b6d114, 0x359f9c9e, 0xadc0b0cb, 0x71ba0126, 0xcf8c79c0],
+    ]
+
+    struct Auto { text: []u8, ecc: qr::Ecc, version: u8, mask: u8, crc: u32 }
+
+    const URL: []u8 = "zultree://127.0.0.1:7421/pair/ABCDE-FGHJK"
+    const HELLO: []u8 = "Hello, world! 123"
+    const UTF8: []u8 = "été ☃"
+
+    fn crc_of { code: qr::Code } -> u32 {
+        return crc32::update{ crc = 0, bytes = code.modules[..code.size * code.size] }
+    }
+
+    fn level { i: usize } -> qr::Ecc {
+        return match i { 0 => qr::Ecc::low, 1 => qr::Ecc::medium, 2 => qr::Ecc::quartile, else => qr::Ecc::high }
+    }
+
+    #test
+    fn every_version_and_level_matches_segno { mut t: Test } -> ! {
+        let mut code: qr::Code
+        for e in 0..4 {
+            for v in 1..41 {
+                try qr::encode{ text = "zultree", options = qr::Options{ ecc = level{ i = e }, min_version = @as(u8, v), mask = @as(u8, v % 8) }, &code }
+                @require(&t, code.version == v)
+                @require(&t, code.size == 17 + 4 * v)
+                @expect(&t, crc_of{ code } == FORCED[e][v - 1])
+            }
+        }
+    }
+
+    #test
+    fn the_smallest_version_and_the_best_mask_match_segno { mut t: Test } -> ! {
+        let mut xs: [100]u8 = ['x'; 100]
+        let mut ys: [500]u8 = ['y'; 500]
+        let mut zs: [1200]u8 = ['z'; 1200]
+        let cases: [28]Auto = [
+            Auto{ text = URL, ecc = qr::Ecc::low, version = 3, mask = 7, crc = 0x3807aa9f },
+            Auto{ text = URL, ecc = qr::Ecc::medium, version = 3, mask = 3, crc = 0x49bbe67e },
+            Auto{ text = URL, ecc = qr::Ecc::quartile, version = 4, mask = 4, crc = 0x1d0a87fa },
+            Auto{ text = URL, ecc = qr::Ecc::high, version = 5, mask = 6, crc = 0xd09c02f7 },
+            Auto{ text = "a", ecc = qr::Ecc::low, version = 1, mask = 0, crc = 0xaccf8021 },
+            Auto{ text = "a", ecc = qr::Ecc::medium, version = 1, mask = 5, crc = 0x7e1716cf },
+            Auto{ text = "a", ecc = qr::Ecc::quartile, version = 1, mask = 0, crc = 0x039a4e67 },
+            Auto{ text = "a", ecc = qr::Ecc::high, version = 1, mask = 6, crc = 0x83e06840 },
+            Auto{ text = HELLO, ecc = qr::Ecc::low, version = 1, mask = 3, crc = 0xc1008c5e },
+            Auto{ text = HELLO, ecc = qr::Ecc::medium, version = 2, mask = 6, crc = 0xc466defe },
+            Auto{ text = HELLO, ecc = qr::Ecc::quartile, version = 2, mask = 2, crc = 0x99f858e2 },
+            Auto{ text = HELLO, ecc = qr::Ecc::high, version = 3, mask = 6, crc = 0xf060771b },
+            Auto{ text = xs[..], ecc = qr::Ecc::low, version = 5, mask = 0, crc = 0x3a17bc89 },
+            Auto{ text = xs[..], ecc = qr::Ecc::medium, version = 6, mask = 3, crc = 0xd37f5d8c },
+            Auto{ text = xs[..], ecc = qr::Ecc::quartile, version = 8, mask = 0, crc = 0x3dc8ce9a },
+            Auto{ text = xs[..], ecc = qr::Ecc::high, version = 10, mask = 0, crc = 0xa6f005f8 },
+            Auto{ text = ys[..], ecc = qr::Ecc::low, version = 15, mask = 2, crc = 0x1b5d186e },
+            Auto{ text = ys[..], ecc = qr::Ecc::medium, version = 17, mask = 2, crc = 0x6d6e0e87 },
+            Auto{ text = ys[..], ecc = qr::Ecc::quartile, version = 21, mask = 1, crc = 0x2fdac325 },
+            Auto{ text = ys[..], ecc = qr::Ecc::high, version = 24, mask = 1, crc = 0xb5f3c113 },
+            Auto{ text = zs[..], ecc = qr::Ecc::low, version = 25, mask = 1, crc = 0x531dcca6 },
+            Auto{ text = zs[..], ecc = qr::Ecc::medium, version = 29, mask = 0, crc = 0xe9b072e9 },
+            Auto{ text = zs[..], ecc = qr::Ecc::quartile, version = 34, mask = 4, crc = 0x2dc14c8b },
+            Auto{ text = zs[..], ecc = qr::Ecc::high, version = 39, mask = 1, crc = 0xe9fd5926 },
+            Auto{ text = UTF8, ecc = qr::Ecc::low, version = 1, mask = 2, crc = 0xe43ec658 },
+            Auto{ text = UTF8, ecc = qr::Ecc::medium, version = 1, mask = 2, crc = 0xe9e934df },
+            Auto{ text = UTF8, ecc = qr::Ecc::quartile, version = 1, mask = 7, crc = 0xe9be4ee0 },
+            Auto{ text = UTF8, ecc = qr::Ecc::high, version = 2, mask = 2, crc = 0xea2604eb },
+        ]
+        let mut code: qr::Code
+        for c in cases {
+            try qr::encode{ text = c.text, options = qr::Options{ ecc = c.ecc, .. }, &code }
+            @expect(&t, code.version == c.version)
+            @expect(&t, code.mask == c.mask)
+            @expect(&t, crc_of{ code } == c.crc)
+        }
+    }
+
+    #test
+    fn version_40_holds_2953_bytes_at_low_and_no_more { mut t: Test } -> ! {
+        let mut big: [2954]u8 = ['a'; 2954]
+        let mut code: qr::Code
+        try qr::encode{ text = big[..2953], options = qr::Options{ ecc = qr::Ecc::low, .. }, &code }
+        @expect(&t, code.version == 40)
+        @expect(&t, qr::encode{ text = big[..], options = qr::Options{ ecc = qr::Ecc::low, .. }, &code } is qr::too_long)
+        @expect(&t, qr::encode{ text = big[..1274], options = qr::Options{ ecc = qr::Ecc::high, .. }, &code } is qr::too_long)
+        @expect(&t, qr::encode{ text = "a", options = qr::Options{ min_version = 41, .. }, &code } is qr::bad_options)
+        @expect(&t, qr::encode{ text = "a", options = qr::Options{ mask = 8, .. }, &code } is qr::bad_options)
+    }
+    // Version 1 with its margin is 29 modules a side: 15 lines of half blocks. The first two
+    // lines are the margin's, light; the third starts with 4 light modules, then the top left
+    // finder's corner, dark in both rows.
+    #test
+    fn a_terminal_gets_two_rows_a_line { mut t: Test } -> ! {
+        let mut code: qr::Code
+        try qr::encode{ text = "a", options = qr::Options{ .. }, &code }
+        let mut buf: [8192]u8
+        let mut heap = fixed::new{ buf = buf[..] }
+        let mut b = utf8::builder{ realloc = fixed::alloc, &heap }
+        try utf8::push_fmt{ &b, text = @fmt("{}", qr::write_terminal{ code, _ }) }
+        let text = utf8::view{ b }.bytes
+        let mut lines: usize = 0
+        for c in text { lines = lines + @as(usize, c == '\n') }
+        @expect(&t, lines == 15)
+        let start: []u8 = "\x1b[30;107m"
+        let blank: [29]u8 = [' '; 29]
+        @require(&t, text.len > start.len + 29)
+        @expect(&t, text[..start.len] == start)
+        @expect(&t, text[start.len..start.len + 29] == blank[..])
+        let third = 2 * (start.len + 29 + 5) + start.len
+        @expect(&t, text[start.len + 34..2 * (start.len + 34)] == text[..start.len + 34])
+        @expect(&t, text[third..third + 4] == "    ")
+        @expect(&t, text[third + 4..third + 7] == "█")
+    }
+}

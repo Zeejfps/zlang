@@ -1,0 +1,35 @@
+// What a program sees of qr (the comments in qr.ctx have the details): a QR code of some text,
+// and the code drawn for a terminal. A program adds this directory; it needs std alone.
+
+use std::fmt
+
+namespace qr {
+    // The most modules a side has (version 40), and in all.
+    const MOST_SIZE: usize = 177
+    const MOST_MODULES: usize = 31329
+
+    // How much of a code may be lost and still read: about 7%, 15%, 25% and 30%.
+    enum Ecc: u8 { low, medium, quartile, high }
+
+    // `ecc`, and the smallest version (1 to 40) to use. A `mask` (0 to 7) is used as it is,
+    // instead of the one that reads best.
+    struct Options { ecc: Ecc = Ecc::medium, min_version: u8 = 1, mask: ?u8 = null }
+
+    // A code: its version, its side in modules (17 + 4 * version), the mask it uses, and its
+    // modules, row by row, 1 where dark, in the first size * size.
+    struct Code { version: u8, size: usize, mask: u8, modules: [31329]u8 }
+
+    error too_long                      // the text doesn't fit in version 40 at this level
+    error bad_options{ why: []u8 }
+
+    // The smallest code of `text` at options.ecc, from options.min_version up, into `code`.
+    fn encode { text: []u8, options: Options, mut code: Code } -> error(too_long, bad_options)!
+
+    // Whether the module in column x, row y is dark.
+    fn is_dark { code: Code, x: usize, y: usize } -> bool
+
+    // The code for a terminal, with a margin of 4 light modules: two rows of modules a line,
+    // in half blocks, dark on light whatever the terminal's colours are (ANSI colours), each
+    // line ended with "\n".
+    fn write_terminal(E: error) { put: fmt::Put(E), code: Code } -> E! from put
+}
