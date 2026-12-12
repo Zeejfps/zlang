@@ -99,6 +99,7 @@ namespace ui_sdl {
     extern fn SDL_GetWindowBordersSize { mut sdl: Sdl, window: *mut SdlWindow, top: ?*mut i32, left: ?*mut i32, bottom: ?*mut i32, right: ?*mut i32 } -> i32
     extern fn SDL_ShowWindow { mut sdl: Sdl, window: *mut SdlWindow }
     extern fn SDL_HideWindow { mut sdl: Sdl, window: *mut SdlWindow }
+    extern fn SDL_RaiseWindow { mut sdl: Sdl, window: *mut SdlWindow }
     extern fn SDL_SetWindowOpacity { mut sdl: Sdl, window: *mut SdlWindow, opacity: f32 } -> i32
 
     const WINDOW_BORDERLESS: u32 = 0x10

@@ -164,8 +164,8 @@ namespace e2e_tests {
         @expect(&t, es[1].whole)
         @expect(&t, text_of{ e = es[1] } == "notes.txt")
         @expect(&t, es[2].kind == client::Kind::turn)
-        let ended = text_of{ e = es[2] }
-        @expect(&t, ended.len > 12 and ended[..12] == "Turn 1 done:")
+        let ended = es[2].ended ifnull client::TurnEnded{ turn = 0, end = proto::TurnEnd::unknown, input_tokens = 0, output_tokens = 0, cost_usd = null }
+        @expect(&t, ended.turn == 1 and ended.end == proto::TurnEnd::done)
         // The thread list knows the thread by its first message.
         let th = list::items{ list = c.threads }
         @require(&t, th.len == 1)

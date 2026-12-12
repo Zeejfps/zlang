@@ -1,0 +1,18 @@
+// The store's reload order (store.ctx): thread folders list as their names sort, "10" before "2",
+// and the hub, whose order the thread list a client gets is in, takes them by id.
+
+use std::Test
+
+#test
+fn loads_thread_folders_in_the_order_of_their_ids { mut t: Test } {
+    // the folders as the file system lists them: 1, 10, 2, ..., 9
+    let names: [10]u64 = [1, 10, 2, 3, 4, 5, 6, 7, 8, 9]
+    let mut ids: [10]store::FolderId
+    for id at i in names { ids[i] = store::FolderId{ id, at = i } }
+    store::sort_ids{ ids = ids[..] }
+    let mut ordered = true
+    for f at i in ids { ordered = ordered and f.id == @as(u64, i + 1) }
+    @expect(&t, ordered)
+    // and each keeps where its name is
+    @expect(&t, ids[9].id == 10 and ids[9].at == 1 and ids[1].at == 2)
+}

@@ -87,6 +87,7 @@ namespace ui_sdl {
         owners: OwnerCalls,                        // how set_owner reaches the window system
         cursors: [8]?*mut Cursor,                  // SDL's system cursors by ui::Cursor, made when first asked for
         cursor: ui::Cursor, has_cursor: bool,      // the cursor set last
+        focused: ?Window,                          // the window with the keyboard focus (the main one at the start)
         text_input: bool, text_rect: Rect,         // whether OS text input is on, and its rectangle
         copy: []mut u8,                            // the clipboard text going out, NUL-terminated for SDL
         paste: []mut u8, paste_len: usize, has_paste: bool,   // the clipboard text coming in
@@ -155,7 +156,7 @@ namespace ui_sdl {
             context, windows = [WindowSlot{ .. }; 16], current = 0, raises = 1, offscreen = hidden, held = 0,
             monitors = [Monitor{ .. }; 16], monitor_count = 0, owners = OwnerCalls{ .. },
             cursors = [null; 8], cursor = ui::Cursor::arrow, has_cursor = false,
-            text_input = false, text_rect = Rect{ x = 0, y = 0, w = 0, h = 0 },
+            focused = MAIN_WINDOW, text_input = false, text_rect = Rect{ x = 0, y = 0, w = 0, h = 0 },
             copy, paste, paste_len = 0, has_paste = false, paste_window = MAIN_WINDOW, cut = 0, watch,
             title = &title_cell[0], follow = TitleFollow{ .. },
         }
@@ -503,6 +504,7 @@ namespace ui_sdl {
         match event {
             button{ down, button } => { hold_pointer{ &sdl, &host, button, down } }
             focus{ gained } => {
+                note_focus{ focused = &host.focused, window, gained }
                 if gained {
                     if let w = window { raise_window{ &host, window = w } }
                 } else {
@@ -679,9 +681,13 @@ namespace ui_sdl {
     // coordinates), the clipboard set from `copy`, and on `paste` the clipboard read into the
     // host, which `poll` hands over next as Event::paste for that window. Nothing is done twice:
     // the cursor and text input change only when the request does.
+    // OS text input is one for the program, so only the window with the keyboard focus turns it on
+    // or off: another window's frame, drawn after, leaves it as the focused one asked
+    // (`decide_text_input`).
     fn apply_requests { mut sdl: Sdl, mut host: Host, window: Window, requests: ui::Requests, pointer_scale: f32 } {
         set_cursor{ &sdl, &host, cursor = requests.cursor }
-        if requests.text_input {
+        let change = decide_text_input{ focused = host.focused, window, wanted = requests.text_input, on = host.text_input }
+        if change == TextInputChange::start or change == TextInputChange::keep {
             let s = if pointer_scale > 0.0 { 1.0 / pointer_scale } else { 1.0 }
             let r = requests.text_rect
             let rect = Rect{ x = to_int{ v = @as(f32, r.x) * s }, y = to_int{ v = @as(f32, r.y) * s }, w = to_int{ v = @as(f32, r.w) * s }, h = to_int{ v = @as(f32, r.h) * s } }
@@ -693,7 +699,7 @@ namespace ui_sdl {
                 SDL_SetTextInputRect{ &sdl, rect = &rect }
                 host.text_rect = rect
             }
-        } else if host.text_input {
+        } else if change == TextInputChange::stop {
             SDL_StopTextInput{ &sdl }
             host.text_input = false
         }
@@ -703,6 +709,30 @@ namespace ui_sdl {
             host.paste_window = window
         }
     }
+
+    // What a window's frame does to OS text input (`apply_requests`).
+    enum TextInputChange: u8 { none, start, keep, stop }
+
+    // A frame of `window` that `wanted` text input, with it `on` or not: only the window with the
+    // keyboard focus (`focused`) starts, keeps (its rectangle) or stops it.
+    fn decide_text_input { focused: ?Window, window: Window, wanted: bool, on: bool } -> TextInputChange {
+        if focused != window { return TextInputChange::none }
+        if wanted { return if on { TextInputChange::keep } else { TextInputChange::start } }
+        return if on { TextInputChange::stop } else { TextInputChange::none }
+    }
+
+    // The window with the keyboard focus after a focus event of `window`: it when gained; none when
+    // it lost it (another window's gain comes on its own).
+    fn note_focus { mut focused: ?Window, window: ?Window, gained: bool } {
+        if gained {
+            if window != null { focused = window }
+        } else if focused == window {
+            focused = null
+        }
+    }
+
+    // The window with the keyboard focus, or none (another program has it).
+    fn get_focused_window { host: Host } -> ?Window { return host.focused }
 
     fn to_int { v: f32 } -> i32 {
         if not (v > -1000000.0) { return -1000000 }

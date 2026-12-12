@@ -1,0 +1,140 @@
+// The settings file (settings.ctx): the settings and the layouts written and read back, a broken
+// file refused whole, and what reads in part.
+
+use std::{Fs, Mem, Test, alloc, fs, heap, json, list, slice, test}
+
+fn write_text { mut h: heap::Heap, settings: desk::Settings, layouts: desk::Layouts } -> ![]u8 {
+    let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+    try desk::write_settings(heap::Heap){ &writer, settings, layouts }
+    return json::view{ writer }
+}
+
+#test
+fn writes_and_reads_the_settings_and_layouts { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut layouts = try desk::make_layouts{ heap = &h }
+    // Review saved with Todos hidden; then Threads hidden in it as it is now; a thread open
+    @require(&t, ui::hide_dock_tab{ layout = &layouts.layout, tab = desk::TAB_TODOS })
+    @require(&t, try desk::save_layout_as{ &layouts, name = "Review" })
+    @require(&t, ui::hide_dock_tab{ layout = &layouts.layout, tab = desk::TAB_THREADS })
+    _ = desk::open_tab{ layout = &layouts.layout, focus = desk::Focus{ .. }, tab = 256 }
+    let mut settings = desk::Settings{ theme = ui::ThemeChoice::light, .. }
+    let tag: []u8 = "en-XA"
+    for c at i in tag { settings.lang[i] = c }
+    settings.lang_len = tag.len
+    let text = try write_text{ &h, settings, layouts }
+    let read = try desk::read_settings{ text, heap = &h }
+    // the settings, the current layout and the names as they were
+    @expect(&t, read.settings.theme == ui::ThemeChoice::light and read.settings.lang[..read.settings.lang_len] == tag)
+    @expect(&t, read.layouts.current == 1 and read.layouts.named.len == 2)
+    let review: []u8 = list::items{ list = read.layouts.named }[1].name[..6]
+    @expect(&t, review == "Review")
+    // the current layout as it was left (Threads hidden too), without the thread's tab
+    @expect(&t, ui::is_dock_tab_hidden{ layout = read.layouts.layout, tab = desk::TAB_THREADS } and ui::is_dock_tab_hidden{ layout = read.layouts.layout, tab = desk::TAB_TODOS })
+    @expect(&t, ui::find_dock_tab_at{ layout = read.layouts.layout, tab = 256 } == null)
+    // and Review's saved form with Threads shown: Reset this layout goes back to it
+    @expect(&t, desk::has_panel{ layout = list::items{ list = read.layouts.named }[1].saved, tab = desk::TAB_THREADS })
+    // written again, the same text
+    @expect(&t, try write_text{ &h, settings = read.settings, layouts = read.layouts } == text)
+}
+
+#test
+fn refuses_a_file_that_is_not_one { mut t: Test, mut mem: Mem } {
+    let mut h = heap::new{ &mem }
+    // not JSON, not an object, a version past the app's
+    @expect(&t, not (desk::read_settings{ text = "{", heap = &h } is ok))
+    @expect(&t, not (desk::read_settings{ text = "[]", heap = &h } is ok))
+    @expect(&t, desk::read_settings{ text = "{\"version\":9}", heap = &h } is desk::newer_settings)
+    // settings followed by something else
+    @expect(&t, not (desk::read_settings{ text = "{\"version\":1,\"theme\":\"light\"}garbage", heap = &h } is ok))
+    @expect(&t, desk::read_settings{ text = " {\"version\":1,\"theme\":\"light\"} \n", heap = &h } is ok)
+}
+
+#test
+fn reads_what_it_can { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    // a theme it does not know, a language that is no tag, a later version's key, Default's
+    // layout that does not read, a named one without a name, one past the layouts there are
+    let read = try desk::read_settings{ text = "{\"version\":1,\"theme\":\"blue\",\"language\":\"??\",\"later\":[1,{\"a\":2}],\"current\":5,\"layouts\":[{\"name\":\"\",\"live\":{\"version\":1,\"roots\":[{\"tabs\":[1],\"shown\":2}]}},{\"name\":\"\",\"saved\":{\"version\":1,\"roots\":[null]}}]}", heap = &h }
+    @expect(&t, read.settings.theme == ui::ThemeChoice::system and read.settings.lang_len == 0)
+    @expect(&t, read.layouts.current == 0 and read.layouts.named.len == 1)
+    @expect(&t, read.layouts.layout == desk::make_default_layout{})
+}
+
+// A refused file leaves nothing allocated: the layouts made for it are freed.
+#test
+fn frees_what_a_refused_file_took { mut t: Test, mut mem: Mem } {
+    let mut h = heap::new{ &mem }
+    let before = heap::count_live{ mem }
+    @expect(&t, not (desk::read_settings{ text = "{", heap = &h } is ok))
+    @expect(&t, not (desk::read_settings{ text = "{\"layouts\":[{\"name\":\"x\",\"saved\":{\"version\":1,\"roots\":[null]}}]} 7", heap = &h } is ok))
+    let after = heap::count_live{ mem }
+    @expect(&t, after.bytes == before.bytes and after.blocks == before.blocks)
+}
+
+// `current` names the layout by its place in the file: a broken one before it is left out, and
+// the one named is still the current one.
+#test
+fn keeps_the_current_layout_past_one_left_out { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut layouts = try desk::make_layouts{ heap = &h }
+    @require(&t, try desk::save_layout_as{ &layouts, name = "Broken" })
+    @require(&t, ui::hide_dock_tab{ layout = &layouts.layout, tab = desk::TAB_TODOS })
+    @require(&t, try desk::save_layout_as{ &layouts, name = "Review" })
+    @require(&t, layouts.current == 2)
+    let text = try write_text{ &h, settings = desk::Settings{ .. }, layouts }
+    // Broken's forms spoiled: their version one no reader takes
+    let spoiled = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = text.len }
+    slice::copy(u8){ dst = spoiled, src = text }
+    let mut seen: u32 = 0
+    let view: []u8 = spoiled
+    for i in 0..spoiled.len - 12 {
+        if view[i..i + 11] == "\"version\":3" {
+            seen = seen + 1
+            // the 2nd and 3rd docks written are Broken's saved and live forms
+            if seen == 2 or seen == 3 { spoiled[i + 10] = '9' }
+        }
+    }
+    let read = try desk::read_settings{ text = spoiled, heap = &h }
+    @expect(&t, read.layouts.named.len == 2)
+    let current: []u8 = list::items{ list = read.layouts.named }[read.layouts.current].name[..6]
+    @expect(&t, current == "Review")
+}
+
+// Folders are made past a path's root: a drive, a share, a device path.
+#test
+fn finds_where_a_paths_root_ends { mut t: Test } {
+    @expect(&t, desk::find_root_len{ dir = "C:\\Users\\me" } == 0)
+    @expect(&t, desk::find_root_len{ dir = "/home/me" } == 0)
+    @expect(&t, desk::find_root_len{ dir = "\\\\server\\share\\zultree\\desktop" } == 14)
+    @expect(&t, desk::find_root_len{ dir = "//server/share" } == 14)
+    @expect(&t, desk::find_root_len{ dir = "\\\\?\\C:\\data" } == 6)
+    @expect(&t, desk::find_root_len{ dir = "\\\\?\\UNC\\server\\share\\a" } == 20)
+}
+
+// Each run writes its file under a name of its own.
+#test
+fn names_a_runs_file_in_writing_its_own { mut t: Test } {
+    let mut a: [48]u8 = [0; 48]
+    let mut b: [48]u8 = [0; 48]
+    let n = desk::make_fresh_name{ bytes = [1, 2, 3, 4, 5, 6, 7, 8], into = &a }
+    let m = desk::make_fresh_name{ bytes = [1, 2, 3, 4, 5, 6, 7, 9], into = &b }
+    let x: []u8 = a[..n]
+    @expect(&t, x == "settings.json.0102030405060708.new" and a[..n] != b[..m])
+}
+
+// A later version's file is not read as the app's, so the app writes none over it.
+#test
+fn leaves_a_later_versions_file_alone { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut pb: [4096]u8
+    let dir = try desk::join_path{ into = pb[..], dir = test::dir{ &t }, name = "later-settings" }
+    try desk::make_folders{ &fs, dir }
+    let mut fb: [4096]u8
+    let path = try desk::join_path{ into = fb[..], dir, name = "settings.json" }
+    _ = try fs::write_all{ &fs, path, bytes = "{\"version\":2,\"theme\":\"light\"}" }
+    let loaded = desk::load_settings{ &fs, &mem, heap = &h, dir }
+    _ = fs::remove{ &fs, path } iferr {}
+    _ = fs::remove_dir{ &fs, path = dir } iferr {}
+    @expect(&t, loaded is newer)
+}

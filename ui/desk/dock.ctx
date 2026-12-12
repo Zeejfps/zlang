@@ -24,6 +24,8 @@
 // desktop point of a drag is the main window's pointer on the desktop (`ui_sdl::to_screen_point`),
 // as 12.5's sample does, so a tab can be torn off and dragged over a floating window by a script.
 // A drag that starts in a floating window, and a title bar's, are the real pointer's.
+use std::{Fs, Io, arena}
+
 namespace ui_desk {
     // The least size of a floating window, in logical units.
     const FLOAT_LEAST_WIDTH: f32 = 220.0
@@ -289,6 +291,48 @@ namespace ui_desk {
             docks.preview_shown = true
         }
         owe_frame{ &desk, window }
+    }
+
+    // Every window's last frame as `DIR/PROGRAM-dock-NAME.png` (`--shots DIR`): NAME `main`,
+    // `preview`, or `float1` to `float7` by its root. Windows past `uis` are left out. False when
+    // one could not be written (said on the console).
+    fn write_dock_shots { docks: Docks, mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut heap: arena::Arena, uis: []mut ui::Ui, dir: []u8 } -> bool {
+        let mut ok = true
+        let mut windows: [16]ui_sdl::Window
+        let n = ui_sdl::list_windows{ host = desk.host, into = windows[..] }
+        for w in windows[..n] {
+            let slot = @as(usize, w.slot)
+            if slot >= uis.len { continue }
+            let mut name: [16]u8 = [0; 16]
+            let mut len: usize = 0
+            if w == ui_sdl::MAIN_WINDOW {
+                len = put_bytes{ into = name[..], at = 0, bytes = "main" }
+            } else if is_docks_preview{ docks, window = w } {
+                len = put_bytes{ into = name[..], at = 0, bytes = "preview" }
+            } else {
+                len = put_bytes{ into = name[..], at = 0, bytes = "float" }
+                name[len] = '0' + (find_window_root{ docks, window = w } ifnull 9)
+                len = len + 1
+            }
+            let mut path: [1024]u8
+            let parts: [5][]u8 = [dir, "/", desk.program, "-dock-", name[..len]]
+            let mut at: usize = 0
+            for p in parts { at = put_bytes{ into = path[..], at, bytes = p } }
+            at = put_bytes{ into = path[..], at, bytes = ".png" }
+            if not write_shot{ &desk, &sdl, &io, &fs, &heap, ui = &uis[slot], window = w, path = path[..at] } { ok = false }
+        }
+        return ok
+    }
+
+    // `bytes` into `into` at `at`, as many as fit; where it ends.
+    fn put_bytes { into: []mut u8, at: usize, bytes: []u8 } -> usize {
+        let mut n = at
+        for c in bytes {
+            if n >= into.len { break }
+            into[n] = c
+            n = n + 1
+        }
+        return n
     }
 
     fn hide_dock_preview { mut docks: Docks, mut desk: Desk, mut sdl: ui_sdl::Sdl } {

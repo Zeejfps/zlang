@@ -4,8 +4,9 @@
 //
 //   let font = ui_fonts::add_text_face{ &lib, path = opts.font }
 //   let face = font.face ifnull { ...say which file, by font.path and font.missing... }
+//   let ui = try ui_fonts::make_text_ui{ &lib, &heap, face, lang, cap = ui::Capacity{ .. } }   // a window's Ui
 
-use std::target
+use std::{arena, target}
 
 namespace ui_fonts {
     const TEXT_FONTS_WINDOWS: [2][]u8 = ["C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf"]
@@ -32,5 +33,18 @@ namespace ui_fonts {
             return TextFace{ path = p, face, missing = false }
         }
         return TextFace{ path = defaults[0], face = null, missing = true }
+    }
+}
+
+namespace ui_fonts {
+    // A Ui for one window of a program: room by `cap`, text in `face` through the library's
+    // provider, words in `lang`. A program on ui/desk makes one for each window it may have.
+    fn make_text_ui { mut lib: Library, mut heap: arena::Arena, face: Face, lang: l10n::Lang, cap: ui::Capacity } -> !ui::Ui {
+        let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap }
+        let text_font = make_font{ &lib, &ui, face } ifnull { return closed }
+        ui::set_provider{ &ui, provider = get_provider{ lib = &lib } }
+        ui.theme.font = text_font
+        ui.lang = lang
+        return ui
     }
 }

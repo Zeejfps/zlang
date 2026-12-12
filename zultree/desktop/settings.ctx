@@ -1,0 +1,311 @@
+// What the desktop app keeps on disk (PLAN.md §6.6): the settings (the theme, the language) and
+// the layouts with their windows, in one file, `settings.json`, in the app's data folder:
+// `desktop` in zultree's folder as the server finds its own (zultree/server/src/data.ctx),
+// %LOCALAPPDATA%\zultree\desktop on Windows and $HOME/.local/share/zultree/desktop elsewhere, or
+// the folder `--app-data` names. It is written whole to `settings.json.new`, then renamed over the
+// old, whenever a setting or the layout changes.
+//
+//   {"version":1,"theme":"system","language":"","current":1,
+//    "layouts":[{"name":"","saved":DOCK,"live":DOCK},{"name":"Review","saved":DOCK,"live":DOCK}]}
+//
+// `language` is a BCP 47 tag, empty for the system's. The first layout is Default, whose name is
+// the language's and whose saved form is the app's own (make_default_layout), so neither is read.
+// A DOCK is `ui::write_dock`'s, without thread tabs. Reading takes what it can: a value it does
+// not know is skipped, a layout that does not read (or that `mend_layout` cannot mend) is left
+// out, Default's live form falls back to the default; only JSON that is not JSON, or a version past
+// SETTINGS_VERSION, refuses the whole file, and the app then starts from its defaults.
+
+use std::{Fs, Mem, Proc, alloc, fs, heap, json, list, proc, slice}
+
+namespace desk {
+    const SETTINGS_VERSION: i64 = 1
+    const SETTINGS_FILE: []u8 = "settings.json"
+
+
+    // The settings: the theme, and the language's tag (empty: the system's).
+    struct Settings { theme: ui::ThemeChoice = ui::ThemeChoice::system, lang: [16]u8 = [0; 16], lang_len: usize = 0 }
+
+    error bad_settings
+    error newer_settings            // a later version's file: the app leaves it as it is
+    error path_too_long
+
+    // The app's data folder (above), into `into`: `given`, else the platform's. Null when the
+    // platform's base folder is not set.
+    fn find_app_folder { mut proc: Proc, given: ?[]u8, into: []mut u8 } -> ?[]u8 from given and into {
+        if let g = given { return g }
+        let windows = proc::os{ &proc } == std::Os::windows
+        let base = proc::env{ &proc, name = if windows { "LOCALAPPDATA" } else { "HOME" } } ifnull { return null }
+        let tail: []u8 = if windows { "\\zultree\\desktop" } else { "/.local/share/zultree/desktop" }
+        if base.len + tail.len > into.len { return null }
+        slice::copy(u8){ dst = into[..base.len], src = base }
+        slice::copy(u8){ dst = into[base.len..base.len + tail.len], src = tail }
+        return into[..base.len + tail.len]
+    }
+
+    // `dir`, a separator, then `name`, into `into`.
+    fn join_path { into: []mut u8, dir: []u8, name: []u8 } -> ![]u8 from into {
+        let n = dir.len + 1 + name.len
+        if n > into.len { return path_too_long }
+        slice::copy(u8){ dst = into[..dir.len], src = dir }
+        into[dir.len] = '/'
+        slice::copy(u8){ dst = into[dir.len + 1..n], src = name }
+        return into[..n]
+    }
+
+    // Makes `dir` and each folder on the way to it that is not there, past its root: a drive's
+    // (`C:\`), a share's (`\\server\share`), or a device path's (`\\?\C:`, `\\?\UNC\server\share`),
+    // whose parts are no folders to make.
+    fn make_folders { mut fs: Fs, dir: []u8 } -> ! {
+        let root = find_root_len{ dir }
+        for c at i in dir {
+            if i <= root { continue }
+            if (c == '/' or c == '\\') and dir[i - 1] != ':' and dir[i - 1] != '/' and dir[i - 1] != '\\' {
+                try make_folder{ &fs, dir = dir[..i] }
+            }
+        }
+        try make_folder{ &fs, dir }
+    }
+
+    // Where the root of `dir` ends (above): the index of the separator after it, or dir.len when
+    // there is none; 0 for a path whose root is no more than a drive or a separator.
+    fn find_root_len { dir: []u8 } -> usize {
+        if dir.len < 2 or not is_separator{ c = dir[0] } or not is_separator{ c = dir[1] } { return 0 }
+        let mut at: usize = 2
+        let mut parts: u32 = 2                 // \\server\share: two parts after the two separators
+        if dir.len >= 4 and (dir[2] == '?' or dir[2] == '.') and is_separator{ c = dir[3] } {
+            at = 4
+            let unc: []u8 = "UNC"
+            if dir.len >= 8 and dir[4..7] == unc and is_separator{ c = dir[7] } {
+                at = 8
+            } else {
+                parts = 1                      // \\?\C: : the drive
+            }
+        }
+        while parts > 0 and at <= dir.len {
+            while at < dir.len and not is_separator{ c = dir[at] } { at = at + 1 }
+            parts = parts - 1
+            if parts > 0 { at = at + 1 }
+        }
+        return @min(at, dir.len)
+    }
+
+    fn is_separator { c: u8 } -> bool { return c == '/' or c == '\\' }
+
+    fn make_folder { mut fs: Fs, dir: []u8 } -> ! {
+        fs::make_dir{ &fs, path = dir } iferr err{ error } {
+            if not (error is fs::exists) { return error }
+        }
+    }
+
+    // ---- writing
+
+    fn get_theme_name { theme: ui::ThemeChoice } -> []u8 {
+        return match theme { dark => "dark", light => "light", system => "system" }
+    }
+
+    // The settings and the layouts as the file's JSON (above).
+    fn write_settings(S) { mut writer: json::Writer(S), settings: Settings, layouts: Layouts } -> ! {
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "version" }
+        try json::write_i64{ &writer, n = SETTINGS_VERSION }
+        try json::write_key{ &writer, key = "theme" }
+        try json::write_string{ &writer, s = get_theme_name{ theme = settings.theme } }
+        try json::write_key{ &writer, key = "language" }
+        try json::write_string{ &writer, s = settings.lang[..settings.lang_len] }
+        try json::write_key{ &writer, key = "current" }
+        try json::write_u64{ &writer, n = @as(u64, layouts.current) }
+        try json::write_key{ &writer, key = "layouts" }
+        try json::begin_array{ &writer }
+        for n at i in list::items{ list = layouts.named } {
+            let live = if i == layouts.current { strip_threads{ layout = layouts.layout } } else { n.live }
+            try json::begin_object{ &writer }
+            try json::write_key{ &writer, key = "name" }
+            try json::write_string{ &writer, s = n.name[..n.name_len] }
+            if i > 0 {
+                try json::write_key{ &writer, key = "saved" }
+                try ui::write_dock(S){ &writer, layout = n.saved }
+            }
+            try json::write_key{ &writer, key = "live" }
+            try ui::write_dock(S){ &writer, layout = live }
+            try json::end_object{ &writer }
+        }
+        try json::end_array{ &writer }
+        try json::end_object{ &writer }
+    }
+
+    // `text` (write_settings's) as the settings file in `dir`, the folder made first: written whole
+    // to `fresh`, a name this run's own (two runs never write one file), then renamed over the old.
+    fn save_settings { mut fs: Fs, dir: []u8, fresh: []u8, text: []u8 } -> ! {
+        try make_folders{ &fs, dir }
+        let mut a: [4096]u8
+        let mut b: [4096]u8
+        let temp = try join_path{ into = a[..], dir, name = fresh }
+        let path = try join_path{ into = b[..], dir, name = SETTINGS_FILE }
+        _ = try fs::write_all{ &fs, path = temp, bytes = text }
+        try fs::rename{ &fs, from = temp, to = path }
+    }
+
+    // A name of its own for this run's file in writing, `settings.json.HEX.new`, from `bytes` of the
+    // system's random source, into `into`.
+    fn make_fresh_name { bytes: [8]u8, mut into: [48]u8 } -> usize {
+        let digits: []u8 = "0123456789abcdef"
+        let mut n: usize = 0
+        for c in SETTINGS_FILE {
+            into[n] = c
+            n = n + 1
+        }
+        into[n] = '.'
+        n = n + 1
+        for x in bytes {
+            into[n] = digits[@as(usize, x >> 4)]
+            into[n + 1] = digits[@as(usize, x & 15)]
+            n = n + 2
+        }
+        let tail: []u8 = ".new"
+        for c in tail {
+            into[n] = c
+            n = n + 1
+        }
+        return n
+    }
+
+    // ---- reading
+
+    // What a settings file held.
+    struct Stored { settings: Settings, layouts: Layouts }
+
+    // The settings and layouts of `text` (above), into layouts made from `heap`, which a refusal
+    // frees.
+    fn read_settings { text: []u8, heap: *mut heap::Heap } -> !Stored {
+        let mut layouts = try make_layouts{ heap }
+        let settings = read_into{ text, layouts = &layouts } iferr err{ error } {
+            list::free{ list = &layouts.named }
+            return error
+        }
+        return Stored{ settings, layouts }
+    }
+
+    // The file's settings, its layouts read into `layouts` (Default alone in it at the start).
+    fn read_into { text: []u8, mut layouts: Layouts } -> !Settings {
+        // Each layout of the file kept, by its place in the file: where it is in `layouts`.
+        let mut kept: [32]?usize = [null; 32]
+        let mut index: usize = 0
+        let mut settings = Settings{ .. }
+        let mut current: u64 = 0
+        let mut reader = json::Reader{ input = text, .. }
+        if not (try json::read_token{ &reader } is begin_object) { return bad_settings }
+        while true {
+            let token = try json::read_token{ &reader }
+            if token is end_object { break }
+            let key{ text = name } = token else { return bad_settings }
+            if json::match_string{ text = name, s = "version" } {
+                let number{ text = digits } = try json::read_token{ &reader } else { return bad_settings }
+                let v = try json::decode_i64{ text = digits }
+                if v < 1 { return bad_settings }
+                if v > SETTINGS_VERSION { return newer_settings }
+            } else if json::match_string{ text = name, s = "theme" } {
+                let mut buf: [16]u8
+                if let s = try read_string{ &reader, into = buf[..] } {
+                    if let choice = ui::find_theme_choice{ name = s } { settings.theme = choice }
+                }
+            } else if json::match_string{ text = name, s = "language" } {
+                if let s = try read_string{ &reader, into = settings.lang[..] } {
+                    settings.lang_len = if s.len == 0 or l10n::make_tag{ text = s } != null { s.len } else { 0 }
+                }
+            } else if json::match_string{ text = name, s = "current" } {
+                let number{ text = digits } = try json::read_token{ &reader } else { return bad_settings }
+                current = json::decode_u64{ text = digits } iferr { 0 }
+            } else if json::match_string{ text = name, s = "layouts" } {
+                if not (try json::read_token{ &reader } is begin_array) { return bad_settings }
+                let mut first = true
+                while true {
+                    let item = try json::read_token{ &reader }
+                    if item is end_array { break }
+                    if not (item is begin_object) { return bad_settings }
+                    let got = try read_named{ &reader }
+                    let at = index
+                    index = index + 1
+                    if first {
+                        // Default: its name and saved form are the app's.
+                        if let live = got.live { list::items{ list = layouts.named }[0].live = live }
+                        kept[0] = 0
+                        first = false
+                        continue
+                    }
+                    let saved = got.saved ifnull { continue }
+                    if got.name_len == 0 or layouts.named.len >= LAYOUTS_MOST { continue }
+                    try list::push{ list = &layouts.named, item = NamedLayout{ name = got.name, name_len = got.name_len, saved, live = got.live ifnull saved } }
+                    if at < kept.len { kept[at] = layouts.named.len - 1 }
+                }
+            } else {
+                try json::skip_value{ &reader }
+            }
+        }
+        // Nothing but space may follow the settings.
+        if not (try json::read_token{ &reader } is end) { return bad_settings }
+        let items = list::items{ list = layouts.named }
+        layouts.current = if current < @as(u64, kept.len) { kept[@as(usize, current)] ifnull 0 } else { 0 }
+        layouts.layout = items[layouts.current].live
+        return settings
+    }
+
+    // A named layout as read: its name, and each form that read and could be mended.
+    struct NamedRead { name: [64]u8 = [0; 64], name_len: usize = 0, saved: ?ui::DockLayout = null, live: ?ui::DockLayout = null }
+
+    fn read_named { mut reader: json::Reader } -> !NamedRead {
+        let mut got = NamedRead{ .. }
+        while true {
+            let token = try json::read_token{ &reader }
+            if token is end_object { break }
+            let key{ text = name } = token else { return bad_settings }
+            if json::match_string{ text = name, s = "name" } {
+                if let s = try read_string{ &reader, into = got.name[..] } { got.name_len = s.len }
+            } else if json::match_string{ text = name, s = "saved" } or json::match_string{ text = name, s = "live" } {
+                let saved = json::match_string{ text = name, s = "saved" }
+                // A layout that does not read is left out; the reader is then past it or the
+                // file is broken, which the next token says.
+                let mut copy = reader
+                let read = ui::read_dock{ reader = &copy }
+                if read is ok{ value } {
+                    reader = copy
+                    let mended = mend_layout{ layout = value }
+                    if saved { got.saved = mended } else { got.live = mended }
+                } else {
+                    try json::skip_value{ &reader }
+                }
+            } else {
+                try json::skip_value{ &reader }
+            }
+        }
+        return got
+    }
+
+    // A string value, decoded into `into`; null for a value that is no string or does not fit.
+    fn read_string { mut reader: json::Reader, into: []mut u8 } -> !?[]u8 {
+        let token = try json::read_token{ &reader }
+        let string{ text } = token else {
+            if token is begin_object or token is begin_array { return bad_settings }
+            return null
+        }
+        let decoded = json::decode_string{ text, into } iferr { return null }
+        return decoded.bytes
+    }
+
+    // What reading the settings file came to: none there (or unreadable, refused: the defaults,
+    // written over at the first change), read, or a later version's (left as it is: the app
+    // writes no settings this run).
+    union Loaded { none, read{ stored: Stored }, newer }
+
+    fn load_settings { mut fs: Fs, mut mem: Mem, heap: *mut heap::Heap, dir: []u8 } -> Loaded {
+        let mut b: [4096]u8
+        let path = join_path{ into = b[..], dir, name = SETTINGS_FILE } iferr { return Loaded::none }
+        let mut scratch = heap::new{ &mem }
+        let bytes = fs::read_all{ &fs, heap = &scratch, realloc = heap::alloc, path } iferr { return Loaded::none }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &scratch, mem = bytes, count = 0 }
+        let stored = read_settings{ text = bytes, heap } iferr err{ error } {
+            if error is newer_settings { return Loaded::newer }
+            return Loaded::none
+        }
+        return Loaded::read{ stored }
+    }
+}

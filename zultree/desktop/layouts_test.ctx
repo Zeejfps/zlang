@@ -1,0 +1,386 @@
+// The desktop app's docking rules without a window (layouts.ctx, app.ctx's rules, PLAN.md §6.1):
+// the default layout, thread tabs that never share an id, where a thread's tab opens, the panels
+// hidden and shown again where they were, the thread Changes and Todos follow, the thread group
+// that never closes, named layouts carrying the open threads and keeping the places held for
+// them, a layout read from a file mended, and the app's rules that need no window: Ctrl+1 to 3
+// and Show in Threads, tabs of threads the server no longer lists, the order of the threads, a
+// turn's end in the app's words.
+
+use std::{Mem, Test, fixed, heap, list, utf8}
+
+// Three thread tabs, as ThreadTabs numbers them.
+const A: u64 = 256
+const B: u64 = 257
+const C: u64 = 258
+
+fn get_group_of { layout: ui::DockLayout, tab: u64 } -> u8 {
+    return ui::find_dock_group{ layout, tab } ifnull ui::DOCK_NONE
+}
+
+// The default layout's groups laid out in a 1432 by 860 pixel dock at scale 1: each group's rect.
+fn place_default { layout: ui::DockLayout } -> [64]ui::Rect {
+    let mut rects: [64]ui::Rect = [ui::Rect{ .. }; 64]
+    ui::place_dock_nodes{ layout, node = layout.roots[0], rect = ui::Rect{ x = 0, y = 0, w = 1432, h = 860 }, scale = 1.0, least = ui::DockLeast{ w = 200.0, h = 120.0 }, rects = rects[..] }
+    return rects
+}
+
+#test
+fn makes_the_wireframes_layout { mut t: Test } {
+    let layout = desk::make_default_layout{}
+    @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+    let threads = get_group_of{ layout, tab = desk::TAB_THREADS }
+    let changes = get_group_of{ layout, tab = desk::TAB_CHANGES }
+    let todos = get_group_of{ layout, tab = desk::TAB_TODOS }
+    let middle = desk::find_thread_group{ layout }
+    // the thread group is there, empty and kept; the three panels each have a group of their own
+    @require(&t, middle != ui::DOCK_NONE and threads != ui::DOCK_NONE and changes != ui::DOCK_NONE and todos != ui::DOCK_NONE)
+    @expect(&t, ui::count_dock_tabs{ layout, group = middle } == 0 and layout.nodes[middle].keep_when_empty)
+    @expect(&t, threads != changes and changes != todos and threads != middle)
+    let r = place_default{ layout }
+    // Threads 272 wide on the left; the thread group in the middle; Changes above Todos, 440 wide,
+    // on the right, Todos 330 high (the bars between are 4 units)
+    @expect(&t, r[threads].x == 0 and r[threads].w == 272 and r[threads].h == 860)
+    @expect(&t, r[middle].x > r[threads].x + r[threads].w and r[middle].x + r[middle].w < r[changes].x)
+    @expect(&t, r[changes].w == 440 and r[todos].w == 440 and r[changes].x + 440 == 1432)
+    @expect(&t, r[changes].y == 0 and r[todos].h == 330 and r[todos].y + 330 == 860 and r[changes].y + r[changes].h < r[todos].y)
+}
+
+// Thread ids are any u64: two that differ only in a high bit have tabs of their own.
+#test
+fn gives_every_thread_a_tab_of_its_own { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut tabs = desk::make_thread_tabs{ heap = &h }
+    let low = try desk::take_thread_tab{ &tabs, thread = 1 }
+    let high = try desk::take_thread_tab{ &tabs, thread = 0x4000000000000001 }
+    let most = try desk::take_thread_tab{ &tabs, thread = 0xFFFFFFFFFFFFFFFF }
+    @expect(&t, low != high and high != most and low != most)
+    @expect(&t, desk::get_tab_thread{ tabs, tab = low } == 1 and desk::get_tab_thread{ tabs, tab = high } == 0x4000000000000001)
+    @expect(&t, desk::get_tab_thread{ tabs, tab = most } == 0xFFFFFFFFFFFFFFFF)
+    // the same thread keeps its tab; a panel's tab is no thread's
+    @expect(&t, try desk::take_thread_tab{ &tabs, thread = 1 } == low)
+    @expect(&t, desk::get_tab_thread{ tabs, tab = desk::TAB_THREADS } == null and desk::get_tab_thread{ tabs, tab = most + 1 } == null)
+}
+
+#test
+fn opens_a_thread_in_the_thread_group_focused_last { mut t: Test } {
+    let mut layout = desk::make_default_layout{}
+    let mut focus = desk::Focus{ .. }
+    let middle = desk::find_thread_group{ layout }
+    // with nothing focused yet: the thread group
+    @expect(&t, desk::open_tab{ &layout, focus, tab = A } == middle)
+    @expect(&t, desk::open_tab{ &layout, focus, tab = B } == middle)
+    // B split off to the right: a second group of thread tabs, which a press focuses
+    @require(&t, ui::move_dock_tab{ &layout, tab = B, to = ui::DockPlace::beside{ group = middle, side = ui::DockSide::right } })
+    let right = get_group_of{ layout, tab = B }
+    _ = desk::note_focus{ &focus, layout, root = 0, focused = right }
+    @expect(&t, focus.group == right and focus.tab == B)
+    // a press in Changes (no thread group) leaves it
+    _ = desk::note_focus{ &focus, layout, root = 0, focused = get_group_of{ layout, tab = desk::TAB_CHANGES } }
+    @expect(&t, focus.group == right and focus.tab == B)
+    // C opens there; A, open already, comes to the front where it is
+    @expect(&t, desk::open_tab{ &layout, focus, tab = C } == right)
+    @expect(&t, desk::open_tab{ &layout, focus, tab = A } == middle and layout.nodes[middle].shown == A)
+    @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+}
+
+// The group the dock reports focused: a press in it, else the strip the keys are in, but only in
+// the window that has the keyboard.
+#test
+fn takes_the_group_the_keys_are_in_from_the_window_that_has_them { mut t: Test } {
+    @expect(&t, desk::pick_focused_group{ pressed = 3, keyed = 5, active = true } == 3)
+    @expect(&t, desk::pick_focused_group{ pressed = ui::DOCK_NONE, keyed = 5, active = true } == 5)
+    @expect(&t, desk::pick_focused_group{ pressed = ui::DOCK_NONE, keyed = 5, active = false } == ui::DOCK_NONE)
+    // the keys' group followed: B picked by Ctrl+Tab in a second thread group is followed
+    let mut layout = desk::make_default_layout{}
+    let mut focus = desk::Focus{ .. }
+    let middle = desk::find_thread_group{ layout }
+    _ = desk::open_tab{ &layout, focus, tab = A }
+    _ = desk::open_tab{ &layout, focus, tab = B }
+    @require(&t, ui::move_dock_tab{ &layout, tab = B, to = ui::DockPlace::beside{ group = middle, side = ui::DockSide::right } })
+    _ = desk::note_focus{ &focus, layout, root = 0, focused = middle }
+    let right = get_group_of{ layout, tab = B }
+    @expect(&t, desk::note_focus{ &focus, layout, root = 0, focused = desk::pick_focused_group{ pressed = ui::DOCK_NONE, keyed = right, active = true } })
+    @expect(&t, desk::find_followed_tab{ layout, focus } == B and focus.group == right)
+}
+
+#test
+fn brings_a_floating_thread_tab_to_the_front { mut t: Test } {
+    let mut layout = desk::make_default_layout{}
+    let focus = desk::Focus{ .. }
+    _ = desk::open_tab{ &layout, focus, tab = A }
+    _ = desk::open_tab{ &layout, focus, tab = B }
+    let root = ui::float_dock_tab{ &layout, tab = A, place = ui::Placement{ x = 40.0, y = 40.0, width = 500.0, height = 400.0, .. } } ifnull 9
+    @require(&t, root == 1)
+    // A is in the floating window: its tab is shown there, not opened again
+    let g = desk::open_tab{ &layout, focus, tab = A } ifnull ui::DOCK_NONE
+    let mut tabs: [8]u64 = [0; 8]
+    // (root 0 keeps Threads, Changes, Todos and B)
+    @expect(&t, ui::find_dock_root{ layout, node = g } == 1 and ui::list_dock_root_tabs{ layout, root = 0, into = tabs[..] } == 4)
+}
+
+#test
+fn hides_the_panels_and_shows_them_where_they_were { mut t: Test } {
+    let mut layout = desk::make_default_layout{}
+    let changes = get_group_of{ layout, tab = desk::TAB_CHANGES }
+    // Todos closed: hidden, its group gone, Changes alone on the right
+    @require(&t, ui::hide_dock_tab{ &layout, tab = desk::TAB_TODOS })
+    @expect(&t, not desk::has_panel{ layout, tab = desk::TAB_TODOS } and ui::is_dock_tab_hidden{ layout, tab = desk::TAB_TODOS })
+    // Threads closed: its group goes, the thread group takes its room
+    @require(&t, ui::hide_dock_tab{ &layout, tab = desk::TAB_THREADS })
+    @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+    // Ctrl+3 and Ctrl+1: each where it was, Todos below Changes again 330 high, Threads 272 on the left
+    let todos = desk::show_panel{ &layout, tab = desk::TAB_TODOS } ifnull ui::DOCK_NONE
+    let threads = desk::show_panel{ &layout, tab = desk::TAB_THREADS } ifnull ui::DOCK_NONE
+    @require(&t, todos != ui::DOCK_NONE and threads != ui::DOCK_NONE)
+    let r = place_default{ layout }
+    @expect(&t, r[todos].x == r[changes].x and r[todos].y > r[changes].y and r[todos].h == 330)
+    @expect(&t, r[threads].x == 0 and r[threads].w == 272)
+    // a panel shown already is only brought to the front
+    @expect(&t, desk::show_panel{ &layout, tab = desk::TAB_THREADS } == threads)
+    @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+}
+
+#test
+fn follows_the_thread_tab_focused_last { mut t: Test } {
+    let mut layout = desk::make_default_layout{}
+    let mut focus = desk::Focus{ .. }
+    let middle = desk::find_thread_group{ layout }
+    @expect(&t, desk::find_followed_tab{ layout, focus } == 0)
+    _ = desk::open_tab{ &layout, focus, tab = A }
+    _ = desk::open_tab{ &layout, focus, tab = B }
+    @expect(&t, desk::note_focus{ &focus, layout, root = 0, focused = middle })
+    @expect(&t, desk::find_followed_tab{ layout, focus } == B)
+    // A shown in that group (a click on its tab, Ctrl+Tab): followed, with no press
+    _ = ui::show_dock_tab{ &layout, tab = A }
+    @expect(&t, desk::note_focus{ &focus, layout, root = 0, focused = ui::DOCK_NONE })
+    @expect(&t, desk::find_followed_tab{ layout, focus } == A)
+    // a frame of another window changes nothing
+    @expect(&t, not desk::note_focus{ &focus, layout, root = 1, focused = ui::DOCK_NONE })
+    // its tab closed: the tab its group shows now
+    @require(&t, ui::close_dock_tab{ &layout, tab = A })
+    @expect(&t, desk::find_followed_tab{ layout, focus } == B)
+}
+
+#test
+fn never_closes_the_thread_group { mut t: Test } {
+    let mut layout = desk::make_default_layout{}
+    let focus = desk::Focus{ .. }
+    let middle = desk::find_thread_group{ layout }
+    _ = desk::open_tab{ &layout, focus, tab = A }
+    @require(&t, ui::close_dock_tab{ &layout, tab = A })
+    // the group stays, empty ("No thread open"), and the next thread opens there
+    @expect(&t, desk::find_thread_group{ layout } == middle and ui::is_dock_group{ layout, node = middle })
+    @expect(&t, desk::open_tab{ &layout, focus, tab = C } == middle)
+}
+
+#test
+fn carries_the_open_threads_between_layouts { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut layouts = try desk::make_layouts{ heap = &h }
+    let focus = desk::Focus{ .. }
+    _ = desk::open_tab{ layout = &layouts.layout, focus, tab = A }
+    _ = desk::open_tab{ layout = &layouts.layout, focus, tab = B }
+    _ = ui::show_dock_tab{ layout = &layouts.layout, tab = A }
+    // Review: Todos hidden, saved under its name; the threads stay open
+    @require(&t, ui::hide_dock_tab{ layout = &layouts.layout, tab = desk::TAB_TODOS })
+    @require(&t, try desk::save_layout_as{ &layouts, name = "Review" })
+    @expect(&t, layouts.current == 1 and layouts.named.len == 2)
+    @expect(&t, ui::find_dock_group{ layout = layouts.layout, tab = B } != null)
+    let review = list::items{ list = layouts.named }[1]
+    // what a named layout keeps has no thread tab
+    @expect(&t, ui::find_dock_tab_at{ layout = review.saved, tab = A } == null)
+    @expect(&t, ui::is_dock_tab_hidden{ layout = review.saved, tab = desk::TAB_TODOS })
+    // the current layout again: nothing switches
+    @expect(&t, not desk::switch_layout{ &layouts, at = 1 })
+    // back to Default: as it was left (Todos hidden), both threads carried, A still the one shown;
+    // reset, Todos shown again
+    @expect(&t, desk::switch_layout{ &layouts, at = 0 })
+    let middle = desk::find_thread_group{ layout = layouts.layout }
+    @expect(&t, layouts.current == 0 and not desk::has_panel{ layout = layouts.layout, tab = desk::TAB_TODOS })
+    @expect(&t, ui::count_dock_tabs{ layout = layouts.layout, group = middle } == 2 and layouts.layout.nodes[middle].shown == A)
+    desk::reset_layout{ &layouts }
+    @expect(&t, desk::has_panel{ layout = layouts.layout, tab = desk::TAB_TODOS } and ui::count_dock_tabs{ layout = layouts.layout, group = desk::find_thread_group{ layout = layouts.layout } } == 2)
+    // Review again, changed (Threads hidden), then reset: as it was saved, the threads kept
+    @expect(&t, desk::switch_layout{ &layouts, at = 1 })
+    @expect(&t, not desk::has_panel{ layout = layouts.layout, tab = desk::TAB_TODOS })
+    @require(&t, ui::hide_dock_tab{ layout = &layouts.layout, tab = desk::TAB_THREADS })
+    desk::reset_layout{ &layouts }
+    @expect(&t, desk::has_panel{ layout = layouts.layout, tab = desk::TAB_THREADS } and not desk::has_panel{ layout = layouts.layout, tab = desk::TAB_TODOS })
+    @expect(&t, ui::find_dock_group{ layout = layouts.layout, tab = B } != null)
+    // a layout saved under a name it has already replaces it
+    @require(&t, try desk::save_layout_as{ &layouts, name = "Review" })
+    @expect(&t, layouts.named.len == 2 and layouts.current == 1)
+    @expect(&t, ui::find_dock_fault{ layout = layouts.layout } == ui::DockFault::none)
+}
+
+// A thread torn into a window of its own, the layout saved: the window stays in what is saved,
+// kept empty for a thread; one opened there again makes it an ordinary group.
+#test
+fn keeps_the_windows_and_groups_held_for_threads { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut layouts = try desk::make_layouts{ heap = &h }
+    let focus = desk::Focus{ .. }
+    _ = desk::open_tab{ layout = &layouts.layout, focus, tab = A }
+    _ = desk::open_tab{ layout = &layouts.layout, focus, tab = B }
+    let root = ui::float_dock_tab{ layout = &layouts.layout, tab = A, place = ui::Placement{ x = 40.0, y = 40.0, width = 500.0, height = 400.0, .. } } ifnull 9
+    @require(&t, root == 1)
+    @require(&t, try desk::save_layout_as{ &layouts, name = "Torn" })
+    let saved = list::items{ list = layouts.named }[1].saved
+    let held = ui::find_first_dock_group{ layout = saved, root = 1 }
+    @expect(&t, saved.roots[1] != ui::DOCK_NONE and held != ui::DOCK_NONE and saved.nodes[held].keep_when_empty)
+    @expect(&t, ui::find_dock_fault{ layout = saved } == ui::DockFault::none)
+    // the main window's thread group is still the one new threads open in
+    @expect(&t, ui::find_dock_root{ layout = saved, node = desk::find_thread_group{ layout = saved } } == 0)
+    // away and back: the window is there, empty, the threads in the main thread group
+    @expect(&t, desk::switch_layout{ &layouts, at = 0 } and desk::switch_layout{ &layouts, at = 1 })
+    let floating = ui::find_first_dock_group{ layout = layouts.layout, root = 1 }
+    @expect(&t, layouts.layout.roots[1] != ui::DOCK_NONE and ui::count_dock_tabs{ layout = layouts.layout, group = floating } == 0)
+    // a thread moved into it: no longer kept, it closes with its last tab
+    @require(&t, ui::move_dock_tab{ layout = &layouts.layout, tab = A, to = ui::DockPlace::in_group{ group = floating, index = 0 } })
+    desk::settle_thread_groups{ layout = &layouts.layout }
+    @expect(&t, not layouts.layout.nodes[floating].keep_when_empty)
+    @require(&t, ui::close_dock_tab{ layout = &layouts.layout, tab = A })
+    @expect(&t, layouts.layout.roots[1] == ui::DOCK_NONE and ui::find_dock_fault{ layout = layouts.layout } == ui::DockFault::none)
+}
+
+#test
+fn refuses_a_new_layout_past_the_room { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut layouts = try desk::make_layouts{ heap = &h }
+    let mut name: [8]u8 = [0; 8]
+    for k in 1..desk::LAYOUTS_MOST {
+        name[0] = 'a' + @trunc(u8, k / 26)
+        name[1] = 'a' + @trunc(u8, k % 26)
+        @require(&t, try desk::save_layout_as{ &layouts, name = name[..2] })
+    }
+    @expect(&t, layouts.named.len == desk::LAYOUTS_MOST)
+    // a new name cannot be saved (the dialog says so); one there can, replaced
+    @expect(&t, not desk::can_save_layout{ layouts, name = "new" })
+    @expect(&t, not (try desk::save_layout_as{ &layouts, name = "new" }))
+    @expect(&t, desk::can_save_layout{ layouts, name = name[..2] })
+}
+
+#test
+fn mends_a_layout_read_from_a_file { mut t: Test } {
+    let mut layout = desk::make_default_layout{}
+    // a tab the app has no use for, and Todos missing
+    @require(&t, ui::add_dock_tab{ &layout, tab = 99, to = ui::DockPlace::in_group{ group = desk::find_thread_group{ layout }, index = 0 } })
+    @require(&t, ui::close_dock_tab{ &layout, tab = desk::TAB_TODOS })
+    let mended = desk::mend_layout{ layout }
+    @expect(&t, ui::find_dock_tab_at{ layout = mended, tab = 99 } == null and desk::has_panel{ layout = mended, tab = desk::TAB_TODOS })
+    @expect(&t, ui::find_dock_fault{ layout = mended } == ui::DockFault::none)
+    // one with no thread group is the default layout
+    let mut bare = ui::make_dock_layout{}
+    @require(&t, ui::add_dock_tab{ layout = &bare, tab = desk::TAB_THREADS, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = 0.0 } })
+    @expect(&t, desk::mend_layout{ layout = bare } == desk::make_default_layout{})
+}
+
+// A file whose only kept group fills its table with thread tabs (none are written, so none are
+// read) and lacks every panel: the threads go, the panels come.
+#test
+fn mends_a_layout_full_of_thread_tabs { mut t: Test } {
+    let mut layout = ui::make_dock_layout{}
+    @require(&t, ui::add_dock_tab{ &layout, tab = 1000, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = 0.0 } })
+    let g = get_group_of{ layout, tab = 1000 }
+    @require(&t, ui::set_keep_when_empty{ &layout, group = g, keep = true })
+    for k in 1..ui::DOCK_TABS { _ = ui::add_dock_tab{ &layout, tab = 1000 + @as(u64, k), to = ui::DockPlace::in_group{ group = g, index = 999 } } }
+    @require(&t, layout.tab_count == @as(u32, ui::DOCK_TABS))
+    let mended = desk::mend_layout{ layout }
+    for tab in desk::PANEL_TABS { @expect(&t, desk::has_panel{ layout = mended, tab }) }
+    @expect(&t, ui::find_dock_tab_at{ layout = mended, tab = 1000 } == null and ui::find_dock_fault{ layout = mended } == ui::DockFault::none)
+}
+
+// A file whose only kept group is in a floating window: the main window would have none once that
+// window closes, so the default layout is used.
+#test
+fn mends_a_layout_whose_thread_group_floats { mut t: Test } {
+    let mut layout = desk::make_default_layout{}
+    let middle = desk::find_thread_group{ layout }
+    @require(&t, ui::set_keep_when_empty{ &layout, group = middle, keep = false })
+    @require(&t, ui::float_dock_tab{ &layout, tab = desk::TAB_TODOS, place = ui::Placement{ width = 300.0, height = 200.0, .. } } == 1)
+    let floating = get_group_of{ layout, tab = desk::TAB_TODOS }
+    @require(&t, ui::set_keep_when_empty{ &layout, group = floating, keep = true })
+    @expect(&t, desk::mend_layout{ layout } == desk::make_default_layout{})
+}
+
+// ---- the app's rules without a window
+
+fn make_test_app { heap: *mut heap::Heap } -> !desk::App {
+    return desk::make_app{ client = client::new_client{ heap }, server = "127.0.0.1:7421", heap, layouts = try desk::make_layouts{ heap }, settings = desk::Settings{ .. } }
+}
+
+// Ctrl+1 to 3 show a panel and focus it, every time; Show in Threads too, wherever Threads is.
+#test
+fn shows_and_focuses_a_panel_by_its_key_every_time { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    let threads = get_group_of{ layout = app.layouts.layout, tab = desk::TAB_THREADS }
+    desk::focus_panel{ &app, tab = desk::TAB_THREADS }
+    app.focus.any = threads                         // the frame that focused it
+    desk::focus_panel{ &app, tab = desk::TAB_THREADS }
+    @expect(&t, desk::has_panel{ layout = app.layouts.layout, tab = desk::TAB_THREADS } and app.want == desk::TAB_THREADS)
+    // with a thread in front of Threads in its group: Threads to the front
+    @require(&t, ui::add_dock_tab{ layout = &app.layouts.layout, tab = A, to = ui::DockPlace::in_group{ group = threads, index = 9 } })
+    @require(&t, app.layouts.layout.nodes[threads].shown == A)
+    desk::focus_panel{ &app, tab = desk::TAB_THREADS }
+    @expect(&t, app.layouts.layout.nodes[threads].shown == desk::TAB_THREADS)
+    // hidden: shown where it was
+    @require(&t, ui::hide_dock_tab{ layout = &app.layouts.layout, tab = desk::TAB_TODOS })
+    desk::focus_panel{ &app, tab = desk::TAB_TODOS }
+    @expect(&t, desk::has_panel{ layout = app.layouts.layout, tab = desk::TAB_TODOS } and app.raise == 0)
+}
+
+fn add_thread { mut c: client::Client, id: u64, project: u32 } -> ! {
+    try list::push{ list = &c.threads, item = client::Thread{ id, project, title = client::new_text{ client = c }, running = false, last_event = 0, last_time = 0 } }
+}
+
+// A thread the server's list leaves out: its tab closes, once a list has come.
+#test
+fn closes_the_tabs_of_threads_the_server_no_longer_lists { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    let a = try desk::take_thread_tab{ tabs = &app.tabs, thread = 7 }
+    let b = try desk::take_thread_tab{ tabs = &app.tabs, thread = 8 }
+    _ = desk::open_tab{ layout = &app.layouts.layout, focus = app.focus, tab = a }
+    _ = desk::open_tab{ layout = &app.layouts.layout, focus = app.focus, tab = b }
+    // before any list: nothing is known gone
+    @expect(&t, not desk::match_thread_tabs{ &app } and desk::is_thread_listed{ app, thread = 7 })
+    try add_thread{ c = &app.client, id = 8, project = 1 }
+    app.client.listings = 1
+    @expect(&t, desk::match_thread_tabs{ &app })
+    @expect(&t, ui::find_dock_tab_at{ layout = app.layouts.layout, tab = a } == null and ui::find_dock_group{ layout = app.layouts.layout, tab = b } != null)
+    @expect(&t, not desk::is_thread_listed{ app, thread = 7 } and desk::is_thread_listed{ app, thread = 8 })
+    // the same list again changes nothing
+    @expect(&t, not desk::match_thread_tabs{ &app })
+}
+
+// Threads newest first by id, whatever order the server listed them in (folders 1, 10, 2).
+#test
+fn lists_a_projects_threads_newest_first { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut c = client::new_client{ heap = &h }
+    try add_thread{ &c, id = 1, project = 1 }
+    try add_thread{ &c, id = 10, project = 1 }
+    try add_thread{ &c, id = 5, project = 2 }
+    try add_thread{ &c, id = 2, project = 1 }
+    let all = list::items{ list = c.threads }
+    let mut order: [8]usize = [0; 8]
+    let n = desk::list_newest_threads{ threads = all, project = 1, into = order[..] }
+    @expect(&t, n == 3 and all[order[0]].id == 10 and all[order[1]].id == 2 and all[order[2]].id == 1)
+}
+
+// A turn's end is written in the app's words, from the data core hands over.
+#test
+fn writes_a_turns_end_in_the_apps_words { mut t: Test } -> ! {
+    let mut buf: [256]u8
+    let mut f = fixed::new{ buf = buf[..] }
+    let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
+    try utf8::push_fmt{ &b, text = tr::entry_turn_cost{ lang = l10n::Lang{ .. }, turn = 1, end = "done", input = 10, output = 2, cost = 0.25, _ } }
+    @expect(&t, utf8::view{ b }.bytes == "Turn 1 done: 10 tokens in, 2 out, $0.2500")
+    let mut g = fixed::new{ buf = buf[..] }
+    let mut c = utf8::builder{ realloc = fixed::alloc, heap = &g }
+    try utf8::push_fmt{ b = &c, text = tr::entry_turn{ lang = l10n::pick_tag{ tag = "en-XA" }, turn = 2, end = "interrupted", input = 1, output = 0, _ } }
+    let pseudo = utf8::view{ b = c }.bytes
+    // in en-XA it is the test language's (bracketed), not English
+    @expect(&t, pseudo.len > 3 and pseudo[..3] == "⟦")
+}

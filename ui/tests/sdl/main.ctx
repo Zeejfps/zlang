@@ -481,3 +481,28 @@ fn works_a_ui_through_sdl_events { mut t: Test, mut io: Io, mut mem: Mem } -> ! 
     // ui: every frame is clean
     @expect(&t, d.unclean == 0)
 }
+
+// ---- the keyboard focus and OS text input across windows
+
+// Two windows: the main one has a text field focused (it wants text input), a floating one has
+// none. Only the window with the keyboard focus turns OS text input on or off, so the floating
+// window's frame, drawn after the main one's, does not stop what the main one started.
+#test
+fn lets_only_the_focused_window_turn_text_input { mut t: Test } {
+    let main = ui_sdl::MAIN_WINDOW
+    let other = ui_sdl::Window{ slot = 2, generation = 1 }
+    let mut focused: ?ui_sdl::Window = main
+    // the main window starts it; the other's frame, wanting none, leaves it on
+    @expect(&t, ui_sdl::decide_text_input{ focused, window = main, wanted = true, on = false } == ui_sdl::TextInputChange::start)
+    @expect(&t, ui_sdl::decide_text_input{ focused, window = other, wanted = false, on = true } == ui_sdl::TextInputChange::none)
+    // the other window gains the focus: the main one loses it first, and the other's frame stops it
+    ui_sdl::note_focus{ &focused, window = main, gained = false }
+    @expect(&t, focused == null)
+    ui_sdl::note_focus{ &focused, window = other, gained = true }
+    @expect(&t, focused == other)
+    @expect(&t, ui_sdl::decide_text_input{ focused, window = other, wanted = false, on = true } == ui_sdl::TextInputChange::stop)
+    @expect(&t, ui_sdl::decide_text_input{ focused, window = main, wanted = true, on = false } == ui_sdl::TextInputChange::none)
+    // a loss told late, after the other's gain, leaves the other focused
+    ui_sdl::note_focus{ &focused, window = main, gained = false }
+    @expect(&t, focused == other)
+}

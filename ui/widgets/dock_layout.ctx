@@ -20,10 +20,11 @@
 // Well formed (`find_dock_fault` says `none`): every used node is reached once from one root, and
 // its `parent` is the split it is a child of (DOCK_NONE for a root's node); a split has two to
 // eight children, each share from 0 to 1 and each kept size a finite number not below 0; every
-// tab is in a group that is reached, and in no other; a group with no tab is `keep_when_empty`;
-// and a group with tabs shows one of them. Every call here keeps a well-formed layout well formed,
-// or leaves it as it was and answers false: there is no call that takes a split and a place in
-// its middle, and a place (`DockPlace`) names a group or a root, never a split.
+// tab is in a group that is reached, and in no other, or hidden with a last place (below); a
+// group with no tab is `keep_when_empty`; and a group with tabs shows one of them. Every call
+// here keeps a well-formed layout well formed, or leaves it as it was and answers false: there is
+// no call that takes a split and a place in its middle, and a place (`DockPlace`) names a group
+// or a root, never a split.
 //
 //  - `add_dock_tab` puts a tab that is in no group at a place; `move_dock_tab` moves one;
 //    `close_dock_tab` removes one. A group whose last tab leaves closes, unless it is
@@ -57,6 +58,24 @@
 //  - `move_dock_root` moves a floating root's content to a place in another root (its window's
 //    title bar dragged over another window): into a group every tab joins it in order; beside a
 //    group or at an edge the root's node, splits and all, is put there as one.
+//
+// Hidden tabs: a program's panel the user closed, which comes back where it was (zultree's
+// Threads, Changes and Todos; a dock closes a tab the program marked with `keep_dock_tab_hidden`
+// this way). A hidden tab stays at its place in the table with no group (`tab_groups` DOCK_NONE)
+// and its home (`tab_hidden`): the group it was in, in any root, while that group lives. Its place
+// in the table keeps its order among that group's tabs, the hidden ones too.
+//
+//  - `hide_dock_tab` takes a tab out of its group, which keeps it as home. When the home closes,
+//    a hidden tab of root 0 gets the group's stand-in as its last place (`tab_last`, which every
+//    later closing keeps good, as it does any tab's) with the sizes it and that neighbour had in
+//    their split; one of a floating root keeps the last place it had in root 0.
+//  - `reveal_dock_tab` puts it back: into its home, where it was among its tabs; else at its last
+//    place, where a group made from a stand-in takes back its size and its neighbour's, and becomes
+//    the home of the other hidden tabs whose last place was the same (so panels that shared a group
+//    share one again); else where `return_dock_tab` would. `close_dock_tab` forgets one.
+//  - Every other call takes a hidden tab as one in no group: `find_dock_group` and
+//    `find_dock_index` give null, and `move_dock_tab`, `float_dock_tab` and `return_dock_tab`
+//    refuse it; `add_dock_tab` refuses it, as any tab already in the table.
 //
 // `place_dock_nodes` lays a root out in pixels the way the dock draws it (each split by
 // `share_split`, the bars SPLIT_BAR units), which is how the dock shows the result of a drop
@@ -95,8 +114,14 @@ namespace ui {
         tab_groups: [256]u8 = [DOCK_NONE; 256],     // each tab's group
         tab_count: u32 = 0,
         tab_last: [256]?DockPlace = [null; 256],    // each tab's last place in root 0, when it left it
+        tab_hidden: [256]DockHidden = [DockHidden{ .. }; 256],   // a hidden tab's home and sizes (below)
         places: [8]Placement = [Placement{ .. }; 8],   // each floating root's window (root 0's is unused)
     }
+
+    // What a hidden tab keeps besides its last place: the group it was in (`home`, while that group
+    // lives), and, once that group has closed, the size it had in its split (`own`) and the size of
+    // the neighbour its stand-in names (`near`), which a group made there again takes back.
+    struct DockHidden { home: u8 = DOCK_NONE, own: ?SplitSize = null, near: ?SplitSize = null }
 
     // Where a tab goes (above).
     union DockPlace {
@@ -148,7 +173,15 @@ namespace ui {
     // The group `tab` is in; null when it is in none.
     fn find_dock_group { layout: DockLayout, tab: u64 } -> ?u8 {
         let at = find_dock_tab_at{ layout, tab } ifnull { return null }
-        return layout.tab_groups[at]
+        let group = layout.tab_groups[at]
+        if group == DOCK_NONE { return null }
+        return group
+    }
+
+    // Whether `tab` is hidden (above): in the table, in no group.
+    fn is_dock_tab_hidden { layout: DockLayout, tab: u64 } -> bool {
+        let at = find_dock_tab_at{ layout, tab } ifnull { return false }
+        return layout.tab_groups[at] == DOCK_NONE
     }
 
     // Where `tab` is in the table; null when it is not there.
@@ -182,6 +215,7 @@ namespace ui {
     fn find_dock_index { layout: DockLayout, tab: u64 } -> ?u32 {
         let at = find_dock_tab_at{ layout, tab } ifnull { return null }
         let group = layout.tab_groups[at]
+        if group == DOCK_NONE { return null }
         let mut n: u32 = 0
         for i in 0..at {
             if layout.tab_groups[i] == group { n = n + 1 }
@@ -283,7 +317,16 @@ namespace ui {
         let count = @as(usize, layout.tab_count)
         for i in 0..count {
             let g = layout.tab_groups[i]
-            if not is_dock_group{ layout, node = g } or not seen[g] { return DockFault::bad_tab_group }
+            if g == DOCK_NONE {
+                let home = layout.tab_hidden[i].home
+                if home != DOCK_NONE {
+                    if not is_dock_group{ layout, node = home } or not seen[home] { return DockFault::bad_tab_group }
+                } else if layout.tab_last[i] == null {
+                    return DockFault::bad_tab_group
+                }
+            } else if not is_dock_group{ layout, node = g } or not seen[g] {
+                return DockFault::bad_tab_group
+            }
             for j in i + 1..count {
                 if layout.tabs[j] == layout.tabs[i] { return DockFault::tab_twice }
             }
@@ -329,14 +372,18 @@ namespace ui {
     // Moves `tab` to `to`. False, and the layout as it was, when the tab is in no group, the place
     // is not one (as for add_dock_tab), the tab is its group's only one and the place is beside
     // that group, or the move changes nothing.
-    // A tab that leaves root 0 for another root keeps where it was (`tab_last`).
+    // A tab that leaves root 0 for another root keeps where it was (`tab_last`); one that goes into
+    // root 0 has no last place (it is where a last place would put it: a stale one could name the
+    // group it leaves, which no group's closing would mend).
     fn move_dock_tab { mut layout: DockLayout, tab: u64, to: DockPlace } -> bool {
         let at = find_dock_tab_at{ layout, tab } ifnull { return false }
         let from = layout.tab_groups[at]
+        if from == DOCK_NONE { return false }
         if to is in_group{ group == from, index } { return reorder_dock_tab{ &layout, at, index } }
         if to is beside{ group == from } and count_dock_tabs{ layout, group = from } == 1 { return false }
-        let leaves = find_dock_root{ layout, node = from } == 0 and get_dock_place_root{ layout, place = to } != 0
-        let last = if leaves { find_dock_return{ layout, tab } } else { layout.tab_last[at] }
+        let into = get_dock_place_root{ layout, place = to }
+        let leaves = find_dock_root{ layout, node = from } == 0 and into != 0
+        let last = if leaves { find_dock_return{ layout, tab } } else if into == 0 { null } else { layout.tab_last[at] }
         let mut out = layout
         take_dock_tab{ layout = &out, at }
         if not put_dock_tab{ layout = &out, tab, to } { return false }
@@ -347,7 +394,8 @@ namespace ui {
         return true
     }
 
-    // Removes `tab` from its group (above, for the group it leaves). False when it is in none.
+    // Removes `tab` from its group (above, for the group it leaves), or forgets a hidden one. False
+    // when it is not in the table.
     fn close_dock_tab { mut layout: DockLayout, tab: u64 } -> bool {
         let at = find_dock_tab_at{ layout, tab } ifnull { return false }
         take_dock_tab{ &layout, at }
@@ -416,12 +464,24 @@ namespace ui {
     }
 
     // Takes the tab at `at` out of its group: the group shows the tab that took its place (or the
-    // one before, when it was the last), and closes when it is left empty and may not stay.
+    // one before, when it was the last), and closes when it is left empty and may not stay. A
+    // hidden tab's entry only goes.
     fn take_dock_tab { mut layout: DockLayout, at: usize } {
         let tab = layout.tabs[at]
         let group = layout.tab_groups[at]
+        if group == DOCK_NONE {
+            remove_dock_entry{ &layout, at }
+            return
+        }
         let pos = find_dock_index{ layout, tab } ifnull 0
         remove_dock_entry{ &layout, at }
+        settle_dock_group{ &layout, group, tab, pos }
+    }
+
+    // After `tab`, at `pos` among its tabs, left `group`: the group shows the tab that took its
+    // place (or the one before, when it was the last), and closes when it is left empty and may
+    // not stay.
+    fn settle_dock_group { mut layout: DockLayout, group: u8, tab: u64, pos: u32 } {
         let count = count_dock_tabs{ layout, group }
         if count == 0 {
             layout.nodes[group].shown = 0
@@ -440,8 +500,10 @@ namespace ui {
             layout.tabs[i] = layout.tabs[i + 1]
             layout.tab_groups[i] = layout.tab_groups[i + 1]
             layout.tab_last[i] = layout.tab_last[i + 1]
+            layout.tab_hidden[i] = layout.tab_hidden[i + 1]
         }
         layout.tab_last[n - 1] = null
+        layout.tab_hidden[n - 1] = DockHidden{ .. }
         layout.tab_count = layout.tab_count - 1
     }
 
@@ -469,11 +531,13 @@ namespace ui {
             layout.tabs[i] = layout.tabs[i - 1]
             layout.tab_groups[i] = layout.tab_groups[i - 1]
             layout.tab_last[i] = layout.tab_last[i - 1]
+            layout.tab_hidden[i] = layout.tab_hidden[i - 1]
             i = i - 1
         }
         layout.tabs[at] = tab
         layout.tab_groups[at] = group
         layout.tab_last[at] = null
+        layout.tab_hidden[at] = DockHidden{ .. }
         layout.tab_count = layout.tab_count + 1
     }
 
@@ -521,11 +585,35 @@ namespace ui {
     // Every tab's last place that named it is changed to its stand-in (`find_dock_stand_in`).
     fn close_dock_group { mut layout: DockLayout, group: u8 } {
         let stand = find_dock_stand_in{ layout, group }
+        let in_main = find_dock_root{ layout, node = group } == 0
+        let p = layout.nodes[group].parent
+        // The sizes a group made at the stand-in takes back: this group's in its split, and the
+        // neighbour's, when the stand-in is beside a group of the same split.
+        let mut own: ?SplitSize = null
+        let mut near: ?SplitSize = null
+        if p != DOCK_NONE {
+            own = layout.nodes[p].sizes[find_dock_child{ layout, split = p, node = group }]
+            if stand is beside{ group = c } {
+                if layout.nodes[c].parent == p { near = layout.nodes[p].sizes[find_dock_child{ layout, split = p, node = c }] }
+            }
+        }
+        let fallback = find_dock_fallback{ layout }
         for i in 0..@as(usize, layout.tab_count) {
+            if layout.tab_groups[i] == DOCK_NONE and layout.tab_hidden[i].home == group {
+                // A hidden tab whose home closes: root 0's goes to the stand-in, a floating root's
+                // keeps its last place in root 0.
+                layout.tab_hidden[i] = DockHidden{ .. }
+                if in_main {
+                    layout.tab_last[i] = stand
+                    layout.tab_hidden[i] = DockHidden{ own, near, .. }
+                } else if layout.tab_last[i] == null {
+                    layout.tab_last[i] = fallback
+                }
+                continue
+            }
             let last = layout.tab_last[i] ifnull { continue }
             if get_dock_place_group{ place = last } == group { layout.tab_last[i] = stand }
         }
-        let p = layout.nodes[group].parent
         layout.nodes[group] = DockNode{ .. }
         if p == DOCK_NONE {
             for r in 0..DOCK_ROOTS {
@@ -664,6 +752,7 @@ namespace ui {
     fn float_dock_tab { mut layout: DockLayout, tab: u64, place: Placement } -> ?u8 {
         let at = find_dock_tab_at{ layout, tab } ifnull { return null }
         let from = layout.tab_groups[at]
+        if from == DOCK_NONE { return null }
         let from_root = find_dock_root{ layout, node = from }
         if from_root != 0 and layout.roots[from_root] == from and count_dock_tabs{ layout, group = from } == 1 { return null }
         let root = find_free_dock_root{ layout } ifnull { return null }
@@ -691,7 +780,8 @@ namespace ui {
     // empty. False when the tab is in no group or in root 0 already.
     fn return_dock_tab { mut layout: DockLayout, tab: u64 } -> bool {
         let at = find_dock_tab_at{ layout, tab } ifnull { return false }
-        if find_dock_root{ layout, node = layout.tab_groups[at] } == 0 { return false }
+        let from = layout.tab_groups[at]
+        if from == DOCK_NONE or find_dock_root{ layout, node = from } == 0 { return false }
         if let last = layout.tab_last[at] {
             if move_dock_tab{ &layout, tab, to = last } {
                 set_dock_last{ &layout, tab, last = null }
@@ -773,6 +863,14 @@ namespace ui {
         let mut under: [64]bool = [false; 64]
         for n in 0..DOCK_NODES {
             if layout.nodes[n].kind != DockKind::free and find_dock_root{ layout, node = @as(u8, n) } == root { under[n] = true }
+        }
+        // A hidden tab at home there keeps only its last place in root 0.
+        let fallback = find_dock_fallback{ layout }
+        for i in 0..@as(usize, layout.tab_count) {
+            let home = layout.tab_hidden[i].home
+            if layout.tab_groups[i] != DOCK_NONE or home == DOCK_NONE or not under[home] { continue }
+            layout.tab_hidden[i] = DockHidden{ .. }
+            if layout.tab_last[i] == null { layout.tab_last[i] = fallback }
         }
         for n in 0..DOCK_NODES {
             if under[n] { layout.nodes[n] = DockNode{ .. } }
@@ -862,6 +960,84 @@ namespace ui {
         layout.tab_last[at] = last
     }
 
+    // ---- hidden tabs
+
+    // Hides `tab` (above): out of its group, which keeps it as its home, and which closes if that
+    // leaves it empty and it may not stay. False when it is in no group.
+    fn hide_dock_tab { mut layout: DockLayout, tab: u64 } -> bool {
+        let at = find_dock_tab_at{ layout, tab } ifnull { return false }
+        let from = layout.tab_groups[at]
+        if from == DOCK_NONE { return false }
+        let pos = find_dock_index{ layout, tab } ifnull 0
+        let mut out = layout
+        out.tab_groups[at] = DOCK_NONE
+        out.tab_hidden[at] = DockHidden{ home = from, .. }
+        // A tab of root 0 needs no last place while its home lives (closing gives it one).
+        if find_dock_root{ layout, node = from } == 0 { out.tab_last[at] = null }
+        settle_dock_group{ layout = &out, group = from, tab, pos }
+        layout = out
+        return true
+    }
+
+    // Shows hidden `tab` again (above), the one its group shows: in its home, else at its last
+    // place, else at the end of root 0's first group, or in root 0 when it is empty. False, and the
+    // layout as it was, when it is not hidden or can go nowhere (no node free).
+    fn reveal_dock_tab { mut layout: DockLayout, tab: u64 } -> bool {
+        let at = find_dock_tab_at{ layout, tab } ifnull { return false }
+        if layout.tab_groups[at] != DOCK_NONE { return false }
+        let hidden = layout.tab_hidden[at]
+        if is_dock_group{ layout, node = hidden.home } {
+            layout.tab_groups[at] = hidden.home
+            layout.tab_hidden[at] = DockHidden{ .. }
+            if find_dock_root{ layout, node = hidden.home } == 0 { layout.tab_last[at] = null }
+            layout.nodes[hidden.home].shown = tab
+            return true
+        }
+        let mut bare = layout
+        remove_dock_entry{ layout = &bare, at }
+        if let last = layout.tab_last[at] {
+            let mut out = bare
+            if put_dock_tab{ layout = &out, tab, to = last } {
+                take_back_dock_sizes{ layout = &out, tab, last, hidden, at }
+                layout = out
+                return true
+            }
+        }
+        let mut out = bare
+        if not put_dock_tab{ layout = &out, tab, to = find_dock_fallback{ layout = bare } } { return false }
+        layout = out
+        return true
+    }
+
+    // After hidden `tab` came back at `last`: when that made a group (beside a group, at an edge),
+    // it takes back its size and its neighbour's, and it becomes the home of the other hidden tabs
+    // whose last place was the same; its entry goes back to `at` in the table, so the order it had
+    // among them is kept.
+    fn take_back_dock_sizes { mut layout: DockLayout, tab: u64, last: DockPlace, hidden: DockHidden, at: usize } {
+        if last is in_group { return }
+        let made = find_dock_group{ layout, tab } ifnull { return }
+        if let now = find_dock_tab_at{ layout, tab } { move_dock_entry{ &layout, from = now, to = at } }
+        if last is beside{ group = c } {
+            if layout.nodes[c].parent == layout.nodes[made].parent and layout.nodes[made].parent != DOCK_NONE {
+                if let own = hidden.own { _ = set_dock_size{ &layout, node = made, size = own } }
+                if let near = hidden.near { _ = set_dock_size{ &layout, node = c, size = near } }
+            }
+        }
+        for i in 0..@as(usize, layout.tab_count) {
+            if layout.tab_groups[i] != DOCK_NONE or layout.tab_hidden[i].home != DOCK_NONE or layout.tab_last[i] != last { continue }
+            layout.tab_hidden[i] = DockHidden{ home = made, .. }
+            layout.tab_last[i] = null
+        }
+    }
+
+    // Where a tab with no last place goes back to: the end of root 0's first group, or root 0's
+    // left edge when it is empty.
+    fn find_dock_fallback { layout: DockLayout } -> DockPlace {
+        let first = find_first_dock_group{ layout, root = 0 }
+        if first == DOCK_NONE { return DockPlace::at_edge{ root = 0, side = DockSide::left, size = DOCK_BACK_SIZE } }
+        return DockPlace::in_group{ group = first, index = @as(u32, DOCK_TABS) }
+    }
+
     // ---- pixels
 
     // Lays the node `node` out in `rect` (pixels) at `scale` as the dock draws it, into `rects`
@@ -895,5 +1071,38 @@ namespace ui {
             place_dock_nodes{ layout, node = n.children[k], rect = part, scale, least, rects }
             at = add_pixels{ a = at, b = add_pixels{ a = pixels[k], b = bar } }
         }
+    }
+}
+
+namespace ui {
+    // Moves the table's entry at `from` to `to`, the others keeping their order.
+    fn move_dock_entry { mut layout: DockLayout, from: usize, to: usize } {
+        let n = @as(usize, layout.tab_count)
+        if from >= n or to >= n or from == to { return }
+        let tab = layout.tabs[from]
+        let group = layout.tab_groups[from]
+        let last = layout.tab_last[from]
+        let hidden = layout.tab_hidden[from]
+        if from < to {
+            for i in from..to {
+                layout.tabs[i] = layout.tabs[i + 1]
+                layout.tab_groups[i] = layout.tab_groups[i + 1]
+                layout.tab_last[i] = layout.tab_last[i + 1]
+                layout.tab_hidden[i] = layout.tab_hidden[i + 1]
+            }
+        } else {
+            let mut i = from
+            while i > to {
+                layout.tabs[i] = layout.tabs[i - 1]
+                layout.tab_groups[i] = layout.tab_groups[i - 1]
+                layout.tab_last[i] = layout.tab_last[i - 1]
+                layout.tab_hidden[i] = layout.tab_hidden[i - 1]
+                i = i - 1
+            }
+        }
+        layout.tabs[to] = tab
+        layout.tab_groups[to] = group
+        layout.tab_last[to] = last
+        layout.tab_hidden[to] = hidden
     }
 }

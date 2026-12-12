@@ -227,6 +227,20 @@ namespace ui_desk {
         desk.windows[slot].least_scale = sizes.scale
     }
 
+    // ---- the palette
+
+    // The palette `theme`, dark or not by `dark`, given to a window's Ui and its title bar (in a
+    // window) when it differs from what `given` (what each window was given last, by slot) says;
+    // in a frame turn, before the window is recorded. A program clears `given[slot]` to give a
+    // window its palette again (a palette of the same darkness changed).
+    fn follow_theme { mut desk: Desk, mut sdl: ui_sdl::Sdl, mut ui: ui::Ui, window: ui_sdl::Window, dark: bool, theme: ui::Theme, given: []mut ?bool } {
+        let slot = @as(usize, window.slot)
+        if slot >= given.len or given[slot] == dark { return }
+        ui::set_theme{ &ui, theme }
+        if not desk.headless { ui_sdl::set_window_theme{ &sdl, host = desk.host, window, dark } }
+        given[slot] = dark
+    }
+
     // ---- what goes wrong
 
     // A failure of `open` or of the run, said on the console: the shader's or the program's log, the

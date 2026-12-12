@@ -21,8 +21,12 @@ namespace client {
     enum Kind: u8 { you, agent, reasoning, tool, turn, error }
 
     // An entry of a transcript: what it is, its text, and for an agent's text, reasoning or tool,
-    // the item it is (proto::Event's `item`) and whether it is whole.
-    struct Entry { kind: Kind, text: list::List(u8, heap::Heap), item: u32, whole: bool, failed: bool }
+    // the item it is (proto::Event's `item`) and whether it is whole. A turn's end has no text but
+    // what the turn came to (`ended`), which a client writes in its own words.
+    struct Entry { kind: Kind, text: list::List(u8, heap::Heap), item: u32, whole: bool, failed: bool, ended: ?TurnEnded = null }
+
+    // How a turn ended: its number, how, and what it used (no cost from Codex).
+    struct TurnEnded { turn: u32, end: proto::TurnEnd, input_tokens: u64, output_tokens: u64, cost_usd: ?f64 }
 
     struct Transcript { thread: u64, received: u64, entries: list::List(Entry, heap::Heap) }
 
@@ -46,6 +50,7 @@ namespace client {
         why: list::List(u8, heap::Heap),        // why the connection is down or refused
         note: list::List(u8, heap::Heap),       // the last request that failed, and why; empty if none
         made_thread: u64,                       // a thread the last new_thread made, 0 once taken
+        listings: u64,                          // how many thread lists came: the list is the server's once it is not 0
         changed: bool,                          // the data changed since the window last looked
     }
 
@@ -62,6 +67,7 @@ namespace client {
             why = list::new(u8){ realloc = heap::alloc, heap },
             note = list::new(u8){ realloc = heap::alloc, heap },
             made_thread = 0,
+            listings = 0,
             changed = true,
         }
     }
@@ -151,6 +157,7 @@ namespace client {
                 }
             }
             threads{ threads } => {
+                client.listings = client.listings + 1
                 for &t in list::items{ list = client.threads } { list::free{ list = &t.title } }
                 list::clear{ list = &client.threads }
                 for t in threads {
@@ -217,7 +224,7 @@ namespace client {
     fn add_entry { client: Client, mut entries: list::List(Entry, heap::Heap), kind: Kind, item: u32, whole: bool, text: []u8 } -> ! {
         let mut t = new_text{ client }
         try add_text{ text = &t, bytes = text }
-        try list::push{ list = &entries, item = Entry{ kind, text = t, item, whole, failed = false } }
+        try list::push{ list = &entries, item = Entry{ kind, text = t, item, whole, failed = false, .. } }
     }
 
     // Some text, at most TOOL_TEXT_MOST bytes of it, cut where a character starts, and "..." if cut.
@@ -302,7 +309,7 @@ namespace client {
                 try add_text{ text = &t, bytes = name }
                 try add_text{ text = &t, bytes = " " }
                 try add_cut{ text = &t, bytes = input.text }
-                try list::push{ list = &entries, item = Entry{ kind = Kind::tool, text = t, item, whole = false, failed = false } }
+                try list::push{ list = &entries, item = Entry{ kind = Kind::tool, text = t, item, whole = false, failed = false, .. } }
             }
             tool_ended{ item, output, failed } => {
                 let e = find_open{ entries, kind = Kind::tool, item } ifnull { return }
@@ -312,13 +319,8 @@ namespace client {
                 e.failed = failed
             }
             turn_ended{ turn, end, usage } => {
-                let mut buf: [256]u8
-                let mut heap = std::fixed::new{ buf = buf[..] }
-                let mut b = utf8::builder{ realloc = std::fixed::alloc, &heap }
-                let how: []u8 = match end { done => "done", interrupted => "interrupted", failed => "failed", unknown => "ended" }
-                try utf8::push_fmt{ &b, text = @fmt("Turn {} {}: {} tokens in, {} out", turn, how, usage.input_tokens, usage.output_tokens) }
-                if let cost = usage.cost_usd { try utf8::push_fmt{ &b, text = @fmt(", ${:.4}", cost) } }
-                try add_entry{ client, &entries, kind = Kind::turn, item = 0, whole = true, text = utf8::view{ b }.bytes }
+                try list::push{ list = &entries, item = Entry{ kind = Kind::turn, text = new_text{ client }, item = 0, whole = true, failed = false,
+                    ended = TurnEnded{ turn, end, input_tokens = usage.input_tokens, output_tokens = usage.output_tokens, cost_usd = usage.cost_usd } } }
             }
             error{ text } => { try add_entry{ client, &entries, kind = Kind::error, item = 0, whole = true, text } }
             else => {}

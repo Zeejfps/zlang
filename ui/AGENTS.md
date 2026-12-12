@@ -405,17 +405,18 @@ ui/
                 root 0, kept naming a live group; `places`, the floating roots' windows), DockNode, DockPlace
                 (in_group, beside, at_edge), DockFault; add_dock_tab, move_dock_tab, close_dock_tab, show_dock_tab,
                 set_dock_size, set_keep_when_empty, keep_dock_tabs, and for floating windows (12.6) float_dock_tab,
-                return_dock_tab, close_dock_root, move_dock_root (each keeps the layout well formed or refuses),
+                return_dock_tab, close_dock_root, move_dock_root, hidden tabs (hide_dock_tab, reveal_dock_tab,
+                is_dock_tab_hidden: a panel closed, kept with its place) (each keeps the layout well formed or refuses),
                 find_dock_group, list_dock_tabs, find_dock_fault, find_dock_stand_in, get_dock_least, place_dock_nodes
                 (a root in pixels, as the splitters lay it out: a drop's preview and its least-size check)
     dock.ctx    DockOpts (`windows`: the DockWindows the docks of several windows share), DockStep, Dock, begin_dock,
                 next_dock (a loop: `dock.step` is a tab's header, a panel or a kept group's empty content), set_dock_tab,
-                begin_dock_tab_menu, focus_dock_tab; strips (▾ list, ⋮ menu), drags (drag.ctx), drops, keys; across
+                begin_dock_tab_menu, focus_dock_tab, keep_dock_tab_hidden; strips (▾ list, ⋮ menu), drags (drag.ctx), drops, keys; across
                 windows (12.6): DockCarry (what is dragged), the drag published, another window's previewed, the tab
                 menu's Open in a new window and Dock back, add_dock_outline (the preview window's picture);
                 `changed` and `closed` after the loop
-    dock_save.ctx write_dock, read_dock (JSON, version 2 with the floating roots' places and the last places;
-                version 1 reads; every fault refuses: bad_dock{ fault })
+    dock_save.ctx write_dock, read_dock (JSON, version 3 with the floating roots' places, the last places and the hidden tabs;
+                versions 1 and 2 read; every fault refuses: bad_dock{ fault })
   samples/gallery/  namespace gallery  every widget, no main: gallery.ctx (the page switcher, the theme
                                    switch: dark, light, system; the host keeps `system_dark`) and one
                                    page a file (page_basic.ctx shows the kinds, a diff and the marks), page_basic.ctx, page_text.ctx,
@@ -441,11 +442,11 @@ ui/
                                    windows, --layout saved; dock.txt, dock-over.txt, dock-out.txt
   desk/       namespace ui_desk    the host the programs share, on sdl, gl and stage (12.5): options.ctx
                                    (Options, read_option, get_value, finish_options), desk.ctx (Desk, open,
-                                   close, add_window, open_preview, remove_window, owe_frame, set_zoom,
+                                   close, add_window, open_preview, remove_window, owe_frame, set_zoom, follow_theme,
                                    write_shot, say_failure, the monitor following), loop.ctx (run, Turn,
                                    Reply: the event-driven loop over a Ui a window, scripts, idle), dock.ctx
                                    (12.6: Docks, open_docks, follow_docks, take_docks_event, find_window_root,
-                                   is_docks_preview: floating dock windows matched to the layout's roots, the
+                                   is_docks_preview, write_dock_shots: floating dock windows matched to the layout's roots, the
                                    drags between windows and the title bar's, the outline preview)
   stage/      namespace ui_stage   the staged level: instances, clip slots, atlas and glyph cache, batching, passes;
                                    its canvas is the surface in device pixels
@@ -458,7 +459,7 @@ ui/
                                    fallback.ctx: list_fallback_files, add_fallback_files (the platform's
                                    CJK faces, the language's first, and a face of symbols);
                                    text_face.ctx: add_text_face (a `--font` path, else the platform's
-                                   text font)
+                                   text font), make_text_ui (a window's Ui in that face and a language)
   shaders/    (GLSL)               ZGF's four shader pairs; canvas_glyph has a distance-field branch, each part
                                    of it marked `distance field (ui)`
   gl/         namespace ui_gl      the OpenGL 4.1 backend
@@ -466,7 +467,7 @@ ui/
                                    so kotor's renderer adds it without the backend (PLAN.md section 8.1)
   sdl/        namespace ui_sdl     the SDL2 host: windows, events routed to their window (`Routed`; pointer in device
                                    pixels), requests, sizes and scale a window; windows.ctx (several windows on one
-                                   GL context, make_current, the pointer across windows, set_owner, preview
+                                   GL context, make_current, the pointer across windows, set_owner, bring_window_forward, preview
                                    windows, the monitors and their following, find_window_below), place.ctx
                                    (Monitor, Placement (ui::Placement), the pure placement rule), title.ctx
                                    (12.6: watch_title_bar, follow_title_drag: a title bar's drag in the
@@ -516,7 +517,8 @@ ui/
                                    property test over random moves and the floating calls, pixels, saving), widget.ctx
                                    (every behaviour at scales 1 and 1.5; goldens golden/dock-1x, dock-1.5x,
                                    dock-en-XA), float.ctx (floating roots, last places, saving version 2 without a
-                                   Ui), windows.ctx (two Uis sharing a DockWindows, the test playing the host)
+                                   Ui), hidden.ctx (hidden tabs: shown again where they were, saved, the widget hiding
+                                   a marked tab), windows.ctx (two Uis sharing a DockWindows, the test playing the host)
   tests/widgets/                   main.ctx (what each file has)
                                    and a file of tests a stage: basic.ctx (9), field.ctx (10), windows.ctx (11), data.ctx
                                    (12), with goldens golden/basic-*, field-*, windows-*, data-*; theme.ctx (12.1: derived

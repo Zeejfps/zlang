@@ -4,6 +4,7 @@
 //                 the pixels of a layout, saving and reading
 //   widget.ctx    the widget, scripted: every behaviour of the plan's acceptance at scales 1 and
 //                 1.5, the goldens, and a scene in en-XA
+//   hidden.ctx    hidden tabs (a panel closed, shown again where it was), with and without a Ui
 //   float.ctx     floating windows (plan section 12.6) without a Ui: tearing off, Dock back,
 //                 closing a floating root, moving one, last places, saving version 2
 //   windows.ctx   the widget across two Uis sharing a ui::DockWindows, the test playing the host
@@ -28,10 +29,11 @@ struct DockScene {
     closed: [32]u64, closed_count: u32,
     revealed: u64,                  // the tab whose Reveal was picked
     focus: u64,                     // a tab to focus_dock_tab in the next frame, then 0
+    hides: u64,                     // a tab marked keep_dock_tab_hidden (0: none)
 }
 
 fn make_dock_scene {} -> DockScene {
-    return DockScene{ layout = make_sample_layout{}, name = "dock", box = ui::Box{ .. }, panel_button = false, pushed = 0, changes = 0, closed = [0; 32], closed_count = 0, revealed = 0, focus = 0 }
+    return DockScene{ layout = make_sample_layout{}, name = "dock", box = ui::Box{ .. }, panel_button = false, pushed = 0, changes = 0, closed = [0; 32], closed_count = 0, revealed = 0, focus = 0, hides = 0 }
 }
 
 fn get_tab_label { id: u64 } -> []u8 {
@@ -50,6 +52,7 @@ fn show_dock_scene { mut ui: ui::Ui, mut s: DockScene } {
             tab{ id } => {
                 let dot: ?ui::Color = if id == 3 { t.success } else { null }
                 ui::set_dock_tab{ &ui, &dock, label = get_tab_label{ id }, dot, closable = id != 1 }
+                if id == s.hides { ui::keep_dock_tab_hidden{ &dock } }
                 let menu = ui::begin_dock_tab_menu{ &ui, &dock }
                 if menu.open {
                     if ui::add_menu_item{ &ui, label = "Reveal", opts = ui::Opts{ .. } } { s.revealed = id }

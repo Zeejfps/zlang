@@ -164,12 +164,11 @@ fn run {
     let mut desk = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "Windows", opts = opts.host, least_width = 360.0, least_height = 300.0, log }
     defer ui_desk::close{ &desk, &sdl }
     ui_sdl::set_window_title{ &sdl, host = desk.host, window = ui_sdl::MAIN_WINDOW, title = tr::main_title{ lang } }
-    let provider = ui_fonts::get_provider{ lib = &lib }
-    desk.provider = provider
-    let a = try make_window_ui{ &lib, &heap, face, provider, lang }
-    let b = try make_window_ui{ &lib, &heap, face, provider, lang }
-    let c = try make_window_ui{ &lib, &heap, face, provider, lang }
-    let d = try make_window_ui{ &lib, &heap, face, provider, lang }
+    desk.provider = ui_fonts::get_provider{ lib = &lib }
+    let a = try ui_fonts::make_text_ui{ &lib, &heap, face, lang, cap = ui::Capacity{ .. } }
+    let b = try ui_fonts::make_text_ui{ &lib, &heap, face, lang, cap = ui::Capacity{ .. } }
+    let c = try ui_fonts::make_text_ui{ &lib, &heap, face, lang, cap = ui::Capacity{ .. } }
+    let d = try ui_fonts::make_text_ui{ &lib, &heap, face, lang, cap = ui::Capacity{ .. } }
     let mut uis: [4]ui::Ui = [a, b, c, d]
 
     let mut s = Sample{
@@ -200,16 +199,6 @@ fn run {
         desk.frames, desk.unclean, desk.dropped, refused, st.missing) }
     let ok = ui_desk::is_clean{ desk } and script_failed == 0 and refused == 0
     return if ok { 0 } else { 1 }
-}
-
-// A Ui for one window: the text face, the fonts' provider and the language.
-fn make_window_ui { mut lib: ui_fonts::Library, mut heap: arena::Arena, face: ui_fonts::Face, provider: ui::TextProvider, lang: l10n::Lang } -> !ui::Ui {
-    let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }
-    let text_font = ui_fonts::make_font{ &lib, &ui, face } ifnull { return ui_fonts::closed }
-    ui::set_provider{ &ui, provider }
-    ui.theme.font = text_font
-    ui.lang = lang
-    return ui
 }
 
 // `DIR/windows-NAME.png` into `into`; how many bytes.
@@ -298,11 +287,7 @@ fn take_turn { mut s: Sample, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut
 // what each window was given last, by slot (the cards' and the dock's windows alike).
 fn follow_theme { mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut ui: ui::Ui, window: ui_sdl::Window, choice: ui::ThemeChoice, system_dark: bool, given: []mut ?bool } {
     let dark = ui::is_choice_dark{ choice, system_dark }
-    let slot = @as(usize, window.slot)
-    if slot >= given.len or given[slot] == dark { return }
-    ui::set_theme{ &ui, theme = if dark { ui::make_dark_theme{} } else { ui::make_light_theme{} } }
-    if not desk.headless { ui_sdl::set_window_theme{ &sdl, host = desk.host, window, dark } }
-    given[slot] = dark
+    ui_desk::follow_theme{ &desk, &sdl, &ui, window, dark, theme = if dark { ui::make_dark_theme{} } else { ui::make_light_theme{} }, given }
 }
 
 // Closes the second or the tools window; the second's cards go back to the main window.

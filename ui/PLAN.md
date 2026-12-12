@@ -1837,7 +1837,7 @@ binding.
 | 12.3 | widgets | `begin_split`, `next_split_part`, `SplitSize` (`keep` or `share`), `SplitOpts` |
 | 12.4 | widgets | `DockLayout`, `DockPlace`, `DockOpts`, `begin_dock`, `next_dock` (`dock.step`), `set_dock_tab`, `begin_dock_tab_menu`, `focus_dock_tab`, the layout calls (`add_dock_tab`, `move_dock_tab`, `close_dock_tab`, `show_dock_tab`, `set_dock_size`, `set_keep_when_empty`, `keep_dock_tabs`, `find_dock_fault`, `place_dock_nodes`), `write_dock`, `read_dock`; core: `push_key_at`, `is_pressed` |
 | 12.5 | sdl, desk | several windows, each with its `Ui` and scale (`Window`, `MAIN_WINDOW`, `add_window`, `remove_window`, `show_window`, `make_current`, `Routed`); `get_screen_pointer`, `find_window_at`, `to_window_pixels`, `to_screen_point`, `set_owner`, `open_preview_window`, `Monitor`, `Placement`, `place_window`, `get_window_placement`, `put_window`; ui_desk: `Options`, `open`, `run` (`Turn`, `Reply`), `add_window`, `write_shot` |
-| 12.6 | widgets, sdl, desk | floating dock windows: `float_dock_tab`, `return_dock_tab`, `close_dock_root`, `move_dock_root`, last places (`tab_last`), `places`, save version 2, `DockWindows`, `DockCarry`, `DockOpts.windows`, `add_dock_outline`, `find_drag`, the menu's Open in a new window and Dock back; `ui::Placement`; ui_sdl: `watch_title_bar`, `follow_title_drag`, `find_window_below`; ui_desk: `Docks`, `open_docks`, `follow_docks`, `take_docks_event` |
+| 12.6 | widgets, sdl, desk | floating dock windows: `float_dock_tab`, `return_dock_tab`, `close_dock_root`, `move_dock_root`, last places (`tab_last`), `places`, save version 2; hidden tabs (`hide_dock_tab`, `reveal_dock_tab`, `keep_dock_tab_hidden`, save version 3); `DockWindows`, `DockCarry`, `DockOpts.windows`, `add_dock_outline`, `find_drag`, the menu's Open in a new window and Dock back; `ui::Placement`; ui_sdl: `watch_title_bar`, `follow_title_drag`, `find_window_below`; ui_desk: `Docks`, `open_docks`, `follow_docks`, `take_docks_event`, `follow_theme`, `write_dock_shots`; `ui_fonts::make_text_ui`, `ui_sdl::bring_window_forward` |
 | 16 | kui (kotor) | panel placement modes, border painter, label, button, check and toggle, slider, progress, list with prototype rows and scroll bar, text block with the original's wrap rules, 3D view slot, tooltip |
 
 The stock set (stages 9 to 12) is what ordinary desktop software is built from: windows and dialogs,
@@ -3319,6 +3319,29 @@ A package of its own at the repository's root, `l10n/`, because programs without
   `ui_sdl::init` sets SDL_MOUSE_FOCUS_CLICKTHROUGH: a press on a window that does not have the focus
   is a press too, so a drag starts on the first press in any of the program's windows (a tear-off
   focuses the new window, and the main window's next drag would otherwise need two presses).
+- **Added for zultree's desktop app (zultree/PLAN.md M6 step 7).** Hidden tabs: a panel that
+  exists once (Threads, Changes, Todos) is hidden when closed, not removed, and comes back exactly
+  where it was. A hidden tab keeps its entry in the layout's table, with no group and its home
+  (`tab_hidden`): the group it was in, in any root, while that group lives, so it goes back in its
+  order among that group's tabs. When the home closes, a hidden tab of root 0 takes the group's
+  stand-in as its last place (12.6's, kept good by every later closing) with its size and its
+  neighbour's in their split, which a group made there again takes back; panels whose last places
+  are the same go back into one group; a floating root's keeps its last place in root 0.
+  `hide_dock_tab`, `reveal_dock_tab`, `is_dock_tab_hidden`; the other calls take it as a tab in no
+  group (`find_dock_index` too), and `close_dock_tab` forgets it. The dock hides a tab the program
+  marked with `keep_dock_tab_hidden` (in its `tab` step) wherever it would close it, and lists it
+  closed as ever. Saving version 3 lists a hidden tab at home among its group's `tabs` and in its
+  `hidden`, and one whose home closed as a last place with `"hidden":true` and its sizes; those
+  keys mean nothing in versions 1 and 2, which read as before. A tab moved into root 0 now drops its last place (a stale one could name the group
+  it left, which no closing mends: the random walk found it once hidden tabs joined it).
+  Shared by the windows sample and the app, out of the sample: `ui_fonts::make_text_ui` (a
+  window's Ui with the text face and the language), `ui_desk::follow_theme` (a palette given to a
+  window's Ui and title bar when it changes), `ui_desk::write_dock_shots` (`--shots`: every
+  window's last frame), and `ui_sdl::bring_window_forward` (the window whose tab a program
+  shows is raised, with the keyboard). OS text input is one for the program: only the window with
+  the keyboard focus turns it on or off (`ui_sdl::decide_text_input`, the host following the focus
+  with `note_focus`, `get_focused_window`), so a floating window's frame no longer stops it under
+  the main window's field. Tests: `ui/tests/dock/hidden.ctx`, and the random walk takes the two calls.
 
 ### 12.7 What this changes elsewhere in this plan
 

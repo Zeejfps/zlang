@@ -53,10 +53,9 @@ fn run_dock {
     let mut desk = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "Windows", opts = opts.host, least_width = 480.0, least_height = 360.0, log }
     defer ui_desk::close{ &desk, &sdl }
     ui_sdl::set_window_title{ &sdl, host = desk.host, window = ui_sdl::MAIN_WINDOW, title = tr::dock_main_title{ lang } }
-    let provider = ui_fonts::get_provider{ lib = &lib }
-    desk.provider = provider
+    desk.provider = ui_fonts::get_provider{ lib = &lib }
     let mut uis: [10]ui::Ui
-    for k in 0..DOCK_UIS { uis[k] = try make_window_ui{ &lib, &heap, face, provider, lang } }
+    for k in 0..DOCK_UIS { uis[k] = try ui_fonts::make_text_ui{ &lib, &heap, face, lang, cap = ui::Capacity{ .. } } }
     let docks = try ui_desk::open_docks{ &desk, &sdl, zoom = opts.host.scale, opacity = 0.6, title = tr::dock_float_title{ lang } }
     let scratch_bytes = try std::alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 1048576 }
     let mut s = DockSample{
@@ -70,17 +69,7 @@ fn run_dock {
     let script_failed = ui_desk::run{ &desk, &sdl, &io, &fs, &heap, uis = uis[..], opts = opts.host, program = take_dock_turn{ &s, _ } }
     write_layout_file{ &s, &io, &fs }
     if let dir = opts.shots {
-        let mut windows: [16]ui_sdl::Window
-        let n = ui_sdl::list_windows{ host = desk.host, into = windows[..] }
-        for w in windows[..n] {
-            let slot = @as(usize, w.slot)
-            if slot >= DOCK_UIS { continue }
-            let mut name: [32]u8
-            let named = name_dock_window{ s, window = w, into = name[..] }
-            let mut path: [1024]u8
-            let len = write_path{ into = path[..], dir, name = named }
-            if not ui_desk::write_shot{ &desk, &sdl, &io, &fs, &heap, ui = &uis[slot], window = w, path = path[..len] } { desk.failed = true }
-        }
+        if not ui_desk::write_dock_shots{ docks = s.docks, &desk, &sdl, &io, &fs, &heap, uis = uis[..], dir } { desk.failed = true }
     }
     let st = lib.stats
     let refused = st.too_big + st.unknown + st.sizes_full + st.bad_layout + st.failed + st.bad_bitmap + st.truncated + st.bad_size + st.fallbacks_full
@@ -90,21 +79,6 @@ fn run_dock {
         desk.frames, desk.unclean, desk.dropped, refused, st.missing, floating, s.writes, @as(u8, ui::find_dock_fault{ layout = s.layout })) }
     let ok = ui_desk::is_clean{ desk } and script_failed == 0 and refused == 0 and ui::find_dock_fault{ layout = s.layout } == ui::DockFault::none
     return if ok { 0 } else { 1 }
-}
-
-// `dock-main`, `dock-preview` or `dock-float1` to 7 (its root), into `into`.
-fn name_dock_window { s: DockSample, window: ui_sdl::Window, into: []mut u8 } -> []u8 {
-    if window == ui_sdl::MAIN_WINDOW { return copy_name{ text = "dock-main", into } }
-    if ui_desk::is_docks_preview{ docks = s.docks, window } { return copy_name{ text = "dock-preview", into } }
-    let root = ui_desk::find_window_root{ docks = s.docks, window } ifnull 9
-    let base = copy_name{ text = "dock-float", into }
-    into[base.len] = '0' + root
-    return into[..base.len + 1]
-}
-
-fn copy_name { text: []u8, into: []mut u8 } -> []u8 {
-    for c at i in text { into[i] = c }
-    return into[..text.len]
 }
 
 // The layout the sample starts from: Files, Search and Outline at the left edge, 220 units; the

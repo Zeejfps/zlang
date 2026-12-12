@@ -1,0 +1,213 @@
+// Hidden tabs (ui/widgets/dock_layout.ctx, dock_save.ctx; dock.ctx's keep_dock_tab_hidden): a
+// panel closed comes back exactly where it was: into its group while that lives (in any root),
+// in its order among that group's tabs; else where its group was, with its size and its
+// neighbour's, and panels that shared a group share one again; one closed in a floating window
+// whose window went comes back into root 0. Then the calls that refuse a hidden tab, saving them
+// (version 3, and the key meaning nothing in version 2), and the widget hiding a marked tab where
+// it closes any other. The random walk over every call, these two among them, is layout.ctx's
+// `stays_well_formed_through_random_moves`.
+
+use std::{Mem, Test}
+
+fn list_group { layout: ui::DockLayout, group: u8 } -> [8]u64 {
+    let mut tabs: [8]u64 = [0; 8]
+    _ = ui::list_dock_tabs{ layout, group, into = tabs[..] }
+    return tabs
+}
+
+#test
+fn hides_a_tab_and_shows_it_where_it_was { mut t: Test } {
+    let mut layout = make_sample_layout{}
+    @require(&t, ui::hide_dock_tab{ &layout, tab = 2 })
+    // Search is in no group, at no index, still in the table, with the left group its home
+    @expect(&t, ui::find_dock_group{ layout, tab = 2 } == null and ui::is_dock_tab_hidden{ layout, tab = 2 })
+    @expect(&t, ui::find_dock_index{ layout, tab = 2 } == null and ui::count_dock_tabs{ layout, group = 0 } == 2)
+    let at = ui::find_dock_tab_at{ layout, tab = 2 } ifnull 0
+    @expect(&t, layout.tab_hidden[at].home == 0)
+    @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+    @require(&t, ui::reveal_dock_tab{ &layout, tab = 2 })
+    // back between Files and Output, shown, and no longer hidden
+    @expect(&t, ui::find_dock_group{ layout, tab = 2 } == 0 and ui::find_dock_index{ layout, tab = 2 } == 1)
+    @expect(&t, layout.nodes[0].shown == 2 and not ui::is_dock_tab_hidden{ layout, tab = 2 })
+    @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+}
+
+#test
+fn keeps_the_order_of_tabs_hidden_one_after_another { mut t: Test } {
+    let mut layout = make_sample_layout{}
+    // [Files, Search, Output]: Files then Search hidden, Files then Search shown again
+    @require(&t, ui::hide_dock_tab{ &layout, tab = 1 } and ui::hide_dock_tab{ &layout, tab = 2 })
+    @require(&t, ui::reveal_dock_tab{ &layout, tab = 1 } and ui::reveal_dock_tab{ &layout, tab = 2 })
+    let tabs = list_group{ layout, group = 0 }
+    @expect(&t, tabs[0] == 1 and tabs[1] == 2 and tabs[2] == 6)
+    // and the other way round
+    @require(&t, ui::hide_dock_tab{ &layout, tab = 1 } and ui::hide_dock_tab{ &layout, tab = 2 })
+    @require(&t, ui::reveal_dock_tab{ &layout, tab = 2 } and ui::reveal_dock_tab{ &layout, tab = 1 })
+    let again = list_group{ layout, group = 0 }
+    @expect(&t, again[0] == 1 and again[1] == 2 and again[2] == 6)
+}
+
+#test
+fn makes_a_group_again_where_the_hidden_tab_was { mut t: Test } {
+    let mut layout = make_sample_layout{}
+    // todo.txt in a group of its own below the right one, then hidden: that group closes
+    @require(&t, ui::move_dock_tab{ &layout, tab = 5, to = ui::DockPlace::beside{ group = 1, side = ui::DockSide::bottom } })
+    let below = ui::find_dock_group{ layout, tab = 5 } ifnull 0
+    @require(&t, ui::hide_dock_tab{ &layout, tab = 5 })
+    @expect(&t, not ui::is_dock_group{ layout, node = below })
+    let at = ui::find_dock_tab_at{ layout, tab = 5 } ifnull 0
+    @expect(&t, layout.tab_last[at] == ui::DockPlace::beside{ group = 1, side = ui::DockSide::bottom })
+    // the right group's tabs go left, so it closes too: the hidden tab's place follows (its stand-in)
+    @require(&t, ui::move_dock_tab{ &layout, tab = 3, to = ui::DockPlace::in_group{ group = 0, index = 9 } })
+    @require(&t, ui::move_dock_tab{ &layout, tab = 4, to = ui::DockPlace::in_group{ group = 0, index = 9 } })
+    @expect(&t, not ui::is_dock_group{ layout, node = 1 })
+    let again = ui::find_dock_tab_at{ layout, tab = 5 } ifnull 0
+    @expect(&t, layout.tab_last[again] == ui::DockPlace::beside{ group = 0, side = ui::DockSide::right })
+    @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+    // shown again: a new group right of the left one
+    @require(&t, ui::reveal_dock_tab{ &layout, tab = 5 })
+    let back = ui::find_dock_group{ layout, tab = 5 } ifnull 0
+    let top = layout.roots[0]
+    @expect(&t, back != 0 and layout.nodes[top].kind == ui::DockKind::split and layout.nodes[top].axis == ui::Axis::row)
+    @expect(&t, layout.nodes[back].parent == top and ui::find_dock_part{ layout, node = back } == 1)
+    @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+}
+
+// A group that keeps 120 units below one that shares: hidden and shown again, both sizes back.
+#test
+fn gives_a_group_made_again_its_size_and_its_neighbours { mut t: Test } {
+    let mut layout = make_sample_layout{}
+    @require(&t, ui::move_dock_tab{ &layout, tab = 5, to = ui::DockPlace::beside{ group = 1, side = ui::DockSide::bottom } })
+    let below = ui::find_dock_group{ layout, tab = 5 } ifnull 0
+    @require(&t, ui::set_dock_size{ &layout, node = 1, size = ui::SplitSize::share{ fraction = 1.0 } })
+    @require(&t, ui::set_dock_size{ &layout, node = below, size = ui::SplitSize::keep{ size = 120.0 } })
+    @require(&t, ui::hide_dock_tab{ &layout, tab = 5 })
+    @require(&t, ui::reveal_dock_tab{ &layout, tab = 5 })
+    let back = ui::find_dock_group{ layout, tab = 5 } ifnull 0
+    let p = layout.nodes[back].parent
+    @require(&t, p != ui::DOCK_NONE and layout.nodes[1].parent == p)
+    @expect(&t, layout.nodes[p].sizes[ui::find_dock_part{ layout, node = back }] == ui::SplitSize::keep{ size = 120.0 })
+    @expect(&t, layout.nodes[p].sizes[ui::find_dock_part{ layout, node = 1 }] == ui::SplitSize::share{ fraction = 1.0 })
+}
+
+// Two tabs alone in a group of their own, both hidden (the group closes), both shown: one group.
+#test
+fn shows_tabs_that_shared_a_group_in_one_group_again { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut layout = make_sample_layout{}
+    @require(&t, ui::move_dock_tab{ &layout, tab = 4, to = ui::DockPlace::beside{ group = 1, side = ui::DockSide::bottom } })
+    let pair = ui::find_dock_group{ layout, tab = 4 } ifnull 0
+    @require(&t, ui::move_dock_tab{ &layout, tab = 5, to = ui::DockPlace::in_group{ group = pair, index = 9 } })
+    @require(&t, ui::hide_dock_tab{ &layout, tab = 4 } and ui::hide_dock_tab{ &layout, tab = 5 })
+    @expect(&t, not ui::is_dock_group{ layout, node = pair })
+    // the same once saved and read back between
+    let mut read = try read_layout{ text = try write_layout{ &heap, layout } }
+    @require(&t, ui::reveal_dock_tab{ &layout, tab = 4 } and ui::reveal_dock_tab{ &layout, tab = 5 })
+    @require(&t, ui::reveal_dock_tab{ layout = &read, tab = 4 } and ui::reveal_dock_tab{ layout = &read, tab = 5 })
+    @expect(&t, ui::find_dock_group{ layout, tab = 4 } != null and ui::find_dock_group{ layout, tab = 4 } == ui::find_dock_group{ layout, tab = 5 })
+    @expect(&t, ui::find_dock_index{ layout, tab = 4 } == 0 and ui::find_dock_index{ layout, tab = 5 } == 1)
+    @expect(&t, ui::find_dock_group{ layout = read, tab = 4 } == ui::find_dock_group{ layout = read, tab = 5 })
+    @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none and ui::find_dock_fault{ layout = read } == ui::DockFault::none)
+}
+
+#test
+fn shows_a_tab_hidden_in_a_floating_window_there { mut t: Test } {
+    let mut layout = make_sample_layout{}
+    let root = ui::float_dock_tab{ &layout, tab = 4, place = ui::Placement{ x = 10.0, y = 10.0, width = 300.0, height = 200.0, .. } } ifnull 9
+    @require(&t, root == 1)
+    let floating = ui::find_dock_group{ layout, tab = 4 } ifnull 0
+    @require(&t, ui::move_dock_tab{ &layout, tab = 5, to = ui::DockPlace::in_group{ group = floating, index = 9 } })
+    // notes.txt hidden while todo.txt keeps the floating window: it comes back there
+    @require(&t, ui::hide_dock_tab{ &layout, tab = 4 })
+    @require(&t, ui::reveal_dock_tab{ &layout, tab = 4 })
+    @expect(&t, ui::find_dock_group{ layout, tab = 4 } == floating and ui::find_dock_index{ layout, tab = 4 } == 0)
+    @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+}
+
+#test
+fn shows_a_tab_hidden_in_a_window_that_went_in_root_0 { mut t: Test } {
+    let mut layout = make_sample_layout{}
+    let root = ui::float_dock_tab{ &layout, tab = 4, place = ui::Placement{ x = 10.0, y = 10.0, width = 300.0, height = 200.0, .. } } ifnull 9
+    @require(&t, root == 1)
+    @require(&t, ui::hide_dock_tab{ &layout, tab = 4 })
+    // the floating root held only it: it is empty now (its window closes), and the tab keeps its
+    // last place in root 0
+    @expect(&t, layout.roots[1] == ui::DOCK_NONE)
+    let at = ui::find_dock_tab_at{ layout, tab = 4 } ifnull 0
+    @expect(&t, layout.tab_last[at] == ui::DockPlace::in_group{ group = 1, index = 1 } and layout.tab_hidden[at].home == ui::DOCK_NONE)
+    @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+    @require(&t, ui::reveal_dock_tab{ &layout, tab = 4 })
+    @expect(&t, ui::find_dock_group{ layout, tab = 4 } == 1 and ui::find_dock_index{ layout, tab = 4 } == 1)
+}
+
+#test
+fn takes_a_hidden_tab_as_one_in_no_group { mut t: Test } {
+    let mut layout = make_sample_layout{}
+    @require(&t, ui::hide_dock_tab{ &layout, tab = 6 })
+    let before = layout
+    // hidden again, moved, torn off, docked back, added, shown in a group: all refused
+    @expect(&t, not ui::hide_dock_tab{ &layout, tab = 6 })
+    @expect(&t, not ui::move_dock_tab{ &layout, tab = 6, to = ui::DockPlace::in_group{ group = 1, index = 0 } })
+    @expect(&t, ui::float_dock_tab{ &layout, tab = 6, place = ui::Placement{ .. } } == null)
+    @expect(&t, not ui::return_dock_tab{ &layout, tab = 6 })
+    @expect(&t, not ui::add_dock_tab{ &layout, tab = 6, to = ui::DockPlace::in_group{ group = 1, index = 0 } })
+    @expect(&t, not ui::show_dock_tab{ &layout, tab = 6 })
+    // a tab that is not hidden is not shown again
+    @expect(&t, not ui::reveal_dock_tab{ &layout, tab = 3 })
+    @expect(&t, layout == before)
+    // closed, it is forgotten
+    @expect(&t, ui::close_dock_tab{ &layout, tab = 6 } and ui::find_dock_tab_at{ layout, tab = 6 } == null)
+    @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+}
+
+#test
+fn writes_and_reads_hidden_tabs { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut layout = make_sample_layout{}
+    @require(&t, ui::hide_dock_tab{ &layout, tab = 2 })
+    let text = try write_layout{ &heap, layout }
+    // the hidden tab is among its home's tabs, in its place, and named hidden there
+    @expect(&t, text == "{\"version\":3,\"roots\":[{\"axis\":\"row\",\"parts\":[{\"keep\":200.0,\"node\":{\"tabs\":[1,2,6],\"hidden\":[2],\"shown\":1,\"keep_when_empty\":false}},{\"share\":1.0,\"node\":{\"tabs\":[3,4,5],\"shown\":3,\"keep_when_empty\":false}}]}],\"places\":[null],\"last\":[]}")
+    let mut read = try read_layout{ text }
+    @expect(&t, ui::is_dock_tab_hidden{ layout = read, tab = 2 } and ui::find_dock_fault{ layout = read } == ui::DockFault::none)
+    @expect(&t, try write_layout{ &heap, layout = read } == text)
+    // and it comes back where it was in the layout read
+    @require(&t, ui::reveal_dock_tab{ layout = &read, tab = 2 })
+    let left = ui::find_dock_group{ layout = read, tab = 1 } ifnull 99
+    @expect(&t, ui::find_dock_group{ layout = read, tab = 2 } == left and ui::find_dock_index{ layout = read, tab = 2 } == 1)
+    // a hidden tab that is in a group too, one whose place names no group, a mark that is no bool
+    @expect(&t, is_fault{ text = "{\"version\":3,\"roots\":[{\"tabs\":[1],\"shown\":1}],\"last\":[{\"tab\":1,\"hidden\":true,\"group\":0,\"index\":0}]}", fault = ui::DockFault::tab_twice })
+    @expect(&t, is_fault{ text = "{\"version\":3,\"roots\":[{\"tabs\":[1],\"shown\":1}],\"last\":[{\"tab\":9,\"hidden\":true,\"group\":5}]}", fault = ui::DockFault::bad_last })
+    @expect(&t, is_fault{ text = "{\"version\":3,\"roots\":[{\"tabs\":[1],\"shown\":1}],\"last\":[{\"tab\":9,\"hidden\":1,\"group\":0}]}", fault = ui::DockFault::bad_value })
+    // in version 2 those keys meant nothing: a visible tab's last place marked hidden is a last
+    // place, and a group's list of hidden tabs is skipped
+    let old = try read_layout{ text = "{\"version\":2,\"roots\":[{\"tabs\":[1],\"shown\":1},{\"tabs\":[2,3],\"hidden\":[3],\"shown\":2}],\"places\":[null,{\"x\":1}],\"last\":[{\"tab\":2,\"hidden\":true,\"group\":0,\"index\":1}]}" }
+    @expect(&t, not ui::is_dock_tab_hidden{ layout = old, tab = 2 } and not ui::is_dock_tab_hidden{ layout = old, tab = 3 })
+    @expect(&t, ui::find_dock_group{ layout = old, tab = 3 } != null and old.tab_last[ui::find_dock_tab_at{ layout = old, tab = 2 } ifnull 0] != null)
+}
+
+// The widget: todo.txt is marked to hide when closed. Ctrl+W on it hides it (it is listed closed);
+// the menu's Close on notes.txt removes that one; todo.txt shown again goes where it was.
+#test
+fn hides_a_marked_tab_where_it_closes_others { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale = 1.0 }
+    let mut s = make_dock_scene{}
+    s.hides = 5
+    let show = show_dock_scene{ &s, _ }
+    start_dock_scene{ &d, &ui, &s }
+    @require(&t, ui_test::click{ &d, &ui, path = "#5", show })
+    press_dock_key{ &d, &ui, &s, key = ui::Key::w, mods = ui::MOD_CTRL }
+    @expect(&t, ui::is_dock_tab_hidden{ layout = s.layout, tab = 5 } and s.closed_count == 1 and s.closed[0] == 5)
+    let notes = ui_test::find_center{ ui, path = "#4" } ifnull ui::Point{ .. }
+    click_right{ &d, &ui, x = notes.x, y = notes.y, show }
+    @require(&t, ui_test::click{ &d, &ui, path = "Close", show })
+    @expect(&t, ui::find_dock_tab_at{ layout = s.layout, tab = 4 } == null and s.closed_count == 2)
+    @require(&t, ui::reveal_dock_tab{ layout = &s.layout, tab = 5 })
+    ui_test::step_frames{ &d, &ui, show, count = 2 }
+    let tabs = list_tabs{ s, g = 1 }
+    // main.ctx then todo.txt, shown
+    @expect(&t, tabs[0] == 3 and tabs[1] == 5 and tabs[2] == 0 and s.layout.nodes[1].shown == 5)
+    @expect(&t, ui::find_dock_fault{ layout = s.layout } == ui::DockFault::none and d.unclean == 0)
+}

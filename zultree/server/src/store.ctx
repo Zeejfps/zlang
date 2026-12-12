@@ -129,8 +129,19 @@ namespace store {
             if error is fs::not_found { return }
             return error
         }
-        for name in names {
+        // By id, oldest first: the folders list as their names sort (10 before 2), and the thread list
+        // a client gets is in the hub's order.
+        let ids = try alloc::make(FolderId, arena::Arena){ realloc = arena::alloc, heap = &scratch, count = names.len }
+        let mut count: usize = 0
+        for name at at in names {
             let id = utf8::parse_u64{ s = utf8::of{ chars = name } } ifnull { continue }
+            ids[count] = FolderId{ id, at }
+            count = count + 1
+        }
+        sort_ids{ ids = ids[..count] }
+        for f in ids[..count] {
+            let name = names[f.at]
+            let id = f.id
             let m = arena::mark{ heap = scratch }
             try load_thread{ &value, &fs, &mem, &scratch, threads_dir, name, id }
             arena::restore{ heap = &scratch, to = m }
@@ -167,6 +178,24 @@ namespace store {
         t.pending = 0
         if meta.project != 0 {
             if let p = hub::find_project{ value, id = meta.project } { p.holder = @max(p.holder, id) }
+        }
+    }
+}
+
+namespace store {
+    // A thread's folder: the id its name reads as, and where it is in the list of names.
+    struct FolderId { id: u64, at: usize }
+
+    // `ids` by id, increasing.
+    fn sort_ids { ids: []mut FolderId } {
+        for i in 1..ids.len {
+            let v = ids[i]
+            let mut j = i
+            while j > 0 and ids[j - 1].id > v.id {
+                ids[j] = ids[j - 1]
+                j = j - 1
+            }
+            ids[j] = v
         }
     }
 }

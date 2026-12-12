@@ -318,19 +318,41 @@ Every agent has a mode, and the mode can change between turns:
   of the window into a window of their own. Floating windows dock back the same way.
 - The default layout: Threads on the left; thread tabs in the middle; Changes above Todos on the
   right.
-- **Threads:** servers, then their projects, then their threads. Threads started by an agent
-  appear under the thread that started them. Several servers can be connected at once.
-  Clicking a thread brings its tab to the front wherever it is; without one, its tab opens in
-  the thread group focused last.
-- **A thread tab:** the thread's transcript, with the composer at the bottom. Its dot shows the
-  thread's state: blue running, amber waiting for an approval, grey idle.
+- **Threads:** servers, then their projects, then their threads, newest first, with a filter
+  field, "+ New thread" and "+ Project" (a git repo's path on the server's machine). Threads
+  started by an agent appear under the thread that started them. Several servers can be
+  connected at once. Clicking a thread brings its tab to the front wherever it is, a floating
+  window raised; without one, its tab opens in the thread group focused last. Clicking a project
+  picks it for new threads.
+- **A thread tab:** a header with the title and the project, the thread's transcript, with the
+  composer at the bottom, whose draft is the thread's own. Its dot shows the thread's state: blue
+  running, amber waiting for an approval, grey idle.
 - **Changes** and **Todos** follow the thread tab focused last, and say which thread that is.
-- Threads, Changes and Todos exist once each. Closing one hides it; Ctrl+1 to 3 open it where it
-  was. The last group that can hold thread tabs never closes.
-- A status bar: each server's connection, agents running, approvals waiting, the layout's name.
-- View menu: the three panels, named layouts, "Save layout as…", "Reset this layout".
-- Settings: theme (dark, light, system) and language (the system's, or one picked).
+- Threads, Changes and Todos exist once each. Closing one hides it (it stays in the layout with its
+  place: ui's hidden dock tabs); Ctrl+1 to 3, or its check in the View menu, show it and focus it,
+  wherever it is, or where it was when hidden. The thread group is kept when its
+  last tab goes ("No thread open", "New thread · Ctrl+N"), so it never closes.
+- Ctrl+N starts a thread in the project of the thread followed, else the one picked in Threads,
+  else the first.
+- A status bar: each server's connection, agents running, approvals waiting, the layout's name (a
+  button with the layouts' menu).
+- View menu: the three panels, named layouts, "Save layout as…", "Reset this layout". A layout
+  holds where the groups and windows are and which panels are hidden, not which threads are open:
+  switching layouts carries the open thread tabs into the new one's thread group, and a group or
+  floating window that held only thread tabs is kept for them, empty. Each layout
+  changes as you use it; "Reset this layout" puts it back as it was saved (Default: the default
+  layout).
+- Settings (Edit, Settings…): theme (dark, light, system) and language (the system's, or one
+  picked). They and the layouts are `settings.json` in the app's folder, `desktop` beside the
+  server's data (`%LOCALAPPDATA%\zultree\desktop`), written when what it holds changed (never
+  over a later version's file).
+- A thread tab whose thread the server no longer lists closes.
 - All text comes from `desktop/strings/*.ftl` (English, and the test language `en-XA`).
+- M6 step 7 built all of this but what the client does not know yet: approvals (M4 step 4; no
+  amber dot, no count of approvals waiting), threads started by agents (M5 step 3; no thread
+  under another), several servers (M7 step 6; one server's row), and what M7 builds: the real
+  transcript and composer (§6.2, §6.3; drafts are kept while the app runs), the diff view and the
+  todo lists (Changes and Todos only say which thread they follow).
 - The Android app is a separate app with its own design, built in M9. Both share `proto/` and
   `core/`.
 
@@ -519,13 +541,13 @@ review this", starts a Codex thread with the tools and reads its result.
 
 One stage each, in this order. Steps 1 to 6 are `ui/PLAN.md` section 12.
 
-- [ ] 1. Theme: new colours, zultree's dark and light palettes, following the system's setting.
-- [ ] 2. Localization: `l10n/`, English and the test language `en-XA`.
-- [ ] 3. Splitter.
-- [ ] 4. Docked tabs in one window, saved layouts.
-- [ ] 5. Several windows in the host.
-- [ ] 6. Floating dock windows.
-- [ ] 7. The desktop app on docked tabs (section 6.1): Threads, thread tabs, Changes and Todos
+- [x] 1. Theme: new colours, zultree's dark and light palettes, following the system's setting.
+- [x] 2. Localization: `l10n/`, English and the test language `en-XA`.
+- [x] 3. Splitter.
+- [x] 4. Docked tabs in one window, saved layouts.
+- [x] 5. Several windows in the host.
+- [x] 6. Floating dock windows.
+- [x] 7. The desktop app on docked tabs (section 6.1): Threads, thread tabs, Changes and Todos
   (empty), the status bar, the View menu, settings; its text from `strings/`.
 - [ ] 8. Waking the window from another thread.
 - [ ] 9. The list that only draws what is visible, with its height cache and pinned scrolling.

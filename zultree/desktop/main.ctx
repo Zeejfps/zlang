@@ -1,54 +1,68 @@
-// zultree, the desktop app (PLAN.md §6): app.ctx is the application; this file is its host's own
-// part, on ui/desk's loop (ui_desk) as ui/samples/tasks' is: the fonts, the connection, and the
-// app's turns of a loop that opens an SDL window with an OpenGL context and draws only when an event
-// came, the client's data changed, or the interface asked for a frame. Beside it a task runs the
-// connection to the server (zultree/core/link.ctx).
+// zultree, the desktop app (PLAN.md §6): app.ctx, panels.ctx and layouts.ctx are the application;
+// this file is its host's own part, on ui/desk's loop (ui_desk) with its floating dock windows
+// (ui/desk/dock.ctx, as ui/samples/windows' --dock): the fonts, the connection, the settings file
+// (settings.ctx), the windows' palettes, languages and titles, and the app's turns of a loop that
+// draws only when an event came, the client's data changed, or the interface asked for a frame.
+// Beside it a task runs the connection to the server (zultree/core/link.ctx).
 //
 //   kotor/tools/ctxc run zultree/desktop                       a window; close it to quit
-//   kotor/tools/ctxc run zultree/desktop -- --headless --wait 2 --shot zultree/desktop/out/shot.png
+//   kotor/tools/ctxc run zultree/desktop -- --headless --wait 2 --shot ui/out/zultree.png
 //
 //   --server HOST:PORT   the server (default 127.0.0.1:7421)
 //   --data DIR           the server's data folder, for the local token (default the server's own)
 //   --token TOKEN        the token to say hello with, instead of the local one
-//   --thread ID          the thread to open at the start
+//   --thread ID          a thread whose tab opens at the start
+//   --app-data DIR       the app's own folder, where settings.json keeps the settings and the
+//                        layouts (default %LOCALAPPDATA%\zultree\desktop, ~/.local/share/zultree/desktop)
+//   --shots DIR          when it stops, every window's last frame as DIR/zultree-dock-NAME.png
+//                        (main, preview, float1 to float7)
 //   --font PATH          the font (default: the platform's, C:/Windows/Fonts/segoeui.ttf on Windows)
-//   --lang TAG           the language, a BCP 47 tag: en, de-AT, en-XA (the test language); default
-//                        the OS's languages. The words are strings/*.ftl
-//   --theme dark|light|system   zultree's palettes (theme.ctx); system follows the OS's choice as it
-//                     changes (default)
+//   --lang TAG           the language, a BCP 47 tag: en, de-AT, en-XA (the test language); over
+//                        the settings' (which default to the OS's languages). The words are strings/*.ftl
+//   --theme dark|light|system   zultree's palettes (theme.ctx), over the settings' for this run
+//                        (they default to system, which follows the OS's choice as it changes)
 //   --scale S            device pixels a logical unit; in a window, the monitor's scale times S
-//   --size WxH           the window in logical units (default 1100x720)
+//   --size WxH           the main window in logical units (default 1440x900)
 //   --headless           no window: draw into an offscreen target of a hidden one
 //   --wait S             headless: draw a frame every tenth of a second for S seconds, as the
 //                        server's messages come, then stop (default: two frames, at once)
-//   --shot PATH          when it stops, write the frame drawn last as a PNG
+//   --shot PATH          when it stops, write the main window's last frame as a PNG
 //   --script PATH, --frames N   as every program on ui/desk takes them (ui/desk/options.ctx)
 //
-// The native title bar follows the palette shown, where the OS lets a program choose it.
+// Each window's title bar follows the palette shown, where the OS lets a program choose it.
 //
-// The window can't be woken from the connection's task yet (PLAN.md M6 step 1), so while it waits
+// The window can't be woken from the connection's task yet (PLAN.md M6 step 8), so while it waits
 // for an event it looks at the mailbox every INBOX_MS, and draws when something came.
 //
 // It exits 0 when every frame was well formed and GL and the font library refused nothing; 1
 // otherwise, saying why.
 
-use std::{Args, Fs, Io, Mem, Net, Proc, Random, Threads, arena, fs, heap, io, mem, net, slice, sync, task, utf8}
+use std::{Args, Clock, Fs, Io, Mem, Net, Proc, Random, Threads, arena, clock, heap, io, json, mem, net, random, slice, sync, task, utf8}
 
 const PROGRAM: []u8 = "zultree"
-const WIDTH_LEAST: f32 = 640.0
-const HEIGHT_LEAST: f32 = 400.0
+const WIDTH_LEAST: f32 = 760.0
+const HEIGHT_LEAST: f32 = 480.0
 const INBOX_MS: i32 = 50
+// How long after a failed write of the settings the next is tried, in milliseconds.
+const RETRY_MS: u64 = 2000
 const SERVER_DEFAULT: []u8 = "127.0.0.1:7421"
+// The Uis made: the main window, the drag's preview, seven floating windows and a spare slot.
+const DOCK_UIS: usize = 10
 
 struct Options {
     host: ui_desk::Options,
     server: []u8, data: ?[]u8, token: ?[]u8, thread: u64,
+    app_data: ?[]u8, shots: ?[]u8,
+    theme_given: bool,              // --theme was given: it is used over the settings'
     wait: f32,                      // headless: seconds to draw for; 0: two frames
 }
 
-fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mut threads: Threads, mut random: Random, mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args } -> i32 {
+fn main {
+    mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mut threads: Threads, mut random: Random, mut clock: Clock,
+    mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args,
+} -> i32 {
     let opts = read_options{ &io, args } ifnull {
-        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree [--server HOST:PORT] [--data DIR] [--token TOKEN] [--thread ID] [--font PATH] [--lang TAG] [--theme dark|light|system] [--scale S] [--size WxH] [--headless] [--wait S] [--shot PATH]" } }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree [--server HOST:PORT] [--data DIR] [--token TOKEN] [--thread ID] [--app-data DIR] [--shots DIR] [--font PATH] [--lang TAG] [--theme dark|light|system] [--scale S] [--size WxH] [--headless] [--wait S] [--shot PATH] [--script PATH] [--frames N]" } }
         return 2
     }
     let address = net::parse_address{ text = opts.server } iferr {
@@ -61,7 +75,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mu
         token = given
     } else {
         client::read_local_token{ &fs, &proc, data = opts.data, into = &local } iferr err{ error } {
-            if error is fs::not_found {
+            if error is std::fs::not_found {
                 io::eprint_fmt{ &io, text = @fmt("zultree: no local token: start zultree-server on this machine first, or give --token\n") }
             } else {
                 io::eprint_fmt{ &io, text = @fmt("zultree: can't read the local token: {}\n", error) }
@@ -70,8 +84,13 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mu
         }
         token = local[..]
     }
+    let mut folder_buf: [4096]u8
+    let folder = desk::find_app_folder{ &proc, given = opts.app_data, into = folder_buf[..] } ifnull {
+        io::eprint_fmt{ &io, text = @fmt("zultree: no folder for the app's settings: give --app-data DIR\n") }
+        return 1
+    }
 
-    let buf = mem::reserve{ &mem, size = 268435456 } ifnull {
+    let buf = mem::reserve{ &mem, size = 4294967296 } ifnull {
         io::eprintln{ &io, s = utf8::from_literal{ "zultree: out of memory" } }
         return 1
     }
@@ -91,26 +110,43 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mu
         io::print_fmt{ &io, text = @fmt("zultree: no font it can read at {}. Pass --font PATH to a TrueType or OpenType file.\n", font.path) }
         return 1
     }
-    // The language, the one asked for or else the OS's list; and the faces for what the font
-    // lacks (symbols such as ● and →, CJK text), the language's CJK face first.
-    let lang = if let tag = opts.host.lang { l10n::pick_tag{ tag } } else { ui_sdl::get_preferred_languages{ &sdl } }
+
+    // The client's data, the settings and layouts, and the mailbox the client shares with the
+    // connection's task, from std's heap.
+    let mut h = heap::new{ &mem }
+    let loaded = desk::load_settings{ &fs, &mem, heap = &h, dir = folder }
+    // A later version's settings are left as they are: this run writes none.
+    let frozen = loaded is newer
+    if frozen { io::eprint_fmt{ &io, text = @fmt("zultree: the settings in {} are a later version's: they are used as the defaults and not written\n", folder) } }
+    let stored: ?desk::Stored = if loaded is read{ stored } { stored } else { null }
+    let layouts = if let s = stored { s.layouts } else { desk::make_layouts{ heap = &h } iferr {
+        io::eprintln{ &io, s = utf8::from_literal{ "zultree: out of memory" } }
+        return 1
+    } }
+    let settings = if let s = stored { s.settings } else { desk::Settings{ .. } }
+    // The language: --lang, else the settings', else the OS's list; and the faces for what the
+    // font lacks (symbols such as ● and →, CJK text), the language's CJK face first.
+    let system_lang = ui_sdl::get_preferred_languages{ &sdl }
+    let forced: ?l10n::Lang = if let tag = opts.host.lang { l10n::pick_tag{ tag } } else { null }
+    let lang = pick_lang{ forced, settings, system_lang }
     _ = ui_fonts::add_fallback_files{ &lib, script = l10n::get_script_for{ lang } }
 
-    // The client's data and the mailbox it shares with the connection's task, from std's heap.
-    let mut h = heap::new{ &mem }
+    // The name of this run's settings file in writing, from the system's random source (which the
+    // connection's task takes next).
+    let mut seed: [8]u8
+    random::fill{ &random, into = seed[..] }
+    let mut fresh: [48]u8
+    let fresh_len = desk::make_fresh_name{ bytes = seed, into = &fresh }
     let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
     let mut link: task::Task(!)
     task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, server = client::Server{ address, host = opts.server, token }, _ } } iferr {
         io::eprintln{ &io, s = utf8::from_literal{ "zultree: can't start the connection's task" } }
         return 1
     }
-    let mut app = desk::make_app{ client = client::new_client{ heap = &h }, server = opts.server }
-    if opts.thread != 0 {
-        app.selected = opts.thread
-        client::follow{ client = &app.client, &mailbox, &mem, thread = opts.thread } iferr {}
-    }
+    let mut app = desk::make_app{ client = client::new_client{ heap = &h }, server = opts.server, heap = &h, layouts, settings }
+    if opts.thread != 0 { desk::show_thread{ &app, &mailbox, &mem, thread = opts.thread } }
     let mut log: [16384]u8
-    let code = run{ &io, &sdl, lib = fonts_lib, &mem, &mailbox, face, &heap, &fs, app, opts, lang, log = log[..] } iferr err{ error } {
+    let code = run{ &io, &sdl, lib = fonts_lib, &mem, &clock, &mailbox, face, &heap, &fs, app, opts, forced, system_lang, folder, fresh = fresh[..fresh_len], frozen, log = log[..] } iferr err{ error } {
         ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
         _ = task::cancel{ &threads, task = &link }
         return 1
@@ -120,15 +156,23 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mu
     return code
 }
 
+// The language words are in: --lang, else the settings' tag, else the OS's list.
+fn pick_lang { forced: ?l10n::Lang, settings: desk::Settings, system_lang: l10n::Lang } -> l10n::Lang {
+    if let l = forced { return l }
+    if settings.lang_len > 0 { return l10n::pick_tag{ tag = settings.lang[..settings.lang_len] } }
+    return system_lang
+}
+
 // ---- options
 
 fn read_options { mut io: Io, args: Args } -> ?Options {
     let mut o = Options{
-        host = ui_desk::make_options{ width = 1100.0, height = 720.0, theme = ui::ThemeChoice::system },
-        server = SERVER_DEFAULT, data = null, token = null, thread = 0, wait = 0.0,
+        host = ui_desk::make_options{ width = 1440.0, height = 900.0, theme = ui::ThemeChoice::system },
+        server = SERVER_DEFAULT, data = null, token = null, thread = 0, app_data = null, shots = null, theme_given = false, wait = 0.0,
     }
     let mut i: usize = 0
     while i < args.len {
+        if slice::eq_bytes{ a = args[i], b = "--theme" } { o.theme_given = true }
         match ui_desk::read_option{ &io, program = PROGRAM, args, at = i, opts = &o.host } {
             taken{ next } => {
                 i = next
@@ -146,6 +190,10 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
             o.data = v
         } else if slice::eq_bytes{ a, b = "--token" } {
             o.token = v
+        } else if slice::eq_bytes{ a, b = "--app-data" } {
+            o.app_data = v
+        } else if slice::eq_bytes{ a, b = "--shots" } {
+            o.shots = v
         } else if slice::eq_bytes{ a, b = "--thread" } {
             let n = ui_test::parse_int{ s = v } ifnull { return null }
             if n < 1 { return null }
@@ -170,65 +218,109 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
 
 struct Shell {
     app: desk::App,
-    theme: ui::ThemeChoice, system_dark: bool,  // --theme, and the system's last answer
+    docks: ui_desk::Docks,
+    forced: ?l10n::Lang, system_lang: l10n::Lang,   // --lang, and the OS's languages
+    theme: ?ui::ThemeChoice,                        // --theme: over the settings', for this run
+    system_dark: bool,                              // the system's last answer
+    given: [10]?bool,                               // the palette each window was given last, by slot
+    titles: [8]u64,                                 // each root's window title as last set (its hash; 0: none)
+    titled: [8]?ui_sdl::Window,                     // and the window it was set on
+    folder: []u8, fresh: []u8,                      // the app's folder, for settings.json, and this run's file in writing
+    frozen: bool,                                   // the settings are a later version's: none are written
+    saved: u64,                                     // the hash of what settings.json holds (as this run wrote or read it)
+    retry_at: u64,                                  // after a write failed: when to try again (wall clock, ms)
+    writes: u32, unwritten: bool,                   // settings.json written, and whether a write failed
 }
 
 fn run {
-    mut io: Io, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, mut mem: Mem, mut mailbox: sync::Guarded(client::Mailbox),
-    face: ui_fonts::Face, mut heap: arena::Arena, mut fs: Fs, app: desk::App, opts: Options, lang: l10n::Lang, log: []mut u8,
+    mut io: Io, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, mut mem: Mem, mut clock: Clock, mut mailbox: sync::Guarded(client::Mailbox),
+    face: ui_fonts::Face, mut heap: arena::Arena, mut fs: Fs, app: desk::App, opts: Options, forced: ?l10n::Lang, system_lang: l10n::Lang,
+    folder: []u8, fresh: []u8, frozen: bool, log: []mut u8,
 } -> !i32 {
     let mut d = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "zultree", opts = opts.host, least_width = WIDTH_LEAST, least_height = HEIGHT_LEAST, log }
     defer ui_desk::close{ desk = &d, &sdl }
     d.most = INBOX_MS
     if opts.wait > 0.0 { d.pause = 100 }
-    ui_sdl::set_window_title{ &sdl, host = d.host, window = ui_sdl::MAIN_WINDOW, title = tr::window_title{ lang } }
-
-    // Room for a transcript's worth of wrapped text a frame (app.ctx, SHOWN_BYTES).
-    let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{ elements = 16384, text = 1048576, cmds = 131072, lines = 65536, .. } }
-    let text_font = ui_fonts::make_font{ &lib, &ui, face } ifnull { return ui_fonts::closed }
-    let provider = ui_fonts::get_provider{ lib = &lib }
-    ui::set_provider{ &ui, provider }
-    d.provider = provider
-    ui.theme.font = text_font
-    ui.lang = lang
-    let system_dark = ui_sdl::get_system_theme{ &sdl, host = &d.host } == ui_sdl::SystemTheme::dark
-    ui::set_theme{ &ui, theme = desk::make_zultree_theme{ choice = opts.host.theme, system_dark } }
-    if not opts.host.headless { ui_sdl::set_window_theme{ &sdl, host = d.host, window = ui_sdl::MAIN_WINDOW, dark = ui::is_choice_dark{ choice = opts.host.theme, system_dark } } }
-
-    let mut shell = Shell{ app, theme = opts.host.theme, system_dark }
-    let mut uis: [1]ui::Ui = [ui]
-    _ = ui_desk::run{ desk = &d, &sdl, &io, &fs, &heap, uis = uis[..], opts = opts.host, program = take_turn{ &shell, &mailbox, &mem, _ } }
+    d.provider = ui_fonts::get_provider{ lib = &lib }
+    let lang = pick_lang{ forced, settings = app.settings, system_lang }
+    // Room for a transcript's worth of wrapped text a frame (panels.ctx, SHOWN_BYTES), in any window.
+    let cap = ui::Capacity{ elements = 16384, text = 1048576, cmds = 131072, lines = 65536, .. }
+    let mut uis: [10]ui::Ui
+    for k in 0..DOCK_UIS { uis[k] = try ui_fonts::make_text_ui{ &lib, &heap, face, lang, cap } }
+    let docks = try ui_desk::open_docks{ desk = &d, &sdl, zoom = opts.host.scale, opacity = 0.6, title = tr::window_title{ lang } }
+    let mut shell = Shell{
+        app, docks, forced, system_lang, theme = if opts.theme_given { opts.host.theme } else { null }, system_dark = ui_sdl::get_system_theme{ &sdl, host = &d.host } == ui_sdl::SystemTheme::dark,
+        given = [null; 10], titles = [0; 8], titled = [null; 8], folder, fresh, frozen, saved = 0, retry_at = 0, writes = 0, unwritten = false,
+    }
+    shell.saved = hash_settings{ app = shell.app, &mem }
+    _ = ui_desk::follow_docks{ docks = &shell.docks, desk = &d, &sdl, layout = &shell.app.layouts.layout, main = uis[0] }
+    let script_failed = ui_desk::run{ desk = &d, &sdl, &io, &fs, &heap, uis = uis[..], opts = opts.host, program = take_turn{ &shell, &mailbox, &mem, &clock, _ } }
+    shell.retry_at = 0
+    save_if_dirty{ &shell, &io, &fs, &mem }
+    if let dir = opts.shots {
+        if not ui_desk::write_dock_shots{ docks = shell.docks, desk = &d, &sdl, &io, &fs, &heap, uis = uis[..], dir } { d.failed = true }
+    }
     let s = lib.stats
     let refused = s.too_big + s.unknown + s.sizes_full + s.bad_layout + s.failed + s.bad_bitmap + s.truncated + s.bad_size + s.fallbacks_full
-    io::print_fmt{ &io, text = @fmt("zultree: {} frames, {} not well formed, {} shapes dropped in staging; fonts: {} refused, {} characters missing\n", d.frames, d.unclean, d.dropped, refused, s.missing) }
-    let ok = ui_desk::is_clean{ desk = d } and refused == 0
+    let mut floating: u32 = 0
+    for r in 1..ui::DOCK_ROOTS { if shell.app.layouts.layout.roots[r] != ui::DOCK_NONE { floating = floating + 1 } }
+    io::print_fmt{ &io, text = @fmt("zultree: {} frames, {} not well formed, {} shapes dropped in staging; fonts: {} refused, {} characters missing; {} floating windows, settings written {} times{}\n",
+        d.frames, d.unclean, d.dropped, refused, s.missing, floating, shell.writes, if shell.unwritten { " (a write failed)" } else { "" }) }
+    let ok = ui_desk::is_clean{ desk = d } and refused == 0 and script_failed == 0 and ui::find_dock_fault{ layout = shell.app.layouts.layout } == ui::DockFault::none
     return if ok { 0 } else { 1 }
 }
 
-// The app's part of each turn: what the connection received (a frame is owed if it changed
-// anything); its frame (one more when it sent a request or changed the thread); the system's theme
-// as it changes, which zultree's other palette follows if --theme is system.
+// The app's part of each turn: what the connection received, a new thread's tab, the floating
+// windows matched to the layout (a frame is owed if any changed something); a window's frame (the
+// other windows draw again when it changed the app); the system's theme as it changes, which
+// zultree's other palette follows if the theme is system; a floating window closed or moved.
+// The settings file is written at the end of a turn that changed the layout or the settings.
 fn take_turn {
-    mut shell: Shell, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem,
+    mut shell: Shell, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, mut clock: Clock,
     mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: ui_desk::Turn,
 } -> ui_desk::Reply {
     match turn {
         tick => {
-            let changed = client::take_inbox{ client = &shell.app.client, &mem, &mailbox } iferr { true }
-            return ui_desk::Reply{ changed, .. }
+            let wall = clock::read_wall{ &clock }
+            shell.app.now = if wall > 0 { @as(u64, wall) / 1000000 } else { 0 }
+            let mut changed = client::take_inbox{ client = &shell.app.client, &mem, &mailbox } iferr { true }
+            if desk::take_made_thread{ app = &shell.app, &mailbox, &mem } { changed = true }
+            if desk::match_thread_tabs{ app = &shell.app } { changed = true }
+            if ui_desk::follow_docks{ docks = &shell.docks, &desk, &sdl, layout = &shell.app.layouts.layout, main = ui } {
+                shell.app.dirty = true
+                changed = true
+            }
+            save_if_dirty{ &shell, &io, &fs, &mem }
+            return ui_desk::Reply{ changed, quit = shell.app.quit }
         }
-        frame => {
-            let before = count_requests{ app = shell.app }
-            desk::show_app{ &ui, app = &shell.app, &mailbox, &mem }
-            return ui_desk::Reply{ changed = count_requests{ app = shell.app } != before, quit = shell.app.quit }
+        frame{ window } => {
+            let lang = pick_lang{ forced = shell.forced, settings = shell.app.settings, system_lang = shell.system_lang }
+            ui.lang = lang
+            let choice = shell.theme ifnull shell.app.settings.theme
+            let dark = ui::is_choice_dark{ choice, system_dark = shell.system_dark }
+            ui_desk::follow_theme{ &desk, &sdl, &ui, window, dark, theme = desk::make_zultree_theme{ choice, system_dark = shell.system_dark }, given = shell.given[..] }
+            if ui_desk::is_docks_preview{ docks = shell.docks, window } {
+                ui::add_dock_outline{ &ui }
+                return ui_desk::Reply{ .. }
+            }
+            let root = ui_desk::find_window_root{ docks = shell.docks, window } ifnull { return ui_desk::Reply{ .. } }
+            let before = desk::mark_app{ app = shell.app }
+            let active = ui_sdl::get_focused_window{ host = desk.host } == window
+            desk::show_window{ &ui, app = &shell.app, &mailbox, &mem, root, windows = &shell.docks.windows, active }
+            if let r = shell.app.raise {
+                if let w = shell.docks.roots[@as(usize, r) % ui::DOCK_ROOTS] { ui_sdl::bring_window_forward{ &sdl, host = &desk.host, window = w } }
+                shell.app.raise = null
+            }
+            set_title{ &shell, &desk, &sdl, &ui, window, root }
+            save_if_dirty{ &shell, &io, &fs, &mem }
+            return ui_desk::Reply{ changed = desk::has_changed{ app = shell.app, mark = before }, quit = shell.app.quit }
         }
-        event{ event } => {
-            if event is theme_changed{ theme } {
-                shell.system_dark = theme == ui_sdl::SystemTheme::dark
-                if shell.theme == ui::ThemeChoice::system {
-                    ui::set_theme{ &ui, theme = desk::make_zultree_theme{ choice = shell.theme, system_dark = shell.system_dark } }
-                    ui_sdl::set_window_theme{ &sdl, host = desk.host, window = ui_sdl::MAIN_WINDOW, dark = shell.system_dark }
-                }
+        event{ window, event } => {
+            if event is theme_changed{ theme } { shell.system_dark = theme == ui_sdl::SystemTheme::dark }
+            if ui_desk::take_docks_event{ docks = &shell.docks, &desk, &sdl, layout = &shell.app.layouts.layout, window, event } {
+                shell.app.dirty = true
+                save_if_dirty{ &shell, &io, &fs, &mem }
+                return ui_desk::Reply{ changed = true, .. }
             }
         }
         else => {}
@@ -236,7 +328,75 @@ fn take_turn {
     return ui_desk::Reply{ .. }
 }
 
-// What a frame changes of the client that needs another: the requests it sent, the thread picked.
-fn count_requests { app: desk::App } -> u64 {
-    return @as(u64, app.client.next_request) + @as(u64, app.selected != 0) + @as(u64, app.client.pending.len)
+// The settings and the layouts written to settings.json when what it would hold changed (never in
+// a run that read a later version's); a write that failed is tried again a little later.
+fn save_if_dirty { mut shell: Shell, mut io: Io, mut fs: Fs, mut mem: Mem } {
+    if not shell.app.dirty { return }
+    if shell.frozen {
+        shell.app.dirty = false
+        return
+    }
+    if shell.app.now < shell.retry_at { return }
+    let mut h = heap::new{ &mem }
+    let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+    defer json::free{ &writer }
+    desk::write_settings(heap::Heap){ &writer, settings = shell.app.settings, layouts = shell.app.layouts } iferr { return }
+    let text = json::view{ writer }
+    let hash = @hash(text)
+    if hash == shell.saved {
+        shell.app.dirty = false
+        return
+    }
+    desk::save_settings{ &fs, dir = shell.folder, fresh = shell.fresh, text } iferr err{ error } {
+        if not shell.unwritten { io::print_fmt{ &io, text = @fmt("zultree: can't write the settings in {}: {}; trying again\n", shell.folder, error) } }
+        shell.unwritten = true
+        shell.retry_at = shell.app.now + RETRY_MS
+        return
+    }
+    shell.saved = hash
+    shell.app.dirty = false
+    shell.writes = shell.writes + 1
+}
+
+// The hash of what settings.json would hold now.
+fn hash_settings { app: desk::App, mut mem: Mem } -> u64 {
+    let mut h = heap::new{ &mem }
+    let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+    defer json::free{ &writer }
+    desk::write_settings(heap::Heap){ &writer, settings = app.settings, layouts = app.layouts } iferr { return 0 }
+    return @hash(json::view{ writer })
+}
+
+// A window's title, set when it changed: the main window's the thread followed and its project
+// (else the program's name); a floating window's the tab its first group shows.
+fn set_title { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut ui: ui::Ui, window: ui_sdl::Window, root: u8 } {
+    let lang = ui.lang
+    let app = shell.app
+    let mut title: []u8 = tr::window_title{ lang }
+    if root == 0 {
+        let followed = desk::find_followed_thread{ app }
+        if let th = desk::find_thread{ client = app.client, id = followed } {
+            let project = if let p = desk::find_project{ client = app.client, id = th.project } { desk::get_project_name{ path = std::list::items{ list = p.path } } } else { "" }
+            ui::write_fmt{ &ui, text = tr::window_title_thread{ lang, thread = desk::get_thread_title{ th, lang }, project, _ } }
+            title = ui::take_text{ &ui }
+        }
+    } else {
+        let g = ui::find_first_dock_group{ layout = app.layouts.layout, root }
+        if g != ui::DOCK_NONE {
+            let shown = app.layouts.layout.nodes[g].shown
+            let name = if let thread = desk::get_tab_thread{ tabs = app.tabs, tab = shown } {
+                if let th = desk::find_thread{ client = app.client, id = thread } { desk::get_thread_title{ th, lang } } else { tr::thread_untitled{ lang } }
+            } else {
+                match shown { 1 => tr::tab_threads{ lang }, 2 => tr::tab_changes{ lang }, else => tr::tab_todos{ lang } }
+            }
+            ui::write_fmt{ &ui, text = tr::window_title_float{ lang, tab = name, _ } }
+            title = ui::take_text{ &ui }
+        }
+    }
+    let r = @as(usize, root) % ui::DOCK_ROOTS
+    let hash = @hash(title) | 1
+    if shell.titles[r] == hash and shell.titled[r] == window { return }
+    shell.titled[r] = window
+    shell.titles[r] = hash
+    ui_sdl::set_window_title{ &sdl, host = desk.host, window, title }
 }

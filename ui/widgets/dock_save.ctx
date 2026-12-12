@@ -23,10 +23,16 @@
 // where a group is named by its number in the order the walk of `roots` meets the nodes, which is
 // the index the reader gives it. A version 1 layout (12.4's) reads as one with no floating window.
 //
+// Version 3 adds the hidden tabs (dock_layout.ctx). One at home in a group is among that group's
+// `tabs`, in the table's order, and named in its `hidden`: `{"tabs":[1,2,6],"hidden":[2],...}`.
+// One whose home closed is a last place with `"hidden":true` and the sizes it takes back,
+// `{"tab":3,"hidden":true,"beside":1,"side":"bottom","own":{"keep":330},"near":{"share":1}}`.
+// Versions 1 and 2 read as layouts with no hidden tab: those keys meant nothing then.
+//
 // Reading checks everything: a key it does not know is skipped (a later version's), but a missing
 // `version` or `roots`, a part with both `keep` and `share` or with neither, a size out of range
 // as written (checked before it becomes an f32), a value of the wrong kind, a version other
-// than 1 or DOCK_VERSION, more nodes, tabs, roots or parts than a layout has room for, and every
+// than 1 to DOCK_VERSION, more nodes, tabs, roots or parts than a layout has room for, and every
 // fault `find_dock_fault` finds (a repeated tab, a split with fewer than two parts, a share
 // outside 0 to 1, a group with no tab that may not be empty, a tab shown that is not the
 // group's) refuse the whole layout with `bad_dock{ fault }`; JSON that is
@@ -35,7 +41,7 @@
 use std::json
 
 namespace ui {
-    const DOCK_VERSION: i64 = 2
+    const DOCK_VERSION: i64 = 3
 
     // A saved layout that was refused, and why.
     error bad_dock{ fault: DockFault }
@@ -91,6 +97,19 @@ namespace ui {
             try json::begin_object{ &writer }
             try json::write_key{ &writer, key = "tab" }
             try json::write_u64{ &writer, n = layout.tabs[i] }
+            let h = layout.tab_hidden[i]
+            if layout.tab_groups[i] == DOCK_NONE and h.home == DOCK_NONE {
+                try json::write_key{ &writer, key = "hidden" }
+                try json::write_bool{ &writer, value = true }
+                if let own = h.own {
+                    try json::write_key{ &writer, key = "own" }
+                    try write_split_size(S){ &writer, size = own }
+                }
+                if let near = h.near {
+                    try json::write_key{ &writer, key = "near" }
+                    try write_split_size(S){ &writer, size = near }
+                }
+            }
             match place {
                 in_group{ group, index } => {
                     try json::write_key{ &writer, key = "group" }
@@ -159,10 +178,22 @@ namespace ui {
             try json::write_key{ &writer, key = "tabs" }
             try json::begin_array{ &writer }
             let count = count_dock_tabs{ layout, group = node }
+            // Its tabs in the table's order, the hidden ones at home here among them (version 3).
+            let mut hidden = false
             for i in 0..@as(usize, layout.tab_count) {
-                if layout.tab_groups[i] == node { try json::write_u64{ &writer, n = layout.tabs[i] } }
+                let home = layout.tab_groups[i] == DOCK_NONE and layout.tab_hidden[i].home == node
+                if home { hidden = true }
+                if layout.tab_groups[i] == node or home { try json::write_u64{ &writer, n = layout.tabs[i] } }
             }
             try json::end_array{ &writer }
+            if hidden {
+                try json::write_key{ &writer, key = "hidden" }
+                try json::begin_array{ &writer }
+                for i in 0..@as(usize, layout.tab_count) {
+                    if layout.tab_groups[i] == DOCK_NONE and layout.tab_hidden[i].home == node { try json::write_u64{ &writer, n = layout.tabs[i] } }
+                }
+                try json::end_array{ &writer }
+            }
             if count > 0 {
                 try json::write_key{ &writer, key = "shown" }
                 try json::write_u64{ &writer, n = n.shown }
@@ -225,9 +256,27 @@ namespace ui {
                 try json::skip_value{ &reader }
             }
         }
-        if version != 1 and version != DOCK_VERSION { return bad_dock{ fault = DockFault::bad_version } }
+        if version < 1 or version > DOCK_VERSION { return bad_dock{ fault = DockFault::bad_version } }
         if not has_roots { return bad_dock{ fault = DockFault::bad_value } }
+        // Before version 3 a tab is never hidden: keys of a later version's meaning are skipped.
+        let hiding = version >= 3
+        if not hiding {
+            for i in 0..@as(usize, layout.tab_count) {
+                if layout.tab_groups[i] != DOCK_NONE { continue }
+                layout.tab_groups[i] = layout.tab_hidden[i].home
+                layout.tab_hidden[i] = DockHidden{ .. }
+            }
+        }
         for l in lasts[..last_count] {
+            if l.hidden and hiding {
+                if find_dock_tab_at{ layout, tab = l.tab } != null { return bad_dock{ fault = DockFault::tab_twice } }
+                if @as(usize, layout.tab_count) >= DOCK_TABS { return bad_dock{ fault = DockFault::too_many } }
+                insert_dock_tab{ &layout, tab = l.tab, group = DOCK_NONE, index = @as(u32, DOCK_TABS) }
+                set_dock_last{ &layout, tab = l.tab, last = l.place }
+                let hid = find_dock_tab_at{ layout, tab = l.tab } ifnull 0
+                layout.tab_hidden[hid] = DockHidden{ own = l.own, near = l.near, .. }
+                continue
+            }
             let at = find_dock_tab_at{ layout, tab = l.tab } ifnull { return bad_dock{ fault = DockFault::bad_last } }
             if layout.tab_last[at] != null { return bad_dock{ fault = DockFault::bad_last } }
             layout.tab_last[at] = l.place
@@ -238,7 +287,7 @@ namespace ui {
     }
 
     // A last place as read: the tab, and the place with its group's number as written.
-    struct DockLastRead { tab: u64 = 0, place: DockPlace = DockPlace::at_edge{ root = 0, side = DockSide::left, size = 0.0 } }
+    struct DockLastRead { tab: u64 = 0, hidden: bool = false, own: ?SplitSize = null, near: ?SplitSize = null, place: DockPlace = DockPlace::at_edge{ root = 0, side = DockSide::left, size = 0.0 } }
 
     // Reads a floating root's place whose `{` was read.
     fn read_dock_place { mut reader: json::Reader } -> !Placement {
@@ -281,10 +330,26 @@ namespace ui {
         let mut side: ?DockSide = null
         let mut edge: ?DockSide = null
         let mut size: ?f64 = null
+        let mut hidden = false
+        let mut own: ?SplitSize = null
+        let mut near: ?SplitSize = null
         while true {
             let token = try json::read_token{ &reader }
             if token is end_object { break }
             let key{ text } = token else { return bad_dock{ fault = DockFault::bad_value } }
+            if json::match_string{ text, s = "own" } {
+                own = try read_split_size{ &reader }
+                continue
+            }
+            if json::match_string{ text, s = "near" } {
+                near = try read_split_size{ &reader }
+                continue
+            }
+            if json::match_string{ text, s = "hidden" } {
+                let boolean{ value } = try json::read_token{ &reader } else { return bad_dock{ fault = DockFault::bad_value } }
+                hidden = value
+                continue
+            }
             if json::match_string{ text, s = "side" } or json::match_string{ text, s = "edge" } {
                 let is_edge = json::match_string{ text, s = "edge" }
                 let string{ text = name } = try json::read_token{ &reader } else { return bad_dock{ fault = DockFault::bad_value } }
@@ -317,18 +382,18 @@ namespace ui {
         let t = tab ifnull { return bad_dock{ fault = DockFault::bad_last } }
         if let g = group {
             if beside != null or edge != null or g >= @as(u64, DOCK_NODES) { return bad_dock{ fault = DockFault::bad_last } }
-            return DockLastRead{ tab = t, place = DockPlace::in_group{ group = @as(u8, g), index = @as(u32, @min(index, @as(u64, DOCK_TABS))) } }
+            return DockLastRead{ tab = t, hidden, own, near, place = DockPlace::in_group{ group = @as(u8, g), index = @as(u32, @min(index, @as(u64, DOCK_TABS))) } }
         }
         if let g = beside {
             let s = side ifnull { return bad_dock{ fault = DockFault::bad_last } }
             if edge != null or g >= @as(u64, DOCK_NODES) { return bad_dock{ fault = DockFault::bad_last } }
-            return DockLastRead{ tab = t, place = DockPlace::beside{ group = @as(u8, g), side = s } }
+            return DockLastRead{ tab = t, hidden, own, near, place = DockPlace::beside{ group = @as(u8, g), side = s } }
         }
         let e = edge ifnull { return bad_dock{ fault = DockFault::bad_last } }
         let z = size ifnull { return bad_dock{ fault = DockFault::bad_last } }
         // Checked as it is written, before it is an f32.
         if not (z >= 0.0 and z <= @as(f64, MAX_SPLIT_SIZE)) { return bad_dock{ fault = DockFault::bad_last } }
-        return DockLastRead{ tab = t, place = DockPlace::at_edge{ root = 0, side = e, size = @as(f32, z) } }
+        return DockLastRead{ tab = t, hidden, own, near, place = DockPlace::at_edge{ root = 0, side = e, size = @as(f32, z) } }
     }
 
     // Reads a node whose `{` was read: its index in `layout`.
@@ -356,6 +421,20 @@ namespace ui {
                 group = true
                 let number{ text } = try json::read_token{ &reader } else { return bad_dock{ fault = DockFault::bad_value } }
                 layout.nodes[node].shown = try json::decode_u64{ text }
+            } else if json::match_string{ text, s = "hidden" } {
+                // Version 3: which of its tabs are hidden at home here (undone for an older version).
+                group = true
+                if not (try json::read_token{ &reader } is begin_array) { return bad_dock{ fault = DockFault::bad_value } }
+                while true {
+                    let item = try json::read_token{ &reader }
+                    if item is end_array { break }
+                    let number{ text = digits } = item else { return bad_dock{ fault = DockFault::bad_value } }
+                    let tab = try json::decode_u64{ text = digits }
+                    let at = find_dock_tab_at{ layout, tab } ifnull { return bad_dock{ fault = DockFault::bad_value } }
+                    if layout.tab_groups[at] != node { return bad_dock{ fault = DockFault::bad_value } }
+                    layout.tab_groups[at] = DOCK_NONE
+                    layout.tab_hidden[at] = DockHidden{ home = node, .. }
+                }
             } else if json::match_string{ text, s = "keep_when_empty" } {
                 group = true
                 let boolean{ value } = try json::read_token{ &reader } else { return bad_dock{ fault = DockFault::bad_value } }
@@ -417,5 +496,46 @@ namespace ui {
         if child == DOCK_NONE { return bad_dock{ fault = DockFault::bad_value } }
         let at = @as(usize, layout.nodes[split].count)
         insert_dock_child{ &layout, split, at, child, size = s }
+    }
+}
+
+namespace ui {
+    // A split size as an object of its own, `{"share":0.5}` or `{"keep":330}`: a hidden tab's sizes.
+    fn write_split_size(S) { mut writer: json::Writer(S), size: SplitSize } -> ! {
+        try json::begin_object{ &writer }
+        match size {
+            share{ fraction } => {
+                try json::write_key{ &writer, key = "share" }
+                try json::write_f64{ &writer, n = @as(f64, fraction) }
+            }
+            keep{ size = units } => {
+                try json::write_key{ &writer, key = "keep" }
+                try json::write_f64{ &writer, n = @as(f64, units) }
+            }
+        }
+        try json::end_object{ &writer }
+    }
+
+    // Reads a split size written by `write_split_size`, the next value: checked as a part's is.
+    fn read_split_size { mut reader: json::Reader } -> !SplitSize {
+        if not (try json::read_token{ &reader } is begin_object) { return bad_dock{ fault = DockFault::bad_value } }
+        let mut size: ?SplitSize = null
+        while true {
+            let token = try json::read_token{ &reader }
+            if token is end_object { break }
+            let key{ text } = token else { return bad_dock{ fault = DockFault::bad_value } }
+            let share = json::match_string{ text, s = "share" }
+            if not share and not json::match_string{ text, s = "keep" } {
+                try json::skip_value{ &reader }
+                continue
+            }
+            let number{ text = digits } = try json::read_token{ &reader } else { return bad_dock{ fault = DockFault::bad_value } }
+            if size != null { return bad_dock{ fault = DockFault::bad_value } }
+            let v = try json::decode_f64{ text = digits }
+            let most = if share { 1.0 } else { @as(f64, MAX_SPLIT_SIZE) }
+            if not (v >= 0.0 and v <= most) { return bad_dock{ fault = DockFault::bad_size } }
+            size = if share { SplitSize::share{ fraction = @as(f32, v) } } else { SplitSize::keep{ size = @as(f32, v) } }
+        }
+        return size ifnull bad_dock{ fault = DockFault::bad_value }
     }
 }

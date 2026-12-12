@@ -71,7 +71,9 @@ namespace client_tests {
         @expect(&t, es[2].kind == client::Kind::tool)
         @expect(&t, entry_text{ e = es[2] } == "Bash {\"command\":\"ls\"}\n→ no such file")
         @expect(&t, es[2].failed)
-        @expect(&t, entry_text{ e = es[3] } == "Turn 1 done: 10 tokens in, 2 out, $0.2500")
+        // a turn's end is its data, which the app writes in its own words
+        @expect(&t, es[3].kind == client::Kind::turn and entry_text{ e = es[3] }.len == 0)
+        @expect(&t, es[3].ended == client::TurnEnded{ turn = 1, end = proto::TurnEnd::done, input_tokens = 10, output_tokens = 2, cost_usd = 0.25 })
         @expect(&t, tr.received == 8)
 
         // A new connection follows the thread again from event 8.
@@ -101,6 +103,19 @@ namespace client_tests {
         @expect(&t, client::take_made_thread{ client = &c } == 7)
         @expect(&t, client::take_made_thread{ client = &c } == null)
         @expect(&t, c.pending.len == 1)
+    }
+
+    // The thread list counts as the server's once one came: before it the client knows no thread
+    // is gone (the app closes the tabs of threads a list leaves out only then).
+    #test
+    fn counts_the_thread_lists_that_came { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        @expect(&t, c.listings == 0)
+        try post{ &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[]}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, c.listings == 1 and c.threads.len == 0)
     }
 
     // Claude's tool output is a list of content blocks: their text, a line between them, and an

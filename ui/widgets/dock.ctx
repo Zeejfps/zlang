@@ -54,7 +54,9 @@
 // (wrapping), Ctrl+W closes its tab shown. The focused group is decided once a frame: a press in a
 // group, else the group whose strip has the keyboard focus, else the one before. Only the dock
 // that has the keyboard (pressed or focused last; before any is, the first with a group) takes
-// them. No close, by a button, a menu or a key, closes a tab the program said is not closable.
+// them. No close, by a button, a menu or a key, closes a tab the program said is not closable,
+// and every close hides a tab the program marked `keep_dock_tab_hidden` (it stays in the layout
+// with its place, dock_layout.ctx's hidden tabs) instead of removing it.
 // A press on a tab that became a drag is no click, also when the drag was cancelled.
 //
 // What changed: `dock.changed` is true on the frame a tab was shown, closed or moved (a drop, a
@@ -166,6 +168,8 @@ namespace ui {
         // has the keyboard focus, and the tabs the program said cannot be closed.
         pressed: u8 = DOCK_NONE, keyed: u8 = DOCK_NONE,
         fixed: [256]u64 = [0; 256], fixed_count: u32 = 0,
+        // This frame: the tabs the program said hide when closed (`keep_dock_tab_hidden`).
+        hiding: [256]u64 = [0; 256], hiding_count: u32 = 0,
         room: Id = NO_ID,
     }
 
@@ -329,6 +333,16 @@ namespace ui {
             dock.fixed[dock.fixed_count] = dock.tabs[k]
             dock.fixed_count = dock.fixed_count + 1
         }
+    }
+
+    // The tab being asked for hides when it is closed (its close button, a menu item, Ctrl+W): it
+    // stays in the layout, out of sight, with its place (`hide_dock_tab`), for the program to show
+    // again there (`reveal_dock_tab`). For a panel that exists once; called in its `tab` step.
+    fn keep_dock_tab_hidden { mut dock: Dock } {
+        if dock.phase != DOCK_ASK or dock.asked >= dock.count { return }
+        if @as(usize, dock.hiding_count) >= dock.hiding.len { return }
+        dock.hiding[dock.hiding_count] = dock.tabs[dock.asked]
+        dock.hiding_count = dock.hiding_count + 1
     }
 
     // The menu of the tab being asked for, with the stock items and a separator after them: open
@@ -774,12 +788,18 @@ namespace ui {
         }
     }
 
-    // Closes `tab` unless the program said it cannot be closed.
+    // Closes `tab` unless the program said it cannot be closed; hides it instead when the program
+    // said it hides (`keep_dock_tab_hidden`).
     fn close_one_dock_tab { mut dock: Dock, tab: u64 } {
         for k in 0..@as(usize, dock.fixed_count) {
             if dock.fixed[k] == tab { return }
         }
-        if not close_dock_tab{ layout = dock.layout, tab } { return }
+        let mut hides = false
+        for k in 0..@as(usize, dock.hiding_count) {
+            if dock.hiding[k] == tab { hides = true }
+        }
+        let done = if hides { hide_dock_tab{ layout = dock.layout, tab } } else { close_dock_tab{ layout = dock.layout, tab } }
+        if not done { return }
         dock.changed = true
         if @as(usize, dock.closed_count) < dock.closed.len {
             dock.closed[dock.closed_count] = tab

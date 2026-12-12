@@ -1,0 +1,348 @@
+// The desktop app's docked tabs (PLAN.md §6.1), as rules over a `ui::DockLayout` with no window,
+// so the tests (layouts_test.ctx) check them without one; app.ctx draws them.
+//
+// The tabs: Threads, Changes and Todos (TAB_THREADS to TAB_TODOS), which exist once each and hide
+// when closed (`ui::keep_dock_tab_hidden`: they stay in the layout with their place); and one tab
+// for each open thread, numbered from THREAD_TAB_FIRST by `ThreadTabs`, which gives each thread a
+// tab of its own while the app runs (a thread's id is any u64, so a tab is not made of it). The
+// thread group is the group in the main window kept when its last tab goes (`keep_when_empty`), so
+// a thread always has a place to open, and it shows "No thread open" then.
+//
+// A layout holds where the groups and windows are and which panels are hidden, not which threads
+// are open: a named layout is kept without its thread tabs (`strip_threads`), and switching
+// layouts carries the open ones over (`carry_threads`). A group or a floating window that held
+// only thread tabs is kept for them, empty (a placeholder); once a thread's tab is in it again it
+// closes with its last tab as any group does (`settle_thread_groups`).
+//
+// What was focused last (`Focus`): the thread tab, the group holding thread tabs, and the window
+// (root) it is in, noted after each window's dock walk from the group a press or the keys landed
+// in (`note_focus`). Changes and Todos follow that tab (`find_followed_tab`); a thread opened from
+// Threads goes to that group (`open_tab`) when it has no tab yet.
+
+use std::{list, heap}
+
+namespace desk {
+    const TAB_THREADS: u64 = 1
+    const TAB_CHANGES: u64 = 2
+    const TAB_TODOS: u64 = 3
+    const PANEL_TABS: [3]u64 = [1, 2, 3]
+    // The first thread tab; the tabs below it are the panels' and SEED_TAB.
+    const THREAD_TAB_FIRST: u64 = 256
+    // A tab the default layout makes its thread group with, then closes.
+    const SEED_TAB: u64 = 255
+
+    // The default layout's sizes, in logical units: the wireframes' (board Main).
+    const THREADS_WIDTH: f32 = 272.0
+    const SIDE_WIDTH: f32 = 440.0
+    const TODOS_HEIGHT: f32 = 330.0
+
+    // What was focused last: the thread tab (0: none), the group holding thread tabs (DOCK_NONE:
+    // none) and the root that group is in; and the group of any kind a press or the keys landed in
+    // last (`any`), whose tab shown is the one focused.
+    struct Focus { tab: u64 = 0, group: u8 = ui::DOCK_NONE, root: u8 = 0, any: u8 = ui::DOCK_NONE }
+
+    // ---- thread tabs
+
+    // The threads that have had a tab while the app runs: thread `threads[k]`'s tab is
+    // THREAD_TAB_FIRST + k, for as long as the app runs.
+    struct ThreadTabs { threads: list::List(u64, heap::Heap) }
+
+    fn make_thread_tabs { heap: *mut heap::Heap } -> ThreadTabs {
+        return ThreadTabs{ threads = list::new(u64){ realloc = heap::alloc, heap } }
+    }
+
+    // `thread`'s tab, made the first time.
+    fn take_thread_tab { mut tabs: ThreadTabs, thread: u64 } -> !u64 {
+        if let tab = find_thread_tab{ tabs, thread } { return tab }
+        try list::push{ list = &tabs.threads, item = thread }
+        return THREAD_TAB_FIRST + @as(u64, tabs.threads.len - 1)
+    }
+
+    // `thread`'s tab, or null when it never had one.
+    fn find_thread_tab { tabs: ThreadTabs, thread: u64 } -> ?u64 {
+        for th at k in list::items{ list = tabs.threads } { if th == thread { return THREAD_TAB_FIRST + @as(u64, k) } }
+        return null
+    }
+
+    // The thread a tab is for, or null for a panel's.
+    fn get_tab_thread { tabs: ThreadTabs, tab: u64 } -> ?u64 {
+        if not is_thread_tab{ tab } { return null }
+        let k = tab - THREAD_TAB_FIRST
+        let items = list::items{ list = tabs.threads }
+        if k >= @as(u64, items.len) { return null }
+        return items[@as(usize, k)]
+    }
+
+    fn is_thread_tab { tab: u64 } -> bool { return tab >= THREAD_TAB_FIRST }
+
+    fn is_panel_tab { tab: u64 } -> bool { return tab == TAB_THREADS or tab == TAB_CHANGES or tab == TAB_TODOS }
+
+    // ---- the default layout
+
+    // The wireframes' layout: Threads on the left, the thread group in the middle, Changes above
+    // Todos on the right.
+    fn make_default_layout {} -> ui::DockLayout {
+        let mut layout = ui::make_dock_layout{}
+        _ = ui::add_dock_tab{ &layout, tab = SEED_TAB, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = 0.0 } }
+        let middle = ui::find_dock_group{ layout, tab = SEED_TAB } ifnull 0
+        _ = ui::set_keep_when_empty{ &layout, group = middle, keep = true }
+        _ = ui::add_dock_tab{ &layout, tab = TAB_CHANGES, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::right, size = SIDE_WIDTH } }
+        let changes = ui::find_dock_group{ layout, tab = TAB_CHANGES } ifnull 0
+        _ = ui::add_dock_tab{ &layout, tab = TAB_TODOS, to = ui::DockPlace::beside{ group = changes, side = ui::DockSide::bottom } }
+        let todos = ui::find_dock_group{ layout, tab = TAB_TODOS } ifnull 0
+        _ = ui::set_dock_size{ &layout, node = changes, size = ui::SplitSize::share{ fraction = 1.0 } }
+        _ = ui::set_dock_size{ &layout, node = todos, size = ui::SplitSize::keep{ size = TODOS_HEIGHT } }
+        _ = ui::add_dock_tab{ &layout, tab = TAB_THREADS, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = THREADS_WIDTH } }
+        _ = ui::close_dock_tab{ &layout, tab = SEED_TAB }
+        return layout
+    }
+
+    // The thread group: the first group of the main window (root 0) kept when empty, or DOCK_NONE.
+    fn find_thread_group { layout: ui::DockLayout } -> u8 {
+        for n at i in layout.nodes {
+            let g = @as(u8, i)
+            if n.kind == ui::DockKind::group and n.keep_when_empty and ui::find_dock_root{ layout, node = g } == 0 { return g }
+        }
+        return ui::DOCK_NONE
+    }
+
+    // Whether `group` holds thread tabs, or is kept for them.
+    fn is_thread_group { layout: ui::DockLayout, group: u8 } -> bool {
+        if not ui::is_dock_group{ layout, node = group } { return false }
+        if layout.nodes[group].keep_when_empty { return true }
+        for i in 0..@as(usize, layout.tab_count) {
+            if layout.tab_groups[i] == group and is_thread_tab{ tab = layout.tabs[i] } { return true }
+        }
+        return false
+    }
+
+    // A layout read from a file made fit to use: the panels' tabs alone kept (a file holds no
+    // thread), each panel there (at its default place when it is missing), and a thread group in
+    // the main window. The default layout when it cannot be made so.
+    fn mend_layout { layout: ui::DockLayout } -> ui::DockLayout {
+        let mut out = layout
+        _ = ui::keep_dock_tabs{ layout = &out, keep = is_panel_tab }
+        if find_thread_group{ layout = out } == ui::DOCK_NONE or ui::find_dock_fault{ layout = out } != ui::DockFault::none { return make_default_layout{} }
+        for tab in PANEL_TABS {
+            if ui::find_dock_tab_at{ layout = out, tab } != null { continue }
+            let to = match tab {
+                1 => ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = THREADS_WIDTH }
+                else => ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::right, size = SIDE_WIDTH }
+            }
+            if not ui::add_dock_tab{ layout = &out, tab, to } { return make_default_layout{} }
+        }
+        return out
+    }
+
+    // ---- the rules
+
+    // Brings `tab` (a thread's) to the front wherever it is; without it, opens it at the end of the
+    // thread group focused last, or else the thread group. The tab's group, or null when there is
+    // no room.
+    fn open_tab { mut layout: ui::DockLayout, focus: Focus, tab: u64 } -> ?u8 {
+        if let g = ui::find_dock_group{ layout, tab } {
+            _ = ui::show_dock_tab{ &layout, tab }
+            return g
+        }
+        let mut group = focus.group
+        if not is_thread_group{ layout, group } { group = find_thread_group{ layout } }
+        if group == ui::DOCK_NONE { group = ui::find_first_dock_group{ layout, root = 0 } }
+        let placed = if group == ui::DOCK_NONE {
+            ui::add_dock_tab{ &layout, tab, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = 0.0 } }
+        } else {
+            ui::add_dock_tab{ &layout, tab, to = ui::DockPlace::in_group{ group, index = @as(u32, ui::DOCK_TABS) } }
+        }
+        if not placed { return null }
+        settle_thread_groups{ &layout }
+        return ui::find_dock_group{ layout, tab }
+    }
+
+    // A placeholder that holds a tab again is a group as any other: kept no longer. The thread
+    // group stays kept.
+    fn settle_thread_groups { mut layout: ui::DockLayout } {
+        let main = find_thread_group{ layout }
+        for n at i in layout.nodes {
+            let g = @as(u8, i)
+            if g == main or n.kind != ui::DockKind::group or not n.keep_when_empty { continue }
+            if ui::count_dock_tabs{ layout, group = g } > 0 { _ = ui::set_keep_when_empty{ &layout, group = g, keep = false } }
+        }
+    }
+
+    // Shows a panel wherever it is, or where it was when it is hidden. Its group, or null.
+    fn show_panel { mut layout: ui::DockLayout, tab: u64 } -> ?u8 {
+        if ui::is_dock_tab_hidden{ layout, tab } {
+            if not ui::reveal_dock_tab{ &layout, tab } { return null }
+        } else {
+            _ = ui::show_dock_tab{ &layout, tab }
+        }
+        return ui::find_dock_group{ layout, tab }
+    }
+
+    // Whether a panel is shown in a group (not hidden).
+    fn has_panel { layout: ui::DockLayout, tab: u64 } -> bool {
+        return ui::find_dock_group{ layout, tab } != null
+    }
+
+    // After a window's dock walk: the group the dock says was focused this frame (`focused`,
+    // DOCK_NONE: none; a press in it, or the keys in its strip in the window that has them) of
+    // root `root` noted as focused, and as the thread group focused last when it holds thread tabs;
+    // its tab shown, a thread's, as the thread tab focused last. In the root focused last, the
+    // group's tab shown is followed too (a tab picked by Ctrl+Tab). Whether the followed tab changed.
+    fn note_focus { mut focus: Focus, layout: ui::DockLayout, root: u8, focused: u8 } -> bool {
+        let before = focus.tab
+        if focused != ui::DOCK_NONE { focus.any = focused }
+        if focused != ui::DOCK_NONE and is_thread_group{ layout, group = focused } {
+            focus.group = focused
+            focus.root = root
+        }
+        if focus.root == root and ui::is_dock_group_in{ layout, node = focus.group, root } {
+            let shown = layout.nodes[focus.group].shown
+            if is_thread_tab{ tab = shown } { focus.tab = shown }
+        }
+        return focus.tab != before
+    }
+
+    // The thread tab Changes and Todos follow: the one focused last while it is open, else the tab
+    // shown in the thread group focused last when it is a thread's, else none (0).
+    fn find_followed_tab { layout: ui::DockLayout, focus: Focus } -> u64 {
+        if focus.tab != 0 and ui::find_dock_group{ layout, tab = focus.tab } != null { return focus.tab }
+        if ui::is_dock_group{ layout, node = focus.group } {
+            let shown = layout.nodes[focus.group].shown
+            if is_thread_tab{ tab = shown } { return shown }
+        }
+        return 0
+    }
+
+    // What focus means once the layout is another one (a layout switched to): no group of the old
+    // one, the thread tab kept (it was carried over).
+    fn move_focus { focus: Focus } -> Focus {
+        return Focus{ tab = focus.tab, .. }
+    }
+
+    // ---- named layouts
+
+    // `layout` without its thread tabs: what a named layout keeps. A group or a floating window
+    // that held only thread tabs stays, kept empty for them.
+    fn strip_threads { layout: ui::DockLayout } -> ui::DockLayout {
+        let mut out = layout
+        for n at i in out.nodes {
+            let g = @as(u8, i)
+            if n.kind != ui::DockKind::group or ui::count_dock_tabs{ layout = out, group = g } == 0 { continue }
+            let mut only_threads = true
+            for k in 0..@as(usize, out.tab_count) {
+                if out.tab_groups[k] == g and not is_thread_tab{ tab = out.tabs[k] } { only_threads = false }
+            }
+            if only_threads { out.nodes[i].keep_when_empty = true }
+        }
+        _ = ui::keep_dock_tabs{ layout = &out, keep = is_panel_tab }
+        return out
+    }
+
+    // The thread tabs open in `from` put into `into`'s thread group, in the order they were, the
+    // one that was shown in `from`'s thread group (or the first) shown. How many it carried.
+    fn carry_threads { from: ui::DockLayout, mut into: ui::DockLayout } -> u32 {
+        let group = find_thread_group{ layout = into }
+        if group == ui::DOCK_NONE { return 0 }
+        let old = find_thread_group{ layout = from }
+        let shown = if old == ui::DOCK_NONE { 0 } else { from.nodes[old].shown }
+        let mut carried: u32 = 0
+        let mut first: u64 = 0
+        let mut keep: u64 = 0
+        for i in 0..@as(usize, from.tab_count) {
+            let tab = from.tabs[i]
+            if not is_thread_tab{ tab } or from.tab_groups[i] == ui::DOCK_NONE { continue }
+            if not ui::add_dock_tab{ layout = &into, tab, to = ui::DockPlace::in_group{ group, index = @as(u32, ui::DOCK_TABS) } } { continue }
+            if first == 0 { first = tab }
+            if tab == shown { keep = tab }
+            carried = carried + 1
+        }
+        if keep == 0 { keep = first }
+        if keep != 0 { _ = ui::show_dock_tab{ layout = &into, tab = keep } }
+        return carried
+    }
+
+    // A named layout: its name, the layout as it was saved (Reset this layout goes back to it), and
+    // as it is now, both without threads. The current one's `live` is the app's own layout.
+    struct NamedLayout { name: [64]u8 = [0; 64], name_len: usize = 0, saved: ui::DockLayout = ui::DockLayout{ .. }, live: ui::DockLayout = ui::DockLayout{ .. } }
+
+    // The layouts there are, the current one, and the layout the windows show (the current one's,
+    // with its thread tabs).
+    struct Layouts { named: list::List(NamedLayout, heap::Heap), current: usize, layout: ui::DockLayout }
+
+    // The layouts with Default alone, current.
+    fn make_layouts { heap: *mut heap::Heap } -> !Layouts {
+        let mut named = list::new(NamedLayout){ realloc = heap::alloc, heap }
+        let d = make_default_layout{}
+        try list::push{ list = &named, item = NamedLayout{ saved = d, live = d, .. } }
+        return Layouts{ named, current = 0, layout = d }
+    }
+
+    // A layout's name: the first's (Default) in the language, the others' as they were saved.
+    fn get_layout_name { layouts: Layouts, at: usize, lang: l10n::Lang } -> []u8 from layouts {
+        let items = list::items{ list = layouts.named }
+        if at == 0 or at >= items.len { return tr::layout_default{ lang } }
+        return items[at].name[..items[at].name_len]
+    }
+
+    // The layout named `name`, past Default; null when there is none.
+    fn find_layout { layouts: Layouts, name: []u8 } -> ?usize {
+        for n at i in list::items{ list = layouts.named } {
+            if i > 0 and n.name[..n.name_len] == name { return i }
+        }
+        return null
+    }
+
+    // Switches to layout `at`: the current one keeps how it is now, and the open thread tabs go
+    // into the new one's thread group. False when `at` is the current one (or none).
+    fn switch_layout { mut layouts: Layouts, at: usize } -> bool {
+        let items = list::items{ list = layouts.named }
+        if at >= items.len or at == layouts.current { return false }
+        items[layouts.current].live = strip_threads{ layout = layouts.layout }
+        let mut next = items[at].live
+        _ = carry_threads{ from = layouts.layout, into = &next }
+        settle_thread_groups{ layout = &next }
+        layouts.layout = next
+        layouts.current = at
+        return true
+    }
+
+    // Whether the current layout can be saved as `name`: a name there is (but Default's) is
+    // replaced; a new one needs room.
+    fn can_save_layout { layouts: Layouts, name: []u8 } -> bool {
+        return find_layout{ layouts, name } != null or layouts.named.len < LAYOUTS_MOST
+    }
+
+    // The current layout as a new named layout `name` (or over the one of that name; never
+    // Default's), which becomes the current one. False when there is no room for it.
+    fn save_layout_as { mut layouts: Layouts, name: []u8 } -> !bool {
+        let bare = strip_threads{ layout = layouts.layout }
+        let mut item = NamedLayout{ saved = bare, live = bare, .. }
+        let n = @min(name.len, item.name.len)
+        for c at i in name[..n] { item.name[i] = c }
+        item.name_len = n
+        let items = list::items{ list = layouts.named }
+        items[layouts.current].live = bare
+        if let at = find_layout{ layouts, name = name[..n] } {
+            items[at] = item
+            layouts.current = at
+            return true
+        }
+        if layouts.named.len >= LAYOUTS_MOST { return false }
+        try list::push{ list = &layouts.named, item }
+        layouts.current = layouts.named.len - 1
+        return true
+    }
+
+    // The current layout as it was saved (Default: as the app starts), the open thread tabs kept.
+    fn reset_layout { mut layouts: Layouts } {
+        let items = list::items{ list = layouts.named }
+        let mut next = if layouts.current == 0 { make_default_layout{} } else { items[layouts.current].saved }
+        items[layouts.current].live = strip_threads{ layout = next }
+        _ = carry_threads{ from = layouts.layout, into = &next }
+        settle_thread_groups{ layout = &next }
+        layouts.layout = next
+    }
+
+    // The most named layouts, Default among them.
+    const LAYOUTS_MOST: usize = 32
+}

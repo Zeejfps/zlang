@@ -1,0 +1,36 @@
+# A walk through the desktop app's docked tabs (PLAN.md §6.1), for its --script: the View menu,
+# the settings, and a thread's tab torn off into a window of its own by its menu. It drives the
+# main window at its default size (1440 by 900 units) at scale 1, headless (the right click on the
+# tab is at a pixel), with the thread given by --thread open; the torn-off window is in --shots'
+# pictures (zultree-dock-float1.png).
+#
+#   kotor/tools/ctxc run zultree/desktop -- --headless --thread 3 --app-data ui/out/zultree-app --script zultree/desktop/tour.txt --shots ui/out
+
+frames 10
+
+# The View menu: the panels with their keys, the layouts.
+click View
+frames 3
+shot ui/out/zultree-view-menu.png
+key escape
+frames 2
+
+# Settings, from the Edit menu.
+click Edit
+frames 2
+click "Settings…"
+frames 3
+shot ui/out/zultree-settings.png
+key escape
+frames 2
+
+# The thread's tab (the first tab of the middle group) torn off: its menu's Open in a new window.
+move 300 46
+frames 1
+down 1
+frames 1
+up 1
+frames 3
+click "Open in a new window"
+frames 8
+shot ui/out/zultree-torn-off-main.png

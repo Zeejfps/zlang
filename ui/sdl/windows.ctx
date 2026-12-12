@@ -162,6 +162,18 @@ namespace ui_sdl {
         raise_window{ &host, window }
     }
 
+    // Brings a window in front of the others with the focus, as a click on it would: a program
+    // showing what was asked for in a window that may be behind (a dock's tab in a floating window).
+    // An offscreen host's windows stay as they are, but for the host's order.
+    fn bring_window_forward { mut sdl: Sdl, mut host: Host, window: Window } {
+        let slot = find_slot{ host, window } ifnull { return }
+        raise_window{ &host, window }
+        host.focused = window
+        if host.offscreen { return }
+        let w = host.windows[slot].sdl ifnull { return }
+        SDL_RaiseWindow{ &sdl, window = w }
+    }
+
     // Hides a window. A translucent preview is made opaque while it is hidden: on Windows a hidden
     // layered window is sent WM_PAINT at every look at the queue, and SDL turns each into an
     // `exposed`, which would wake an idle program for ever.

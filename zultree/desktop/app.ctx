@@ -1,137 +1,188 @@
-// zultree's desktop app (PLAN.md §6), the application without its host: ui/core and ui/widgets
-// over the client's data (zultree/core). main.ctx is the host around it.
+// zultree's desktop app (PLAN.md §6.1), the application without its host: ui/core and ui/widgets
+// over the client's data (zultree/core). main.ctx is the host around it: the windows, the
+// connection, the settings file.
 //
-// Left, the projects, each with its threads, newest first, a button that starts a thread in it,
-// and a field that adds a project by its path on the server's machine. Middle, the thread picked:
-// its transcript as plain text, kept at its end while you are there, and a one-line composer
-// (Enter sends). Along the bottom, how the connection stands and the last request that failed.
+// Every panel is a tab of a dock (ui/widgets/dock.ctx), whose layout is `app.layouts.layout`
+// (layouts.ctx has the rules): Threads, Changes, Todos, and a tab for each open thread. The main
+// window is the menu bar, the dock's root 0 and the status bar; each floating window is a root of
+// the same layout (ui_desk's docks open and close them). panels.ctx draws the panels.
 //
-// A transcript shows its last entries, up to SHOWN_BYTES of their text: ui's per-frame buffers
-// hold every element and line drawn, and a list that draws only what is visible is PLAN.md M6
-// step 2. Above them a line says how many are left out.
+// Keys: each command's is in COMMAND_KEYS (Ctrl+N a new thread, Ctrl+1 to 3 the panels, Ctrl+,
+// the settings, Ctrl+Q quit, F1 About): the main window's menu items carry them, and a floating
+// window, which has no menu bar, takes the same strokes itself; the dock takes Ctrl+Tab,
+// Ctrl+Shift+Tab and Ctrl+W in the window that has the keyboard.
 
-use std::{Mem, list, sync}
+use std::{Mem, heap, list, sync}
 
 namespace desk {
-    const PANEL_WIDTH: f32 = 300.0
-    const ROW_HEIGHT: f32 = 28.0
-    const SHOWN_BYTES: usize = 200000
-    const DRAFT_ROOM: usize = 8192
-    const PATH_ROOM: usize = 1024
+    const NAME_ROOM: usize = 64
+
+    // An unsent message of a thread's composer (kept while the app runs).
+    struct Draft { thread: u64, bytes: [4096]u8, len: usize }
 
     struct App {
         client: client::Client,
-        server: []u8,                       // where it connects, as the status bar shows it
-        selected: u64,                      // a thread's id, 0: none
-        draft: [8192]u8, draft_len: usize,  // the composer
-        path: [1024]u8, path_len: usize,    // the field that adds a project
+        server: []u8,                       // where it connects (HOST:PORT)
+        heap: *mut heap::Heap,
+        layouts: Layouts,
+        tabs: ThreadTabs,                   // each thread's tab
+        focus: Focus,
+        want: u64,                          // a tab to focus in its window's next frame (0: none)
+        raise: ?u8,                         // the root whose window the host brings forward with the keyboard
+        listings: u64,                      // the client's thread lists the tabs were last matched to
+        project: u32,                       // the project picked in Threads (0: none)
+        filter: [256]u8, filter_len: usize, // Threads' filter
+        path: [1024]u8, path_len: usize,    // Add project's field
+        name: [64]u8, name_len: usize,      // Save layout as's field
+        drafts: list::List(Draft, heap::Heap),
+        settings: Settings,
+        now: u64,                           // the wall clock at the turn, milliseconds since 1970
+        adding: bool, saving: bool, configuring: bool, about: bool,     // the dialogs open
+        dirty: bool,                        // the settings or the layout changed: to be written
         quit: bool,
     }
 
-    fn make_app { client: client::Client, server: []u8 } -> App {
-        return App{ client, server, selected = 0, draft = [0; 8192], draft_len = 0, path = [0; 1024], path_len = 0, quit = false }
+    fn make_app { client: client::Client, server: []u8, heap: *mut heap::Heap, layouts: Layouts, settings: Settings } -> App {
+        return App{
+            client, server, heap, layouts, tabs = make_thread_tabs{ heap }, focus = Focus{ .. }, want = 0, raise = null, listings = 0, project = 0,
+            filter = [0; 256], filter_len = 0, path = [0; 1024], path_len = 0, name = [0; 64], name_len = 0,
+            drafts = list::new(Draft){ realloc = heap::alloc, heap }, settings, now = 0,
+            adding = false, saving = false, configuring = false, about = false, dirty = false, quit = false,
+        }
     }
 
-    // The whole program, filling the surface.
-    fn show_app { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
-        let t = ui.theme
-        if let made = client::take_made_thread{ client = &app.client } { pick_thread{ &app, &mailbox, &mem, thread = made } }
-        let screen = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, fill = t.background, .. } }
-        {
-            let body = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
-            show_side{ &ui, &app, &mailbox, &mem }
-            show_thread{ &ui, &app, &mailbox, &mem }
-            ui::end{ &ui, scope = body }
-        }
-        show_status{ &ui, &app }
-        ui::end{ &ui, scope = screen }
+    // What a window's frame may change that the other windows draw again for, as it was before it.
+    struct Mark { layout: ui::DockLayout, rest: u64 }
+
+    fn mark_app { app: App } -> Mark {
+        return Mark{ layout = app.layouts.layout, rest = count_rest{ app } }
     }
 
-    fn pick_thread { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: u64 } {
-        app.selected = thread
-        try! client::follow{ client = &app.client, &mailbox, &mem, thread }
+    fn has_changed { app: App, mark: Mark } -> bool {
+        return app.layouts.layout != mark.layout or count_rest{ app } != mark.rest
     }
 
-    // ---- the side panel
-
-    fn show_side { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
-        let t = ui.theme
-        let side = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{
-            width = ui::fix{ size = PANEL_WIDTH }, height = ui::GROW, padding = ui::inset{ by = t.padding }, gap = t.gap,
-            fill = t.surface, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ right = t.border_width, .. }, ..
-        } }
-        let lang = ui.lang
-        ui::add_text{ &ui, text = tr::side_projects{ lang }, style = ui::TextStyle{ size = t.font_size * 1.2, .. }, box = ui::Box{ .. } }
-        {
-            let scroll = ui::begin_scroll{ &ui, id = "projects", opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = t.gap, .. }, .. } }
-            let projects = list::items{ list = app.client.projects }
-            if projects.len == 0 {
-                ui::add_text{ &ui, text = tr::side_no_projects{ lang }, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
-            }
-            for p in projects {
-                let key = ui::push_key{ &ui, key = @as(u64, p.id) }
-                show_project{ &ui, &app, &mailbox, &mem, project = p.id, path = list::items{ list = p.path } }
-                ui::end{ &ui, scope = key }
-            }
-            ui::end{ &ui, scope = scroll }
-        }
-        {
-            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
-            let mut path = ui::TextBuf{ bytes = app.path[..], len = app.path_len }
-            let entered = ui::add_text_field{ &ui, label = "project path", text = &path, rules = ui::TextRules{ hint = tr::side_path_hint{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
-            app.path_len = path.len
-            let empty = trim{ text = app.path[..app.path_len] }.len == 0
-            let add = ui::add_button{ &ui, label = tr::side_add{ lang }, opts = ui::Opts{ enabled = not empty, tip = tr::side_add_tooltip{ lang }, .. } }
-            if (entered or add) and not empty {
-                try! client::ask_add_project{ client = &app.client, &mailbox, &mem, path = trim{ text = app.path[..app.path_len] } }
-                app.path_len = 0
-            }
-            ui::end{ &ui, scope = row }
-        }
-        ui::end{ &ui, scope = side }
+    fn count_rest { app: App } -> u64 {
+        return @hash(app.focus) +% @as(u64, app.client.next_request) +% @as(u64, app.project) +% app.want +% @as(u64, app.layouts.current)
+            +% @hash(app.settings) +% @as(u64, app.adding) +% @as(u64, app.saving) +% @as(u64, app.configuring) +% @as(u64, app.about)
     }
 
-    // A project: its path, a button that starts a thread in it, and its threads.
-    fn show_project { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: u32, path: []u8 } {
-        let t = ui.theme
-        let lang = ui.lang
-        {
-            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
-            ui::add_text{ &ui, text = path, style = ui::TextStyle{ overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
-            if ui::add_button{ &ui, label = tr::thread_new{ lang }, opts = ui::Opts{ tip = tr::thread_new_tooltip{ lang }, .. } } {
-                try! client::ask_new_thread{ client = &app.client, &mailbox, &mem, project }
+    // ---- opening threads
+
+    // The thread whose tab Changes and Todos follow (0: none).
+    fn find_followed_thread { app: App } -> u64 {
+        return get_tab_thread{ tabs = app.tabs, tab = find_followed_tab{ layout = app.layouts.layout, focus = app.focus } } ifnull 0
+    }
+
+    // Brings `thread`'s tab to the front, or opens it (layouts.ctx, open_tab), focused in its
+    // window's next frame, that window brought forward with the keyboard; and follows its
+    // transcript.
+    fn show_thread { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: u64 } {
+        let tab = take_thread_tab{ tabs = &app.tabs, thread } iferr { return }
+        let group = open_tab{ layout = &app.layouts.layout, focus = app.focus, tab } ifnull { return }
+        app.want = tab
+        app.raise = ui::find_dock_root{ layout = app.layouts.layout, node = group }
+        app.dirty = true
+        client::follow{ client = &app.client, &mailbox, &mem, thread } iferr {}
+    }
+
+    // Shows panel `tab` wherever it is, or where it was when hidden, and focuses it, its window
+    // brought forward with the keyboard (Ctrl+1 to 3, the View menu, Show in Threads).
+    fn focus_panel { mut app: App, tab: u64 } {
+        let g = show_panel{ layout = &app.layouts.layout, tab } ifnull { return }
+        app.want = tab
+        app.raise = ui::find_dock_root{ layout = app.layouts.layout, node = g }
+        app.dirty = true
+    }
+
+    // The thread tabs matched to the client's thread list when a new one came: a tab whose thread
+    // the server no longer lists closes (its transcript and composer go with it). Whether one did.
+    fn match_thread_tabs { mut app: App } -> bool {
+        if app.client.listings == 0 or app.client.listings == app.listings { return false }
+        app.listings = app.client.listings
+        let mut closed = false
+        let mut i: usize = 0
+        while i < @as(usize, app.layouts.layout.tab_count) {
+            let tab = app.layouts.layout.tabs[i]
+            i = i + 1
+            let thread = get_tab_thread{ tabs = app.tabs, tab } ifnull { continue }
+            if find_thread{ client = app.client, id = thread } != null { continue }
+            if ui::close_dock_tab{ layout = &app.layouts.layout, tab } {
+                closed = true
+                i = i - 1
             }
-            ui::end{ &ui, scope = row }
         }
-        // The project's threads, newest first.
-        let mut ids: [512]u64
-        let mut count: usize = 0
-        let all = list::items{ list = app.client.threads }
-        let mut i = all.len
-        while i > 0 and count < ids.len {
-            i = i - 1
-            if all[i].project != project { continue }
-            ids[count] = all[i].id
-            count = count + 1
-        }
-        if count == 0 {
-            ui::add_text{ &ui, text = tr::side_no_threads{ lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+        if closed { app.dirty = true }
+        return closed
+    }
+
+    // Whether the server lists `thread` (or has sent no list yet).
+    fn is_thread_listed { app: App, thread: u64 } -> bool {
+        return app.client.listings == 0 or find_thread{ client = app.client, id = thread } != null
+    }
+
+    // The project a new thread goes to: the followed thread's, else the one picked in Threads,
+    // else the first. Null when there is none.
+    fn find_new_thread_project { app: App } -> ?u32 {
+        if let th = find_thread{ client = app.client, id = find_followed_thread{ app } } { return th.project }
+        let projects = list::items{ list = app.client.projects }
+        for p in projects { if p.id == app.project { return p.id } }
+        if projects.len > 0 { return projects[0].id }
+        return null
+    }
+
+    // A new thread in the project of find_new_thread_project, its tab opened when it comes
+    // (`take_made_thread`); with no project, Add project's dialog.
+    fn ask_thread { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+        let project = find_new_thread_project{ app } ifnull {
+            app.adding = true
             return
         }
-        let height = @as(f32, count) * ROW_HEIGHT + 2.0 * t.border_width
-        let threads = ui::begin_list{ &ui, id = "threads", count = @as(u32, count), row_height = ROW_HEIGHT, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = height }, .. }, .. } }
-        for k in threads.first..threads.last {
-            let id = ids[k]
-            let row = ui::begin_list_row{ &ui, list = threads, index = k, selected = app.selected == id }
-            if row.clicked { pick_thread{ &app, &mailbox, &mem, thread = id } }
-            if let th = find_thread{ client = app.client, id } {
-                let title: []u8 = list::items{ list = th.title }
-                if th.running { ui::add_text{ &ui, text = "●", style = ui::TextStyle{ color = t.accent, .. }, box = ui::Box{ .. } } }
-                ui::add_text{ &ui, text = if title.len > 0 { title } else { tr::thread_untitled{ lang } }, style = ui::TextStyle{ color = if title.len > 0 { t.text } else { t.text_muted }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
-            }
-            ui::end{ &ui, scope = row.scope }
+        client::ask_new_thread{ client = &app.client, &mailbox, &mem, project } iferr {}
+    }
+
+    // ---- commands
+
+    // What a menu item or its key does.
+    enum Command: u8 { new_thread, add_project, quit, settings, threads, changes, todos, about }
+
+    struct CommandKey { command: Command, shortcut: ui::Shortcut }
+
+    // Each command's key, the one table the menus and the floating windows take them from.
+    const COMMAND_KEYS: [7]CommandKey = [
+        CommandKey{ command = Command::new_thread, shortcut = ui::Shortcut{ key = ui::Key::n, mods = ui::MOD_CTRL } },
+        CommandKey{ command = Command::quit, shortcut = ui::Shortcut{ key = ui::Key::q, mods = ui::MOD_CTRL } },
+        CommandKey{ command = Command::settings, shortcut = ui::Shortcut{ key = ui::Key::comma, mods = ui::MOD_CTRL } },
+        CommandKey{ command = Command::threads, shortcut = ui::Shortcut{ key = ui::Key::digit_1, mods = ui::MOD_CTRL } },
+        CommandKey{ command = Command::changes, shortcut = ui::Shortcut{ key = ui::Key::digit_2, mods = ui::MOD_CTRL } },
+        CommandKey{ command = Command::todos, shortcut = ui::Shortcut{ key = ui::Key::digit_3, mods = ui::MOD_CTRL } },
+        CommandKey{ command = Command::about, shortcut = ui::Shortcut{ key = ui::Key::f1, mods = 0 } },
+    ]
+
+    // A command's key, or none.
+    fn get_command_key { command: Command } -> ui::Shortcut {
+        for k in COMMAND_KEYS { if k.command == command { return k.shortcut } }
+        return ui::Shortcut{ .. }
+    }
+
+    fn do_command { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, command: Command } {
+        match command {
+            new_thread => { ask_thread{ &app, &mailbox, &mem } }
+            add_project => { app.adding = true }
+            quit => { app.quit = true }
+            settings => { app.configuring = true }
+            threads => { focus_panel{ &app, tab = TAB_THREADS } }
+            changes => { focus_panel{ &app, tab = TAB_CHANGES } }
+            todos => { focus_panel{ &app, tab = TAB_TODOS } }
+            about => { app.about = true }
         }
-        ui::end{ &ui, scope = threads.scope }
+    }
+
+    // The thread the last new thread made, opened: at the turn's start.
+    fn take_made_thread { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } -> bool {
+        let made = client::take_made_thread{ client = &app.client } ifnull { return false }
+        show_thread{ &app, &mailbox, &mem, thread = made }
+        return true
     }
 
     fn find_thread { client: client::Client, id: u64 } -> ?client::Thread {
@@ -139,95 +190,242 @@ namespace desk {
         return null
     }
 
-    // ---- the thread
-
-    fn show_thread { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
-        let t = ui.theme
-        let lang = ui.lang
-        let pane = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{
-            width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = t.padding * 1.5 }, gap = t.gap, ..
-        } }
-        let transcript = client::find_transcript{ client = app.client, thread = app.selected }
-        if app.selected == 0 or transcript == null {
-            let empty = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{
-                width = ui::GROW, height = ui::GROW, align_x = ui::Align::center, align_y = ui::Align::center, ..
-            } }
-            ui::add_text{ &ui, text = tr::thread_pick{ lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
-            ui::end{ &ui, scope = empty }
-            ui::end{ &ui, scope = pane }
-            return
-        }
-        if let th = find_thread{ client = app.client, id = app.selected } {
-            let title: []u8 = list::items{ list = th.title }
-            ui::add_text{ &ui, text = if title.len > 0 { title } else { tr::thread_untitled{ lang } }, style = ui::TextStyle{ size = t.font_size * 1.2, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
-        }
-        {
-            // Kept at its end while it was at its end last frame (or wasn't drawn yet).
-            let id = ui::make_id{ ui, name = "transcript" }
-            let pinned = if let view = ui::get_scroll{ ui, id } { view.y >= view.max_y } else { true }
-            let scroll = ui::begin_scroll{ &ui, id = "transcript", opts = ui::Opts{ box = ui::Box{
-                width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = t.padding }, gap = t.gap,
-                fill = t.field, border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius }, ..
-            }, .. } }
-            show_entries{ &ui, entries = list::items{ list = transcript.entries } }
-            ui::end{ &ui, scope = scroll }
-            if pinned { ui::set_scroll{ &ui, id, x = 0, y = ui::MAX_PIXELS } }
-        }
-        {
-            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
-            let mut draft = ui::TextBuf{ bytes = app.draft[..], len = app.draft_len }
-            let entered = ui::add_text_field{ &ui, label = "message", text = &draft, rules = ui::TextRules{ hint = tr::composer_hint{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, tip = tr::composer_tooltip{ lang }, .. } }
-            app.draft_len = draft.len
-            let empty = trim{ text = app.draft[..app.draft_len] }.len == 0
-            let send = ui::add_button{ &ui, label = tr::composer_send{ lang }, opts = ui::Opts{ enabled = not empty, .. } }
-            if (entered or send) and not empty {
-                try! client::ask_send{ client = &app.client, &mailbox, &mem, thread = app.selected, text = trim{ text = app.draft[..app.draft_len] } }
-                app.draft_len = 0
-            }
-            ui::end{ &ui, scope = row }
-        }
-        ui::end{ &ui, scope = pane }
+    fn find_project { client: client::Client, id: u32 } -> ?client::Project {
+        for p in list::items{ list = client.projects } { if p.id == id { return p } }
+        return null
     }
 
-    // The last entries, up to SHOWN_BYTES of text, each a heading and its text.
-    fn show_entries { mut ui: ui::Ui, entries: []client::Entry } {
+    // A project's name: the last folder of its path.
+    fn get_project_name { path: []u8 } -> []u8 from path {
+        let mut end = path.len
+        while end > 0 and (path[end - 1] == '/' or path[end - 1] == '\\') { end = end - 1 }
+        let mut start = end
+        while start > 0 and path[start - 1] != '/' and path[start - 1] != '\\' { start = start - 1 }
+        return path[start..end]
+    }
+
+    // A thread's title, or "New thread" before it has one.
+    fn get_thread_title { th: client::Thread, lang: l10n::Lang } -> []u8 from th {
+        let title: []u8 = list::items{ list = th.title }
+        return if title.len > 0 { title } else { tr::thread_untitled{ lang } }
+    }
+
+    // The draft of `thread`'s composer, made empty the first time.
+    fn find_draft { mut app: App, thread: u64 } -> ?*mut Draft from app {
+        for &d in list::items{ list = app.drafts } { if d.thread == thread { return &d } }
+        list::push{ list = &app.drafts, item = Draft{ thread, bytes = [0; 4096], len = 0 } } iferr { return null }
+        let items = list::items{ list = app.drafts }
+        return &items[items.len - 1]
+    }
+
+    // ---- a window
+
+    // Window `root`'s interface: the main window's (root 0) menu bar, dock, status bar and
+    // dialogs, or a floating window's dock. `windows`: what the docks of the windows share;
+    // `active`: the window has the keyboard.
+    fn show_window { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, root: u8, windows: *mut ui::DockWindows, active: bool } {
+        let t = ui.theme
+        let screen = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, fill = t.background, .. } }
+        if root == 0 {
+            show_menu_bar{ &ui, &app, &mailbox, &mem }
+        } else {
+            take_keys{ &ui, &app, &mailbox, &mem }
+        }
+        show_dock{ &ui, &app, &mailbox, &mem, root, windows, active }
+        if root == 0 { show_status{ &ui, &app } }
+        ui::end{ &ui, scope = screen }
+        if root == 0 {
+            show_add_project{ &ui, &app, &mailbox, &mem }
+            show_save_layout{ &ui, &app }
+            show_settings{ &ui, &app }
+            show_about{ &ui, &app }
+        }
+    }
+
+    // The dock of `root`: every tab's header, the panels, the empty thread group; the focus
+    // noted after it (a press in a group, or the keys in a strip of the window that has them).
+    fn show_dock { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, root: u8, windows: *mut ui::DockWindows, active: bool } {
         let t = ui.theme
         let lang = ui.lang
-        let mut first = entries.len
-        let mut bytes: usize = 0
-        while first > 0 and bytes + entries[first - 1].text.len <= SHOWN_BYTES {
-            first = first - 1
-            bytes = bytes + entries[first].text.len
+        let mut dock = ui::begin_dock{ &ui, id = "dock", layout = &app.layouts.layout, root, opts = ui::DockOpts{
+            windows, box = ui::Box{ padding = ui::inset{ by = 4.0 }, .. }, ..
+        } }
+        if app.want != 0 {
+            if ui::focus_dock_tab{ &ui, &dock, tab = app.want } { app.want = 0 }
         }
-        if first == entries.len and first > 0 { first = first - 1 }     // the last one, however long
-        if first > 0 {
-            ui::write_fmt{ &ui, text = tr::transcript_earlier{ lang, count = @as(i64, first), _ } }
-            let note = ui::take_text{ &ui }
-            ui::add_text{ &ui, text = note, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
-        }
-        if entries.len == 0 {
-            ui::add_text{ &ui, text = tr::transcript_empty{ lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
-        }
-        for e in entries[first..] {
-            let text: []u8 = list::items{ list = e.text }
-            let head: []u8 = match e.kind {
-                you => tr::entry_you{ lang },
-                agent => tr::entry_agent{ lang },
-                reasoning => tr::entry_thinking{ lang },
-                tool => if e.failed { tr::entry_tool_failed{ lang } } else { tr::entry_tool{ lang } },
-                turn => "",
-                error => tr::entry_error{ lang },
+        let followed = find_followed_thread{ app }
+        let mut show_in_threads: ?u64 = null
+        while ui::next_dock{ &ui, &dock } {
+            match dock.step {
+                tab{ id } => {
+                    if let thread = get_tab_thread{ tabs = app.tabs, tab = id } {
+                        let th = find_thread{ client = app.client, id = thread }
+                        let label = if let x = th { get_thread_title{ th = x, lang } } else { tr::thread_untitled{ lang } }
+                        let running = if let x = th { x.running } else { false }
+                        ui::set_dock_tab{ &ui, &dock, label, dot = if running { t.focus_ring } else { t.text_disabled }, closable = true }
+                        let menu = ui::begin_dock_tab_menu{ &ui, &dock }
+                        if menu.open {
+                            if ui::add_menu_item{ &ui, label = tr::tab_show_in_threads{ lang }, opts = ui::Opts{ .. } } { show_in_threads = thread }
+                        }
+                        ui::end{ &ui, scope = menu }
+                    } else {
+                        let label = match id { 1 => tr::tab_threads{ lang }, 2 => tr::tab_changes{ lang }, else => tr::tab_todos{ lang } }
+                        ui::set_dock_tab{ &ui, &dock, label, dot = null, closable = true }
+                        ui::keep_dock_tab_hidden{ &dock }
+                    }
+                }
+                panel{ id } => {
+                    if let thread = get_tab_thread{ tabs = app.tabs, tab = id } {
+                        show_thread_panel{ &ui, &app, &mailbox, &mem, thread }
+                    } else if id == TAB_THREADS {
+                        show_threads_panel{ &ui, &app, &mailbox, &mem, followed }
+                    } else {
+                        show_follow_panel{ &ui, &app, followed, changes = id == TAB_CHANGES }
+                    }
+                }
+                empty => { show_empty_group{ &ui, &app, &mailbox, &mem } }
+                none => {}
             }
-            let color = match e.kind {
-                you => t.info,
-                error => t.danger,
-                else => if e.failed { t.danger } else { t.text_muted },
+        }
+        ui::end{ &ui, scope = dock.scope }
+        if dock.changed {
+            settle_thread_groups{ layout = &app.layouts.layout }
+            app.dirty = true
+        }
+        _ = note_focus{ focus = &app.focus, layout = app.layouts.layout, root, focused = pick_focused_group{ pressed = dock.pressed, keyed = dock.keyed, active } }
+        if let thread = show_in_threads {
+            if let th = find_thread{ client = app.client, id = thread } { app.project = th.project }
+            focus_panel{ &app, tab = TAB_THREADS }
+        }
+    }
+
+    // The group a dock walk focused: a press in it, else the strip the keys are in, but only in
+    // the window that has the keyboard (another window's strip keeps its focus while unused).
+    fn pick_focused_group { pressed: u8, keyed: u8, active: bool } -> u8 {
+        if pressed != ui::DOCK_NONE { return pressed }
+        return if active { keyed } else { ui::DOCK_NONE }
+    }
+
+    // ---- the menu bar
+
+    // A menu item of `command`, with its key; done when picked.
+    fn add_command_item { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, label: []u8, command: Command } {
+        if ui::add_menu_item{ &ui, label, opts = ui::Opts{ shortcut = get_command_key{ command }, .. } } { do_command{ &app, &mailbox, &mem, command } }
+    }
+
+    fn show_menu_bar { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+        let lang = ui.lang
+        let opts = ui::Opts{ .. }
+        let bar = ui::begin_menu_bar{ &ui, opts }
+        {
+            let file = ui::begin_menu{ &ui, label = tr::menu_file{ lang }, opts }
+            if file.open {
+                add_command_item{ &ui, &app, &mailbox, &mem, label = tr::menu_new_thread{ lang }, command = Command::new_thread }
+                add_command_item{ &ui, &app, &mailbox, &mem, label = tr::menu_add_project{ lang }, command = Command::add_project }
+                ui::add_menu_separator{ &ui }
+                add_command_item{ &ui, &app, &mailbox, &mem, label = tr::menu_quit{ lang }, command = Command::quit }
             }
-            let item = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, gap = t.gap * 0.25, .. } }
-            if head.len > 0 { ui::add_text{ &ui, text = head, style = ui::TextStyle{ color, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } } }
-            let body_color = match e.kind { agent | you => t.text, else => t.text_muted }
-            ui::add_text{ &ui, text, style = ui::TextStyle{ color = body_color, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
-            ui::end{ &ui, scope = item }
+            ui::end{ &ui, scope = file }
+        }
+        {
+            let edit = ui::begin_menu{ &ui, label = tr::menu_edit{ lang }, opts }
+            if edit.open { add_command_item{ &ui, &app, &mailbox, &mem, label = tr::menu_settings{ lang }, command = Command::settings } }
+            ui::end{ &ui, scope = edit }
+        }
+        {
+            let view = ui::begin_menu{ &ui, label = tr::menu_view{ lang }, opts }
+            if view.open { show_view_items{ &ui, &app, &mailbox, &mem } }
+            ui::end{ &ui, scope = view }
+        }
+        {
+            let window = ui::begin_menu{ &ui, label = tr::menu_window{ lang }, opts }
+            if window.open { show_window_items{ &ui, &app, &mailbox, &mem } }
+            ui::end{ &ui, scope = window }
+        }
+        {
+            let help = ui::begin_menu{ &ui, label = tr::menu_help{ lang }, opts }
+            if help.open { add_command_item{ &ui, &app, &mailbox, &mem, label = tr::menu_about{ lang }, command = Command::about } }
+            ui::end{ &ui, scope = help }
+        }
+        ui::end{ &ui, scope = bar }
+    }
+
+    // The View menu: the three panels (checked when shown; picking one shows and focuses it, as
+    // its key does), the layouts.
+    fn show_view_items { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+        let lang = ui.lang
+        let commands: [3]Command = [Command::threads, Command::changes, Command::todos]
+        for tab at k in PANEL_TABS {
+            let mut shown = has_panel{ layout = app.layouts.layout, tab }
+            let label = match tab { 1 => tr::tab_threads{ lang }, 2 => tr::tab_changes{ lang }, else => tr::tab_todos{ lang } }
+            if ui::add_menu_check{ &ui, label, value = &shown, opts = ui::Opts{ shortcut = get_command_key{ command = commands[k] }, .. } } { do_command{ &app, &mailbox, &mem, command = commands[k] } }
+        }
+        ui::add_menu_separator{ &ui }
+        show_layout_items{ &ui, &app }
+    }
+
+    // The named layouts (the current one checked), Save layout as… and Reset this layout: in the
+    // View menu and the status bar's layout menu.
+    fn show_layout_items { mut ui: ui::Ui, mut app: App } {
+        let lang = ui.lang
+        let count = app.layouts.named.len
+        for at in 0..count {
+            let name = get_layout_name{ layouts = app.layouts, at, lang }
+            ui::write_fmt{ &ui, text = tr::menu_layout{ lang, name, _ } }
+            let label = ui::take_text{ &ui }
+            let mut on = at == app.layouts.current
+            let key_scope = ui::push_key{ &ui, key = @as(u64, at) }
+            if ui::add_menu_check{ &ui, label, value = &on, opts = ui::Opts{ .. } } {
+                if switch_layout{ layouts = &app.layouts, at } {
+                    app.focus = move_focus{ focus = app.focus }
+                    app.dirty = true
+                }
+            }
+            ui::end{ &ui, scope = key_scope }
+        }
+        if ui::add_menu_item{ &ui, label = tr::menu_save_layout{ lang }, opts = ui::Opts{ .. } } {
+            app.saving = true
+            app.name_len = 0
+        }
+        if ui::add_menu_item{ &ui, label = tr::menu_reset_layout{ lang }, opts = ui::Opts{ .. } } {
+            reset_layout{ layouts = &app.layouts }
+            app.focus = move_focus{ focus = app.focus }
+            app.dirty = true
+        }
+    }
+
+    // The Window menu: every floating window docked back, and the open thread tabs.
+    fn show_window_items { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+        let lang = ui.lang
+        let mut floating = false
+        for r in 1..ui::DOCK_ROOTS { if app.layouts.layout.roots[r] != ui::DOCK_NONE { floating = true } }
+        if ui::add_menu_item{ &ui, label = tr::menu_dock_all{ lang }, opts = ui::Opts{ enabled = floating, .. } } {
+            for r in 1..ui::DOCK_ROOTS { _ = ui::close_dock_root{ layout = &app.layouts.layout, root = @as(u8, r) } }
+            app.dirty = true
+        }
+        ui::add_menu_separator{ &ui }
+        let layout = app.layouts.layout
+        let mut any = false
+        for i in 0..@as(usize, layout.tab_count) {
+            let thread = get_tab_thread{ tabs = app.tabs, tab = layout.tabs[i] } ifnull { continue }
+            if layout.tab_groups[i] == ui::DOCK_NONE { continue }
+            any = true
+            let label = if let th = find_thread{ client = app.client, id = thread } { get_thread_title{ th, lang } } else { tr::thread_untitled{ lang } }
+            let key_scope = ui::push_key{ &ui, key = layout.tabs[i] }
+            if ui::add_menu_item{ &ui, label, opts = ui::Opts{ id = "thread", .. } } { show_thread{ &app, &mailbox, &mem, thread } }
+            ui::end{ &ui, scope = key_scope }
+        }
+        if not any { _ = ui::add_menu_item{ &ui, label = tr::menu_no_threads{ lang }, opts = ui::Opts{ enabled = false, .. } } }
+    }
+
+    // A floating window's keys: every command's (COMMAND_KEYS), which the main window's menus take
+    // there.
+    fn take_keys { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+        let mut keys: [7]ui::Shortcut
+        for k at i in COMMAND_KEYS { keys[i] = k.shortcut }
+        while true {
+            let which = ui::take_first_shortcut{ &ui, shortcuts = keys[..] } ifnull { break }
+            do_command{ &app, &mailbox, &mem, command = COMMAND_KEYS[which].command }
         }
     }
 
@@ -235,26 +433,203 @@ namespace desk {
 
     fn show_status { mut ui: ui::Ui, mut app: App } {
         let t = ui.theme
+        let lang = ui.lang
         let bar = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
             width = ui::GROW, height = ui::fix{ size = t.control_height },
-            padding = ui::Insets{ left = t.padding * 2.0, right = t.padding * 2.0, .. }, gap = t.gap * 2.0, align_y = ui::Align::center,
+            padding = ui::Insets{ left = t.padding * 2.0, right = t.padding, .. }, gap = t.gap * 2.0, align_y = ui::Align::center,
             fill = t.surface, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ top = t.border_width, .. }, ..
         } }
-        let why: []u8 = list::items{ list = app.client.why }
-        let lang = ui.lang
-        let server = app.server
-        match app.client.state {
-            connecting => { ui::write_fmt{ &ui, text = tr::status_connecting{ lang, server, _ } } }
-            connected => { ui::write_fmt{ &ui, text = tr::status_connected{ lang, server, _ } } }
-            down => { ui::write_fmt{ &ui, text = tr::status_down{ lang, server, why, _ } } }
-            refused => { ui::write_fmt{ &ui, text = tr::status_refused{ lang, server, why, _ } } }
+        {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ gap = t.gap * 0.75, align_y = ui::Align::center, .. }, .. } }
+            add_dot{ &ui, color = get_state_color{ ui, state = app.client.state } }
+            ui::add_text{ &ui, text = get_server_name{ server = app.server, lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+            ui::add_text{ &ui, text = get_state_word{ state = app.client.state, lang }, style = ui::TextStyle{ color = t.text_disabled, .. }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = row }
         }
-        let state = ui::take_text{ &ui }
-        let state_color = match app.client.state { connected => t.text_muted, refused => t.danger, else => t.text }
-        ui::add_text{ &ui, text = state, style = ui::TextStyle{ color = state_color, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        let mut running: i64 = 0
+        for th in list::items{ list = app.client.threads } { if th.running { running = running + 1 } }
+        ui::write_fmt{ &ui, text = tr::status_running{ lang, count = running, _ } }
+        let counted = ui::take_text{ &ui }
+        ui::add_text{ &ui, text = counted, style = ui::TextStyle{ color = if running > 0 { t.info } else { t.text_muted }, .. }, box = ui::Box{ .. } }
         let note: []u8 = list::items{ list = app.client.note }
         if note.len > 0 { ui::add_text{ &ui, text = note, style = ui::TextStyle{ color = t.danger, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } } }
+        ui::add_spacer{ &ui }
+        let name = get_layout_name{ layouts = app.layouts, at = app.layouts.current, lang }
+        ui::write_fmt{ &ui, text = tr::status_layout{ lang, name, _ } }
+        let label = ui::take_text{ &ui }
+        let open = ui::add_button{ &ui, label, opts = ui::Opts{ id = "layout", box = ui::Box{ height = ui::fix{ size = t.control_height - 4.0 }, .. }, .. } }
+        let menu = ui::begin_button_menu{ &ui, id = "layout menu", anchor = ui::make_id{ ui, name = "layout" }, open, opts = ui::Opts{ .. } }
+        if menu.open { show_layout_items{ &ui, &app } }
+        ui::end{ &ui, scope = menu }
         ui::end{ &ui, scope = bar }
+    }
+
+    // A dot of `color`, 8 units across: a thread's state, a connection's.
+    fn add_dot { mut ui: ui::Ui, color: ui::Color } {
+        let dot = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            width = ui::fix{ size = 8.0 }, height = ui::fix{ size = 8.0 }, fill = color, radius = ui::round{ radius = 4.0 }, ..
+        } }
+        ui::end{ &ui, scope = dot }
+    }
+
+    fn get_state_color { ui: ui::Ui, state: client::State } -> ui::Color {
+        let t = ui.theme
+        return match state { connected => t.success, connecting => t.warning, down => t.text_disabled, refused => t.danger }
+    }
+
+    fn get_state_word { state: client::State, lang: l10n::Lang } -> []u8 {
+        return match state {
+            connected => tr::server_connected{ lang },
+            connecting => tr::server_connecting{ lang },
+            down => tr::server_down{ lang },
+            refused => tr::server_refused{ lang },
+        }
+    }
+
+    // The server as it is named: "This machine" for one on this machine, else its HOST:PORT.
+    fn get_server_name { server: []u8, lang: l10n::Lang } -> []u8 from server {
+        let local: [3][]u8 = ["127.", "localhost", "[::1]"]
+        for l in local {
+            if server.len >= l.len and server[..l.len] == l { return tr::server_local{ lang } }
+        }
+        return server
+    }
+
+    // ---- dialogs
+
+    fn get_dialog_box { width: f32 } -> ui::Box {
+        return ui::Box{ width = ui::fix{ size = width }, .. }
+    }
+
+    // A row of buttons at the dialog's end, right-aligned.
+    fn begin_buttons { mut ui: ui::Ui } -> ui::Scope {
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ top = ui.theme.gap, .. }, .. }, .. } }
+        ui::add_spacer{ &ui }
+        return row
+    }
+
+    // Add a project: the path of a git repo on the server's machine.
+    fn show_add_project { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+        let t = ui.theme
+        let lang = ui.lang
+        let d = ui::begin_dialog{ &ui, title = tr::add_project_title{ lang }, open = &app.adding, opts = ui::Opts{ box = get_dialog_box{ width = 460.0 }, .. } }
+        if d.open {
+            ui::add_text{ &ui, text = tr::add_project_text{ lang }, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            let mut path = ui::TextBuf{ bytes = app.path[..], len = app.path_len }
+            let entered = ui::add_text_field{ &ui, label = "project path", text = &path, rules = ui::TextRules{ hint = tr::add_project_hint{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+            app.path_len = path.len
+            let empty = trim{ text = app.path[..app.path_len] }.len == 0
+            let buttons = begin_buttons{ &ui }
+            if ui::add_button{ &ui, label = tr::button_cancel{ lang }, opts = ui::Opts{ .. } } { app.adding = false }
+            let add = ui::add_button{ &ui, label = tr::button_add{ lang }, opts = ui::Opts{ enabled = not empty, .. } }
+            ui::end{ &ui, scope = buttons }
+            if (add or entered) and not empty {
+                client::ask_add_project{ client = &app.client, &mailbox, &mem, path = trim{ text = app.path[..app.path_len] } } iferr {}
+                app.path_len = 0
+                app.adding = false
+            }
+        }
+        ui::end{ &ui, scope = d }
+    }
+
+    // Save layout as: a name; a fixed line below it says what saving does to it.
+    fn show_save_layout { mut ui: ui::Ui, mut app: App } {
+        let t = ui.theme
+        let lang = ui.lang
+        let d = ui::begin_dialog{ &ui, title = tr::save_layout_title{ lang }, open = &app.saving, opts = ui::Opts{ box = get_dialog_box{ width = 400.0 }, .. } }
+        if d.open {
+            let mut name = ui::TextBuf{ bytes = app.name[..], len = app.name_len }
+            let entered = ui::add_text_field{ &ui, label = "layout name", text = &name, rules = ui::TextRules{ hint = tr::save_layout_hint{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+            app.name_len = name.len
+            let text = trim{ text = app.name[..app.name_len] }
+            let default = text == tr::layout_default{ lang }
+            let replaces = find_layout{ layouts = app.layouts, name = text } != null
+            let full = text.len > 0 and not default and not can_save_layout{ layouts = app.layouts, name = text }
+            let note: []u8 = if default { tr::save_layout_default{ lang } } else if full { tr::save_layout_full{ lang } } else if replaces { tr::save_layout_replaces{ lang } } else { "" }
+            // The line is there, empty or not, so the dialog keeps its size.
+            ui::add_text{ &ui, text = note, style = ui::TextStyle{ color = if default or full { t.danger } else { t.text_muted }, wrap = true, .. }, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * 2.6 }, .. } }
+            let can = text.len > 0 and not default and not full
+            let buttons = begin_buttons{ &ui }
+            if ui::add_button{ &ui, label = tr::button_cancel{ lang }, opts = ui::Opts{ .. } } { app.saving = false }
+            let save = ui::add_button{ &ui, label = tr::button_save{ lang }, opts = ui::Opts{ enabled = can, .. } }
+            ui::end{ &ui, scope = buttons }
+            if (save or entered) and can {
+                let mut kept: [64]u8
+                let n = @min(text.len, kept.len)
+                for c at i in text[..n] { kept[i] = c }
+                if save_layout_as{ layouts = &app.layouts, name = kept[..n] } iferr { false } {
+                    app.saving = false
+                    app.dirty = true
+                }
+            }
+        }
+        ui::end{ &ui, scope = d }
+    }
+
+    // Settings: the theme and the language, kept with the layouts.
+    fn show_settings { mut ui: ui::Ui, mut app: App } {
+        let t = ui.theme
+        let lang = ui.lang
+        let d = ui::begin_dialog{ &ui, title = tr::settings_title{ lang }, open = &app.configuring, opts = ui::Opts{ box = get_dialog_box{ width = 440.0 }, .. } }
+        if d.open {
+            let label_box = ui::Box{ width = ui::fix{ size = t.font_size * 7.0 }, .. }
+            {
+                let row = ui::begin_row{ &ui, opts = ui::Opts{ .. } }
+                ui::add_label{ &ui, text = tr::settings_theme{ lang }, opts = ui::Opts{ box = label_box, .. } }
+                let mut choice = @as(i32, @as(u8, app.settings.theme))
+                let before = choice
+                _ = ui::add_radio{ &ui, label = tr::settings_dark{ lang }, value = &choice, choice = 0, opts = ui::Opts{ id = "dark", .. } }
+                _ = ui::add_radio{ &ui, label = tr::settings_light{ lang }, value = &choice, choice = 1, opts = ui::Opts{ id = "light", .. } }
+                _ = ui::add_radio{ &ui, label = tr::settings_system{ lang }, value = &choice, choice = 2, opts = ui::Opts{ id = "system", .. } }
+                if choice != before {
+                    app.settings.theme = @as(ui::ThemeChoice, @as(u8, choice))
+                    app.dirty = true
+                }
+                ui::end{ &ui, scope = row }
+            }
+            {
+                let row = ui::begin_row{ &ui, opts = ui::Opts{ .. } }
+                ui::add_label{ &ui, text = tr::settings_language{ lang }, opts = ui::Opts{ box = label_box, .. } }
+                // The system's, then each language the app has words in, by its tag.
+                let mut names: [9][]u8
+                names[0] = tr::settings_language_system{ lang }
+                let count = @min(tr::LANGS.len, names.len - 1)
+                let mut value: i32 = 0
+                let picked = app.settings.lang[..app.settings.lang_len]
+                for k in 0..count {
+                    names[k + 1] = tr::LANGS[k].tag
+                    if picked.len > 0 and tr::LANGS[k].tag == picked { value = @as(i32, k + 1) }
+                }
+                let before = value
+                _ = ui::add_combo{ &ui, label = "language", value = &value, items = names[..count + 1], opts = ui::Opts{ .. } }
+                if value != before {
+                    let tag: []u8 = if value == 0 { "" } else { tr::LANGS[@as(usize, value - 1)].tag }
+                    let n = @min(tag.len, app.settings.lang.len)
+                    for c at i in tag[..n] { app.settings.lang[i] = c }
+                    app.settings.lang_len = n
+                    app.dirty = true
+                }
+                ui::end{ &ui, scope = row }
+            }
+            let buttons = begin_buttons{ &ui }
+            if ui::add_button{ &ui, label = tr::button_close{ lang }, opts = ui::Opts{ .. } } { app.configuring = false }
+            ui::end{ &ui, scope = buttons }
+        }
+        ui::end{ &ui, scope = d }
+    }
+
+    fn show_about { mut ui: ui::Ui, mut app: App } {
+        let t = ui.theme
+        let lang = ui.lang
+        let d = ui::begin_dialog{ &ui, title = tr::about_title{ lang }, open = &app.about, opts = ui::Opts{ box = get_dialog_box{ width = 400.0 }, .. } }
+        if d.open {
+            ui::add_text{ &ui, text = tr::about_what{ lang }, style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::add_text{ &ui, text = tr::about_how{ lang }, style = ui::TextStyle{ wrap = true, color = t.text_muted, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            let buttons = begin_buttons{ &ui }
+            if ui::add_button{ &ui, label = tr::button_ok{ lang }, opts = ui::Opts{ .. } } { app.about = false }
+            ui::end{ &ui, scope = buttons }
+        }
+        ui::end{ &ui, scope = d }
     }
 
     // `text` without spaces, tabs and line breaks at either end.
