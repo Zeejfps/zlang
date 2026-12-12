@@ -1,0 +1,181 @@
+// A client's connection to a server (PLAN.md §5.3, §6.6), run by a task of its own, and the
+// mailbox it shares with the window: the messages it received, for the window to take whole at
+// the start of a frame, and the messages the window wants sent, which a sending task sends as
+// they come. The window's thread is the only one that changes the client's data (client.ctx);
+// these tasks only move bytes.
+//
+// The connection task connects, says hello with the token, and on `welcome` is connected: it
+// then reads every message into the inbox while its sending task empties the outbox. When the
+// connection fails or ends, it says why in the mailbox and tries again after RETRY_NS. A server
+// that refuses the hello (another version, a wrong token) is not tried again: that needs the
+// user. Messages the window queues while it is not connected wait for the next connection.
+
+use std::{Mem, Net, Random, Threads, alloc, fixed, heap, http, json, list, net, slice, sync, task, thread, utf8, websocket}
+
+namespace client {
+    const SECOND: u64 = 1000000000
+    const RETRY_NS: u64 = 2 * SECOND
+    // The longest message the client takes from a server.
+    const MESSAGE_MOST: usize = 16777216
+    // The most bytes of why a connection failed that are kept.
+    const WHY_MOST: usize = 240
+
+    // Where the connection is.
+    enum State: u8 {
+        connecting,     // trying to connect, the first time or again
+        connected,      // welcomed
+        down,           // failed or ended; trying again soon
+        refused,        // the server refused the hello: not tried again
+    }
+
+    // What the connection task and the window share, under one lock.
+    struct Mailbox {
+        heap: *mut heap::Heap,
+        inbox: list::List([]mut u8, heap::Heap),    // messages received, oldest first, from `heap`
+        outbox: list::List([]mut u8, heap::Heap),   // messages to send, oldest first, from `heap`
+        state: State,
+        connections: u64,                           // how many times it was welcomed
+        why: [240]u8,                               // why it is down or refused
+        why_len: usize,
+    }
+
+    fn new_mailbox { heap: *mut heap::Heap } -> Mailbox {
+        return Mailbox{
+            heap,
+            inbox = list::new([]mut u8){ realloc = heap::alloc, heap },
+            outbox = list::new([]mut u8){ realloc = heap::alloc, heap },
+            state = State::connecting,
+            connections = 0,
+            why = [0; 240],
+            why_len = 0,
+        }
+    }
+
+    // Where a client connects, and with what.
+    struct Server { address: net::Address, host: []u8, token: []u8 }
+
+    error refused{ reason: proto::Refusal }
+    error not_welcomed
+
+    // Runs the connection until the task is cancelled.
+    fn run_link { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), server: Server } -> ! {
+        let mut h = heap::new{ &mem }
+        let into = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = MESSAGE_MOST }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = into, count = 0 }
+        while true {
+            sync::with{ guarded = &mailbox, run = set_state{ state = State::connecting, why = "", _ } }
+            let r = talk{ &net, &threads, &random, &mem, &mailbox, server, into }
+            if r is err{ error } {
+                if error is task::cancelled { return error }
+                let mut buf: [240]u8
+                let mut f = fixed::new{ buf = buf[..] }
+                let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
+                utf8::push_fmt{ &b, text = @fmt("{}", error) } iferr {}
+                let why = utf8::view{ b }.bytes
+                if error is refused {
+                    sync::with{ guarded = &mailbox, run = set_state{ state = State::refused, why, _ } }
+                    return
+                }
+                sync::with{ guarded = &mailbox, run = set_state{ state = State::down, why, _ } }
+            } else {
+                sync::with{ guarded = &mailbox, run = set_state{ state = State::down, why = "the server closed the connection", _ } }
+            }
+            // Cancelled, it returns at once, and the next connect fails with task::cancelled.
+            thread::sleep{ &threads, nanoseconds = RETRY_NS }
+        }
+    }
+
+    fn set_state { mut value: Mailbox, state: State, why: []u8 } {
+        value.state = state
+        let n = @min(why.len, value.why.len)
+        slice::copy(u8){ dst = value.why[..n], src = why[..n] }
+        value.why_len = n
+    }
+
+    // One connection, from connecting to its end.
+    fn talk { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), server: Server, into: []mut u8 } -> ! {
+        let tcp = try net::connect{ &net, address = server.address }
+        defer net::close{ &net, socket = tcp }
+        let mut buffer: [16384]u8
+        let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = server.host, target = "/", protocols = [], headers = [] }
+        try send_message{ &net, &threads, &mem, sender = &socket.sender, message = proto::ToServer::hello{ version = proto::VERSION, token = server.token } }
+        let first = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into }
+        let text{ text } = first else { return not_welcomed }
+        let mut wb: [4096]u8
+        let mut wf = fixed::new{ buf = wb[..] }
+        let mut reader = json::Reader{ input = text.bytes, .. }
+        let answer = proto::read_to_client{ &reader, heap = &wf, realloc = fixed::alloc } iferr { return not_welcomed }
+        if answer is refused{ reason } { return refused{ reason } }
+        if not (answer is welcome) { return not_welcomed }
+        try sync::with{ guarded = &mailbox, run = welcome{ _ } }
+
+        let mut sending: task::Task(!)
+        try task::start_concurrent{ &threads, task = &sending, run = send_all{ &net, &threads, &mem, &mailbox, sender = &socket.sender, _ } }
+        let mut h = heap::new{ &mem }
+        let received = receive_all{ &net, &threads, &mailbox, &h, receiver = &socket.receiver, sender = &socket.sender, into }
+        _ = task::cancel{ &threads, task = &sending }
+        return received
+    }
+
+    fn welcome { mut value: Mailbox } -> ! {
+        value.state = State::connected
+        value.connections = value.connections + 1
+        value.why_len = 0
+    }
+
+    // Every message, into the inbox, until the connection ends.
+    fn receive_all { mut net: Net, mut threads: Threads, mut mailbox: sync::Guarded(Mailbox), mut h: heap::Heap, mut receiver: websocket::Receiver, mut sender: websocket::Sender, into: []mut u8 } -> ! {
+        while true {
+            let message = try websocket::receive{ &net, &threads, &receiver, &sender, into }
+            match message {
+                text{ text } => {
+                    let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = text.bytes.len }
+                    slice::copy(u8){ dst = copy, src = text.bytes }
+                    try sync::with{ guarded = &mailbox, run = post{ bytes = copy, _ } }
+                }
+                binary => {}
+                close => { return }
+            }
+        }
+    }
+
+    fn post { mut value: Mailbox, bytes: []mut u8 } -> ! {
+        try list::push{ list = &value.inbox, item = bytes }
+    }
+
+    // Sends the outbox's messages as they come, until it is cancelled or a send fails.
+    fn send_all { mut net: Net, mut threads: Threads, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), mut sender: websocket::Sender } -> ! {
+        let mut h = heap::new{ &mem }
+        while true {
+            let bytes = try sync::when{ &threads, guarded = &mailbox, ready = has_outgoing{ _ }, run = take_outgoing{ &mem, _ } }
+            let sent = websocket::send_text{ &net, &threads, &sender, text = utf8::of{ chars = bytes } }
+            _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = bytes, count = 0 }
+            if sent is err{ error } { return error }
+        }
+    }
+
+    fn has_outgoing { value: Mailbox } -> bool { return value.outbox.len > 0 }
+
+    // The oldest message to send, out of the outbox, copied into memory from std's heap that the
+    // caller frees.
+    fn take_outgoing { mut value: Mailbox, mut mem: Mem } -> ![]mut u8 {
+        let items = list::items{ list = value.outbox }
+        let first = items[0]
+        let mut h = heap::new{ &mem }
+        let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = first.len }
+        slice::copy(u8){ dst = copy, src = first }
+        for i in 1..items.len { items[i - 1] = items[i] }
+        _ = list::pop{ list = &value.outbox }
+        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = value.heap, mem = first, count = 0 }
+        return copy
+    }
+
+    // A message written as JSON and sent at once.
+    fn send_message { mut net: Net, mut threads: Threads, mut mem: Mem, mut sender: websocket::Sender, message: proto::ToServer } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ &writer }
+        try proto::write_to_server{ &writer, value = message }
+        try websocket::send_text{ &net, &threads, &sender, text = utf8::of{ chars = json::view{ writer } } }
+    }
+}

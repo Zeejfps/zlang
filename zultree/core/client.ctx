@@ -1,0 +1,402 @@
+// A client's copy of a server's data (PLAN.md §6.6), changed only on the window's thread: the
+// projects, the threads, and the transcript of each thread it follows. `take_inbox` applies what
+// the connection received since the last frame; the `ask_*` calls queue requests for it to send.
+//
+// A transcript is the thread's events as entries a person reads (`Entry`): your messages, an
+// agent's text (its pieces joined as they stream, then replaced by the whole), its reasoning, a
+// tool it ran and how it ended, a turn's end with its usage, and errors. Events of other kinds
+// change nothing here. `received` is the number of the last event taken, from which a reconnect
+// follows the thread again.
+//
+// Every list and text here is from the client's heap, which outlives it.
+
+use std::{Mem, alloc, arena, heap, json, list, mem, slice, sync, utf8}
+
+namespace client {
+    // How much of a tool's input or output a transcript keeps.
+    const TOOL_TEXT_MOST: usize = 400
+    // The scratch memory one message is read into.
+    const SCRATCH_MOST: usize = 268435456
+
+    enum Kind: u8 { you, agent, reasoning, tool, turn, error }
+
+    // An entry of a transcript: what it is, its text, and for an agent's text, reasoning or tool,
+    // the item it is (proto::Event's `item`) and whether it is whole.
+    struct Entry { kind: Kind, text: list::List(u8, heap::Heap), item: u32, whole: bool, failed: bool }
+
+    struct Transcript { thread: u64, received: u64, entries: list::List(Entry, heap::Heap) }
+
+    struct Project { id: u32, path: list::List(u8, heap::Heap) }
+
+    struct Thread { id: u64, project: u32, title: list::List(u8, heap::Heap), running: bool, last_event: u64, last_time: u64 }
+
+    // What a request asked for, to act on its reply.
+    enum Asked: u8 { add_project, new_thread, send }
+    struct Pending { request: u32, asked: Asked }
+
+    struct Client {
+        heap: *mut heap::Heap,
+        projects: list::List(Project, heap::Heap),
+        threads: list::List(Thread, heap::Heap),
+        transcripts: list::List(Transcript, heap::Heap),
+        pending: list::List(Pending, heap::Heap),
+        next_request: u32,
+        connections: u64,                       // the mailbox's count when the client last followed its threads
+        state: State,
+        why: list::List(u8, heap::Heap),        // why the connection is down or refused
+        note: list::List(u8, heap::Heap),       // the last request that failed, and why; empty if none
+        made_thread: u64,                       // a thread the last new_thread made, 0 once taken
+        changed: bool,                          // the data changed since the window last looked
+    }
+
+    fn new_client { heap: *mut heap::Heap } -> Client {
+        return Client{
+            heap,
+            projects = list::new(Project){ realloc = heap::alloc, heap },
+            threads = list::new(Thread){ realloc = heap::alloc, heap },
+            transcripts = list::new(Transcript){ realloc = heap::alloc, heap },
+            pending = list::new(Pending){ realloc = heap::alloc, heap },
+            next_request = 1,
+            connections = 0,
+            state = State::connecting,
+            why = list::new(u8){ realloc = heap::alloc, heap },
+            note = list::new(u8){ realloc = heap::alloc, heap },
+            made_thread = 0,
+            changed = true,
+        }
+    }
+
+    fn new_text { client: Client } -> list::List(u8, heap::Heap) {
+        return list::new(u8){ realloc = heap::alloc, heap = client.heap }
+    }
+
+    fn set_text { mut text: list::List(u8, heap::Heap), bytes: []u8 } -> ! {
+        list::clear{ list = &text }
+        try add_text{ &text, bytes }
+    }
+
+    fn add_text { mut text: list::List(u8, heap::Heap), bytes: []u8 } -> ! {
+        try list::reserve{ list = &text, extra = bytes.len }
+        for c in bytes { try list::push{ list = &text, item = c } }
+    }
+
+    // ---- the inbox
+
+    // Takes what the connection received and how it stands, and applies it: at the start of each
+    // frame. Whether anything changed.
+    fn take_inbox { mut client: Client, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox) } -> !bool {
+        let mut h = heap::new{ &mem }
+        let mut taken = list::new([]mut u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &taken }
+        let link = try sync::with{ guarded = &mailbox, run = swap_inbox{ &mem, into = &taken, _ } }
+        let mut changed = client.changed
+        client.changed = false
+        let why: []u8 = link.why[..link.why_len]
+        let had: []u8 = list::items{ list = client.why }
+        if link.state != client.state or why != had {
+            client.state = link.state
+            try set_text{ text = &client.why, bytes = why }
+            changed = true
+        }
+        if link.connections != client.connections {
+            // A new connection: follow again every thread followed, from where it was.
+            client.connections = link.connections
+            for tr in list::items{ list = client.transcripts } {
+                try queue{ &mailbox, &mem, message = proto::ToServer::subscribe{ thread = tr.thread, after = tr.received } }
+            }
+        }
+        let items = list::items{ list = taken }
+        if items.len == 0 { return changed }
+        let pages = mem::reserve{ &mem, size = SCRATCH_MOST } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages }
+        for bytes in items {
+            arena::reset{ heap = &scratch }
+            let mut reader = json::Reader{ input = bytes, .. }
+            let read = proto::read_to_client{ &reader, heap = &scratch, realloc = arena::alloc }
+            if read is ok{ value } { try apply{ &client, message = value } }
+            _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = bytes, count = 0 }
+        }
+        return true
+    }
+
+    // The inbox's messages, copied into `into` from std's heap (the caller frees them) and freed
+    // from the mailbox's; and how the connection stands.
+    fn swap_inbox { mut value: Mailbox, mut mem: Mem, mut into: list::List([]mut u8, heap::Heap) } -> !LinkView {
+        let mut h = heap::new{ &mem }
+        for m in list::items{ list = value.inbox } {
+            let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = m.len }
+            slice::copy(u8){ dst = copy, src = m }
+            try list::push{ list = &into, item = copy }
+            _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = value.heap, mem = m, count = 0 }
+        }
+        list::clear{ list = &value.inbox }
+        return LinkView{ state = value.state, connections = value.connections, why = value.why, why_len = value.why_len }
+    }
+
+    // What the window needs of the mailbox besides its messages.
+    struct LinkView { state: State, connections: u64, why: [240]u8, why_len: usize }
+
+    // ---- applying a message
+
+    fn apply { mut client: Client, message: proto::ToClient } -> ! {
+        match message {
+            projects{ projects } => {
+                for &p in list::items{ list = client.projects } { list::free{ list = &p.path } }
+                list::clear{ list = &client.projects }
+                for p in projects {
+                    let mut path = new_text{ client }
+                    try add_text{ text = &path, bytes = p.path }
+                    try list::push{ list = &client.projects, item = Project{ id = p.id, path } }
+                }
+            }
+            threads{ threads } => {
+                for &t in list::items{ list = client.threads } { list::free{ list = &t.title } }
+                list::clear{ list = &client.threads }
+                for t in threads {
+                    let mut title = new_text{ client }
+                    try add_text{ text = &title, bytes = t.title }
+                    try list::push{ list = &client.threads, item = Thread{
+                        id = t.id, project = t.project, title, running = t.status == proto::Status::running, last_event = t.last_event, last_time = t.last_time,
+                    } }
+                }
+            }
+            events{ thread, records } => {
+                let tr = find_transcript{ client, thread } ifnull { return }
+                for r in records {
+                    if r.n <= tr.received { continue }     // sent before, on another connection
+                    tr.received = r.n
+                    try apply_event{ client, &tr.entries, event = r.event }
+                }
+            }
+            reply{ request, error, thread } => {
+                let asked = take_pending{ &client, request } ifnull { return }
+                if let why = error {
+                    try set_text{ text = &client.note, bytes = why }
+                    try add_text{ text = &client.note, bytes = match asked { add_project => " (adding the project)", new_thread => " (starting a thread)", send => " (sending)" } }
+                } else {
+                    list::clear{ list = &client.note }
+                    if asked == Asked::new_thread {
+                        if let id = thread { client.made_thread = id }
+                    }
+                }
+            }
+            else => {}
+        }
+    }
+
+    fn take_pending { mut client: Client, request: u32 } -> ?Asked {
+        let items = list::items{ list = client.pending }
+        for p at i in items {
+            if p.request != request { continue }
+            let asked = p.asked
+            for k in i + 1..items.len { items[k - 1] = items[k] }
+            _ = list::pop{ list = &client.pending }
+            return asked
+        }
+        return null
+    }
+
+    fn find_transcript { client: Client, thread: u64 } -> ?*mut Transcript from client {
+        for &t in list::items{ list = client.transcripts } { if t.thread == thread { return &t } }
+        return null
+    }
+
+    // The transcript's last entry of `kind` for `item` that isn't whole.
+    fn find_open { entries: list::List(Entry, heap::Heap), kind: Kind, item: u32 } -> ?*mut Entry from entries {
+        let items = list::items{ list = entries }
+        let mut i = items.len
+        while i > 0 {
+            i = i - 1
+            let e = &items[i]
+            if e.kind == kind and e.item == item and not e.whole { return e }
+        }
+        return null
+    }
+
+    fn add_entry { client: Client, mut entries: list::List(Entry, heap::Heap), kind: Kind, item: u32, whole: bool, text: []u8 } -> ! {
+        let mut t = new_text{ client }
+        try add_text{ text = &t, bytes = text }
+        try list::push{ list = &entries, item = Entry{ kind, text = t, item, whole, failed = false } }
+    }
+
+    // Some text, at most TOOL_TEXT_MOST bytes of it, cut where a character starts, and "..." if cut.
+    fn add_cut { mut text: list::List(u8, heap::Heap), bytes: []u8 } -> ! {
+        if bytes.len <= TOOL_TEXT_MOST {
+            try add_text{ &text, bytes }
+            return
+        }
+        let mut n = TOOL_TEXT_MOST
+        while n > 0 and not utf8::is_boundary{ s = utf8::of{ chars = bytes }, i = n } { n = n - 1 }
+        try add_text{ &text, bytes = bytes[..n] }
+        try add_text{ &text, bytes = "..." }
+    }
+
+    // A tool's output as text, cut as add_cut does: a JSON string decoded; a list of content
+    // blocks (Claude's), the text of each, a line between them, and `[image]` and the like for the
+    // others; anything else as its JSON.
+    fn add_output { client: Client, mut text: list::List(u8, heap::Heap), output: json::Raw } -> ! {
+        let mut out = new_text{ client }
+        defer list::free{ list = &out }
+        let mut reader = json::Reader{ input = output.text, .. }
+        let first = json::read_token{ &reader } iferr { json::Token::end }
+        match first {
+            string{ text = raw } => { try add_decoded{ &out, raw } }
+            begin_array => {
+                let mut n: usize = 0
+                while true {
+                    let token = json::read_token{ &reader } iferr { break }
+                    if not (token is begin_object) { break }
+                    if n > 0 { try add_text{ text = &out, bytes = "\n" } }
+                    n = n + 1
+                    let mut kind: []u8 = ""
+                    let mut body: ?[]u8 = null
+                    while true {
+                        let k = json::read_token{ &reader } iferr { break }
+                        let key{ text = name } = k else { break }
+                        if name == "type" or name == "text" {
+                            let string{ text = v } = json::read_token{ &reader } iferr { break } else { break }
+                            if name == "type" { kind = v } else { body = v }
+                        } else {
+                            json::skip_value{ &reader } iferr { break }
+                        }
+                    }
+                    if let b = body {
+                        try add_decoded{ &out, raw = b }
+                    } else {
+                        try add_text{ text = &out, bytes = "[" }
+                        try add_text{ text = &out, bytes = kind }
+                        try add_text{ text = &out, bytes = "]" }
+                    }
+                }
+            }
+            else => { try add_text{ text = &out, bytes = output.text } }
+        }
+        try add_cut{ &text, bytes = list::items{ list = out } }
+    }
+
+    // A JSON string's text between its quotes, decoded.
+    fn add_decoded { mut out: list::List(u8, heap::Heap), raw: []u8 } -> ! {
+        let at = out.len
+        try list::reserve{ list = &out, extra = raw.len }
+        for _ in 0..raw.len { try list::push{ list = &out, item = 0 } }
+        let into = list::items{ list = out }[at..]
+        let decoded = json::decode_string{ text = raw, into } iferr {
+            for _ in 0..raw.len { _ = list::pop{ list = &out } }
+            try add_text{ text = &out, bytes = raw }
+            return
+        }
+        let n = decoded.bytes.len
+        for _ in n..raw.len { _ = list::pop{ list = &out } }
+    }
+
+    fn apply_event { client: Client, mut entries: list::List(Entry, heap::Heap), event: proto::Event } -> ! {
+        match event {
+            user_text{ text } => { try add_entry{ client, &entries, kind = Kind::you, item = 0, whole = true, text } }
+            text_delta{ item, text } => { try add_piece{ client, &entries, kind = Kind::agent, item, text } }
+            text{ item, text } => { try set_whole{ client, &entries, kind = Kind::agent, item, text } }
+            reasoning_delta{ item, text } => { try add_piece{ client, &entries, kind = Kind::reasoning, item, text } }
+            reasoning{ item, text } => { try set_whole{ client, &entries, kind = Kind::reasoning, item, text } }
+            tool_started{ item, name, input } => {
+                let mut t = new_text{ client }
+                try add_text{ text = &t, bytes = name }
+                try add_text{ text = &t, bytes = " " }
+                try add_cut{ text = &t, bytes = input.text }
+                try list::push{ list = &entries, item = Entry{ kind = Kind::tool, text = t, item, whole = false, failed = false } }
+            }
+            tool_ended{ item, output, failed } => {
+                let e = find_open{ entries, kind = Kind::tool, item } ifnull { return }
+                try add_text{ text = &e.text, bytes = "\n→ " }
+                try add_output{ client, text = &e.text, output }
+                e.whole = true
+                e.failed = failed
+            }
+            turn_ended{ turn, end, usage } => {
+                let mut buf: [256]u8
+                let mut heap = std::fixed::new{ buf = buf[..] }
+                let mut b = utf8::builder{ realloc = std::fixed::alloc, &heap }
+                let how: []u8 = match end { done => "done", interrupted => "interrupted", failed => "failed", unknown => "ended" }
+                try utf8::push_fmt{ &b, text = @fmt("Turn {} {}: {} tokens in, {} out", turn, how, usage.input_tokens, usage.output_tokens) }
+                if let cost = usage.cost_usd { try utf8::push_fmt{ &b, text = @fmt(", ${:.4}", cost) } }
+                try add_entry{ client, &entries, kind = Kind::turn, item = 0, whole = true, text = utf8::view{ b }.bytes }
+            }
+            error{ text } => { try add_entry{ client, &entries, kind = Kind::error, item = 0, whole = true, text } }
+            else => {}
+        }
+    }
+
+    fn add_piece { client: Client, mut entries: list::List(Entry, heap::Heap), kind: Kind, item: u32, text: []u8 } -> ! {
+        if let e = find_open{ entries, kind, item } {
+            try add_text{ text = &e.text, bytes = text }
+            return
+        }
+        try add_entry{ client, &entries, kind, item, whole = false, text }
+    }
+
+    fn set_whole { client: Client, mut entries: list::List(Entry, heap::Heap), kind: Kind, item: u32, text: []u8 } -> ! {
+        if let e = find_open{ entries, kind, item } {
+            try set_text{ text = &e.text, bytes = text }
+            e.whole = true
+            return
+        }
+        try add_entry{ client, &entries, kind, item, whole = true, text }
+    }
+
+    // ---- requests
+
+    // A message written as JSON into the outbox, for the sending task.
+    fn queue { mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, message: proto::ToServer } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ &writer }
+        try proto::write_to_server{ &writer, value = message }
+        let text = json::view{ writer }
+        let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = text.len }
+        slice::copy(u8){ dst = copy, src = text }
+        try sync::with{ guarded = &mailbox, run = push_outgoing{ bytes = copy, _ } }
+    }
+
+    fn push_outgoing { mut value: Mailbox, bytes: []mut u8 } -> ! {
+        try list::push{ list = &value.outbox, item = bytes }
+    }
+
+    fn take_request { mut client: Client, asked: Asked } -> !u32 {
+        let request = client.next_request
+        client.next_request = request + 1
+        try list::push{ list = &client.pending, item = Pending{ request, asked } }
+        return request
+    }
+
+    // Adds the git repo at `path`, on the server's machine, as a project.
+    fn ask_add_project { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, path: []u8 } -> ! {
+        let request = try take_request{ &client, asked = Asked::add_project }
+        try queue{ &mailbox, &mem, message = proto::ToServer::add_project{ request, path } }
+    }
+
+    // Starts a thread in the project; its id comes back in `made_thread`.
+    fn ask_new_thread { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, project: u32 } -> ! {
+        let request = try take_request{ &client, asked = Asked::new_thread }
+        try queue{ &mailbox, &mem, message = proto::ToServer::new_thread{ request, project } }
+    }
+
+    // Your message to the thread's agent.
+    fn ask_send { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, text: []u8 } -> ! {
+        let request = try take_request{ &client, asked = Asked::send }
+        try queue{ &mailbox, &mem, message = proto::ToServer::send{ request, thread, text } }
+    }
+
+    // Follows the thread, if the client doesn't already: its transcript, from its first event.
+    fn follow { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64 } -> ! {
+        if find_transcript{ client, thread } != null { return }
+        try list::push{ list = &client.transcripts, item = Transcript{ thread, received = 0, entries = list::new(Entry){ realloc = heap::alloc, heap = client.heap } } }
+        try queue{ &mailbox, &mem, message = proto::ToServer::subscribe{ thread, after = 0 } }
+    }
+
+    // The new thread the last new_thread made, once.
+    fn take_made_thread { mut client: Client } -> ?u64 {
+        let id = client.made_thread
+        if id == 0 { return null }
+        client.made_thread = 0
+        return id
+    }
+}

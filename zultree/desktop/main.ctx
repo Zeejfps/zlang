@@ -1,0 +1,420 @@
+// zultree, the desktop app (PLAN.md §6): app.ctx is the application; this file is its host, as
+// ui/samples/tasks' is: an SDL window with an OpenGL context, the fonts, and a loop that draws only
+// when an event came, the client's data changed, or the interface asked for a frame. Beside it a
+// task runs the connection to the server (zultree/core/link.ctx).
+//
+//   kotor/tools/ctxc run zultree/desktop                       a window; close it to quit
+//   kotor/tools/ctxc run zultree/desktop -- --headless --wait 2 --shot zultree/desktop/out/shot.png
+//
+//   --server HOST:PORT   the server (default 127.0.0.1:7421)
+//   --data DIR           the server's data folder, for the local token (default the server's own)
+//   --token TOKEN        the token to say hello with, instead of the local one
+//   --thread ID          the thread to open at the start
+//   --font PATH          the font (default: the platform's, C:/Windows/Fonts/segoeui.ttf on Windows)
+//   --theme dark|light
+//   --scale S            device pixels a logical unit; in a window, the monitor's scale times S
+//   --size WxH           the window in logical units (default 1100x720)
+//   --headless           no window: draw into an offscreen target of a hidden one
+//   --wait S             headless: draw a frame every tenth of a second for S seconds, as the
+//                        server's messages come, then stop (default: two frames, at once)
+//   --shot PATH          when it stops, write the frame drawn last as a PNG
+//
+// The window can't be woken from the connection's task yet (PLAN.md M6 step 1), so while it waits
+// for an event it looks at the mailbox every INBOX_MS, and draws when something came.
+//
+// It exits 0 when every frame was well formed and GL and the font library refused nothing; 1
+// otherwise, saying why.
+
+use std::{Args, Fs, Io, Mem, Net, Proc, Random, Threads, alloc, arena, fs, heap, io, mem, net, slice, sync, target, task, thread, utf8}
+
+const WIDTH_DEFAULT: f32 = 1100.0
+const HEIGHT_DEFAULT: f32 = 720.0
+const WIDTH_LEAST: f32 = 640.0
+const HEIGHT_LEAST: f32 = 400.0
+const STEP_DT: f32 = 0.0166667
+const INBOX_MS: i32 = 50
+const SERVER_DEFAULT: []u8 = "127.0.0.1:7421"
+const FONT_WINDOWS: [2][]u8 = ["C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf"]
+const FONT_MACOS: [2][]u8 = ["/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/Helvetica.ttc"]
+const FONT_LINUX: [3][]u8 = ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf"]
+// Faces for what the font lacks: symbols (●, →) and CJK text.
+const FALLBACK_WINDOWS: [2][]u8 = ["C:/Windows/Fonts/seguisym.ttf", "C:/Windows/Fonts/msyh.ttc"]
+const FALLBACK_MACOS: [1][]u8 = ["/System/Library/Fonts/PingFang.ttc"]
+const FALLBACK_LINUX: [1][]u8 = ["/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"]
+
+struct Options {
+    server: []u8, data: ?[]u8, token: ?[]u8, font: ?[]u8, shot: ?[]u8, thread: u64,
+    headless: bool, dark: bool,
+    scale: f32, width: f32, height: f32,
+    wait: f32,                      // headless: seconds to draw for; 0: two frames
+}
+
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mut threads: Threads, mut random: Random, mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args } -> i32 {
+    let opts = read_options{ &io, args } ifnull {
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree [--server HOST:PORT] [--data DIR] [--token TOKEN] [--thread ID] [--font PATH] [--theme dark|light] [--scale S] [--size WxH] [--headless] [--wait S] [--shot PATH]" } }
+        return 2
+    }
+    let address = net::parse_address{ text = opts.server } iferr {
+        io::eprint_fmt{ &io, text = @fmt("zultree: {} is not HOST:PORT with HOST an IP address\n", opts.server) }
+        return 2
+    }
+    let mut local: [64]u8
+    let mut token: []u8 = ""
+    if let given = opts.token {
+        token = given
+    } else {
+        client::read_local_token{ &fs, &proc, data = opts.data, into = &local } iferr err{ error } {
+            if error is fs::not_found {
+                io::eprint_fmt{ &io, text = @fmt("zultree: no local token: start zultree-server on this machine first, or give --token\n") }
+            } else {
+                io::eprint_fmt{ &io, text = @fmt("zultree: can't read the local token: {}\n", error) }
+            }
+            return 1
+        }
+        token = local[..]
+    }
+
+    let buf = mem::reserve{ &mem, size = 268435456 } ifnull {
+        io::eprintln{ &io, s = utf8::from_literal{ "zultree: out of memory" } }
+        return 1
+    }
+    let mut heap = arena::new{ buf }
+    let mut lib = ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } } iferr {
+        io::eprintln{ &io, s = utf8::from_literal{ "zultree: the font library did not start" } }
+        return 1
+    }
+    defer ui_fonts::close{ &lib }
+    let font = add_font{ &lib, path = opts.font, windows = FONT_WINDOWS[..], macos = FONT_MACOS[..], linux = FONT_LINUX[..] }
+    let face = font.face ifnull {
+        io::print_fmt{ &io, text = @fmt("zultree: no font it can read at {}. Pass --font PATH to a TrueType or OpenType file.\n", font.path) }
+        return 1
+    }
+    let fallbacks: [][]u8 = match target::OS { windows => FALLBACK_WINDOWS[..], macos => FALLBACK_MACOS[..], linux => FALLBACK_LINUX[..] }
+    for p in fallbacks {
+        if let extra = ui_fonts::add_face_file{ &lib, path = p, index = 0 } iferr { null } { ui_fonts::add_fallback{ &lib, face = extra } }
+    }
+
+    // The client's data and the mailbox it shares with the connection's task, from std's heap.
+    let mut h = heap::new{ &mem }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mut link: task::Task(!)
+    task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, server = client::Server{ address, host = opts.server, token }, _ } } iferr {
+        io::eprintln{ &io, s = utf8::from_literal{ "zultree: can't start the connection's task" } }
+        return 1
+    }
+    let mut app = desk::make_app{ client = client::new_client{ heap = &h }, server = opts.server }
+    if opts.thread != 0 {
+        app.selected = opts.thread
+        client::follow{ client = &app.client, &mailbox, &mem, thread = opts.thread } iferr {}
+    }
+    let mut log: [16384]u8
+    let code = run{ &io, &sdl, &lib, &threads, &mem, &mailbox, face, &heap, &fs, app, opts, log = log[..] } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("zultree: failed: {}\n", error) }
+        match error {
+            ui_gl::compile_failed{ shader, log_len } => { io::print_fmt{ &io, text = @fmt("{}:\n{}\n", shader, log[..log_len]) } }
+            ui_gl::link_failed{ program, log_len } => { io::print_fmt{ &io, text = @fmt("{}:\n{}\n", program, log[..log_len]) } }
+            ui_gl::gl_failed{ code, what } => { io::print_fmt{ &io, text = @fmt("{} after {}\n", ui_gl::name_gl_error{ code }, what) } }
+            ui_sdl::failed => { io::print_fmt{ &io, text = @fmt("SDL: {}\n", ui_sdl::get_last_error{ &sdl }) } }
+            else => {}
+        }
+        _ = task::cancel{ &threads, task = &link }
+        io::flush{ &io }
+        return 1
+    }
+    _ = task::cancel{ &threads, task = &link }
+    io::flush{ &io }
+    return code
+}
+
+// ---- options
+
+fn read_options { mut io: Io, args: Args } -> ?Options {
+    let mut o = Options{
+        server = SERVER_DEFAULT, data = null, token = null, font = null, shot = null, thread = 0, headless = false, dark = true,
+        scale = 1.0, width = WIDTH_DEFAULT, height = HEIGHT_DEFAULT, wait = 0.0,
+    }
+    let mut i: usize = 0
+    while i < args.len {
+        let a = args[i]
+        if slice::eq_bytes{ a, b = "--headless" } {
+            o.headless = true
+            i = i + 1
+            continue
+        }
+        if i + 1 >= args.len {
+            io::print_fmt{ &io, text = @fmt("zultree: {} needs a value or is not an option\n", a) }
+            return null
+        }
+        let v = args[i + 1]
+        i = i + 2
+        if slice::eq_bytes{ a, b = "--server" } {
+            o.server = v
+        } else if slice::eq_bytes{ a, b = "--data" } {
+            o.data = v
+        } else if slice::eq_bytes{ a, b = "--token" } {
+            o.token = v
+        } else if slice::eq_bytes{ a, b = "--thread" } {
+            let n = ui_test::parse_int{ s = v } ifnull { return null }
+            if n < 1 { return null }
+            o.thread = @as(u64, n)
+        } else if slice::eq_bytes{ a, b = "--font" } {
+            o.font = v
+        } else if slice::eq_bytes{ a, b = "--shot" } {
+            o.shot = v
+        } else if slice::eq_bytes{ a, b = "--theme" } {
+            if slice::eq_bytes{ a = v, b = "light" } {
+                o.dark = false
+            } else if slice::eq_bytes{ a = v, b = "dark" } {
+                o.dark = true
+            } else {
+                return null
+            }
+        } else if slice::eq_bytes{ a, b = "--scale" } {
+            let s = ui_test::parse_decimal{ s = v } ifnull { return null }
+            if not (s > 0.0) or s > 8.0 { return null }
+            o.scale = s
+        } else if slice::eq_bytes{ a, b = "--wait" } {
+            let s = ui_test::parse_decimal{ s = v } ifnull { return null }
+            if not (s > 0.0) or s > 600.0 { return null }
+            o.wait = s
+        } else if slice::eq_bytes{ a, b = "--size" } {
+            let mut x: usize = 0
+            while x < v.len and v[x] != 'x' { x = x + 1 }
+            if x >= v.len { return null }
+            let w = ui_test::parse_int{ s = v[..x] } ifnull { return null }
+            let h = ui_test::parse_int{ s = v[x + 1..] } ifnull { return null }
+            if w < 64 or h < 64 or w > 4096 or h > 4096 { return null }
+            o.width = @as(f32, w)
+            o.height = @as(f32, h)
+        } else {
+            io::print_fmt{ &io, text = @fmt("zultree: unknown option {}\n", a) }
+            return null
+        }
+    }
+    return o
+}
+
+struct FontFile { path: []u8, face: ?ui_fonts::Face }
+
+fn add_font { mut lib: ui_fonts::Library, path: ?[]u8, windows: [][]u8, macos: [][]u8, linux: [][]u8 } -> FontFile {
+    if let p = path {
+        let face = ui_fonts::add_face_file{ &lib, path = p, index = 0 } iferr { return FontFile{ path = p, face = null } }
+        return FontFile{ path = p, face }
+    }
+    let defaults: [][]u8 = match target::OS { windows => windows, macos => macos, linux => linux }
+    for p in defaults {
+        let face = ui_fonts::add_face_file{ &lib, path = p, index = 0 } iferr { continue }
+        return FontFile{ path = p, face }
+    }
+    return FontFile{ path = if defaults.len > 0 { defaults[0] } else { "" }, face = null }
+}
+
+// ---- the host's state between frames
+
+struct Shell {
+    host: ui_sdl::Host, dev: ui_gl::Device, staged: ui_stage::Staged, provider: ui::TextProvider,
+    app: desk::App,
+    headless: bool,
+    width: i32, height: i32,                // headless: the surface in pixels
+    zoom: f32,                              // --scale
+    pointer_scale: f32, monitor: f32, least_scale: f32,
+    requests: ui::Requests,
+    background: ui::Color,
+    owed: u32,                              // frames still to draw
+    frames: u32, unclean: u32, dropped: u32,
+    drawn_at: f64,
+    quit: bool, failed: bool,
+}
+
+fn run {
+    mut io: Io, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, mut threads: Threads, mut mem: Mem, mut mailbox: sync::Guarded(client::Mailbox),
+    face: ui_fonts::Face, mut heap: arena::Arena, mut fs: Fs, app: desk::App, opts: Options, log: []mut u8,
+} -> !i32 {
+    try ui_sdl::init{ &sdl }
+    defer ui_sdl::quit{ &sdl }
+    let width = ui::round_pixels{ v = opts.width * (if opts.headless { opts.scale } else { 1.0 }) }
+    let height = ui::round_pixels{ v = opts.height * (if opts.headless { opts.scale } else { 1.0 }) }
+    let mut host = try ui_sdl::open_gl_window{ &sdl, realloc = arena::alloc, &heap, title = "zultree",
+        width = if opts.headless { 64 } else { width }, height = if opts.headless { 64 } else { height },
+        hidden = opts.headless, resizable = not opts.headless, clipboard = 65536 }
+    defer ui_sdl::close_window{ &sdl, &host }
+    if not opts.headless { ui_sdl::set_swap_interval{ &sdl, interval = 1 } iferr {} }
+    let mut dev = try ui_gl::open{ get_proc = ui_sdl::get_gl_proc{ &sdl, _ }, realloc = arena::alloc, &heap, options = ui_gl::Options{ .. }, log }
+    defer ui_gl::close{ &dev }
+
+    // Room for a transcript's worth of wrapped text a frame (app.ctx, SHOWN_BYTES).
+    let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{ elements = 16384, text = 1048576, cmds = 131072, lines = 65536, .. } }
+    let text_font = ui_fonts::make_font{ &lib, &ui, face } ifnull { return ui_fonts::closed }
+    let provider = ui_fonts::get_provider{ lib = &lib }
+    ui::set_provider{ &ui, provider }
+    let font = text_font
+    ui.theme = if opts.dark { ui::make_dark_theme{} } else { ui::make_light_theme{} }
+    ui.theme.font = font
+
+    let staged = try ui_stage::make{ realloc = arena::alloc, &heap, cap = ui_stage::Capacity{ .. } }
+    let mut shell = Shell{
+        host, dev, staged, provider, app, headless = opts.headless,
+        width, height, zoom = opts.scale, pointer_scale = 1.0, monitor = 0.0, least_scale = 0.0,
+        requests = ui::Requests{ .. }, background = ui::Color{ .. }, owed = 2,
+        frames = 0, unclean = 0, dropped = 0, drawn_at = 0.0, quit = false, failed = false,
+    }
+    if opts.headless {
+        try ui_gl::make_target{ dev = &shell.dev, width = @as(u32, width), height = @as(u32, height) }
+        if opts.wait > 0.0 {
+            // A frame every tenth of a second, as the server's messages come.
+            let steps = ui::ceil_pixels{ v = opts.wait * 10.0 }
+            for _ in 0..steps {
+                thread::sleep{ &threads, nanoseconds = 100000000 }
+                _ = take_mail{ &shell, &mem, &mailbox }
+                if not draw_frame{ &shell, &sdl, &io, &ui, &mailbox, &mem } { break }
+            }
+        } else {
+            for _ in 0..2 {
+                _ = take_mail{ &shell, &mem, &mailbox }
+                if not draw_frame{ &shell, &sdl, &io, &ui, &mailbox, &mem } { break }
+            }
+        }
+    } else {
+        let sizes = ui_sdl::get_sizes{ &sdl, host = shell.host, zoom = shell.zoom }
+        shell.pointer_scale = sizes.pointer_scale
+        shell.monitor = sizes.scale / shell.zoom
+        ui_sdl::set_window_size{ &sdl, host = shell.host, width = ui::round_pixels{ v = opts.width * sizes.scale }, height = ui::round_pixels{ v = opts.height * sizes.scale }, pointer_scale = shell.pointer_scale }
+        while not shell.quit {
+            if not step_loop{ &shell, &sdl, &io, &ui, &mailbox, &mem } { break }
+        }
+    }
+    if let path = opts.shot {
+        if not write_shot{ &shell, &io, &fs, &heap, path } { shell.failed = true }
+    }
+    let s = lib.stats
+    let refused = s.too_big + s.unknown + s.sizes_full + s.bad_layout + s.failed + s.bad_bitmap + s.truncated + s.bad_size + s.fallbacks_full
+    io::print_fmt{ &io, text = @fmt("zultree: {} frames, {} not well formed, {} shapes dropped in staging; fonts: {} refused, {} characters missing\n", shell.frames, shell.unclean, shell.dropped, refused, s.missing) }
+    let ok = not shell.failed and shell.unclean == 0 and shell.dropped == 0 and refused == 0
+    return if ok { 0 } else { 1 }
+}
+
+// What the connection received since the last frame, applied: a frame is owed if it changed
+// anything.
+fn take_mail { mut shell: Shell, mut mem: Mem, mut mailbox: sync::Guarded(client::Mailbox) } -> bool {
+    let changed = client::take_inbox{ client = &shell.app.client, &mem, &mailbox } iferr { true }
+    if changed { shell.owed = @max(shell.owed, 1) }
+    return changed
+}
+
+// One turn of the loop: wait for an event while nothing is owed, for at most INBOX_MS, then take
+// the mail, and draw a frame if one is due. False when the program is to stop.
+fn step_loop { mut shell: Shell, mut sdl: ui_sdl::Sdl, mut io: Io, mut ui: ui::Ui, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } -> bool {
+    let busy = shell.owed > 0
+    let wait = if busy { 0 } else { ui_sdl::get_wait{ requests = shell.requests, since = ui_sdl::get_seconds{ &sdl } - shell.drawn_at, most = INBOX_MS } }
+    pump_events{ &shell, &sdl, &ui, wait = wait > 0, timeout = wait }
+    if shell.quit { return false }
+    _ = take_mail{ &shell, &mem, &mailbox }
+    if shell.owed == 0 and not ui_sdl::is_frame_due{ requests = shell.requests, since = ui_sdl::get_seconds{ &sdl } - shell.drawn_at } { return true }
+    return draw_frame{ &shell, &sdl, &io, &ui, &mailbox, &mem }
+}
+
+// Hands the window's events to the Ui; with `wait`, waits up to `timeout` milliseconds for the
+// first. An event makes two frames owed: the one that takes it, and one for what it changed.
+fn pump_events { mut shell: Shell, mut sdl: ui_sdl::Sdl, mut ui: ui::Ui, wait: bool, timeout: i32 } {
+    let mut first = true
+    while true {
+        let next = if first and wait { ui_sdl::wait_event{ &sdl, host = &shell.host, timeout } } else { ui_sdl::poll{ &sdl, host = &shell.host } }
+        first = false
+        let e = next ifnull { break }
+        match e {
+            quit | close => { shell.quit = true }
+            other => { continue }
+            else => {
+                if let event = ui_sdl::to_event{ event = e, pointer_scale = shell.pointer_scale } { _ = ui::push_event{ &ui, event } }
+            }
+        }
+        shell.owed = @max(shell.owed, 2)
+    }
+}
+
+// One frame, staged and drawn: into the offscreen target headless, the window otherwise. False
+// when the backend failed.
+fn draw_frame { mut shell: Shell, mut sdl: ui_sdl::Sdl, mut io: Io, mut ui: ui::Ui, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } -> bool {
+    let mut frame = ui::FrameInfo{ width = shell.width, height = shell.height, scale = shell.zoom, dt = STEP_DT }
+    if not shell.headless {
+        let sizes = ui_sdl::get_sizes{ &sdl, host = shell.host, zoom = shell.zoom }
+        shell.pointer_scale = sizes.pointer_scale
+        frame = ui_sdl::make_frame{ sizes, dt = ui_sdl::get_dt{ &sdl, host = &shell.host } }
+        follow_monitor{ &shell, &sdl, sizes }
+    }
+    let before = shell.app.client.next_request + @as(u32, shell.app.selected != 0) + shell.app.client.pending.len
+    ui::begin_frame{ &ui, frame }
+    desk::show_app{ &ui, app = &shell.app, &mailbox, &mem }
+    ui::end_frame{ &ui }
+    shell.frames = shell.frames + 1
+    if shell.owed > 0 { shell.owed = shell.owed - 1 }
+    let after = shell.app.client.next_request + @as(u32, shell.app.selected != 0) + shell.app.client.pending.len
+    if after != before { shell.owed = @max(shell.owed, 1) }
+    if shell.app.quit { shell.quit = true }
+    if ui.stats.dropped != 0 or ui.stats.problems != 0 or ui.draw.dropped != 0 {
+        shell.unclean = shell.unclean + 1
+        if shell.unclean == 1 { report_problems{ &io, ui } }
+    }
+    shell.requests = ui::take_requests{ &ui }
+    ui_sdl::apply_requests{ &sdl, host = &shell.host, requests = shell.requests, pointer_scale = shell.pointer_scale }
+    ui_stage::stage{ out = &shell.staged, list = &ui.draw, provider = shell.provider }
+    shell.dropped = shell.dropped + shell.staged.dropped
+    shell.background = ui.theme.background
+    ui_gl::clear{ dev = &shell.dev, color = shell.background }
+    ui_gl::render{ dev = &shell.dev, staged = &shell.staged } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("zultree: render failed: {}\n", error) }
+        shell.failed = true
+        return false
+    }
+    if shell.dev.stats.dropped != 0 { shell.dropped = shell.dropped + shell.dev.stats.dropped }
+    if not shell.headless { ui_sdl::swap{ &sdl, host = shell.host } }
+    shell.drawn_at = ui_sdl::get_seconds{ &sdl }
+    return true
+}
+
+// In a window: the window keeps its logical size on a monitor of another scale, and its least size
+// follows the scale.
+fn follow_monitor { mut shell: Shell, mut sdl: ui_sdl::Sdl, sizes: ui_sdl::Sizes } {
+    let monitor = sizes.scale / shell.zoom
+    if shell.monitor > 0.0 and monitor != shell.monitor {
+        let ratio = monitor / shell.monitor
+        ui_sdl::set_window_size{ &sdl, host = shell.host, width = ui::round_pixels{ v = @as(f32, sizes.width) * ratio },
+            height = ui::round_pixels{ v = @as(f32, sizes.height) * ratio }, pointer_scale = sizes.pointer_scale }
+    }
+    shell.monitor = monitor
+    if sizes.scale != shell.least_scale {
+        ui_sdl::set_minimum_size{ &sdl, host = shell.host, width = ui::round_pixels{ v = WIDTH_LEAST * sizes.scale },
+            height = ui::round_pixels{ v = HEIGHT_LEAST * sizes.scale }, pointer_scale = sizes.pointer_scale }
+        shell.least_scale = sizes.scale
+    }
+}
+
+fn report_problems { mut io: Io, ui: ui::Ui } {
+    io::print_fmt{ &io, text = @fmt("zultree: frame {}: {} dropped, {} problems\n", ui.frame, ui.stats.dropped, ui.stats.problems) }
+    for i in 0..@as(usize, ui.problem_count) {
+        let p = ui.problems[i]
+        io::print_fmt{ &io, text = @fmt("  problem {} at {}\n", @as(u8, p.kind), ui::get_text{ ui, span = p.path }) }
+    }
+}
+
+// The frame drawn last, as a PNG at `path` (see ui/samples/tasks' write_shot).
+fn write_shot { mut shell: Shell, mut io: Io, mut fs: Fs, mut heap: arena::Arena, path: []u8 } -> bool {
+    if not shell.headless and shell.frames > 0 {
+        ui_gl::clear{ dev = &shell.dev, color = shell.background }
+        ui_gl::render{ dev = &shell.dev, staged = &shell.staged } iferr { return false }
+    }
+    let width = shell.dev.width
+    let height = shell.dev.height
+    if width == 0 or height == 0 { return false }
+    let pixels = alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = @as(usize, width) * @as(usize, height) * 4 } iferr { return false }
+    ui_gl::read_pixels{ dev = &shell.dev, into = pixels } iferr {
+        io::print_fmt{ &io, text = @fmt("zultree: cannot read the frame's pixels\n") }
+        return false
+    }
+    png::save{ &fs, realloc = arena::alloc, &heap, path, image = png::Image{ width, height, rgba = pixels }, alpha = true, bottom_up = false } iferr {
+        io::print_fmt{ &io, text = @fmt("zultree: cannot write {}\n", path) }
+        return false
+    }
+    io::print_fmt{ &io, text = @fmt("zultree: wrote {} ({}x{})\n", path, width, height) }
+    return true
+}

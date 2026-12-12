@@ -1,0 +1,15 @@
+use std::{Fs, Mem}
+use build::Build
+
+// core's tests: `kotor/tools/ctxc test zultree/core` from the repository's root. A program that
+// uses core adds this directory, ../proto and json_gen/codec, and runs json_gen::generate, the
+// same.
+#build::sources{ dir = "../../json_gen" }
+fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
+    let exe = build::exe{ &b, name = "core", root = "." }
+    build::add_sources{ &b, exe, dir = "../proto" }
+    build::add_sources{ &b, exe, dir = "../../json_gen/codec" }
+    build::deny_unchecked{ &b, exe, except = [] }
+    if not json_gen::generate{ &b, &fs, &mem, exe } { return 1 }
+    return 0
+}

@@ -1,0 +1,120 @@
+// The client's data (client.ctx), fed messages as the connection task posts them, with no
+// network: the lists, a transcript built from a thread's events (pieces joined, then the whole;
+// a tool and how it ended; a turn's end), events sent twice taken once, replies, and following
+// again after a reconnect.
+
+use std::{Mem, Test, Threads, alloc, heap, list, slice, sync}
+
+namespace client_tests {
+    fn post { mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, text: []u8 } -> ! {
+        let mut h = heap::new{ &mem }
+        let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = text.len }
+        slice::copy(u8){ dst = copy, src = text }
+        try sync::with{ guarded = &mailbox, run = client::post{ bytes = copy, _ } }
+    }
+
+    fn reconnect { mut value: client::Mailbox } -> ! {
+        try client::welcome{ &value }
+    }
+
+    // The outbox's messages, as text, one a line, and emptied.
+    fn take_sent { mut value: client::Mailbox, mut mem: Mem } -> ![]mut u8 {
+        let mut h = heap::new{ &mem }
+        let mut out = list::new(u8){ realloc = heap::alloc, heap = &h }
+        for m in list::items{ list = value.outbox } {
+            for c in m { try list::push{ list = &out, item = c } }
+            try list::push{ list = &out, item = '\n' }
+        }
+        list::clear{ list = &value.outbox }
+        return try list::take{ list = &out }
+    }
+
+    fn entry_text { e: client::Entry } -> []u8 from e {
+        return list::items{ list = e.text }
+    }
+
+    #test
+    fn a_threads_events_make_its_transcript { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        try sync::with{ guarded = &mailbox, run = reconnect{ _ } }
+        try post{ &mailbox, &mem, text = "{\"type\":\"projects\",\"projects\":[{\"id\":1,\"path\":\"C:/work/proj\"}]}" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"running\",\"last_event\":3,\"last_time\":10}]}" }
+        @expect(&t, try client::take_inbox{ client = &c, &mem, &mailbox })
+        @require(&t, c.projects.len == 1)
+        @require(&t, c.threads.len == 1)
+        let thread = list::items{ list = c.threads }[0]
+        let title: []u8 = list::items{ list = thread.title }
+        @expect(&t, title == "hi")
+        @expect(&t, thread.running)
+        @expect(&t, c.state == client::State::connected)
+
+        try client::follow{ client = &c, &mailbox, &mem, thread = 4 }
+        let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        @expect(&t, sent == "{\"type\":\"subscribe\",\"thread\":4,\"after\":0}\n")
+        try post{ &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":1,\"time\":1,\"agent\":1,\"event\":{\"type\":\"user_text\",\"text\":\"What is here?\"}},{\"n\":2,\"time\":2,\"agent\":1,\"event\":{\"type\":\"turn_started\",\"turn\":1}},{\"n\":3,\"time\":3,\"agent\":1,\"event\":{\"type\":\"text_delta\",\"item\":1,\"text\":\"Let me \"}},{\"n\":4,\"time\":4,\"agent\":1,\"event\":{\"type\":\"text_delta\",\"item\":1,\"text\":\"look.\"}}]}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let tr = client::find_transcript{ client = c, thread = 4 } ifnull { return alloc::out_of_memory }
+        @require(&t, tr.entries.len == 2)
+        @expect(&t, list::items{ list = tr.entries }[0].kind == client::Kind::you)
+        @expect(&t, entry_text{ e = list::items{ list = tr.entries }[1] } == "Let me look.")
+        @expect(&t, not list::items{ list = tr.entries }[1].whole)
+
+        // The whole text replaces the pieces; records 3 and 4 again, as after a reconnect, change nothing.
+        try post{ &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":4,\"records\":[{\"n\":3,\"time\":3,\"agent\":1,\"event\":{\"type\":\"text_delta\",\"item\":1,\"text\":\"Let me \"}},{\"n\":4,\"time\":4,\"agent\":1,\"event\":{\"type\":\"text_delta\",\"item\":1,\"text\":\"look.\"}},{\"n\":5,\"time\":5,\"agent\":1,\"event\":{\"type\":\"text\",\"item\":1,\"text\":\"Let me look.\"}},{\"n\":6,\"time\":6,\"agent\":1,\"event\":{\"type\":\"tool_started\",\"item\":2,\"id\":\"t1\",\"name\":\"Bash\",\"kind\":\"command\",\"input\":{\"command\":\"ls\"}}},{\"n\":7,\"time\":7,\"agent\":1,\"event\":{\"type\":\"tool_ended\",\"item\":2,\"output\":\"no such file\",\"failed\":true}},{\"n\":8,\"time\":8,\"agent\":1,\"event\":{\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"cost_usd\":0.25}}}]}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @require(&t, tr.entries.len == 4)
+        let es = list::items{ list = tr.entries }
+        @expect(&t, entry_text{ e = es[1] } == "Let me look.")
+        @expect(&t, es[1].whole)
+        @expect(&t, es[2].kind == client::Kind::tool)
+        @expect(&t, entry_text{ e = es[2] } == "Bash {\"command\":\"ls\"}\n→ no such file")
+        @expect(&t, es[2].failed)
+        @expect(&t, entry_text{ e = es[3] } == "Turn 1 done: 10 tokens in, 2 out, $0.2500")
+        @expect(&t, tr.received == 8)
+
+        // A new connection follows the thread again from event 8.
+        try sync::with{ guarded = &mailbox, run = reconnect{ _ } }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let again: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        @expect(&t, again == "{\"type\":\"subscribe\",\"thread\":4,\"after\":8}\n")
+    }
+
+    #test
+    fn replies_say_what_failed_and_which_thread_was_made { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        try client::ask_add_project{ client = &c, &mailbox, &mem, path = "/no/such" }
+        try client::ask_new_thread{ client = &c, &mailbox, &mem, project = 1 }
+        try client::ask_send{ client = &c, &mailbox, &mem, thread = 2, text = "hi" }
+        let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        @expect(&t, sent == "{\"type\":\"add_project\",\"request\":1,\"path\":\"/no/such\"}\n{\"type\":\"new_thread\",\"request\":2,\"project\":1}\n{\"type\":\"send\",\"request\":3,\"thread\":2,\"text\":\"hi\"}\n")
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"error\":\"not a git repository\"}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let note: []u8 = list::items{ list = c.note }
+        @expect(&t, note == "not a git repository (adding the project)")
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2,\"thread\":7}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        @expect(&t, c.note.len == 0)
+        @expect(&t, client::take_made_thread{ client = &c } == 7)
+        @expect(&t, client::take_made_thread{ client = &c } == null)
+        @expect(&t, c.pending.len == 1)
+    }
+
+    // Claude's tool output is a list of content blocks: their text, a line between them, and an
+    // image named.
+    #test
+    fn a_tools_blocks_are_their_text { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        try client::follow{ client = &c, &mailbox, &mem, thread = 1 }
+        try post{ &mailbox, &mem, text = "{\"type\":\"events\",\"thread\":1,\"records\":[{\"n\":1,\"time\":1,\"event\":{\"type\":\"tool_started\",\"item\":1,\"id\":\"t\",\"name\":\"Read\",\"kind\":\"file_read\",\"input\":{}}},{\"n\":2,\"time\":2,\"event\":{\"type\":\"tool_ended\",\"item\":1,\"output\":[{\"type\":\"text\",\"text\":\"a\\tb\"},{\"type\":\"image\",\"source\":{}},{\"text\":\"c\",\"type\":\"text\"}],\"failed\":false}}]}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let tr = client::find_transcript{ client = c, thread = 1 } ifnull { return alloc::out_of_memory }
+        @require(&t, tr.entries.len == 1)
+        @expect(&t, entry_text{ e = list::items{ list = tr.entries }[0] } == "Read {}\n→ a\tb\n[image]\nc")
+    }
+}

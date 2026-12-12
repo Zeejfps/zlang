@@ -1,0 +1,43 @@
+// The token a client on the server's machine says hello with (PLAN.md §5.2): the file `token` in
+// the server's data folder, found as the server finds the folder (zultree/server/src/data.ctx):
+// the one given, else %LOCALAPPDATA%\zultree on Windows and $HOME/.local/share/zultree elsewhere.
+
+use std::{Fs, Proc, fs, proc, slice}
+
+namespace client {
+    error no_data_folder
+    error bad_token
+
+    // The local token, into `into`. fs::not_found where no server has made one in the folder.
+    fn read_local_token { mut fs: Fs, mut proc: Proc, data: ?[]u8, mut into: [64]u8 } -> ! {
+        let mut pb: [4096]u8
+        let mut n: usize = 0
+        if let d = data {
+            n = try put{ into = pb[..], at = n, bytes = d }
+        } else {
+            let windows = proc::os{ &proc } == std::Os::windows
+            let base = proc::env{ &proc, name = if windows { "LOCALAPPDATA" } else { "HOME" } } ifnull { return no_data_folder }
+            n = try put{ into = pb[..], at = n, bytes = base }
+            n = try put{ into = pb[..], at = n, bytes = if windows { "\\zultree" } else { "/.local/share/zultree" } }
+        }
+        n = try put{ into = pb[..], at = n, bytes = "/token" }
+        let file = try fs::open{ &fs, path = pb[..n], mode = fs::Mode::read }
+        defer _ = fs::close{ &fs, file } iferr {}
+        let mut text: [130]u8
+        let mut got: usize = 0
+        while got < text.len {
+            let k = try fs::read{ &fs, file, into = text[got..] }
+            if k == 0 { break }
+            got = got + k
+        }
+        while got > 0 and (text[got - 1] == '\n' or text[got - 1] == '\r' or text[got - 1] == ' ') { got = got - 1 }
+        if got != 64 { return bad_token }
+        for c at i in text[..64] { into[i] = c }
+    }
+
+    fn put { into: []mut u8, at: usize, bytes: []u8 } -> !usize {
+        if at + bytes.len > into.len { return no_data_folder }
+        slice::copy(u8){ dst = into[at..at + bytes.len], src = bytes }
+        return at + bytes.len
+    }
+}
