@@ -40,11 +40,13 @@ namespace desk {
     // A row of the Threads tree: what it is, its server (0: the app's, App.server; then
     // App.others'), its depth (each a guide line), and for a project its id, whether it is folded
     // as shown (never while a filter is typed) and what its threads are doing; for a thread its
-    // place in its server's list. Its key (make_tree_key) is its kind's, its server's and its id's.
+    // place in its server's list; its guide lines: whether it is its parent's last row, and
+    // which levels above its own go on below it (bit k: its ancestor at depth k + 1 has a row
+    // after it; mark_tree_lines). Its key (make_tree_key) is its kind's, its server's and its id's.
     enum TreeKind: u8 { server, no_projects, project, thread, none, no_match }
     struct TreeRow {
         kind: TreeKind = TreeKind::server, server: u32 = 0, depth: u32 = 0, project: u32 = 0, thread: usize = 0,
-        folded: bool = false, count: u32 = 0, running: u32 = 0, approvals: u32 = 0,
+        folded: bool = false, count: u32 = 0, running: u32 = 0, approvals: u32 = 0, last: bool = true, continues: u64 = 0,
     }
     const TREE_SERVER: u64 = 1
     const TREE_NO_PROJECTS: u64 = 2
@@ -137,14 +139,15 @@ namespace desk {
         for i in rows.first..rows.last {
             if @as(usize, i) >= app.tree_rows.len { break }
             let r = list::items{ list = app.tree_rows }[i]
-            // A row's top spacing: none for the first of its parent's.
+            // A row's top spacing (none for the first of its parent's), where its guide turns from.
             let first = i == 0 or list::items{ list = app.tree_rows }[i - 1].depth < r.depth
+            let top = get_row_top{ r, first }
             let item = ui::begin_list_item{ &ui, rows = app.tree_cache, index = i, version = 0, box = ui::Box{ .. } }
             let line = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 0.0, .. } }
-            ui::add_tree_guides{ &ui, depth = r.depth, guides = ui::TreeGuides{ .. } }
+            ui::add_tree_guides{ &ui, depth = r.depth, continues = r.continues, last = r.last, guides = ui::TreeGuides{ top, .. } }
             match r.kind {
-                server => { if show_server_row{ &ui, &app, r, index = i, first } { opened = true } }
-                project => { if show_project_row{ &ui, &app, &mailbox, &mem, r, index = i, first } { opened = true } }
+                server => { if show_server_row{ &ui, &app, r, index = i, top } { opened = true } }
+                project => { if show_project_row{ &ui, &app, &mailbox, &mem, r, index = i, top } { opened = true } }
                 thread => {
                     let c = get_server_client{ app, server = r.server }
                     let th = list::items{ list = c.threads }[r.thread]
@@ -199,6 +202,7 @@ namespace desk {
             if taken { any = true }
         }
         if filter.len > 0 and not any { try add_tree_row{ &app, row = TreeRow{ kind = TreeKind::no_match, .. }, key = make_tree_key{ kind = TREE_NO_MATCH, server = 0, id = 0 } } }
+        mark_tree_lines{ &app }
         try ui::sync_rows{ rows = &app.tree_cache, keys = list::items{ list = app.tree_keys } }
     }
 
@@ -340,6 +344,46 @@ namespace desk {
         for k in 0..8 { h = (h ^ ((server >> (k * 8)) & 255)) *% 1099511628211 }
         for k in 0..8 { h = (h ^ ((id >> (k * 8)) & 255)) *% 1099511628211 }
         return if h == 0 { 1 } else { h }
+    }
+
+    // Each row's guide lines (TreeRow's `last` and `continues`), from the rows as listed (what is
+    // folded or filtered out is not there): a row has a sibling after it when a row of its depth
+    // comes before any shallower one. Lines go TREE_GUIDE_LEVELS deep: a deeper row is its
+    // parent's last as far as they show.
+    fn mark_tree_lines { mut app: App } {
+        let rows = list::items{ list = app.tree_rows }
+        let most = @as(usize, ui::TREE_GUIDE_LEVELS)
+        // From the end: whether a row of each depth came since the last shallower one.
+        let mut seen: [64]bool = [false; 64]
+        let mut i = rows.len
+        while i > 0 {
+            i = i - 1
+            let d = @as(usize, rows[i].depth)
+            rows[i].last = d >= most or not seen[d]
+            if d < most { seen[d] = true }
+            for k in d + 1..most { seen[k] = false }
+        }
+        // From the start: the levels going on are those of the row's ancestors with a row after.
+        let mut going: u64 = 0
+        for &r in rows {
+            let own = if r.depth == 0 or r.depth > ui::TREE_GUIDE_LEVELS { 0 } else { r.depth - 1 }
+            let below: u64 = if own == 0 { 0 } else { (@as(u64, 1) << @as(u64, own)) - 1 }
+            r.continues = going & below
+            if r.depth == 0 { going = 0 }
+            if r.depth == 0 or r.depth > ui::TREE_GUIDE_LEVELS { continue }
+            let bit = @as(u64, 1) << @as(u64, own)
+            going = if r.last { going & below } else { (going & below) | bit }
+        }
+    }
+
+    // A tree row's spacing above its content: a server's and a project's apart from the row
+    // before (but the first of its parent's); none for the others.
+    fn get_row_top { r: TreeRow, first: bool } -> f32 {
+        return match r.kind {
+            server => if first { 4.0 } else { 14.0 },
+            project => if first { 2.0 } else { 8.0 },
+            else => 0.0,
+        }
     }
 
     fn add_tree_row { mut app: App, row: TreeRow, key: u64 } -> ! {
@@ -520,7 +564,7 @@ namespace desk {
     // A server's row: its chevron, its name in capitals (cut with dots; whole in a tooltip), and
     // how its connection stands as a plug in the state's colour (in words in a tooltip, with why).
     // Whether its menu opened.
-    fn show_server_row { mut ui: ui::Ui, mut app: App, r: TreeRow, index: u32, first: bool } -> bool {
+    fn show_server_row { mut ui: ui::Ui, mut app: App, r: TreeRow, index: u32, top: f32 } -> bool {
         let t = ui.theme
         let lang = ui.lang
         let c = get_server_client{ app, server = r.server }
@@ -528,7 +572,7 @@ namespace desk {
         let id = ui::make_id{ ui, name = "server" }
         let touch = press_tree_row{ &ui, &app, id, index, menu = true }
         let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
-            width = ui::GROW, padding = ui::Insets{ left = 0.0, right = 4.0, top = if first { 4.0 } else { 14.0 }, bottom = 4.0 }, gap = 6.0, align_y = ui::Align::center, ..
+            width = ui::GROW, padding = ui::Insets{ left = 0.0, right = 4.0, top, bottom = 4.0 }, gap = 6.0, align_y = ui::Align::center, ..
         } }
         add_chevron{ &ui, folded = r.folded }
         let mut caps: [128]u8
@@ -578,7 +622,7 @@ namespace desk {
     // A project's row: its chevron, its icon, its name (cut with dots; its path in a tooltip), how
     // many threads it has, and folded, what they are doing ("1 running", "1 approval"); then its
     // new-thread button. Whether its menu opened.
-    fn show_project_row { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: TreeRow, index: u32, first: bool } -> bool {
+    fn show_project_row { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: TreeRow, index: u32, top: f32 } -> bool {
         let t = ui.theme
         let lang = ui.lang
         let p = find_project{ client = get_server_client{ app, server = r.server }, id = r.project } ifnull { return false }
@@ -588,7 +632,7 @@ namespace desk {
         let touch = press_tree_row{ &ui, &app, id, index, menu = true }
         let small = t.font_size * 0.85
         let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
-            width = ui::GROW, padding = ui::Insets{ left = 0.0, right = 2.0, top = if first { 2.0 } else { 8.0 }, bottom = 2.0 }, gap = 6.0, align_y = ui::Align::center, ..
+            width = ui::GROW, padding = ui::Insets{ left = 0.0, right = 2.0, top, bottom = 2.0 }, gap = 6.0, align_y = ui::Align::center, ..
         } }
         add_chevron{ &ui, folded = r.folded }
         ui::add_icon{ &ui, icon = ui::lucide::folder_git_2, size = t.font_size, color = t.marks[2].color }

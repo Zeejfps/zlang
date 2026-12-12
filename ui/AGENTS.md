@@ -500,7 +500,7 @@ ui/
                 begin_drag_card and place_drag_card (the ghost where its source draws it), accept_drop, is_dragging,
                 has_dragged (a release that ends a drag is no click), find_drag (the drag on wherever the pointer is)
     list.ctx    begin_list, begin_list_row; make_part_id
-    tree.ctx    begin_tree_node; TreeGuides, add_tree_guides (a tree drawn as rows, a guide line a level)
+    tree.ctx    begin_tree_node; TreeGuides, add_tree_guides (a tree drawn as rows: a guide line a level, an elbow at a last child)
     tabs.ctx    begin_tabs, begin_tab
     table.ctx   begin_table, begin_table_row, next_cell, add_cell_text
     plot.ctx    add_plot

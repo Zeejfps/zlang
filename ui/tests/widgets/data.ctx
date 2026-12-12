@@ -1003,64 +1003,104 @@ fn draws_the_data_widgets_in_the_test_language { mut t: Test, mut io: Io, mut me
 
 const GUIDE_COLOR: ui::Color = ui::Color{ r = 1, g = 2, b = 3, a = 255 }
 
-// Three rows of a tree drawn a row at a time, at depths 0, 1 and 2, each 20 units high: the
-// guides of each, then its content.
+// A guide row of the scene: its depth, the levels going on below it, whether it is its parent's
+// last child, its name.
+struct GuideRow { depth: u32, continues: u64, last: bool, name: []u8 }
+
+// A, then A1 (A2 after it) with its last child A1a, then A2, last, with its last child A2a: each
+// row 20 units high, its guides then its content.
+const GUIDE_ROWS: [5]GuideRow = [
+    GuideRow{ depth = 0, continues = 0, last = true, name = "A" },
+    GuideRow{ depth = 1, continues = 0, last = false, name = "A1" },
+    GuideRow{ depth = 2, continues = 1, last = true, name = "A1a" },
+    GuideRow{ depth = 1, continues = 0, last = true, name = "A2" },
+    GuideRow{ depth = 2, continues = 0, last = true, name = "A2a" },
+]
+
 fn show_guide_rows { mut ui: ui::Ui } {
     let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 0.0, .. }, .. } }
-    let depths: [3]u32 = [0, 1, 2]
-    let names: [3][]u8 = ["row0", "row1", "row2"]
-    for depth at i in depths {
+    for r in GUIDE_ROWS {
         let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 0.0, .. } }
-        ui::add_tree_guides{ &ui, depth, guides = ui::TreeGuides{ color = GUIDE_COLOR, .. } }
-        let id = ui::make_id{ ui, name = names[i] }
+        ui::add_tree_guides{ &ui, depth = r.depth, continues = r.continues, last = r.last, guides = ui::TreeGuides{ color = GUIDE_COLOR, .. } }
+        let id = ui::make_id{ ui, name = r.name }
         let content = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 20.0 }, .. } }
         ui::end{ &ui, scope = content }
-        ui::describe{ &ui, id, role = ui::Role::row, label = names[i], value = 0.0, flags = 0 }
+        ui::describe{ &ui, id, role = ui::Role::row, label = r.name, value = 0.0, flags = 0 }
         ui::end{ &ui, scope = row }
     }
     ui::end{ &ui, scope = col }
 }
 
-// The guide lines drawn, in paint order, into `into`; how many.
-fn list_guide_lines { ui: ui::Ui, into: []mut ui::Rect } -> usize {
-    let mut n: usize = 0
+// The guides drawn, in paint order: the straight lines (filled) into `lines`, the elbows (a left
+// and a bottom border, the bottom-left corner round) into `elbows`; how many of each.
+struct Guides { lines: [8]ui::Rect, line_count: usize, elbows: [8]ui::Cmd, elbow_count: usize }
+
+fn list_guides { ui: ui::Ui } -> Guides {
+    let mut g = Guides{ lines = [ui::Rect{ .. }; 8], line_count = 0, elbows = [ui::Cmd::host{ slot = 0, rect = ui::Rect{ .. } }; 8], elbow_count = 0 }
     for i in 0..@as(usize, ui.draw.count) {
-        let rect{ rect, style, clip } = ui.draw.cmds[i] else { continue }
+        let c = ui.draw.cmds[i]
+        let rect{ rect, style, clip } = c else { continue }
         let f = style.fill
-        if f.r != GUIDE_COLOR.r or f.g != GUIDE_COLOR.g or f.b != GUIDE_COLOR.b or n >= into.len { continue }
-        into[n] = rect
-        n = n + 1
+        if f.r == GUIDE_COLOR.r and f.g == GUIDE_COLOR.g and f.b == GUIDE_COLOR.b and f.a == 255 and g.line_count < 8 {
+            g.lines[g.line_count] = rect
+            g.line_count = g.line_count + 1
+        }
+        let b = style.border_color.left
+        if style.border.left > 0 and b.r == GUIDE_COLOR.r and b.g == GUIDE_COLOR.g and b.b == GUIDE_COLOR.b and g.elbow_count < 8 {
+            g.elbows[g.elbow_count] = c
+            g.elbow_count = g.elbow_count + 1
+        }
     }
-    return n
+    return g
 }
 
-// Each level above a row is a column 18 units wide with its line 7 in, a border's width across and
-// as high as the row; the content starts after them; the lines of stacked rows meet. At scale 1.5
-// the step is 27 pixels, the line 11 in and 2 wide, the rows 30 high.
+// Whether `c` is an elbow at `x`, `y`, `w` wide and `h` high, its left and bottom borders `width`
+// and no other, its bottom-left corner of `radius` pixels and no other.
+fn is_elbow { c: ui::Cmd, x: i32, y: i32, w: i32, h: i32, width: i32, radius: f32 } -> bool {
+    let rect{ rect, style, clip } = c else { return false }
+    let s = style.border
+    let r = style.radius
+    return is_rect{ r = rect, x, y, w, h } and s.left == width and s.bottom == width and s.top == 0 and s.right == 0
+        and r.bottom_left == radius and r.top_left == 0.0 and r.top_right == 0.0 and r.bottom_right == 0.0 and style.fill.a == 0
+}
+
+// Scale 1: A1's line, A1a's line for A (which goes on to A2) and its elbow, A2's elbow, and for A2a
+// no line for A (nothing after A2) but its elbow; each elbow from its row's top down half its 20
+// pixels, 9 wide (its stub ends 2 before the content), its corner 4 round; lines 1 wide, 7 into
+// their columns of 18. The content after the columns.
 #test
-fn draws_a_trees_guides_by_the_row { mut t: Test, mut mem: Mem } -> ! {
+fn draws_a_trees_guides_and_elbows_at_scale_1 { mut t: Test, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
     let mut ui = try make_ui{ &heap, dark = true }
-    let mut d = try make_driver{ &heap, width = 200, height = 100, scale = 1.0 }
+    let mut d = try make_driver{ &heap, width = 200, height = 120, scale = 1.0 }
     ui_test::step_frames{ &d, &ui, show = show_guide_rows{ _ }, count = 2 }
-    let mut lines: [8]ui::Rect
-    let n = list_guide_lines{ ui, into = lines[..] }
-    // scale 1: one line in row 1, two in row 2, under one another
-    @expect(&t, n == 3)
-    @expect(&t, is_rect{ r = lines[0], x = 7, y = 20, w = 1, h = 20 })
-    @expect(&t, is_rect{ r = lines[1], x = 7, y = 40, w = 1, h = 20 })
-    @expect(&t, is_rect{ r = lines[2], x = 25, y = 40, w = 1, h = 20 })
-    // scale 1: the content after the indent
-    @expect(&t, find_rect{ ui, path = "row0" }.x == 0 and find_rect{ ui, path = "row1" }.x == 18 and find_rect{ ui, path = "row2" }.x == 36)
+    let g = list_guides{ ui }
+    @expect(&t, g.line_count == 2 and g.elbow_count == 3)
+    @expect(&t, is_rect{ r = g.lines[0], x = 7, y = 20, w = 1, h = 20 })
+    @expect(&t, is_rect{ r = g.lines[1], x = 7, y = 40, w = 1, h = 20 })
+    @expect(&t, is_elbow{ c = g.elbows[0], x = 25, y = 40, w = 9, h = 10, width = 1, radius = 4.0 })
+    @expect(&t, is_elbow{ c = g.elbows[1], x = 7, y = 60, w = 9, h = 10, width = 1, radius = 4.0 })
+    @expect(&t, is_elbow{ c = g.elbows[2], x = 25, y = 80, w = 9, h = 10, width = 1, radius = 4.0 })
+    @expect(&t, find_rect{ ui, path = "A" }.x == 0 and find_rect{ ui, path = "A1" }.x == 18 and find_rect{ ui, path = "A2a" }.x == 36)
     @expect(&t, is_clean{ ui })
-    let mut big = try make_driver{ &heap, width = 300, height = 150, scale = 1.5 }
-    ui_test::step_frames{ d = &big, &ui, show = show_guide_rows{ _ }, count = 2 }
-    let m = list_guide_lines{ ui, into = lines[..] }
-    // scale 1.5: the same lines in pixels, meeting
-    @expect(&t, m == 3)
-    @expect(&t, is_rect{ r = lines[0], x = 11, y = 30, w = 2, h = 30 })
-    @expect(&t, is_rect{ r = lines[1], x = 11, y = 60, w = 2, h = 30 })
-    @expect(&t, is_rect{ r = lines[2], x = 38, y = 60, w = 2, h = 30 })
-    @expect(&t, find_rect{ ui, path = "row2" }.x == 54)
+}
+
+// Scale 1.5: the same in pixels, joining as at 1: columns of 27, lines 2 wide 11 in, rows 30
+// high; each elbow down half of them, 14 wide, its corner
+// 6 round.
+#test
+fn draws_a_trees_guides_and_elbows_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut d = try make_driver{ &heap, width = 300, height = 180, scale = 1.5 }
+    ui_test::step_frames{ &d, &ui, show = show_guide_rows{ _ }, count = 2 }
+    let g = list_guides{ ui }
+    @expect(&t, g.line_count == 2 and g.elbow_count == 3)
+    @expect(&t, is_rect{ r = g.lines[0], x = 11, y = 30, w = 2, h = 30 })
+    @expect(&t, is_rect{ r = g.lines[1], x = 11, y = 60, w = 2, h = 30 })
+    @expect(&t, is_elbow{ c = g.elbows[0], x = 38, y = 60, w = 14, h = 15, width = 2, radius = 6.0 })
+    @expect(&t, is_elbow{ c = g.elbows[1], x = 11, y = 90, w = 14, h = 15, width = 2, radius = 6.0 })
+    @expect(&t, is_elbow{ c = g.elbows[2], x = 38, y = 120, w = 14, h = 15, width = 2, radius = 6.0 })
+    @expect(&t, find_rect{ ui, path = "A2a" }.x == 54)
     @expect(&t, is_clean{ ui })
 }

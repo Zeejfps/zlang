@@ -3740,12 +3740,23 @@ held every element and line drawn and the app showed only its last 200 KB.
   above, its bottom to the view's bottom when below (its top when it is taller than the view),
   nothing when it is in view; with no last frame, its top at the top (`ui/tests/rows`,
   `reveals_a_row_by_the_least_move`). A tree whose rows are a row list cannot nest its children in
-  its rows, so its levels are drawn a row at a time: `add_tree_guides{ &ui, depth, guides }`
-  (`ui/widgets/tree.ctx`, `TreeGuides`: `step` 18 units a level, the line `at` 7 in, the theme's
-  border width and colour unless given), recorded first in a row element with no gap and no
-  padding across, is a column a level, as high as the row, with its guide line; rows stacked with
-  no gap make one line a level (`ui/tests/widgets`, `draws_a_trees_guides_by_the_row`: the
-  lines' rectangles at scales 1 and 1.5).
+  its rows, so its levels are drawn a row at a time, as VS Code's and JetBrains' trees draw them:
+  `add_tree_guides{ &ui, depth, continues, last, guides }` (`ui/widgets/tree.ctx`, `TreeGuides`:
+  `step` 18 units a level, the line `at` 7 in, the theme's border width and colour unless given,
+  an elbow's `radius` 4 and the `gap` of 2 before the content, and `top`, the row's own padding
+  above its content), recorded first in a row element with no gap and no padding across, is a
+  column a level, as high as the row. Column k is the line of the nodes at depth k + 1: above the
+  row's own level a line the whole height when bit k of `continues` says that level has a row
+  below (the row's ancestor at depth k + 1 has a later sibling), else nothing; the row's own level
+  a line the whole height when a sibling follows, else (`last`) an elbow: an element with a left
+  and a bottom border of the line's width and a round bottom-left corner, from the row's top to
+  the middle of what is below `top`, its stub ending `gap` before the content. No new draw
+  command: the border and the radius are a rect's, converted by the length rule, so the elbow's
+  left border lies on the lines' pixels at any scale and stacked rows join (`TREE_GUIDE_LEVELS`,
+  64, levels have lines). The program says which levels go on: zultree's `mark_tree_lines` reads
+  them off its rows as listed, after folds and the filter (`ui/tests/widgets`,
+  `draws_a_trees_guides_and_elbows_at_scale_1` and `_1_5`: every line's and elbow's rectangle,
+  borders and radius).
 - **The fixed-height list stays.** `begin_list` (stage 12) is a list of rows of one height with a
   selection and a cursor the keys move: the data page's and the table's. It shares the region and
   its bars with the row list and is not made a case of it: its rows are found by arithmetic, and

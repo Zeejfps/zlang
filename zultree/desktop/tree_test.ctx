@@ -388,19 +388,22 @@ fn check_guides { mut t: Test, mut mem: Mem, mut threads: Threads, scale: f32, p
     let running = find_labeled{ ui = p.ui, label = "zultree: connections" } ifnull { return missing_node }
     let review = find_labeled{ ui = p.ui, label = "review: conn.ctx" } ifnull { return missing_node }
     @expect(&t, zlang.rect.x == pad and running.rect.x == pad + step and review.rect.x == pad + 2 * step)
-    // the lines: one beside the running thread's row, two beside the review's, each as high as it
+    // the lines: the running thread's level beside its row (a sibling follows), beside the
+    // review's the same line (the running thread's siblings go on) and the review's elbow (it is
+    // the last under the running thread), from the row's top
     let border = p.ui.theme.border
     let mut beside_running: u32 = 0
     let mut beside_review: u32 = 0
+    let mut elbows: u32 = 0
     for c in p.ui.draw.cmds[..@as(usize, p.ui.draw.count)] {
         let rect{ rect, style, clip } = c else { continue }
+        if style.border.left == width and style.border.bottom == width and style.border_color.left == border and rect.x == pad + step + at and rect.y == review.rect.y { elbows = elbows + 1 }
         if style.fill != border or rect.w != width { continue }
         if rect.y == running.rect.y and rect.h == running.rect.h and rect.x == pad + at { beside_running = beside_running + 1 }
-        if rect.y == review.rect.y and rect.h == review.rect.h and (rect.x == pad + at or rect.x == pad + step + at) { beside_review = beside_review + 1 }
+        if rect.y == review.rect.y and rect.h == review.rect.h and rect.x == pad + at { beside_review = beside_review + 1 }
     }
-    @expect(&t, beside_running == 1 and beside_review == 2)
+    @expect(&t, beside_running == 1 and beside_review == 1 and elbows == 1)
 }
-
 
 #test
 fn draws_the_guides_at_scale_1 { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
@@ -410,4 +413,42 @@ fn draws_the_guides_at_scale_1 { mut t: Test, mut mem: Mem, mut threads: Threads
 #test
 fn draws_the_guides_at_scale_1_5 { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
     try check_guides{ &t, &mem, &threads, scale = 1.5, pad = 12, step = 27, at = 11, width = 2 }
+}
+
+// Row `i` is its parent's last or not, with `continues` the levels going on below it.
+fn has_lines { app: desk::App, i: usize, last: bool, continues: u64 } -> bool {
+    let rows = list::items{ list = app.tree_rows }
+    return i < rows.len and rows[i].last == last and rows[i].continues == continues
+}
+
+// Each row's guide lines follow the rows listed: a level ends at its last row; folds and the
+// filter, which change which row is last, change them.
+#test
+fn marks_where_each_level_ends { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_demo_app{ heap = &h, servers = 3 }
+    try desk::list_tree_rows{ &app, lang = l10n::Lang{ .. } }
+    // this machine, zlang, its threads; kotor folded; the two other servers
+    @expect(&t, has_lines{ app, i = 0, last = false, continues = 0 })
+    @expect(&t, has_lines{ app, i = 1, last = false, continues = 0 })
+    @expect(&t, has_lines{ app, i = 2, last = false, continues = 1 })
+    // the review under the running thread: zlang's and the running thread's levels go on
+    @expect(&t, has_lines{ app, i = 3, last = true, continues = 3 })
+    @expect(&t, has_lines{ app, i = 4, last = false, continues = 1 })
+    @expect(&t, has_lines{ app, i = 5, last = true, continues = 1 })
+    @expect(&t, has_lines{ app, i = 6, last = true, continues = 0 })
+    @expect(&t, has_lines{ app, i = 7, last = false, continues = 0 } and has_lines{ app, i = 8, last = true, continues = 0 })
+    // kotor unfolded: its threads under the last project, nothing going on beside them
+    @require(&t, desk::set_folded{ settings = &app.settings, server = get_local_hash{}, project = 2, folded = false })
+    try desk::list_tree_rows{ &app, lang = l10n::Lang{ .. } }
+    @expect(&t, has_lines{ app, i = 6, last = true, continues = 0 } and has_lines{ app, i = 7, last = false, continues = 0 } and has_lines{ app, i = 9, last = true, continues = 0 })
+    // one server, filtered: kotor alone, the last project, its one thread the last
+    let mut one = try make_demo_app{ heap = &h, servers = 1 }
+    try desk::list_tree_rows{ app = &one, lang = l10n::Lang{ .. } }
+    @expect(&t, has_lines{ app = one, i = 0, last = false, continues = 0 } and has_lines{ app = one, i = 2, last = true, continues = 1 } and has_lines{ app = one, i = 5, last = true, continues = 0 })
+    let text: []u8 = "audio"
+    for c at i in text { one.filter[i] = c }
+    one.filter_len = text.len
+    try desk::list_tree_rows{ app = &one, lang = l10n::Lang{ .. } }
+    @expect(&t, one.tree_rows.len == 2 and has_lines{ app = one, i = 0, last = true, continues = 0 } and has_lines{ app = one, i = 1, last = true, continues = 0 })
 }
