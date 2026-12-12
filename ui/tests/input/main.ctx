@@ -89,7 +89,7 @@ fn record_spot { mut ui: ui::Ui, spot: Spot } -> ui::Interaction {
 fn get_small { } -> ui::Capacity {
     return ui::Capacity{
         elements = 256, text = 8192, cmds = 512, clips = 32, hits = 256, states = 16, nodes = 32,
-        fonts = 4, scopes = 32, layers = 4, lines = 64, measures = 16, shaped = 16,
+        fonts = 4, scopes = 32, layers = 4, lines = 64, measures = 16, shaped = 16, long_texts = 16,
     }
 }
 

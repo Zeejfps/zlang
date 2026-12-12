@@ -272,9 +272,6 @@ namespace ui {
         // frame foresees from.
         struct TextMark { id: Id = NO_ID, region: u32 = tree::NONE, element: u32 = tree::NONE, lo: i32 = 0, hi: i32 = 0, full: i32 = 0, width: i32 = 0, y: i32 = 0, inner: i32 = 0 }
 
-        // How many long texts a frame lays out and looks at after it is solved.
-        const TEXT_MARKS: usize = 64
-
         // `index` finds a region of `last` by id: open addressing over a power of two at least twice
         // the table, a slot holding a place plus one.
         struct State {
@@ -310,8 +307,8 @@ namespace ui {
             let lists = try alloc::make(RowRegion, S){ realloc, &heap, count = ROW_LISTS }
             let marks = try alloc::make(RowMark, S){ realloc, &heap, count = rows_room }
             let last_marks = try alloc::make(RowMark, S){ realloc, &heap, count = rows_room }
-            let texts = try alloc::make(TextMark, S){ realloc, &heap, count = TEXT_MARKS }
-            let last_texts = try alloc::make(TextMark, S){ realloc, &heap, count = TEXT_MARKS }
+            let texts = try alloc::make(TextMark, S){ realloc, &heap, count = @as(usize, cap.long_texts) }
+            let last_texts = try alloc::make(TextMark, S){ realloc, &heap, count = @as(usize, cap.long_texts) }
             return State{
                 regions, count = 0, last, last_count = 0, open, open_count = 0, index, pass = 0,
                 wheel_x_to = NO_ID, wheel_y_to = NO_ID, wheel_x = 0.0, wheel_y = 0.0,

@@ -3721,8 +3721,8 @@ held every element and line drawn and the app showed only its last 200 KB.
   last frame's kept by id), the view its region's area (cut to what is around it), and the check
   after the solve uses the same three: a long text that did not draw all of itself in view, or was
   broken at another width than it got (both held at 0), asks for another frame, and the next one
-  covers it, under a transform and in a region shown in part too. A frame lays out `TEXT_MARKS`
-  (64) long texts this way; one past them is drawn as foreseen and counted as dropped. Only the
+  covers it, under a transform and in a region shown in part too. A frame lays out `Capacity.long_texts`
+  (1,024 by default) long texts this way; one past them is drawn as foreseen and counted as dropped. Only the
   drawn lines' bytes are copied into the frame's text; a line of more than 2,048 bytes (spaces that
   hang past the edge) is drawn only as far as its element is wide. Considered and refused: choosing the lines at emit (the
   frame would have to hold the program's text, or copy all of it); one element a line (a megabyte

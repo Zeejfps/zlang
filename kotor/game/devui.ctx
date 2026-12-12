@@ -96,7 +96,7 @@ namespace devui {
         let f = found ifnull { return }
         let cap = ui::Capacity{
             elements = 1024, text = 16384, cmds = 4096, clips = 64, hits = 1024, states = 256, nodes = 1024, fonts = 2,
-            scopes = 64, layers = 8, lines = 1024, measures = 64, shaped = 64,
+            scopes = 64, layers = 8, lines = 1024, measures = 64, shaped = 64, long_texts = 16,
         }
         let made = ui::make{ realloc = heap::alloc, heap = w.heap, cap } iferr { return }
         let gui = alloc::new(ui::Ui, heap::Heap){ realloc = heap::alloc, heap = w.heap, value = made } iferr { return }

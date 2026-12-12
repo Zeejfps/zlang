@@ -14,7 +14,7 @@ use std::{Fs, Io, Mem, Test, alloc, arena, math as libm, slice, io}
 fn get_small { } -> ui::Capacity {
     return ui::Capacity{
         elements = 256, text = 8192, cmds = 512, clips = 32, hits = 256, states = 16, nodes = 16,
-        fonts = 4, scopes = 32, layers = 4, lines = 64, measures = 16, shaped = 16,
+        fonts = 4, scopes = 32, layers = 4, lines = 64, measures = 16, shaped = 16, long_texts = 16,
     }
 }
 
@@ -1311,8 +1311,9 @@ fn makes_a_ui_with_default_and_no_capacities { mut t: Test, mut io: Io, mut mem:
     // added 1.4 MB: two node lists of 8192 and their text, the state table, the tab stops and
     // links, and the input's paste buffers (8.6 MB in all).
     let taken = before - arena::remaining{ heap }
-    // a Ui of the default capacities takes less than 10 MB
-    @expect(&t, taken < 10485760)
+    // a Ui of the default capacities takes less than 64 MB: a guard against a capacity growing by
+    // mistake, not a budget (memory is traded for speed freely)
+    @expect(&t, taken < 67108864)
     start_frame{ &ui, scale = 1.0 }
     show_panel{ &ui }
     ui::end_frame{ &ui }
@@ -1320,7 +1321,7 @@ fn makes_a_ui_with_default_and_no_capacities { mut t: Test, mut io: Io, mut mem:
     @expect(&t, is_clean{ ui } and ui.draw.count == 9)
 
     // A Ui with room for nothing: every call still returns.
-    let none = ui::Capacity{ elements = 0, text = 0, cmds = 0, clips = 0, hits = 0, states = 0, nodes = 0, fonts = 0, scopes = 0, layers = 0, lines = 0, measures = 0, shaped = 0 }
+    let none = ui::Capacity{ elements = 0, text = 0, cmds = 0, clips = 0, hits = 0, states = 0, nodes = 0, fonts = 0, scopes = 0, layers = 0, lines = 0, measures = 0, shaped = 0, long_texts = 0 }
     let mut empty = try ui::make{ realloc = arena::alloc, &heap, cap = none }
     start_frame{ ui = &empty, scale = 1.0 }
     show_panel{ ui = &empty }

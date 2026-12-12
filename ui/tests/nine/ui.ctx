@@ -62,7 +62,7 @@ fn make_scene {} -> Scene {
 fn make_ui { mut heap: arena::Arena } -> !ui::Ui {
     let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{
         elements = 256, text = 4096, cmds = 256, clips = 16, hits = 64, states = 16, nodes = 32,
-        fonts = 2, scopes = 32, layers = 4, lines = 64, measures = 16, shaped = 16,
+        fonts = 2, scopes = 32, layers = 4, lines = 64, measures = 16, shaped = 16, long_texts = 16,
     } }
     ui::set_theme{ &ui, theme = ui::make_dark_theme{} }
     let def = try ui_test::make_test_font{ realloc = arena::alloc, &heap }

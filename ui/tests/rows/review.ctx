@@ -412,7 +412,8 @@ fn counts_long_texts_past_the_frames_room { mut t: Test, mut mem: Mem } -> ! {
     let mut h = heap::new{ &mem }
     let mut w = try make_world{ &heap, scale = 1.0 }
     let mut many = list::new(ui::TextLines){ realloc = heap::alloc, heap = &h }
-    for _ in 0..70 { try list::push{ list = &many, item = ui::make_text_lines{ heap = &h } } }
+    let room = w.ui.scroll.texts.len
+    for _ in 0..room + 6 { try list::push{ list = &many, item = ui::make_text_lines{ heap = &h } } }
     ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_many{ lines = list::items{ list = many }, _ } }
     @expect(&t, w.ui.stats.dropped == 6)
 }

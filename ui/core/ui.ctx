@@ -48,6 +48,7 @@ namespace ui {
         elements: u32 = 8192, text: u32 = 262144, cmds: u32 = 32768, clips: u32 = 256, hits: u32 = 8192,
         states: u32 = 2048, nodes: u32 = 8192, fonts: u32 = 16, scopes: u32 = 128, layers: u32 = 64,
         lines: u32 = 8192, measures: u32 = 1024, shaped: u32 = 1024,
+        long_texts: u32 = 1024,     // long texts (ui::add_long_text) a frame lays out and checks after it is solved
     }
 
     // Behaviour the program may change at any time.
