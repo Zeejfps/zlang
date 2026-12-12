@@ -1,0 +1,47 @@
+# A walk through the windows sample's floating dock windows (--dock; dock.ctx says what each
+# does), for its --script. It drives the main window, 960 by 620 units; a tab let go outside every
+# window opens a floating window there, its client area 40 units left of the pointer and 14 above
+# it, as large as the group the tab left. Headless, the hidden windows lie where they would be shown,
+# so this needs room right of the main window on the main monitor (1060 pixels at scale 1).
+#
+#   kotor/tools/ctxc run ui/samples/windows -- --dock --headless --script ui/samples/windows/dock.txt --layout ui/out/windows-dock.json --shots ui/out
+#
+# and then, with the floating window that run left, ui/samples/windows/dock-over.txt.
+
+frames 3
+
+# notes.txt torn off: pressed on its tab, dragged right of the main window, let go there.
+move 360 14
+frames 1
+down
+frames 1
+move 380 30
+frames 2
+move 1000 100
+frames 3
+up
+frames 4
+
+# todo.txt (where notes.txt was) dragged over the floating window's middle: it joins notes.txt.
+move 360 14
+frames 1
+down
+frames 1
+move 380 30
+frames 2
+move 1328 319
+frames 3
+up
+frames 4
+
+# Output dragged to the floating window's bottom quarter: the floating window splits.
+move 254 484
+frames 1
+down
+frames 1
+move 270 470
+frames 2
+move 1328 600
+frames 3
+up
+frames 4

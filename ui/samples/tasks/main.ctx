@@ -165,7 +165,7 @@ fn run {
 
 // The application's part of each turn: its frame (a frame that changed its state owes one more, and
 // Quit ends the loop); after it, the zoom of View > Zoom on the --scale for the next frame.
-fn take_turn { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut ui: ui::Ui, turn: ui_desk::Turn } -> ui_desk::Reply {
+fn take_turn { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: ui_desk::Turn } -> ui_desk::Reply {
     match turn {
         frame => {
             let before = @hash(shell.app)

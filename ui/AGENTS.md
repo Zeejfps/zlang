@@ -89,6 +89,9 @@ What follows from it, and what a reviewer checks:
   at its own last width.
 - A splitter's sizes are the program's, kept in logical units (`SplitSize::keep`) or as a fraction
   (`share`), never as pixels; a bar's drag works as a window's (below).
+- A floating dock window's place is a `ui::Placement` (its monitor's name, its position from that
+  monitor's top left and its size, in that monitor's units), kept in the dock's layout; the host
+  turns it into window coordinates by 12.5's placement rule and back, never the widget.
 - A window's place and size are logical state. A drag adds the pointer's pixels to the pixel place
   it had at the press and stores the result over the scale, which converts back to the same pixel:
   that, not adding `drag_x / scale` to a logical value, is what keeps a dragged window from drifting.
@@ -145,7 +148,7 @@ kotor/tools/ctxc test ui/tests/layout                  # stages 5 and 6: the Ui,
 kotor/tools/ctxc test ui/tests/input                   # stage 7: input, interaction, focus, state, nodes, the driver
 kotor/tools/ctxc test ui/tests/layers                  # stage 8: overlays, windows, modals, popups, tooltips, scroll regions
 kotor/tools/ctxc test ui/tests/widgets                 # stages 9 to 12: the stock widgets (basic.ctx, windows.ctx, data.ctx, keys.ctx, split.ctx)
-kotor/tools/ctxc test ui/tests/dock                    # stage 12.4: the dock's layout without a Ui (random moves, saving) and the widget scripted
+kotor/tools/ctxc test ui/tests/dock                    # stages 12.4 and 12.6: the dock's layout without a Ui (random moves, saving, floating roots) and the widget scripted, across two Uis too
 kotor/tools/ctxc test ui/tests/nine                    # 9-slice pictures (PLAN.md section 11.1): add_nine, Box.nine, the framed widgets
 kotor/tools/ctxc test ui/tests/tween                   # tweens (PLAN.md section 11.2): curves, sampled and kept tweens, motion off, Box.transform
 kotor/tools/ctxc test ui/tests/sdl                     # the SDL host's conversions, from raw SDL_Event bytes to a Ui, and the placement rule (12.5) with monitors as rectangles (no window)
@@ -170,6 +173,10 @@ kotor/tools/ctxc run ui/samples/windows                # several windows (PLAN.m
 kotor/tools/ctxc run ui/samples/windows -- --headless --script ui/samples/windows/tour.txt --shots ui/out   # its walk-through; ui/out/windows-*.png, one a window
 kotor/tools/ctxc run ui/samples/windows -- --headless --script ui/samples/windows/over.txt --shots ui/out   # a card from the main window held over the second
 kotor/tools/ctxc run ui/samples/windows -- --headless --scale 1.25 --second-zoom 1.5 --shots ui/out   # each window at its own scale
+kotor/tools/ctxc run ui/samples/windows -- --dock --layout ui/out/windows-dock.json   # floating dock windows (PLAN.md section 12.6; dock.ctx says what to try)
+kotor/tools/ctxc run ui/samples/windows -- --dock --headless --script ui/samples/windows/dock-out.txt --shots ui/out   # a tab held outside: the outline in windows-dock-preview.png
+kotor/tools/ctxc run ui/samples/windows -- --dock --headless --script ui/samples/windows/dock.txt --layout ui/out/windows-dock.json --shots ui/out   # torn off, joined, split, written (needs room right of the main window)
+kotor/tools/ctxc run ui/samples/windows -- --dock --headless --script ui/samples/windows/dock-over.txt --layout ui/out/windows-dock.json --shots ui/out   # read back: the window where it was, a tab over it
 kotor/tools/ctxc run l10n/tools/strings -- ui/strings ui/core/strings.ctx ui::tr        # after editing ui/strings/*.ftl
 kotor/tools/ctxc run l10n/tools/strings -- ui/samples/gallery/strings ui/samples/gallery/strings.ctx gallery::tr
 kotor/tools/ctxc test l10n/tests                       # l10n itself: the generator's checks, CLDR's plural samples, the chain, numbers
@@ -204,8 +211,10 @@ the language's first (`l10n::get_script_for`), then a face of symbols that has e
 The options but `--page` and `--fallback` are ui/desk's (`ui/desk/options.ctx`), which demo_gl,
 tasks, the windows sample and zultree's desktop app share with its loop; the windows sample adds
 `--second-zoom Z` (the second window's zoom on the main's) and `--shots DIR` (every window's last
-frame as `DIR/windows-NAME.png`). A program on the desk writes only its own part: the options it
-adds, its fonts, and a function the loop calls with a window's Ui for each `ui_desk::Turn`
+frame as `DIR/windows-NAME.png`), and `--dock` (floating dock windows instead of the cards) with
+`--layout PATH` (read at the start, written whenever it changes and at the end). A program on the desk writes only its own part: the options it
+adds, its fonts, and a function (`ui_desk::Program`: the desk, SDL, the console and the file
+system, so a turn may save what changed) the loop calls with a window's Ui for each `ui_desk::Turn`
 (`ui/desk/loop.ctx` says what each is).
 
 **Words are messages.** Every word a sample or the library draws is a Fluent message
@@ -312,7 +321,8 @@ are ignored in the compare, so a checkout with Windows line ends still matches.
 ui/
   AGENTS.md PLAN.md .gitignore     (.gitignore: /out/ and *.actual.txt)
   core/       namespace ui         values, draw list, numbers, fonts and text, the Ui, ids, tree, layout, emit
-    types.ctx   Rect (i32 pixels), Color, Uv, Sides (i32), RectStyle, TextEffect, Cmd, Clip, Region, FontDef, DrawList
+    types.ctx   Rect (i32 pixels), Placement (a window's saved place, 12.5's, kept by a dock's layout), Color, Uv,
+                Sides (i32), RectStyle, TextEffect, Cmd, Clip, Region, FontDef, DrawList
     draw.ctx    ui::draw: make, reset, add, add_clip, add_rect, add_image, add_line, add_text, add_text_effect, add_host
     num.ctx     pick_min/max, clamp_f32, clamp_i32; the pixel helpers: MAX_PIXELS,
                 hold_pixels, add_pixels, sub_pixels, floor_pixels, ceil_pixels, round_pixels, hold_scale,
@@ -379,7 +389,7 @@ ui/
                 add_menu_separator, begin_context_menu, begin_button_menu (below a button); an item's `opts.shortcut` is drawn in a shortcut column and
                 works with its menu closed (a closed menu gives an open, silent scope on a frame with strokes left)
     drag.ctx    Payload, Drop, begin_drag (the ghost in the front overlay), accept_drop, is_dragging,
-                has_dragged (a release that ends a drag is no click)
+                has_dragged (a release that ends a drag is no click), find_drag (the drag on wherever the pointer is)
     list.ctx    begin_list, begin_list_row; make_part_id
     tree.ctx    begin_tree_node
     tabs.ctx    begin_tabs, begin_tab
@@ -391,15 +401,21 @@ ui/
                 eight parts; the bars recorded after the parts, over their content); share_split, spread_pixels
                 (the parts' pixels: kept sizes, shares by edges at the nearest pixel), put_split_pixels (a move
                 written back into the program's sizes)
-    dock_layout.ctx  DockLayout (64 nodes, 256 tabs, 8 roots: plain data, no Ui), DockNode, DockPlace (in_group,
-                beside, at_edge), DockFault; add_dock_tab, move_dock_tab, close_dock_tab, show_dock_tab,
-                set_dock_size, set_keep_when_empty, keep_dock_tabs (each keeps the layout well formed or
-                refuses), find_dock_group, list_dock_tabs, find_dock_fault, get_dock_least, place_dock_nodes
+    dock_layout.ctx  DockLayout (64 nodes, 256 tabs, 8 roots: plain data, no Ui; `tab_last`, each tab's last place in
+                root 0, kept naming a live group; `places`, the floating roots' windows), DockNode, DockPlace
+                (in_group, beside, at_edge), DockFault; add_dock_tab, move_dock_tab, close_dock_tab, show_dock_tab,
+                set_dock_size, set_keep_when_empty, keep_dock_tabs, and for floating windows (12.6) float_dock_tab,
+                return_dock_tab, close_dock_root, move_dock_root (each keeps the layout well formed or refuses),
+                find_dock_group, list_dock_tabs, find_dock_fault, find_dock_stand_in, get_dock_least, place_dock_nodes
                 (a root in pixels, as the splitters lay it out: a drop's preview and its least-size check)
-    dock.ctx    DockOpts, DockStep, Dock, begin_dock, next_dock (a loop: `dock.step` is a tab's header, a
-                panel or a kept group's empty content), set_dock_tab, begin_dock_tab_menu, focus_dock_tab;
-                strips (▾ list, ⋮ menu), drags (drag.ctx), drops, keys; `changed` and `closed` after the loop
-    dock_save.ctx write_dock, read_dock (JSON with a version; every fault refuses: bad_dock{ fault })
+    dock.ctx    DockOpts (`windows`: the DockWindows the docks of several windows share), DockStep, Dock, begin_dock,
+                next_dock (a loop: `dock.step` is a tab's header, a panel or a kept group's empty content), set_dock_tab,
+                begin_dock_tab_menu, focus_dock_tab; strips (▾ list, ⋮ menu), drags (drag.ctx), drops, keys; across
+                windows (12.6): DockCarry (what is dragged), the drag published, another window's previewed, the tab
+                menu's Open in a new window and Dock back, add_dock_outline (the preview window's picture);
+                `changed` and `closed` after the loop
+    dock_save.ctx write_dock, read_dock (JSON, version 2 with the floating roots' places and the last places;
+                version 1 reads; every fault refuses: bad_dock{ fault })
   samples/gallery/  namespace gallery  every widget, no main: gallery.ctx (the page switcher, the theme
                                    switch: dark, light, system; the host keeps `system_dark`) and one
                                    page a file (page_basic.ctx shows the kinds, a diff and the marks), page_basic.ctx, page_text.ctx,
@@ -420,12 +436,17 @@ ui/
                                    strings/en.ftl (its build makes tr:: of it)
   samples/windows/                 program: several windows (12.5) on the desk: two lists a card is dragged
                                    between, an owned tools window, a preview window that follows a drag
-                                   outside both; tour.txt, over.txt, strings/en.ftl (its build makes tr::)
+                                   outside both; tour.txt, over.txt, strings/en.ftl (its build makes tr::);
+                                   with --dock (dock.ctx, 12.6) a dock whose tabs tear off into floating
+                                   windows, --layout saved; dock.txt, dock-over.txt, dock-out.txt
   desk/       namespace ui_desk    the host the programs share, on sdl, gl and stage (12.5): options.ctx
                                    (Options, read_option, get_value, finish_options), desk.ctx (Desk, open,
                                    close, add_window, open_preview, remove_window, owe_frame, set_zoom,
                                    write_shot, say_failure, the monitor following), loop.ctx (run, Turn,
-                                   Reply: the event-driven loop over a Ui a window, scripts, idle)
+                                   Reply: the event-driven loop over a Ui a window, scripts, idle), dock.ctx
+                                   (12.6: Docks, open_docks, follow_docks, take_docks_event, find_window_root,
+                                   is_docks_preview: floating dock windows matched to the layout's roots, the
+                                   drags between windows and the title bar's, the outline preview)
   stage/      namespace ui_stage   the staged level: instances, clip slots, atlas and glyph cache, batching, passes;
                                    its canvas is the surface in device pixels
   fonts/      namespace ui_fonts   outline fonts: FreeType rasterises, HarfBuzz shapes; the TextProvider.
@@ -446,8 +467,11 @@ ui/
   sdl/        namespace ui_sdl     the SDL2 host: windows, events routed to their window (`Routed`; pointer in device
                                    pixels), requests, sizes and scale a window; windows.ctx (several windows on one
                                    GL context, make_current, the pointer across windows, set_owner, preview
-                                   windows, the monitors and their following), place.ctx (Monitor, Placement,
-                                   the pure placement rule), owner_windows.ctx, owner_macos.ctx, owner_x11.ctx
+                                   windows, the monitors and their following, find_window_below), place.ctx
+                                   (Monitor, Placement (ui::Placement), the pure placement rule), title.ctx
+                                   (12.6: watch_title_bar, follow_title_drag: a title bar's drag in the
+                                   program's loop; on Windows a comctl32 subclass that keeps the OS's modal
+                                   move loop from starting), owner_windows.ctx, owner_macos.ctx, owner_x11.ctx
                                    (set_owner's calls, opened by SDL_LoadObject; only Windows' has run);
                                    the system's theme (host.ctx: SystemTheme, get_system_theme, Event::theme_changed,
                                    set_window_theme), one file a platform: theme_windows.ctx (registry, an event filter
@@ -488,9 +512,11 @@ ui/
   tests/scene/                     the scripted widget tests' harness (no build.ctx: tests/widgets and tests/dock add
                                    it): make_ui, make_driver, make_dump, write_frame, write_nodes, count_text,
                                    find_rect, is_rect, hover_node, click_right, has_node_flag
-  tests/dock/                      the dock (12.4): main.ctx (the scene), layout.ctx (the calls without a Ui, the
-                                   property test over random moves, pixels, saving), widget.ctx (every behaviour
-                                   at scales 1 and 1.5; goldens golden/dock-1x, dock-1.5x, dock-en-XA)
+  tests/dock/                      the dock (12.4, 12.6): main.ctx (the scene), layout.ctx (the calls without a Ui, the
+                                   property test over random moves and the floating calls, pixels, saving), widget.ctx
+                                   (every behaviour at scales 1 and 1.5; goldens golden/dock-1x, dock-1.5x,
+                                   dock-en-XA), float.ctx (floating roots, last places, saving version 2 without a
+                                   Ui), windows.ctx (two Uis sharing a DockWindows, the test playing the host)
   tests/widgets/                   main.ctx (what each file has)
                                    and a file of tests a stage: basic.ctx (9), field.ctx (10), windows.ctx (11), data.ctx
                                    (12), with goldens golden/basic-*, field-*, windows-*, data-*; theme.ctx (12.1: derived

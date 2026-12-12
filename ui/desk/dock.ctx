@@ -1,0 +1,299 @@
+// ui_desk: docking in several windows (plan section 12.6), the host's part. A program whose main
+// window draws a dock (root 0 of a `ui::DockLayout`) keeps a `Docks` beside its layout, gives each
+// window's dock `&docks.windows` (`ui::DockOpts.windows`), and calls this file in its turns:
+//
+//   tick              `follow_docks`: the floating windows made to match the layout's roots (one
+//                     opened, owned by the main window, at its root's place, for each new root; one
+//                     closed for each root emptied; one moved where its root's place says), where
+//                     every root's window is, and the drags between windows: a tab's (where the
+//                     pointer is on the desktop, the window under it told and owed a frame, the
+//                     preview window at the outline of a window torn off outside every window) and
+//                     a floating window's title bar's (its every tab dropped where the window under
+//                     the pointer's dock says). True when the layout changed: save it then.
+//   event             `take_docks_event`: a floating window's close button sends its tabs back
+//                     (`ui::close_dock_root`) and closes it; a floating window moved or resized
+//                     keeps its new place in the layout.
+//   frame{ window }   `find_window_root` says which root the window's dock draws, and
+//                     `is_docks_preview` whether it is the preview window, which draws
+//                     `ui::add_dock_outline`.
+//
+// A floating window's Ui is the program's `uis[window.slot]`, as for any window: the program makes
+// Uis for as many windows as it may have (the main window, the preview, and seven floating ones).
+//
+// A script drives the main window's Ui, and cannot move the system's pointer: in a scripted run the
+// desktop point of a drag is the main window's pointer on the desktop (`ui_sdl::to_screen_point`),
+// as 12.5's sample does, so a tab can be torn off and dragged over a floating window by a script.
+// A drag that starts in a floating window, and a title bar's, are the real pointer's.
+namespace ui_desk {
+    // The least size of a floating window, in logical units.
+    const FLOAT_LEAST_WIDTH: f32 = 220.0
+    const FLOAT_LEAST_HEIGHT: f32 = 150.0
+    // Where the pointer is on a window torn off: this many units right of its client area's left
+    // and below its top, on the tab it holds.
+    const FLOAT_GRIP_X: f32 = 40.0
+    const FLOAT_GRIP_Y: f32 = 14.0
+
+    struct Docks {
+        windows: ui::DockWindows,                  // what the program's docks share: give `&docks.windows` to each
+        roots: [8]?ui_sdl::Window,                 // each root's window: root 0 the main window
+        put: [8]ui::Placement,                     // where each floating window was last put or found
+        preview: ui_sdl::Window, preview_shown: bool,
+        zoom: f32,                                 // the floating windows' zoom on their monitor's scale
+        title: [256]u8, title_len: usize,          // the floating windows' title
+        over: ?ui_sdl::Window,                     // the window last told where a drag is, owed a frame when it leaves
+        dragged: ?u8,                              // the floating root whose window's title bar is being dragged
+    }
+
+    // The desk's docking: a preview window (hidden until a drag needs it) at `opacity`, floating
+    // windows at `zoom` titled `title` (the program's words).
+    fn open_docks { mut desk: Desk, mut sdl: ui_sdl::Sdl, zoom: f32, opacity: f32, title: []u8 } -> !Docks {
+        let preview = try open_preview{ &desk, &sdl, width = 200.0, height = 150.0, zoom, opacity }
+        let mut docks = Docks{
+            windows = ui::DockWindows{ .. }, roots = [null; 8], put = [ui::Placement{ .. }; 8],
+            preview, preview_shown = false, zoom, title = [0; 256], title_len = 0, over = null, dragged = null,
+        }
+        docks.roots[0] = ui_sdl::MAIN_WINDOW
+        let n = @min(title.len, docks.title.len)
+        for i in 0..n { docks.title[i] = title[i] }
+        docks.title_len = n
+        return docks
+    }
+
+    // The root whose dock `window` draws, or null (the preview, a window of the program's own).
+    fn find_window_root { docks: Docks, window: ui_sdl::Window } -> ?u8 {
+        for w at r in docks.roots {
+            if w == window { return @as(u8, r) }
+        }
+        return null
+    }
+
+    fn is_docks_preview { docks: Docks, window: ui_sdl::Window } -> bool { return docks.preview == window }
+
+    // A turn of the loop (above). True when the layout changed.
+    // `main` is the main window's Ui, whose pointer a script moves.
+    fn follow_docks { mut docks: Docks, mut desk: Desk, mut sdl: ui_sdl::Sdl, mut layout: ui::DockLayout, main: ui::Ui } -> bool {
+        let mut changed = match_float_windows{ &docks, &desk, &sdl, &layout }
+        for w at r in docks.roots {
+            let window = w ifnull { continue }
+            docks.windows.places[r] = ui_sdl::get_window_placement{ &sdl, host = desk.host, window }
+        }
+        if follow_title_bar{ &docks, &desk, &sdl, &layout } { changed = true }
+        follow_tab_drag{ &docks, &desk, &sdl, main }
+        if changed { _ = match_float_windows{ &docks, &desk, &sdl, &layout } }
+        return changed
+    }
+
+    // An event of the loop (above): true when the layout changed.
+    fn take_docks_event { mut docks: Docks, mut desk: Desk, mut sdl: ui_sdl::Sdl, mut layout: ui::DockLayout, window: ?ui_sdl::Window, event: ui_sdl::Event } -> bool {
+        let w = window ifnull { return false }
+        let root = find_window_root{ docks, window = w } ifnull { return false }
+        if root == 0 { return false }
+        match event {
+            close => {
+                _ = ui::close_dock_root{ &layout, root }
+                if layout.roots[root] != ui::DOCK_NONE { return false }
+                close_float_window{ &docks, &desk, &sdl, root }
+                return true
+            }
+            // While its title bar is dragged the window is moved each turn; its place is kept when
+            // the drag ends.
+            moved => { return docks.dragged != root and keep_float_place{ &docks, &desk, &sdl, &layout, root } }
+            resized => { return keep_float_place{ &docks, &desk, &sdl, &layout, root } }
+            else => { return false }
+        }
+    }
+
+    // Where floating window `root` is now, kept in the layout: true when it moved.
+    fn keep_float_place { mut docks: Docks, mut desk: Desk, mut sdl: ui_sdl::Sdl, mut layout: ui::DockLayout, root: u8 } -> bool {
+        let window = docks.roots[root] ifnull { return false }
+        let place = ui_sdl::get_window_placement{ &sdl, host = desk.host, window }
+        docks.put[root] = place
+        if layout.places[root] == place { return false }
+        layout.places[root] = place
+        return true
+    }
+
+    // The floating windows made to match the layout's roots: opened, closed, moved. True when a
+    // window opened somewhere else than its place said (a monitor that is gone: on the main one),
+    // which is then the layout's.
+    fn match_float_windows { mut docks: Docks, mut desk: Desk, mut sdl: ui_sdl::Sdl, mut layout: ui::DockLayout } -> bool {
+        let mut changed = false
+        for r in 1..ui::DOCK_ROOTS {
+            let root = @as(u8, r)
+            let has = layout.roots[r] != ui::DOCK_NONE
+            if not has {
+                if docks.roots[r] != null { close_float_window{ &docks, &desk, &sdl, root } }
+                continue
+            }
+            if let window = docks.roots[r] {
+                if layout.places[r] != docks.put[r] {
+                    _ = ui_sdl::put_window{ &sdl, host = desk.host, window, placement = layout.places[r] }
+                    if desk.headless { size_hidden{ &desk, &sdl, slot = @as(usize, window.slot), center = false } }
+                    if keep_float_place{ &docks, &desk, &sdl, &layout, root } { changed = true }
+                    owe_frame{ &desk, window }
+                }
+                continue
+            }
+            let place = layout.places[r]
+            // Headless a window's pixels are its units times the zoom, where a place is in its
+            // monitor's units: sized so, it keeps its place's size in pixels, as a shown one does.
+            let k = if desk.headless { get_monitor_scale{ &desk, place } / ui::hold_scale{ scale = docks.zoom } } else { 1.0 }
+            let width = @max(place.width, FLOAT_LEAST_WIDTH) * k
+            let height = @max(place.height, FLOAT_LEAST_HEIGHT) * k
+            let window = add_window{ &desk, &sdl, title = "Dock", width, height, zoom = docks.zoom,
+                least_width = FLOAT_LEAST_WIDTH, least_height = FLOAT_LEAST_HEIGHT, owner = ui_sdl::MAIN_WINDOW, place } iferr { continue }
+            ui_sdl::set_window_title{ &sdl, host = desk.host, window, title = docks.title[..docks.title_len] }
+            ui_sdl::watch_title_bar{ &sdl, host = &desk.host, window }
+            docks.roots[r] = window
+            if keep_float_place{ &docks, &desk, &sdl, &layout, root } { changed = true }
+        }
+        return changed
+    }
+
+    // Window coordinates a unit on the monitor `place` names, else the main one.
+    fn get_monitor_scale { mut desk: Desk, place: ui::Placement } -> f32 {
+        let monitors = ui_sdl::get_monitors{ host = &desk.host }
+        if monitors.len == 0 { return 1.0 }
+        let at = ui_sdl::find_monitor_named{ monitors, name = place.monitor[..@min(@as(usize, place.monitor_len), place.monitor.len)] } ifnull ui_sdl::find_main_monitor{ monitors }
+        return ui::hold_scale{ scale = monitors[at].scale }
+    }
+
+    fn close_float_window { mut docks: Docks, mut desk: Desk, mut sdl: ui_sdl::Sdl, root: u8 } {
+        let window = docks.roots[root] ifnull { return }
+        if docks.over == window { docks.over = null }
+        if docks.dragged == root { docks.dragged = null }
+        remove_window{ &desk, &sdl, window }
+        docks.roots[root] = null
+        docks.put[root] = ui::Placement{ .. }
+    }
+
+    // A floating window's title bar dragged (ui_sdl::follow_title_drag): its every tab carried, the
+    // window below the pointer told where; when the button comes up over a dock that has a place
+    // for them, they go there (`ui::move_dock_root`) and the window closes. True when the layout
+    // changed (the drop, or the window's new place).
+    fn follow_title_bar { mut docks: Docks, mut desk: Desk, mut sdl: ui_sdl::Sdl, mut layout: ui::DockLayout } -> bool {
+        let drag = ui_sdl::follow_title_drag{ &sdl, host = &desk.host } ifnull { return false }
+        let root = find_window_root{ docks, window = drag.window } ifnull { return false }
+        if root == 0 { return false }
+        let mut changed = false
+        if docks.dragged != root {
+            docks.dragged = root
+            let p = layout.places[root]
+            docks.windows.carry = ui::DockCarry{ root, whole = true, width = p.width, height = p.height, .. }
+        }
+        point_dock_windows{ &docks, &desk, &sdl, x = drag.x, y = drag.y, skip = drag.window, outline = false }
+        if not drag.ended { return false }
+        let w = docks.windows
+        if w.over != ui::DOCK_NONE and w.target_root == w.over {
+            if let to = w.target {
+                if ui::move_dock_root{ &layout, root, to } { changed = true }
+            }
+        }
+        if layout.roots[root] != ui::DOCK_NONE and keep_float_place{ &docks, &desk, &sdl, &layout, root } { changed = true }
+        docks.dragged = null
+        drop_carry{ &docks, &desk, &sdl }
+        return changed
+    }
+
+    // A tab's drag, published by its dock: the pointer found on the desktop (in a script, the main
+    // window's pointer there), and the windows told.
+    fn follow_tab_drag { mut docks: Docks, mut desk: Desk, mut sdl: ui_sdl::Sdl, main: ui::Ui } {
+        if docks.dragged != null { return }
+        let carry = docks.windows.carry ifnull {
+            drop_carry{ &docks, &desk, &sdl }
+            return
+        }
+        let source = docks.roots[@as(usize, carry.root) % ui::DOCK_ROOTS] ifnull { return }
+        let mut x: i32 = 0
+        let mut y: i32 = 0
+        if desk.scripted and source == ui_sdl::MAIN_WINDOW {
+            let p = ui::get_pointer{ ui = main }
+            let screen = ui_sdl::to_screen_point{ &sdl, host = desk.host, window = source, x = p.x, y = p.y }
+            x = screen.x
+            y = screen.y
+        } else {
+            let p = ui_sdl::get_screen_pointer{ &sdl }
+            x = p.x
+            y = p.y
+        }
+        point_dock_windows{ &docks, &desk, &sdl, x, y, skip = null, outline = true }
+        owe_frame{ &desk, window = source }
+    }
+
+    // The pointer at `x`, `y` on the desktop during a drag: the window under it (past `skip`) told
+    // where, in its device pixels, and owed a frame; over none, with `outline`, the preview window
+    // shown where a window torn off would open, and that place given to the docks.
+    fn point_dock_windows { mut docks: Docks, mut desk: Desk, mut sdl: ui_sdl::Sdl, x: i32, y: i32, skip: ?ui_sdl::Window, outline: bool } {
+        let found = ui_sdl::find_window_below{ &sdl, host = desk.host, x, y, skip }
+        if let old = docks.over { owe_frame{ &desk, window = old } }
+        docks.over = null
+        docks.windows.over = ui::DOCK_NONE
+        docks.windows.outside = found == null
+        if let window = found {
+            if let root = find_window_root{ docks, window } {
+                let at = ui_sdl::to_window_pixels{ &sdl, host = desk.host, window, x, y }
+                docks.windows.over = root
+                docks.windows.x = at.x
+                docks.windows.y = at.y
+                docks.over = window
+                owe_frame{ &desk, window }
+            }
+        }
+        if not docks.windows.outside or not outline {
+            hide_dock_preview{ &docks, &desk, &sdl }
+            return
+        }
+        // Over no window: a window of the carried group's size, the pointer on its tab.
+        let carry = docks.windows.carry ifnull { return }
+        let monitors = ui_sdl::get_monitors{ host = &desk.host }
+        let at = ui_sdl::find_overlapping_monitor{ monitors, rect = ui_sdl::Rect{ x, y, w = 1, h = 1 } } ifnull ui_sdl::find_main_monitor{ monitors }
+        let s = if at < monitors.len { ui::hold_scale{ scale = monitors[at].scale } } else { 1.0 }
+        let width = @max(carry.width, FLOAT_LEAST_WIDTH)
+        let height = @max(carry.height, FLOAT_LEAST_HEIGHT)
+        let rect = ui_sdl::Rect{
+            x = ui::sub_pixels{ a = x, b = ui::round_pixels{ v = FLOAT_GRIP_X * s } }, y = ui::sub_pixels{ a = y, b = ui::round_pixels{ v = FLOAT_GRIP_Y * s } },
+            w = ui::round_pixels{ v = width * s }, h = ui::round_pixels{ v = height * s },
+        }
+        docks.windows.place = ui_sdl::to_placement{ rect, monitors, frame = ui_sdl::get_window_frame{ &sdl, host = desk.host, window = ui_sdl::MAIN_WINDOW } }
+        show_dock_preview{ &docks, &desk, &sdl, rect }
+    }
+
+    // The drag is over: the docks' parts of it cleared, the preview hidden, the window it was over
+    // owed a frame (its preview goes).
+    fn drop_carry { mut docks: Docks, mut desk: Desk, mut sdl: ui_sdl::Sdl } {
+        if let old = docks.over { owe_frame{ &desk, window = old } }
+        docks.over = null
+        docks.windows.carry = null
+        docks.windows.over = ui::DOCK_NONE
+        docks.windows.outside = false
+        docks.windows.target = null
+        docks.windows.target_root = ui::DOCK_NONE
+        hide_dock_preview{ &docks, &desk, &sdl }
+    }
+
+    // The preview window at `rect` (window coordinates), shown.
+    fn show_dock_preview { mut docks: Docks, mut desk: Desk, mut sdl: ui_sdl::Sdl, rect: ui_sdl::Rect } {
+        let window = docks.preview
+        let slot = @as(usize, window.slot)
+        let sizes = ui_sdl::get_sizes{ &sdl, host = desk.host, window, zoom = docks.zoom }
+        let old = ui_sdl::get_window_rect{ &sdl, host = desk.host, window }
+        if old.w != rect.w or old.h != rect.h {
+            ui_sdl::set_window_size{ &sdl, host = desk.host, window, width = ui::round_pixels{ v = @as(f32, rect.w) * sizes.pointer_scale },
+                height = ui::round_pixels{ v = @as(f32, rect.h) * sizes.pointer_scale }, pointer_scale = sizes.pointer_scale }
+            desk.windows[slot].width = rect.w
+            desk.windows[slot].height = rect.h
+        }
+        if old.x != rect.x or old.y != rect.y { ui_sdl::move_window{ &sdl, host = desk.host, window, x = rect.x, y = rect.y } }
+        if not docks.preview_shown {
+            ui_sdl::show_window{ &sdl, host = &desk.host, window }
+            docks.preview_shown = true
+        }
+        owe_frame{ &desk, window }
+    }
+
+    fn hide_dock_preview { mut docks: Docks, mut desk: Desk, mut sdl: ui_sdl::Sdl } {
+        if not docks.preview_shown { return }
+        ui_sdl::hide_window{ &sdl, host = desk.host, window = docks.preview }
+        docks.preview_shown = false
+    }
+}

@@ -164,7 +164,7 @@ fn run {
 
 // The gallery's part of each turn of the loop: its frame; after it, the statistics it shows next
 // and the title bar following the palette; the system's theme as it changes.
-fn take_turn { mut demo: Demo, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut ui: ui::Ui, turn: ui_desk::Turn } -> ui_desk::Reply {
+fn take_turn { mut demo: Demo, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: ui_desk::Turn } -> ui_desk::Reply {
     match turn {
         frame => { gallery::show_gallery{ &ui, g = &demo.gallery } }
         drawn{ window } => {

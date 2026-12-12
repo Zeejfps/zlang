@@ -1,0 +1,160 @@
+// ui_sdl: a window dragged by its title bar (plan section 12.6), so a program sees where the
+// window is while it moves and where the pointer is when it is let go: a floating dock window
+// dropped onto another window of the program.
+//
+// The OS moves a window by its title bar itself, and on Windows it does so in a loop of its own
+// (DefWindowProc's modal move loop, between WM_ENTERSIZEMOVE and WM_EXITSIZEMOVE) that does not
+// return to the program's loop until the button comes up: SDL queues the window's moves, but the
+// program draws nothing until the move is over, so no window could show where the drop would go.
+// So on Windows a window the program asks this of (`watch_title_bar`) has its title bar's press
+// taken before the OS sees it: a subclass of the window's procedure (comctl32's SetWindowSubclass,
+// opened by SDL_LoadObject as owner_windows.ctx opens user32, so a program links nothing new)
+// takes WM_NCLBUTTONDOWN on HTCAPTION, notes where it was and keeps the pointer (SetCapture), and
+// the program's loop moves the window after the pointer (`follow_title_drag`, SDL_SetWindowPosition)
+// until the button comes up, drawing every window as it goes. Everything else goes on to SDL's
+// procedure: a double click on the title bar still maximises, its menu, its buttons and the
+// frame's resizing are the OS's. What is lost is what the OS's loop does that this does not: Aero
+// Snap (a window dragged to a monitor's edge filling half of it) and the window shaking the
+// others away.
+//
+// Elsewhere (macOS, X11) the window system moves the window while the program's loop runs, and
+// SDL reports each move: a window moved while the left button is held on the desktop is taken as
+// dragged by its title bar until the button comes up. Only Windows' way has run here.
+use std::{Os, target}
+
+namespace ui_sdl {
+    type SubclassProc = extern fn{ mut sdl: Sdl, window: *mut u8, msg: u32, wparam: u64, lparam: i64, id: u64, data: *mut TitleWatch } -> i64
+    type SetWindowSubclass = extern fn{ mut sdl: Sdl, window: *mut u8, proc: SubclassProc, id: u64, data: *mut TitleWatch } -> i32
+    type RemoveWindowSubclass = extern fn{ mut sdl: Sdl, window: *mut u8, proc: SubclassProc, id: u64 } -> i32
+    type DefSubclassProc = extern fn{ mut sdl: Sdl, window: *mut u8, msg: u32, wparam: u64, lparam: i64 } -> i64
+    type SetCapture = extern fn{ mut sdl: Sdl, window: *mut u8 } -> ?*mut u8
+    type ReleaseCapture = extern fn{ mut sdl: Sdl } -> i32
+
+    const WM_NCLBUTTONDOWN: u32 = 0x00A1
+    const HTCAPTION: u64 = 2
+    const TITLE_SUBCLASS: u64 = 0x7569                 // the subclass's id ("ui")
+
+    // What the subclass shares with the host, at a place that does not move (the host's heap): the
+    // calls it makes, and the title bar's last press, which the loop takes (`pressed`).
+    struct TitleWatch {
+        comctl: ?*mut u8 = null, user32: ?*mut u8 = null, tried: bool = false,
+        set_subclass: ?SetWindowSubclass = null, remove_subclass: ?RemoveWindowSubclass = null,
+        default_proc: ?DefSubclassProc = null, set_capture: ?SetCapture = null, release_capture: ?ReleaseCapture = null,
+        pressed: bool = false, native: ?*mut u8 = null, x: i32 = 0, y: i32 = 0,
+    }
+
+    // A title bar's drag as the loop follows it: the window, the pointer's offset from its client
+    // area's top left (Windows), and whether the OS moves it (elsewhere).
+    struct TitleFollow { window: ?Window = null, dx: i32 = 0, dy: i32 = 0, by_os: bool = false }
+
+    // What `follow_title_drag` says: `window` is dragged by its title bar, the pointer at `x`, `y`
+    // on the desktop; `ended` on the turn the button came up.
+    struct TitleDrag { window: Window, x: i32, y: i32, ended: bool }
+
+    // Takes the title bar's drags of `window` into the program's loop (above). Nothing on an
+    // offscreen host, and on Windows where comctl32 has no subclass calls (the OS's loop then
+    // moves it, and the program sees only where it ended).
+    fn watch_title_bar { mut sdl: Sdl, mut host: Host, window: Window } {
+        if host.offscreen or target::OS != Os::windows { return }
+        let info = get_native_window{ &sdl, host, window } ifnull { return }
+        let native = info.window ifnull { return }
+        if info.subsystem != SYSWM_WINDOWS { return }
+        open_title_calls{ &sdl, watch = host.title }
+        let set = host.title.set_subclass ifnull { return }
+        if host.title.default_proc == null { return }
+        _ = set{ &sdl, window = native, proc = take_title_message, id = TITLE_SUBCLASS, data = host.title }
+    }
+
+    // Lets `window`'s title bar go back to the OS (before the window is destroyed).
+    fn unwatch_title_bar { mut sdl: Sdl, mut host: Host, window: Window } {
+        if host.offscreen or target::OS != Os::windows { return }
+        if host.follow.window == window { host.follow = TitleFollow{ .. } }
+        let remove = host.title.remove_subclass ifnull { return }
+        let info = get_native_window{ &sdl, host, window } ifnull { return }
+        let native = info.window ifnull { return }
+        _ = remove{ &sdl, window = native, proc = take_title_message, id = TITLE_SUBCLASS }
+    }
+
+    fn open_title_calls { mut sdl: Sdl, watch: *mut TitleWatch } {
+        if watch.tried { return }
+        watch.tried = true
+        watch.comctl = SDL_LoadObject{ &sdl, file = "comctl32.dll" }
+        if let lib = watch.comctl {
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "SetWindowSubclass" } { watch.set_subclass = @cast(SetWindowSubclass, f) }
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "RemoveWindowSubclass" } { watch.remove_subclass = @cast(RemoveWindowSubclass, f) }
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "DefSubclassProc" } { watch.default_proc = @cast(DefSubclassProc, f) }
+        }
+        watch.user32 = SDL_LoadObject{ &sdl, file = "user32.dll" }
+        if let lib = watch.user32 {
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "SetCapture" } { watch.set_capture = @cast(SetCapture, f) }
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "ReleaseCapture" } { watch.release_capture = @cast(ReleaseCapture, f) }
+        }
+    }
+
+    fn close_title_calls { mut sdl: Sdl, watch: *mut TitleWatch } {
+        if let lib = watch.comctl { SDL_UnloadObject{ &sdl, handle = lib } }
+        if let lib = watch.user32 { SDL_UnloadObject{ &sdl, handle = lib } }
+        watch.* = TitleWatch{ .. }
+    }
+
+    // The subclass of a watched window's procedure (above): the title bar's left press is noted
+    // and the pointer kept, not handed on, so the OS's move loop does not start; every other
+    // message goes on. Windows calls it within SDL's calls (its event pump, the window calls), on
+    // the thread that made the window.
+    #c_callback
+    fn take_title_message { mut sdl: Sdl, window: *mut u8, msg: u32, wparam: u64, lparam: i64, data: *mut TitleWatch } -> i64 {
+        if msg == WM_NCLBUTTONDOWN and wparam == HTCAPTION {
+            data.pressed = true
+            data.native = window
+            // The point on the desktop, two signed 16-bit halves.
+            data.x = @as(i32, @trunc(i16, @trunc(u16, @trunc(u64, lparam) & 0xFFFF)))
+            data.y = @as(i32, @trunc(i16, @trunc(u16, (@trunc(u64, lparam) >> 16) & 0xFFFF)))
+            if let capture = data.set_capture { _ = capture{ &sdl, window } }
+            return 0
+        }
+        let next = data.default_proc ifnull { return 0 }
+        return next{ &sdl, window, msg, wparam, lparam }
+    }
+
+    // A window SDL said moved: taken as dragged by its title bar while the left button is held on
+    // the desktop, where the window system moves windows in the program's loop (not on Windows,
+    // whose watched windows' drags come through the subclass).
+    fn note_window_moved { mut sdl: Sdl, mut host: Host, window: Window } {
+        if target::OS == Os::windows or host.offscreen or host.follow.window != null { return }
+        if (get_screen_pointer{ &sdl }.buttons & 1) == 0 { return }
+        host.follow = TitleFollow{ window, by_os = true, .. }
+    }
+
+    // The title bar's drag, each turn of the loop while one is on: on Windows the window is moved
+    // after the pointer here. `ended` once, on the turn the button is seen up; null with none.
+    fn follow_title_drag { mut sdl: Sdl, mut host: Host } -> ?TitleDrag {
+        if host.title.pressed and host.follow.window == null {
+            host.title.pressed = false
+            let native = host.title.native
+            for i in 0..MAX_WINDOWS {
+                if host.windows[i].sdl == null { continue }
+                let w = make_handle{ host, slot = i }
+                let info = get_native_window{ &sdl, host, window = w } ifnull { continue }
+                if info.window != native { continue }
+                let r = get_window_rect{ &sdl, host, window = w }
+                host.follow = TitleFollow{ window = w, dx = host.title.x - r.x, dy = host.title.y - r.y, by_os = false }
+            }
+        }
+        let window = host.follow.window ifnull { return null }
+        if find_slot{ host, window } == null {
+            host.follow = TitleFollow{ .. }
+            return null
+        }
+        let p = get_screen_pointer{ &sdl }
+        if (p.buttons & 1) == 0 {
+            if not host.follow.by_os {
+                if let release = host.title.release_capture { _ = release{ &sdl } }
+                move_window{ &sdl, host, window, x = p.x - host.follow.dx, y = p.y - host.follow.dy }
+            }
+            host.follow = TitleFollow{ .. }
+            return TitleDrag{ window, x = p.x, y = p.y, ended = true }
+        }
+        if not host.follow.by_os { move_window{ &sdl, host, window, x = p.x - host.follow.dx, y = p.y - host.follow.dy } }
+        return TitleDrag{ window, x = p.x, y = p.y, ended = false }
+    }
+}

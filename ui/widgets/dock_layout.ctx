@@ -39,6 +39,25 @@
 //  - Moving a tab beside its own group when it is that group's only tab is refused (nothing to
 //    split); a move to where it is changes nothing and answers false.
 //
+// Floating windows (plan section 12.6). Roots 1 to 7 are floating windows', each with its window's
+// place (`places`, a `Placement` the host keeps up to date and opens the window at). A tab that
+// leaves root 0 keeps where it was (`tab_last`, beside it in the tab table): the place that puts it
+// back, `in_group` of the group it left, or, when that group closed as it left, the place that
+// makes a group where that one was (`find_dock_stand_in`: beside the neighbour it touched, or at
+// the root's edge for a group docked at an edge, or into the empty root). The place stays good:
+// when a group of root 0 closes, every last place that names it is changed to its stand-in, so a
+// last place always names a group of root 0 (`find_dock_fault` checks it).
+//
+//  - `float_dock_tab` moves a tab into a new floating root, a group of its own there;
+//    `return_dock_tab` ("Dock back") moves a floating tab to its last place, or, when the layout
+//    refuses it there or it has none, into root 0's first group, or root 0 itself when it is empty.
+//  - `close_dock_root` sends every tab of a floating root back so and empties the root: the tabs
+//    that had the same last place for a new group (beside, at an edge) go to the one group the
+//    first of them made.
+//  - `move_dock_root` moves a floating root's content to a place in another root (its window's
+//    title bar dragged over another window): into a group every tab joins it in order; beside a
+//    group or at an edge the root's node, splits and all, is put there as one.
+//
 // `place_dock_nodes` lays a root out in pixels the way the dock draws it (each split by
 // `share_split`, the bars SPLIT_BAR units), which is how the dock shows the result of a drop
 // before it and refuses one that would make a group smaller than its least size.
@@ -49,6 +68,9 @@ namespace ui {
     const DOCK_PARTS: usize = 8
     // No node.
     const DOCK_NONE: u8 = 255
+    // The units a group made at root 0's edge to stand in for a closed one keeps, where nothing
+    // says how deep it was (it filled root 0, which a later tab of it fills again).
+    const DOCK_BACK_SIZE: f32 = 240.0
 
     enum DockKind: u8 { free, split, group }
     enum DockSide: u8 { left, top, right, bottom }
@@ -72,6 +94,8 @@ namespace ui {
         tabs: [256]u64 = [0; 256],
         tab_groups: [256]u8 = [DOCK_NONE; 256],     // each tab's group
         tab_count: u32 = 0,
+        tab_last: [256]?DockPlace = [null; 256],    // each tab's last place in root 0, when it left it
+        places: [8]Placement = [Placement{ .. }; 8],   // each floating root's window (root 0's is unused)
     }
 
     // Where a tab goes (above).
@@ -98,6 +122,7 @@ namespace ui {
         too_many,           // more nodes, tabs or roots than a layout has room for
         bad_version,        // a saved layout of a version this one does not read
         bad_value,          // a saved value of the wrong kind (a string where a number goes)
+        bad_last,           // a tab's last place names no group of root 0, or no root 0 edge, or a size that is not one
     }
 
     // The least size of a group, logical units (the program's; `DockOpts.least`).
@@ -271,7 +296,21 @@ namespace ui {
             }
             if find_dock_group{ layout, tab = node.shown } != g { return DockFault::shown_missing }
         }
+        for i in 0..count {
+            let last = layout.tab_last[i] ifnull { continue }
+            if not is_dock_last{ layout, last } { return DockFault::bad_last }
+        }
         return DockFault::none
+    }
+
+    // Whether `last` is a place a tab's last place may be: a group of root 0 (`in_group`,
+    // `beside`), or root 0's edge with a size a split may hold.
+    fn is_dock_last { layout: DockLayout, last: DockPlace } -> bool {
+        return match last {
+            in_group{ group } => is_dock_group{ layout, node = group } and find_dock_root{ layout, node = group } == 0
+            beside{ group } => is_dock_group{ layout, node = group } and find_dock_root{ layout, node = group } == 0
+            at_edge{ root, size } => root == 0 and is_dock_size{ size = SplitSize::keep{ size } }
+        }
     }
 
     // ---- changing a layout
@@ -291,14 +330,18 @@ namespace ui {
     // Moves `tab` to `to`. False, and the layout as it was, when the tab is in no group, the place
     // is not one (as for add_dock_tab), the tab is its group's only one and the place is beside
     // that group, or the move changes nothing.
+    // A tab that leaves root 0 for another root keeps where it was (`tab_last`).
     fn move_dock_tab { mut layout: DockLayout, tab: u64, to: DockPlace } -> bool {
         let at = find_dock_tab_at{ layout, tab } ifnull { return false }
         let from = layout.tab_groups[at]
         if to is in_group{ group == from, index } { return reorder_dock_tab{ &layout, at, index } }
         if to is beside{ group == from } and count_dock_tabs{ layout, group = from } == 1 { return false }
+        let leaves = find_dock_root{ layout, node = from } == 0 and get_dock_place_root{ layout, place = to } != 0
+        let last = if leaves { find_dock_return{ layout, tab } } else { layout.tab_last[at] }
         let mut out = layout
         take_dock_tab{ layout = &out, at }
         if not put_dock_tab{ layout = &out, tab, to } { return false }
+        set_dock_last{ layout = &out, tab, last }
         // A move that leaves the layout as it was (a lone tab to its own root's edge) is none.
         if out == layout { return false }
         layout = out
@@ -366,8 +409,10 @@ namespace ui {
         let count = count_dock_tabs{ layout, group }
         let to = if index > count { count } else { index }
         if to == from or to == from + 1 { return shown }
+        let last = layout.tab_last[at]
         remove_dock_entry{ &layout, at }
         insert_dock_tab{ &layout, tab, group, index = if to > from { to - 1 } else { to } }
+        set_dock_last{ &layout, tab, last }
         return true
     }
 
@@ -395,7 +440,9 @@ namespace ui {
         for i in at..n - 1 {
             layout.tabs[i] = layout.tabs[i + 1]
             layout.tab_groups[i] = layout.tab_groups[i + 1]
+            layout.tab_last[i] = layout.tab_last[i + 1]
         }
+        layout.tab_last[n - 1] = null
         layout.tab_count = layout.tab_count - 1
     }
 
@@ -422,10 +469,12 @@ namespace ui {
         while i > at {
             layout.tabs[i] = layout.tabs[i - 1]
             layout.tab_groups[i] = layout.tab_groups[i - 1]
+            layout.tab_last[i] = layout.tab_last[i - 1]
             i = i - 1
         }
         layout.tabs[at] = tab
         layout.tab_groups[at] = group
+        layout.tab_last[at] = null
         layout.tab_count = layout.tab_count + 1
     }
 
@@ -470,7 +519,18 @@ namespace ui {
 
     // Removes the empty `group`: from its split, whose other children share its room, or from its
     // root, which is left empty. A split left with one child gives it its own place.
+    // Every tab's last place that named it is changed to its stand-in (`find_dock_stand_in`).
     fn close_dock_group { mut layout: DockLayout, group: u8 } {
+        let stand = find_dock_stand_in{ layout, group }
+        for i in 0..@as(usize, layout.tab_count) {
+            let last = layout.tab_last[i] ifnull { continue }
+            let named = match last {
+                in_group{ group = g } => g == group
+                beside{ group = g } => g == group
+                at_edge => false
+            }
+            if named { layout.tab_last[i] = stand }
+        }
         let p = layout.nodes[group].parent
         layout.nodes[group] = DockNode{ .. }
         if p == DOCK_NONE {
@@ -552,9 +612,29 @@ namespace ui {
                 layout.nodes[group].shown = tab
                 return true
             }
-            beside{ group, side } => {
+            beside{ group } => {
                 if not is_dock_group{ layout, node = group } { return false }
                 let made = make_dock_group{ &layout, tab } ifnull { return false }
+                return put_dock_node{ &layout, node = made, to }
+            }
+            at_edge{ root, size } => {
+                if @as(usize, root) >= DOCK_ROOTS or not is_dock_size{ size = SplitSize::keep{ size } } { return false }
+                if root != 0 and layout.roots[root] == DOCK_NONE { return false }
+                let made = make_dock_group{ &layout, tab } ifnull { return false }
+                return put_dock_node{ &layout, node = made, to }
+            }
+        }
+    }
+
+    // Puts `node`, which has no place (a new group, or a floating root's node), beside a group or
+    // at a root's edge (above). False when the place is not one or the nodes it needs are not
+    // free; the layout may then be changed in part, so the callers work on a copy.
+    fn put_dock_node { mut layout: DockLayout, node: u8, to: DockPlace } -> bool {
+        let made = node
+        match to {
+            in_group => { return false }
+            beside{ group, side } => {
+                if not is_dock_group{ layout, node = group } or group == made { return false }
                 let axis = get_dock_axis{ side }
                 let before = is_dock_before{ side }
                 let p = layout.nodes[group].parent
@@ -571,8 +651,7 @@ namespace ui {
             at_edge{ root, side, size } => {
                 if @as(usize, root) >= DOCK_ROOTS or not is_dock_size{ size = SplitSize::keep{ size } } { return false }
                 let top = layout.roots[root]
-                if root != 0 and top == DOCK_NONE { return false }
-                let made = make_dock_group{ &layout, tab } ifnull { return false }
+                if top == made { return false }
                 if top == DOCK_NONE {
                     layout.roots[root] = made
                     return true
@@ -590,6 +669,200 @@ namespace ui {
                 return wrap_dock_node{ &layout, node = top, other = made, axis, before, size = SplitSize::share{ fraction = 1.0 }, other_size = kept }
             }
         }
+    }
+
+    // ---- floating windows
+
+    // Moves `tab` into a new floating root, a group of its own there, whose window opens at
+    // `place`: the root, or null when the tab is in no group, no root or node is free, or the tab
+    // is alone in a floating root already (its window is all it would be).
+    fn float_dock_tab { mut layout: DockLayout, tab: u64, place: Placement } -> ?u8 {
+        let at = find_dock_tab_at{ layout, tab } ifnull { return null }
+        let from = layout.tab_groups[at]
+        let from_root = find_dock_root{ layout, node = from }
+        if from_root != 0 and layout.roots[from_root] == from and count_dock_tabs{ layout, group = from } == 1 { return null }
+        let root = find_free_dock_root{ layout } ifnull { return null }
+        let last = if from_root == 0 { find_dock_return{ layout, tab } } else { layout.tab_last[at] }
+        let mut out = layout
+        take_dock_tab{ layout = &out, at }
+        let made = make_dock_group{ layout = &out, tab } ifnull { return null }
+        out.roots[root] = made
+        out.places[root] = place
+        set_dock_last{ layout = &out, tab, last }
+        layout = out
+        return root
+    }
+
+    // The first root past root 0 that holds nothing, or null.
+    fn find_free_dock_root { layout: DockLayout } -> ?u8 {
+        for r in 1..DOCK_ROOTS {
+            if layout.roots[r] == DOCK_NONE { return @as(u8, r) }
+        }
+        return null
+    }
+
+    // "Dock back": moves `tab`, in a floating root, to its last place in root 0; where the layout
+    // refuses that or it has none, to the end of root 0's first group, or into root 0 when it is
+    // empty. False when the tab is in no group or in root 0 already.
+    fn return_dock_tab { mut layout: DockLayout, tab: u64 } -> bool {
+        let at = find_dock_tab_at{ layout, tab } ifnull { return false }
+        if find_dock_root{ layout, node = layout.tab_groups[at] } == 0 { return false }
+        if let last = layout.tab_last[at] {
+            if move_dock_tab{ &layout, tab, to = last } {
+                set_dock_last{ &layout, tab, last = null }
+                return true
+            }
+        }
+        let first = find_first_dock_group{ layout, root = 0 }
+        let to = if first == DOCK_NONE { DockPlace::at_edge{ root = 0, side = DockSide::left, size = DOCK_BACK_SIZE } } else { DockPlace::in_group{ group = first, index = @as(u32, DOCK_TABS) } }
+        if not move_dock_tab{ &layout, tab, to } { return false }
+        set_dock_last{ &layout, tab, last = null }
+        return true
+    }
+
+    // Closes floating root `root`: each of its tabs goes back as `return_dock_tab` sends it, in the
+    // table's order, those with one last place for a new group (beside a group, at the edge) into
+    // the group the first of them made; then the root is emptied (a kept group with no tab left
+    // in it goes too). False, and the layout as it was, for root 0, a root out of range or an empty
+    // one, and when a tab can go nowhere (root 0 empty and no node free for it).
+    fn close_dock_root { mut layout: DockLayout, root: u8 } -> bool {
+        if root == 0 or @as(usize, root) >= DOCK_ROOTS or layout.roots[root] == DOCK_NONE { return false }
+        let mut out = layout
+        let mut tabs: [256]u64 = [0; 256]
+        let n = list_dock_root_tabs{ layout, root, into = tabs[..] }
+        for k in 0..n {
+            let tab = tabs[k]
+            let at = find_dock_tab_at{ layout = out, tab } ifnull { return false }
+            let last = out.tab_last[at]
+            if not return_dock_tab{ layout = &out, tab } { return false }
+            let p = last ifnull { continue }
+            if p is in_group { continue }
+            let made = find_dock_group{ layout = out, tab } ifnull { continue }
+            for i in 0..@as(usize, out.tab_count) {
+                if out.tab_last[i] == p { out.tab_last[i] = DockPlace::in_group{ group = made, index = @as(u32, DOCK_TABS) } }
+            }
+        }
+        clear_dock_root{ layout = &out, root }
+        layout = out
+        return true
+    }
+
+    // Moves the content of floating root `root` to `to`, in another root, and empties the root:
+    // into a group, each of its tabs in order from `index`; beside a group or at a root's edge, its
+    // node as it is (splits, sizes and all). False, and the layout as it was, for root 0, an empty
+    // root, a place in the root itself, or a place the layout refuses.
+    fn move_dock_root { mut layout: DockLayout, root: u8, to: DockPlace } -> bool {
+        if root == 0 or @as(usize, root) >= DOCK_ROOTS or layout.roots[root] == DOCK_NONE { return false }
+        let target = get_dock_place_root{ layout, place = to }
+        if target == root or @as(usize, target) >= DOCK_ROOTS { return false }
+        let mut out = layout
+        match to {
+            in_group{ group, index } => {
+                if not is_dock_group{ layout, node = group } { return false }
+                let mut tabs: [256]u64 = [0; 256]
+                let n = list_dock_root_tabs{ layout, root, into = tabs[..] }
+                let first = @min(index, count_dock_tabs{ layout, group })
+                for k in 0..n {
+                    if not move_dock_tab{ layout = &out, tab = tabs[k], to = DockPlace::in_group{ group, index = first + @as(u32, k) } } { return false }
+                }
+                if n > 0 { _ = show_dock_tab{ layout = &out, tab = tabs[0] } }
+                clear_dock_root{ layout = &out, root }
+            }
+            else => {
+                let top = out.roots[root]
+                out.roots[root] = DOCK_NONE
+                if not put_dock_node{ layout = &out, node = top, to } { return false }
+            }
+        }
+        layout = out
+        return true
+    }
+
+    // Frees every node of `root` and empties it; its tabs must have left.
+    fn clear_dock_root { mut layout: DockLayout, root: u8 } {
+        let mut under: [64]bool = [false; 64]
+        for n in 0..DOCK_NODES {
+            if layout.nodes[n].kind != DockKind::free and find_dock_root{ layout, node = @as(u8, n) } == root { under[n] = true }
+        }
+        for n in 0..DOCK_NODES {
+            if under[n] { layout.nodes[n] = DockNode{ .. } }
+        }
+        layout.roots[root] = DOCK_NONE
+    }
+
+    // The tabs of every group of `root`, in the table's order, into `into`; how many.
+    fn list_dock_root_tabs { layout: DockLayout, root: u8, into: []mut u64 } -> usize {
+        let mut n: usize = 0
+        for i in 0..@as(usize, layout.tab_count) {
+            if find_dock_root{ layout, node = layout.tab_groups[i] } != root { continue }
+            if n < into.len { into[n] = layout.tabs[i] }
+            n = n + 1
+        }
+        return n
+    }
+
+    // The first group of `root` (each split's first child down), or DOCK_NONE.
+    fn find_first_dock_group { layout: DockLayout, root: u8 } -> u8 {
+        if @as(usize, root) >= DOCK_ROOTS { return DOCK_NONE }
+        let mut n = layout.roots[root]
+        for _ in 0..DOCK_NODES {
+            if n >= DOCK_NODES { return DOCK_NONE }
+            if layout.nodes[n].kind == DockKind::group { return n }
+            n = layout.nodes[n].children[0]
+        }
+        return DOCK_NONE
+    }
+
+    // The root a place is in: its group's, or the edge's; DOCK_NONE for a node that is not a group.
+    fn get_dock_place_root { layout: DockLayout, place: DockPlace } -> u8 {
+        return match place {
+            in_group{ group } => if is_dock_group{ layout, node = group } { find_dock_root{ layout, node = group } } else { DOCK_NONE }
+            beside{ group } => if is_dock_group{ layout, node = group } { find_dock_root{ layout, node = group } } else { DOCK_NONE }
+            at_edge{ root } => root
+        }
+    }
+
+    // Where `tab` would go back to if it left its group now: before the tab after it in the group
+    // when the group stays (it has other tabs, or is kept when empty), else the group's stand-in.
+    fn find_dock_return { layout: DockLayout, tab: u64 } -> ?DockPlace {
+        let group = find_dock_group{ layout, tab } ifnull { return null }
+        if count_dock_tabs{ layout, group } > 1 or layout.nodes[group].keep_when_empty {
+            return DockPlace::in_group{ group, index = find_dock_index{ layout, tab } ifnull 0 }
+        }
+        return find_dock_stand_in{ layout, group }
+    }
+
+    // The place that makes a group where `group` is, once it has closed: at its root's edge with
+    // its size for a group docked at an edge (a kept part at either end of the root's split); else
+    // beside the group of its neighbour that touches it (the part before it, or after it for the
+    // first), on its side; into the empty root for a root's only group.
+    fn find_dock_stand_in { layout: DockLayout, group: u8 } -> DockPlace {
+        let root = find_dock_root{ layout, node = group }
+        let p = layout.nodes[group].parent
+        if p == DOCK_NONE { return DockPlace::at_edge{ root, side = DockSide::left, size = DOCK_BACK_SIZE } }
+        let split = layout.nodes[p]
+        let k = find_dock_child{ layout, split = p, node = group }
+        let n = @as(usize, split.count)
+        let row = split.axis == Axis::row
+        let before_side = if row { DockSide::left } else { DockSide::top }
+        let after_side = if row { DockSide::right } else { DockSide::bottom }
+        if split.parent == DOCK_NONE and (k == 0 or k == n - 1) {
+            if split.sizes[k] is keep{ size } { return DockPlace::at_edge{ root, side = if k == 0 { before_side } else { after_side }, size } }
+        }
+        let after = k > 0
+        let mut c = if after { split.children[k - 1] } else { split.children[1] }
+        for _ in 0..DOCK_NODES {
+            if c >= DOCK_NODES or layout.nodes[c].kind != DockKind::split { break }
+            let s = layout.nodes[c]
+            c = if s.axis == split.axis and after { s.children[@as(usize, s.count) - 1] } else { s.children[0] }
+        }
+        return DockPlace::beside{ group = c, side = if after { after_side } else { before_side } }
+    }
+
+    // Sets the last place of `tab` (in the table).
+    fn set_dock_last { mut layout: DockLayout, tab: u64, last: ?DockPlace } {
+        let at = find_dock_tab_at{ layout, tab } ifnull { return }
+        layout.tab_last[at] = last
     }
 
     // ---- pixels

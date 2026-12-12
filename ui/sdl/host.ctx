@@ -30,10 +30,15 @@ namespace ui_sdl {
     error no_window                                // a handle of a window that is not open
 
     // Starts SDL's video. Windows is told first that the program handles each monitor's scaling
-    // itself, so the window and the drawable are in real pixels and the core's scale does the rest.
+    // itself, so the window and the drawable are in real pixels and the core's scale does the rest,
+    // and that a click on an unfocused window goes through to it.
     fn init { mut sdl: Sdl } -> ! {
         if not check_layout{} { return bad_layout }
         _ = SDL_SetHint{ &sdl, name = "SDL_WINDOWS_DPI_AWARENESS", value = "permonitorv2" }
+        // A press on a window that does not have the focus is a press as well as its activation, so
+        // a drag starts on the first press in any of the program's windows (a floating dock window
+        // and the main one, plan section 12.6), not on a second.
+        _ = SDL_SetHint{ &sdl, name = "SDL_MOUSE_FOCUS_CLICKTHROUGH", value = "1" }
         if SDL_Init{ &sdl, flags = INIT_VIDEO } != 0 { return failed{ call = "SDL_Init" } }
     }
 
@@ -88,6 +93,8 @@ namespace ui_sdl {
         paste_window: Window,                      // the window whose frame asked for the paste
         cut: u64,                                  // clipboard bytes that did not fit `copy` or `paste`
         watch: SystemWatch,                        // the system's theme: how it is asked, and its last answer
+        title: *mut TitleWatch,                    // title bars' drags taken from the OS (title.ctx), on the heap
+        follow: TitleFollow,                       // the title bar's drag the loop follows
     }
 
     // The system's choice of theme.
@@ -112,6 +119,8 @@ namespace ui_sdl {
         let paste = try alloc::make(u8, S){ realloc, &heap, count = room }
         // The cell macOS's notification observer is: it stays where the heap put it.
         let cell = try alloc::make(u32, S){ realloc, &heap, count = 1 }
+        // What a title bar's subclass shares with the host (title.ctx): it stays where the heap put it.
+        let title_cell = try alloc::make(TitleWatch, S){ realloc, &heap, count = 1 }
         SDL_GL_ResetAttributes{ &sdl }
         try set_gl{ &sdl, attr = GlAttr::context_major_version, value = 4 }
         try set_gl{ &sdl, attr = GlAttr::context_minor_version, value = 1 }
@@ -148,6 +157,7 @@ namespace ui_sdl {
             cursors = [null; 8], cursor = ui::Cursor::arrow, has_cursor = false,
             text_input = false, text_rect = Rect{ x = 0, y = 0, w = 0, h = 0 },
             copy, paste, paste_len = 0, has_paste = false, paste_window = MAIN_WINDOW, cut = 0, watch,
+            title = &title_cell[0], follow = TitleFollow{ .. },
         }
         host.windows[0] = WindowSlot{
             sdl = window, id = SDL_GetWindowID{ &sdl, window }, generation = 0, kind = WindowKind::normal,
@@ -273,10 +283,12 @@ namespace ui_sdl {
                     left = true
                     continue
                 }
+                unwatch_title_bar{ &sdl, &host, window = make_handle{ host, slot = k } }
                 SDL_DestroyWindow{ &sdl, window = w }
                 host.windows[k] = WindowSlot{ generation = host.windows[k].generation, .. }
             }
         }
+        close_title_calls{ &sdl, watch = host.title }
     }
 
     // Whether an open window is owned by window slot `slot`.
@@ -498,6 +510,7 @@ namespace ui_sdl {
                 }
             }
             monitors_changed => { follow_monitors{ &sdl, &host } }
+            moved => { if let w = window { note_window_moved{ &sdl, &host, window = w } } }
             else => {}
         }
         return Routed{ window, event }

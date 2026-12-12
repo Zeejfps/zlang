@@ -210,7 +210,7 @@ fn run {
 // as it changes, which zultree's other palette follows if --theme is system.
 fn take_turn {
     mut shell: Shell, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem,
-    mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut ui: ui::Ui, turn: ui_desk::Turn,
+    mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: ui_desk::Turn,
 } -> ui_desk::Reply {
     match turn {
         tick => {

@@ -41,8 +41,9 @@ namespace ui_sdl {
     }
 
     // A window's saved place: the monitor's name (`set_placement_monitor`), the position of the
-    // window's client area from that monitor's top left, and its size, all in logical units.
-    struct Placement { monitor: [64]u8 = [0; 64], monitor_len: u8 = 0, x: f32 = 0.0, y: f32 = 0.0, width: f32 = 0.0, height: f32 = 0.0 }
+    // window's client area from that monitor's top left, and its size, all in logical units. The
+    // core's, so a dock's layout holds it (ui::Placement).
+    type Placement = ui::Placement
 
     // Where a window goes: its client area and the index of the monitor it is on.
     struct Spot { x: i32, y: i32, width: i32, height: i32, monitor: usize }

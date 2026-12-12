@@ -1,0 +1,234 @@
+// The dock's floating windows without a Ui (plan section 12.6; ui/widgets/dock_layout.ctx,
+// dock_save.ctx): tearing a tab off into a root of its own, "Dock back", closing a floating root
+// (every tab to its last place), a floating root's content moved into another root, the last
+// places kept naming a live group as groups close, the refusals, and saving the floating roots'
+// places and the last places (version 2). The random walk over every call, these among them, is
+// layout.ctx's `stays_well_formed_through_random_moves`.
+
+use std::{Mem, Test, json}
+
+fn make_place { x: f32, y: f32 } -> ui::Placement {
+    let mut p = ui::Placement{ x, y, width = 400.0, height = 300.0, .. }
+    let name: []u8 = "\\\\.\\DISPLAY1"
+    for c at i in name { p.monitor[i] = c }
+    p.monitor_len = @as(u8, name.len)
+    return p
+}
+
+fn get_root_of { layout: ui::DockLayout, tab: u64 } -> u8 {
+    let g = ui::find_dock_group{ layout, tab } ifnull { return ui::DOCK_NONE }
+    return ui::find_dock_root{ layout, node = g }
+}
+
+#test
+fn tears_a_tab_off_and_docks_it_back { mut t: Test } {
+    let mut layout = make_sample_layout{}
+    let right = ui::find_dock_group{ layout, tab = 3 } ifnull 0
+    let place = make_place{ x = 40.0, y = 60.0 }
+    let root = ui::float_dock_tab{ &layout, tab = 4, place } ifnull {
+        @expect(&t, false)
+        return
+    }
+    // a root of its own past root 0, its window's place kept, the group it left still there
+    @expect(&t, root == 1)
+    @expect(&t, layout.places[1] == place)
+    @expect(&t, get_root_of{ layout, tab = 4 } == 1)
+    @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+    let at = ui::find_dock_tab_at{ layout, tab = 4 } ifnull 0
+    // where it was: before todo.txt in the right group
+    @expect(&t, layout.tab_last[at] == ui::DockPlace::in_group{ group = right, index = 1 })
+    // Dock back: in its place again, the floating root emptied
+    @expect(&t, ui::return_dock_tab{ &layout, tab = 4 })
+    @expect(&t, ui::find_dock_group{ layout, tab = 4 } == right)
+    @expect(&t, ui::find_dock_index{ layout, tab = 4 } == 1)
+    @expect(&t, layout.roots[1] == ui::DOCK_NONE)
+    @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+}
+
+#test
+fn sends_every_tab_of_a_closed_window_back { mut t: Test } {
+    let mut layout = make_sample_layout{}
+    let right = ui::find_dock_group{ layout, tab = 3 } ifnull 0
+    let root = ui::float_dock_tab{ &layout, tab = 4, place = make_place{ x = 0.0, y = 0.0 } } ifnull 9
+    let floating = ui::find_dock_group{ layout, tab = 4 } ifnull 0
+    // todo.txt joins it, and Search goes beside it: the floating root splits
+    @require(&t, ui::move_dock_tab{ &layout, tab = 5, to = ui::DockPlace::in_group{ group = floating, index = 9 } })
+    @require(&t, ui::move_dock_tab{ &layout, tab = 2, to = ui::DockPlace::beside{ group = floating, side = ui::DockSide::bottom } })
+    @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+    @expect(&t, layout.nodes[layout.roots[root]].kind == ui::DockKind::split)
+    @expect(&t, ui::close_dock_root{ &layout, root })
+    // each where it was: notes.txt and todo.txt in the right group, Search in the left
+    @expect(&t, ui::find_dock_group{ layout, tab = 4 } == right)
+    @expect(&t, ui::find_dock_group{ layout, tab = 5 } == right)
+    @expect(&t, ui::find_dock_group{ layout, tab = 2 } == ui::find_dock_group{ layout, tab = 1 })
+    @expect(&t, ui::find_dock_index{ layout, tab = 2 } == 1)
+    @expect(&t, layout.roots[root] == ui::DOCK_NONE)
+    // no node of the closed root is left
+    let mut used: usize = 0
+    for n in layout.nodes { if n.kind != ui::DockKind::free { used = used + 1 } }
+    @expect(&t, used == 3)
+    @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+}
+
+#test
+fn makes_an_edge_group_again_for_tabs_whose_group_closed { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let sample = make_sample_layout{}
+    let mut layout = sample
+    // Files, Search and Output leave the left group, which keeps 200 units at the left edge: it
+    // closes when the last leaves, and every last place that named it becomes that edge.
+    let root = ui::float_dock_tab{ &layout, tab = 1, place = make_place{ x = 0.0, y = 0.0 } } ifnull 9
+    let floating = ui::find_dock_group{ layout, tab = 1 } ifnull 0
+    @require(&t, ui::move_dock_tab{ &layout, tab = 2, to = ui::DockPlace::in_group{ group = floating, index = 9 } })
+    @require(&t, ui::move_dock_tab{ &layout, tab = 6, to = ui::DockPlace::in_group{ group = floating, index = 9 } })
+    let edge = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = 200.0 }
+    for tab in [1, 2, 6] {
+        let at = ui::find_dock_tab_at{ layout, tab } ifnull 0
+        @expect(&t, layout.tab_last[at] == edge)
+    }
+    @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+    // closed: one group at the left edge again, 200 units, the three in it
+    @expect(&t, ui::close_dock_root{ &layout, root })
+    _ = ui::show_dock_tab{ &layout, tab = 1 }
+    let back = try write_layout{ &heap, layout }
+    let want = try write_layout{ &heap, layout = sample }
+    @expect(&t, back == want)
+}
+
+#test
+fn takes_a_neighbours_side_when_a_shared_group_closes { mut t: Test } {
+    let mut layout = make_sample_layout{}
+    let left = ui::find_dock_group{ layout, tab = 1 } ifnull 0
+    // main.ctx, notes.txt and todo.txt leave the right group, which shares the room right of the
+    // left group: its stand-in is beside the left group, on its right
+    let root = ui::float_dock_tab{ &layout, tab = 3, place = make_place{ x = 0.0, y = 0.0 } } ifnull 9
+    let floating = ui::find_dock_group{ layout, tab = 3 } ifnull 0
+    @require(&t, ui::move_dock_tab{ &layout, tab = 4, to = ui::DockPlace::in_group{ group = floating, index = 9 } })
+    @require(&t, ui::move_dock_tab{ &layout, tab = 5, to = ui::DockPlace::in_group{ group = floating, index = 9 } })
+    let at = ui::find_dock_tab_at{ layout, tab = 5 } ifnull 0
+    @expect(&t, layout.tab_last[at] == ui::DockPlace::beside{ group = left, side = ui::DockSide::right })
+    // root 0 is the left group alone now, and the three come back as one group on its right
+    @expect(&t, layout.roots[0] == left)
+    @expect(&t, ui::close_dock_root{ &layout, root })
+    let g = ui::find_dock_group{ layout, tab = 3 } ifnull 0
+    @expect(&t, ui::find_dock_group{ layout, tab = 4 } == g and ui::find_dock_group{ layout, tab = 5 } == g)
+    let split = layout.roots[0]
+    @expect(&t, layout.nodes[split].kind == ui::DockKind::split and layout.nodes[split].axis == ui::Axis::row)
+    @expect(&t, layout.nodes[split].children[0] == left and layout.nodes[split].children[1] == g)
+    @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+}
+
+#test
+fn moves_a_floating_roots_content_into_another_root { mut t: Test } {
+    let mut layout = make_sample_layout{}
+    let left = ui::find_dock_group{ layout, tab = 1 } ifnull 0
+    let right = ui::find_dock_group{ layout, tab = 3 } ifnull 0
+    let root = ui::float_dock_tab{ &layout, tab = 4, place = make_place{ x = 0.0, y = 0.0 } } ifnull 9
+    let floating = ui::find_dock_group{ layout, tab = 4 } ifnull 0
+    @require(&t, ui::move_dock_tab{ &layout, tab = 5, to = ui::DockPlace::beside{ group = floating, side = ui::DockSide::right } })
+    let top = layout.roots[root]
+    // beside the left group, below it: the floating root's split, as it was, is put there
+    @expect(&t, ui::move_dock_root{ &layout, root, to = ui::DockPlace::beside{ group = left, side = ui::DockSide::bottom } })
+    @expect(&t, layout.roots[root] == ui::DOCK_NONE)
+    @expect(&t, ui::find_dock_root{ layout, node = top } == 0)
+    @expect(&t, layout.nodes[top].kind == ui::DockKind::split and layout.nodes[top].axis == ui::Axis::row)
+    @expect(&t, layout.nodes[layout.nodes[top].parent].axis == ui::Axis::column)
+    @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+    // floated again and moved into the right group: every tab joins it, in order, from index 1
+    let again = ui::float_dock_tab{ &layout, tab = 4, place = make_place{ x = 0.0, y = 0.0 } } ifnull 9
+    let g = ui::find_dock_group{ layout, tab = 4 } ifnull 0
+    @require(&t, ui::move_dock_tab{ &layout, tab = 5, to = ui::DockPlace::in_group{ group = g, index = 9 } })
+    @expect(&t, ui::move_dock_root{ &layout, root = again, to = ui::DockPlace::in_group{ group = right, index = 1 } })
+    let mut tabs: [8]u64 = [0; 8]
+    let n = ui::list_dock_tabs{ layout, group = right, into = tabs[..] }
+    @expect(&t, n == 3 and tabs[0] == 3 and tabs[1] == 4 and tabs[2] == 5)
+    @expect(&t, layout.nodes[right].shown == 4)
+    @expect(&t, layout.roots[again] == ui::DOCK_NONE)
+    @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+}
+
+#test
+fn refuses_what_floating_cannot_do { mut t: Test } {
+    let mut layout = make_sample_layout{}
+    let before = layout
+    let place = make_place{ x = 0.0, y = 0.0 }
+    // no such tab; a tab in root 0 docked back; root 0 closed or moved; an empty root
+    @expect(&t, ui::float_dock_tab{ &layout, tab = 99, place } == null)
+    @expect(&t, not ui::return_dock_tab{ &layout, tab = 3 })
+    @expect(&t, not ui::close_dock_root{ &layout, root = 0 })
+    @expect(&t, not ui::close_dock_root{ &layout, root = 3 })
+    @expect(&t, not ui::move_dock_root{ &layout, root = 0, to = ui::DockPlace::at_edge{ root = 1, side = ui::DockSide::left, size = 10.0 } })
+    @expect(&t, layout == before)
+    // a tab alone in a floating root is its window: torn off again it would change nothing
+    let root = ui::float_dock_tab{ &layout, tab = 4, place } ifnull 9
+    let lone = layout
+    @expect(&t, ui::float_dock_tab{ &layout, tab = 4, place } == null)
+    // a floating root moved into itself
+    let g = ui::find_dock_group{ layout, tab = 4 } ifnull 0
+    @expect(&t, not ui::move_dock_root{ &layout, root, to = ui::DockPlace::beside{ group = g, side = ui::DockSide::left } })
+    @expect(&t, layout == lone)
+    // seven floating roots, and no eighth
+    for tab in [1, 2, 3, 5, 6] { _ = ui::add_dock_tab{ &layout, tab = tab + 100, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::right, size = 50.0 } } }
+    for tab in [1, 2, 3, 5, 6, 101] { @expect(&t, ui::float_dock_tab{ &layout, tab, place } != null) }
+    @expect(&t, ui::float_dock_tab{ &layout, tab = 102, place } == null)
+    @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+}
+
+#test
+fn reads_back_floating_roots_and_last_places { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut layout = make_sample_layout{}
+    let a = make_place{ x = 40.5, y = -12.25 }
+    let b = make_place{ x = 900.0, y = 33.0 }
+    _ = ui::float_dock_tab{ &layout, tab = 4, place = a }
+    _ = ui::float_dock_tab{ &layout, tab = 1, place = b }
+    // a last place beside a group (todo.txt's, once main.ctx and notes.txt have gone too)
+    _ = ui::float_dock_tab{ &layout, tab = 3, place = a }
+    _ = ui::float_dock_tab{ &layout, tab = 5, place = b }
+    @require(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+    let text = try write_layout{ &heap, layout }
+    let read = try read_layout{ text }
+    let again = try write_layout{ &heap, layout = read }
+    // the same text, and the same places and last places
+    @expect(&t, again == text)
+    @expect(&t, read.places[1] == a and read.places[2] == b)
+    @expect(&t, ui::find_dock_fault{ layout = read } == ui::DockFault::none)
+    // what was read docks back as what was written does
+    let mut x = layout
+    let mut y = read
+    @expect(&t, ui::close_dock_root{ layout = &x, root = 4 } and ui::close_dock_root{ layout = &y, root = 4 })
+    @expect(&t, try write_layout{ &heap, layout = x } == try write_layout{ &heap, layout = y })
+    // a version 1 layout reads, with no floating root and no last place
+    let old = try read_layout{ text = "{\"version\":1,\"roots\":[{\"tabs\":[1],\"shown\":1}]}" }
+    @expect(&t, old.tab_last[0] == null and old.roots[1] == ui::DOCK_NONE)
+}
+
+#test
+fn refuses_a_last_place_that_is_not_one { mut t: Test } {
+    let head = "{\"version\":2,\"roots\":[{\"axis\":\"row\",\"parts\":[{\"share\":0.5,\"node\":{\"tabs\":[1],\"shown\":1}},{\"share\":0.5,\"node\":{\"tabs\":[2],\"shown\":2}}]},{\"tabs\":[3],\"shown\":3}],"
+    let mut buffer: [512]u8
+    // a group of root 0 (node 1) reads; the split (node 0), a floating group (node 3), a node past
+    // the room, a tab the layout does not have, a tab twice, and an edge of no size do not
+    @expect(&t, is_read{ text = join{ a = head, b = "\"last\":[{\"tab\":3,\"group\":1,\"index\":0}]}", into = buffer[..] } })
+    @expect(&t, is_fault{ text = join{ a = head, b = "\"last\":[{\"tab\":3,\"group\":0,\"index\":0}]}", into = buffer[..] }, fault = ui::DockFault::bad_last })
+    @expect(&t, is_fault{ text = join{ a = head, b = "\"last\":[{\"tab\":3,\"beside\":3,\"side\":\"left\"}]}", into = buffer[..] }, fault = ui::DockFault::bad_last })
+    @expect(&t, is_fault{ text = join{ a = head, b = "\"last\":[{\"tab\":3,\"group\":70}]}", into = buffer[..] }, fault = ui::DockFault::bad_last })
+    @expect(&t, is_fault{ text = join{ a = head, b = "\"last\":[{\"tab\":9,\"group\":1}]}", into = buffer[..] }, fault = ui::DockFault::bad_last })
+    @expect(&t, is_fault{ text = join{ a = head, b = "\"last\":[{\"tab\":3,\"group\":1},{\"tab\":3,\"group\":2}]}", into = buffer[..] }, fault = ui::DockFault::bad_last })
+    @expect(&t, is_fault{ text = join{ a = head, b = "\"last\":[{\"tab\":3,\"edge\":\"left\"}]}", into = buffer[..] }, fault = ui::DockFault::bad_last })
+    @expect(&t, is_fault{ text = join{ a = head, b = "\"last\":[{\"tab\":3,\"edge\":\"up\",\"size\":5}]}", into = buffer[..] }, fault = ui::DockFault::bad_value })
+    // a place's number of the wrong kind, and more places than roots
+    @expect(&t, is_fault{ text = join{ a = head, b = "\"places\":[null,{\"x\":\"far\"}]}", into = buffer[..] }, fault = ui::DockFault::bad_value })
+    @expect(&t, is_fault{ text = join{ a = head, b = "\"places\":[null,null,null,null,null,null,null,null,null]}", into = buffer[..] }, fault = ui::DockFault::too_many })
+}
+
+fn is_read { text: []u8 } -> bool {
+    let mut reader = json::Reader{ input = text, .. }
+    return ui::read_dock{ &reader } is ok
+}
+
+fn join { a: []u8, b: []u8, into: []mut u8 } -> []u8 {
+    for c at i in a { into[i] = c }
+    for c at i in b { into[a.len + i] = c }
+    return into[..a.len + b.len]
+}

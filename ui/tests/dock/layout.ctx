@@ -49,7 +49,7 @@ fn builds_the_sample_with_the_calls { mut t: Test, mut mem: Mem } -> ! {
     // layout: the calls built a well-formed layout
     @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
     let text = try write_layout{ &heap, layout }
-    let want: []u8 = "{\"version\":1,\"roots\":[{\"axis\":\"row\",\"parts\":[{\"keep\":200.0,\"node\":{\"tabs\":[1,2,6],\"shown\":1,\"keep_when_empty\":false}},{\"share\":1.0,\"node\":{\"tabs\":[3,4,5],\"shown\":3,\"keep_when_empty\":false}}]}]}"
+    let want: []u8 = "{\"version\":2,\"roots\":[{\"axis\":\"row\",\"parts\":[{\"keep\":200.0,\"node\":{\"tabs\":[1,2,6],\"shown\":1,\"keep_when_empty\":false}},{\"share\":1.0,\"node\":{\"tabs\":[3,4,5],\"shown\":3,\"keep_when_empty\":false}}]}],\"places\":[null],\"last\":[]}"
     // layout: a row split of the kept group and the shared one, the tabs in order
     @expect(&t, text == want)
 }
@@ -62,15 +62,15 @@ fn puts_a_tab_beside_a_group_in_its_split_or_a_new_one { mut t: Test, mut mem: M
     // beside along the split's axis: one more child, the group's share halved
     @expect(&t, ui::move_dock_tab{ &layout, tab = 5, to = ui::DockPlace::beside{ group = right, side = ui::DockSide::right } })
     let row = try write_layout{ &heap, layout }
-    @expect(&t, row == "{\"version\":1,\"roots\":[{\"axis\":\"row\",\"parts\":[{\"keep\":200.0,\"node\":{\"tabs\":[1,2,6],\"shown\":1,\"keep_when_empty\":false}},{\"share\":0.5,\"node\":{\"tabs\":[3,4],\"shown\":3,\"keep_when_empty\":false}},{\"share\":0.5,\"node\":{\"tabs\":[5],\"shown\":5,\"keep_when_empty\":false}}]}]}")
+    @expect(&t, row == "{\"version\":2,\"roots\":[{\"axis\":\"row\",\"parts\":[{\"keep\":200.0,\"node\":{\"tabs\":[1,2,6],\"shown\":1,\"keep_when_empty\":false}},{\"share\":0.5,\"node\":{\"tabs\":[3,4],\"shown\":3,\"keep_when_empty\":false}},{\"share\":0.5,\"node\":{\"tabs\":[5],\"shown\":5,\"keep_when_empty\":false}}]}],\"places\":[null],\"last\":[]}")
     // across it: a new column split in the group's place, half each, the tab above
     @expect(&t, ui::move_dock_tab{ &layout, tab = 4, to = ui::DockPlace::beside{ group = right, side = ui::DockSide::top } })
     let column = try write_layout{ &heap, layout }
-    @expect(&t, column == "{\"version\":1,\"roots\":[{\"axis\":\"row\",\"parts\":[{\"keep\":200.0,\"node\":{\"tabs\":[1,2,6],\"shown\":1,\"keep_when_empty\":false}},{\"share\":0.5,\"node\":{\"axis\":\"column\",\"parts\":[{\"share\":0.5,\"node\":{\"tabs\":[4],\"shown\":4,\"keep_when_empty\":false}},{\"share\":0.5,\"node\":{\"tabs\":[3],\"shown\":3,\"keep_when_empty\":false}}]}},{\"share\":0.5,\"node\":{\"tabs\":[5],\"shown\":5,\"keep_when_empty\":false}}]}]}")
+    @expect(&t, column == "{\"version\":2,\"roots\":[{\"axis\":\"row\",\"parts\":[{\"keep\":200.0,\"node\":{\"tabs\":[1,2,6],\"shown\":1,\"keep_when_empty\":false}},{\"share\":0.5,\"node\":{\"axis\":\"column\",\"parts\":[{\"share\":0.5,\"node\":{\"tabs\":[4],\"shown\":4,\"keep_when_empty\":false}},{\"share\":0.5,\"node\":{\"tabs\":[3],\"shown\":3,\"keep_when_empty\":false}}]}},{\"share\":0.5,\"node\":{\"tabs\":[5],\"shown\":5,\"keep_when_empty\":false}}]}],\"places\":[null],\"last\":[]}")
     // the last tab leaving a group closes it, and a split left with one child gives it its place
     @expect(&t, ui::move_dock_tab{ &layout, tab = 4, to = ui::DockPlace::in_group{ group = right, index = 0 } })
     let back = try write_layout{ &heap, layout }
-    @expect(&t, back == "{\"version\":1,\"roots\":[{\"axis\":\"row\",\"parts\":[{\"keep\":200.0,\"node\":{\"tabs\":[1,2,6],\"shown\":1,\"keep_when_empty\":false}},{\"share\":0.5,\"node\":{\"tabs\":[4,3],\"shown\":4,\"keep_when_empty\":false}},{\"share\":0.5,\"node\":{\"tabs\":[5],\"shown\":5,\"keep_when_empty\":false}}]}]}")
+    @expect(&t, back == "{\"version\":2,\"roots\":[{\"axis\":\"row\",\"parts\":[{\"keep\":200.0,\"node\":{\"tabs\":[1,2,6],\"shown\":1,\"keep_when_empty\":false}},{\"share\":0.5,\"node\":{\"tabs\":[4,3],\"shown\":4,\"keep_when_empty\":false}},{\"share\":0.5,\"node\":{\"tabs\":[5],\"shown\":5,\"keep_when_empty\":false}}]}],\"places\":[null],\"last\":[]}")
     @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
 }
 
@@ -82,12 +82,12 @@ fn puts_a_tab_at_each_edge { mut t: Test, mut mem: Mem } -> ! {
     @expect(&t, ui::move_dock_tab{ &layout, tab = 4, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = 150.0 } })
     @expect(&t, ui::move_dock_tab{ &layout, tab = 5, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::right, size = 120.0 } })
     let row = try write_layout{ &heap, layout }
-    @expect(&t, row == "{\"version\":1,\"roots\":[{\"axis\":\"row\",\"parts\":[{\"keep\":150.0,\"node\":{\"tabs\":[4],\"shown\":4,\"keep_when_empty\":false}},{\"keep\":200.0,\"node\":{\"tabs\":[1,2,6],\"shown\":1,\"keep_when_empty\":false}},{\"share\":1.0,\"node\":{\"tabs\":[3],\"shown\":3,\"keep_when_empty\":false}},{\"keep\":120.0,\"node\":{\"tabs\":[5],\"shown\":5,\"keep_when_empty\":false}}]}]}")
+    @expect(&t, row == "{\"version\":2,\"roots\":[{\"axis\":\"row\",\"parts\":[{\"keep\":150.0,\"node\":{\"tabs\":[4],\"shown\":4,\"keep_when_empty\":false}},{\"keep\":200.0,\"node\":{\"tabs\":[1,2,6],\"shown\":1,\"keep_when_empty\":false}},{\"share\":1.0,\"node\":{\"tabs\":[3],\"shown\":3,\"keep_when_empty\":false}},{\"keep\":120.0,\"node\":{\"tabs\":[5],\"shown\":5,\"keep_when_empty\":false}}]}],\"places\":[null],\"last\":[]}")
     // across it: a column split around what the root held, the new group kept
     @expect(&t, ui::move_dock_tab{ &layout, tab = 6, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::bottom, size = 100.0 } })
     @expect(&t, ui::move_dock_tab{ &layout, tab = 2, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::top, size = 90.0 } })
     let column = try write_layout{ &heap, layout }
-    @expect(&t, column == "{\"version\":1,\"roots\":[{\"axis\":\"column\",\"parts\":[{\"keep\":90.0,\"node\":{\"tabs\":[2],\"shown\":2,\"keep_when_empty\":false}},{\"share\":1.0,\"node\":{\"axis\":\"row\",\"parts\":[{\"keep\":150.0,\"node\":{\"tabs\":[4],\"shown\":4,\"keep_when_empty\":false}},{\"keep\":200.0,\"node\":{\"tabs\":[1],\"shown\":1,\"keep_when_empty\":false}},{\"share\":1.0,\"node\":{\"tabs\":[3],\"shown\":3,\"keep_when_empty\":false}},{\"keep\":120.0,\"node\":{\"tabs\":[5],\"shown\":5,\"keep_when_empty\":false}}]}},{\"keep\":100.0,\"node\":{\"tabs\":[6],\"shown\":6,\"keep_when_empty\":false}}]}]}")
+    @expect(&t, column == "{\"version\":2,\"roots\":[{\"axis\":\"column\",\"parts\":[{\"keep\":90.0,\"node\":{\"tabs\":[2],\"shown\":2,\"keep_when_empty\":false}},{\"share\":1.0,\"node\":{\"axis\":\"row\",\"parts\":[{\"keep\":150.0,\"node\":{\"tabs\":[4],\"shown\":4,\"keep_when_empty\":false}},{\"keep\":200.0,\"node\":{\"tabs\":[1],\"shown\":1,\"keep_when_empty\":false}},{\"share\":1.0,\"node\":{\"tabs\":[3],\"shown\":3,\"keep_when_empty\":false}},{\"keep\":120.0,\"node\":{\"tabs\":[5],\"shown\":5,\"keep_when_empty\":false}}]}},{\"keep\":100.0,\"node\":{\"tabs\":[6],\"shown\":6,\"keep_when_empty\":false}}]}],\"places\":[null],\"last\":[]}")
     @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
 }
 
@@ -199,13 +199,16 @@ fn stays_well_formed_through_random_moves { mut t: Test } {
     let mut unchanged_refusals: u32 = 0
     let mut done: u32 = 0
     let mut most_nodes: usize = 0
+    let mut lost: u32 = 0
+    let mut roots_closed: u32 = 0
+    let mut roots_moved: u32 = 0
     for seed in 1..9 {
         let mut state: u64 = 0x9E3779B97F4A7C15 *% @as(u64, seed)
         let mut layout = ui::make_dock_layout{}
-        for _ in 0..3000 {
+        for _ in 0..4000 {
             let before = layout
             let tab = take_random{ &state, below = 300 } + 1
-            let op = take_random{ &state, below = 20 }
+            let op = take_random{ &state, below = 25 }
             let place = pick_place{ &state, layout }
             let ok = if op < 6 {
                 ui::add_dock_tab{ &layout, tab, to = place }
@@ -218,9 +221,27 @@ fn stays_well_formed_through_random_moves { mut t: Test } {
             } else if op == 18 {
                 let size = if take_random{ &state, below = 2 } == 0 { ui::SplitSize::share{ fraction = @as(f32, take_random{ &state, below = 13 }) * 0.1 } } else { ui::SplitSize::keep{ size = @as(f32, take_random{ &state, below = 300 }) } }
                 ui::set_dock_size{ &layout, node = @as(u8, take_random{ &state, below = 66 }), size }
-            } else {
+            } else if op == 19 {
                 let group = @as(u8, take_random{ &state, below = 66 })
                 ui::set_keep_when_empty{ &layout, group, keep = take_random{ &state, below = 2 } == 0 }
+            } else if op < 22 {
+                // floating windows (plan section 12.6)
+                let place = ui::Placement{ x = @as(f32, take_random{ &state, below = 900 }), y = 10.0, width = 300.0, height = 200.0, .. }
+                ui::float_dock_tab{ &layout, tab, place } != null
+            } else if op == 22 {
+                ui::return_dock_tab{ &layout, tab }
+            } else if op == 23 {
+                let root = @as(u8, take_random{ &state, below = 9 })
+                let tabs_before = layout.tab_count
+                let closed = ui::close_dock_root{ &layout, root }
+                // a closed root is empty, and its tabs are all in root 0
+                if closed and (layout.roots[root] != ui::DOCK_NONE or layout.tab_count != tabs_before or not has_every_tab_home{ layout }) { lost = lost + 1 }
+                if closed { roots_closed = roots_closed + 1 }
+                closed
+            } else {
+                let moved = ui::move_dock_root{ &layout, root = @as(u8, take_random{ &state, below = 9 }), to = place }
+                if moved { roots_moved = roots_moved + 1 }
+                moved
             }
             if ui::find_dock_fault{ layout } != ui::DockFault::none { faults = faults + 1 }
             if not ok and layout != before { unchanged_refusals = unchanged_refusals + 1 }
@@ -235,9 +256,24 @@ fn stays_well_formed_through_random_moves { mut t: Test } {
     // every layout on the way was well formed, and every refused call left the layout as it was
     @expect(&t, faults == 0)
     @expect(&t, unchanged_refusals == 0)
+    // every floating root closed sent its tabs to root 0 and was emptied; roots were closed and
+    // moved many times
+    @expect(&t, lost == 0)
+    @expect(&t, roots_closed > 50)
+    @expect(&t, roots_moved > 50)
     // the walk did many things and filled the node table at times (so a full table was met)
     @expect(&t, done > 5000)
     @expect(&t, most_nodes == ui::DOCK_NODES)
+}
+
+// Whether every floating root is empty of tabs or holds tabs only of groups it reaches: after a
+// root closed, no tab is left in a group no root reaches (find_dock_fault says the same, and this
+// says it of the tabs of the root that closed).
+fn has_every_tab_home { layout: ui::DockLayout } -> bool {
+    for i in 0..@as(usize, layout.tab_count) {
+        if ui::find_dock_root{ layout, node = layout.tab_groups[i] } == ui::DOCK_NONE { return false }
+    }
+    return true
 }
 
 #test
@@ -306,7 +342,7 @@ fn refuses_a_saved_layout_that_is_not_well_formed { mut t: Test } {
     @expect(&t, is_fault{ text = "{\"version\":1,\"roots\":[{\"tabs\":[]}]}", fault = ui::DockFault::empty_group })
     @expect(&t, is_fault{ text = "{\"version\":1,\"roots\":[{\"tabs\":[1,2],\"shown\":3}]}", fault = ui::DockFault::shown_missing })
     // another version, none, a value of the wrong kind, a node both group and split
-    @expect(&t, is_fault{ text = "{\"version\":2,\"roots\":[]}", fault = ui::DockFault::bad_version })
+    @expect(&t, is_fault{ text = "{\"version\":3,\"roots\":[]}", fault = ui::DockFault::bad_version })
     @expect(&t, is_fault{ text = "{\"roots\":[]}", fault = ui::DockFault::bad_version })
     @expect(&t, is_fault{ text = "{\"version\":1,\"roots\":[{\"tabs\":[\"one\"]}]}", fault = ui::DockFault::bad_value })
     @expect(&t, is_fault{ text = "{\"version\":1,\"roots\":[{\"tabs\":[1],\"shown\":1,\"axis\":\"row\"}]}", fault = ui::DockFault::bad_value })

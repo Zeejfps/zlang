@@ -139,6 +139,7 @@ namespace ui_sdl {
             host.current = 0
             if not host.offscreen { _ = SDL_GL_SetSwapInterval{ &sdl, interval = 1 } }
         }
+        unwatch_title_bar{ &sdl, &host, window }
         if let w = host.windows[slot].sdl { SDL_DestroyWindow{ &sdl, window = w } }
         let generation = host.windows[slot].generation
         host.windows[slot] = WindowSlot{ generation, .. }
@@ -229,9 +230,16 @@ namespace ui_sdl {
     // and all, holds the desktop point `x`, `y`; null over none. A point on a window's title bar
     // finds that window, which covers what is below it.
     fn find_window_at { mut sdl: Sdl, host: Host, x: i32, y: i32 } -> ?Window {
+        return find_window_below{ &sdl, host, x, y, skip = null }
+    }
+
+    // `find_window_at` past `skip`: the window a window dragged by its title bar is over (the
+    // dragged one is under the pointer itself).
+    fn find_window_below { mut sdl: Sdl, host: Host, x: i32, y: i32, skip: ?Window } -> ?Window {
         let mut best: ?usize = null
         for i in 0..MAX_WINDOWS {
             if host.windows[i].sdl == null or host.windows[i].kind == WindowKind::preview { continue }
+            if skip == make_handle{ host, slot = i } { continue }
             let window = make_handle{ host, slot = i }
             if not is_window_shown{ &sdl, host, window } { continue }
             let outer = add_frame{ rect = get_window_rect{ &sdl, host, window }, frame = get_window_frame{ &sdl, host, window } }

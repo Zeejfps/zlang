@@ -1,5 +1,6 @@
-// ui_desk: the loop (desk.ctx says what it is). The program's function, `program`, is called with
-// the desk, SDL, a window's Ui and a `Turn`, and answers with a `Reply`:
+// ui_desk: the loop (desk.ctx says what it is). The program's function, `program` (a `Program`), is
+// called with the desk, SDL, the console, the file system, a window's Ui and a `Turn`, and answers
+// with a `Reply`:
 //
 //   frame{ window }   between ui::begin_frame and ui::end_frame of the window's Ui: record its
 //                     interface. `changed`: the program's state changed, so every window draws
@@ -24,13 +25,17 @@ namespace ui_desk {
 
     struct Reply { changed: bool = false, quit: bool = false }
 
+    // The program's function: the desk, SDL, the console and the file system (a turn may write a
+    // file the moment its state changes: a layout, a document), a window's Ui and the turn.
+    type Program = &fn{ mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: Turn } -> Reply
+
     // Runs the program: a script against the main window's Ui when `opts.script` names one (every
     // frame STEP_DT long; the clipboard the user had is put back after it), else frames until
     // `opts.frames` (-1: until the main window closes); then the main window's last frame to
     // `opts.shot`. How many lines of the script failed.
     fn run {
         mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut heap: arena::Arena, uis: []mut ui::Ui, opts: Options,
-        program: &fn{ mut desk: Desk, mut sdl: ui_sdl::Sdl, mut ui: ui::Ui, turn: Turn } -> Reply,
+        program: Program,
     } -> u32 {
         let mut failed: u32 = 0
         if let path = opts.script {
@@ -46,7 +51,7 @@ namespace ui_desk {
             failed = result.failed
             if kept_len > 0 { ui_sdl::set_clipboard{ &sdl, host = &desk.host, text = kept[..kept_len] } }
         } else {
-            run_frames{ &desk, &sdl, &io, uis, limit = opts.frames, program }
+            run_frames{ &desk, &sdl, &io, &fs, uis, limit = opts.frames, program }
         }
         if let path = opts.shot {
             if not write_shot{ &desk, &sdl, &io, &fs, &heap, ui = &uis[0], window = ui_sdl::MAIN_WINDOW, path } { desk.failed = true }
@@ -57,18 +62,18 @@ namespace ui_desk {
     // Frames until `limit` rounds (-1: until the program stops). In a window with no limit it is the
     // event-driven loop (`step`); with a limit, or headless, every open window draws each round, so
     // the run ends (headless, `desk.pause` milliseconds apart).
-    fn run_frames { mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, uis: []mut ui::Ui, limit: i32, program: &fn{ mut desk: Desk, mut sdl: ui_sdl::Sdl, mut ui: ui::Ui, turn: Turn } -> Reply } {
+    fn run_frames { mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, uis: []mut ui::Ui, limit: i32, program: Program } {
         let mut rounds: i32 = 0
         while not desk.quit {
             if limit >= 0 and rounds >= limit { break }
             if not desk.headless and limit < 0 {
-                if not step{ &desk, &sdl, &io, uis, timeout = desk.most, program } { break }
+                if not step{ &desk, &sdl, &io, &fs, uis, timeout = desk.most, program } { break }
                 continue
             }
             if desk.headless and desk.pause > 0 { ui_sdl::wait_ms{ &sdl, ms = desk.pause } }
-            if not desk.headless { _ = pump{ &desk, &sdl, uis, wait = false, timeout = 0, program } }
-            take_reply{ &desk, reply = program{ &desk, &sdl, ui = &uis[0], turn = Turn::tick } }
-            if not draw_round{ &desk, &sdl, &io, uis, all = true, program } { break }
+            if not desk.headless { _ = pump{ &desk, &sdl, &io, &fs, uis, wait = false, timeout = 0, program } }
+            take_reply{ &desk, reply = program{ &desk, &sdl, &io, &fs, ui = &uis[0], turn = Turn::tick } }
+            if not draw_round{ &desk, &sdl, &io, &fs, uis, all = true, program } { break }
             rounds = rounds + 1
         }
     }
@@ -77,13 +82,13 @@ namespace ui_desk {
     // most `timeout` milliseconds and no longer than until the soonest frame a window's interface
     // asked for (`Requests.wake`; none at all while one animates), then the program's tick, then
     // every window a frame is due in. False when the program is to stop.
-    fn step { mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, uis: []mut ui::Ui, timeout: i32, program: &fn{ mut desk: Desk, mut sdl: ui_sdl::Sdl, mut ui: ui::Ui, turn: Turn } -> Reply } -> bool {
+    fn step { mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, uis: []mut ui::Ui, timeout: i32, program: Program } -> bool {
         let wait = get_wait{ &desk, &sdl, most = timeout }
-        _ = pump{ &desk, &sdl, uis, wait = wait > 0, timeout = wait, program }
+        _ = pump{ &desk, &sdl, &io, &fs, uis, wait = wait > 0, timeout = wait, program }
         if desk.quit { return false }
-        take_reply{ &desk, reply = program{ &desk, &sdl, ui = &uis[0], turn = Turn::tick } }
+        take_reply{ &desk, reply = program{ &desk, &sdl, &io, &fs, ui = &uis[0], turn = Turn::tick } }
         if desk.quit { return false }
-        return draw_round{ &desk, &sdl, &io, uis, all = false, program }
+        return draw_round{ &desk, &sdl, &io, &fs, uis, all = false, program }
     }
 
     // How long the loop may wait: 0 when a shown window owes a frame, else the least `get_wait` of
@@ -101,13 +106,13 @@ namespace ui_desk {
 
     // A frame of every shown window (`all`) or of those a frame is due in. False when the backend
     // failed.
-    fn draw_round { mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, uis: []mut ui::Ui, all: bool, program: &fn{ mut desk: Desk, mut sdl: ui_sdl::Sdl, mut ui: ui::Ui, turn: Turn } -> Reply } -> bool {
+    fn draw_round { mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, uis: []mut ui::Ui, all: bool, program: Program } -> bool {
         for slot in 0..desk.windows.len {
             if desk.quit { return true }
             let w = desk.windows[slot]
             if not w.open or slot >= uis.len or not ui_sdl::is_window_shown{ &sdl, host = desk.host, window = w.window } { continue }
             if not all and not is_due{ &desk, &sdl, slot } { continue }
-            if not draw_window{ &desk, &sdl, &io, ui = &uis[slot], slot, program } { return false }
+            if not draw_window{ &desk, &sdl, &io, &fs, ui = &uis[slot], slot, program } { return false }
         }
         return true
     }
@@ -130,7 +135,7 @@ namespace ui_desk {
     // nothing) makes two frames owed in it: the one that takes it, and one more, since what is
     // recorded before a widget that changed shows the change a frame later; an event of no window
     // (the system's theme, the monitors) owes them in every window. Whether any came.
-    fn pump { mut desk: Desk, mut sdl: ui_sdl::Sdl, uis: []mut ui::Ui, wait: bool, timeout: i32, program: &fn{ mut desk: Desk, mut sdl: ui_sdl::Sdl, mut ui: ui::Ui, turn: Turn } -> Reply } -> bool {
+    fn pump { mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, uis: []mut ui::Ui, wait: bool, timeout: i32, program: Program } -> bool {
         let mut any = false
         let mut first = true
         while not desk.quit {
@@ -155,7 +160,7 @@ namespace ui_desk {
             if routed.window != null {
                 if let e = ui_sdl::to_event{ event, pointer_scale = desk.windows[slot].pointer_scale } { _ = ui::push_event{ ui = &uis[slot], event = e } }
             }
-            take_reply{ &desk, reply = program{ &desk, &sdl, ui = &uis[slot], turn = Turn::event{ window = routed.window, event } } }
+            take_reply{ &desk, reply = program{ &desk, &sdl, &io, &fs, ui = &uis[slot], turn = Turn::event{ window = routed.window, event } } }
             any = true
             if routed.window == null {
                 owe_all{ &desk, frames = 2 }
@@ -168,7 +173,7 @@ namespace ui_desk {
 
     // One frame of window `slot`, staged and drawn: into the offscreen target when headless, into
     // the window (then shown) otherwise. False when the backend failed.
-    fn draw_window { mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut ui: ui::Ui, slot: usize, program: &fn{ mut desk: Desk, mut sdl: ui_sdl::Sdl, mut ui: ui::Ui, turn: Turn } -> Reply } -> bool {
+    fn draw_window { mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, slot: usize, program: Program } -> bool {
         let w = desk.windows[slot]
         let window = w.window
         let dt = STEP_DT + w.idle_time
@@ -182,7 +187,7 @@ namespace ui_desk {
             follow_monitor{ &desk, &sdl, slot, sizes }
         }
         ui::begin_frame{ &ui, frame }
-        let recorded = program{ &desk, &sdl, &ui, turn = Turn::frame{ window } }
+        let recorded = program{ &desk, &sdl, &io, &fs, &ui, turn = Turn::frame{ window } }
         ui::end_frame{ &ui }
         desk.frames = desk.frames + 1
         if desk.windows[slot].owed > 0 { desk.windows[slot].owed = desk.windows[slot].owed - 1 }
@@ -196,7 +201,7 @@ namespace ui_desk {
         // The hidden window of a headless run has a clipboard too, so a script's copy and paste
         // take the same path as the program's in a window.
         ui_sdl::apply_requests{ &sdl, host = &desk.host, window, requests, pointer_scale = desk.windows[slot].pointer_scale }
-        take_reply{ &desk, reply = program{ &desk, &sdl, &ui, turn = Turn::drawn{ window } } }
+        take_reply{ &desk, reply = program{ &desk, &sdl, &io, &fs, &ui, turn = Turn::drawn{ window } } }
         if not draw_staged{ &desk, &sdl, &io, &ui, slot, restage = true, show = true } { return false }
         desk.windows[slot].drawn_at = ui_sdl::get_seconds{ &sdl }
         return true
@@ -208,27 +213,27 @@ namespace ui_desk {
     // is due in), a picture of the main window's last one, a new size, or the idle loop.
     fn take_action {
         mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut heap: arena::Arena, uis: []mut ui::Ui,
-        program: &fn{ mut desk: Desk, mut sdl: ui_sdl::Sdl, mut ui: ui::Ui, turn: Turn } -> Reply,
+        program: Program,
         mut ui: ui::Ui, action: ui_test::ScriptAction,
     } -> bool {
         match action {
             step => {
-                _ = pump{ &desk, &sdl, uis, wait = false, timeout = 0, program }
+                _ = pump{ &desk, &sdl, &io, &fs, uis, wait = false, timeout = 0, program }
                 if desk.quit { return false }
-                take_reply{ &desk, reply = program{ &desk, &sdl, ui = &uis[0], turn = Turn::tick } }
-                if not draw_window{ &desk, &sdl, &io, &ui, slot = 0, program } { return false }
+                take_reply{ &desk, reply = program{ &desk, &sdl, &io, &fs, ui = &uis[0], turn = Turn::tick } }
+                if not draw_window{ &desk, &sdl, &io, &fs, &ui, slot = 0, program } { return false }
                 for slot in 1..desk.windows.len {
                     let w = desk.windows[slot]
                     if not w.open or slot >= uis.len or not ui_sdl::is_window_shown{ &sdl, host = desk.host, window = w.window } { continue }
                     if not is_due{ &desk, &sdl, slot } { continue }
-                    if not draw_window{ &desk, &sdl, &io, ui = &uis[slot], slot, program } { return false }
+                    if not draw_window{ &desk, &sdl, &io, &fs, ui = &uis[slot], slot, program } { return false }
                 }
                 return not desk.quit
             }
             shoot{ path } => { return write_shot{ &desk, &sdl, &io, &fs, &heap, &ui, window = ui_sdl::MAIN_WINDOW, path } }
             resize{ width, height } => { return resize_surface{ &desk, &sdl, &io, width, height } }
             idle{ seconds, least, most } => {
-                let drawn = run_idle{ &desk, &sdl, &io, uis, seconds, program }
+                let drawn = run_idle{ &desk, &sdl, &io, &fs, uis, seconds, program }
                 io::print_fmt{ &io, text = @fmt("{}: idle for {} s: {} frames drawn (the line wants {} to {})\n", desk.program, seconds, drawn, least, most) }
                 return drawn >= least and drawn <= most
             }
@@ -251,17 +256,17 @@ namespace ui_desk {
     // The loop for `seconds` with no input from a script: in a window, the real loop for that long by
     // the clock; headless, a 60th of a second at a time, a window's frame drawn only when one is due
     // (owed, or asked for by its `Requests`). How many frames it drew.
-    fn run_idle { mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, uis: []mut ui::Ui, seconds: f32, program: &fn{ mut desk: Desk, mut sdl: ui_sdl::Sdl, mut ui: ui::Ui, turn: Turn } -> Reply } -> u32 {
+    fn run_idle { mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, uis: []mut ui::Ui, seconds: f32, program: Program } -> u32 {
         let before = desk.frames
         if desk.headless {
             let ticks = ui::ceil_pixels{ v = seconds / STEP_DT }
             for _ in 0..ticks {
-                _ = pump{ &desk, &sdl, uis, wait = false, timeout = 0, program }
-                take_reply{ &desk, reply = program{ &desk, &sdl, ui = &uis[0], turn = Turn::tick } }
+                _ = pump{ &desk, &sdl, &io, &fs, uis, wait = false, timeout = 0, program }
+                take_reply{ &desk, reply = program{ &desk, &sdl, &io, &fs, ui = &uis[0], turn = Turn::tick } }
                 for slot in 0..desk.windows.len {
                     if not desk.windows[slot].open or slot >= uis.len { continue }
                     if is_due{ &desk, &sdl, slot } {
-                        if not draw_window{ &desk, &sdl, &io, ui = &uis[slot], slot, program } { return desk.frames - before }
+                        if not draw_window{ &desk, &sdl, &io, &fs, ui = &uis[slot], slot, program } { return desk.frames - before }
                     } else {
                         desk.windows[slot].idle_time = desk.windows[slot].idle_time + STEP_DT
                     }
@@ -274,7 +279,7 @@ namespace ui_desk {
             let passed = ui_sdl::get_seconds{ &sdl } - start
             if passed >= @as(f64, seconds) { break }
             let left = ui::ceil_pixels{ v = @as(f32, @as(f64, seconds) - passed) * 1000.0 }
-            if not step{ &desk, &sdl, &io, uis, timeout = @clamp(left, 1, 100), program } { break }
+            if not step{ &desk, &sdl, &io, &fs, uis, timeout = @clamp(left, 1, 100), program } { break }
         }
         return desk.frames - before
     }

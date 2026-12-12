@@ -1,9 +1,12 @@
-// The dock's tests (plan section 12.4), with goldens named golden/dock-*.txt:
+// The dock's tests (plan sections 12.4 and 12.6), with goldens named golden/dock-*.txt:
 //
 //   layout.ctx    the layout and its calls without a Ui, the property test over random moves,
 //                 the pixels of a layout, saving and reading
 //   widget.ctx    the widget, scripted: every behaviour of the plan's acceptance at scales 1 and
 //                 1.5, the goldens, and a scene in en-XA
+//   float.ctx     floating windows (plan section 12.6) without a Ui: tearing off, Dock back,
+//                 closing a floating root, moving one, last places, saving version 2
+//   windows.ctx   the widget across two Uis sharing a ui::DockWindows, the test playing the host
 //
 //   kotor/tools/ctxc test ui/tests/dock                          (from anywhere)
 //   kotor/tools/ctxc test ui/tests/dock -- --update-goldens   (after an intended change)

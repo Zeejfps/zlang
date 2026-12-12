@@ -1,0 +1,279 @@
+// The windows sample's floating dock windows (plan section 12.6), `--dock`: the main window is a
+// dock of eight tabs in three groups (root 0 of a ui::DockLayout), and each tab can leave it for a
+// window of its own. What to try:
+//
+//   - drag a tab out of every window and let it go: a window opens there, the size of the group it
+//     left, owned by the main window (above it, out of the taskbar); while the tab is outside, an
+//     outline shows where (the preview window); the group it left closes if it is empty;
+//   - drag another tab into that window: its strip and its edges take it as the main window's do,
+//     so it splits; right-click a tab: Open in a new window, and in a floating window Dock back;
+//   - drag a floating window by its title bar over the main window: the same drop places show, and
+//     letting go there puts its every tab there; drag one tab out of it to move only that one;
+//   - close a floating window: each of its tabs goes back where it was last docked;
+//   - with --layout PATH, quit and start again: the windows are where they were (a window whose
+//     monitor is gone opens on the main one).
+//
+// The host's part is ui/desk/dock.ctx (ui_desk::Docks); this file is the program's: the tabs and
+// their panels, the layout read and written, and the turns of the loop. A panel's button counts
+// its presses in the panel's state, which goes with its tab into any window.
+//
+//   kotor/tools/ctxc run ui/samples/windows -- --dock --layout ui/out/windows-dock.json
+//   kotor/tools/ctxc run ui/samples/windows -- --dock --headless --script ui/samples/windows/dock.txt --shots ui/out
+
+use std::{Fs, Io, arena, fs, io, json}
+
+const DOCK_UIS: usize = 10                    // main, preview, seven floating windows, one spare slot
+
+// The tabs.
+const TAB_FILES: u64 = 1
+const TAB_SEARCH: u64 = 2
+const TAB_OUTLINE: u64 = 3
+const TAB_OUTPUT: u64 = 4
+const TAB_PROBLEMS: u64 = 5
+const TAB_MAIN: u64 = 10
+const TAB_NOTES: u64 = 11
+const TAB_TODO: u64 = 12
+const DOCK_TABS: [8]u64 = [1, 2, 3, 4, 5, 10, 11, 12]
+
+struct DockSample {
+    layout: ui::DockLayout,
+    docks: ui_desk::Docks,
+    path: ?[]u8, writes: u32, refused: bool,
+    scratch: arena::Arena,                       // what writing the layout takes, reset after each write
+    changed: bool,
+    reset: bool,                                 // Put every tab back was pressed: done once the dock's walk is over
+    theme: ui::ThemeChoice, system_dark: bool,
+    dark: [10]?bool,                             // the palette each window's Ui and title bar were given last, by slot
+}
+
+fn run_dock {
+    mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, face: ui_fonts::Face, mut heap: arena::Arena,
+    opts: Options, lang: l10n::Lang, log: []mut u8,
+} -> !i32 {
+    let mut desk = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "Windows", opts = opts.host, least_width = 480.0, least_height = 360.0, log }
+    defer ui_desk::close{ &desk, &sdl }
+    ui_sdl::set_window_title{ &sdl, host = desk.host, window = ui_sdl::MAIN_WINDOW, title = tr::dock_main_title{ lang } }
+    let provider = ui_fonts::get_provider{ lib = &lib }
+    desk.provider = provider
+    let mut uis: [10]ui::Ui
+    for k in 0..DOCK_UIS { uis[k] = try make_window_ui{ &lib, &heap, face, provider, lang } }
+    let docks = try ui_desk::open_docks{ &desk, &sdl, zoom = opts.host.scale, opacity = 0.6, title = tr::dock_float_title{ lang } }
+    let scratch_bytes = try std::alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 1048576 }
+    let mut s = DockSample{
+        scratch = arena::new{ buf = scratch_bytes },
+        layout = make_dock_layout{}, docks, path = opts.layout, writes = 0, refused = false, changed = false, reset = false,
+        theme = opts.host.theme, system_dark = ui_sdl::get_system_theme{ &sdl, host = &desk.host } == ui_sdl::SystemTheme::dark, dark = [null; 10],
+    }
+    if let path = opts.layout { read_layout_file{ &s, &io, &fs, &heap, path } }
+    _ = ui_desk::follow_docks{ docks = &s.docks, &desk, &sdl, layout = &s.layout, main = uis[0] }
+
+    let script_failed = ui_desk::run{ &desk, &sdl, &io, &fs, &heap, uis = uis[..], opts = opts.host, program = take_dock_turn{ &s, _ } }
+    write_layout_file{ &s, &io, &fs }
+    if let dir = opts.shots {
+        let mut windows: [16]ui_sdl::Window
+        let n = ui_sdl::list_windows{ host = desk.host, into = windows[..] }
+        for w in windows[..n] {
+            let slot = @as(usize, w.slot)
+            if slot >= DOCK_UIS { continue }
+            let mut name: [32]u8
+            let named = name_dock_window{ s, window = w, into = name[..] }
+            let mut path: [1024]u8
+            let len = write_path{ into = path[..], dir, name = named }
+            if not ui_desk::write_shot{ &desk, &sdl, &io, &fs, &heap, ui = &uis[slot], window = w, path = path[..len] } { desk.failed = true }
+        }
+    }
+    let st = lib.stats
+    let refused = st.too_big + st.unknown + st.sizes_full + st.bad_layout + st.failed + st.bad_bitmap + st.truncated + st.bad_size + st.fallbacks_full
+    let mut floating: u32 = 0
+    for r in 1..ui::DOCK_ROOTS { if s.layout.roots[r] != ui::DOCK_NONE { floating = floating + 1 } }
+    io::print_fmt{ &io, text = @fmt("windows: {} frames, {} not well formed, {} shapes dropped in staging; fonts: {} refused, {} characters missing; dock: {} floating windows, layout written {} times, fault {}\n",
+        desk.frames, desk.unclean, desk.dropped, refused, st.missing, floating, s.writes, @as(u8, ui::find_dock_fault{ layout = s.layout })) }
+    let ok = ui_desk::is_clean{ desk } and script_failed == 0 and refused == 0 and ui::find_dock_fault{ layout = s.layout } == ui::DockFault::none
+    return if ok { 0 } else { 1 }
+}
+
+// `dock-main`, `dock-preview` or `dock-float1` to 7 (its root), into `into`.
+fn name_dock_window { s: DockSample, window: ui_sdl::Window, into: []mut u8 } -> []u8 {
+    if window == ui_sdl::MAIN_WINDOW { return copy_name{ text = "dock-main", into } }
+    if ui_desk::is_docks_preview{ docks = s.docks, window } { return copy_name{ text = "dock-preview", into } }
+    let root = ui_desk::find_window_root{ docks = s.docks, window } ifnull 9
+    let base = copy_name{ text = "dock-float", into }
+    into[base.len] = '0' + root
+    return into[..base.len + 1]
+}
+
+fn copy_name { text: []u8, into: []mut u8 } -> []u8 {
+    for c at i in text { into[i] = c }
+    return into[..text.len]
+}
+
+// The layout the sample starts from: Files, Search and Outline at the left edge, 220 units; the
+// files in the middle, a group kept when its last tab goes; Output and Problems at the bottom edge,
+// 150 units.
+fn make_dock_layout {} -> ui::DockLayout {
+    let mut layout = ui::make_dock_layout{}
+    _ = ui::add_dock_tab{ &layout, tab = TAB_MAIN, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = 0.0 } }
+    let files = ui::find_dock_group{ layout, tab = TAB_MAIN } ifnull 0
+    _ = ui::add_dock_tab{ &layout, tab = TAB_NOTES, to = ui::DockPlace::in_group{ group = files, index = 9 } }
+    _ = ui::add_dock_tab{ &layout, tab = TAB_TODO, to = ui::DockPlace::in_group{ group = files, index = 9 } }
+    _ = ui::show_dock_tab{ &layout, tab = TAB_MAIN }
+    _ = ui::set_keep_when_empty{ &layout, group = files, keep = true }
+    _ = ui::add_dock_tab{ &layout, tab = TAB_OUTPUT, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::bottom, size = 150.0 } }
+    let output = ui::find_dock_group{ layout, tab = TAB_OUTPUT } ifnull 0
+    _ = ui::add_dock_tab{ &layout, tab = TAB_PROBLEMS, to = ui::DockPlace::in_group{ group = output, index = 9 } }
+    _ = ui::show_dock_tab{ &layout, tab = TAB_OUTPUT }
+    _ = ui::add_dock_tab{ &layout, tab = TAB_FILES, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = 220.0 } }
+    let side = ui::find_dock_group{ layout, tab = TAB_FILES } ifnull 0
+    _ = ui::add_dock_tab{ &layout, tab = TAB_SEARCH, to = ui::DockPlace::in_group{ group = side, index = 9 } }
+    _ = ui::add_dock_tab{ &layout, tab = TAB_OUTLINE, to = ui::DockPlace::in_group{ group = side, index = 9 } }
+    _ = ui::show_dock_tab{ &layout, tab = TAB_FILES }
+    return layout
+}
+
+// The layout from `path`, when it is there and good; else the default stays (and is written over
+// it at the first change).
+fn read_layout_file { mut s: DockSample, mut io: Io, mut fs: Fs, mut heap: arena::Arena, path: []u8 } {
+    let mark = arena::mark{ heap }
+    defer arena::restore{ &heap, to = mark }
+    let bytes = fs::read_all{ &fs, &heap, realloc = arena::alloc, path } iferr { return }
+    let mut reader = json::Reader{ input = bytes, .. }
+    let mut read = ui::read_dock{ &reader } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("windows: the layout in {} was refused ({}); the default is used\n", path, error) }
+        s.refused = true
+        return
+    }
+    _ = ui::keep_dock_tabs{ layout = &read, keep = is_dock_tab }
+    s.layout = read
+}
+
+fn is_dock_tab { tab: u64 } -> bool {
+    for t in DOCK_TABS { if t == tab { return true } }
+    return false
+}
+
+// The layout written to the --layout path, when there is one.
+fn write_layout_file { mut s: DockSample, mut io: Io, mut fs: Fs } {
+    let path = s.path ifnull { return }
+    let mark = arena::mark{ heap = s.scratch }
+    defer arena::restore{ heap = &s.scratch, to = mark }
+    let mut writer = json::new_writer{ realloc = arena::alloc, heap = &s.scratch }
+    ui::write_dock(arena::Arena){ &writer, layout = s.layout } iferr {
+        io::print_fmt{ &io, text = @fmt("windows: cannot write the layout\n") }
+        return
+    }
+    _ = fs::write_all{ &fs, path, bytes = json::view{ writer } } iferr {
+        io::print_fmt{ &io, text = @fmt("windows: cannot write {}\n", path) }
+        return
+    }
+    s.writes = s.writes + 1
+}
+
+// ---- the turns
+
+fn take_dock_turn { mut s: DockSample, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: ui_desk::Turn } -> ui_desk::Reply {
+    match turn {
+        frame{ window } => {
+            follow_dock_theme{ &s, &desk, &sdl, &ui, window }
+            s.changed = false
+            if ui_desk::is_docks_preview{ docks = s.docks, window } {
+                ui::add_dock_outline{ &ui }
+            } else if let root = ui_desk::find_window_root{ docks = s.docks, window } {
+                show_dock_root{ &s, &ui, root }
+            }
+            // Written once a frame that changed it, so a crash loses nothing that was shown.
+            if s.changed { write_layout_file{ &s, &io, &fs } }
+            return ui_desk::Reply{ changed = s.changed, .. }
+        }
+        tick => {
+            if ui_desk::follow_docks{ docks = &s.docks, &desk, &sdl, layout = &s.layout, main = ui } {
+                write_layout_file{ &s, &io, &fs }
+                return ui_desk::Reply{ changed = true, .. }
+            }
+        }
+        event{ window, event } => {
+            if event is theme_changed{ theme } { s.system_dark = theme == ui_sdl::SystemTheme::dark }
+            if ui_desk::take_docks_event{ docks = &s.docks, &desk, &sdl, layout = &s.layout, window, event } {
+                write_layout_file{ &s, &io, &fs }
+                return ui_desk::Reply{ changed = true, .. }
+            }
+        }
+        else => {}
+    }
+    return ui_desk::Reply{ .. }
+}
+
+// The palette asked for, given to each window's Ui and title bar when it changes.
+fn follow_dock_theme { mut s: DockSample, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut ui: ui::Ui, window: ui_sdl::Window } {
+    let dark = ui::is_choice_dark{ choice = s.theme, system_dark = s.system_dark }
+    let slot = @as(usize, window.slot)
+    if slot >= DOCK_UIS or s.dark[slot] == dark { return }
+    ui::set_theme{ &ui, theme = if dark { ui::make_dark_theme{} } else { ui::make_light_theme{} } }
+    if not desk.headless { ui_sdl::set_window_theme{ &sdl, host = desk.host, window, dark } }
+    s.dark[slot] = dark
+}
+
+// Root `root`'s dock filling the window.
+fn show_dock_root { mut s: DockSample, mut ui: ui::Ui, root: u8 } {
+    let t = ui.theme
+    let lang = ui.lang
+    let mut dock = ui::begin_dock{ &ui, id = "dock", layout = &s.layout, root, opts = ui::DockOpts{ windows = &s.docks.windows, .. } }
+    while ui::next_dock{ &ui, &dock } {
+        match dock.step {
+            tab{ id } => {
+                let dot: ?ui::Color = if id == TAB_PROBLEMS { t.warning } else if id == TAB_MAIN { t.success } else { null }
+                ui::set_dock_tab{ &ui, &dock, label = get_tab_name{ lang, tab = id }, dot, closable = id != TAB_FILES }
+            }
+            panel{ id } => { show_dock_panel{ &s, &ui, tab = id } }
+            empty => {
+                let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 12.0 }, .. }, .. } }
+                ui::add_label{ &ui, text = tr::dock_empty{ lang }, opts = ui::Opts{ enabled = false, .. } }
+                ui::end{ &ui, scope = col }
+            }
+            none => {}
+        }
+    }
+    ui::end{ &ui, scope = dock.scope }
+    if dock.changed { s.changed = true }
+    // The layout is the dock's while it walks it: a new one only after.
+    if s.reset {
+        s.layout = make_dock_layout{}
+        s.reset = false
+        s.changed = true
+    }
+}
+
+// A tab's panel: its name, what to try, and a button whose count is the panel's own state (it goes
+// with the tab into any window). Files' panel has the button that puts every tab back.
+fn show_dock_panel { mut s: DockSample, mut ui: ui::Ui, tab: u64 } {
+    let t = ui.theme
+    let lang = ui.lang
+    let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 12.0 }, gap = 8.0, .. }, .. } }
+    ui::add_text{ &ui, text = get_tab_name{ lang, tab }, style = ui::TextStyle{ size = t.font_size * 1.2, .. }, box = ui::Box{ .. } }
+    ui::add_text{ &ui, text = tr::dock_hint{ lang }, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+    let id = ui::make_id{ ui, name = "presses" }
+    let mut v = ui::load_state{ &ui, id }
+    ui::write_fmt{ &ui, text = tr::dock_pressed{ lang, count = @as(i64, v.i[0]), _ } }
+    let label = ui::take_text{ &ui }
+    if ui::add_button{ &ui, label, opts = ui::Opts{ id = "press", .. } } {
+        v.i[0] = v.i[0] + 1
+        ui::set_animating{ &ui }
+    }
+    ui::store_state{ &ui, id, values = v }
+    if tab == TAB_FILES {
+        if ui::add_button{ &ui, label = tr::dock_reset{ lang }, opts = ui::Opts{ id = "reset", .. } } { s.reset = true }
+    }
+    ui::end{ &ui, scope = col }
+}
+
+fn get_tab_name { lang: l10n::Lang, tab: u64 } -> []u8 {
+    return match tab {
+        1 => tr::tab_files{ lang }
+        2 => tr::tab_search{ lang }
+        3 => tr::tab_outline{ lang }
+        4 => tr::tab_output{ lang }
+        5 => tr::tab_problems{ lang }
+        10 => "main.ctx"
+        11 => "notes.txt"
+        else => "todo.txt"
+    }
+}

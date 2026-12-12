@@ -55,6 +55,10 @@ dock-close-others = Close others in this group
 dock-close-right = Close tabs to the right
 dock-split-right = Split right
 dock-split-down = Split down
+# The tab into a window of its own (a floating window), near where it is.
+dock-open-window = Open in a new window
+# In a floating window: the tab back to where it was last docked in the main window.
+dock-back = Dock back
 ## A group's menu, opened by the button at its strip's end.
 dock-close-all = Close every tab in this group
 ## The tips of the buttons at a strip's end.

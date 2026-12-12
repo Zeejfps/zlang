@@ -11,6 +11,12 @@
 // Colours are sRGB with straight alpha.
 namespace ui {
     struct Rect { x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0 }      // device pixels
+
+    // A window's saved place (plan section 12.5): the monitor's name (its first 64 bytes, cut at a
+    // character: ui_sdl::set_placement_monitor), the position of the window's client area from that
+    // monitor's top left, and its size, all in logical units. Plain data, so a dock's layout keeps
+    // its floating windows' places (plan section 12.6); ui_sdl's placement rule reads it.
+    struct Placement { monitor: [64]u8 = [0; 64], monitor_len: u8 = 0, x: f32 = 0.0, y: f32 = 0.0, width: f32 = 0.0, height: f32 = 0.0 }
     struct Color { r: u8 = 0, g: u8 = 0, b: u8 = 0, a: u8 = 255 }
     struct Uv { u0: f32 = 0.0, v0: f32 = 0.0, u1: f32 = 1.0, v1: f32 = 1.0 }
     struct Span { start: u32 = 0, len: u32 = 0 }                       // bytes of DrawList.text

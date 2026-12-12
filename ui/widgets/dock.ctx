@@ -67,6 +67,22 @@
 // `place_dock_nodes` exactly as the splitters will draw it; an edge group's size is its pixels over
 // the scale, which converts back to the same pixels.
 //
+// Several windows (plan section 12.6): each window of a program draws a dock of its own root of one
+// layout (root 0 the main window's, the others floating windows'), and the docks share a
+// `DockWindows` (`DockOpts.windows`) that the host (ui_desk's docks, ui/desk/dock.ctx) fills in each
+// turn with where the pointer is on the desktop. A tab's drag is its source's (drag.ctx, in its
+// window's Ui, which keeps the pointer while the button is held): its dock publishes what is
+// dragged (`carry`) every frame. The window under the pointer is the host's to find: over the
+// source's own window the drop is as in one window; over another window of the program its dock
+// works out where the tab would go from the host's pointer and draws the preview, and keeps that
+// place (`target`), which the source's dock moves the tab to when the button comes up; over no
+// window (`outside`) the host shows a preview window where a new window would open (`place`), and
+// the release opens it: the tab is torn off into a floating root (`float_dock_tab`), whose window
+// the host opens. A floating window's title bar dragged over another window is a `carry` of its
+// every tab (`whole`), which the host publishes and drops itself (`move_dock_root`). The tab menu
+// adds Open in a new window (with `windows` given: near its group, as large) and Dock back (in a
+// floating window: `return_dock_tab`).
+//
 // State, under the dock's id: f[0] the focused group + 1, f[1] 1 while a splitter's drag has moved
 // a bar.
 use std::utf8
@@ -79,7 +95,30 @@ namespace ui {
     // The side of a dot before a tab's label, in logical units.
     const DOCK_DOT: f32 = 8.0
 
-    struct DockOpts { least: DockLeast = DockLeast{ w = 200.0, h = 120.0 }, box: Box = Box{ .. } }
+    // `windows`: what the docks of the program's windows share, for floating windows; null for a
+    // dock in one window (no drag leaves it, and the menu has no window items).
+    struct DockOpts { least: DockLeast = DockLeast{ w = 200.0, h = 120.0 }, box: Box = Box{ .. }, windows: ?*mut DockWindows = null }
+
+    // A drag between windows (above): a tab (`tab`) from the dock of root `root`, or every tab of a
+    // floating root (`whole`: its window dragged by its title bar); and the size of what is dragged,
+    // in logical units (the tab's group's), which a window torn off opens at.
+    struct DockCarry { tab: u64 = 0, root: u8 = DOCK_NONE, whole: bool = false, width: f32 = 0.0, height: f32 = 0.0 }
+
+    // What the docks of a program's windows share (above). The program keeps it and gives each dock
+    // a pointer to it; the host fills in its part every turn.
+    struct DockWindows {
+        // The source dock's part: what is dragged, every frame of the drag.
+        carry: ?DockCarry = null,
+        // The host's part: the root whose window the pointer is over (DOCK_NONE: none) and where, in
+        // that window's device pixels; over no window of the program, where a window torn off there
+        // would open; and where each root's window is now (root 0 the main window's).
+        over: u8 = DOCK_NONE, x: i32 = 0, y: i32 = 0,
+        outside: bool = false, place: Placement = Placement{ .. },
+        places: [8]Placement = [Placement{ .. }; 8],
+        // The part of the dock the pointer is over: where the carry would go there, from its last
+        // frame, and that dock's root.
+        target: ?DockPlace = null, target_root: u8 = DOCK_NONE,
+    }
 
     // What the program records at this step of the loop.
     union DockStep { none, tab{ id: u64 }, panel{ id: u64 }, empty{ group: u8 } }
@@ -99,6 +138,8 @@ namespace ui {
         close_group{ group: u8 },
         move{ tab: u64, to: DockPlace },
         show{ tab: u64 },
+        float{ tab: u64, place: Placement },
+        back{ tab: u64 },
     }
 
     // Where a drag would go: `place` (null: nowhere), and what shows it, a line in a strip or a
@@ -327,8 +368,41 @@ namespace ui {
         if add_menu_item{ &ui, label = tr::dock_close_right{ lang }, opts = Opts{ enabled = dock.asked + 1 < count, .. } } { dock.action = DockAction::close_right{ tab } }
         add_menu_separator{ &ui }
         add_dock_split_items{ &ui, &dock, tab }
+        add_dock_window_items{ &ui, &dock, tab }
         if program { add_menu_separator{ &ui } }
         return menu
+    }
+
+    // Open in a new window, with windows (`DockOpts.windows`): the tab into a floating window over
+    // its group, a little down and to the right, as large; enabled when the layout takes it (not
+    // for a tab alone in a floating window). Dock back, in a floating window: enabled when the tab
+    // can go back (`return_dock_tab`).
+    fn add_dock_window_items { mut ui: Ui, mut dock: Dock, tab: u64 } {
+        let lang = ui.lang
+        if let w = dock.opts.windows {
+            let place = make_dock_window_place{ &ui, dock, at = w.places[@as(usize, dock.root) % DOCK_ROOTS] }
+            let mut copy = dock.layout.*
+            let can = float_dock_tab{ layout = &copy, tab, place } != null
+            if add_menu_item{ &ui, label = tr::dock_open_window{ lang }, opts = Opts{ enabled = can, .. } } { dock.action = DockAction::float{ tab, place } }
+        }
+        if dock.root != 0 {
+            let mut copy = dock.layout.*
+            let can = return_dock_tab{ layout = &copy, tab }
+            if add_menu_item{ &ui, label = tr::dock_back{ lang }, opts = Opts{ enabled = can, .. } } { dock.action = DockAction::back{ tab } }
+        }
+    }
+
+    // Where a window for the group being asked for opens: over it in the window at `at`, DOCK_EDGE
+    // units down and to the right, as large as it is (its last frame's rectangle over the scale).
+    fn make_dock_window_place { mut ui: Ui, dock: Dock, at: Placement } -> Placement {
+        let mut p = at
+        let scale = hold_scale{ scale = get_scale{ ui } }
+        let rect = get_rect{ ui, id = make_dock_id{ dock, part = "group", node = dock.group } } ifnull Rect{ w = 400, h = 300, .. }
+        p.x = at.x + @as(f32, rect.x) / scale + DOCK_EDGE
+        p.y = at.y + @as(f32, rect.y) / scale + DOCK_EDGE
+        p.width = @as(f32, rect.w) / scale
+        p.height = @as(f32, rect.h) / scale
+        return p
     }
 
     // Split right and Split down of `tab`, each enabled when the split is one a drop there would
@@ -337,8 +411,9 @@ namespace ui {
         let lang = ui.lang
         let right = DockPlace::beside{ group = dock.group, side = DockSide::right }
         let down = DockPlace::beside{ group = dock.group, side = DockSide::bottom }
-        let can_right = check_dock_area{ &ui, dock, tab, to = right, join = false }.place != null
-        let can_down = check_dock_area{ &ui, dock, tab, to = down, join = false }.place != null
+        let load = DockCarry{ tab, root = dock.root, .. }
+        let can_right = check_dock_area{ &ui, dock, load, to = right, join = false }.place != null
+        let can_down = check_dock_area{ &ui, dock, load, to = down, join = false }.place != null
         if add_menu_item{ &ui, label = tr::dock_split_right{ lang }, opts = Opts{ enabled = can_right, .. } } { dock.action = DockAction::move{ tab, to = right } }
         if add_menu_item{ &ui, label = tr::dock_split_down{ lang }, opts = Opts{ enabled = can_down, .. } } { dock.action = DockAction::move{ tab, to = down } }
     }
@@ -596,10 +671,11 @@ namespace ui {
     fn finish_dock { mut ui: Ui, mut dock: Dock } {
         let mut kind_buffer: [32]u8
         let kind = write_popup_name{ kind = "dock-", id = dock.id, into = kind_buffer[..] }
+        let local = follow_dock_windows{ &ui, &dock, kind }
         let drop = accept_drop{ &ui, target = dock.id, kind }
-        if drop.over {
+        if drop.over and local {
             let tab = @trunc(u64, drop.value)
-            let target = find_dock_target{ &ui, dock, tab }
+            let target = find_dock_target{ &ui, dock, load = DockCarry{ tab, root = dock.root, .. }, p = get_pointer{ ui } }
             if drop.dropped {
                 if let to = target.place { dock.action = DockAction::move{ tab, to } }
             } else {
@@ -619,6 +695,49 @@ namespace ui {
         v.f[0] = if dock.focused == DOCK_NONE { 0.0 } else { @as(f32, dock.focused) + 1.0 }
         store_state{ &ui, id = dock.id, values = v }
         if dock.changed { set_animating{ &ui } }
+    }
+
+    // The drags between windows (above), with `DockOpts.windows`: this dock's drag published, and
+    // let go over another window or over none; another window's drag over this dock's window, its
+    // place worked out and previewed. Whether this dock's own drag is over its own window (or the
+    // host has not said where it is yet), so it drops here as in one window.
+    fn follow_dock_windows { mut ui: Ui, mut dock: Dock, kind: []u8 } -> bool {
+        let w = dock.opts.windows ifnull { return true }
+        let mut local = true
+        if let drag = find_drag{ &ui, kind } {
+            let tab = @trunc(u64, drag.value)
+            local = (w.over == DOCK_NONE and not w.outside) or w.over == dock.root
+            if not drag.dropped {
+                let mut carry = DockCarry{ tab, root = dock.root, .. }
+                let scale = hold_scale{ scale = get_scale{ ui } }
+                if let g = find_dock_group{ layout = dock.layout.*, tab } {
+                    if let r = get_rect{ ui, id = make_dock_id{ dock, part = "group", node = g } } {
+                        carry.width = @as(f32, r.w) / scale
+                        carry.height = @as(f32, r.h) / scale
+                    }
+                }
+                w.carry = carry
+            } else {
+                if not local and w.outside {
+                    dock.action = DockAction::float{ tab, place = w.place }
+                } else if not local and w.over != DOCK_NONE and w.target_root == w.over {
+                    if let to = w.target { dock.action = DockAction::move{ tab, to } }
+                }
+                w.carry = null
+            }
+        } else if let c = w.carry {
+            // A drag of this dock's that ended with no release (Escape) carries nothing now.
+            if c.root == dock.root and not c.whole { w.carry = null }
+        }
+        // Another window's drag over this one.
+        let c = w.carry ifnull { return local }
+        if c.root == dock.root or w.over != dock.root { return local }
+        let target = find_dock_target{ &ui, dock, load = c, p = Point{ x = w.x, y = w.y } }
+        w.target = target.place
+        w.target_root = dock.root
+        if target.place != null { add_dock_preview{ &ui, target } }
+        set_animating{ &ui }
+        return local
     }
 
     // Does what was asked for this frame, noting the change and the tabs closed.
@@ -643,6 +762,19 @@ namespace ui {
             }
             move{ tab, to } => { if move_dock_tab{ layout = dock.layout, tab, to } { dock.changed = true } }
             show{ tab } => { if show_dock_tab{ layout = dock.layout, tab } { dock.changed = true } }
+            float{ tab, place } => {
+                if float_dock_tab{ layout = dock.layout, tab, place } != null {
+                    dock.changed = true
+                } else if let g = find_dock_group{ layout, tab } {
+                    // A tab alone in its floating window: the window goes there instead.
+                    let root = find_dock_root{ layout, node = g }
+                    if root != 0 and @as(usize, root) < DOCK_ROOTS {
+                        dock.layout.places[root] = place
+                        dock.changed = true
+                    }
+                }
+            }
+            back{ tab } => { if return_dock_tab{ layout = dock.layout, tab } { dock.changed = true } }
         }
         dock.action = DockAction::none
     }
@@ -694,12 +826,12 @@ namespace ui {
 
     // ---- where a drag goes
 
-    // Where `tab`, dragged with the pointer where it is, would go (the rules at the top).
-    fn find_dock_target { mut ui: Ui, dock: Dock, tab: u64 } -> DockTarget {
+    // Where `load` (a tab, or a floating root's every tab), dragged with the pointer at `p`, would
+    // go (the rules at the top).
+    fn find_dock_target { mut ui: Ui, dock: Dock, load: DockCarry, p: Point } -> DockTarget {
         let layout = dock.layout.*
         let none = DockTarget{ .. }
         let space = get_rect{ ui, id = dock.room } ifnull { return none }
-        let p = get_pointer{ ui }
         let top = if @as(usize, dock.root) < DOCK_ROOTS { layout.roots[dock.root] } else { DOCK_NONE }
 
         // Over a tab in a strip.
@@ -717,7 +849,7 @@ namespace ui {
                 let after = @as(i64, p.x) >= @as(i64, r.x) + @as(i64, r.w) / 2
                 let x = if after { add_pixels{ a = r.x, b = r.w } } else { r.x }
                 let index = @as(u32, if after { k + 1 } else { k })
-                return check_dock_line{ &ui, dock, tab, to = DockPlace::in_group{ group = g, index }, x, strip }
+                return check_dock_line{ &ui, dock, load, to = DockPlace::in_group{ group = g, index }, x, strip }
             }
         }
 
@@ -733,7 +865,7 @@ namespace ui {
                 let side = if near == left { DockSide::left } else if near == right { DockSide::right } else if near == up { DockSide::top } else { DockSide::bottom }
                 let deep = if side == DockSide::left or side == DockSide::right { space.w / 3 } else { space.h / 3 }
                 let size = @as(f32, @as(f64, deep) / @as(f64, hold_scale{ scale = get_scale{ ui } }))
-                return check_dock_area{ &ui, dock, tab, to = DockPlace::at_edge{ root = dock.root, side, size }, join = false }
+                return check_dock_area{ &ui, dock, load, to = DockPlace::at_edge{ root = dock.root, side, size }, join = false }
             }
         }
         if top == DOCK_NONE { return none }
@@ -754,7 +886,7 @@ namespace ui {
                         let tab_id = get_dock_tab_id{ &ui, dock, tab = tabs[k] }
                         if let r = get_rect{ ui, id = tab_id } { x = add_pixels{ a = r.x, b = r.w } }
                     }
-                    return check_dock_line{ &ui, dock, tab, to = DockPlace::in_group{ group = g, index = count }, x, strip }
+                    return check_dock_line{ &ui, dock, load, to = DockPlace::in_group{ group = g, index = count }, x, strip }
                 }
             }
             // The nearest side, as a fraction of the group's size along it.
@@ -765,18 +897,18 @@ namespace ui {
             if 1.0 - u < depth { side = DockSide::right; depth = 1.0 - u }
             if v < depth { side = DockSide::top; depth = v }
             if 1.0 - v < depth { side = DockSide::bottom; depth = 1.0 - v }
-            if depth < 0.25 { return check_dock_area{ &ui, dock, tab, to = DockPlace::beside{ group = g, side }, join = false } }
-            if find_dock_group{ layout, tab } == g { return none }
-            return check_dock_area{ &ui, dock, tab, to = DockPlace::in_group{ group = g, index = count }, join = true }
+            if depth < 0.25 { return check_dock_area{ &ui, dock, load, to = DockPlace::beside{ group = g, side }, join = false } }
+            if not load.whole and find_dock_group{ layout, tab = load.tab } == g { return none }
+            return check_dock_area{ &ui, dock, load, to = DockPlace::in_group{ group = g, index = count }, join = true }
         }
         return none
     }
 
     // A place in a strip, shown as a line at `x` down the strip; nothing when the move changes
     // nothing.
-    fn check_dock_line { mut ui: Ui, dock: Dock, tab: u64, to: DockPlace, x: i32, strip: Rect } -> DockTarget {
+    fn check_dock_line { mut ui: Ui, dock: Dock, load: DockCarry, to: DockPlace, x: i32, strip: Rect } -> DockTarget {
         let mut copy = dock.layout.*
-        if not move_dock_tab{ layout = &copy, tab, to } { return DockTarget{ .. } }
+        if not move_dock_load{ layout = &copy, load, to } { return DockTarget{ .. } }
         let w = to_pixels{ ui, length = 2.0 }
         let inset = to_pixels{ ui, length = 3.0 }
         return DockTarget{ place = to, line = true, rect = Rect{ x = sub_pixels{ a = x, b = w / 2 }, y = add_pixels{ a = strip.y, b = inset }, w, h = pick_max_i32{ a = 0, b = sub_pixels{ a = strip.h, b = 2 * inset } } } }
@@ -789,9 +921,9 @@ namespace ui {
     // (a drop, the menus' Split right and Split down): the result is laid out as asked, every kept
     // size as it is and no group held to its least, and a split is refused when any group of it is
     // then smaller than its least size; a join, which makes no group smaller, is not checked.
-    fn check_dock_area { mut ui: Ui, dock: Dock, tab: u64, to: DockPlace, join: bool } -> DockTarget {
+    fn check_dock_area { mut ui: Ui, dock: Dock, load: DockCarry, to: DockPlace, join: bool } -> DockTarget {
         let mut copy = dock.layout.*
-        if not move_dock_tab{ layout = &copy, tab, to } { return DockTarget{ .. } }
+        if not move_dock_load{ layout = &copy, load, to } { return DockTarget{ .. } }
         let space = get_rect{ ui, id = dock.room } ifnull { return DockTarget{ .. } }
         let top = copy.roots[dock.root]
         let mut rects: [64]Rect
@@ -806,13 +938,42 @@ namespace ui {
             if join or not is_dock_group{ layout = copy, node = g } or find_dock_root{ layout = copy, node = g } != dock.root { continue }
             if rects[n].w < w or rects[n].h < h { return DockTarget{ .. } }
         }
-        let g = find_dock_group{ layout = copy, tab } ifnull { return DockTarget{ .. } }
+        let g = find_dock_load_node{ before = dock.layout.*, after = copy, load, to } ifnull { return DockTarget{ .. } }
         let mut rect = rects[g]
         if join {
             let strip = pick_min_i32{ a = to_pixels{ ui, length = ui.theme.control_height }, b = rect.h }
             rect = Rect{ x = rect.x, y = add_pixels{ a = rect.y, b = strip }, w = rect.w, h = rect.h - strip }
         }
         return DockTarget{ place = to, rect, .. }
+    }
+
+    // Moves what is dragged: a tab (`move_dock_tab`), or a floating root's every tab
+    // (`move_dock_root`).
+    fn move_dock_load { mut layout: DockLayout, load: DockCarry, to: DockPlace } -> bool {
+        if load.whole { return move_dock_root{ &layout, root = load.root, to } }
+        return move_dock_tab{ &layout, tab = load.tab, to }
+    }
+
+    // The node whose rectangle shows where `load` went in `after` (moved from `before` to `to`): a
+    // tab's group; for a floating root's tabs, the group they joined, or the root's node, which
+    // keeps its index where it was put.
+    fn find_dock_load_node { before: DockLayout, after: DockLayout, load: DockCarry, to: DockPlace } -> ?u8 {
+        if not load.whole { return find_dock_group{ layout = after, tab = load.tab } }
+        if to is in_group{ group } { return group }
+        let top = before.roots[@as(usize, load.root) % DOCK_ROOTS]
+        if top == DOCK_NONE { return null }
+        return top
+    }
+
+    // A preview window's picture (plan section 12.6): the outline of where a window torn off would
+    // open, filling the window.
+    fn add_dock_outline { mut ui: Ui } {
+        let t = ui.theme
+        let el = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = Box{
+            width = GROW, height = GROW, fill = Color{ r = t.accent.r, g = t.accent.g, b = t.accent.b, a = 64 },
+            border = color_sides{ color = t.accent }, border_width = inset{ by = t.border_width * 2.0 }, ..
+        } }
+        end{ &ui, scope = el }
     }
 
     // The preview of a drop, in front of everything: a line in a strip, or the new place filled.

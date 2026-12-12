@@ -1,0 +1,221 @@
+// The dock across windows (plan section 12.6), scripted: two Uis, each a window drawing its own
+// root of one layout, sharing a `ui::DockWindows`, with this file playing the host's part (where
+// the pointer is on the desktop: over which window and where, or over none, and where a window
+// would open there). A tab torn off by letting it go outside every window; a tab dragged from the
+// main window over a floating one, previewed there and dropped there; a floating window's title
+// bar dragged over the main window (its every tab, the host dropping it); the tab menu's Open in a
+// new window and Dock back. What a real window adds (the OS's pointer, the title bar, a window
+// that opens) is the windows sample's, run by hand (ui/samples/windows, --dock).
+//
+// The main window is main.ctx's scene, 640 by 400 at scale 1 (the left group 200 wide, the right
+// 436); a floating window is 400 by 300.
+
+use std::{Mem, Test}
+
+struct Floating { layout: ui::DockLayout, windows: ui::DockWindows, changes: u32 }
+
+fn make_floating {} -> Floating {
+    let mut f = Floating{ layout = make_sample_layout{}, windows = ui::DockWindows{ .. }, changes = 0 }
+    f.windows.places[0] = ui::Placement{ x = 100.0, y = 50.0, width = 640.0, height = 400.0, .. }
+    return f
+}
+
+// Root `root` of the layout in a dock filling the window, with the shared windows.
+fn show_root { mut ui: ui::Ui, mut f: Floating, root: u8 } {
+    let mut dock = ui::begin_dock{ &ui, id = "dock", layout = &f.layout, root, opts = ui::DockOpts{ windows = &f.windows, .. } }
+    while ui::next_dock{ &ui, &dock } {
+        match dock.step {
+            tab{ id } => ui::set_dock_tab{ &ui, &dock, label = get_tab_label{ id }, dot = null, closable = true }
+            panel{ id } => show_dock_panel{ &ui, id }
+            empty => ui::add_label{ &ui, text = "Nothing open", opts = ui::Opts{ .. } }
+            none => {}
+        }
+    }
+    ui::end{ &ui, scope = dock.scope }
+    if dock.changed { f.changes = f.changes + 1 }
+}
+
+fn step_root { mut d: ui_test::Driver, mut ui: ui::Ui, mut f: Floating, root: u8 } {
+    ui_test::step_frame{ &d, &ui, show = show_root{ &f, root, _ } }
+}
+
+// The frames a window needs to settle (its strips from the frame before's rectangles).
+fn settle_root { mut d: ui_test::Driver, mut ui: ui::Ui, mut f: Floating, root: u8 } {
+    ui_test::step_frames{ &d, &ui, show = show_root{ &f, root, _ }, count = 3 }
+}
+
+// Presses tab `path` in `ui` and moves the pointer to (x, y) in steps, a frame each: the drag on.
+fn start_drag { mut d: ui_test::Driver, mut ui: ui::Ui, mut f: Floating, path: []u8, x: i32, y: i32 } -> bool {
+    settle_root{ &d, &ui, &f, root = 0 }
+    let at = ui_test::find_center{ ui, path } ifnull { return false }
+    _ = ui_test::move_pointer{ &ui, x = at.x, y = at.y }
+    step_root{ &d, &ui, &f, root = 0 }
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
+    step_root{ &d, &ui, &f, root = 0 }
+    _ = ui_test::move_pointer{ &ui, x = (at.x + x) / 2, y = (at.y + y) / 2 }
+    step_root{ &d, &ui, &f, root = 0 }
+    _ = ui_test::move_pointer{ &ui, x, y }
+    step_root{ &d, &ui, &f, root = 0 }
+    return true
+}
+
+fn make_window_place {} -> ui::Placement {
+    return ui::Placement{ x = 900.0, y = 500.0, width = 436.0, height = 400.0, .. }
+}
+
+#test
+fn tears_a_tab_off_outside_every_window { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut d = try make_driver{ &heap, width = 640, height = 400, scale = 1.0 }
+    let mut f = make_floating{}
+    // notes.txt dragged below the window
+    @require(&t, start_drag{ &d, &ui, &f, path = "#4", x = 300, y = 520 })
+    // its dock says what is dragged, the size of its group in units
+    @expect(&t, f.windows.carry == ui::DockCarry{ tab = 4, root = 0, whole = false, width = 436.0, height = 400.0 })
+    // the host: over no window, and where a window would open there
+    f.windows.outside = true
+    f.windows.place = make_window_place{}
+    step_root{ &d, &ui, &f, root = 0 }
+    // nothing previewed in the window it left
+    @expect(&t, find_preview{ ui } == null)
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    step_root{ &d, &ui, &f, root = 0 }
+    // a floating root of its own, at the host's place; the carry over; one change
+    @expect(&t, ui::find_dock_root{ layout = f.layout, node = ui::find_dock_group{ layout = f.layout, tab = 4 } ifnull 0 } == 1)
+    @expect(&t, f.layout.places[1] == make_window_place{})
+    @expect(&t, f.windows.carry == null)
+    @expect(&t, f.changes == 1)
+    @expect(&t, ui::find_dock_fault{ layout = f.layout } == ui::DockFault::none)
+    @expect(&t, is_clean{ ui })
+}
+
+#test
+fn drops_a_tab_into_another_window { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut a = try make_ui{ &heap, dark = true }
+    let mut b = try make_ui{ &heap, dark = true }
+    let mut da = try make_driver{ &heap, width = 640, height = 400, scale = 1.0 }
+    let mut db = try make_driver{ &heap, width = 400, height = 300, scale = 1.0 }
+    let mut f = make_floating{}
+    // todo.txt in a floating window, drawn
+    @require(&t, ui::float_dock_tab{ layout = &f.layout, tab = 5, place = make_window_place{} } == 1)
+    let floating = ui::find_dock_group{ layout = f.layout, tab = 5 } ifnull 0
+    settle_root{ d = &db, ui = &b, &f, root = 1 }
+    // notes.txt dragged out of the main window, the host saying it is over the floating window's
+    // middle: that window's dock shows the join and keeps the place
+    @require(&t, start_drag{ d = &da, ui = &a, &f, path = "#4", x = 700, y = 100 })
+    f.windows.over = 1
+    f.windows.x = 200
+    f.windows.y = 160
+    step_root{ d = &db, ui = &b, &f, root = 1 }
+    @expect(&t, f.windows.target == ui::DockPlace::in_group{ group = floating, index = 1 })
+    @expect(&t, f.windows.target_root == 1)
+    // the content below the strip, in the floating window, and nothing in the main window
+    let control = ui::to_pixels{ ui = b, length = b.theme.control_height }
+    @expect(&t, find_preview{ ui = b } == ui::Rect{ x = 0, y = control, w = 400, h = 300 - control })
+    step_root{ d = &da, ui = &a, &f, root = 0 }
+    @expect(&t, find_preview{ ui = a } == null)
+    // let go (in the main window, which has the pointer): the tab is in the floating group
+    _ = ui_test::push_button{ ui = &a, button = 0, down = false, clicks = 1 }
+    step_root{ d = &da, ui = &a, &f, root = 0 }
+    @expect(&t, ui::find_dock_group{ layout = f.layout, tab = 4 } == floating)
+    @expect(&t, f.windows.carry == null)
+    // it keeps where it was in the main window
+    let at = ui::find_dock_tab_at{ layout = f.layout, tab = 4 } ifnull 0
+    @expect(&t, f.layout.tab_last[at] == ui::DockPlace::in_group{ group = ui::find_dock_group{ layout = f.layout, tab = 3 } ifnull 0, index = 1 })
+    @expect(&t, ui::find_dock_fault{ layout = f.layout } == ui::DockFault::none)
+    @expect(&t, is_clean{ ui = a } and is_clean{ ui = b })
+}
+
+#test
+fn drops_a_floating_windows_tabs_by_its_title_bar { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut d = try make_driver{ &heap, width = 640, height = 400, scale = 1.0 }
+    let mut f = make_floating{}
+    let left = ui::find_dock_group{ layout = f.layout, tab = 1 } ifnull 0
+    @require(&t, ui::float_dock_tab{ layout = &f.layout, tab = 5, place = make_window_place{} } == 1)
+    @require(&t, ui::float_dock_tab{ layout = &f.layout, tab = 4, place = make_window_place{} } == 2)
+    let g4 = ui::find_dock_group{ layout = f.layout, tab = 4 } ifnull 0
+    @require(&t, ui::move_dock_tab{ layout = &f.layout, tab = 5, to = ui::DockPlace::in_group{ group = g4, index = 9 } })
+    settle_root{ &d, &ui, &f, root = 0 }
+    // the host: window 2's title bar held over the main window's left group, low in it
+    f.windows.carry = ui::DockCarry{ tab = 0, root = 2, whole = true, width = 400.0, height = 300.0 }
+    f.windows.over = 0
+    f.windows.x = 100
+    f.windows.y = 340
+    step_root{ &d, &ui, &f, root = 0 }
+    // below the left group, half of it: previewed, and the place kept for the host
+    @expect(&t, f.windows.target == ui::DockPlace::beside{ group = left, side = ui::DockSide::bottom })
+    @expect(&t, find_preview{ ui } == ui::Rect{ x = 0, y = 202, w = 200, h = 198 })
+    // the host drops it: both tabs below the left group, the floating root empty
+    let to = f.windows.target ifnull ui::DockPlace::in_group{ group = 0, index = 0 }
+    @expect(&t, ui::move_dock_root{ layout = &f.layout, root = 2, to })
+    @expect(&t, ui::find_dock_group{ layout = f.layout, tab = 4 } == g4 and ui::find_dock_group{ layout = f.layout, tab = 5 } == g4)
+    @expect(&t, ui::find_dock_root{ layout = f.layout, node = g4 } == 0)
+    @expect(&t, f.layout.roots[2] == ui::DOCK_NONE)
+    @expect(&t, ui::find_dock_fault{ layout = f.layout } == ui::DockFault::none)
+    @expect(&t, is_clean{ ui })
+}
+
+#test
+fn opens_a_tab_in_a_new_window_and_docks_it_back { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut a = try make_ui{ &heap, dark = true }
+    let mut b = try make_ui{ &heap, dark = true }
+    let mut da = try make_driver{ &heap, width = 640, height = 400, scale = 1.0 }
+    let mut db = try make_driver{ &heap, width = 436, height = 400, scale = 1.0 }
+    let mut f = make_floating{}
+    let right = ui::find_dock_group{ layout = f.layout, tab = 3 } ifnull 0
+    settle_root{ d = &da, ui = &a, &f, root = 0 }
+    let notes = ui_test::find_center{ ui = a, path = "#4" } ifnull ui::Point{ .. }
+    click_right{ d = &da, ui = &a, x = notes.x, y = notes.y, show = show_root{ &f, root = 0, _ } }
+    // the main window's menu has Open in a new window and no Dock back
+    @expect(&t, has_node{ ui = a, path = "Open in a new window" })
+    @expect(&t, not has_node{ ui = a, path = "Dock back" })
+    @require(&t, ui_test::click{ d = &da, ui = &a, path = "Open in a new window", show = show_root{ &f, root = 0, _ } })
+    // a floating root over the right group, 24 units down and to the right, as large
+    let g = ui::find_dock_group{ layout = f.layout, tab = 4 } ifnull 0
+    @expect(&t, ui::find_dock_root{ layout = f.layout, node = g } == 1)
+    let p = f.layout.places[1]
+    @expect(&t, p.x == 100.0 + 204.0 + 24.0 and p.y == 50.0 + 24.0 and p.width == 436.0 and p.height == 400.0)
+    // in the floating window: Open in a new window is off (it is alone there), Dock back puts it back
+    settle_root{ d = &db, ui = &b, &f, root = 1 }
+    let tab = ui_test::find_center{ ui = b, path = "#4" } ifnull ui::Point{ .. }
+    click_right{ d = &db, ui = &b, x = tab.x, y = tab.y, show = show_root{ &f, root = 1, _ } }
+    @expect(&t, has_node_flag{ ui = b, path = "Open in a new window", flag = ui::NODE_DISABLED })
+    @require(&t, ui_test::click{ d = &db, ui = &b, path = "Dock back", show = show_root{ &f, root = 1, _ } })
+    @expect(&t, ui::find_dock_group{ layout = f.layout, tab = 4 } == right)
+    @expect(&t, ui::find_dock_index{ layout = f.layout, tab = 4 } == 1)
+    @expect(&t, f.layout.roots[1] == ui::DOCK_NONE)
+    @expect(&t, is_clean{ ui = a } and is_clean{ ui = b })
+}
+
+#test
+fn leaves_a_drag_over_its_own_window_to_the_window { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut d = try make_driver{ &heap, width = 640, height = 400, scale = 1.0 }
+    let mut f = make_floating{}
+    let left = ui::find_dock_group{ layout = f.layout, tab = 1 } ifnull 0
+    // todo.txt over the left group's middle, the host saying the pointer is over this window
+    @require(&t, start_drag{ &d, &ui, &f, path = "#5", x = 100, y = 200 })
+    f.windows.over = 0
+    f.windows.x = 100
+    f.windows.y = 200
+    step_root{ &d, &ui, &f, root = 0 }
+    @expect(&t, find_preview{ ui } != null)
+    // over another window instead: this window previews nothing (that window's dock does)
+    f.windows.over = 1
+    step_root{ &d, &ui, &f, root = 0 }
+    @expect(&t, find_preview{ ui } == null)
+    // back over this one and let go: the join of one window
+    f.windows.over = 0
+    step_root{ &d, &ui, &f, root = 0 }
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    step_root{ &d, &ui, &f, root = 0 }
+    @expect(&t, ui::find_dock_group{ layout = f.layout, tab = 5 } == left)
+    @expect(&t, is_clean{ ui })
+}
+

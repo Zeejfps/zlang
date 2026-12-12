@@ -1837,7 +1837,7 @@ binding.
 | 12.3 | widgets | `begin_split`, `next_split_part`, `SplitSize` (`keep` or `share`), `SplitOpts` |
 | 12.4 | widgets | `DockLayout`, `DockPlace`, `DockOpts`, `begin_dock`, `next_dock` (`dock.step`), `set_dock_tab`, `begin_dock_tab_menu`, `focus_dock_tab`, the layout calls (`add_dock_tab`, `move_dock_tab`, `close_dock_tab`, `show_dock_tab`, `set_dock_size`, `set_keep_when_empty`, `keep_dock_tabs`, `find_dock_fault`, `place_dock_nodes`), `write_dock`, `read_dock`; core: `push_key_at`, `is_pressed` |
 | 12.5 | sdl, desk | several windows, each with its `Ui` and scale (`Window`, `MAIN_WINDOW`, `add_window`, `remove_window`, `show_window`, `make_current`, `Routed`); `get_screen_pointer`, `find_window_at`, `to_window_pixels`, `to_screen_point`, `set_owner`, `open_preview_window`, `Monitor`, `Placement`, `place_window`, `get_window_placement`, `put_window`; ui_desk: `Options`, `open`, `run` (`Turn`, `Reply`), `add_window`, `write_shot` |
-| 12.6 | widgets | floating dock windows: tear off, drag back, dock back |
+| 12.6 | widgets, sdl, desk | floating dock windows: `float_dock_tab`, `return_dock_tab`, `close_dock_root`, `move_dock_root`, last places (`tab_last`), `places`, save version 2, `DockWindows`, `DockCarry`, `DockOpts.windows`, `add_dock_outline`, `find_drag`, the menu's Open in a new window and Dock back; `ui::Placement`; ui_sdl: `watch_title_bar`, `follow_title_drag`, `find_window_below`; ui_desk: `Docks`, `open_docks`, `follow_docks`, `take_docks_event` |
 | 16 | kui (kotor) | panel placement modes, border painter, label, button, check and toggle, slider, progress, list with prototype rows and scroll bar, text block with the original's wrap rules, 3D view slot, tooltip |
 
 The stock set (stages 9 to 12) is what ordinary desktop software is built from: windows and dialogs,
@@ -3223,29 +3223,102 @@ A package of its own at the repository's root, `l10n/`, because programs without
 
 - **Tear off.** Letting a tab go outside every window of the program opens a new window there, the
   size of the group it left, owned by the main window, with a dock of its own (a new root of the
-  same `DockLayout`). While the pointer is outside the program's windows a preview window (12.5)
-  shows the outline where it would open.
+  same `DockLayout`, `ui::float_dock_tab`); the group it left closes if it is empty and its
+  neighbours take the room. While the pointer is outside the program's windows a preview window
+  (12.5) shows the outline where the window would open (`ui::add_dock_outline`), the pointer on its
+  tab. A tab alone in a floating window let go outside moves its window there.
 - **A floating window is a dock.** It has a native title bar and the same strips: tabs join it,
-  and it splits.
+  and it splits. Each window draws its own root (`begin_dock{ root }`) with its own `Ui`.
 - **Back.** Dragging a floating window by its title bar over another window of the program shows the
-  same drop places as a tab, and its tabs move there together. Dragging one of its tabs moves that
-  one. "Dock back" puts a tab where it was last docked in the main window. Closing a floating window
-  sends each of its tabs to where it was last docked.
-- **Across windows.** A drag that starts in one window is followed by the window under the pointer,
-  through 12.5's screen pointer; the dock of that window draws the drop preview.
-- **Saving.** A floating window's `Placement` is part of the saved layout, and the layout reads
-  back onto monitors that are there.
-- **What 12.4 left for this.** The layout has its roots already (root 0 the window; `at_edge` and
-  the walk take any root, and a floating root whose last group closes is emptied). This stage
-  adds a tab's last docked place beside it in the tab table (a `DockPlace` a tab, written by every
-  move into root 0), a root's `Placement`, the save format's version 2 with both, and the tab
-  menu's Open in a new window and Dock back.
-- **Files.** `ui/widgets/dock.ctx`, `ui/widgets/dock_layout.ctx` (roots and last-docked places),
-  `ui/samples/windows/`, `ui/tests/dock/`.
-- **Acceptance.** Layout tests: tear-off and back keep the layout well formed, and every tab of a
-  closed window goes to its last place. In the sample: tear a tab off, add a second tab to the new
-  window, split it, drag the window back onto the main one, close another floating window, quit
-  and start again with the windows where they were.
+  same drop places as a tab (`DockCarry.whole`), and on letting go its content moves there
+  (`ui::move_dock_root`: into a group every tab joins it in order; beside a group or at an edge its
+  node is put there as it is, splits and all) and the window closes. Dragging one of its tabs moves
+  that one. "Dock back" (`ui::return_dock_tab`) puts a tab where it was last docked in the main
+  window. Closing a floating window (`ui::close_dock_root`) sends each of its tabs to where it was
+  last docked; tabs that had one last place for a new group go to the one group the first made.
+- **Last places.** A tab that leaves root 0 keeps where it was beside it in the tab table
+  (`tab_last`, a `?DockPlace`): `in_group` of the group it left, or, when that group closed as it
+  left, its stand-in (`find_dock_stand_in`: at the root's edge with its size for a group docked at
+  an edge, else beside the group of its neighbour that touched it, on its side, else into the empty
+  root). When a group of root 0 closes, every last place that names it becomes its stand-in, so a
+  last place always names a live group of root 0 (`find_dock_fault` checks it: `bad_last`). Where
+  the layout refuses the last place, or a tab has none, it goes to the end of root 0's first group,
+  or into root 0 when it is empty.
+- **Across windows.** The docks of a program's windows share a `ui::DockWindows`
+  (`DockOpts.windows`, a pointer; null keeps a dock to one window and its menu without the window
+  items). A tab's drag is its source's (drag.ctx, in its window's `Ui`, which keeps the pointer
+  while the button is held; `ui::find_drag` reads it wherever the pointer is): its dock publishes
+  what is dragged (`carry`: the tab, its root, its group's size in units) every frame. The host
+  (`ui_desk::Docks`, ui/desk/dock.ctx) finds the window under the pointer each turn from 12.5's
+  screen pointer (in a script, the main window's pointer on the desktop) and says which root's and
+  where in its device pixels (`over`, `x`, `y`), or that it is over none (`outside`, with the
+  `place` a window would open at), and owes that window a frame. Over its own window the drop is
+  as in one window; over another, that window's dock works out the drop place from the host's
+  pointer by the same rules, draws the preview and keeps the place (`target`), which the source's
+  dock moves the tab to when the button comes up; outside, the release tears it off. Only the
+  window the pointer is over previews, so windows that overlap never both show one.
+- **The title bar.** On Windows the OS moves a window by its title bar in a loop of its own
+  (DefWindowProc's modal move loop, WM_ENTERSIZEMOVE to WM_EXITSIZEMOVE) that does not return to
+  the program until the button is up, so nothing could be drawn while it moves. So `ui_sdl::
+  watch_title_bar` subclasses a floating window's procedure (comctl32's SetWindowSubclass, opened
+  by SDL_LoadObject): the title bar's left press (WM_NCLBUTTONDOWN on HTCAPTION) is noted and the
+  pointer kept (SetCapture) instead of handed on, and the program's loop moves the window after the
+  pointer (`ui_sdl::follow_title_drag`) until the button comes up, drawing every window as it goes.
+  Every other message goes on to SDL: a double click still maximises, the menu, the buttons and
+  resizing are the OS's. The trade-off: a floating window dragged by its title bar does not get
+  Aero Snap (dragged to a monitor's edge it does not fill half of it, and shaking it does not
+  minimise the others), since that is the OS's move loop's; the main window, which is never
+  dragged onto another, keeps the OS's loop and Aero Snap. Elsewhere (macOS, X11) the window
+  system moves windows while the loop runs, and a window SDL reports moved while the left button is
+  held is taken as dragged until the button comes up (not run here). The host publishes the drag
+  as a carry of the root's every tab, finds the window below the dragged one
+  (`ui_sdl::find_window_below`), and on the release moves the root to the place that window's dock
+  kept.
+- **Saving.** Each floating root's window `Placement` (moved to `ui::Placement`, which
+  `ui_sdl::Placement` names, so the layout holds it) is part of the layout (`places`), kept up to
+  date by the host as the window moves; the save format's version 2 adds `places` and `last` (a
+  group named by its number in the order the reader meets the nodes) and reads version 1. A
+  layout read back opens its floating windows by 12.5's placement rule: a window whose monitor is
+  gone opens on the main one.
+- **Calls.** `float_dock_tab{ &layout, tab, place } -> ?u8` (the new root), `return_dock_tab`,
+  `close_dock_root`, `move_dock_root{ &layout, root, to }`, each keeping the layout well formed or
+  refusing and leaving it as it was; `find_dock_return`, `find_dock_stand_in`,
+  `find_first_dock_group`, `list_dock_root_tabs`, `get_dock_place_root`. The widget: `DockWindows`,
+  `DockCarry`, `DockOpts.windows`, the tab menu's Open in a new window (with windows: over its
+  group, `DOCK_EDGE` units down and right, as large) and Dock back (in a floating window),
+  `add_dock_outline`. The host: `ui_desk::open_docks`, `follow_docks` (a turn: the floating
+  windows matched to the roots, the places, the drags; true when the layout changed),
+  `take_docks_event` (a floating window's close, move, resize), `find_window_root`,
+  `is_docks_preview`; `ui_sdl::watch_title_bar`, `follow_title_drag`, `find_window_below`;
+  `ui::find_drag`.
+- **Files.** `ui/widgets/dock.ctx`, `ui/widgets/dock_layout.ctx`, `ui/widgets/dock_save.ctx`,
+  `ui/widgets/drag.ctx` (`find_drag`), `ui/core/types.ctx` (`Placement`), `ui/strings/en.ftl`,
+  `ui/sdl/{title.ctx, host.ctx, windows.ctx, place.ctx}`, `ui/desk/dock.ctx`,
+  `ui/desk/loop.ctx` (`Program`), the programs' turns (demo_gl, tasks, the windows sample,
+  zultree/desktop: two fields more), `ui/samples/windows/` (`--dock`, `--layout`: dock.ctx, dock.txt, dock-over.txt, dock-out.txt;
+  chosen over the gallery's Dock page because floating windows need the desk's windows, which the
+  gallery's pages do not have), `ui/tests/dock/{float.ctx, windows.ctx, layout.ctx}`,
+  `ui/tools/check` (the dock-out tour).
+- **Acceptance, as run.** Layout tests: tear-off and back keep the layout well formed, every tab of
+  a closed window goes to its last place, an edge group comes back at its edge with its size, a
+  root's content moves as it is, the refusals, saving version 2 and reading version 1; the random
+  walk of 12.4 takes the four calls too and finds no fault. Scripted (two Uis, the test playing
+  the host): tear-off, a drop into another window with its preview there, a title bar's drop, the
+  menu items, a drag over its own window. Headless tours: a tab torn off, another dropped into it,
+  a third splitting it, the layout written, then read back by a second run with the window where it
+  was. In real windows on Windows, driven through the Windows API: the outline outside, a tear-off,
+  a tab into the floating window, a split, the window dragged by its title bar onto the main window
+  and docked there splits and all, a floating window closed and its tab back where it was, quit and
+  started again with the window where it was, and idle drawing nothing. Not run here: macOS and
+  X11 (the title bar's drag there, the owner calls), a monitor unplugged while a layout is saved
+  (the placement rule's tests cover it without a window).
+- **Around it.** A program's turn of ui/desk's loop is given the console and the file system
+  (`ui_desk::Program`: `mut io: Io, mut fs: Fs` beside the desk, SDL and the Ui), so it writes what
+  changed as it changes: the windows sample writes its layout once a turn that changed it and when
+  it ends, and a run killed mid-way restarts with the windows where they were (run so here). And
+  `ui_sdl::init` sets SDL_MOUSE_FOCUS_CLICKTHROUGH: a press on a window that does not have the focus
+  is a press too, so a drag starts on the first press in any of the program's windows (a tear-off
+  focuses the new window, and the main window's next drag would otherwise need two presses).
 
 ### 12.7 What this changes elsewhere in this plan
 

@@ -7,7 +7,13 @@
 //   kotor/tools/ctxc run ui/samples/windows                                  windows; close the main one to quit
 //   kotor/tools/ctxc run ui/samples/windows -- --second-zoom 1.5             the second window at 1.5 times the main's scale
 //   kotor/tools/ctxc run ui/samples/windows -- --headless --script ui/samples/windows/tour.txt --shots ui/out
+//   kotor/tools/ctxc run ui/samples/windows -- --dock --layout ui/out/windows-dock.json   floating dock windows (dock.ctx)
 //
+//   --dock            instead of the cards, a dock whose tabs tear off into floating windows (plan
+//                     section 12.6; dock.ctx says what to try); its main window defaults to 960x620
+//   --layout PATH     with --dock: the layout read from PATH at the start (when it is there and
+//                     good) and written there whenever it changes (once a turn at most) and when the program
+//                     ends, floating windows' places and all
 //   --second-zoom Z   the second window's zoom on the main window's (default 1): two scales on one
 //                     monitor, as two monitors of different scales would give
 //   --shots DIR       when it stops, write each window's last frame as DIR/windows-NAME.png (main,
@@ -52,11 +58,11 @@ const CARD_LIST: [6]Card = [
     Card{ key = "teal", color = ui::Color{ r = 40, g = 140, b = 150, a = 255 } },
 ]
 
-struct Options { host: ui_desk::Options, second_zoom: f32, shots: ?[]u8 }
+struct Options { host: ui_desk::Options, second_zoom: f32, shots: ?[]u8, dock: bool, layout: ?[]u8 }
 
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args } -> i32 {
     let opts = read_options{ &io, args } ifnull {
-        io::eprintln{ &io, s = utf8::from_literal{ "usage: windows [--second-zoom Z] [--shots DIR] [--font PATH] [--lang TAG] [--theme dark|light|system] [--scale S] [--size WxH] [--script PATH] [--frames N] [--headless] [--shot PATH]" } }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: windows [--dock [--layout PATH]] [--second-zoom Z] [--shots DIR] [--font PATH] [--lang TAG] [--theme dark|light|system] [--scale S] [--size WxH] [--script PATH] [--frames N] [--headless] [--shot PATH]" } }
         return 2
     }
     let buf = mem::reserve{ &mem, size = 536870912 } ifnull {
@@ -77,6 +83,14 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts:
     let lang = if let tag = opts.host.lang { l10n::pick_tag{ tag } } else { ui_sdl::get_preferred_languages{ &sdl } }
     _ = ui_fonts::add_fallback_files{ &lib, script = l10n::get_script_for{ lang } }
     let mut log: [16384]u8
+    if opts.dock {
+        let code = run_dock{ &io, &fs, &sdl, &lib, face, &heap, opts, lang, log = log[..] } iferr err{ error } {
+            ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
+            return 1
+        }
+        io::flush{ &io }
+        return code
+    }
     let code = run{ &io, &fs, &sdl, &lib, face, &heap, opts, lang, log = log[..] } iferr err{ error } {
         ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
         return 1
@@ -86,9 +100,18 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts:
 }
 
 fn read_options { mut io: Io, args: Args } -> ?Options {
-    let mut o = Options{ host = ui_desk::make_options{ width = 520.0, height = 600.0, theme = ui::ThemeChoice::dark }, second_zoom = 1.0, shots = null }
+    let mut dock = false
+    for a in args { if slice::eq_bytes{ a, b = "--dock" } { dock = true } }
+    let mut o = Options{
+        host = ui_desk::make_options{ width = if dock { 960.0 } else { 520.0 }, height = if dock { 620.0 } else { 600.0 }, theme = ui::ThemeChoice::dark },
+        second_zoom = 1.0, shots = null, dock, layout = null,
+    }
     let mut i: usize = 0
     while i < args.len {
+        if slice::eq_bytes{ a = args[i], b = "--dock" } {
+            i = i + 1
+            continue
+        }
         match ui_desk::read_option{ &io, program = PROGRAM, args, at = i, opts = &o.host } {
             taken{ next } => {
                 i = next
@@ -106,6 +129,8 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
             o.second_zoom = z
         } else if slice::eq_bytes{ a, b = "--shots" } {
             o.shots = v
+        } else if slice::eq_bytes{ a, b = "--layout" } {
+            o.layout = v
         } else {
             ui_desk::say_unknown{ &io, program = PROGRAM, option = a }
             return null
@@ -240,7 +265,7 @@ fn get_role { s: Sample, window: ui_sdl::Window } -> usize {
 
 // ---- the turns
 
-fn take_turn { mut s: Sample, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut ui: ui::Ui, turn: ui_desk::Turn } -> ui_desk::Reply {
+fn take_turn { mut s: Sample, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: ui_desk::Turn } -> ui_desk::Reply {
     match turn {
         frame{ window } => {
             follow_theme{ &s, &desk, &sdl, &ui, window }

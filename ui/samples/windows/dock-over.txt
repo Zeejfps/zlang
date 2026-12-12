@@ -1,0 +1,14 @@
+# The windows sample's dock (--dock) with the floating window dock.txt left (its --layout): the
+# window opens where it was, and main.ctx, held over its strip, shows where it would go there.
+#
+#   kotor/tools/ctxc run ui/samples/windows -- --dock --headless --script ui/samples/windows/dock-over.txt --layout ui/out/windows-dock.json --shots ui/out
+
+frames 3
+move 270 14
+frames 1
+down
+frames 1
+move 290 30
+frames 2
+move 1328 300
+frames 4

@@ -108,6 +108,21 @@ namespace ui {
         return d.f[0] != DRAG_NONE and unpack_id{ v = d.i[0] } == id and k.i[1] + 1 >= frame
     }
 
+    // The drag of `kind` wherever the pointer is: on (its source saw it last frame or this one),
+    // or let go this frame (`dropped`, over a target or not); null with none. What a widget that
+    // follows its drag out of its window asks (the dock, plan section 12.6).
+    fn find_drag { mut ui: Ui, kind: []u8 } -> ?Drop {
+        let gid = make_global_id{ name = "drag" }
+        let d = load_state{ &ui, id = gid }
+        let k = load_state{ &ui, id = make_part_id{ id = gid, part = "kind" } }
+        let frame = @as(i64, ui.frame & 0x3FFFFFFFFFFFFFFF)
+        let on = d.f[0] == DRAG_ON and k.i[1] + 1 >= frame
+        let dropped = d.f[0] == DRAG_DROPPED and k.i[1] == frame
+        if not on and not dropped { return null }
+        if unpack_id{ v = k.i[0] } != make_kind_id{ kind } { return null }
+        return Drop{ over = false, dropped = dropped or is_released{ ui, button = 0 }, value = d.i[1] }
+    }
+
     // What the target with id `target`, which takes payloads of `kind`, sees of the drag.
     fn accept_drop { mut ui: Ui, target: Id, kind: []u8 } -> Drop {
         if target == NO_ID { return Drop{ .. } }

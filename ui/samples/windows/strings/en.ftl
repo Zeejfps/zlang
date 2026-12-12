@@ -41,3 +41,23 @@ tools-pressed = { $count ->
     [one] Pressed once
    *[other] Pressed { $count } times
 }
+
+## Floating dock windows (--dock, dock.ctx).
+dock-main-title = Windows: docking
+dock-float-title = Windows: a floating window
+# A group kept when its last tab has gone.
+dock-empty = Nothing open here: drag a tab in.
+dock-hint = Drag a tab out of every window to open it in a window of its own, or into another window. Drag a floating window by its title bar over the main one to dock its tabs; close it to send them back.
+# A button whose count goes with its tab into any window.
+# @arg count: i64
+dock-pressed = { $count ->
+    [0] Press me
+    [one] Pressed once
+   *[other] Pressed { $count } times
+}
+dock-reset = Put every tab back
+tab-files = Files
+tab-search = Search
+tab-outline = Outline
+tab-output = Output
+tab-problems = Problems

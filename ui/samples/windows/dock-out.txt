@@ -1,0 +1,14 @@
+# The windows sample's dock (--dock): main.ctx held outside every window, below the main window:
+# the preview window shows the outline of the window it would open in.
+#
+#   kotor/tools/ctxc run ui/samples/windows -- --dock --headless --script ui/samples/windows/dock-out.txt --shots ui/out
+
+frames 3
+move 270 14
+frames 1
+down
+frames 1
+move 290 30
+frames 2
+move 300 720
+frames 4
