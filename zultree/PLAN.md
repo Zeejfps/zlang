@@ -87,6 +87,7 @@ zultree/
   tests/       end-to-end and connection tests
 md/            reads markdown into a tree (no UI)
 syntax/        colours code: small lexers for common languages
+qr/            QR codes, and one drawn in a terminal (for pairing)
 json_gen/      writes JSON readers and writers for marked types at build time
   codec/       the #json_gen::codec attribute and what the generated code calls, which programs
                add to their sources
@@ -464,7 +465,7 @@ server talk to each other and to `websocat`.
 
 ### M3: First working version, end to end
 
-- [ ] 1. Server: Claude only, one agent per thread, a pool of one slot, the log, the sending task,
+- [x] 1. Server: Claude only, one agent per thread, a pool of one slot, the log, the sending task,
   pairing.
 - [ ] 2. fakeagent, with one recorded Claude session.
 - [ ] 3. Desktop: thread list, plain-text transcript, one-line composer, using `ui/`'s existing widgets.

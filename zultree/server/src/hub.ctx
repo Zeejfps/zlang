@@ -58,8 +58,15 @@ namespace hub {
     // A client's connection: the versions of the lists it was sent, and the threads it follows.
     struct Conn { id: u64, seen_projects: u64, seen_threads: u64, subs: list::List(Sub, heap::Heap) }
 
-    // The projects and the threads, from a heap that lives as long as the hub, and the next
-    // project's and thread's ids.
+    // A paired device (pair.ctx): its name, its token, and when it paired (milliseconds since
+    // 1970).
+    struct Device { id: u32, name: []mut u8, token: [64]u8, added: u64 }
+
+    // A code a device may pair with, until `expires` (milliseconds since 1970).
+    struct PairCode { code: [10]u8, expires: u64 }
+
+    // The projects, the threads, the paired devices and the codes to pair with, from a heap that
+    // lives as long as the hub, and the next project's, thread's and device's ids.
     struct Hub {
         heap: *mut heap::Heap,
         projects: list::List(Project, heap::Heap),
@@ -70,6 +77,9 @@ namespace hub {
         threads_version: u64,                   // counts the changes to the thread list
         conns: list::List(Conn, heap::Heap),
         next_conn: u64,
+        devices: list::List(Device, heap::Heap),
+        next_device: u32,
+        codes: list::List(PairCode, heap::Heap),
     }
 
     error no_thread{ id: u64 }
@@ -87,6 +97,9 @@ namespace hub {
             threads_version = 1,
             conns = list::new(Conn){ realloc = heap::alloc, heap },
             next_conn = 1,
+            devices = list::new(Device){ realloc = heap::alloc, heap },
+            next_device = 1,
+            codes = list::new(PairCode){ realloc = heap::alloc, heap },
         }
     }
 

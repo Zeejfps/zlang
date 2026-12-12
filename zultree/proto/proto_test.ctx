@@ -1,5 +1,5 @@
 // proto's messages: each goes to JSON and back unchanged, unknown fields are skipped, unknown
-// variants read as `unknown`, and check_hello answers a first message of any version.
+// variants read as `unknown`, and check_first answers a first message of any version.
 
 use std::{Mem, Test, alloc, arena, json, mem}
 
@@ -37,12 +37,17 @@ namespace proto_tests {
             "{\"type\":\"new_thread\",\"request\":2,\"project\":1}",
             "{\"type\":\"send\",\"request\":3,\"thread\":4,\"text\":\"hi\"}",
             "{\"type\":\"subscribe\",\"thread\":4,\"after\":0}",
+            "{\"type\":\"pair\",\"version\":1,\"code\":\"ABCDE-FGHJK\",\"name\":\"phone\"}",
+            "{\"type\":\"new_pair_code\",\"request\":5}",
         ]
         for text in to_server {
             try check_same(proto::ToServer){ &t, &heap, text, read = proto::read_to_server, write = proto::write_to_server }
         }
         let to_client: [_][]u8 = [
             "{\"type\":\"welcome\",\"version\":1}",
+            "{\"type\":\"paired\",\"version\":1,\"device\":2,\"token\":\"0f\"}",
+            "{\"type\":\"pair_code\",\"request\":5,\"code\":\"ABCDE-FGHJK\",\"expires\":1764591000000}",
+            "{\"type\":\"refused\",\"reason\":\"wrong_code\",\"version\":1}",
             "{\"type\":\"refused\",\"reason\":\"wrong_version\",\"version\":1}",
             "{\"type\":\"events\",\"thread\":7,\"records\":[]}",
             "{\"type\":\"reply\",\"request\":2,\"thread\":4}",
@@ -133,19 +138,25 @@ namespace proto_tests {
         @expect(&t, end == proto::TurnEnd::unknown)
     }
 
-    // check_hello's answer to each first message.
+    // check_first's answer to each first message.
     #test
-    fn check_hello_answers_any_version { mut t: Test, mut mem: Mem } -> ! {
+    fn check_first_answers_any_version { mut t: Test, mut mem: Mem } -> ! {
         let mut heap = try new_heap{ &mem }
-        let ok = proto::check_hello{ text = "{\"type\":\"hello\",\"version\":1,\"token\":\"k\"}", &heap, realloc = arena::alloc }
+        let ok = proto::check_first{ text = "{\"type\":\"hello\",\"version\":1,\"token\":\"k\"}", &heap, realloc = arena::alloc }
         @expect(&t, ok == null)
+        let pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":1,\"code\":\"c\",\"name\":\"n\"}", &heap, realloc = arena::alloc }
+        @expect(&t, pair == null)
+        let later_pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":2}", &heap, realloc = arena::alloc }
+        @expect(&t, later_pair == proto::Refusal::wrong_version)
         // A later version's hello, without a token and with fields of its own.
-        let later = proto::check_hello{ text = "{\"type\":\"hello\",\"version\":2,\"key\":{\"id\":1}}", &heap, realloc = arena::alloc }
+        let later = proto::check_first{ text = "{\"type\":\"hello\",\"version\":2,\"key\":{\"id\":1}}", &heap, realloc = arena::alloc }
         @expect(&t, later == proto::Refusal::wrong_version)
-        let older = proto::check_hello{ text = "{\"version\":0,\"type\":\"hello\"}", &heap, realloc = arena::alloc }
+        let older = proto::check_first{ text = "{\"version\":0,\"type\":\"hello\"}", &heap, realloc = arena::alloc }
         @expect(&t, older == proto::Refusal::wrong_version)
         let not_hellos: [_][]u8 = [
             "{\"type\":\"subscribe\",\"thread\":1,\"after\":0}",
+            "{\"type\":\"new_pair_code\",\"request\":1}",
+            "{\"type\":\"pair\"}",
             "{\"type\":\"hello\"}",
             "{\"type\":\"hello\",\"version\":\"1\"}",
             "{\"type\":\"hello\",\"version\":1} {}",
@@ -155,7 +166,7 @@ namespace proto_tests {
             "hello",
         ]
         for text in not_hellos {
-            let r = proto::check_hello{ text, &heap, realloc = arena::alloc }
+            let r = proto::check_first{ text, &heap, realloc = arena::alloc }
             @expect(&t, r == proto::Refusal::not_hello)
         }
     }

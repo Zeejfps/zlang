@@ -2,14 +2,16 @@
 // accepts, and runs each connection in a task of its own:
 //
 // - The handshake, then the client's first message within HELLO_NS: a hello of this protocol's
-//   version with the server's token, answered `welcome`. Anything else is answered `refused`,
-//   a wrong token after WRONG_TOKEN_NS, and the connection closes.
+//   version with the local token or a paired device's, answered `welcome`, or a pair with a
+//   code the server gave (pair.ctx), answered `paired` with the device's new token. Anything
+//   else is answered `refused`, a wrong token or code after WRONG_TOKEN_NS, and the connection
+//   closes.
 // - Then two tasks (§4.10): this one reads the client's messages and answers each request with
 //   a `reply`; the sending task sends the project and thread lists whenever they change, and the
 //   events of the threads the client follows, each after the last it was sent. It waits for
 //   either in the hub (sync::when), and sends outside the lock.
 
-use std::{Clock, Fs, Mem, Net, Proc, Threads, alloc, arena, clock, fixed, heap, http, json, list, mem, net, slice, sync, task, thread, utf8, websocket}
+use std::{Clock, Fs, Mem, Net, Proc, Random, Threads, alloc, arena, clock, fixed, heap, http, json, list, mem, net, slice, sync, task, thread, utf8, websocket}
 
 namespace conn {
     const SECOND: u64 = 1000000000
@@ -22,11 +24,11 @@ namespace conn {
     // Scratch memory a client's message is decoded into.
     const SCRATCH_MOST: usize = 268435456
 
-    // What a connection needs to know of the server: its data folder and its token.
+    // What a connection needs to know of the server: its data folder and the local token.
     struct Server { data: []u8, token: []u8 }
 
     // Accepts connections until cancelled, which cancels them.
-    fn serve { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), listener: net::Listener, server: Server } -> ! {
+    fn serve { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), listener: net::Listener, server: Server } -> ! {
         let mut conns = task::Group{ failures = task::Failures::keep, .. }
         while true {
             let socket = net::accept{ &net, listener } iferr err{ error } {
@@ -37,28 +39,28 @@ namespace conn {
                 }
                 return error
             }
-            task::start_concurrent_in{ &threads, group = &conns, run = connection{ &net, &threads, &proc, &fs, &mem, &clock, &hub, socket, server, _ } } iferr {
+            task::start_concurrent_in{ &threads, group = &conns, run = connection{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, socket, server, _ } } iferr {
                 net::close{ &net, socket }
             }
         }
     }
 
-    fn connection { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), socket: net::Socket, server: Server } -> ! {
+    fn connection { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), socket: net::Socket, server: Server } -> ! {
         defer net::close{ &net, socket }
         let mut buffer: [16384]u8
         let mut fields: [100]http::Header
         let mut headers = fields[..]
         let mut conn = http::open{ stream = http::Stream::plain{ socket }, buffer = buffer[..] }
-        _ = try http::serve_connection{ &net, &conn, &headers, limits = http::Limits{ .. }, handle = answer{ &threads, &proc, &fs, &mem, &clock, &hub, server, _ } }
+        _ = try http::serve_connection{ &net, &conn, &headers, limits = http::Limits{ .. }, handle = answer{ &threads, &proc, &fs, &mem, &clock, &random, &hub, server, _ } }
     }
 
-    fn answer { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), server: Server, mut net: Net, exchange: http::Exchange } -> ! {
+    fn answer { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), server: Server, mut net: Net, exchange: http::Exchange } -> ! {
         if not websocket::is_handshake{ request = exchange.request } {
             return http::respond{ &net, exchange, status = 404, headers = [], body = "zultree-server: connect with WebSocket\n" }
         }
         let mut socket = try websocket::accept{ &net, &threads, exchange, protocol = "" }
         // A connection that fails ends; what it failed with is its own.
-        talk{ &net, &threads, &proc, &fs, &mem, &clock, &hub, server, receiver = &socket.receiver, sender = &socket.sender } iferr {}
+        talk{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, server, receiver = &socket.receiver, sender = &socket.sender } iferr {}
     }
 
     // A message the server sends, written as JSON into memory from std's heap.
@@ -71,7 +73,7 @@ namespace conn {
     }
 
     // A connection, from the client's first message.
-    fn talk { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), server: Server, mut receiver: websocket::Receiver, mut sender: websocket::Sender } -> ! {
+    fn talk { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), server: Server, mut receiver: websocket::Receiver, mut sender: websocket::Sender } -> ! {
         let into = mem::pages{ &mem, size = MESSAGE_MOST } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages = into }
         let pages = mem::reserve{ &mem, size = SCRATCH_MOST } ifnull { return alloc::out_of_memory }
@@ -80,17 +82,31 @@ namespace conn {
 
         let first = task::run_within{ cancel = &threads, nanoseconds = HELLO_NS, run = websocket::receive{ &net, &threads, &receiver, &sender, into, _ } } iferr { return }
         let text{ text } = first else { return }
-        if let reason = proto::check_hello{ text = text.bytes, heap = &scratch, realloc = arena::alloc } {
+        if let reason = proto::check_first{ text = text.bytes, heap = &scratch, realloc = arena::alloc } {
             return refuse{ &net, &threads, &mem, &sender, reason }
         }
         let mut reader = json::Reader{ input = text.bytes, .. }
-        let hello = try proto::read_to_server{ &reader, heap = &scratch, realloc = arena::alloc }
-        let hello{ token } = hello else { return refuse{ &net, &threads, &mem, &sender, reason = proto::Refusal::not_hello } }
-        if not slice::eq_bytes{ a = token, b = server.token } {
-            thread::sleep{ &threads, nanoseconds = WRONG_TOKEN_NS }
-            return refuse{ &net, &threads, &mem, &sender, reason = proto::Refusal::wrong_token }
+        let first_message = try proto::read_to_server{ &reader, heap = &scratch, realloc = arena::alloc }
+        match first_message {
+            hello{ token } => {
+                if not sync::with{ guarded = &hub, run = pair::knows_token{ token, local = server.token, _ } } {
+                    thread::sleep{ &threads, nanoseconds = WRONG_TOKEN_NS }
+                    return refuse{ &net, &threads, &mem, &sender, reason = proto::Refusal::wrong_token }
+                }
+                try send{ &net, &threads, &mem, &sender, message = proto::ToClient::welcome{ version = proto::VERSION } }
+            }
+            pair{ code, name } => {
+                let now = @as(u64, clock::read_wall{ &clock } / 1000000)
+                if not sync::with{ guarded = &hub, run = pair::take_code{ typed = code, now, _ } } {
+                    thread::sleep{ &threads, nanoseconds = WRONG_TOKEN_NS }
+                    return refuse{ &net, &threads, &mem, &sender, reason = proto::Refusal::wrong_code }
+                }
+                let token = pair::make_token{ &random }
+                let device = try sync::with{ guarded = &hub, run = add_device{ &fs, &mem, data = server.data, name, token, added = now, _ } }
+                try send{ &net, &threads, &mem, &sender, message = proto::ToClient::paired{ version = proto::VERSION, device, token = token[..] } }
+            }
+            else => { return refuse{ &net, &threads, &mem, &sender, reason = proto::Refusal::not_hello } }
         }
-        try send{ &net, &threads, &mem, &sender, message = proto::ToClient::welcome{ version = proto::VERSION } }
 
         let id = try sync::with{ guarded = &hub, run = add_conn{ _ } }
         let mut sending: task::Task(!)
@@ -104,7 +120,7 @@ namespace conn {
                 text{ text } => {
                     let mut r = json::Reader{ input = text.bytes, .. }
                     let request = proto::read_to_server{ reader = &r, heap = &scratch, realloc = arena::alloc } iferr { continue }
-                    try handle{ &net, &threads, &proc, &fs, &mem, &clock, &hub, server, &sender, conn = id, request }
+                    try handle{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, server, &sender, conn = id, request }
                 }
                 binary => {}
                 close => { break }
@@ -120,8 +136,15 @@ namespace conn {
         try websocket::close{ &net, &threads, &sender, code = websocket::POLICY_VIOLATION, reason = utf8::from_literal{ "refused" } }
     }
 
+    // Adds a device that paired, and saves the devices: its id.
+    fn add_device { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8, name: []u8, token: [64]u8, added: u64 } -> !u32 {
+        let id = try pair::add_device{ &value, name, token, added }
+        try store::save_devices{ &value, &fs, &mem, data }
+        return id
+    }
+
     // One of the client's messages, after its hello.
-    fn handle { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), server: Server, mut sender: websocket::Sender, conn: u64, request: proto::ToServer } -> ! {
+    fn handle { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), server: Server, mut sender: websocket::Sender, conn: u64, request: proto::ToServer } -> ! {
         let mut why: [4096]u8
         match request {
             add_project{ request, path } => {
@@ -151,7 +174,16 @@ namespace conn {
                 }
             }
             subscribe{ thread, after } => { try sync::with{ guarded = &hub, run = subscribe{ conn, thread, after, _ } } }
+            new_pair_code{ request } => {
+                let code = pair::make_code{ &random }
+                let expires = @as(u64, clock::read_wall{ &clock } / 1000000) + pair::CODE_MS
+                try sync::with{ guarded = &hub, run = pair::add_code{ code, expires, _ } }
+                let mut shown: [11]u8
+                pair::show_code{ code, into = &shown }
+                try send{ &net, &threads, &mem, &sender, message = proto::ToClient::pair_code{ request, code = shown[..], expires } }
+            }
             hello => {}
+            pair => {}
             unknown => {}
         }
     }

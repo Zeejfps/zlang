@@ -4,9 +4,10 @@
 // program that adds this directory adds json_gen/codec too and runs json_gen::generate in its
 // build program, as build.ctx here does for the tests.
 //
-// A client's first message is a hello. The server reads it with check_hello first, which reads
-// only its version, so a client of any version gets a clear answer: refused, with the reason
-// and the server's version, or the server goes on to read the hello and check its token.
+// A client's first message is a hello, or a pair from a device that has no token yet. The server
+// reads it with check_first first, which reads only its version, so a client of any version gets
+// a clear answer: refused, with the reason and the server's version, or the server goes on to
+// read the message and check its token or code.
 
 use std::{alloc, json}
 
@@ -20,6 +21,11 @@ namespace proto {
     union ToServer {
         // The first message: the protocol version the client speaks and its device's token.
         hello{ version: u32, token: []u8 },
+        // The first message of a device that pairs (PLAN.md §5.2): instead of a token, a code
+        // from `zultree-server pair`, and the device's name. Answered `paired`, with its token.
+        pair{ version: u32, code: []u8, name: []u8 },
+        // Asks for a code another device pairs with, valid for 10 minutes and once.
+        new_pair_code{ request: u32 },
         // Adds the git repo at `path`, a path on the server's machine, as a project.
         add_project{ request: u32, path: []u8 },
         // Starts a thread in the project, in its slot.
@@ -33,7 +39,7 @@ namespace proto {
 
     // What every version's hello holds, read before the rest.
     #json_gen::codec
-    union First { hello{ version: u32 }, unknown }
+    union First { hello{ version: u32 }, pair{ version: u32 }, unknown }
 
     // ---- server to client
 
@@ -41,6 +47,12 @@ namespace proto {
     union ToClient {
         // The answer to a hello the server accepts.
         welcome{ version: u32 },
+        // The answer to a pair the server accepts: the device's own token, for its hellos from
+        // now on. The connection goes on as after a welcome.
+        paired{ version: u32, device: u32, token: []u8 },
+        // The answer to new_pair_code: the code, and when it stops working (milliseconds since
+        // 1970-01-01 UTC).
+        pair_code{ request: u32, code: []u8, expires: u64 },
         // The answer to a first message the server doesn't accept, with the server's version.
         // The server then closes the connection.
         refused{ reason: Refusal, version: u32 },
@@ -69,9 +81,10 @@ namespace proto {
 
     #json_gen::codec
     enum Refusal: u8 {
-        not_hello,              // the first message isn't a hello
-        wrong_version,          // the hello's version isn't the server's
+        not_hello,              // the first message isn't a hello or a pair
+        wrong_version,          // its version isn't the server's
         wrong_token,            // the hello's token is no device's
+        wrong_code,             // the pair's code isn't one the server gave, or is used or old
         unknown,
     }
 
@@ -127,14 +140,18 @@ namespace proto {
     // ---- the version check
 
     // Why the server refuses a client's first message, the whole text of it: not_hello where it
-    // isn't JSON or isn't a hello, wrong_version where the hello's version isn't VERSION. Null
-    // where the server may read it with read_to_server and check its token. Reads only the type
-    // and the version, so it allocates nothing from heap.
-    fn check_hello(S) { text: []u8, mut heap: S, realloc: alloc::Fn(S) } -> ?Refusal {
+    // isn't JSON or isn't a hello or a pair, wrong_version where its version isn't VERSION. Null
+    // where the server may read it with read_to_server and check its token or code. Reads only
+    // the type and the version, so it allocates nothing from heap.
+    fn check_first(S) { text: []u8, mut heap: S, realloc: alloc::Fn(S) } -> ?Refusal {
         let mut reader = json::Reader{ input = text, .. }
         let first = read_first{ &reader, &heap, realloc } iferr { return Refusal::not_hello }
         _ = json::read_token{ &reader } iferr { return Refusal::not_hello }   // `end`, or malformed at what follows
-        let hello{ version } = first else { return Refusal::not_hello }
+        let version = match first {
+            hello{ version } => version,
+            pair{ version } => version,
+            unknown => return Refusal::not_hello,
+        }
         if version != VERSION { return Refusal::wrong_version }
         return null
     }

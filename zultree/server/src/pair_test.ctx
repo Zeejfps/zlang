@@ -1,0 +1,49 @@
+// Pairing's codes (pair.ctx): one works until it expires, once; one is read as typed, with or
+// without its dash, in either case; the oldest is dropped past CODES_MOST.
+
+use std::{Mem, Test, heap}
+
+namespace pair_tests {
+    const CODE: [10]u8 = "ABCDEFGH23"
+
+    #test
+    fn a_code_works_once_until_it_expires { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut value = hub::new{ heap = &h }
+        try pair::add_code{ &value, code = CODE, expires = 1000 }
+        @expect(&t, not pair::take_code{ &value, typed = "ABCDE-FGH23", now = 1000 })
+        @expect(&t, value.codes.len == 0)
+        try pair::add_code{ &value, code = CODE, expires = 2000 }
+        @expect(&t, not pair::take_code{ &value, typed = "ABCDE-FGH24", now = 1999 })
+        @expect(&t, pair::take_code{ &value, typed = "abcde fgh23", now = 1999 })
+        @expect(&t, not pair::take_code{ &value, typed = "ABCDEFGH23", now = 1999 })
+    }
+
+    #test
+    fn a_code_is_read_as_typed { mut t: Test } {
+        let mut buf: [10]u8
+        @expect(&t, pair::read_code{ text = "abcde-fgh23", into = &buf } == CODE)
+        @expect(&t, pair::read_code{ text = "ABCDEFGH23", into = &buf } == CODE)
+        @expect(&t, pair::read_code{ text = "ABCDEFGH2", into = &buf } == null)
+        @expect(&t, pair::read_code{ text = "ABCDEFGH234", into = &buf } == null)
+        let mut shown: [11]u8
+        pair::show_code{ code = CODE, into = &shown }
+        let s: []u8 = shown[..]
+        @expect(&t, s == "ABCDE-FGH23")
+    }
+
+    #test
+    fn the_oldest_code_goes_past_the_most { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut value = hub::new{ heap = &h }
+        try pair::add_code{ &value, code = CODE, expires = 5000 }
+        for i in 0..pair::CODES_MOST {
+            let mut other: [10]u8 = "ZZZZZZZZZZ"
+            other[9] = pair::CODE_CHARS[i]
+            try pair::add_code{ &value, code = other, expires = 5000 }
+        }
+        @expect(&t, value.codes.len == pair::CODES_MOST)
+        @expect(&t, not pair::take_code{ &value, typed = "ABCDEFGH23", now = 0 })
+        @expect(&t, pair::take_code{ &value, typed = "ZZZZZZZZZA", now = 0 })
+    }
+}

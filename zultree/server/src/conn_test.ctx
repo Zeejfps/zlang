@@ -1,10 +1,11 @@
 // Connections (PLAN.md §8, connection tests): a client with no window talks to the server's
 // connections over WebSocket, on this machine, with no agent running: a wrong token is refused;
 // with the right one, the client is welcomed and sent the lists, adds a project (a repo made
-// beside this file), starts a thread in it, follows it, and gets back the message it sends.
-// Needs git on PATH, and skips without it.
+// beside this file), starts a thread in it, follows it, and gets back the message it sends
+// (needs git on PATH, and skips without it). A device pairs with a code the server gave, once,
+// and its token then works, after the server starts again too.
 
-use std::{Clock, Fs, Mem, Net, Proc, Random, Test, Threads, alloc, arena, fs, heap, http, json, mem, net, sync, task, test, utf8, websocket}
+use std::{Clock, Fs, Mem, Net, Proc, Random, Test, Threads, alloc, arena, fs, heap, http, json, list, mem, net, sync, task, test, utf8, websocket}
 
 namespace conn_tests {
     const TOKEN: []u8 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -27,6 +28,8 @@ namespace conn_tests {
     fn type_is { m: proto::ToClient, kind: []u8 } -> bool {
         return match m {
             welcome => kind == "welcome",
+            paired => kind == "paired",
+            pair_code => kind == "pair_code",
             refused => kind == "refused",
             events => kind == "events",
             reply => kind == "reply",
@@ -140,7 +143,7 @@ namespace conn_tests {
         defer net::close_listener{ &net, listener }
         let at = try net::listener_address{ &net, listener }
         let mut serving: task::Task(!)
-        try task::start_concurrent{ &threads, task = &serving, run = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &hub, listener, server = conn::Server{ data, token = TOKEN }, _ } }
+        try task::start_concurrent{ &threads, task = &serving, run = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, listener, server = conn::Server{ data, token = TOKEN }, _ } }
 
         let pages = mem::pages{ &mem, size = 8 << 20 } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages }
@@ -149,5 +152,99 @@ namespace conn_tests {
         try connect_and{ &net, &threads, &random, at, run = wrong_token{ &t, &net, &threads, &mem, heap = &scratch, into, _ } }
         try connect_and{ &net, &threads, &random, at, run = a_session{ &t, &net, &threads, &mem, heap = &scratch, into, repo, _ } }
         _ = task::cancel{ &threads, task = &serving }
+    }
+
+    // ---- pairing
+
+    // With the local token: a code to pair with, as the server shows it, into `code`.
+    fn ask_code { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut heap: arena::Arena, into: []mut u8, code: []mut u8, mut socket: websocket::Socket } -> ! {
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::hello{ version = proto::VERSION, token = TOKEN } }
+        @expect(&t, try next_of{ &net, &threads, &socket, &heap, into, kind = "welcome" } is welcome)
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::new_pair_code{ request = 7 } }
+        let m = try next_of{ &net, &threads, &socket, &heap, into, kind = "pair_code" }
+        let pair_code{ request, code = got } = m else { return proto_closed }
+        @expect(&t, request == 7)
+        @require(&t, got.len == 11)
+        @expect(&t, got[5] == '-')
+        for c at i in got { code[i] = c }
+    }
+
+    // A pair with `code`: refused with wrong_code where `token` is null, else paired, with the
+    // device's token into it.
+    fn pair_with { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut heap: arena::Arena, into: []mut u8, code: []u8, token: ?[]mut u8, mut socket: websocket::Socket } -> ! {
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::pair{ version = proto::VERSION, code, name = "phone" } }
+        let m = try next_of{ &net, &threads, &socket, &heap, into, kind = "" }
+        let out = token ifnull {
+            @expect(&t, m is refused{ reason == proto::Refusal::wrong_code })
+            return
+        }
+        let paired{ device, token = got } = m else {
+            @expect(&t, false)
+            return
+        }
+        @expect(&t, device == 1)
+        @require(&t, got.len == out.len)
+        for c at i in got { out[i] = c }
+        // The connection goes on as after a welcome: the lists come.
+        @expect(&t, try next_of{ &net, &threads, &socket, &heap, into, kind = "projects" } is projects)
+    }
+
+    fn hello_with { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut heap: arena::Arena, into: []mut u8, token: []u8, mut socket: websocket::Socket } -> ! {
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::hello{ version = proto::VERSION, token } }
+        @expect(&t, try next_of{ &net, &threads, &socket, &heap, into, kind = "" } is welcome)
+    }
+
+    #test
+    fn a_device_pairs_with_a_code_once { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut random: Random, mut proc: Proc, mut fs: Fs, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try slot_tests::path_in{ &t, b = &db, name = "pair_data" }
+        slot_tests::remove_tree{ &fs, &mem, dir = data }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = data }
+        try fs::make_dir{ &fs, path = data }
+
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        let listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
+        defer net::close_listener{ &net, listener }
+        let at = try net::listener_address{ &net, listener }
+        let mut serving: task::Task(!)
+        try task::start_concurrent{ &threads, task = &serving, run = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, listener, server = conn::Server{ data, token = TOKEN }, _ } }
+
+        let pages = mem::pages{ &mem, size = 8 << 20 } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages[..4 << 20] }
+        let into = pages[4 << 20..]
+        // The client's buffers, from a heap of their own: `h` is the server's while it runs.
+        let mut hb = heap::new{ &mem }
+        let code = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &hb, count = 11 }
+        try connect_and{ &net, &threads, &random, at, run = ask_code{ &t, &net, &threads, &mem, heap = &scratch, into, code, _ } }
+        // As typed: in small letters, without the dash.
+        let typed = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &hb, count = 10 }
+        for c at i in code[..5] { typed[i] = if c is 'A'..='Z' { c - 'A' + 'a' } else { c } }
+        for c at i in code[6..] { typed[5 + i] = c }
+        try connect_and{ &net, &threads, &random, at, run = pair_with{ &t, &net, &threads, &mem, heap = &scratch, into, code = "AAAAA-AAAAA", token = null, _ } }
+        let device = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &hb, count = 64 }
+        try connect_and{ &net, &threads, &random, at, run = pair_with{ &t, &net, &threads, &mem, heap = &scratch, into, code = typed, token = device, _ } }
+        try connect_and{ &net, &threads, &random, at, run = hello_with{ &t, &net, &threads, &mem, heap = &scratch, into, token = device, _ } }
+        // Once only.
+        try connect_and{ &net, &threads, &random, at, run = pair_with{ &t, &net, &threads, &mem, heap = &scratch, into, code, token = null, _ } }
+        _ = task::cancel{ &threads, task = &serving }
+
+        // The device is saved: a server started again knows it.
+        let mut h2 = heap::new{ &mem }
+        let mut again = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h2 } }
+        defer sync::with{ guarded = &again, run = hub::close_files{ &fs, _ } }
+        try sync::with{ guarded = &again, run = store::load{ &fs, &mem, data, _ } }
+        @expect(&t, sync::with{ guarded = &again, run = pair::knows_token{ token = device, local = TOKEN, _ } })
+        @expect(&t, not sync::with{ guarded = &again, run = pair::knows_token{ token = "nope", local = TOKEN, _ } })
+        @expect(&t, sync::with{ guarded = &again, run = first_device_is{ id = 1, name = "phone", _ } })
+    }
+
+    fn first_device_is { mut value: hub::Hub, id: u32, name: []u8 } -> bool {
+        let devices = list::items{ list = value.devices }
+        if devices.len != 1 { return false }
+        let got: []u8 = devices[0].name
+        return devices[0].id == id and got == name and value.next_device == id + 1
     }
 }

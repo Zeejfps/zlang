@@ -1,0 +1,195 @@
+// Devices and pairing (PLAN.md §5.2). A client on this machine says hello with the token in the
+// data folder's `token` file. Another device pairs first: `zultree-server pair` asks the running
+// server for a code (new_pair_code), and shows it, as a link and a QR code. The device's first
+// message is a pair with that code and its name; the server answers with a token of the
+// device's own, which its hellos give from then on.
+//
+// A code is CODE_LEN letters and digits (50 bits), shown as two groups of five, good for
+// CODE_MS and for one pair. Wrong ones are refused after a delay (conn.ctx). The server keeps
+// at most CODES_MOST codes at once, dropping the oldest. The devices are saved in the data
+// folder's devices.json, tokens and all: whoever reads the data folder has the local token
+// anyway.
+
+use std::{Io, Net, Random, Threads, arena, fixed, http, io, json, list, net, random, utf8, websocket}
+
+namespace pair {
+    // How long a code works: 10 minutes.
+    const CODE_MS: u64 = 600000
+    const CODE_LEN: usize = 10
+    const CODES_MOST: usize = 16
+    // A code's characters: no I, O, 0 or 1, which look alike. 32 of them: 5 bits each.
+    const CODE_CHARS: []u8 = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    // A token: 32 bytes from the system's random source, as 64 hex digits.
+    const TOKEN_BYTES: usize = 32
+    const TOKEN_LEN: usize = 64
+
+    // A new code, from the system's random source.
+    fn make_code { mut random: Random } -> [10]u8 {
+        let mut bytes: [10]u8
+        random::fill{ &random, into = bytes[..] }
+        let mut code: [10]u8
+        for b at i in bytes { code[i] = CODE_CHARS[b & 31] }
+        return code
+    }
+
+    // A new token, from the system's random source.
+    fn make_token { mut random: Random } -> [64]u8 {
+        let mut bytes: [32]u8
+        random::fill{ &random, into = bytes[..] }
+        let digits: []u8 = "0123456789abcdef"
+        let mut token: [64]u8
+        for b at i in bytes {
+            token[2 * i] = digits[b >> 4]
+            token[2 * i + 1] = digits[b & 15]
+        }
+        return token
+    }
+
+    // A code as it is shown: ABCDE-FGHJK, into `into`.
+    fn show_code { code: [10]u8, mut into: [11]u8 } {
+        for c at i in code[..5] { into[i] = c }
+        into[5] = '-'
+        for c at i in code[5..] { into[6 + i] = c }
+    }
+
+    // A code as typed, without its dashes and spaces and in capitals, into `into`: null where
+    // that isn't CODE_LEN characters.
+    fn read_code { text: []u8, mut into: [10]u8 } -> ?[10]u8 {
+        let mut n: usize = 0
+        for c in text {
+            if c == '-' or c == ' ' { continue }
+            if n == CODE_LEN { return null }
+            into[n] = if c is 'a'..='z' { c - 'a' + 'A' } else { c }
+            n = n + 1
+        }
+        if n != CODE_LEN { return null }
+        return into
+    }
+
+    // Whether a and b are the same bytes, in a time that depends on their lengths only.
+    fn same_secret { a: []u8, b: []u8 } -> bool {
+        if a.len != b.len { return false }
+        let mut diff: u8 = 0
+        for c at i in a { diff = diff | (c ^ b[i]) }
+        return diff == 0
+    }
+
+    // ---- in the hub
+
+    // Keeps a code the server gave, good until `expires` (milliseconds since 1970).
+    fn add_code { mut value: hub::Hub, code: [10]u8, expires: u64 } -> ! {
+        if value.codes.len == CODES_MOST { remove_code{ &value, at = 0 } }
+        try list::push{ list = &value.codes, item = hub::PairCode{ code, expires } }
+    }
+
+    // Whether `typed` is a code the server gave that still works at `now`; if it is, it works
+    // no more. Codes that have stopped working are dropped.
+    fn take_code { mut value: hub::Hub, typed: []u8, now: u64 } -> bool {
+        let mut i: usize = 0
+        while i < value.codes.len {
+            if list::items{ list = value.codes }[i].expires <= now {
+                remove_code{ &value, at = i }
+            } else {
+                i = i + 1
+            }
+        }
+        let mut buf: [10]u8
+        let code = read_code{ text = typed, into = &buf } ifnull { return false }
+        let mut found: ?usize = null
+        for c at k in list::items{ list = value.codes } {
+            if same_secret{ a = c.code[..], b = code[..] } { found = k }
+        }
+        let at = found ifnull { return false }
+        remove_code{ &value, at }
+        return true
+    }
+
+    // Drops the code at `at`, keeping the others in order.
+    fn remove_code { mut value: hub::Hub, at: usize } {
+        let codes = list::items{ list = value.codes }
+        for i in at + 1..codes.len { codes[i - 1] = codes[i] }
+        _ = list::pop{ list = &value.codes }
+    }
+
+    // Adds a paired device: its id.
+    fn add_device { mut value: hub::Hub, name: []u8, token: [64]u8, added: u64 } -> !u32 {
+        let id = value.next_device
+        try list::push{ list = &value.devices, item = hub::Device{ id, name = try hub::copy{ value, bytes = hub::first_line{ text = name } }, token, added } }
+        value.next_device = id + 1
+        return id
+    }
+
+    // Whether `token` is the local one or a paired device's.
+    fn knows_token { value: hub::Hub, token: []u8, local: []u8 } -> bool {
+        let mut known = same_secret{ a = token, b = local }
+        for d in list::items{ list = value.devices } {
+            if same_secret{ a = token, b = d.token[..] } { known = true }
+        }
+        return known
+    }
+
+    // ---- `zultree-server pair`
+
+    error refused{ reason: proto::Refusal }
+    error closed
+
+    // Asks the server on this machine's `port` for a code, with the local `token`, and shows it,
+    // its link for a device that reaches the server at `host`, and the link's QR code.
+    fn run_command { mut io: Io, mut net: Net, mut threads: Threads, mut random: Random, token: []u8, host: []u8, port: u16 } -> ! {
+        let tcp = try net::connect{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port } }
+        defer net::close{ &net, socket = tcp }
+        let mut buffer: [16384]u8
+        let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
+        try say{ &net, &threads, &socket, message = proto::ToServer::hello{ version = proto::VERSION, token } }
+        try say{ &net, &threads, &socket, message = proto::ToServer::new_pair_code{ request = 1 } }
+
+        let mut into: [65536]u8
+        let mut scratch_buf: [65536]u8
+        let mut scratch = arena::new{ buf = scratch_buf[..] }
+        let mut code: [11]u8
+        while true {
+            let message = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..] }
+            let text{ text } = message else { return closed }
+            arena::reset{ heap = &scratch }
+            let mut reader = json::Reader{ input = text.bytes, .. }
+            // Lists the server sends any client don't fit the scratch memory, and are no matter.
+            let m = proto::read_to_client{ &reader, heap = &scratch, realloc = arena::alloc } iferr { continue }
+            if m is refused{ reason } { return refused{ reason } }
+            if m is reply{ error } {
+                if let why = error {
+                    io::eprint_fmt{ &io, text = @fmt("zultree-server: the server can't make a code: {}\n", why) }
+                    return closed
+                }
+            }
+            if m is pair_code{ code = got } {
+                if got.len != code.len { return closed }
+                for c at i in got { code[i] = c }
+                break
+            }
+        }
+        _ = websocket::close{ &net, &threads, sender = &socket.sender, code = websocket::NORMAL, reason = utf8::from_literal{ "bye" } } iferr {}
+
+        let mut lb: [1024]u8
+        let mut lf = fixed::new{ buf = lb[..] }
+        let mut link = utf8::builder{ realloc = fixed::alloc, heap = &lf }
+        let bracket = has_colon{ host }
+        try utf8::push_fmt{ b = &link, text = @fmt("zultree://{}{}{}:{}/pair?code={}", if bracket { "[" } else { "" }, host, if bracket { "]" } else { "" }, port, code[..]) }
+        let url = utf8::view{ b = link }.bytes
+        let mut qr_code: qr::Code
+        try qr::encode{ text = url, options = qr::Options{ .. }, code = &qr_code }
+        io::print_fmt{ &io, text = @fmt("Pair a device with this code, once, in the next 10 minutes:\n\n    {}\n\nor with this link, or its QR code:\n\n    {}\n\n{}", code[..], url, qr::write_terminal{ code = qr_code, _ }) }
+    }
+
+    fn has_colon { host: []u8 } -> bool {
+        for c in host { if c == ':' { return true } }
+        return false
+    }
+
+    fn say { mut net: Net, mut threads: Threads, mut socket: websocket::Socket, message: proto::ToServer } -> ! {
+        let mut wb: [4096]u8
+        let mut wf = fixed::new{ buf = wb[..] }
+        let mut writer = json::new_writer{ realloc = fixed::alloc, heap = &wf }
+        try proto::write_to_server{ &writer, value = message }
+        try websocket::send_text{ &net, &threads, sender = &socket.sender, text = utf8::of{ chars = json::view{ writer } } }
+    }
+}

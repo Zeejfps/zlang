@@ -1,6 +1,7 @@
 // What the server keeps on disk besides threads' logs (PLAN.md §4.7): the projects, in
-// state.json in the data folder, and each thread's meta.json in its folder (its project and
-// where its agent works), written when the thread is made. Each is written whole to a new file,
+// state.json in the data folder, the paired devices in devices.json (pair.ctx), and each
+// thread's meta.json in its folder (its project and where its agent works), written when the
+// thread is made. Each is written whole to a new file,
 // then renamed over the old.
 //
 // On start, `load` reads them back, and each thread's log (log::load), whose events give the
@@ -18,6 +19,12 @@ namespace store {
 
     #json_gen::codec
     struct ThreadMeta { id: u64, project: u32, cwd: []u8 }
+
+    #json_gen::codec
+    struct SavedDevices { devices: []SavedDevice }
+
+    #json_gen::codec
+    struct SavedDevice { id: u32, name: []u8, token: []u8, added: u64 }
 
     error bad_file{ path: []u8 }
 
@@ -50,6 +57,21 @@ namespace store {
         try replace{ &fs, path = try data::join{ into = buf[..], dir = data, name = "state.json" }, bytes = json::view{ writer } }
     }
 
+    // Saves the paired devices to the data folder's devices.json.
+    fn save_devices { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8 } -> ! {
+        let mut h = heap::new{ &mem }
+        let devices = list::items{ list = value.devices }
+        let saved = try alloc::make(SavedDevice, heap::Heap){ realloc = heap::alloc, heap = &h, count = devices.len }
+        defer _ = alloc::resize(SavedDevice, heap::Heap){ realloc = heap::alloc, heap = &h, mem = saved, count = 0 }
+        for &d at i in devices { saved[i] = SavedDevice{ id = d.id, name = d.name, token = d.token[..], added = d.added } }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ &writer }
+        try write_saved_devices{ &writer, value = SavedDevices{ devices = saved } }
+        try json::end_line{ &writer }
+        let mut buf: [4096]u8
+        try replace{ &fs, path = try data::join{ into = buf[..], dir = data, name = "devices.json" }, bytes = json::view{ writer } }
+    }
+
     // Writes thread `id`'s meta.json into its folder `dir`.
     fn write_meta { mut fs: Fs, mut mem: Mem, dir: []u8, id: u64, project: u32, cwd: []u8 } -> ! {
         let mut h = heap::new{ &mem }
@@ -78,6 +100,25 @@ namespace store {
                 let made = hub::find_project{ value, id } ifnull { continue }
                 made.id = p.id
                 value.next_project = @max(value.next_project, p.id + 1)
+            }
+        }
+        arena::reset{ heap = &scratch }
+
+        let mut vb: [4096]u8
+        let devices = try data::join{ into = vb[..], dir = data, name = "devices.json" }
+        if not (fs::size{ &fs, path = devices } is fs::not_found) {
+            let text = try fs::read_all{ &fs, heap = &scratch, realloc = arena::alloc, path = devices }
+            let mut reader = json::Reader{ input = text, .. }
+            let saved = read_saved_devices{ &reader, heap = &scratch, realloc = arena::alloc } iferr { return bad_file{ path = "devices.json" } }
+            for d in saved.devices {
+                if d.token.len != pair::TOKEN_LEN { return bad_file{ path = "devices.json" } }
+                let mut token: [64]u8
+                for c at i in d.token { token[i] = c }
+                // add_device numbers devices as they come; the saved ids are kept.
+                _ = try pair::add_device{ &value, name = d.name, token, added = d.added }
+                let made = list::at{ list = value.devices, i = value.devices.len - 1 }
+                made.id = d.id
+                value.next_device = @max(value.next_device, d.id + 1)
             }
         }
         arena::reset{ heap = &scratch }

@@ -1,21 +1,25 @@
 // zultree-server (zultree/PLAN.md §4, §5): runs Claude for zultree's clients.
 //
 //   zultree-server [--data DIR] [--port N] [--claude PROGRAM]
+//   zultree-server pair [--data DIR] [--port N] [--host HOST]
 //
 // DIR is the data folder (§4.7): %LOCALAPPDATA%\zultree on Windows, ~/.local/share/zultree
 // elsewhere, unless it is given. Only one server uses a data folder at a time. The server
 // listens on this machine only, 127.0.0.1, on port N (7421 unless it is given), for WebSocket
 // connections (conn.ctx). A client on this machine connects with the token in DIR/token, which
-// the server makes the first time. PROGRAM is Claude Code's program, `claude` on PATH unless it
-// is given. Ctrl-C stops it.
+// the server makes the first time; another device pairs first (pair.ctx). PROGRAM is Claude
+// Code's program, `claude` on PATH unless it is given. Ctrl-C stops it.
+//
+// `pair` asks the server running on DIR and port N for a code another device pairs with, and
+// shows it, with a link and the link's QR code. HOST is where the device reaches the server,
+// for the link: 127.0.0.1 unless it is given (through a tunnel, the tunnel's end).
 
-use std::{Args, Clock, Fs, Io, Mem, Net, Proc, Random, Stop, Threads, fs, heap, io, net, random, slice, stop, sync, task, utf8}
+use std::{Args, Clock, Fs, Io, Mem, Net, Proc, Random, Stop, Threads, fs, heap, io, net, slice, stop, sync, task, utf8}
 
-const USAGE: []u8 = "usage: zultree-server [--data DIR] [--port N] [--claude PROGRAM]\n"
+const USAGE: []u8 = "usage: zultree-server [--data DIR] [--port N] [--claude PROGRAM]\n       zultree-server pair [--data DIR] [--port N] [--host HOST]\n"
 const PORT: u16 = 7421
-const TOKEN_BYTES: usize = 32
 
-struct Options { data: ?[]u8, port: u16, claude: []u8 }
+struct Options { pair: bool, data: ?[]u8, port: u16, claude: []u8, host: []u8 }
 
 error bad_usage{ why: []u8 }
 
@@ -23,7 +27,9 @@ fn parse_options { args: Args } -> !Options {
     let mut data: ?[]u8 = null
     let mut port = PORT
     let mut claude: []u8 = "claude"
-    let mut i: usize = 0
+    let mut host: []u8 = "127.0.0.1"
+    let pair = args.len > 0 and slice::eq_bytes{ a = args[0], b = "pair" }
+    let mut i: usize = if pair { 1 } else { 0 }
     while i < args.len {
         let a = args[i]
         let has_value = i + 1 < args.len
@@ -33,14 +39,16 @@ fn parse_options { args: Args } -> !Options {
             let n = utf8::parse_u64{ s = utf8::of{ chars = args[i + 1] } } ifnull { return bad_usage{ why = "--port takes a number" } }
             if n > 65535 { return bad_usage{ why = "--port is at most 65535" } }
             port = @as(u16, n)
-        } else if slice::eq_bytes{ a, b = "--claude" } and has_value {
+        } else if slice::eq_bytes{ a, b = "--claude" } and has_value and not pair {
             claude = args[i + 1]
+        } else if slice::eq_bytes{ a, b = "--host" } and has_value and pair {
+            host = args[i + 1]
         } else {
             return bad_usage{ why = "unknown option, or one without its value" }
         }
         i = i + 2
     }
-    return Options{ data, port, claude }
+    return Options{ pair, data, port, claude, host }
 }
 
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mut threads: Threads, mut clock: Clock, mut random: Random, mut stop: Stop, args: Args } -> i32 {
@@ -54,6 +62,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mu
         io::eprint_fmt{ &io, text = @fmt("zultree-server: no data folder: give one with --data\n") }
         return 1
     }
+    if options.pair { return pair_command{ &io, &fs, &net, &threads, &random, dir, options } }
     let lock = data::open{ &fs, dir } iferr err{ error } {
         io::eprint_fmt{ &io, text = @fmt("zultree-server: can't use the data folder {}: {}\n", dir, error) }
         return 1
@@ -63,7 +72,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mu
     }
     defer _ = fs::close{ &fs, file = lock } iferr {}
     let mut token: [64]u8
-    read_token{ &fs, &random, dir, into = &token } iferr err{ error } {
+    read_token{ &fs, &random, dir, make = true, into = &token } iferr err{ error } {
         io::eprint_fmt{ &io, text = @fmt("zultree-server: can't read or make the token in {}: {}\n", dir, error) }
         return 1
     }
@@ -83,7 +92,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mu
     let at = net::listener_address{ &net, listener } iferr { address }
     io::println_fmt{ &io, text = @fmt("zultree-server: data folder {}, listening on ws://{}/", dir, net::push_address{ address = at, _ }) }
 
-    let r = run{ &net, &threads, &proc, &fs, &mem, &clock, &stop, &hub, listener, server = conn::Server{ data = dir, token = token[..] }, claude = options.claude }
+    let r = run{ &net, &threads, &proc, &fs, &mem, &clock, &random, &stop, &hub, listener, server = conn::Server{ data = dir, token = token[..] }, claude = options.claude }
     if r is err{ error } {
         io::eprint_fmt{ &io, text = @fmt("zultree-server: {}\n", error) }
         return 1
@@ -92,32 +101,48 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mu
 }
 
 // Runs the agents and the connections until the program is asked to stop.
-fn run { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut stop: Stop, mut hub: sync::Guarded(hub::Hub), listener: net::Listener, server: conn::Server, claude: []u8 } -> ! {
+fn run { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut stop: Stop, mut hub: sync::Guarded(hub::Hub), listener: net::Listener, server: conn::Server, claude: []u8 } -> ! {
     let mut agents: task::Task(!)
     try task::start_concurrent{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, claude, _ } }
     let mut serving: task::Task(!)
-    try task::start_concurrent{ &threads, task = &serving, run = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &hub, listener, server, _ } }
+    try task::start_concurrent{ &threads, task = &serving, run = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, listener, server, _ } }
     _ = try stop::wait{ &stop }
     _ = task::cancel{ &threads, task = &serving }
     _ = task::cancel{ &threads, task = &agents }
 }
 
-// The token in the data folder's file `token`, made from the system's random source the first
-// time: TOKEN_BYTES bytes, as 64 hex digits.
+// `zultree-server pair`: a code from the server running on `dir`, shown.
+fn pair_command { mut io: Io, mut fs: Fs, mut net: Net, mut threads: Threads, mut random: Random, dir: []u8, options: Options } -> i32 {
+    let mut token: [64]u8
+    read_token{ &fs, &random, dir, make = false, into = &token } iferr err{ error } {
+        if error is fs::not_found {
+            io::eprint_fmt{ &io, text = @fmt("zultree-server: no server has used the data folder {}: start one first\n", dir) }
+        } else {
+            io::eprint_fmt{ &io, text = @fmt("zultree-server: can't read the token in {}: {}\n", dir, error) }
+        }
+        return 1
+    }
+    pair::run_command{ &io, &net, &threads, &random, token = token[..], host = options.host, port = options.port } iferr err{ error } {
+        if error is net::refused {
+            io::eprint_fmt{ &io, text = @fmt("zultree-server: no server answers on port {}\n", options.port) }
+        } else {
+            io::eprint_fmt{ &io, text = @fmt("zultree-server: {}\n", error) }
+        }
+        return 1
+    }
+    return 0
+}
+
+// The token in the data folder's file `token`. Where there is none, a new one from the system's
+// random source (pair::make_token) if `make`, else fs::not_found.
 error bad_token
 
-fn read_token { mut fs: Fs, mut random: Random, dir: []u8, mut into: [64]u8 } -> ! {
+fn read_token { mut fs: Fs, mut random: Random, dir: []u8, make: bool, mut into: [64]u8 } -> ! {
     let mut pb: [4096]u8
     let path = try data::join{ into = pb[..], dir, name = "token" }
     let file = fs::open{ &fs, path, mode = fs::Mode::read } iferr err{ error } {
-        if not (error is fs::not_found) { return error }
-        let mut bytes: [TOKEN_BYTES]u8
-        random::fill{ &random, into = bytes[..] }
-        let digits: []u8 = "0123456789abcdef"
-        for b at i in bytes {
-            into[2 * i] = digits[b >> 4]
-            into[2 * i + 1] = digits[b & 15]
-        }
+        if not (error is fs::not_found) or not make { return error }
+        into = pair::make_token{ &random }
         _ = try fs::write_all{ &fs, path, bytes = into[..] }
         return
     }
