@@ -9,7 +9,7 @@
 // pushed while a frame is open belongs to the next frame. Buttons are kept as flags (down now,
 // went down, went up), so a press and a release pushed before one frame still make a click.
 // Event text and paste text are copied at the push. What does not fit (more than KEYS strokes,
-// TYPED bytes of text or PASTE bytes of paste in one frame) is dropped and counted, and the frame
+// TYPED bytes of text or `Capacity.paste` bytes of paste in one frame) is dropped and counted, and the frame
 // that would have had it reports `events_full`.
 //
 // Time is `frame.dt` only: `begin_frame` adds it to the clock, and the core reads no other.
@@ -106,7 +106,7 @@ namespace ui {
             }
             paste{ text } => {
                 let at = @as(usize, ui.input.pending.paste)
-                if text.len > ui.input.pending_paste.len - at {
+                if text.len > ui.input.pending_paste.len - at and not grow_bytes{ heap = ui.heap, buf = &ui.input.pending_paste, owned = &ui.input.pending_owned, keep = at, need = at + text.len } {
                     input::count_lost{ &ui }
                 } else {
                     slice::copy(u8){ dst = ui.input.pending_paste[at..at + text.len], src = text }
@@ -227,6 +227,33 @@ namespace ui {
         if to <= from { return "" }
         ui.input.now.typed_from = @as(u32, to)
         return ui.input.typed[from..to]
+    }
+
+    // The text typed this frame that nobody has taken yet, and the text pasted for it, without
+    // taking them: what a widget that grows its own buffer (the multi-line editor) makes room for.
+    fn get_typed { ui: Ui } -> []u8 {
+        if input::is_blocked{ ui } { return "" }
+        return ui.input.typed[@as(usize, ui.input.now.typed_from)..@as(usize, ui.input.now.typed)]
+    }
+
+    fn get_paste { ui: Ui } -> []u8 {
+        if input::is_blocked{ ui } { return "" }
+        return ui.input.paste[..@as(usize, ui.input.now.paste)]
+    }
+
+    // The strokes of get_keys from `from` on and the text typed with and after them, taken from
+    // this frame and put off to the next, in the order they came (pushed again, before anything the
+    // host pushes after this frame): what a widget does with what came after a stroke that ends its
+    // part of the frame (the editor's Enter that submits, a Tab that moves the focus), so the
+    // program and the focus have moved before the rest is read.
+    fn carry_input { mut ui: Ui, from: usize } {
+        while get_keys{ ui }.len > from {
+            let k = get_keys{ ui }[from]
+            input::push_text{ &ui, text = take_typed_before{ &ui, key = k } }
+            _ = push_event{ &ui, event = Event::key{ key = k.key, down = true, repeat = k.repeat, mods = k.mods } }
+            take_key_at{ &ui, index = from }
+        }
+        input::push_text{ &ui, text = take_typed{ &ui } }
     }
 
     // The text the host pasted for this frame (its answer to `ask_paste`); empties it. Valid
@@ -355,12 +382,33 @@ namespace ui {
         ui.input.asked.text_rect = rect
     }
 
-    // Asks the host to put `text` on the clipboard. The text is copied; the last call of a frame
-    // wins.
+    // Asks the host to put `text` on the clipboard. The text is copied into the Ui's copy buffer
+    // (which copy_selection fills too), grown on the heap the program gave (give_heap) as far as
+    // it needs; without one, past `Capacity.copy` it is cut at a character's start and counted as
+    // dropped. The last copy of a frame wins.
     fn copy_text { mut ui: Ui, text: []u8 } {
-        let span = keep_text{ &ui, text } ifnull { return }
-        ui.input.asked.copy = get_text{ ui, span }
+        _ = grow_bytes{ heap = ui.heap, buf = &ui.select.copy, owned = &ui.select.copy_owned, keep = 0, need = text.len }
+        let mut n = text.len
+        if n > ui.select.copy.len {
+            n = text::snap_char{ text, index = ui.select.copy.len, encoding = Encoding::utf8 }
+            report_drop{ &ui, kind = ProblemKind::text_full }
+        }
+        slice::copy(u8){ dst = ui.select.copy[..n], src = text[..n] }
+        ui.input.asked.copy = ui.select.copy[..n]
     }
+
+    // copy_text of all of `text` or of none of it: false, and nothing copied, when the buffer
+    // cannot hold it (what a cut asks before it takes the text out).
+    fn copy_whole_text { mut ui: Ui, text: []u8 } -> bool {
+        if not grow_bytes{ heap = ui.heap, buf = &ui.select.copy, owned = &ui.select.copy_owned, keep = 0, need = text.len } { return false }
+        copy_text{ &ui, text }
+        return true
+    }
+
+    // How many bytes of text were typed this frame, and how many pasted: what a widget that
+    // grows its own buffer (the multi-line editor) makes room for before it takes them.
+    fn count_typed { ui: Ui } -> usize { return @as(usize, ui.input.now.typed - ui.input.now.typed_from) }
+    fn count_paste { ui: Ui } -> usize { return @as(usize, ui.input.now.paste) }
 
     // Asks the host to answer with `Event::paste` before the next frame.
     fn ask_paste { mut ui: Ui } {
@@ -399,7 +447,6 @@ namespace ui {
         // The most a frame takes of each kind of input; more is dropped and counted.
         const KEYS: usize = 64
         const TYPED: usize = 1024
-        const PASTE: usize = 65536
 
         // A frame's input. `keys`, `typed` and `paste` count what is in the buffers of the same
         // names in `State`.
@@ -421,6 +468,7 @@ namespace ui {
             pending_keys: []mut KeyStroke, keys: []mut KeyStroke,
             pending_typed: []mut u8, typed: []mut u8,
             pending_paste: []mut u8, paste: []mut u8,
+            pending_owned: bool, paste_owned: bool,     // the heap the program gave holds them (grow_bytes)
             lost: u32,                                  // pushed since the last begin_frame and dropped
             time: f64,                                  // the sum of every frame's dt
             asked: Requests,                            // what the frame being recorded asked for
@@ -433,18 +481,30 @@ namespace ui {
             shortcuts: []mut KeyStroke, shortcut_count: u32,
         }
 
+        // `text` pushed as typed text, in pieces of an event's size.
+        fn push_text { mut ui: Ui, text: []u8 } {
+            let mut at: usize = 0
+            while at < text.len {
+                let n = @min(text.len - at, 32)
+                let mut bytes: [32]u8
+                slice::copy(u8){ dst = bytes[..n], src = text[at..at + n] }
+                _ = push_event{ &ui, event = Event::text{ bytes, len = @as(u8, n) } }
+                at = at + n
+            }
+        }
+
         fn make_state(S) { realloc: alloc::Fn(S), mut heap: S, cap: Capacity } -> !State {
             let pending_keys = try alloc::make(KeyStroke, S){ realloc, &heap, count = KEYS }
             let keys = try alloc::make(KeyStroke, S){ realloc, &heap, count = KEYS }
             let pending_typed = try alloc::make(u8, S){ realloc, &heap, count = TYPED }
             let typed = try alloc::make(u8, S){ realloc, &heap, count = TYPED }
-            let pending_paste = try alloc::make(u8, S){ realloc, &heap, count = PASTE }
-            let paste = try alloc::make(u8, S){ realloc, &heap, count = PASTE }
+            let pending_paste = try alloc::make(u8, S){ realloc, &heap, count = @as(usize, cap.paste) }
+            let paste = try alloc::make(u8, S){ realloc, &heap, count = @as(usize, cap.paste) }
             let shortcuts = try alloc::make(KeyStroke, S){ realloc, &heap, count = KEYS }
             let mut pending: Frame
             let mut now: Frame
             return State{
-                pending, now, pending_keys, keys, pending_typed, typed, pending_paste, paste,
+                pending, now, pending_keys, keys, pending_typed, typed, pending_paste, paste, pending_owned = false, paste_owned = false,
                 lost = 0, time = 0.0, asked = Requests{ .. }, requests = Requests{ .. },
                 alt_alone = false, held_cursor = null, busy = false, shortcuts, shortcut_count = 0,
             }
@@ -468,6 +528,9 @@ namespace ui {
             let paste = ui.input.paste
             ui.input.paste = ui.input.pending_paste
             ui.input.pending_paste = paste
+            let owned = ui.input.paste_owned
+            ui.input.paste_owned = ui.input.pending_owned
+            ui.input.pending_owned = owned
             let mut b: usize = 0
             while b < BUTTONS {
                 ui.input.pending.pressed[b] = false

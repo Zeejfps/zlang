@@ -134,6 +134,7 @@ fn run {
     io::print_fmt{ &io, text = @fmt("GL: {} ({})\n", ui_gl::get_gl_string{ gl = &desk.dev.gl, name = ui_gl::VERSION }, ui_gl::get_gl_string{ gl = &desk.dev.gl, name = ui_gl::RENDERER }) }
 
     let mut ui = try ui_fonts::make_text_ui{ &lib, &heap, face, icons, lang, cap = ui::Capacity{ .. } }
+    ui::give_heap{ &ui, heap = rows_heap }
     desk.provider = ui_fonts::get_provider{ lib = &lib }
 
     let picture = try make_picture{ dev = &desk.dev, &heap }
@@ -142,6 +143,7 @@ fn run {
     g.frames.frame = frame
     g.title_font = ui_fonts::make_font{ &lib, &ui, face = titles }
     try gallery::give_list_memory{ page = &g.list, heap = rows_heap }
+    try gallery::give_editor_memory{ page = &g.editor, heap = rows_heap }
     g.theme = opts.host.theme
     g.system_dark = ui_sdl::get_system_theme{ &sdl, host = &desk.host } == ui_sdl::SystemTheme::dark
     if let title = opts.page {

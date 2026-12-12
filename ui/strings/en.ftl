@@ -85,3 +85,20 @@ dock-drop-edge-bottom = Release to dock at the bottom edge
 select-copy = Copy
 # Every text of the transcript, the list or the page selected.
 select-all = Select all
+
+## The multi-line editor's context menu (ui/widgets/editor.ctx), opened by a right click on it or
+## the Menu key.
+# Takes the last change back.
+edit-undo = Undo
+# Makes the change taken back again.
+edit-redo = Redo
+# The selected text to the clipboard, and out of the text.
+edit-cut = Cut
+# The selected text to the clipboard.
+edit-copy = Copy
+# The clipboard's text in place of the selection.
+edit-paste = Paste
+# The selected text out of the text.
+edit-delete = Delete
+# All of the editor's text selected.
+edit-select-all = Select all

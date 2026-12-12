@@ -1,0 +1,33 @@
+== empty, its hint
+frame 300x300
+clip 1 18,17 200x28
+rect 10,10 216x42 fill=191C22FF radius=4,4,4,4 border=1,1,1,1 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=0
+text 18,17 font=0 size=14 A6ACB8FF clip=1 "Message"
+== focused, part of the second line selected
+frame 300x300
+clip 1 18,17 200x56
+rect 10,10 216x70 fill=191C22FF radius=4,4,4,4 border=1,1,1,1 7AA7FFFF,7AA7FFFF,7AA7FFFF,7AA7FFFF clip=0
+text 18,17 font=0 size=14 E4E7EDFF clip=1 "first line"
+rect 46,31 105x14 fill=293D60FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=1
+text 18,31 font=0 size=14 E4E7EDFF clip=1 "the second line, which is"
+text 18,45 font=0 size=14 E4E7EDFF clip=1 "long enough to wrap"
+text 18,59 font=0 size=14 E4E7EDFF clip=1 "last"
+== the caret on the last line
+frame 300x300
+clip 1 18,17 200x56
+rect 10,10 216x70 fill=191C22FF radius=4,4,4,4 border=1,1,1,1 7AA7FFFF,7AA7FFFF,7AA7FFFF,7AA7FFFF clip=0
+text 18,17 font=0 size=14 E4E7EDFF clip=1 "first line"
+text 18,31 font=0 size=14 E4E7EDFF clip=1 "the second line, which is"
+text 18,45 font=0 size=14 E4E7EDFF clip=1 "long enough to wrap"
+text 18,59 font=0 size=14 E4E7EDFF clip=1 "last"
+rect 39,59 1x14 fill=E4E7EDFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=1
+== past its most: scrolled to the caret, a bar
+frame 300x300
+clip 1 18,17 200x56
+rect 10,10 216x70 fill=191C22FF radius=4,4,4,4 border=1,1,1,1 7AA7FFFF,7AA7FFFF,7AA7FFFF,7AA7FFFF clip=0
+text 18,17 font=0 size=14 E4E7EDFF clip=1 "long enough to wrap"
+text 18,31 font=0 size=14 E4E7EDFF clip=1 "las"
+text 18,45 font=0 size=14 E4E7EDFF clip=1 "five"
+text 18,59 font=0 size=14 E4E7EDFF clip=1 "sixt"
+rect 39,59 1x14 fill=E4E7EDFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=1
+rect 208,36 10x37 fill=4B5362FF radius=5,5,5,5 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=1

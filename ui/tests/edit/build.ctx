@@ -1,0 +1,26 @@
+use build::Build
+
+// The multi-line editor's tests (plan section 12.13): every key and pointer action, undo, the lines
+// it wraps and grows by, its view, its context menu, a megabyte pasted and typed after, its goldens,
+// and UTF-8 and CJK text in real fonts (fonts.ctx), skipped where the machine lacks them. How to
+// run them: ui/AGENTS.md.
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "ui_test_edit", root = "." }
+    build::add_sources{ &b, exe, dir = "../../core" }
+    build::add_sources{ &b, exe, dir = "../../../l10n/runtime" }
+    build::add_sources{ &b, exe, dir = "../../widgets" }
+    build::add_sources{ &b, exe, dir = "../../record" }
+    build::add_sources{ &b, exe, dir = "../../test" }
+    build::add_sources{ &b, exe, dir = "../support" }
+    build::add_sources{ &b, exe, dir = "../scene" }
+    build::add_sources{ &b, exe, dir = "../../fonts" }
+    // The unchecked operations only in the bindings: libm's in core, FreeType's and HarfBuzz's here.
+    build::deny_unchecked{ &b, exe, except = ["../../core", "../../fonts"] }
+    match build::os{ &b } {
+        macos => { build::lib_path{ &b, exe, path = "/opt/homebrew/lib" } }
+        windows => {}
+        linux => {}
+    }
+    build::link{ &b, exe, lib = "freetype" }
+    build::link{ &b, exe, lib = "harfbuzz" }
+}

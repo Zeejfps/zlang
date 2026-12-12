@@ -17,8 +17,9 @@ use std::{Mem, heap, list, sync}
 namespace desk {
     const NAME_ROOM: usize = 64
 
-    // An unsent message of a thread's composer (kept while the app runs).
-    struct Draft { thread: u64, bytes: [4096]u8, len: usize }
+    // An unsent message of a thread's composer (kept while the app runs): the composer's text, its
+    // caret and its undo history, on the app's heap.
+    struct Draft { thread: u64, edit: ui::TextEdit }
 
     // How a thread's transcript is shown (kept while the app runs; panels.ctx): its rows, the
     // entries from `from` on (older ones are added above as the view nears the top), each row's
@@ -147,6 +148,24 @@ namespace desk {
             items[i] = items[items.len - 1]
             app.views.len = app.views.len - 1
         }
+        drop_unlisted_drafts{ &app }
+    }
+
+    // The drafts of threads the server no longer lists go, their editors' memory with them.
+    fn drop_unlisted_drafts { mut app: App } {
+        let mut i: usize = 0
+        while i < app.drafts.len {
+            let d = list::items{ list = app.drafts }[i]
+            if find_thread{ client = app.client, id = d.thread } != null {
+                i = i + 1
+                continue
+            }
+            let mut gone = list::items{ list = app.drafts }[i]
+            ui::free_text_edit{ edit = &gone.edit }
+            let items = list::items{ list = app.drafts }
+            items[i] = items[items.len - 1]
+            app.drafts.len = app.drafts.len - 1
+        }
     }
 
     // Whether the server lists `thread` (or has sent no list yet).
@@ -246,7 +265,7 @@ namespace desk {
     // The draft of `thread`'s composer, made empty the first time.
     fn find_draft { mut app: App, thread: u64 } -> ?*mut Draft from app {
         for &d in list::items{ list = app.drafts } { if d.thread == thread { return &d } }
-        list::push{ list = &app.drafts, item = Draft{ thread, bytes = [0; 4096], len = 0 } } iferr { return null }
+        list::push{ list = &app.drafts, item = Draft{ thread, edit = ui::make_text_edit{ heap = app.heap } } } iferr { return null }
         let items = list::items{ list = app.drafts }
         return &items[items.len - 1]
     }

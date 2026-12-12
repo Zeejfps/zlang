@@ -1,0 +1,160 @@
+// The editor's lines and its view (plan section 12.13): it wraps at its width, is as high as its
+// lines from the least to the most, then scrolls with the caret kept in view; the wheel scrolls it;
+// a narrower editor wraps again; goldens of its look at scales 1 and 1.5 and of its menu in en-XA.
+
+use std::{Fs, Io, Mem, Test, heap}
+
+// The editor's height from its node: its lines and its padding.
+fn get_height { ui: ui::Ui } -> i32 {
+    let n = ui::find_node{ ui, path = "editor" } ifnull { return -1 }
+    return n.rect.h
+}
+
+// Empty it is its least lines high; it grows a line at a time with Enter; past its most it stays,
+// scrolls, and keeps the caret's line in view.
+#test
+fn grows_to_its_most_lines_then_scrolls { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    s.rules = ui::EditorRules{ min_lines = 2, max_lines = 4, .. }
+    try start_with{ &r, &s, text = "" }
+    // growth: empty, two lines high (and 7 of padding above and below)
+    @expect(&t, get_height{ ui = r.ui } == 2 * 14 + 14)
+    type_in{ &r, &s, text = "a" }
+    press_key{ &r, &s, key = ui::Key::enter, mods = 0 }
+    press_key{ &r, &s, key = ui::Key::enter, mods = 0 }
+    step{ &r, &s }
+    // growth: three lines
+    @expect(&t, get_height{ ui = r.ui } == 3 * 14 + 14 and get_view_y{ ui = r.ui } == 0)
+    for _ in 0..3 { press_key{ &r, &s, key = ui::Key::enter, mods = 0 } }
+    settle{ &r, &s }
+    // growth: six lines of text in a view of four, the last two in view with the caret on the last
+    @expect(&t, get_height{ ui = r.ui } == 4 * 14 + 14 and get_view_y{ ui = r.ui } == 2 * 14)
+    @expect(&t, has_caret_at{ ui = r.ui, x = 18, y = 17 + 3 * 14 } or not r.d.requests.text_input)
+    press_key{ &r, &s, key = ui::Key::home, mods = ui::MOD_CTRL }
+    // growth: Ctrl+Home brings the first line into view
+    @expect(&t, get_view_y{ ui = r.ui } == 0)
+    press_key{ &r, &s, key = ui::Key::a, mods = ui::MOD_CTRL }
+    press_key{ &r, &s, key = ui::Key::delete, mods = 0 }
+    settle{ &r, &s }
+    // growth: emptied, back to its least
+    @expect(&t, get_height{ ui = r.ui } == 2 * 14 + 14)
+    @expect(&t, is_clean_rig{ r })
+}
+
+// The wheel scrolls the view inside the editor; typing brings the caret's line back into view.
+#test
+fn scrolls_with_the_wheel_and_follows_typing { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    s.rules = ui::EditorRules{ min_lines = 2, max_lines = 4, .. }
+    try start_with{ &r, &s, text = "0\n1\n2\n3\n4\n5\n6\n7\n8\n9" }
+    ui::select_edit_text{ edit = &s.edit, anchor = 0, caret = 0 }
+    press_key{ &r, &s, key = ui::Key::home, mods = ui::MOD_CTRL }
+    let p = find_spot{ ui = r.ui, line = 1, col = 0 }
+    _ = ui_test::move_pointer{ ui = &r.ui, x = p.x, y = p.y }
+    step{ &r, &s }
+    _ = ui_test::turn_wheel{ ui = &r.ui, dx = 0.0, dy = -1.0 }
+    step{ &r, &s }
+    step{ &r, &s }
+    // wheel: a notch down is 40 pixels
+    @expect(&t, get_view_y{ ui = r.ui } == 40)
+    type_in{ &r, &s, text = "x" }
+    step{ &r, &s }
+    // wheel: typing on the first line brings it back into view
+    @expect(&t, get_view_y{ ui = r.ui } == 0 and is_text{ a = get_text{ s = &s }[..2], b = "x0" })
+    @expect(&t, is_clean_rig{ r })
+}
+
+// A narrower editor wraps its text again at its new width, and its height follows; wider again,
+// it wraps as it did; past its most, the view follows the caret to its line.
+#test
+fn wraps_again_at_a_new_width { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    s.rules = ui::EditorRules{ min_lines = 1, max_lines = 12, .. }
+    s.width = 280.0
+    // Twelve words of four letters: 264 pixels of text hold 37 characters, seven words a line.
+    try start_with{ &r, &s, text = "aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk llll" }
+    let wide = ui::count_text_lines{ lines = s.edit.lines } == 2 and get_height{ ui = r.ui } == 2 * 14 + 14
+    // 160 pixels: 22 characters, four words a line.
+    s.width = 176.0
+    settle{ &r, &s }
+    let narrow = ui::count_text_lines{ lines = s.edit.lines } == 3 and get_height{ ui = r.ui } == 3 * 14 + 14
+    s.width = 280.0
+    settle{ &r, &s }
+    let again = ui::count_text_lines{ lines = s.edit.lines } == 2 and get_height{ ui = r.ui } == 2 * 14 + 14
+    // width: wrapped again at each width, the height its lines'
+    @expect(&t, wide and narrow and again)
+    s.rules.max_lines = 2
+    s.width = 176.0
+    settle{ &r, &s }
+    // width: narrower than its most holds, the view follows the caret on the third line
+    @expect(&t, get_height{ ui = r.ui } == 2 * 14 + 14 and get_view_y{ ui = r.ui } == 14)
+    @expect(&t, is_clean_rig{ r })
+}
+
+// ---- goldens
+
+// The editor at `scale`: three lines (one wrapped) with the second's middle selected, then the
+// caret on the last line, then grown past its most and scrolled to its end.
+fn record_editor { mut io: Io, mut fs: Fs, mut t: Test, mut mem: Mem, scale: f32, name: []u8 } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let dump = try make_dump{ heap = &arena }
+    let mut sink = ui_rec::make_sink{ bytes = dump.out }
+    let mut r = try make_rig{ heap = &arena, scale, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    s.rules = ui::EditorRules{ hint = "Message", min_lines = 2, max_lines = 4, .. }
+    settle{ &r, &s }
+    try write_frame{ &sink, ui = r.ui, name = "empty, its hint" }
+    try ui::set_edit_text{ edit = &s.edit, text = "first line\nthe second line, which is long enough to wrap\nlast" }
+    let n = ui::find_node{ ui = r.ui, path = "editor" } ifnull { return }
+    click_at{ &r, &s, x = n.rect.x + n.rect.w / 2, y = n.rect.y + n.rect.h / 2, clicks = 1 }
+    ui::select_edit_text{ edit = &s.edit, anchor = 15, caret = 30 }
+    settle{ &r, &s }
+    try write_frame{ &sink, ui = r.ui, name = "focused, part of the second line selected" }
+    ui::select_edit_text{ edit = &s.edit, anchor = 60, caret = 60 }
+    step{ &r, &s }
+    try write_frame{ &sink, ui = r.ui, name = "the caret on the last line" }
+    try ui::insert_edit_text{ edit = &s.edit, text = "\nfive\nsix" }
+    settle{ &r, &s }
+    try write_frame{ &sink, ui = r.ui, name = "past its most: scrolled to the caret, a bar" }
+    @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name, actual = ui_rec::get_text{ sink }, scratch = dump.scratch })
+    @expect(&t, is_clean_rig{ r })
+}
+
+#test
+fn draws_the_editor_as_the_golden { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    try record_editor{ &io, &fs, &t, &mem, scale = 1.0, name = "edit-1x" }
+}
+
+#test
+fn draws_the_editor_at_scale_1_5_as_the_golden { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    try record_editor{ &io, &fs, &t, &mem, scale = 1.5, name = "edit-1.5x" }
+}
+
+// The context menu's words are ui's messages: in en-XA each is bracketed.
+#test
+fn writes_the_menu_in_the_test_language { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let dump = try make_dump{ heap = &arena }
+    let mut sink = ui_rec::make_sink{ bytes = dump.out }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    ui_check::set_test_language{ ui = &r.ui }
+    let mut s = make_scene{ heap = &h }
+    try start_with{ &r, &s, text = "one two" }
+    ui::select_edit_text{ edit = &s.edit, anchor = 0, caret = 3 }
+    let p = find_spot{ ui = r.ui, line = 0, col = 1 }
+    click_right{ d = &r.d, ui = &r.ui, x = p.x, y = p.y, show = show_scene{ &s, _ } }
+    try write_nodes{ &sink, ui = r.ui, name = "edit-en-XA" }
+    @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name = "edit-en-XA", actual = ui_rec::get_text{ sink }, scratch = dump.scratch })
+    @expect(&t, is_clean_rig{ r })
+}

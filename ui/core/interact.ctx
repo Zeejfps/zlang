@@ -113,6 +113,15 @@ namespace ui {
         return it
     }
 
+    // What the pointer is over this frame (what `Interaction.hovered` answers): NO_ID while another
+    // widget holds the pointer. A widget made of parts with ids of their own (the multi-line
+    // editor: its box, its scroll region, its text) is pressed as one through `press_over` with it.
+    fn get_hover { ui: Ui } -> Id { return ui.interact.hover }
+
+    // The topmost hit region under the pointer, whatever holds it: what a release must be over to
+    // be a click (`press_over`'s `under`).
+    fn get_hot { ui: Ui } -> Id { return ui.interact.hot }
+
     // How long the pointer has been over the widget with `id`, in seconds of frame time: 0 on the
     // frame its hover began, and 0 for a widget that is not hovered.
     fn get_hover_time { ui: Ui, id: Id } -> f32 {

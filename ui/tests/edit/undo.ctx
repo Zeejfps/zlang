@@ -1,0 +1,112 @@
+// The editor's undo and redo (plan section 12.13): typing grouped by words and by lines, runs of
+// Backspace, a paste and the program's calls one record each, redo both ways, and a history held
+// to `history_most`.
+
+use std::{Io, Mem, Test, heap}
+
+// Typing a character a frame: a word after a space or a line break starts a record, so undo takes
+// a word (with the space or line break after it) back at a time; redo puts them back.
+#test
+fn undoes_typing_a_word_at_a_time { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    try start_with{ &r, &s, text = "" }
+    type_chars{ &r, &s, text = "one two" }
+    press_key{ &r, &s, key = ui::Key::enter, mods = 0 }
+    type_chars{ &r, &s, text = "three" }
+    press_key{ &r, &s, key = ui::Key::z, mods = ui::MOD_CTRL }
+    let last_line = is_text{ a = get_text{ s = &s }, b = "one two\n" }
+    press_key{ &r, &s, key = ui::Key::z, mods = ui::MOD_CTRL }
+    let second_word = is_text{ a = get_text{ s = &s }, b = "one " }
+    press_key{ &r, &s, key = ui::Key::z, mods = ui::MOD_CTRL }
+    let first_word = is_text{ a = get_text{ s = &s }, b = "" }
+    // undo: a word at a time, the line break with the word before it
+    @expect(&t, last_line and second_word and first_word)
+    press_key{ &r, &s, key = ui::Key::y, mods = ui::MOD_CTRL }
+    press_key{ &r, &s, key = ui::Key::z, mods = ui::MOD_CTRL | ui::MOD_SHIFT }
+    let again = is_text{ a = get_text{ s = &s }, b = "one two\n" }
+    press_key{ &r, &s, key = ui::Key::y, mods = ui::MOD_CTRL }
+    // redo: Ctrl+Y and Ctrl+Shift+Z put them back, the caret after each
+    @expect(&t, again and is_text{ a = get_text{ s = &s }, b = "one two\nthree" } and s.edit.caret == 13)
+    @expect(&t, is_clean_rig{ r })
+}
+
+// A run of Backspace is one record; a paste is one record; moving the caret ends a typing record.
+#test
+fn undoes_deletes_and_pastes_whole { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    try start_with{ &r, &s, text = "alpha\nbeta" }
+    for _ in 0..3 { press_key{ &r, &s, key = ui::Key::backspace, mods = 0 } }
+    ui_test::set_clipboard{ d = &r.d, text = "one\ntwo" }
+    press_key{ &r, &s, key = ui::Key::v, mods = ui::MOD_CTRL }
+    step{ &r, &s }
+    type_in{ &r, &s, text = "x" }
+    press_key{ &r, &s, key = ui::Key::left, mods = 0 }
+    type_in{ &r, &s, text = "y" }
+    // undo: the text after Backspace three times, a paste of two lines, and typing either side of a move
+    @expect(&t, is_text{ a = get_text{ s = &s }, b = "alpha\nbone\ntwoyx" })
+    press_key{ &r, &s, key = ui::Key::z, mods = ui::MOD_CTRL }
+    let y = is_text{ a = get_text{ s = &s }, b = "alpha\nbone\ntwox" }
+    press_key{ &r, &s, key = ui::Key::z, mods = ui::MOD_CTRL }
+    let x = is_text{ a = get_text{ s = &s }, b = "alpha\nbone\ntwo" }
+    press_key{ &r, &s, key = ui::Key::z, mods = ui::MOD_CTRL }
+    let paste = is_text{ a = get_text{ s = &s }, b = "alpha\nb" }
+    press_key{ &r, &s, key = ui::Key::z, mods = ui::MOD_CTRL }
+    let deletes = is_text{ a = get_text{ s = &s }, b = "alpha\nbeta" }
+    // undo: each typing apart (the caret moved between), the paste whole, the three deletes as one
+    @expect(&t, y and x and paste and deletes)
+    @expect(&t, is_clean_rig{ r })
+}
+
+// The program's calls are records too: undo after set_edit_text puts the old text back (a
+// composer's sent message comes back with Ctrl+Z).
+#test
+fn undoes_the_programs_calls { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    try start_with{ &r, &s, text = "" }
+    type_in{ &r, &s, text = "message" }
+    try ui::set_edit_text{ edit = &s.edit, text = "" }
+    step{ &r, &s }
+    // the program's calls: the text emptied
+    @expect(&t, get_text{ s = &s }.len == 0)
+    press_key{ &r, &s, key = ui::Key::z, mods = ui::MOD_CTRL }
+    // the program's calls: undo brings it back
+    @expect(&t, is_text{ a = get_text{ s = &s }, b = "message" })
+    ui::clear_edit_history{ edit = &s.edit }
+    press_key{ &r, &s, key = ui::Key::z, mods = ui::MOD_CTRL }
+    // the program's calls: after clear_edit_history undo does nothing
+    @expect(&t, is_text{ a = get_text{ s = &s }, b = "message" })
+    @expect(&t, is_clean_rig{ r })
+}
+
+// The history is held to `history_most`: past it the oldest records go, the last edits still undo.
+#test
+fn keeps_the_history_to_its_most { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    s.edit.history_most = 256
+    try start_with{ &r, &s, text = "" }
+    for _ in 0..40 {
+        type_in{ &r, &s, text = "w" }
+        type_in{ &r, &s, text = " " }
+    }
+    // history: never more than its most
+    @expect(&t, s.edit.history.items.len <= 512)
+    press_key{ &r, &s, key = ui::Key::z, mods = ui::MOD_CTRL }
+    // history: the last word still undoes
+    @expect(&t, get_text{ s = &s }.len == 78)
+    for _ in 0..60 { press_key{ &r, &s, key = ui::Key::z, mods = ui::MOD_CTRL } }
+    // history: the oldest words went, so undo stops short of the start
+    @expect(&t, get_text{ s = &s }.len > 0)
+    @expect(&t, is_clean_rig{ r })
+}

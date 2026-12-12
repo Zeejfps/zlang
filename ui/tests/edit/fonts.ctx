@@ -1,0 +1,84 @@
+// The editor in real fonts (plan section 12.13), shaped by HarfBuzz: the caret steps over a
+// two-byte Latin character and a three-byte ideograph whole, Backspace takes one whole, a click
+// never lands inside one, a double click on a kana selects it alone, and Up and Down keep the
+// column across a line of ideographs, at scales 1 and 1.5. The Latin face is UI_FONT (else the
+// platform's), the CJK face UI_CJK_FONT (else the platform's), its fallback; a test is skipped
+// where the machine lacks either.
+
+use std::{Fs, Mem, Proc, Test, arena, heap}
+
+// "café naïve" (é and ï two bytes each), then a line of ideographs and kana (three bytes each).
+const MIXED: []u8 = "café naïve\n漢字とかな交じり文"
+const SECOND: usize = 13
+
+fn check_fonts { mut t: Test, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut fonts: ui_fonts::Fonts, scale: f32 } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let latin_path = ui_check::get_latin_font{ &t, &fs, &proc }
+    let cjk_path = ui_check::get_cjk_font{ &t, &fs, &proc }
+    let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, heap = &arena, cap = ui_fonts::Capacity{ .. } }
+    defer ui_fonts::close{ &lib }
+    let face = try ui_fonts::add_face_file{ &lib, path = latin_path, index = 0 }
+    let cjk = try ui_fonts::add_face_file{ &lib, path = cjk_path, index = 0 }
+    ui_fonts::add_fallback{ &lib, face = cjk }
+    let mut cap = get_small{}
+    cap.copy = 65536
+    let ui = try ui_fonts::make_text_ui{ &lib, heap = &arena, face, icons = null, lang = l10n::Lang{ .. }, cap }
+    let side = ui::round_pixels{ v = 300.0 * scale }
+    let d = try ui_test::make_driver{ realloc = arena::alloc, heap = &arena, width = side, height = side, scale, dt = 0.125, clipboard = 4096 }
+    let mut r = Rig{ ui, d }
+    let mut s = make_scene{ heap = &h }
+    try start_with{ &r, &s, text = MIXED }
+    let font = r.ui.theme.font
+    let size = ui::to_font_size{ ui = r.ui, size = r.ui.theme.font_size }
+    let lh = ui::measure_line{ ui = &r.ui, font, size }.height
+
+    // The arrows: over é as one, over an ideograph as one.
+    ui::select_edit_text{ edit = &s.edit, anchor = 3, caret = 3 }
+    press_key{ &r, &s, key = ui::Key::right, mods = 0 }
+    let over_e = s.edit.caret == 5
+    ui::select_edit_text{ edit = &s.edit, anchor = SECOND, caret = SECOND }
+    press_key{ &r, &s, key = ui::Key::right, mods = 0 }
+    let over_kanji = s.edit.caret == SECOND + 3
+    press_key{ &r, &s, key = ui::Key::left, mods = 0 }
+    let back = s.edit.caret == SECOND
+    @expect(&t, over_e and over_kanji and back)
+
+    // Up and Down: from after "café" down into the ideographs and back up to the same byte.
+    ui::select_edit_text{ edit = &s.edit, anchor = 5, caret = 5 }
+    press_key{ &r, &s, key = ui::Key::down, mods = 0 }
+    let below = s.edit.caret
+    let on_a_character = below >= SECOND and (below - SECOND) % 3 == 0
+    press_key{ &r, &s, key = ui::Key::up, mods = 0 }
+    @expect(&t, on_a_character and s.edit.caret == 5)
+
+    // A click a third of the way into é lands at its start; a double click on と selects it alone.
+    let n = ui::find_node{ ui = r.ui, path = "editor" } ifnull { return }
+    let x0 = n.rect.x + ui::to_pixels{ ui = r.ui, length = 8.0 }
+    let y0 = n.rect.y + ui::to_pixels{ ui = r.ui, length = 7.0 }
+    let caf = ui::measure_text{ ui = &r.ui, font, size, text = MIXED[..3] }
+    let cafe = ui::measure_text{ ui = &r.ui, font, size, text = MIXED[..5] }
+    click_at{ &r, &s, x = x0 + caf + (cafe - caf) / 3, y = y0 + lh / 2, clicks = 1 }
+    @expect(&t, s.edit.caret == 3)
+    let two = ui::measure_text{ ui = &r.ui, font, size, text = MIXED[SECOND..SECOND + 6] }
+    let three = ui::measure_text{ ui = &r.ui, font, size, text = MIXED[SECOND..SECOND + 9] }
+    click_at{ &r, &s, x = x0 + (two + three) / 2, y = y0 + lh + lh / 2, clicks = 1 }
+    click_at{ &r, &s, x = x0 + (two + three) / 2, y = y0 + lh + lh / 2, clicks = 2 }
+    @expect(&t, is_sel{ s = &s, anchor = SECOND + 6, caret = SECOND + 9 })
+
+    // Backspace after 字 takes its three bytes.
+    ui::select_edit_text{ edit = &s.edit, anchor = SECOND + 6, caret = SECOND + 6 }
+    press_key{ &r, &s, key = ui::Key::backspace, mods = 0 }
+    @expect(&t, s.edit.caret == SECOND + 3 and get_text{ s = &s }.len == MIXED.len - 3)
+    @expect(&t, is_clean_rig{ r })
+}
+
+#test
+fn edits_utf8_and_cjk_in_real_fonts { mut t: Test, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut fonts: ui_fonts::Fonts } -> ! {
+    try check_fonts{ &t, &fs, &mem, &proc, &fonts, scale = 1.0 }
+}
+
+#test
+fn edits_utf8_and_cjk_in_real_fonts_at_1_5 { mut t: Test, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut fonts: ui_fonts::Fonts } -> ! {
+    try check_fonts{ &t, &fs, &mem, &proc, &fonts, scale = 1.5 }
+}

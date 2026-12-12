@@ -28,7 +28,7 @@ const ACCENT: ui::Color = ui::Color{ r = 74, g = 144, b = 226, .. }
 fn get_small { } -> ui::Capacity {
     return ui::Capacity{
         elements = 1024, text = 16384, cmds = 1024, clips = 32, hits = 512, states = 64, nodes = 64,
-        fonts = 4, scopes = 32, layers = 8, lines = 64, measures = 16, shaped = 16, long_texts = 16, copy = 65536,
+        fonts = 4, scopes = 32, layers = 8, lines = 64, measures = 16, shaped = 16, long_texts = 16, copy = 65536, paste = 65536,
     }
 }
 

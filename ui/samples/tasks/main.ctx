@@ -36,7 +36,7 @@
 // saying why. A script that copies and pastes uses the system clipboard, as the program does; the
 // text the clipboard held before it is put back when the script ends.
 
-use std::{Args, Fs, Io, Mem, arena, io, mem, slice, utf8}
+use std::{Args, Fs, Io, Mem, arena, heap, io, mem, slice, utf8}
 
 const PROGRAM: []u8 = "tasks"
 const WIDTH_LEAST: f32 = 360.0
@@ -95,7 +95,9 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts:
     io::flush{ &io }
     let icons = ui_desk::add_icons{ &io, &lib, program = PROGRAM, opts = opts.host }
     let mut log: [16384]u8
-    let code = run{ &io, &fs, &sdl, &lib, face, icons, &heap, opts, lang, log = log[..] } iferr err{ error } {
+    // Where the Ui's copy and paste buffers grow (ui::give_heap).
+    let mut clip_heap = heap::new{ &mem }
+    let code = run{ &io, &fs, &sdl, &lib, face, icons, &heap, clip_heap = &clip_heap, opts, lang, log = log[..] } iferr err{ error } {
         ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
         return 1
     }
@@ -138,13 +140,14 @@ struct Shell { app: tasks::App, scale: f32 }
 
 fn run {
     mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, face: ui_fonts::Face, icons: ?ui_fonts::Face, mut heap: arena::Arena,
-    opts: Options, lang: l10n::Lang, log: []mut u8,
+    clip_heap: *mut heap::Heap, opts: Options, lang: l10n::Lang, log: []mut u8,
 } -> !i32 {
     let mut desk = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "Tasks", opts = opts.host, least_width = WIDTH_LEAST, least_height = HEIGHT_LEAST, log }
     defer ui_desk::close{ &desk, &sdl }
     ui_sdl::set_window_title{ &sdl, host = desk.host, window = ui_sdl::MAIN_WINDOW, title = tr::window_title{ lang } }
 
-    let ui = try ui_fonts::make_text_ui{ &lib, &heap, face, icons, lang, cap = ui::Capacity{ .. } }
+    let mut ui = try ui_fonts::make_text_ui{ &lib, &heap, face, icons, lang, cap = ui::Capacity{ .. } }
+    ui::give_heap{ &ui, heap = clip_heap }
     desk.provider = ui_fonts::get_provider{ lib = &lib }
 
     let mut shell = Shell{ app = tasks::make_app{ lang }, scale = opts.host.scale }

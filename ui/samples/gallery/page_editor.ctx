@@ -1,0 +1,111 @@
+// gallery: the editor page (plan section 12.13): the multi-line editor three ways. A long document
+// (a hundred kilobytes of paragraphs, eight to twenty lines high, then scrolling); the composer's
+// configuration (two to twelve lines; Enter shows what it holds below it and empties it,
+// Shift+Enter starts a new line, Tab moves on); and a read-only note. The texts are memory the
+// program gives (give_editor_memory, on its heap); a program that gives none shows a note instead.
+// editor.txt photographs the page.
+
+use std::{heap, list}
+
+namespace gallery {
+    const EDITOR_PAGE_TITLE: []u8 = "Editor"
+    const EDITOR_PAGE_LISTED: bool = true
+
+    // How long the document is made, in bytes.
+    const EDITOR_DOCUMENT_BYTES: usize = 102400
+
+    // The editors' texts, and what the composer sent last. `filled`: the texts hold their starting
+    // text, in the language of the frame that first showed them.
+    struct EditorMemory {
+        document: ui::TextEdit, composer: ui::TextEdit, note: ui::TextEdit,
+        sent: list::List(u8, heap::Heap), sent_lines: ui::TextLines, sends: u32, filled: bool,
+    }
+
+    struct EditorPage { memory: ?EditorMemory }
+
+    fn make_editor_page {} -> EditorPage {
+        return EditorPage{ memory = null }
+    }
+
+    // The memory the page keeps its editors' texts in, on `heap`, which must outlive the page.
+    fn give_editor_memory { mut page: EditorPage, heap: *mut heap::Heap } -> ! {
+        page.memory = EditorMemory{
+            document = ui::make_text_edit{ heap }, composer = ui::make_text_edit{ heap }, note = ui::make_text_edit{ heap },
+            sent = list::new(u8){ realloc = heap::alloc, heap }, sent_lines = ui::make_text_lines{ heap }, sends = 0, filled = false,
+        }
+    }
+
+    // The starting texts, in the frame's language: the document its paragraph again and again, a
+    // blank line between, to EDITOR_DOCUMENT_BYTES; the note.
+    fn fill_editors { mut ui: ui::Ui, mut m: EditorMemory } -> ! {
+        let lang = ui.lang
+        let mut text = list::new(u8){ realloc = heap::alloc, heap = m.sent.heap }
+        defer list::free{ list = &text }
+        let mut n: u32 = 1
+        while text.len < EDITOR_DOCUMENT_BYTES {
+            ui::write_fmt{ &ui, text = tr::editor_paragraph{ lang, number = @as(i64, n), _ } }
+            for c in ui::take_text{ &ui } { try list::push{ list = &text, item = c } }
+            try list::push{ list = &text, item = '\n' }
+            try list::push{ list = &text, item = '\n' }
+            n = n + 1
+        }
+        try ui::set_edit_text{ edit = &m.document, text = list::items{ list = text } }
+        ui::select_edit_text{ edit = &m.document, anchor = 0, caret = 0 }
+        ui::clear_edit_history{ edit = &m.document }
+        try ui::set_edit_text{ edit = &m.note, text = tr::editor_note_text{ lang } }
+        ui::select_edit_text{ edit = &m.note, anchor = 0, caret = 0 }
+        ui::clear_edit_history{ edit = &m.note }
+        m.filled = true
+    }
+
+    fn show_editor_page { mut ui: ui::Ui, mut page: EditorPage } {
+        let lang = ui.lang
+        let t = ui.theme
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ id = "editors", box = ui::Box{ width = ui::GROW, gap = t.gap * 2.0, .. }, .. } }
+        let mut m = page.memory ifnull {
+            ui::add_text{ &ui, text = tr::editor_no_memory{ lang }, style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::end{ &ui, scope = col }
+            return
+        }
+        if not m.filled { fill_editors{ &ui, &m } iferr {} }
+        {
+            let panel = begin_section{ &ui, id = "document", title = tr::editor_document{ lang } }
+            _ = ui::add_text_editor{ &ui, label = "document", edit = &m.document, rules = ui::EditorRules{ min_lines = 8, max_lines = 20, .. }, opts = ui::Opts{ .. } }
+            ui::write_fmt{ &ui, text = tr::editor_document_size{ lang, bytes = @as(i64, ui::get_edit_text{ edit = m.document }.len), lines = @as(i64, ui::count_text_lines{ lines = m.document.lines }), _ } }
+            let size = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = size, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = panel }
+        }
+        {
+            let panel = begin_section{ &ui, id = "composer", title = tr::editor_composer{ lang } }
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::end, .. }, .. } }
+            let rules = ui::EditorRules{ hint = tr::editor_composer_hint{ lang }, min_lines = 2, max_lines = 12, enter = ui::EnterKey::submit, tab = ui::TabKey::focus, .. }
+            let e = ui::add_text_editor{ &ui, label = "composer", edit = &m.composer, rules, opts = ui::Opts{ tip = tr::editor_composer_tip{ lang }, .. } }
+            let send = ui::add_button{ &ui, label = tr::editor_send{ lang }, opts = ui::Opts{ icon = ui::lucide::send_horizontal, enabled = ui::get_edit_text{ edit = m.composer }.len > 0, .. } }
+            ui::end{ &ui, scope = row }
+            if (e.submitted or send) and ui::get_edit_text{ edit = m.composer }.len > 0 {
+                m.sent.len = 0
+                for c in ui::get_edit_text{ edit = m.composer } { list::push{ list = &m.sent, item = c } iferr { break } }
+                m.sends = m.sends + 1
+                ui::set_edit_text{ edit = &m.composer, text = "" } iferr {}
+            }
+            if m.sends > 0 {
+                ui::write_fmt{ &ui, text = tr::editor_sent{ lang, count = @as(i64, m.sends), _ } }
+                let said = ui::take_text{ &ui }
+                ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+                // A long text: its line breaks kept, its lines drawn as they show.
+                ui::add_long_text{ &ui, id = "sent", text = list::items{ list = m.sent }, style = ui::TextStyle{ .. }, box = ui::Box{ width = ui::GROW, .. }, lines = &m.sent_lines, version = m.sends }
+            } else {
+                ui::add_text{ &ui, text = tr::editor_composer_help{ lang }, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            }
+            ui::end{ &ui, scope = panel }
+        }
+        {
+            let panel = begin_section{ &ui, id = "note", title = tr::editor_read_only{ lang } }
+            _ = ui::add_text_editor{ &ui, label = "note", edit = &m.note, rules = ui::EditorRules{ min_lines = 2, max_lines = 6, read_only = true, .. }, opts = ui::Opts{ .. } }
+            ui::end{ &ui, scope = panel }
+        }
+        page.memory = m
+        ui::end{ &ui, scope = col }
+    }
+}

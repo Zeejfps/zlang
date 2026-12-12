@@ -1,0 +1,187 @@
+// The editor and the pointer (plan section 12.13): a click on a line, past its end and below the
+// text, Shift and a click, double and triple clicks, drags by character and by word, a drag held
+// below the view, a line broken inside a word, and the context menu.
+
+use std::{Io, Mem, Test, heap}
+
+// A click puts the caret at the nearer edge of the character under it, on the line under it; past
+// a line's end at its end; below the text on its last line; Shift and a click extend.
+#test
+fn places_the_caret_where_clicked { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    s.rules = ui::EditorRules{ min_lines = 5, .. }
+    try start_with{ &r, &s, text = "abcdef\nghij\nkl" }
+    click_spot{ &r, &s, line = 1, col = 2, clicks = 1 }
+    let on_line = s.edit.caret == 9
+    click_spot{ &r, &s, line = 0, col = 20, clicks = 1 }
+    let past_end = s.edit.caret == 6
+    click_spot{ &r, &s, line = 4, col = 1, clicks = 1 }
+    let below = s.edit.caret == 13
+    // click: on the second line, past the first's end, below the text
+    @expect(&t, on_line and past_end and below)
+    _ = ui::push_event{ ui = &r.ui, event = ui::Event::key{ key = ui::Key::none, down = true, repeat = false, mods = ui::MOD_SHIFT } }
+    click_spot{ &r, &s, line = 0, col = 3, clicks = 1 }
+    _ = ui::push_event{ ui = &r.ui, event = ui::Event::key{ key = ui::Key::none, down = false, repeat = false, mods = 0 } }
+    // click: Shift and a click extend from where the caret was
+    @expect(&t, is_sel{ s = &s, anchor = 13, caret = 3 })
+    @expect(&t, is_clean_rig{ r })
+}
+
+// A double click selects the word, a triple click the line between line breaks (a wrapped one
+// whole), and a drag after a double click goes by words.
+#test
+fn selects_words_and_lines_by_clicks { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    // Line 0 "one two", then a paragraph wrapped into "alpha beta gamma delta " and "epsilon".
+    try start_with{ &r, &s, text = "one two\nalpha beta gamma delta epsilon" }
+    click_spot{ &r, &s, line = 0, col = 5, clicks = 1 }
+    click_spot{ &r, &s, line = 0, col = 5, clicks = 2 }
+    // clicks: a double click selects the word under it
+    @expect(&t, is_sel{ s = &s, anchor = 4, caret = 7 })
+    click_spot{ &r, &s, line = 2, col = 2, clicks = 1 }
+    click_spot{ &r, &s, line = 2, col = 2, clicks = 2 }
+    click_spot{ &r, &s, line = 2, col = 2, clicks = 3 }
+    // clicks: a triple click selects the paragraph, both its lines as drawn
+    @expect(&t, is_sel{ s = &s, anchor = 8, caret = 38 })
+    let a = find_spot{ ui = r.ui, line = 1, col = 7 }
+    let b = find_spot{ ui = r.ui, line = 1, col = 12 }
+    click_at{ &r, &s, x = a.x, y = a.y, clicks = 1 }
+    _ = ui_test::move_pointer{ ui = &r.ui, x = a.x, y = a.y }
+    _ = ui_test::push_button{ ui = &r.ui, button = 0, down = true, clicks = 2 }
+    step{ &r, &s }
+    _ = ui_test::move_pointer{ ui = &r.ui, x = b.x, y = b.y }
+    step{ &r, &s }
+    _ = ui_test::push_button{ ui = &r.ui, button = 0, down = false, clicks = 2 }
+    step{ &r, &s }
+    // clicks: a drag after a double click on "beta" into "gamma" selects both words whole
+    @expect(&t, is_sel{ s = &s, anchor = 14, caret = 24 })
+    @expect(&t, is_clean_rig{ r })
+}
+
+// A press and a drag select by character, across lines.
+#test
+fn drags_a_selection_across_lines { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    try start_with{ &r, &s, text = "first\nsecond\nthird" }
+    let a = find_spot{ ui = r.ui, line = 0, col = 2 }
+    let b = find_spot{ ui = r.ui, line = 2, col = 3 }
+    _ = ui_test::move_pointer{ ui = &r.ui, x = a.x, y = a.y }
+    _ = ui_test::push_button{ ui = &r.ui, button = 0, down = true, clicks = 1 }
+    step{ &r, &s }
+    _ = ui_test::move_pointer{ ui = &r.ui, x = b.x, y = b.y }
+    step{ &r, &s }
+    // drag: held, from line 0 to line 2, the selection follows
+    @expect(&t, is_sel{ s = &s, anchor = 2, caret = 16 })
+    // drag: the I-beam held while it drags
+    @expect(&t, r.d.requests.cursor == ui::Cursor::text)
+    _ = ui_test::push_button{ ui = &r.ui, button = 0, down = false, clicks = 1 }
+    step{ &r, &s }
+    @expect(&t, is_sel{ s = &s, anchor = 2, caret = 16 })
+    @expect(&t, is_clean_rig{ r })
+}
+
+// Held below the view, the drag goes on to the lines under it and the view follows, a frame asked
+// for each time, to the last line.
+#test
+fn scrolls_a_drag_held_below_the_view { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    s.rules = ui::EditorRules{ min_lines = 1, max_lines = 3, .. }
+    try start_with{ &r, &s, text = "0\n1\n2\n3\n4\n5\n6\n7\n8\n9" }
+    ui::select_edit_text{ edit = &s.edit, anchor = 0, caret = 0 }
+    step{ &r, &s }
+    step{ &r, &s }
+    let a = find_spot{ ui = r.ui, line = 0, col = 0 }
+    let n = ui::find_node{ ui = r.ui, path = "editor" } ifnull { return }
+    _ = ui_test::move_pointer{ ui = &r.ui, x = a.x, y = a.y }
+    _ = ui_test::push_button{ ui = &r.ui, button = 0, down = true, clicks = 1 }
+    step{ &r, &s }
+    _ = ui_test::move_pointer{ ui = &r.ui, x = a.x, y = n.rect.y + n.rect.h + 10 }
+    step{ &r, &s }
+    let first = s.edit.caret
+    let asked = r.d.requests.animating
+    for _ in 0..6 { step{ &r, &s } }
+    // drag below: the caret goes past the view's lines, a frame asked while it is held there
+    @expect(&t, first > 4 and asked)
+    // drag below: on to the last line, at the pointer's column, the view at its end
+    @expect(&t, s.edit.caret == 18 and get_view_y{ ui = r.ui } == 7 * 14)
+    _ = ui_test::push_button{ ui = &r.ui, button = 0, down = false, clicks = 1 }
+    step{ &r, &s }
+    @expect(&t, is_sel{ s = &s, anchor = 0, caret = 18 })
+    @expect(&t, is_clean_rig{ r })
+}
+
+// A word longer than a line is broken inside: the caret at the break stands at the end of the first
+// line after End or a click past it, and at the start of the second after Right or Home there.
+#test
+fn keeps_the_caret_on_its_side_of_a_break_inside_a_word { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    // Forty x: 28 on the first line, 12 on the second.
+    try start_with{ &r, &s, text = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" }
+    ui::select_edit_text{ edit = &s.edit, anchor = 3, caret = 3 }
+    press_key{ &r, &s, key = ui::Key::end, mods = 0 }
+    step{ &r, &s }
+    // break inside a word: End puts the caret at the first line's end, drawn there
+    @expect(&t, s.edit.caret == 28 and s.edit.up and has_caret_at{ ui = r.ui, x = 18 + 196, y = 17 })
+    press_key{ &r, &s, key = ui::Key::down, mods = 0 }
+    // break inside a word: Down from there to the second line's end
+    @expect(&t, s.edit.caret == 40)
+    press_key{ &r, &s, key = ui::Key::home, mods = 0 }
+    step{ &r, &s }
+    // break inside a word: Home on the second line, the same byte, drawn at its start
+    @expect(&t, s.edit.caret == 28 and not s.edit.up and has_caret_at{ ui = r.ui, x = 18, y = 17 + 14 })
+    click_spot{ &r, &s, line = 0, col = 29, clicks = 1 }
+    step{ &r, &s }
+    // break inside a word: a click past the first line's end, at its end
+    @expect(&t, s.edit.caret == 28 and s.edit.up)
+    @expect(&t, is_clean_rig{ r })
+}
+
+// The context menu: opened by a right click, Select all, Cut, Paste and Undo, each as its key.
+#test
+fn edits_from_the_context_menu { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    try start_with{ &r, &s, text = "one\ntwo" }
+    let p = find_spot{ ui = r.ui, line = 0, col = 1 }
+    click_right{ d = &r.d, ui = &r.ui, x = p.x, y = p.y, show = show_scene{ &s, _ } }
+    // menu: open, its items there
+    @expect(&t, has_node{ ui = r.ui, path = "Select all" } and has_node{ ui = r.ui, path = "Cut" })
+    @require(&t, ui_test::click{ d = &r.d, ui = &r.ui, path = "Select all", show = show_scene{ &s, _ } })
+    step{ &r, &s }
+    // menu: Select all selects the text, the focus back on the editor
+    @expect(&t, is_sel{ s = &s, anchor = 0, caret = 7 } and s.last.focused)
+    click_right{ d = &r.d, ui = &r.ui, x = p.x, y = p.y, show = show_scene{ &s, _ } }
+    @require(&t, ui_test::click{ d = &r.d, ui = &r.ui, path = "Cut", show = show_scene{ &s, _ } })
+    step{ &r, &s }
+    // menu: Cut copies the text and takes it
+    @expect(&t, get_text{ s = &s }.len == 0 and is_text{ a = ui_test::get_clipboard{ d = r.d }, b = "one\ntwo" })
+    click_right{ d = &r.d, ui = &r.ui, x = p.x, y = p.y, show = show_scene{ &s, _ } }
+    @require(&t, ui_test::click{ d = &r.d, ui = &r.ui, path = "Paste", show = show_scene{ &s, _ } })
+    step{ &r, &s }
+    step{ &r, &s }
+    // menu: Paste puts the clipboard back
+    @expect(&t, is_text{ a = get_text{ s = &s }, b = "one\ntwo" })
+    click_right{ d = &r.d, ui = &r.ui, x = p.x, y = p.y, show = show_scene{ &s, _ } }
+    @require(&t, ui_test::click{ d = &r.d, ui = &r.ui, path = "Undo", show = show_scene{ &s, _ } })
+    step{ &r, &s }
+    // menu: Undo takes the paste back
+    @expect(&t, get_text{ s = &s }.len == 0)
+    @expect(&t, is_clean_rig{ r })
+}

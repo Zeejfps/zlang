@@ -1,0 +1,11 @@
+== edit-en-XA
+node scroll "editor/scroll" 18,17 200x42 flags=0 value=0
+node text_field "editor" 10,10 216x56 flags=16 value=7
+node popup "editor bef2c284329ca898" 26,24 140x186 flags=8 value=0
+node menu_item "editor bef2c284329ca898/⟦Ûñðö ŏñé⟧" 30,28 132x24 flags=1 value=0
+node menu_item "editor bef2c284329ca898/⟦Ŕéðö ŏñé⟧" 30,52 132x24 flags=1 value=0
+node menu_item "editor bef2c284329ca898/⟦Çûţ ŏñ⟧" 30,81 132x24 flags=0 value=0
+node menu_item "editor bef2c284329ca898/⟦Çöþý ŏñé⟧" 30,105 132x24 flags=0 value=0
+node menu_item "editor bef2c284329ca898/⟦Þåŝţé ŏñéŝ⟧" 30,129 132x24 flags=0 value=0
+node menu_item "editor bef2c284329ca898/⟦Ðéļéţé ŏñé ţ⟧" 30,153 132x24 flags=0 value=0
+node menu_item "editor bef2c284329ca898/⟦Ŝéļéçţ åļļ ŏñé ţŵŏ ţ⟧" 30,182 132x24 flags=0 value=0

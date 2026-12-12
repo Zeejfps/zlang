@@ -1,0 +1,391 @@
+// A test a finding of the review of the multi-line editor (plan section 12.13), each failing
+// without its fix. The numbers are the review's.
+
+use std::{Io, Mem, Test, alloc, arena, heap, list, mem}
+
+fn press_raw { mut ui: ui::Ui, key: ui::Key, mods: u8 } {
+    _ = ui_test::tap_key{ &ui, key, mods }
+}
+
+// 1. "one", Enter, "two" before one frame of a composer: "one" is sent, "two" stays in the draft.
+#test
+fn sends_only_what_came_before_enter { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    s.rules = ui::EditorRules{ enter = ui::EnterKey::submit, .. }
+    s.send = true
+    try start_with{ &r, &s, text = "" }
+    _ = ui_test::type_text{ ui = &r.ui, text = "one" }
+    press_raw{ ui = &r.ui, key = ui::Key::enter, mods = 0 }
+    _ = ui_test::type_text{ ui = &r.ui, text = "two" }
+    step{ &r, &s }
+    step{ &r, &s }
+    @expect(&t, s.submits == 1 and is_text{ a = s.sent[..s.sent_len], b = "one" })
+    @expect(&t, is_text{ a = get_text{ s = &s }, b = "two" })
+    @expect(&t, is_clean_rig{ r })
+}
+
+// 2. Enter pushed before the click that focuses the editor is not the editor's: nothing submitted.
+#test
+fn takes_no_key_from_before_the_focusing_click { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    s.rules = ui::EditorRules{ enter = ui::EnterKey::submit, .. }
+    try ui::set_edit_text{ edit = &s.edit, text = "draft" }
+    settle{ &r, &s }
+    let p = find_spot{ ui = r.ui, line = 0, col = 2 }
+    _ = ui_test::move_pointer{ ui = &r.ui, x = p.x, y = p.y }
+    step{ &r, &s }
+    press_raw{ ui = &r.ui, key = ui::Key::enter, mods = 0 }
+    _ = ui_test::push_button{ ui = &r.ui, button = 0, down = true, clicks = 1 }
+    step{ &r, &s }
+    _ = ui_test::push_button{ ui = &r.ui, button = 0, down = false, clicks = 1 }
+    step{ &r, &s }
+    @expect(&t, s.last.focused and s.submits == 0 and is_text{ a = get_text{ s = &s }, b = "draft" })
+    @expect(&t, is_clean_rig{ r })
+}
+
+// 3. Tab (TabKey::focus) and "x" in one frame: the x goes to the field Tab moved to, not the editor.
+#test
+fn gives_what_follows_tab_to_the_next_field { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    s.second = true
+    s.rules = ui::EditorRules{ tab = ui::TabKey::focus, .. }
+    try start_with{ &r, &s, text = "a" }
+    press_raw{ ui = &r.ui, key = ui::Key::tab, mods = 0 }
+    _ = ui_test::type_text{ ui = &r.ui, text = "x" }
+    step{ &r, &s }
+    step{ &r, &s }
+    @expect(&t, is_text{ a = get_text{ s = &s }, b = "a" } and is_text{ a = s.note[..s.note_len], b = "x" })
+    @expect(&t, is_clean_rig{ r })
+}
+
+// 4. An idle focused frame takes no record out: a 140-byte set_edit_text in a history of 256
+// still undoes.
+#test
+fn keeps_a_record_through_an_idle_frame { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    s.edit.history_most = 256
+    try start_with{ &r, &s, text = "" }
+    let mut long: [140]u8 = [0; 140]
+    for &c in long { c = 'a' }
+    try ui::set_edit_text{ edit = &s.edit, text = long[..] }
+    step{ &r, &s }
+    step{ &r, &s }
+    press_key{ &r, &s, key = ui::Key::z, mods = ui::MOD_CTRL }
+    @expect(&t, get_text{ s = &s }.len == 0)
+    @expect(&t, is_clean_rig{ r })
+}
+
+// 5. "a", Left, "b" in one frame of a fresh editor: two records, both undone.
+#test
+fn records_two_edits_of_one_frame { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    try start_with{ &r, &s, text = "" }
+    _ = ui_test::type_text{ ui = &r.ui, text = "a" }
+    press_raw{ ui = &r.ui, key = ui::Key::left, mods = 0 }
+    _ = ui_test::type_text{ ui = &r.ui, text = "b" }
+    step{ &r, &s }
+    @require(&t, is_text{ a = get_text{ s = &s }, b = "ba" })
+    press_key{ &r, &s, key = ui::Key::z, mods = ui::MOD_CTRL }
+    press_key{ &r, &s, key = ui::Key::z, mods = ui::MOD_CTRL }
+    @expect(&t, get_text{ s = &s }.len == 0)
+    @expect(&t, is_clean_rig{ r })
+}
+
+// 6. A record larger than `history_most` is not kept, whatever room its list was given.
+#test
+fn keeps_no_record_past_the_most { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    s.edit.history_most = 100
+    try start_with{ &r, &s, text = "" }
+    // A record of 40 bytes: 48 + 40 + 8, past what 100 less the history's head holds.
+    try ui::set_edit_text{ edit = &s.edit, text = "0123456789012345678901234567890123456789" }
+    step{ &r, &s }
+    press_key{ &r, &s, key = ui::Key::z, mods = ui::MOD_CTRL }
+    @expect(&t, get_text{ s = &s }.len == 40)
+    @expect(&t, is_clean_rig{ r })
+}
+
+// 7. An editor held to 32 bytes makes room for no more than it can take from a big paste.
+#test
+fn makes_room_only_for_what_fits { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    s.edit.most = 32
+    try start_with{ &r, &s, text = "" }
+    let mut big = list::new(u8){ realloc = heap::alloc, heap = &h }
+    for k in 0..60000 { try list::push{ list = &big, item = if k % 10 == 0 { '\t' } else { 'a' } } }
+    ui_test::set_clipboard{ d = &r.d, text = list::items{ list = big } }
+    press_key{ &r, &s, key = ui::Key::v, mods = ui::MOD_CTRL }
+    step{ &r, &s }
+    @expect(&t, get_text{ s = &s }.len <= 32)
+    @expect(&t, s.edit.bytes.items.len <= 4096 and s.edit.lines.lines.items.len <= 4096 and s.edit.history.items.len <= 65536)
+    @expect(&t, is_clean_rig{ r })
+}
+
+// 8. Ten Uis of the default Capacity fit an arena of 256 MiB (the floating-dock sample's ten), and
+// a Ui given a heap still copies and pastes a megabyte.
+#test
+fn makes_ten_default_uis_in_a_small_arena { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let buf = mem::reserve{ &mem, size = 268435456 } ifnull { return alloc::out_of_memory }
+    let mut a = arena::new{ buf }
+    let mut made: u32 = 0
+    for _ in 0..10 {
+        _ = try ui::make(arena::Arena){ realloc = arena::alloc, heap = &a, cap = ui::Capacity{ .. } }
+        made = made + 1
+    }
+    @expect(&t, made == 10)
+}
+
+#test
+fn copies_and_pastes_a_megabyte_on_the_heap_given { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    r.d = try ui_test::make_driver{ realloc = arena::alloc, heap = &arena, width = 300, height = 300, scale = 1.0, dt = 0.125, clipboard = 2097152 }
+    ui::give_heap{ ui = &r.ui, heap = &h }
+    let mut s = make_scene{ heap = &h }
+    try start_with{ &r, &s, text = "" }
+    let mut big = list::new(u8){ realloc = heap::alloc, heap = &h }
+    try make_words{ out = &big, bytes = 1048576 }
+    ui_test::set_clipboard{ d = &r.d, text = list::items{ list = big } }
+    press_key{ &r, &s, key = ui::Key::v, mods = ui::MOD_CTRL }
+    step{ &r, &s }
+    @expect(&t, get_text{ s = &s }.len == big.len)
+    ui_test::set_clipboard{ d = &r.d, text = "" }
+    press_key{ &r, &s, key = ui::Key::a, mods = ui::MOD_CTRL }
+    press_key{ &r, &s, key = ui::Key::c, mods = ui::MOD_CTRL }
+    @expect(&t, ui_test::get_clipboard{ d = r.d }.len == big.len)
+    @expect(&t, is_clean_rig{ r })
+}
+
+// 9. A paste of words split at hyphens, longer than a step of lines, breaks as a whole break, and
+// so does a text of over a thousand such lines broken whole.
+#test
+fn breaks_hyphens_past_a_step_as_a_whole_break { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    let mut buf = list::new(ui::text::Line){ realloc = heap::alloc, heap = &h }
+    let mut words = list::new(u8){ realloc = heap::alloc, heap = &h }
+    // Words of a line's 28 letters and a hyphen: the hyphen starts a line, a break after it.
+    for _ in 0..40 {
+        for _ in 0..28 { try list::push{ list = &words, item = 'a' } }
+        try list::push{ list = &words, item = '-' }
+    }
+    // A line before them, so a step of 32 lines ends where a line of only a hyphen starts.
+    try start_with{ &r, &s, text = "b\n" }
+    ui_test::set_clipboard{ d = &r.d, text = list::items{ list = words } }
+    press_key{ &r, &s, key = ui::Key::v, mods = ui::MOD_CTRL }
+    step{ &r, &s }
+    @expect(&t, try is_whole_break{ &r, &s, &buf })
+    // Over a thousand lines, broken whole the first time they are shown.
+    for _ in 0..1200 {
+        for _ in 0..28 { try list::push{ list = &words, item = 'a' } }
+        try list::push{ list = &words, item = '-' }
+    }
+    let mut fresh = make_scene{ heap = &h }
+    try ui::set_edit_text{ edit = &fresh.edit, text = "b\n" }
+    try ui::insert_edit_text{ edit = &fresh.edit, text = list::items{ list = words } }
+    settle{ &r, s = &fresh }
+    @expect(&t, try is_whole_break{ &r, s = &fresh, &buf })
+    @expect(&t, is_clean_rig{ r })
+}
+
+// 10. Typing and Down in one frame: Down's column lasts to the next Down.
+#test
+fn keeps_downs_column_past_typing_in_its_frame { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    try start_with{ &r, &s, text = "abcdef\nx\nabcdef" }
+    ui::select_edit_text{ edit = &s.edit, anchor = 5, caret = 5 }
+    step{ &r, &s }
+    _ = ui_test::type_text{ ui = &r.ui, text = "Z" }
+    press_raw{ ui = &r.ui, key = ui::Key::down, mods = 0 }
+    step{ &r, &s }
+    press_key{ &r, &s, key = ui::Key::down, mods = 0 }
+    // "abcdeZf\nx\n": the last line starts at 10, the column of "abcdeZ" is 6.
+    @expect(&t, s.edit.caret == 16)
+    @expect(&t, is_clean_rig{ r })
+}
+
+// 11. At the end of a line broken inside a word, Ctrl+C and an undo keep the caret on that line.
+#test
+fn keeps_the_caret_side_through_copy_and_undo { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    let mut word: [70]u8 = [0; 70]
+    for &c in word { c = 'x' }
+    try start_with{ &r, &s, text = word[..] }
+    ui::select_edit_text{ edit = &s.edit, anchor = 2, caret = 2 }
+    press_key{ &r, &s, key = ui::Key::end, mods = 0 }
+    press_key{ &r, &s, key = ui::Key::c, mods = ui::MOD_CTRL }
+    @expect(&t, s.edit.caret == 28 and s.edit.up)
+    type_in{ &r, &s, text = "y" }
+    press_key{ &r, &s, key = ui::Key::z, mods = ui::MOD_CTRL }
+    step{ &r, &s }
+    @expect(&t, s.edit.caret == 28 and s.edit.up and has_caret_at{ ui = r.ui, x = 18 + 196, y = 17 } or not r.d.requests.text_input)
+    @expect(&t, s.edit.caret == 28 and s.edit.up)
+    @expect(&t, is_clean_rig{ r })
+}
+
+// 12. In a view of two lines a page is one line: Page Down and Page Up still move by it.
+#test
+fn pages_by_one_line_in_a_view_of_two { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    s.rules = ui::EditorRules{ min_lines = 2, max_lines = 2, .. }
+    try start_with{ &r, &s, text = "abc\ndef" }
+    ui::select_edit_text{ edit = &s.edit, anchor = 5, caret = 5 }
+    press_key{ &r, &s, key = ui::Key::page_down, mods = 0 }
+    let down = s.edit.caret == 7
+    ui::select_edit_text{ edit = &s.edit, anchor = 1, caret = 1 }
+    press_key{ &r, &s, key = ui::Key::page_up, mods = 0 }
+    @expect(&t, down and s.edit.caret == 0 and s.ends == 0 and s.tops == 0)
+    @expect(&t, is_clean_rig{ r })
+}
+
+// 13. Fewer lines in view (max_lines from 5 to 2): the view follows the caret on the last line.
+#test
+fn follows_the_caret_into_a_smaller_view { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    s.rules = ui::EditorRules{ min_lines = 1, max_lines = 5, .. }
+    try start_with{ &r, &s, text = "0\n1\n2\n3\n4\n5\n6\n7\n8\n9" }
+    @require(&t, get_view_y{ ui = r.ui } == 5 * 14)
+    s.rules.max_lines = 2
+    settle{ &r, &s }
+    @expect(&t, get_view_y{ ui = r.ui } == 8 * 14)
+    @expect(&t, is_clean_rig{ r })
+}
+
+// 14. The IME's rectangle is the caret's as drawn when the layout holds the view's offset: a text
+// that shrank to two lines in a view of three.
+#test
+fn puts_the_ime_where_the_caret_is_drawn { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    s.rules = ui::EditorRules{ min_lines = 3, max_lines = 3, .. }
+    try start_with{ &r, &s, text = "0\n1\n2\n3\n4\n5\n6\n7\n8\n9" }
+    try ui::set_edit_text{ edit = &s.edit, text = "a\nb" }
+    step{ &r, &s }
+    @expect(&t, r.d.requests.text_rect.y == 17 + 14)
+    @expect(&t, is_clean_rig{ r })
+}
+
+// 16. A selection of only a line break shows: a block after the line's text.
+#test
+fn shows_a_selected_line_break { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    try start_with{ &r, &s, text = "a\nb" }
+    ui::select_edit_text{ edit = &s.edit, anchor = 1, caret = 1 }
+    press_key{ &r, &s, key = ui::Key::right, mods = ui::MOD_SHIFT }
+    let c = r.ui.theme.selection
+    let mut found = false
+    for i in 0..@as(usize, r.ui.draw.count) {
+        if r.ui.draw.cmds[i] is rect{ rect, style } {
+            if style.fill == c and rect.x == 18 + 7 and rect.y == 17 and rect.w == 4 and rect.h == 14 { found = true }
+        }
+    }
+    @expect(&t, is_sel{ s = &s, anchor = 1, caret = 2 } and found)
+    @expect(&t, is_clean_rig{ r })
+}
+
+// 17. Ctrl+X takes nothing out when the copy cannot hold it (no heap, a copy of one byte).
+#test
+fn cuts_nothing_that_was_not_copied { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut cap = get_small{}
+    cap.copy = 1
+    let mut ui = try ui::make{ realloc = arena::alloc, heap = &arena, cap }
+    ui::set_theme{ &ui, theme = ui::make_dark_theme{} }
+    let def = try ui_test::make_test_font{ realloc = arena::alloc, heap = &arena }
+    if let font = ui::add_font{ &ui, font = def } { ui.theme.font = font }
+    let d = try ui_test::make_driver{ realloc = arena::alloc, heap = &arena, width = 300, height = 300, scale = 1.0, dt = 0.125, clipboard = 64 }
+    let mut r = Rig{ ui, d }
+    let mut s = make_scene{ heap = &h }
+    try start_with{ &r, &s, text = "é" }
+    ui::select_edit_text{ edit = &s.edit, anchor = 0, caret = 2 }
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::x, mods = ui::MOD_CTRL }
+    step{ &r, &s }
+    @expect(&t, is_text{ a = get_text{ s = &s }, b = "é" })
+}
+
+// 18. A Cut picked from a menu opened before the editor was turned off changes nothing.
+#test
+fn edits_nothing_from_a_menu_once_not_enabled { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    try start_with{ &r, &s, text = "one two" }
+    ui::select_edit_text{ edit = &s.edit, anchor = 0, caret = 3 }
+    let p = find_spot{ ui = r.ui, line = 0, col = 1 }
+    click_right{ d = &r.d, ui = &r.ui, x = p.x, y = p.y, show = show_scene{ &s, _ } }
+    s.enabled = false
+    step{ &r, &s }
+    _ = ui_test::click{ d = &r.d, ui = &r.ui, path = "Cut", show = show_scene{ &s, _ } }
+    step{ &r, &s }
+    @expect(&t, is_text{ a = get_text{ s = &s }, b = "one two" })
+}
+
+// 20. The undo marker of an edit past the 32-bit offsets: no overflow.
+#test
+fn marks_an_edit_past_four_gigabytes { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut ring: [256]u8 = [0; 256]
+    ui::field::set_kind{ history = ring[..], kind = ui::field::Kind::typing, after = 4294967295 }
+    @expect(&t, ui::field::read_u64{ bytes = ring[..], at = 16 } == 4294967296)
+    let slot = ui::field::push_edit{ history = ring[..], at = 4294967295, removed = "", inserted = 1, caret = 4294967295, anchor = 4294967295, up = false, kind = ui::field::Kind::typing, input = "w" }
+    @expect(&t, slot != null)
+}
+
+// 21. Twenty spaces a tab, typed and pasted.
+#test
+fn puts_any_number_of_spaces_for_a_tab { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    s.rules = ui::EditorRules{ tab_spaces = 20, .. }
+    try start_with{ &r, &s, text = "" }
+    press_key{ &r, &s, key = ui::Key::tab, mods = 0 }
+    ui_test::set_clipboard{ d = &r.d, text = "\t" }
+    press_key{ &r, &s, key = ui::Key::v, mods = ui::MOD_CTRL }
+    step{ &r, &s }
+    @expect(&t, get_text{ s = &s }.len == 40)
+    @expect(&t, is_clean_rig{ r })
+}

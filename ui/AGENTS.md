@@ -101,6 +101,19 @@ What follows from it, and what a reviewer checks:
   not drawn this frame comes from the program's data, never from the frame. A scope's rows are all
   of its rows (a transcript's every entry, `SelectOpts.first` placing the list's loaded rows among
   them), and a selectable text is recorded inside its row's list item.
+- The multi-line editor's text is the program's (PLAN.md section 12.13): a `ui::TextEdit` on its
+  heap holds the bytes, their breaks, the undo history and the caret, and grows with no most but
+  what the program sets. The program changes it only through `set_edit_text`, `insert_edit_text`
+  and `select_edit_text`, never by writing its bytes, so the history and the breaks know. An edit
+  tells the breaks what it changed (`text::Change`, `splice_text_lines`) and never breaks the text
+  again whole; a step of the caret goes by the line it is on (`Field.lines`), never the whole text.
+  Editing is the text field's (`field::Field`, `edit_field` with the editor's `KeyFn`): a behaviour
+  the two share goes in field.ctx once.
+- A Ui's per-frame buffers stay small and fixed; what may be large (a copy, a paste) starts at its
+  `Capacity` and grows on the heap the program gives (`ui::give_heap`), never as a default the size
+  of the largest use: a program makes ten Uis for its floating windows. Input is applied in the
+  order it came: a widget whose stroke ends its part of the frame (Enter that submits, Tab that
+  moves the focus) puts the rest off to the next frame (`carry_input`), never takes it.
 - A floating dock window's place is a `ui::Placement` (its monitor's name, its position from that
   monitor's top left and its size, in that monitor's units), kept in the dock's layout; the host
   turns it into window coordinates by 12.5's placement rule and back, never the widget.
@@ -165,6 +178,7 @@ kotor/tools/ctxc test ui/tests/nine                    # 9-slice pictures (PLAN.
 kotor/tools/ctxc test ui/tests/tween                   # tweens (PLAN.md section 11.2): curves, sampled and kept tweens, motion off, Box.transform
 kotor/tools/ctxc test ui/tests/rows                    # 12.11: the row list (heights cached, the anchor, the pin, the bar, extremes), the long text, the cost as content grows; goldens rows-1x, rows-1.5x
 kotor/tools/ctxc test ui/tests/select                  # 12.12: selectable text (bytes hit, drags across rows, autoscroll, words, keys, copy, goldens select-1x, -1.5x, -en-XA; UTF-8 and CJK in real fonts, skipped without them)
+kotor/tools/ctxc test ui/tests/edit                    # 12.13: the multi-line editor (every key and pointer action, undo, growth and its view, the menu, a megabyte typed after, splices as a whole break; goldens edit-1x, -1.5x, -en-XA; UTF-8 and CJK in real fonts, skipped without them)
 kotor/tools/ctxc test ui/tests/desk                    # 12.10: ui/desk's loop on a headless desk, woken from another task (a wait with no end ended, many wakes one turn, ask_tick); needs an OpenGL window, else skipped
 kotor/tools/ctxc test ui/tests/sdl                     # the SDL host's conversions, from raw SDL_Event bytes to a Ui, the placement rule (12.5) with monitors as rectangles, and the pointer's look (12.9: the drawn hands from Lucide through FreeType) (no window)
 kotor/tools/ctxc test ui/tests/shots                   # stages 3 and 4: pictures from the OpenGL backend in ui/out (UI_SHOTS_DIR); look at them
@@ -184,6 +198,7 @@ kotor/tools/ctxc run ui/samples/tasks -- --headless --lang en-XA --shot ui/out/t
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --lang en-XA --page Data --shot ui/out/gallery-Data-en-XA.png
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Split --scale 1.5 --shot ui/out/gallery-Split-1.5x.png   # the splitter (PLAN.md section 12.3)
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page List --script ui/samples/gallery/list.txt   # the row list (PLAN.md section 12.11): ui/out/gallery-List-*.png
+kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Editor --script ui/samples/gallery/editor.txt   # the multi-line editor (PLAN.md section 12.13): ui/out/gallery-Editor-*.png
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Dock --shot ui/out/gallery-Dock.png   # docking (PLAN.md section 12.4); a --script of move, down, move, frames shows a drag's preview
 kotor/tools/ctxc run ui/samples/windows                # several windows (PLAN.md section 12.5): drag a card between two, an owned window, a preview
 kotor/tools/ctxc run ui/samples/windows -- --headless --script ui/samples/windows/tour.txt --shots ui/out   # its walk-through; ui/out/windows-*.png, one a window
@@ -208,7 +223,7 @@ ui/tools/check                                         # everything: the shader 
 demo_gl's options: `--font PATH` (default the platform's, `C:/Windows/Fonts/segoeui.ttf` on
 Windows), `--icons PATH` (the icon font; default Lucide's, `ui/icons/lucide/lucide.ttf` from the
 repository's root; without one the marks are lines), `--theme dark|light|system` (system: the OS's choice, followed as it changes; the title
-bar follows the palette shown), `--page TITLE` (a listed gallery page: Basic, Text, Windows, Data, Frames, Titles, Motion, Split, Dock, List),
+bar follows the palette shown), `--page TITLE` (a listed gallery page: Basic, Text, Windows, Data, Frames, Titles, Motion, Split, Dock, List, Editor),
 `--scale S` (device pixels a logical unit; in a window, the monitor's scale times S), `--size WxH`
 (the surface in logical units, default 1040x720), `--lang TAG` (the language, a BCP 47 tag;
 `en-XA` is the test language; default the OS's languages), `--script PATH` (drive the gallery with a
@@ -383,11 +398,13 @@ ui/
                 to_pixel_effect, fade_effect, has_effect_ink; ui::draw: add_font, has_font, get_font, add_known_text
     text.ctx    lay_glyphs, LineBox; ui::text: Cache, measure_text (i32, rounded up), sum_text, get_line_metrics,
                 wrap_text, fit_ellipsis, step_caret, locate_caret, pick_index, pick_unit (the unit under x), ceil_width,
-                round_metrics; characters, words and paragraphs (what the text field and a selection share):
-                step_char, step_back_char, snap_char, count_chars, classify, find_next_word, find_prev_word,
-                find_word_at, find_word, find_paragraph, snap_caret, Word
+                round_metrics; characters, words and paragraphs (what the text field, the editor and a selection
+                share): step_char, step_back_char, snap_char, count_chars, classify, find_next_word, find_prev_word,
+                find_word_at, find_word, find_paragraph, snap_caret, Word; find_line (a byte's line among breaks,
+                log(n)); Change and note_change (what edits did to a text: what an editor tells its breaks)
     strings.ctx ui::tr: ui's words in every language, generated from ui/strings by l10n/tools/strings (do not edit)
-    ui.ctx      Ui (`lang`: the l10n::Lang its words are in), Capacity (`copy`: a selection copy's buffer), Theme (its derivable roles `?Color`; `icons`, the icon font), Mark, MARK_COUNT, Config, Stats, Problem, FrameInfo; make, begin_frame, end_frame; report_problem,
+    ui.ctx      Ui (`lang`: the l10n::Lang its words are in), Capacity (`copy`, `paste`: where those buffers start), give_heap and
+                grow_bytes (the copy and paste buffers grown on demand on the program's heap: a desk program gives one), Theme (its derivable roles `?Color`; `icons`, the icon font), Mark, MARK_COUNT, Config, Stats, Problem, FrameInfo; make, begin_frame, end_frame; report_problem,
                 report_drop; add_font, set_provider, measure_text, measure_line; the conversions (to_pixels,
                 to_pixel_position, to_pixels_f32, to_font_size, to_pixel_sides, to_pixel_corners, get_scale);
                 the Ui as an @fmt sink (every spec), write_fixed (a runtime digit count), take_text
@@ -413,13 +430,16 @@ ui/
     input.ctx interact.ctx focus.ctx state.ctx nodes.ctx layers.ctx scroll.ctx tween.ctx select.ctx
                 one subsystem each: its state (a field of Ui) and make_state, reset_state, finish_frame
     input.ctx   push_event, get_pointer, get_time, is_released, is_pressed, take_first_shortcut, take_key, get_keys, take_key_at, take_typed,
-                take_typed_before (typed text and strokes in the order they came), take_paste, set_cursor,
+                take_typed_before (typed text and strokes in the order they came), take_paste, count_typed, count_paste,
+                get_typed, get_paste (what an editor makes room for first), carry_input (the rest of a frame's input put
+                off to the next, in its order: after the editor's Enter or Tab), set_cursor,
                 hold_cursor (what holds the pointer: wins while a button is down), show_busy (`progress` for the arrow),
-                set_text_input, copy_text, ask_paste, set_animating, ask_wake (a frame at a time: `Requests.wake`),
+                set_text_input, copy_text (into the copy buffer), copy_whole_text (all or none: a cut's), ask_paste, set_animating, ask_wake (a frame at a time: `Requests.wake`),
                 take_requests; take_shortcut and has_shortcuts (the strokes the last frame left), get_key_name,
                 write_shortcut (both in a language: the keys' and the shortcuts' words are messages)
     interact.ctx PressOpts, Interaction, press, press_over (a widget that says itself whether the pointer is over
-                it: a selection over its texts), get_hover_time, take_wheel, take_wheel_x, is_pointer_over
+                it: a selection over its texts, the editor over its parts), get_hover, get_hot, get_hover_time, take_wheel,
+                take_wheel_x, is_pointer_over
     focus.ctx   Links, set_links, set_focus (waits up to two frames for a widget not recorded yet), get_focus, ask_first_focus
                 (a dialog's first tab stop), claim_focus (a press's focus, for a widget's part), is_focused,
                 is_focus_visible and set_focus_visible (the focus came by keys or by hover-focus: draw the ring;
@@ -437,7 +457,10 @@ ui/
                 first, last, pinned, near_top), begin_list_item (ListItem: top, foreseen)
     lines.ctx   the long text (12.11): TextLines (the program's line breaks; make_text_lines, count_text_lines,
                 free_text_lines), add_long_text (only the lines in view drawn, as paints); text_lines::break_long
-                and draw_long (what a selectable long text shares, its selection painted behind each line)
+                and draw_long (what a selectable and an edited long text share, EditMarks painted on the lines);
+                the edited text (12.13): splice_text_lines (an edit's lines broken again, the rest moved),
+                break_long_text (broken before it is recorded), add_edited_text (EditMarks: selection, caret,
+                hint), find_text_line, locate_text_caret (TextCaret), pick_text_line
     select.ctx  selectable text (12.12): TextSpot (END_PART, END_AT), TextSelection (the program's: make_text_selection,
                 has_selection, clear_selection, select_all), SelectOpts (focus, first), Selecting, begin_selection,
                 end_selection (true: Ctrl+C asked for a copy),
@@ -462,6 +485,14 @@ ui/
                 add_title_button (an icon in a square button: the title bar's, the dock strip's), get_title_button_side
     popup.ctx   add_combo; make_global_id, pack_id, unpack_id, write_popup_name (what popup widgets share)
     selection.ctx add_selection_menu: a selection scope's context menu (Copy, Select all; its popup named by the scope; 12.12)
+    field.ctx   TextBuf, TextRules, add_text_field, add_number; ui::field: Field (the editing the field and the editor share:
+                `lines` and `line_count`, `breaks`, `tab_width`, `read_only`, `up`, `stopped`, `change`), edit_field (with a KeyFn, which gives
+                the field no memory of the program's), apply_key, take_pointer,
+                insert_text, delete_range, the history's records (u64 offsets and the caret's side; push_edit, undo_edit,
+                redo_edit, drop_oldest)
+    editor.ctx  the multi-line editor (12.13): TextEdit (the program's; make_text_edit, free_text_edit, get_edit_text,
+                set_edit_text, insert_edit_text, select_edit_text, clear_edit_history), EditorRules (EnterKey, TabKey),
+                Editing, add_text_editor (its keys over the field's, its pointer, its view, its context menu)
     menu.ctx    begin_menu_bar, begin_menu (a bar's title or a submenu), add_menu_item, add_menu_check,
                 add_menu_separator, begin_context_menu, begin_button_menu (below a button); an item's `opts.shortcut` is drawn in a shortcut column and
                 works with its menu closed (a closed menu gives an open, silent scope on a frame with strokes left)
@@ -505,7 +536,10 @@ ui/
                                    to JSON and loaded back), page_list.ctx (12.11: 100,000 rows of very
                                    different heights, one a megabyte; rows added at the end on a timer
                                    and above; its memory the host gives, give_list_memory; every row's
-                                   number and text one selection (12.12); list.txt photographs it), page_split.ctx (a side panel that keeps its
+                                   number and text one selection (12.12); list.txt photographs it), page_editor.ctx (12.13:
+                                   a hundred-kilobyte document, the composer's configuration, a read-only
+                                   note; its memory the host gives, give_editor_memory; editor.txt
+                                   photographs it), page_split.ctx (a side panel that keeps its
                                    width beside two parts that share the height), each with its LISTED flag; tour.txt
                                    (the motion page's banner mid-flight and at rest, then a script
                                    through the basic page); strings/en.ftl and strings.ctx
@@ -615,6 +649,13 @@ ui/
                                    golden.ctx (goldens golden/select-1x, select-1.5x, select-en-XA), review.ctx
                                    (a test a finding of the review), fonts.ctx
                                    (UTF-8 and CJK in real fonts, skipped without them; the package adds ui/fonts)
+  tests/edit/                      the multi-line editor (12.13): main.ctx (the scene: an editor in a column, the
+                                   program's side, the rig), keys.ctx (every key), undo.ctx, pointer.ctx (clicks,
+                                   drags, the view held below, a break inside a word, the menu), view.ctx (growth,
+                                   the view, the wheel, widths; goldens golden/edit-1x, edit-1.5x, edit-en-XA),
+                                   long.ctx (a megabyte typed after, its time a frame; splices against a whole
+                                   break), review.ctx (a test a finding of the review), fonts.ctx (UTF-8 and CJK
+                                   in real fonts; the package adds ui/fonts); widgets/editor.ctx has the kerned pair
   tests/desk/                      ui/desk's loop on a headless desk (12.10): main.ctx (a task's wake ends a wait with
                                    no end; many wakes, two windows, one turn; ask_tick); skipped without an OpenGL window
   tests/scene/                     the scripted widget tests' harness (no build.ctx: tests/widgets and tests/dock add

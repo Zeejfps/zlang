@@ -1,0 +1,50 @@
+// The multi-line editor (plan section 12.13) in an outline font whose pairs kern: what needs the
+// widgets package's fake provider (its tests are ui/tests/edit, which allows no unchecked casts).
+
+use std::{Io, Mem, Test, heap}
+
+// "A" advances 10, 8 before "V"; every other character 10.
+fn kern_shape { mut state: ui::Opaque, handle: u32, pixels: u32, text: []u8, out: []mut ui::Shaped } -> usize {
+    let mut n: usize = 0
+    for c at i in text {
+        if n >= out.len { break }
+        let kerned = c == 'A' and i + 1 < text.len and text[i + 1] == 'V'
+        out[n] = ui::Shaped{ glyph = @as(u32, c), face = handle + pixels * 0, x_advance = if kerned { 8.0 } else { 10.0 }, cluster = @as(u32, i), .. }
+        n = n + 1
+    }
+    return n
+}
+
+struct KernScene { edit: ui::TextEdit }
+
+fn show_kern { mut ui: ui::Ui, mut s: KernScene } {
+    let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::place_pixels{ rect = ui::Rect{ x = 10, y = 10, w = 216, h = 200 } } }
+    _ = ui::add_text_editor{ &ui, label = "editor", edit = &s.edit, rules = ui::EditorRules{ .. }, opts = ui::Opts{ .. } }
+    ui::end{ &ui, scope = col }
+}
+
+// 15. The caret between a kerned pair is where the glyphs meet (8), as hit-testing and drawing
+// put that edge: the line's run shaped whole, not the bytes before the caret alone (10).
+#test
+fn puts_the_caret_between_a_kerned_pair { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut a = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &a, dark = true, scale = 1.0 }
+    let mut fake = Fake{ shapes = 0 }
+    ui::set_provider{ ui = &r.ui, provider = ui::TextProvider{ state = @cast(*mut ui::Opaque, &fake), metrics = fake_metrics, shape = kern_shape, rasterize = fake_raster } }
+    let font = ui::add_font{ ui = &r.ui, font = ui::FontDef{ kind = ui::FontKind::outline{ handle = 5 }, encoding = ui::Encoding::utf8, height = 0.0, ascent = 0.0 } } ifnull { return }
+    r.ui.theme.font = font
+    let mut s = KernScene{ edit = ui::make_text_edit{ heap = &h } }
+    try ui::set_edit_text{ edit = &s.edit, text = "AV" }
+    for _ in 0..3 { ui_test::step_frame{ d = &r.d, ui = &r.ui, show = show_kern{ &s, _ } } }
+    let n = ui::find_node{ ui = r.ui, path = "editor" } ifnull { return }
+    _ = ui_test::move_pointer{ ui = &r.ui, x = n.rect.x + 20, y = n.rect.y + n.rect.h / 2 }
+    _ = ui_test::push_button{ ui = &r.ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ d = &r.d, ui = &r.ui, show = show_kern{ &s, _ } }
+    _ = ui_test::push_button{ ui = &r.ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frame{ d = &r.d, ui = &r.ui, show = show_kern{ &s, _ } }
+    ui::select_edit_text{ edit = &s.edit, anchor = 1, caret = 1 }
+    ui_test::step_frame{ d = &r.d, ui = &r.ui, show = show_kern{ &s, _ } }
+    ui_test::step_frame{ d = &r.d, ui = &r.ui, show = show_kern{ &s, _ } }
+    @expect(&t, r.d.requests.text_input and r.d.requests.text_rect.x == n.rect.x + 8 + 8)
+}

@@ -494,6 +494,18 @@ namespace ui {
             }
         }
 
+        // The line of `lines` (in order, as wrap_text makes them) that byte `at` is on: the last
+        // that starts at or before it, the first when none does. log(n) steps.
+        fn find_line { lines: []Line, at: usize } -> usize {
+            let mut lo: usize = 0
+            let mut hi = lines.len
+            while hi - lo > 1 {
+                let mid = lo + (hi - lo) / 2
+                if @as(usize, lines[mid].start) <= at { lo = mid } else { hi = mid }
+            }
+            return lo
+        }
+
         // ---- ellipsis
 
         // `len` bytes of the text are kept, then "..." if `dots`; `width` is of all of it, in whole
@@ -672,6 +684,23 @@ namespace ui {
 
         // Bytes [start, end) of a text: a word, a paragraph.
         struct Word { start: usize, end: usize }
+
+        // What edits did to a text since it was last looked at: bytes [lo, old_hi) of the text as
+        // it was then are bytes [lo, new_hi) of it now; `has` false: nothing changed. What the
+        // multi-line editor tells its line breaks (ui::splice_text_lines).
+        struct Change { has: bool = false, lo: usize = 0, old_hi: usize = 0, new_hi: usize = 0 }
+
+        // `change` with one more edit: at byte `at` of the text as it is now, `removed` bytes gave
+        // way to `inserted`. Past the end of what changed the text is the old one moved by the
+        // difference, so the old end of the union is found from the new.
+        fn note_change { mut change: Change, at: usize, removed: usize, inserted: usize } {
+            if not change.has {
+                change = Change{ has = true, lo = at, old_hi = at + removed, new_hi = at + inserted }
+                return
+            }
+            let end = @max(change.new_hi, at + removed)
+            change = Change{ has = true, lo = @min(change.lo, at), old_hi = change.old_hi + (end - change.new_hi), new_hi = end - removed + inserted }
+        }
 
         // The run of one class around `at` that a double click selects: the character after `at`
         // decides (the one before it at the end). An ideograph or a kana is a word of its own.

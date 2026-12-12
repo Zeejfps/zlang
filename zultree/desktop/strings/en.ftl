@@ -65,7 +65,7 @@ age-days = { $n }d
 
 ## A thread's tab: its transcript and the composer.
 composer-hint = Message { -agent }
-composer-tooltip = Enter sends it
+composer-tooltip = Enter sends it, Shift+Enter starts a new line
 composer-send = Send
 transcript-empty = Nothing yet.
 

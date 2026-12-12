@@ -81,7 +81,7 @@ Nothing in the repository was modified (`git status` is clean), and nothing was 
 | Finding system fonts and fallbacks automatically (ZGF's `SystemFallbackFonts`) | The owner's rule is that the program loads the fonts it wants. The program registers its fallback fonts the same way, in the order to try them. |
 | Synthetic bold | No widget asks for it. Bold is a bold face the program registers. (OpenType features are selected per font: section 2.7, "Features".) |
 | Inline display of an IME composition | Committed text arrives and the OS candidate window is placed at the caret. Drawing the composition inside the field is a second editing path (its own caret and underline) with no program here that needs it. |
-| Rich text and markdown, web view, multi-line editor | No consumer: neither developer tools nor any KOTOR screen needs them. (Docking is section 12.4. Selectable text, which zultree's transcript needs, is section 12.12.) |
+| Rich text and markdown, web view | No consumer: neither developer tools nor any KOTOR screen needs them. (Docking is section 12.4. Selectable text, which zultree's transcript needs, is section 12.12. The multi-line editor, which zultree's composer needs, is section 12.13.) |
 | Blur shadows (ZGF's `DrawBoxShadow`) | A fifth instance kind: one more pipeline, instance buffer and upload in each GPU backend, one more kind for the batcher to interleave under every popup, and nothing kotor's renderer could draw. Popups and dialogs are set off by a border and a scrim. ZGF's shadow shader exists to port if the owner wants it. |
 | Curves, dashes and line gradients | The ported line shader can draw them, but no widget does, so the seam does not expose them. |
 | Gamepad and touch devices | kotor has no gamepad input path [read: only an init constant]. Navigation is already device-neutral (keys and designer links, section 2.5), so a device is a host mapping onto existing events. |
@@ -1854,6 +1854,7 @@ binding.
 | 12.9 | core, widgets, sdl, desk | `ui::Cursor` (`resize_nwse`, `resize_nesw`, `crosshair`, `not_allowed`, `wait`, `progress`, `grab`, `grabbing`), `hold_cursor`, `show_busy`; every stock widget's look; ui_sdl: `Looks`, `show_cursor`, `decide_cursor_window`, `note_pointer`, `find_cursor_font`, `draw_cursor_image`, `measure_cursor`, `get_cursor_scale`, `get_system_cursor`, `get_cursor_icon` |
 | 12.10 | sdl, desk | `ui_sdl::Waking`, `Waker`, `make_waker`, `wake`, `Event::woken`, `FOREVER`, `get_sooner`, `count_wait_ms`; ui_desk: the wait with no end (`Desk.most`), the wake as a turn's event, `ask_tick` |
 | 12.11 | core, gallery | the row list: `RowCache` (`make_row_cache`, `insert_rows`, `remove_rows`, `sync_rows`, `touch_row`, `forget_row_heights`, `pin_rows`, `scroll_to_row`, `count_rows`, `get_row_height`, `find_row_top`), `begin_row_list` (`RowList`: `pinned`, `near_top`), `begin_list_item`; the long text: `TextLines` (`make_text_lines`, `count_text_lines`), `add_long_text`; the gallery's list page |
+| 12.13 | core, widgets, sdl, gallery | the multi-line editor: `TextEdit` (the program's: `make_text_edit`, `free_text_edit`, `get_edit_text`, `set_edit_text`, `insert_edit_text`, `select_edit_text`, `clear_edit_history`; `most`, `history_most`), `EditorRules` (`EnterKey`, `TabKey`), `add_text_editor` (`Editing`: `submitted`, `changed`, `up_at_top`, `down_at_end`), its context menu; core: `text::Change`, `note_change`, `text::find_line`, `splice_text_lines`, `break_long_text`, `add_edited_text` (`EditMarks`), `find_text_line`, `locate_text_caret` (`TextCaret`), `pick_text_line`, `get_hover`, `get_hot`, `count_typed`, `count_paste`, `get_typed`, `get_paste`, `carry_input`, `Capacity.paste`, `give_heap` (copy and paste buffers grown on demand), `copy_text` into the copy buffer, `copy_whole_text`; sdl: a paste of any length; the gallery's editor page |
 | 12.12 | core, widgets, desk, gallery | selectable text: `TextSpot` (`END_PART`, `END_AT`), `TextSelection` (`make_text_selection`, `has_selection`, `clear_selection`, `select_all`), `SelectOpts` (`focus`, `first`), `Selecting`, `begin_selection`, `end_selection`, `add_selectable_text`, `add_selectable_long_text`, `copy_selection`, `get_row_keys`, `Capacity.copy`, `ProblemKind::selection_misused`; `press_over`; `KeyStroke.after_press`; `text::pick_unit`, and the words and characters moved from the text field (`text::step_char`, `find_word`, `find_paragraph`, `snap_caret`, ...); widgets: `add_selection_menu`; the gallery's list page selectable |
 | 16 | kui (kotor) | panel placement modes, border painter, label, button, check and toggle, slider, progress, list with prototype rows and scroll bar, text block with the original's wrap rules, 3D view slot, tooltip |
 
@@ -2823,7 +2824,7 @@ What a desktop program of several panels needs of the library: zultree's desktop
 version of most of them; each part below says what is taken from it and what is done differently.
 The stages are 12.1 to 12.6, in that order, one at a time, each a commit candidate; 12.8, icons,
 12.9, cursors, 12.10, waking the window from another thread, 12.11, the row list, and 12.12,
-selectable text, came after them. Each follows the
+selectable text, and 12.13, the multi-line editor, came after them. Each follows the
 units rule of section 2.0 and the conventions of section 7.
 
 ### 12.1 Theme: more roles, zultree's palettes, the system's choice
@@ -3870,8 +3871,9 @@ scrolled away during the drag included.
   as it is then (`text::snap_char`, as the decoder walks it), so a text that changed out of view
   copies no part of a character. What `text_of` formats into the frame's arena is taken back after
   each text, so a copy of a hundred thousand rows needs the arena of one. The copy is made in the
-  Ui's own copy buffer, `Capacity.copy` bytes (16 MiB by default; more is cut at a character's start
-  and counted as dropped), which `Requests.copy` points at; the SDL host carries a copy longer than
+  Ui's own copy buffer, `Capacity.copy` bytes at first (64 KiB), grown as far as it needs on the
+  heap the program gives (`give_heap`, 12.13; without one, more is cut at a character's start and
+  counted as dropped), which `Requests.copy` points at; the SDL host carries a copy longer than
   its own buffer through one of SDL's made for it (`ui_sdl::set_clipboard`), so the OS gets it whole
   whatever the Ui's capacity. Considered
   and refused: the copy in a buffer of the program's (the host's request would hold the program's
@@ -3944,6 +3946,180 @@ scrolled away during the drag included.
   transcript, its first entries scrolled out of view, 751 characters
   (`ui/out/zultree-select-all-window.png`). Not run here: macOS and X11 (the host's clipboard is
   SDL's on each).
+
+### 12.13 The multi-line editor
+
+zultree's composer (`zultree/PLAN.md` sections 6.3 and 6.7: "Multi-line. Enter sends, Shift+Enter
+starts a new line", "The multi-line editor's text can grow, using memory the app gives it") is the
+first consumer; what the composer gains later (an agent picker, images, `@` completion, Up recalling
+prompts, drafts kept on disk: M7 step 2) is built on its calls, not into it.
+
+- **The text is the program's, in memory it gives.** `ui::TextEdit` (`make_text_edit{ heap }`) holds
+  the bytes (a growing list on the program's heap), their line breaks (a `TextLines`, 12.11), the undo
+  history (the text field's records, in a growing list), the caret and the anchor (bytes, on a
+  character's start), `up` (below), the column Up and Down keep, and `version`, which every change
+  moves. Nothing in it has a fixed size but what the program sets: `most` bytes of text (0: as many
+  as memory holds) and `history_most` bytes of history (16 MiB by default). The history's list is
+  grown before a frame's keys for the records they may make, never past `history_most` and never by
+  taking records out; a record that does not fit takes out the oldest it needs to, and one larger
+  than the most is not kept. Its records are u64 (offsets of any text) and keep the caret's side
+  (`up`), so undo puts the caret back on its line. The program reads the text, the caret and
+  the selection, and changes them through calls that record the change and tell the breaks:
+  `set_edit_text` (all of it: one record, so Ctrl+Z after a composer sent its message brings it
+  back), `insert_edit_text` (in place of the selection, the caret after: an `@` completion's),
+  `select_edit_text`, `clear_edit_history`, `free_text_edit`. zultree keeps one a thread, so each
+  draft has its own caret and history. Considered and refused: the text in the Ui (the owner's rule:
+  big content lives in the program) and the field's fixed `TextBuf` (no fixed most).
+- **Fast at any length.** A frame draws only the lines in view, as a long text does
+  (`add_edited_text`: add_long_text's element with `EditMarks`, the selection behind the glyphs, the
+  caret on its line and the hint while it is empty). The breaks are not made again whole: each edit
+  says what it changed (`text::Change`: bytes `lo` to `old_hi` of the text before are `lo` to
+  `new_hi` now, `note_change` adding one edit to another), and `splice_text_lines` breaks again from
+  the last line before the change that starts after a space or a newline (the line before the
+  change's own, whose break hangs on the change's first word) until a line starts after a space or a
+  newline past the change where an old one did; the old lines from there on are moved by the
+  difference. So an edit costs the lines near it and a move of those after it, wherever it is in a
+  megabyte; breaks not made for the text before the change (their length says) are made whole by the
+  next break. Every step of a splice goes on from its last line that starts fresh, and a step with
+  none is made again twice as long (`wrap_step`, which the long text's whole break of 12.11 now
+  steps by too: a step that began at a line after a hyphen lost the letter that made it a break), so
+  its lines are those a whole break gives (a test of 400 random edits, hyphens among them, compares
+  them). The caret's steps, words and
+  clicks go by the line the byte is on (`text::find_line`, log(n)), never the whole text. Considered
+  and refused: breaking again from the change to the text's end (a megabyte a keystroke) and a line
+  cache keyed by paragraph (the long text's breaks are one list already, which the row list and a
+  selection read).
+- **Shared with the text field, not copied.** The editor edits through field.ctx's `Field`:
+  `insert_text`, `delete_range`, the history's records, undo and redo, the key loop that keeps typed
+  text and strokes in order (`edit_field`, which now takes the key handler as a `KeyFn`: the field's
+  `apply_key`, or the editor's, which takes Up, Down, Page Up, Page Down, Home, End, Enter and Tab and
+  gives the rest to the field's; before each stroke it tells the breaks the edits before it, and the
+  lines stay where the frame's room put them, so the handler gives the field only their count and no
+  memory of the program's), the pointer's press, double and triple click and word drag
+  (`take_pointer`, split from the field's `run_pointer`), the caret's blink. The field gained what
+  the editor needs, each a field of `Field`: `lines` and `line_count` (the caret's stops, a word's
+  ends and the word steps go by the line a byte is on: `get_span`), `breaks` (typed and pasted line breaks kept as LF:
+  CR LF and CR become LF), `tab_width` (how many spaces a tab becomes: one in the field, `tab_spaces`
+  in the editor, any number), `read_only` and `change`; a word after a line break starts an undo record as one after a
+  space does, and `drop_oldest` takes the oldest records out in one move. From `ui::text` it uses the
+  characters, words and paragraphs of 12.12 (`snap_char`, `find_word_at`, `find_word`,
+  `find_paragraph`, `snap_caret`, `step_caret`) and from 12.12 the selection's look. Before the keys
+  are applied the text, its lines and the history are given the room the frame's input may need,
+  once (`count_typed`, `count_paste`, a tab's spaces a key, the history's bytes for an undo key; a
+  line a byte), so the field edits in place as it does its own buffer.
+- **Keys**, as a native multi-line text box on Windows, macOS and GNOME: Left and Right by character
+  (a line break one step), Ctrl by word (a line break a space), Up and Down by line as drawn at the
+  column they began at (through a shorter line and back), Page Up and Page Down by the view's lines
+  less one (a page past an end stops at the end line; from there to the text's start or end), Home
+  and End to the line as drawn, with a second press to the line between line breaks, Ctrl to the
+  text; Shift extends each. Backspace, Delete, Ctrl+Backspace, Ctrl+Delete, Ctrl+A, Ctrl+C, Ctrl+X,
+  Shift+Delete, Ctrl+V, Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z are the field's. `EnterKey::newline` puts a
+  line break; `submit` answers `Editing.submitted` and Shift+Enter puts it. `TabKey::spaces` puts
+  `tab_spaces` spaces; `focus` leaves Tab to the focus (Shift+Tab and Ctrl+Tab always are). Up on the
+  first line and Down on the last, without Shift, answer `up_at_top` and `down_at_end` and leave the
+  caret: what recalling earlier prompts is built on. A key the program takes first (a completion
+  list's Up and Down) it takes before the call while the editor has the focus (`is_focused{ ui,
+  id = make_id{ ui, name } }`); the editor sees the keys left.
+- **The pointer**: a press places the caret on the line under it (past a line's end at its end; above
+  or below the text on its first or last line), Shift and a press extend, a double click selects the
+  word and a triple click the line between line breaks, held the far end follows by character or by
+  word; held above or below the view it goes to the line there, which the view follows, so the view
+  scrolls the faster the farther the pointer is, and the frames go on while it is held there. The
+  editor's box, its scroll region and its text are pressed as one (`press_over` with `get_hover` and
+  `get_hot`). A word longer than a line is broken inside, the line's end and the next one's start
+  the same byte: `TextEdit.up` puts the caret at the end of the first after End, a click past it, or
+  Up and Down that land there, and at the start of the next otherwise.
+- **As high as its lines, then a view.** The editor is the field's look (fill, border in the focus
+  colour while focused, padding), as wide as its parent gives (six controls' heights at least) and
+  as high as its lines from `min_lines` to `max_lines` (the composer: 2 to 12), broken before it is
+  recorded (`break_long_text`, at the width the text gets: the last frame's, as a long text's), then
+  a vertical scroll region of that many lines with a bar. When the caret moved or the text changed,
+  by a key, the pointer or the program, or its lines were broken at another width (the window
+  resized) or it shows another number of lines (`max_lines` changed), the view is held to the least
+  offset that shows the caret's line whole, within the range the layout holds it to (which the IME's
+  rectangle is placed by). The caret's x is from the line's run shaped whole, as the lines are drawn
+  and picked in, so a kerned pair puts it where the glyphs meet; a selected line end (a line break,
+  spaces after a wrapped line) shows as a block after the line's text (`EditMarks.line_ends`).
+  Page Up and Page Down move a page however few lines it is; only Up and Down answer at the ends. The wheel scrolls the view (the innermost region that can move, as every region's).
+- **The context menu**: a right press on it, or the Menu key, opens Undo, Redo, Cut, Copy, Paste,
+  Delete and Select all (ui's messages `edit-*`), each enabled when it would do something while the
+  editor is enabled; the item picked is applied as its key stroke at once, only if the editor is
+  still enabled then (each key checks read-only and the selection as it runs), and the focus goes
+  back to the editor.
+- **The rest**: the I-beam over its text and held while it drags; focused, OS text input with the
+  caret's rectangle (the IME's candidate window there; not while read-only) and the caret's blink
+  (two frames a second); `read_only` moves, selects and copies and changes nothing; not enabled, it
+  takes no input; its node is a text field's, its value the text's bytes and its text the first
+  kilobyte.
+- **Paste and copy of any length, memory only when used.** A paste was the frame's 64 KiB and the
+  SDL host's 64 KiB. Now a Ui's paste and copy buffers start at `Capacity.paste` and `Capacity.copy`
+  (64 KiB each) and grow as far as a paste or a copy needs on the heap the program gives
+  (`ui::give_heap`, a heap that outlives the Ui; a grown buffer goes back to it when it grows again),
+  so ten Uis of a floating-dock program cost no more than before and one of them still takes a
+  megabyte; without a heap, more is dropped or cut and counted. The desk's programs (demo_gl, tasks,
+  windows, zultree) give theirs. The host hands over a paste longer than its own buffer in SDL's
+  (`read_clipboard`, freed at the next paste or at close), as it sets a long copy. `copy_text` copies
+  into the Ui's copy buffer (12.12's) instead of the frame's text arena, and a cut asks
+  `copy_whole_text` first: it takes out only what the copy holds, else nothing.
+- **Input in its order, effects where they came.** A frame's strokes and typed text are applied one
+  by one (field.ctx's `edit_field`), and what changes the focus or the program's text takes effect
+  there: after Enter submits, or Tab left for the focus, the rest of the frame's input is put off to
+  the next frame in its order (`ui::carry_input`), so the program has taken the text (and the
+  composer's next words stay in its draft) and the focus has moved (and what follows Tab reaches the
+  next control). A stroke pushed before the press that focused the widget this frame, and the text
+  typed before it, are not its (`KeyStroke.after_press`). An edit ends the column Up and Down keep
+  where it comes, so Down after typing in the same frame keeps its own.
+- **Excluded, with the reason.** A tab character: the text's layout has no tab stops, so a typed or
+  pasted tab becomes `tab_spaces` spaces (a tab in text the program sets draws as its font draws
+  U+0009). Drawing the IME's composition inline, right-to-left text: section 1.2's reasons, the field's
+  too. The selection drawn while the editor has no focus: the field draws none either, and zultree has
+  one composer a tab. A triple click's drag by lines: the field's rule, which the editor shares
+  (`take_pointer`). Dragging selected text to move it: no consumer. Text changed by writing the
+  program's bytes directly: the calls above are how it changes, so the breaks and the history know.
+- **Review.** Codex's review found 21 issues; each is fixed with a test in `ui/tests/edit/review.ctx`
+  (`ui/tests/widgets/editor.ctx` for the kerned pair, `zultree/desktop/composer_test.ctx` for the
+  drafts of threads no longer listed, freed with their editors), checked by undoing each fix.
+- **Files.** `ui/widgets/editor.ctx` (new), `ui/widgets/field.ctx` (`Field.lines`, `line_count`, `breaks`, `tab`,
+  `read_only`, `change`; `get_span`, `take_pointer`, `KeyFn`, `drop_oldest`, `load_marks`,
+  `store_marks`), `ui/core/{lines.ctx, text.ctx, input.ctx, interact.ctx, select.ctx, ui.ctx,
+  strings.ctx}`, `ui/strings/en.ftl`, `ui/sdl/host.ctx`, `ui/desk/desk.ctx` (its comment), the tests'
+  capacities (`paste` in each explicit `Capacity`, and `kotor/game/devui.ctx`'s), the gallery's
+  editor page (`page_editor.ctx`, `editor.txt`, its words; `give_editor_memory`, which demo_gl calls),
+  `ui/samples/demo_gl/main.ctx`; tests `ui/tests/edit` (new); zultree's `desktop/{app.ctx,
+  panels.ctx, strings/en.ftl, composer_test.ctx}`.
+- **Acceptance, as run.** `ui/tests/edit` (36 tests): typing and Enter, a frame's typing and strokes
+  each on the lines the edits before it left, the arrows by character and
+  word across lines, Up and Down keeping the column through a short and a wrapped line, Home and End by
+  line then paragraph and Ctrl, Page Up and Down (the view following), Backspace and Delete by
+  character (é whole, a line break one), word and selection, typing over a selection of two lines,
+  Ctrl+C, Ctrl+X and a paste of CR LF, CR and a tab, Enter submitting and Shift+Enter breaking, Tab as
+  spaces and as focus, Up at the top and Down at the end answered, a key the program takes first,
+  read-only, not enabled, the program's calls, text input at the caret, the blink, the I-beam; undo a
+  word at a time (a line break with the word before it), a run of Backspace and a paste one record
+  each, the program's calls undone, the history held to its most; a click on a line, past its end and
+  below the text, Shift and a click, double and triple clicks and a drag by words, a drag across
+  lines, a drag held below a view of three lines scrolling it to its end, the caret's side of a break
+  inside a word, the context menu's Select all, Cut, Paste and Undo; growing from two lines to four,
+  then scrolled with the caret in view, back to two when emptied; the wheel and typing bringing the
+  caret back; wrapping again at a narrower and a wider width; goldens `edit-1x`, `edit-1.5x` (empty
+  with its hint, a selection, the caret, grown past its most with a bar) and `edit-en-XA` (the menu's
+  nodes); UTF-8 and CJK in Segoe UI and the platform's CJK face at scales 1 and 1.5 (é and an ideograph
+  stepped and deleted whole, a click a third into é at its start, a double click on a kana selecting
+  it alone, Down and Up through ideographs back to the same byte). A megabyte (over 20,000 lines)
+  pasted in 15 ms, then typed after a character a frame: 11 microseconds a frame at its end, 299 in
+  its middle (moving the half after the caret), 10 for a kilobyte, at most 43 elements and 12 texts a
+  frame, every character in, nothing dropped; 400 random edits (typed and the program's, with line
+  breaks, a hyphen, é and a word longer than a line) each broken as a whole break would, 371 of them
+  from past the text's start. zultree's `composer_test.ctx`: Shift+Enter a new line, Enter sends
+  `hello\nworld` and empties the draft, Ctrl+Z brings it back, another thread's draft its own. The
+  gallery's editor page (`ui/out/gallery-Editor-*.png` from `editor.txt`, `-en-XA.png`, `-1.5x.png`).
+  In a real window on Windows, zultree against the local server, the keys and the clipboard driven
+  through the Windows API (nothing sent): three lines with Shift+Enter, the third wrapped
+  (`ui/out/zultree-composer-window-lines.png`); twenty lines pasted with CR LF, past twelve, the view
+  at the caret with a bar (`-paste.png`); the window narrowed, the lines wrapped again and the caret
+  still in view (`-resized.png`). Found that way and fixed: a narrower width now keeps the caret in
+  view (the test of widths checks it). Not run here: macOS and X11 (their clipboard and keys are
+  SDL's, as on Windows).
 
 ---
 

@@ -1,0 +1,661 @@
+// ui: the multi-line editor (plan section 12.13): text in memory the program gives, wrapped at the
+// editor's width, the editor as high as its lines from `min_lines` to `max_lines`, then scrolling
+// inside with the caret kept in view; edited with the keys and the pointer as a native multi-line
+// text box is. zultree's composer is its first consumer.
+//
+// The program's side is a `TextEdit` (make_text_edit, on its heap): the text, its line breaks (a
+// `TextLines`, plan section 12.11), the undo history, the caret and the selection. All of it grows
+// through the program's heap, and nothing has a fixed size but what the program sets (`most`
+// bytes of text, `history_most` bytes of history). The program reads the text, the caret and the
+// selection, and changes them through the calls here (set_edit_text, insert_edit_text,
+// select_edit_text), which record the change for undo and tell the breaks what changed.
+//
+// Behaviour, as a native multi-line text box on Windows, macOS and GNOME, and the text field's
+// (field.ctx, whose editing this is) where the two are the same:
+//  - Keys: Left and Right step by character (Ctrl: by word), Up and Down by line as drawn keeping
+//    the column they began at, Page Up and Page Down by the view's lines less one (a page past an
+//    end stops at the first or last line, and from there goes to the text's start or end), Home
+//    and End to the start and end of the line as drawn and with a second press to those of the
+//    line between line breaks (Ctrl: of the text); Shift extends with any of them. Backspace,
+//    Delete, Ctrl+A, the clipboard, undo and redo are the field's. Enter puts a line break, or
+//    with `EnterKey::submit` answers `submitted` and Shift+Enter puts the line break. Tab puts
+//    `tab_spaces` spaces, or with `TabKey::focus` is left for the focus to move (Shift+Tab and
+//    Ctrl+Tab always are). Up on the first line and Down on the last (without Shift) answer
+//    `up_at_top` and `down_at_end` and leave the caret: what a composer recalls messages by.
+//  - A key the program handles itself before the editor (a completion list's Up and Down) it
+//    takes before the call while the editor has the focus (`is_focused{ ui, id = make_id{ ui,
+//    name } }`): the editor sees only the keys left.
+//  - Pointer: a press places the caret, Shift and a press extend, a double click selects the word
+//    and a triple click the line between line breaks; held, the far end follows by character or
+//    by word, and below or above the view it moves to the line there, which the view follows, so
+//    the view scrolls the farther the pointer is and the frames go on while it is held there.
+//  - Typed and pasted text goes in as the field's does, with its line breaks (CR LF and CR become
+//    LF) and a tab as `tab_spaces` spaces: the text's layout has no tab stops. Undo merges typing
+//    into one record until a word starts after a space or a line break, the caret moves or
+//    another kind of edit comes; a paste is one record.
+//  - A line broken inside a word (it had no space to break at) ends at the byte the next line
+//    starts at: the caret there stands at the end of the first after End, a press past its end,
+//    or Up and Down that land there (`TextEdit.up`), and at the next one's start otherwise.
+//  - `read_only` shows the caret, moves, selects and copies, and changes nothing; not enabled, it
+//    takes no input. Focused, it blinks its caret as the field does and (when it can be changed)
+//    asks the OS for text input with the caret's rectangle, the IME's candidate window there.
+//  - Its node is a text field's, its value the text's length in bytes and its text the first
+//    EDITOR_NODE_TEXT bytes (cut at a character).
+//
+// Fast at any length: the breaks are a TextLines told each edit (splice_text_lines), so an edit
+// costs the lines near it; the caret's steps go by the line it is on (field.ctx, `Field.lines`); a
+// frame draws only the lines in view (add_edited_text); and a line is found among the breaks in
+// log(n) steps. Before the keys are applied the text and the history are given the room the
+// frame's input may need, once, so the field edits them in place as it does its own buffer.
+//
+// Units: the options and the theme are logical units; a line is `measure_line` high in the theme's
+// font at `to_font_size` of its size; the view is `rows` lines high and the caret a unit wide.
+
+use std::{heap, list, slice}
+
+namespace ui {
+    // What Enter does: put a line break, or answer `submitted` (Shift+Enter puts the line break).
+    enum EnterKey: u8 { newline, submit }
+    // What Tab does: put `tab_spaces` spaces at the caret, or move the focus.
+    enum TabKey: u8 { spaces, focus }
+
+    // How an editor works: `hint` shows while it is empty; it is as high as its lines from
+    // `min_lines` to `max_lines`, then scrolls; Enter and Tab as above; `read_only` changes nothing.
+    struct EditorRules {
+        hint: []u8 = "",
+        min_lines: u32 = 3, max_lines: u32 = 12,
+        enter: EnterKey = EnterKey::newline,
+        tab: TabKey = TabKey::spaces, tab_spaces: u32 = 4,
+        read_only: bool = false,
+    }
+
+    // An editor's text and what goes with it, the program's (make_text_edit). `version` changes with
+    // every change of the text. `caret` and `anchor` are bytes of the text (on a character's start);
+    // `up` puts the caret at the end of the line before where a line broke inside a word; `want_x`
+    // is the column Up and Down keep (pixels, -1 none). `change` is what changed since the breaks
+    // were told; `shown_version`, `shown_caret` and `shown_rows` what the editor last showed, so
+    // the view follows a caret or a text the program changed, and a view of fewer lines. `most`: bytes of text at most (0: as many as memory
+    // holds); `history_most`: bytes of undo history at most, past which the oldest records go.
+    struct TextEdit {
+        bytes: list::List(u8, heap::Heap),
+        lines: TextLines,
+        history: list::List(u8, heap::Heap),
+        version: u32 = 1,
+        caret: usize = 0, anchor: usize = 0, up: bool = false,
+        want_x: i32 = -1,
+        change: text::Change = text::Change{ .. },
+        shown_version: u32 = 0, shown_caret: usize = 0, shown_rows: u32 = 0,
+        most: usize = 0,
+        history_most: usize = 16777216,
+    }
+
+    // What an editor answers for a frame: Enter submitted it (EnterKey::submit), the text changed,
+    // Up on its first line or Down on its last (no Shift), it has the focus.
+    struct Editing { submitted: bool = false, changed: bool = false, up_at_top: bool = false, down_at_end: bool = false, focused: bool = false }
+
+    // The most bytes of an editor's text its node holds.
+    const EDITOR_NODE_TEXT: usize = 1024
+
+    // An empty editor's text on `heap`, which must outlive it.
+    fn make_text_edit { heap: *mut heap::Heap } -> TextEdit {
+        return TextEdit{
+            bytes = list::new(u8){ realloc = heap::alloc, heap }, lines = make_text_lines{ heap },
+            history = list::new(u8){ realloc = heap::alloc, heap }, ..
+        }
+    }
+
+    // Gives the text's memory back; it is empty after.
+    fn free_text_edit { mut edit: TextEdit } {
+        list::free{ list = &edit.bytes }
+        list::free{ list = &edit.history }
+        free_text_lines{ lines = &edit.lines }
+        edit.caret = 0
+        edit.anchor = 0
+        edit.up = false
+        edit.want_x = -1
+        edit.change = text::Change{ .. }
+        edit.version = edit.version +% 1
+    }
+
+    // The text, valid until it next changes.
+    fn get_edit_text { edit: TextEdit } -> []u8 {
+        return list::items{ list = edit.bytes }
+    }
+
+    // The whole text made `text` (as much as `most` lets, cut at a character's start), one edit
+    // that undo takes back; the caret at its end. Fails only for memory, the text as it was.
+    fn set_edit_text { mut edit: TextEdit, text: []u8 } -> ! {
+        try editor::replace_text{ &edit, at = 0, count = edit.bytes.len, put = text }
+    }
+
+    // `text` in place of the selection (at the caret when there is none), as much as `most` lets,
+    // one edit that undo takes back; the caret after it. Fails only for memory, the text as it was.
+    fn insert_edit_text { mut edit: TextEdit, text: []u8 } -> ! {
+        let lo = @min(edit.caret, edit.anchor)
+        let hi = @max(edit.caret, edit.anchor)
+        try editor::replace_text{ &edit, at = lo, count = hi - lo, put = text }
+    }
+
+    // Selects from `anchor` to `caret` (bytes, held to the text and put on a character's start in
+    // UTF-8); the same for both puts the caret there.
+    fn select_edit_text { mut edit: TextEdit, anchor: usize, caret: usize } {
+        let t = list::items{ list = edit.bytes }
+        edit.anchor = text::snap_char{ text = t, index = anchor, encoding = Encoding::utf8 }
+        edit.caret = text::snap_char{ text = t, index = caret, encoding = Encoding::utf8 }
+        edit.up = false
+        edit.want_x = -1
+    }
+
+    // Forgets what undo and redo would do.
+    fn clear_edit_history { mut edit: TextEdit } {
+        field::clear_history{ history = edit.history.items }
+    }
+
+    // A multi-line editor for `edit`, named `label` (its id and node; it draws no label), as the top
+    // of this file says. It grows along its parent from six controls' heights unless `opts.box`
+    // sizes it; its height is its lines'.
+    fn add_text_editor { mut ui: Ui, label: []u8, mut edit: TextEdit, rules: EditorRules, opts: Opts } -> Editing {
+        let t = ui.theme
+        let name = get_widget_name{ opts, label }
+        let id = make_id{ ui, name }
+        let parts = push_id{ &ui, name }
+        let region = make_id{ ui, name = "scroll" }
+        let text_id = make_id{ ui, name = "text" }
+        end{ &ui, scope = parts }
+        // Its box, its scroll region and its text are pressed as one.
+        let hover = get_hover{ ui }
+        let hot = get_hot{ ui }
+        let over = hover != NO_ID and (hover == id or hover == region or hover == text_id)
+        let under = hot != NO_ID and (hot == id or hot == region or hot == text_id)
+        let it = press_over{ &ui, id, over, under, opts = make_press_opts{ ui, opts } }
+        let focused = opts.enabled and it.focused
+        let mut out = Editing{ focused, .. }
+        let before = edit.version
+        let width_before = edit.lines.width
+        let size = to_font_size{ ui, size = t.font_size }
+        let lh = pick_max_i32{ a = 1, b = measure_line{ &ui, font = t.font, size }.height }
+        let look = editor::Look{ text_id, style = TextStyle{ color = if opts.enabled { t.text } else { t.text_disabled }, .. } }
+        let box = merge_box{ box = opts.box, base = editor::make_box{ theme = t, enabled = opts.enabled, focused, hovered = over or it.held } }
+        let mut f = field::start_field{ &ui, id, box, password = false, end_align = false }
+        f.has_area = false
+        f.breaks = true
+        f.tab_width = rules.tab_spaces
+        f.read_only = rules.read_only
+        f.up = edit.up
+        let mut values = load_state{ &ui, id }
+        field::load_marks{ &f, values }
+        let was_focused = values.f[3] != 0.0
+        {
+            let now_text = list::items{ list = edit.bytes }
+            f.caret = text::snap_char{ text = now_text, index = edit.caret, encoding = f.encoding }
+            f.anchor = text::snap_char{ text = now_text, index = edit.anchor, encoding = f.encoding }
+        }
+        // The program changed the text or moved the caret since the editor last showed it: the
+        // caret moved, as for a key (the view follows it, it shows, typing starts a record).
+        if edit.version != edit.shown_version or f.caret != edit.shown_caret { f.moved = true }
+        editor::sync_lines{ &ui, &f, &edit, look }
+        if focused {
+            let page = @as(usize, editor::count_rows{ count = count_text_lines{ lines = edit.lines }, rules }) - 1
+            if not rules.read_only { editor::make_room{ &edit, room = editor::count_room{ ui, edit, tab = rules.tab_spaces } } }
+            editor::sync_lines{ &ui, &f, &edit, look }
+            let history = editor::open_history{ edit }
+            let mut text = editor::open_text{ edit }
+            let view = get_rect{ ui, id = region } ifnull Rect{ .. }
+            editor::run_pointer{ &ui, &f, &edit, it, was_focused, look, lh, view }
+            out.submitted = field::edit_field{ &ui, &f, &text, history, it, was_focused, rules = TextRules{ .. }, &values,
+                keys = editor::apply_key{ &edit, history, rules, &out, look, page = @max(page, 1), _ } }
+            // Input after Enter submitted or Tab left for the focus is the next frame's, in its
+            // order: the program has taken the text by then, the focus has moved.
+            if f.stopped { carry_input{ &ui, from = f.stop_at } }
+            edit.bytes.len = text.len
+            editor::sync_lines{ &ui, &f, &edit, look }
+        }
+        edit.up = f.up
+        let shown = list::items{ list = edit.bytes }
+        let count = count_text_lines{ lines = edit.lines }
+        let rows = editor::count_rows{ count, rules }
+        // The view follows the caret when it moved, the text changed (here or by the program), its
+        // lines were broken at another width or it shows another number of them: the least
+        // scroll that shows its line whole. Its offset as the layout will hold it: in 0 to the
+        // lines' height less the view's.
+        let most_y = hold_pixels{ v = @max(@as(i64, count) - @as(i64, rows), 0) * @as(i64, lh) }
+        let view_y = if let v = get_scroll{ ui, id = region } { v.y } else { 0 }
+        let mut shown_y = @clamp(view_y, 0, most_y)
+        if f.moved or edit.version != before or edit.lines.width != width_before or rows != edit.shown_rows {
+            let c = locate_text_caret{ &ui, lines = edit.lines, text = shown, at = f.caret, up = edit.up }
+            shown_y = @clamp(editor::follow_caret{ line = c.line, lh, rows, at = shown_y }, 0, most_y)
+            if shown_y != view_y { set_scroll{ &ui, id = region, x = 0, y = shown_y } }
+        }
+        edit.shown_rows = rows
+        let now = get_time{ ui }
+        field::store_marks{ &f, &values, focused, now }
+        store_state{ &ui, id, values }
+        edit.caret = f.caret
+        edit.anchor = f.anchor
+        edit.shown_version = edit.version
+        edit.shown_caret = f.caret
+        out.changed = edit.version != before
+
+        let el = begin_element{ &ui, id, axis = Axis::column, box }
+        let inner = push_id{ &ui, name }
+        let scroll = begin_scroll_with{ &ui, id = "scroll", axes = ScrollAxes::vertical, axis = Axis::column,
+            opts = Opts{ enabled = opts.enabled, box = Box{ width = GROW, height = fix_pixels{ size = hold_pixels{ v = @as(i64, rows) * @as(i64, lh) } }, .. }, .. } }
+        let marks = EditMarks{
+            selected = if focused { text::Word{ start = field::get_lo{ f }, end = field::get_hi{ f } } } else { text::Word{ start = 0, end = 0 } },
+            line_ends = true,
+            caret = f.caret, up = edit.up, shown = focused and f.caret == f.anchor and field::is_caret_shown{ f, now },
+            width = f.caret_w, color = t.text, hint = if shown.len == 0 { rules.hint } else { "" }, hint_color = t.text_muted,
+        }
+        add_edited_text{ &ui, id = text_id, text = shown, style = look.style, box = Box{ width = GROW, .. }, lines = &edit.lines, version = edit.version, marks }
+        end{ &ui, scope = scroll }
+        end{ &ui, scope = inner }
+        end{ &ui, scope = el }
+
+        if focused {
+            ask_wake{ &ui, after = field::get_blink_wait{ f, now } }
+            if not rules.read_only {
+                // The caret's rectangle on the surface: where the text was last frame, moved by
+                // what the view follows this frame.
+                let mut rect = Rect{ .. }
+                if let r = get_rect{ ui, id = text_id } {
+                    let c = locate_text_caret{ &ui, lines = edit.lines, text = shown, at = f.caret, up = edit.up }
+                    let room = pick_max_i32{ a = 0, b = sub_pixels{ a = r.w, b = f.caret_w } }
+                    rect = Rect{
+                        x = add_pixels{ a = r.x, b = clamp_i32{ v = c.x, lo = 0, hi = room } },
+                        y = hold_pixels{ v = @as(i64, r.y) + @as(i64, c.line) * @as(i64, lh) - @as(i64, shown_y) + @as(i64, view_y) },
+                        // (r.y is the text's top at the last frame's offset, `view_y`; the layout holds this one at `shown_y`.)
+                        w = f.caret_w, h = lh,
+                    }
+                }
+                set_text_input{ &ui, rect }
+            }
+        }
+        let head = shown[..text::snap_char{ text = shown, index = EDITOR_NODE_TEXT, encoding = f.encoding }]
+        describe_text{ &ui, id, role = Role::text_field, label = name, value = @as(f32, shown.len), flags = get_widget_flags{ opts, it }, text = head }
+        // The I-beam over the text, and while a press selects in it wherever the pointer goes.
+        if opts.enabled and over { set_cursor{ &ui, cursor = Cursor::text } }
+        if opts.enabled and it.held { hold_cursor{ &ui, cursor = Cursor::text } }
+        if opts.tip.len > 0 { add_tooltip{ &ui, anchor = id, text = opts.tip } }
+        // The context menu: what it picks is applied as its key would be, at once.
+        let picked = editor::add_menu{ &ui, id, over, enabled = opts.enabled, focused, read_only = rules.read_only,
+            selected = f.caret != f.anchor, empty = shown.len == 0, history = edit.history.items }
+        // An item picked runs only while the editor may still do it (it may have been turned off
+        // while its menu was open); each key checks the rest (read-only, a selection) as it runs.
+        if let k = picked {
+            if not opts.enabled { return out }
+            if not rules.read_only { editor::make_room{ &edit, room = editor::Room{ bytes = editor::get_history_bytes{ edit }, edits = 1 } } }
+            editor::sync_lines{ &ui, &f, &edit, look }
+            let history = editor::open_history{ edit }
+            let mut text = editor::open_text{ edit }
+            let mut submitted = false
+            _ = editor::apply_key{ &ui, &f, &text, k, &submitted, &values, &edit, history, rules, &out, look, page = 1 }
+            edit.bytes.len = text.len
+            editor::sync_lines{ &ui, &f, &edit, look }
+            edit.caret = f.caret
+            edit.anchor = f.anchor
+            edit.up = f.up
+            store_state{ &ui, id, values }
+            out.changed = edit.version != before
+            // What it changed shows in the next frame.
+            set_animating{ &ui }
+        }
+        return out
+    }
+
+    namespace editor {
+        // How the editor's text is recorded: its id and its style.
+        struct Look { text_id: Id, style: TextStyle }
+
+        // The field's look, as high as its content, padded down as much as a field's line is.
+        fn make_box { theme: Theme, enabled: bool, focused: bool, hovered: bool } -> Box {
+            let t = theme
+            let mut b = field::make_box{ theme = t, enabled, focused, hovered, width = Size{ kind = SizeKind::grow, min = t.control_height * FIELD_WIDTH, .. } }
+            let pad = pick_max_f32{ a = 2.0, b = (t.control_height - t.font_size) * 0.5 }
+            b.height = FIT
+            b.padding = Insets{ left = t.padding, right = t.padding, top = pad, bottom = pad }
+            b.align_y = Align::start
+            return b
+        }
+
+        // How many lines the view shows: the text's, from the least to the most the rules give.
+        fn count_rows { count: usize, rules: EditorRules } -> u32 {
+            let least = @max(rules.min_lines, 1)
+            let most = @max(rules.max_lines, least)
+            return @as(u32, @clamp(count, @as(usize, least), @as(usize, most)))
+        }
+
+        // The view's offset that shows line `line` whole, the least change from `at`, the view
+        // `rows` lines high.
+        fn follow_caret { line: usize, lh: i32, rows: u32, at: i32 } -> i32 {
+            let top = @as(i64, line) * @as(i64, lh)
+            let bottom = top + @as(i64, lh)
+            let view = @as(i64, rows) * @as(i64, lh)
+            let mut y = @as(i64, at)
+            if top < y { y = top } else if bottom > y + view { y = bottom - view }
+            return hold_pixels{ v = y }
+        }
+
+        // The text as the field edits it: its bytes and the room after them (held to `most`).
+        fn open_text { edit: TextEdit } -> TextBuf {
+            let cap = edit.bytes.items.len
+            let room = if edit.most > 0 { @max(@min(cap, edit.most), edit.bytes.len) } else { cap }
+            return TextBuf{ bytes = edit.bytes.items[..room], len = edit.bytes.len }
+        }
+
+        // Tells the breaks what changed (the field's edits since it was last told, and the
+        // program's calls), breaks them whole when they are not ready or the width changed, and
+        // gives `f` their lines: all the room of their list in `f.lines`, as many as there are in
+        // `f.line_count`.
+        fn sync_lines { mut ui: Ui, mut f: field::Field, mut edit: TextEdit, look: Look } {
+            tell_lines{ &ui, &f, &edit, look }
+            f.lines = edit.lines.lines.items
+            f.line_count = edit.lines.lines.len
+        }
+
+        // sync_lines between the keys of a frame, where the key handler may give `f` no memory of
+        // the program's (its type keeps nothing): the lines stay where the room made for the frame
+        // put them (make_room), so `f.lines` is still theirs and only their count is given; if a
+        // whole break had to move them, `f` goes on with none (the text as one line: slower, as
+        // right) until the frame's end gives them again.
+        fn tell_lines_between_keys { mut ui: Ui, mut f: field::Field, mut edit: TextEdit, look: Look } {
+            tell_lines{ &ui, &f, &edit, look }
+            f.line_count = if edit.lines.lines.items.len == f.lines.len { edit.lines.lines.len } else { 0 }
+        }
+
+        fn tell_lines { mut ui: Ui, mut f: field::Field, mut edit: TextEdit, look: Look } {
+            if f.change.has {
+                let c = f.change
+                text::note_change{ change = &edit.change, at = c.lo, removed = c.old_hi - c.lo, inserted = c.new_hi - c.lo }
+                f.change = text::Change{ .. }
+                edit.version = edit.version +% 1
+                // An edit ends the column Up and Down kept: told here, between the keys, it ends
+                // it where it came, not at the frame's end.
+                edit.want_x = -1
+            }
+            let text = list::items{ list = edit.bytes }
+            if edit.change.has {
+                splice_text_lines{ &ui, lines = &edit.lines, text, change = edit.change, version = edit.version }
+                edit.change = text::Change{ .. }
+            }
+            break_long_text{ &ui, id = look.text_id, text, style = look.style, box = Box{ .. }, lines = &edit.lines, version = edit.version }
+        }
+
+        // What this frame's input may put in the text, held to what `most` lets in: the typed and
+        // pasted bytes, a tab among them as `tab` spaces, Enter's line break and Tab's spaces, and
+        // for an undo or a redo key the history's bytes (what undoing and redoing all of it could
+        // put back). And how many edits it may make, each a record.
+        struct Room { bytes: usize, edits: usize }
+
+        fn count_room { ui: Ui, edit: TextEdit, tab: u32 } -> Room {
+            let keys = get_keys{ ui }
+            let wide = @as(usize, tab)
+            let mut bytes = count_bytes{ text = get_typed{ ui }, tab = wide } + count_bytes{ text = get_paste{ ui }, tab = wide }
+            for k in keys {
+                if k.key == Key::enter { bytes = bytes + 1 }
+                if k.key == Key::tab { bytes = bytes + wide }
+            }
+            for k in keys {
+                if (k.mods & MOD_CTRL) != 0 and (k.key == Key::z or k.key == Key::y) {
+                    bytes = bytes + get_history_bytes{ edit }
+                    break
+                }
+            }
+            if edit.most > 0 { bytes = @min(bytes, if edit.most > edit.bytes.len { edit.most - edit.bytes.len } else { 0 } + edit.bytes.len) }
+            // A stroke, the text typed before it, the text after the last, a paste.
+            return Room{ bytes, edits = 2 * keys.len + 2 }
+        }
+
+        // The bytes `text` may become: a tab `tab` of them.
+        fn count_bytes { text: []u8, tab: usize } -> usize {
+            let mut n = text.len
+            for c in text { if c == '\t' and tab > 1 { n = n + tab - 1 } }
+            return n
+        }
+
+        // The bytes the undo and redo records take.
+        fn get_history_bytes { edit: TextEdit } -> usize {
+            if edit.history.items.len < field::HEADER { return 0 }
+            return field::read_marks{ history = edit.history.items }.top
+        }
+
+        // The history the field records into: its list's room, held to `history_most`, so no
+        // record and no set of them is larger than the program said.
+        fn open_history { edit: TextEdit } -> []mut u8 {
+            let items = edit.history.items
+            return items[..@min(items.len, @max(edit.history_most, field::HEADER))]
+        }
+
+        // Room for `room.bytes` more bytes of text, their lines and the records of `room.edits`
+        // edits, made before the keys are applied (the field edits in place, in what it is
+        // given). Without the memory, what does not fit is refused as in a full field.
+        fn make_room { mut edit: TextEdit, room: Room } {
+            list::reserve{ list = &edit.bytes, extra = room.bytes } iferr {}
+            // A splice breaks a step of lines past what it keeps, and a byte put in adds a line at
+            // most, though never more lines than the text has bytes: room for them, so the lines
+            // do not move between the keys (if they must, the keys after go on without them).
+            let lines = @min(room.bytes + 2 * SPLICE_STEP, edit.bytes.len + room.bytes + 2)
+            list::reserve{ list = &edit.lines.lines, extra = lines } iferr {}
+            // Each edit's record: its head, what it took out (at most the text and what came in)
+            // and what it put in.
+            let records = room.edits * (field::RECORD_HEAD + field::TRAILER) + edit.bytes.len + 2 * room.bytes
+            grow_history{ &edit, need = records } iferr {}
+        }
+
+        // The editor's context menu, its popup named by the editor's id: opened at the pointer by
+        // a right press on it, below it by the Menu key while it has the focus. Undo, Redo, Cut,
+        // Copy, Paste, Delete and Select all, each enabled when it would do something; the one
+        // picked is answered as the key stroke that does the same (Ctrl+Z, ...), and the focus
+        // goes back to the editor.
+        fn add_menu { mut ui: Ui, id: Id, over: bool, enabled: bool, focused: bool, read_only: bool, selected: bool, empty: bool, history: []mut u8 } -> ?KeyStroke {
+            let lang = ui.lang
+            write_fmt{ &ui, text = @fmt("editor {:x}", @as(u64, id)) }
+            let name = take_text{ &ui }
+            if enabled {
+                let right = press_over{ &ui, id, over, under = over, opts = PressOpts{ focusable = false, button = 1, .. } }
+                if right.pressed { open_popup{ &ui, id = name } }
+                if focused and take_key{ &ui, key = Key::menu, mods = 0 } { open_popup_on{ &ui, id = name, anchor = id, side = PopupSide::below } }
+            }
+            let marks = field::read_marks{ history }
+            let done = marks.done
+            let top = marks.top
+            // Nothing changes a text that is not enabled or read-only.
+            let edits = enabled and not read_only
+            let menu = begin_context_menu{ &ui, id = name, target = NO_ID, opts = Opts{ .. } }
+            let mut picked: ?KeyStroke = null
+            if menu.open {
+                if add_menu_item{ &ui, label = tr::edit_undo{ lang }, opts = Opts{ icon = lucide::undo_2, enabled = edits and done > 0, .. } } { picked = KeyStroke{ key = Key::z, mods = MOD_CTRL, .. } }
+                if add_menu_item{ &ui, label = tr::edit_redo{ lang }, opts = Opts{ icon = lucide::redo_2, enabled = edits and done < top, .. } } { picked = KeyStroke{ key = Key::y, mods = MOD_CTRL, .. } }
+                add_menu_separator{ &ui }
+                if add_menu_item{ &ui, label = tr::edit_cut{ lang }, opts = Opts{ icon = lucide::scissors, enabled = edits and selected, .. } } { picked = KeyStroke{ key = Key::x, mods = MOD_CTRL, .. } }
+                if add_menu_item{ &ui, label = tr::edit_copy{ lang }, opts = Opts{ icon = lucide::copy, enabled = enabled and selected, .. } } { picked = KeyStroke{ key = Key::c, mods = MOD_CTRL, .. } }
+                if add_menu_item{ &ui, label = tr::edit_paste{ lang }, opts = Opts{ icon = lucide::clipboard_paste, enabled = edits, .. } } { picked = KeyStroke{ key = Key::v, mods = MOD_CTRL, .. } }
+                if add_menu_item{ &ui, label = tr::edit_delete{ lang }, opts = Opts{ icon = lucide::delete, enabled = edits and selected, .. } } { picked = KeyStroke{ key = Key::delete, mods = 0, .. } }
+                add_menu_separator{ &ui }
+                if add_menu_item{ &ui, label = tr::edit_select_all{ lang }, opts = Opts{ icon = lucide::text_select, enabled = enabled and not empty, .. } } { picked = KeyStroke{ key = Key::a, mods = MOD_CTRL, .. } }
+            }
+            end{ &ui, scope = menu }
+            if picked != null { set_focus{ &ui, id } }
+            return picked
+        }
+
+        // Room in the history for `need` more bytes of records, as far as `history_most`, and no
+        // more: nothing is taken out here. A record that does not fit then takes out the oldest
+        // it needs to (field::push_edit), and one larger than the most is not kept.
+        fn grow_history { mut edit: TextEdit, need: usize } -> ! {
+            let mut done: usize = 0
+            if edit.history.items.len >= field::HEADER { done = field::read_marks{ history = edit.history.items }.done }
+            let want = @min(field::HEADER + done + need, @max(edit.history_most, field::HEADER))
+            if want > edit.history.items.len { try list::reserve{ list = &edit.history, extra = want } }
+        }
+
+        // `count` bytes at `at` given way to `put` (as much as `most` lets), recorded as one edit;
+        // the caret after it. What the program's calls do.
+        fn replace_text { mut edit: TextEdit, at: usize, count: usize, put: []u8 } -> ! {
+            let len = edit.bytes.len
+            let a = @min(at, len)
+            let c = @min(count, len - a)
+            let mut n = put.len
+            if edit.most > 0 {
+                let room = if len - c < edit.most { edit.most - (len - c) } else { 0 }
+                if n > room { n = text::snap_char{ text = put, index = room, encoding = Encoding::utf8 } }
+            }
+            let bytes = put[..n]
+            try list::reserve{ list = &edit.bytes, extra = n }
+            try grow_history{ &edit, need = field::RECORD_HEAD + c + n + field::TRAILER }
+            let history = open_history{ edit }
+            let mut buf = TextBuf{ bytes = edit.bytes.items, len }
+            let slot = field::push_edit{ history, at = a, removed = buf.bytes[a..a + c], inserted = n, caret = edit.caret, anchor = edit.anchor, up = edit.up, kind = field::Kind::other, input = "" }
+            _ = field::replace_bytes{ text = &buf, at = a, count = c, put = bytes }
+            if let s = slot { slice::copy(u8){ dst = history[s..s + n], src = bytes } }
+            field::set_kind{ history, kind = field::Kind::none, after = 0 }
+            edit.bytes.len = buf.len
+            text::note_change{ change = &edit.change, at = a, removed = c, inserted = n }
+            edit.version = edit.version +% 1
+            edit.caret = a + n
+            edit.anchor = a + n
+            edit.up = false
+            edit.want_x = -1
+        }
+
+        // Whether byte `at` ends line `line` where the next one starts: a line broken inside a word.
+        fn is_soft_end { lines: []text::Line, line: usize, at: usize } -> bool {
+            return line + 1 < lines.len and @as(usize, lines[line].end) == at and @as(usize, lines[line + 1].start) == at
+        }
+
+        // Whether line `line` starts a line between line breaks: the text's first, or after a newline.
+        fn starts_paragraph { lines: []text::Line, line: usize, text: []u8 } -> bool {
+            let s = @as(usize, lines[line].start)
+            return s == 0 or (s <= text.len and text[s - 1] == '\n')
+        }
+
+        // A press or a drag in the text: the line at the pointer's height among the breaks (the
+        // first above them, the last below), the place nearest it across that line; the field's
+        // rules from there. Held above or below the view, the frames go on.
+        fn run_pointer { mut ui: Ui, mut f: field::Field, mut edit: TextEdit, it: Interaction, was_focused: bool, look: Look, lh: i32, view: Rect } {
+            if not (it.pressed or it.held) { return }
+            let r = get_rect{ ui, id = look.text_id } ifnull { return }
+            let all = list::items{ list = edit.lines.lines }
+            if all.len == 0 { return }
+            let text = list::items{ list = edit.bytes }
+            let p = get_pointer{ ui }
+            let y = (@as(i64, p.y) - @as(i64, r.y)) / @as(i64, lh)
+            let line = @as(usize, @clamp(y, 0, @as(i64, all.len) - 1))
+            let picked = pick_text_line{ &ui, lines = edit.lines, text, line, x = sub_pixels{ a = p.x, b = r.x } }
+            if it.held and not it.pressed and (p.y < view.y or p.y >= add_pixels{ a = view.y, b = view.h }) { set_animating{ &ui } }
+            field::take_pointer{ &ui, &f, text, it, was_focused, picked = field::Picked{ at = picked.at, under = picked.under } }
+            f.up = f.caret == picked.at and is_soft_end{ lines = all, line, at = picked.at }
+            edit.want_x = -1
+        }
+
+        // A key stroke in the editor: its own keys (Up, Down, Page Up, Page Down, Home, End, Enter,
+        // Tab) here, the rest the field's; the breaks told the edits before, so its steps go by the
+        // lines as they are.
+        fn apply_key {
+            mut ui: Ui, mut f: field::Field, mut text: TextBuf, k: KeyStroke, mut submitted: bool, mut values: Values,
+            mut edit: TextEdit, history: []mut u8, rules: EditorRules, mut out: Editing, look: Look, page: usize,
+        } -> bool {
+            edit.bytes.len = field::get_len{ text }
+            tell_lines_between_keys{ &ui, &f, &edit, look }
+            let shift = (k.mods & MOD_SHIFT) != 0
+            let ctrl = (k.mods & MOD_CTRL) != 0
+            if (k.mods & MOD_ALT) != 0 { return false }
+            let vertical = k.key == Key::up or k.key == Key::down or k.key == Key::page_up or k.key == Key::page_down
+            if vertical {
+                if ctrl { return false }
+                let by: i64 = match k.key { up => -1, down => 1, page_up => -@as(i64, page), else => @as(i64, page) }
+                move_by_lines{ &ui, &f, &edit, by, paging = k.key == Key::page_up or k.key == Key::page_down, extend = shift, &out }
+                field::set_kind{ history, kind = field::Kind::none, after = 0 }
+                return true
+            }
+            edit.want_x = -1
+            if k.key == Key::home or k.key == Key::end {
+                move_home_end{ &f, &edit, end = k.key == Key::end, whole = ctrl, extend = shift }
+                field::set_kind{ history, kind = field::Kind::none, after = 0 }
+                return true
+            }
+            if k.key == Key::enter {
+                if ctrl { return false }
+                if rules.enter == EnterKey::submit and not shift {
+                    submitted = true
+                    f.stopped = true
+                    return true
+                }
+                _ = field::insert_text{ &ui, &f, &text, history, input = "\n", rules = TextRules{ .. }, kind = field::Kind::typing }
+                return true
+            }
+            if k.key == Key::tab {
+                if rules.tab == TabKey::focus or ctrl or shift {
+                    // Left for the focus, which moves at the frame's end: what came after it is
+                    // not this editor's.
+                    f.stopped = true
+                    return false
+                }
+                _ = field::insert_text{ &ui, &f, &text, history, input = "\t", rules = TextRules{ .. }, kind = field::Kind::typing }
+                return true
+            }
+            return field::apply_key{ &ui, &f, &text, history, k, rules = TextRules{ .. }, &submitted, &values }
+        }
+
+        // Up, Down, Page Up and Page Down: `by` lines as drawn, at the column they began at. A
+        // page past an end stops at the first or last line; from there, and with Shift from the
+        // first or last line, to the text's start or end (where the column is the caret's again);
+        // Up on the first line and Down on the last without Shift answer `out` and leave the caret
+        // (`paging`: Page Up and Page Down, a page however few lines it is, never do).
+        fn move_by_lines { mut ui: Ui, mut f: field::Field, mut edit: TextEdit, by: i64, paging: bool, extend: bool, mut out: Editing } {
+            let all = list::items{ list = edit.lines.lines }
+            if all.len == 0 { return }
+            let text = list::items{ list = edit.bytes }
+            let c = locate_text_caret{ &ui, lines = edit.lines, text, at = f.caret, up = f.up }
+            let x = if edit.want_x >= 0 { edit.want_x } else { c.x }
+            let last = @as(i64, all.len) - 1
+            let mut line = @as(i64, c.line) + by
+            if line < 0 or line > last {
+                let edge = if line < 0 { 0 } else { last }
+                if @as(i64, c.line) != edge {
+                    line = edge
+                } else {
+                    if not extend and not paging {
+                        if by < 0 { out.up_at_top = true } else { out.down_at_end = true }
+                        return
+                    }
+                    field::move_caret{ &f, to = if by < 0 { 0 } else { text.len }, extend }
+                    edit.want_x = -1
+                    return
+                }
+            }
+            let l = @as(usize, line)
+            let picked = pick_text_line{ &ui, lines = edit.lines, text, line = l, x }
+            field::move_caret{ &f, to = picked.at, extend }
+            f.up = is_soft_end{ lines = all, line = l, at = picked.at }
+            edit.want_x = x
+        }
+
+        // Home and End: to the start or end of the line as drawn, and when the caret is there
+        // already, of the line between line breaks; with `whole`, of the text.
+        fn move_home_end { mut f: field::Field, mut edit: TextEdit, end: bool, whole: bool, extend: bool } {
+            let all = list::items{ list = edit.lines.lines }
+            let text = list::items{ list = edit.bytes }
+            if whole or all.len == 0 {
+                field::move_caret{ &f, to = if end { text.len } else { 0 }, extend }
+                return
+            }
+            let mut k = find_text_line{ lines = edit.lines, at = f.caret, up = f.up }
+            if not end {
+                let start = @as(usize, all[k].start)
+                if f.caret == start {
+                    while k > 0 and not starts_paragraph{ lines = all, line = k, text } { k = k - 1 }
+                }
+                field::move_caret{ &f, to = @as(usize, all[k].start), extend }
+                return
+            }
+            let e = @as(usize, all[k].end)
+            let soft = is_soft_end{ lines = all, line = k, at = e }
+            if f.caret == e and f.up == soft {
+                while k + 1 < all.len and not starts_paragraph{ lines = all, line = k + 1, text } { k = k + 1 }
+            }
+            let to = @as(usize, all[k].end)
+            field::move_caret{ &f, to, extend }
+            f.up = is_soft_end{ lines = all, line = k, at = to }
+        }
+    }
+}

@@ -1,0 +1,45 @@
+# The editor page (ui/PLAN.md section 12.13), photographed: run with --page Editor.
+#   kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Editor --script ui/samples/gallery/editor.txt
+# Its pointer positions are pixels at scale 1. The page in the test language:
+#   kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Editor --lang en-XA --shot ui/out/gallery-Editor-en-XA.png
+frames 3
+shot ui/out/gallery-Editor-top.png
+# The document: a click in it, Ctrl+End (the view to its end), typing there.
+move 300 150
+down
+up
+frames 2
+key end ctrl
+frames 2
+type " Typed at the end."
+frames 2
+shot ui/out/gallery-Editor-end.png
+# Page Up twice, then Shift+Down twice: a selection over lines as drawn.
+key page_up
+key page_up
+key down shift
+key down shift
+frames 2
+shot ui/out/gallery-Editor-select.png
+# Its context menu.
+down 1
+up 1
+frames 3
+shot ui/out/gallery-Editor-menu.png
+key escape
+frames 2
+# The composer: lines with Shift+Enter (it grows), then Enter sends them.
+move 300 608
+down
+up
+frames 2
+type "A first line"
+key enter shift
+type "a second"
+key enter shift
+type "and a third, long enough to wrap at the composer's width: it goes on and on, past the edge of the editor and on again, so that its words go on to a line of their own"
+frames 3
+shot ui/out/gallery-Editor-composer.png
+key enter
+frames 3
+shot ui/out/gallery-Editor-sent.png

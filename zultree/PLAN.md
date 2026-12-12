@@ -318,12 +318,20 @@ Every agent has a mode, and the mode can change between turns:
   of the window into a window of their own. Floating windows dock back the same way.
 - The default layout: Threads on the left; thread tabs in the middle; Changes above Todos on the
   right.
-- **Threads:** servers, then their projects, then their threads, newest first, with a filter
-  field, "+ New thread" and "+ Project" (a git repo's path on the server's machine). Threads
-  started by an agent appear under the thread that started them. Several servers can be
-  connected at once. Clicking a thread brings its tab to the front wherever it is, a floating
-  window raised; without one, its tab opens in the thread group focused last. Clicking a project
-  picks it for new threads.
+- **Threads:** a tree: servers, then their projects, then their threads, newest first, with a
+  filter field. Each level hangs under the one above on a guide line; a thread an agent started
+  hangs under the thread that started it. With one server connected its row is not shown and
+  projects are the top level (the status bar shows the connection); with several, each server is
+  a labelled root. Each project's row has a new-thread button ("New thread in zlang"), so it is clear which
+  project a thread is made in. "Add project…" (a git repo's path on the server's machine; with several servers it asks which) is at
+  the panel's bottom. Several servers can be connected at once. Clicking a thread brings its tab to the front
+  wherever it is, a floating window raised; without one, its tab opens in the thread group
+  focused last. Ctrl+N starts a thread in the project of the thread focused last.
+- Servers and projects fold, by the chevron or the name; Left and Right on a focused row too.
+  A folded project shows its thread count and what is happening in it ("1 running", "1
+  approval"), so nothing is hidden. Folds are kept with the settings. The filter shows matches
+  inside folded projects; "Show in Threads" and a new thread unfold their project. The context
+  menu has Fold all, Unfold all and Fold others.
 - **A thread tab:** a header with the title and the project, the thread's transcript, with the
   composer at the bottom, whose draft is the thread's own. Its dot shows the thread's state: blue
   running, amber waiting for an approval, grey idle.
@@ -352,7 +360,9 @@ Every agent has a mode, and the mode can change between turns:
   amber dot, no count of approvals waiting), threads started by agents (M5 step 3; no thread
   under another), several servers (M7 step 6; one server's row), and what M7 builds: the real
   transcript and composer (§6.2, §6.3; drafts are kept while the app runs), the diff view and the
-  todo lists (Changes and Todos only say which thread they follow).
+  todo lists (Changes and Todos only say which thread they follow). M6 step 11 made the composer
+  the multi-line editor: Enter sends, Shift+Enter starts a new line, two to twelve lines high, each
+  thread's draft its own editor's text (caret and undo included).
 - The Android app is a separate app with its own design, built in M9. Both share `proto/` and
   `core/`.
 
@@ -560,7 +570,7 @@ One stage each, in this order. Steps 1 to 6 are `ui/PLAN.md` section 12.
 - [x] 9. The list that only draws what is visible, with its height cache and pinned scrolling
   (`ui/PLAN.md` §12.11).
 - [x] 10. Selectable text (`ui/PLAN.md` §12.12).
-- [ ] 11. The multi-line editor.
+- [x] 11. The multi-line editor (`ui/PLAN.md` §12.13).
 - [ ] 12. `md/` and markdown display.
 - [ ] 13. `syntax/` and coloured code.
 - [ ] 14. Images from the clipboard and dropped files.

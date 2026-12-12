@@ -6,7 +6,8 @@
 //    grey idle; how long ago it last did something); New thread and Project, each with its icon. A click on a thread brings its tab to the front or opens it; a click on a
 //    project picks it for new threads.
 //  - A thread's tab: its header (the title and the project), its transcript as plain text, and a
-//    one-line composer whose draft is the thread's own. The full transcript and composer are
+//    multi-line composer whose draft is the thread's own (Enter sends, Shift+Enter starts a new
+//    line; ui/PLAN.md §12.13). The full transcript and composer are
 //    PLAN.md M7 (§6.2, §6.3). The transcript's text is selectable (ui/PLAN.md §12.12): every
 //    entry's heading and text are one selection, dragged across entries (the view scrolls past
 //    its edges), copied with Ctrl+C while the transcript has the focus or from its context menu
@@ -280,27 +281,31 @@ namespace desk {
             ui::end{ &ui, scope = head }
         }
         show_transcript{ &ui, &app, thread }
-        // The composer: Enter sends the thread's own draft.
-        {
-            let foot = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 16.0, right = 16.0, top = 10.0, bottom = 14.0 }, gap = 8.0,
-                border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ top = t.border_width, .. }, .. }, .. } }
-            if let draft = find_draft{ &app, thread } {
-                let mut text = ui::TextBuf{ bytes = draft.bytes[..], len = draft.len }
-                let entered = ui::add_text_field{ &ui, label = "message", text = &text, rules = ui::TextRules{ hint = tr::composer_hint{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, tip = tr::composer_tooltip{ lang }, .. } }
-                draft.len = text.len
-                let empty = trim{ text = draft.bytes[..draft.len] }.len == 0
-                let send = ui::add_button{ &ui, label = tr::composer_send{ lang }, opts = ui::Opts{ icon = ui::lucide::send_horizontal, enabled = not empty, .. } }
-                // The draft goes only once the message is on its way; a thread the server no longer
-                // lists takes none.
-                let listed = is_thread_listed{ app, thread }
-                if (entered or send) and not empty and listed {
-                    let sent = client::ask_send{ client = &app.client, &mailbox, &mem, thread, text = trim{ text = draft.bytes[..draft.len] } }
-                    if sent is ok { draft.len = 0 }
-                }
-            }
-            ui::end{ &ui, scope = foot }
-        }
+        show_composer{ &ui, &app, &mailbox, &mem, thread }
         ui::end{ &ui, scope = pane }
+    }
+
+    // A thread's composer (ui/PLAN.md §12.13): a multi-line editor of the thread's own draft, two
+    // to twelve lines high, then scrolling; Enter sends it, Shift+Enter starts a new line, Tab moves
+    // on. The draft goes only once the message is on its way (Ctrl+Z brings it back); a thread the
+    // server no longer lists takes none.
+    fn show_composer { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: u64 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let foot = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 16.0, right = 16.0, top = 10.0, bottom = 14.0 }, gap = 8.0,
+            align_y = ui::Align::end, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ top = t.border_width, .. }, .. }, .. } }
+        if let draft = find_draft{ &app, thread } {
+            let rules = ui::EditorRules{ hint = tr::composer_hint{ lang }, min_lines = 2, max_lines = 12, enter = ui::EnterKey::submit, tab = ui::TabKey::focus, .. }
+            let e = ui::add_text_editor{ &ui, label = "message", edit = &draft.edit, rules, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, tip = tr::composer_tooltip{ lang }, .. } }
+            let empty = trim{ text = ui::get_edit_text{ edit = draft.edit } }.len == 0
+            let send = ui::add_button{ &ui, label = tr::composer_send{ lang }, opts = ui::Opts{ icon = ui::lucide::send_horizontal, enabled = not empty, .. } }
+            let listed = is_thread_listed{ app, thread }
+            if (e.submitted or send) and not empty and listed {
+                let sent = client::ask_send{ client = &app.client, &mailbox, &mem, thread, text = trim{ text = ui::get_edit_text{ edit = draft.edit } } }
+                if sent is ok { ui::set_edit_text{ edit = &draft.edit, text = "" } iferr {} }
+            }
+        }
+        ui::end{ &ui, scope = foot }
     }
 
     // A thread's transcript: an entry a row, each a heading and its text.

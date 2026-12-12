@@ -32,6 +32,7 @@ page-motion = Motion
 page-split = Split
 page-dock = Dock
 page-list = List
+page-editor = Editor
 
 ## The basic page.
 basic-buttons = Buttons
@@ -345,3 +346,25 @@ list-several = A row of a few lines: its note is long enough to wrap two or thre
 list-tall = A tall row of hundreds of lines draws only the lines in view.
 # One sentence of the row of a megabyte, which is this sentence over and over.
 list-huge = This row is a megabyte of text, broken into lines once and drawn a view at a time.
+
+## The editor page: the multi-line editor (ui/PLAN.md section 12.13).
+editor-document = A long document: a hundred kilobytes, drawn a view at a time
+# The document's length and its lines as drawn.
+# @arg bytes: i64
+# @arg lines: i64
+editor-document-size = { $bytes } bytes in { $lines } lines
+# One paragraph of the long document, which is this paragraph over and over, numbered.
+# @arg number: i64
+editor-paragraph = Paragraph { $number }. An editor keeps its text in memory the program gives, breaks it into lines once and again only where it changes, and draws the lines in view, so typing in a long document costs what it does in a short one. It is as high as its lines up to its most, then it scrolls with the caret.
+editor-composer = The composer: Enter sends, Shift+Enter starts a new line
+editor-composer-hint = Message
+editor-composer-tip = Enter sends it, Shift+Enter starts a new line
+editor-composer-help = Two lines high while empty, it grows to twelve, then scrolls.
+editor-send = Send
+# Above the last message sent: how many have been sent.
+# @arg count: i64
+editor-sent = Sent ({ $count }), the last:
+editor-read-only = Read only
+# The read-only editor's text.
+editor-note-text = A read-only editor: the caret moves, its text is selected and copied, and nothing changes it. Its lines wrap as any editor's do.
+editor-no-memory = This page keeps its texts in memory its program gives it, and this program gave none.

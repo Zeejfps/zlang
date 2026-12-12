@@ -1,0 +1,157 @@
+// The editor with long text (plan section 12.13): a megabyte pasted and typed after, at its end
+// and in its middle, a frame's time about that of a kilobyte's and its elements as few; and the
+// breaks told each edit always those a whole break gives, over random texts and random edits.
+
+use std::{Clock, Io, Mem, Test, clock, heap, io, list}
+
+// About `bytes` bytes of words, a line break every so often, the same every run.
+fn make_words { mut out: list::List(u8, heap::Heap), bytes: usize } -> ! {
+    let words: [8][]u8 = ["lorem", "ipsum", "dolor", "sit", "amet", "consectetur", "adipiscing", "elit"]
+    let mut k: usize = 0
+    while out.len < bytes {
+        let w = words[(k * 7 + k / 3) % 8]
+        for c in w { try list::push{ list = &out, item = c } }
+        k = k + 1
+        try list::push{ list = &out, item = if k % 13 == 0 { '\n' } else { ' ' } }
+    }
+}
+
+// The mean time of `frames` frames, each typing one character, in microseconds; the most
+// elements and text shapes any of them had.
+struct Cost { micros: u64, elements: u32, texts: u32 }
+
+fn measure_typing { mut clock: Clock, mut r: Rig, mut s: Scene, frames: u32 } -> Cost {
+    let mut out = Cost{ micros = 0, elements = 0, texts = 0 }
+    let start = clock::read_monotonic{ &clock }
+    for _ in 0..frames {
+        type_in{ &r, &s, text = "x" }
+        if r.ui.stats.elements > out.elements { out.elements = r.ui.stats.elements }
+        let n = count_texts{ ui = r.ui }
+        if n > out.texts { out.texts = n }
+    }
+    out.micros = (clock::read_monotonic{ &clock } - start) / 1000 / @as(u64, frames)
+    return out
+}
+
+// A megabyte pasted into an empty editor of twelve lines, then typed after at its end and in its
+// middle: every character goes in, nothing is dropped, a frame draws the lines in view only, and
+// typing costs about what it does in a kilobyte.
+#test
+fn types_after_a_megabyte_pasted { mut t: Test, mut io: Io, mut mem: Mem, mut clock: Clock } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut words = list::new(u8){ realloc = heap::alloc, heap = &h }
+    try make_words{ out = &words, bytes = 1048576 }
+    let big = list::items{ list = words }
+
+    // A kilobyte first, for the cost to compare with.
+    let mut small_rig = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut small = make_scene{ heap = &h }
+    try start_with{ r = &small_rig, s = &small, text = big[..1024] }
+    let typed_small = measure_typing{ &clock, r = &small_rig, s = &small, frames = 100 }
+
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 2097152 }
+    let mut s = make_scene{ heap = &h }
+    try start_with{ &r, &s, text = "" }
+    ui_test::set_clipboard{ d = &r.d, text = big }
+    let start = clock::read_monotonic{ &clock }
+    press_key{ &r, &s, key = ui::Key::v, mods = ui::MOD_CTRL }
+    step{ &r, &s }
+    let pasted_ms = (clock::read_monotonic{ &clock } - start) / 1000000
+    settle{ &r, &s }
+    // megabyte: all of it went in, the caret at its end, broken into its lines
+    @expect(&t, get_text{ s = &s }.len == big.len and s.edit.caret == big.len and ui::count_text_lines{ lines = s.edit.lines } > 20000)
+    let typed_end = measure_typing{ &clock, &r, &s, frames = 200 }
+    // megabyte: typing at the end broke only the last lines again
+    @expect(&t, s.edit.lines.from + 1000 > big.len)
+    ui::select_edit_text{ edit = &s.edit, anchor = big.len / 2, caret = big.len / 2 }
+    step{ &r, &s }
+    let typed_middle = measure_typing{ &clock, &r, &s, frames = 200 }
+    // megabyte: typing in the middle broke the lines there again, not the text's start
+    @expect(&t, s.edit.lines.from + 1000 > big.len / 2 and s.edit.lines.from < big.len / 2 + 1000)
+    io::println_fmt{ &io, text = @fmt("editor: pasted 1 MB in {} ms; typing a frame: 1 KB {} us, 1 MB at its end {} us, in its middle {} us; at most {} elements and {} texts a frame",
+        pasted_ms, typed_small.micros, typed_end.micros, typed_middle.micros, typed_middle.elements, typed_middle.texts) }
+    // megabyte: every character typed went in
+    @expect(&t, get_text{ s = &s }.len == big.len + 400)
+    // megabyte: a frame records as few elements as a kilobyte's and draws only the lines in view
+    @expect(&t, typed_end.elements <= typed_small.elements + 2 and typed_middle.texts <= 40)
+    // megabyte: typing costs about what it does in a kilobyte
+    @expect(&t, typed_end.micros <= typed_small.micros * 2 + 200 and typed_middle.micros <= typed_small.micros * 4 + 2000)
+    press_key{ &r, &s, key = ui::Key::a, mods = ui::MOD_CTRL }
+    press_key{ &r, &s, key = ui::Key::delete, mods = 0 }
+    // megabyte: deleted whole
+    @expect(&t, get_text{ s = &s }.len == 0)
+    @expect(&t, is_clean_rig{ r } and is_clean_rig{ r = small_rig })
+}
+
+// A state of xorshift64.
+struct Rng { v: u64 }
+
+fn take_random { mut rng: Rng, below: usize } -> usize {
+    rng.v = rng.v ^ (rng.v <<% 13)
+    rng.v = rng.v ^ (rng.v >> 7)
+    rng.v = rng.v ^ (rng.v <<% 17)
+    return if below == 0 { 0 } else { @as(usize, rng.v % @as(u64, below)) }
+}
+
+// A word of a line's 28 letters and a hyphen puts the hyphen at a line's start, a break after it.
+const PIECES: [9][]u8 = ["a", "bb", " ", "\n", "-", "é", "word ", "averyveryverylongwordthatbreaks", "aaaaaaaaaaaaaaaaaaaaaaaaaaaa-"]
+
+// Whether the editor's breaks are those a whole break of its text gives at their width.
+fn is_whole_break { mut r: Rig, s: *Scene, mut buf: list::List(ui::text::Line, heap::Heap) } -> !bool {
+    let text = ui::get_edit_text{ edit = s.edit }
+    let size = ui::to_font_size{ ui = r.ui, size = r.ui.theme.font_size }
+    try list::reserve{ list = &buf, extra = text.len + 2 }
+    let spare = buf.items[..text.len + 2]
+    let w = ui::text::wrap_text{ cache = &r.ui.cache, list = r.ui.draw, provider = r.ui.provider, font = r.ui.theme.font, size, text, width = s.edit.lines.width, lines = spare }
+    let got = list::items{ list = s.edit.lines.lines }
+    if got.len != @as(usize, w.lines) { return false }
+    for l at i in got {
+        if l != spare[i] { return false }
+    }
+    return true
+}
+
+// Random edits (the program's and typed, line breaks, spaces, a hyphen, a two-byte character and
+// a word longer than a line among them) at random places of random texts: after each, the breaks
+// the editor was told are those a whole break gives.
+#test
+fn breaks_edits_as_a_whole_break_would { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    let mut buf = list::new(ui::text::Line){ realloc = heap::alloc, heap = &h }
+    let mut rng = Rng{ v = 88172645463325252 }
+    let mut piece = list::new(u8){ realloc = heap::alloc, heap = &h }
+    try start_with{ &r, &s, text = "" }
+    let mut wrong: u32 = 0
+    let mut spliced: u32 = 0
+    for round in 0..400 {
+        let len = ui::get_edit_text{ edit = s.edit }.len
+        piece.len = 0
+        for _ in 0..take_random{ &rng, below = 6 } {
+            for c in PIECES[take_random{ &rng, below = 9 }] { try list::push{ list = &piece, item = c } }
+        }
+        let at = take_random{ &rng, below = len + 1 }
+        let to = @min(len, at + take_random{ &rng, below = 12 })
+        let breaks = s.edit.lines.breaks
+        if round % 3 == 0 {
+            // Typed: the caret placed, a selection taken, the piece typed.
+            ui::select_edit_text{ edit = &s.edit, anchor = at, caret = to }
+            type_in{ &r, &s, text = list::items{ list = piece } }
+        } else {
+            ui::select_edit_text{ edit = &s.edit, anchor = at, caret = to }
+            try ui::insert_edit_text{ edit = &s.edit, text = list::items{ list = piece } }
+            step{ &r, &s }
+        }
+        if s.edit.lines.breaks != breaks and s.edit.lines.from > 0 { spliced = spliced + 1 }
+        if not (try is_whole_break{ &r, &s, &buf }) { wrong = wrong + 1 }
+    }
+    io::println_fmt{ &io, text = @fmt("splices: 400 edits, {} broken from past the text's start, {} not as a whole break, the text {} bytes", spliced, wrong, ui::get_edit_text{ edit = s.edit }.len) }
+    // splices: every edit's breaks are a whole break's
+    @expect(&t, wrong == 0)
+    // splices: most edits broke from past the text's start
+    @expect(&t, spliced > 100)
+    @expect(&t, is_clean_rig{ r })
+}

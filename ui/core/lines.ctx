@@ -20,6 +20,13 @@
 //
 // A text taller than MAX_PIXELS shows the lines that fit in it; the others are counted as dropped
 // (`lines_full`), as is a text whose breaks found no memory.
+//
+// A text that is edited (the multi-line editor, ui/widgets/editor.ctx, plan section 12.13) is told
+// each edit (`splice_text_lines`, a `text::Change`): its lines near the edit are broken again and
+// those after it are moved, so typing into a megabyte costs the lines around the caret. The editor
+// breaks it before it records it (`break_long_text`), to size itself by its lines, and records it
+// with its selection, its caret and its hint (`add_edited_text`); `find_text_line`,
+// `locate_text_caret` and `pick_text_line` place a byte among the lines and a point on a line.
 
 use std::{heap, list}
 
@@ -27,22 +34,29 @@ namespace ui {
     // A text's line breaks, on the program's heap. `width`, `size`, `font`, `version` and `len` are
     // what they were broken for, `hash` the text's bytes then (FNV-1a), `ready` false until the
     // first time. `breaks` counts the times it was broken, `from` the byte the last one started at.
+    // `hashed` says `hash` is of the text they were broken for (a splice leaves it unknown, and
+    // the next version that only grew is then broken whole). `spare` is where a splice breaks the
+    // lines it makes again.
     struct TextLines {
         lines: list::List(text::Line, heap::Heap),
-        width: i32 = -1, size: i32 = 0, font: Font = Font{ .. }, version: u32 = 0, len: usize = 0, hash: u64 = 0, ready: bool = false,
+        spare: list::List(text::Line, heap::Heap),
+        width: i32 = -1, size: i32 = 0, font: Font = Font{ .. }, version: u32 = 0, len: usize = 0, hash: u64 = 0, hashed: bool = false, ready: bool = false,
         breaks: u32 = 0, from: usize = 0,
     }
 
     // How many lines the breaks grow by at a time.
     const LINES_CHUNK: usize = 1024
+    // How many lines a splice breaks at a time before it looks for where the old lines go on.
+    const SPLICE_STEP: usize = 32
 
     // Empty breaks on `heap`, which must outlive them.
     fn make_text_lines { heap: *mut heap::Heap } -> TextLines {
-        return TextLines{ lines = list::new(text::Line){ realloc = heap::alloc, heap }, .. }
+        return TextLines{ lines = list::new(text::Line){ realloc = heap::alloc, heap }, spare = list::new(text::Line){ realloc = heap::alloc, heap }, .. }
     }
 
     fn free_text_lines { mut lines: TextLines } {
         list::free{ list = &lines.lines }
+        list::free{ list = &lines.spare }
         lines.ready = false
     }
 
@@ -58,7 +72,95 @@ namespace ui {
     fn add_long_text { mut ui: Ui, id: []u8, text: []u8, style: TextStyle, box: Box, mut lines: TextLines, version: u32 } {
         if not tree::can_record{ &ui } { return }
         let long = text_lines::break_long{ &ui, own = make_id{ ui, name = id }, text, style, box, &lines, version } ifnull { return }
-        _ = text_lines::draw_long{ &ui, long, text, box, lines, lo = 0, hi = 0 }
+        _ = text_lines::draw_long{ &ui, long, text, box, lines, marks = EditMarks{ .. } }
+    }
+
+    // What an edited long text shows besides its lines (add_edited_text): bytes `selected` behind
+    // their glyphs in the theme's selection colour; the caret at byte `caret` while `shown`, on
+    // the line before when `up` and the byte is where a line broke inside a word (the end of that
+    // line), `width` pixels wide in `color`; and `hint` in `hint_color` while the text is empty.
+    // `line_ends`: a selected line end shows (the editor's: a selection of a line break alone).
+    struct EditMarks {
+        selected: text::Word = text::Word{ start = 0, end = 0 }, line_ends: bool = false,
+        caret: usize = 0, up: bool = false, shown: bool = false, width: i32 = 1, color: Color = Color{ .. },
+        hint: []u8 = "", hint_color: Color = Color{ .. },
+    }
+
+    // Where a byte of a long text stands: its line and how far across the line, in pixels from
+    // the line's start (its alignment not counted).
+    struct TextCaret { line: usize = 0, x: i32 = 0 }
+
+    // Breaks `text` as add_long_text (with the same `id`, `style`, `box` and `version`) would,
+    // without recording it: what a widget that sizes itself by its lines calls before it records
+    // them (the editor, whose height follows its lines).
+    fn break_long_text { mut ui: Ui, id: Id, text: []u8, style: TextStyle, box: Box, mut lines: TextLines, version: u32 } {
+        if not ui.in_frame { return }
+        _ = text_lines::break_long{ &ui, own = id, text, style, box, &lines, version }
+    }
+
+    // A long text being edited, `id` its id (made by the caller): add_long_text's element with
+    // `marks` drawn on the lines in view.
+    fn add_edited_text { mut ui: Ui, id: Id, text: []u8, style: TextStyle, box: Box, mut lines: TextLines, version: u32, marks: EditMarks } {
+        if not tree::can_record{ &ui } { return }
+        let long = text_lines::break_long{ &ui, own = id, text, style, box, &lines, version } ifnull { return }
+        _ = text_lines::draw_long{ &ui, long, text, box, lines, marks }
+    }
+
+    // Tells `lines` what edits did to the text they were broken for (`change`: text::note_change's),
+    // which is now `text` at `version`. The lines from the last one before the change that starts
+    // after a space or a newline are broken again, until one starts after a space or a newline
+    // past the change where an old one did: from there on the breaks are the old ones moved (a
+    // line there starts as a text of its own would, as for text that grew). So an edit costs the
+    // lines near it and a move of those after it, wherever it is in a megabyte. Breaks that are
+    // not ready, or were not broken for the text before the change (their length says), are left
+    // to be broken whole by the next break.
+    fn splice_text_lines { mut ui: Ui, mut lines: TextLines, text: []u8, change: text::Change, version: u32 } {
+        if not change.has { return }
+        let fits = lines.ready and lines.lines.len > 0 and text.len <= 4294967295 and change.lo <= change.old_hi and change.old_hi <= lines.len
+            and change.lo <= change.new_hi and change.new_hi <= text.len and lines.len - change.old_hi == text.len - change.new_hi
+        if not fits {
+            lines.ready = false
+            return
+        }
+        text_lines::splice{ &ui, &lines, text, change, version }
+    }
+
+    // The line byte `at` is on: the last that starts at or before it, or with `up` the line before
+    // when `at` is where that one broke inside a word (its end, the next one's start). 0 for
+    // breaks with no lines.
+    fn find_text_line { lines: TextLines, at: usize, up: bool } -> usize {
+        let all = list::items{ list = lines.lines }
+        if all.len == 0 { return 0 }
+        let k = text::find_line{ lines = all, at }
+        if up and k > 0 and @as(usize, all[k].start) == at and @as(usize, all[k - 1].end) == at { return k - 1 }
+        return k
+    }
+
+    // Where byte `at` of `text` stands among its breaks (find_text_line's line), and how far
+    // across that line the caret there is, in the font and size they were broken in: the line's
+    // run shaped whole (to the next line's start, less a newline), as it is drawn and picked in,
+    // so a pair kerned across the caret puts it where the glyphs meet.
+    fn locate_text_caret { mut ui: Ui, lines: TextLines, text: []u8, at: usize, up: bool } -> TextCaret {
+        let all = list::items{ list = lines.lines }
+        let to = @min(at, text.len)
+        if all.len == 0 { return TextCaret{ line = 0, x = text::measure_text{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font = lines.font, size = lines.size, text = text[..to] } } }
+        let k = find_text_line{ lines, at = to, up }
+        let start = @min(@as(usize, all[k].start), to)
+        let mut end = if k + 1 < all.len { @min(@as(usize, all[k + 1].start), text.len) } else { text.len }
+        if end > to and text[end - 1] == '\n' { end = end - 1 }
+        end = @max(end, to)
+        let x = text::locate_caret{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font = lines.font, size = lines.size, text = text[start..end], index = to - start }
+        return TextCaret{ line = k, x }
+    }
+
+    // The places at `x` pixels across line `line` of `text` (from the line's start, its alignment
+    // not counted): the caret place nearest (`at`) and the start of the character or cluster under
+    // it (`under`). Past the last line, the text's end.
+    fn pick_text_line { mut ui: Ui, lines: TextLines, text: []u8, line: usize, x: i32 } -> select::Picked {
+        let all = list::items{ list = lines.lines }
+        if line >= all.len { return select::Picked{ at = text.len, under = text.len } }
+        let l = all[line]
+        return select::pick_line{ &ui, font = lines.font, size = lines.size, text, start = @as(usize, l.start), end = @as(usize, l.end), x }
     }
 
     namespace text_lines {
@@ -109,10 +211,12 @@ namespace ui {
         }
 
         // The element of a long text broken by break_long, laid out by `box`, and the lines of it
-        // that show (foreseen), as paints; bytes `lo` to `hi` of the text are shown selected,
-        // behind their glyphs, in the theme's selection colour. Its element's index (NONE when
-        // it was not recorded).
-        fn draw_long { mut ui: Ui, long: Long, text: []u8, box: Box, lines: TextLines, lo: usize, hi: usize } -> u32 {
+        // that show (foreseen), as paints, with `marks` on them: bytes `marks.selected` shown
+        // selected, behind their glyphs, in the theme's selection colour; the caret and the hint
+        // (an edited text's). Its element's index (NONE when it was not recorded).
+        fn draw_long { mut ui: Ui, long: Long, text: []u8, box: Box, lines: TextLines, marks: EditMarks } -> u32 {
+            let lo = marks.selected.start
+            let hi = marks.selected.end
             let lh = long.lh
             let pad = long.pad
             let pads_y = @as(i64, pad.top) + @as(i64, pad.bottom)
@@ -167,6 +271,18 @@ namespace ui {
             while i < stop {
                 let line = all[@as(usize, i)]
                 let y = hold_pixels{ v = @as(i64, pad.top) + i * lh }
+                // A selected line end (the newline or the spaces after the line's text, up to the
+                // next line's start) shows as a block a third of a line wide after the text, so a
+                // selection of only a line break shows.
+                if marks.line_ends and @as(usize, i) + 1 < n {
+                    let tail_lo = @as(usize, line.end)
+                    let tail_hi = @as(usize, all[@as(usize, i) + 1].start)
+                    if tail_hi > tail_lo and lo < tail_hi and hi > tail_lo {
+                        let w = if line.end > line.start { text::measure_text{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text = text[line.start..line.end] } } else { 0 }
+                        paint_rect{ &ui, rect = Rect{ x = add_pixels{ a = get_line_x{ long, line }, b = w }, y, w = pick_max_i32{ a = 1, b = @as(i32, lh / 3) }, h = @as(i32, lh) },
+                            style = RectStyle{ fill = ui.theme.selection, .. } }
+                    }
+                }
                 i = i + 1
                 if line.end <= line.start { continue }
                 let x = get_line_x{ long, line }
@@ -192,6 +308,20 @@ namespace ui {
                     paint_text{ &ui, font, size, x, y, text = bytes, color = long.color }
                 } else {
                     paint_text_effect{ &ui, font, size, x, y, text = bytes, color = long.color, effect = long.effect }
+                }
+            }
+            if text.len == 0 and marks.hint.len > 0 and n > 0 {
+                paint_text{ &ui, font, size, x = get_line_x{ long, line = all[0] }, y = pad.top, text = marks.hint, color = marks.hint_color }
+            }
+            if marks.shown and n > 0 {
+                // The caret, on its line when that line is drawn, held inside the width the
+                // lines were broken at.
+                let c = locate_text_caret{ &ui, lines, text, at = marks.caret, up = marks.up }
+                if @as(i64, c.line) >= first and @as(i64, c.line) < stop {
+                    let room = pick_max_i32{ a = 0, b = sub_pixels{ a = long.width, b = marks.width } }
+                    let x = add_pixels{ a = get_line_x{ long, line = all[c.line] }, b = clamp_i32{ v = c.x, lo = 0, hi = room } }
+                    let y = hold_pixels{ v = @as(i64, pad.top) + @as(i64, c.line) * lh }
+                    paint_rect{ &ui, rect = Rect{ x, y, w = marks.width, h = @as(i32, lh) }, style = RectStyle{ fill = marks.color, .. } }
                 }
             }
             end{ &ui, scope }
@@ -252,7 +382,7 @@ namespace ui {
             if same_look and lines.version == version and lines.len == text.len { return }
             let mut grown = false
             let mut h = HASH_START
-            if same_look and text.len >= lines.len and lines.lines.len > 0 {
+            if same_look and lines.hashed and text.len >= lines.len and lines.lines.len > 0 {
                 let old = hash_on{ h = HASH_START, bytes = text[..lines.len] }
                 if old == lines.hash {
                     grown = true
@@ -273,6 +403,7 @@ namespace ui {
             lines.version = version
             lines.len = text.len
             lines.hash = hash_on{ h, bytes = text[start_hash..] }
+            lines.hashed = true
             // Line ends are u32: a text past that is broken as far as they reach.
             let end = if text.len > 4294967295 { 4294967295 } else { text.len }
             lines.ready = wrap_from{ &ui, &lines, text = text[..end], font, size, width, from }
@@ -281,38 +412,147 @@ namespace ui {
         // Wraps `text` from byte `from` on, appending to `lines`, a chunk of lines at a time; false
         // when memory ran out.
         fn wrap_from { mut ui: Ui, mut lines: TextLines, text: []u8, font: Font, size: i32, width: i32, from: usize } -> bool {
-            let mut at = from
-            while true {
-                list::reserve{ list = &lines.lines, extra = LINES_CHUNK } iferr {
+            let mut step = Step{ done = false, at = from, count = LINES_CHUNK }
+            while not step.done {
+                step = wrap_step{ &ui, out = &lines.lines, text, font, size, width, at = step.at, count = step.count } ifnull { return false }
+            }
+            return true
+        }
+
+        // Where wrapping in steps stands: done, or to go on at byte `at`, `count` lines at most.
+        struct Step { done: bool, at: usize, count: usize }
+
+        // A step of wrapping `text` from byte `at` into `out`, `count` lines at most. A full step
+        // goes on from its last line that starts fresh (after a space or a newline: the lines after
+        // it are dropped and made again), so every step breaks as a whole break would, whatever
+        // came before it (a hyphen breaks after a letter, which a step starting at a hyphen would
+        // not see); a full step with no such line is made again twice as long. Null when memory
+        // ran out (counted).
+        fn wrap_step { mut ui: Ui, mut out: list::List(text::Line, heap::Heap), text: []u8, font: Font, size: i32, width: i32, at: usize, count: usize } -> ?Step {
+            let n = out.len
+            let w = wrap_chunk{ &ui, out = &out, text, font, size, width, at, count } ifnull { return null }
+            if @as(usize, w.lines) < count { return Step{ done = true, at, count } }
+            if at + @as(usize, w.rest) >= text.len {
+                if not close_open_end{ &ui, out = &out, text } { return null }
+                return Step{ done = true, at, count }
+            }
+            let got = list::items{ list = out }
+            let mut back = got.len - 1
+            while back > n and not is_fresh_start{ text, start = @as(usize, got[back].start) } { back = back - 1 }
+            if back > n {
+                out.len = back
+                return Step{ done = false, at = @as(usize, got[back].start), count }
+            }
+            out.len = n
+            return Step{ done = false, at, count = count * 2 }
+        }
+
+        // Up to `count` lines of `text` from byte `at` on, appended to `out` (bytes of `text`);
+        // null when memory ran out (counted).
+        fn wrap_chunk { mut ui: Ui, mut out: list::List(text::Line, heap::Heap), text: []u8, font: Font, size: i32, width: i32, at: usize, count: usize } -> ?text::Wrapped {
+            list::reserve{ list = &out, extra = count } iferr {
+                report_drop{ &ui, kind = ProblemKind::lines_full }
+                return null
+            }
+            let n = out.len
+            let spare = out.items[n..n + count]
+            let w = text::wrap_text{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text = text[at..], width, lines = spare }
+            let base = @as(u32, at)
+            for &l in spare[..@as(usize, w.lines)] {
+                l.start = l.start + base
+                l.end = l.end + base
+            }
+            out.len = n + @as(usize, w.lines)
+            return w
+        }
+
+        // A full chunk that ended at the text's end may have left out the empty line after a
+        // newline there: added. False when memory ran out (counted).
+        fn close_open_end { mut ui: Ui, mut out: list::List(text::Line, heap::Heap), text: []u8 } -> bool {
+            let got = list::items{ list = out }
+            let ends_open = text.len > 0 and text[text.len - 1] == '\n'
+            if ends_open and (got.len == 0 or @as(usize, got[got.len - 1].start) != text.len) {
+                list::push{ list = &out, item = text::Line{ start = @as(u32, text.len), end = @as(u32, text.len), width = 0 } } iferr {
                     report_drop{ &ui, kind = ProblemKind::lines_full }
                     return false
                 }
-                let n = lines.lines.len
-                let spare = lines.lines.items[n..n + LINES_CHUNK]
-                let w = text::wrap_text{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text = text[at..], width, lines = spare }
-                let base = @as(u32, at)
-                for &l in spare[..@as(usize, w.lines)] {
-                    l.start = l.start + base
-                    l.end = l.end + base
-                }
-                lines.lines.len = n + @as(usize, w.lines)
-                if @as(usize, w.lines) < spare.len { return true }
-                let rest = at + @as(usize, w.rest)
-                if rest >= text.len {
-                    // The full chunk may have left out the empty line after a newline at the end.
-                    let got = list::items{ list = lines.lines }
-                    let ends_open = text.len > 0 and text[text.len - 1] == '\n'
-                    if ends_open and (got.len == 0 or @as(usize, got[got.len - 1].start) != text.len) {
-                        list::push{ list = &lines.lines, item = text::Line{ start = @as(u32, text.len), end = @as(u32, text.len), width = 0 } } iferr {
-                            report_drop{ &ui, kind = ProblemKind::lines_full }
-                            return false
-                        }
-                    }
-                    return true
-                }
-                at = rest
             }
             return true
+        }
+
+        // Whether a line starting at byte `start` of `text` starts as a text of its own would: at
+        // the text's start, or after a space or a newline.
+        fn is_fresh_start { text: []u8, start: usize } -> bool {
+            return start == 0 or (start <= text.len and (text[start - 1] == ' ' or text[start - 1] == '\n'))
+        }
+
+        // splice_text_lines, once it knows the breaks are those of the text before `change`.
+        fn splice { mut ui: Ui, mut lines: TextLines, text: []u8, change: text::Change, version: u32 } {
+            let old = list::items{ list = lines.lines }
+            // From the line before the one the change starts in, back to a fresh start (the bytes
+            // before the change are the same in both texts).
+            let k = text::find_line{ lines = old, at = change.lo }
+            let restart = find_restart{ lines = old[..@max(k, 1)], text }
+            let from = @as(usize, old[restart].start)
+            // The new lines, a step at a time, until one starts fresh past the change where an old
+            // one started: `join`, the old line the rest is kept from.
+            lines.spare.len = 0
+            let mut join = old.len
+            let mut step = Step{ done = false, at = from, count = SPLICE_STEP }
+            while not step.done {
+                let n = lines.spare.len
+                step = wrap_step{ &ui, out = &lines.spare, text, font = lines.font, size = lines.size, width = lines.width, at = step.at, count = step.count } ifnull {
+                    lines.ready = false
+                    return
+                }
+                let step_lines = list::items{ list = lines.spare }
+                for i in n..step_lines.len {
+                    let start = @as(usize, step_lines[i].start)
+                    if start <= change.new_hi or not is_fresh_start{ text, start } { continue }
+                    let was = start - change.new_hi + change.old_hi
+                    let j = text::find_line{ lines = old, at = was }
+                    if @as(usize, old[j].start) == was and j > k {
+                        join = j
+                        lines.spare.len = i
+                        step.done = true
+                        break
+                    }
+                }
+            }
+            // The old lines before `restart`, the new ones, then the old ones from `join` moved.
+            let made = lines.spare.len
+            let kept = old.len - join
+            let total = restart + made + kept
+            if total > lines.lines.len {
+                list::reserve{ list = &lines.lines, extra = total - lines.lines.len } iferr {
+                    report_drop{ &ui, kind = ProblemKind::lines_full }
+                    lines.ready = false
+                    return
+                }
+            }
+            let items = lines.lines.items
+            let to = restart + made
+            if to < join {
+                for i in 0..kept { items[to + i] = items[join + i] }
+            } else if to > join {
+                let mut i = kept
+                while i > 0 {
+                    i = i - 1
+                    items[to + i] = items[join + i]
+                }
+            }
+            for &l in items[to..to + kept] {
+                l.start = @as(u32, @as(usize, l.start) - change.old_hi + change.new_hi)
+                l.end = @as(u32, @as(usize, l.end) - change.old_hi + change.new_hi)
+            }
+            let fresh = list::items{ list = lines.spare }
+            for i in 0..made { items[restart + i] = fresh[i] }
+            lines.lines.len = total
+            lines.version = version
+            lines.len = text.len
+            lines.hashed = false
+            lines.breaks = lines.breaks +% 1
+            lines.from = from
         }
     }
 }

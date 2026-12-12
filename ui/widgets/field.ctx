@@ -51,6 +51,13 @@
 // time (`get_time`, the sum of `frame.dt`): the core reads no clock, and a focused field asks for
 // a frame at its caret's next show or hide (`ask_wake`, `Requests.wake`), two a second, so the blink goes on.
 //
+// The multi-line editor (editor.ctx, plan section 12.13) edits with this file's `Field` too: its
+// line breaks in `Field.lines` (`line_count` of them) make the caret's stops, words and steps go by the line a byte is on
+// (never the whole text, so a step in a megabyte costs a line), its typed and pasted line breaks
+// are kept (`breaks`), a tab becomes its spaces (`tab_width`), `read_only` takes the keys that would
+// change the text and does nothing, and every edit says what it changed (`change`), which the
+// editor tells its line breaks. Its history is this file's records in memory the program gives.
+//
 // The number entry is a field over a number: it shows `value` with `range.digits` digits, against
 // its end. A press and a drag sideways moves the value a step every four units the pointer goes; a
 // press that is released before it drags, or Enter while it has the focus, types over it, the whole
@@ -108,7 +115,7 @@ namespace ui {
                 f.caret = len
                 f.moved = true
             }
-            submitted = field::edit_field{ &ui, &f, &text, history, it, was_focused, rules, &values }
+            submitted = field::edit_field{ &ui, &f, &text, history, it, was_focused, rules, &values, keys = field::apply_key{ history, rules, _ } }
         } else {
             f.scroll = 0
             values.f[2] = 0.0
@@ -190,7 +197,7 @@ namespace ui {
                         shown_len = field::format_value{ v = value, range, into = digits[..] }
                         field::begin_typing{ &f, &edit, history, digits = digits[..shown_len], &values, value }
                     }
-                    submitted = field::edit_field{ &ui, &f, text = &edit, history, it, was_focused = true, rules, &values }
+                    submitted = field::edit_field{ &ui, &f, text = &edit, history, it, was_focused = true, rules, &values, keys = field::apply_key{ history, rules, _ } }
                     field::take_typed_value{ text = edit, range, &value }
                     if submitted { mode = field::NumberMode::idle }
                 }
@@ -228,13 +235,15 @@ namespace ui {
 
     namespace field {
         // The history ring's own header: where the undo records end, where the redo records end,
-        // the caret after the last edit that may merge (plus one; 0: none) and that edit's kind.
-        const HEADER: usize = 16
-        // A record: at, removed, inserted, caret before, anchor before (u32 each), then the removed
-        // bytes, the inserted bytes, and the record's whole length (u32) last, so the ring can be
-        // walked back from its end.
-        const RECORD_HEAD: usize = 20
-        const TRAILER: usize = 4
+        // the caret after the last edit that may merge (plus one; 0: none), each a u64, and that
+        // edit's kind.
+        const HEADER: usize = 32
+        // A record: at, removed, inserted, caret before, anchor before and its flags (bit 0: the
+        // caret stood at the end of the line before, `Field.up`), a u64 each, so a text of any
+        // length is recorded; then the removed bytes, the inserted bytes, and the record's whole
+        // length (u64) last, so the ring can be walked back from its end.
+        const RECORD_HEAD: usize = 48
+        const TRAILER: usize = 8
         // The caret is shown for this long, then hidden for as long, in seconds.
         const BLINK: f32 = 0.53
         // What a number entry's typed text may hold, in bytes: the start of the ring holds its
@@ -257,6 +266,15 @@ namespace ui {
             clicks: u8, unit_start: usize, unit_end: usize,
             blink: f32,
             moved: bool,
+            lines: []text::Line,        // the editor's line breaks (editor.ctx), the first `line_count` of them;
+            line_count: usize,          // none: one line, a field's
+            breaks: bool,               // typed and pasted line breaks are kept (the editor's); else each is a space
+            tab_width: u32,             // how many spaces a typed or pasted tab becomes
+            read_only: bool,            // the keys that would change the text are taken and do nothing
+            up: bool,                   // the caret stands at the end of the line before (the editor's TextEdit.up), kept by undo
+            stopped: bool,              // the key handler stopped the frame's input here (the editor: Enter submitted, Tab left for the focus)
+            stop_at: usize,             // then, the stroke of get_keys the rest of the input starts at
+            change: text::Change,       // what the edits since it was last cleared did to the text
         }
 
         // The look a field has: the field colour (the control's when it takes no input), its
@@ -290,6 +308,7 @@ namespace ui {
                 id, font, size, line, encoding, mask, area = Rect{ .. }, has_area = false,
                 caret_w = to_pixels{ ui, length = 1.0 }, end_align,
                 caret = 0, anchor = 0, scroll = 0, clicks = 1, unit_start = 0, unit_end = 0, blink = 0.0, moved = false,
+                lines = [], line_count = 0, breaks = false, tab_width = 1, read_only = false, up = false, stopped = false, stop_at = 0, change = text::Change{ .. },
             }
             if let r = get_rect{ ui, id } {
                 let pad = to_pixel_sides{ ui, insets = box.padding ifnull Insets{ .. } }
@@ -342,14 +361,24 @@ namespace ui {
             f.caret = pick_min_usize{ a = get_low{ v = values.i[0] }, b = len }
             f.anchor = pick_min_usize{ a = get_high{ v = values.i[0] }, b = len }
             f.scroll = @trunc(i32, get_low{ v = values.i[1] })
-            f.blink = values.f[0]
-            let clicks = values.f[1]
-            f.clicks = if clicks >= 2.5 { 3 } else if clicks >= 1.5 { 2 } else { 1 }
+            load_marks{ &f, values }
         }
 
         fn store_values { mut f: Field, mut values: Values, text: []u8, focused: bool, now: f32 } {
             values.i[0] = pack_pair{ lo = @saturate(u32, f.caret), hi = @saturate(u32, f.anchor) }
             values.i[1] = pack_pair{ lo = @trunc(u32, f.scroll), hi = hash_text{ text } }
+            store_marks{ &f, &values, focused, now }
+        }
+
+        // What the field and the editor both keep in the Ui's state: when the blink started, the
+        // presses of the last click, and whether it had the focus (Values.f[0], f[1], f[3]).
+        fn load_marks { mut f: Field, values: Values } {
+            f.blink = values.f[0]
+            let clicks = values.f[1]
+            f.clicks = if clicks >= 2.5 { 3 } else if clicks >= 1.5 { 2 } else { 1 }
+        }
+
+        fn store_marks { mut f: Field, mut values: Values, focused: bool, now: f32 } {
             if f.moved or not focused { f.blink = now }
             values.f[0] = f.blink
             values.f[1] = @as(f32, f.clicks)
@@ -372,18 +401,47 @@ namespace ui {
 
         // ---- characters, stops and words
 
+        // The bytes the caret steps over as one line around byte `at`: all of a field's text; in
+        // the editor the line of its breaks `at` is on, from its start to the next one's, less the
+        // newline that ends it (a stop of its own, stepped over as one).
+        fn get_span { f: Field, text: []u8, at: usize } -> text::Word {
+            let lines = f.lines[..@min(f.line_count, f.lines.len)]
+            if lines.len == 0 { return text::Word{ start = 0, end = text.len } }
+            let k = text::find_line{ lines, at }
+            let start = @min(@as(usize, lines[k].start), text.len)
+            let mut end = if k + 1 < lines.len { @min(@as(usize, lines[k + 1].start), text.len) } else { text.len }
+            if end > start and text[end - 1] == '\n' { end = end - 1 }
+            return text::Word{ start, end = @max(start, end) }
+        }
+
         // The place the caret may stand next to `index`, forward or back: a cluster's or a
-        // character's edge (core text), or a character's for a mask.
+        // character's edge (core text) on the line it is on, a newline as one, or a character's
+        // for a mask.
         fn step_stop { mut ui: Ui, f: Field, text: []u8, index: usize, forward: bool } -> usize {
             if f.mask.len > 0 {
                 return if forward { text::step_char{ text, at = index, encoding = f.encoding } } else { text::step_back_char{ text, at = index, encoding = f.encoding } }
             }
+            if f.line_count > 0 {
+                if forward and index < text.len and text[index] == '\n' { return index + 1 }
+                if not forward and index > 0 and index <= text.len and text[index - 1] == '\n' { return index - 1 }
+                if not forward and index == 0 { return 0 }
+                let span = get_span{ f, text, at = if forward { index } else { index - 1 } }
+                let i = @clamp(index, span.start, span.end)
+                return span.start + text::step_caret{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font = f.font, size = f.size, text = text[span.start..span.end], index = i - span.start, forward }
+            }
             return text::step_caret{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font = f.font, size = f.size, text, index, forward }
         }
 
-        // The stop at or before `index`: a character's start for a mask, else the core's.
+        // The stop at or before `index`: a character's start for a mask, else the core's, on the
+        // line it is on (a newline and a line's end are stops).
         fn snap_stop { mut ui: Ui, f: Field, text: []u8, index: usize } -> usize {
             if f.mask.len > 0 { return text::snap_char{ text, index, encoding = f.encoding } }
+            if f.line_count > 0 {
+                if index >= text.len { return text.len }
+                let span = get_span{ f, text, at = index }
+                if index >= span.end { return index }
+                return span.start + text::snap_caret{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font = f.font, size = f.size, text = text[span.start..span.end], index = index - span.start, encoding = f.encoding }
+            }
             return text::snap_caret{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font = f.font, size = f.size, text, index, encoding = f.encoding }
         }
 
@@ -467,12 +525,18 @@ namespace ui {
         fn move_caret { mut f: Field, to: usize, extend: bool } {
             f.caret = to
             if not extend { f.anchor = to }
+            f.up = false
             f.moved = true
         }
 
-        // One frame of a focused field's editing: the pointer, the keys in order, the typed text,
-        // a paste it asked for. True when Enter was pressed.
-        fn edit_field { mut ui: Ui, mut f: Field, mut text: TextBuf, history: []mut u8, it: Interaction, was_focused: bool, rules: TextRules, mut values: Values } -> bool {
+        // How a key stroke is applied: the field's `apply_key`, or the editor's, which takes its own
+        // keys and gives it the rest. True when it took the stroke.
+        type KeyFn = &fn{ mut ui: Ui, mut f: Field, mut text: TextBuf, k: KeyStroke, mut submitted: bool, mut values: Values } -> bool
+
+        // One frame of a focused field's editing: the pointer (a field's: the editor, which has no
+        // `area`, takes its own first), the keys in order through `keys`, the typed text, a paste it
+        // asked for. True when Enter was pressed.
+        fn edit_field { mut ui: Ui, mut f: Field, mut text: TextBuf, history: []mut u8, it: Interaction, was_focused: bool, rules: TextRules, mut values: Values, keys: KeyFn } -> bool {
             let mut submitted = false
             run_pointer{ &ui, &f, text = text.bytes[..get_len{ text }], it, was_focused }
             if f.moved { set_kind{ history, kind = Kind::none, after = 0 } }
@@ -484,14 +548,26 @@ namespace ui {
                 if pasted.len > 0 { _ = insert_text{ &ui, &f, &text, history, input = pasted, rules, kind = Kind::other } }
             }
             // Key strokes and typed text in the order they came: the text typed before each stroke
-            // goes in first.
+            // goes in first. A stroke that came before the press that gave it the focus this frame
+            // was not its (nor the text typed before it): left. A handler that stops the input
+            // (`f.stopped`: Enter submitted, Tab left for the focus) ends it there, `f.stop_at` the
+            // stroke the rest starts at, the text after it not taken.
+            let fresh = it.pressed and not was_focused
             let mut i: usize = 0
             while i < get_keys{ ui }.len {
                 let k = get_keys{ ui }[i]
                 let before = take_typed_before{ &ui, key = k }
+                if fresh and not k.after_press {
+                    i = i + 1
+                    continue
+                }
                 if before.len > 0 { _ = insert_text{ &ui, &f, &text, history, input = before, rules, kind = Kind::typing } }
-                let took = apply_key{ &ui, &f, &text, history, k, rules, &submitted, &values }
+                let took = keys{ &ui, &f, &text, k, &submitted, &values }
                 if took { take_key_at{ &ui, index = i } } else { i = i + 1 }
+                if f.stopped {
+                    f.stop_at = i
+                    return submitted
+                }
             }
             let typed = take_typed{ &ui }
             if typed.len > 0 { _ = insert_text{ &ui, &f, &text, history, input = typed, rules, kind = Kind::typing } }
@@ -503,6 +579,18 @@ namespace ui {
         fn run_pointer { mut ui: Ui, mut f: Field, text: []u8, it: Interaction, was_focused: bool } {
             if not f.has_area or not (it.pressed or it.held) { return }
             let picked = pick_at_pointer{ &ui, f = f, text }
+            if not it.pressed {
+                let p = get_pointer{ ui }
+                if p.x < f.area.x or p.x >= add_pixels{ a = f.area.x, b = f.area.w } { set_animating{ &ui } }
+            }
+            take_pointer{ &ui, &f, text, it, was_focused, picked }
+        }
+
+        // What a press or a drag of the pointer does at `picked`, where it is in the text (the
+        // field's and the editor's): a press places the caret (Shift on a focused one extends the
+        // selection to it), a second press selects the word under it, a third the paragraph;
+        // held, the far end follows by character, or by word after a double click.
+        fn take_pointer { mut ui: Ui, mut f: Field, text: []u8, it: Interaction, was_focused: bool, picked: Picked } {
             let at = picked.at
             let unit = get_unit_id{ id = f.id }
             if it.pressed {
@@ -522,8 +610,6 @@ namespace ui {
                 store_state{ &ui, id = unit, values = v }
                 return
             }
-            let p = get_pointer{ ui }
-            if p.x < f.area.x or p.x >= add_pixels{ a = f.area.x, b = f.area.w } { set_animating{ &ui } }
             if f.clicks == 1 {
                 if at != f.caret { move_caret{ &f, to = at, extend = true } }
                 return
@@ -543,10 +629,16 @@ namespace ui {
             f.moved = true
         }
 
-        // The word at `at` on stops; all of a masked text.
+        // The word at `at` on stops; all of a masked text. In the editor the stops are found in the
+        // lines the word is on, not the whole text.
         fn find_word { mut ui: Ui, f: Field, text: []u8, at: usize } -> text::Word {
             if f.mask.len > 0 { return text::Word{ start = 0, end = text.len } }
-            return text::find_word{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font = f.font, size = f.size, text, at, encoding = f.encoding }
+            if f.line_count == 0 { return text::find_word{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font = f.font, size = f.size, text, at, encoding = f.encoding } }
+            let w = text::find_word_at{ text, at, encoding = f.encoding }
+            let lo = get_span{ f, text, at = w.start }.start
+            let hi = @max(get_span{ f, text, at = if w.end > w.start { w.end - 1 } else { w.start } }.end, lo)
+            let g = text::find_word{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font = f.font, size = f.size, text = text[lo..hi], at = @clamp(at, lo, hi) - lo, encoding = f.encoding }
+            return text::Word{ start = lo + g.start, end = lo + g.end }
         }
 
         // Where a word step from the caret goes, on a stop: to an end of a masked text.
@@ -624,8 +716,10 @@ namespace ui {
                     } else if k.key == Key::x {
                         cut_selection{ &ui, &f, &text, history }
                     } else if k.key == Key::v {
-                        ask_paste{ &ui }
-                        values.f[2] = 1.0
+                        if not f.read_only {
+                            ask_paste{ &ui }
+                            values.f[2] = 1.0
+                        }
                     } else if k.key == Key::y or shift {
                         _ = redo_edit{ &f, &text, history }
                     } else {
@@ -649,10 +743,15 @@ namespace ui {
             }
         }
 
-        // Ctrl+X: the selection to the clipboard, then out of the text. Nothing for a mask.
+        // Ctrl+X: the selection to the clipboard, then out of the text; nothing for a mask, and
+        // nothing when the copy cannot hold all of it.
         fn cut_selection { mut ui: Ui, mut f: Field, mut text: TextBuf, history: []mut u8 } {
-            if f.caret == f.anchor or f.mask.len > 0 { return }
-            copy_text{ &ui, text = text.bytes[get_lo{ f }..get_hi{ f }] }
+            if f.caret == f.anchor or f.mask.len > 0 or f.read_only { return }
+            // Only what reached the copy goes out of the text.
+            if not copy_whole_text{ &ui, text = text.bytes[get_lo{ f }..get_hi{ f }] } {
+                report_drop{ &ui, kind = ProblemKind::text_full }
+                return
+            }
             delete_range{ &f, &text, history, lo = get_lo{ f }, hi = get_hi{ f }, kind = Kind::other }
         }
 
@@ -675,10 +774,12 @@ namespace ui {
             let len = get_len{ text }
             let b = if hi < len { hi } else { len }
             let a = if lo < b { lo } else { b }
-            if a == b { return }
-            _ = push_edit{ history, at = a, removed = text.bytes[a..b], inserted = 0, caret = f.caret, anchor = f.anchor, kind, input = "" }
+            if a == b or f.read_only { return }
+            _ = push_edit{ history, at = a, removed = text.bytes[a..b], inserted = 0, caret = f.caret, anchor = f.anchor, up = f.up, kind, input = "" }
             move_bytes{ buf = text.bytes, from = b, to = a, count = len - b }
             text.len = len - (b - a)
+            f.up = false
+            text::note_change{ change = &f.change, at = a, removed = b - a, inserted = 0 }
             f.caret = a
             f.anchor = a
             f.moved = true
@@ -687,9 +788,10 @@ namespace ui {
 
         // What of `input` goes in: its characters in order as far as `room` bytes and `chars`
         // characters go, each written to `out` from its start (when `out` is long enough for it).
-        // The number of bytes it takes. Line breaks and tabs are spaces; control characters, a
-        // byte that starts no UTF-8 sequence, and what the filter refuses are dropped.
-        fn take_input { input: []u8, encoding: Encoding, rules: TextRules, room: usize, chars: usize, out: []mut u8 } -> usize {
+        // The number of bytes it takes. A line break (CR, LF or CR LF) is a newline with `breaks`
+        // and a space without; a tab is `tab_width` spaces; control characters, a byte that starts
+        // no UTF-8 sequence, and what the filter refuses are dropped.
+        fn take_input { input: []u8, encoding: Encoding, rules: TextRules, room: usize, chars: usize, breaks: bool, tab_width: u32, out: []mut u8 } -> usize {
             let mut used: usize = 0
             let mut count: usize = 0
             let mut at: usize = 0
@@ -700,20 +802,29 @@ namespace ui {
                 at = at + step
                 let mut code = d.code
                 let mut bytes = input[start..start + step]
+                // A tab is that many spaces (`bytes` stands for one of them).
+                let mut times: usize = 1
                 if code == 13 and at < input.len and input[at] == 10 { at = at + 1 }
-                if code == 10 or code == 13 or code == 9 {
+                if code == 10 or code == 13 {
+                    code = if breaks { 10 } else { 32 }
+                    bytes = if breaks { "\n" } else { " " }
+                } else if code == 9 {
                     code = 32
                     bytes = " "
+                    times = @as(usize, tab_width)
                 }
-                if code < 32 or code == 127 { continue }
+                if (code < 32 and code != 10) or code == 127 { continue }
                 if encoding == Encoding::utf8 and code == BAD_CHAR and step == 1 { continue }
                 if encoding == Encoding::utf8 and code >= 0x80 and code < 0xA0 { continue }
                 if let filter = rules.filter {
                     if not filter{ c = code } { continue }
                 }
-                if count >= chars or bytes.len > room - used { break }
-                if used + bytes.len <= out.len { slice::copy(u8){ dst = out[used..used + bytes.len], src = bytes } }
-                used = used + bytes.len
+                let size = bytes.len * times
+                if count >= chars or size > room - used { break }
+                if used + size <= out.len {
+                    for k in 0..times { slice::copy(u8){ dst = out[used + k * bytes.len..used + (k + 1) * bytes.len], src = bytes } }
+                }
+                used = used + size
                 count = count + 1
             }
             return used
@@ -722,6 +833,7 @@ namespace ui {
         // Typed or pasted `input` in place of the selection, as far as it fits. False when none of
         // it went in (the selection is then left as it was).
         fn insert_text { mut ui: Ui, mut f: Field, mut text: TextBuf, history: []mut u8, input: []u8, rules: TextRules, kind: Kind } -> bool {
+            if f.read_only { return false }
             let len = get_len{ text }
             let lo = get_lo{ f }
             let hi = get_hi{ f }
@@ -732,17 +844,19 @@ namespace ui {
                 let most = @as(usize, rules.max_chars)
                 chars = if have < most { most - have } else { 0 }
             }
-            let n = take_input{ input, encoding = f.encoding, rules, room, chars, out = text.bytes[..0] }
+            let n = take_input{ input, encoding = f.encoding, rules, room, chars, breaks = f.breaks, tab_width = f.tab_width, out = text.bytes[..0] }
             if n == 0 { return false }
             let merges = kind == Kind::typing and hi == lo
             let record_kind = if merges { Kind::typing } else { Kind::other }
             let starts_word = n > 0 and input.len > 0 and text::classify{ code = decode_char{ text = input, at = 0, encoding = f.encoding }.code, encoding = f.encoding } != text::CharClass::space
-            let slot = push_edit{ history, at = lo, removed = text.bytes[lo..hi], inserted = n, caret = f.caret, anchor = f.anchor, kind = record_kind,
+            let slot = push_edit{ history, at = lo, removed = text.bytes[lo..hi], inserted = n, caret = f.caret, anchor = f.anchor, up = f.up, kind = record_kind,
                 input = if starts_word { "w" } else { " " } }
             // The tail moves to after the inserted bytes, then they are written where the selection was.
             move_bytes{ buf = text.bytes, from = hi, to = lo + n, count = len - hi }
-            _ = take_input{ input, encoding = f.encoding, rules, room, chars, out = text.bytes[lo..lo + n] }
+            _ = take_input{ input, encoding = f.encoding, rules, room, chars, breaks = f.breaks, tab_width = f.tab_width, out = text.bytes[lo..lo + n] }
             text.len = len - (hi - lo) + n
+            f.up = false
+            text::note_change{ change = &f.change, at = lo, removed = hi - lo, inserted = n }
             if let at = slot { slice::copy(u8){ dst = history[at..at + n], src = text.bytes[lo..lo + n] } }
             f.caret = lo + n
             f.anchor = lo + n
@@ -764,6 +878,17 @@ namespace ui {
             bytes[at + 3] = @trunc(u8, v >> 24)
         }
 
+        fn read_u64 { bytes: []u8, at: usize } -> usize {
+            let mut v: u64 = 0
+            for k in 0..8 { v = v | (@as(u64, bytes[at + k]) << @as(u64, k * 8)) }
+            return @saturate(usize, v)
+        }
+
+        fn write_u64 { bytes: []mut u8, at: usize, v: usize } {
+            let w = @as(u64, v)
+            for k in 0..8 { bytes[at + k] = @trunc(u8, w >> @as(u64, k * 8)) }
+        }
+
         fn clear_history { history: []mut u8 } {
             if history.len < HEADER { return }
             for &b in history[..HEADER] { b = 0 }
@@ -772,8 +897,8 @@ namespace ui {
         // The kind of the last edit and the caret after it, which the next one may merge with.
         fn set_kind { history: []mut u8, kind: Kind, after: usize } {
             if history.len < HEADER { return }
-            write_u32{ bytes = history, at = 8, v = if kind == Kind::none { 0 } else { @saturate(u32, after) + 1 } }
-            history[12] = @as(u8, kind)
+            write_u64{ bytes = history, at = 16, v = if kind == Kind::none or after == 18446744073709551615 { 0 } else { after + 1 } }
+            history[24] = @as(u8, kind)
         }
 
         // Where the undo records end and the redo records end, checked: a header that does not fit
@@ -783,8 +908,8 @@ namespace ui {
         fn read_marks { history: []mut u8 } -> Marks {
             if history.len < HEADER { return Marks{ done = 0, top = 0 } }
             let room = history.len - HEADER
-            let done = @as(usize, read_u32{ bytes = history, at = 0 })
-            let top = @as(usize, read_u32{ bytes = history, at = 4 })
+            let done = read_u64{ bytes = history, at = 0 }
+            let top = read_u64{ bytes = history, at = 8 }
             if done > top or top > room {
                 clear_history{ history }
                 return Marks{ done = 0, top = 0 }
@@ -793,33 +918,32 @@ namespace ui {
         }
 
         fn write_marks { history: []mut u8, done: usize, top: usize } {
-            write_u32{ bytes = history, at = 0, v = @as(u32, done) }
-            write_u32{ bytes = history, at = 4, v = @as(u32, top) }
+            write_u64{ bytes = history, at = 0, v = done }
+            write_u64{ bytes = history, at = 8, v = top }
         }
 
         // A record's fields, read at `start` of the records.
-        struct Record { start: usize, at: usize, removed: usize, inserted: usize, caret: usize, anchor: usize, size: usize }
+        struct Record { start: usize, at: usize, removed: usize, inserted: usize, caret: usize, anchor: usize, up: bool, size: usize }
 
         fn read_record { recs: []mut u8, start: usize, end: usize } -> ?Record {
-            if start + RECORD_HEAD + TRAILER > end { return null }
-            let r = Record{
-                start, at = read_u32{ bytes = recs, at = start },
-                removed = read_u32{ bytes = recs, at = start + 4 },
-                inserted = read_u32{ bytes = recs, at = start + 8 },
-                caret = read_u32{ bytes = recs, at = start + 12 },
-                anchor = read_u32{ bytes = recs, at = start + 16 }, size = 0,
+            if start > end or end - start < RECORD_HEAD + TRAILER { return null }
+            let removed = read_u64{ bytes = recs, at = start + 8 }
+            let inserted = read_u64{ bytes = recs, at = start + 16 }
+            if removed > end or inserted > end { return null }
+            let size = RECORD_HEAD + removed + inserted + TRAILER
+            if size > end - start { return null }
+            if read_u64{ bytes = recs, at = start + size - TRAILER } != size { return null }
+            return Record{
+                start, at = read_u64{ bytes = recs, at = start }, removed, inserted,
+                caret = read_u64{ bytes = recs, at = start + 24 }, anchor = read_u64{ bytes = recs, at = start + 32 },
+                up = (recs[start + 40] & 1) != 0, size,
             }
-            if r.removed > end or r.inserted > end { return null }
-            let size = RECORD_HEAD + r.removed + r.inserted + TRAILER
-            if start + size > end { return null }
-            if read_u32{ bytes = recs, at = start + size - TRAILER } != size { return null }
-            return Record{ start, at = r.at, removed = r.removed, inserted = r.inserted, caret = r.caret, anchor = r.anchor, size }
         }
 
         // The last undo record, which ends at `done`.
         fn read_last { recs: []mut u8, done: usize } -> ?Record {
             if done < RECORD_HEAD + TRAILER { return null }
-            let size = @as(usize, read_u32{ bytes = recs, at = done - TRAILER })
+            let size = read_u64{ bytes = recs, at = done - TRAILER }
             if size > done { return null }
             return read_record{ recs, start = done - size, end = done }
         }
@@ -827,26 +951,26 @@ namespace ui {
         // Records an edit about to be made: at `at`, `removed` (the bytes there now) gives way to
         // `inserted` bytes. The redo records go. A typing edit merges into the last record when it
         // goes on from where that one left the caret (`input` is " " when it starts with a space,
-        // and a word after a space starts a record of its own), and runs of Backspace and of Delete
+        // and a word after a space or a line break starts a record of its own), and runs of Backspace and of Delete
         // merge the same way. Where in `history` the inserted bytes are to be copied once they are
         // in the text; null when the edit was not recorded (it is larger than the ring, which is
         // then emptied, so an undo never skips over it).
-        fn push_edit { history: []mut u8, at: usize, removed: []u8, inserted: usize, caret: usize, anchor: usize, kind: Kind, input: []u8 } -> ?usize {
+        fn push_edit { history: []mut u8, at: usize, removed: []u8, inserted: usize, caret: usize, anchor: usize, up: bool, kind: Kind, input: []u8 } -> ?usize {
             if history.len < HEADER { return null }
             let marks = read_marks{ history }
             let recs = history[HEADER..]
             let mut done = marks.done
-            let last_after = @as(usize, read_u32{ bytes = history, at = 8 })
-            let last_kind = history[12]
+            let last_after = read_u64{ bytes = history, at = 16 }
+            let last_kind = history[24]
             if last_after > 0 and last_kind == @as(u8, kind) and kind != Kind::other {
                 if let last = read_last{ recs, done } {
                     let head = done - TRAILER
                     if kind == Kind::typing and removed.len == 0 and last.removed == 0 and last_after == at + 1 and last.at + last.inserted == at
                         and done + inserted <= recs.len {
                         let last_byte = if last.inserted > 0 { recs[last.start + RECORD_HEAD + last.inserted - 1] } else { ' ' }
-                        if not (last_byte == ' ' and input.len > 0 and input[0] != ' ') {
-                            write_u32{ bytes = recs, at = last.start + 8, v = @as(u32, last.inserted + inserted) }
-                            write_u32{ bytes = recs, at = head + inserted, v = @as(u32, last.size + inserted) }
+                        if not ((last_byte == ' ' or last_byte == '\n') and input.len > 0 and input[0] != ' ') {
+                            write_u64{ bytes = recs, at = last.start + 16, v = last.inserted + inserted }
+                            write_u64{ bytes = recs, at = head + inserted, v = last.size + inserted }
                             done = done + inserted
                             write_marks{ history, done, top = done }
                             return HEADER + head
@@ -858,9 +982,9 @@ namespace ui {
                         let body = last.start + RECORD_HEAD
                         move_bytes{ buf = recs, from = body, to = body + removed.len, count = last.removed }
                         slice::copy(u8){ dst = recs[body..body + removed.len], src = removed }
-                        write_u32{ bytes = recs, at = last.start, v = @as(u32, at) }
-                        write_u32{ bytes = recs, at = last.start + 4, v = @as(u32, last.removed + removed.len) }
-                        write_u32{ bytes = recs, at = head + removed.len, v = @as(u32, last.size + removed.len) }
+                        write_u64{ bytes = recs, at = last.start, v = at }
+                        write_u64{ bytes = recs, at = last.start + 8, v = last.removed + removed.len }
+                        write_u64{ bytes = recs, at = head + removed.len, v = last.size + removed.len }
                         done = done + removed.len
                         write_marks{ history, done, top = done }
                         return null
@@ -868,8 +992,8 @@ namespace ui {
                     if kind == Kind::delete and inserted == 0 and last.inserted == 0 and last.at == at and last_after == at + 1
                         and done + removed.len <= recs.len {
                         slice::copy(u8){ dst = recs[head..head + removed.len], src = removed }
-                        write_u32{ bytes = recs, at = last.start + 4, v = @as(u32, last.removed + removed.len) }
-                        write_u32{ bytes = recs, at = head + removed.len, v = @as(u32, last.size + removed.len) }
+                        write_u64{ bytes = recs, at = last.start + 8, v = last.removed + removed.len }
+                        write_u64{ bytes = recs, at = head + removed.len, v = last.size + removed.len }
                         done = done + removed.len
                         write_marks{ history, done, top = done }
                         return null
@@ -882,26 +1006,39 @@ namespace ui {
                 return null
             }
             // The oldest records go until the new one fits.
-            while done + size > recs.len {
-                let first = read_record{ recs, start = 0, end = done } ifnull {
-                    clear_history{ history }
-                    done = 0
-                    break
-                }
-                move_bytes{ buf = recs, from = first.size, to = 0, count = done - first.size }
-                done = done - first.size
-            }
+            if done + size > recs.len { done = drop_oldest{ history, most = recs.len - size } }
             let start = done
-            write_u32{ bytes = recs, at = start, v = @saturate(u32, at) }
-            write_u32{ bytes = recs, at = start + 4, v = @as(u32, removed.len) }
-            write_u32{ bytes = recs, at = start + 8, v = @as(u32, inserted) }
-            write_u32{ bytes = recs, at = start + 12, v = @saturate(u32, caret) }
-            write_u32{ bytes = recs, at = start + 16, v = @saturate(u32, anchor) }
+            write_u64{ bytes = recs, at = start, v = at }
+            write_u64{ bytes = recs, at = start + 8, v = removed.len }
+            write_u64{ bytes = recs, at = start + 16, v = inserted }
+            write_u64{ bytes = recs, at = start + 24, v = caret }
+            write_u64{ bytes = recs, at = start + 32, v = anchor }
+            write_u64{ bytes = recs, at = start + 40, v = @as(usize, up) }
             slice::copy(u8){ dst = recs[start + RECORD_HEAD..start + RECORD_HEAD + removed.len], src = removed }
-            write_u32{ bytes = recs, at = start + size - TRAILER, v = @as(u32, size) }
+            write_u64{ bytes = recs, at = start + size - TRAILER, v = size }
             done = done + size
             write_marks{ history, done, top = done }
             return HEADER + start + RECORD_HEAD + removed.len
+        }
+
+        // The oldest undo records out of `history` until those left take `most` bytes or less,
+        // moved down once; the redo records go. Where the undo records end now.
+        fn drop_oldest { history: []mut u8, most: usize } -> usize {
+            if history.len < HEADER { return 0 }
+            let marks = read_marks{ history }
+            let recs = history[HEADER..]
+            let mut first: usize = 0
+            while marks.done - first > most {
+                let r = read_record{ recs, start = first, end = marks.done } ifnull {
+                    clear_history{ history }
+                    return 0
+                }
+                first = first + r.size
+            }
+            let done = marks.done - first
+            move_bytes{ buf = recs, from = first, to = 0, count = done }
+            write_marks{ history, done, top = done }
+            return done
         }
 
         // Whether `text` holds `bytes` at `at`.
@@ -924,7 +1061,7 @@ namespace ui {
         // False when there is nothing to undo, or the text no longer holds what the record changed
         // (then the history is emptied, and the text left alone).
         fn undo_edit { mut f: Field, mut text: TextBuf, history: []mut u8 } -> bool {
-            if history.len < HEADER { return false }
+            if history.len < HEADER or f.read_only { return false }
             let marks = read_marks{ history }
             if marks.done == 0 { return false }
             let recs = history[HEADER..]
@@ -939,9 +1076,11 @@ namespace ui {
                 clear_history{ history }
                 return false
             }
+            text::note_change{ change = &f.change, at = r.at, removed = r.inserted, inserted = r.removed }
             let now = get_len{ text }
             f.caret = pick_min_usize{ a = r.caret, b = now }
             f.anchor = pick_min_usize{ a = r.anchor, b = now }
+            f.up = r.up
             f.moved = true
             write_marks{ history, done = r.start, top = marks.top }
             set_kind{ history, kind = Kind::none, after = 0 }
@@ -950,7 +1089,7 @@ namespace ui {
 
         // Ctrl+Y: the record undone last made again, the caret after what it put in.
         fn redo_edit { mut f: Field, mut text: TextBuf, history: []mut u8 } -> bool {
-            if history.len < HEADER { return false }
+            if history.len < HEADER or f.read_only { return false }
             let marks = read_marks{ history }
             if marks.done >= marks.top { return false }
             let recs = history[HEADER..]
@@ -965,8 +1104,10 @@ namespace ui {
                 clear_history{ history }
                 return false
             }
+            text::note_change{ change = &f.change, at = r.at, removed = r.removed, inserted = r.inserted }
             f.caret = r.at + r.inserted
             f.anchor = f.caret
+            f.up = false
             f.moved = true
             write_marks{ history, done = marks.done + r.size, top = marks.top }
             set_kind{ history, kind = Kind::none, after = 0 }

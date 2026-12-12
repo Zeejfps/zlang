@@ -91,8 +91,9 @@ namespace ui_sdl {
         text_input: bool, text_rect: Rect,         // whether OS text input is on, and its rectangle
         copy: []mut u8,                            // the clipboard text going out, NUL-terminated for SDL
         paste: []mut u8, paste_len: usize, has_paste: bool,   // the clipboard text coming in
+        long_paste: ?*mut u8,                      // a paste longer than `paste`, in SDL's own buffer until the next is read
         paste_window: Window,                      // the window whose frame asked for the paste
-        cut: u64,                                  // clipboard bytes that did not fit `copy` or `paste`
+        cut: u64,                                  // clipboard bytes that did not fit `copy` (SDL had no memory for a buffer of their own)
         watch: SystemWatch,                        // the system's theme: how it is asked, and its last answer
         title: *mut TitleWatch,                    // title bars' drags taken from the OS (title.ctx), on the heap
         follow: TitleFollow,                       // the title bar's drag the loop follows
@@ -109,8 +110,9 @@ namespace ui_sdl {
     // centred, and an OpenGL 4.1 core, forward-compatible context current on this thread, 8-bit
     // RGBA, double-buffered, no depth, which every window of the host draws with. `hidden` makes
     // no visible window, for drawing offscreen; the windows added to it are hidden too. `clipboard`
-    // is the most bytes of clipboard text the host carries each way; longer text is cut at a
-    // character and counted.
+    // is the size of the host's own buffers for clipboard text each way; longer text goes through a
+    // buffer of SDL's (set_clipboard, read_clipboard), and is cut at a character and counted only
+    // when SDL has no memory for it.
     fn open_gl_window(S) {
         mut sdl: Sdl, realloc: alloc::Fn(S), mut heap: S,
         title: cstr, width: i32, height: i32, hidden: bool, resizable: bool, clipboard: u32,
@@ -157,7 +159,7 @@ namespace ui_sdl {
             monitors = [Monitor{ .. }; 16], monitor_count = 0, owners = OwnerCalls{ .. },
             looks = Looks{ .. },
             focused = MAIN_WINDOW, text_input = false, text_rect = Rect{ x = 0, y = 0, w = 0, h = 0 },
-            copy, paste, paste_len = 0, has_paste = false, paste_window = MAIN_WINDOW, cut = 0, watch,
+            copy, paste, paste_len = 0, has_paste = false, long_paste = null, paste_window = MAIN_WINDOW, cut = 0, watch,
             title = &title_cell[0], follow = TitleFollow{ .. },
         }
         host.windows[0] = WindowSlot{
@@ -265,6 +267,7 @@ namespace ui_sdl {
     // an owner's owned windows down with it), the context, and what the host made.
     fn close_window { mut sdl: Sdl, mut host: Host } {
         free_cursors{ &sdl, looks = &host.looks }
+        drop_long_paste{ &sdl, &host }
         if host.text_input { SDL_StopTextInput{ &sdl } }
         if host.held != 0 { _ = SDL_CaptureMouse{ &sdl, enabled = 0 } }
         stop_watch{ &sdl, watch = &host.watch }
@@ -506,6 +509,7 @@ namespace ui_sdl {
         if not host.has_paste { return null }
         host.has_paste = false
         let window = if find_slot{ host, window = host.paste_window } != null { host.paste_window } else { MAIN_WINDOW }
+        if let p = host.long_paste { return Routed{ window, event = Event::paste{ text = @slice(p, host.paste_len) } } }
         return Routed{ window, event = Event::paste{ text = host.paste[..host.paste_len] } }
     }
 
@@ -797,16 +801,26 @@ namespace ui_sdl {
         _ = SDL_SetClipboardText{ &sdl, text = host.copy.ptr }
     }
 
+    // The clipboard into the host for `take_paste`: into `paste` when it fits, else kept in SDL's
+    // own buffer (`long_paste`) until the next paste is read or the host closes, so a paste of
+    // any length reaches the Ui (whose Capacity.paste the host does not know).
     fn read_clipboard { mut sdl: Sdl, mut host: Host } {
+        drop_long_paste{ &sdl, &host }
         let p = SDL_GetClipboardText{ &sdl } ifnull { return }
         let mut len: usize = 0
         while (p + len).* != 0 { len = len + 1 }
-        let text = @slice(p, len)
-        let n = fit_utf8{ text, room = host.paste.len }
-        host.cut = host.cut + @as(u64, len - n)
-        slice::copy(u8){ dst = host.paste[..n], src = text[..n] }
-        host.paste_len = n
         host.has_paste = true
+        host.paste_len = len
+        if len > host.paste.len {
+            host.long_paste = p
+            return
+        }
+        slice::copy(u8){ dst = host.paste[..len], src = @slice(p, len) }
         SDL_free{ &sdl, mem = p }
+    }
+
+    fn drop_long_paste { mut sdl: Sdl, mut host: Host } {
+        if let p = host.long_paste { SDL_free{ &sdl, mem = p } }
+        host.long_paste = null
     }
 }

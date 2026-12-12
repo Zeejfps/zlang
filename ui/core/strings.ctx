@@ -12,7 +12,7 @@ namespace ui {
             l10n::LangTable{ tag = "en-XA", cardinal = 4, ordinal = 10 },
         ]
 
-        const PIECES: [112]l10n::Piece = [
+        const PIECES: [126]l10n::Piece = [
             l10n::Piece{ kind = l10n::PieceKind::text, text = "Tab", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ţåƀ ŏñ⟧", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "Enter", .. },
@@ -123,6 +123,20 @@ namespace ui {
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ŕéļéåŝé ţö ðöçķ åţ ţĥé ƀöţţöɱ éðĝé ŏñé ţŵŏ ţĥŕéé⟧", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "Copy", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Çöþý ŏñé⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Select all", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ŝéļéçţ åļļ ŏñé ţŵŏ ţ⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Undo", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ûñðö ŏñé⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Redo", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ŕéðö ŏñé⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Cut", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Çûţ ŏñ⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Copy", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Çöþý ŏñé⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Paste", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Þåŝţé ŏñéŝ⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Delete", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ðéļéţé ŏñé ţ⟧", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "Select all", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ŝéļéçţ åļļ ŏñé ţŵŏ ţ⟧", .. },
         ]
@@ -400,5 +414,47 @@ namespace ui {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_48[..] }
         }
         const SPANS_48: [2]l10n::Span = [l10n::Span{ first = 110, count = 1, present = true }, l10n::Span{ first = 111, count = 1, present = true }]
+
+        // Takes the last change back.
+        fn edit_undo { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_49[..] }
+        }
+        const SPANS_49: [2]l10n::Span = [l10n::Span{ first = 112, count = 1, present = true }, l10n::Span{ first = 113, count = 1, present = true }]
+
+        // Makes the change taken back again.
+        fn edit_redo { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_50[..] }
+        }
+        const SPANS_50: [2]l10n::Span = [l10n::Span{ first = 114, count = 1, present = true }, l10n::Span{ first = 115, count = 1, present = true }]
+
+        // The selected text to the clipboard, and out of the text.
+        fn edit_cut { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_51[..] }
+        }
+        const SPANS_51: [2]l10n::Span = [l10n::Span{ first = 116, count = 1, present = true }, l10n::Span{ first = 117, count = 1, present = true }]
+
+        // The selected text to the clipboard.
+        fn edit_copy { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_52[..] }
+        }
+        const SPANS_52: [2]l10n::Span = [l10n::Span{ first = 118, count = 1, present = true }, l10n::Span{ first = 119, count = 1, present = true }]
+
+        // The clipboard's text in place of the selection.
+        fn edit_paste { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_53[..] }
+        }
+        const SPANS_53: [2]l10n::Span = [l10n::Span{ first = 120, count = 1, present = true }, l10n::Span{ first = 121, count = 1, present = true }]
+
+        // The selected text out of the text.
+        fn edit_delete { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_54[..] }
+        }
+        const SPANS_54: [2]l10n::Span = [l10n::Span{ first = 122, count = 1, present = true }, l10n::Span{ first = 123, count = 1, present = true }]
+
+        // All of the editor's text selected.
+        fn edit_select_all { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_55[..] }
+        }
+        const SPANS_55: [2]l10n::Span = [l10n::Span{ first = 124, count = 1, present = true }, l10n::Span{ first = 125, count = 1, present = true }]
     }
 }

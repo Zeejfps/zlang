@@ -1,0 +1,198 @@
+// The multi-line editor's tests (plan section 12.13, ui/widgets/editor.ctx). Each file a part:
+//
+//   keys.ctx     every editing key: typing and line breaks, the arrows by character and word
+//                across lines, Up and Down keeping the column through wrapped lines, Home and End
+//                by line then by paragraph, Page Up and Down, Shift extending, Ctrl+A, Backspace
+//                and Delete by character and word, typing over a selection, the clipboard, Enter
+//                and Tab in each mode, Up on the first line and Down on the last, a key the program
+//                takes first, read-only and not enabled, the program's calls, the requests
+//   undo.ctx     undo and redo: typing grouped by words and lines, deletes, a paste one record,
+//                the program's calls, a bounded history
+//   pointer.ctx  a click on a line and past its end, Shift and a click, double and triple clicks,
+//                drags by character and by word, a drag below the view scrolling it, a line broken
+//                inside a word, the context menu
+//   view.ctx     wrapping at the width, growing from the least to the most lines then scrolling
+//                with the caret in view, the wheel, a narrower view, goldens edit-1x, edit-1.5x
+//                and edit-en-XA (the menu in the test language)
+//   long.ctx     a megabyte pasted and typed after (time a frame, nothing dropped, the lines in
+//                view only), and the breaks told each edit always those a whole break gives
+//   fonts.ctx    UTF-8 and CJK in real fonts (skipped without them)
+//
+// The numbers, at scale 1 in the tests' font at the themes' 14 units: a character is 7 pixels wide
+// and a line 14 high. The editor is in a column at (10, 10) 216 wide; it is padded 8 across and 7
+// down, so its text starts at x 18 and its first line at y 17, line `n` of the text as drawn at
+// y 17 + 14 n, and a line holds 28 characters (200 pixels).
+
+use std::{arena, heap, slice}
+
+// The program's side: the editor's text, how it works, and what it answered.
+struct Scene {
+    edit: ui::TextEdit,
+    rules: ui::EditorRules,
+    enabled: bool,
+    width: f32,
+    second: bool,                   // a text field after the editor, where Tab goes
+    note: [32]u8, note_len: usize,
+    take_up: bool, taken: u32,      // the program takes Up itself while the editor has the focus
+    submits: u32, tops: u32, ends: u32, changes: u32,
+    last: ui::Editing,
+    send: bool,                     // on a submit the program takes the text (into `sent`) and empties the editor, as a composer does
+    sent: [256]u8, sent_len: usize,
+}
+
+fn make_scene { heap: *mut heap::Heap } -> Scene {
+    return Scene{
+        edit = ui::make_text_edit{ heap }, rules = ui::EditorRules{ .. }, enabled = true, width = 216.0,
+        second = false, note = [0; 32], note_len = 0, take_up = false, taken = 0,
+        submits = 0, tops = 0, ends = 0, changes = 0, last = ui::Editing{ .. }, send = false, sent = [0; 256], sent_len = 0,
+    }
+}
+
+// The scene's column: 216 units wide (`width`) at (10, 10) units.
+fn show_scene { mut ui: ui::Ui, mut s: Scene } {
+    let left = ui::to_pixel_position{ ui, position = 10.0 }
+    let w = ui::to_pixels{ ui, length = s.width }
+    let h = ui::to_pixels{ ui, length = 600.0 }
+    let mut box = ui::place_pixels{ rect = ui::Rect{ x = left, y = left, w, h } }
+    box.gap = ui.theme.gap
+    let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box }
+    if s.take_up and ui::is_focused{ ui, id = ui::make_id{ ui, name = "editor" } } {
+        while ui::take_key{ &ui, key = ui::Key::up, mods = 0 } { s.taken = s.taken + 1 }
+    }
+    let e = ui::add_text_editor{ &ui, label = "editor", edit = &s.edit, rules = s.rules, opts = ui::Opts{ enabled = s.enabled, .. } }
+    s.last = e
+    if e.submitted {
+        s.submits = s.submits + 1
+        if s.send {
+            let text = ui::get_edit_text{ edit = s.edit }
+            s.sent_len = @min(text.len, s.sent.len)
+            for k in 0..s.sent_len { s.sent[k] = text[k] }
+            ui::set_edit_text{ edit = &s.edit, text = "" } iferr {}
+        }
+    }
+    if e.up_at_top { s.tops = s.tops + 1 }
+    if e.down_at_end { s.ends = s.ends + 1 }
+    if e.changed { s.changes = s.changes + 1 }
+    if s.second {
+        let mut buf = ui::TextBuf{ bytes = s.note[..], len = s.note_len }
+        _ = ui::add_text_field{ &ui, label = "note", text = &buf, rules = ui::TextRules{ .. }, opts = ui::Opts{ .. } }
+        s.note_len = buf.len
+    }
+    ui::end{ &ui, scope = col }
+}
+
+// ---- driving it
+
+struct Rig { ui: ui::Ui, d: ui_test::Driver }
+
+// A Ui as the scripted tests' (scene.ctx), its copy and paste buffers `room` bytes, on a surface
+// 300 units square at `scale`.
+fn make_rig { mut heap: arena::Arena, scale: f32, room: u32 } -> !Rig {
+    let mut cap = get_small{}
+    cap.copy = room
+    cap.paste = room
+    let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap }
+    ui::set_theme{ &ui, theme = ui::make_dark_theme{} }
+    let def = try ui_test::make_test_font{ realloc = arena::alloc, &heap }
+    if let font = ui::add_font{ &ui, font = def } { ui.theme.font = font }
+    let icons = try ui_test::make_test_icon_font{ realloc = arena::alloc, &heap }
+    ui.theme.icons = ui::add_font{ &ui, font = icons }
+    let side = ui::round_pixels{ v = 300.0 * scale }
+    let d = try ui_test::make_driver{ realloc = arena::alloc, &heap, width = side, height = side, scale, dt = 0.125, clipboard = @as(usize, room) }
+    return Rig{ ui, d }
+}
+
+fn step { mut r: Rig, mut s: Scene } {
+    ui_test::step_frame{ d = &r.d, ui = &r.ui, show = show_scene{ &s, _ } }
+}
+
+// Frames until one asks for no other (the editor's lines are measured a frame late), at most eight.
+fn settle { mut r: Rig, mut s: Scene } {
+    let mut n: u32 = 0
+    while n < 8 {
+        step{ &r, &s }
+        n = n + 1
+        if n >= 2 and not r.d.requests.animating { break }
+    }
+}
+
+fn press_key { mut r: Rig, mut s: Scene, key: ui::Key, mods: u8 } {
+    _ = ui_test::tap_key{ ui = &r.ui, key, mods }
+    step{ &r, &s }
+}
+
+fn type_in { mut r: Rig, mut s: Scene, text: []u8 } {
+    _ = ui_test::type_text{ ui = &r.ui, text }
+    step{ &r, &s }
+}
+
+// `text` typed a byte a frame, as a person types.
+fn type_chars { mut r: Rig, mut s: Scene, text: []u8 } {
+    for c in text {
+        let one: [1]u8 = [c]
+        type_in{ &r, &s, text = one[..] }
+    }
+}
+
+fn get_text { s: *Scene } -> []u8 { return ui::get_edit_text{ edit = s.edit } }
+
+fn is_text { a: []u8, b: []u8 } -> bool { return slice::eq_bytes{ a, b } }
+
+// The editor's view's offset down, from its scroll node.
+fn get_view_y { ui: ui::Ui } -> i32 {
+    let n = ui::find_node{ ui, path = "editor/scroll" } ifnull { return -1 }
+    return @as(i32, n.value)
+}
+
+// The pixel a pixel right of the left edge of character `col` of line `line` as drawn, half a line
+// down (test font at scale 1), from the editor's node and its view's offset.
+fn find_spot { ui: ui::Ui, line: i32, col: i32 } -> ui::Point {
+    let n = ui::find_node{ ui, path = "editor" } ifnull { return ui::Point{ x = -1, y = -1 } }
+    return ui::Point{ x = n.rect.x + 8 + 7 * col + 1, y = n.rect.y + 7 + 14 * line + 7 - get_view_y{ ui } }
+}
+
+// A press of the left button at (x, y) (the `clicks`-th of a series), and its release, a frame each.
+fn click_at { mut r: Rig, mut s: Scene, x: i32, y: i32, clicks: u8 } {
+    _ = ui_test::move_pointer{ ui = &r.ui, x, y }
+    _ = ui_test::push_button{ ui = &r.ui, button = 0, down = true, clicks }
+    step{ &r, &s }
+    _ = ui_test::push_button{ ui = &r.ui, button = 0, down = false, clicks }
+    step{ &r, &s }
+}
+
+fn click_spot { mut r: Rig, mut s: Scene, line: i32, col: i32, clicks: u8 } {
+    let p = find_spot{ ui = r.ui, line, col }
+    click_at{ &r, &s, x = p.x, y = p.y, clicks }
+}
+
+// The scene with `text` in the editor, laid out, the editor focused by a click at its end.
+fn start_with { mut r: Rig, mut s: Scene, text: []u8 } -> ! {
+    try ui::set_edit_text{ edit = &s.edit, text }
+    ui::clear_edit_history{ edit = &s.edit }
+    settle{ &r, &s }
+    let n = ui::find_node{ ui = r.ui, path = "editor" } ifnull { return }
+    click_at{ &r, &s, x = n.rect.x + 12, y = n.rect.y + n.rect.h - 9, clicks = 1 }
+    ui::select_edit_text{ edit = &s.edit, anchor = text.len, caret = text.len }
+    step{ &r, &s }
+}
+
+fn is_sel { s: *Scene, anchor: usize, caret: usize } -> bool { return s.edit.anchor == anchor and s.edit.caret == caret }
+
+fn is_clean_rig { r: Rig } -> bool { return r.d.unclean == 0 }
+
+// Whether the last frame drew the caret (the text's colour, a pixel wide) at (x, y).
+fn has_caret_at { ui: ui::Ui, x: i32, y: i32 } -> bool {
+    let c = ui.theme.text
+    for i in 0..@as(usize, ui.draw.count) {
+        match ui.draw.cmds[i] {
+            rect{ rect, style } => {
+                if rect.w == 1 and rect.h == 14 and rect.x == x and rect.y == y and style.fill == c { return true }
+            }
+            else => {}
+        }
+    }
+    return false
+}
+
+// How many text shapes the last frame drew.
+fn count_texts { ui: ui::Ui } -> u32 { return count_text{ ui } }

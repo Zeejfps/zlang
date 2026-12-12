@@ -31,7 +31,7 @@
 // Drawing is pixels: the `paint_*` calls, `ui::draw`, and everything the core answers with
 // (`get_rect`, `measure_text`, the pointer, `Interaction.drag_x`, a node's rectangle).
 
-use std::{alloc, fmt, slice}
+use std::{alloc, fmt, heap, slice}
 
 namespace ui {
     // What the host says about a frame: the size of the surface in device pixels, how many device
@@ -49,7 +49,8 @@ namespace ui {
         states: u32 = 2048, nodes: u32 = 8192, fonts: u32 = 16, scopes: u32 = 128, layers: u32 = 64,
         lines: u32 = 8192, measures: u32 = 1024, shaped: u32 = 1024,
         long_texts: u32 = 1024,     // long texts (ui::add_long_text) a frame lays out and checks after it is solved
-        copy: u32 = 16777216,       // bytes of selected text a copy holds (ui::copy_selection); more is cut at a character and counted
+        copy: u32 = 65536,          // bytes a copy (copy_text, copy_selection) holds at first; more grows it on the heap given (give_heap), else is cut at a character and counted
+        paste: u32 = 65536,         // bytes of pasted text a frame takes at first (the host's answer to ask_paste); more grows it on the heap given, else is dropped and counted
     }
 
     // Behaviour the program may change at any time.
@@ -184,6 +185,7 @@ namespace ui {
         scroll: scroll::State,
         tween: tween::State,            // the kept tweens and the motion switch (ui/core/tween.ctx)
         select: select::State,          // the selectable texts of the frame and of the last one (ui/core/select.ctx)
+        heap: ?*mut heap::Heap,         // where the copy and paste buffers grow past their Capacity (give_heap); null: they do not
     }
 
     // Allocates every buffer once. The Ui is not generic, so nothing that takes one is.
@@ -213,8 +215,31 @@ namespace ui {
             ids, tree = tree_state, layout = layout_state, emit = emit_state,
             input = input_state, interact = interact_state, focus = focus_state, state = state_state,
             nodes = nodes_state, layers = layers_state, scroll = scroll_state, tween = tween_state,
-            select = select_state,
+            select = select_state, heap = null,
         }
+    }
+
+    // The heap the Ui grows its copy and paste buffers on when a copy or a paste is longer than
+    // they are (Capacity.copy, Capacity.paste are where they start): a program that copies and
+    // pastes text of any length gives one, which must outlive the Ui. A grown buffer goes back to
+    // it when it grows again. Without one a longer copy is cut and a longer paste dropped, counted.
+    fn give_heap { mut ui: Ui, heap: *mut heap::Heap } {
+        ui.heap = heap
+    }
+
+    // `buf` grown to hold `need` bytes, its first `keep` kept, on `heap` (twice its size at least,
+    // so a text that grows a piece at a time moves its bytes few times); one the heap gave before
+    // (`owned`) goes back to it. False with no heap or no memory: `buf` as it was.
+    fn grow_bytes { heap: ?*mut heap::Heap, mut buf: []mut u8, mut owned: bool, keep: usize, need: usize } -> bool {
+        if need <= buf.len { return true }
+        let h = heap ifnull { return false }
+        let fresh = alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = h, count = @max(need, buf.len * 2) } iferr { return false }
+        let kept = @min(keep, buf.len)
+        slice::copy(u8){ dst = fresh[..kept], src = buf[..kept] }
+        if owned { _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = h, mem = buf, count = 0 } iferr {} }
+        buf = fresh
+        owned = true
+        return true
     }
 
     // ---- the frame

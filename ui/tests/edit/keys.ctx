@@ -1,0 +1,422 @@
+// The editor's keys (plan section 12.13): each test a key or a family of them, from the text and
+// the caret the program reads back.
+
+use std::{Io, Mem, Test, heap}
+
+// Typing goes in at the caret, Enter puts a line break, and the caret follows.
+#test
+fn types_lines_at_the_caret { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    try start_with{ &r, &s, text = "" }
+    type_in{ &r, &s, text = "hello" }
+    press_key{ &r, &s, key = ui::Key::enter, mods = 0 }
+    type_in{ &r, &s, text = "world" }
+    // typing: Enter puts a line break between the two words, the caret after the second
+    @expect(&t, is_text{ a = get_text{ s = &s }, b = "hello\nworld" } and s.edit.caret == 11)
+    // typing: the caret is drawn on the second line after its five characters
+    @expect(&t, has_caret_at{ ui = r.ui, x = 18 + 35, y = 17 + 14 })
+    // typing: the program was told the text changed, and nothing was submitted
+    @expect(&t, s.changes >= 3 and s.submits == 0)
+    @expect(&t, is_clean_rig{ r })
+}
+
+// Left and Right step by character and over a line break as one; Ctrl by word, a line break a
+// space to them.
+#test
+fn steps_by_character_and_word_across_lines { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    try start_with{ &r, &s, text = "one two\nthree" }
+    ui::select_edit_text{ edit = &s.edit, anchor = 8, caret = 8 }
+    press_key{ &r, &s, key = ui::Key::left, mods = 0 }
+    let back_over_break = s.edit.caret == 7
+    press_key{ &r, &s, key = ui::Key::right, mods = 0 }
+    let on_over_break = s.edit.caret == 8
+    // arrows: a line break is one step either way
+    @expect(&t, back_over_break and on_over_break)
+    press_key{ &r, &s, key = ui::Key::left, mods = ui::MOD_CTRL }
+    let word_back = s.edit.caret == 4
+    press_key{ &r, &s, key = ui::Key::right, mods = ui::MOD_CTRL }
+    let word_on = s.edit.caret == 8
+    press_key{ &r, &s, key = ui::Key::right, mods = ui::MOD_CTRL }
+    let word_end = s.edit.caret == 13
+    // arrows: Ctrl steps by word, over the line break as over a space
+    @expect(&t, word_back and word_on and word_end)
+    press_key{ &r, &s, key = ui::Key::left, mods = ui::MOD_SHIFT | ui::MOD_CTRL }
+    // arrows: Shift extends
+    @expect(&t, is_sel{ s = &s, anchor = 13, caret = 8 })
+    press_key{ &r, &s, key = ui::Key::right, mods = 0 }
+    // arrows: Right collapses a selection to its end
+    @expect(&t, is_sel{ s = &s, anchor = 13, caret = 13 })
+    @expect(&t, is_clean_rig{ r })
+}
+
+// Up and Down go by line as drawn (wrapped lines too) and keep the column they began at through a
+// shorter line.
+#test
+fn moves_up_and_down_keeping_the_column { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    // Line 0: 20 characters; line 1: "ab"; lines 2 and 3: one paragraph of 34 characters, wrapped
+    // after 25 (its first word of 24 and the space) and a word of 9.
+    let text = "aaaaaaaaaaaaaaaaaaaa\nab\nbbbbbbbbbbbbbbbbbbbbbbbb ccccccccc"
+    try start_with{ &r, &s, text }
+    ui::select_edit_text{ edit = &s.edit, anchor = 15, caret = 15 }
+    press_key{ &r, &s, key = ui::Key::down, mods = 0 }
+    let short = s.edit.caret == 23
+    press_key{ &r, &s, key = ui::Key::down, mods = 0 }
+    let kept = s.edit.caret == 24 + 15
+    press_key{ &r, &s, key = ui::Key::down, mods = 0 }
+    let wrapped = s.edit.caret == 49 + 9
+    press_key{ &r, &s, key = ui::Key::up, mods = 0 }
+    press_key{ &r, &s, key = ui::Key::up, mods = 0 }
+    press_key{ &r, &s, key = ui::Key::up, mods = 0 }
+    let back = s.edit.caret == 15
+    // up and down: to the end of a short line, back to the column on the next, to the end of a
+    // wrapped line's shorter part, and up again to where it began
+    @expect(&t, short and kept and wrapped and back)
+    // up and down: the caret is drawn where it is
+    @expect(&t, has_caret_at{ ui = r.ui, x = 18 + 7 * 15, y = 17 })
+    press_key{ &r, &s, key = ui::Key::down, mods = ui::MOD_SHIFT }
+    // up and down: Shift extends
+    @expect(&t, is_sel{ s = &s, anchor = 15, caret = 23 })
+    @expect(&t, is_clean_rig{ r })
+}
+
+// Home and End go to the line as drawn, then with a second press to the paragraph's; Ctrl to the
+// text's.
+#test
+fn goes_home_and_end_by_line_then_paragraph { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    // A first line, then a paragraph wrapped after its 25th byte: "bbbb...b " / "ccc...c".
+    let text = "first\nbbbbbbbbbbbbbbbbbbbbbbbb ccccccccc"
+    try start_with{ &r, &s, text }
+    ui::select_edit_text{ edit = &s.edit, anchor = 34, caret = 34 }
+    press_key{ &r, &s, key = ui::Key::home, mods = 0 }
+    let line_start = s.edit.caret == 31
+    press_key{ &r, &s, key = ui::Key::home, mods = 0 }
+    let para_start = s.edit.caret == 6
+    press_key{ &r, &s, key = ui::Key::end, mods = 0 }
+    let line_end = s.edit.caret == 30
+    press_key{ &r, &s, key = ui::Key::end, mods = 0 }
+    let para_end = s.edit.caret == 40
+    // home and end: the line as drawn first, the paragraph with the second press
+    @expect(&t, line_start and para_start and line_end and para_end)
+    press_key{ &r, &s, key = ui::Key::home, mods = ui::MOD_CTRL | ui::MOD_SHIFT }
+    // home and end: Ctrl+Shift+Home selects to the text's start
+    @expect(&t, is_sel{ s = &s, anchor = 40, caret = 0 })
+    press_key{ &r, &s, key = ui::Key::end, mods = ui::MOD_CTRL }
+    @expect(&t, is_sel{ s = &s, anchor = 40, caret = 40 })
+    @expect(&t, is_clean_rig{ r })
+}
+
+// Page Up and Page Down move by the view's lines less one, stop at the first and last line, and
+// from there go to the text's ends.
+#test
+fn pages_up_and_down { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    s.rules = ui::EditorRules{ min_lines = 2, max_lines = 4, .. }
+    // Twenty lines "00" to "19", three bytes each.
+    let text = "00\n01\n02\n03\n04\n05\n06\n07\n08\n09\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19"
+    try start_with{ &r, &s, text }
+    ui::select_edit_text{ edit = &s.edit, anchor = 1, caret = 1 }
+    step{ &r, &s }
+    press_key{ &r, &s, key = ui::Key::page_down, mods = 0 }
+    let one = s.edit.caret == 3 * 3 + 1
+    press_key{ &r, &s, key = ui::Key::page_down, mods = 0 }
+    let two = s.edit.caret == 6 * 3 + 1
+    // pages: three lines a page (four in view, less one), the column kept
+    @expect(&t, one and two)
+    // pages: the view follows the caret, its line the last in view
+    @expect(&t, get_view_y{ ui = r.ui } == (6 - 3) * 14)
+    for _ in 0..5 { press_key{ &r, &s, key = ui::Key::page_down, mods = 0 } }
+    let last_line = s.edit.caret == 19 * 3 + 1
+    press_key{ &r, &s, key = ui::Key::page_down, mods = 0 }
+    let at_end = s.edit.caret == text.len
+    // pages: past the end the last line, then the text's end
+    @expect(&t, last_line and at_end)
+    press_key{ &r, &s, key = ui::Key::page_up, mods = ui::MOD_SHIFT }
+    // pages: Shift extends
+    @expect(&t, is_sel{ s = &s, anchor = text.len, caret = 16 * 3 + 2 })
+    @expect(&t, is_clean_rig{ r })
+}
+
+// Backspace and Delete take the selection, a character (a two-byte one whole, a line break as
+// one) or with Ctrl a word.
+#test
+fn deletes_by_character_word_and_selection { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    try start_with{ &r, &s, text = "café one\ntwo three" }
+    ui::select_edit_text{ edit = &s.edit, anchor = 10, caret = 10 }
+    press_key{ &r, &s, key = ui::Key::backspace, mods = 0 }
+    // deletes: Backspace at a line's start joins it to the line before
+    @expect(&t, is_text{ a = get_text{ s = &s }, b = "café onetwo three" } and s.edit.caret == 9)
+    ui::select_edit_text{ edit = &s.edit, anchor = 5, caret = 5 }
+    press_key{ &r, &s, key = ui::Key::backspace, mods = 0 }
+    // deletes: Backspace after é takes both its bytes
+    @expect(&t, is_text{ a = get_text{ s = &s }, b = "caf onetwo three" } and s.edit.caret == 3)
+    ui::select_edit_text{ edit = &s.edit, anchor = 4, caret = 4 }
+    press_key{ &r, &s, key = ui::Key::delete, mods = ui::MOD_CTRL }
+    // deletes: Ctrl+Delete takes the word after the caret and the space after it
+    @expect(&t, is_text{ a = get_text{ s = &s }, b = "caf three" })
+    press_key{ &r, &s, key = ui::Key::end, mods = ui::MOD_CTRL }
+    press_key{ &r, &s, key = ui::Key::backspace, mods = ui::MOD_CTRL }
+    // deletes: Ctrl+Backspace takes the word before
+    @expect(&t, is_text{ a = get_text{ s = &s }, b = "caf " })
+    ui::select_edit_text{ edit = &s.edit, anchor = 1, caret = 3 }
+    press_key{ &r, &s, key = ui::Key::delete, mods = 0 }
+    // deletes: Delete takes the selection
+    @expect(&t, is_text{ a = get_text{ s = &s }, b = "c " } and s.edit.caret == 1)
+    @expect(&t, is_clean_rig{ r })
+}
+
+// Typed text and a line break replace the selection, across lines too; Ctrl+A selects it all.
+#test
+fn types_over_a_selection { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    try start_with{ &r, &s, text = "one\ntwo\nthree" }
+    ui::select_edit_text{ edit = &s.edit, anchor = 2, caret = 9 }
+    type_in{ &r, &s, text = "X" }
+    // typing: over a selection of two lines
+    @expect(&t, is_text{ a = get_text{ s = &s }, b = "onXhree" } and s.edit.caret == 3)
+    press_key{ &r, &s, key = ui::Key::a, mods = ui::MOD_CTRL }
+    // typing: Ctrl+A selects the whole text
+    @expect(&t, is_sel{ s = &s, anchor = 0, caret = 7 })
+    press_key{ &r, &s, key = ui::Key::enter, mods = 0 }
+    // typing: Enter over the selection leaves a line break
+    @expect(&t, is_text{ a = get_text{ s = &s }, b = "\n" } and s.edit.caret == 1)
+    @expect(&t, is_clean_rig{ r })
+}
+
+// Copy, cut and paste of several lines; a paste's CR LF and CR become line breaks and a tab its
+// spaces.
+#test
+fn copies_cuts_and_pastes_lines { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    try start_with{ &r, &s, text = "one\ntwo\nthree" }
+    ui::select_edit_text{ edit = &s.edit, anchor = 2, caret = 9 }
+    press_key{ &r, &s, key = ui::Key::c, mods = ui::MOD_CTRL }
+    // clipboard: Ctrl+C copies the lines selected
+    @expect(&t, is_text{ a = ui_test::get_clipboard{ d = r.d }, b = "e\ntwo\nt" } and is_text{ a = get_text{ s = &s }, b = "one\ntwo\nthree" })
+    press_key{ &r, &s, key = ui::Key::x, mods = ui::MOD_CTRL }
+    // clipboard: Ctrl+X copies and takes them
+    @expect(&t, is_text{ a = ui_test::get_clipboard{ d = r.d }, b = "e\ntwo\nt" } and is_text{ a = get_text{ s = &s }, b = "onhree" })
+    ui_test::set_clipboard{ d = &r.d, text = "a\r\nb\rc\td" }
+    press_key{ &r, &s, key = ui::Key::v, mods = ui::MOD_CTRL }
+    step{ &r, &s }
+    // clipboard: a paste's line breaks are LF, its tab four spaces
+    @expect(&t, is_text{ a = get_text{ s = &s }, b = "ona\nb\nc    dhree" } and s.edit.caret == 12)
+    @expect(&t, is_clean_rig{ r })
+}
+
+// Enter submits with EnterKey::submit and Shift+Enter puts the line break; with EnterKey::newline
+// Enter puts it and nothing is submitted.
+#test
+fn submits_on_enter_or_breaks_the_line { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    s.rules = ui::EditorRules{ enter = ui::EnterKey::submit, min_lines = 2, max_lines = 12, tab = ui::TabKey::focus, .. }
+    try start_with{ &r, &s, text = "" }
+    type_in{ &r, &s, text = "a" }
+    press_key{ &r, &s, key = ui::Key::enter, mods = ui::MOD_SHIFT }
+    type_in{ &r, &s, text = "b" }
+    // enter: Shift+Enter puts a line break, nothing submitted
+    @expect(&t, is_text{ a = get_text{ s = &s }, b = "a\nb" } and s.submits == 0)
+    press_key{ &r, &s, key = ui::Key::enter, mods = 0 }
+    // enter: Enter submits and leaves the text to the program
+    @expect(&t, s.submits == 1 and is_text{ a = get_text{ s = &s }, b = "a\nb" })
+    s.rules.enter = ui::EnterKey::newline
+    press_key{ &r, &s, key = ui::Key::enter, mods = 0 }
+    // enter: with EnterKey::newline Enter puts the line break
+    @expect(&t, s.submits == 1 and is_text{ a = get_text{ s = &s }, b = "a\nb\n" })
+    @expect(&t, is_clean_rig{ r })
+}
+
+// Tab puts its spaces with TabKey::spaces and moves the focus to the next field with TabKey::focus.
+#test
+fn puts_spaces_or_moves_the_focus_on_tab { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    s.second = true
+    s.rules = ui::EditorRules{ tab = ui::TabKey::spaces, tab_spaces = 2, .. }
+    try start_with{ &r, &s, text = "x" }
+    press_key{ &r, &s, key = ui::Key::tab, mods = 0 }
+    // tab: two spaces at the caret, the focus kept
+    @expect(&t, is_text{ a = get_text{ s = &s }, b = "x  " } and s.last.focused)
+    s.rules.tab = ui::TabKey::focus
+    press_key{ &r, &s, key = ui::Key::tab, mods = 0 }
+    step{ &r, &s }
+    // tab: with TabKey::focus the focus goes on to the field after it, the text as it was
+    @expect(&t, is_text{ a = get_text{ s = &s }, b = "x  " } and not s.last.focused)
+    @expect(&t, is_clean_rig{ r })
+}
+
+// Up on the first line and Down on the last answer the program and leave the caret; a program that
+// takes Up itself first gets it, and the editor does not.
+#test
+fn answers_up_at_the_top_and_down_at_the_end { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    try start_with{ &r, &s, text = "one\ntwo" }
+    ui::select_edit_text{ edit = &s.edit, anchor = 2, caret = 2 }
+    press_key{ &r, &s, key = ui::Key::up, mods = 0 }
+    // up at the top: answered, the caret where it was
+    @expect(&t, s.tops == 1 and s.edit.caret == 2)
+    press_key{ &r, &s, key = ui::Key::down, mods = 0 }
+    press_key{ &r, &s, key = ui::Key::down, mods = 0 }
+    // down at the end: answered once on the last line, the caret on it
+    @expect(&t, s.ends == 1 and s.edit.caret == 6)
+    s.take_up = true
+    press_key{ &r, &s, key = ui::Key::up, mods = 0 }
+    // the program's keys first: Up taken by the program, the caret left
+    @expect(&t, s.taken == 1 and s.edit.caret == 6)
+    @expect(&t, is_clean_rig{ r })
+}
+
+// Read-only: the caret moves, the text is selected and copied, and nothing changes it.
+#test
+fn reads_only_when_read_only { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    s.rules = ui::EditorRules{ read_only = true, .. }
+    try start_with{ &r, &s, text = "one\ntwo" }
+    type_in{ &r, &s, text = "x" }
+    press_key{ &r, &s, key = ui::Key::backspace, mods = 0 }
+    press_key{ &r, &s, key = ui::Key::enter, mods = 0 }
+    ui_test::set_clipboard{ d = &r.d, text = "pasted" }
+    press_key{ &r, &s, key = ui::Key::v, mods = ui::MOD_CTRL }
+    step{ &r, &s }
+    // read-only: typing, Backspace, Enter and a paste change nothing
+    @expect(&t, is_text{ a = get_text{ s = &s }, b = "one\ntwo" } and s.changes == 0)
+    press_key{ &r, &s, key = ui::Key::home, mods = ui::MOD_SHIFT }
+    press_key{ &r, &s, key = ui::Key::x, mods = ui::MOD_CTRL }
+    press_key{ &r, &s, key = ui::Key::c, mods = ui::MOD_CTRL }
+    // read-only: the caret moves and selects, Ctrl+X cuts nothing, Ctrl+C copies
+    @expect(&t, is_sel{ s = &s, anchor = 7, caret = 4 } and is_text{ a = get_text{ s = &s }, b = "one\ntwo" } and is_text{ a = ui_test::get_clipboard{ d = r.d }, b = "two" })
+    // read-only: no OS text input is asked for
+    @expect(&t, not r.d.requests.text_input)
+    @expect(&t, is_clean_rig{ r })
+}
+
+// Not enabled: a click does not focus it and typing goes nowhere.
+#test
+fn takes_nothing_when_not_enabled { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    s.enabled = false
+    try start_with{ &r, &s, text = "one" }
+    type_in{ &r, &s, text = "x" }
+    // not enabled: not focused, the text as it was
+    @expect(&t, not s.last.focused and is_text{ a = get_text{ s = &s }, b = "one" })
+    @expect(&t, is_clean_rig{ r })
+}
+
+// The program's calls: set_edit_text, insert_edit_text in place of the selection,
+// select_edit_text held to the text and to characters; the editor draws what they made.
+#test
+fn takes_the_programs_changes { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    try start_with{ &r, &s, text = "draft" }
+    try ui::set_edit_text{ edit = &s.edit, text = "see @" }
+    ui::select_edit_text{ edit = &s.edit, anchor = 4, caret = 5 }
+    try ui::insert_edit_text{ edit = &s.edit, text = "src/main.ctx" }
+    step{ &r, &s }
+    // the program's calls: the selection replaced, the caret after what went in
+    @expect(&t, is_text{ a = get_text{ s = &s }, b = "see src/main.ctx" } and s.edit.caret == 16)
+    // the program's calls: the caret drawn after it, at character 16
+    step{ &r, &s }
+    @expect(&t, has_caret_at{ ui = r.ui, x = 18 + 7 * 16, y = 17 } or not r.d.requests.text_input)
+    ui::select_edit_text{ edit = &s.edit, anchor = 100, caret = 2 }
+    // the program's calls: a selection held to the text
+    @expect(&t, is_sel{ s = &s, anchor = 16, caret = 2 })
+    try ui::set_edit_text{ edit = &s.edit, text = "é" }
+    ui::select_edit_text{ edit = &s.edit, anchor = 1, caret = 1 }
+    // the program's calls: a place inside a character goes to its start
+    @expect(&t, is_sel{ s = &s, anchor = 0, caret = 0 })
+    @expect(&t, is_clean_rig{ r })
+}
+
+// Focused, it asks for OS text input with the caret's rectangle, a frame at the caret's next
+// blink, and shows the I-beam over its text.
+#test
+fn asks_for_text_input_at_the_caret { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    try start_with{ &r, &s, text = "one\ntwo" }
+    ui::select_edit_text{ edit = &s.edit, anchor = 6, caret = 6 }
+    step{ &r, &s }
+    step{ &r, &s }
+    let rect = r.d.requests.text_rect
+    // text input: on, its rectangle the caret's, after "tw" on the second line
+    @expect(&t, r.d.requests.text_input and rect.x == 18 + 14 and rect.y == 17 + 14 and rect.w == 1 and rect.h == 14)
+    // text input: a frame asked at the caret's next blink
+    @expect(&t, r.d.requests.wake != null)
+    let p = find_spot{ ui = r.ui, line = 0, col = 1 }
+    _ = ui_test::move_pointer{ ui = &r.ui, x = p.x, y = p.y }
+    step{ &r, &s }
+    step{ &r, &s }
+    // text input: the I-beam over the text
+    @expect(&t, r.d.requests.cursor == ui::Cursor::text)
+    @expect(&t, is_clean_rig{ r })
+}
+
+// Typed text and strokes of one frame are applied in the order they came, each stroke on the lines
+// as the edits before it left them: "ab", Enter, "cd", Up, "X" puts X on the first line, at the
+// column the caret had on the second.
+#test
+fn applies_a_frames_keys_on_the_lines_its_typing_made { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut r = try make_rig{ heap = &arena, scale = 1.0, room = 65536 }
+    let mut s = make_scene{ heap = &h }
+    try start_with{ &r, &s, text = "" }
+    _ = ui_test::type_text{ ui = &r.ui, text = "ab" }
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::enter, mods = 0 }
+    _ = ui_test::type_text{ ui = &r.ui, text = "cd" }
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::up, mods = 0 }
+    _ = ui_test::type_text{ ui = &r.ui, text = "X" }
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::end, mods = ui::MOD_CTRL }
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::left, mods = ui::MOD_CTRL }
+    _ = ui_test::type_text{ ui = &r.ui, text = "Y" }
+    step{ &r, &s }
+    // one frame: Up went to the first line's column 2, Ctrl+Left to the second line's word
+    @expect(&t, is_text{ a = get_text{ s = &s }, b = "abX\nYcd" } and s.edit.caret == 5)
+    @expect(&t, is_clean_rig{ r })
+}

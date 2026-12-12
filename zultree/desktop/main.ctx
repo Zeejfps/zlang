@@ -154,7 +154,7 @@ fn main {
     let mut app = desk::make_app{ client = client::new_client{ heap = &h }, server = opts.server, heap = &h, layouts, settings }
     if opts.thread != 0 { desk::show_thread{ &app, &mailbox, &mem, thread = opts.thread } }
     let mut log: [16384]u8
-    let code = run{ &io, &sdl, lib = fonts_lib, &mem, &clock, &mailbox, face, icons, &heap, &fs, app, opts, forced, system_lang, folder, fresh = fresh[..fresh_len], frozen, log = log[..] } iferr err{ error } {
+    let code = run{ &io, &sdl, lib = fonts_lib, &mem, &clock, &mailbox, face, icons, &heap, clip_heap = &h, &fs, app, opts, forced, system_lang, folder, fresh = fresh[..fresh_len], frozen, log = log[..] } iferr err{ error } {
         ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
         _ = task::cancel{ &threads, task = &link }
         return 1
@@ -243,7 +243,7 @@ struct Shell {
 
 fn run {
     mut io: Io, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, mut mem: Mem, mut clock: Clock, mut mailbox: sync::Guarded(client::Mailbox),
-    face: ui_fonts::Face, icons: ?ui_fonts::Face, mut heap: arena::Arena, mut fs: Fs, app: desk::App, opts: Options, forced: ?l10n::Lang, system_lang: l10n::Lang,
+    face: ui_fonts::Face, icons: ?ui_fonts::Face, mut heap: arena::Arena, clip_heap: *mut heap::Heap, mut fs: Fs, app: desk::App, opts: Options, forced: ?l10n::Lang, system_lang: l10n::Lang,
     folder: []u8, fresh: []u8, frozen: bool, log: []mut u8,
 } -> !i32 {
     let mut d = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "zultree", opts = opts.host, least_width = WIDTH_LEAST, least_height = HEIGHT_LEAST, log }
@@ -255,7 +255,11 @@ fn run {
     // length, so the frame's buffers are the dock's and the panels' worth.
     let cap = ui::Capacity{ elements = 16384, .. }
     let mut uis: [10]ui::Ui
-    for k in 0..DOCK_UIS { uis[k] = try ui_fonts::make_text_ui{ &lib, &heap, face, icons, lang, cap } }
+    for k in 0..DOCK_UIS {
+        uis[k] = try ui_fonts::make_text_ui{ &lib, &heap, face, icons, lang, cap }
+        // Where its copy and paste buffers grow: a composer's paste of any length.
+        ui::give_heap{ ui = &uis[k], heap = clip_heap }
+    }
     let docks = try ui_desk::open_docks{ desk = &d, &sdl, zoom = opts.host.scale, opacity = 0.6, title = tr::window_title{ lang } }
     let mut shell = Shell{
         app, docks, forced, system_lang, theme = if opts.theme_given { opts.host.theme } else { null }, system_dark = ui_sdl::get_system_theme{ &sdl, host = &d.host } == ui_sdl::SystemTheme::dark,
