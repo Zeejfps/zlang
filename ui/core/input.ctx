@@ -319,9 +319,31 @@ namespace ui {
 
     // ---- requests: what the host applies after the frame
 
-    // The pointer's look for after this frame; the last call of a frame wins.
+    // The pointer's look for after this frame, asked by what the pointer is over (a widget
+    // hovered); the last call of a frame wins. A `hold_cursor` of the same frame wins over it.
     fn set_cursor { mut ui: Ui, cursor: Cursor } {
         ui.input.asked.cursor = cursor
+    }
+
+    // The pointer's look for after this frame, asked by what holds the pointer (a press dragged:
+    // a splitter's bar, a window's grip, a drag and drop): it wins over every `set_cursor` of the
+    // frame, whatever was recorded after it, so a drag keeps its look over other widgets until the
+    // button comes up. The last hold of a frame wins. It holds only while a pointer button is down
+    // in the frame's input: on the frame of the release the look is what the pointer is over.
+    fn hold_cursor { mut ui: Ui, cursor: Cursor } {
+        for down in ui.input.now.down {
+            if down {
+                ui.input.held_cursor = cursor
+                return
+            }
+        }
+    }
+
+    // Says the program is working on something while it can still be used (a connection being
+    // made, a file being read by a task): where this frame would show the arrow it shows
+    // `progress`; a look a widget asked for stays.
+    fn show_busy { mut ui: Ui } {
+        ui.input.busy = true
     }
 
     // Asks for the OS's text input after this frame, with the caret's rectangle (device pixels)
@@ -402,6 +424,8 @@ namespace ui {
             asked: Requests,                            // what the frame being recorded asked for
             requests: Requests,                         // what the last finished frame asked for
             alt_alone: bool,                            // Alt went down with nothing else since
+            held_cursor: ?Cursor,                       // hold_cursor's, this frame
+            busy: bool,                                 // show_busy was asked this frame
             // The key strokes the last finished frame left (nobody took them), which shortcuts
             // are matched against this frame (`take_shortcut`).
             shortcuts: []mut KeyStroke, shortcut_count: u32,
@@ -420,7 +444,7 @@ namespace ui {
             return State{
                 pending, now, pending_keys, keys, pending_typed, typed, pending_paste, paste,
                 lost = 0, time = 0.0, asked = Requests{ .. }, requests = Requests{ .. },
-                alt_alone = false, shortcuts, shortcut_count = 0,
+                alt_alone = false, held_cursor = null, busy = false, shortcuts, shortcut_count = 0,
             }
         }
 
@@ -459,6 +483,8 @@ namespace ui {
             let dt = ui.info.dt
             if dt > 0.0 and dt < 3600.0 { ui.input.time = ui.input.time + @as(f64, dt) }
             ui.input.asked = Requests{ .. }
+            ui.input.held_cursor = null
+            ui.input.busy = false
         }
 
         // end_frame, last: the frame's requests, with what the host should take from now on
@@ -466,11 +492,19 @@ namespace ui {
         fn finish_frame { mut ui: Ui } {
             keep_shortcuts{ &ui }
             let mut r = ui.input.asked
+            r.cursor = decide_cursor{ asked = r.cursor, held = ui.input.held_cursor, busy = ui.input.busy }
             r.wants_pointer = is_pointer_taken{ ui }
             r.wants_keys = r.text_input or ui.emit.floor != 0 or ui.layers.popup_count > 0
             // Strokes left for shortcuts are matched in the next frame: it is due at once.
             if ui.input.shortcut_count > 0 { r.wake = 0.0 }
             ui.input.requests = r
+        }
+
+        // The frame's look: what holds the pointer asked, else what the pointer is over asked, and
+        // `progress` for the arrow while the program is busy.
+        fn decide_cursor { asked: Cursor, held: ?Cursor, busy: bool } -> Cursor {
+            let c = held ifnull asked
+            return if busy and c == Cursor::arrow { Cursor::progress } else { c }
         }
 
         // The strokes of this frame that nobody took become the next frame's shortcuts, but for

@@ -159,16 +159,30 @@ namespace ui_sdl {
     // ---- the cursor, text input, the clipboard, time
 
     struct Cursor {}                               // opaque
-    // SDL_SystemCursor
+    struct Surface {}                              // opaque: only made, handed on and freed
+    // SDL_SystemCursor, every one of them (SDL_NUM_SYSTEM_CURSORS is SYSTEM_CURSOR_COUNT)
     const SYSTEM_CURSOR_ARROW: i32 = 0
     const SYSTEM_CURSOR_IBEAM: i32 = 1
+    const SYSTEM_CURSOR_WAIT: i32 = 2
+    const SYSTEM_CURSOR_CROSSHAIR: i32 = 3
+    const SYSTEM_CURSOR_WAITARROW: i32 = 4
     const SYSTEM_CURSOR_SIZENWSE: i32 = 5
+    const SYSTEM_CURSOR_SIZENESW: i32 = 6
     const SYSTEM_CURSOR_SIZEWE: i32 = 7
     const SYSTEM_CURSOR_SIZENS: i32 = 8
     const SYSTEM_CURSOR_SIZEALL: i32 = 9
+    const SYSTEM_CURSOR_NO: i32 = 10
     const SYSTEM_CURSOR_HAND: i32 = 11
+    const SYSTEM_CURSOR_COUNT: usize = 12
+    // SDL_PIXELFORMAT_RGBA32 on a little-endian machine (SDL_PIXELFORMAT_ABGR8888): bytes R, G, B, A.
+    const PIXELFORMAT_RGBA32: u32 = 0x16762004
 
     extern fn SDL_CreateSystemCursor { mut sdl: Sdl, id: i32 } -> ?*mut Cursor
+    // A cursor from a picture (straight alpha) with its hot spot; SDL copies the pixels.
+    extern fn SDL_CreateColorCursor { mut sdl: Sdl, surface: *mut Surface, hot_x: i32, hot_y: i32 } -> ?*mut Cursor
+    // A surface over pixels the caller keeps (SDL 2.0.5), `pitch` bytes a row.
+    extern fn SDL_CreateRGBSurfaceWithFormatFrom { mut sdl: Sdl, pixels: *mut u8, width: i32, height: i32, depth: i32, pitch: i32, format: u32 } -> ?*mut Surface
+    extern fn SDL_FreeSurface { mut sdl: Sdl, surface: *mut Surface }
     extern fn SDL_SetCursor { mut sdl: Sdl, cursor: *mut Cursor }
     extern fn SDL_FreeCursor { mut sdl: Sdl, cursor: *mut Cursor }
     extern fn SDL_ShowCursor { mut sdl: Sdl, toggle: i32 } -> i32

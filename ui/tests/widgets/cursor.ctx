@@ -1,0 +1,347 @@
+// The pointer's look each stock widget asks for (plan section 12.9), read from the frame's
+// requests (`Requests.cursor`, the driver's `requests`):
+//
+//  - Controls keep the arrow, hovered and pressed: a button, a checkbox, a slider, a tab, a menu
+//    item, a window's close button. A text field and the colour edit's hex are the I-beam; a number
+//    entry the arrows across, the I-beam while it is typed in.
+//  - What holds the pointer keeps its look wherever the pointer goes until the button is up, over
+//    widgets that ask for another (`hold_cursor`): a field's selection, a splitter's bar (across or
+//    down), a window's grip, a number entry's drag, a scroll bar's thumb (the arrow over a field).
+//  - A window's title bar is the arrow hovered and pressed, and arrows to all sides once it moves
+//    the window; its grip the diagonal arrows.
+//  - A drag and drop: the closed hand over a target that takes it (a frame after the target is
+//    recorded after the source), `not_allowed` over nothing that does, the arrow once let go.
+//  - `show_busy`: the arrow becomes `progress`; a look a widget asked for stays.
+
+use std::{Mem, Test, arena}
+
+enum LookPart: u8 { controls, split_row, split_column, window, scroll, drag, busy }
+
+struct CursorScene {
+    part: LookPart,
+    name: [64]u8, name_len: usize,
+    count: f32, volume: f32, remember: bool, tab: u32,
+    sizes: [2]ui::SplitSize,
+    window_open: bool,
+    dropped: i64,
+}
+
+fn make_cursor_scene { part: LookPart } -> CursorScene {
+    let mut s = CursorScene{
+        part, name = [0; 64], name_len = 0, count = 5.0, volume = 0.5, remember = false, tab = 0,
+        sizes = [ui::SplitSize::share{ fraction = 1.0 }, ui::SplitSize::share{ fraction = 1.0 }], window_open = true, dropped = -1,
+    }
+    let text: []u8 = "some text to select"
+    for b at i in text { s.name[i] = b }
+    s.name_len = text.len
+    return s
+}
+
+fn show_cursor_scene { mut ui: ui::Ui, mut s: CursorScene } {
+    match s.part {
+        controls => show_look_controls{ &ui, &s }
+        split_row => show_look_split{ &ui, &s, axis = ui::Axis::row }
+        split_column => show_look_split{ &ui, &s, axis = ui::Axis::column }
+        window => show_look_window{ &ui, &s }
+        scroll => show_look_scroll{ &ui, &s }
+        drag => show_look_drag{ &ui, &s }
+        busy => {
+            ui::show_busy{ &ui }
+            show_look_controls{ &ui, &s }
+        }
+    }
+}
+
+// A column of controls: a button, a checkbox, a slider, tabs, a text field and a number entry.
+fn show_look_controls { mut ui: ui::Ui, mut s: CursorScene } {
+    let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, padding = ui::inset{ by = 8.0 }, .. }, .. } }
+    _ = ui::add_button{ &ui, label = "Save", opts = ui::Opts{ .. } }
+    _ = ui::add_checkbox{ &ui, label = "Remember me", value = &s.remember, opts = ui::Opts{ .. } }
+    _ = ui::add_slider{ &ui, label = "volume", value = &s.volume, range = ui::Range{ .. }, opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = 200.0 }, .. }, .. } }
+    let labels: [2][]u8 = ["One", "Two"]
+    let tabs = ui::begin_tabs{ &ui, id = "views", labels = labels[..], value = &s.tab, opts = ui::Opts{ .. } }
+    ui::end{ &ui, scope = tabs.scope }
+    let mut buf = ui::TextBuf{ bytes = s.name[..], len = s.name_len }
+    _ = ui::add_text_field{ &ui, label = "name", text = &buf, rules = ui::TextRules{ .. }, opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = 220.0 }, .. }, .. } }
+    s.name_len = buf.len
+    _ = ui::add_number{ &ui, label = "count", value = &s.count, range = ui::Range{ min = 0.0, max = 100.0, step = 1.0, digits = 0 }, opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = 120.0 }, .. }, .. } }
+    ui::end{ &ui, scope = col }
+}
+
+// Two parts split along `axis`, a text field in the second at its start, and after the split an
+// element placed over it that asks for the crosshair while the pointer is over it: a widget
+// recorded after a held bar that asks for another look.
+fn show_look_split { mut ui: ui::Ui, mut s: CursorScene, axis: ui::Axis } {
+    let screen = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
+    let mut split = ui::begin_split{ &ui, id = "main", axis, sizes = s.sizes[..], opts = ui::SplitOpts{ .. } }
+    while ui::next_split_part{ &ui, &split } {
+        if split.part == 1 {
+            let mut buf = ui::TextBuf{ bytes = s.name[..], len = s.name_len }
+            _ = ui::add_text_field{ &ui, label = "name", text = &buf, rules = ui::TextRules{ .. }, opts = ui::Opts{ .. } }
+            s.name_len = buf.len
+        }
+        ui::add_label{ &ui, text = "part", opts = ui::Opts{ .. } }
+    }
+    ui::end{ &ui, scope = split.scope }
+    let id = ui::make_id{ ui, name = "late" }
+    let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ place = ui::Place{ x = 300.0, y = 150.0, .. }, width = ui::fix{ size = 60.0 }, height = ui::fix{ size = 40.0 }, .. } }
+    ui::end{ &ui, scope = el }
+    ui::end{ &ui, scope = screen }
+    if ui::is_pointer_over{ ui, id } { ui::set_cursor{ &ui, cursor = ui::Cursor::crosshair } }
+}
+
+// A window with a button in it.
+fn show_look_window { mut ui: ui::Ui, mut s: CursorScene } {
+    let w = ui::begin_window{ &ui, title = "Tasks", open = &s.window_open, window = ui::WindowOpts{ x = 40.0, y = 40.0, width = 200.0, height = 120.0, .. }, opts = ui::Opts{ .. } }
+    if w.open { _ = ui::add_button{ &ui, label = "Go", opts = ui::Opts{ .. } } }
+    ui::end{ &ui, scope = w }
+}
+
+// A scroll region 200 by 100 of ten text fields.
+fn show_look_scroll { mut ui: ui::Ui, mut s: CursorScene } {
+    let pane = ui::begin_scroll{ &ui, id = "pane", opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = 200.0 }, height = ui::fix{ size = 100.0 }, .. }, .. } }
+    for k in 0..10 {
+        let key = ui::push_key{ &ui, key = @as(u64, k) }
+        let mut buf = ui::TextBuf{ bytes = s.name[..], len = s.name_len }
+        _ = ui::add_text_field{ &ui, label = "line", text = &buf, rules = ui::TextRules{ .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+        ui::end{ &ui, scope = key }
+    }
+    ui::end{ &ui, scope = pane }
+}
+
+// A chip that drags, then a bin below it that takes it.
+fn show_look_drag { mut ui: ui::Ui, mut s: CursorScene } {
+    let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 40.0, padding = ui::inset{ by = 8.0 }, .. }, .. } }
+    let id = ui::make_id{ ui, name = "chip" }
+    let it = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, .. } }
+    let ghost = ui::begin_drag{ &ui, it, payload = ui::Payload{ kind = "chip", value = 7 } }
+    ui::end{ &ui, scope = ghost }
+    let chip = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 80.0 }, height = ui::fix{ size = 30.0 }, .. } }
+    ui::end{ &ui, scope = chip }
+    ui::describe{ &ui, id, role = ui::Role::button, label = "chip", value = 0.0, flags = 0 }
+    let bin_id = ui::make_id{ ui, name = "bin" }
+    let drop = ui::accept_drop{ &ui, target = bin_id, kind = "chip" }
+    if drop.dropped { s.dropped = drop.value }
+    let bin = ui::begin_element{ &ui, id = bin_id, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 160.0 }, height = ui::fix{ size = 60.0 }, .. } }
+    ui::end{ &ui, scope = bin }
+    ui::describe{ &ui, id = bin_id, role = ui::Role::panel, label = "bin", value = 0.0, flags = 0 }
+    ui::end{ &ui, scope = col }
+}
+
+// The look after hovering the node at `path` for a frame (the arrow look of an empty place first,
+// so a look left from before is not mistaken for this one's).
+fn look_over { mut d: ui_test::Driver, mut ui: ui::Ui, mut s: CursorScene, path: []u8 } -> ?ui::Cursor {
+    _ = ui_test::move_pointer{ &ui, x = 790, y = 590 }
+    ui_test::step_frame{ &d, &ui, show = show_cursor_scene{ &s, _ } }
+    if not hover_node{ &d, &ui, path, show = show_cursor_scene{ &s, _ } } { return null }
+    return d.requests.cursor
+}
+
+#test
+fn keeps_the_arrow_over_controls_and_the_i_beam_over_text { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut d = try make_driver{ &heap, width = 800, height = 600, scale = 1.0 }
+    let mut s = make_cursor_scene{ part = LookPart::controls }
+    ui_test::step_frames{ &d, &ui, show = show_cursor_scene{ &s, _ }, count = 2 }
+    // controls: nothing hovered is the arrow
+    @expect(&t, d.requests.cursor == ui::Cursor::arrow)
+    // controls: a button, a checkbox, a slider and a tab keep the arrow hovered
+    @expect(&t, look_over{ &d, &ui, &s, path = "Save" } == ui::Cursor::arrow)
+    @expect(&t, look_over{ &d, &ui, &s, path = "Remember me" } == ui::Cursor::arrow)
+    @expect(&t, look_over{ &d, &ui, &s, path = "volume" } == ui::Cursor::arrow)
+    @expect(&t, look_over{ &d, &ui, &s, path = "Two" } == ui::Cursor::arrow)
+    // controls: a text field is the I-beam, a number entry the arrows across
+    @expect(&t, look_over{ &d, &ui, &s, path = "name" } == ui::Cursor::text)
+    @expect(&t, look_over{ &d, &ui, &s, path = "count" } == ui::Cursor::resize_h)
+    // controls: a pressed button keeps the arrow
+    _ = look_over{ &d, &ui, &s, path = "Save" }
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show_cursor_scene{ &s, _ } }
+    @expect(&t, d.requests.cursor == ui::Cursor::arrow)
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show_cursor_scene{ &s, _ } }
+    // controls: a number entry clicked is typed in, and the I-beam
+    _ = ui_test::click{ &d, &ui, path = "count", show = show_cursor_scene{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_cursor_scene{ &s, _ } }
+    @expect(&t, d.requests.cursor == ui::Cursor::text)
+    // controls: every frame is clean
+    @expect(&t, d.unclean == 0)
+}
+
+#test
+fn holds_the_i_beam_while_a_field_selects_over_a_button { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut d = try make_driver{ &heap, width = 800, height = 600, scale = 1.0 }
+    let mut s = make_cursor_scene{ part = LookPart::controls }
+    ui_test::step_frames{ &d, &ui, show = show_cursor_scene{ &s, _ }, count = 2 }
+    let save = ui_test::find_center{ ui, path = "Save" } ifnull ui::Point{ .. }
+    // field selection: pressed in the field and moved over the button, still the I-beam
+    @require(&t, press_and_move{ &d, &ui, path = "name", x = save.x, y = save.y, show = show_cursor_scene{ &s, _ } })
+    @expect(&t, d.requests.cursor == ui::Cursor::text)
+    // field selection: let go over the button, the arrow
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frames{ &d, &ui, show = show_cursor_scene{ &s, _ }, count = 2 }
+    @expect(&t, d.requests.cursor == ui::Cursor::arrow)
+    // field selection: a number entry dragged keeps the arrows across off it, over the field
+    let name = ui_test::find_center{ ui, path = "name" } ifnull ui::Point{ .. }
+    @require(&t, press_and_move{ &d, &ui, path = "count", x = name.x, y = name.y, show = show_cursor_scene{ &s, _ } })
+    @expect(&t, d.requests.cursor == ui::Cursor::resize_h)
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frames{ &d, &ui, show = show_cursor_scene{ &s, _ }, count = 2 }
+    // field selection: let go over the field, the I-beam
+    @expect(&t, d.requests.cursor == ui::Cursor::text)
+    // field selection: every frame is clean
+    @expect(&t, d.unclean == 0)
+}
+
+#test
+fn holds_a_row_splitters_arrows_off_its_bar { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    try check_split_look{ &t, &heap, part = LookPart::split_row, arrows = ui::Cursor::resize_h }
+}
+
+#test
+fn holds_a_column_splitters_arrows_off_its_bar { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    try check_split_look{ &t, &heap, part = LookPart::split_column, arrows = ui::Cursor::resize_v }
+}
+
+// The bar hovered asks for its arrows; pressed and moved over the field and over the late element
+// (which asks for the crosshair), it keeps them; let go there, the element's look.
+fn check_split_look { mut t: Test, mut heap: arena::Arena, part: LookPart, arrows: ui::Cursor } -> ! {
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut d = try make_driver{ &heap, width = 800, height = 600, scale = 1.0 }
+    let mut s = make_cursor_scene{ part }
+    ui_test::step_frames{ &d, &ui, show = show_cursor_scene{ &s, _ }, count = 2 }
+    let hovered = look_over{ &d, &ui, &s, path = "main/.bar1" }
+    let name = ui_test::find_center{ ui, path = "name" } ifnull ui::Point{ .. }
+    let over_field = press_and_move{ &d, &ui, path = "main/.bar1", x = name.x, y = name.y, show = show_cursor_scene{ &s, _ } }
+    let on_field = d.requests.cursor
+    _ = ui_test::move_pointer{ &ui, x = 320, y = 160 }
+    ui_test::step_frame{ &d, &ui, show = show_cursor_scene{ &s, _ } }
+    let on_late = d.requests.cursor
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frames{ &d, &ui, show = show_cursor_scene{ &s, _ }, count = 2 }
+    // split look: the bar hovered asks for its arrows
+    @expect(&t, hovered == arrows)
+    // split look: held, it keeps them over the field and over a widget recorded after it that asks for another
+    @expect(&t, over_field and on_field == arrows and on_late == arrows)
+    // split look: let go, the look of what the pointer is over
+    @expect(&t, d.requests.cursor == ui::Cursor::crosshair)
+    // split look: every frame is clean
+    @expect(&t, d.unclean == 0)
+}
+
+#test
+fn shows_a_windows_grip_and_title_bar_looks { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut d = try make_driver{ &heap, width = 800, height = 600, scale = 1.0 }
+    let mut s = make_cursor_scene{ part = LookPart::window }
+    ui_test::step_frames{ &d, &ui, show = show_cursor_scene{ &s, _ }, count = 2 }
+    // window: the grip is the diagonal arrows, the title bar and its close button the arrow
+    @expect(&t, look_over{ &d, &ui, &s, path = "Tasks/.grip" } == ui::Cursor::resize_nwse)
+    @expect(&t, look_over{ &d, &ui, &s, path = "Tasks/.title" } == ui::Cursor::arrow)
+    @expect(&t, look_over{ &d, &ui, &s, path = "Tasks/.close" } == ui::Cursor::arrow)
+    // window: the title bar pressed and not moved yet is the arrow
+    _ = look_over{ &d, &ui, &s, path = "Tasks/.title" }
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show_cursor_scene{ &s, _ } }
+    @expect(&t, d.requests.cursor == ui::Cursor::arrow)
+    // window: once it moves the window, arrows to all sides, and the arrow when let go
+    let title = ui_test::find_center{ ui, path = "Tasks/.title" } ifnull ui::Point{ .. }
+    _ = ui_test::move_pointer{ &ui, x = title.x + 30, y = title.y + 20 }
+    ui_test::step_frame{ &d, &ui, show = show_cursor_scene{ &s, _ } }
+    @expect(&t, d.requests.cursor == ui::Cursor::move)
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show_cursor_scene{ &s, _ } }
+    @expect(&t, d.requests.cursor == ui::Cursor::arrow)
+    // window: the grip held keeps its arrows far from it, over the window's button
+    let go = ui_test::find_center{ ui, path = "Tasks/Go" } ifnull ui::Point{ .. }
+    @require(&t, press_and_move{ &d, &ui, path = "Tasks/.grip", x = 600, y = 500, show = show_cursor_scene{ &s, _ } })
+    @expect(&t, d.requests.cursor == ui::Cursor::resize_nwse)
+    _ = ui_test::move_pointer{ &ui, x = go.x, y = go.y }
+    ui_test::step_frame{ &d, &ui, show = show_cursor_scene{ &s, _ } }
+    @expect(&t, d.requests.cursor == ui::Cursor::resize_nwse)
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show_cursor_scene{ &s, _ } }
+    // window: every frame is clean
+    @expect(&t, d.unclean == 0)
+}
+
+#test
+fn keeps_the_arrow_while_a_thumb_drags_over_fields { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut d = try make_driver{ &heap, width = 800, height = 600, scale = 1.0 }
+    let mut s = make_cursor_scene{ part = LookPart::scroll }
+    ui_test::step_frames{ &d, &ui, show = show_cursor_scene{ &s, _ }, count = 3 }
+    let thumb = ui::get_rect{ ui, id = ui::scroll::get_part_id{ id = ui::make_id{ ui, name = "pane" }, part = "\x00thumb_y" } } ifnull ui::Rect{ .. }
+    // scroll: the region overflows, so it has a thumb
+    @require(&t, thumb.w > 0)
+    let x = thumb.x + thumb.w / 2
+    let y = thumb.y + 4
+    _ = ui_test::move_pointer{ &ui, x, y }
+    ui_test::step_frame{ &d, &ui, show = show_cursor_scene{ &s, _ } }
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show_cursor_scene{ &s, _ } }
+    // Across onto the fields, and a little down.
+    _ = ui_test::move_pointer{ &ui, x = 40, y = y + 10 }
+    ui_test::step_frame{ &d, &ui, show = show_cursor_scene{ &s, _ } }
+    let held = d.requests.cursor
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frames{ &d, &ui, show = show_cursor_scene{ &s, _ }, count = 2 }
+    // scroll: a thumb held over the fields keeps the arrow
+    @expect(&t, held == ui::Cursor::arrow)
+    // scroll: let go over a field, the I-beam
+    @expect(&t, d.requests.cursor == ui::Cursor::text)
+    // scroll: every frame is clean
+    @expect(&t, d.unclean == 0)
+}
+
+#test
+fn shows_a_drag_taken_by_a_target_and_refused_elsewhere { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut d = try make_driver{ &heap, width = 800, height = 600, scale = 1.0 }
+    let mut s = make_cursor_scene{ part = LookPart::drag }
+    ui_test::step_frames{ &d, &ui, show = show_cursor_scene{ &s, _ }, count = 2 }
+    let bin = ui_test::find_center{ ui, path = "bin" } ifnull ui::Point{ .. }
+    // drag: pressed on the chip and moved off it to the right, over nothing: refused
+    @require(&t, press_and_move{ &d, &ui, path = "chip", x = 500, y = 30, show = show_cursor_scene{ &s, _ } })
+    @expect(&t, d.requests.cursor == ui::Cursor::not_allowed)
+    // drag: over the bin, the closed hand (the bin is recorded after the chip: a frame later)
+    _ = ui_test::move_pointer{ &ui, x = bin.x, y = bin.y }
+    ui_test::step_frames{ &d, &ui, show = show_cursor_scene{ &s, _ }, count = 2 }
+    @expect(&t, d.requests.cursor == ui::Cursor::grabbing)
+    // drag: off it again, refused
+    _ = ui_test::move_pointer{ &ui, x = 600, y = 400 }
+    ui_test::step_frames{ &d, &ui, show = show_cursor_scene{ &s, _ }, count = 2 }
+    @expect(&t, d.requests.cursor == ui::Cursor::not_allowed)
+    // drag: let go over the bin, it is dropped and the pointer is the arrow
+    _ = ui_test::move_pointer{ &ui, x = bin.x, y = bin.y }
+    ui_test::step_frame{ &d, &ui, show = show_cursor_scene{ &s, _ } }
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frames{ &d, &ui, show = show_cursor_scene{ &s, _ }, count = 2 }
+    @expect(&t, s.dropped == 7 and d.requests.cursor == ui::Cursor::arrow)
+    // drag: every frame is clean
+    @expect(&t, d.unclean == 0)
+}
+
+#test
+fn shows_progress_for_the_arrow_while_busy { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut d = try make_driver{ &heap, width = 800, height = 600, scale = 1.0 }
+    let mut s = make_cursor_scene{ part = LookPart::busy }
+    ui_test::step_frames{ &d, &ui, show = show_cursor_scene{ &s, _ }, count = 2 }
+    // busy: over nothing and over a button, the arrow is progress
+    @expect(&t, d.requests.cursor == ui::Cursor::progress)
+    @expect(&t, look_over{ &d, &ui, &s, path = "Save" } == ui::Cursor::progress)
+    // busy: a text field's I-beam stays
+    @expect(&t, look_over{ &d, &ui, &s, path = "name" } == ui::Cursor::text)
+    // busy: every frame is clean
+    @expect(&t, d.unclean == 0)
+}

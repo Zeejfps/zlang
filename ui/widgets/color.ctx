@@ -199,6 +199,7 @@ namespace ui {
         if focused and chosen { flags = flags | NODE_SELECTED }
         describe{ &ui, id, role = Role::text_field, label = "hex", value = @as(f32, if editing { count } else { 8 }), flags }
         if enabled and it.hovered { set_cursor{ &ui, cursor = Cursor::text } }
+        if enabled and it.held { hold_cursor{ &ui, cursor = Cursor::text } }
     }
 
     // A colour as 0xRRGGBBAA.

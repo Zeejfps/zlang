@@ -1,0 +1,330 @@
+// ui_sdl: the pointer's look (plan section 12.9). A frame asks for a `ui::Cursor`
+// (`Requests.cursor`); the host shows it after the frame (`apply_requests`), and only the frame of
+// the window that has the pointer does (`decide_cursor_window`), since the OS has one pointer for
+// the whole program.
+//
+//  - Every shape the OS has is the OS's own cursor (`get_system_cursor`), made once and kept: on
+//    Windows the arrows the user chose, sized by the OS for the monitor. `hidden` hides the pointer
+//    over the program's windows (SDL_ShowCursor) until another shape is asked for.
+//  - `grab` and `grabbing` are no OS's standard shape, so the host draws them from the theme's icon
+//    font (Lucide's `hand` and `hand_grab`), through the fonts' own glyph rendering (the Ui's
+//    `TextProvider`): the glyph's lines black, what they close white, and a white line around it
+//    all, so it reads on dark and light alike as the OS's hand does (`draw_cursor_image`). Its hot
+//    spot is its middle. Windows and X11 show a cursor's picture pixel for pixel, so it is drawn at
+//    the monitor's scale (`get_cursor_scale`); macOS sizes a cursor in points, so it is drawn at
+//    scale 1 there. Each picture is made once a shape and a size. Without an icon font, or when the
+//    glyph cannot be drawn, `grab` is the OS's hand and `grabbing` its arrows to all sides.
+//  - Which window sets it: while a button is held, the window the press went down in (it keeps the
+//    pointer, `hold_pointer`), wherever the pointer is; else the window the pointer is in; while the
+//    host moves a window by its title bar (title.ctx), none (the host shows `move` itself). A
+//    preview window never does. Another window's frame, drawn after, leaves the look alone.
+use std::{Os, target, utf8}
+
+namespace ui_sdl {
+    // A drawn cursor's icon is CURSOR_EM units square (Lucide's design grid, so its lines are 2
+    // pixels at scale 1, about the OS's hand), with a white line CURSOR_OUTLINE units wide around it.
+    const CURSOR_EM: f32 = 24.0
+    const CURSOR_OUTLINE: f32 = 1.0
+    // A drawn cursor is made at a scale from 1 to MAX_CURSOR_SCALE; its picture is at most
+    // MAX_CURSOR_SIDE pixels square.
+    const MAX_CURSOR_SCALE: f32 = 4.0
+    const MAX_CURSOR_SIDE: usize = 106
+    // Lucide's open and closed hands (ui::lucide::hand, ui::lucide::hand_grab: this package does not
+    // add the widgets that name them; ui/tests/sdl checks they are the same).
+    const CURSOR_HAND: ui::Icon = ui::Icon{ code = 0xE1D7 }
+    const CURSOR_HAND_GRAB: ui::Icon = ui::Icon{ code = 0xE1E6 }
+    // How many drawn pictures the host keeps (two shapes at four sizes); past that the oldest goes.
+    const DRAWN_CURSORS: usize = 8
+
+    // The icon font a drawn cursor comes from: the provider that serves it and its face's handle.
+    struct CursorFont { provider: ui::TextProvider, handle: u32 }
+
+    // A drawn cursor's sizes in pixels: its picture `side` square, the icon's `em`, the white line;
+    // the em square sits `margin` in from every side (the line and a pixel more, for the glyph's
+    // antialiased edge, so nothing is cut).
+    struct CursorSize { side: i32, em: i32, outline: i32, margin: i32 }
+
+    // A drawn cursor's picture: `side` pixels square, RGBA (straight alpha), top row first, in the
+    // caller's buffer; the hot spot from its top left.
+    struct CursorImage { side: i32, hot_x: i32, hot_y: i32 }
+
+    // A picture the host made, by shape and size.
+    struct DrawnCursor { cursor: ui::Cursor = ui::Cursor::grab, side: i32 = 0, made: ?*mut Cursor = null }
+
+    // The look the host keeps: SDL's system cursors by SDL's number, the drawn ones, what is shown
+    // (`side`: a drawn one's size, 0 for a system cursor), and which windows the pointer is in and
+    // held by (`decide_cursor_window`).
+    struct Looks {
+        system: [SYSTEM_CURSOR_COUNT]?*mut Cursor = [null; SYSTEM_CURSOR_COUNT],
+        drawn: [DRAWN_CURSORS]DrawnCursor = [DrawnCursor{ .. }; DRAWN_CURSORS], next: usize = 0,
+        shown: bool = false, cursor: ui::Cursor = ui::Cursor::arrow, side: i32 = 0,
+        pointer: ?Window = null, holder: ?Window = null,
+    }
+
+    // ---- which window sets it
+
+    // Whether a frame of `window` sets the pointer's look: the window holding the pointer (a press
+    // went down in it and a button is still held) wherever the pointer is, else the window the
+    // pointer is in.
+    fn decide_cursor_window { pointer: ?Window, holder: ?Window, window: Window } -> bool {
+        if let h = holder { return h == window }
+        return pointer == window
+    }
+
+    // What an event of `window` says of where the pointer is (`route`): a motion is in it, a leave
+    // left it; a press with no button held before makes it the holder, until the last button is up
+    // (`held` after the event: the buttons held). A preview window is never either.
+    fn note_pointer { mut looks: Looks, window: ?Window, kind: WindowKind, event: Event, held: u32 } {
+        match event {
+            motion => { if kind == WindowKind::normal and window != null { looks.pointer = window } }
+            leave => { if looks.pointer == window { looks.pointer = null } }
+            button{ down } => {
+                if down and looks.holder == null and kind == WindowKind::normal { looks.holder = window ifnull looks.pointer }
+                if held == 0 { looks.holder = null }
+            }
+            else => {}
+        }
+    }
+
+    // ---- the shapes
+
+    // The SDL system cursor of a shape; for `grab` and `grabbing`, which the host draws, the one it
+    // shows when it cannot draw them: the hand, and the arrows to all sides.
+    fn get_system_cursor { cursor: ui::Cursor } -> i32 {
+        return match cursor {
+            arrow => { SYSTEM_CURSOR_ARROW }
+            text => { SYSTEM_CURSOR_IBEAM }
+            hand => { SYSTEM_CURSOR_HAND }
+            resize_h => { SYSTEM_CURSOR_SIZEWE }
+            resize_v => { SYSTEM_CURSOR_SIZENS }
+            resize_nwse => { SYSTEM_CURSOR_SIZENWSE }
+            resize_nesw => { SYSTEM_CURSOR_SIZENESW }
+            move => { SYSTEM_CURSOR_SIZEALL }
+            crosshair => { SYSTEM_CURSOR_CROSSHAIR }
+            not_allowed => { SYSTEM_CURSOR_NO }
+            wait => { SYSTEM_CURSOR_WAIT }
+            progress => { SYSTEM_CURSOR_WAITARROW }
+            grab => { SYSTEM_CURSOR_HAND }
+            grabbing => { SYSTEM_CURSOR_SIZEALL }
+            hidden => { SYSTEM_CURSOR_ARROW }
+        }
+    }
+
+    // The icon a shape is drawn from, or null for a shape the OS has.
+    fn get_cursor_icon { cursor: ui::Cursor } -> ?ui::Icon {
+        return match cursor {
+            grab => { CURSOR_HAND }
+            grabbing => { CURSOR_HAND_GRAB }
+            else => { null }
+        }
+    }
+
+    // ---- the drawn ones
+
+    // The Ui's icon font, when it has one in an outline face a provider serves (a glyph table has no
+    // outlines to draw a cursor from).
+    fn find_cursor_font { ui: ui::Ui } -> ?CursorFont {
+        let font = ui.theme.icons ifnull { return null }
+        let provider = ui.provider ifnull { return null }
+        let def = ui::draw::get_font{ list = ui.draw, font } ifnull { return null }
+        let outline{ handle } = def.kind else { return null }
+        return CursorFont{ provider, handle }
+    }
+
+    // The scale a drawn cursor is made at for a window on a monitor of scale `monitor` (device
+    // pixels a logical unit, without the program's zoom: the OS's own cursors do not follow it):
+    // that scale, from 1 to MAX_CURSOR_SCALE, where the OS shows a cursor's picture pixel for pixel;
+    // 1 on macOS, which sizes it in points.
+    fn get_cursor_scale { monitor: f32 } -> f32 {
+        if target::OS == Os::macos or not (monitor > 1.0) { return 1.0 }
+        return if monitor > MAX_CURSOR_SCALE { MAX_CURSOR_SCALE } else { monitor }
+    }
+
+    // A drawn cursor's sizes at `scale` (held from 1 to MAX_CURSOR_SCALE): the icon a text size by
+    // the text rule, the line a length by the length rule (28, 42 and 54 pixels square at scales 1,
+    // 1.5 and 2).
+    fn measure_cursor { scale: f32 } -> CursorSize {
+        let s = if not (scale > 1.0) { 1.0 } else if scale > MAX_CURSOR_SCALE { MAX_CURSOR_SCALE } else { scale }
+        let em = ui::scale_font_size{ size = CURSOR_EM, scale = s }
+        let outline = ui::scale_length{ length = CURSOR_OUTLINE, scale = s }
+        return CursorSize{ side = em + 2 * (outline + 1), em, outline, margin = outline + 1 }
+    }
+
+    // Draws `icon` of `font` as a cursor's picture at `scale` into `rgba` (at least `side` * `side`
+    // * 4 bytes, measure_cursor's): the glyph rendered by the provider at the icon's size, its em
+    // square centred as `ui::paint_icon` centres it, `margin` pixels in from every side; its lines
+    // black; what its outline closes (found as what cannot be reached from the picture's edge
+    // between its lines) white; around it all a white line `outline` pixels wide; the rest clear.
+    // The hot spot is the middle. Null when the glyph is not in the font, has no ink, is a distance
+    // field, or `rgba` is too small.
+    fn draw_cursor_image { font: CursorFont, icon: ui::Icon, scale: f32, rgba: []mut u8 } -> ?CursorImage {
+        let size = measure_cursor{ scale }
+        let side = @as(usize, size.side)
+        if rgba.len < side * side * 4 or side > MAX_CURSOR_SIDE { return null }
+        if not utf8::is_scalar{ c = icon.code } { return null }
+        let mut bytes: [4]u8
+        let text = utf8::encode{ c = icon.code, into = bytes[..] }.bytes
+        let mut shaped: [4]ui::Shaped
+        let p = font.provider
+        let n = p.shape{ state = p.state, handle = font.handle, pixels = @as(u32, size.em), text, out = shaped[..] }
+        if n == 0 or shaped[0].glyph == 0 { return null }
+        let g = shaped[0]
+        let mut raster: [MAX_CURSOR_SIDE * MAX_CURSOR_SIDE]u8
+        let mut bitmap = ui::GlyphBitmap{ pixels = raster[..], width = 0, height = 0, left = 0, top = 0, .. }
+        if not p.rasterize{ state = p.state, face = g.face, glyph = g.glyph, out = &bitmap } { return null }
+        if bitmap.field != 0 or bitmap.width == 0 or bitmap.height == 0 { return null }
+
+        // The coverage on the picture: the pen where paint_icon puts it, the baseline the em below
+        // the top (the icon font's ascent is its em).
+        let advance = ui::round_pixels{ v = g.x_advance }
+        let pen_x = size.margin + (size.em - advance) / 2 + ui::round_pixels{ v = g.x_offset }
+        let base = size.margin + size.em - ui::round_pixels{ v = g.y_offset }
+        let left = pen_x + bitmap.left
+        let top = base - bitmap.top
+        let mut cover: [MAX_CURSOR_SIDE * MAX_CURSOR_SIDE]u8 = [0; MAX_CURSOR_SIDE * MAX_CURSOR_SIDE]
+        let w = @as(i32, bitmap.width)
+        let h = @as(i32, bitmap.height)
+        let mut ink = false
+        for y in 0..h {
+            let py = top + y
+            if py < 0 or py >= size.side { continue }
+            for x in 0..w {
+                let px = left + x
+                if px < 0 or px >= size.side { continue }
+                let c = raster[@as(usize, y * w + x)]
+                cover[@as(usize, py * size.side + px)] = c
+                if c > 0 { ink = true }
+            }
+        }
+        if not ink { return null }
+
+        // Outside: what the picture's edge reaches through pixels less than half covered, found by
+        // sweeping both ways until nothing changes.
+        let mut outside: [MAX_CURSOR_SIDE * MAX_CURSOR_SIDE]bool = [false; MAX_CURSOR_SIDE * MAX_CURSOR_SIDE]
+        let last = side - 1
+        for y in 0..side {
+            for x in 0..side {
+                let at = y * side + x
+                if cover[at] < 128 and (x == 0 or y == 0 or x == last or y == last) { outside[at] = true }
+            }
+        }
+        let mut changed = true
+        while changed {
+            changed = false
+            for k in 0..side * side {
+                if spread_outside{ outside = outside[..], cover = cover[..], side, at = k } { changed = true }
+            }
+            for k in 0..side * side {
+                if spread_outside{ outside = outside[..], cover = cover[..], side, at = side * side - 1 - k } { changed = true }
+            }
+        }
+
+        // The white under it all: the inside whole, and outside the most of what lies within the
+        // line's width (the inside, or a line's coverage), so the line follows the glyph's edge.
+        let r = size.outline
+        for y in 0..size.side {
+            for x in 0..size.side {
+                let at = @as(usize, y * size.side + x)
+                let mut white: u32 = 255
+                if outside[at] {
+                    white = 0
+                    for dy in -r..r + 1 {
+                        for dx in -r..r + 1 {
+                            if dx * dx + dy * dy > r * r + r { continue }
+                            let qx = x + dx
+                            let qy = y + dy
+                            if qx < 0 or qy < 0 or qx >= size.side or qy >= size.side { continue }
+                            let q = @as(usize, qy * size.side + qx)
+                            let v: u32 = if outside[q] { @as(u32, cover[q]) } else { 255 }
+                            white = @max(white, v)
+                        }
+                    }
+                }
+                // Black at the coverage over that white: straight alpha.
+                let black = @as(u32, cover[at])
+                let alpha = black + white * (255 - black) / 255
+                let gray = if alpha == 0 { 0 } else { white * (255 - black) / alpha }
+                rgba[at * 4] = @as(u8, gray)
+                rgba[at * 4 + 1] = @as(u8, gray)
+                rgba[at * 4 + 2] = @as(u8, gray)
+                rgba[at * 4 + 3] = @as(u8, alpha)
+            }
+        }
+        return CursorImage{ side = size.side, hot_x = size.side / 2, hot_y = size.side / 2 }
+    }
+
+    // One step of the sweep: pixel `at`, less than half covered and not outside yet, is outside when
+    // a pixel beside it (not across a corner) is. Whether it changed.
+    fn spread_outside { outside: []mut bool, cover: []u8, side: usize, at: usize } -> bool {
+        if outside[at] or cover[at] >= 128 { return false }
+        let x = at % side
+        let y = at / side
+        let next = (x > 0 and outside[at - 1]) or (x + 1 < side and outside[at + 1]) or (y > 0 and outside[at - side]) or (y + 1 < side and outside[at + side])
+        if next { outside[at] = true }
+        return next
+    }
+
+    // ---- showing it
+
+    // Shows `cursor`, a drawn one at `scale` from `font`: the OS's cursor made once, a drawn one
+    // made once a size; nothing when it is what is shown already. `hidden` hides the pointer, and
+    // any other shape shows it again.
+    fn show_cursor { mut sdl: Sdl, mut looks: Looks, cursor: ui::Cursor, scale: f32, font: ?CursorFont } {
+        let icon = get_cursor_icon{ cursor }
+        let side = if icon != null and font != null { measure_cursor{ scale }.side } else { 0 }
+        if looks.shown and looks.cursor == cursor and looks.side == side { return }
+        looks.shown = true
+        looks.cursor = cursor
+        looks.side = side
+        if cursor == ui::Cursor::hidden {
+            _ = SDL_ShowCursor{ &sdl, toggle = 0 }
+            return
+        }
+        _ = SDL_ShowCursor{ &sdl, toggle = 1 }
+        if let i = icon {
+            if let f = font {
+                if let made = get_drawn_cursor{ &sdl, &looks, cursor, icon = i, scale, font = f } {
+                    SDL_SetCursor{ &sdl, cursor = made }
+                    return
+                }
+            }
+        }
+        let id = get_system_cursor{ cursor }
+        let slot = @as(usize, id)
+        if looks.system[slot] == null { looks.system[slot] = SDL_CreateSystemCursor{ &sdl, id } }
+        if let c = looks.system[slot] { SDL_SetCursor{ &sdl, cursor = c } }
+    }
+
+    // The drawn cursor of `cursor` at `scale`, made the first time (the oldest kept one freed when
+    // DRAWN_CURSORS are kept); null when it cannot be drawn or SDL refuses it.
+    fn get_drawn_cursor { mut sdl: Sdl, mut looks: Looks, cursor: ui::Cursor, icon: ui::Icon, scale: f32, font: CursorFont } -> ?*mut Cursor {
+        let side = measure_cursor{ scale }.side
+        for d in looks.drawn {
+            if d.made != null and d.cursor == cursor and d.side == side { return d.made }
+        }
+        let mut rgba: [MAX_CURSOR_SIDE * MAX_CURSOR_SIDE * 4]u8
+        let image = draw_cursor_image{ font, icon, scale, rgba = rgba[..] } ifnull { return null }
+        let surface = SDL_CreateRGBSurfaceWithFormatFrom{ &sdl, pixels = rgba[..].ptr, width = image.side, height = image.side, depth = 32, pitch = image.side * 4, format = PIXELFORMAT_RGBA32 } ifnull { return null }
+        let made = SDL_CreateColorCursor{ &sdl, surface, hot_x = image.hot_x, hot_y = image.hot_y }
+        SDL_FreeSurface{ &sdl, surface }
+        let c = made ifnull { return null }
+        let k = looks.next
+        if let old = looks.drawn[k].made { SDL_FreeCursor{ &sdl, cursor = old } }
+        looks.drawn[k] = DrawnCursor{ cursor, side, made = c }
+        looks.next = (k + 1) % DRAWN_CURSORS
+        return c
+    }
+
+    // Frees every cursor made (when the host closes).
+    fn free_cursors { mut sdl: Sdl, mut looks: Looks } {
+        for k in 0..SYSTEM_CURSOR_COUNT {
+            if let c = looks.system[k] { SDL_FreeCursor{ &sdl, cursor = c } }
+            looks.system[k] = null
+        }
+        for k in 0..DRAWN_CURSORS {
+            if let c = looks.drawn[k].made { SDL_FreeCursor{ &sdl, cursor = c } }
+            looks.drawn[k] = DrawnCursor{ .. }
+        }
+        looks.shown = false
+    }
+}

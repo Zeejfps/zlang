@@ -1,0 +1,198 @@
+// The pointer's look as the SDL host shows it (ui/sdl/cursor.ctx), without SDL:
+//
+//  - Which window's frame sets it: the window the pointer is in; while a button is held, the window
+//    the press went down in, wherever the pointer goes; no window once the pointer left them all;
+//    never a preview window.
+//  - Every shape's OS cursor, and the two the host draws (their icons are ui::lucide's hands).
+//  - The drawn hands from the vendored Lucide font through ui_fonts, as a program's Ui serves them
+//    (`find_cursor_font`): 28, 42 and 54 pixels square at scales 1, 1.5 and 2, the hot spot in the
+//    middle, the picture's edge clear, a white line met before the black one from the side, the
+//    middle white; nothing for a character the font lacks, and no font for a Ui without one.
+//  - The scale a drawn cursor is made at: the monitor's, held from 1 to 4.
+
+use std::{Mem, Os, Test, arena, target}
+
+#test
+fn lets_only_the_window_with_the_pointer_set_its_look { mut t: Test } {
+    let main = ui_sdl::MAIN_WINDOW
+    let other = ui_sdl::Window{ slot = 2, generation = 1 }
+    let preview = ui_sdl::Window{ slot = 3, generation = 1 }
+    let normal = ui_sdl::WindowKind::normal
+    let mut looks = ui_sdl::Looks{ .. }
+    // before the pointer is in any window, none sets it
+    @expect(&t, not ui_sdl::decide_cursor_window{ pointer = looks.pointer, holder = looks.holder, window = main })
+    // the pointer moves in the main window: it sets it, the other does not
+    ui_sdl::note_pointer{ &looks, window = main, kind = normal, event = ui_sdl::Event::motion{ x = 5, y = 5 }, held = 0 }
+    @expect(&t, ui_sdl::decide_cursor_window{ pointer = looks.pointer, holder = looks.holder, window = main })
+    @expect(&t, not ui_sdl::decide_cursor_window{ pointer = looks.pointer, holder = looks.holder, window = other })
+    // over a preview window nothing changes
+    ui_sdl::note_pointer{ &looks, window = preview, kind = ui_sdl::WindowKind::preview, event = ui_sdl::Event::motion{ x = 5, y = 5 }, held = 0 }
+    @expect(&t, looks.pointer == main)
+    // a press in the main window: it holds the pointer; the pointer moves into the other window,
+    // whose frames leave the look to the main one's
+    ui_sdl::note_pointer{ &looks, window = main, kind = normal, event = ui_sdl::Event::button{ down = true, button = 1, clicks = 1, x = 5, y = 5 }, held = 1 }
+    ui_sdl::note_pointer{ &looks, window = main, kind = normal, event = ui_sdl::Event::leave, held = 1 }
+    ui_sdl::note_pointer{ &looks, window = other, kind = normal, event = ui_sdl::Event::motion{ x = 9, y = 9 }, held = 1 }
+    @expect(&t, looks.holder == main and looks.pointer == other)
+    @expect(&t, ui_sdl::decide_cursor_window{ pointer = looks.pointer, holder = looks.holder, window = main })
+    @expect(&t, not ui_sdl::decide_cursor_window{ pointer = looks.pointer, holder = looks.holder, window = other })
+    // a second button pressed in the other window does not take it
+    ui_sdl::note_pointer{ &looks, window = other, kind = normal, event = ui_sdl::Event::button{ down = true, button = 3, clicks = 1, x = 9, y = 9 }, held = 5 }
+    @expect(&t, looks.holder == main)
+    // every button up: the window the pointer is in sets it again
+    ui_sdl::note_pointer{ &looks, window = other, kind = normal, event = ui_sdl::Event::button{ down = false, button = 3, clicks = 1, x = 9, y = 9 }, held = 1 }
+    @expect(&t, looks.holder == main)
+    ui_sdl::note_pointer{ &looks, window = other, kind = normal, event = ui_sdl::Event::button{ down = false, button = 1, clicks = 1, x = 9, y = 9 }, held = 0 }
+    @expect(&t, looks.holder == null)
+    @expect(&t, ui_sdl::decide_cursor_window{ pointer = looks.pointer, holder = looks.holder, window = other })
+    @expect(&t, not ui_sdl::decide_cursor_window{ pointer = looks.pointer, holder = looks.holder, window = main })
+    // the pointer leaves it for the desktop: no window sets it; a late leave of another changes nothing
+    ui_sdl::note_pointer{ &looks, window = other, kind = normal, event = ui_sdl::Event::leave, held = 0 }
+    ui_sdl::note_pointer{ &looks, window = main, kind = normal, event = ui_sdl::Event::leave, held = 0 }
+    @expect(&t, looks.pointer == null)
+    @expect(&t, not ui_sdl::decide_cursor_window{ pointer = looks.pointer, holder = looks.holder, window = other })
+}
+
+#test
+fn maps_every_shape_to_the_os_cursor { mut t: Test } {
+    // shapes: each has the OS's cursor of its name
+    @expect(&t, ui_sdl::get_system_cursor{ cursor = ui::Cursor::arrow } == ui_sdl::SYSTEM_CURSOR_ARROW)
+    @expect(&t, ui_sdl::get_system_cursor{ cursor = ui::Cursor::text } == ui_sdl::SYSTEM_CURSOR_IBEAM)
+    @expect(&t, ui_sdl::get_system_cursor{ cursor = ui::Cursor::hand } == ui_sdl::SYSTEM_CURSOR_HAND)
+    @expect(&t, ui_sdl::get_system_cursor{ cursor = ui::Cursor::resize_h } == ui_sdl::SYSTEM_CURSOR_SIZEWE)
+    @expect(&t, ui_sdl::get_system_cursor{ cursor = ui::Cursor::resize_v } == ui_sdl::SYSTEM_CURSOR_SIZENS)
+    @expect(&t, ui_sdl::get_system_cursor{ cursor = ui::Cursor::resize_nwse } == ui_sdl::SYSTEM_CURSOR_SIZENWSE)
+    @expect(&t, ui_sdl::get_system_cursor{ cursor = ui::Cursor::resize_nesw } == ui_sdl::SYSTEM_CURSOR_SIZENESW)
+    @expect(&t, ui_sdl::get_system_cursor{ cursor = ui::Cursor::move } == ui_sdl::SYSTEM_CURSOR_SIZEALL)
+    @expect(&t, ui_sdl::get_system_cursor{ cursor = ui::Cursor::crosshair } == ui_sdl::SYSTEM_CURSOR_CROSSHAIR)
+    @expect(&t, ui_sdl::get_system_cursor{ cursor = ui::Cursor::not_allowed } == ui_sdl::SYSTEM_CURSOR_NO)
+    @expect(&t, ui_sdl::get_system_cursor{ cursor = ui::Cursor::wait } == ui_sdl::SYSTEM_CURSOR_WAIT)
+    @expect(&t, ui_sdl::get_system_cursor{ cursor = ui::Cursor::progress } == ui_sdl::SYSTEM_CURSOR_WAITARROW)
+    // shapes: the drawn hands fall back to the OS's hand and arrows to all sides
+    @expect(&t, ui_sdl::get_system_cursor{ cursor = ui::Cursor::grab } == ui_sdl::SYSTEM_CURSOR_HAND)
+    @expect(&t, ui_sdl::get_system_cursor{ cursor = ui::Cursor::grabbing } == ui_sdl::SYSTEM_CURSOR_SIZEALL)
+    // shapes: only the hands are drawn, from Lucide's open and closed hand
+    @expect(&t, ui_sdl::get_cursor_icon{ cursor = ui::Cursor::grab } == ui::lucide::hand)
+    @expect(&t, ui_sdl::get_cursor_icon{ cursor = ui::Cursor::grabbing } == ui::lucide::hand_grab)
+    @expect(&t, ui_sdl::get_cursor_icon{ cursor = ui::Cursor::hand } == null and ui_sdl::get_cursor_icon{ cursor = ui::Cursor::move } == null)
+}
+
+#test
+fn makes_a_drawn_cursor_at_the_monitors_scale { mut t: Test } {
+    let mac = target::OS == Os::macos
+    // scale: the monitor's (macOS sizes cursors in points: 1), held from 1 to 4
+    @expect(&t, ui_sdl::get_cursor_scale{ monitor = 1.5 } == (if mac { 1.0 } else { 1.5 }))
+    @expect(&t, ui_sdl::get_cursor_scale{ monitor = 9.0 } == (if mac { 1.0 } else { 4.0 }))
+    @expect(&t, ui_sdl::get_cursor_scale{ monitor = 0.0 } == 1.0 and ui_sdl::get_cursor_scale{ monitor = 0.5 } == 1.0)
+    // sizes: 28, 42, 54 pixels square at 1, 1.5, 2 (the icon 24, 36, 48; the line 1, 2, 2 and a
+    // pixel for the glyph's edge each side), at most 106
+    @expect(&t, ui_sdl::measure_cursor{ scale = 1.0 } == ui_sdl::CursorSize{ side = 28, em = 24, outline = 1, margin = 2 })
+    @expect(&t, ui_sdl::measure_cursor{ scale = 1.5 } == ui_sdl::CursorSize{ side = 42, em = 36, outline = 2, margin = 3 })
+    @expect(&t, ui_sdl::measure_cursor{ scale = 2.0 } == ui_sdl::CursorSize{ side = 54, em = 48, outline = 2, margin = 3 })
+    @expect(&t, ui_sdl::measure_cursor{ scale = 100.0 }.side == 106 and ui_sdl::measure_cursor{ scale = make_nan{} }.side == 28)
+}
+
+fn make_nan {} -> f32 {
+    let zero: f32 = 0.0
+    return zero / zero
+}
+
+// A Ui with the vendored Lucide font as its icon font, as a program on ui/desk has.
+fn make_icon_ui { mut t: Test, mut lib: ui_fonts::Library, mut heap: arena::Arena } -> !?ui::Ui {
+    let mut buffer: [1024]u8
+    let path = ui_check::make_path{ &t, relative = "../../icons/lucide/lucide.ttf", out = buffer[..] }
+    let icons = ui_fonts::add_icon_face{ &lib, path }
+    let face = icons.face ifnull { return null }
+    return try ui_fonts::make_text_ui{ &lib, &heap, face, icons = face, lang = l10n::Lang{ .. }, cap = ui::Capacity{ elements = 16, text = 1024, cmds = 64, hits = 16, states = 8, nodes = 16, lines = 16, .. } }
+}
+
+#test
+fn draws_the_hands_at_scale_1 { mut t: Test, mut mem: Mem, mut fonts: ui_fonts::Fonts } -> ! { try check_hands{ &t, &mem, &fonts, scale = 1.0, side = 28 } }
+#test
+fn draws_the_hands_at_scale_1_5 { mut t: Test, mut mem: Mem, mut fonts: ui_fonts::Fonts } -> ! { try check_hands{ &t, &mem, &fonts, scale = 1.5, side = 42 } }
+#test
+fn draws_the_hands_at_scale_2 { mut t: Test, mut mem: Mem, mut fonts: ui_fonts::Fonts } -> ! { try check_hands{ &t, &mem, &fonts, scale = 2.0, side = 54 } }
+
+fn check_hands { mut t: Test, mut mem: Mem, mut fonts: ui_fonts::Fonts, scale: f32, side: i32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } }
+    let made = try make_icon_ui{ &t, &lib, &heap }
+    // hands: the vendored font is a face the library reads
+    @require(&t, made != null)
+    let font = ui_sdl::find_cursor_font{ ui = made }
+    // hands: a program's Ui serves its icon font for the cursor
+    @require(&t, font != null)
+    let f = font
+    let shapes: [2]ui::Cursor = [ui::Cursor::grab, ui::Cursor::grabbing]
+    for cursor in shapes {
+        let icon = ui_sdl::get_cursor_icon{ cursor } ifnull ui::Icon{ code = 0 }
+        let mut rgba: [ui_sdl::MAX_CURSOR_SIDE * ui_sdl::MAX_CURSOR_SIDE * 4]u8 = [0; ui_sdl::MAX_CURSOR_SIDE * ui_sdl::MAX_CURSOR_SIDE * 4]
+        let image = ui_sdl::draw_cursor_image{ font = f, icon, scale, rgba = rgba[..] }
+        // hands: drawn, the size of its scale, the hot spot in the middle
+        @require(&t, image != null)
+        let im = image
+        @expect(&t, im.side == side and im.hot_x == side / 2 and im.hot_y == side / 2)
+        let look = look_at_hand{ rgba = rgba[..], side }
+        // hands: the picture's edge is clear (the line stays inside it)
+        @expect(&t, look.edge_clear)
+        // hands: from the left along the middle row, the white line comes before the black one
+        @expect(&t, look.white_first and look.black_after)
+        // hands: the middle (the palm, inside the glyph's lines) is opaque white
+        @expect(&t, look.middle_white)
+        // hands: there is black ink, and white beside it outside the glyph's lines
+        @expect(&t, look.black > 0 and look.white > look.black / 4)
+    }
+    // hands: a character the icon font lacks draws nothing
+    let mut spare: [ui_sdl::MAX_CURSOR_SIDE * ui_sdl::MAX_CURSOR_SIDE * 4]u8
+    @expect(&t, ui_sdl::draw_cursor_image{ font = f, icon = ui::Icon{ code = 0x41 }, scale, rgba = spare[..] } == null)
+    // hands: a buffer too small draws nothing
+    @expect(&t, ui_sdl::draw_cursor_image{ font = f, icon = ui_sdl::CURSOR_HAND, scale, rgba = spare[..16] } == null)
+    ui_fonts::close{ &lib }
+}
+
+// What a hand's picture shows.
+struct HandLook { edge_clear: bool, white_first: bool, black_after: bool, middle_white: bool, black: u32, white: u32 }
+
+fn look_at_hand { rgba: []u8, side: i32 } -> HandLook {
+    let n = @as(usize, side)
+    let mut look = HandLook{ edge_clear = true, white_first = false, black_after = false, middle_white = false, black = 0, white = 0 }
+    for y in 0..n {
+        for x in 0..n {
+            let at = (y * n + x) * 4
+            let gray = rgba[at]
+            let alpha = rgba[at + 3]
+            if (x == 0 or y == 0 or x == n - 1 or y == n - 1) and alpha != 0 { look.edge_clear = false }
+            if alpha == 255 and gray == 0 { look.black = look.black + 1 }
+            if alpha == 255 and gray == 255 { look.white = look.white + 1 }
+        }
+    }
+    let mid = n / 2
+    let mut seen = false
+    for x in 0..n {
+        let at = (mid * n + x) * 4
+        let gray = rgba[at]
+        let alpha = rgba[at + 3]
+        if alpha < 128 { continue }
+        if not seen {
+            seen = true
+            look.white_first = gray >= 192
+        } else if gray < 64 {
+            look.black_after = true
+        }
+    }
+    let m = (mid * n + mid) * 4
+    look.middle_white = rgba[m + 3] == 255 and rgba[m] == 255
+    return look
+}
+
+#test
+fn finds_no_cursor_font_without_an_icon_font { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{ elements = 16, text = 1024, cmds = 64, hits = 16, states = 8, nodes = 16, lines = 16, .. } }
+    // no font: the hands are the OS's hand and arrows to all sides
+    @expect(&t, ui_sdl::find_cursor_font{ ui } == null)
+    // a glyph table (the tests' icon font) has no outlines: no font either
+    let icons = try ui_test::make_test_icon_font{ realloc = arena::alloc, &heap }
+    ui.theme.icons = ui::add_font{ &ui, font = icons }
+    @expect(&t, ui.theme.icons != null and ui_sdl::find_cursor_font{ ui } == null)
+}

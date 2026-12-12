@@ -200,7 +200,8 @@ namespace ui_desk {
         desk.windows[slot].requests = requests
         // The hidden window of a headless run has a clipboard too, so a script's copy and paste
         // take the same path as the program's in a window.
-        ui_sdl::apply_requests{ &sdl, host = &desk.host, window, requests, pointer_scale = desk.windows[slot].pointer_scale }
+        ui_sdl::apply_requests{ &sdl, host = &desk.host, window, requests, pointer_scale = desk.windows[slot].pointer_scale,
+            cursor_scale = ui_sdl::get_cursor_scale{ monitor = desk.windows[slot].monitor }, cursor_font = ui_sdl::find_cursor_font{ ui } }
         take_reply{ &desk, reply = program{ &desk, &sdl, &io, &fs, &ui, turn = Turn::drawn{ window } } }
         if not draw_staged{ &desk, &sdl, &io, &ui, slot, restage = true, show = true } { return false }
         desk.windows[slot].drawn_at = ui_sdl::get_seconds{ &sdl }

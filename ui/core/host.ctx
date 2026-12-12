@@ -38,7 +38,19 @@ namespace ui {
         paste{ text: []u8 },                               // the host's answer to Requests.paste; copied at the push
         focus{ gained: bool },
     }
-    enum Cursor: u8 { arrow, text, hand, resize_h, resize_v, resize_diag, move, hidden }
+    // The pointer's look (plan section 12.9). Each is the OS's own cursor where the OS has one:
+    // `arrow` the ordinary pointer; `text` the I-beam over text that can be typed or selected;
+    // `hand` over a link (never over a button, a tab or a row: the desktop's rule); `resize_h` and
+    // `resize_v` a splitter or an edge dragged across or down; `resize_nwse` and `resize_nesw` a
+    // corner, named by the compass axis its arrows run along (top left to bottom right, top right to
+    // bottom left); `move` arrows to all four sides, a thing being moved; `crosshair` a precise
+    // point; `not_allowed` what is dragged would be refused here; `wait` the program cannot be used
+    // until it is done; `progress` it works on but can be used (the arrow with a busy mark);
+    // `grab` and `grabbing` an open hand over what can be picked up and the hand closed on it while
+    // it is held, which no OS has as a standard shape and the host draws; `hidden` no pointer.
+    // `COUNT` is how many there are.
+    enum Cursor: u8 { arrow, text, hand, resize_h, resize_v, resize_nwse, resize_nesw, move, crosshair, not_allowed, wait, progress, grab, grabbing, hidden }
+    const CURSOR_COUNT: usize = 15
     struct Requests {
         cursor: Cursor = Cursor::arrow,
         wants_pointer: bool = false, wants_keys: bool = false,

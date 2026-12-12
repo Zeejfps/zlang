@@ -28,7 +28,10 @@
 //
 // What the pointer does (the Docking board of the zultree wireframes):
 //  - A click on a tab shows it. A tab drags (ui/widgets/drag.ctx: the ghost at the pointer) once
-//    the pointer has moved `config.drag_start`; Escape puts it back.
+//    the pointer has moved `config.drag_start`; Escape puts it back. A tab hovered or pressed keeps
+//    the arrow; while it drags the pointer is the closed hand (`Cursor::grabbing`) where letting go
+//    would move it (a drop place, another window's, outside every window to tear it off) and
+//    `not_allowed` where it would stay, held over everything until the button comes up.
 //  - Over a tab in a strip: a line shows where it goes in that strip, before or after that tab by
 //    the pointer's half of it.
 //  - Within DOCK_EDGE units of the dock's edge (where the pointer is over no tab): a new group along
@@ -653,7 +656,6 @@ namespace ui {
         if it.held { flags = flags | NODE_PRESSED }
         describe{ &ui, id, role = Role::tab, label = "", value = @as(f32, k), flags }
         end{ &ui, scope }
-        if over { set_cursor{ &ui, cursor = Cursor::hand } }
     }
 
     // ---- the end of the walk
@@ -678,17 +680,23 @@ namespace ui {
     fn finish_dock { mut ui: Ui, mut dock: Dock } {
         let mut kind_buffer: [32]u8
         let kind = write_popup_name{ kind = "dock-", id = dock.id, into = kind_buffer[..] }
-        let local = follow_dock_windows{ &ui, &dock, kind }
+        let away = follow_dock_windows{ &ui, &dock, kind }
         let drop = accept_drop{ &ui, target = dock.id, kind }
-        if drop.over and local {
+        let mut taken = away.taken
+        if drop.over and away.local {
             let tab = @trunc(u64, drop.value)
             let target = find_dock_target{ &ui, dock, load = DockCarry{ tab, root = dock.root, .. }, p = get_pointer{ ui } }
             if drop.dropped {
                 if let to = target.place { dock.action = DockAction::move{ tab, to } }
-            } else {
-                set_cursor{ &ui, cursor = Cursor::move }
-                if target.place != null { add_dock_preview{ &ui, target } }
+            } else if target.place != null {
+                add_dock_preview{ &ui, target }
+                taken = true
             }
+        }
+        // This dock's drag on: whether letting go here would move the tab (after drag.ctx's own
+        // look, so this one holds).
+        if let d = find_drag{ &ui, kind } {
+            if not d.dropped { hold_cursor{ &ui, cursor = if taken { Cursor::grabbing } else { Cursor::not_allowed } } }
         }
         // The focused group, decided once for the frame: a press in a group (or focus_dock_tab), else
         // the group whose strip has the keyboard focus, else the one before. A dock pressed or with
@@ -704,16 +712,23 @@ namespace ui {
         if dock.changed { set_animating{ &ui } }
     }
 
+    // Where this dock's own drag is (`follow_dock_windows`): over its own window (or the host has
+    // not said where it is yet: `local`), so it drops here as in one window; else whether letting it
+    // go there would take it (`taken`: outside every window it tears off, over another window that
+    // window's dock found a place).
+    struct DockAway { local: bool = true, taken: bool = false }
+
     // The drags between windows (above), with `DockOpts.windows`: this dock's drag published, and
     // let go over another window or over none; another window's drag over this dock's window, its
-    // place worked out and previewed. Whether this dock's own drag is over its own window (or the
-    // host has not said where it is yet), so it drops here as in one window.
-    fn follow_dock_windows { mut ui: Ui, mut dock: Dock, kind: []u8 } -> bool {
-        let w = dock.opts.windows ifnull { return true }
+    // place worked out and previewed. Where this dock's own drag is.
+    fn follow_dock_windows { mut ui: Ui, mut dock: Dock, kind: []u8 } -> DockAway {
+        let w = dock.opts.windows ifnull { return DockAway{ .. } }
         let mut local = true
+        let mut taken = false
         if let drag = find_drag{ &ui, kind } {
             let tab = @trunc(u64, drag.value)
             local = (w.over == DOCK_NONE and not w.outside) or w.over == dock.root
+            taken = not local and (w.outside or (w.over != DOCK_NONE and w.target_root == w.over and w.target != null))
             if not drag.dropped {
                 let mut carry = DockCarry{ tab, root = dock.root, .. }
                 let scale = hold_scale{ scale = get_scale{ ui } }
@@ -737,14 +752,15 @@ namespace ui {
             if c.root == dock.root and not c.whole { w.carry = null }
         }
         // Another window's drag over this one.
-        let c = w.carry ifnull { return local }
-        if c.root == dock.root or w.over != dock.root { return local }
+        let away = DockAway{ local, taken }
+        let c = w.carry ifnull { return away }
+        if c.root == dock.root or w.over != dock.root { return away }
         let target = find_dock_target{ &ui, dock, load = c, p = Point{ x = w.x, y = w.y } }
         w.target = target.place
         w.target_root = dock.root
         if target.place != null { add_dock_preview{ &ui, target } }
         set_animating{ &ui }
-        return local
+        return away
     }
 
     // Does what was asked for this frame, noting the change and the tabs closed.

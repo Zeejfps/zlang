@@ -141,7 +141,6 @@ namespace ui {
             if not opts.enabled { flags = flags | NODE_DISABLED }
             if hit.held { flags = flags | NODE_PRESSED }
             describe{ &ui, id = hid, role = Role::tab, label = labels[k], value = @as(f32, k), flags }
-            if opts.enabled and hit.hovered { set_cursor{ &ui, cursor = Cursor::hand } }
         }
         end{ &ui, scope = row }
         let mut flags: u8 = 0

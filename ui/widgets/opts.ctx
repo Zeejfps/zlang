@@ -53,9 +53,9 @@ namespace ui {
         return enter or space
     }
 
-    // The hand cursor over a widget that can be used, and its tooltip when it has one and it is due.
+    // A widget's tooltip when it has one and it is due. A stock control keeps the arrow, hovered or
+    // pressed: the desktop's rule (plan section 12.9), where the hand is a link's.
     fn finish_widget { mut ui: Ui, id: Id, it: Interaction, opts: Opts } {
-        if opts.enabled and (it.hovered or it.held) { set_cursor{ &ui, cursor = Cursor::hand } }
         if opts.tip.len > 0 { add_tooltip{ &ui, anchor = id, text = opts.tip } }
     }
 

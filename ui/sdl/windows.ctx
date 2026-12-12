@@ -337,6 +337,7 @@ namespace ui_sdl {
         if host.held == 0 { return }
         if get_screen_pointer{ &sdl }.buttons != 0 { return }
         host.held = 0
+        host.looks.holder = null
         _ = SDL_CaptureMouse{ &sdl, enabled = 0 }
     }
 

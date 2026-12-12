@@ -1,8 +1,10 @@
 use build::Build
 
 // The SDL host's conversions: SDL's events, buttons, keys and modifiers as the core's, from raw
-// SDL_Event bytes up to a Ui (ui/sdl/host.ctx). It opens no window and does not start SDL: the
-// conversions call nothing of SDL's. How to run them: ui/AGENTS.md.
+// SDL_Event bytes up to a Ui (ui/sdl/host.ctx); and the pointer's look (ui/sdl/cursor.ctx): which
+// window sets it, the OS's shapes, the drawn hands from the vendored Lucide font through ui_fonts
+// (FreeType and HarfBuzz). It opens no window and does not start SDL: the conversions call
+// nothing of SDL's. How to run them: ui/AGENTS.md.
 fn build { mut b: Build } {
     let exe = build::exe{ &b, name = "ui_test_sdl", root = "." }
     build::add_sources{ &b, exe, dir = "../../core" }
@@ -12,12 +14,15 @@ fn build { mut b: Build } {
     build::add_sources{ &b, exe, dir = "../../test" }
     build::add_sources{ &b, exe, dir = "../support" }
     build::add_sources{ &b, exe, dir = "../../sdl" }
+    build::add_sources{ &b, exe, dir = "../../fonts" }
     match build::os{ &b } {
         macos => {
-            build::lib_path{ &b, exe, path = "/opt/homebrew/lib" }        // Homebrew's SDL2
+            build::lib_path{ &b, exe, path = "/opt/homebrew/lib" }        // Homebrew's SDL2, freetype and harfbuzz
             build::link{ &b, exe, lib = "SDL2" }
         }
         windows => { build::link{ &b, exe, lib = "SDL2" } }
         linux => { build::link{ &b, exe, lib = ":libSDL2-2.0.so.0" } }
     }
+    build::link{ &b, exe, lib = "freetype" }
+    build::link{ &b, exe, lib = "harfbuzz" }
 }

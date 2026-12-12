@@ -8,6 +8,7 @@
 //   float.ctx     floating windows (plan section 12.6) without a Ui: tearing off, Dock back,
 //                 closing a floating root, moving one, last places, saving version 2
 //   windows.ctx   the widget across two Uis sharing a ui::DockWindows, the test playing the host
+//   cursor.ctx    the pointer's look over the dock, a tab's drag in one window and across two (12.9)
 //
 //   kotor/tools/ctxc test ui/tests/dock                          (from anywhere)
 //   kotor/tools/ctxc test ui/tests/dock -- --update-goldens   (after an intended change)

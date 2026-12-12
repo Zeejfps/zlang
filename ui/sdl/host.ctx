@@ -3,7 +3,8 @@
 // core's requests applied to the OS (`apply_requests`), the sizes a frame is laid out in, a clock
 // for `dt`, and a wait for programs that draw only when something happened. Several windows, the
 // pointer across them, owned and preview windows and the monitors are windows.ctx; the placement
-// rule is place.ctx. A program on another platform writes the same few things for it and uses
+// rule is place.ctx; the pointer's look (the OS's cursors, the drawn hands, which window sets it)
+// is cursor.ctx. A program on another platform writes the same few things for it and uses
 // none of this.
 //
 // Units: the core works in device pixels, y down, and so does everything this host hands it. SDL
@@ -85,8 +86,7 @@ namespace ui_sdl {
         held: u32,                                 // the pointer buttons held, a bit each (SDL's numbers)
         monitors: [MAX_MONITORS]Monitor, monitor_count: usize,   // as SDL listed them last
         owners: OwnerCalls,                        // how set_owner reaches the window system
-        cursors: [8]?*mut Cursor,                  // SDL's system cursors by ui::Cursor, made when first asked for
-        cursor: ui::Cursor, has_cursor: bool,      // the cursor set last
+        looks: Looks,                              // the pointer's look: the cursors made, the one shown, the windows that set it (cursor.ctx)
         focused: ?Window,                          // the window with the keyboard focus (the main one at the start)
         text_input: bool, text_rect: Rect,         // whether OS text input is on, and its rectangle
         copy: []mut u8,                            // the clipboard text going out, NUL-terminated for SDL
@@ -155,7 +155,7 @@ namespace ui_sdl {
         let mut host = Host{
             context, windows = [WindowSlot{ .. }; 16], current = 0, raises = 1, offscreen = hidden, held = 0,
             monitors = [Monitor{ .. }; 16], monitor_count = 0, owners = OwnerCalls{ .. },
-            cursors = [null; 8], cursor = ui::Cursor::arrow, has_cursor = false,
+            looks = Looks{ .. },
             focused = MAIN_WINDOW, text_input = false, text_rect = Rect{ x = 0, y = 0, w = 0, h = 0 },
             copy, paste, paste_len = 0, has_paste = false, paste_window = MAIN_WINDOW, cut = 0, watch,
             title = &title_cell[0], follow = TitleFollow{ .. },
@@ -264,12 +264,7 @@ namespace ui_sdl {
     // Closes the host: every window, each before the windows that own it (the window system takes
     // an owner's owned windows down with it), the context, and what the host made.
     fn close_window { mut sdl: Sdl, mut host: Host } {
-        let mut i: usize = 0
-        while i < 8 {
-            if let c = host.cursors[i] { SDL_FreeCursor{ &sdl, cursor = c } }
-            host.cursors[i] = null
-            i = i + 1
-        }
+        free_cursors{ &sdl, looks = &host.looks }
         if host.text_input { SDL_StopTextInput{ &sdl } }
         if host.held != 0 { _ = SDL_CaptureMouse{ &sdl, enabled = 0 } }
         stop_watch{ &sdl, watch = &host.watch }
@@ -501,8 +496,13 @@ namespace ui_sdl {
         if let c = take_theme_event{ &sdl, &host, raw } { return Routed{ window = null, event = c } }
         let event = decode{ &sdl, raw }
         let window = find_window{ host, id = get_event_window_id{ raw } }
+        let kind = if let w = window { get_window_kind{ host, window = w } } else { WindowKind::normal }
         match event {
-            button{ down, button } => { hold_pointer{ &sdl, &host, button, down } }
+            button{ down, button } => {
+                hold_pointer{ &sdl, &host, button, down }
+                note_pointer{ looks = &host.looks, window, kind, event, held = host.held }
+            }
+            motion | leave => { note_pointer{ looks = &host.looks, window, kind, event, held = host.held } }
             focus{ gained } => {
                 note_focus{ focused = &host.focused, window, gained }
                 if gained {
@@ -676,16 +676,21 @@ namespace ui_sdl {
 
     // ---- requests
 
-    // Applies what the core asked for after a frame of `window`: the system cursor, OS text input
-    // on or off with the caret's rectangle (device pixels, divided by `pointer_scale` into window
-    // coordinates), the clipboard set from `copy`, and on `paste` the clipboard read into the
-    // host, which `poll` hands over next as Event::paste for that window. Nothing is done twice:
-    // the cursor and text input change only when the request does.
-    // OS text input is one for the program, so only the window with the keyboard focus turns it on
-    // or off: another window's frame, drawn after, leaves it as the focused one asked
-    // (`decide_text_input`).
-    fn apply_requests { mut sdl: Sdl, mut host: Host, window: Window, requests: ui::Requests, pointer_scale: f32 } {
-        set_cursor{ &sdl, &host, cursor = requests.cursor }
+    // Applies what the core asked for after a frame of `window`: the pointer's look (a drawn one at
+    // `cursor_scale` from `cursor_font`, cursor.ctx), OS text input on or off with the caret's
+    // rectangle (device pixels, divided by `pointer_scale` into window coordinates), the clipboard
+    // set from `copy`, and on `paste` the clipboard read into the host, which `poll` hands over next
+    // as Event::paste for that window. Nothing is done twice: the cursor and text input change only
+    // when the request does.
+    // The pointer and OS text input are one for the program: only the window that has the pointer
+    // (`decide_cursor_window`; none while the host moves a window by its title bar) sets the look,
+    // and only the window with the keyboard focus turns text input on or off, so another window's
+    // frame, drawn after, leaves them as that window asked (`decide_text_input`).
+    fn apply_requests { mut sdl: Sdl, mut host: Host, window: Window, requests: ui::Requests, pointer_scale: f32, cursor_scale: f32, cursor_font: ?CursorFont } {
+        let kind = get_window_kind{ host, window }
+        if kind == WindowKind::normal and host.follow.window == null and decide_cursor_window{ pointer = host.looks.pointer, holder = host.looks.holder, window } {
+            show_cursor{ &sdl, looks = &host.looks, cursor = requests.cursor, scale = cursor_scale, font = cursor_font }
+        }
         let change = decide_text_input{ focused = host.focused, window, wanted = requests.text_input, on = host.text_input }
         if change == TextInputChange::start or change == TextInputChange::keep {
             let s = if pointer_scale > 0.0 { 1.0 / pointer_scale } else { 1.0 }
@@ -738,46 +743,6 @@ namespace ui_sdl {
         if not (v > -1000000.0) { return -1000000 }
         if v > 1000000.0 { return 1000000 }
         return @as(i32, libm::roundf{ x = v })
-    }
-
-    fn set_cursor { mut sdl: Sdl, mut host: Host, cursor: ui::Cursor } {
-        if host.has_cursor and host.cursor == cursor { return }
-        host.cursor = cursor
-        host.has_cursor = true
-        if cursor == ui::Cursor::hidden {
-            _ = SDL_ShowCursor{ &sdl, toggle = 0 }
-            return
-        }
-        _ = SDL_ShowCursor{ &sdl, toggle = 1 }
-        let slot = get_cursor_slot{ cursor }
-        if host.cursors[slot] == null { host.cursors[slot] = SDL_CreateSystemCursor{ &sdl, id = get_system_cursor{ cursor } } }
-        if let c = host.cursors[slot] { SDL_SetCursor{ &sdl, cursor = c } }
-    }
-
-    fn get_cursor_slot { cursor: ui::Cursor } -> usize {
-        return match cursor {
-            arrow => { 0 }
-            text => { 1 }
-            hand => { 2 }
-            resize_h => { 3 }
-            resize_v => { 4 }
-            resize_diag => { 5 }
-            move => { 6 }
-            hidden => { 7 }
-        }
-    }
-
-    fn get_system_cursor { cursor: ui::Cursor } -> i32 {
-        return match cursor {
-            arrow => { SYSTEM_CURSOR_ARROW }
-            text => { SYSTEM_CURSOR_IBEAM }
-            hand => { SYSTEM_CURSOR_HAND }
-            resize_h => { SYSTEM_CURSOR_SIZEWE }
-            resize_v => { SYSTEM_CURSOR_SIZENS }
-            resize_diag => { SYSTEM_CURSOR_SIZENWSE }
-            move => { SYSTEM_CURSOR_SIZEALL }
-            hidden => { SYSTEM_CURSOR_ARROW }
-        }
     }
 
     // How many bytes of `text` fit `room` without cutting a UTF-8 character.

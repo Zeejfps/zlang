@@ -125,7 +125,9 @@ namespace ui {
         if editing { field::ask_text_input{ &ui, f, text = text.bytes[..now] } }
         let count = field::count_chars{ text = text.bytes[..now], encoding = f.encoding }
         describe_text{ &ui, id, role = Role::text_field, label = name, value = @as(f32, count), flags = get_widget_flags{ opts, it }, text = shown }
-        if opts.enabled and (it.hovered or it.held) { set_cursor{ &ui, cursor = Cursor::text } }
+        // The I-beam over the field, and while a press selects in it wherever the pointer goes.
+        if opts.enabled and it.hovered { set_cursor{ &ui, cursor = Cursor::text } }
+        if opts.enabled and it.held { hold_cursor{ &ui, cursor = Cursor::text } }
         if opts.tip.len > 0 { add_tooltip{ &ui, anchor = id, text = opts.tip } }
         return submitted
     }
@@ -1276,7 +1278,7 @@ namespace ui {
                     let steps = @as(f32, it.drag_x) / @as(f32, per)
                     let whole = if steps < 0.0 { -libm::floorf{ x = -steps + 0.5 } } else { libm::floorf{ x = steps + 0.5 } }
                     value = put_on_step{ v = values.f[5] + whole * get_number_step{ range }, range }
-                    set_cursor{ &ui, cursor = Cursor::resize_h }
+                    hold_cursor{ &ui, cursor = Cursor::resize_h }
                 }
                 return m
             }
@@ -1311,10 +1313,13 @@ namespace ui {
             return true
         }
 
-        // The entry's node, its cursor and its tooltip.
+        // The entry's node, its cursor and its tooltip: the I-beam while it is typed in, else the
+        // arrows across that say a drag changes it (held: `run_number_pointer` holds them once it drags).
         fn finish_number { mut ui: Ui, id: Id, name: []u8, shown: []u8, value: f32, opts: Opts, it: Interaction, typing: bool } {
             describe_text{ &ui, id, role = Role::number, label = name, value, flags = get_widget_flags{ opts, it }, text = shown }
-            if opts.enabled and (it.hovered or it.held) { set_cursor{ &ui, cursor = if typing { Cursor::text } else { Cursor::resize_h } } }
+            let look = if typing { Cursor::text } else { Cursor::resize_h }
+            if opts.enabled and it.hovered { set_cursor{ &ui, cursor = look } }
+            if opts.enabled and it.held and typing { hold_cursor{ &ui, cursor = look } }
             if opts.tip.len > 0 { add_tooltip{ &ui, anchor = id, text = opts.tip } }
         }
     }

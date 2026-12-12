@@ -18,7 +18,8 @@
 //
 //  - Several windows: a window moved, gone to another display, shown; a monitor come or gone;
 //    the window each event is for, from SDL's offsets. place.ctx: the placement rule with
-//    monitors made up as rectangles.
+//    monitors made up as rectangles. cursor.ctx: the pointer's look (plan section 12.9), which
+//    window sets it, the OS's shapes, the drawn hands from the vendored font through ui_fonts.
 //
 // It neither starts SDL nor opens a window: none of these calls SDL.
 //

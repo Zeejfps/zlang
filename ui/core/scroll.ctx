@@ -115,12 +115,15 @@ namespace ui {
             r.look_x = scroll::get_look{ it }
             r.press_x = if it.pressed { r.x } else if let l = last { l.press_x } else { r.x }
             if it.held { r.x = scroll::drag_thumb{ start = r.press_x, drag = it.drag_x, max = max_x, travel = if let l = last { l.travel_x } else { 0 } } }
+            // A thumb dragged keeps the arrow wherever the pointer goes (over a text field too).
+            if it.held { hold_cursor{ &ui, cursor = Cursor::arrow } }
         }
         if tall {
             let it = press{ &ui, id = scroll::get_part_id{ id = region, part = "\x00thumb_y" }, opts = grip }
             r.look_y = scroll::get_look{ it }
             r.press_y = if it.pressed { r.y } else if let l = last { l.press_y } else { r.y }
             if it.held { r.y = scroll::drag_thumb{ start = r.press_y, drag = it.drag_y, max = max_y, travel = if let l = last { l.travel_y } else { 0 } } }
+            if it.held { hold_cursor{ &ui, cursor = Cursor::arrow } }
         }
         values.i[0] = @as(i64, r.x)
         values.i[1] = @as(i64, r.y)

@@ -151,7 +151,7 @@ kotor/tools/ctxc test ui/tests/widgets                 # stages 9 to 12: the sto
 kotor/tools/ctxc test ui/tests/dock                    # stages 12.4 and 12.6: the dock's layout without a Ui (random moves, saving, floating roots) and the widget scripted, across two Uis too
 kotor/tools/ctxc test ui/tests/nine                    # 9-slice pictures (PLAN.md section 11.1): add_nine, Box.nine, the framed widgets
 kotor/tools/ctxc test ui/tests/tween                   # tweens (PLAN.md section 11.2): curves, sampled and kept tweens, motion off, Box.transform
-kotor/tools/ctxc test ui/tests/sdl                     # the SDL host's conversions, from raw SDL_Event bytes to a Ui, and the placement rule (12.5) with monitors as rectangles (no window)
+kotor/tools/ctxc test ui/tests/sdl                     # the SDL host's conversions, from raw SDL_Event bytes to a Ui, the placement rule (12.5) with monitors as rectangles, and the pointer's look (12.9: the drawn hands from Lucide through FreeType) (no window)
 kotor/tools/ctxc test ui/tests/shots                   # stages 3 and 4: pictures from the OpenGL backend in ui/out (UI_SHOTS_DIR); look at them
 kotor/tools/ctxc test ui/tests/widgets slider          # only the tests whose names contain `slider` (any number of filters)
 kotor/tools/ctxc test ui/tests/widgets --list          # the tests, FILE:LINE: NAME, without running them (also -v, --jobs N, --timeout S)
@@ -255,6 +255,17 @@ A font may carry OpenType features: `ui_fonts::make_font_with{ &lib, &ui, face, 
 (`value` 1 on, 0 off; at most `MAX_FEATURES`), for lining (`lnum`) or tabular (`tnum`) figures and
 the like. It is a style of the face, a handle of its own: its runs are cached apart from the face's,
 its sized variants and glyphs are the face's. A feature the face lacks changes nothing.
+
+**Cursors** (PLAN.md section 12.9, which has the table of every widget's look). A widget asks for
+the pointer's look with `ui::set_cursor` when the pointer is over it (`it.hovered`) and with
+`ui::hold_cursor` while it holds the pointer (`it.held`: a drag, a selection, a bar), which wins
+over every `set_cursor` of the frame, so a drag keeps its look over other widgets until the button
+is up; never set a held look with `set_cursor`. A control (button, checkbox, tab, menu item, row)
+keeps the arrow: the hand is a link's only, the desktop's rule. Something picked up and dragged is
+`grab` hovered and `grabbing` held, `not_allowed` where letting go would do nothing; a program
+that works on while it can be used says `ui::show_busy`. The host shows the OS's own cursors and
+draws `grab` and `grabbing` from the icon font (ui/sdl/cursor.ctx); only the window holding or
+under the pointer sets the look. A test reads the look from the driver's `requests.cursor`.
 
 **Icons** (PLAN.md section 12.8). An icon is a `ui::Icon`, a character of the theme's icon font
 (`ui.theme.icons`), named by `ui::lucide` (`ui/widgets/lucide.ctx`, generated from
@@ -372,11 +383,12 @@ ui/
                 set_motion, has_motion; the kept tweens' subsystem (`ui.tween`)
     transform.ctx Transform (logical), TransformPixels, tint_color, MAX_TRANSFORM_SCALE; ui::emit::Mapping and the
                 map_* calls emit draws through (the rules, PLAN.md section 11.2)
-    host.ctx    Event (the pointer in device pixels), Key (a desktop's keys; `alt`: Alt alone), Shortcut, Cursor, Requests
+    host.ctx    Event (the pointer in device pixels), Key (a desktop's keys; `alt`: Alt alone), Shortcut, Cursor (CURSOR_COUNT; 12.9), Requests
     input.ctx interact.ctx focus.ctx state.ctx nodes.ctx layers.ctx scroll.ctx tween.ctx
                 one subsystem each: its state (a field of Ui) and make_state, reset_state, finish_frame
     input.ctx   push_event, get_pointer, get_time, is_released, is_pressed, take_first_shortcut, take_key, get_keys, take_key_at, take_typed,
                 take_typed_before (typed text and strokes in the order they came), take_paste, set_cursor,
+                hold_cursor (what holds the pointer: wins while a button is down), show_busy (`progress` for the arrow),
                 set_text_input, copy_text, ask_paste, set_animating, ask_wake (a frame at a time: `Requests.wake`),
                 take_requests; take_shortcut and has_shortcuts (the strokes the last frame left), get_key_name,
                 write_shortcut (both in a language: the keys' and the shortcuts' words are messages)
@@ -502,7 +514,10 @@ ui/
                                    on SDL_SYSWMEVENT, DWM), theme_macos.ctx (effectiveAppearance, a distributed
                                    notification), theme_linux.ctx (the portal over libdbus); their libraries are
                                    opened by SDL_LoadObject, and only Windows' has run; get_preferred_languages
-                                   (the OS's languages as an l10n::Lang) and set_window_title
+                                   (the OS's languages as an l10n::Lang) and set_window_title; cursor.ctx (12.9:
+                                   Looks, show_cursor, the OS's cursors made once, the hands drawn from the icon font
+                                   through the Ui's provider (find_cursor_font, draw_cursor_image, measure_cursor,
+                                   get_cursor_scale), the one window that sets the look: decide_cursor_window, note_pointer)
   record/     namespace ui_rec     the recorder: Sink with its sink fn write_fmt, write_list, write_quoted
   record_stage/ namespace ui_rec   write_staged, the dump of a Staged: its own directory, because it names ui_stage
                                    and a program that records only draw lists should not have to add ui/stage
@@ -533,7 +548,9 @@ ui/
   tests/stage/sdf.ctx              distance-field staging through a fake provider: goldens field-1x, field-1.5x
   tests/sdl/                       the SDL host without a window: main.ctx (raw SDL_Event bytes, the conversions, a Ui
                                    through them, the windows' events), place.ctx (the placement rule: a property
-                                   test over layouts, frames, scales and positions, saved places read back)
+                                   test over layouts, frames, scales and positions, saved places read back),
+                                   cursor.ctx (12.9: which window sets the look, the OS's shapes, the drawn hands from
+                                   the vendored Lucide font at scales 1, 1.5 and 2; the package adds ui/fonts)
   tests/scene/                     the scripted widget tests' harness (no build.ctx: tests/widgets and tests/dock add
                                    it): make_ui, make_driver, make_dump, write_frame, write_nodes, count_text,
                                    find_rect, is_rect, hover_node, press_and_move, click_right, has_node_flag
@@ -542,14 +559,16 @@ ui/
                                    (every behaviour at scales 1 and 1.5; goldens golden/dock-1x, dock-1.5x,
                                    dock-en-XA), float.ctx (floating roots, last places, saving version 2 without a
                                    Ui), hidden.ctx (hidden tabs: shown again where they were, saved, the widget hiding
-                                   a marked tab), windows.ctx (two Uis sharing a DockWindows, the test playing the host)
+                                   a marked tab), windows.ctx (two Uis sharing a DockWindows, the test playing the host),
+                                   cursor.ctx (12.9: the look over a tab and while it drags, in one window and across two)
   tests/widgets/                   main.ctx (what each file has)
                                    and a file of tests a stage: basic.ctx (9), field.ctx (10), windows.ctx (11), data.ctx
                                    (12), with goldens golden/basic-*, field-*, windows-*, data-*; icons.ctx (12.8: ui::lucide's
                                    characters, an icon's size and place at scales 1 and 1.5, lines without an icon font); theme.ctx (12.1: derived
                                    roles, set_theme, the built-in palettes' contrast); split.ctx (12.3: the splitter's
                                    drags, resizes, scales, keys, double click, extremes; goldens golden/split-1x,
-                                   split-1.5x); keys.ctx and data.ctx each draw a scene in en-XA (the menus' shortcuts,
+                                   split-1.5x); cursor.ctx (12.9: the look each widget asks for in each state, holds,
+                                   busy); keys.ctx and data.ctx each draw a scene in en-XA (the menus' shortcuts,
                                    the colour edit)
   tests/draw/strings.ctx           the checked-in strings files are what the generator makes of their .ftl
   tools/lucide/                    writes widgets/lucide.ctx from icons/lucide/codepoints.json (--check: only compares)

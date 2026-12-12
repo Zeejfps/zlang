@@ -1124,7 +1124,8 @@ namespace ui {
         paste{ text: []u8 },                               // the host's answer to Requests.paste; copied at the push
         focus{ gained: bool },
     }
-    enum Cursor: u8 { arrow, text, hand, resize_h, resize_v, resize_diag, move, hidden }
+    enum Cursor: u8 { arrow, text, hand, resize_h, resize_v, resize_nwse, resize_nesw, move,
+                      crosshair, not_allowed, wait, progress, grab, grabbing, hidden }   // section 12.9
     struct Requests {
         cursor: Cursor = Cursor::arrow,
         wants_pointer: bool = false, wants_keys: bool = false,
@@ -1157,6 +1158,10 @@ namespace ui {
 - **Event-driven hosts** redraw when events arrived, `animating` is set or `wake` seconds have passed
   (`ui::ask_wake`: the soonest a widget asked for; `ui_sdl::get_wait` and `is_frame_due`); a game ignores them and draws
   every frame.
+- **The pointer's look** is `cursor`: what the pointer is over asks (`ui::set_cursor`, the last
+  call wins), what holds the pointer wins over that (`ui::hold_cursor`, while a button is down),
+  and a busy program shows `progress` for the arrow (`ui::show_busy`). The shapes, the rule each
+  widget follows and how the host shows them are section 12.9.
 - The test driver is a host with a fake clipboard, which is why the tests need no OS.
 
 ### 2.9 Theme
@@ -1845,6 +1850,8 @@ binding.
 | 12.4 | widgets | `DockLayout`, `DockPlace`, `DockOpts`, `begin_dock`, `next_dock` (`dock.step`), `set_dock_tab`, `begin_dock_tab_menu`, `focus_dock_tab`, the layout calls (`add_dock_tab`, `move_dock_tab`, `close_dock_tab`, `show_dock_tab`, `set_dock_size`, `set_keep_when_empty`, `keep_dock_tabs`, `find_dock_fault`, `place_dock_nodes`), `write_dock`, `read_dock`; core: `push_key_at`, `is_pressed` |
 | 12.5 | sdl, desk | several windows, each with its `Ui` and scale (`Window`, `MAIN_WINDOW`, `add_window`, `remove_window`, `show_window`, `make_current`, `Routed`); `get_screen_pointer`, `find_window_at`, `to_window_pixels`, `to_screen_point`, `set_owner`, `open_preview_window`, `Monitor`, `Placement`, `place_window`, `get_window_placement`, `put_window`; ui_desk: `Options`, `open`, `run` (`Turn`, `Reply`), `add_window`, `write_shot` |
 | 12.6 | widgets, sdl, desk | floating dock windows: `float_dock_tab`, `return_dock_tab`, `close_dock_root`, `move_dock_root`, last places (`tab_last`), `places`, save version 2; hidden tabs (`hide_dock_tab`, `reveal_dock_tab`, `keep_dock_tab_hidden`, save version 3); `DockWindows`, `DockCarry`, `DockOpts.windows`, `add_dock_outline`, `find_drag`, the menu's Open in a new window and Dock back; `ui::Placement`; ui_sdl: `watch_title_bar`, `follow_title_drag`, `find_window_below`; ui_desk: `Docks`, `open_docks`, `follow_docks`, `take_docks_event`, `follow_theme`, `write_dock_shots`; `ui_fonts::make_text_ui`, `ui_sdl::bring_window_forward` |
+| 12.8 | widgets, fonts, tools | `ui::Icon`, `ui::lucide::*` (generated), `paint_icon`, `add_icon`, `Opts.icon`, `Theme.icons`; `ui_fonts::add_icon_face`, `ui_desk::add_icons` |
+| 12.9 | core, widgets, sdl, desk | `ui::Cursor` (`resize_nwse`, `resize_nesw`, `crosshair`, `not_allowed`, `wait`, `progress`, `grab`, `grabbing`), `hold_cursor`, `show_busy`; every stock widget's look; ui_sdl: `Looks`, `show_cursor`, `decide_cursor_window`, `note_pointer`, `find_cursor_font`, `draw_cursor_image`, `measure_cursor`, `get_cursor_scale`, `get_system_cursor`, `get_cursor_icon` |
 | 16 | kui (kotor) | panel placement modes, border painter, label, button, check and toggle, slider, progress, list with prototype rows and scroll bar, text block with the original's wrap rules, 3D view slot, tooltip |
 
 The stock set (stages 9 to 12) is what ordinary desktop software is built from: windows and dialogs,
@@ -2812,7 +2819,7 @@ What a desktop program of several panels needs of the library: zultree's desktop
 (`ZGF.Gui.Immediate`, `ZGF.Gui.Immediate.Widgets`, `ZGF.Gui/Localization`, `ZGF.Desktop`) has a
 version of most of them; each part below says what is taken from it and what is done differently.
 The stages are 12.1 to 12.6, in that order, one at a time, each a commit candidate; 12.8, icons,
-came after them. Each follows the
+and 12.9, cursors, came after them. Each follows the
 units rule of section 2.0 and the conventions of section 7.
 
 ### 12.1 Theme: more roles, zultree's palettes, the system's choice
@@ -3358,8 +3365,9 @@ A package of its own at the repository's root, `l10n/`, because programs without
   (popups, menus and tooltips stay inside their window). Right-to-left text stays out, so the
   right-to-left test language (`en-XB`) is out with it.
 - Section 2.9: the roles of 12.1.
-- Section 5: rows for 12.1 to 12.6.
+- Section 5: rows for 12.1 to 12.6, 12.8 and 12.9.
 - Sections 2.6, 2.7, 2.9 and 3.3: icons (12.8), the icon font in the theme, the one font committed.
+- Section 2.8: the cursor's shapes, `hold_cursor` and `show_busy` (12.9).
 
 ### 12.8 Icons: Lucide through an icon font
 
@@ -3419,6 +3427,112 @@ text size thick) came out far too big: icons are Lucide's (lucide.dev, ISC), dra
   lines and the others nothing, with no problem; `basic.ctx` counts marks as texts with the font and
   as lines without. `ui/tests/fonts/icons.ctx` measures Lucide's own font through ui_fonts at every
   size a mark is drawn at, at scales 1 and 1.5: advance and ascent are the size.
+
+### 12.9 Cursors
+
+The owner's goal: the pointer behaves as the OS's own everywhere, in every window, with the OS's
+arrows.
+
+- **The shapes.** `ui::Cursor` is `arrow`, `text`, `hand`, `resize_h`, `resize_v`, `resize_nwse`,
+  `resize_nesw` (a corner, named by the compass axis its arrows run along; `resize_diag` was
+  renamed), `move`, `crosshair`, `not_allowed`, `wait` (the program cannot be used until it is
+  done), `progress` (it works on and can be used), `grab`, `grabbing` and `hidden`;
+  `ui::CURSOR_COUNT`. Every shape the OS has is the OS's own cursor, through SDL's system cursors
+  (`ui_sdl::get_system_cursor`): `SDL_SYSTEM_CURSOR_ARROW`, `IBEAM`, `HAND`, `SIZEWE`, `SIZENS`,
+  `SIZENWSE`, `SIZENESW`, `SIZEALL`, `CROSSHAIR`, `NO`, `WAIT`, `WAITARROW`; each is made the first
+  time it is shown and kept until the host closes. `hidden` hides the pointer over the program's
+  windows (`SDL_ShowCursor(0)`) and the next other shape shows it again.
+- **Asking.** What the pointer is over asks with `ui::set_cursor` (the last call of a frame wins).
+  What holds the pointer asks with `ui::hold_cursor`, which wins over every `set_cursor` of the
+  frame, recorded before it or after, and holds only while a pointer button is down in the
+  frame's input: a drag keeps its look over every widget until the button comes up, and the frame
+  of the release shows what the pointer is over. `ui::show_busy` says the program works on while
+  it can be used: the frame's arrow becomes `progress`, and a look a widget asked for stays. Each
+  is a frame's, as every request is.
+- **The rule a widget follows**, the desktop's on Windows, macOS and GNOME alike, so one rule and
+  no platform's own: a control keeps the arrow, hovered and pressed (a button, a checkbox, a radio
+  button, a slider, a combo, a tab, a dock tab, a menu item, a list row, a tree node, a title bar's
+  button); the hand is a link's only (text that opens a page or a file), which no stock widget is.
+  ZGF put the hand on every button, as the web does; that is the one thing not taken from it.
+
+  | Where | Hovered | Held |
+  |---|---|---|
+  | text field, the colour edit's hex | `text` | `text` (selecting), wherever the pointer goes |
+  | number entry | `resize_h` (`text` while typed in) | `resize_h` once it drags; `text` while typed in |
+  | splitter bar (a row's, a column's) | `resize_h`, `resize_v` | the same, wherever the pointer goes |
+  | window's grip | `resize_nwse` | `resize_nwse`, wherever the pointer goes |
+  | window's title bar | `arrow` | `arrow`, then `move` once it has moved the window |
+  | scroll bar's thumb | `arrow` | `arrow`, also over a text field |
+  | a drag and drop (`begin_drag`) | the source's | `grabbing` where a target takes it, `not_allowed` where none does |
+  | dock tab | `arrow` | `arrow`; dragging, `grabbing` where letting go would move it (a drop place, another window's dock that found one, outside every window: a tear-off) and `not_allowed` where it would stay |
+  | a floating window's title bar dragged by the host (12.6) | the OS's | `move`, shown by the host |
+  | the gallery's chips, the windows sample's cards | `grab` | `grabbing`; dragging, `not_allowed` where letting go does nothing |
+  | zultree's thread rows | `arrow` | `arrow` |
+  | zultree while it connects | `progress` for the arrow (`show_busy`) | |
+
+  A drag and drop's target that is `over` marks the frame (drag.ctx), and the source looks at that
+  frame's mark and the last one's, so a target recorded after its source shows its answer a frame
+  later; the event-driven loop draws two frames an event, so it is never seen. A widget that knows
+  better holds its own look after the source's (the dock).
+- **The drawn hands.** No OS has `grab` and `grabbing` as standard shapes, so the host draws them
+  from the theme's icon font: Lucide's `hand` and `hand_grab` (`ui_sdl::CURSOR_HAND`,
+  `CURSOR_HAND_GRAB`; ui/sdl does not add the widgets, a test checks they are `ui::lucide`'s). The
+  glyph comes from the fonts' own rendering, the Ui's `TextProvider` (shape, then rasterise: no
+  second path to FreeType), at a text size of 24 units (Lucide's grid: 2-pixel lines at scale 1,
+  about the OS's hand), its em square placed as `paint_icon` places it. Its lines are black; what
+  they close is white (the pixels the picture's edge cannot reach between the lines); around it
+  all is a white line 1 unit wide (the most of the inside and the lines' coverage within it), so it
+  reads on dark and light alike, as the OS's hand does; the rest is clear (`draw_cursor_image`,
+  pure, straight alpha). The picture is 24 units and the line's and a pixel more on each side for
+  the glyph's antialiased edge: 28, 42 and 54 pixels square at scales 1, 1.5 and 2
+  (`measure_cursor`); the hot spot is its middle. Windows and X11 show a cursor's picture pixel for
+  pixel, so it is drawn at the monitor's scale without the program's zoom, held from 1 to 4
+  (`get_cursor_scale`); macOS sizes a cursor in points, so it is drawn at 1 there. An SDL colour
+  cursor (`SDL_CreateRGBSurfaceWithFormatFrom`, `SDL_CreateColorCursor`) is made once a shape and a
+  size, eight kept. Without an icon font (or one that is a glyph table, or a glyph it lacks) `grab`
+  is the OS's hand and `grabbing` its arrows to all sides.
+- **Several windows.** The OS has one pointer for the program, and ui/desk applies each window's
+  requests after its frame, so a window drawn after the one under the pointer (the target of a
+  drag, a window whose caret blinks) put its arrow over the other's look, as OS text input was
+  before 12.6. Now the host follows the pointer from its events (`note_pointer`: a motion is in its
+  window, a leave left it; a press with no button held makes its window the holder until the last
+  button is up), and only one window's frame sets the look (`decide_cursor_window`): the holder
+  while a button is held, wherever the pointer is; else the window the pointer is in; none while
+  the host moves a window by its title bar (it shows `move` itself, until the button is up); never
+  a preview window. The look the host shows is kept (`Looks`), so nothing is set twice.
+- **Taken from ZGF:** the shapes (its `MouseCursor`), the system cursors made once and cached, the
+  hands drawn where the OS has none, sized per scale with macOS in points (`GlfwCursors`), the hand
+  on a link. **Different:** the hands from Lucide's glyphs through the fonts' rendering, at any
+  scale, instead of 16-pixel pixel art scaled by whole steps; a held look that wins over later
+  asks (ZGF's last call wins, so a widget recorded after a drag could take its look);
+  `not_allowed` for a refused drop; arrows on controls; one window sets the look.
+- **Files.** `ui/core/host.ctx` (`Cursor`), `ui/core/input.ctx` (`hold_cursor`, `show_busy`),
+  `ui/core/scroll.ctx`, `ui/widgets/{opts.ctx, tabs.ctx, window.ctx, split.ctx, field.ctx,
+  color.ctx, drag.ctx, dock.ctx}`, `ui/sdl/{cursor.ctx (new), sdl.ctx, host.ctx, windows.ctx,
+  title.ctx}`, `ui/desk/loop.ctx`, the gallery's Windows page, the windows sample,
+  `zultree/desktop/{app.ctx, panels.ctx}`; tests `ui/tests/widgets/cursor.ctx`,
+  `ui/tests/dock/cursor.ctx`, `ui/tests/sdl/cursor.ctx` (its build adds ui/fonts),
+  `ui/tests/input/main.ctx`, `ui/tests/widgets/basic.ctx`.
+- **Acceptance, as run.** Scripted, the look each widget asks for in each state, from
+  `Requests.cursor`: the table above, the holds over a widget recorded after that asks for
+  another, the release, busy (ui/tests/widgets, ui/tests/dock with two Uis for the drag across
+  windows, ui/tests/input for the core's rule). Without SDL (ui/tests/sdl): the per-window rule over
+  a script of events, every shape's OS cursor, and the hands from the vendored font at scales 1,
+  1.5 and 2 (size, hot spot, a clear edge, the white line met before the black from the side, a
+  white middle), with no font and a glyph table. In real windows on Windows, the mouse driven
+  through the Windows API and the shown cursor read with `GetCursorInfo` against
+  `LoadCursor(IDC_*)`: the gallery's splitter bars (`IDC_SIZEWE`, `IDC_SIZENS`), held off the bar
+  over a panel and over the page's tabs, the arrow once let go; a window's grip held far over its
+  body (`IDC_SIZENWSE`); a field selecting dragged out to the corner (`IDC_IBEAM`); the windows
+  sample's card: a drawn open hand hovered, a drawn closed hand (another handle) pressed,
+  `IDC_NO` outside every window, the closed hand over the second window while both windows draw
+  (the main window's look, not the second's arrow), the arrow once let go; a floating dock
+  window's title bar: the OS's arrow hovered, `IDC_SIZEALL` while the host drags it (SDL sets its
+  cursor only while the pointer is in a client area, so `follow_title_drag` also tells the OS,
+  user32's `SetCursor` through the title bar's calls), the arrow inside it once let go. Not run here: macOS and
+  X11 (the system cursors' look, a colour cursor sized in points on macOS, the title bar's drag),
+  a monitor of another scale (the hands at 1.5 and 2 are tested as pictures), and `hidden` and
+  `wait`, which no program here asks for.
 
 ---
 

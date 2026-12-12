@@ -205,7 +205,10 @@ namespace ui {
             if it.held { look = look | SPLIT_HELD }
             if it.focused { look = look | SPLIT_FOCUSED }
             split.looks[k] = look
-            if opts.enabled and (it.hovered or it.held) { set_cursor{ &ui, cursor = if axis == Axis::row { Cursor::resize_h } else { Cursor::resize_v } } }
+            // The bar's arrows over it, and while it is dragged wherever the pointer goes.
+            let arrows = if axis == Axis::row { Cursor::resize_h } else { Cursor::resize_v }
+            if opts.enabled and it.hovered { set_cursor{ &ui, cursor = arrows } }
+            if opts.enabled and it.held { hold_cursor{ &ui, cursor = arrows } }
         }
 
         // The holder of the parts, the bars' room between them as its gap.

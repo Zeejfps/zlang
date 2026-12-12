@@ -256,10 +256,11 @@ fn record_states {
     _ = ui_test::move_pointer{ &ui, x = at.x, y = at.y }
     ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }                // 3
     try write_frame{ &sink, ui, name = "hovered" }
-    let hand = d.requests.cursor == ui::Cursor::hand
+    let hovered_arrow = d.requests.cursor == ui::Cursor::arrow
     _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
     ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }                // 4
     try write_frame{ &sink, ui, name = "pressed" }
+    let pressed_arrow = d.requests.cursor == ui::Cursor::arrow
     _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
     ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }                // 5: the click
     _ = ui_test::move_pointer{ &ui, x = 1, y = 1 }
@@ -284,8 +285,8 @@ fn record_states {
     @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name = golden[..n], actual = ui_rec::get_text{ sink }, scratch })
     // states: every frame is clean
     @expect(&t, d.unclean == 0 and sink.lost == 0)
-    // states: the hand cursor over a widget that can be used
-    @expect(&t, hand)
+    // states: a stock control keeps the arrow hovered and pressed (the hand is a link's, plan section 12.9)
+    @expect(&t, hovered_arrow and pressed_arrow)
     // states: the widget has the focus after its click
     @expect(&t, focused)
     // states: focus that came by a click draws no ring

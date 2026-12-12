@@ -266,7 +266,10 @@ namespace gallery {
         ui::add_text{ &ui, text = shown, style = ui::TextStyle{ .. }, box = ui::Box{ .. } }
         ui::end{ &ui, scope = el }
         ui::describe{ &ui, id, role = ui::Role::button, label = name, value = 0.0, flags = 0 }
-        if it.hovered { ui::set_cursor{ &ui, cursor = ui::Cursor::hand } }
+        // An open hand over a chip that can be picked up, closed on it while it is held and not yet
+        // a drag (once it is, the drag holds its own look: closed over a bin, refused elsewhere).
+        if it.hovered { ui::set_cursor{ &ui, cursor = ui::Cursor::grab } }
+        if it.held and not dragging.open { ui::hold_cursor{ &ui, cursor = ui::Cursor::grabbing } }
     }
 
     fn show_bin { mut ui: ui::Ui, mut page: WindowsPage, name: []u8, title: []u8, kind: []u8, where: u8 } {

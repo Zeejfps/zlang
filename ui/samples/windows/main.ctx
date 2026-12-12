@@ -331,6 +331,9 @@ fn show_list { mut s: Sample, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut
     for card in 0..CARDS {
         if s.sides[card] != side { continue }
         let it = show_card{ &ui, card, faded = if let d = s.drag { d.card == card } else { false } }
+        // An open hand over a card, closed on it while it is held (the drag's look follows it).
+        if it.hovered { ui::set_cursor{ &ui, cursor = ui::Cursor::grab } }
+        if it.held { ui::hold_cursor{ &ui, cursor = ui::Cursor::grabbing } }
         if let d = s.drag {
             if d.card == card { held = it.held }
         } else if it.held and (it.drag_x >= DRAG_START or it.drag_x <= -DRAG_START or it.drag_y >= DRAG_START or it.drag_y <= -DRAG_START) {
@@ -390,7 +393,9 @@ fn show_drop { mut ui: ui::Ui, card: usize, at: ui_sdl::Point } {
 
 // The drag, from a frame of the window it started in: where the pointer is on the desktop, the
 // window under it, the other window told and owed a frame, the preview window moved and shown
-// over no window; and on letting go over the other window, the card moved there.
+// over no window; and on letting go over the other window, the card moved there. While it is held
+// the pointer is the closed hand over the other window and its own, where letting go moves it or
+// puts it back, and `not_allowed` anywhere else, where it would be dropped nowhere.
 fn follow_drag { mut s: Sample, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut ui: ui::Ui, window: ui_sdl::Window, held: bool } {
     let d = s.drag ifnull { return }
     let target = if d.from == 0 { s.second } else { ui_sdl::MAIN_WINDOW }
@@ -409,6 +414,7 @@ fn follow_drag { mut s: Sample, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, m
         ui_desk::owe_frame{ &desk, window = o }
     }
     s.drag = next
+    if held { ui::hold_cursor{ &ui, cursor = if over != null or found == window { ui::Cursor::grabbing } else { ui::Cursor::not_allowed } } }
     // The preview: shown at the pointer over no window of the program.
     let outside = found == null and held
     if outside {

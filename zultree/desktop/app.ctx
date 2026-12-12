@@ -225,6 +225,8 @@ namespace desk {
     // `active`: the window has the keyboard.
     fn show_window { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, root: u8, windows: *mut ui::DockWindows, active: bool } {
         let t = ui.theme
+        // While the connection is being made the app still works: the arrow says it is busy.
+        if app.client.state == client::State::connecting { ui::show_busy{ &ui } }
         let screen = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, fill = t.background, .. } }
         if root == 0 {
             show_menu_bar{ &ui, &app, &mailbox, &mem }

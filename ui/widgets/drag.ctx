@@ -11,7 +11,12 @@
 //    nothing of another tree on top), for the target to show that it would take it;
 //  - `dropped`: the button came up over it this frame; `value` is the payload's.
 //
-// A payload of another kind is refused (neither is set). Escape cancels a drag: its ghost goes and
+// A payload of another kind is refused (neither is set). While a drag is on, the pointer is the
+// closed hand (`Cursor::grabbing`) where a target takes it and `not_allowed` where none does, held
+// over every widget (`hold_cursor`): a target that is `over` marks the frame, and the source looks
+// at this frame's mark and the last's, so a target recorded after the source shows its answer a
+// frame later. A widget that knows better (the dock: a tab let go outside every window tears off)
+// holds its own look after the source's. Escape cancels a drag: its ghost goes and
 // its release drops nothing. A release over no target that takes it drops nothing either. A drop
 // is reported in the frame of the release to targets recorded before the source and after it
 // alike. Drag and drop is the pointer's: a program gives the keyboard the same result through its
@@ -70,6 +75,8 @@ namespace ui {
         store_state{ &ui, id = gid, values = d }
         store_state{ &ui, id = kid, values = k }
         if d.f[0] != DRAG_ON { return Scope{ .. } }
+        let taken = load_state{ &ui, id = make_part_id{ id = gid, part = "taken" } }
+        hold_cursor{ &ui, cursor = if taken.i[0] >= frame { Cursor::grabbing } else { Cursor::not_allowed } }
 
         // The ghost: a raised card a little below and to the right of the pointer.
         let t = ui.theme
@@ -137,6 +144,11 @@ namespace ui {
         if unpack_id{ v = k.i[0] } != make_kind_id{ kind } { return Drop{ .. } }
         if not is_pointer_over{ ui, id = target } { return Drop{ .. } }
         let dropped = dropped_now or (on and is_released{ ui, button = 0 })
+        // The frame a target took it, one on, so a zeroed entry is no frame (begin_drag's look).
+        let tid = make_part_id{ id = gid, part = "taken" }
+        let mut taken = load_state{ &ui, id = tid }
+        taken.i[0] = frame + 1
+        store_state{ &ui, id = tid, values = taken }
         return Drop{ over = true, dropped, value = d.i[1] }
     }
 

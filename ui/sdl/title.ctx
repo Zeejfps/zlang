@@ -17,6 +17,9 @@
 // Snap (a window dragged to a monitor's edge filling half of it) and the window shaking the
 // others away.
 //
+// While the loop moves a window so, the pointer shows arrows to all sides (`Cursor::move`), and no
+// window's frame changes it until the button comes up.
+//
 // Elsewhere (macOS, X11) the window system moves the window while the program's loop runs, and
 // SDL reports each move: a window moved while the left button is held on the desktop is taken as
 // dragged by its title bar until the button comes up. Only Windows' way has run here.
@@ -29,6 +32,10 @@ namespace ui_sdl {
     type DefSubclassProc = extern fn{ mut sdl: Sdl, window: *mut u8, msg: u32, wparam: u64, lparam: i64 } -> i64
     type SetCapture = extern fn{ mut sdl: Sdl, window: *mut u8 } -> ?*mut u8
     type ReleaseCapture = extern fn{ mut sdl: Sdl } -> i32
+    // user32's LoadCursorW with a system cursor's number (MAKEINTRESOURCE), and SetCursor.
+    type LoadCursor = extern fn{ mut sdl: Sdl, instance: ?*mut u8, name: usize } -> ?*mut u8
+    type SetOsCursor = extern fn{ mut sdl: Sdl, cursor: ?*mut u8 } -> ?*mut u8
+    const IDC_SIZEALL: usize = 32646
 
     const WM_NCLBUTTONDOWN: u32 = 0x00A1
     const HTCAPTION: u64 = 2
@@ -40,6 +47,7 @@ namespace ui_sdl {
         comctl: ?*mut u8 = null, user32: ?*mut u8 = null, tried: bool = false,
         set_subclass: ?SetWindowSubclass = null, remove_subclass: ?RemoveWindowSubclass = null,
         default_proc: ?DefSubclassProc = null, set_capture: ?SetCapture = null, release_capture: ?ReleaseCapture = null,
+        load_cursor: ?LoadCursor = null, set_cursor: ?SetOsCursor = null,
         pressed: bool = false, native: ?*mut u8 = null, x: i32 = 0, y: i32 = 0,
     }
 
@@ -88,6 +96,8 @@ namespace ui_sdl {
         if let lib = watch.user32 {
             if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "SetCapture" } { watch.set_capture = @cast(SetCapture, f) }
             if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "ReleaseCapture" } { watch.release_capture = @cast(ReleaseCapture, f) }
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "LoadCursorW" } { watch.load_cursor = @cast(LoadCursor, f) }
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "SetCursor" } { watch.set_cursor = @cast(SetOsCursor, f) }
         }
     }
 
@@ -138,6 +148,15 @@ namespace ui_sdl {
                 if info.window != native { continue }
                 let r = get_window_rect{ &sdl, host, window = w }
                 host.follow = TitleFollow{ window = w, dx = host.title.x - r.x, dy = host.title.y - r.y, by_os = false }
+                // The window moves with the pointer: arrows to all sides until the button is up
+                // (no window's frame sets the look meanwhile, `apply_requests`). SDL shows its
+                // cursor only while the pointer is in a window's client area, and the pointer is on
+                // the title bar, so the OS is told too; the window keeps the pointer, so the OS asks
+                // no window for its look until the button is up.
+                show_cursor{ &sdl, looks = &host.looks, cursor = ui::Cursor::move, scale = 1.0, font = null }
+                if let load = host.title.load_cursor {
+                    if let set = host.title.set_cursor { _ = set{ &sdl, cursor = load{ &sdl, instance = null, name = IDC_SIZEALL } } }
+                }
             }
         }
         let window = host.follow.window ifnull { return null }

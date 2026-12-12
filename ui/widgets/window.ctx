@@ -131,8 +131,11 @@ namespace ui {
         }
         if not bar.held and not grip.held { v.i[1] = 0 }
         store_state{ &ui, id, values = v }
-        if grip.hovered or grip.held { set_cursor{ &ui, cursor = Cursor::resize_diag } }
-        if bar.held and movable { set_cursor{ &ui, cursor = Cursor::move } }
+        // The grip's diagonal arrows over it and while it is dragged; the title bar's arrows to all
+        // sides only once a press on it has moved the window (the arrow while it is hovered).
+        if grip.hovered { set_cursor{ &ui, cursor = Cursor::resize_nwse } }
+        if grip.held { hold_cursor{ &ui, cursor = Cursor::resize_nwse } }
+        if bar.held and movable and (bar.drag_x != 0 or bar.drag_y != 0) { hold_cursor{ &ui, cursor = Cursor::move } }
 
         // The window's tree: its frame, the title bar, the grip, the body.
         let strip = window.resizable and not folded
@@ -222,7 +225,6 @@ namespace ui {
         end{ &ui, scope = el }
         let f = flags | get_widget_flags{ opts = Opts{ enabled, .. }, it }
         describe{ &ui, id = it.id, role = Role::button, label, value = 0.0, flags = f }
-        if enabled and it.hovered { set_cursor{ &ui, cursor = Cursor::hand } }
     }
 
     // The grip in the bottom right corner, in the strip below the body: two strokes across the

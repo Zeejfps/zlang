@@ -1,0 +1,110 @@
+// The pointer's look over the dock (plan section 12.9), from the frame's requests: a tab hovered
+// or pressed keeps the arrow; while a tab drags, the closed hand where letting it go would move it
+// (a drop place in its own window, another window's dock that found a place, outside every
+// window where it tears off) and `not_allowed` where it would stay (a place the layout refuses,
+// another window's dock with no place there); the arrow once it is let go. Across windows the
+// test plays the host, as windows.ctx does.
+
+use std::{Mem, Test}
+
+#test
+fn keeps_the_arrow_over_a_tab_and_grabs_while_it_drags { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale = 1.0 }
+    let mut s = make_dock_scene{}
+    ui_test::step_frames{ &d, &ui, show = show_dock_scene{ &s, _ }, count = 3 }
+    // tab look: hovered, the arrow
+    @require(&t, hover_node{ &d, &ui, path = "#4", show = show_dock_scene{ &s, _ } })
+    ui_test::step_frame{ &d, &ui, show = show_dock_scene{ &s, _ } }
+    @expect(&t, d.requests.cursor == ui::Cursor::arrow)
+    // tab look: pressed and not yet dragged, the arrow
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show_dock_scene{ &s, _ } }
+    @expect(&t, d.requests.cursor == ui::Cursor::arrow)
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frames{ &d, &ui, show = show_dock_scene{ &s, _ }, count = 2 }
+    // tab look: dragged over the left group's middle, where it joins: the closed hand
+    let at = find_point{ r = find_group_rect{ ui, g = 0 }, u = 0.5, v = 0.5 }
+    @require(&t, drag_tab{ &d, &ui, &s, path = "#4", x = at.x, y = at.y })
+    @expect(&t, d.requests.cursor == ui::Cursor::grabbing)
+    // tab look: over the left group's strip, where it goes in that strip: the closed hand
+    let strip = find_rect{ ui, path = "#1" }
+    _ = ui_test::move_pointer{ &ui, x = strip.x + 4, y = strip.y + strip.h / 2 }
+    ui_test::step_frames{ &d, &ui, show = show_dock_scene{ &s, _ }, count = 2 }
+    @expect(&t, d.requests.cursor == ui::Cursor::grabbing)
+    // tab look: outside the dock's window (a dock of one window), refused
+    _ = ui_test::move_pointer{ &ui, x = 900, y = 700 }
+    ui_test::step_frames{ &d, &ui, show = show_dock_scene{ &s, _ }, count = 2 }
+    @expect(&t, d.requests.cursor == ui::Cursor::not_allowed)
+    // tab look: let go there, nothing moves and the pointer is the arrow
+    let before = s.layout
+    drop_tab{ &d, &ui, &s }
+    @expect(&t, s.layout == before and d.requests.cursor == ui::Cursor::arrow)
+    @expect(&t, d.unclean == 0)
+}
+
+// Over the right quarter of a 500-unit dock a split would leave two groups short of their least
+// size: no place, refused; over the left group's middle, the join: the closed hand.
+#test
+fn refuses_a_place_the_layout_refuses { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_driver{ &heap, width = 500, height = 400, scale = 1.0 }
+    let mut s = make_dock_scene{}
+    ui_test::step_frames{ &d, &ui, show = show_dock_scene{ &s, _ }, count = 3 }
+    let at = find_point{ r = find_group_rect{ ui, g = 1 }, u = 0.9, v = 0.6 }
+    @require(&t, drag_tab{ &d, &ui, &s, path = "#4", x = at.x, y = at.y })
+    // refused look: no place there
+    @expect(&t, find_preview{ ui } == null and d.requests.cursor == ui::Cursor::not_allowed)
+    let middle = find_point{ r = find_group_rect{ ui, g = 0 }, u = 0.5, v = 0.6 }
+    _ = ui_test::move_pointer{ &ui, x = middle.x, y = middle.y }
+    ui_test::step_frames{ &d, &ui, show = show_dock_scene{ &s, _ }, count = 2 }
+    // refused look: over the join, the closed hand
+    @expect(&t, d.requests.cursor == ui::Cursor::grabbing)
+    drop_tab{ &d, &ui, &s }
+    @expect(&t, d.unclean == 0)
+}
+
+// Two windows, the test playing the host: a tab of the main window dragged over the floating
+// window's middle (that window's dock found the join: the closed hand), over a point of that
+// window where its dock finds no place (refused), and outside every window (a tear-off: the
+// closed hand).
+#test
+fn shows_a_drag_across_windows_taken_and_refused { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut a = try make_ui{ &heap, dark = true }
+    let mut b = try make_ui{ &heap, dark = true }
+    let mut da = try make_driver{ &heap, width = 640, height = 400, scale = 1.0 }
+    let mut db = try make_driver{ &heap, width = 400, height = 300, scale = 1.0 }
+    let mut f = make_floating{}
+    @require(&t, ui::float_dock_tab{ layout = &f.layout, tab = 5, place = make_window_place{} } == 1)
+    settle_root{ d = &db, ui = &b, &f, root = 1 }
+    @require(&t, start_drag{ d = &da, ui = &a, &f, path = "#4", x = 700, y = 100 })
+    // across: the host says it is over the floating window's middle; that window finds the join
+    f.windows.over = 1
+    f.windows.x = 200
+    f.windows.y = 160
+    step_root{ d = &db, ui = &b, &f, root = 1 }
+    step_root{ d = &da, ui = &a, &f, root = 0 }
+    @expect(&t, f.windows.target != null and da.requests.cursor == ui::Cursor::grabbing)
+    // across: over that window where its dock finds nothing (its far corner off its content), refused
+    f.windows.x = 2000
+    f.windows.y = 2000
+    step_root{ d = &db, ui = &b, &f, root = 1 }
+    step_root{ d = &da, ui = &a, &f, root = 0 }
+    @expect(&t, f.windows.target == null and da.requests.cursor == ui::Cursor::not_allowed)
+    // across: outside every window, where it tears off: the closed hand
+    f.windows.over = ui::DOCK_NONE
+    f.windows.outside = true
+    f.windows.place = make_window_place{}
+    step_root{ d = &da, ui = &a, &f, root = 0 }
+    @expect(&t, da.requests.cursor == ui::Cursor::grabbing)
+    // across: the floating window's own frames never ask for a drag's look (its dock does not hold the pointer)
+    @expect(&t, db.requests.cursor == ui::Cursor::arrow)
+    _ = ui_test::push_button{ ui = &a, button = 0, down = false, clicks = 1 }
+    step_root{ d = &da, ui = &a, &f, root = 0 }
+    step_root{ d = &da, ui = &a, &f, root = 0 }
+    @expect(&t, da.requests.cursor == ui::Cursor::arrow)
+    @expect(&t, is_clean{ ui = a } and is_clean{ ui = b })
+}
