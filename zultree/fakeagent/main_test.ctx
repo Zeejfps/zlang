@@ -1,0 +1,47 @@
+// fakeagent's reading of a recording: rows and their lines, decoded; a row it can't read, by
+// its number; the fields it compares and the exit code it ends with. Its replay runs through
+// the server's tests (zultree/server/src/agent_test.ctx).
+
+use std::{Io, Mem, Test, alloc, arena, mem}
+
+namespace fakeagent_tests {
+    const RECORDING: []u8 = "{\"t\": 1, \"dir\": \"meta\", \"line\": \"{\\\"argv\\\": [\\\"claude\\\"]}\"}\n{\"t\": 2, \"dir\": \"in\", \"line\": \"{\\\"type\\\": \\\"user\\\"}\"}\n\n{\"t\": 3, \"dir\": \"out\", \"line\": \"{\\\"type\\\":\\\"result\\\",\\\"text\\\":\\\"a\\\\nb\\\"}\"}\r\n{\"dir\": \"meta\", \"line\": \"{\\\"exit\\\": 3}\", \"t\": 4}\n"
+
+    #test
+    fn a_recording_reads_as_its_rows { mut t: Test, mut mem: Mem } -> ! {
+        let pages = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
+        let mut heap = arena::new{ buf = pages }
+        let rows = try fakeagent::read_rows{ text = RECORDING, &heap }
+        @require(&t, rows.len == 4)
+        @expect(&t, rows[0].dir == fakeagent::Dir::meta)
+        @expect(&t, rows[1].dir == fakeagent::Dir::input)
+        @expect(&t, rows[1].line == "{\"type\": \"user\"}")
+        @expect(&t, rows[2].dir == fakeagent::Dir::output)
+        @expect(&t, rows[2].line == "{\"type\":\"result\",\"text\":\"a\\nb\"}")
+        @expect(&t, fakeagent::field_of{ text = rows[2].line, name = "type" } == "result")
+        @expect(&t, fakeagent::field_of{ text = rows[2].line, name = "model" } == null)
+        @expect(&t, fakeagent::exit_of{ line = rows[0].line } == null)
+        @expect(&t, fakeagent::exit_of{ line = rows[3].line } == 3)
+    }
+
+    #test
+    fn a_row_it_cant_read_is_named { mut t: Test, mut mem: Mem } -> ! {
+        let pages = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
+        let mut heap = arena::new{ buf = pages }
+        let text: []u8 = "{\"t\": 1, \"dir\": \"out\", \"line\": \"{}\"}\n{\"t\": 2, \"dir\": \"sideways\", \"line\": \"{}\"}\n"
+        @expect(&t, fakeagent::read_rows{ text, &heap } is fakeagent::bad_row{ n == 2 })
+        let no_line: []u8 = "{\"t\": 1, \"dir\": \"out\"}\n"
+        @expect(&t, fakeagent::read_rows{ text = no_line, &heap } is fakeagent::bad_row{ n == 1 })
+    }
+
+    // A test's standard input is empty: the input ends where the recording waits for a message.
+    #test
+    fn input_that_ends_early_fails { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+        let pages = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
+        let mut heap = arena::new{ buf = pages }
+        let rows = try fakeagent::read_rows{ text = RECORDING, &heap }
+        let mut into: [256]u8
+        @expect(&t, fakeagent::replay{ &io, rows, into = into[..] } == 1)
+        @expect(&t, fakeagent::replay{ &io, rows = rows[2..], into = into[..] } == 3)
+    }
+}

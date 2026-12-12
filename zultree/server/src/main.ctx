@@ -92,7 +92,8 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mu
     let at = net::listener_address{ &net, listener } iferr { address }
     io::println_fmt{ &io, text = @fmt("zultree-server: data folder {}, listening on ws://{}/", dir, net::push_address{ address = at, _ }) }
 
-    let r = run{ &net, &threads, &proc, &fs, &mem, &clock, &random, &stop, &hub, listener, server = conn::Server{ data = dir, token = token[..] }, claude = options.claude }
+    let claude: [1][]u8 = [options.claude]
+    let r = run{ &net, &threads, &proc, &fs, &mem, &clock, &random, &stop, &hub, listener, server = conn::Server{ data = dir, token = token[..] }, claude = claude[..] }
     if r is err{ error } {
         io::eprint_fmt{ &io, text = @fmt("zultree-server: {}\n", error) }
         return 1
@@ -101,7 +102,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mu
 }
 
 // Runs the agents and the connections until the program is asked to stop.
-fn run { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut stop: Stop, mut hub: sync::Guarded(hub::Hub), listener: net::Listener, server: conn::Server, claude: []u8 } -> ! {
+fn run { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut stop: Stop, mut hub: sync::Guarded(hub::Hub), listener: net::Listener, server: conn::Server, claude: [][]u8 } -> ! {
     let mut agents: task::Task(!)
     try task::start_concurrent{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, claude, _ } }
     let mut serving: task::Task(!)

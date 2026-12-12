@@ -2,7 +2,8 @@ use std::{Fs, Mem}
 use build::Build
 
 // zultree-server (zultree/PLAN.md §4): `kotor/tools/ctxc exe zultree/server -o OUT` from the
-// repository's root, and `kotor/tools/ctxc test zultree/server` for its tests and proto's.
+// repository's root, and `kotor/tools/ctxc test zultree/server` for its tests and proto's. Its
+// tests start fakeagent (zultree/fakeagent), which this builds too: `--exe fakeagent`.
 #build::sources{ dir = "../../json_gen" }
 fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     let exe = build::exe{ &b, name = "zultree-server", root = "src" }
@@ -11,5 +12,8 @@ fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     build::add_sources{ &b, exe, dir = "../../qr" }
     build::deny_unchecked{ &b, exe, except = [] }
     if not json_gen::generate{ &b, &fs, &mem, exe } { return 1 }
+    let fake = build::exe{ &b, name = "fakeagent", root = "../fakeagent" }
+    build::deny_unchecked{ &b, exe = fake, except = [] }
+    build::tests_need{ &b, exe, program = fake }
     return 0
 }

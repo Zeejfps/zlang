@@ -467,7 +467,7 @@ server talk to each other and to `websocat`.
 
 - [x] 1. Server: Claude only, one agent per thread, a pool of one slot, the log, the sending task,
   pairing.
-- [ ] 2. fakeagent, with one recorded Claude session.
+- [x] 2. fakeagent, with one recorded Claude session.
 - [ ] 3. Desktop: thread list, plain-text transcript, one-line composer, using `ui/`'s existing widgets.
 - [ ] 4. End-to-end test: the desktop's `core/` sends a prompt to a server running fakeagent and gets
   every event back.

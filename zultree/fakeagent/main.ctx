@@ -1,0 +1,177 @@
+// fakeagent (zultree/PLAN.md §8): acts as Claude Code by replaying a recorded session from
+// zultree/fixtures/, so the server's tests run real processes with no subscription.
+//
+//   fakeagent RECORDING [CLAUDE'S ARGUMENTS...]
+//
+// The arguments after RECORDING are the ones the server gives Claude, and are ignored. The
+// recording's rows go in order (fixtures/README.md):
+//
+// - `out`: the line is written to standard output.
+// - `err`: the line is written to standard error.
+// - `in`: a line is read from standard input, which must be a message of the same type as the
+//   recorded one (`user`, `control_request`, `control_response`); its text may differ.
+// - `meta`: `{"exit": N}` is the exit code at the end; the command line is ignored.
+//
+// After the last row it reads standard input to its end, as Claude does between turns, and
+// exits with the recorded code. Input that ends before a recorded `in`, a message of another
+// type, or more input than the recording has, is said on standard error, with exit code 1.
+
+use std::{Args, Fs, Io, Mem, alloc, arena, fs, io, json, list, mem, utf8}
+
+namespace fakeagent {
+    // The longest line of input read whole.
+    const LINE_MOST: usize = 16777216
+    const SCRATCH_MOST: usize = 1073741824
+
+    enum Dir: u8 { input, output, error, meta }
+
+    // A row of a recording: where its line goes, and the line.
+    struct Row { dir: Dir, line: []u8 }
+
+    error bad_row{ n: usize }
+
+    // The rows of a recording's text, decoded into memory from heap.
+    fn read_rows { text: []u8, mut heap: arena::Arena } -> ![]Row {
+        let mut rows = list::new(Row){ realloc = arena::alloc, &heap }
+        let mut start: usize = 0
+        let mut n: usize = 0
+        for c at i in text {
+            if c != '\n' { continue }
+            n = n + 1
+            let line = text[start..i]
+            start = i + 1
+            if line.len == 0 or line == "\r" { continue }
+            let row = read_row{ text = line, &heap } iferr { return bad_row{ n } } ifnull { return bad_row{ n } }
+            try list::push{ list = &rows, item = row }
+        }
+        return try list::take{ list = &rows }
+    }
+
+    // `{"t": ..., "dir": ..., "line": ...}`: its dir and its line, decoded. Null where it lacks
+    // either.
+    fn read_row { text: []u8, mut heap: arena::Arena } -> !?Row {
+        let mut reader = json::Reader{ input = text, .. }
+        if not (try json::read_token{ &reader } is begin_object) { return null }
+        let mut dir: ?Dir = null
+        let mut line: ?[]u8 = null
+        while try json::read_token{ &reader } is key{ text = k } {
+            if k == "dir" or k == "line" {
+                let string{ text = raw, escaped } = try json::read_token{ &reader } else { return null }
+                if k == "line" {
+                    if escaped {
+                        let into = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = raw.len }
+                        line = (try json::decode_string{ text = raw, into }).bytes
+                    } else {
+                        line = raw
+                    }
+                } else {
+                    dir = if raw == "in" { Dir::input } else if raw == "out" { Dir::output } else if raw == "err" { Dir::error } else if raw == "meta" { Dir::meta } else { return null }
+                }
+            } else {
+                try json::skip_value{ &reader }
+            }
+        }
+        let d = dir ifnull { return null }
+        let l = line ifnull { return null }
+        return Row{ dir = d, line = l }
+    }
+
+    // The value of a JSON object's top-level field `name` as it is written, if the text is an
+    // object that has one: a string's text between its quotes, a number's digits.
+    fn field_of { text: []u8, name: []u8 } -> ?[]u8 from text {
+        let mut reader = json::Reader{ input = text, .. }
+        let first = json::read_token{ &reader } iferr { return null }
+        if not (first is begin_object) { return null }
+        while true {
+            let token = json::read_token{ &reader } iferr { return null }
+            let key{ text = k } = token else { return null }
+            if k != name {
+                json::skip_value{ &reader } iferr { return null }
+                continue
+            }
+            let value = json::read_token{ &reader } iferr { return null }
+            return match value {
+                string{ text = v } => v,
+                number{ text = v } => v,
+                else => null,
+            }
+        }
+        return null
+    }
+
+    // The exit code a meta row gives, if it gives one.
+    fn exit_of { line: []u8 } -> ?i32 {
+        let digits = field_of{ text = line, name = "exit" } ifnull { return null }
+        let negative = digits.len > 0 and digits[0] == '-'
+        let n = utf8::parse_u64{ s = utf8::of{ chars = if negative { digits[1..] } else { digits } } } ifnull { return null }
+        if n > 255 { return null }
+        return if negative { -@as(i32, n) } else { @as(i32, n) }
+    }
+
+    // Plays the rows: the exit code to end with.
+    fn replay { mut io: Io, rows: []Row, into: []mut u8 } -> i32 {
+        let mut code: i32 = 0
+        for row at n in rows {
+            match row.dir {
+                output => {
+                    io::write{ &io, to = io::Stream::out, bytes = row.line }
+                    io::write{ &io, to = io::Stream::out, bytes = "\n" }
+                    io::flush{ &io }
+                }
+                error => {
+                    io::write{ &io, to = io::Stream::err, bytes = row.line }
+                    io::write{ &io, to = io::Stream::err, bytes = "\n" }
+                }
+                input => {
+                    let wanted = field_of{ text = row.line, name = "type" } ifnull { "?" }
+                    let got = io::read_line{ &io, into } ifnull {
+                        io::eprint_fmt{ &io, text = @fmt("fakeagent: the input ended where the recording has a `{}` message (row {})\n", wanted, n + 1) }
+                        return 1
+                    }
+                    let kind = field_of{ text = got.bytes, name = "type" } ifnull { "?" }
+                    if kind != wanted {
+                        io::eprint_fmt{ &io, text = @fmt("fakeagent: got a `{}` message where the recording has a `{}` one (row {})\n", kind, wanted, n + 1) }
+                        return 1
+                    }
+                }
+                meta => {
+                    if let c = exit_of{ line = row.line } { code = c }
+                }
+            }
+        }
+        io::flush{ &io }
+        while true {
+            let got = io::read_line{ &io, into } ifnull { break }
+            if got.bytes.len == 0 { continue }
+            let kind = field_of{ text = got.bytes, name = "type" } ifnull { "?" }
+            io::eprint_fmt{ &io, text = @fmt("fakeagent: got a `{}` message after the recording's end\n", kind) }
+            return 1
+        }
+        return code
+    }
+}
+
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
+    if args.len < 1 {
+        io::eprint_fmt{ &io, text = @fmt("usage: fakeagent RECORDING [CLAUDE'S ARGUMENTS...]\n") }
+        return 2
+    }
+    let pages = mem::reserve{ &mem, size = fakeagent::SCRATCH_MOST } ifnull {
+        io::eprint_fmt{ &io, text = @fmt("fakeagent: out of memory\n") }
+        return 1
+    }
+    let mut heap = arena::new{ buf = pages }
+    let text = fs::read_all{ &fs, &heap, realloc = arena::alloc, path = args[0] } iferr err{ error } {
+        io::eprint_fmt{ &io, text = @fmt("fakeagent: can't read {}: {}\n", args[0], error) }
+        return 1
+    }
+    let rows = fakeagent::read_rows{ text, &heap } iferr err{ error } {
+        io::eprint_fmt{ &io, text = @fmt("fakeagent: {} isn't a recording: {}\n", args[0], error) }
+        return 1
+    }
+    let into = alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = fakeagent::LINE_MOST } iferr {
+        io::eprint_fmt{ &io, text = @fmt("fakeagent: out of memory\n") }
+        return 1
+    }
+    return fakeagent::replay{ &io, rows, into }
+}

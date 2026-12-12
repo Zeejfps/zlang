@@ -18,8 +18,10 @@ namespace agent {
     const SCRATCH_MOST: usize = 1073741824
 
     // Runs the threads' agents until it is cancelled, which cancels them: starts a task for each
-    // thread whose messages wait with no agent running. `claude` is the program to run.
-    fn run_all { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), claude: []u8 } -> ! {
+    // thread whose messages wait with no agent running. `claude` is the command that runs
+    // Claude: its program, then any arguments that come before the server's (a test's
+    // fakeagent takes its recording so).
+    fn run_all { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), claude: [][]u8 } -> ! {
         let mut agents = task::Group{ failures = task::Failures::keep, .. }
         while true {
             let id = try sync::when{ &threads, guarded = &hub, ready = has_wanted{ _ }, run = claim{ _ } }
@@ -45,7 +47,7 @@ namespace agent {
 
     // One thread's agent, until its process ends or the task is cancelled. A failure is the
     // thread's `error` event. Then the thread's agent is idle, or wanted again if messages wait.
-    fn run_one { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), claude: []u8, thread: u64 } -> ! {
+    fn run_one { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), claude: [][]u8, thread: u64 } -> ! {
         let r = run_process{ &threads, &proc, &fs, &mem, &clock, &hub, claude, thread }
         if r is err{ error } and not (error is task::cancelled) {
             let mut buf: [1024]u8
@@ -93,7 +95,7 @@ namespace agent {
 
     // Starts Claude in the thread's folder and runs it: your messages in, its output read by a
     // task of its own, until its output ends.
-    fn run_process { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), claude: []u8, thread: u64 } -> ! {
+    fn run_process { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), claude: [][]u8, thread: u64 } -> ! {
         let mut h = heap::new{ &mem }
         let start = try sync::with{ guarded = &hub, run = read_start{ &mem, thread, _ } }
         let raw = try fs::open{ &fs, path = try join{ heap = &h, dir = start.dir, name = "raw.jsonl" }, mode = fs::Mode::append }
@@ -101,17 +103,17 @@ namespace agent {
         let err = try fs::open{ &fs, path = try join{ heap = &h, dir = start.dir, name = "stderr.log" }, mode = fs::Mode::append }
         defer _ = fs::close{ &fs, file = err } iferr {}
 
-        let mut argv: [12][]u8
-        let fixed: [_][]u8 = [claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", "bypassPermissions"]
-        for a at i in fixed { argv[i] = a }
-        let mut n = fixed.len
+        let mut argv = list::new([]u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &argv }
+        let fixed: [_][]u8 = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", "bypassPermissions"]
+        for a in claude { try list::push{ list = &argv, item = a } }
+        for a in fixed { try list::push{ list = &argv, item = a } }
         if start.session.len > 0 {
-            argv[n] = "--resume"
-            argv[n + 1] = start.session
-            n = n + 2
+            try list::push{ list = &argv, item = "--resume" }
+            try list::push{ list = &argv, item = start.session }
         }
         let options = proc::Options{ dir = start.cwd, stdin = proc::Stdio::pipe, stdout = proc::Stdio::pipe, stderr = proc::Stdio::file{ file = err }, group = true, die_with_parent = true, .. }
-        let mut child = try proc::spawn{ &proc, argv = argv[..n], options }
+        let mut child = try proc::spawn{ &proc, argv = list::items{ list = argv }, options }
         let stdin = child.stdin ifnull { @panic("agent::run_process: no pipe to Claude's input") }
         let stdout = child.stdout ifnull { @panic("agent::run_process: no pipe from Claude's output") }
 

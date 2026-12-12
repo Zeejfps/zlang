@@ -1,6 +1,7 @@
-// The agents, with the real Claude (PLAN.md §8, live tests): never run by default. Give Claude's
-// program after `--`: `ctxc test zultree/server live -- claude`. Claude runs in a folder made
-// beside this file, empty, which the test removes with what it wrote there.
+// The agents, through real processes: fakeagent (PLAN.md §8, fakeagent), replaying a recorded
+// session, and the real Claude (live tests), never run by default: give Claude's program after
+// `--`, `ctxc test zultree/server live -- claude`. The agent runs in a folder made beside this
+// file, empty, which the test removes with what it wrote there.
 
 use std::{Clock, Fs, Mem, Proc, Test, Threads, alloc, fs, heap, list, slice, sync, task, test, utf8}
 
@@ -57,12 +58,12 @@ namespace agent_tests {
         defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
 
         let mut agents: task::Task(!)
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, claude = args[0], _ } }
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, claude = args[..1], _ } }
         try send{ &hub, &fs, &mem, thread = id, text = "Remember the word PELICAN. Reply with exactly: live ok" }
         try task::run_within{ cancel = &threads, nanoseconds = 120 * SECOND, run = wait_turns{ &threads, &hub, thread = id, n = 1, _ } }
         _ = task::cancel{ &threads, task = &agents }
 
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, claude = args[0], _ } }
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, claude = args[..1], _ } }
         try send{ &hub, &fs, &mem, thread = id, text = "Which word did I ask you to remember? Reply with the word alone." }
         try task::run_within{ cancel = &threads, nanoseconds = 120 * SECOND, run = wait_turns{ &threads, &hub, thread = id, n = 2, _ } }
         _ = task::cancel{ &threads, task = &agents }
@@ -74,6 +75,43 @@ namespace agent_tests {
         @expect(&t, contains{ text, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\"" })
         @expect(&t, contains{ text, part = "PELICAN\"}" })
         @expect(&t, contains{ text, part = "\"type\":\"turn_ended\",\"turn\":2,\"end\":\"done\"" })
+    }
+
+    // One message to fakeagent, replaying fixtures/claude_resume.jsonl: a session, a turn whose
+    // text comes in a piece and then whole, and its end, as the thread's events.
+    #test
+    fn a_turn_of_fakeagent { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let program = test::program{ &t, name = "fakeagent" } ifnull {
+            test::skip{ &t, why = "run through ctxc test, which builds fakeagent" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let mut rb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &rb, text = @fmt("{}/../../fixtures/claude_resume.jsonl", test::dir{ &t }) }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ &b, text = @fmt("{}/fake_thread", test::dir{ &t }) }
+        let dir = utf8::view{ b }.bytes
+        remove_thread{ &fs, &mem, dir }         // what a run that crashed left
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let id = sync::with{ guarded = &hub, run = hub::take_id{ _ } }
+        try sync::with{ guarded = &hub, run = hub::add_thread{ &fs, id, project = 0, dir, cwd = dir, _ } }
+        defer remove_thread{ &fs, &mem, dir }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+
+        let command: [2][]u8 = [program, utf8::view{ b = rb }.bytes]
+        let mut agents: task::Task(!)
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, claude = command[..], _ } }
+        try send{ &hub, &fs, &mem, thread = id, text = "What is the name of the file you created?" }
+        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_turns{ &threads, &hub, thread = id, n = 1, _ } }
+        _ = task::cancel{ &threads, task = &agents }
+
+        let text: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = id, _ } }
+        @expect(&t, contains{ text, part = "\"type\":\"session\",\"id\":\"4cd6e47a-351e-406f-b796-ff2b67e59c7c\"" })
+        @expect(&t, contains{ text, part = "\"type\":\"user_text\",\"text\":\"What is the name of the file you created?\"" })
+        @expect(&t, contains{ text, part = "\"type\":\"text_delta\",\"item\":1,\"text\":\"notes.txt\"" })
+        @expect(&t, contains{ text, part = "\"type\":\"text\",\"item\":1,\"text\":\"notes.txt\"" })
+        @expect(&t, contains{ text, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\"" })
+        @expect(&t, not contains{ text, part = "\"type\":\"error\"" })
     }
 
     // The thread's folder and the files the server and Claude's process wrote there.
