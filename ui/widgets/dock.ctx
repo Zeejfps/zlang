@@ -1,0 +1,875 @@
+// ui: docking in one window (plan section 12.4): `begin_dock`, `next_dock`, `set_dock_tab`,
+// `begin_dock_tab_menu`, `focus_dock_tab`. The layout is the program's data (`DockLayout`,
+// ui/widgets/dock_layout.ctx); the widget draws one root of it and changes it as the user drags,
+// clicks and types, and says when it did. Recording is a loop, as the splitter's is:
+//
+//     let mut dock = ui::begin_dock{ &ui, id = "dock", layout = &app.layout, root = 0, opts }
+//     while ui::next_dock{ &ui, &dock } {
+//         match dock.step {
+//             tab{ id } => ui::set_dock_tab{ &ui, &dock, label = ..., dot = ..., closable = ... }
+//             panel{ id } => show_panel{ &ui, &app, id }
+//             empty{ group } => show_empty{ &ui, &app }
+//             none => {}
+//         }
+//     }
+//     ui::end{ &ui, scope = dock.scope }
+//     if dock.changed { save{ app.layout } }
+//
+// The walk goes through the root's nodes in order. A split is drawn by the splitter
+// (`begin_split` and its loop: its bars, their drags, double clicks and keys are the splitter's),
+// its sizes the layout's, each part's least size what the groups under it need. For each group the
+// widget asks for every tab's header (`tab`: answer with `set_dock_tab`, and give the tab's menu
+// the program's own items with `begin_dock_tab_menu`), then draws the group's strip and asks for
+// the content of the tab it shows (`panel`), or, for a group with no tab that is kept,
+// `empty`. A panel is recorded in an id scope of its tab (`ui::push_key_at` from the dock's id; the
+// tab's header in a scope of its own, `push_dock_header`, so no panel widget shares its ids), so
+// its widgets' ids, and their state, go with the tab when it moves; a tab that is not shown keeps
+// its panel's state (`keep_state`).
+//
+// What the pointer does (the Docking board of the zultree wireframes):
+//  - A click on a tab shows it. A tab drags (ui/widgets/drag.ctx: the ghost at the pointer) once
+//    the pointer has moved `config.drag_start`; Escape puts it back.
+//  - Over a tab in a strip: a line shows where it goes in that strip, before or after that tab by
+//    the pointer's half of it.
+//  - Within DOCK_EDGE units of the dock's edge (where the pointer is over no tab): a new group along
+//    the whole of that side, a third of the dock deep, which keeps its size in units.
+//  - Over the rest of a strip: the tab goes at that strip's end. Over a group: in its outer
+//    quarter on a side the group splits in two, half each, and the tab gets that side; in its
+//    middle the tab joins it. A filled rectangle shows where the tab will be before the release.
+//  - A drop the layout refuses (`move_dock_tab`), one that changes nothing, and one that would make
+//    any group smaller than its least size (`DockOpts.least`, 200 by 120 units unless the program
+//    says) shows nothing and does nothing.
+//  - A press anywhere in a group makes it the focused group, as focusing its strip does.
+//
+// A strip: each tab its label, a dot when the program gives a colour, and a close button (when the
+// tab is closable) drawn while the pointer is over the tab and on the tab shown; a strip too
+// narrow for its tabs keeps the tab shown and as many of the others in order as fit, and lists
+// the rest under ▾; at its end ⋮ opens the group's menu. The shown tab of the focused group has an
+// accent line along its top. The strip is a tab stop. A right click on a tab opens its menu:
+// Close, Close others in this group, Close tabs to the right, Split right, Split down, then the
+// program's items after a separator. The group's menu: Close every tab in this group, Split right
+// and Split down (of the tab shown); a split item is enabled only where a drop would be taken.
+// Keys, from the strokes no widget took (`take_first_shortcut`), in the order they came, after the
+// walk: Ctrl+Tab and Ctrl+Shift+Tab show the next and the previous tab of the focused group
+// (wrapping), Ctrl+W closes its tab shown. The focused group is decided once a frame: a press in a
+// group, else the group whose strip has the keyboard focus, else the one before. Only the dock
+// that has the keyboard (pressed or focused last; before any is, the first with a group) takes
+// them. No close, by a button, a menu or a key, closes a tab the program said is not closable.
+// A press on a tab that became a drag is no click, also when the drag was cancelled.
+//
+// What changed: `dock.changed` is true on the frame a tab was shown, closed or moved (a drop, a
+// menu item, a key), a splitter's drag ended after it moved a bar, or a splitter's keys or double
+// click moved one: once a change, never on the frames of a drag. `dock.closed` lists the tabs
+// closed that frame. Both are known once `next_dock` has answered false.
+//
+// Units: the least size and the edge zone are logical units; the drop's places and the preview are
+// worked out in pixels from the last frame's rectangles, the result laid out by
+// `place_dock_nodes` exactly as the splitters will draw it; an edge group's size is its pixels over
+// the scale, which converts back to the same pixels.
+//
+// State, under the dock's id: f[0] the focused group + 1, f[1] 1 while a splitter's drag has moved
+// a bar.
+use std::utf8
+
+namespace ui {
+    // How near the dock's edge the pointer docks a tab at that edge, in logical units.
+    const DOCK_EDGE: f32 = 24.0
+    // The deepest a well-formed layout's splits nest (64 nodes, each split at least two children).
+    const DOCK_DEPTH: usize = 32
+    // The side of a dot before a tab's label, in logical units.
+    const DOCK_DOT: f32 = 8.0
+
+    struct DockOpts { least: DockLeast = DockLeast{ w = 200.0, h = 120.0 }, box: Box = Box{ .. } }
+
+    // What the program records at this step of the loop.
+    union DockStep { none, tab{ id: u64 }, panel{ id: u64 }, empty{ group: u8 } }
+
+    // A tab's header as the program gave it this frame; `menu`: its menu was begun.
+    struct DockLabel { text: Span = Span{ .. }, dot: ?Color = null, closable: bool = true, menu: bool = false }
+
+    // A split being walked.
+    struct DockLevel { node: u8 = DOCK_NONE, split: Split = Split{ .. } }
+
+    // What a click, a menu item or a drop asks for, done once the walk is over.
+    union DockAction {
+        none,
+        close{ tab: u64 },
+        close_others{ tab: u64 },
+        close_right{ tab: u64 },
+        close_group{ group: u8 },
+        move{ tab: u64, to: DockPlace },
+        show{ tab: u64 },
+    }
+
+    // Where a drag would go: `place` (null: nowhere), and what shows it, a line in a strip or a
+    // filled rectangle, in pixels.
+    struct DockTarget { place: ?DockPlace = null, line: bool = false, rect: Rect = Rect{ .. } }
+
+    // The walk's phases.
+    const DOCK_WALK: u8 = 0
+    const DOCK_ASK: u8 = 1
+    const DOCK_PANEL: u8 = 2
+    const DOCK_DONE: u8 = 3
+
+    // A dock being recorded (above). `step` is what to record while `next_dock` answers true.
+    struct Dock {
+        scope: Scope = Scope{ .. }, id: Id = NO_ID, layout: *mut DockLayout, root: u8 = 0, opts: DockOpts = DockOpts{ .. },
+        step: DockStep = DockStep::none,
+        changed: bool = false, closed: [256]u64 = [0; 256], closed_count: u32 = 0,
+        levels: [32]DockLevel = [DockLevel{ .. }; 32], depth: u32 = 0, started: bool = false,
+        phase: u8 = 0, group: u8 = DOCK_NONE, asked: u32 = 0, count: u32 = 0,
+        tabs: [256]u64 = [0; 256], labels: [256]DockLabel = [DockLabel{ .. }; 256],
+        group_scope: Scope = Scope{ .. }, panel_scope: Scope = Scope{ .. }, menu_scope: Scope = Scope{ .. },
+        focused: u8 = DOCK_NONE, action: DockAction = DockAction::none,
+        // This frame: the group a press landed in (or focus_dock_tab named), the group whose strip
+        // has the keyboard focus, and the tabs the program said cannot be closed.
+        pressed: u8 = DOCK_NONE, keyed: u8 = DOCK_NONE,
+        fixed: [256]u64 = [0; 256], fixed_count: u32 = 0,
+        room: Id = NO_ID,
+    }
+
+    // A dock named `id` showing root `root` of `layout`, which it changes. Record it in the loop of
+    // `next_dock`, then `ui::end` its scope.
+    fn begin_dock { mut ui: Ui, id: []u8, layout: *mut DockLayout, root: u8, opts: DockOpts } -> Dock {
+        let dock_id = make_id{ ui, name = id }
+        let base = Box{ width = GROW, height = GROW, clip = true, fill = ui.theme.background, .. }
+        let outer = begin_element{ &ui, id = dock_id, axis = Axis::column, box = merge_box{ box = opts.box, base } }
+        // The root's room: the dock less its padding, which the root's node fills.
+        let room = make_part_id{ id = dock_id, part = "\x00room" }
+        _ = begin_element{ &ui, id = room, axis = Axis::column, box = Box{ width = GROW, height = GROW, .. } }
+        _ = push_id{ &ui, name = id }
+        let mut dock = Dock{ scope = outer, id = dock_id, layout, root, opts, room, .. }
+        let v = load_state{ &ui, id = dock_id }
+        dock.focused = find_focused_group{ dock, wanted = @as(i64, v.f[0]) - 1 }
+        return dock
+    }
+
+    // The focused group: `wanted` when it is a group of the dock's root, else its first group.
+    fn find_focused_group { dock: Dock, wanted: i64 } -> u8 {
+        let layout = dock.layout.*
+        if wanted >= 0 and wanted < @as(i64, DOCK_NODES) {
+            let g = @as(u8, wanted)
+            if is_dock_group{ layout, node = g } and find_dock_root{ layout, node = g } == dock.root { return g }
+        }
+        if @as(usize, dock.root) >= DOCK_ROOTS { return DOCK_NONE }
+        let mut n = layout.roots[dock.root]
+        for _ in 0..DOCK_NODES {
+            if n == DOCK_NONE or n >= DOCK_NODES { return DOCK_NONE }
+            if layout.nodes[n].kind == DockKind::group { return n }
+            n = layout.nodes[n].children[0]
+        }
+        return DOCK_NONE
+    }
+
+    // Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+W on the focused group, in the order the strokes came, each
+    // against the layout the one before left. Only the dock that has the keyboard (the one last
+    // pressed or focused, or, before any is, the first that has a group) takes them.
+    fn take_dock_keys { mut ui: Ui, mut dock: Dock } {
+        if dock.focused == DOCK_NONE { return }
+        let owner = load_state{ &ui, id = make_global_id{ name = "dock keys" } }
+        if owner.i[0] != 0 and unpack_id{ v = owner.i[0] } != dock.id { return }
+        let keys: [3]Shortcut = [
+            Shortcut{ key = Key::tab, mods = MOD_CTRL },
+            Shortcut{ key = Key::tab, mods = MOD_CTRL | MOD_SHIFT },
+            Shortcut{ key = Key::w, mods = MOD_CTRL },
+        ]
+        while true {
+            let which = take_first_shortcut{ &ui, shortcuts = keys[..] } ifnull { break }
+            set_animating{ &ui }
+            let g = dock.focused
+            if g == DOCK_NONE { continue }
+            let layout = dock.layout.*
+            let mut tabs: [256]u64 = [0; 256]
+            let count = list_dock_tabs{ layout, group = g, into = tabs[..] }
+            if count == 0 { continue }
+            let shown = layout.nodes[g].shown
+            let at = @as(usize, find_dock_index{ layout, tab = shown } ifnull 0)
+            match which {
+                0 => { if show_dock_tab{ layout = dock.layout, tab = tabs[(at + 1) % count] } { dock.changed = true } }
+                1 => { if show_dock_tab{ layout = dock.layout, tab = tabs[(at + count - 1) % count] } { dock.changed = true } }
+                else => {
+                    close_one_dock_tab{ &dock, tab = shown }
+                    if not is_dock_group{ layout = dock.layout.*, node = g } { dock.focused = find_focused_group{ dock, wanted = -1 } }
+                }
+            }
+        }
+    }
+
+    // Records the dock up to the next thing the program records, which `dock.step` names; false
+    // once the whole root is recorded, when what the frame asked for is done (`changed`, `closed`).
+    fn next_dock { mut ui: Ui, mut dock: Dock } -> bool {
+        dock.step = DockStep::none
+        if dock.phase == DOCK_DONE { return false }
+        if dock.phase == DOCK_ASK {
+            finish_dock_tab{ &ui, &dock }
+            dock.asked = dock.asked + 1
+            if ask_dock_tab{ &dock } { return true }
+            if open_dock_group{ &ui, &dock } { return true }
+        } else if dock.phase == DOCK_PANEL {
+            end{ &ui, scope = dock.group_scope }
+            dock.phase = DOCK_WALK
+        }
+        while true {
+            if dock.depth == 0 {
+                if dock.started { break }
+                dock.started = true
+                let top = if @as(usize, dock.root) < DOCK_ROOTS { dock.layout.roots[dock.root] } else { DOCK_NONE }
+                if top == DOCK_NONE { break }
+                if enter_dock_node{ &ui, &dock, node = top } { return true }
+                continue
+            }
+            let d = @as(usize, dock.depth - 1)
+            if next_split_part{ &ui, split = &dock.levels[d].split } {
+                let child = dock.layout.nodes[dock.levels[d].node].children[dock.levels[d].split.part]
+                if enter_dock_node{ &ui, &dock, node = child } { return true }
+                continue
+            }
+            end{ &ui, scope = dock.levels[d].split.scope }
+            note_dock_split{ &ui, &dock, split = dock.levels[d].split }
+            dock.depth = dock.depth - 1
+        }
+        finish_dock{ &ui, &dock }
+        dock.phase = DOCK_DONE
+        return false
+    }
+
+    // Begins `node`: a split is begun and walked; a group's tabs are asked for (true: a step to
+    // record), or, with none, it is drawn at once.
+    fn enter_dock_node { mut ui: Ui, mut dock: Dock, node: u8 } -> bool {
+        let n = dock.layout.nodes[node]
+        if n.kind == DockKind::split {
+            if @as(usize, dock.depth) >= DOCK_DEPTH {
+                report_drop{ &ui, kind = ProblemKind::scopes_full }
+                return false
+            }
+            let count = @as(usize, n.count)
+            let mut least: [8]i32 = [0; 8]
+            let scale = get_scale{ ui }
+            for k in 0..count {
+                let c = get_dock_least{ layout = dock.layout.*, node = n.children[k], least = dock.opts.least, scale }
+                least[k] = if n.axis == Axis::row { c.w } else { c.h }
+            }
+            let mut name: [8]u8
+            let label = write_dock_name{ letter = 's', node, into = name[..] }
+            let split = begin_split{ &ui, id = label, axis = n.axis, sizes = dock.layout.nodes[node].sizes[..count], opts = SplitOpts{ least_pixels = least[..count], .. } }
+            let d = @as(usize, dock.depth)
+            dock.levels[d] = DockLevel{ node, split }
+            dock.depth = dock.depth + 1
+            return false
+        }
+        dock.group = node
+        dock.count = @as(u32, list_dock_tabs{ layout = dock.layout.*, group = node, into = dock.tabs[..] })
+        dock.asked = 0
+        dock.phase = DOCK_ASK
+        if ask_dock_tab{ &dock } { return true }
+        return open_dock_group{ &ui, &dock }
+    }
+
+    // The next tab of the group to ask for: true with `step` set, false after the last.
+    fn ask_dock_tab { mut dock: Dock } -> bool {
+        if dock.asked >= dock.count { return false }
+        let k = @as(usize, dock.asked)
+        dock.labels[k] = DockLabel{ .. }
+        dock.step = DockStep::tab{ id = dock.tabs[k] }
+        return true
+    }
+
+    // After the program answered for a tab: its menu with the stock items when the program did not
+    // begin it, and the tab's scope the menu was begun in closed.
+    fn finish_dock_tab { mut ui: Ui, mut dock: Dock } {
+        let k = @as(usize, dock.asked)
+        if k < dock.labels.len and not dock.labels[k].menu {
+            let menu = add_dock_tab_menu{ &ui, &dock, program = false }
+            end{ &ui, scope = menu }
+        }
+        end{ &ui, scope = dock.menu_scope }
+        dock.menu_scope = Scope{ .. }
+    }
+
+    // The header of the tab being asked for: its label (copied, so it may be a buffer of the
+    // program's), a dot in `dot` when not null, and whether it has a close button.
+    fn set_dock_tab { mut ui: Ui, mut dock: Dock, label: []u8, dot: ?Color, closable: bool } {
+        if dock.phase != DOCK_ASK or dock.asked >= dock.count { return }
+        let k = @as(usize, dock.asked)
+        dock.labels[k].text = keep_text{ &ui, text = label } ifnull Span{ .. }
+        dock.labels[k].dot = dot
+        dock.labels[k].closable = closable
+        if not closable and @as(usize, dock.fixed_count) < dock.fixed.len {
+            dock.fixed[dock.fixed_count] = dock.tabs[k]
+            dock.fixed_count = dock.fixed_count + 1
+        }
+    }
+
+    // The menu of the tab being asked for, with the stock items and a separator after them: open
+    // while the menu is, for the program to add its own items to, then `ui::end` it. Called once a
+    // tab, in its `tab` step.
+    fn begin_dock_tab_menu { mut ui: Ui, mut dock: Dock } -> Scope {
+        return add_dock_tab_menu{ &ui, &dock, program = true }
+    }
+
+    // The tab menu of the tab being asked for (`program`: a separator after the stock items).
+    fn add_dock_tab_menu { mut ui: Ui, mut dock: Dock, program: bool } -> Scope {
+        if dock.phase != DOCK_ASK or dock.asked >= dock.count { return Scope{ .. } }
+        let k = @as(usize, dock.asked)
+        if dock.labels[k].menu { return Scope{ .. } }
+        dock.labels[k].menu = true
+        let tab = dock.tabs[k]
+        dock.menu_scope = push_dock_header{ &ui, dock, tab }
+        let header = make_id{ ui, name = "\x00tab" }
+        let mut buffer: [32]u8
+        let name = write_popup_name{ kind = "dock-tab-", id = header, into = buffer[..] }
+        let menu = begin_context_menu{ &ui, id = name, target = header, opts = Opts{ .. } }
+        if not menu.open { return menu }
+        let lang = ui.lang
+        let count = dock.count
+        if add_menu_item{ &ui, label = tr::dock_close{ lang }, opts = Opts{ enabled = dock.labels[k].closable, .. } } { dock.action = DockAction::close{ tab } }
+        if add_menu_item{ &ui, label = tr::dock_close_others{ lang }, opts = Opts{ enabled = count > 1, .. } } { dock.action = DockAction::close_others{ tab } }
+        if add_menu_item{ &ui, label = tr::dock_close_right{ lang }, opts = Opts{ enabled = dock.asked + 1 < count, .. } } { dock.action = DockAction::close_right{ tab } }
+        add_menu_separator{ &ui }
+        add_dock_split_items{ &ui, &dock, tab }
+        if program { add_menu_separator{ &ui } }
+        return menu
+    }
+
+    // Split right and Split down of `tab`, each enabled when the split is one a drop there would
+    // make (`check_dock_area`: the layout takes it, and every group keeps its least size).
+    fn add_dock_split_items { mut ui: Ui, mut dock: Dock, tab: u64 } {
+        let lang = ui.lang
+        let right = DockPlace::beside{ group = dock.group, side = DockSide::right }
+        let down = DockPlace::beside{ group = dock.group, side = DockSide::bottom }
+        let can_right = check_dock_area{ &ui, dock, tab, to = right, join = false }.place != null
+        let can_down = check_dock_area{ &ui, dock, tab, to = down, join = false }.place != null
+        if add_menu_item{ &ui, label = tr::dock_split_right{ lang }, opts = Opts{ enabled = can_right, .. } } { dock.action = DockAction::move{ tab, to = right } }
+        if add_menu_item{ &ui, label = tr::dock_split_down{ lang }, opts = Opts{ enabled = can_down, .. } } { dock.action = DockAction::move{ tab, to = down } }
+    }
+
+    // ---- a group
+
+    // Draws the group whose tabs were asked for: its strip and its content. True when the program
+    // has a step to record in it (the panel of its tab shown, or its empty content); false when
+    // it is drawn and closed.
+    fn open_dock_group { mut ui: Ui, mut dock: Dock } -> bool {
+        let t = ui.theme
+        let g = dock.group
+        let mut name: [8]u8
+        let label = write_dock_name{ letter = 'g', node = g, into = name[..] }
+        dock.group_scope = push_id{ &ui, name = label }
+        let gid = make_dock_id{ dock, part = "group", node = g }
+        _ = begin_element{ &ui, id = gid, axis = Axis::column, box = Box{ width = GROW, height = GROW, clip = true, .. } }
+        describe{ &ui, id = gid, role = Role::panel, label = "", value = 0.0, flags = if g == dock.focused { NODE_FOCUSED } else { 0 } }
+        if (is_pressed{ ui, button = 0 } or is_pressed{ ui, button = 1 }) and is_pointer_over{ ui, id = gid } { dock.pressed = g }
+        add_dock_strip{ &ui, &dock }
+
+        // The content, below the strip: the tab shown's panel, or the program's empty content.
+        let content = make_dock_id{ dock, part = "content", node = g }
+        _ = begin_element{ &ui, id = content, axis = Axis::column, box = Box{
+            width = GROW, height = GROW, clip = true, fill = t.surface,
+            border = color_sides{ color = t.border }, border_width = Insets{ left = t.border_width, right = t.border_width, bottom = t.border_width, .. }, ..
+        } }
+        let layout = dock.layout.*
+        let shown = layout.nodes[g].shown
+        let has = dock.count > 0
+        // The panels of the tabs not shown keep their state.
+        for k in 0..@as(usize, dock.count) {
+            let tab = dock.tabs[k]
+            if tab == shown { continue }
+            let scope = push_key_at{ &ui, at = dock.id, key = tab }
+            keep_state{ &ui, id = make_id{ ui, name = "\x00panel" } }
+            end{ &ui, scope }
+        }
+        if has {
+            _ = push_key_at{ &ui, at = dock.id, key = shown }
+            _ = begin_element{ &ui, id = make_id{ ui, name = "\x00panel" }, axis = Axis::column, box = Box{ width = GROW, height = GROW, .. } }
+            dock.step = DockStep::panel{ id = shown }
+            dock.phase = DOCK_PANEL
+            return true
+        }
+        if layout.nodes[g].keep_when_empty {
+            dock.step = DockStep::empty{ group = g }
+            dock.phase = DOCK_PANEL
+            return true
+        }
+        end{ &ui, scope = dock.group_scope }
+        dock.phase = DOCK_WALK
+        return false
+    }
+
+    // A group's strip: its tabs' headers, as many as fit; ▾ and the list of the rest; ⋮ and the
+    // group's menu.
+    fn add_dock_strip { mut ui: Ui, mut dock: Dock } {
+        let t = ui.theme
+        let lang = ui.lang
+        let g = dock.group
+        let count = @as(usize, dock.count)
+        let strip_id = make_dock_id{ dock, part = "strip", node = g }
+        let strip = press{ &ui, id = strip_id, opts = PressOpts{ focusable = true, tab_stop = true, .. } }
+        if strip.focused { dock.keyed = g }
+        let focused = g == dock.focused
+
+        // The headers' clicks first, so every header shows the tab that is chosen.
+        let mut shown = dock.layout.nodes[g].shown
+        let mut hits: [256]Interaction
+        for k in 0..count {
+            let scope = push_dock_header{ &ui, dock, tab = dock.tabs[k] }
+            let hit = press{ &ui, id = make_id{ ui, name = "\x00tab" }, opts = PressOpts{ focusable = false, .. } }
+            end{ &ui, scope }
+            hits[k] = hit
+            if hit.pressed {
+                claim_focus{ &ui, id = strip_id }
+                dock.pressed = g
+            }
+            // A release that ends a drag (dropped or cancelled) is no click.
+            if hit.clicked and dock.tabs[k] != shown and not has_dragged{ &ui, id = hit.id } {
+                shown = dock.tabs[k]
+                dock.action = DockAction::show{ tab = shown }
+            }
+        }
+
+        // The headers' widths, and which fit.
+        let side = get_mark_size{ theme = t } + 4.0
+        let button = to_pixels{ ui, length = side }
+        let gap = to_pixels{ ui, length = t.gap * 0.5 }
+        let pad = to_pixels{ ui, length = t.padding }
+        let size = to_font_size{ ui, size = t.font_size }
+        let least = to_pixels{ ui, length = t.control_height }
+        let mut widths: [256]i32
+        let mut total: i64 = 0
+        let mut at: usize = count
+        for k in 0..count {
+            let label = get_text{ ui, span = dock.labels[k].text }
+            let mut w = add_pixels{ a = measure_text{ &ui, font = t.font, size, text = label }, b = 2 * pad }
+            if dock.labels[k].dot != null { w = add_pixels{ a = w, b = to_pixels{ ui, length = DOCK_DOT } + gap } }
+            if dock.labels[k].closable { w = add_pixels{ a = w, b = button + gap } }
+            widths[k] = pick_max_i32{ a = w, b = least }
+            total = total + @as(i64, widths[k])
+            if dock.tabs[k] == shown { at = k }
+        }
+        let mut seen: [256]bool = [true; 256]
+        let mut hidden: usize = 0
+        if let room = get_rect{ ui, id = strip_id } {
+            let ends = @as(i64, button) + @as(i64, pad)
+            if total > @as(i64, room.w) - ends {
+                // The tab shown, then the others in order while they fit beside ▾ and ⋮.
+                let mut left = @as(i64, room.w) - ends - @as(i64, button) - @as(i64, gap)
+                if at < count {
+                    widths[at] = hold_pixels{ v = @max(@as(i64, least), @min(@as(i64, widths[at]), left)) }
+                    left = left - @as(i64, widths[at])
+                }
+                let mut full = false
+                for k in 0..count {
+                    if k == at { continue }
+                    if full or @as(i64, widths[k]) > left {
+                        full = true
+                        seen[k] = false
+                        hidden = hidden + 1
+                        continue
+                    }
+                    left = left - @as(i64, widths[k])
+                }
+            }
+        }
+
+        let row = begin_element{ &ui, id = strip_id, axis = Axis::row, box = Box{
+            width = GROW, height = fix{ size = t.control_height }, padding = Insets{ right = t.padding * 0.5, .. }, align_y = Align::center, clip = true,
+            border = color_sides{ color = t.border }, border_width = Insets{ bottom = t.border_width, .. }, ..
+        } }
+        for k in 0..count {
+            if not seen[k] { continue }
+            add_dock_header{ &ui, &dock, k, it = hits[k], width = widths[k], on = dock.tabs[k] == shown, focused, strip_focused = strip.focused }
+        }
+        add_spacer{ &ui }
+        let mut buffer: [32]u8
+        let gid = make_dock_id{ dock, part = "group", node = g }
+        if hidden > 0 {
+            let list_id = make_id{ ui, name = ".list" }
+            let list = press{ &ui, id = list_id, opts = PressOpts{ focusable = false, .. } }
+            add_title_button{ &ui, it = list, icon = Icon::arrow_down, label = ".list", enabled = true, flags = 0 }
+            add_tooltip{ &ui, anchor = list_id, text = tr::dock_more_tabs{ lang } }
+            let menu = begin_button_menu{ &ui, id = write_popup_name{ kind = "dock-list-", id = gid, into = buffer[..] }, anchor = list_id, open = list.clicked, opts = Opts{ .. } }
+            if menu.open {
+                for k in 0..count {
+                    if seen[k] { continue }
+                    let scope = push_key{ &ui, key = dock.tabs[k] }
+                    if add_menu_item{ &ui, label = get_text{ ui, span = dock.labels[k].text }, opts = Opts{ .. } } { dock.action = DockAction::show{ tab = dock.tabs[k] } }
+                    end{ &ui, scope }
+                }
+            }
+            end{ &ui, scope = menu }
+        }
+        let more_id = make_id{ ui, name = ".more" }
+        let more = press{ &ui, id = more_id, opts = PressOpts{ focusable = false, .. } }
+        add_title_button{ &ui, it = more, icon = Icon::dots, label = ".more", enabled = true, flags = 0 }
+        add_tooltip{ &ui, anchor = more_id, text = tr::dock_group_menu{ lang } }
+        let menu = begin_button_menu{ &ui, id = write_popup_name{ kind = "dock-group-", id = gid, into = buffer[..] }, anchor = more_id, open = more.clicked, opts = Opts{ .. } }
+        if menu.open {
+            if add_menu_item{ &ui, label = tr::dock_close_all{ lang }, opts = Opts{ enabled = count > 0, .. } } { dock.action = DockAction::close_group{ group = g } }
+            add_menu_separator{ &ui }
+            add_dock_split_items{ &ui, &dock, tab = shown }
+        }
+        end{ &ui, scope = menu }
+        end{ &ui, scope = row }
+        let mut flags: u8 = 0
+        if strip.focused { flags = flags | NODE_FOCUSED }
+        describe{ &ui, id = strip_id, role = Role::tabs, label = ".strip", value = @as(f32, at), flags }
+    }
+
+    // The header of tab `k` of the group: its dot, its label cut to `width` (pixels), its close
+    // button; its drag; and its node, at the tab's path (`.../#tab`).
+    fn add_dock_header { mut ui: Ui, mut dock: Dock, k: usize, it: Interaction, width: i32, on: bool, focused: bool, strip_focused: bool } {
+        let t = ui.theme
+        let tab = dock.tabs[k]
+        let info = dock.labels[k]
+        let label = get_text{ ui, span = info.text }
+        let scope = push_dock_header{ &ui, dock, tab }
+        let id = it.id
+        let close_id = make_id{ ui, name = ".close" }
+        let close = if info.closable { press{ &ui, id = close_id, opts = PressOpts{ focusable = false, .. } } } else { Interaction{ id = close_id, .. } }
+        if info.closable and close.clicked { dock.action = DockAction::close{ tab } }
+
+        // Its drag: the ghost is its label at the pointer.
+        let mut kind_buffer: [32]u8
+        let ghost = begin_drag{ &ui, it, payload = Payload{ kind = write_popup_name{ kind = "dock-", id = dock.id, into = kind_buffer[..] }, value = @trunc(i64, tab) } }
+        if ghost.open { add_text{ &ui, text = label, style = TextStyle{ .. }, box = Box{ .. } } }
+        end{ &ui, scope = ghost }
+
+        let over = is_pointer_over{ ui, id }
+        let mut box = Box{
+            width = fix_pixels{ size = width }, height = fix{ size = t.control_height },
+            padding = Insets{ left = t.padding, right = t.padding, .. }, gap = t.gap * 0.5, align_y = Align::center, ..
+        }
+        if on {
+            box.fill = t.surface
+            box.border = SideColors{ top = if focused { t.accent } else { t.border }, left = t.border, right = t.border, bottom = t.surface }
+            box.border_width = Insets{ left = t.border_width, top = if focused { t.border_width * 2.0 } else { t.border_width }, right = t.border_width, .. }
+            box.radius = Corners{ top_left = t.radius, top_right = t.radius, .. }
+        } else if over {
+            box.fill = get_row_hover_color{ theme = t }
+            box.radius = Corners{ top_left = t.radius, top_right = t.radius, .. }
+        }
+        let header = begin_element{ &ui, id, axis = Axis::row, box }
+        if let color = info.dot {
+            let dot = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = Box{
+                width = fix{ size = DOCK_DOT }, height = fix{ size = DOCK_DOT }, fill = color, radius = round{ radius = DOCK_DOT * 0.5 }, ..
+            } }
+            end{ &ui, scope = dot }
+        }
+        let color = if on { t.text } else { t.text_muted }
+        add_text{ &ui, text = label, style = TextStyle{ color, overflow = Overflow::ellipsis, .. }, box = Box{ width = GROW, .. } }
+        if info.closable {
+            if on or over {
+                add_title_button{ &ui, it = close, icon = Icon::cross, label = ".close", enabled = true, flags = 0 }
+            } else {
+                let side = get_mark_size{ theme = t } + 4.0
+                let room = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = Box{ width = fix{ size = side }, height = fix{ size = side }, .. } }
+                end{ &ui, scope = room }
+            }
+        }
+        if on and strip_focused { add_focus_ring{ &ui, radius = t.radius } }
+        end{ &ui, scope = header }
+        let mut flags: u8 = 0
+        if on { flags = flags | NODE_SELECTED }
+        if it.held { flags = flags | NODE_PRESSED }
+        describe{ &ui, id, role = Role::tab, label = "", value = @as(f32, k), flags }
+        end{ &ui, scope }
+        if over { set_cursor{ &ui, cursor = Cursor::hand } }
+    }
+
+    // ---- the end of the walk
+
+    // A split's walk ended: what its bars did, as a change once.
+    fn note_dock_split { mut ui: Ui, mut dock: Dock, split: Split } {
+        let mut held = false
+        for look in split.looks {
+            if (look & SPLIT_HELD) != 0 { held = true }
+        }
+        let mut v = load_state{ &ui, id = dock.id }
+        if split.changed and held { v.f[1] = 1.0 }
+        if split.changed and not held { dock.changed = true }
+        if split.released {
+            if v.f[1] != 0.0 { dock.changed = true }
+            v.f[1] = 0.0
+        }
+        store_state{ &ui, id = dock.id, values = v }
+    }
+
+    // After the walk: the drag (its drop, or its preview), what was asked for, the focused group.
+    fn finish_dock { mut ui: Ui, mut dock: Dock } {
+        let mut kind_buffer: [32]u8
+        let kind = write_popup_name{ kind = "dock-", id = dock.id, into = kind_buffer[..] }
+        let drop = accept_drop{ &ui, target = dock.id, kind }
+        if drop.over {
+            let tab = @trunc(u64, drop.value)
+            let target = find_dock_target{ &ui, dock, tab }
+            if drop.dropped {
+                if let to = target.place { dock.action = DockAction::move{ tab, to } }
+            } else {
+                set_cursor{ &ui, cursor = Cursor::move }
+                if target.place != null { add_dock_preview{ &ui, target } }
+            }
+        }
+        // The focused group, decided once for the frame: a press in a group (or focus_dock_tab), else
+        // the group whose strip has the keyboard focus, else the one before. A dock pressed or with
+        // a strip focused has the keyboard from now on.
+        if dock.pressed != DOCK_NONE { dock.focused = dock.pressed } else if dock.keyed != DOCK_NONE { dock.focused = dock.keyed }
+        if dock.pressed != DOCK_NONE or dock.keyed != DOCK_NONE { take_dock_keyboard{ &ui, dock } }
+        take_dock_keys{ &ui, &dock }
+        do_dock_action{ &dock }
+        if not is_dock_group{ layout = dock.layout.*, node = dock.focused } { dock.focused = find_focused_group{ dock, wanted = -1 } }
+        let mut v = load_state{ &ui, id = dock.id }
+        v.f[0] = if dock.focused == DOCK_NONE { 0.0 } else { @as(f32, dock.focused) + 1.0 }
+        store_state{ &ui, id = dock.id, values = v }
+        if dock.changed { set_animating{ &ui } }
+    }
+
+    // Does what was asked for this frame, noting the change and the tabs closed.
+    fn do_dock_action { mut dock: Dock } {
+        let layout = dock.layout.*
+        match dock.action {
+            none => {}
+            close{ tab } => close_dock_tabs{ &dock, tab, from = 0, to = 0, keep = tab, every = false }
+            close_others{ tab } => {
+                let g = find_dock_group{ layout, tab } ifnull { return }
+                close_dock_tabs{ &dock, tab, from = 0, to = count_dock_tabs{ layout, group = g }, keep = tab, every = true }
+            }
+            close_right{ tab } => {
+                let g = find_dock_group{ layout, tab } ifnull { return }
+                let at = find_dock_index{ layout, tab } ifnull { return }
+                close_dock_tabs{ &dock, tab, from = at + 1, to = count_dock_tabs{ layout, group = g }, keep = tab, every = true }
+            }
+            close_group{ group } => {
+                let mut tabs: [256]u64 = [0; 256]
+                let n = list_dock_tabs{ layout, group, into = tabs[..] }
+                for k in 0..n { close_one_dock_tab{ &dock, tab = tabs[k] } }
+            }
+            move{ tab, to } => { if move_dock_tab{ layout = dock.layout, tab, to } { dock.changed = true } }
+            show{ tab } => { if show_dock_tab{ layout = dock.layout, tab } { dock.changed = true } }
+        }
+        dock.action = DockAction::none
+    }
+
+    // Closes `tab` (`every` false), or the tabs from `from` to `to` of its group but `keep`.
+    fn close_dock_tabs { mut dock: Dock, tab: u64, from: u32, to: u32, keep: u64, every: bool } {
+        if not every {
+            close_one_dock_tab{ &dock, tab }
+            return
+        }
+        let g = find_dock_group{ layout = dock.layout.*, tab } ifnull { return }
+        let mut tabs: [256]u64 = [0; 256]
+        let n = list_dock_tabs{ layout = dock.layout.*, group = g, into = tabs[..] }
+        for k in @as(usize, from)..@min(@as(usize, to), n) {
+            if tabs[k] != keep { close_one_dock_tab{ &dock, tab = tabs[k] } }
+        }
+    }
+
+    // Closes `tab` unless the program said it cannot be closed.
+    fn close_one_dock_tab { mut dock: Dock, tab: u64 } {
+        for k in 0..@as(usize, dock.fixed_count) {
+            if dock.fixed[k] == tab { return }
+        }
+        if not close_dock_tab{ layout = dock.layout, tab } { return }
+        dock.changed = true
+        if @as(usize, dock.closed_count) < dock.closed.len {
+            dock.closed[dock.closed_count] = tab
+            dock.closed_count = dock.closed_count + 1
+        }
+    }
+
+    // Brings `tab` to the front of its group and focuses the group (its strip has the keyboard
+    // focus), wherever in the dock it is: a program's Ctrl+1. False when the tab is in no group of
+    // the dock's root.
+    fn focus_dock_tab { mut ui: Ui, mut dock: Dock, tab: u64 } -> bool {
+        let g = find_dock_group{ layout = dock.layout.*, tab } ifnull { return false }
+        if find_dock_root{ layout = dock.layout.*, node = g } != dock.root { return false }
+        if show_dock_tab{ layout = dock.layout, tab } { dock.changed = true }
+        dock.focused = g
+        dock.pressed = g
+        let mut v = load_state{ &ui, id = dock.id }
+        v.f[0] = @as(f32, g) + 1.0
+        store_state{ &ui, id = dock.id, values = v }
+        take_dock_keyboard{ &ui, dock }
+        set_focus{ &ui, id = make_dock_id{ dock, part = "strip", node = g } }
+        set_animating{ &ui }
+        return true
+    }
+
+    // ---- where a drag goes
+
+    // Where `tab`, dragged with the pointer where it is, would go (the rules at the top).
+    fn find_dock_target { mut ui: Ui, dock: Dock, tab: u64 } -> DockTarget {
+        let layout = dock.layout.*
+        let none = DockTarget{ .. }
+        let space = get_rect{ ui, id = dock.room } ifnull { return none }
+        let p = get_pointer{ ui }
+        let top = if @as(usize, dock.root) < DOCK_ROOTS { layout.roots[dock.root] } else { DOCK_NONE }
+
+        // Over a tab in a strip.
+        for n in 0..DOCK_NODES {
+            let g = @as(u8, n)
+            if not is_dock_group{ layout, node = g } or find_dock_root{ layout, node = g } != dock.root { continue }
+            let strip = get_rect{ ui, id = make_dock_id{ dock, part = "strip", node = g } } ifnull { continue }
+            if not has_dock_point{ r = strip, x = p.x, y = p.y } { continue }
+            let mut tabs: [256]u64 = [0; 256]
+            let count = list_dock_tabs{ layout, group = g, into = tabs[..] }
+            for k in 0..count {
+                let tab_id = get_dock_tab_id{ &ui, dock, tab = tabs[k] }
+                let r = get_rect{ ui, id = tab_id } ifnull { continue }
+                if not has_dock_point{ r, x = p.x, y = p.y } { continue }
+                let after = @as(i64, p.x) >= @as(i64, r.x) + @as(i64, r.w) / 2
+                let x = if after { add_pixels{ a = r.x, b = r.w } } else { r.x }
+                let index = @as(u32, if after { k + 1 } else { k })
+                return check_dock_line{ &ui, dock, tab, to = DockPlace::in_group{ group = g, index }, x, strip }
+            }
+        }
+
+        // Near the dock's edge.
+        let edge = to_pixels{ ui, length = DOCK_EDGE }
+        if has_dock_point{ r = space, x = p.x, y = p.y } {
+            let left = @as(i64, p.x) - @as(i64, space.x)
+            let right = @as(i64, space.x) + @as(i64, space.w) - 1 - @as(i64, p.x)
+            let up = @as(i64, p.y) - @as(i64, space.y)
+            let down = @as(i64, space.y) + @as(i64, space.h) - 1 - @as(i64, p.y)
+            let near = @min(@min(left, right), @min(up, down))
+            if near < @as(i64, edge) {
+                let side = if near == left { DockSide::left } else if near == right { DockSide::right } else if near == up { DockSide::top } else { DockSide::bottom }
+                let deep = if side == DockSide::left or side == DockSide::right { space.w / 3 } else { space.h / 3 }
+                let size = @as(f32, @as(f64, deep) / @as(f64, hold_scale{ scale = get_scale{ ui } }))
+                return check_dock_area{ &ui, dock, tab, to = DockPlace::at_edge{ root = dock.root, side, size }, join = false }
+            }
+        }
+        if top == DOCK_NONE { return none }
+
+        // Over the rest of a strip, or a group.
+        for n in 0..DOCK_NODES {
+            let g = @as(u8, n)
+            if not is_dock_group{ layout, node = g } or find_dock_root{ layout, node = g } != dock.root { continue }
+            let rect = get_rect{ ui, id = make_dock_id{ dock, part = "group", node = g } } ifnull { continue }
+            if not has_dock_point{ r = rect, x = p.x, y = p.y } { continue }
+            let count = count_dock_tabs{ layout, group = g }
+            if let strip = get_rect{ ui, id = make_dock_id{ dock, part = "strip", node = g } } {
+                if has_dock_point{ r = strip, x = p.x, y = p.y } {
+                    let mut x = strip.x
+                    let mut tabs: [256]u64 = [0; 256]
+                    let n_tabs = list_dock_tabs{ layout, group = g, into = tabs[..] }
+                    for k in 0..n_tabs {
+                        let tab_id = get_dock_tab_id{ &ui, dock, tab = tabs[k] }
+                        if let r = get_rect{ ui, id = tab_id } { x = add_pixels{ a = r.x, b = r.w } }
+                    }
+                    return check_dock_line{ &ui, dock, tab, to = DockPlace::in_group{ group = g, index = count }, x, strip }
+                }
+            }
+            // The nearest side, as a fraction of the group's size along it.
+            let u = (@as(f64, p.x) - @as(f64, rect.x) + 0.5) / @as(f64, pick_max_i32{ a = 1, b = rect.w })
+            let v = (@as(f64, p.y) - @as(f64, rect.y) + 0.5) / @as(f64, pick_max_i32{ a = 1, b = rect.h })
+            let mut side = DockSide::left
+            let mut depth = u
+            if 1.0 - u < depth { side = DockSide::right; depth = 1.0 - u }
+            if v < depth { side = DockSide::top; depth = v }
+            if 1.0 - v < depth { side = DockSide::bottom; depth = 1.0 - v }
+            if depth < 0.25 { return check_dock_area{ &ui, dock, tab, to = DockPlace::beside{ group = g, side }, join = false } }
+            if find_dock_group{ layout, tab } == g { return none }
+            return check_dock_area{ &ui, dock, tab, to = DockPlace::in_group{ group = g, index = count }, join = true }
+        }
+        return none
+    }
+
+    // A place in a strip, shown as a line at `x` down the strip; nothing when the move changes
+    // nothing.
+    fn check_dock_line { mut ui: Ui, dock: Dock, tab: u64, to: DockPlace, x: i32, strip: Rect } -> DockTarget {
+        let mut copy = dock.layout.*
+        if not move_dock_tab{ layout = &copy, tab, to } { return DockTarget{ .. } }
+        let w = to_pixels{ ui, length = 2.0 }
+        let inset = to_pixels{ ui, length = 3.0 }
+        return DockTarget{ place = to, line = true, rect = Rect{ x = sub_pixels{ a = x, b = w / 2 }, y = add_pixels{ a = strip.y, b = inset }, w, h = pick_max_i32{ a = 0, b = sub_pixels{ a = strip.h, b = 2 * inset } } } }
+    }
+
+    // A place for `tab` shown as the rectangle it will have, from the layout the move makes laid out
+    // in the root's room: a new group's whole rectangle, or for a join (`join`) the content of the
+    // group it joins, below its strip, as it will be once the group the tab leaves has closed.
+    // Nothing when the layout refuses the move. The one least-size check of everything that splits
+    // (a drop, the menus' Split right and Split down): the result is laid out as asked, every kept
+    // size as it is and no group held to its least, and a split is refused when any group of it is
+    // then smaller than its least size; a join, which makes no group smaller, is not checked.
+    fn check_dock_area { mut ui: Ui, dock: Dock, tab: u64, to: DockPlace, join: bool } -> DockTarget {
+        let mut copy = dock.layout.*
+        if not move_dock_tab{ layout = &copy, tab, to } { return DockTarget{ .. } }
+        let space = get_rect{ ui, id = dock.room } ifnull { return DockTarget{ .. } }
+        let top = copy.roots[dock.root]
+        let mut rects: [64]Rect
+        let scale = get_scale{ ui }
+        // Laid out as asked for the check; a join (not checked) as the splitters will hold it.
+        let held = if join { dock.opts.least } else { DockLeast{ .. } }
+        place_dock_nodes{ layout = copy, node = top, rect = space, scale, least = held, rects = rects[..] }
+        let w = to_pixels{ ui, length = dock.opts.least.w }
+        let h = to_pixels{ ui, length = dock.opts.least.h }
+        for n in 0..DOCK_NODES {
+            let g = @as(u8, n)
+            if join or not is_dock_group{ layout = copy, node = g } or find_dock_root{ layout = copy, node = g } != dock.root { continue }
+            if rects[n].w < w or rects[n].h < h { return DockTarget{ .. } }
+        }
+        let g = find_dock_group{ layout = copy, tab } ifnull { return DockTarget{ .. } }
+        let mut rect = rects[g]
+        if join {
+            let strip = pick_min_i32{ a = to_pixels{ ui, length = ui.theme.control_height }, b = rect.h }
+            rect = Rect{ x = rect.x, y = add_pixels{ a = rect.y, b = strip }, w = rect.w, h = rect.h - strip }
+        }
+        return DockTarget{ place = to, rect, .. }
+    }
+
+    // The preview of a drop, in front of everything: a line in a strip, or the new place filled.
+    fn add_dock_preview { mut ui: Ui, target: DockTarget } {
+        let t = ui.theme
+        let overlay = begin_overlay{ &ui, front = true }
+        let mut box = place_pixels{ rect = target.rect }
+        if target.line {
+            box.fill = t.accent
+        } else {
+            box.fill = Color{ r = t.accent.r, g = t.accent.g, b = t.accent.b, a = 48 }
+            box.border = color_sides{ color = t.accent }
+            box.border_width = inset{ by = t.border_width }
+            box.radius = round{ radius = t.radius }
+        }
+        let el = begin_element{ &ui, id = NO_ID, axis = Axis::row, box }
+        end{ &ui, scope = el }
+        end{ &ui, scope = overlay }
+    }
+
+    // ---- ids and names
+
+    // The id of a part of the dock for node `node`: its group's element, strip or content.
+    fn make_dock_id { dock: Dock, part: []u8, node: u8 } -> Id {
+        let bytes: [1]u8 = [node]
+        return make_part_id{ id = make_part_id{ id = dock.id, part }, part = bytes[..] }
+    }
+
+    // The id scope of `tab`'s header (its press, its close button, its menu): from an id of the
+    // dock's own, apart from the panel's scope (`push_key_at` from the dock's id), so no widget of a
+    // panel has the id of a part of its tab's header. Its part of the path is the panel's, `#tab`.
+    fn push_dock_header { mut ui: Ui, dock: Dock, tab: u64 } -> Scope {
+        return push_key_at{ &ui, at = make_part_id{ id = dock.id, part = "\x00header" }, key = tab }
+    }
+
+    // Gives `dock` the keyboard: its keys' shortcuts are its own until another dock takes them.
+    fn take_dock_keyboard { mut ui: Ui, dock: Dock } {
+        store_state{ &ui, id = make_global_id{ name = "dock keys" }, values = Values{ f = [0.0; 6], i = [pack_id{ id = dock.id }, 0] } }
+    }
+
+    // The id of `tab`'s header, made as the header makes it: in the tab's scope.
+    fn get_dock_tab_id { mut ui: Ui, dock: Dock, tab: u64 } -> Id {
+        let scope = push_dock_header{ &ui, dock, tab }
+        let id = make_id{ ui, name = "\x00tab" }
+        end{ &ui, scope }
+        return id
+    }
+
+    // A node's name in paths: `letter` and its index (`s0`, `g3`), into `into`.
+    fn write_dock_name { letter: u8, node: u8, into: []mut u8 } -> []u8 {
+        into[0] = letter
+        let digits = utf8::fmt_u64{ n = @as(u64, node), into = into[1..] }.bytes
+        return into[..1 + digits.len]
+    }
+
+    // Whether the pixel (x, y) is in `r`: on its left or top edge, not on its right or bottom.
+    fn has_dock_point { r: Rect, x: i32, y: i32 } -> bool {
+        return x >= r.x and @as(i64, x) < @as(i64, r.x) + @as(i64, r.w) and y >= r.y and @as(i64, y) < @as(i64, r.y) + @as(i64, r.h)
+    }
+}

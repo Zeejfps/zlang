@@ -145,6 +145,7 @@ kotor/tools/ctxc test ui/tests/layout                  # stages 5 and 6: the Ui,
 kotor/tools/ctxc test ui/tests/input                   # stage 7: input, interaction, focus, state, nodes, the driver
 kotor/tools/ctxc test ui/tests/layers                  # stage 8: overlays, windows, modals, popups, tooltips, scroll regions
 kotor/tools/ctxc test ui/tests/widgets                 # stages 9 to 12: the stock widgets (basic.ctx, windows.ctx, data.ctx, keys.ctx, split.ctx)
+kotor/tools/ctxc test ui/tests/dock                    # stage 12.4: the dock's layout without a Ui (random moves, saving) and the widget scripted
 kotor/tools/ctxc test ui/tests/nine                    # 9-slice pictures (PLAN.md section 11.1): add_nine, Box.nine, the framed widgets
 kotor/tools/ctxc test ui/tests/tween                   # tweens (PLAN.md section 11.2): curves, sampled and kept tweens, motion off, Box.transform
 kotor/tools/ctxc test ui/tests/sdl                     # the SDL host's conversions, from raw SDL_Event bytes to a Ui (no window)
@@ -164,6 +165,7 @@ kotor/tools/ctxc run ui/samples/tasks -- --headless --script ui/samples/tasks/to
 kotor/tools/ctxc run ui/samples/tasks -- --headless --lang en-XA --shot ui/out/tasks-en-XA.png   # in the test language (PLAN.md section 12.2)
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --lang en-XA --page Data --shot ui/out/gallery-Data-en-XA.png
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Split --scale 1.5 --shot ui/out/gallery-Split-1.5x.png   # the splitter (PLAN.md section 12.3)
+kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Dock --shot ui/out/gallery-Dock.png   # docking (PLAN.md section 12.4); a --script of move, down, move, frames shows a drag's preview
 kotor/tools/ctxc run l10n/tools/strings -- ui/strings ui/core/strings.ctx ui::tr        # after editing ui/strings/*.ftl
 kotor/tools/ctxc run l10n/tools/strings -- ui/samples/gallery/strings ui/samples/gallery/strings.ctx gallery::tr
 kotor/tools/ctxc test l10n/tests                       # l10n itself: the generator's checks, CLDR's plural samples, the chain, numbers
@@ -176,7 +178,7 @@ ui/tools/check                                         # everything: the shader 
 
 demo_gl's options: `--font PATH` (default the platform's, `C:/Windows/Fonts/segoeui.ttf` on
 Windows), `--theme dark|light|system` (system: the OS's choice, followed as it changes; the title
-bar follows the palette shown), `--page TITLE` (a listed gallery page: Basic, Text, Windows, Data, Frames, Titles, Motion, Split),
+bar follows the palette shown), `--page TITLE` (a listed gallery page: Basic, Text, Windows, Data, Frames, Titles, Motion, Split, Dock),
 `--scale S` (device pixels a logical unit; in a window, the monitor's scale times S), `--size WxH`
 (the surface in logical units, default 1040x720), `--lang TAG` (the language, a BCP 47 tag;
 `en-XA` is the test language; default the OS's languages), `--script PATH` (drive the gallery with a
@@ -314,7 +316,8 @@ ui/
                 report_drop; add_font, set_provider, measure_text, measure_line; the conversions (to_pixels,
                 to_pixel_position, to_pixels_f32, to_font_size, to_pixel_sides, to_pixel_corners, get_scale);
                 the Ui as an @fmt sink (every spec), write_fixed (a runtime digit count), take_text
-    id.ctx      Id, Scope, make_id, push_id, push_key, end; ui::id: the scope stack, write_path
+    id.ctx      Id, Scope, make_id, push_id, push_key, push_key_at (a key's scope from a given id: the same ids
+                wherever it is recorded), end; ui::id: the scope stack, write_path
     tree.ctx    Box (its `nine` and `transform` too), Size, Place, Insets, TextStyle, Opts (logical units); fix, fix_pixels, take, place, place_pixels, inset;
                 begin_element, add_text, add_host_slot, paint_* (pixels, paint_text_effect among them); ui::tree:
                 Element (pixels), Extent, open_element
@@ -334,7 +337,7 @@ ui/
     host.ctx    Event (the pointer in device pixels), Key (a desktop's keys; `alt`: Alt alone), Shortcut, Cursor, Requests
     input.ctx interact.ctx focus.ctx state.ctx nodes.ctx layers.ctx scroll.ctx tween.ctx
                 one subsystem each: its state (a field of Ui) and make_state, reset_state, finish_frame
-    input.ctx   push_event, get_pointer, get_time, is_released, take_key, get_keys, take_key_at, take_typed,
+    input.ctx   push_event, get_pointer, get_time, is_released, is_pressed, take_first_shortcut, take_key, get_keys, take_key_at, take_typed,
                 take_typed_before (typed text and strokes in the order they came), take_paste, set_cursor,
                 set_text_input, copy_text, ask_paste, set_animating, ask_wake (a frame at a time: `Requests.wake`),
                 take_requests; take_shortcut and has_shortcuts (the strokes the last frame left), get_key_name,
@@ -355,16 +358,17 @@ ui/
                 ...), ThemeChoice, is_choice_dark, find_theme_choice, mix_color, get_accent_pressed, get_border_strong,
                 get_raised_color, get_rule_color; get_contrast, ContrastPair, list_contrast_pairs,
                 find_low_contrast (PLAN.md section 12.1)
-    icons.ctx   Icon, paint_icon (the stock marks as lines), get_mark_stroke
+    icons.ctx   Icon, paint_icon (the stock marks as lines; `dots` is the ⋮), get_mark_stroke
     basic.ctx   add_label, add_button, add_checkbox, add_radio, add_progress, add_image, add_separator,
                 add_spacer, begin_row, begin_column, begin_panel, begin_group, add_tooltip
     slider.ctx  add_slider
     window.ctx  WindowOpts, begin_window (move, resize, fold, close, held reachable), begin_dialog
     popup.ctx   add_combo; make_global_id, pack_id, unpack_id, write_popup_name (what popup widgets share)
     menu.ctx    begin_menu_bar, begin_menu (a bar's title or a submenu), add_menu_item, add_menu_check,
-                add_menu_separator, begin_context_menu; an item's `opts.shortcut` is drawn in a shortcut column and
+                add_menu_separator, begin_context_menu, begin_button_menu (below a button); an item's `opts.shortcut` is drawn in a shortcut column and
                 works with its menu closed (a closed menu gives an open, silent scope on a frame with strokes left)
-    drag.ctx    Payload, Drop, begin_drag (the ghost in the front overlay), accept_drop, is_dragging
+    drag.ctx    Payload, Drop, begin_drag (the ghost in the front overlay), accept_drop, is_dragging,
+                has_dragged (a release that ends a drag is no click)
     list.ctx    begin_list, begin_list_row; make_part_id
     tree.ctx    begin_tree_node
     tabs.ctx    begin_tabs, begin_tab
@@ -372,17 +376,27 @@ ui/
     plot.ctx    add_plot
     color.ctx   add_color_edit (its channel letters are messages, in a column as wide as the widest)
     nine.ctx    NineLooks, begin_nine_panel, add_nine_button: widgets framed by a 9-slice, a frame a state
-    split.ctx   SplitSize (keep units or share), SplitOpts, Split, begin_split, next_split_part (a loop over two to
+    split.ctx   SplitSize (keep units or share), SplitOpts (least in units, or least_pixels), MAX_SPLIT_SIZE, Split, begin_split, next_split_part (a loop over two to
                 eight parts; the bars recorded after the parts, over their content); share_split, spread_pixels
                 (the parts' pixels: kept sizes, shares by edges at the nearest pixel), put_split_pixels (a move
                 written back into the program's sizes)
+    dock_layout.ctx  DockLayout (64 nodes, 256 tabs, 8 roots: plain data, no Ui), DockNode, DockPlace (in_group,
+                beside, at_edge), DockFault; add_dock_tab, move_dock_tab, close_dock_tab, show_dock_tab,
+                set_dock_size, set_keep_when_empty, keep_dock_tabs (each keeps the layout well formed or
+                refuses), find_dock_group, list_dock_tabs, find_dock_fault, get_dock_least, place_dock_nodes
+                (a root in pixels, as the splitters lay it out: a drop's preview and its least-size check)
+    dock.ctx    DockOpts, DockStep, Dock, begin_dock, next_dock (a loop: `dock.step` is a tab's header, a
+                panel or a kept group's empty content), set_dock_tab, begin_dock_tab_menu, focus_dock_tab;
+                strips (▾ list, ⋮ menu), drags (drag.ctx), drops, keys; `changed` and `closed` after the loop
+    dock_save.ctx write_dock, read_dock (JSON with a version; every fault refuses: bad_dock{ fault })
   samples/gallery/  namespace gallery  every widget, no main: gallery.ctx (the page switcher, the theme
                                    switch: dark, light, system; the host keeps `system_dark`) and one
                                    page a file (page_basic.ctx shows the kinds, a diff and the marks), page_basic.ctx, page_text.ctx,
                                    page_windows.ctx, page_data.ctx, page_frames.ctx (9-slices; the
                                    program puts its frame picture in `frames.frame`), page_titles.ctx
                                    (distance-field text in the host's `title_font`), page_motion.ctx
-                                   (tweens and transforms), page_split.ctx (a side panel that keeps its
+                                   (tweens and transforms), page_dock.ctx (a dock of four groups, saved
+                                   to JSON and loaded back), page_split.ctx (a side panel that keeps its
                                    width beside two parts that share the height), each with its LISTED flag; tour.txt
                                    (the motion page's banner mid-flight and at rest, then a script
                                    through the basic page); strings/en.ftl and strings.ctx
@@ -444,7 +458,13 @@ ui/
                                    each has an sdf.ctx for distance-field faces (shots writes ui/out/sdf-gl.png);
                                    fonts/features.ctx: OpenType features (lnum, tnum, the cache kept apart)
   tests/stage/sdf.ctx              distance-field staging through a fake provider: goldens field-1x, field-1.5x
-  tests/widgets/                   main.ctx (make_ui, make_driver, make_dump, write_frame, write_nodes, count_text)
+  tests/scene/                     the scripted widget tests' harness (no build.ctx: tests/widgets and tests/dock add
+                                   it): make_ui, make_driver, make_dump, write_frame, write_nodes, count_text,
+                                   find_rect, is_rect, hover_node, click_right, has_node_flag
+  tests/dock/                      the dock (12.4): main.ctx (the scene), layout.ctx (the calls without a Ui, the
+                                   property test over random moves, pixels, saving), widget.ctx (every behaviour
+                                   at scales 1 and 1.5; goldens golden/dock-1x, dock-1.5x, dock-en-XA)
+  tests/widgets/                   main.ctx (what each file has)
                                    and a file of tests a stage: basic.ctx (9), field.ctx (10), windows.ctx (11), data.ctx
                                    (12), with goldens golden/basic-*, field-*, windows-*, data-*; theme.ctx (12.1: derived
                                    roles, set_theme, the built-in palettes' contrast); split.ctx (12.3: the splitter's

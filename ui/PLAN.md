@@ -1832,7 +1832,7 @@ binding.
 | 12.1 | core, widgets, sdl | the new theme roles, `set_theme`, `get_system_theme`, `Event::theme_changed` |
 | 12.2 | l10n | `.ftl` messages, `l10n::generate`, `tr::*` accessors, `Lang` and `pick`, CLDR plurals and numbers, `en-XA`, `get_preferred_languages` |
 | 12.3 | widgets | `begin_split`, `next_split_part`, `SplitSize` (`keep` or `share`), `SplitOpts` |
-| 12.4 | widgets | `DockLayout`, `begin_dock`, `next_dock`, `set_dock_tab`, `begin_dock_tab_menu`, `focus_dock_tab`, the layout calls, `write_dock`, `read_dock`, `keep_dock_tabs` |
+| 12.4 | widgets | `DockLayout`, `DockPlace`, `DockOpts`, `begin_dock`, `next_dock` (`dock.step`), `set_dock_tab`, `begin_dock_tab_menu`, `focus_dock_tab`, the layout calls (`add_dock_tab`, `move_dock_tab`, `close_dock_tab`, `show_dock_tab`, `set_dock_size`, `set_keep_when_empty`, `keep_dock_tabs`, `find_dock_fault`, `place_dock_nodes`), `write_dock`, `read_dock`; core: `push_key_at`, `is_pressed` |
 | 12.5 | sdl | several windows, each with its `Ui` and scale; `get_screen_pointer`, `find_window_at`, `set_owner`, `open_preview_window`, `Placement` |
 | 12.6 | widgets | floating dock windows: tear off, drag back, dock back |
 | 16 | kui (kotor) | panel placement modes, border painter, label, button, check and toggle, slider, progress, list with prototype rows and scroll bar, text block with the original's wrap rules, 3D view slot, tooltip |
@@ -3037,28 +3037,42 @@ A package of its own at the repository's root, `l10n/`, because programs without
 
   ```
   let mut dock = ui::begin_dock{ &ui, id = "dock", layout = &app.layout, root = 0, opts }
-  while let step = ui::next_dock{ &ui, &dock } {
-      match step {
+  while ui::next_dock{ &ui, &dock } {
+      match dock.step {
           tab{ id } => ui::set_dock_tab{ &ui, &dock, label = ..., dot = ..., closable = ... }
           panel{ id } => show_panel{ &ui, &app, id }
+          empty{ group } => show_empty{ &ui, &app }
+          none => {}
       }
   }
   ui::end{ &ui, scope = dock.scope }
   ```
 
+  The language has no `while let`, so the step is a field of the dock, as a split's part is.
   The widget asks for each tab's header once a frame (`tab`) and for the content of each group's
-  shown tab (`panel`). Each panel's widgets are in an id scope of the tab's id, so their state
-  goes with the tab when it moves, and a hidden tab's state is kept (`keep_state`).
+  shown tab (`panel`), or of a kept group with no tab (`empty`). Each panel's widgets are in an id
+  scope of the tab's id made from the dock's id (`ui::push_key_at`, added to the core for this),
+  so their ids, and their state, go with the tab when it moves, and a hidden tab's state is kept
+  (`keep_state`). `DockOpts` is the least group size (`least: DockLeast`, 200 by 120 units) and
+  the box.
 - **What the pointer does** (the Docking board):
-  - A tab drags once the pointer has moved `config.drag_start`; Escape puts it back.
-  - Over a strip: a line shows where it goes in that strip.
+  - A click on a tab shows it (a press would make every drag two changes). A tab drags once the
+    pointer has moved `config.drag_start` (drag.ctx's `begin_drag`, its ghost and Escape);
+    Escape puts it back.
+  - Over a tab in a strip: a line shows where it goes in that strip, before or after the tab by
+    the pointer's half of it. The places are tried in this order: a tab, the dock's edge, the
+    rest of a strip (the strip's end), a group; so a top group's strip, which lies in the top
+    edge zone, still takes tabs, and the top edge is reached beside the strip's tabs.
   - Over a group: in its middle the tab joins it; in its outer quarter on a side, the group
     splits in two, half each, and the tab gets that side. A filled rectangle shows the result
     before the release.
   - Within 24 units of the dock's edge: the tab gets a new group along the whole side, a third of
     the dock deep, which keeps its size in units when the window is resized.
   - A drop that would make any group smaller than its least size (200 by 120 units, the
-    program's) is refused and shows nothing.
+    program's) is refused and shows nothing. The result of a drop is laid out before it by
+    `place_dock_nodes`, by the same rules as the splitters (`share_split`), so the preview is
+    the new group's rectangle to the pixel and the check is of the result itself. A drop that
+    changes nothing shows nothing either.
   - Splits between groups are 12.3's splitter: a split node's children are `ui::SplitSize`s, and
     the dock draws the node with `begin_split` and its loop.
   - A group whose last tab leaves closes, and its neighbours take the room, unless it is
@@ -3068,32 +3082,60 @@ A package of its own at the repository's root, `l10n/`, because programs without
   ▾. At the strip's end a ⋮ button opens the group's menu.
 - **Menus.** Right-clicking a tab opens: Close, Close others in this group, Close tabs to the right,
   Split right, Split down, Open in a new window, Dock back (in a floating window), and the
-  program's own items after a separator (`ui::begin_dock_tab_menu` gives it the open menu). The
-  words come from `ui/strings/en.ftl`.
+  program's own items after a separator (`ui::begin_dock_tab_menu`, called in the tab's `tab`
+  step, gives it the open menu; without it the stock items alone). The words come from
+  `ui/strings/en.ftl`. Open in a new window and Dock back are 12.6's: a stage without floating
+  windows does not show items that do nothing. Close shows no `Ctrl+W` in its shortcut column:
+  an item's shortcut works from its menu while closed, so it would close the tab whose menu took
+  the key first, not the focused group's. The group's menu (⋮, `menu.ctx`'s `begin_button_menu`):
+  Close every tab in this group, Split right and Split down (of the tab shown).
 - **Keys.** Ctrl+Tab and Ctrl+Shift+Tab: the next and previous tab of the focused group. Ctrl+W:
-  close the shown tab of the focused group. `ui::focus_dock_tab{ &ui, &dock, tab }` brings a tab
-  to the front and focuses its group, wherever it is (a program's Ctrl+1 to 3).
-- **What changed.** `dock.changed` is true on the frame a drag ended in a drop, a tab closed, a
-  split was let go, or a menu item moved something: once a change, never each frame of a drag.
-  `dock.closed` lists the tabs closed that frame, for the program to forget them.
-- **Saving.** `ui::write_dock{ writer, layout }` and `ui::read_dock{ reader }` as JSON (std's
-  reader and writer), with a `version` field. Reading checks every node and tab: a repeated tab,
-  a split with fewer than two children, a share outside 0 to 1, a node past the room; a layout
-  that fails is refused and the program uses its default. `ui::keep_dock_tabs{ &layout, keep }`
-  removes the tabs a program no longer has (a deleted thread) and closes the groups that empties.
-  Named layouts are the program's: several saved `DockLayout`s.
+  close the shown tab of the focused group. All three are shortcuts (`take_shortcut`), so a
+  widget that takes the key keeps it. The focused group is the one last pressed anywhere (the
+  core's `ui::is_pressed`, added for this), or whose strip (a tab stop) has the focus.
+  `ui::focus_dock_tab{ &ui, &dock, tab }` brings a tab to the front and focuses its group,
+  wherever it is (a program's Ctrl+1 to 3).
+- **What changed.** `dock.changed` is true on the frame a drag ended in a drop, a tab was shown
+  or closed, a splitter's drag that moved a bar ended (or its keys or double click moved one),
+  or a menu item moved something: once a change, never each frame of a drag. `dock.closed` lists
+  the tabs closed that frame, for the program to forget them. Both are known once `next_dock`
+  answered false: what a click, a key or a drop asks for is done at the end of the walk, never
+  while the layout is being walked.
+- **Saving.** `ui::write_dock(S){ &writer, layout }` and `ui::read_dock{ &reader } -> !DockLayout`
+  as JSON (std's reader and writer, `ui/widgets/dock_save.ctx` has the format), with a `version`
+  field, the tree nested as it is (so no index can dangle) and every share and kept size the f32
+  it is (a layout reads back the same). Reading checks every node and tab (`find_dock_fault`): a
+  repeated tab, a split with fewer than two children or more than eight, a share outside 0 to 1, a
+  node, tab or root past the room, an empty group that may not be, a tab shown that is not the
+  group's, a value of the wrong kind; a layout that fails is refused with `bad_dock{ fault }` and
+  the program uses its default. `ui::keep_dock_tabs{ &layout, keep }` (`keep: &fn{ tab: u64 } ->
+  bool`) removes the tabs a program no longer has (a deleted thread) and closes the groups that
+  empties. Named layouts are the program's: several saved `DockLayout`s.
 - **Calls that cannot go wrong.** The layout's own changes are a few calls, each of which keeps
-  the layout well formed: `ui::add_dock_tab{ &layout, tab, group }`, `ui::move_dock_tab{ &layout,
-  tab, to: DockPlace }`, `ui::close_dock_tab`, where `DockPlace` is one of `in_group{ group,
-  index }`, `beside{ group, side }`, `at_edge{ root, side }`. There is no call that takes a split
-  and a centre.
+  the layout well formed or refuses and leaves it as it was: `ui::add_dock_tab{ &layout, tab, to:
+  DockPlace }` (a place, not a group, so the first tab of an empty root has one),
+  `ui::move_dock_tab{ &layout, tab, to }`, `ui::close_dock_tab`, `ui::show_dock_tab`,
+  `ui::set_dock_size{ &layout, node, size }`, `ui::set_keep_when_empty{ &layout, group, keep }`,
+  where `DockPlace` is one of `in_group{ group, index }`, `beside{ group, side }`, `at_edge{ root,
+  side, size }` (the units the new edge group keeps). There is no call that takes a split and a
+  centre. Beside a group whose split runs that way, the new group is one more child of that split
+  (up to eight), so splits of two to eight children come from use. A node's index is its name for
+  as long as it lives; the reading calls are `find_dock_group`, `list_dock_tabs`,
+  `count_dock_tabs`, `find_dock_root`, `get_dock_least`, `place_dock_nodes`.
 - **Taken from ZGF:** the layout as the program's data, tab ids from the program, state scoped by
   tab, the loop, kept sizes for edge groups, one change a drag. **Different:** splits of two to
   eight children; a least size for groups and refused drops; saving and checking built in (ZGF's
   layout cannot be saved as written and its ids are never checked); keyboard switching; menus and
   hints in the program's language; floating windows that are OS windows (12.6).
 - **Files.** `ui/widgets/dock.ctx` (the widget), `ui/widgets/dock_layout.ctx` (the layout and its
-  calls, no `Ui`), `ui/widgets/dock_save.ctx`, a gallery page, `ui/tests/dock/`.
+  calls, no `Ui`), `ui/widgets/dock_save.ctx`, the gallery's `page_dock.ctx`, `ui/tests/dock/`.
+  Besides: `ui::push_key_at` (core/id.ctx), `ui::is_pressed` and `ui::take_first_shortcut` (the
+  earliest of several shortcuts, so queued keys apply in order; core/input.ctx), `has_dragged`
+  (drag.ctx: a release that ends a drag, even a cancelled one, is no click), `SplitOpts.least_pixels`,
+  `MAX_SPLIT_SIZE` and a double click reported as `released` (split.ctx),
+  `begin_button_menu` (menu.ctx, the menu a button opens, sharing context menus' tail),
+  `Icon::dots` (icons.ctx, the ⋮), and `ui/tests/scene/` (the scripted widget tests' harness,
+  moved out of `ui/tests/widgets/main.ctx` so the dock's tests share it).
 - **Acceptance.** The layout calls tested without a `Ui`: every move keeps the layout well formed
   (a property test over random moves), and a saved layout reads back the same. Scripted, with
   goldens: reorder in a strip; join a group; split each side; dock at each edge; a refused drop;
@@ -3150,6 +3192,11 @@ A package of its own at the repository's root, `l10n/`, because programs without
   through 12.5's screen pointer; the dock of that window draws the drop preview.
 - **Saving.** A floating window's `Placement` is part of the saved layout, and the layout reads
   back onto monitors that are there.
+- **What 12.4 left for this.** The layout has its roots already (root 0 the window; `at_edge` and
+  the walk take any root, and a floating root whose last group closes is emptied). This stage
+  adds a tab's last docked place beside it in the tab table (a `DockPlace` a tab, written by every
+  move into root 0), a root's `Placement`, the save format's version 2 with both, and the tab
+  menu's Open in a new window and Dock back.
 - **Files.** `ui/widgets/dock.ctx`, `ui/widgets/dock_layout.ctx` (roots and last-docked places),
   `ui/samples/windows/`, `ui/tests/dock/`.
 - **Acceptance.** Layout tests: tear-off and back keep the layout well formed, and every tab of a

@@ -96,6 +96,18 @@ namespace ui {
         return d.f[0] == DRAG_ON and k.i[1] + 1 >= frame
     }
 
+    // Whether the press of the widget `id` became a drag that is on, or was cancelled or dropped
+    // and its button not yet seen up by the source: asked before `begin_drag` in the frame of the
+    // release, it tells the source that the release ends a drag and is no click.
+    fn has_dragged { mut ui: Ui, id: Id } -> bool {
+        if id == NO_ID { return false }
+        let gid = make_global_id{ name = "drag" }
+        let d = load_state{ &ui, id = gid }
+        let k = load_state{ &ui, id = make_part_id{ id = gid, part = "kind" } }
+        let frame = @as(i64, ui.frame & 0x3FFFFFFFFFFFFFFF)
+        return d.f[0] != DRAG_NONE and unpack_id{ v = d.i[0] } == id and k.i[1] + 1 >= frame
+    }
+
     // What the target with id `target`, which takes payloads of `kind`, sees of the drag.
     fn accept_drop { mut ui: Ui, target: Id, kind: []u8 } -> Drop {
         if target == NO_ID { return Drop{ .. } }

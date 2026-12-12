@@ -1,0 +1,914 @@
+// The dock widget (ui/widgets/dock.ctx), scripted on main.ctx's scene: each behaviour of the
+// plan's acceptance at scales 1 and 1.5 (a test for each over a helper that takes the scale), the
+// goldens golden/dock-1x, dock-1.5x (at rest, the ▾ list, both menus, a drop's preview, a strip's
+// line) and dock-en-XA (at rest and a tab's menu in the test language).
+//
+// The numbers, at scale 1: the surface is 640 by 400 and the dock fills it; the left group is 200
+// wide, a bar 4, the right group 436. The least group is 200 by 120. At 1.5 every length is half as
+// long again (960 by 600, 300, 6, 654).
+
+use std::{Fs, Io, Mem, Test, arena, utf8}
+
+fn make_dock_ui { mut heap: arena::Arena } -> !ui::Ui {
+    return try make_ui{ &heap, dark = true }
+}
+
+fn make_dock_driver { mut heap: arena::Arena, scale: f32 } -> !ui_test::Driver {
+    return try make_driver{ &heap, width = ui::scale_length{ length = 640.0, scale }, height = ui::scale_length{ length = 400.0, scale }, scale }
+}
+
+// A point at the fractions (u, v) of `r`.
+fn find_point { r: ui::Rect, u: f32, v: f32 } -> ui::Point {
+    return ui::Point{ x = r.x + ui::floor_pixels{ v = @as(f32, r.w) * u }, y = r.y + ui::floor_pixels{ v = @as(f32, r.h) * v } }
+}
+
+// Presses on the node at `path` and moves the pointer to (x, y) over two frames, then runs
+// another: the drag is on and its preview drawn. False when the node is not there.
+fn drag_tab { mut d: ui_test::Driver, mut ui: ui::Ui, mut s: DockScene, path: []u8, x: i32, y: i32 } -> bool {
+    let show = show_dock_scene{ &s, _ }
+    let at = ui_test::find_center{ ui, path } ifnull { return false }
+    _ = ui_test::move_pointer{ &ui, x = at.x, y = at.y }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::move_pointer{ &ui, x = (at.x + x) / 2, y = (at.y + y) / 2 }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::move_pointer{ &ui, x, y }
+    ui_test::step_frame{ &d, &ui, show }
+    ui_test::step_frame{ &d, &ui, show }
+    return true
+}
+
+// Lets the button go and runs three frames: the drop is done at the end of the first, and a
+// split it made has its room from the second.
+fn drop_tab { mut d: ui_test::Driver, mut ui: ui::Ui, mut s: DockScene } {
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frames{ &d, &ui, show = show_dock_scene{ &s, _ }, count = 3 }
+}
+
+// The drop's preview drawn in the last frame: the accent's fill at 48 alpha.
+fn find_preview { ui: ui::Ui } -> ?ui::Rect {
+    let a = ui.theme.accent
+    for i in 0..@as(usize, ui.draw.count) {
+        if ui.draw.cmds[i] is rect{ rect, style } and style.fill == ui::Color{ r = a.r, g = a.g, b = a.b, a = 48 } { return rect }
+    }
+    return null
+}
+
+// The line a drop into a strip draws: the accent's fill, 2 units wide.
+fn find_line { ui: ui::Ui } -> ?ui::Rect {
+    let w = ui::to_pixels{ ui, length = 2.0 }
+    for i in 0..@as(usize, ui.draw.count) {
+        if ui.draw.cmds[i] is rect{ rect, style } and style.fill == ui.theme.accent and rect.w == w { return rect }
+    }
+    return null
+}
+
+fn has_text { ui: ui::Ui, text: []u8 } -> bool {
+    for i in 0..@as(usize, ui.draw.count) {
+        if ui.draw.cmds[i] is text{ text = span } and ui::draw::get_text{ list = ui.draw, span } == text { return true }
+    }
+    return false
+}
+
+// The group a tab is in, DOCK_NONE when none.
+fn get_group { s: DockScene, tab: u64 } -> u8 {
+    return ui::find_dock_group{ layout = s.layout, tab } ifnull ui::DOCK_NONE
+}
+
+// The node path of group `g` (`g3`), into `into`.
+fn write_group_path { g: u8, into: []mut u8 } -> []u8 {
+    into[0] = 'g'
+    let digits = utf8::fmt_u64{ n = @as(u64, g), into = into[1..] }.bytes
+    return into[..1 + digits.len]
+}
+
+fn find_group_rect { ui: ui::Ui, g: u8 } -> ui::Rect {
+    let mut buffer: [8]u8
+    return find_rect{ ui, path = write_group_path{ g, into = buffer[..] } }
+}
+
+fn list_tabs { s: DockScene, g: u8 } -> [8]u64 {
+    let mut tabs: [8]u64 = [0; 8]
+    _ = ui::list_dock_tabs{ layout = s.layout, group = g, into = tabs[..] }
+    return tabs
+}
+
+// ---- goldens
+
+#test
+fn draws_the_dock_as_the_golden_at_scale_1 { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let dump = try make_dump{ &heap }
+    try record_dock{ &io, &fs, &t, &heap, out = dump.out, scratch = dump.scratch, scale = 1.0, name = "dock-1x" }
+}
+
+#test
+fn draws_the_dock_as_the_golden_at_scale_1_5 { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let dump = try make_dump{ &heap }
+    try record_dock{ &io, &fs, &t, &heap, out = dump.out, scratch = dump.scratch, scale = 1.5, name = "dock-1.5x" }
+}
+
+// At rest with its nodes, the ▾ list open, a tab's menu, the group's menu, a drop's preview
+// (todo.txt over the right group's right quarter) and a strip's line (over main.ctx's left half).
+fn record_dock { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Arena, out: []mut u8, scratch: []mut u8, scale: f32, name: []u8 } -> ! {
+    let mut sink = ui_rec::make_sink{ bytes = out }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale }
+    let mut s = make_dock_scene{}
+    let show = show_dock_scene{ &s, _ }
+    ui_test::step_frames{ &d, &ui, show, count = 3 }
+    try write_frame{ &sink, ui, name = "at rest" }
+    try write_nodes{ &sink, ui, name = "at rest" }
+    let listed = ui_test::click{ &d, &ui, path = "g0/.list", show }
+    try write_frame{ &sink, ui, name = "the list of the tabs that do not fit" }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::escape, mods = 0 }
+    ui_test::step_frame{ &d, &ui, show }
+    let tab = ui_test::find_center{ ui, path = "#4" } ifnull ui::Point{ .. }
+    click_right{ &d, &ui, x = tab.x, y = tab.y, show }
+    try write_frame{ &sink, ui, name = "notes.txt's menu" }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::escape, mods = 0 }
+    ui_test::step_frame{ &d, &ui, show }
+    let grouped = ui_test::click{ &d, &ui, path = "g1/.more", show }
+    try write_frame{ &sink, ui, name = "the right group's menu" }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::escape, mods = 0 }
+    ui_test::step_frame{ &d, &ui, show }
+    let right = find_point{ r = find_group_rect{ ui, g = 1 }, u = 0.9, v = 0.5 }
+    let dragged = drag_tab{ &d, &ui, &s, path = "#5", x = right.x, y = right.y }
+    try write_frame{ &sink, ui, name = "todo.txt over the right quarter" }
+    let line_at = find_point{ r = find_rect{ ui, path = "#3" }, u = 0.25, v = 0.5 }
+    _ = ui_test::move_pointer{ &ui, x = line_at.x, y = line_at.y }
+    ui_test::step_frames{ &d, &ui, show, count = 2 }
+    try write_frame{ &sink, ui, name = "todo.txt over main.ctx" }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::escape, mods = 0 }
+    ui_test::step_frame{ &d, &ui, show }
+    drop_tab{ &d, &ui, &s }
+    @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name, actual = ui_rec::get_text{ sink }, scratch })
+    // dock golden: every step reached its node, nothing changed, every frame clean
+    @expect(&t, listed and grouped and dragged)
+    @expect(&t, s.changes == 0)
+    @expect(&t, d.unclean == 0 and sink.lost == 0)
+}
+
+#test
+fn draws_the_dock_in_the_test_language { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let dump = try make_dump{ &heap }
+    let mut sink = ui_rec::make_sink{ bytes = dump.out }
+    let mut ui = try make_dock_ui{ &heap }
+    ui_check::set_test_language{ &ui }
+    let mut d = try make_dock_driver{ &heap, scale = 1.0 }
+    let mut s = make_dock_scene{}
+    let show = show_dock_scene{ &s, _ }
+    ui_test::step_frames{ &d, &ui, show, count = 3 }
+    try write_frame{ &sink, ui, name = "at rest" }
+    let tab = ui_test::find_center{ ui, path = "#4" } ifnull ui::Point{ .. }
+    click_right{ &d, &ui, x = tab.x, y = tab.y, show }
+    try write_frame{ &sink, ui, name = "notes.txt's menu" }
+    let close = ui::tr::dock_close_others{ lang = ui.lang }
+    let mut found = false
+    for i in 0..ui::get_node_count{ ui } {
+        let n = ui::get_node{ ui, index = i } ifnull { continue }
+        if n.label == close { found = true }
+    }
+    @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name = "dock-en-XA", actual = ui_rec::get_text{ sink }, scratch = dump.scratch })
+    // en-XA: the menu's items are the test language's words
+    @expect(&t, found and close != "Close others in this group")
+    @expect(&t, d.unclean == 0 and sink.lost == 0)
+}
+
+// ---- drags
+
+#test
+fn reorders_in_a_strip_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_reorder{ &t, &mem, scale = 1.0 } }
+#test
+fn reorders_in_a_strip_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_reorder{ &t, &mem, scale = 1.5 } }
+
+// todo.txt dropped on main.ctx's left half goes before it, shown; one change.
+fn check_reorder { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale }
+    let mut s = make_dock_scene{}
+    ui_test::step_frames{ &d, &ui, show = show_dock_scene{ &s, _ }, count = 3 }
+    let header = find_rect{ ui, path = "#3" }
+    let at = find_point{ r = header, u = 0.25, v = 0.5 }
+    @require(&t, drag_tab{ &d, &ui, &s, path = "#5", x = at.x, y = at.y })
+    let line = find_line{ ui } ifnull ui::Rect{ .. }
+    let changes = s.changes
+    drop_tab{ &d, &ui, &s }
+    let tabs = list_tabs{ s, g = 1 }
+    // reorder: the line is at main.ctx's left edge while the tab is over it
+    @expect(&t, line.x == header.x - line.w / 2 and line.w == ui::scale_length{ length = 2.0, scale })
+    // reorder: todo.txt, main.ctx, notes.txt, todo.txt shown; no change during the drag, one after
+    @expect(&t, tabs[0] == 5 and tabs[1] == 3 and tabs[2] == 4)
+    @expect(&t, s.layout.nodes[1].shown == 5)
+    @expect(&t, changes == 0 and s.changes == 1)
+    @expect(&t, d.unclean == 0)
+}
+
+
+#test
+fn joins_a_group_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_join{ &t, &mem, scale = 1.0 } }
+#test
+fn joins_a_group_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_join{ &t, &mem, scale = 1.5 } }
+
+// notes.txt dropped in the middle of the left group joins it at its end, shown.
+fn check_join { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale }
+    let mut s = make_dock_scene{}
+    ui_test::step_frames{ &d, &ui, show = show_dock_scene{ &s, _ }, count = 3 }
+    let left = find_group_rect{ ui, g = 0 }
+    let at = find_point{ r = left, u = 0.5, v = 0.5 }
+    @require(&t, drag_tab{ &d, &ui, &s, path = "#4", x = at.x, y = at.y })
+    let preview = find_preview{ ui } ifnull ui::Rect{ .. }
+    drop_tab{ &d, &ui, &s }
+    let tabs = list_tabs{ s, g = 0 }
+    let strip = ui::scale_length{ length = 28.0, scale }
+    // join: the preview is the group below its strip
+    @expect(&t, preview == ui::Rect{ x = left.x, y = left.y + strip, w = left.w, h = left.h - strip })
+    // join: Files, Search, Output, notes.txt, which is shown; one change
+    @expect(&t, tabs[0] == 1 and tabs[1] == 2 and tabs[2] == 6 and tabs[3] == 4)
+    @expect(&t, s.layout.nodes[0].shown == 4 and s.changes == 1)
+    @expect(&t, d.unclean == 0)
+}
+
+#test
+fn splits_each_side_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_splits{ &t, &mem, scale = 1.0 } }
+#test
+fn splits_each_side_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_splits{ &t, &mem, scale = 1.5 } }
+
+// todo.txt dropped in each outer quarter of the right group: a new group on that side, half the
+// right group's room, where the preview showed it.
+fn check_splits { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let sides: [4]ui::DockSide = [ui::DockSide::left, ui::DockSide::top, ui::DockSide::right, ui::DockSide::bottom]
+    for side in sides {
+        let mut heap = ui_check::make_heap{ &mem }
+        let mut ui = try make_dock_ui{ &heap }
+        let mut d = try make_dock_driver{ &heap, scale }
+        let mut s = make_dock_scene{}
+        ui_test::step_frames{ &d, &ui, show = show_dock_scene{ &s, _ }, count = 3 }
+        let right = find_group_rect{ ui, g = 1 }
+        let at = match side {
+            left => find_point{ r = right, u = 0.1, v = 0.5 }
+            top => find_point{ r = right, u = 0.5, v = 0.15 }
+            right => find_point{ r = right, u = 0.9, v = 0.5 }
+            bottom => find_point{ r = right, u = 0.5, v = 0.85 }
+        }
+        @require(&t, drag_tab{ &d, &ui, &s, path = "#5", x = at.x, y = at.y })
+        let preview = find_preview{ ui } ifnull ui::Rect{ .. }
+        drop_tab{ &d, &ui, &s }
+        let g = get_group{ s, tab = 5 }
+        let made = find_group_rect{ ui, g }
+        let old = find_group_rect{ ui, g = 1 }
+        let bar = ui::scale_length{ length = 4.0, scale }
+        // split: the new group is where the preview showed it
+        @expect(&t, g != 1 and preview == made)
+        // split: the two halves fill the right group's room with a bar between them
+        let fills = match side {
+            left => made.x == right.x and old.x == made.x + made.w + bar and old.x + old.w == right.x + right.w and made.y == right.y and made.h == right.h
+            right => made.x == old.x + old.w + bar and old.x == right.x and made.x + made.w == right.x + right.w and made.h == right.h
+            top => made.y == right.y and old.y == made.y + made.h + bar and old.y + old.h == right.y + right.h and made.w == right.w
+            bottom => made.y == old.y + old.h + bar and old.y == right.y and made.y + made.h == right.y + right.h and made.w == right.w
+        }
+        @expect(&t, fills)
+        // split: half each, to a pixel
+        let along = match side { left => made.w - old.w, right => made.w - old.w, else => made.h - old.h }
+        @expect(&t, along >= -1 and along <= 1)
+        // split: along the root's row, one more child of it; across it, a column split in the group's place
+        let parent = s.layout.nodes[g].parent
+        let horizontal = side == ui::DockSide::left or side == ui::DockSide::right
+        @expect(&t, if horizontal { parent == 2 and s.layout.nodes[2].count == 3 } else { parent != 2 and s.layout.nodes[parent].axis == ui::Axis::column })
+        @expect(&t, s.changes == 1 and d.unclean == 0)
+    }
+}
+
+
+#test
+fn docks_at_each_edge_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_edges{ &t, &mem, scale = 1.0 } }
+#test
+fn docks_at_each_edge_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_edges{ &t, &mem, scale = 1.5 } }
+
+// todo.txt dropped within 24 units of each edge: a group along the whole side, a third of the dock
+// deep, where the preview showed it; it keeps its pixels through another frame.
+fn check_edges { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let sides: [4]ui::DockSide = [ui::DockSide::left, ui::DockSide::top, ui::DockSide::right, ui::DockSide::bottom]
+    for side in sides {
+        let mut heap = ui_check::make_heap{ &mem }
+        let mut ui = try make_dock_ui{ &heap }
+        let mut d = try make_dock_driver{ &heap, scale }
+        let mut s = make_dock_scene{}
+        ui_test::step_frames{ &d, &ui, show = show_dock_scene{ &s, _ }, count = 3 }
+        let w = d.info.width
+        let h = d.info.height
+        let near = ui::scale_length{ length = 10.0, scale }
+        let right = find_group_rect{ ui, g = 1 }
+        // Over the dock's edge, and over no tab: the top edge right of the right group's tabs.
+        let at = match side {
+            left => ui::Point{ x = near, y = h / 2 }
+            top => ui::Point{ x = right.x + right.w - ui::scale_length{ length = 60.0, scale }, y = near }
+            right => ui::Point{ x = w - near, y = h / 2 }
+            bottom => ui::Point{ x = w / 2, y = h - near }
+        }
+        @require(&t, drag_tab{ &d, &ui, &s, path = "#5", x = at.x, y = at.y })
+        let preview = find_preview{ ui } ifnull ui::Rect{ .. }
+        drop_tab{ &d, &ui, &s }
+        let g = get_group{ s, tab = 5 }
+        let made = find_group_rect{ ui, g }
+        // edge: the whole side, a third deep
+        let want = match side {
+            left => ui::Rect{ x = 0, y = 0, w = w / 3, h }
+            top => ui::Rect{ x = 0, y = 0, w, h = h / 3 }
+            right => ui::Rect{ x = w - w / 3, y = 0, w = w / 3, h }
+            bottom => ui::Rect{ x = 0, y = h - h / 3, w, h = h / 3 }
+        }
+        @expect(&t, made == want and preview == want)
+        // edge: the group keeps its size in units, the root's first or last part
+        let root = s.layout.roots[0]
+        let first = s.layout.nodes[root].children[0] == g
+        let last = s.layout.nodes[root].children[s.layout.nodes[root].count - 1] == g
+        @expect(&t, s.layout.nodes[g].parent == root and (first or last))
+        @expect(&t, s.layout.nodes[root].sizes[if first { 0 } else { s.layout.nodes[root].count - 1 }] is keep)
+        @expect(&t, s.changes == 1 and d.unclean == 0)
+    }
+}
+
+#test
+fn refuses_a_drop_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_refused{ &t, &mem, scale = 1.0 } }
+#test
+fn refuses_a_drop_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_refused{ &t, &mem, scale = 1.5 } }
+// On a surface 500 units wide the right group is 296: notes.txt over its right quarter would split it
+// into two of 146, short of the least 200, so nothing shows and the drop does nothing; over
+// the left group's middle, the join, which changes no size, still shows.
+fn check_refused { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_driver{ &heap, width = ui::scale_length{ length = 500.0, scale }, height = ui::scale_length{ length = 400.0, scale }, scale }
+    let mut s = make_dock_scene{}
+    ui_test::step_frames{ &d, &ui, show = show_dock_scene{ &s, _ }, count = 3 }
+    let before = s.layout
+    let at = find_point{ r = find_group_rect{ ui, g = 1 }, u = 0.9, v = 0.6 }
+    @require(&t, drag_tab{ &d, &ui, &s, path = "#4", x = at.x, y = at.y })
+    let shown = find_preview{ ui } != null or find_line{ ui } != null
+    let middle = find_point{ r = find_group_rect{ ui, g = 0 }, u = 0.5, v = 0.6 }
+    _ = ui_test::move_pointer{ &ui, x = middle.x, y = middle.y }
+    ui_test::step_frames{ &d, &ui, show = show_dock_scene{ &s, _ }, count = 2 }
+    let joins = find_preview{ ui } != null
+    _ = ui_test::move_pointer{ &ui, x = at.x, y = at.y }
+    ui_test::step_frames{ &d, &ui, show = show_dock_scene{ &s, _ }, count = 2 }
+    drop_tab{ &d, &ui, &s }
+    // refused: nothing shown over the right quarter (the join over the left group shows), and
+    // nothing changed
+    @expect(&t, not shown and joins)
+    @expect(&t, s.layout == before and s.changes == 0)
+    @expect(&t, d.unclean == 0)
+}
+
+#test
+fn puts_a_drag_back_on_escape_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_escape{ &t, &mem, scale = 1.0 } }
+#test
+fn puts_a_drag_back_on_escape_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_escape{ &t, &mem, scale = 1.5 } }
+
+fn check_escape { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale }
+    let mut s = make_dock_scene{}
+    let show = show_dock_scene{ &s, _ }
+    ui_test::step_frames{ &d, &ui, show, count = 3 }
+    let before = s.layout
+    let at = find_point{ r = find_group_rect{ ui, g = 0 }, u = 0.5, v = 0.5 }
+    @require(&t, drag_tab{ &d, &ui, &s, path = "#5", x = at.x, y = at.y })
+    let during = find_preview{ ui } != null
+    _ = ui_test::tap_key{ &ui, key = ui::Key::escape, mods = 0 }
+    ui_test::step_frame{ &d, &ui, show }
+    let after = find_preview{ ui } != null
+    drop_tab{ &d, &ui, &s }
+    // escape: the preview goes, and the release drops nothing
+    @expect(&t, during and not after)
+    @expect(&t, s.layout == before and s.changes == 0)
+    @expect(&t, d.unclean == 0)
+}
+
+// ---- closing
+
+#test
+fn closes_a_groups_last_tab_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_close_last{ &t, &mem, scale = 1.0, keep = false } }
+#test
+fn closes_a_groups_last_tab_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_close_last{ &t, &mem, scale = 1.5, keep = false } }
+#test
+fn keeps_an_empty_group_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_close_last{ &t, &mem, scale = 1.0, keep = true } }
+#test
+fn keeps_an_empty_group_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_close_last{ &t, &mem, scale = 1.5, keep = true } }
+
+// The right group's tabs closed by their close buttons, the shown one each time: the group closes
+// and the left one takes the room, or, kept, it stays and shows the program's empty content.
+fn check_close_last { mut t: Test, mut mem: Mem, scale: f32, keep: bool } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale }
+    let mut s = make_dock_scene{}
+    _ = ui::set_keep_when_empty{ layout = &s.layout, group = 1, keep }
+    let show = show_dock_scene{ &s, _ }
+    ui_test::step_frames{ &d, &ui, show, count = 3 }
+    let a = ui_test::click{ &d, &ui, path = "#3/.close", show }
+    ui_test::step_frame{ &d, &ui, show }
+    let shown = s.layout.nodes[1].shown
+    let b = ui_test::click{ &d, &ui, path = "#4/.close", show }
+    ui_test::step_frame{ &d, &ui, show }
+    let c = ui_test::click{ &d, &ui, path = "#5/.close", show }
+    ui_test::step_frame{ &d, &ui, show }
+    ui_test::step_frame{ &d, &ui, show }
+    // close: each click closed the tab shown, and the next took its place
+    @expect(&t, a and b and c and shown == 4)
+    @expect(&t, s.closed_count == 3 and s.closed[0] == 3 and s.closed[1] == 4 and s.closed[2] == 5 and s.changes == 3)
+    if keep {
+        // kept: the group stays, with the program's empty content
+        @expect(&t, ui::is_dock_group{ layout = s.layout, node = 1 } and s.layout.roots[0] == 2)
+        @expect(&t, has_text{ ui, text = "Nothing open" })
+    } else {
+        // closed: the left group is the root's and fills the dock
+        @expect(&t, s.layout.roots[0] == 0 and not ui::is_dock_group{ layout = s.layout, node = 1 })
+        @expect(&t, find_group_rect{ ui, g = 0 } == ui::Rect{ x = 0, y = 0, w = d.info.width, h = d.info.height })
+    }
+    @expect(&t, ui::find_dock_fault{ layout = s.layout } == ui::DockFault::none and d.unclean == 0)
+}
+
+// ---- the list and the menus
+
+#test
+fn lists_the_tabs_that_do_not_fit_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_list{ &t, &mem, scale = 1.0 } }
+#test
+fn lists_the_tabs_that_do_not_fit_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_list{ &t, &mem, scale = 1.5 } }
+
+// The left group's strip has room for Files and Search: Output is under ▾, and picking it there
+// shows it, in the strip, with the tab before it listed instead.
+fn check_list { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale }
+    let mut s = make_dock_scene{}
+    let show = show_dock_scene{ &s, _ }
+    ui_test::step_frames{ &d, &ui, show, count = 3 }
+    let hidden = not has_node{ ui, path = "g0/#6" } and has_node{ ui, path = "g0/#1" } and has_node{ ui, path = "g0/#2" }
+    let opened = ui_test::click{ &d, &ui, path = "g0/.list", show }
+    let picked = ui_test::click{ &d, &ui, path = "#6/Output", show }
+    ui_test::step_frame{ &d, &ui, show }
+    // the list: Output not in the strip, then picked there, shown in it
+    @expect(&t, hidden and opened and picked)
+    @expect(&t, s.layout.nodes[0].shown == 6 and has_node{ ui, path = "g0/#6" } and s.changes == 1)
+    // the strip keeps the tab shown and as many others in order as fit: Files
+    @expect(&t, has_node{ ui, path = "g0/#1" } and not has_node{ ui, path = "g0/#2" })
+    @expect(&t, d.unclean == 0)
+}
+
+#test
+fn works_a_tabs_menu_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_tab_menu{ &t, &mem, scale = 1.0 } }
+#test
+fn works_a_tabs_menu_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_tab_menu{ &t, &mem, scale = 1.5 } }
+
+// notes.txt's menu: Close others in this group; then, with notes.txt alone, Split right is
+// disabled and the program's Reveal works; Files' menu: Close is disabled (Files is not
+// closable), Close tabs to the right closes Search and Output.
+fn check_tab_menu { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale }
+    let mut s = make_dock_scene{}
+    let show = show_dock_scene{ &s, _ }
+    ui_test::step_frames{ &d, &ui, show, count = 3 }
+    let notes = ui_test::find_center{ ui, path = "#4" } ifnull ui::Point{ .. }
+    click_right{ &d, &ui, x = notes.x, y = notes.y, show }
+    let others = ui_test::click{ &d, &ui, path = "Close others in this group", show }
+    ui_test::step_frame{ &d, &ui, show }
+    let left = list_tabs{ s, g = 1 }
+    @expect(&t, others and left[0] == 4 and left[1] == 0)
+    @expect(&t, s.closed_count == 2 and s.closed[0] == 3 and s.closed[1] == 5 and s.changes == 1)
+    let alone = ui_test::find_center{ ui, path = "#4" } ifnull ui::Point{ .. }
+    click_right{ &d, &ui, x = alone.x, y = alone.y, show }
+    let disabled = has_node_flag{ ui, path = "Split right", flag = ui::NODE_DISABLED }
+    let revealed = ui_test::click{ &d, &ui, path = "Reveal", show }
+    // the tab menu: Split right of a group's only tab is disabled; the program's item works
+    @expect(&t, disabled and revealed and s.revealed == 4)
+    let files = ui_test::find_center{ ui, path = "#1" } ifnull ui::Point{ .. }
+    click_right{ &d, &ui, x = files.x, y = files.y, show }
+    let close_disabled = has_node_flag{ ui, path = "Close", flag = ui::NODE_DISABLED }
+    let right = ui_test::click{ &d, &ui, path = "Close tabs to the right", show }
+    let kept = list_tabs{ s, g = 0 }
+    // Files cannot be closed (its Close is disabled); Search and Output, after it, close
+    @expect(&t, close_disabled and right and kept[0] == 1 and kept[1] == 0 and s.closed_count == 4)
+    @expect(&t, d.unclean == 0)
+}
+
+#test
+fn works_a_groups_menu_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_group_menu{ &t, &mem, scale = 1.0 } }
+#test
+fn works_a_groups_menu_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_group_menu{ &t, &mem, scale = 1.5 } }
+
+// The right group's ⋮: Split down puts main.ctx (shown) in a new group below; the new group's
+// ⋮: Close every tab in this group closes it.
+fn check_group_menu { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale }
+    let mut s = make_dock_scene{}
+    let show = show_dock_scene{ &s, _ }
+    ui_test::step_frames{ &d, &ui, show, count = 3 }
+    let opened = ui_test::click{ &d, &ui, path = "g1/.more", show }
+    let split = ui_test::click{ &d, &ui, path = "Split down", show }
+    ui_test::step_frames{ &d, &ui, show, count = 2 }
+    let g = get_group{ s, tab = 3 }
+    let below = find_group_rect{ ui, g }
+    let above = find_group_rect{ ui, g = 1 }
+    // the group's menu: main.ctx in a new group below the right one
+    @expect(&t, opened and split and g != 1 and below.y > above.y and below.x == above.x)
+    // The new group is node 3 (nodes 0 to 2 were used), its split node 4.
+    @require(&t, g == 3)
+    let again = ui_test::click{ &d, &ui, path = "g3/.more", show }
+    let all = ui_test::click{ &d, &ui, path = "Close every tab in this group", show }
+    ui_test::step_frames{ &d, &ui, show, count = 2 }
+    // Close every tab: the new group closes, the right one has its room back
+    @expect(&t, again and all and get_group{ s, tab = 3 } == ui::DOCK_NONE and s.closed_count == 1)
+    @expect(&t, find_group_rect{ ui, g = 1 } == ui::Rect{ x = above.x, y = 0, w = above.w, h = d.info.height })
+    @expect(&t, s.changes == 2 and d.unclean == 0)
+}
+
+// ---- keys
+
+#test
+fn switches_and_closes_by_keys_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_keys{ &t, &mem, scale = 1.0 } }
+#test
+fn switches_and_closes_by_keys_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_keys{ &t, &mem, scale = 1.5 } }
+
+fn press_dock_key { mut d: ui_test::Driver, mut ui: ui::Ui, mut s: DockScene, key: ui::Key, mods: u8 } {
+    _ = ui_test::tap_key{ &ui, key, mods }
+    ui_test::step_frames{ &d, &ui, show = show_dock_scene{ &s, _ }, count = 2 }
+}
+
+// A click on notes.txt focuses the right group; Ctrl+Tab, Ctrl+Shift+Tab go along its tabs and
+// wrap; Ctrl+W closes the tab shown.
+fn check_keys { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale }
+    let mut s = make_dock_scene{}
+    let show = show_dock_scene{ &s, _ }
+    ui_test::step_frames{ &d, &ui, show, count = 3 }
+    @require(&t, ui_test::click{ &d, &ui, path = "#4", show })
+    let clicked = s.layout.nodes[1].shown
+    press_dock_key{ &d, &ui, &s, key = ui::Key::tab, mods = ui::MOD_CTRL }
+    let next = s.layout.nodes[1].shown
+    press_dock_key{ &d, &ui, &s, key = ui::Key::tab, mods = ui::MOD_CTRL }
+    let wrapped = s.layout.nodes[1].shown
+    press_dock_key{ &d, &ui, &s, key = ui::Key::tab, mods = ui::MOD_CTRL | ui::MOD_SHIFT }
+    let back = s.layout.nodes[1].shown
+    press_dock_key{ &d, &ui, &s, key = ui::Key::w, mods = ui::MOD_CTRL }
+    // keys: notes.txt, then todo.txt, main.ctx (wrapped), todo.txt again; Ctrl+W closes it
+    @expect(&t, clicked == 4 and next == 5 and wrapped == 3 and back == 5)
+    @expect(&t, s.closed_count == 1 and s.closed[0] == 5 and s.layout.nodes[1].shown == 4)
+    @expect(&t, s.changes == 5 and d.unclean == 0)
+    // the left group was not touched
+    @expect(&t, s.layout.nodes[0].shown == 1)
+}
+
+#test
+fn focuses_a_tab_wherever_it_is { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale = 1.0 }
+    let mut s = make_dock_scene{}
+    let show = show_dock_scene{ &s, _ }
+    ui_test::step_frames{ &d, &ui, show, count = 3 }
+    s.focus = 6
+    ui_test::step_frames{ &d, &ui, show, count = 3 }
+    // focus_dock_tab: Output shown (out of the ▾ list into the strip), its strip focused
+    @expect(&t, s.layout.nodes[0].shown == 6 and has_node{ ui, path = "g0/#6" })
+    @expect(&t, has_node_flag{ ui, path = "g0/.strip", flag = ui::NODE_FOCUSED })
+    // and Ctrl+Tab now goes along that group
+    press_dock_key{ &d, &ui, &s, key = ui::Key::tab, mods = ui::MOD_CTRL }
+    @expect(&t, s.layout.nodes[0].shown == 1 and s.layout.nodes[1].shown == 3)
+    @expect(&t, s.changes == 2 and d.unclean == 0)
+}
+
+// ---- the splitter between the groups, and a panel's state through a move
+
+#test
+fn drags_the_bar_between_groups_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_bar{ &t, &mem, scale = 1.0 } }
+#test
+fn drags_the_bar_between_groups_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_bar{ &t, &mem, scale = 1.5 } }
+
+// The bar after the left group dragged 40 units: the group keeps 240 units, a change once the
+// drag ends and not while it goes on.
+fn check_bar { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale }
+    let mut s = make_dock_scene{}
+    let show = show_dock_scene{ &s, _ }
+    ui_test::step_frames{ &d, &ui, show, count = 3 }
+    let at = ui_test::find_center{ ui, path = "s2/.bar1" } ifnull ui::Point{ .. }
+    let dx = ui::scale_length{ length = 40.0, scale }
+    _ = ui_test::move_pointer{ &ui, x = at.x, y = at.y }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::move_pointer{ &ui, x = at.x + dx / 2, y = at.y }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::move_pointer{ &ui, x = at.x + dx, y = at.y }
+    ui_test::step_frame{ &d, &ui, show }
+    let during = s.changes
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frames{ &d, &ui, show, count = 2 }
+    let size = s.layout.nodes[2].sizes[0]
+    // the bar: the left group keeps 240 units, 40 more, by the pixel
+    @expect(&t, size == ui::SplitSize::keep{ size = 240.0 })
+    @expect(&t, find_group_rect{ ui, g = 0 }.w == ui::scale_length{ length = 240.0, scale })
+    // one change, when the drag ended
+    @expect(&t, during == 0 and s.changes == 1 and d.unclean == 0)
+}
+
+#test
+fn keeps_a_panels_scroll_through_a_move_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_scroll_kept{ &t, &mem, scale = 1.0 } }
+#test
+fn keeps_a_panels_scroll_through_a_move_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_scroll_kept{ &t, &mem, scale = 1.5 } }
+
+// notes.txt's list scrolled, hidden behind todo.txt, shown again, then moved to the left group:
+// its offset is the same all through.
+fn check_scroll_kept { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale }
+    let mut s = make_dock_scene{}
+    let show = show_dock_scene{ &s, _ }
+    ui_test::step_frames{ &d, &ui, show, count = 3 }
+    @require(&t, ui_test::click{ &d, &ui, path = "#4", show })
+    ui_test::step_frame{ &d, &ui, show }
+    let over = ui_test::find_center{ ui, path = "#4/rows" } ifnull ui::Point{ .. }
+    _ = ui_test::move_pointer{ &ui, x = over.x, y = over.y }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::turn_wheel{ &ui, dx = 0.0, dy = -3.0 }
+    ui_test::step_frames{ &d, &ui, show, count = 2 }
+    let scrolled = find_node_value{ ui, path = "#4/rows" }
+    @require(&t, ui_test::click{ &d, &ui, path = "#5", show })
+    ui_test::step_frames{ &d, &ui, show, count = 3 }
+    @require(&t, ui_test::click{ &d, &ui, path = "#4", show })
+    ui_test::step_frames{ &d, &ui, show, count = 2 }
+    let shown_again = find_node_value{ ui, path = "#4/rows" }
+    let at = find_point{ r = find_group_rect{ ui, g = 0 }, u = 0.5, v = 0.6 }
+    @require(&t, drag_tab{ &d, &ui, &s, path = "#4", x = at.x, y = at.y })
+    drop_tab{ &d, &ui, &s }
+    ui_test::step_frames{ &d, &ui, show, count = 2 }
+    let moved = find_node_value{ ui, path = "#4/rows" }
+    let path = ui::find_node{ ui, path = "#4/rows" } ifnull ui::Node{ .. }
+    // the panel's state: scrolled, kept while hidden, and kept through the move to the other group
+    @expect(&t, scrolled > 0.0 and shown_again == scrolled and moved == scrolled)
+    @expect(&t, get_group{ s, tab = 4 } == 0 and path.path == "dock/s2/g0/#4/rows")
+    @expect(&t, d.unclean == 0)
+}
+
+fn find_node_value { ui: ui::Ui, path: []u8 } -> f32 {
+    let n = ui::find_node{ ui, path } ifnull { return -1.0 }
+    return n.value
+}
+
+// ---- found in review (scale 1)
+
+fn start_dock_scene { mut d: ui_test::Driver, mut ui: ui::Ui, mut s: DockScene } {
+    ui_test::step_frames{ &d, &ui, show = show_dock_scene{ &s, _ }, count = 3 }
+}
+
+// A layout of one group holding main.ctx and notes.txt.
+fn make_lone_group {} -> ui::DockLayout {
+    let mut layout = ui::make_dock_layout{}
+    _ = ui::add_dock_tab{ &layout, tab = 3, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = 1.0 } }
+    _ = ui::add_dock_tab{ &layout, tab = 4, to = ui::DockPlace::in_group{ group = 0, index = 9 } }
+    _ = ui::show_dock_tab{ &layout, tab = 3 }
+    return layout
+}
+
+#test
+fn closes_no_tab_that_cannot_close { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale = 1.0 }
+    let mut s = make_dock_scene{}
+    let show = show_dock_scene{ &s, _ }
+    start_dock_scene{ &d, &ui, &s }
+    @require(&t, ui_test::click{ &d, &ui, path = "#1", show })
+    press_dock_key{ &d, &ui, &s, key = ui::Key::w, mods = ui::MOD_CTRL }
+    // Ctrl+W on Files, which cannot be closed: nothing closes
+    @expect(&t, get_group{ s, tab = 1 } == 0 and s.closed_count == 0)
+    let search = ui_test::find_center{ ui, path = "#2" } ifnull ui::Point{ .. }
+    click_right{ &d, &ui, x = search.x, y = search.y, show }
+    @require(&t, ui_test::click{ &d, &ui, path = "Close others in this group", show })
+    let tabs = list_tabs{ s, g = 0 }
+    // Close others from Search closes Output and keeps Files
+    @expect(&t, tabs[0] == 1 and tabs[1] == 2 and tabs[2] == 0 and s.closed_count == 1 and s.closed[0] == 6)
+    @expect(&t, d.unclean == 0)
+}
+
+#test
+fn refuses_halving_a_kept_group { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale = 1.0 }
+    let mut s = make_dock_scene{}
+    start_dock_scene{ &d, &ui, &s }
+    let before = s.layout
+    // notes.txt over the right quarter of the left group, which keeps 200: two of 100
+    let at = find_point{ r = find_group_rect{ ui, g = 0 }, u = 0.9, v = 0.6 }
+    @require(&t, drag_tab{ &d, &ui, &s, path = "#4", x = at.x, y = at.y })
+    let shown = find_preview{ ui } != null
+    drop_tab{ &d, &ui, &s }
+    @expect(&t, not shown and s.layout == before and s.changes == 0)
+}
+
+#test
+fn refuses_a_split_short_of_least_in_a_padded_dock { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_driver{ &heap, width = 410, height = 400, scale = 1.0 }
+    let mut s = make_dock_scene{}
+    s.layout = make_lone_group{}
+    s.box = ui::Box{ padding = ui::inset{ by = 5.0 }, .. }
+    start_dock_scene{ &d, &ui, &s }
+    let before = s.layout
+    // 410 less 10 of padding: halves of 198, short of 200
+    let at = find_point{ r = find_group_rect{ ui, g = 0 }, u = 0.9, v = 0.6 }
+    @require(&t, drag_tab{ &d, &ui, &s, path = "#4", x = at.x, y = at.y })
+    let shown = find_preview{ ui } != null
+    drop_tab{ &d, &ui, &s }
+    @expect(&t, not shown and s.layout == before and s.changes == 0)
+}
+
+#test
+fn disables_a_split_item_short_of_least { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_driver{ &heap, width = 300, height = 400, scale = 1.0 }
+    let mut s = make_dock_scene{}
+    s.layout = make_lone_group{}
+    let show = show_dock_scene{ &s, _ }
+    start_dock_scene{ &d, &ui, &s }
+    let tab = ui_test::find_center{ ui, path = "#3" } ifnull ui::Point{ .. }
+    click_right{ &d, &ui, x = tab.x, y = tab.y, show }
+    // Split right would make two of 148 wide; Split down two of 198 high, which fit 120
+    @expect(&t, has_node_flag{ ui, path = "Split right", flag = ui::NODE_DISABLED })
+    @expect(&t, has_node{ ui, path = "Split down" } and not has_node_flag{ ui, path = "Split down", flag = ui::NODE_DISABLED })
+}
+
+#test
+fn focuses_the_group_pressed_last { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale = 1.0 }
+    let mut s = make_dock_scene{}
+    let show = show_dock_scene{ &s, _ }
+    start_dock_scene{ &d, &ui, &s }
+    // notes.txt's strip takes the keyboard; then a press on the left group's empty panel
+    @require(&t, ui_test::click{ &d, &ui, path = "#4", show })
+    ui_test::step_frame{ &d, &ui, show }
+    let at = find_point{ r = find_group_rect{ ui, g = 0 }, u = 0.5, v = 0.7 }
+    _ = ui_test::move_pointer{ &ui, x = at.x, y = at.y }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show }
+    press_dock_key{ &d, &ui, &s, key = ui::Key::tab, mods = ui::MOD_CTRL }
+    // Ctrl+Tab goes along the left group, the one pressed last
+    @expect(&t, s.layout.nodes[0].shown == 2 and s.layout.nodes[1].shown == 4)
+}
+
+#test
+fn gives_keys_to_the_dock_that_has_them { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_driver{ &heap, width = 1280, height = 400, scale = 1.0 }
+    let mut two = TwoDocks{ a = make_dock_scene{}, b = make_dock_scene{} }
+    two.a.name = "a"
+    two.a.layout = ui::make_dock_layout{}
+    two.b.name = "b"
+    let show = show_two_docks{ s = &two, _ }
+    ui_test::step_frames{ &d, &ui, show, count = 3 }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = ui::MOD_CTRL }
+    ui_test::step_frames{ &d, &ui, show, count = 2 }
+    // an empty dock takes no key: the other dock's first group goes on to Search
+    @expect(&t, two.b.layout.nodes[0].shown == 2)
+    two.a.layout = make_sample_layout{}
+    ui_test::step_frames{ &d, &ui, show, count = 2 }
+    @require(&t, ui_test::click{ &d, &ui, path = "b/s2/g1/#4", show })
+    _ = ui_test::tap_key{ &ui, key = ui::Key::w, mods = ui::MOD_CTRL }
+    ui_test::step_frames{ &d, &ui, show, count = 2 }
+    // Ctrl+W after a click in dock b closes b's notes.txt and leaves dock a as it was
+    @expect(&t, two.b.closed_count == 1 and two.b.closed[0] == 4)
+    @expect(&t, two.a.closed_count == 0 and two.a.layout == make_sample_layout{})
+}
+
+#test
+fn applies_queued_keys_in_order { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale = 1.0 }
+    let mut s = make_dock_scene{}
+    let show = show_dock_scene{ &s, _ }
+    start_dock_scene{ &d, &ui, &s }
+    @require(&t, ui_test::click{ &d, &ui, path = "#3", show })
+    // Ctrl+Tab then Ctrl+W before one frame: notes.txt shown, then closed
+    _ = ui_test::tap_key{ &ui, key = ui::Key::tab, mods = ui::MOD_CTRL }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::w, mods = ui::MOD_CTRL }
+    ui_test::step_frames{ &d, &ui, show, count = 2 }
+    @expect(&t, s.closed_count == 1 and s.closed[0] == 4)
+    @expect(&t, get_group{ s, tab = 3 } == 1 and s.layout.nodes[1].shown == 5)
+}
+
+#test
+fn reports_a_bar_reset_by_a_double_click { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale = 1.0 }
+    let mut s = make_dock_scene{}
+    let show = show_dock_scene{ &s, _ }
+    start_dock_scene{ &d, &ui, &s }
+    @require(&t, ui_test::drag{ &d, &ui, path = "s2/.bar1", dx = 40, dy = 0, show })
+    ui_test::step_frame{ &d, &ui, show }
+    let moved = s.changes
+    let at = ui_test::find_center{ ui, path = "s2/.bar1" } ifnull ui::Point{ .. }
+    _ = ui_test::move_pointer{ &ui, x = at.x, y = at.y }
+    ui_test::step_frame{ &d, &ui, show }
+    for clicks in 1..3 {
+        _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = @as(u8, clicks) }
+        ui_test::step_frame{ &d, &ui, show }
+        _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = @as(u8, clicks) }
+        ui_test::step_frame{ &d, &ui, show }
+    }
+    let reset = s.changes
+    // the double click made the two the same size, a change reported once
+    @expect(&t, moved == 1 and reset == 2)
+    @expect(&t, s.layout.nodes[2].sizes[0] == ui::SplitSize::keep{ size = 318.0 })
+    // a later plain click on the bar reports nothing
+    @require(&t, ui_test::click{ &d, &ui, path = "s2/.bar1", show })
+    @expect(&t, s.changes == 2)
+}
+
+#test
+fn previews_a_join_as_the_result { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale = 1.0 }
+    let mut s = make_dock_scene{}
+    _ = ui::close_dock_tab{ layout = &s.layout, tab = 4 }
+    _ = ui::close_dock_tab{ layout = &s.layout, tab = 5 }
+    start_dock_scene{ &d, &ui, &s }
+    // main.ctx, its group's only tab, into the left group: its group closes, the left one fills the dock
+    let at = find_point{ r = find_group_rect{ ui, g = 0 }, u = 0.5, v = 0.5 }
+    @require(&t, drag_tab{ &d, &ui, &s, path = "#3", x = at.x, y = at.y })
+    let preview = find_preview{ ui } ifnull ui::Rect{ .. }
+    drop_tab{ &d, &ui, &s }
+    @expect(&t, preview == ui::Rect{ x = 0, y = 28, w = 640, h = 372 })
+    @expect(&t, find_group_rect{ ui, g = 0 } == ui::Rect{ x = 0, y = 0, w = 640, h = 400 })
+}
+
+#test
+fn shows_no_tab_whose_drag_was_cancelled { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale = 1.0 }
+    let mut s = make_dock_scene{}
+    let show = show_dock_scene{ &s, _ }
+    start_dock_scene{ &d, &ui, &s }
+    let home = ui_test::find_center{ ui, path = "#4" } ifnull ui::Point{ .. }
+    let at = find_point{ r = find_group_rect{ ui, g = 0 }, u = 0.5, v = 0.5 }
+    @require(&t, drag_tab{ &d, &ui, &s, path = "#4", x = at.x, y = at.y })
+    _ = ui_test::tap_key{ &ui, key = ui::Key::escape, mods = 0 }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::move_pointer{ &ui, x = home.x, y = home.y }
+    ui_test::step_frame{ &d, &ui, show }
+    drop_tab{ &d, &ui, &s }
+    // released over notes.txt after Escape: no click, main.ctx still shown
+    @expect(&t, s.layout.nodes[1].shown == 3 and s.changes == 0)
+}
+
+#test
+fn keeps_header_ids_apart_from_panel_ids { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale = 1.0 }
+    let mut s = make_dock_scene{}
+    s.panel_button = true
+    let show = show_dock_scene{ &s, _ }
+    start_dock_scene{ &d, &ui, &s }
+    // main.ctx's panel starts with a button named `.close`, at the content's top left
+    let content = find_group_rect{ ui, g = 1 }
+    _ = ui_test::move_pointer{ &ui, x = content.x + 6, y = content.y + 34 }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show }
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frames{ &d, &ui, show, count = 2 }
+    // the panel's button was clicked; the tab's close button was not
+    @expect(&t, s.pushed == 1 and get_group{ s, tab = 3 } == 1 and s.closed_count == 0)
+}

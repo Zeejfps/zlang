@@ -29,7 +29,8 @@
 //  - What a bar moved is written into the program's sizes the frame it moves: a kept part beside
 //    the bar gets its new size in units, and every part that shares gets its pixels' fraction of
 //    the room the shares divide, so the fractions add up to 1 after a move. `Split.changed` says
-//    the sizes changed this frame; `Split.released` that a bar's drag ended this frame.
+//    the sizes changed this frame; `Split.released` that a bar's drag ended this frame, or a
+//    double click on it (which ends the press it began).
 //  - Each bar is a node (role `separator`, as a window splitter is in WAI-ARIA) at `id/.bar1` (the
 //    bar after the first part), `id/.bar2`, ..., whose value is the fraction of the room before
 //    it. The split is an id scope of `id`, so its parts' widgets have paths `id/...`.
@@ -59,9 +60,11 @@ namespace ui {
     // How a split behaves. `least` is each part's least size in logical units (a part past its
     // end has 0), `reset` what a double click on a bar puts the parts beside it back to (a part
     // past its end: the two beside the bar made the same size). `box` is laid over the split's
-    // look, which grows both ways in its parent.
+    // look, which grows both ways in its parent. `least_pixels`, when it has a part's entry, is that
+    // part's least size in pixels instead (a dock's nested groups, whose least size is their
+    // children's pixels added up, each rounded as its own split rounds it).
     struct SplitOpts {
-        least: []f32 = [], reset: []SplitSize = [],
+        least: []f32 = [], least_pixels: []i32 = [], reset: []SplitSize = [],
         enabled: bool = true, tab_stop: bool = true, box: Box = Box{ .. },
     }
 
@@ -72,6 +75,9 @@ namespace ui {
     const SPLIT_BAR: f32 = 4.0
     const SPLIT_GRAB: f32 = 4.0
     const SPLIT_STEP: f32 = 8.0
+    // The most logical units a kept part is written with (a part dragged far at a tiny scale): what
+    // a program that saves sizes, the dock's layout among them, takes as the largest it reads.
+    const MAX_SPLIT_SIZE: f32 = 1.0e9
 
     // The bars' names: the bar after part k is SPLIT_BAR_NAMES[k].
     const SPLIT_BAR_NAMES: [7][]u8 = [".bar1", ".bar2", ".bar3", ".bar4", ".bar5", ".bar6", ".bar7"]
@@ -119,7 +125,7 @@ namespace ui {
         let mut least: [8]i32 = [0; 8]
         for k in 0..n {
             let units = if k < opts.least.len { opts.least[k] } else { 0.0 }
-            least[k] = pick_max_i32{ a = 0, b = to_pixels{ ui, length = units } }
+            least[k] = pick_max_i32{ a = 0, b = if k < opts.least_pixels.len { opts.least_pixels[k] } else { to_pixels{ ui, length = units } } }
         }
         let scale = get_scale{ ui }
         share_split{ sizes = parts, least = least[..n], room = split.room, scale, pixels = split.pixels[..n] }
@@ -136,6 +142,8 @@ namespace ui {
             let pair = @as(i64, split.pixels[k]) + @as(i64, split.pixels[k + 1])
             let mut to: ?i64 = null
             if it.pressed and it.clicks == 2 {
+                // A double click ends what the press began: a reset, reported as a drag's end is.
+                split.released = true
                 v.f[0] = 0.0
                 if k + 1 < opts.reset.len {
                     parts[k] = opts.reset[k]
@@ -423,7 +431,7 @@ namespace ui {
     // pixels the shares have together.
     fn put_split_pixels { sizes: []mut SplitSize, pixels: []i32, moved: usize, scale: f32 } {
         for k in moved..moved + 2 {
-            if sizes[k] is keep { sizes[k] = SplitSize::keep{ size = @as(f32, @as(f64, pixels[k]) / @as(f64, hold_scale{ scale })) } }
+            if sizes[k] is keep { sizes[k] = SplitSize::keep{ size = @min(@as(f32, @as(f64, pixels[k]) / @as(f64, hold_scale{ scale })), MAX_SPLIT_SIZE) } }
         }
         let mut shared: i64 = 0
         for s at k in sizes {

@@ -1,0 +1,97 @@
+// The dock's tests (plan section 12.4), with goldens named golden/dock-*.txt:
+//
+//   layout.ctx    the layout and its calls without a Ui, the property test over random moves,
+//                 the pixels of a layout, saving and reading
+//   widget.ctx    the widget, scripted: every behaviour of the plan's acceptance at scales 1 and
+//                 1.5, the goldens, and a scene in en-XA
+//
+//   kotor/tools/ctxc test ui/tests/dock                          (from anywhere)
+//   kotor/tools/ctxc test ui/tests/dock -- --update-goldens   (after an intended change)
+//
+// This file is the scene the widget tests drive: the sample layout (layout.ctx) in a dock filling
+// the surface, 640 by 400 units: on the left a group that keeps 200 units (Files, which cannot be
+// closed, Search, Output: too many for its strip, so Output is under ▾), on the right one that
+// shares the rest (main.ctx with a dot, notes.txt, whose panel scrolls, todo.txt). Each tab's
+// menu has the program's item Reveal. Node 0 is the left group (`g0`), node 1 the right (`g1`),
+// node 2 the split (`s2`).
+
+struct DockScene {
+    layout: ui::DockLayout,
+    name: []u8,                     // the dock's id
+    box: ui::Box,                   // the dock's box (a test gives it padding)
+    panel_button: bool,             // main.ctx's panel starts with a button whose id is `.close`
+    pushed: u32,                    // times that button was clicked
+    changes: u32,                   // frames whose dock said it changed
+    closed: [32]u64, closed_count: u32,
+    revealed: u64,                  // the tab whose Reveal was picked
+    focus: u64,                     // a tab to focus_dock_tab in the next frame, then 0
+}
+
+fn make_dock_scene {} -> DockScene {
+    return DockScene{ layout = make_sample_layout{}, name = "dock", box = ui::Box{ .. }, panel_button = false, pushed = 0, changes = 0, closed = [0; 32], closed_count = 0, revealed = 0, focus = 0 }
+}
+
+fn get_tab_label { id: u64 } -> []u8 {
+    return match id { 1 => "Files", 2 => "Search", 3 => "main.ctx", 4 => "notes.txt", 5 => "todo.txt", 6 => "Output", else => "tab" }
+}
+
+fn show_dock_scene { mut ui: ui::Ui, mut s: DockScene } {
+    let t = ui.theme
+    let mut dock = ui::begin_dock{ &ui, id = s.name, layout = &s.layout, root = 0, opts = ui::DockOpts{ box = s.box, .. } }
+    if s.focus != 0 {
+        _ = ui::focus_dock_tab{ &ui, &dock, tab = s.focus }
+        s.focus = 0
+    }
+    while ui::next_dock{ &ui, &dock } {
+        match dock.step {
+            tab{ id } => {
+                let dot: ?ui::Color = if id == 3 { t.success } else { null }
+                ui::set_dock_tab{ &ui, &dock, label = get_tab_label{ id }, dot, closable = id != 1 }
+                let menu = ui::begin_dock_tab_menu{ &ui, &dock }
+                if menu.open {
+                    if ui::add_menu_item{ &ui, label = "Reveal", opts = ui::Opts{ .. } } { s.revealed = id }
+                }
+                ui::end{ &ui, scope = menu }
+            }
+            panel{ id } => {
+                if id == 3 and s.panel_button {
+                    if ui::add_button{ &ui, label = "x", opts = ui::Opts{ id = ".close", .. } } { s.pushed = s.pushed + 1 }
+                }
+                show_dock_panel{ &ui, id }
+            }
+            empty{ group } => ui::add_label{ &ui, text = "Nothing open", opts = ui::Opts{ .. } }
+            none => {}
+        }
+    }
+    ui::end{ &ui, scope = dock.scope }
+    if dock.changed { s.changes = s.changes + 1 }
+    for k in 0..@as(usize, dock.closed_count) {
+        if s.closed_count < 32 {
+            s.closed[s.closed_count] = dock.closed[k]
+            s.closed_count = s.closed_count + 1
+        }
+    }
+}
+
+// A panel: its tab's name, and for notes.txt a list that scrolls.
+fn show_dock_panel { mut ui: ui::Ui, id: u64 } {
+    ui::add_label{ &ui, text = get_tab_label{ id }, opts = ui::Opts{ .. } }
+    if id != 4 { return }
+    let scroll = ui::begin_scroll{ &ui, id = "rows", opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, .. }, .. } }
+    for k in 0..40 {
+        ui::write_fmt{ &ui, text = @fmt("line {}", k + 1) }
+        let text = ui::take_text{ &ui }
+        ui::add_label{ &ui, text, opts = ui::Opts{ .. } }
+    }
+    ui::end{ &ui, scope = scroll }
+}
+
+// Two docks side by side, `a` and `b`, each a scene of its own.
+struct TwoDocks { a: DockScene, b: DockScene }
+
+fn show_two_docks { mut ui: ui::Ui, mut s: TwoDocks } {
+    let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, .. }, .. } }
+    show_dock_scene{ &ui, s = &s.a }
+    show_dock_scene{ &ui, s = &s.b }
+    ui::end{ &ui, scope = row }
+}

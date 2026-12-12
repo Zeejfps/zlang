@@ -1,0 +1,229 @@
+// ui: saving a dock's layout (plan section 12.4): `write_dock` and `read_dock`, as JSON through
+// std's writer and reader, so a layout is a value in whatever settings file the program keeps.
+//
+//   {"version":1,"roots":[NODE, null, ...]}
+//
+// `roots` is the layout's roots in order, `null` for an empty one, up to the last that is not. A
+// node is a group or a split, by its keys:
+//
+//   {"tabs":[1,2],"shown":2,"keep_when_empty":false}
+//   {"axis":"row","parts":[{"keep":220,"node":NODE},{"share":1,"node":NODE}]}
+//
+// A tab is a u64, written as JSON's integer. A share and a kept size are written as the f32 they
+// are, so a layout written and read back is the same, bit for bit; node indices are not written
+// (a read layout numbers its nodes as it meets them), so it is the same layout, with its nodes
+// numbered in the order a walk meets them.
+//
+// Reading checks everything: a key it does not know is skipped (a later version's), but a missing
+// `version` or `roots`, a part with both `keep` and `share` or with neither, a size out of range
+// as written (checked before it becomes an f32), a value of the wrong kind, a version other
+// than DOCK_VERSION, more nodes, tabs, roots or parts than a layout has room for, and every
+// fault `find_dock_fault` finds (a repeated tab, a split with fewer than two parts, a share
+// outside 0 to 1, a group with no tab that may not be empty, a tab shown that is not the
+// group's) refuse the whole layout with `bad_dock{ fault }`; JSON that is
+// not JSON fails with the reader's error. A program that gets either uses its default layout.
+
+use std::json
+
+namespace ui {
+    const DOCK_VERSION: i64 = 1
+
+    // A saved layout that was refused, and why.
+    error bad_dock{ fault: DockFault }
+
+    // Writes `layout` as one JSON value (above).
+    fn write_dock(S) { mut writer: json::Writer(S), layout: DockLayout } -> ! {
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "version" }
+        try json::write_i64{ &writer, n = DOCK_VERSION }
+        try json::write_key{ &writer, key = "roots" }
+        try json::begin_array{ &writer }
+        let mut last: usize = 1
+        for r in 0..DOCK_ROOTS {
+            if layout.roots[r] != DOCK_NONE { last = r + 1 }
+        }
+        for r in 0..last {
+            let node = layout.roots[r]
+            if node == DOCK_NONE {
+                try json::write_null{ &writer }
+            } else {
+                try write_dock_node(S){ &writer, layout, node }
+            }
+        }
+        try json::end_array{ &writer }
+        try json::end_object{ &writer }
+    }
+
+    fn write_dock_node(S) { mut writer: json::Writer(S), layout: DockLayout, node: u8 } -> ! {
+        let n = layout.nodes[node]
+        try json::begin_object{ &writer }
+        if n.kind == DockKind::split {
+            try json::write_key{ &writer, key = "axis" }
+            try json::write_string{ &writer, s = if n.axis == Axis::row { "row" } else { "column" } }
+            try json::write_key{ &writer, key = "parts" }
+            try json::begin_array{ &writer }
+            for k in 0..@as(usize, n.count) {
+                try json::begin_object{ &writer }
+                match n.sizes[k] {
+                    share{ fraction } => {
+                        try json::write_key{ &writer, key = "share" }
+                        try json::write_f64{ &writer, n = @as(f64, fraction) }
+                    }
+                    keep{ size } => {
+                        try json::write_key{ &writer, key = "keep" }
+                        try json::write_f64{ &writer, n = @as(f64, size) }
+                    }
+                }
+                try json::write_key{ &writer, key = "node" }
+                try write_dock_node(S){ &writer, layout, node = n.children[k] }
+                try json::end_object{ &writer }
+            }
+            try json::end_array{ &writer }
+        } else {
+            try json::write_key{ &writer, key = "tabs" }
+            try json::begin_array{ &writer }
+            let count = count_dock_tabs{ layout, group = node }
+            for i in 0..@as(usize, layout.tab_count) {
+                if layout.tab_groups[i] == node { try json::write_u64{ &writer, n = layout.tabs[i] } }
+            }
+            try json::end_array{ &writer }
+            if count > 0 {
+                try json::write_key{ &writer, key = "shown" }
+                try json::write_u64{ &writer, n = n.shown }
+            }
+            try json::write_key{ &writer, key = "keep_when_empty" }
+            try json::write_bool{ &writer, value = n.keep_when_empty }
+        }
+        try json::end_object{ &writer }
+    }
+
+    // Reads a layout written by `write_dock`, the next value of `reader`: the layout, or the
+    // reader's error, or `bad_dock{ fault }` (above).
+    fn read_dock { mut reader: json::Reader } -> !DockLayout {
+        let mut layout = DockLayout{ .. }
+        if not (try json::read_token{ &reader } is begin_object) { return bad_dock{ fault = DockFault::bad_value } }
+        let mut version: i64 = 0
+        let mut has_roots = false
+        while true {
+            let token = try json::read_token{ &reader }
+            if token is end_object { break }
+            let key{ text } = token else { return bad_dock{ fault = DockFault::bad_value } }
+            if json::match_string{ text, s = "version" } {
+                let number{ text } = try json::read_token{ &reader } else { return bad_dock{ fault = DockFault::bad_value } }
+                version = try json::decode_i64{ text }
+            } else if json::match_string{ text, s = "roots" } {
+                has_roots = true
+                if not (try json::read_token{ &reader } is begin_array) { return bad_dock{ fault = DockFault::bad_value } }
+                let mut r: usize = 0
+                while true {
+                    let item = try json::read_token{ &reader }
+                    if item is end_array { break }
+                    if r >= DOCK_ROOTS { return bad_dock{ fault = DockFault::too_many } }
+                    if item is begin_object {
+                        layout.roots[r] = try read_dock_node{ &reader, &layout, parent = DOCK_NONE }
+                    } else if not (item is null_) {
+                        return bad_dock{ fault = DockFault::bad_value }
+                    }
+                    r = r + 1
+                }
+            } else {
+                try json::skip_value{ &reader }
+            }
+        }
+        if version != DOCK_VERSION { return bad_dock{ fault = DockFault::bad_version } }
+        if not has_roots { return bad_dock{ fault = DockFault::bad_value } }
+        let fault = find_dock_fault{ layout }
+        if fault != DockFault::none { return bad_dock{ fault } }
+        return layout
+    }
+
+    // Reads a node whose `{` was read: its index in `layout`.
+    fn read_dock_node { mut reader: json::Reader, mut layout: DockLayout, parent: u8 } -> !u8 {
+        let node = make_dock_node{ &layout, kind = DockKind::group } ifnull { return bad_dock{ fault = DockFault::too_many } }
+        layout.nodes[node].parent = parent
+        let mut split = false
+        let mut group = false
+        while true {
+            let token = try json::read_token{ &reader }
+            if token is end_object { break }
+            let key{ text } = token else { return bad_dock{ fault = DockFault::bad_value } }
+            if json::match_string{ text, s = "tabs" } {
+                group = true
+                if not (try json::read_token{ &reader } is begin_array) { return bad_dock{ fault = DockFault::bad_value } }
+                while true {
+                    let item = try json::read_token{ &reader }
+                    if item is end_array { break }
+                    let number{ text } = item else { return bad_dock{ fault = DockFault::bad_value } }
+                    let tab = try json::decode_u64{ text }
+                    if @as(usize, layout.tab_count) >= DOCK_TABS { return bad_dock{ fault = DockFault::too_many } }
+                    insert_dock_tab{ &layout, tab, group = node, index = 4294967295 }
+                }
+            } else if json::match_string{ text, s = "shown" } {
+                group = true
+                let number{ text } = try json::read_token{ &reader } else { return bad_dock{ fault = DockFault::bad_value } }
+                layout.nodes[node].shown = try json::decode_u64{ text }
+            } else if json::match_string{ text, s = "keep_when_empty" } {
+                group = true
+                let boolean{ value } = try json::read_token{ &reader } else { return bad_dock{ fault = DockFault::bad_value } }
+                layout.nodes[node].keep_when_empty = value
+            } else if json::match_string{ text, s = "axis" } {
+                split = true
+                let string{ text } = try json::read_token{ &reader } else { return bad_dock{ fault = DockFault::bad_value } }
+                if json::match_string{ text, s = "row" } {
+                    layout.nodes[node].axis = Axis::row
+                } else if json::match_string{ text, s = "column" } {
+                    layout.nodes[node].axis = Axis::column
+                } else {
+                    return bad_dock{ fault = DockFault::bad_value }
+                }
+            } else if json::match_string{ text, s = "parts" } {
+                split = true
+                if not (try json::read_token{ &reader } is begin_array) { return bad_dock{ fault = DockFault::bad_value } }
+                while true {
+                    let item = try json::read_token{ &reader }
+                    if item is end_array { break }
+                    if not (item is begin_object) { return bad_dock{ fault = DockFault::bad_value } }
+                    if @as(usize, layout.nodes[node].count) >= DOCK_PARTS { return bad_dock{ fault = DockFault::few_parts } }
+                    try read_dock_part{ &reader, &layout, split = node }
+                }
+            } else {
+                try json::skip_value{ &reader }
+            }
+        }
+        if split and group { return bad_dock{ fault = DockFault::bad_value } }
+        if split { layout.nodes[node].kind = DockKind::split }
+        return node
+    }
+
+    // Reads a part of `split` whose `{` was read: its size and its node.
+    fn read_dock_part { mut reader: json::Reader, mut layout: DockLayout, split: u8 } -> ! {
+        let mut size: ?SplitSize = null
+        let mut child = DOCK_NONE
+        while true {
+            let token = try json::read_token{ &reader }
+            if token is end_object { break }
+            let key{ text } = token else { return bad_dock{ fault = DockFault::bad_value } }
+            let share = json::match_string{ text, s = "share" }
+            if share or json::match_string{ text, s = "keep" } {
+                let number{ text } = try json::read_token{ &reader } else { return bad_dock{ fault = DockFault::bad_value } }
+                if size != null { return bad_dock{ fault = DockFault::bad_value } }
+                // Checked as it is written, before it is an f32 (which would round 1.00000001 to 1).
+                let v = try json::decode_f64{ text }
+                let most = if share { 1.0 } else { @as(f64, MAX_SPLIT_SIZE) }
+                if not (v >= 0.0 and v <= most) { return bad_dock{ fault = DockFault::bad_size } }
+                size = if share { SplitSize::share{ fraction = @as(f32, v) } } else { SplitSize::keep{ size = @as(f32, v) } }
+            } else if json::match_string{ text, s = "node" } {
+                if child != DOCK_NONE or not (try json::read_token{ &reader } is begin_object) { return bad_dock{ fault = DockFault::bad_value } }
+                child = try read_dock_node{ &reader, &layout, parent = split }
+            } else {
+                try json::skip_value{ &reader }
+            }
+        }
+        let s = size ifnull { return bad_dock{ fault = DockFault::bad_value } }
+        if child == DOCK_NONE { return bad_dock{ fault = DockFault::bad_value } }
+        let k = @as(usize, layout.nodes[split].count)
+        layout.nodes[split].children[k] = child
+        layout.nodes[split].sizes[k] = s
+        layout.nodes[split].count = @as(u8, k + 1)
+    }
+}

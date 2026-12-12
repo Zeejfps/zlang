@@ -66,6 +66,14 @@ namespace ui {
     // Opens an id scope for a number: a list row pushes its index or its item's own key. Its part
     // of the path is `#` and the number (`items/#3/done`).
     fn push_key { mut ui: Ui, key: u64 } -> Scope {
+        return push_key_at{ &ui, at = id::get_seed{ ui }, key }
+    }
+
+    // Opens an id scope for a number, as `push_key` does, whose ids are made from `at` (an id the
+    // caller made) and not from the scope open now: what is recorded in it has the same ids
+    // wherever in the tree it is recorded (a dock's panel, which moves from group to group). Its
+    // part of the path is `#` and the number, after the path of the scopes open now.
+    fn push_key_at { mut ui: Ui, at: Id, key: u64 } -> Scope {
         if not ui.in_frame {
             report_problem{ &ui, kind = ProblemKind::frame_not_open, id = NO_ID }
             return Scope{ .. }
@@ -78,7 +86,7 @@ namespace ui {
             k = k >> 8
             i = i + 1
         }
-        let seed = id::seal_seed{ h = hash_bytes{ seed = @as(u64, id::get_seed{ ui }), bytes = bytes[..] } }
+        let seed = id::seal_seed{ h = hash_bytes{ seed = @as(u64, at), bytes = bytes[..] } }
         let mut name: [21]u8
         name[0] = '#'
         let digits = utf8::fmt_u64{ n = key, into = name[1..] }.bytes

@@ -1,0 +1,15 @@
+use build::Build
+
+// The dock's tests (plan section 12.4): the layout and its calls without a Ui (layout.ctx), saving
+// and reading (save.ctx), and the widget driven by scripts with goldens (widget.ctx). How to run
+// them: ui/AGENTS.md.
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "ui_test_dock", root = "." }
+    build::add_sources{ &b, exe, dir = "../../core" }
+    build::add_sources{ &b, exe, dir = "../../../l10n/runtime" }
+    build::add_sources{ &b, exe, dir = "../../widgets" }
+    build::add_sources{ &b, exe, dir = "../../record" }
+    build::add_sources{ &b, exe, dir = "../../test" }
+    build::add_sources{ &b, exe, dir = "../support" }
+    build::add_sources{ &b, exe, dir = "../scene" }
+}

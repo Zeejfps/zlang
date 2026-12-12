@@ -1,5 +1,5 @@
 // ui: the stock marks (plan section 3.3, "The stock marks need no font and no picture"). A check
-// mark, a cross and the four arrows are drawn as round-capped lines at fixed fractions of the
+// mark, a cross, the four arrows and three dots are drawn as round-capped lines at fixed fractions of the
 // pixel rectangle they are given, so a checkbox, a tree node, a combo and a window's close button
 // draw the same with any font the program registered, or with none, and no font glyph or picture
 // is ever needed for them.
@@ -9,7 +9,8 @@
 // that is not on the pixel grid). The stroke is a theme length, an eighth of the text size, scaled
 // and not rounded (`ui::to_pixels_f32`), so a mark is as heavy as the text beside it at any scale.
 namespace ui {
-    enum Icon: u8 { check, cross, arrow_right, arrow_down, arrow_up, arrow_left }
+    // `dots`: three dots one above the other (a menu of more, as a dock's strip has at its end).
+    enum Icon: u8 { check, cross, arrow_right, arrow_down, arrow_up, arrow_left, dots }
 
     // A stock mark in `rect` (pixels, the open element's coordinates) in `color`.
     fn paint_icon { mut ui: Ui, icon: Icon, rect: Rect, color: Color } {
@@ -38,6 +39,14 @@ namespace ui {
             arrow_down => {
                 paint_mark{ &ui, x, y, w, h, width, color, u0 = 0.22, v0 = 0.38, u1 = 0.5, v1 = 0.64 }
                 paint_mark{ &ui, x, y, w, h, width, color, u0 = 0.5, v0 = 0.64, u1 = 0.78, v1 = 0.38 }
+            }
+            dots => {
+                // Each dot a stroke a tenth as long as it is thick, its round caps making it round.
+                let d = width * 0.05 / pick_max_f32{ a = 1.0, b = h }
+                let places: [3]f32 = [0.28, 0.5, 0.72]
+                for v in places {
+                    paint_mark{ &ui, x, y, w, h, width, color, u0 = 0.5, v0 = v - d, u1 = 0.5, v1 = v + d }
+                }
             }
             arrow_up => {
                 paint_mark{ &ui, x, y, w, h, width, color, u0 = 0.22, v0 = 0.62, u1 = 0.5, v1 = 0.36 }

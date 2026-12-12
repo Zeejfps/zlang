@@ -30,6 +30,7 @@ page-frames = Frames
 page-titles = Titles
 page-motion = Motion
 page-split = Split
+page-dock = Dock
 
 ## The basic page.
 basic-buttons = Buttons
@@ -295,3 +296,27 @@ split-output-note = The rest of the height.
 # @arg width: f64
 # @arg share: f64
 split-sizes = Side panel { NUMBER($width, maximumFractionDigits: 0) } units wide; editor { NUMBER($share, maximumFractionDigits: 0) } % of the height
+
+## The dock page.
+dock-intro = Drag a tab to reorder it, onto another group to join it, to a group's side to split it, or to the dock's edge; Escape puts it back. Right-click a tab, or use ⋮, for its menu. Ctrl+Tab and Ctrl+W work on the group last clicked.
+dock-save = Save layout
+dock-load = Load layout
+dock-reset = Reset layout
+# What the last button did: the layout saved as JSON, its size in bytes.
+# @arg bytes: i64
+dock-saved = Saved, { $bytes } bytes of JSON
+dock-loaded = Loaded the saved layout
+dock-nothing-saved = Nothing saved yet
+dock-refused = The saved layout was refused; the default is kept
+dock-files = Files
+dock-search = Search
+dock-outline = Outline
+dock-output = Output
+dock-problems = Problems
+dock-empty = No file open
+dock-files-note = Keeps its width when the window is resized. It cannot be closed.
+dock-search-note = Tabs that do not fit the strip are listed under the arrow.
+dock-outline-note = The panel of a tab keeps its state when the tab is hidden or moved.
+dock-editor-note = A file. Its group stays when its last tab closes, with this page's empty content.
+dock-output-note = Docked at the bottom edge: keeps its height.
+dock-problems-note = The dot before a tab's name is the program's colour.

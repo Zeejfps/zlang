@@ -309,54 +309,6 @@ fn add_target { mut ui: ui::Ui, mut s: Desk, name: []u8, kind: []u8, x: f32, fir
 
 // ---- helpers
 
-fn find_rect { ui: ui::Ui, path: []u8 } -> ui::Rect {
-    let n = ui::find_node{ ui, path } ifnull { return ui::Rect{ x = -1, y = -1, w = -1, h = -1 } }
-    return n.rect
-}
-
-fn has_node { ui: ui::Ui, path: []u8 } -> bool {
-    return ui::find_node{ ui, path } != null
-}
-
-fn is_rect { r: ui::Rect, x: i32, y: i32, w: i32, h: i32 } -> bool {
-    return r.x == x and r.y == y and r.w == w and r.h == h
-}
-
-// Presses the left button at the node's centre, moves by (dx, dy) in `steps` equal frames, and
-// releases: the driver's drag in several moves.
-fn drag_in_steps { mut d: ui_test::Driver, mut ui: ui::Ui, path: []u8, dx: i32, dy: i32, steps: i32, show: &fn{ mut ui: ui::Ui } } -> bool {
-    let at = ui_test::find_center{ ui, path } ifnull { return false }
-    _ = ui_test::move_pointer{ &ui, x = at.x, y = at.y }
-    ui_test::step_frame{ &d, &ui, show }
-    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
-    ui_test::step_frame{ &d, &ui, show }
-    for k in 1..steps + 1 {
-        _ = ui_test::move_pointer{ &ui, x = at.x + dx * k / steps, y = at.y + dy * k / steps }
-        ui_test::step_frame{ &d, &ui, show }
-    }
-    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
-    ui_test::step_frame{ &d, &ui, show }
-    return true
-}
-
-// A right click at (x, y): move, press and release over three frames.
-fn click_right { mut d: ui_test::Driver, mut ui: ui::Ui, x: i32, y: i32, show: &fn{ mut ui: ui::Ui } } {
-    _ = ui_test::move_pointer{ &ui, x, y }
-    ui_test::step_frame{ &d, &ui, show }
-    _ = ui_test::push_button{ &ui, button = 1, down = true, clicks = 1 }
-    ui_test::step_frame{ &d, &ui, show }
-    _ = ui_test::push_button{ &ui, button = 1, down = false, clicks = 1 }
-    ui_test::step_frame{ &d, &ui, show }
-}
-
-// Moves the pointer onto the node at `path` and runs a frame.
-fn hover_node { mut d: ui_test::Driver, mut ui: ui::Ui, path: []u8, show: &fn{ mut ui: ui::Ui } } -> bool {
-    let at = ui_test::find_center{ ui, path } ifnull { return false }
-    _ = ui_test::move_pointer{ &ui, x = at.x, y = at.y }
-    ui_test::step_frame{ &d, &ui, show }
-    return true
-}
-
 // A key tapped and a frame run.
 fn press_window_key { mut d: ui_test::Driver, mut ui: ui::Ui, key: ui::Key, show: &fn{ mut ui: ui::Ui } } {
     _ = ui_test::tap_key{ &ui, key, mods = 0 }

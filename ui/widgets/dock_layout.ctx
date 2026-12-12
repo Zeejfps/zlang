@@ -1,0 +1,629 @@
+// ui: the dock's layout (plan section 12.4): `DockLayout` and the calls that change it. Plain data
+// and pure calls, with no `Ui`, so a program builds, saves, checks and changes a layout without a
+// frame, and the tests check every move without drawing (ui/tests/dock/layout.ctx).
+//
+// A layout has fixed room: DOCK_NODES nodes, DOCK_TABS tabs and DOCK_ROOTS roots. Root 0 is the
+// window's dock; the others are for floating windows (plan section 12.6), each a root of the same
+// layout. A root holds one node or none. A node is
+//
+//  - a split: an axis and two to DOCK_PARTS children, side by side along it, each with a
+//    `SplitSize` (a share of the room, or a size in logical units it keeps, for a group docked at
+//    an edge); the dock draws it with the splitter (ui/widgets/split.ctx), whose sizes these are;
+//  - a group: its tabs in order, the one shown, and `keep_when_empty` (a group the program wants
+//    to stay when its last tab leaves: it shows the program's empty content).
+//
+// A tab is a `u64` the program chooses; a tab is in one group at most. The tabs are kept in one
+// table, `tabs`, with each one's group beside it in `tab_groups`: a group's tabs are its entries
+// in the table's order. A node's index is its name: it keeps it while it lives, so the dock's
+// state for it (a strip, a splitter) stays with it.
+//
+// Well formed (`find_dock_fault` says `none`): every used node is reached once from one root, and
+// its `parent` is the split it is a child of (DOCK_NONE for a root's node); a split has two to
+// eight children, each share from 0 to 1 and each kept size a finite number not below 0; every
+// tab is in a group that is reached, and in no other; a group with no tab is `keep_when_empty`;
+// and a group with tabs shows one of them. Every call here keeps a well-formed layout well formed,
+// or leaves it as it was and answers false: there is no call that takes a split and a place in
+// its middle, and a place (`DockPlace`) names a group or a root, never a split.
+//
+//  - `add_dock_tab` puts a tab that is in no group at a place; `move_dock_tab` moves one;
+//    `close_dock_tab` removes one. A group whose last tab leaves closes, unless it is
+//    `keep_when_empty`: its split gives its room to the others, and a split left with one child
+//    gives that child its own place. A root's lone group that closes leaves the root empty.
+//  - `in_group{ group, index }`: into a group, before its tab at `index` (past the last: at the
+//    end), shown. `beside{ group, side }`: a new group on that side of `group`, half of its room
+//    each; beside a group whose split runs that way already, the new group is one more child of
+//    that split (up to eight). `at_edge{ root, side, size }`: a new group along the whole of that
+//    side of the root, keeping `size` logical units (into an empty root, a group that fills it); at
+//    the end of the root's split when it runs that way and has a part that shares, else in a new
+//    split around what the root held.
+//  - Moving a tab beside its own group when it is that group's only tab is refused (nothing to
+//    split); a move to where it is changes nothing and answers false.
+//
+// `place_dock_nodes` lays a root out in pixels the way the dock draws it (each split by
+// `share_split`, the bars SPLIT_BAR units), which is how the dock shows the result of a drop
+// before it and refuses one that would make a group smaller than its least size.
+namespace ui {
+    const DOCK_NODES: usize = 64
+    const DOCK_TABS: usize = 256
+    const DOCK_ROOTS: usize = 8
+    const DOCK_PARTS: usize = 8
+    // No node.
+    const DOCK_NONE: u8 = 255
+
+    enum DockKind: u8 { free, split, group }
+    enum DockSide: u8 { left, top, right, bottom }
+
+    struct DockNode {
+        kind: DockKind = DockKind::free,
+        parent: u8 = DOCK_NONE,                     // the split this is a child of; DOCK_NONE for a root's node
+        // a split's
+        axis: Axis = Axis::row,
+        count: u8 = 0,
+        children: [8]u8 = [DOCK_NONE; 8],
+        sizes: [8]SplitSize = [SplitSize::share{ fraction = 1.0 }; 8],
+        // a group's
+        shown: u64 = 0,                             // the tab shown, when the group has tabs
+        keep_when_empty: bool = false,
+    }
+
+    struct DockLayout {
+        nodes: [64]DockNode = [DockNode{ .. }; 64],
+        roots: [8]u8 = [DOCK_NONE; 8],              // each root's node
+        tabs: [256]u64 = [0; 256],
+        tab_groups: [256]u8 = [DOCK_NONE; 256],     // each tab's group
+        tab_count: u32 = 0,
+    }
+
+    // Where a tab goes (above).
+    union DockPlace {
+        in_group{ group: u8, index: u32 },
+        beside{ group: u8, side: DockSide },
+        at_edge{ root: u8, side: DockSide, size: f32 },
+    }
+
+    // What makes a layout ill formed (`find_dock_fault`), and what reading a saved one refused
+    // (`read_dock`).
+    enum DockFault: u8 {
+        none,
+        bad_root,           // a root names a node that is not used, or one with a parent
+        bad_parent,         // a node's parent is not the split it is a child of
+        node_twice,         // a node is reached twice
+        loose_node,         // a used node is reached from no root
+        few_parts,          // a split with fewer than two children, or more than eight
+        bad_size,           // a share outside 0 to 1, or a kept size that is negative or not a number
+        tab_twice,          // a tab in two places
+        bad_tab_group,      // a tab whose group is not a group that is reached
+        empty_group,        // a group with no tab that is not keep_when_empty
+        shown_missing,      // a group with tabs that shows none of them
+        too_many,           // more nodes, tabs or roots than a layout has room for
+        bad_version,        // a saved layout of a version this one does not read
+        bad_value,          // a saved value of the wrong kind (a string where a number goes)
+    }
+
+    // The least size of a group, logical units (the program's; `DockOpts.least`).
+    struct DockLeast { w: f32 = 0.0, h: f32 = 0.0 }
+    // A size in pixels: a node's least size at a scale (`get_dock_least`).
+    struct DockSize { w: i32 = 0, h: i32 = 0 }
+
+    fn make_dock_layout {} -> DockLayout {
+        return DockLayout{ .. }
+    }
+
+    // ---- reading a layout
+
+    fn is_dock_group { layout: DockLayout, node: u8 } -> bool {
+        return node < DOCK_NODES and layout.nodes[node].kind == DockKind::group
+    }
+
+    // The group `tab` is in; null when it is in none.
+    fn find_dock_group { layout: DockLayout, tab: u64 } -> ?u8 {
+        let at = find_dock_tab_at{ layout, tab } ifnull { return null }
+        return layout.tab_groups[at]
+    }
+
+    // Where `tab` is in the table; null when it is not there.
+    fn find_dock_tab_at { layout: DockLayout, tab: u64 } -> ?usize {
+        for i in 0..@as(usize, layout.tab_count) {
+            if layout.tabs[i] == tab { return i }
+        }
+        return null
+    }
+
+    fn count_dock_tabs { layout: DockLayout, group: u8 } -> u32 {
+        let mut n: u32 = 0
+        for i in 0..@as(usize, layout.tab_count) {
+            if layout.tab_groups[i] == group { n = n + 1 }
+        }
+        return n
+    }
+
+    // The tabs of `group` in order, into `into` (as many as fit); how many it has.
+    fn list_dock_tabs { layout: DockLayout, group: u8, into: []mut u64 } -> usize {
+        let mut n: usize = 0
+        for i in 0..@as(usize, layout.tab_count) {
+            if layout.tab_groups[i] != group { continue }
+            if n < into.len { into[n] = layout.tabs[i] }
+            n = n + 1
+        }
+        return n
+    }
+
+    // The place of `tab` among its group's tabs.
+    fn find_dock_index { layout: DockLayout, tab: u64 } -> ?u32 {
+        let at = find_dock_tab_at{ layout, tab } ifnull { return null }
+        let group = layout.tab_groups[at]
+        let mut n: u32 = 0
+        for i in 0..at {
+            if layout.tab_groups[i] == group { n = n + 1 }
+        }
+        return n
+    }
+
+    // The root `node` is under; DOCK_NONE when it is under none.
+    fn find_dock_root { layout: DockLayout, node: u8 } -> u8 {
+        let mut n = node
+        for _ in 0..DOCK_NODES {
+            if n >= DOCK_NODES { return DOCK_NONE }
+            let p = layout.nodes[n].parent
+            if p == DOCK_NONE { break }
+            n = p
+        }
+        for r in 0..DOCK_ROOTS {
+            if layout.roots[r] == n { return @as(u8, r) }
+        }
+        return DOCK_NONE
+    }
+
+    // Which child of its parent `node` is; 0 for a root's node.
+    fn find_dock_part { layout: DockLayout, node: u8 } -> usize {
+        let p = layout.nodes[node].parent
+        if p == DOCK_NONE { return 0 }
+        for k in 0..@as(usize, layout.nodes[p].count) {
+            if layout.nodes[p].children[k] == node { return k }
+        }
+        return 0
+    }
+
+    // The least size of `node` in pixels at `scale`, with `least` a group's in logical units: a
+    // group's by the length rule, a split's its children's pixels side by side with the bars between
+    // them, so a nested split's least is exactly what its own splitter needs (each child rounded
+    // on its own, as that splitter rounds it).
+    fn get_dock_least { layout: DockLayout, node: u8, least: DockLeast, scale: f32 } -> DockSize {
+        if node >= DOCK_NODES { return DockSize{ .. } }
+        let n = layout.nodes[node]
+        if n.kind != DockKind::split {
+            return DockSize{ w = pick_max_i32{ a = 0, b = scale_length{ length = least.w, scale } }, h = pick_max_i32{ a = 0, b = scale_length{ length = least.h, scale } } }
+        }
+        let bar = scale_length{ length = SPLIT_BAR, scale }
+        let mut out = DockSize{ .. }
+        for k in 0..@as(usize, n.count) {
+            let c = get_dock_least{ layout, node = n.children[k], least, scale }
+            let gap = if k > 0 { bar } else { 0 }
+            if n.axis == Axis::row {
+                out.w = add_pixels{ a = out.w, b = add_pixels{ a = c.w, b = gap } }
+                out.h = pick_max_i32{ a = out.h, b = c.h }
+            } else {
+                out.h = add_pixels{ a = out.h, b = add_pixels{ a = c.h, b = gap } }
+                out.w = pick_max_i32{ a = out.w, b = c.w }
+            }
+        }
+        return out
+    }
+
+    // Whether a size is one a split may hold: a share from 0 to 1, a kept size from 0 to
+    // MAX_SPLIT_SIZE (what the splitter writes at most).
+    fn is_dock_size { size: SplitSize } -> bool {
+        return match size {
+            share{ fraction } => fraction >= 0.0 and fraction <= 1.0
+            keep{ size } => size >= 0.0 and size <= MAX_SPLIT_SIZE
+        }
+    }
+
+    // What makes `layout` ill formed, or `none` (the rules are at the top of this file).
+    fn find_dock_fault { layout: DockLayout } -> DockFault {
+        if layout.tab_count > @as(u32, DOCK_TABS) { return DockFault::too_many }
+        let mut seen: [64]bool = [false; 64]
+        let mut stack: [64]u8 = [0; 64]
+        for r in 0..DOCK_ROOTS {
+            let top = layout.roots[r]
+            if top == DOCK_NONE { continue }
+            if top >= DOCK_NODES or layout.nodes[top].kind == DockKind::free { return DockFault::bad_root }
+            if layout.nodes[top].parent != DOCK_NONE { return DockFault::bad_root }
+            let mut depth: usize = 1
+            stack[0] = top
+            while depth > 0 {
+                depth = depth - 1
+                let n = stack[depth]
+                if seen[n] { return DockFault::node_twice }
+                seen[n] = true
+                let node = layout.nodes[n]
+                if node.kind != DockKind::split { continue }
+                if node.count < 2 or @as(usize, node.count) > DOCK_PARTS { return DockFault::few_parts }
+                for k in 0..@as(usize, node.count) {
+                    let c = node.children[k]
+                    if c >= DOCK_NODES or layout.nodes[c].kind == DockKind::free or layout.nodes[c].parent != n { return DockFault::bad_parent }
+                    if seen[c] { return DockFault::node_twice }
+                    if not is_dock_size{ size = node.sizes[k] } { return DockFault::bad_size }
+                    if depth >= stack.len { return DockFault::node_twice }
+                    stack[depth] = c
+                    depth = depth + 1
+                }
+            }
+        }
+        for n in 0..DOCK_NODES {
+            if layout.nodes[n].kind != DockKind::free and not seen[n] { return DockFault::loose_node }
+        }
+        let count = @as(usize, layout.tab_count)
+        for i in 0..count {
+            let g = layout.tab_groups[i]
+            if not is_dock_group{ layout, node = g } or not seen[g] { return DockFault::bad_tab_group }
+            for j in i + 1..count {
+                if layout.tabs[j] == layout.tabs[i] { return DockFault::tab_twice }
+            }
+        }
+        for n in 0..DOCK_NODES {
+            let node = layout.nodes[n]
+            if node.kind != DockKind::group { continue }
+            let g = @as(u8, n)
+            if count_dock_tabs{ layout, group = g } == 0 {
+                if not node.keep_when_empty { return DockFault::empty_group }
+                continue
+            }
+            if find_dock_group{ layout, tab = node.shown } != g { return DockFault::shown_missing }
+        }
+        return DockFault::none
+    }
+
+    // ---- changing a layout
+
+    // Puts `tab`, which is in no group, at `to`. False, and the layout as it was, when the tab is
+    // in a group already, the table is full, or the place is not one (a node that is not a group,
+    // a root out of range, no room for the nodes it needs, a kept size that is not a number).
+    fn add_dock_tab { mut layout: DockLayout, tab: u64, to: DockPlace } -> bool {
+        if find_dock_tab_at{ layout, tab } != null { return false }
+        if @as(usize, layout.tab_count) >= DOCK_TABS { return false }
+        let mut out = layout
+        if not put_dock_tab{ layout = &out, tab, to } { return false }
+        layout = out
+        return true
+    }
+
+    // Moves `tab` to `to`. False, and the layout as it was, when the tab is in no group, the place
+    // is not one (as for add_dock_tab), the tab is its group's only one and the place is beside
+    // that group, or the move changes nothing.
+    fn move_dock_tab { mut layout: DockLayout, tab: u64, to: DockPlace } -> bool {
+        let at = find_dock_tab_at{ layout, tab } ifnull { return false }
+        let from = layout.tab_groups[at]
+        if to is in_group{ group == from, index } { return reorder_dock_tab{ &layout, at, index } }
+        if to is beside{ group == from } and count_dock_tabs{ layout, group = from } == 1 { return false }
+        let mut out = layout
+        take_dock_tab{ layout = &out, at }
+        if not put_dock_tab{ layout = &out, tab, to } { return false }
+        // A move that leaves the layout as it was (a lone tab to its own root's edge) is none.
+        if out == layout { return false }
+        layout = out
+        return true
+    }
+
+    // Removes `tab` from its group (above, for the group it leaves). False when it is in none.
+    fn close_dock_tab { mut layout: DockLayout, tab: u64 } -> bool {
+        let at = find_dock_tab_at{ layout, tab } ifnull { return false }
+        take_dock_tab{ &layout, at }
+        return true
+    }
+
+    // Makes `tab` the one its group shows. False when it is in no group, or shown already.
+    fn show_dock_tab { mut layout: DockLayout, tab: u64 } -> bool {
+        let group = find_dock_group{ layout, tab } ifnull { return false }
+        if layout.nodes[group].shown == tab { return false }
+        layout.nodes[group].shown = tab
+        return true
+    }
+
+    // Removes every tab `keep` says no to (a tab of a saved layout the program no longer has),
+    // closing the groups that leaves empty; how many it removed.
+    fn keep_dock_tabs { mut layout: DockLayout, keep: &fn{ tab: u64 } -> bool } -> u32 {
+        let mut removed: u32 = 0
+        let mut i = @as(usize, layout.tab_count)
+        while i > 0 {
+            i = i - 1
+            if i >= @as(usize, layout.tab_count) { continue }
+            if keep{ tab = layout.tabs[i] } { continue }
+            take_dock_tab{ &layout, at = i }
+            removed = removed + 1
+        }
+        return removed
+    }
+
+    // Gives `node` (a child of a split) the size `size` in its split. False for a root's node, a
+    // node not used, or a size a split may not hold.
+    fn set_dock_size { mut layout: DockLayout, node: u8, size: SplitSize } -> bool {
+        if node >= DOCK_NODES or layout.nodes[node].kind == DockKind::free { return false }
+        let p = layout.nodes[node].parent
+        if p == DOCK_NONE or not is_dock_size{ size } { return false }
+        layout.nodes[p].sizes[find_dock_part{ layout, node }] = size
+        return true
+    }
+
+    // Says whether `group` stays when its last tab leaves; a group with no tab that may no
+    // longer stay closes. False when `group` is not a group.
+    fn set_keep_when_empty { mut layout: DockLayout, group: u8, keep: bool } -> bool {
+        if not is_dock_group{ layout, node = group } { return false }
+        layout.nodes[group].keep_when_empty = keep
+        if not keep and count_dock_tabs{ layout, group } == 0 { close_dock_group{ &layout, group } }
+        return true
+    }
+
+    // ---- the steps the calls above are made of
+
+    // Moves the tab at `at` to before its group's tab at `index` (the end past the last) and shows
+    // it: false when neither its place nor the tab shown changed.
+    fn reorder_dock_tab { mut layout: DockLayout, at: usize, index: u32 } -> bool {
+        let tab = layout.tabs[at]
+        let group = layout.tab_groups[at]
+        let from = find_dock_index{ layout, tab } ifnull { return false }
+        let shown = show_dock_tab{ &layout, tab }
+        let count = count_dock_tabs{ layout, group }
+        let to = if index > count { count } else { index }
+        if to == from or to == from + 1 { return shown }
+        remove_dock_entry{ &layout, at }
+        insert_dock_tab{ &layout, tab, group, index = if to > from { to - 1 } else { to } }
+        return true
+    }
+
+    // Takes the tab at `at` out of its group: the group shows the tab that took its place (or the
+    // one before, when it was the last), and closes when it is left empty and may not stay.
+    fn take_dock_tab { mut layout: DockLayout, at: usize } {
+        let tab = layout.tabs[at]
+        let group = layout.tab_groups[at]
+        let pos = find_dock_index{ layout, tab } ifnull 0
+        remove_dock_entry{ &layout, at }
+        let count = count_dock_tabs{ layout, group }
+        if count == 0 {
+            layout.nodes[group].shown = 0
+            if not layout.nodes[group].keep_when_empty { close_dock_group{ &layout, group } }
+            return
+        }
+        if layout.nodes[group].shown != tab { return }
+        let mut tabs: [256]u64 = [0; 256]
+        _ = list_dock_tabs{ layout, group, into = tabs[..] }
+        layout.nodes[group].shown = tabs[if pos < count { pos } else { count - 1 }]
+    }
+
+    fn remove_dock_entry { mut layout: DockLayout, at: usize } {
+        let n = @as(usize, layout.tab_count)
+        for i in at..n - 1 {
+            layout.tabs[i] = layout.tabs[i + 1]
+            layout.tab_groups[i] = layout.tab_groups[i + 1]
+        }
+        layout.tab_count = layout.tab_count - 1
+    }
+
+    // Puts `tab` into `group` before its tab at `index` (the end past the last). The caller makes
+    // sure the table has room.
+    fn insert_dock_tab { mut layout: DockLayout, tab: u64, group: u8, index: u32 } {
+        let n = @as(usize, layout.tab_count)
+        let mut at = n
+        let mut seen: u32 = 0
+        let mut last: ?usize = null
+        for i in 0..n {
+            if layout.tab_groups[i] != group { continue }
+            if seen == index {
+                at = i
+                break
+            }
+            seen = seen + 1
+            last = i
+        }
+        if at == n {
+            if let l = last { at = l + 1 }
+        }
+        let mut i = n
+        while i > at {
+            layout.tabs[i] = layout.tabs[i - 1]
+            layout.tab_groups[i] = layout.tab_groups[i - 1]
+            i = i - 1
+        }
+        layout.tabs[at] = tab
+        layout.tab_groups[at] = group
+        layout.tab_count = layout.tab_count + 1
+    }
+
+    // A free node made `kind`, with nothing in it; null when every node is used.
+    fn make_dock_node { mut layout: DockLayout, kind: DockKind } -> ?u8 {
+        for n in 0..DOCK_NODES {
+            if layout.nodes[n].kind != DockKind::free { continue }
+            layout.nodes[n] = DockNode{ kind, .. }
+            return @as(u8, n)
+        }
+        return null
+    }
+
+    // A new group showing `tab`, which it holds; null when no node is free.
+    fn make_dock_group { mut layout: DockLayout, tab: u64 } -> ?u8 {
+        let group = make_dock_node{ &layout, kind = DockKind::group } ifnull { return null }
+        insert_dock_tab{ &layout, tab, group, index = 0 }
+        layout.nodes[group].shown = tab
+        return group
+    }
+
+    // Puts `node` where `old` is: in its parent's place (its size stays the place's) or as its root.
+    fn replace_dock_node { mut layout: DockLayout, old: u8, node: u8 } {
+        let p = layout.nodes[old].parent
+        layout.nodes[node].parent = p
+        layout.nodes[old].parent = DOCK_NONE
+        if p == DOCK_NONE {
+            for r in 0..DOCK_ROOTS {
+                if layout.roots[r] == old { layout.roots[r] = node }
+            }
+            return
+        }
+        layout.nodes[p].children[find_dock_child{ layout, split = p, node = old }] = node
+    }
+
+    fn find_dock_child { layout: DockLayout, split: u8, node: u8 } -> usize {
+        for k in 0..@as(usize, layout.nodes[split].count) {
+            if layout.nodes[split].children[k] == node { return k }
+        }
+        return 0
+    }
+
+    // Removes the empty `group`: from its split, whose other children share its room, or from its
+    // root, which is left empty. A split left with one child gives it its own place.
+    fn close_dock_group { mut layout: DockLayout, group: u8 } {
+        let p = layout.nodes[group].parent
+        layout.nodes[group] = DockNode{ .. }
+        if p == DOCK_NONE {
+            for r in 0..DOCK_ROOTS {
+                if layout.roots[r] == group { layout.roots[r] = DOCK_NONE }
+            }
+            return
+        }
+        let k = find_dock_child{ layout, split = p, node = group }
+        let n = @as(usize, layout.nodes[p].count)
+        for j in k..n - 1 {
+            layout.nodes[p].children[j] = layout.nodes[p].children[j + 1]
+            layout.nodes[p].sizes[j] = layout.nodes[p].sizes[j + 1]
+        }
+        layout.nodes[p].children[n - 1] = DOCK_NONE
+        layout.nodes[p].count = @as(u8, n - 1)
+        if n - 1 > 1 { return }
+        let only = layout.nodes[p].children[0]
+        replace_dock_node{ &layout, old = p, node = only }
+        layout.nodes[p] = DockNode{ .. }
+    }
+
+    // Puts `child` into `split` as its child `at`, with `size`. The caller makes sure it has room.
+    fn insert_dock_child { mut layout: DockLayout, split: u8, at: usize, child: u8, size: SplitSize } {
+        let n = @as(usize, layout.nodes[split].count)
+        let mut j = n
+        while j > at {
+            layout.nodes[split].children[j] = layout.nodes[split].children[j - 1]
+            layout.nodes[split].sizes[j] = layout.nodes[split].sizes[j - 1]
+            j = j - 1
+        }
+        layout.nodes[split].children[at] = child
+        layout.nodes[split].sizes[at] = size
+        layout.nodes[split].count = @as(u8, n + 1)
+        layout.nodes[child].parent = split
+    }
+
+    // A new split along `axis` in the place of `node`, holding `node` and `other` (`other` first
+    // when `before`) with their sizes. False when no node is free.
+    fn wrap_dock_node { mut layout: DockLayout, node: u8, other: u8, axis: Axis, before: bool, size: SplitSize, other_size: SplitSize } -> bool {
+        let split = make_dock_node{ &layout, kind = DockKind::split } ifnull { return false }
+        layout.nodes[split].axis = axis
+        replace_dock_node{ &layout, old = node, node = split }
+        insert_dock_child{ &layout, split, at = 0, child = node, size }
+        insert_dock_child{ &layout, split, at = if before { 0 } else { 1 }, child = other, size = other_size }
+        return true
+    }
+
+    fn get_dock_axis { side: DockSide } -> Axis {
+        return if side == DockSide::left or side == DockSide::right { Axis::row } else { Axis::column }
+    }
+
+    fn is_dock_before { side: DockSide } -> bool {
+        return side == DockSide::left or side == DockSide::top
+    }
+
+    // Whether `split` has a part that shares the room.
+    fn has_dock_share { layout: DockLayout, split: u8 } -> bool {
+        for k in 0..@as(usize, layout.nodes[split].count) {
+            if layout.nodes[split].sizes[k] is share { return true }
+        }
+        return false
+    }
+
+    fn halve_dock_size { size: SplitSize } -> SplitSize {
+        return match size {
+            share{ fraction } => SplitSize::share{ fraction = fraction * 0.5 }
+            keep{ size } => SplitSize::keep{ size = size * 0.5 }
+        }
+    }
+
+    // Puts `tab`, in no group, at `to` (above). False when the place is not one or the nodes it
+    // needs are not free; the layout may then be changed in part, so the callers work on a copy.
+    fn put_dock_tab { mut layout: DockLayout, tab: u64, to: DockPlace } -> bool {
+        match to {
+            in_group{ group, index } => {
+                if not is_dock_group{ layout, node = group } { return false }
+                insert_dock_tab{ &layout, tab, group, index }
+                layout.nodes[group].shown = tab
+                return true
+            }
+            beside{ group, side } => {
+                if not is_dock_group{ layout, node = group } { return false }
+                let made = make_dock_group{ &layout, tab } ifnull { return false }
+                let axis = get_dock_axis{ side }
+                let before = is_dock_before{ side }
+                let p = layout.nodes[group].parent
+                if p != DOCK_NONE and layout.nodes[p].axis == axis and @as(usize, layout.nodes[p].count) < DOCK_PARTS {
+                    let k = find_dock_child{ layout, split = p, node = group }
+                    let half = halve_dock_size{ size = layout.nodes[p].sizes[k] }
+                    layout.nodes[p].sizes[k] = half
+                    insert_dock_child{ &layout, split = p, at = if before { k } else { k + 1 }, child = made, size = half }
+                    return true
+                }
+                let half = SplitSize::share{ fraction = 0.5 }
+                return wrap_dock_node{ &layout, node = group, other = made, axis, before, size = half, other_size = half }
+            }
+            at_edge{ root, side, size } => {
+                if @as(usize, root) >= DOCK_ROOTS or not is_dock_size{ size = SplitSize::keep{ size } } { return false }
+                let top = layout.roots[root]
+                if root != 0 and top == DOCK_NONE { return false }
+                let made = make_dock_group{ &layout, tab } ifnull { return false }
+                if top == DOCK_NONE {
+                    layout.roots[root] = made
+                    return true
+                }
+                let axis = get_dock_axis{ side }
+                let before = is_dock_before{ side }
+                let kept = SplitSize::keep{ size }
+                let node = layout.nodes[top]
+                // Into the root's split when it runs that way and has a part that shares: with
+                // only kept parts the new one would grow and shrink with them and lose its size.
+                if node.kind == DockKind::split and node.axis == axis and @as(usize, node.count) < DOCK_PARTS and has_dock_share{ layout, split = top } {
+                    insert_dock_child{ &layout, split = top, at = if before { 0 } else { @as(usize, node.count) }, child = made, size = kept }
+                    return true
+                }
+                return wrap_dock_node{ &layout, node = top, other = made, axis, before, size = SplitSize::share{ fraction = 1.0 }, other_size = kept }
+            }
+        }
+    }
+
+    // ---- pixels
+
+    // Lays the node `node` out in `rect` (pixels) at `scale` as the dock draws it, into `rects`
+    // (one a node): a split's children side by side along its axis with a bar of SPLIT_BAR units
+    // between each two, their pixels by `share_split` held to their least sizes (`least` is a
+    // group's, logical units).
+    fn place_dock_nodes { layout: DockLayout, node: u8, rect: Rect, scale: f32, least: DockLeast, rects: []mut Rect } {
+        if node >= DOCK_NODES or node >= rects.len { return }
+        rects[node] = rect
+        let n = layout.nodes[node]
+        if n.kind != DockKind::split { return }
+        let count = @as(usize, n.count)
+        let row = n.axis == Axis::row
+        let bar = scale_length{ length = SPLIT_BAR, scale }
+        let along = if row { rect.w } else { rect.h }
+        let room = pick_max_i32{ a = 0, b = hold_pixels{ v = @as(i64, along) - @as(i64, bar) * @as(i64, count - 1) } }
+        let mut mins: [8]i32 = [0; 8]
+        for k in 0..count {
+            let c = get_dock_least{ layout, node = n.children[k], least, scale }
+            mins[k] = if row { c.w } else { c.h }
+        }
+        let mut pixels: [8]i32 = [0; 8]
+        share_split{ sizes = n.sizes[..count], least = mins[..count], room, scale, pixels = pixels[..count] }
+        let mut at = if row { rect.x } else { rect.y }
+        for k in 0..count {
+            let part = if row {
+                Rect{ x = at, y = rect.y, w = pixels[k], h = rect.h }
+            } else {
+                Rect{ x = rect.x, y = at, w = rect.w, h = pixels[k] }
+            }
+            place_dock_nodes{ layout, node = n.children[k], rect = part, scale, least, rects }
+            at = add_pixels{ a = at, b = add_pixels{ a = pixels[k], b = bar } }
+        }
+    }
+}

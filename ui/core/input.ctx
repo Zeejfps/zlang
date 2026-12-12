@@ -152,6 +152,14 @@ namespace ui {
         return b < BUTTONS and ui.input.now.released[b] and not ui.input.now.cancelled[b]
     }
 
+    // Whether pointer button `button` (0 left, 1 right, 2 middle) went down in this frame's input:
+    // what a widget that is not pressed itself asks to know a press came over it (a dock's group,
+    // focused by a press anywhere in it).
+    fn is_pressed { ui: Ui, button: u8 } -> bool {
+        let b = @as(usize, button)
+        return b < BUTTONS and ui.input.now.pressed[b]
+    }
+
     // The sum of every frame's `dt` so far, in seconds.
     fn get_time { ui: Ui } -> f32 {
         return @as(f32, ui.input.time)
@@ -240,16 +248,26 @@ namespace ui {
     // so nobody else takes it. False when there is none, for `Key::none`, and for code recorded
     // behind the modal tree that was up in the last frame.
     fn take_shortcut { mut ui: Ui, shortcut: Shortcut } -> bool {
-        if shortcut.key == Key::none or input::is_blocked{ ui } { return false }
+        let one: [1]Shortcut = [shortcut]
+        return take_first_shortcut{ &ui, shortcuts = one[..] } != null
+    }
+
+    // Takes the earliest stroke the last frame left that is one of `shortcuts`: which one it is
+    // (its index in `shortcuts`), or null when none is left. Called until null, it gives a widget
+    // that answers several shortcuts their strokes in the order they came.
+    fn take_first_shortcut { mut ui: Ui, shortcuts: []Shortcut } -> ?usize {
+        if input::is_blocked{ ui } { return null }
         let n = @as(usize, ui.input.shortcut_count)
         for i in 0..n {
             let k = ui.input.shortcuts[i]
-            if k.key != shortcut.key or k.mods != shortcut.mods { continue }
-            for j in i..n - 1 { ui.input.shortcuts[j] = ui.input.shortcuts[j + 1] }
-            ui.input.shortcut_count = ui.input.shortcut_count - 1
-            return true
+            for s at which in shortcuts {
+                if s.key == Key::none or k.key != s.key or k.mods != s.mods { continue }
+                for j in i..n - 1 { ui.input.shortcuts[j] = ui.input.shortcuts[j + 1] }
+                ui.input.shortcut_count = ui.input.shortcut_count - 1
+                return which
+            }
         }
-        return false
+        return null
     }
 
     // How a key is written in a shortcut's text, in the Ui's language: `N`, `F2`, `Del`, `=`,

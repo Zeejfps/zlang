@@ -12,7 +12,7 @@ namespace ui {
             l10n::LangTable{ tag = "en-XA", cardinal = 4, ordinal = 10 },
         ]
 
-        const PIECES: [70]l10n::Piece = [
+        const PIECES: [86]l10n::Piece = [
             l10n::Piece{ kind = l10n::PieceKind::text, text = "Tab", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ţåƀ ŏñ⟧", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "Enter", .. },
@@ -83,6 +83,22 @@ namespace ui {
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ɓŏ⟧", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "A", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Åŏ⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Close", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Çļöŝé ŏñéŝ⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Close others in this group", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Çļöŝé öţĥéŕŝ îñ ţĥîŝ ĝŕöûþ ŏñé ţŵŏ ţĥŕéé ƒ⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Close tabs to the right", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Çļöŝé ţåƀŝ ţö ţĥé ŕîĝĥţ ŏñé ţŵŏ ţĥŕéé⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Split right", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ŝþļîţ ŕîĝĥţ ŏñé ţŵŏŝ⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Split down", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ŝþļîţ ðöŵñ ŏñé ţŵŏ ţ⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Close every tab in this group", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Çļöŝé éṽéŕý ţåƀ îñ ţĥîŝ ĝŕöûþ ŏñé ţŵŏ ţĥŕéé ƒöû⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Tabs that do not fit", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ţåƀŝ ţĥåţ ðö ñöţ ƒîţ ŏñé ţŵŏ ţĥŕéé ƒ⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Group menu", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ĝŕöûþ ɱéñû ŏñé ţŵŏ ţ⟧", .. },
         ]
 
         const VARIANTS: [1]l10n::Variant = [
@@ -245,5 +261,46 @@ namespace ui {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_27[..] }
         }
         const SPANS_27: [2]l10n::Span = [l10n::Span{ first = 68, count = 1, present = true }, l10n::Span{ first = 69, count = 1, present = true }]
+
+        fn dock_close { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_28[..] }
+        }
+        const SPANS_28: [2]l10n::Span = [l10n::Span{ first = 70, count = 1, present = true }, l10n::Span{ first = 71, count = 1, present = true }]
+
+        fn dock_close_others { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_29[..] }
+        }
+        const SPANS_29: [2]l10n::Span = [l10n::Span{ first = 72, count = 1, present = true }, l10n::Span{ first = 73, count = 1, present = true }]
+
+        fn dock_close_right { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_30[..] }
+        }
+        const SPANS_30: [2]l10n::Span = [l10n::Span{ first = 74, count = 1, present = true }, l10n::Span{ first = 75, count = 1, present = true }]
+
+        fn dock_split_right { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_31[..] }
+        }
+        const SPANS_31: [2]l10n::Span = [l10n::Span{ first = 76, count = 1, present = true }, l10n::Span{ first = 77, count = 1, present = true }]
+
+        fn dock_split_down { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_32[..] }
+        }
+        const SPANS_32: [2]l10n::Span = [l10n::Span{ first = 78, count = 1, present = true }, l10n::Span{ first = 79, count = 1, present = true }]
+
+        fn dock_close_all { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_33[..] }
+        }
+        const SPANS_33: [2]l10n::Span = [l10n::Span{ first = 80, count = 1, present = true }, l10n::Span{ first = 81, count = 1, present = true }]
+
+        // The button that lists the tabs the strip has no room for.
+        fn dock_more_tabs { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_34[..] }
+        }
+        const SPANS_34: [2]l10n::Span = [l10n::Span{ first = 82, count = 1, present = true }, l10n::Span{ first = 83, count = 1, present = true }]
+
+        fn dock_group_menu { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_35[..] }
+        }
+        const SPANS_35: [2]l10n::Span = [l10n::Span{ first = 84, count = 1, present = true }, l10n::Span{ first = 85, count = 1, present = true }]
     }
 }

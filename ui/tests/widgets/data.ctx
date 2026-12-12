@@ -294,11 +294,6 @@ fn find_data_node { ui: ui::Ui, path: []u8 } -> ui::Node {
     return ui::find_node{ ui, path } ifnull ui::Node{ .. }
 }
 
-fn has_node_flag { ui: ui::Ui, path: []u8, flag: u8 } -> bool {
-    let n = ui::find_node{ ui, path } ifnull { return false }
-    return (n.flags & flag) != 0
-}
-
 // Taps `key` and runs a frame.
 fn press_data_key { mut d: ui_test::Driver, mut ui: ui::Ui, mut s: DataScene, key: ui::Key } {
     _ = ui_test::tap_key{ &ui, key, mods = 0 }

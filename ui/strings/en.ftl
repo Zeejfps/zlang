@@ -48,3 +48,16 @@ color-green = G
 color-blue = B
 # Alpha: how opaque the colour is.
 color-alpha = A
+
+## The dock (ui/widgets/dock.ctx). A tab's menu, opened by a right click on the tab.
+dock-close = Close
+dock-close-others = Close others in this group
+dock-close-right = Close tabs to the right
+dock-split-right = Split right
+dock-split-down = Split down
+## A group's menu, opened by the button at its strip's end.
+dock-close-all = Close every tab in this group
+## The tips of the buttons at a strip's end.
+# The button that lists the tabs the strip has no room for.
+dock-more-tabs = Tabs that do not fit
+dock-group-menu = Group menu

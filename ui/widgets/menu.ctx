@@ -299,11 +299,26 @@ namespace ui {
                 first = true
             }
         }
+        return begin_open_menu{ &ui, id, first, fresh = opened, opts }
+    }
+
+    // A menu below the element `anchor` (a button), opened when `open` is true (the button was
+    // clicked) or by its id (`ui::open_popup{ id }`). The scope is open while it is.
+    fn begin_button_menu { mut ui: Ui, id: []u8, anchor: Id, open: bool, opts: Opts } -> Scope {
+        let opened = open and opts.enabled
+        if opened { open_popup_on{ &ui, id, anchor, side = PopupSide::below } }
+        return begin_open_menu{ &ui, id, first = false, fresh = opened, opts }
+    }
+
+    // The menu `id` that is not of a bar: recorded while its popup is open, silent on a frame with
+    // strokes for shortcuts, else a closed scope. `fresh`: it opened this frame; `first`: its
+    // first item is to be lit.
+    fn begin_open_menu { mut ui: Ui, id: []u8, first: bool, fresh: bool, opts: Opts } -> Scope {
         if not is_popup_open{ ui, id } {
             if opts.enabled and has_shortcuts{ ui } { return begin_silent_menu{ &ui, name = id } }
             return Scope{ .. }
         }
-        let begun = begin_menu_popup{ &ui, pname = id, label = id, parent = NO_ID, first, fresh = opened, opts }
+        let begun = begin_menu_popup{ &ui, pname = id, label = id, parent = NO_ID, first, fresh, opts }
         return begun.scope
     }
 

@@ -1,0 +1,163 @@
+// gallery: the dock page (plan section 12.4): a dock of seven tabs in four groups, the layout the
+// page's own data, saved as JSON into the page and loaded back. On the left a group that keeps its
+// width (Files, which cannot be closed, Search, Outline: more than its strip has room for), in the
+// middle the files, a group kept when its last tab closes, below them a group docked at the
+// bottom edge (Output, Problems, with a dot).
+use std::{fixed, json, slice}
+
+namespace gallery {
+    const DOCK_PAGE_TITLE: []u8 = "Dock"
+    const DOCK_PAGE_LISTED: bool = true
+
+    // The tabs: the panels, and the files.
+    const DOCK_FILES: u64 = 1
+    const DOCK_SEARCH: u64 = 2
+    const DOCK_OUTLINE: u64 = 3
+    const DOCK_OUTPUT: u64 = 4
+    const DOCK_PROBLEMS: u64 = 5
+    const DOCK_MAIN: u64 = 10
+    const DOCK_WIDGET: u64 = 11
+    const DOCK_NOTES: u64 = 12
+
+    // What the last button did.
+    enum DockNote: u8 { none, saved, loaded, nothing, refused }
+
+    struct DockPage {
+        layout: ui::DockLayout,
+        saved: [4096]u8, saved_len: usize,
+        note: DockNote,
+    }
+
+    fn make_dock_page {} -> DockPage {
+        return DockPage{ layout = make_dock_default{}, saved = [0; 4096], saved_len = 0, note = DockNote::none }
+    }
+
+    // The page's default layout, built with the layout's calls.
+    fn make_dock_default {} -> ui::DockLayout {
+        let mut layout = ui::make_dock_layout{}
+        _ = ui::add_dock_tab{ &layout, tab = DOCK_MAIN, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = 0.0 } }
+        let files = ui::find_dock_group{ layout, tab = DOCK_MAIN } ifnull 0
+        _ = ui::add_dock_tab{ &layout, tab = DOCK_WIDGET, to = ui::DockPlace::in_group{ group = files, index = 9 } }
+        _ = ui::add_dock_tab{ &layout, tab = DOCK_NOTES, to = ui::DockPlace::in_group{ group = files, index = 9 } }
+        _ = ui::show_dock_tab{ &layout, tab = DOCK_MAIN }
+        _ = ui::set_keep_when_empty{ &layout, group = files, keep = true }
+        _ = ui::add_dock_tab{ &layout, tab = DOCK_OUTPUT, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::bottom, size = 130.0 } }
+        let output = ui::find_dock_group{ layout, tab = DOCK_OUTPUT } ifnull 0
+        _ = ui::add_dock_tab{ &layout, tab = DOCK_PROBLEMS, to = ui::DockPlace::in_group{ group = output, index = 9 } }
+        _ = ui::show_dock_tab{ &layout, tab = DOCK_OUTPUT }
+        _ = ui::add_dock_tab{ &layout, tab = DOCK_FILES, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = 230.0 } }
+        let side = ui::find_dock_group{ layout, tab = DOCK_FILES } ifnull 0
+        _ = ui::add_dock_tab{ &layout, tab = DOCK_SEARCH, to = ui::DockPlace::in_group{ group = side, index = 9 } }
+        _ = ui::add_dock_tab{ &layout, tab = DOCK_OUTLINE, to = ui::DockPlace::in_group{ group = side, index = 9 } }
+        _ = ui::show_dock_tab{ &layout, tab = DOCK_FILES }
+        return layout
+    }
+
+    fn show_dock_page { mut ui: ui::Ui, mut page: DockPage } {
+        let lang = ui.lang
+        let t = ui.theme
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ id = "dock page", box = ui::Box{ width = ui::GROW, gap = t.gap * 1.5, .. }, .. } }
+        ui::add_text{ &ui, text = tr::dock_intro{ lang }, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::center, .. }, .. } }
+        if ui::add_button{ &ui, label = tr::dock_save{ lang }, opts = ui::Opts{ .. } } { save_dock_page{ &page } }
+        if ui::add_button{ &ui, label = tr::dock_load{ lang }, opts = ui::Opts{ .. } } { load_dock_page{ &page } }
+        if ui::add_button{ &ui, label = tr::dock_reset{ lang }, opts = ui::Opts{ .. } } {
+            page.layout = make_dock_default{}
+            page.note = DockNote::none
+        }
+        match page.note {
+            saved => {
+                ui::write_fmt{ &ui, text = tr::dock_saved{ lang, bytes = @as(i64, page.saved_len), _ } }
+                let text = ui::take_text{ &ui }
+                ui::add_label{ &ui, text, opts = ui::Opts{ enabled = false, .. } }
+            }
+            loaded => ui::add_label{ &ui, text = tr::dock_loaded{ lang }, opts = ui::Opts{ enabled = false, .. } }
+            nothing => ui::add_label{ &ui, text = tr::dock_nothing_saved{ lang }, opts = ui::Opts{ enabled = false, .. } }
+            refused => ui::add_label{ &ui, text = tr::dock_refused{ lang }, opts = ui::Opts{ enabled = false, .. } }
+            none => {}
+        }
+        ui::end{ &ui, scope = row }
+
+        let mut dock = ui::begin_dock{ &ui, id = "dock", layout = &page.layout, root = 0, opts = ui::DockOpts{
+            box = ui::Box{ height = ui::fix{ size = 460.0 }, border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, padding = ui::inset{ by = t.border_width }, .. }, ..
+        } }
+        while ui::next_dock{ &ui, &dock } {
+            match dock.step {
+                tab{ id } => {
+                    let dot: ?ui::Color = if id == DOCK_PROBLEMS { t.warning } else if id == DOCK_MAIN { t.accent } else { null }
+                    ui::set_dock_tab{ &ui, &dock, label = get_dock_label{ lang, tab = id }, dot, closable = id != DOCK_FILES }
+                }
+                panel{ id } => show_dock_panel{ &ui, tab = id }
+                empty{ group } => {
+                    let box = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, align_x = ui::Align::center, align_y = ui::Align::center, .. }, .. } }
+                    ui::add_label{ &ui, text = tr::dock_empty{ lang }, opts = ui::Opts{ enabled = false, .. } }
+                    ui::end{ &ui, scope = box }
+                }
+                none => {}
+            }
+        }
+        ui::end{ &ui, scope = dock.scope }
+        if dock.changed and page.note != DockNote::saved { page.note = DockNote::none }
+        ui::end{ &ui, scope = col }
+    }
+
+    fn get_dock_label { lang: l10n::Lang, tab: u64 } -> []u8 {
+        return match tab {
+            DOCK_FILES => tr::dock_files{ lang }, DOCK_SEARCH => tr::dock_search{ lang }, DOCK_OUTLINE => tr::dock_outline{ lang },
+            DOCK_OUTPUT => tr::dock_output{ lang }, DOCK_PROBLEMS => tr::dock_problems{ lang },
+            DOCK_MAIN => "main.ctx", DOCK_WIDGET => "dock.ctx", else => "notes.md",
+        }
+    }
+
+    // A panel: its title and a note, and for the notes file a list that scrolls (its offset stays
+    // with the tab wherever it goes).
+    fn show_dock_panel { mut ui: ui::Ui, tab: u64 } {
+        let lang = ui.lang
+        let t = ui.theme
+        let note = match tab {
+            DOCK_FILES => tr::dock_files_note{ lang }, DOCK_SEARCH => tr::dock_search_note{ lang }, DOCK_OUTLINE => tr::dock_outline_note{ lang },
+            DOCK_OUTPUT => tr::dock_output_note{ lang }, DOCK_PROBLEMS => tr::dock_problems_note{ lang }, else => tr::dock_editor_note{ lang },
+        }
+        let panel = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = t.padding * 1.5 }, gap = t.gap, .. }, .. } }
+        ui::add_text{ &ui, text = get_dock_label{ lang, tab }, style = ui::TextStyle{ size = t.font_size * 1.15, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::add_text{ &ui, text = note, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        if tab == DOCK_NOTES {
+            let scroll = ui::begin_scroll{ &ui, id = "lines", opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, .. }, .. } }
+            for k in 0..60 {
+                ui::write_fmt{ &ui, text = @fmt("{}", k + 1) }
+                let text = ui::take_text{ &ui }
+                ui::add_label{ &ui, text, opts = ui::Opts{ enabled = false, .. } }
+            }
+            ui::end{ &ui, scope = scroll }
+        }
+        ui::end{ &ui, scope = panel }
+    }
+
+    // The layout as JSON, kept in the page.
+    fn save_dock_page { mut page: DockPage } {
+        let mut buffer: [4096]u8
+        let mut heap = fixed::new{ buf = buffer[..] }
+        let mut writer = json::new_writer{ realloc = fixed::alloc, &heap }
+        if ui::write_dock(fixed::Fixed){ &writer, layout = page.layout } is ok {
+            let text = json::view{ writer }
+            slice::copy(u8){ dst = page.saved[..text.len], src = text }
+            page.saved_len = text.len
+            page.note = DockNote::saved
+        }
+    }
+
+    // The layout read back from the page's JSON; a layout that is refused leaves the page's as it was.
+    fn load_dock_page { mut page: DockPage } {
+        if page.saved_len == 0 {
+            page.note = DockNote::nothing
+            return
+        }
+        let mut reader = json::Reader{ input = page.saved[..page.saved_len], .. }
+        let layout = ui::read_dock{ &reader } iferr {
+            page.note = DockNote::refused
+            return
+        }
+        page.layout = layout
+        page.note = DockNote::loaded
+    }
+}
