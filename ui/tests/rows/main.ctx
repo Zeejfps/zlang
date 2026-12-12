@@ -24,6 +24,7 @@ struct Scene {
     list: ui::RowList,
     recorded: u32,                              // rows recorded in the last frame
     box: ui::Box,                               // the list's box
+    reveal: ?u32,                               // a row the next frame shows (reveal_row)
 }
 
 fn make_scene { heap: *mut heap::Heap, guess: f32, follow: bool } -> Scene {
@@ -32,7 +33,7 @@ fn make_scene { heap: *mut heap::Heap, guess: f32, follow: bool } -> Scene {
         heights = list::new(f32){ realloc = heap::alloc, heap },
         keys = list::new(u64){ realloc = heap::alloc, heap },
         versions = list::new(u32){ realloc = heap::alloc, heap },
-        next_key = 1000, list = ui::RowList{ .. }, recorded = 0, box = ui::Box{ .. },
+        next_key = 1000, list = ui::RowList{ .. }, recorded = 0, box = ui::Box{ .. }, reveal = null,
     }
 }
 
@@ -69,6 +70,10 @@ fn add_rows { mut s: Scene, at: u32, count: u32, height: f32 } -> ! {
 }
 
 fn show_scene { mut ui: ui::Ui, mut s: Scene } {
+    if let r = s.reveal {
+        ui::reveal_row{ &ui, id = "list", rows = &s.cache, index = r }
+        s.reveal = null
+    }
     let lst = ui::begin_row_list{ &ui, id = "list", rows = &s.cache, opts = ui::Opts{ box = s.box, .. } }
     s.list = lst
     s.recorded = 0
@@ -306,6 +311,42 @@ fn remove_scene_rows { mut s: Scene, at: usize, count: usize } -> ! {
     s.keys.len = s.keys.len - count
     s.heights.len = s.heights.len - count
     s.versions.len = s.versions.len - count
+}
+
+// A row revealed below the view comes up to its bottom, one above it down to its top, and one in
+// view moves nothing; a row taller than the view shows its top.
+#test
+fn reveals_a_row_by_the_least_move { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = make_scene{ heap = &h, guess = 20.0, follow = false }
+    try add_rows{ &s, at = 0, count = 1000, height = 20.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    s.reveal = 40
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    // below: row 40's bottom at the view's bottom (its 820 less the view's 300)
+    @expect(&t, get_view{ ui = w.ui }.y == 520)
+    @expect(&t, is_rect{ r = find_row{ ui = w.ui, key = get_key{ s, index = 40 } }, x = 0, y = 280, w = 390, h = 20 })
+    s.reveal = 30
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    // in view: nothing moves
+    @expect(&t, get_view{ ui = w.ui }.y == 520)
+    s.reveal = 5
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    // above: row 5's top at the view's top
+    @expect(&t, get_view{ ui = w.ui }.y == 100)
+    @expect(&t, find_row{ ui = w.ui, key = get_key{ s, index = 5 } }.y == 0)
+    list::items{ list = s.heights }[600] = 500.0
+    ui::touch_row{ rows = &s.cache, index = 600, version = 1 }
+    list::items{ list = s.versions }[600] = 1
+    s.reveal = 600
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    s.reveal = 600
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    // taller than the view: its top at the view's top
+    @expect(&t, find_row{ ui = w.ui, key = get_key{ s, index = 600 } }.y == 0)
+    @expect(&t, is_clean{ ui = w.ui })
 }
 
 // ---- the pin

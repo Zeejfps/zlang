@@ -453,7 +453,7 @@ ui/
                 nudge_region (a region moved as by the wheel in the next frame: a selection's autoscroll)
     rows.ctx    the row list (PLAN.md section 12.11): RowCache (the program's: keys, heights, versions, Fenwick trees;
                 make_row_cache, insert_rows, remove_rows, sync_rows, touch_row, forget_row_heights, pin_rows,
-                scroll_to_row, count_rows, get_row_height, find_row_top, free_row_cache), begin_row_list (RowList:
+                scroll_to_row, reveal_row, count_rows, get_row_height, find_row_top, free_row_cache), begin_row_list (RowList:
                 first, last, pinned, near_top), begin_list_item (ListItem: top, foreseen)
     lines.ctx   the long text (12.11): TextLines (the program's line breaks; make_text_lines, count_text_lines,
                 free_text_lines), add_long_text (only the lines in view drawn, as paints); text_lines::break_long
@@ -500,7 +500,7 @@ ui/
                 begin_drag_card and place_drag_card (the ghost where its source draws it), accept_drop, is_dragging,
                 has_dragged (a release that ends a drag is no click), find_drag (the drag on wherever the pointer is)
     list.ctx    begin_list, begin_list_row; make_part_id
-    tree.ctx    begin_tree_node
+    tree.ctx    begin_tree_node; TreeGuides, add_tree_guides (a tree drawn as rows, a guide line a level)
     tabs.ctx    begin_tabs, begin_tab
     table.ctx   begin_table, begin_table_row, next_cell, add_cell_text
     plot.ctx    add_plot

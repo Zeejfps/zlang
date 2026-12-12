@@ -36,7 +36,7 @@ tab-todos = Todos
 # A thread tab's menu: shows the thread in Threads.
 tab-show-in-threads = Show in Threads
 
-## Threads: the server, its projects, their threads.
+## Threads: the servers, their projects, their threads.
 threads-filter = Filter threads
 # A server on this machine.
 server-local = This machine
@@ -44,14 +44,36 @@ server-connecting = connecting
 server-connected = connected
 server-down = offline
 server-refused = refused
-threads-no-projects = No projects yet. Add a git repo with the Project button below.
+# A server's state, in the tooltip of its icon in Threads.
+server-tip-connected = Connected
+server-tip-connecting = Connecting…
+server-tip-down = Offline · trying again
+server-tip-refused = Refused
+# The same, with why ($why: the connection's words).
+server-tip-why = { $state }: { $why }
+threads-no-projects = No projects yet. Add a git repo with Add project… below.
 threads-no-threads = No threads.
 threads-no-match = No thread matches.
-threads-new = New thread
-    .tooltip = Start a thread in the project of the thread you follow, or the one you picked
-threads-add-project = Project
-    .tooltip = Add a git repo on the server's machine
+# A project's button that starts a thread in it.
+threads-new-in = New thread in { $project }
+threads-add-project = Add project…
+    .tooltip = Add a git repo on a server's machine
+# What a folded project's threads are doing.
+project-running = { $count ->
+    [one] { $count } running
+   *[other] { $count } running
+}
+project-approvals = { $count ->
+    [one] { $count } approval
+   *[other] { $count } approvals
+}
+# The menu of a server's or a project's row.
+tree-fold-all = Fold all
+tree-unfold-all = Unfold all
+tree-fold-others = Fold others
 thread-running = running
+# A thread whose agent waits for an approval.
+thread-approval = approval
 # A thread's title before it has one.
 thread-untitled = New thread
 # How long ago a thread last did something: under a minute, minutes, hours, days.
@@ -130,6 +152,9 @@ button-ok = OK
 add-project-title = Add a project
 add-project-text = A project is a git repo on the server's machine, added by its path there.
 add-project-hint = Path to a git repo
+add-project-server = Server
+# The server picked is one this app has no connection to, so the project can't be added there.
+add-project-no-link = This app has no connection to { $server }.
 save-layout-title = Save layout as
 save-layout-hint = Layout name
 save-layout-replaces = A layout of this name is there: saving replaces it.

@@ -331,7 +331,7 @@ fn shows_and_focuses_a_panel_by_its_key_every_time { mut t: Test, mut mem: Mem }
 }
 
 fn add_thread { mut c: client::Client, id: u64, project: u32 } -> ! {
-    try list::push{ list = &c.threads, item = client::Thread{ id, project, title = client::new_text{ client = c }, running = false, last_event = 0, last_time = 0 } }
+    try list::push{ list = &c.threads, item = client::Thread{ id, project, title = client::new_text{ client = c }, running = false, last_event = 0, last_time = 0, .. } }
 }
 
 // A thread the server's list leaves out: its tab closes, once a list has come.

@@ -998,3 +998,69 @@ fn draws_the_data_widgets_in_the_test_language { mut t: Test, mut io: Io, mut me
     // en-XA: every frame is clean
     @expect(&t, d.unclean == 0)
 }
+
+// ---- a tree drawn as rows (add_tree_guides)
+
+const GUIDE_COLOR: ui::Color = ui::Color{ r = 1, g = 2, b = 3, a = 255 }
+
+// Three rows of a tree drawn a row at a time, at depths 0, 1 and 2, each 20 units high: the
+// guides of each, then its content.
+fn show_guide_rows { mut ui: ui::Ui } {
+    let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 0.0, .. }, .. } }
+    let depths: [3]u32 = [0, 1, 2]
+    let names: [3][]u8 = ["row0", "row1", "row2"]
+    for depth at i in depths {
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 0.0, .. } }
+        ui::add_tree_guides{ &ui, depth, guides = ui::TreeGuides{ color = GUIDE_COLOR, .. } }
+        let id = ui::make_id{ ui, name = names[i] }
+        let content = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 20.0 }, .. } }
+        ui::end{ &ui, scope = content }
+        ui::describe{ &ui, id, role = ui::Role::row, label = names[i], value = 0.0, flags = 0 }
+        ui::end{ &ui, scope = row }
+    }
+    ui::end{ &ui, scope = col }
+}
+
+// The guide lines drawn, in paint order, into `into`; how many.
+fn list_guide_lines { ui: ui::Ui, into: []mut ui::Rect } -> usize {
+    let mut n: usize = 0
+    for i in 0..@as(usize, ui.draw.count) {
+        let rect{ rect, style, clip } = ui.draw.cmds[i] else { continue }
+        let f = style.fill
+        if f.r != GUIDE_COLOR.r or f.g != GUIDE_COLOR.g or f.b != GUIDE_COLOR.b or n >= into.len { continue }
+        into[n] = rect
+        n = n + 1
+    }
+    return n
+}
+
+// Each level above a row is a column 18 units wide with its line 7 in, a border's width across and
+// as high as the row; the content starts after them; the lines of stacked rows meet. At scale 1.5
+// the step is 27 pixels, the line 11 in and 2 wide, the rows 30 high.
+#test
+fn draws_a_trees_guides_by_the_row { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut d = try make_driver{ &heap, width = 200, height = 100, scale = 1.0 }
+    ui_test::step_frames{ &d, &ui, show = show_guide_rows{ _ }, count = 2 }
+    let mut lines: [8]ui::Rect
+    let n = list_guide_lines{ ui, into = lines[..] }
+    // scale 1: one line in row 1, two in row 2, under one another
+    @expect(&t, n == 3)
+    @expect(&t, is_rect{ r = lines[0], x = 7, y = 20, w = 1, h = 20 })
+    @expect(&t, is_rect{ r = lines[1], x = 7, y = 40, w = 1, h = 20 })
+    @expect(&t, is_rect{ r = lines[2], x = 25, y = 40, w = 1, h = 20 })
+    // scale 1: the content after the indent
+    @expect(&t, find_rect{ ui, path = "row0" }.x == 0 and find_rect{ ui, path = "row1" }.x == 18 and find_rect{ ui, path = "row2" }.x == 36)
+    @expect(&t, is_clean{ ui })
+    let mut big = try make_driver{ &heap, width = 300, height = 150, scale = 1.5 }
+    ui_test::step_frames{ d = &big, &ui, show = show_guide_rows{ _ }, count = 2 }
+    let m = list_guide_lines{ ui, into = lines[..] }
+    // scale 1.5: the same lines in pixels, meeting
+    @expect(&t, m == 3)
+    @expect(&t, is_rect{ r = lines[0], x = 11, y = 30, w = 2, h = 30 })
+    @expect(&t, is_rect{ r = lines[1], x = 11, y = 60, w = 2, h = 30 })
+    @expect(&t, is_rect{ r = lines[2], x = 38, y = 60, w = 2, h = 30 })
+    @expect(&t, find_rect{ ui, path = "row2" }.x == 54)
+    @expect(&t, is_clean{ ui })
+}

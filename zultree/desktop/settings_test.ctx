@@ -132,7 +132,7 @@ fn leaves_a_later_versions_file_alone { mut t: Test, mut fs: Fs, mut mem: Mem } 
     try desk::make_folders{ &fs, dir }
     let mut fb: [4096]u8
     let path = try desk::join_path{ into = fb[..], dir, name = "settings.json" }
-    _ = try fs::write_all{ &fs, path, bytes = "{\"version\":2,\"theme\":\"light\"}" }
+    _ = try fs::write_all{ &fs, path, bytes = "{\"version\":3,\"theme\":\"light\"}" }
     let loaded = desk::load_settings{ &fs, &mem, heap = &h, dir }
     _ = fs::remove{ &fs, path } iferr {}
     _ = fs::remove_dir{ &fs, path = dir } iferr {}

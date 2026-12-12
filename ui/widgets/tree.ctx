@@ -136,6 +136,31 @@ namespace ui {
         return TreeNode{ scope = group, open, clicked }
     }
 
+    // ---- a tree drawn as rows
+
+    // How a tree drawn a row at a time (a row list, plan section 12.11, whose rows cannot hold
+    // their children) shows its levels: each level indents its rows `step` units, with a guide line
+    // `width` units wide `at` units from the level's left, in `color` (null: the theme's border
+    // width and colour).
+    struct TreeGuides { step: f32 = 18.0, at: f32 = 7.0, width: ?f32 = null, color: ?Color = null }
+
+    // The indent of a row at `depth` (0: the top level, nothing): a column `step` wide for each
+    // level above the row, as high as the row, with that level's guide line. Recorded first in the
+    // row's element, whose axis is a row with no gap and no padding across it (the content after
+    // the guides pads itself), so rows stacked with no gap between them make one unbroken line a
+    // level, down every row under that level's node.
+    fn add_tree_guides { mut ui: Ui, depth: u32, guides: TreeGuides } {
+        let t = ui.theme
+        let color = guides.color ifnull t.border
+        let width = guides.width ifnull t.border_width
+        for _ in 0..depth {
+            let level = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = Box{ width = fix{ size = guides.step }, height = GROW, padding = Insets{ left = guides.at, .. }, .. } }
+            let line = begin_element{ &ui, id = NO_ID, axis = Axis::column, box = Box{ width = fix{ size = width }, height = GROW, fill = color, .. } }
+            end{ &ui, scope = line }
+            end{ &ui, scope = level }
+        }
+    }
+
     // The node that noted `token` this frame: the parent of a node recorded in the scope that gives
     // it. NO_ID for a node at the top of its tree.
     fn find_tree_parent { mut ui: Ui, token: Id, frame: i64 } -> Id {

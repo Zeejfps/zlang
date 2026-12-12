@@ -1,0 +1,413 @@
+// The Threads panel's tree (panels.ctx): its rows as the row list gets them (kinds, depths, order,
+// keys) with one server and several, threads under the threads that started them, folds by click,
+// keys and menu and kept in the settings, the filter through folds, a thread shown (Show in
+// Threads, followed, made) unfolded and scrolled to, Ctrl+N's project, folded projects' summaries
+// in English and en-XA, and the guide lines' geometry at scales 1 and 1.5. The data is demo.ctx's.
+
+use std::{Mem, Test, Threads, heap, list, sync}
+
+// A node or a row a test looks for is not there: the test fails here.
+error missing_node
+
+fn make_demo_app { heap: *mut heap::Heap, servers: u32 } -> !desk::App {
+    let mut app = try make_test_app{ heap }
+    app.now = 10 * desk::DAY_MS
+    try desk::add_demo_data{ &app, servers }
+    return app
+}
+
+fn make_tree_ui { heap: *mut heap::Heap, width: i32, height: i32, scale: f32 } -> !Panel {
+    let ui = try make_transcript_ui{ heap }
+    let d = try ui_test::make_driver{ realloc = heap::alloc, heap, width, height, scale, dt = 0.125, clipboard = 4096 }
+    return Panel{ ui, d }
+}
+
+struct Panel { ui: ui::Ui, d: ui_test::Driver }
+
+// `count` frames of the Threads panel, the thread followed as the app's focus says.
+fn step_panel { mut p: Panel, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, count: u32 } {
+    for _ in 0..count {
+        let followed = desk::find_followed_thread{ app }
+        ui_test::step_frame{ d = &p.d, ui = &p.ui, show = desk::show_threads_panel{ &app, &mailbox, &mem, followed, _ } }
+    }
+}
+
+// A press and release of `button` at (x, y), a frame each.
+fn click_at { mut p: Panel, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, x: i32, y: i32, button: u8 } {
+    _ = ui_test::move_pointer{ ui = &p.ui, x, y }
+    step_panel{ &p, &app, &mailbox, &mem, count = 1 }
+    _ = ui_test::push_button{ ui = &p.ui, button, down = true, clicks = 1 }
+    step_panel{ &p, &app, &mailbox, &mem, count = 1 }
+    _ = ui_test::push_button{ ui = &p.ui, button, down = false, clicks = 1 }
+    step_panel{ &p, &app, &mailbox, &mem, count = 2 }
+}
+
+// The last frame's node labelled `label`.
+fn find_labeled { ui: ui::Ui, label: []u8 } -> ?ui::Node {
+    for i in 0..ui::get_node_count{ ui } {
+        let n = ui::get_node{ ui, index = i } ifnull { continue }
+        if n.label == label { return n }
+    }
+    return null
+}
+
+fn click_labeled { mut p: Panel, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, label: []u8, button: u8 } -> bool {
+    let n = find_labeled{ ui = p.ui, label } ifnull { return false }
+    click_at{ &p, &app, &mailbox, &mem, x = n.rect.x + 4, y = n.rect.y + n.rect.h / 2, button }
+    return true
+}
+
+// Whether the last frame drew `text`.
+fn has_shape { ui: ui::Ui, text: []u8 } -> bool {
+    for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+        if c is text{ text = span } { if ui::get_text{ ui, span } == text { return true } }
+    }
+    return false
+}
+
+// Row `i` is of `kind` at `depth`, and for a thread, the thread `id` of its server.
+fn is_row { app: desk::App, i: usize, kind: desk::TreeKind, depth: u32, id: u64 } -> bool {
+    let rows = list::items{ list = app.tree_rows }
+    if i >= rows.len { return false }
+    let r = rows[i]
+    if r.kind != kind or r.depth != depth { return false }
+    if kind == desk::TreeKind::thread { return list::items{ list = desk::get_server_client{ app, server = r.server }.threads }[r.thread].id == id }
+    if kind == desk::TreeKind::project { return @as(u64, r.project) == id }
+    return true
+}
+
+// Whether no two rows share a key, and the list has a key a row.
+fn has_distinct_keys { app: desk::App } -> bool {
+    let keys = list::items{ list = app.tree_keys }
+    if keys.len != app.tree_rows.len or ui::count_rows{ rows = app.tree_cache } != @as(u32, keys.len) { return false }
+    for a at i in keys {
+        if a == 0 { return false }
+        for b in keys[i + 1..] { if a == b { return false } }
+    }
+    return true
+}
+
+fn get_local_hash {} -> u64 { return desk::hash_server{ address = "127.0.0.1:7421" } }
+
+// ---- the rows
+
+// One server: no server row; the projects at the top; zlang's threads newest first, the review an
+// agent started under the thread that started it; kotor folded, with its three threads counted
+// and the one running.
+#test
+fn lists_one_servers_projects_and_threads_as_a_tree { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_demo_app{ heap = &h, servers = 1 }
+    try desk::list_tree_rows{ &app, lang = l10n::Lang{ .. } }
+    @expect(&t, app.tree_rows.len == 6)
+    @expect(&t, is_row{ app, i = 0, kind = desk::TreeKind::project, depth = 0, id = 1 })
+    @expect(&t, is_row{ app, i = 1, kind = desk::TreeKind::thread, depth = 1, id = 12 })
+    @expect(&t, is_row{ app, i = 2, kind = desk::TreeKind::thread, depth = 2, id = 13 })
+    @expect(&t, is_row{ app, i = 3, kind = desk::TreeKind::thread, depth = 1, id = 9 })
+    @expect(&t, is_row{ app, i = 4, kind = desk::TreeKind::thread, depth = 1, id = 3 })
+    @expect(&t, is_row{ app, i = 5, kind = desk::TreeKind::project, depth = 0, id = 2 })
+    let kotor = list::items{ list = app.tree_rows }[5]
+    @expect(&t, kotor.folded and kotor.count == 3 and kotor.running == 1 and kotor.approvals == 0)
+    @expect(&t, has_distinct_keys{ app })
+    // a thread's key is its kind's, its server's and its whole id's
+    @expect(&t, list::items{ list = app.tree_keys }[2] == desk::make_tree_key{ kind = desk::TREE_THREAD, server = get_local_hash{}, id = 13 })
+}
+
+// Keys differ by every bit of an id, by kind and by server.
+#test
+fn keys_tree_rows_by_kind_server_and_every_bit_of_an_id { mut t: Test } -> ! {
+    @expect(&t, desk::make_tree_key{ kind = desk::TREE_THREAD, server = 1, id = 1 } != desk::make_tree_key{ kind = desk::TREE_THREAD, server = 1, id = 0x1000000000000001 })
+    @expect(&t, desk::make_tree_key{ kind = desk::TREE_THREAD, server = 1, id = 7 } != desk::make_tree_key{ kind = desk::TREE_PROJECT, server = 1, id = 7 })
+    @expect(&t, desk::make_tree_key{ kind = desk::TREE_THREAD, server = 1, id = 7 } != desk::make_tree_key{ kind = desk::TREE_THREAD, server = 2, id = 7 })
+}
+
+// Several servers: each a root, its projects and threads one level down; the other two folded;
+// unfolded, the laptop's project and thread, whose ids are the first server's too, with keys of
+// their own. A thread whose parent is not older than itself, or not in its project, is at the top.
+#test
+fn lists_several_servers_as_roots { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_demo_app{ heap = &h, servers = 3 }
+    try desk::list_tree_rows{ &app, lang = l10n::Lang{ .. } }
+    @expect(&t, app.tree_rows.len == 9)
+    @expect(&t, is_row{ app, i = 0, kind = desk::TreeKind::server, depth = 0, id = 0 })
+    @expect(&t, is_row{ app, i = 1, kind = desk::TreeKind::project, depth = 1, id = 1 })
+    @expect(&t, is_row{ app, i = 2, kind = desk::TreeKind::thread, depth = 2, id = 12 })
+    @expect(&t, is_row{ app, i = 3, kind = desk::TreeKind::thread, depth = 3, id = 13 })
+    @expect(&t, is_row{ app, i = 6, kind = desk::TreeKind::project, depth = 1, id = 2 })
+    @expect(&t, is_row{ app, i = 7, kind = desk::TreeKind::server, depth = 0, id = 0 } and list::items{ list = app.tree_rows }[7].folded)
+    @expect(&t, is_row{ app, i = 8, kind = desk::TreeKind::server, depth = 0, id = 0 } and list::items{ list = app.tree_rows }[8].server == 2)
+    // unfolded: the laptop's project 1 and its thread 1
+    @require(&t, desk::set_folded{ settings = &app.settings, server = desk::hash_server{ address = "100.101.7.12:7421" }, project = 0, folded = false })
+    try add_thread{ c = &app.client, id = 1, project = 1 }
+    // an agent's thread that names a newer parent, and one that names a thread of another project
+    try add_thread{ c = &app.client, id = 20, project = 1 }
+    try add_thread{ c = &app.client, id = 21, project = 1 }
+    list::items{ list = app.client.threads }[8].parent = 21
+    list::items{ list = app.client.threads }[9].parent = 5
+    try desk::list_tree_rows{ &app, lang = l10n::Lang{ .. } }
+    @expect(&t, is_row{ app, i = 2, kind = desk::TreeKind::thread, depth = 2, id = 21 })
+    @expect(&t, is_row{ app, i = 3, kind = desk::TreeKind::thread, depth = 2, id = 20 })
+    @expect(&t, is_row{ app, i = 11, kind = desk::TreeKind::project, depth = 1, id = 1 } and list::items{ list = app.tree_rows }[11].server == 1)
+    @expect(&t, is_row{ app, i = 12, kind = desk::TreeKind::thread, depth = 2, id = 1 })
+    @expect(&t, has_distinct_keys{ app })
+}
+
+// ---- the filter
+
+// A filter shows what it takes in folded projects too, with the threads above it; projects and
+// servers it takes nothing of are left out; taking nothing at all, one note says so.
+#test
+fn filters_through_folds { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_demo_app{ heap = &h, servers = 3 }
+    let text: []u8 = "AUDIO"
+    for c at i in text { app.filter[i] = c }
+    app.filter_len = text.len
+    try desk::list_tree_rows{ &app, lang = l10n::Lang{ .. } }
+    // kotor is folded, its thread shown; zlang and the other servers left out
+    @expect(&t, app.tree_rows.len == 3)
+    @expect(&t, is_row{ app, i = 1, kind = desk::TreeKind::project, depth = 1, id = 2 } and not list::items{ list = app.tree_rows }[1].folded)
+    @expect(&t, is_row{ app, i = 2, kind = desk::TreeKind::thread, depth = 2, id = 8 })
+    // a thread an agent started: the thread above it with it
+    let review: []u8 = "conn.ctx"
+    for c at i in review { app.filter[i] = c }
+    app.filter_len = review.len
+    try desk::list_tree_rows{ &app, lang = l10n::Lang{ .. } }
+    @expect(&t, app.tree_rows.len == 4 and is_row{ app, i = 2, kind = desk::TreeKind::thread, depth = 2, id = 12 } and is_row{ app, i = 3, kind = desk::TreeKind::thread, depth = 3, id = 13 })
+    // the folded laptop's thread
+    let notes: []u8 = "weekly"
+    for c at i in notes { app.filter[i] = c }
+    app.filter_len = notes.len
+    try desk::list_tree_rows{ &app, lang = l10n::Lang{ .. } }
+    @expect(&t, app.tree_rows.len == 3 and list::items{ list = app.tree_rows }[0].server == 1 and is_row{ app, i = 2, kind = desk::TreeKind::thread, depth = 2, id = 1 })
+    // nothing taken: one note
+    app.filter[0] = 'q'
+    app.filter_len = 1
+    try desk::list_tree_rows{ &app, lang = l10n::Lang{ .. } }
+    @expect(&t, app.tree_rows.len == 1 and is_row{ app, i = 0, kind = desk::TreeKind::no_match, depth = 0, id = 0 })
+    @expect(&t, has_distinct_keys{ app })
+}
+
+// ---- folding
+
+// A click on a project's name unfolds it, another folds it; Left folds the focused row and Right
+// unfolds it; Down and Up move the focus between rows; the menu's Fold others folds every other
+// project and Unfold all unfolds them; each change marks the settings to be written.
+#test
+fn folds_by_click_keys_and_menu { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_demo_app{ heap = &h, servers = 1 }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mut p = try make_tree_ui{ heap = &h, width = 300, height = 400, scale = 1.0 }
+    let sh = get_local_hash{}
+    step_panel{ &p, &app, &mailbox, &mem, count = 3 }
+    @require(&t, click_labeled{ &p, &app, &mailbox, &mem, label = "kotor", button = 0 })
+    // a click: kotor unfolded, its threads listed
+    @expect(&t, not desk::is_folded{ settings = app.settings, server = sh, project = 2 } and app.dirty)
+    @expect(&t, find_labeled{ ui = p.ui, label = "audio: streams" } != null)
+    // Left on the focused row folds it; Right unfolds it
+    _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::left, mods = 0 }
+    step_panel{ &p, &app, &mailbox, &mem, count = 2 }
+    @expect(&t, desk::is_folded{ settings = app.settings, server = sh, project = 2 })
+    _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::right, mods = 0 }
+    step_panel{ &p, &app, &mailbox, &mem, count = 2 }
+    @expect(&t, not desk::is_folded{ settings = app.settings, server = sh, project = 2 })
+    // Up: the focus on the row above (zlang's last thread); Left there goes to its project
+    _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::up, mods = 0 }
+    step_panel{ &p, &app, &mailbox, &mem, count = 2 }
+    let editor = find_labeled{ ui = p.ui, label = "ui: multi-line editor" } ifnull { return missing_node }
+    @expect(&t, ui::is_focused{ ui = p.ui, id = editor.id })
+    _ = ui_test::tap_key{ ui = &p.ui, key = ui::Key::left, mods = 0 }
+    step_panel{ &p, &app, &mailbox, &mem, count = 2 }
+    let zlang = find_labeled{ ui = p.ui, label = "zlang" } ifnull { return missing_node }
+    @expect(&t, ui::is_focused{ ui = p.ui, id = zlang.id })
+    // the menu of zlang's row: Fold others folds kotor, keeps zlang open
+    @require(&t, click_labeled{ &p, &app, &mailbox, &mem, label = "zlang", button = 1 })
+    @expect(&t, has_shape{ ui = p.ui, text = "Fold others" } and has_shape{ ui = p.ui, text = "Unfold all" })
+    @require(&t, click_labeled{ &p, &app, &mailbox, &mem, label = "Fold others", button = 0 })
+    @expect(&t, desk::is_folded{ settings = app.settings, server = sh, project = 2 } and not desk::is_folded{ settings = app.settings, server = sh, project = 1 })
+    // Unfold all
+    @require(&t, click_labeled{ &p, &app, &mailbox, &mem, label = "kotor", button = 1 })
+    @require(&t, click_labeled{ &p, &app, &mailbox, &mem, label = "Unfold all", button = 0 })
+    @expect(&t, app.settings.fold_count == 0)
+    // Fold all
+    @require(&t, click_labeled{ &p, &app, &mailbox, &mem, label = "kotor", button = 1 })
+    @require(&t, click_labeled{ &p, &app, &mailbox, &mem, label = "Fold all", button = 0 })
+    @expect(&t, desk::is_folded{ settings = app.settings, server = sh, project = 1 } and desk::is_folded{ settings = app.settings, server = sh, project = 2 })
+    @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+}
+
+// The folds are written with the settings and read back; a file of version 1 has none; a fold
+// that is not one is left out; past FOLDS_MOST the oldest goes.
+#test
+fn keeps_the_folds_in_the_settings { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let layouts = try desk::make_layouts{ heap = &h }
+    let mut settings = desk::Settings{ .. }
+    @require(&t, desk::set_folded{ &settings, server = 18446744073709551615, project = 0, folded = true })
+    @require(&t, desk::set_folded{ &settings, server = 7, project = 4294967295, folded = true })
+    @expect(&t, not desk::set_folded{ &settings, server = 7, project = 4294967295, folded = true })
+    let text = try write_text{ &h, settings, layouts }
+    let read = try desk::read_settings{ text, heap = &h }
+    // read back, both, the oldest first
+    @expect(&t, read.settings.fold_count == 2 and desk::is_folded{ settings = read.settings, server = 18446744073709551615, project = 0 } and desk::is_folded{ settings = read.settings, server = 7, project = 4294967295 })
+    @expect(&t, try write_text{ &h, settings = read.settings, layouts = read.layouts } == text)
+    // version 1: none
+    let old = try desk::read_settings{ text = "{\"version\":1,\"theme\":\"light\"}", heap = &h }
+    @expect(&t, old.settings.fold_count == 0 and old.settings.theme == ui::ThemeChoice::light)
+    // no server, a string, a project past u32: left out; the rest read
+    let mixed = try desk::read_settings{ text = "{\"version\":2,\"folds\":[{\"project\":3},{\"server\":\"x\"},{\"server\":5,\"project\":4294967296},{\"server\":5,\"project\":3,\"later\":[1]}]}", heap = &h }
+    @expect(&t, mixed.settings.fold_count == 1 and desk::is_folded{ settings = mixed.settings, server = 5, project = 3 })
+    // a fold that is no object refuses the file
+    @expect(&t, not (desk::read_settings{ text = "{\"version\":2,\"folds\":[3]}", heap = &h } is ok))
+    // past the most: the oldest dropped
+    let mut full = desk::Settings{ .. }
+    for k in 0..desk::FOLDS_MOST + 1 { _ = desk::set_folded{ settings = &full, server = 1, project = @as(u32, k + 1), folded = true } }
+    @expect(&t, full.fold_count == desk::FOLDS_MOST and not desk::is_folded{ settings = full, server = 1, project = 1 } and desk::is_folded{ settings = full, server = 1, project = 2 })
+}
+
+// ---- a thread shown
+
+// Show in Threads, a thread followed from elsewhere and a thread just made unfold its project and
+// bring its row into view, far down a long list.
+#test
+fn shows_a_thread_unfolded_and_in_view { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_demo_app{ heap = &h, servers = 1 }
+    for k in 0..200 { try add_thread{ c = &app.client, id = @as(u64, 100 + k), project = 1 } }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mut p = try make_tree_ui{ heap = &h, width = 300, height = 400, scale = 1.0 }
+    let sh = get_local_hash{}
+    step_panel{ &p, &app, &mailbox, &mem, count = 3 }
+    // Show in Threads: kotor's audio thread
+    app.tree_reveal = 8
+    step_panel{ &p, &app, &mailbox, &mem, count = 4 }
+    @expect(&t, not desk::is_folded{ settings = app.settings, server = sh, project = 2 })
+    let tree = ui::find_node{ ui = p.ui, path = "tree" } ifnull { return missing_node }
+    let audio = find_labeled{ ui = p.ui, label = "audio: streams" } ifnull { return missing_node }
+    // in view, whole
+    @expect(&t, audio.rect.y >= tree.rect.y and audio.rect.y + audio.rect.h <= tree.rect.y + tree.rect.h)
+    // followed from elsewhere (its tab focused): zlang folded, then the thread unfolds it, at the top
+    @require(&t, desk::set_folded{ settings = &app.settings, server = sh, project = 1, folded = true })
+    desk::show_thread{ &app, &mailbox, &mem, thread = 3 }
+    app.focus.tab = app.want
+    step_panel{ &p, &app, &mailbox, &mem, count = 4 }
+    @expect(&t, not desk::is_folded{ settings = app.settings, server = sh, project = 1 })
+    let editor = find_labeled{ ui = p.ui, label = "ui: multi-line editor" } ifnull { return missing_node }
+    @expect(&t, editor.rect.y >= tree.rect.y and editor.rect.y + editor.rect.h <= tree.rect.y + tree.rect.h)
+    // a thread made: shown when the server lists it
+    @require(&t, desk::set_folded{ settings = &app.settings, server = sh, project = 2, folded = true })
+    app.client.made_thread = 400
+    @expect(&t, desk::take_made_thread{ &app, &mailbox, &mem })
+    step_panel{ &p, &app, &mailbox, &mem, count = 2 }
+    // not listed yet: waiting, kotor still folded
+    @expect(&t, app.tree_reveal == 400 and desk::is_folded{ settings = app.settings, server = sh, project = 2 })
+    try add_thread{ c = &app.client, id = 400, project = 2 }
+    step_panel{ &p, &app, &mailbox, &mem, count = 4 }
+    @expect(&t, app.tree_reveal == 0 and not desk::is_folded{ settings = app.settings, server = sh, project = 2 })
+    @expect(&t, find_labeled{ ui = p.ui, label = "New thread" } != null)
+    @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+}
+
+// ---- new threads
+
+// Ctrl+N: in the project of the thread focused last, else the first project; a project's button:
+// in that project.
+#test
+fn starts_a_thread_in_the_project_of_the_thread_focused_last { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_demo_app{ heap = &h, servers = 1 }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    // no thread focused: the first project
+    @expect(&t, desk::find_new_thread_project{ app } == 1)
+    desk::show_thread{ &app, &mailbox, &mem, thread = 5 }
+    app.focus.tab = app.want
+    // kotor's thread focused: kotor
+    @expect(&t, desk::find_new_thread_project{ app } == 2)
+    _ = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    desk::do_command{ &app, &mailbox, &mem, command = desk::Command::new_thread }
+    let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    @expect(&t, sent == "{\"type\":\"new_thread\",\"request\":1,\"project\":2}")
+    // zlang's button
+    let mut p = try make_tree_ui{ heap = &h, width = 300, height = 400, scale = 1.0 }
+    step_panel{ &p, &app, &mailbox, &mem, count = 3 }
+    @require(&t, click_labeled{ &p, &app, &mailbox, &mem, label = "New thread in zlang", button = 0 })
+    let asked: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    @expect(&t, asked == "{\"type\":\"new_thread\",\"request\":2,\"project\":1}")
+    // the button is not the row: zlang stays open
+    @expect(&t, not desk::is_folded{ settings = app.settings, server = get_local_hash{}, project = 1 })
+}
+
+// ---- what is drawn
+
+// A folded project says what its threads are doing, in the language's plurals: "1 running",
+// "1 approval", "2 approvals"; en-XA's words are the test language's.
+#test
+fn sums_up_a_folded_projects_threads { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_demo_app{ heap = &h, servers = 1 }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mut p = try make_tree_ui{ heap = &h, width = 480, height = 400, scale = 1.0 }
+    step_panel{ &p, &app, &mailbox, &mem, count = 3 }
+    // kotor: one running, no approval; zlang open: no summary
+    @expect(&t, has_shape{ ui = p.ui, text = "1 running" } and not has_shape{ ui = p.ui, text = "1 approval" })
+    list::items{ list = app.client.threads }[4].approvals = 1
+    step_panel{ &p, &app, &mailbox, &mem, count = 2 }
+    @expect(&t, has_shape{ ui = p.ui, text = "1 approval" })
+    list::items{ list = app.client.threads }[6].approvals = 1
+    step_panel{ &p, &app, &mailbox, &mem, count = 2 }
+    @expect(&t, has_shape{ ui = p.ui, text = "2 approvals" })
+    // a thread waiting: "approval" for its age
+    @expect(&t, has_shape{ ui = p.ui, text = "approval" })
+    p.ui.lang = l10n::pick_tag{ tag = "en-XA" }
+    step_panel{ &p, &app, &mailbox, &mem, count = 3 }
+    // en-XA: no English left, the summaries bracketed
+    @expect(&t, not has_shape{ ui = p.ui, text = "1 running" } and not has_shape{ ui = p.ui, text = "2 approvals" })
+    let mut bracketed: u32 = 0
+    for c in p.ui.draw.cmds[..@as(usize, p.ui.draw.count)] {
+        if c is text{ text = span } {
+            let s = ui::get_text{ ui = p.ui, span }
+            if s.len > 3 and s[..3] == "⟦" { bracketed = bracketed + 1 }
+        }
+    }
+    @expect(&t, bracketed >= 4)
+    @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+}
+
+// Each level indents 18 units with its guide line 7 in, a border wide, as high as the row: the
+// rows of zlang's threads at 8 (the list's padding) and 26, the review at 44; at scale 1.5 in
+// pixels: 12, 39, 66, the lines 2 wide.
+fn check_guides { mut t: Test, mut mem: Mem, mut threads: Threads, scale: f32, pad: i32, step: i32, at: i32, width: i32 } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_demo_app{ heap = &h, servers = 1 }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mut p = try make_tree_ui{ heap = &h, width = 480, height = 600, scale }
+    step_panel{ &p, &app, &mailbox, &mem, count = 3 }
+    let zlang = find_labeled{ ui = p.ui, label = "zlang" } ifnull { return missing_node }
+    let running = find_labeled{ ui = p.ui, label = "zultree: connections" } ifnull { return missing_node }
+    let review = find_labeled{ ui = p.ui, label = "review: conn.ctx" } ifnull { return missing_node }
+    @expect(&t, zlang.rect.x == pad and running.rect.x == pad + step and review.rect.x == pad + 2 * step)
+    // the lines: one beside the running thread's row, two beside the review's, each as high as it
+    let border = p.ui.theme.border
+    let mut beside_running: u32 = 0
+    let mut beside_review: u32 = 0
+    for c in p.ui.draw.cmds[..@as(usize, p.ui.draw.count)] {
+        let rect{ rect, style, clip } = c else { continue }
+        if style.fill != border or rect.w != width { continue }
+        if rect.y == running.rect.y and rect.h == running.rect.h and rect.x == pad + at { beside_running = beside_running + 1 }
+        if rect.y == review.rect.y and rect.h == review.rect.h and (rect.x == pad + at or rect.x == pad + step + at) { beside_review = beside_review + 1 }
+    }
+    @expect(&t, beside_running == 1 and beside_review == 2)
+}
+
+
+#test
+fn draws_the_guides_at_scale_1 { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    try check_guides{ &t, &mem, &threads, scale = 1.0, pad = 8, step = 18, at = 7, width = 1 }
+}
+
+#test
+fn draws_the_guides_at_scale_1_5 { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    try check_guides{ &t, &mem, &threads, scale = 1.5, pad = 12, step = 27, at = 11, width = 2 }
+}

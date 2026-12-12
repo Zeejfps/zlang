@@ -305,6 +305,36 @@ namespace ui {
         rows.jumped = true
     }
 
+    // Moves the view of the row list named `id` (as begin_row_list is given it, in the same id
+    // scope, before it this frame) the least that shows row `index`: its top at the view's top
+    // when it is above, its bottom at the view's bottom when it is below (its top, when it is
+    // taller than the view), nothing when it is in view. A row not measured counts the estimate.
+    // A list with no last frame (not shown) has no view to measure: the row's top goes to its top.
+    fn reveal_row { mut ui: Ui, id: []u8, mut rows: RowCache, index: u32 } {
+        let n = rows.keys.len
+        if @as(usize, index) >= n { return }
+        let last = scroll::find_last{ ui, id = make_id{ ui, name = id } } ifnull {
+            scroll_to_row{ &rows, index }
+            return
+        }
+        let view_h = @as(i64, pick_max_i32{ a = 0, b = last.view_h })
+        let total = rows::find_top{ rows, index = n }
+        let max = if total > view_h { total - view_h } else { 0 }
+        let cur = if rows.pinned { max } else { rows::find_top{ rows, index = @as(usize, rows.anchor) } + @as(i64, rows.offset) }
+        let top = rows::find_top{ rows, index = @as(usize, index) }
+        let bottom = rows::find_top{ rows, index = @as(usize, index) + 1 }
+        if top < cur or bottom - top > view_h {
+            scroll_to_row{ &rows, index }
+            return
+        }
+        if bottom <= cur + view_h { return }
+        let spot = rows::locate{ rows, y = bottom - view_h }
+        rows.anchor = @as(u32, spot.row)
+        rows.offset = hold_pixels{ v = spot.offset }
+        rows.pinned = false
+        rows.jumped = true
+    }
+
     // Row `index`'s measured height, in pixels; null when it is not measured.
     fn get_row_height { rows: RowCache, index: u32 } -> ?i32 {
         if @as(usize, index) >= rows.heights.len { return null }

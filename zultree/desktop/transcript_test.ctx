@@ -64,14 +64,6 @@ fn frees_the_views_of_threads_no_longer_listed { mut t: Test, mut mem: Mem } -> 
     @expect(&t, list::items{ list = app.views }[0].thread == 8)
 }
 
-// Two threads whose ids differ only in their top bits have rows of their own.
-#test
-fn keys_tree_rows_by_every_bit_of_an_id { mut t: Test } -> ! {
-    @expect(&t, desk::make_tree_key{ kind = desk::TREE_THREAD, id = 1 } != desk::make_tree_key{ kind = desk::TREE_THREAD, id = 0x1000000000000001 })
-    @expect(&t, desk::make_tree_key{ kind = desk::TREE_THREAD, id = 7 } != desk::make_tree_key{ kind = desk::TREE_PROJECT, id = 7 })
-    @expect(&t, desk::make_tree_key{ kind = desk::TREE_THREAD, id = 0 } > 2)
-}
-
 // The transcript's text is one selection (panels.ctx, ui/PLAN.md §12.12): a click on an entry's
 // text gives the list the focus, Ctrl+A selects every entry, and Ctrl+C copies them all, those
 // scrolled out of view from the client's data, each entry its heading and its text, entries

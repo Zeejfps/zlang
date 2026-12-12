@@ -37,14 +37,23 @@ namespace desk {
         want: u64,                          // a tab to focus in its window's next frame (0: none)
         raise: ?u8,                         // the root whose window the host brings forward with the keyboard
         listings: u64,                      // the client's thread lists the tabs were last matched to
-        project: u32,                       // the project picked in Threads (0: none)
+        others: list::List(OtherServer, heap::Heap),    // servers besides App.server (panels.ctx)
         filter: [256]u8, filter_len: usize, // Threads' filter
         path: [1024]u8, path_len: usize,    // Add project's field
+        add_server: i32,                    // Add project's server (0: the app's own; then `others`')
         name: [64]u8, name_len: usize,      // Save layout as's field
         drafts: list::List(Draft, heap::Heap),
         views: list::List(TranscriptView, heap::Heap),
-        tree_cache: ui::RowCache,                   // Threads' tree as a row list (panels.ctx), its rows made each frame
+        // Threads' tree as a row list (panels.ctx), its rows made each frame, and the scratch
+        // lists that makes them with; a thread to show (its project unfolded, its row in view), the
+        // thread followed when Threads last looked, the key of a row to bring into view and of one
+        // to give the focus to (0: none), and the row whose menu is open (opened by the Menu key).
+        tree_cache: ui::RowCache,
         tree_rows: list::List(TreeRow, heap::Heap), tree_keys: list::List(u64, heap::Heap), tree_order: list::List(usize, heap::Heap),
+        tree_parent: list::List(usize, heap::Heap), tree_first: list::List(usize, heap::Heap), tree_last: list::List(usize, heap::Heap),
+        tree_next: list::List(usize, heap::Heap), tree_shown: list::List(bool, heap::Heap),
+        tree_reveal: u64, tree_followed: u64, tree_scroll: u64, tree_focus: u64,
+        tree_menu: TreeRow, tree_menu_keyed: bool,
         settings: Settings,
         now: u64,                           // the wall clock at the turn, milliseconds since 1970
         adding: bool, saving: bool, configuring: bool, about: bool,     // the dialogs open
@@ -54,12 +63,18 @@ namespace desk {
 
     fn make_app { client: client::Client, server: []u8, heap: *mut heap::Heap, layouts: Layouts, settings: Settings } -> App {
         return App{
-            client, server, heap, layouts, tabs = make_thread_tabs{ heap }, focus = Focus{ .. }, want = 0, raise = null, listings = 0, project = 0,
-            filter = [0; 256], filter_len = 0, path = [0; 1024], path_len = 0, name = [0; 64], name_len = 0,
+            client, server, heap, layouts, tabs = make_thread_tabs{ heap }, focus = Focus{ .. }, want = 0, raise = null, listings = 0,
+            others = list::new(OtherServer){ realloc = heap::alloc, heap },
+            filter = [0; 256], filter_len = 0, path = [0; 1024], path_len = 0, add_server = 0, name = [0; 64], name_len = 0,
             drafts = list::new(Draft){ realloc = heap::alloc, heap }, views = list::new(TranscriptView){ realloc = heap::alloc, heap },
             tree_cache = ui::make_row_cache{ heap, guess = 28.0, follow = false },
             tree_rows = list::new(TreeRow){ realloc = heap::alloc, heap }, tree_keys = list::new(u64){ realloc = heap::alloc, heap },
-            tree_order = list::new(usize){ realloc = heap::alloc, heap }, settings, now = 0,
+            tree_order = list::new(usize){ realloc = heap::alloc, heap },
+            tree_parent = list::new(usize){ realloc = heap::alloc, heap }, tree_first = list::new(usize){ realloc = heap::alloc, heap },
+            tree_last = list::new(usize){ realloc = heap::alloc, heap }, tree_next = list::new(usize){ realloc = heap::alloc, heap },
+            tree_shown = list::new(bool){ realloc = heap::alloc, heap },
+            tree_reveal = 0, tree_followed = 0, tree_scroll = 0, tree_focus = 0, tree_menu = TreeRow{ .. }, tree_menu_keyed = false,
+            settings, now = 0,
             adding = false, saving = false, configuring = false, about = false, dirty = false, quit = false,
         }
     }
@@ -76,7 +91,7 @@ namespace desk {
     }
 
     fn count_rest { app: App } -> u64 {
-        return @hash(app.focus) +% @as(u64, app.client.next_request) +% @as(u64, app.project) +% app.want +% @as(u64, app.layouts.current)
+        return @hash(app.focus) +% @as(u64, app.client.next_request) +% app.tree_reveal +% app.want +% @as(u64, app.layouts.current)
             +% @hash(app.settings) +% @as(u64, app.adding) +% @as(u64, app.saving) +% @as(u64, app.configuring) +% @as(u64, app.about)
     }
 
@@ -173,24 +188,34 @@ namespace desk {
         return app.client.listings == 0 or find_thread{ client = app.client, id = thread } != null
     }
 
-    // The project a new thread goes to: the followed thread's, else the one picked in Threads,
-    // else the first. Null when there is none.
+    // The project a new thread goes to (Ctrl+N): the project of the thread focused last (the one
+    // followed), else the first. Null when there is none.
     fn find_new_thread_project { app: App } -> ?u32 {
         if let th = find_thread{ client = app.client, id = find_followed_thread{ app } } { return th.project }
         let projects = list::items{ list = app.client.projects }
-        for p in projects { if p.id == app.project { return p.id } }
         if projects.len > 0 { return projects[0].id }
         return null
     }
 
-    // A new thread in the project of find_new_thread_project, its tab opened when it comes
-    // (`take_made_thread`); with no project, Add project's dialog.
+    // A new thread in the project of find_new_thread_project; with no project, Add project's dialog.
     fn ask_thread { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         let project = find_new_thread_project{ app } ifnull {
-            app.adding = true
+            open_add_project{ &app }
             return
         }
+        ask_thread_in{ &app, &mailbox, &mem, project }
+    }
+
+    // A new thread in `project` of the app's server, its tab opened and its row shown in Threads
+    // when it comes (take_made_thread).
+    fn ask_thread_in { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: u32 } {
         client::ask_new_thread{ client = &app.client, &mailbox, &mem, project } iferr {}
+    }
+
+    // Add project's dialog, opened on the app's own server.
+    fn open_add_project { mut app: App } {
+        app.adding = true
+        app.add_server = 0
     }
 
     // ---- commands
@@ -220,7 +245,7 @@ namespace desk {
     fn do_command { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, command: Command } {
         match command {
             new_thread => { ask_thread{ &app, &mailbox, &mem } }
-            add_project => { app.adding = true }
+            add_project => { open_add_project{ &app } }
             quit => { app.quit = true }
             settings => { app.configuring = true }
             threads => { focus_panel{ &app, tab = TAB_THREADS } }
@@ -230,10 +255,11 @@ namespace desk {
         }
     }
 
-    // The thread the last new thread made, opened: at the turn's start.
+    // The thread the last new thread made, opened and shown in Threads: at the turn's start.
     fn take_made_thread { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } -> bool {
         let made = client::take_made_thread{ client = &app.client } ifnull { return false }
         show_thread{ &app, &mailbox, &mem, thread = made }
+        app.tree_reveal = made
         return true
     }
 
@@ -348,7 +374,7 @@ namespace desk {
         }
         _ = note_focus{ focus = &app.focus, layout = app.layouts.layout, root, focused = pick_focused_group{ pressed = dock.pressed, keyed = dock.keyed, active } }
         if let thread = show_in_threads {
-            if let th = find_thread{ client = app.client, id = thread } { app.project = th.project }
+            app.tree_reveal = thread
             focus_panel{ &app, tab = TAB_THREADS }
         }
     }
@@ -548,7 +574,7 @@ namespace desk {
 
     fn get_state_color { ui: ui::Ui, state: client::State } -> ui::Color {
         let t = ui.theme
-        return match state { connected => t.success, connecting => t.warning, down => t.text_disabled, refused => t.danger }
+        return match state { connected => t.success, connecting => t.info, down => t.text_muted, refused => t.danger }
     }
 
     fn get_state_word { state: client::State, lang: l10n::Lang } -> []u8 {
@@ -582,22 +608,45 @@ namespace desk {
         return row
     }
 
-    // Add a project: the path of a git repo on the server's machine.
+    // Add a project: the path of a git repo on a server's machine; with several servers, which
+    // server (a fixed line below says when the app has no link to the one picked).
     fn show_add_project { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         let t = ui.theme
         let lang = ui.lang
         let d = ui::begin_dialog{ &ui, title = tr::add_project_title{ lang }, open = &app.adding, opts = ui::Opts{ box = get_dialog_box{ width = 460.0 }, .. } }
         if d.open {
             ui::add_text{ &ui, text = tr::add_project_text{ lang }, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            let servers = count_servers{ app }
+            if app.add_server < 0 or app.add_server >= @as(i32, servers) { app.add_server = 0 }
+            if servers > 1 {
+                let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::center, .. }, .. } }
+                ui::add_label{ &ui, text = tr::add_project_server{ lang }, opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = t.font_size * 5.0 }, .. }, .. } }
+                let mut names: [16][]u8
+                let count = @min(@as(usize, servers), names.len)
+                for k in 0..count { names[k] = get_server_name{ server = get_server_address{ app, server = @as(u32, k) }, lang } }
+                _ = ui::add_combo{ &ui, label = "project server", value = &app.add_server, items = names[..count], opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+                ui::end{ &ui, scope = row }
+            }
+            let server = @as(u32, app.add_server)
             let mut path = ui::TextBuf{ bytes = app.path[..], len = app.path_len }
             let entered = ui::add_text_field{ &ui, label = "project path", text = &path, rules = ui::TextRules{ hint = tr::add_project_hint{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
             app.path_len = path.len
+            let linked = has_link{ server }
+            if servers > 1 {
+                // The line is there, empty or not, so the dialog keeps its size.
+                let mut note: []u8 = ""
+                if not linked {
+                    ui::write_fmt{ &ui, text = tr::add_project_no_link{ lang, server = get_server_name{ server = get_server_address{ app, server }, lang }, _ } }
+                    note = ui::take_text{ &ui }
+                }
+                ui::add_text{ &ui, text = note, style = ui::TextStyle{ color = t.danger, wrap = true, .. }, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * 2.6 }, .. } }
+            }
             let empty = trim{ text = app.path[..app.path_len] }.len == 0
             let buttons = begin_buttons{ &ui }
             if ui::add_button{ &ui, label = tr::button_cancel{ lang }, opts = ui::Opts{ .. } } { app.adding = false }
-            let add = ui::add_button{ &ui, label = tr::button_add{ lang }, opts = ui::Opts{ enabled = not empty, .. } }
+            let add = ui::add_button{ &ui, label = tr::button_add{ lang }, opts = ui::Opts{ enabled = not empty and linked, .. } }
             ui::end{ &ui, scope = buttons }
-            if (add or entered) and not empty {
+            if (add or entered) and not empty and linked {
                 client::ask_add_project{ client = &app.client, &mailbox, &mem, path = trim{ text = app.path[..app.path_len] } } iferr {}
                 app.path_len = 0
                 app.adding = false

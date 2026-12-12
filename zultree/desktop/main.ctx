@@ -13,6 +13,8 @@
 //   --data DIR           the server's data folder, for the local token (default the server's own)
 //   --token TOKEN        the token to say hello with, instead of the local one
 //   --thread ID          a thread whose tab opens at the start
+//   --demo N             no server: made-up projects and threads (demo.ctx) on N servers (1 to 3),
+//                        for pictures of the Threads panel; no settings are written
 //   --app-data DIR       the app's own folder, where settings.json keeps the settings and the
 //                        layouts (default %LOCALAPPDATA%\zultree\desktop, ~/.local/share/zultree/desktop)
 //   --shots DIR          when it stops, every window's last frame as DIR/zultree-dock-NAME.png
@@ -57,6 +59,7 @@ const DOCK_UIS: usize = 10
 struct Options {
     host: ui_desk::Options,
     server: []u8, data: ?[]u8, token: ?[]u8, thread: u64,
+    demo: u32,                      // --demo's servers; 0: the real server
     app_data: ?[]u8, shots: ?[]u8,
     theme_given: bool,              // --theme was given: it is used over the settings'
     wait: f32,                      // headless: seconds to draw for; 0: two frames
@@ -67,7 +70,7 @@ fn main {
     mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args,
 } -> i32 {
     let opts = read_options{ &io, args } ifnull {
-        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree [--server HOST:PORT] [--data DIR] [--token TOKEN] [--thread ID] [--app-data DIR] [--shots DIR] [--font PATH] [--icons PATH] [--lang TAG] [--theme dark|light|system] [--scale S] [--size WxH] [--headless] [--wait S] [--shot PATH] [--script PATH] [--frames N]" } }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree [--server HOST:PORT] [--data DIR] [--token TOKEN] [--thread ID] [--demo N] [--app-data DIR] [--shots DIR] [--font PATH] [--icons PATH] [--lang TAG] [--theme dark|light|system] [--scale S] [--size WxH] [--headless] [--wait S] [--shot PATH] [--script PATH] [--frames N]" } }
         return 2
     }
     let address = net::parse_address{ text = opts.server } iferr {
@@ -78,7 +81,7 @@ fn main {
     let mut token: []u8 = ""
     if let given = opts.token {
         token = given
-    } else {
+    } else if opts.demo == 0 {
         client::read_local_token{ &fs, &proc, data = opts.data, into = &local } iferr err{ error } {
             if error is std::fs::not_found {
                 io::eprint_fmt{ &io, text = @fmt("zultree: no local token: start zultree-server on this machine first, or give --token\n") }
@@ -121,9 +124,9 @@ fn main {
     // connection's task, from std's heap.
     let mut h = heap::new{ &mem }
     let loaded = desk::load_settings{ &fs, &mem, heap = &h, dir = folder }
-    // A later version's settings are left as they are: this run writes none.
-    let frozen = loaded is newer
-    if frozen { io::eprint_fmt{ &io, text = @fmt("zultree: the settings in {} are a later version's: they are used as the defaults and not written\n", folder) } }
+    // A later version's settings are left as they are: this run writes none; nor does a demo.
+    let frozen = loaded is newer or opts.demo > 0
+    if loaded is newer { io::eprint_fmt{ &io, text = @fmt("zultree: the settings in {} are a later version's: they are used as the defaults and not written\n", folder) } }
     let stored: ?desk::Stored = if loaded is read{ stored } { stored } else { null }
     let layouts = if let s = stored { s.layouts } else { desk::make_layouts{ heap = &h } iferr {
         io::eprintln{ &io, s = utf8::from_literal{ "zultree: out of memory" } }
@@ -143,23 +146,37 @@ fn main {
     random::fill{ &random, into = seed[..] }
     let mut fresh: [48]u8
     let fresh_len = desk::make_fresh_name{ bytes = seed, into = &fresh }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mut boxed = client::new_mailbox{ heap = &h }
+    // A demo has no connection: its mailbox says connected, and nothing comes into it.
+    if opts.demo > 0 { boxed.state = client::State::connected }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = boxed }
     // The task wakes the window's wait with SDL's thread-safe calls alone (ui_sdl::Waking).
     let waker = ui_sdl::make_waker{ &sdl }
     let mut link: task::Task(!)
-    task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, server = client::Server{ address, host = opts.server, token }, wake = ui_sdl::wake{ waking = &sdl, waker, _ }, _ } } iferr {
-        io::eprintln{ &io, s = utf8::from_literal{ "zultree: can't start the connection's task" } }
-        return 1
+    let linked = opts.demo == 0
+    if linked {
+        task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, server = client::Server{ address, host = opts.server, token }, wake = ui_sdl::wake{ waking = &sdl, waker, _ }, _ } } iferr {
+            io::eprintln{ &io, s = utf8::from_literal{ "zultree: can't start the connection's task" } }
+            return 1
+        }
     }
     let mut app = desk::make_app{ client = client::new_client{ heap = &h }, server = opts.server, heap = &h, layouts, settings }
+    if opts.demo > 0 {
+        let wall = clock::read_wall{ &clock }
+        app.now = if wall > 0 { @as(u64, wall) / 1000000 } else { 0 }
+        desk::add_demo_data{ &app, servers = opts.demo } iferr {
+            io::eprintln{ &io, s = utf8::from_literal{ "zultree: out of memory" } }
+            return 1
+        }
+    }
     if opts.thread != 0 { desk::show_thread{ &app, &mailbox, &mem, thread = opts.thread } }
     let mut log: [16384]u8
     let code = run{ &io, &sdl, lib = fonts_lib, &mem, &clock, &mailbox, face, icons, &heap, clip_heap = &h, &fs, app, opts, forced, system_lang, folder, fresh = fresh[..fresh_len], frozen, log = log[..] } iferr err{ error } {
         ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
-        _ = task::cancel{ &threads, task = &link }
+        if linked { _ = task::cancel{ &threads, task = &link } }
         return 1
     }
-    _ = task::cancel{ &threads, task = &link }
+    if linked { _ = task::cancel{ &threads, task = &link } }
     io::flush{ &io }
     return code
 }
@@ -176,7 +193,7 @@ fn pick_lang { forced: ?l10n::Lang, settings: desk::Settings, system_lang: l10n:
 fn read_options { mut io: Io, args: Args } -> ?Options {
     let mut o = Options{
         host = ui_desk::make_options{ width = 1440.0, height = 900.0, theme = ui::ThemeChoice::system },
-        server = SERVER_DEFAULT, data = null, token = null, thread = 0, app_data = null, shots = null, theme_given = false, wait = 0.0,
+        server = SERVER_DEFAULT, data = null, token = null, thread = 0, demo = 0, app_data = null, shots = null, theme_given = false, wait = 0.0,
     }
     let mut i: usize = 0
     while i < args.len {
@@ -206,6 +223,10 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
             let n = ui_test::parse_int{ s = v } ifnull { return null }
             if n < 1 { return null }
             o.thread = @as(u64, n)
+        } else if slice::eq_bytes{ a, b = "--demo" } {
+            let n = ui_test::parse_int{ s = v } ifnull { return null }
+            if n < 1 or n > 3 { return null }
+            o.demo = @as(u32, n)
         } else if slice::eq_bytes{ a, b = "--wait" } {
             let s = ui_test::parse_decimal{ s = v } ifnull { return null }
             if not (s > 0.0) or s > 600.0 { return null }

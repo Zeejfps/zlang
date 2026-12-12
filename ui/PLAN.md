@@ -1853,7 +1853,7 @@ binding.
 | 12.8 | widgets, fonts, tools | `ui::Icon`, `ui::lucide::*` (generated), `paint_icon`, `add_icon`, `Opts.icon`, `Theme.icons`; `ui_fonts::add_icon_face`, `ui_desk::add_icons` |
 | 12.9 | core, widgets, sdl, desk | `ui::Cursor` (`resize_nwse`, `resize_nesw`, `crosshair`, `not_allowed`, `wait`, `progress`, `grab`, `grabbing`), `hold_cursor`, `show_busy`; every stock widget's look; ui_sdl: `Looks`, `show_cursor`, `decide_cursor_window`, `note_pointer`, `find_cursor_font`, `draw_cursor_image`, `measure_cursor`, `get_cursor_scale`, `get_system_cursor`, `get_cursor_icon` |
 | 12.10 | sdl, desk | `ui_sdl::Waking`, `Waker`, `make_waker`, `wake`, `Event::woken`, `FOREVER`, `get_sooner`, `count_wait_ms`; ui_desk: the wait with no end (`Desk.most`), the wake as a turn's event, `ask_tick` |
-| 12.11 | core, gallery | the row list: `RowCache` (`make_row_cache`, `insert_rows`, `remove_rows`, `sync_rows`, `touch_row`, `forget_row_heights`, `pin_rows`, `scroll_to_row`, `count_rows`, `get_row_height`, `find_row_top`), `begin_row_list` (`RowList`: `pinned`, `near_top`), `begin_list_item`; the long text: `TextLines` (`make_text_lines`, `count_text_lines`), `add_long_text`; the gallery's list page |
+| 12.11 | core, gallery | the row list: `RowCache` (`make_row_cache`, `insert_rows`, `remove_rows`, `sync_rows`, `touch_row`, `forget_row_heights`, `pin_rows`, `scroll_to_row`, `reveal_row`, `count_rows`, `get_row_height`, `find_row_top`), `begin_row_list` (`RowList`: `pinned`, `near_top`), `begin_list_item`; the long text: `TextLines` (`make_text_lines`, `count_text_lines`), `add_long_text`; the gallery's list page; widgets: `TreeGuides`, `add_tree_guides` (a tree drawn as rows: zultree's Threads) |
 | 12.13 | core, widgets, sdl, gallery | the multi-line editor: `TextEdit` (the program's: `make_text_edit`, `free_text_edit`, `get_edit_text`, `set_edit_text`, `insert_edit_text`, `select_edit_text`, `clear_edit_history`; `most`, `history_most`), `EditorRules` (`EnterKey`, `TabKey`), `add_text_editor` (`Editing`: `submitted`, `changed`, `up_at_top`, `down_at_end`), its context menu; core: `text::Change`, `note_change`, `text::find_line`, `splice_text_lines`, `break_long_text`, `add_edited_text` (`EditMarks`), `find_text_line`, `locate_text_caret` (`TextCaret`), `pick_text_line`, `get_hover`, `get_hot`, `count_typed`, `count_paste`, `get_typed`, `get_paste`, `carry_input`, `Capacity.paste`, `give_heap` (copy and paste buffers grown on demand), `copy_text` into the copy buffer, `copy_whole_text`; sdl: a paste of any length; the gallery's editor page |
 | 12.12 | core, widgets, desk, gallery | selectable text: `TextSpot` (`END_PART`, `END_AT`), `TextSelection` (`make_text_selection`, `has_selection`, `clear_selection`, `select_all`), `SelectOpts` (`focus`, `first`), `Selecting`, `begin_selection`, `end_selection`, `add_selectable_text`, `add_selectable_long_text`, `copy_selection`, `get_row_keys`, `Capacity.copy`, `ProblemKind::selection_misused`; `press_over`; `KeyStroke.after_press`; `text::pick_unit`, and the words and characters moved from the text field (`text::step_char`, `find_word`, `find_paragraph`, `snap_caret`, ...); widgets: `add_selection_menu`; the gallery's list page selectable |
 | 16 | kui (kotor) | panel placement modes, border painter, label, button, check and toggle, slider, progress, list with prototype rows and scroll bar, text block with the original's wrap rules, 3D view slot, tooltip |
@@ -3734,6 +3734,18 @@ held every element and line drawn and the app showed only its last 200 KB.
   one of 1,000, and a megabyte of text the same as ten kilobytes; nothing the list or the long
   text does grows with the content but the program's cache and the n-step work after a change of
   width or an insert in the middle.
+- **A row brought into view, and a tree drawn as rows** (added for zultree's Threads tree,
+  2026-12-12). `reveal_row{ &ui, id, &rows, index }`, called before `begin_row_list` in the same
+  id scope, moves the view the least that shows the row: its top to the view's top when it is
+  above, its bottom to the view's bottom when below (its top when it is taller than the view),
+  nothing when it is in view; with no last frame, its top at the top (`ui/tests/rows`,
+  `reveals_a_row_by_the_least_move`). A tree whose rows are a row list cannot nest its children in
+  its rows, so its levels are drawn a row at a time: `add_tree_guides{ &ui, depth, guides }`
+  (`ui/widgets/tree.ctx`, `TreeGuides`: `step` 18 units a level, the line `at` 7 in, the theme's
+  border width and colour unless given), recorded first in a row element with no gap and no
+  padding across, is a column a level, as high as the row, with its guide line; rows stacked with
+  no gap make one line a level (`ui/tests/widgets`, `draws_a_trees_guides_by_the_row`: the
+  lines' rectangles at scales 1 and 1.5).
 - **The fixed-height list stays.** `begin_list` (stage 12) is a list of rows of one height with a
   selection and a cursor the keys move: the data page's and the table's. It shares the region and
   its bars with the row list and is not made a case of it: its rows are found by arithmetic, and

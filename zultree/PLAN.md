@@ -357,12 +357,21 @@ Every agent has a mode, and the mode can change between turns:
 - A thread tab whose thread the server no longer lists closes.
 - All text comes from `desktop/strings/*.ftl` (English, and the test language `en-XA`).
 - M6 step 7 built all of this but what the client does not know yet: approvals (M4 step 4; no
-  amber dot, no count of approvals waiting), threads started by agents (M5 step 3; no thread
-  under another), several servers (M7 step 6; one server's row), and what M7 builds: the real
+  count of approvals waiting in the status bar), threads started by agents (M5 step 3), several
+  servers (M7 step 6), and what M7 builds: the real
   transcript and composer (§6.2, §6.3; drafts are kept while the app runs), the diff view and the
   todo lists (Changes and Todos only say which thread they follow). M6 step 11 made the composer
   the multi-line editor: Enter sends, Shift+Enter starts a new line, two to twelve lines high, each
   thread's draft its own editor's text (caret and undo included).
+- The Threads tree (2026-12-12) is built for what the client does not know yet: a thread's
+  `approvals` and `parent` (core's `Thread`, 0 until the protocol carries them: the amber dot,
+  "approval", a folded project's "1 approval", a thread under the thread that started it) and other
+  servers (`App.others`: a root each, folded and filtered like the rest). The app has one link, so
+  a project of another server has its new-thread button disabled, its threads open no tab, and Add
+  project… refuses it ("This app has no connection to …"); M7 step 6 gives each server its link and
+  thread tabs keyed by server. `--demo N` shows made-up data on N servers (`desktop/demo.ctx`,
+  which the tests use too). Folds are `folds` in `settings.json` (version 2; version 1 still
+  reads): a server by the FNV hash of its address, a project by that and its id, at most 256.
 - The Android app is a separate app with its own design, built in M9. Both share `proto/` and
   `core/`.
 

@@ -33,7 +33,11 @@ namespace client {
 
     struct Project { id: u32, path: list::List(u8, heap::Heap) }
 
-    struct Thread { id: u64, project: u32, title: list::List(u8, heap::Heap), running: bool, last_event: u64, last_time: u64 }
+    // A thread as the server lists it. `approvals`: how many of its agents' approvals wait for an
+    // answer; `parent`: the thread whose agent started it (0: a person did). The protocol carries
+    // neither yet (PLAN.md M4 step 4, M5 step 3), so a listed thread has none; the desktop app
+    // shows them when they are there.
+    struct Thread { id: u64, project: u32, title: list::List(u8, heap::Heap), running: bool, last_event: u64, last_time: u64, approvals: u32 = 0, parent: u64 = 0 }
 
     // What a request asked for, to act on its reply.
     enum Asked: u8 { add_project, new_thread, send }
@@ -167,7 +171,7 @@ namespace client {
                     let mut title = new_text{ client }
                     try add_text{ text = &title, bytes = t.title }
                     try list::push{ list = &client.threads, item = Thread{
-                        id = t.id, project = t.project, title, running = t.status == proto::Status::running, last_event = t.last_event, last_time = t.last_time,
+                        id = t.id, project = t.project, title, running = t.status == proto::Status::running, last_event = t.last_event, last_time = t.last_time, ..
                     } }
                 }
             }
