@@ -1,0 +1,7 @@
+== select-en-XA
+node list "list" 0,0 400x300 flags=16 value=0
+node list_row "list/#1000" 0,0 400x34 flags=0 value=0
+node list_row "list/#1001" 0,34 400x48 flags=0 value=1
+node popup "selection 300c674e0a98f0d2" 50,21 140x56 flags=8 value=0
+node menu_item "selection 300c674e0a98f0d2/⟦Çöþý ŏñé⟧" 54,25 132x24 flags=0 value=0
+node menu_item "selection 300c674e0a98f0d2/⟦Ŝéļéçţ åļļ ŏñé ţŵŏ ţ⟧" 54,49 132x24 flags=0 value=0

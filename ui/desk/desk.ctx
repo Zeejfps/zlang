@@ -65,6 +65,8 @@ namespace ui_desk {
         let height = ui::round_pixels{ v = opts.height * (if opts.headless { opts.scale } else { 1.0 }) }
         let mut host = ui_sdl::open_gl_window{ &sdl, realloc, &heap, title,
             width = if opts.headless { 64 } else { width }, height = if opts.headless { 64 } else { height },
+            // A copy longer than this goes through a buffer of its own (ui_sdl::set_clipboard), so
+            // a Ui's copy of any Capacity.copy reaches the OS whole; a paste is cut at this.
             hidden = opts.headless, resizable = not opts.headless, clipboard = 65536 } iferr err{ error } {
             ui_sdl::quit{ &sdl }
             return error

@@ -559,7 +559,7 @@ One stage each, in this order. Steps 1 to 6 are `ui/PLAN.md` section 12.
 - [x] 8. Waking the window from another thread (`ui/PLAN.md` §12.10).
 - [x] 9. The list that only draws what is visible, with its height cache and pinned scrolling
   (`ui/PLAN.md` §12.11).
-- [ ] 10. Selectable text.
+- [x] 10. Selectable text (`ui/PLAN.md` §12.12).
 - [ ] 11. The multi-line editor.
 - [ ] 12. `md/` and markdown display.
 - [ ] 13. `syntax/` and coloured code.

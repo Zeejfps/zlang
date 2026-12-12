@@ -165,24 +165,7 @@ namespace ui {
     // The text is copied.
     fn add_text { mut ui: Ui, text: []u8, style: TextStyle, box: Box } {
         if not tree::can_record{ &ui } { return }
-        let font = style.font ifnull ui.theme.font
-        let size = to_font_size{ ui, size = style.size ifnull ui.theme.font_size }
-        let color = style.color ifnull ui.theme.text
-        if not draw::has_font{ list = ui.draw, font } { report_problem{ &ui, kind = ProblemKind::unknown_font, id = NO_ID } }
-        let span = keep_text{ &ui, text } ifnull { return }
-        let mut e = tree::make_element{ ui, id = NO_ID, kind = tree::Kind::text, axis = Axis::row, box }
-        e.font = font
-        e.text_size = size
-        e.color = color
-        e.text = span
-        e.wrap = style.wrap
-        e.overflow = style.overflow
-        e.text_align = style.align
-        e.effect = to_pixel_effect{ ui, effect = style.effect }
-        e.content_w = text::measure_text{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text }
-        let metrics = text::get_line_metrics{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size }
-        e.line_height = metrics.height
-        e.content_h = metrics.height
+        let e = tree::make_text_element{ &ui, id = NO_ID, text, style, box } ifnull { return }
         _ = tree::add_element{ &ui, e }
     }
 
@@ -293,6 +276,8 @@ namespace ui {
             line_height: i32 = 0,
             first_line: u32 = 0, line_count: u32 = 0,   // its lines in `ui.layout.lines`, set by the layout
             dots: bool = false,                         // its last line is followed by "..."
+            select_lo: u32 = 0, select_hi: u32 = 0,     // bytes of its text shown selected, behind its glyphs (ui/core/select.ctx)
+            select_color: Color = Color{ .. },
             // kind paint: the index of its shape in `paints`. kind host: the slot.
             data: u32 = 0,
             // The size of its content without padding. A text's is measured when it is recorded;
@@ -315,6 +300,31 @@ namespace ui {
             paints: []mut Cmd, paint_count: u32,        // in their element's coordinates; `clip` unused
             roots: []mut Root, root_count: u32,         // in the order they were recorded; roots[0] is the base tree
             seen: []mut Seen,                           // open addressing by id; a power of two long
+        }
+
+        // The element add_text records for `text` (copied into the frame's arena), with `id`:
+        // NO_ID for a plain text, an id for one that takes the pointer (a selectable text). Null
+        // when the arena is full.
+        fn make_text_element { mut ui: Ui, id: Id, text: []u8, style: TextStyle, box: Box } -> ?Element {
+            let font = style.font ifnull ui.theme.font
+            let size = to_font_size{ ui, size = style.size ifnull ui.theme.font_size }
+            let color = style.color ifnull ui.theme.text
+            if not draw::has_font{ list = ui.draw, font } { report_problem{ &ui, kind = ProblemKind::unknown_font, id = NO_ID } }
+            let span = keep_text{ &ui, text } ifnull { return null }
+            let mut e = make_element{ ui, id, kind = Kind::text, axis = Axis::row, box }
+            e.font = font
+            e.text_size = size
+            e.color = color
+            e.text = span
+            e.wrap = style.wrap
+            e.overflow = style.overflow
+            e.text_align = style.align
+            e.effect = to_pixel_effect{ ui, effect = style.effect }
+            e.content_w = text::measure_text{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text }
+            let metrics = text::get_line_metrics{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size }
+            e.line_height = metrics.height
+            e.content_h = metrics.height
+            return e
         }
 
         fn make_state(S) { realloc: alloc::Fn(S), mut heap: S, cap: Capacity } -> !State {

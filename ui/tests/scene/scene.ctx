@@ -20,7 +20,7 @@ fn make_dump { mut heap: arena::Arena } -> !Dump {
 fn get_small {} -> ui::Capacity {
     return ui::Capacity{
         elements = 2048, text = 65536, cmds = 2048, clips = 32, hits = 512, states = 128, nodes = 256,
-        fonts = 4, scopes = 64, layers = 16, lines = 256, measures = 64, shaped = 64, long_texts = 16,
+        fonts = 4, scopes = 64, layers = 16, lines = 256, measures = 64, shaped = 64, long_texts = 16, copy = 65536,
     }
 }
 

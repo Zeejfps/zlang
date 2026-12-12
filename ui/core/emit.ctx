@@ -228,11 +228,32 @@ namespace ui {
                 let py = map_y{ m, v = @as(i64, y) }
                 let height = if m.moved { sub_pixels{ a = map_y{ m, v = @as(i64, y) + @as(i64, e.line_height) }, b = py } } else { e.line_height }
                 if not is_text_shown{ clip = level.rect, x = px, y = py, height } { continue }
+                // The part of the line that is selected, behind its glyphs.
+                if e.select_hi > e.select_lo and e.select_hi > start and e.select_lo < end {
+                    put_selection{ &ui, e, level, opacity, m, start, end, x, y }
+                }
                 let mut span = Span{ start = e.text.start + start, len = end - start }
                 if dotted {
                     span = join_dots{ &ui, start = span.start, len = span.len } ifnull { continue }
                 }
                 put_shape{ &ui, level, cmd = Cmd::text{ font = e.font, size, x = px, y = py, text = span, color, clip = level.clip, effect } }
+            }
+        }
+
+        // The selected part of a text element's line (bytes `start` to `end` of its text, its line
+        // box's top left at (`x`, `y`) as laid out): a rectangle from the caret place at the
+        // selection's start to the one at its end, a line high, in the element's selection colour.
+        fn put_selection { mut ui: Ui, e: tree::Element, level: Level, opacity: f32, m: Mapping, start: u32, end: u32, x: i32, y: i32 } {
+            let line = get_text{ ui, span = Span{ start = e.text.start + start, len = end - start } }
+            let a = if e.select_lo > start { e.select_lo - start } else { 0 }
+            let b = if e.select_hi < end { e.select_hi - start } else { end - start }
+            let from = text::locate_caret{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font = e.font, size = e.text_size, text = line, index = @as(usize, a) }
+            let to = text::locate_caret{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font = e.font, size = e.text_size, text = line, index = @as(usize, b) }
+            if to <= from { return }
+            let r = map_rect{ m, r = Rect{ x = add_pixels{ a = x, b = from }, y, w = sub_pixels{ a = to, b = from }, h = e.line_height } }
+            let fill = fade_color{ c = map_color{ m, c = e.select_color }, opacity }
+            if fill.a > 0 and is_shown{ clip = level.rect, r } {
+                put_shape{ &ui, level, cmd = Cmd::rect{ rect = r, style = RectStyle{ fill, .. }, clip = level.clip } }
             }
         }
 

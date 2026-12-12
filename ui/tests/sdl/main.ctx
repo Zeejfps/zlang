@@ -477,7 +477,7 @@ fn click_sdl { mut d: ui_test::Driver, mut ui: ui::Ui, mut s: Stage, path: []u8,
 #test
 fn works_a_ui_through_sdl_events { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{ elements = 1024, text = 16384, cmds = 1024, clips = 16, hits = 256, states = 64, nodes = 128, fonts = 2, scopes = 32, layers = 8, lines = 64, measures = 32, shaped = 32, long_texts = 16 } }
+    let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{ elements = 1024, text = 16384, cmds = 1024, clips = 16, hits = 256, states = 64, nodes = 128, fonts = 2, scopes = 32, layers = 8, lines = 64, measures = 32, shaped = 32, long_texts = 16, copy = 65536 } }
     ui::set_theme{ &ui, theme = ui::make_dark_theme{} }
     let def = try ui_test::make_test_font{ realloc = arena::alloc, &heap }
     if let font = ui::add_font{ &ui, font = def } { ui.theme.font = font }

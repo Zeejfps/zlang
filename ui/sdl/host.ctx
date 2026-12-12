@@ -776,7 +776,20 @@ namespace ui_sdl {
         return n
     }
 
+    // Text longer than the host's buffer (a Ui's copy can be as long as its Capacity.copy, which
+    // the host does not know) goes through a buffer of its own from SDL, freed once it is set; only
+    // when SDL has no memory for it is it cut to the host's buffer.
     fn set_clipboard { mut sdl: Sdl, mut host: Host, text: []u8 } {
+        if text.len >= host.copy.len {
+            if let p = SDL_malloc{ &sdl, size = text.len + 1 } {
+                let buf = @slice(p, text.len + 1)
+                slice::copy(u8){ dst = buf[..text.len], src = text }
+                buf[text.len] = 0
+                _ = SDL_SetClipboardText{ &sdl, text = p }
+                SDL_free{ &sdl, mem = p }
+                return
+            }
+        }
         let n = fit_utf8{ text, room = host.copy.len - 1 }
         host.cut = host.cut + @as(u64, text.len - n)
         slice::copy(u8){ dst = host.copy[..n], src = text[..n] }

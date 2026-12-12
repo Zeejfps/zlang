@@ -565,6 +565,9 @@ namespace ui {
                 scroll::add_mark{ &ui, mark = scroll::RowMark{ region = ui.scroll.regions[at].id, index, key, version, element, h = 0 } }
                 ui.scroll.item_region = at
                 ui.scroll.item_top = top
+                ui.scroll.item_index = index
+                ui.scroll.item_key = key
+                ui.scroll.item_element = element
             }
         }
         describe{ &ui, id, role = Role::list_row, label = "", value = @as(f32, index), flags = 0 }

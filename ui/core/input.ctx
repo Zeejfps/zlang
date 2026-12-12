@@ -29,7 +29,9 @@ namespace ui {
     // One key going down (or repeating) with the modifiers held, in the order they were pushed.
     // `typed` is how many bytes of the frame's typed text had been pushed before it, so a widget
     // that reads both (a text field) takes them in the order they came (`take_typed_before`).
-    struct KeyStroke { key: Key = Key::none, mods: u8 = 0, repeat: bool = false, typed: u32 = 0 }
+    // `after_press`: a left pointer press of the frame came before it, so it went to whatever that
+    // press gave the focus to (a selection's keys go by it: ui/core/select.ctx).
+    struct KeyStroke { key: Key = Key::none, mods: u8 = 0, repeat: bool = false, typed: u32 = 0, after_press: bool = false }
 
     // Pointer buttons: 0 left, 1 right, 2 middle, 3 back, 4 forward. Others are ignored.
     const BUTTONS: usize = 5
@@ -82,11 +84,11 @@ namespace ui {
                         ui.input.alt_alone = mods == MOD_ALT
                     } else if ui.input.alt_alone and (mods & MOD_ALT) == 0 {
                         ui.input.alt_alone = false
-                        input::add_stroke{ &ui, stroke = KeyStroke{ key = Key::alt, mods = 0, repeat = false, typed = ui.input.pending.typed } }
+                        input::add_stroke{ &ui, stroke = KeyStroke{ key = Key::alt, mods = 0, repeat = false, typed = ui.input.pending.typed, after_press = ui.input.pending.pressed[0] } }
                     }
                 } else if down {
                     ui.input.alt_alone = false
-                    input::add_stroke{ &ui, stroke = KeyStroke{ key, mods, repeat, typed = ui.input.pending.typed } }
+                    input::add_stroke{ &ui, stroke = KeyStroke{ key, mods, repeat, typed = ui.input.pending.typed, after_press = ui.input.pending.pressed[0] } }
                 }
                 return input::is_keys_taken{ ui }
             }

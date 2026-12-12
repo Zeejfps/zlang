@@ -22,8 +22,9 @@ namespace desk {
 
     // How a thread's transcript is shown (kept while the app runs; panels.ctx): its rows, the
     // entries from `from` on (older ones are added above as the view nears the top), each row's
-    // key its entry's index; and each entry's line breaks, by index.
-    struct TranscriptView { thread: u64, rows: ui::RowCache, from: usize, texts: list::List(ui::TextLines, heap::Heap) }
+    // key its entry's index; each entry's line breaks, by index; and what is selected in it, over
+    // every entry (`keys`: each entry's index, those not loaded into the rows too).
+    struct TranscriptView { thread: u64, rows: ui::RowCache, from: usize, texts: list::List(ui::TextLines, heap::Heap), select: ui::TextSelection, keys: list::List(u64, heap::Heap) }
 
     struct App {
         client: client::Client,
@@ -141,6 +142,7 @@ namespace desk {
             ui::free_row_cache{ rows = &gone.rows }
             for &lines in list::items{ list = gone.texts } { ui::free_text_lines{ &lines } }
             list::free{ list = &gone.texts }
+            list::free{ list = &gone.keys }
             let items = list::items{ list = app.views }
             items[i] = items[items.len - 1]
             app.views.len = app.views.len - 1

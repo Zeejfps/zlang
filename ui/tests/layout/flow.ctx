@@ -1369,7 +1369,7 @@ fn check_tree { mut io: Io, ui: ui::Ui, seed: u32, mut faults: Faults } {
 fn get_roomy { } -> ui::Capacity {
     return ui::Capacity{
         elements = 4096, text = 262144, cmds = 16384, clips = 8, hits = 16, states = 16, nodes = 16,
-        fonts = 4, scopes = 32, layers = 4, lines = 65536, measures = 16, shaped = 16, long_texts = 16,
+        fonts = 4, scopes = 32, layers = 4, lines = 65536, measures = 16, shaped = 16, long_texts = 16, copy = 65536,
     }
 }
 

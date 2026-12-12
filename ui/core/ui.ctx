@@ -49,6 +49,7 @@ namespace ui {
         states: u32 = 2048, nodes: u32 = 8192, fonts: u32 = 16, scopes: u32 = 128, layers: u32 = 64,
         lines: u32 = 8192, measures: u32 = 1024, shaped: u32 = 1024,
         long_texts: u32 = 1024,     // long texts (ui::add_long_text) a frame lays out and checks after it is solved
+        copy: u32 = 16777216,       // bytes of selected text a copy holds (ui::copy_selection); more is cut at a character and counted
     }
 
     // Behaviour the program may change at any time.
@@ -145,6 +146,7 @@ namespace ui {
         no_provider,        // text in an outline font with no provider set: it has no width
         elements_full, text_full, shapes_full, clips_full, hits_full, scopes_full, lines_full, layers_full,
         states_full, nodes_full, events_full,
+        selection_misused,  // a selection scope begun while one was open, ended when none was, left open at end_frame, or a selectable text of a scope over rows recorded outside its row's list item (drawn, not selectable)
     }
 
     // One problem: what, the id it is about (0 when it has none) and the path of the id scopes that
@@ -181,6 +183,7 @@ namespace ui {
         layers: layers::State,
         scroll: scroll::State,
         tween: tween::State,            // the kept tweens and the motion switch (ui/core/tween.ctx)
+        select: select::State,          // the selectable texts of the frame and of the last one (ui/core/select.ctx)
     }
 
     // Allocates every buffer once. The Ui is not generic, so nothing that takes one is.
@@ -200,6 +203,7 @@ namespace ui {
         let layers_state = try layers::make_state{ realloc, &heap, cap }
         let scroll_state = try scroll::make_state{ realloc, &heap, cap }
         let tween_state = try tween::make_state{ realloc, &heap, cap }
+        let select_state = try select::make_state{ realloc, &heap, cap }
         return Ui{
             draw = list, theme = Theme{ .. }, lang = l10n::Lang{ .. }, config = Config{ .. },
             info = FrameInfo{ width = 0, height = 0, scale = 1.0, dt = 0.0 }, scale = 1.0,
@@ -209,6 +213,7 @@ namespace ui {
             ids, tree = tree_state, layout = layout_state, emit = emit_state,
             input = input_state, interact = interact_state, focus = focus_state, state = state_state,
             nodes = nodes_state, layers = layers_state, scroll = scroll_state, tween = tween_state,
+            select = select_state,
         }
     }
 
@@ -216,7 +221,7 @@ namespace ui {
 
     // Starts a frame: empties the frame's buffers and opens the base tree, a column the size of the
     // surface. The subsystems start their frame in the order ids, tree, layout, emit, input,
-    // interact, focus, state, nodes, layers, scroll, tween; last frame's hit regions (`ui.emit.hits`) are
+    // interact, focus, state, nodes, layers, scroll, tween, select; last frame's hit regions (`ui.emit.hits`) are
     // still there for them. Called while a frame is open, it abandons that frame, of which nothing
     // is emitted, and reports it.
     fn begin_frame { mut ui: Ui, frame: FrameInfo } {
@@ -243,6 +248,7 @@ namespace ui {
         layers::reset_state{ &ui }
         scroll::reset_state{ &ui }
         tween::reset_state{ &ui }
+        select::reset_state{ &ui }
         if reopened { report_problem{ &ui, kind = ProblemKind::frame_open, id = NO_ID } }
     }
 
@@ -278,6 +284,7 @@ namespace ui {
         tween::finish_frame{ &ui }
         layers::finish_frame{ &ui }
         scroll::finish_frame{ &ui }
+        select::finish_frame{ &ui }
         input::finish_frame{ &ui }
 
         if ui.cache.unknown_font > 0 and not has_problem{ ui, kind = ProblemKind::unknown_font } {

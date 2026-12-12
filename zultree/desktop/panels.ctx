@@ -7,7 +7,11 @@
 //    project picks it for new threads.
 //  - A thread's tab: its header (the title and the project), its transcript as plain text, and a
 //    one-line composer whose draft is the thread's own. The full transcript and composer are
-//    PLAN.md M7 (§6.2, §6.3).
+//    PLAN.md M7 (§6.2, §6.3). The transcript's text is selectable (ui/PLAN.md §12.12): every
+//    entry's heading and text are one selection, dragged across entries (the view scrolls past
+//    its edges), copied with Ctrl+C while the transcript has the focus or from its context menu
+//    (Copy, Select all); the entries' text comes from the client's data, so a copy holds the
+//    entries scrolled out of view too.
 //  - Changes and Todos: which thread they follow, and nothing else yet: the diff view and the
 //    todo lists are M7 (§6.4, §6.5).
 //  - The thread group with no tab: "No thread open" and New thread.
@@ -317,15 +321,23 @@ namespace desk {
             width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 16.0 }, ..
         }, .. } }
         let texts = list::items{ list = view.texts }
+        // The selection is over every entry, those older than the rows loaded too, so Select all
+        // and a copy have them all; the rows loaded are the entries from `from` on.
+        let keys = list::items{ list = view.keys }
+        let selecting = ui::begin_selection{ &ui, id = "selection", select = &view.select, rows = keys, opts = ui::SelectOpts{ focus = rows.id, first = @as(u64, view.from), .. } }
         for i in rows.first..rows.last {
             let k = view.from + @as(usize, i)
             if k >= entries.len or k >= texts.len { break }
             let e = entries[k]
             let item = ui::begin_list_item{ &ui, rows = view.rows, index = i, version = e.version, box = ui::Box{ gap = t.gap * 0.25, padding = ui::Insets{ bottom = 12.0, .. }, .. } }
-            show_entry{ &ui, e, lines = &texts[k] }
+            show_entry{ &ui, e, key = @as(u64, k), lines = &texts[k] }
             ui::end{ &ui, scope = item.scope }
         }
+        let asked = ui::end_selection{ &ui, select = &view.select }
         ui::end{ &ui, scope = rows.scope }
+        // Copy and Select all, on a right click or the Menu key; Ctrl+C while it has the focus.
+        let picked = ui::add_selection_menu{ &ui, select = &view.select, rows = keys, selecting, target = rows.id }
+        if picked or asked { ui::copy_selection{ &ui, select = &view.select, rows = keys, text_of = get_entry_text{ entries, _ } } }
         // Older entries above, the view staying where it is.
         if rows.near_top and view.from > 0 {
             add_older_entries{ view } iferr {}
@@ -334,11 +346,9 @@ namespace desk {
         }
     }
 
-    // An entry: its heading (who wrote it) and its text, whose line breaks `lines` keeps.
-    fn show_entry { mut ui: ui::Ui, e: client::Entry, mut lines: ui::TextLines } {
-        let t = ui.theme
-        let lang = ui.lang
-        let head: []u8 = match e.kind {
+    // An entry's heading: who wrote it ("" for a turn's end, which has none).
+    fn get_entry_head { lang: l10n::Lang, e: client::Entry } -> []u8 {
+        return match e.kind {
             you => tr::entry_you{ lang },
             agent => tr::entry_agent{ lang },
             reasoning => tr::entry_thinking{ lang },
@@ -346,20 +356,39 @@ namespace desk {
             turn => "",
             error => tr::entry_error{ lang },
         }
+    }
+
+    // The text of an entry the transcript's selection copies, by its row's key (the entry's
+    // index) and part: 0 its heading, 1 its text (a turn's end as it is drawn); null past them.
+    fn get_entry_text { entries: []client::Entry, mut ui: ui::Ui, key: u64, part: u32 } -> ?[]u8 {
+        if key >= @as(u64, entries.len) { return null }
+        let e = entries[key]
+        if part == 0 { return get_entry_head{ lang = ui.lang, e } }
+        if part != 1 { return null }
+        if let ended = e.ended { return write_turn_ended{ &ui, ended } }
+        return list::items{ list = e.text }
+    }
+
+    // An entry, row `key` of the transcript's selection: its heading (who wrote it, part 0) and
+    // its text (part 1), whose line breaks `lines` keeps.
+    fn show_entry { mut ui: ui::Ui, e: client::Entry, key: u64, mut lines: ui::TextLines } {
+        let t = ui.theme
+        let lang = ui.lang
+        let head = get_entry_head{ lang, e }
         let color = match e.kind {
             you => t.info,
             error => t.danger,
             else => if e.failed { t.danger } else { t.text_muted },
         }
-        if head.len > 0 { ui::add_text{ &ui, text = head, style = ui::TextStyle{ color, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } } }
+        if head.len > 0 { ui::add_selectable_text{ &ui, key, part = 0, text = head, style = ui::TextStyle{ color, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } } }
         let body_color = match e.kind { agent | you => t.text, else => t.text_muted }
         if let ended = e.ended {
             // A turn's end, in the frame's words: short, and wrapped as it is drawn.
             let text = write_turn_ended{ &ui, ended }
-            ui::add_text{ &ui, text, style = ui::TextStyle{ color = body_color, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::add_selectable_text{ &ui, key, part = 1, text, style = ui::TextStyle{ color = body_color, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
             return
         }
-        ui::add_long_text{ &ui, id = "text", text = list::items{ list = e.text }, style = ui::TextStyle{ color = body_color, .. }, box = ui::Box{ .. }, &lines, version = e.version }
+        ui::add_selectable_long_text{ &ui, key, part = 1, text = list::items{ list = e.text }, style = ui::TextStyle{ color = body_color, .. }, box = ui::Box{ .. }, &lines, version = e.version }
     }
 
     // `thread`'s transcript view, made the first time.
@@ -367,7 +396,8 @@ namespace desk {
         for &v in list::items{ list = app.views } { if v.thread == thread { return &v } }
         let made = TranscriptView{
             thread, rows = ui::make_row_cache{ heap = app.heap, guess = 60.0, follow = true }, from = 0,
-            texts = list::new(ui::TextLines){ realloc = heap::alloc, heap = app.heap },
+            texts = list::new(ui::TextLines){ realloc = heap::alloc, heap = app.heap }, select = ui::make_text_selection{},
+            keys = list::new(u64){ realloc = heap::alloc, heap = app.heap },
         }
         list::push{ list = &app.views, item = made } iferr { return null }
         let items = list::items{ list = app.views }
@@ -378,6 +408,7 @@ namespace desk {
     // the end, an entry that changed told by its version; and a line cache for each entry.
     fn follow_entries { mut view: TranscriptView, heap: *mut heap::Heap, entries: []client::Entry } -> ! {
         while view.texts.len < entries.len { try list::push{ list = &view.texts, item = ui::make_text_lines{ heap } } }
+        while view.keys.len < entries.len { try list::push{ list = &view.keys, item = @as(u64, view.keys.len) } }
         let count = @as(usize, ui::count_rows{ rows = view.rows })
         if count == 0 { view.from = if entries.len > FIRST_ENTRIES { entries.len - FIRST_ENTRIES } else { 0 } }
         let shown = view.from + count

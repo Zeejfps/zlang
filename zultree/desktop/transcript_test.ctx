@@ -71,3 +71,89 @@ fn keys_tree_rows_by_every_bit_of_an_id { mut t: Test } -> ! {
     @expect(&t, desk::make_tree_key{ kind = desk::TREE_THREAD, id = 7 } != desk::make_tree_key{ kind = desk::TREE_PROJECT, id = 7 })
     @expect(&t, desk::make_tree_key{ kind = desk::TREE_THREAD, id = 0 } > 2)
 }
+
+// The transcript's text is one selection (panels.ctx, ui/PLAN.md §12.12): a click on an entry's
+// text gives the list the focus, Ctrl+A selects every entry, and Ctrl+C copies them all, those
+// scrolled out of view from the client's data, each entry its heading and its text, entries
+// apart by a blank line.
+#test
+fn copies_every_entry_of_the_selected_transcript { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    try add_transcript{ &app, thread = 9, count = 30 }
+    let mut ui = try make_transcript_ui{ heap = &h }
+    let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 400, height = 300, scale = 1.0, dt = 0.125, clipboard = 4096 }
+    for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } } }
+    // The first text drawn in view: pinned to the end, the first entries are out of it.
+    let mut x: i32 = -1
+    let mut y: i32 = -1
+    for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+        if c is text{ x = cx, y = cy, text = span } {
+            if ui::get_text{ ui, span } == "a line" and x < 0 and cy >= 0 {
+                x = cx + 3
+                y = cy + 4
+            }
+        }
+    }
+    @require(&t, x >= 0)
+    _ = ui_test::move_pointer{ &ui, x, y }
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::a, mods = ui::MOD_CTRL }
+    ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::c, mods = ui::MOD_CTRL }
+    ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+    let mut want: [512]u8
+    let mut n: usize = 0
+    for k in 0..30 {
+        let piece: []u8 = if k == 0 { "You\na line" } else { "\n\nYou\na line" }
+        for c in piece {
+            want[n] = c
+            n = n + 1
+        }
+    }
+    // all thirty entries, the first ones never recorded this frame
+    @expect(&t, ui_test::get_clipboard{ d } == want[..n])
+    @expect(&t, ui.stats.problems == 0 and ui.stats.dropped == 0)
+}
+
+// Select all covers every entry of the transcript, not only those loaded into its rows: with 100
+// entries the list starts with the last 40, and Ctrl+A, Ctrl+C before any scrolling copy all 100.
+#test
+fn selects_every_entry_not_only_those_loaded { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    try add_transcript{ &app, thread = 9, count = 100 }
+    let mut ui = try make_transcript_ui{ heap = &h }
+    let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 400, height = 300, scale = 1.0, dt = 0.125, clipboard = 4096 }
+    for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } } }
+    @require(&t, get_from{ &app } == 60)
+    let mut x: i32 = -1
+    let mut y: i32 = -1
+    for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+        if c is text{ x = cx, y = cy, text = span } {
+            if ui::get_text{ ui, span } == "a line" and x < 0 and cy >= 0 {
+                x = cx + 3
+                y = cy + 4
+            }
+        }
+    }
+    @require(&t, x >= 0)
+    _ = ui_test::move_pointer{ &ui, x, y }
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::a, mods = ui::MOD_CTRL }
+    ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::c, mods = ui::MOD_CTRL }
+    ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+    // the older 60 were never loaded into the rows, and are copied
+    @expect(&t, get_from{ &app } == 60)
+    let copied = ui_test::get_clipboard{ d }
+    let one: []u8 = "\n\nYou\na line"
+    @expect(&t, copied.len == 100 * one.len - 2)
+    @expect(&t, ui.stats.problems == 0 and ui.stats.dropped == 0)
+}

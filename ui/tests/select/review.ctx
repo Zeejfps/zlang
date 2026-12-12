@@ -1,0 +1,447 @@
+// The review of selectable text (plan section 12.12): each finding a test that fails without its
+// fix. The row-list scene is main.ctx's; the others are small scopes of their own here.
+
+use std::{Mem, Test, alloc, arena, heap, list}
+
+// ---- a scope by keys: a column of labels, and what a test adds to it
+
+struct Board {
+    select: ui::TextSelection,
+    selecting: ui::Selecting,
+    labels: [4][]u8, count: usize,
+    style: ui::TextStyle, width: f32,           // the labels' style and box width (0: fitted)
+    field: [64]u8, field_len: usize,            // a text field after the scope (`with_field`)
+    with_field: bool,
+    asked: bool,
+}
+
+fn make_board {} -> Board {
+    let mut b = Board{
+        select = ui::make_text_selection{}, selecting = ui::Selecting{ .. },
+        labels = ["first label", "second label", "third label", "fourth"], count = 4,
+        style = ui::TextStyle{ .. }, width = 0.0, field = [0; 64], field_len = 0, with_field = false, asked = false,
+    }
+    for c at i in "typed text" { b.field[i] = c }
+    b.field_len = 10
+    return b
+}
+
+fn get_board_text { labels: [4][]u8, mut ui: ui::Ui, key: u64, part: u32 } -> ?[]u8 {
+    if key >= 4 or part > 0 { return null }
+    return labels[key]
+}
+
+fn show_board { mut ui: ui::Ui, mut b: Board } {
+    b.selecting = ui::begin_selection{ &ui, id = "board", select = &b.select, rows = null, opts = ui::SelectOpts{ .. } }
+    let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ padding = ui::inset{ by = 10.0 }, gap = 4.0, .. }, .. } }
+    for k in 0..b.count {
+        let box = if b.width > 0.0 { ui::Box{ width = ui::fix{ size = b.width }, .. } } else { ui::Box{ .. } }
+        ui::add_selectable_text{ &ui, key = @as(u64, k), part = 0, text = b.labels[k], style = b.style, box }
+    }
+    ui::end{ &ui, scope = col }
+    b.asked = ui::end_selection{ &ui, select = &b.select }
+    if b.asked { ui::copy_selection{ &ui, select = &b.select, rows = null, text_of = get_board_text{ labels = b.labels, _ } } }
+    if b.with_field {
+        let mut buf = ui::TextBuf{ bytes = b.field[..], len = b.field_len }
+        _ = ui::add_text_field{ &ui, label = "field", text = &buf, rules = ui::TextRules{ .. }, opts = ui::Opts{ .. } }
+        b.field_len = buf.len
+    }
+}
+
+fn step_board { mut w: World, mut b: Board } {
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_board{ &b, _ } }
+}
+
+// #5: a press, a move and a release that arrive in one frame select from where the press was to
+// where the pointer went, not from the release's place alone.
+#test
+fn keeps_the_press_of_a_drag_within_one_frame { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut b = make_board{}
+    step_board{ &w, &b }
+    step_board{ &w, &b }
+    let from = point_into{ ui = &w.ui, line = "first label", chars = 2 } ifnull Spot{ .. }
+    let to = point_into{ ui = &w.ui, line = "first label", chars = 8 } ifnull Spot{ .. }
+    _ = ui_test::move_pointer{ ui = &w.ui, x = from.x, y = from.y }
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = true, clicks = 1 }
+    _ = ui_test::move_pointer{ ui = &w.ui, x = to.x, y = to.y }
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = false, clicks = 1 }
+    step_board{ &w, &b }
+    // the anchor where the press was, the far end where the pointer went
+    @expect(&t, b.select.anchor == ui::TextSpot{ key = 0, part = 0, at = 2 })
+    @expect(&t, b.select.caret == ui::TextSpot{ key = 0, part = 0, at = 8 })
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// #6: keys pushed after a press that gave the focus to a field recorded after the scope are the
+// field's: Ctrl+A selects the field's text, not the scope's.
+#test
+fn leaves_the_keys_after_a_press_elsewhere { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut b = make_board{}
+    b.with_field = true
+    step_board{ &w, &b }
+    step_board{ &w, &b }
+    let on = point_into{ ui = &w.ui, line = "first label", chars = 2 } ifnull Spot{ .. }
+    _ = ui_test::move_pointer{ ui = &w.ui, x = on.x, y = on.y }
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = true, clicks = 1 }
+    step_board{ &w, &b }
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = false, clicks = 1 }
+    step_board{ &w, &b }
+    // the scope has the focus; then, in one frame, a press on the field and Ctrl+A
+    @require(&t, b.selecting.focused)
+    let field = find_rect{ ui = w.ui, path = "field" }
+    _ = ui_test::move_pointer{ ui = &w.ui, x = field.x + 4, y = field.y + 4 }
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = true, clicks = 1 }
+    _ = ui_test::tap_key{ ui = &w.ui, key = ui::Key::a, mods = ui::MOD_CTRL }
+    step_board{ &w, &b }
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = false, clicks = 1 }
+    step_board{ &w, &b }
+    // nothing of the scope is selected, and the focus went to the field
+    @expect(&t, not ui::has_selection{ select = b.select })
+    @expect(&t, not b.selecting.focused)
+}
+
+// #7 and #12: keys apply in the order they came, and Ctrl+C with nothing selected is left: with
+// nothing selected, Ctrl+C then Ctrl+A in one frame copies nothing and then selects all; a scope
+// whose only text is empty, all selected, leaves Ctrl+C too.
+#test
+fn takes_its_keys_in_order_and_leaves_an_empty_copy { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut b = make_board{}
+    step_board{ &w, &b }
+    step_board{ &w, &b }
+    let on = point_into{ ui = &w.ui, line = "first label", chars = 2 } ifnull Spot{ .. }
+    _ = ui_test::move_pointer{ ui = &w.ui, x = on.x, y = on.y }
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = true, clicks = 1 }
+    step_board{ &w, &b }
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = false, clicks = 1 }
+    step_board{ &w, &b }
+    ui_test::set_clipboard{ d = &w.d, text = "before" }
+    _ = ui_test::tap_key{ ui = &w.ui, key = ui::Key::c, mods = ui::MOD_CTRL }
+    _ = ui_test::tap_key{ ui = &w.ui, key = ui::Key::a, mods = ui::MOD_CTRL }
+    step_board{ &w, &b }
+    // the Ctrl+C came with nothing selected: the clipboard is as it was; the Ctrl+A after it selected
+    @expect(&t, ui_test::get_clipboard{ d = w.d } == "before")
+    @expect(&t, ui::has_selection{ select = b.select })
+    // one empty text, all selected: nothing between the ends, Ctrl+C left
+    b.labels[0] = ""
+    b.count = 1
+    _ = ui_test::tap_key{ ui = &w.ui, key = ui::Key::a, mods = ui::MOD_CTRL }
+    step_board{ &w, &b }
+    @expect(&t, not ui::has_selection{ select = b.select })
+    _ = ui_test::tap_key{ ui = &w.ui, key = ui::Key::c, mods = ui::MOD_CTRL }
+    step_board{ &w, &b }
+    @expect(&t, not b.asked)
+    @expect(&t, ui::take_shortcut{ ui = &w.ui, shortcut = ui::Shortcut{ key = ui::Key::c, mods = ui::MOD_CTRL } })
+}
+
+// #9: a label cut short with dots, against its end, is picked as it is drawn: a pixel into the "a"
+// it shows first is byte 0.
+#test
+fn picks_an_ellipsized_label_as_drawn { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut b = make_board{}
+    b.labels[0] = "abcdefghij"
+    b.count = 1
+    b.width = 55.0
+    b.style = ui::TextStyle{ overflow = ui::Overflow::ellipsis, align = ui::Align::end, .. }
+    step_board{ &w, &b }
+    step_board{ &w, &b }
+    let shown = find_line{ ui = w.ui, text = "abcd..." } ifnull {
+        @expect(&t, false)
+        return
+    }
+    _ = ui_test::move_pointer{ ui = &w.ui, x = shown.x + 1, y = shown.y + 4 }
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = true, clicks = 1 }
+    step_board{ &w, &b }
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = false, clicks = 1 }
+    step_board{ &w, &b }
+    // a pixel into the drawn "a": before it
+    @expect(&t, b.select.caret == ui::TextSpot{ key = 0, part = 0, at = 0 })
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// #15: an end after a stray continuation byte, which the decoder reads as a character of its own,
+// is a character's start and stays where it is.
+#test
+fn keeps_an_end_after_a_stray_byte { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut b = make_board{}
+    b.labels[0] = "A\x80B"
+    b.count = 1
+    b.select = ui::TextSelection{ anchor = ui::TextSpot{ key = 0, part = 0, at = 0 }, caret = ui::TextSpot{ key = 0, part = 0, at = 2 }, placed = true, .. }
+    step_board{ &w, &b }
+    // "A" and the stray byte: bytes 0 to 2, kept
+    @expect(&t, b.select.caret.at == 2)
+    b.select.caret.at = 1
+    step_board{ &w, &b }
+    @expect(&t, b.select.caret.at == 1)
+    @expect(&t, ui::has_selection{ select = b.select })
+}
+
+// #4: two scopes have a context menu each: a right press on one opens one menu, with no id twice.
+#test
+fn opens_one_menu_a_scope { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut pair = Pair{ left = make_board{}, right = make_board{} }
+    pair.right.labels = ["right one", "right two", "right three", "right four"]
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_pair{ &pair, _ } }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_pair{ &pair, _ } }
+    let on = point_into{ ui = &w.ui, line = "right two", chars = 2 } ifnull Spot{ .. }
+    _ = ui_test::move_pointer{ ui = &w.ui, x = on.x, y = on.y }
+    _ = ui_test::push_button{ ui = &w.ui, button = 1, down = true, clicks = 1 }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_pair{ &pair, _ } }
+    _ = ui_test::push_button{ ui = &w.ui, button = 1, down = false, clicks = 1 }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_pair{ &pair, _ } }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_pair{ &pair, _ } }
+    @expect(&t, count_menus{ ui = w.ui } == 1)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+struct Pair { left: Board, right: Board }
+
+fn show_pair { mut ui: ui::Ui, mut pair: Pair } {
+    let row = ui::begin_row{ &ui, opts = ui::Opts{ .. } }
+    {
+        let _p = ui::push_id{ &ui, name = "left" }
+        show_side{ &ui, b = &pair.left }
+        ui::end{ &ui, scope = _p }
+    }
+    {
+        let _p = ui::push_id{ &ui, name = "right" }
+        show_side{ &ui, b = &pair.right }
+        ui::end{ &ui, scope = _p }
+    }
+    ui::end{ &ui, scope = row }
+}
+
+fn show_side { mut ui: ui::Ui, mut b: Board } {
+    show_board{ &ui, &b }
+    _ = ui::add_selection_menu{ &ui, select = &b.select, rows = null, selecting = b.selecting, target = ui::NO_ID }
+}
+
+// #16 and #17: a long text outside a scope after one inside it, with the same key and part, has
+// an id of its own; a text recorded after its row's list item ended is reported, not taken in.
+#test
+fn names_texts_outside_a_scope_and_its_rows_apart { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = try make_sel{ heap = &h, count = 2 }
+    let mut lines = ui::make_text_lines{ heap = &h }
+    let mut other = ui::make_text_lines{ heap = &h }
+    let mut both = Both{ s, lines, other, after_item = false }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_both{ &both, _ } }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_both{ &both, _ } }
+    // the two long texts: no id twice
+    @expect(&t, is_clean{ ui = w.ui })
+    both.after_item = true
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_both{ &both, _ } }
+    // a text after its row's item ended: reported
+    @expect(&t, ui::has_problem{ ui = w.ui, kind = ui::ProblemKind::selection_misused })
+}
+
+struct Both { s: Sel, lines: ui::TextLines, other: ui::TextLines, after_item: bool }
+
+fn show_both { mut ui: ui::Ui, mut both: Both } {
+    let lst = ui::begin_row_list{ &ui, id = "list", rows = &both.s.cache, opts = ui::Opts{ box = ui::Box{ height = ui::fix{ size = 150.0 }, .. }, .. } }
+    let keys = ui::get_row_keys{ rows = both.s.cache }
+    _ = ui::begin_selection{ &ui, id = "sel", select = &both.s.select, rows = keys, opts = ui::SelectOpts{ focus = lst.id, .. } }
+    for i in lst.first..lst.last {
+        let item = ui::begin_list_item{ &ui, rows = both.s.cache, index = i, version = 0, box = ui::Box{ .. } }
+        ui::add_selectable_long_text{ &ui, key = keys[i], part = 0, text = "inside the scope", style = ui::TextStyle{ .. }, box = ui::Box{ .. }, lines = &both.lines, version = 1 }
+        ui::end{ &ui, scope = item.scope }
+        if both.after_item and i == lst.first {
+            ui::add_selectable_text{ &ui, key = keys[i], part = 1, text = "after the item", style = ui::TextStyle{ .. }, box = ui::Box{ .. } }
+        }
+    }
+    _ = ui::end_selection{ &ui, select = &both.s.select }
+    ui::end{ &ui, scope = lst.scope }
+    let _p = ui::push_id{ &ui, name = "outside" }
+    ui::add_selectable_long_text{ &ui, key = 1000, part = 0, text = "outside the scope", style = ui::TextStyle{ .. }, box = ui::Box{ .. }, lines = &both.other, version = 1 }
+    ui::end{ &ui, scope = _p }
+}
+
+// #11: the last row removed, its ends go with it: the list's empty rows are still rows, not a
+// scope by keys.
+#test
+fn clears_the_ends_of_the_last_row_removed { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = try make_sel{ heap = &h, count = 1 }
+    _ = settle{ &w, &s }
+    let word = point_into{ ui = &w.ui, line = "alpha bravo charlie", chars = 7 } ifnull Spot{ .. }
+    click{ &w, &s, at = word, clicks = 2, mods = 0 }
+    @require(&t, ui::has_selection{ select = s.select })
+    ui::remove_rows{ rows = &s.cache, at = 0, count = 1 }
+    _ = settle{ &w, &s }
+    @expect(&t, not ui::has_selection{ select = s.select })
+    // and the row back: nothing comes back with it
+    let again: [1]u64 = [1000]
+    try ui::insert_rows{ rows = &s.cache, at = 0, keys = again[..] }
+    _ = settle{ &w, &s }
+    @expect(&t, not ui::has_selection{ select = s.select })
+}
+
+// #8: Select all from the menu leaves the focus with the list, so Ctrl+C copies.
+#test
+fn keeps_the_focus_after_select_all_from_the_menu { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = try make_sel{ heap = &h, count = 2 }
+    _ = settle{ &w, &s }
+    let on = point_into{ ui = &w.ui, line = "alpha bravo charlie", chars = 3 } ifnull Spot{ .. }
+    _ = ui_test::move_pointer{ ui = &w.ui, x = on.x, y = on.y }
+    _ = ui_test::push_button{ ui = &w.ui, button = 1, down = true, clicks = 1 }
+    step{ &w, &s }
+    _ = ui_test::push_button{ ui = &w.ui, button = 1, down = false, clicks = 1 }
+    _ = settle{ &w, &s }
+    @require(&t, ui_test::click{ d = &w.d, ui = &w.ui, path = "Select all", show = show_sel{ &s, _ } })
+    _ = settle{ &w, &s }
+    tap{ &w, &s, key = ui::Key::c, mods = ui::MOD_CTRL }
+    @expect(&t, ui_test::get_clipboard{ d = w.d } == "row 1000\nalpha bravo charlie\n\nrow 1001\ndelta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa")
+}
+
+// #2: an end in a row out of view whose text changed under it is put on a character's start of
+// the text as it is: the copy holds no part of a character.
+#test
+fn copies_whole_characters_of_a_text_changed_out_of_view { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = try make_sel{ heap = &h, count = 30 }
+    list::clear{ list = &s.data.long }
+    for c in "short body" { try list::push{ list = &s.data.long, item = c } }
+    _ = settle{ &w, &s }
+    // from byte 1 of row 1000's body to row 1003's
+    s.select = ui::TextSelection{ anchor = ui::TextSpot{ key = 1000, part = 1, at = 1 }, caret = ui::TextSpot{ key = 1003, part = 1, at = 5 }, placed = true, .. }
+    ui::pin_rows{ rows = &s.cache }
+    _ = settle{ &w, &s }
+    // row 1000 is not recorded at all (not even above the view), so only the copy sees its text
+    let mut recorded = false
+    for m in w.ui.select.last[..@as(usize, w.ui.select.last_count)] { if m.key == 1000 { recorded = true } }
+    @require(&t, not recorded)
+    // row 1000's body is now "é" and more: byte 1 is inside the "é"
+    s.data.swap_key = 1000
+    s.data.swap = "\xC3\xA9x and more"
+    ui::set_focus{ ui = &w.ui, id = s.list.id }
+    tap{ &w, &s, key = ui::Key::c, mods = ui::MOD_CTRL }
+    let copied = ui_test::get_clipboard{ d = w.d }
+    let head: []u8 = "\xC3\xA9x and more\n\nrow 1001"
+    @expect(&t, copied.len > head.len)
+    @expect(&t, copied[..head.len] == head)
+}
+
+// #3: a copy of many rows whose headings the program formats into the frame's arena takes back
+// what each formatted: ten thousand headings (90 KB) through a 64 KB arena, every one copied.
+#test
+fn copies_every_formatted_heading_of_many_rows { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut cap = get_small{}
+    cap.copy = 1048576
+    let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap }
+    ui::set_theme{ &ui, theme = ui::make_dark_theme{} }
+    let def = try ui_test::make_test_font{ realloc = arena::alloc, &heap }
+    if let font = ui::add_font{ &ui, font = def } { ui.theme.font = font }
+    let d = try ui_test::make_driver{ realloc = arena::alloc, &heap, width = 400, height = 300, scale = 1.0, dt = 0.125, clipboard = 1048576 }
+    let mut w = World{ ui, d }
+    let mut s = try make_sel{ heap = &h, count = 10000 }
+    _ = settle{ &w, &s }
+    let on = point_into{ ui = &w.ui, line = "alpha bravo charlie", chars = 3 } ifnull Spot{ .. }
+    click{ &w, &s, at = on, clicks = 1, mods = 0 }
+    tap{ &w, &s, key = ui::Key::a, mods = ui::MOD_CTRL }
+    tap{ &w, &s, key = ui::Key::c, mods = ui::MOD_CTRL }
+    let copied = ui_test::get_clipboard{ d = w.d }
+    let tail: []u8 = "\n\nrow 10999\nalpha bravo charlie"
+    @expect(&t, copied.len > tail.len)
+    @expect(&t, copied[copied.len - tail.len..] == tail)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// #13 and #14: a drag held below the lower of two scroll regions scrolls that one, the region of
+// the text it is in; a region that is not enabled is not asked to, and asks for no frames.
+#test
+fn scrolls_the_region_the_drag_is_in { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut st = Stacked{ select = ui::make_text_selection{}, enabled = true }
+    for _ in 0..3 { ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_stacked{ &st, _ } } }
+    let on = point_into{ ui = &w.ui, line = "lower 0", chars = 2 } ifnull Spot{ .. }
+    _ = ui_test::move_pointer{ ui = &w.ui, x = on.x, y = on.y }
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_stacked{ &st, _ } }
+    _ = ui_test::move_pointer{ ui = &w.ui, x = on.x, y = 290 }
+    for _ in 0..6 { ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_stacked{ &st, _ } } }
+    let upper = ui::get_scroll{ ui = w.ui, id = ui::make_id{ ui = w.ui, name = "upper" } } ifnull ui::ScrollView{ .. }
+    let lower = ui::get_scroll{ ui = w.ui, id = ui::make_id{ ui = w.ui, name = "lower" } } ifnull ui::ScrollView{ .. }
+    // the lower region moved, the upper did not
+    @expect(&t, lower.y > 0)
+    @expect(&t, upper.y == 0)
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_stacked{ &st, _ } }
+    // not enabled: held below it, it is not nudged and no frame is asked for
+    let mut w2 = try make_world{ &heap, scale = 1.0 }
+    let mut off = Stacked{ select = ui::make_text_selection{}, enabled = false }
+    for _ in 0..3 { ui_test::step_frame{ d = &w2.d, ui = &w2.ui, show = show_stacked{ st = &off, _ } } }
+    _ = ui_test::move_pointer{ ui = &w2.ui, x = on.x, y = on.y }
+    _ = ui_test::push_button{ ui = &w2.ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ d = &w2.d, ui = &w2.ui, show = show_stacked{ st = &off, _ } }
+    _ = ui_test::move_pointer{ ui = &w2.ui, x = on.x, y = 290 }
+    ui_test::step_frame{ d = &w2.d, ui = &w2.ui, show = show_stacked{ st = &off, _ } }
+    ui_test::step_frame{ d = &w2.d, ui = &w2.ui, show = show_stacked{ st = &off, _ } }
+    @expect(&t, not w2.d.requests.animating)
+    _ = ui_test::push_button{ ui = &w2.ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frame{ d = &w2.d, ui = &w2.ui, show = show_stacked{ st = &off, _ } }
+}
+
+struct Stacked { select: ui::TextSelection, enabled: bool }
+
+fn show_stacked { mut ui: ui::Ui, mut st: Stacked } {
+    _ = ui::begin_selection{ &ui, id = "stacked", select = &st.select, rows = null, opts = ui::SelectOpts{ .. } }
+    let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ gap = 10.0, .. }, .. } }
+    let names: [2][]u8 = ["upper", "lower"]
+    for r in 0..2 {
+        let region = ui::begin_scroll{ &ui, id = names[r], opts = ui::Opts{ enabled = r == 0 or st.enabled, box = ui::Box{ height = ui::fix{ size = 100.0 }, .. }, .. } }
+        for k in 0..20 {
+            ui::write_fmt{ &ui, text = @fmt("{} {}", names[r], k) }
+            let label = ui::take_text{ &ui }
+            ui::add_selectable_text{ &ui, key = @as(u64, r * 100 + k), part = 0, text = label, style = ui::TextStyle{ .. }, box = ui::Box{ .. } }
+        }
+        ui::end{ &ui, scope = region }
+    }
+    ui::end{ &ui, scope = col }
+    _ = ui::end_selection{ &ui, select = &st.select }
+}
+
+// #20: a text too long for the frame's arena is dropped before anything picks in it: a press on
+// the label it replaces puts no end in bytes that were never drawn.
+#test
+fn picks_nothing_in_a_text_that_did_not_fit { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut b = make_board{}
+    b.count = 1
+    step_board{ &w, &b }
+    step_board{ &w, &b }
+    let on = point_into{ ui = &w.ui, line = "first label", chars = 5 } ifnull Spot{ .. }
+    let big = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 70000 }
+    for &c in big { c = 'x' }
+    b.labels[0] = big
+    b.style = ui::TextStyle{ wrap = true, .. }
+    _ = ui_test::move_pointer{ ui = &w.ui, x = on.x, y = on.y }
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = true, clicks = 1 }
+    step_board{ &w, &b }
+    // the text was dropped, and the press found no byte in it
+    @expect(&t, w.ui.stats.dropped > 0)
+    @expect(&t, b.select.caret.at == 0)
+}

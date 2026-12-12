@@ -14,7 +14,7 @@ use std::{Fs, Io, Mem, Test, alloc, arena, math as libm, slice, io}
 fn get_small { } -> ui::Capacity {
     return ui::Capacity{
         elements = 256, text = 8192, cmds = 512, clips = 32, hits = 256, states = 16, nodes = 16,
-        fonts = 4, scopes = 32, layers = 4, lines = 64, measures = 16, shaped = 16, long_texts = 16,
+        fonts = 4, scopes = 32, layers = 4, lines = 64, measures = 16, shaped = 16, long_texts = 16, copy = 65536,
     }
 }
 
@@ -1321,7 +1321,7 @@ fn makes_a_ui_with_default_and_no_capacities { mut t: Test, mut io: Io, mut mem:
     @expect(&t, is_clean{ ui } and ui.draw.count == 9)
 
     // A Ui with room for nothing: every call still returns.
-    let none = ui::Capacity{ elements = 0, text = 0, cmds = 0, clips = 0, hits = 0, states = 0, nodes = 0, fonts = 0, scopes = 0, layers = 0, lines = 0, measures = 0, shaped = 0, long_texts = 0 }
+    let none = ui::Capacity{ elements = 0, text = 0, cmds = 0, clips = 0, hits = 0, states = 0, nodes = 0, fonts = 0, scopes = 0, layers = 0, lines = 0, measures = 0, shaped = 0, long_texts = 0, copy = 0 }
     let mut empty = try ui::make{ realloc = arena::alloc, &heap, cap = none }
     start_frame{ ui = &empty, scale = 1.0 }
     show_panel{ ui = &empty }

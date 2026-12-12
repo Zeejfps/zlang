@@ -288,6 +288,9 @@ namespace ui {
             texts: []mut TextMark, text_count: u32,     // this frame's long texts
             last_texts: []mut TextMark, last_text_count: u32,   // the last finished frame's, laid out
             item_region: u32, item_top: i32,            // the row list item opened last: its region, its top foreseen from the view's
+            item_index: u32, item_key: u64,             // and its index and key among its list's rows
+            item_element: u32,                          // and its element, which what is recorded in it is inside
+            nudge_to: Id, nudge_y: i32,                 // a region to move down by `nudge_y` pixels in the next frame (nudge_region)
         }
 
         // A region is an identified element with a track and a thumb on each axis, so a frame has
@@ -313,7 +316,7 @@ namespace ui {
                 regions, count = 0, last, last_count = 0, open, open_count = 0, index, pass = 0,
                 wheel_x_to = NO_ID, wheel_y_to = NO_ID, wheel_x = 0.0, wheel_y = 0.0,
                 lists, list_count = 0, marks, mark_count = 0, last_marks, last_mark_count = 0, texts, text_count = 0, last_texts, last_text_count = 0,
-                item_region = tree::NONE, item_top = 0,
+                item_region = tree::NONE, item_top = 0, item_index = 0, item_key = 0, item_element = tree::NONE, nudge_to = NO_ID, nudge_y = 0,
             }
         }
 
@@ -327,6 +330,9 @@ namespace ui {
             ui.scroll.text_count = 0
             ui.scroll.item_region = tree::NONE
             ui.scroll.item_top = 0
+            ui.scroll.item_index = 0
+            ui.scroll.item_key = 0
+            ui.scroll.item_element = tree::NONE
             route_wheel{ &ui }
         }
 
@@ -781,8 +787,35 @@ namespace ui {
 
         // ---- the wheel
 
-        // The region the wheel goes to on each axis, from the last frame's hit regions and scroll regions.
+        // Asks that the region `id` move down by `pixels` (up when negative) in the next frame, as
+        // a wheel turned over it would: what a selection dragged past the region's edge does
+        // (ui/core/select.ctx). The asks of a frame add up; the next frame's begin_frame takes them.
+        fn nudge_region { mut ui: Ui, id: Id, pixels: i32 } {
+            if id == NO_ID or pixels == 0 { return }
+            if ui.scroll.nudge_to != id {
+                ui.scroll.nudge_to = id
+                ui.scroll.nudge_y = 0
+            }
+            ui.scroll.nudge_y = add_pixels{ a = ui.scroll.nudge_y, b = pixels }
+        }
+
+        // The region the wheel goes to on each axis, from the last frame's hit regions and scroll
+        // regions; then the nudge the last frame asked for (nudge_region), as notches of the wheel
+        // to its region, added to the wheel's own when it went there too.
         fn route_wheel { mut ui: Ui } {
+            route_pointer_wheel{ &ui }
+            let to = ui.scroll.nudge_to
+            let pixels = ui.scroll.nudge_y
+            ui.scroll.nudge_to = NO_ID
+            ui.scroll.nudge_y = 0
+            if to == NO_ID or pixels == 0 { return }
+            if ui.scroll.wheel_y_to != NO_ID and ui.scroll.wheel_y_to != to { return }
+            let step = pick_max_i32{ a = 1, b = to_pixels{ ui, length = WHEEL_STEP } }
+            ui.scroll.wheel_y_to = to
+            ui.scroll.wheel_y = ui.scroll.wheel_y - @as(f32, pixels) / @as(f32, step)
+        }
+
+        fn route_pointer_wheel { mut ui: Ui } {
             ui.scroll.wheel_x_to = NO_ID
             ui.scroll.wheel_y_to = NO_ID
             ui.scroll.wheel_x = 0.0

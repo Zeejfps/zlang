@@ -52,13 +52,22 @@ namespace ui {
     // same id in the frame so it can be hit next frame; call `press` once a frame for an id (a
     // second call for the same button sees the press already taken).
     fn press { mut ui: Ui, id: Id, opts: PressOpts } -> Interaction {
+        return press_over{ &ui, id, over = ui.interact.hover == id, under = ui.interact.hot == id, opts }
+    }
+
+    // `press` for a widget that is no hit region of its own and says itself whether the pointer is
+    // over it: `over` stands for `hovered` (the pointer is over one of its parts and no other
+    // widget holds the pointer: a selection over its texts), `under` for what a release must be
+    // over to be a click. Everything else is press's: the press that makes it active, holding,
+    // focus, tab stops.
+    fn press_over { mut ui: Ui, id: Id, over: bool, under: bool, opts: PressOpts } -> Interaction {
         let mut it = Interaction{ id, .. }
         if not ui.in_frame {
             report_problem{ &ui, kind = ProblemKind::frame_not_open, id }
             return it
         }
         if id == NO_ID { return it }
-        it.hovered = ui.interact.hover == id
+        it.hovered = over
         it.entered = it.hovered and ui.interact.entered == id
         if not opts.enabled {
             if ui.interact.active == id { ui.interact.active = NO_ID }
@@ -85,7 +94,7 @@ namespace ui {
             it.drag_x = sub_pixels{ a = now.x, b = now.press_x[b] }
             it.drag_y = sub_pixels{ a = now.y, b = now.press_y[b] }
             if now.released[b] or not now.down[b] {
-                it.clicked = now.released[b] and not now.cancelled[b] and ui.interact.hot == id
+                it.clicked = now.released[b] and not now.cancelled[b] and under
                 if it.clicked { it.clicks = ui.interact.active_clicks }
                 ui.interact.active = NO_ID
             }

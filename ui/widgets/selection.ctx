@@ -1,0 +1,33 @@
+// ui: a selection's context menu (plan section 12.12): Copy and Select all, over a selection scope's
+// texts (ui/core/select.ctx).
+
+namespace ui {
+    // The context menu of a selection scope, its popup named by the scope's id, so the scopes of
+    // several panels have a menu each. It opens at the pointer on a right press on the scope's
+    // texts (`selecting.menu`, what begin_selection answered this frame) or on `target` (a row
+    // list around them; NO_ID: none), and below `target` on the Menu key while that has the focus.
+    // Copy is enabled while something is selected; Select all selects every text of the scope
+    // (select_all over `rows`, as the scope was begun with). Either gives the keyboard focus back to
+    // the scope (`selecting.focus`), so Ctrl+C works after Select all. True on the frame Copy is
+    // picked: the program calls copy_selection then. Record it after end_selection.
+    fn add_selection_menu { mut ui: Ui, mut select: TextSelection, rows: ?[]u64, selecting: Selecting, target: Id } -> bool {
+        let lang = ui.lang
+        write_fmt{ &ui, text = @fmt("selection {:x}", @as(u64, selecting.id)) }
+        let id = take_text{ &ui }
+        if selecting.menu { open_popup{ &ui, id } }
+        let menu = begin_context_menu{ &ui, id, target, opts = Opts{ .. } }
+        let mut copy = false
+        if menu.open {
+            if add_menu_item{ &ui, label = tr::select_copy{ lang }, opts = Opts{ icon = lucide::copy, enabled = has_selection{ select }, .. } } {
+                copy = true
+                set_focus{ &ui, id = selecting.focus }
+            }
+            if add_menu_item{ &ui, label = tr::select_all{ lang }, opts = Opts{ icon = lucide::text_select, .. } } {
+                select_all{ &select, rows }
+                set_focus{ &ui, id = selecting.focus }
+            }
+        }
+        end{ &ui, scope = menu }
+        return copy
+    }
+}

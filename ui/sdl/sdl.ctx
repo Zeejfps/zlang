@@ -19,6 +19,7 @@ namespace ui_sdl {
     extern fn SDL_GetError { mut sdl: Sdl } -> cstr          // the last error, owned by SDL
     extern fn SDL_SetHint { mut sdl: Sdl, name: cstr, value: cstr } -> i32
     extern fn SDL_free { mut sdl: Sdl, mem: ?*mut u8 }
+    extern fn SDL_malloc { mut sdl: Sdl, size: usize } -> ?*mut u8
 
     // Shared libraries, opened by path or name and searched by symbol: how the host reaches the
     // OS's own libraries for the system's theme (theme_windows.ctx, theme_macos.ctx,

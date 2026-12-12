@@ -12,7 +12,7 @@ namespace ui {
             l10n::LangTable{ tag = "en-XA", cardinal = 4, ordinal = 10 },
         ]
 
-        const PIECES: [108]l10n::Piece = [
+        const PIECES: [112]l10n::Piece = [
             l10n::Piece{ kind = l10n::PieceKind::text, text = "Tab", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ţåƀ ŏñ⟧", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "Enter", .. },
@@ -121,6 +121,10 @@ namespace ui {
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ŕéļéåŝé ţö ðöçķ åţ ţĥé ŕîĝĥţ éðĝé ŏñé ţŵŏ ţĥŕéé⟧", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "Release to dock at the bottom edge", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ŕéļéåŝé ţö ðöçķ åţ ţĥé ƀöţţöɱ éðĝé ŏñé ţŵŏ ţĥŕéé⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Copy", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Çöþý ŏñé⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Select all", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ŝéļéçţ åļļ ŏñé ţŵŏ ţ⟧", .. },
         ]
 
         const VARIANTS: [1]l10n::Variant = [
@@ -384,5 +388,17 @@ namespace ui {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_46[..] }
         }
         const SPANS_46: [2]l10n::Span = [l10n::Span{ first = 106, count = 1, present = true }, l10n::Span{ first = 107, count = 1, present = true }]
+
+        // The selected text to the clipboard.
+        fn select_copy { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_47[..] }
+        }
+        const SPANS_47: [2]l10n::Span = [l10n::Span{ first = 108, count = 1, present = true }, l10n::Span{ first = 109, count = 1, present = true }]
+
+        // Every text of the transcript, the list or the page selected.
+        fn select_all { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_48[..] }
+        }
+        const SPANS_48: [2]l10n::Span = [l10n::Span{ first = 110, count = 1, present = true }, l10n::Span{ first = 111, count = 1, present = true }]
     }
 }

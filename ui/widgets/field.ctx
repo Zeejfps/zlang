@@ -123,7 +123,7 @@ namespace ui {
         field::add_field_element{ &ui, f, box, shown, text = text.bytes[..now], color, hint, hint_color = t.text_muted, selection = t.selection,
             caret_color = t.text, focused = editing, now = get_time{ ui } }
         if editing { field::ask_text_input{ &ui, f, text = text.bytes[..now] } }
-        let count = field::count_chars{ text = text.bytes[..now], encoding = f.encoding }
+        let count = text::count_chars{ text = text.bytes[..now], encoding = f.encoding }
         describe_text{ &ui, id, role = Role::text_field, label = name, value = @as(f32, count), flags = get_widget_flags{ opts, it }, text = shown }
         // The I-beam over the field, and while a press selects in it wherever the pointer goes.
         if opts.enabled and it.hovered { set_cursor{ &ui, cursor = Cursor::text } }
@@ -372,150 +372,19 @@ namespace ui {
 
         // ---- characters, stops and words
 
-        fn is_continuation { b: u8 } -> bool { return b >= 0x80 and b < 0xC0 }
-
-        // The start of the character that ends at `at`: one byte back in `bytes`; in UTF-8 the lead of
-        // a well-formed sequence that ends there, otherwise the byte before (a stray byte is a
-        // character of its own).
-        fn step_back_char { text: []u8, at: usize, encoding: Encoding } -> usize {
-            if at == 0 { return 0 }
-            let end = if at < text.len { at } else { text.len }
-            if encoding == Encoding::bytes or end == 0 { return if end > 0 { end - 1 } else { 0 } }
-            let mut s = end - 1
-            let mut k: u32 = 0
-            while s > 0 and k < 3 and is_continuation{ b = text[s] } {
-                s = s - 1
-                k = k + 1
-            }
-            let d = decode_char{ text, at = s, encoding }
-            return if s + @as(usize, d.len) == end { s } else { end - 1 }
-        }
-
-        // The end of the character that starts at `at`.
-        fn step_char { text: []u8, at: usize, encoding: Encoding } -> usize {
-            if at >= text.len { return text.len }
-            let d = decode_char{ text, at, encoding }
-            return at + @as(usize, if d.len > 0 { d.len } else { 1 })
-        }
-
-        // The start of the character `index` is in (the index itself where one starts).
-        fn snap_char { text: []u8, index: usize, encoding: Encoding } -> usize {
-            if index >= text.len { return text.len }
-            let mut at: usize = 0
-            while at < text.len {
-                let next = step_char{ text, at, encoding }
-                if next > index { return at }
-                at = next
-            }
-            return text.len
-        }
-
-        fn count_chars { text: []u8, encoding: Encoding } -> usize {
-            let mut n: usize = 0
-            let mut at: usize = 0
-            while at < text.len {
-                at = step_char{ text, at, encoding }
-                n = n + 1
-            }
-            return n
-        }
-
         // The place the caret may stand next to `index`, forward or back: a cluster's or a
         // character's edge (core text), or a character's for a mask.
         fn step_stop { mut ui: Ui, f: Field, text: []u8, index: usize, forward: bool } -> usize {
             if f.mask.len > 0 {
-                return if forward { step_char{ text, at = index, encoding = f.encoding } } else { step_back_char{ text, at = index, encoding = f.encoding } }
+                return if forward { text::step_char{ text, at = index, encoding = f.encoding } } else { text::step_back_char{ text, at = index, encoding = f.encoding } }
             }
             return text::step_caret{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font = f.font, size = f.size, text, index, forward }
         }
 
-        // The stop at or before `index`.
+        // The stop at or before `index`: a character's start for a mask, else the core's.
         fn snap_stop { mut ui: Ui, f: Field, text: []u8, index: usize } -> usize {
-            if index == 0 { return 0 }
-            if index >= text.len { return text.len }
-            let at = snap_char{ text, index, encoding = f.encoding }
-            if f.mask.len > 0 { return at }
-            let back = step_stop{ &ui, f, text, index = at, forward = false }
-            let next = step_stop{ &ui, f, text, index = back, forward = true }
-            return if next <= at { next } else { back }
-        }
-
-        enum CharClass: u8 { word, wide, space, mark }
-
-        // What a character is to word steps: a letter or digit (and, past ASCII, anything not
-        // listed), an ideograph or kana (each a word of its own), a space, or punctuation (a run of
-        // it a word of its own).
-        fn classify { code: u32, encoding: Encoding } -> CharClass {
-            if code == 32 or code == 9 or code == 0xA0 or code == 0x3000 or (code >= 0x2000 and code <= 0x200B) { return CharClass::space }
-            if code < 128 {
-                let word = (code >= '0' and code <= '9') or (code >= 'a' and code <= 'z') or (code >= 'A' and code <= 'Z') or code == '_'
-                return if word { CharClass::word } else { CharClass::mark }
-            }
-            if encoding == Encoding::bytes { return CharClass::word }
-            if (code >= 0x2010 and code <= 0x206F) or (code >= 0x3001 and code <= 0x303F) { return CharClass::mark }
-            if (code >= 0x1100 and code <= 0x115F) or (code >= 0x2E80 and code <= 0xA4CF) or (code >= 0xAC00 and code <= 0xD7A3)
-                or (code >= 0xF900 and code <= 0xFAFF) or (code >= 0xFF00 and code <= 0xFF60) or (code >= 0x20000 and code <= 0x3FFFD) {
-                return CharClass::wide
-            }
-            return CharClass::word
-        }
-
-        fn get_class_at { text: []u8, at: usize, encoding: Encoding } -> CharClass {
-            return classify{ code = decode_char{ text, at, encoding }.code, encoding }
-        }
-
-        fn get_class_before { text: []u8, at: usize, encoding: Encoding } -> CharClass {
-            let s = step_back_char{ text, at, encoding }
-            return classify{ code = decode_char{ text, at = s, encoding }.code, encoding }
-        }
-
-        fn skip_forward { text: []u8, at: usize, class: CharClass, encoding: Encoding } -> usize {
-            let mut i = at
-            while i < text.len and get_class_at{ text, at = i, encoding } == class { i = step_char{ text, at = i, encoding } }
-            return i
-        }
-
-        fn skip_back { text: []u8, at: usize, class: CharClass, encoding: Encoding } -> usize {
-            let mut i = at
-            while i > 0 and get_class_before{ text, at = i, encoding } == class { i = step_back_char{ text, at = i, encoding } }
-            return i
-        }
-
-        // Where Ctrl+Right goes: past the word at `at` and the spaces after it.
-        fn find_next_word { text: []u8, at: usize, encoding: Encoding } -> usize {
-            if at >= text.len { return text.len }
-            let class = get_class_at{ text, at, encoding }
-            if class == CharClass::wide { return step_char{ text, at, encoding } }
-            let mut i = at
-            if class != CharClass::space { i = skip_forward{ text, at = i, class, encoding } }
-            return skip_forward{ text, at = i, class = CharClass::space, encoding }
-        }
-
-        // Where Ctrl+Left goes: back over spaces, then to the start of the word before them.
-        fn find_prev_word { text: []u8, at: usize, encoding: Encoding } -> usize {
-            if at == 0 { return 0 }
-            if get_class_before{ text, at, encoding } == CharClass::wide { return step_back_char{ text, at, encoding } }
-            let i = skip_back{ text, at, class = CharClass::space, encoding }
-            if i == 0 { return 0 }
-            let class = get_class_before{ text, at = i, encoding }
-            if class == CharClass::wide { return i }
-            return skip_back{ text, at = i, class, encoding }
-        }
-
-        // The run of one class around `at` that a double click selects: the character after `at`
-        // decides (the one before it at the end).
-        struct Word { start: usize, end: usize }
-
-        fn find_word_at { text: []u8, at: usize, encoding: Encoding } -> Word {
-            if text.len == 0 { return Word{ start = 0, end = 0 } }
-            let i = if at < text.len { at } else { text.len }
-            let at_end = i >= text.len
-            let class = if at_end { get_class_before{ text, at = i, encoding } } else { get_class_at{ text, at = i, encoding } }
-            if class == CharClass::wide {
-                let end = if at_end { i } else { step_char{ text, at = i, encoding } }
-                return Word{ start = step_back_char{ text, at = end, encoding }, end }
-            }
-            return Word{ start = skip_back{ text, at = i, class, encoding }, end = skip_forward{ text, at = i, class, encoding } }
+            if f.mask.len > 0 { return text::snap_char{ text, index, encoding = f.encoding } }
+            return text::snap_caret{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font = f.font, size = f.size, text, index, encoding = f.encoding }
         }
 
         // ---- what is shown, and where
@@ -524,7 +393,7 @@ namespace ui {
         fn make_shown { mut ui: Ui, f: Field, text: []u8 } -> []u8 {
             if f.mask.len == 0 { return text }
             _ = take_text{ &ui }
-            let n = count_chars{ text, encoding = f.encoding }
+            let n = text::count_chars{ text, encoding = f.encoding }
             for _ in 0..n { write_bytes{ &ui, s = f.mask } }
             return take_text{ &ui }
         }
@@ -532,7 +401,7 @@ namespace ui {
         // An index of the text as an index of what is shown.
         fn to_shown { f: Field, text: []u8, index: usize } -> usize {
             if f.mask.len == 0 { return index }
-            return count_chars{ text = text[..pick_min_usize{ a = index, b = text.len }], encoding = f.encoding } * f.mask.len
+            return text::count_chars{ text = text[..pick_min_usize{ a = index, b = text.len }], encoding = f.encoding } * f.mask.len
         }
 
         // An index of what is shown as an index of the text.
@@ -540,7 +409,7 @@ namespace ui {
             if f.mask.len == 0 { return index }
             let n = index / f.mask.len
             let mut at: usize = 0
-            for _ in 0..n { at = step_char{ text, at, encoding = f.encoding } }
+            for _ in 0..n { at = text::step_char{ text, at, encoding = f.encoding } }
             return at
         }
 
@@ -555,14 +424,21 @@ namespace ui {
             return pick_max_i32{ a = 0, b = sub_pixels{ a = sub_pixels{ a = f.area.w, b = width }, b = f.caret_w } }
         }
 
-        // The index nearest the pointer, a stop of the text.
-        fn pick_at_pointer { mut ui: Ui, f: Field, text: []u8 } -> usize {
+        // Where the pointer is in the text: the stop nearest it (`at`) and the start of the
+        // character or cluster under it (`under`, what a word is chosen by), both from one making
+        // of what is shown.
+        struct Picked { at: usize, under: usize }
+
+        fn pick_at_pointer { mut ui: Ui, f: Field, text: []u8 } -> Picked {
             let shown = make_shown{ &ui, f, text }
             let width = measure_text{ &ui, font = f.font, size = f.size, text = shown }
             let p = get_pointer{ ui }
             let x = add_pixels{ a = sub_pixels{ a = p.x, b = add_pixels{ a = f.area.x, b = get_indent{ f, width } } }, b = f.scroll }
             let at = text::pick_index{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font = f.font, size = f.size, text = shown, x }
-            return snap_stop{ &ui, f, text, index = from_shown{ f, text, index = at } }
+            let under = text::pick_unit{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font = f.font, size = f.size, text = shown, x }
+            let near = snap_stop{ &ui, f, text, index = from_shown{ f, text, index = at } }
+            let below = snap_stop{ &ui, f, text, index = from_shown{ f, text, index = under } }
+            return Picked{ at = near, under = below }
         }
 
         // The scroll that keeps the caret in view: the least change that shows the caret whole,
@@ -626,7 +502,8 @@ namespace ui {
         // pointer, and past the area's edge the frame asks for the next so the scroll goes on.
         fn run_pointer { mut ui: Ui, mut f: Field, text: []u8, it: Interaction, was_focused: bool } {
             if not f.has_area or not (it.pressed or it.held) { return }
-            let at = pick_at_pointer{ &ui, f = f, text }
+            let picked = pick_at_pointer{ &ui, f = f, text }
+            let at = picked.at
             let unit = get_unit_id{ id = f.id }
             if it.pressed {
                 let presses = if it.clicks == 0 { 1 } else { it.clicks }
@@ -636,7 +513,7 @@ namespace ui {
                     move_caret{ &f, to = at, extend }
                     return
                 }
-                let w = if f.clicks == 2 { find_word{ &ui, f = f, text, at } } else { Word{ start = 0, end = text.len } }
+                let w = if f.clicks == 2 { find_word{ &ui, f = f, text, at = picked.under } } else { text::find_paragraph{ text, at } }
                 f.anchor = w.start
                 f.caret = w.end
                 f.moved = true
@@ -655,7 +532,7 @@ namespace ui {
             let v = load_state{ &ui, id = unit }
             let start = pick_min_usize{ a = @as(usize, get_low{ v = v.i[0] }), b = text.len }
             let end = pick_min_usize{ a = @as(usize, get_high{ v = v.i[0] }), b = text.len }
-            let w = find_word{ &ui, f = f, text, at }
+            let w = find_word{ &ui, f = f, text, at = picked.under }
             if w.start < start {
                 f.anchor = end
                 f.caret = w.start
@@ -667,19 +544,15 @@ namespace ui {
         }
 
         // The word at `at` on stops; all of a masked text.
-        fn find_word { mut ui: Ui, f: Field, text: []u8, at: usize } -> Word {
-            if f.mask.len > 0 { return Word{ start = 0, end = text.len } }
-            let w = find_word_at{ text, at, encoding = f.encoding }
-            let start = snap_stop{ &ui, f, text, index = w.start }
-            let mut end = snap_stop{ &ui, f, text, index = w.end }
-            if end < w.end { end = step_stop{ &ui, f, text, index = end, forward = true } }
-            return Word{ start, end }
+        fn find_word { mut ui: Ui, f: Field, text: []u8, at: usize } -> text::Word {
+            if f.mask.len > 0 { return text::Word{ start = 0, end = text.len } }
+            return text::find_word{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font = f.font, size = f.size, text, at, encoding = f.encoding }
         }
 
         // Where a word step from the caret goes, on a stop: to an end of a masked text.
         fn step_word { mut ui: Ui, f: Field, text: []u8, forward: bool } -> usize {
             if f.mask.len > 0 { return if forward { text.len } else { 0 } }
-            let raw = if forward { find_next_word{ text, at = f.caret, encoding = f.encoding } } else { find_prev_word{ text, at = f.caret, encoding = f.encoding } }
+            let raw = if forward { text::find_next_word{ text, at = f.caret, encoding = f.encoding } } else { text::find_prev_word{ text, at = f.caret, encoding = f.encoding } }
             let mut to = snap_stop{ &ui, f, text, index = raw }
             if forward and to < raw { to = step_stop{ &ui, f, text, index = to, forward = true } }
             if forward and to <= f.caret and f.caret < text.len { to = step_stop{ &ui, f, text, index = f.caret, forward = true } }
@@ -855,7 +728,7 @@ namespace ui {
             let room = text.bytes.len - (len - (hi - lo))
             let mut chars = text.bytes.len + 1
             if rules.max_chars > 0 {
-                let have = count_chars{ text = text.bytes[..len], encoding = f.encoding } - count_chars{ text = text.bytes[lo..hi], encoding = f.encoding }
+                let have = text::count_chars{ text = text.bytes[..len], encoding = f.encoding } - text::count_chars{ text = text.bytes[lo..hi], encoding = f.encoding }
                 let most = @as(usize, rules.max_chars)
                 chars = if have < most { most - have } else { 0 }
             }
@@ -863,7 +736,7 @@ namespace ui {
             if n == 0 { return false }
             let merges = kind == Kind::typing and hi == lo
             let record_kind = if merges { Kind::typing } else { Kind::other }
-            let starts_word = n > 0 and input.len > 0 and classify{ code = decode_char{ text = input, at = 0, encoding = f.encoding }.code, encoding = f.encoding } != CharClass::space
+            let starts_word = n > 0 and input.len > 0 and text::classify{ code = decode_char{ text = input, at = 0, encoding = f.encoding }.code, encoding = f.encoding } != text::CharClass::space
             let slot = push_edit{ history, at = lo, removed = text.bytes[lo..hi], inserted = n, caret = f.caret, anchor = f.anchor, kind = record_kind,
                 input = if starts_word { "w" } else { " " } }
             // The tail moves to after the inserted bytes, then they are written where the selection was.

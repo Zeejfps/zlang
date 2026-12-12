@@ -1,0 +1,94 @@
+// Selectable text in a scope that is no row list (plan section 12.12): plain labels in a column,
+// ordered by their keys, the scope's focus its own (a press on a text gives it), and the copy made
+// of the texts the scope recorded this frame.
+
+use std::{Mem, Test}
+
+const LABELS: [4][]u8 = ["first label", "second label", "third label", "fourth"]
+
+struct Column { select: ui::TextSelection, selecting: ui::Selecting }
+
+// What the program gives copy_selection: the label of `key`, two parts each but the last.
+fn get_label { mut ui: ui::Ui, key: u64, part: u32 } -> ?[]u8 {
+    if key >= 4 or part > 1 or (key == 3 and part == 1) { return null }
+    if part == 1 { return "more" }
+    return LABELS[key]
+}
+
+fn show_column { mut ui: ui::Ui, mut c: Column } {
+    c.selecting = ui::begin_selection{ &ui, id = "labels", select = &c.select, rows = null, opts = ui::SelectOpts{ .. } }
+    let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ padding = ui::inset{ by = 10.0 }, gap = 4.0, .. }, .. } }
+    // Recorded out of key order: the order is the keys'.
+    for k in [2, 0, 1, 3] {
+        ui::add_selectable_text{ &ui, key = @as(u64, k), part = 0, text = LABELS[k], style = ui::TextStyle{ .. }, box = ui::Box{ .. } }
+        if k != 3 { ui::add_selectable_text{ &ui, key = @as(u64, k), part = 1, text = "more", style = ui::TextStyle{ .. }, box = ui::Box{ .. } } }
+    }
+    ui::end{ &ui, scope = col }
+    let asked = ui::end_selection{ &ui, select = &c.select }
+    if asked { ui::copy_selection{ &ui, select = &c.select, rows = null, text_of = get_label{ _ } } }
+}
+
+fn step_column { mut w: World, mut c: Column } {
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_column{ &c, _ } }
+}
+
+#test
+fn selects_and_copies_by_key_without_rows { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut c = Column{ select = ui::make_text_selection{}, selecting = ui::Selecting{ .. } }
+    step_column{ &w, &c }
+    step_column{ &w, &c }
+    // The texts are drawn where they were recorded: "third label" first.
+    let third = find_line{ ui = w.ui, text = "third label" } ifnull Spot{ .. }
+    let first = find_line{ ui = w.ui, text = "first label" } ifnull Spot{ .. }
+    @expect(&t, third.y < first.y)
+    // A drag from "first label" (key 0) down to "second label" (key 1).
+    let from = point_into{ ui = &w.ui, line = "first label", chars = 6 } ifnull Spot{ .. }
+    let to = point_into{ ui = &w.ui, line = "second label", chars = 6 } ifnull Spot{ .. }
+    _ = ui_test::move_pointer{ ui = &w.ui, x = from.x, y = from.y }
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = true, clicks = 1 }
+    step_column{ &w, &c }
+    _ = ui_test::move_pointer{ ui = &w.ui, x = to.x, y = to.y }
+    step_column{ &w, &c }
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = false, clicks = 1 }
+    step_column{ &w, &c }
+    @expect(&t, c.select.anchor == ui::TextSpot{ key = 0, part = 0, at = 6 })
+    @expect(&t, c.select.caret == ui::TextSpot{ key = 1, part = 0, at = 6 })
+    // the press gave the scope its own focus: Ctrl+C copies by key, a key a row
+    _ = ui_test::tap_key{ ui = &w.ui, key = ui::Key::c, mods = ui::MOD_CTRL }
+    step_column{ &w, &c }
+    @expect(&t, c.selecting.focused)
+    @expect(&t, ui_test::get_clipboard{ d = w.d } == "label\nmore\n\nsecond")
+    // Ctrl+A: every text, in key order, whatever order they were recorded in
+    _ = ui_test::tap_key{ ui = &w.ui, key = ui::Key::a, mods = ui::MOD_CTRL }
+    step_column{ &w, &c }
+    _ = ui_test::tap_key{ ui = &w.ui, key = ui::Key::c, mods = ui::MOD_CTRL }
+    step_column{ &w, &c }
+    @expect(&t, ui_test::get_clipboard{ d = w.d } == "first label\nmore\n\nsecond label\nmore\n\nthird label\nmore\n\nfourth")
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// A copy longer than the Ui's copy buffer is cut at a character and counted.
+#test
+fn cuts_a_copy_longer_than_its_buffer { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut cap = get_small{}
+    cap.copy = 10
+    let mut ui = try ui::make{ realloc = std::arena::alloc, &heap, cap }
+    let def = try ui_test::make_test_font{ realloc = std::arena::alloc, &heap }
+    if let font = ui::add_font{ &ui, font = def } { ui.theme.font = font }
+    let mut d = try ui_test::make_driver{ realloc = std::arena::alloc, &heap, width = 400, height = 300, scale = 1.0, dt = 0.125, clipboard = 256 }
+    let mut c = Column{ select = ui::make_text_selection{}, selecting = ui::Selecting{ .. } }
+    ui::select_all{ select = &c.select, rows = null }
+    c.selecting = ui::Selecting{ .. }
+    ui_test::step_frame{ &d, &ui, show = show_cut{ &c, _ } }
+    // "first label\nmore..." cut to its first ten bytes, and one drop counted
+    @expect(&t, ui_test::get_clipboard{ d } == "first labe")
+    @expect(&t, ui.stats.dropped == 1)
+}
+
+fn show_cut { mut ui: ui::Ui, mut c: Column } {
+    show_column{ &ui, &c }
+    ui::copy_selection{ &ui, select = &c.select, rows = null, text_of = get_label{ _ } }
+}

@@ -81,7 +81,7 @@ Nothing in the repository was modified (`git status` is clean), and nothing was 
 | Finding system fonts and fallbacks automatically (ZGF's `SystemFallbackFonts`) | The owner's rule is that the program loads the fonts it wants. The program registers its fallback fonts the same way, in the order to try them. |
 | Synthetic bold | No widget asks for it. Bold is a bold face the program registers. (OpenType features are selected per font: section 2.7, "Features".) |
 | Inline display of an IME composition | Committed text arrives and the OS candidate window is placed at the caret. Drawing the composition inside the field is a second editing path (its own caret and underline) with no program here that needs it. |
-| Rich text and markdown, web view, multi-line editor, selectable text | No consumer: neither developer tools nor any KOTOR screen needs them. (Docking is section 12.4.) |
+| Rich text and markdown, web view, multi-line editor | No consumer: neither developer tools nor any KOTOR screen needs them. (Docking is section 12.4. Selectable text, which zultree's transcript needs, is section 12.12.) |
 | Blur shadows (ZGF's `DrawBoxShadow`) | A fifth instance kind: one more pipeline, instance buffer and upload in each GPU backend, one more kind for the batcher to interleave under every popup, and nothing kotor's renderer could draw. Popups and dialogs are set off by a border and a scrim. ZGF's shadow shader exists to port if the owner wants it. |
 | Curves, dashes and line gradients | The ported line shader can draw them, but no widget does, so the seam does not expose them. |
 | Gamepad and touch devices | kotor has no gamepad input path [read: only an init constant]. Navigation is already device-neutral (keys and designer links, section 2.5), so a device is a host mapping onto existing events. |
@@ -1854,6 +1854,7 @@ binding.
 | 12.9 | core, widgets, sdl, desk | `ui::Cursor` (`resize_nwse`, `resize_nesw`, `crosshair`, `not_allowed`, `wait`, `progress`, `grab`, `grabbing`), `hold_cursor`, `show_busy`; every stock widget's look; ui_sdl: `Looks`, `show_cursor`, `decide_cursor_window`, `note_pointer`, `find_cursor_font`, `draw_cursor_image`, `measure_cursor`, `get_cursor_scale`, `get_system_cursor`, `get_cursor_icon` |
 | 12.10 | sdl, desk | `ui_sdl::Waking`, `Waker`, `make_waker`, `wake`, `Event::woken`, `FOREVER`, `get_sooner`, `count_wait_ms`; ui_desk: the wait with no end (`Desk.most`), the wake as a turn's event, `ask_tick` |
 | 12.11 | core, gallery | the row list: `RowCache` (`make_row_cache`, `insert_rows`, `remove_rows`, `sync_rows`, `touch_row`, `forget_row_heights`, `pin_rows`, `scroll_to_row`, `count_rows`, `get_row_height`, `find_row_top`), `begin_row_list` (`RowList`: `pinned`, `near_top`), `begin_list_item`; the long text: `TextLines` (`make_text_lines`, `count_text_lines`), `add_long_text`; the gallery's list page |
+| 12.12 | core, widgets, desk, gallery | selectable text: `TextSpot` (`END_PART`, `END_AT`), `TextSelection` (`make_text_selection`, `has_selection`, `clear_selection`, `select_all`), `SelectOpts` (`focus`, `first`), `Selecting`, `begin_selection`, `end_selection`, `add_selectable_text`, `add_selectable_long_text`, `copy_selection`, `get_row_keys`, `Capacity.copy`, `ProblemKind::selection_misused`; `press_over`; `KeyStroke.after_press`; `text::pick_unit`, and the words and characters moved from the text field (`text::step_char`, `find_word`, `find_paragraph`, `snap_caret`, ...); widgets: `add_selection_menu`; the gallery's list page selectable |
 | 16 | kui (kotor) | panel placement modes, border painter, label, button, check and toggle, slider, progress, list with prototype rows and scroll bar, text block with the original's wrap rules, 3D view slot, tooltip |
 
 The stock set (stages 9 to 12) is what ordinary desktop software is built from: windows and dialogs,
@@ -2821,8 +2822,8 @@ What a desktop program of several panels needs of the library: zultree's desktop
 (`ZGF.Gui.Immediate`, `ZGF.Gui.Immediate.Widgets`, `ZGF.Gui/Localization`, `ZGF.Desktop`) has a
 version of most of them; each part below says what is taken from it and what is done differently.
 The stages are 12.1 to 12.6, in that order, one at a time, each a commit candidate; 12.8, icons,
-12.9, cursors, 12.10, waking the window from another thread, and 12.11, the row list, came after
-them. Each follows the
+12.9, cursors, 12.10, waking the window from another thread, 12.11, the row list, and 12.12,
+selectable text, came after them. Each follows the
 units rule of section 2.0 and the conventions of section 7.
 
 ### 12.1 Theme: more roles, zultree's palettes, the system's choice
@@ -3396,7 +3397,8 @@ A package of its own at the repository's root, `l10n/`, because programs without
   (popups, menus and tooltips stay inside their window). Right-to-left text stays out, so the
   right-to-left test language (`en-XB`) is out with it.
 - Section 2.9: the roles of 12.1.
-- Section 5: rows for 12.1 to 12.6 and 12.8 to 12.11.
+- Section 1.2: selectable text is no longer left out (12.12).
+- Section 5: rows for 12.1 to 12.6 and 12.8 to 12.12.
 - Sections 2.6, 2.7, 2.9 and 3.3: icons (12.8), the icon font in the theme, the one font committed.
 - Section 2.8: the cursor's shapes, `hold_cursor` and `show_busy` (12.9); an event-driven host
   woken from another thread (12.10).
@@ -3775,6 +3777,173 @@ held every element and line drawn and the app showed only its last 200 KB.
   shows every entry, opens at its end with an 80-line reply, scrolls up and back to the end; the
   Threads tree as a row list. Not run here: a reply watched as it streamed in a real window (the
   one message sent was answered after the run that sent it ended; a growing last row is the tests').
+
+### 12.12 Selectable text
+
+zultree's transcript (`zultree/PLAN.md` section 6.2: "Text can be selected and copied anywhere in
+the transcript") is the first consumer: a row list (12.11) whose entries are a heading and a long
+text drawn a view at a time, of which a selection may cover any part, rows never recorded and rows
+scrolled away during the drag included.
+
+- **The ends are the program's places, never pixels.** `ui::TextSelection` is plain data the program
+  keeps (`make_text_selection{}`, in zultree one a transcript view): its `anchor` and `caret` are
+  `ui::TextSpot`s, a row's key (the row list's key, `u64`), a text of that row (`part`, 0 first in
+  reading order) and a byte of that text (`at`). `END_PART` and `END_AT` are a row's last text and a
+  text's end whatever they are, so a selection made with Ctrl+A keeps the end of a text that grows.
+  The texts of a scope are ordered by their rows' places among the scope's rows, every row it
+  has in order (`rows`: a row list's keys, `get_row_keys{ rows }`, when the list holds them all; a
+  transcript passes every entry's key, the list holding only those loaded so far, and
+  `SelectOpts.first` is the place of the list's first row among them), found again by key each
+  frame from the place each end had last (a hint, so a frame is one look, and a scan only after
+  rows came above); a scope that is no row list (`rows` null) orders its texts by key. A scope over
+  rows whose rows are all gone has none: its ends are cleared, never taken as keys. Rows inserted above or below and the view scrolled leave
+  the ends where they are; an end whose row is gone clears the selection; an end past the length of
+  its text (the text changed) is held to it, on a character's start, when the text is recorded.
+- **The scope.** `let sel = ui::begin_selection{ &ui, id, &select, rows, opts }`, the texts, then
+  `let copy = ui::end_selection{ &ui, &select }` (true when Ctrl+C asked for a copy): one scope open
+  at a time (a second, an end with none open, a
+  scope left open at end_frame are `ProblemKind::selection_misused`). Its texts are
+  `ui::add_selectable_text{ &ui, key, part, text, style, box }` (add_text's element, with an id, so a
+  hit region) and `ui::add_selectable_long_text{ &ui, key, part, text, style, box, &lines, version }`
+  (add_long_text's, its id from the key and part). In a scope over a row list a text is recorded
+  inside its row's list item, whose index (and `first`) orders it (`begin_list_item` notes the
+  item's index, key and element, and the text must be inside that element); one outside it, an item
+  ended included, is drawn, not selectable, and reported. Outside a scope the two calls are add_text
+  and add_long_text, a long text's id made from its key and part in the id scope open then. `SelectOpts.focus` is the id whose keyboard focus its keys follow: its
+  own by default (a press on its texts gives it), a row list's (`RowList.id`) in zultree and the
+  gallery, so a press anywhere on the list gives it.
+- **Decided at the scope's start, from the last frame, the byte at the text.** `begin_selection`
+  takes the pointer from the last frame's texts as laid out (`ui.select.last`: each text's lines' box
+  in surface pixels, its region, the width its lines were broken at, kept by
+  `select::finish_frame`), as every widget decides from the last frame. A press is taken through
+  `ui::press_over` (press's behaviour for a widget that says itself whether the pointer is over it:
+  here, over one of its texts), so the scope holds the pointer however far the drag goes and
+  whatever text scrolls out. A press is placed where it was pressed (the pointer less
+  `Interaction.drag_x`, `drag_y`), and a move and a release that came in the same frame drag from
+  there to where the pointer went. A drag's far end is the text the pointer is beside: the one whose box
+  it is level with (across, the nearest), else the first below it at its start, else the last above
+  it at its end, each text as its region shows it (its box cut to the region's area: a text laid
+  out past a region's edge is not beside the pointer); the text's row and part are known at once, so every text recorded before it this
+  frame knows whether it is selected. The byte is found when that text is recorded, with its bytes
+  and lines in hand: a plain text's lines broken again at the width the layout gave it in the last
+  frame (`text::wrap_text` in chunks, the layout's own breaks), a long text's from its breaks; the
+  line at the point's height, then `text::pick_index` across it (aligned as the layout aligns it; a
+  single line cut short with dots by its kept bytes and their width with the dots, as drawn). A text
+  that does not fit the frame is dropped before anything picks in it.
+  So a text draws its own selection exactly in the frame that changes it. Considered and refused:
+  the ends as pixels or element indices (they do not survive scrolling or a row never recorded);
+  keeping the last frame's lines and bytes in the Ui to pick at the scope's start (a plain text's
+  lines are cheap to break again, a long text's are the program's, and the bytes are there when it
+  is recorded).
+- **Behaviour**, as a native text view and a browser have it on Windows, macOS and GNOME. A press
+  puts both ends at the place nearest it, so a click without a drag selects nothing and clears what
+  was; held, the far end follows by character. A double click selects the word under the pointer
+  (`text::pick_unit`, the character drawn under it, a unit ending at the pixel its pen rounds to as
+  the glyphs are put, not the nearest caret place, then `text::find_word`:
+  the text field's word rule, an ideograph or kana a word of its own) and the drag goes by words; a
+  triple click selects the paragraph, the text between line breaks (`text::find_paragraph`): the
+  convention of Windows, macOS and the browsers, and GNOME's line for text that wraps by itself; the
+  drag goes by paragraphs. Shift and a press move the far end. A press elsewhere leaves the selection
+  as it is (a press in the gap between entries starts none: what is under it is a row, not text).
+  A right press on a text answers `Selecting.menu` and leaves the selection. The keys are taken in
+  the order they came, each by what had the focus when it came: a key pushed before a left press of
+  the frame by what had it when the frame began (`focus.started`), one pushed after it by what the
+  press gave it to (`KeyStroke.after_press`), so a press on a field recorded after the scope takes
+  the keys that follow it. Ctrl+A selects every text (`select_all`); Ctrl+C is taken at
+  end_selection, and the keys after it wait for the next frame, when bytes turn out to be between
+  the ends: with nothing selected (an empty text all selected, an end at a text's end and the other
+  past it: `TextSelection.empty`, decided from the texts recorded) the key is left for others.
+- **Autoscroll.** Held past its region's top or bottom while the region can still move that way, the
+  region of the text the drag is in (the far end's, else the anchor's) is nudged (`scroll::nudge_region`: the next frame's wheel for that region, in pixels, so a
+  plain region and a row list move by their own wheel rules, a row list unpinned going up and pinned
+  reaching the end) by ten times the distance a second (and a unit's worth), by the frame's time, a
+  pixel at least, the frame asking for the next; the far end follows the text at the edge. Once the
+  region cannot move, or is not enabled (it takes no wheel), the pointer is taken where it is
+  (above every text: the first's start; below them: the last's end) and no frame is asked for.
+- **Copying is the program's data.** `ui::copy_selection{ &ui, &select, rows, text_of }` asks the
+  program for each text's bytes by key and part (`text_of: &fn{ mut ui: Ui, key: u64, part: u32 } ->
+  ?[]u8 from ui`, null past a row's last part; the Ui is given so a text the program formats, zultree's
+  turn's end or a row's number, is formatted as it is drawn): over rows, every row between the ends,
+  recorded this frame or not; with no rows, the texts the scope recorded this frame (so it is called
+  after end_selection). The texts of a row are joined by a line break and rows by a blank line (two
+  line breaks), only the texts with selected bytes; an end is put on a character's start of the text
+  as it is then (`text::snap_char`, as the decoder walks it), so a text that changed out of view
+  copies no part of a character. What `text_of` formats into the frame's arena is taken back after
+  each text, so a copy of a hundred thousand rows needs the arena of one. The copy is made in the
+  Ui's own copy buffer, `Capacity.copy` bytes (16 MiB by default; more is cut at a character's start
+  and counted as dropped), which `Requests.copy` points at; the SDL host carries a copy longer than
+  its own buffer through one of SDL's made for it (`ui_sdl::set_clipboard`), so the OS gets it whole
+  whatever the Ui's capacity. Considered
+  and refused: the copy in a buffer of the program's (the host's request would hold the program's
+  memory, which every frame function would then have to say it keeps in the Ui); the frame's text
+  arena (256 KB, where a selection of a megabyte must fit).
+- **The look.** The selected bytes are drawn behind their glyphs in the theme's `selection`: a plain
+  text's by emit, on the lines the layout gave it (`Element.select_lo`, `select_hi`,
+  `emit::put_selection`, a rectangle from the caret place at the selection's start to the one at its
+  end, a line high, before the line's text); a long text's as a paint before each drawn line's text.
+  The pointer is the I-beam (`text`) over a selectable text and, held, wherever it goes (12.9's
+  rules); elsewhere the arrow. A text as wide as its row (GROW) takes the pointer across all of it.
+- **The menu.** `ui::add_selection_menu{ &ui, &select, rows, selecting, target }` (widgets) is the
+  stock context menu, its popup named by the scope's id, so two panels' scopes have a menu each:
+  opened by `selecting.menu` or a right press on `target` (the list), or the Menu key while it has
+  the focus; Copy (enabled while something is selected) answers true, Select all calls
+  `select_all`; either gives the focus back to the scope (`Selecting.focus`), so Ctrl+C works after
+  it. Its words are ui's messages (`select-copy`, `select-all`). The items carry no
+  shortcut: an item's shortcut works with its menu closed and whatever has the focus (stage 11), and
+  Ctrl+C and Ctrl+A are the scope's only while it has the focus.
+- **Shared with the text field.** The character, word and paragraph code moved from
+  ui/widgets/field.ctx into `ui::text` (`step_char`, `step_back_char`, `snap_char`, `count_chars`,
+  `classify`, `find_next_word`, `find_prev_word`, `find_word_at`, `Word`), with `snap_caret` (a place
+  on a stop: a character's start, then a cluster's) and `find_word` (the word on stops), which the
+  field's own calls now wrap for its mask; `find_paragraph` is the field's triple click too (its one
+  line is one paragraph); and `pick_unit` chooses the field's word too, from the same making of its
+  mask as the caret place, which fixes a double click on the right half of a word's last letter
+  selecting what follows it. `snap_char` looks back at most three bytes, as the decoder reads them. A line break is a space to word
+  steps.
+- **Excluded, with the reason.** Keys that move the ends (Shift and the arrows): the transcript is
+  read with the pointer and copied whole or by drag, and no consumer asks for a caret in read-only
+  text. A selection drawn in another colour while its scope has no focus: one look is what the plan
+  asked for, and zultree shows one transcript a tab. A selectable text under a transform
+  (`Box.transform`) is hit where it is drawn but picked where it is laid out: no program moves
+  selectable text, and the core has no inverse mapping. A press between texts starts no selection
+  (above).
+- **Files.** `ui/core/select.ctx` (new), `ui/core/{text.ctx, tree.ctx, emit.ctx, lines.ctx,
+  interact.ctx, scroll.ctx, rows.ctx, ui.ctx, input.ctx, focus.ctx}`, `ui/sdl/{sdl.ctx, host.ctx}`, `ui/widgets/{selection.ctx (new), field.ctx}`,
+  `ui/strings/en.ftl` and `ui/core/strings.ctx`, `ui/desk/desk.ctx` (the clipboard's size), the
+  gallery's list page (`page_list.ctx`, `list.txt`), the tests' capacities (`copy` in each explicit
+  `Capacity`, and `kotor/game/devui.ctx`'s); zultree's `desktop/{app.ctx, panels.ctx,
+  transcript_test.ctx}`; tests `ui/tests/select` (new), `ui/tests/text`, `ui/tests/widgets/field.ctx`,
+  `ui/tests/desk`.
+- **Review.** Codex's review found 20 issues; each is fixed with a test that fails without its fix
+  (`ui/tests/select/review.ctx`, `ui/tests/text`, `ui/tests/widgets/field.ctx`, `ui/tests/desk`,
+  `zultree/desktop/transcript_test.ctx`), checked by undoing each fix.
+- **Acceptance, as run.** `ui/tests/select` (32 tests, the review's among them): a press hits the byte under it in a wrapped
+  text's first and second lines, left and right of a line, at scales 1 and 1.5; in a long text of 600
+  lines scrolled to its middle, only the lines in view drawn, line 300's byte and its word; a drag
+  from a body into a later row's heading and back up, copied exactly with the join rule; held below
+  the list, it scrolls to its end and stops asking for frames, the far end on the last row, the copy
+  holding the rows scrolled out above from the program's data, and back up past the top; words and
+  paragraphs by clicks, a drag by words across rows; Shift and a press; Ctrl+A and Ctrl+C of every
+  row; a click clearing it, Ctrl+C with nothing selected leaving the clipboard; the context menu's Copy
+  and Select all, the selection left by the right press; the I-beam over text, the arrow past a
+  heading and over no text, held over no text; kept through the wheel, three rows inserted above
+  and two below (found again at their new places), the caret's text cut short (the caret held to its
+  end), the anchor's row removed (cleared); a text outside its row reported; a scope by keys (texts
+  recorded out of key order, copied in key order, its own focus); a copy longer than the buffer cut
+  and counted; goldens `select-1x` and `select-1.5x` (a selection from a wrapped body through a row
+  of two paragraphs into the long text) and `select-en-XA` (the menu's nodes in the test language);
+  UTF-8 and CJK in Segoe UI and the platform's CJK face at scales 1 and 1.5 (a press past "café" at
+  byte 5, a third into "é" at its start, past two ideographs at byte 6, a double click on a kana
+  selecting it alone, on "naïve" the word). zultree's `transcript_test.ctx`: a click on an entry's
+  text, Ctrl+A and Ctrl+C copy all thirty entries, the first ones never recorded. The gallery's list
+  page (`ui/out/gallery-List-select.png`, `-select-menu.png`, `-megabyte-select.png` from
+  `list.txt`). In a real window on Windows, zultree against the local server, the mouse and keys
+  driven through the Windows API and the OS's clipboard read back: a drag from "75" in a reply of
+  eighty lines into the turn's end entry, Ctrl+C: "75" to "80", a blank line, "Turn 3 done: 35,822
+  tokens in, 161 out," (`ui/out/zultree-select-drag-window.png`); Ctrl+A and Ctrl+C: the whole
+  transcript, its first entries scrolled out of view, 751 characters
+  (`ui/out/zultree-select-all-window.png`). Not run here: macOS and X11 (the host's clipboard is
+  SDL's on each).
 
 ---
 

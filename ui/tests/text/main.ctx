@@ -941,3 +941,44 @@ fn reports_text_in_an_unregistered_font { mut t: Test, mut mem: Mem } -> ! {
     // drawing in an unregistered font draws nothing and is counted
     @expect(&t, list.count == 0 and list.text_len == 0 and list.dropped == 1)
 }
+
+// ---- the shared character and unit picks (plan section 12.12)
+
+// A character's start as the decoder walks the text, found looking back: a stray continuation byte
+// is a character of its own, a byte inside a well-formed sequence snaps to its lead.
+#test
+fn snaps_to_the_decoders_character_starts { mut t: Test } -> ! {
+    // in "A\x80B" the stray byte is a character: byte 1 stays
+    @expect(&t, ui::text::snap_char{ text = "A\x80B", index = 1, encoding = ui::Encoding::utf8 } == 1)
+    // inside "é" (two bytes): its lead
+    @expect(&t, ui::text::snap_char{ text = "\xC3\xA9x", index = 1, encoding = ui::Encoding::utf8 } == 0)
+    // a four-byte character then a stray continuation: inside it the lead, after it the stray byte
+    @expect(&t, ui::text::snap_char{ text = "\xF0\x9F\x98\x80\x80", index = 3, encoding = ui::Encoding::utf8 } == 0)
+    @expect(&t, ui::text::snap_char{ text = "\xF0\x9F\x98\x80\x80", index = 4, encoding = ui::Encoding::utf8 } == 4)
+    // a lead cut short is a character of one byte: what follows it is its own
+    @expect(&t, ui::text::snap_char{ text = "\xE2\x80A", index = 1, encoding = ui::Encoding::utf8 } == 1)
+    // bytes: every byte
+    @expect(&t, ui::text::snap_char{ text = "\xC3\xA9", index = 1, encoding = ui::Encoding::bytes } == 1)
+}
+
+// The unit under a pixel is the glyph drawn there: with advances of 9 font units in a table 16
+// high at 20 pixels (11.25 pixels a glyph), "!" is drawn from pixel 11, which is its.
+#test
+fn picks_the_unit_drawn_at_a_pixel { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut list = try make_list{ &heap }
+    let def = try ui_test::make_test_font{ realloc = arena::alloc, &heap }
+    let bitmap{ image, glyphs, first, pixels, pixels_width, pixels_height } = def.kind else { return alloc::out_of_memory }
+    let wide = try alloc::make(ui::Glyph, arena::Arena){ realloc = arena::alloc, &heap, count = glyphs.len }
+    for g at i in glyphs {
+        wide[i] = g
+        wide[i].advance = 9.0
+    }
+    let font = ui::draw::add_font{ &list, font = ui::FontDef{ kind = ui::FontKind::bitmap{ image, glyphs = wide, first, pixels, pixels_width, pixels_height }, encoding = def.encoding, height = def.height, ascent = def.ascent } } ifnull { return alloc::out_of_memory }
+    let mut cache = try ui::text::make_cache{ realloc = arena::alloc, &heap, entries = 16, shaped = 16 }
+    // pixel 10 is "a"'s, pixel 11 "!"'s (11.25 rounds to 11)
+    @expect(&t, ui::text::pick_unit{ &cache, list, provider = null, font, size = 20, text = "a!", x = 10 } == 0)
+    @expect(&t, ui::text::pick_unit{ &cache, list, provider = null, font, size = 20, text = "a!", x = 11 } == 1)
+    // and the caret before "!" is at that same pixel
+    @expect(&t, ui::text::locate_caret{ &cache, list, provider = null, font, size = 20, text = "a!", index = 1 } == 11)
+}

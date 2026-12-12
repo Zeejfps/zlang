@@ -94,6 +94,13 @@ What follows from it, and what a reviewer checks:
   heap; a frame records only the rows and lines in view, so its buffers never grow with the
   content. Never record a long transcript or log into a plain `begin_scroll`. A test steps frames
   until one asks for no other (`Requests.animating`): a list measures what it drew in the next frame.
+- Selectable text (PLAN.md section 12.12) keeps its ends as the program's places, a row's key, a
+  text of the row (`part`) and a byte (`ui::TextSpot`), in a `TextSelection` the program owns, never
+  as pixels or elements, so a selection lives through scrolling, rows added and rows never recorded.
+  A copy asks the program for each text by key and part (`copy_selection`'s `text_of`): text that is
+  not drawn this frame comes from the program's data, never from the frame. A scope's rows are all
+  of its rows (a transcript's every entry, `SelectOpts.first` placing the list's loaded rows among
+  them), and a selectable text is recorded inside its row's list item.
 - A floating dock window's place is a `ui::Placement` (its monitor's name, its position from that
   monitor's top left and its size, in that monitor's units), kept in the dock's layout; the host
   turns it into window coordinates by 12.5's placement rule and back, never the widget.
@@ -157,6 +164,7 @@ kotor/tools/ctxc test ui/tests/dock                    # stages 12.4 and 12.6: t
 kotor/tools/ctxc test ui/tests/nine                    # 9-slice pictures (PLAN.md section 11.1): add_nine, Box.nine, the framed widgets
 kotor/tools/ctxc test ui/tests/tween                   # tweens (PLAN.md section 11.2): curves, sampled and kept tweens, motion off, Box.transform
 kotor/tools/ctxc test ui/tests/rows                    # 12.11: the row list (heights cached, the anchor, the pin, the bar, extremes), the long text, the cost as content grows; goldens rows-1x, rows-1.5x
+kotor/tools/ctxc test ui/tests/select                  # 12.12: selectable text (bytes hit, drags across rows, autoscroll, words, keys, copy, goldens select-1x, -1.5x, -en-XA; UTF-8 and CJK in real fonts, skipped without them)
 kotor/tools/ctxc test ui/tests/desk                    # 12.10: ui/desk's loop on a headless desk, woken from another task (a wait with no end ended, many wakes one turn, ask_tick); needs an OpenGL window, else skipped
 kotor/tools/ctxc test ui/tests/sdl                     # the SDL host's conversions, from raw SDL_Event bytes to a Ui, the placement rule (12.5) with monitors as rectangles, and the pointer's look (12.9: the drawn hands from Lucide through FreeType) (no window)
 kotor/tools/ctxc test ui/tests/shots                   # stages 3 and 4: pictures from the OpenGL backend in ui/out (UI_SHOTS_DIR); look at them
@@ -374,9 +382,12 @@ ui/
     font.ctx    the provider hook types (GlyphBitmap: coverage or a distance field), decode_char, get_font_scale;
                 to_pixel_effect, fade_effect, has_effect_ink; ui::draw: add_font, has_font, get_font, add_known_text
     text.ctx    lay_glyphs, LineBox; ui::text: Cache, measure_text (i32, rounded up), sum_text, get_line_metrics,
-                wrap_text, fit_ellipsis, step_caret, locate_caret, pick_index, ceil_width, round_metrics
+                wrap_text, fit_ellipsis, step_caret, locate_caret, pick_index, pick_unit (the unit under x), ceil_width,
+                round_metrics; characters, words and paragraphs (what the text field and a selection share):
+                step_char, step_back_char, snap_char, count_chars, classify, find_next_word, find_prev_word,
+                find_word_at, find_word, find_paragraph, snap_caret, Word
     strings.ctx ui::tr: ui's words in every language, generated from ui/strings by l10n/tools/strings (do not edit)
-    ui.ctx      Ui (`lang`: the l10n::Lang its words are in), Capacity, Theme (its derivable roles `?Color`; `icons`, the icon font), Mark, MARK_COUNT, Config, Stats, Problem, FrameInfo; make, begin_frame, end_frame; report_problem,
+    ui.ctx      Ui (`lang`: the l10n::Lang its words are in), Capacity (`copy`: a selection copy's buffer), Theme (its derivable roles `?Color`; `icons`, the icon font), Mark, MARK_COUNT, Config, Stats, Problem, FrameInfo; make, begin_frame, end_frame; report_problem,
                 report_drop; add_font, set_provider, measure_text, measure_line; the conversions (to_pixels,
                 to_pixel_position, to_pixels_f32, to_font_size, to_pixel_sides, to_pixel_corners, get_scale);
                 the Ui as an @fmt sink (every spec), write_fixed (a runtime digit count), take_text
@@ -399,7 +410,7 @@ ui/
     transform.ctx Transform (logical), TransformPixels, tint_color, MAX_TRANSFORM_SCALE; ui::emit::Mapping and the
                 map_* calls emit draws through (the rules, PLAN.md section 11.2)
     host.ctx    Event (the pointer in device pixels), Key (a desktop's keys; `alt`: Alt alone), Shortcut, Cursor (CURSOR_COUNT; 12.9), Requests
-    input.ctx interact.ctx focus.ctx state.ctx nodes.ctx layers.ctx scroll.ctx tween.ctx
+    input.ctx interact.ctx focus.ctx state.ctx nodes.ctx layers.ctx scroll.ctx tween.ctx select.ctx
                 one subsystem each: its state (a field of Ui) and make_state, reset_state, finish_frame
     input.ctx   push_event, get_pointer, get_time, is_released, is_pressed, take_first_shortcut, take_key, get_keys, take_key_at, take_typed,
                 take_typed_before (typed text and strokes in the order they came), take_paste, set_cursor,
@@ -407,7 +418,8 @@ ui/
                 set_text_input, copy_text, ask_paste, set_animating, ask_wake (a frame at a time: `Requests.wake`),
                 take_requests; take_shortcut and has_shortcuts (the strokes the last frame left), get_key_name,
                 write_shortcut (both in a language: the keys' and the shortcuts' words are messages)
-    interact.ctx PressOpts, Interaction, press, get_hover_time, take_wheel, take_wheel_x, is_pointer_over
+    interact.ctx PressOpts, Interaction, press, press_over (a widget that says itself whether the pointer is over
+                it: a selection over its texts), get_hover_time, take_wheel, take_wheel_x, is_pointer_over
     focus.ctx   Links, set_links, set_focus (waits up to two frames for a widget not recorded yet), get_focus, ask_first_focus
                 (a dialog's first tab stop), claim_focus (a press's focus, for a widget's part), is_focused,
                 is_focus_visible and set_focus_visible (the focus came by keys or by hover-focus: draw the ring;
@@ -417,13 +429,21 @@ ui/
     scroll.ctx  begin_scroll, begin_scroll_with, get_scroll, set_scroll, find_rows (a virtual list's rows in view);
                 scroll::open_region (what a region and a row list share), Region.moved_y (how far the content moves
                 this frame, foreseen), RowRegion (a row list's anchor and pin, kept in settle_regions), the rows'
-                marks (measured at finish_frame), is_covered (asks for a frame when what was recorded fell short)
+                marks (measured at finish_frame), is_covered (asks for a frame when what was recorded fell short),
+                nudge_region (a region moved as by the wheel in the next frame: a selection's autoscroll)
     rows.ctx    the row list (PLAN.md section 12.11): RowCache (the program's: keys, heights, versions, Fenwick trees;
                 make_row_cache, insert_rows, remove_rows, sync_rows, touch_row, forget_row_heights, pin_rows,
                 scroll_to_row, count_rows, get_row_height, find_row_top, free_row_cache), begin_row_list (RowList:
                 first, last, pinned, near_top), begin_list_item (ListItem: top, foreseen)
     lines.ctx   the long text (12.11): TextLines (the program's line breaks; make_text_lines, count_text_lines,
-                free_text_lines), add_long_text (only the lines in view drawn, as paints)
+                free_text_lines), add_long_text (only the lines in view drawn, as paints); text_lines::break_long
+                and draw_long (what a selectable long text shares, its selection painted behind each line)
+    select.ctx  selectable text (12.12): TextSpot (END_PART, END_AT), TextSelection (the program's: make_text_selection,
+                has_selection, clear_selection, select_all), SelectOpts (focus, first), Selecting, begin_selection,
+                end_selection (true: Ctrl+C asked for a copy),
+                add_selectable_text, add_selectable_long_text, copy_selection (the program's text by key and
+                part, into the Ui's copy buffer, Capacity.copy), get_row_keys; the subsystem `ui.select` (the
+                frame's and the last frame's texts as laid out, the scope open now)
   widgets/    namespace ui         the stock widgets, over the core's public calls only (no ui::tree/layout/emit)
     opts.ctx    Range, get_widget_name, merge_box, make_press_opts, take_activation, finish_widget,
                 get_widget_flags, add_focus_ring (drawn only while is_focus_visible), get_ring_width
@@ -441,6 +461,7 @@ ui/
     window.ctx  WindowOpts, begin_window (move, resize, fold, close, held reachable), begin_dialog,
                 add_title_button (an icon in a square button: the title bar's, the dock strip's), get_title_button_side
     popup.ctx   add_combo; make_global_id, pack_id, unpack_id, write_popup_name (what popup widgets share)
+    selection.ctx add_selection_menu: a selection scope's context menu (Copy, Select all; its popup named by the scope; 12.12)
     menu.ctx    begin_menu_bar, begin_menu (a bar's title or a submenu), add_menu_item, add_menu_check,
                 add_menu_separator, begin_context_menu, begin_button_menu (below a button); an item's `opts.shortcut` is drawn in a shortcut column and
                 works with its menu closed (a closed menu gives an open, silent scope on a frame with strokes left)
@@ -483,8 +504,8 @@ ui/
                                    (tweens and transforms), page_dock.ctx (a dock of four groups, saved
                                    to JSON and loaded back), page_list.ctx (12.11: 100,000 rows of very
                                    different heights, one a megabyte; rows added at the end on a timer
-                                   and above; its memory the host gives, give_list_memory; list.txt
-                                   photographs it), page_split.ctx (a side panel that keeps its
+                                   and above; its memory the host gives, give_list_memory; every row's
+                                   number and text one selection (12.12); list.txt photographs it), page_split.ctx (a side panel that keeps its
                                    width beside two parts that share the height), each with its LISTED flag; tour.txt
                                    (the motion page's banner mid-flight and at rest, then a script
                                    through the basic page); strings/en.ftl and strings.ctx
@@ -587,6 +608,13 @@ ui/
                                    extremes), long.ctx (a megabyte in a row and in a plain region, breaks made again only
                                    for what changed, taller than MAX_PIXELS), cost.ctx (a frame's elements and time with
                                    100,000 rows and a megabyte; goldens golden/rows-1x, rows-1.5x); adds tests/scene
+  tests/select/                    selectable text (12.12): main.ctx (the scene: a row list of headings and bodies,
+                                   one a long text; bytes hit, drags across rows, autoscroll, words and paragraphs,
+                                   Shift, Ctrl+A, copying, the menu, the pointer's look, kept through scrolling,
+                                   rows added and text changed), keys.ctx (a scope by keys, a copy cut at its buffer),
+                                   golden.ctx (goldens golden/select-1x, select-1.5x, select-en-XA), review.ctx
+                                   (a test a finding of the review), fonts.ctx
+                                   (UTF-8 and CJK in real fonts, skipped without them; the package adds ui/fonts)
   tests/desk/                      ui/desk's loop on a headless desk (12.10): main.ctx (a task's wake ends a wait with
                                    no end; many wakes, two windows, one turn; ask_tick); skipped without an OpenGL window
   tests/scene/                     the scripted widget tests' harness (no build.ctx: tests/widgets and tests/dock add
@@ -648,10 +676,10 @@ a core stage does not edit it: each subsystem has one field of `Ui` and its own 
 `make_state` (called by `make`), `reset_state` (by `begin_frame`) and `finish_frame` (by `end_frame`).
 
 - `begin_frame` resets ids, tree, layout, emit, then input, interact, focus, state, nodes, layers,
-  scroll, tween. `end_frame` closes open scopes, calls `layout::solve`, `scroll::settle_regions` (which may ask
+  scroll, tween, select. `end_frame` closes open scopes, calls `layout::solve`, `scroll::settle_regions` (which may ask
   for one more solve, or for `layout::position`), `layers::place_layers` (which may ask for
   `layout::position`), `emit::emit_frame`, and then `finish_frame` of nodes, interact, focus, state,
-  tween, layers, scroll, input.
+  tween, layers, scroll, select, input.
 - What does not fit is `ui::report_drop{ &ui, kind }` (counted in `ui.stats.dropped`, its kind listed
   once a frame); misuse is `ui::report_problem{ &ui, kind, id }`. A test checks after every
   well-formed frame that `ui.stats.dropped` and `ui.stats.problems` are 0.

@@ -78,3 +78,10 @@ dock-drop-edge-left = Release to dock at the left edge
 dock-drop-edge-top = Release to dock at the top edge
 dock-drop-edge-right = Release to dock at the right edge
 dock-drop-edge-bottom = Release to dock at the bottom edge
+
+## A selection's context menu (ui/widgets/selection.ctx), opened by a right click on selectable
+## text.
+# The selected text to the clipboard.
+select-copy = Copy
+# Every text of the transcript, the list or the page selected.
+select-all = Select all

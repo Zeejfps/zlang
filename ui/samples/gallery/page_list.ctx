@@ -7,6 +7,11 @@
 // gives it (`give_list_memory`, on its heap); a program that gives none shows a note instead.
 // A row's content follows from its place among the rows (`place`: 0 is the first of the hundred
 // thousand, the rows added above are below 0), which is its key too.
+//
+// Every row's number and text are selectable as one selection (plan section 12.12): dragged across
+// rows (the list scrolls past its edges) and inside the megabyte, Ctrl+C while the list has the
+// focus, or the context menu's Copy and Select all. The copy asks the page for each row's text by
+// its key; a tall row's text is made first if it never was, so a copy of rows never shown has them.
 
 use std::{heap, list}
 
@@ -31,10 +36,10 @@ namespace gallery {
         first: i64,                             // the place of the first row
     }
 
-    struct ListPage { memory: ?ListMemory, appending: bool, next_at: f64, pinned: bool }
+    struct ListPage { memory: ?ListMemory, appending: bool, next_at: f64, pinned: bool, select: ui::TextSelection }
 
     fn make_list_page {} -> ListPage {
-        return ListPage{ memory = null, appending = false, next_at = 0.0, pinned = false }
+        return ListPage{ memory = null, appending = false, next_at = 0.0, pinned = false, select = ui::make_text_selection{} }
     }
 
     // The memory the page keeps its rows in, on `heap`, which must outlive the page: the hundred
@@ -113,6 +118,7 @@ namespace gallery {
             border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, ..
         }, .. } }
         page.pinned = rows.pinned
+        let selecting = ui::begin_selection{ &ui, id = "selection", select = &page.select, rows = ui::get_row_keys{ rows = m.rows }, opts = ui::SelectOpts{ focus = rows.id, .. } }
         for i in rows.first..rows.last {
             let place = m.first + @as(i64, i)
             let item = ui::begin_list_item{ &ui, rows = m.rows, index = i, version = 0, box = ui::Box{
@@ -122,7 +128,13 @@ namespace gallery {
             show_list_row{ &ui, &m, place }
             ui::end{ &ui, scope = item.scope }
         }
+        let asked = ui::end_selection{ &ui, select = &page.select }
         ui::end{ &ui, scope = rows.scope }
+        let picked = ui::add_selection_menu{ &ui, select = &page.select, rows = ui::get_row_keys{ rows = m.rows }, selecting, target = rows.id }
+        if picked or asked {
+            make_selected_texts{ &m, lang, select = page.select }
+            ui::copy_selection{ &ui, select = &page.select, rows = ui::get_row_keys{ rows = m.rows }, text_of = get_list_text{ m, _ } }
+        }
         page.memory = m
         ui::end{ &ui, scope = col }
     }
@@ -132,25 +144,79 @@ namespace gallery {
     fn show_list_row { mut ui: ui::Ui, mut m: ListMemory, place: i64 } {
         let lang = ui.lang
         let t = ui.theme
+        let key = @as(u64, LIST_KEY_ORIGIN + place)
         ui::write_fmt{ &ui, text = tr::list_row{ lang, number = place, _ } }
         let head = ui::take_text{ &ui }
-        ui::add_text{ &ui, text = head, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
-        let tall = place % 1000 == 500 or place % 1000 == -500
-        if place == LIST_HUGE_PLACE or tall {
-            let sentence = if tall { tr::list_tall{ lang } } else { tr::list_huge{ lang } }
-            // Hundreds of lines: from 300 to 800 sentences; a megabyte.
-            let bytes = if tall { sentence.len * @as(usize, 300 + (place / 1000 % 6 + 6) % 6 * 100) } else { LIST_HUGE_BYTES }
-            let at = find_list_text{ &m, place, sentence, bytes } ifnull {
-                ui::add_text{ &ui, text = sentence, style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::add_selectable_text{ &ui, key, part = 0, text = head, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+        if is_list_tall{ place } {
+            let sentence = get_list_sentence{ lang, place }
+            let at = find_list_text{ &m, place, sentence, bytes = get_list_bytes{ sentence, place } } ifnull {
+                ui::add_selectable_text{ &ui, key, part = 1, text = sentence, style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
                 return
             }
             let mut entry = list::items{ list = m.texts }[at]
-            ui::add_long_text{ &ui, id = "text", text = list::items{ list = entry.text }, style = ui::TextStyle{ .. }, box = ui::Box{ .. }, lines = &entry.lines, version = @as(u32, entry.sentence & 4294967295) }
+            ui::add_selectable_long_text{ &ui, key, part = 1, text = list::items{ list = entry.text }, style = ui::TextStyle{ .. }, box = ui::Box{ .. }, lines = &entry.lines, version = @as(u32, entry.sentence & 4294967295) }
             list::items{ list = m.texts }[at] = entry
             return
         }
-        let note = if place % 3 == 1 { tr::list_several{ lang } } else { tr::list_short{ lang } }
-        ui::add_text{ &ui, text = note, style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::add_selectable_text{ &ui, key, part = 1, text = get_list_note{ lang, place }, style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+    }
+
+    // Whether the row at `place` is tall (hundreds of lines, every thousandth row from the
+    // 500th) or the megabyte.
+    fn is_list_tall { place: i64 } -> bool {
+        return place == LIST_HUGE_PLACE or place % 1000 == 500 or place % 1000 == -500
+    }
+
+    // What a tall row's text is made of, and how long it is: from 300 to 800 sentences; a megabyte.
+    fn get_list_sentence { lang: l10n::Lang, place: i64 } -> []u8 {
+        return if place == LIST_HUGE_PLACE { tr::list_huge{ lang } } else { tr::list_tall{ lang } }
+    }
+
+    fn get_list_bytes { sentence: []u8, place: i64 } -> usize {
+        if place == LIST_HUGE_PLACE { return LIST_HUGE_BYTES }
+        return sentence.len * @as(usize, 300 + (place / 1000 % 6 + 6) % 6 * 100)
+    }
+
+    fn get_list_note { lang: l10n::Lang, place: i64 } -> []u8 {
+        return if place % 3 == 1 { tr::list_several{ lang } } else { tr::list_short{ lang } }
+    }
+
+    // What the selection copies of the row with `key`: its number (part 0) and its text (part 1:
+    // a tall row's as made, or its sentence where it could not be).
+    fn get_list_text { m: ListMemory, mut ui: ui::Ui, key: u64, part: u32 } -> ?[]u8 {
+        let lang = ui.lang
+        let place = @as(i64, key) - LIST_KEY_ORIGIN
+        if part == 0 {
+            ui::write_fmt{ &ui, text = tr::list_row{ lang, number = place, _ } }
+            return ui::take_text{ &ui }
+        }
+        if part != 1 { return null }
+        if not is_list_tall{ place } { return get_list_note{ lang, place } }
+        for e in list::items{ list = m.texts } { if e.place == place and e.text.len > 0 { return list::items{ list = e.text } } }
+        return get_list_sentence{ lang, place }
+    }
+
+    // The tall rows' texts between the selection's ends made, so a copy of rows never shown has
+    // them.
+    fn make_selected_texts { mut m: ListMemory, lang: l10n::Lang, select: ui::TextSelection } {
+        let a = @as(i64, select.anchor.key) - LIST_KEY_ORIGIN
+        let c = @as(i64, select.caret.key) - LIST_KEY_ORIGIN
+        let lo = if a < c { a } else { c }
+        let hi = if a < c { c } else { a }
+        // The tall places: the megabyte, and those 500 past a thousand.
+        let mut place = lo - ((lo % 1000 + 1000) % 1000) + 500 - 1000
+        while place <= hi {
+            if place >= lo {
+                let sentence = get_list_sentence{ lang, place }
+                _ = find_list_text{ &m, place, sentence, bytes = get_list_bytes{ sentence, place } }
+            }
+            place = place + 1000
+        }
+        if LIST_HUGE_PLACE >= lo and LIST_HUGE_PLACE <= hi {
+            let sentence = get_list_sentence{ lang, place = LIST_HUGE_PLACE }
+            _ = find_list_text{ &m, place = LIST_HUGE_PLACE, sentence, bytes = LIST_HUGE_BYTES }
+        }
     }
 
     // The place in `m.texts` of the tall row at `place`, its text `bytes` long made of `sentence`

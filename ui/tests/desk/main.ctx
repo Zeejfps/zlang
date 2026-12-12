@@ -121,3 +121,22 @@ fn a_tick_asked_for_ends_a_wait_with_no_end { mut t: Test, mut io: Io, mut fs: F
     @expect(&t, waited >= 0.09 and waited < 1.0)
     @expect(&t, seen.ticks == 1 and seen.woken == 0 and desk.tick_at == 0.0)
 }
+
+// A copy longer than the host's clipboard buffer (a Ui's Capacity.copy may be larger than any
+// buffer the host was opened with) reaches the OS whole: 17 MiB, past the 16 MiB of the default
+// copy capacity too. Read back, the host keeps its first 64 KiB and counts the rest as cut.
+#test
+fn sets_a_clipboard_longer_than_the_hosts_buffer { mut t: Test, mut mem: Mem, mut sdl: ui_sdl::Sdl } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut desk = open_desk{ &t, &sdl, &heap } ifnull { return }
+    defer ui_desk::close{ &desk, &sdl }
+    let n: usize = 17 * 1048576
+    let text = try std::alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = n }
+    for &b in text { b = 'x' }
+    ui_sdl::set_clipboard{ &sdl, host = &desk.host, text }
+    let cut_before = desk.host.cut
+    ui_sdl::read_clipboard{ &sdl, host = &desk.host }
+    let whole = @as(u64, desk.host.paste_len) + (desk.host.cut - cut_before)
+    // every byte reached the OS's clipboard
+    @expect(&t, whole == @as(u64, n))
+}

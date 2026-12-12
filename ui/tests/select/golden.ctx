@@ -1,0 +1,60 @@
+// The highlight's goldens (plan section 12.12): a selection from a wrapped body across a row of
+// two paragraphs into the long text, at scale 1 and 1.5: a rectangle in the theme's selection
+// colour right before each selected line's text, from the caret place at the selection's start
+// to the one at its end, a line high. And the context menu in the test language, en-XA.
+
+use std::{Fs, Io, Mem, Test}
+
+fn check_highlight { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, scale: f32, name: []u8 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = std::heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale }
+    let mut s = try make_sel{ heap = &h, count = 8 }
+    _ = settle{ &w, &s }
+    let from = point_into{ ui = &w.ui, line = "delta echo foxtrot golf hotel india juliet kilo lima", chars = 6 } ifnull Spot{ .. }
+    let to = point_into{ ui = &w.ui, line = "l002 alpha bravo", chars = 10 } ifnull Spot{ .. }
+    press{ &w, &s, at = from, clicks = 1, mods = 0 }
+    move_to{ &w, &s, at = to }
+    release{ &w, &s }
+    @expect(&t, s.select.anchor == spot{ key = 1001, part = 1, at = 6 })
+    @expect(&t, s.select.caret == spot{ key = LONG_KEY, part = 1, at = 2 * LINE_BYTES + 10 })
+    // Away from the texts, so nothing is hovered.
+    move_to{ &w, &s, at = Spot{ x = 1, y = 1 } }
+    let mut dump = try make_dump{ &heap }
+    let mut sink = ui_rec::make_sink{ bytes = dump.out }
+    try write_frame{ &sink, ui = w.ui, name }
+    @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name, actual = ui_rec::get_text{ sink }, scratch = dump.scratch })
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+#test
+fn draws_the_highlight_as_the_golden { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    try check_highlight{ &t, &io, &fs, &mem, scale = 1.0, name = "select-1x" }
+}
+
+#test
+fn draws_the_highlight_as_the_golden_at_1_5 { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    try check_highlight{ &t, &io, &fs, &mem, scale = 1.5, name = "select-1.5x" }
+}
+
+// The context menu's words are ui's messages: in en-XA, Copy and Select all are bracketed.
+#test
+fn writes_the_menu_in_the_test_language { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = std::heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    ui_check::set_test_language{ ui = &w.ui }
+    let mut s = try make_sel{ heap = &h, count = 2 }
+    _ = settle{ &w, &s }
+    let word = point_into{ ui = &w.ui, line = "alpha bravo charlie", chars = 7 } ifnull Spot{ .. }
+    click{ &w, &s, at = word, clicks = 2, mods = 0 }
+    _ = ui_test::push_button{ ui = &w.ui, button = 1, down = true, clicks = 1 }
+    step{ &w, &s }
+    _ = ui_test::push_button{ ui = &w.ui, button = 1, down = false, clicks = 1 }
+    _ = settle{ &w, &s }
+    let mut dump = try make_dump{ &heap }
+    let mut sink = ui_rec::make_sink{ bytes = dump.out }
+    try write_nodes{ &sink, ui = w.ui, name = "select-en-XA" }
+    @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name = "select-en-XA", actual = ui_rec::get_text{ sink }, scratch = dump.scratch })
+    @expect(&t, is_clean{ ui = w.ui })
+}

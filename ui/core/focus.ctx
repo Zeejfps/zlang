@@ -114,6 +114,7 @@ namespace ui {
 
         struct State {
             focused: Id,
+            started: Id,                // what had it when the frame began: the holder of the keys pushed before a press
             seen: bool,                 // its owner was recorded this frame
             claimed: bool,              // a pressed focusable widget took focus this frame
             visible: bool,              // the focus came by keys or by a hover: it is drawn
@@ -134,12 +135,13 @@ namespace ui {
             let stops = try alloc::make(Stop, S){ realloc, &heap, count = @as(usize, cap.hits) }
             let links = try alloc::make(Link, S){ realloc, &heap, count = @as(usize, cap.hits / 4) }
             return State{
-                focused = NO_ID, seen = false, claimed = false, visible = false, stops, stop_count = 0, links, link_count = 0,
+                focused = NO_ID, started = NO_ID, seen = false, claimed = false, visible = false, stops, stop_count = 0, links, link_count = 0,
                 wanted = NO_ID, wanted_wait = 0, wanted_seen = false, asked = 0, first_asked = false, first_order = 0,
             }
         }
 
         fn reset_state { mut ui: Ui } {
+            ui.focus.started = ui.focus.focused
             ui.focus.seen = false
             ui.focus.claimed = false
             ui.focus.stop_count = 0

@@ -1,0 +1,594 @@
+// Selectable text (plan section 12.12). This file: the scene, a row list whose rows each have a
+// heading and a body as one selection scope (one body a long text of 600 lines), and the tests of
+// hitting bytes, dragging across texts and rows, autoscroll, words and paragraphs, Shift, Ctrl+A,
+// copying, the context menu, the look of the pointer, and the selection kept through scrolling,
+// rows added and text changed. keys.ctx: a scope that is no row list. fonts.ctx: UTF-8 and CJK in
+// real fonts. golden.ctx: the highlight's goldens.
+//
+//   kotor/tools/ctxc test ui/tests/select                          (from anywhere)
+//   kotor/tools/ctxc test ui/tests/select -- --update-goldens   (after an intended change)
+//
+// The tests' font is 7 pixels a character and 14 a line at scale 1. A row's key is 1000 and up;
+// its heading is "row KEY" (part 0), its body (part 1) one of three texts by its key, or the long
+// text for LONG_KEY. Where a press goes is worked out from the draw list's own text shapes (a
+// line's place and bytes) and the widths the Ui measures, so a test needs no pixel by hand.
+
+use std::{Mem, Test, heap, list}
+
+const KEY_BASE: u64 = 1000
+const LONG_KEY: u64 = 1004
+const LONG_LINES: usize = 600
+const LINE_BYTES: usize = 17                    // "l000 alpha bravo\n"
+const BODIES: [3][]u8 = [
+    "alpha bravo charlie",
+    "delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa",
+    "one\ntwo three",
+]
+
+// The program's data the texts come from, by key: what copy_selection asks for.
+struct Data {
+    long: list::List(u8, heap::Heap),
+    cut_key: u64,                               // a body cut short (0: none) to `cut_len` bytes
+    cut_len: usize,
+    swap_key: u64, swap: []u8,                  // a body replaced (0: none) by `swap`
+}
+
+struct Sel {
+    cache: ui::RowCache,
+    data: Data,
+    lines: ui::TextLines,
+    select: ui::TextSelection,
+    selecting: ui::Selecting,
+    list: ui::RowList,
+    box: ui::Box,
+}
+
+fn make_long_text { heap: *mut heap::Heap } -> !list::List(u8, heap::Heap) {
+    let mut text = list::new(u8){ realloc = heap::alloc, heap }
+    for k in 0..LONG_LINES {
+        let digits: [3]u8 = [@trunc(u8, 48 + k / 100), @trunc(u8, 48 + k / 10 % 10), @trunc(u8, 48 + k % 10)]
+        try list::push{ list = &text, item = 'l' }
+        for c in digits { try list::push{ list = &text, item = c } }
+        for c in " alpha bravo\n" { try list::push{ list = &text, item = c } }
+    }
+    return text
+}
+
+// A scene of `count` rows, keys KEY_BASE and up.
+fn make_sel { heap: *mut heap::Heap, count: u64 } -> !Sel {
+    let mut s = Sel{
+        cache = ui::make_row_cache{ heap, guess = 30.0, follow = false },
+        data = Data{ long = try make_long_text{ heap }, cut_key = 0, cut_len = 0, swap_key = 0, swap = "" },
+        lines = ui::make_text_lines{ heap }, select = ui::make_text_selection{},
+        selecting = ui::Selecting{ .. }, list = ui::RowList{ .. }, box = ui::Box{ .. },
+    }
+    let mut keys = list::new(u64){ realloc = heap::alloc, heap }
+    defer list::free{ list = &keys }
+    for k in 0..count { try list::push{ list = &keys, item = KEY_BASE + k } }
+    try ui::insert_rows{ rows = &s.cache, at = 0, keys = list::items{ list = keys } }
+    return s
+}
+
+fn get_body { data: Data, key: u64 } -> []u8 {
+    if key == data.swap_key { return data.swap }
+    if key == LONG_KEY { return list::items{ list = data.long } }
+    let body = BODIES[(key % 3 + 2) % 3]
+    if key == data.cut_key and data.cut_len < body.len { return body[..data.cut_len] }
+    return body
+}
+
+// What the program gives copy_selection: a row's heading (formatted into the frame, as drawn) and
+// its body, by key.
+fn get_text { data: Data, mut ui: ui::Ui, key: u64, part: u32 } -> ?[]u8 {
+    if part == 0 {
+        ui::write_fmt{ &ui, text = @fmt("row {}", key) }
+        return ui::take_text{ &ui }
+    }
+    if part == 1 { return get_body{ data, key } }
+    return null
+}
+
+fn show_sel { mut ui: ui::Ui, mut s: Sel } {
+    let lst = ui::begin_row_list{ &ui, id = "list", rows = &s.cache, opts = ui::Opts{ box = s.box, .. } }
+    s.list = lst
+    let keys = ui::get_row_keys{ rows = s.cache }
+    s.selecting = ui::begin_selection{ &ui, id = "sel", select = &s.select, rows = keys, opts = ui::SelectOpts{ focus = lst.id, .. } }
+    for i in lst.first..lst.last {
+        let key = keys[i]
+        let item = ui::begin_list_item{ &ui, rows = s.cache, index = i, version = 0, box = ui::Box{ padding = ui::Insets{ bottom = 6.0, .. }, .. } }
+        ui::write_fmt{ &ui, text = @fmt("row {}", key) }
+        let head = ui::take_text{ &ui }
+        ui::add_selectable_text{ &ui, key, part = 0, text = head, style = ui::TextStyle{ .. }, box = ui::Box{ .. } }
+        if key == LONG_KEY {
+            ui::add_selectable_long_text{ &ui, key, part = 1, text = list::items{ list = s.data.long }, style = ui::TextStyle{ .. }, box = ui::Box{ .. }, lines = &s.lines, version = 1 }
+        } else {
+            ui::add_selectable_text{ &ui, key, part = 1, text = get_body{ data = s.data, key }, style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        }
+        ui::end{ &ui, scope = item.scope }
+    }
+    let asked = ui::end_selection{ &ui, select = &s.select }
+    ui::end{ &ui, scope = lst.scope }
+    let picked = ui::add_selection_menu{ &ui, select = &s.select, rows = keys, selecting = s.selecting, target = lst.id }
+    if picked or asked {
+        ui::copy_selection{ &ui, select = &s.select, rows = keys, text_of = get_text{ data = s.data, _ } }
+    }
+}
+
+struct World { ui: ui::Ui, d: ui_test::Driver }
+
+fn make_world { mut heap: std::arena::Arena, scale: f32 } -> !World {
+    let ui = try make_ui{ &heap, dark = true }
+    let d = try ui_test::make_driver{ realloc = std::arena::alloc, &heap, width = ui::scale_length{ length = 400.0, scale }, height = ui::scale_length{ length = 300.0, scale }, scale, dt = 0.125, clipboard = 65536 }
+    return World{ ui, d }
+}
+
+// Steps frames until one asks for no other (at least 2, at most 8).
+fn settle { mut w: World, mut s: Sel } -> u32 {
+    let mut n: u32 = 0
+    while n < 8 {
+        ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_sel{ &s, _ } }
+        n = n + 1
+        if n >= 2 and not w.d.requests.animating { break }
+    }
+    return n
+}
+
+fn step { mut w: World, mut s: Sel } {
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_sel{ &s, _ } }
+}
+
+// ---- where things are
+
+struct Spot { x: i32 = 0, y: i32 = 0 }
+
+// The place of the first text shape of the last frame whose bytes are `text`; null when none.
+fn find_line { ui: ui::Ui, text: []u8 } -> ?Spot {
+    for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+        if c is text{ x, y, text = span } {
+            if ui::get_text{ ui, span } == text { return Spot{ x, y } }
+        }
+    }
+    return null
+}
+
+// A point `chars` bytes into the line drawn as `line`: a pixel past the caret place there, half a
+// line down; null when the line is not drawn.
+fn point_into { mut ui: ui::Ui, line: []u8, chars: usize } -> ?Spot {
+    let at = find_line{ ui, text = line } ifnull { return null }
+    let size = ui::to_font_size{ ui, size = ui.theme.font_size }
+    let x = ui::measure_text{ &ui, font = ui.theme.font, size, text = line[..chars] }
+    let h = ui::measure_line{ &ui, font = ui.theme.font, size }.height
+    return Spot{ x = at.x + x + 1, y = at.y + h / 2 }
+}
+
+fn press { mut w: World, mut s: Sel, at: Spot, clicks: u8, mods: u8 } {
+    _ = ui_test::move_pointer{ ui = &w.ui, x = at.x, y = at.y }
+    if mods != 0 { _ = ui::push_event{ ui = &w.ui, event = ui::Event::key{ key = ui::Key::none, down = true, repeat = false, mods } } }
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = true, clicks }
+    step{ &w, &s }
+}
+
+fn move_to { mut w: World, mut s: Sel, at: Spot } {
+    _ = ui_test::move_pointer{ ui = &w.ui, x = at.x, y = at.y }
+    step{ &w, &s }
+}
+
+fn release { mut w: World, mut s: Sel } {
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = false, clicks = 1 }
+    step{ &w, &s }
+    if w.d.requests.animating { _ = settle{ &w, &s } }
+}
+
+fn click { mut w: World, mut s: Sel, at: Spot, clicks: u8, mods: u8 } {
+    press{ &w, &s, at, clicks, mods }
+    release{ &w, &s }
+}
+
+fn tap { mut w: World, mut s: Sel, key: ui::Key, mods: u8 } {
+    _ = ui_test::tap_key{ ui = &w.ui, key, mods }
+    step{ &w, &s }
+}
+
+fn spot { key: u64, part: u32, at: usize } -> ui::TextSpot {
+    return ui::TextSpot{ key, part, at }
+}
+
+// ---- hitting bytes
+
+// A press puts both ends at the byte under it, in a wrapped text's first and second lines, at
+// scale 1 and 1.5; the drawn lines decide where.
+fn check_press_hits_bytes { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale }
+    let mut s = try make_sel{ heap = &h, count = 8 }
+    _ = settle{ &w, &s }
+    // The wrapped body of row 1001 is two lines here; its second starts at "mike" (byte 53).
+    let second: []u8 = "mike november oscar papa"
+    let a = point_into{ ui = &w.ui, line = "delta echo foxtrot golf hotel india juliet kilo lima", chars = 5 } ifnull {
+        @expect(&t, false)
+        return
+    }
+    click{ &w, &s, at = a, clicks = 1, mods = 0 }
+    // after "delta": both ends at byte 5, nothing selected
+    @expect(&t, s.select.caret == spot{ key = 1001, part = 1, at = 5 })
+    @expect(&t, s.select.anchor == s.select.caret)
+    @expect(&t, not ui::has_selection{ select = s.select })
+    let b = point_into{ ui = &w.ui, line = second, chars = 9 } ifnull {
+        @expect(&t, false)
+        return
+    }
+    click{ &w, &s, at = b, clicks = 1, mods = 0 }
+    // on the second line, after "mike nove": byte 53 + 9
+    @expect(&t, s.select.caret == spot{ key = 1001, part = 1, at = 62 })
+    // left of a line is its start, right of it its end
+    let line = find_line{ ui = w.ui, text = second } ifnull Spot{ .. }
+    click{ &w, &s, at = Spot{ x = w.d.info.width - 20, y = line.y + 2 }, clicks = 1, mods = 0 }
+    @expect(&t, s.select.caret.at == 77)
+    @expect(&t, ui_scene_clean{ ui = w.ui })
+}
+
+#test
+fn hits_bytes_in_a_wrapped_text { mut t: Test, mut mem: Mem } -> ! { try check_press_hits_bytes{ &t, &mem, scale = 1.0 } }
+
+#test
+fn hits_bytes_in_a_wrapped_text_at_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_press_hits_bytes{ &t, &mem, scale = 1.5 } }
+
+fn ui_scene_clean { ui: ui::Ui } -> bool { return is_clean{ ui } }
+
+// In a long text of 600 lines scrolled to its middle, of which only the lines in view are drawn,
+// a press hits the byte of the line under it.
+fn check_long_hits { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale }
+    let mut s = try make_sel{ heap = &h, count = 8 }
+    _ = settle{ &w, &s }
+    ui::scroll_to_row{ rows = &s.cache, index = 4 }
+    _ = settle{ &w, &s }
+    _ = ui_test::move_pointer{ ui = &w.ui, x = 50, y = 100 }
+    for _ in 0..52 {
+        _ = ui_test::turn_wheel{ ui = &w.ui, dx = 0.0, dy = -2.0 }
+        step{ &w, &s }
+    }
+    _ = settle{ &w, &s }
+    // the first line is not drawn, line 300's is
+    @expect(&t, find_line{ ui = w.ui, text = "l000 alpha bravo" } == null)
+    let at = point_into{ ui = &w.ui, line = "l300 alpha bravo", chars = 7 } ifnull {
+        @expect(&t, false)
+        return
+    }
+    click{ &w, &s, at, clicks = 1, mods = 0 }
+    // line 300, seven bytes in
+    @expect(&t, s.select.caret == spot{ key = LONG_KEY, part = 1, at = 300 * LINE_BYTES + 7 })
+    // a double click there selects the word "alpha"
+    let word = point_into{ ui = &w.ui, line = "l300 alpha bravo", chars = 6 } ifnull Spot{ .. }
+    click{ &w, &s, at = word, clicks = 1, mods = 0 }
+    click{ &w, &s, at = word, clicks = 2, mods = 0 }
+    @expect(&t, s.select.anchor == spot{ key = LONG_KEY, part = 1, at = 300 * LINE_BYTES + 5 })
+    @expect(&t, s.select.caret == spot{ key = LONG_KEY, part = 1, at = 300 * LINE_BYTES + 10 })
+    @expect(&t, ui_scene_clean{ ui = w.ui })
+}
+
+#test
+fn hits_bytes_in_a_long_text_drawn_in_part { mut t: Test, mut mem: Mem } -> ! { try check_long_hits{ &t, &mem, scale = 1.0 } }
+
+#test
+fn hits_bytes_in_a_long_text_drawn_in_part_at_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_long_hits{ &t, &mem, scale = 1.5 } }
+
+// ---- dragging, and copying
+
+// A drag from a body into a later row's heading selects across texts and rows; Ctrl+C (the list
+// has the focus from the press) copies the texts of a row joined by a line break and rows by a
+// blank line.
+#test
+fn drags_across_texts_and_rows_and_copies { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = try make_sel{ heap = &h, count = 8 }
+    _ = settle{ &w, &s }
+    let from = point_into{ ui = &w.ui, line = "alpha bravo charlie", chars = 6 } ifnull Spot{ .. }
+    let to = point_into{ ui = &w.ui, line = "row 1002", chars = 3 } ifnull Spot{ .. }
+    press{ &w, &s, at = from, clicks = 1, mods = 0 }
+    move_to{ &w, &s, at = Spot{ x = to.x, y = (from.y + to.y) / 2 } }
+    move_to{ &w, &s, at = to }
+    // held, the far end follows the pointer, and the I-beam stays
+    @expect(&t, w.d.requests.cursor == ui::Cursor::text)
+    release{ &w, &s }
+    @expect(&t, s.select.anchor == spot{ key = 1000, part = 1, at = 6 })
+    @expect(&t, s.select.caret == spot{ key = 1002, part = 0, at = 3 })
+    tap{ &w, &s, key = ui::Key::c, mods = ui::MOD_CTRL }
+    let want: []u8 = "bravo charlie\n\nrow 1001\ndelta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa\n\nrow"
+    @expect(&t, ui_test::get_clipboard{ d = w.d } == want)
+    @expect(&t, s.select.copies == 1)
+    // a drag back up, past where it began, puts the far end before the anchor
+    press{ &w, &s, at = to, clicks = 1, mods = 0 }
+    move_to{ &w, &s, at = from }
+    release{ &w, &s }
+    tap{ &w, &s, key = ui::Key::c, mods = ui::MOD_CTRL }
+    @expect(&t, ui_test::get_clipboard{ d = w.d } == want)
+    @expect(&t, ui_scene_clean{ ui = w.ui })
+}
+
+// Held below the list, the list scrolls by itself, faster the further out, the far end follows
+// the text at its bottom edge into rows that were never recorded at the press, and the copy has
+// every text between, those of rows scrolled out above included (from the program's data).
+#test
+fn scrolls_while_a_drag_is_past_the_edge { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = try make_sel{ heap = &h, count = 12 }
+    // no long text in this test: key 1004 cut to a short body
+    list::clear{ list = &s.data.long }
+    for c in "short body" { try list::push{ list = &s.data.long, item = c } }
+    _ = settle{ &w, &s }
+    let from = point_into{ ui = &w.ui, line = "row 1000", chars = 0 } ifnull Spot{ .. }
+    press{ &w, &s, at = from, clicks = 1, mods = 0 }
+    let mut frames: u32 = 0
+    move_to{ &w, &s, at = Spot{ x = 100, y = 330 } }
+    while frames < 40 and w.d.requests.animating {
+        step{ &w, &s }
+        frames = frames + 1
+    }
+    let view = ui::get_scroll{ ui = w.ui, id = ui::make_id{ ui = w.ui, name = "list" } } ifnull ui::ScrollView{ .. }
+    // the list reached its end while the pointer was held below it, and the frames stopped
+    @expect(&t, view.max_y > 0)
+    @expect(&t, view.y == view.max_y)
+    @expect(&t, frames < 40)
+    release{ &w, &s }
+    // the far end is the last row's end; the first row is out of view
+    @expect(&t, s.select.caret.key == 1011)
+    @expect(&t, find_line{ ui = w.ui, text = "row 1000" } == null)
+    tap{ &w, &s, key = ui::Key::c, mods = ui::MOD_CTRL }
+    let copied = ui_test::get_clipboard{ d = w.d }
+    let head: []u8 = "row 1000\nalpha bravo charlie\n\nrow 1001\n"
+    @expect(&t, copied.len > head.len)
+    @expect(&t, copied[..head.len] == head)
+    let tail: []u8 = "\n\nrow 1011\none\ntwo three"
+    @expect(&t, copied.len > tail.len)
+    @expect(&t, copied[copied.len - tail.len..] == tail)
+    // and back up past the top, which scrolls it back
+    press{ &w, &s, at = point_into{ ui = &w.ui, line = "row 1011", chars = 2 } ifnull Spot{ .. }, clicks = 1, mods = 0 }
+    move_to{ &w, &s, at = Spot{ x = 100, y = -40 } }
+    frames = 0
+    while frames < 40 and w.d.requests.animating {
+        step{ &w, &s }
+        frames = frames + 1
+    }
+    release{ &w, &s }
+    let back = ui::get_scroll{ ui = w.ui, id = ui::make_id{ ui = w.ui, name = "list" } } ifnull ui::ScrollView{ .. }
+    @expect(&t, back.y == 0)
+    @expect(&t, s.select.caret == spot{ key = 1000, part = 0, at = 0 })
+    @expect(&t, ui_scene_clean{ ui = w.ui })
+}
+
+// ---- words, paragraphs, Shift, Ctrl+A
+
+#test
+fn selects_words_and_paragraphs_by_clicks { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = try make_sel{ heap = &h, count = 8 }
+    _ = settle{ &w, &s }
+    let fox = point_into{ ui = &w.ui, line = "delta echo foxtrot golf hotel india juliet kilo lima", chars = 13 } ifnull Spot{ .. }
+    click{ &w, &s, at = fox, clicks = 1, mods = 0 }
+    click{ &w, &s, at = fox, clicks = 2, mods = 0 }
+    // a double click: the word "foxtrot"
+    @expect(&t, s.select.anchor == spot{ key = 1001, part = 1, at = 11 })
+    @expect(&t, s.select.caret == spot{ key = 1001, part = 1, at = 18 })
+    click{ &w, &s, at = fox, clicks = 3, mods = 0 }
+    // a triple click: the paragraph, here all of the body (it has no line break)
+    @expect(&t, s.select.anchor == spot{ key = 1001, part = 1, at = 0 })
+    @expect(&t, s.select.caret == spot{ key = 1001, part = 1, at = 77 })
+    let three = point_into{ ui = &w.ui, line = "two three", chars = 5 } ifnull Spot{ .. }
+    click{ &w, &s, at = three, clicks = 1, mods = 0 }
+    click{ &w, &s, at = three, clicks = 2, mods = 0 }
+    click{ &w, &s, at = three, clicks = 3, mods = 0 }
+    // in "one\ntwo three", the paragraph after the line break
+    @expect(&t, s.select.anchor == spot{ key = 1002, part = 1, at = 4 })
+    @expect(&t, s.select.caret == spot{ key = 1002, part = 1, at = 13 })
+    // a double click held and dragged goes by words: back to "echo" in row 1001
+    let echo = point_into{ ui = &w.ui, line = "delta echo foxtrot golf hotel india juliet kilo lima", chars = 7 } ifnull Spot{ .. }
+    click{ &w, &s, at = three, clicks = 1, mods = 0 }
+    press{ &w, &s, at = three, clicks = 2, mods = 0 }
+    move_to{ &w, &s, at = echo }
+    release{ &w, &s }
+    @expect(&t, s.select.anchor == spot{ key = 1002, part = 1, at = 13 })
+    @expect(&t, s.select.caret == spot{ key = 1001, part = 1, at = 6 })
+    @expect(&t, ui_scene_clean{ ui = w.ui })
+}
+
+#test
+fn extends_with_shift_and_selects_all_with_ctrl_a { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = try make_sel{ heap = &h, count = 4 }
+    _ = settle{ &w, &s }
+    let a = point_into{ ui = &w.ui, line = "alpha bravo charlie", chars = 2 } ifnull Spot{ .. }
+    let b = point_into{ ui = &w.ui, line = "two three", chars = 3 } ifnull Spot{ .. }
+    click{ &w, &s, at = a, clicks = 1, mods = 0 }
+    click{ &w, &s, at = b, clicks = 1, mods = ui::MOD_SHIFT }
+    // Shift and a press move the far end, the anchor stays
+    @expect(&t, s.select.anchor == spot{ key = 1000, part = 1, at = 2 })
+    @expect(&t, s.select.caret == spot{ key = 1002, part = 1, at = 7 })
+    tap{ &w, &s, key = ui::Key::a, mods = ui::MOD_CTRL }
+    tap{ &w, &s, key = ui::Key::c, mods = ui::MOD_CTRL }
+    // Ctrl+A: every text of every row, rows by a blank line
+    let want: []u8 = "row 1000\nalpha bravo charlie\n\nrow 1001\ndelta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa\n\nrow 1002\none\ntwo three\n\nrow 1003\nalpha bravo charlie"
+    @expect(&t, ui_test::get_clipboard{ d = w.d } == want)
+    // a click without a drag clears it
+    click{ &w, &s, at = a, clicks = 1, mods = 0 }
+    @expect(&t, not ui::has_selection{ select = s.select })
+    // and Ctrl+C with nothing selected copies nothing
+    ui_test::set_clipboard{ d = &w.d, text = "before" }
+    tap{ &w, &s, key = ui::Key::c, mods = ui::MOD_CTRL }
+    @expect(&t, ui_test::get_clipboard{ d = w.d } == "before")
+    @expect(&t, ui_scene_clean{ ui = w.ui })
+}
+
+// ---- the menu and the pointer's look
+
+#test
+fn copies_and_selects_all_from_the_context_menu { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = try make_sel{ heap = &h, count = 3 }
+    _ = settle{ &w, &s }
+    let word = point_into{ ui = &w.ui, line = "alpha bravo charlie", chars = 7 } ifnull Spot{ .. }
+    click{ &w, &s, at = word, clicks = 2, mods = 0 }
+    let before = s.select
+    // a right press on a text opens the menu and leaves the selection as it was
+    _ = ui_test::push_button{ ui = &w.ui, button = 1, down = true, clicks = 1 }
+    step{ &w, &s }
+    _ = ui_test::push_button{ ui = &w.ui, button = 1, down = false, clicks = 1 }
+    _ = settle{ &w, &s }
+    @expect(&t, count_menus{ ui = w.ui } == 1)
+    @expect(&t, s.select.anchor == before.anchor and s.select.caret == before.caret)
+    @expect(&t, ui_test::click{ d = &w.d, ui = &w.ui, path = "Copy", show = show_sel{ &s, _ } })
+    @expect(&t, ui_test::get_clipboard{ d = w.d } == "bravo")
+    // the frame after the pick draws no menu
+    step{ &w, &s }
+    @expect(&t, count_menus{ ui = w.ui } == 0)
+    // Select all from the menu, then Copy from it again
+    _ = ui_test::move_pointer{ ui = &w.ui, x = word.x, y = word.y }
+    _ = ui_test::push_button{ ui = &w.ui, button = 1, down = true, clicks = 1 }
+    step{ &w, &s }
+    _ = ui_test::push_button{ ui = &w.ui, button = 1, down = false, clicks = 1 }
+    _ = settle{ &w, &s }
+    @expect(&t, ui_test::click{ d = &w.d, ui = &w.ui, path = "Select all", show = show_sel{ &s, _ } })
+    _ = ui_test::move_pointer{ ui = &w.ui, x = word.x, y = word.y }
+    _ = ui_test::push_button{ ui = &w.ui, button = 1, down = true, clicks = 1 }
+    step{ &w, &s }
+    _ = ui_test::push_button{ ui = &w.ui, button = 1, down = false, clicks = 1 }
+    _ = settle{ &w, &s }
+    @expect(&t, ui_test::click{ d = &w.d, ui = &w.ui, path = "Copy", show = show_sel{ &s, _ } })
+    @expect(&t, ui_test::get_clipboard{ d = w.d } == "row 1000\nalpha bravo charlie\n\nrow 1001\ndelta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa\n\nrow 1002\none\ntwo three")
+    @expect(&t, ui_scene_clean{ ui = w.ui })
+}
+
+#test
+fn shows_the_i_beam_over_text_and_the_arrow_elsewhere { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = try make_sel{ heap = &h, count = 2 }
+    _ = settle{ &w, &s }
+    let on = point_into{ ui = &w.ui, line = "alpha bravo charlie", chars = 3 } ifnull Spot{ .. }
+    move_to{ &w, &s, at = on }
+    // over a selectable text: the I-beam
+    @expect(&t, w.d.requests.cursor == ui::Cursor::text)
+    let head = point_into{ ui = &w.ui, line = "row 1000", chars = 0 } ifnull Spot{ .. }
+    move_to{ &w, &s, at = Spot{ x = 300, y = head.y } }
+    // past the end of a heading (a text as wide as its line), over no text: the arrow
+    @expect(&t, w.d.requests.cursor == ui::Cursor::arrow)
+    move_to{ &w, &s, at = Spot{ x = 100, y = 280 } }
+    @expect(&t, w.d.requests.cursor == ui::Cursor::arrow)
+    // held, the I-beam wherever the pointer goes
+    press{ &w, &s, at = on, clicks = 1, mods = 0 }
+    move_to{ &w, &s, at = Spot{ x = 100, y = 280 } }
+    @expect(&t, w.d.requests.cursor == ui::Cursor::text)
+    release{ &w, &s }
+    @expect(&t, w.d.requests.cursor == ui::Cursor::arrow)
+    @expect(&t, ui_scene_clean{ ui = w.ui })
+}
+
+// ---- kept through scrolling, rows added and text changed
+
+#test
+fn keeps_the_selection_through_scrolling_and_new_rows { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = try make_sel{ heap = &h, count = 8 }
+    _ = settle{ &w, &s }
+    let from = point_into{ ui = &w.ui, line = "alpha bravo charlie", chars = 6 } ifnull Spot{ .. }
+    let to = point_into{ ui = &w.ui, line = "two three", chars = 3 } ifnull Spot{ .. }
+    press{ &w, &s, at = from, clicks = 1, mods = 0 }
+    move_to{ &w, &s, at = to }
+    release{ &w, &s }
+    tap{ &w, &s, key = ui::Key::c, mods = ui::MOD_CTRL }
+    let first = ui_test::get_clipboard{ d = w.d }
+    let mut want: [256]u8
+    let n = first.len
+    for c at i in first { want[i] = c }
+    let anchor = s.select.anchor
+    let caret = s.select.caret
+    // scrolled down and back with the wheel
+    _ = ui_test::move_pointer{ ui = &w.ui, x = 50, y = 50 }
+    _ = ui_test::turn_wheel{ ui = &w.ui, dx = 0.0, dy = -3.0 }
+    _ = settle{ &w, &s }
+    _ = ui_test::turn_wheel{ ui = &w.ui, dx = 0.0, dy = 3.0 }
+    _ = settle{ &w, &s }
+    @expect(&t, s.select.anchor == anchor and s.select.caret == caret)
+    // rows inserted above and appended below: the ends stay on their rows, found by key
+    let above: [3]u64 = [900, 901, 902]
+    try ui::insert_rows{ rows = &s.cache, at = 0, keys = above[..] }
+    let below: [2]u64 = [1100, 1101]
+    try ui::insert_rows{ rows = &s.cache, at = ui::count_rows{ rows = s.cache }, keys = below[..] }
+    _ = settle{ &w, &s }
+    @expect(&t, s.select.anchor == anchor and s.select.caret == caret)
+    // the rows are found again at their new places
+    @expect(&t, s.select.rows[0] == 3)
+    tap{ &w, &s, key = ui::Key::c, mods = ui::MOD_CTRL }
+    @expect(&t, ui_test::get_clipboard{ d = w.d } == want[..n])
+    // the highlight is still on bytes 6 to 19 of row 1000's body: its element's range
+    @expect(&t, has_selected_shape{ ui = w.ui, line = "alpha bravo charlie" })
+    // the caret's text cut short holds the caret at its new end
+    s.data.cut_key = 1002
+    s.data.cut_len = 5
+    _ = settle{ &w, &s }
+    @expect(&t, s.select.caret == spot{ key = 1002, part = 1, at = 5 })
+    // the anchor's row removed: nothing is selected
+    ui::remove_rows{ rows = &s.cache, at = 3, count = 1 }
+    _ = settle{ &w, &s }
+    @expect(&t, not ui::has_selection{ select = s.select })
+    @expect(&t, ui_scene_clean{ ui = w.ui })
+}
+
+// Whether the last frame drew a rectangle in the theme's selection colour right before the text
+// shape of `line`: the highlight behind its glyphs.
+fn has_selected_shape { ui: ui::Ui, line: []u8 } -> bool {
+    let cmds = ui.draw.cmds[..@as(usize, ui.draw.count)]
+    for c at i in cmds {
+        if c is text{ text = span } {
+            if ui::get_text{ ui, span } != line or i == 0 { continue }
+            if cmds[i - 1] is rect{ style } { return style.fill == ui.theme.selection }
+        }
+    }
+    return false
+}
+
+// A selectable text in a scope over rows recorded outside its row's list item is drawn and
+// reported, and is not selectable.
+#test
+fn reports_a_text_outside_its_row { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = try make_sel{ heap = &h, count = 2 }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_stray{ &s, _ } }
+    @expect(&t, ui::has_problem{ ui = w.ui, kind = ui::ProblemKind::selection_misused })
+    @expect(&t, find_line{ ui = w.ui, text = "stray" } != null)
+}
+
+fn show_stray { mut ui: ui::Ui, mut s: Sel } {
+    let keys = ui::get_row_keys{ rows = s.cache }
+    _ = ui::begin_selection{ &ui, id = "sel", select = &s.select, rows = keys, opts = ui::SelectOpts{ .. } }
+    ui::add_selectable_text{ &ui, key = 1000, part = 0, text = "stray", style = ui::TextStyle{ .. }, box = ui::Box{ .. } }
+    _ = ui::end_selection{ &ui, select = &s.select }
+}
+
+// How many popups the last frame drew (a context menu is one).
+fn count_menus { ui: ui::Ui } -> u32 {
+    let mut n: u32 = 0
+    for i in 0..ui::get_node_count{ ui } {
+        let node = ui::get_node{ ui, index = i } ifnull { continue }
+        if node.role == ui::Role::popup { n = n + 1 }
+    }
+    return n
+}

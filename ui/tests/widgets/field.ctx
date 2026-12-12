@@ -783,6 +783,55 @@ fn selects_words_by_double_click { mut t: Test, mut io: Io, mut mem: Mem } -> ! 
     @expect(&t, is_clean_rig{ r })
 }
 
+// A double click chooses its word by the character under the pointer, not the caret place
+// nearest it: on the right half of a word's last letter it selects that word, not the space after.
+#test
+fn selects_the_word_under_a_double_click { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut r = try make_rig{ &heap, dark = true, scale = 1.0 }
+    let mut f = make_form{ look = Look::one }
+    set_name{ &f, text = "hello brave world" }
+    step{ &r, &f }
+    step{ &r, &f }
+    let a = get_area{ ui = r.ui, path = "name" }
+    // The right half of "o" (byte 4, pixels 28 to 35): the caret place nearest is after it.
+    let x = a.x + 7 * 4 + 5
+    click_at{ &r, &f, x, y = a.y + 3, clicks = 1 }
+    click_at{ &r, &f, x, y = a.y + 3, clicks = 2 }
+    // word click: "hello", the word the pointer is on
+    @expect(&t, is_sel{ s = get_selection{ r, path = "name" }, lo = 0, hi = 5 })
+    @expect(&t, is_clean_rig{ r })
+}
+
+// A double click in a password field makes its mask once, as a single click does: the press that
+// chooses the word takes the stop and the character under the pointer from one pick, so the
+// frame's text arena holds no second mask.
+#test
+fn makes_a_password_mask_once_for_a_double_click { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut r = try make_rig{ &heap, dark = true, scale = 1.0 }
+    let mut f = make_form{ look = Look::one }
+    f.rules = ui::TextRules{ password = true, .. }
+    set_name{ &f, text = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefgh" }
+    step{ &r, &f }
+    step{ &r, &f }
+    let a = get_area{ ui = r.ui, path = "name" }
+    _ = ui_test::move_pointer{ ui = &r.ui, x = a.x + 20, y = a.y + 3 }
+    _ = ui_test::push_button{ ui = &r.ui, button = 0, down = true, clicks = 1 }
+    step{ &r, &f }
+    let single = r.ui.draw.text_len
+    _ = ui_test::push_button{ ui = &r.ui, button = 0, down = false, clicks = 1 }
+    step{ &r, &f }
+    _ = ui_test::push_button{ ui = &r.ui, button = 0, down = true, clicks = 2 }
+    step{ &r, &f }
+    let double = r.ui.draw.text_len
+    _ = ui_test::push_button{ ui = &r.ui, button = 0, down = false, clicks = 2 }
+    step{ &r, &f }
+    // mask: the double click's frame takes no more of the arena than the single click's
+    @expect(&t, double == single)
+    @expect(&t, is_clean_rig{ r })
+}
+
 // A drag held past the field's right edge scrolls the text along with the caret, frame after frame,
 // asking for each; the selection ends at the text's end and the text is drawn scrolled.
 #test

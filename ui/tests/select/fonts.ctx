@@ -1,0 +1,86 @@
+// Hits in UTF-8 and CJK text in real fonts (plan section 12.12), shaped by HarfBuzz: a press never
+// lands inside a character, a double click on an ideograph or a kana selects that one character,
+// at scale 1 and 1.5. The Latin face is UI_FONT (else the platform's), the CJK face UI_CJK_FONT
+// (else the platform's), its fallback; a test is skipped where the machine lacks either.
+
+use std::{Fs, Mem, Proc, Test, arena}
+
+const ACCENTS: []u8 = "café naïve résumé"
+const KANJI: []u8 = "漢字とかな交じり文"
+
+struct Mixed { select: ui::TextSelection }
+
+fn show_mixed { mut ui: ui::Ui, mut m: Mixed } {
+    _ = ui::begin_selection{ &ui, id = "mixed", select = &m.select, rows = null, opts = ui::SelectOpts{ .. } }
+    let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ padding = ui::inset{ by = 10.0 }, gap = 6.0, .. }, .. } }
+    ui::add_selectable_text{ &ui, key = 0, part = 0, text = ACCENTS, style = ui::TextStyle{ .. }, box = ui::Box{ .. } }
+    ui::add_selectable_text{ &ui, key = 1, part = 0, text = KANJI, style = ui::TextStyle{ .. }, box = ui::Box{ .. } }
+    ui::end{ &ui, scope = col }
+    _ = ui::end_selection{ &ui, select = &m.select }
+}
+
+// A press `x` pixels into the text drawn as `line`, half a line down; the bytes' caret.
+fn press_into { mut ui: ui::Ui, mut d: ui_test::Driver, mut m: Mixed, line: []u8, x: i32, clicks: u8 } -> ui::TextSpot {
+    let at = find_line{ ui, text = line } ifnull Spot{ .. }
+    let size = ui::to_font_size{ ui, size = ui.theme.font_size }
+    let h = ui::measure_line{ &ui, font = ui.theme.font, size }.height
+    _ = ui_test::move_pointer{ &ui, x = at.x + x, y = at.y + h / 2 }
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks }
+    ui_test::step_frame{ &d, &ui, show = show_mixed{ &m, _ } }
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks }
+    ui_test::step_frame{ &d, &ui, show = show_mixed{ &m, _ } }
+    return m.select.caret
+}
+
+fn check_mixed { mut t: Test, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut fonts: ui_fonts::Fonts, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let latin_path = ui_check::get_latin_font{ &t, &fs, &proc }
+    let cjk_path = ui_check::get_cjk_font{ &t, &fs, &proc }
+    let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } }
+    defer ui_fonts::close{ &lib }
+    let face = try ui_fonts::add_face_file{ &lib, path = latin_path, index = 0 }
+    let cjk = try ui_fonts::add_face_file{ &lib, path = cjk_path, index = 0 }
+    ui_fonts::add_fallback{ &lib, face = cjk }
+    let mut ui = try ui_fonts::make_text_ui{ &lib, &heap, face, icons = null, lang = l10n::Lang{ .. }, cap = get_small{} }
+    let mut d = try ui_test::make_driver{ realloc = arena::alloc, &heap, width = ui::scale_length{ length = 400.0, scale }, height = ui::scale_length{ length = 300.0, scale }, scale, dt = 0.125, clipboard = 256 }
+    let mut m = Mixed{ select = ui::make_text_selection{} }
+    ui_test::step_frame{ &d, &ui, show = show_mixed{ &m, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_mixed{ &m, _ } }
+    let size = ui::to_font_size{ ui, size = ui.theme.font_size }
+    let font = ui.theme.font
+    // Just past "café" (five bytes: é is two): the caret after it.
+    let after = ui::measure_text{ &ui, font, size, text = ACCENTS[..5] }
+    let c1 = press_into{ &ui, &d, &m, line = ACCENTS, x = after + 1, clicks = 1 }
+    @expect(&t, c1 == ui::TextSpot{ key = 0, part = 0, at = 5 })
+    // A third of the way into "é": its start, never its second byte.
+    let caf = ui::measure_text{ &ui, font, size, text = ACCENTS[..3] }
+    let c2 = press_into{ &ui, &d, &m, line = ACCENTS, x = caf + (after - caf) / 3, clicks = 1 }
+    @expect(&t, c2.at == 3)
+    // Past the second ideograph (six bytes): the caret after it.
+    let two = ui::measure_text{ &ui, font, size, text = KANJI[..6] }
+    let c3 = press_into{ &ui, &d, &m, line = KANJI, x = two + 1, clicks = 1 }
+    @expect(&t, c3 == ui::TextSpot{ key = 1, part = 0, at = 6 })
+    // A double click on "と" (bytes 6 to 9) selects that one character.
+    let three = ui::measure_text{ &ui, font, size, text = KANJI[..9] }
+    _ = press_into{ &ui, &d, &m, line = KANJI, x = (two + three) / 2, clicks = 1 }
+    _ = press_into{ &ui, &d, &m, line = KANJI, x = (two + three) / 2, clicks = 2 }
+    @expect(&t, m.select.anchor == ui::TextSpot{ key = 1, part = 0, at = 6 })
+    @expect(&t, m.select.caret == ui::TextSpot{ key = 1, part = 0, at = 9 })
+    // A double click in "naïve" selects the word, its ï whole.
+    let n = ui::measure_text{ &ui, font, size, text = ACCENTS[..8] }
+    _ = press_into{ &ui, &d, &m, line = ACCENTS, x = n, clicks = 1 }
+    _ = press_into{ &ui, &d, &m, line = ACCENTS, x = n, clicks = 2 }
+    @expect(&t, m.select.anchor == ui::TextSpot{ key = 0, part = 0, at = 6 })
+    @expect(&t, m.select.caret == ui::TextSpot{ key = 0, part = 0, at = 12 })
+    @expect(&t, is_clean{ ui })
+}
+
+#test
+fn hits_utf8_and_cjk_bytes_in_real_fonts { mut t: Test, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut fonts: ui_fonts::Fonts } -> ! {
+    try check_mixed{ &t, &fs, &mem, &proc, &fonts, scale = 1.0 }
+}
+
+#test
+fn hits_utf8_and_cjk_bytes_in_real_fonts_at_1_5 { mut t: Test, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut fonts: ui_fonts::Fonts } -> ! {
+    try check_mixed{ &t, &fs, &mem, &proc, &fonts, scale = 1.5 }
+}

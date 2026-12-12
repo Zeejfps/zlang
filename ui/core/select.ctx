@@ -1,0 +1,959 @@
+// ui: selectable text (plan section 12.12): text the pointer selects and the keys copy, within one
+// text and across the many texts and rows of a selection scope, rows scrolled out of view and rows
+// a row list never recorded included.
+//
+// The program owns the selection (`TextSelection`, on its heap, as it owns a row list's cache): its
+// two ends are places in the program's own terms, `TextSpot`s of a row's key, a text of that row
+// (`part`, 0 first in reading order) and a byte of that text, never pixels or elements, so they
+// stay where they are while the view scrolls, rows come above or below, and the text grows. A
+// scope (`begin_selection` to `end_selection`) holds the frame's selectable texts, `add_selectable_text`
+// (one element, wrapped or not, as add_text) and `add_selectable_long_text` (only the lines in view
+// drawn, as add_long_text); each is told its row's key and its part. Over a row list the texts are
+// ordered by their rows' places among the list's keys (`rows`), found again by key each frame, so
+// an end in a row that moved stays with it; a scope that is no row list orders its texts by key.
+//
+// What the pointer does is decided when the scope begins, from the last frame's texts as they were
+// laid out (each text's lines' box, kept by `select::finish_frame`), as every widget decides from
+// the last frame: the text the pointer is over, or, while a drag goes on, the text nearest it (the
+// one whose lines it is beside, else the first below it, else the last above it). The byte in
+// that text is found when the text is recorded again in the frame, with its bytes and its lines
+// in hand: a plain text's lines are broken again at the width the layout gave it in the last
+// frame, a long text's are its breaks. So the texts before it in the frame know already whether
+// they are selected, and the text itself draws its selection exactly.
+//
+// Behaviour, as a native text view and a browser have it on Windows, macOS and GNOME:
+//  - A press on a text puts both ends there (a click without a drag selects nothing, which clears
+//    what was selected); held, the far end follows the pointer, by character. A second press of a
+//    double click selects the word there and the drag goes by words; a third selects the
+//    paragraph (the text between line breaks: a triple click selects the paragraph, as Windows,
+//    macOS and browsers do; GNOME's line is the same for text that wraps by itself) and the drag
+//    goes by paragraphs. Shift and a press move the far end to the press.
+//  - Dragged past its region's top or bottom, the region scrolls (its rows in a row list), the
+//    faster the further out, and the far end follows the text at the edge; the frame asks for the
+//    next while it does.
+//  - A right press on a text says `menu` (the program opens its context menu: `add_selection_menu`
+//    is the stock one) and leaves the selection as it is.
+//  - The keys that went to the scope's focus (its own id, or `SelectOpts.focus`, a row list's),
+//    in the order they came, each by what had the focus when it came (a key after a left press of
+//    the frame by what the press gave it to): Ctrl+A selects every text of the scope; Ctrl+C, when
+//    bytes are selected, makes end_selection answer true, and the program then calls
+//    `copy_selection`, which asks it for the texts by key and part (the texts of rows not recorded
+//    this frame are the program's data, never the frame's) and hands their selected bytes to the
+//    host's clipboard request. The texts of a row are joined by a line break, and rows by a blank
+//    line (two).
+//  - The I-beam over a selectable text, and while a drag holds the pointer wherever it goes.
+//  - A text shorter than an end in it holds the end at its length, on a character's start; an end
+//    at a row the scope's rows no longer have clears the selection.
+//
+// The selected bytes are drawn behind their glyphs in the theme's `selection` colour: a plain
+// text's by emit, on the lines the layout gave it (ui/core/emit.ctx, `put_selection`); a long
+// text's as paints before each line it draws (ui/core/lines.ctx).
+//
+// A selectable text under a transform (`Box.transform`) is hit where it is drawn, as every hit
+// region is, but its byte is picked where it is laid out: no program here moves selectable text,
+// and picking through a transform's inverse is a mapping the core does not have.
+//
+// This file is the subsystem's place in the Ui: `ui.select` is its state, the frame's selectable
+// texts and the last frame's, laid out, and the scope open now. `make` builds the state,
+// `begin_frame` calls `reset_state`, and `end_frame` calls `finish_frame` after the frame is
+// emitted.
+
+use std::{alloc, list}
+
+namespace ui {
+    // A place among a scope's texts: the row's `key` (a row list's key, or the number a scope that
+    // is no row list orders its texts by), the text of that row (`part`, 0 first), and the byte
+    // `at` in that text. END_PART is a row's last text and END_AT a text's end, whatever they are.
+    struct TextSpot { key: u64 = 0, part: u32 = 0, at: usize = 0 }
+    const END_PART: u32 = 4294967295
+    const END_AT: usize = 18446744073709551615
+
+    // A selection, the program's (make_text_selection), plain data: where it began (`anchor`)
+    // and where it ends (`caret`), either first; `placed` once a press put them. While a drag goes
+    // on by words or paragraphs (`unit` 2 or 3; 1 by characters) the word or paragraph its press
+    // chose is `unit_lo` to `unit_hi`. `rows` is where each of the four was last found among the
+    // rows (a hint: each is found again by key). `scope` is the id of the scope it was last begun
+    // with. `empty`: the last frame found no byte between the ends (an empty text, an end at a
+    // text's end and the other past it), so nothing is selected. `copies` counts the copies
+    // copy_selection made of it.
+    struct TextSelection {
+        anchor: TextSpot = TextSpot{ .. }, caret: TextSpot = TextSpot{ .. }, unit_lo: TextSpot = TextSpot{ .. }, unit_hi: TextSpot = TextSpot{ .. },
+        unit: u8 = 1, placed: bool = false, scope: Id = NO_ID,
+        rows: [4]u64 = [0; 4],
+        empty: bool = false,
+        copies: u32 = 0,
+    }
+
+    // How a scope works: `focus` is the id whose keyboard focus its keys go by (NO_ID: its own,
+    // which a press on its texts gives it; a row list's id, which a press anywhere on the list
+    // gives). `first` is the place among the scope's rows of the first row of the row list its
+    // texts are recorded in: the scope's rows are all of them (a transcript's every entry), the
+    // list's may be those loaded so far, its last ones. A scope that is not enabled draws its texts
+    // and their selection and takes nothing.
+    struct SelectOpts { focus: Id = NO_ID, first: u64 = 0, enabled: bool = true }
+
+    // What a scope's frame took: `menu`, a right press on one of its texts (open the context menu:
+    // add_selection_menu); `focus`, the id its keys go by, and whether it has the focus now
+    // (`focused`).
+    struct Selecting { id: Id = NO_ID, menu: bool = false, focused: bool = false, focus: Id = NO_ID }
+
+    // An empty selection.
+    fn make_text_selection {} -> TextSelection {
+        return TextSelection{ .. }
+    }
+
+    // Whether something is selected: the two ends are different places with bytes between them.
+    fn has_selection { select: TextSelection } -> bool {
+        return select.placed and select.anchor != select.caret and not select.empty
+    }
+
+    fn clear_selection { mut select: TextSelection } {
+        select.placed = false
+        select.anchor = TextSpot{ .. }
+        select.caret = TextSpot{ .. }
+        select.unit_lo = TextSpot{ .. }
+        select.unit_hi = TextSpot{ .. }
+        select.unit = 1
+        select.empty = false
+    }
+
+    // Every text of a scope over `rows` (all its rows, in order), or with null every text of a
+    // scope that orders its texts by key: from the first row's start to the last row's end, which
+    // stays the end as the last text grows. Over no rows at all it selects nothing.
+    fn select_all { mut select: TextSelection, rows: ?[]u64 } {
+        if let all = rows {
+            if all.len == 0 {
+                clear_selection{ &select }
+                return
+            }
+            select.anchor = TextSpot{ key = all[0], part = 0, at = 0 }
+            select.caret = TextSpot{ key = all[all.len - 1], part = END_PART, at = END_AT }
+            select.rows[0] = 0
+            select.rows[1] = @as(u64, all.len - 1)
+        } else {
+            select.anchor = TextSpot{ key = 0, part = 0, at = 0 }
+            select.caret = TextSpot{ key = 18446744073709551615, part = END_PART, at = END_AT }
+        }
+        select.unit = 1
+        select.placed = true
+        select.empty = false
+    }
+
+    // A row list's keys in their order: a scope's rows when the list holds every row it has.
+    fn get_row_keys { rows: RowCache } -> []u64 {
+        return list::items{ list = rows.keys }
+    }
+
+    // Opens a selection scope named `id` over `select`, its texts ordered by `rows` (every row of
+    // the scope, in order: a row list's keys, get_row_keys, or more when the list holds only some
+    // of them, SelectOpts.first; its texts then recorded inside their rows' list items) or, with
+    // null, by their keys. The pointer and the keys are taken now (the top of this file); the
+    // texts follow, then end_selection. One scope is open at a time.
+    fn begin_selection { mut ui: Ui, id: []u8, mut select: TextSelection, rows: ?[]u64, opts: SelectOpts } -> Selecting {
+        let own = make_id{ ui, name = id }
+        let focus = if opts.focus != NO_ID { opts.focus } else { own }
+        let mut out = Selecting{ id = own, focus, .. }
+        if not tree::can_record{ &ui } { return out }
+        if ui.select.open.open {
+            report_problem{ &ui, kind = ProblemKind::selection_misused, id = own }
+            return out
+        }
+        select.scope = own
+        let mut o = select::open_scope{ select, own, rows, first = opts.first }
+        // The pointer: a press on one of its texts, a drag from one.
+        let hovered = select::find_hovered{ ui, scope = own }
+        let it = press_over{ &ui, id = own, over = hovered != null, under = false,
+            opts = PressOpts{ enabled = opts.enabled, focusable = opts.focus == NO_ID, tab_stop = false, .. } }
+        if it.pressed and opts.focus != NO_ID { claim_focus{ &ui, id = opts.focus } }
+        if opts.enabled and it.pressed {
+            // Where the press was, which a move and a release in the same frame do not change.
+            let p = get_pointer{ ui }
+            let x = sub_pixels{ a = p.x, b = it.drag_x }
+            let y = sub_pixels{ a = p.y, b = it.drag_y }
+            let at = select::find_mark_at{ ui, scope = own, x, y, hovered } ifnull (hovered ifnull @as(usize, ui.select.last_count))
+            if at < @as(usize, ui.select.last_count) {
+                let m = ui.select.last[at]
+                let presses = if it.clicks == 0 { 1 } else { it.clicks }
+                let unit = (presses - 1) % 3 + 1
+                let shift = (get_mods{ ui } & MOD_SHIFT) != 0
+                let extend = shift and o.placed and unit == 1
+                select::press_at{ &o, rows, m, x, y, unit, extend }
+                // Moved away before the frame: a drag by characters to where the pointer is.
+                if o.unit == 1 and (it.drag_x != 0 or it.drag_y != 0) { select::drag_to{ &ui, &o, rows, scope = own } }
+            }
+        } else if opts.enabled and it.held and o.placed {
+            select::drag_to{ &ui, &o, rows, scope = own }
+        }
+        if hovered != null and opts.enabled { set_cursor{ &ui, cursor = Cursor::text } }
+        if it.held and opts.enabled { hold_cursor{ &ui, cursor = Cursor::text } }
+        out.menu = opts.enabled and hovered != null and is_pressed{ ui, button = 1 }
+        out.focused = opts.enabled and is_focused{ ui, id = focus }
+        // The keys, in the order they came: those that went to its focus. A key pushed before a
+        // left press of the frame went to what had the focus when the frame began; one pushed after
+        // it, to what the press gave the focus to (the scope, when the press was on it or on its
+        // list).
+        if opts.enabled {
+            let pressed = is_pressed{ ui, button = 0 }
+            let before = ui.focus.started == focus
+            let after = it.pressed or (pressed and ui.focus.claimed and ui.focus.focused == focus)
+            let mut i: usize = 0
+            while i < get_keys{ ui }.len {
+                let k = get_keys{ ui }[i]
+                let ours = if k.after_press and pressed { after } else { before }
+                if ours and k.mods == MOD_CTRL and k.key == Key::a {
+                    select::select_open{ &o, rows }
+                    take_key_at{ &ui, index = i }
+                    continue
+                }
+                // Ctrl+C with ends apart: taken at end_selection when bytes turn out to be
+                // between them; the keys after it wait, so the copy is of what it saw.
+                if ours and k.mods == MOD_CTRL and k.key == Key::c and o.placed and o.anchor.spot != o.caret.spot {
+                    o.copy_asked = true
+                    break
+                }
+                i = i + 1
+            }
+        }
+        ui.select.open = o
+        return out
+    }
+
+    // Closes the scope begun with begin_selection, writing what the frame did to the selection
+    // back into `select`. True when Ctrl+C asked for a copy (the program then calls
+    // copy_selection): the key went to the scope and bytes are selected; Ctrl+C with nothing
+    // selected is left for others.
+    fn end_selection { mut ui: Ui, mut select: TextSelection } -> bool {
+        if not ui.select.open.open {
+            report_problem{ &ui, kind = ProblemKind::selection_misused, id = NO_ID }
+            return false
+        }
+        let o = ui.select.open
+        ui.select.open = select::Open{ .. }
+        select.anchor = o.anchor.spot
+        select.caret = o.caret.spot
+        select.unit_lo = o.unit_lo.spot
+        select.unit_hi = o.unit_hi.spot
+        select.rows = [o.anchor.row, o.caret.row, o.unit_lo.row, o.unit_hi.row]
+        select.unit = o.unit
+        select.placed = o.placed
+        // Nothing between the ends: no byte was selected in the texts recorded, and every text
+        // between them was (a scope by keys records all of its texts; over rows, both ends' rows
+        // were recorded, and the rows between them with them).
+        select.empty = o.placed and o.bytes == 0 and (not o.by_rows or (o.anchor_seen and o.caret_seen))
+        if not o.copy_asked or not has_selection{ select } { return false }
+        for k at i in get_keys{ ui } {
+            if k.mods == MOD_CTRL and k.key == Key::c {
+                take_key_at{ &ui, index = i }
+                return true
+            }
+        }
+        return false
+    }
+
+    // A selectable text of the scope open now: part `part` of the row with `key`, drawn as
+    // add_text draws `text` in `style` by `box`, its selected bytes behind it. In a scope over a
+    // row list it is recorded inside its row's list item. Outside a scope it is an add_text.
+    fn add_selectable_text { mut ui: Ui, key: u64, part: u32, text: []u8, style: TextStyle, box: Box } {
+        if not tree::can_record{ &ui } { return }
+        let row = select::find_text_row{ &ui, key } ifnull {
+            add_text{ &ui, text, style, box }
+            return
+        }
+        let id = select::make_text_id{ scope = ui.select.open.id, key, part }
+        // The element first: a text that does not fit the frame is dropped before anything picks in it.
+        let mut e = tree::make_text_element{ &ui, id, text, style, box } ifnull { return }
+        let font = e.font
+        let size = e.text_size
+        for which in 0..2 {
+            let p = select::get_pick{ ui, key, part, which } ifnull { continue }
+            let picked = select::pick_plain{ &ui, p, text, font, size, wrap = style.wrap, align = style.align, overflow = style.overflow }
+            select::take_pick{ &ui, key, part, row, text, font, size, which, picked }
+        }
+        select::hold_ends{ &ui, key, part, text, font }
+        let range = select::take_range{ &ui, row, part, len = text.len }
+        e.select_lo = @as(u32, @min(range.start, 4294967295))
+        e.select_hi = @as(u32, @min(range.end, 4294967295))
+        e.select_color = ui.theme.selection
+        let pad = e.padding
+        let lh = e.line_height
+        let element = tree::add_element{ &ui, e }
+        if element == tree::NONE { return }
+        select::add_mark{ &ui, key, part, row, id, element, long = false, line_h = lh, pad, width = 0 }
+    }
+
+    // A selectable long text of the scope open now (add_long_text's, its breaks in `lines`, its
+    // content `version`): part `part` of the row with `key`. Outside a scope it is an
+    // add_long_text named by its key and part in the id scope open now.
+    fn add_selectable_long_text { mut ui: Ui, key: u64, part: u32, text: []u8, style: TextStyle, box: Box, mut lines: TextLines, version: u32 } {
+        if not tree::can_record{ &ui } { return }
+        let found = select::find_text_row{ &ui, key }
+        let scope = if found != null { ui.select.open.id } else { @as(Id, id::get_seed{ ui }) }
+        let id = select::make_text_id{ scope, key, part }
+        let long = text_lines::break_long{ &ui, own = id, text, style, box, &lines, version } ifnull { return }
+        let row = found ifnull {
+            _ = text_lines::draw_long{ &ui, long, text, box, lines, lo = 0, hi = 0 }
+            return
+        }
+        for which in 0..2 {
+            let p = select::get_pick{ ui, key, part, which } ifnull { continue }
+            let picked = select::pick_long{ &ui, p, long, text, lines }
+            select::take_pick{ &ui, key, part, row, text, font = long.font, size = long.size, which, picked }
+        }
+        select::hold_ends{ &ui, key, part, text, font = long.font }
+        let range = select::take_range{ &ui, row, part, len = text.len }
+        let element = text_lines::draw_long{ &ui, long, text, box, lines, lo = range.start, hi = range.end }
+        if element == tree::NONE { return }
+        select::add_mark{ &ui, key, part, row, id, element, long = true, line_h = @as(i32, long.lh), pad = long.pad, width = long.width }
+    }
+
+    // Puts the selected text of `select` on the clipboard (the host's copy request), each text's
+    // bytes asked of the program by `text_of` (its row's key and its part; null past the row's
+    // last part). Over `rows` (every row of the scope, as it was begun with) every row between the
+    // ends is asked, recorded this frame or not; with null, the texts the scope recorded this
+    // frame, so it is called after end_selection. The texts of a row are joined by a line break,
+    // rows by a blank line; an end is put on a character's start in the text as it is now. What
+    // `text_of` formats into the frame's arena is taken back after each text, so a copy of any
+    // number of rows needs no more of it than one. The copy is made in the Ui's copy buffer
+    // (`Capacity.copy` bytes): what does not fit is cut at a character and counted as dropped.
+    fn copy_selection { mut ui: Ui, mut select: TextSelection, rows: ?[]u64, text_of: &fn{ mut ui: Ui, key: u64, part: u32 } -> ?[]u8 from ui } {
+        if not has_selection{ select } { return }
+        let a = select::place_spot{ rows, spot = select.anchor, hint = select.rows[0] } ifnull { return }
+        let c = select::place_spot{ rows, spot = select.caret, hint = select.rows[1] } ifnull { return }
+        let first_is_anchor = select::compare_places{ a, b = c } <= 0
+        let lo = if first_is_anchor { a } else { c }
+        let hi = if first_is_anchor { c } else { a }
+        let mut copy = select::Copy{ len = 0, last_row = null, full = false }
+        if let all = rows {
+            let mut r = lo.row
+            while r <= hi.row and r < @as(u64, all.len) and not copy.full {
+                let key = all[r]
+                let mut p: u32 = if r == lo.row { lo.spot.part } else { 0 }
+                while p < END_PART and not copy.full {
+                    if r == hi.row and p > hi.spot.part { break }
+                    let held = select::hold_arena{ ui }
+                    let t = text_of{ &ui, key, part = p } ifnull {
+                        select::give_arena{ &ui, held }
+                        break
+                    }
+                    select::append_piece{ &ui, &copy, lo, hi, row = r, part = p, text = t }
+                    select::give_arena{ &ui, held }
+                    p = p + 1
+                }
+                r = r + 1
+            }
+        } else {
+            // The scope's texts this frame, in the order of their keys and parts.
+            let mut prev_key: u64 = 0
+            let mut prev_part: u32 = 0
+            let mut started = false
+            while not copy.full {
+                let marks = ui.select.marks[..@as(usize, ui.select.count)]
+                let mut best: ?usize = null
+                for m at i in marks {
+                    if m.scope != select.scope { continue }
+                    if started and (m.key < prev_key or (m.key == prev_key and m.part <= prev_part)) { continue }
+                    if let b = best {
+                        if m.key > marks[b].key or (m.key == marks[b].key and m.part >= marks[b].part) { continue }
+                    }
+                    best = i
+                }
+                let k = best ifnull { break }
+                let key = marks[k].key
+                let part = marks[k].part
+                prev_key = key
+                prev_part = part
+                started = true
+                let here = select::Place{ spot = TextSpot{ key, part, at = 0 }, row = key }
+                if select::compare_texts{ a = here, b = lo } < 0 or select::compare_texts{ a = here, b = hi } > 0 { continue }
+                let held = select::hold_arena{ ui }
+                let t = text_of{ &ui, key, part } ifnull {
+                    select::give_arena{ &ui, held }
+                    continue
+                }
+                select::append_piece{ &ui, &copy, lo, hi, row = key, part, text = t }
+                select::give_arena{ &ui, held }
+            }
+        }
+        ui.input.asked.copy = ui.select.copy[..copy.len]
+        select.copies = select.copies +% 1
+    }
+
+    namespace select {
+        // A selectable text as it was recorded: its scope, its id (a hit region), its row's key,
+        // its part, its row's place (`row`), its element, whether it is a long text, the region it
+        // is in, its line height, its padding and the width its lines were broken at (a long
+        // text's; a plain one's is its inner width once solved). Once the frame is solved, its
+        // lines' box in surface pixels (`x`, `y`, `w`, `h`: the element less its padding).
+        struct Mark {
+            scope: Id = NO_ID, id: Id = NO_ID, key: u64 = 0, part: u32 = 0, row: u64 = 0, element: u32 = tree::NONE, long: bool = false,
+            region: Id = NO_ID, line_h: i32 = 0, pad: Sides = Sides{ .. }, width: i32 = 0,
+            x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0,
+        }
+
+        // A spot with its row's place: the row's index among the scope's rows, or in a scope that
+        // is no row list its key.
+        struct Place { spot: TextSpot = TextSpot{ .. }, row: u64 = 0 }
+
+        // What the pointer asks of a text recorded this frame (`key`, `part`): the byte at (`x`,
+        // `y`) in its lines' box, its lines broken at `width`; for a press (`press`, by `unit`, or
+        // `extend`ing the far end), else for a drag.
+        struct Pick { wanted: bool = false, key: u64 = 0, part: u32 = 0, x: i32 = 0, y: i32 = 0, width: i32 = 0, press: bool = false, extend: bool = false }
+
+        // The scope open now: its id, whether it is over rows and the place of its list's first
+        // row among them, the selection's ends and unit with their rows' places, and the picks
+        // waiting for their texts (`picks[0]` a press's, `picks[1]` a drag's; `dragged`: a drag
+        // pick was made this frame). While its texts are recorded: the bytes they showed selected,
+        // whether the ends' rows were among them, and whether Ctrl+C waits for end_selection.
+        struct Open {
+            id: Id = NO_ID, open: bool = false, by_rows: bool = false, first: u64 = 0,
+            anchor: Place = Place{ .. }, caret: Place = Place{ .. }, unit_lo: Place = Place{ .. }, unit_hi: Place = Place{ .. },
+            unit: u8 = 1, placed: bool = false,
+            picks: [2]Pick = [Pick{ .. }; 2], dragged: bool = false,
+            bytes: u64 = 0, anchor_seen: bool = false, caret_seen: bool = false, copy_asked: bool = false,
+        }
+
+        struct State {
+            marks: []mut Mark, count: u32,          // this frame's selectable texts
+            last: []mut Mark, last_count: u32,      // the last finished frame's, laid out
+            open: Open,
+            copy: []mut u8,                         // what copy_selection made, Capacity.copy bytes
+        }
+
+        // A selectable text is a hit region, so a frame has room for a quarter of its hit regions'
+        // worth of them (and 16); one past them is drawn but cannot be picked, and is counted as
+        // `hits_full`.
+        fn make_state(S) { realloc: alloc::Fn(S), mut heap: S, cap: Capacity } -> !State {
+            let room = @as(usize, cap.hits / 4) + 16
+            let marks = try alloc::make(Mark, S){ realloc, &heap, count = room }
+            let last = try alloc::make(Mark, S){ realloc, &heap, count = room }
+            let copy = try alloc::make(u8, S){ realloc, &heap, count = @as(usize, cap.copy) }
+            return State{ marks, count = 0, last, last_count = 0, open = Open{ .. }, copy }
+        }
+
+        fn reset_state { mut ui: Ui } {
+            ui.select.count = 0
+            ui.select.open = Open{ .. }
+        }
+
+        // Each text's lines' box as laid out; then they are the last frame's. A scope still open
+        // is a misuse, reported.
+        fn finish_frame { mut ui: Ui } {
+            if ui.select.open.open { report_problem{ &ui, kind = ProblemKind::selection_misused, id = ui.select.open.id } }
+            for &m in ui.select.marks[..@as(usize, ui.select.count)] {
+                if m.element >= ui.tree.count { continue }
+                let e = ui.tree.elements[m.element]
+                m.x = add_pixels{ a = e.x, b = m.pad.left }
+                m.y = add_pixels{ a = e.y, b = m.pad.top }
+                m.w = pick_max_i32{ a = 0, b = hold_pixels{ v = @as(i64, e.w) - @as(i64, m.pad.left) - @as(i64, m.pad.right) } }
+                m.h = pick_max_i32{ a = 0, b = hold_pixels{ v = @as(i64, e.h) - @as(i64, m.pad.top) - @as(i64, m.pad.bottom) } }
+                if not m.long { m.width = m.w }
+            }
+            let done = ui.select.marks
+            ui.select.marks = ui.select.last
+            ui.select.last = done
+            ui.select.last_count = ui.select.count
+            ui.select.count = 0
+        }
+
+        // ---- the ends and their rows
+
+        // Row `key`'s place among `rows`: `hint` when it is still there, else found by a scan.
+        fn find_row { rows: []u64, key: u64, hint: u64 } -> ?u64 {
+            if hint < @as(u64, rows.len) and rows[hint] == key { return hint }
+            for k at i in rows { if k == key { return @as(u64, i) } }
+            return null
+        }
+
+        // A spot with its row's place found (a key's own in a scope that is no row list, `rows`
+        // null); null when its row is gone, as every row is from a scope over no rows.
+        fn place_spot { rows: ?[]u64, spot: TextSpot, hint: u64 } -> ?Place {
+            let all = rows ifnull { return Place{ spot, row = spot.key } }
+            let row = find_row{ rows = all, key = spot.key, hint } ifnull { return null }
+            return Place{ spot, row }
+        }
+
+        // The scope from the program's selection, each end's row found again; an end whose row is
+        // gone clears it.
+        fn open_scope { select: TextSelection, own: Id, rows: ?[]u64, first: u64 } -> Open {
+            let mut o = Open{ id = own, open = true, by_rows = rows != null, first, unit = select.unit, placed = select.placed, .. }
+            if not select.placed { return o }
+            let a = place_spot{ rows, spot = select.anchor, hint = select.rows[0] }
+            let c = place_spot{ rows, spot = select.caret, hint = select.rows[1] }
+            let lo = place_spot{ rows, spot = select.unit_lo, hint = select.rows[2] }
+            let hi = place_spot{ rows, spot = select.unit_hi, hint = select.rows[3] }
+            if a == null or c == null {
+                o.placed = false
+                o.unit = 1
+                return o
+            }
+            o.anchor = a
+            o.caret = c
+            o.unit_lo = lo ifnull o.anchor
+            o.unit_hi = hi ifnull o.anchor
+            return o
+        }
+
+        // Places in reading order: by row, then part, then byte. -1, 0 or 1.
+        fn compare_places { a: Place, b: Place } -> i32 {
+            let t = compare_texts{ a, b }
+            if t != 0 { return t }
+            if a.spot.at < b.spot.at { return -1 }
+            return if a.spot.at > b.spot.at { 1 } else { 0 }
+        }
+
+        // The texts two places are in, in reading order: by row, then part.
+        fn compare_texts { a: Place, b: Place } -> i32 {
+            if a.row < b.row { return -1 }
+            if a.row > b.row { return 1 }
+            if a.spot.part < b.spot.part { return -1 }
+            return if a.spot.part > b.spot.part { 1 } else { 0 }
+        }
+
+        // Ctrl+A in the scope open now.
+        fn select_open { mut o: Open, rows: ?[]u64 } {
+            if let all = rows {
+                if all.len == 0 { return }
+                o.anchor = Place{ spot = TextSpot{ key = all[0], part = 0, at = 0 }, row = 0 }
+                o.caret = Place{ spot = TextSpot{ key = all[all.len - 1], part = END_PART, at = END_AT }, row = @as(u64, all.len - 1) }
+            } else {
+                o.anchor = Place{ spot = TextSpot{ .. }, row = 0 }
+                o.caret = Place{ spot = TextSpot{ key = 18446744073709551615, part = END_PART, at = END_AT }, row = 18446744073709551615 }
+            }
+            o.unit = 1
+            o.placed = true
+            o.picks = [Pick{ .. }; 2]
+        }
+
+        // ---- the pointer
+
+        // The place in the last frame's texts of the scope's text the pointer is over (hovered:
+        // no other widget holds it).
+        fn find_hovered { ui: Ui, scope: Id } -> ?usize {
+            let hover = ui.interact.hover
+            if hover == NO_ID { return null }
+            for m at i in ui.select.last[..@as(usize, ui.select.last_count)] {
+                if m.scope == scope and m.id == hover { return i }
+            }
+            return null
+        }
+
+        // The place in the last frame's texts of the scope's text whose lines' box holds (`x`, `y`)
+        // where it shows: `hovered` when it does, else one whose region took the pointer there (a
+        // text laid out past its region's edge is cut off there, and is not hit).
+        fn find_mark_at { ui: Ui, scope: Id, x: i32, y: i32, hovered: ?usize } -> ?usize {
+            let marks = ui.select.last[..@as(usize, ui.select.last_count)]
+            if let h = hovered { if is_in_box{ m = marks[h], x, y } { return h } }
+            for m at i in marks {
+                if m.scope != scope or not is_in_box{ m, x, y } { continue }
+                if m.region != NO_ID {
+                    let r = scroll::find_last{ ui, id = m.region } ifnull { continue }
+                    if not interact::contains{ r = r.area, x, y } { continue }
+                }
+                return i
+            }
+            return null
+        }
+
+        // Text `m`'s lines' box as its region showed it, cut to the region's area; null where none
+        // of it showed. A text in no region shows whole.
+        fn find_shown { ui: Ui, m: Mark } -> ?Rect {
+            let mut r = Rect{ x = m.x, y = m.y, w = m.w, h = m.h }
+            if m.region == NO_ID { return r }
+            let g = scroll::find_last{ ui, id = m.region } ifnull { return r }
+            r = emit::cut_rect{ a = r, b = g.area }
+            return if r.h > 0 and (m.w == 0 or r.w > 0) { r } else { null }
+        }
+
+        fn is_in_box { m: Mark, x: i32, y: i32 } -> bool {
+            return x >= m.x and @as(i64, x) < @as(i64, m.x) + @as(i64, m.w) and y >= m.y and @as(i64, y) < @as(i64, m.y) + @as(i64, m.h)
+        }
+
+        // The row of mark `m` as it is now among `rows`; null when it is gone.
+        fn place_mark { m: Mark, rows: ?[]u64, at: usize } -> ?Place {
+            return place_spot{ rows, spot = TextSpot{ key = m.key, part = m.part, at }, hint = m.row }
+        }
+
+        // A press at (`x`, `y`) on text `m`: both ends there (or the far end, `extend`), the byte
+        // found when the text is recorded.
+        fn press_at { mut o: Open, rows: ?[]u64, m: Mark, x: i32, y: i32, unit: u8, extend: bool } {
+            let here = place_mark{ m, rows, at = 0 } ifnull { return }
+            o.caret = here
+            if not extend { o.anchor = here }
+            o.unit = if extend { 1 } else { unit }
+            o.placed = true
+            o.picks[0] = Pick{ wanted = true, key = m.key, part = m.part, x = sub_pixels{ a = x, b = m.x }, y = sub_pixels{ a = y, b = m.y }, width = m.width, press = true, extend }
+        }
+
+        // A drag: the far end at the text nearest the pointer (held inside the region of the text
+        // the drag is in, which scrolls while the pointer is past its top or bottom).
+        fn drag_to { mut ui: Ui, mut o: Open, rows: ?[]u64, scope: Id } {
+            let p = get_pointer{ ui }
+            let mut y = p.y
+            // Past the region's top or bottom while it can still move that way: it scrolls, and the
+            // pointer counts as at its edge. Once it cannot, the pointer is where it is: above
+            // every text (the first's start) or below them (the last's end).
+            if let area = find_scope_area{ ui, scope, caret = o.caret.spot, anchor = o.anchor.spot } {
+                let top = area.rect.y
+                let bottom = sub_pixels{ a = add_pixels{ a = area.rect.y, b = area.rect.h }, b = 1 }
+                let mut out: i32 = 0
+                if p.y < top and area.y > 0 { out = sub_pixels{ a = p.y, b = top } }
+                if p.y > bottom and area.y < area.max_y { out = sub_pixels{ a = p.y, b = bottom } }
+                if out != 0 {
+                    scroll::nudge_region{ &ui, id = area.id, pixels = get_autoscroll{ ui, out } }
+                    set_animating{ &ui }
+                    y = if out < 0 { top } else { bottom }
+                }
+            }
+            let marks = ui.select.last[..@as(usize, ui.select.last_count)]
+            // The text beside the pointer: the one whose lines' box it is level with (across, the
+            // nearest); else the first below it, at its start; else the last above it, at its end.
+            let mut level: ?usize = null
+            let mut level_gap: i64 = 0
+            let mut below: ?usize = null
+            let mut below_lo: i64 = 0
+            let mut above: ?usize = null
+            let mut above_hi: i64 = 0
+            // Each text as it shows: its box cut to its region's (what is laid out past the edge of
+            // a region that is not the one the pointer is by is not beside it).
+            for m at i in marks {
+                if m.scope != scope or m.h <= 0 { continue }
+                let shown = find_shown{ ui, m } ifnull { continue }
+                let lo = @as(i64, shown.y)
+                let hi = lo + @as(i64, shown.h)
+                if @as(i64, y) >= lo and @as(i64, y) < hi {
+                    let left = @as(i64, m.x)
+                    let right = left + @as(i64, m.w)
+                    let gap: i64 = if @as(i64, p.x) < left { left - @as(i64, p.x) } else if @as(i64, p.x) >= right { @as(i64, p.x) - right + 1 } else { 0 }
+                    if level == null or gap < level_gap {
+                        level = i
+                        level_gap = gap
+                    }
+                } else if lo > @as(i64, y) {
+                    if below == null or lo < below_lo or (lo == below_lo and is_before{ a = m, b = marks[below ifnull 0] }) {
+                        below = i
+                        below_lo = lo
+                    }
+                } else {
+                    if above == null or hi > above_hi or (hi == above_hi and is_before{ a = marks[above ifnull 0], b = m }) {
+                        above = i
+                        above_hi = hi
+                    }
+                }
+            }
+            if let k = level {
+                let m = marks[k]
+                let here = place_mark{ m, rows, at = if o.caret.spot.key == m.key and o.caret.spot.part == m.part { o.caret.spot.at } else { 0 } } ifnull { return }
+                o.caret = here
+                o.picks[1] = Pick{ wanted = true, key = m.key, part = m.part, x = sub_pixels{ a = p.x, b = m.x }, y = sub_pixels{ a = y, b = m.y }, width = m.width, press = false, extend = false }
+                o.dragged = true
+                if o.unit != 1 { follow_unit{ &o, here, end = here } }
+                return
+            }
+            let spot = if let b = below { place_mark{ m = marks[b], rows, at = 0 } } else if let a = above { place_mark{ m = marks[a], rows, at = END_AT } } else { null }
+            let here = spot ifnull { return }
+            o.caret = here
+            o.dragged = true
+            if o.unit != 1 { follow_unit{ &o, here, end = here } }
+        }
+
+        // Whether text `a` reads before text `b` (by the rows they had when recorded).
+        fn is_before { a: Mark, b: Mark } -> bool {
+            return a.row < b.row or (a.row == b.row and a.part < b.part)
+        }
+
+        // How far a region scrolls this frame for a pointer `out` pixels past its edge: ten times
+        // the distance a second (a logical unit's worth more), by the frame's time (at most a
+        // quarter of a second's), and a pixel at least.
+        fn get_autoscroll { ui: Ui, out: i32 } -> i32 {
+            let dt = if ui.info.dt > 0.25 { 0.25 } else if ui.info.dt > 0.0 { ui.info.dt } else { 0.0 }
+            let lead = @as(f32, to_pixels{ ui, length = 1.0 })
+            let d = @as(f32, if out < 0 { -out } else { out }) + lead
+            let px = pick_max_i32{ a = 1, b = round_pixels{ v = d * 10.0 * dt } }
+            return if out < 0 { -px } else { px }
+        }
+
+        struct Area { id: Id, rect: Rect, y: i32, max_y: i32 }
+
+        // The region the drag is in, as it was last frame: that of the text the far end is in, else
+        // of the text the drag began in, else of any of the scope's texts; where it took the
+        // pointer, its offset down and the largest it can be. None that is not enabled (it takes no
+        // wheel, so nudging it would ask for frames for nothing).
+        fn find_scope_area { ui: Ui, scope: Id, caret: TextSpot, anchor: TextSpot } -> ?Area {
+            let marks = ui.select.last[..@as(usize, ui.select.last_count)]
+            for pass in 0..3 {
+                for m in marks {
+                    if m.scope != scope or m.region == NO_ID { continue }
+                    if pass == 0 and (m.key != caret.key or m.part != caret.part) { continue }
+                    if pass == 1 and (m.key != anchor.key or m.part != anchor.part) { continue }
+                    let r = scroll::find_last{ ui, id = m.region } ifnull { continue }
+                    if r.area.w <= 0 or r.area.h <= 0 { continue }
+                    if not r.enabled { return null }
+                    return Area{ id = m.region, rect = r.area, y = r.y, max_y = r.max_y }
+                }
+            }
+            return null
+        }
+
+        // In a drag by words or paragraphs, the far end at `here` to `end` (a unit, or a place):
+        // before the unit the press chose, the anchor is the unit's end and the far end `here`;
+        // else the anchor is its start and the far end the later of `end` and the unit's end.
+        fn follow_unit { mut o: Open, here: Place, end: Place } {
+            if compare_places{ a = here, b = o.unit_lo } < 0 {
+                o.anchor = o.unit_hi
+                o.caret = here
+            } else {
+                o.anchor = o.unit_lo
+                o.caret = if compare_places{ a = end, b = o.unit_hi } > 0 { end } else { o.unit_hi }
+            }
+        }
+
+        // ---- the texts
+
+        fn make_text_id { scope: Id, key: u64, part: u32 } -> Id {
+            let mut bytes: [13]u8
+            for i in 0..8 { bytes[i] = @trunc(u8, key >> @as(u64, i * 8)) }
+            for i in 0..4 { bytes[8 + i] = @trunc(u8, part >> @as(u32, i * 8)) }
+            bytes[12] = 0x7C
+            let h = hash_bytes{ seed = @as(u64, scope), bytes = bytes[..] }
+            return @as(Id, if h == 0 { 1 } else { h })
+        }
+
+        // The row place of a text with `key` in the scope open now: its key in a scope that is
+        // no row list, else the place among the scope's rows of the list item it is recorded in
+        // (SelectOpts.first and the item's index), which must be open and be its row's. Null
+        // outside a scope, and for a text outside its row's item (reported): it is drawn, and not
+        // selectable.
+        fn find_text_row { mut ui: Ui, key: u64 } -> ?u64 {
+            if not ui.select.open.open { return null }
+            if not ui.select.open.by_rows { return key }
+            if ui.scroll.item_key == key and is_in_item{ ui } { return ui.select.open.first + @as(u64, ui.scroll.item_index) }
+            report_problem{ &ui, kind = ProblemKind::selection_misused, id = ui.select.open.id }
+            return null
+        }
+
+        // Whether the element open now is the last list item begun, or inside it.
+        fn is_in_item { ui: Ui } -> bool {
+            let item = ui.scroll.item_element
+            if item == tree::NONE { return false }
+            let mut e = tree::get_open{ ui }
+            while e != tree::NONE and e < ui.tree.count {
+                if e == item { return true }
+                e = ui.tree.elements[e].parent
+            }
+            return false
+        }
+
+        // The press's pick (`which` 0) or the drag's (1) waiting for this text, if one does.
+        fn get_pick { ui: Ui, key: u64, part: u32, which: usize } -> ?Pick {
+            let p = ui.select.open.picks[which]
+            return if p.wanted and p.key == key and p.part == part { p } else { null }
+        }
+
+        // The byte at the pick's point in a plain text in `font` at `size`: its lines broken again
+        // at the width the layout gave it last frame (one line when it does not wrap), the line at
+        // the point's height, the place nearest across it (aligned as the layout aligns it). Above
+        // its first line it is the start; below its last, the end.
+        // A single line marked for dots that does not fit is picked as it is drawn: its kept bytes,
+        // as wide as they and the dots are.
+        fn pick_plain { mut ui: Ui, p: Pick, text: []u8, font: Font, size: i32, wrap: bool, align: Align, overflow: Overflow } -> Picked {
+            let lh = pick_max_i32{ a = 1, b = text::get_line_metrics{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size }.height }
+            let start = Picked{ at = 0, under = 0 }
+            let end = Picked{ at = text.len, under = text.len }
+            if p.y < 0 { return start }
+            let want = @as(i64, p.y) / @as(i64, lh)
+            let mut line = text::Line{ start = 0, end = @as(u32, @min(text.len, 4294967295)), width = text::measure_text{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text } }
+            if wrap {
+                // The lines in chunks, from the start, as the layout breaks them.
+                let mut chunk: [32]text::Line
+                let mut at: usize = 0
+                let mut index: i64 = 0
+                let mut found = false
+                while not found {
+                    let w = text::wrap_text{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text = text[at..], width = p.width, lines = chunk[..] }
+                    let n = @as(usize, w.lines)
+                    if n == 0 { return end }
+                    if want < index + @as(i64, n) {
+                        let l = chunk[@as(usize, want - index)]
+                        line = text::Line{ start = l.start + @as(u32, at), end = l.end + @as(u32, at), width = l.width }
+                        found = true
+                    } else {
+                        index = index + @as(i64, n)
+                        if n < chunk.len or at + @as(usize, w.rest) >= text.len { return end }
+                        at = at + @as(usize, w.rest)
+                    }
+                }
+            } else if want > 0 {
+                return end
+            } else if overflow == Overflow::ellipsis and line.width > p.width {
+                let fit = text::fit_ellipsis{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text, width = p.width }
+                line = text::Line{ start = 0, end = fit.len, width = fit.width }
+            }
+            let x = sub_pixels{ a = p.x, b = layout::align_spare{ spare = sub_pixels{ a = p.width, b = line.width }, align } }
+            return pick_line{ &ui, font, size, text, start = @as(usize, line.start), end = @as(usize, line.end), x }
+        }
+
+        // What pick_plain and pick_long answer: the caret place nearest the point (`at`) and the
+        // start of the character or cluster under it (`under`, what a word is chosen by).
+        struct Picked { at: usize, under: usize }
+
+        // The places at `x` across the line of bytes `start` to `end` of `text`.
+        fn pick_line { mut ui: Ui, font: Font, size: i32, text: []u8, start: usize, end: usize, x: i32 } -> Picked {
+            let hi = @min(end, text.len)
+            let lo = @min(start, hi)
+            let bytes = text[lo..hi]
+            let at = lo + text::pick_index{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text = bytes, x }
+            let under = lo + text::pick_unit{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text = bytes, x }
+            return Picked{ at, under }
+        }
+
+        // The byte at the pick's point in a long text: the line at its height among the breaks,
+        // the place nearest across it.
+        fn pick_long { mut ui: Ui, p: Pick, long: text_lines::Long, text: []u8, lines: TextLines } -> Picked {
+            if p.y < 0 { return Picked{ at = 0, under = 0 } }
+            let all = list::items{ list = lines.lines }
+            let want = @as(i64, p.y) / long.lh
+            if want >= @as(i64, all.len) { return Picked{ at = text.len, under = text.len } }
+            let line = all[@as(usize, want)]
+            let x = sub_pixels{ a = p.x, b = sub_pixels{ a = text_lines::get_line_x{ long, line }, b = long.pad.left } }
+            return pick_line{ &ui, font = long.font, size = long.size, text, start = @as(usize, line.start), end = @as(usize, line.end), x }
+        }
+
+        // Pick `which` found byte `at` of its text (part `part` of row `key`, at place `row`): a
+        // press puts the ends there (the far end too unless a drag of the same frame puts it), or
+        // selects the word or paragraph there; a drag puts the far end there (by words or
+        // paragraphs, as follow_unit says).
+        fn take_pick { mut ui: Ui, key: u64, part: u32, row: u64, text: []u8, font: Font, size: i32, which: usize, picked: Picked } {
+            let at = picked.at
+            let mut o = ui.select.open
+            let p = o.picks[which]
+            o.picks[which] = Pick{ .. }
+            let encoding = if let def = draw::get_font{ list = ui.draw, font } { def.encoding } else { Encoding::utf8 }
+            let here = Place{ spot = TextSpot{ key, part, at }, row }
+            if o.unit == 1 {
+                if not p.press or not o.dragged { o.caret = here }
+                if p.press and not p.extend { o.anchor = here }
+            } else {
+                let under = picked.under
+                let w = if o.unit == 2 { text::find_word{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text, at = under, encoding } } else { text::find_paragraph{ text, at = under } }
+                let start = Place{ spot = TextSpot{ key, part, at = w.start }, row }
+                let end = Place{ spot = TextSpot{ key, part, at = w.end }, row }
+                if p.press {
+                    o.anchor = start
+                    o.caret = end
+                    o.unit_lo = start
+                    o.unit_hi = end
+                } else {
+                    follow_unit{ &o, here = start, end }
+                }
+            }
+            ui.select.open = o
+        }
+
+        // The ends that are in this text (part `part` of row `key`) held to it: at most its
+        // length, on a character's start (END_AT stays the end).
+        fn hold_ends { mut ui: Ui, key: u64, part: u32, text: []u8, font: Font } {
+            let encoding = if let def = draw::get_font{ list = ui.draw, font } { def.encoding } else { Encoding::utf8 }
+            let mut o = ui.select.open
+            o.anchor = hold_place{ place = o.anchor, key, part, text, encoding }
+            o.caret = hold_place{ place = o.caret, key, part, text, encoding }
+            o.unit_lo = hold_place{ place = o.unit_lo, key, part, text, encoding }
+            o.unit_hi = hold_place{ place = o.unit_hi, key, part, text, encoding }
+            ui.select.open = o
+        }
+
+        fn hold_place { place: Place, key: u64, part: u32, text: []u8, encoding: Encoding } -> Place {
+            if place.spot.key != key or place.spot.part != part or place.spot.at == END_AT { return place }
+            let mut p = place
+            p.spot.at = text::snap_char{ text, index = @min(p.spot.at, text.len), encoding }
+            return p
+        }
+
+        // Bytes [start, end) of a text (part `part` at row place `row`, `len` bytes) that are
+        // selected (start == end when none are), counted for end_selection with whether the ends'
+        // rows were recorded.
+        fn take_range { mut ui: Ui, row: u64, part: u32, len: usize } -> text::Word {
+            let r = find_range{ ui, row, part, len }
+            if row == ui.select.open.anchor.row { ui.select.open.anchor_seen = true }
+            if row == ui.select.open.caret.row { ui.select.open.caret_seen = true }
+            ui.select.open.bytes = ui.select.open.bytes +% @as(u64, r.end - r.start)
+            return r
+        }
+
+        fn find_range { ui: Ui, row: u64, part: u32, len: usize } -> text::Word {
+            let o = ui.select.open
+            let none = text::Word{ start = 0, end = 0 }
+            if not o.placed or o.anchor.spot == o.caret.spot { return none }
+            let first_is_anchor = compare_places{ a = o.anchor, b = o.caret } <= 0
+            let lo = if first_is_anchor { o.anchor } else { o.caret }
+            let hi = if first_is_anchor { o.caret } else { o.anchor }
+            let here = Place{ spot = TextSpot{ key = 0, part, at = 0 }, row }
+            if compare_texts{ a = here, b = lo } < 0 or compare_texts{ a = here, b = hi } > 0 { return none }
+            let start = if compare_texts{ a = here, b = lo } == 0 { @min(lo.spot.at, len) } else { 0 }
+            let end = if compare_texts{ a = here, b = hi } == 0 { @min(hi.spot.at, len) } else { len }
+            return if end > start { text::Word{ start, end } } else { none }
+        }
+
+        fn add_mark { mut ui: Ui, key: u64, part: u32, row: u64, id: Id, element: u32, long: bool, line_h: i32, pad: Sides, width: i32 } {
+            let n = @as(usize, ui.select.count)
+            if n >= ui.select.marks.len {
+                report_drop{ &ui, kind = ProblemKind::hits_full }
+                return
+            }
+            let at = scroll::find_open{ ui, order = tree::get_order{ ui } }
+            let region = if at != tree::NONE { ui.scroll.regions[at].id } else { NO_ID }
+            ui.select.marks[n] = Mark{ scope = ui.select.open.id, id, key, part, row, element, long, region, line_h, pad, width, .. }
+            ui.select.count = ui.select.count + 1
+        }
+
+        // ---- copying
+
+        // Where the frame's text arena was before a text was asked for (hold_arena), to take back
+        // what text_of formatted into it once its bytes are copied (give_arena).
+        struct Held { len: u32, pending: u32 }
+
+        fn hold_arena { ui: Ui } -> Held {
+            return Held{ len = ui.draw.text_len, pending = ui.pending }
+        }
+
+        fn give_arena { mut ui: Ui, held: Held } {
+            if ui.draw.text_len > held.len { ui.draw.text_len = held.len }
+            ui.pending = held.pending
+        }
+
+        // A copy being made: its bytes so far in the copy buffer, the row of the text copied last,
+        // and whether the buffer is full.
+        struct Copy { len: usize, last_row: ?u64, full: bool }
+
+        // The selected bytes of a text (part `part` of row place `row`) after what was copied
+        // before: a line break first after a text of the same row, a blank line after another
+        // row's. Nothing for a text none of whose bytes are selected. What does not fit the buffer
+        // is cut at a character, counted, and ends the copy.
+        // An end is held to the text as it is now and put on a UTF-8 character's start, as the
+        // decoder walks it, so a text that changed while out of view copies no part of a character.
+        fn append_piece { mut ui: Ui, mut copy: Copy, lo: Place, hi: Place, row: u64, part: u32, text: []u8 } {
+            let here = Place{ spot = TextSpot{ key = 0, part, at = 0 }, row }
+            let a = if compare_texts{ a = here, b = lo } == 0 { text::snap_char{ text, index = @min(lo.spot.at, text.len), encoding = Encoding::utf8 } } else { 0 }
+            let b = if compare_texts{ a = here, b = hi } == 0 { text::snap_char{ text, index = @min(hi.spot.at, text.len), encoding = Encoding::utf8 } } else { text.len }
+            if b <= a { return }
+            let gap: []u8 = if let r = copy.last_row { if r == row { "\n" } else { "\n\n" } } else { "" }
+            put_bytes{ &ui, &copy, bytes = gap }
+            put_bytes{ &ui, &copy, bytes = text[a..b] }
+            copy.last_row = row
+        }
+
+        fn put_bytes { mut ui: Ui, mut copy: Copy, bytes: []u8 } {
+            if copy.full { return }
+            let room = ui.select.copy.len - copy.len
+            let mut n = bytes.len
+            if n > room {
+                // Cut at a character's start.
+                n = room
+                while n > 0 and bytes[n] >= 0x80 and bytes[n] < 0xC0 { n = n - 1 }
+                copy.full = true
+                report_drop{ &ui, kind = ProblemKind::text_full }
+            }
+            for k in 0..n { ui.select.copy[copy.len + k] = bytes[k] }
+            copy.len = copy.len + n
+        }
+    }
+}
