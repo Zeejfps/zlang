@@ -32,16 +32,24 @@
 //    the arrow; while it drags the pointer is the closed hand (`Cursor::grabbing`) where letting go
 //    would move it (a drop place, another window's, outside every window to tear it off) and
 //    `not_allowed` where it would stay, held over everything until the button comes up.
-//  - Over a tab in a strip: a line shows where it goes in that strip, before or after that tab by
-//    the pointer's half of it.
+//  - Over a tab in a strip: the tab goes in that strip, before or after that tab by the pointer's
+//    half of it.
 //  - Within DOCK_EDGE units of the dock's edge (where the pointer is over no tab): a new group along
 //    the whole of that side, a third of the dock deep, which keeps its size in units.
 //  - Over the rest of a strip: the tab goes at that strip's end. Over a group: in its outer
 //    quarter on a side the group splits in two, half each, and the tab gets that side; in its
-//    middle the tab joins it. A filled rectangle shows where the tab will be before the release.
+//    middle the tab joins it at its strip's end.
+//  - The preview (`add_dock_preview`) is drawn over the dock as it is: nothing moves or closes
+//    before the release. A tab joining a group is drawn in that group's strip where it goes, the
+//    shown tab's look, a caret before it, over the tabs after it; the group's content is veiled
+//    in the accent with what letting go does ("Release to add as tab"), unless the tab is the
+//    group's own (a reorder). A split or an edge veils the part the new group takes, the side's
+//    half of the group or the band along the dock's side, titled by a strip of the tab and saying
+//    what letting go does. The drag's ghost, the tab's label, follows the pointer (drag.ctx).
 //  - A drop the layout refuses (`move_dock_tab`), one that changes nothing, and one that would make
 //    any group smaller than its least size (`DockOpts.least`, 200 by 120 units unless the program
-//    says) shows nothing and does nothing.
+//    says) shows nothing and does nothing. That is decided on the result itself, laid out, the
+//    group the tab leaves closed if it was its last.
 //  - A press anywhere in a group makes it the focused group, as focusing its strip does.
 //
 // A strip: each tab its label, a dot when the program gives a colour, and a close button (when the
@@ -68,9 +76,9 @@
 // closed that frame. Both are known once `next_dock` has answered false.
 //
 // Units: the least size and the edge zone are logical units; the drop's places and the preview are
-// worked out in pixels from the last frame's rectangles, the result laid out by
-// `place_dock_nodes` exactly as the splitters will draw it; an edge group's size is its pixels over
-// the scale, which converts back to the same pixels.
+// worked out in pixels from the last frame's rectangles, and the least-size check from the result
+// laid out by `place_dock_nodes` exactly as the splitters will draw it; an edge group's size is its
+// pixels over the scale, which converts back to the same pixels.
 //
 // Several windows (plan section 12.6): each window of a program draws a dock of its own root of one
 // layout (root 0 the main window's, the others floating windows'), and the docks share a
@@ -79,8 +87,11 @@
 // window's Ui, which keeps the pointer while the button is held): its dock publishes what is
 // dragged (`carry`) every frame. The window under the pointer is the host's to find: over the
 // source's own window the drop is as in one window; over another window of the program its dock
-// works out where the tab would go from the host's pointer and draws the preview, and keeps that
-// place (`target`), which the source's dock moves the tab to when the button comes up; over no
+// works out where the tab would go from the host's pointer and draws the preview and the drag's
+// ghost there (the source's is out of sight), and keeps that place (`target`), which the source's
+// dock moves the tab to when the button comes up; the headers of what is dragged, tabs of another
+// root, it asks of the program after its walk, as `tab` steps (`set_dock_tab` answers them; they
+// have no menu). Over no
 // window (`outside`) the host shows a preview window where a new window would open (`place`), and
 // the release opens it: the tab is torn off into a floating root (`float_dock_tab`), whose window
 // the host opens. A floating window's title bar dragged over another window is a `carry` of its
@@ -103,6 +114,9 @@ namespace ui {
     // and filled under the pointer, in logical units; quieter than a title bar's.
     const DOCK_CLOSE_ICON: f32 = 12.0
     const DOCK_CLOSE_SIDE: f32 = 16.0
+    // A drop's veil (above): the surface at DOCK_VEIL alpha, under the accent at DOCK_TINT alpha.
+    const DOCK_VEIL: u8 = 216
+    const DOCK_TINT: u8 = 34
 
     // `windows`: what the docks of the program's windows share, for floating windows; null for a
     // dock in one window (no drag leaves it, and the menu has no window items).
@@ -151,15 +165,28 @@ namespace ui {
         back{ tab: u64 },
     }
 
-    // Where a drag would go: `place` (null: nowhere), and what shows it, a line in a strip or a
-    // filled rectangle, in pixels.
-    struct DockTarget { place: ?DockPlace = null, line: bool = false, rect: Rect = Rect{ .. } }
+    // What letting a drag go does: nothing, a join (or a reorder) in a group, a split of a group, a
+    // new group at the dock's edge.
+    enum DockDrop: u8 { none, join, split, edge }
 
-    // The walk's phases.
+    // Where a drag would go (`place`, null: nowhere) and how its preview shows it, in pixels of the
+    // dock as it is drawn now: `drop` what letting go does, on `side` for a split or an edge;
+    // `veil`, the part that shows the content of what is dragged: a join's group content below its
+    // strip (null for a reorder in its own group), the side's half of the group a split halves, the
+    // band along the dock's side an edge group takes; for a join, `caret`, the line in the strip
+    // where the tabs go, and `slot`, the strip from there to its end, where they are drawn.
+    struct DockTarget {
+        place: ?DockPlace = null, drop: DockDrop = DockDrop::none, side: DockSide = DockSide::left,
+        veil: ?Rect = null, caret: ?Rect = null, slot: ?Rect = null,
+    }
+
+    // The walk's phases; DOCK_GHOST: after the walk, asking for the headers of another window's tabs
+    // dragged over this one.
     const DOCK_WALK: u8 = 0
     const DOCK_ASK: u8 = 1
     const DOCK_PANEL: u8 = 2
     const DOCK_DONE: u8 = 3
+    const DOCK_GHOST: u8 = 4
 
     // A dock being recorded (above). `step` is what to record while `next_dock` answers true.
     struct Dock {
@@ -178,6 +205,11 @@ namespace ui {
         // This frame: the tabs the program said hide when closed (`keep_dock_tab_hidden`).
         hiding: [256]u64 = [0; 256], hiding_count: u32 = 0,
         room: Id = NO_ID,
+        // This frame: every tab's header the program gave, by the tab's place in the layout's table
+        // (a drop's preview draws the dragged tabs with them), and the tabs of another window's drag
+        // over this one whose headers are asked after the walk.
+        names: [256]?DockLabel = [null; 256],
+        ghosts: [256]u64 = [0; 256], ghost_count: u32 = 0, ghost_asked: u32 = 0,
     }
 
     // A dock named `id` showing root `root` of `layout`, which it changes. Record it in the loop of
@@ -242,6 +274,13 @@ namespace ui {
     fn next_dock { mut ui: Ui, mut dock: Dock } -> bool {
         dock.step = DockStep::none
         if dock.phase == DOCK_DONE { return false }
+        if dock.phase == DOCK_GHOST {
+            dock.ghost_asked = dock.ghost_asked + 1
+            if ask_dock_ghost{ &dock } { return true }
+            finish_dock{ &ui, &dock }
+            dock.phase = DOCK_DONE
+            return false
+        }
         if dock.phase == DOCK_ASK {
             finish_dock_tab{ &ui, &dock }
             dock.asked = dock.asked + 1
@@ -270,9 +309,38 @@ namespace ui {
             note_dock_split{ &ui, &dock, split = dock.levels[d].split }
             dock.depth = dock.depth - 1
         }
+        list_dock_ghosts{ &dock }
+        dock.phase = DOCK_GHOST
+        if ask_dock_ghost{ &dock } { return true }
         finish_dock{ &ui, &dock }
         dock.phase = DOCK_DONE
         return false
+    }
+
+    // The tabs of another window's drag over this dock's window (plan section 12.6), whose headers
+    // its preview draws: the dragged tab, or a floating root's every tab.
+    fn list_dock_ghosts { mut dock: Dock } {
+        dock.ghost_count = 0
+        dock.ghost_asked = 0
+        let w = dock.opts.windows ifnull { return }
+        let c = w.carry ifnull { return }
+        if c.root == dock.root or w.over != dock.root { return }
+        dock.ghost_count = @as(u32, @min(list_dock_load{ layout = dock.layout.*, load = c, into = dock.ghosts[..] }, dock.ghosts.len))
+    }
+
+    // The next of `ghosts` to ask for: true with `step` set, false after the last.
+    fn ask_dock_ghost { mut dock: Dock } -> bool {
+        if dock.ghost_asked >= dock.ghost_count { return false }
+        dock.step = DockStep::tab{ id = dock.ghosts[dock.ghost_asked] }
+        return true
+    }
+
+    // The tabs `load` carries, into `into`; how many: its tab, or the root's every tab.
+    fn list_dock_load { layout: DockLayout, load: DockCarry, into: []mut u64 } -> usize {
+        if load.whole { return list_dock_root_tabs{ layout, root = load.root, into } }
+        if into.len == 0 or find_dock_group{ layout, tab = load.tab } == null { return 0 }
+        into[0] = load.tab
+        return 1
     }
 
     // Begins `node`: a split is begun and walked; a group's tabs are asked for (true: a step to
@@ -331,15 +399,34 @@ namespace ui {
     // The header of the tab being asked for: its label (copied, so it may be a buffer of the
     // program's), a dot in `dot` when not null, and whether it has a close button.
     fn set_dock_tab { mut ui: Ui, mut dock: Dock, label: []u8, dot: ?Color, closable: bool } {
+        if dock.phase == DOCK_GHOST and dock.ghost_asked < dock.ghost_count {
+            let text = keep_text{ &ui, text = label } ifnull Span{ .. }
+            name_dock_tab{ &dock, tab = dock.ghosts[dock.ghost_asked], info = DockLabel{ text, dot, closable, .. } }
+            return
+        }
         if dock.phase != DOCK_ASK or dock.asked >= dock.count { return }
         let k = @as(usize, dock.asked)
         dock.labels[k].text = keep_text{ &ui, text = label } ifnull Span{ .. }
         dock.labels[k].dot = dot
         dock.labels[k].closable = closable
+        name_dock_tab{ &dock, tab = dock.tabs[k], info = dock.labels[k] }
         if not closable and @as(usize, dock.fixed_count) < dock.fixed.len {
             dock.fixed[dock.fixed_count] = dock.tabs[k]
             dock.fixed_count = dock.fixed_count + 1
         }
+    }
+
+    // Keeps `tab`'s header for the frame (`names`).
+    fn name_dock_tab { mut dock: Dock, tab: u64, info: DockLabel } {
+        let at = find_dock_tab_at{ layout = dock.layout.*, tab } ifnull { return }
+        if at < dock.names.len { dock.names[at] = info }
+    }
+
+    // `tab`'s header as the program gave it this frame; an empty one when it gave none.
+    fn find_dock_name { dock: Dock, tab: u64 } -> DockLabel {
+        let at = find_dock_tab_at{ layout = dock.layout.*, tab } ifnull { return DockLabel{ .. } }
+        if at >= dock.names.len { return DockLabel{ .. } }
+        return dock.names[at] ifnull DockLabel{ .. }
     }
 
     // The tab being asked for hides when it is closed (its close button, a menu item, Ctrl+W): it
@@ -417,14 +504,14 @@ namespace ui {
     }
 
     // Split right and Split down of `tab`, each enabled when the split is one a drop there would
-    // make (`check_dock_area`: the layout takes it, and every group keeps its least size).
+    // make (`check_dock_move`: the layout takes it, and every group keeps its least size).
     fn add_dock_split_items { mut ui: Ui, mut dock: Dock, tab: u64 } {
         let lang = ui.lang
         let right = DockPlace::beside{ group = dock.group, side = DockSide::right }
         let down = DockPlace::beside{ group = dock.group, side = DockSide::bottom }
         let load = DockCarry{ tab, root = dock.root, .. }
-        let can_right = check_dock_area{ &ui, dock, load, to = right, join = false }.place != null
-        let can_down = check_dock_area{ &ui, dock, load, to = down, join = false }.place != null
+        let can_right = check_dock_move{ &ui, dock, load, to = right }
+        let can_down = check_dock_move{ &ui, dock, load, to = down }
         if add_menu_item{ &ui, label = tr::dock_split_right{ lang }, opts = Opts{ icon = lucide::columns_2, enabled = can_right, .. } } { dock.action = DockAction::move{ tab, to = right } }
         if add_menu_item{ &ui, label = tr::dock_split_down{ lang }, opts = Opts{ icon = lucide::rows_2, enabled = can_down, .. } } { dock.action = DockAction::move{ tab, to = down } }
     }
@@ -514,20 +601,14 @@ namespace ui {
         // The headers' widths, and which fit.
         let side = get_title_button_side{ theme = t }
         let button = to_pixels{ ui, length = side }
-        let close_side = to_pixels{ ui, length = DOCK_CLOSE_SIDE }
         let gap = to_pixels{ ui, length = t.gap * 0.5 }
         let pad = to_pixels{ ui, length = t.padding }
-        let size = to_font_size{ ui, size = t.font_size }
         let least = to_pixels{ ui, length = t.control_height }
         let mut widths: [256]i32
         let mut total: i64 = 0
         let mut at: usize = count
         for k in 0..count {
-            let label = get_text{ ui, span = dock.labels[k].text }
-            let mut w = add_pixels{ a = measure_text{ &ui, font = t.font, size, text = label }, b = 2 * pad }
-            if dock.labels[k].dot != null { w = add_pixels{ a = w, b = to_pixels{ ui, length = DOCK_DOT } + gap } }
-            if dock.labels[k].closable { w = add_pixels{ a = w, b = close_side + gap } }
-            widths[k] = pick_max_i32{ a = w, b = least }
+            widths[k] = measure_dock_header{ &ui, info = dock.labels[k] }
             total = total + @as(i64, widths[k])
             if dock.tabs[k] == shown { at = k }
         }
@@ -556,10 +637,7 @@ namespace ui {
             }
         }
 
-        let row = begin_element{ &ui, id = strip_id, axis = Axis::row, box = Box{
-            width = GROW, height = fix{ size = t.control_height }, padding = Insets{ right = t.padding * 0.5, .. }, align_y = Align::center, clip = true,
-            border = color_sides{ color = t.border }, border_width = Insets{ bottom = t.border_width, .. }, ..
-        } }
+        let row = begin_element{ &ui, id = strip_id, axis = Axis::row, box = make_dock_strip_box{ theme = t } }
         for k in 0..count {
             if not seen[k] { continue }
             add_dock_header{ &ui, &dock, k, it = hits[k], width = widths[k], on = dock.tabs[k] == shown, focused, strip_focused = strip.focused }
@@ -600,34 +678,71 @@ namespace ui {
         describe{ &ui, id = strip_id, role = Role::tabs, label = ".strip", value = @as(f32, at), flags }
     }
 
+    // A strip's box: the group's width, a control high, a rule along its bottom.
+    fn make_dock_strip_box { theme: Theme } -> Box {
+        let t = theme
+        return Box{
+            width = GROW, height = fix{ size = t.control_height }, padding = Insets{ right = t.padding * 0.5, .. }, align_y = Align::center, clip = true,
+            border = color_sides{ color = t.border }, border_width = Insets{ bottom = t.border_width, .. }, ..
+        }
+    }
+
+    // The width of a tab's header, pixels: its label and padding, its dot, the room of its close
+    // button; at least a control's height.
+    fn measure_dock_header { mut ui: Ui, info: DockLabel } -> i32 {
+        let t = ui.theme
+        let gap = to_pixels{ ui, length = t.gap * 0.5 }
+        let pad = to_pixels{ ui, length = t.padding }
+        let size = to_font_size{ ui, size = t.font_size }
+        let label = get_text{ ui, span = info.text }
+        let mut w = add_pixels{ a = measure_text{ &ui, font = t.font, size, text = label }, b = 2 * pad }
+        if info.dot != null { w = add_pixels{ a = w, b = to_pixels{ ui, length = DOCK_DOT } + gap } }
+        if info.closable { w = add_pixels{ a = w, b = to_pixels{ ui, length = DOCK_CLOSE_SIDE } + gap } }
+        return pick_max_i32{ a = w, b = to_pixels{ ui, length = t.control_height } }
+    }
+
     // The header of tab `k` of the group: its dot, its label cut to `width` (pixels), its close
     // button; its drag; and its node, at the tab's path (`.../#tab`).
     fn add_dock_header { mut ui: Ui, mut dock: Dock, k: usize, it: Interaction, width: i32, on: bool, focused: bool, strip_focused: bool } {
-        let t = ui.theme
         let tab = dock.tabs[k]
         let info = dock.labels[k]
-        let label = get_text{ ui, span = info.text }
         let scope = push_dock_header{ &ui, dock, tab }
         let id = it.id
         let close_id = make_id{ ui, name = ".close" }
         let close = if info.closable { press{ &ui, id = close_id, opts = PressOpts{ focusable = false, .. } } } else { Interaction{ id = close_id, .. } }
         if info.closable and close.clicked { dock.action = DockAction::close{ tab } }
 
-        // Its drag: the ghost is its label at the pointer.
+        // Its drag; its ghost, the label at the pointer, is drawn after the walk, in front of the
+        // drop's preview (`finish_dock`).
         let mut kind_buffer: [32]u8
-        let ghost = begin_drag{ &ui, it, payload = Payload{ kind = write_popup_name{ kind = "dock-", id = dock.id, into = kind_buffer[..] }, value = @trunc(i64, tab) } }
-        if ghost.open { add_text{ &ui, text = label, style = TextStyle{ .. }, box = Box{ .. } } }
-        end{ &ui, scope = ghost }
+        _ = follow_drag{ &ui, it, payload = Payload{ kind = write_popup_name{ kind = "dock-", id = dock.id, into = kind_buffer[..] }, value = @trunc(i64, tab) } }
 
         let over = is_pointer_over{ ui, id }
+        let button: ?Interaction = if on or over { close } else { null }
+        add_dock_tab_look{ &ui, id, info, width, on, accent = focused, over, close = button, ring = on and strip_focused }
+        let mut flags: u8 = 0
+        if on { flags = flags | NODE_SELECTED }
+        if it.held { flags = flags | NODE_PRESSED }
+        describe{ &ui, id, role = Role::tab, label = "", value = @as(f32, k), flags }
+        end{ &ui, scope }
+    }
+
+    // A tab's header as it looks, `width` pixels wide: its dot, its label cut to fit, and, for a tab
+    // that closes, its close button (`close`, the button's interaction) or, with none, the button's
+    // room left empty. `on`: the tab shown, joined to its group's content, with an accent line along
+    // its top when `accent` (its group is focused); `over`: under the pointer; `ring`: the focus
+    // ring. `id` is the header's (NO_ID: a drop's preview, which takes no pointer).
+    fn add_dock_tab_look { mut ui: Ui, id: Id, info: DockLabel, width: i32, on: bool, accent: bool, over: bool, close: ?Interaction, ring: bool } {
+        let t = ui.theme
+        let label = get_text{ ui, span = info.text }
         let mut box = Box{
             width = fix_pixels{ size = width }, height = fix{ size = t.control_height },
             padding = Insets{ left = t.padding, right = t.padding, .. }, gap = t.gap * 0.5, align_y = Align::center, ..
         }
         if on {
             box.fill = t.surface
-            box.border = SideColors{ top = if focused { t.accent } else { t.border }, left = t.border, right = t.border, bottom = t.surface }
-            box.border_width = Insets{ left = t.border_width, top = if focused { t.border_width * 2.0 } else { t.border_width }, right = t.border_width, .. }
+            box.border = SideColors{ top = if accent { t.accent } else { t.border }, left = t.border, right = t.border, bottom = t.surface }
+            box.border_width = Insets{ left = t.border_width, top = if accent { t.border_width * 2.0 } else { t.border_width }, right = t.border_width, .. }
             box.radius = Corners{ top_left = t.radius, top_right = t.radius, .. }
         } else if over {
             box.fill = get_row_hover_color{ theme = t }
@@ -643,19 +758,14 @@ namespace ui {
         let color = if on { t.text } else { t.text_muted }
         add_text{ &ui, text = label, style = TextStyle{ color, overflow = Overflow::ellipsis, .. }, box = Box{ width = GROW, .. } }
         if info.closable {
-            if on or over {
-                add_title_button{ &ui, it = close, icon = lucide::x, size = DOCK_CLOSE_ICON, side = DOCK_CLOSE_SIDE, label = ".close", enabled = true, flags = 0 }
+            if let it = close {
+                add_title_button{ &ui, it, icon = lucide::x, size = DOCK_CLOSE_ICON, side = DOCK_CLOSE_SIDE, label = ".close", enabled = true, flags = 0 }
             } else {
                 add_icon{ &ui, icon = null, size = DOCK_CLOSE_SIDE, color = t.text_muted }
             }
         }
-        if on and strip_focused { add_focus_ring{ &ui, radius = t.radius } }
+        if ring { add_focus_ring{ &ui, radius = t.radius } }
         end{ &ui, scope = header }
-        let mut flags: u8 = 0
-        if on { flags = flags | NODE_SELECTED }
-        if it.held { flags = flags | NODE_PRESSED }
-        describe{ &ui, id, role = Role::tab, label = "", value = @as(f32, k), flags }
-        end{ &ui, scope }
     }
 
     // ---- the end of the walk
@@ -685,18 +795,22 @@ namespace ui {
         let mut taken = away.taken
         if drop.over and away.local {
             let tab = @trunc(u64, drop.value)
-            let target = find_dock_target{ &ui, dock, load = DockCarry{ tab, root = dock.root, .. }, p = get_pointer{ ui } }
+            let load = DockCarry{ tab, root = dock.root, .. }
+            let target = find_dock_target{ &ui, dock, load, p = get_pointer{ ui } }
             if drop.dropped {
                 if let to = target.place { dock.action = DockAction::move{ tab, to } }
             } else if target.place != null {
-                add_dock_preview{ &ui, target }
+                add_dock_preview{ &ui, dock, load, target }
                 taken = true
             }
         }
-        // This dock's drag on: whether letting go here would move the tab (after drag.ctx's own
-        // look, so this one holds).
+        // This dock's drag on: its ghost, the tab's label at the pointer, in front of the preview;
+        // whether letting go here would move the tab (after drag.ctx's own look, so this one holds).
         if let d = find_drag{ &ui, kind } {
-            if not d.dropped { hold_cursor{ &ui, cursor = if taken { Cursor::grabbing } else { Cursor::not_allowed } } }
+            if not d.dropped {
+                add_dock_card{ &ui, info = find_dock_name{ dock, tab = @trunc(u64, d.value) }, at = get_pointer{ ui } }
+                hold_cursor{ &ui, cursor = if taken { Cursor::grabbing } else { Cursor::not_allowed } }
+            }
         }
         // The focused group, decided once for the frame: a press in a group (or focus_dock_tab), else
         // the group whose strip has the keyboard focus, else the one before. A dock pressed or with
@@ -755,10 +869,13 @@ namespace ui {
         let away = DockAway{ local, taken }
         let c = w.carry ifnull { return away }
         if c.root == dock.root or w.over != dock.root { return away }
-        let target = find_dock_target{ &ui, dock, load = c, p = Point{ x = w.x, y = w.y } }
+        let p = Point{ x = w.x, y = w.y }
+        let target = find_dock_target{ &ui, dock, load = c, p }
         w.target = target.place
         w.target_root = dock.root
-        if target.place != null { add_dock_preview{ &ui, target } }
+        if target.place != null { add_dock_preview{ &ui, dock, load = c, target } }
+        // The drag's ghost, at the pointer: the source's is in its own window, out of sight.
+        add_dock_card{ &ui, info = find_dock_front{ dock, load = c }, at = p }
         set_animating{ &ui }
         return away
     }
@@ -847,7 +964,7 @@ namespace ui {
     // ---- where a drag goes
 
     // Where `load` (a tab, or a floating root's every tab), dragged with the pointer at `p`, would
-    // go (the rules at the top).
+    // go (the rules at the top), and its preview in the dock as it is drawn now.
     fn find_dock_target { mut ui: Ui, dock: Dock, load: DockCarry, p: Point } -> DockTarget {
         let layout = dock.layout.*
         let none = DockTarget{ .. }
@@ -869,11 +986,11 @@ namespace ui {
                 let after = @as(i64, p.x) >= @as(i64, r.x) + @as(i64, r.w) / 2
                 let x = if after { add_pixels{ a = r.x, b = r.w } } else { r.x }
                 let index = @as(u32, if after { k + 1 } else { k })
-                return check_dock_line{ &ui, dock, load, to = DockPlace::in_group{ group = g, index }, x, strip }
+                return check_dock_join{ &ui, dock, load, group = g, index, x, strip }
             }
         }
 
-        // Near the dock's edge.
+        // Near the dock's edge: the band along that side the new group takes.
         let edge = to_pixels{ ui, length = DOCK_EDGE }
         if has_dock_point{ r = space, x = p.x, y = p.y } {
             let left = @as(i64, p.x) - @as(i64, space.x)
@@ -885,7 +1002,9 @@ namespace ui {
                 let side = if near == left { DockSide::left } else if near == right { DockSide::right } else if near == up { DockSide::top } else { DockSide::bottom }
                 let deep = if side == DockSide::left or side == DockSide::right { space.w / 3 } else { space.h / 3 }
                 let size = @as(f32, @as(f64, deep) / @as(f64, hold_scale{ scale = get_scale{ ui } }))
-                return check_dock_area{ &ui, dock, load, to = DockPlace::at_edge{ root = dock.root, side, size }, join = false }
+                let to = DockPlace::at_edge{ root = dock.root, side, size }
+                if not check_dock_move{ &ui, dock, load, to } { return none }
+                return DockTarget{ place = to, drop = DockDrop::edge, side, veil = cut_dock_side{ rect = space, side, deep }, .. }
             }
         }
         if top == DOCK_NONE { return none }
@@ -897,16 +1016,10 @@ namespace ui {
             let rect = get_rect{ ui, id = make_dock_id{ dock, part = "group", node = g } } ifnull { continue }
             if not has_dock_point{ r = rect, x = p.x, y = p.y } { continue }
             let count = count_dock_tabs{ layout, group = g }
-            if let strip = get_rect{ ui, id = make_dock_id{ dock, part = "strip", node = g } } {
-                if has_dock_point{ r = strip, x = p.x, y = p.y } {
-                    let mut x = strip.x
-                    let mut tabs: [256]u64 = [0; 256]
-                    let n_tabs = list_dock_tabs{ layout, group = g, into = tabs[..] }
-                    for k in 0..n_tabs {
-                        let tab_id = get_dock_tab_id{ &ui, dock, tab = tabs[k] }
-                        if let r = get_rect{ ui, id = tab_id } { x = add_pixels{ a = r.x, b = r.w } }
-                    }
-                    return check_dock_line{ &ui, dock, load, to = DockPlace::in_group{ group = g, index = count }, x, strip }
+            let strip = get_rect{ ui, id = make_dock_id{ dock, part = "strip", node = g } }
+            if let s = strip {
+                if has_dock_point{ r = s, x = p.x, y = p.y } {
+                    return check_dock_join{ &ui, dock, load, group = g, index = count, x = find_dock_strip_end{ &ui, dock, group = g, strip = s }, strip = s }
                 }
             }
             // The nearest side, as a fraction of the group's size along it.
@@ -917,54 +1030,74 @@ namespace ui {
             if 1.0 - u < depth { side = DockSide::right; depth = 1.0 - u }
             if v < depth { side = DockSide::top; depth = v }
             if 1.0 - v < depth { side = DockSide::bottom; depth = 1.0 - v }
-            if depth < 0.25 { return check_dock_area{ &ui, dock, load, to = DockPlace::beside{ group = g, side }, join = false } }
+            if depth < 0.25 {
+                let to = DockPlace::beside{ group = g, side }
+                if not check_dock_move{ &ui, dock, load, to } { return none }
+                let along = if side == DockSide::left or side == DockSide::right { rect.w } else { rect.h }
+                // The side's half; the first part, left or top, takes the odd pixel, as a split's
+                // first part does.
+                let deep = if side == DockSide::left or side == DockSide::top { along - along / 2 } else { along / 2 }
+                return DockTarget{ place = to, drop = DockDrop::split, side, veil = cut_dock_side{ rect, side, deep }, .. }
+            }
             if not load.whole and find_dock_group{ layout, tab = load.tab } == g { return none }
-            return check_dock_area{ &ui, dock, load, to = DockPlace::in_group{ group = g, index = count }, join = true }
+            let s = strip ifnull { return none }
+            return check_dock_join{ &ui, dock, load, group = g, index = count, x = find_dock_strip_end{ &ui, dock, group = g, strip = s }, strip = s }
         }
         return none
     }
 
-    // A place in a strip, shown as a line at `x` down the strip; nothing when the move changes
-    // nothing.
-    fn check_dock_line { mut ui: Ui, dock: Dock, load: DockCarry, to: DockPlace, x: i32, strip: Rect } -> DockTarget {
+    // Where a strip's last tab drawn ends (its tabs under ▾ are not drawn), pixels: its start when
+    // none is.
+    fn find_dock_strip_end { mut ui: Ui, dock: Dock, group: u8, strip: Rect } -> i32 {
+        let mut x = strip.x
+        let mut tabs: [256]u64 = [0; 256]
+        let count = list_dock_tabs{ layout = dock.layout.*, group, into = tabs[..] }
+        for k in 0..count {
+            let tab_id = get_dock_tab_id{ &ui, dock, tab = tabs[k] }
+            if let r = get_rect{ ui, id = tab_id } { x = add_pixels{ a = r.x, b = r.w } }
+        }
+        return x
+    }
+
+    // A join of `group` at `index`, its tabs drawn in its strip from `x`, a caret down the strip
+    // there, and the group's content veiled unless the tab is the group's own; nothing when the
+    // layout refuses the move or it changes nothing. A join makes no group smaller, so there is no
+    // least size to check.
+    fn check_dock_join { mut ui: Ui, dock: Dock, load: DockCarry, group: u8, index: u32, x: i32, strip: Rect } -> DockTarget {
+        let to = DockPlace::in_group{ group, index }
         let mut copy = dock.layout.*
         if not move_dock_load{ layout = &copy, load, to } { return DockTarget{ .. } }
         let w = to_pixels{ ui, length = 2.0 }
         let inset = to_pixels{ ui, length = 3.0 }
-        return DockTarget{ place = to, line = true, rect = Rect{ x = sub_pixels{ a = x, b = w / 2 }, y = add_pixels{ a = strip.y, b = inset }, w, h = pick_max_i32{ a = 0, b = sub_pixels{ a = strip.h, b = 2 * inset } } } }
+        let caret = Rect{ x = sub_pixels{ a = x, b = w / 2 }, y = add_pixels{ a = strip.y, b = inset }, w, h = pick_max_i32{ a = 0, b = sub_pixels{ a = strip.h, b = 2 * inset } } }
+        let at = @min(@max(x, strip.x), add_pixels{ a = strip.x, b = strip.w })
+        let slot = Rect{ x = at, y = strip.y, w = sub_pixels{ a = add_pixels{ a = strip.x, b = strip.w }, b = at }, h = strip.h }
+        let own = not load.whole and find_dock_group{ layout = dock.layout.*, tab = load.tab } == group
+        let veil = if own { null } else { get_rect{ ui, id = make_dock_id{ dock, part = "content", node = group } } }
+        return DockTarget{ place = to, drop = DockDrop::join, veil, caret, slot, .. }
     }
 
-    // A place for `tab` shown as the rectangle it will have, from the layout the move makes laid out
-    // in the root's room: a new group's whole rectangle, or for a join (`join`) the content of the
-    // group it joins, below its strip, as it will be once the group the tab leaves has closed.
-    // Nothing when the layout refuses the move. The one least-size check of everything that splits
-    // (a drop, the menus' Split right and Split down): the result is laid out as asked, every kept
-    // size as it is and no group held to its least, and a split is refused when any group of it is
-    // then smaller than its least size; a join, which makes no group smaller, is not checked.
-    fn check_dock_area { mut ui: Ui, dock: Dock, load: DockCarry, to: DockPlace, join: bool } -> DockTarget {
+    // Whether `load` may go `to`: the layout takes the move, and every group of the result keeps its
+    // least size. The one least-size check of everything that splits (a drop beside a group or at
+    // an edge, the menus' Split right and Split down): the result itself is laid out in the root's
+    // room, the group the tab leaves closed if it was its last, every kept size as it is and no
+    // group held to its least, and the move is refused when any group is then smaller than its
+    // least size.
+    fn check_dock_move { mut ui: Ui, dock: Dock, load: DockCarry, to: DockPlace } -> bool {
         let mut copy = dock.layout.*
-        if not move_dock_load{ layout = &copy, load, to } { return DockTarget{ .. } }
-        let space = get_rect{ ui, id = dock.room } ifnull { return DockTarget{ .. } }
+        if not move_dock_load{ layout = &copy, load, to } { return false }
+        let space = get_rect{ ui, id = dock.room } ifnull { return false }
         let top = copy.roots[dock.root]
         let mut rects: [64]Rect
-        let scale = get_scale{ ui }
-        // Laid out as asked for the check; a join (not checked) as the splitters will hold it.
-        let held = if join { dock.opts.least } else { DockLeast{ .. } }
-        place_dock_nodes{ layout = copy, node = top, rect = space, scale, least = held, rects = rects[..] }
+        place_dock_nodes{ layout = copy, node = top, rect = space, scale = get_scale{ ui }, least = DockLeast{ .. }, rects = rects[..] }
         let w = to_pixels{ ui, length = dock.opts.least.w }
         let h = to_pixels{ ui, length = dock.opts.least.h }
         for n in 0..DOCK_NODES {
             let g = @as(u8, n)
-            if join or not is_dock_group_in{ layout = copy, node = g, root = dock.root } { continue }
-            if rects[n].w < w or rects[n].h < h { return DockTarget{ .. } }
+            if not is_dock_group_in{ layout = copy, node = g, root = dock.root } { continue }
+            if rects[n].w < w or rects[n].h < h { return false }
         }
-        let g = find_dock_load_node{ before = dock.layout.*, after = copy, load, to } ifnull { return DockTarget{ .. } }
-        let mut rect = rects[g]
-        if join {
-            let strip = pick_min_i32{ a = to_pixels{ ui, length = ui.theme.control_height }, b = rect.h }
-            rect = Rect{ x = rect.x, y = add_pixels{ a = rect.y, b = strip }, w = rect.w, h = rect.h - strip }
-        }
-        return DockTarget{ place = to, rect, .. }
+        return true
     }
 
     // Moves what is dragged: a tab (`move_dock_tab`), or a floating root's every tab
@@ -974,15 +1107,15 @@ namespace ui {
         return move_dock_tab{ &layout, tab = load.tab, to }
     }
 
-    // The node whose rectangle shows where `load` went in `after` (moved from `before` to `to`): a
-    // tab's group; for a floating root's tabs, the group they joined, or the root's node, which
-    // keeps its index where it was put.
-    fn find_dock_load_node { before: DockLayout, after: DockLayout, load: DockCarry, to: DockPlace } -> ?u8 {
-        if not load.whole { return find_dock_group{ layout = after, tab = load.tab } }
-        if to is in_group{ group } { return group }
-        let top = before.roots[@as(usize, load.root) % DOCK_ROOTS]
-        if top == DOCK_NONE { return null }
-        return top
+    // The part of `rect` along its `side`, `deep` pixels deep.
+    fn cut_dock_side { rect: Rect, side: DockSide, deep: i32 } -> Rect {
+        let d = @max(0, deep)
+        return match side {
+            left => Rect{ x = rect.x, y = rect.y, w = @min(d, rect.w), h = rect.h }
+            right => Rect{ x = add_pixels{ a = rect.x, b = rect.w - @min(d, rect.w) }, y = rect.y, w = @min(d, rect.w), h = rect.h }
+            top => Rect{ x = rect.x, y = rect.y, w = rect.w, h = @min(d, rect.h) }
+            bottom => Rect{ x = rect.x, y = add_pixels{ a = rect.y, b = rect.h - @min(d, rect.h) }, w = rect.w, h = @min(d, rect.h) }
+        }
     }
 
     // A preview window's picture (plan section 12.6): the outline of where a window torn off would
@@ -996,22 +1129,118 @@ namespace ui {
         end{ &ui, scope = el }
     }
 
-    // The preview of a drop, in front of everything: a line in a strip, or the new place filled.
-    fn add_dock_preview { mut ui: Ui, target: DockTarget } {
+    // ---- the preview of a drop
+
+    // The preview of `load` dropped at `target`, in front of everything, over the dock as it is
+    // (nothing moves before the release): the veil, titled by a strip of what is dragged for a split
+    // or an edge, saying what letting go does; for a join, what is dragged in the group's strip
+    // where it goes, over the tabs after it, and the caret before it.
+    fn add_dock_preview { mut ui: Ui, dock: Dock, load: DockCarry, target: DockTarget } {
         let t = ui.theme
-        let overlay = begin_overlay{ &ui, front = true }
-        let mut box = place_pixels{ rect = target.rect }
-        if target.line {
-            box.fill = t.accent
-        } else {
-            box.fill = Color{ r = t.accent.r, g = t.accent.g, b = t.accent.b, a = 48 }
-            box.border = color_sides{ color = t.accent }
-            box.border_width = inset{ by = t.border_width }
-            box.radius = round{ radius = t.radius }
+        let lang = ui.lang
+        let hint = match target.drop {
+            none => ""
+            join => tr::dock_drop_tab{ lang }
+            split => match target.side {
+                left => tr::dock_drop_split_left{ lang }
+                top => tr::dock_drop_split_up{ lang }
+                right => tr::dock_drop_split_right{ lang }
+                bottom => tr::dock_drop_split_down{ lang }
+            }
+            edge => match target.side {
+                left => tr::dock_drop_edge_left{ lang }
+                top => tr::dock_drop_edge_top{ lang }
+                right => tr::dock_drop_edge_right{ lang }
+                bottom => tr::dock_drop_edge_bottom{ lang }
+            }
         }
-        let el = begin_element{ &ui, id = NO_ID, axis = Axis::row, box }
-        end{ &ui, scope = el }
+        let overlay = begin_overlay{ &ui, front = true }
+        if let rect = target.veil { add_dock_veil{ &ui, dock, load, rect, titled = target.slot == null, hint } }
+        if let slot = target.slot {
+            let mut box = place_pixels{ rect = slot }
+            box.clip = true
+            box.align_y = Align::center
+            let row = begin_element{ &ui, id = NO_ID, axis = Axis::row, box }
+            add_dock_ghost_tabs{ &ui, dock, load }
+            end{ &ui, scope = row }
+        }
+        if let caret = target.caret {
+            let mut box = place_pixels{ rect = caret }
+            box.fill = t.accent
+            let el = begin_element{ &ui, id = NO_ID, axis = Axis::row, box }
+            end{ &ui, scope = el }
+        }
         end{ &ui, scope = overlay }
+    }
+
+    // A drop's veil over `rect`: the surface faded, under the accent's tint and an accent border;
+    // `titled`, a strip of what is dragged along its top (when it is three strips high or more);
+    // `hint` centred in the rest, wrapped to its width.
+    fn add_dock_veil { mut ui: Ui, dock: Dock, load: DockCarry, rect: Rect, titled: bool, hint: []u8 } {
+        let t = ui.theme
+        let mut box = place_pixels{ rect }
+        box.fill = Color{ r = t.surface.r, g = t.surface.g, b = t.surface.b, a = DOCK_VEIL }
+        box.radius = round{ radius = t.radius }
+        let base = begin_element{ &ui, id = NO_ID, axis = Axis::column, box }
+        let tint = begin_element{ &ui, id = NO_ID, axis = Axis::column, box = Box{
+            width = GROW, height = GROW, clip = true,
+            fill = Color{ r = t.accent.r, g = t.accent.g, b = t.accent.b, a = DOCK_TINT },
+            border = color_sides{ color = t.accent }, border_width = inset{ by = t.border_width }, radius = round{ radius = t.radius }, ..
+        } }
+        let strip = to_pixels{ ui, length = t.control_height }
+        if titled and @as(i64, rect.h) >= 3 * @as(i64, strip) {
+            let row = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = make_dock_strip_box{ theme = t } }
+            add_dock_ghost_tabs{ &ui, dock, load }
+            end{ &ui, scope = row }
+        }
+        let body = begin_element{ &ui, id = NO_ID, axis = Axis::column, box = Box{
+            width = GROW, height = GROW, padding = inset{ by = t.padding }, align_y = Align::center, ..
+        } }
+        add_text{ &ui, text = hint, style = TextStyle{ color = t.text_muted, wrap = true, align = Align::center, .. }, box = Box{ width = GROW, .. } }
+        end{ &ui, scope = body }
+        end{ &ui, scope = tint }
+        end{ &ui, scope = base }
+    }
+
+    // What is dragged as tabs, side by side, each with its header as the program gave it this frame
+    // and the look it will have: the front one (the tab, or the shown tab of a floating root's
+    // first group) shown, with the accent line, the others beside it.
+    fn add_dock_ghost_tabs { mut ui: Ui, dock: Dock, load: DockCarry } {
+        let mut tabs: [256]u64 = [0; 256]
+        let count = @min(list_dock_load{ layout = dock.layout.*, load, into = tabs[..] }, tabs.len)
+        let front = find_dock_front_tab{ layout = dock.layout.*, load }
+        for k in 0..count {
+            let info = find_dock_name{ dock, tab = tabs[k] }
+            let width = measure_dock_header{ &ui, info }
+            add_dock_tab_look{ &ui, id = NO_ID, info, width, on = tabs[k] == front, accent = true, over = false, close = null, ring = false }
+        }
+    }
+
+    // A drag's ghost with the pointer at `at` (pixels), in front of everything: the label of the
+    // tab dragged, on the surface (across the pointer by the surface's right or bottom edge).
+    fn add_dock_card { mut ui: Ui, info: DockLabel, at: Point } {
+        let t = ui.theme
+        let label = get_text{ ui, span = info.text }
+        let size = to_font_size{ ui, size = t.font_size }
+        // The card's size: its label and its padding (its border is inside the padding).
+        let width = add_pixels{ a = measure_text{ &ui, font = t.font, size, text = label }, b = 2 * to_pixels{ ui, length = t.padding } }
+        let height = add_pixels{ a = measure_line{ &ui, font = t.font, size }.height, b = 2 * to_pixels{ ui, length = t.padding * 0.5 } }
+        let card = begin_drag_card{ &ui, at = place_drag_card{ ui, at, width, height } }
+        add_text{ &ui, text = label, style = TextStyle{ .. }, box = Box{ .. } }
+        end{ &ui, scope = card }
+    }
+
+    // The front tab of what is dragged: the tab, or the shown tab of a floating root's first group.
+    fn find_dock_front_tab { layout: DockLayout, load: DockCarry } -> u64 {
+        if not load.whole { return load.tab }
+        let g = find_first_dock_group{ layout, root = load.root }
+        if not is_dock_group{ layout, node = g } { return 0 }
+        return layout.nodes[g].shown
+    }
+
+    // The header of the front tab of what is dragged (above).
+    fn find_dock_front { dock: Dock, load: DockCarry } -> DockLabel {
+        return find_dock_name{ dock, tab = find_dock_front_tab{ layout = dock.layout.*, load } }
     }
 
     // ---- ids and names

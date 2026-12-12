@@ -65,3 +65,16 @@ dock-close-all = Close every tab in this group
 # The button that lists the tabs the strip has no room for.
 dock-more-tabs = Tabs that do not fit
 dock-group-menu = Group menu
+## A drop's preview while a tab is dragged over a dock: what letting it go there does.
+# Into a group, among its tabs.
+dock-drop-tab = Release to add as tab
+# Beside a group, which splits in two, the tab taking that side of it.
+dock-drop-split-left = Release to split left
+dock-drop-split-up = Release to split up
+dock-drop-split-right = Release to split right
+dock-drop-split-down = Release to split down
+# Along a whole side of the dock, in a group of its own.
+dock-drop-edge-left = Release to dock at the left edge
+dock-drop-edge-top = Release to dock at the top edge
+dock-drop-edge-right = Release to dock at the right edge
+dock-drop-edge-bottom = Release to dock at the bottom edge

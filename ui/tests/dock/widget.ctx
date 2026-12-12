@@ -38,13 +38,62 @@ fn drop_tab { mut d: ui_test::Driver, mut ui: ui::Ui, mut s: DockScene } {
     ui_test::step_frames{ &d, &ui, show = show_dock_scene{ &s, _ }, count = 3 }
 }
 
-// The drop's preview drawn in the last frame: the accent's fill at 48 alpha.
+// The drop's veil drawn in the last frame: the accent's tint (ui::DOCK_TINT alpha).
 fn find_preview { ui: ui::Ui } -> ?ui::Rect {
     let a = ui.theme.accent
     for i in 0..@as(usize, ui.draw.count) {
-        if ui.draw.cmds[i] is rect{ rect, style } and style.fill == ui::Color{ r = a.r, g = a.g, b = a.b, a = 48 } { return rect }
+        if ui.draw.cmds[i] is rect{ rect, style } and style.fill == ui::Color{ r = a.r, g = a.g, b = a.b, a = ui::DOCK_TINT } { return rect }
     }
     return null
+}
+
+// How many times the last frame drew `text` starting inside `r`.
+fn count_text_in { ui: ui::Ui, text: []u8, r: ui::Rect } -> u32 {
+    let mut n: u32 = 0
+    for i in 0..@as(usize, ui.draw.count) {
+        if ui.draw.cmds[i] is text{ x, y, text = span } and ui::draw::get_text{ list = ui.draw, span } == text and ui::has_dock_point{ r, x, y } { n = n + 1 }
+    }
+    return n
+}
+
+// The half of `r` on `side`, the left or top half taking the odd pixel.
+fn halve_rect { r: ui::Rect, side: ui::DockSide } -> ui::Rect {
+    return match side {
+        left => ui::Rect{ x = r.x, y = r.y, w = r.w - r.w / 2, h = r.h }
+        right => ui::Rect{ x = r.x + r.w - r.w / 2, y = r.y, w = r.w / 2, h = r.h }
+        top => ui::Rect{ x = r.x, y = r.y, w = r.w, h = r.h - r.h / 2 }
+        bottom => ui::Rect{ x = r.x, y = r.y + r.h - r.h / 2, w = r.w, h = r.h / 2 }
+    }
+}
+
+// The top strip of a veil, where its header of what is dragged is: a control high.
+fn get_veil_strip { ui: ui::Ui, veil: ui::Rect } -> ui::Rect {
+    return ui::Rect{ x = veil.x, y = veil.y, w = veil.w, h = ui::to_pixels{ ui, length = ui.theme.control_height } }
+}
+
+// Whether the last frame drew `tab`'s header in the top strip of the veil `veil`, over what is
+// under it: one more `tab` there than the dock's own strips and the drag's ghost account for
+// (`under`, what the dock drew there itself).
+fn has_veil_title { ui: ui::Ui, veil: ui::Rect, tab: []u8, under: u32 } -> bool {
+    return count_text_in{ ui, text = tab, r = get_veil_strip{ ui, veil } } == under + 1
+}
+
+// The hint the last frame drew in `veil` below its top strip: its lines (the muted texts there,
+// in order) joined by spaces, into `into`.
+fn read_hint { ui: ui::Ui, veil: ui::Rect, into: []mut u8 } -> []u8 {
+    let top = ui::to_pixels{ ui, length = ui.theme.control_height }
+    let body = ui::Rect{ x = veil.x, y = veil.y + top, w = veil.w, h = veil.h - top }
+    let mut n: usize = 0
+    for i in 0..@as(usize, ui.draw.count) {
+        if ui.draw.cmds[i] is text{ x, y, text = span, color } and color == ui.theme.text_muted and ui::has_dock_point{ r = body, x, y } {
+            let line = ui::draw::get_text{ list = ui.draw, span }
+            if n > 0 and n < into.len { into[n] = ' '; n = n + 1 }
+            for c in line {
+                if n < into.len { into[n] = c; n = n + 1 }
+            }
+        }
+    }
+    return into[..n]
 }
 
 // The line a drop into a strip draws: the accent's fill, 2 units wide.
@@ -188,11 +237,15 @@ fn check_reorder { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
     let at = find_point{ r = header, u = 0.25, v = 0.5 }
     @require(&t, drag_tab{ &d, &ui, &s, path = "#5", x = at.x, y = at.y })
     let line = find_line{ ui } ifnull ui::Rect{ .. }
+    let veiled = find_preview{ ui } != null
+    let ghosts = count_text_in{ ui, text = "todo.txt", r = header }
     let changes = s.changes
     drop_tab{ &d, &ui, &s }
     let tabs = list_tabs{ s, g = 1 }
     // reorder: the line is at main.ctx's left edge while the tab is over it
     @expect(&t, line.x == header.x - line.w / 2 and line.w == ui::scale_length{ length = 2.0, scale })
+    // reorder: todo.txt drawn where it goes, over main.ctx's header; its own group not veiled
+    @expect(&t, ghosts == 1 and not veiled)
     // reorder: todo.txt, main.ctx, notes.txt, todo.txt shown; no change during the drag, one after
     @expect(&t, tabs[0] == 5 and tabs[1] == 3 and tabs[2] == 4)
     @expect(&t, s.layout.nodes[1].shown == 5)
@@ -215,13 +268,24 @@ fn check_join { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
     ui_test::step_frames{ &d, &ui, show = show_dock_scene{ &s, _ }, count = 3 }
     let left = find_group_rect{ ui, g = 0 }
     let at = find_point{ r = left, u = 0.5, v = 0.5 }
+    let search = find_rect{ ui, path = "#2" }
     @require(&t, drag_tab{ &d, &ui, &s, path = "#4", x = at.x, y = at.y })
     let preview = find_preview{ ui } ifnull ui::Rect{ .. }
+    let line = find_line{ ui } ifnull ui::Rect{ .. }
+    let strip = ui::scale_length{ length = 28.0, scale }
+    let after = search.x + search.w
+    let slot = ui::Rect{ x = after, y = left.y, w = left.x + left.w - after, h = strip }
+    let ghosts = count_text_in{ ui, text = "notes.txt", r = slot }
+    let mut buffer: [128]u8
+    let hinted = read_hint{ ui, veil = preview, into = buffer[..] } == ui::tr::dock_drop_tab{ lang = ui.lang }
     drop_tab{ &d, &ui, &s }
     let tabs = list_tabs{ s, g = 0 }
-    let strip = ui::scale_length{ length = 28.0, scale }
-    // join: the preview is the group below its strip
+    // join: the veil is the group's content below its strip, as it is now
     @expect(&t, preview == ui::Rect{ x = left.x, y = left.y + strip, w = left.w, h = left.h - strip })
+    // join: the caret after Search, the strip's last tab drawn (Output is under its list), and
+    // notes.txt drawn there in the strip; what letting go does, in the veil
+    @expect(&t, line.x == after - line.w / 2)
+    @expect(&t, ghosts == 1 and hinted)
     // join: Files, Search, Output, notes.txt, which is shown; one change
     @expect(&t, tabs[0] == 1 and tabs[1] == 2 and tabs[2] == 6 and tabs[3] == 4)
     @expect(&t, s.layout.nodes[0].shown == 4 and s.changes == 1)
@@ -250,15 +314,32 @@ fn check_splits { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
             right => find_point{ r = right, u = 0.9, v = 0.5 }
             bottom => find_point{ r = right, u = 0.5, v = 0.85 }
         }
+        let under = count_text_in{ ui, text = "todo.txt", r = get_veil_strip{ ui, veil = halve_rect{ r = right, side } } }
         @require(&t, drag_tab{ &d, &ui, &s, path = "#5", x = at.x, y = at.y })
         let preview = find_preview{ ui } ifnull ui::Rect{ .. }
+        let lang = ui.lang
+        let hint = match side {
+            left => ui::tr::dock_drop_split_left{ lang }
+            top => ui::tr::dock_drop_split_up{ lang }
+            right => ui::tr::dock_drop_split_right{ lang }
+            bottom => ui::tr::dock_drop_split_down{ lang }
+        }
+        let mut buffer: [128]u8
+        let hinted = read_hint{ ui, veil = preview, into = buffer[..] } == hint
+        let titled = has_veil_title{ ui, veil = preview, tab = "todo.txt", under }
+        let lines = find_line{ ui } == null
+        // split: nothing moved yet, the right group as it was
+        @expect(&t, find_group_rect{ ui, g = 1 } == right)
         drop_tab{ &d, &ui, &s }
         let g = get_group{ s, tab = 5 }
         let made = find_group_rect{ ui, g }
         let old = find_group_rect{ ui, g = 1 }
         let bar = ui::scale_length{ length = 4.0, scale }
-        // split: the new group is where the preview showed it
-        @expect(&t, g != 1 and preview == made)
+        // split: the veil is the side's half of the right group as it was drawn, titled by
+        // todo.txt's header, saying what letting go does; no caret
+        @expect(&t, preview == halve_rect{ r = right, side })
+        @expect(&t, titled and hinted and lines)
+        @expect(&t, g != 1)
         // split: the two halves fill the right group's room with a bar between them
         let fills = match side {
             left => made.x == right.x and old.x == made.x + made.w + bar and old.x + old.w == right.x + right.w and made.y == right.y and made.h == right.h
@@ -298,6 +379,16 @@ fn check_edges { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
         let h = d.info.height
         let near = ui::scale_length{ length = 10.0, scale }
         let right = find_group_rect{ ui, g = 1 }
+        let want = match side {
+            left => ui::Rect{ x = 0, y = 0, w = w / 3, h }
+            top => ui::Rect{ x = 0, y = 0, w, h = h / 3 }
+            right => ui::Rect{ x = w - w / 3, y = 0, w = w / 3, h }
+            bottom => ui::Rect{ x = 0, y = h - h / 3, w, h = h / 3 }
+        }
+        // What the band's top strip shows of todo.txt besides the veil's title: its own header in a
+        // strip under it, and at the top edge the drag's ghost, by the pointer 10 units down.
+        let ghost: u32 = if side == ui::DockSide::top { 1 } else { 0 }
+        let under = count_text_in{ ui, text = "todo.txt", r = get_veil_strip{ ui, veil = want } } + ghost
         // Over the dock's edge, and over no tab: the top edge right of the right group's tabs.
         let at = match side {
             left => ui::Point{ x = near, y = h / 2 }
@@ -307,16 +398,23 @@ fn check_edges { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
         }
         @require(&t, drag_tab{ &d, &ui, &s, path = "#5", x = at.x, y = at.y })
         let preview = find_preview{ ui } ifnull ui::Rect{ .. }
+        let lang = ui.lang
+        let hint = match side {
+            left => ui::tr::dock_drop_edge_left{ lang }
+            top => ui::tr::dock_drop_edge_top{ lang }
+            right => ui::tr::dock_drop_edge_right{ lang }
+            bottom => ui::tr::dock_drop_edge_bottom{ lang }
+        }
+        let mut buffer: [128]u8
+        let hinted = read_hint{ ui, veil = preview, into = buffer[..] } == hint
+        let titled = has_veil_title{ ui, veil = preview, tab = "todo.txt", under }
+        // edge: titled by todo.txt's header (every band is three strips deep or more), saying what
+        // letting go does
+        @expect(&t, hinted and titled)
         drop_tab{ &d, &ui, &s }
         let g = get_group{ s, tab = 5 }
         let made = find_group_rect{ ui, g }
-        // edge: the whole side, a third deep
-        let want = match side {
-            left => ui::Rect{ x = 0, y = 0, w = w / 3, h }
-            top => ui::Rect{ x = 0, y = 0, w, h = h / 3 }
-            right => ui::Rect{ x = w - w / 3, y = 0, w = w / 3, h }
-            bottom => ui::Rect{ x = 0, y = h - h / 3, w, h = h / 3 }
-        }
+        // edge: the whole side, a third deep, the veil the band of the dock as it was drawn
         @expect(&t, made == want and preview == want)
         // edge: the group keeps its size in units, the root's first or last part
         let root = s.layout.roots[0]
@@ -345,6 +443,7 @@ fn check_refused { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
     let at = find_point{ r = find_group_rect{ ui, g = 1 }, u = 0.9, v = 0.6 }
     @require(&t, drag_tab{ &d, &ui, &s, path = "#4", x = at.x, y = at.y })
     let shown = find_preview{ ui } != null or find_line{ ui } != null
+    let hinted = has_text{ ui, text = ui::tr::dock_drop_split_right{ lang = ui.lang } }
     let middle = find_point{ r = find_group_rect{ ui, g = 0 }, u = 0.5, v = 0.6 }
     _ = ui_test::move_pointer{ &ui, x = middle.x, y = middle.y }
     ui_test::step_frames{ &d, &ui, show = show_dock_scene{ &s, _ }, count = 2 }
@@ -354,7 +453,7 @@ fn check_refused { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
     drop_tab{ &d, &ui, &s }
     // refused: nothing shown over the right quarter (the join over the left group shows), and
     // nothing changed
-    @expect(&t, not shown and joins)
+    @expect(&t, not shown and not hinted and joins)
     @expect(&t, s.layout == before and s.changes == 0)
     @expect(&t, d.unclean == 0)
 }
@@ -847,7 +946,7 @@ fn reports_a_bar_reset_by_a_double_click { mut t: Test, mut mem: Mem } -> ! {
 }
 
 #test
-fn previews_a_join_as_the_result { mut t: Test, mut mem: Mem } -> ! {
+fn previews_a_lone_tabs_join_in_the_layout_as_drawn { mut t: Test, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
     let mut ui = try make_dock_ui{ &heap }
     let mut d = try make_dock_driver{ &heap, scale = 1.0 }
@@ -855,13 +954,44 @@ fn previews_a_join_as_the_result { mut t: Test, mut mem: Mem } -> ! {
     _ = ui::close_dock_tab{ layout = &s.layout, tab = 4 }
     _ = ui::close_dock_tab{ layout = &s.layout, tab = 5 }
     start_dock_scene{ &d, &ui, &s }
-    // main.ctx, its group's only tab, into the left group: its group closes, the left one fills the dock
+    // main.ctx, its group's only tab, into the left group: its group will close and the left one
+    // fill the dock, but the veil is the left group's content as it is drawn now
     let at = find_point{ r = find_group_rect{ ui, g = 0 }, u = 0.5, v = 0.5 }
     @require(&t, drag_tab{ &d, &ui, &s, path = "#3", x = at.x, y = at.y })
     let preview = find_preview{ ui } ifnull ui::Rect{ .. }
+    let right = find_group_rect{ ui, g = 1 }
     drop_tab{ &d, &ui, &s }
-    @expect(&t, preview == ui::Rect{ x = 0, y = 28, w = 640, h = 372 })
+    @expect(&t, preview == ui::Rect{ x = 0, y = 28, w = 200, h = 372 })
+    // nothing moved before the release: main.ctx's group still drawn where it was
+    @expect(&t, right == ui::Rect{ x = 204, y = 0, w = 436, h = 400 })
     @expect(&t, find_group_rect{ ui, g = 0 } == ui::Rect{ x = 0, y = 0, w = 640, h = 400 })
+}
+
+#test
+fn takes_a_lone_tabs_split_by_the_result_and_previews_it_as_drawn { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale = 1.0 }
+    let mut s = make_dock_scene{}
+    _ = ui::close_dock_tab{ layout = &s.layout, tab = 4 }
+    _ = ui::close_dock_tab{ layout = &s.layout, tab = 5 }
+    start_dock_scene{ &d, &ui, &s }
+    // main.ctx, its group's only tab, over the left group's right quarter. As drawn, the left group
+    // is 200 wide, and its halves would be short of the least 200; but main.ctx's group closes as
+    // it leaves, the left group fills the dock, and its halves are 318: the drop is taken, and its
+    // veil is the right half of the left group as drawn now
+    let at = find_point{ r = find_group_rect{ ui, g = 0 }, u = 0.9, v = 0.5 }
+    @require(&t, drag_tab{ &d, &ui, &s, path = "#3", x = at.x, y = at.y })
+    let preview = find_preview{ ui } ifnull ui::Rect{ .. }
+    let mut buffer: [128]u8
+    let hinted = read_hint{ ui, veil = preview, into = buffer[..] } == ui::tr::dock_drop_split_right{ lang = ui.lang }
+    let titled = has_veil_title{ ui, veil = preview, tab = "main.ctx", under = 0 }
+    drop_tab{ &d, &ui, &s }
+    @expect(&t, preview == ui::Rect{ x = 100, y = 0, w = 100, h = 400 })
+    @expect(&t, hinted and titled)
+    let g = get_group{ s, tab = 3 }
+    @expect(&t, find_group_rect{ ui, g } == ui::Rect{ x = 322, y = 0, w = 318, h = 400 })
+    @expect(&t, s.changes == 1 and d.unclean == 0)
 }
 
 #test

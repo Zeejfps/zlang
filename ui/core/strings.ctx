@@ -12,7 +12,7 @@ namespace ui {
             l10n::LangTable{ tag = "en-XA", cardinal = 4, ordinal = 10 },
         ]
 
-        const PIECES: [90]l10n::Piece = [
+        const PIECES: [108]l10n::Piece = [
             l10n::Piece{ kind = l10n::PieceKind::text, text = "Tab", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ţåƀ ŏñ⟧", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "Enter", .. },
@@ -103,6 +103,24 @@ namespace ui {
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ţåƀŝ ţĥåţ ðö ñöţ ƒîţ ŏñé ţŵŏ ţĥŕéé ƒ⟧", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "Group menu", .. },
             l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ĝŕöûþ ɱéñû ŏñé ţŵŏ ţ⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Release to add as tab", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ŕéļéåŝé ţö åðð åŝ ţåƀ ŏñé ţŵŏ ţĥŕé⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Release to split left", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ŕéļéåŝé ţö ŝþļîţ ļéƒţ ŏñé ţŵŏ ţĥŕé⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Release to split up", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ŕéļéåŝé ţö ŝþļîţ ûþ ŏñé ţŵŏ ţĥŕéé ƒ⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Release to split right", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ŕéļéåŝé ţö ŝþļîţ ŕîĝĥţ ŏñé ţŵŏ ţĥŕéé⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Release to split down", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ŕéļéåŝé ţö ŝþļîţ ðöŵñ ŏñé ţŵŏ ţĥŕé⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Release to dock at the left edge", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ŕéļéåŝé ţö ðöçķ åţ ţĥé ļéƒţ éðĝé ŏñé ţŵŏ ţĥŕé⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Release to dock at the top edge", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ŕéļéåŝé ţö ðöçķ åţ ţĥé ţöþ éðĝé ŏñé ţŵŏ ţĥŕé⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Release to dock at the right edge", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ŕéļéåŝé ţö ðöçķ åţ ţĥé ŕîĝĥţ éðĝé ŏñé ţŵŏ ţĥŕéé⟧", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "Release to dock at the bottom edge", .. },
+            l10n::Piece{ kind = l10n::PieceKind::text, text = "⟦Ŕéļéåŝé ţö ðöçķ åţ ţĥé ƀöţţöɱ éðĝé ŏñé ţŵŏ ţĥŕéé⟧", .. },
         ]
 
         const VARIANTS: [1]l10n::Variant = [
@@ -318,5 +336,53 @@ namespace ui {
             return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_37[..] }
         }
         const SPANS_37: [2]l10n::Span = [l10n::Span{ first = 88, count = 1, present = true }, l10n::Span{ first = 89, count = 1, present = true }]
+
+        // Into a group, among its tabs.
+        fn dock_drop_tab { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_38[..] }
+        }
+        const SPANS_38: [2]l10n::Span = [l10n::Span{ first = 90, count = 1, present = true }, l10n::Span{ first = 91, count = 1, present = true }]
+
+        // Beside a group, which splits in two, the tab taking that side of it.
+        fn dock_drop_split_left { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_39[..] }
+        }
+        const SPANS_39: [2]l10n::Span = [l10n::Span{ first = 92, count = 1, present = true }, l10n::Span{ first = 93, count = 1, present = true }]
+
+        fn dock_drop_split_up { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_40[..] }
+        }
+        const SPANS_40: [2]l10n::Span = [l10n::Span{ first = 94, count = 1, present = true }, l10n::Span{ first = 95, count = 1, present = true }]
+
+        fn dock_drop_split_right { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_41[..] }
+        }
+        const SPANS_41: [2]l10n::Span = [l10n::Span{ first = 96, count = 1, present = true }, l10n::Span{ first = 97, count = 1, present = true }]
+
+        fn dock_drop_split_down { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_42[..] }
+        }
+        const SPANS_42: [2]l10n::Span = [l10n::Span{ first = 98, count = 1, present = true }, l10n::Span{ first = 99, count = 1, present = true }]
+
+        // Along a whole side of the dock, in a group of its own.
+        fn dock_drop_edge_left { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_43[..] }
+        }
+        const SPANS_43: [2]l10n::Span = [l10n::Span{ first = 100, count = 1, present = true }, l10n::Span{ first = 101, count = 1, present = true }]
+
+        fn dock_drop_edge_top { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_44[..] }
+        }
+        const SPANS_44: [2]l10n::Span = [l10n::Span{ first = 102, count = 1, present = true }, l10n::Span{ first = 103, count = 1, present = true }]
+
+        fn dock_drop_edge_right { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_45[..] }
+        }
+        const SPANS_45: [2]l10n::Span = [l10n::Span{ first = 104, count = 1, present = true }, l10n::Span{ first = 105, count = 1, present = true }]
+
+        fn dock_drop_edge_bottom { lang: l10n::Lang } -> []u8 {
+            return l10n::get_text{ lang, strings = get_strings{}, spans = SPANS_46[..] }
+        }
+        const SPANS_46: [2]l10n::Span = [l10n::Span{ first = 106, count = 1, present = true }, l10n::Span{ first = 107, count = 1, present = true }]
     }
 }

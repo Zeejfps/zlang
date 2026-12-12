@@ -420,7 +420,8 @@ ui/
     menu.ctx    begin_menu_bar, begin_menu (a bar's title or a submenu), add_menu_item, add_menu_check,
                 add_menu_separator, begin_context_menu, begin_button_menu (below a button); an item's `opts.shortcut` is drawn in a shortcut column and
                 works with its menu closed (a closed menu gives an open, silent scope on a frame with strokes left)
-    drag.ctx    Payload, Drop, begin_drag (the ghost in the front overlay), accept_drop, is_dragging,
+    drag.ctx    Payload, Drop, begin_drag (the ghost in the front overlay), follow_drag (a drag without its ghost),
+                begin_drag_card and place_drag_card (the ghost where its source draws it), accept_drop, is_dragging,
                 has_dragged (a release that ends a drag is no click), find_drag (the drag on wherever the pointer is)
     list.ctx    begin_list, begin_list_row; make_part_id
     tree.ctx    begin_tree_node

@@ -157,6 +157,8 @@ clip 3 0,28 200x372
 clip 4 204,0 436x400
 clip 5 204,0 436x28
 clip 6 204,28 436x372
+clip 7 422,0 218x400 round 422,0 218x400 r=4
+clip 8 422,0 218x28 round 422,0 218x400 r=4
 rect 0,0 640x400 fill=1B1E24FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
 rect 0,0 200x28 fill=00000000 radius=0,0,0,0 border=0,0,1,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=1
 rect 0,0 51x28 fill=22252CFF radius=4,4,0,0 border=1,1,0,1 4B5362FF,4B5362FF,22252CFF,4B5362FF clip=2
@@ -177,9 +179,14 @@ text 618,6 font=1 size=16 A6ACB8FF clip=5 "\xEE\x82\xB7"
 rect 204,28 436x372 fill=22252CFF radius=0,0,0,0 border=0,1,1,1 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=4
 text 204,28 font=0 size=14 E4E7EDFF clip=6 "main.ctx"
 rect 201,0 1x400 fill=3A404CFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
-rect 608,212 72x22 fill=2E3138E6 radius=4,4,4,4 border=1,1,1,1 356FE0E6,356FE0E6,356FE0E6,356FE0E6 clip=0
-text 616,216 font=0 size=14 E4E7EDE6 clip=0 "todo.txt"
-rect 424,0 216x400 fill=356FE030 radius=4,4,4,4 border=1,1,1,1 356FE0FF,356FE0FF,356FE0FF,356FE0FF clip=0
+rect 422,0 218x400 fill=22252CD8 radius=4,4,4,4 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+rect 422,0 218x400 fill=356FE022 radius=4,4,4,4 border=1,1,1,1 356FE0FF,356FE0FF,356FE0FF,356FE0FF clip=0
+rect 422,0 218x28 fill=00000000 radius=0,0,0,0 border=0,0,1,0 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=7
+rect 422,0 92x28 fill=22252CFF radius=4,4,0,0 border=2,1,0,1 356FE0FF,4B5362FF,22252CFF,4B5362FF clip=8
+text 430,7 font=0 size=14 E4E7EDFF clip=8 "todo.txt"
+text 454,207 font=0 size=14 A6ACB8FF clip=7 "Release to split right"
+rect 512,212 72x22 fill=2E3138E6 radius=4,4,4,4 border=1,1,1,1 356FE0E6,356FE0E6,356FE0E6,356FE0E6 clip=0
+text 520,216 font=0 size=14 E4E7EDE6 clip=0 "todo.txt"
 == todo.txt over main.ctx
 frame 640x400
 clip 1 0,0 200x400
@@ -208,6 +215,8 @@ text 618,6 font=1 size=16 A6ACB8FF clip=5 "\xEE\x82\xB7"
 rect 204,28 436x372 fill=22252CFF radius=0,0,0,0 border=0,1,1,1 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=4
 text 204,28 font=0 size=14 E4E7EDFF clip=6 "main.ctx"
 rect 201,0 1x400 fill=3A404CFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+rect 204,0 92x28 fill=22252CFF radius=4,4,0,0 border=2,1,0,1 356FE0FF,4B5362FF,22252CFF,4B5362FF clip=5
+text 212,7 font=0 size=14 E4E7EDFF clip=5 "todo.txt"
+rect 203,3 2x22 fill=356FE0FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
 rect 242,26 72x22 fill=2E3138E6 radius=4,4,4,4 border=1,1,1,1 356FE0E6,356FE0E6,356FE0E6,356FE0E6 clip=0
 text 250,30 font=0 size=14 E4E7EDE6 clip=0 "todo.txt"
-rect 203,3 2x22 fill=356FE0FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0

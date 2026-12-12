@@ -102,9 +102,18 @@ fn drops_a_tab_into_another_window { mut t: Test, mut mem: Mem } -> ! {
     step_root{ d = &db, ui = &b, &f, root = 1 }
     @expect(&t, f.windows.target == ui::DockPlace::in_group{ group = floating, index = 1 })
     @expect(&t, f.windows.target_root == 1)
-    // the content below the strip, in the floating window, and nothing in the main window
+    // the content below the strip, in the floating window as it is drawn, and nothing in the main
+    // window
     let control = ui::to_pixels{ ui = b, length = b.theme.control_height }
     @expect(&t, find_preview{ ui = b } == ui::Rect{ x = 0, y = control, w = 400, h = 300 - control })
+    // in the floating window's strip after todo.txt, notes.txt's header, which that window's dock
+    // asked its program for; and the drag's ghost at the host's pointer (the main window's is out
+    // of sight)
+    let todo = find_rect{ ui = b, path = "#5" }
+    let after = todo.x + todo.w
+    @expect(&t, count_text_in{ ui = b, text = "notes.txt", r = ui::Rect{ x = after, y = 0, w = 400 - after, h = control } } == 1)
+    @expect(&t, count_text_in{ ui = b, text = "notes.txt", r = ui::Rect{ x = 200, y = 160, w = 200, h = 140 } } == 1)
+    @expect(&t, (find_line{ ui = b } ifnull ui::Rect{ .. }).x == after - 1)
     step_root{ d = &da, ui = &a, &f, root = 0 }
     @expect(&t, find_preview{ ui = a } == null)
     // let go (in the main window, which has the pointer): the tab is in the floating group
@@ -137,9 +146,12 @@ fn drops_a_floating_windows_tabs_by_its_title_bar { mut t: Test, mut mem: Mem } 
     f.windows.x = 100
     f.windows.y = 340
     step_root{ &d, &ui, &f, root = 0 }
-    // below the left group, half of it: previewed, and the place kept for the host
+    // below the left group: the lower half of it as it is drawn, and the place kept for the host
     @expect(&t, f.windows.target == ui::DockPlace::beside{ group = left, side = ui::DockSide::bottom })
-    @expect(&t, find_preview{ ui } == ui::Rect{ x = 0, y = 202, w = 200, h = 198 })
+    let veil = find_preview{ ui } ifnull ui::Rect{ .. }
+    @expect(&t, veil == ui::Rect{ x = 0, y = 200, w = 200, h = 200 })
+    // the veil titled by both of the window's tabs, which this window's dock asked its program for
+    @expect(&t, has_veil_title{ ui, veil, tab = "notes.txt", under = 0 } and has_veil_title{ ui, veil, tab = "todo.txt", under = 0 })
     // the host drops it: both tabs below the left group, the floating root empty
     let to = f.windows.target ifnull ui::DockPlace::in_group{ group = 0, index = 0 }
     @expect(&t, ui::move_dock_root{ layout = &f.layout, root = 2, to })

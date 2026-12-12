@@ -3082,16 +3082,37 @@ A package of its own at the repository's root, `l10n/`, because programs without
     the pointer's half of it. The places are tried in this order: a tab, the dock's edge, the
     rest of a strip (the strip's end), a group; so a top group's strip, which lies in the top
     edge zone, still takes tabs, and the top edge is reached beside the strip's tabs.
-  - Over a group: in its middle the tab joins it; in its outer quarter on a side, the group
-    splits in two, half each, and the tab gets that side. A filled rectangle shows the result
-    before the release.
+  - Over a group: in its middle the tab joins it at its strip's end; in its outer quarter on a
+    side, the group splits in two, half each, and the tab gets that side.
   - Within 24 units of the dock's edge: the tab gets a new group along the whole side, a third of
     the dock deep, which keeps its size in units when the window is resized.
+  - **The preview** (StickMotion's, ZGF's `PaintDockDrop`) is drawn over the dock as it is
+    drawn now, from the last frame's rectangles: nothing moves or closes before the release, not
+    even the group a lone tab leaves. A join draws the tab in the target group's strip where it
+    will land, with the shown tab's look and the accent line (the strip's own header drawing,
+    `add_dock_tab_look`), over the tabs after it, with the insert caret before it; and veils the
+    group's content: the surface faded (`DOCK_VEIL`) under the accent's tint (`DOCK_TINT`) and an
+    accent border, saying "Release to add as tab". A reorder in the tab's own strip draws the tab
+    and the caret only. A split veils the side's half of the group (the left or top half takes the
+    odd pixel), an edge the band along the dock's side a third deep; that veil has a strip of its
+    own along its top with the tab in it (when it is three strips high or more) and says what
+    letting go does, wrapped to its width ("Release to split right", "Release to dock at the
+    bottom edge"; `dock-drop-*` in `ui/strings/en.ftl`). The drag's ghost, the tab's label on a
+    raised card, follows the pointer in front of the preview (drag.ctx's `begin_drag_card`, which
+    the dock draws after its preview, `follow_drag` being the drag without its card), across the
+    pointer where it would run past the surface's right or bottom edge (`place_drag_card`). A
+    floating window's title bar dragged over a window (12.6) draws every one of its tabs in the
+    strip and in the veil's strip, its front tab shown. Ours over StickMotion's: the caret is drawn
+    with the tab, the reorder is not veiled, the hint wraps instead of running out of the veil, and
+    the chip stays on the surface at its bottom edge too.
   - A drop that would make any group smaller than its least size (200 by 120 units, the
-    program's) is refused and shows nothing. The result of a drop is laid out before it by
-    `place_dock_nodes`, by the same rules as the splitters (`share_split`), so the preview is
-    the new group's rectangle to the pixel and the check is of the result itself. A drop that
-    changes nothing shows nothing either.
+    program's) is refused and shows nothing, and the pointer is `not_allowed`. The refusal is
+    decided on the result itself, never on the picture: the move is made on a copy and laid out by
+    `place_dock_nodes`, by the same rules as the splitters (`share_split`), the group the tab
+    leaves closed if it was its last (`check_dock_move`, which the menus' Split right and Split
+    down ask too). So a lone tab dropped beside its neighbour may be taken although the half drawn
+    is short of the least size: the neighbour grows into its room. A drop that changes nothing
+    shows nothing either.
   - Splits between groups are 12.3's splitter: a split node's children are `ui::SplitSize`s, and
     the dock draws the node with `begin_split` and its loop.
   - A group whose last tab leaves closes, and its neighbours take the room, unless it is
@@ -3153,11 +3174,16 @@ A package of its own at the repository's root, `l10n/`, because programs without
   (drag.ctx: a release that ends a drag, even a cancelled one, is no click), `SplitOpts.least_pixels`,
   `MAX_SPLIT_SIZE` and a double click reported as `released` (split.ctx),
   `begin_button_menu` (menu.ctx, the menu a button opens, sharing context menus' tail),
+  `follow_drag`, `begin_drag_card` and `place_drag_card` (drag.ctx: a drag without its card, and
+  the card where its source chooses), the `dock-drop-*` messages (`ui/strings/en.ftl`),
   a ⋮ mark (icons.ctx; Lucide's `ellipsis_vertical` since section 12.8), and `ui/tests/scene/` (the scripted widget tests' harness,
   moved out of `ui/tests/widgets/main.ctx` so the dock's tests share it).
 - **Acceptance.** The layout calls tested without a `Ui`: every move keeps the layout well formed
   (a property test over random moves), and a saved layout reads back the same. Scripted, with
   goldens: reorder in a strip; join a group; split each side; dock at each edge; a refused drop;
+  each preview's rectangles in the dock as drawn (the veil, the caret, the tab in the strip or in
+  the veil's strip, the hint), a lone tab's join and its split taken by the result but drawn
+  where things are, and across windows (12.6's tests); refused drops showing nothing;
   Escape; close a group's last tab, with and without `keep_when_empty`; the ▾ list; both menus;
   Ctrl+Tab and Ctrl+W; a splitter between groups; a panel's scroll offset kept through a move;
   all at scales 1 and 1.5; and in `en-XA`.
@@ -3270,8 +3296,10 @@ A package of its own at the repository's root, `l10n/`, because programs without
   where in its device pixels (`over`, `x`, `y`), or that it is over none (`outside`, with the
   `place` a window would open at), and owes that window a frame. Over its own window the drop is
   as in one window; over another, that window's dock works out the drop place from the host's
-  pointer by the same rules, draws the preview and keeps the place (`target`), which the source's
-  dock moves the tab to when the button comes up; outside, the release tears it off. Only the
+  pointer by the same rules, draws the preview and the drag's ghost (the source's is out of
+  sight in its own window) and keeps the place (`target`), which the source's dock moves the tab
+  to when the button comes up; the headers of the dragged tabs, of another root, it asks its
+  program for after its walk, as `tab` steps without a menu. Outside, the release tears it off. Only the
   window the pointer is over previews, so windows that overlap never both show one.
 - **The title bar.** On Windows the OS moves a window by its title bar in a loop of its own
   (DefWindowProc's modal move loop, WM_ENTERSIZEMOVE to WM_EXITSIZEMOVE) that does not return to

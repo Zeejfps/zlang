@@ -45,6 +45,13 @@ namespace ui {
     // ghost into it (a card at the pointer, in front of everything, taking no pointer), then
     // `ui::end` it either way.
     fn begin_drag { mut ui: Ui, it: Interaction, payload: Payload } -> Scope {
+        if not follow_drag{ &ui, it, payload } { return Scope{ .. } }
+        return begin_drag_card{ &ui, at = get_pointer{ ui } }
+    }
+
+    // `begin_drag` without its ghost: true while the drag is on. For a source that draws the ghost
+    // itself (`begin_drag_card`) where it chooses: the dock, in front of its drop's preview.
+    fn follow_drag { mut ui: Ui, it: Interaction, payload: Payload } -> bool {
         let gid = make_global_id{ name = "drag" }
         let kid = make_part_id{ id = gid, part = "kind" }
         let mut d = load_state{ &ui, id = gid }
@@ -56,13 +63,13 @@ namespace ui {
                 d.f[0] = DRAG_NONE
                 store_state{ &ui, id = gid, values = d }
             }
-            return Scope{ .. }
+            return false
         }
         if not mine or d.f[0] == DRAG_NONE or d.f[0] == DRAG_DROPPED {
             let reach = @as(i64, to_pixels{ ui, length = ui.config.drag_start })
             let dx = @as(i64, it.drag_x)
             let dy = @as(i64, it.drag_y)
-            if dx * dx + dy * dy < reach * reach { return Scope{ .. } }
+            if dx * dx + dy * dy < reach * reach { return false }
             d.i[0] = pack_id{ id = it.id }
             d.i[1] = payload.value
             d.f[0] = DRAG_ON
@@ -74,24 +81,45 @@ namespace ui {
         if released { d.f[0] = if d.f[0] == DRAG_ON { DRAG_DROPPED } else { DRAG_NONE } }
         store_state{ &ui, id = gid, values = d }
         store_state{ &ui, id = kid, values = k }
-        if d.f[0] != DRAG_ON { return Scope{ .. } }
+        if d.f[0] != DRAG_ON { return false }
         let taken = load_state{ &ui, id = make_part_id{ id = gid, part = "taken" } }
         hold_cursor{ &ui, cursor = if taken.i[0] >= frame { Cursor::grabbing } else { Cursor::not_allowed } }
+        return true
+    }
 
-        // The ghost: a raised card a little below and to the right of the pointer.
+    // A drag's ghost: a raised card a little below and to the right of `at` (pixels), in front of
+    // everything; record what it shows into the scope, then `ui::end` it. `begin_drag`'s, and the
+    // dock's, which draws it in front of its drop's preview and, for a drag whose source is another
+    // window's (plan section 12.6), in the window under the pointer.
+    fn begin_drag_card { mut ui: Ui, at: Point } -> Scope {
         let t = ui.theme
-        let p = get_pointer{ ui }
         let scale = get_scale{ ui }
         let overlay = begin_overlay{ &ui, front = true }
-        let off = t.padding * 1.5
+        let off = get_drag_card_offset{ theme = t }
         _ = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = Box{
-            place = Place{ x = @as(f32, p.x) / scale + off, y = @as(f32, p.y) / scale + off, .. },
+            place = Place{ x = @as(f32, at.x) / scale + off, y = @as(f32, at.y) / scale + off, .. },
             padding = Insets{ left = t.padding, right = t.padding, top = t.padding * 0.5, bottom = t.padding * 0.5 }, gap = t.gap * 0.5,
             align_y = Align::center,
             fill = get_raised_color{ theme = t }, border = color_sides{ color = t.accent }, border_width = inset{ by = t.border_width },
             radius = round{ radius = t.radius }, opacity = 0.9, ..
         } }
         return overlay
+    }
+
+    // How far a drag's card is from the pointer, down and to the right, in logical units.
+    fn get_drag_card_offset { theme: Theme } -> f32 {
+        return theme.padding * 1.5
+    }
+
+    // The point to give `begin_drag_card` for a card `width` by `height` pixels with the pointer at
+    // `at`, so that it stays on the surface: the pointer itself, or, where the card would run past
+    // the surface's right or bottom edge, across the pointer on that axis (left of it, above it).
+    fn place_drag_card { ui: Ui, at: Point, width: i32, height: i32 } -> Point {
+        let off = to_pixels{ ui, length = get_drag_card_offset{ theme = ui.theme } }
+        let mut p = at
+        if @as(i64, at.x) + @as(i64, off) + @as(i64, width) > @as(i64, ui.info.width) { p.x = hold_pixels{ v = @as(i64, at.x) - 2 * @as(i64, off) - @as(i64, width) } }
+        if @as(i64, at.y) + @as(i64, off) + @as(i64, height) > @as(i64, ui.info.height) { p.y = hold_pixels{ v = @as(i64, at.y) - 2 * @as(i64, off) - @as(i64, height) } }
+        return p
     }
 
     // Whether a drag is on (past its threshold, not cancelled), from any source.
