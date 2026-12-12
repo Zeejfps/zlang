@@ -537,7 +537,8 @@ namespace ui {
         let content = make_dock_id{ dock, part = "content", node = g }
         _ = begin_element{ &ui, id = content, axis = Axis::column, box = Box{
             width = GROW, height = GROW, clip = true, fill = t.surface,
-            border = color_sides{ color = t.border }, border_width = Insets{ left = t.border_width, right = t.border_width, bottom = t.border_width, .. }, ..
+            border = color_sides{ color = t.border }, border_width = Insets{ left = t.border_width, right = t.border_width, bottom = t.border_width, .. },
+            radius = Corners{ bottom_left = t.radius, bottom_right = t.radius, .. }, ..
         } }
         let layout = dock.layout.*
         let shown = layout.nodes[g].shown
