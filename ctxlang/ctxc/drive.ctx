@@ -139,8 +139,9 @@ namespace drive {
         // `--json`, anywhere before a `--`: the diagnostics as JSON (spec §21).
         let json = has_flag{ args = args[1..], flag = "--json" }
         // `--exe NAME`, likewise: the executable to build and run, or write, of those the build
-        // program describes, and only it is built; without it, every one is built, and the
-        // first is run or written.
+        // program describes; without it, the first. Only that one is built: the others may be
+        // programs to test, with no `main` (spec §20, rule 6), and `ctxc check` reports every
+        // executable's errors.
         let picked = exe_flag{ &io, &heap, args = without_flag{ &heap, args, flag = "--json" } } ifnull { return 2 }
         let given = picked.args
         let ok = if run { given.len == 2 or (given.len >= 3 and slice::eq_bytes{ a = given[2], b = "--" }) } else {
@@ -156,7 +157,8 @@ namespace drive {
         let mut why = Why::failed
         let code = describe{ &io, &fs, &mem, &proc, &threads, &heap, d, path, &targets, &why }
         if code != 0 { return code }
-        let ts = chosen{ &io, &heap, path, targets, name = picked.name } ifnull { return 1 }
+        let all = chosen{ &io, &heap, path, targets, name = picked.name } ifnull { return 1 }
+        let ts = all[..@min(all.len, 1)]
 
         let mut first = ""
         for t at i in ts {
@@ -170,7 +172,7 @@ namespace drive {
             let exe = compile{ &io, &fs, &mem, &proc, &threads, &heap, d, dir = d.work, name = t.name, files, gens = list::items{ list = t.gens }, denied = no, deny = t.deny, root, level = t.level, trace = traces{ level = t.level, trace = t.trace, testing = false }, flags = list::items{ list = flags }, out, testing = false, origin = origin_of{ &fs, &heap, path, t }, &why } ifnull { return 1 }
             if i == 0 { first = exe }
         }
-        // Every executable is built: what standard error has from here on is the program's.
+        // The executable is built: what standard error has from here on is the program's.
         if d.json { report::summary{ &io, &heap, errors = 0, dropped = false, waiting = 0 } }
         if not run { return 0 }
 
