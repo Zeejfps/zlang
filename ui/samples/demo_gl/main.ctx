@@ -1,5 +1,6 @@
 // The gallery on OpenGL (plan sections 2.1 and 6.2): an SDL window with a GL context, an outline
-// font through FreeType and HarfBuzz, the stock widgets, and the gallery's pages.
+// font through FreeType and HarfBuzz, the stock widgets, and the gallery's pages. The window, the
+// loop, scripts and pictures are ui/desk's (ui_desk); this file is what is the gallery's own.
 //
 //   kotor/tools/ctxc run ui/samples/demo_gl                                   a window; close it to quit
 //   kotor/tools/ctxc run ui/samples/demo_gl -- --headless --shot ui/out/gallery-basic.png
@@ -28,18 +29,11 @@
 // dropped, no problem recorded), the backend reported no GL error, the font library refused
 // nothing, and every line of the script held; 1 otherwise, saying why.
 
-use std::{Args, Fs, Io, Mem, alloc, arena, fs, io, mem, slice, utf8}
+use std::{Args, Fs, Io, Mem, alloc, arena, io, mem, slice, utf8}
 
-const WIDTH_DEFAULT: f32 = 1040.0
-const HEIGHT_DEFAULT: f32 = 720.0
-const STEP_DT: f32 = 0.0166667                  // a headless or scripted frame's time: a 60th of a second
+const PROGRAM: []u8 = "demo_gl"
 
-struct Options {
-    font: ?[]u8, script: ?[]u8, shot: ?[]u8, page: ?[]u8, lang: ?[]u8,
-    headless: bool, theme: ui::ThemeChoice,
-    scale: f32, width: f32, height: f32,
-    frames: i32,                    // -1: until the window closes (or the script ends)
-}
+struct Options { host: ui_desk::Options, page: ?[]u8 }
 
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args } -> i32 {
     let opts = read_options{ &io, args } ifnull {
@@ -58,7 +52,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts:
         return 1
     }
     defer ui_fonts::close{ &lib }
-    let font = ui_fonts::add_text_face{ &lib, path = opts.font }
+    let font = ui_fonts::add_text_face{ &lib, path = opts.host.font }
     let face = font.face ifnull {
         if font.missing {
             io::print_fmt{ &io, text = @fmt("demo_gl: no font at {} (pass --font PATH)\n", font.path) }
@@ -70,7 +64,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts:
     }
     // The language, the one asked for or else the OS's list; and the faces for what the font
     // lacks, the language's CJK face first.
-    let lang = if let tag = opts.lang { l10n::pick_tag{ tag } } else { ui_sdl::get_preferred_languages{ &sdl } }
+    let lang = if let tag = opts.host.lang { l10n::pick_tag{ tag } } else { ui_sdl::get_preferred_languages{ &sdl } }
     let platform = ui_fonts::add_fallback_files{ &lib, script = l10n::get_script_for{ lang } }
     io::print_fmt{ &io, text = @fmt("demo_gl: font {}; {} of the platform's fallback faces; languages {}\n", font.path, platform, l10n::write_chain{ lang, _ }) }
     io::flush{ &io }
@@ -83,15 +77,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts:
     }
     let mut log: [16384]u8
     let code = run{ &io, &fs, &sdl, &lib, face, titles, &heap, opts, lang, log = log[..] } iferr err{ error } {
-        io::print_fmt{ &io, text = @fmt("demo_gl: failed: {}\n", error) }
-        match error {
-            ui_gl::compile_failed{ shader, log_len } => { io::print_fmt{ &io, text = @fmt("{}:\n{}\n", shader, log[..log_len]) } }
-            ui_gl::link_failed{ program, log_len } => { io::print_fmt{ &io, text = @fmt("{}:\n{}\n", program, log[..log_len]) } }
-            ui_gl::gl_failed{ code, what } => { io::print_fmt{ &io, text = @fmt("{} after {}\n", ui_gl::name_gl_error{ code }, what) } }
-            ui_sdl::failed => { io::print_fmt{ &io, text = @fmt("SDL: {}\n", ui_sdl::get_last_error{ &sdl }) } }
-            else => {}
-        }
-        io::flush{ &io }
+        ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
         return 1
     }
     io::flush{ &io }
@@ -101,158 +87,102 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts:
 // ---- options
 
 fn read_options { mut io: Io, args: Args } -> ?Options {
-    let mut o = Options{
-        font = null, script = null, shot = null, page = null, lang = null, headless = false, theme = ui::ThemeChoice::dark,
-        scale = 1.0, width = WIDTH_DEFAULT, height = HEIGHT_DEFAULT, frames = -1,
-    }
+    let mut o = Options{ host = ui_desk::make_options{ width = 1040.0, height = 720.0, theme = ui::ThemeChoice::dark }, page = null }
     let mut i: usize = 0
     while i < args.len {
-        let a = args[i]
-        let has_value = i + 1 < args.len
-        if slice::eq_bytes{ a, b = "--headless" } {
-            o.headless = true
-            i = i + 1
-            continue
-        }
-        if not has_value {
-            io::print_fmt{ &io, text = @fmt("demo_gl: {} needs a value or is not an option\n", a) }
-            return null
-        }
-        let v = args[i + 1]
-        i = i + 2
-        if slice::eq_bytes{ a, b = "--font" } {
-            o.font = v
-        } else if slice::eq_bytes{ a, b = "--page" } {
-            o.page = v
-        } else if slice::eq_bytes{ a, b = "--lang" } {
-            if l10n::make_tag{ text = v } == null {
-                io::print_fmt{ &io, text = @fmt("demo_gl: {} is not a language tag\n", v) }
-                return null
+        match ui_desk::read_option{ &io, program = PROGRAM, args, at = i, opts = &o.host } {
+            taken{ next } => {
+                i = next
+                continue
             }
-            o.lang = v
-        } else if slice::eq_bytes{ a, b = "--script" } {
-            o.script = v
-        } else if slice::eq_bytes{ a, b = "--shot" } {
-            o.shot = v
-        } else if slice::eq_bytes{ a, b = "--theme" } {
-            o.theme = ui::find_theme_choice{ name = v } ifnull { return null }
-        } else if slice::eq_bytes{ a, b = "--scale" } {
-            let s = ui_test::parse_decimal{ s = v } ifnull { return null }
-            if not (s > 0.0) or s > 8.0 { return null }
-            o.scale = s
-        } else if slice::eq_bytes{ a, b = "--frames" } {
-            let n = ui_test::parse_int{ s = v } ifnull { return null }
-            if n < 1 { return null }
-            o.frames = n
-        } else if slice::eq_bytes{ a, b = "--size" } {
-            let mut x: usize = 0
-            while x < v.len and v[x] != 'x' { x = x + 1 }
-            if x >= v.len { return null }
-            let w = ui_test::parse_int{ s = v[..x] } ifnull { return null }
-            let h = ui_test::parse_int{ s = v[x + 1..] } ifnull { return null }
-            if w < 64 or h < 64 or w > 4096 or h > 4096 { return null }
-            o.width = @as(f32, w)
-            o.height = @as(f32, h)
+            bad => { return null }
+            other => {}
+        }
+        let v = ui_desk::get_value{ &io, program = PROGRAM, args, at = i } ifnull { return null }
+        if slice::eq_bytes{ a = args[i], b = "--page" } {
+            o.page = v
         } else {
-            io::print_fmt{ &io, text = @fmt("demo_gl: unknown option {}\n", a) }
+            ui_desk::say_unknown{ &io, program = PROGRAM, option = args[i] }
             return null
         }
+        i = i + 2
     }
-    if o.headless and o.frames < 0 and o.script == null { o.frames = 2 }
+    ui_desk::finish_options{ opts = &o.host }
     return o
 }
-
 
 // ---- the program's state between frames
 
 struct Demo {
-    host: ui_sdl::Host, dev: ui_gl::Device, staged: ui_stage::Staged,
-    gallery: gallery::Gallery, provider: ui::TextProvider,
-    headless: bool,
-    scripted: bool,                         // a script runs: every frame is STEP_DT long, in a window too
-    width: i32, height: i32, scale: f32,    // headless: the surface in pixels and the scale
-    zoom: f32,                              // in a window: the program's zoom on the monitor's scale
-    pointer_scale: f32,                     // in a window: device pixels a window coordinate
-    requests: ui::Requests,                 // the last frame's
-    background: ui::Color,                  // what the last frame was cleared to
+    gallery: gallery::Gallery,
     title_dark: ?bool,                      // in a window: the title bar's look, null before the first frame
-    frames: u32, unclean: u32, dropped: u32,
-    drawn_at: f64,                          // in a window: when the last frame was drawn, by ui_sdl::get_seconds
-    quit: bool, failed: bool,
 }
 
 fn run {
     mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, face: ui_fonts::Face, titles: ui_fonts::Face, mut heap: arena::Arena,
     opts: Options, lang: l10n::Lang, log: []mut u8,
 } -> !i32 {
-    try ui_sdl::init{ &sdl }
-    defer ui_sdl::quit{ &sdl }
-    let width = ui::round_pixels{ v = opts.width * (if opts.headless { opts.scale } else { 1.0 }) }
-    let height = ui::round_pixels{ v = opts.height * (if opts.headless { opts.scale } else { 1.0 }) }
-    let mut host = try ui_sdl::open_gl_window{ &sdl, realloc = arena::alloc, &heap, title = "ui gallery",
-        width = if opts.headless { 64 } else { width }, height = if opts.headless { 64 } else { height },
-        hidden = opts.headless, resizable = not opts.headless, clipboard = 65536 }
-    defer ui_sdl::close_window{ &sdl, &host }
-    ui_sdl::set_window_title{ &sdl, host, title = gallery::tr::gallery_window_title{ lang } }
-    if not opts.headless { ui_sdl::set_swap_interval{ &sdl, interval = 1 } iferr {} }
-    let mut dev = try ui_gl::open{ get_proc = ui_sdl::get_gl_proc{ &sdl, _ }, realloc = arena::alloc, &heap, options = ui_gl::Options{ .. }, log }
-    defer ui_gl::close{ &dev }
-    io::print_fmt{ &io, text = @fmt("GL: {} ({})\n", ui_gl::get_gl_string{ gl = &dev.gl, name = ui_gl::VERSION }, ui_gl::get_gl_string{ gl = &dev.gl, name = ui_gl::RENDERER }) }
+    let mut desk = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "ui gallery", opts = opts.host, least_width = 0.0, least_height = 0.0, log }
+    defer ui_desk::close{ &desk, &sdl }
+    ui_sdl::set_window_title{ &sdl, host = desk.host, window = ui_sdl::MAIN_WINDOW, title = gallery::tr::gallery_window_title{ lang } }
+    io::print_fmt{ &io, text = @fmt("GL: {} ({})\n", ui_gl::get_gl_string{ gl = &desk.dev.gl, name = ui_gl::VERSION }, ui_gl::get_gl_string{ gl = &desk.dev.gl, name = ui_gl::RENDERER }) }
 
     let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }
     let text_font = ui_fonts::make_font{ &lib, &ui, face } ifnull { return ui_fonts::closed }
     let provider = ui_fonts::get_provider{ lib = &lib }
     ui::set_provider{ &ui, provider }
+    desk.provider = provider
     ui.theme.font = text_font
     ui.lang = lang
 
-    let picture = try make_picture{ &dev, &heap }
-    let staged = try ui_stage::make{ realloc = arena::alloc, &heap, cap = ui_stage::Capacity{ .. } }
-    let frame = try make_frame{ &dev, &heap }
+    let picture = try make_picture{ dev = &desk.dev, &heap }
+    let frame = try make_frame{ dev = &desk.dev, &heap }
     let mut g = gallery::make_gallery{ picture }
     g.frames.frame = frame
     g.title_font = ui_fonts::make_font{ &lib, &ui, face = titles }
-    g.theme = opts.theme
-    g.system_dark = ui_sdl::get_system_theme{ &sdl, &host } == ui_sdl::SystemTheme::dark
+    g.theme = opts.host.theme
+    g.system_dark = ui_sdl::get_system_theme{ &sdl, host = &desk.host } == ui_sdl::SystemTheme::dark
     if let title = opts.page {
         g.page = gallery::find_page{ title } ifnull {
             io::print_fmt{ &io, text = @fmt("demo_gl: the gallery lists no page {}\n", title) }
             return 2
         }
     }
-    let mut demo = Demo{
-        host, dev, staged, gallery = g, provider, headless = opts.headless, scripted = opts.script != null,
-        width, height, scale = opts.scale, zoom = opts.scale, pointer_scale = 1.0,
-        requests = ui::Requests{ .. }, background = ui::Color{ .. }, title_dark = null, frames = 0, unclean = 0, dropped = 0, drawn_at = 0.0, quit = false, failed = false,
-    }
-    if opts.headless { try ui_gl::make_target{ dev = &demo.dev, width = @as(u32, width), height = @as(u32, height) } }
-
-    let mut script_failed: u32 = 0
-    if let path = opts.script {
-        let text = fs::read_all{ &fs, &heap, realloc = arena::alloc, path } iferr {
-            io::print_fmt{ &io, text = @fmt("demo_gl: cannot read the script {}\n", path) }
-            return 1
-        }
-        let dt = STEP_DT
-        let result = ui_test::run_script{ &io, &ui, text, dt, host = take_action{ &demo, &sdl, &io, &fs, &heap, _ } }
-        io::print_fmt{ &io, text = @fmt("demo_gl: script {}: {} lines, {} failed, {} frames{}\n", path, result.lines, result.failed, result.frames,
-            if result.stopped { ", stopped early" } else { "" }) }
-        script_failed = result.failed
-    } else {
-        run_frames{ &demo, &sdl, &io, &ui, limit = opts.frames }
-    }
-    if let path = opts.shot {
-        if not write_shot{ &demo, &io, &fs, &heap, path } { demo.failed = true }
-    }
+    let mut demo = Demo{ gallery = g, title_dark = null }
+    let mut uis: [1]ui::Ui = [ui]
+    let script_failed = ui_desk::run{ &desk, &sdl, &io, &fs, &heap, uis = uis[..], opts = opts.host, program = take_turn{ &demo, _ } }
 
     let s = lib.stats
     let refused = s.missing + s.too_big + s.unknown + s.sizes_full + s.bad_layout + s.failed + s.bad_bitmap + s.truncated
     io::print_fmt{ &io, text = @fmt("demo_gl: {} frames, {} not well formed, {} shapes dropped in staging; fonts: {} glyphs rasterised, {} refused\n",
-        demo.frames, demo.unclean, demo.dropped, s.rasterized, refused) }
-    ui_gl::free_image{ dev = &demo.dev, image = picture.image }
-    ui_gl::free_image{ dev = &demo.dev, image = frame.image }
-    let ok = not demo.failed and demo.unclean == 0 and demo.dropped == 0 and script_failed == 0 and refused == 0
+        desk.frames, desk.unclean, desk.dropped, s.rasterized, refused) }
+    ui_gl::free_image{ dev = &desk.dev, image = picture.image }
+    ui_gl::free_image{ dev = &desk.dev, image = frame.image }
+    let ok = ui_desk::is_clean{ desk } and script_failed == 0 and refused == 0
     return if ok { 0 } else { 1 }
+}
+
+// The gallery's part of each turn of the loop: its frame; after it, the statistics it shows next
+// and the title bar following the palette; the system's theme as it changes.
+fn take_turn { mut demo: Demo, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut ui: ui::Ui, turn: ui_desk::Turn } -> ui_desk::Reply {
+    match turn {
+        frame => { gallery::show_gallery{ &ui, g = &demo.gallery } }
+        drawn{ window } => {
+            demo.gallery.stats = ui.stats
+            if not desk.headless {
+                let dark = gallery::is_gallery_dark{ g = demo.gallery }
+                if demo.title_dark != dark {
+                    ui_sdl::set_window_theme{ &sdl, host = desk.host, window, dark }
+                    demo.title_dark = dark
+                }
+            }
+        }
+        event{ event } => {
+            if event is theme_changed{ theme } { demo.gallery.system_dark = theme == ui_sdl::SystemTheme::dark }
+        }
+        tick => {}
+    }
+    return ui_desk::Reply{ .. }
 }
 
 // The program's picture for the gallery: 64 by 48 texels drawn in code, a diagonal blend from blue
@@ -298,141 +228,3 @@ fn make_frame { mut dev: ui_gl::Device, mut heap: arena::Arena } -> !ui::Region 
     let image = try ui_gl::create_image{ &dev, width = @as(u32, side), height = @as(u32, side), rgba, smooth = false }
     return ui::Region{ image, width = side, height = side, .. }
 }
-
-// ---- frames
-
-// What the script reader asks: a frame, or a picture of the last one.
-fn take_action { mut demo: Demo, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut heap: arena::Arena, mut ui: ui::Ui, action: ui_test::ScriptAction } -> bool {
-    match action {
-        step => {
-            if not demo.headless {
-                _ = pump_events{ &demo, &sdl, &ui, wait = 0 }
-                if demo.quit { return false }
-            }
-            return draw_frame{ &demo, &sdl, &io, &ui }
-        }
-        shoot{ path } => { return write_shot{ &demo, &io, &fs, &heap, path } }
-        else => { return false }        // resize, idle: the gallery has neither
-    }
-}
-
-// Frames until `limit` (-1: until the window closes). In a window with no limit it waits for an
-// event when nothing moves, at most until the time the last frame asked to be woken at (a caret's
-// blink, a tooltip's delay), so an idle gallery draws nothing; with a limit it draws every frame,
-// so the run ends.
-fn run_frames { mut demo: Demo, mut sdl: ui_sdl::Sdl, mut io: Io, mut ui: ui::Ui, limit: i32 } {
-    while not demo.quit {
-        if limit >= 0 and demo.frames >= limit { break }
-        if not demo.headless {
-            let idle = limit < 0 and demo.frames > 1
-            let wait = if idle { ui_sdl::get_wait{ requests = demo.requests, since = ui_sdl::get_seconds{ &sdl } - demo.drawn_at, most = 500 } } else { 0 }
-            let woke = pump_events{ &demo, &sdl, &ui, wait }
-            if demo.quit { break }
-            if idle and not woke and not ui_sdl::is_frame_due{ requests = demo.requests, since = ui_sdl::get_seconds{ &sdl } - demo.drawn_at } { continue }
-        }
-        if not draw_frame{ &demo, &sdl, &io, &ui } { break }
-    }
-}
-
-// Hands the window's events to the Ui; waits up to `wait` milliseconds for the first. Whether any
-// came.
-fn pump_events { mut demo: Demo, mut sdl: ui_sdl::Sdl, mut ui: ui::Ui, wait: i32 } -> bool {
-    let mut any = false
-    let mut first = true
-    while true {
-        let next = if first and wait > 0 { ui_sdl::wait_event{ &sdl, host = &demo.host, timeout = wait } } else { ui_sdl::poll{ &sdl, host = &demo.host } }
-        first = false
-        let e = next ifnull { break }
-        any = true
-        match e {
-            quit | close => { demo.quit = true }
-            theme_changed{ theme } => { demo.gallery.system_dark = theme == ui_sdl::SystemTheme::dark }
-            else => {
-                if let event = ui_sdl::to_event{ event = e, pointer_scale = demo.pointer_scale } { _ = ui::push_event{ &ui, event } }
-            }
-        }
-    }
-    return any
-}
-
-// One frame of the gallery, staged and drawn: into the offscreen target when headless, into the
-// window (then shown) otherwise. False when the backend failed.
-fn draw_frame { mut demo: Demo, mut sdl: ui_sdl::Sdl, mut io: Io, mut ui: ui::Ui } -> bool {
-    let mut frame = ui::FrameInfo{ width = demo.width, height = demo.height, scale = demo.scale, dt = STEP_DT }
-    if not demo.headless {
-        let sizes = ui_sdl::get_sizes{ &sdl, host = demo.host, zoom = demo.zoom }
-        demo.pointer_scale = sizes.pointer_scale
-        let elapsed = ui_sdl::get_dt{ &sdl, host = &demo.host }
-        frame = ui_sdl::make_frame{ sizes, dt = if demo.scripted { STEP_DT } else { elapsed } }
-    }
-    ui::begin_frame{ &ui, frame }
-    gallery::show_gallery{ &ui, g = &demo.gallery }
-    ui::end_frame{ &ui }
-    demo.frames = demo.frames + 1
-    demo.gallery.stats = ui.stats
-    if ui.stats.dropped != 0 or ui.stats.problems != 0 or ui.draw.dropped != 0 {
-        demo.unclean = demo.unclean + 1
-        if demo.unclean == 1 { report_problems{ &io, ui } }
-    }
-    demo.requests = ui::take_requests{ &ui }
-    if not demo.headless {
-        ui_sdl::apply_requests{ &sdl, host = &demo.host, requests = demo.requests, pointer_scale = demo.pointer_scale }
-        let dark = gallery::is_gallery_dark{ g = demo.gallery }
-        if demo.title_dark != dark {
-            ui_sdl::set_window_theme{ &sdl, host = demo.host, dark }
-            demo.title_dark = dark
-        }
-    }
-    ui_stage::stage{ out = &demo.staged, list = &ui.draw, provider = demo.provider }
-    demo.dropped = demo.dropped + demo.staged.dropped
-    demo.background = ui.theme.background
-    ui_gl::clear{ dev = &demo.dev, color = demo.background }
-    ui_gl::render{ dev = &demo.dev, staged = &demo.staged } iferr err{ error } {
-        io::print_fmt{ &io, text = @fmt("demo_gl: render failed: {}\n", error) }
-        if error is ui_gl::gl_failed{ code, what } { io::print_fmt{ &io, text = @fmt("{} after {}\n", ui_gl::name_gl_error{ code }, what) } }
-        demo.failed = true
-        return false
-    }
-    if demo.dev.stats.dropped != 0 { demo.dropped = demo.dropped + demo.dev.stats.dropped }
-    if not demo.headless { ui_sdl::swap{ &sdl, host = demo.host } }
-    demo.drawn_at = ui_sdl::get_seconds{ &sdl }
-    return true
-}
-
-// The first frame that was not well formed: what went wrong.
-fn report_problems { mut io: Io, ui: ui::Ui } {
-    io::print_fmt{ &io, text = @fmt("demo_gl: frame {}: {} dropped, {} problems\n", ui.frame, ui.stats.dropped, ui.stats.problems) }
-    for i in 0..@as(usize, ui.problem_count) {
-        let p = ui.problems[i]
-        io::print_fmt{ &io, text = @fmt("  problem {} at {}\n", @as(u8, p.kind), ui::get_text{ ui, span = p.path }) }
-    }
-}
-
-// The frame drawn last, as a PNG at `path`. Headless it is read from the offscreen target. In a
-// window the swap has left the back buffer undefined, so the frame's staged draws are drawn into
-// it again (nothing is recorded or staged anew) and read before any swap.
-fn write_shot { mut demo: Demo, mut io: Io, mut fs: Fs, mut heap: arena::Arena, path: []u8 } -> bool {
-    if not demo.headless and demo.frames > 0 {
-        ui_gl::clear{ dev = &demo.dev, color = demo.background }
-        ui_gl::render{ dev = &demo.dev, staged = &demo.staged } iferr {
-            io::print_fmt{ &io, text = @fmt("demo_gl: cannot draw the frame again for its picture\n") }
-            return false
-        }
-    }
-    let width = demo.dev.width
-    let height = demo.dev.height
-    if width == 0 or height == 0 { return false }
-    let pixels = alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = @as(usize, width) * @as(usize, height) * 4 } iferr { return false }
-    ui_gl::read_pixels{ dev = &demo.dev, into = pixels } iferr {
-        io::print_fmt{ &io, text = @fmt("demo_gl: cannot read the frame's pixels\n") }
-        return false
-    }
-    let image = png::Image{ width, height, rgba = pixels }
-    png::save{ &fs, realloc = arena::alloc, &heap, path, image, alpha = true, bottom_up = false } iferr {
-        io::print_fmt{ &io, text = @fmt("demo_gl: cannot write {}\n", path) }
-        return false
-    }
-    io::print_fmt{ &io, text = @fmt("demo_gl: wrote {} ({}x{})\n", path, width, height) }
-    return true
-}
-

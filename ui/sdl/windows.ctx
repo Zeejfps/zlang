@@ -1,0 +1,444 @@
+// ui_sdl: several windows in one host (plan section 12.5). Every window draws with the host's one
+// OpenGL context, made current on it as it is drawn (`make_current`); only the main window waits
+// for the display (swap interval 1), the others swap without waiting, so two windows do not wait
+// twice a frame. A window is a handle (`Window`); its events say which it is (`Routed.window`).
+//
+// The pointer across windows: while a button is held the host keeps the pointer (SDL_CaptureMouse),
+// so the window a drag started in goes on getting its motion when it leaves; the program reads
+// where it is on the desktop (`get_screen_pointer`), finds the window under it (`find_window_at`)
+// and turns that into the window's device pixels (`to_window_pixels`). Above, below: SDL keeps no
+// order of windows, so the host keeps one: a window comes to the front when it opens or gains the
+// focus, and a window owned by another (`set_owner`) is always above it.
+//
+// Monitors: the host lists them (`get_monitors`), and when one comes, goes or moves it lists them
+// again and places each window that was on one that went by the placement rule (place.ctx),
+// before it hands the program `Event::monitors_changed`.
+use std::target
+
+namespace ui_sdl {
+    // A point in device pixels of a window, or on the desktop.
+    struct Point { x: i32, y: i32 }
+
+    // Where the pointer is on the desktop (the coordinates windows are placed in) and the buttons
+    // held: bit 0 the left, 1 the middle, 2 the right.
+    struct ScreenPointer { x: i32, y: i32, buttons: u32 }
+
+    // How set_owner reaches the window system, each platform's part opened the first time it is
+    // asked (owner_windows.ctx, owner_x11.ctx; macOS's goes through the theme's Objective-C calls).
+    struct OwnerCalls { windows: WindowsOwnerCalls = WindowsOwnerCalls{ .. }, x11: X11OwnerCalls = X11OwnerCalls{ .. } }
+
+    fn close_owner_calls { mut sdl: Sdl, mut calls: OwnerCalls } {
+        close_windows_owner_calls{ &sdl, calls = &calls.windows }
+        close_x11_owner_calls{ &sdl, calls = &calls.x11 }
+    }
+
+    // ---- handles
+
+    // The slot of `window` while it is open, else null.
+    fn find_slot { host: Host, window: Window } -> ?usize {
+        let slot = @as(usize, window.slot)
+        if slot >= MAX_WINDOWS { return null }
+        let w = host.windows[slot]
+        if w.sdl == null or w.generation != window.generation { return null }
+        return slot
+    }
+
+    fn get_sdl_window { host: Host, window: Window } -> ?*mut SdlWindow {
+        let slot = find_slot{ host, window } ifnull { return null }
+        return host.windows[slot].sdl
+    }
+
+    fn make_handle { host: Host, slot: usize } -> Window {
+        return Window{ slot = @as(u8, slot), generation = host.windows[slot].generation }
+    }
+
+    fn is_window_open { host: Host, window: Window } -> bool { return find_slot{ host, window } != null }
+
+    // The open window SDL knows by `id`, or null.
+    fn find_window { host: Host, id: u32 } -> ?Window {
+        if id == 0 { return null }
+        for w at i in host.windows {
+            if w.sdl != null and w.id == id { return make_handle{ host, slot = i } }
+        }
+        return null
+    }
+
+    // The open windows, the main one first, into `into`; how many.
+    fn list_windows { host: Host, into: []mut Window } -> usize {
+        let mut n: usize = 0
+        for w at i in host.windows {
+            if w.sdl == null or n >= into.len { continue }
+            into[n] = make_handle{ host, slot = i }
+            n = n + 1
+        }
+        return n
+    }
+
+    fn get_window_kind { host: Host, window: Window } -> WindowKind {
+        let slot = find_slot{ host, window } ifnull { return WindowKind::normal }
+        return host.windows[slot].kind
+    }
+
+    // Brings a window to the front of the host's order (an owned window stays above its owner).
+    fn raise_window { mut host: Host, window: Window } {
+        let slot = find_slot{ host, window } ifnull { return }
+        host.raises = host.raises + 1
+        host.windows[slot].raised = host.raises
+    }
+
+    // ---- opening and closing
+
+    // Opens another window of the host at `rect` (window coordinates; x or y may be
+    // WINDOWPOS_CENTERED), drawn with the host's context, hidden: a program sizes and places it, then
+    // shows it (`show_window`). With an owner it is owned before it is first shown, so it never has
+    // a button of its own in the taskbar.
+    fn add_window { mut sdl: Sdl, mut host: Host, title: cstr, rect: Rect, resizable: bool, owner: ?Window } -> !Window {
+        let mut flags = WINDOW_OPENGL | WINDOW_ALLOW_HIGHDPI | WINDOW_HIDDEN
+        if resizable { flags = flags | WINDOW_RESIZABLE }
+        let window = try create_window{ &sdl, &host, title, rect, flags, kind = WindowKind::normal }
+        if let o = owner { set_owner{ &sdl, &host, window, owner = o } }
+        return window
+    }
+
+    // Opens a preview window: no frame, takes no focus when shown, never in the taskbar, above the
+    // other windows, `opacity` (0 to 1: 1 is opaque) while shown where the window system can make a
+    // window translucent, and not found under the pointer. It stays hidden until `show_window`; a
+    // program moves it with `move_window` to follow a drag.
+    fn open_preview_window { mut sdl: Sdl, mut host: Host, width: i32, height: i32, opacity: f32 } -> !Window {
+        let flags = WINDOW_OPENGL | WINDOW_ALLOW_HIGHDPI | WINDOW_HIDDEN | WINDOW_BORDERLESS | WINDOW_SKIP_TASKBAR | WINDOW_ALWAYS_ON_TOP | WINDOW_TOOLTIP
+        let window = try create_window{ &sdl, &host, title = "", rect = Rect{ x = 0, y = 0, w = width, h = height }, flags, kind = WindowKind::preview }
+        host.windows[@as(usize, window.slot)].opacity = if opacity > 0.0 { @min(opacity, 1.0) } else { 0.0 }
+        return window
+    }
+
+    fn create_window { mut sdl: Sdl, mut host: Host, title: cstr, rect: Rect, flags: u32, kind: WindowKind } -> !Window {
+        let mut slot: usize = 1
+        while slot < MAX_WINDOWS and host.windows[slot].sdl != null { slot = slot + 1 }
+        if slot >= MAX_WINDOWS { return too_many_windows }
+        let w = SDL_CreateWindow{ &sdl, title, x = rect.x, y = rect.y, w = @max(1, rect.w), h = @max(1, rect.h), flags } ifnull {
+            return failed{ call = "SDL_CreateWindow" }
+        }
+        host.raises = host.raises + 1
+        host.windows[slot] = WindowSlot{
+            sdl = w, id = SDL_GetWindowID{ &sdl, window = w }, generation = host.windows[slot].generation +% 1, kind,
+            owner = null, raised = host.raises, counter = SDL_GetPerformanceCounter{ &sdl }, ..
+        }
+        return make_handle{ host, slot }
+    }
+
+    // Closes a window the program added (the main window closes with the host, `close_window`).
+    // The windows it owns are let go first and stay open. The handle names nothing after.
+    fn remove_window { mut sdl: Sdl, mut host: Host, window: Window } {
+        let slot = find_slot{ host, window } ifnull { return }
+        if slot == 0 { return }
+        for i in 0..MAX_WINDOWS {
+            if host.windows[i].sdl != null and host.windows[i].owner == window { put_owner{ &sdl, &host, slot = i, owner = null } }
+        }
+        if host.current == @as(u8, slot) {
+            if let main = host.windows[0].sdl { _ = SDL_GL_MakeCurrent{ &sdl, window = main, context = host.context } }
+            host.current = 0
+            if not host.offscreen { _ = SDL_GL_SetSwapInterval{ &sdl, interval = 1 } }
+        }
+        if let w = host.windows[slot].sdl { SDL_DestroyWindow{ &sdl, window = w } }
+        let generation = host.windows[slot].generation
+        host.windows[slot] = WindowSlot{ generation, .. }
+    }
+
+    // Shows a window (a preview without taking the focus) and brings it to the front. An
+    // offscreen host's windows stay hidden.
+    fn show_window { mut sdl: Sdl, mut host: Host, window: Window } {
+        let slot = find_slot{ host, window } ifnull { return }
+        if host.offscreen { return }
+        let w = host.windows[slot].sdl ifnull { return }
+        if host.windows[slot].kind == WindowKind::preview {
+            if host.windows[slot].opacity < 1.0 { _ = SDL_SetWindowOpacity{ &sdl, window = w, opacity = host.windows[slot].opacity } }
+            _ = SDL_SetHint{ &sdl, name = HINT_NO_ACTIVATION, value = "1" }
+            SDL_ShowWindow{ &sdl, window = w }
+            _ = SDL_SetHint{ &sdl, name = HINT_NO_ACTIVATION, value = "0" }
+        } else {
+            SDL_ShowWindow{ &sdl, window = w }
+        }
+        raise_window{ &host, window }
+    }
+
+    // Hides a window. A translucent preview is made opaque while it is hidden: on Windows a hidden
+    // layered window is sent WM_PAINT at every look at the queue, and SDL turns each into an
+    // `exposed`, which would wake an idle program for ever.
+    fn hide_window { mut sdl: Sdl, host: Host, window: Window } {
+        let slot = find_slot{ host, window } ifnull { return }
+        let w = host.windows[slot].sdl ifnull { return }
+        SDL_HideWindow{ &sdl, window = w }
+        if host.windows[slot].opacity < 1.0 { _ = SDL_SetWindowOpacity{ &sdl, window = w, opacity = 1.0 } }
+    }
+
+    // Whether a window is shown and not minimised; every window of an offscreen host counts as
+    // shown, so it draws and is found under the pointer as it would be on the screen.
+    fn is_window_shown { mut sdl: Sdl, host: Host, window: Window } -> bool {
+        let w = get_sdl_window{ host, window } ifnull { return false }
+        if host.offscreen { return true }
+        let flags = SDL_GetWindowFlags{ &sdl, window = w }
+        return (flags & WINDOW_SHOWN) != 0 and (flags & WINDOW_MINIMIZED) == 0
+    }
+
+    // Puts a window's client area's top left at `x`, `y` on the desktop.
+    fn move_window { mut sdl: Sdl, host: Host, window: Window, x: i32, y: i32 } {
+        let w = get_sdl_window{ host, window } ifnull { return }
+        SDL_SetWindowPosition{ &sdl, window = w, x, y }
+    }
+
+    // A window's client area on the desktop, in window coordinates.
+    fn get_window_rect { mut sdl: Sdl, host: Host, window: Window } -> Rect {
+        let w = get_sdl_window{ host, window } ifnull { return Rect{ x = 0, y = 0, w = 0, h = 0 } }
+        let mut r = Rect{ x = 0, y = 0, w = 0, h = 0 }
+        SDL_GetWindowPosition{ &sdl, window = w, x = &r.x, y = &r.y }
+        SDL_GetWindowSize{ &sdl, window = w, w = &r.w, h = &r.h }
+        return r
+    }
+
+    // The frame the window system draws around a window's client area (0 where it cannot tell).
+    fn get_window_frame { mut sdl: Sdl, host: Host, window: Window } -> ui::Sides {
+        let w = get_sdl_window{ host, window } ifnull { return ui::Sides{ .. } }
+        let mut top: i32 = 0
+        let mut left: i32 = 0
+        let mut bottom: i32 = 0
+        let mut right: i32 = 0
+        if SDL_GetWindowBordersSize{ &sdl, window = w, top = &top, left = &left, bottom = &bottom, right = &right } != 0 { return ui::Sides{ .. } }
+        return ui::Sides{ top, right, bottom, left }
+    }
+
+    // Makes the context current on `window`, to draw into it; the main window waits for the
+    // display when it swaps, the others do not. Nothing is done when it is current already.
+    fn make_current { mut sdl: Sdl, mut host: Host, window: Window } -> ! {
+        let slot = find_slot{ host, window } ifnull { return no_window }
+        if host.current == @as(u8, slot) { return }
+        let w = host.windows[slot].sdl ifnull { return no_window }
+        if SDL_GL_MakeCurrent{ &sdl, window = w, context = host.context } != 0 { return failed{ call = "SDL_GL_MakeCurrent" } }
+        host.current = @as(u8, slot)
+        if not host.offscreen { _ = SDL_GL_SetSwapInterval{ &sdl, interval = if slot == 0 { 1 } else { 0 } } }
+    }
+
+    // ---- the pointer across windows
+
+    fn get_screen_pointer { mut sdl: Sdl } -> ScreenPointer {
+        let mut p = ScreenPointer{ x = 0, y = 0, buttons = 0 }
+        p.buttons = SDL_GetGlobalMouseState{ &sdl, x = &p.x, y = &p.y }
+        return p
+    }
+
+    // The topmost of the program's windows (not a preview) that is shown and whose area, frame
+    // and all, holds the desktop point `x`, `y`; null over none. A point on a window's title bar
+    // finds that window, which covers what is below it.
+    fn find_window_at { mut sdl: Sdl, host: Host, x: i32, y: i32 } -> ?Window {
+        let mut best: ?usize = null
+        for i in 0..MAX_WINDOWS {
+            if host.windows[i].sdl == null or host.windows[i].kind == WindowKind::preview { continue }
+            let window = make_handle{ host, slot = i }
+            if not is_window_shown{ &sdl, host, window } { continue }
+            let outer = add_frame{ rect = get_window_rect{ &sdl, host, window }, frame = get_window_frame{ &sdl, host, window } }
+            if not is_in_rect{ rect = outer, x, y } { continue }
+            if let b = best { if not is_above{ host, a = i, b } { continue } }
+            best = i
+        }
+        let slot = best ifnull { return null }
+        return make_handle{ host, slot }
+    }
+
+    fn is_in_rect { rect: Rect, x: i32, y: i32 } -> bool {
+        return @as(i64, x) >= @as(i64, rect.x) and @as(i64, x) < @as(i64, rect.x) + @as(i64, rect.w)
+            and @as(i64, y) >= @as(i64, rect.y) and @as(i64, y) < @as(i64, rect.y) + @as(i64, rect.h)
+    }
+
+    // Whether window slot `a` is above slot `b` in the host's order: a window is above the windows
+    // that own it, and windows no owner relates are in the order of their owners' last raising.
+    fn is_above { host: Host, a: usize, b: usize } -> bool {
+        if is_owned_by{ host, slot = a, owner = b } { return true }
+        if is_owned_by{ host, slot = b, owner = a } { return false }
+        let ra = find_root{ host, slot = a }
+        let rb = find_root{ host, slot = b }
+        if ra != rb { return host.windows[ra].raised > host.windows[rb].raised }
+        return host.windows[a].raised > host.windows[b].raised
+    }
+
+    // Whether slot `owner` owns slot `slot`, or owns a window that does.
+    fn is_owned_by { host: Host, slot: usize, owner: usize } -> bool {
+        let mut at = slot
+        for _ in 0..MAX_WINDOWS {
+            let o = host.windows[at].owner ifnull { return false }
+            let next = find_slot{ host, window = o } ifnull { return false }
+            if next == owner { return true }
+            at = next
+        }
+        return false
+    }
+
+    // The window at the end of a window's owners (itself when it has none).
+    fn find_root { host: Host, slot: usize } -> usize {
+        let mut at = slot
+        for _ in 0..MAX_WINDOWS {
+            let o = host.windows[at].owner ifnull { return at }
+            at = find_slot{ host, window = o } ifnull { return at }
+        }
+        return at
+    }
+
+    // A desktop point as device pixels of `window` (which may lie outside it): what a drag that
+    // left another window is in the window it is over.
+    fn to_window_pixels { mut sdl: Sdl, host: Host, window: Window, x: i32, y: i32 } -> Point {
+        let r = get_window_rect{ &sdl, host, window }
+        let s = get_sizes{ &sdl, host, window, zoom = 1.0 }.pointer_scale
+        return Point{ x = ui::floor_pixels{ v = @as(f32, @as(i64, x) - @as(i64, r.x)) * s }, y = ui::floor_pixels{ v = @as(f32, @as(i64, y) - @as(i64, r.y)) * s } }
+    }
+
+    // A point in device pixels of `window` as a desktop point.
+    fn to_screen_point { mut sdl: Sdl, host: Host, window: Window, x: i32, y: i32 } -> Point {
+        let r = get_window_rect{ &sdl, host, window }
+        let s = get_sizes{ &sdl, host, window, zoom = 1.0 }.pointer_scale
+        let k = if s > 0.0 { s } else { 1.0 }
+        return Point{ x = ui::add_pixels{ a = r.x, b = ui::floor_pixels{ v = @as(f32, x) / k } }, y = ui::add_pixels{ a = r.y, b = ui::floor_pixels{ v = @as(f32, y) / k } } }
+    }
+
+    // Keeps the pointer while a button is held (SDL's button numbers), lets it go when the last
+    // comes up.
+    fn hold_pointer { mut sdl: Sdl, mut host: Host, button: u8, down: bool } {
+        if button == 0 or button > 32 { return }
+        let bit = @as(u32, 1) << @as(u32, button - 1)
+        if down {
+            if host.held == 0 { _ = SDL_CaptureMouse{ &sdl, enabled = 1 } }
+            host.held = host.held | bit
+        } else if (host.held & bit) != 0 {
+            host.held = host.held & ~bit
+            if host.held == 0 { _ = SDL_CaptureMouse{ &sdl, enabled = 0 } }
+        }
+    }
+
+    // Lets the pointer go when no button is held any more on the desktop: a release the program
+    // never saw (another program took the focus mid-drag).
+    fn check_pointer { mut sdl: Sdl, mut host: Host } {
+        if host.held == 0 { return }
+        if get_screen_pointer{ &sdl }.buttons != 0 { return }
+        host.held = 0
+        _ = SDL_CaptureMouse{ &sdl, enabled = 0 }
+    }
+
+    // ---- owners
+
+    // Keeps `window` above `owner` without blocking it (both take the pointer and the keys) and,
+    // on Windows, out of the taskbar; null lets it go. Windows: the owner's HWND set with
+    // SetWindowLongPtrW(GWLP_HWNDPARENT), the window hidden and shown again around it when it is
+    // shown, so the taskbar drops its button; macOS: -[NSWindow addChildWindow:ordered:], which also
+    // moves it with its owner; X11: XSetTransientForHint. A Wayland session's windows are left
+    // unowned (SDL2 gives no way to the xdg parent), as is an owner that would make a ring.
+    fn set_owner { mut sdl: Sdl, mut host: Host, window: Window, owner: ?Window } {
+        let slot = find_slot{ host, window } ifnull { return }
+        if let o = owner {
+            let at = find_slot{ host, window = o } ifnull { return }
+            if at == slot or is_owned_by{ host, slot = at, owner = slot } { return }
+        }
+        put_owner{ &sdl, &host, slot, owner }
+    }
+
+    fn put_owner { mut sdl: Sdl, mut host: Host, slot: usize, owner: ?Window } {
+        host.windows[slot].owner = owner
+        let window = make_handle{ host, slot }
+        let info = get_native_window{ &sdl, host, window } ifnull { return }
+        let native = info.window ifnull { return }
+        let mut boss: ?WmInfo = null
+        if let o = owner { boss = get_native_window{ &sdl, host, window = o } }
+        match target::OS {
+            windows => {
+                if info.subsystem != SYSWM_WINDOWS { return }
+                let shown = not host.offscreen and is_window_shown{ &sdl, host, window }
+                if shown { hide_window{ &sdl, host, window } }
+                open_windows_owner_calls{ &sdl, calls = &host.owners.windows }
+                put_windows_owner{ &sdl, calls = host.owners.windows, window = native, owner = if let b = boss { b.window } else { null } }
+                if shown { show_window{ &sdl, &host, window } }
+            }
+            macos => {
+                if info.subsystem != SYSWM_COCOA { return }
+                put_macos_owner{ &sdl, watch = host.watch.macos, window = native, owner = if let b = boss { b.window } else { null } }
+            }
+            linux => {
+                if info.subsystem != SYSWM_X11 { return }
+                open_x11_owner_calls{ &sdl, calls = &host.owners.x11 }
+                put_x11_owner{ &sdl, calls = host.owners.x11, display = native, window = info.rest[0], owner = if let b = boss { b.rest[0] } else { 0 } }
+            }
+        }
+    }
+
+    fn get_owner { host: Host, window: Window } -> ?Window {
+        let slot = find_slot{ host, window } ifnull { return null }
+        return host.windows[slot].owner
+    }
+
+    // ---- monitors
+
+    fn get_monitors { mut host: Host } -> []Monitor from &host { return host.monitors[..host.monitor_count] }
+
+    // Lists the monitors as SDL has them now (at most MAX_MONITORS): the main one is the one at the
+    // desktop's origin.
+    fn read_monitors { mut sdl: Sdl, mut host: Host } {
+        let count = SDL_GetNumVideoDisplays{ &sdl }
+        let mut n: usize = 0
+        let mut i: i32 = 0
+        while i < count and n < MAX_MONITORS {
+            let mut bounds = Rect{ x = 0, y = 0, w = 0, h = 0 }
+            if SDL_GetDisplayBounds{ &sdl, display = i, rect = &bounds } == 0 {
+                let mut usable = bounds
+                if SDL_GetDisplayUsableBounds{ &sdl, display = i, rect = &usable } != 0 { usable = bounds }
+                let mut name: [64]u8 = [0; 64]
+                let mut len: usize = 0
+                if let p = SDL_GetDisplayName{ &sdl, display = i } { len = copy_c_text{ from = p, into = name[..] } }
+                let main = is_in_rect{ rect = bounds, x = 0, y = 0 }
+                host.monitors[n] = make_monitor{ name = name[..len], bounds, usable, scale = get_display_scale{ &sdl, display = i }, main }
+                n = n + 1
+            }
+            i = i + 1
+        }
+        host.monitor_count = n
+    }
+
+    // The monitors changed: lists them again, and places each window that was on a monitor that
+    // went (none of that name is there, or the window overlaps none) by the rule, as a window now
+    // at its rectangle (`fit_window_rect`). Previews follow the pointer and are left.
+    fn follow_monitors { mut sdl: Sdl, mut host: Host } {
+        let old = host.monitors
+        let old_count = host.monitor_count
+        read_monitors{ &sdl, &host }
+        for i in 0..MAX_WINDOWS {
+            if host.windows[i].sdl == null or host.windows[i].kind == WindowKind::preview { continue }
+            let window = make_handle{ host, slot = i }
+            let rect = get_window_rect{ &sdl, host, window }
+            let frame = get_window_frame{ &sdl, host, window }
+            let outer = add_frame{ rect, frame }
+            let was = find_overlapping_monitor{ monitors = old[..old_count], rect = outer }
+            let mut gone = find_overlapping_monitor{ monitors = host.monitors[..host.monitor_count], rect = outer } == null
+            let mut units: f32 = 1.0
+            if let w = was {
+                units = old[w].scale
+                if find_monitor_named{ monitors = host.monitors[..host.monitor_count], name = old[w].name[..old[w].name_len] } == null { gone = true }
+            }
+            if not gone { continue }
+            let spot = fit_window_rect{ rect, units, monitors = host.monitors[..host.monitor_count], frame }
+            put_spot{ &sdl, host, window, spot }
+        }
+    }
+
+    // Where a window is now, as a saved place (place.ctx, `to_placement`).
+    fn get_window_placement { mut sdl: Sdl, host: Host, window: Window } -> Placement {
+        return to_placement{ rect = get_window_rect{ &sdl, host, window }, monitors = host.monitors[..host.monitor_count], frame = get_window_frame{ &sdl, host, window } }
+    }
+
+    // Puts a window where `placement` says on the monitors there are now (place.ctx,
+    // `place_window`). Where it lands: the spot, in window coordinates.
+    fn put_window { mut sdl: Sdl, host: Host, window: Window, placement: Placement } -> Spot {
+        let spot = place_window{ saved = placement, monitors = host.monitors[..host.monitor_count], frame = get_window_frame{ &sdl, host, window } }
+        put_spot{ &sdl, host, window, spot }
+        return spot
+    }
+
+    fn put_spot { mut sdl: Sdl, host: Host, window: Window, spot: Spot } {
+        let w = get_sdl_window{ host, window } ifnull { return }
+        SDL_SetWindowSize{ &sdl, window = w, w = spot.width, h = spot.height }
+        SDL_SetWindowPosition{ &sdl, window = w, x = spot.x, y = spot.y }
+    }
+}

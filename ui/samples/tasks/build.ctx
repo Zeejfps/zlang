@@ -17,6 +17,7 @@ fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     build::add_sources{ &b, exe, dir = "../../fonts" }
     build::add_sources{ &b, exe, dir = "../../gl" }
     build::add_sources{ &b, exe, dir = "../../sdl" }
+    build::add_sources{ &b, exe, dir = "../../desk" }
     build::add_sources{ &b, exe, dir = "../../record" }
     build::add_sources{ &b, exe, dir = "../../test" }
     build::add_sources{ &b, exe, dir = "../../../png" }

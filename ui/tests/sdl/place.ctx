@@ -1,0 +1,249 @@
+// The placement rule (ui/sdl/place.ctx) with monitors made up as rectangles: no SDL. Each layout is
+// one a desk has (one monitor; two side by side at scales 1 and 1.5, the second higher; one left
+// of the main monitor at negative coordinates; one above), and the property tests go over every
+// layout, frame, size and a grid of positions that runs off every edge, checking what the rule
+// promises: the window and its frame inside the usable area of the monitor it lands on, never larger
+// than that area, at least 1, the monitor the one it overlapped most, a window that lay on its
+// monitor left where it was, the size in units kept on a monitor of another scale, centred on the
+// main monitor when its own is gone, and a saved place read back where it was taken.
+
+use std::{Io, Test, io}
+
+const NO_FRAME: ui::Sides = ui::Sides{ .. }
+const FRAME: ui::Sides = ui::Sides{ top = 31, right = 8, bottom = 8, left = 8 }
+
+fn rect { x: i32, y: i32, w: i32, h: i32 } -> ui_sdl::Rect { return ui_sdl::Rect{ x, y, w, h } }
+
+// A monitor whose usable area is its bounds less a taskbar of `bar` at the bottom.
+fn monitor { name: []u8, x: i32, y: i32, w: i32, h: i32, bar: i32, scale: f32, main: bool } -> ui_sdl::Monitor {
+    return ui_sdl::make_monitor{ name, bounds = rect{ x, y, w, h }, usable = rect{ x, y, w, h = h - bar }, scale, main }
+}
+
+// Layout `n` (0 to 3) into `into`; how many monitors.
+fn make_layout { n: usize, into: []mut ui_sdl::Monitor } -> usize {
+    into[0] = monitor{ name = "Main", x = 0, y = 0, w = 1920, h = 1080, bar = 40, scale = 1.0, main = true }
+    if n == 0 { return 1 }
+    if n == 1 {
+        into[1] = monitor{ name = "Wide", x = 1920, y = -200, w = 2560, h = 1440, bar = 48, scale = 1.5, main = false }
+        return 2
+    }
+    if n == 2 {
+        // listed first, so a tie of overlaps goes to it
+        into[1] = into[0]
+        into[0] = monitor{ name = "Left", x = -1280, y = 0, w = 1280, h = 1024, bar = 0, scale = 1.0, main = false }
+        return 2
+    }
+    into[1] = monitor{ name = "Above", x = 0, y = -1080, w = 1920, h = 1080, bar = 0, scale = 1.25, main = false }
+    return 2
+}
+
+fn make_place { name: []u8, x: f32, y: f32, w: f32, h: f32 } -> ui_sdl::Placement {
+    let mut p = ui_sdl::Placement{ x, y, width = w, height = h, .. }
+    ui_sdl::set_placement_monitor{ placement = &p, name }
+    return p
+}
+
+fn add_frame { spot: ui_sdl::Spot, frame: ui::Sides } -> ui_sdl::Rect {
+    return ui_sdl::add_frame{ rect = rect{ x = spot.x, y = spot.y, w = spot.width, h = spot.height }, frame }
+}
+
+// Whether `inner` lies inside `outer`.
+fn is_inside { inner: ui_sdl::Rect, outer: ui_sdl::Rect } -> bool {
+    return inner.x >= outer.x and inner.y >= outer.y
+        and @as(i64, inner.x) + @as(i64, inner.w) <= @as(i64, outer.x) + @as(i64, outer.w)
+        and @as(i64, inner.y) + @as(i64, inner.h) <= @as(i64, outer.y) + @as(i64, outer.h)
+}
+
+// Every promise of the rule for one window measured at `rect` (`units` window coordinates a unit)
+// and placed at `spot`; what was broken, printed, and false.
+fn keeps_the_rule { mut io: Io, monitors: []ui_sdl::Monitor, rect: ui_sdl::Rect, units: f32, frame: ui::Sides, spot: ui_sdl::Spot } -> bool {
+    let m = monitors[spot.monitor]
+    let outer = add_frame{ spot, frame }
+    let room_w = m.usable.w - frame.left - frame.right
+    let room_h = m.usable.h - frame.top - frame.bottom
+    let mut ok = spot.width >= 1 and spot.height >= 1 and spot.width <= room_w and spot.height <= room_h and is_inside{ inner = outer, outer = m.usable }
+    let over = ui_sdl::find_overlapping_monitor{ monitors, rect = ui_sdl::add_frame{ rect, frame } }
+    if let at = over {
+        // the monitor it overlapped most; its size in units kept (as far as the room allows)
+        ok = ok and spot.monitor == at
+        let want_w = if m.scale == units { rect.w } else { ui::round_pixels{ v = @as(f32, rect.w) / units * m.scale } }
+        ok = ok and spot.width == @min(want_w, room_w)
+        // a window that lay inside the usable area stays where it was
+        if m.scale == units and is_inside{ inner = ui_sdl::add_frame{ rect, frame }, outer = m.usable } {
+            ok = ok and spot.x == rect.x and spot.y == rect.y and spot.width == rect.w and spot.height == rect.h
+        }
+    } else {
+        // centred on the main monitor, the first pixels to the top and the left
+        let main = ui_sdl::find_main_monitor{ monitors }
+        ok = ok and spot.monitor == main
+        ok = ok and spot.x == m.usable.x + frame.left + (room_w - spot.width) / 2 and spot.y == m.usable.y + frame.top + (room_h - spot.height) / 2
+    }
+    if not ok {
+        io::print_fmt{ &io, text = @fmt("rect {:?} units {} frame {:?} -> spot {:?}\n", rect, units, frame, spot) }
+    }
+    return ok
+}
+
+#test
+fn keeps_every_promise_over_every_layout_size_and_position { mut t: Test, mut io: Io } {
+    let mut monitors: [4]ui_sdl::Monitor
+    let sizes: [5][2]i32 = [[1, 1], [640, 480], [1920, 1040], [2600, 1500], [5000, 300]]
+    let frames: [2]ui::Sides = [NO_FRAME, FRAME]
+    let mut checked: u32 = 0
+    let mut broken: u32 = 0
+    for n in 0..4 {
+        let count = make_layout{ n, into = monitors[..] }
+        let list = monitors[..count]
+        for size in sizes {
+            for frame in frames {
+                for units in [1.0, 1.5] {
+                    let mut y: i32 = -2600
+                    while y <= 2600 {
+                        let mut x: i32 = -3000
+                        while x <= 5200 {
+                            let r = rect{ x, y, w = size[0], h = size[1] }
+                            let spot = ui_sdl::fit_window_rect{ rect = r, units, monitors = list, frame }
+                            if not keeps_the_rule{ &io, monitors = list, rect = r, units, frame, spot } { broken = broken + 1 }
+                            checked = checked + 1
+                            x = x + 97
+                        }
+                        y = y + 89
+                    }
+                }
+            }
+        }
+    }
+    io::print_fmt{ &io, text = @fmt("placement: {} windows placed\n", checked) }
+    // the rule held for every layout, size, frame, scale and position of the grid
+    @expect(&t, broken == 0)
+    @expect(&t, checked > 100000)
+}
+
+#test
+fn reads_a_saved_place_back_where_it_was_taken { mut t: Test, mut io: Io } {
+    let mut monitors: [4]ui_sdl::Monitor
+    let mut broken: u32 = 0
+    let mut checked: u32 = 0
+    for n in 0..4 {
+        let count = make_layout{ n, into = monitors[..] }
+        let list = monitors[..count]
+        for frame in [NO_FRAME, FRAME] {
+            let mut y: i32 = -2000
+            while y <= 2000 {
+                let mut x: i32 = -2500
+                while x <= 4500 {
+                    // a window where the rule would put one: then saved and placed again
+                    let spot = ui_sdl::fit_window_rect{ rect = rect{ x, y, w = 800, h = 600 }, units = 1.0, monitors = list, frame }
+                    let at = rect{ x = spot.x, y = spot.y, w = spot.width, h = spot.height }
+                    let saved = ui_sdl::to_placement{ rect = at, monitors = list, frame }
+                    let again = ui_sdl::place_window{ saved, monitors = list, frame }
+                    if again != spot {
+                        io::print_fmt{ &io, text = @fmt("{:?} saved as {:?} came back as {:?}\n", spot, saved, again) }
+                        broken = broken + 1
+                    }
+                    checked = checked + 1
+                    x = x + 131
+                }
+                y = y + 127
+            }
+        }
+    }
+    // a place taken from a window and given back puts it where it was, on every layout
+    @expect(&t, broken == 0)
+    @expect(&t, checked > 1000)
+}
+
+#test
+fn puts_a_saved_place_on_its_monitor_at_its_scale { mut t: Test } {
+    let mut monitors: [4]ui_sdl::Monitor
+    let count = make_layout{ n = 1, into = monitors[..] }
+    let list = monitors[..count]
+    let spot = ui_sdl::place_window{ saved = make_place{ name = "Wide", x = 100.0, y = 50.0, w = 400.0, h = 300.0 }, monitors = list, frame = NO_FRAME }
+    // the monitor's top left plus the position, and the size, each times its scale of 1.5
+    @expect(&t, spot == ui_sdl::Spot{ x = 1920 + 150, y = -200 + 75, width = 600, height = 450, monitor = 1 })
+    let main = ui_sdl::place_window{ saved = make_place{ name = "Main", x = 100.0, y = 50.0, w = 400.0, h = 300.0 }, monitors = list, frame = FRAME }
+    // on the main monitor at scale 1, with its frame
+    @expect(&t, main == ui_sdl::Spot{ x = 100, y = 50, width = 400, height = 300, monitor = 0 })
+}
+
+#test
+fn centres_on_the_main_monitor_when_its_monitor_is_gone { mut t: Test } {
+    let mut monitors: [4]ui_sdl::Monitor
+    let count = make_layout{ n = 2, into = monitors[..] }
+    let list = monitors[..count]
+    let spot = ui_sdl::place_window{ saved = make_place{ name = "Projector", x = 10.0, y = 10.0, w = 400.0, h = 300.0 }, monitors = list, frame = NO_FRAME }
+    // the main monitor (listed second here), centred in its usable area of 1920 by 1040
+    @expect(&t, spot == ui_sdl::Spot{ x = 760, y = 370, width = 400, height = 300, monitor = 1 })
+    let framed = ui_sdl::place_window{ saved = make_place{ name = "", x = 0.0, y = 0.0, w = 401.0, h = 301.0 }, monitors = list, frame = FRAME }
+    // with a frame the room is 1904 by 1001: the odd pixel goes to the right and the bottom
+    @expect(&t, framed == ui_sdl::Spot{ x = 8 + 751, y = 31 + 350, width = 401, height = 301, monitor = 1 })
+}
+
+#test
+fn shrinks_a_window_larger_than_its_monitor_and_keeps_its_title_bar_on_it { mut t: Test } {
+    let mut monitors: [4]ui_sdl::Monitor
+    let count = make_layout{ n = 0, into = monitors[..] }
+    let spot = ui_sdl::place_window{ saved = make_place{ name = "Main", x = -50.0, y = -80.0, w = 3000.0, h = 2000.0 }, monitors = monitors[..count], frame = FRAME }
+    // as large as the usable area less the frame, its frame's top left at the area's
+    @expect(&t, spot == ui_sdl::Spot{ x = 8, y = 31, width = 1904, height = 1001, monitor = 0 })
+}
+
+#test
+fn goes_to_the_monitor_a_window_overlaps_most { mut t: Test } {
+    let mut monitors: [4]ui_sdl::Monitor
+    let count = make_layout{ n = 1, into = monitors[..] }
+    let list = monitors[..count]
+    // saved on Main but mostly over Wide: it goes to Wide, its 600 units at Wide's 1.5
+    let spot = ui_sdl::place_window{ saved = make_place{ name = "Main", x = 1700.0, y = 100.0, w = 600.0, h = 400.0 }, monitors = list, frame = NO_FRAME }
+    @expect(&t, spot == ui_sdl::Spot{ x = 1920, y = 100, width = 900, height = 600, monitor = 1 })
+    // an even split goes to the monitor listed first
+    let split = ui_sdl::fit_window_rect{ rect = rect{ x = 1620, y = 100, w = 600, h = 400 }, units = 1.0, monitors = list, frame = NO_FRAME }
+    @expect(&t, split.monitor == 0)
+}
+
+#test
+fn takes_whatever_a_saved_place_holds_without_panicking { mut t: Test } {
+    let mut monitors: [4]ui_sdl::Monitor
+    let count = make_layout{ n = 1, into = monitors[..] }
+    let list = monitors[..count]
+    let nan = std::math::NAN_F32
+    let inf = std::math::INF_F32
+    let odd: [6]ui_sdl::Placement = [
+        make_place{ name = "Wide", x = nan, y = nan, w = nan, h = nan },
+        make_place{ name = "Wide", x = inf, y = -inf, w = inf, h = inf },
+        make_place{ name = "Main", x = 1.0e30, y = -1.0e30, w = -500.0, h = 0.0 },
+        make_place{ name = "Main", x = 0.0, y = 0.0, w = 1.0e12, h = 1.0e12 },
+        make_place{ name = "", x = -1.0e9, y = 1.0e9, w = 1.0e9, h = -1.0e9 },
+        make_place{ name = "Wide", x = 2147483647.0, y = -2147483648.0, w = 1.0, h = 1.0 },
+    ]
+    let mut ok = true
+    for p in odd {
+        let spot = ui_sdl::place_window{ saved = p, monitors = list, frame = FRAME }
+        let m = list[spot.monitor]
+        ok = ok and spot.width >= 1 and spot.height >= 1 and is_inside{ inner = add_frame{ spot, frame = FRAME }, outer = m.usable }
+    }
+    // NaN, infinities and sizes of any sign land inside a monitor, at least 1 by 1
+    @expect(&t, ok)
+    let none = ui_sdl::place_window{ saved = make_place{ name = "Main", x = 10.4, y = 20.6, w = 0.0, h = 300.0 }, monitors = list[..0], frame = FRAME }
+    // with no monitor at all the saved numbers are taken as they are, the size at least 1
+    @expect(&t, none == ui_sdl::Spot{ x = 10, y = 21, width = 1, height = 300, monitor = 0 })
+    let tiny = ui_sdl::make_monitor{ name = "Tiny", bounds = rect{ x = 0, y = 0, w = 10, h = 10 }, usable = rect{ x = 0, y = 0, w = 10, h = 10 }, scale = 0.0, main = true }
+    let small: [1]ui_sdl::Monitor = [tiny]
+    let held = ui_sdl::place_window{ saved = make_place{ name = "Tiny", x = 0.0, y = 0.0, w = 100.0, h = 100.0 }, monitors = small[..], frame = FRAME }
+    // a monitor smaller than the frame, of scale 0 (taken as 1): a window of 1 by 1, its frame's top left at the monitor's
+    @expect(&t, held == ui_sdl::Spot{ x = 8, y = 31, width = 1, height = 1, monitor = 0 })
+}
+
+#test
+fn cuts_a_long_monitor_name_at_a_character { mut t: Test } {
+    // 63 bytes, then a two-byte character that would end at byte 65
+    let mut name: [70]u8
+    for i in 0..63 { name[i] = 'a' }
+    name[63] = 0xC3
+    name[64] = 0xA9
+    let m = ui_sdl::make_monitor{ name = name[..65], bounds = rect{ x = 0, y = 0, w = 1, h = 1 }, usable = rect{ x = 0, y = 0, w = 1, h = 1 }, scale = 1.0, main = true }
+    @expect(&t, m.name_len == 63)
+    let mut p = ui_sdl::Placement{ .. }
+    ui_sdl::set_placement_monitor{ placement = &p, name = name[..65] }
+    @expect(&t, p.monitor_len == 63)
+}

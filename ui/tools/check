@@ -42,6 +42,7 @@ done
 run_step kotor/tools/ctxc test l10n/tests
 run_step kotor/tools/ctxc run ui/samples/demo_gl -- --headless --script ui/samples/gallery/tour.txt --shot ui/out/tour.png
 run_step kotor/tools/ctxc run ui/samples/tasks -- --headless --script ui/samples/tasks/tour.txt
+run_step kotor/tools/ctxc run ui/samples/windows -- --headless --script ui/samples/windows/tour.txt --shots ui/out
 run_step kotor/tools/ctxc run kotor/tools/uicompat
 
 if [ "$failed" -ne 0 ]; then

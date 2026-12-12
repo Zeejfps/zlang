@@ -1,7 +1,10 @@
-// ui_sdl: the SDL2 host (plan section 4.3). A window with an OpenGL 4.1 core context, SDL's events as
-// the core's (`to_event`), the core's requests applied to the OS (`apply_requests`), the sizes a
-// frame is laid out in, a clock for `dt`, and a wait for programs that draw only when something
-// happened. A program on another platform writes the same few things for it and uses none of this.
+// ui_sdl: the SDL2 host (plan sections 4.3 and 12.5). Windows with one OpenGL 4.1 core context,
+// SDL's events as the core's (`to_event`), each said to be for the window it came to (`poll`), the
+// core's requests applied to the OS (`apply_requests`), the sizes a frame is laid out in, a clock
+// for `dt`, and a wait for programs that draw only when something happened. Several windows, the
+// pointer across them, owned and preview windows and the monitors are windows.ctx; the placement
+// rule is place.ctx. A program on another platform writes the same few things for it and uses
+// none of this.
 //
 // Units: the core works in device pixels, y down, and so does everything this host hands it. SDL
 // reports the pointer in window coordinates, which are device pixels where the program is DPI
@@ -9,7 +12,8 @@
 // multiplies them by `Sizes.pointer_scale`, device pixels a window coordinate, so the core gets
 // whole pixels. `Sizes.scale` is the other number, device pixels a logical unit (the monitor's
 // scale times the program's zoom), which goes into `ui::FrameInfo` and is what the core converts
-// the program's lengths by.
+// the program's lengths by. Each window has its own: a window on a monitor of another scale gets
+// that scale from `get_sizes` on its next frame.
 //
 // The system's theme (plan section 12.1): `get_system_theme` answers dark or light, and the host
 // turns the system's change into `Event::theme_changed`, which the program handles by assigning
@@ -22,6 +26,8 @@ namespace ui_sdl {
     // An SDL call that failed; `get_last_error` says why.
     error failed{ call: cstr }
     error bad_layout                               // this binding's structs are not SDL's size here
+    error too_many_windows                         // the host's table (MAX_WINDOWS) is full
+    error no_window                                // a handle of a window that is not open
 
     // Starts SDL's video. Windows is told first that the program handles each monitor's scaling
     // itself, so the window and the drawable are in real pixels and the core's scale does the rest.
@@ -36,17 +42,51 @@ namespace ui_sdl {
     // The message of the SDL call that failed last; SDL's, valid until the next SDL call.
     fn get_last_error { mut sdl: Sdl } -> cstr { return SDL_GetError{ &sdl } }
 
-    // A window with its GL context, and what the host keeps between frames.
+    const MAX_WINDOWS: usize = 16
+    const MAX_MONITORS: usize = 16
+
+    // A window of the host: its slot in the host's table and the slot's generation when it opened,
+    // so the handle of a window since removed names none. Two handles are the same window when
+    // they are equal.
+    struct Window { slot: u8 = 0, generation: u16 = 0 }
+
+    // The window `open_gl_window` opens, which lives as long as the host.
+    const MAIN_WINDOW: Window = Window{ slot = 0, generation = 0 }
+
+    // A window that takes the pointer and the keys, or a preview (`open_preview_window`): no
+    // frame, no focus, never in the taskbar, and never found under the pointer (`find_window_at`).
+    enum WindowKind: u8 { normal, preview }
+
+    // What the host keeps of a window.
+    struct WindowSlot {
+        sdl: ?*mut SdlWindow = null,               // null: the slot is free
+        id: u32 = 0,                               // SDL's window id, which its events carry
+        generation: u16 = 0,
+        kind: WindowKind = WindowKind::normal,
+        owner: ?Window = null,                     // set_owner's
+        raised: u64 = 0,                           // when it last came to the front: the order of windows no owner relates
+        opacity: f32 = 1.0,                        // a preview's, given while it is shown
+        counter: u64 = 0,                          // SDL's performance counter at its last get_dt
+    }
+
+    // The program's windows and the one GL context they share, and what the host keeps between
+    // frames.
     struct Host {
-        window: *mut Window,
         context: *mut GlContext,
+        windows: [MAX_WINDOWS]WindowSlot,
+        current: u8,                               // the window the context is current on
+        raises: u64,                               // the last `raised` given
+        offscreen: bool,                           // opened hidden, to draw offscreen: its windows count as shown
+        held: u32,                                 // the pointer buttons held, a bit each (SDL's numbers)
+        monitors: [MAX_MONITORS]Monitor, monitor_count: usize,   // as SDL listed them last
+        owners: OwnerCalls,                        // how set_owner reaches the window system
         cursors: [8]?*mut Cursor,                  // SDL's system cursors by ui::Cursor, made when first asked for
         cursor: ui::Cursor, has_cursor: bool,      // the cursor set last
         text_input: bool, text_rect: Rect,         // whether OS text input is on, and its rectangle
         copy: []mut u8,                            // the clipboard text going out, NUL-terminated for SDL
         paste: []mut u8, paste_len: usize, has_paste: bool,   // the clipboard text coming in
+        paste_window: Window,                      // the window whose frame asked for the paste
         cut: u64,                                  // clipboard bytes that did not fit `copy` or `paste`
-        counter: u64,                              // SDL's performance counter at the last get_dt
         watch: SystemWatch,                        // the system's theme: how it is asked, and its last answer
     }
 
@@ -57,10 +97,12 @@ namespace ui_sdl {
     // stay empty. `dark` is the last answer, which a change is told against.
     struct SystemWatch { windows: WindowsWatch = WindowsWatch{ .. }, macos: MacosWatch = MacosWatch{ .. }, linux: LinuxWatch = LinuxWatch{ .. }, dark: bool = false }
 
-    // Opens a window of `width` by `height` (window coordinates) with an OpenGL 4.1 core,
-    // forward-compatible context current on this thread, 8-bit RGBA, double-buffered, no depth.
-    // `hidden` makes no visible window, for drawing offscreen. `clipboard` is the most bytes of
-    // clipboard text the host carries each way; longer text is cut at a character and counted.
+    // Opens the host with its first window (MAIN_WINDOW), `width` by `height` window coordinates,
+    // centred, and an OpenGL 4.1 core, forward-compatible context current on this thread, 8-bit
+    // RGBA, double-buffered, no depth, which every window of the host draws with. `hidden` makes
+    // no visible window, for drawing offscreen; the windows added to it are hidden too. `clipboard`
+    // is the most bytes of clipboard text the host carries each way; longer text is cut at a
+    // character and counted.
     fn open_gl_window(S) {
         mut sdl: Sdl, realloc: alloc::Fn(S), mut heap: S,
         title: cstr, width: i32, height: i32, hidden: bool, resizable: bool, clipboard: u32,
@@ -100,12 +142,19 @@ namespace ui_sdl {
         }
         let mut watch = start_watch{ &sdl, cell = &cell[0] }
         watch.dark = read_system_dark{ &sdl, watch }
-        return Host{
-            window, context, cursors = [null; 8], cursor = ui::Cursor::arrow, has_cursor = false,
+        let mut host = Host{
+            context, windows = [WindowSlot{ .. }; 16], current = 0, raises = 1, offscreen = hidden, held = 0,
+            monitors = [Monitor{ .. }; 16], monitor_count = 0, owners = OwnerCalls{ .. },
+            cursors = [null; 8], cursor = ui::Cursor::arrow, has_cursor = false,
             text_input = false, text_rect = Rect{ x = 0, y = 0, w = 0, h = 0 },
-            copy, paste, paste_len = 0, has_paste = false, cut = 0,
-            counter = SDL_GetPerformanceCounter{ &sdl }, watch,
+            copy, paste, paste_len = 0, has_paste = false, paste_window = MAIN_WINDOW, cut = 0, watch,
         }
+        host.windows[0] = WindowSlot{
+            sdl = window, id = SDL_GetWindowID{ &sdl, window }, generation = 0, kind = WindowKind::normal,
+            owner = null, raised = 1, counter = SDL_GetPerformanceCounter{ &sdl }, ..
+        }
+        read_monitors{ &sdl, &host }
+        return host
     }
 
     // ---- the system's theme
@@ -140,28 +189,36 @@ namespace ui_sdl {
         return if host.watch.dark { SystemTheme::dark } else { SystemTheme::light }
     }
 
-    // Sets the window's title: text in the program's language (a message), which the window was
+    // Sets a window's title: text in the program's language (a message), which the window was
     // opened with a literal in place of. Text past 255 bytes is cut, at a character.
-    fn set_window_title { mut sdl: Sdl, host: Host, title: []u8 } {
+    fn set_window_title { mut sdl: Sdl, host: Host, window: Window, title: []u8 } {
+        let w = get_sdl_window{ host, window } ifnull { return }
         let mut buf: [256]u8
         let n = fit_utf8{ text = title, room = buf.len - 1 }
         slice::copy(u8){ dst = buf[..n], src = title[..n] }
         buf[n] = 0
-        SDL_SetWindowTitle{ &sdl, window = host.window, title = &buf[0] }
+        SDL_SetWindowTitle{ &sdl, window = w, title = &buf[0] }
     }
 
-    // Makes the window's title bar dark or light, to match the palette the program shows, where
+    // Makes a window's title bar dark or light, to match the palette the program shows, where
     // the OS lets a program choose: Windows (DWMWA_USE_IMMERSIVE_DARK_MODE) and macOS (the
     // window's appearance). On Linux the window manager draws it, and this does nothing.
-    fn set_window_theme { mut sdl: Sdl, host: Host, dark: bool } {
-        let mut info = WmInfo{ major = 2, minor = 0, patch = 18, pad = 0, subsystem = 0, window = null, rest = [0; 7] }
-        if SDL_GetWindowWMInfo{ &sdl, window = host.window, info = &info } == 0 { return }
-        let window = info.window ifnull { return }
+    fn set_window_theme { mut sdl: Sdl, host: Host, window: Window, dark: bool } {
+        let info = get_native_window{ &sdl, host, window } ifnull { return }
+        let native = info.window ifnull { return }
         match target::OS {
-            windows => { if info.subsystem == SYSWM_WINDOWS { set_windows_title_bar{ &sdl, watch = host.watch.windows, window, dark } } }
-            macos => { if info.subsystem == SYSWM_COCOA { set_macos_title_bar{ &sdl, watch = host.watch.macos, window, dark } } }
+            windows => { if info.subsystem == SYSWM_WINDOWS { set_windows_title_bar{ &sdl, watch = host.watch.windows, window = native, dark } } }
+            macos => { if info.subsystem == SYSWM_COCOA { set_macos_title_bar{ &sdl, watch = host.watch.macos, window = native, dark } } }
             linux => {}
         }
+    }
+
+    // The window system's own handle of a window (SDL_SysWMinfo), or null.
+    fn get_native_window { mut sdl: Sdl, host: Host, window: Window } -> ?WmInfo {
+        let w = get_sdl_window{ host, window } ifnull { return null }
+        let mut info = WmInfo{ major = 2, minor = 0, patch = 18, pad = 0, subsystem = 0, window = null, rest = [0; 7] }
+        if SDL_GetWindowWMInfo{ &sdl, window = w, info = &info } == 0 { return null }
+        return info
     }
 
     // The theme's event for a raw event that says the system's colours may have changed: the
@@ -193,6 +250,8 @@ namespace ui_sdl {
         return check_theme{ &sdl, &host }
     }
 
+    // Closes the host: every window, each before the windows that own it (the window system takes
+    // an owner's owned windows down with it), the context, and what the host made.
     fn close_window { mut sdl: Sdl, mut host: Host } {
         let mut i: usize = 0
         while i < 8 {
@@ -201,9 +260,30 @@ namespace ui_sdl {
             i = i + 1
         }
         if host.text_input { SDL_StopTextInput{ &sdl } }
+        if host.held != 0 { _ = SDL_CaptureMouse{ &sdl, enabled = 0 } }
         stop_watch{ &sdl, watch = &host.watch }
+        close_owner_calls{ &sdl, calls = &host.owners }
         SDL_GL_DeleteContext{ &sdl, context = host.context }
-        SDL_DestroyWindow{ &sdl, window = host.window }
+        let mut left = true
+        while left {
+            left = false
+            for k in 0..MAX_WINDOWS {
+                let w = host.windows[k].sdl ifnull { continue }
+                if owns_any{ host, slot = k } {
+                    left = true
+                    continue
+                }
+                SDL_DestroyWindow{ &sdl, window = w }
+                host.windows[k] = WindowSlot{ generation = host.windows[k].generation, .. }
+            }
+        }
+    }
+
+    // Whether an open window is owned by window slot `slot`.
+    fn owns_any { host: Host, slot: usize } -> bool {
+        let handle = make_handle{ host, slot }
+        for w in host.windows { if w.sdl != null and w.owner == handle { return true } }
+        return false
     }
 
     fn set_gl { mut sdl: Sdl, attr: GlAttr, value: i32 } -> ! {
@@ -216,12 +296,17 @@ namespace ui_sdl {
         return SDL_GL_GetProcAddress{ &sdl, name }
     }
 
-    // 1 waits for the vertical blank, 0 does not, -1 adapts. Fails when the driver cannot.
+    // 1 waits for the vertical blank, 0 does not, -1 adapts, for the window the context is current
+    // on. Fails when the driver cannot. `make_current` sets it for each window it switches to.
     fn set_swap_interval { mut sdl: Sdl, interval: i32 } -> ! {
         if SDL_GL_SetSwapInterval{ &sdl, interval } != 0 { return failed{ call = "SDL_GL_SetSwapInterval" } }
     }
 
-    fn swap { mut sdl: Sdl, host: Host } { SDL_GL_SwapWindow{ &sdl, window = host.window } }
+    // Shows what was drawn into a window: the context must be current on it (`make_current`).
+    fn swap { mut sdl: Sdl, host: Host, window: Window } {
+        let w = get_sdl_window{ host, window } ifnull { return }
+        SDL_GL_SwapWindow{ &sdl, window = w }
+    }
 
     // ---- sizes and time
 
@@ -230,48 +315,51 @@ namespace ui_sdl {
     // positions are multiplied by. `make_frame` fills a ui::FrameInfo from them.
     struct Sizes { width: i32, height: i32, scale: f32, pointer_scale: f32 }
 
-    // The sizes at `zoom`: the scale is the monitor's times the zoom, as plan section 2.8 has a tool
-    // do. The monitor's scale is the drawable's pixels per window coordinate where the OS scales the
-    // window (macOS), and the display's DPI over 96 where it does not (Windows, which `init` makes
-    // hand over real pixels).
-    fn get_sizes { mut sdl: Sdl, host: Host, zoom: f32 } -> Sizes {
+    // A window's sizes at `zoom`: the scale is the monitor's times the zoom, as plan section 2.8
+    // has a tool do. The monitor's scale is the drawable's pixels per window coordinate where the
+    // OS scales the window (macOS), and the display's (`get_display_scale`) where it does not.
+    fn get_sizes { mut sdl: Sdl, host: Host, window: Window, zoom: f32 } -> Sizes {
+        let z = if zoom > 0.0 { zoom } else { 1.0 }
+        let w = get_sdl_window{ host, window } ifnull { return Sizes{ width = 1, height = 1, scale = z, pointer_scale = 1.0 } }
         let mut ww: i32 = 0
         let mut wh: i32 = 0
-        SDL_GetWindowSize{ &sdl, window = host.window, w = &ww, h = &wh }
+        SDL_GetWindowSize{ &sdl, window = w, w = &ww, h = &wh }
         let mut pw: i32 = 0
         let mut ph: i32 = 0
-        SDL_GL_GetDrawableSize{ &sdl, window = host.window, w = &pw, h = &ph }
+        SDL_GL_GetDrawableSize{ &sdl, window = w, w = &pw, h = &ph }
         let window_w = if ww > 0 { @as(f32, ww) } else { 1.0 }
         let pixel_w = if pw > 0 { @as(f32, pw) } else { 1.0 }
         let per_window = pixel_w / window_w
-        let mut monitor: f32 = 1.0
-        if per_window > 1.01 {
-            monitor = per_window
-        } else {
-            let mut dpi: f32 = 0.0
-            let display = SDL_GetWindowDisplayIndex{ &sdl, window = host.window }
-            if display >= 0 and SDL_GetDisplayDPI{ &sdl, display, ddpi = &dpi, hdpi = null, vdpi = null } == 0 and dpi > 0.0 {
-                monitor = dpi / 96.0
-            }
-        }
-        let z = if zoom > 0.0 { zoom } else { 1.0 }
+        let monitor = if per_window > 1.01 { per_window } else { get_display_scale{ &sdl, display = SDL_GetWindowDisplayIndex{ &sdl, window = w } } }
         return Sizes{ width = if pw > 0 { pw } else { 1 }, height = if ph > 0 { ph } else { 1 }, scale = monitor * z, pointer_scale = per_window }
     }
 
-    // Makes the window's drawable `width` by `height` device pixels, or as near as the OS allows:
-    // a program that opens at its logical size and finds the monitor's scale, or a script. The
-    // window's coordinates are the pixels over `pointer_scale` (Sizes.pointer_scale).
-    fn set_window_size { mut sdl: Sdl, host: Host, width: i32, height: i32, pointer_scale: f32 } {
-        let s = if pointer_scale > 0.0 { 1.0 / pointer_scale } else { 1.0 }
-        SDL_SetWindowSize{ &sdl, window = host.window, w = @max(1, to_int{ v = @as(f32, width) * s }), h = @max(1, to_int{ v = @as(f32, height) * s }) }
+    // Window coordinates a logical unit on display `display`: its DPI over 96 where windows are
+    // placed in pixels (Windows, which `init` makes hand over real pixels, and X11), 1 on macOS,
+    // whose window coordinates are points; 1 where SDL does not know.
+    fn get_display_scale { mut sdl: Sdl, display: i32 } -> f32 {
+        if target::OS == Os::macos or display < 0 { return 1.0 }
+        let mut dpi: f32 = 0.0
+        if SDL_GetDisplayDPI{ &sdl, display, ddpi = &dpi, hdpi = null, vdpi = null } != 0 or not (dpi > 0.0) { return 1.0 }
+        return dpi / 96.0
     }
 
-    // The least size the user can make the window, in device pixels as `set_window_size` takes
+    // Makes a window's drawable `width` by `height` device pixels, or as near as the OS allows:
+    // a program that opens at its logical size and finds the monitor's scale, or a script. The
+    // window's coordinates are the pixels over `pointer_scale` (Sizes.pointer_scale).
+    fn set_window_size { mut sdl: Sdl, host: Host, window: Window, width: i32, height: i32, pointer_scale: f32 } {
+        let w = get_sdl_window{ host, window } ifnull { return }
+        let s = if pointer_scale > 0.0 { 1.0 / pointer_scale } else { 1.0 }
+        SDL_SetWindowSize{ &sdl, window = w, w = @max(1, to_int{ v = @as(f32, width) * s }), h = @max(1, to_int{ v = @as(f32, height) * s }) }
+    }
+
+    // The least size the user can make a window, in device pixels as `set_window_size` takes
     // them: a program passes its least logical size times the frame's scale, again when the scale
     // changes.
-    fn set_minimum_size { mut sdl: Sdl, host: Host, width: i32, height: i32, pointer_scale: f32 } {
+    fn set_minimum_size { mut sdl: Sdl, host: Host, window: Window, width: i32, height: i32, pointer_scale: f32 } {
+        let w = get_sdl_window{ host, window } ifnull { return }
         let s = if pointer_scale > 0.0 { 1.0 / pointer_scale } else { 1.0 }
-        SDL_SetWindowMinimumSize{ &sdl, window = host.window, min_w = @max(1, to_int{ v = @as(f32, width) * s }), min_h = @max(1, to_int{ v = @as(f32, height) * s }) }
+        SDL_SetWindowMinimumSize{ &sdl, window = w, min_w = @max(1, to_int{ v = @as(f32, width) * s }), min_h = @max(1, to_int{ v = @as(f32, height) * s }) }
     }
 
     // What the core is told about a frame: the surface in device pixels, the scale, and `dt`
@@ -280,12 +368,15 @@ namespace ui_sdl {
         return ui::FrameInfo{ width = sizes.width, height = sizes.height, scale = sizes.scale, dt }
     }
 
-    // Seconds since the last call (or since the window opened), from SDL's performance counter.
-    fn get_dt { mut sdl: Sdl, mut host: Host } -> f32 {
+    // Seconds since the window's last call (or since it opened), from SDL's performance counter:
+    // each window's Ui has its own frames.
+    fn get_dt { mut sdl: Sdl, mut host: Host, window: Window } -> f32 {
+        let slot = find_slot{ host, window } ifnull { return 0.0 }
         let now = SDL_GetPerformanceCounter{ &sdl }
         let frequency = SDL_GetPerformanceFrequency{ &sdl }
-        let ticks = if now > host.counter { now - host.counter } else { 0 }
-        host.counter = now
+        let last = host.windows[slot].counter
+        let ticks = if now > last { now - last } else { 0 }
+        host.windows[slot].counter = now
         if frequency == 0 { return 0.0 }
         return @as(f32, @as(f64, ticks) / @as(f64, frequency))
     }
@@ -297,6 +388,9 @@ namespace ui_sdl {
         if frequency == 0 { return 0.0 }
         return @as(f64, SDL_GetPerformanceCounter{ &sdl }) / @as(f64, frequency)
     }
+
+    // Waits `ms` milliseconds: a headless program that paces its frames.
+    fn wait_ms { mut sdl: Sdl, ms: u32 } { SDL_Delay{ &sdl, ms } }
 
     // How many milliseconds a host that draws only when something happened waits for an event
     // after a frame with `requests`, `since` seconds after it was drawn: 0 when the frame asked to
@@ -325,12 +419,16 @@ namespace ui_sdl {
     // ---- events
 
     // An event as the host sees it: what the core takes (to_event), and what the program handles
-    // itself (quit, close, resized, exposed, theme_changed).
+    // itself (quit, close, resized, moved, exposed, display_changed, monitors_changed,
+    // theme_changed).
     union Event {
         quit,                                      // the last window closed, or the OS asked
         close,                                     // the window's close button
         resized{ width: i32, height: i32 },        // window coordinates: get_sizes has the rest
+        moved{ x: i32, y: i32 },                   // the window's new place on the desktop
         exposed,                                   // the window needs drawing again
+        display_changed,                           // the window went to another display: its scale may differ
+        monitors_changed,                          // a monitor came, went or moved; the windows on one that went were placed again
         focus{ gained: bool },
         leave,                                     // the pointer left the window
         key{ down: bool, repeat: bool, keycode: i32, mods: u16 },
@@ -343,41 +441,79 @@ namespace ui_sdl {
         other{ kind: u32 },                        // anything else, by SDL's event type
     }
 
+    // An event and the window it is for: the one SDL said, by its window id. Null for what is no
+    // window's (quit, a change of the monitors or of the system's theme) and for a window the
+    // program has removed since.
+    struct Routed { window: ?Window, event: Event }
+
     // The next event, or null when none is pending. A paste the core asked for comes first, then
     // a change of the system's theme.
-    fn poll { mut sdl: Sdl, mut host: Host } -> ?Event {
+    fn poll { mut sdl: Sdl, mut host: Host } -> ?Routed {
         if let p = take_paste{ &host } { return p }
-        if let c = take_bus_change{ &sdl, &host } { return c }
+        if let c = take_bus_change{ &sdl, &host } { return Routed{ window = null, event = c } }
         let mut raw: RawEvent
         if SDL_PollEvent{ &sdl, event = &raw } == 0 { return null }
-        if let c = take_theme_event{ &sdl, &host, raw } { return c }
-        return decode{ &sdl, raw }
+        return route{ &sdl, &host, raw }
     }
 
     // The next event, waiting up to `timeout` milliseconds for one: for a program that draws only
     // when something happened (or the core asked to animate). Null when none came. On Linux the
     // wait is cut into LINUX_WATCH_MS pieces, between which the portal's signal is looked for.
-    fn wait_event { mut sdl: Sdl, mut host: Host, timeout: i32 } -> ?Event {
+    fn wait_event { mut sdl: Sdl, mut host: Host, timeout: i32 } -> ?Routed {
         if let p = take_paste{ &host } { return p }
         let mut left = timeout
         while true {
-            if let c = take_bus_change{ &sdl, &host } { return c }
+            if let c = take_bus_change{ &sdl, &host } { return Routed{ window = null, event = c } }
             let piece = if target::OS == Os::linux and host.watch.linux.connection != null and left > LINUX_WATCH_MS { LINUX_WATCH_MS } else { left }
             let mut raw: RawEvent
-            if SDL_WaitEventTimeout{ &sdl, event = &raw, timeout = piece } != 0 {
-                if let c = take_theme_event{ &sdl, &host, raw } { return c }
-                return decode{ &sdl, raw }
-            }
+            if SDL_WaitEventTimeout{ &sdl, event = &raw, timeout = piece } != 0 { return route{ &sdl, &host, raw } }
             left = left - piece
             if left <= 0 { break }
         }
-        return take_bus_change{ &sdl, &host }
+        if let c = take_bus_change{ &sdl, &host } { return Routed{ window = null, event = c } }
+        return null
     }
 
-    fn take_paste { mut host: Host } -> ?Event {
+    fn take_paste { mut host: Host } -> ?Routed {
         if not host.has_paste { return null }
         host.has_paste = false
-        return Event::paste{ text = host.paste[..host.paste_len] }
+        let window = if find_slot{ host, window = host.paste_window } != null { host.paste_window } else { MAIN_WINDOW }
+        return Routed{ window, event = Event::paste{ text = host.paste[..host.paste_len] } }
+    }
+
+    // A raw event as the host hands it over: its window found by SDL's id, the pointer kept while
+    // a button is held, a window raised when it gains the focus, the monitors read again (and the
+    // windows on one that went placed again) when they change.
+    fn route { mut sdl: Sdl, mut host: Host, raw: RawEvent } -> Routed {
+        if let c = take_theme_event{ &sdl, &host, raw } { return Routed{ window = null, event = c } }
+        let event = decode{ &sdl, raw }
+        let window = find_window{ host, id = get_event_window_id{ raw } }
+        match event {
+            button{ down, button } => { hold_pointer{ &sdl, &host, button, down } }
+            focus{ gained } => {
+                if gained {
+                    if let w = window { raise_window{ &host, window = w } }
+                } else {
+                    check_pointer{ &sdl, &host }
+                }
+            }
+            monitors_changed => { follow_monitors{ &sdl, &host } }
+            else => {}
+        }
+        return Routed{ window, event }
+    }
+
+    // SDL's id of the window a raw event is for, or 0 when it is no window's.
+    fn get_event_window_id { raw: RawEvent } -> u32 {
+        let kind = raw.kind
+        if kind == WINDOWEVENT { return raw.window.window_id }
+        if kind == KEYDOWN or kind == KEYUP { return raw.key.window_id }
+        if kind == TEXTINPUT or kind == TEXTEDITING { return raw.text.window_id }
+        if kind == MOUSEMOTION { return raw.motion.window_id }
+        if kind == MOUSEBUTTONDOWN or kind == MOUSEBUTTONUP { return raw.button.window_id }
+        if kind == MOUSEWHEEL { return raw.wheel.window_id }
+        if kind == DROPFILE or kind == DROPTEXT { return raw.drop.window_id }
+        return 0
     }
 
     fn decode { mut sdl: Sdl, raw: RawEvent } -> Event {
@@ -386,11 +522,18 @@ namespace ui_sdl {
         if kind == WINDOWEVENT {
             let w = raw.window
             if w.event == WINDOWEVENT_SIZE_CHANGED { return Event::resized{ width = w.data1, height = w.data2 } }
+            if w.event == WINDOWEVENT_MOVED { return Event::moved{ x = w.data1, y = w.data2 } }
             if w.event == WINDOWEVENT_FOCUS_GAINED { return Event::focus{ gained = true } }
             if w.event == WINDOWEVENT_FOCUS_LOST { return Event::focus{ gained = false } }
             if w.event == WINDOWEVENT_LEAVE { return Event::leave }
-            if w.event == WINDOWEVENT_EXPOSED { return Event::exposed }
+            if w.event == WINDOWEVENT_EXPOSED or w.event == WINDOWEVENT_SHOWN { return Event::exposed }
+            if w.event == WINDOWEVENT_DISPLAY_CHANGED { return Event::display_changed }
             if w.event == WINDOWEVENT_CLOSE { return Event::close }
+            return Event::other{ kind }
+        }
+        if kind == DISPLAYEVENT {
+            let d = raw.display
+            if d.event == DISPLAYEVENT_CONNECTED or d.event == DISPLAYEVENT_DISCONNECTED or d.event == DISPLAYEVENT_MOVED { return Event::monitors_changed }
             return Event::other{ kind }
         }
         if kind == KEYDOWN or kind == KEYUP {
@@ -515,14 +658,15 @@ namespace ui_sdl {
         return m
     }
 
+
     // ---- requests
 
-    // Applies what the core asked for after a frame: the system cursor, OS text input on or off with
-    // the caret's rectangle (device pixels, divided by `pointer_scale` into window coordinates), the
-    // clipboard set from `copy`, and on `paste` the clipboard read into the host, which `poll` hands
-    // over next as Event::paste. Nothing is done twice: the cursor and text input change only when
-    // the request does.
-    fn apply_requests { mut sdl: Sdl, mut host: Host, requests: ui::Requests, pointer_scale: f32 } {
+    // Applies what the core asked for after a frame of `window`: the system cursor, OS text input
+    // on or off with the caret's rectangle (device pixels, divided by `pointer_scale` into window
+    // coordinates), the clipboard set from `copy`, and on `paste` the clipboard read into the
+    // host, which `poll` hands over next as Event::paste for that window. Nothing is done twice:
+    // the cursor and text input change only when the request does.
+    fn apply_requests { mut sdl: Sdl, mut host: Host, window: Window, requests: ui::Requests, pointer_scale: f32 } {
         set_cursor{ &sdl, &host, cursor = requests.cursor }
         if requests.text_input {
             let s = if pointer_scale > 0.0 { 1.0 / pointer_scale } else { 1.0 }
@@ -541,7 +685,10 @@ namespace ui_sdl {
             host.text_input = false
         }
         if requests.copy.len > 0 { set_clipboard{ &sdl, &host, text = requests.copy } }
-        if requests.paste { read_clipboard{ &sdl, &host } }
+        if requests.paste {
+            read_clipboard{ &sdl, &host }
+            host.paste_window = window
+        }
     }
 
     fn to_int { v: f32 } -> i32 {

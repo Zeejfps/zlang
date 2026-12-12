@@ -1,0 +1,458 @@
+// Several windows in one program (plan section 12.5), on ui/desk: a main window and a second
+// window, each with its own Ui at its own scale, and cards dragged from one to the other; a tools
+// window the main window owns (above it, never in its way, out of the taskbar); and a preview
+// window, borderless and without the focus, that follows a drag outside both. Idle, no window
+// draws.
+//
+//   kotor/tools/ctxc run ui/samples/windows                                  windows; close the main one to quit
+//   kotor/tools/ctxc run ui/samples/windows -- --second-zoom 1.5             the second window at 1.5 times the main's scale
+//   kotor/tools/ctxc run ui/samples/windows -- --headless --script ui/samples/windows/tour.txt --shots ui/out
+//
+//   --second-zoom Z   the second window's zoom on the main window's (default 1): two scales on one
+//                     monitor, as two monitors of different scales would give
+//   --shots DIR       when it stops, write each window's last frame as DIR/windows-NAME.png (main,
+//                     second, tools, preview)
+//   and the options every program on ui/desk takes (ui/desk/options.ctx): --font, --lang, --theme,
+//   --scale, --size (the main window, default 520x600), --script, --frames, --headless, --shot.
+//
+// The drag: a card pressed and moved starts it in the window it is in, which keeps the pointer
+// while the button is held (ui_sdl's capture). Each frame of that window the pointer's place on the
+// desktop is found (`ui_sdl::get_screen_pointer`) and the window under it (`ui_sdl::find_window_at`);
+// over the other list's window, that window is told where (`ui_sdl::to_window_pixels`) and owed a
+// frame, and draws where the card would go; over no window, the preview window is moved there and
+// shown. Letting go over the other window moves the card. A script cannot move the system's pointer,
+// so in a scripted run the desktop point is the source window's own pointer on the desktop
+// (`ui_sdl::to_screen_point`), which is what the capture gives a real drag too; headless, the
+// hidden windows are placed and sized as they would be shown, so the geometry is the same.
+//
+// It exits 0 when every frame was well formed, GL and the font library refused nothing and every
+// line of the script held; 1 otherwise, saying why.
+
+use std::{Args, Fs, Io, Mem, arena, io, mem, slice, utf8}
+
+const PROGRAM: []u8 = "windows"
+const CARDS: usize = 6
+const UIS: usize = 4                            // main, second, tools, preview: the slots they open at
+const SECOND_WIDTH: f32 = 420.0
+const SECOND_HEIGHT: f32 = 440.0
+const TOOLS_WIDTH: f32 = 300.0
+const TOOLS_HEIGHT: f32 = 130.0
+const CARD_WIDTH: f32 = 200.0
+const CARD_HEIGHT: f32 = 40.0
+const DRAG_START: i32 = 6                      // device pixels a press moves before it is a drag
+
+// A card's key (its id; plain, never drawn) and colour.
+struct Card { key: []u8, color: ui::Color }
+const CARD_LIST: [6]Card = [
+    Card{ key = "red", color = ui::Color{ r = 200, g = 70, b = 70, a = 255 } },
+    Card{ key = "green", color = ui::Color{ r = 60, g = 150, b = 90, a = 255 } },
+    Card{ key = "blue", color = ui::Color{ r = 60, g = 110, b = 200, a = 255 } },
+    Card{ key = "amber", color = ui::Color{ r = 200, g = 140, b = 40, a = 255 } },
+    Card{ key = "violet", color = ui::Color{ r = 130, g = 80, b = 190, a = 255 } },
+    Card{ key = "teal", color = ui::Color{ r = 40, g = 140, b = 150, a = 255 } },
+]
+
+struct Options { host: ui_desk::Options, second_zoom: f32, shots: ?[]u8 }
+
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args } -> i32 {
+    let opts = read_options{ &io, args } ifnull {
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: windows [--second-zoom Z] [--shots DIR] [--font PATH] [--lang TAG] [--theme dark|light|system] [--scale S] [--size WxH] [--script PATH] [--frames N] [--headless] [--shot PATH]" } }
+        return 2
+    }
+    let buf = mem::reserve{ &mem, size = 536870912 } ifnull {
+        io::eprintln{ &io, s = utf8::from_literal{ "windows: out of memory" } }
+        return 1
+    }
+    let mut heap = arena::new{ buf }
+    let mut lib = ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } } iferr {
+        io::eprintln{ &io, s = utf8::from_literal{ "windows: the font library did not start" } }
+        return 1
+    }
+    defer ui_fonts::close{ &lib }
+    let font = ui_fonts::add_text_face{ &lib, path = opts.host.font }
+    let face = font.face ifnull {
+        io::print_fmt{ &io, text = @fmt("windows: no font it can read at {}. Pass --font PATH to a TrueType or OpenType file.\n", font.path) }
+        return 1
+    }
+    let lang = if let tag = opts.host.lang { l10n::pick_tag{ tag } } else { ui_sdl::get_preferred_languages{ &sdl } }
+    _ = ui_fonts::add_fallback_files{ &lib, script = l10n::get_script_for{ lang } }
+    let mut log: [16384]u8
+    let code = run{ &io, &fs, &sdl, &lib, face, &heap, opts, lang, log = log[..] } iferr err{ error } {
+        ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
+        return 1
+    }
+    io::flush{ &io }
+    return code
+}
+
+fn read_options { mut io: Io, args: Args } -> ?Options {
+    let mut o = Options{ host = ui_desk::make_options{ width = 520.0, height = 600.0, theme = ui::ThemeChoice::dark }, second_zoom = 1.0, shots = null }
+    let mut i: usize = 0
+    while i < args.len {
+        match ui_desk::read_option{ &io, program = PROGRAM, args, at = i, opts = &o.host } {
+            taken{ next } => {
+                i = next
+                continue
+            }
+            bad => { return null }
+            other => {}
+        }
+        let a = args[i]
+        let v = ui_desk::get_value{ &io, program = PROGRAM, args, at = i } ifnull { return null }
+        i = i + 2
+        if slice::eq_bytes{ a, b = "--second-zoom" } {
+            let z = ui_test::parse_decimal{ s = v } ifnull { return null }
+            if not (z > 0.0) or z > 4.0 { return null }
+            o.second_zoom = z
+        } else if slice::eq_bytes{ a, b = "--shots" } {
+            o.shots = v
+        } else {
+            ui_desk::say_unknown{ &io, program = PROGRAM, option = a }
+            return null
+        }
+    }
+    ui_desk::finish_options{ opts = &o.host }
+    return o
+}
+
+// ---- the program's state
+
+// A card on its way: which, from which list, and where it is: over the other list's window (at a
+// point in its device pixels), or over no window.
+struct Drag { card: usize, from: u8, over: ?ui_sdl::Window, at: ui_sdl::Point }
+
+struct Sample {
+    sides: [6]u8,                                  // the list each card is in: 0 the main window's, 1 the second's
+    drag: ?Drag,
+    second: ?ui_sdl::Window, tools: ?ui_sdl::Window, preview: ui_sdl::Window,
+    preview_shown: bool, translucent: bool,
+    scale: f32, second_zoom: f32,
+    pressed: u32,                                  // the tools window's button
+    theme: ui::ThemeChoice, system_dark: bool,
+    dark: [4]?bool,                                // the palette each window's Ui and title bar were given last, by slot
+}
+
+fn run {
+    mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, face: ui_fonts::Face, mut heap: arena::Arena,
+    opts: Options, lang: l10n::Lang, log: []mut u8,
+} -> !i32 {
+    let mut desk = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "Windows", opts = opts.host, least_width = 360.0, least_height = 300.0, log }
+    defer ui_desk::close{ &desk, &sdl }
+    ui_sdl::set_window_title{ &sdl, host = desk.host, window = ui_sdl::MAIN_WINDOW, title = tr::main_title{ lang } }
+    let provider = ui_fonts::get_provider{ lib = &lib }
+    desk.provider = provider
+    let a = try make_window_ui{ &lib, &heap, face, provider, lang }
+    let b = try make_window_ui{ &lib, &heap, face, provider, lang }
+    let c = try make_window_ui{ &lib, &heap, face, provider, lang }
+    let d = try make_window_ui{ &lib, &heap, face, provider, lang }
+    let mut uis: [4]ui::Ui = [a, b, c, d]
+
+    let mut s = Sample{
+        sides = [0, 0, 0, 0, 1, 1], drag = null, second = null, tools = null, preview = ui_sdl::MAIN_WINDOW,
+        preview_shown = false, translucent = true, scale = opts.host.scale, second_zoom = opts.second_zoom, pressed = 0,
+        theme = opts.host.theme, system_dark = ui_sdl::get_system_theme{ &sdl, host = &desk.host } == ui_sdl::SystemTheme::dark, dark = [null; 4],
+    }
+    try open_second{ &s, &desk, &sdl, lang }
+    try open_tools{ &s, &desk, &sdl, lang }
+    s.preview = try ui_desk::open_preview{ &desk, &sdl, width = CARD_WIDTH, height = CARD_HEIGHT, zoom = opts.host.scale, opacity = 0.75 }
+
+    let script_failed = ui_desk::run{ &desk, &sdl, &io, &fs, &heap, uis = uis[..], opts = opts.host, program = take_turn{ &s, _ } }
+    if let dir = opts.shots {
+        let names: [4][]u8 = ["main", "second", "tools", "preview"]
+        let mut windows: [16]ui_sdl::Window
+        let n = ui_sdl::list_windows{ host = desk.host, into = windows[..] }
+        for w in windows[..n] {
+            let slot = @as(usize, w.slot)
+            if slot >= UIS { continue }
+            let mut path: [1024]u8
+            let len = write_path{ into = path[..], dir, name = names[get_role{ s, window = w }] }
+            if not ui_desk::write_shot{ &desk, &sdl, &io, &fs, &heap, ui = &uis[slot], window = w, path = path[..len] } { desk.failed = true }
+        }
+    }
+    let st = lib.stats
+    let refused = st.too_big + st.unknown + st.sizes_full + st.bad_layout + st.failed + st.bad_bitmap + st.truncated + st.bad_size + st.fallbacks_full
+    io::print_fmt{ &io, text = @fmt("windows: {} frames, {} not well formed, {} shapes dropped in staging; fonts: {} refused, {} characters missing\n",
+        desk.frames, desk.unclean, desk.dropped, refused, st.missing) }
+    let ok = ui_desk::is_clean{ desk } and script_failed == 0 and refused == 0
+    return if ok { 0 } else { 1 }
+}
+
+// A Ui for one window: the text face, the fonts' provider and the language.
+fn make_window_ui { mut lib: ui_fonts::Library, mut heap: arena::Arena, face: ui_fonts::Face, provider: ui::TextProvider, lang: l10n::Lang } -> !ui::Ui {
+    let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }
+    let text_font = ui_fonts::make_font{ &lib, &ui, face } ifnull { return ui_fonts::closed }
+    ui::set_provider{ &ui, provider }
+    ui.theme.font = text_font
+    ui.lang = lang
+    return ui
+}
+
+// `DIR/windows-NAME.png` into `into`; how many bytes.
+fn write_path { into: []mut u8, dir: []u8, name: []u8 } -> usize {
+    let mut n: usize = 0
+    let parts: [4][]u8 = [dir, "/windows-", name, ".png"]
+    for p in parts {
+        for c in p {
+            if n < into.len {
+                into[n] = c
+                n = n + 1
+            }
+        }
+    }
+    return n
+}
+
+// The second window: to the right of the main one, by the placement rule (ui_sdl::place_window),
+// at its own zoom.
+fn open_second { mut s: Sample, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, lang: l10n::Lang } -> ! {
+    let zoom = s.scale * s.second_zoom
+    let mut place = ui_sdl::get_window_placement{ &sdl, host = desk.host, window = ui_sdl::MAIN_WINDOW }
+    place.x = place.x + place.width + 24.0 * s.scale
+    place.width = SECOND_WIDTH * zoom
+    place.height = SECOND_HEIGHT * zoom
+    let window = try ui_desk::add_window{ &desk, &sdl, title = "Second", width = SECOND_WIDTH, height = SECOND_HEIGHT, zoom,
+        least_width = 300.0, least_height = 240.0, owner = null, place }
+    ui_sdl::set_window_title{ &sdl, host = desk.host, window, title = tr::second_title{ lang } }
+    s.second = window
+}
+
+// The tools window, owned by the main one, over its top right corner: it stays above the main
+// window, which still takes the pointer and the keys around it.
+fn open_tools { mut s: Sample, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, lang: l10n::Lang } -> ! {
+    let mut place = ui_sdl::get_window_placement{ &sdl, host = desk.host, window = ui_sdl::MAIN_WINDOW }
+    place.x = place.x + place.width - (TOOLS_WIDTH + 16.0) * s.scale
+    place.y = place.y + 16.0 * s.scale
+    place.width = TOOLS_WIDTH * s.scale
+    place.height = TOOLS_HEIGHT * s.scale
+    let window = try ui_desk::add_window{ &desk, &sdl, title = "Tools", width = TOOLS_WIDTH, height = TOOLS_HEIGHT, zoom = s.scale,
+        least_width = 200.0, least_height = 100.0, owner = ui_sdl::MAIN_WINDOW, place }
+    ui_sdl::set_window_title{ &sdl, host = desk.host, window, title = tr::tools_title{ lang } }
+    s.tools = window
+}
+
+// Which window `window` is: 0 the main, 1 the second, 2 the tools, 3 the preview.
+fn get_role { s: Sample, window: ui_sdl::Window } -> usize {
+    if window == ui_sdl::MAIN_WINDOW { return 0 }
+    if s.second == window { return 1 }
+    if s.tools == window { return 2 }
+    return 3
+}
+
+// ---- the turns
+
+fn take_turn { mut s: Sample, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut ui: ui::Ui, turn: ui_desk::Turn } -> ui_desk::Reply {
+    match turn {
+        frame{ window } => {
+            follow_theme{ &s, &desk, &sdl, &ui, window }
+            let before = @hash(s.sides) +% @hash(s.pressed)
+            match get_role{ s, window } {
+                0 => { show_list{ &s, &desk, &sdl, &ui, window, side = 0 } }
+                1 => { show_list{ &s, &desk, &sdl, &ui, window, side = 1 } }
+                2 => { show_tools{ &s, &ui } }
+                else => { show_preview{ &s, &ui } }
+            }
+            return ui_desk::Reply{ changed = @hash(s.sides) +% @hash(s.pressed) != before, .. }
+        }
+        event{ window, event } => {
+            match event {
+                theme_changed{ theme } => { s.system_dark = theme == ui_sdl::SystemTheme::dark }
+                close => {
+                    // The second and the tools window close; the main one's close ends the program.
+                    if let w = window { close_window{ &s, &desk, &sdl, window = w } }
+                    return ui_desk::Reply{ changed = true, .. }
+                }
+                else => {}
+            }
+        }
+        else => {}
+    }
+    return ui_desk::Reply{ .. }
+}
+
+// The palette asked for, given to each window's Ui and title bar when it changes.
+fn follow_theme { mut s: Sample, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut ui: ui::Ui, window: ui_sdl::Window } {
+    let dark = ui::is_choice_dark{ choice = s.theme, system_dark = s.system_dark }
+    let slot = @as(usize, window.slot)
+    if slot >= UIS or s.dark[slot] == dark { return }
+    ui::set_theme{ &ui, theme = if dark { ui::make_dark_theme{} } else { ui::make_light_theme{} } }
+    if not desk.headless { ui_sdl::set_window_theme{ &sdl, host = desk.host, window, dark } }
+    s.dark[slot] = dark
+}
+
+// Closes the second or the tools window; the second's cards go back to the main window.
+fn close_window { mut s: Sample, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, window: ui_sdl::Window } {
+    let role = get_role{ s, window }
+    if role == 1 {
+        for &side in s.sides { side = 0 }
+        s.drag = null
+        s.second = null
+    } else if role == 2 {
+        s.tools = null
+    } else {
+        return
+    }
+    s.dark[@as(usize, window.slot)] = null
+    ui_desk::remove_window{ &desk, &sdl, window }
+}
+
+// A list of cards (`side` 0 the main window's, 1 the second's): its heading, the cards (each can
+// be dragged), and where a card dragged from the other window would go.
+fn show_list { mut s: Sample, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut ui: ui::Ui, window: ui_sdl::Window, side: u8 } {
+    let t = ui.theme
+    let lang = ui.lang
+    let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 16.0 }, gap = 10.0, fill = t.background, .. }, .. } }
+    ui::add_text{ &ui, text = if side == 0 { tr::main_heading{ lang } } else { tr::second_heading{ lang } }, style = ui::TextStyle{ size = t.font_size * 1.3, .. }, box = ui::Box{ .. } }
+    let mut count: i64 = 0
+    for k in s.sides { if k == side { count = count + 1 } }
+    ui::write_fmt{ &ui, text = tr::card_count{ lang, count, _ } }
+    let counted = ui::take_text{ &ui }
+    ui::add_text{ &ui, text = counted, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+    ui::describe{ &ui, id = ui::NO_ID, role = ui::Role::label, label = "cards", value = @as(f32, count), flags = 0 }
+    let zoom = desk.windows[@as(usize, window.slot)].zoom
+    ui::write_fmt{ &ui, text = tr::zoom{ lang, percent = @as(i64, @round(i32, zoom * 100.0)), _ } }
+    let zoomed = ui::take_text{ &ui }
+    ui::add_text{ &ui, text = zoomed, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+    ui::add_text{ &ui, text = tr::hint{ lang }, style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+    if side == 0 { show_switches{ &s, &desk, &sdl, &ui } }
+
+    let mut held = false
+    for card in 0..CARDS {
+        if s.sides[card] != side { continue }
+        let it = show_card{ &ui, card, faded = if let d = s.drag { d.card == card } else { false } }
+        if let d = s.drag {
+            if d.card == card { held = it.held }
+        } else if it.held and (it.drag_x >= DRAG_START or it.drag_x <= -DRAG_START or it.drag_y >= DRAG_START or it.drag_y <= -DRAG_START) {
+            s.drag = Drag{ card, from = side, over = null, at = ui_sdl::Point{ x = 0, y = 0 } }
+            held = true
+        }
+    }
+    if let d = s.drag {
+        if d.from != side and d.over == window { show_drop{ &ui, card = d.card, at = d.at } }
+    }
+    ui::end{ &ui, scope = col }
+    if let d = s.drag {
+        if d.from == side { follow_drag{ &s, &desk, &sdl, &ui, window, held } }
+    }
+}
+
+// The main window's switches: the second window, the tools window, the preview's translucency.
+fn show_switches { mut s: Sample, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut ui: ui::Ui } {
+    let lang = ui.lang
+    let mut second = s.second != null
+    if ui::add_checkbox{ &ui, label = tr::second_window{ lang }, value = &second, opts = ui::Opts{ id = "second window", .. } } {
+        if let w = s.second { close_window{ &s, &desk, &sdl, window = w } } else { open_second{ &s, &desk, &sdl, lang } iferr {} }
+    }
+    let mut tools = s.tools != null
+    if ui::add_checkbox{ &ui, label = tr::tools_window{ lang }, value = &tools, opts = ui::Opts{ id = "tools window", .. } } {
+        if let w = s.tools { close_window{ &s, &desk, &sdl, window = w } } else { open_tools{ &s, &desk, &sdl, lang } iferr {} }
+    }
+    _ = ui::add_checkbox{ &ui, label = tr::translucent{ lang }, value = &s.translucent, opts = ui::Opts{ id = "translucent", .. } }
+}
+
+// A card: its colour, its name, faded while it is being dragged. What happened to it.
+fn show_card { mut ui: ui::Ui, card: usize, faded: bool } -> ui::Interaction {
+    let c = CARD_LIST[card]
+    let id = ui::make_id{ ui, name = c.key }
+    let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+        width = ui::fix{ size = CARD_WIDTH }, height = ui::fix{ size = CARD_HEIGHT }, padding = ui::inset{ by = 10.0 },
+        align_y = ui::Align::center, fill = c.color, radius = ui::round{ radius = 6.0 }, opacity = if faded { 0.35 } else { 1.0 }, .. } }
+    ui::add_text{ &ui, text = get_card_name{ lang = ui.lang, card }, style = ui::TextStyle{ color = ui::Color{ r = 255, g = 255, b = 255, a = 255 }, .. }, box = ui::Box{ .. } }
+    ui::end{ &ui, scope = el }
+    ui::describe{ &ui, id, role = ui::Role::button, label = c.key, value = 0.0, flags = 0 }
+    return ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+}
+
+// Where a card dragged from the other window would go: the card itself under the pointer, and
+// what letting go does.
+fn show_drop { mut ui: ui::Ui, card: usize, at: ui_sdl::Point } {
+    let t = ui.theme
+    let w = ui::to_pixels{ ui, length = CARD_WIDTH }
+    let h = ui::to_pixels{ ui, length = CARD_HEIGHT }
+    let ring = ui::to_pixels{ ui, length = 2.0 }
+    let rect = ui::Rect{ x = ui::sub_pixels{ a = at.x, b = w / 2 }, y = ui::sub_pixels{ a = at.y, b = h / 2 }, w, h }
+    let c = CARD_LIST[card].color
+    ui::paint_rect{ &ui, rect, style = ui::RectStyle{ fill = ui::Color{ r = c.r, g = c.g, b = c.b, a = 160 }, radius = ui::round{ radius = ui::to_pixels_f32{ ui, length = 6.0 } },
+        border = ui::Sides{ top = ring, right = ring, bottom = ring, left = ring }, border_color = ui::SideColors{ top = t.accent, right = t.accent, bottom = t.accent, left = t.accent } } }
+    ui::add_text{ &ui, text = tr::drop_here{ lang = ui.lang }, style = ui::TextStyle{ color = t.accent, .. }, box = ui::Box{ .. } }
+}
+
+// The drag, from a frame of the window it started in: where the pointer is on the desktop, the
+// window under it, the other window told and owed a frame, the preview window moved and shown
+// over no window; and on letting go over the other window, the card moved there.
+fn follow_drag { mut s: Sample, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut ui: ui::Ui, window: ui_sdl::Window, held: bool } {
+    let d = s.drag ifnull { return }
+    let target = if d.from == 0 { s.second } else { ui_sdl::MAIN_WINDOW }
+    let pointer = ui::get_pointer{ ui }
+    let mut screen = ui_sdl::to_screen_point{ &sdl, host = desk.host, window, x = pointer.x, y = pointer.y }
+    if not desk.scripted {
+        let p = ui_sdl::get_screen_pointer{ &sdl }
+        screen = ui_sdl::Point{ x = p.x, y = p.y }
+    }
+    let found = ui_sdl::find_window_at{ &sdl, host = desk.host, x = screen.x, y = screen.y }
+    let over = if found != null and found == target { found } else { null }
+    if let old = d.over { ui_desk::owe_frame{ &desk, window = old } }
+    let mut next = Drag{ card = d.card, from = d.from, over, at = ui_sdl::Point{ x = 0, y = 0 } }
+    if let o = over {
+        next.at = ui_sdl::to_window_pixels{ &sdl, host = desk.host, window = o, x = screen.x, y = screen.y }
+        ui_desk::owe_frame{ &desk, window = o }
+    }
+    s.drag = next
+    // The preview: shown at the pointer over no window of the program.
+    let outside = found == null and held
+    if outside {
+        ui_sdl::move_window{ &sdl, host = desk.host, window = s.preview, x = screen.x + 12, y = screen.y + 12 }
+        if not s.preview_shown {
+            ui_sdl::show_window{ &sdl, host = &desk.host, window = s.preview }
+            s.preview_shown = true
+        }
+        ui_desk::owe_frame{ &desk, window = s.preview }
+    } else if s.preview_shown {
+        ui_sdl::hide_window{ &sdl, host = desk.host, window = s.preview }
+        s.preview_shown = false
+    }
+    if held { return }
+    if over != null { s.sides[d.card] = if d.from == 0 { 1 } else { 0 } }
+    s.drag = null
+}
+
+// The preview window: the card being dragged, filling it.
+fn show_preview { mut s: Sample, mut ui: ui::Ui } {
+    let t = ui.theme
+    let d = s.drag ifnull {
+        let el = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, fill = t.background, .. }, .. } }
+        ui::end{ &ui, scope = el }
+        return
+    }
+    let c = CARD_LIST[d.card]
+    let el = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 10.0 }, align_y = ui::Align::center,
+        fill = c.color, opacity = if s.translucent { 0.8 } else { 1.0 }, .. }, .. } }
+    ui::add_text{ &ui, text = get_card_name{ lang = ui.lang, card = d.card }, style = ui::TextStyle{ color = ui::Color{ r = 255, g = 255, b = 255, a = 255 }, .. }, box = ui::Box{ .. } }
+    ui::end{ &ui, scope = el }
+}
+
+// The tools window: what it is, and a button that shows it takes the pointer while the main
+// window does too.
+fn show_tools { mut s: Sample, mut ui: ui::Ui } {
+    let t = ui.theme
+    let lang = ui.lang
+    let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 12.0 }, gap = 8.0, fill = t.surface, .. }, .. } }
+    ui::add_text{ &ui, text = tr::tools_text{ lang }, style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+    let row = ui::begin_row{ &ui, opts = ui::Opts{ .. } }
+    if ui::add_button{ &ui, label = tr::tools_press{ lang }, opts = ui::Opts{ id = "press", .. } } { s.pressed = s.pressed + 1 }
+    ui::write_fmt{ &ui, text = tr::tools_pressed{ lang, count = @as(i64, s.pressed), _ } }
+    let pressed = ui::take_text{ &ui }
+    ui::add_text{ &ui, text = pressed, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+    ui::end{ &ui, scope = row }
+    ui::end{ &ui, scope = col }
+}
+
+fn get_card_name { lang: l10n::Lang, card: usize } -> []u8 {
+    return match card {
+        0 => { tr::card_red{ lang } }
+        1 => { tr::card_green{ lang } }
+        2 => { tr::card_blue{ lang } }
+        3 => { tr::card_amber{ lang } }
+        4 => { tr::card_violet{ lang } }
+        else => { tr::card_teal{ lang } }
+    }
+}

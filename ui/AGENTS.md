@@ -148,7 +148,7 @@ kotor/tools/ctxc test ui/tests/widgets                 # stages 9 to 12: the sto
 kotor/tools/ctxc test ui/tests/dock                    # stage 12.4: the dock's layout without a Ui (random moves, saving) and the widget scripted
 kotor/tools/ctxc test ui/tests/nine                    # 9-slice pictures (PLAN.md section 11.1): add_nine, Box.nine, the framed widgets
 kotor/tools/ctxc test ui/tests/tween                   # tweens (PLAN.md section 11.2): curves, sampled and kept tweens, motion off, Box.transform
-kotor/tools/ctxc test ui/tests/sdl                     # the SDL host's conversions, from raw SDL_Event bytes to a Ui (no window)
+kotor/tools/ctxc test ui/tests/sdl                     # the SDL host's conversions, from raw SDL_Event bytes to a Ui, and the placement rule (12.5) with monitors as rectangles (no window)
 kotor/tools/ctxc test ui/tests/shots                   # stages 3 and 4: pictures from the OpenGL backend in ui/out (UI_SHOTS_DIR); look at them
 kotor/tools/ctxc test ui/tests/widgets slider          # only the tests whose names contain `slider` (any number of filters)
 kotor/tools/ctxc test ui/tests/widgets --list          # the tests, FILE:LINE: NAME, without running them (also -v, --jobs N, --timeout S)
@@ -166,6 +166,10 @@ kotor/tools/ctxc run ui/samples/tasks -- --headless --lang en-XA --shot ui/out/t
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --lang en-XA --page Data --shot ui/out/gallery-Data-en-XA.png
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Split --scale 1.5 --shot ui/out/gallery-Split-1.5x.png   # the splitter (PLAN.md section 12.3)
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Dock --shot ui/out/gallery-Dock.png   # docking (PLAN.md section 12.4); a --script of move, down, move, frames shows a drag's preview
+kotor/tools/ctxc run ui/samples/windows                # several windows (PLAN.md section 12.5): drag a card between two, an owned window, a preview
+kotor/tools/ctxc run ui/samples/windows -- --headless --script ui/samples/windows/tour.txt --shots ui/out   # its walk-through; ui/out/windows-*.png, one a window
+kotor/tools/ctxc run ui/samples/windows -- --headless --script ui/samples/windows/over.txt --shots ui/out   # a card from the main window held over the second
+kotor/tools/ctxc run ui/samples/windows -- --headless --scale 1.25 --second-zoom 1.5 --shots ui/out   # each window at its own scale
 kotor/tools/ctxc run l10n/tools/strings -- ui/strings ui/core/strings.ctx ui::tr        # after editing ui/strings/*.ftl
 kotor/tools/ctxc run l10n/tools/strings -- ui/samples/gallery/strings ui/samples/gallery/strings.ctx gallery::tr
 kotor/tools/ctxc test l10n/tests                       # l10n itself: the generator's checks, CLDR's plural samples, the chain, numbers
@@ -173,7 +177,7 @@ kotor/tools/ctxc run kotor/tools/uicompat              # ui built beside kotor's
 kotor/tools/ctxc run kotor/tools/uispike -- --headless --out kotor/out/uispike.png     # the gallery through kotor's renderer
 kotor/tools/ctxc run kotor/tools/uispike -- --headless --font C:/Windows/Fonts/segoeui.ttf --against ui/out/gallery-basic.png
                                                        # the same in an outline font, against demo_gl's picture: 0 pixels differ
-ui/tools/check                                         # everything: the shader check, `ctxc test` on every package, both tours, uicompat
+ui/tools/check                                         # everything: the shader check, `ctxc test` on every package, the three tours, uicompat
 ```
 
 demo_gl's options: `--font PATH` (default the platform's, `C:/Windows/Fonts/segoeui.ttf` on
@@ -187,8 +191,8 @@ of a hidden window), `--shot PATH` (the last frame as a PNG when it stops). It e
 frame was not well formed, GL reported an error, the font library refused something or a script
 line failed. A script (`ui/test/script.ctx` has the commands: frames, wait, move, down, up, click,
 drag, key, type, wheel, shot, expect, value, text, wake, resize, idle) is how a screenshot shows a menu
-open, a combo open, a tooltip or a drag in progress. `resize` and `idle` are asked of the host:
-demo_gl has neither, tasks has both (`idle 2 0 0`: two seconds of its event loop draw no frame).
+open, a combo open, a tooltip or a drag in progress. `resize` and `idle` are asked of the host, and
+every program on ui/desk has both (`idle 2 0 0`: two seconds of its event loop draw no frame).
 
 tasks takes the same options but `--page` (its `--size` default is 520x620), and `--fallback PATH`
 (a face for the characters the font lacks, added before the platform's). Both add the font with
@@ -196,6 +200,13 @@ tasks takes the same options but `--page` (its `--size` default is 520x620), and
 through `l10n::pick_tag` and `--theme` through `ui::find_theme_choice`, and add the platform's
 fallback faces after the font, `ui_fonts::add_fallback_files{ &lib, script }`: the CJK faces with
 the language's first (`l10n::get_script_for`), then a face of symbols that has en-XA's `⟦ ⟧`.
+
+The options but `--page` and `--fallback` are ui/desk's (`ui/desk/options.ctx`), which demo_gl,
+tasks, the windows sample and zultree's desktop app share with its loop; the windows sample adds
+`--second-zoom Z` (the second window's zoom on the main's) and `--shots DIR` (every window's last
+frame as `DIR/windows-NAME.png`). A program on the desk writes only its own part: the options it
+adds, its fonts, and a function the loop calls with a window's Ui for each `ui_desk::Turn`
+(`ui/desk/loop.ctx` says what each is).
 
 **Words are messages.** Every word a sample or the library draws is a Fluent message
 (PLAN.md section 12.2; l10n's story is the top of `l10n/build/generate.ctx`): ui's own in
@@ -404,9 +415,17 @@ ui/
                                    columns and rows that wrap, so longer languages fit)
   samples/demo_gl/                 program: the gallery on OpenGL and SDL (options under Commands)
   samples/tasks/   namespace tasks program: a to-do list as ordinary desktop software (stage 13): app.ctx
-                                   (the application, core and widgets only), main.ctx (the host: window,
-                                   fonts, the event-driven loop, the script hook), tour.txt,
+                                   (the application, core and widgets only), main.ctx (its part of the
+                                   desk: fonts, its turns of the loop), tour.txt,
                                    strings/en.ftl (its build makes tr:: of it)
+  samples/windows/                 program: several windows (12.5) on the desk: two lists a card is dragged
+                                   between, an owned tools window, a preview window that follows a drag
+                                   outside both; tour.txt, over.txt, strings/en.ftl (its build makes tr::)
+  desk/       namespace ui_desk    the host the programs share, on sdl, gl and stage (12.5): options.ctx
+                                   (Options, read_option, get_value, finish_options), desk.ctx (Desk, open,
+                                   close, add_window, open_preview, remove_window, owe_frame, set_zoom,
+                                   write_shot, say_failure, the monitor following), loop.ctx (run, Turn,
+                                   Reply: the event-driven loop over a Ui a window, scripts, idle)
   stage/      namespace ui_stage   the staged level: instances, clip slots, atlas and glyph cache, batching, passes;
                                    its canvas is the surface in device pixels
   fonts/      namespace ui_fonts   outline fonts: FreeType rasterises, HarfBuzz shapes; the TextProvider.
@@ -424,7 +443,12 @@ ui/
   gl/         namespace ui_gl      the OpenGL 4.1 backend
     glsl/       shaders_glsl.ctx   the shaders' text (generated by tools/build_shaders), a directory of its own
                                    so kotor's renderer adds it without the backend (PLAN.md section 8.1)
-  sdl/        namespace ui_sdl     the SDL2 host: window, events (pointer in device pixels), requests, sizes and scale;
+  sdl/        namespace ui_sdl     the SDL2 host: windows, events routed to their window (`Routed`; pointer in device
+                                   pixels), requests, sizes and scale a window; windows.ctx (several windows on one
+                                   GL context, make_current, the pointer across windows, set_owner, preview
+                                   windows, the monitors and their following), place.ctx (Monitor, Placement,
+                                   the pure placement rule), owner_windows.ctx, owner_macos.ctx, owner_x11.ctx
+                                   (set_owner's calls, opened by SDL_LoadObject; only Windows' has run);
                                    the system's theme (host.ctx: SystemTheme, get_system_theme, Event::theme_changed,
                                    set_window_theme), one file a platform: theme_windows.ctx (registry, an event filter
                                    on SDL_SYSWMEVENT, DWM), theme_macos.ctx (effectiveAppearance, a distributed
@@ -458,6 +482,9 @@ ui/
                                    each has an sdf.ctx for distance-field faces (shots writes ui/out/sdf-gl.png);
                                    fonts/features.ctx: OpenType features (lnum, tnum, the cache kept apart)
   tests/stage/sdf.ctx              distance-field staging through a fake provider: goldens field-1x, field-1.5x
+  tests/sdl/                       the SDL host without a window: main.ctx (raw SDL_Event bytes, the conversions, a Ui
+                                   through them, the windows' events), place.ctx (the placement rule: a property
+                                   test over layouts, frames, scales and positions, saved places read back)
   tests/scene/                     the scripted widget tests' harness (no build.ctx: tests/widgets and tests/dock add
                                    it): make_ui, make_driver, make_dump, write_frame, write_nodes, count_text,
                                    find_rect, is_rect, hover_node, click_right, has_node_flag

@@ -16,6 +16,10 @@
 //    context menu, and Alt pressed and released alone (as SDL sends it: the Alt key, which the
 //    host has no name for, with its modifier) is the core's Key::alt.
 //
+//  - Several windows: a window moved, gone to another display, shown; a monitor come or gone;
+//    the window each event is for, from SDL's offsets. place.ctx: the placement rule with
+//    monitors made up as rectangles.
+//
 // It neither starts SDL nor opens a window: none of these calls SDL.
 //
 //   kotor/tools/ctxc test ui/tests/sdl
@@ -152,6 +156,56 @@ fn decodes_raw_sdl_events { mut t: Test, mut io: Io, mut sdl: ui_sdl::Sdl } -> !
     let other = ui_sdl::decode{ &sdl, raw = make_raw{ kind = 0x700 } }
     // raw: a size change, focus gained and lost, leave, close, exposed, quit, and anything else as other
     @expect(&t, size_ok and focus_ok and gained_ok and leave is leave and close is close and exposed is exposed and quit is quit and other is other)
+}
+
+// ---- several windows (ui/sdl/windows.ctx)
+
+#test
+fn decodes_what_several_windows_and_the_monitors_send { mut t: Test, mut sdl: ui_sdl::Sdl } {
+    let moved = ui_sdl::decode{ &sdl, raw = make_window_raw{ event = ui_sdl::WINDOWEVENT_MOVED, data1 = @trunc(u32, -40), data2 = 300 } }
+    let mut moved_ok = false
+    if moved is moved{ x, y } { moved_ok = x == -40 and y == 300 }
+    // raw: a window moved, to a place that may be left of the desktop's origin
+    @expect(&t, moved_ok)
+    let display = ui_sdl::decode{ &sdl, raw = make_window_raw{ event = ui_sdl::WINDOWEVENT_DISPLAY_CHANGED, data1 = 1, data2 = 0 } }
+    let shown = ui_sdl::decode{ &sdl, raw = make_window_raw{ event = ui_sdl::WINDOWEVENT_SHOWN, data1 = 0, data2 = 0 } }
+    // raw: a window gone to another display (its scale may differ), and one shown (to be drawn)
+    @expect(&t, display is display_changed and shown is exposed)
+    // SDL_DisplayEvent: display at 8, event at 12.
+    let mut gone = make_raw{ kind = ui_sdl::DISPLAYEVENT }
+    put_u32{ raw = &gone, at = 8, v = 1 }
+    gone.padding[12] = ui_sdl::DISPLAYEVENT_DISCONNECTED
+    let mut came = make_raw{ kind = ui_sdl::DISPLAYEVENT }
+    came.padding[12] = ui_sdl::DISPLAYEVENT_CONNECTED
+    let mut turned = make_raw{ kind = ui_sdl::DISPLAYEVENT }
+    turned.padding[12] = 1                     // SDL_DISPLAYEVENT_ORIENTATION
+    let a = ui_sdl::decode{ &sdl, raw = gone }
+    let b = ui_sdl::decode{ &sdl, raw = came }
+    let c = ui_sdl::decode{ &sdl, raw = turned }
+    // raw: a monitor gone or come is a change of the monitors; a turned one is not
+    @expect(&t, a is monitors_changed and b is monitors_changed and c is other)
+    // nor is any of these the core's
+    @expect(&t, ui_sdl::to_event{ event = a, pointer_scale = 1.0 } == null and ui_sdl::to_event{ event = moved, pointer_scale = 1.0 } == null)
+}
+
+#test
+fn finds_the_window_an_event_is_for_at_sdl_offsets { mut t: Test } {
+    // windowID is at 8 in every event a window gets, and at 16 in a drop (after its pointer).
+    let kinds: [7]u32 = [ui_sdl::WINDOWEVENT, ui_sdl::KEYDOWN, ui_sdl::TEXTINPUT, ui_sdl::TEXTEDITING, ui_sdl::MOUSEMOTION, ui_sdl::MOUSEBUTTONUP, ui_sdl::MOUSEWHEEL]
+    let mut ok = true
+    for kind at i in kinds {
+        let mut raw = make_raw{ kind }
+        put_u32{ &raw, at = 8, v = 100 + @as(u32, i) }
+        ok = ok and ui_sdl::get_event_window_id{ raw } == 100 + @as(u32, i)
+    }
+    // raw: each kind's window id from offset 8
+    @expect(&t, ok)
+    let mut drop = make_raw{ kind = ui_sdl::DROPFILE }
+    put_u32{ raw = &drop, at = 16, v = 7 }
+    let mut quit = make_raw{ kind = ui_sdl::QUIT }
+    put_u32{ raw = &quit, at = 8, v = 9 }
+    // raw: a drop's from offset 16; quit is no window's
+    @expect(&t, ui_sdl::get_event_window_id{ raw = drop } == 7 and ui_sdl::get_event_window_id{ raw = quit } == 0)
 }
 
 // ---- the system's theme

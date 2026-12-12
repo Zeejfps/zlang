@@ -1,0 +1,12 @@
+# The second window seen while a card from the main window is over it (ui/samples/windows): the
+# card where it would go and what letting go does. Run with --shots DIR for the pictures:
+#
+#   kotor/tools/ctxc run ui/samples/windows -- --headless --script ui/samples/windows/over.txt --shots ui/out
+
+frames 3
+move 100 290
+down
+move 140 300
+frames 2
+move 644 200
+frames 3

@@ -1730,6 +1730,9 @@ same three things for its platform and uses none of this.
   `ui::FrameInfo`; a clock for `dt`; and a wait-for-event call for programs that draw only when
   something happened.
 - About 350 lines, written against SDL2's headers; kotor's `sdl.ctx` shows the binding style [read].
+- Several windows, the pointer across them, owners, previews and monitors are section 12.5, which
+  also has the desk (`ui/desk`): what every program on this host shares (options, the event-driven
+  loop over a Ui a window, scripts, pictures).
 
 ### 4.4 Vulkan (`ui/vulkan`, `ui_vk`): specified, not staged
 
@@ -1833,7 +1836,7 @@ binding.
 | 12.2 | l10n | `.ftl` messages, `l10n::generate`, `tr::*` accessors, `Lang` and `pick`, CLDR plurals and numbers, `en-XA`, `get_preferred_languages` |
 | 12.3 | widgets | `begin_split`, `next_split_part`, `SplitSize` (`keep` or `share`), `SplitOpts` |
 | 12.4 | widgets | `DockLayout`, `DockPlace`, `DockOpts`, `begin_dock`, `next_dock` (`dock.step`), `set_dock_tab`, `begin_dock_tab_menu`, `focus_dock_tab`, the layout calls (`add_dock_tab`, `move_dock_tab`, `close_dock_tab`, `show_dock_tab`, `set_dock_size`, `set_keep_when_empty`, `keep_dock_tabs`, `find_dock_fault`, `place_dock_nodes`), `write_dock`, `read_dock`; core: `push_key_at`, `is_pressed` |
-| 12.5 | sdl | several windows, each with its `Ui` and scale; `get_screen_pointer`, `find_window_at`, `set_owner`, `open_preview_window`, `Placement` |
+| 12.5 | sdl, desk | several windows, each with its `Ui` and scale (`Window`, `MAIN_WINDOW`, `add_window`, `remove_window`, `show_window`, `make_current`, `Routed`); `get_screen_pointer`, `find_window_at`, `to_window_pixels`, `to_screen_point`, `set_owner`, `open_preview_window`, `Monitor`, `Placement`, `place_window`, `get_window_placement`, `put_window`; ui_desk: `Options`, `open`, `run` (`Turn`, `Reply`), `add_window`, `write_shot` |
 | 12.6 | widgets | floating dock windows: tear off, drag back, dock back |
 | 16 | kui (kotor) | panel placement modes, border painter, label, button, check and toggle, slider, progress, list with prototype rows and scroll bar, text block with the original's wrap rules, 3D view slot, tooltip |
 
@@ -3145,36 +3148,76 @@ A package of its own at the repository's root, `l10n/`, because programs without
 
 ### 12.5 Several windows in the host
 
-- **What it is.** `ui_sdl` opens more than one window. Each `ui_sdl::Window` has its own `Ui` and
-  its own scale from the monitor it is on; all of them share one OpenGL context's objects (one
-  staged level, one atlas), made current for each window as it is drawn; only the first window
-  waits for the display (swap interval 1), the others swap without waiting.
-- **Events.** `ui_sdl::poll` says which window each event is for, by SDL's window id; a program
-  pushes it into that window's `Ui`. A window moved to a monitor of another scale gets the new
-  scale on its next frame.
-- **The pointer across windows.** While a button is held, the host keeps the pointer
-  (`SDL_CaptureMouse`) and reads its place on the screen (`SDL_GetGlobalMouseState`):
-  `ui_sdl::get_screen_pointer` and `ui_sdl::find_window_at{ x, y }` (the topmost of the program's
-  windows under a point), for a drag that leaves one window and enters another.
-- **Windows above another.** `ui_sdl::set_owner{ window, owner }` keeps a window above its owner
-  without blocking it and out of the taskbar (Windows: the owner `HWND` set with
-  `GWLP_HWNDPARENT`; macOS: `addChildWindow`; X11: `WM_TRANSIENT_FOR`). A borderless window that
-  takes no focus, for a preview at the pointer: `ui_sdl::open_preview_window`.
-- **Monitors.** A saved place (`ui_sdl::Placement`: monitor name, position and size in units) is
-  put on a monitor that is there: the one it overlaps most, else the main one, centred, sized to
-  fit. When a monitor goes (`SDL_DISPLAYEVENT_DISCONNECTED`), the windows on it are moved by the
-  same rule.
+- **What it is.** `ui_sdl` opens more than one window. A `ui_sdl::Window` is a handle (a slot of
+  the host's table and the slot's generation, so the handle of a closed window names none); the
+  main window is `MAIN_WINDOW`, opened with the host (`open_gl_window`), the others with
+  `add_window` (hidden until `show_window`, so a program sizes, places and owns it first) and
+  closed with `remove_window`. Each window has its own `Ui` (the program's, `uis[window.slot]` on
+  ui/desk) and its own scale: `get_sizes{ window }` reads the monitor it is on every frame, so a
+  window moved to a monitor of another scale gets that scale on its next frame, and ui/desk keeps
+  its logical size there. All windows draw with the host's one OpenGL context (one device, one
+  staged level, one atlas), made current on each as it is drawn (`make_current`); only the main
+  window waits for the display (swap interval 1), the others swap without waiting.
+- **Events.** `ui_sdl::poll` and `wait_event` return a `Routed{ window, event }`: the window SDL's
+  window id names (null for quit, the system's theme, the monitors, and a window since removed).
+  New host events: `moved`, `display_changed`, `monitors_changed`. `get_event_window_id{ raw }` is
+  the step from a raw event, tested from SDL's offsets.
+- **The pointer across windows.** While a button is held the host keeps the pointer
+  (`SDL_CaptureMouse`, let go when the last button comes up, or when the focus goes and no button
+  is held): the window a drag started in goes on getting its motion outside it.
+  `ui_sdl::get_screen_pointer` (`SDL_GetGlobalMouseState`), `find_window_at{ x, y }` (the topmost
+  shown window, not a preview, whose area with its frame holds the point; the host keeps the order,
+  since SDL keeps none: a window comes up when it opens or gains the focus, and an owned window is
+  above its owner), `to_window_pixels` (a desktop point in a window's device pixels) and
+  `to_screen_point` (back). An offscreen host's hidden windows count as shown, and ui/desk places
+  and sizes them as they would be shown, so a headless script crosses windows as a real drag does.
+- **Windows above another.** `ui_sdl::set_owner{ window, owner }` (null lets go) keeps a window
+  above its owner without blocking it and out of the taskbar: Windows `SetWindowLongPtrW(
+  GWLP_HWNDPARENT)` (a shown window is hidden and shown around it so the taskbar drops its
+  button), macOS `addChildWindow:ordered:` (and `removeChildWindow:`), X11 `XSetTransientForHint`
+  (and `XDeleteProperty`), each through `SDL_GetWindowWMInfo` and libraries opened by
+  `SDL_LoadObject` (owner_windows.ctx, owner_macos.ctx, owner_x11.ctx), so no program links
+  anything new. Wayland is left unowned (SDL2 gives no way to the xdg parent), and an owner that
+  would make a ring is refused. A window is closed before the windows that own it.
+  `ui_sdl::open_preview_window{ width, height, opacity }`: borderless, shown without taking the
+  focus (`SDL_WINDOW_NO_ACTIVATION_WHEN_SHOWN`), never in the taskbar, above the others, never
+  found under the pointer, `opacity` while shown (on Windows a hidden layered window is sent
+  WM_PAINT at every look at the queue, so a hidden preview is made opaque again).
+- **Monitors.** `get_monitors` (`Monitor`: name, bounds, usable area, window coordinates a unit,
+  main). A saved place (`Placement`: monitor name, position from that monitor's top left and size,
+  in units) goes by a pure rule (place.ctx: `place_window`, `fit_window_rect`, `center_window`,
+  `to_placement`): the named monitor gives the rectangle; it goes to the monitor whose usable area
+  it overlaps most (ties: the first listed), else the main one, centred; its size in units is kept
+  on a monitor of another scale; it is shrunk to fit and moved the least to lie inside, frame and
+  title bar too. `get_window_placement` and `put_window` take a window's place and give it back.
+  When a monitor comes, goes or moves (`SDL_DISPLAYEVENT`), the host lists them again and puts each
+  window that was on one that went by the same rule (`fit_window_rect`) before the program sees
+  `monitors_changed`.
+- **The desk (`ui/desk`, `ui_desk`).** What the hosts share, a sibling of core: the options every
+  program takes (`Options`, `read_option`, `get_value`, `finish_options`), `open` and `close`
+  (SDL, the main window, the device, the staged level; headless an offscreen target),
+  `add_window`, `open_preview`, `remove_window`, `owe_frame`, `set_zoom`, `write_shot` (any
+  window's last frame), `say_failure`, and the event-driven loop `run`, which calls the program's
+  function with a window's Ui for each `Turn` (`frame`, `drawn`, `event`, `tick`) and draws a
+  window only when an event came to it, the program's state changed, or its requests make a frame
+  due: idle, no window draws. Scripts (`--script`) drive the main window's Ui; `resize` and `idle`
+  work in every program on it. demo_gl, tasks and zultree's desktop app are on it.
 - **Taken from ZGF:** one shared context, only the main window waiting for the display, a pure
   placement rule. **Different:** a `Ui` and a scale per window (ZGF's immediate host draws every
   window through one `Ui` at the main window's scale); windows owned without being modal; monitors
   that go away handled while the program runs.
 - **Files.** `ui/sdl/{sdl.ctx, host.ctx, windows.ctx, place.ctx, owner_windows.ctx,
-  owner_macos.ctx, owner_x11.ctx}`, `ui/samples/windows/` (two windows, a drag between them),
-  `ui/tests/sdl/`.
-- **Acceptance.** The placement rule tested without SDL (monitors as rectangles). The sample: two
-  windows on monitors of scales 1 and 1.5, each drawn at its own; a drag from one to the other is
-  seen by the second; the owned window stays above its owner and does not block it; idle, no
-  window draws.
+  owner_macos.ctx, owner_x11.ctx}`, `ui/desk/{options.ctx, desk.ctx, loop.ctx}`,
+  `ui/samples/windows/` (two windows a card is dragged between, an owned tools window, a preview
+  window that follows a drag outside both; `--second-zoom` puts the second at another scale),
+  `ui/tests/sdl/{main.ctx, place.ctx}`; the three hosts moved onto the desk.
+- **Acceptance.** The placement rule tested without SDL (monitors as rectangles: a property test
+  over four layouts, frames, scales and a grid of positions off every edge, the round trip of a
+  saved place, the extremes). The sample: two windows, each drawn at its own scale (one monitor
+  here, so `--second-zoom`); a drag from one to the other is seen by the second, by the scripted
+  tour and by a real mouse; the owned window stays above its owner and does not block it; a drag
+  outside both shows the preview; idle, no window draws. Not run here: a second monitor at another
+  scale, a monitor unplugged, the owner calls on macOS and X11.
 
 ### 12.6 Floating dock windows
 

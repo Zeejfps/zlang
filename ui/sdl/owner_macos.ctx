@@ -1,0 +1,30 @@
+// ui_sdl: a window above its owner on macOS (plan section 12.5, `set_owner`): the window made a
+// child of its owner with -[NSWindow addChildWindow:ordered:] (NSWindowAbove), which keeps it above
+// the owner and moves it with it, and let go with -[NSWindow removeChildWindow:] on its parent.
+// macOS has no taskbar button a window: the Dock shows the application.
+//
+// Messages go through the Objective-C runtime the theme's watch opened (theme_macos.ctx), so a
+// program links nothing for it. It has not run on a Mac: it was checked by ctxc's front end only.
+namespace ui_sdl {
+    type SendWindowOrdered = extern fn{ mut sdl: Sdl, receiver: *mut u8, selector: *mut u8, window: *mut u8, order: i64 } -> ?*mut u8
+
+    const NS_WINDOW_ABOVE: i64 = 1
+
+    // `window`'s owner made `owner` (an NSWindow each), or none: the window first let go by the
+    // parent it has.
+    fn put_macos_owner { mut sdl: Sdl, watch: MacosWatch, window: *mut u8, owner: ?*mut u8 } {
+        let get_selector = watch.get_selector ifnull { return }
+        let send = watch.send ifnull { return }
+        let send_object = @cast(SendObject, send)
+        let send_arg = @cast(SendObjectArg, send)
+        let send_ordered = @cast(SendWindowOrdered, send)
+        let parent_selector = get_selector{ &sdl, name = "parentWindow" } ifnull { return }
+        if let parent = send_object{ &sdl, receiver = window, selector = parent_selector } {
+            let remove = get_selector{ &sdl, name = "removeChildWindow:" } ifnull { return }
+            _ = send_arg{ &sdl, receiver = parent, selector = remove, arg = window }
+        }
+        let o = owner ifnull { return }
+        let add = get_selector{ &sdl, name = "addChildWindow:ordered:" } ifnull { return }
+        _ = send_ordered{ &sdl, receiver = o, selector = add, window, order = NS_WINDOW_ABOVE }
+    }
+}

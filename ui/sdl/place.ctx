@@ -1,0 +1,194 @@
+// ui_sdl: where a window goes on the monitors there are (plan section 12.5). Pure: monitors are
+// rectangles, nothing here calls SDL, and ui/tests/sdl checks the rule with monitors made up.
+//
+// Coordinates are the desktop's, in which windows are placed and SDL reports displays (`Rect`,
+// window coordinates: pixels on Windows and X11, points on macOS). A rectangle of a window is its
+// client area; `frame` is what the window system draws around it (the title bar on top), which
+// is kept on the monitor too, so a window never opens with its title bar out of reach. A monitor's
+// `scale` is window coordinates a logical unit there (`get_display_scale`).
+//
+// The rule, from a saved place (`Placement`: a monitor's name, and the window's position from
+// that monitor's top left and its size, in units):
+//
+//   1. The monitor of that name gives the rectangle: its top left plus the position, and the
+//      size, each times its scale. With no monitor of that name, the window goes to the main
+//      monitor, centred, at the saved size in units.
+//   2. The rectangle (with its frame) goes to the monitor whose usable area it overlaps most;
+//      one it overlaps none of goes to the main monitor, centred. Ties go to the monitor listed
+//      first.
+//   3. On a monitor of another scale than the one it was measured at, the size in units is kept
+//      (so it is the size times the new scale) and the top left stays.
+//   4. A window larger than the usable area is made as large as it, frame and all; then it is
+//      moved, the least it can be, to lie inside it. A window that is inside it already stays.
+//
+// Sizes are at least one coordinate. Centring rounds down (the first pixels go to the top and the
+// left). A saved place may hold anything (it is read from a file): NaN is 0, and sums are held to
+// ui::MAX_PIXELS, so no input panics.
+use std::slice
+
+namespace ui_sdl {
+    const MAX_NAME: usize = 64
+
+    // A monitor as the rule needs it: its name, its whole area and the part windows may use (less
+    // the taskbar or the menu bar), window coordinates a logical unit, and whether it is the main
+    // one (on Windows the one at the desktop's origin).
+    struct Monitor {
+        name: [64]u8 = [0; 64], name_len: u8 = 0,
+        bounds: Rect = Rect{ x = 0, y = 0, w = 0, h = 0 },
+        usable: Rect = Rect{ x = 0, y = 0, w = 0, h = 0 },
+        scale: f32 = 1.0,
+        main: bool = false,
+    }
+
+    // A window's saved place: the monitor's name (`set_placement_monitor`), the position of the
+    // window's client area from that monitor's top left, and its size, all in logical units.
+    struct Placement { monitor: [64]u8 = [0; 64], monitor_len: u8 = 0, x: f32 = 0.0, y: f32 = 0.0, width: f32 = 0.0, height: f32 = 0.0 }
+
+    // Where a window goes: its client area and the index of the monitor it is on.
+    struct Spot { x: i32, y: i32, width: i32, height: i32, monitor: usize }
+
+    // A monitor named `name` (its first MAX_NAME bytes, cut at a character).
+    fn make_monitor { name: []u8, bounds: Rect, usable: Rect, scale: f32, main: bool } -> Monitor {
+        let mut m = Monitor{ bounds, usable, scale, main, .. }
+        let n = fit_utf8{ text = name, room = MAX_NAME }
+        slice::copy(u8){ dst = m.name[..n], src = name[..n] }
+        m.name_len = @as(u8, n)
+        return m
+    }
+
+    // Names the placement's monitor (its first MAX_NAME bytes, cut at a character).
+    fn set_placement_monitor { mut placement: Placement, name: []u8 } {
+        let n = fit_utf8{ text = name, room = MAX_NAME }
+        placement.monitor = [0; 64]
+        slice::copy(u8){ dst = placement.monitor[..n], src = name[..n] }
+        placement.monitor_len = @as(u8, n)
+    }
+
+    // The main monitor: the first marked main, else the first. 0 when there is none.
+    fn find_main_monitor { monitors: []Monitor } -> usize {
+        for m at i in monitors { if m.main { return i } }
+        return 0
+    }
+
+    // The first monitor named `name`, or null.
+    fn find_monitor_named { monitors: []Monitor, name: []u8 } -> ?usize {
+        for m at i in monitors { if slice::eq_bytes{ a = m.name[..m.name_len], b = name } { return i } }
+        return null
+    }
+
+    // The monitor whose usable area `rect` overlaps most (ties: the first), or null when it
+    // overlaps none.
+    fn find_overlapping_monitor { monitors: []Monitor, rect: Rect } -> ?usize {
+        let mut best: ?usize = null
+        let mut most: i64 = 0
+        for m at i in monitors {
+            let area = get_overlap{ a = rect, b = m.usable }
+            if area > most {
+                most = area
+                best = i
+            }
+        }
+        return best
+    }
+
+    // The area two rectangles share, 0 when they do not touch.
+    fn get_overlap { a: Rect, b: Rect } -> i64 {
+        let x0 = @max(@as(i64, a.x), @as(i64, b.x))
+        let y0 = @max(@as(i64, a.y), @as(i64, b.y))
+        let x1 = @min(@as(i64, a.x) + @as(i64, a.w), @as(i64, b.x) + @as(i64, b.w))
+        let y1 = @min(@as(i64, a.y) + @as(i64, a.h), @as(i64, b.y) + @as(i64, b.h))
+        if x1 <= x0 or y1 <= y0 { return 0 }
+        return (x1 - x0) * (y1 - y0)
+    }
+
+    // The client rectangle with its frame around it (a frame's negative side counts as 0).
+    fn add_frame { rect: Rect, frame: ui::Sides } -> Rect {
+        let left = @max(frame.left, 0)
+        let top = @max(frame.top, 0)
+        return Rect{
+            x = ui::sub_pixels{ a = rect.x, b = left }, y = ui::sub_pixels{ a = rect.y, b = top },
+            w = ui::hold_pixels{ v = @as(i64, rect.w) + @as(i64, left) + @as(i64, @max(frame.right, 0)) },
+            h = ui::hold_pixels{ v = @as(i64, rect.h) + @as(i64, top) + @as(i64, @max(frame.bottom, 0)) },
+        }
+    }
+
+    // Where a window saved at `saved` goes on `monitors` (the rule at the top of this file).
+    fn place_window { saved: Placement, monitors: []Monitor, frame: ui::Sides } -> Spot {
+        if monitors.len == 0 {
+            return Spot{ x = ui::round_pixels{ v = saved.x }, y = ui::round_pixels{ v = saved.y },
+                width = @max(1, ui::round_pixels{ v = saved.width }), height = @max(1, ui::round_pixels{ v = saved.height }), monitor = 0 }
+        }
+        let at = find_monitor_named{ monitors, name = saved.monitor[..saved.monitor_len] } ifnull {
+            return center_window{ monitors, at = find_main_monitor{ monitors }, width = saved.width, height = saved.height, frame }
+        }
+        let m = monitors[at]
+        let s = ui::hold_scale{ scale = m.scale }
+        let rect = Rect{
+            x = ui::add_pixels{ a = m.bounds.x, b = ui::round_pixels{ v = saved.x * s } },
+            y = ui::add_pixels{ a = m.bounds.y, b = ui::round_pixels{ v = saved.y * s } },
+            w = @max(1, ui::round_pixels{ v = saved.width * s }),
+            h = @max(1, ui::round_pixels{ v = saved.height * s }),
+        }
+        return fit_window_rect{ rect, units = s, monitors, frame }
+    }
+
+    // Where a window now at `rect`, measured at `units` window coordinates a unit, goes on
+    // `monitors`: steps 2 to 4 of the rule. What a window on a monitor that went is moved by.
+    fn fit_window_rect { rect: Rect, units: f32, monitors: []Monitor, frame: ui::Sides } -> Spot {
+        let u = ui::hold_scale{ scale = units }
+        if monitors.len == 0 { return Spot{ x = rect.x, y = rect.y, width = @max(1, rect.w), height = @max(1, rect.h), monitor = 0 } }
+        let at = find_overlapping_monitor{ monitors, rect = add_frame{ rect, frame } } ifnull {
+            return center_window{ monitors, at = find_main_monitor{ monitors }, width = @as(f32, rect.w) / u, height = @as(f32, rect.h) / u, frame }
+        }
+        let m = monitors[at]
+        let s = ui::hold_scale{ scale = m.scale }
+        let w = if s == u { @max(1, rect.w) } else { @max(1, ui::round_pixels{ v = @as(f32, rect.w) / u * s }) }
+        let h = if s == u { @max(1, rect.h) } else { @max(1, ui::round_pixels{ v = @as(f32, rect.h) / u * s }) }
+        return hold_on_monitor{ m, at, x = rect.x, y = rect.y, w, h, frame }
+    }
+
+    // A window `width` by `height` units centred on monitor `at`, shrunk to fit it.
+    fn center_window { monitors: []Monitor, at: usize, width: f32, height: f32, frame: ui::Sides } -> Spot {
+        let m = monitors[at]
+        let s = ui::hold_scale{ scale = m.scale }
+        let w = @min(@max(1, ui::round_pixels{ v = width * s }), get_room{ size = m.usable.w, a = frame.left, b = frame.right })
+        let h = @min(@max(1, ui::round_pixels{ v = height * s }), get_room{ size = m.usable.h, a = frame.top, b = frame.bottom })
+        let x = ui::hold_pixels{ v = @as(i64, m.usable.x) + @as(i64, @max(frame.left, 0)) + (@as(i64, get_room{ size = m.usable.w, a = frame.left, b = frame.right }) - @as(i64, w)) / 2 }
+        let y = ui::hold_pixels{ v = @as(i64, m.usable.y) + @as(i64, @max(frame.top, 0)) + (@as(i64, get_room{ size = m.usable.h, a = frame.top, b = frame.bottom }) - @as(i64, h)) / 2 }
+        return Spot{ x, y, width = w, height = h, monitor = at }
+    }
+
+    // The room a monitor's `size` leaves a window between frame sides `a` and `b`: at least 1.
+    fn get_room { size: i32, a: i32, b: i32 } -> i32 {
+        return @max(1, ui::hold_pixels{ v = @as(i64, size) - @as(i64, @max(a, 0)) - @as(i64, @max(b, 0)) })
+    }
+
+    // A window of `w` by `h` at `x`, `y` made to fit monitor `m`'s usable area, frame and all, and
+    // moved the least it can be to lie inside it.
+    fn hold_on_monitor { m: Monitor, at: usize, x: i32, y: i32, w: i32, h: i32, frame: ui::Sides } -> Spot {
+        let width = @min(w, get_room{ size = m.usable.w, a = frame.left, b = frame.right })
+        let height = @min(h, get_room{ size = m.usable.h, a = frame.top, b = frame.bottom })
+        let left = ui::add_pixels{ a = m.usable.x, b = @max(frame.left, 0) }
+        let top = ui::add_pixels{ a = m.usable.y, b = @max(frame.top, 0) }
+        let right = ui::hold_pixels{ v = @as(i64, m.usable.x) + @as(i64, m.usable.w) - @as(i64, @max(frame.right, 0)) - @as(i64, width) }
+        let bottom = ui::hold_pixels{ v = @as(i64, m.usable.y) + @as(i64, m.usable.h) - @as(i64, @max(frame.bottom, 0)) - @as(i64, height) }
+        return Spot{ x = @clamp(x, left, @max(left, right)), y = @clamp(y, top, @max(top, bottom)), width, height, monitor = at }
+    }
+
+    // The saved place of a window at `rect` with `frame`: the monitor it overlaps most (else the
+    // main one), and its position from that monitor's top left and its size, in that monitor's
+    // units. `place_window` of it puts a window that lies on a monitor where it is.
+    fn to_placement { rect: Rect, monitors: []Monitor, frame: ui::Sides } -> Placement {
+        let mut p = Placement{ x = @as(f32, rect.x), y = @as(f32, rect.y), width = @as(f32, rect.w), height = @as(f32, rect.h), .. }
+        if monitors.len == 0 { return p }
+        let at = find_overlapping_monitor{ monitors, rect = add_frame{ rect, frame } } ifnull find_main_monitor{ monitors }
+        let m = monitors[at]
+        let s = ui::hold_scale{ scale = m.scale }
+        set_placement_monitor{ placement = &p, name = m.name[..m.name_len] }
+        p.x = @as(f32, @as(i64, rect.x) - @as(i64, m.bounds.x)) / s
+        p.y = @as(f32, @as(i64, rect.y) - @as(i64, m.bounds.y)) / s
+        p.width = @as(f32, rect.w) / s
+        p.height = @as(f32, rect.h) / s
+        return p
+    }
+}

@@ -1,0 +1,36 @@
+use std::{Fs, Mem}
+use build::Build
+
+// Several windows in one program (ui/PLAN.md section 12.5): two windows a card is dragged between,
+// a window the main one owns and a preview window that follows a drag outside them, on the desk
+// (ui/desk), SDL and OpenGL; its words are strings/*.ftl, which l10n's generator makes strings.ctx
+// of. How to run it: the top of main.ctx.
+#build::sources{ dir = "../../../l10n/build" }
+#build::sources{ dir = "../../../l10n/gen" }
+#build::sources{ dir = "../../../l10n/runtime" }
+fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
+    let exe = build::exe{ &b, name = "windows", root = "." }
+    build::add_sources{ &b, exe, dir = "../../core" }
+    build::add_sources{ &b, exe, dir = "../../../l10n/runtime" }
+    build::add_sources{ &b, exe, dir = "../../widgets" }
+    build::add_sources{ &b, exe, dir = "../../stage" }
+    build::add_sources{ &b, exe, dir = "../../fonts" }
+    build::add_sources{ &b, exe, dir = "../../gl" }
+    build::add_sources{ &b, exe, dir = "../../sdl" }
+    build::add_sources{ &b, exe, dir = "../../desk" }
+    build::add_sources{ &b, exe, dir = "../../record" }
+    build::add_sources{ &b, exe, dir = "../../test" }
+    build::add_sources{ &b, exe, dir = "../../../png" }
+    match build::os{ &b } {
+        macos => {
+            build::lib_path{ &b, exe, path = "/opt/homebrew/lib" }        // Homebrew's SDL2, FreeType and HarfBuzz
+            build::link{ &b, exe, lib = "SDL2" }
+        }
+        windows => { build::link{ &b, exe, lib = "SDL2" } }
+        linux => { build::link{ &b, exe, lib = ":libSDL2-2.0.so.0" } }
+    }
+    build::link{ &b, exe, lib = "freetype" }
+    build::link{ &b, exe, lib = "harfbuzz" }
+    if not l10n::generate{ &b, &fs, &mem, exe, dir = "strings" } { return 1 }
+    return 0
+}

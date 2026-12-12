@@ -1,0 +1,48 @@
+// ui_sdl: a window above its owner on X11 (plan section 12.5, `set_owner`): WM_TRANSIENT_FOR, set
+// with XSetTransientForHint, which window managers keep above its owner and out of the taskbar,
+// and take away (XDeleteProperty) to let it go. The Display and the window's XID are SDL's
+// (SDL_SysWMinfo's x11 member).
+//
+// libX11 is opened by SDL_LoadObject, so a program links nothing for it, and this file's calls
+// compile on every platform (windows.ctx calls them on Linux under X11 only). It has not run: it
+// was checked by ctxc's front end only.
+namespace ui_sdl {
+    type XSetTransientForHint = extern fn{ mut sdl: Sdl, display: *mut u8, window: u64, owner: u64 } -> i32
+    type XDeleteProperty = extern fn{ mut sdl: Sdl, display: *mut u8, window: u64, property: u64 } -> i32
+    type XFlush = extern fn{ mut sdl: Sdl, display: *mut u8 } -> i32
+
+    const XA_WM_TRANSIENT_FOR: u64 = 68             // Xatom.h
+
+    // libX11 and its calls, opened the first time a window is owned; null where it is missing.
+    struct X11OwnerCalls {
+        lib: ?*mut u8 = null, set_transient: ?XSetTransientForHint = null, delete_property: ?XDeleteProperty = null,
+        flush: ?XFlush = null, tried: bool = false,
+    }
+
+    fn open_x11_owner_calls { mut sdl: Sdl, mut calls: X11OwnerCalls } {
+        if calls.tried { return }
+        calls.tried = true
+        calls.lib = SDL_LoadObject{ &sdl, file = "libX11.so.6" }
+        let lib = calls.lib ifnull { return }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "XSetTransientForHint" } { calls.set_transient = @cast(XSetTransientForHint, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "XDeleteProperty" } { calls.delete_property = @cast(XDeleteProperty, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "XFlush" } { calls.flush = @cast(XFlush, f) }
+    }
+
+    fn close_x11_owner_calls { mut sdl: Sdl, mut calls: X11OwnerCalls } {
+        if let lib = calls.lib { SDL_UnloadObject{ &sdl, handle = lib } }
+        calls = X11OwnerCalls{ .. }
+    }
+
+    // `window`'s owner made `owner` (XIDs on `display`), or none for 0.
+    fn put_x11_owner { mut sdl: Sdl, calls: X11OwnerCalls, display: *mut u8, window: u64, owner: u64 } {
+        if owner != 0 {
+            let set = calls.set_transient ifnull { return }
+            _ = set{ &sdl, display, window, owner }
+        } else {
+            let delete = calls.delete_property ifnull { return }
+            _ = delete{ &sdl, display, window, property = XA_WM_TRANSIENT_FOR }
+        }
+        if let flush = calls.flush { _ = flush{ &sdl, display } }
+    }
+}

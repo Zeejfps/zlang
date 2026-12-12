@@ -1,0 +1,349 @@
+// ui_desk: the desktop host the programs in ui/ share (plan section 12.5): SDL windows drawn by the
+// OpenGL backend through one staged level, a Ui a window, and a loop that draws a window only when
+// an event came to it, the program's state changed, its interface asked to animate, or the time it
+// asked to be woken at came (`Requests.wake`), so an idle program draws nothing. A sibling of core,
+// as every host is: a program adds ui/desk with ui/sdl, ui/gl, ui/stage, ui/test and png.
+//
+// A program opens the desk (`open`: SDL, the main window, the GL device, the staged level; headless
+// an offscreen target of a hidden window), makes a Ui for each window it will have, at the window's
+// slot in a slice (`uis[window.slot]`), and hands the loop (`run`) a function of its own that the
+// loop calls with a window's Ui for each `Turn`: a frame of a window (between ui::begin_frame and
+// ui::end_frame), the frame drawn, an event, and a turn of the loop. The loop does the rest: the
+// events routed to their window's Ui, each window's scale from its monitor (kept at its logical size
+// when it moves to a monitor of another scale), the requests applied, staging, drawing, swapping,
+// scripts (`--script`), idle, and the picture of the last frame (`--shot`).
+//
+// Every window draws with the one GL device: the staged level (its glyph atlas among it) is staged
+// for each window as it is drawn, so glyphs are rasterised once for all of them.
+use std::{Fs, Io, alloc, arena, io}
+
+namespace ui_desk {
+    const STEP_DT: f32 = 0.0166667                  // a headless or scripted frame's time: a 60th of a second
+
+    // What the desk keeps of a window.
+    struct WindowState {
+        window: ui_sdl::Window = ui_sdl::MAIN_WINDOW,
+        open: bool = false,
+        zoom: f32 = 1.0,                            // device pixels a unit: on the monitor's scale in a window, the scale headless
+        least_width: f32 = 0.0, least_height: f32 = 0.0,   // the least size in units (0: none)
+        width: i32 = 0, height: i32 = 0,            // headless: the surface in pixels
+        pointer_scale: f32 = 1.0,                   // in a window: device pixels a window coordinate
+        monitor: f32 = 0.0,                         // in a window: the monitor's scale at the last frame (0: none yet)
+        least_scale: f32 = 0.0,                     // the scale the least size was set at
+        requests: ui::Requests = ui::Requests{ .. },   // the last frame's
+        background: ui::Color = ui::Color{ .. },    // what the last frame was cleared to
+        owed: u32 = 0,                              // frames still to draw: after an event, a change of state, a resize
+        idle_time: f32 = 0.0,                       // headless: time that passed with no frame, which the next frame's dt takes
+        drawn_at: f64 = 0.0,                        // in a window: when the last frame was drawn, by ui_sdl::get_seconds
+    }
+
+    struct Desk {
+        program: []u8,                              // the program's name, which its messages start with
+        host: ui_sdl::Host, dev: ui_gl::Device, staged: ui_stage::Staged,
+        provider: ?ui::TextProvider,                // the fonts' provider, which staging asks for glyphs
+        windows: [16]WindowState,                   // by the window's slot
+        staged_slot: ?usize,                        // the window whose frame the staged level holds
+        headless: bool,
+        scripted: bool,                             // a script runs: every frame is STEP_DT long, in a window too
+        most: i32,                                  // the longest the loop waits for an event, in milliseconds (500)
+        pause: u32,                                 // headless with a frame count: milliseconds between frames (0)
+        frames: u32, unclean: u32, dropped: u32,
+        quit: bool, failed: bool,
+    }
+
+    // Opens the desk: SDL, the main window `opts.width` by `opts.height` logical units titled
+    // `title` (headless: a hidden window and an offscreen target that size times `opts.scale`), at
+    // least `least_width` by `least_height` units (0: any size), the GL device on it and the staged
+    // level. A shader that does not compile fails with the driver's log in `log`. `close` undoes it.
+    fn open(S) {
+        mut sdl: ui_sdl::Sdl, realloc: alloc::Fn(S), mut heap: S, program: []u8, title: cstr, opts: Options,
+        least_width: f32, least_height: f32, log: []mut u8,
+    } -> !Desk {
+        try ui_sdl::init{ &sdl }
+        let width = ui::round_pixels{ v = opts.width * (if opts.headless { opts.scale } else { 1.0 }) }
+        let height = ui::round_pixels{ v = opts.height * (if opts.headless { opts.scale } else { 1.0 }) }
+        let mut host = ui_sdl::open_gl_window{ &sdl, realloc, &heap, title,
+            width = if opts.headless { 64 } else { width }, height = if opts.headless { 64 } else { height },
+            hidden = opts.headless, resizable = not opts.headless, clipboard = 65536 } iferr err{ error } {
+            ui_sdl::quit{ &sdl }
+            return error
+        }
+        if not opts.headless { ui_sdl::set_swap_interval{ &sdl, interval = 1 } iferr {} }
+        let mut dev = ui_gl::open{ get_proc = ui_sdl::get_gl_proc{ &sdl, _ }, realloc, &heap, options = ui_gl::Options{ .. }, log } iferr err{ error } {
+            ui_sdl::close_window{ &sdl, &host }
+            ui_sdl::quit{ &sdl }
+            return error
+        }
+        let staged = ui_stage::make{ realloc, &heap, cap = ui_stage::Capacity{ .. } } iferr err{ error } {
+            ui_gl::close{ dev = &dev }
+            ui_sdl::close_window{ &sdl, &host }
+            ui_sdl::quit{ &sdl }
+            return error
+        }
+        let mut desk = Desk{
+            program, host, dev, staged, provider = null, windows = [WindowState{ .. }; 16],
+            staged_slot = null, headless = opts.headless, scripted = opts.script != null, most = 500, pause = 0,
+            frames = 0, unclean = 0, dropped = 0, quit = false, failed = false,
+        }
+        desk.windows[0] = WindowState{ window = ui_sdl::MAIN_WINDOW, open = true, zoom = opts.scale, least_width, least_height, width, height, owed = 2, .. }
+        if opts.headless {
+            ui_gl::make_target{ dev = &desk.dev, width = @as(u32, width), height = @as(u32, height) } iferr err{ error } {
+                close{ &desk, &sdl }
+                return error
+            }
+            size_hidden{ &desk, &sdl, slot = 0, center = true }
+        } else {
+            fit_window{ &desk, &sdl, slot = 0, width = opts.width, height = opts.height }
+        }
+        return desk
+    }
+
+    // Closes the GL device, every window and SDL.
+    fn close { mut desk: Desk, mut sdl: ui_sdl::Sdl } {
+        ui_sdl::make_current{ &sdl, host = &desk.host, window = ui_sdl::MAIN_WINDOW } iferr {}
+        ui_gl::close{ dev = &desk.dev }
+        ui_sdl::close_window{ &sdl, host = &desk.host }
+        ui_sdl::quit{ &sdl }
+    }
+
+    // Whether every frame was well formed (nothing dropped, no problem recorded), staging and the
+    // backend dropped nothing, and GL reported no error.
+    fn is_clean { desk: Desk } -> bool { return not desk.failed and desk.unclean == 0 and desk.dropped == 0 }
+
+    // ---- windows
+
+    // Opens another window, `width` by `height` logical units at `zoom` (the program's zoom on the
+    // monitor's scale; headless, the scale), at least `least_width` by `least_height` units, owned
+    // by `owner` if one is given, and at `place` if one is given (else centred on the main monitor;
+    // place.ctx's rule either way), then shows it. Its Ui is the program's `uis[window.slot]`.
+    fn add_window {
+        mut desk: Desk, mut sdl: ui_sdl::Sdl, title: cstr, width: f32, height: f32, zoom: f32,
+        least_width: f32, least_height: f32, owner: ?ui_sdl::Window, place: ?ui_sdl::Placement,
+    } -> !ui_sdl::Window {
+        let rect = ui_sdl::Rect{ x = ui_sdl::WINDOWPOS_CENTERED, y = ui_sdl::WINDOWPOS_CENTERED, w = 64, h = 64 }
+        let window = try ui_sdl::add_window{ &sdl, host = &desk.host, title, rect, resizable = true, owner }
+        let slot = @as(usize, window.slot)
+        let pixels_w = ui::round_pixels{ v = width * zoom }
+        let pixels_h = ui::round_pixels{ v = height * zoom }
+        desk.windows[slot] = WindowState{ window, open = true, zoom, least_width, least_height, width = pixels_w, height = pixels_h, owed = 2, .. }
+        if desk.headless { size_hidden{ &desk, &sdl, slot, center = place == null } } else { fit_window{ &desk, &sdl, slot, width, height } }
+        if let p = place {
+            _ = ui_sdl::put_window{ &sdl, host = desk.host, window, placement = p }
+            if desk.headless { size_hidden{ &desk, &sdl, slot, center = false } }
+        }
+        ui_sdl::show_window{ &sdl, host = &desk.host, window }
+        return window
+    }
+
+    // Opens a preview window (ui_sdl::open_preview_window), `width` by `height` logical units at
+    // `zoom`, `opacity` from 0 to 1, hidden until the program shows it.
+    fn open_preview { mut desk: Desk, mut sdl: ui_sdl::Sdl, width: f32, height: f32, zoom: f32, opacity: f32 } -> !ui_sdl::Window {
+        let window = try ui_sdl::open_preview_window{ &sdl, host = &desk.host, width = 64, height = 64, opacity }
+        let slot = @as(usize, window.slot)
+        desk.windows[slot] = WindowState{ window, open = true, zoom, width = ui::round_pixels{ v = width * zoom }, height = ui::round_pixels{ v = height * zoom }, owed = 2, .. }
+        if desk.headless { size_hidden{ &desk, &sdl, slot, center = true } } else { fit_window{ &desk, &sdl, slot, width, height } }
+        return window
+    }
+
+    // Closes a window the program added; its Ui is the program's to keep or reuse.
+    fn remove_window { mut desk: Desk, mut sdl: ui_sdl::Sdl, window: ui_sdl::Window } {
+        let slot = ui_sdl::find_slot{ host = desk.host, window } ifnull { return }
+        if slot == 0 { return }
+        ui_sdl::remove_window{ &sdl, host = &desk.host, window }
+        desk.windows[slot] = WindowState{ .. }
+        if desk.staged_slot == slot { desk.staged_slot = null }
+    }
+
+    // The desk's state of an open window, or null.
+    fn find_state { desk: Desk, window: ui_sdl::Window } -> ?usize {
+        let slot = ui_sdl::find_slot{ host = desk.host, window } ifnull { return null }
+        if not desk.windows[slot].open { return null }
+        return slot
+    }
+
+    // A frame owed to `window`, as after an event: what a program asks when something it shows in
+    // that window changed outside the window's own frames (a drag from another window over it).
+    fn owe_frame { mut desk: Desk, window: ui_sdl::Window } {
+        let slot = find_state{ desk, window } ifnull { return }
+        desk.windows[slot].owed = @max(desk.windows[slot].owed, 2)
+    }
+
+    fn owe_all { mut desk: Desk, frames: u32 } {
+        for &w in desk.windows { if w.open { w.owed = @max(w.owed, frames) } }
+    }
+
+    // A window's zoom on the monitor's scale (headless: the scale), from its next frame.
+    fn set_zoom { mut desk: Desk, window: ui_sdl::Window, zoom: f32 } {
+        let slot = find_state{ desk, window } ifnull { return }
+        desk.windows[slot].zoom = zoom
+    }
+
+    // Headless: the hidden window made as large as its surface, so it lies on the desktop as it
+    // would shown, and the pointer across windows (ui_sdl::find_window_at) finds it there.
+    // With `center`, centred on the main monitor, as a window opened centred at that size would be.
+    fn size_hidden { mut desk: Desk, mut sdl: ui_sdl::Sdl, slot: usize, center: bool } {
+        let w = desk.windows[slot]
+        let sizes = ui_sdl::get_sizes{ &sdl, host = desk.host, window = w.window, zoom = 1.0 }
+        ui_sdl::set_window_size{ &sdl, host = desk.host, window = w.window, width = w.width, height = w.height, pointer_scale = sizes.pointer_scale }
+        if not center { return }
+        let monitors = ui_sdl::get_monitors{ host = &desk.host }
+        if monitors.len == 0 { return }
+        let at = ui_sdl::find_main_monitor{ monitors }
+        let s = ui::hold_scale{ scale = monitors[at].scale }
+        let rect = ui_sdl::get_window_rect{ &sdl, host = desk.host, window = w.window }
+        let spot = ui_sdl::center_window{ monitors, at, width = @as(f32, rect.w) / s, height = @as(f32, rect.h) / s, frame = ui_sdl::get_window_frame{ &sdl, host = desk.host, window = w.window } }
+        ui_sdl::move_window{ &sdl, host = desk.host, window = w.window, x = spot.x, y = spot.y }
+    }
+
+    // A window at `width` by `height` logical units on the monitor it is on, and its least size.
+    fn fit_window { mut desk: Desk, mut sdl: ui_sdl::Sdl, slot: usize, width: f32, height: f32 } {
+        let w = desk.windows[slot]
+        let sizes = ui_sdl::get_sizes{ &sdl, host = desk.host, window = w.window, zoom = w.zoom }
+        desk.windows[slot].pointer_scale = sizes.pointer_scale
+        desk.windows[slot].monitor = sizes.scale / w.zoom
+        ui_sdl::set_window_size{ &sdl, host = desk.host, window = w.window, width = ui::round_pixels{ v = width * sizes.scale }, height = ui::round_pixels{ v = height * sizes.scale }, pointer_scale = sizes.pointer_scale }
+        hold_least_size{ &desk, &sdl, slot, sizes }
+    }
+
+    // In a window: when the monitor's scale changed (the window went to another display), the
+    // window keeps its logical size; and its least size follows the scale.
+    fn follow_monitor { mut desk: Desk, mut sdl: ui_sdl::Sdl, slot: usize, sizes: ui_sdl::Sizes } {
+        let w = desk.windows[slot]
+        let monitor = sizes.scale / w.zoom
+        if w.monitor > 0.0 and monitor != w.monitor {
+            let ratio = monitor / w.monitor
+            ui_sdl::set_window_size{ &sdl, host = desk.host, window = w.window, width = ui::round_pixels{ v = @as(f32, sizes.width) * ratio },
+                height = ui::round_pixels{ v = @as(f32, sizes.height) * ratio }, pointer_scale = sizes.pointer_scale }
+        }
+        desk.windows[slot].monitor = monitor
+        hold_least_size{ &desk, &sdl, slot, sizes }
+    }
+
+    fn hold_least_size { mut desk: Desk, mut sdl: ui_sdl::Sdl, slot: usize, sizes: ui_sdl::Sizes } {
+        let w = desk.windows[slot]
+        if w.least_width <= 0.0 or w.least_height <= 0.0 or sizes.scale == w.least_scale { return }
+        ui_sdl::set_minimum_size{ &sdl, host = desk.host, window = w.window, width = ui::round_pixels{ v = w.least_width * sizes.scale },
+            height = ui::round_pixels{ v = w.least_height * sizes.scale }, pointer_scale = sizes.pointer_scale }
+        desk.windows[slot].least_scale = sizes.scale
+    }
+
+    // ---- what goes wrong
+
+    // A failure of `open` or of the run, said on the console: the shader's or the program's log, the
+    // GL error and where, SDL's message.
+    fn say_failure { mut io: Io, mut sdl: ui_sdl::Sdl, program: []u8, error: error, log: []u8 } {
+        io::print_fmt{ &io, text = @fmt("{}: failed: {}\n", program, error) }
+        match error {
+            ui_gl::compile_failed{ shader, log_len } => { io::print_fmt{ &io, text = @fmt("{}:\n{}\n", shader, log[..log_len]) } }
+            ui_gl::link_failed{ program = linked, log_len } => { io::print_fmt{ &io, text = @fmt("{}:\n{}\n", linked, log[..log_len]) } }
+            ui_gl::gl_failed{ code, what } => { io::print_fmt{ &io, text = @fmt("{} after {}\n", ui_gl::name_gl_error{ code }, what) } }
+            ui_sdl::failed => { io::print_fmt{ &io, text = @fmt("SDL: {}\n", ui_sdl::get_last_error{ &sdl }) } }
+            else => {}
+        }
+        io::flush{ &io }
+    }
+
+    // The first frame that was not well formed: what went wrong.
+    fn report_problems { mut io: Io, program: []u8, ui: ui::Ui } {
+        io::print_fmt{ &io, text = @fmt("{}: frame {}: {} dropped, {} problems\n", program, ui.frame, ui.stats.dropped, ui.stats.problems) }
+        for i in 0..@as(usize, ui.problem_count) {
+            let p = ui.problems[i]
+            io::print_fmt{ &io, text = @fmt("  problem {} at {}\n", @as(u8, p.kind), ui::get_text{ ui, span = p.path }) }
+        }
+    }
+
+    // ---- pictures
+
+    // A window's last frame, as a PNG at `path`. Headless it is read from the offscreen target, made
+    // the window's size first, and drawn again from `ui`'s draw list when the staged level holds
+    // another window's frame. In a window the swap has left the back buffer undefined, so the frame
+    // is drawn into it again (staged anew only when the staged level holds another window's) and
+    // read before any swap. False, said on the console, when it cannot be written.
+    fn write_shot { mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut heap: arena::Arena, mut ui: ui::Ui, window: ui_sdl::Window, path: []u8 } -> bool {
+        let slot = find_state{ desk, window } ifnull { return false }
+        if desk.frames == 0 { return false }
+        if not hold_target{ &desk, &io, slot } { return false }
+        if not desk.headless or desk.staged_slot != slot {
+            if not draw_staged{ &desk, &sdl, &io, &ui, slot, restage = desk.staged_slot != slot, show = false } {
+                io::print_fmt{ &io, text = @fmt("{}: cannot draw the frame again for its picture\n", desk.program) }
+                return false
+            }
+        }
+        let width = desk.dev.width
+        let height = desk.dev.height
+        if width == 0 or height == 0 { return false }
+        let pixels = alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = @as(usize, width) * @as(usize, height) * 4 } iferr { return false }
+        ui_gl::read_pixels{ dev = &desk.dev, into = pixels } iferr {
+            io::print_fmt{ &io, text = @fmt("{}: cannot read the frame's pixels\n", desk.program) }
+            return false
+        }
+        png::save{ &fs, realloc = arena::alloc, &heap, path, image = png::Image{ width, height, rgba = pixels }, alpha = true, bottom_up = false } iferr {
+            io::print_fmt{ &io, text = @fmt("{}: cannot write {}\n", desk.program, path) }
+            return false
+        }
+        io::print_fmt{ &io, text = @fmt("{}: wrote {} ({}x{})\n", desk.program, path, width, height) }
+        return true
+    }
+
+    // Headless: the offscreen target made the window's size (the frame it held is gone then).
+    fn hold_target { mut desk: Desk, mut io: Io, slot: usize } -> bool {
+        if not desk.headless { return true }
+        let w = desk.windows[slot]
+        let width = @as(u32, @max(1, w.width))
+        let height = @as(u32, @max(1, w.height))
+        if desk.dev.target.width == width and desk.dev.target.height == height { return true }
+        ui_gl::make_target{ dev = &desk.dev, width, height } iferr {
+            io::print_fmt{ &io, text = @fmt("{}: cannot make a target of {}x{}\n", desk.program, width, height) }
+            desk.failed = true
+            return false
+        }
+        desk.staged_slot = null
+        return true
+    }
+
+    // Stages `ui`'s draw list (the frame last recorded for window `slot`) when `restage` and draws
+    // the staged level into the window, or headless into the target; shows it when `show`. False, said on the console, when
+    // the backend failed.
+    fn draw_staged { mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut ui: ui::Ui, slot: usize, restage: bool, show: bool } -> bool {
+        let window = desk.windows[slot].window
+        if not hold_target{ &desk, &io, slot } { return false }
+        if not desk.headless {
+            ui_sdl::make_current{ &sdl, host = &desk.host, window } iferr err{ error } {
+                say_failure{ &io, &sdl, program = desk.program, error, log = "" }
+                desk.failed = true
+                return false
+            }
+        }
+        if restage {
+            ui_stage::stage{ out = &desk.staged, list = &ui.draw, provider = desk.provider }
+            desk.staged_slot = slot
+            desk.dropped = desk.dropped + desk.staged.dropped
+        }
+        desk.windows[slot].background = ui.theme.background
+        ui_gl::clear{ dev = &desk.dev, color = ui.theme.background }
+        ui_gl::render{ dev = &desk.dev, staged = &desk.staged } iferr err{ error } {
+            io::print_fmt{ &io, text = @fmt("{}: render failed: {}\n", desk.program, error) }
+            if error is ui_gl::gl_failed{ code, what } { io::print_fmt{ &io, text = @fmt("{} after {}\n", ui_gl::name_gl_error{ code }, what) } }
+            desk.failed = true
+            return false
+        }
+        if desk.dev.stats.dropped != 0 { desk.dropped = desk.dropped + desk.dev.stats.dropped }
+        if show and not desk.headless { ui_sdl::swap{ &sdl, host = desk.host, window } }
+        return true
+    }
+
+    // What the clipboard holds now, into `into`; how many bytes. The host reads it as it does for a
+    // paste, and the paste it would hand over is taken here instead.
+    fn keep_clipboard { mut desk: Desk, mut sdl: ui_sdl::Sdl, into: []mut u8 } -> usize {
+        ui_sdl::read_clipboard{ &sdl, host = &desk.host }
+        let routed = ui_sdl::poll{ &sdl, host = &desk.host } ifnull { return 0 }
+        match routed.event {
+            paste{ text } => {
+                let n = @min(text.len, into.len)
+                for i in 0..n { into[i] = text[i] }
+                return n
+            }
+            else => { return 0 }
+        }
+    }
+}

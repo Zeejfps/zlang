@@ -1,6 +1,6 @@
-// ui_sdl: the part of SDL2 (SDL.h, 2.0.18 or later) the UI host uses: a window with an OpenGL
-// context, events, the cursor, text input, the clipboard and a clock. ui carries its own binding, so
-// a program needs nothing under kotor/ (plan section 2.1).
+// ui_sdl: the part of SDL2 (SDL.h, 2.0.22 or later) the UI host uses: windows with an OpenGL
+// context, displays, the pointer on the desktop, events, the cursor, text input, the clipboard and a
+// clock. ui carries its own binding, so a program needs nothing under kotor/ (plan section 2.1).
 //
 // The extern fns are SDL's own, under their C names. Layouts are those of 64-bit targets; each
 // struct below matches SDL's field for field, padding included, and `check_layout` checks the sizes.
@@ -71,7 +71,7 @@ namespace ui_sdl {
 
     // ---- windows and OpenGL
 
-    struct Window {}                               // opaque: only ever behind a pointer
+    struct SdlWindow {}                            // SDL_Window, opaque: only ever behind a pointer
     struct GlContext {}                            // SDL_GLContext, a void *
     struct Rect { x: i32, y: i32, w: i32, h: i32 }
 
@@ -82,21 +82,54 @@ namespace ui_sdl {
     const WINDOW_ALLOW_HIGHDPI: u32 = 0x2000       // macOS: a drawable in pixels, larger than the window
     const WINDOWPOS_CENTERED: i32 = 0x2FFF0000
 
-    extern fn SDL_CreateWindow { mut sdl: Sdl, title: cstr, x: i32, y: i32, w: i32, h: i32, flags: u32 } -> ?*mut Window
-    extern fn SDL_DestroyWindow { mut sdl: Sdl, window: *mut Window }
-    extern fn SDL_SetWindowTitle { mut sdl: Sdl, window: *mut Window, title: *u8 }
-    extern fn SDL_GetWindowSize { mut sdl: Sdl, window: *mut Window, w: ?*mut i32, h: ?*mut i32 }
-    extern fn SDL_SetWindowSize { mut sdl: Sdl, window: *mut Window, w: i32, h: i32 }
-    extern fn SDL_SetWindowMinimumSize { mut sdl: Sdl, window: *mut Window, min_w: i32, min_h: i32 }
-    extern fn SDL_GetWindowDisplayIndex { mut sdl: Sdl, window: *mut Window } -> i32
+    extern fn SDL_CreateWindow { mut sdl: Sdl, title: cstr, x: i32, y: i32, w: i32, h: i32, flags: u32 } -> ?*mut SdlWindow
+    extern fn SDL_DestroyWindow { mut sdl: Sdl, window: *mut SdlWindow }
+    extern fn SDL_SetWindowTitle { mut sdl: Sdl, window: *mut SdlWindow, title: *u8 }
+    extern fn SDL_GetWindowSize { mut sdl: Sdl, window: *mut SdlWindow, w: ?*mut i32, h: ?*mut i32 }
+    extern fn SDL_SetWindowSize { mut sdl: Sdl, window: *mut SdlWindow, w: i32, h: i32 }
+    extern fn SDL_SetWindowMinimumSize { mut sdl: Sdl, window: *mut SdlWindow, min_w: i32, min_h: i32 }
+    extern fn SDL_GetWindowDisplayIndex { mut sdl: Sdl, window: *mut SdlWindow } -> i32
     extern fn SDL_GetDisplayDPI { mut sdl: Sdl, display: i32, ddpi: ?*mut f32, hdpi: ?*mut f32, vdpi: ?*mut f32 } -> i32
+    extern fn SDL_GetWindowID { mut sdl: Sdl, window: *mut SdlWindow } -> u32
+    extern fn SDL_GetWindowFlags { mut sdl: Sdl, window: *mut SdlWindow } -> u32
+    extern fn SDL_GetWindowPosition { mut sdl: Sdl, window: *mut SdlWindow, x: ?*mut i32, y: ?*mut i32 }
+    extern fn SDL_SetWindowPosition { mut sdl: Sdl, window: *mut SdlWindow, x: i32, y: i32 }
+    // The frame the window system draws around the client area, in window coordinates; fails
+    // (and leaves them) where it cannot tell, as before the window is first shown on X11.
+    extern fn SDL_GetWindowBordersSize { mut sdl: Sdl, window: *mut SdlWindow, top: ?*mut i32, left: ?*mut i32, bottom: ?*mut i32, right: ?*mut i32 } -> i32
+    extern fn SDL_ShowWindow { mut sdl: Sdl, window: *mut SdlWindow }
+    extern fn SDL_HideWindow { mut sdl: Sdl, window: *mut SdlWindow }
+    extern fn SDL_SetWindowOpacity { mut sdl: Sdl, window: *mut SdlWindow, opacity: f32 } -> i32
+
+    const WINDOW_BORDERLESS: u32 = 0x10
+    const WINDOW_MINIMIZED: u32 = 0x40
+    const WINDOW_ALWAYS_ON_TOP: u32 = 0x8000
+    const WINDOW_SKIP_TASKBAR: u32 = 0x10000
+    const WINDOW_TOOLTIP: u32 = 0x40000
+    const HINT_NO_ACTIVATION: cstr = "SDL_WINDOW_NO_ACTIVATION_WHEN_SHOWN"     // SDL 2.0.22
+
+    // ---- displays and the pointer on the screen
+
+    extern fn SDL_GetNumVideoDisplays { mut sdl: Sdl } -> i32
+    extern fn SDL_GetDisplayName { mut sdl: Sdl, display: i32 } -> ?*u8               // SDL's, valid until the displays change
+    extern fn SDL_GetDisplayBounds { mut sdl: Sdl, display: i32, mut rect: Rect } -> i32
+    extern fn SDL_GetDisplayUsableBounds { mut sdl: Sdl, display: i32, mut rect: Rect } -> i32
+    // Where the pointer is on the desktop, in the coordinates windows are placed in, and the
+    // buttons held (bit 0 the left, 1 the middle, 2 the right).
+    extern fn SDL_GetGlobalMouseState { mut sdl: Sdl, x: ?*mut i32, y: ?*mut i32 } -> u32
+    // Keeps the pointer's events coming to the window that has it while it is outside: what a drag
+    // that leaves the window needs. 0 on success, -1 where the platform cannot.
+    extern fn SDL_CaptureMouse { mut sdl: Sdl, enabled: i32 } -> i32
+    extern fn SDL_Delay { mut sdl: Sdl, ms: u32 }
 
     // SDL_SysWMinfo: the version asked for (set before the call), the windowing system, and its
-    // window: an HWND on Windows, an NSWindow on macOS (the union's first member on both).
+    // window: an HWND on Windows, an NSWindow on macOS (the union's first member on both), and on X11
+    // the Display, with the window's XID after it (`rest[0]`).
     struct WmInfo { major: u8, minor: u8, patch: u8, pad: u8, subsystem: i32, window: ?*mut u8, rest: [7]u64 }
     const SYSWM_WINDOWS: i32 = 1
+    const SYSWM_X11: i32 = 2
     const SYSWM_COCOA: i32 = 4
-    extern fn SDL_GetWindowWMInfo { mut sdl: Sdl, window: *mut Window, mut info: WmInfo } -> i32
+    extern fn SDL_GetWindowWMInfo { mut sdl: Sdl, window: *mut SdlWindow, mut info: WmInfo } -> i32
 
     // SDL_GLattr, a C enum.
     enum GlAttr: i32 {
@@ -112,12 +145,12 @@ namespace ui_sdl {
 
     extern fn SDL_GL_SetAttribute { mut sdl: Sdl, attr: GlAttr, value: i32 } -> i32
     extern fn SDL_GL_ResetAttributes { mut sdl: Sdl }
-    extern fn SDL_GL_CreateContext { mut sdl: Sdl, window: *mut Window } -> ?*mut GlContext
+    extern fn SDL_GL_CreateContext { mut sdl: Sdl, window: *mut SdlWindow } -> ?*mut GlContext
     extern fn SDL_GL_DeleteContext { mut sdl: Sdl, context: *mut GlContext }
-    extern fn SDL_GL_MakeCurrent { mut sdl: Sdl, window: *mut Window, context: *mut GlContext } -> i32
+    extern fn SDL_GL_MakeCurrent { mut sdl: Sdl, window: *mut SdlWindow, context: *mut GlContext } -> i32
     extern fn SDL_GL_SetSwapInterval { mut sdl: Sdl, interval: i32 } -> i32
-    extern fn SDL_GL_SwapWindow { mut sdl: Sdl, window: *mut Window }
-    extern fn SDL_GL_GetDrawableSize { mut sdl: Sdl, window: *mut Window, w: ?*mut i32, h: ?*mut i32 }
+    extern fn SDL_GL_SwapWindow { mut sdl: Sdl, window: *mut SdlWindow }
+    extern fn SDL_GL_GetDrawableSize { mut sdl: Sdl, window: *mut SdlWindow, w: ?*mut i32, h: ?*mut i32 }
     // The address of GL function `name` in the current context, or null, typed as a C function of no
     // particular type for ui_gl to cast to each function's own.
     extern fn SDL_GL_GetProcAddress { mut sdl: Sdl, name: cstr } -> ?extern fn{}
@@ -160,15 +193,26 @@ namespace ui_sdl {
     const DROPFILE: u32 = 0x1000
     const DROPTEXT: u32 = 0x1001
     const SYSWMEVENT: u32 = 0x201
+    const DISPLAYEVENT: u32 = 0x150
+    const TEXTEDITING: u32 = 0x302
     const ENABLE: i32 = 1
 
     // SDL_WindowEventID: WindowEvent.event
+    const WINDOWEVENT_SHOWN: u8 = 1
+    const WINDOWEVENT_HIDDEN: u8 = 2
     const WINDOWEVENT_EXPOSED: u8 = 3
+    const WINDOWEVENT_MOVED: u8 = 4
     const WINDOWEVENT_SIZE_CHANGED: u8 = 6
     const WINDOWEVENT_LEAVE: u8 = 11
     const WINDOWEVENT_FOCUS_GAINED: u8 = 12
     const WINDOWEVENT_FOCUS_LOST: u8 = 13
     const WINDOWEVENT_CLOSE: u8 = 14
+    const WINDOWEVENT_DISPLAY_CHANGED: u8 = 18      // SDL 2.0.18: the window went to another display
+
+    // SDL_DisplayEventID: DisplayEvent.event
+    const DISPLAYEVENT_CONNECTED: u8 = 2
+    const DISPLAYEVENT_DISCONNECTED: u8 = 3
+    const DISPLAYEVENT_MOVED: u8 = 4
 
     // SDL_Keymod bits
     const KMOD_SHIFT: u16 = 0x3
@@ -186,6 +230,7 @@ namespace ui_sdl {
     struct DropEvent { kind: u32, timestamp: u32, file: ?*mut u8, window_id: u32 }      // file: SDL_free it
     struct UserEvent { kind: u32, timestamp: u32, window_id: u32, code: i32, data1: ?*mut u8, data2: ?*mut u8 }
     struct SysWmEvent { kind: u32, timestamp: u32, msg: ?*mut SysWmMsg }
+    struct DisplayEvent { kind: u32, timestamp: u32, display: u32, event: u8, padding1: u8, padding2: u8, padding3: u8, data1: i32 }
     // SDL_SysWMmsg on Windows: the version, the windowing system, then the message as the window
     // procedure got it. Only read through SysWmEvent.msg, so the union's other members (larger)
     // are not declared.
@@ -204,6 +249,7 @@ namespace ui_sdl {
         drop: DropEvent,
         user: UserEvent,
         syswm: SysWmEvent,
+        display: DisplayEvent,
         padding: [56]u8,
     }
 
@@ -226,7 +272,7 @@ namespace ui_sdl {
             and @size_of(MouseMotionEvent) == 36 and @size_of(MouseButtonEvent) == 28
             and @size_of(MouseWheelEvent) == 44 and @size_of(DropEvent) == 24 and @size_of(Rect) == 16
             and @size_of(UserEvent) == 32 and @size_of(SysWmEvent) == 16 and @size_of(WmInfo) == 72
-            and @size_of(SysWmMsg) == 40
+            and @size_of(SysWmMsg) == 40 and @size_of(DisplayEvent) == 20
     }
 
     // SDL_Keycode values the host turns into ui::Key: a printable key's is its character, others'

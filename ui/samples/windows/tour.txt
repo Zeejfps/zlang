@@ -1,0 +1,57 @@
+# A walk through the windows sample for its --script (ui/test/script.ctx says how a script is
+# written). The script drives the main window's Ui; what the second window, the tools window and the
+# preview window draw follows from the program's state and their own frames, so a run with
+# --shots DIR shows each:
+#
+#   kotor/tools/ctxc run ui/samples/windows -- --headless --script ui/samples/windows/tour.txt --shots ui/out
+#   kotor/tools/ctxc run ui/samples/windows -- --script ui/samples/windows/tour.txt
+#
+# The main window is 520 by 600 units; the second window is 24 units to its right, so a point
+# 644 units across the main window is 100 into the second. The cards start 270 units down.
+
+frames 3
+value cards 4
+idle 1 0 0
+
+# Red goes to the second window: pressed, moved over the second window, let go.
+move 100 290
+down
+move 140 300
+frames 2
+move 644 120
+frames 3
+up
+frames 3
+value cards 3
+
+# Green, pressed and let go below the main window (over no window): it stays.
+move 100 290
+down
+move 140 300
+frames 2
+move 100 760
+frames 3
+up
+frames 3
+value cards 3
+
+# The tools window closed and opened again from the main window: it comes back owned.
+click "tools window"
+frames 2
+expect "tools window" unchecked
+click "tools window"
+frames 2
+expect "tools window" checked
+
+# Idle: no window draws.
+frames 2
+idle 1 0 0
+
+# The first card (Green, now Red has gone) held below the main window: the preview window shows
+# it at the pointer.
+move 100 290
+down
+move 140 300
+frames 2
+move 100 760
+frames 3

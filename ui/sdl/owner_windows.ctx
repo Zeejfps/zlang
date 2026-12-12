@@ -1,0 +1,36 @@
+// ui_sdl: a window above its owner on Windows (plan section 12.5, `set_owner`). An owned window is
+// above its owner, is minimised with it, has no taskbar button of its own when it is shown, and
+// takes the pointer and the keys as any window does: the owner's HWND set as the window's owner
+// with SetWindowLongPtrW(GWLP_HWNDPARENT), which despite its name sets the owner, not a parent.
+//
+// user32 is opened by SDL_LoadObject, as theme_windows.ctx opens its libraries, so a program links
+// nothing for it, and this file's calls compile on every platform (windows.ctx calls them on
+// Windows only).
+namespace ui_sdl {
+    type SetWindowLongPtrW = extern fn{ mut sdl: Sdl, window: *mut u8, index: i32, value: ?*mut u8 } -> ?*mut u8
+
+    const GWLP_HWNDPARENT: i32 = -8
+
+    // user32 and its call, opened the first time a window is owned; null where it is missing.
+    struct WindowsOwnerCalls { user32: ?*mut u8 = null, set_long: ?SetWindowLongPtrW = null, tried: bool = false }
+
+    fn open_windows_owner_calls { mut sdl: Sdl, mut calls: WindowsOwnerCalls } {
+        if calls.tried { return }
+        calls.tried = true
+        calls.user32 = SDL_LoadObject{ &sdl, file = "user32.dll" }
+        if let lib = calls.user32 {
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "SetWindowLongPtrW" } { calls.set_long = @cast(SetWindowLongPtrW, f) }
+        }
+    }
+
+    fn close_windows_owner_calls { mut sdl: Sdl, mut calls: WindowsOwnerCalls } {
+        if let lib = calls.user32 { SDL_UnloadObject{ &sdl, handle = lib } }
+        calls = WindowsOwnerCalls{ .. }
+    }
+
+    // `window`'s owner made `owner` (an HWND each), or none.
+    fn put_windows_owner { mut sdl: Sdl, calls: WindowsOwnerCalls, window: *mut u8, owner: ?*mut u8 } {
+        let set = calls.set_long ifnull { return }
+        _ = set{ &sdl, window, index = GWLP_HWNDPARENT, value = owner }
+    }
+}
