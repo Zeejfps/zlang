@@ -1,0 +1,19 @@
+// `build::tests_need` (spec §20, rule 6): `ctxc test` builds the program server's tests need as
+// `exe` builds it, and a test finds it with `test::program`. helper's own tests run too. What
+// helper prints goes to its test's output, which a test that passes drops.
+//# $ ctxc test {dir}
+//# stdout:
+//| test: server
+//| tests: 1 run, 1 passed, 0 failed, 0 skipped, 0 not selected, 3 checks
+//| test: helper
+//| tests: 1 run, 1 passed, 0 failed, 0 skipped, 0 not selected, 1 checks
+
+// With `--exe`, the executable tested alone still gets what it needs.
+//# $ ctxc test {dir} --exe server
+//# stdout:
+//| tests: 1 run, 1 passed, 0 failed, 0 skipped, 0 not selected, 3 checks
+
+// `run` takes the first executable, and builds nothing for tests.
+//# $ ctxc run {dir}
+//# stdout:
+//| server

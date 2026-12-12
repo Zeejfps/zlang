@@ -1,0 +1,14 @@
+use build::Build
+
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "a", root = "." }
+    build::tests_need{ &b, exe, program = exe }
+}
+
+//# interp: cannot run
+//# stdout escaped:
+//| exe\t0\ta\t.
+//# panic: program: panic: build: an executable's tests can't need the executable itself
+//# path:
+//|   at build::tests_need (ctxc/build/describe.ctx:276:43)
+//|   at build (20.ctx:5:22)

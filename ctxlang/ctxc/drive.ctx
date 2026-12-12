@@ -112,7 +112,7 @@ namespace drive {
     // files, but for those under the directories of `except`. `trace` is what its
     // build program said of its call paths (build::trace_calls): TRACE_ON, TRACE_OFF, or
     // TRACE_UNSAID (`traces`).
-    struct Target { name: []u8, root: []u8, dirs: Strs, level: u8, trace: u8, paths: Strs, libs: Strs, gens: list::List(Gen, Heap), deny: bool, except: Strs }
+    struct Target { name: []u8, root: []u8, dirs: Strs, level: u8, trace: u8, paths: Strs, libs: Strs, gens: list::List(Gen, Heap), deny: bool, except: Strs, needs: Strs }
 
     // A file build::gen_file gives an executable: NAME.ctx, holding text, and once written, its
     // path, where errors in it point.
@@ -676,6 +676,9 @@ namespace drive {
     // then each run in turn, so none goes untested without a word. With more than one, a line
     // before each runner's output says which it is, `test: NAME`, or with --json a record,
     // `{"type":"executable","name":NAME}`. The exit code is the first runner's that isn't 0.
+    // An executable whose tests need others (build::tests_need) has them built as `exe` builds
+    // them, each once, and its runner is given each as `--program NAME=PATH`, before the
+    // runner's other options (std/test.ctx, test::program).
     fn test { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, args: Args } -> i32 {
         let first: usize = if args.len >= 2 and slice::eq_bytes{ a = args[1], b = "--json" } { 2 } else { 1 }
         if args.len <= first {
@@ -703,6 +706,35 @@ namespace drive {
         // A list, not a slice stored through: what `compile` returns may hold `heap`'s address, by
         // what the targets hold of it (spec §14, Escape check, rule 4), which a local may hold.
         let mut built = list::new([]u8){ realloc = arena::alloc, &heap }
+        // `--program NAME=PATH` for each executable a tested one's tests need, built normally.
+        let mut programs = list::new(Strs){ realloc = arena::alloc, &heap }
+        let mut made_names = list::new([]u8){ realloc = arena::alloc, &heap }
+        let mut made_paths = list::new([]u8){ realloc = arena::alloc, &heap }
+        for t in ts {
+            let mut given = list::new([]u8){ realloc = arena::alloc, &heap }
+            for name in list::items{ list = t.needs } {
+                let mut at: ?usize = null
+                for m at k in list::items{ list = made_names } { if slice::eq_bytes{ a = m, b = name } { at = k } }
+                if at == null {
+                    let n = chosen{ &io, &heap, path, targets, name } ifnull { return 1 }
+                    let p = n[0]
+                    let files = program_files{ &io, &fs, &heap, d, path, t = p } ifnull { return 1 }
+                    let no = denied{ &io, &fs, &heap, d, dir = path, t = p, files } ifnull { return 1 }
+                    let mut flags = list::new([]u8){ realloc = arena::alloc, &heap }
+                    add_all{ xs = &flags, ys = list::items{ list = p.paths } }
+                    add_all{ xs = &flags, ys = list::items{ list = p.libs } }
+                    let root = place{ &heap, dir = path, rel = p.root }
+                    let exe = compile{ &io, &fs, &mem, &proc, &threads, &heap, d, dir = d.work, name = p.name, files, gens = list::items{ list = p.gens }, denied = no, deny = p.deny, root, level = p.level, trace = traces{ level = p.level, trace = p.trace, testing = false }, flags = list::items{ list = flags }, out = "", testing = false, origin = origin_of{ &fs, &heap, path, t = p }, &why } ifnull { return 1 }
+                    at = made_names.len
+                    try! list::push{ list = &made_names, item = name }
+                    try! list::push{ list = &made_paths, item = exe }
+                }
+                let k = at ifnull { return 1 }
+                try! list::push{ list = &given, item = "--program" }
+                try! list::push{ list = &given, item = cat{ &heap, a = name, b = cat{ &heap, a = "=", b = list::items{ list = made_paths }[k] } } }
+            }
+            try! list::push{ list = &programs, item = given }
+        }
         for t in ts {
             let files = program_files{ &io, &fs, &heap, d, path, t } ifnull { return 1 }
             let no = denied{ &io, &fs, &heap, d, dir = path, t, files } ifnull { return 1 }
@@ -731,6 +763,7 @@ namespace drive {
             let mut argv = list::new([]u8){ realloc = arena::alloc, &heap }
             try! list::push{ list = &argv, item = exe }
             if first == 2 { try! list::push{ list = &argv, item = "--json" } }
+            add_all{ xs = &argv, ys = list::items{ list = list::items{ list = programs }[k] } }
             add_all{ xs = &argv, ys = picked.args }
             let r = started{ &io, r = proc::run{ &proc, argv = list::items{ list = argv }, env = slice::empty([]u8){} }, what = exe }
             if result == 0 { result = r }
@@ -1329,6 +1362,11 @@ namespace drive {
         } else if slice::eq_bytes{ a = kind, b = "except" } {
             if not t.deny { return null }
             try! list::push{ list = &t.except, item = f[2] }
+        } else if slice::eq_bytes{ a = kind, b = "needs" } {
+            // Another executable, described before this record: by its name.
+            let other = utf8::parse_u64{ s = utf8::String{ bytes = f[2] } } ifnull { return null }
+            if other >= targets.len or other == id { return null }
+            try! list::push{ list = &t.needs, item = list::items{ list = targets }[@as(usize, other)].name }
         } else {
             return null
         }
@@ -2751,6 +2789,7 @@ namespace drive {
             gens = list::new(Gen){ realloc = arena::alloc, &heap },
             deny = false,
             except = list::new([]u8){ realloc = arena::alloc, &heap },
+            needs = list::new([]u8){ realloc = arena::alloc, &heap },
         }
     }
 

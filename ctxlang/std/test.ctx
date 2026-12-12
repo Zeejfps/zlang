@@ -21,7 +21,9 @@ namespace std {
 
     namespace test {
         // The running test's name and where its fn is, for its lines, the directory of its file
-        // (`dir`), the arguments the run gives its tests (`args`), and what it has checked so far:
+        // (`dir`), the arguments the run gives its tests (`args`), the runner's own arguments,
+        // among which are the programs the tests may start (`own`, `program`), and what it has
+        // checked so far:
         // how many checks it has made, and whether one didn't hold, 0 or 1, each changed
         // atomically, since a test's tasks may check at once. `reports` is set in a process that
         // std's runner started for one test, which ends by reporting its checks (`end`).
@@ -32,6 +34,7 @@ namespace std {
             static line: u32,
             static dir: []u8,
             static args: [][]u8,
+            static own: [][]u8,
             static checks: u64,
             static failed: u32,
             static reports: bool,
@@ -63,12 +66,38 @@ namespace std {
             return t.args
         }
 
+        // Another executable of the build that the running test's executable needs
+        // (`build::tests_need`, spec §19), by its name: the path of its build, which `ctxc test`
+        // made as `ctxc exe` makes one, and gave the runner as `--program NAME=PATH`. Null where
+        // the run wasn't given it: the build program doesn't say the tests need it, or the test
+        // executable was run by hand.
+        fn program { mut t: Test, name: []u8 } -> ?[]u8 {
+            let own = t.own
+            for a at k in own {
+                if not slice::eq_bytes{ a, b = "--program" } or k + 1 >= own.len { continue }
+                let given = own[k + 1]
+                if given.len > name.len and given[name.len] == '=' and slice::eq_bytes{ a = given[..name.len], b = name } {
+                    return given[name.len + 1..]
+                }
+            }
+            return null
+        }
+
         // Gives the tests their arguments, out of a `#test_main` fn's own `args`: those after the
         // first `--`, or none without one. std's `main` calls it, and a program's `#test_main` fn
         // does if its tests read `args`.
         fn pass_args { mut t: Test, args: [][]u8 } {
             t.args = args[own_args{ args }.len..]
             if t.args.len > 0 { t.args = t.args[1..] }
+        }
+
+        // Whether args are `--program NAME=PATH` pairs and nothing else.
+        fn only_programs { args: [][]u8 } -> bool {
+            if args.len % 2 != 0 { return false }
+            for a at k in args {
+                if k % 2 == 0 and not slice::eq_bytes{ a, b = "--program" } { return false }
+            }
+            return true
         }
 
         // A `#test_main` fn's arguments that are the runner's own: those before the first `--`.
@@ -185,7 +214,7 @@ namespace std {
             io::write{ io = &t, to = io::Stream::err, bytes = ": " }
         }
 
-        const USAGE: []u8 = "usage: ctxc test PATH [--list] [-v] [--json] [--no-skips] [--jobs N] [--timeout SECONDS] [FILTER...] [-- ARG...]: runs the tests whose names contain a FILTER, or all of them, and gives them the ARGs\n"
+        const USAGE: []u8 = "usage: ctxc test PATH [--list] [-v] [--json] [--no-skips] [--jobs N] [--timeout SECONDS] [--program NAME=PATH] [FILTER...] [-- ARG...]: runs the tests whose names contain a FILTER, or all of them, and gives them the ARGs and the PROGRAMs (test::program)\n"
 
         // How long the runner waits for a test before it looks at the others again, in nanoseconds:
         // long enough that a wait takes about as long as it says on every platform, since the
@@ -224,7 +253,9 @@ namespace std {
             // What follows `--` is the tests', in the runner and in a test's process.
             pass_args{ &t, args }
             let own = own_args{ args }
-            if own.len == 2 and slice::eq_bytes{ a = own[0], b = "--run" } {
+            t.own = own
+            // A test's process: `--run INDEX`, then the `--program`s it was given.
+            if own.len >= 2 and slice::eq_bytes{ a = own[0], b = "--run" } and only_programs{ args = own[2..] } {
                 let n = utf8::parse_u64{ s = utf8::String{ bytes = own[1] } } ifnull { return 2 }
                 if n >= count { return 2 }
                 let index = @as(usize, n)
@@ -249,6 +280,8 @@ namespace std {
                     o.json = true
                 } else if slice::eq_bytes{ a, b = "--no-skips" } {
                     o.no_skips = true
+                } else if slice::eq_bytes{ a, b = "--program" } and i + 1 < own.len {
+                    i = i + 1           // for test::program, which reads own
                 } else if (slice::eq_bytes{ a, b = "--jobs" } or slice::eq_bytes{ a, b = "--timeout" }) and i + 1 < own.len {
                     let n = utf8::parse_u64{ s = utf8::String{ bytes = own[i + 1] } } ifnull {
                         io::write{ &io, to = io::Stream::err, bytes = USAGE }
@@ -304,7 +337,7 @@ namespace std {
                 }
                 return 1
             }
-            let n = run_all{ &io, &fs, &proc, &heap, o, tests, case, passed = t.args }
+            let n = run_all{ &io, &fs, &proc, &heap, o, tests, case, passed = t.args, own }
             if o.json {
                 io::print_fmt{ &io, text = @fmt("{{\"type\":\"tests\",\"run\":{},\"passed\":{},\"failed\":{},\"skipped\":{},\"not_selected\":{},\"checks\":{}}}\n", tests.len, tests.len - n.failed - n.skipped, n.failed, n.skipped, count - tests.len, n.checks) }
             } else {
@@ -526,7 +559,7 @@ namespace std {
         // each failed one's lines and each skipped one's line, in the tests' order. A
         // `#test{ skip = "why" }` gets no process. Returns how many failed and how many were
         // skipped.
-        fn run_all { mut io: Io, mut fs: Fs, mut proc: Proc, mut heap: Heap, o: Options, tests: []usize, case: &fn{ index: usize } -> Case, passed: [][]u8 } -> Tally {
+        fn run_all { mut io: Io, mut fs: Fs, mut proc: Proc, mut heap: Heap, o: Options, tests: []usize, case: &fn{ index: usize } -> Case, passed: [][]u8, own: [][]u8 } -> Tally {
             let exe = proc::exe_path{ &proc }
             let outcomes = try! alloc::make(Outcome, Heap){ realloc = arena::alloc, &heap, count = tests.len }
             let mut active = list::new(Running){ realloc = arena::alloc, &heap }
@@ -544,7 +577,7 @@ namespace std {
                         next = next + 1
                         continue
                     }
-                    match start{ &fs, &proc, &heap, exe, index = tests[next], passed } {
+                    match start{ &fs, &proc, &heap, exe, index = tests[next], passed, own } {
                         ok{ value } => { try! list::push{ list = &active, item = Running{ slot = next, child = value.child, path = value.path, began = clock } } }
                         err{ error } => {
                             let mut b = utf8::builder{ realloc = arena::alloc, &heap }
@@ -615,7 +648,7 @@ namespace std {
         // output goes to a new file beside the executable: EXE.INDEX.out, or with a number more
         // if another run of the tests has that one. Its arguments are `--run INDEX -- ` and
         // `passed`, the tests' own.
-        fn start { mut fs: Fs, mut proc: Proc, mut heap: Heap, exe: []u8, index: usize, passed: [][]u8 } -> !Started {
+        fn start { mut fs: Fs, mut proc: Proc, mut heap: Heap, exe: []u8, index: usize, passed: [][]u8, own: [][]u8 } -> !Started {
             let mut digits: [20]u8
             let number = utf8::fmt_u64{ n = index, into = digits[..] }.bytes
             let mut again: u64 = 0
@@ -637,6 +670,13 @@ namespace std {
                 try list::push{ list = &argv, item = exe }
                 try list::push{ list = &argv, item = "--run" }
                 try list::push{ list = &argv, item = number }
+                // The programs the tests may start (test::program), for the test's own runner.
+                for a at k in own {
+                    if slice::eq_bytes{ a, b = "--program" } and k + 1 < own.len {
+                        try list::push{ list = &argv, item = a }
+                        try list::push{ list = &argv, item = own[k + 1] }
+                    }
+                }
                 try list::push{ list = &argv, item = "--" }
                 for a in passed { try list::push{ list = &argv, item = a } }
                 let options = proc::Options{ stdin = proc::Stdio::ignore, stdout = proc::Stdio::file{ file }, stderr = proc::Stdio::file{ file }, group = true, die_with_parent = true, .. }

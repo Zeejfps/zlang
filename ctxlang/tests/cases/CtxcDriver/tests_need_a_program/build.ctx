@@ -1,0 +1,8 @@
+use build::Build
+
+// server's tests start helper: `ctxc test` builds helper as `exe` does, and tells them where.
+fn build { mut b: Build } {
+    let server = build::exe{ &b, name = "server", root = "server" }
+    let helper = build::exe{ &b, name = "helper", root = "helper" }
+    build::tests_need{ &b, exe = server, program = helper }
+}

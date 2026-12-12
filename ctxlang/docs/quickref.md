@@ -651,6 +651,9 @@ namespace wav_tests {
 - Pass `&t` down to helpers that check: a failure in one lists the calls that led to it
   (`  called from wav_tests::reads_rows (wav_test.ctx:31:5)`).
 - Each test runs in its own process, several at once: don't rely on another test's state.
+- A test that starts another program of the build (a stand-in for one the code runs) gets its
+  path from `test::program{ &t, name = "fakeagent" }`, once the build program says
+  `build::tests_need{ &b, exe, program = fake }` (§20, rule 6): `ctxc test` builds it then.
 
 ## Common mistakes
 

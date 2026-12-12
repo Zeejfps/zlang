@@ -1,0 +1,16 @@
+use std::{Io, Proc, Test, io, proc, test, utf8}
+
+fn main { mut io: Io } { io::println{ &io, s = utf8::from_literal{ "server" } } }
+
+// helper is built as `exe` builds it: its main runs, and exits with its code.
+#test
+fn starts_the_helper { mut t: Test, mut proc: Proc } -> ! {
+    let helper = test::program{ &t, name = "helper" } ifnull {
+        @expect(&t, false)
+        return
+    }
+    let argv: [1][]u8 = [helper]
+    @expect(&t, try proc::run{ &proc, argv = argv[..], env = [] } == 7)
+    @expect(&t, test::program{ &t, name = "help" } == null)
+    @expect(&t, test::program{ &t, name = "server" } == null)
+}
