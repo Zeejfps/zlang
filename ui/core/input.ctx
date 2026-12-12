@@ -252,12 +252,16 @@ namespace ui {
         return false
     }
 
-    // How a key is written in a shortcut's text: `N`, `F2`, `Del`, `=`, `Page Up`.
-    fn get_key_name { key: Key } -> []u8 {
+    // How a key is written in a shortcut's text, in the Ui's language: `N`, `F2`, `Del`, `=`,
+    // `Page Up`. A key that is a word is a message (ui/strings/en.ftl); a letter, a digit, a
+    // function key or a mark is written as it is.
+    fn get_key_name { lang: l10n::Lang, key: Key } -> []u8 {
         return match key {
-            none => "", tab => "Tab", enter => "Enter", escape => "Esc", backspace => "Backspace", delete => "Del",
-            left => "Left", right => "Right", up => "Up", down => "Down", home => "Home", end => "End",
-            page_up => "Page Up", page_down => "Page Down", space => "Space", menu => "Menu", insert => "Ins", alt => "Alt",
+            none => "", tab => tr::key_tab{ lang }, enter => tr::key_enter{ lang }, escape => tr::key_escape{ lang },
+            backspace => tr::key_backspace{ lang }, delete => tr::key_delete{ lang }, left => tr::key_left{ lang },
+            right => tr::key_right{ lang }, up => tr::key_up{ lang }, down => tr::key_down{ lang }, home => tr::key_home{ lang },
+            end => tr::key_end{ lang }, page_up => tr::key_page_up{ lang }, page_down => tr::key_page_down{ lang },
+            space => tr::key_space{ lang }, menu => tr::key_menu{ lang }, insert => tr::key_insert{ lang }, alt => tr::key_alt{ lang },
             a => "A", b => "B", c => "C", d => "D", e => "E", f => "F", g => "G", h => "H", i => "I", j => "J", k => "K", l => "L", m => "M",
             n => "N", o => "O", p => "P", q => "Q", r => "R", s => "S", t => "T", u => "U", v => "V", w => "W", x => "X", y => "Y", z => "Z",
             digit_0 => "0", digit_1 => "1", digit_2 => "2", digit_3 => "3", digit_4 => "4",
@@ -269,15 +273,24 @@ namespace ui {
         }
     }
 
-    // A shortcut as a menu shows it, in an @fmt hole: `Ctrl+Shift+N`, `F2`, `Alt+Up`
-    // (`@fmt("{}", ui::write_shortcut{ shortcut, _ })`). Nothing for `Key::none`. A writer, which
-    // fails only as its put does.
-    fn write_shortcut(E: error) { put: fmt::Put(E), shortcut: Shortcut } -> E! {
+    // A shortcut as a menu shows it, in the Ui's language, in an @fmt hole: `Ctrl+Shift+N`, `F2`,
+    // `Alt+Up` (`@fmt("{}", ui::write_shortcut{ lang = ui.lang, shortcut, _ })`). One message a set
+    // of modifiers (ui/strings/en.ftl), the key's name its variable. Nothing for `Key::none`. A
+    // writer, which fails only as its put does.
+    fn write_shortcut(E: error) { put: fmt::Put(E), lang: l10n::Lang, shortcut: Shortcut } -> E! {
         if shortcut.key == Key::none { return }
-        if (shortcut.mods & MOD_CTRL) != 0 { try put{ bytes = "Ctrl+" } }
-        if (shortcut.mods & MOD_ALT) != 0 { try put{ bytes = "Alt+" } }
-        if (shortcut.mods & MOD_SHIFT) != 0 { try put{ bytes = "Shift+" } }
-        return put{ bytes = get_key_name{ key = shortcut.key } }
+        let key = get_key_name{ lang, key = shortcut.key }
+        let ctrl = (shortcut.mods & MOD_CTRL) != 0
+        let alt = (shortcut.mods & MOD_ALT) != 0
+        let shift = (shortcut.mods & MOD_SHIFT) != 0
+        if ctrl and alt and shift { return tr::shortcut_ctrl_alt_shift{ put, lang, key } }
+        if ctrl and alt { return tr::shortcut_ctrl_alt{ put, lang, key } }
+        if ctrl and shift { return tr::shortcut_ctrl_shift{ put, lang, key } }
+        if alt and shift { return tr::shortcut_alt_shift{ put, lang, key } }
+        if ctrl { return tr::shortcut_ctrl{ put, lang, key } }
+        if alt { return tr::shortcut_alt{ put, lang, key } }
+        if shift { return tr::shortcut_shift{ put, lang, key } }
+        return put{ bytes = key }
     }
 
     // Whether the last frame left strokes that a shortcut may take: what a menu that is not shown

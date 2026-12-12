@@ -5,11 +5,23 @@ namespace gallery {
     const WINDOWS_PAGE_TITLE: []u8 = "Windows"
     const WINDOWS_PAGE_LISTED: bool = true
 
-    const FRUIT_NAMES: [16][]u8 = [
-        "Apple", "Apricot", "Banana", "Blueberry", "Cherry", "Coconut", "Fig", "Grape",
-        "Kiwi", "Lemon", "Mango", "Melon", "Orange", "Peach", "Pear", "Plum",
-    ]
+    // The chips' names, which name their ids too; what they show is get_chip_label's.
     const CHIP_NAMES: [4][]u8 = ["Pear", "Plum", "Leek", "Kale"]
+
+    // The combo's sixteen fruit, in the language.
+    fn make_fruit_names { lang: l10n::Lang } -> [16][]u8 {
+        return [
+            tr::fruit_apple{ lang }, tr::fruit_apricot{ lang }, tr::fruit_banana{ lang }, tr::fruit_blueberry{ lang },
+            tr::fruit_cherry{ lang }, tr::fruit_coconut{ lang }, tr::fruit_fig{ lang }, tr::fruit_grape{ lang },
+            tr::fruit_kiwi{ lang }, tr::fruit_lemon{ lang }, tr::fruit_mango{ lang }, tr::fruit_melon{ lang },
+            tr::fruit_orange{ lang }, tr::fruit_peach{ lang }, tr::fruit_pear{ lang }, tr::fruit_plum{ lang },
+        ]
+    }
+
+    // What chip `index` shows, in the language.
+    fn get_chip_label { lang: l10n::Lang, index: usize } -> []u8 {
+        return match index { 0 => tr::fruit_pear{ lang }, 1 => tr::fruit_plum{ lang }, 2 => tr::veg_leek{ lang }, else => tr::veg_kale{ lang } }
+    }
     const CHIP_KINDS: [4][]u8 = ["fruit", "fruit", "veg", "veg"]
 
     struct WindowsPage {
@@ -20,14 +32,16 @@ namespace gallery {
         basket: u32, crate: u32,            // chips dropped in each bin
         placed: [4]u8,                      // where each chip is: 0 the tray, 1 the basket, 2 the crate
         done: [24]bool,
+        top: f32,                           // how much lower the windows start: the gallery's header on two rows
     }
 
     fn make_windows_page {} -> WindowsPage {
         return WindowsPage{
             tasks = true, notes = true, dialog = false, wrap = true, grid = false, autosave = true,
-            fruit = 10, size = 1, last = "none yet", basket = 0, crate = 0, placed = [0, 0, 0, 0],
+            fruit = 10, size = 1, last = "", basket = 0, crate = 0, placed = [0, 0, 0, 0],
             done = [false, true, false, false, true, false, false, false, false, false, false, false,
                     false, false, false, false, false, false, false, false, false, false, false, false],
+            top = 0.0,
         }
     }
 
@@ -61,59 +75,60 @@ namespace gallery {
     // The page's menu bar: File (with a Recent submenu), Edit (with a disabled item) and View
     // (check items), and what was picked last.
     fn show_page_menus { mut ui: ui::Ui, mut page: WindowsPage } {
+        let lang = ui.lang
         let opts = ui::Opts{ .. }
-        let panel = begin_section{ &ui, id = "menus", title = "A menu bar: click a title, or Tab to it and use the arrows" }
+        let panel = begin_section{ &ui, id = "menus", title = tr::windows_menus{ lang } }
         let bar = ui::begin_menu_bar{ &ui, opts = ui::Opts{ box = ui::Box{ radius = ui::round{ radius = ui.theme.radius }, .. }, .. } }
         {
-            let file = ui::begin_menu{ &ui, label = "File", opts }
+            let file = ui::begin_menu{ &ui, label = tr::windows_file{ lang }, opts }
             if file.open {
-                if ui::add_menu_item{ &ui, label = "New", opts } { page.last = "New" }
-                if ui::add_menu_item{ &ui, label = "Open...", opts } { page.last = "Open" }
-                let recent = ui::begin_menu{ &ui, label = "Open recent", opts }
+                if ui::add_menu_item{ &ui, label = tr::windows_new{ lang }, opts } { page.last = tr::windows_new{ lang } }
+                if ui::add_menu_item{ &ui, label = tr::windows_open{ lang }, opts } { page.last = tr::windows_opened{ lang } }
+                let recent = ui::begin_menu{ &ui, label = tr::windows_open_recent{ lang }, opts }
                 if recent.open {
-                    if ui::add_menu_item{ &ui, label = "notes.txt", opts } { page.last = "Open notes.txt" }
-                    if ui::add_menu_item{ &ui, label = "plan.md", opts } { page.last = "Open plan.md" }
-                    let older = ui::begin_menu{ &ui, label = "Older", opts }
+                    if ui::add_menu_item{ &ui, label = "notes.txt", opts } { page.last = tr::windows_open_notes{ lang } }
+                    if ui::add_menu_item{ &ui, label = "plan.md", opts } { page.last = tr::windows_open_plan{ lang } }
+                    let older = ui::begin_menu{ &ui, label = tr::windows_older{ lang }, opts }
                     if older.open {
-                        if ui::add_menu_item{ &ui, label = "2023.txt", opts } { page.last = "Open 2023.txt" }
+                        if ui::add_menu_item{ &ui, label = "2023.txt", opts } { page.last = tr::windows_open_2023{ lang } }
                     }
                     ui::end{ &ui, scope = older }
                 }
                 ui::end{ &ui, scope = recent }
                 ui::add_menu_separator{ &ui }
-                if ui::add_menu_check{ &ui, label = "Save automatically", value = &page.autosave, opts } { page.last = "Save automatically" }
+                if ui::add_menu_check{ &ui, label = tr::windows_autosave{ lang }, value = &page.autosave, opts } { page.last = tr::windows_autosave{ lang } }
                 ui::add_menu_separator{ &ui }
-                if ui::add_menu_item{ &ui, label = "Close windows", opts } {
+                if ui::add_menu_item{ &ui, label = tr::windows_close_windows{ lang }, opts } {
                     page.tasks = false
                     page.notes = false
-                    page.last = "Close windows"
+                    page.last = tr::windows_close_windows{ lang }
                 }
             }
             ui::end{ &ui, scope = file }
         }
         {
-            let edit = ui::begin_menu{ &ui, label = "Edit", opts }
+            let edit = ui::begin_menu{ &ui, label = tr::windows_edit{ lang }, opts }
             if edit.open {
-                if ui::add_menu_item{ &ui, label = "Undo", opts = ui::Opts{ enabled = false, tip = "Nothing to undo", .. } } { page.last = "Undo" }
+                if ui::add_menu_item{ &ui, label = tr::windows_undo{ lang }, opts = ui::Opts{ enabled = false, tip = tr::windows_nothing_to_undo{ lang }, .. } } { page.last = tr::windows_undo{ lang } }
                 ui::add_menu_separator{ &ui }
-                if ui::add_menu_item{ &ui, label = "Cut", opts } { page.last = "Cut" }
-                if ui::add_menu_item{ &ui, label = "Copy", opts } { page.last = "Copy" }
-                if ui::add_menu_item{ &ui, label = "Paste", opts } { page.last = "Paste" }
+                if ui::add_menu_item{ &ui, label = tr::windows_cut{ lang }, opts } { page.last = tr::windows_cut{ lang } }
+                if ui::add_menu_item{ &ui, label = tr::windows_copy{ lang }, opts } { page.last = tr::windows_copy{ lang } }
+                if ui::add_menu_item{ &ui, label = tr::windows_paste{ lang }, opts } { page.last = tr::windows_paste{ lang } }
             }
             ui::end{ &ui, scope = edit }
         }
         {
-            let view = ui::begin_menu{ &ui, label = "View", opts }
+            let view = ui::begin_menu{ &ui, label = tr::windows_view{ lang }, opts }
             if view.open {
-                if ui::add_menu_check{ &ui, label = "Word wrap", value = &page.wrap, opts } { page.last = "Word wrap" }
-                if ui::add_menu_check{ &ui, label = "Show grid", value = &page.grid, opts } { page.last = "Show grid" }
-                if ui::add_menu_check{ &ui, label = "Tasks window", value = &page.tasks, opts } { page.last = "Tasks window" }
-                if ui::add_menu_check{ &ui, label = "Notes window", value = &page.notes, opts } { page.last = "Notes window" }
+                if ui::add_menu_check{ &ui, label = tr::windows_word_wrap{ lang }, value = &page.wrap, opts } { page.last = tr::windows_word_wrap{ lang } }
+                if ui::add_menu_check{ &ui, label = tr::windows_show_grid{ lang }, value = &page.grid, opts } { page.last = tr::windows_show_grid{ lang } }
+                if ui::add_menu_check{ &ui, label = tr::windows_tasks_window{ lang }, value = &page.tasks, opts } { page.last = tr::windows_tasks_window{ lang } }
+                if ui::add_menu_check{ &ui, label = tr::windows_notes_window{ lang }, value = &page.notes, opts } { page.last = tr::windows_notes_window{ lang } }
             }
             ui::end{ &ui, scope = view }
         }
         ui::end{ &ui, scope = bar }
-        ui::write_fmt{ &ui, text = @fmt("Last picked: {}", page.last) }
+        ui::write_fmt{ &ui, text = tr::windows_last_picked{ lang, last = if page.last.len > 0 { page.last } else { tr::windows_none_yet{ lang } }, _ } }
         let text = ui::take_text{ &ui }
         ui::add_label{ &ui, text, opts }
         ui::end{ &ui, scope = panel }
@@ -121,48 +136,53 @@ namespace gallery {
 
     // Buttons that show the windows and the dialog.
     fn show_window_controls { mut ui: ui::Ui, mut page: WindowsPage } {
+        let lang = ui.lang
         let opts = ui::Opts{ .. }
-        let panel = begin_section{ &ui, id = "window controls", title = "Windows and a dialog" }
-        _ = ui::add_checkbox{ &ui, label = "Tasks window", value = &page.tasks, opts = ui::Opts{ tip = "Drag its title, its corner; fold it with the arrow", .. } }
-        _ = ui::add_checkbox{ &ui, label = "Notes window", value = &page.notes, opts }
-        if ui::add_button{ &ui, label = "Open the dialog", opts = ui::Opts{ tip = "A modal card: Escape closes it", .. } } { page.dialog = true }
+        let panel = begin_section{ &ui, id = "window controls", title = tr::windows_controls{ lang } }
+        _ = ui::add_checkbox{ &ui, label = tr::windows_tasks_window{ lang }, value = &page.tasks, opts = ui::Opts{ tip = tr::windows_tasks_tip{ lang }, .. } }
+        _ = ui::add_checkbox{ &ui, label = tr::windows_notes_window{ lang }, value = &page.notes, opts }
+        if ui::add_button{ &ui, label = tr::windows_open_dialog{ lang }, opts = ui::Opts{ tip = tr::windows_open_dialog_tip{ lang }, .. } } { page.dialog = true }
         ui::end{ &ui, scope = panel }
     }
 
     // A combo with a long list, and a short one.
     fn show_choosers { mut ui: ui::Ui, mut page: WindowsPage } {
+        let lang = ui.lang
         let opts = ui::Opts{ .. }
         let t = ui.theme
-        let panel = begin_section{ &ui, id = "choosers", title = "Combo boxes" }
-        let label_box = ui::Box{ width = ui::fix{ size = t.font_size * 5.0 }, .. }
+        let panel = begin_section{ &ui, id = "choosers", title = tr::windows_combos{ lang } }
+        let labels: [3][]u8 = [tr::windows_fruit{ lang }, tr::windows_size{ lang }, tr::windows_disabled{ lang }]
+        let label_box = ui::Box{ width = ui::fix{ size = measure_column{ &ui, labels = labels[..], least = t.font_size * 5.0 } }, .. }
+        let fruit = make_fruit_names{ lang }
+        let sizes: [3][]u8 = [tr::windows_small{ lang }, tr::windows_medium{ lang }, tr::windows_large{ lang }]
         {
             let row = ui::begin_row{ &ui, opts }
-            ui::add_label{ &ui, text = "Fruit", opts = ui::Opts{ box = label_box, .. } }
-            _ = ui::add_combo{ &ui, label = "fruit", value = &page.fruit, items = FRUIT_NAMES[..], opts = ui::Opts{ tip = "Sixteen items: the list scrolls", .. } }
+            ui::add_label{ &ui, text = tr::windows_fruit{ lang }, opts = ui::Opts{ box = label_box, .. } }
+            _ = ui::add_combo{ &ui, label = "fruit", value = &page.fruit, items = fruit[..], opts = ui::Opts{ tip = tr::windows_fruit_tip{ lang }, .. } }
             ui::end{ &ui, scope = row }
         }
         {
             let row = ui::begin_row{ &ui, opts }
-            ui::add_label{ &ui, text = "Size", opts = ui::Opts{ box = label_box, .. } }
-            _ = ui::add_combo{ &ui, label = "size", value = &page.size, items = SIZE_NAMES[..], opts }
+            ui::add_label{ &ui, text = tr::windows_size{ lang }, opts = ui::Opts{ box = label_box, .. } }
+            _ = ui::add_combo{ &ui, label = "size", value = &page.size, items = sizes[..], opts }
             ui::end{ &ui, scope = row }
         }
         {
             let row = ui::begin_row{ &ui, opts }
-            ui::add_label{ &ui, text = "Disabled", opts = ui::Opts{ box = label_box, enabled = false, .. } }
-            _ = ui::add_combo{ &ui, label = "locked", value = &page.size, items = SIZE_NAMES[..], opts = ui::Opts{ enabled = false, .. } }
+            ui::add_label{ &ui, text = tr::windows_disabled{ lang }, opts = ui::Opts{ box = label_box, enabled = false, .. } }
+            _ = ui::add_combo{ &ui, label = "locked", value = &page.size, items = sizes[..], opts = ui::Opts{ enabled = false, .. } }
             ui::end{ &ui, scope = row }
         }
         ui::end{ &ui, scope = panel }
     }
 
-    const SIZE_NAMES: [3][]u8 = ["Small", "Medium", "Large"]
 
     // A box that opens a context menu on a right click (or the Menu key while it is focused).
     fn show_context_target { mut ui: ui::Ui, mut page: WindowsPage } {
+        let lang = ui.lang
         let t = ui.theme
         let opts = ui::Opts{ .. }
-        let panel = begin_section{ &ui, id = "context", title = "A context menu" }
+        let panel = begin_section{ &ui, id = "context", title = tr::windows_context{ lang } }
         let id = ui::make_id{ ui, name = "target" }
         let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
         let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
@@ -170,18 +190,18 @@ namespace gallery {
             fill = if it.hovered { ui::get_control_hovered{ theme = t } } else { t.field }, border = ui::color_sides{ color = t.border },
             border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius }, ..
         } }
-        ui::add_text{ &ui, text = "Right-click here", style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+        ui::add_text{ &ui, text = tr::windows_right_click{ lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
         if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
         ui::end{ &ui, scope = el }
         ui::describe{ &ui, id, role = ui::Role::panel, label = "target", value = 0.0, flags = if it.focused { ui::NODE_FOCUSED } else { 0 } }
         let menu = ui::begin_context_menu{ &ui, id = "target menu", target = id, opts }
         if menu.open {
-            if ui::add_menu_item{ &ui, label = "Copy", opts } { page.last = "Copy (context)" }
-            if ui::add_menu_item{ &ui, label = "Paste", opts = ui::Opts{ enabled = false, .. } } { page.last = "Paste (context)" }
-            let more = ui::begin_menu{ &ui, label = "More", opts }
+            if ui::add_menu_item{ &ui, label = tr::windows_copy{ lang }, opts } { page.last = tr::windows_copy_context{ lang } }
+            if ui::add_menu_item{ &ui, label = tr::windows_paste{ lang }, opts = ui::Opts{ enabled = false, .. } } { page.last = tr::windows_paste_context{ lang } }
+            let more = ui::begin_menu{ &ui, label = tr::windows_more{ lang }, opts }
             if more.open {
-                if ui::add_menu_item{ &ui, label = "Rename", opts } { page.last = "Rename (context)" }
-                if ui::add_menu_item{ &ui, label = "Delete", opts } { page.last = "Delete (context)" }
+                if ui::add_menu_item{ &ui, label = tr::windows_rename{ lang }, opts } { page.last = tr::windows_rename_context{ lang } }
+                if ui::add_menu_item{ &ui, label = tr::windows_delete{ lang }, opts } { page.last = tr::windows_delete_context{ lang } }
             }
             ui::end{ &ui, scope = more }
         }
@@ -191,63 +211,84 @@ namespace gallery {
 
     // Chips to drag, and two bins: the basket takes fruit, the crate vegetables.
     fn show_bins { mut ui: ui::Ui, mut page: WindowsPage } {
+        let lang = ui.lang
         let t = ui.theme
-        let panel = begin_section{ &ui, id = "drag", title = "Drag and drop: fruit, vegetables" }
+        let room = get_room{ ui, name = "drag", inset = get_section_inset{ ui } }
+        let panel = begin_section{ &ui, id = "drag", title = tr::windows_drag{ lang } }
         {
-            let tray = ui::begin_row{ &ui, opts = ui::Opts{ id = "tray", box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height }, .. }, .. } }
+            // The chips still in the tray, on as many rows as they need.
+            let mut shown: [4]usize
+            let mut widths: [4]i32
+            let mut count: usize = 0
+            let pad = 2 * ui::to_pixels{ ui, length = t.padding * 1.5 } + 2 * ui::to_pixels{ ui, length = t.border_width }
             for i in 0..4 {
-                if page.placed[i] == 0 { show_chip{ &ui, &page, index = i } }
+                if page.placed[i] != 0 { continue }
+                shown[count] = i
+                widths[count] = pad + measure_pixels{ &ui, text = get_chip_label{ lang, index = i }, size = t.font_size }
+                count = count + 1
+            }
+            let tray = ui::begin_column{ &ui, opts = ui::Opts{ id = "tray", box = ui::Box{ width = ui::GROW, height = ui::Size{ min = t.control_height, .. }, .. }, .. } }
+            let gap = ui::to_pixels{ ui, length = t.gap }
+            let mut at: usize = 0
+            while at < count {
+                let n = count_fitting{ widths = widths[..count], from = at, room, gap }
+                let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ height = ui::fix{ size = t.control_height }, .. }, .. } }
+                for k in at..at + n { show_chip{ &ui, &page, index = shown[k] } }
+                ui::end{ &ui, scope = row }
+                at = at + n
             }
             ui::end{ &ui, scope = tray }
         }
         {
             let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
-            show_bin{ &ui, &page, name = "basket", title = "Basket (fruit)", kind = "fruit", where = 1 }
-            show_bin{ &ui, &page, name = "crate", title = "Crate (vegetables)", kind = "veg", where = 2 }
+            show_bin{ &ui, &page, name = "basket", title = tr::windows_basket{ lang }, kind = "fruit", where = 1 }
+            show_bin{ &ui, &page, name = "crate", title = tr::windows_crate{ lang }, kind = "veg", where = 2 }
             ui::end{ &ui, scope = row }
         }
-        if ui::add_button{ &ui, label = "Empty the bins", opts = ui::Opts{ .. } } { page.placed = [0, 0, 0, 0] }
+        if ui::add_button{ &ui, label = tr::windows_empty_bins{ lang }, opts = ui::Opts{ .. } } { page.placed = [0, 0, 0, 0] }
         ui::end{ &ui, scope = panel }
     }
 
     fn show_chip { mut ui: ui::Ui, mut page: WindowsPage, index: usize } {
         let t = ui.theme
         let name = CHIP_NAMES[index]
+        let shown = get_chip_label{ lang = ui.lang, index }
         let id = ui::make_id{ ui, name }
         let it = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, .. } }
         let dragging = ui::begin_drag{ &ui, it, payload = ui::Payload{ kind = CHIP_KINDS[index], value = @as(i64, index) } }
-        if dragging.open { ui::add_text{ &ui, text = name, style = ui::TextStyle{ .. }, box = ui::Box{ .. } } }
+        if dragging.open { ui::add_text{ &ui, text = shown, style = ui::TextStyle{ .. }, box = ui::Box{ .. } } }
         ui::end{ &ui, scope = dragging }
         let fill = if it.held { ui::get_control_pressed{ theme = t } } else if it.hovered { ui::get_control_hovered{ theme = t } } else { t.control }
         let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
             height = ui::GROW, padding = ui::Insets{ left = t.padding * 1.5, right = t.padding * 1.5, .. }, align_y = ui::Align::center,
             fill, border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.control_height * 0.5 }, ..
         } }
-        ui::add_text{ &ui, text = name, style = ui::TextStyle{ .. }, box = ui::Box{ .. } }
+        ui::add_text{ &ui, text = shown, style = ui::TextStyle{ .. }, box = ui::Box{ .. } }
         ui::end{ &ui, scope = el }
         ui::describe{ &ui, id, role = ui::Role::button, label = name, value = 0.0, flags = 0 }
         if it.hovered { ui::set_cursor{ &ui, cursor = ui::Cursor::hand } }
     }
 
     fn show_bin { mut ui: ui::Ui, mut page: WindowsPage, name: []u8, title: []u8, kind: []u8, where: u8 } {
+        let lang = ui.lang
         let t = ui.theme
         let id = ui::make_id{ ui, name }
         let drop = ui::accept_drop{ &ui, target = id, kind }
         if drop.dropped and drop.value >= 0 and drop.value < 4 {
             page.placed[drop.value] = where
-            page.last = if where == 1 { "Dropped into the basket" } else { "Dropped into the crate" }
+            page.last = if where == 1 { tr::windows_dropped_basket{ lang } } else { tr::windows_dropped_crate{ lang } }
         }
         let el = ui::begin_element{ &ui, id, axis = ui::Axis::column, box = ui::Box{
-            width = ui::GROW, height = ui::fix{ size = t.control_height * 3.0 }, padding = ui::inset{ by = t.padding }, gap = t.gap * 0.5,
+            width = ui::GROW, height = ui::Size{ min = t.control_height * 3.0, .. }, padding = ui::inset{ by = t.padding }, gap = t.gap * 0.5,
             fill = if drop.over { t.selection } else { t.field },
             border = ui::color_sides{ color = if drop.over { t.accent } else { t.border } },
             border_width = ui::inset{ by = if drop.over { t.border_width * 2.0 } else { t.border_width } }, radius = ui::round{ radius = t.radius }, ..
         } }
-        ui::add_text{ &ui, text = title, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+        ui::add_text{ &ui, text = title, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
         {
             let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ gap = t.gap * 0.5, .. }, .. } }
             for i in 0..4 {
-                if page.placed[i] == where { ui::add_label{ &ui, text = CHIP_NAMES[i], opts = ui::Opts{ .. } } }
+                if page.placed[i] == where { ui::add_label{ &ui, text = get_chip_label{ lang, index = i }, opts = ui::Opts{ .. } } }
             }
             ui::end{ &ui, scope = row }
         }
@@ -257,26 +298,27 @@ namespace gallery {
 
     // The Tasks window: a menu bar of its own and a list of 24 tasks that scrolls.
     fn show_tasks_window { mut ui: ui::Ui, mut page: WindowsPage } {
+        let lang = ui.lang
         let opts = ui::Opts{ .. }
-        let win = ui::begin_window{ &ui, title = "Tasks", open = &page.tasks, window = ui::WindowOpts{ x = 660.0, y = 70.0, width = 340.0, height = 330.0, .. }, opts }
+        let win = ui::begin_window{ &ui, title = tr::windows_tasks{ lang }, open = &page.tasks, window = ui::WindowOpts{ x = 660.0, y = 70.0 + page.top, width = 340.0, height = 330.0, .. }, opts }
         if win.open {
             let bar = ui::begin_menu_bar{ &ui, opts = ui::Opts{ id = "tasks bar", .. } }
-            let list = ui::begin_menu{ &ui, label = "List", opts }
+            let list = ui::begin_menu{ &ui, label = tr::windows_list{ lang }, opts }
             if list.open {
-                if ui::add_menu_item{ &ui, label = "Check all", opts } {
+                if ui::add_menu_item{ &ui, label = tr::windows_check_all{ lang }, opts } {
                     for i in 0..24 { page.done[i] = true }
-                    page.last = "Check all"
+                    page.last = tr::windows_check_all{ lang }
                 }
-                if ui::add_menu_item{ &ui, label = "Clear all", opts } {
+                if ui::add_menu_item{ &ui, label = tr::windows_clear_all{ lang }, opts } {
                     for i in 0..24 { page.done[i] = false }
-                    page.last = "Clear all"
+                    page.last = tr::windows_clear_all{ lang }
                 }
             }
             ui::end{ &ui, scope = list }
             ui::end{ &ui, scope = bar }
             for i in 0..24 {
                 let key = ui::push_key{ &ui, key = @as(u64, i) }
-                ui::write_fmt{ &ui, text = @fmt("Task number {}", i + 1) }
+                ui::write_fmt{ &ui, text = tr::windows_task_number{ lang, number = @as(i64, i + 1), _ } }
                 let text = ui::take_text{ &ui }
                 _ = ui::add_checkbox{ &ui, label = text, value = &page.done[i], opts = ui::Opts{ id = "done", .. } }
                 ui::end{ &ui, scope = key }
@@ -286,29 +328,32 @@ namespace gallery {
     }
 
     fn show_notes_window { mut ui: ui::Ui, mut page: WindowsPage } {
+        let lang = ui.lang
         let opts = ui::Opts{ .. }
-        let win = ui::begin_window{ &ui, title = "Notes", open = &page.notes, window = ui::WindowOpts{ x = 700.0, y = 430.0, width = 300.0, .. }, opts }
+        let win = ui::begin_window{ &ui, title = tr::windows_notes{ lang }, open = &page.notes, window = ui::WindowOpts{ x = 700.0, y = 430.0 + page.top, width = 300.0, .. }, opts }
         if win.open {
-            ui::add_label{ &ui, text = "A window that fits its content.", opts }
-            ui::add_label{ &ui, text = "Press in a window to bring it forward.", opts }
-            if ui::add_button{ &ui, label = "Confirm something", opts } { page.dialog = true }
+            // Lines that wrap in the window's width, where a longer language needs it.
+            ui::add_text{ &ui, text = tr::windows_fits{ lang }, style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::add_text{ &ui, text = tr::windows_press_forward{ lang }, style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            if ui::add_button{ &ui, label = tr::windows_confirm_something{ lang }, opts } { page.dialog = true }
         }
         ui::end{ &ui, scope = win }
     }
 
     fn show_confirm { mut ui: ui::Ui, mut page: WindowsPage } {
+        let lang = ui.lang
         let opts = ui::Opts{ .. }
-        let d = ui::begin_dialog{ &ui, title = "Close the windows?", open = &page.dialog, opts }
+        let d = ui::begin_dialog{ &ui, title = tr::windows_close_question{ lang }, open = &page.dialog, opts }
         if d.open {
-            ui::add_label{ &ui, text = "Both windows close; the View menu opens them again.", opts }
+            ui::add_label{ &ui, text = tr::windows_both_close{ lang }, opts }
             let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
             ui::add_spacer{ &ui }
-            if ui::add_button{ &ui, label = "Cancel", opts } { page.dialog = false }
-            if ui::add_button{ &ui, label = "Close them", opts } {
+            if ui::add_button{ &ui, label = tr::windows_cancel{ lang }, opts } { page.dialog = false }
+            if ui::add_button{ &ui, label = tr::windows_close_them{ lang }, opts } {
                 page.tasks = false
                 page.notes = false
                 page.dialog = false
-                page.last = "Closed the windows"
+                page.last = tr::windows_closed{ lang }
             }
             ui::end{ &ui, scope = row }
         }

@@ -6,6 +6,7 @@ use build::Build
 fn build { mut b: Build } {
     let exe = build::exe{ &b, name = "ui_demo_gl", root = "." }
     build::add_sources{ &b, exe, dir = "../../../../ui/core" }
+    build::add_sources{ &b, exe, dir = "../../../../l10n/runtime" }
     build::add_sources{ &b, exe, dir = "../../../../ui/stage" }
     build::add_sources{ &b, exe, dir = "../../../../ui/gl" }
     build::add_sources{ &b, exe, dir = "../../../../ui/sdl" }

@@ -1,0 +1,10 @@
+// The test language for a test: a Ui whose words (ui/strings/en.ftl) are en-XA's, English turned
+// by l10n's rule (accented, longer, each message in `⟦ ⟧`), so a scene drawn in it shows what a
+// longer language cuts and which text is not a message.
+
+namespace ui_check {
+    fn set_test_language { mut ui: ui::Ui } {
+        let tags: [1][]u8 = [l10n::PSEUDO_TAG]
+        ui.lang = l10n::pick{ tags = tags[..] }
+    }
+}

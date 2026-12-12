@@ -5,6 +5,7 @@ use build::Build
 fn build { mut b: Build } {
     let exe = build::exe{ &b, name = "ui_test_input", root = "." }
     build::add_sources{ &b, exe, dir = "../../core" }
+    build::add_sources{ &b, exe, dir = "../../../l10n/runtime" }
     build::add_sources{ &b, exe, dir = "../../record" }
     build::add_sources{ &b, exe, dir = "../../test" }
     build::add_sources{ &b, exe, dir = "../support" }

@@ -1,0 +1,156 @@
+// l10n's plural categories: CLDR's operands of a number, and which rule a language takes. The
+// rules themselves, cardinal and ordinal for every CLDR language, are plain fns in
+// cldr_tables.ctx (`select_cardinal`, `select_ordinal`), written by l10n/tools/cldr.
+
+use std::ascii
+
+namespace l10n {
+    // CLDR's plural categories, in its order.
+    enum Plural: u8 { zero, one, two, few, many, other }
+
+    const PLURAL_NAMES: [6][]u8 = ["zero", "one", "two", "few", "many", "other"]
+    const PLURALS: [6]Plural = [Plural::zero, Plural::one, Plural::two, Plural::few, Plural::many, Plural::other]
+
+    // A number as CLDR's plural rules see it (UTS #35, Plural Operand Meanings), without its sign:
+    // `i` its integer digits, `v` how many fraction digits it shows and `f` them as an integer,
+    // `w` and `t` the same without trailing zeros, `c` its compact exponent (`1.2c3` is 1200
+    // with c 3; 0 for a number written out). `n` is `i` when `f` is 0, and a number with a
+    // fraction otherwise, which no integer relation holds of. An integer part of more than 18
+    // digits keeps its last 18 and adds 10^18, so it equals no small number and its remainders
+    // stay right.
+    struct Operands { i: u64 = 0, v: u32 = 0, w: u32 = 0, f: u64 = 0, t: u64 = 0, c: u32 = 0 }
+
+    // A language's rules, indexes of cldr_tables.ctx's rule fns.
+    struct PluralRules { cardinal: u8, ordinal: u8 }
+
+    // A CLDR language's rules, sorted by tag (PLURAL_LANGS).
+    struct PluralLang { tag: []u8, cardinal: u8, ordinal: u8 }
+
+    // An integer's operands.
+    fn make_operands { n: i64 } -> Operands {
+        let magnitude: u64 = if n < 0 { @as(u64, -(n + 1)) + 1 } else { @as(u64, n) }
+        return Operands{ i = magnitude, .. }
+    }
+
+    // The operands of a number written in ASCII: digits, an optional `.` and fraction digits,
+    // and an optional exponent, `c` or `e` and its digits (CLDR's samples write `1.2c3`). A sign
+    // before it is skipped. Anything else ends it.
+    fn read_operands { text: []u8 } -> Operands {
+        let mut at: usize = 0
+        if at < text.len and (text[at] == '-' or text[at] == '+') { at = 1 }
+        let start = at
+        while at < text.len and ascii::is_digit{ c = text[at] } { at = at + 1 }
+        let whole = text[start..at]
+        let mut fraction = text[at..at]
+        if at < text.len and text[at] == '.' {
+            let from = at + 1
+            at = from
+            while at < text.len and ascii::is_digit{ c = text[at] } { at = at + 1 }
+            fraction = text[from..at]
+        }
+        let mut shift: usize = 0
+        if at < text.len and (text[at] == 'c' or text[at] == 'e') {
+            at = at + 1
+            while at < text.len and ascii::is_digit{ c = text[at] } {
+                shift = @min(shift * 10 + @as(usize, text[at] - '0'), 1000)
+                at = at + 1
+            }
+        }
+        // The exponent moves fraction digits into the integer part, and zeros after them.
+        let mut ops = Operands{ c = @as(u32, @min(shift, 1000)), .. }
+        let mut digits: usize = 0
+        for d in whole { ops.i = add_digit{ value = ops.i, d, digits = &digits } }
+        for k in 0..shift {
+            let d = if k < fraction.len { fraction[k] } else { '0' }
+            ops.i = add_digit{ value = ops.i, d, digits = &digits }
+        }
+        let rest = if shift < fraction.len { fraction[shift..] } else { fraction[fraction.len..] }
+        ops.v = @as(u32, @min(rest.len, 1000))
+        let mut trimmed = rest.len
+        while trimmed > 0 and rest[trimmed - 1] == '0' { trimmed = trimmed - 1 }
+        ops.w = @as(u32, @min(trimmed, 1000))
+        let mut fd: usize = 0
+        let mut td: usize = 0
+        for d at k in rest {
+            ops.f = add_digit{ value = ops.f, d, digits = &fd }
+            if k < trimmed { ops.t = add_digit{ value = ops.t, d, digits = &td } }
+        }
+        return ops
+    }
+
+    const EIGHTEEN_DIGITS: u64 = 1000000000000000000
+
+    // value * 10 + d, keeping the last 18 digits and 10^18 once there are more. Zeros before the
+    // first other digit are no digits: a value of nothing but zeros stays 0.
+    fn add_digit { value: u64, d: u8, mut digits: usize } -> u64 {
+        if value == 0 and d == '0' { return 0 }
+        digits = digits + 1
+        let low = value % EIGHTEEN_DIGITS
+        let next = (low % (EIGHTEEN_DIGITS / 10)) * 10 + @as(u64, d - '0')
+        if digits > 18 { return next + EIGHTEEN_DIGITS }
+        return next
+    }
+
+    // The rules of a language: its own, else those of the first form in its CLDR chain that has
+    // some (`pt-BR` takes `pt`'s, `pt-PT` its own), else the root's (CLDR's `und`), which is `other` for all.
+    fn find_plural_rules { tag: []u8 } -> PluralRules {
+        let mut at = make_tag{ text = tag } ifnull { return find_root_rules{} }
+        for _ in 0..MAX_TAGS {
+            let found = find_plural_lang{ tag = view_tag{ tag = &at } }
+            if found != null { return PluralRules{ cardinal = found.cardinal, ordinal = found.ordinal } }
+            let parent = get_parent{ tag = view_tag{ tag = &at } }
+            if parent != null {
+                at = parent
+                continue
+            }
+            // A script that is not the language's likely one has no parent; its rules are still
+            // its language's.
+            let parts = split_tag{ tag = view_tag{ tag = &at } }
+            if parts.language.len == view_tag{ tag = &at }.len { break }
+            at = make_tag{ text = parts.language } ifnull { break }
+        }
+        return find_root_rules{}
+    }
+
+    fn find_root_rules {} -> PluralRules {
+        let found = find_plural_lang{ tag = "und" } ifnull { return PluralRules{ cardinal = 0, ordinal = 0 } }
+        return PluralRules{ cardinal = found.cardinal, ordinal = found.ordinal }
+    }
+
+    fn find_plural_lang { tag: []u8 } -> ?PluralLang {
+        let mut lo: usize = 0
+        let mut hi = PLURAL_LANGS.len
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            let order = compare_bytes{ a = PLURAL_LANGS[mid].tag, b = tag }
+            if order == 0 { return PLURAL_LANGS[mid] }
+            if order < 0 { lo = mid + 1 } else { hi = mid }
+        }
+        return null
+    }
+
+    // The category of a number by a language's cardinal or ordinal rule.
+    fn select_plural { rules: PluralRules, ordinal: bool, n: Operands } -> Plural {
+        if ordinal { return select_ordinal{ rule = rules.ordinal, n } }
+        return select_cardinal{ rule = rules.cardinal, n }
+    }
+
+    // The categories a language's rule gives, a bit each (1 << Plural): what a message's plural
+    // select in that language must have a variant for.
+    fn get_plural_categories { rules: PluralRules, ordinal: bool } -> u8 {
+        if ordinal { return ORDINAL_SETS[rules.ordinal] }
+        return CARDINAL_SETS[rules.cardinal]
+    }
+
+    // A category by its name in CLDR and in Fluent (`one`), or null.
+    fn find_plural { name: []u8 } -> ?Plural {
+        for p at i in PLURAL_NAMES {
+            if p == name { return PLURALS[i] }
+        }
+        return null
+    }
+
+    fn get_plural_name { p: Plural } -> []u8 {
+        return PLURAL_NAMES[@as(u8, p)]
+    }
+}

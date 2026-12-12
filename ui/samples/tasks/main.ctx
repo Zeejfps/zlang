@@ -11,8 +11,11 @@
 //   kotor/tools/ctxc run ui/samples/tasks -- --script ui/samples/tasks/tour.txt   the same, in a window
 //
 //   --font PATH       the font (default: the platform's, C:/Windows/Fonts/segoeui.ttf on Windows)
-//   --fallback PATH   a face for the characters the font lacks (default: the platform's CJK face,
-//                     C:/Windows/Fonts/msyh.ttc on Windows; the program runs without one)
+//   --fallback PATH   a face for the characters the font lacks, before the platform's (the CJK faces,
+//                     the language's first, and a face of symbols: ui_fonts::add_fallback_files;
+//                     the program runs without them)
+//   --lang TAG        the language, a BCP 47 tag: en, de-AT, en-XA (the test language); default the
+//                     OS's languages (ui_sdl::get_preferred_languages). The words are strings/*.ftl
 //   --theme dark|light
 //   --scale S         device pixels a logical unit; in a window, the monitor's scale times S (default 1)
 //   --size WxH        the window in logical units (default 520x620)
@@ -42,12 +45,9 @@ const STEP_DT: f32 = 0.0166667                  // a headless or scripted frame'
 const FONT_WINDOWS: [2][]u8 = ["C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf"]
 const FONT_MACOS: [2][]u8 = ["/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/Helvetica.ttc"]
 const FONT_LINUX: [3][]u8 = ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf"]
-const FALLBACK_WINDOWS: [3][]u8 = ["C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/YuGothM.ttc", "C:/Windows/Fonts/malgun.ttf"]
-const FALLBACK_MACOS: [1][]u8 = ["/System/Library/Fonts/PingFang.ttc"]
-const FALLBACK_LINUX: [2][]u8 = ["/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"]
 
 struct Options {
-    font: ?[]u8, fallback: ?[]u8, script: ?[]u8, shot: ?[]u8,
+    font: ?[]u8, fallback: ?[]u8, script: ?[]u8, shot: ?[]u8, lang: ?[]u8,
     headless: bool, dark: bool,
     scale: f32, width: f32, height: f32,
     frames: i32,                    // -1: until the window closes (or the script ends)
@@ -55,7 +55,7 @@ struct Options {
 
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args } -> i32 {
     let opts = read_options{ &io, args } ifnull {
-        io::eprintln{ &io, s = utf8::from_literal{ "usage: tasks [--font PATH] [--fallback PATH] [--theme dark|light] [--scale S] [--size WxH] [--script PATH] [--frames N] [--headless] [--shot PATH]" } }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: tasks [--font PATH] [--fallback PATH] [--lang TAG] [--theme dark|light] [--scale S] [--size WxH] [--script PATH] [--frames N] [--headless] [--shot PATH]" } }
         return 2
     }
     let buf = mem::reserve{ &mem, size = 268435456 } ifnull {
@@ -81,7 +81,10 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts:
         io::flush{ &io }
         return 1
     }
-    let fallback = add_font{ &lib, path = opts.fallback, windows = FALLBACK_WINDOWS[..], macos = FALLBACK_MACOS[..], linux = FALLBACK_LINUX[..] }
+    // The language: the one asked for, else the OS's list.
+    let lang = if let tag = opts.lang { pick_tag{ tag } } else { ui_sdl::get_preferred_languages{ &sdl } }
+    let none: [0][]u8 = []
+    let fallback = add_font{ &lib, path = opts.fallback, windows = none[..], macos = none[..], linux = none[..] }
     if fallback.face == null and opts.fallback != null {
         if fallback.missing {
             io::print_fmt{ &io, text = @fmt("tasks: no fallback font at {}\n", fallback.path) }
@@ -92,10 +95,13 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts:
         return 1
     }
     if let extra = fallback.face { ui_fonts::add_fallback{ &lib, face = extra } }
-    io::print_fmt{ &io, text = @fmt("tasks: font {}; fallback {}\n", font.path, if fallback.face != null { fallback.path } else { "none (characters the font lacks are not drawn)" }) }
+    // The platform's faces for what the font lacks, the language's CJK face first.
+    let platform = ui_fonts::add_fallback_files{ &lib, script = l10n::get_script_for{ lang } }
+    io::print_fmt{ &io, text = @fmt("tasks: font {}; fallback {}; {} of the platform's fallback faces; languages {}\n", font.path,
+        if fallback.face != null { fallback.path } else { "none given" }, platform, l10n::write_chain{ lang, _ }) }
     io::flush{ &io }
     let mut log: [16384]u8
-    let code = run{ &io, &fs, &sdl, &lib, face, &heap, opts, log = log[..] } iferr err{ error } {
+    let code = run{ &io, &fs, &sdl, &lib, face, &heap, opts, lang, log = log[..] } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("tasks: failed: {}\n", error) }
         match error {
             ui_gl::compile_failed{ shader, log_len } => { io::print_fmt{ &io, text = @fmt("{}:\n{}\n", shader, log[..log_len]) } }
@@ -115,7 +121,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts:
 
 fn read_options { mut io: Io, args: Args } -> ?Options {
     let mut o = Options{
-        font = null, fallback = null, script = null, shot = null, headless = false, dark = true,
+        font = null, fallback = null, script = null, shot = null, lang = null, headless = false, dark = true,
         scale = 1.0, width = WIDTH_DEFAULT, height = HEIGHT_DEFAULT, frames = -1,
     }
     let mut i: usize = 0
@@ -136,6 +142,12 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
             o.font = v
         } else if slice::eq_bytes{ a, b = "--fallback" } {
             o.fallback = v
+        } else if slice::eq_bytes{ a, b = "--lang" } {
+            if l10n::make_tag{ text = v } == null {
+                io::print_fmt{ &io, text = @fmt("tasks: {} is not a language tag\n", v) }
+                return null
+            }
+            o.lang = v
         } else if slice::eq_bytes{ a, b = "--script" } {
             o.script = v
         } else if slice::eq_bytes{ a, b = "--shot" } {
@@ -222,7 +234,7 @@ struct Shell {
 
 fn run {
     mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, face: ui_fonts::Face, mut heap: arena::Arena,
-    opts: Options, log: []mut u8,
+    opts: Options, lang: l10n::Lang, log: []mut u8,
 } -> !i32 {
     try ui_sdl::init{ &sdl }
     defer ui_sdl::quit{ &sdl }
@@ -232,6 +244,7 @@ fn run {
         width = if opts.headless { 64 } else { width }, height = if opts.headless { 64 } else { height },
         hidden = opts.headless, resizable = not opts.headless, clipboard = 65536 }
     defer ui_sdl::close_window{ &sdl, &host }
+    ui_sdl::set_window_title{ &sdl, host, title = tr::window_title{ lang } }
     if not opts.headless { ui_sdl::set_swap_interval{ &sdl, interval = 1 } iferr {} }
     let mut dev = try ui_gl::open{ get_proc = ui_sdl::get_gl_proc{ &sdl, _ }, realloc = arena::alloc, &heap, options = ui_gl::Options{ .. }, log }
     defer ui_gl::close{ &dev }
@@ -241,9 +254,10 @@ fn run {
     let provider = ui_fonts::get_provider{ lib = &lib }
     ui::set_provider{ &ui, provider }
     ui.theme.font = text_font
+    ui.lang = lang
 
     let staged = try ui_stage::make{ realloc = arena::alloc, &heap, cap = ui_stage::Capacity{ .. } }
-    let mut app = tasks::make_app{}
+    let mut app = tasks::make_app{ lang }
     app.dark = opts.dark
     let mut shell = Shell{
         host, dev, staged, provider, app, headless = opts.headless, scripted = opts.script != null,
@@ -527,4 +541,10 @@ fn write_shot { mut shell: Shell, mut io: Io, mut fs: Fs, mut heap: arena::Arena
     }
     io::print_fmt{ &io, text = @fmt("tasks: wrote {} ({}x{})\n", path, width, height) }
     return true
+}
+
+// The chain for a tag the command line gave, checked when it was read.
+fn pick_tag { tag: []u8 } -> l10n::Lang {
+    let tags: [1][]u8 = [tag]
+    return l10n::pick{ tags = tags[..] }
 }

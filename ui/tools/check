@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Verifies ui/ in one command, and exits non-zero if anything failed: the shader check, every test
-# package under ui/tests through `ctxc test` (each prints its failures and a summary line), the
+# package under ui/tests through `ctxc test` (each prints its failures and a summary line), l10n's
+# tests (ui's words go through it), the
 # samples' scripted tours (the only end-to-end checks of the programs), then kotor/tools/uicompat.
 # Tests that need what this machine lacks (a font, an OpenGL window) skip themselves with
 # `test::skip`: each has a `skip:` line, and its package's summary counts it as skipped, which
@@ -38,6 +39,7 @@ for dir in ui/tests/*/; do
     [ -f "$dir/build.ctx" ] || continue
     run_step kotor/tools/ctxc test "$dir"
 done
+run_step kotor/tools/ctxc test l10n/tests
 run_step kotor/tools/ctxc run ui/samples/demo_gl -- --headless --script ui/samples/gallery/tour.txt --shot ui/out/tour.png
 run_step kotor/tools/ctxc run ui/samples/tasks -- --headless --script ui/samples/tasks/tour.txt
 run_step kotor/tools/ctxc run kotor/tools/uicompat

@@ -20,6 +20,7 @@ fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     build::add_sources{ &b, exe, dir = "../vk" }
     build::add_sources{ &b, exe, dir = "../render" }
     build::add_sources{ &b, exe, dir = "../../ui/core" }    // render::Frame.ui is ui/'s staged draw list: ui/core and ui/stage (std alone)
+    build::add_sources{ &b, exe, dir = "../../l10n/runtime" }
     build::add_sources{ &b, exe, dir = "../../ui/stage" }
     build::add_sources{ &b, exe, dir = "../../ui/fonts" }   // the game's UI (ui/, gui): FreeType rasterises, HarfBuzz shapes
     build::add_sources{ &b, exe, dir = "../../ui/test" }    // the script's `ui press`: ui/'s test driver's pointer steps (std alone)

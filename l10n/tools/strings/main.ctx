@@ -1,0 +1,71 @@
+// l10n/tools/strings: writes a library's strings file, which it checks in, from its strings
+// directory, by the generator the build uses (l10n/build/generate.ctx, "A library's words"). From
+// the repository's root:
+//
+//   kotor/tools/ctxc run l10n/tools/strings -- DIR OUT NAMESPACE           # writes OUT
+//   kotor/tools/ctxc run l10n/tools/strings -- DIR OUT NAMESPACE --check   # exit 1 if OUT is not what DIR gives
+//
+//   kotor/tools/ctxc run l10n/tools/strings -- ui/strings ui/core/strings.ctx ui::tr
+//   kotor/tools/ctxc run l10n/tools/strings -- ui/samples/gallery/strings ui/samples/gallery/strings.ctx gallery::tr
+//
+// The errors are the build's, each `FILE:LINE:COL: error: MESSAGE`; then it writes nothing and
+// exits with 1. The messages each translation lacks are listed, as the build lists them.
+
+use std::{Args, Fs, Io, Mem, arena, fs, io, mem}
+
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
+    if args.len < 3 or (args.len == 4 and args[3] != "--check") or args.len > 4 {
+        io::eprint_fmt{ &io, text = @fmt("usage: strings DIR OUT NAMESPACE [--check]\n") }
+        return 2
+    }
+    let dir = args[0]
+    let out = args[1]
+    let check = args.len == 4
+    let pages = mem::reserve{ &mem, size = l10n::gen::HEAP_SIZE } ifnull { return 1 }
+    let mut heap = arena::new{ buf = pages }
+    let sources = l10n::gen::read_sources{ &fs, &heap, dir } iferr err{ error } {
+        io::eprint_fmt{ &io, text = @fmt("strings: can't read {}: {}\n", dir, error) }
+        return 1
+    }
+    let result = l10n::gen::compile_strings{ heap = &heap, sources, space = args[2], origin = dir }
+    for d in result.diags {
+        io::eprint_fmt{ &io, text = @fmt("{}:{}:{}: error: {}\n", d.path, d.line, d.col, d.message) }
+    }
+    if result.diags.len > 0 { return 1 }
+    for m in result.missing {
+        io::eprint_fmt{ &io, text = @fmt("strings: {} lacks {} of English's messages, which fall back:", m.path, m.names.len) }
+        for n in m.names { io::eprint_fmt{ &io, text = @fmt(" {}", n) } }
+        io::eprint_fmt{ &io, text = @fmt("\n") }
+    }
+    if check {
+        let have = fs::read_all{ &fs, &heap, realloc = arena::alloc, path = out } iferr {
+            io::eprint_fmt{ &io, text = @fmt("strings: {} is missing: run this without --check\n", out) }
+            return 1
+        }
+        if not is_same_text{ a = have, b = result.text } {
+            io::eprint_fmt{ &io, text = @fmt("strings: {} is not what {} gives: run this without --check\n", out, dir) }
+            return 1
+        }
+        return 0
+    }
+    _ = fs::write_all{ &fs, path = out, bytes = result.text } iferr err{ error } {
+        io::eprint_fmt{ &io, text = @fmt("strings: can't write {}: {}\n", out, error) }
+        return 1
+    }
+    return 0
+}
+
+// Whether two texts are the same but for carriage returns (a checkout with Windows line ends).
+fn is_same_text { a: []u8, b: []u8 } -> bool {
+    let mut i: usize = 0
+    let mut j: usize = 0
+    while true {
+        while i < a.len and a[i] == '\r' { i = i + 1 }
+        while j < b.len and b[j] == '\r' { j = j + 1 }
+        if i == a.len or j == b.len { return i == a.len and j == b.len }
+        if a[i] != b[j] { return false }
+        i = i + 1
+        j = j + 1
+    }
+    return false
+}

@@ -53,8 +53,9 @@ namespace gallery {
 
     // Ten thousand rows, of which only those in view are recorded.
     fn show_data_list { mut ui: ui::Ui, mut page: DataPage } {
+        let lang = ui.lang
         let t = ui.theme
-        let panel = begin_section{ &ui, id = "list", title = "A virtual list of 10,000 rows (click, arrows, PageUp/PageDown, Home/End, Enter)" }
+        let panel = begin_section{ &ui, id = "list", title = tr::data_list{ lang } }
         let list = ui::begin_list{ &ui, id = "items", count = 10000, row_height = t.row_height, opts = ui::Opts{
             box = ui::Box{ height = ui::fix{ size = t.row_height * 7.0 + 2.0 * t.border_width }, .. }, ..
         } }
@@ -63,17 +64,17 @@ namespace gallery {
             if row.clicked { page.selected = @as(i64, i) }
             if row.activated { page.activated = @as(i64, i) }
             if row.context { page.context = @as(i64, i) }
-            ui::write_fmt{ &ui, text = @fmt("Item {}", i + 1) }
+            ui::write_fmt{ &ui, text = tr::data_item{ lang, number = @as(i64, i + 1), _ } }
             let text = ui::take_text{ &ui }
             ui::add_label{ &ui, text, opts = ui::Opts{ .. } }
             ui::add_spacer{ &ui }
-            ui::write_fmt{ &ui, text = @fmt("{} KB", (i * 37) % 1000) }
+            ui::write_fmt{ &ui, text = tr::data_kb{ lang, size = @as(i64, (i * 37) % 1000), _ } }
             let size = ui::take_text{ &ui }
             ui::add_text{ &ui, text = size, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
             ui::end{ &ui, scope = row.scope }
         }
         ui::end{ &ui, scope = list.scope }
-        ui::write_fmt{ &ui, text = @fmt("Selected {}, activated {}, menu asked on {}", page.selected + 1, page.activated + 1, page.context + 1) }
+        ui::write_fmt{ &ui, text = tr::data_selection{ lang, selected = @as(i64, page.selected + 1), activated = @as(i64, page.activated + 1), context = @as(i64, page.context + 1), _ } }
         let text = ui::take_text{ &ui }
         ui::add_label{ &ui, text, opts = ui::Opts{ enabled = false, .. } }
         ui::end{ &ui, scope = panel }
@@ -81,9 +82,10 @@ namespace gallery {
 
     // Tabs: a tree in one, whose open nodes stay open while another tab is shown.
     fn show_data_tabs { mut ui: ui::Ui, mut page: DataPage } {
+        let lang = ui.lang
         let opts = ui::Opts{ .. }
-        let panel = begin_section{ &ui, id = "tabs", title = "Tabs and a tree (Left/Right on the tabs; arrows on the tree)" }
-        let tabs = ui::begin_tabs{ &ui, id = "views", labels = ["Files", "Notes", "About this page"], value = &page.tab, opts }
+        let panel = begin_section{ &ui, id = "tabs", title = tr::data_tabs{ lang } }
+        let tabs = ui::begin_tabs{ &ui, id = "views", labels = [tr::data_files{ lang }, tr::data_notes{ lang }, tr::data_about{ lang }], value = &page.tab, opts }
         {
             let files = ui::begin_tab{ &ui, tabs, index = 0 }
             if files.open { show_data_tree{ &ui } }
@@ -92,14 +94,14 @@ namespace gallery {
         {
             let notes = ui::begin_tab{ &ui, tabs, index = 1 }
             if notes.open {
-                ui::add_label{ &ui, text = "The tree's open folders are kept while this tab is shown.", opts }
-                ui::add_label{ &ui, text = "Its state is pinned with keep_state on the hidden tab's page.", opts }
+                ui::add_label{ &ui, text = tr::data_kept{ lang }, opts }
+                ui::add_label{ &ui, text = tr::data_pinned{ lang }, opts }
             }
             ui::end{ &ui, scope = notes.scope }
         }
         {
             let about = ui::begin_tab{ &ui, tabs, index = 2 }
-            if about.open { ui::add_label{ &ui, text = "Rows, tabs and nodes are found by path: views/Files/src.", opts } }
+            if about.open { ui::add_label{ &ui, text = tr::data_by_path{ lang }, opts } }
             ui::end{ &ui, scope = about.scope }
         }
         ui::end{ &ui, scope = tabs.scope }
@@ -142,12 +144,15 @@ namespace gallery {
 
     // A log of a thousand rows: a fixed column between two that share the rest.
     fn show_data_table { mut ui: ui::Ui, mut page: DataPage } {
+        let lang = ui.lang
         let t = ui.theme
-        let panel = begin_section{ &ui, id = "table", title = "A table of 1,000 rows: Time fixed, Source and Message grow" }
+        let panel = begin_section{ &ui, id = "table", title = tr::data_table{ lang } }
+        // The Time column fits its title: 64, or its title and a cell's padding.
+        let time_width = @max(64.0, measure_units{ &ui, text = tr::data_time{ lang }, size = t.font_size } + t.padding * 2.0)
         let columns = [
-            ui::Column{ title = "Time", width = 64.0, .. },
-            ui::Column{ title = "Source", width = 60.0, grow = true },
-            ui::Column{ title = "Message", width = 80.0, grow = true },
+            ui::Column{ title = tr::data_time{ lang }, width = time_width, .. },
+            ui::Column{ title = tr::data_source{ lang }, width = 60.0, grow = true },
+            ui::Column{ title = tr::data_message{ lang }, width = 80.0, grow = true },
         ]
         let table = ui::begin_table{ &ui, id = "log", columns = columns[..], count = 1000, row_height = t.row_height, opts = ui::Opts{
             box = ui::Box{ height = ui::fix{ size = t.row_height * 7.0 + 2.0 * t.border_width }, .. }, ..
@@ -158,11 +163,11 @@ namespace gallery {
             ui::write_fmt{ &ui, text = @fmt("{}:{}", 10 + i / 60 % 14, 10 + i % 50) }
             let time = ui::take_text{ &ui }
             ui::add_cell_text{ &ui, &row, text = time }
-            ui::add_cell_text{ &ui, &row, text = if i % 3 == 0 { "renderer" } else if i % 3 == 1 { "audio" } else { "scripts" } }
+            ui::add_cell_text{ &ui, &row, text = if i % 3 == 0 { tr::data_renderer{ lang } } else if i % 3 == 1 { tr::data_audio{ lang } } else { tr::data_scripts{ lang } } }
             if i % 4 == 1 {
-                ui::add_cell_text{ &ui, &row, text = "A message long enough that its cell cuts it short with dots" }
+                ui::add_cell_text{ &ui, &row, text = tr::data_long_message{ lang } }
             } else {
-                ui::write_fmt{ &ui, text = @fmt("Event {} handled", i) }
+                ui::write_fmt{ &ui, text = tr::data_event{ lang, number = @as(i64, i), _ } }
                 let message = ui::take_text{ &ui }
                 ui::add_cell_text{ &ui, &row, text = message }
             }
@@ -173,13 +178,15 @@ namespace gallery {
     }
 
     fn show_data_plot { mut ui: ui::Ui, mut page: DataPage } {
-        let panel = begin_section{ &ui, id = "plot", title = "A line plot of 64 values, three of them NaN" }
+        let lang = ui.lang
+        let panel = begin_section{ &ui, id = "plot", title = tr::data_plot{ lang } }
         ui::add_plot{ &ui, label = "signal", values = page.samples[..], opts = ui::Opts{ .. } }
         ui::end{ &ui, scope = panel }
     }
 
     fn show_data_color { mut ui: ui::Ui, mut page: DataPage } {
-        let panel = begin_section{ &ui, id = "colour", title = "Colour: type hex and press Enter, or drag a channel" }
+        let lang = ui.lang
+        let panel = begin_section{ &ui, id = "colour", title = tr::data_colour{ lang } }
         _ = ui::add_color_edit{ &ui, label = "accent", value = &page.color, opts = ui::Opts{ .. } }
         ui::end{ &ui, scope = panel }
     }

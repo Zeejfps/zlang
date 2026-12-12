@@ -60,12 +60,13 @@ namespace desk {
             width = ui::fix{ size = PANEL_WIDTH }, height = ui::GROW, padding = ui::inset{ by = t.padding }, gap = t.gap,
             fill = t.surface, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ right = t.border_width, .. }, ..
         } }
-        ui::add_text{ &ui, text = "Projects", style = ui::TextStyle{ size = t.font_size * 1.2, .. }, box = ui::Box{ .. } }
+        let lang = ui.lang
+        ui::add_text{ &ui, text = tr::side_projects{ lang }, style = ui::TextStyle{ size = t.font_size * 1.2, .. }, box = ui::Box{ .. } }
         {
             let scroll = ui::begin_scroll{ &ui, id = "projects", opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = t.gap, .. }, .. } }
             let projects = list::items{ list = app.client.projects }
             if projects.len == 0 {
-                ui::add_text{ &ui, text = "No projects yet. Add a git repo below by its path on the server's machine.", style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+                ui::add_text{ &ui, text = tr::side_no_projects{ lang }, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
             }
             for p in projects {
                 let key = ui::push_key{ &ui, key = @as(u64, p.id) }
@@ -77,10 +78,10 @@ namespace desk {
         {
             let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
             let mut path = ui::TextBuf{ bytes = app.path[..], len = app.path_len }
-            let entered = ui::add_text_field{ &ui, label = "project path", text = &path, rules = ui::TextRules{ hint = "Path to a git repo", .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+            let entered = ui::add_text_field{ &ui, label = "project path", text = &path, rules = ui::TextRules{ hint = tr::side_path_hint{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
             app.path_len = path.len
             let empty = trim{ text = app.path[..app.path_len] }.len == 0
-            let add = ui::add_button{ &ui, label = "Add", opts = ui::Opts{ enabled = not empty, tip = "Add the repo as a project", .. } }
+            let add = ui::add_button{ &ui, label = tr::side_add{ lang }, opts = ui::Opts{ enabled = not empty, tip = tr::side_add_tooltip{ lang }, .. } }
             if (entered or add) and not empty {
                 try! client::ask_add_project{ client = &app.client, &mailbox, &mem, path = trim{ text = app.path[..app.path_len] } }
                 app.path_len = 0
@@ -93,10 +94,11 @@ namespace desk {
     // A project: its path, a button that starts a thread in it, and its threads.
     fn show_project { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: u32, path: []u8 } {
         let t = ui.theme
+        let lang = ui.lang
         {
             let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
             ui::add_text{ &ui, text = path, style = ui::TextStyle{ overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
-            if ui::add_button{ &ui, label = "New thread", opts = ui::Opts{ tip = "Start a thread in this project's slot", .. } } {
+            if ui::add_button{ &ui, label = tr::thread_new{ lang }, opts = ui::Opts{ tip = tr::thread_new_tooltip{ lang }, .. } } {
                 try! client::ask_new_thread{ client = &app.client, &mailbox, &mem, project }
             }
             ui::end{ &ui, scope = row }
@@ -113,7 +115,7 @@ namespace desk {
             count = count + 1
         }
         if count == 0 {
-            ui::add_text{ &ui, text = "No threads.", style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+            ui::add_text{ &ui, text = tr::side_no_threads{ lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
             return
         }
         let height = @as(f32, count) * ROW_HEIGHT + 2.0 * t.border_width
@@ -125,7 +127,7 @@ namespace desk {
             if let th = find_thread{ client = app.client, id } {
                 let title: []u8 = list::items{ list = th.title }
                 if th.running { ui::add_text{ &ui, text = "●", style = ui::TextStyle{ color = t.accent, .. }, box = ui::Box{ .. } } }
-                ui::add_text{ &ui, text = if title.len > 0 { title } else { "New thread" }, style = ui::TextStyle{ color = if title.len > 0 { t.text } else { t.text_muted }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+                ui::add_text{ &ui, text = if title.len > 0 { title } else { tr::thread_untitled{ lang } }, style = ui::TextStyle{ color = if title.len > 0 { t.text } else { t.text_muted }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
             }
             ui::end{ &ui, scope = row.scope }
         }
@@ -141,22 +143,23 @@ namespace desk {
 
     fn show_thread { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         let t = ui.theme
+        let lang = ui.lang
         let pane = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{
             width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = t.padding * 1.5 }, gap = t.gap, ..
         } }
-        let tr = client::find_transcript{ client = app.client, thread = app.selected }
-        if app.selected == 0 or tr == null {
+        let transcript = client::find_transcript{ client = app.client, thread = app.selected }
+        if app.selected == 0 or transcript == null {
             let empty = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{
                 width = ui::GROW, height = ui::GROW, align_x = ui::Align::center, align_y = ui::Align::center, ..
             } }
-            ui::add_text{ &ui, text = "Pick a thread, or start one with New thread.", style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+            ui::add_text{ &ui, text = tr::thread_pick{ lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
             ui::end{ &ui, scope = empty }
             ui::end{ &ui, scope = pane }
             return
         }
         if let th = find_thread{ client = app.client, id = app.selected } {
             let title: []u8 = list::items{ list = th.title }
-            ui::add_text{ &ui, text = if title.len > 0 { title } else { "New thread" }, style = ui::TextStyle{ size = t.font_size * 1.2, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::add_text{ &ui, text = if title.len > 0 { title } else { tr::thread_untitled{ lang } }, style = ui::TextStyle{ size = t.font_size * 1.2, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
         }
         {
             // Kept at its end while it was at its end last frame (or wasn't drawn yet).
@@ -166,17 +169,17 @@ namespace desk {
                 width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = t.padding }, gap = t.gap,
                 fill = t.field, border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius }, ..
             }, .. } }
-            show_entries{ &ui, entries = list::items{ list = tr.entries } }
+            show_entries{ &ui, entries = list::items{ list = transcript.entries } }
             ui::end{ &ui, scope = scroll }
             if pinned { ui::set_scroll{ &ui, id, x = 0, y = ui::MAX_PIXELS } }
         }
         {
             let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
             let mut draft = ui::TextBuf{ bytes = app.draft[..], len = app.draft_len }
-            let entered = ui::add_text_field{ &ui, label = "message", text = &draft, rules = ui::TextRules{ hint = "Message Claude", .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, tip = "Enter sends it", .. } }
+            let entered = ui::add_text_field{ &ui, label = "message", text = &draft, rules = ui::TextRules{ hint = tr::composer_hint{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, tip = tr::composer_tooltip{ lang }, .. } }
             app.draft_len = draft.len
             let empty = trim{ text = app.draft[..app.draft_len] }.len == 0
-            let send = ui::add_button{ &ui, label = "Send", opts = ui::Opts{ enabled = not empty, .. } }
+            let send = ui::add_button{ &ui, label = tr::composer_send{ lang }, opts = ui::Opts{ enabled = not empty, .. } }
             if (entered or send) and not empty {
                 try! client::ask_send{ client = &app.client, &mailbox, &mem, thread = app.selected, text = trim{ text = app.draft[..app.draft_len] } }
                 app.draft_len = 0
@@ -189,6 +192,7 @@ namespace desk {
     // The last entries, up to SHOWN_BYTES of text, each a heading and its text.
     fn show_entries { mut ui: ui::Ui, entries: []client::Entry } {
         let t = ui.theme
+        let lang = ui.lang
         let mut first = entries.len
         let mut bytes: usize = 0
         while first > 0 and bytes + entries[first - 1].text.len <= SHOWN_BYTES {
@@ -197,16 +201,23 @@ namespace desk {
         }
         if first == entries.len and first > 0 { first = first - 1 }     // the last one, however long
         if first > 0 {
-            ui::write_fmt{ &ui, text = @fmt("{} earlier {} not shown", first, if first == 1 { "entry" } else { "entries" }) }
+            ui::write_fmt{ &ui, text = tr::transcript_earlier{ lang, count = @as(i64, first), _ } }
             let note = ui::take_text{ &ui }
             ui::add_text{ &ui, text = note, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
         }
         if entries.len == 0 {
-            ui::add_text{ &ui, text = "Nothing yet.", style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+            ui::add_text{ &ui, text = tr::transcript_empty{ lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
         }
         for e in entries[first..] {
             let text: []u8 = list::items{ list = e.text }
-            let head: []u8 = match e.kind { you => "You", agent => "Claude", reasoning => "Thinking", tool => if e.failed { "Tool (failed)" } else { "Tool" }, turn => "", error => "Error" }
+            let head: []u8 = match e.kind {
+                you => tr::entry_you{ lang },
+                agent => tr::entry_agent{ lang },
+                reasoning => tr::entry_thinking{ lang },
+                tool => if e.failed { tr::entry_tool_failed{ lang } } else { tr::entry_tool{ lang } },
+                turn => "",
+                error => tr::entry_error{ lang },
+            }
             let color = match e.kind {
                 you => t.info,
                 error => t.danger,
@@ -230,11 +241,13 @@ namespace desk {
             fill = t.surface, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ top = t.border_width, .. }, ..
         } }
         let why: []u8 = list::items{ list = app.client.why }
+        let lang = ui.lang
+        let server = app.server
         match app.client.state {
-            connecting => { ui::write_fmt{ &ui, text = @fmt("Connecting to {}...", app.server) } }
-            connected => { ui::write_fmt{ &ui, text = @fmt("Connected to {}", app.server) } }
-            down => { ui::write_fmt{ &ui, text = @fmt("Not connected to {}: {}. Trying again.", app.server, why) } }
-            refused => { ui::write_fmt{ &ui, text = @fmt("{} refused the connection: {}", app.server, why) } }
+            connecting => { ui::write_fmt{ &ui, text = tr::status_connecting{ lang, server, _ } } }
+            connected => { ui::write_fmt{ &ui, text = tr::status_connected{ lang, server, _ } } }
+            down => { ui::write_fmt{ &ui, text = tr::status_down{ lang, server, why, _ } } }
+            refused => { ui::write_fmt{ &ui, text = tr::status_refused{ lang, server, why, _ } } }
         }
         let state = ui::take_text{ &ui }
         let state_color = match app.client.state { connected => t.text_muted, refused => t.danger, else => t.text }

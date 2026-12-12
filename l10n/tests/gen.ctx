@@ -1,0 +1,329 @@
+// The generator's checks: each mistake fails the build (an error, and no text), at its place;
+// a message a translation lacks does not, and is listed. The generator is called on texts here,
+// as the build calls it on files.
+
+use std::{Fs, Mem, Test, arena, io, test, utf8}
+
+namespace l10n_tests {
+    const EN: []u8 = "files = { $count ->\n    [one] one file\n   *[other] { $count } files\n}\ngreeting = Hello, { $name }\ntitle = Settings\n"
+
+    // `# @source` of an English entry, then the translation.
+    fn translate { mut heap: Heap, english: []u8, text: []u8 } -> []u8 {
+        let mut digits: [8]u8
+        let hash = l10n::gen::write_hash{ text = english, into = digits[..] }
+        let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+        try! utf8::push_fmt{ &b, text = @fmt("# @source {}\n{}\n", hash, text) }
+        return utf8::view{ b }.bytes
+    }
+
+    fn compile_two { mut heap: Heap, en: []u8, tag: []u8, text: []u8 } -> l10n::gen::Output {
+        let sources: [2]l10n::gen::Source = [
+            l10n::gen::Source{ path = "strings/en.ftl", tag = "en", text = en },
+            l10n::gen::Source{ path = "strings/x.ftl", tag, text },
+        ]
+        return l10n::gen::compile_strings{ heap = &heap, sources = sources[..], space = "tr", origin = "strings" }
+    }
+
+    // Whether the output failed with an error at line:col that says `part`, printing what it has
+    // if not.
+    fn has_error { mut t: Test, out: l10n::gen::Output, line: u32, col: u32, part: []u8 } -> bool {
+        if out.text.len > 0 { io::print_fmt{ io = &t, text = @fmt("  the generator wrote its text\n") } }
+        for d in out.diags {
+            if d.line == line and d.col == col and contains{ s = d.message, part } { return out.text.len == 0 }
+        }
+        for d in out.diags { io::print_fmt{ io = &t, text = @fmt("  {}:{}:{}: {}\n", d.path, d.line, d.col, d.message) } }
+        return false
+    }
+
+    fn contains { s: []u8, part: []u8 } -> bool {
+        if part.len > s.len { return false }
+        for i in 0..s.len - part.len + 1 {
+            if s[i..i + part.len] == part { return true }
+        }
+        return false
+    }
+
+    #test
+    fn fails_on_a_message_english_lacks { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let de = translate{ &heap, english = "title = Settings", text = "extra = Mehr" }
+        let out = compile_two{ &heap, en = EN, tag = "de", text = de }
+        @expect(&t, has_error{ &t, out, line = 2, col = 1, part = "`extra` is not a message of en.ftl" })
+    }
+
+    #test
+    fn fails_on_a_variable_english_lacks { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let de = translate{ &heap, english = "greeting = Hello, { $name }", text = "greeting = Hallo, { $who }" }
+        let out = compile_two{ &heap, en = EN, tag = "de", text = de }
+        @expect(&t, has_error{ &t, out, line = 2, col = 21, part = "`$who` is not a variable of `greeting` in English" })
+    }
+
+    #test
+    fn fails_on_a_variable_of_another_type { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let de = translate{ &heap, english = "greeting = Hello, { $name }", text = "greeting = { $name ->\n    [one] Hallo\n   *[other] Hallo, { $name }\n}" }
+        let out = compile_two{ &heap, en = EN, tag = "de", text = de }
+        @expect(&t, has_error{ &t, out, line = 2, col = 14, part = "`$name` is text in `greeting`, not a number" })
+    }
+
+    #test
+    fn fails_on_a_plural_category_the_language_needs { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let english = "files = { $count ->\n    [one] one file\n   *[other] { $count } files\n}"
+        let pl = translate{ &heap, english, text = "files = { $count ->\n    [one] plik\n   *[other] pliki\n}" }
+        let out = compile_two{ &heap, en = EN, tag = "pl", text = pl }
+        @expect(&t, has_error{ &t, out, line = 2, col = 9, part = "lacks [few], [many], which pl needs" })
+        // English too: `other` is one of its categories.
+        let en_only = "files = { $count ->\n   *[one] one file\n}\n"
+        let sources: [1]l10n::gen::Source = [l10n::gen::Source{ path = "strings/en.ftl", tag = "en", text = en_only }]
+        let mine = l10n::gen::compile_strings{ heap = &heap, sources = sources[..], space = "tr", origin = "strings" }
+        @expect(&t, has_error{ &t, out = mine, line = 1, col = 9, part = "lacks [other], which en needs" })
+    }
+
+    #test
+    fn fails_on_a_stale_translation { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        // Translated from English that has changed since.
+        let de = translate{ &heap, english = "title = Preferences", text = "title = Einstellungen" }
+        let out = compile_two{ &heap, en = EN, tag = "de", text = de }
+        @expect(&t, has_error{ &t, out, line = 2, col = 1, part = "was translated from another English text" })
+        // Without a `# @source` at all.
+        let bare = compile_two{ &heap, en = EN, tag = "de", text = "title = Einstellungen\n" }
+        @expect(&t, has_error{ &t, out = bare, line = 1, col = 1, part = "has no `# @source HASH` line" })
+    }
+
+    #test
+    fn lists_a_missing_message_and_falls_back { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let de = translate{ &heap, english = "title = Settings", text = "title = Einstellungen" }
+        let out = compile_two{ &heap, en = EN, tag = "de", text = de }
+        // No error: the text is written, and de's two missing messages are listed.
+        @expect(&t, out.diags.len == 0)
+        @expect(&t, out.text.len > 0)
+        @require(&t, out.missing.len == 1)
+        @expect(&t, out.missing[0].tag == "de")
+        @require(&t, out.missing[0].names.len == 2)
+        @expect(&t, out.missing[0].names[0] == "files")
+        @expect(&t, out.missing[0].names[1] == "greeting")
+    }
+
+    #test
+    fn fails_on_what_fluent_has_and_l10n_does_not { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let one: [1]l10n::gen::Source = [l10n::gen::Source{ path = "en.ftl", tag = "en", text = "a = { other }\n" }]
+        let out = l10n::gen::compile_strings{ heap = &heap, sources = one[..], space = "tr", origin = "s" }
+        @expect(&t, has_error{ &t, out, line = 1, col = 7, part = "a reference to a message" })
+        let call: [1]l10n::gen::Source = [l10n::gen::Source{ path = "en.ftl", tag = "en", text = "a = { DATETIME($d) }\n" }]
+        let out2 = l10n::gen::compile_strings{ heap = &heap, sources = call[..], space = "tr", origin = "s" }
+        @expect(&t, has_error{ &t, out = out2, line = 1, col = 7, part = "`DATETIME` is not a function l10n has" })
+        let term: [1]l10n::gen::Source = [l10n::gen::Source{ path = "en.ftl", tag = "en", text = "a = { -nope }\n" }]
+        let out3 = l10n::gen::compile_strings{ heap = &heap, sources = term[..], space = "tr", origin = "s" }
+        @expect(&t, has_error{ &t, out = out3, line = 1, col = 7, part = "no term `-nope`" })
+        let opt: [1]l10n::gen::Source = [l10n::gen::Source{ path = "en.ftl", tag = "en", text = "a = { NUMBER($n, style: \"percent\") }\n" }]
+        let out4 = l10n::gen::compile_strings{ heap = &heap, sources = opt[..], space = "tr", origin = "s" }
+        @expect(&t, has_error{ &t, out = out4, line = 1, col = 18, part = "NUMBER's options are" })
+    }
+
+    #test
+    fn fails_on_a_file_and_its_entries_named_wrong { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let named = compile_two{ &heap, en = EN, tag = "german", text = "" }
+        @expect(&t, has_error{ &t, out = named, line = 1, col = 1, part = "is not named by a language tag" })
+        let pseudo = compile_two{ &heap, en = EN, tag = "en-XA", text = "" }
+        @expect(&t, has_error{ &t, out = pseudo, line = 1, col = 1, part = "is the test language" })
+        let twice: [1]l10n::gen::Source = [l10n::gen::Source{ path = "en.ftl", tag = "en", text = "a = A\nb = B\na = C\n" }]
+        let out = l10n::gen::compile_strings{ heap = &heap, sources = twice[..], space = "tr", origin = "s" }
+        @expect(&t, has_error{ &t, out, line = 3, col = 1, part = "`a` is in this file twice" })
+        let same: [1]l10n::gen::Source = [l10n::gen::Source{ path = "en.ftl", tag = "en", text = "a-b = A\na_b = B\n" }]
+        let out2 = l10n::gen::compile_strings{ heap = &heap, sources = same[..], space = "tr", origin = "s" }
+        @expect(&t, has_error{ &t, out = out2, line = 2, col = 1, part = "would both name an accessor `a_b`" })
+        let arg: [1]l10n::gen::Source = [l10n::gen::Source{ path = "en.ftl", tag = "en", text = "# @arg n: u32\na = { $n }\n" }]
+        let out3 = l10n::gen::compile_strings{ heap = &heap, sources = arg[..], space = "tr", origin = "s" }
+        @expect(&t, has_error{ &t, out = out3, line = 2, col = 1, part = "a variable's type is i64, f64 or []u8" })
+        let none: [1]l10n::gen::Source = [l10n::gen::Source{ path = "de.ftl", tag = "de", text = "a = A\n" }]
+        let out4 = l10n::gen::compile_strings{ heap = &heap, sources = none[..], space = "tr", origin = "s" }
+        @expect(&t, has_error{ &t, out = out4, line = 1, col = 1, part = "has no en.ftl" })
+    }
+
+    #test
+    fn reads_fluents_patterns { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let mut diags = std::list::new(l10n::gen::Diag){ realloc = arena::alloc, &heap }
+        let text = "a =\n    First\n      indented\n\n    after a blank { \"{\" } { \"\\u00e9\" }   \nb = { $x }   tail  \n"
+        let res = l10n::gen::parse_ftl{ heap = &heap, path = "en.ftl", tag = "en", text, &diags }
+        @expect(&t, diags.len == 0)
+        @require(&t, res.entries.len == 2)
+        let a = res.entries[0].value ifnull l10n::gen::Pattern{ elems = std::slice::empty(l10n::gen::Elem){} }
+        // Dedented by the indent the lines share, the first line break dropped, literals as
+        // text, the end trimmed.
+        @require(&t, a.elems.len == 4)
+        @expect(&t, a.elems[0] is text{ s == "First\n  indented\n\nafter a blank " })
+        @expect(&t, a.elems[2] is text{ s == " " })
+        let b = res.entries[1].value ifnull l10n::gen::Pattern{ elems = std::slice::empty(l10n::gen::Elem){} }
+        @require(&t, b.elems.len == 2)
+        @expect(&t, b.elems[1] is text{ s == "   tail" })
+    }
+
+    fn compile_one { mut heap: Heap, en: []u8 } -> l10n::gen::Output {
+        let one: [1]l10n::gen::Source = [l10n::gen::Source{ path = "en.ftl", tag = "en", text = en }]
+        return l10n::gen::compile_strings{ heap = &heap, sources = one[..], space = "tr", origin = "s" }
+    }
+
+    // Whether the output has no errors and its text, printing the errors if not.
+    fn is_clean { mut t: Test, out: l10n::gen::Output } -> bool {
+        for d in out.diags { io::print_fmt{ io = &t, text = @fmt("  {}:{}:{}: {}\n", d.path, d.line, d.col, d.message) } }
+        return out.diags.len == 0 and out.text.len > 0
+    }
+
+    // A parsed file's only entry's value, which has no errors.
+    fn parse_value { mut t: Test, mut heap: Heap, text: []u8 } -> ?l10n::gen::Pattern {
+        let mut diags = std::list::new(l10n::gen::Diag){ realloc = arena::alloc, &heap }
+        let res = l10n::gen::parse_ftl{ heap = &heap, path = "en.ftl", tag = "en", text, &diags }
+        for d in std::list::items{ list = diags } { io::print_fmt{ io = &t, text = @fmt("  {}:{}: {}\n", d.line, d.col, d.message) } }
+        if diags.len > 0 or res.entries.len != 1 { return null }
+        return res.entries[0].value
+    }
+
+    #test
+    fn reads_a_string_literal_past_ascii { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let value = parse_value{ &t, &heap, text = "title = { \"café ⟦\\\"\" }\n" }
+        @require(&t, value != null)
+        @require(&t, value.elems.len == 1)
+        let place{ expr } = value.elems[0] else { return }
+        @expect(&t, expr is string{ s == "café ⟦\"" })
+    }
+
+    #test
+    fn reads_a_placeable_that_starts_a_line { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        // Fluent's block_placeable: a line that is not indented goes on with the pattern if it
+        // starts with `{`; its indent, none, is the lines' common indent.
+        let value = parse_value{ &t, &heap, text = "hello =\n{ $name }\n    and more\n" }
+        @require(&t, value != null)
+        @require(&t, value.elems.len == 2)
+        @expect(&t, value.elems[0] is place)
+        @expect(&t, value.elems[1] is text{ s == "\n    and more" })
+    }
+
+    #test
+    fn fails_on_a_variant_without_a_value { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let out = compile_one{ &heap, en = "files = { $n ->\n    [one]\n   *[other] files\n}\n" }
+        @expect(&t, has_error{ &t, out, line = 2, col = 6, part = "the variant `[one]` needs a value" })
+    }
+
+    #test
+    fn reads_numbers_arguments_as_fluent_does { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        // A `,` may end the arguments.
+        let trailing = compile_one{ &heap, en = "a = { NUMBER($n, maximumFractionDigits: 2,) }\n" }
+        @expect(&t, is_clean{ &t, out = trailing })
+        // An option given twice is an error.
+        let twice = compile_one{ &heap, en = "a = { NUMBER($n, maximumFractionDigits: 0, maximumFractionDigits: 2) }\n" }
+        @expect(&t, has_error{ &t, out = twice, line = 1, col = 44, part = "option `maximumFractionDigits` is given twice" })
+    }
+
+    #test
+    fn fails_on_two_variables_of_one_field { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let out = compile_one{ &heap, en = "label = { $user-name } { $user_name }\n" }
+        @expect(&t, has_error{ &t, out, line = 1, col = 26, part = "would both name the field `user_name`" })
+    }
+
+    #test
+    fn names_accessors_by_what_the_file_declares { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        // `lang` is a field of every accessor, not a name an accessor clashes with.
+        @expect(&t, is_clean{ &t, out = compile_one{ &heap, en = "lang = Language\n" } })
+        // `LANGS` is the generated file's own.
+        let langs = compile_one{ &heap, en = "LANGS = Languages\n" }
+        @expect(&t, has_error{ &t, out = langs, line = 1, col = 1, part = "would name its accessor `LANGS`" })
+        let spans = compile_one{ &heap, en = "SPANS_0 = Spans\n" }
+        @expect(&t, has_error{ &t, out = spans, line = 1, col = 1, part = "would name its accessor `SPANS_0`" })
+        // A variable is a field: not `put`, nor what the file declares.
+        let field = compile_one{ &heap, en = "a = { $LANGS }\n" }
+        @expect(&t, has_error{ &t, out = field, line = 1, col = 7, part = "would name a field of the accessor" })
+    }
+
+    #test
+    fn selects_on_text_a_comment_declares { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let en = "# @arg mode: []u8\nmode = { $mode ->\n    [one] Single\n   *[other] Multiple\n}\n"
+        @expect(&t, is_clean{ &t, out = compile_one{ &heap, en } })
+        // A translation's select on it is on text too: no plural category is needed.
+        let pl = translate{ &heap, english = "mode = { $mode ->\n    [one] Single\n   *[other] Multiple\n}", text = "mode = { $mode ->\n    [one] Jeden\n   *[other] Wiele\n}" }
+        @expect(&t, is_clean{ &t, out = compile_two{ &heap, en, tag = "pl", text = pl } })
+    }
+
+    #test
+    fn fails_on_an_attribute_twice { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let english = "button = Button\n    .hint = Hint"
+        let de = translate{ &heap, english, text = "button = Knopf\n    .hint = Erste\n    .hint = Zweite" }
+        let out = compile_two{ &heap, en = english, tag = "de", text = de }
+        @expect(&t, has_error{ &t, out, line = 4, col = 5, part = "`button.hint` is in this entry twice" })
+    }
+
+    #test
+    fn fails_on_a_number_literal_in_a_text_message { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let de = translate{ &heap, english = "title = Settings", text = "title = { 5 } Einstellungen" }
+        let out = compile_two{ &heap, en = EN, tag = "de", text = de }
+        @expect(&t, has_error{ &t, out, line = 2, col = 1, part = "writes a number literal here and none in en.ftl" })
+    }
+
+    #test
+    fn fails_on_a_whole_number_key_past_an_f64s { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let out = compile_one{ &heap, en = "a = { $n ->\n    [9007199254740993] big\n    [one] one\n   *[other] other\n}\n" }
+        @expect(&t, has_error{ &t, out, line = 2, col = 5, part = "a whole number key is at most 9007199254740992" })
+        @expect(&t, is_clean{ &t, out = compile_one{ &heap, en = "a = { $n ->\n    [9007199254740992] big\n    [one] one\n   *[other] other\n}\n" } })
+    }
+
+    #test
+    fn takes_a_long_chain_of_terms { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+        try utf8::push_fmt{ &b, text = @fmt("msg = {{ -t1 }}\n") }
+        for k in 1..17 { try utf8::push_fmt{ &b, text = @fmt("-t{} = {{ -t{} }}\n", k, k + 1) } }
+        try utf8::push_fmt{ &b, text = @fmt("-t17 = End\n") }
+        @expect(&t, is_clean{ &t, out = compile_one{ &heap, en = utf8::view{ b }.bytes } })
+        // A term that names itself is still one.
+        let cycle = compile_one{ &heap, en = "msg = { -a }\n-a = { -b }\n-b = { -a }\n" }
+        @expect(&t, has_error{ &t, out = cycle, line = 3, col = 8, part = "the term `-a` names itself" })
+    }
+
+    #test
+    fn takes_a_message_of_many_variables { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+        try utf8::push_fmt{ &b, text = @fmt("a =") }
+        for k in 0..257 { try utf8::push_fmt{ &b, text = @fmt(" {{ $v{} }}", k) } }
+        try utf8::push_fmt{ &b, text = @fmt("\n") }
+        let out = compile_one{ &heap, en = utf8::view{ b }.bytes }
+        @expect(&t, is_clean{ &t, out })
+        @expect(&t, contains{ s = out.text, part = "arg = 256" })
+    }
+
+    #test
+    fn fails_on_a_file_named_ftl_alone { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let mut dir = utf8::builder{ realloc = arena::alloc, &heap }
+        try utf8::push_fmt{ b = &dir, text = @fmt("{}/badname", test::dir{ &t }) }
+        let sources = try l10n::gen::read_sources{ &fs, &heap, dir = utf8::view{ b = dir }.bytes }
+        @expect(&t, sources.len == 2)
+        let out = l10n::gen::compile_strings{ heap = &heap, sources, space = "tr", origin = "badname" }
+        @expect(&t, has_error{ &t, out, line = 1, col = 1, part = "`.ftl` is not named by a language tag" })
+    }
+
+    #test
+    fn finds_build_dot_ctxs_directory { mut t: Test } {
+        @expect(&t, l10n::gen::find_base_dir{ file = "app/.app/main.ctx", source = ".app/main.ctx" } == "app")
+        @expect(&t, l10n::gen::find_base_dir{ file = ".app/main.ctx", source = "./.app/main.ctx" } == ".")
+        @expect(&t, l10n::gen::find_base_dir{ file = "x/main.ctx", source = "main.ctx" } == "x")
+        @expect(&t, l10n::gen::find_base_dir{ file = "l10n/runtime/lang.ctx", source = "../l10n/runtime/lang.ctx" } == null)
+        @expect(&t, l10n::gen::find_base_dir{ file = "xmain.ctx", source = "main.ctx" } == null)
+    }
+}

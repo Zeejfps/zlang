@@ -1,0 +1,153 @@
+// l10n's messages at run time: the tables the generator writes (strings.ctx, l10n/gen/write.ctx)
+// and the two calls its accessors make. A program's messages in every language are one table of
+// pieces: a pattern is a run of pieces, a select piece names a run of variants, and a variant a
+// run of pieces of its own. Each message has a Span a language, `present` where that language has
+// it; a message comes from the first language of the chain that has it, else English, which
+// every message has and which is the table's first language.
+
+use std::{fmt, slice}
+
+namespace l10n {
+    enum PieceKind: u8 {
+        text,                       // `text`, as it is
+        arg,                        // variable `arg`: text as it is, a number as NUMBER writes it with no options
+        number,                     // NUMBER(variable `arg`, the options)
+        literal,                    // a number literal, `text` its ASCII as NUMBER writes it with no options
+        select,                     // a select on variable `arg`: VARIANTS[first..first + count], `fallback` the default's index among them
+    }
+
+    // What a select compares: a number's cardinal or ordinal category (and exact numbers), or
+    // text.
+    enum SelectKind: u8 { cardinal, ordinal, text }
+
+    struct Piece {
+        kind: PieceKind,
+        text: []u8 = "",
+        arg: u32 = 0,
+        opts: NumberOpts = NumberOpts{ .. },
+        select: SelectKind = SelectKind::cardinal,
+        first: u32 = 0,
+        count: u32 = 0,
+        fallback: u32 = 0,
+    }
+
+    enum KeyKind: u8 { category, number, text }
+
+    // A variant's key (a category, an exact number, a text) and its pattern, PIECES[first..first +
+    // count].
+    struct Variant { key: KeyKind, category: Plural = Plural::other, number: f64 = 0.0, text: []u8 = "", first: u32, count: u32 }
+
+    struct Span { first: u32 = 0, count: u32 = 0, present: bool = false }
+
+    // A language of the table: its tag and its plural rules.
+    struct LangTable { tag: []u8, cardinal: u8, ordinal: u8 }
+
+    // A program's table, every language's: what its generated `get_strings` gives.
+    struct Strings { langs: []LangTable, pieces: []Piece, variants: []Variant }
+
+    // A variable's value, as the accessor got it.
+    union Arg { int{ v: i64 }, float{ v: f64 }, text{ s: []u8 } }
+
+    // The args of a message that writes numbers but has no variables.
+    const NO_ARGS: []Arg = slice::empty(Arg){}
+
+    // The index in `strings.langs` of the language a message comes from: the first of the chain
+    // whose span is present, else 0, English.
+    fn find_lang { lang: Lang, strings: Strings, spans: []Span } -> usize {
+        for i in 0..@as(usize, lang.count) {
+            let tag = get_tag{ lang = &lang, i }
+            for t at k in strings.langs {
+                if t.tag == tag and k < spans.len and spans[k].present { return k }
+            }
+        }
+        return 0
+    }
+
+    // A message without variables: its text, which the generator made one piece.
+    fn get_text { lang: Lang, strings: Strings, spans: []Span } -> []u8 {
+        let span = spans[find_lang{ lang, strings, spans }]
+        if span.count == 0 { return "" }
+        return strings.pieces[span.first].text
+    }
+
+    // A message with variables or numbers, written through `put`. In the test language its text is
+    // wrapped and padded here, by the length of the text the variants it took write.
+    fn write_message(E: error) { put: fmt::Put(E), lang: Lang, strings: Strings, spans: []Span, args: []Arg } -> E! {
+        let k = find_lang{ lang, strings, spans }
+        let rules = PluralRules{ cardinal = strings.langs[k].cardinal, ordinal = strings.langs[k].ordinal }
+        if strings.langs[k].tag != PSEUDO_TAG {
+            _ = try write_pieces{ put, lang, strings, rules, first = spans[k].first, count = spans[k].count, args }
+            return
+        }
+        try put{ bytes = PSEUDO_OPEN }
+        let length = try write_pieces{ put, lang, strings, rules, first = spans[k].first, count = spans[k].count, args }
+        return write_pseudo_end{ put, length }
+    }
+
+    // Writes the pieces; the characters of their text, the variables' and numbers' not counted.
+    fn write_pieces(E: error) { put: fmt::Put(E), lang: Lang, strings: Strings, rules: PluralRules, first: u32, count: u32, args: []Arg } -> E!usize {
+        let mut length: usize = 0
+        for p in strings.pieces[first..first + count] {
+            match p.kind {
+                text => {
+                    try put{ bytes = p.text }
+                    length = length + count_chars{ text = p.text }
+                }
+                arg => { try write_arg{ put, lang, arg = args[p.arg], opts = NumberOpts{ .. } } }
+                number => { try write_arg{ put, lang, arg = args[p.arg], opts = p.opts } }
+                literal => { try write_localized{ put, format = get_number_format{ lang }, text = p.text, grouping = true } }
+                select => {
+                    let v = strings.variants[p.first + pick_variant{ strings, piece = p, arg = args[p.arg], rules }]
+                    length = length + try write_pieces{ put, lang, strings, rules, first = v.first, count = v.count, args }
+                }
+            }
+        }
+        return length
+    }
+
+    fn write_arg(E: error) { put: fmt::Put(E), lang: Lang, arg: Arg, opts: NumberOpts } -> E! {
+        let mut buf: [400]u8
+        let text = match arg {
+            text{ s } => { return put{ bytes = s } }
+            int{ v } => format_int{ n = v, opts, into = buf[..] }
+            float{ v } => format_float{ x = v, opts, into = buf[..] }
+        }
+        return write_localized{ put, format = get_number_format{ lang }, text, grouping = opts.grouping }
+    }
+
+    // Which of a select's variants an argument takes: an exact number's or a text's key that
+    // equals it, else its plural category's, else the default. An infinity or a NaN is `other`,
+    // as Intl.PluralRules has it.
+    fn pick_variant { strings: Strings, piece: Piece, arg: Arg, rules: PluralRules } -> u32 {
+        let variants = strings.variants[piece.first..piece.first + piece.count]
+        if arg is text{ s } {
+            for v at i in variants {
+                if v.key == KeyKind::text and v.text == s { return @as(u32, i) }
+            }
+            return piece.fallback
+        }
+        for v at i in variants {
+            if v.key == KeyKind::number and is_exact_key{ key = v.number, arg } { return @as(u32, i) }
+        }
+        let mut buf: [400]u8
+        let category = match arg {
+            int{ v } => select_plural{ rules, ordinal = piece.select == SelectKind::ordinal, n = read_operands{ text = format_int{ n = v, opts = piece.opts, into = buf[..] } } }
+            float{ v } => if is_finite{ x = v } { select_plural{ rules, ordinal = piece.select == SelectKind::ordinal, n = read_operands{ text = format_float{ x = v, opts = piece.opts, into = buf[..] } } } } else { Plural::other }
+            text => Plural::other
+        }
+        for v at i in variants {
+            if v.key == KeyKind::category and v.category == category { return @as(u32, i) }
+        }
+        return piece.fallback
+    }
+
+    // Whether a number key is an argument's value: an integer's exactly, never through an f64
+    // that holds a near one.
+    fn is_exact_key { key: f64, arg: Arg } -> bool {
+        return match arg {
+            int{ v } => key >= -9223372036854775808.0 and key < 9223372036854775808.0 and @as(f64, @as(i64, key)) == key and @as(i64, key) == v
+            float{ v } => key == v
+            text => false
+        }
+    }
+}

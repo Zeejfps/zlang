@@ -56,6 +56,15 @@ namespace gallery {
         return match page { 0 => BASIC_PAGE_TITLE, 1 => TEXT_PAGE_TITLE, 2 => WINDOWS_PAGE_TITLE, 3 => DATA_PAGE_TITLE, 4 => FRAMES_PAGE_TITLE, 5 => TITLES_PAGE_TITLE, else => MOTION_PAGE_TITLE }
     }
 
+    // A page's title as the switcher shows it, in the language; get_page_title is the name
+    // `--page` takes.
+    fn get_page_label { lang: l10n::Lang, page: u32 } -> []u8 {
+        return match page {
+            0 => tr::page_basic{ lang }, 1 => tr::page_text{ lang }, 2 => tr::page_windows{ lang }, 3 => tr::page_data{ lang },
+            4 => tr::page_frames{ lang }, 5 => tr::page_titles{ lang }, else => tr::page_motion{ lang },
+        }
+    }
+
     fn is_page_listed { page: u32 } -> bool {
         return match page { 0 => BASIC_PAGE_LISTED, 1 => TEXT_PAGE_LISTED, 2 => WINDOWS_PAGE_LISTED, 3 => DATA_PAGE_LISTED, 4 => FRAMES_PAGE_LISTED, 5 => TITLES_PAGE_LISTED, else => MOTION_PAGE_LISTED }
     }
@@ -108,11 +117,37 @@ namespace gallery {
         ui::end{ &ui, scope = screen }
     }
 
-    // The title, the page switcher and the theme switch (dark, light, system), on one row.
+    // The title, the page switcher and the theme switch (dark, light, system), on one row; or,
+    // where they do not fit on one (a longer language), the title and the theme switch on one
+    // row and the page switcher under them.
     fn show_header { mut ui: ui::Ui, mut g: Gallery } {
+        let lang = ui.lang
         let t = ui.theme
-        let row = ui::begin_row{ &ui, opts = ui::Opts{ id = "header", box = ui::Box{ width = ui::GROW, .. }, .. } }
-        ui::add_text{ &ui, text = "Gallery", style = ui::TextStyle{ size = t.font_size * 1.3, .. }, box = ui::Box{ .. } }
+        // The room is the surface's, less the screen's padding: known from the first frame.
+        let room = ui::sub_pixels{ a = ui.info.width, b = 2 * ui::to_pixels{ ui, length = t.padding * 2.0 } }
+        let one_row = count_header{ &ui } <= room
+        // The windows page's windows start below a second row.
+        g.windows.top = if one_row { 0.0 } else { t.control_height + t.gap }
+        let header = ui::begin_column{ &ui, opts = ui::Opts{ id = "header", box = ui::Box{ width = ui::GROW, .. }, .. } }
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+        ui::add_text{ &ui, text = tr::gallery_title{ lang }, style = ui::TextStyle{ size = t.font_size * 1.3, .. }, box = ui::Box{ .. } }
+        if one_row { show_page_buttons{ &ui, &g } }
+        ui::add_spacer{ &ui }
+        // The theme switch: the two built-in palettes, or the one the system chose.
+        let mut choice: i32 = match g.theme { dark => 0, light => 1, system => 2 }
+        _ = ui::add_radio{ &ui, label = tr::gallery_dark{ lang }, value = &choice, choice = 0, opts = ui::Opts{ tip = tr::gallery_dark_tip{ lang }, .. } }
+        _ = ui::add_radio{ &ui, label = tr::gallery_light{ lang }, value = &choice, choice = 1, opts = ui::Opts{ tip = tr::gallery_light_tip{ lang }, .. } }
+        _ = ui::add_radio{ &ui, label = tr::gallery_system{ lang }, value = &choice, choice = 2, opts = ui::Opts{ tip = tr::gallery_system_tip{ lang }, .. } }
+        g.theme = match choice { 0 => ui::ThemeChoice::dark, 1 => ui::ThemeChoice::light, else => ui::ThemeChoice::system }
+        ui::end{ &ui, scope = row }
+        if not one_row { show_page_buttons{ &ui, &g } }
+        ui::end{ &ui, scope = header }
+    }
+
+    // The page switcher: a button a listed page, the one shown marked by its look.
+    fn show_page_buttons { mut ui: ui::Ui, mut g: Gallery } {
+        let lang = ui.lang
+        let t = ui.theme
         let pages = ui::begin_row{ &ui, opts = ui::Opts{ id = "pages", box = ui::Box{ gap = t.gap * 0.5, .. }, .. } }
         for page in 0..PAGE_COUNT {
             if not is_page_listed{ page } { continue }
@@ -122,25 +157,37 @@ namespace gallery {
                 box.fill = t.selection
                 box.border = ui::color_sides{ color = t.accent }
             }
-            if ui::add_button{ &ui, label = get_page_title{ page }, opts = ui::Opts{ box, tip = "Show this page", .. } } { g.page = page }
+            if ui::add_button{ &ui, label = get_page_label{ lang, page }, opts = ui::Opts{ box, tip = tr::gallery_show_page{ lang }, .. } } { g.page = page }
         }
         ui::end{ &ui, scope = pages }
-        ui::add_spacer{ &ui }
-        // The theme switch: the two built-in palettes, or the one the system chose.
-        let mut choice: i32 = match g.theme { dark => 0, light => 1, system => 2 }
-        _ = ui::add_radio{ &ui, label = "Dark", value = &choice, choice = 0, opts = ui::Opts{ tip = "The dark palette", .. } }
-        _ = ui::add_radio{ &ui, label = "Light", value = &choice, choice = 1, opts = ui::Opts{ tip = "The light palette", .. } }
-        _ = ui::add_radio{ &ui, label = "System", value = &choice, choice = 2, opts = ui::Opts{ tip = "The palette the system chose, followed as it changes", .. } }
-        g.theme = match choice { 0 => ui::ThemeChoice::dark, 1 => ui::ThemeChoice::light, else => ui::ThemeChoice::system }
-        ui::end{ &ui, scope = row }
+    }
+
+    // The pixels the header takes on one row: the title, the page buttons (their text and a
+    // button's padding and border), the theme switch (a mark and its text each) and the gaps,
+    // with room for the spacer.
+    fn count_header { mut ui: ui::Ui } -> i32 {
+        let lang = ui.lang
+        let t = ui.theme
+        let gap = ui::to_pixels{ ui, length = t.gap }
+        let button = 2 * ui::to_pixels{ ui, length = t.padding * 1.5 } + 2 * ui::to_pixels{ ui, length = t.border_width } + ui::to_pixels{ ui, length = t.gap * 0.5 }
+        let mark = ui::to_pixels{ ui, length = ui::get_mark_size{ theme = t } } + 2 * gap
+        let mut need = measure_pixels{ &ui, text = tr::gallery_title{ lang }, size = t.font_size * 1.3 } + 4 * gap
+        for page in 0..PAGE_COUNT {
+            if is_page_listed{ page } { need = ui::add_pixels{ a = need, b = measure_pixels{ &ui, text = get_page_label{ lang, page }, size = t.font_size } + button } }
+        }
+        need = ui::add_pixels{ a = need, b = measure_pixels{ &ui, text = tr::gallery_dark{ lang }, size = t.font_size } + mark }
+        need = ui::add_pixels{ a = need, b = measure_pixels{ &ui, text = tr::gallery_light{ lang }, size = t.font_size } + mark }
+        need = ui::add_pixels{ a = need, b = measure_pixels{ &ui, text = tr::gallery_system{ lang }, size = t.font_size } + mark }
+        return need
     }
 
     // What the last frame came to, in the corner.
     fn show_footer { mut ui: ui::Ui, g: Gallery } {
+        let lang = ui.lang
         let t = ui.theme
         let row = ui::begin_row{ &ui, opts = ui::Opts{ id = "footer", box = ui::Box{ width = ui::GROW, .. }, .. } }
         ui::add_spacer{ &ui }
-        ui::write_fmt{ &ui, text = @fmt("{} elements, {} shapes, {} dropped, {} problems", g.stats.elements, g.stats.shapes, g.stats.dropped, g.stats.problems) }
+        ui::write_fmt{ &ui, text = tr::gallery_stats{ lang, elements = @as(i64, g.stats.elements), shapes = @as(i64, g.stats.shapes), dropped = @as(i64, g.stats.dropped), problems = @as(i64, g.stats.problems), _ } }
         let text = ui::take_text{ &ui }
         ui::add_text{ &ui, text, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.86, .. }, box = ui::Box{ .. } }
         ui::end{ &ui, scope = row }

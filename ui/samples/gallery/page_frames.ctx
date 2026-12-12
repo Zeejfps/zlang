@@ -22,36 +22,37 @@ namespace gallery {
     }
 
     fn show_frames_page { mut ui: ui::Ui, mut page: FramesPage } {
+        let lang = ui.lang
         let t = ui.theme
         let opts = ui::Opts{ .. }
         if page.frame.image.id == 0 {
-            ui::add_label{ &ui, text = "This program gave the gallery no frame picture.", opts }
+            ui::add_label{ &ui, text = tr::frames_none{ lang }, opts }
             return
         }
         let col = ui::begin_column{ &ui, opts = ui::Opts{ id = "frames", box = ui::Box{ width = ui::GROW, gap = t.gap * 2.0, .. }, .. } }
         {
-            let panel = begin_section{ &ui, id = "sizes", title = "One frame at three sizes: the corners keep theirs" }
+            let panel = begin_section{ &ui, id = "sizes", title = tr::frames_sizes{ lang } }
             let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ align_y = ui::Align::start, gap = t.gap * 2.0, .. }, .. } }
             let stretched = make_page_nine{ page, fill = ui::NineFill::stretch }
             show_framed_box{ &ui, nine = stretched, w = 40.0, h = 40.0, text = "" }
-            show_framed_box{ &ui, nine = stretched, w = 120.0, h = 64.0, text = "Small" }
-            show_framed_box{ &ui, nine = stretched, w = 240.0, h = 120.0, text = "Larger" }
+            show_framed_box{ &ui, nine = stretched, w = 120.0, h = 64.0, text = tr::frames_small{ lang } }
+            show_framed_box{ &ui, nine = stretched, w = 240.0, h = 120.0, text = tr::frames_larger{ lang } }
             ui::end{ &ui, scope = row }
             ui::end{ &ui, scope = panel }
         }
         {
-            let panel = begin_section{ &ui, id = "fills", title = "Edges and centre stretched, and tiled" }
+            let panel = begin_section{ &ui, id = "fills", title = tr::frames_fills{ lang } }
             let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ gap = t.gap * 2.0, .. }, .. } }
-            show_framed_box{ &ui, nine = make_page_nine{ page, fill = ui::NineFill::stretch }, w = 220.0, h = 96.0, text = "Stretched" }
-            show_framed_box{ &ui, nine = make_page_nine{ page, fill = ui::NineFill::tile }, w = 220.0, h = 96.0, text = "Tiled" }
+            show_framed_box{ &ui, nine = make_page_nine{ page, fill = ui::NineFill::stretch }, w = 220.0, h = 96.0, text = tr::frames_stretched{ lang } }
+            show_framed_box{ &ui, nine = make_page_nine{ page, fill = ui::NineFill::tile }, w = 220.0, h = 96.0, text = tr::frames_tiled{ lang } }
             let mut hollow = make_page_nine{ page, fill = ui::NineFill::stretch }
             hollow.center = ui::NineFill::none
-            show_framed_box{ &ui, nine = hollow, w = 120.0, h = 96.0, text = "No centre" }
+            show_framed_box{ &ui, nine = hollow, w = 120.0, h = 96.0, text = tr::frames_no_centre{ lang } }
             ui::end{ &ui, scope = row }
             ui::end{ &ui, scope = panel }
         }
         {
-            let panel = begin_section{ &ui, id = "framed buttons", title = "Framed buttons: a frame a state" }
+            let panel = begin_section{ &ui, id = "framed buttons", title = tr::frames_buttons{ lang } }
             let row = ui::begin_row{ &ui, opts }
             // A frame with no centre over the theme's control colour (a nine draws over its box's
             // fill, so the label reads on a plain face), at a unit a texel, and a padding of the
@@ -65,11 +66,11 @@ namespace gallery {
             let mut pressed = normal
             pressed.tint = ui::Color{ r = 170, g = 170, b = 180, .. }
             let looks = ui::NineLooks{ normal, hovered, pressed, disabled = null }
-            if ui::add_nine_button{ &ui, label = "Framed", looks, opts = ui::Opts{ tip = "Counts a click", box = face.box, .. } } { page.clicks = page.clicks + 1 }
-            if ui::add_nine_button{ &ui, label = "Reset", looks, opts = face } { page.clicks = 0 }
-            _ = ui::add_nine_button{ &ui, label = "Disabled", looks, opts = ui::Opts{ enabled = false, box = face.box, .. } }
+            if ui::add_nine_button{ &ui, label = tr::frames_framed{ lang }, looks, opts = ui::Opts{ tip = tr::frames_counts{ lang }, box = face.box, .. } } { page.clicks = page.clicks + 1 }
+            if ui::add_nine_button{ &ui, label = tr::frames_reset{ lang }, looks, opts = face } { page.clicks = 0 }
+            _ = ui::add_nine_button{ &ui, label = tr::frames_disabled{ lang }, looks, opts = ui::Opts{ enabled = false, box = face.box, .. } }
             ui::end{ &ui, scope = row }
-            ui::write_fmt{ &ui, text = @fmt("Clicked {} times", page.clicks) }
+            ui::write_fmt{ &ui, text = tr::frames_clicked{ lang, clicks = @as(i64, page.clicks), _ } }
             let text = ui::take_text{ &ui }
             ui::add_label{ &ui, text, opts }
             ui::end{ &ui, scope = panel }

@@ -1,0 +1,50 @@
+// l10n's generator: the files of a strings directory, which the build's generate and the
+// strings tool both read.
+
+use std::{Fs, arena, fs, list, utf8}
+
+namespace l10n {
+    namespace gen {
+        // The address space the generator's arena reserves, of which it commits what it uses: a
+        // program's strings take a few megabytes, its .ftl files and every step's copies of them.
+        const HEAP_SIZE: usize = 1 << 28
+
+        // Each `.ftl` file of `dir`, sorted by name, its language its name without `.ftl`. Fails
+        // with fs's errors for a directory or a file it cannot read.
+        fn read_sources { mut fs: Fs, mut heap: Heap, dir: []u8 } -> ![]Source {
+            let names = try fs::list{ &fs, &heap, realloc = arena::alloc, path = dir }
+            let mut out = list::new(Source){ realloc = arena::alloc, &heap }
+            for name in names {
+                // `.ftl` alone is a file of no tag, which the checks name.
+                if name.len < 4 or name[name.len - 4..] != ".ftl" { continue }
+                let path = join_path{ heap = &heap, a = dir, b = name }
+                let text = try fs::read_all{ &fs, &heap, realloc = arena::alloc, path }
+                try list::push{ list = &out, item = Source{ path, tag = name[..name.len - 4], text } }
+            }
+            return list::items{ list = out }
+        }
+
+        // build.ctx's directory, from a file's path from the working directory and its path from
+        // build.ctx (`main.ctx`, `src/main.ctx`, `.app/main.ctx`): `.` where they are the same,
+        // null where the file is not under build.ctx's directory (`../lib/x.ctx`) or the paths
+        // do not end alike.
+        fn find_base_dir { file: []u8, source: []u8 } -> ?[]u8 {
+            let own = if source.len > 2 and source[..2] == "./" { source[2..] } else { source }
+            if own.len == 0 or own == ".." or (own.len > 2 and own[..3] == "../") or own.len > file.len { return null }
+            if file[file.len - own.len..] != own { return null }
+            let base = file[..file.len - own.len]
+            if base.len == 0 { return "." }
+            if base[base.len - 1] != '/' { return null }
+            return base[..base.len - 1]
+        }
+
+        // a/b, or b alone where a is empty or `.`.
+        fn join_path { heap: *mut Heap, a: []u8, b: []u8 } -> []u8 {
+            if a.len == 0 or a == "." { return b }
+            let mut out = utf8::builder{ realloc = arena::alloc, heap }
+            let sep = if a[a.len - 1] == '/' { "" } else { "/" }
+            try! utf8::push_fmt{ b = &out, text = @fmt("{}{}{}", a, sep, b) }
+            return utf8::view{ b = out }.bytes
+        }
+    }
+}

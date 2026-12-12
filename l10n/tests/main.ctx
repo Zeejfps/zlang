@@ -1,0 +1,190 @@
+// l10n's tests: the accessors the generator wrote from strings/ (this file), the fallback chain
+// and the scripts (lang.ctx), numbers (number.ctx), the plural rules against CLDR's samples
+// (plural.ctx), and the generator's checks (gen.ctx).
+
+use std::{Mem, Test, alloc, arena, fmt, mem, utf8}
+
+namespace l10n_tests {
+    type Heap = arena::Arena
+
+    fn make_heap { mut mem: Mem } -> !Heap {
+        let pages = mem::reserve{ &mem, size = 1 << 28 } ifnull { return alloc::out_of_memory }
+        return arena::new{ buf = pages }
+    }
+
+    // What a writer writes, as text.
+    fn take { mut heap: Heap, text: fmt::Writer(alloc::Error) } -> []u8 {
+        let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+        try! utf8::push_fmt{ &b, text }
+        return utf8::view{ b }.bytes
+    }
+
+    fn pick_one { tag: []u8 } -> l10n::Lang {
+        let tags: [1][]u8 = [tag]
+        return l10n::pick{ tags = tags[..] }
+    }
+
+    #test
+    fn writes_english_by_its_plural_rule { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let lang = pick_one{ tag = "en-US" }
+        @expect(&t, take{ &heap, text = tr::files{ lang, count = 1, _ } } == "one file")
+        @expect(&t, take{ &heap, text = tr::files{ lang, count = 0, _ } } == "0 files")
+        // A number is grouped as the language groups it.
+        @expect(&t, take{ &heap, text = tr::files{ lang, count = 12345, _ } } == "12,345 files")
+        @expect(&t, take{ &heap, text = tr::greeting{ lang, name = "Ada", _ } } == "Hello, Ada")
+        @expect(&t, tr::title{ lang } == "Tasks settings")
+        @expect(&t, tr::title_tooltip{ lang } == "Change how Tasks works")
+        // An exact number's key comes before the category.
+        @expect(&t, take{ &heap, text = tr::exact{ lang, n = 0, _ } } == "nothing")
+        @expect(&t, take{ &heap, text = tr::exact{ lang, n = 1, _ } } == "one thing")
+        @expect(&t, take{ &heap, text = tr::kind{ lang, kind = "file", _ } } == "A file")
+        @expect(&t, take{ &heap, text = tr::kind{ lang, kind = "folder", _ } } == "Something")
+    }
+
+    #test
+    fn selects_ordinals_and_formats_floats { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let lang = pick_one{ tag = "en" }
+        @expect(&t, take{ &heap, text = tr::place{ lang, pos = 1, _ } } == "You came 1st")
+        @expect(&t, take{ &heap, text = tr::place{ lang, pos = 22, _ } } == "You came 22nd")
+        @expect(&t, take{ &heap, text = tr::place{ lang, pos = 13, _ } } == "You came 13th")
+        @expect(&t, take{ &heap, text = tr::place{ lang, pos = 103, _ } } == "You came 103rd")
+        // Halfway rounds away from zero, as Fluent's NUMBER (ECMA-402's halfExpand) does.
+        @expect(&t, take{ &heap, text = tr::size{ lang, size = 1536.25, _ } } == "1,536.3 MB")
+        @expect(&t, take{ &heap, text = tr::size{ lang, size = 2.0, _ } } == "2 MB")
+    }
+
+    #test
+    fn falls_back_a_message_at_a_time { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let de = pick_one{ tag = "de-AT" }
+        @expect(&t, take{ &heap, text = tr::files{ lang = de, count = 1, _ } } == "eine Datei")
+        // Austria groups with a no-break space, where Germany has a `.`.
+        @expect(&t, take{ &heap, text = tr::files{ lang = de, count = 1234, _ } } == "1\u{A0}234 Dateien")
+        @expect(&t, tr::title{ lang = de } == "Aufgaben-Einstellungen")
+        // de.ftl lacks it: English.
+        @expect(&t, tr::only_english{ lang = de } == "Only in English")
+        // A message that falls back is still German's numbers: the chain's first language.
+        @expect(&t, take{ &heap, text = tr::exact{ lang = de, n = 1234, _ } } == "1\u{A0}234 things")
+        // A language the program lacks: English.
+        let fr = pick_one{ tag = "fr" }
+        @expect(&t, tr::title{ lang = fr } == "Tasks settings")
+        // A Lang of zeros is English.
+        let none = l10n::Lang{ .. }
+        @expect(&t, take{ &heap, text = tr::files{ lang = none, count = 2, _ } } == "2 files")
+    }
+
+    #test
+    fn takes_every_polish_category { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let pl = pick_one{ tag = "pl" }
+        @expect(&t, take{ &heap, text = tr::files{ lang = pl, count = 1, _ } } == "1 plik")
+        @expect(&t, take{ &heap, text = tr::files{ lang = pl, count = 3, _ } } == "3 pliki")
+        @expect(&t, take{ &heap, text = tr::files{ lang = pl, count = 5, _ } } == "5 plików")
+        @expect(&t, take{ &heap, text = tr::files{ lang = pl, count = 22, _ } } == "22 pliki")
+        @expect(&t, take{ &heap, text = tr::files{ lang = pl, count = 112, _ } } == "112 plików")
+        // Polish does not group four digits (minimumGroupingDigits 2), and groups five.
+        @expect(&t, take{ &heap, text = tr::files{ lang = pl, count = 1234, _ } } == "1234 pliki")
+        @expect(&t, take{ &heap, text = tr::files{ lang = pl, count = 12345, _ } } == "12\u{A0}345 plików")
+    }
+
+    #test
+    fn makes_the_test_language_by_its_rule { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let xa = pick_one{ tag = "en-XA" }
+        // 15 characters, made 80% longer (12 more), accented and wrapped.
+        @expect(&t, tr::only_english{ lang = xa } == "⟦Öñļý îñ Éñĝļîŝĥ ŏñé ţŵŏ ţĥŕ⟧")
+        // Variables are not changed; the text around them is, and is padded by its own length
+        // (`Hello, `: 7 more).
+        @expect(&t, take{ &heap, text = tr::greeting{ lang = xa, name = "Ada", _ } } == "⟦Ĥéļļö, Ada ŏñé ţŵ⟧")
+        // A select counts the text of the variant it takes (` files`: 6 more; `one file`: 8).
+        @expect(&t, take{ &heap, text = tr::files{ lang = xa, count = 3, _ } } == "⟦3 ƒîļéŝ ŏñé ţ⟧")
+        @expect(&t, take{ &heap, text = tr::files{ lang = xa, count = 1, _ } } == "⟦öñé ƒîļé ŏñé ţŵŏ⟧")
+    }
+
+    // The arm of `length` that is not the default, as en.ftl has it.
+    const LONG_ARM: []u8 = "a long variant, many times the length of the other"
+
+    #test
+    fn pads_the_test_language_by_the_variant_it_writes { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let xa = pick_one{ tag = "en-XA" }
+        let length = l10n::count_chars{ text = LONG_ARM }
+        let accented = take{ &heap, text = l10n::write_pseudo{ text = LONG_ARM, _ } }
+        let end = take{ &heap, text = l10n::write_pseudo_end{ length, _ } }
+        let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+        try utf8::push_fmt{ &b, text = @fmt("⟦{}{}", accented, end) }
+        @expect(&t, take{ &heap, text = tr::length{ lang = xa, size = "long", _ } } == utf8::view{ b }.bytes)
+        // 40% of the long arm's 50 characters, and `⟧`; not the short one's 1.
+        @expect(&t, l10n::count_chars{ text = end } == 21)
+        @expect(&t, take{ &heap, text = tr::length{ lang = xa, size = "short", _ } } == "⟦Ŝŏ⟧")
+    }
+
+    #test
+    fn selects_text_whose_keys_are_category_names { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let lang = pick_one{ tag = "en" }
+        // `# @arg mode: []u8`: the text "one" takes `[one]`, any other the default.
+        @expect(&t, take{ &heap, text = tr::mode{ lang, mode = "one", _ } } == "Single")
+        @expect(&t, take{ &heap, text = tr::mode{ lang, mode = "two", _ } } == "Multiple")
+    }
+
+    #test
+    fn writes_a_number_literal_as_the_chain_writes_numbers { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        @expect(&t, take{ &heap, text = tr::amount{ lang = pick_one{ tag = "en" }, _ } } == "12,345.5 units")
+        // English's message, in German's numbers: the chain's first language.
+        @expect(&t, take{ &heap, text = tr::amount{ lang = pick_one{ tag = "de" }, _ } } == "12.345,5 units")
+    }
+
+    #test
+    fn names_accessors_as_the_accessors_fields { mut t: Test } {
+        let lang = pick_one{ tag = "en" }
+        @expect(&t, tr::lang{ lang } == "Language")
+        @expect(&t, tr::args{ lang } == "Arguments")
+        @expect(&t, tr::put{ lang } == "Put")
+    }
+
+    // A table of one select on variable 0 in one language, `tag`: variants `keys` (each a number
+    // key, or a category where `number` is null), the last the default; each variant writes its
+    // index as a letter, `a` for the first.
+    struct TestKey { number: ?f64, category: l10n::Plural }
+
+    fn select_in { mut heap: Heap, tag: []u8, keys: []TestKey, arg: l10n::Arg } -> []u8 {
+        let rules = l10n::find_plural_rules{ tag }
+        let langs: [1]l10n::LangTable = [l10n::LangTable{ tag, cardinal = rules.cardinal, ordinal = rules.ordinal }]
+        let names = "abcdefgh"
+        let mut pieces = std::list::new(l10n::Piece){ realloc = arena::alloc, &heap }
+        let mut variants = std::list::new(l10n::Variant){ realloc = arena::alloc, &heap }
+        try! std::list::push{ list = &pieces, item = l10n::Piece{ kind = l10n::PieceKind::select, arg = 0, first = 0, count = @as(u32, keys.len), fallback = @as(u32, keys.len - 1), .. } }
+        for k at i in keys {
+            try! std::list::push{ list = &pieces, item = l10n::Piece{ kind = l10n::PieceKind::text, text = names[i..i + 1], .. } }
+            let at = @as(u32, i + 1)
+            let v = if let n = k.number { l10n::Variant{ key = l10n::KeyKind::number, number = n, first = at, count = 1, .. } } else { l10n::Variant{ key = l10n::KeyKind::category, category = k.category, first = at, count = 1, .. } }
+            try! std::list::push{ list = &variants, item = v }
+        }
+        let strings = l10n::Strings{ langs = langs[..], pieces = std::list::items{ list = pieces }, variants = std::list::items{ list = variants } }
+        let spans: [1]l10n::Span = [l10n::Span{ first = 0, count = 1, present = true }]
+        let args: [1]l10n::Arg = [arg]
+        return take{ &heap, text = l10n::write_message{ lang = pick_one{ tag }, strings, spans = spans[..], args = args[..], _ } }
+    }
+
+    #test
+    fn matches_an_exact_integer_key_exactly { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let keys: [2]TestKey = [TestKey{ number = 9007199254740992.0, category = l10n::Plural::other }, TestKey{ number = null, category = l10n::Plural::other }]
+        // 2^53 + 1 is the same f64 as 2^53, and is not that key.
+        @expect(&t, select_in{ &heap, tag = "en", keys = keys[..], arg = l10n::Arg::int{ v = 9007199254740993 } } == "b")
+        @expect(&t, select_in{ &heap, tag = "en", keys = keys[..], arg = l10n::Arg::int{ v = 9007199254740992 } } == "a")
+    }
+
+    #test
+    fn takes_other_for_an_infinity_or_a_nan { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let keys: [3]TestKey = [TestKey{ number = null, category = l10n::Plural::zero }, TestKey{ number = null, category = l10n::Plural::one }, TestKey{ number = null, category = l10n::Plural::other }]
+        @expect(&t, select_in{ &heap, tag = "ar", keys = keys[..], arg = l10n::Arg::float{ v = 0.0 } } == "a")
+        @expect(&t, select_in{ &heap, tag = "ar", keys = keys[..], arg = l10n::Arg::float{ v = std::math::INF } } == "c")
+        @expect(&t, select_in{ &heap, tag = "ar", keys = keys[..], arg = l10n::Arg::float{ v = std::math::NAN } } == "c")
+    }
+}

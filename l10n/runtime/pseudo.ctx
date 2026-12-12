@@ -1,0 +1,69 @@
+// l10n's test language, en-XA: English turned by a rule, with no file. Each letter is accented
+// (`Ŝţåŕţ ţĥŕéåð`), the text made longer (by 40%, short texts by more, up to twice), and each
+// message wrapped in `⟦ ⟧`; variables are not changed. So text cut short loses its `⟧`, a
+// sentence built from pieces shows brackets inside it, and text that was never a message shows
+// plain. The generator turns every program's English into it as it writes the tables
+// (l10n/gen/write.ctx), so en-XA is one more language of every program: `l10n::pick{ tags =
+// ["en-XA"] }`. A message without variables is wrapped and padded there; one with variables as
+// it is written (`write_message`), padded by the length of the text its selects took.
+
+use std::{fmt, utf8}
+
+namespace l10n {
+    const PSEUDO_TAG: []u8 = "en-XA"
+    const PSEUDO_OPEN: []u8 = "⟦"
+    const PSEUDO_CLOSE: []u8 = "⟧"
+
+    const PSEUDO_UPPER: [26][]u8 = ["Å", "Ɓ", "Ç", "Ð", "É", "Ƒ", "Ĝ", "Ĥ", "Î", "Ĵ", "Ķ", "Ļ", "Ṁ", "Ñ", "Ö", "Þ", "Ǫ", "Ŕ", "Ŝ", "Ţ", "Û", "Ṽ", "Ŵ", "Ẋ", "Ý", "Ž"]
+    const PSEUDO_LOWER: [26][]u8 = ["å", "ƀ", "ç", "ð", "é", "ƒ", "ĝ", "ĥ", "î", "ĵ", "ķ", "ļ", "ɱ", "ñ", "ö", "þ", "ǫ", "ŕ", "ŝ", "ţ", "û", "ṽ", "ŵ", "ẋ", "ý", "ž"]
+
+    // What the padding is made of, repeated: words, so that it wraps as text does.
+    const PSEUDO_FILLER: []u8 = "ŏñé ţŵŏ ţĥŕéé ƒöûŕ ƒîṽé ŝîẋ ŝéṽéñ éîĝĥţ ñîñé ţéñ "
+
+    // text with its ASCII letters accented; every other byte as it is.
+    fn write_pseudo(E: error) { put: fmt::Put(E), text: []u8 } -> E! {
+        let mut from: usize = 0
+        for c at i in text {
+            let accented = if c >= 'A' and c <= 'Z' { PSEUDO_UPPER[c - 'A'] } else if c >= 'a' and c <= 'z' { PSEUDO_LOWER[c - 'a'] } else { continue }
+            if i > from { try put{ bytes = text[from..i] } }
+            try put{ bytes = accented }
+            from = i + 1
+        }
+        if from < text.len { try put{ bytes = text[from..] } }
+    }
+
+    // How many characters en-XA adds to a message whose English is `length` characters long:
+    // as many again up to 10, 80% up to 20, 60% up to 30, and 40% past that, rounded up.
+    fn count_pseudo_padding { length: usize } -> usize {
+        let percent: usize = if length <= 10 { 100 } else if length <= 20 { 80 } else if length <= 30 { 60 } else { 40 }
+        return (length * percent + 99) / 100
+    }
+
+    // `count` characters of padding: a space, then the filler's words, the last character never
+    // a space (which would read as the text's own); one character is a letter of the filler alone.
+    fn write_pseudo_padding(E: error) { put: fmt::Put(E), count: usize } -> E! {
+        if count == 0 { return }
+        if count == 1 { return put{ bytes = "ŏ" } }
+        try put{ bytes = " " }
+        let filler = PSEUDO_FILLER
+        let mut at: usize = 0
+        for k in 1..count {
+            let mut next = at + 1
+            while next < filler.len and filler[next] >= 128 and filler[next] < 192 { next = next + 1 }
+            let piece = filler[at..next]
+            try put{ bytes = if k == count - 1 and piece == " " { "ŝ" } else { piece } }
+            at = if next >= filler.len { 0 } else { next }
+        }
+    }
+
+    // The end of a message `length` characters long in English: its padding, then `⟧`.
+    fn write_pseudo_end(E: error) { put: fmt::Put(E), length: usize } -> E! {
+        try write_pseudo_padding{ put, count = count_pseudo_padding{ length } }
+        return put{ bytes = PSEUDO_CLOSE }
+    }
+
+    // The characters of UTF-8 text (its bytes that do not continue a sequence).
+    fn count_chars { text: []u8 } -> usize {
+        return utf8::count{ s = utf8::String{ bytes = text } }
+    }
+}

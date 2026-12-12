@@ -713,13 +713,27 @@ fn leaves_strokes_for_shortcuts { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
 
     // How a shortcut is written.
     ui::begin_frame{ &ui, frame = d.info }
-    ui::write_fmt{ &ui, text = @fmt("{}|{}|{}|{}|{}", ui::write_shortcut{ shortcut = ui::Shortcut{ key = ui::Key::n, mods = ui::MOD_CTRL | ui::MOD_SHIFT }, _ },
-        ui::write_shortcut{ shortcut = ui::Shortcut{ key = ui::Key::f2, .. }, _ }, ui::write_shortcut{ shortcut = ui::Shortcut{ key = ui::Key::equals, mods = ui::MOD_CTRL }, _ },
-        ui::write_shortcut{ shortcut = ui::Shortcut{ key = ui::Key::up, mods = ui::MOD_ALT }, _ }, ui::write_shortcut{ shortcut = ui::Shortcut{ key = ui::Key::delete, .. }, _ }) }
+    let lang = ui.lang
+    ui::write_fmt{ &ui, text = @fmt("{}|{}|{}|{}|{}", ui::write_shortcut{ lang, shortcut = ui::Shortcut{ key = ui::Key::n, mods = ui::MOD_CTRL | ui::MOD_SHIFT }, _ },
+        ui::write_shortcut{ lang, shortcut = ui::Shortcut{ key = ui::Key::f2, .. }, _ }, ui::write_shortcut{ lang, shortcut = ui::Shortcut{ key = ui::Key::equals, mods = ui::MOD_CTRL }, _ },
+        ui::write_shortcut{ lang, shortcut = ui::Shortcut{ key = ui::Key::up, mods = ui::MOD_ALT }, _ }, ui::write_shortcut{ lang, shortcut = ui::Shortcut{ key = ui::Key::delete, .. }, _ }) }
     let written = ui::take_text{ &ui }
     ui::end_frame{ &ui }
     // shortcuts are written Ctrl+Shift+N, F2, Ctrl+=, Alt+Up, Del
     @expect(&t, slice::eq_bytes{ a = written, b = "Ctrl+Shift+N|F2|Ctrl+=|Alt+Up|Del" })
+
+    // In the test language (ui/strings/en.ftl turned by its rule): each shortcut one message, a
+    // key's name a message inside it.
+    let tags: [1][]u8 = ["en-XA"]
+    ui.lang = l10n::pick{ tags = tags[..] }
+    ui::begin_frame{ &ui, frame = d.info }
+    let xa = ui.lang
+    ui::write_fmt{ &ui, text = @fmt("{}|{}", ui::write_shortcut{ lang = xa, shortcut = ui::Shortcut{ key = ui::Key::n, mods = ui::MOD_CTRL | ui::MOD_SHIFT }, _ },
+        ui::write_shortcut{ lang = xa, shortcut = ui::Shortcut{ key = ui::Key::delete, .. }, _ }) }
+    let pseudo = ui::take_text{ &ui }
+    ui::end_frame{ &ui }
+    // shortcuts in en-XA: `Ctrl+Shift+` is 11 characters, 9 more; `Del` 3, 3 more
+    @expect(&t, slice::eq_bytes{ a = pseudo, b = "⟦Çţŕļ+Ŝĥîƒţ+N ŏñé ţŵŏŝ⟧|⟦Ðéļ ŏñ⟧" })
     // shortcuts: the frames are clean
     @expect(&t, is_clean{ ui })
 }

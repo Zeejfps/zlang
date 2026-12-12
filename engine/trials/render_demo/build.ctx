@@ -9,6 +9,7 @@ fn build { mut b: Build } {
     build::add_sources{ &b, exe, dir = "../../vk" }
     build::add_sources{ &b, exe, dir = "../../render" }
     build::add_sources{ &b, exe, dir = "../../../ui/core" }    // render::Frame.ui is ui/'s staged draw list: ui/core and ui/stage (std alone)
+    build::add_sources{ &b, exe, dir = "../../../l10n/runtime" }
     build::add_sources{ &b, exe, dir = "../../../ui/stage" }
     build::add_sources{ &b, exe, dir = "../../render_vk" }
     build::add_sources{ &b, exe, dir = "../../meshopt" }

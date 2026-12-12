@@ -1,0 +1,152 @@
+// The fallback chain, the CJK scripts and numbers.
+
+use std::{Mem, Test}
+
+namespace l10n_tests {
+    fn write_chain_of { mut heap: Heap, tags: [][]u8 } -> []u8 {
+        let lang = l10n::pick{ tags }
+        return take{ &heap, text = l10n::write_chain{ lang, _ } }
+    }
+
+    #test
+    fn builds_the_chain_with_cldrs_parents { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let pt: [1][]u8 = ["pt-BR"]
+        @expect(&t, write_chain_of{ &heap, tags = pt[..] } == "pt-BR, pt, en")
+        // Traditional Chinese falls back to Traditional, never to Simplified `zh`.
+        let zh: [1][]u8 = ["zh-TW"]
+        @expect(&t, write_chain_of{ &heap, tags = zh[..] } == "zh-TW, zh-Hant-TW, zh-Hant, en")
+        let es: [1][]u8 = ["es-MX"]
+        @expect(&t, write_chain_of{ &heap, tags = es[..] } == "es-MX, es-419, es, en")
+        let gb: [1][]u8 = ["en-GB"]
+        @expect(&t, write_chain_of{ &heap, tags = gb[..] } == "en-GB, en-001, en")
+        // `C` names no language.
+        let c: [1][]u8 = ["C"]
+        @expect(&t, write_chain_of{ &heap, tags = c[..] } == "en")
+        // POSIX's form, and several tags, each with its own fallbacks before the next.
+        let posix: [3][]u8 = ["fr_CA.UTF-8", "ja", "fr"]
+        @expect(&t, write_chain_of{ &heap, tags = posix[..] } == "fr-CA, fr, ja, en")
+        // Case is normalized; a malformed tag is skipped.
+        let cased: [2][]u8 = ["ZH-hant-hk", "1x"]
+        @expect(&t, write_chain_of{ &heap, tags = cased[..] } == "zh-Hant-HK, zh-Hant, en")
+    }
+
+    fn get_script_of { tags: [][]u8 } -> l10n::Script {
+        return l10n::get_script_for{ lang = l10n::pick{ tags } }
+    }
+
+    #test
+    fn picks_the_cjk_face_by_the_first_cjk_language { mut t: Test } {
+        let ja: [1][]u8 = ["ja-JP"]
+        @expect(&t, get_script_of{ tags = ja[..] } == l10n::Script::japanese)
+        let tw: [1][]u8 = ["zh-TW"]
+        @expect(&t, get_script_of{ tags = tw[..] } == l10n::Script::chinese_traditional)
+        let hk: [1][]u8 = ["zh-HK"]
+        @expect(&t, get_script_of{ tags = hk[..] } == l10n::Script::chinese_traditional)
+        let cn: [1][]u8 = ["zh-CN"]
+        @expect(&t, get_script_of{ tags = cn[..] } == l10n::Script::chinese_simplified)
+        let ko: [2][]u8 = ["de", "ko"]
+        @expect(&t, get_script_of{ tags = ko[..] } == l10n::Script::korean)
+        let en: [1][]u8 = ["en"]
+        @expect(&t, get_script_of{ tags = en[..] } == l10n::Script::other)
+    }
+
+    fn write_number_in { mut heap: Heap, tag: []u8, n: i64 } -> []u8 {
+        return take{ &heap, text = l10n::write_number{ lang = pick_one{ tag }, n, _ } }
+    }
+
+    #test
+    fn groups_as_each_language_does { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        @expect(&t, write_number_in{ &heap, tag = "en", n = 1234567 } == "1,234,567")
+        @expect(&t, write_number_in{ &heap, tag = "en", n = -1234 } == "-1,234")
+        @expect(&t, write_number_in{ &heap, tag = "en", n = 999 } == "999")
+        @expect(&t, write_number_in{ &heap, tag = "de", n = 1234567 } == "1.234.567")
+        // French groups with a narrow no-break space.
+        @expect(&t, write_number_in{ &heap, tag = "fr", n = 1234567 } == "1\u{202F}234\u{202F}567")
+        // Indian grouping: 3, then 2s.
+        @expect(&t, write_number_in{ &heap, tag = "hi", n = 1234567 } == "12,34,567")
+        @expect(&t, write_number_in{ &heap, tag = "en-IN", n = 123456789 } == "12,34,56,789")
+        // Spanish groups no four-digit number.
+        @expect(&t, write_number_in{ &heap, tag = "es", n = 1234 } == "1234")
+        @expect(&t, write_number_in{ &heap, tag = "es", n = 12345 } == "12.345")
+        // Swiss German: an apostrophe; Egyptian Arabic: its own digits and separators.
+        @expect(&t, write_number_in{ &heap, tag = "de-CH", n = 1234 } == "1'234")
+        @expect(&t, write_number_in{ &heap, tag = "ar-EG", n = 1234 } == "١٬٢٣٤")
+        @expect(&t, write_number_in{ &heap, tag = "en", n = -9223372036854775807 - 1 } == "-9,223,372,036,854,775,808")
+    }
+
+    #test
+    fn rounds_floats_by_the_options { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let en = pick_one{ tag = "en" }
+        let de = pick_one{ tag = "de" }
+        @expect(&t, take{ &heap, text = l10n::write_decimal{ lang = en, x = 3.14159, opts = l10n::NumberOpts{ max_fraction = 2, .. }, _ } } == "3.14")
+        @expect(&t, take{ &heap, text = l10n::write_decimal{ lang = en, x = 2.5, opts = l10n::NumberOpts{ min_fraction = 2, .. }, _ } } == "2.50")
+        @expect(&t, take{ &heap, text = l10n::write_decimal{ lang = de, x = 1234.5, opts = l10n::NumberOpts{ .. }, _ } } == "1.234,5")
+        @expect(&t, take{ &heap, text = l10n::write_decimal{ lang = en, x = -0.0001, opts = l10n::NumberOpts{ .. }, _ } } == "0")
+        @expect(&t, take{ &heap, text = l10n::write_decimal{ lang = en, x = 1234.5, opts = l10n::NumberOpts{ grouping = false, .. }, _ } } == "1234.5")
+    }
+
+    #test
+    fn falls_back_from_a_script_to_its_language { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        // Latin is German's one script: `de-Latn` falls back to `de`.
+        let de: [1][]u8 = ["de-Latn-DE"]
+        @expect(&t, write_chain_of{ &heap, tags = de[..] } == "de-Latn-DE, de-Latn, de, en")
+        @expect(&t, tr::title{ lang = l10n::pick{ tags = de[..] } } == "Aufgaben-Einstellungen")
+        // Serbian is written in two: Latin is not its likely script, Cyrillic is.
+        let sr: [1][]u8 = ["sr-Latn"]
+        @expect(&t, write_chain_of{ &heap, tags = sr[..] } == "sr-Latn, en")
+    }
+
+    #test
+    fn keeps_every_language_of_a_full_chain { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let tags: [12][]u8 = ["de", "fr", "it", "nl", "sv", "da", "fi", "pl", "cs", "sk", "hu", "ja"]
+        @expect(&t, write_chain_of{ &heap, tags = tags[..] } == "de, fr, it, nl, sv, da, fi, pl, cs, sk, hu, ja")
+        // The last language asked for is used, and English is still every message's last fallback.
+        let last: [12][]u8 = ["ja", "fr", "it", "nl", "sv", "da", "fi", "cs", "sk", "hu", "ko", "pl"]
+        let lang = l10n::pick{ tags = last[..] }
+        @expect(&t, take{ &heap, text = tr::files{ lang, count = 5, _ } } == "5 plików")
+        @expect(&t, tr::title{ lang } == "Tasks settings")
+    }
+
+    fn write_decimal_in { mut heap: Heap, x: f64, opts: l10n::NumberOpts } -> []u8 {
+        return take{ &heap, text = l10n::write_decimal{ lang = pick_one{ tag = "en" }, x, opts, _ } }
+    }
+
+    #test
+    fn rounds_a_halfway_case_away_from_zero { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let none = l10n::NumberOpts{ max_fraction = 0, .. }
+        @expect(&t, write_decimal_in{ &heap, x = 2.5, opts = none } == "3")
+        @expect(&t, write_decimal_in{ &heap, x = -2.5, opts = none } == "-3")
+        @expect(&t, write_decimal_in{ &heap, x = 9.5, opts = none } == "10")
+        @expect(&t, write_decimal_in{ &heap, x = 0.125, opts = l10n::NumberOpts{ max_fraction = 2, .. } } == "0.13")
+        @expect(&t, write_decimal_in{ &heap, x = -0.5, opts = none } == "-1")
+        @expect(&t, write_decimal_in{ &heap, x = 99.5, opts = none } == "100")
+        @expect(&t, write_decimal_in{ &heap, x = 999.75, opts = l10n::NumberOpts{ max_fraction = 1, .. } } == "999.8")
+        @expect(&t, write_decimal_in{ &heap, x = 9999.5, opts = none } == "10,000")
+        // 1.005 is a little below its decimal in binary: not halfway, so down.
+        @expect(&t, write_decimal_in{ &heap, x = 1.005, opts = l10n::NumberOpts{ max_fraction = 2, .. } } == "1")
+    }
+
+    #test
+    fn keeps_min_fraction_past_the_default_max { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = try make_heap{ &mem }
+        @expect(&t, write_decimal_in{ &heap, x = 1.0, opts = l10n::NumberOpts{ min_fraction = 4, .. } } == "1.0000")
+    }
+
+    #test
+    fn reads_zero_fraction_digits_as_no_fraction { mut t: Test } {
+        let ops = l10n::read_operands{ text = "1.0000000000000000000" }
+        @expect(&t, ops.v == 19)
+        @expect(&t, ops.f == 0)
+        @expect(&t, ops.t == 0)
+        let ar = l10n::find_plural_rules{ tag = "ar" }
+        @expect(&t, l10n::select_plural{ rules = ar, ordinal = false, n = ops } == l10n::Plural::one)
+        // Leading zeros are no digits either.
+        @expect(&t, l10n::read_operands{ text = "0000000000000000000001" }.i == 1)
+    }
+}

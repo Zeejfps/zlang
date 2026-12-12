@@ -159,6 +159,11 @@ kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Windows --theme lig
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --script ui/samples/gallery/tour.txt --shot ui/out/tour.png
 kotor/tools/ctxc run ui/samples/tasks                  # stage 13: the desktop application, in a window
 kotor/tools/ctxc run ui/samples/tasks -- --headless --script ui/samples/tasks/tour.txt   # its walk-through; ui/out/tasks-*.png
+kotor/tools/ctxc run ui/samples/tasks -- --headless --lang en-XA --shot ui/out/tasks-en-XA.png   # in the test language (PLAN.md section 12.2)
+kotor/tools/ctxc run ui/samples/demo_gl -- --headless --lang en-XA --page Data --shot ui/out/gallery-Data-en-XA.png
+kotor/tools/ctxc run l10n/tools/strings -- ui/strings ui/core/strings.ctx ui::tr        # after editing ui/strings/*.ftl
+kotor/tools/ctxc run l10n/tools/strings -- ui/samples/gallery/strings ui/samples/gallery/strings.ctx gallery::tr
+kotor/tools/ctxc test l10n/tests                       # l10n itself: the generator's checks, CLDR's plural samples, the chain, numbers
 kotor/tools/ctxc run kotor/tools/uicompat              # ui built beside kotor's libraries
 kotor/tools/ctxc run kotor/tools/uispike -- --headless --out kotor/out/uispike.png     # the gallery through kotor's renderer
 kotor/tools/ctxc run kotor/tools/uispike -- --headless --font C:/Windows/Fonts/segoeui.ttf --against ui/out/gallery-basic.png
@@ -170,7 +175,8 @@ demo_gl's options: `--font PATH` (default the platform's, `C:/Windows/Fonts/sego
 Windows), `--theme dark|light|system` (system: the OS's choice, followed as it changes; the title
 bar follows the palette shown), `--page TITLE` (a listed gallery page: Basic, Text, Windows, Data, Frames, Titles, Motion),
 `--scale S` (device pixels a logical unit; in a window, the monitor's scale times S), `--size WxH`
-(the surface in logical units, default 1040x720), `--script PATH` (drive the gallery with a
+(the surface in logical units, default 1040x720), `--lang TAG` (the language, a BCP 47 tag;
+`en-XA` is the test language; default the OS's languages), `--script PATH` (drive the gallery with a
 script, then stop), `--frames N` (headless without a script: 2), `--headless` (an offscreen target
 of a hidden window), `--shot PATH` (the last frame as a PNG when it stops). It exits 1 when a
 frame was not well formed, GL reported an error, the font library refused something or a script
@@ -180,8 +186,21 @@ open, a combo open, a tooltip or a drag in progress. `resize` and `idle` are ask
 demo_gl has neither, tasks has both (`idle 2 0 0`: two seconds of its event loop draw no frame).
 
 tasks takes the same options but `--page` (its `--size` default is 520x620), and `--fallback PATH`
-(a face for the characters the font lacks; default the platform's CJK face, `msyh.ttc` on
-Windows). It draws only when an event came, its state changed, a frame asked to animate or the time a frame
+(a face for the characters the font lacks, added before the platform's). Both add the platform's
+fallback faces after the font, `ui_fonts::add_fallback_files{ &lib, script }`: the CJK faces with
+the language's first (`l10n::get_script_for`), then a face of symbols that has en-XA's `⟦ ⟧`.
+
+**Words are messages.** Every word a sample or the library draws is a Fluent message
+(PLAN.md section 12.2; l10n's story is the top of `l10n/build/generate.ctx`): ui's own in
+`ui/strings/en.ftl`, through `tr::` in namespace `ui` (`ui/core/strings.ctx`, generated and
+checked in: run the strings tool above after an edit, and `ui/tests/draw` fails until you do), the
+gallery's in `ui/samples/gallery/strings/` the same way (`gallery::tr`), tasks' in
+`ui/samples/tasks/strings/` (made by its build, `tr::`). A widget or a page reads the language
+from `ui.lang` (take `let lang = ui.lang` before a call that passes `&ui`); a message with
+variables is a writer, `ui::write_fmt{ &ui, text = tr::header_done{ lang, done, count, _ } }` and
+then `ui::take_text`. Marks (`×`, `●`), code, file names and bare numbers stay plain. Look at a
+change in en-XA: text cut short loses its `⟧`, and text that is not a message shows plain. A
+program that adds `ui/core` adds `l10n/runtime` too. It draws only when an event came, its state changed, a frame asked to animate or the time a frame
 asked to be woken at came (`Requests.wake`: a caret blinking draws two frames a second).
 
 **Fonts in a program.** A font that is a file is added with `ui_fonts::add_face_file{ &lib, path,
@@ -285,7 +304,8 @@ ui/
                 to_pixel_effect, fade_effect, has_effect_ink; ui::draw: add_font, has_font, get_font, add_known_text
     text.ctx    lay_glyphs, LineBox; ui::text: Cache, measure_text (i32, rounded up), sum_text, get_line_metrics,
                 wrap_text, fit_ellipsis, step_caret, locate_caret, pick_index, ceil_width, round_metrics
-    ui.ctx      Ui, Capacity, Theme (its derivable roles `?Color`), Mark, MARK_COUNT, Config, Stats, Problem, FrameInfo; make, begin_frame, end_frame; report_problem,
+    strings.ctx ui::tr: ui's words in every language, generated from ui/strings by l10n/tools/strings (do not edit)
+    ui.ctx      Ui (`lang`: the l10n::Lang its words are in), Capacity, Theme (its derivable roles `?Color`), Mark, MARK_COUNT, Config, Stats, Problem, FrameInfo; make, begin_frame, end_frame; report_problem,
                 report_drop; add_font, set_provider, measure_text, measure_line; the conversions (to_pixels,
                 to_pixel_position, to_pixels_f32, to_font_size, to_pixel_sides, to_pixel_corners, get_scale);
                 the Ui as an @fmt sink (every spec), write_fixed (a runtime digit count), take_text
@@ -313,7 +333,7 @@ ui/
                 take_typed_before (typed text and strokes in the order they came), take_paste, set_cursor,
                 set_text_input, copy_text, ask_paste, set_animating, ask_wake (a frame at a time: `Requests.wake`),
                 take_requests; take_shortcut and has_shortcuts (the strokes the last frame left), get_key_name,
-                write_shortcut
+                write_shortcut (both in a language: the keys' and the shortcuts' words are messages)
     interact.ctx PressOpts, Interaction, press, get_hover_time, take_wheel, take_wheel_x, is_pointer_over
     focus.ctx   Links, set_links, set_focus (waits up to two frames for a widget not recorded yet), get_focus, ask_first_focus
                 (a dialog's first tab stop), claim_focus (a press's focus, for a widget's part), is_focused,
@@ -345,7 +365,7 @@ ui/
     tabs.ctx    begin_tabs, begin_tab
     table.ctx   begin_table, begin_table_row, next_cell, add_cell_text
     plot.ctx    add_plot
-    color.ctx   add_color_edit
+    color.ctx   add_color_edit (its channel letters are messages, in a column as wide as the widest)
     nine.ctx    NineLooks, begin_nine_panel, add_nine_button: widgets framed by a 9-slice, a frame a state
   samples/gallery/  namespace gallery  every widget, no main: gallery.ctx (the page switcher, the theme
                                    switch: dark, light, system; the host keeps `system_dark`) and one
@@ -355,11 +375,14 @@ ui/
                                    (distance-field text in the host's `title_font`), page_motion.ctx
                                    (tweens and transforms), each with its LISTED flag; tour.txt
                                    (the motion page's banner mid-flight and at rest, then a script
-                                   through the basic page)
+                                   through the basic page); strings/en.ftl and strings.ctx
+                                   (gallery::tr, generated and checked in); fit.ctx (measured label
+                                   columns and rows that wrap, so longer languages fit)
   samples/demo_gl/                 program: the gallery on OpenGL and SDL (options under Commands)
   samples/tasks/   namespace tasks program: a to-do list as ordinary desktop software (stage 13): app.ctx
                                    (the application, core and widgets only), main.ctx (the host: window,
-                                   fonts, the event-driven loop, the script hook), tour.txt
+                                   fonts, the event-driven loop, the script hook), tour.txt,
+                                   strings/en.ftl (its build makes tr:: of it)
   stage/      namespace ui_stage   the staged level: instances, clip slots, atlas and glyph cache, batching, passes;
                                    its canvas is the surface in device pixels
   fonts/      namespace ui_fonts   outline fonts: FreeType rasterises, HarfBuzz shapes; the TextProvider.
@@ -367,7 +390,9 @@ ui/
                                    holds its bytes) or from bytes a program holds (add_face: copied); a
                                    distance-field face from add_sdf_face_file or add_sdf_face (SdfOpts);
                                    a font with OpenType features from make_font_with, describe_face_with
-                                   (Feature, make_tag: a style of the face, its runs cached apart)
+                                   (Feature, make_tag: a style of the face, its runs cached apart);
+                                   fallback.ctx: list_fallback_files, add_fallback_files (the platform's
+                                   CJK faces, the language's first, and a face of symbols)
   shaders/    (GLSL)               ZGF's four shader pairs; canvas_glyph has a distance-field branch, each part
                                    of it marked `distance field (ui)`
   gl/         namespace ui_gl      the OpenGL 4.1 backend
@@ -378,7 +403,8 @@ ui/
                                    set_window_theme), one file a platform: theme_windows.ctx (registry, an event filter
                                    on SDL_SYSWMEVENT, DWM), theme_macos.ctx (effectiveAppearance, a distributed
                                    notification), theme_linux.ctx (the portal over libdbus); their libraries are
-                                   opened by SDL_LoadObject, and only Windows' has run
+                                   opened by SDL_LoadObject, and only Windows' has run; get_preferred_languages
+                                   (the OS's languages as an l10n::Lang) and set_window_title
   record/     namespace ui_rec     the recorder: Sink with its sink fn write_fmt, write_list, write_quoted
   record_stage/ namespace ui_rec   write_staged, the dump of a Staged: its own directory, because it names ui_stage
                                    and a program that records only draw lists should not have to add ui/stage
@@ -388,11 +414,12 @@ ui/
     frame.ctx   make_frame_texels, get_frame_color, make_frame_nine: a 12 by 12 9-slice picture made in code
                 (the shots' and demo_gl's)
   tests/<name>/                    `#test` packages run by `ctxc test`: build.ctx, main.ctx, golden/*.txt
+  strings/    en.ftl               ui's own words (Fluent); ui/core/strings.ctx is made of it
   tests/support/ namespace ui_check  what the tests share and no program adds: compare_golden, is_updating
                                    (`--update-goldens`), make_heap, has_wake (golden.ctx); make_path and
                                    make_out_path, the paths from a test's own directory (paths.ctx); the system
                                    fonts a test may need, found by path, not read, and the skip when one is missing
-                                   (font.ctx)
+                                   (font.ctx); set_test_language, a Ui in en-XA (lang.ctx)
   tests/nine/                      9-slices: main.ctx (add_nine on a bare list: goldens, the pixel properties,
                                    the extremes) and ui.ctx (Box.nine, paint_nine, the framed widgets, opacity),
                                    goldens golden/nine-draw-*, nine-ui-*; tests/shots/nine.ctx draws them on OpenGL
@@ -408,7 +435,9 @@ ui/
   tests/widgets/                   main.ctx (make_ui, make_driver, make_dump, write_frame, write_nodes, count_text)
                                    and a file of tests a stage: basic.ctx (9), field.ctx (10), windows.ctx (11), data.ctx
                                    (12), with goldens golden/basic-*, field-*, windows-*, data-*; theme.ctx (12.1: derived
-                                   roles, set_theme, the built-in palettes' contrast)
+                                   roles, set_theme, the built-in palettes' contrast); keys.ctx and data.ctx each draw
+                                   a scene in en-XA (the menus' shortcuts, the colour edit)
+  tests/draw/strings.ctx           the checked-in strings files are what the generator makes of their .ftl
   tools/check                      the shader check, `ctxc test` on every package, the samples' tours, uicompat
   out/                             (ignored) screenshots
 ```

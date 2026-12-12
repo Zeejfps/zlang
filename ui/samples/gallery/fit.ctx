@@ -1,0 +1,62 @@
+// gallery: what keeps the pages' words whole in a longer language (en-XA is English made 40% to
+// twice as long): label columns as wide as their widest label, and rows of items that go on to a
+// next row when the room runs out. English keeps the widths and the rows it had.
+
+namespace gallery {
+    // What a measured width is given besides the text, in logical units: a pixel of rounding at
+    // any scale, and the pen past the last glyph.
+    const MEASURE_SLACK: f32 = 3.0
+
+    // A text's width in logical units at the theme's font and a logical size: its width in pixels at
+    // that size, which is what it is at scale 1. No pixel is converted back: the length is a
+    // declaration, which the core converts at the frame's scale as any other.
+    fn measure_units { mut ui: ui::Ui, text: []u8, size: f32 } -> f32 {
+        let font = ui.theme.font
+        let px = ui::measure_text{ &ui, font, size = ui::scale_font_size{ size, scale = 1.0 }, text }
+        return @as(f32, px) + MEASURE_SLACK
+    }
+
+    // The width of a column of labels at the theme's size: `least` (what the page had), or its
+    // widest label's if that is wider.
+    fn measure_column { mut ui: ui::Ui, labels: [][]u8, least: f32 } -> f32 {
+        let size = ui.theme.font_size
+        let mut w = least
+        for label in labels { w = @max(w, measure_units{ &ui, text = label, size }) }
+        return w
+    }
+
+    // A text's width in pixels this frame, at a logical size.
+    fn measure_pixels { mut ui: ui::Ui, text: []u8, size: f32 } -> i32 {
+        let font = ui.theme.font
+        let px_size = ui::to_font_size{ ui, size }
+        return ui::measure_text{ &ui, font, size = px_size, text }
+    }
+
+    // The width inside last frame's element `name` (a panel or a row of the current id scope),
+    // less `inset` logical units on each side; a large number on the frame before it has one,
+    // when everything takes one row.
+    fn get_room { ui: ui::Ui, name: []u8, inset: f32 } -> i32 {
+        let id = ui::make_id{ ui, name }
+        let rect = ui::get_rect{ ui, id } ifnull { return ui::MAX_PIXELS }
+        return rect.w - 2 * ui::to_pixels{ ui, length = inset }
+    }
+
+    // The inside of a section (begin_section): a panel's padding and border.
+    fn get_section_inset { ui: ui::Ui } -> f32 {
+        return ui.theme.padding * 1.5 + ui.theme.border_width
+    }
+
+    // How many of `widths` (pixels), from `from`, fit on a row of `room` pixels with `gap` pixels
+    // between them: at least one, so an item wider than the row still has a row of its own.
+    fn count_fitting { widths: []i32, from: usize, room: i32, gap: i32 } -> usize {
+        let mut used: i64 = 0
+        let mut n: usize = 0
+        for w in widths[from..] {
+            let next = used + @as(i64, w) + (if n > 0 { @as(i64, gap) } else { 0 })
+            if n > 0 and next > @as(i64, room) { break }
+            used = next
+            n = n + 1
+        }
+        return n
+    }
+}

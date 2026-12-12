@@ -1,11 +1,17 @@
+use std::{Fs, Mem}
 use build::Build
 
 // Tasks, a to-do list as an ordinary desktop program: the core and the stock widgets, the staged
 // level, outline fonts through FreeType and HarfBuzz, OpenGL, the SDL host, and the script reader
-// for --script. How to run it: the top of main.ctx.
-fn build { mut b: Build } {
+// for --script; its words are strings/*.ftl, which l10n's generator makes strings.ctx of. How to
+// run it: the top of main.ctx.
+#build::sources{ dir = "../../../l10n/build" }
+#build::sources{ dir = "../../../l10n/gen" }
+#build::sources{ dir = "../../../l10n/runtime" }
+fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     let exe = build::exe{ &b, name = "tasks", root = "." }
     build::add_sources{ &b, exe, dir = "../../core" }
+    build::add_sources{ &b, exe, dir = "../../../l10n/runtime" }
     build::add_sources{ &b, exe, dir = "../../widgets" }
     build::add_sources{ &b, exe, dir = "../../stage" }
     build::add_sources{ &b, exe, dir = "../../fonts" }
@@ -25,4 +31,6 @@ fn build { mut b: Build } {
     build::link{ &b, exe, lib = "freetype" }
     build::link{ &b, exe, lib = "harfbuzz" }
     build::optimize{ &b, exe, level = 2 }                              // -O2: a program people run, not a test
+    if not l10n::generate{ &b, &fs, &mem, exe, dir = "strings" } { return 1 }
+    return 0
 }

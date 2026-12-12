@@ -5,6 +5,7 @@ use build::Build
 fn build { mut b: Build } {
     let exe = build::exe{ &b, name = "demo_gl", root = "." }
     build::add_sources{ &b, exe, dir = "../../core" }
+    build::add_sources{ &b, exe, dir = "../../../l10n/runtime" }
     build::add_sources{ &b, exe, dir = "../../widgets" }
     build::add_sources{ &b, exe, dir = "../../stage" }
     build::add_sources{ &b, exe, dir = "../../fonts" }

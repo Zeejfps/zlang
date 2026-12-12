@@ -4,14 +4,19 @@ use build::Build
 // zultree, the desktop app (zultree/PLAN.md §6): `kotor/tools/ctxc run zultree/desktop` from the
 // repository's root, or `kotor/tools/ctxc exe zultree/desktop -o OUT`. How to run it: the top of
 // main.ctx. It is ui's core and widgets, the staged level, outline fonts, OpenGL and the SDL host,
-// with the client (zultree/core) and the protocol.
+// with the client (zultree/core) and the protocol; its words are strings/*.ftl, which l10n's
+// generator makes strings.ctx of.
 #build::sources{ dir = "../../json_gen" }
+#build::sources{ dir = "../../l10n/build" }
+#build::sources{ dir = "../../l10n/gen" }
+#build::sources{ dir = "../../l10n/runtime" }
 fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     let exe = build::exe{ &b, name = "zultree", root = "." }
     build::add_sources{ &b, exe, dir = "../core" }
     build::add_sources{ &b, exe, dir = "../proto" }
     build::add_sources{ &b, exe, dir = "../../json_gen/codec" }
     build::add_sources{ &b, exe, dir = "../../ui/core" }
+    build::add_sources{ &b, exe, dir = "../../l10n/runtime" }
     build::add_sources{ &b, exe, dir = "../../ui/widgets" }
     build::add_sources{ &b, exe, dir = "../../ui/stage" }
     build::add_sources{ &b, exe, dir = "../../ui/fonts" }
@@ -31,5 +36,6 @@ fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     build::link{ &b, exe, lib = "harfbuzz" }
     build::optimize{ &b, exe, level = 2 }
     if not json_gen::generate{ &b, &fs, &mem, exe } { return 1 }
+    if not l10n::generate{ &b, &fs, &mem, exe, dir = "strings" } { return 1 }
     return 0
 }

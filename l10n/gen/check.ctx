@@ -1,0 +1,631 @@
+// l10n's generator: the checks. From the parsed files, the accessors English gives (a message's
+// value and each of its attributes, each a Unit with its variables and their types), and every
+// mistake a translation can make that the build fails on:
+//
+// - a message or an attribute in a translation that English lacks;
+// - a variable a translation uses that English does not have, or uses as another type (a text
+//   variable as a number, or the other way);
+// - a plural select without a variant for a category its language needs (CLDR's categories for
+//   the language: Polish's `one`, `few`, `many`, `other`), in English too;
+// - a translation without `# @source HASH`, or with another HASH than its English message's now,
+//   which means the English changed after it was translated;
+// - a term no file of the language or English has, a term that names itself, a variable in a term;
+// - a file that is not named by a language tag, two entries of one id, an accessor's name taken
+//   twice or a keyword, and NUMBER's options but minimumFractionDigits, maximumFractionDigits,
+//   useGrouping and type.
+//
+// A message a translation lacks is not a mistake: it falls back, and the build lists it.
+
+use std::{alloc, arena, fmt, list, slice, utf8}
+
+namespace l10n {
+    namespace gen {
+        // A .ftl file: its path (as errors name it), its language and its text.
+        struct Source { path: []u8, tag: []u8, text: []u8 }
+
+        enum VarType: u8 { text, int, float }
+        // A variable of a unit: its name, its type and whether a `# @arg` line says the type.
+        struct Var { name: []u8, ty: VarType, declared: bool }
+        // How a pattern uses a variable.
+        enum Use: u8 { plain, number, plural, choice }
+
+        // An accessor: a message's value (`attr` empty) or one of its attributes. A writer if it has
+        // variables or writes a number literal, which is written as the chain's first language
+        // writes numbers; else its text.
+        struct Unit { id: []u8, attr: []u8, name: []u8, comment: [][]u8, vars: []Var, at: Pos, writer: bool }
+
+        // A language's file, parsed, and its plural rules.
+        struct Lang { tag: []u8, path: []u8, res: Resource, rules: PluralRules }
+
+        // The messages a translation lacks.
+        struct Missing { path: []u8, tag: []u8, names: [][]u8 }
+
+        struct Output { text: []u8, diags: []Diag, missing: []Missing }
+
+        struct Checker { heap: *mut Heap, diags: list::List(Diag, Heap), langs: []Lang, en: usize }
+
+        // ctxlang's keywords, which no accessor or field may be named.
+        const KEYWORDS: [31][]u8 = [
+            "fn", "struct", "union", "enum", "type", "const", "namespace", "let", "mut", "if", "else", "while", "for",
+            "break", "continue", "match", "return", "defer", "and", "or", "not", "true", "false", "null", "extern",
+            "capability", "ifnull", "iferr", "ifoverflow", "try", "use",
+        ]
+
+        // What strings.ctx declares or names besides the accessors (and `SPANS_` followed by a
+        // number): an accessor named so would clash with it, and a field would hide it.
+        const GENERATED: [6][]u8 = ["get_strings", "LANGS", "PIECES", "VARIANTS", "fmt", "l10n"]
+
+        // An accessor's own fields, generic and locals, which a variable's field would clash with.
+        const ACCESSOR_FIELDS: [4][]u8 = ["put", "lang", "args", "E"]
+
+        fn is_listed { names: [][]u8, name: []u8 } -> bool {
+            for n in names {
+                if n == name { return true }
+            }
+            return false
+        }
+
+        // Whether an accessor named `name` would clash with a keyword or what strings.ctx declares.
+        fn is_taken_name { name: []u8 } -> bool {
+            if is_listed{ names = KEYWORDS[..], name } or is_listed{ names = GENERATED[..], name } { return true }
+            return name.len > 6 and name[..6] == "SPANS_"
+        }
+
+        // strings.ctx's text for the files of a strings directory, in namespace `space`, or the
+        // errors that keep it from being written (`text` empty); and the messages each
+        // translation lacks. `origin` names the directory in the file's first line.
+        fn compile_strings { heap: *mut Heap, sources: []Source, space: []u8, origin: []u8 } -> Output {
+            let mut diags = list::new(Diag){ realloc = arena::alloc, heap }
+            let mut langs = list::new(Lang){ realloc = arena::alloc, heap }
+            let mut en: usize = 1 << 40
+            for s in sources {
+                let res = parse_ftl{ heap, path = s.path, tag = s.tag, text = s.text, &diags }
+                let tag = make_tag{ text = s.tag }
+                let mut normal = Tag{ .. }
+                if tag != null { normal = tag }
+                if tag == null or view_tag{ tag = &normal } != s.tag {
+                    report{ heap, &diags, path = s.path, at = Pos{ .. }, message = @fmt("`{}.ftl` is not named by a language tag as l10n writes one: language[-Script][-REGION], `pt-BR.ftl`, `zh-Hant.ftl`", s.tag) }
+                    continue
+                }
+                if s.tag == PSEUDO_TAG {
+                    report{ heap, &diags, path = s.path, at = Pos{ .. }, message = @fmt("{} is the test language, made from English by a rule: it has no file", PSEUDO_TAG) }
+                    continue
+                }
+                if s.tag == "en" { en = langs.len }
+                try! list::push{ list = &langs, item = Lang{ tag = s.tag, path = s.path, res, rules = find_plural_rules{ tag = s.tag } } }
+            }
+            let mut c = Checker{ heap, diags, langs = list::items{ list = langs }, en }
+            if en >= c.langs.len {
+                report{ heap, diags = &c.diags, path = origin, at = Pos{ .. }, message = @fmt("{} has no en.ftl: English is every message's source", origin) }
+                return Output{ text = "", diags = list::items{ list = c.diags }, missing = slice::empty(Missing){} }
+            }
+            for l in c.langs { check_ids{ &c, l } }
+            let units = make_units{ &c }
+            let mut missing = list::new(Missing){ realloc = arena::alloc, heap }
+            for l at k in c.langs {
+                check_terms{ &c, l }
+                if k == c.en {
+                    for u in units { check_unit{ &c, l, u, en_vars = u.vars } }
+                    continue
+                }
+                let lacks = check_translation{ &c, l, units }
+                if lacks.len > 0 { try! list::push{ list = &missing, item = Missing{ path = l.path, tag = l.tag, names = lacks } } }
+            }
+            if c.diags.len > 0 {
+                return Output{ text = "", diags = list::items{ list = c.diags }, missing = list::items{ list = missing } }
+            }
+            let text = write_strings{ heap, langs = c.langs, en = c.en, units, space, origin }
+            return Output{ text, diags = list::items{ list = c.diags }, missing = list::items{ list = missing } }
+        }
+
+        fn report { heap: *mut Heap, mut diags: list::List(Diag, Heap), path: []u8, at: Pos, message: fmt::Writer(alloc::Error) } {
+            let mut b = utf8::builder{ realloc = arena::alloc, heap }
+            try! utf8::push_fmt{ &b, text = message }
+            try! list::push{ list = &diags, item = Diag{ path, line = at.line, col = at.col, message = utf8::view{ b }.bytes } }
+        }
+
+        // An entry's id given twice in one file, or an attribute twice in one entry.
+        fn check_ids { mut c: Checker, l: Lang } {
+            let entries = l.res.entries
+            for e at i in entries {
+                for f in entries[..i] {
+                    if f.id == e.id and f.term == e.term {
+                        report{ heap = c.heap, diags = &c.diags, path = l.path, at = e.at, message = @fmt("`{}{}` is in this file twice: once at {}:{}", if e.term { "-" } else { "" }, e.id, f.at.line, f.at.col) }
+                    }
+                }
+                for a at j in e.attrs {
+                    for b in e.attrs[..j] {
+                        if b.name == a.name {
+                            report{ heap = c.heap, diags = &c.diags, path = l.path, at = a.at, message = @fmt("`{}.{}` is in this entry twice: once at {}:{}", e.id, a.name, b.at.line, b.at.col) }
+                        }
+                    }
+                }
+            }
+        }
+
+        fn find_entry { res: Resource, id: []u8, term: bool } -> ?Entry {
+            for e in res.entries {
+                if e.id == id and e.term == term { return e }
+            }
+            return null
+        }
+
+        fn find_attr { e: Entry, name: []u8 } -> ?Pattern {
+            for a in e.attrs {
+                if a.name == name { return a.value }
+            }
+            return null
+        }
+
+        // A unit's pattern in an entry, or null.
+        fn find_pattern { e: Entry, attr: []u8 } -> ?Pattern {
+            if attr.len == 0 { return e.value }
+            return find_attr{ e, name = attr }
+        }
+
+        // `a-b` as `a_b`.
+        fn make_snake { heap: *mut Heap, s: []u8 } -> []u8 {
+            let mut b = utf8::builder{ realloc = arena::alloc, heap }
+            for c in s { try! utf8::push_char{ &b, c = if c == '-' { '_' } else { c } } }
+            return utf8::view{ b }.bytes
+        }
+
+        // English's accessors, in its order, each with its variables and their types.
+        fn make_units { mut c: Checker } -> []Unit {
+            let en = c.langs[c.en]
+            let mut units = list::new(Unit){ realloc = arena::alloc, heap = c.heap }
+            for e in en.res.entries {
+                if e.term { continue }
+                if e.value != null { add_unit{ &c, &units, e, attr = "", at = e.at } }
+                for a in e.attrs { add_unit{ &c, &units, e, attr = a.name, at = a.at } }
+                check_arg_lines{ &c, e }
+            }
+            return list::items{ list = units }
+        }
+
+        fn add_unit { mut c: Checker, mut units: list::List(Unit, Heap), e: Entry, attr: []u8, at: Pos } {
+            let en = c.langs[c.en]
+            let mut name = make_snake{ heap = c.heap, s = e.id }
+            if attr.len > 0 {
+                let mut b = utf8::builder{ realloc = arena::alloc, heap = c.heap }
+                try! utf8::push_fmt{ &b, text = @fmt("{}_{}", name, make_snake{ heap = c.heap, s = attr }) }
+                name = utf8::view{ b }.bytes
+            }
+            if is_taken_name{ name } {
+                report{ heap = c.heap, diags = &c.diags, path = en.path, at, message = @fmt("`{}` would name its accessor `{}`, which is a keyword or a name the generated file declares: rename it", e.id, name) }
+                return
+            }
+            for u in list::items{ list = units } {
+                if u.name == name {
+                    report{ heap = c.heap, diags = &c.diags, path = en.path, at, message = @fmt("`{}` and `{}{}{}` would both name an accessor `{}`: rename one", if attr.len > 0 { attr } else { e.id }, u.id, if u.attr.len > 0 { "." } else { "" }, u.attr, name) }
+                    return
+                }
+            }
+            let pattern = find_pattern{ e, attr } ifnull { return }
+            let mut vars = list::new(Var){ realloc = arena::alloc, heap = c.heap }
+            let mut uses = list::new(VarUse){ realloc = arena::alloc, heap = c.heap }
+            collect_uses{ &c, lang = en, pattern, &uses, depth = 0 }
+            for u in list::items{ list = uses } {
+                let mut known = false
+                for v in list::items{ list = vars } {
+                    if v.name == u.name { known = true }
+                }
+                if known { continue }
+                let field = make_snake{ heap = c.heap, s = u.name }
+                for v in list::items{ list = vars } {
+                    if make_snake{ heap = c.heap, s = v.name } == field {
+                        report{ heap = c.heap, diags = &c.diags, path = en.path, at = u.at, message = @fmt("`${}` and `${}` would both name the field `{}` of the accessor `{}`: rename one", v.name, u.name, field, name) }
+                    }
+                }
+                let declared = find_arg_line{ e, name = u.name }
+                let ty = if declared != null { declared } else { infer_type{ uses = list::items{ list = uses }, name = u.name } }
+                try! list::push{ list = &vars, item = Var{ name = u.name, ty, declared = declared != null } }
+                if is_taken_name{ name = field } or is_listed{ names = ACCESSOR_FIELDS[..], name = field } {
+                    report{ heap = c.heap, diags = &c.diags, path = en.path, at = u.at, message = @fmt("`${}` would name a field of the accessor `{}` `{}`, which is a keyword, a field it has or a name the generated file declares: rename it", u.name, name, field) }
+                }
+            }
+            let writer = vars.len > 0 or has_number_literal{ c, lang = en, pattern }
+            try! list::push{ list = &units, item = Unit{ id = e.id, attr, name, comment = e.comment, vars = list::items{ list = vars }, at, writer } }
+        }
+
+        // A variable's use, where it is.
+        struct VarUse { name: []u8, use_: Use, at: Pos }
+
+        // Each use of a variable in a pattern, terms' patterns too (which must have none).
+        fn collect_uses { mut c: Checker, lang: Lang, pattern: Pattern, mut uses: list::List(VarUse, Heap), depth: u32 } {
+            for e in pattern.elems {
+                if e is place{ expr } { collect_expr{ &c, lang, expr, &uses, depth } }
+            }
+        }
+
+        fn collect_expr { mut c: Checker, lang: Lang, expr: Expr, mut uses: list::List(VarUse, Heap), depth: u32 } {
+            match expr {
+                variable{ name, at } => { try! list::push{ list = &uses, item = VarUse{ name, use_ = Use::plain, at } } }
+                call{ name, at } => { try! list::push{ list = &uses, item = VarUse{ name, use_ = Use::number, at } } }
+                select{ selector, variants } => {
+                    let plural = is_plural_select{ selector = selector[0], variants, vars = slice::empty(Var){} }
+                    match selector[0] {
+                        variable{ name, at } => { try! list::push{ list = &uses, item = VarUse{ name, use_ = if plural { Use::plural } else { Use::choice }, at } } }
+                        call{ name, at } => { try! list::push{ list = &uses, item = VarUse{ name, use_ = Use::plural, at } } }
+                        else => {}
+                    }
+                    for v in variants { collect_uses{ &c, lang, pattern = v.value, &uses, depth } }
+                }
+                else => {}
+            }
+        }
+
+        // Whether a select compares a number rather than text: its selector is NUMBER or a number,
+        // or a variable of `vars` whose type a `# @arg` line says is a number, or else its keys are
+        // categories and numbers. (`# @arg mode: []u8` makes a select on `[one]` and `[other]` one
+        // on the text "one"; without it, such keys mean a number.)
+        fn is_plural_select { selector: Expr, variants: []Arm, vars: []Var } -> bool {
+            if selector is call or selector is number { return true }
+            if selector is string { return false }
+            if selector is variable{ name } {
+                let known = find_var{ vars, name }
+                if known != null and known.declared { return known.ty != VarType::text }
+            }
+            for v in variants {
+                if not v.numeric and find_plural{ name = v.key } == null { return false }
+            }
+            return true
+        }
+
+        // A variable's type by its uses: a number where NUMBER or a plural select takes it, text
+        // otherwise.
+        fn infer_type { uses: []VarUse, name: []u8 } -> VarType {
+            for u in uses {
+                if u.name == name and (u.use_ == Use::number or u.use_ == Use::plural) { return VarType::int }
+            }
+            return VarType::text
+        }
+
+        // A `# @arg name: TYPE` line's type for a variable, or null.
+        fn find_arg_line { e: Entry, name: []u8 } -> ?VarType {
+            for line in e.comment {
+                let arg = read_arg_line{ line } ifnull { continue }
+                if arg.name == name { return arg.ty ifnull VarType::text }
+            }
+            return null
+        }
+
+        struct ArgLine { name: []u8, ty: ?VarType, type_text: []u8 }
+
+        fn read_arg_line { line: []u8 } -> ?ArgLine {
+            if line.len < 5 or line[..5] != "@arg " { return null }
+            let rest = line[5..]
+            let mut colon = rest.len
+            for ch at i in rest {
+                if ch == ':' {
+                    colon = i
+                    break
+                }
+            }
+            let name = trim_spaces{ s = rest[..colon] }
+            let named = if colon < rest.len { trim_spaces{ s = rest[colon + 1..] } } else { "" }
+            let ty: ?VarType = if named == "i64" { VarType::int } else if named == "f64" { VarType::float } else if named == "[]u8" { VarType::text } else { null }
+            return ArgLine{ name = if name.len > 0 and name[0] == '$' { name[1..] } else { name }, ty, type_text = named }
+        }
+
+        fn trim_spaces { s: []u8 } -> []u8 {
+            let mut lo: usize = 0
+            let mut hi = s.len
+            while lo < hi and s[lo] == ' ' { lo = lo + 1 }
+            while hi > lo and s[hi - 1] == ' ' { hi = hi - 1 }
+            return s[lo..hi]
+        }
+
+        // `# @arg` lines: a type l10n has, for a variable the message uses.
+        fn check_arg_lines { mut c: Checker, e: Entry } {
+            let en = c.langs[c.en]
+            for line in e.comment {
+                let arg = read_arg_line{ line } ifnull { continue }
+                if arg.ty == null {
+                    report{ heap = c.heap, diags = &c.diags, path = en.path, at = e.at, message = @fmt("`# @arg {}: {}`: a variable's type is i64, f64 or []u8", arg.name, arg.type_text) }
+                }
+                let mut uses = list::new(VarUse){ realloc = arena::alloc, heap = c.heap }
+                let value = e.value
+                if value != null { collect_uses{ &c, lang = en, pattern = value, &uses, depth = 0 } }
+                for a in e.attrs { collect_uses{ &c, lang = en, pattern = a.value, &uses, depth = 0 } }
+                let mut found = false
+                for u in list::items{ list = uses } {
+                    if u.name == arg.name { found = true }
+                }
+                if not found {
+                    report{ heap = c.heap, diags = &c.diags, path = en.path, at = e.at, message = @fmt("`# @arg {}` names no variable of `{}`", arg.name, e.id) }
+                }
+            }
+        }
+
+        // Terms: each one a pattern names is the language's or English's, none names itself, and
+        // none has a variable.
+        fn check_terms { mut c: Checker, l: Lang } {
+            for e in l.res.entries {
+                // The terms on the way to a pattern: a term's own pattern is on its way.
+                let path = if e.term { append_name{ heap = c.heap, path = slice::empty([]u8){}, name = e.id } } else { slice::empty([]u8){} }
+                let value = e.value
+                if value != null { check_term_refs{ &c, l, pattern = value, path, in_term = e.term } }
+                for a in e.attrs { check_term_refs{ &c, l, pattern = a.value, path, in_term = e.term } }
+            }
+        }
+
+        // path, then name.
+        fn append_name { heap: *mut Heap, path: [][]u8, name: []u8 } -> [][]u8 {
+            let mut out = list::new([]u8){ realloc = arena::alloc, heap }
+            for p in path { try! list::push{ list = &out, item = p } }
+            try! list::push{ list = &out, item = name }
+            return list::items{ list = out }
+        }
+
+        fn check_term_refs { mut c: Checker, l: Lang, pattern: Pattern, path: [][]u8, in_term: bool } {
+            for el in pattern.elems {
+                if el is place{ expr } { check_term_expr{ &c, l, expr, path, in_term } }
+            }
+        }
+
+        fn check_term_expr { mut c: Checker, l: Lang, expr: Expr, path: [][]u8, in_term: bool } {
+            match expr {
+                term{ name, at } => {
+                    let found = find_term{ c, l, name } ifnull {
+                        report{ heap = c.heap, diags = &c.diags, path = l.path, at, message = @fmt("no term `-{}` in {}.ftl or en.ftl", name, l.tag) }
+                        return
+                    }
+                    if is_listed{ names = path, name } {
+                        report{ heap = c.heap, diags = &c.diags, path = l.path, at, message = @fmt("the term `-{}` names itself, through the terms it names", name) }
+                        return
+                    }
+                    check_term_refs{ &c, l, pattern = found, path = append_name{ heap = c.heap, path, name }, in_term = true }
+                }
+                variable{ name, at } => {
+                    if in_term { report{ heap = c.heap, diags = &c.diags, path = l.path, at, message = @fmt("a term has no variables, and `${}` is in one: give the message the variable", name) } }
+                }
+                call{ name, opts, at } => {
+                    if in_term { report{ heap = c.heap, diags = &c.diags, path = l.path, at, message = @fmt("a term has no variables, and `${}` is in one: give the message the variable", name) } }
+                    check_opts{ &c, l, opts }
+                }
+                select{ selector, variants } => {
+                    check_term_expr{ &c, l, expr = selector[0], path, in_term }
+                    for v in variants { check_term_refs{ &c, l, pattern = v.value, path, in_term } }
+                }
+                else => {}
+            }
+        }
+
+        fn find_term { c: Checker, l: Lang, name: []u8 } -> ?Pattern {
+            let own = find_entry{ res = l.res, id = name, term = true }
+            if own != null { return own.value }
+            let en = find_entry{ res = c.langs[c.en].res, id = name, term = true } ifnull { return null }
+            return en.value
+        }
+
+        fn check_opts { mut c: Checker, l: Lang, opts: []Opt } {
+            for o at i in opts {
+                for before in opts[..i] {
+                    if before.name == o.name {
+                        report{ heap = c.heap, diags = &c.diags, path = l.path, at = o.at, message = @fmt("NUMBER's option `{}` is given twice: Fluent's named arguments are each given once", o.name) }
+                    }
+                }
+                let ok = if o.name == "minimumFractionDigits" or o.name == "maximumFractionDigits" {
+                    is_small_number{ s = o.value }
+                } else if o.name == "useGrouping" {
+                    o.value == "true" or o.value == "false"
+                } else if o.name == "type" {
+                    o.value == "cardinal" or o.value == "ordinal"
+                } else {
+                    report{ heap = c.heap, diags = &c.diags, path = l.path, at = o.at, message = @fmt("NUMBER's options are minimumFractionDigits, maximumFractionDigits, useGrouping and type; not `{}`", o.name) }
+                    true
+                }
+                if not ok {
+                    report{ heap = c.heap, diags = &c.diags, path = l.path, at = o.at, message = @fmt("`{}: {}`: the fraction digits are 0 to 20, useGrouping \"true\" or \"false\", type \"cardinal\" or \"ordinal\"", o.name, o.value) }
+                }
+            }
+        }
+
+        fn is_small_number { s: []u8 } -> bool {
+            if s.len == 0 or s.len > 2 { return false }
+            let mut n: u32 = 0
+            for ch in s {
+                if ch < '0' or ch > '9' { return false }
+                n = n * 10 + (ch - '0')
+            }
+            return n <= @as(u32, MAX_FRACTION)
+        }
+
+        // A unit's pattern in one language: its variables are English's and used as their types,
+        // and each plural select has the categories the language needs.
+        fn check_unit { mut c: Checker, l: Lang, u: Unit, en_vars: []Var } {
+            let e = find_entry{ res = l.res, id = u.id, term = false } ifnull { return }
+            let pattern = find_pattern{ e, attr = u.attr } ifnull { return }
+            check_pattern{ &c, l, u, pattern, en_vars }
+            if not u.writer and has_number_literal{ c, lang = l, pattern } {
+                report{ heap = c.heap, diags = &c.diags, path = l.path, at = e.at, message = @fmt("`{}` writes a number literal here and none in en.ftl, so its accessor gives text, which no number can be written into as the language writes it: write the number as text", u.name) }
+            }
+        }
+
+        // Whether a pattern writes a number literal (`{ 5 }`), through its terms and variants too;
+        // a select on a literal is decided, and its selector is not written. A term that names
+        // itself is not followed (check_terms reports it).
+        fn has_number_literal { c: Checker, lang: Lang, pattern: Pattern } -> bool {
+            return find_number_literal{ c, lang, pattern, path = slice::empty([]u8){} }
+        }
+
+        fn find_number_literal { c: Checker, lang: Lang, pattern: Pattern, path: [][]u8 } -> bool {
+            for el in pattern.elems {
+                let place{ expr } = el else { continue }
+                match expr {
+                    number => { return true }
+                    term{ name } => {
+                        if is_listed{ names = path, name } { continue }
+                        let found = find_term{ c, l = lang, name } ifnull { continue }
+                        if find_number_literal{ c, lang, pattern = found, path = append_name{ heap = c.heap, path, name } } { return true }
+                    }
+                    select{ variants } => {
+                        for v in variants {
+                            if find_number_literal{ c, lang, pattern = v.value, path } { return true }
+                        }
+                    }
+                    else => {}
+                }
+            }
+            return false
+        }
+
+        // Whether a number key's value is the f64 it is kept as: a whole number within 2^53, or one
+        // with a fraction (compared as Fluent compares, as an f64).
+        fn is_exact_number { text: []u8 } -> bool {
+            for ch in text {
+                if ch == '.' { return true }
+            }
+            let n = utf8::parse_i64{ s = utf8::String{ bytes = text } } ifnull { return false }
+            return n <= 9007199254740992 and n >= -9007199254740992
+        }
+
+        fn check_pattern { mut c: Checker, l: Lang, u: Unit, pattern: Pattern, en_vars: []Var } {
+            for el in pattern.elems {
+                if el is place{ expr } { check_expr{ &c, l, u, expr, en_vars } }
+            }
+        }
+
+        fn find_var { vars: []Var, name: []u8 } -> ?Var {
+            for v in vars {
+                if v.name == name { return v }
+            }
+            return null
+        }
+
+        fn check_var { mut c: Checker, l: Lang, u: Unit, name: []u8, at: Pos, use_: Use, en_vars: []Var } {
+            let v = find_var{ vars = en_vars, name } ifnull {
+                report{ heap = c.heap, diags = &c.diags, path = l.path, at, message = @fmt("`${}` is not a variable of `{}` in English: a translation has English's variables, no others", name, u.name) }
+                return
+            }
+            if (use_ == Use::number or use_ == Use::plural) and v.ty == VarType::text {
+                report{ heap = c.heap, diags = &c.diags, path = l.path, at, message = @fmt("`${}` is text in `{}`, not a number: in en.ftl, use it as one (NUMBER, a plural select) or say `# @arg {}: i64`", name, u.name, name) }
+            }
+            if use_ == Use::choice and v.ty != VarType::text {
+                report{ heap = c.heap, diags = &c.diags, path = l.path, at, message = @fmt("`${}` is a number in `{}`, so a select on it has plural categories and numbers for keys", name, u.name) }
+            }
+        }
+
+        fn check_expr { mut c: Checker, l: Lang, u: Unit, expr: Expr, en_vars: []Var } {
+            match expr {
+                variable{ name, at } => { check_var{ &c, l, u, name, at, use_ = Use::plain, en_vars } }
+                call{ name, at } => { check_var{ &c, l, u, name, at, use_ = Use::number, en_vars } }
+                select{ selector, variants, at } => {
+                    let plural = is_plural_select{ selector = selector[0], variants, vars = en_vars }
+                    let mut ordinal = false
+                    match selector[0] {
+                        variable{ name, at } => { check_var{ &c, l, u, name, at, use_ = if plural { Use::plural } else { Use::choice }, en_vars } }
+                        call{ name, opts, at } => {
+                            check_var{ &c, l, u, name, at, use_ = Use::plural, en_vars }
+                            for o in opts {
+                                if o.name == "type" and o.value == "ordinal" { ordinal = true }
+                            }
+                        }
+                        else => {}
+                    }
+                    let literal = selector[0] is string or selector[0] is number
+                    if plural and not literal { check_categories{ &c, l, u, variants, ordinal, at } }
+                    if plural {
+                        for v in variants {
+                            if not v.numeric and find_plural{ name = v.key } == null {
+                                report{ heap = c.heap, diags = &c.diags, path = l.path, at = v.at, message = @fmt("`[{}]` is not a plural category: zero, one, two, few, many, other, or a number", v.key) }
+                            }
+                        }
+                    }
+                    for v in variants {
+                        if v.numeric and not is_exact_number{ text = v.key } {
+                            report{ heap = c.heap, diags = &c.diags, path = l.path, at = v.at, message = @fmt("`[{}]`: a whole number key is at most 9007199254740992 either way, which an f64 holds exactly", v.key) }
+                        }
+                    }
+                    for v in variants { check_pattern{ &c, l, u, pattern = v.value, en_vars } }
+                }
+                else => {}
+            }
+        }
+
+        fn check_categories { mut c: Checker, l: Lang, u: Unit, variants: []Arm, ordinal: bool, at: Pos } {
+            let need = get_plural_categories{ rules = l.rules, ordinal }
+            let mut b = utf8::builder{ realloc = arena::alloc, heap = c.heap }
+            for i in 0..6 {
+                if (need & (@as(u8, 1) << @as(u8, i))) == 0 { continue }
+                let name = PLURAL_NAMES[i]
+                let mut has = false
+                for v in variants {
+                    if not v.numeric and v.key == name { has = true }
+                }
+                if not has { try! utf8::push_fmt{ &b, text = @fmt("{}[{}]", if utf8::view{ b }.bytes.len > 0 { ", " } else { "" }, name) } }
+            }
+            let lacks = utf8::view{ b }.bytes
+            if lacks.len > 0 {
+                report{ heap = c.heap, diags = &c.diags, path = l.path, at, message = @fmt("this {} select in `{}` lacks {}, which {} needs (CLDR {})", if ordinal { "ordinal" } else { "plural" }, u.name, lacks, l.tag, CLDR_VERSION) }
+            }
+        }
+
+        // A translation: its entries against English's, and the units it lacks.
+        fn check_translation { mut c: Checker, l: Lang, units: []Unit } -> [][]u8 {
+            let en = c.langs[c.en]
+            for e in l.res.entries {
+                if e.term { continue }
+                let source = find_entry{ res = en.res, id = e.id, term = false } ifnull {
+                    report{ heap = c.heap, diags = &c.diags, path = l.path, at = e.at, message = @fmt("`{}` is not a message of en.ftl: a translation has English's messages, no others", e.id) }
+                    continue
+                }
+                if e.value != null and source.value == null {
+                    report{ heap = c.heap, diags = &c.diags, path = l.path, at = e.at, message = @fmt("`{}` has a value here and none in en.ftl", e.id) }
+                }
+                for a in e.attrs {
+                    if find_attr{ e = source, name = a.name } == null {
+                        report{ heap = c.heap, diags = &c.diags, path = l.path, at = a.at, message = @fmt("`{}.{}` is not in en.ftl", e.id, a.name) }
+                    }
+                }
+                check_source{ &c, l, e, english = source }
+            }
+            let mut lacks = list::new([]u8){ realloc = arena::alloc, heap = c.heap }
+            for u in units {
+                let e = find_entry{ res = l.res, id = u.id, term = false }
+                if e == null or find_pattern{ e, attr = u.attr } == null {
+                    try! list::push{ list = &lacks, item = u.name }
+                    continue
+                }
+                check_unit{ &c, l, u, en_vars = u.vars }
+            }
+            return list::items{ list = lacks }
+        }
+
+        // `# @source HASH`: the hash of the English entry the translation was made from, which
+        // must be the English entry's now.
+        fn check_source { mut c: Checker, l: Lang, e: Entry, english: Entry } {
+            let mut digits: [8]u8
+            let want = write_hash{ text = english.source, into = digits[..] }
+            for line in e.comment {
+                if line.len < 8 or line[..8] != "@source " { continue }
+                let have = trim_spaces{ s = line[8..] }
+                if have != want {
+                    report{ heap = c.heap, diags = &c.diags, path = l.path, at = e.at, message = @fmt("`{}` was translated from another English text than en.ftl's now (`# @source {}`, now {}): bring the translation up to date, then write `# @source {}`", e.id, have, want, want) }
+                }
+                return
+            }
+            report{ heap = c.heap, diags = &c.diags, path = l.path, at = e.at, message = @fmt("`{}` has no `# @source HASH` line, which says what English it was translated from: the English now is `# @source {}`", e.id, want) }
+        }
+
+        // The hash of an entry's English, FNV-1a over its text with each line's trailing blanks
+        // dropped, as 8 hexadecimal digits.
+        fn write_hash { text: []u8, into: []mut u8 } -> []u8 {
+            let mut h: u32 = 2166136261
+            let mut start: usize = 0
+            for i in 0..text.len + 1 {
+                if i < text.len and text[i] != '\n' { continue }
+                let line = text[start..i]
+                let mut end = line.len
+                while end > 0 and line[end - 1] == ' ' { end = end - 1 }
+                for ch in line[..end] { h = (h ^ @as(u32, ch)) *% 16777619 }
+                if i < text.len { h = (h ^ 10) *% 16777619 }
+                start = i + 1
+            }
+            let digits = "0123456789abcdef"
+            for k in 0..8 { into[k] = digits[(h >> @as(u32, 28 - k * 4)) & 15] }
+            return into[..8]
+        }
+    }
+}

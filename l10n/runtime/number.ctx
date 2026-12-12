@@ -1,0 +1,212 @@
+// l10n's numbers: written as the chain's first language writes them, by CLDR (cldr_tables.ctx):
+// its decimal and group separators, its minus sign, its grouping (`1,234,567`; Indian
+// `12,34,567`; none below 10 000 in Spanish) and its digits (`١٢٣` in Arabic where that is the
+// default). What `{ $n }` and `NUMBER($n)` in a message write, and a program may call itself:
+// `ui::write_fmt{ &ui, text = @fmt("{}", l10n::write_number{ lang, n, _ }) }`.
+
+use std::{ascii, fmt, math, slice, utf8}
+
+namespace l10n {
+    // How a language writes numbers: `digits` is its ten digits, 0 to 9, as UTF-8; `primary` the
+    // size of the group nearest the point and `secondary` of the others (0: no grouping);
+    // `min_grouping` how many digits the first group needs before any separator is written
+    // (CLDR's minimumGroupingDigits: 2 in Spanish and Polish).
+    struct NumberFormat { decimal: []u8, group: []u8, minus: []u8, digits: []u8, primary: u8, secondary: u8, min_grouping: u8 }
+
+    // A locale's format, an index of NUMBER_FORMATS; sorted by tag. Only locales that write
+    // numbers otherwise than their parent are listed.
+    struct NumberLocale { tag: []u8, format: u16 }
+
+    // NUMBER's options (Fluent's, after ECMA-402's): the digits after the point, at least
+    // `min_fraction` and at most `max_fraction`, and whether the integer part is grouped.
+    struct NumberOpts { min_fraction: u8 = 0, max_fraction: u8 = 3, grouping: bool = true }
+
+    // The most fraction digits a number is written with.
+    const MAX_FRACTION: u8 = 20
+
+    // The index of the chain's number format: the first tag in it that CLDR lists, else 0
+    // (English's, which is also the root's).
+    fn find_number_format { lang: Lang } -> u16 {
+        for i in 0..@as(usize, lang.count) {
+            let tag = get_tag{ lang = &lang, i }
+            let mut lo: usize = 0
+            let mut hi = NUMBER_LOCALES.len
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2
+                let order = compare_bytes{ a = NUMBER_LOCALES[mid].tag, b = tag }
+                if order == 0 { return NUMBER_LOCALES[mid].format }
+                if order < 0 { lo = mid + 1 } else { hi = mid }
+            }
+        }
+        return 0
+    }
+
+    fn get_number_format { lang: Lang } -> NumberFormat {
+        if @as(usize, lang.numbers) >= NUMBER_FORMATS.len { return NUMBER_FORMATS[0] }
+        return NUMBER_FORMATS[lang.numbers]
+    }
+
+    // An integer, grouped, as the chain's first language writes it.
+    fn write_number(E: error) { put: fmt::Put(E), lang: Lang, n: i64 } -> E! {
+        let mut buf: [64]u8
+        let text = format_int{ n, opts = NumberOpts{ .. }, into = buf[..] }
+        return write_localized{ put, format = get_number_format{ lang }, text, grouping = true }
+    }
+
+    // A float with NUMBER's options, as the chain's first language writes it: rounded to
+    // `max_fraction` digits, trailing zeros dropped down to `min_fraction`. An infinity is `∞`, a
+    // NaN `NaN`.
+    fn write_decimal(E: error) { put: fmt::Put(E), lang: Lang, x: f64, opts: NumberOpts } -> E! {
+        let mut buf: [400]u8
+        let text = format_float{ x, opts, into = buf[..] }
+        return write_localized{ put, format = get_number_format{ lang }, text, grouping = opts.grouping }
+    }
+
+    // An integer in ASCII with `min_fraction` zeros after a point, for write_localized and for the
+    // plural operands, which must see what is written (`1.0` is not `one` in English).
+    fn format_int { n: i64, opts: NumberOpts, into: []mut u8 } -> []u8 {
+        let digits = utf8::fmt_i64{ n, into }.bytes
+        let mut len = digits.len
+        let zeros = @as(usize, @min(opts.min_fraction, MAX_FRACTION))
+        if zeros > 0 and len + zeros + 1 <= into.len {
+            into[len] = '.'
+            slice::fill(u8){ s = into[len + 1..len + 1 + zeros], v = '0' }
+            len = len + 1 + zeros
+        }
+        return into[..len]
+    }
+
+    // A float in ASCII as write_decimal writes it, before its symbols are the language's: at most
+    // max_fraction digits after the point (at least min_fraction, which a smaller max_fraction
+    // does not lower, as NUMBER takes them), rounded to nearest and a halfway case away from zero
+    // (ECMA-402's halfExpand, Fluent's), trailing zeros dropped down to min_fraction.
+    fn format_float { x: f64, opts: NumberOpts, into: []mut u8 } -> []u8 {
+        if x != x { return "NaN" }
+        if x > MAX_F64 { return "∞" }
+        if x < -MAX_F64 { return "-∞" }
+        let most = @min(@max(opts.max_fraction, opts.min_fraction), MAX_FRACTION)
+        let least = @min(opts.min_fraction, most)
+        let text = write_fixed{ x, digits = most, into }
+        let mut end = text.len
+        let mut point = end
+        for c at i in text {
+            if c == '.' { point = i }
+        }
+        if point < end {
+            while end > point + 1 + @as(usize, least) and text[end - 1] == '0' { end = end - 1 }
+            if end == point + 1 { end = point }
+        }
+        // `-0`: a sign on nothing but zeros is dropped.
+        if end > 1 and text[0] == '-' {
+            let mut zero = true
+            for c in text[1..end] {
+                if c != '0' and c != '.' { zero = false }
+            }
+            if zero { return text[1..end] }
+        }
+        return text[..end]
+    }
+
+    const MAX_F64: f64 = 1.7976931348623157e308
+
+    fn is_finite { x: f64 } -> bool {
+        return x == x and x <= MAX_F64 and x >= -MAX_F64
+    }
+
+    // A finite x with `digits` digits after the point, rounded half away from zero. The fixed
+    // writer rounds a halfway case to the even digit, so a value exactly halfway is written with
+    // one digit more, its last a 5, which is dropped and the rest rounded up by hand.
+    fn write_fixed { x: f64, digits: u8, into: []mut u8 } -> []u8 {
+        if not is_halfway{ x, digits } { return into[..ascii::f64_fixed{ n = x, precision = @as(u32, digits), into }] }
+        let n = ascii::f64_fixed{ n = x, precision = @as(u32, digits) + 1, into }
+        // Drop the 5, and the point if no digit is left after it.
+        let mut end = n - 1
+        if into[end - 1] == '.' { end = end - 1 }
+        // Add one to the last digit, carrying.
+        let start: usize = if into[0] == '-' { 1 } else { 0 }
+        let mut k = end
+        while k > start {
+            k = k - 1
+            if into[k] == '.' { continue }
+            if into[k] != '9' {
+                into[k] = into[k] + 1
+                return into[..end]
+            }
+            into[k] = '0'
+        }
+        // Every digit was a 9: a 1 before them.
+        let mut j = end
+        while j > start {
+            into[j] = into[j - 1]
+            j = j - 1
+        }
+        into[start] = '1'
+        return into[..end + 1]
+    }
+
+    // Whether a finite x is exactly halfway between two numbers of `digits` digits after the
+    // point: x * 2 * 10^digits is an odd integer, which is x's odd mantissa times 2^-(digits + 1).
+    fn is_halfway { x: f64, digits: u8 } -> bool {
+        let bits = math::f64_to_bits{ x }
+        let exponent = @as(i32, (bits >> 52) & 0x7FF)
+        let mut mantissa = bits & 0xFFFFFFFFFFFFF
+        let mut e: i32 = -1074
+        if exponent > 0 {
+            mantissa = mantissa | (@as(u64, 1) << 52)
+            e = exponent - 1075
+        }
+        if mantissa == 0 { return false }
+        while mantissa & 1 == 0 {
+            mantissa = mantissa >> 1
+            e = e + 1
+        }
+        return e == -(@as(i32, digits) + 1)
+    }
+
+    // ASCII number text (`-1234.5`, as format_int and format_float write it) in a language's
+    // symbols, digits and grouping. Text that is not a number (`NaN`, `∞`) is written as it is,
+    // after the minus sign if it has one.
+    fn write_localized(E: error) { put: fmt::Put(E), format: NumberFormat, text: []u8, grouping: bool } -> E! {
+        let mut at: usize = 0
+        if text.len > 0 and text[0] == '-' {
+            try put{ bytes = format.minus }
+            at = 1
+        }
+        let mut end = at
+        while end < text.len and text[end] >= '0' and text[end] <= '9' { end = end + 1 }
+        if end == at { return put{ bytes = text[at..] } }
+        let whole = end - at
+        let groups = grouping and format.primary > 0
+            and whole >= @as(usize, format.primary) + @as(usize, @max(format.min_grouping, 1))
+        let primary = @as(usize, format.primary)
+        let secondary = if format.secondary > 0 { @as(usize, format.secondary) } else { primary }
+        for k in 0..whole {
+            // Digits left of this one's position: a group starts at k when the count of digits
+            // from k to the primary group is a multiple of `secondary`.
+            let left = whole - k
+            if groups and k > 0 and left >= primary and (left == primary or (left - primary) % secondary == 0) {
+                try put{ bytes = format.group }
+            }
+            try put{ bytes = get_digit{ format, d = text[at + k] - '0' } }
+        }
+        if end < text.len and text[end] == '.' {
+            try put{ bytes = format.decimal }
+            for c in text[end + 1..] { try put{ bytes = get_digit{ format, d = c - '0' } } }
+        }
+    }
+
+    // A digit in the format's digits: the d-th UTF-8 character of `digits`.
+    fn get_digit { format: NumberFormat, d: u8 } -> []u8 {
+        let digits = format.digits
+        let mut k: u8 = 0
+        let mut i: usize = 0
+        while i < digits.len {
+            let mut j = i + 1
+            while j < digits.len and digits[j] >= 128 and digits[j] < 192 { j = j + 1 }
+            if k == d { return digits[i..j] }
+            k = k + 1
+            i = j
+        }
+        return "?"
+    }
+}

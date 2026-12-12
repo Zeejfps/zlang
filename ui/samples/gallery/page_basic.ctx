@@ -44,48 +44,64 @@ namespace gallery {
     fn begin_section { mut ui: ui::Ui, id: []u8, title: []u8 } -> ui::Scope {
         let t = ui.theme
         let panel = ui::begin_panel{ &ui, opts = ui::Opts{ id, box = ui::Box{ width = ui::GROW, .. }, .. } }
-        ui::add_text{ &ui, text = title, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+        // A title longer than its panel wraps.
+        ui::add_text{ &ui, text = title, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
         return panel
     }
 
     fn show_buttons { mut ui: ui::Ui, mut page: BasicPage } {
+        let lang = ui.lang
         let opts = ui::Opts{ .. }
-        let panel = begin_section{ &ui, id = "buttons", title = "Buttons" }
+        let panel = begin_section{ &ui, id = "buttons", title = tr::basic_buttons{ lang } }
         let row = ui::begin_row{ &ui, opts }
-        if ui::add_button{ &ui, label = "Save", opts = ui::Opts{ tip = "Counts a click", .. } } { page.clicks = page.clicks + 1 }
-        if ui::add_button{ &ui, label = "Cancel", opts } { page.clicks = 0 }
-        _ = ui::add_button{ &ui, label = "Disabled", opts = ui::Opts{ enabled = false, .. } }
+        if ui::add_button{ &ui, label = tr::basic_save{ lang }, opts = ui::Opts{ tip = tr::basic_save_tip{ lang }, .. } } { page.clicks = page.clicks + 1 }
+        if ui::add_button{ &ui, label = tr::basic_cancel{ lang }, opts } { page.clicks = 0 }
+        _ = ui::add_button{ &ui, label = tr::basic_disabled{ lang }, opts = ui::Opts{ enabled = false, .. } }
         ui::end{ &ui, scope = row }
-        ui::write_fmt{ &ui, text = @fmt("Clicked {} times; Cancel starts again", page.clicks) }
+        ui::write_fmt{ &ui, text = tr::basic_clicked{ lang, clicks = @as(i64, page.clicks), _ } }
         let text = ui::take_text{ &ui }
         ui::add_label{ &ui, text, opts }
         let wide = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
-        _ = ui::add_button{ &ui, label = "A button that grows", opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
-        _ = ui::add_button{ &ui, label = "x", opts = ui::Opts{ id = "close", tip = "Close", .. } }
+        _ = ui::add_button{ &ui, label = tr::basic_grows{ lang }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+        _ = ui::add_button{ &ui, label = "x", opts = ui::Opts{ id = "close", tip = tr::basic_close{ lang }, .. } }
         ui::end{ &ui, scope = wide }
         ui::end{ &ui, scope = panel }
     }
 
     fn show_choices { mut ui: ui::Ui, mut page: BasicPage } {
+        let lang = ui.lang
         let opts = ui::Opts{ .. }
-        let panel = begin_section{ &ui, id = "choices", title = "Checkboxes and radio buttons" }
-        _ = ui::add_checkbox{ &ui, label = "Enable notifications", value = &page.notify, opts }
-        _ = ui::add_checkbox{ &ui, label = "Save automatically", value = &page.autosave, opts = ui::Opts{ tip = "Saves every five minutes", .. } }
-        _ = ui::add_checkbox{ &ui, label = "Remember me (disabled)", value = &page.remember, opts = ui::Opts{ enabled = false, .. } }
+        let room = get_room{ ui, name = "choices", inset = get_section_inset{ ui } }
+        let panel = begin_section{ &ui, id = "choices", title = tr::basic_choices{ lang } }
+        _ = ui::add_checkbox{ &ui, label = tr::basic_notifications{ lang }, value = &page.notify, opts }
+        _ = ui::add_checkbox{ &ui, label = tr::basic_autosave{ lang }, value = &page.autosave, opts = ui::Opts{ tip = tr::basic_autosave_tip{ lang }, .. } }
+        _ = ui::add_checkbox{ &ui, label = tr::basic_remember{ lang }, value = &page.remember, opts = ui::Opts{ enabled = false, .. } }
         ui::add_separator{ &ui, opts }
-        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ gap = ui.theme.gap * 2.0, .. }, .. } }
-        _ = ui::add_radio{ &ui, label = "Small", value = &page.size, choice = 0, opts }
-        _ = ui::add_radio{ &ui, label = "Medium", value = &page.size, choice = 1, opts }
-        _ = ui::add_radio{ &ui, label = "Large", value = &page.size, choice = 2, opts }
-        _ = ui::add_radio{ &ui, label = "Huge", value = &page.size, choice = 3, opts = ui::Opts{ enabled = false, .. } }
-        ui::end{ &ui, scope = row }
+        // The sizes, on as many rows as they need.
+        let labels: [4][]u8 = [tr::basic_small{ lang }, tr::basic_medium{ lang }, tr::basic_large{ lang }, tr::basic_huge{ lang }]
+        let t = ui.theme
+        let mark = ui::to_pixels{ ui, length = ui::get_mark_size{ theme = t } } + ui::to_pixels{ ui, length = t.gap }
+        let mut widths: [4]i32
+        for label at i in labels { widths[i] = mark + measure_pixels{ &ui, text = label, size = t.font_size } }
+        let gap = ui::to_pixels{ ui, length = t.gap * 2.0 }
+        let mut at: usize = 0
+        while at < labels.len {
+            let n = count_fitting{ widths = widths[..], from = at, room, gap }
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ gap = t.gap * 2.0, .. }, .. } }
+            for i in at..at + n {
+                _ = ui::add_radio{ &ui, label = labels[i], value = &page.size, choice = @as(i32, i), opts = ui::Opts{ enabled = i < 3, .. } }
+            }
+            ui::end{ &ui, scope = row }
+            at = at + n
+        }
         ui::end{ &ui, scope = panel }
     }
 
     // The six stock marks, drawn as lines in boxes of the text's size.
     fn show_marks { mut ui: ui::Ui } {
+        let lang = ui.lang
         let t = ui.theme
-        let panel = begin_section{ &ui, id = "marks", title = "Marks, drawn as lines" }
+        let panel = begin_section{ &ui, id = "marks", title = tr::basic_marks{ lang } }
         let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ gap = t.gap * 2.0, .. }, .. } }
         show_mark{ &ui, icon = ui::Icon::check }
         show_mark{ &ui, icon = ui::Icon::cross }
@@ -112,14 +128,16 @@ namespace gallery {
     // lines and counts, and the eight marks, each a chip of its fill, border and text with a dot of
     // its colour.
     fn show_roles { mut ui: ui::Ui } {
+        let lang = ui.lang
         let t = ui.theme
-        let panel = begin_section{ &ui, id = "roles", title = "Kinds, a diff and the marks" }
+        let room = get_room{ ui, name = "roles", inset = get_section_inset{ ui } }
+        let panel = begin_section{ &ui, id = "roles", title = tr::basic_roles{ lang } }
         {
             let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
-            show_kind{ &ui, text = "Passed", color = t.success, fill = ui::get_success_surface{ theme = t } }
-            show_kind{ &ui, text = "Waiting", color = t.warning, fill = ui::get_warning_surface{ theme = t } }
-            show_kind{ &ui, text = "Note", color = t.info, fill = ui::get_info_surface{ theme = t } }
-            show_kind{ &ui, text = "Failed", color = t.danger, fill = t.surface }
+            show_kind{ &ui, text = tr::basic_passed{ lang }, color = t.success, fill = ui::get_success_surface{ theme = t } }
+            show_kind{ &ui, text = tr::basic_waiting{ lang }, color = t.warning, fill = ui::get_warning_surface{ theme = t } }
+            show_kind{ &ui, text = tr::basic_note{ lang }, color = t.info, fill = ui::get_info_surface{ theme = t } }
+            show_kind{ &ui, text = tr::basic_failed{ lang }, color = t.danger, fill = t.surface }
             ui::end{ &ui, scope = row }
         }
         {
@@ -132,17 +150,26 @@ namespace gallery {
             let row = ui::begin_row{ &ui, opts = ui::Opts{ .. } }
             ui::add_text{ &ui, text = "+12", style = ui::TextStyle{ color = ui::get_diff_added_text{ theme = t }, .. }, box = ui::Box{ .. } }
             ui::add_text{ &ui, text = "-3", style = ui::TextStyle{ color = ui::get_diff_removed_text{ theme = t }, .. }, box = ui::Box{ .. } }
-            ui::add_text{ &ui, text = "in theme.ctx", style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+            ui::add_text{ &ui, text = tr::basic_diff_file{ lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
             ui::end{ &ui, scope = row }
         }
-        for half in 0..2 {
+        // The eight marks, four a row while four fit.
+        let mut names: [8][]u8
+        let mut widths: [8]i32
+        let chip = 2 * ui::to_pixels{ ui, length = t.padding } + 2 * ui::to_pixels{ ui, length = t.border_width } + ui::to_pixels{ ui, length = 8.0 } + ui::to_pixels{ ui, length = t.gap * 0.75 }
+        for i in 0..ui::MARK_COUNT {
+            ui::write_fmt{ &ui, text = tr::basic_agent{ lang, number = @as(i64, i + 1), _ } }
+            names[i] = ui::take_text{ &ui }
+            widths[i] = chip + measure_pixels{ &ui, text = names[i], size = t.font_size }
+        }
+        let gap = ui::to_pixels{ ui, length = t.gap * 0.5 }
+        let mut at: usize = 0
+        while at < ui::MARK_COUNT {
+            let n = @min(count_fitting{ widths = widths[..], from = at, room, gap }, ui::MARK_COUNT / 2)
             let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ gap = t.gap * 0.5, .. }, .. } }
-            for i in half * ui::MARK_COUNT / 2..(half + 1) * ui::MARK_COUNT / 2 {
-                ui::write_fmt{ &ui, text = @fmt("Agent {}", i + 1) }
-                let name = ui::take_text{ &ui }
-                show_mark_chip{ &ui, mark = t.marks[i], name }
-            }
+            for i in at..at + n { show_mark_chip{ &ui, mark = t.marks[i], name = names[i] } }
             ui::end{ &ui, scope = row }
+            at = at + n
         }
         ui::end{ &ui, scope = panel }
     }
@@ -181,21 +208,28 @@ namespace gallery {
     }
 
     fn show_values { mut ui: ui::Ui, mut page: BasicPage } {
+        let lang = ui.lang
         let opts = ui::Opts{ .. }
         let t = ui.theme
-        let panel = begin_section{ &ui, id = "values", title = "Sliders and progress" }
-        let label_box = ui::Box{ width = ui::fix{ size = t.font_size * 8.0 }, .. }
+        let panel = begin_section{ &ui, id = "values", title = tr::basic_values{ lang } }
+        // The labels' column: as wide as the widest they can be.
+        ui::write_fmt{ &ui, text = tr::basic_volume{ lang, volume = 100.0, _ } }
+        let widest_volume = ui::take_text{ &ui }
+        ui::write_fmt{ &ui, text = tr::basic_brightness{ lang, brightness = 0.0, _ } }
+        let widest_brightness = ui::take_text{ &ui }
+        let labels: [3][]u8 = [widest_volume, widest_brightness, tr::basic_balance{ lang }]
+        let label_box = ui::Box{ width = ui::fix{ size = measure_column{ &ui, labels = labels[..], least = t.font_size * 8.0 } }, .. }
         {
             let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
-            ui::write_fmt{ &ui, text = @fmt("Volume {:.1} %", page.volume * 100.0) }
+            ui::write_fmt{ &ui, text = tr::basic_volume{ lang, volume = @as(f64, page.volume * 100.0), _ } }
             let text = ui::take_text{ &ui }
             ui::add_label{ &ui, text, opts = ui::Opts{ box = label_box, .. } }
-            _ = ui::add_slider{ &ui, label = "volume", value = &page.volume, range = ui::Range{ .. }, opts = ui::Opts{ tip = "Drag, or use the arrow keys", .. } }
+            _ = ui::add_slider{ &ui, label = "volume", value = &page.volume, range = ui::Range{ .. }, opts = ui::Opts{ tip = tr::basic_volume_tip{ lang }, .. } }
             ui::end{ &ui, scope = row }
         }
         {
             let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
-            ui::write_fmt{ &ui, text = @fmt("Brightness {:.1}", page.brightness) }
+            ui::write_fmt{ &ui, text = tr::basic_brightness{ lang, brightness = @as(f64, page.brightness), _ } }
             let text = ui::take_text{ &ui }
             ui::add_label{ &ui, text, opts = ui::Opts{ box = label_box, .. } }
             _ = ui::add_slider{ &ui, label = "brightness", value = &page.brightness, range = ui::Range{ step = 0.1, digits = 1, .. }, opts }
@@ -203,22 +237,23 @@ namespace gallery {
         }
         {
             let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
-            ui::add_label{ &ui, text = "Balance", opts = ui::Opts{ box = label_box, enabled = false, .. } }
+            ui::add_label{ &ui, text = tr::basic_balance{ lang }, opts = ui::Opts{ box = label_box, enabled = false, .. } }
             _ = ui::add_slider{ &ui, label = "balance", value = &page.balance, range = ui::Range{ .. }, opts = ui::Opts{ enabled = false, .. } }
             ui::end{ &ui, scope = row }
         }
-        ui::add_progress{ &ui, value = page.volume, opts = ui::Opts{ id = "volume level", tip = "Follows the volume", .. } }
+        ui::add_progress{ &ui, value = page.volume, opts = ui::Opts{ id = "volume level", tip = tr::basic_volume_level_tip{ lang }, .. } }
         ui::add_progress{ &ui, value = 0.66, opts = ui::Opts{ id = "stalled", enabled = false, .. } }
         ui::end{ &ui, scope = panel }
     }
 
     fn show_pictures { mut ui: ui::Ui, mut page: BasicPage } {
+        let lang = ui.lang
         let opts = ui::Opts{ .. }
         let t = ui.theme
-        let panel = begin_section{ &ui, id = "pictures", title = "Pictures, separators and spacers" }
+        let panel = begin_section{ &ui, id = "pictures", title = tr::basic_pictures{ lang } }
         {
             let row = ui::begin_row{ &ui, opts }
-            ui::add_image{ &ui, region = page.picture, opts = ui::Opts{ id = "picture", tip = "Made by the program, drawn at its texel size", .. } }
+            ui::add_image{ &ui, region = page.picture, opts = ui::Opts{ id = "picture", tip = tr::basic_picture_tip{ lang }, .. } }
             ui::add_separator{ &ui, opts = ui::Opts{ box = ui::Box{ height = ui::fix{ size = t.control_height * 1.5 }, .. }, .. } }
             ui::add_image{ &ui, region = page.picture, opts = ui::Opts{ id = "faded", enabled = false, box = ui::Box{ width = ui::fix{ size = 32.0 }, height = ui::fix{ size = 24.0 }, .. }, .. } }
             ui::end{ &ui, scope = row }
@@ -226,9 +261,9 @@ namespace gallery {
         ui::add_separator{ &ui, opts }
         {
             let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
-            ui::add_label{ &ui, text = "A spacer pushes", opts }
+            ui::add_label{ &ui, text = tr::basic_spacer{ lang }, opts }
             ui::add_spacer{ &ui }
-            if ui::add_button{ &ui, label = "to the end", opts } { page.clicks = page.clicks + 1 }
+            if ui::add_button{ &ui, label = tr::basic_to_the_end{ lang }, opts } { page.clicks = page.clicks + 1 }
             ui::end{ &ui, scope = row }
         }
         ui::end{ &ui, scope = panel }

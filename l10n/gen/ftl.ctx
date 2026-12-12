@@ -1,0 +1,589 @@
+// l10n's generator: reading Fluent. The part of Fluent 1.0 this package takes (the rest is an
+// error that names it): messages with a value, attributes or both; terms (`-brand`); comments,
+// a `#` comment right above an entry being its comment for translators; patterns over several
+// lines, dedented as Fluent does; placeables of a variable (`{ $count }`), a term (`{ -brand }`),
+// a string literal (`{ "{" }`), a number literal, `NUMBER($n, name: value, ...)`; and select
+// expressions on a variable, a NUMBER call or a literal, with keys that are names or numbers and
+// one default (`*[other]`). Not taken: message references, terms' attributes and arguments,
+// functions but NUMBER, a placeable inside a placeable.
+
+use std::{alloc, arena, ascii, fmt, list, slice, utf8}
+
+namespace l10n {
+    namespace gen {
+        type Heap = arena::Arena
+
+        struct Pos { line: u32 = 1, col: u32 = 1 }
+
+        // A pattern: text and placeables, its lines dedented, its end trimmed.
+        struct Pattern { elems: []Elem }
+        union Elem { text{ s: []u8 }, place{ expr: Expr }, indent{ newlines: u32, spaces: u32 } }
+        union Expr {
+            variable{ name: []u8, at: Pos },
+            term{ name: []u8, at: Pos },
+            string{ s: []u8 },
+            number{ text: []u8 },
+            call{ name: []u8, opts: []Opt, at: Pos },              // NUMBER($name, opts)
+            select{ selector: []Expr, variants: []Arm, at: Pos },
+        }
+        struct Opt { name: []u8, value: []u8, at: Pos }
+        struct Arm { key: []u8, numeric: bool, default: bool, value: Pattern, at: Pos }
+        struct Attr { name: []u8, value: Pattern, at: Pos }
+        // An entry: a message, or a term (`-name`). `comment` is the lines of the comment right
+        // above it, without their `# `; `source` its text from its id to its end, which a
+        // translation's `# @source` is the hash of.
+        struct Entry { id: []u8, term: bool, at: Pos, comment: [][]u8, value: ?Pattern, attrs: []Attr, source: []u8 }
+        struct Diag { path: []u8, line: u32, col: u32, message: []u8 }
+        struct Resource { path: []u8, tag: []u8, entries: []Entry }
+
+        struct Parser { text: []u8, at: usize, path: []u8, heap: *mut Heap, diags: list::List(Diag, Heap), failed: bool }
+
+        // A file's entries. What is not Fluent, or not the part taken, is an error in `diags`, and
+        // the parser goes on at the next entry.
+        fn parse_ftl { heap: *mut Heap, path: []u8, tag: []u8, text: []u8, mut diags: list::List(Diag, Heap) } -> Resource {
+            // Carriage returns go: a line ends at its line feed.
+            let mut clean = list::new(u8){ realloc = arena::alloc, heap }
+            for c in text {
+                if c != '\r' { try! list::push{ list = &clean, item = c } }
+            }
+            let mut p = Parser{ text = list::items{ list = clean }, at = 0, path, heap, diags, failed = false }
+            let mut entries = list::new(Entry){ realloc = arena::alloc, heap }
+            let mut comment = list::new([]u8){ realloc = arena::alloc, heap }
+            while p.at < p.text.len {
+                let c = p.text[p.at]
+                if c == '\n' {
+                    comment = list::new([]u8){ realloc = arena::alloc, heap }
+                    p.at = p.at + 1
+                    continue
+                }
+                if c == '#' {
+                    let line = read_line{ &p }
+                    if line.len == 1 or line[1] == ' ' {
+                        try! list::push{ list = &comment, item = if line.len > 2 { line[2..] } else { "" } }
+                    } else {
+                        // `##` and `###` group the entries after them: no entry's comment.
+                        comment = list::new([]u8){ realloc = arena::alloc, heap }
+                    }
+                    continue
+                }
+                if ascii::is_alpha{ c } or c == '-' {
+                    p.failed = false
+                    let entry = parse_entry{ &p, comment = list::items{ list = comment } }
+                    comment = list::new([]u8){ realloc = arena::alloc, heap }
+                    if p.failed {
+                        skip_entry{ &p }
+                        continue
+                    }
+                    try! list::push{ list = &entries, item = entry }
+                    continue
+                }
+                let start = p.at
+                let line = read_line{ &p }
+                if not is_blank{ s = line } {
+                    p.failed = false
+                    fail{ &p, at = start, message = "expected a message, a term or a comment at the start of a line" }
+                }
+            }
+            diags = p.diags
+            return Resource{ path, tag, entries = list::items{ list = entries } }
+        }
+
+        fn fail { mut p: Parser, at: usize, message: []u8 } {
+            if p.failed { return }
+            p.failed = true
+            let pos = find_pos{ text = p.text, at }
+            try! list::push{ list = &p.diags, item = Diag{ path = p.path, line = pos.line, col = pos.col, message = copy_text{ heap = p.heap, s = message } } }
+        }
+
+        fn failf { mut p: Parser, at: usize, message: fmt::Writer(alloc::Error) } {
+            let mut b = utf8::builder{ realloc = arena::alloc, heap = p.heap }
+            try! utf8::push_fmt{ &b, text = message }
+            fail{ &p, at, message = utf8::view{ b }.bytes }
+        }
+
+        // The line and column (from 1, the column in characters) of byte `at`.
+        fn find_pos { text: []u8, at: usize } -> Pos {
+            let mut pos = Pos{ .. }
+            for c in text[..@min(at, text.len)] {
+                if c == '\n' {
+                    pos.line = pos.line + 1
+                    pos.col = 1
+                } else if c < 128 or c >= 192 {
+                    pos.col = pos.col + 1
+                }
+            }
+            return pos
+        }
+
+        fn copy_text { heap: *mut Heap, s: []u8 } -> []u8 {
+            let mut b = utf8::builder{ realloc = arena::alloc, heap }
+            try! utf8::push_bytes{ &b, bytes = s }
+            return utf8::view{ b }.bytes
+        }
+
+        // The rest of the line, and past its line feed.
+        fn read_line { mut p: Parser } -> []u8 {
+            let start = p.at
+            while p.at < p.text.len and p.text[p.at] != '\n' { p.at = p.at + 1 }
+            let line = p.text[start..p.at]
+            if p.at < p.text.len { p.at = p.at + 1 }
+            return line
+        }
+
+        // Past the lines up to the next that starts an entry or a comment.
+        fn skip_entry { mut p: Parser } {
+            while p.at < p.text.len {
+                if p.text[p.at] == '\n' {
+                    let next = p.at + 1
+                    if next < p.text.len and (ascii::is_alpha{ c = p.text[next] } or p.text[next] == '-' or p.text[next] == '#') {
+                        p.at = next
+                        return
+                    }
+                }
+                p.at = p.at + 1
+            }
+        }
+
+        fn is_blank { s: []u8 } -> bool {
+            for c in s {
+                if c != ' ' { return false }
+            }
+            return true
+        }
+
+        fn skip_inline_blank { mut p: Parser } {
+            while p.at < p.text.len and p.text[p.at] == ' ' { p.at = p.at + 1 }
+        }
+
+        fn skip_blank { mut p: Parser } {
+            while p.at < p.text.len and (p.text[p.at] == ' ' or p.text[p.at] == '\n') { p.at = p.at + 1 }
+        }
+
+        fn is_name_char { c: u8 } -> bool {
+            return ascii::is_alnum{ c } or c == '_' or c == '-'
+        }
+
+        // An identifier: a letter, then letters, digits, `_` and `-`. Empty if there is none.
+        fn read_identifier { mut p: Parser } -> []u8 {
+            let start = p.at
+            if p.at >= p.text.len or not ascii::is_alpha{ c = p.text[p.at] } { return "" }
+            while p.at < p.text.len and is_name_char{ c = p.text[p.at] } { p.at = p.at + 1 }
+            return p.text[start..p.at]
+        }
+
+        fn expect_char { mut p: Parser, c: u8, what: []u8 } -> bool {
+            if p.at < p.text.len and p.text[p.at] == c {
+                p.at = p.at + 1
+                return true
+            }
+            failf{ &p, at = p.at, message = @fmt("expected {}", what) }
+            return false
+        }
+
+        fn parse_entry { mut p: Parser, comment: [][]u8 } -> Entry {
+            let start = p.at
+            let at = find_pos{ text = p.text, at = start }
+            let term = p.text[p.at] == '-'
+            if term { p.at = p.at + 1 }
+            let id = read_identifier{ &p }
+            let empty = Entry{ id = "", term, at, comment, value = null, attrs = slice::empty(Attr){}, source = "" }
+            if id.len == 0 {
+                fail{ &p, at = p.at, message = "expected a name: a letter, then letters, digits, `_` and `-`" }
+                return empty
+            }
+            skip_inline_blank{ &p }
+            if not expect_char{ &p, c = '=', what = "`=` after the name" } { return empty }
+            skip_inline_blank{ &p }
+            let value = parse_pattern{ &p }
+            if p.failed { return empty }
+            let mut attrs = list::new(Attr){ realloc = arena::alloc, heap = p.heap }
+            while true {
+                // An attribute: a later line, indented, that starts with `.`.
+                if p.at >= p.text.len or p.text[p.at] != '\n' { break }
+                let mut j = p.at
+                let mut k = j
+                while j < p.text.len and p.text[j] == '\n' {
+                    k = j + 1
+                    while k < p.text.len and p.text[k] == ' ' { k = k + 1 }
+                    if k < p.text.len and p.text[k] == '\n' {
+                        j = k
+                        continue
+                    }
+                    break
+                }
+                if k >= p.text.len or k == j + 1 or p.text[k] != '.' { break }
+                p.at = k + 1
+                let attr_at = find_pos{ text = p.text, at = k }
+                let name = read_identifier{ &p }
+                if name.len == 0 {
+                    fail{ &p, at = p.at, message = "expected an attribute's name after `.`" }
+                    return empty
+                }
+                skip_inline_blank{ &p }
+                if not expect_char{ &p, c = '=', what = "`=` after the attribute's name" } { return empty }
+                skip_inline_blank{ &p }
+                let attr = parse_pattern{ &p }
+                if p.failed { return empty }
+                if attr.elems.len == 0 {
+                    fail{ &p, at = p.at, message = "an attribute needs a value" }
+                    return empty
+                }
+                try! list::push{ list = &attrs, item = Attr{ name, value = attr, at = attr_at } }
+            }
+            if p.at < p.text.len and p.text[p.at] != '\n' {
+                let what = if p.text[p.at] == '}' { "a `}` that closes nothing" } else { "a line that starts with `[`, `*` or `}` outside a select" }
+                failf{ &p, at = p.at, message = @fmt("unexpected {}", what) }
+                return empty
+            }
+            let source = p.text[start..p.at]
+            if p.at < p.text.len { p.at = p.at + 1 }
+            let has_value = value.elems.len > 0
+            if term and not has_value {
+                fail{ &p, at = start, message = "a term needs a value" }
+                return empty
+            }
+            if not has_value and attrs.len == 0 {
+                fail{ &p, at = start, message = "a message needs a value, an attribute or both" }
+                return empty
+            }
+            return Entry{ id, term, at, comment, value = if has_value { value } else { null }, attrs = list::items{ list = attrs }, source }
+        }
+
+        // A pattern from where the parser is to its end: a line that is not indented, an indented
+        // one that starts with `[`, `*`, `.` or `}`, or a `}`.
+        fn parse_pattern { mut p: Parser } -> Pattern {
+            let mut elems = list::new(Elem){ realloc = arena::alloc, heap = p.heap }
+            while p.at < p.text.len and not p.failed {
+                let c = p.text[p.at]
+                if c == '{' {
+                    let expr = parse_placeable{ &p }
+                    if p.failed { break }
+                    try! list::push{ list = &elems, item = Elem::place{ expr } }
+                    continue
+                }
+                if c == '}' { break }
+                if c == '\n' {
+                    // Blank lines, then the next line's indent and first character.
+                    let mut j = p.at
+                    let mut k = j
+                    let mut newlines: u32 = 0
+                    while j < p.text.len and p.text[j] == '\n' {
+                        newlines = newlines + 1
+                        k = j + 1
+                        while k < p.text.len and p.text[k] == ' ' { k = k + 1 }
+                        if k < p.text.len and p.text[k] == '\n' {
+                            j = k
+                            continue
+                        }
+                        break
+                    }
+                    let spaces = k - j - 1
+                    if k >= p.text.len { break }
+                    let next = p.text[k]
+                    // A line that is not indented goes on with the pattern only if it starts a
+                    // placeable (Fluent's block_placeable); one indented, unless it starts with
+                    // `[`, `*`, `.` or `}` (block_text).
+                    if spaces == 0 and next != '{' { break }
+                    if next == '[' or next == '*' or next == '.' or next == '}' { break }
+                    try! list::push{ list = &elems, item = Elem::indent{ newlines, spaces = @as(u32, spaces) } }
+                    p.at = k
+                    continue
+                }
+                let start = p.at
+                while p.at < p.text.len and p.text[p.at] != '{' and p.text[p.at] != '}' and p.text[p.at] != '\n' { p.at = p.at + 1 }
+                try! list::push{ list = &elems, item = Elem::text{ s = p.text[start..p.at] } }
+            }
+            return finish_pattern{ heap = p.heap, elems = list::items{ list = elems } }
+        }
+
+        // Dedents a pattern's lines by the indent they have in common, drops the line break
+        // before a first line that is indented, joins its text and trims its end.
+        fn finish_pattern { heap: *mut Heap, elems: []Elem } -> Pattern {
+            let mut least: u32 = 1 << 30
+            for e in elems {
+                if e is indent{ spaces } { least = @min(least, spaces) }
+            }
+            let mut out = list::new(Elem){ realloc = arena::alloc, heap }
+            let mut b = utf8::builder{ realloc = arena::alloc, heap }
+            let mut has_text = false
+            for e at i in elems {
+                match e {
+                    text{ s } => {
+                        try! utf8::push_bytes{ &b, bytes = s }
+                        has_text = true
+                    }
+                    indent{ newlines, spaces } => {
+                        if i > 0 {
+                            for _ in 0..newlines { try! utf8::push_bytes{ &b, bytes = "\n" } }
+                        }
+                        for _ in 0..spaces - least { try! utf8::push_bytes{ &b, bytes = " " } }
+                        has_text = true
+                    }
+                    place{ expr } => {
+                        let s = utf8::view{ b }.bytes
+                        if has_text and s.len > 0 { try! list::push{ list = &out, item = Elem::text{ s } } }
+                        b = utf8::builder{ realloc = arena::alloc, heap }
+                        has_text = false
+                        try! list::push{ list = &out, item = Elem::place{ expr } }
+                    }
+                }
+            }
+            if has_text {
+                let s = utf8::view{ b }.bytes
+                let mut end = s.len
+                while end > 0 and (s[end - 1] == ' ' or s[end - 1] == '\n') { end = end - 1 }
+                if end > 0 { try! list::push{ list = &out, item = Elem::text{ s = s[..end] } } }
+            }
+            return Pattern{ elems = list::items{ list = out } }
+        }
+
+        fn parse_placeable { mut p: Parser } -> Expr {
+            let open = p.at
+            p.at = p.at + 1
+            skip_blank{ &p }
+            let expr = parse_inline{ &p }
+            if p.failed { return expr }
+            skip_blank{ &p }
+            if p.at + 1 < p.text.len and p.text[p.at] == '-' and p.text[p.at + 1] == '>' {
+                let at = find_pos{ text = p.text, at = open }
+                if expr is term{ name } {
+                    failf{ &p, at = open + 1, message = @fmt("a term (`-{}`) is not a selector: Fluent selects on a term's attribute, which l10n does not take", name) }
+                    return expr
+                }
+                p.at = p.at + 2
+                skip_inline_blank{ &p }
+                let variants = parse_variants{ &p }
+                if p.failed { return expr }
+                skip_blank{ &p }
+                if not expect_char{ &p, c = '}', what = "`}` after the variants" } { return expr }
+                let selector = try! copy_exprs{ heap = p.heap, expr }
+                return Expr::select{ selector, variants, at }
+            }
+            if not expect_char{ &p, c = '}', what = "`}` to close the placeable" } { return expr }
+            return expr
+        }
+
+        fn copy_exprs { heap: *mut Heap, expr: Expr } -> ![]Expr {
+            let mut one = list::new(Expr){ realloc = arena::alloc, heap }
+            try list::push{ list = &one, item = expr }
+            return list::items{ list = one }
+        }
+
+        fn parse_variants { mut p: Parser } -> []Arm {
+            let mut out = list::new(Arm){ realloc = arena::alloc, heap = p.heap }
+            let mut defaults: usize = 0
+            let start = p.at
+            while not p.failed {
+                skip_blank{ &p }
+                if p.at >= p.text.len or p.text[p.at] == '}' { break }
+                let at = find_pos{ text = p.text, at = p.at }
+                let is_default = p.text[p.at] == '*'
+                if is_default { p.at = p.at + 1 }
+                if not expect_char{ &p, c = '[', what = "`[` and a variant's key" } { break }
+                skip_blank{ &p }
+                let key_start = p.at
+                let mut numeric = false
+                let mut key = read_identifier{ &p }
+                if key.len == 0 {
+                    key = read_number{ &p }
+                    numeric = key.len > 0
+                }
+                if key.len == 0 {
+                    fail{ &p, at = key_start, message = "expected a variant's key: a name or a number" }
+                    break
+                }
+                skip_blank{ &p }
+                if not expect_char{ &p, c = ']', what = "`]` after the key" } { break }
+                skip_inline_blank{ &p }
+                let value = parse_pattern{ &p }
+                if p.failed { break }
+                if value.elems.len == 0 {
+                    failf{ &p, at = key_start, message = @fmt("the variant `[{}]` needs a value: Fluent has a pattern after each key", key) }
+                    break
+                }
+                if is_default { defaults = defaults + 1 }
+                try! list::push{ list = &out, item = Arm{ key, numeric, default = is_default, value, at } }
+            }
+            if not p.failed and defaults != 1 {
+                fail{ &p, at = start, message = if defaults == 0 { "a select needs a default variant, `*[key]`" } else { "a select has one default variant, `*[key]`, not more" } }
+            }
+            return list::items{ list = out }
+        }
+
+        // A number literal: `-`, digits, a `.` and digits. Empty if there is none.
+        fn read_number { mut p: Parser } -> []u8 {
+            let start = p.at
+            let mut at = p.at
+            if at < p.text.len and p.text[at] == '-' { at = at + 1 }
+            let digits = at
+            while at < p.text.len and ascii::is_digit{ c = p.text[at] } { at = at + 1 }
+            if at == digits { return "" }
+            if at + 1 < p.text.len and p.text[at] == '.' and ascii::is_digit{ c = p.text[at + 1] } {
+                at = at + 1
+                while at < p.text.len and ascii::is_digit{ c = p.text[at] } { at = at + 1 }
+            }
+            p.at = at
+            return p.text[start..at]
+        }
+
+        fn parse_inline { mut p: Parser } -> Expr {
+            let none = Expr::string{ s = "" }
+            if p.at >= p.text.len {
+                fail{ &p, at = p.at, message = "the file ends inside a placeable" }
+                return none
+            }
+            let at = find_pos{ text = p.text, at = p.at }
+            let c = p.text[p.at]
+            if c == '"' { return parse_string{ &p } }
+            if ascii::is_digit{ c } or (c == '-' and p.at + 1 < p.text.len and ascii::is_digit{ c = p.text[p.at + 1] }) {
+                return Expr::number{ text = read_number{ &p } }
+            }
+            if c == '$' {
+                p.at = p.at + 1
+                let name = read_identifier{ &p }
+                if name.len == 0 { fail{ &p, at = p.at, message = "expected a variable's name after `$`" } }
+                return Expr::variable{ name, at }
+            }
+            if c == '-' {
+                p.at = p.at + 1
+                let name = read_identifier{ &p }
+                if name.len == 0 {
+                    fail{ &p, at = p.at, message = "expected a term's name after `-`" }
+                    return none
+                }
+                if p.at < p.text.len and p.text[p.at] == '.' {
+                    fail{ &p, at = p.at, message = "a term's attribute is not in the part of Fluent l10n takes" }
+                    return none
+                }
+                if p.at < p.text.len and p.text[p.at] == '(' {
+                    fail{ &p, at = p.at, message = "a term's arguments are not in the part of Fluent l10n takes" }
+                    return none
+                }
+                return Expr::term{ name, at }
+            }
+            if c == '{' {
+                fail{ &p, at = p.at, message = "a placeable inside a placeable is not in the part of Fluent l10n takes" }
+                return none
+            }
+            let name = read_identifier{ &p }
+            if name.len == 0 {
+                fail{ &p, at = p.at, message = "expected a variable (`$name`), a term (`-name`), a literal or NUMBER(...)" }
+                return none
+            }
+            if p.at < p.text.len and p.text[p.at] == '(' {
+                if name != "NUMBER" {
+                    failf{ &p, at = p.at - name.len, message = @fmt("`{}` is not a function l10n has: NUMBER is the one", name) }
+                    return none
+                }
+                return parse_call{ &p, at }
+            }
+            failf{ &p, at = p.at - name.len, message = @fmt("`{}` is a reference to a message, which is not in the part of Fluent l10n takes: write its words here, or make it a term (`-{}`)", name, name) }
+            return none
+        }
+
+        fn parse_call { mut p: Parser, at: Pos } -> Expr {
+            let none = Expr::string{ s = "" }
+            p.at = p.at + 1
+            skip_blank{ &p }
+            if p.at >= p.text.len or p.text[p.at] != '$' {
+                fail{ &p, at = p.at, message = "NUMBER takes a variable first, `NUMBER($name)`" }
+                return none
+            }
+            p.at = p.at + 1
+            let name = read_identifier{ &p }
+            if name.len == 0 {
+                fail{ &p, at = p.at, message = "expected a variable's name after `$`" }
+                return none
+            }
+            let mut opts = list::new(Opt){ realloc = arena::alloc, heap = p.heap }
+            while true {
+                skip_blank{ &p }
+                if p.at < p.text.len and p.text[p.at] == ')' {
+                    p.at = p.at + 1
+                    break
+                }
+                if not expect_char{ &p, c = ',', what = "`,` or `)` in NUMBER's arguments" } { return none }
+                skip_blank{ &p }
+                // A `,` may end the arguments (Fluent's argument_list).
+                if p.at < p.text.len and p.text[p.at] == ')' {
+                    p.at = p.at + 1
+                    break
+                }
+                let opt_at = find_pos{ text = p.text, at = p.at }
+                let opt = read_identifier{ &p }
+                if opt.len == 0 {
+                    fail{ &p, at = p.at, message = "expected an option's name: NUMBER($name, name: value)" }
+                    return none
+                }
+                skip_blank{ &p }
+                if not expect_char{ &p, c = ':', what = "`:` after the option's name" } { return none }
+                skip_blank{ &p }
+                let value = if p.at < p.text.len and p.text[p.at] == '"' {
+                    match parse_string{ &p } { string{ s } => s, else => "" }
+                } else {
+                    read_number{ &p }
+                }
+                if p.failed { return none }
+                if value.len == 0 {
+                    fail{ &p, at = p.at, message = "expected an option's value: a string or a number" }
+                    return none
+                }
+                try! list::push{ list = &opts, item = Opt{ name = opt, value, at = opt_at } }
+            }
+            return Expr::call{ name, opts = list::items{ list = opts }, at }
+        }
+
+        // A string literal and its escapes: `\"`, `\\`, `\uXXXX`, `\UXXXXXX`.
+        fn parse_string { mut p: Parser } -> Expr {
+            let none = Expr::string{ s = "" }
+            p.at = p.at + 1
+            let mut b = utf8::builder{ realloc = arena::alloc, heap = p.heap }
+            while true {
+                if p.at >= p.text.len or p.text[p.at] == '\n' {
+                    fail{ &p, at = p.at, message = "a string literal ends at the end of its line, with `\"`" }
+                    return none
+                }
+                let c = p.text[p.at]
+                if c == '"' {
+                    p.at = p.at + 1
+                    break
+                }
+                if c != '\\' {
+                    // The run up to the next escape or the end, at once: a character of several
+                    // bytes is pushed whole.
+                    let start = p.at
+                    while p.at < p.text.len and p.text[p.at] != '"' and p.text[p.at] != '\\' and p.text[p.at] != '\n' { p.at = p.at + 1 }
+                    try! utf8::push_bytes{ &b, bytes = p.text[start..p.at] }
+                    continue
+                }
+                let e = if p.at + 1 < p.text.len { p.text[p.at + 1] } else { 0 }
+                if e == '"' or e == '\\' {
+                    try! utf8::push_bytes{ &b, bytes = p.text[p.at + 1..p.at + 2] }
+                    p.at = p.at + 2
+                    continue
+                }
+                let digits: usize = if e == 'u' { 4 } else if e == 'U' { 6 } else { 0 }
+                if digits == 0 or p.at + 2 + digits > p.text.len {
+                    fail{ &p, at = p.at, message = "an escape in a string literal is `\\\"`, `\\\\`, `\\uXXXX` or `\\UXXXXXX`" }
+                    return none
+                }
+                let mut code: u32 = 0
+                for h in p.text[p.at + 2..p.at + 2 + digits] {
+                    let v: u32 = if ascii::is_digit{ c = h } { h - '0' } else if h >= 'a' and h <= 'f' { h - 'a' + 10 } else if h >= 'A' and h <= 'F' { h - 'A' + 10 } else { 99 }
+                    if v == 99 {
+                        fail{ &p, at = p.at, message = "expected hexadecimal digits in a `\\u` escape" }
+                        return none
+                    }
+                    code = code * 16 + v
+                }
+                if not utf8::is_scalar{ c = code } {
+                    fail{ &p, at = p.at, message = "the escape names no character" }
+                    return none
+                }
+                try! utf8::push_char{ &b, c = code }
+                p.at = p.at + 2 + digits
+            }
+            return Expr::string{ s = utf8::view{ b }.bytes }
+        }
+    }
+}

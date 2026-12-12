@@ -14,6 +14,7 @@ fn build { mut b: Build } {
     build::add_sources{ &b, exe, dir = "../../lib/render" }
     build::add_sources{ &b, exe, dir = "../../lib/render_gl" }
     build::add_sources{ &b, exe, dir = "../../../ui/core" }
+    build::add_sources{ &b, exe, dir = "../../../l10n/runtime" }
     build::add_sources{ &b, exe, dir = "../../../ui/stage" }
     build::add_sources{ &b, exe, dir = "../../../ui/gl/glsl" }
     build::add_sources{ &b, exe, dir = "../../lib/audio" }

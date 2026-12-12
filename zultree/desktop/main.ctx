@@ -11,6 +11,8 @@
 //   --token TOKEN        the token to say hello with, instead of the local one
 //   --thread ID          the thread to open at the start
 //   --font PATH          the font (default: the platform's, C:/Windows/Fonts/segoeui.ttf on Windows)
+//   --lang TAG           the language, a BCP 47 tag: en, de-AT, en-XA (the test language); default
+//                        the OS's languages. The words are strings/*.ftl
 //   --theme dark|light|system   zultree's palettes (theme.ctx); system follows the OS's choice as it
 //                     changes (default)
 //   --scale S            device pixels a logical unit; in a window, the monitor's scale times S
@@ -40,13 +42,9 @@ const SERVER_DEFAULT: []u8 = "127.0.0.1:7421"
 const FONT_WINDOWS: [2][]u8 = ["C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf"]
 const FONT_MACOS: [2][]u8 = ["/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/Helvetica.ttc"]
 const FONT_LINUX: [3][]u8 = ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf"]
-// Faces for what the font lacks: symbols (●, →) and CJK text.
-const FALLBACK_WINDOWS: [2][]u8 = ["C:/Windows/Fonts/seguisym.ttf", "C:/Windows/Fonts/msyh.ttc"]
-const FALLBACK_MACOS: [1][]u8 = ["/System/Library/Fonts/PingFang.ttc"]
-const FALLBACK_LINUX: [1][]u8 = ["/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"]
 
 struct Options {
-    server: []u8, data: ?[]u8, token: ?[]u8, font: ?[]u8, shot: ?[]u8, thread: u64,
+    server: []u8, data: ?[]u8, token: ?[]u8, font: ?[]u8, shot: ?[]u8, lang: ?[]u8, thread: u64,
     headless: bool, theme: ui::ThemeChoice,
     scale: f32, width: f32, height: f32,
     wait: f32,                      // headless: seconds to draw for; 0: two frames
@@ -54,7 +52,7 @@ struct Options {
 
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mut threads: Threads, mut random: Random, mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args } -> i32 {
     let opts = read_options{ &io, args } ifnull {
-        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree [--server HOST:PORT] [--data DIR] [--token TOKEN] [--thread ID] [--font PATH] [--theme dark|light|system] [--scale S] [--size WxH] [--headless] [--wait S] [--shot PATH]" } }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree [--server HOST:PORT] [--data DIR] [--token TOKEN] [--thread ID] [--font PATH] [--lang TAG] [--theme dark|light|system] [--scale S] [--size WxH] [--headless] [--wait S] [--shot PATH]" } }
         return 2
     }
     let address = net::parse_address{ text = opts.server } iferr {
@@ -92,10 +90,10 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mu
         io::print_fmt{ &io, text = @fmt("zultree: no font it can read at {}. Pass --font PATH to a TrueType or OpenType file.\n", font.path) }
         return 1
     }
-    let fallbacks: [][]u8 = match target::OS { windows => FALLBACK_WINDOWS[..], macos => FALLBACK_MACOS[..], linux => FALLBACK_LINUX[..] }
-    for p in fallbacks {
-        if let extra = ui_fonts::add_face_file{ &lib, path = p, index = 0 } iferr { null } { ui_fonts::add_fallback{ &lib, face = extra } }
-    }
+    // The language, the one asked for or else the OS's list; and the faces for what the font
+    // lacks (symbols such as ● and →, CJK text), the language's CJK face first.
+    let lang = if let tag = opts.lang { pick_tag{ tag } } else { ui_sdl::get_preferred_languages{ &sdl } }
+    _ = ui_fonts::add_fallback_files{ &lib, script = l10n::get_script_for{ lang } }
 
     // The client's data and the mailbox it shares with the connection's task, from std's heap.
     let mut h = heap::new{ &mem }
@@ -111,7 +109,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mu
         client::follow{ client = &app.client, &mailbox, &mem, thread = opts.thread } iferr {}
     }
     let mut log: [16384]u8
-    let code = run{ &io, &sdl, &lib, &threads, &mem, &mailbox, face, &heap, &fs, app, opts, log = log[..] } iferr err{ error } {
+    let code = run{ &io, &sdl, &lib, &threads, &mem, &mailbox, face, &heap, &fs, app, opts, lang, log = log[..] } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("zultree: failed: {}\n", error) }
         match error {
             ui_gl::compile_failed{ shader, log_len } => { io::print_fmt{ &io, text = @fmt("{}:\n{}\n", shader, log[..log_len]) } }
@@ -133,7 +131,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mu
 
 fn read_options { mut io: Io, args: Args } -> ?Options {
     let mut o = Options{
-        server = SERVER_DEFAULT, data = null, token = null, font = null, shot = null, thread = 0, headless = false, theme = ui::ThemeChoice::system,
+        server = SERVER_DEFAULT, data = null, token = null, font = null, shot = null, lang = null, thread = 0, headless = false, theme = ui::ThemeChoice::system,
         scale = 1.0, width = WIDTH_DEFAULT, height = HEIGHT_DEFAULT, wait = 0.0,
     }
     let mut i: usize = 0
@@ -162,6 +160,12 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
             o.thread = @as(u64, n)
         } else if slice::eq_bytes{ a, b = "--font" } {
             o.font = v
+        } else if slice::eq_bytes{ a, b = "--lang" } {
+            if l10n::make_tag{ text = v } == null {
+                io::print_fmt{ &io, text = @fmt("zultree: {} is not a language tag\n", v) }
+                return null
+            }
+            o.lang = v
         } else if slice::eq_bytes{ a, b = "--shot" } {
             o.shot = v
         } else if slice::eq_bytes{ a, b = "--theme" } {
@@ -234,7 +238,7 @@ struct Shell {
 
 fn run {
     mut io: Io, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, mut threads: Threads, mut mem: Mem, mut mailbox: sync::Guarded(client::Mailbox),
-    face: ui_fonts::Face, mut heap: arena::Arena, mut fs: Fs, app: desk::App, opts: Options, log: []mut u8,
+    face: ui_fonts::Face, mut heap: arena::Arena, mut fs: Fs, app: desk::App, opts: Options, lang: l10n::Lang, log: []mut u8,
 } -> !i32 {
     try ui_sdl::init{ &sdl }
     defer ui_sdl::quit{ &sdl }
@@ -244,6 +248,7 @@ fn run {
         width = if opts.headless { 64 } else { width }, height = if opts.headless { 64 } else { height },
         hidden = opts.headless, resizable = not opts.headless, clipboard = 65536 }
     defer ui_sdl::close_window{ &sdl, &host }
+    ui_sdl::set_window_title{ &sdl, host, title = tr::window_title{ lang } }
     if not opts.headless { ui_sdl::set_swap_interval{ &sdl, interval = 1 } iferr {} }
     let mut dev = try ui_gl::open{ get_proc = ui_sdl::get_gl_proc{ &sdl, _ }, realloc = arena::alloc, &heap, options = ui_gl::Options{ .. }, log }
     defer ui_gl::close{ &dev }
@@ -254,6 +259,7 @@ fn run {
     let provider = ui_fonts::get_provider{ lib = &lib }
     ui::set_provider{ &ui, provider }
     ui.theme.font = text_font
+    ui.lang = lang
     let system_dark = ui_sdl::get_system_theme{ &sdl, &host } == ui_sdl::SystemTheme::dark
     let dark = ui::is_choice_dark{ choice = opts.theme, system_dark }
     ui::set_theme{ &ui, theme = desk::make_zultree_theme{ choice = opts.theme, system_dark } }
@@ -433,4 +439,10 @@ fn write_shot { mut shell: Shell, mut io: Io, mut fs: Fs, mut heap: arena::Arena
     }
     io::print_fmt{ &io, text = @fmt("zultree: wrote {} ({}x{})\n", path, width, height) }
     return true
+}
+
+// The chain for a tag the command line gave, checked when it was read.
+fn pick_tag { tag: []u8 } -> l10n::Lang {
+    let tags: [1][]u8 = [tag]
+    return l10n::pick{ tags = tags[..] }
 }

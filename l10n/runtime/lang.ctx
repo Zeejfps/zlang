@@ -1,0 +1,280 @@
+// l10n's run time: the language chain a program asks its messages in. What a program adds to
+// its sources (`build::add_sources{ &b, exe, dir = "../l10n/runtime" }`) for the generated
+// strings and for `l10n::pick`; the package's whole story is at the top of l10n/build/generate.ctx.
+//
+// A tag is BCP 47's language[-Script][-REGION], the part this package reads: `pt-BR`, `zh-Hant`,
+// `sr-Latn-RS`. Anything after (variants, extensions, a POSIX `.UTF-8` or `@euro`) is dropped,
+// and `C` and `POSIX` name no language.
+
+use std::{ascii, fmt, slice}
+
+namespace l10n {
+    // The most tags a chain holds, and the longest tag (`zh-Hant-TW` is 10, `und-Latn-419` 12).
+    const MAX_TAGS: usize = 12
+    const MAX_TAG: usize = 15
+
+    // A tag, normalized: the language in lower case, the script in title case, the region in
+    // upper case, joined with `-`.
+    struct Tag { bytes: [15]u8 = [0; 15], len: u8 = 0 }
+
+    // A chain of languages, most wanted first, which `pick` builds: a message comes from the first
+    // language in it that has the message. `numbers` is the index in NUMBER_FORMATS of how the
+    // chain's first language writes numbers (0 is English's, which a Lang of zeros has). A Lang of
+    // zeros, which has no tag, is English.
+    struct Lang { tags: [12]Tag = [Tag{ .. }; 12], count: u8 = 0, numbers: u16 = 0 }
+
+    // What CJK fallback face a chain wants, by its first CJK language (`get_script_for`).
+    enum Script: u8 { other, japanese, chinese_simplified, chinese_traditional, korean }
+
+    // A pair of tags, or of a tag and a script, from CLDR (cldr_tables.ctx): a parent locale, a
+    // likely script. Sorted by `tag`, by its bytes.
+    struct TagPair { tag: []u8, other: []u8 }
+
+    // The chain for a list of tags, most wanted first (the program's setting, or the OS's list,
+    // `ui_sdl::get_preferred_languages`): each tag, then the forms it falls back to, CLDR's way:
+    // `pt-BR`, `pt`; `zh-TW`, `zh-Hant-TW`, `zh-Hant` (and not `zh`, which is Simplified); `es-MX`,
+    // `es-419`, `es`; `en-GB`, `en-001`, `en`; and last `en`, which every program has. A tag given
+    // twice, or reached twice, is in the chain once; one this package cannot read is skipped. Past
+    // MAX_TAGS the rest is dropped; `en` is then not written in the chain, but a message no tag of
+    // it has is still English's (`find_lang`), so a full chain loses none of the tags asked for.
+    fn pick { tags: [][]u8 } -> Lang {
+        let mut lang = Lang{ .. }
+        for raw in tags {
+            let tag = make_tag{ text = raw } ifnull { continue }
+            add_chain{ &lang, tag }
+        }
+        let en = make_tag{ text = "en" } ifnull { return lang }
+        add_tag{ &lang, tag = en }
+        lang.numbers = find_number_format{ lang }
+        return lang
+    }
+
+    // The tag at i of the chain (i below lang.count), as text.
+    fn get_tag { lang: *Lang, i: usize } -> []u8 {
+        return lang.tags[i].bytes[..lang.tags[i].len]
+    }
+
+    fn view_tag { tag: *Tag } -> []u8 {
+        return tag.bytes[..tag.len]
+    }
+
+    // Writes the chain, its tags joined with `, `.
+    fn write_chain(E: error) { put: fmt::Put(E), lang: Lang } -> E! {
+        for i in 0..@as(usize, lang.count) {
+            if i > 0 { try put{ bytes = ", " } }
+            try put{ bytes = get_tag{ lang = &lang, i } }
+        }
+    }
+
+    // Which CJK face the chain wants: by its first language written in Han characters, Kana or
+    // Hangul (its script, or CLDR's likely script for it): Japanese, Simplified or Traditional
+    // Chinese, Korean; `other` when it has none. The program adds the face (ui/AGENTS.md, Fonts).
+    fn get_script_for { lang: Lang } -> Script {
+        for i in 0..@as(usize, lang.count) {
+            let tag = get_tag{ lang = &lang, i }
+            let parts = split_tag{ tag }
+            let script = if parts.script.len > 0 { parts.script } else { find_likely_script{ tag } }
+            if script == "Jpan" { return Script::japanese }
+            if script == "Kore" { return Script::korean }
+            if script == "Hans" { return Script::chinese_simplified }
+            if script == "Hant" { return Script::chinese_traditional }
+        }
+        return Script::other
+    }
+
+    // A tag read from text, normalized, or null for text that names no language: `C`, `POSIX`,
+    // an empty or malformed tag. `_` separates as `-` does (POSIX's `pt_BR.UTF-8`).
+    fn make_tag { text: []u8 } -> ?Tag {
+        let mut end = text.len
+        for c at i in text {
+            if c == '.' or c == '@' {
+                end = i
+                break
+            }
+        }
+        let mut tag = Tag{ .. }
+        let mut part: usize = 0              // 0: the language, 1: a script or a region, 2: a region
+        let mut has_script = false
+        let mut has_region = false
+        let mut start: usize = 0
+        for i in 0..end + 1 {
+            if i < end and text[i] != '-' and text[i] != '_' { continue }
+            let piece = text[start..i]
+            start = i + 1
+            if part == 0 {
+                if piece.len < 2 or piece.len > 3 or not is_letters{ s = piece } { return null }
+                add_piece{ &tag, s = piece, case = 0 }
+                part = 1
+                continue
+            }
+            if piece.len == 4 and is_letters{ s = piece } and not has_script and not has_region {
+                add_piece{ &tag, s = piece, case = 1 }
+                has_script = true
+            } else if ((piece.len == 2 and is_letters{ s = piece }) or (piece.len == 3 and is_digits{ s = piece })) and not has_region {
+                add_piece{ &tag, s = piece, case = 2 }
+                has_region = true
+            } else {
+                break
+            }
+        }
+        if tag.len == 0 { return null }
+        return tag
+    }
+
+    // The parent CLDR gives a tag: the parentLocales exception (`es-MX` to `es-419`), else the tag
+    // without its last part, but a script that is not the language's likely one has none
+    // (`zh-Hant`'s parent is the root, not `zh`). A language SCRIPTS does not list is written in
+    // one script in CLDR, so a script named with it is its own (`de-Latn` to `de`). Null for a
+    // language alone, and for the root.
+    fn get_parent { tag: []u8 } -> ?Tag {
+        let found = find_pair{ pairs = PARENTS[..], tag }
+        if found != null {
+            if found == "root" or found == "und" { return null }
+            return make_tag{ text = found }
+        }
+        let parts = split_tag{ tag }
+        if parts.region.len > 0 {
+            return make_tag{ text = tag[..tag.len - parts.region.len - 1] }
+        }
+        if parts.script.len > 0 {
+            let likely = find_likely_script{ tag = parts.language }
+            if likely.len > 0 and likely != parts.script { return null }
+            return make_tag{ text = parts.language }
+        }
+        return null
+    }
+
+    // CLDR's likely script for a tag without one (`zh-TW`: Hant, `ja`: Jpan), from the pairs
+    // cldr_tables.ctx keeps (the languages written in more than one script, and Han, Kana and
+    // Hangul): the tag's own entry, else its language's. Empty when CLDR's table has neither.
+    fn find_likely_script { tag: []u8 } -> []u8 {
+        let parts = split_tag{ tag }
+        if parts.region.len > 0 {
+            let mut buf: [15]u8
+            let n = parts.language.len
+            slice::copy(u8){ dst = buf[..n], src = parts.language }
+            buf[n] = '-'
+            slice::copy(u8){ dst = buf[n + 1..n + 1 + parts.region.len], src = parts.region }
+            let found = find_pair{ pairs = SCRIPTS[..], tag = buf[..n + 1 + parts.region.len] }
+            if found != null { return found }
+        }
+        return find_pair{ pairs = SCRIPTS[..], tag = parts.language } ifnull ""
+    }
+
+    // The `other` of the pair whose tag is `tag`, by binary search, or null.
+    fn find_pair { pairs: []TagPair, tag: []u8 } -> ?[]u8 {
+        let mut lo: usize = 0
+        let mut hi = pairs.len
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            let order = compare_bytes{ a = pairs[mid].tag, b = tag }
+            if order == 0 { return pairs[mid].other }
+            if order < 0 { lo = mid + 1 } else { hi = mid }
+        }
+        return null
+    }
+
+    // -1, 0 or 1 as a's bytes sort before, with or after b's.
+    fn compare_bytes { a: []u8, b: []u8 } -> i32 {
+        let n = @min(a.len, b.len)
+        for i in 0..n {
+            if a[i] < b[i] { return -1 }
+            if a[i] > b[i] { return 1 }
+        }
+        if a.len < b.len { return -1 }
+        if a.len > b.len { return 1 }
+        return 0
+    }
+
+    // A normalized tag's parts, each empty when it has none.
+    struct TagParts { language: []u8, script: []u8, region: []u8 }
+
+    fn split_tag { tag: []u8 } -> TagParts {
+        let mut parts = TagParts{ language = tag, script = "", region = "" }
+        let mut start: usize = 0
+        let mut part: usize = 0
+        for i in 0..tag.len + 1 {
+            if i < tag.len and tag[i] != '-' { continue }
+            let piece = tag[start..i]
+            if part == 0 {
+                parts.language = piece
+            } else if piece.len == 4 {
+                parts.script = piece
+            } else {
+                parts.region = piece
+            }
+            part = part + 1
+            start = i + 1
+        }
+        return parts
+    }
+
+    // The tag, then CLDR's forms of it with its likely script (`zh-TW`: `zh-Hant-TW`) and its
+    // parents.
+    fn add_chain { mut lang: Lang, tag: Tag } {
+        add_tag{ &lang, tag }
+        let mut at = tag
+        let text = view_tag{ tag = &tag }
+        let parts = split_tag{ tag = text }
+        if parts.script.len == 0 and parts.region.len > 0 {
+            let script = find_likely_script{ tag = text }
+            if script.len > 0 and script != find_likely_script{ tag = parts.language } {
+                let mut long = Tag{ .. }
+                add_piece{ tag = &long, s = parts.language, case = 0 }
+                add_piece{ tag = &long, s = script, case = 1 }
+                add_piece{ tag = &long, s = parts.region, case = 2 }
+                add_tag{ &lang, tag = long }
+                at = long
+            }
+        }
+        for _ in 0..MAX_TAGS {
+            let parent = get_parent{ tag = view_tag{ tag = &at } } ifnull { return }
+            add_tag{ &lang, tag = parent }
+            at = parent
+        }
+    }
+
+    // Adds a tag the chain lacks, while there is room.
+    fn add_tag { mut lang: Lang, tag: Tag } {
+        if has_tag{ lang, tag } or lang.count >= @as(u8, MAX_TAGS) { return }
+        lang.tags[lang.count] = tag
+        lang.count = lang.count + 1
+    }
+
+    fn has_tag { lang: Lang, tag: Tag } -> bool {
+        for t in lang.tags[..lang.count] {
+            if t == tag { return true }
+        }
+        return false
+    }
+
+    // A part of a tag, after a `-` if one comes before it: case 0 lower, 1 title, 2 upper.
+    fn add_piece { mut tag: Tag, s: []u8, case: u8 } {
+        let mut n = @as(usize, tag.len)
+        if n + s.len + 1 > MAX_TAG { return }
+        if n > 0 {
+            tag.bytes[n] = '-'
+            n = n + 1
+        }
+        for c at i in s {
+            let upper = case == 2 or (case == 1 and i == 0)
+            tag.bytes[n] = if upper { ascii::to_upper{ c } } else { ascii::to_lower{ c } }
+            n = n + 1
+        }
+        tag.len = @as(u8, n)
+    }
+
+    fn is_letters { s: []u8 } -> bool {
+        for c in s {
+            if not ascii::is_alpha{ c } { return false }
+        }
+        return true
+    }
+
+    fn is_digits { s: []u8 } -> bool {
+        for c in s {
+            if not ascii::is_digit{ c } { return false }
+        }
+        return true
+    }
+}

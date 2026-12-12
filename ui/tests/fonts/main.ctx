@@ -922,3 +922,31 @@ fn retires_runs_from_a_full_run_cache { mut t: Test, mut io: Io, mut fs: Fs, mut
     ui_fonts::close{ lib = &full }
     ui_fonts::close{ &lib }
 }
+
+// add_fallback_files counts only the faces it made fallbacks: with the library's fallbacks full,
+// it adds none and says so.
+#test
+fn adds_no_fallback_file_past_the_fallbacks_room { mut t: Test, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut fonts: ui_fonts::Fonts } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } }
+    // The test means something only where the platform has a fallback file.
+    let list = ui_fonts::list_fallback_files{ script = l10n::Script::other }
+    let mut readable = false
+    for f in list.files[..list.count] {
+        let face = ui_fonts::add_face_file{ &lib, path = f.path, index = f.index } iferr { continue }
+        ui_fonts::release_face{ &lib, face }
+        readable = true
+        break
+    }
+    if not readable {
+        test::skip{ &t, why = "no platform fallback font file to add" }
+        return
+    }
+    for _ in 0..ui_fonts::MAX_FALLBACKS {
+        let face = try add_latin{ &t, &fs, &proc, &lib }
+        ui_fonts::add_fallback{ &lib, face }
+    }
+    @require(&t, lib.fallback_count == 8)
+    @expect(&t, ui_fonts::add_fallback_files{ &lib, script = l10n::Script::other } == 0)
+    @expect(&t, lib.fallback_count == 8)
+}

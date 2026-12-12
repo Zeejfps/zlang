@@ -14,26 +14,24 @@ namespace gallery {
         email: [96]u8, email_len: usize,
         secret: [32]u8, secret_len: usize,
         pin: [8]u8, pin_len: usize,
-        long: [256]u8, long_len: usize,
+        long: [512]u8, long_len: usize,
         entered: [96]u8, entered_len: usize,
         count: f32, price: f32, scale: f32,
+        seeded: bool,                       // the fields hold their starting text, in the language of the frame that first showed them
     }
-
-    const LONG_TEXT: []u8 = "A line much longer than its field: click in it and press End, or drag past its edge, and it scrolls with the caret."
 
     fn make_text_page {} -> TextPage {
         let mut page: TextPage
-        fill_buffer{ into = page.name[..], len = &page.name_len, text = "Ada Lovelace" }
-        fill_buffer{ into = page.secret[..], len = &page.secret_len, text = "hunter2" }
-        fill_buffer{ into = page.long[..], len = &page.long_len, text = LONG_TEXT }
         page.count = 12.0
         page.price = 9.75
         page.scale = 1.5
         return page
     }
 
+    // As much of text as fits, cut where a character starts.
     fn fill_buffer { into: []mut u8, mut len: usize, text: []u8 } {
-        let n = if text.len < into.len { text.len } else { into.len }
+        let mut n = if text.len < into.len { text.len } else { into.len }
+        while n < text.len and n > 0 and text[n] >= 128 and text[n] < 192 { n = n - 1 }
         slice::copy(u8){ dst = into[..n], src = text[..n] }
         len = n
     }
@@ -43,6 +41,14 @@ namespace gallery {
 
     fn show_text_page { mut ui: ui::Ui, mut page: TextPage } {
         let t = ui.theme
+        // The fields' starting text is the language's: given on the first frame the page is shown.
+        if not page.seeded {
+            let lang = ui.lang
+            fill_buffer{ into = page.name[..], len = &page.name_len, text = tr::text_start_name{ lang } }
+            fill_buffer{ into = page.secret[..], len = &page.secret_len, text = tr::text_start_secret{ lang } }
+            fill_buffer{ into = page.long[..], len = &page.long_len, text = tr::text_start_long{ lang } }
+            page.seeded = true
+        }
         let columns = ui::begin_row{ &ui, opts = ui::Opts{ id = "text", box = ui::Box{ width = ui::GROW, align_y = ui::Align::start, gap = t.gap * 2.0, .. }, .. } }
         {
             let left = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = t.gap * 2.0, .. }, .. } }
@@ -58,50 +64,58 @@ namespace gallery {
         ui::end{ &ui, scope = columns }
     }
 
-    // A row of a label in a fixed width and what follows it, which the caller adds and ends.
-    fn begin_labelled { mut ui: ui::Ui, label: []u8, enabled: bool } -> ui::Scope {
-        let t = ui.theme
+    // A row of a label in a column `width` wide (measure_column) and what follows it, which the
+    // caller adds and ends.
+    fn begin_labelled { mut ui: ui::Ui, label: []u8, enabled: bool, width: f32 } -> ui::Scope {
         let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
-        ui::add_label{ &ui, text = label, opts = ui::Opts{ enabled, box = ui::Box{ width = ui::fix{ size = t.font_size * 6.5 }, .. }, .. } }
+        ui::add_label{ &ui, text = label, opts = ui::Opts{ enabled, box = ui::Box{ width = ui::fix{ size = width }, .. }, .. } }
         return row
     }
 
     fn show_fields { mut ui: ui::Ui, mut page: TextPage } {
-        let panel = begin_section{ &ui, id = "fields", title = "Text fields" }
+        let lang = ui.lang
+        let panel = begin_section{ &ui, id = "fields", title = tr::text_fields{ lang } }
+        let labels: [5][]u8 = [tr::text_name{ lang }, tr::text_email{ lang }, tr::text_password{ lang }, tr::text_pin{ lang }, tr::text_read_only{ lang }]
+        let width = measure_column{ &ui, labels = labels[..], least = ui.theme.font_size * 6.5 }
         let mut entered = false
         {
-            let row = begin_labelled{ &ui, label = "Name", enabled = true }
+            let row = begin_labelled{ &ui, label = tr::text_name{ lang }, enabled = true, width }
             let mut name = ui::TextBuf{ bytes = page.name[..], len = page.name_len }
-            if ui::add_text_field{ &ui, label = "name", text = &name, rules = ui::TextRules{ hint = "Your name", .. }, opts = ui::Opts{ tip = "Enter shows it below", .. } } { entered = true }
+            if ui::add_text_field{ &ui, label = "name", text = &name, rules = ui::TextRules{ hint = tr::text_name_hint{ lang }, .. }, opts = ui::Opts{ tip = tr::text_name_tip{ lang }, .. } } { entered = true }
             page.name_len = name.len
             ui::end{ &ui, scope = row }
         }
         {
-            let row = begin_labelled{ &ui, label = "Email", enabled = true }
+            let row = begin_labelled{ &ui, label = tr::text_email{ lang }, enabled = true, width }
             let mut email = ui::TextBuf{ bytes = page.email[..], len = page.email_len }
-            _ = ui::add_text_field{ &ui, label = "email", text = &email, rules = ui::TextRules{ hint = "name@example.com", filter = is_email_char, .. }, opts = ui::Opts{ tip = "No spaces", .. } }
+            _ = ui::add_text_field{ &ui, label = "email", text = &email, rules = ui::TextRules{ hint = tr::text_email_hint{ lang }, filter = is_email_char, .. }, opts = ui::Opts{ tip = tr::text_email_tip{ lang }, .. } }
             page.email_len = email.len
             ui::end{ &ui, scope = row }
         }
         {
-            let row = begin_labelled{ &ui, label = "Password", enabled = true }
+            let row = begin_labelled{ &ui, label = tr::text_password{ lang }, enabled = true, width }
             let mut secret = ui::TextBuf{ bytes = page.secret[..], len = page.secret_len }
-            _ = ui::add_text_field{ &ui, label = "password", text = &secret, rules = ui::TextRules{ password = true, hint = "Masked", .. }, opts = ui::Opts{ .. } }
+            _ = ui::add_text_field{ &ui, label = "password", text = &secret, rules = ui::TextRules{ password = true, hint = tr::text_password_hint{ lang }, .. }, opts = ui::Opts{ .. } }
             page.secret_len = secret.len
             ui::end{ &ui, scope = row }
         }
         {
-            let row = begin_labelled{ &ui, label = "PIN", enabled = true }
+            let row = begin_labelled{ &ui, label = tr::text_pin{ lang }, enabled = true, width }
             let mut pin = ui::TextBuf{ bytes = page.pin[..], len = page.pin_len }
-            _ = ui::add_text_field{ &ui, label = "pin", text = &pin, rules = ui::TextRules{ hint = "4 digits", max_chars = 4, filter = is_pin_char, .. }, opts = ui::Opts{
-                box = ui::Box{ width = ui::fix{ size = ui.theme.control_height * 3.0 }, .. }, tip = "Digits only, four at most", .. } }
+            // As wide as three controls are high, or as its hint and the field's padding.
+            let pin_width = @max(ui.theme.control_height * 3.0, measure_units{ &ui, text = tr::text_pin_hint{ lang }, size = ui.theme.font_size } + ui.theme.padding * 2.0 + ui.theme.border_width * 2.0)
+            _ = ui::add_text_field{ &ui, label = "pin", text = &pin, rules = ui::TextRules{ hint = tr::text_pin_hint{ lang }, max_chars = 4, filter = is_pin_char, .. }, opts = ui::Opts{
+                box = ui::Box{ width = ui::fix{ size = pin_width }, .. }, tip = tr::text_pin_tip{ lang }, .. } }
             page.pin_len = pin.len
             ui::end{ &ui, scope = row }
         }
         {
-            let row = begin_labelled{ &ui, label = "Read only", enabled = false }
-            let mut fixed: [24]u8 = "Not enabled: no editing."
-            let mut off = ui::TextBuf{ bytes = fixed[..], len = 24 }
+            let row = begin_labelled{ &ui, label = tr::text_read_only{ lang }, enabled = false, width }
+            // Its text is the language's, every frame: nothing edits it.
+            let mut fixed: [256]u8
+            let mut fixed_len: usize = 0
+            fill_buffer{ into = fixed[..], len = &fixed_len, text = tr::text_read_only_text{ lang } }
+            let mut off = ui::TextBuf{ bytes = fixed[..], len = fixed_len }
             _ = ui::add_text_field{ &ui, label = "read only", text = &off, rules = ui::TextRules{ .. }, opts = ui::Opts{ enabled = false, .. } }
             ui::end{ &ui, scope = row }
         }
@@ -114,9 +128,9 @@ namespace gallery {
         }
         ui::add_separator{ &ui, opts = ui::Opts{ .. } }
         if page.entered_len > 0 {
-            ui::write_fmt{ &ui, text = @fmt("Entered: {}", page.entered[..page.entered_len]) }
+            ui::write_fmt{ &ui, text = tr::text_entered{ lang, name = page.entered[..page.entered_len], _ } }
         } else {
-            ui::write_fmt{ &ui, text = @fmt("Press Enter in the name field") }
+            ui::write_fmt{ &ui, text = @fmt("{}", tr::text_press_enter{ lang }) }
         }
         let text = ui::take_text{ &ui }
         ui::add_label{ &ui, text, opts = ui::Opts{ .. } }
@@ -124,34 +138,38 @@ namespace gallery {
     }
 
     fn show_more_fields { mut ui: ui::Ui, mut page: TextPage } {
-        let panel = begin_section{ &ui, id = "long text", title = "A long text, scrolled with its caret" }
+        let lang = ui.lang
+        let panel = begin_section{ &ui, id = "long text", title = tr::text_long{ lang } }
         let mut long = ui::TextBuf{ bytes = page.long[..], len = page.long_len }
         _ = ui::add_text_field{ &ui, label = "long", text = &long, rules = ui::TextRules{ .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
         page.long_len = long.len
-        ui::write_fmt{ &ui, text = @fmt("{} of {} bytes used", page.long_len, page.long.len) }
+        ui::write_fmt{ &ui, text = tr::text_bytes_used{ lang, used = @as(i64, page.long_len), size = @as(i64, page.long.len), _ } }
         let text = ui::take_text{ &ui }
         ui::add_label{ &ui, text, opts = ui::Opts{ enabled = false, .. } }
         ui::end{ &ui, scope = panel }
     }
 
     fn show_numbers { mut ui: ui::Ui, mut page: TextPage } {
-        let panel = begin_section{ &ui, id = "numbers", title = "Numbers: drag sideways, or click and type" }
+        let lang = ui.lang
+        let panel = begin_section{ &ui, id = "numbers", title = tr::text_numbers{ lang } }
+        let labels: [3][]u8 = [tr::text_count{ lang }, tr::text_price{ lang }, tr::text_scale{ lang }]
+        let width = measure_column{ &ui, labels = labels[..], least = ui.theme.font_size * 6.5 }
         {
-            let row = begin_labelled{ &ui, label = "Count", enabled = true }
-            _ = ui::add_number{ &ui, label = "count", value = &page.count, range = ui::Range{ min = 0.0, max = 100.0, step = 1.0, digits = 0 }, opts = ui::Opts{ tip = "0 to 100", .. } }
+            let row = begin_labelled{ &ui, label = tr::text_count{ lang }, enabled = true, width }
+            _ = ui::add_number{ &ui, label = "count", value = &page.count, range = ui::Range{ min = 0.0, max = 100.0, step = 1.0, digits = 0 }, opts = ui::Opts{ tip = tr::text_count_tip{ lang }, .. } }
             ui::end{ &ui, scope = row }
         }
         {
-            let row = begin_labelled{ &ui, label = "Price", enabled = true }
+            let row = begin_labelled{ &ui, label = tr::text_price{ lang }, enabled = true, width }
             _ = ui::add_number{ &ui, label = "price", value = &page.price, range = ui::Range{ min = 0.0, max = 1000.0, step = 0.25, digits = 2 }, opts = ui::Opts{ .. } }
             ui::end{ &ui, scope = row }
         }
         {
-            let row = begin_labelled{ &ui, label = "Scale", enabled = false }
+            let row = begin_labelled{ &ui, label = tr::text_scale{ lang }, enabled = false, width }
             _ = ui::add_number{ &ui, label = "scale", value = &page.scale, range = ui::Range{ min = 0.5, max = 4.0, step = 0.25, digits = 2 }, opts = ui::Opts{ enabled = false, .. } }
             ui::end{ &ui, scope = row }
         }
-        ui::write_fmt{ &ui, text = @fmt("Count {:.0}, price {:.2}", page.count, page.price) }
+        ui::write_fmt{ &ui, text = tr::text_count_price{ lang, count = @as(f64, page.count), price = @as(f64, page.price), _ } }
         let text = ui::take_text{ &ui }
         ui::add_label{ &ui, text, opts = ui::Opts{ .. } }
         ui::end{ &ui, scope = panel }

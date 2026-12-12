@@ -38,10 +38,17 @@ namespace ui {
             edit_hex{ &ui, &value, enabled = opts.enabled, tab_stop = opts.tab_stop }
             end{ &ui, scope = top }
         }
-        edit_channel{ &ui, letter = "R", name = "r", channel = &value.r, enabled = opts.enabled, tab_stop = opts.tab_stop }
-        edit_channel{ &ui, letter = "G", name = "g", channel = &value.g, enabled = opts.enabled, tab_stop = opts.tab_stop }
-        edit_channel{ &ui, letter = "B", name = "b", channel = &value.b, enabled = opts.enabled, tab_stop = opts.tab_stop }
-        edit_channel{ &ui, letter = "A", name = "a", channel = &value.a, enabled = opts.enabled, tab_stop = opts.tab_stop }
+        // The channels' letters are the Ui's language's (ui/strings/en.ftl), in a column as wide as
+        // the widest of them, and at least the text's size.
+        let lang = ui.lang
+        let letters: [4][]u8 = [tr::color_red{ lang }, tr::color_green{ lang }, tr::color_blue{ lang }, tr::color_alpha{ lang }]
+        let size = to_font_size{ ui, size = t.font_size }
+        let mut column = to_pixels{ ui, length = t.font_size }
+        for l in letters { column = @max(column, measure_text{ &ui, font = t.font, size, text = l }) }
+        edit_channel{ &ui, letter = letters[0], column, name = "r", channel = &value.r, enabled = opts.enabled, tab_stop = opts.tab_stop }
+        edit_channel{ &ui, letter = letters[1], column, name = "g", channel = &value.g, enabled = opts.enabled, tab_stop = opts.tab_stop }
+        edit_channel{ &ui, letter = letters[2], column, name = "b", channel = &value.b, enabled = opts.enabled, tab_stop = opts.tab_stop }
+        edit_channel{ &ui, letter = letters[3], column, name = "a", channel = &value.a, enabled = opts.enabled, tab_stop = opts.tab_stop }
         end{ &ui, scope = group }
         let packed = (@as(u32, value.r) << 16) | (@as(u32, value.g) << 8) | @as(u32, value.b)
         describe{ &ui, id, role = Role::color_edit, label = name, value = @as(f32, packed), flags = if opts.enabled { 0 } else { NODE_DISABLED } }
@@ -70,11 +77,11 @@ namespace ui {
         end{ &ui, scope = el }
     }
 
-    // A channel's row: its letter, then a slider over 0 to 255.
-    fn edit_channel { mut ui: Ui, letter: []u8, name: []u8, mut channel: u8, enabled: bool, tab_stop: bool } {
+    // A channel's row: its letter in a column `column` pixels wide, then a slider over 0 to 255.
+    fn edit_channel { mut ui: Ui, letter: []u8, column: i32, name: []u8, mut channel: u8, enabled: bool, tab_stop: bool } {
         let t = ui.theme
         let row = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = Box{ width = GROW, gap = t.gap, align_y = Align::center, .. } }
-        add_text{ &ui, text = letter, style = TextStyle{ color = if enabled { t.text_muted } else { t.text_disabled }, .. }, box = Box{ width = fix{ size = t.font_size }, .. } }
+        add_text{ &ui, text = letter, style = TextStyle{ color = if enabled { t.text_muted } else { t.text_disabled }, .. }, box = Box{ width = fix_pixels{ size = column }, .. } }
         let mut v = @as(f32, channel)
         if add_slider{ &ui, label = name, value = &v, range = Range{ min = 0.0, max = 255.0, step = 1.0, digits = 0 }, opts = Opts{ enabled, tab_stop, .. } } {
             channel = @round_saturate(u8, v)

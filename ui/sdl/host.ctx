@@ -140,6 +140,17 @@ namespace ui_sdl {
         return if host.watch.dark { SystemTheme::dark } else { SystemTheme::light }
     }
 
+    // Sets the window's title: text in the program's language (a message), which the window was
+    // opened with a literal in place of. Text past 255 bytes is cut, at a character.
+    fn set_window_title { mut sdl: Sdl, host: Host, title: []u8 } {
+        let mut buf: [256]u8
+        let mut n = @min(title.len, buf.len - 1)
+        while n > 0 and n < title.len and title[n] >= 128 and title[n] < 192 { n = n - 1 }
+        slice::copy(u8){ dst = buf[..n], src = title[..n] }
+        buf[n] = 0
+        SDL_SetWindowTitle{ &sdl, window = host.window, title = &buf[0] }
+    }
+
     // Makes the window's title bar dark or light, to match the palette the program shows, where
     // the OS lets a program choose: Windows (DWMWA_USE_IMMERSIVE_DARK_MODE) and macOS (the
     // window's appearance). On Linux the window manager draws it, and this does nothing.

@@ -5,7 +5,10 @@
 //   kotor/tools/ctxc run ui/samples/demo_gl -- --headless --shot ui/out/gallery-basic.png
 //   kotor/tools/ctxc run ui/samples/demo_gl -- --headless --script ui/samples/gallery/tour.txt --shot ui/out/tour.png
 //
-//   --font PATH       the font (default: the platform's, C:/Windows/Fonts/segoeui.ttf on Windows)
+//   --font PATH       the font (default: the platform's, C:/Windows/Fonts/segoeui.ttf on Windows);
+//                     the platform's fallback faces follow it (ui_fonts::add_fallback_files)
+//   --lang TAG        the language, a BCP 47 tag: en, de-AT, en-XA (the test language); default
+//                     the OS's languages. The gallery's words are ui/samples/gallery/strings/*.ftl
 //   --theme dark|light|system   the theme switch's first position; system follows the OS's choice
 //                     as it changes (headless too: the choice is read once)
 //   --page TITLE      the gallery page shown first (Basic; the others as their stages list them;
@@ -35,7 +38,7 @@ const FONT_MACOS: [2][]u8 = ["/System/Library/Fonts/SFNS.ttf", "/System/Library/
 const FONT_LINUX: [3][]u8 = ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf"]
 
 struct Options {
-    font: ?[]u8, script: ?[]u8, shot: ?[]u8, page: ?[]u8,
+    font: ?[]u8, script: ?[]u8, shot: ?[]u8, page: ?[]u8, lang: ?[]u8,
     headless: bool, theme: ui::ThemeChoice,
     scale: f32, width: f32, height: f32,
     frames: i32,                    // -1: until the window closes (or the script ends)
@@ -43,7 +46,7 @@ struct Options {
 
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args } -> i32 {
     let opts = read_options{ &io, args } ifnull {
-        io::eprintln{ &io, s = utf8::from_literal{ "usage: demo_gl [--font PATH] [--theme dark|light|system] [--page TITLE] [--scale S] [--size WxH] [--script PATH] [--frames N] [--headless] [--shot PATH]" } }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: demo_gl [--font PATH] [--lang TAG] [--theme dark|light|system] [--page TITLE] [--scale S] [--size WxH] [--script PATH] [--frames N] [--headless] [--shot PATH]" } }
         return 2
     }
     let buf = mem::pages{ &mem, size = 268435456 } ifnull {
@@ -68,7 +71,11 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts:
         io::flush{ &io }
         return 1
     }
-    io::print_fmt{ &io, text = @fmt("demo_gl: font {}\n", font.path) }
+    // The language, the one asked for or else the OS's list; and the faces for what the font
+    // lacks, the language's CJK face first.
+    let lang = if let tag = opts.lang { pick_tag{ tag } } else { ui_sdl::get_preferred_languages{ &sdl } }
+    let platform = ui_fonts::add_fallback_files{ &lib, script = l10n::get_script_for{ lang } }
+    io::print_fmt{ &io, text = @fmt("demo_gl: font {}; {} of the platform's fallback faces; languages {}\n", font.path, platform, l10n::write_chain{ lang, _ }) }
     io::flush{ &io }
     // The same file again as a distance-field face, for the titles page: mapped a second time,
     // which costs only the pages read.
@@ -78,7 +85,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts:
         return 1
     }
     let mut log: [16384]u8
-    let code = run{ &io, &fs, &sdl, &lib, face, titles, &heap, opts, log = log[..] } iferr err{ error } {
+    let code = run{ &io, &fs, &sdl, &lib, face, titles, &heap, opts, lang, log = log[..] } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("demo_gl: failed: {}\n", error) }
         match error {
             ui_gl::compile_failed{ shader, log_len } => { io::print_fmt{ &io, text = @fmt("{}:\n{}\n", shader, log[..log_len]) } }
@@ -98,7 +105,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts:
 
 fn read_options { mut io: Io, args: Args } -> ?Options {
     let mut o = Options{
-        font = null, script = null, shot = null, page = null, headless = false, theme = ui::ThemeChoice::dark,
+        font = null, script = null, shot = null, page = null, lang = null, headless = false, theme = ui::ThemeChoice::dark,
         scale = 1.0, width = WIDTH_DEFAULT, height = HEIGHT_DEFAULT, frames = -1,
     }
     let mut i: usize = 0
@@ -120,6 +127,12 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
             o.font = v
         } else if slice::eq_bytes{ a, b = "--page" } {
             o.page = v
+        } else if slice::eq_bytes{ a, b = "--lang" } {
+            if l10n::make_tag{ text = v } == null {
+                io::print_fmt{ &io, text = @fmt("demo_gl: {} is not a language tag\n", v) }
+                return null
+            }
+            o.lang = v
         } else if slice::eq_bytes{ a, b = "--script" } {
             o.script = v
         } else if slice::eq_bytes{ a, b = "--shot" } {
@@ -205,7 +218,7 @@ struct Demo {
 
 fn run {
     mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, face: ui_fonts::Face, titles: ui_fonts::Face, mut heap: arena::Arena,
-    opts: Options, log: []mut u8,
+    opts: Options, lang: l10n::Lang, log: []mut u8,
 } -> !i32 {
     try ui_sdl::init{ &sdl }
     defer ui_sdl::quit{ &sdl }
@@ -215,6 +228,7 @@ fn run {
         width = if opts.headless { 64 } else { width }, height = if opts.headless { 64 } else { height },
         hidden = opts.headless, resizable = not opts.headless, clipboard = 65536 }
     defer ui_sdl::close_window{ &sdl, &host }
+    ui_sdl::set_window_title{ &sdl, host, title = gallery::tr::gallery_window_title{ lang } }
     if not opts.headless { ui_sdl::set_swap_interval{ &sdl, interval = 1 } iferr {} }
     let mut dev = try ui_gl::open{ get_proc = ui_sdl::get_gl_proc{ &sdl, _ }, realloc = arena::alloc, &heap, options = ui_gl::Options{ .. }, log }
     defer ui_gl::close{ &dev }
@@ -225,6 +239,7 @@ fn run {
     let provider = ui_fonts::get_provider{ lib = &lib }
     ui::set_provider{ &ui, provider }
     ui.theme.font = text_font
+    ui.lang = lang
 
     let picture = try make_picture{ &dev, &heap }
     let staged = try ui_stage::make{ realloc = arena::alloc, &heap, cap = ui_stage::Capacity{ .. } }
@@ -454,4 +469,10 @@ fn write_shot { mut demo: Demo, mut io: Io, mut fs: Fs, mut heap: arena::Arena, 
     }
     io::print_fmt{ &io, text = @fmt("demo_gl: wrote {} ({}x{})\n", path, width, height) }
     return true
+}
+
+// The chain for a tag the command line gave, checked when it was read.
+fn pick_tag { tag: []u8 } -> l10n::Lang {
+    let tags: [1][]u8 = [tag]
+    return l10n::pick{ tags = tags[..] }
 }

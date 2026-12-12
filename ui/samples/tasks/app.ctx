@@ -29,10 +29,8 @@ namespace tasks {
 
     const ZOOM_COUNT: usize = 6
     const ZOOMS: [6]f32 = [0.8, 0.9, 1.0, 1.25, 1.5, 2.0]
-    const ZOOM_NAMES: [6][]u8 = ["80 %", "90 %", "100 %", "125 %", "150 %", "200 %"]
+    const ZOOM_PERCENTS: [6]i64 = [80, 90, 100, 125, 150, 200]
     const ZOOM_NORMAL: i32 = 2
-
-    const THEME_NAMES: [2][]u8 = ["Dark", "Light"]
 
     struct Task { title: [120]u8, len: usize, done: bool }
 
@@ -54,15 +52,8 @@ namespace tasks {
         quit: bool,
     }
 
-    const SEEDS: [5][]u8 = [
-        "Water the plants",
-        "Reply to Ada about the budget",
-        "Book the dentist for Tuesday",
-        "Order 抹茶 (matcha) for the office",       // the fallback face draws the two characters
-        "Back up the laptop",
-    ]
-
-    fn make_app {} -> App {
+    // A new list's tasks are in the language the program starts in (strings/en.ftl, `seed-*`).
+    fn make_app { lang: l10n::Lang } -> App {
         let mut app: App
         app.count = 0
         app.selected = -1
@@ -85,7 +76,8 @@ namespace tasks {
         app.note = Note::ready
         app.note_count = 0
         app.quit = false
-        for s in SEEDS { _ = add_task{ &app, title = s } }
+        let seeds: [5][]u8 = [tr::seed_plants{ lang }, tr::seed_budget{ lang }, tr::seed_dentist{ lang }, tr::seed_matcha{ lang }, tr::seed_backup{ lang }]
+        for s in seeds { _ = add_task{ &app, title = s } }
         app.tasks[0].done = true
         app.selected = -1
         app.note = Note::ready
@@ -283,55 +275,56 @@ namespace tasks {
         let sel = get_selected{ app }
         let has = sel != null
         let ctrl = ui::MOD_CTRL
+        let lang = ui.lang
         let bar = ui::begin_menu_bar{ &ui, opts }
         {
-            let file = ui::begin_menu{ &ui, label = "File", opts }
+            let file = ui::begin_menu{ &ui, label = tr::menu_file{ lang }, opts }
             if file.open {
-                if ui::add_menu_item{ &ui, label = "New task", opts = ui::Opts{ shortcut = key{ key = ui::Key::n, mods = ctrl }, .. } } {
+                if ui::add_menu_item{ &ui, label = tr::menu_new_task{ lang }, opts = ui::Opts{ shortcut = key{ key = ui::Key::n, mods = ctrl }, .. } } {
                     ui::set_focus{ &ui, id = app.entry_id }
                     ui::set_focus_visible{ &ui, visible = true }
                 }
                 ui::add_menu_separator{ &ui }
                 let done = count_done{ app }
-                ui::write_fmt{ &ui, text = @fmt("Clear {} completed", done) }
+                ui::write_fmt{ &ui, text = tr::menu_clear_done{ lang, count = @as(i64, done), _ } }
                 let clear = ui::take_text{ &ui }
                 if ui::add_menu_item{ &ui, label = clear, opts = ui::Opts{ id = "Clear completed", enabled = done > 0, .. } } { clear_done{ &app } }
                 ui::add_menu_separator{ &ui }
-                if ui::add_menu_item{ &ui, label = "Quit", opts = ui::Opts{ shortcut = key{ key = ui::Key::q, mods = ctrl }, .. } } { app.quit = true }
+                if ui::add_menu_item{ &ui, label = tr::menu_quit{ lang }, opts = ui::Opts{ shortcut = key{ key = ui::Key::q, mods = ctrl }, .. } } { app.quit = true }
             }
             ui::end{ &ui, scope = file }
         }
         {
-            let edit = ui::begin_menu{ &ui, label = "Edit", opts }
+            let edit = ui::begin_menu{ &ui, label = tr::menu_edit{ lang }, opts }
             if edit.open {
-                if ui::add_menu_item{ &ui, label = "Undo delete", opts = ui::Opts{ enabled = app.can_undo, shortcut = key{ key = ui::Key::z, mods = ctrl }, .. } } { restore_task{ &app } }
+                if ui::add_menu_item{ &ui, label = tr::menu_undo_delete{ lang }, opts = ui::Opts{ enabled = app.can_undo, shortcut = key{ key = ui::Key::z, mods = ctrl }, .. } } { restore_task{ &app } }
                 ui::add_menu_separator{ &ui }
-                if ui::add_menu_item{ &ui, label = "Cut", opts = ui::Opts{ enabled = has, shortcut = key{ key = ui::Key::x, mods = ctrl }, .. } } { cut_task{ &ui, &app } }
-                if ui::add_menu_item{ &ui, label = "Copy", opts = ui::Opts{ enabled = has, shortcut = key{ key = ui::Key::c, mods = ctrl }, .. } } { copy_task{ &ui, &app } }
-                if ui::add_menu_item{ &ui, label = "Paste", opts = ui::Opts{ tip = "Each line a task", shortcut = key{ key = ui::Key::v, mods = ctrl }, .. } } { ask_paste{ &ui, &app } }
+                if ui::add_menu_item{ &ui, label = tr::menu_cut{ lang }, opts = ui::Opts{ enabled = has, shortcut = key{ key = ui::Key::x, mods = ctrl }, .. } } { cut_task{ &ui, &app } }
+                if ui::add_menu_item{ &ui, label = tr::menu_copy{ lang }, opts = ui::Opts{ enabled = has, shortcut = key{ key = ui::Key::c, mods = ctrl }, .. } } { copy_task{ &ui, &app } }
+                if ui::add_menu_item{ &ui, label = tr::menu_paste{ lang }, opts = ui::Opts{ tip = tr::menu_paste_tooltip{ lang }, shortcut = key{ key = ui::Key::v, mods = ctrl }, .. } } { ask_paste{ &ui, &app } }
                 ui::add_menu_separator{ &ui }
                 show_task_items{ &ui, &app }
                 ui::add_menu_separator{ &ui }
-                if ui::add_menu_item{ &ui, label = "Preferences...", opts = ui::Opts{ shortcut = key{ key = ui::Key::comma, mods = ctrl }, .. } } { app.prefs = true }
+                if ui::add_menu_item{ &ui, label = tr::menu_preferences{ lang }, opts = ui::Opts{ shortcut = key{ key = ui::Key::comma, mods = ctrl }, .. } } { app.prefs = true }
             }
             ui::end{ &ui, scope = edit }
         }
         {
-            let view = ui::begin_menu{ &ui, label = "View", opts }
+            let view = ui::begin_menu{ &ui, label = tr::menu_view{ lang }, opts }
             if view.open {
-                _ = ui::add_menu_check{ &ui, label = "Hide completed", value = &app.hide_done, opts = ui::Opts{ shortcut = key{ key = ui::Key::h, mods = ctrl }, .. } }
-                _ = ui::add_menu_check{ &ui, label = "Dark theme", value = &app.dark, opts }
+                _ = ui::add_menu_check{ &ui, label = tr::menu_hide_done{ lang }, value = &app.hide_done, opts = ui::Opts{ shortcut = key{ key = ui::Key::h, mods = ctrl }, .. } }
+                _ = ui::add_menu_check{ &ui, label = tr::menu_dark_theme{ lang }, value = &app.dark, opts }
                 ui::add_menu_separator{ &ui }
-                if ui::add_menu_item{ &ui, label = "Zoom in", opts = ui::Opts{ enabled = app.zoom < @as(i32, ZOOM_COUNT) - 1, shortcut = key{ key = ui::Key::equals, mods = ctrl }, .. } } { app.zoom = app.zoom + 1 }
-                if ui::add_menu_item{ &ui, label = "Zoom out", opts = ui::Opts{ enabled = app.zoom > 0, shortcut = key{ key = ui::Key::minus, mods = ctrl }, .. } } { app.zoom = app.zoom - 1 }
-                if ui::add_menu_item{ &ui, label = "Actual size", opts = ui::Opts{ enabled = app.zoom != ZOOM_NORMAL, shortcut = key{ key = ui::Key::digit_0, mods = ctrl }, .. } } { app.zoom = ZOOM_NORMAL }
+                if ui::add_menu_item{ &ui, label = tr::menu_zoom_in{ lang }, opts = ui::Opts{ enabled = app.zoom < @as(i32, ZOOM_COUNT) - 1, shortcut = key{ key = ui::Key::equals, mods = ctrl }, .. } } { app.zoom = app.zoom + 1 }
+                if ui::add_menu_item{ &ui, label = tr::menu_zoom_out{ lang }, opts = ui::Opts{ enabled = app.zoom > 0, shortcut = key{ key = ui::Key::minus, mods = ctrl }, .. } } { app.zoom = app.zoom - 1 }
+                if ui::add_menu_item{ &ui, label = tr::menu_actual_size{ lang }, opts = ui::Opts{ enabled = app.zoom != ZOOM_NORMAL, shortcut = key{ key = ui::Key::digit_0, mods = ctrl }, .. } } { app.zoom = ZOOM_NORMAL }
             }
             ui::end{ &ui, scope = view }
         }
         {
-            let help = ui::begin_menu{ &ui, label = "Help", opts }
+            let help = ui::begin_menu{ &ui, label = tr::menu_help{ lang }, opts }
             if help.open {
-                if ui::add_menu_item{ &ui, label = "About Tasks", opts = ui::Opts{ shortcut = key{ key = ui::Key::f1, mods = 0 }, .. } } { app.about = true }
+                if ui::add_menu_item{ &ui, label = tr::menu_about{ lang }, opts = ui::Opts{ shortcut = key{ key = ui::Key::f1, mods = 0 }, .. } } { app.about = true }
             }
             ui::end{ &ui, scope = help }
         }
@@ -346,13 +339,14 @@ namespace tasks {
         let has = sel != null
         let at = sel ifnull 0
         let done = has and app.tasks[at].done
-        if ui::add_menu_item{ &ui, label = if done { "Mark not done" } else { "Mark done" }, opts = ui::Opts{ id = "Mark done", enabled = has, shortcut = key{ key = ui::Key::space, mods = 0 }, .. } } {
+        let lang = ui.lang
+        if ui::add_menu_item{ &ui, label = if done { tr::menu_mark_not_done{ lang } } else { tr::menu_mark_done{ lang } }, opts = ui::Opts{ id = "Mark done", enabled = has, shortcut = key{ key = ui::Key::space, mods = 0 }, .. } } {
             app.tasks[at].done = not app.tasks[at].done
         }
-        if ui::add_menu_item{ &ui, label = "Rename...", opts = ui::Opts{ enabled = has, shortcut = key{ key = ui::Key::f2, mods = 0 }, .. } } { begin_rename{ &app, at } }
-        if ui::add_menu_item{ &ui, label = "Move up", opts = ui::Opts{ enabled = has and at > 0, shortcut = key{ key = ui::Key::up, mods = ui::MOD_ALT }, .. } } { move_task{ &app, at, by = -1 } }
-        if ui::add_menu_item{ &ui, label = "Move down", opts = ui::Opts{ enabled = has and at + 1 < app.count, shortcut = key{ key = ui::Key::down, mods = ui::MOD_ALT }, .. } } { move_task{ &app, at, by = 1 } }
-        if ui::add_menu_item{ &ui, label = "Delete", opts = ui::Opts{ enabled = has, shortcut = key{ key = ui::Key::delete, mods = 0 }, .. } } { remove_task{ &app, at } }
+        if ui::add_menu_item{ &ui, label = tr::menu_rename{ lang }, opts = ui::Opts{ enabled = has, shortcut = key{ key = ui::Key::f2, mods = 0 }, .. } } { begin_rename{ &app, at } }
+        if ui::add_menu_item{ &ui, label = tr::menu_move_up{ lang }, opts = ui::Opts{ enabled = has and at > 0, shortcut = key{ key = ui::Key::up, mods = ui::MOD_ALT }, .. } } { move_task{ &app, at, by = -1 } }
+        if ui::add_menu_item{ &ui, label = tr::menu_move_down{ lang }, opts = ui::Opts{ enabled = has and at + 1 < app.count, shortcut = key{ key = ui::Key::down, mods = ui::MOD_ALT }, .. } } { move_task{ &app, at, by = 1 } }
+        if ui::add_menu_item{ &ui, label = tr::menu_delete{ lang }, opts = ui::Opts{ enabled = has, shortcut = key{ key = ui::Key::delete, mods = 0 }, .. } } { remove_task{ &app, at } }
     }
 
 
@@ -378,12 +372,13 @@ namespace tasks {
     // The title and how far along the list is.
     fn show_header { mut ui: ui::Ui, mut app: App } {
         let t = ui.theme
+        let lang = ui.lang
         let done = count_done{ app }
         {
             let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::end, .. }, .. } }
-            ui::add_text{ &ui, text = "Tasks", style = ui::TextStyle{ size = t.font_size * 1.6, .. }, box = ui::Box{ .. } }
+            ui::add_text{ &ui, text = tr::header_title{ lang }, style = ui::TextStyle{ size = t.font_size * 1.6, .. }, box = ui::Box{ .. } }
             ui::add_spacer{ &ui }
-            ui::write_fmt{ &ui, text = @fmt("{} of {} done", done, app.count) }
+            ui::write_fmt{ &ui, text = tr::header_done{ lang, done = @as(i64, done), count = @as(i64, app.count), _ } }
             let summary = ui::take_text{ &ui }
             ui::add_text{ &ui, text = summary, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
             ui::describe{ &ui, id = ui::NO_ID, role = ui::Role::label, label = "done count", value = @as(f32, done), flags = 0 }
@@ -396,14 +391,15 @@ namespace tasks {
 
     // The field a task is typed into, and the button that adds it.
     fn show_entry { mut ui: ui::Ui, mut app: App } {
+        let lang = ui.lang
         let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
         app.entry_id = ui::make_id{ ui, name = "new task" }
         let mut draft = ui::TextBuf{ bytes = app.draft[..], len = app.draft_len }
-        let entered = ui::add_text_field{ &ui, label = "new task", text = &draft, rules = ui::TextRules{ hint = "What needs doing?", .. },
-            opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, tip = "Enter adds it", .. } }
+        let entered = ui::add_text_field{ &ui, label = "new task", text = &draft, rules = ui::TextRules{ hint = tr::entry_hint{ lang }, .. },
+            opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, tip = tr::entry_tooltip{ lang }, .. } }
         app.draft_len = draft.len
         let empty = trim_text{ text = app.draft[..app.draft_len] }.len == 0
-        let add = ui::add_button{ &ui, label = "Add", opts = ui::Opts{ enabled = not empty, .. } }
+        let add = ui::add_button{ &ui, label = tr::entry_add{ lang }, opts = ui::Opts{ enabled = not empty, .. } }
         if (entered or add) and not empty {
             if add_task{ &app, title = app.draft[..app.draft_len] } { app.draft_len = 0 }
         }
@@ -413,6 +409,7 @@ namespace tasks {
     // The list of tasks, or a word on what to do when there are none, and the menu of a task.
     fn show_tasks { mut ui: ui::Ui, mut app: App } {
         let t = ui.theme
+        let lang = ui.lang
         app.shown_count = 0
         for i in 0..app.count {
             if app.hide_done and app.tasks[i].done { continue }
@@ -427,8 +424,8 @@ namespace tasks {
                 width = ui::GROW, height = ui::GROW, align_x = ui::Align::center, align_y = ui::Align::center, gap = t.gap * 0.5,
                 fill = t.field, border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius }, ..
             } }
-            let first = if app.count == 0 { "Nothing to do." } else { "Every task is done." }
-            let second = if app.count == 0 { "Type a task above and press Enter." } else { "View > Hide completed shows them again." }
+            let first = if app.count == 0 { tr::empty_nothing{ lang } } else { tr::empty_all_done{ lang } }
+            let second = if app.count == 0 { tr::empty_type{ lang } } else { tr::empty_show_again{ lang } }
             ui::add_text{ &ui, text = first, style = ui::TextStyle{ .. }, box = ui::Box{ .. } }
             ui::add_text{ &ui, text = second, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
             ui::end{ &ui, scope = empty }
@@ -457,7 +454,7 @@ namespace tasks {
         if menu.open {
             show_task_items{ &ui, &app }
             ui::add_menu_separator{ &ui }
-            if ui::add_menu_item{ &ui, label = "Copy", opts = ui::Opts{ enabled = get_selected{ app } != null, shortcut = key{ key = ui::Key::c, mods = ui::MOD_CTRL }, .. } } { copy_task{ &ui, &app } }
+            if ui::add_menu_item{ &ui, label = tr::menu_copy{ lang }, opts = ui::Opts{ enabled = get_selected{ app } != null, shortcut = key{ key = ui::Key::c, mods = ui::MOD_CTRL }, .. } } { copy_task{ &ui, &app } }
         }
         ui::end{ &ui, scope = menu }
     }
@@ -468,9 +465,10 @@ namespace tasks {
     // and gives the list the focus, as a click on the row does.
     fn show_task_row { mut ui: ui::Ui, mut app: App, at: usize, list: ui::Id } {
         let t = ui.theme
+        let lang = ui.lang
         let task = app.tasks[at]
         let title = task.title[..task.len]
-        if ui::add_checkbox{ &ui, label = "", value = &app.tasks[at].done, opts = ui::Opts{ id = "done", tip = "Done", tab_stop = false, .. } } {
+        if ui::add_checkbox{ &ui, label = "", value = &app.tasks[at].done, opts = ui::Opts{ id = "done", tip = tr::task_done_tooltip{ lang }, tab_stop = false, .. } } {
             app.selected = @as(i32, at)
             ui::set_focus{ &ui, id = list }
         }
@@ -479,7 +477,7 @@ namespace tasks {
         ui::describe_text{ &ui, id = ui::NO_ID, role = ui::Role::label, label = "title", value = 0.0, flags = if task.done { ui::NODE_CHECKED } else { 0 }, text = title }
         let side = t.control_height * 0.8
         let small = ui::Box{ width = ui::fix{ size = side }, height = ui::fix{ size = side }, padding = ui::inset{ by = 0.0 }, .. }
-        if ui::add_button{ &ui, label = "×", opts = ui::Opts{ id = "delete", box = small, tip = "Delete this task", tab_stop = false, .. } } {
+        if ui::add_button{ &ui, label = "×", opts = ui::Opts{ id = "delete", box = small, tip = tr::task_delete_tooltip{ lang }, tab_stop = false, .. } } {
             remove_task{ &app, at }
             ui::set_focus{ &ui, id = list }
         }
@@ -495,37 +493,39 @@ namespace tasks {
         } }
         // The note gives room up when the bar is short (dots); the counts never do.
         let style = ui::TextStyle{ color = t.text_muted, .. }
+        let lang = ui.lang
         match app.note {
-            pasted => { ui::write_fmt{ &ui, text = @fmt("Pasted {} {}", app.note_count, if app.note_count == 1 { "task" } else { "tasks" }) } }
-            else => { ui::write_fmt{ &ui, text = @fmt("{}", get_note_text{ note = app.note }) } }
+            pasted => { ui::write_fmt{ &ui, text = tr::status_pasted{ lang, count = @as(i64, app.note_count), _ } } }
+            else => { ui::write_fmt{ &ui, text = @fmt("{}", get_note_text{ lang, note = app.note }) } }
         }
         let note = ui::take_text{ &ui }
         ui::add_text{ &ui, text = note, style = ui::TextStyle{ color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
         ui::describe_text{ &ui, id = ui::NO_ID, role = ui::Role::label, label = "status", value = 0.0, flags = 0, text = note }
         if app.zoom != ZOOM_NORMAL {
-            ui::write_fmt{ &ui, text = @fmt("Zoom {}", ZOOM_NAMES[app.zoom]) }
+            ui::write_fmt{ &ui, text = tr::status_zoom{ lang, percent = ZOOM_PERCENTS[app.zoom], _ } }
             let zoom = ui::take_text{ &ui }
             ui::add_text{ &ui, text = zoom, style, box = ui::Box{ .. } }
         }
-        ui::write_fmt{ &ui, text = @fmt("{} {}, {} done", app.count, if app.count == 1 { "task" } else { "tasks" }, count_done{ app }) }
+        let done = count_done{ app }
+        ui::write_fmt{ &ui, text = tr::status_counts{ lang, count = @as(i64, app.count), done = @as(i64, done), _ } }
         let counts = ui::take_text{ &ui }
         ui::add_text{ &ui, text = counts, style, box = ui::Box{ .. } }
         ui::end{ &ui, scope = bar }
     }
 
-    fn get_note_text { note: Note } -> []u8 {
+    fn get_note_text { lang: l10n::Lang, note: Note } -> []u8 {
         return match note {
-            ready => { "Enter adds a task. In the list: Space marks it done, Delete deletes it, Enter renames it." }
-            added => { "Added a task." }
-            deleted => { "Deleted a task. Ctrl+Z brings it back." }
-            restored => { "Brought the task back." }
-            copied => { "Copied the task to the clipboard." }
-            pasted => { "Pasted tasks." }
-            nothing_pasted => { "The clipboard held no text to make a task of." }
-            renamed => { "Renamed the task." }
-            moved => { "Moved the task." }
-            cleared => { "Cleared the completed tasks." }
-            full => { "The list is full." }
+            ready => { tr::note_ready{ lang } }
+            added => { tr::note_added{ lang } }
+            deleted => { tr::note_deleted{ lang } }
+            restored => { tr::note_restored{ lang } }
+            copied => { tr::note_copied{ lang } }
+            pasted => { tr::note_pasted{ lang } }
+            nothing_pasted => { tr::note_nothing_pasted{ lang } }
+            renamed => { tr::note_renamed{ lang } }
+            moved => { tr::note_moved{ lang } }
+            cleared => { tr::note_cleared{ lang } }
+            full => { tr::note_full{ lang } }
         }
     }
 
@@ -545,15 +545,16 @@ namespace tasks {
 
     fn show_rename_dialog { mut ui: ui::Ui, mut app: App } {
         if app.rename and (app.editing < 0 or app.editing >= app.count) { app.rename = false }
-        let d = ui::begin_dialog{ &ui, title = "Rename task", open = &app.rename, opts = ui::Opts{ box = get_dialog_box{ width = 440.0 }, .. } }
+        let lang = ui.lang
+        let d = ui::begin_dialog{ &ui, title = tr::rename_title{ lang }, open = &app.rename, opts = ui::Opts{ box = get_dialog_box{ width = 440.0 }, .. } }
         if d.open {
             let mut edit = ui::TextBuf{ bytes = app.edit[..], len = app.edit_len }
-            let entered = ui::add_text_field{ &ui, label = "title", text = &edit, rules = ui::TextRules{ hint = "The task", .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+            let entered = ui::add_text_field{ &ui, label = "title", text = &edit, rules = ui::TextRules{ hint = tr::rename_hint{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
             app.edit_len = edit.len
             let empty = trim_text{ text = app.edit[..app.edit_len] }.len == 0
             let buttons = begin_buttons{ &ui }
-            if ui::add_button{ &ui, label = "Cancel", opts = ui::Opts{ .. } } { app.rename = false }
-            let save = ui::add_button{ &ui, label = "Save", opts = ui::Opts{ enabled = not empty, .. } }
+            if ui::add_button{ &ui, label = tr::button_cancel{ lang }, opts = ui::Opts{ .. } } { app.rename = false }
+            let save = ui::add_button{ &ui, label = tr::button_save{ lang }, opts = ui::Opts{ enabled = not empty, .. } }
             ui::end{ &ui, scope = buttons }
             if (save or entered) and not empty and app.editing >= 0 and app.editing < app.count {
                 let at = @as(usize, app.editing)
@@ -573,27 +574,34 @@ namespace tasks {
 
     fn show_prefs_dialog { mut ui: ui::Ui, mut app: App } {
         let t = ui.theme
-        let d = ui::begin_dialog{ &ui, title = "Preferences", open = &app.prefs, opts = ui::Opts{ box = get_dialog_box{ width = 400.0 }, .. } }
+        let lang = ui.lang
+        let d = ui::begin_dialog{ &ui, title = tr::prefs_title{ lang }, open = &app.prefs, opts = ui::Opts{ box = get_dialog_box{ width = 400.0 }, .. } }
         if d.open {
             let label_box = ui::Box{ width = ui::fix{ size = t.font_size * 5.0 }, .. }
             {
                 let row = ui::begin_row{ &ui, opts = ui::Opts{ .. } }
-                ui::add_label{ &ui, text = "Theme", opts = ui::Opts{ box = label_box, .. } }
+                ui::add_label{ &ui, text = tr::prefs_theme{ lang }, opts = ui::Opts{ box = label_box, .. } }
                 let mut choice: i32 = if app.dark { 0 } else { 1 }
-                _ = ui::add_radio{ &ui, label = THEME_NAMES[0], value = &choice, choice = 0, opts = ui::Opts{ .. } }
-                _ = ui::add_radio{ &ui, label = THEME_NAMES[1], value = &choice, choice = 1, opts = ui::Opts{ .. } }
+                _ = ui::add_radio{ &ui, label = tr::prefs_dark{ lang }, value = &choice, choice = 0, opts = ui::Opts{ .. } }
+                _ = ui::add_radio{ &ui, label = tr::prefs_light{ lang }, value = &choice, choice = 1, opts = ui::Opts{ .. } }
                 app.dark = choice == 0
                 ui::end{ &ui, scope = row }
             }
             {
                 let row = ui::begin_row{ &ui, opts = ui::Opts{ .. } }
-                ui::add_label{ &ui, text = "Zoom", opts = ui::Opts{ box = label_box, .. } }
-                _ = ui::add_combo{ &ui, label = "zoom", value = &app.zoom, items = ZOOM_NAMES[..], opts = ui::Opts{ tip = "On top of the display's own scale", .. } }
+                ui::add_label{ &ui, text = tr::prefs_zoom{ lang }, opts = ui::Opts{ box = label_box, .. } }
+                // The zooms' names, formatted into the frame's text.
+                let mut names: [6][]u8
+                for p at i in ZOOM_PERCENTS {
+                    ui::write_fmt{ &ui, text = tr::prefs_zoom_percent{ lang, percent = p, _ } }
+                    names[i] = ui::take_text{ &ui }
+                }
+                _ = ui::add_combo{ &ui, label = "zoom", value = &app.zoom, items = names[..], opts = ui::Opts{ tip = tr::prefs_zoom_tooltip{ lang }, .. } }
                 ui::end{ &ui, scope = row }
             }
-            _ = ui::add_checkbox{ &ui, label = "Hide completed tasks", value = &app.hide_done, opts = ui::Opts{ .. } }
+            _ = ui::add_checkbox{ &ui, label = tr::prefs_hide_done{ lang }, value = &app.hide_done, opts = ui::Opts{ .. } }
             let buttons = begin_buttons{ &ui }
-            if ui::add_button{ &ui, label = "Close", opts = ui::Opts{ .. } } { app.prefs = false }
+            if ui::add_button{ &ui, label = tr::button_close{ lang }, opts = ui::Opts{ .. } } { app.prefs = false }
             ui::end{ &ui, scope = buttons }
         }
         ui::end{ &ui, scope = d }
@@ -601,13 +609,14 @@ namespace tasks {
 
     fn show_about_dialog { mut ui: ui::Ui, mut app: App } {
         let t = ui.theme
-        let d = ui::begin_dialog{ &ui, title = "About Tasks", open = &app.about, opts = ui::Opts{ box = get_dialog_box{ width = 400.0 }, .. } }
+        let lang = ui.lang
+        let d = ui::begin_dialog{ &ui, title = tr::about_title{ lang }, open = &app.about, opts = ui::Opts{ box = get_dialog_box{ width = 400.0 }, .. } }
         if d.open {
             let wrap = ui::TextStyle{ wrap = true, .. }
-            ui::add_text{ &ui, text = "A to-do list written on ui, an immediate-mode interface library in ctxlang.", style = wrap, box = ui::Box{ width = ui::GROW, .. } }
-            ui::add_text{ &ui, text = "It draws with OpenGL through SDL, and only when something happens.", style = ui::TextStyle{ wrap = true, color = t.text_muted, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::add_text{ &ui, text = tr::about_what{ lang }, style = wrap, box = ui::Box{ width = ui::GROW, .. } }
+            ui::add_text{ &ui, text = tr::about_how{ lang }, style = ui::TextStyle{ wrap = true, color = t.text_muted, .. }, box = ui::Box{ width = ui::GROW, .. } }
             let buttons = begin_buttons{ &ui }
-            if ui::add_button{ &ui, label = "OK", opts = ui::Opts{ .. } } { app.about = false }
+            if ui::add_button{ &ui, label = tr::button_ok{ lang }, opts = ui::Opts{ .. } } { app.about = false }
             ui::end{ &ui, scope = buttons }
         }
         ui::end{ &ui, scope = d }

@@ -315,3 +315,25 @@ fn check_shortcut_column { mut io: Io, mut t: Test, mut heap: arena::Arena, scal
     // shortcut column: every frame is clean
     @expect(&t, k.d.unclean == 0)
 }
+
+// The menus in the test language, en-XA (ui/strings/en.ftl turned by its rule): every shortcut
+// is one of ui's messages, wrapped in `⟦ ⟧` and longer than English's, and the open menu still
+// fits it in its shortcut column, a right edge for all, with nothing dropped and no problem.
+#test
+fn draws_the_menus_in_the_test_language { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut k = try make_desk2{ &heap, scale = 1.0 }
+    ui_check::set_test_language{ ui = &k.ui }
+    let mut b = make_board{}
+    step_board{ &k, &b }
+    _ = ui_test::click{ d = &k.d, ui = &k.ui, path = "File", show = show_board{ &b, _ } }
+    step_board{ &k, &b }
+    // the open menu's shortcuts are messages: Ctrl+N as en-XA writes it (`Ctrl+` is 5 characters: 5 more, a space and four of the filler, the last not a space)
+    @expect(&t, has_text_shape{ ui = k.ui, needle = "⟦Çţŕļ+N ŏñéŝ⟧" })
+    let ctrl_n = find_text_rect{ ui = &k.ui, needle = "⟦Çţŕļ+N ŏñéŝ⟧" }
+    let f2 = find_text_rect{ ui = &k.ui, needle = "F2" }
+    // the shortcut column has one right edge in en-XA too
+    @expect(&t, ctrl_n.w > 0 and f2.w > 0 and ctrl_n.x + ctrl_n.w == f2.x + f2.w)
+    // en-XA: every frame is clean
+    @expect(&t, k.d.unclean == 0)
+}

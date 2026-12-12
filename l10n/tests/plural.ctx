@@ -1,0 +1,173 @@
+// The plural rules against CLDR's own sample numbers: every sample of every category of every
+// language, cardinal and ordinal, read from the pinned copy (l10n/cldr), takes its category.
+
+use std::{Fs, Mem, Test, arena, fs, io, json, test, utf8}
+
+namespace l10n_tests {
+    #test
+    fn takes_cldrs_samples_cardinal { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        try check_samples{ &t, &fs, &mem, file = "plurals.json", key = "plurals-type-cardinal", ordinal = false }
+    }
+
+    #test
+    fn takes_cldrs_samples_ordinal { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        try check_samples{ &t, &fs, &mem, file = "ordinals.json", key = "plurals-type-ordinal", ordinal = true }
+    }
+
+    fn check_samples { mut t: Test, mut fs: Fs, mut mem: Mem, file: []u8, key: []u8, ordinal: bool } -> ! {
+        let mut heap = try make_heap{ &mem }
+        let mut path = utf8::builder{ realloc = arena::alloc, &heap }
+        try utf8::push_fmt{ b = &path, text = @fmt("{}/../cldr/cldr-core/supplemental/{}", test::dir{ &t }, file) }
+        let text = try fs::read_all{ &fs, &heap, realloc = arena::alloc, path = utf8::view{ b = path }.bytes }
+        let mut reader = json::Reader{ input = text, .. }
+        // supplemental, then key.
+        _ = try json::read_token{ &reader }
+        let mut found = false
+        while not found {
+            let token = try json::read_token{ &reader }
+            if token is key{ text } and (json::match_string{ text, s = "supplemental" } or json::match_string{ text, s = key }) {
+                _ = try json::read_token{ &reader }
+                if json::match_string{ text, s = key } { found = true }
+            } else if token is key {
+                try json::skip_value{ &reader }
+            }
+        }
+        let mut languages: usize = 0
+        let mut samples: usize = 0
+        let mut wrong: usize = 0
+        while true {
+            let tag = match try json::read_token{ &reader } {
+                key{ text } => text
+                else => break
+            }
+            languages = languages + 1
+            let mut dashed: [16]u8
+            let n = @min(tag.len, 16)
+            for c at i in tag[..n] { dashed[i] = if c == '_' { '-' } else { c } }
+            let rules = l10n::find_plural_rules{ tag = dashed[..n] }
+            _ = try json::read_token{ &reader }
+            while true {
+                let name = match try json::read_token{ &reader } {
+                    key{ text } => text
+                    else => break
+                }
+                let value = match try json::read_token{ &reader } {
+                    string{ text } => text
+                    else => ""
+                }
+                let category = l10n::find_plural{ name = name["pluralRule-count-".len..] } ifnull l10n::Plural::other
+                let mut at: usize = 0
+                while at < value.len and value[at] != '@' { at = at + 1 }
+                let mut list = value[at..]
+                // Each sample, separated by `,` and by the `@integer` and `@decimal` marks.
+                let mut start: usize = 0
+                for i in 0..list.len + 1 {
+                    if i < list.len and list[i] != ',' and list[i] != '@' { continue }
+                    let sample = trim_word{ s = list[start..i] }
+                    start = i + 1
+                    if sample.len == 0 or sample[0] < '0' or sample[0] > '9' { continue }
+                    let mut tilde = sample.len
+                    for c at k in sample {
+                        if c == '~' { tilde = k }
+                    }
+                    if tilde == sample.len {
+                        samples = samples + 1
+                        if not is_sample{ &t, tag, rules, ordinal, sample, category } { wrong = wrong + 1 }
+                        continue
+                    }
+                    samples = samples + try check_range{ &t, &heap, tag, rules, ordinal, lo = sample[..tilde], hi = sample[tilde + 1..], category, wrong = &wrong }
+                }
+                list = list[list.len..]
+            }
+        }
+        // Every language read, and every sample of each took its category.
+        @expect(&t, languages > 100)
+        @expect(&t, samples > 1000)
+        @expect(&t, wrong == 0)
+    }
+
+    // The text without the `@integer` and `@decimal` words and the spaces around a sample.
+    fn trim_word { s: []u8 } -> []u8 {
+        let mut lo: usize = 0
+        let mut hi = s.len
+        if hi >= 7 and s[..7] == "integer" { lo = 7 }
+        if hi >= 7 and s[..7] == "decimal" { lo = 7 }
+        while lo < hi and s[lo] == ' ' { lo = lo + 1 }
+        while hi > lo and s[hi - 1] == ' ' { hi = hi - 1 }
+        return s[lo..hi]
+    }
+
+    fn is_sample { mut t: Test, tag: []u8, rules: l10n::PluralRules, ordinal: bool, sample: []u8, category: l10n::Plural } -> bool {
+        let got = l10n::select_plural{ rules, ordinal, n = l10n::read_operands{ text = sample } }
+        if got == category { return true }
+        io::print_fmt{ io = &t, text = @fmt("{} {}: {} is {}, not {}\n", tag, if ordinal { "ordinal" } else { "cardinal" }, sample,
+            l10n::get_plural_name{ p = got }, l10n::get_plural_name{ p = category }) }
+        return false
+    }
+
+    // A range `lo~hi`: each number from lo to hi in steps of lo's last digit, as many fraction
+    // digits as lo has. A compact range (`1c6~1c7`) checks its ends.
+    fn check_range { mut t: Test, mut heap: Heap, tag: []u8, rules: l10n::PluralRules, ordinal: bool, lo: []u8, hi: []u8, category: l10n::Plural, mut wrong: usize } -> !usize {
+        let mut digits: usize = 0
+        let mut point = false
+        let mut compact = false
+        for c in lo {
+            if point and c >= '0' and c <= '9' { digits = digits + 1 }
+            if c == '.' { point = true }
+            if c == 'c' or c == 'e' { compact = true }
+        }
+        if compact {
+            if not is_sample{ &t, tag, rules, ordinal, sample = lo, category } { wrong = wrong + 1 }
+            if not is_sample{ &t, tag, rules, ordinal, sample = hi, category } { wrong = wrong + 1 }
+            return 2
+        }
+        let a = read_scaled{ s = lo }
+        let b = read_scaled{ s = hi }
+        let mut n: usize = 0
+        for k in a..b + 1 {
+            let mut buf: [40]u8
+            let sample = write_scaled{ k, digits, into = buf[..] }
+            n = n + 1
+            if not is_sample{ &t, tag, rules, ordinal, sample, category } { wrong = wrong + 1 }
+        }
+        _ = heap
+        return n
+    }
+
+    // A decimal's digits without its point, as an integer.
+    fn read_scaled { s: []u8 } -> u64 {
+        let mut v: u64 = 0
+        for c in s {
+            if c >= '0' and c <= '9' { v = v * 10 + @as(u64, c - '0') }
+        }
+        return v
+    }
+
+    fn write_scaled { k: u64, digits: usize, into: []mut u8 } -> []u8 {
+        let mut raw: [24]u8
+        let text = utf8::fmt_u64{ n = k, into = raw[..] }.bytes
+        let mut n: usize = 0
+        let whole = if text.len > digits { text.len - digits } else { 0 }
+        if whole == 0 {
+            into[n] = '0'
+            n = n + 1
+        }
+        for c in text[..whole] {
+            into[n] = c
+            n = n + 1
+        }
+        if digits > 0 {
+            into[n] = '.'
+            n = n + 1
+            for _ in text.len - whole..digits {
+                into[n] = '0'
+                n = n + 1
+            }
+            for c in text[whole..] {
+                into[n] = c
+                n = n + 1
+            }
+        }
+        return into[..n]
+    }
+}

@@ -1,9 +1,13 @@
 use build::Build
 
-// Stage 0's tests: the draw list, the recorder and number formatting. How to run them: ui/AGENTS.md.
+// Stage 0's tests: the draw list, the recorder and number formatting; and that the checked-in
+// strings files (ui's, the gallery's) are what l10n's generator makes of their .ftl files
+// (strings.ctx). How to run them: ui/AGENTS.md.
 fn build { mut b: Build } {
     let exe = build::exe{ &b, name = "ui_test_draw", root = "." }
     build::add_sources{ &b, exe, dir = "../../core" }
+    build::add_sources{ &b, exe, dir = "../../../l10n/runtime" }
+    build::add_sources{ &b, exe, dir = "../../../l10n/gen" }
     build::add_sources{ &b, exe, dir = "../../record" }
     build::add_sources{ &b, exe, dir = "../../test" }
     build::add_sources{ &b, exe, dir = "../support" }

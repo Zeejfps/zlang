@@ -1,0 +1,16 @@
+use std::{Fs, Mem}
+use build::Build
+
+// l10n's tests: `kotor/tools/ctxc test l10n/tests`. The program's strings (strings/) go through
+// the generator as any program's do, so the tests call the accessors it writes; the generator's
+// checks are tested by calling it on texts (gen.ctx).
+#build::sources{ dir = "../build" }
+#build::sources{ dir = "../gen" }
+#build::sources{ dir = "../runtime" }
+fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
+    let exe = build::exe{ &b, name = "l10n_tests", root = "." }
+    build::add_sources{ &b, exe, dir = "../runtime" }
+    build::add_sources{ &b, exe, dir = "../gen" }
+    if not l10n::generate{ &b, &fs, &mem, exe, dir = "strings" } { return 1 }
+    return 0
+}

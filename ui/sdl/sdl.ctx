@@ -23,6 +23,52 @@ namespace ui_sdl {
     extern fn SDL_LoadFunction { mut sdl: Sdl, handle: *mut u8, name: cstr } -> ?*mut u8
     extern fn SDL_UnloadObject { mut sdl: Sdl, handle: *mut u8 }
 
+    // ---- the user's languages
+
+    // SDL_Locale: a language (`en`) and a country (`US`) or null, an array of them ended by one
+    // whose language is null.
+    struct Locale { language: ?*u8, country: ?*u8 }
+    extern fn SDL_GetPreferredLocales { mut sdl: Sdl } -> ?*mut Locale      // SDL 2.0.14; freed with SDL_free
+
+    // The OS's languages, most wanted first, as a chain (l10n::pick): what a program shows when it
+    // has no setting of its own. SDL reads GetUserPreferredUILanguages on Windows,
+    // CFLocaleCopyPreferredLanguages on macOS, and LANGUAGE, then LC_ALL, LC_MESSAGES and LANG on
+    // Linux. English alone where the OS says nothing; past l10n::MAX_TAGS languages, the rest is
+    // dropped.
+    fn get_preferred_languages { mut sdl: Sdl } -> l10n::Lang {
+        let mut texts: [12][32]u8
+        let mut tags: [12][]u8
+        let mut n: usize = 0
+        let list = SDL_GetPreferredLocales{ &sdl }
+        if list != null {
+            while n < tags.len {
+                let entry = (list + n).*
+                let language = entry.language ifnull { break }
+                let mut len = copy_c_text{ from = language, into = texts[n][..] }
+                if entry.country != null and len + 1 < texts[n].len {
+                    texts[n][len] = '-'
+                    len = len + 1 + copy_c_text{ from = entry.country, into = texts[n][len + 1..] }
+                }
+                tags[n] = texts[n][..len]
+                n = n + 1
+            }
+            SDL_free{ &sdl, mem = @cast(*mut u8, list) }
+        }
+        return l10n::pick{ tags = tags[..n] }
+    }
+
+    // A C string's bytes, as many as fit.
+    fn copy_c_text { from: *u8, into: []mut u8 } -> usize {
+        let mut k: usize = 0
+        while k < into.len {
+            let c = (from + k).*
+            if c == 0 { break }
+            into[k] = c
+            k = k + 1
+        }
+        return k
+    }
+
     // ---- windows and OpenGL
 
     struct Window {}                               // opaque: only ever behind a pointer
@@ -38,6 +84,7 @@ namespace ui_sdl {
 
     extern fn SDL_CreateWindow { mut sdl: Sdl, title: cstr, x: i32, y: i32, w: i32, h: i32, flags: u32 } -> ?*mut Window
     extern fn SDL_DestroyWindow { mut sdl: Sdl, window: *mut Window }
+    extern fn SDL_SetWindowTitle { mut sdl: Sdl, window: *mut Window, title: *u8 }
     extern fn SDL_GetWindowSize { mut sdl: Sdl, window: *mut Window, w: ?*mut i32, h: ?*mut i32 }
     extern fn SDL_SetWindowSize { mut sdl: Sdl, window: *mut Window, w: i32, h: i32 }
     extern fn SDL_SetWindowMinimumSize { mut sdl: Sdl, window: *mut Window, min_w: i32, min_h: i32 }

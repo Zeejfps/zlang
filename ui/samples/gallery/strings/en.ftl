@@ -1,0 +1,282 @@
+### The gallery's words. ui/samples/gallery/strings.ctx is made from this file and its
+### translations, and checked in, since several programs add the gallery (demo_gl, kotor's
+### uispike, the engine's ui_demo):
+###   kotor/tools/ctxc run l10n/tools/strings -- ui/samples/gallery/strings ui/samples/gallery/strings.ctx gallery::tr
+
+## The frame around the pages.
+# The window's title (demo_gl's).
+gallery-window-title = ui gallery
+gallery-title = Gallery
+gallery-show-page = Show this page
+gallery-dark = Dark
+gallery-dark-tip = The dark palette
+gallery-light = Light
+gallery-light-tip = The light palette
+gallery-system = System
+gallery-system-tip = The palette the system chose, followed as it changes
+# The last frame's counts, in the corner.
+# @arg elements: i64
+# @arg shapes: i64
+# @arg dropped: i64
+# @arg problems: i64
+gallery-stats = { $elements } elements, { $shapes } shapes, { $dropped } dropped, { $problems } problems
+
+## The pages' titles, in the page switcher.
+page-basic = Basic
+page-text = Text
+page-windows = Windows
+page-data = Data
+page-frames = Frames
+page-titles = Titles
+page-motion = Motion
+
+## The basic page.
+basic-buttons = Buttons
+basic-save = Save
+basic-save-tip = Counts a click
+basic-cancel = Cancel
+basic-disabled = Disabled
+# @arg clicks: i64
+basic-clicked = Clicked { $clicks } times; Cancel starts again
+basic-grows = A button that grows
+# The close button's tooltip; the button shows an `x`.
+basic-close = Close
+basic-choices = Checkboxes and radio buttons
+basic-notifications = Enable notifications
+basic-autosave = Save automatically
+basic-autosave-tip = Saves every five minutes
+basic-remember = Remember me (disabled)
+basic-small = Small
+basic-medium = Medium
+basic-large = Large
+basic-huge = Huge
+basic-marks = Marks, drawn as lines
+basic-roles = Kinds, a diff and the marks
+basic-passed = Passed
+basic-waiting = Waiting
+basic-note = Note
+basic-failed = Failed
+# After a diff's counts: the file it changed.
+basic-diff-file = in theme.ctx
+# A mark's name: one of the eight colours a program tells things apart by.
+# @arg number: i64
+basic-agent = Agent { $number }
+basic-values = Sliders and progress
+# @arg volume: f64
+basic-volume = Volume { NUMBER($volume, minimumFractionDigits: 1, maximumFractionDigits: 1) } %
+basic-volume-tip = Drag, or use the arrow keys
+# @arg brightness: f64
+basic-brightness = Brightness { NUMBER($brightness, minimumFractionDigits: 1, maximumFractionDigits: 1) }
+basic-balance = Balance
+basic-volume-level-tip = Follows the volume
+basic-pictures = Pictures, separators and spacers
+basic-picture-tip = Made by the program, drawn at its texel size
+basic-spacer = A spacer pushes
+basic-to-the-end = to the end
+
+## The text page.
+text-fields = Text fields
+text-name = Name
+text-name-hint = Your name
+text-name-tip = Enter shows it below
+text-email = Email
+text-email-hint = name@example.com
+text-email-tip = No spaces
+text-password = Password
+text-password-hint = Masked
+text-pin = PIN
+text-pin-hint = 4 digits
+text-pin-tip = Digits only, four at most
+text-read-only = Read only
+# The read-only field's text.
+text-read-only-text = Not enabled: no editing.
+# The name field's starting text: a person's name.
+text-start-name = Ada Lovelace
+# The password field's starting text, shown masked.
+text-start-secret = hunter2
+# The long field's starting text, which runs past the field.
+text-start-long = A line much longer than its field: click in it and press End, or drag past its edge, and it scrolls with the caret.
+# @arg name: []u8
+text-entered = Entered: { $name }
+text-press-enter = Press Enter in the name field
+text-long = A long text, scrolled with its caret
+# @arg used: i64
+# @arg size: i64
+text-bytes-used = { $used } of { $size } bytes used
+text-numbers = Numbers: drag sideways, or click and type
+text-count = Count
+text-count-tip = 0 to 100
+text-price = Price
+text-scale = Scale
+# @arg count: f64
+# @arg price: f64
+text-count-price = Count { NUMBER($count, maximumFractionDigits: 0) }, price { NUMBER($price, minimumFractionDigits: 2, maximumFractionDigits: 2) }
+
+## The windows page.
+windows-menus = A menu bar: click a title, or Tab to it and use the arrows
+windows-file = File
+windows-new = New
+windows-open = Open...
+windows-opened = Open
+windows-open-recent = Open recent
+windows-older = Older
+windows-open-notes = Open notes.txt
+windows-open-plan = Open plan.md
+windows-open-2023 = Open 2023.txt
+windows-autosave = Save automatically
+windows-close-windows = Close windows
+windows-edit = Edit
+windows-undo = Undo
+windows-nothing-to-undo = Nothing to undo
+windows-cut = Cut
+windows-copy = Copy
+windows-paste = Paste
+windows-view = View
+windows-word-wrap = Word wrap
+windows-show-grid = Show grid
+windows-tasks-window = Tasks window
+windows-notes-window = Notes window
+# @arg last: []u8
+windows-last-picked = Last picked: { $last }
+# What the status line says before anything was picked.
+windows-none-yet = none yet
+windows-controls = Windows and a dialog
+windows-tasks-tip = Drag its title, its corner; fold it with the arrow
+windows-open-dialog = Open the dialog
+windows-open-dialog-tip = A modal card: Escape closes it
+windows-combos = Combo boxes
+windows-fruit = Fruit
+windows-fruit-tip = Sixteen items: the list scrolls
+windows-size = Size
+windows-disabled = Disabled
+windows-small = Small
+windows-medium = Medium
+windows-large = Large
+windows-context = A context menu
+windows-right-click = Right-click here
+windows-copy-context = Copy (context)
+windows-paste-context = Paste (context)
+windows-more = More
+windows-rename = Rename
+windows-rename-context = Rename (context)
+windows-delete = Delete
+windows-delete-context = Delete (context)
+windows-drag = Drag and drop: fruit, vegetables
+windows-basket = Basket (fruit)
+windows-crate = Crate (vegetables)
+windows-empty-bins = Empty the bins
+windows-dropped-basket = Dropped into the basket
+windows-dropped-crate = Dropped into the crate
+windows-tasks = Tasks
+windows-list = List
+windows-check-all = Check all
+windows-clear-all = Clear all
+# @arg number: i64
+windows-task-number = Task number { $number }
+windows-notes = Notes
+windows-fits = A window that fits its content.
+windows-press-forward = Press in a window to bring it forward.
+windows-confirm-something = Confirm something
+windows-close-question = Close the windows?
+windows-both-close = Both windows close; the View menu opens them again.
+windows-cancel = Cancel
+windows-close-them = Close them
+windows-closed = Closed the windows
+
+## The fruit and vegetables of the combo box and the chips.
+fruit-apple = Apple
+fruit-apricot = Apricot
+fruit-banana = Banana
+fruit-blueberry = Blueberry
+fruit-cherry = Cherry
+fruit-coconut = Coconut
+fruit-fig = Fig
+fruit-grape = Grape
+fruit-kiwi = Kiwi
+fruit-lemon = Lemon
+fruit-mango = Mango
+fruit-melon = Melon
+fruit-orange = Orange
+fruit-peach = Peach
+fruit-pear = Pear
+fruit-plum = Plum
+veg-leek = Leek
+veg-kale = Kale
+
+## The data page.
+data-list = A virtual list of 10,000 rows (click, arrows, PageUp/PageDown, Home/End, Enter)
+# @arg number: i64
+data-item = Item { $number }
+# @arg size: i64
+data-kb = { $size } KB
+# @arg selected: i64
+# @arg activated: i64
+# @arg context: i64
+data-selection = Selected { $selected }, activated { $activated }, menu asked on { $context }
+data-tabs = Tabs and a tree (Left/Right on the tabs; arrows on the tree)
+data-files = Files
+data-notes = Notes
+data-about = About this page
+data-kept = The tree's open folders are kept while this tab is shown.
+data-pinned = Its state is pinned with keep_state on the hidden tab's page.
+data-by-path = Rows, tabs and nodes are found by path: views/Files/src.
+data-table = A table of 1,000 rows: Time fixed, Source and Message grow
+data-time = Time
+data-source = Source
+data-message = Message
+data-renderer = renderer
+data-audio = audio
+data-scripts = scripts
+data-long-message = A message long enough that its cell cuts it short with dots
+# @arg number: i64
+data-event = Event { $number } handled
+data-plot = A line plot of 64 values, three of them NaN
+data-colour = Colour: type hex and press Enter, or drag a channel
+
+## The frames page.
+frames-none = This program gave the gallery no frame picture.
+frames-sizes = One frame at three sizes: the corners keep theirs
+frames-small = Small
+frames-larger = Larger
+frames-fills = Edges and centre stretched, and tiled
+frames-stretched = Stretched
+frames-tiled = Tiled
+frames-no-centre = No centre
+frames-buttons = Framed buttons: a frame a state
+frames-framed = Framed
+frames-counts = Counts a click
+frames-reset = Reset
+frames-disabled = Disabled
+# @arg clicks: i64
+frames-clicked = Clicked { $clicks } times
+
+## The titles page.
+titles-no-field = No distance-field face: the host registers one as the gallery's title font (demo_gl does).
+titles-banner = A banner: outlined, its glow breathing (one field a glyph, any size)
+titles-quest = Quest complete
+titles-location = A location title: a soft shadow, and a cool glow
+titles-place = Dantooine
+titles-place-under = The Jedi Enclave
+titles-sizes = Sizes: the same field at 16, 24, 40 and 64
+titles-field = Field
+titles-look = The banner's look, in logical units (an effect reaches no further than the field: 16 pixels at 64)
+# @arg size: f64
+titles-size = Size { NUMBER($size, maximumFractionDigits: 0) }
+# @arg outline: f64
+titles-outline = Outline { NUMBER($outline, minimumFractionDigits: 1, maximumFractionDigits: 1) }
+# @arg glow: f64
+titles-glow = Glow { NUMBER($glow, minimumFractionDigits: 1, maximumFractionDigits: 1) }
+
+## The motion page.
+motion-reduce = Reduce motion
+motion-reduce-tip = Every tween at its end at once
+motion-slide = A panel that slides and fades in when shown
+motion-show-panel = Show the panel
+motion-came-down = A message that came down into place.
+motion-pulse-section = A button that pulses while the pointer is over it
+motion-pulse = Pulse
+motion-banner-section = A banner that scales in past its size and settles
+motion-show-banner = Show banner
+motion-quest = Quest complete
+motion-colour = A colour that follows its target
+motion-warm = Warm

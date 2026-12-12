@@ -1,0 +1,46 @@
+// The strings files a library checks in (l10n/build/generate.ctx, "A library's words"): ui's own
+// (ui/core/strings.ctx, from ui/strings) and the gallery's (ui/samples/gallery/strings.ctx, from
+// its strings directory) are each what l10n's generator makes of their .ftl files now. When one
+// is not, the fix is the tool's command the failure prints.
+
+use std::{Fs, Io, Mem, Test, arena, fs, io, test, utf8}
+
+#test
+fn keeps_uis_strings_current { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    @expect(&t, try is_current{ &t, &io, &fs, &heap, dir = "ui/strings", file = "ui/core/strings.ctx", space = "ui::tr" })
+}
+
+#test
+fn keeps_the_gallerys_strings_current { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    @expect(&t, try is_current{ &t, &io, &fs, &heap, dir = "ui/samples/gallery/strings", file = "ui/samples/gallery/strings.ctx", space = "gallery::tr" })
+}
+
+// Whether `file` is what the generator makes of `dir`, both named from the repository's root
+// (which is three directories above this test's), as the tool's command names them.
+fn is_current { mut t: Test, mut io: Io, mut fs: Fs, mut heap: arena::Arena, dir: []u8, file: []u8, space: []u8 } -> !bool {
+    let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+    try utf8::push_fmt{ &b, text = @fmt("{}/../../../{}", test::dir{ &t }, dir) }
+    let from = utf8::view{ b }.bytes
+    let mut c = utf8::builder{ realloc = arena::alloc, &heap }
+    try utf8::push_fmt{ b = &c, text = @fmt("{}/../../../{}", test::dir{ &t }, file) }
+    let path = utf8::view{ b = c }.bytes
+    let sources = try l10n::gen::read_sources{ &fs, &heap, dir = from }
+    let out = l10n::gen::compile_strings{ heap = &heap, sources, space, origin = dir }
+    for d in out.diags { io::print_fmt{ &io, text = @fmt("  {}:{}:{}: {}\n", d.path, d.line, d.col, d.message) } }
+    let have = try fs::read_all{ &fs, &heap, realloc = arena::alloc, path }
+    let mut i: usize = 0
+    let mut j: usize = 0
+    while true {
+        while i < have.len and have[i] == '\r' { i = i + 1 }
+        while j < out.text.len and out.text[j] == '\r' { j = j + 1 }
+        if i == have.len or j == out.text.len { break }
+        if have[i] != out.text[j] { break }
+        i = i + 1
+        j = j + 1
+    }
+    if out.diags.len == 0 and i == have.len and j == out.text.len { return true }
+    io::print_fmt{ &io, text = @fmt("  {} is not what {} makes: kotor/tools/ctxc run l10n/tools/strings -- {} {} {}\n", file, dir, dir, file, space) }
+    return false
+}

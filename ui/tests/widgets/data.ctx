@@ -981,3 +981,25 @@ fn edits_a_colour_as_hex { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     // colour: every frame is clean
     @expect(&t, d.unclean == 0)
 }
+
+// Every data widget in the test language, en-XA: the colour edit's channel letters are ui's
+// messages (`⟦Ŕŏ⟧`), in a column as wide as the widest of them, so every slider still starts at one
+// x; nothing dropped, no problem.
+#test
+fn draws_the_data_widgets_in_the_test_language { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    ui_check::set_test_language{ &ui }
+    let mut d = try make_driver{ &heap, width = 340, height = 900, scale = 1.0 }
+    let mut s = make_data_scene{ widget = DataWidget::all }
+    s.count = 8
+    ui_test::step_frames{ &d, &ui, show = show_data_scene{ &s, _ }, count = 2 }
+    // en-XA: the channels' letters are messages
+    @expect(&t, has_text_shape{ ui, needle = "⟦Ŕŏ⟧" } and has_text_shape{ ui, needle = "⟦Åŏ⟧" })
+    let red = find_data_node{ ui, path = "accent/r" }
+    let alpha = find_data_node{ ui, path = "accent/a" }
+    // en-XA: the sliders start at one x, after the widest letter
+    @expect(&t, red.rect.w > 0 and red.rect.x == alpha.rect.x)
+    // en-XA: every frame is clean
+    @expect(&t, d.unclean == 0)
+}

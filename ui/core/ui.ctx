@@ -153,6 +153,7 @@ namespace ui {
     struct Ui {
         draw: DrawList,                 // the frame's shapes after end_frame; its text arena is the frame's
         theme: Theme,
+        lang: l10n::Lang,               // the language chain the program set (l10n::pick); a Lang of zeros is English
         config: Config,
         info: FrameInfo,                // of the frame being recorded, or of the last one, as the host gave it
         scale: f32,                     // device pixels per logical unit this frame: `info.scale`, held to what can be used
@@ -196,7 +197,7 @@ namespace ui {
         let scroll_state = try scroll::make_state{ realloc, &heap, cap }
         let tween_state = try tween::make_state{ realloc, &heap, cap }
         return Ui{
-            draw = list, theme = Theme{ .. }, config = Config{ .. },
+            draw = list, theme = Theme{ .. }, lang = l10n::Lang{ .. }, config = Config{ .. },
             info = FrameInfo{ width = 0, height = 0, scale = 1.0, dt = 0.0 }, scale = 1.0,
             frame = 0, in_frame = false, stats = Stats{ .. },
             problems, problem_count = 0, problem_kinds = 0,

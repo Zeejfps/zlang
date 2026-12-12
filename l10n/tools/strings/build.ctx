@@ -1,0 +1,9 @@
+use build::Build
+
+// The strings tool: the generator and the run time it lowers through. How to run it: the top of
+// main.ctx.
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "strings", root = "." }
+    build::add_sources{ &b, exe, dir = "../../gen" }
+    build::add_sources{ &b, exe, dir = "../../runtime" }
+}

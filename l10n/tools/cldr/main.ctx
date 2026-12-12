@@ -1,0 +1,634 @@
+// l10n/tools/cldr: writes l10n/runtime/cldr_tables.ctx from the pinned copy of CLDR's JSON in
+// l10n/cldr (its version in l10n/cldr/VERSION). From the repository's root:
+//
+//   kotor/tools/ctxc run l10n/tools/cldr                       # l10n/cldr to l10n/runtime/cldr_tables.ctx
+//   kotor/tools/ctxc run l10n/tools/cldr -- CLDR_DIR OUT_FILE
+//
+// What it reads, and what it writes from each:
+//
+//   cldr-core/supplemental/plurals.json, ordinals.json   the cardinal and ordinal rules of every
+//       language, each set of rules once as a fn (cardinal_N, ordinal_N) that returns the
+//       category, select_cardinal and select_ordinal over them, CARDINAL_SETS and ORDINAL_SETS
+//       (the categories each gives, a bit each), and PLURAL_LANGS (each language's two rules)
+//   cldr-core/supplemental/parentLocales.json            PARENTS, the parent exceptions
+//   cldr-core/supplemental/likelySubtags.json            SCRIPTS, the likely script of the
+//       languages written in more than one script (those with a locale that names a script) and of
+//       those written in Han, Kana or Hangul, and of their regions where it differs
+//   cldr-numbers-full/main/LOCALE/numbers.json,          NUMBER_FORMATS (each way of writing numbers
+//   cldr-core/supplemental/numberingSystems.json             once: separators, minus, grouping,
+//       digits in the locale's default numbering system) and NUMBER_LOCALES (each locale's), English's
+//       first
+//
+// To move to another CLDR: download the same files of its release from the unicode-org/cldr-json
+// repository into l10n/cldr, write its version in VERSION, run this, and run l10n/tests, which
+// checks every rule against CLDR's own sample numbers.
+//
+// A plural rule's condition (UTS #35, Language Plural Rules) is written as a ctxlang condition
+// on l10n::Operands: `n` is `i` where `f` is 0 and holds nothing otherwise, every value list
+// being integers; `e` is `c`.
+
+use std::{Args, Fs, Io, Mem, arena, ascii, fs, io, json, list, mem, slice, utf8}
+
+type Heap = arena::Arena
+
+struct Rule { conditions: list::List(Cond, Heap), key: []u8 }
+struct Cond { category: []u8, text: []u8 }
+struct Lang { tag: []u8, cardinal: usize, ordinal: usize }
+struct Pair { tag: []u8, other: []u8 }
+struct Format { decimal: []u8, group: []u8, minus: []u8, digits: []u8, primary: u8, secondary: u8, min_grouping: u8 }
+struct Locale { tag: []u8, format: usize }
+
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
+    let pages = mem::reserve{ &mem, size = 1 << 30 } ifnull { return 1 }
+    let mut heap = arena::new{ buf = pages }
+    let dir: []u8 = if args.len > 0 { args[0] } else { "l10n/cldr" }
+    let out: []u8 = if args.len > 1 { args[1] } else { "l10n/runtime/cldr_tables.ctx" }
+    let version = trim{ s = try read{ &fs, &heap, path = join{ &heap, a = dir, b = "/VERSION" } } }
+
+    let mut cardinals = list::new(Rule){ realloc = arena::alloc, &heap }
+    let mut ordinals = list::new(Rule){ realloc = arena::alloc, &heap }
+    let mut langs = list::new(Lang){ realloc = arena::alloc, &heap }
+    let plurals = try read{ &fs, &heap, path = join{ &heap, a = dir, b = "/cldr-core/supplemental/plurals.json" } }
+    let ordinal_text = try read{ &fs, &heap, path = join{ &heap, a = dir, b = "/cldr-core/supplemental/ordinals.json" } }
+    try read_rules{ &heap, text = plurals, key = "plurals-type-cardinal", rules = &cardinals, &langs, ordinal = false }
+    try read_rules{ &heap, text = ordinal_text, key = "plurals-type-ordinal", rules = &ordinals, &langs, ordinal = true }
+    // A language only one file names takes the other's root rule, `other` alone.
+    let none_cardinal = try find_rule{ &heap, rules = &cardinals }
+    let none_ordinal = try find_rule{ &heap, rules = &ordinals }
+    for &l in list::items{ list = langs } {
+        if l.cardinal == NONE { l.cardinal = none_cardinal }
+        if l.ordinal == NONE { l.ordinal = none_ordinal }
+    }
+    sort_langs{ items = list::items{ list = langs } }
+
+    let mut parents = list::new(Pair){ realloc = arena::alloc, &heap }
+    let parent_text = try read{ &fs, &heap, path = join{ &heap, a = dir, b = "/cldr-core/supplemental/parentLocales.json" } }
+    try read_pairs{ &heap, text = parent_text, path = ["supplemental", "parentLocales", "parentLocale"], pairs = &parents }
+    sort_pairs{ items = list::items{ list = parents } }
+
+    // The numbers, and the languages that have a locale with a script.
+    let main_dir = join{ &heap, a = dir, b = "/cldr-numbers-full/main" }
+    let names = try fs::list{ &fs, &heap, realloc = arena::alloc, path = main_dir }
+    let systems = try read{ &fs, &heap, path = join{ &heap, a = dir, b = "/cldr-core/supplemental/numberingSystems.json" } }
+    let mut formats = list::new(Format){ realloc = arena::alloc, &heap }
+    let mut locales = list::new(Locale){ realloc = arena::alloc, &heap }
+    let mut scripted = list::new([]u8){ realloc = arena::alloc, &heap }
+    let english = try read_format{ &fs, &heap, dir = main_dir, name = "en", systems }
+    try list::push{ list = &formats, item = english }
+    for name in names {
+        if not is_plain_tag{ tag = name } { continue }
+        let f = try read_format{ &fs, &heap, dir = main_dir, name, systems }
+        try list::push{ list = &locales, item = Locale{ tag = name, format = try add_format{ formats = &formats, f } } }
+        let parts = count_parts{ tag = name }
+        if parts.script { try list::push{ list = &scripted, item = name[..parts.language] } }
+    }
+    sort_locales{ items = list::items{ list = locales } }
+
+    let mut scripts = list::new(Pair){ realloc = arena::alloc, &heap }
+    let likely = try read{ &fs, &heap, path = join{ &heap, a = dir, b = "/cldr-core/supplemental/likelySubtags.json" } }
+    try read_scripts{ &heap, text = likely, scripted = list::items{ list = scripted }, &scripts }
+    sort_pairs{ items = list::items{ list = scripts } }
+
+    let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+    try write_tables{ &b, version, cardinals = list::items{ list = cardinals }, ordinals = list::items{ list = ordinals },
+        langs = list::items{ list = langs }, parents = list::items{ list = parents }, scripts = list::items{ list = scripts },
+        formats = list::items{ list = formats }, locales = list::items{ list = locales } }
+    _ = try fs::write_all{ &fs, path = out, bytes = utf8::view{ b }.bytes }
+    io::println_fmt{ &io, text = @fmt("cldr: wrote {} from CLDR {}: {} languages, {} cardinal and {} ordinal rules, {} number formats of {} locales",
+        out, version, langs.len, cardinals.len, ordinals.len, formats.len, locales.len) }
+    return 0
+}
+
+const NONE: usize = 1 << 40
+
+fn read { mut fs: Fs, mut heap: Heap, path: []u8 } -> ![]u8 {
+    return try fs::read_all{ &fs, &heap, realloc = arena::alloc, path }
+}
+
+fn join { mut heap: Heap, a: []u8, b: []u8 } -> []u8 {
+    let mut out = utf8::builder{ realloc = arena::alloc, &heap }
+    try! utf8::push_fmt{ b = &out, text = @fmt("{}{}", a, b) }
+    return utf8::view{ b = out }.bytes
+}
+
+fn trim { s: []u8 } -> []u8 {
+    return utf8::trim{ s = utf8::String{ bytes = s } }.bytes
+}
+
+// A JSON string token's text, its escapes undone.
+fn decode { mut heap: Heap, text: []u8, escaped: bool } -> ![]u8 {
+    if not escaped { return text }
+    let buf = try alloc_bytes{ &heap, n = text.len }
+    return (try json::decode_string{ text, into = buf }).bytes
+}
+
+fn alloc_bytes { mut heap: Heap, n: usize } -> ![]mut u8 {
+    return arena::alloc{ &heap, mem = slice::empty(u8){}, new = @max(n, 1), align = 1 } ifnull { return std::alloc::out_of_memory }
+}
+
+// A reader whose next token is the value at `path`, a key in each object from the top, or null.
+fn seek { text: []u8, path: [][]u8 } -> !?json::Reader {
+    let mut reader = json::Reader{ input = text, .. }
+    for name in path {
+        if not (try json::read_token{ &reader } is begin_object) { return null }
+        let mut found = false
+        while not found {
+            let token = try json::read_token{ &reader }
+            match token {
+                key{ text } => {
+                    if json::match_string{ text, s = name } {
+                        found = true
+                    } else {
+                        try json::skip_value{ &reader }
+                    }
+                }
+                else => { return null }
+            }
+        }
+    }
+    return reader
+}
+
+// The string at `path`, or null.
+fn read_string { mut heap: Heap, text: []u8, path: [][]u8 } -> !?[]u8 {
+    let mut reader = try seek{ text, path } ifnull { return null }
+    let token = try json::read_token{ &reader }
+    if token is string{ text, escaped } { return try decode{ &heap, text, escaped } }
+    return null
+}
+
+// Reads the rules of every language under supplemental/KEY: each language's conditions, in
+// CLDR's order, as a rule, the same rules once.
+fn read_rules { mut heap: Heap, text: []u8, key: []u8, mut rules: list::List(Rule, Heap), mut langs: list::List(Lang, Heap), ordinal: bool } -> ! {
+    let mut reader = try seek{ text, path = ["supplemental", key] } ifnull { return error_missing }
+    _ = try json::read_token{ &reader }                       // begin_object
+    while true {
+        let token = try json::read_token{ &reader }
+        let tag = match token {
+            key{ text, escaped } => try decode{ &heap, text, escaped }
+            else => break
+        }
+        _ = try json::read_token{ &reader }                   // begin_object
+        let mut conds = list::new(Cond){ realloc = arena::alloc, &heap }
+        let mut k = utf8::builder{ realloc = arena::alloc, &heap }
+        while true {
+            let t = try json::read_token{ &reader }
+            let name = match t {
+                key{ text, escaped } => try decode{ &heap, text, escaped }
+                else => break
+            }
+            let value = match try json::read_token{ &reader } {
+                string{ text, escaped } => try decode{ &heap, text, escaped }
+                else => return error_missing
+            }
+            let category = name["pluralRule-count-".len..]
+            let condition = trim{ s = before_samples{ s = value } }
+            try list::push{ list = &conds, item = Cond{ category, text = condition } }
+            try utf8::push_fmt{ b = &k, text = @fmt("{}:{};", category, condition) }
+        }
+        let rule_key = utf8::view{ b = k }.bytes
+        let index = try find_rule_with{ &rules, key = rule_key, conds }
+        let tag_norm = dash{ &heap, s = tag }
+        let mut found = false
+        for &l in list::items{ list = langs } {
+            if l.tag == tag_norm {
+                if ordinal { l.ordinal = index } else { l.cardinal = index }
+                found = true
+            }
+        }
+        if not found {
+            try list::push{ list = &langs, item = Lang{ tag = tag_norm, cardinal = if ordinal { NONE } else { index }, ordinal = if ordinal { index } else { NONE } } }
+        }
+    }
+}
+
+error error_missing
+
+fn dash { mut heap: Heap, s: []u8 } -> []u8 {
+    let out = try! alloc_bytes{ &heap, n = s.len }
+    for c at i in s { out[i] = if c == '_' { '-' } else { c } }
+    return out[..s.len]
+}
+
+fn before_samples { s: []u8 } -> []u8 {
+    for c at i in s {
+        if c == '@' { return s[..i] }
+    }
+    return s
+}
+
+// The index of the rule with this key, made with no conditions but `other` if there is none.
+fn find_rule { mut heap: Heap, mut rules: list::List(Rule, Heap) } -> !usize {
+    for r at i in list::items{ list = rules } {
+        if r.conditions.len == 1 and list::items{ list = r.conditions }[0].text.len == 0 { return i }
+    }
+    let mut conds = list::new(Cond){ realloc = arena::alloc, &heap }
+    try list::push{ list = &conds, item = Cond{ category = "other", text = "" } }
+    try list::push{ list = &rules, item = Rule{ conditions = conds, key = "other:;" } }
+    return rules.len - 1
+}
+
+fn find_rule_with { mut rules: list::List(Rule, Heap), key: []u8, conds: list::List(Cond, Heap) } -> !usize {
+    for r at i in list::items{ list = rules } {
+        if r.key == key { return i }
+    }
+    try list::push{ list = &rules, item = Rule{ conditions = conds, key } }
+    return rules.len - 1
+}
+
+// Reads an object of strings at `path` as pairs, `_` in tags made `-`.
+fn read_pairs { mut heap: Heap, text: []u8, path: [][]u8, mut pairs: list::List(Pair, Heap) } -> ! {
+    let mut reader = try seek{ text, path } ifnull { return error_missing }
+    _ = try json::read_token{ &reader }
+    while true {
+        let tag = match try json::read_token{ &reader } {
+            key{ text, escaped } => try decode{ &heap, text, escaped }
+            else => break
+        }
+        match try json::read_token{ &reader } {
+            string{ text, escaped } => {
+                let value = try decode{ &heap, text, escaped }
+                let other = dash{ &heap, s = value }
+                try list::push{ list = &pairs, item = Pair{ tag = dash{ &heap, s = tag }, other } }
+            }
+            begin_object | begin_array => {
+                // Not a string: skip what it holds.
+                let mut depth: usize = 1
+                while depth > 0 {
+                    match try json::read_token{ &reader } {
+                        begin_object | begin_array => { depth = depth + 1 }
+                        end_object | end_array => { depth = depth - 1 }
+                        else => {}
+                    }
+                }
+            }
+            else => {}
+        }
+    }
+}
+
+// The likely scripts this package needs: of each language that has a locale naming a script, and
+// of each written in Han, Kana or Hangul; and of a language and region where the script differs
+// from the language's.
+fn read_scripts { mut heap: Heap, text: []u8, scripted: [][]u8, mut scripts: list::List(Pair, Heap) } -> ! {
+    let mut all = list::new(Pair){ realloc = arena::alloc, &heap }
+    try read_pairs{ &heap, text, path = ["supplemental", "likelySubtags"], pairs = &all }
+    let items = list::items{ list = all }
+    // First the languages alone.
+    for p in items {
+        let from = count_parts{ tag = p.tag }
+        if from.script or from.region or p.tag[..from.language] == "und" { continue }
+        let script = get_script{ tag = p.other }
+        if not is_listed{ names = scripted, name = p.tag } and not is_cjk{ script } { continue }
+        try list::push{ list = &scripts, item = Pair{ tag = p.tag, other = script } }
+    }
+    let count = scripts.len
+    for p in items {
+        let from = count_parts{ tag = p.tag }
+        if from.script or not from.region or p.tag[..from.language] == "und" { continue }
+        let language = p.tag[..from.language]
+        let script = get_script{ tag = p.other }
+        for l in list::items{ list = scripts }[..count] {
+            if l.tag == language and l.other != script {
+                try list::push{ list = &scripts, item = Pair{ tag = p.tag, other = script } }
+            }
+        }
+    }
+}
+
+fn is_cjk { script: []u8 } -> bool {
+    return script == "Hans" or script == "Hant" or script == "Jpan" or script == "Kore"
+}
+
+fn is_listed { names: [][]u8, name: []u8 } -> bool {
+    for n in names {
+        if n == name { return true }
+    }
+    return false
+}
+
+// The script of a full tag (`zh-Hant-TW`).
+fn get_script { tag: []u8 } -> []u8 {
+    let mut start: usize = 0
+    for i in 0..tag.len + 1 {
+        if i < tag.len and tag[i] != '-' { continue }
+        if i - start == 4 and start > 0 { return tag[start..i] }
+        start = i + 1
+    }
+    return ""
+}
+
+struct Parts { language: usize, script: bool, region: bool, other: bool }
+
+// A tag's parts: its language's length, and whether a script, a region or anything else follows.
+fn count_parts { tag: []u8 } -> Parts {
+    let mut parts = Parts{ language = tag.len, script = false, region = false, other = false }
+    let mut start: usize = 0
+    let mut n: usize = 0
+    for i in 0..tag.len + 1 {
+        if i < tag.len and tag[i] != '-' { continue }
+        let piece = tag[start..i]
+        if n == 0 {
+            parts.language = i
+        } else if piece.len == 4 and ascii::is_alpha{ c = piece[0] } and not parts.script and not parts.region {
+            parts.script = true
+        } else if (piece.len == 2 or (piece.len == 3 and ascii::is_digit{ c = piece[0] })) and not parts.region {
+            parts.region = true
+        } else {
+            parts.other = true
+        }
+        n = n + 1
+        start = i + 1
+    }
+    return parts
+}
+
+// Whether a locale's name is a tag l10n reads whole: language[-Script][-REGION], nothing after.
+fn is_plain_tag { tag: []u8 } -> bool {
+    let parts = count_parts{ tag }
+    return not parts.other and parts.language >= 2 and parts.language <= 3
+}
+
+fn read_format { mut fs: Fs, mut heap: Heap, dir: []u8, name: []u8, systems: []u8 } -> !Format {
+    let text = try read{ &fs, &heap, path = join{ &heap, a = dir, b = join{ &heap, a = "/", b = join{ &heap, a = name, b = "/numbers.json" } } } }
+    let system = try read_string{ &heap, text, path = ["main", name, "numbers", "defaultNumberingSystem"] } ifnull "latn"
+    let symbols = join{ &heap, a = "symbols-numberSystem-", b = system }
+    let decimals = join{ &heap, a = "decimalFormats-numberSystem-", b = system }
+    let decimal = try read_string{ &heap, text, path = ["main", name, "numbers", symbols, "decimal"] } ifnull "."
+    let group = try read_string{ &heap, text, path = ["main", name, "numbers", symbols, "group"] } ifnull ","
+    let minus = try read_string{ &heap, text, path = ["main", name, "numbers", symbols, "minusSign"] } ifnull "-"
+    let pattern = try read_string{ &heap, text, path = ["main", name, "numbers", decimals, "standard"] } ifnull "#,##0.###"
+    let least = try read_string{ &heap, text, path = ["main", name, "numbers", "minimumGroupingDigits"] } ifnull "1"
+    let digits = try read_string{ &heap, text = systems, path = ["supplemental", "numberingSystems", system, "_digits"] } ifnull "0123456789"
+    // The grouping from the pattern: the digits between the last two commas before the point,
+    // and between the last comma and the point.
+    let mut end = pattern.len
+    for c at i in pattern {
+        if c == '.' or c == ';' {
+            end = i
+            break
+        }
+    }
+    let mut commas: [2]usize = [NONE, NONE]
+    for c at i in pattern[..end] {
+        if c == ',' {
+            commas[0] = commas[1]
+            commas[1] = i
+        }
+    }
+    let mut primary: u8 = 0
+    let mut secondary: u8 = 0
+    if commas[1] != NONE {
+        primary = @as(u8, count_digits{ s = pattern[commas[1] + 1..end] })
+        secondary = primary
+        if commas[0] != NONE { secondary = @as(u8, count_digits{ s = pattern[commas[0] + 1..commas[1]] }) }
+    }
+    let min_grouping = @as(u8, utf8::parse_u64{ s = utf8::String{ bytes = least } } ifnull 1)
+    return Format{ decimal, group, minus, digits, primary, secondary, min_grouping }
+}
+
+fn count_digits { s: []u8 } -> usize {
+    let mut n: usize = 0
+    for c in s {
+        if c == '#' or c == '0' { n = n + 1 }
+    }
+    return n
+}
+
+fn add_format { mut formats: list::List(Format, Heap), f: Format } -> !usize {
+    for g at i in list::items{ list = formats } {
+        if g == f { return i }
+    }
+    try list::push{ list = &formats, item = f }
+    return formats.len - 1
+}
+
+fn sort_langs { items: []mut Lang } {
+    for i in 1..items.len {
+        let mut j = i
+        while j > 0 and is_before{ a = items[j].tag, b = items[j - 1].tag } {
+            let t = items[j]
+            items[j] = items[j - 1]
+            items[j - 1] = t
+            j = j - 1
+        }
+    }
+}
+
+fn sort_pairs { items: []mut Pair } {
+    for i in 1..items.len {
+        let mut j = i
+        while j > 0 and is_before{ a = items[j].tag, b = items[j - 1].tag } {
+            let t = items[j]
+            items[j] = items[j - 1]
+            items[j - 1] = t
+            j = j - 1
+        }
+    }
+}
+
+fn sort_locales { items: []mut Locale } {
+    for i in 1..items.len {
+        let mut j = i
+        while j > 0 and is_before{ a = items[j].tag, b = items[j - 1].tag } {
+            let t = items[j]
+            items[j] = items[j - 1]
+            items[j - 1] = t
+            j = j - 1
+        }
+    }
+}
+
+// Whether a's bytes sort before b's (l10n::compare_bytes' order).
+fn is_before { a: []u8, b: []u8 } -> bool {
+    let n = @min(a.len, b.len)
+    for i in 0..n {
+        if a[i] != b[i] { return a[i] < b[i] }
+    }
+    return a.len < b.len
+}
+
+type Out = utf8::Builder(Heap)
+
+fn write_tables { mut b: Out, version: []u8, cardinals: []Rule, ordinals: []Rule, langs: []Lang, parents: []Pair, scripts: []Pair, formats: []Format, locales: []Locale } -> ! {
+    try utf8::push_fmt{ &b, text = @fmt("// Generated by l10n/tools/cldr from CLDR {} (l10n/cldr): run it again, do not edit this file.\n", version) }
+    try utf8::push_fmt{ &b, text = @fmt("// The types are l10n/runtime's (plural.ctx, lang.ctx, number.ctx); the rules' conditions are\n// CLDR's, above each.\n\n") }
+    try utf8::push_fmt{ &b, text = @fmt("namespace l10n {{\n    const CLDR_VERSION: []u8 = \"{}\"\n\n", version) }
+
+    try write_rules{ &b, rules = cardinals, kind = "cardinal" }
+    try write_rules{ &b, rules = ordinals, kind = "ordinal" }
+
+    try utf8::push_fmt{ &b, text = @fmt("    // Each language's rules, by tag.\n    const PLURAL_LANGS: [{}]PluralLang = [\n", langs.len) }
+    for l in langs {
+        try utf8::push_fmt{ &b, text = @fmt("        PluralLang{{ tag = \"{}\", cardinal = {}, ordinal = {} }},\n", l.tag, l.cardinal, l.ordinal) }
+    }
+    try utf8::push_fmt{ &b, text = @fmt("    ]\n\n    // CLDR's parent locales: a locale's parent where it is not the locale without its last part.\n") }
+    try write_pairs{ &b, name = "PARENTS", pairs = parents }
+    try utf8::push_fmt{ &b, text = @fmt("\n    // Likely scripts: of the languages written in more than one script and those written in Han,\n    // Kana or Hangul, and of their regions where it differs.\n") }
+    try write_pairs{ &b, name = "SCRIPTS", pairs = scripts }
+
+    try utf8::push_fmt{ &b, text = @fmt("\n    // Each way of writing numbers once, English's first.\n    const NUMBER_FORMATS: [{}]NumberFormat = [\n", formats.len) }
+    for f in formats {
+        try utf8::push_fmt{ &b, text = @fmt("        NumberFormat{{ decimal = {}, group = {}, minus = {}, digits = {}, primary = {}, secondary = {}, min_grouping = {} }},\n",
+            write_quoted{ s = f.decimal, _ }, write_quoted{ s = f.group, _ }, write_quoted{ s = f.minus, _ }, write_quoted{ s = f.digits, _ }, f.primary, f.secondary, f.min_grouping) }
+    }
+    try utf8::push_fmt{ &b, text = @fmt("    ]\n\n    // Each locale's format, by tag.\n    const NUMBER_LOCALES: [{}]NumberLocale = [\n", locales.len) }
+    for l in locales {
+        try utf8::push_fmt{ &b, text = @fmt("        NumberLocale{{ tag = \"{}\", format = {} }},\n", l.tag, l.format) }
+    }
+    try utf8::push_fmt{ &b, text = @fmt("    ]\n}}\n") }
+}
+
+fn write_pairs { mut b: Out, name: []u8, pairs: []Pair } -> ! {
+    try utf8::push_fmt{ &b, text = @fmt("    const {}: [{}]TagPair = [\n", name, pairs.len) }
+    for p in pairs {
+        try utf8::push_fmt{ &b, text = @fmt("        TagPair{{ tag = \"{}\", other = \"{}\" }},\n", p.tag, p.other) }
+    }
+    try utf8::push_fmt{ &b, text = @fmt("    ]\n") }
+}
+
+// A string literal of any text: ASCII as it is but `"` and `\`, everything else as `\u{X}`, so
+// that no character that cannot be seen is in the file.
+fn write_quoted(E: error) { put: std::fmt::Put(E), s: []u8 } -> E! {
+    try put{ bytes = "\"" }
+    let text = utf8::String{ bytes = s }
+    let mut i: usize = 0
+    while i < s.len {
+        let d = utf8::decode{ s = text, i }
+        if d.c >= 32 and d.c < 127 and d.c != '"' and d.c != '\\' {
+            try put{ bytes = s[i..i + 1] }
+        } else {
+            try @fmt(put, "\\u{{{:X}}}", d.c)
+        }
+        i = i + d.size
+    }
+    try put{ bytes = "\"" }
+}
+
+fn write_rules { mut b: Out, rules: []Rule, kind: []u8 } -> ! {
+    let mut sets: [256]u32
+    try utf8::push_fmt{ &b, text = @fmt("    // The {} rules: the category of a number.\n", kind) }
+    try utf8::push_fmt{ &b, text = @fmt("    fn select_{} {{ rule: u8, n: Operands }} -> Plural {{\n        match rule {{\n", kind) }
+    for _ at i in rules {
+        try utf8::push_fmt{ &b, text = @fmt("            {} => {{ return {}_{}{{ n }} }}\n", i, kind, i) }
+    }
+    try utf8::push_fmt{ &b, text = @fmt("            else => {{ return Plural::other }}\n        }}\n    }}\n\n") }
+    for r at i in rules {
+        try utf8::push_fmt{ &b, text = @fmt("    fn {}_{} {{ n: Operands }} -> Plural {{\n", kind, i) }
+        let mut set: u32 = 0
+        for c in list::items{ list = r.conditions } {
+            set = set | (1 << category_bit{ name = c.category })
+            if c.text.len == 0 { continue }
+            try utf8::push_fmt{ &b, text = @fmt("        // {}\n        if {} {{ return Plural::{} }}\n", c.text, write_condition{ text = c.text, _ }, c.category) }
+        }
+        try utf8::push_fmt{ &b, text = @fmt("        return Plural::other\n    }}\n\n") }
+        sets[i] = set
+    }
+    let upper = if kind == "cardinal" { "CARDINAL" } else { "ORDINAL" }
+    try utf8::push_fmt{ &b, text = @fmt("    // The categories each {} rule gives, a bit each (1 << Plural).\n    const {}_SETS: [{}]u8 = [", kind, upper, rules.len) }
+    for i in 0..rules.len { try utf8::push_fmt{ &b, text = @fmt("{}{}", if i == 0 { "" } else { ", " }, sets[i]) } }
+    try utf8::push_fmt{ &b, text = @fmt("]\n\n") }
+}
+
+fn category_bit { name: []u8 } -> u32 {
+    let names: [6][]u8 = ["zero", "one", "two", "few", "many", "other"]
+    for n at i in names {
+        if n == name { return @as(u32, i) }
+    }
+    return 5
+}
+
+// A condition as ctxlang: `or` of `and`s of relations, each `and` group in parentheses.
+fn write_condition(E: error) { put: std::fmt::Put(E), text: []u8 } -> E! {
+    let mut words: [256][]u8
+    let n = split_words{ text, into = words[..] }
+    let ws = words[..n]
+    let mut i: usize = 0
+    try put{ bytes = "(" }
+    while i < ws.len {
+        if ws[i] == "or" {
+            try put{ bytes = ") or (" }
+            i = i + 1
+            continue
+        }
+        if ws[i] == "and" {
+            try put{ bytes = " and " }
+            i = i + 1
+            continue
+        }
+        // operand [% m] (=|!=) list
+        let operand = ws[i]
+        i = i + 1
+        let mut modulo: []u8 = ""
+        if i < ws.len and ws[i] == "%" {
+            modulo = ws[i + 1]
+            i = i + 2
+        }
+        let negate = ws[i] == "!="
+        i = i + 1
+        let field = if operand == "n" or operand == "i" { "n.i" } else if operand == "e" { "n.c" } else if operand == "v" { "n.v" } else if operand == "w" { "n.w" } else if operand == "f" { "n.f" } else if operand == "t" { "n.t" } else { "n.c" }
+        if negate { try put{ bytes = "not " } }
+        try put{ bytes = "(" }
+        if operand == "n" { try put{ bytes = "n.f == 0 and (" } }
+        let mut first = true
+        while i < ws.len and ws[i] != "and" and ws[i] != "or" {
+            if ws[i] == "," {
+                i = i + 1
+                continue
+            }
+            if not first { try put{ bytes = " or " } }
+            first = false
+            let value = ws[i]
+            let mut x: [32]u8
+            let expr = if modulo.len > 0 { fill_mod{ field, modulo, into = x[..] } } else { field }
+            if i + 2 < ws.len and ws[i + 1] == ".." {
+                try @fmt(put, "({} >= {} and {} <= {})", expr, value, expr, ws[i + 2])
+                i = i + 3
+            } else {
+                try @fmt(put, "{} == {}", expr, value)
+                i = i + 1
+            }
+        }
+        if operand == "n" { try put{ bytes = ")" } }
+        try put{ bytes = ")" }
+    }
+    try put{ bytes = ")" }
+}
+
+fn fill_mod { field: []u8, modulo: []u8, into: []mut u8 } -> []u8 {
+    let mut n: usize = 0
+    for part in [field, " % ", modulo] {
+        slice::copy(u8){ dst = into[n..n + part.len], src = part }
+        n = n + part.len
+    }
+    return into[..n]
+}
+
+// A condition's words: names and numbers, and `%`, `=`, `!=`, `..` and `,` apart.
+fn split_words { text: []u8, into: []mut []u8 } -> usize {
+    let mut n: usize = 0
+    let mut i: usize = 0
+    while i < text.len {
+        let c = text[i]
+        if c == ' ' {
+            i = i + 1
+            continue
+        }
+        let start = i
+        if c == '!' and i + 1 < text.len and text[i + 1] == '=' {
+            i = i + 2
+        } else if c == '.' and i + 1 < text.len and text[i + 1] == '.' {
+            i = i + 2
+        } else if c == '%' or c == '=' or c == ',' {
+            i = i + 1
+        } else {
+            while i < text.len and (ascii::is_alnum{ c = text[i] }) { i = i + 1 }
+            if i == start { i = i + 1 }
+        }
+        if n < into.len {
+            into[n] = text[start..i]
+            n = n + 1
+        }
+    }
+    return n
+}
