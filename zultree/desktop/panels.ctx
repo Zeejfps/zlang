@@ -160,6 +160,26 @@ namespace desk {
         return ui::take_text{ &ui }
     }
 
+    // Milliseconds from an age of `ms` until its label (get_age) changes: to the next minute under
+    // an hour ("now" turns "1m" at a minute), the next hour under a day, the next day after.
+    fn count_age_change { ms: u64 } -> u64 {
+        if ms < HOUR_MS { return MINUTE_MS - ms % MINUTE_MS }
+        if ms < DAY_MS { return HOUR_MS - ms % HOUR_MS }
+        return DAY_MS - ms % DAY_MS
+    }
+
+    // Milliseconds from `app.now` until a thread's age label changes, the soonest of those the
+    // Threads panel shows an age for (as show_thread_row decides); null when none shows one.
+    fn find_age_change { app: App } -> ?u64 {
+        let mut soonest: ?u64 = null
+        for th in list::items{ list = app.client.threads } {
+            if th.running or th.last_time == 0 or app.now < th.last_time { continue }
+            let next = count_age_change{ ms = app.now - th.last_time }
+            if let s = soonest { if next < s { soonest = next } } else { soonest = next }
+        }
+        return soonest
+    }
+
     // Whether `text` holds `part`, letters of either case alike (ASCII's).
     fn has_text { text: []u8, part: []u8 } -> bool {
         if part.len > text.len { return false }

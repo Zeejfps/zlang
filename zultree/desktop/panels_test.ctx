@@ -1,0 +1,38 @@
+// The Threads panel's age labels: when each changes, and the soonest change among the threads,
+// which the app asks the loop for a tick at, so a label turns without input.
+
+use std::{Mem, Test, heap, list}
+
+// "now" turns "1m" at a minute, "5m" "6m" at the next minute, "2h" "3h" at the next hour, "3d"
+// "4d" at the next day.
+#test
+fn counts_the_time_until_an_age_label_changes { mut t: Test } -> ! {
+    @expect(&t, desk::count_age_change{ ms = 0 } == desk::MINUTE_MS)
+    @expect(&t, desk::count_age_change{ ms = 59999 } == 1)
+    @expect(&t, desk::count_age_change{ ms = 5 * desk::MINUTE_MS + 1000 } == desk::MINUTE_MS - 1000)
+    @expect(&t, desk::count_age_change{ ms = desk::HOUR_MS - 1 } == 1)
+    @expect(&t, desk::count_age_change{ ms = desk::HOUR_MS } == desk::HOUR_MS)
+    @expect(&t, desk::count_age_change{ ms = 2 * desk::HOUR_MS + desk::MINUTE_MS } == desk::HOUR_MS - desk::MINUTE_MS)
+    @expect(&t, desk::count_age_change{ ms = 3 * desk::DAY_MS + 5 } == desk::DAY_MS - 5)
+}
+
+// The soonest change among the threads that show an age: not a running one, not one with no time
+// or one from the future; none at all, null.
+#test
+fn finds_the_soonest_age_change_among_the_threads { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    app.now = 10 * desk::DAY_MS
+    @expect(&t, desk::find_age_change{ app } == null)
+    try add_thread{ c = &app.client, id = 1, project = 1 }
+    try add_thread{ c = &app.client, id = 2, project = 1 }
+    try add_thread{ c = &app.client, id = 3, project = 1 }
+    try add_thread{ c = &app.client, id = 4, project = 1 }
+    let threads = list::items{ list = app.client.threads }
+    threads[0].last_time = app.now - 2 * desk::HOUR_MS - 10 * desk::MINUTE_MS     // "2h": 50 minutes
+    threads[1].last_time = app.now - 3 * desk::MINUTE_MS - 20000                 // "3m": 40 seconds
+    threads[2].last_time = app.now - 1000                                        // running: no age shown
+    threads[2].running = true
+    threads[3].last_time = app.now + 5000                                        // from the future: none
+    @expect(&t, desk::find_age_change{ app } == 40000)
+}

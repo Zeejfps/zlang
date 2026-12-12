@@ -48,6 +48,8 @@ const WIDTH_LEAST: f32 = 760.0
 const HEIGHT_LEAST: f32 = 480.0
 // How long after a failed write of the settings the next is tried, in milliseconds.
 const RETRY_MS: u64 = 2000
+// How long after a thread's age label turns its tick comes, in milliseconds.
+const AGE_SLACK_MS: u64 = 50
 const SERVER_DEFAULT: []u8 = "127.0.0.1:7421"
 // The Uis made: the main window, the drag's preview, seven floating windows and a spare slot.
 const DOCK_UIS: usize = 10
@@ -236,6 +238,7 @@ struct Shell {
     saved: u64,                                     // the hash of what settings.json holds (as this run wrote or read it)
     retry_at: u64,                                  // after a write failed: when to try again (wall clock, ms)
     writes: u32, unwritten: bool,                   // settings.json written, and whether a write failed
+    age_at: u64,                                    // when a thread's age label changes next (wall clock, ms; 0: none)
 }
 
 fn run {
@@ -255,7 +258,7 @@ fn run {
     let docks = try ui_desk::open_docks{ desk = &d, &sdl, zoom = opts.host.scale, opacity = 0.6, title = tr::window_title{ lang } }
     let mut shell = Shell{
         app, docks, forced, system_lang, theme = if opts.theme_given { opts.host.theme } else { null }, system_dark = ui_sdl::get_system_theme{ &sdl, host = &d.host } == ui_sdl::SystemTheme::dark,
-        given = [null; 10], titles = [0; 8], titled = [null; 8], folder, fresh, frozen, saved = 0, retry_at = 0, writes = 0, unwritten = false,
+        given = [null; 10], titles = [0; 8], titled = [null; 8], folder, fresh, frozen, saved = 0, retry_at = 0, writes = 0, unwritten = false, age_at = 0,
     }
     shell.saved = hash_settings{ app = shell.app, &mem }
     _ = ui_desk::follow_docks{ docks = &shell.docks, desk = &d, &sdl, layout = &shell.app.layouts.layout, main = uis[0] }
@@ -295,6 +298,7 @@ fn take_turn {
                 shell.app.dirty = true
                 changed = true
             }
+            if follow_ages{ &shell, &desk, &sdl } { changed = true }
             save_if_dirty{ &shell, &desk, &sdl, &io, &fs, &mem }
             return ui_desk::Reply{ changed, quit = shell.app.quit }
         }
@@ -331,6 +335,20 @@ fn take_turn {
         else => {}
     }
     return ui_desk::Reply{ .. }
+}
+
+// The threads' age labels ("5m", "2h"): true when one has changed since the last frame, and a tick
+// asked of the loop for when the next one does, a little after it so the label has turned. Each
+// tick asks again, since any tick answers an ask.
+fn follow_ages { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl } -> bool {
+    let due = shell.age_at > 0 and shell.app.now >= shell.age_at
+    if let next = desk::find_age_change{ app = shell.app } {
+        shell.age_at = shell.app.now + next
+        ui_desk::ask_tick{ &desk, &sdl, after = @as(f32, next + AGE_SLACK_MS) / 1000.0 }
+    } else {
+        shell.age_at = 0
+    }
+    return due
 }
 
 // The settings and the layouts written to settings.json when what it would hold changed (never in
