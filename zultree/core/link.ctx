@@ -4,6 +4,11 @@
 // they come. The window's thread is the only one that changes the client's data (client.ctx);
 // these tasks only move bytes.
 //
+// The task wakes the window with the `wake` it is given (a UI's, which core knows nothing of:
+// the desktop app's is ui_sdl::wake), and only when the mailbox held nothing the window had not
+// taken: a message into an empty inbox, or the connection's state changed while nothing else
+// waited. What comes before the window takes the mailbox (`take_inbox`) needs no wake of its own.
+//
 // The connection task connects, says hello with the token, and on `welcome` is connected: it
 // then reads every message into the inbox while its sending task empties the outbox. When the
 // connection fails or ends, it says why in the mailbox and tries again after RETRY_NS. A server
@@ -37,6 +42,7 @@ namespace client {
         connections: u64,                           // how many times it was welcomed
         why: [240]u8,                               // why it is down or refused
         why_len: usize,
+        waiting: bool,                              // something waits that the window has not taken, and it was woken for it
     }
 
     fn new_mailbox { heap: *mut heap::Heap } -> Mailbox {
@@ -48,6 +54,7 @@ namespace client {
             connections = 0,
             why = [0; 240],
             why_len = 0,
+            waiting = false,
         }
     }
 
@@ -57,14 +64,15 @@ namespace client {
     error refused{ reason: proto::Refusal }
     error not_welcomed
 
-    // Runs the connection until the task is cancelled.
-    fn run_link { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), server: Server } -> ! {
+    // Runs the connection until the task is cancelled, waking the window with `wake` when the
+    // mailbox has something for it.
+    fn run_link { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), server: Server, wake: &thread fn{} } -> ! {
         let mut h = heap::new{ &mem }
         let into = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = MESSAGE_MOST }
         defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = into, count = 0 }
         while true {
-            sync::with{ guarded = &mailbox, run = set_state{ state = State::connecting, why = "", _ } }
-            let r = talk{ &net, &threads, &random, &mem, &mailbox, server, into }
+            tell_state{ &mailbox, state = State::connecting, why = "", wake }
+            let r = talk{ &net, &threads, &random, &mem, &mailbox, server, into, wake }
             if r is err{ error } {
                 if error is task::cancelled { return error }
                 let mut buf: [240]u8
@@ -73,27 +81,47 @@ namespace client {
                 utf8::push_fmt{ &b, text = @fmt("{}", error) } iferr {}
                 let why = utf8::view{ b }.bytes
                 if error is refused {
-                    sync::with{ guarded = &mailbox, run = set_state{ state = State::refused, why, _ } }
+                    tell_state{ &mailbox, state = State::refused, why, wake }
                     return
                 }
-                sync::with{ guarded = &mailbox, run = set_state{ state = State::down, why, _ } }
+                tell_state{ &mailbox, state = State::down, why, wake }
             } else {
-                sync::with{ guarded = &mailbox, run = set_state{ state = State::down, why = "the server closed the connection", _ } }
+                tell_state{ &mailbox, state = State::down, why = "the server closed the connection", wake }
             }
             // Cancelled, it returns at once, and the next connect fails with task::cancelled.
             thread::sleep{ &threads, nanoseconds = RETRY_NS }
         }
     }
 
-    fn set_state { mut value: Mailbox, state: State, why: []u8 } {
+    // The connection's state, told to the window: woken if nothing else waited for it.
+    fn tell_state { mut mailbox: sync::Guarded(Mailbox), state: State, why: []u8, wake: &fn{} } {
+        if sync::with{ guarded = &mailbox, run = set_state{ state, why, _ } } { wake{} }
+    }
+
+    // Whether the window is to be woken.
+    fn set_state { mut value: Mailbox, state: State, why: []u8 } -> bool {
         value.state = state
         let n = @min(why.len, value.why.len)
         slice::copy(u8){ dst = value.why[..n], src = why[..n] }
         value.why_len = n
+        return mark_waiting{ &value }
+    }
+
+    // A message received, into the inbox: the window woken if nothing else waited for it.
+    fn deliver { mut mailbox: sync::Guarded(Mailbox), bytes: []mut u8, wake: &fn{} } -> ! {
+        if try sync::with{ guarded = &mailbox, run = post{ bytes, _ } } { wake{} }
+    }
+
+    // Marks that the mailbox has something the window has not taken: whether it had nothing, so
+    // the window is to be woken. `swap_inbox` marks it taken.
+    fn mark_waiting { mut value: Mailbox } -> bool {
+        let first = not value.waiting
+        value.waiting = true
+        return first
     }
 
     // One connection, from connecting to its end.
-    fn talk { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), server: Server, into: []mut u8 } -> ! {
+    fn talk { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), server: Server, into: []mut u8, wake: &fn{} } -> ! {
         let tcp = try net::connect{ &net, address = server.address }
         defer net::close{ &net, socket = tcp }
         let mut buffer: [16384]u8
@@ -107,31 +135,33 @@ namespace client {
         let answer = proto::read_to_client{ &reader, heap = &wf, realloc = fixed::alloc } iferr { return not_welcomed }
         if answer is refused{ reason } { return refused{ reason } }
         if not (answer is welcome) { return not_welcomed }
-        try sync::with{ guarded = &mailbox, run = welcome{ _ } }
+        if try sync::with{ guarded = &mailbox, run = welcome{ _ } } { wake{} }
 
         let mut sending: task::Task(!)
         try task::start_concurrent{ &threads, task = &sending, run = send_all{ &net, &threads, &mem, &mailbox, sender = &socket.sender, _ } }
         let mut h = heap::new{ &mem }
-        let received = receive_all{ &net, &threads, &mailbox, &h, receiver = &socket.receiver, sender = &socket.sender, into }
+        let received = receive_all{ &net, &threads, &mailbox, &h, receiver = &socket.receiver, sender = &socket.sender, into, wake }
         _ = task::cancel{ &threads, task = &sending }
         return received
     }
 
-    fn welcome { mut value: Mailbox } -> ! {
+    // Whether the window is to be woken.
+    fn welcome { mut value: Mailbox } -> !bool {
         value.state = State::connected
         value.connections = value.connections + 1
         value.why_len = 0
+        return mark_waiting{ &value }
     }
 
     // Every message, into the inbox, until the connection ends.
-    fn receive_all { mut net: Net, mut threads: Threads, mut mailbox: sync::Guarded(Mailbox), mut h: heap::Heap, mut receiver: websocket::Receiver, mut sender: websocket::Sender, into: []mut u8 } -> ! {
+    fn receive_all { mut net: Net, mut threads: Threads, mut mailbox: sync::Guarded(Mailbox), mut h: heap::Heap, mut receiver: websocket::Receiver, mut sender: websocket::Sender, into: []mut u8, wake: &fn{} } -> ! {
         while true {
             let message = try websocket::receive{ &net, &threads, &receiver, &sender, into }
             match message {
                 text{ text } => {
                     let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = text.bytes.len }
                     slice::copy(u8){ dst = copy, src = text.bytes }
-                    try sync::with{ guarded = &mailbox, run = post{ bytes = copy, _ } }
+                    try deliver{ &mailbox, bytes = copy, wake }
                 }
                 binary => {}
                 close => { return }
@@ -139,8 +169,10 @@ namespace client {
         }
     }
 
-    fn post { mut value: Mailbox, bytes: []mut u8 } -> ! {
+    // Whether the window is to be woken.
+    fn post { mut value: Mailbox, bytes: []mut u8 } -> !bool {
         try list::push{ list = &value.inbox, item = bytes }
+        return mark_waiting{ &value }
     }
 
     // Sends the outbox's messages as they come, until it is cancelled or a send fails.

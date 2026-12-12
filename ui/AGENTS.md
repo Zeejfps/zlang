@@ -151,6 +151,7 @@ kotor/tools/ctxc test ui/tests/widgets                 # stages 9 to 12: the sto
 kotor/tools/ctxc test ui/tests/dock                    # stages 12.4 and 12.6: the dock's layout without a Ui (random moves, saving, floating roots) and the widget scripted, across two Uis too
 kotor/tools/ctxc test ui/tests/nine                    # 9-slice pictures (PLAN.md section 11.1): add_nine, Box.nine, the framed widgets
 kotor/tools/ctxc test ui/tests/tween                   # tweens (PLAN.md section 11.2): curves, sampled and kept tweens, motion off, Box.transform
+kotor/tools/ctxc test ui/tests/desk                    # 12.10: ui/desk's loop on a headless desk, woken from another task (a wait with no end ended, many wakes one turn, ask_tick); needs an OpenGL window, else skipped
 kotor/tools/ctxc test ui/tests/sdl                     # the SDL host's conversions, from raw SDL_Event bytes to a Ui, the placement rule (12.5) with monitors as rectangles, and the pointer's look (12.9: the drawn hands from Lucide through FreeType) (no window)
 kotor/tools/ctxc test ui/tests/shots                   # stages 3 and 4: pictures from the OpenGL backend in ui/out (UI_SHOTS_DIR); look at them
 kotor/tools/ctxc test ui/tests/widgets slider          # only the tests whose names contain `slider` (any number of filters)
@@ -219,6 +220,13 @@ frame as `DIR/windows-NAME.png`), and `--dock` (floating dock windows instead of
 adds, its fonts, and a function (`ui_desk::Program`: the desk, SDL, the console and the file
 system, so a turn may save what changed) the loop calls with a window's Ui for each `ui_desk::Turn`
 (`ui/desk/loop.ctx` says what each is).
+
+**Another thread wakes the loop; nothing polls** (PLAN.md section 12.10). An idle loop waits with no
+end (`Desk.most` is `ui_sdl::FOREVER`) until an event, a wake, a window's `Requests.wake` or the
+program's `ui_desk::ask_tick`. A task that leaves the program something (a connection's mailbox)
+calls `ui_sdl::wake{ waking = &sdl, waker }` with a `ui_sdl::Waker` made on the window's thread
+(`make_waker`), bound into the task's `&thread fn`; the program gets `event{ woken }` once a turn,
+then its tick, where it takes what was left. Never set a short `Desk.most` to look for data.
 
 **Words are messages.** Every word a sample or the library draws is a Fluent message
 (PLAN.md section 12.2; l10n's story is the top of `l10n/build/generate.ctx`): ui's own in
@@ -477,7 +485,8 @@ ui/
                                    (Options, read_option, get_value, finish_options), desk.ctx (Desk, open,
                                    close, add_window, open_preview, remove_window, owe_frame, set_zoom, follow_theme, add_icons,
                                    write_shot, say_failure, the monitor following), loop.ctx (run, Turn,
-                                   Reply: the event-driven loop over a Ui a window, scripts, idle), dock.ctx
+                                   Reply: the event-driven loop over a Ui a window, a wake a turn's event,
+                                   ask_tick, scripts, idle), dock.ctx
                                    (12.6: Docks, open_docks, follow_docks, take_docks_event, find_window_root,
                                    is_docks_preview, write_dock_shots: floating dock windows matched to the layout's roots, the
                                    drags between windows and the title bar's, the outline preview)
@@ -518,7 +527,9 @@ ui/
                                    (the OS's languages as an l10n::Lang) and set_window_title; cursor.ctx (12.9:
                                    Looks, show_cursor, the OS's cursors made once, the hands drawn from the icon font
                                    through the Ui's provider (find_cursor_font, draw_cursor_image, measure_cursor,
-                                   get_cursor_scale), the one window that sets the look: decide_cursor_window, note_pointer)
+                                   get_cursor_scale), the one window that sets the look: decide_cursor_window, note_pointer);
+                                   wake.ctx (12.10: Waking, Waker, make_waker, wake: another thread ends the wait,
+                                   Event::woken; FOREVER, get_sooner, count_wait_ms are host.ctx's)
   record/     namespace ui_rec     the recorder: Sink with its sink fn write_fmt, write_list, write_quoted
   record_stage/ namespace ui_rec   write_staged, the dump of a Staged: its own directory, because it names ui_stage
                                    and a program that records only draw lists should not have to add ui/stage
@@ -548,10 +559,12 @@ ui/
                                    fonts/icons.ctx: the vendored Lucide font's em square (advance and ascent the size)
   tests/stage/sdf.ctx              distance-field staging through a fake provider: goldens field-1x, field-1.5x
   tests/sdl/                       the SDL host without a window: main.ctx (raw SDL_Event bytes, the conversions, a Ui
-                                   through them, the windows' events), place.ctx (the placement rule: a property
+                                   through them, the windows' events, a waker's event and the waits), place.ctx (the placement rule: a property
                                    test over layouts, frames, scales and positions, saved places read back),
                                    cursor.ctx (12.9: which window sets the look, the OS's shapes, the drawn hands from
                                    the vendored Lucide font at scales 1, 1.5 and 2; the package adds ui/fonts)
+  tests/desk/                      ui/desk's loop on a headless desk (12.10): main.ctx (a task's wake ends a wait with
+                                   no end; many wakes, two windows, one turn; ask_tick); skipped without an OpenGL window
   tests/scene/                     the scripted widget tests' harness (no build.ctx: tests/widgets and tests/dock add
                                    it): make_ui, make_driver, make_dump, write_frame, write_nodes, count_text,
                                    find_rect, is_rect, hover_node, press_and_move, click_right, has_node_flag

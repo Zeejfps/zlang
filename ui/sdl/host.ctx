@@ -400,20 +400,34 @@ namespace ui_sdl {
     // Waits `ms` milliseconds: a headless program that paces its frames.
     fn wait_ms { mut sdl: Sdl, ms: u32 } { SDL_Delay{ &sdl, ms } }
 
+    // A wait with no end, in milliseconds: what `wait_event`, `get_wait` and `get_sooner` take.
+    const FOREVER: i32 = -1
+
     // How many milliseconds a host that draws only when something happened waits for an event
     // after a frame with `requests`, `since` seconds after it was drawn: 0 when the frame asked to
     // animate; the time left until `requests.wake` when it asked for a frame then (rounded up to a
-    // millisecond, so the frame drawn on waking is never early); and `most` when it asked for
-    // neither, or when that is sooner.
+    // millisecond, so the frame drawn on waking is never early); and `most` (FOREVER: no end) when
+    // it asked for neither, or when that is sooner.
     fn get_wait { requests: ui::Requests, since: f64, most: i32 } -> i32 {
         if requests.animating { return 0 }
         let wake = requests.wake ifnull { return most }
-        let left = @as(f64, wake) - since
-        if not (left > 0.0) { return 0 }
-        let ms = left * 1000.0
-        if ms >= @as(f64, most) { return most }
+        return get_sooner{ a = most, b = count_wait_ms{ seconds = @as(f64, wake) - since } }
+    }
+
+    // The milliseconds until a time `seconds` from now, rounded up (so what is drawn on waking is
+    // never early); 0 when it has come.
+    fn count_wait_ms { seconds: f64 } -> i32 {
+        if not (seconds > 0.0) { return 0 }
+        let ms = @min(seconds * 1000.0, 2147483647.0)
         let whole = @as(i32, ms)
         return if @as(f64, whole) < ms { whole + 1 } else { whole }
+    }
+
+    // The shorter of two waits in milliseconds, FOREVER (or any negative) the longest.
+    fn get_sooner { a: i32, b: i32 } -> i32 {
+        if a < 0 { return b }
+        if b < 0 { return a }
+        return @min(a, b)
     }
 
     // Whether `requests` make a frame due `since` seconds after the frame that made them: it asked
@@ -428,7 +442,7 @@ namespace ui_sdl {
 
     // An event as the host sees it: what the core takes (to_event), and what the program handles
     // itself (quit, close, resized, moved, exposed, display_changed, monitors_changed,
-    // theme_changed).
+    // theme_changed, woken).
     union Event {
         quit,                                      // the last window closed, or the OS asked
         close,                                     // the window's close button
@@ -446,11 +460,12 @@ namespace ui_sdl {
         wheel{ dx: f32, dy: f32 },                 // positive dy away from the user
         paste{ text: []u8 },                       // the clipboard, answering Requests.paste; the host's bytes, valid until the next apply_requests
         theme_changed{ theme: SystemTheme },       // the system's dark or light choice changed (get_system_theme)
+        woken,                                     // another thread woke the host (wake.ctx): no window's
         other{ kind: u32 },                        // anything else, by SDL's event type
     }
 
     // An event and the window it is for: the one SDL said, by its window id. Null for what is no
-    // window's (quit, a change of the monitors or of the system's theme) and for a window the
+    // window's (quit, a change of the monitors or of the system's theme, a wake) and for a window the
     // program has removed since.
     struct Routed { window: ?Window, event: Event }
 
@@ -464,17 +479,22 @@ namespace ui_sdl {
         return route{ &sdl, &host, raw }
     }
 
-    // The next event, waiting up to `timeout` milliseconds for one: for a program that draws only
-    // when something happened (or the core asked to animate). Null when none came. On Linux the
-    // wait is cut into LINUX_WATCH_MS pieces, between which the portal's signal is looked for.
+    // The next event, waiting up to `timeout` milliseconds for one (FOREVER: until one comes): for
+    // a program that draws only when something happened (or the core asked to animate). Null when
+    // none came. A `wake` from another thread is an event (`woken`). On Linux the wait is cut into
+    // LINUX_WATCH_MS pieces, between which the portal's signal is looked for.
     fn wait_event { mut sdl: Sdl, mut host: Host, timeout: i32 } -> ?Routed {
         if let p = take_paste{ &host } { return p }
         let mut left = timeout
         while true {
             if let c = take_bus_change{ &sdl, &host } { return Routed{ window = null, event = c } }
-            let piece = if target::OS == Os::linux and host.watch.linux.connection != null and left > LINUX_WATCH_MS { LINUX_WATCH_MS } else { left }
+            let watching = target::OS == Os::linux and host.watch.linux.connection != null
+            let piece = if watching and (left < 0 or left > LINUX_WATCH_MS) { LINUX_WATCH_MS } else { left }
             let mut raw: RawEvent
             if SDL_WaitEventTimeout{ &sdl, event = &raw, timeout = piece } != 0 { return route{ &sdl, &host, raw } }
+            // SDL's wait with no end returns only with an event, or when it failed
+            if piece < 0 { break }
+            if left < 0 { continue }
             left = left - piece
             if left <= 0 { break }
         }
@@ -576,6 +596,9 @@ namespace ui_sdl {
             return Event::wheel{ dx = w.precise_x * sign, dy = w.precise_y * sign }
         }
         if kind == DROPFILE or kind == DROPTEXT { SDL_free{ &sdl, mem = raw.drop.file } }
+        // A user event the host did not take for its own (the macOS theme's, before this) is a
+        // waker's.
+        if kind >= USEREVENT and kind < LASTEVENT { return Event::woken }
         return Event::other{ kind }
     }
 

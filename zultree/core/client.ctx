@@ -127,8 +127,10 @@ namespace client {
     }
 
     // The inbox's messages, copied into `into` from std's heap (the caller frees them) and freed
-    // from the mailbox's; and how the connection stands.
+    // from the mailbox's; and how the connection stands. The mailbox is taken: the next change
+    // wakes the window.
     fn swap_inbox { mut value: Mailbox, mut mem: Mem, mut into: list::List([]mut u8, heap::Heap) } -> !LinkView {
+        value.waiting = false
         let mut h = heap::new{ &mem }
         for m in list::items{ list = value.inbox } {
             let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = m.len }

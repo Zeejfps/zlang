@@ -1,0 +1,123 @@
+// ui/desk's loop woken from another task (plan section 12.10), on a headless desk (a hidden SDL
+// window with an OpenGL context, drawing into an offscreen target), turn by turn through
+// `ui_desk::step`, the event-driven loop's turn:
+//
+//  - a task that wakes the loop (ui_sdl::wake) ends a wait that had no end, within a short bound,
+//    and the program gets one `woken` and one tick, and draws nothing for it;
+//  - many wakes from a task before the loop runs cost one turn with one `woken`, with two windows
+//    open; the next wake after that turn is a turn again;
+//  - a tick the program asked for (`ask_tick`) ends a wait that had no end at its time.
+//
+// Where SDL opens no OpenGL window, each test is skipped, with the reason.
+//
+//   kotor/tools/ctxc test ui/tests/desk
+
+use std::{Fs, Io, Mem, Test, Threads, arena, c, task, test, thread, utf8}
+
+const SECOND: u64 = 1000000000
+
+// What the program saw of the loop.
+struct Seen { woken: u32, ticks: u32, frames: u32 }
+
+fn count_turn {
+    mut seen: Seen,
+    mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: ui_desk::Turn,
+} -> ui_desk::Reply {
+    match turn {
+        tick => { seen.ticks = seen.ticks + 1 }
+        frame => { seen.frames = seen.frames + 1 }
+        event{ event } => { if event is woken { seen.woken = seen.woken + 1 } }
+        else => {}
+    }
+    return ui_desk::Reply{ .. }
+}
+
+// Wakes the loop `times` times, after `delay` nanoseconds.
+fn wake_later { mut threads: Threads, mut waking: ui_sdl::Waking, waker: ui_sdl::Waker, times: u32, delay: u64 } -> ! {
+    thread::sleep{ &threads, nanoseconds = delay }
+    for _ in 0..times { ui_sdl::wake{ &waking, waker } }
+}
+
+// A headless desk 160 by 120, or the test skipped when SDL opens no OpenGL window here.
+fn open_desk { mut t: Test, mut sdl: ui_sdl::Sdl, mut heap: arena::Arena } -> ?ui_desk::Desk {
+    let mut log: [4096]u8
+    let mut opts = ui_desk::make_options{ width = 160.0, height = 120.0, theme = ui::ThemeChoice::dark }
+    opts.headless = true
+    let desk = ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = "ui_test_desk", title = "ui desk", opts, least_width = 0.0, least_height = 0.0, log = log[..] } iferr {
+        let mut why = utf8::builder{ realloc = arena::alloc, &heap }
+        _ = utf8::push_fmt{ b = &why, text = @fmt("no OpenGL window: {}", c::bytes{ s = ui_sdl::get_last_error{ &sdl } }) }
+        test::skip{ &t, why = utf8::view{ b = why }.bytes }
+        return null
+    }
+    return desk
+}
+
+// Turns until no window owes a frame and no event waits, then the counts start from nothing.
+fn settle { mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, uis: []mut ui::Ui, mut seen: Seen } {
+    for _ in 0..8 { _ = ui_desk::step{ &desk, &sdl, &io, &fs, uis, timeout = 0, program = count_turn{ &seen, _ } } }
+    seen = Seen{ woken = 0, ticks = 0, frames = 0 }
+}
+
+#test
+fn a_wake_from_another_task_ends_a_wait_with_no_end { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut sdl: ui_sdl::Sdl } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut desk = open_desk{ &t, &sdl, &heap } ifnull { return }
+    defer ui_desk::close{ &desk, &sdl }
+    let mut uis: [1]ui::Ui = [try ui::make(arena::Arena){ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }]
+    let mut seen = Seen{ woken = 0, ticks = 0, frames = 0 }
+    settle{ &desk, &sdl, &io, &fs, uis = uis[..], &seen }
+    let waker = ui_sdl::make_waker{ &sdl }
+    let mut waking: task::Task(!)
+    try task::start_concurrent{ &threads, task = &waking, run = wake_later{ &threads, waking = &sdl, waker, times = 1, delay = SECOND / 10, _ } }
+    let start = ui_sdl::get_seconds{ &sdl }
+    @require(&t, ui_desk::step{ &desk, &sdl, &io, &fs, uis = uis[..], timeout = ui_sdl::FOREVER, program = count_turn{ &seen, _ } })
+    let waited = ui_sdl::get_seconds{ &sdl } - start
+    try task::wait{ &threads, task = &waking }
+    // woken by the task's wake, 0.1 s on, and soon after it
+    @expect(&t, waited >= 0.09 and waited < 1.0)
+    @expect(&t, seen.woken == 1 and seen.ticks == 1 and seen.frames == 0)
+}
+
+#test
+fn many_wakes_before_the_loop_runs_cost_one_turn { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut sdl: ui_sdl::Sdl } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut desk = open_desk{ &t, &sdl, &heap } ifnull { return }
+    defer ui_desk::close{ &desk, &sdl }
+    // two windows: the wake is the loop's, not a window's
+    _ = try ui_desk::add_window{ &desk, &sdl, title = "second", width = 100.0, height = 80.0, zoom = 1.0, least_width = 0.0, least_height = 0.0, owner = null, place = null }
+    let mut uis: [2]ui::Ui = [
+        try ui::make(arena::Arena){ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } },
+        try ui::make(arena::Arena){ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } },
+    ]
+    let mut seen = Seen{ woken = 0, ticks = 0, frames = 0 }
+    settle{ &desk, &sdl, &io, &fs, uis = uis[..], &seen }
+    let waker = ui_sdl::make_waker{ &sdl }
+    let mut waking: task::Task(!)
+    try task::start_concurrent{ &threads, task = &waking, run = wake_later{ &threads, waking = &sdl, waker, times = 1000, delay = 0, _ } }
+    try task::wait{ &threads, task = &waking }
+    @require(&t, ui_desk::step{ &desk, &sdl, &io, &fs, uis = uis[..], timeout = ui_sdl::FOREVER, program = count_turn{ &seen, _ } })
+    @expect(&t, seen.woken == 1 and seen.ticks == 1 and seen.frames == 0)
+    // nothing else was queued: the next turn has no wake
+    @require(&t, ui_desk::step{ &desk, &sdl, &io, &fs, uis = uis[..], timeout = 0, program = count_turn{ &seen, _ } })
+    @expect(&t, seen.woken == 1 and seen.ticks == 2)
+    // and a wake after the turn that took the last is a turn again
+    ui_sdl::wake{ waking = &sdl, waker }
+    @require(&t, ui_desk::step{ &desk, &sdl, &io, &fs, uis = uis[..], timeout = ui_sdl::FOREVER, program = count_turn{ &seen, _ } })
+    @expect(&t, seen.woken == 2 and seen.ticks == 3 and seen.frames == 0)
+}
+
+#test
+fn a_tick_asked_for_ends_a_wait_with_no_end { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut desk = open_desk{ &t, &sdl, &heap } ifnull { return }
+    defer ui_desk::close{ &desk, &sdl }
+    let mut uis: [1]ui::Ui = [try ui::make(arena::Arena){ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }]
+    let mut seen = Seen{ woken = 0, ticks = 0, frames = 0 }
+    settle{ &desk, &sdl, &io, &fs, uis = uis[..], &seen }
+    ui_desk::ask_tick{ &desk, &sdl, after = 0.1 }
+    let start = ui_sdl::get_seconds{ &sdl }
+    @require(&t, ui_desk::step{ &desk, &sdl, &io, &fs, uis = uis[..], timeout = ui_sdl::FOREVER, program = count_turn{ &seen, _ } })
+    let waited = ui_sdl::get_seconds{ &sdl } - start
+    @expect(&t, waited >= 0.09 and waited < 1.0)
+    @expect(&t, seen.ticks == 1 and seen.woken == 0 and desk.tick_at == 0.0)
+}

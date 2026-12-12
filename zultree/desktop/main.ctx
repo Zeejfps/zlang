@@ -2,7 +2,8 @@
 // this file is its host's own part, on ui/desk's loop (ui_desk) with its floating dock windows
 // (ui/desk/dock.ctx, as ui/samples/windows' --dock): the fonts, the connection, the settings file
 // (settings.ctx), the windows' palettes, languages and titles, and the app's turns of a loop that
-// draws only when an event came, the client's data changed, or the interface asked for a frame.
+// draws only when an event came, the connection woke it with a change to the client's data, or
+// the interface asked for a frame.
 // Beside it a task runs the connection to the server (zultree/core/link.ctx).
 //
 //   kotor/tools/ctxc run zultree/desktop                       a window; close it to quit
@@ -33,8 +34,9 @@
 //
 // Each window's title bar follows the palette shown, where the OS lets a program choose it.
 //
-// The window can't be woken from the connection's task yet (PLAN.md M6 step 8), so while it waits
-// for an event it looks at the mailbox every INBOX_MS, and draws when something came.
+// The connection's task wakes the window (ui_sdl::wake, ui/PLAN.md §12.10) when it puts something
+// in a mailbox that held nothing the window had not taken; the loop's next turn takes the mailbox
+// whole. Idle, the loop waits for an event or a wake with no end, so it costs no time.
 //
 // It exits 0 when every frame was well formed and GL and the font library refused nothing; 1
 // otherwise, saying why.
@@ -44,7 +46,6 @@ use std::{Args, Clock, Fs, Io, Mem, Net, Proc, Random, Threads, arena, clock, he
 const PROGRAM: []u8 = "zultree"
 const WIDTH_LEAST: f32 = 760.0
 const HEIGHT_LEAST: f32 = 480.0
-const INBOX_MS: i32 = 50
 // How long after a failed write of the settings the next is tried, in milliseconds.
 const RETRY_MS: u64 = 2000
 const SERVER_DEFAULT: []u8 = "127.0.0.1:7421"
@@ -141,8 +142,10 @@ fn main {
     let mut fresh: [48]u8
     let fresh_len = desk::make_fresh_name{ bytes = seed, into = &fresh }
     let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    // The task wakes the window's wait with SDL's thread-safe calls alone (ui_sdl::Waking).
+    let waker = ui_sdl::make_waker{ &sdl }
     let mut link: task::Task(!)
-    task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, server = client::Server{ address, host = opts.server, token }, _ } } iferr {
+    task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, server = client::Server{ address, host = opts.server, token }, wake = ui_sdl::wake{ waking = &sdl, waker, _ }, _ } } iferr {
         io::eprintln{ &io, s = utf8::from_literal{ "zultree: can't start the connection's task" } }
         return 1
     }
@@ -242,7 +245,6 @@ fn run {
 } -> !i32 {
     let mut d = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "zultree", opts = opts.host, least_width = WIDTH_LEAST, least_height = HEIGHT_LEAST, log }
     defer ui_desk::close{ desk = &d, &sdl }
-    d.most = INBOX_MS
     if opts.wait > 0.0 { d.pause = 100 }
     d.provider = ui_fonts::get_provider{ lib = &lib }
     let lang = pick_lang{ forced, settings = app.settings, system_lang }
@@ -259,7 +261,7 @@ fn run {
     _ = ui_desk::follow_docks{ docks = &shell.docks, desk = &d, &sdl, layout = &shell.app.layouts.layout, main = uis[0] }
     let script_failed = ui_desk::run{ desk = &d, &sdl, &io, &fs, &heap, uis = uis[..], opts = opts.host, program = take_turn{ &shell, &mailbox, &mem, &clock, _ } }
     shell.retry_at = 0
-    save_if_dirty{ &shell, &io, &fs, &mem }
+    save_if_dirty{ &shell, desk = &d, &sdl, &io, &fs, &mem }
     if let dir = opts.shots {
         if not ui_desk::write_dock_shots{ docks = shell.docks, desk = &d, &sdl, &io, &fs, &heap, uis = uis[..], dir } { d.failed = true }
     }
@@ -293,7 +295,7 @@ fn take_turn {
                 shell.app.dirty = true
                 changed = true
             }
-            save_if_dirty{ &shell, &io, &fs, &mem }
+            save_if_dirty{ &shell, &desk, &sdl, &io, &fs, &mem }
             return ui_desk::Reply{ changed, quit = shell.app.quit }
         }
         frame{ window } => {
@@ -315,14 +317,14 @@ fn take_turn {
                 shell.app.raise = null
             }
             set_title{ &shell, &desk, &sdl, &ui, window, root }
-            save_if_dirty{ &shell, &io, &fs, &mem }
+            save_if_dirty{ &shell, &desk, &sdl, &io, &fs, &mem }
             return ui_desk::Reply{ changed = desk::has_changed{ app = shell.app, mark = before }, quit = shell.app.quit }
         }
         event{ window, event } => {
             if event is theme_changed{ theme } { shell.system_dark = theme == ui_sdl::SystemTheme::dark }
             if ui_desk::take_docks_event{ docks = &shell.docks, &desk, &sdl, layout = &shell.app.layouts.layout, window, event } {
                 shell.app.dirty = true
-                save_if_dirty{ &shell, &io, &fs, &mem }
+                save_if_dirty{ &shell, &desk, &sdl, &io, &fs, &mem }
                 return ui_desk::Reply{ changed = true, .. }
             }
         }
@@ -332,14 +334,18 @@ fn take_turn {
 }
 
 // The settings and the layouts written to settings.json when what it would hold changed (never in
-// a run that read a later version's); a write that failed is tried again a little later.
-fn save_if_dirty { mut shell: Shell, mut io: Io, mut fs: Fs, mut mem: Mem } {
+// a run that read a later version's); a write that failed is tried again a little later, at a
+// tick asked of the loop.
+fn save_if_dirty { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut mem: Mem } {
     if not shell.app.dirty { return }
     if shell.frozen {
         shell.app.dirty = false
         return
     }
-    if shell.app.now < shell.retry_at { return }
+    if shell.app.now < shell.retry_at {
+        ui_desk::ask_tick{ &desk, &sdl, after = @as(f32, shell.retry_at - shell.app.now) / 1000.0 }
+        return
+    }
     let mut h = heap::new{ &mem }
     let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
     defer json::free{ &writer }
@@ -354,6 +360,7 @@ fn save_if_dirty { mut shell: Shell, mut io: Io, mut fs: Fs, mut mem: Mem } {
         if not shell.unwritten { io::print_fmt{ &io, text = @fmt("zultree: can't write the settings in {}: {}; trying again\n", shell.folder, error) } }
         shell.unwritten = true
         shell.retry_at = shell.app.now + RETRY_MS
+        ui_desk::ask_tick{ &desk, &sdl, after = @as(f32, RETRY_MS) / 1000.0 }
         return
     }
     shell.saved = hash

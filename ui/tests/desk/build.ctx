@@ -1,0 +1,30 @@
+use build::Build
+
+// ui/desk's loop woken from another task (plan section 12.10), on a headless desk: a hidden SDL
+// window with an OpenGL context and an offscreen target. How to run them: ui/AGENTS.md. The tests
+// are skipped, each with the reason, where SDL opens no OpenGL window.
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "ui_test_desk", root = "." }
+    build::add_sources{ &b, exe, dir = "../../core" }
+    build::add_sources{ &b, exe, dir = "../../../l10n/runtime" }
+    build::add_sources{ &b, exe, dir = "../../widgets" }
+    build::add_sources{ &b, exe, dir = "../../stage" }
+    build::add_sources{ &b, exe, dir = "../../fonts" }
+    build::add_sources{ &b, exe, dir = "../../gl" }
+    build::add_sources{ &b, exe, dir = "../../sdl" }
+    build::add_sources{ &b, exe, dir = "../../desk" }
+    build::add_sources{ &b, exe, dir = "../../record" }
+    build::add_sources{ &b, exe, dir = "../../test" }
+    build::add_sources{ &b, exe, dir = "../../../png" }
+    build::add_sources{ &b, exe, dir = "../support" }
+    match build::os{ &b } {
+        macos => {
+            build::lib_path{ &b, exe, path = "/opt/homebrew/lib" }        // Homebrew's SDL2, FreeType and HarfBuzz
+            build::link{ &b, exe, lib = "SDL2" }
+        }
+        windows => { build::link{ &b, exe, lib = "SDL2" } }
+        linux => { build::link{ &b, exe, lib = ":libSDL2-2.0.so.0" } }
+    }
+    build::link{ &b, exe, lib = "freetype" }
+    build::link{ &b, exe, lib = "harfbuzz" }
+}

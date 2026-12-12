@@ -45,7 +45,8 @@ namespace ui_desk {
         staged_slot: ?usize,                        // the window whose frame the staged level holds
         headless: bool,
         scripted: bool,                             // a script runs: every frame is STEP_DT long, in a window too
-        most: i32,                                  // the longest the loop waits for an event, in milliseconds (500)
+        most: i32,                                  // the longest the loop waits for an event, in milliseconds (ui_sdl::FOREVER: no end)
+        tick_at: f64,                               // when the program asked for its next tick (`ask_tick`), by ui_sdl::get_seconds; 0: never
         pause: u32,                                 // headless with a frame count: milliseconds between frames (0)
         frames: u32, unclean: u32, dropped: u32,
         quit: bool, failed: bool,
@@ -82,7 +83,7 @@ namespace ui_desk {
         }
         let mut desk = Desk{
             program, host, dev, staged, provider = null, windows = [WindowState{ .. }; 16],
-            staged_slot = null, headless = opts.headless, scripted = opts.script != null, most = 500, pause = 0,
+            staged_slot = null, headless = opts.headless, scripted = opts.script != null, most = ui_sdl::FOREVER, tick_at = 0.0, pause = 0,
             frames = 0, unclean = 0, dropped = 0, quit = false, failed = false,
         }
         desk.windows[0] = WindowState{ window = ui_sdl::MAIN_WINDOW, open = true, zoom = opts.scale, least_width, least_height, width, height, owed = 2, .. }

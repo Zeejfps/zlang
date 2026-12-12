@@ -396,9 +396,12 @@ Every agent has a mode, and the mode can change between turns:
 - `core/` keeps the client's copy of each server's data. It has no UI code.
 - For each server, one task reads from the connection and one sends.
 - The reading task adds incoming messages to an inbox and wakes the window, only if the inbox was
-  empty. The window takes the whole inbox at the start of the next frame and applies it.
+  empty. A change of the connection's state wakes it the same way: only if nothing else was
+  waiting. The window takes the whole inbox at the start of the next frame and applies it.
+- The wake is a function the task is given (`ui_sdl::wake`, `ui/PLAN.md` §12.10); core knows no
+  UI.
 - Only the window's thread changes the client's data.
-- The window only redraws when something changed.
+- The window only redraws when something changed. Idle, it waits with no end and uses no CPU.
 - The app stores on disk only: drafts, the layouts and their windows, and the settings.
 
 ### 6.7 What `ui/` gains
@@ -549,7 +552,7 @@ One stage each, in this order. Steps 1 to 6 are `ui/PLAN.md` section 12.
 - [x] 6. Floating dock windows.
 - [x] 7. The desktop app on docked tabs (section 6.1): Threads, thread tabs, Changes and Todos
   (empty), the status bar, the View menu, settings; its text from `strings/`.
-- [ ] 8. Waking the window from another thread.
+- [x] 8. Waking the window from another thread (`ui/PLAN.md` §12.10).
 - [ ] 9. The list that only draws what is visible, with its height cache and pinned scrolling.
 - [ ] 10. Selectable text.
 - [ ] 11. The multi-line editor.

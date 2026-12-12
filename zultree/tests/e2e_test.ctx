@@ -1,7 +1,8 @@
 // End to end (PLAN.md §8, M3 step 4): the real zultree-server, as a process, with fakeagent as its
 // Claude replaying fixtures/claude_resume.jsonl, and the desktop's client (zultree/core) in this
 // process, over WebSocket. The client adds a project (a git repo made beside this file), starts a
-// thread, follows it, sends a prompt, and gets back every event of the turn as its transcript.
+// thread, follows it, sends a prompt, and gets back every event of the turn as its transcript,
+// the connection's task waking the window (here a count) as messages come.
 //
 // zultree/server/build.ctx describes this program and says its tests need the server and
 // fakeagent, which `ctxc test zultree/server` builds. Needs git on PATH, and skips without it.
@@ -76,6 +77,9 @@ namespace e2e_tests {
         return false
     }
 
+    // What the connection's task wakes the window with, counted.
+    fn count_wake { mut wakes: sync::Atomic(u32) } { _ = sync::add(u32){ atomic = &wakes, value = 1 } }
+
     fn has_project { c: client::Client } -> bool { return c.projects.len > 0 }
     fn has_made_thread { c: client::Client } -> bool { return c.made_thread != 0 }
     fn turn_ended { c: client::Client } -> bool {
@@ -139,8 +143,9 @@ namespace e2e_tests {
         try client::read_local_token{ &fs, &proc, data, into = &token }
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let mut c = client::new_client{ heap = &h }
+        let mut wakes = sync::atomic(u32){ value = 0 }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, wake = count_wake{ &wakes, _ }, _ } }
         defer _ = task::cancel{ &threads, task = &link }
 
         try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
@@ -171,5 +176,7 @@ namespace e2e_tests {
         @require(&t, th.len == 1)
         let title: []u8 = list::items{ list = th[0].title }
         @expect(&t, title == "What is the name of the file you created?")
+        // The connection woke the window as what it waited for came.
+        @expect(&t, sync::load(u32){ atomic = &wakes } > 0)
     }
 }

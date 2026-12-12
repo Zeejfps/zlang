@@ -6,7 +6,11 @@
 // struct below matches SDL's field for field, padding included, and `check_layout` checks the sizes.
 namespace ui_sdl {
     // Permission to call SDL: `fn main { ..., mut sdl: ui_sdl::Sdl }`.
-    capability Sdl
+    capability Sdl { ..Waking }
+
+    // Permission to wake the host's wait from any thread (wake.ctx): the two calls of SDL's that
+    // any thread may make, SDL_HasEvent and SDL_PushEvent. Not thread-bound, so a task may hold it.
+    capability Waking
 
     const INIT_VIDEO: u32 = 0x20                 // implies the events subsystem
 
@@ -210,6 +214,8 @@ namespace ui_sdl {
     const SYSWMEVENT: u32 = 0x201
     const DISPLAYEVENT: u32 = 0x150
     const TEXTEDITING: u32 = 0x302
+    const USEREVENT: u32 = 0x8000                   // the first type SDL_RegisterEvents gives
+    const LASTEVENT: u32 = 0xFFFF                   // past the last
     const ENABLE: i32 = 1
 
     // SDL_WindowEventID: WindowEvent.event
@@ -270,7 +276,8 @@ namespace ui_sdl {
 
     extern fn SDL_PollEvent { mut sdl: Sdl, mut event: RawEvent } -> i32
     extern fn SDL_WaitEventTimeout { mut sdl: Sdl, mut event: RawEvent, timeout: i32 } -> i32
-    extern fn SDL_PushEvent { mut sdl: Sdl, mut event: RawEvent } -> i32
+    extern fn SDL_PushEvent { mut waking: Waking, mut event: RawEvent } -> i32     // safe from any thread
+    extern fn SDL_HasEvent { mut waking: Waking, kind: u32 } -> i32               // safe from any thread; SDL_bool
     extern fn SDL_RegisterEvents { mut sdl: Sdl, count: i32 } -> u32      // the first of `count` new event types; 0xFFFFFFFF: none left
     extern fn SDL_EventState { mut sdl: Sdl, kind: u32, state: i32 } -> u8
     // A filter sees each event as it is queued, on the thread that queues it, and keeps it (1) or

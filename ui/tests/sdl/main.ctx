@@ -17,7 +17,8 @@
 //    host has no name for, with its modifier) is the core's Key::alt.
 //
 //  - Several windows: a window moved, gone to another display, shown; a monitor come or gone;
-//    the window each event is for, from SDL's offsets. place.ctx: the placement rule with
+//    the window each event is for, from SDL's offsets. A waker's event (12.10) and how long the
+//    event-driven wait is, with no end. place.ctx: the placement rule with
 //    monitors made up as rectangles. cursor.ctx: the pointer's look (plan section 12.9), which
 //    window sets it, the OS's shapes, the drawn hands from the vendored font through ui_fonts.
 //
@@ -157,6 +158,32 @@ fn decodes_raw_sdl_events { mut t: Test, mut io: Io, mut sdl: ui_sdl::Sdl } -> !
     let other = ui_sdl::decode{ &sdl, raw = make_raw{ kind = 0x700 } }
     // raw: a size change, focus gained and lost, leave, close, exposed, quit, and anything else as other
     @expect(&t, size_ok and focus_ok and gained_ok and leave is leave and close is close and exposed is exposed and quit is quit and other is other)
+}
+
+// ---- waking the wait from another thread (ui/sdl/wake.ctx), and how long the wait is
+
+#test
+fn decodes_a_wake_and_waits_with_no_end { mut t: Test, mut sdl: ui_sdl::Sdl } {
+    // any user event the host did not take for its own is a waker's, of no window
+    let first = ui_sdl::decode{ &sdl, raw = make_raw{ kind = ui_sdl::USEREVENT } }
+    let later = ui_sdl::decode{ &sdl, raw = make_raw{ kind = ui_sdl::USEREVENT + 7 } }
+    let past = ui_sdl::decode{ &sdl, raw = make_raw{ kind = ui_sdl::LASTEVENT } }
+    @expect(&t, first is woken and later is woken and past is other)
+    @expect(&t, ui_sdl::get_event_window_id{ raw = make_raw{ kind = ui_sdl::USEREVENT + 7 } } == 0)
+    // the wait: no end when nothing was asked, the time left to a wake, at most `most`
+    let idle = ui::Requests{ .. }
+    let woken = ui::Requests{ wake = 0.25, .. }
+    let moving = ui::Requests{ animating = true, .. }
+    @expect(&t, ui_sdl::get_wait{ requests = idle, since = 0.0, most = ui_sdl::FOREVER } == ui_sdl::FOREVER)
+    @expect(&t, ui_sdl::get_wait{ requests = woken, since = 0.0, most = ui_sdl::FOREVER } == 250)
+    @expect(&t, ui_sdl::get_wait{ requests = woken, since = 0.1, most = 500 } == 150)
+    @expect(&t, ui_sdl::get_wait{ requests = woken, since = 0.0, most = 100 } == 100)
+    @expect(&t, ui_sdl::get_wait{ requests = woken, since = 0.3, most = ui_sdl::FOREVER } == 0)
+    @expect(&t, ui_sdl::get_wait{ requests = moving, since = 0.0, most = ui_sdl::FOREVER } == 0)
+    // rounded up, so what is drawn on waking is never early
+    @expect(&t, ui_sdl::count_wait_ms{ seconds = 0.0101 } == 11 and ui_sdl::count_wait_ms{ seconds = -1.0 } == 0)
+    @expect(&t, ui_sdl::get_sooner{ a = ui_sdl::FOREVER, b = ui_sdl::FOREVER } == ui_sdl::FOREVER)
+    @expect(&t, ui_sdl::get_sooner{ a = ui_sdl::FOREVER, b = 40 } == 40 and ui_sdl::get_sooner{ a = 30, b = 40 } == 30)
 }
 
 // ---- several windows (ui/sdl/windows.ctx)

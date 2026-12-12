@@ -1157,7 +1157,7 @@ namespace ui {
   exactly.
 - **Event-driven hosts** redraw when events arrived, `animating` is set or `wake` seconds have passed
   (`ui::ask_wake`: the soonest a widget asked for; `ui_sdl::get_wait` and `is_frame_due`); a game ignores them and draws
-  every frame.
+  every frame. Idle, they wait with no end; another thread wakes them (`ui_sdl::wake`, section 12.10).
 - **The pointer's look** is `cursor`: what the pointer is over asks (`ui::set_cursor`, the last
   call wins), what holds the pointer wins over that (`ui::hold_cursor`, while a button is down),
   and a busy program shows `progress` for the arrow (`ui::show_busy`). The shapes, the rule each
@@ -1852,6 +1852,7 @@ binding.
 | 12.6 | widgets, sdl, desk | floating dock windows: `float_dock_tab`, `return_dock_tab`, `close_dock_root`, `move_dock_root`, last places (`tab_last`), `places`, save version 2; hidden tabs (`hide_dock_tab`, `reveal_dock_tab`, `keep_dock_tab_hidden`, save version 3); `DockWindows`, `DockCarry`, `DockOpts.windows`, `add_dock_outline`, `find_drag`, the menu's Open in a new window and Dock back; `ui::Placement`; ui_sdl: `watch_title_bar`, `follow_title_drag`, `find_window_below`; ui_desk: `Docks`, `open_docks`, `follow_docks`, `take_docks_event`, `follow_theme`, `write_dock_shots`; `ui_fonts::make_text_ui`, `ui_sdl::bring_window_forward` |
 | 12.8 | widgets, fonts, tools | `ui::Icon`, `ui::lucide::*` (generated), `paint_icon`, `add_icon`, `Opts.icon`, `Theme.icons`; `ui_fonts::add_icon_face`, `ui_desk::add_icons` |
 | 12.9 | core, widgets, sdl, desk | `ui::Cursor` (`resize_nwse`, `resize_nesw`, `crosshair`, `not_allowed`, `wait`, `progress`, `grab`, `grabbing`), `hold_cursor`, `show_busy`; every stock widget's look; ui_sdl: `Looks`, `show_cursor`, `decide_cursor_window`, `note_pointer`, `find_cursor_font`, `draw_cursor_image`, `measure_cursor`, `get_cursor_scale`, `get_system_cursor`, `get_cursor_icon` |
+| 12.10 | sdl, desk | `ui_sdl::Waking`, `Waker`, `make_waker`, `wake`, `Event::woken`, `FOREVER`, `get_sooner`, `count_wait_ms`; ui_desk: the wait with no end (`Desk.most`), the wake as a turn's event, `ask_tick` |
 | 16 | kui (kotor) | panel placement modes, border painter, label, button, check and toggle, slider, progress, list with prototype rows and scroll bar, text block with the original's wrap rules, 3D view slot, tooltip |
 
 The stock set (stages 9 to 12) is what ordinary desktop software is built from: windows and dialogs,
@@ -2819,7 +2820,7 @@ What a desktop program of several panels needs of the library: zultree's desktop
 (`ZGF.Gui.Immediate`, `ZGF.Gui.Immediate.Widgets`, `ZGF.Gui/Localization`, `ZGF.Desktop`) has a
 version of most of them; each part below says what is taken from it and what is done differently.
 The stages are 12.1 to 12.6, in that order, one at a time, each a commit candidate; 12.8, icons,
-and 12.9, cursors, came after them. Each follows the
+12.9, cursors, and 12.10, waking the window from another thread, came after them. Each follows the
 units rule of section 2.0 and the conventions of section 7.
 
 ### 12.1 Theme: more roles, zultree's palettes, the system's choice
@@ -3393,9 +3394,10 @@ A package of its own at the repository's root, `l10n/`, because programs without
   (popups, menus and tooltips stay inside their window). Right-to-left text stays out, so the
   right-to-left test language (`en-XB`) is out with it.
 - Section 2.9: the roles of 12.1.
-- Section 5: rows for 12.1 to 12.6, 12.8 and 12.9.
+- Section 5: rows for 12.1 to 12.6, 12.8, 12.9 and 12.10.
 - Sections 2.6, 2.7, 2.9 and 3.3: icons (12.8), the icon font in the theme, the one font committed.
-- Section 2.8: the cursor's shapes, `hold_cursor` and `show_busy` (12.9).
+- Section 2.8: the cursor's shapes, `hold_cursor` and `show_busy` (12.9); an event-driven host
+  woken from another thread (12.10).
 
 ### 12.8 Icons: Lucide through an icon font
 
@@ -3561,6 +3563,69 @@ arrows.
   X11 (the system cursors' look, a colour cursor sized in points on macOS, the title bar's drag),
   a monitor of another scale (the hands at 1.5 and 2 are tested as pictures), and `hidden` and
   `wait`, which no program here asks for.
+
+### 12.10 Waking the window from another thread
+
+zultree's connection to its server runs on a task of its own, which puts what it receives in a
+mailbox (`zultree/PLAN.md` section 6.6). Until now the host could not be woken from that task, so
+zultree's loop looked at the mailbox every 50 ms while it waited, and every desk program woke every
+500 ms. Now the task wakes the window, and an idle loop waits with no end.
+
+- **The waker.** `ui_sdl::Waker{ kind }` (ui/sdl/wake.ctx), made on the window's thread by
+  `ui_sdl::make_waker{ &sdl }`, an event type of its own from `SDL_RegisterEvents`, before SDL
+  starts too. `ui_sdl::wake{ waking, waker }`, from any thread, pushes one event of that type
+  (`SDL_PushEvent`), which ends the host's `wait_event` at once; before SDL starts or after it
+  quits SDL takes none, and nothing happens. The host decodes a user event it did not take for its
+  own (the macOS theme's is taken before) as `Event::woken`, of no window.
+- **Safe to share across tasks.** A `Waker` is a plain value with no state of its own: each task
+  gets a copy. `wake` needs only `ui_sdl::Waking`, a capability without fields that `Sdl` includes,
+  for the two calls SDL lets any thread make (`SDL_HasEvent`, `SDL_PushEvent`). It is not
+  thread-bound, so a bind that runs on another thread may hold it, which the compiler checks
+  (spec section 15, Tasks, rule 1): `client::run_link{ .., wake = ui_sdl::wake{ waking = &sdl,
+  waker, _ }, _ }`. What the threads share is SDL's event queue, under SDL's lock; no pointer
+  crosses a task.
+- **Coalescing.** The flag is SDL's queue: `wake` pushes nothing while the waker's event still
+  waits in it (`SDL_HasEvent`), so the wakes made before the loop takes the event leave one event,
+  and the first wake after it is taken pushes the next. Two threads that wake at the same instant
+  may each push one. The loop takes every waiting event before its turn and hands the program the
+  first wake of a turn only, so many wakes cost one turn, whatever the number of windows.
+  Considered and refused: a `sync::Atomic` flag that the loop clears as it takes the event. The
+  desk is the loop's exclusive state, so a shared atomic cannot be in it; the program would hand
+  the loop a second place or clear the flag itself, a step to forget. The queue is a flag SDL
+  already keeps, behind the same lock its calls take.
+- **The loop.** `ui_desk` hands a wake to the program as `Turn::event{ window = null, event =
+  woken }`, at most once a turn, without pushing it to a Ui and without owing a frame: the
+  program's `Reply.changed` says whether what it took changed anything. The turn's `tick` follows,
+  where a program takes what the other task left (zultree takes its mailbox whole there).
+- **Waiting with no end.** `ui_sdl::FOREVER` (-1) is a wait with no end: `wait_event` takes it
+  (on Linux still in `LINUX_WATCH_MS` pieces while the portal is watched), and `get_wait` and
+  `get_sooner` treat it as the longest wait; `count_wait_ms` rounds a time up to whole
+  milliseconds. `Desk.most` is FOREVER by default (it was 500 ms). An idle loop waits until an
+  event, a wake, the soonest `Requests.wake` of a shown window, or the program's own time:
+  `ui_desk::ask_tick{ &desk, &sdl, after }` asks for a tick no later than `after` seconds from now;
+  any tick answers it, so a program whose time has not come asks again (zultree, a settings write
+  that failed, tried again in two seconds).
+- **zultree.** `client::run_link` takes `wake: &thread fn{}`. The mailbox wakes the window only
+  when it held nothing the window had not taken (`Mailbox.waiting`, cleared as the window takes it):
+  a message into an empty inbox, or a change of the connection's state while nothing waited.
+  core names no UI type. The desktop app makes the waker, gives the task `ui_sdl::wake` bound to
+  it, and no longer sets `Desk.most`.
+- **Files.** `ui/sdl/{wake.ctx (new), sdl.ctx, host.ctx, theme_macos.ctx}`,
+  `ui/desk/{desk.ctx, loop.ctx}`, `zultree/core/{link.ctx, client.ctx}`,
+  `zultree/desktop/main.ctx`; tests `ui/tests/desk` (new), `ui/tests/sdl/main.ctx`,
+  `zultree/core/client_test.ctx`, `zultree/tests/e2e_test.ctx`.
+- **Acceptance, as run.** `ui/tests/desk`, on a headless desk: a task that wakes 0.1 s on ends a
+  `step` that waits with no end, about 0.6 ms after the wake, with one `woken`, one tick and no
+  frame; a task's 1000 wakes before the loop runs, with two windows open, are one turn with one
+  `woken`, the next turn has none, and a wake after it is a turn again; an `ask_tick` of 0.1 s ends
+  a wait with no end at its time. `ui/tests/sdl`: a user event decodes as `woken` of no window,
+  and the waits with FOREVER. zultree's core: three messages and a change of state before the
+  window takes the mailbox wake it once; taken, the next change wakes it again; the end-to-end
+  test's connection wakes its client. In a real window on Windows, zultree's desktop app against
+  the local server, following a thread: no CPU time over 10 s idle (`TotalProcessorTime`), before
+  and after; a message sent to the thread by another client, and the agent's reply, shown with no
+  input to the window, in 9 frames for the whole run. Not run here: Linux and macOS (SDL's
+  wake of the wait is its own on each).
 
 ---
 

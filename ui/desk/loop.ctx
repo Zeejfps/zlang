@@ -11,9 +11,14 @@
 //   event{ window, event }   an SDL event, after the loop pushed what the core takes into the
 //                     window's Ui (the main window's Ui for an event of no window): a change of
 //                     the system's theme, a window's close button (the main window's quits by
-//                     itself), a change of the monitors.
-//   tick              a turn of the loop before it draws what is due: look at what came from
-//                     elsewhere (a connection's mailbox).
+//                     itself), a change of the monitors, a wake (`woken`, no window's: another
+//                     task called ui_sdl::wake; at most one a turn, and it owes no frame).
+//   tick              a turn of the loop before it draws what is due: take what came from
+//                     elsewhere (a connection's mailbox, which a wake says is there).
+//
+// In a window the loop waits, when no window owes a frame, until an event or a wake comes, or the
+// soonest time a window's interface (`Requests.wake`) or the program (`ask_tick`) asked for:
+// `desk.most`, ui_sdl::FOREVER by default, bounds the wait.
 //
 // `quit` in any reply ends the loop. Inside a turn the program may open, place and remove windows
 // through the desk (`add_window`, `remove_window`, ui_sdl's calls on `desk.host`); the Ui of a
@@ -84,24 +89,36 @@ namespace ui_desk {
     // every window a frame is due in. False when the program is to stop.
     fn step { mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, uis: []mut ui::Ui, timeout: i32, program: Program } -> bool {
         let wait = get_wait{ &desk, &sdl, most = timeout }
-        _ = pump{ &desk, &sdl, &io, &fs, uis, wait = wait > 0, timeout = wait, program }
+        _ = pump{ &desk, &sdl, &io, &fs, uis, wait = wait != 0, timeout = wait, program }
         if desk.quit { return false }
+        desk.tick_at = 0.0
         take_reply{ &desk, reply = program{ &desk, &sdl, &io, &fs, ui = &uis[0], turn = Turn::tick } }
         if desk.quit { return false }
         return draw_round{ &desk, &sdl, &io, &fs, uis, all = false, program }
     }
 
-    // How long the loop may wait: 0 when a shown window owes a frame, else the least `get_wait` of
-    // the shown windows' last requests.
+    // How long the loop may wait, in milliseconds (ui_sdl::FOREVER: until an event or a wake): 0
+    // when a shown window owes a frame, else the least `get_wait` of the shown windows' last
+    // requests, and no longer than until the tick the program asked for.
     fn get_wait { mut desk: Desk, mut sdl: ui_sdl::Sdl, most: i32 } -> i32 {
         let now = ui_sdl::get_seconds{ &sdl }
         let mut wait = most
+        if desk.tick_at > 0.0 { wait = ui_sdl::get_sooner{ a = wait, b = ui_sdl::count_wait_ms{ seconds = desk.tick_at - now } } }
         for w in desk.windows {
             if not w.open or not ui_sdl::is_window_shown{ &sdl, host = desk.host, window = w.window } { continue }
             if w.owed > 0 { return 0 }
-            wait = @min(wait, ui_sdl::get_wait{ requests = w.requests, since = now - w.drawn_at, most })
+            wait = ui_sdl::get_wait{ requests = w.requests, since = now - w.drawn_at, most = wait }
         }
         return wait
+    }
+
+    // Asks for a tick of the loop no later than `after` seconds from now, besides those events and
+    // wakes bring: a program's own time (a write to try again). The sooner of two asks holds. Any
+    // tick of the event-driven loop answers it, an earlier one too, so a program whose time has not
+    // come asks again.
+    fn ask_tick { mut desk: Desk, mut sdl: ui_sdl::Sdl, after: f32 } {
+        let at = ui_sdl::get_seconds{ &sdl } + @as(f64, @max(after, 0.0))
+        if desk.tick_at == 0.0 or at < desk.tick_at { desk.tick_at = at }
     }
 
     // A frame of every shown window (`all`) or of those a frame is due in. False when the backend
@@ -134,10 +151,13 @@ namespace ui_desk {
     // milliseconds for the first. An event a window draws for (any but those SDL sends that change
     // nothing) makes two frames owed in it: the one that takes it, and one more, since what is
     // recorded before a widget that changed shows the change a frame later; an event of no window
-    // (the system's theme, the monitors) owes them in every window. Whether any came.
+    // (the system's theme, the monitors) owes them in every window. A wake is handed to the program
+    // once, however many came, and owes nothing: the program's reply says whether what it took
+    // changed anything. Whether any came.
     fn pump { mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, uis: []mut ui::Ui, wait: bool, timeout: i32, program: Program } -> bool {
         let mut any = false
         let mut first = true
+        let mut woken = false
         while not desk.quit {
             let next = if first and wait { ui_sdl::wait_event{ &sdl, host = &desk.host, timeout } } else { ui_sdl::poll{ &sdl, host = &desk.host } }
             first = false
@@ -147,6 +167,13 @@ namespace ui_desk {
             if event is quit {
                 desk.quit = true
                 break
+            }
+            if event is woken {
+                any = true
+                if woken or uis.len == 0 { continue }
+                woken = true
+                take_reply{ &desk, reply = program{ &desk, &sdl, &io, &fs, ui = &uis[0], turn = Turn::event{ window = null, event } } }
+                continue
             }
             let mut slot: usize = 0
             if let window = routed.window {

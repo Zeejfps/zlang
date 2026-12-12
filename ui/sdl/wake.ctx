@@ -1,0 +1,38 @@
+// ui_sdl: waking the host's wait from another task or thread (plan section 12.10). A program makes
+// a `Waker` on the window's thread and copies it to each task that wakes; `wake`, from any
+// thread, makes the host's `wait_event` return `Event::woken`, so the loop runs a turn at once
+// and the program takes what the task left it (a connection's mailbox).
+//
+// Safe across tasks: a Waker is a plain value with no state of its own, and `wake` needs only
+// `Waking`, the capability for the two calls SDL lets any thread make (SDL_HasEvent and
+// SDL_PushEvent), which is not thread-bound, so a bind that runs on another thread may hold it:
+// `client::run_link{ .., wake = ui_sdl::wake{ waking = &sdl, waker, _ }, _ }`. What the threads
+// share is SDL's event queue, under SDL's lock.
+//
+// Coalesced: a wake that finds the waker's event still waiting in SDL's queue pushes none, so the
+// wakes made before the loop takes the event leave one event (two threads that wake at the same
+// instant may leave two). The loop takes every waiting event before its turn and reports one wake
+// a turn, so they cost one turn.
+
+namespace ui_sdl {
+    // What wakes the host: the event type it pushes, from SDL_RegisterEvents.
+    struct Waker { kind: u32 }
+
+    // A waker with an event type of its own, so that `wake` looks for its own event in the queue
+    // and no other (the macOS theme's, theme_macos.ctx). On the window's thread; before `init`
+    // too. With no type left, SDL's first user event.
+    fn make_waker { mut sdl: Sdl } -> Waker {
+        let kind = SDL_RegisterEvents{ &sdl, count = 1 }
+        return Waker{ kind = if kind == 0xFFFFFFFF { USEREVENT } else { kind } }
+    }
+
+    // Wakes the host's wait, from any thread: pushes the waker's event unless one is waiting.
+    // Before SDL starts or after it quits, SDL takes no event and this does nothing.
+    fn wake { mut waking: Waking, waker: Waker } {
+        if SDL_HasEvent{ &waking, kind = waker.kind } != 0 { return }
+        let mut raw: RawEvent
+        raw.padding = [0; 56]
+        raw.user = UserEvent{ kind = waker.kind, timestamp = 0, window_id = 0, code = 0, data1 = null, data2 = null }
+        _ = SDL_PushEvent{ &waking, event = &raw }
+    }
+}
