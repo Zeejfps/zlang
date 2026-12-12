@@ -469,7 +469,7 @@ server talk to each other and to `websocat`.
   pairing.
 - [x] 2. fakeagent, with one recorded Claude session.
 - [x] 3. Desktop: thread list, plain-text transcript, one-line composer, using `ui/`'s existing widgets.
-- [ ] 4. End-to-end test: the desktop's `core/` sends a prompt to a server running fakeagent and gets
+- [x] 4. End-to-end test: the desktop's `core/` sends a prompt to a server running fakeagent and gets
   every event back.
 
 **Done when:** a real prompt to real Claude shows its reply in the desktop app, and the end-to-end

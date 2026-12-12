@@ -1,0 +1,175 @@
+// End to end (PLAN.md §8, M3 step 4): the real zultree-server, as a process, with fakeagent as its
+// Claude replaying fixtures/claude_resume.jsonl, and the desktop's client (zultree/core) in this
+// process, over WebSocket. The client adds a project (a git repo made beside this file), starts a
+// thread, follows it, sends a prompt, and gets back every event of the turn as its transcript.
+//
+// zultree/server/build.ctx describes this program and says its tests need the server and
+// fakeagent, which `ctxc test zultree/server` builds. Needs git on PATH, and skips without it.
+
+use std::{Clock, Fs, Mem, Net, Proc, Random, Test, Threads, clock, fs, heap, list, net, proc, sync, task, test, thread, utf8}
+
+namespace e2e_tests {
+    const SECOND: u64 = 1000000000
+    const DEADLINE_NS: u64 = 30 * SECOND
+
+    fn path_in { mut t: Test, mut b: utf8::Builder(heap::Heap), name: []u8 } -> ![]u8 {
+        try utf8::push_fmt{ &b, text = @fmt("{}/{}", test::dir{ &t }, name) }
+        return utf8::view{ b }.bytes
+    }
+
+    fn git { mut t: Test, mut proc: Proc, repo: []u8, args: [][]u8 } -> ! {
+        let mut argv: [8][]u8
+        argv[0] = "git"
+        argv[1] = "-C"
+        argv[2] = repo
+        for a at i in args { argv[3 + i] = a }
+        @require(&t, try proc::run{ &proc, argv = argv[..3 + args.len], env = [] } == 0)
+    }
+
+    fn remove_tree { mut fs: Fs, mut mem: Mem, dir: []u8 } {
+        let mut h = heap::new{ &mem }
+        let names = fs::list{ &fs, heap = &h, realloc = heap::alloc, path = dir } iferr { return }
+        defer fs::list_free{ heap = &h, realloc = heap::alloc, names }
+        for name in names {
+            let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+            utf8::push_fmt{ &b, text = @fmt("{}/{}", dir, name) } iferr { continue }
+            let path = utf8::view{ b }.bytes
+            if fs::size{ &fs, path } is fs::is_directory {
+                remove_tree{ &fs, &mem, dir = path }
+            } else {
+                _ = fs::remove{ &fs, path } iferr {}
+            }
+        }
+        _ = fs::remove_dir{ &fs, path = dir } iferr {}
+    }
+
+    error no_ready_line
+
+    // The address in the server's line `... listening on ws://ADDRESS/`, read from its output.
+    fn read_address { mut proc: Proc, out: proc::Pipe, into: []mut u8 } -> !net::Address {
+        let mut n: usize = 0
+        while n < into.len {
+            let got = try proc::read{ &proc, pipe = out, into = into[n..] }
+            if got == 0 { return no_ready_line }
+            n = n + got
+            let text: []u8 = into[..n]
+            let mark: []u8 = "ws://"
+            for i in 0..text.len {
+                if i + mark.len > text.len or text[i..i + mark.len] != mark { continue }
+                let from = i + mark.len
+                let mut to = from
+                while to < text.len and text[to] != '/' { to = to + 1 }
+                if to < text.len { return try net::parse_address{ text = text[from..to] } }
+            }
+        }
+        return no_ready_line
+    }
+
+    // Takes the client's mail until `done` holds of it, or the deadline passes.
+    fn wait_for { mut threads: Threads, mut mem: Mem, mut clock: Clock, mut c: client::Client, mut mailbox: sync::Guarded(client::Mailbox), done: &fn{ c: client::Client } -> bool } -> !bool {
+        let start = clock::read_monotonic{ &clock }
+        while clock::read_monotonic{ &clock } - start < DEADLINE_NS {
+            _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+            if done{ c } { return true }
+            thread::sleep{ &threads, nanoseconds = SECOND / 50 }
+        }
+        return false
+    }
+
+    fn has_project { c: client::Client } -> bool { return c.projects.len > 0 }
+    fn has_made_thread { c: client::Client } -> bool { return c.made_thread != 0 }
+    fn turn_ended { c: client::Client } -> bool {
+        for tr in list::items{ list = c.transcripts } {
+            for e in list::items{ list = tr.entries } { if e.kind == client::Kind::turn { return true } }
+        }
+        return false
+    }
+
+    fn text_of { e: client::Entry } -> []u8 from e { return list::items{ list = e.text } }
+
+    #test
+    fn a_prompt_comes_back_as_the_threads_transcript { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut net: Net, mut random: Random, mut clock: Clock } -> ! {
+        let server = test::program{ &t, name = "zultree-server" } ifnull {
+            test::skip{ &t, why = "run through ctxc test zultree/server, which builds the server" }
+            return
+        }
+        let fake = test::program{ &t, name = "fakeagent" } ifnull {
+            test::skip{ &t, why = "run through ctxc test zultree/server, which builds fakeagent" }
+            return
+        }
+        let has_git = proc::run{ &proc, argv = ["git", "--version"], env = [] } iferr { -1 }
+        if has_git != 0 {
+            test::skip{ &t, why = "needs git on PATH" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try path_in{ &t, b = &db, name = "e2e_data" }
+        let mut rb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let repo = try path_in{ &t, b = &rb, name = "e2e_repo" }
+        let mut pb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let pool = try path_in{ &t, b = &pb, name = "e2e_repo-pool" }
+        let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let recording = try path_in{ &t, b = &fb, name = "../fixtures/claude_resume.jsonl" }
+        // What a run that crashed left.
+        remove_tree{ &fs, &mem, dir = data }
+        remove_tree{ &fs, &mem, dir = pool }
+        remove_tree{ &fs, &mem, dir = repo }
+        defer remove_tree{ &fs, &mem, dir = data }
+        defer remove_tree{ &fs, &mem, dir = pool }
+        defer remove_tree{ &fs, &mem, dir = repo }
+        try fs::make_dir{ &fs, path = repo }
+        try git{ &t, &proc, repo, args = ["init", "-q", "-b", "main"] }
+        try git{ &t, &proc, repo, args = ["config", "user.email", "test@example.com"] }
+        try git{ &t, &proc, repo, args = ["config", "user.name", "test"] }
+        try git{ &t, &proc, repo, args = ["commit", "-q", "--allow-empty", "-m", "first"] }
+
+        // The server, on a port the system picks, with fakeagent as Claude.
+        let argv: [9][]u8 = [server, "--data", data, "--port", "0", "--claude", fake, "--claude-arg", recording]
+        let mut child = try proc::spawn{ &proc, argv = argv[..], options = proc::Options{ stdout = proc::Stdio::pipe, group = true, die_with_parent = true, .. } }
+        defer {
+            _ = proc::kill{ &proc, child } iferr {}
+            _ = proc::wait{ &proc, &child } iferr {}
+        }
+        let out = child.stdout ifnull { return no_ready_line }
+        let mut line: [4096]u8
+        let address = try read_address{ &proc, out, into = line[..] }
+
+        let mut token: [64]u8
+        try client::read_local_token{ &fs, &proc, data, into = &token }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        let mut link: task::Task(!)
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, server = client::Server{ address, host = "127.0.0.1", token = token[..] }, _ } }
+        defer _ = task::cancel{ &threads, task = &link }
+
+        try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_project })
+        @expect(&t, c.state == client::State::connected)
+        let project = list::items{ list = c.projects }[0].id
+        try client::ask_new_thread{ client = &c, &mailbox, &mem, project }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_thread })
+        let thread = client::take_made_thread{ client = &c } ifnull { return no_ready_line }
+        try client::follow{ client = &c, &mailbox, &mem, thread }
+        try client::ask_send{ client = &c, &mailbox, &mem, thread, text = "What is the name of the file you created?" }
+        @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = turn_ended })
+
+        // The transcript: your message, Claude's text whole, and the turn's end.
+        let tr = client::find_transcript{ client = c, thread } ifnull { return no_ready_line }
+        let es = list::items{ list = tr.entries }
+        @require(&t, es.len == 3)
+        @expect(&t, es[0].kind == client::Kind::you)
+        @expect(&t, text_of{ e = es[0] } == "What is the name of the file you created?")
+        @expect(&t, es[1].kind == client::Kind::agent)
+        @expect(&t, es[1].whole)
+        @expect(&t, text_of{ e = es[1] } == "notes.txt")
+        @expect(&t, es[2].kind == client::Kind::turn)
+        let ended = text_of{ e = es[2] }
+        @expect(&t, ended.len > 12 and ended[..12] == "Turn 1 done:")
+        // The thread list knows the thread by its first message.
+        let th = list::items{ list = c.threads }
+        @require(&t, th.len == 1)
+        let title: []u8 = list::items{ list = th[0].title }
+        @expect(&t, title == "What is the name of the file you created?")
+    }
+}

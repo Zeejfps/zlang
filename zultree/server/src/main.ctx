@@ -1,6 +1,6 @@
 // zultree-server (zultree/PLAN.md §4, §5): runs Claude for zultree's clients.
 //
-//   zultree-server [--data DIR] [--port N] [--claude PROGRAM]
+//   zultree-server [--data DIR] [--port N] [--claude PROGRAM] [--claude-arg ARG]...
 //   zultree-server pair [--data DIR] [--port N] [--host HOST]
 //
 // DIR is the data folder (§4.7): %LOCALAPPDATA%\zultree on Windows, ~/.local/share/zultree
@@ -8,7 +8,10 @@
 // listens on this machine only, 127.0.0.1, on port N (7421 unless it is given), for WebSocket
 // connections (conn.ctx). A client on this machine connects with the token in DIR/token, which
 // the server makes the first time; another device pairs first (pair.ctx). PROGRAM is Claude
-// Code's program, `claude` on PATH unless it is given. Ctrl-C stops it.
+// Code's program, `claude` on PATH unless it is given; each ARG is given to it before the
+// server's own arguments, in order (at most CLAUDE_ARGS_MOST: a test's fakeagent takes its
+// recording so). Port 0 is one the system picks, which the line saying where it listens names.
+// Ctrl-C stops it.
 //
 // `pair` asks the server running on DIR and port N for a code another device pairs with, and
 // shows it, with a link and the link's QR code. HOST is where the device reaches the server,
@@ -16,17 +19,21 @@
 
 use std::{Args, Clock, Fs, Io, Mem, Net, Proc, Random, Stop, Threads, fs, heap, io, net, slice, stop, sync, task, utf8}
 
-const USAGE: []u8 = "usage: zultree-server [--data DIR] [--port N] [--claude PROGRAM]\n       zultree-server pair [--data DIR] [--port N] [--host HOST]\n"
+const USAGE: []u8 = "usage: zultree-server [--data DIR] [--port N] [--claude PROGRAM] [--claude-arg ARG]...\n       zultree-server pair [--data DIR] [--port N] [--host HOST]\n"
 const PORT: u16 = 7421
 
-struct Options { pair: bool, data: ?[]u8, port: u16, claude: []u8, host: []u8 }
+const CLAUDE_ARGS_MOST: usize = 16
+
+struct Options { pair: bool, data: ?[]u8, port: u16, claude: [17][]u8, claude_len: usize, host: []u8 }
 
 error bad_usage{ why: []u8 }
 
 fn parse_options { args: Args } -> !Options {
     let mut data: ?[]u8 = null
     let mut port = PORT
-    let mut claude: []u8 = "claude"
+    let mut claude: [17][]u8
+    claude[0] = "claude"
+    let mut claude_len: usize = 1
     let mut host: []u8 = "127.0.0.1"
     let pair = args.len > 0 and slice::eq_bytes{ a = args[0], b = "pair" }
     let mut i: usize = if pair { 1 } else { 0 }
@@ -40,7 +47,11 @@ fn parse_options { args: Args } -> !Options {
             if n > 65535 { return bad_usage{ why = "--port is at most 65535" } }
             port = @as(u16, n)
         } else if slice::eq_bytes{ a, b = "--claude" } and has_value and not pair {
-            claude = args[i + 1]
+            claude[0] = args[i + 1]
+        } else if slice::eq_bytes{ a, b = "--claude-arg" } and has_value and not pair {
+            if claude_len > CLAUDE_ARGS_MOST { return bad_usage{ why = "too many --claude-arg" } }
+            claude[claude_len] = args[i + 1]
+            claude_len = claude_len + 1
         } else if slice::eq_bytes{ a, b = "--host" } and has_value and pair {
             host = args[i + 1]
         } else {
@@ -48,7 +59,7 @@ fn parse_options { args: Args } -> !Options {
         }
         i = i + 2
     }
-    return Options{ pair, data, port, claude, host }
+    return Options{ pair, data, port, claude, claude_len, host }
 }
 
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mut threads: Threads, mut clock: Clock, mut random: Random, mut stop: Stop, args: Args } -> i32 {
@@ -91,9 +102,10 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mu
     defer net::close_listener{ &net, listener }
     let at = net::listener_address{ &net, listener } iferr { address }
     io::println_fmt{ &io, text = @fmt("zultree-server: data folder {}, listening on ws://{}/", dir, net::push_address{ address = at, _ }) }
+    io::flush{ &io }      // for whoever reads the line from a pipe, as the end-to-end test does
 
-    let claude: [1][]u8 = [options.claude]
-    let r = run{ &net, &threads, &proc, &fs, &mem, &clock, &random, &stop, &hub, listener, server = conn::Server{ data = dir, token = token[..] }, claude = claude[..] }
+    let claude = options.claude
+    let r = run{ &net, &threads, &proc, &fs, &mem, &clock, &random, &stop, &hub, listener, server = conn::Server{ data = dir, token = token[..] }, claude = claude[..options.claude_len] }
     if r is err{ error } {
         io::eprint_fmt{ &io, text = @fmt("zultree-server: {}\n", error) }
         return 1

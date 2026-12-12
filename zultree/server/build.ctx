@@ -3,7 +3,9 @@ use build::Build
 
 // zultree-server (zultree/PLAN.md §4): `kotor/tools/ctxc exe zultree/server -o OUT` from the
 // repository's root, and `kotor/tools/ctxc test zultree/server` for its tests and proto's. Its
-// tests start fakeagent (zultree/fakeagent), which this builds too: `--exe fakeagent`.
+// tests start fakeagent (zultree/fakeagent), which this builds too: `--exe fakeagent`. The
+// end-to-end test (zultree/tests) is a program of this build as well, which needs the server and
+// fakeagent: `ctxc test zultree/server --exe e2e`.
 #build::sources{ dir = "../../json_gen" }
 fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     let exe = build::exe{ &b, name = "zultree-server", root = "src" }
@@ -15,5 +17,13 @@ fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     let fake = build::exe{ &b, name = "fakeagent", root = "../fakeagent" }
     build::deny_unchecked{ &b, exe = fake, except = [] }
     build::tests_need{ &b, exe, program = fake }
+    let e2e = build::exe{ &b, name = "e2e", root = "../tests" }
+    build::add_sources{ &b, exe = e2e, dir = "../core" }
+    build::add_sources{ &b, exe = e2e, dir = "../proto" }
+    build::add_sources{ &b, exe = e2e, dir = "../../json_gen/codec" }
+    build::deny_unchecked{ &b, exe = e2e, except = [] }
+    if not json_gen::generate{ &b, &fs, &mem, exe = e2e } { return 1 }
+    build::tests_need{ &b, exe = e2e, program = exe }
+    build::tests_need{ &b, exe = e2e, program = fake }
     return 0
 }
