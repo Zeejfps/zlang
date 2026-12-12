@@ -6,7 +6,8 @@
 //   kotor/tools/ctxc run ui/samples/demo_gl -- --headless --script ui/samples/gallery/tour.txt --shot ui/out/tour.png
 //
 //   --font PATH       the font (default: the platform's, C:/Windows/Fonts/segoeui.ttf on Windows)
-//   --theme dark|light
+//   --theme dark|light|system   the theme switch's first position; system follows the OS's choice
+//                     as it changes (headless too: the choice is read once)
 //   --page TITLE      the gallery page shown first (Basic; the others as their stages list them;
 //                     Titles shows the font added a second time as a distance-field face)
 //   --scale S         device pixels a logical unit; in a window, the monitor's scale times S (default 1)
@@ -16,6 +17,8 @@
 //   --frames N        stop after N frames (headless, without a script: 2)
 //   --headless        no window: draw into an offscreen target of a hidden one
 //   --shot PATH       when it stops, write the frame drawn last as a PNG
+//
+// The native title bar follows the palette shown, where the OS lets a program choose it.
 //
 // It draws every frame it runs (a script's frames included), in a window only when something
 // happened or the frame asked for another. It exits 0 when every frame was well formed (nothing
@@ -33,14 +36,14 @@ const FONT_LINUX: [3][]u8 = ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 
 
 struct Options {
     font: ?[]u8, script: ?[]u8, shot: ?[]u8, page: ?[]u8,
-    headless: bool, dark: bool,
+    headless: bool, theme: ui::ThemeChoice,
     scale: f32, width: f32, height: f32,
     frames: i32,                    // -1: until the window closes (or the script ends)
 }
 
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args } -> i32 {
     let opts = read_options{ &io, args } ifnull {
-        io::eprintln{ &io, s = utf8::from_literal{ "usage: demo_gl [--font PATH] [--theme dark|light] [--page TITLE] [--scale S] [--size WxH] [--script PATH] [--frames N] [--headless] [--shot PATH]" } }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: demo_gl [--font PATH] [--theme dark|light|system] [--page TITLE] [--scale S] [--size WxH] [--script PATH] [--frames N] [--headless] [--shot PATH]" } }
         return 2
     }
     let buf = mem::pages{ &mem, size = 268435456 } ifnull {
@@ -95,7 +98,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts:
 
 fn read_options { mut io: Io, args: Args } -> ?Options {
     let mut o = Options{
-        font = null, script = null, shot = null, page = null, headless = false, dark = true,
+        font = null, script = null, shot = null, page = null, headless = false, theme = ui::ThemeChoice::dark,
         scale = 1.0, width = WIDTH_DEFAULT, height = HEIGHT_DEFAULT, frames = -1,
     }
     let mut i: usize = 0
@@ -123,9 +126,11 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
             o.shot = v
         } else if slice::eq_bytes{ a, b = "--theme" } {
             if slice::eq_bytes{ a = v, b = "light" } {
-                o.dark = false
+                o.theme = ui::ThemeChoice::light
             } else if slice::eq_bytes{ a = v, b = "dark" } {
-                o.dark = true
+                o.theme = ui::ThemeChoice::dark
+            } else if slice::eq_bytes{ a = v, b = "system" } {
+                o.theme = ui::ThemeChoice::system
             } else {
                 return null
             }
@@ -192,6 +197,7 @@ struct Demo {
     pointer_scale: f32,                     // in a window: device pixels a window coordinate
     requests: ui::Requests,                 // the last frame's
     background: ui::Color,                  // what the last frame was cleared to
+    title_dark: ?bool,                      // in a window: the title bar's look, null before the first frame
     frames: u32, unclean: u32, dropped: u32,
     drawn_at: f64,                          // in a window: when the last frame was drawn, by ui_sdl::get_seconds
     quit: bool, failed: bool,
@@ -226,7 +232,8 @@ fn run {
     let mut g = gallery::make_gallery{ picture }
     g.frames.frame = frame
     g.title_font = ui_fonts::make_font{ &lib, &ui, face = titles }
-    g.dark = opts.dark
+    g.theme = opts.theme
+    g.system_dark = ui_sdl::get_system_theme{ &sdl, &host } == ui_sdl::SystemTheme::dark
     if let title = opts.page {
         g.page = gallery::find_page{ title } ifnull {
             io::print_fmt{ &io, text = @fmt("demo_gl: the gallery lists no page {}\n", title) }
@@ -236,7 +243,7 @@ fn run {
     let mut demo = Demo{
         host, dev, staged, gallery = g, provider, headless = opts.headless, scripted = opts.script != null,
         width, height, scale = opts.scale, zoom = opts.scale, pointer_scale = 1.0,
-        requests = ui::Requests{ .. }, background = ui::Color{ .. }, frames = 0, unclean = 0, dropped = 0, drawn_at = 0.0, quit = false, failed = false,
+        requests = ui::Requests{ .. }, background = ui::Color{ .. }, title_dark = null, frames = 0, unclean = 0, dropped = 0, drawn_at = 0.0, quit = false, failed = false,
     }
     if opts.headless { try ui_gl::make_target{ dev = &demo.dev, width = @as(u32, width), height = @as(u32, height) } }
 
@@ -359,6 +366,7 @@ fn pump_events { mut demo: Demo, mut sdl: ui_sdl::Sdl, mut ui: ui::Ui, wait: i32
         any = true
         match e {
             quit | close => { demo.quit = true }
+            theme_changed{ theme } => { demo.gallery.system_dark = theme == ui_sdl::SystemTheme::dark }
             else => {
                 if let event = ui_sdl::to_event{ event = e, pointer_scale = demo.pointer_scale } { _ = ui::push_event{ &ui, event } }
             }
@@ -387,7 +395,14 @@ fn draw_frame { mut demo: Demo, mut sdl: ui_sdl::Sdl, mut io: Io, mut ui: ui::Ui
         if demo.unclean == 1 { report_problems{ &io, ui } }
     }
     demo.requests = ui::take_requests{ &ui }
-    if not demo.headless { ui_sdl::apply_requests{ &sdl, host = &demo.host, requests = demo.requests, pointer_scale = demo.pointer_scale } }
+    if not demo.headless {
+        ui_sdl::apply_requests{ &sdl, host = &demo.host, requests = demo.requests, pointer_scale = demo.pointer_scale }
+        let dark = gallery::is_gallery_dark{ g = demo.gallery }
+        if demo.title_dark != dark {
+            ui_sdl::set_window_theme{ &sdl, host = demo.host, dark }
+            demo.title_dark = dark
+        }
+    }
     ui_stage::stage{ out = &demo.staged, list = &ui.draw, provider = demo.provider }
     demo.dropped = demo.dropped + demo.staged.dropped
     demo.background = ui.theme.background

@@ -60,7 +60,7 @@ namespace ui {
     // index `value` into `items`. True on the frame it changes `value`. It is at least five
     // controls wide unless `opts.box` sizes it.
     fn add_combo { mut ui: Ui, label: []u8, mut value: i32, items: [][]u8, opts: Opts } -> bool {
-        let t = derive_theme{ theme = ui.theme }
+        let t = ui.theme
         let name = get_widget_name{ opts, label }
         let id = make_id{ ui, name }
         let mut buf: [40]u8
@@ -105,7 +105,7 @@ namespace ui {
         v.f[0] = @as(f32, lit)
 
         // The combo: a field with the chosen item and a down arrow.
-        let fill = if not opts.enabled { t.control } else if it.hovered { t.control_hovered } else { t.field }
+        let fill = if not opts.enabled { t.control } else if it.hovered { get_control_hovered{ theme = t } } else { t.field }
         let base = Box{
             width = Size{ kind = SizeKind::fit, min = t.control_height * 5.0, .. }, height = fix{ size = t.control_height },
             padding = Insets{ left = t.padding, right = t.padding * 0.5, .. }, gap = t.gap * 0.5, align_y = Align::center,
@@ -146,7 +146,7 @@ namespace ui {
     // The open list of the combo with `id`: rows `row_height` high, as wide as the combo, scrolled
     // so the lit row is in view when it was moved. The row chosen this frame, or -1.
     fn add_combo_list { mut ui: Ui, id: Id, pname: []u8, name: []u8, items: [][]u8, value: i32, mut values: Values } -> i32 {
-        let t = derive_theme{ theme = ui.theme }
+        let t = ui.theme
         let count = @as(i32, @min(items.len, 1000000000))
         let row = @max(1, to_pixels{ ui, length = t.row_height })
         let rows = @clamp(count, 1, COMBO_ROWS)
@@ -180,7 +180,7 @@ namespace ui {
             if it.hovered and moved { values.f[0] = @as(f32, i) }
             let on = i == value
             let lit_now = @as(i32, values.f[0]) == i or it.held
-            let fill = if lit_now { t.control_hovered } else if on { t.selection } else { Color{ a = 0, .. } }
+            let fill = if lit_now { get_control_hovered{ theme = t } } else if on { t.selection } else { Color{ a = 0, .. } }
             let el = begin_element{ &ui, id = rid, axis = Axis::row, box = Box{
                 width = GROW, height = fix{ size = t.row_height },
                 padding = Insets{ left = t.padding * 0.5, right = t.padding, .. }, gap = t.gap * 0.5, align_y = Align::center, fill, ..

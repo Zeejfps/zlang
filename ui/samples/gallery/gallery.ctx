@@ -22,7 +22,9 @@ namespace gallery {
     // Ui's `stats` are this frame's while it is recorded, so the host copies them in).
     struct Gallery {
         page: u32,
-        dark: bool,
+        theme: ui::ThemeChoice,     // the theme switch: dark, light, or the system's
+        system_dark: bool,          // what the system chose, which the host keeps (on SDL, ui_sdl::Event::theme_changed)
+        shown_dark: ?bool,          // the palette the Ui has, null before the first frame
         stats: ui::Stats,
         basic: BasicPage,
         text: TextPage,
@@ -34,12 +36,13 @@ namespace gallery {
         motion: MotionPage,
     }
 
-    // A gallery in the dark theme on its first page. `picture` is the image the basic page shows,
+    // A gallery in the dark theme on its first page, the system's choice taken as dark until the
+    // host says. `picture` is the image the basic page shows,
     // which the program made on its backend (no picture file is part of the framework). The frames
     // page's picture is the program's too: it puts it in `frames.frame` (page_frames.ctx).
     fn make_gallery { picture: ui::Region } -> Gallery {
         return Gallery{
-            page = 0, dark = true, stats = ui::Stats{ .. },
+            page = 0, theme = ui::ThemeChoice::dark, system_dark = true, shown_dark = null, stats = ui::Stats{ .. },
             basic = make_basic_page{ picture }, text = make_text_page{}, windows = make_windows_page{}, data = make_data_page{},
             frames = make_frames_page{},
             titles = make_titles_page{}, title_font = null, motion = make_motion_page{},
@@ -65,16 +68,23 @@ namespace gallery {
         return null
     }
 
-    // Puts the theme the gallery's switch chose into the Ui, keeping the font the program set.
-    fn apply_theme { mut ui: ui::Ui, dark: bool } {
-        let font = ui.theme.font
-        ui.theme = if dark { ui::make_dark_theme{} } else { ui::make_light_theme{} }
-        ui.theme.font = font
+    // Whether the gallery shows the dark palette: the switch's choice, with the system's.
+    fn is_gallery_dark { g: Gallery } -> bool {
+        return ui::is_choice_dark{ choice = g.theme, system_dark = g.system_dark }
+    }
+
+    // Puts the palette the gallery's switch chose into the Ui when it is not the one there
+    // (`set_theme` keeps the font the program set).
+    fn apply_theme { mut ui: ui::Ui, mut g: Gallery } {
+        let dark = is_gallery_dark{ g }
+        if g.shown_dark == dark { return }
+        ui::set_theme{ &ui, theme = if dark { ui::make_dark_theme{} } else { ui::make_light_theme{} } }
+        g.shown_dark = dark
     }
 
     // The whole gallery, filling the surface.
     fn show_gallery { mut ui: ui::Ui, mut g: Gallery } {
-        apply_theme{ &ui, dark = g.dark }
+        apply_theme{ &ui, &g }
         let t = ui.theme
         let opts = ui::Opts{ .. }
         let screen = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{
@@ -98,7 +108,7 @@ namespace gallery {
         ui::end{ &ui, scope = screen }
     }
 
-    // The title, the page switcher and the theme switch, on one row.
+    // The title, the page switcher and the theme switch (dark, light, system), on one row.
     fn show_header { mut ui: ui::Ui, mut g: Gallery } {
         let t = ui.theme
         let row = ui::begin_row{ &ui, opts = ui::Opts{ id = "header", box = ui::Box{ width = ui::GROW, .. }, .. } }
@@ -116,7 +126,12 @@ namespace gallery {
         }
         ui::end{ &ui, scope = pages }
         ui::add_spacer{ &ui }
-        _ = ui::add_checkbox{ &ui, label = "Dark theme", value = &g.dark, opts = ui::Opts{ tip = "Switch between the two built-in themes", .. } }
+        // The theme switch: the two built-in palettes, or the one the system chose.
+        let mut choice: i32 = match g.theme { dark => 0, light => 1, system => 2 }
+        _ = ui::add_radio{ &ui, label = "Dark", value = &choice, choice = 0, opts = ui::Opts{ tip = "The dark palette", .. } }
+        _ = ui::add_radio{ &ui, label = "Light", value = &choice, choice = 1, opts = ui::Opts{ tip = "The light palette", .. } }
+        _ = ui::add_radio{ &ui, label = "System", value = &choice, choice = 2, opts = ui::Opts{ tip = "The palette the system chose, followed as it changes", .. } }
+        g.theme = match choice { 0 => ui::ThemeChoice::dark, 1 => ui::ThemeChoice::light, else => ui::ThemeChoice::system }
         ui::end{ &ui, scope = row }
     }
 

@@ -1,0 +1,77 @@
+// zultree's palettes (ui/PLAN.md section 12.1): the dark one is the wireframes' colours (the design
+// "zultree desktop wireframes", board Main), and the light one is made to match it role for role.
+// ui/ ships no program's palette, so they are the program's. Roles the wireframes do not give are
+// left null for `ui::set_theme` to derive; the contrast of every pair is checked by
+// theme_test.ctx through `ui::list_contrast_pairs`.
+
+namespace desk {
+    fn make_zultree_dark {} -> ui::Theme {
+        let mut t = ui::make_dark_theme{}
+        t.background = ui::Color{ r = 18, g = 20, b = 24, .. }          // #121418
+        t.surface = ui::Color{ r = 31, g = 34, b = 40, .. }             // #1f2228, a group
+        t.control = ui::Color{ r = 38, g = 42, b = 50, .. }             // #262a32
+        t.field = ui::Color{ r = 26, g = 29, b = 34, .. }               // #1a1d22
+        t.accent = ui::Color{ r = 47, g = 111, b = 224, .. }            // #2f6fe0, the primary button
+        t.on_accent = ui::Color{ r = 255, g = 255, b = 255, .. }
+        t.text = ui::Color{ r = 215, g = 218, b = 224, .. }             // #d7dae0
+        t.text_muted = ui::Color{ r = 139, g = 145, b = 156, .. }       // #8b919c
+        t.text_disabled = ui::Color{ r = 107, g = 113, b = 124, .. }    // #6b717c, a line number
+        t.border = ui::Color{ r = 44, g = 48, b = 57, .. }              // #2c3039
+        t.selection = ui::Color{ r = 36, g = 53, b = 82, .. }           // #243552
+        t.focus_ring = ui::Color{ r = 91, g = 155, b = 255, .. }        // #5b9bff, the accent of marks and tabs
+        t.danger = ui::Color{ r = 242, g = 147, b = 141, .. }           // #f2938d
+        t.success = ui::Color{ r = 92, g = 201, b = 138, .. }           // #5cc98a
+        t.warning = ui::Color{ r = 227, g = 179, b = 65, .. }           // #e3b341
+        t.info = ui::Color{ r = 138, g = 180, b = 255, .. }             // #8ab4ff
+        t.warning_surface = ui::Color{ r = 43, g = 38, b = 24, .. }     // #2b2618
+        t.info_surface = ui::Color{ r = 30, g = 44, b = 72, .. }        // #1e2c48
+        t.diff_added = ui::Color{ r = 29, g = 51, b = 37, .. }          // #1d3325
+        t.diff_removed = ui::Color{ r = 58, g = 32, b = 35, .. }        // #3a2023
+        t.control_hovered = null
+        t.control_pressed = null
+        t.accent_hovered = null
+        // The agents' colours: orange and teal are the wireframes'; the others are ui's dark marks.
+        t.marks[0] = ui::Mark{ color = ui::Color{ r = 224, g = 122, b = 71, .. }, fill = ui::Color{ r = 58, g = 38, b = 25, .. },
+            border = ui::Color{ r = 122, g = 74, b = 44, .. }, text = ui::Color{ r = 240, g = 161, b = 114, .. } }
+        t.marks[1] = ui::Mark{ color = ui::Color{ r = 60, g = 194, b = 176, .. }, fill = ui::Color{ r = 23, g = 49, b = 46, .. },
+            border = ui::Color{ r = 47, g = 107, b = 100, .. }, text = null }
+        return t
+    }
+
+    fn make_zultree_light {} -> ui::Theme {
+        let mut t = ui::make_light_theme{}
+        t.background = ui::Color{ r = 243, g = 244, b = 246, .. }       // #f3f4f6
+        t.surface = ui::Color{ r = 255, g = 255, b = 255, .. }          // a group: white over the background
+        t.control = ui::Color{ r = 233, g = 235, b = 239, .. }
+        t.field = ui::Color{ r = 251, g = 251, b = 252, .. }
+        t.accent = ui::Color{ r = 47, g = 111, b = 224, .. }
+        t.on_accent = ui::Color{ r = 255, g = 255, b = 255, .. }
+        t.text = ui::Color{ r = 31, g = 35, b = 41, .. }
+        t.text_muted = ui::Color{ r = 91, g = 97, b = 108, .. }
+        t.text_disabled = ui::Color{ r = 155, g = 161, b = 171, .. }
+        t.border = ui::Color{ r = 201, g = 206, b = 214, .. }
+        t.selection = ui::Color{ r = 220, g = 232, b = 253, .. }
+        t.focus_ring = ui::Color{ r = 47, g = 111, b = 224, .. }
+        t.danger = ui::Color{ r = 190, g = 50, b = 42, .. }
+        t.success = ui::Color{ r = 22, g = 108, b = 60, .. }
+        t.warning = ui::Color{ r = 132, g = 88, b = 0, .. }
+        t.info = ui::Color{ r = 40, g = 90, b = 186, .. }
+        t.warning_surface = ui::Color{ r = 251, g = 241, b = 217, .. }
+        t.info_surface = ui::Color{ r = 229, g = 237, b = 252, .. }
+        t.diff_added = ui::Color{ r = 220, g = 242, b = 227, .. }
+        t.diff_removed = ui::Color{ r = 251, g = 226, b = 225, .. }
+        t.control_hovered = null
+        t.control_pressed = null
+        t.accent_hovered = null
+        t.marks[0] = ui::Mark{ color = ui::Color{ r = 194, g = 84, b = 28, .. }, fill = ui::Color{ r = 251, g = 231, b = 220, .. },
+            border = ui::Color{ r = 232, g = 169, b = 133, .. }, text = ui::Color{ r = 150, g = 60, b = 16, .. } }
+        t.marks[1] = ui::Mark{ color = ui::Color{ r = 13, g = 128, b = 116, .. }, fill = ui::Color{ r = 219, g = 242, b = 239, .. },
+            border = ui::Color{ r = 138, g = 203, b = 195, .. }, text = null }
+        return t
+    }
+
+    // zultree's palette for a choice of dark, `system_dark` being the system's answer.
+    fn make_zultree_theme { choice: ui::ThemeChoice, system_dark: bool } -> ui::Theme {
+        return if ui::is_choice_dark{ choice, system_dark } { make_zultree_dark{} } else { make_zultree_light{} }
+    }
+}

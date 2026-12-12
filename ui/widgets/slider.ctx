@@ -28,7 +28,7 @@ namespace ui {
     // goes beside it). True on the frames it changes `value`. It grows along its parent from four
     // controls' heights unless `opts.box` sizes it.
     fn add_slider { mut ui: Ui, label: []u8, mut value: f32, range: Range, opts: Opts } -> bool {
-        let t = derive_theme{ theme = ui.theme }
+        let t = ui.theme
         let name = get_widget_name{ opts, label }
         let id = make_id{ ui, name }
         let it = press{ &ui, id, opts = make_press_opts{ ui, opts } }

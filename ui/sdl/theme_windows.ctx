@@ -1,0 +1,114 @@
+// ui_sdl: the system's theme on Windows (plan section 12.1). The choice is `AppsUseLightTheme`
+// under HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize (0: dark; missing:
+// light), read again when a window gets WM_SETTINGCHANGE with "ImmersiveColorSet". The title bar
+// follows the program's palette through DwmSetWindowAttribute's DWMWA_USE_IMMERSIVE_DARK_MODE.
+//
+// How the message is seen: SDL's window procedure turns every message into an SDL_SYSWMEVENT
+// when those are enabled, and an event filter (`keep_theme_message`) keeps the one that says the
+// colours changed and drops the rest, so the program's loop wakes for it alone. The plan named
+// SDL_SetWindowsMessageHook, but that hook sees only the messages SDL's loop takes from the
+// queue, and WM_SETTINGCHANGE is sent to the window procedure, not posted: tried with a
+// broadcast, the hook saw none and the window procedure's events every one.
+//
+// advapi32 and dwmapi are opened by SDL_LoadObject, so a program links neither, and this file's
+// calls compile on every platform (host.ctx calls them on Windows only).
+namespace ui_sdl {
+    type RegGetValueW = extern fn{ mut sdl: Sdl, key: u64, sub_key: *u16, value: *u16, flags: u32, kind: ?*mut u32, data: *mut u32, size: *mut u32 } -> i32
+    type DwmSetWindowAttribute = extern fn{ mut sdl: Sdl, window: *mut u8, attribute: u32, value: *u32, size: u32 } -> i32
+
+    const HKEY_CURRENT_USER: u64 = 0x80000001
+    const RRF_RT_REG_DWORD: u32 = 0x10
+    const WM_SETTINGCHANGE: u32 = 0x1A
+    const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20
+    const DWMWA_USE_IMMERSIVE_DARK_MODE_OLD: u32 = 19   // Windows 10 before 20H1
+
+    // A NUL-terminated UTF-16 copy of ASCII `text`, for the W calls (at most 63 characters).
+    fn widen_ascii { text: []u8 } -> [64]u16 {
+        let mut out: [64]u16 = [0; 64]
+        let mut i: usize = 0
+        while i < text.len and i < 63 {
+            out[i] = @as(u16, text[i])
+            i = i + 1
+        }
+        return out
+    }
+
+    const PERSONALIZE_KEY: [64]u16 = widen_ascii{ text = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize" }
+    const LIGHT_VALUE: [64]u16 = widen_ascii{ text = "AppsUseLightTheme" }
+    const COLOR_SET: []u8 = "ImmersiveColorSet"
+
+    // What the host keeps on Windows: the two libraries and their calls, null where one is missing.
+    struct WindowsWatch {
+        advapi: ?*mut u8, dwm: ?*mut u8,
+        read_value: ?RegGetValueW, set_attribute: ?DwmSetWindowAttribute,
+    }
+
+    fn make_windows_watch {} -> WindowsWatch {
+        return WindowsWatch{ advapi = null, dwm = null, read_value = null, set_attribute = null }
+    }
+
+    // Opens the libraries and starts SDL's window messages through the filter.
+    fn start_windows_watch { mut sdl: Sdl } -> WindowsWatch {
+        let mut w = make_windows_watch{}
+        w.advapi = SDL_LoadObject{ &sdl, file = "advapi32.dll" }
+        if let lib = w.advapi {
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "RegGetValueW" } { w.read_value = @cast(RegGetValueW, f) }
+        }
+        w.dwm = SDL_LoadObject{ &sdl, file = "dwmapi.dll" }
+        if let lib = w.dwm {
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "DwmSetWindowAttribute" } { w.set_attribute = @cast(DwmSetWindowAttribute, f) }
+        }
+        SDL_SetEventFilter{ &sdl, filter = keep_theme_message, data = null }
+        _ = SDL_EventState{ &sdl, kind = SYSWMEVENT, state = ENABLE }
+        return w
+    }
+
+    fn stop_windows_watch { mut sdl: Sdl, mut watch: WindowsWatch } {
+        _ = SDL_EventState{ &sdl, kind = SYSWMEVENT, state = 0 }
+        SDL_SetEventFilter{ &sdl, filter = null, data = null }
+        if let lib = watch.advapi { SDL_UnloadObject{ &sdl, handle = lib } }
+        if let lib = watch.dwm { SDL_UnloadObject{ &sdl, handle = lib } }
+        watch = make_windows_watch{}
+    }
+
+    // Whether the system's apps are dark: AppsUseLightTheme is 0. Light when it cannot be read.
+    fn read_windows_dark { mut sdl: Sdl, watch: WindowsWatch } -> bool {
+        let read = watch.read_value ifnull { return false }
+        let path = PERSONALIZE_KEY
+        let name = LIGHT_VALUE
+        let mut value: u32 = 1
+        let mut size: u32 = 4
+        let status = read{ &sdl, key = HKEY_CURRENT_USER, sub_key = &path[0], value = &name[0], flags = RRF_RT_REG_DWORD, kind = null, data = &value, size = &size }
+        return status == 0 and value == 0
+    }
+
+    // The window's title bar dark or light, where the system has the attribute.
+    fn set_windows_title_bar { mut sdl: Sdl, watch: WindowsWatch, window: *mut u8, dark: bool } {
+        let set = watch.set_attribute ifnull { return }
+        let value: u32 = if dark { 1 } else { 0 }
+        if set{ &sdl, window, attribute = DWMWA_USE_IMMERSIVE_DARK_MODE, value = &value, size = 4 } != 0 {
+            _ = set{ &sdl, window, attribute = DWMWA_USE_IMMERSIVE_DARK_MODE_OLD, value = &value, size = 4 }
+        }
+    }
+
+    // SDL's event filter on Windows: keeps every event but window messages, and of those only
+    // WM_SETTINGCHANGE about "ImmersiveColorSet" (the colours' setting changed), whose text is read
+    // here, while the message is being sent. It may run on any thread SDL queues events from.
+    #c_callback{ any_thread = true }
+    fn keep_theme_message { mut event: RawEvent } -> i32 {
+        if event.kind != SYSWMEVENT { return 1 }
+        let p = event.syswm.msg ifnull { return 0 }
+        let m = p.*
+        if m.subsystem != SYSWM_WINDOWS or m.msg != WM_SETTINGCHANGE { return 0 }
+        let text = m.lparam ifnull { return 0 }
+        return if is_wide_text{ text, want = COLOR_SET } { 1 } else { 0 }
+    }
+
+    // Whether the NUL-terminated UTF-16 string at `text` is ASCII `want`.
+    fn is_wide_text { text: *u16, want: []u8 } -> bool {
+        for i in 0..want.len {
+            if (text + i).* != @as(u16, want[i]) { return false }
+        }
+        return (text + want.len).* == 0
+    }
+}

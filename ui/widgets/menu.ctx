@@ -167,7 +167,7 @@ namespace ui {
     fn begin_menu { mut ui: Ui, label: []u8, opts: Opts } -> Scope {
         if is_menu_silent{ &ui } { return begin_silent_menu{ &ui, name = get_widget_name{ opts, label } } }
         if get_open_popup{ ui } != NO_ID { return begin_submenu{ &ui, label, opts } }
-        let t = derive_theme{ theme = ui.theme }
+        let t = ui.theme
         let name = get_widget_name{ opts, label }
         let id = make_id{ ui, name }
         let mut buf: [40]u8
@@ -214,7 +214,7 @@ namespace ui {
         if bar != NO_ID { store_state{ &ui, id = bar, values = s } }
 
         // The title.
-        let fill = if want { t.selection } else if it.hovered and opts.enabled { t.control_hovered } else { Color{ a = 0, .. } }
+        let fill = if want { t.selection } else if it.hovered and opts.enabled { get_control_hovered{ theme = t } } else { Color{ a = 0, .. } }
         let el = begin_element{ &ui, id, axis = Axis::row, box = merge_box{ box = opts.box, base = Box{
             height = GROW, padding = Insets{ left = t.padding, right = t.padding, .. }, align_y = Align::center,
             fill, radius = round{ radius = t.radius }, ..
@@ -245,7 +245,7 @@ namespace ui {
     // A submenu: an item of the menu being recorded with an arrow, and its menu beside it while
     // it is the lit item and was asked for (the pointer on it, a click, Right or Enter).
     fn begin_submenu { mut ui: Ui, label: []u8, opts: Opts } -> Scope {
-        let t = derive_theme{ theme = ui.theme }
+        let t = ui.theme
         let slot = note_menu_item{ &ui, enabled = opts.enabled, sub = true }
         let name = get_widget_name{ opts, label }
         let id = make_id{ ui, name }
@@ -376,7 +376,7 @@ namespace ui {
     // whichever is wider, and adds its own to this frame's (f[4]); a menu with no shortcut has no
     // column.
     fn add_menu_row { mut ui: Ui, id: Id, label: []u8, check: bool, arrow: bool, lit: bool, enabled: bool, menu: Id, shortcut: Shortcut } {
-        let t = derive_theme{ theme = ui.theme }
+        let t = ui.theme
         let color = if enabled { t.text } else { t.text_disabled }
         let mut keys: []u8 = ""
         let mut own: i32 = 0

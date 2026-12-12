@@ -62,9 +62,16 @@ namespace ui {
     // 2.9), so assigning a field in the middle of a frame changes what comes after. Every metric is
     // in logical units and becomes pixels when a widget records an element with it. `font` is a font
     // the program registered: there is no default for it, and text recorded before the program sets
-    // it is reported and not drawn. A state colour left at alpha 0 is derived from its base role by
-    // the widget package, which also has the dark and the light palette; these defaults are only
-    // what a Ui starts with.
+    // it is reported and not drawn. A role that is `?Color` is one the widget package can work out
+    // from the others (plan section 12.1): null is unset, and `ui::set_theme` (ui/widgets/theme.ctx)
+    // assigns a theme with every null filled in, so `ui.theme` has none after it; a role set to a
+    // transparent colour stays transparent. The widget package also has the dark and the light
+    // palette; these defaults are only what a Ui starts with.
+    //
+    // `success`, `warning` and `info` are text and marks of their kind, each `_surface` the tinted
+    // fill of a card or a row of that kind; `diff_added` and `diff_removed` a changed line's fill,
+    // `diff_added_text` and `diff_removed_text` a count's colour; `marks` are distinct colours a
+    // program gives to things it tells apart (zultree's agents).
     struct Theme {
         font: Font = Font{ .. }, font_size: f32 = 16.0,
         background: Color = Color{ r = 24, g = 26, b = 31, .. },
@@ -81,12 +88,31 @@ namespace ui {
         focus_ring: Color = Color{ r = 120, g = 176, b = 240, .. },
         scrim: Color = Color{ r = 0, g = 0, b = 0, a = 128 },
         danger: Color = Color{ r = 224, g = 82, b = 82, .. },
-        control_hovered: Color = Color{ a = 0, .. },
-        control_pressed: Color = Color{ a = 0, .. },
-        accent_hovered: Color = Color{ a = 0, .. },
+        success: Color = Color{ r = 92, g = 201, b = 138, .. },
+        warning: Color = Color{ r = 227, g = 179, b = 65, .. },
+        info: Color = Color{ r = 138, g = 180, b = 255, .. },
+        control_hovered: ?Color = null,
+        control_pressed: ?Color = null,
+        accent_hovered: ?Color = null,
+        success_surface: ?Color = null,
+        warning_surface: ?Color = null,
+        info_surface: ?Color = null,
+        diff_added: ?Color = null,
+        diff_removed: ?Color = null,
+        diff_added_text: ?Color = null,
+        diff_removed_text: ?Color = null,
+        marks: [MARK_COUNT]Mark = [Mark{ .. }; MARK_COUNT],
         gap: f32 = 8.0, padding: f32 = 8.0, control_height: f32 = 28.0, row_height: f32 = 24.0,
         radius: f32 = 4.0, border_width: f32 = 1.0, scrollbar: f32 = 10.0, tip_delay: f32 = 0.6,
     }
+
+    // One of a theme's marks: `color` is the mark itself (a dot, an avatar, a bar), `fill` the
+    // tinted ground of what it marks, `border` that ground's outline, `text` the mark's colour as
+    // text, which reads on the background and on the fill. The three are worked out from `color`
+    // when null, as a theme's other roles are.
+    struct Mark { color: Color = Color{ r = 128, g = 128, b = 128, .. }, fill: ?Color = null, border: ?Color = null, text: ?Color = null }
+
+    const MARK_COUNT: usize = 8
 
     // What a frame came to. Filled by `end_frame`; `dropped`, `stray_ends`, `duplicate_ids` and
     // `problems` also count while the frame is recorded.

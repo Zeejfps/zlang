@@ -1,16 +1,27 @@
-// ui: the stock widgets' theme (plan section 2.9). `ui::Theme` itself is declared with the Ui
-// (ui/core/ui.ctx): colours by role and the metrics the widgets read, in logical units. This file
-// has the two palettes the framework ships and what fills in a theme's state colours.
+// ui: the stock widgets' theme (plan sections 2.9 and 12.1). `ui::Theme` itself is declared with
+// the Ui (ui/core/ui.ctx): colours by role and the metrics the widgets read, in logical units. This
+// file has the two palettes the framework ships, what fills in a theme's derived roles, and
+// `set_theme`, which assigns a theme.
 //
 //  - `make_dark_theme` and `make_light_theme` are ZGF's two palettes (ZGF.Gui.Immediate's
-//    `UiTheme.Dark` and `UiTheme.Light`) on the framework's roles, with the same metrics.
-//  - A state colour (`control_hovered`, `control_pressed`, `accent_hovered`) left at alpha 0 is
-//    derived from its base role by `derive_theme`, as ZGF derives an unset role: a control steps
+//    `UiTheme.Dark` and `UiTheme.Light`) on the framework's roles, with the same metrics, and the
+//    roles ZGF does not have (success, warning, info, the diff roles, the marks) added to match.
+//    A program may ship palettes of its own (zultree's are in zultree/desktop/theme.ctx); `ui/`
+//    ships no program's palette.
+//  - A role that is `?Color` and null is unset, and is derived from its base role: a control steps
 //    towards the text colour when hovered and further when pressed, the accent towards the colour
-//    drawn on it. The built-in themes give every state colour, so a program that changes a base
-//    role and wants its states to follow sets them to alpha 0 again.
-//  - `font` is not set by either: the program registers its font and assigns it (`ui.theme.font`),
-//    and keeps it when it switches palettes.
+//    drawn on it, a kind's surface and a diff line's fill are the kind's colour far towards the
+//    background, a diff count is the kind's colour, and a mark's fill, border and text come from its
+//    colour. A role set to any colour, a transparent one too, is kept. Each derived role has its
+//    `get_*` fn, which is the one rule for it: `derive_theme` fills the nulls through them, and a
+//    widget reads such a role through them, so a program that puts null in `ui.theme` in the middle
+//    of a frame still gets the derived colour.
+//  - `set_theme{ &ui, theme }` is how a program assigns a theme: it derives the nulls, once, and
+//    keeps the font the program set. It is the only place `derive_theme` runs.
+//  - `font` is not set by either palette: the program registers its font and assigns it
+//    (`ui.theme.font`), and `set_theme` keeps it when the program switches palettes.
+//  - `ThemeChoice` is a program's setting of three: dark, light, or what the system chose
+//    (`ui_sdl::get_system_theme` and `ui_sdl::Event::theme_changed` on SDL).
 //
 // The widgets read the theme when each is recorded, so assigning a field in the middle of a frame
 // changes what comes after. There is no style stack: one widget's look is changed through its
@@ -34,13 +45,98 @@ namespace ui {
         return @as(u8, clamp_f32{ v = libm::floorf{ x = v + 0.5 }, lo = 0.0, hi = 255.0 })
     }
 
-    // `theme` with each state colour that is left at alpha 0 worked out from its base role.
+    // ---- assigning a theme, and the derived roles
+
+    // Assigns `theme` to the Ui with every null role derived, keeping the font the program set.
+    fn set_theme { mut ui: Ui, theme: Theme } {
+        let font = ui.theme.font
+        ui.theme = derive_theme{ theme }
+        ui.theme.font = font
+    }
+
+    // `theme` with every null role filled in from its base role; the roles that are set, to a
+    // transparent colour too, are kept.
     fn derive_theme { theme: Theme } -> Theme {
         let mut t = theme
-        if t.control_hovered.a == 0 { t.control_hovered = mix_color{ a = t.control, b = t.text, amount = 0.06 } }
-        if t.control_pressed.a == 0 { t.control_pressed = mix_color{ a = t.control, b = t.text, amount = 0.12 } }
-        if t.accent_hovered.a == 0 { t.accent_hovered = mix_color{ a = t.accent, b = t.on_accent, amount = 0.1 } }
+        t.control_hovered = get_control_hovered{ theme }
+        t.control_pressed = get_control_pressed{ theme }
+        t.accent_hovered = get_accent_hovered{ theme }
+        t.success_surface = get_success_surface{ theme }
+        t.warning_surface = get_warning_surface{ theme }
+        t.info_surface = get_info_surface{ theme }
+        t.diff_added = get_diff_added{ theme }
+        t.diff_removed = get_diff_removed{ theme }
+        t.diff_added_text = get_diff_added_text{ theme }
+        t.diff_removed_text = get_diff_removed_text{ theme }
+        for i in 0..MARK_COUNT {
+            let m = theme.marks[i]
+            t.marks[i] = Mark{ color = m.color, fill = get_mark_fill{ theme, mark = m }, border = get_mark_border{ theme, mark = m }, text = get_mark_text{ theme, mark = m } }
+        }
         return t
+    }
+
+    // How far a kind's colour goes towards the background for its surface, and for a diff line's fill,
+    // and a mark's colour for its fill and its border.
+    const SURFACE_TOWARDS_BACKGROUND: f32 = 0.88
+    const DIFF_TOWARDS_BACKGROUND: f32 = 0.82
+    const MARK_FILL_TOWARDS_BACKGROUND: f32 = 0.82
+    const MARK_BORDER_TOWARDS_BACKGROUND: f32 = 0.5
+    const MARK_TEXT_TOWARDS_TEXT: f32 = 0.3
+
+    fn get_control_hovered { theme: Theme } -> Color {
+        return theme.control_hovered ifnull mix_color{ a = theme.control, b = theme.text, amount = 0.06 }
+    }
+
+    fn get_control_pressed { theme: Theme } -> Color {
+        return theme.control_pressed ifnull mix_color{ a = theme.control, b = theme.text, amount = 0.12 }
+    }
+
+    fn get_accent_hovered { theme: Theme } -> Color {
+        return theme.accent_hovered ifnull mix_color{ a = theme.accent, b = theme.on_accent, amount = 0.1 }
+    }
+
+    fn get_success_surface { theme: Theme } -> Color {
+        return theme.success_surface ifnull mix_color{ a = theme.success, b = theme.background, amount = SURFACE_TOWARDS_BACKGROUND }
+    }
+
+    fn get_warning_surface { theme: Theme } -> Color {
+        return theme.warning_surface ifnull mix_color{ a = theme.warning, b = theme.background, amount = SURFACE_TOWARDS_BACKGROUND }
+    }
+
+    fn get_info_surface { theme: Theme } -> Color {
+        return theme.info_surface ifnull mix_color{ a = theme.info, b = theme.background, amount = SURFACE_TOWARDS_BACKGROUND }
+    }
+
+    fn get_diff_added { theme: Theme } -> Color {
+        return theme.diff_added ifnull mix_color{ a = theme.success, b = theme.background, amount = DIFF_TOWARDS_BACKGROUND }
+    }
+
+    fn get_diff_removed { theme: Theme } -> Color {
+        return theme.diff_removed ifnull mix_color{ a = theme.danger, b = theme.background, amount = DIFF_TOWARDS_BACKGROUND }
+    }
+
+    fn get_diff_added_text { theme: Theme } -> Color { return theme.diff_added_text ifnull theme.success }
+
+    fn get_diff_removed_text { theme: Theme } -> Color { return theme.diff_removed_text ifnull theme.danger }
+
+    fn get_mark_fill { theme: Theme, mark: Mark } -> Color {
+        return mark.fill ifnull mix_color{ a = mark.color, b = theme.background, amount = MARK_FILL_TOWARDS_BACKGROUND }
+    }
+
+    fn get_mark_border { theme: Theme, mark: Mark } -> Color {
+        return mark.border ifnull mix_color{ a = mark.color, b = theme.background, amount = MARK_BORDER_TOWARDS_BACKGROUND }
+    }
+
+    fn get_mark_text { theme: Theme, mark: Mark } -> Color {
+        return mark.text ifnull mix_color{ a = mark.color, b = theme.text, amount = MARK_TEXT_TOWARDS_TEXT }
+    }
+
+    // A program's theme setting: one of the two palettes, or the one the system chose.
+    enum ThemeChoice: u8 { dark, light, system }
+
+    // Whether `choice` is the dark palette, `system_dark` being what the system chose.
+    fn is_choice_dark { choice: ThemeChoice, system_dark: bool } -> bool {
+        return match choice { dark => true, light => false, system => system_dark }
     }
 
     // The metrics both built-in themes share, in logical units: text 14 units high, controls 28
@@ -57,6 +153,22 @@ namespace ui {
         theme.scrollbar = 10.0
         theme.tip_delay = 0.5
     }
+
+    // The marks of the built-in palettes: orange, teal, violet, pink, green, blue, gold and red,
+    // bright on the dark background and deep on the light one. Their fills, borders and text are
+    // derived.
+    const DARK_MARKS: [MARK_COUNT]Mark = [
+        Mark{ color = Color{ r = 224, g = 122, b = 71, .. }, .. }, Mark{ color = Color{ r = 60, g = 194, b = 176, .. }, .. },
+        Mark{ color = Color{ r = 164, g = 140, b = 240, .. }, .. }, Mark{ color = Color{ r = 229, g = 122, b = 184, .. }, .. },
+        Mark{ color = Color{ r = 140, g = 198, b = 90, .. }, .. }, Mark{ color = Color{ r = 88, g = 166, b = 232, .. }, .. },
+        Mark{ color = Color{ r = 214, g = 176, b = 74, .. }, .. }, Mark{ color = Color{ r = 229, g = 96, b = 94, .. }, .. },
+    ]
+    const LIGHT_MARKS: [MARK_COUNT]Mark = [
+        Mark{ color = Color{ r = 194, g = 84, b = 28, .. }, .. }, Mark{ color = Color{ r = 13, g = 128, b = 116, .. }, .. },
+        Mark{ color = Color{ r = 118, g = 88, b = 214, .. }, .. }, Mark{ color = Color{ r = 186, g = 60, b = 134, .. }, .. },
+        Mark{ color = Color{ r = 74, g = 128, b = 26, .. }, .. }, Mark{ color = Color{ r = 36, g = 114, b = 190, .. }, .. },
+        Mark{ color = Color{ r = 146, g = 108, b = 12, .. }, .. }, Mark{ color = Color{ r = 196, g = 52, b = 52, .. }, .. },
+    ]
 
     fn make_dark_theme {} -> Theme {
         let mut t = Theme{
@@ -77,6 +189,10 @@ namespace ui {
             control_hovered = Color{ r = 58, g = 65, b = 77, .. },
             control_pressed = Color{ r = 66, g = 75, b = 89, .. },
             accent_hovered = Color{ r = 64, g = 121, b = 232, .. },
+            success = Color{ r = 108, g = 203, b = 140, .. },
+            warning = Color{ r = 229, g = 184, b = 76, .. },
+            info = Color{ r = 132, g = 176, b = 255, .. },
+            marks = DARK_MARKS,
             ..
         }
         set_stock_metrics{ theme = &t }
@@ -102,6 +218,10 @@ namespace ui {
             control_hovered = Color{ r = 221, g = 227, b = 235, .. },
             control_pressed = Color{ r = 207, g = 215, b = 227, .. },
             accent_hovered = Color{ r = 43, g = 107, b = 224, .. },
+            success = Color{ r = 22, g = 112, b = 56, .. },
+            warning = Color{ r = 130, g = 88, b = 0, .. },
+            info = Color{ r = 30, g = 88, b = 186, .. },
+            marks = LIGHT_MARKS,
             ..
         }
         set_stock_metrics{ theme = &t }
@@ -132,5 +252,110 @@ namespace ui {
     // A rule between groups (a separator): the border, a little towards the background.
     fn get_rule_color { theme: Theme } -> Color {
         return mix_color{ a = theme.border, b = theme.background, amount = 0.35 }
+    }
+
+    // ---- contrast
+
+    // The contrast of two opaque colours as WCAG 2 defines it: (L1 + 0.05) / (L2 + 0.05) of their
+    // relative luminances, the lighter over the darker, from 1 (the same) to 21 (black and white).
+    // Alpha is not read.
+    fn get_contrast { a: Color, b: Color } -> f32 {
+        let la = get_luminance{ c = a }
+        let lb = get_luminance{ c = b }
+        let hi = if la > lb { la } else { lb }
+        let lo = if la > lb { lb } else { la }
+        return (hi + 0.05) / (lo + 0.05)
+    }
+
+    // A colour's relative luminance (WCAG 2): its sRGB channels made linear, weighted.
+    fn get_luminance { c: Color } -> f32 {
+        return 0.2126 * to_linear{ v = c.r } + 0.7152 * to_linear{ v = c.g } + 0.0722 * to_linear{ v = c.b }
+    }
+
+    fn to_linear { v: u8 } -> f32 {
+        let s = @as(f32, v) / 255.0
+        return if s <= 0.04045 { s / 12.92 } else { libm::powf{ x = (s + 0.055) / 1.055, y = 2.4 } }
+    }
+
+    // Two colours of a theme that are drawn one on the other, and the least contrast they need:
+    // 4.5 for text on what it is drawn on, 3 for a mark, an outline that must be seen or an
+    // indicator on what is around it (WCAG 2's AA for text and for non-text contrast). `mark` is
+    // the index of the mark a mark's pair is about.
+    struct ContrastPair { what: []u8, mark: u32 = 0, front: Color, back: Color, least: f32 }
+
+    const TEXT_CONTRAST: f32 = 4.5
+    const MARK_CONTRAST: f32 = 3.0
+    const CONTRAST_PAIRS: usize = 80
+
+    // The pairs of `theme`'s roles that are drawn one on the other, with their derived roles worked
+    // out as `derive_theme` does, into `out` (CONTRAST_PAIRS is room for all): how a program that
+    // ships a palette checks it. Not listed, and why: `text_disabled` (WCAG asks no contrast of an
+    // inactive control); the resting `border`, a mark's `border` and the rule colour (they set
+    // groups apart that their fills and spacing already tell apart; the outline a control shows
+    // when it answers, `get_border_strong`, is listed); `on_accent` on `accent_hovered` (a
+    // passing state; ZGF's dark palette, which stays as it is, lightens it to 4.1 with white on
+    // it); `accent` as text (the accent is a fill, and
+    // text of that kind is `info`); `scrim` (a veil, not something read).
+    fn list_contrast_pairs { theme: Theme, out: []mut ContrastPair } -> usize {
+        let t = theme
+        let mut n: usize = 0
+        let text_backs: [8]Color = [t.background, t.surface, t.control, t.field, t.selection, get_raised_color{ theme = t }, get_diff_added{ theme = t }, get_diff_removed{ theme = t }]
+        let text_names: [8][]u8 = ["text on background", "text on surface", "text on control", "text on field", "text on selection", "text on raised", "text on diff_added", "text on diff_removed"]
+        for i in 0..text_backs.len { n = put_pair{ out, n, pair = ContrastPair{ what = text_names[i], front = t.text, back = text_backs[i], least = TEXT_CONTRAST, .. } } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "text_muted on background", front = t.text_muted, back = t.background, least = TEXT_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "text_muted on surface", front = t.text_muted, back = t.surface, least = TEXT_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "text_muted on field", front = t.text_muted, back = t.field, least = TEXT_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "on_accent on accent", front = t.on_accent, back = t.accent, least = TEXT_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "danger on background", front = t.danger, back = t.background, least = TEXT_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "danger on surface", front = t.danger, back = t.surface, least = TEXT_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "success on background", front = t.success, back = t.background, least = TEXT_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "success on surface", front = t.success, back = t.surface, least = TEXT_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "success on success_surface", front = t.success, back = get_success_surface{ theme = t }, least = TEXT_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "warning on background", front = t.warning, back = t.background, least = TEXT_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "warning on surface", front = t.warning, back = t.surface, least = TEXT_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "warning on warning_surface", front = t.warning, back = get_warning_surface{ theme = t }, least = TEXT_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "info on background", front = t.info, back = t.background, least = TEXT_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "info on surface", front = t.info, back = t.surface, least = TEXT_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "info on info_surface", front = t.info, back = get_info_surface{ theme = t }, least = TEXT_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "diff_added_text on background", front = get_diff_added_text{ theme = t }, back = t.background, least = TEXT_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "diff_added_text on surface", front = get_diff_added_text{ theme = t }, back = t.surface, least = TEXT_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "diff_removed_text on background", front = get_diff_removed_text{ theme = t }, back = t.background, least = TEXT_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "diff_removed_text on surface", front = get_diff_removed_text{ theme = t }, back = t.surface, least = TEXT_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "accent on background", front = t.accent, back = t.background, least = MARK_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "focus_ring on background", front = t.focus_ring, back = t.background, least = MARK_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "focus_ring on field", front = t.focus_ring, back = t.field, least = MARK_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "border_strong on background", front = get_border_strong{ theme = t }, back = t.background, least = MARK_CONTRAST, .. } }
+        n = put_pair{ out, n, pair = ContrastPair{ what = "border_strong on field", front = get_border_strong{ theme = t }, back = t.field, least = MARK_CONTRAST, .. } }
+        for i in 0..MARK_COUNT {
+            let m = t.marks[i]
+            let fill = get_mark_fill{ theme = t, mark = m }
+            let text = get_mark_text{ theme = t, mark = m }
+            let k = @as(u32, i)
+            n = put_pair{ out, n, pair = ContrastPair{ what = "mark on background", mark = k, front = m.color, back = t.background, least = MARK_CONTRAST } }
+            n = put_pair{ out, n, pair = ContrastPair{ what = "mark on surface", mark = k, front = m.color, back = t.surface, least = MARK_CONTRAST } }
+            n = put_pair{ out, n, pair = ContrastPair{ what = "mark text on mark fill", mark = k, front = text, back = fill, least = TEXT_CONTRAST } }
+            n = put_pair{ out, n, pair = ContrastPair{ what = "mark text on background", mark = k, front = text, back = t.background, least = TEXT_CONTRAST } }
+        }
+        return n
+    }
+
+    // The pairs of `theme` with less contrast than they need, into `out`: how many there are, none
+    // for a palette that passes (a program's test of its palette prints them).
+    fn find_low_contrast { theme: Theme, out: []mut ContrastPair } -> usize {
+        let mut all: [CONTRAST_PAIRS]ContrastPair
+        let n = list_contrast_pairs{ theme, out = all[..] }
+        let mut low: usize = 0
+        for p in all[..n] {
+            if get_contrast{ a = p.front, b = p.back } >= p.least { continue }
+            if low < out.len { out[low] = p }
+            low = low + 1
+        }
+        return low
+    }
+
+    fn put_pair { out: []mut ContrastPair, n: usize, pair: ContrastPair } -> usize {
+        if n >= out.len { return n }
+        out[n] = pair
+        return n + 1
     }
 }

@@ -26,7 +26,7 @@
 namespace ui {
     // A colour editor named `label` for `value`. True on the frame it changes `value`.
     fn add_color_edit { mut ui: Ui, label: []u8, mut value: Color, opts: Opts } -> bool {
-        let t = derive_theme{ theme = ui.theme }
+        let t = ui.theme
         let name = get_widget_name{ opts, label }
         let id = make_id{ ui, name }
         let before = value
@@ -90,7 +90,7 @@ namespace ui {
 
     // The hex field: `#` and the digits, in a field the width of nine characters and the padding.
     fn edit_hex { mut ui: Ui, mut value: Color, enabled: bool, tab_stop: bool } {
-        let t = derive_theme{ theme = ui.theme }
+        let t = ui.theme
         let id = make_id{ ui, name = "hex" }
         let it = press{ &ui, id, opts = PressOpts{ enabled, focusable = true, tab_stop, focus_on_hover = ui.config.hover_focus, .. } }
         let mut st = load_state{ &ui, id }

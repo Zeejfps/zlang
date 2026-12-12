@@ -11,13 +11,16 @@
 //   --token TOKEN        the token to say hello with, instead of the local one
 //   --thread ID          the thread to open at the start
 //   --font PATH          the font (default: the platform's, C:/Windows/Fonts/segoeui.ttf on Windows)
-//   --theme dark|light
+//   --theme dark|light|system   zultree's palettes (theme.ctx); system follows the OS's choice as it
+//                     changes (default)
 //   --scale S            device pixels a logical unit; in a window, the monitor's scale times S
 //   --size WxH           the window in logical units (default 1100x720)
 //   --headless           no window: draw into an offscreen target of a hidden one
 //   --wait S             headless: draw a frame every tenth of a second for S seconds, as the
 //                        server's messages come, then stop (default: two frames, at once)
 //   --shot PATH          when it stops, write the frame drawn last as a PNG
+//
+// The native title bar follows the palette shown, where the OS lets a program choose it.
 //
 // The window can't be woken from the connection's task yet (PLAN.md M6 step 1), so while it waits
 // for an event it looks at the mailbox every INBOX_MS, and draws when something came.
@@ -44,14 +47,14 @@ const FALLBACK_LINUX: [1][]u8 = ["/usr/share/fonts/opentype/noto/NotoSansCJK-Reg
 
 struct Options {
     server: []u8, data: ?[]u8, token: ?[]u8, font: ?[]u8, shot: ?[]u8, thread: u64,
-    headless: bool, dark: bool,
+    headless: bool, theme: ui::ThemeChoice,
     scale: f32, width: f32, height: f32,
     wait: f32,                      // headless: seconds to draw for; 0: two frames
 }
 
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mut threads: Threads, mut random: Random, mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args } -> i32 {
     let opts = read_options{ &io, args } ifnull {
-        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree [--server HOST:PORT] [--data DIR] [--token TOKEN] [--thread ID] [--font PATH] [--theme dark|light] [--scale S] [--size WxH] [--headless] [--wait S] [--shot PATH]" } }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree [--server HOST:PORT] [--data DIR] [--token TOKEN] [--thread ID] [--font PATH] [--theme dark|light|system] [--scale S] [--size WxH] [--headless] [--wait S] [--shot PATH]" } }
         return 2
     }
     let address = net::parse_address{ text = opts.server } iferr {
@@ -130,7 +133,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mu
 
 fn read_options { mut io: Io, args: Args } -> ?Options {
     let mut o = Options{
-        server = SERVER_DEFAULT, data = null, token = null, font = null, shot = null, thread = 0, headless = false, dark = true,
+        server = SERVER_DEFAULT, data = null, token = null, font = null, shot = null, thread = 0, headless = false, theme = ui::ThemeChoice::system,
         scale = 1.0, width = WIDTH_DEFAULT, height = HEIGHT_DEFAULT, wait = 0.0,
     }
     let mut i: usize = 0
@@ -163,9 +166,11 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
             o.shot = v
         } else if slice::eq_bytes{ a, b = "--theme" } {
             if slice::eq_bytes{ a = v, b = "light" } {
-                o.dark = false
+                o.theme = ui::ThemeChoice::light
             } else if slice::eq_bytes{ a = v, b = "dark" } {
-                o.dark = true
+                o.theme = ui::ThemeChoice::dark
+            } else if slice::eq_bytes{ a = v, b = "system" } {
+                o.theme = ui::ThemeChoice::system
             } else {
                 return null
             }
@@ -220,6 +225,7 @@ struct Shell {
     pointer_scale: f32, monitor: f32, least_scale: f32,
     requests: ui::Requests,
     background: ui::Color,
+    theme: ui::ThemeChoice, system_dark: bool,  // --theme, and the system's last answer
     owed: u32,                              // frames still to draw
     frames: u32, unclean: u32, dropped: u32,
     drawn_at: f64,
@@ -247,15 +253,17 @@ fn run {
     let text_font = ui_fonts::make_font{ &lib, &ui, face } ifnull { return ui_fonts::closed }
     let provider = ui_fonts::get_provider{ lib = &lib }
     ui::set_provider{ &ui, provider }
-    let font = text_font
-    ui.theme = if opts.dark { ui::make_dark_theme{} } else { ui::make_light_theme{} }
-    ui.theme.font = font
+    ui.theme.font = text_font
+    let system_dark = ui_sdl::get_system_theme{ &sdl, &host } == ui_sdl::SystemTheme::dark
+    let dark = ui::is_choice_dark{ choice = opts.theme, system_dark }
+    ui::set_theme{ &ui, theme = desk::make_zultree_theme{ choice = opts.theme, system_dark } }
+    if not opts.headless { ui_sdl::set_window_theme{ &sdl, host, dark } }
 
     let staged = try ui_stage::make{ realloc = arena::alloc, &heap, cap = ui_stage::Capacity{ .. } }
     let mut shell = Shell{
         host, dev, staged, provider, app, headless = opts.headless,
         width, height, zoom = opts.scale, pointer_scale = 1.0, monitor = 0.0, least_scale = 0.0,
-        requests = ui::Requests{ .. }, background = ui::Color{ .. }, owed = 2,
+        requests = ui::Requests{ .. }, background = ui::Color{ .. }, theme = opts.theme, system_dark, owed = 2,
         frames = 0, unclean = 0, dropped = 0, drawn_at = 0.0, quit = false, failed = false,
     }
     if opts.headless {
@@ -324,6 +332,14 @@ fn pump_events { mut shell: Shell, mut sdl: ui_sdl::Sdl, mut ui: ui::Ui, wait: b
         match e {
             quit | close => { shell.quit = true }
             other => { continue }
+            theme_changed{ theme } => {
+                // The system's choice changed: zultree's other palette, if it follows the system.
+                shell.system_dark = theme == ui_sdl::SystemTheme::dark
+                if shell.theme == ui::ThemeChoice::system {
+                    ui::set_theme{ &ui, theme = desk::make_zultree_theme{ choice = shell.theme, system_dark = shell.system_dark } }
+                    ui_sdl::set_window_theme{ &sdl, host = shell.host, dark = shell.system_dark }
+                }
+            }
             else => {
                 if let event = ui_sdl::to_event{ event = e, pointer_scale = shell.pointer_scale } { _ = ui::push_event{ &ui, event } }
             }

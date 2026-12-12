@@ -7,6 +7,7 @@
 //   windows.ctx   stage 11: windows, popups, menus, the combo, tooltips, drag and drop
 //   data.ctx      stage 12: lists, trees, tabs, tables, the plot, the colour editor
 //   keys.ctx      shortcuts on menu items and buttons, and the keyboard into the menu bar
+//   theme.ctx     the theme's roles (plan section 12.1): derived roles, set_theme, the palettes' contrast
 //
 //   kotor/tools/ctxc test ui/tests/widgets                          (from anywhere)
 //   kotor/tools/ctxc test ui/tests/widgets -- --update-goldens   (after an intended change: rewrites the goldens)
@@ -41,7 +42,7 @@ fn get_small {} -> ui::Capacity {
 // high at scale 1.
 fn make_ui { mut heap: arena::Arena, dark: bool } -> !ui::Ui {
     let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap = get_small{} }
-    ui.theme = if dark { ui::make_dark_theme{} } else { ui::make_light_theme{} }
+    ui::set_theme{ &ui, theme = if dark { ui::make_dark_theme{} } else { ui::make_light_theme{} } }
     let def = try ui_test::make_test_font{ realloc = arena::alloc, &heap }
     if let font = ui::add_font{ &ui, font = def } { ui.theme.font = font }
     return ui

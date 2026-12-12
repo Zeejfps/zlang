@@ -1,0 +1,121 @@
+// The theme's roles (plan section 12.1): what `derive_theme` fills and keeps, what `set_theme`
+// assigns, and the contrast of both built-in palettes, from `ui::list_contrast_pairs` (zultree's
+// palettes are checked the same way in zultree/desktop/theme_test.ctx).
+
+use std::{Io, Mem, Test, io}
+
+// The built-in palettes give every state colour and the stock metrics, and leave the roles that
+// are derived from the new kinds unset.
+#test
+fn gives_the_state_colours_and_leaves_the_kinds_derived { mut t: Test } {
+    let dark = ui::make_dark_theme{}
+    let light = ui::make_light_theme{}
+    // themes: the built-in palettes give every state colour and the stock metrics
+    @expect(&t, dark.control_hovered != null and light.accent_hovered != null and dark.font_size == 14.0)
+    // themes: the kinds' surfaces, the diff roles and the marks' parts are left to derive_theme
+    @expect(&t, dark.success_surface == null and light.diff_added == null and dark.marks[0].fill == null)
+}
+
+// derive_theme fills every null from its base role, and keeps every role that is set, a
+// transparent one too.
+#test
+fn fills_every_null_and_keeps_every_set_role { mut t: Test } {
+    let dark = ui::make_dark_theme{}
+    let mut bare = dark
+    bare.control_hovered = null
+    bare.accent_hovered = ui::Color{ r = 1, g = 2, b = 3, a = 0 }
+    let derived = ui::derive_theme{ theme = bare }
+    let want = ui::mix_color{ a = dark.control, b = dark.text, amount = 0.06 }
+    // themes: a null state colour is derived from its base role
+    @expect(&t, derived.control_hovered == want)
+    // themes: a set state colour is kept
+    @expect(&t, derived.control_pressed == dark.control_pressed)
+    // themes: a role set to a transparent colour stays transparent
+    @expect(&t, derived.accent_hovered == ui::Color{ r = 1, g = 2, b = 3, a = 0 })
+    // themes: the kinds' surfaces and the diff fills are their colour far towards the background
+    @expect(&t, derived.success_surface == ui::mix_color{ a = dark.success, b = dark.background, amount = 0.88 })
+    @expect(&t, derived.diff_removed == ui::mix_color{ a = dark.danger, b = dark.background, amount = 0.82 })
+    // themes: a diff count is its kind's colour
+    @expect(&t, derived.diff_added_text == dark.success and derived.diff_removed_text == dark.danger)
+    // themes: nothing derived is null
+    @expect(&t, has_every_role{ theme = derived })
+    let mut set = dark
+    set.warning_surface = ui::Color{ r = 9, g = 9, b = 9, .. }
+    set.marks[3].text = ui::Color{ r = 7, g = 7, b = 7, a = 0 }
+    let kept = ui::derive_theme{ theme = set }
+    // themes: a set kind's surface and a set mark's text are kept, transparent too
+    @expect(&t, kept.warning_surface == ui::Color{ r = 9, g = 9, b = 9, .. } and kept.marks[3].text == ui::Color{ r = 7, g = 7, b = 7, a = 0 })
+    // themes: a mark's unset parts come from its colour
+    @expect(&t, kept.marks[3].fill == ui::mix_color{ a = dark.marks[3].color, b = dark.background, amount = 0.82 })
+    let half = ui::mix_color{ a = ui::Color{ r = 0, g = 0, b = 0, a = 0 }, b = ui::Color{ r = 255, g = 100, b = 1, a = 255 }, amount = 0.5 }
+    // themes: mix_color rounds each channel to the nearest level
+    @expect(&t, half.r == 128 and half.g == 50 and half.b == 1 and half.a == 128)
+}
+
+fn has_every_role { theme: ui::Theme } -> bool {
+    let t = theme
+    if t.control_hovered == null or t.control_pressed == null or t.accent_hovered == null { return false }
+    if t.success_surface == null or t.warning_surface == null or t.info_surface == null { return false }
+    if t.diff_added == null or t.diff_removed == null or t.diff_added_text == null or t.diff_removed_text == null { return false }
+    for m in t.marks { if m.fill == null or m.border == null or m.text == null { return false } }
+    return true
+}
+
+// set_theme assigns the derived theme and keeps the font the program set.
+#test
+fn assigns_the_derived_theme_and_keeps_the_font { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let font = ui.theme.font
+    let mut light = ui::make_light_theme{}
+    light.info_surface = null
+    ui::set_theme{ &ui, theme = light }
+    // themes: set_theme keeps the program's font
+    @expect(&t, ui.theme.font == font)
+    // themes: set_theme leaves no null in ui.theme
+    @expect(&t, has_every_role{ theme = ui.theme })
+    // themes: what it assigned is the light palette, derived
+    @expect(&t, ui.theme.background == light.background and ui.theme.info_surface == ui::get_info_surface{ theme = light })
+}
+
+// WCAG's contrast: black on white is 21, a colour on itself 1, and the order does not matter.
+#test
+fn computes_the_contrast_as_wcag_does { mut t: Test } {
+    let black = ui::Color{ r = 0, g = 0, b = 0, .. }
+    let white = ui::Color{ r = 255, g = 255, b = 255, .. }
+    let grey = ui::Color{ r = 118, g = 118, b = 118, .. }
+    // contrast: black on white is 21
+    @expect(&t, ui::get_contrast{ a = black, b = white } > 20.99 and ui::get_contrast{ a = white, b = black } < 21.01)
+    // contrast: a colour on itself is 1
+    @expect(&t, ui::get_contrast{ a = grey, b = grey } == 1.0)
+    // contrast: #767676 on white is 4.54, the lightest grey that passes 4.5
+    @expect(&t, ui::get_contrast{ a = grey, b = white } > 4.5 and ui::get_contrast{ a = grey, b = white } < 4.6)
+    let mut bad = ui::make_dark_theme{}
+    bad.text_muted = bad.background
+    let mut low: [4]ui::ContrastPair
+    // contrast: muted text the colour of the background fails on the background and the surfaces near it
+    @expect(&t, ui::find_low_contrast{ theme = bad, out = low[..] } >= 1)
+    @expect(&t, low[0].front == bad.background and low[0].least == 4.5)
+}
+
+#test
+fn has_the_contrast_it_needs_in_the_dark_palette { mut t: Test, mut io: Io } {
+    // contrast: every pair of the dark palette has the contrast it needs
+    @expect(&t, count_low_contrast{ &io, theme = ui::make_dark_theme{}, name = "dark" } == 0)
+}
+
+#test
+fn has_the_contrast_it_needs_in_the_light_palette { mut t: Test, mut io: Io } {
+    // contrast: every pair of the light palette has the contrast it needs
+    @expect(&t, count_low_contrast{ &io, theme = ui::make_light_theme{}, name = "light" } == 0)
+}
+
+// How many of `theme`'s pairs have less contrast than they need, each printed.
+fn count_low_contrast { mut io: Io, theme: ui::Theme, name: []u8 } -> usize {
+    let mut low: [ui::CONTRAST_PAIRS]ui::ContrastPair
+    let n = ui::find_low_contrast{ theme, out = low[..] }
+    for p in low[..@min(n, low.len)] {
+        io::print_fmt{ &io, text = @fmt("{}: {} (mark {}): {:.2} < {}\n", name, p.what, p.mark, ui::get_contrast{ a = p.front, b = p.back }, p.least) }
+    }
+    return n
+}

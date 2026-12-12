@@ -1,0 +1,221 @@
+// ui_sdl: the system's theme on Linux (plan section 12.1). The choice is the desktop portal's
+// `org.freedesktop.appearance` `color-scheme` (1: prefer dark; 0, no preference, and 2, prefer
+// light, are light), read over the session bus with org.freedesktop.portal.Settings.Read, and
+// followed through the portal's `SettingChanged` signal. Without a portal, or without a session
+// bus, it is light. The window manager draws the title bar: there is no call that sets it.
+//
+// libdbus-1 is opened by SDL_LoadObject, so a program links none of it, and this file's calls
+// compile on every platform (host.ctx calls them on Linux only). The connection is the host's own
+// (dbus_bus_get_private), which the host reads without blocking each time it polls; while the
+// host waits for an event it looks at it every LINUX_WATCH_MS (host.ctx, wait_event), since SDL
+// cannot wait on the bus's socket. It has not run on Linux: it was checked against std's Linux
+// layer by ctxc's front end and C emission only.
+namespace ui_sdl {
+    // DBusError and DBusMessageIter, of their sizes on 64-bit targets: libdbus fills them.
+    struct DbusError { words: [4]u64 }
+    struct DbusIter { words: [9]u64 }
+
+    type DbusErrorInit = extern fn{ mut sdl: Sdl, mut error: DbusError }
+    type DbusErrorFree = extern fn{ mut sdl: Sdl, mut error: DbusError }
+    type DbusBusGet = extern fn{ mut sdl: Sdl, bus: i32, mut error: DbusError } -> ?*mut u8
+    type DbusSetExit = extern fn{ mut sdl: Sdl, connection: *mut u8, exit: u32 }
+    type DbusClose = extern fn{ mut sdl: Sdl, connection: *mut u8 }
+    type DbusAddMatch = extern fn{ mut sdl: Sdl, connection: *mut u8, rule: cstr, mut error: DbusError }
+    type DbusNewCall = extern fn{ mut sdl: Sdl, destination: cstr, path: cstr, interface: cstr, method: cstr } -> ?*mut u8
+    type DbusUnref = extern fn{ mut sdl: Sdl, object: *mut u8 }
+    type DbusInitAppend = extern fn{ mut sdl: Sdl, message: *mut u8, mut iter: DbusIter }
+    type DbusAppendText = extern fn{ mut sdl: Sdl, mut iter: DbusIter, kind: i32, value: *cstr } -> u32
+    type DbusCallBlocking = extern fn{ mut sdl: Sdl, connection: *mut u8, message: *mut u8, timeout: i32, mut error: DbusError } -> ?*mut u8
+    type DbusIterInit = extern fn{ mut sdl: Sdl, message: *mut u8, mut iter: DbusIter } -> u32
+    type DbusIterKind = extern fn{ mut sdl: Sdl, mut iter: DbusIter } -> i32
+    type DbusIterRecurse = extern fn{ mut sdl: Sdl, mut iter: DbusIter, mut sub: DbusIter }
+    type DbusIterNext = extern fn{ mut sdl: Sdl, mut iter: DbusIter } -> u32
+    type DbusIterGetU32 = extern fn{ mut sdl: Sdl, mut iter: DbusIter, mut value: u32 }
+    type DbusIterGetText = extern fn{ mut sdl: Sdl, mut iter: DbusIter, mut value: ?*u8 }
+    type DbusReadWrite = extern fn{ mut sdl: Sdl, connection: *mut u8, timeout: i32 } -> u32
+    type DbusPop = extern fn{ mut sdl: Sdl, connection: *mut u8 } -> ?*mut u8
+    type DbusIsSignal = extern fn{ mut sdl: Sdl, message: *mut u8, interface: cstr, name: cstr } -> u32
+
+    const DBUS_BUS_SESSION: i32 = 0
+    const DBUS_TYPE_STRING: i32 = 's'
+    const DBUS_TYPE_UINT32: i32 = 'u'
+    const DBUS_TYPE_VARIANT: i32 = 'v'
+    const PORTAL_NAME: cstr = "org.freedesktop.portal.Desktop"
+    const PORTAL_PATH: cstr = "/org/freedesktop/portal/desktop"
+    const PORTAL_SETTINGS: cstr = "org.freedesktop.portal.Settings"
+    const APPEARANCE: cstr = "org.freedesktop.appearance"
+    const COLOR_SCHEME: cstr = "color-scheme"
+    const SETTING_CHANGED_RULE: cstr = "type='signal',interface='org.freedesktop.portal.Settings',member='SettingChanged',arg0='org.freedesktop.appearance'"
+    const PORTAL_TIMEOUT_MS: i32 = 500
+    const PREFER_DARK: u32 = 1
+    // How often a waiting host looks at the bus, in milliseconds.
+    const LINUX_WATCH_MS: i32 = 250
+
+    // What the host keeps on Linux: libdbus, its calls, and the host's connection.
+    struct LinuxWatch {
+        lib: ?*mut u8, connection: ?*mut u8,
+        error_init: ?DbusErrorInit, error_free: ?DbusErrorFree, close: ?DbusClose, unref_connection: ?DbusUnref,
+        new_call: ?DbusNewCall, unref: ?DbusUnref, init_append: ?DbusInitAppend, append: ?DbusAppendText,
+        call: ?DbusCallBlocking, iter_init: ?DbusIterInit, iter_kind: ?DbusIterKind, recurse: ?DbusIterRecurse,
+        next: ?DbusIterNext, get_u32: ?DbusIterGetU32, get_text: ?DbusIterGetText,
+        read_write: ?DbusReadWrite, pop: ?DbusPop, is_signal: ?DbusIsSignal,
+    }
+
+    fn make_linux_watch {} -> LinuxWatch {
+        return LinuxWatch{
+            lib = null, connection = null, error_init = null, error_free = null, close = null, unref_connection = null,
+            new_call = null, unref = null, init_append = null, append = null, call = null, iter_init = null,
+            iter_kind = null, recurse = null, next = null, get_u32 = null, get_text = null,
+            read_write = null, pop = null, is_signal = null,
+        }
+    }
+
+    // Opens libdbus and a private connection to the session bus that hears the portal's
+    // SettingChanged for the appearance. Without either, the watch has no connection: light.
+    fn start_linux_watch { mut sdl: Sdl } -> LinuxWatch {
+        let mut w = make_linux_watch{}
+        let lib = SDL_LoadObject{ &sdl, file = "libdbus-1.so.3" } ifnull { return w }
+        w.lib = lib
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_error_init" } { w.error_init = @cast(DbusErrorInit, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_error_free" } { w.error_free = @cast(DbusErrorFree, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_connection_close" } { w.close = @cast(DbusClose, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_connection_unref" } { w.unref_connection = @cast(DbusUnref, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_message_new_method_call" } { w.new_call = @cast(DbusNewCall, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_message_unref" } { w.unref = @cast(DbusUnref, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_message_iter_init_append" } { w.init_append = @cast(DbusInitAppend, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_message_iter_append_basic" } { w.append = @cast(DbusAppendText, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_connection_send_with_reply_and_block" } { w.call = @cast(DbusCallBlocking, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_message_iter_init" } { w.iter_init = @cast(DbusIterInit, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_message_iter_get_arg_type" } { w.iter_kind = @cast(DbusIterKind, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_message_iter_recurse" } { w.recurse = @cast(DbusIterRecurse, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_message_iter_next" } { w.next = @cast(DbusIterNext, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_message_iter_get_basic" } {
+            w.get_u32 = @cast(DbusIterGetU32, f)
+            w.get_text = @cast(DbusIterGetText, f)
+        }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_connection_read_write" } { w.read_write = @cast(DbusReadWrite, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_connection_pop_message" } { w.pop = @cast(DbusPop, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_message_is_signal" } { w.is_signal = @cast(DbusIsSignal, f) }
+        let error_init = w.error_init ifnull { return w }
+        let error_free = w.error_free ifnull { return w }
+        let get_f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_bus_get_private" } ifnull { return w }
+        let exit_f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_connection_set_exit_on_disconnect" } ifnull { return w }
+        let match_f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_bus_add_match" } ifnull { return w }
+        let mut error = DbusError{ words = [0; 4] }
+        error_init{ &sdl, error = &error }
+        let connection = @cast(DbusBusGet, get_f){ &sdl, bus = DBUS_BUS_SESSION, error = &error }
+        error_free{ &sdl, error = &error }
+        let c = connection ifnull { return w }
+        // A bus that goes away must not end the program, which libdbus does by default.
+        @cast(DbusSetExit, exit_f){ &sdl, connection = c, exit = 0 }
+        error_init{ &sdl, error = &error }
+        @cast(DbusAddMatch, match_f){ &sdl, connection = c, rule = SETTING_CHANGED_RULE, error = &error }
+        error_free{ &sdl, error = &error }
+        w.connection = c
+        return w
+    }
+
+    fn stop_linux_watch { mut sdl: Sdl, mut watch: LinuxWatch } {
+        if let c = watch.connection {
+            if let close = watch.close { close{ &sdl, connection = c } }
+            if let unref = watch.unref_connection { unref{ &sdl, object = c } }
+        }
+        if let lib = watch.lib { SDL_UnloadObject{ &sdl, handle = lib } }
+        watch = make_linux_watch{}
+    }
+
+    // Whether the portal says the user prefers dark. Light without a portal, or when it does not
+    // answer within PORTAL_TIMEOUT_MS.
+    fn read_linux_dark { mut sdl: Sdl, watch: LinuxWatch } -> bool {
+        let c = watch.connection ifnull { return false }
+        let new_call = watch.new_call ifnull { return false }
+        let unref = watch.unref ifnull { return false }
+        let init_append = watch.init_append ifnull { return false }
+        let append = watch.append ifnull { return false }
+        let call = watch.call ifnull { return false }
+        let error_init = watch.error_init ifnull { return false }
+        let error_free = watch.error_free ifnull { return false }
+        let iter_init = watch.iter_init ifnull { return false }
+        let message = new_call{ &sdl, destination = PORTAL_NAME, path = PORTAL_PATH, interface = PORTAL_SETTINGS, method = "Read" } ifnull { return false }
+        let mut args = DbusIter{ words = [0; 9] }
+        init_append{ &sdl, message, iter = &args }
+        let space: cstr = APPEARANCE
+        let key: cstr = COLOR_SCHEME
+        _ = append{ &sdl, iter = &args, kind = DBUS_TYPE_STRING, value = &space }
+        _ = append{ &sdl, iter = &args, kind = DBUS_TYPE_STRING, value = &key }
+        let mut error = DbusError{ words = [0; 4] }
+        error_init{ &sdl, error = &error }
+        let reply = call{ &sdl, connection = c, message, timeout = PORTAL_TIMEOUT_MS, error = &error }
+        error_free{ &sdl, error = &error }
+        unref{ &sdl, object = message }
+        let r = reply ifnull { return false }
+        let mut it = DbusIter{ words = [0; 9] }
+        let mut dark = false
+        if iter_init{ &sdl, message = r, iter = &it } != 0 {
+            if let scheme = read_scheme{ &sdl, watch, iter = it } { dark = scheme == PREFER_DARK }
+        }
+        unref{ &sdl, object = r }
+        return dark
+    }
+
+    // The u32 at `iter`, inside as many variants as it is wrapped in (Read's answer is a variant
+    // holding a variant), or null when it is something else.
+    fn read_scheme { mut sdl: Sdl, watch: LinuxWatch, iter: DbusIter } -> ?u32 {
+        let kind_of = watch.iter_kind ifnull { return null }
+        let recurse = watch.recurse ifnull { return null }
+        let get_u32 = watch.get_u32 ifnull { return null }
+        let mut it = iter
+        let mut depth: u32 = 0
+        while depth < 4 and kind_of{ &sdl, iter = &it } == DBUS_TYPE_VARIANT {
+            let mut sub = DbusIter{ words = [0; 9] }
+            recurse{ &sdl, iter = &it, sub = &sub }
+            it = sub
+            depth = depth + 1
+        }
+        if kind_of{ &sdl, iter = &it } != DBUS_TYPE_UINT32 { return null }
+        let mut value: u32 = 0
+        get_u32{ &sdl, iter = &it, value = &value }
+        return value
+    }
+
+    // Reads what came on the connection without waiting. Whether a SettingChanged for the colour
+    // scheme was among it (the rest is dropped: the connection is only the watch's).
+    fn take_linux_change { mut sdl: Sdl, watch: LinuxWatch } -> bool {
+        let c = watch.connection ifnull { return false }
+        let read_write = watch.read_write ifnull { return false }
+        let pop = watch.pop ifnull { return false }
+        let is_signal = watch.is_signal ifnull { return false }
+        let unref = watch.unref ifnull { return false }
+        let iter_init = watch.iter_init ifnull { return false }
+        let next = watch.next ifnull { return false }
+        let get_text = watch.get_text ifnull { return false }
+        _ = read_write{ &sdl, connection = c, timeout = 0 }
+        let mut changed = false
+        while true {
+            let message = pop{ &sdl, connection = c } ifnull { break }
+            if is_signal{ &sdl, message, interface = PORTAL_SETTINGS, name = "SettingChanged" } != 0 {
+                let mut it = DbusIter{ words = [0; 9] }
+                if iter_init{ &sdl, message, iter = &it } != 0 {
+                    let mut space: ?*u8 = null
+                    get_text{ &sdl, iter = &it, value = &space }
+                    if next{ &sdl, iter = &it } != 0 {
+                        let mut key: ?*u8 = null
+                        get_text{ &sdl, iter = &it, value = &key }
+                        if is_c_text{ text = space, want = "org.freedesktop.appearance" } and is_c_text{ text = key, want = "color-scheme" } { changed = true }
+                    }
+                }
+            }
+            unref{ &sdl, object = message }
+        }
+        return changed
+    }
+
+    // Whether the C string at `text` is `want`.
+    fn is_c_text { text: ?*u8, want: []u8 } -> bool {
+        let p = text ifnull { return false }
+        for i in 0..want.len {
+            if (p + i).* != want[i] { return false }
+        }
+        return (p + want.len).* == 0
+    }
+}

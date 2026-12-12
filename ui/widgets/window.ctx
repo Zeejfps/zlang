@@ -51,7 +51,7 @@ namespace ui {
     // The content is a column, padded and spaced by the theme, laid out by `opts.box` laid over
     // that; it scrolls when it is taller than the body.
     fn begin_window { mut ui: Ui, title: []u8, mut open: bool, window: WindowOpts, opts: Opts } -> Scope {
-        let t = derive_theme{ theme = ui.theme }
+        let t = ui.theme
         let name = get_widget_name{ opts, label = title }
         let id = make_id{ ui, name }
         if not open {
@@ -186,7 +186,7 @@ namespace ui {
     // The title bar: the fold arrow, the title cut short with dots, the close cross. It takes the
     // pointer as `bar_id` (the drag that moves the window).
     fn add_title_bar { mut ui: Ui, bar_id: Id, title: []u8, folded: bool, fold: Interaction, close: Interaction, closable: bool, opts: Opts } {
-        let t = derive_theme{ theme = ui.theme }
+        let t = ui.theme
         let half = t.padding * 0.5
         let rule = if folded { 0.0 } else { t.border_width }
         let bar = begin_element{ &ui, id = bar_id, axis = Axis::row, box = Box{
@@ -204,9 +204,9 @@ namespace ui {
 
     // A square button of the title bar with a mark: hovered, pressed and focused as a button is.
     fn add_title_button { mut ui: Ui, it: Interaction, icon: Icon, label: []u8, enabled: bool, flags: u8 } {
-        let t = derive_theme{ theme = ui.theme }
+        let t = ui.theme
         let side = get_mark_size{ theme = t } + 4.0
-        let fill = if not enabled { Color{ a = 0, .. } } else if it.held and it.hovered { t.control_pressed } else if it.hovered { t.control_hovered } else { Color{ a = 0, .. } }
+        let fill = if not enabled { Color{ a = 0, .. } } else if it.held and it.hovered { get_control_pressed{ theme = t } } else if it.hovered { get_control_hovered{ theme = t } } else { Color{ a = 0, .. } }
         let el = begin_element{ &ui, id = it.id, axis = Axis::row, box = Box{
             width = fix{ size = side }, height = fix{ size = side }, fill, radius = round{ radius = t.radius }, ..
         } }
@@ -257,7 +257,7 @@ namespace ui {
     // caller gives it to another widget in the dialog with `set_focus` in that frame.
     fn begin_dialog { mut ui: Ui, title: []u8, mut open: bool, opts: Opts } -> Scope {
         if not open { return Scope{ .. } }
-        let t = derive_theme{ theme = ui.theme }
+        let t = ui.theme
         let name = get_widget_name{ opts, label = title }
         let id = make_id{ ui, name }
         // The frame it opens (it was not recorded in the last one), the focus goes to its first

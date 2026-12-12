@@ -1,0 +1,35 @@
+// zultree's palettes have the contrast ui asks of a palette (ui/PLAN.md section 12.1): every pair
+// of `ui::list_contrast_pairs`, after the roles are derived.
+
+use std::{Io, Test, io}
+
+#test
+fn has_the_contrast_it_needs_in_the_dark_palette { mut t: Test, mut io: Io } {
+    // contrast: every pair of zultree's dark palette has the contrast it needs
+    @expect(&t, count_low_contrast{ &io, theme = desk::make_zultree_dark{}, name = "zultree dark" } == 0)
+}
+
+#test
+fn has_the_contrast_it_needs_in_the_light_palette { mut t: Test, mut io: Io } {
+    // contrast: every pair of zultree's light palette has the contrast it needs
+    @expect(&t, count_low_contrast{ &io, theme = desk::make_zultree_light{}, name = "zultree light" } == 0)
+}
+
+// The palette keeps the wireframes' colours where it sets them: derive_theme keeps a set role.
+#test
+fn keeps_the_wireframes_colours { mut t: Test } {
+    let d = ui::derive_theme{ theme = desk::make_zultree_dark{} }
+    // palette: the wireframes' background, diff fill and the orange agent's fill are kept
+    @expect(&t, d.background == ui::Color{ r = 18, g = 20, b = 24, .. } and d.diff_added == ui::Color{ r = 29, g = 51, b = 37, .. })
+    @expect(&t, d.marks[0].fill == ui::Color{ r = 58, g = 38, b = 25, .. })
+}
+
+// How many of `theme`'s pairs have less contrast than they need, each printed.
+fn count_low_contrast { mut io: Io, theme: ui::Theme, name: []u8 } -> usize {
+    let mut low: [ui::CONTRAST_PAIRS]ui::ContrastPair
+    let n = ui::find_low_contrast{ theme, out = low[..] }
+    for p in low[..@min(n, low.len)] {
+        io::print_fmt{ &io, text = @fmt("{}: {} (mark {}): {:.2} < {}\n", name, p.what, p.mark, ui::get_contrast{ a = p.front, b = p.back }, p.least) }
+    }
+    return n
+}

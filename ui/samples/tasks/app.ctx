@@ -234,9 +234,7 @@ namespace tasks {
 
     // The theme the program's switch chose, keeping the font the host registered.
     fn apply_theme { mut ui: ui::Ui, dark: bool } {
-        let font = ui.theme.font
-        ui.theme = if dark { ui::make_dark_theme{} } else { ui::make_light_theme{} }
-        ui.theme.font = font
+        ui::set_theme{ &ui, theme = if dark { ui::make_dark_theme{} } else { ui::make_light_theme{} } }
     }
 
     // The whole program, filling the surface: the menu bar, the content, the status bar, and

@@ -1,6 +1,6 @@
 // gallery: the basic page (stage 9): buttons, checkboxes, radio buttons, sliders, progress bars,
 // a picture, separators and spacers, panels, tooltips and the six stock marks, each enabled and
-// not, in two columns of panels.
+// not, and the theme's roles of kinds, diffs and marks (plan section 12.1), in two columns of panels.
 namespace gallery {
     const BASIC_PAGE_TITLE: []u8 = "Basic"
     const BASIC_PAGE_LISTED: bool = true
@@ -34,6 +34,7 @@ namespace gallery {
             let right = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = t.gap * 2.0, .. }, .. } }
             show_values{ &ui, &page }
             show_pictures{ &ui, &page }
+            show_roles{ &ui }
             ui::end{ &ui, scope = right }
         }
         ui::end{ &ui, scope = columns }
@@ -105,6 +106,78 @@ namespace gallery {
         let side = ui::to_pixels{ ui, length = size }
         ui::paint_icon{ &ui, icon, rect = ui::Rect{ x = 0, y = 0, w = side, h = side }, color = t.text }
         ui::end{ &ui, scope = el }
+    }
+
+    // The theme's roles of kinds (success, warning, info and danger, each on its surface), a diff's
+    // lines and counts, and the eight marks, each a chip of its fill, border and text with a dot of
+    // its colour.
+    fn show_roles { mut ui: ui::Ui } {
+        let t = ui.theme
+        let panel = begin_section{ &ui, id = "roles", title = "Kinds, a diff and the marks" }
+        {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+            show_kind{ &ui, text = "Passed", color = t.success, fill = ui::get_success_surface{ theme = t } }
+            show_kind{ &ui, text = "Waiting", color = t.warning, fill = ui::get_warning_surface{ theme = t } }
+            show_kind{ &ui, text = "Note", color = t.info, fill = ui::get_info_surface{ theme = t } }
+            show_kind{ &ui, text = "Failed", color = t.danger, fill = t.surface }
+            ui::end{ &ui, scope = row }
+        }
+        {
+            let lines = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 0.0, .. }, .. } }
+            show_diff_line{ &ui, text = "- let fill = t.control_hovered", fill = ui::get_diff_removed{ theme = t } }
+            show_diff_line{ &ui, text = "+ let fill = ui::get_control_hovered{ theme = t }", fill = ui::get_diff_added{ theme = t } }
+            ui::end{ &ui, scope = lines }
+        }
+        {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ .. } }
+            ui::add_text{ &ui, text = "+12", style = ui::TextStyle{ color = ui::get_diff_added_text{ theme = t }, .. }, box = ui::Box{ .. } }
+            ui::add_text{ &ui, text = "-3", style = ui::TextStyle{ color = ui::get_diff_removed_text{ theme = t }, .. }, box = ui::Box{ .. } }
+            ui::add_text{ &ui, text = "in theme.ctx", style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = row }
+        }
+        for half in 0..2 {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ gap = t.gap * 0.5, .. }, .. } }
+            for i in half * ui::MARK_COUNT / 2..(half + 1) * ui::MARK_COUNT / 2 {
+                ui::write_fmt{ &ui, text = @fmt("Agent {}", i + 1) }
+                let name = ui::take_text{ &ui }
+                show_mark_chip{ &ui, mark = t.marks[i], name }
+            }
+            ui::end{ &ui, scope = row }
+        }
+        ui::end{ &ui, scope = panel }
+    }
+
+    fn show_kind { mut ui: ui::Ui, text: []u8, color: ui::Color, fill: ui::Color } {
+        let t = ui.theme
+        let card = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            width = ui::GROW, padding = ui::inset{ by = t.padding * 0.75 }, fill, radius = ui::round{ radius = t.radius }, ..
+        } }
+        ui::add_text{ &ui, text, style = ui::TextStyle{ color, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = card }
+    }
+
+    fn show_diff_line { mut ui: ui::Ui, text: []u8, fill: ui::Color } {
+        let t = ui.theme
+        let line = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            width = ui::GROW, padding = ui::Insets{ left = t.padding, right = t.padding, top = 2.0, bottom = 2.0 }, fill, ..
+        } }
+        ui::add_text{ &ui, text, style = ui::TextStyle{ overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::end{ &ui, scope = line }
+    }
+
+    fn show_mark_chip { mut ui: ui::Ui, mark: ui::Mark, name: []u8 } {
+        let t = ui.theme
+        let chip = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            padding = ui::Insets{ left = t.padding, right = t.padding, top = 3.0, bottom = 3.0 }, gap = t.gap * 0.75, align_y = ui::Align::center,
+            fill = ui::get_mark_fill{ theme = t, mark }, border = ui::color_sides{ color = ui::get_mark_border{ theme = t, mark } },
+            border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius * 2.5 }, ..
+        } }
+        let dot = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            width = ui::fix{ size = 8.0 }, height = ui::fix{ size = 8.0 }, fill = mark.color, radius = ui::round{ radius = 4.0 }, ..
+        } }
+        ui::end{ &ui, scope = dot }
+        ui::add_text{ &ui, text = name, style = ui::TextStyle{ color = ui::get_mark_text{ theme = t, mark }, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = chip }
     }
 
     fn show_values { mut ui: ui::Ui, mut page: BasicPage } {

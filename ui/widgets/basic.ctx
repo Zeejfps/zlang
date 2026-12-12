@@ -57,13 +57,13 @@ namespace ui {
     // `control_hovered`; not enabled, it loses its border, its label is `text_disabled` and it takes
     // no input.
     fn add_button { mut ui: Ui, label: []u8, opts: Opts } -> bool {
-        let t = derive_theme{ theme = ui.theme }
+        let t = ui.theme
         let name = get_widget_name{ opts, label }
         let id = make_id{ ui, name }
         let it = press{ &ui, id, opts = make_press_opts{ ui, opts } }
         let activated = opts.enabled and take_activation{ &ui, it }
         let keyed = activated or (opts.enabled and take_shortcut{ &ui, shortcut = opts.shortcut })
-        let fill = if not opts.enabled { t.control } else if it.held and it.hovered { t.control_pressed } else if it.hovered { t.control_hovered } else { t.control }
+        let fill = if not opts.enabled { t.control } else if it.held and it.hovered { get_control_pressed{ theme = t } } else if it.hovered { get_control_hovered{ theme = t } } else { t.control }
         let side = t.padding * 1.5
         let base = Box{
             width = Size{ kind = SizeKind::fit, min = t.control_height, .. }, height = fix{ size = t.control_height },
@@ -99,10 +99,10 @@ namespace ui {
             }
         }
         if on {
-            let fill = if down { get_accent_pressed{ theme = t } } else if it.hovered { t.accent_hovered } else { t.accent }
+            let fill = if down { get_accent_pressed{ theme = t } } else if it.hovered { get_accent_hovered{ theme = t } } else { t.accent }
             return MarkLook{ fill, border = fill, border_width = 0.0, ink = t.on_accent, text = t.text }
         }
-        let fill = if down { t.control_pressed } else if it.hovered { t.control_hovered } else { t.field }
+        let fill = if down { get_control_pressed{ theme = t } } else if it.hovered { get_control_hovered{ theme = t } } else { t.field }
         let border = if it.hovered or down { get_border_strong{ theme = t } } else { t.border }
         return MarkLook{ fill, border, border_width = t.border_width, ink = t.on_accent, text = t.text }
     }
@@ -129,7 +129,7 @@ namespace ui {
     // and the call is true on that frame. Ticked, its box is the accent with a check mark drawn in
     // lines; otherwise a field with a border, which strengthens under the pointer.
     fn add_checkbox { mut ui: Ui, label: []u8, mut value: bool, opts: Opts } -> bool {
-        let t = derive_theme{ theme = ui.theme }
+        let t = ui.theme
         let name = get_widget_name{ opts, label }
         let id = make_id{ ui, name }
         let it = press{ &ui, id, opts = make_press_opts{ ui, opts } }
@@ -156,7 +156,7 @@ namespace ui {
     // Enter or Space while it has the focus, sets `value` to `choice`, and the call is true on the
     // frame that changes it. Chosen, its round box is the accent with a dot in `on_accent`.
     fn add_radio { mut ui: Ui, label: []u8, mut value: i32, choice: i32, opts: Opts } -> bool {
-        let t = derive_theme{ theme = ui.theme }
+        let t = ui.theme
         let name = get_widget_name{ opts, label }
         let id = make_id{ ui, name }
         let it = press{ &ui, id, opts = make_press_opts{ ui, opts } }

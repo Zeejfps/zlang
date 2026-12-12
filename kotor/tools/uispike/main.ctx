@@ -183,7 +183,7 @@ fn run {
     let picture = try make_picture{ &dev, &heap }
     let mut staged = try ui_stage::make{ realloc = arena::alloc, &heap, cap = ui_stage::Capacity{ .. } }
     let mut g = gallery::make_gallery{ picture }
-    g.dark = o.dark
+    g.theme = if o.dark { ui::ThemeChoice::dark } else { ui::ThemeChoice::light }
     if let title = o.page {
         g.page = gallery::find_page{ title } ifnull {
             io::print_fmt{ &io, text = @fmt("uispike: the gallery lists no page {}\n", title) }

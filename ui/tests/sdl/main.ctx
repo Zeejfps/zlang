@@ -10,6 +10,8 @@
 //    core's numbers; every key ui::Key names from its SDL key code, with the modifier bits, and the
 //    keys it does not name as `none`; the wheel's sign and axis; the pointer at 1, 1.25 and 2
 //    device pixels a window coordinate; text and a paste.
+//  - The Windows event filter that keeps the one window message the system's theme changes with
+//    (WM_SETTINGCHANGE about "ImmersiveColorSet"), from SDL_SysWMmsg bytes at SDL's offsets.
 //  - A real Ui fed only through `to_event`: a left click works a button, a right press opens a
 //    context menu, and Alt pressed and released alone (as SDL sends it: the Alt key, which the
 //    host has no name for, with its modifier) is the core's Key::alt.
@@ -150,6 +152,39 @@ fn decodes_raw_sdl_events { mut t: Test, mut io: Io, mut sdl: ui_sdl::Sdl } -> !
     let other = ui_sdl::decode{ &sdl, raw = make_raw{ kind = 0x700 } }
     // raw: a size change, focus gained and lost, leave, close, exposed, quit, and anything else as other
     @expect(&t, size_ok and focus_ok and gained_ok and leave is leave and close is close and exposed is exposed and quit is quit and other is other)
+}
+
+// ---- the system's theme
+
+// SDL_SysWMmsg on Windows: version at 0, subsystem at 4, hwnd at 8, msg at 16, wParam at 24,
+// lParam at 32. The filter keeps WM_SETTINGCHANGE about "ImmersiveColorSet" and drops every other
+// window message, and keeps every event that is not a window message.
+#test
+fn keeps_only_the_message_the_theme_changes_with { mut t: Test, mut sdl: ui_sdl::Sdl } {
+    let color_set = ui_sdl::widen_ascii{ text = "ImmersiveColorSet" }
+    let policy = ui_sdl::widen_ascii{ text = "Policy" }
+    let keep = filter_message{ msg = 0x1A, text = &color_set[0] }
+    let other_setting = filter_message{ msg = 0x1A, text = &policy[0] }
+    let other_message = filter_message{ msg = 0x0F, text = &color_set[0] }
+    let mut key = make_key_raw{ down = true, repeat = false, sym = 'a', mods = 0 }
+    // theme: the colours' setting changed is kept
+    @expect(&t, keep == 1)
+    // theme: another setting, and another message, are dropped
+    @expect(&t, other_setting == 0 and other_message == 0)
+    // theme: an event that is not a window message is kept
+    @expect(&t, ui_sdl::keep_theme_message{ event = &key } == 1)
+    // theme: a window message decodes as other (poll and wait_event ask the system again first)
+    let wm = ui_sdl::decode{ &sdl, raw = make_raw{ kind = ui_sdl::SYSWMEVENT } }
+    @expect(&t, wm is other)
+}
+
+// What the filter answers for a window message `msg` whose lParam is `text`.
+fn filter_message { msg: u32, text: *u16 } -> i32 {
+    let mut m: ui_sdl::SysWmMsg
+    m = ui_sdl::SysWmMsg{ major = 2, minor = 0, patch = 18, pad = 0, subsystem = ui_sdl::SYSWM_WINDOWS, hwnd = null, msg, pad2 = 0, wparam = 0, lparam = text }
+    let mut raw = make_raw{ kind = ui_sdl::SYSWMEVENT }
+    raw.syswm = ui_sdl::SysWmEvent{ kind = ui_sdl::SYSWMEVENT, timestamp = 0, msg = &m }
+    return ui_sdl::keep_theme_message{ event = &raw }
 }
 
 // ---- buttons
@@ -361,7 +396,7 @@ fn click_sdl { mut d: ui_test::Driver, mut ui: ui::Ui, mut s: Stage, path: []u8,
 fn works_a_ui_through_sdl_events { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
     let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{ elements = 1024, text = 16384, cmds = 1024, clips = 16, hits = 256, states = 64, nodes = 128, fonts = 2, scopes = 32, layers = 8, lines = 64, measures = 32, shaped = 32 } }
-    ui.theme = ui::make_dark_theme{}
+    ui::set_theme{ &ui, theme = ui::make_dark_theme{} }
     let def = try ui_test::make_test_font{ realloc = arena::alloc, &heap }
     if let font = ui::add_font{ &ui, font = def } { ui.theme.font = font }
     let mut d = try ui_test::make_driver{ realloc = arena::alloc, &heap, width = 320, height = 240, scale = 1.0, dt = 0.125, clipboard = 64 }

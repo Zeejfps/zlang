@@ -34,7 +34,7 @@ namespace ui {
 
     // A node named `label` (its id and node; `opts.id` instead when set). A `leaf` has no children.
     fn begin_tree_node { mut ui: Ui, label: []u8, leaf: bool, opts: Opts } -> TreeNode {
-        let t = derive_theme{ theme = ui.theme }
+        let t = ui.theme
         let name = get_widget_name{ opts, label }
         let id = make_id{ ui, name }
         let frame = @trunc(i64, ui.frame)

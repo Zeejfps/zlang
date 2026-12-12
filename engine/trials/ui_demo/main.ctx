@@ -352,7 +352,7 @@ fn run_gallery {
     let mut g = gallery::make_gallery{ picture }
     g.frames.frame = ui::Region{ image = frame_image, width = side, height = side, .. }
     g.title_font = ui_fonts::make_font{ &lib, &ui, face = titles }
-    g.dark = opts.dark
+    g.theme = if opts.dark { ui::ThemeChoice::dark } else { ui::ThemeChoice::light }
     g.page = gallery::find_page{ title = opts.page } ifnull {
         io::print_fmt{ &io, text = @fmt("ui_demo: the gallery lists no page {}\n", opts.page) }
         return 2

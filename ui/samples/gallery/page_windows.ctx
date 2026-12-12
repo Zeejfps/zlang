@@ -167,7 +167,7 @@ namespace gallery {
         let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
         let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
             width = ui::GROW, height = ui::fix{ size = t.control_height * 2.0 }, align_x = ui::Align::center, align_y = ui::Align::center,
-            fill = if it.hovered { t.control_hovered } else { t.field }, border = ui::color_sides{ color = t.border },
+            fill = if it.hovered { ui::get_control_hovered{ theme = t } } else { t.field }, border = ui::color_sides{ color = t.border },
             border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius }, ..
         } }
         ui::add_text{ &ui, text = "Right-click here", style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
@@ -218,7 +218,7 @@ namespace gallery {
         let dragging = ui::begin_drag{ &ui, it, payload = ui::Payload{ kind = CHIP_KINDS[index], value = @as(i64, index) } }
         if dragging.open { ui::add_text{ &ui, text = name, style = ui::TextStyle{ .. }, box = ui::Box{ .. } } }
         ui::end{ &ui, scope = dragging }
-        let fill = if it.held { t.control_pressed } else if it.hovered { t.control_hovered } else { t.control }
+        let fill = if it.held { ui::get_control_pressed{ theme = t } } else if it.hovered { ui::get_control_hovered{ theme = t } } else { t.control }
         let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
             height = ui::GROW, padding = ui::Insets{ left = t.padding * 1.5, right = t.padding * 1.5, .. }, align_y = ui::Align::center,
             fill, border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.control_height * 0.5 }, ..

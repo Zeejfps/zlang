@@ -107,7 +107,7 @@ namespace devui {
         }
         let made_staged = ui_stage::make{ realloc = heap::alloc, heap = w.heap, cap = stage_cap } iferr { return }
         let staged = alloc::new(ui_stage::Staged, heap::Heap){ realloc = heap::alloc, heap = w.heap, value = made_staged } iferr { return }
-        gui.theme = ui::make_dark_theme{}
+        ui::set_theme{ ui = gui, theme = ui::make_dark_theme{} }
         gui.theme.font = ui::add_font{ ui = gui, font = ui_kotor::from_font{ font = f, glyphs } } ifnull { return }
         gui.theme.font_size = f.height
         o.gui = gui

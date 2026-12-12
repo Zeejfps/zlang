@@ -16,6 +16,13 @@ namespace ui_sdl {
     extern fn SDL_SetHint { mut sdl: Sdl, name: cstr, value: cstr } -> i32
     extern fn SDL_free { mut sdl: Sdl, mem: ?*mut u8 }
 
+    // Shared libraries, opened by path or name and searched by symbol: how the host reaches the
+    // OS's own libraries for the system's theme (theme_windows.ctx, theme_macos.ctx,
+    // theme_linux.ctx), so a program links none of them and a missing one is only an answer.
+    extern fn SDL_LoadObject { mut sdl: Sdl, file: cstr } -> ?*mut u8
+    extern fn SDL_LoadFunction { mut sdl: Sdl, handle: *mut u8, name: cstr } -> ?*mut u8
+    extern fn SDL_UnloadObject { mut sdl: Sdl, handle: *mut u8 }
+
     // ---- windows and OpenGL
 
     struct Window {}                               // opaque: only ever behind a pointer
@@ -36,6 +43,13 @@ namespace ui_sdl {
     extern fn SDL_SetWindowMinimumSize { mut sdl: Sdl, window: *mut Window, min_w: i32, min_h: i32 }
     extern fn SDL_GetWindowDisplayIndex { mut sdl: Sdl, window: *mut Window } -> i32
     extern fn SDL_GetDisplayDPI { mut sdl: Sdl, display: i32, ddpi: ?*mut f32, hdpi: ?*mut f32, vdpi: ?*mut f32 } -> i32
+
+    // SDL_SysWMinfo: the version asked for (set before the call), the windowing system, and its
+    // window: an HWND on Windows, an NSWindow on macOS (the union's first member on both).
+    struct WmInfo { major: u8, minor: u8, patch: u8, pad: u8, subsystem: i32, window: ?*mut u8, rest: [7]u64 }
+    const SYSWM_WINDOWS: i32 = 1
+    const SYSWM_COCOA: i32 = 4
+    extern fn SDL_GetWindowWMInfo { mut sdl: Sdl, window: *mut Window, mut info: WmInfo } -> i32
 
     // SDL_GLattr, a C enum.
     enum GlAttr: i32 {
@@ -98,6 +112,8 @@ namespace ui_sdl {
     const MOUSEWHEEL: u32 = 0x403
     const DROPFILE: u32 = 0x1000
     const DROPTEXT: u32 = 0x1001
+    const SYSWMEVENT: u32 = 0x201
+    const ENABLE: i32 = 1
 
     // SDL_WindowEventID: WindowEvent.event
     const WINDOWEVENT_EXPOSED: u8 = 3
@@ -121,6 +137,12 @@ namespace ui_sdl {
     struct MouseButtonEvent { kind: u32, timestamp: u32, window_id: u32, which: u32, button: u8, state: u8, clicks: u8, padding1: u8, x: i32, y: i32 }
     struct MouseWheelEvent { kind: u32, timestamp: u32, window_id: u32, which: u32, x: i32, y: i32, direction: u32, precise_x: f32, precise_y: f32, mouse_x: i32, mouse_y: i32 }
     struct DropEvent { kind: u32, timestamp: u32, file: ?*mut u8, window_id: u32 }      // file: SDL_free it
+    struct UserEvent { kind: u32, timestamp: u32, window_id: u32, code: i32, data1: ?*mut u8, data2: ?*mut u8 }
+    struct SysWmEvent { kind: u32, timestamp: u32, msg: ?*mut SysWmMsg }
+    // SDL_SysWMmsg on Windows: the version, the windowing system, then the message as the window
+    // procedure got it. Only read through SysWmEvent.msg, so the union's other members (larger)
+    // are not declared.
+    struct SysWmMsg { major: u8, minor: u8, patch: u8, pad: u8, subsystem: i32, hwnd: ?*mut u8, msg: u32, pad2: u32, wparam: u64, lparam: ?*u16 }
 
     // SDL_Event: 56 bytes, 8-aligned (its pointer members), on 64-bit targets.
     extern union RawEvent {
@@ -133,11 +155,21 @@ namespace ui_sdl {
         button: MouseButtonEvent,
         wheel: MouseWheelEvent,
         drop: DropEvent,
+        user: UserEvent,
+        syswm: SysWmEvent,
         padding: [56]u8,
     }
 
     extern fn SDL_PollEvent { mut sdl: Sdl, mut event: RawEvent } -> i32
     extern fn SDL_WaitEventTimeout { mut sdl: Sdl, mut event: RawEvent, timeout: i32 } -> i32
+    extern fn SDL_PushEvent { mut sdl: Sdl, mut event: RawEvent } -> i32
+    extern fn SDL_RegisterEvents { mut sdl: Sdl, count: i32 } -> u32      // the first of `count` new event types; 0xFFFFFFFF: none left
+    extern fn SDL_EventState { mut sdl: Sdl, kind: u32, state: i32 } -> u8
+    // A filter sees each event as it is queued, on the thread that queues it, and keeps it (1) or
+    // drops it (0). The host's (theme_windows.ctx) takes no capability: SDL may call it from a
+    // thread of its own.
+    type EventFilter = extern fn{ data: ?*mut u8, mut event: RawEvent } -> i32
+    extern fn SDL_SetEventFilter { mut sdl: Sdl, filter: ?EventFilter, data: ?*mut u8 }
 
     // Whether this file's structs have SDL's sizes on this target. Checked by `init`.
     fn check_layout {} -> bool {
@@ -146,6 +178,8 @@ namespace ui_sdl {
             and @size_of(KeyboardEvent) == 32 and @size_of(TextInputEvent) == 44
             and @size_of(MouseMotionEvent) == 36 and @size_of(MouseButtonEvent) == 28
             and @size_of(MouseWheelEvent) == 44 and @size_of(DropEvent) == 24 and @size_of(Rect) == 16
+            and @size_of(UserEvent) == 32 and @size_of(SysWmEvent) == 16 and @size_of(WmInfo) == 72
+            and @size_of(SysWmMsg) == 40
     }
 
     // SDL_Keycode values the host turns into ui::Key: a printable key's is its character, others'

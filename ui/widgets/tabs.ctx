@@ -42,7 +42,7 @@ namespace ui {
     // A strip of tabs named `id` with one header each of `labels`, showing tab `value`, over the
     // panel the pages go in. It grows across its parent unless `opts.box` sizes it.
     fn begin_tabs { mut ui: Ui, id: []u8, labels: [][]u8, mut value: u32, opts: Opts } -> Tabs {
-        let t = derive_theme{ theme = ui.theme }
+        let t = ui.theme
         let tabs_id = make_id{ ui, name = id }
         let mut count = @as(u32, labels.len) ifoverflow 4294967295
         if count > MAX_TABS {

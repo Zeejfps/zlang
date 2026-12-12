@@ -1,0 +1,176 @@
+// ui_sdl: the system's theme on macOS (plan section 12.1). The choice is the application's
+// `effectiveAppearance` (`[NSApp effectiveAppearance].name` names a dark appearance), read again
+// when the distributed notification `AppleInterfaceThemeChangedNotification` comes. The window's
+// title bar follows the program's palette through `-[NSWindow setAppearance:]`.
+//
+// The Objective-C runtime and CoreFoundation are opened by SDL_LoadObject, so a program links
+// neither, and this file's calls compile on every platform (host.ctx calls them on macOS only).
+// Every message is sent through `objc_msgSend`, cast to the type of the method it calls.
+//
+// How the notification wakes the loop: CoreFoundation calls `post_theme_event` from the run loop,
+// which SDL runs while it pumps events on the main thread (so within the program's SDL call, with
+// its `Sdl`), and it queues an SDL event of a type the host registered, which poll and wait_event
+// see like any other. It has not run on a Mac: it was checked against std's macOS layer by ctxc's
+// front end and C emission only.
+namespace ui_sdl {
+    type ObjcGetClass = extern fn{ mut sdl: Sdl, name: cstr } -> ?*mut u8
+    type SelRegisterName = extern fn{ mut sdl: Sdl, name: cstr } -> ?*mut u8
+    type SendObject = extern fn{ mut sdl: Sdl, receiver: *mut u8, selector: *mut u8 } -> ?*mut u8
+    type SendObjectArg = extern fn{ mut sdl: Sdl, receiver: *mut u8, selector: *mut u8, arg: ?*mut u8 } -> ?*mut u8
+    type SendText = extern fn{ mut sdl: Sdl, receiver: *mut u8, selector: *mut u8 } -> ?*u8
+    type SendWithText = extern fn{ mut sdl: Sdl, receiver: *mut u8, selector: *mut u8, text: cstr } -> ?*mut u8
+    type SendAnswers = extern fn{ mut sdl: Sdl, receiver: *mut u8, selector: *mut u8, asked: *mut u8 } -> i8
+    type CfGetCenter = extern fn{ mut sdl: Sdl } -> ?*mut u8
+    type CfMakeString = extern fn{ mut sdl: Sdl, allocator: ?*mut u8, text: cstr, encoding: u32 } -> ?*mut u8
+    type CfNotify = extern fn{ mut sdl: Sdl, center: ?*mut u8, observer: ?*mut u32, name: ?*mut u8, object: ?*u8, info: ?*mut u8 }
+    type CfAddObserver = extern fn{ mut sdl: Sdl, center: *mut u8, observer: *mut u32, callback: CfNotify, name: *mut u8, object: ?*u8, behavior: i64 }
+    type CfRemoveObserver = extern fn{ mut sdl: Sdl, center: *mut u8, observer: *mut u32, name: ?*mut u8, object: ?*u8 }
+    type CfRelease = extern fn{ mut sdl: Sdl, object: *mut u8 }
+
+    const CF_STRING_ENCODING_UTF8: u32 = 0x08000100
+    const CF_DELIVER_IMMEDIATELY: i64 = 4
+    const THEME_NOTIFICATION: cstr = "AppleInterfaceThemeChangedNotification"
+
+    // What the host keeps on macOS: the libraries, the calls, the notification's name and centre,
+    // and the cell the observer is (it holds the event type the notification queues; the host's
+    // heap keeps it in place).
+    struct MacosWatch {
+        objc: ?*mut u8, cf: ?*mut u8,
+        get_class: ?ObjcGetClass, get_selector: ?SelRegisterName, send: ?*mut u8,
+        get_center: ?CfGetCenter, make_string: ?CfMakeString, add_observer: ?CfAddObserver,
+        remove_observer: ?CfRemoveObserver, release: ?CfRelease,
+        center: ?*mut u8, name: ?*mut u8, cell: ?*mut u32,
+    }
+
+    fn make_macos_watch {} -> MacosWatch {
+        return MacosWatch{
+            objc = null, cf = null, get_class = null, get_selector = null, send = null,
+            get_center = null, make_string = null, add_observer = null, remove_observer = null, release = null,
+            center = null, name = null, cell = null,
+        }
+    }
+
+    // Opens the libraries, registers the event type the notification queues (into `cell`), and
+    // observes the notification.
+    fn start_macos_watch { mut sdl: Sdl, cell: *mut u32 } -> MacosWatch {
+        let mut w = make_macos_watch{}
+        w.objc = SDL_LoadObject{ &sdl, file = "/usr/lib/libobjc.A.dylib" }
+        if let lib = w.objc {
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "objc_getClass" } { w.get_class = @cast(ObjcGetClass, f) }
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "sel_registerName" } { w.get_selector = @cast(SelRegisterName, f) }
+            w.send = SDL_LoadFunction{ &sdl, handle = lib, name = "objc_msgSend" }
+        }
+        w.cf = SDL_LoadObject{ &sdl, file = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation" }
+        if let lib = w.cf {
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "CFNotificationCenterGetDistributedCenter" } { w.get_center = @cast(CfGetCenter, f) }
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "CFStringCreateWithCString" } { w.make_string = @cast(CfMakeString, f) }
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "CFNotificationCenterAddObserver" } { w.add_observer = @cast(CfAddObserver, f) }
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "CFNotificationCenterRemoveObserver" } { w.remove_observer = @cast(CfRemoveObserver, f) }
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "CFRelease" } { w.release = @cast(CfRelease, f) }
+        }
+        let kind = SDL_RegisterEvents{ &sdl, count = 1 }
+        if kind == 0xFFFFFFFF { return w }
+        cell.* = kind
+        let get_center = w.get_center ifnull { return w }
+        let make_string = w.make_string ifnull { return w }
+        let add = w.add_observer ifnull { return w }
+        let center = get_center{ &sdl } ifnull { return w }
+        let name = make_string{ &sdl, allocator = null, text = THEME_NOTIFICATION, encoding = CF_STRING_ENCODING_UTF8 } ifnull { return w }
+        add{ &sdl, center, observer = cell, callback = post_theme_event, name, object = null, behavior = CF_DELIVER_IMMEDIATELY }
+        w.center = center
+        w.name = name
+        w.cell = cell
+        return w
+    }
+
+    fn stop_macos_watch { mut sdl: Sdl, mut watch: MacosWatch } {
+        if let center = watch.center {
+            if let cell = watch.cell {
+                if let remove = watch.remove_observer { remove{ &sdl, center, observer = cell, name = watch.name, object = null } }
+            }
+        }
+        if let name = watch.name {
+            if let release = watch.release { release{ &sdl, object = name } }
+        }
+        if let lib = watch.objc { SDL_UnloadObject{ &sdl, handle = lib } }
+        if let lib = watch.cf { SDL_UnloadObject{ &sdl, handle = lib } }
+        watch = make_macos_watch{}
+    }
+
+    // CoreFoundation's call for the notification: queues an event of the type in the observer's
+    // cell, which wakes the program's wait.
+    #c_callback
+    fn post_theme_event { mut sdl: Sdl, observer: ?*mut u32 } {
+        let cell = observer ifnull { return }
+        let mut raw: RawEvent
+        raw.padding = [0; 56]
+        raw.user = UserEvent{ kind = cell.*, timestamp = 0, window_id = 0, code = 0, data1 = null, data2 = null }
+        _ = SDL_PushEvent{ &sdl, event = &raw }
+    }
+
+    // Whether `raw` is the event the notification queued.
+    fn is_macos_theme_event { watch: MacosWatch, raw: RawEvent } -> bool {
+        let cell = watch.cell ifnull { return false }
+        return raw.kind == cell.*
+    }
+
+    // A selector by name, or null.
+    fn get_macos_selector { mut sdl: Sdl, watch: MacosWatch, name: cstr } -> ?*mut u8 {
+        let get = watch.get_selector ifnull { return null }
+        return get{ &sdl, name }
+    }
+
+    // Whether the application's effective appearance is a dark one: its name has "Dark" in it
+    // (NSAppearanceNameDarkAqua, and the high-contrast dark ones). Light when it cannot be asked.
+    fn read_macos_dark { mut sdl: Sdl, watch: MacosWatch } -> bool {
+        let get_class = watch.get_class ifnull { return false }
+        let send = watch.send ifnull { return false }
+        let send_object = @cast(SendObject, send)
+        let send_answers = @cast(SendAnswers, send)
+        let send_text = @cast(SendText, send)
+        let class = get_class{ &sdl, name = "NSApplication" } ifnull { return false }
+        let shared = get_macos_selector{ &sdl, watch, name = "sharedApplication" } ifnull { return false }
+        let effective = get_macos_selector{ &sdl, watch, name = "effectiveAppearance" } ifnull { return false }
+        let responds = get_macos_selector{ &sdl, watch, name = "respondsToSelector:" } ifnull { return false }
+        let named = get_macos_selector{ &sdl, watch, name = "name" } ifnull { return false }
+        let utf8 = get_macos_selector{ &sdl, watch, name = "UTF8String" } ifnull { return false }
+        let app = send_object{ &sdl, receiver = class, selector = shared } ifnull { return false }
+        // effectiveAppearance is macOS 10.14's; before it there is no dark appearance.
+        if send_answers{ &sdl, receiver = app, selector = responds, asked = effective } == 0 { return false }
+        let appearance = send_object{ &sdl, receiver = app, selector = effective } ifnull { return false }
+        let name = send_object{ &sdl, receiver = appearance, selector = named } ifnull { return false }
+        let text = send_text{ &sdl, receiver = name, selector = utf8 } ifnull { return false }
+        return has_dark_in{ text }
+    }
+
+    // Whether the C string at `text` has "Dark" in it (an appearance's name is short: at most 256
+    // bytes are looked at).
+    fn has_dark_in { text: *u8 } -> bool {
+        let want: []u8 = "Dark"
+        let mut i: usize = 0
+        while i < 256 and (text + i).* != 0 {
+            let mut k: usize = 0
+            while k < want.len and (text + i + k).* == want[k] { k = k + 1 }
+            if k == want.len { return true }
+            i = i + 1
+        }
+        return false
+    }
+
+    // The window's title bar in the dark or the light appearance: the NSWindow's appearance set to
+    // NSAppearanceNameDarkAqua or NSAppearanceNameAqua.
+    fn set_macos_title_bar { mut sdl: Sdl, watch: MacosWatch, window: *mut u8, dark: bool } {
+        let get_class = watch.get_class ifnull { return }
+        let send = watch.send ifnull { return }
+        let class = get_class{ &sdl, name = "NSAppearance" } ifnull { return }
+        let string_class = get_class{ &sdl, name = "NSString" } ifnull { return }
+        let with_text = get_macos_selector{ &sdl, watch, name = "stringWithUTF8String:" } ifnull { return }
+        let named = get_macos_selector{ &sdl, watch, name = "appearanceNamed:" } ifnull { return }
+        let set = get_macos_selector{ &sdl, watch, name = "setAppearance:" } ifnull { return }
+        let send_with_text = @cast(SendWithText, send)
+        let send_arg = @cast(SendObjectArg, send)
+        let name = send_with_text{ &sdl, receiver = string_class, selector = with_text, text = if dark { "NSAppearanceNameDarkAqua" } else { "NSAppearanceNameAqua" } } ifnull { return }
+        let appearance = send_arg{ &sdl, receiver = class, selector = named, arg = name }
+        _ = send_arg{ &sdl, receiver = window, selector = set, arg = appearance }
+    }
+}

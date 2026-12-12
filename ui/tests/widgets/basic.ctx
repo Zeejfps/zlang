@@ -698,25 +698,6 @@ fn takes_a_radio_buttons_choice { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     @expect(&t, d.unclean == 0)
 }
 
-// The themes: every state colour is given, and `derive_theme` fills one that is left at alpha 0
-// from its base role and leaves the others.
-#test
-fn derives_a_theme_from_its_base_roles { mut t: Test, mut io: Io } -> ! {
-    let dark = ui::make_dark_theme{}
-    let light = ui::make_light_theme{}
-    // themes: the built-in themes give every state colour and the stock metrics
-    @expect(&t, dark.control_hovered.a == 255 and light.accent_hovered.a == 255 and dark.font_size == 14.0)
-    let mut bare = dark
-    bare.control_hovered = ui::Color{ a = 0, .. }
-    let derived = ui::derive_theme{ theme = bare }
-    let want = ui::mix_color{ a = dark.control, b = dark.text, amount = 0.06 }
-    // themes: derive_theme fills a state colour left at alpha 0 and keeps the others
-    @expect(&t, derived.control_hovered.r == want.r and derived.control_hovered.a == 255 and derived.control_pressed.r == dark.control_pressed.r)
-    let half = ui::mix_color{ a = ui::Color{ r = 0, g = 0, b = 0, a = 0 }, b = ui::Color{ r = 255, g = 100, b = 1, a = 255 }, amount = 0.5 }
-    // themes: mix_color rounds each channel to the nearest level
-    @expect(&t, half.r == 128 and half.g == 50 and half.b == 1 and half.a == 128)
-}
-
 // ---- the focus ring: drawn for focus that came by keys, not for focus a click gave
 
 struct Pair { clicks: u32 }

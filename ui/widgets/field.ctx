@@ -81,7 +81,7 @@ namespace ui {
     // the frame Enter is pressed in it. It grows along its parent from six controls' heights unless
     // `opts.box` sizes it.
     fn add_text_field { mut ui: Ui, label: []u8, mut text: TextBuf, rules: TextRules, opts: Opts } -> bool {
-        let t = derive_theme{ theme = ui.theme }
+        let t = ui.theme
         let name = get_widget_name{ opts, label }
         let id = make_id{ ui, name }
         let it = press{ &ui, id, opts = make_press_opts{ ui, opts } }
@@ -134,7 +134,7 @@ namespace ui {
     // typed in, as the top of this file says. True on the frames it changes `value`. Four controls'
     // heights wide unless `opts.box` sizes it.
     fn add_number { mut ui: Ui, label: []u8, mut value: f32, range: Range, opts: Opts } -> bool {
-        let t = derive_theme{ theme = ui.theme }
+        let t = ui.theme
         let name = get_widget_name{ opts, label }
         let id = make_id{ ui, name }
         let it = press{ &ui, id, opts = make_press_opts{ ui, opts } }

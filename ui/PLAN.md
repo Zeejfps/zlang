@@ -75,13 +75,13 @@ Nothing in the repository was modified (`git status` is clean), and nothing was 
 | Backends on 2D drawing APIs (Direct2D, CoreGraphics) | The owner's "native APIs" are GPU APIs. |
 | A Metal backend | It cannot be built or run on this Windows machine. Section 4.5 specifies it from ZGF's Metal backend. |
 | A Vulkan backend (stage 14) | The owner's decision: OpenGL only. The Khronos validation layer is not installed on this machine, and a Vulkan backend written without it is wrong in ways that show only on another driver; and nothing consumes a second backend yet. Section 4.4 and stage 14 stay written as its specification for when it is taken up, as section 4.5 is Metal's. |
-| Popups, tooltips or dialogs as separate OS windows | A game's UI lives in one surface, and separate windows need a windowing seam on every platform that is larger than the render seam. Popups are a top layer of the one surface. |
+| Popups, tooltips or dialogs as separate OS windows | A game's UI lives in one surface, and separate windows need a windowing seam on every platform that is larger than the render seam. Popups are a top layer of the one surface. Floating dock windows are OS windows (section 12.5 and 12.6); nothing else is. |
 | A font rasteriser or shaper written in ctxlang | FreeType and HarfBuzz do both, and ZGF uses them. |
 | Bidirectional reordering (ZGF's `Bidi.cs`) | No program in this plan shows right-to-left text. A line that is wholly right-to-left still shapes correctly, because HarfBuzz orders the run; a line that mixes directions is not reordered. The port would be `Bidi.cs` (371 lines) and `ShapeBidi` in the font package, plus caret mapping in the text field. |
 | Finding system fonts and fallbacks automatically (ZGF's `SystemFallbackFonts`) | The owner's rule is that the program loads the fonts it wants. The program registers its fallback fonts the same way, in the order to try them. |
 | Synthetic bold | No widget asks for it. Bold is a bold face the program registers. (OpenType features are selected per font: section 2.7, "Features".) |
 | Inline display of an IME composition | Committed text arrives and the OS candidate window is placed at the caret. Drawing the composition inside the field is a second editing path (its own caret and underline) with no program here that needs it. |
-| Docking, rich text and markdown, web view, multi-line editor, selectable text | No consumer: neither developer tools nor any KOTOR screen needs them. |
+| Rich text and markdown, web view, multi-line editor, selectable text | No consumer: neither developer tools nor any KOTOR screen needs them. (Docking is section 12.4.) |
 | Blur shadows (ZGF's `DrawBoxShadow`) | A fifth instance kind: one more pipeline, instance buffer and upload in each GPU backend, one more kind for the batcher to interleave under every popup, and nothing kotor's renderer could draw. Popups and dialogs are set off by a border and a scrim. ZGF's shadow shader exists to port if the owner wants it. |
 | Curves, dashes and line gradients | The ported line shader can draw them, but no widget does, so the seam does not expose them. |
 | Gamepad and touch devices | kotor has no gamepad input path [read: only an init constant]. Navigation is already device-neutral (keys and designer links, section 2.5), so a device is a host mapping onto existing events. |
@@ -1164,8 +1164,8 @@ namespace ui {
   mid-frame changes what comes after. There is no style stack.
 - Colours are named by role (ZGF's scheme): `background`, `surface`, `control`, `field`, `accent`,
   `on_accent`, `text`, `text_muted`, `text_disabled`, `border`, `selection`, `focus_ring`, `scrim`,
-  `danger`. State colours (`control_hovered`, `control_pressed`, `accent_hovered`) are filled in from
-  the base roles by `ui::derive_theme{ theme }` when left at alpha 0.
+  `danger`. State colours (`control_hovered`, `control_pressed`, `accent_hovered`) are `?Color`,
+  filled in from the base roles by `ui::derive_theme{ theme }` when null (section 12.1).
 - Metrics: `font_size`, `gap`, `padding`, `control_height`, `row_height`, `radius`, `border_width`,
   `scrollbar`, `tip_delay`. They are logical units (`f32`): a widget passes them on in a `Box`, which
   the core converts when the element is recorded, and converts the ones it paints with itself
@@ -1173,6 +1173,9 @@ namespace ui {
 - `font` is a font the program registered. The theme has no default for it: a program sets
   `ui.theme.font` from what `ui::add_font` or `ui_fonts::make_font` returned.
 - `ui::make_dark_theme{}` and `ui::make_light_theme{}` are the two built in.
+- Section 12.1 adds the roles `success`, `warning`, `info`, the diff roles and `marks`, makes an
+  unset role `?Color` instead of alpha 0, assigns a theme through `ui::set_theme`, and follows the
+  system's dark or light choice.
 - One widget's look is changed through `opts.box`: fill, a border width and colour per side, a radius
   per corner, padding, size. A different look altogether is a different widget over the primitives.
 
@@ -1826,6 +1829,12 @@ binding.
 | 10 | widgets | `add_text_field` (caret, selection, clipboard, undo, hint, password, filter, maximum length), `add_number` (type or drag) |
 | 11 | widgets | `begin_window` (move, resize, collapse, close, bring to front), `begin_popup`, `open_popup`, `close_popup`, `begin_dialog` (modal card), `begin_menu_bar`, `begin_menu`, `add_menu_item`, context menu, `add_combo`, drag and drop (`begin_drag`, `accept_drop`, ghost in the front overlay) |
 | 12 | widgets | `begin_list` and `begin_list_row` (virtual, selection, activation), `begin_tree_node`, `begin_tabs` and `begin_tab`, `begin_table` with `begin_table_row` and `next_cell` (fixed and grow columns, header, virtual rows), `add_plot` (line plot of `[]f32`), `add_color_edit` (swatch, channel sliders, hex field) |
+| 12.1 | core, widgets, sdl | the new theme roles, `set_theme`, `get_system_theme`, `Event::theme_changed` |
+| 12.2 | l10n | `.ftl` messages, `l10n::generate`, `tr::*` accessors, `Lang` and `pick`, CLDR plurals and numbers, `en-XA`, `get_preferred_languages` |
+| 12.3 | widgets | `begin_split`, `next_split_part` |
+| 12.4 | widgets | `DockLayout`, `begin_dock`, `next_dock`, `set_dock_tab`, `begin_dock_tab_menu`, `focus_dock_tab`, the layout calls, `write_dock`, `read_dock`, `keep_dock_tabs` |
+| 12.5 | sdl | several windows, each with its `Ui` and scale; `get_screen_pointer`, `find_window_at`, `set_owner`, `open_preview_window`, `Placement` |
+| 12.6 | widgets | floating dock windows: tear off, drag back, dock back |
 | 16 | kui (kotor) | panel placement modes, border painter, label, button, check and toggle, slider, progress, list with prototype rows and scroll bar, text block with the original's wrap rules, 3D view slot, tooltip |
 
 The stock set (stages 9 to 12) is what ordinary desktop software is built from: windows and dialogs,
@@ -2780,6 +2789,314 @@ staged instance kind and no shader. 11.2 says how a transform's scale meets the 
   extremes. Each property was shown to fail against a broken implementation (29 breaks). The
   gallery's Motion page in both themes at scales 1 and 1.5, and the tour's shots
   `ui/out/motion-mid.png` and `motion-rest.png`, looked at.
+
+---
+
+## 12. Desktop application additions
+
+What a desktop program of several panels needs of the library: zultree's desktop app
+(`zultree/PLAN.md` section 6) is the first consumer, and its wireframes (the design artifact
+"zultree desktop wireframes", boards Main and Docking) are the reference for how they behave. ZGF
+(`ZGF.Gui.Immediate`, `ZGF.Gui.Immediate.Widgets`, `ZGF.Gui/Localization`, `ZGF.Desktop`) has a
+version of most of them; each part below says what is taken from it and what is done differently.
+The stages are 12.1 to 12.6, in that order, one at a time, each a commit candidate. Each follows the
+units rule of section 2.0 and the conventions of section 7.
+
+### 12.1 Theme: more roles, zultree's palettes, the system's choice
+
+- **Roles added to `ui::Theme`:** `success`, `warning`, `info` (each with a `_surface`: the
+  tinted fill a card or a row of that kind takes), `diff_added`, `diff_removed` (a line's fill) and
+  `diff_added_text`, `diff_removed_text` (a count's colour), and `marks: [8]Mark`, a small set of
+  distinct colours a program gives to things it tells apart (zultree's agents), each `Mark` its
+  `color` (the mark itself: a dot, an avatar) and a fill, a border and a text colour that read on
+  both the background and the fill (`MARK_COUNT` is 8).
+- **Unset is `?Color`, not alpha 0.** Every role that `derive_theme` may fill in is `?Color`, null
+  when unset; a role set to transparent stays transparent. The widgets read the derived theme, so
+  `ui.theme` after `derive_theme` has no nulls; `derive_theme` runs when a theme is assigned
+  through `ui::set_theme{ &ui, theme }`, which keeps the font, and nowhere else. Each derived role
+  has a `get_*` fn (`get_control_hovered`, `get_success_surface`, `get_diff_added`,
+  `get_mark_fill`, ...) that is its one rule: `derive_theme` fills the nulls through them, and the
+  widgets read those roles through them, so a null a program puts in `ui.theme` mid-frame still
+  draws. `ui::ThemeChoice` (dark, light, system) and `ui::is_choice_dark` are the setting.
+- **Palettes.** The two built in stay ZGF's, with the new roles added. A program may ship its own:
+  zultree's dark palette is the wireframes' colours (background `#121418`, surface `#1f2228`,
+  border `#2c3039`, accent `#5b9bff`, success `#5cc98a`, warning `#e3b341`, the diff fills
+  `#1d3325` and `#3a2023`, the agent colours `#e07a47`, `#3cc2b0`, ...), and its light palette is
+  made to match it role for role. Each is a fn in the program, `make_zultree_dark{}` and
+  `make_zultree_light{}` (`zultree/desktop/theme.ctx`); `ui/` ships no program's palette. The
+  wireframes' filled button is `#2f6fe0` with white text, so that is zultree's `accent`, and
+  `#5b9bff` its `focus_ring`.
+- **The system's choice.** A setting of three: dark, light, system. `ui_sdl::get_system_theme`
+  answers dark or light, and the host turns a change into `ui_sdl::Event::theme_changed`, which
+  the program's loop handles by assigning the other palette:
+  - Windows: `AppsUseLightTheme` under
+    `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`, read again on
+    `WM_SETTINGCHANGE` with `ImmersiveColorSet`, seen as an `SDL_SYSWMEVENT` that an event filter
+    keeps (dropping every other window message). Not `SDL_SetWindowsMessageHook`: that hook sees
+    only the messages SDL's loop takes from the queue, and `WM_SETTINGCHANGE` is sent to the window
+    procedure; tried with a broadcast, the hook saw none.
+  - macOS: `NSApp.effectiveAppearance`, and the distributed notification
+    `AppleInterfaceThemeChangedNotification`.
+  - Linux: the desktop portal's `org.freedesktop.appearance` `color-scheme` over D-Bus, and its
+    `SettingChanged` signal; no portal is light. The host reads its own bus connection without
+    blocking when it polls, and cuts a wait into 250 ms pieces to look at it, since SDL cannot wait
+    on the bus's socket.
+  - The OS's libraries (advapi32 and dwmapi, libobjc and CoreFoundation, libdbus-1) are opened
+    with `SDL_LoadObject`, so a program links none of them and one that is missing answers light.
+  - The native title bar follows the theme where the OS lets a program choose
+    (`ui_sdl::set_window_theme{ &sdl, host, dark }`; Windows: `DWMWA_USE_IMMERSIVE_DARK_MODE`;
+    macOS: the window's `appearance`; Linux: the window manager's, nothing to set).
+- **Taken from ZGF:** roles named by use, state colours derived from base roles. **Different:**
+  unset is null, not a colour value; info and diff roles are the library's, not each program's;
+  the system's choice is followed live (ZGF has no detection).
+- **Files.** `ui/core/ui.ctx` (`Theme`), `ui/widgets/theme.ctx`, `ui/sdl/{sdl.ctx, host.ctx,
+  theme_windows.ctx, theme_macos.ctx, theme_linux.ctx}`, the gallery's theme switch (dark, light,
+  system), `ui/tests/widgets/theme.ctx`; zultree's are `zultree/desktop/theme.ctx` and
+  `theme_test.ctx`.
+- **Acceptance.** `derive_theme` fills every null and keeps every set role, transparent ones too;
+  every pair of roles drawn one on the other, as `ui::list_contrast_pairs` lists them, in both
+  built-in palettes and both of zultree's has a contrast of at least 4.5 for text on what it is
+  drawn on and 3 for marks, the accent, the focus ring and the outline a control shows when it
+  answers (`get_border_strong`) (tests compute it: `ui::get_contrast`, `ui::find_low_contrast`).
+  Not listed, with their reasons in `list_contrast_pairs`: `text_disabled` (WCAG asks nothing of an
+  inactive control), the resting `border`, a mark's border and the rule (the wireframes' own are
+  1.4 to 2.5, ZGF's 1.7 to 2.2: they set apart what fills and spacing already set apart), white on
+  ZGF's dark `accent_hovered` (4.1; the palette stays ZGF's), the accent as text (text of that
+  kind is `info`). The gallery in each palette at scales 1 and 1.5, looked at; switching the OS
+  between dark and light while the gallery runs on "system" switches it within a frame of the
+  event, on Windows.
+
+### 12.2 Localization
+
+A package of its own at the repository's root, `l10n/`, because programs without a UI use it too.
+`ui/` uses it for its own words (the dock's menus and hints).
+
+- **Messages are Fluent files.** One `.ftl` file a language in a program's `strings/` directory:
+  `en.ftl` is the source, `de.ftl`, `ja.ftl`, ... translate it. The part of Fluent 1.0 used:
+  messages, attributes, terms (`-brand`), variables, `NUMBER`, and select expressions on a
+  plural category or a string. No other functions, no message references inside messages. A
+  message is an id with a comment for translators:
+
+  ```
+  # The count of files a turn changed, after the turn's number.
+  turn-changed = Turn { $turn } changed { $count ->
+      [one] one file
+     *[other] { $count } files
+  }
+  ```
+
+- **Compiled, with typed accessors.** `l10n::generate{ &b, &fs, &mem, exe, dir = "strings" }` in a
+  build program reads every `.ftl` file and writes `strings.ctx` (`build::gen_file`):
+  - one fn a message in namespace `tr`, its name the id with `_` for `-`: a message without
+    variables is `tr::thread_new{ lang } -> []u8`, the text itself; a message with variables is a
+    writer, like an `@fmt` without a put, so it writes into any sink and allocates nothing:
+    `ui::write_fmt{ &ui, text = tr::turn_changed{ lang, turn = 7, count = n } }`;
+  - a variable's type comes from its use: a plural selector's or `NUMBER`'s is `i64`, any other a
+    `[]u8`; a `# @arg name: f64` line in the comment says otherwise;
+  - every language's messages as tables of pieces, compiled in. Nothing is read at run time.
+- **Checks at build time.** The build fails on: a message in a translation that English lacks; a
+  variable a translation uses that English does not have; a plural category a language needs and
+  its message lacks; a translation older than its English (the translation carries
+  `# @source HASH`, the hash of the English message it was made from, which the generator
+  checks). A message missing from a translation is not an error: that one message falls back
+  (below), and the build lists it.
+- **Choosing the language.** `l10n::Lang` is a chain of languages, most wanted first, built from
+  a list of BCP 47 tags by `l10n::pick{ tags }`: each tag, then its shorter forms (`pt-BR`, `pt`),
+  with CLDR's parent exceptions (`zh-TW` to `zh-Hant`, `es-MX` to `es-419` to `es`), then `en`. A
+  message comes from the first language in the chain that has it. The tags are the program's
+  setting if it has one, else the OS's list: `ui_sdl::get_preferred_languages` (SDL's
+  `SDL_GetPreferredLocales`, which reads `GetUserPreferredUILanguages` on Windows,
+  `CFLocaleCopyPreferredLanguages` on macOS, `LANGUAGE` then `LC_ALL`, `LC_MESSAGES`, `LANG` on
+  Linux).
+- **Data from CLDR.** `l10n/tools/cldr` reads a pinned copy of the CLDR JSON files it needs
+  (`l10n/cldr/`, its version in `l10n/cldr/VERSION`) and writes `l10n/runtime/cldr_tables.ctx`,
+  checked in: the cardinal and ordinal plural rules of every CLDR language as plain fns, the
+  parent exceptions, and each language's decimal and group separators, grouping sizes (Indian
+  3;2) and digits, which `NUMBER` and `l10n::write_number` use. Times like "2h" and "3 minutes
+  ago" are messages, written by translators.
+- **The test language.** `en-XA` is English turned by a rule as it is written, with no file:
+  letters accented (`Ŝţåŕţ ţĥŕéåð`), the text made longer by 40% (short texts by more, up to
+  twice), each message wrapped in `⟦ ⟧`. Variables are not changed. A text cut short loses its
+  `⟧`, a sentence built from pieces shows brackets inside it, and text that was never a message
+  shows plain. Every `ui/` test package that draws text runs once more in `en-XA` and checks that
+  no frame dropped anything.
+- **`ui/` and the language.** `Ui` gets a field `lang: l10n::Lang`, set by the program; the stock
+  widgets' words are `ui/strings/en.ftl`, through the same generator.
+- **Fonts by language.** A CJK fallback face is chosen by the chain's first CJK language (Japanese
+  `Yu Gothic`, Simplified Chinese `Microsoft YaHei`, Traditional `Microsoft JhengHei`, Korean
+  `Malgun Gothic` on Windows; the platform's counterparts elsewhere), so a shared character takes
+  that language's shape: `l10n::get_script_for{ lang }` says which, and the program adds the face.
+- **Taken from ZGF:** stable dotted ids, compiled and typed accessors, a build error for a
+  missing plural category, a test language made by rule. **Different:** plural rules from CLDR for
+  every language (ZGF's are written by hand for six and wrong for Polish or Czech); variables
+  typed and checked in every translation, plurals included (ZGF types them `object`, and a wrong
+  name becomes literal text); the OS's languages and a fallback chain (ZGF has neither); numbers
+  formatted by CLDR; CJK faces by language; the library's own words translated.
+- **Files.** `l10n/{generate.ctx, ftl.ctx, check.ctx, write.ctx}` (the generator: reading Fluent,
+  the checks, writing `strings.ctx`), `l10n/runtime/{lang.ctx, plural.ctx, number.ctx,
+  pseudo.ctx, cldr_tables.ctx}` (what the generated code calls; a program adds it to its
+  sources), `l10n/cldr/`, `l10n/tools/cldr/`, `l10n/tests/`, `ui/strings/en.ftl`, `ui/core/ui.ctx`
+  (`lang`), `ui/sdl/sdl.ctx` (`get_preferred_languages`).
+- **Acceptance.** The generator's tests: every check above fails a build that breaks it, and a
+  message missing from a translation falls back. Plural rules checked against CLDR's own sample
+  numbers for every language. Grouping checked for `en`, `de`, `fr`, `hi`. The fallback chain for
+  `pt-BR`, `zh-TW`, `es-MX`, `en-GB`, `C`. The gallery and the tasks sample in `en-XA` at scale 1,
+  looked at: nothing cut, nothing plain.
+
+### 12.3 Splitter
+
+- **What it is.** A bar between two parts of a row or a column that drags to share the room
+  between them: `ui::begin_split{ &ui, id, axis, mut share, opts }` and `ui::next_split_part` for
+  the second part. `share` is the first part's fraction of the room, the program's.
+- **The rules.** The bar is 4 units thick and takes the pointer over 4 more on each side
+  (`resize_h` or `resize_v` cursor). Each part has a least size in units (`SplitOpts.least_first`,
+  `least_second`); a drag stops where either would be smaller, and when the room is smaller than
+  both, they share it by their least sizes. `keep` says which part keeps its size in units when
+  the room changes (`first`, `second` or neither: the fraction stays). A double click puts the
+  share back to `SplitOpts.reset`. With the bar focused, the arrow keys move it by 8 units.
+- **Files.** `ui/widgets/split.ctx`, a gallery page, `ui/tests/widgets/split.ctx`.
+- **Acceptance.** Scripted: a drag moves the bar to the pixel and stops at each least size; a kept
+  part keeps its pixels through a resize of the window at scales 1 and 1.5; the share survives a
+  change of scale; keys and double click.
+
+### 12.4 Docking in one window
+
+- **The layout is the program's data.** `ui::DockLayout` is plain data with fixed room: up to 64
+  nodes, 256 tabs and 8 roots (the window and floating windows, 12.6). A node is a split (an axis
+  and two to eight children, each with a share, or a size in units for a child docked at an edge)
+  or a group (its tabs in order, the one shown, and a flag `keep_when_empty`). A tab is a `u64` the
+  program chooses. The program keeps the layout, saves it and loads it; the widget changes it and
+  says when it did.
+- **Drawing it.** A loop, as with ZGF:
+
+  ```
+  let mut dock = ui::begin_dock{ &ui, id = "dock", layout = &app.layout, root = 0, opts }
+  while let step = ui::next_dock{ &ui, &dock } {
+      match step {
+          tab{ id } => ui::set_dock_tab{ &ui, &dock, label = ..., dot = ..., closable = ... }
+          panel{ id } => show_panel{ &ui, &app, id }
+      }
+  }
+  ui::end{ &ui, scope = dock.scope }
+  ```
+
+  The widget asks for each tab's header once a frame (`tab`) and for the content of each group's
+  shown tab (`panel`). Each panel's widgets are in an id scope of the tab's id, so their state
+  goes with the tab when it moves, and a hidden tab's state is kept (`keep_state`).
+- **What the pointer does** (the Docking board):
+  - A tab drags once the pointer has moved `config.drag_start`; Escape puts it back.
+  - Over a strip: a line shows where it goes in that strip.
+  - Over a group: in its middle the tab joins it; in its outer quarter on a side, the group
+    splits in two, half each, and the tab gets that side. A filled rectangle shows the result
+    before the release.
+  - Within 24 units of the dock's edge: the tab gets a new group along the whole side, a third of
+    the dock deep, which keeps its size in units when the window is resized.
+  - A drop that would make any group smaller than its least size (200 by 120 units, the
+    program's) is refused and shows nothing.
+  - Splits between groups are 12.3's splitter.
+  - A group whose last tab leaves closes, and its neighbours take the room, unless it is
+    `keep_when_empty`, which shows the program's empty content instead.
+- **Strips.** Each tab has its label, an optional dot (a colour), and a close button on hover and
+  on the shown tab. A strip too narrow for its tabs keeps the shown one and lists the rest under
+  ▾. At the strip's end a ⋮ button opens the group's menu.
+- **Menus.** Right-clicking a tab opens: Close, Close others in this group, Close tabs to the right,
+  Split right, Split down, Open in a new window, Dock back (in a floating window), and the
+  program's own items after a separator (`ui::begin_dock_tab_menu` gives it the open menu). The
+  words come from `ui/strings/en.ftl`.
+- **Keys.** Ctrl+Tab and Ctrl+Shift+Tab: the next and previous tab of the focused group. Ctrl+W:
+  close the shown tab of the focused group. `ui::focus_dock_tab{ &ui, &dock, tab }` brings a tab
+  to the front and focuses its group, wherever it is (a program's Ctrl+1 to 3).
+- **What changed.** `dock.changed` is true on the frame a drag ended in a drop, a tab closed, a
+  split was let go, or a menu item moved something: once a change, never each frame of a drag.
+  `dock.closed` lists the tabs closed that frame, for the program to forget them.
+- **Saving.** `ui::write_dock{ writer, layout }` and `ui::read_dock{ reader }` as JSON (std's
+  reader and writer), with a `version` field. Reading checks every node and tab: a repeated tab,
+  a split with fewer than two children, a share outside 0 to 1, a node past the room; a layout
+  that fails is refused and the program uses its default. `ui::keep_dock_tabs{ &layout, keep }`
+  removes the tabs a program no longer has (a deleted thread) and closes the groups that empties.
+  Named layouts are the program's: several saved `DockLayout`s.
+- **Calls that cannot go wrong.** The layout's own changes are a few calls, each of which keeps
+  the layout well formed: `ui::add_dock_tab{ &layout, tab, group }`, `ui::move_dock_tab{ &layout,
+  tab, to: DockPlace }`, `ui::close_dock_tab`, where `DockPlace` is one of `in_group{ group,
+  index }`, `beside{ group, side }`, `at_edge{ root, side }`. There is no call that takes a split
+  and a centre.
+- **Taken from ZGF:** the layout as the program's data, tab ids from the program, state scoped by
+  tab, the loop, kept sizes for edge groups, one change a drag. **Different:** splits of two to
+  eight children; a least size for groups and refused drops; saving and checking built in (ZGF's
+  layout cannot be saved as written and its ids are never checked); keyboard switching; menus and
+  hints in the program's language; floating windows that are OS windows (12.6).
+- **Files.** `ui/widgets/dock.ctx` (the widget), `ui/widgets/dock_layout.ctx` (the layout and its
+  calls, no `Ui`), `ui/widgets/dock_save.ctx`, a gallery page, `ui/tests/dock/`.
+- **Acceptance.** The layout calls tested without a `Ui`: every move keeps the layout well formed
+  (a property test over random moves), and a saved layout reads back the same. Scripted, with
+  goldens: reorder in a strip; join a group; split each side; dock at each edge; a refused drop;
+  Escape; close a group's last tab, with and without `keep_when_empty`; the ▾ list; both menus;
+  Ctrl+Tab and Ctrl+W; a splitter between groups; a panel's scroll offset kept through a move;
+  all at scales 1 and 1.5; and in `en-XA`.
+
+### 12.5 Several windows in the host
+
+- **What it is.** `ui_sdl` opens more than one window. Each `ui_sdl::Window` has its own `Ui` and
+  its own scale from the monitor it is on; all of them share one OpenGL context's objects (one
+  staged level, one atlas), made current for each window as it is drawn; only the first window
+  waits for the display (swap interval 1), the others swap without waiting.
+- **Events.** `ui_sdl::poll` says which window each event is for, by SDL's window id; a program
+  pushes it into that window's `Ui`. A window moved to a monitor of another scale gets the new
+  scale on its next frame.
+- **The pointer across windows.** While a button is held, the host keeps the pointer
+  (`SDL_CaptureMouse`) and reads its place on the screen (`SDL_GetGlobalMouseState`):
+  `ui_sdl::get_screen_pointer` and `ui_sdl::find_window_at{ x, y }` (the topmost of the program's
+  windows under a point), for a drag that leaves one window and enters another.
+- **Windows above another.** `ui_sdl::set_owner{ window, owner }` keeps a window above its owner
+  without blocking it and out of the taskbar (Windows: the owner `HWND` set with
+  `GWLP_HWNDPARENT`; macOS: `addChildWindow`; X11: `WM_TRANSIENT_FOR`). A borderless window that
+  takes no focus, for a preview at the pointer: `ui_sdl::open_preview_window`.
+- **Monitors.** A saved place (`ui_sdl::Placement`: monitor name, position and size in units) is
+  put on a monitor that is there: the one it overlaps most, else the main one, centred, sized to
+  fit. When a monitor goes (`SDL_DISPLAYEVENT_DISCONNECTED`), the windows on it are moved by the
+  same rule.
+- **Taken from ZGF:** one shared context, only the main window waiting for the display, a pure
+  placement rule. **Different:** a `Ui` and a scale per window (ZGF's immediate host draws every
+  window through one `Ui` at the main window's scale); windows owned without being modal; monitors
+  that go away handled while the program runs.
+- **Files.** `ui/sdl/{sdl.ctx, host.ctx, windows.ctx, place.ctx, owner_windows.ctx,
+  owner_macos.ctx, owner_x11.ctx}`, `ui/samples/windows/` (two windows, a drag between them),
+  `ui/tests/sdl/`.
+- **Acceptance.** The placement rule tested without SDL (monitors as rectangles). The sample: two
+  windows on monitors of scales 1 and 1.5, each drawn at its own; a drag from one to the other is
+  seen by the second; the owned window stays above its owner and does not block it; idle, no
+  window draws.
+
+### 12.6 Floating dock windows
+
+- **Tear off.** Letting a tab go outside every window of the program opens a new window there, the
+  size of the group it left, owned by the main window, with a dock of its own (a new root of the
+  same `DockLayout`). While the pointer is outside the program's windows a preview window (12.5)
+  shows the outline where it would open.
+- **A floating window is a dock.** It has a native title bar and the same strips: tabs join it,
+  and it splits.
+- **Back.** Dragging a floating window by its title bar over another window of the program shows the
+  same drop places as a tab, and its tabs move there together. Dragging one of its tabs moves that
+  one. "Dock back" puts a tab where it was last docked in the main window. Closing a floating window
+  sends each of its tabs to where it was last docked.
+- **Across windows.** A drag that starts in one window is followed by the window under the pointer,
+  through 12.5's screen pointer; the dock of that window draws the drop preview.
+- **Saving.** A floating window's `Placement` is part of the saved layout, and the layout reads
+  back onto monitors that are there.
+- **Files.** `ui/widgets/dock.ctx`, `ui/widgets/dock_layout.ctx` (roots and last-docked places),
+  `ui/samples/windows/`, `ui/tests/dock/`.
+- **Acceptance.** Layout tests: tear-off and back keep the layout well formed, and every tab of a
+  closed window goes to its last place. In the sample: tear a tab off, add a second tab to the new
+  window, split it, drag the window back onto the main one, close another floating window, quit
+  and start again with the windows where they were.
+
+### 12.7 What this changes elsewhere in this plan
+
+- Section 1.2: docking is no longer left out; separate OS windows are used for dock windows only
+  (popups, menus and tooltips stay inside their window). Right-to-left text stays out, so the
+  right-to-left test language (`en-XB`) is out with it.
+- Section 2.9: the roles of 12.1.
+- Section 5: rows for 12.1 to 12.6.
 
 ---
 

@@ -208,7 +208,7 @@ namespace desk {
             let text: []u8 = list::items{ list = e.text }
             let head: []u8 = match e.kind { you => "You", agent => "Claude", reasoning => "Thinking", tool => if e.failed { "Tool (failed)" } else { "Tool" }, turn => "", error => "Error" }
             let color = match e.kind {
-                you => t.accent,
+                you => t.info,
                 error => t.danger,
                 else => if e.failed { t.danger } else { t.text_muted },
             }

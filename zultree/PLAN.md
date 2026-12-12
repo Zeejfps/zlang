@@ -88,6 +88,7 @@ zultree/
 md/            reads markdown into a tree (no UI)
 syntax/        colours code: small lexers for common languages
 qr/            QR codes, and one drawn in a terminal (for pairing)
+l10n/          translations: Fluent files compiled into typed functions, CLDR plurals and numbers
 json_gen/      writes JSON readers and writers for marked types at build time
   codec/       the #json_gen::codec attribute and what the generated code calls, which programs
                add to their sources
@@ -96,7 +97,8 @@ json_gen/      writes JSON readers and writers for marked types at build time
 Added to ctxlang std: a JSON reader and writer, SHA-1, base64, the system's random source,
 WebSocket (client and server), starting a process that outlives its parent.
 
-Added to `ui/`: a multi-line text editor, selectable text, a list that only draws what is on
+Added to `ui/`: more theme colours and following the system's dark or light setting,
+localization, a splitter, docked tabs, several windows with floating dock windows, a multi-line text editor, selectable text, a list that only draws what is on
 screen and handles rows of any height, markdown display, coloured code, images from the
 clipboard, desktop notifications, and a way for another thread to wake the window.
 
@@ -308,10 +310,27 @@ Every agent has a mode, and the mode can change between turns:
 ### 6.1 Layout
 
 - A desktop app, designed for a mouse and keyboard: hover, tooltips, context menus, shortcuts.
-- **Left:** servers, then their projects, then their threads. Threads started by an agent appear
-  under the thread that started them. Several servers can be connected at once.
-- **Middle:** the thread's transcript, with the composer at the bottom.
-- **Right:** panels that can be shown or hidden: the diff view and the project's todo lists.
+- The design is the artifact "zultree desktop wireframes" (boards Main and Docking).
+- The native title bar, with a menu bar under it: File, Edit, View, Window, Help.
+- Every panel is a tab: **Threads**, **Changes**, **Todos**, and one tab for each open thread.
+  Tabs live in groups: a tab strip with the shown tab's panel under it.
+- Tabs drag: within a strip, into another group, to split a group, to the window's edge, or out
+  of the window into a window of their own. Floating windows dock back the same way.
+- The default layout: Threads on the left; thread tabs in the middle; Changes above Todos on the
+  right.
+- **Threads:** servers, then their projects, then their threads. Threads started by an agent
+  appear under the thread that started them. Several servers can be connected at once.
+  Clicking a thread brings its tab to the front wherever it is; without one, its tab opens in
+  the thread group focused last.
+- **A thread tab:** the thread's transcript, with the composer at the bottom. Its dot shows the
+  thread's state: blue running, amber waiting for an approval, grey idle.
+- **Changes** and **Todos** follow the thread tab focused last, and say which thread that is.
+- Threads, Changes and Todos exist once each. Closing one hides it; Ctrl+1 to 3 open it where it
+  was. The last group that can hold thread tabs never closes.
+- A status bar: each server's connection, agents running, approvals waiting, the layout's name.
+- View menu: the three panels, named layouts, "Save layout as…", "Reset this layout".
+- Settings: theme (dark, light, system) and language (the system's, or one picked).
+- All text comes from `desktop/strings/*.ftl` (English, and the test language `en-XA`).
 - The Android app is a separate app with its own design, built in M9. Both share `proto/` and
   `core/`.
 
@@ -335,8 +354,7 @@ Every agent has a mode, and the mode can change between turns:
 - `@` completes file paths from the thread's slot.
 - Controls for the picked agent's model, effort and mode. Changes apply from its next turn.
 - Up recalls earlier prompts in this thread.
-- Unsent drafts are kept per thread, even after restarting the app. This is the only thing the app
-  stores on disk.
+- Unsent drafts are kept per thread, even after restarting the app.
 
 ### 6.4 Todo lists
 
@@ -359,6 +377,7 @@ Every agent has a mode, and the mode can change between turns:
   empty. The window takes the whole inbox at the start of the next frame and applies it.
 - Only the window's thread changes the client's data.
 - The window only redraws when something changed.
+- The app stores on disk only: drafts, the layouts and their windows, and the settings.
 
 ### 6.7 What `ui/` gains
 
@@ -498,16 +517,24 @@ review this", starts a Codex thread with the tools and reads its result.
 
 ### M6: `ui/` pieces
 
-One stage each, in this order:
+One stage each, in this order. Steps 1 to 6 are `ui/PLAN.md` section 12.
 
-- [ ] 1. Waking the window from another thread.
-- [ ] 2. The list that only draws what is visible, with its height cache and pinned scrolling.
-- [ ] 3. Selectable text.
-- [ ] 4. The multi-line editor.
-- [ ] 5. `md/` and markdown display.
-- [ ] 6. `syntax/` and coloured code.
-- [ ] 7. Images from the clipboard and dropped files.
-- [ ] 8. Desktop notifications.
+- [ ] 1. Theme: new colours, zultree's dark and light palettes, following the system's setting.
+- [ ] 2. Localization: `l10n/`, English and the test language `en-XA`.
+- [ ] 3. Splitter.
+- [ ] 4. Docked tabs in one window, saved layouts.
+- [ ] 5. Several windows in the host.
+- [ ] 6. Floating dock windows.
+- [ ] 7. The desktop app on docked tabs (section 6.1): Threads, thread tabs, Changes and Todos
+  (empty), the status bar, the View menu, settings; its text from `strings/`.
+- [ ] 8. Waking the window from another thread.
+- [ ] 9. The list that only draws what is visible, with its height cache and pinned scrolling.
+- [ ] 10. Selectable text.
+- [ ] 11. The multi-line editor.
+- [ ] 12. `md/` and markdown display.
+- [ ] 13. `syntax/` and coloured code.
+- [ ] 14. Images from the clipboard and dropped files.
+- [ ] 15. Desktop notifications.
 
 **Done when:** each stage's tests pass and the gallery shows it.
 

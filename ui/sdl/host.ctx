@@ -10,8 +10,13 @@
 // whole pixels. `Sizes.scale` is the other number, device pixels a logical unit (the monitor's
 // scale times the program's zoom), which goes into `ui::FrameInfo` and is what the core converts
 // the program's lengths by.
+//
+// The system's theme (plan section 12.1): `get_system_theme` answers dark or light, and the host
+// turns the system's change into `Event::theme_changed`, which the program handles by assigning
+// the other palette; `set_window_theme` makes the title bar follow the palette the program shows.
+// How each platform is asked is its own file: theme_windows.ctx, theme_macos.ctx, theme_linux.ctx.
 
-use std::{alloc, math as libm, slice}
+use std::{Os, alloc, math as libm, slice, target}
 
 namespace ui_sdl {
     // An SDL call that failed; `get_last_error` says why.
@@ -42,7 +47,15 @@ namespace ui_sdl {
         paste: []mut u8, paste_len: usize, has_paste: bool,   // the clipboard text coming in
         cut: u64,                                  // clipboard bytes that did not fit `copy` or `paste`
         counter: u64,                              // SDL's performance counter at the last get_dt
+        watch: SystemWatch,                        // the system's theme: how it is asked, and its last answer
     }
+
+    // The system's choice of theme.
+    enum SystemTheme: u8 { dark, light }
+
+    // What the host keeps to follow the system's theme: one platform's part is used, the others
+    // stay empty. `dark` is the last answer, which a change is told against.
+    struct SystemWatch { windows: WindowsWatch, macos: MacosWatch, linux: LinuxWatch, dark: bool }
 
     // Opens a window of `width` by `height` (window coordinates) with an OpenGL 4.1 core,
     // forward-compatible context current on this thread, 8-bit RGBA, double-buffered, no depth.
@@ -55,6 +68,8 @@ namespace ui_sdl {
         let room = @as(usize, if clipboard < 16 { 16 } else { clipboard })
         let copy = try alloc::make(u8, S){ realloc, &heap, count = room + 1 }
         let paste = try alloc::make(u8, S){ realloc, &heap, count = room }
+        // The cell macOS's notification observer is: it stays where the heap put it.
+        let cell = try alloc::make(u32, S){ realloc, &heap, count = 1 }
         SDL_GL_ResetAttributes{ &sdl }
         try set_gl{ &sdl, attr = GlAttr::context_major_version, value = 4 }
         try set_gl{ &sdl, attr = GlAttr::context_minor_version, value = 1 }
@@ -83,12 +98,89 @@ namespace ui_sdl {
             SDL_DestroyWindow{ &sdl, window }
             return failed{ call = "SDL_GL_MakeCurrent" }
         }
+        let mut watch = start_watch{ &sdl, cell = &cell[0] }
+        watch.dark = read_system_dark{ &sdl, watch }
         return Host{
             window, context, cursors = [null; 8], cursor = ui::Cursor::arrow, has_cursor = false,
             text_input = false, text_rect = Rect{ x = 0, y = 0, w = 0, h = 0 },
             copy, paste, paste_len = 0, has_paste = false, cut = 0,
-            counter = SDL_GetPerformanceCounter{ &sdl },
+            counter = SDL_GetPerformanceCounter{ &sdl }, watch,
         }
+    }
+
+    // ---- the system's theme
+
+    fn start_watch { mut sdl: Sdl, cell: *mut u32 } -> SystemWatch {
+        let mut w = SystemWatch{ windows = make_windows_watch{}, macos = make_macos_watch{}, linux = make_linux_watch{}, dark = false }
+        match target::OS {
+            windows => { w.windows = start_windows_watch{ &sdl } }
+            macos => { w.macos = start_macos_watch{ &sdl, cell } }
+            linux => { w.linux = start_linux_watch{ &sdl } }
+        }
+        return w
+    }
+
+    fn stop_watch { mut sdl: Sdl, mut watch: SystemWatch } {
+        stop_windows_watch{ &sdl, watch = &watch.windows }
+        stop_macos_watch{ &sdl, watch = &watch.macos }
+        stop_linux_watch{ &sdl, watch = &watch.linux }
+    }
+
+    fn read_system_dark { mut sdl: Sdl, watch: SystemWatch } -> bool {
+        return match target::OS {
+            windows => { read_windows_dark{ &sdl, watch = watch.windows } }
+            macos => { read_macos_dark{ &sdl, watch = watch.macos } }
+            linux => { read_linux_dark{ &sdl, watch = watch.linux } }
+        }
+    }
+
+    // The system's choice now, asked again (light where the system has none or cannot be asked).
+    fn get_system_theme { mut sdl: Sdl, mut host: Host } -> SystemTheme {
+        host.watch.dark = read_system_dark{ &sdl, watch = host.watch }
+        return if host.watch.dark { SystemTheme::dark } else { SystemTheme::light }
+    }
+
+    // Makes the window's title bar dark or light, to match the palette the program shows, where
+    // the OS lets a program choose: Windows (DWMWA_USE_IMMERSIVE_DARK_MODE) and macOS (the
+    // window's appearance). On Linux the window manager draws it, and this does nothing.
+    fn set_window_theme { mut sdl: Sdl, host: Host, dark: bool } {
+        let mut info = WmInfo{ major = 2, minor = 0, patch = 18, pad = 0, subsystem = 0, window = null, rest = [0; 7] }
+        if SDL_GetWindowWMInfo{ &sdl, window = host.window, info = &info } == 0 { return }
+        let window = info.window ifnull { return }
+        match target::OS {
+            windows => { if info.subsystem == SYSWM_WINDOWS { set_windows_title_bar{ &sdl, watch = host.watch.windows, window, dark } } }
+            macos => { if info.subsystem == SYSWM_COCOA { set_macos_title_bar{ &sdl, watch = host.watch.macos, window, dark } } }
+            linux => {}
+        }
+    }
+
+    // The theme's event for a raw event that says the system's colours may have changed: the
+    // system is asked again, and `theme_changed` comes when its answer differs from the last one,
+    // `other` when it does not. Null for any other raw event.
+    fn take_theme_event { mut sdl: Sdl, mut host: Host, raw: RawEvent } -> ?Event {
+        let maybe = match target::OS {
+            windows => { raw.kind == SYSWMEVENT }
+            macos => { is_macos_theme_event{ watch = host.watch.macos, raw } }
+            linux => { false }
+        }
+        if not maybe { return null }
+        return check_theme{ &sdl, &host } ifnull Event::other{ kind = raw.kind }
+    }
+
+    // `theme_changed` when the system's answer is not the last one; null when it is the same.
+    fn check_theme { mut sdl: Sdl, mut host: Host } -> ?Event {
+        let dark = read_system_dark{ &sdl, watch = host.watch }
+        if dark == host.watch.dark { return null }
+        host.watch.dark = dark
+        return Event::theme_changed{ theme = if dark { SystemTheme::dark } else { SystemTheme::light } }
+    }
+
+    // Linux: a change the portal signalled since the last look, as `theme_changed`; null with
+    // none, and on the other platforms, whose changes come as SDL events.
+    fn take_bus_change { mut sdl: Sdl, mut host: Host } -> ?Event {
+        if target::OS != Os::linux { return null }
+        if not take_linux_change{ &sdl, watch = host.watch.linux } { return null }
+        return check_theme{ &sdl, &host }
     }
 
     fn close_window { mut sdl: Sdl, mut host: Host } {
@@ -99,6 +191,7 @@ namespace ui_sdl {
             i = i + 1
         }
         if host.text_input { SDL_StopTextInput{ &sdl } }
+        stop_watch{ &sdl, watch = &host.watch }
         SDL_GL_DeleteContext{ &sdl, context = host.context }
         SDL_DestroyWindow{ &sdl, window = host.window }
     }
@@ -222,7 +315,7 @@ namespace ui_sdl {
     // ---- events
 
     // An event as the host sees it: what the core takes (to_event), and what the program handles
-    // itself (quit, close, resized, exposed).
+    // itself (quit, close, resized, exposed, theme_changed).
     union Event {
         quit,                                      // the last window closed, or the OS asked
         close,                                     // the window's close button
@@ -236,24 +329,39 @@ namespace ui_sdl {
         button{ down: bool, button: u8, clicks: u8, x: i32, y: i32 },
         wheel{ dx: f32, dy: f32 },                 // positive dy away from the user
         paste{ text: []u8 },                       // the clipboard, answering Requests.paste; the host's bytes, valid until the next apply_requests
+        theme_changed{ theme: SystemTheme },       // the system's dark or light choice changed (get_system_theme)
         other{ kind: u32 },                        // anything else, by SDL's event type
     }
 
-    // The next event, or null when none is pending. A paste the core asked for comes first.
+    // The next event, or null when none is pending. A paste the core asked for comes first, then
+    // a change of the system's theme.
     fn poll { mut sdl: Sdl, mut host: Host } -> ?Event {
         if let p = take_paste{ &host } { return p }
+        if let c = take_bus_change{ &sdl, &host } { return c }
         let mut raw: RawEvent
         if SDL_PollEvent{ &sdl, event = &raw } == 0 { return null }
+        if let c = take_theme_event{ &sdl, &host, raw } { return c }
         return decode{ &sdl, raw }
     }
 
     // The next event, waiting up to `timeout` milliseconds for one: for a program that draws only
-    // when something happened (or the core asked to animate). Null when none came.
+    // when something happened (or the core asked to animate). Null when none came. On Linux the
+    // wait is cut into LINUX_WATCH_MS pieces, between which the portal's signal is looked for.
     fn wait_event { mut sdl: Sdl, mut host: Host, timeout: i32 } -> ?Event {
         if let p = take_paste{ &host } { return p }
-        let mut raw: RawEvent
-        if SDL_WaitEventTimeout{ &sdl, event = &raw, timeout } == 0 { return null }
-        return decode{ &sdl, raw }
+        let mut left = timeout
+        while true {
+            if let c = take_bus_change{ &sdl, &host } { return c }
+            let piece = if target::OS == Os::linux and host.watch.linux.connection != null and left > LINUX_WATCH_MS { LINUX_WATCH_MS } else { left }
+            let mut raw: RawEvent
+            if SDL_WaitEventTimeout{ &sdl, event = &raw, timeout = piece } != 0 {
+                if let c = take_theme_event{ &sdl, &host, raw } { return c }
+                return decode{ &sdl, raw }
+            }
+            left = left - piece
+            if left <= 0 { break }
+        }
+        return take_bus_change{ &sdl, &host }
     }
 
     fn take_paste { mut host: Host } -> ?Event {
