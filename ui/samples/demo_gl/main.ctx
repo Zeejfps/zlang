@@ -15,7 +15,8 @@
 //   --theme dark|light|system   the theme switch's first position; system follows the OS's choice
 //                     as it changes (headless too: the choice is read once)
 //   --page TITLE      the gallery page shown first (Basic; the others as their stages list them;
-//                     Titles shows the font added a second time as a distance-field face)
+//                     Titles shows the font added a second time as a distance-field face; List
+//                     a hundred thousand rows, on the platform's heap)
 //   --scale S         device pixels a logical unit; in a window, the monitor's scale times S (default 1)
 //   --size WxH        the surface in logical units (default 1040x720)
 //   --script PATH     drive the gallery with a script (ui/test/script.ctx says how they are written),
@@ -31,7 +32,7 @@
 // dropped, no problem recorded), the backend reported no GL error, the font library refused
 // nothing, and every line of the script held; 1 otherwise, saying why.
 
-use std::{Args, Fs, Io, Mem, alloc, arena, io, mem, slice, utf8}
+use std::{Args, Fs, Io, Mem, alloc, arena, heap, io, mem, slice, utf8}
 
 const PROGRAM: []u8 = "demo_gl"
 
@@ -79,7 +80,9 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts:
     }
     let icons = ui_desk::add_icons{ &io, &lib, program = PROGRAM, opts = opts.host }
     let mut log: [16384]u8
-    let code = run{ &io, &fs, &sdl, &lib, face, icons, titles, &heap, opts, lang, log = log[..] } iferr err{ error } {
+    // The list page's rows, which grow while it runs, on the platform's heap.
+    let mut rows_heap = heap::new{ &mem }
+    let code = run{ &io, &fs, &sdl, &lib, face, icons, titles, &heap, rows_heap = &rows_heap, opts, lang, log = log[..] } iferr err{ error } {
         ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
         return 1
     }
@@ -123,7 +126,7 @@ struct Demo {
 
 fn run {
     mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, face: ui_fonts::Face, icons: ?ui_fonts::Face, titles: ui_fonts::Face, mut heap: arena::Arena,
-    opts: Options, lang: l10n::Lang, log: []mut u8,
+    rows_heap: *mut heap::Heap, opts: Options, lang: l10n::Lang, log: []mut u8,
 } -> !i32 {
     let mut desk = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "ui gallery", opts = opts.host, least_width = 0.0, least_height = 0.0, log }
     defer ui_desk::close{ &desk, &sdl }
@@ -138,6 +141,7 @@ fn run {
     let mut g = gallery::make_gallery{ picture }
     g.frames.frame = frame
     g.title_font = ui_fonts::make_font{ &lib, &ui, face = titles }
+    try gallery::give_list_memory{ page = &g.list, heap = rows_heap }
     g.theme = opts.host.theme
     g.system_dark = ui_sdl::get_system_theme{ &sdl, host = &desk.host } == ui_sdl::SystemTheme::dark
     if let title = opts.page {

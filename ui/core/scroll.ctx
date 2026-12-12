@@ -128,29 +128,9 @@ namespace ui {
         values.i[0] = @as(i64, r.x)
         values.i[1] = @as(i64, r.y)
         if region != NO_ID { store_state{ &ui, id = region, values } }
-        r.want_x = r.x
-        r.want_y = r.y
-
-        let mut box = opts.box
-        box.clip = true
-        box.width = opts.box.width ifnull GROW
-        box.height = opts.box.height ifnull GROW
-        let scope = tree::open_element{ &ui, id = region, axis, box, root = null, on_end = scroll::end_region }
-        let element = tree::get_open{ ui }
-        if element == tree::NONE { return scope }
-        let at = @as(usize, element)
-        r.element = element
-        r.order = tree::get_order{ ui }
-        r.padding = ui.tree.elements[at].padding
-        r.parent = scroll::find_open{ ui, order = r.order }
-        if scroll::add_region{ &ui, r } {
-            let size = scroll::get_thickness{ ui }
-            ui.tree.elements[at].padding = scroll::add_gutters{ padding = r.padding, size, bar_x = r.bar_x, bar_y = r.bar_y }
-            ui.tree.elements[at].scroll_x = r.x
-            ui.tree.elements[at].scroll_y = r.y
-        }
-        describe{ &ui, id = region, role = Role::scroll, label = id, value = @as(f32, r.y), flags = 0 }
-        return scope
+        // How far its content moves up this frame: what the wheel and the thumb did.
+        if let l = last { r.moved_y = sub_pixels{ a = r.y, b = l.y } }
+        return scroll::open_region{ &ui, r, label = id, axis, box = opts.box, role = Role::scroll, value = @as(f32, r.y), flags = 0 }
     }
 
     // How the region with `id` stood at the end of the last frame; null when it was not recorded.
@@ -187,6 +167,7 @@ namespace ui {
             let ry = if r.axes != ScrollAxes::horizontal { hy } else { 0 }
             ui.scroll.regions[at].want_x = rx
             ui.scroll.regions[at].want_y = ry
+            ui.scroll.regions[at].moved_y = if let l = scroll::find_last{ ui, id } { sub_pixels{ a = ry, b = l.y } } else { 0 }
             ui.tree.elements[r.element].scroll_x = rx
             ui.tree.elements[r.element].scroll_y = ry
         }
@@ -244,6 +225,9 @@ namespace ui {
         // to its range. `look_x`, `look_y`: its thumb at rest 0, hovered 1, held 2. `press_x`,
         // `press_y`: the offset when a thumb was pressed. `area` is where its element took the
         // pointer and `order` its tree's, and `origin_y` where its content's top was, as emitted.
+        // `moved_y` is how far its content moves up this frame, as foreseen when it was begun (the
+        // wheel, the thumb, a set_scroll): what a long text predicts its place by (lines.ctx).
+        // `list` is its row list's place in `lists`, when it is one (rows.ctx).
         struct Region {
             id: Id = NO_ID, element: u32 = tree::NONE, parent: u32 = tree::NONE, order: u32 = 0,
             axes: ScrollAxes = ScrollAxes::vertical, enabled: bool = true,
@@ -255,7 +239,41 @@ namespace ui {
             max_x: i32 = 0, max_y: i32 = 0, view_w: i32 = 0, view_h: i32 = 0, content_w: i32 = 0, content_h: i32 = 0,
             travel_x: i32 = 0, travel_y: i32 = 0, press_x: i32 = 0, press_y: i32 = 0,
             area: Rect = Rect{ .. }, origin_y: i32 = 0,
+            moved_y: i32 = 0, list: u32 = tree::NONE,
         }
+
+        // A row list's region this frame (rows.ctx, plan section 12.11), kept by its content: with
+        // `pin` its offset is the largest there is; otherwise, with an `anchor` (the element of the
+        // anchor row), the offset puts that element's top `anchor_offset` pixels above the view's
+        // top, whatever the solve made of what is above it. Its rows (`count`), the first and last
+        // recorded (`last` past the end), whether the recording stopped at ROWS_MOST, the anchor
+        // row and its offset, the view's top in the rows' own pixels (`base`, the estimated
+        // content), the column of rows, and the spacers above and below the rows recorded.
+        struct RowRegion {
+            region: u32 = tree::NONE,
+            pin: bool = false, anchor: u32 = tree::NONE, anchor_offset: i32 = 0,
+            count: u32 = 0, first: u32 = 0, last: u32 = 0, capped: bool = false,
+            row: u32 = 0, offset: i32 = 0, base: i64 = 0,
+            content: u32 = tree::NONE, before: i32 = 0, after: i32 = 0,
+        }
+
+        // How many row lists a frame keeps by their content; more scroll as plain regions.
+        const ROW_LISTS: usize = 32
+
+        // A row of a row list as it was recorded (rows.ctx): its list's region, its index and key
+        // in the list's cache then, the version the program gave, its element, and its height once
+        // the frame is solved (finish_frame).
+        struct RowMark { region: Id = NO_ID, index: u32 = 0, key: u64 = 0, version: u32 = 0, element: u32 = tree::NONE, h: i32 = 0 }
+
+        // A long text as it was recorded (lines.ctx): its id, the region it is in (its place in
+        // `regions`, NONE for none), its element, the pixels of its lines it drew (`lo` to `hi`,
+        // from the top of its first line) of all of them (`full`), and the width it was wrapped
+        // at; once solved, its element's top and inner width (`get_text_width`), which its next
+        // frame foresees from.
+        struct TextMark { id: Id = NO_ID, region: u32 = tree::NONE, element: u32 = tree::NONE, lo: i32 = 0, hi: i32 = 0, full: i32 = 0, width: i32 = 0, y: i32 = 0, inner: i32 = 0 }
+
+        // How many long texts a frame lays out and looks at after it is solved.
+        const TEXT_MARKS: usize = 64
 
         // `index` finds a region of `last` by id: open addressing over a power of two at least twice
         // the table, a slot holding a place plus one.
@@ -267,6 +285,12 @@ namespace ui {
             pass: u32,                                  // settle_regions calls this frame
             wheel_x_to: Id, wheel_y_to: Id,             // where this frame's wheel went
             wheel_x: f32, wheel_y: f32,
+            lists: []mut RowRegion, list_count: u32,    // this frame's row lists
+            marks: []mut RowMark, mark_count: u32,      // this frame's rows of row lists
+            last_marks: []mut RowMark, last_mark_count: u32,    // the last finished frame's, measured
+            texts: []mut TextMark, text_count: u32,     // this frame's long texts
+            last_texts: []mut TextMark, last_text_count: u32,   // the last finished frame's, laid out
+            item_region: u32, item_top: i32,            // the row list item opened last: its region, its top foreseen from the view's
         }
 
         // A region is an identified element with a track and a thumb on each axis, so a frame has
@@ -280,9 +304,19 @@ namespace ui {
             let mut slots: usize = 2
             while slots < room * 2 { slots = slots * 2 }
             let index = try alloc::make(u32, S){ realloc, &heap, count = slots }
+            // A row is an identified element with its content: a frame has room for a
+            // thirty-second of its hit regions' worth of rows (272 at the default).
+            let rows_room = @as(usize, cap.hits / 32) + 16
+            let lists = try alloc::make(RowRegion, S){ realloc, &heap, count = ROW_LISTS }
+            let marks = try alloc::make(RowMark, S){ realloc, &heap, count = rows_room }
+            let last_marks = try alloc::make(RowMark, S){ realloc, &heap, count = rows_room }
+            let texts = try alloc::make(TextMark, S){ realloc, &heap, count = TEXT_MARKS }
+            let last_texts = try alloc::make(TextMark, S){ realloc, &heap, count = TEXT_MARKS }
             return State{
                 regions, count = 0, last, last_count = 0, open, open_count = 0, index, pass = 0,
                 wheel_x_to = NO_ID, wheel_y_to = NO_ID, wheel_x = 0.0, wheel_y = 0.0,
+                lists, list_count = 0, marks, mark_count = 0, last_marks, last_mark_count = 0, texts, text_count = 0, last_texts, last_text_count = 0,
+                item_region = tree::NONE, item_top = 0,
             }
         }
 
@@ -291,7 +325,98 @@ namespace ui {
             ui.scroll.count = 0
             ui.scroll.open_count = 0
             ui.scroll.pass = 0
+            ui.scroll.list_count = 0
+            ui.scroll.mark_count = 0
+            ui.scroll.text_count = 0
+            ui.scroll.item_region = tree::NONE
+            ui.scroll.item_top = 0
             route_wheel{ &ui }
+        }
+
+        // Opens the region `r` describes, laid out by `box` (GROW on both axes unless it sizes it;
+        // it always clips), its content along `axis`; a node of `role` labelled `label` with
+        // `value` and `flags`. What begin_scroll_with and a row list share.
+        fn open_region { mut ui: Ui, r: Region, label: []u8, axis: Axis, box: Box, role: Role, value: f32, flags: u8 } -> Scope {
+            let mut g = r
+            g.want_x = g.x
+            g.want_y = g.y
+            let mut b = box
+            b.clip = true
+            b.width = box.width ifnull GROW
+            b.height = box.height ifnull GROW
+            let scope = tree::open_element{ &ui, id = g.id, axis, box = b, root = null, on_end = end_region }
+            let element = tree::get_open{ ui }
+            if element == tree::NONE { return scope }
+            let at = @as(usize, element)
+            g.element = element
+            g.order = tree::get_order{ ui }
+            g.padding = ui.tree.elements[at].padding
+            g.parent = find_open{ ui, order = g.order }
+            if add_region{ &ui, r = g } {
+                let size = get_thickness{ ui }
+                ui.tree.elements[at].padding = add_gutters{ padding = g.padding, size, bar_x = g.bar_x, bar_y = g.bar_y }
+                ui.tree.elements[at].scroll_x = g.x
+                ui.tree.elements[at].scroll_y = g.y
+            }
+            describe{ &ui, id = g.id, role, label, value, flags }
+            return scope
+        }
+
+        // The long text `id` as the last frame laid it out; null when it had none.
+        fn find_last_text { ui: Ui, id: Id } -> ?TextMark {
+            if id == NO_ID { return null }
+            for k in ui.scroll.last_texts[..@as(usize, ui.scroll.last_text_count)] { if k.id == id { return k } }
+            return null
+        }
+
+        // A long text's inner width as the layout gave it, held at 0: what it is broken at.
+        fn get_text_width { e: tree::Element } -> i32 {
+            return pick_max_i32{ a = 0, b = hold_pixels{ v = @as(i64, e.w) - @as(i64, e.padding.left) - @as(i64, e.padding.right) } }
+        }
+
+        // Adds the row list of region `region` (its place in `regions`) and gives the region its
+        // place; false, and one drop counted, when the table is full.
+        fn add_list { mut ui: Ui, list: RowRegion } -> bool {
+            let n = @as(usize, ui.scroll.list_count)
+            if n >= ui.scroll.lists.len or list.region >= ui.scroll.count {
+                report_drop{ &ui, kind = ProblemKind::hits_full }
+                return false
+            }
+            ui.scroll.lists[n] = list
+            ui.scroll.list_count = ui.scroll.list_count + 1
+            ui.scroll.regions[list.region].list = @as(u32, n)
+            return true
+        }
+
+        // The row list of region `at` (its place in `regions`); null when it is no row list.
+        fn find_list { ui: Ui, at: u32 } -> ?u32 {
+            if at >= ui.scroll.count { return null }
+            let k = ui.scroll.regions[at].list
+            return if k < ui.scroll.list_count { k } else { null }
+        }
+
+        // Notes a row of the row list open now; a row past the table's room is drawn but not
+        // measured, and counted.
+        fn add_mark { mut ui: Ui, mark: RowMark } {
+            let n = @as(usize, ui.scroll.mark_count)
+            if n >= ui.scroll.marks.len {
+                report_drop{ &ui, kind = ProblemKind::hits_full }
+                return
+            }
+            ui.scroll.marks[n] = mark
+            ui.scroll.mark_count = ui.scroll.mark_count + 1
+        }
+
+        // Notes a long text, to be looked at once the frame is solved; one past the table's room
+        // is drawn as foreseen and counted as dropped (it is not looked at).
+        fn add_text_mark { mut ui: Ui, mark: TextMark } {
+            let n = @as(usize, ui.scroll.text_count)
+            if n >= ui.scroll.texts.len {
+                report_drop{ &ui, kind = ProblemKind::hits_full }
+                return
+            }
+            ui.scroll.texts[n] = mark
+            ui.scroll.text_count = ui.scroll.text_count + 1
         }
 
         // An offset from the state table: 0 to MAX_PIXELS.
@@ -588,8 +713,21 @@ namespace ui {
             let view_h = get_inner{ e, wide = false }
             let max_x = if wide { pick_max_i32{ a = 0, b = sub_pixels{ a = e.content_w, b = view_w } } } else { 0 }
             let max_y = if tall { pick_max_i32{ a = 0, b = sub_pixels{ a = e.content_h, b = view_h } } } else { 0 }
+            // Kept by its content: at its end, or an element's top where it was asked.
+            let mut want_y = r.want_y
+            if r.list < ui.scroll.list_count {
+                let g = ui.scroll.lists[r.list]
+                if g.pin {
+                    want_y = max_y
+                } else if g.anchor != tree::NONE and g.anchor < ui.tree.count {
+                    let top = @as(i64, e.y) + @as(i64, e.padding.top) - @as(i64, e.scroll_y)
+                    want_y = hold_pixels{ v = @as(i64, ui.tree.elements[g.anchor].y) - top + @as(i64, g.anchor_offset) }
+                }
+            }
             let x = clamp_i32{ v = r.want_x, lo = 0, hi = max_x }
-            let y = clamp_i32{ v = r.want_y, lo = 0, hi = max_y }
+            let y = clamp_i32{ v = want_y, lo = 0, hi = max_y }
+            // A row list's next frame reads what its anchor asked for, to see the end held it.
+            if r.list < ui.scroll.list_count { ui.scroll.regions[at].want_y = want_y }
             ui.tree.elements[el].scroll_x = x
             ui.tree.elements[el].scroll_y = y
             ui.scroll.regions[at].x = x
@@ -600,7 +738,7 @@ namespace ui {
             ui.scroll.regions[at].view_h = view_h
             ui.scroll.regions[at].content_w = e.content_w
             ui.scroll.regions[at].content_h = e.content_h
-            write_offsets{ &ui, id = r.id, x, y, cut_x = x != r.want_x, cut_y = y != r.want_y }
+            write_offsets{ &ui, id = r.id, x, y, cut_x = x != r.want_x, cut_y = y != want_y }
             place_bars{ &ui, at, size }
         }
 
@@ -721,10 +859,59 @@ namespace ui {
 
         // ---- after the frame
 
-        // Each region's hit area and its content's top as emitted; then this frame's regions are
-        // the last frame's, found by id through `index`.
+        // Whether every row list's rows and every long text's lines that were recorded cover what
+        // shows of them in the solved frame. A row list that stopped at ROWS_MOST, and a long text
+        // that drew to its end, cover what they can.
+        fn is_covered { ui: Ui } -> bool {
+            for g in ui.scroll.lists[..@as(usize, ui.scroll.list_count)] {
+                if g.region >= ui.scroll.count or g.content >= ui.tree.count or g.capped { continue }
+                let r = ui.scroll.regions[g.region]
+                let c = ui.tree.elements[g.content]
+                let lo = @as(i64, r.y) - @as(i64, r.padding.top)
+                let hi = @as(i64, r.y) + @as(i64, r.view_h) + @as(i64, r.padding.bottom)
+                let rows_lo = @as(i64, g.before)
+                let rows_hi = @as(i64, c.h) - @as(i64, g.after)
+                if g.first > 0 and lo < rows_lo { return false }
+                if g.last < g.count and hi > rows_hi { return false }
+            }
+            for k in ui.scroll.texts[..@as(usize, ui.scroll.text_count)] {
+                if k.element >= ui.tree.count { continue }
+                let e = ui.tree.elements[k.element]
+                if k.inner != k.width { return false }
+                // What shows: the part of it inside its region's area (where the region is
+                // drawn, cut to what is around it), as the long text foresaw from; else the surface.
+                let mut view_lo: i64 = 0
+                let mut view_hi = @as(i64, ui.draw.height)
+                if k.region < ui.scroll.count {
+                    let a = ui.scroll.regions[k.region].area
+                    view_lo = @as(i64, a.y)
+                    view_hi = @as(i64, a.y) + @as(i64, a.h)
+                }
+                let top = @as(i64, e.y) + @as(i64, e.padding.top)
+                let shown_lo = (if view_lo > @as(i64, e.y) { view_lo } else { @as(i64, e.y) }) - top
+                let bottom = @as(i64, e.y) + @as(i64, e.h)
+                let shown_hi = (if view_hi < bottom { view_hi } else { bottom }) - top
+                if shown_hi <= shown_lo { continue }
+                if k.lo > 0 and shown_lo < @as(i64, k.lo) { return false }
+                if k.hi < k.full and shown_hi > @as(i64, k.hi) { return false }
+            }
+            return true
+        }
+
+        // Each region's hit area and its content's top as emitted, each row list row's height and
+        // whether what was recorded covered what shows (a frame more is asked for where it did
+        // not: rows.ctx and lines.ctx foresee it from the last frame); then this frame's regions
+        // and rows are the last frame's, the regions found by id through `index`.
         fn finish_frame { mut ui: Ui } {
             let count = @as(usize, ui.scroll.count)
+            for &m in ui.scroll.marks[..@as(usize, ui.scroll.mark_count)] {
+                m.h = if m.element < ui.tree.count { ui.tree.elements[m.element].h } else { 0 }
+            }
+            let marks = ui.scroll.marks
+            ui.scroll.marks = ui.scroll.last_marks
+            ui.scroll.last_marks = marks
+            ui.scroll.last_mark_count = ui.scroll.mark_count
+            ui.scroll.mark_count = 0
             if count > 0 or ui.scroll.last_count > 0 {
                 for &s in ui.scroll.index { s = 0 }
             }
@@ -746,6 +933,20 @@ namespace ui {
                     ui.scroll.regions[slot - 1].order = h.order
                 }
             }
+            // With the regions' areas known: the long texts as laid out, and whether what was
+            // recorded covered what shows; then they are the last frame's.
+            for &k in ui.scroll.texts[..@as(usize, ui.scroll.text_count)] {
+                if k.element >= ui.tree.count { continue }
+                let e = ui.tree.elements[k.element]
+                k.y = e.y
+                k.inner = get_text_width{ e }
+            }
+            if not is_covered{ ui } { set_animating{ &ui } }
+            let texts = ui.scroll.texts
+            ui.scroll.texts = ui.scroll.last_texts
+            ui.scroll.last_texts = texts
+            ui.scroll.last_text_count = ui.scroll.text_count
+            ui.scroll.text_count = 0
             let done = ui.scroll.regions
             ui.scroll.regions = ui.scroll.last
             ui.scroll.last = done

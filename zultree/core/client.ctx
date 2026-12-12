@@ -22,8 +22,9 @@ namespace client {
 
     // An entry of a transcript: what it is, its text, and for an agent's text, reasoning or tool,
     // the item it is (proto::Event's `item`) and whether it is whole. A turn's end has no text but
-    // what the turn came to (`ended`), which a client writes in its own words.
-    struct Entry { kind: Kind, text: list::List(u8, heap::Heap), item: u32, whole: bool, failed: bool, ended: ?TurnEnded = null }
+    // what the turn came to (`ended`), which a client writes in its own words. `version` counts
+    // its changes (a piece added, the whole set, a tool's end), so a window redoes only what changed.
+    struct Entry { kind: Kind, text: list::List(u8, heap::Heap), item: u32, whole: bool, failed: bool, ended: ?TurnEnded = null, version: u32 = 0 }
 
     // How a turn ended: its number, how, and what it used (no cost from Codex).
     struct TurnEnded { turn: u32, end: proto::TurnEnd, input_tokens: u64, output_tokens: u64, cost_usd: ?f64 }
@@ -315,6 +316,8 @@ namespace client {
             }
             tool_ended{ item, output, failed } => {
                 let e = find_open{ entries, kind = Kind::tool, item } ifnull { return }
+                // A new version before any change: one that fails part way has changed too.
+                e.version = e.version +% 1
                 try add_text{ text = &e.text, bytes = "\n→ " }
                 try add_output{ client, text = &e.text, output }
                 e.whole = true
@@ -322,7 +325,7 @@ namespace client {
             }
             turn_ended{ turn, end, usage } => {
                 try list::push{ list = &entries, item = Entry{ kind = Kind::turn, text = new_text{ client }, item = 0, whole = true, failed = false,
-                    ended = TurnEnded{ turn, end, input_tokens = usage.input_tokens, output_tokens = usage.output_tokens, cost_usd = usage.cost_usd } } }
+                    ended = TurnEnded{ turn, end, input_tokens = usage.input_tokens, output_tokens = usage.output_tokens, cost_usd = usage.cost_usd }, .. } }
             }
             error{ text } => { try add_entry{ client, &entries, kind = Kind::error, item = 0, whole = true, text } }
             else => {}
@@ -331,6 +334,7 @@ namespace client {
 
     fn add_piece { client: Client, mut entries: list::List(Entry, heap::Heap), kind: Kind, item: u32, text: []u8 } -> ! {
         if let e = find_open{ entries, kind, item } {
+            e.version = e.version +% 1
             try add_text{ text = &e.text, bytes = text }
             return
         }
@@ -339,6 +343,7 @@ namespace client {
 
     fn set_whole { client: Client, mut entries: list::List(Entry, heap::Heap), kind: Kind, item: u32, text: []u8 } -> ! {
         if let e = find_open{ entries, kind, item } {
+            e.version = e.version +% 1
             try set_text{ text = &e.text, bytes = text }
             e.whole = true
             return

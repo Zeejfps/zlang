@@ -1,0 +1,224 @@
+// The long text (plan section 12.11): a megabyte of wrapped text that draws only the lines in view,
+// from breaks the program keeps, in a row list's row and in a plain scroll region.
+//
+// The tests' font is 7 pixels a character and 14 a line at scale 1, so a 390-pixel row holds 55
+// characters a line.
+
+use std::{Mem, Test, heap, list}
+
+// ---- the scene: three rows, the middle one the long text
+
+struct Long {
+    cache: ui::RowCache,
+    text: list::List(u8, heap::Heap),
+    lines: ui::TextLines,
+    version: u32,
+    list: ui::RowList,
+    plain: bool,                                // in a plain scroll region, not a row list
+}
+
+// About `bytes` bytes of words in lines of a few sentences, numbered so each line's text differs.
+fn make_text { heap: *mut heap::Heap, bytes: usize } -> !list::List(u8, heap::Heap) {
+    let mut text = list::new(u8){ realloc = heap::alloc, heap }
+    try list::reserve{ list = &text, extra = bytes + 64 }
+    let words: [8][]u8 = ["alpha ", "bravo ", "charlie ", "delta ", "echo ", "foxtrot ", "golf ", "hotel "]
+    let mut k: usize = 0
+    while text.len < bytes {
+        for c in words[k % 8] { try list::push{ list = &text, item = c } }
+        if k % 37 == 36 { try list::push{ list = &text, item = '\n' } }
+        k = k + 1
+    }
+    return text
+}
+
+fn make_long { heap: *mut heap::Heap, bytes: usize } -> !Long {
+    let mut s = Long{
+        cache = ui::make_row_cache{ heap, guess = 20.0, follow = false },
+        text = try make_text{ heap, bytes }, lines = ui::make_text_lines{ heap }, version = 1,
+        list = ui::RowList{ .. }, plain = false,
+    }
+    try ui::insert_rows{ rows = &s.cache, at = 0, keys = [10, 11, 12] }
+    return s
+}
+
+fn show_long { mut ui: ui::Ui, mut s: Long } {
+    let text = list::items{ list = s.text }
+    if s.plain {
+        let scroll = ui::begin_scroll{ &ui, id = "page", opts = ui::Opts{ .. } }
+        ui::add_long_text{ &ui, id = "text", text, style = ui::TextStyle{ .. }, box = ui::Box{ .. }, lines = &s.lines, version = s.version }
+        ui::end{ &ui, scope = scroll }
+        return
+    }
+    let lst = ui::begin_row_list{ &ui, id = "list", rows = &s.cache, opts = ui::Opts{ .. } }
+    s.list = lst
+    for i in lst.first..lst.last {
+        let item = ui::begin_list_item{ &ui, rows = s.cache, index = i, version = if i == 1 { s.version } else { 0 }, box = ui::Box{ .. } }
+        if i == 1 {
+            ui::add_long_text{ &ui, id = "text", text, style = ui::TextStyle{ .. }, box = ui::Box{ .. }, lines = &s.lines, version = s.version }
+        } else {
+            let b = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 40.0 }, .. } }
+            ui::end{ &ui, scope = b }
+        }
+        ui::end{ &ui, scope = item.scope }
+    }
+    ui::end{ &ui, scope = lst.scope }
+}
+
+// What the frame drew of the long text: its lines (text shapes), the top of the first and the
+// bottom of the last, and whether each is the text its place in the breaks says.
+struct Drawn { count: u32, top: i32, bottom: i32, right: bool }
+
+fn read_drawn { ui: ui::Ui, s: Long, origin: i32 } -> Drawn {
+    let whole = list::items{ list = s.text }
+    let all = list::items{ list = s.lines.lines }
+    let mut out = Drawn{ count = 0, top = 1000000000, bottom = -1000000000, right = true }
+    for i in 0..@as(usize, ui.draw.count) {
+        let text{ y, text } = ui.draw.cmds[i] else { continue }
+        out.count = out.count + 1
+        if y < out.top { out.top = y }
+        if y + 14 > out.bottom { out.bottom = y + 14 }
+        // Line k is k * 14 below the text's top.
+        let k = (y - origin) / 14
+        if k < 0 or @as(usize, k) >= all.len {
+            out.right = false
+            continue
+        }
+        let line = all[@as(usize, k)]
+        if ui::get_text{ ui, span = text } != whole[line.start..line.end] { out.right = false }
+    }
+    return out
+}
+
+// A megabyte in a row: the frame draws only the lines in view and a view's worth on each side,
+// each its right text, at the top of the row and deep inside it, with nothing dropped; the breaks
+// are made once.
+#test
+fn draws_only_the_lines_in_view_of_a_megabyte { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = try make_long{ heap = &h, bytes = 1048576 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_long{ &s, _ } }
+    let n = ui::count_text_lines{ lines = s.lines }
+    @expect(&t, n > 19000)
+    // Broken at the surface's width first, then at the row's once the bar took its room.
+    @expect(&t, s.lines.breaks == 2)
+    @expect(&t, s.lines.width == 390)
+    @expect(&t, ui::get_row_height{ rows = s.cache, index = 1 } == @as(i32, n) * 14)
+    // The row's top at 40: lines from 40 to the view's end, and a view below.
+    let top = find_rect{ ui = w.ui, path = "list/#11" }
+    @expect(&t, top.y == 40)
+    let first = read_drawn{ ui = w.ui, s, origin = top.y }
+    @expect(&t, first.right)
+    @expect(&t, first.top == 40)
+    @expect(&t, first.bottom >= 300)
+    @expect(&t, first.count < 70)
+    // Half way in.
+    s.cache.anchor = 1
+    s.cache.offset = @as(i32, n / 2) * 14 + 5
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_long{ &s, _ } }
+    let mid = find_rect{ ui = w.ui, path = "list/#11" }
+    @expect(&t, mid.y == -(@as(i32, n / 2) * 14 + 5))
+    let deep = read_drawn{ ui = w.ui, s, origin = mid.y }
+    @expect(&t, deep.right)
+    @expect(&t, deep.top <= 0)
+    @expect(&t, deep.bottom >= 300)
+    @expect(&t, deep.count < 70)
+    @expect(&t, s.lines.breaks == 2)
+    @expect(&t, w.ui.stats.elements < 100)
+    @expect(&t, is_clean{ ui = w.ui })
+    // The wheel down three notches: the lines follow at once, with no frame asked for.
+    _ = ui_test::move_pointer{ ui = &w.ui, x = 100, y = 100 }
+    _ = ui_test::turn_wheel{ ui = &w.ui, dx = 0.0, dy = -3.0 }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_long{ &s, _ } }
+    @expect(&t, not w.d.requests.animating)
+    let moved = read_drawn{ ui = w.ui, s, origin = find_rect{ ui = w.ui, path = "list/#11" }.y }
+    @expect(&t, moved.right and moved.top <= 0 and moved.bottom >= 300)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// Text that only grew is broken again from its old last line, to the same breaks a whole break
+// gives; text that changed is broken whole; the same version is not broken again; another width
+// breaks it again, and the frame after asks for no other.
+#test
+fn breaks_again_only_what_changed { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = try make_long{ heap = &h, bytes = 20000 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_long{ &s, _ } }
+    let first = s.lines.breaks
+    let old_len = s.text.len
+    let old_lines = ui::count_text_lines{ lines = s.lines }
+    for c in "and more words that streamed in after the rest" { try list::push{ list = &s.text, item = c } }
+    s.version = 2
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_long{ &s, _ } }
+    @expect(&t, s.lines.breaks == first + 1)
+    @expect(&t, s.lines.from > 0 and s.lines.from < old_len)
+    @expect(&t, ui::count_text_lines{ lines = s.lines } >= old_lines)
+    // The same breaks as a whole break of the text gives.
+    let mut whole = ui::make_text_lines{ heap = &h }
+    let mut check = Long{ cache = s.cache, text = s.text, lines = whole, version = 2, list = ui::RowList{ .. }, plain = false }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_long{ s = &check, _ } }
+    whole = check.lines
+    @expect(&t, whole.from == 0)
+    @expect(&t, list::items{ list = whole.lines } == list::items{ list = s.lines.lines })
+    // A change that is not an addition: broken whole.
+    list::items{ list = s.text }[10] = 'X'
+    s.version = 3
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_long{ &s, _ } }
+    @expect(&t, s.lines.from == 0)
+    let breaks = s.lines.breaks
+    ui_test::step_frames{ d = &w.d, ui = &w.ui, show = show_long{ &s, _ }, count = 3 }
+    @expect(&t, s.lines.breaks == breaks)
+    // Another width.
+    w.d.info.width = 260
+    let frames = settle{ d = &w.d, ui = &w.ui, show = show_long{ &s, _ } }
+    @expect(&t, frames <= 3)
+    @expect(&t, s.lines.width == 250)
+    @expect(&t, not w.d.requests.animating)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// In a plain scroll region too: a megabyte, the wheel down, the lines in view drawn.
+#test
+fn draws_the_lines_in_view_in_a_scroll_region { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = try make_long{ heap = &h, bytes = 1048576 }
+    s.plain = true
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_long{ &s, _ } }
+    _ = ui_test::move_pointer{ ui = &w.ui, x = 100, y = 100 }
+    for _ in 0..5 {
+        _ = ui_test::turn_wheel{ ui = &w.ui, dx = 0.0, dy = -7.0 }
+        ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_long{ &s, _ } }
+        @expect(&t, not w.d.requests.animating)
+        let view = ui::get_scroll{ ui = w.ui, id = ui::make_id{ ui = w.ui, name = "page" } } ifnull ui::ScrollView{ .. }
+        let drawn = read_drawn{ ui = w.ui, s, origin = -view.y }
+        @expect(&t, drawn.right and drawn.top <= 0 and drawn.bottom >= 300 and drawn.count < 70)
+    }
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// A text whose lines are more than MAX_PIXELS high shows what fits and counts the rest dropped.
+#test
+fn holds_a_text_taller_than_the_layout { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = try make_long{ heap = &h, bytes = 0 }
+    s.plain = true
+    // 20000 empty lines at 100000 pixels each.
+    for _ in 0..20000 { try list::push{ list = &s.text, item = '\n' } }
+    let tall = show_tall{ &s, _ }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = tall }
+    @expect(&t, w.ui.stats.dropped == 1)
+    @expect(&t, ui::count_text_lines{ lines = s.lines } == 20001)
+    let r = ui::get_rect{ ui = w.ui, id = ui::make_id{ ui = w.ui, name = "text" } } ifnull ui::Rect{ .. }
+    @expect(&t, r.h <= ui::MAX_PIXELS and r.h > ui::MAX_PIXELS - 200000)
+}
+
+fn show_tall { mut ui: ui::Ui, mut s: Long } {
+    ui::add_long_text{ &ui, id = "text", text = list::items{ list = s.text }, style = ui::TextStyle{ size = 100000.0, .. }, box = ui::Box{ .. }, lines = &s.lines, version = 1 }
+}

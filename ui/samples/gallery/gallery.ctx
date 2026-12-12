@@ -6,7 +6,8 @@
 // (stage 10), page_windows.ctx (stage 11), page_data.ctx (stage 12), page_frames.ctx (9-slice
 // frames, plan section 11.1), page_titles.ctx (text in a distance-field face, in `title_font`,
 // which the host sets), page_motion.ctx (tweens and transforms, plan section 11.2), page_split.ctx
-// (the splitter, plan section 12.3), page_dock.ctx (docking, plan section 12.4). Each page file declares its title, whether it is listed, its state and its `show_*` function; the switcher lists the pages
+// (the splitter, plan section 12.3), page_dock.ctx (docking, plan section 12.4), page_list.ctx (the
+// row list, plan section 12.11, whose memory the host gives: give_list_memory). Each page file declares its title, whether it is listed, its state and its `show_*` function; the switcher lists the pages
 // that are listed, so a page is added by its own file alone. Above the pages: the theme switch,
 // and in the corner what the last frame came to (shapes, drops, problems), which a well-formed
 // frame keeps at no drops and no problems (plan section 2.11).
@@ -35,6 +36,7 @@ namespace gallery {
         motion: MotionPage,
         split: SplitPage,
         dock: DockPage,
+        list: ListPage,             // its rows are memory the host gives (give_list_memory); without it the page says so
     }
 
     // A gallery in the dark theme on its first page, the system's choice taken as dark until the
@@ -46,15 +48,15 @@ namespace gallery {
             page = 0, theme = ui::ThemeChoice::dark, system_dark = true, shown_dark = null, stats = ui::Stats{ .. },
             basic = make_basic_page{ picture }, text = make_text_page{}, windows = make_windows_page{}, data = make_data_page{},
             frames = make_frames_page{},
-            titles = make_titles_page{}, title_font = null, motion = make_motion_page{}, split = make_split_page{}, dock = make_dock_page{},
+            titles = make_titles_page{}, title_font = null, motion = make_motion_page{}, split = make_split_page{}, dock = make_dock_page{}, list = make_list_page{},
         }
     }
 
     // The pages in the switcher's order: their titles, and which are listed.
-    const PAGE_COUNT: u32 = 9
+    const PAGE_COUNT: u32 = 10
 
     fn get_page_title { page: u32 } -> []u8 {
-        return match page { 0 => BASIC_PAGE_TITLE, 1 => TEXT_PAGE_TITLE, 2 => WINDOWS_PAGE_TITLE, 3 => DATA_PAGE_TITLE, 4 => FRAMES_PAGE_TITLE, 5 => TITLES_PAGE_TITLE, 6 => MOTION_PAGE_TITLE, 7 => SPLIT_PAGE_TITLE, else => DOCK_PAGE_TITLE }
+        return match page { 0 => BASIC_PAGE_TITLE, 1 => TEXT_PAGE_TITLE, 2 => WINDOWS_PAGE_TITLE, 3 => DATA_PAGE_TITLE, 4 => FRAMES_PAGE_TITLE, 5 => TITLES_PAGE_TITLE, 6 => MOTION_PAGE_TITLE, 7 => SPLIT_PAGE_TITLE, 8 => DOCK_PAGE_TITLE, else => LIST_PAGE_TITLE }
     }
 
     // A page's title as the switcher shows it, in the language; get_page_title is the name
@@ -62,12 +64,12 @@ namespace gallery {
     fn get_page_label { lang: l10n::Lang, page: u32 } -> []u8 {
         return match page {
             0 => tr::page_basic{ lang }, 1 => tr::page_text{ lang }, 2 => tr::page_windows{ lang }, 3 => tr::page_data{ lang },
-            4 => tr::page_frames{ lang }, 5 => tr::page_titles{ lang }, 6 => tr::page_motion{ lang }, 7 => tr::page_split{ lang }, else => tr::page_dock{ lang },
+            4 => tr::page_frames{ lang }, 5 => tr::page_titles{ lang }, 6 => tr::page_motion{ lang }, 7 => tr::page_split{ lang }, 8 => tr::page_dock{ lang }, else => tr::page_list{ lang },
         }
     }
 
     fn is_page_listed { page: u32 } -> bool {
-        return match page { 0 => BASIC_PAGE_LISTED, 1 => TEXT_PAGE_LISTED, 2 => WINDOWS_PAGE_LISTED, 3 => DATA_PAGE_LISTED, 4 => FRAMES_PAGE_LISTED, 5 => TITLES_PAGE_LISTED, 6 => MOTION_PAGE_LISTED, 7 => SPLIT_PAGE_LISTED, else => DOCK_PAGE_LISTED }
+        return match page { 0 => BASIC_PAGE_LISTED, 1 => TEXT_PAGE_LISTED, 2 => WINDOWS_PAGE_LISTED, 3 => DATA_PAGE_LISTED, 4 => FRAMES_PAGE_LISTED, 5 => TITLES_PAGE_LISTED, 6 => MOTION_PAGE_LISTED, 7 => SPLIT_PAGE_LISTED, 8 => DOCK_PAGE_LISTED, else => LIST_PAGE_LISTED }
     }
 
     // The listed page titled `title`; null when no listed page has that title.
@@ -112,7 +114,8 @@ namespace gallery {
             5 => show_titles_page{ &ui, page = &g.titles, font = g.title_font }
             6 => show_motion_page{ &ui, page = &g.motion }
             7 => show_split_page{ &ui, page = &g.split }
-            else => show_dock_page{ &ui, page = &g.dock }
+            8 => show_dock_page{ &ui, page = &g.dock }
+            else => show_list_page{ &ui, page = &g.list }
         }
         ui::end{ &ui, scope = scroll }
         ui::add_separator{ &ui, opts }
@@ -147,13 +150,26 @@ namespace gallery {
         ui::end{ &ui, scope = header }
     }
 
-    // The page switcher: a button a listed page, the one shown marked by its look.
+    // The page switcher: a button a listed page, the one shown marked by its look; on rows of
+    // as many as fit the surface's width (a longer language takes two).
     fn show_page_buttons { mut ui: ui::Ui, mut g: Gallery } {
         let lang = ui.lang
         let t = ui.theme
-        let pages = ui::begin_row{ &ui, opts = ui::Opts{ id = "pages", box = ui::Box{ gap = t.gap * 0.5, .. }, .. } }
+        let room = ui::sub_pixels{ a = ui.info.width, b = 2 * ui::to_pixels{ ui, length = t.padding * 2.0 } }
+        let gap = ui::to_pixels{ ui, length = t.gap * 0.5 }
+        let button = 2 * ui::to_pixels{ ui, length = t.padding * 1.5 } + 2 * ui::to_pixels{ ui, length = t.border_width }
+        let mut taken: i32 = 0
+        let column = ui::begin_column{ &ui, opts = ui::Opts{ id = "pages", box = ui::Box{ gap = t.gap * 0.5, .. }, .. } }
+        let mut pages = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ gap = t.gap * 0.5, .. }, .. } }
         for page in 0..PAGE_COUNT {
             if not is_page_listed{ page } { continue }
+            let width = measure_pixels{ &ui, text = get_page_label{ lang, page }, size = t.font_size } + button
+            if taken > 0 and taken + gap + width > room {
+                ui::end{ &ui, scope = pages }
+                pages = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ gap = t.gap * 0.5, .. }, .. } }
+                taken = 0
+            }
+            taken = if taken > 0 { taken + gap + width } else { width }
             // The page shown is marked by its button's look, changed through its box.
             let mut box = ui::Box{ .. }
             if page == g.page {
@@ -163,6 +179,7 @@ namespace gallery {
             if ui::add_button{ &ui, label = get_page_label{ lang, page }, opts = ui::Opts{ box, tip = tr::gallery_show_page{ lang }, .. } } { g.page = page }
         }
         ui::end{ &ui, scope = pages }
+        ui::end{ &ui, scope = column }
     }
 
     // The pixels the header takes on one row: the title, the page buttons (their text and a

@@ -1,0 +1,274 @@
+// ui: the long text (plan section 12.11): wrapped text of any length whose lines are broken once
+// into a cache the program owns, `TextLines`, and of which only the lines in view are drawn, so a
+// megabyte of text costs a frame the lines it shows and never fills the frame's buffers (`lines`,
+// `text`, the elements): the breaks are the program's memory, a drawn line is a paint, and its
+// bytes are the only ones copied into the frame's text.
+//
+// The breaks belong to the width, the font, its size and the program's version of the text (and
+// its length): when one of them changes the text is broken again. A new version that only adds to
+// the end of the text (the same bytes before, as a hash of them says) is broken again from the
+// last line that follows a space or a newline (find_restart), so text that streams in costs what
+// came, and the breaks are those a whole break gives.
+//
+// The element is as high as all its lines. The lines drawn are those the view shows, foreseen at
+// the frame's start: the element's place in the last frame moved by what its scroll region moves
+// this frame (the wheel, the thumb; a row list's anchor), or, the first time, its row's place
+// (begin_list_item) or the view's top; with a view's height more above and below. The width it is
+// broken at is the element's in the last frame (the first time, its region's view). Once the frame
+// is solved, a text that did not draw what shows of it, or was broken at another width than it
+// got, asks for another frame (ui/core/scroll.ctx, is_covered), which foresees from this one.
+//
+// A text taller than MAX_PIXELS shows the lines that fit in it; the others are counted as dropped
+// (`lines_full`), as is a text whose breaks found no memory.
+
+use std::{heap, list}
+
+namespace ui {
+    // A text's line breaks, on the program's heap. `width`, `size`, `font`, `version` and `len` are
+    // what they were broken for, `hash` the text's bytes then (FNV-1a), `ready` false until the
+    // first time. `breaks` counts the times it was broken, `from` the byte the last one started at.
+    struct TextLines {
+        lines: list::List(text::Line, heap::Heap),
+        width: i32 = -1, size: i32 = 0, font: Font = Font{ .. }, version: u32 = 0, len: usize = 0, hash: u64 = 0, ready: bool = false,
+        breaks: u32 = 0, from: usize = 0,
+    }
+
+    // How many lines the breaks grow by at a time.
+    const LINES_CHUNK: usize = 1024
+
+    // Empty breaks on `heap`, which must outlive them.
+    fn make_text_lines { heap: *mut heap::Heap } -> TextLines {
+        return TextLines{ lines = list::new(text::Line){ realloc = heap::alloc, heap }, .. }
+    }
+
+    fn free_text_lines { mut lines: TextLines } {
+        list::free{ list = &lines.lines }
+        lines.ready = false
+    }
+
+    // How many lines `lines` holds (as last broken).
+    fn count_text_lines { lines: TextLines } -> usize {
+        return lines.lines.len
+    }
+
+    // `text`, wrapped, in `style` (as add_text's), laid out by `box` (GROW across unless it says;
+    // its height is the lines'), its breaks kept in `lines`, its content `version` (the program's:
+    // a new one breaks it again). `id` names it in the id scope open now, which it needs to find
+    // where it was.
+    fn add_long_text { mut ui: Ui, id: []u8, text: []u8, style: TextStyle, box: Box, mut lines: TextLines, version: u32 } {
+        if not tree::can_record{ &ui } { return }
+        let font = style.font ifnull ui.theme.font
+        let size = to_font_size{ ui, size = style.size ifnull ui.theme.font_size }
+        let color = style.color ifnull ui.theme.text
+        if not draw::has_font{ list = ui.draw, font } {
+            report_problem{ &ui, kind = ProblemKind::unknown_font, id = NO_ID }
+            return
+        }
+        let lh = @as(i64, pick_max_i32{ a = 1, b = text::get_line_metrics{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size }.height })
+        let own = make_id{ ui, name = id }
+        let pad = to_pixel_sides{ ui, insets = box.padding ifnull Insets{ .. } }
+        let pads_x = @as(i64, pad.left) + @as(i64, pad.right)
+        let pads_y = @as(i64, pad.top) + @as(i64, pad.bottom)
+        // Where it was laid out in the last frame (as the layout left it: its top and its inner
+        // width, held at 0), which the check after the solve compares with too.
+        let last = scroll::find_last_text{ ui, id = own }
+        let at = scroll::find_open{ ui, order = tree::get_order{ ui } }
+        let seen: ?scroll::Region = if at != tree::NONE { scroll::find_last{ ui, id = ui.scroll.regions[at].id } } else { null }
+
+        // The width to break at: the element's in the last frame, else its region's view's.
+        let mut width = hold_pixels{ v = @as(i64, ui.draw.width) - pads_x }
+        if let r = last {
+            width = r.inner
+        } else if let l = seen {
+            width = hold_pixels{ v = @as(i64, l.view_w) - pads_x }
+        }
+        if width < 0 { width = 0 }
+        text_lines::break_text{ &ui, &lines, text, font, size, width, version }
+
+        // As high as its lines, up to MAX_PIXELS.
+        let n = lines.lines.len
+        let most = (@as(i64, MAX_PIXELS) - pads_y) / lh
+        let shown: usize = if @as(i64, n) > most { @as(usize, if most > 0 { most } else { 0 }) } else { n }
+        if shown < n { report_drop{ &ui, kind = ProblemKind::lines_full } }
+        let full = @as(i64, shown) * lh
+
+        // What the view shows, foreseen: the region's area in the last frame and where the text's
+        // top will be on the screen.
+        let mut view_lo: i64 = 0
+        let mut view_hi = @as(i64, ui.draw.height)
+        let mut view_top: ?i64 = null
+        let mut moved: i64 = 0
+        if at != tree::NONE {
+            moved = @as(i64, ui.scroll.regions[at].moved_y)
+            if let l = seen {
+                view_lo = @as(i64, l.area.y)
+                view_hi = @as(i64, l.area.y) + @as(i64, l.area.h)
+                view_top = @as(i64, l.origin_y) + @as(i64, l.y)
+            }
+        }
+        let mut top = view_lo
+        if let r = last {
+            top = @as(i64, r.y) - moved
+        } else if let v = view_top {
+            if ui.scroll.item_region == at and at != tree::NONE { top = v + @as(i64, ui.scroll.item_top) }
+        }
+        top = top + @as(i64, pad.top)
+        let margin = if view_hi - view_lo > lh { view_hi - view_lo } else { lh }
+        let lo = view_lo - top - margin
+        let hi = view_hi - top + margin
+        let mut first: i64 = if lo > 0 { lo / lh } else { 0 }
+        let mut stop: i64 = if hi > 0 { (hi + lh - 1) / lh } else { 0 }
+        if first > @as(i64, shown) { first = @as(i64, shown) }
+        if stop > @as(i64, shown) { stop = @as(i64, shown) }
+        if stop < first { stop = first }
+
+        let mut b = box
+        b.width = box.width ifnull GROW
+        b.height = fix_pixels{ size = hold_pixels{ v = full + pads_y } }
+        let scope = begin_element{ &ui, id = own, axis = Axis::column, box = b }
+        let element = tree::get_open{ ui }
+        let effect = to_pixel_effect{ ui, effect = style.effect }
+        let plain = effect == TextEffect{ .. }
+        let all = list::items{ list = lines.lines }
+        let mut i = first
+        while i < stop {
+            let line = all[@as(usize, i)]
+            let y = hold_pixels{ v = @as(i64, pad.top) + i * lh }
+            i = i + 1
+            if line.end <= line.start { continue }
+            let x = add_pixels{ a = pad.left, b = layout::align_spare{ spare = sub_pixels{ a = width, b = line.width }, align = style.align } }
+            // A line of more bytes than a view can show (spaces that hang past the edge) is drawn
+            // as far as the element is wide.
+            let mut end = @as(usize, line.end)
+            if end - @as(usize, line.start) > text_lines::CUT_BYTES {
+                end = @as(usize, line.start) + text_lines::cut_line{ &ui, font, size, text = text[line.start..line.end], width = @as(i64, width) + lh }
+            }
+            let bytes = text[line.start..end]
+            if plain {
+                paint_text{ &ui, font, size, x, y, text = bytes, color }
+            } else {
+                paint_text_effect{ &ui, font, size, x, y, text = bytes, color, effect }
+            }
+        }
+        end{ &ui, scope }
+        if element != tree::NONE {
+            scroll::add_text_mark{ &ui, mark = scroll::TextMark{ id = own, region = at, element, lo = hold_pixels{ v = first * lh }, hi = hold_pixels{ v = stop * lh }, full = hold_pixels{ v = full }, width, .. } }
+        }
+    }
+
+    namespace text_lines {
+        // FNV-1a over `bytes`, on from `h`.
+        fn hash_on { h: u64, bytes: []u8 } -> u64 {
+            let mut v = h
+            for c in bytes { v = (v ^ @as(u64, c)) *% 1099511628211 }
+            return v
+        }
+
+        const HASH_START: u64 = 14695981039346656037
+
+        // A line longer than this many bytes is drawn only as far as its element is wide.
+        const CUT_BYTES: usize = 2048
+
+        // How many bytes of `text` (one line) are drawn within `width` pixels: up to the first unit
+        // that starts past it.
+        fn cut_line { mut ui: Ui, font: Font, size: i32, text: []u8, width: i64 } -> usize {
+            let mut it = text::start_units{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text }
+            let mut x: f32 = 0.0
+            let mut end: usize = 0
+            while true {
+                let u = text::next_unit{ &it } ifnull { break }
+                if @as(f64, x) > @as(f64, width) { break }
+                x = x + u.advance
+                end = u.end
+            }
+            return end
+        }
+
+        // The line of `lines` to break again from when `text` grew past what they were broken
+        // for: the last whose start follows a space or a newline (or is the text's start), so
+        // nothing before it depends on what came (the breaks before it were decided by text that
+        // is unchanged, and a line after a space starts as a line of its own would), and the old
+        // text's last bytes, which may be an unfinished character, are broken again.
+        fn find_restart { lines: []text::Line, text: []u8 } -> usize {
+            let mut k = lines.len
+            while k > 0 {
+                k = k - 1
+                let start = @as(usize, lines[k].start)
+                if start == 0 { return k }
+                if start <= text.len and (text[start - 1] == ' ' or text[start - 1] == '\n') { return k }
+            }
+            return 0
+        }
+
+        // Breaks `text` into `lines` unless they are its breaks already: all of it, or, when the
+        // text only grew (the bytes they were broken for are still its start), from the start of
+        // the old last line.
+        fn break_text { mut ui: Ui, mut lines: TextLines, text: []u8, font: Font, size: i32, width: i32, version: u32 } {
+            let same_look = lines.ready and lines.width == width and lines.size == size and lines.font == font
+            if same_look and lines.version == version and lines.len == text.len { return }
+            let mut grown = false
+            let mut h = HASH_START
+            if same_look and text.len >= lines.len and lines.lines.len > 0 {
+                let old = hash_on{ h = HASH_START, bytes = text[..lines.len] }
+                if old == lines.hash {
+                    grown = true
+                    h = old
+                }
+            }
+            let keep = if grown { find_restart{ lines = list::items{ list = lines.lines }, text } } else { 0 }
+            let from = if keep > 0 { @as(usize, list::items{ list = lines.lines }[keep].start) } else { 0 }
+            let start_hash = if grown { lines.len } else { 0 }
+            lines.lines.len = keep
+            // Not ready until every line is made: breaks that ran out of memory are made again.
+            lines.ready = false
+            lines.breaks = lines.breaks +% 1
+            lines.from = from
+            lines.width = width
+            lines.size = size
+            lines.font = font
+            lines.version = version
+            lines.len = text.len
+            lines.hash = hash_on{ h, bytes = text[start_hash..] }
+            // Line ends are u32: a text past that is broken as far as they reach.
+            let end = if text.len > 4294967295 { 4294967295 } else { text.len }
+            lines.ready = wrap_from{ &ui, &lines, text = text[..end], font, size, width, from }
+        }
+
+        // Wraps `text` from byte `from` on, appending to `lines`, a chunk of lines at a time; false
+        // when memory ran out.
+        fn wrap_from { mut ui: Ui, mut lines: TextLines, text: []u8, font: Font, size: i32, width: i32, from: usize } -> bool {
+            let mut at = from
+            while true {
+                list::reserve{ list = &lines.lines, extra = LINES_CHUNK } iferr {
+                    report_drop{ &ui, kind = ProblemKind::lines_full }
+                    return false
+                }
+                let n = lines.lines.len
+                let spare = lines.lines.items[n..n + LINES_CHUNK]
+                let w = text::wrap_text{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text = text[at..], width, lines = spare }
+                let base = @as(u32, at)
+                for &l in spare[..@as(usize, w.lines)] {
+                    l.start = l.start + base
+                    l.end = l.end + base
+                }
+                lines.lines.len = n + @as(usize, w.lines)
+                if @as(usize, w.lines) < spare.len { return true }
+                let rest = at + @as(usize, w.rest)
+                if rest >= text.len {
+                    // The full chunk may have left out the empty line after a newline at the end.
+                    let got = list::items{ list = lines.lines }
+                    let ends_open = text.len > 0 and text[text.len - 1] == '\n'
+                    if ends_open and (got.len == 0 or @as(usize, got[got.len - 1].start) != text.len) {
+                        list::push{ list = &lines.lines, item = text::Line{ start = @as(u32, text.len), end = @as(u32, text.len), width = 0 } } iferr {
+                            report_drop{ &ui, kind = ProblemKind::lines_full }
+                            return false
+                        }
+                    }
+                    return true
+                }
+                at = rest
+            }
+            return true
+        }
+    }
+}

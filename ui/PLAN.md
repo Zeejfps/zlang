@@ -1853,6 +1853,7 @@ binding.
 | 12.8 | widgets, fonts, tools | `ui::Icon`, `ui::lucide::*` (generated), `paint_icon`, `add_icon`, `Opts.icon`, `Theme.icons`; `ui_fonts::add_icon_face`, `ui_desk::add_icons` |
 | 12.9 | core, widgets, sdl, desk | `ui::Cursor` (`resize_nwse`, `resize_nesw`, `crosshair`, `not_allowed`, `wait`, `progress`, `grab`, `grabbing`), `hold_cursor`, `show_busy`; every stock widget's look; ui_sdl: `Looks`, `show_cursor`, `decide_cursor_window`, `note_pointer`, `find_cursor_font`, `draw_cursor_image`, `measure_cursor`, `get_cursor_scale`, `get_system_cursor`, `get_cursor_icon` |
 | 12.10 | sdl, desk | `ui_sdl::Waking`, `Waker`, `make_waker`, `wake`, `Event::woken`, `FOREVER`, `get_sooner`, `count_wait_ms`; ui_desk: the wait with no end (`Desk.most`), the wake as a turn's event, `ask_tick` |
+| 12.11 | core, gallery | the row list: `RowCache` (`make_row_cache`, `insert_rows`, `remove_rows`, `sync_rows`, `touch_row`, `forget_row_heights`, `pin_rows`, `scroll_to_row`, `count_rows`, `get_row_height`, `find_row_top`), `begin_row_list` (`RowList`: `pinned`, `near_top`), `begin_list_item`; the long text: `TextLines` (`make_text_lines`, `count_text_lines`), `add_long_text`; the gallery's list page |
 | 16 | kui (kotor) | panel placement modes, border painter, label, button, check and toggle, slider, progress, list with prototype rows and scroll bar, text block with the original's wrap rules, 3D view slot, tooltip |
 
 The stock set (stages 9 to 12) is what ordinary desktop software is built from: windows and dialogs,
@@ -2820,7 +2821,8 @@ What a desktop program of several panels needs of the library: zultree's desktop
 (`ZGF.Gui.Immediate`, `ZGF.Gui.Immediate.Widgets`, `ZGF.Gui/Localization`, `ZGF.Desktop`) has a
 version of most of them; each part below says what is taken from it and what is done differently.
 The stages are 12.1 to 12.6, in that order, one at a time, each a commit candidate; 12.8, icons,
-12.9, cursors, and 12.10, waking the window from another thread, came after them. Each follows the
+12.9, cursors, 12.10, waking the window from another thread, and 12.11, the row list, came after
+them. Each follows the
 units rule of section 2.0 and the conventions of section 7.
 
 ### 12.1 Theme: more roles, zultree's palettes, the system's choice
@@ -3394,7 +3396,7 @@ A package of its own at the repository's root, `l10n/`, because programs without
   (popups, menus and tooltips stay inside their window). Right-to-left text stays out, so the
   right-to-left test language (`en-XB`) is out with it.
 - Section 2.9: the roles of 12.1.
-- Section 5: rows for 12.1 to 12.6, 12.8, 12.9 and 12.10.
+- Section 5: rows for 12.1 to 12.6 and 12.8 to 12.11.
 - Sections 2.6, 2.7, 2.9 and 3.3: icons (12.8), the icon font in the theme, the one font committed.
 - Section 2.8: the cursor's shapes, `hold_cursor` and `show_busy` (12.9); an event-driven host
   woken from another thread (12.10).
@@ -3626,6 +3628,153 @@ zultree's loop looked at the mailbox every 50 ms while it waited, and every desk
   and after; a message sent to the thread by another client, and the agent's reply, shown with no
   input to the window, in 9 frames for the whole run. Not run here: Linux and macOS (SDL's
   wake of the wait is its own on each).
+
+### 12.11 The row list: rows of any height, only those in view
+
+zultree's transcript (`zultree/PLAN.md` sections 6.2 and 6.7) is the first consumer: thousands of
+entries, any of them a long block of text, that stays at its end while an agent writes and stays
+put once scrolled up. Until now a frame recorded the whole transcript, so its per-frame buffers
+held every element and line drawn and the app showed only its last 200 KB.
+
+- **The cache is the program's.** `ui::RowCache`, made on the program's heap
+  (`make_row_cache{ heap, guess, follow }`) and grown only by the program's calls, never by a
+  widget: a key a row (u64, the program's: what the row's id scope is, `id/#key`), the height it
+  was last measured at (pixels, or none), the version it had, and two Fenwick trees over the
+  heights (the sum of the measured ones and how many are measured, both i64, so no count of rows
+  the cache takes, up to 2^32, overflows them), so the top of any row and the row at any height
+  are log(n) steps. A row not measured counts the mean of those measured, or
+  `guess` (logical units) before any is; a guess that is not a number is a pixel. The calls:
+  `insert_rows{ &rows, at, keys }` (fails only for memory, leaving the cache as it was; at the
+  end each new node of the trees is made in log(n), elsewhere the trees are made again in n),
+  `remove_rows{ &rows, at, count }`, `sync_rows{ &rows, keys }` (a list a program makes again each
+  frame: heights and versions kept by key, nothing done when the keys are the same),
+  `touch_row{ &rows, index, version }`, `forget_row_heights`, `pin_rows`, `scroll_to_row`,
+  `count_rows`, `get_row_height`, `find_row_top`, `free_row_cache`.
+- **Measured by the layout, a frame late.** A row's height is what the solve gave its element:
+  `begin_list_item` notes the row (`ui.scroll.marks`, a fixed table of `hits / 32 + 16` rows a
+  frame), `end_frame` notes each one's height, and the list's next frame takes them into the
+  cache, found through the inserts and removes since (or by key, after `sync_rows` or more edits
+  than are kept). A measure lands only if nothing newer says otherwise: not after
+  `forget_row_heights` (the cache counts them, and a frame's rows carry the count it recorded at),
+  and not on a row `touch_row` gave another version than the one measured. A height belongs to the
+  width of the rows, the scale, the theme's font and every metric (font size, padding, gap, border,
+  row and control heights, radius, scroll bar) and the language of the frame that measured it: when one of these is not what the cache's
+  heights were measured at, every height is forgotten (once, in n), and the rows in view are
+  measured again that frame. A row drawn with a new version is measured anew as any row is; one
+  that changed out of view is told with `touch_row` and counts the estimate until it is drawn.
+  Considered and refused: the cache kept inside the Ui (a per-frame or a fixed buffer is what the
+  owner ruled out: the program's memory grows, the frame's does not); heights read back with
+  `get_rect` (a scan of the hit regions a row; the marks are one table).
+- **Scrolling kept by the content.** The list keeps an anchor, a row and how far the view's top is
+  into it, in pixels. A list shown again after frames away (no last frame, so no view height but a
+  guess) keeps its pin as it was and decides nothing from the guess. Each frame `begin_row_list{ &ui, id, &rows, opts }` takes the last frame's
+  heights, finds where the view was (the anchor's top in this frame's pixels plus its offset, or
+  the end when pinned), moves it by the frame's input, finds the anchor anew, and records the rows
+  from a little above the view to a little below it (`OVERSCAN`, 120 units, at most `ROWS_MOST`,
+  200). The region is opened with the anchor (`scroll::RowRegion`, one of `ROW_LISTS` a frame):
+  once the frame is solved, `settle_regions` sets the offset so the anchor row's element is its
+  offset above the view's top, whatever the rows recorded above it came to. So rows above that
+  change height, rows inserted above (`insert_rows` moves the anchor with its row) and estimates
+  replaced by measures never move what is in view. An anchor the layout cannot reach (past the
+  end, or rows removed below it) is held to the end that frame (the rows recorded from the end,
+  the offset the largest there is) without pinning the list, so no spacer shows. The content is a
+  column: a spacer as high as the rows above the first recorded (estimated), the rows, a spacer
+  for the rows below. Where the spacers and the rows would pass `MAX_PIXELS`, the two spacers are
+  shrunk together (to at most `2 * ROWS_FAR`, 500 million pixels, and to what the recorded rows
+  leave), so the bar keeps the view's place as a fraction of the whole, the thumb dragged maps back
+  by the same fraction, and a last row as tall as the layout still has its bottom reachable.
+- **Enough rows, however wrong the estimate.** The rows recorded are found by walking out from the
+  anchor (from the end when pinned) by each row's height, a row not measured counted as the
+  shortest the last frame measured (or the estimate when that is less): one very tall measured row
+  skews the mean, never the rows chosen. When what was recorded did not cover the view once the
+  frame was solved (rows shorter than their estimate), `end_frame` asks for another frame
+  (`Requests.animating`), which has the measures it lacked; a list that stopped at `ROWS_MOST`
+  asks for none.
+- **Pinned to the end.** A list made with `follow` is pinned while its view is at its end: rows
+  added at the end and a last row that grows keep it there (the offset is the largest there is
+  once solved). Any move up unpins it; reaching the end again (the wheel, the thumb, End,
+  `pin_rows`) pins it. A list without `follow` (zultree's Threads) is never pinned by itself.
+- **Input, as a scroll region's.** The wheel is routed as every region's is (`route_wheel`) and
+  moves the anchor by its pixels, a smooth wheel's leftover kept in the cache (dropped only where
+  it would go past an end, so small turns up add up and unpin). The thumb is the bar of the
+  estimated whole: dragged, the view goes to that fraction of it; back where it was pressed, to
+  where it was then. The list is a tab stop (`opts.tab_stop`); a press anywhere on it (a row's
+  text too) gives it the focus, and with it Up and Down move a wheel's step, Page Up and Page Down
+  a view less a step, Home to the top, End to the end, in the order the keys came. `RowList.near_top`
+  says the view's top is less than a view from the first row's: a program that loads older rows
+  inserts them then, and the view does not move.
+- **The long text.** `ui::add_long_text{ &ui, id, text, style, box, &lines, version }` is wrapped
+  text whose line breaks are a cache the program owns, `ui::TextLines` (`make_text_lines{ heap }`,
+  a growing list of `text::Line`), broken again only when the width, the font, its size, the
+  version or the length changes. A version that only added to the end (the bytes broken before are
+  still the text's start, by a 64-bit hash of them) is broken again from the last line that starts
+  after a space or a newline: the breaks before it were decided by text that did not change, and
+  a line there starts as a text of its own would, so the breaks are those a whole break gives
+  (a test breaks random texts grown in random pieces, some cut inside a character, both ways), and
+  streamed text costs about its last paragraph's line. Breaks that ran out of memory are not kept
+  as ready, and are made again. The element is as high as all its lines (held to `MAX_PIXELS`;
+  the lines past it are counted dropped, `lines_full`); it draws, as paints, only the lines in view
+  and a view's height more above and below, foreseen at the frame's start from its own rectangle
+  in the last frame moved by what its region moves this frame (`Region.moved_y`: the wheel and the
+  thumb of a plain region, the anchor's move of a row list), or the first time from its row's
+  foreseen place (`ListItem.top`). Its place and width are the layout's (`scroll::TextMark`, the
+  last frame's kept by id), the view its region's area (cut to what is around it), and the check
+  after the solve uses the same three: a long text that did not draw all of itself in view, or was
+  broken at another width than it got (both held at 0), asks for another frame, and the next one
+  covers it, under a transform and in a region shown in part too. A frame lays out `TEXT_MARKS`
+  (64) long texts this way; one past them is drawn as foreseen and counted as dropped. Only the
+  drawn lines' bytes are copied into the frame's text; a line of more than 2,048 bytes (spaces that
+  hang past the edge) is drawn only as far as its element is wide. Considered and refused: choosing the lines at emit (the
+  frame would have to hold the program's text, or copy all of it); one element a line (a megabyte
+  would be thousands of elements; a line is a paint, with nothing to lay out).
+- **Per-frame buffers stay fixed.** A frame of a list of 100,000 rows records the same elements as
+  one of 1,000, and a megabyte of text the same as ten kilobytes; nothing the list or the long
+  text does grows with the content but the program's cache and the n-step work after a change of
+  width or an insert in the middle.
+- **The fixed-height list stays.** `begin_list` (stage 12) is a list of rows of one height with a
+  selection and a cursor the keys move: the data page's and the table's. It shares the region and
+  its bars with the row list and is not made a case of it: its rows are found by arithmetic, and
+  its keys move a selection, not the view.
+- **Review.** Codex's review of the first version found 25 issues; each is fixed with a test in
+  `ui/tests/rows/review.ctx`, `zultree/desktop/transcript_test.ctx` or `zultree/core/client_test.ctx`
+  that fails without its fix, but the i64 counts (a test would need 2^31 measured rows).
+- **Files.** `ui/core/rows.ctx` (new: `RowCache`, the cache's calls, `begin_row_list`,
+  `begin_list_item`), `ui/core/lines.ctx` (new: `TextLines`, `add_long_text`), `ui/core/scroll.ctx`
+  (`open_region`, shared with `begin_scroll_with`; `Region.moved_y`, `RowRegion`, the anchor in
+  `hold_region`, the marks, `is_covered`), the gallery's list page (`page_list.ctx`, `list.txt`, its
+  words; `give_list_memory`, which demo_gl calls with the platform's heap; the page switcher on as
+  many rows as fit), `ui/samples/demo_gl/main.ctx`; tests `ui/tests/rows` (new); zultree's
+  `core/client.ctx` (`Entry.version`), `desktop/{app.ctx, panels.ctx, main.ctx, strings/en.ftl}`.
+- **Acceptance, as run.** `ui/tests/rows`: a list of ten thousand rows of 20 pixels in a view of
+  300 records 21 rows at the top and 27 in the middle, its content all of them high; the wheel; a
+  height cached and kept out of view, the mean as the estimate; heights forgotten for another width
+  and another scale, a touched row forgotten and measured at its new version; the view still to the
+  pixel when rows in the margin above grow, rows far above grow and are measured, 300 rows are
+  inserted above and 100 removed; pinned through 90 rows appended and a last row growing to 250
+  units; unpinned by a notch up and still through appends and a growing last row, pinned again by
+  the wheel, End and `pin_rows`; Page Down and Up, Down and Up with the focus and none without;
+  `near_top` and older rows inserted with the view still; `sync_rows` keeping heights and the anchor
+  by key; the bar from the estimate (a 16-unit thumb, a drag to half its travel landing on row
+  492); no rows; a guess that is not a number; a hundred thousand rows of 100,000 pixels (10
+  thousand million in all) and a row of `MAX_PIXELS`; the end covered in at most 3 frames when one
+  measured row of 100,000 skews the mean. The long text: a megabyte (over 19,000 lines) draws
+  fewer than 70 lines, each the right bytes, covering the view at the row's top and half way in,
+  and after three notches of the wheel with no frame asked for, with fewer than 100 elements; text
+  that grew broken again from its last line to the breaks a whole break gives, text that changed
+  broken whole, the same version not broken again, another width broken again and settled in 3
+  frames; a megabyte in a plain scroll region; a text taller than `MAX_PIXELS` holds its height and
+  counts one drop. Goldens `rows-1x` and `rows-1.5x`: wrapped notes and a 30-line long text, at the
+  top and five notches down. Cost, measured in the test build: 1,000 rows and 100,000 rows of mixed
+  heights scrolled 200 frames, 28 and 26 microseconds a frame and 38 and 36 elements; a long text of
+  10 KB and of 1 MB, 18 and 18 microseconds a frame, 70 elements, 24 shapes and 3,016 bytes of
+  text each (the megabyte broken twice and settled in 21 ms; before the review's fixes 26 and 24,
+  13 and 13 microseconds, 14 ms). The gallery's list page
+  (`ui/out/gallery-List-*-1x.png`, `-1.5x.png` from `list.txt`): the top, twenty notches into the
+  megabyte (144 elements), pinned while rows come every quarter second, and still when scrolled up
+  while they come and a thousand are added above. zultree against the local server: the transcript
+  shows every entry, opens at its end with an 80-line reply, scrolls up and back to the end; the
+  Threads tree as a row list. Not run here: a reply watched as it streamed in a real window (the
+  one message sent was answered after the run that sent it ended; a growing last row is the tests').
 
 ---
 

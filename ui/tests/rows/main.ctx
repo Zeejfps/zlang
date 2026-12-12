@@ -1,0 +1,602 @@
+// The row list's tests (plan section 12.11). This file: the scene and the list's behaviour, the
+// rows recorded, the cache of heights, the anchor, the pin, the bar, the keys and the extremes.
+// long.ctx: the long text. cost.ctx: a frame's cost as the content grows, and the goldens.
+//
+//   kotor/tools/ctxc test ui/tests/rows                          (from anywhere)
+//   kotor/tools/ctxc test ui/tests/rows -- --update-goldens   (after an intended change: rewrites the goldens)
+//
+// The scene is a row list filling the surface (400 by 300 pixels at scale 1, no padding), each row
+// a box of a height in logical units the scene keeps, so a row's pixels are known: 20 units is 20
+// pixels at scale 1 and 30 at 1.5. Keys are 1000 and up, so a row's path, `list/#KEY`, is
+// not its index. Interaction lags layout by a frame by design; a change of the content is settled
+// by stepping frames until none asks for another (`settle`).
+
+use std::{Mem, Test, arena, heap, list, math}
+
+// ---- the scene
+
+struct Scene {
+    cache: ui::RowCache,
+    heights: list::List(f32, heap::Heap),      // each row's height in units
+    keys: list::List(u64, heap::Heap),
+    versions: list::List(u32, heap::Heap),
+    next_key: u64,
+    list: ui::RowList,
+    recorded: u32,                              // rows recorded in the last frame
+    box: ui::Box,                               // the list's box
+}
+
+fn make_scene { heap: *mut heap::Heap, guess: f32, follow: bool } -> Scene {
+    return Scene{
+        cache = ui::make_row_cache{ heap, guess, follow },
+        heights = list::new(f32){ realloc = heap::alloc, heap },
+        keys = list::new(u64){ realloc = heap::alloc, heap },
+        versions = list::new(u32){ realloc = heap::alloc, heap },
+        next_key = 1000, list = ui::RowList{ .. }, recorded = 0, box = ui::Box{ .. },
+    }
+}
+
+// `count` rows `height` units high before row `at`, told to the cache.
+fn add_rows { mut s: Scene, at: u32, count: u32, height: f32 } -> ! {
+    let mut fresh = list::new(u64){ realloc = heap::alloc, heap = s.keys.heap }
+    defer list::free{ list = &fresh }
+    for _ in 0..count {
+        try list::push{ list = &fresh, item = s.next_key }
+        s.next_key = s.next_key + 1
+    }
+    let n = s.keys.len
+    let start = if @as(usize, at) < n { @as(usize, at) } else { n }
+    for k in list::items{ list = fresh } {
+        try list::push{ list = &s.keys, item = k }
+        try list::push{ list = &s.heights, item = height }
+        try list::push{ list = &s.versions, item = 0 }
+    }
+    // Move the new ones from the end to `start`.
+    let ks = list::items{ list = s.keys }
+    let hs = list::items{ list = s.heights }
+    let c = @as(usize, count)
+    let mut i = n
+    while i > start {
+        i = i - 1
+        ks[i + c] = ks[i]
+        hs[i + c] = hs[i]
+    }
+    for j in 0..c {
+        ks[start + j] = list::items{ list = fresh }[j]
+        hs[start + j] = height
+    }
+    try ui::insert_rows{ rows = &s.cache, at, keys = list::items{ list = fresh } }
+}
+
+fn show_scene { mut ui: ui::Ui, mut s: Scene } {
+    let lst = ui::begin_row_list{ &ui, id = "list", rows = &s.cache, opts = ui::Opts{ box = s.box, .. } }
+    s.list = lst
+    s.recorded = 0
+    let hs = list::items{ list = s.heights }
+    let vs = list::items{ list = s.versions }
+    for i in lst.first..lst.last {
+        let item = ui::begin_list_item{ &ui, rows = s.cache, index = i, version = vs[i], box = ui::Box{ .. } }
+        let b = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = hs[i] }, .. } }
+        ui::end{ &ui, scope = b }
+        ui::end{ &ui, scope = item.scope }
+        s.recorded = s.recorded + 1
+    }
+    ui::end{ &ui, scope = lst.scope }
+}
+
+// Steps frames until one asks for no other (at least 2, at most 8): what a host does after a
+// change, and the frame after, which takes the rows the last one measured into the cache.
+fn settle { mut d: ui_test::Driver, mut ui: ui::Ui, show: &fn{ mut ui: ui::Ui } } -> u32 {
+    let mut n: u32 = 0
+    while n < 8 {
+        ui_test::step_frame{ &d, &ui, show }
+        n = n + 1
+        if n >= 2 and not d.requests.animating { break }
+    }
+    return n
+}
+
+fn make_world { mut heap: arena::Arena, scale: f32 } -> !World {
+    let ui = try make_ui{ &heap, dark = true }
+    let d = try make_driver{ &heap, width = ui::scale_length{ length = 400.0, scale }, height = ui::scale_length{ length = 300.0, scale }, scale }
+    return World{ ui, d }
+}
+
+struct World { ui: ui::Ui, d: ui_test::Driver }
+
+// The path of the row with `key`.
+fn write_path { key: u64, out: []mut u8 } -> []u8 {
+    let mut sink = ui_rec::make_sink{ bytes = out }
+    ui_rec::write_fmt{ &sink, text = @fmt("list/#{}", key) }
+    return ui_rec::get_text{ sink }
+}
+
+fn find_row { ui: ui::Ui, key: u64 } -> ui::Rect {
+    let mut buf: [64]u8
+    return find_rect{ ui, path = write_path{ key, out = buf[..] } }
+}
+
+fn get_key { s: Scene, index: usize } -> u64 { return list::items{ list = s.keys }[index] }
+
+// A click on row `index`, which gives the list the focus.
+fn click_row { mut w: World, mut s: Scene, index: usize } -> bool {
+    let mut buf: [64]u8
+    return ui_test::click{ d = &w.d, ui = &w.ui, path = write_path{ key = get_key{ s, index }, out = buf[..] }, show = show_scene{ &s, _ } }
+}
+
+// The list's region as the last frame left it.
+fn get_view { ui: ui::Ui } -> ui::ScrollView {
+    return ui::get_scroll{ ui, id = ui::make_id{ ui, name = "list" } } ifnull ui::ScrollView{ .. }
+}
+
+// ---- rows recorded
+
+// Of ten thousand rows of 20 pixels in a view of 300, a frame records those in view and 120
+// pixels' worth on each side: 21 at the top, 27 in the middle; the content is all of them high.
+#test
+fn records_only_the_rows_in_view { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = make_scene{ heap = &h, guess = 20.0, follow = false }
+    try add_rows{ &s, at = 0, count = 10000, height = 20.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, is_clean{ ui = w.ui })
+    @expect(&t, s.list.first == 0)
+    @expect(&t, s.list.last == 21)
+    @expect(&t, s.recorded == 21)
+    @expect(&t, get_view{ ui = w.ui }.content_h == 200000)
+    ui::scroll_to_row{ rows = &s.cache, index = 5000 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, s.list.first == 4994)
+    @expect(&t, s.list.last == 5021)
+    @expect(&t, s.recorded == 27)
+    // Row 5000 is at the view's top.
+    @expect(&t, is_rect{ r = find_row{ ui = w.ui, key = get_key{ s, index = 5000 } }, x = 0, y = 0, w = 390, h = 20 })
+    @expect(&t, w.ui.stats.elements < 120)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// The wheel moves the view by 40 pixels a notch, up and down, and the rows recorded follow.
+#test
+fn scrolls_by_the_wheel { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = make_scene{ heap = &h, guess = 20.0, follow = false }
+    try add_rows{ &s, at = 0, count = 1000, height = 20.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    _ = ui_test::move_pointer{ ui = &w.ui, x = 100, y = 100 }
+    _ = ui_test::turn_wheel{ ui = &w.ui, dx = 0.0, dy = -3.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    // Three notches down: 120 pixels, row 6 at the top.
+    @expect(&t, get_view{ ui = w.ui }.y == 120)
+    @expect(&t, is_rect{ r = find_row{ ui = w.ui, key = get_key{ s, index = 6 } }, x = 0, y = 0, w = 390, h = 20 })
+    _ = ui_test::turn_wheel{ ui = &w.ui, dx = 0.0, dy = 1.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, find_row{ ui = w.ui, key = get_key{ s, index = 4 } }.y == 0)
+    // Up past the top stops there.
+    _ = ui_test::turn_wheel{ ui = &w.ui, dx = 0.0, dy = 10.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, get_view{ ui = w.ui }.y == 0)
+    @expect(&t, s.cache.anchor == 0)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// ---- the cache of heights
+
+// A row's height is what its element was laid out at, taken into the cache the next frame and kept
+// while it is out of view; one never drawn is the estimate: the mean of those measured.
+#test
+fn caches_heights_and_keeps_them_out_of_view { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = make_scene{ heap = &h, guess = 20.0, follow = false }
+    try add_rows{ &s, at = 0, count = 100, height = 20.0 }
+    list::items{ list = s.heights }[3] = 50.0
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, ui::get_row_height{ rows = s.cache, index = 3 } == 50)
+    @expect(&t, ui::get_row_height{ rows = s.cache, index = 0 } == 20)
+    @expect(&t, ui::get_row_height{ rows = s.cache, index = 99 } == null)
+    // 20 measured rows of 20 and one of 50: the mean, rounded down, is 21.
+    @expect(&t, ui::find_row_top{ rows = s.cache, index = 4 } == 110)
+    let measured = s.cache.measured_count
+    ui::scroll_to_row{ rows = &s.cache, index = 80 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    // Out of view, row 3 keeps its height; the rows now in view are measured too.
+    @expect(&t, ui::get_row_height{ rows = s.cache, index = 3 } == 50)
+    @expect(&t, ui::get_row_height{ rows = s.cache, index = 99 } == 20)
+    @expect(&t, s.cache.measured_count > measured)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// The heights are the width's, the scale's and the version's: another width or scale forgets them
+// all (the rows in view are measured again), and a row touched with a new version counts the
+// estimate until it is drawn, when its version is taken.
+#test
+fn forgets_heights_for_a_width_a_scale_and_a_version { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = make_scene{ heap = &h, guess = 20.0, follow = false }
+    try add_rows{ &s, at = 0, count = 200, height = 20.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    ui::scroll_to_row{ rows = &s.cache, index = 100 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, ui::get_row_height{ rows = s.cache, index = 0 } == 20)
+    // Another width: row 0, out of view, is forgotten; row 100, in view, is measured again.
+    w.d.info.width = 360
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, ui::get_row_height{ rows = s.cache, index = 0 } == null)
+    @expect(&t, ui::get_row_height{ rows = s.cache, index = 100 } == 20)
+    @expect(&t, s.cache.width == 350)
+    // Another scale: row 100 is 30 pixels.
+    w.d.info.scale = 1.5
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, ui::get_row_height{ rows = s.cache, index = 100 } == 30)
+    @expect(&t, s.cache.scale == 1.5)
+    // A version: touched, row 100 is forgotten; drawn again at 40 units, it is 60 pixels and
+    // keeps its version.
+    ui::touch_row{ rows = &s.cache, index = 100, version = 7 }
+    @expect(&t, ui::get_row_height{ rows = s.cache, index = 100 } == null)
+    list::items{ list = s.heights }[100] = 40.0
+    list::items{ list = s.versions }[100] = 7
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, ui::get_row_height{ rows = s.cache, index = 100 } == 60)
+    @expect(&t, list::items{ list = s.cache.versions }[100] == 7)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// ---- the anchor
+
+// The view stays still, to the pixel, when rows above it change height (in view's margin and far
+// above), when rows are inserted above it, and when estimates above it are replaced by measures.
+#test
+fn keeps_the_view_still_when_what_is_above_changes { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = make_scene{ heap = &h, guess = 30.0, follow = false }
+    try add_rows{ &s, at = 0, count = 1000, height = 20.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    ui::scroll_to_row{ rows = &s.cache, index = 500 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    _ = ui_test::move_pointer{ ui = &w.ui, x = 100, y = 100 }
+    _ = ui_test::turn_wheel{ ui = &w.ui, dx = 0.0, dy = -0.25 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    // 10 pixels into row 500.
+    let key = get_key{ s, index = 505 }
+    let before = find_row{ ui = w.ui, key }
+    @expect(&t, before.y == 90)
+    // Rows just above the view (recorded in its margin) grow, and rows far above too.
+    for i in 495..500 { list::items{ list = s.heights }[i] = 45.0 }
+    for i in 100..200 { list::items{ list = s.heights }[i] = 70.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, find_row{ ui = w.ui, key } == before)
+    // Measured, the rows far above change the content's height, not the view.
+    ui::scroll_to_row{ rows = &s.cache, index = 150 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    ui::scroll_to_row{ rows = &s.cache, index = 500 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    let top = find_row{ ui = w.ui, key = get_key{ s, index = 500 } }
+    @expect(&t, top.y == 0)
+    // 300 rows inserted above: the same rows, at the same pixels.
+    try add_rows{ &s, at = 0, count = 300, height = 25.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, find_row{ ui = w.ui, key = get_key{ s, index = 800 } } == top)
+    @expect(&t, s.cache.anchor == 800)
+    // And rows removed above.
+    ui::remove_rows{ rows = &s.cache, at = 10, count = 100 }
+    try remove_scene_rows{ &s, at = 10, count = 100 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, find_row{ ui = w.ui, key = get_key{ s, index = 700 } } == top)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+fn remove_scene_rows { mut s: Scene, at: usize, count: usize } -> ! {
+    let ks = list::items{ list = s.keys }
+    let hs = list::items{ list = s.heights }
+    let vs = list::items{ list = s.versions }
+    for i in at..ks.len - count {
+        ks[i] = ks[i + count]
+        hs[i] = hs[i + count]
+        vs[i] = vs[i + count]
+    }
+    s.keys.len = s.keys.len - count
+    s.heights.len = s.heights.len - count
+    s.versions.len = s.versions.len - count
+}
+
+// ---- the pin
+
+// A following list starts at its end and stays there: rows appended, a last row that grows, a
+// short list that becomes long.
+#test
+fn stays_at_the_end_while_pinned { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = make_scene{ heap = &h, guess = 20.0, follow = true }
+    try add_rows{ &s, at = 0, count = 5, height = 20.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, s.list.pinned)
+    for k in 0..30 {
+        try add_rows{ &s, at = 1000000, count = 3, height = 20.0 + @as(f32, k) }
+        _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+        let last = find_row{ ui = w.ui, key = get_key{ s, index = s.keys.len - 1 } }
+        let content = get_view{ ui = w.ui }.content_h
+        @expect(&t, last.y + last.h == (if content < 300 { content } else { 300 }))
+    }
+    // The last row grows, as streamed text does.
+    for k in 1..6 {
+        list::items{ list = s.heights }[s.keys.len - 1] = 50.0 * @as(f32, k)
+        _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+        let last = find_row{ ui = w.ui, key = get_key{ s, index = s.keys.len - 1 } }
+        @expect(&t, last.y + last.h == 300)
+        @expect(&t, last.h == 50 * k)
+    }
+    @expect(&t, s.list.pinned)
+    let view = get_view{ ui = w.ui }
+    @expect(&t, view.y == view.max_y)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// Moved up a notch, the list is no longer pinned and stays put through appends and a growing last
+// row; the wheel back down to the end pins it again, and so does End and pin_rows.
+#test
+fn stays_put_when_scrolled_up { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = make_scene{ heap = &h, guess = 20.0, follow = true }
+    try add_rows{ &s, at = 0, count = 100, height = 20.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, s.list.pinned)
+    _ = ui_test::move_pointer{ ui = &w.ui, x = 100, y = 100 }
+    _ = ui_test::turn_wheel{ ui = &w.ui, dx = 0.0, dy = 1.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, not s.list.pinned)
+    let key = get_key{ s, index = 90 }
+    let still = find_row{ ui = w.ui, key }
+    try add_rows{ &s, at = 1000000, count = 20, height = 20.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, find_row{ ui = w.ui, key } == still)
+    list::items{ list = s.heights }[s.keys.len - 1] = 400.0
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, find_row{ ui = w.ui, key } == still)
+    @expect(&t, not s.list.pinned)
+    // Down to the end: pinned.
+    _ = ui_test::turn_wheel{ ui = &w.ui, dx = 0.0, dy = -100.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, s.list.pinned)
+    let view = get_view{ ui = w.ui }
+    @expect(&t, view.y == view.max_y)
+    // Home goes to the top with the focus (a click on a row), End back to the end; pin_rows too.
+    @expect(&t, click_row{ w = &w, &s, index = s.keys.len - 1 })
+    _ = ui_test::tap_key{ ui = &w.ui, key = ui::Key::home, mods = 0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, get_view{ ui = w.ui }.y == 0)
+    @expect(&t, not s.list.pinned)
+    _ = ui_test::tap_key{ ui = &w.ui, key = ui::Key::end, mods = 0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, s.list.pinned)
+    ui::scroll_to_row{ rows = &s.cache, index = 3 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, not s.list.pinned)
+    ui::pin_rows{ rows = &s.cache }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    let end = get_view{ ui = w.ui }
+    @expect(&t, s.list.pinned and end.y == end.max_y)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// Page Down and Page Up move a view less a wheel's step (260 pixels); Down and Up a step (40).
+#test
+fn moves_by_the_keys_when_focused { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = make_scene{ heap = &h, guess = 20.0, follow = false }
+    try add_rows{ &s, at = 0, count = 500, height = 20.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    // Without the focus the keys are not the list's.
+    _ = ui_test::tap_key{ ui = &w.ui, key = ui::Key::page_down, mods = 0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, get_view{ ui = w.ui }.y == 0)
+    @expect(&t, click_row{ w = &w, &s, index = 2 })
+    _ = ui_test::tap_key{ ui = &w.ui, key = ui::Key::page_down, mods = 0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, get_view{ ui = w.ui }.y == 260)
+    _ = ui_test::tap_key{ ui = &w.ui, key = ui::Key::down, mods = 0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, get_view{ ui = w.ui }.y == 300)
+    _ = ui_test::tap_key{ ui = &w.ui, key = ui::Key::page_up, mods = 0 }
+    _ = ui_test::tap_key{ ui = &w.ui, key = ui::Key::up, mods = 0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, get_view{ ui = w.ui }.y == 0)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// near_top says the view is less than a view from the top: a program inserts older rows then, and
+// the view does not move.
+#test
+fn says_when_the_view_nears_the_top { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = make_scene{ heap = &h, guess = 20.0, follow = true }
+    try add_rows{ &s, at = 0, count = 40, height = 20.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, not s.list.near_top)
+    _ = ui_test::move_pointer{ ui = &w.ui, x = 100, y = 100 }
+    _ = ui_test::turn_wheel{ ui = &w.ui, dx = 0.0, dy = 6.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, s.list.near_top)
+    let key = get_key{ s, index = 15 }
+    let still = find_row{ ui = w.ui, key }
+    try add_rows{ &s, at = 0, count = 40, height = 33.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, find_row{ ui = w.ui, key } == still)
+    @expect(&t, not s.list.near_top)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// sync_rows makes the rows a new list of keys: heights kept by key, the anchor on its row.
+#test
+fn syncs_rows_by_their_keys { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = make_scene{ heap = &h, guess = 20.0, follow = false }
+    try add_rows{ &s, at = 0, count = 100, height = 20.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    ui::scroll_to_row{ rows = &s.cache, index = 50 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    let key = get_key{ s, index = 55 }
+    let still = find_row{ ui = w.ui, key }
+    // Every other row of the first fifty goes, and the rest are given again in the same order.
+    let mut keys = list::new(u64){ realloc = heap::alloc, heap = &h }
+    defer list::free{ list = &keys }
+    let mut kept = list::new(f32){ realloc = heap::alloc, heap = &h }
+    for i in 0..100 {
+        if i < 50 and i % 2 == 1 { continue }
+        try list::push{ list = &keys, item = get_key{ s, index = i } }
+        try list::push{ list = &kept, item = 20.0 }
+    }
+    try ui::sync_rows{ rows = &s.cache, keys = list::items{ list = keys } }
+    list::free{ list = &s.keys }
+    list::free{ list = &s.heights }
+    s.keys = list::new(u64){ realloc = heap::alloc, heap = &h }
+    for k in list::items{ list = keys } { try list::push{ list = &s.keys, item = k } }
+    s.heights = kept
+    s.versions.len = s.keys.len
+    @expect(&t, ui::count_rows{ rows = s.cache } == 75)
+    @expect(&t, s.cache.anchor == 25)
+    @expect(&t, ui::get_row_height{ rows = s.cache, index = 25 } == 20)
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, find_row{ ui = w.ui, key } == still)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// ---- the bar
+
+// The bar is drawn from the estimated whole: its thumb's length is the view's share of all rows'
+// estimated pixels; a drag of the thumb to the middle of its travel puts the view at the middle
+// of the whole.
+#test
+fn draws_the_bar_from_the_estimate { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = make_scene{ heap = &h, guess = 40.0, follow = false }
+    try add_rows{ &s, at = 0, count = 1000, height = 20.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    // 22 rows measured at 20: the estimate is 20, the whole 20000.
+    let view = get_view{ ui = w.ui }
+    @expect(&t, view.content_h == 20000)
+    @expect(&t, view.max_y == 19700)
+    let region = ui::make_id{ ui = w.ui, name = "list" }
+    let thumb = ui::get_rect{ ui = w.ui, id = ui::make_part_id{ id = region, part = "\x00thumb_y" } } ifnull ui::Rect{ .. }
+    // The track is 300 pixels: 300 * 300 / 20000 is 4, held to 16 units.
+    @expect(&t, thumb.h == 16)
+    // Half the travel (284 / 2): the view's top at the middle of the range, row 492.
+    _ = ui_test::move_pointer{ ui = &w.ui, x = thumb.x + 5, y = thumb.y + 5 }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    _ = ui_test::move_pointer{ ui = &w.ui, x = thumb.x + 5, y = thumb.y + 5 + 142 }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = false, clicks = 1 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, s.cache.anchor == 492)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// ---- extremes
+
+// No rows: nothing recorded, no problem, and a list that follows is pinned.
+#test
+fn takes_no_rows { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = make_scene{ heap = &h, guess = 20.0, follow = true }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    _ = ui_test::move_pointer{ ui = &w.ui, x = 100, y = 100 }
+    _ = ui_test::turn_wheel{ ui = &w.ui, dx = 0.0, dy = -3.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, s.recorded == 0)
+    @expect(&t, s.list.first == 0 and s.list.last == 0)
+    @expect(&t, s.list.pinned)
+    @expect(&t, not s.list.near_top)
+    @expect(&t, get_view{ ui = w.ui }.content_h == 0)
+    ui::remove_rows{ rows = &s.cache, at = 0, count = 5 }
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// A guess that is not a number, or 0, is a pixel; the list still lays out what it records.
+#test
+fn takes_a_guess_that_is_not_a_number { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = make_scene{ heap = &h, guess = math::NAN_F32, follow = false }
+    try add_rows{ &s, at = 0, count = 100, height = 20.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, s.cache.guess_px == 1)
+    @expect(&t, ui::get_row_height{ rows = s.cache, index = 0 } == 20)
+    @expect(&t, find_row{ ui = w.ui, key = get_key{ s, index = 14 } }.y == 280)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// Rows of MAX_PIXELS each, and a hundred thousand of a hundred thousand pixels: more than the
+// layout's range in all. The spacers are held, the rows in view are still laid out where the
+// anchor puts them, and the end is reached.
+#test
+fn takes_more_pixels_than_the_layout_holds { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = make_scene{ heap = &h, guess = 100000.0, follow = false }
+    try add_rows{ &s, at = 0, count = 100000, height = 100000.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, ui::find_row_top{ rows = s.cache, index = 100000 } == 10000000000)
+    ui::scroll_to_row{ rows = &s.cache, index = 70000 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, find_row{ ui = w.ui, key = get_key{ s, index = 70000 } }.y == 0)
+    @expect(&t, s.list.first == 69999 and s.list.last == 70001)
+    ui::pin_rows{ rows = &s.cache }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    let last = find_row{ ui = w.ui, key = get_key{ s, index = 99999 } }
+    @expect(&t, last.y + last.h == 300)
+    // A row as tall as the layout's range.
+    list::items{ list = s.heights }[99999] = 2000000000.0
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, find_row{ ui = w.ui, key = get_key{ s, index = 99999 } }.h == ui::MAX_PIXELS)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+
+// One very tall row measured makes the mean a poor estimate: the rows chosen to cover the view
+// count a row not measured as the shortest the last frame measured, so the end of the list is
+// covered in the frames a change takes, with no gap above the last rows.
+#test
+fn covers_the_view_when_one_row_skews_the_estimate { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = make_scene{ heap = &h, guess = 20.0, follow = true }
+    try add_rows{ &s, at = 0, count = 1000, height = 20.0 }
+    list::items{ list = s.heights }[500] = 100000.0
+    ui::scroll_to_row{ rows = &s.cache, index = 500 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, ui::get_row_height{ rows = s.cache, index = 500 } == 100000)
+    ui::pin_rows{ rows = &s.cache }
+    let frames = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, frames <= 3)
+    // Rows 985 to 999 fill the view, the first at its top.
+    @expect(&t, find_row{ ui = w.ui, key = get_key{ s, index = 985 } }.y == 0)
+    @expect(&t, s.list.first <= 985)
+    @expect(&t, is_clean{ ui = w.ui })
+}

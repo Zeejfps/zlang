@@ -31,6 +31,7 @@ page-titles = Titles
 page-motion = Motion
 page-split = Split
 page-dock = Dock
+page-list = List
 
 ## The basic page.
 basic-buttons = Buttons
@@ -320,3 +321,27 @@ dock-outline-note = The panel of a tab keeps its state when the tab is hidden or
 dock-editor-note = A file. Its group stays when its last tab closes, with this page's empty content.
 dock-output-note = Docked at the bottom edge: keeps its height.
 dock-problems-note = The dot before a tab's name is the program's colour.
+
+## The list page: a row list of a hundred thousand rows (ui/PLAN.md section 12.11).
+list-intro = A hundred thousand rows of one line, of a few, of hundreds, and one of a megabyte: only the rows in view are recorded, and in the tall rows only the lines in view. Scrolled up, the view stays put while rows come; at the end it stays at the end.
+list-append = Add a row every quarter second
+list-append-tip = Rows come at the end, as a transcript's do
+list-prepend = Add a thousand rows above
+list-prepend-tip = Rows come before the first, as older turns do: the view does not move
+list-to-end = Go to the end
+list-to-huge = Go to the megabyte
+list-pinned = Pinned to the end
+list-unpinned = Scrolled up: stays put
+# How many rows there are.
+# @arg count: i64
+list-count = { $count } rows
+list-no-memory = This page keeps its rows in memory its program gives it, and this program gave none.
+# A row's heading: its number among the rows (below zero for the rows added above).
+# @arg number: i64
+list-row = Row { $number }
+list-short = A row of one line.
+list-several = A row of a few lines: its note is long enough to wrap two or three times at the width of the list, so it is taller than a row of one line, and the list measures it when it is first drawn.
+# One sentence of a tall row's text, which is this sentence many times over.
+list-tall = A tall row of hundreds of lines draws only the lines in view.
+# One sentence of the row of a megabyte, which is this sentence over and over.
+list-huge = This row is a megabyte of text, broken into lines once and drawn a view at a time.

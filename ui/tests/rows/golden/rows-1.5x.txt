@@ -1,0 +1,56 @@
+== at the top
+frame 600x450
+text 12,12 font=0 size=21 E4E7EDFF clip=0 "One line."
+text 12,42 font=0 size=21 E4E7EDFF clip=0 "Two lines of words, as a note that wraps at the row's"
+text 12,63 font=0 size=21 E4E7EDFF clip=0 "width."
+text 12,93 font=0 size=21 E4E7EDFF clip=0 "Three lines of words: a longer note that wraps once"
+text 12,114 font=0 size=21 E4E7EDFF clip=0 "and again at the width of the row it is in."
+rect 12,144 561x642 fill=22252CFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+text 18,150 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 00"
+text 18,171 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 01"
+text 18,192 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 02"
+text 18,213 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 03"
+text 18,234 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 04"
+text 18,255 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 05"
+text 18,276 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 06"
+text 18,297 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 07"
+text 18,318 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 08"
+text 18,339 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 09"
+text 18,360 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 10"
+text 18,381 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 11"
+text 18,402 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 12"
+text 18,423 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 13"
+text 18,444 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 14"
+rect 585,0 15x81 fill=4B5362FF radius=7.5,7.5,7.5,7.5 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+== at the top
+node list "list" 0,0 600x450 flags=0 value=0
+node list_row "list/#1" 12,12 561x30 flags=0 value=0
+node list_row "list/#2" 12,42 561x51 flags=0 value=1
+node list_row "list/#3" 12,93 561x51 flags=0 value=2
+node list_row "list/#4" 12,144 561x651 flags=0 value=3
+== five notches down
+frame 600x450
+rect 12,-156 561x642 fill=22252CFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+text 18,-3 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 07"
+text 18,18 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 08"
+text 18,39 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 09"
+text 18,60 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 10"
+text 18,81 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 11"
+text 18,102 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 12"
+text 18,123 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 13"
+text 18,144 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 14"
+text 18,165 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 15"
+text 18,186 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 16"
+text 18,207 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 17"
+text 18,228 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 18"
+text 18,249 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 19"
+text 18,270 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 20"
+text 18,291 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 21"
+text 18,312 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 22"
+text 18,333 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 23"
+text 18,354 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 24"
+text 18,375 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 25"
+text 18,396 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 26"
+text 18,417 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 27"
+text 18,438 font=0 size=21 A6ACB8FF clip=0 "line of the long text, row 28"
+rect 585,57 15x81 fill=4B5362FF radius=7.5,7.5,7.5,7.5 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0

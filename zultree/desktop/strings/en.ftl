@@ -67,11 +67,6 @@ age-days = { $n }d
 composer-hint = Message { -agent }
 composer-tooltip = Enter sends it
 composer-send = Send
-# Above a transcript too long to show whole: how many of its first entries are left out.
-transcript-earlier = { $count ->
-    [one] { $count } earlier entry not shown
-   *[other] { $count } earlier entries not shown
-}
 transcript-empty = Nothing yet.
 
 ## A transcript entry's heading: who wrote it.

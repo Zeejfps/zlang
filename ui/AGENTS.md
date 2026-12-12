@@ -89,6 +89,11 @@ What follows from it, and what a reviewer checks:
   at its own last width.
 - A splitter's sizes are the program's, kept in logical units (`SplitSize::keep`) or as a fraction
   (`share`), never as pixels; a bar's drag works as a window's (below).
+- A list whose rows are many or tall is a row list (`begin_row_list`, PLAN.md section 12.11): the
+  program owns the cache of heights (`RowCache`) and a long text's line breaks (`TextLines`), on its
+  heap; a frame records only the rows and lines in view, so its buffers never grow with the
+  content. Never record a long transcript or log into a plain `begin_scroll`. A test steps frames
+  until one asks for no other (`Requests.animating`): a list measures what it drew in the next frame.
 - A floating dock window's place is a `ui::Placement` (its monitor's name, its position from that
   monitor's top left and its size, in that monitor's units), kept in the dock's layout; the host
   turns it into window coordinates by 12.5's placement rule and back, never the widget.
@@ -151,6 +156,7 @@ kotor/tools/ctxc test ui/tests/widgets                 # stages 9 to 12: the sto
 kotor/tools/ctxc test ui/tests/dock                    # stages 12.4 and 12.6: the dock's layout without a Ui (random moves, saving, floating roots) and the widget scripted, across two Uis too
 kotor/tools/ctxc test ui/tests/nine                    # 9-slice pictures (PLAN.md section 11.1): add_nine, Box.nine, the framed widgets
 kotor/tools/ctxc test ui/tests/tween                   # tweens (PLAN.md section 11.2): curves, sampled and kept tweens, motion off, Box.transform
+kotor/tools/ctxc test ui/tests/rows                    # 12.11: the row list (heights cached, the anchor, the pin, the bar, extremes), the long text, the cost as content grows; goldens rows-1x, rows-1.5x
 kotor/tools/ctxc test ui/tests/desk                    # 12.10: ui/desk's loop on a headless desk, woken from another task (a wait with no end ended, many wakes one turn, ask_tick); needs an OpenGL window, else skipped
 kotor/tools/ctxc test ui/tests/sdl                     # the SDL host's conversions, from raw SDL_Event bytes to a Ui, the placement rule (12.5) with monitors as rectangles, and the pointer's look (12.9: the drawn hands from Lucide through FreeType) (no window)
 kotor/tools/ctxc test ui/tests/shots                   # stages 3 and 4: pictures from the OpenGL backend in ui/out (UI_SHOTS_DIR); look at them
@@ -169,6 +175,7 @@ kotor/tools/ctxc run ui/samples/tasks -- --headless --script ui/samples/tasks/to
 kotor/tools/ctxc run ui/samples/tasks -- --headless --lang en-XA --shot ui/out/tasks-en-XA.png   # in the test language (PLAN.md section 12.2)
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --lang en-XA --page Data --shot ui/out/gallery-Data-en-XA.png
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Split --scale 1.5 --shot ui/out/gallery-Split-1.5x.png   # the splitter (PLAN.md section 12.3)
+kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page List --script ui/samples/gallery/list.txt   # the row list (PLAN.md section 12.11): ui/out/gallery-List-*.png
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Dock --shot ui/out/gallery-Dock.png   # docking (PLAN.md section 12.4); a --script of move, down, move, frames shows a drag's preview
 kotor/tools/ctxc run ui/samples/windows                # several windows (PLAN.md section 12.5): drag a card between two, an owned window, a preview
 kotor/tools/ctxc run ui/samples/windows -- --headless --script ui/samples/windows/tour.txt --shots ui/out   # its walk-through; ui/out/windows-*.png, one a window
@@ -193,7 +200,7 @@ ui/tools/check                                         # everything: the shader 
 demo_gl's options: `--font PATH` (default the platform's, `C:/Windows/Fonts/segoeui.ttf` on
 Windows), `--icons PATH` (the icon font; default Lucide's, `ui/icons/lucide/lucide.ttf` from the
 repository's root; without one the marks are lines), `--theme dark|light|system` (system: the OS's choice, followed as it changes; the title
-bar follows the palette shown), `--page TITLE` (a listed gallery page: Basic, Text, Windows, Data, Frames, Titles, Motion, Split, Dock),
+bar follows the palette shown), `--page TITLE` (a listed gallery page: Basic, Text, Windows, Data, Frames, Titles, Motion, Split, Dock, List),
 `--scale S` (device pixels a logical unit; in a window, the monitor's scale times S), `--size WxH`
 (the surface in logical units, default 1040x720), `--lang TAG` (the language, a BCP 47 tag;
 `en-XA` is the test language; default the OS's languages), `--script PATH` (drive the gallery with a
@@ -407,7 +414,16 @@ ui/
                 a pointer press hides it)
     layers.ctx  begin_overlay, begin_modal, begin_window_layer, raise_window, open_popup, open_popup_on, begin_popup,
                 close_popup, close_popups, is_popup_open, get_open_popup, make_popup_id, is_tip_due, begin_tooltip
-    scroll.ctx  begin_scroll, begin_scroll_with, get_scroll, set_scroll, find_rows (a virtual list's rows in view)
+    scroll.ctx  begin_scroll, begin_scroll_with, get_scroll, set_scroll, find_rows (a virtual list's rows in view);
+                scroll::open_region (what a region and a row list share), Region.moved_y (how far the content moves
+                this frame, foreseen), RowRegion (a row list's anchor and pin, kept in settle_regions), the rows'
+                marks (measured at finish_frame), is_covered (asks for a frame when what was recorded fell short)
+    rows.ctx    the row list (PLAN.md section 12.11): RowCache (the program's: keys, heights, versions, Fenwick trees;
+                make_row_cache, insert_rows, remove_rows, sync_rows, touch_row, forget_row_heights, pin_rows,
+                scroll_to_row, count_rows, get_row_height, find_row_top, free_row_cache), begin_row_list (RowList:
+                first, last, pinned, near_top), begin_list_item (ListItem: top, foreseen)
+    lines.ctx   the long text (12.11): TextLines (the program's line breaks; make_text_lines, count_text_lines,
+                free_text_lines), add_long_text (only the lines in view drawn, as paints)
   widgets/    namespace ui         the stock widgets, over the core's public calls only (no ui::tree/layout/emit)
     opts.ctx    Range, get_widget_name, merge_box, make_press_opts, take_activation, finish_widget,
                 get_widget_flags, add_focus_ring (drawn only while is_focus_visible), get_ring_width
@@ -465,7 +481,10 @@ ui/
                                    program puts its frame picture in `frames.frame`), page_titles.ctx
                                    (distance-field text in the host's `title_font`), page_motion.ctx
                                    (tweens and transforms), page_dock.ctx (a dock of four groups, saved
-                                   to JSON and loaded back), page_split.ctx (a side panel that keeps its
+                                   to JSON and loaded back), page_list.ctx (12.11: 100,000 rows of very
+                                   different heights, one a megabyte; rows added at the end on a timer
+                                   and above; its memory the host gives, give_list_memory; list.txt
+                                   photographs it), page_split.ctx (a side panel that keeps its
                                    width beside two parts that share the height), each with its LISTED flag; tour.txt
                                    (the motion page's banner mid-flight and at rest, then a script
                                    through the basic page); strings/en.ftl and strings.ctx
@@ -563,6 +582,11 @@ ui/
                                    test over layouts, frames, scales and positions, saved places read back),
                                    cursor.ctx (12.9: which window sets the look, the OS's shapes, the drawn hands from
                                    the vendored Lucide font at scales 1, 1.5 and 2; the package adds ui/fonts)
+  tests/rows/                      the row list and the long text (12.11): main.ctx (the scene: a list of boxes of known
+                                   heights; rows recorded, the cache, the anchor, the pin, keys, near_top, sync, the bar,
+                                   extremes), long.ctx (a megabyte in a row and in a plain region, breaks made again only
+                                   for what changed, taller than MAX_PIXELS), cost.ctx (a frame's elements and time with
+                                   100,000 rows and a megabyte; goldens golden/rows-1x, rows-1.5x); adds tests/scene
   tests/desk/                      ui/desk's loop on a headless desk (12.10): main.ctx (a task's wake ends a wait with
                                    no end; many wakes, two windows, one turn; ask_tick); skipped without an OpenGL window
   tests/scene/                     the scripted widget tests' harness (no build.ctx: tests/widgets and tests/dock add

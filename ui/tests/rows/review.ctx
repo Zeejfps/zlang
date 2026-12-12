@@ -1,0 +1,454 @@
+// The row list's regressions (plan section 12.11): each test is a case that went wrong once,
+// named for what now holds.
+
+use std::{Mem, Test, heap, list}
+
+// Appends a row to the scene and gives the list every key again (a list made again each frame).
+fn sync_scene { mut s: Scene, height: f32 } -> ! {
+    try list::push{ list = &s.keys, item = s.next_key }
+    try list::push{ list = &s.heights, item = height }
+    try list::push{ list = &s.versions, item = 0 }
+    s.next_key = s.next_key + 1
+    try ui::sync_rows{ rows = &s.cache, keys = list::items{ list = s.keys } }
+}
+
+fn show_nothing { mut ui: ui::Ui } {}
+
+// An anchor the layout cannot reach (the last row's top, in a list that does not follow) is held
+// to the end: the last rows fill the view, with no gap, and the view stays there as rows come.
+#test
+fn holds_an_unreachable_anchor_to_the_end { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = make_scene{ heap = &h, guess = 20.0, follow = false }
+    try add_rows{ &s, at = 0, count = 100, height = 20.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    ui::scroll_to_row{ rows = &s.cache, index = 99 }
+    let frames = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, frames <= 3)
+    let last = find_row{ ui = w.ui, key = get_key{ s, index = 99 } }
+    @expect(&t, last.y + last.h == 300)
+    @expect(&t, find_row{ ui = w.ui, key = get_key{ s, index = 85 } }.y == 0)
+    @expect(&t, not s.list.pinned)
+    try add_rows{ &s, at = 1000000, count = 10, height = 20.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, find_row{ ui = w.ui, key = get_key{ s, index = 85 } }.y == 0)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// A list shown again after a frame away keeps its pin as it was: with no last frame its view's
+// height is not known, and a guess does not pin it.
+#test
+fn keeps_the_pin_when_shown_again { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut d = try make_driver{ &heap, width = 400, height = 800, scale = 1.0 }
+    let mut s = make_scene{ heap = &h, guess = 20.0, follow = true }
+    s.box = ui::Box{ height = ui::fix{ size = 300.0 }, .. }
+    try add_rows{ &s, at = 0, count = 100, height = 20.0 }
+    _ = settle{ &d, &ui, show = show_scene{ &s, _ } }
+    ui::scroll_to_row{ rows = &s.cache, index = 80 }
+    _ = settle{ &d, &ui, show = show_scene{ &s, _ } }
+    @expect(&t, not s.list.pinned)
+    ui_test::step_frame{ &d, &ui, show = show_nothing }
+    _ = settle{ &d, &ui, show = show_scene{ &s, _ } }
+    @expect(&t, not s.list.pinned)
+    @expect(&t, find_row{ ui, key = get_key{ s, index = 80 } }.y == 0)
+    @expect(&t, is_clean{ ui })
+}
+
+// A measure from the last frame does not undo what came after it: a row touched with a new
+// version and scrolled away stays forgotten, and so do all rows after forget_row_heights.
+#test
+fn keeps_a_touch_and_a_forget_over_the_last_frames_measures { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = make_scene{ heap = &h, guess = 20.0, follow = false }
+    try add_rows{ &s, at = 0, count = 1000, height = 20.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, ui::get_row_height{ rows = s.cache, index = 5 } == 20)
+    ui::touch_row{ rows = &s.cache, index = 5, version = 2 }
+    ui::scroll_to_row{ rows = &s.cache, index = 500 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, ui::get_row_height{ rows = s.cache, index = 5 } == null)
+    @expect(&t, list::items{ list = s.cache.versions }[5] == 2)
+    ui::forget_row_heights{ rows = &s.cache }
+    ui::scroll_to_row{ rows = &s.cache, index = 0 }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, ui::get_row_height{ rows = s.cache, index = 500 } == null)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// A list synced each frame (a key added before every frame) still learns its rows' heights: the
+// last frame's rows are found by key, and the view is covered.
+#test
+fn measures_rows_synced_every_frame { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = make_scene{ heap = &h, guess = 100.0, follow = false }
+    for _ in 0..10 { try sync_scene{ &s, height = 10.0 } }
+    for _ in 0..8 {
+        try sync_scene{ &s, height = 10.0 }
+        ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    }
+    @expect(&t, ui::get_row_height{ rows = s.cache, index = 0 } == 10)
+    @expect(&t, s.recorded >= 18)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// In two thousand million pixels a quarter of the way down, the thumb is a quarter down its
+// travel, and a drag of a pixel moves the view by a pixel's worth of the whole.
+#test
+fn keeps_the_bar_proportional_past_the_layouts_range { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = make_scene{ heap = &h, guess = 100000.0, follow = false }
+    try add_rows{ &s, at = 0, count = 20000, height = 100000.0 }
+    ui::scroll_to_row{ rows = &s.cache, index = 5000 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    let region = ui::make_id{ ui = w.ui, name = "list" }
+    let thumb = ui::get_rect{ ui = w.ui, id = ui::make_part_id{ id = region, part = "\x00thumb_y" } } ifnull ui::Rect{ .. }
+    // The travel is 284 pixels: a quarter is 71.
+    @expect(&t, thumb.y >= 69 and thumb.y <= 73)
+    _ = ui_test::move_pointer{ ui = &w.ui, x = thumb.x + 5, y = thumb.y + 5 }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    _ = ui_test::move_pointer{ ui = &w.ui, x = thumb.x + 5, y = thumb.y + 6 }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = false, clicks = 1 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, s.cache.anchor >= 4900 and s.cache.anchor <= 5200)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// A row before a last row of MAX_PIXELS: pinned, the last row's bottom is at the view's bottom.
+#test
+fn reaches_the_bottom_of_a_row_as_tall_as_the_layout { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = make_scene{ heap = &h, guess = 20.0, follow = true }
+    try add_rows{ &s, at = 0, count = 10, height = 100.0 }
+    try add_rows{ &s, at = 1000000, count = 1, height = 2000000000.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    let last = find_row{ ui = w.ui, key = get_key{ s, index = 10 } }
+    @expect(&t, last.h == ui::MAX_PIXELS)
+    @expect(&t, last.y + last.h == 300)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// The thumb dragged down and back to where it was pressed puts the view where it was.
+#test
+fn puts_the_view_back_when_the_thumb_comes_back { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = make_scene{ heap = &h, guess = 20.0, follow = false }
+    try add_rows{ &s, at = 0, count = 1000, height = 20.0 }
+    ui::scroll_to_row{ rows = &s.cache, index = 300 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    let region = ui::make_id{ ui = w.ui, name = "list" }
+    let thumb = ui::get_rect{ ui = w.ui, id = ui::make_part_id{ id = region, part = "\x00thumb_y" } } ifnull ui::Rect{ .. }
+    _ = ui_test::move_pointer{ ui = &w.ui, x = thumb.x + 5, y = thumb.y + 5 }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    _ = ui_test::move_pointer{ ui = &w.ui, x = thumb.x + 5, y = thumb.y + 105 }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, s.cache.anchor > 400)
+    _ = ui_test::move_pointer{ ui = &w.ui, x = thumb.x + 5, y = thumb.y + 5 }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = false, clicks = 1 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, s.cache.anchor == 300 and s.cache.offset == 0)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// A smooth wheel turned up a hundredth of a notch a frame, at the end: the fractions add up and
+// the list is no longer pinned.
+#test
+fn unpins_by_small_turns_of_a_smooth_wheel { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = make_scene{ heap = &h, guess = 20.0, follow = true }
+    try add_rows{ &s, at = 0, count = 100, height = 20.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, s.list.pinned)
+    _ = ui_test::move_pointer{ ui = &w.ui, x = 100, y = 100 }
+    for _ in 0..100 {
+        _ = ui_test::turn_wheel{ ui = &w.ui, dx = 0.0, dy = 0.01 }
+        ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    }
+    @expect(&t, not s.list.pinned)
+    let view = get_view{ ui = w.ui }
+    @expect(&t, view.y < view.max_y)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// Keys of one frame apply in the order they came: End then Home is the top; Home then Down a step.
+#test
+fn applies_the_keys_in_order { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = make_scene{ heap = &h, guess = 20.0, follow = true }
+    try add_rows{ &s, at = 0, count = 100, height = 20.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, click_row{ w = &w, &s, index = 95 })
+    _ = ui_test::tap_key{ ui = &w.ui, key = ui::Key::end, mods = 0 }
+    _ = ui_test::tap_key{ ui = &w.ui, key = ui::Key::home, mods = 0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, get_view{ ui = w.ui }.y == 0)
+    @expect(&t, not s.list.pinned)
+    _ = ui_test::tap_key{ ui = &w.ui, key = ui::Key::end, mods = 0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    _ = ui_test::tap_key{ ui = &w.ui, key = ui::Key::home, mods = 0 }
+    _ = ui_test::tap_key{ ui = &w.ui, key = ui::Key::down, mods = 0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, get_view{ ui = w.ui }.y == 40)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// Every theme metric a row's widgets are laid out by, and the language, key the heights: a new
+// control height or another language forgets them.
+#test
+fn forgets_heights_for_a_metric_and_a_language { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = make_scene{ heap = &h, guess = 20.0, follow = false }
+    try add_rows{ &s, at = 0, count = 1000, height = 20.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    ui::scroll_to_row{ rows = &s.cache, index = 500 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, ui::get_row_height{ rows = s.cache, index = 0 } == 20)
+    w.ui.theme.control_height = 48.0
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, ui::get_row_height{ rows = s.cache, index = 0 } == null)
+    ui::scroll_to_row{ rows = &s.cache, index = 0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    ui::scroll_to_row{ rows = &s.cache, index = 500 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, ui::get_row_height{ rows = s.cache, index = 0 } == 20)
+    ui_check::set_test_language{ ui = &w.ui }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    @expect(&t, ui::get_row_height{ rows = s.cache, index = 0 } == null)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// A sync_rows that runs out of memory part way leaves the cache as it was and keeps nothing it
+// made (the cache's allocator here refuses lists of 4-byte items).
+#test
+fn keeps_nothing_from_a_sync_that_ran_out_of_memory { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut s = make_scene{ heap = &h, guess = 20.0, follow = false }
+    try add_rows{ &s, at = 0, count = 100, height = 20.0 }
+    s.cache.keys.realloc = refuse_small_items
+    let mut keys = list::new(u64){ realloc = heap::alloc, heap = &h }
+    defer list::free{ list = &keys }
+    for k in 0..50 { try list::push{ list = &keys, item = @as(u64, 5000 + k) } }
+    let before = heap::count_live{ mem }
+    let failed = ui::sync_rows{ rows = &s.cache, keys = list::items{ list = keys } } is err
+    let after = heap::count_live{ mem }
+    @expect(&t, failed)
+    @expect(&t, after.bytes == before.bytes)
+    @expect(&t, ui::count_rows{ rows = s.cache } == 100)
+}
+
+// An allocator that refuses whatever has 4-byte alignment, and is the heap's otherwise.
+fn refuse_small_items { mut heap: heap::Heap, mem: std::alloc::Bytes, new: usize, align: usize } -> ?std::alloc::Bytes fresh from mem {
+    if align == 4 and new > 0 { return null }
+    return heap::alloc{ &heap, mem, new, align }
+}
+
+// ---- the long text's regressions
+
+// Text broken a piece at a time (as it streams in: random pieces, some cut inside a character)
+// has the breaks a whole break of the text gives, at every step and at narrow widths.
+#test
+fn breaks_text_that_grows_as_a_whole_break_does { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let parts: [6][]u8 = ["a", "b", " ", "-", "\n", "\xE2\x82\xAC"]
+    let mut seed: u64 = 12345
+    let mut cases: u32 = 0
+    let mut same: u32 = 0
+    for width in [14, 21, 35, 70] {
+        for _ in 0..40 {
+            let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
+            defer list::free{ list = &text }
+            let mut lines = ui::make_text_lines{ heap = &h }
+            defer ui::free_text_lines{ &lines }
+            let mut version: u32 = 0
+            for _ in 0..12 {
+                // A piece of 1 to 6 parts, then perhaps a byte of the next € held back.
+                seed = seed *% 6364136223846793005 +% 1442695040888963407
+                let count = (seed >> 33) % 6 + 1
+                for _ in 0..count {
+                    seed = seed *% 6364136223846793005 +% 1442695040888963407
+                    for c in parts[(seed >> 33) % 6] { try list::push{ list = &text, item = c } }
+                }
+                version = version + 1
+                ui::text_lines::break_text{ &ui, &lines, text = list::items{ list = text }, font = ui.theme.font, size = 14, width, version }
+                let mut whole = ui::make_text_lines{ heap = &h }
+                defer ui::free_text_lines{ lines = &whole }
+                ui::text_lines::break_text{ &ui, lines = &whole, text = list::items{ list = text }, font = ui.theme.font, size = 14, width, version }
+                cases = cases + 1
+                if list::items{ list = lines.lines } == list::items{ list = whole.lines } { same = same + 1 }
+            }
+        }
+    }
+    @expect(&t, cases == 1920)
+    @expect(&t, same == cases)
+}
+
+// The case that went wrong: `aa-a` at two characters a line is `aa`, `-a`; with `a` added the
+// hyphen may break, so it is `aa`, `-`, `aa`, as a whole break gives.
+#test
+fn breaks_after_a_hyphen_that_a_new_letter_lets_break { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut lines = ui::make_text_lines{ heap = &h }
+    ui::text_lines::break_text{ &ui, &lines, text = "aa-a", font = ui.theme.font, size = 14, width = 14, version = 1 }
+    ui::text_lines::break_text{ &ui, &lines, text = "aa-aa", font = ui.theme.font, size = 14, width = 14, version = 2 }
+    let got = list::items{ list = lines.lines }
+    @require(&t, got.len == 3)
+    @expect(&t, got[0].start == 0 and got[0].end == 2)
+    @expect(&t, got[1].start == 2 and got[1].end == 3)
+    @expect(&t, got[2].start == 3 and got[2].end == 5)
+}
+
+// A line of a word and a megabyte of spaces (which hang past the edge) draws its word, not
+// dropped for being more than the frame's text.
+#test
+fn draws_a_line_longer_than_the_frames_text { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = try make_long{ heap = &h, bytes = 0 }
+    s.plain = true
+    for c in "visible" { try list::push{ list = &s.text, item = c } }
+    for _ in 0..1048576 { try list::push{ list = &s.text, item = ' ' } }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_long{ &s, _ } }
+    @expect(&t, ui::count_text_lines{ lines = s.lines } == 1)
+    @expect(&t, count_text{ ui = w.ui } == 1)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// A click on a row's long text gives the list the focus: Page Down then moves the view.
+#test
+fn takes_the_focus_from_a_click_on_a_long_text { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = try make_long{ heap = &h, bytes = 20000 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_long{ &s, _ } }
+    _ = ui_test::move_pointer{ ui = &w.ui, x = 100, y = 150 }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_long{ &s, _ } }
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_long{ &s, _ } }
+    _ = ui_test::push_button{ ui = &w.ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_long{ &s, _ } }
+    _ = ui_test::tap_key{ ui = &w.ui, key = ui::Key::page_down, mods = 0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_long{ &s, _ } }
+    @expect(&t, get_view{ ui = w.ui }.y == 260)
+    @expect(&t, is_clean{ ui = w.ui })
+}
+
+// The ways a long text once kept asking for frames: in a region shown only in part by the one
+// around it, under a transform that makes it larger, and with more padding than width. Each
+// settles.
+struct Odd { s: Long, case: u32 }
+
+fn show_odd { mut ui: ui::Ui, mut o: Odd } {
+    let text = list::items{ list = o.s.text }
+    let style = ui::TextStyle{ .. }
+    if o.case == 0 {
+        let outer = ui::begin_scroll{ &ui, id = "outer", opts = ui::Opts{ box = ui::Box{ height = ui::fix{ size = 100.0 }, .. }, .. } }
+        let inner = ui::begin_scroll{ &ui, id = "inner", opts = ui::Opts{ box = ui::Box{ height = ui::fix{ size = 1000.0 }, .. }, .. } }
+        ui::add_long_text{ &ui, id = "text", text, style, box = ui::Box{ .. }, lines = &o.s.lines, version = 1 }
+        ui::end{ &ui, scope = inner }
+        ui::end{ &ui, scope = outer }
+    } else if o.case == 1 {
+        let grown = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::fix{ size = 200.0 }, transform = ui::Transform{ scale = 1.5, .. }, .. } }
+        ui::add_long_text{ &ui, id = "text", text, style, box = ui::Box{ .. }, lines = &o.s.lines, version = 1 }
+        ui::end{ &ui, scope = grown }
+    } else {
+        let narrow = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::fix{ size = 10.0 }, .. } }
+        ui::add_long_text{ &ui, id = "text", text, style, box = ui::Box{ padding = ui::inset{ by = 8.0 }, .. }, lines = &o.s.lines, version = 1 }
+        ui::end{ &ui, scope = narrow }
+    }
+}
+
+#test
+fn settles_clipped_transformed_and_padded_long_texts { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    for case in 0..3 {
+        let mut w = try make_world{ &heap, scale = 1.0 }
+        let mut o = Odd{ s = try make_long{ heap = &h, bytes = 20000 }, case }
+        let frames = settle{ d = &w.d, ui = &w.ui, show = show_odd{ &o, _ } }
+        @expect(&t, frames <= 3)
+        @expect(&t, not w.d.requests.animating)
+        @expect(&t, is_clean{ ui = w.ui })
+    }
+}
+
+// More long texts than a frame looks at: the ones past it are counted as dropped, not lost
+// without a word.
+#test
+fn counts_long_texts_past_the_frames_room { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut many = list::new(ui::TextLines){ realloc = heap::alloc, heap = &h }
+    for _ in 0..70 { try list::push{ list = &many, item = ui::make_text_lines{ heap = &h } } }
+    ui_test::step_frame{ d = &w.d, ui = &w.ui, show = show_many{ lines = list::items{ list = many }, _ } }
+    @expect(&t, w.ui.stats.dropped == 6)
+}
+
+fn show_many { mut ui: ui::Ui, lines: []mut ui::TextLines } {
+    for &l at i in lines {
+        let key = ui::push_key{ &ui, key = @as(u64, i) }
+        ui::add_long_text{ &ui, id = "text", text = "x", style = ui::TextStyle{ .. }, box = ui::Box{ .. }, lines = &l, version = 1 }
+        ui::end{ &ui, scope = key }
+    }
+}
+
+// Breaks that ran out of memory part way are not kept as if whole: with memory again, the same
+// text is broken again, whole (here the breaks' allocator refuses more than 1024 lines' worth).
+#test
+fn breaks_again_after_running_out_of_memory { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
+    defer list::free{ list = &text }
+    for _ in 0..3000 {
+        try list::push{ list = &text, item = 'a' }
+        try list::push{ list = &text, item = '\n' }
+    }
+    let mut lines = ui::make_text_lines{ heap = &h }
+    lines.lines.realloc = refuse_large
+    ui::text_lines::break_text{ &ui, &lines, text = list::items{ list = text }, font = ui.theme.font, size = 14, width = 100, version = 1 }
+    @expect(&t, not lines.ready)
+    lines.lines.realloc = heap::alloc
+    ui::text_lines::break_text{ &ui, &lines, text = list::items{ list = text }, font = ui.theme.font, size = 14, width = 100, version = 1 }
+    @expect(&t, lines.ready)
+    @expect(&t, ui::count_text_lines{ lines } == 3001)
+}
+
+fn refuse_large { mut heap: heap::Heap, mem: std::alloc::Bytes, new: usize, align: usize } -> ?std::alloc::Bytes fresh from mem {
+    if new > 1024 * 12 { return null }
+    return heap::alloc{ &heap, mem, new, align }
+}

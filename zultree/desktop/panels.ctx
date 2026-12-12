@@ -1,7 +1,8 @@
 // The desktop app's panels (PLAN.md §6.1), each a dock tab's content (app.ctx's show_dock):
 //
-//  - Threads: a filter field behind a search icon; the server (its plug in the connection's
-//    colour), its projects, each project's threads newest first (a dot blue while its agent runs,
+//  - Threads: a filter field behind a search icon; then a row list (only the rows in view are
+//    recorded): the server (its plug in the connection's colour), its projects, each project's
+//    threads newest first (a dot blue while its agent runs,
 //    grey idle; how long ago it last did something); New thread and Project, each with its icon. A click on a thread brings its tab to the front or opens it; a click on a
 //    project picks it for new threads.
 //  - A thread's tab: its header (the title and the project), its transcript as plain text, and a
@@ -11,15 +12,26 @@
 //    todo lists are M7 (§6.4, §6.5).
 //  - The thread group with no tab: "No thread open" and New thread.
 //
-// A transcript shows its last entries, up to SHOWN_BYTES of their text: ui's per-frame buffers
-// hold every element and line drawn, and a list that draws only what is visible is PLAN.md M6
-// step 9. Above them a line says how many are left out.
+// A transcript is a row list (ui/PLAN.md §12.11): an entry a row, only the rows in view recorded,
+// and in a long entry only the lines in view, from line breaks the app keeps (`TranscriptView`),
+// so every entry shows whatever its length. It stays at its end while the agent writes, and still
+// when scrolled up. It starts with the last FIRST_ENTRIES entries and adds older ones above,
+// ENTRIES_STEP at a time, as the view nears its top.
 
-use std::{Mem, ascii, list, sync}
+use std::{Mem, ascii, heap, list, sync}
 
 namespace desk {
-    const SHOWN_BYTES: usize = 200000
+    const FIRST_ENTRIES: usize = 40
+    const ENTRIES_STEP: usize = 40
     const THREAD_ROW: f32 = 28.0
+
+    // A row of the Threads tree; its key is its kind's and its id's (a project's, a thread's),
+    // hashed whole (make_tree_key).
+    enum TreeKind: u8 { server, no_projects, project, thread, none }
+    struct TreeRow { kind: TreeKind = TreeKind::server, project: u32 = 0, thread: usize = 0 }
+    const TREE_PROJECT: u64 = 3
+    const TREE_NONE: u64 = 4
+    const TREE_THREAD: u64 = 5
     const SECOND_MS: u64 = 1000
     const MINUTE_MS: u64 = 60000
     const HOUR_MS: u64 = 3600000
@@ -40,20 +52,7 @@ namespace desk {
             app.filter_len = filter.len
             ui::end{ &ui, scope = top }
         }
-        {
-            let scroll = ui::begin_scroll{ &ui, id = "tree", opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 8.0 }, gap = 2.0, .. }, .. } }
-            show_server_row{ &ui, &app }
-            let projects = list::items{ list = app.client.projects }
-            if projects.len == 0 and app.client.state == client::State::connected {
-                ui::add_text{ &ui, text = tr::threads_no_projects{ lang }, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, padding = ui::inset{ by = 4.0 }, .. } }
-            }
-            for p in projects {
-                let key = ui::push_key{ &ui, key = @as(u64, p.id) }
-                show_project{ &ui, &app, &mailbox, &mem, project = p.id, path = list::items{ list = p.path }, followed }
-                ui::end{ &ui, scope = key }
-            }
-            ui::end{ &ui, scope = scroll }
-        }
+        show_thread_tree{ &ui, &app, &mailbox, &mem, followed }
         {
             let bottom = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::inset{ by = 8.0 }, gap = 6.0,
                 border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ top = t.border_width, .. }, .. }, .. } }
@@ -83,42 +82,97 @@ namespace desk {
         ui::add_tooltip{ &ui, anchor = id, text = tip }
     }
 
-    // A project: its name (a click picks it for new threads; its path in a tooltip), then its
-    // threads that the filter takes, newest first.
-    fn show_project { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, project: u32, path: []u8, followed: u64 } {
+    // The tree under the filter: the server, then each project and its threads that the filter
+    // takes, newest first; a row list (ui/PLAN.md §12.11), since every thread there ever was is
+    // listed. Its rows are made again each frame (`thread_rows`) and their keys given to the list,
+    // which keeps the heights and the view by key.
+    fn show_thread_tree { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, followed: u64 } {
         let t = ui.theme
         let lang = ui.lang
-        {
-            let id = ui::make_id{ ui, name = "project" }
-            let it = ui::press{ &ui, id, opts = ui::PressOpts{ tab_stop = false, .. } }
-            if it.clicked { app.project = project }
-            let picked = find_new_thread_project{ app } == project
-            let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
-                width = ui::GROW, padding = ui::Insets{ left = 4.0, right = 4.0, top = 10.0, bottom = 4.0 }, align_y = ui::Align::center, .. } }
-            let name = get_project_name{ path }
-            ui::describe{ &ui, id, role = ui::Role::button, label = name, value = 0.0, flags = 0 }
-            ui::add_text{ &ui, text = name, style = ui::TextStyle{ color = if picked or it.hovered { t.text } else { t.text_muted }, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
-            ui::end{ &ui, scope = row }
-            ui::add_tooltip{ &ui, anchor = id, text = path }
+        list_tree_rows{ &app, lang } iferr {}
+        let rows = ui::begin_row_list{ &ui, id = "tree", rows = &app.tree_cache, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 8.0 }, .. }, tab_stop = false, .. } }
+        let all = list::items{ list = app.client.threads }
+        for i in rows.first..rows.last {
+            if @as(usize, i) >= app.tree_rows.len { break }
+            let r = list::items{ list = app.tree_rows }[i]
+            let item = ui::begin_list_item{ &ui, rows = app.tree_cache, index = i, version = 0, box = ui::Box{ padding = ui::Insets{ bottom = 2.0, .. }, .. } }
+            match r.kind {
+                server => { show_server_row{ &ui, &app } }
+                no_projects => {
+                    ui::add_text{ &ui, text = tr::threads_no_projects{ lang }, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, padding = ui::inset{ by = 4.0 }, .. } }
+                }
+                project => {
+                    if let p = find_project{ client = app.client, id = r.project } { show_project_row{ &ui, &app, project = r.project, path = list::items{ list = p.path } } }
+                }
+                thread => {
+                    let th = all[r.thread]
+                    if show_thread_row{ &ui, app, th, title = get_thread_title{ th, lang }, selected = th.id == followed } { show_thread{ &app, &mailbox, &mem, thread = th.id } }
+                }
+                none => {
+                    let none = if trim{ text = app.filter[..app.filter_len] }.len > 0 { tr::threads_no_match{ lang } } else { tr::threads_no_threads{ lang } }
+                    ui::add_text{ &ui, text = none, style = ui::TextStyle{ color = t.text_disabled, .. }, box = ui::Box{ padding = ui::Insets{ left = 8.0, top = 2.0, bottom = 2.0, .. }, .. } }
+                }
+            }
+            ui::end{ &ui, scope = item.scope }
         }
+        ui::end{ &ui, scope = rows.scope }
+    }
+
+    // The tree's rows, and their keys given to its list: the server; a note when there is no
+    // project; each project, then its threads that the filter takes, newest first (or a note).
+    fn list_tree_rows { mut app: App, lang: l10n::Lang } -> ! {
+        list::clear{ list = &app.tree_rows }
+        list::clear{ list = &app.tree_keys }
+        try add_tree_row{ &app, row = TreeRow{ kind = TreeKind::server, .. }, key = 1 }
+        let projects = list::items{ list = app.client.projects }
+        if projects.len == 0 and app.client.state == client::State::connected { try add_tree_row{ &app, row = TreeRow{ kind = TreeKind::no_projects, .. }, key = 2 } }
         let filter = trim{ text = app.filter[..app.filter_len] }
         let all = list::items{ list = app.client.threads }
-        let mut order: [512]usize
-        let count = list_newest_threads{ threads = all, project, into = order[..] }
-        let mut shown: usize = 0
-        for k in order[..count] {
-            let th = all[k]
-            let title = get_thread_title{ th, lang }
-            if filter.len > 0 and not has_text{ text = title, part = filter } { continue }
-            shown = shown + 1
-            let key = ui::push_key{ &ui, key = th.id }
-            if show_thread_row{ &ui, app, th, title, selected = th.id == followed } { show_thread{ &app, &mailbox, &mem, thread = th.id } }
-            ui::end{ &ui, scope = key }
+        try list::reserve{ list = &app.tree_order, extra = all.len }
+        for p in projects {
+            try add_tree_row{ &app, row = TreeRow{ kind = TreeKind::project, project = p.id, .. }, key = make_tree_key{ kind = TREE_PROJECT, id = @as(u64, p.id) } }
+            app.tree_order.len = all.len
+            let count = list_newest_threads{ threads = all, project = p.id, into = list::items{ list = app.tree_order } }
+            let mut shown: usize = 0
+            for k in list::items{ list = app.tree_order }[..count] {
+                let th = all[k]
+                if filter.len > 0 and not has_text{ text = get_thread_title{ th, lang }, part = filter } { continue }
+                shown = shown + 1
+                try add_tree_row{ &app, row = TreeRow{ kind = TreeKind::thread, project = p.id, thread = k }, key = make_tree_key{ kind = TREE_THREAD, id = th.id } }
+            }
+            if shown == 0 { try add_tree_row{ &app, row = TreeRow{ kind = TreeKind::none, project = p.id, .. }, key = make_tree_key{ kind = TREE_NONE, id = @as(u64, p.id) } } }
         }
-        if shown == 0 {
-            let none = if filter.len > 0 { tr::threads_no_match{ lang } } else { tr::threads_no_threads{ lang } }
-            ui::add_text{ &ui, text = none, style = ui::TextStyle{ color = t.text_disabled, .. }, box = ui::Box{ padding = ui::Insets{ left = 8.0, top = 2.0, bottom = 2.0, .. }, .. } }
-        }
+        try ui::sync_rows{ rows = &app.tree_cache, keys = list::items{ list = app.tree_keys } }
+    }
+
+    // A tree row's key: FNV-1a over its kind and the whole of its id, so no two ids share one
+    // (the server's row is 1, the note of no projects 2).
+    fn make_tree_key { kind: u64, id: u64 } -> u64 {
+        let mut h: u64 = 14695981039346656037
+        for k in 0..8 { h = (h ^ ((kind >> (k * 8)) & 255)) *% 1099511628211 }
+        for k in 0..8 { h = (h ^ ((id >> (k * 8)) & 255)) *% 1099511628211 }
+        return if h < 3 { h + 3 } else { h }
+    }
+
+    fn add_tree_row { mut app: App, row: TreeRow, key: u64 } -> ! {
+        try list::push{ list = &app.tree_rows, item = row }
+        try list::push{ list = &app.tree_keys, item = key }
+    }
+
+    // A project's row: its name (a click picks it for new threads; its path in a tooltip).
+    fn show_project_row { mut ui: ui::Ui, mut app: App, project: u32, path: []u8 } {
+        let t = ui.theme
+        let id = ui::make_id{ ui, name = "project" }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ tab_stop = false, .. } }
+        if it.clicked { app.project = project }
+        let picked = find_new_thread_project{ app } == project
+        let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            width = ui::GROW, padding = ui::Insets{ left = 4.0, right = 4.0, top = 10.0, bottom = 4.0 }, align_y = ui::Align::center, .. } }
+        let name = get_project_name{ path }
+        ui::describe{ &ui, id, role = ui::Role::button, label = name, value = 0.0, flags = 0 }
+        ui::add_text{ &ui, text = name, style = ui::TextStyle{ color = if picked or it.hovered { t.text } else { t.text_muted }, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::end{ &ui, scope = row }
+        ui::add_tooltip{ &ui, anchor = id, text = path }
     }
 
     // A thread's row: its dot, its title, and "running" or how long ago it last did something.
@@ -221,19 +275,7 @@ namespace desk {
             ui::add_spacer{ &ui }
             ui::end{ &ui, scope = head }
         }
-        // The transcript, kept at its end while it was at its end last frame (or wasn't drawn yet).
-        {
-            let id = ui::make_id{ ui, name = "transcript" }
-            let pinned = if let view = ui::get_scroll{ ui, id } { view.y >= view.max_y } else { true }
-            let scroll = ui::begin_scroll{ &ui, id = "transcript", opts = ui::Opts{ box = ui::Box{
-                width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 16.0 }, gap = 12.0, ..
-            }, .. } }
-            if let transcript = client::find_transcript{ client = app.client, thread } {
-                show_entries{ &ui, entries = list::items{ list = transcript.entries } }
-            }
-            ui::end{ &ui, scope = scroll }
-            if pinned { ui::set_scroll{ &ui, id, x = 0, y = ui::MAX_PIXELS } }
-        }
+        show_transcript{ &ui, &app, thread }
         // The composer: Enter sends the thread's own draft.
         {
             let foot = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 16.0, right = 16.0, top = 10.0, bottom = 14.0 }, gap = 8.0,
@@ -257,46 +299,110 @@ namespace desk {
         ui::end{ &ui, scope = pane }
     }
 
-    // The last entries, up to SHOWN_BYTES of text, each a heading and its text.
-    fn show_entries { mut ui: ui::Ui, entries: []client::Entry } {
+    // A thread's transcript: an entry a row, each a heading and its text.
+    fn show_transcript { mut ui: ui::Ui, mut app: App, thread: u64 } {
         let t = ui.theme
         let lang = ui.lang
-        let mut first = entries.len
-        let mut bytes: usize = 0
-        while first > 0 and bytes + entries[first - 1].text.len <= SHOWN_BYTES {
-            first = first - 1
-            bytes = bytes + entries[first].text.len
-        }
-        if first == entries.len and first > 0 { first = first - 1 }     // the last one, however long
-        if first > 0 {
-            ui::write_fmt{ &ui, text = tr::transcript_earlier{ lang, count = @as(i64, first), _ } }
-            let note = ui::take_text{ &ui }
-            ui::add_text{ &ui, text = note, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
-        }
+        let entries: []client::Entry = if let tr = client::find_transcript{ client = app.client, thread } { list::items{ list = tr.entries } } else { [] }
+        let heap = app.heap
+        let view = find_view{ &app, thread } ifnull { return }
         if entries.len == 0 {
+            let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 16.0 }, .. }, .. } }
             ui::add_text{ &ui, text = tr::transcript_empty{ lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = col }
+            return
         }
-        for e in entries[first..] {
-            let text: []u8 = if let ended = e.ended { write_turn_ended{ &ui, ended } } else { list::items{ list = e.text } }
-            let head: []u8 = match e.kind {
-                you => tr::entry_you{ lang },
-                agent => tr::entry_agent{ lang },
-                reasoning => tr::entry_thinking{ lang },
-                tool => if e.failed { tr::entry_tool_failed{ lang } } else { tr::entry_tool{ lang } },
-                turn => "",
-                error => tr::entry_error{ lang },
-            }
-            let color = match e.kind {
-                you => t.info,
-                error => t.danger,
-                else => if e.failed { t.danger } else { t.text_muted },
-            }
-            let item = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, gap = t.gap * 0.25, .. } }
-            if head.len > 0 { ui::add_text{ &ui, text = head, style = ui::TextStyle{ color, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } } }
-            let body_color = match e.kind { agent | you => t.text, else => t.text_muted }
+        follow_entries{ view, heap, entries } iferr {}
+        let rows = ui::begin_row_list{ &ui, id = "transcript", rows = &view.rows, opts = ui::Opts{ box = ui::Box{
+            width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 16.0 }, ..
+        }, .. } }
+        let texts = list::items{ list = view.texts }
+        for i in rows.first..rows.last {
+            let k = view.from + @as(usize, i)
+            if k >= entries.len or k >= texts.len { break }
+            let e = entries[k]
+            let item = ui::begin_list_item{ &ui, rows = view.rows, index = i, version = e.version, box = ui::Box{ gap = t.gap * 0.25, padding = ui::Insets{ bottom = 12.0, .. }, .. } }
+            show_entry{ &ui, e, lines = &texts[k] }
+            ui::end{ &ui, scope = item.scope }
+        }
+        ui::end{ &ui, scope = rows.scope }
+        // Older entries above, the view staying where it is.
+        if rows.near_top and view.from > 0 {
+            add_older_entries{ view } iferr {}
+            // A frame with them at once, so what comes next (the wheel) finds them laid out.
+            ui::set_animating{ &ui }
+        }
+    }
+
+    // An entry: its heading (who wrote it) and its text, whose line breaks `lines` keeps.
+    fn show_entry { mut ui: ui::Ui, e: client::Entry, mut lines: ui::TextLines } {
+        let t = ui.theme
+        let lang = ui.lang
+        let head: []u8 = match e.kind {
+            you => tr::entry_you{ lang },
+            agent => tr::entry_agent{ lang },
+            reasoning => tr::entry_thinking{ lang },
+            tool => if e.failed { tr::entry_tool_failed{ lang } } else { tr::entry_tool{ lang } },
+            turn => "",
+            error => tr::entry_error{ lang },
+        }
+        let color = match e.kind {
+            you => t.info,
+            error => t.danger,
+            else => if e.failed { t.danger } else { t.text_muted },
+        }
+        if head.len > 0 { ui::add_text{ &ui, text = head, style = ui::TextStyle{ color, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } } }
+        let body_color = match e.kind { agent | you => t.text, else => t.text_muted }
+        if let ended = e.ended {
+            // A turn's end, in the frame's words: short, and wrapped as it is drawn.
+            let text = write_turn_ended{ &ui, ended }
             ui::add_text{ &ui, text, style = ui::TextStyle{ color = body_color, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
-            ui::end{ &ui, scope = item }
+            return
         }
+        ui::add_long_text{ &ui, id = "text", text = list::items{ list = e.text }, style = ui::TextStyle{ color = body_color, .. }, box = ui::Box{ .. }, &lines, version = e.version }
+    }
+
+    // `thread`'s transcript view, made the first time.
+    fn find_view { mut app: App, thread: u64 } -> ?*mut TranscriptView from app {
+        for &v in list::items{ list = app.views } { if v.thread == thread { return &v } }
+        let made = TranscriptView{
+            thread, rows = ui::make_row_cache{ heap = app.heap, guess = 60.0, follow = true }, from = 0,
+            texts = list::new(ui::TextLines){ realloc = heap::alloc, heap = app.heap },
+        }
+        list::push{ list = &app.views, item = made } iferr { return null }
+        let items = list::items{ list = app.views }
+        return &items[items.len - 1]
+    }
+
+    // The view's rows follow the entries: the last FIRST_ENTRIES when it has none, new entries at
+    // the end, an entry that changed told by its version; and a line cache for each entry.
+    fn follow_entries { mut view: TranscriptView, heap: *mut heap::Heap, entries: []client::Entry } -> ! {
+        while view.texts.len < entries.len { try list::push{ list = &view.texts, item = ui::make_text_lines{ heap } } }
+        let count = @as(usize, ui::count_rows{ rows = view.rows })
+        if count == 0 { view.from = if entries.len > FIRST_ENTRIES { entries.len - FIRST_ENTRIES } else { 0 } }
+        let shown = view.from + count
+        if shown < entries.len { try add_entry_rows{ &view, at = @as(u32, count), first = shown, count = entries.len - shown } }
+        let versions = list::items{ list = view.rows.versions }
+        for i in 0..versions.len {
+            let k = view.from + i
+            if k < entries.len and versions[i] != entries[k].version { ui::touch_row{ rows = &view.rows, index = @as(u32, i), version = entries[k].version } }
+        }
+    }
+
+    // ENTRIES_STEP older entries above the first shown (fewer at the first entry).
+    fn add_older_entries { mut view: TranscriptView } -> ! {
+        let k = if view.from > ENTRIES_STEP { ENTRIES_STEP } else { view.from }
+        try add_entry_rows{ &view, at = 0, first = view.from - k, count = k }
+        view.from = view.from - k
+    }
+
+    // Rows for entries `first` to `first + count`, their keys their indices, at row `at`.
+    fn add_entry_rows { mut view: TranscriptView, at: u32, first: usize, count: usize } -> ! {
+        let mut keys = list::new(u64){ realloc = heap::alloc, heap = view.texts.heap }
+        defer list::free{ list = &keys }
+        try list::reserve{ list = &keys, extra = count }
+        for k in first..first + count { try list::push{ list = &keys, item = @as(u64, k) } }
+        try ui::insert_rows{ rows = &view.rows, at, keys = list::items{ list = keys } }
     }
 
     // ---- Changes and Todos
@@ -344,21 +450,48 @@ namespace desk {
 
 namespace desk {
     // The threads of `project`, newest first (by id, whatever order the server listed them in), as
-    // their indices in `threads`, into `into`; how many (at most into.len).
+    // their indices in `threads`, into `into`; how many (at most into.len). A heap sort: any number
+    // of threads in n log n.
     fn list_newest_threads { threads: []client::Thread, project: u32, into: []mut usize } -> usize {
         let mut n: usize = 0
         for th at i in threads {
             if th.project != project or n >= into.len { continue }
-            // Insertion by id, greatest first.
-            let mut j = n
-            while j > 0 and threads[into[j - 1]].id < th.id {
-                into[j] = into[j - 1]
-                j = j - 1
-            }
-            into[j] = i
+            into[n] = i
             n = n + 1
         }
+        // A heap whose root has the smallest id; each root taken goes to the end, so the ids
+        // come out greatest first.
+        let mut k = n / 2
+        while k > 0 {
+            k = k - 1
+            sift_thread{ threads, into, at = k, n }
+        }
+        let mut end = n
+        while end > 1 {
+            end = end - 1
+            let top = into[0]
+            into[0] = into[end]
+            into[end] = top
+            sift_thread{ threads, into, at = 0, n = end }
+        }
         return n
+    }
+
+    // Moves `into[at]` down the heap of the first `n` until no child has a smaller id.
+    fn sift_thread { threads: []client::Thread, into: []mut usize, at: usize, n: usize } {
+        let mut i = at
+        while true {
+            let l = 2 * i + 1
+            if l >= n { return }
+            let r = l + 1
+            let mut least = l
+            if r < n and threads[into[r]].id < threads[into[l]].id { least = r }
+            if threads[into[i]].id <= threads[into[least]].id { return }
+            let v = into[i]
+            into[i] = into[least]
+            into[least] = v
+            i = least
+        }
     }
 
     // How a turn ended, in the app's words, into the frame's text.

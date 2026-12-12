@@ -1,0 +1,145 @@
+// What a frame of a row list costs as its content grows (plan section 12.11): the same elements
+// and about the same time for a thousand rows and a hundred thousand, and for a long text of ten
+// kilobytes and of a megabyte; and the goldens of a list of wrapped rows and a long text at scales
+// 1 and 1.5.
+
+use std::{Clock, Fs, Io, Mem, Test, clock, heap, io, list}
+
+// A frame's cost over `frames` frames, each with the wheel turned a notch down: the mean time in
+// microseconds, and the most elements, shapes and text bytes any frame had.
+struct Cost { micros: u64, elements: u32, shapes: u32, text: u32 }
+
+fn measure_frames { mut clock: Clock, mut w: World, show: &fn{ mut ui: ui::Ui }, frames: u32, down: f32 } -> Cost {
+    let mut out = Cost{ micros = 0, elements = 0, shapes = 0, text = 0 }
+    _ = ui_test::move_pointer{ ui = &w.ui, x = 100, y = 100 }
+    let start = clock::read_monotonic{ &clock }
+    for _ in 0..frames {
+        _ = ui_test::turn_wheel{ ui = &w.ui, dx = 0.0, dy = down }
+        ui_test::step_frame{ d = &w.d, ui = &w.ui, show }
+        if w.ui.stats.elements > out.elements { out.elements = w.ui.stats.elements }
+        if w.ui.stats.shapes > out.shapes { out.shapes = w.ui.stats.shapes }
+        if w.ui.draw.text_len > out.text { out.text = w.ui.draw.text_len }
+    }
+    out.micros = (clock::read_monotonic{ &clock } - start) / 1000 / @as(u64, frames)
+    return out
+}
+
+// A thousand rows of mixed heights, then a hundred thousand: a frame records as many rows (the
+// heights in view differ by a row or two) and takes about the same time (within twice, and a
+// tenth of a millisecond).
+#test
+fn costs_the_same_for_a_hundred_thousand_rows { mut t: Test, mut mem: Mem, mut io: Io, mut clock: Clock } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = make_scene{ heap = &h, guess = 20.0, follow = false }
+    for k in 0..1000 { try add_rows{ &s, at = 1000000, count = 1, height = 14.0 + @as(f32, (k * 37) % 61) } }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    let small = measure_frames{ &clock, &w, show = show_scene{ &s, _ }, frames = 200, down = -1.0 }
+    ui::scroll_to_row{ rows = &s.cache, index = 0 }
+    for k in 0..99000 { try add_rows{ &s, at = 1000000, count = 1, height = 14.0 + @as(f32, (k * 37) % 61) } }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_scene{ &s, _ } }
+    let large = measure_frames{ &clock, &w, show = show_scene{ &s, _ }, frames = 200, down = -1.0 }
+    io::println_fmt{ &io, text = @fmt("rows: 1000 rows {} us, {} elements, {} shapes; 100000 rows {} us, {} elements, {} shapes",
+        small.micros, small.elements, small.shapes, large.micros, large.elements, large.shapes) }
+    @expect(&t, large.elements <= small.elements + 4)
+    @expect(&t, large.micros <= small.micros * 2 + 100)
+    @expect(&t, w.d.unclean == 0)
+}
+
+// A long text of ten kilobytes, then of a megabyte, scrolled through: the same elements, shapes
+// and text bytes a frame, about the same time.
+#test
+fn costs_the_same_for_a_megabyte_of_text { mut t: Test, mut mem: Mem, mut io: Io, mut clock: Clock } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut w = try make_world{ &heap, scale = 1.0 }
+    let mut s = try make_long{ heap = &h, bytes = 10240 }
+    s.plain = true
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_long{ &s, _ } }
+    let small = measure_frames{ &clock, &w, show = show_long{ &s, _ }, frames = 20, down = -1.0 }
+    let mut big = try make_long{ heap = &h, bytes = 1048576 }
+    big.plain = true
+    let mut w2 = try make_world{ &heap, scale = 1.0 }
+    let start = clock::read_monotonic{ &clock }
+    _ = settle{ d = &w2.d, ui = &w2.ui, show = show_long{ s = &big, _ } }
+    let broken = (clock::read_monotonic{ &clock } - start) / 1000000
+    let large = measure_frames{ &clock, w = &w2, show = show_long{ s = &big, _ }, frames = 200, down = -1.0 }
+    io::println_fmt{ &io, text = @fmt("long text: 10 KB {} us, {} elements, {} shapes, {} text bytes; 1 MB {} us, {} elements, {} shapes, {} text bytes; broken twice and settled in {} ms",
+        small.micros, small.elements, small.shapes, small.text, large.micros, large.elements, large.shapes, large.text, broken) }
+    @expect(&t, large.elements <= small.elements + 2)
+    @expect(&t, large.shapes <= small.shapes + 2)
+    @expect(&t, large.micros <= small.micros * 2 + 100)
+    @expect(&t, w.d.unclean == 0 and w2.d.unclean == 0)
+}
+
+// ---- goldens
+
+// Twelve rows: wrapped notes of one to three lines and every fourth a long text of thirty lines,
+// at the top and scrolled into the middle, at scale 1 and 1.5.
+struct Mixed { cache: ui::RowCache, lines: [3]ui::TextLines, long: list::List(u8, heap::Heap) }
+
+fn make_mixed { heap: *mut heap::Heap } -> !Mixed {
+    let mut m = Mixed{
+        cache = ui::make_row_cache{ heap, guess = 30.0, follow = false },
+        lines = [ui::make_text_lines{ heap }, ui::make_text_lines{ heap }, ui::make_text_lines{ heap }],
+        long = list::new(u8){ realloc = heap::alloc, heap },
+    }
+    for k in 0..30 {
+        for c in "line of the long text, row " { try list::push{ list = &m.long, item = c } }
+        try list::push{ list = &m.long, item = @as(u8, '0' + k / 10) }
+        try list::push{ list = &m.long, item = @as(u8, '0' + k % 10) }
+        if k < 29 { try list::push{ list = &m.long, item = '\n' } }
+    }
+    try ui::insert_rows{ rows = &m.cache, at = 0, keys = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] }
+    return m
+}
+
+fn show_mixed { mut ui: ui::Ui, mut m: Mixed } {
+    let t = ui.theme
+    let notes: [3][]u8 = [
+        "One line.",
+        "Two lines of words, as a note that wraps at the row's width.",
+        "Three lines of words: a longer note that wraps once and again at the width of the row it is in.",
+    ]
+    let lst = ui::begin_row_list{ &ui, id = "list", rows = &m.cache, opts = ui::Opts{ box = ui::Box{ padding = ui::inset{ by = 8.0 }, .. }, .. } }
+    for i in lst.first..lst.last {
+        let item = ui::begin_list_item{ &ui, rows = m.cache, index = i, version = 0, box = ui::Box{ padding = ui::Insets{ bottom = 6.0, .. }, gap = 2.0, .. } }
+        if i % 4 == 3 {
+            ui::add_long_text{ &ui, id = "long", text = list::items{ list = m.long }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ fill = t.surface, padding = ui::inset{ by = 4.0 }, .. }, lines = &m.lines[i / 4], version = 0 }
+        } else {
+            ui::add_text{ &ui, text = notes[i % 4], style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        }
+        ui::end{ &ui, scope = item.scope }
+    }
+    ui::end{ &ui, scope = lst.scope }
+}
+
+fn record_mixed { mut io: Io, mut fs: Fs, mut t: Test, mut mem: Mem, scale: f32, name: []u8 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let dump = try make_dump{ &heap }
+    let mut sink = ui_rec::make_sink{ bytes = dump.out }
+    let mut w = try make_world{ &heap, scale }
+    let mut m = try make_mixed{ heap = &h }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_mixed{ &m, _ } }
+    try write_frame{ &sink, ui = w.ui, name = "at the top" }
+    try write_nodes{ &sink, ui = w.ui, name = "at the top" }
+    _ = ui_test::move_pointer{ ui = &w.ui, x = 100, y = 100 }
+    _ = ui_test::turn_wheel{ ui = &w.ui, dx = 0.0, dy = -5.0 }
+    _ = settle{ d = &w.d, ui = &w.ui, show = show_mixed{ &m, _ } }
+    try write_frame{ &sink, ui = w.ui, name = "five notches down" }
+    @expect(&t, is_clean{ ui = w.ui })
+    @expect(&t, w.d.unclean == 0)
+    @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name, actual = ui_rec::get_text{ sink }, scratch = dump.scratch })
+}
+
+#test
+fn draws_rows_as_the_golden_at_scale_1 { mut io: Io, mut fs: Fs, mut t: Test, mut mem: Mem } -> ! {
+    try record_mixed{ &io, &fs, &t, &mem, scale = 1.0, name = "rows-1x" }
+}
+
+#test
+fn draws_rows_as_the_golden_at_scale_1_5 { mut io: Io, mut fs: Fs, mut t: Test, mut mem: Mem } -> ! {
+    try record_mixed{ &io, &fs, &t, &mem, scale = 1.5, name = "rows-1.5x" }
+}

@@ -1,0 +1,73 @@
+// The transcript and the Threads tree as row lists (panels.ctx, ui/PLAN.md §12.11): older entries
+// added above with a frame to show them, the views of threads the server no longer lists freed,
+// and the tree's keys from every bit of a thread's id.
+
+use std::{Mem, Test, heap, list}
+
+// A Ui in the tests' glyph-table font, on the heap.
+fn make_transcript_ui { heap: *mut heap::Heap } -> !ui::Ui {
+    let mut ui = try ui::make{ realloc = heap::alloc, heap, cap = ui::Capacity{ .. } }
+    let def = try ui_test::make_test_font{ realloc = heap::alloc, heap }
+    if let font = ui::add_font{ &ui, font = def } { ui.theme.font = font }
+    return ui
+}
+
+// A thread's transcript of `count` short entries, followed.
+fn add_transcript { mut app: desk::App, thread: u64, count: usize } -> ! {
+    let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
+    for _ in 0..count { try client::add_entry{ client = app.client, &entries, kind = client::Kind::you, item = 0, whole = true, text = "a line" } }
+    try list::push{ list = &app.client.transcripts, item = client::Transcript{ thread, received = 0, entries } }
+}
+
+fn get_from { mut app: desk::App } -> usize {
+    let v = desk::find_view{ &app, thread = 9 } ifnull { return 0 }
+    return v.from
+}
+
+// Scrolled up to near its top, the transcript adds older entries above and asks for a frame, so
+// they are laid out (the view's offset past them) before the window waits again.
+#test
+fn adds_older_entries_with_a_frame_to_show_them { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    try add_transcript{ &app, thread = 9, count = 200 }
+    let mut ui = try make_transcript_ui{ heap = &h }
+    let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 400, height = 300, scale = 1.0, dt = 0.125, clipboard = 16 }
+    for _ in 0..4 { ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } } }
+    @expect(&t, get_from{ &app } == 160)
+    _ = ui_test::move_pointer{ &ui, x = 100, y = 100 }
+    _ = ui_test::turn_wheel{ &ui, dx = 0.0, dy = 100.0 }
+    let mut n: u32 = 0
+    while n < 8 {
+        ui_test::step_frame{ &d, &ui, show = desk::show_transcript{ &app, thread = 9, _ } }
+        n = n + 1
+        if not d.requests.animating { break }
+    }
+    @expect(&t, get_from{ &app } < 160)
+    let view = ui::get_scroll{ ui, id = ui::make_id{ ui, name = "transcript" } } ifnull ui::ScrollView{ .. }
+    @expect(&t, view.y > 0)
+}
+
+// A thread the server's list leaves out loses its transcript view and its caches; a listed one
+// keeps its own.
+#test
+fn frees_the_views_of_threads_no_longer_listed { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_test_app{ heap = &h }
+    try add_thread{ c = &app.client, id = 8, project = 1 }
+    _ = desk::find_view{ &app, thread = 7 }
+    _ = desk::find_view{ &app, thread = 8 }
+    @expect(&t, app.views.len == 2)
+    app.client.listings = 1
+    _ = desk::match_thread_tabs{ &app }
+    @expect(&t, app.views.len == 1)
+    @expect(&t, list::items{ list = app.views }[0].thread == 8)
+}
+
+// Two threads whose ids differ only in their top bits have rows of their own.
+#test
+fn keys_tree_rows_by_every_bit_of_an_id { mut t: Test } -> ! {
+    @expect(&t, desk::make_tree_key{ kind = desk::TREE_THREAD, id = 1 } != desk::make_tree_key{ kind = desk::TREE_THREAD, id = 0x1000000000000001 })
+    @expect(&t, desk::make_tree_key{ kind = desk::TREE_THREAD, id = 7 } != desk::make_tree_key{ kind = desk::TREE_PROJECT, id = 7 })
+    @expect(&t, desk::make_tree_key{ kind = desk::TREE_THREAD, id = 0 } > 2)
+}

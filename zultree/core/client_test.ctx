@@ -3,7 +3,7 @@
 // a tool and how it ended; a turn's end), events sent twice taken once, replies, following
 // again after a reconnect, and the window woken only when the mailbox held nothing for it.
 
-use std::{Mem, Test, Threads, alloc, heap, list, slice, sync}
+use std::{Mem, Test, Threads, alloc, heap, json, list, slice, sync}
 
 namespace client_tests {
     // A message as the connection's task delivers it, the wakes counted in `wakes`.
@@ -167,5 +167,29 @@ namespace client_tests {
         @expect(&t, wakes == 3)
         _ = try client::take_inbox{ client = &c, &mem, &mailbox }
         @expect(&t, c.listings == 5)
+    }
+}
+
+namespace client_tests {
+    // An allocator that refuses more than 64 bytes, and is the heap's otherwise.
+    fn refuse_large { mut heap: heap::Heap, mem: alloc::Bytes, new: usize, align: usize } -> ?alloc::Bytes {
+        if new > 64 { return null }
+        return heap::alloc{ &heap, mem, new, align }
+    }
+
+    // A tool's end that fails part way (its output finds no memory after the arrow went in) has
+    // changed the entry's text, and so its version: a window that keeps the entry's height sees it.
+    #test
+    fn a_change_that_fails_part_way_has_a_new_version { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let c = client::new_client{ heap = &h }
+        let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = &h }
+        try client::apply_event{ client = c, &entries, event = proto::Event::tool_started{ item = 1, id = "t", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{}" } } }
+        list::items{ list = entries }[0].text.realloc = refuse_large
+        let before = list::items{ list = entries }[0].version
+        let long = "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\""
+        let failed = client::apply_event{ client = c, &entries, event = proto::Event::tool_ended{ item = 1, output = json::Raw{ text = long }, failed = false } } is err
+        @expect(&t, failed)
+        @expect(&t, list::items{ list = entries }[0].version != before)
     }
 }

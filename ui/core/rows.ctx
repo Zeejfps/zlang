@@ -1,0 +1,804 @@
+// ui: the row list (plan section 12.11): a list of rows of any heights that records only the rows
+// in view, with a cache of their heights the program owns, scrolling kept by its content, and a
+// pin to its end.
+//
+// The program owns a `RowCache` (made on its heap, grown by insert_rows): a key a row, the height
+// each was last measured at and the version it had, and two Fenwick trees over the heights, so the
+// top of any row (the rows above it measured, or the estimate for those that are not) is found in
+// log(n) steps, and so is the row at any height. A row's height is what the solve gave its element
+// in the last frame it was recorded: nothing measures it twice. A row never measured counts the
+// mean of those that were (the program's `guess` before any). The heights belong to the width, the
+// scale and the theme's metrics they were measured at: when one of those changes, all of them are
+// forgotten (O(n), once). A row's version is the program's: a row that changed out of view is told
+// with touch_row, and counts the estimate until it is drawn again.
+//
+// Each frame, `begin_row_list`:
+//
+//  1. takes the last frame's measured rows into the cache (the rows' marks, ui/core/scroll.ctx),
+//     mapped through the inserts and removes since (`edits`);
+//  2. finds where the view was: at the end when pinned, else the anchor row's top in this frame's
+//     pixels plus the anchor's offset into it;
+//  3. moves it by this frame's input: the wheel, the thumb (a fraction of the estimated whole), the
+//     keys when the list has the focus (Up and Down a wheel's step, Page Up and Page Down a view
+//     less a step, Home the top, End the end);
+//  4. pins it when it reached the end (`follow` lists only), unpins it when it moved up;
+//  5. finds the anchor anew (the row at the view's top, and how far into it) and the rows from a
+//     little above the view to a little below it (OVERSCAN, at most ROWS_MOST);
+//  6. opens the region with the anchor: once the frame is solved, the anchor row's element is put
+//     `offset` pixels above the view's top whatever the rows recorded above it came to, or, pinned,
+//     the view is at the end. So rows above that change height, rows inserted above, and estimates
+//     replaced by measures never move what is in view.
+//
+// The content is a column: a spacer as high as the rows above the first recorded (estimated), the
+// rows, and a spacer for the rows below. Spacers are held at ROWS_FAR each, so a list of more than
+// MAX_PIXELS stays laid out; its bar is then a fraction of the whole, not pixels.
+//
+// When what was recorded did not cover the view once the frame was solved (rows shorter than their
+// estimate), the frame asks for another (`Requests.animating`), which has the measures it lacked.
+
+use std::{alloc, heap, list, map}
+use std::math as libm
+
+namespace ui {
+    // An insert or remove since the last frame, so the last frame's rows are found again.
+    struct RowEdit { at: u32 = 0, count: u32 = 0, insert: bool = true }
+
+    const ROW_EDITS: usize = 8
+
+    // A program's rows: their keys, heights (-1: not measured) and versions, the trees over the
+    // heights (`sums` and `counts`, one longer than the rows: index 0 is not used), and the totals
+    // of what is measured. `guess` is a row's height in logical units before any is measured;
+    // `follow`: the list pins itself to its end when the view reaches it (a transcript, a log).
+    // The rest is the list's: what the heights were measured at (and what the last frame laid
+    // the rows out at, `next_`), the anchor (a row, and how far
+    // the view's top is into it, in pixels), whether it is pinned, a smooth wheel's leftover, and
+    // the inserts and removes since the last frame (`edits_lost`: too many, or a sync: the last
+    // frame's rows are found by key). `jumped`: the program moved the view since. `epoch` counts
+    // forget_row_heights, `marked` is the epoch the last frame recorded at: rows measured before a
+    // forget do not land after it. `press_at`, `dragged`: where the view was when the thumb was
+    // pressed, and whether it has moved since.
+    // `least`: the shortest row the last frame measured, what a row not measured counts as when
+    // the list chooses enough rows to cover the view.
+    struct RowCache {
+        keys: list::List(u64, heap::Heap),
+        heights: list::List(i32, heap::Heap),
+        versions: list::List(u32, heap::Heap),
+        sums: list::List(i64, heap::Heap),
+        counts: list::List(i64, heap::Heap),
+        measured: i64, measured_count: i64,
+        guess: f32, guess_px: i32, follow: bool, least: i32,
+        width: i32, scale: f32, style: u64, next_scale: f32, next_style: u64,
+        anchor: u32, offset: i32, pinned: bool, rest: f32, jumped: bool,
+        edits: [ROW_EDITS]RowEdit, edit_count: u32, edits_lost: bool,
+        epoch: u32, marked: u32, press_at: i64, dragged: bool,
+    }
+
+    // A row list being recorded. `scope` is closed by `ui::end`. The program records the rows from
+    // `first` up to but not including `last` with begin_list_item. `pinned`: the view is at the
+    // end and stays there. `near_top`: the view's top is less than a view from the first row's (a
+    // program that loads older rows inserts them now; the view does not move).
+    struct RowList {
+        scope: Scope = Scope{ .. }, id: Id = NO_ID,
+        first: u32 = 0, last: u32 = 0, count: u32 = 0,
+        pinned: bool = false, near_top: bool = false,
+    }
+
+    // A row being recorded: `scope` is closed by `ui::end`; `id` is its element's; `top` is where
+    // its top is foreseen, in pixels from the view's top (negative above it).
+    struct ListItem { scope: Scope = Scope{ .. }, id: Id = NO_ID, top: i32 = 0 }
+
+    // How far above and below the view rows are recorded, in logical units, and the most rows a
+    // list records in a frame.
+    const OVERSCAN: f32 = 120.0
+    const ROWS_MOST: u32 = 200
+    // The most either spacer is, in pixels.
+    const ROWS_FAR: i64 = 250000000
+
+    // An empty cache on `heap`, which must outlive it.
+    fn make_row_cache { heap: *mut heap::Heap, guess: f32, follow: bool } -> RowCache {
+        return RowCache{
+            keys = list::new(u64){ realloc = heap::alloc, heap },
+            heights = list::new(i32){ realloc = heap::alloc, heap },
+            versions = list::new(u32){ realloc = heap::alloc, heap },
+            sums = list::new(i64){ realloc = heap::alloc, heap },
+            counts = list::new(i64){ realloc = heap::alloc, heap },
+            measured = 0, measured_count = 0,
+            guess, guess_px = pick_max_i32{ a = 1, b = round_pixels{ v = guess } }, follow, least = 0,
+            width = -1, scale = 0.0, style = 0, next_scale = 0.0, next_style = 0,
+            anchor = 0, offset = 0, pinned = follow, rest = 0.0, jumped = false,
+            edits = [RowEdit{ .. }; ROW_EDITS], edit_count = 0, edits_lost = false,
+            epoch = 0, marked = 0, press_at = 0, dragged = false,
+        }
+    }
+
+    fn free_row_cache { mut rows: RowCache } {
+        list::free{ list = &rows.keys }
+        list::free{ list = &rows.heights }
+        list::free{ list = &rows.versions }
+        list::free{ list = &rows.sums }
+        list::free{ list = &rows.counts }
+        rows.measured = 0
+        rows.measured_count = 0
+        rows.anchor = 0
+        rows.offset = 0
+    }
+
+    fn count_rows { rows: RowCache } -> u32 {
+        return @as(u32, rows.keys.len)
+    }
+
+    // Inserts rows with `keys` before row `at` (at the end when `at` is past it). The view does
+    // not move: an anchor at or after `at` moves with its row. Out of memory leaves the cache as
+    // it was.
+    fn insert_rows { mut rows: RowCache, at: u32, keys: []u64 } -> ! {
+        let n = rows.keys.len
+        let k = keys.len
+        if k == 0 { return }
+        if n + k >= 4294967295 { return alloc::out_of_memory }
+        try list::reserve{ list = &rows.keys, extra = k }
+        try list::reserve{ list = &rows.heights, extra = k }
+        try list::reserve{ list = &rows.versions, extra = k }
+        try list::reserve{ list = &rows.sums, extra = k + 1 }
+        try list::reserve{ list = &rows.counts, extra = k + 1 }
+        let start = if @as(usize, at) < n { @as(usize, at) } else { n }
+        for _ in 0..k {
+            try list::push{ list = &rows.keys, item = 0 }
+            try list::push{ list = &rows.heights, item = -1 }
+            try list::push{ list = &rows.versions, item = 0 }
+        }
+        let ks = list::items{ list = rows.keys }
+        let hs = list::items{ list = rows.heights }
+        let vs = list::items{ list = rows.versions }
+        // Those at and after `start` move down by k, the last first.
+        let mut i = n
+        while i > start {
+            i = i - 1
+            ks[i + k] = ks[i]
+            hs[i + k] = hs[i]
+            vs[i + k] = vs[i]
+        }
+        for j in 0..k {
+            ks[start + j] = keys[j]
+            hs[start + j] = -1
+            vs[start + j] = 0
+        }
+        if start == n {
+            // At the end: each new node of the trees from the ones before it, in log(n) steps.
+            if rows.sums.len == 0 {
+                try list::push{ list = &rows.sums, item = 0 }
+                try list::push{ list = &rows.counts, item = 0 }
+            }
+            for _ in 0..k {
+                let p = rows.sums.len
+                let low = p - (p & (p - 1))
+                let s = rows::sum_raw{ rows, n = p - 1 }
+                let b = rows::sum_raw{ rows, n = p - low }
+                try list::push{ list = &rows.sums, item = s.sum - b.sum }
+                try list::push{ list = &rows.counts, item = s.count - b.count }
+            }
+        } else {
+            for _ in 0..k {
+                try list::push{ list = &rows.sums, item = 0 }
+                try list::push{ list = &rows.counts, item = 0 }
+            }
+            rows::build_trees{ &rows }
+        }
+        if n > 0 and @as(usize, rows.anchor) >= start { rows.anchor = @as(u32, @as(usize, rows.anchor) + k) }
+        rows::note_edit{ &rows, edit = RowEdit{ at = @as(u32, start), count = @as(u32, k), insert = true } }
+    }
+
+    // Removes `count` rows from row `at`. An anchor among them goes to the row after them (or the
+    // last), at its top.
+    fn remove_rows { mut rows: RowCache, at: u32, count: u32 } {
+        let n = rows.keys.len
+        if @as(usize, at) >= n or count == 0 { return }
+        let k = if @as(usize, count) > n - @as(usize, at) { n - @as(usize, at) } else { @as(usize, count) }
+        let start = @as(usize, at)
+        let ks = list::items{ list = rows.keys }
+        let hs = list::items{ list = rows.heights }
+        let vs = list::items{ list = rows.versions }
+        for i in start..n - k {
+            ks[i] = ks[i + k]
+            hs[i] = hs[i + k]
+            vs[i] = vs[i + k]
+        }
+        rows.keys.len = n - k
+        rows.heights.len = n - k
+        rows.versions.len = n - k
+        rows.sums.len = n - k + 1
+        rows.counts.len = n - k + 1
+        rows::build_trees{ &rows }
+        let a = @as(usize, rows.anchor)
+        if a >= start + k {
+            rows.anchor = @as(u32, a - k)
+        } else if a >= start {
+            rows.anchor = @as(u32, if start < n - k { start } else if n - k > 0 { n - k - 1 } else { 0 })
+            rows.offset = 0
+        }
+        rows::note_edit{ &rows, edit = RowEdit{ at = @as(u32, start), count = @as(u32, k), insert = false } }
+    }
+
+    // Makes the rows `keys`, keeping the height and version of every key that was there before and
+    // the anchor on its row (or, when that row went, the anchor's place): for a list a program
+    // builds again each frame (a tree whose filter changes). Nothing changes when the keys are the
+    // same, which is O(n) to see.
+    fn sync_rows { mut rows: RowCache, keys: []u64 } -> ! {
+        let old = list::items{ list = rows.keys }
+        if old.len == keys.len {
+            let mut same = true
+            for key at i in keys {
+                if old[i] != key {
+                    same = false
+                    break
+                }
+            }
+            if same { return }
+        }
+        let h = rows.keys.heap
+        let realloc = rows.keys.realloc
+        let mut places = map::make(u64, u32){ realloc, heap = h }
+        defer map::free{ m = &places }
+        for key at i in old { try map::put{ m = &places, key, value = @as(u32, i) } }
+        let mut ks = list::new(u64){ realloc, heap = h }
+        let mut hs = list::new(i32){ realloc, heap = h }
+        let mut vs = list::new(u32){ realloc, heap = h }
+        rows::fill_synced{ &rows, keys, places, &ks, &hs, &vs } iferr {
+            // Out of memory: the cache stays as it was, and nothing made here is kept.
+            list::free{ list = &ks }
+            list::free{ list = &hs }
+            list::free{ list = &vs }
+            return alloc::out_of_memory
+        }
+        let anchor_key: ?u64 = if @as(usize, rows.anchor) < old.len { old[rows.anchor] } else { null }
+        let mut anchor = if keys.len == 0 { 0 } else if @as(usize, rows.anchor) < keys.len { @as(usize, rows.anchor) } else { keys.len - 1 }
+        let mut found = false
+        for key at i in keys {
+            if anchor_key == key {
+                anchor = i
+                found = true
+            }
+        }
+        list::free{ list = &rows.keys }
+        list::free{ list = &rows.heights }
+        list::free{ list = &rows.versions }
+        rows.keys = ks
+        rows.heights = hs
+        rows.versions = vs
+        rows.sums.len = keys.len + 1
+        rows.counts.len = keys.len + 1
+        rows::build_trees{ &rows }
+        rows.anchor = @as(u32, anchor)
+        if not found { rows.offset = 0 }
+        // The last frame's rows are found again by their keys.
+        rows.edits_lost = true
+    }
+
+    // Row `index` now has `version`: a height measured for another counts the estimate until the
+    // row is drawn again.
+    fn touch_row { mut rows: RowCache, index: u32, version: u32 } {
+        if @as(usize, index) >= rows.versions.len { return }
+        if list::items{ list = rows.versions }[index] == version { return }
+        list::items{ list = rows.versions }[index] = version
+        rows::set_height{ &rows, index, h = -1 }
+        // Touched: a measure of another version, from the last frame, does not land.
+        list::items{ list = rows.heights }[index] = rows::TOUCHED
+    }
+
+    // Forgets every height (what a program does when its rows look different for a reason the
+    // list cannot see, such as another language).
+    fn forget_row_heights { mut rows: RowCache } {
+        rows::clear_heights{ &rows }
+        rows.epoch = rows.epoch +% 1
+    }
+
+    // Puts the view at the end and keeps it there (until the view moves up).
+    fn pin_rows { mut rows: RowCache } {
+        rows.pinned = true
+    }
+
+    // Puts row `index`'s top at the view's top, unpinned.
+    fn scroll_to_row { mut rows: RowCache, index: u32 } {
+        let n = @as(u32, rows.keys.len)
+        rows.anchor = if index < n { index } else if n > 0 { n - 1 } else { 0 }
+        rows.offset = 0
+        rows.pinned = false
+        rows.jumped = true
+    }
+
+    // Row `index`'s measured height, in pixels; null when it is not measured.
+    fn get_row_height { rows: RowCache, index: u32 } -> ?i32 {
+        if @as(usize, index) >= rows.heights.len { return null }
+        let h = list::items{ list = rows.heights }[index]
+        return if h >= 0 { h } else { null }
+    }
+
+    // Row `index`'s top in the list's pixels: the rows above it, measured or estimated.
+    fn find_row_top { rows: RowCache, index: u32 } -> i64 {
+        return rows::find_top{ rows, index = @as(usize, index) }
+    }
+
+    // ---- recording
+
+    // A row list named `id` over `rows`: a region that scrolls down (`opts.box` lays it out; it
+    // fills its parent, GROW on both axes, unless the box sizes it, and always clips). It is a
+    // tab stop unless `opts.tab_stop` is false. Its items' paths are `id/#key`.
+    fn begin_row_list { mut ui: Ui, id: []u8, mut rows: RowCache, opts: Opts } -> RowList {
+        if not tree::can_record{ &ui } { return RowList{ .. } }
+        let region = make_id{ ui, name = id }
+        let last = scroll::find_last{ ui, id = region }
+        let style = rows::hash_style{ ui }
+        rows.guess_px = pick_max_i32{ a = 1, b = to_pixels{ ui, length = rows.guess } }
+        if let l = last { rows::take_marks{ ui, &rows, region, last = l } }
+        rows.edit_count = 0
+        rows.edits_lost = false
+
+        let n = rows.keys.len
+        // The view's height is the last frame's; with none (the list was not shown), the surface's
+        // is a guess, which decides nothing about the pin.
+        let known = last != null
+        let mut view_h = pick_max_i32{ a = 0, b = ui.draw.height }
+        if let l = last { if l.view_h > 0 { view_h = l.view_h } }
+        let pad = to_pixel_sides{ ui, insets = opts.box.padding ifnull Insets{ .. } }
+        let total = rows::find_top{ rows, index = n }
+        let max = if total > @as(i64, view_h) { total - @as(i64, view_h) } else { 0 }
+        if @as(usize, rows.anchor) >= n { rows.anchor = if n > 0 { @as(u32, n - 1) } else { 0 } }
+        let mut cur: i64 = if rows.pinned { max } else { rows::find_top{ rows, index = @as(usize, rows.anchor) } + @as(i64, rows.offset) }
+        if cur < 0 { cur = 0 }
+        let room = if cur > max { cur } else { max }
+
+        // The focus: a press anywhere on the list (a row's text too) gives it.
+        let it = press{ &ui, id = region, opts = PressOpts{ enabled = opts.enabled, focusable = true, tab_stop = opts.tab_stop, .. } }
+        if opts.enabled and known and (is_pressed{ ui, button = 0 } or is_pressed{ ui, button = 1 }) {
+            let at = get_pointer{ ui }
+            let under = scroll::find_under{ ui, x = at.x, y = at.y }
+            if under != tree::NONE and ui.scroll.last[under].id == region { claim_focus{ &ui, id = region } }
+        }
+        // The keys, in the order they came.
+        let step = @as(i64, pick_max_i32{ a = 1, b = to_pixels{ ui, length = scroll::WHEEL_STEP } })
+        let mut target = cur
+        let mut to_end = false
+        let mut moved_up = false
+        if it.focused and opts.enabled {
+            let page = if @as(i64, view_h) > 2 * step { @as(i64, view_h) - step } else { step }
+            let mut i: usize = 0
+            while i < get_keys{ ui }.len {
+                let k = get_keys{ ui }[i]
+                let before = target
+                let mut used = k.mods == 0
+                if used {
+                    match k.key {
+                        up => { target = target - step }
+                        down => { target = target + step }
+                        page_up => { target = target - page }
+                        page_down => { target = target + page }
+                        home => { target = 0 }
+                        end => { target = max }
+                        else => { used = false }
+                    }
+                }
+                if used {
+                    if target < 0 { target = 0 }
+                    if target > room { target = room }
+                    to_end = k.key == Key::end or (to_end and target >= before)
+                    if target < before { moved_up = true }
+                    take_key_at{ &ui, index = i }
+                    continue
+                }
+                i = i + 1
+            }
+        }
+
+        // The wheel routed to it at begin_frame; a smooth wheel's fraction kept, so small turns add up.
+        if opts.enabled and region != NO_ID and ui.scroll.wheel_y_to == region {
+            let kept = if rows.rest > -1.0 and rows.rest < 1.0 { rows.rest } else { 0.0 }
+            let turn = kept - ui.scroll.wheel_y * @as(f32, step)
+            let whole = if turn >= 0.0 { floor_pixels{ v = turn } } else { ceil_pixels{ v = turn } }
+            rows.rest = turn - @as(f32, whole)
+            if whole < 0 or rows.rest < 0.0 { moved_up = true }
+            target = target + @as(i64, whole)
+            ui.scroll.wheel_y_to = NO_ID
+        }
+
+        // The thumb, as a fraction of the whole, from the last frame's bar; back where it was
+        // pressed, the view is where it was then.
+        let grip = PressOpts{ enabled = opts.enabled, focusable = false, .. }
+        let thumb = press{ &ui, id = scroll::get_part_id{ id = region, part = "\x00thumb_y" }, opts = grip }
+        let mut press_y: i32 = 0
+        if let l = last { press_y = if thumb.pressed { l.y } else { l.press_y } }
+        if thumb.pressed {
+            rows.press_at = cur
+            rows.dragged = false
+        }
+        if thumb.held {
+            hold_cursor{ &ui, cursor = Cursor::arrow }
+            if thumb.drag_y != 0 { rows.dragged = true }
+            if let l = last {
+                if rows.dragged and thumb.drag_y == 0 {
+                    target = rows.press_at
+                } else if thumb.drag_y != 0 and l.max_y > 0 {
+                    let at = scroll::drag_thumb{ start = press_y, drag = thumb.drag_y, max = l.max_y, travel = l.travel_y }
+                    target = @as(i64, @as(f64, at) / @as(f64, l.max_y) * @as(f64, max))
+                }
+            }
+            if target < cur { moved_up = true }
+        } else {
+            rows.dragged = false
+        }
+        // A fraction that would go past an end is dropped there.
+        if (target >= room and rows.rest > 0.0) or (target <= 0 and rows.rest < 0.0) { rows.rest = 0.0 }
+        if target < 0 { target = 0 }
+        if target > room { target = room }
+
+        // Pinned at the end; unpinned by any move up.
+        let up = target < cur or moved_up
+        let mut pinned = rows.pinned and not up
+        if rows.follow and not up and known {
+            if target >= max { pinned = true }
+            // A view the solve left at the end (its anchor asked for more than there was) is there.
+            if let l = last { if l.y >= l.max_y and l.want_y > l.y and target == cur and not thumb.held and not rows.jumped { pinned = true } }
+        }
+        if to_end and rows.follow { pinned = true }
+        // At the end without being pinned: the view is held to the end this frame, so the rows
+        // recorded are those the layout can reach (an anchor past the end, or rows removed below it).
+        let mut at_end = pinned or (n > 0 and target >= max and known)
+        if let l = last { if l.y >= l.max_y and l.want_y > l.y and target == cur and not thumb.held and not rows.jumped { at_end = true } }
+        let base = if at_end { max } else { target }
+        rows.jumped = false
+
+        // The anchor, and the rows to record.
+        let over = @as(i64, to_pixels{ ui, length = OVERSCAN })
+        let mut first: usize = 0
+        let mut stop: usize = 0
+        let mut capped = false
+        if n > 0 {
+            let spot = rows::locate{ rows, y = base }
+            rows.anchor = @as(u32, spot.row)
+            rows.offset = hold_pixels{ v = spot.offset }
+            // Out from the anchor (from the end when at it) by the rows' heights, a row not
+            // measured counted as the shortest the last frame measured: enough rows to cover the
+            // view however short the ones not measured are.
+            let most = @as(usize, ROWS_MOST)
+            let above = @as(i64, pad.top) + over
+            let below = @as(i64, view_h) + @as(i64, pad.bottom) + over
+            if at_end {
+                stop = n
+                first = n
+                let mut acc: i64 = 0
+                while first > 0 and acc < above + below and n - first < most {
+                    first = first - 1
+                    acc = acc + rows::get_least_height{ rows, index = first }
+                }
+                capped = acc < above + below and first > 0
+            } else {
+                stop = spot.row
+                let mut acc = 0 - spot.offset
+                while stop < n and acc < below and stop - spot.row < most {
+                    acc = acc + rows::get_least_height{ rows, index = stop }
+                    stop = stop + 1
+                }
+                first = spot.row
+                let mut up_px = spot.offset
+                while first > 0 and up_px < above and stop - first < most {
+                    first = first - 1
+                    up_px = up_px + rows::get_least_height{ rows, index = first }
+                }
+                capped = stop - first >= most
+            }
+        } else {
+            rows.anchor = 0
+            rows.offset = 0
+        }
+        rows.pinned = pinned
+        rows.marked = rows.epoch
+        let before = rows::find_top{ rows, index = first }
+        let after = total - rows::find_top{ rows, index = stop }
+        // The spacers, shrunk together when they are too large for the layout, so the bar keeps
+        // the view's place as a fraction of the whole and the rows recorded stay reachable.
+        let rows_h = total - before - after
+        let room_px = @as(i64, MAX_PIXELS) - (if rows_h > 0 { rows_h } else { 0 }) - @as(i64, view_h)
+        let most_far = if room_px < 2 * ROWS_FAR { (if room_px > 0 { room_px } else { 0 }) } else { 2 * ROWS_FAR }
+        let mut held_before = before
+        let mut held_after = after
+        if before + after > most_far {
+            let k = @as(f64, most_far) / @as(f64, before + after)
+            held_before = @as(i64, @as(f64, before) * k)
+            held_after = @as(i64, @as(f64, after) * k)
+        }
+
+        // The region: offset at the base, kept by the anchor row once solved.
+        let mut r = scroll::Region{ id = region, axes = ScrollAxes::vertical, enabled = opts.enabled, .. }
+        r.y = hold_pixels{ v = held_before + base - before }
+        if let l = last { r.bar_y = l.bar_y }
+        r.look_y = scroll::get_look{ it = thumb }
+        r.press_y = press_y
+        r.moved_y = if at_end { 0 } else { hold_pixels{ v = target - cur } }
+        rows.next_scale = ui.scale
+        rows.next_style = style
+        let mut flags: u8 = 0
+        if not opts.enabled { flags = flags | NODE_DISABLED }
+        if it.focused { flags = flags | NODE_FOCUSED }
+        let scope = scroll::open_region{ &ui, r, label = id, axis = Axis::column, box = opts.box, role = Role::list, value = @as(f32, rows.anchor), flags }
+        let at = scroll::find_open{ ui, order = tree::get_order{ ui } }
+        let g = scroll::RowRegion{
+            region = at, pin = at_end, count = @as(u32, n), first = @as(u32, first), last = @as(u32, stop), capped,
+            row = rows.anchor, offset = rows.offset, base, before = @as(i32, held_before), after = @as(i32, held_after), ..
+        }
+        if at != tree::NONE and ui.scroll.regions[at].id == region and scroll::add_list{ &ui, list = g } {
+            // The content: a column of the spacers and the rows; the spacer below is added when it ends.
+            _ = tree::open_element{ &ui, id = NO_ID, axis = Axis::column, box = Box{ width = GROW, .. }, root = null, on_end = rows::end_content }
+            ui.scroll.lists[ui.scroll.regions[at].list].content = tree::get_open{ ui }
+            if held_before > 0 {
+                let above = begin_element{ &ui, id = NO_ID, axis = Axis::column, box = Box{ width = GROW, height = fix_pixels{ size = @as(i32, held_before) }, .. } }
+                end{ &ui, scope = above }
+            }
+            // The rows' scope, inside the list's: closed with it.
+            _ = push_id{ &ui, name = id }
+        }
+        return RowList{
+            scope, id = region, first = @as(u32, first), last = @as(u32, stop), count = @as(u32, n),
+            pinned, near_top = n > 0 and base < @as(i64, view_h),
+        }
+    }
+
+    // Row `index` of the row list open now, whose content is `version` (the program's: a new
+    // version is measured anew): a column laid out by `box` (GROW across unless it says). The
+    // caller records the row's content and ends `scope`.
+    fn begin_list_item { mut ui: Ui, rows: RowCache, index: u32, version: u32, box: Box } -> ListItem {
+        if not tree::can_record{ &ui } { return ListItem{ .. } }
+        let at = scroll::find_open{ ui, order = tree::get_order{ ui } }
+        let key = if @as(usize, index) < rows.keys.len { list::items{ list = rows.keys }[index] } else { @as(u64, index) }
+        let scope = push_key{ &ui, key }
+        let id = make_id{ ui, name = "item" }
+        let mut b = box
+        b.width = box.width ifnull GROW
+        _ = begin_element{ &ui, id, axis = Axis::column, box = b }
+        let element = tree::get_open{ ui }
+        let mut top: i32 = 0
+        if element != tree::NONE {
+            if let k = scroll::find_list{ ui, at } {
+                let g = ui.scroll.lists[k]
+                top = hold_pixels{ v = rows::find_top{ rows, index = @as(usize, index) } - g.base }
+                if not g.pin and index == g.row {
+                    ui.scroll.lists[k].anchor = element
+                    ui.scroll.lists[k].anchor_offset = g.offset
+                }
+                scroll::add_mark{ &ui, mark = scroll::RowMark{ region = ui.scroll.regions[at].id, index, key, version, element, h = 0 } }
+                ui.scroll.item_region = at
+                ui.scroll.item_top = top
+            }
+        }
+        describe{ &ui, id, role = Role::list_row, label = "", value = @as(f32, index), flags = 0 }
+        return ListItem{ scope, id, top }
+    }
+
+    namespace rows {
+        // The end of a row list's column: the spacer for the rows below those recorded.
+        fn end_content { mut ui: Ui, element: u32 } {
+            let at = scroll::find_open{ ui, order = tree::get_order{ ui } }
+            let k = scroll::find_list{ ui, at } ifnull { return }
+            if ui.scroll.lists[k].content != element { return }
+            let after = ui.scroll.lists[k].after
+            if after <= 0 { return }
+            let below = begin_element{ &ui, id = NO_ID, axis = Axis::column, box = Box{ width = GROW, height = fix_pixels{ size = after }, .. } }
+            end{ &ui, scope = below }
+        }
+
+        // What a row's look depends on that the list cannot see change: the theme's font and every
+        // metric its widgets are laid out by, and the language.
+        fn hash_style { ui: Ui } -> u64 {
+            let t = ui.theme
+            let mut h: u64 = 14695981039346656037
+            let parts: [11]u64 = [
+                @as(u64, t.font.index), @as(u64, libm::f32_to_bits{ x = t.font_size }), @as(u64, libm::f32_to_bits{ x = t.padding }),
+                @as(u64, libm::f32_to_bits{ x = t.gap }), @as(u64, libm::f32_to_bits{ x = t.border_width }),
+                @as(u64, libm::f32_to_bits{ x = t.row_height }), @as(u64, libm::f32_to_bits{ x = t.control_height }),
+                @as(u64, libm::f32_to_bits{ x = t.radius }), @as(u64, libm::f32_to_bits{ x = t.scrollbar }),
+                if let i = t.icons { @as(u64, i.index) + 1 } else { 0 },
+                // The language: the same rows say other words.
+                @hash(ui.lang),
+            ]
+            for p in parts { h = (h ^ p) *% 1099511628211 }
+            return h
+        }
+
+        // The last frame's rows of the list `region` into the cache, measured as they were laid
+        // out; first, the heights are forgotten when the width, the scale or the theme's metrics
+        // they were measured at are not those the last frame had.
+        fn take_marks { ui: Ui, mut rows: RowCache, region: Id, last: scroll::Region } {
+            if last.view_w != rows.width or rows.next_scale != rows.scale or rows.next_style != rows.style {
+                if rows.measured_count > 0 { clear_heights{ &rows } }
+                rows.width = last.view_w
+                rows.scale = rows.next_scale
+                rows.style = rows.next_style
+            }
+            // Measured before forget_row_heights: they do not land.
+            if rows.marked != rows.epoch { return }
+            let n = rows.keys.len
+            // After a sync, or more edits than are kept, the rows are found by key.
+            let mut places = map::make(u64, u32){ realloc = rows.keys.realloc, heap = rows.keys.heap }
+            defer map::free{ m = &places }
+            if rows.edits_lost {
+                for key at i in list::items{ list = rows.keys } { map::put{ m = &places, key, value = @as(u32, i) } iferr { return } }
+            }
+            let mut least: i32 = 0
+            for m in ui.scroll.last_marks[..@as(usize, ui.scroll.last_mark_count)] {
+                if m.region != region { continue }
+                if m.h > 0 and (least == 0 or m.h < least) { least = m.h }
+                let index = if rows.edits_lost { map::get{ m = places, key = m.key } ifnull { continue } } else { map_row{ rows, index = m.index } ifnull { continue } }
+                if @as(usize, index) >= n or list::items{ list = rows.keys }[index] != m.key { continue }
+                // A row touched with another version than the one measured waits to be drawn.
+                if list::items{ list = rows.heights }[index] == TOUCHED and list::items{ list = rows.versions }[index] != m.version { continue }
+                set_height{ &rows, index, h = m.h }
+                list::items{ list = rows.versions }[index] = m.version
+            }
+            if least > 0 { rows.least = least }
+        }
+
+        // Row `index`'s height to cover a view with: its own when measured, else the shortest the
+        // last frame measured (or the estimate, when that is less or none was).
+        fn get_least_height { rows: RowCache, index: usize } -> i64 {
+            let h = list::items{ list = rows.heights }[index]
+            if h >= 0 { return @as(i64, h) }
+            let e = get_estimate{ rows }
+            return if rows.least > 0 and @as(i64, rows.least) < e { @as(i64, rows.least) } else { e }
+        }
+
+        // Where a row of the last frame is now, through the edits since; null when it was removed.
+        fn map_row { rows: RowCache, index: u32 } -> ?u32 {
+            let mut i = @as(u64, index)
+            for e in rows.edits[..@as(usize, rows.edit_count)] {
+                if i < @as(u64, e.at) { continue }
+                if e.insert {
+                    i = i + @as(u64, e.count)
+                } else if i < @as(u64, e.at) + @as(u64, e.count) {
+                    return null
+                } else {
+                    i = i - @as(u64, e.count)
+                }
+            }
+            return if i < 4294967295 { @as(u32, i) } else { null }
+        }
+
+        fn note_edit { mut rows: RowCache, edit: RowEdit } {
+            if @as(usize, rows.edit_count) >= ROW_EDITS {
+                rows.edits_lost = true
+                return
+            }
+            rows.edits[rows.edit_count] = edit
+            rows.edit_count = rows.edit_count + 1
+        }
+
+        // A row's height not measured since touch_row gave it a version: a measure of another
+        // version does not land.
+        const TOUCHED: i32 = -2
+
+        fn clear_heights { mut rows: RowCache } {
+            for &h in list::items{ list = rows.heights } { h = -1 }
+            build_trees{ &rows }
+        }
+
+        // A row's height, measured (`h`, held to MAX_PIXELS) or not (-1), into the trees.
+        fn set_height { mut rows: RowCache, index: u32, h: i32 } {
+            let hs = list::items{ list = rows.heights }
+            let old = hs[index]
+            let new = if h < 0 { -1 } else { h }
+            if old == new or (old < 0 and new < 0) { return }
+            hs[index] = new
+            let ds = @as(i64, if new >= 0 { new } else { 0 }) - @as(i64, if old >= 0 { old } else { 0 })
+            let dc = @as(i64, new >= 0) - @as(i64, old >= 0)
+            rows.measured = rows.measured + ds
+            rows.measured_count = rows.measured_count + dc
+            let sums = list::items{ list = rows.sums }
+            let counts = list::items{ list = rows.counts }
+            let mut k = @as(usize, index) + 1
+            while k < sums.len {
+                sums[k] = sums[k] + ds
+                counts[k] = counts[k] + dc
+                k = k + (k - (k & (k - 1)))
+            }
+        }
+
+        // sync_rows' new rows: `ks`, `hs` and `vs` for `keys`, each key's height and version from
+        // its old place (`places`), and room in the trees; out of memory, the cache as it was.
+        fn fill_synced { mut rows: RowCache, keys: []u64, places: map::Map(u64, u32, heap::Heap), mut ks: list::List(u64, heap::Heap), mut hs: list::List(i32, heap::Heap), mut vs: list::List(u32, heap::Heap) } -> ! {
+            try list::reserve{ list = &ks, extra = keys.len }
+            try list::reserve{ list = &hs, extra = keys.len }
+            try list::reserve{ list = &vs, extra = keys.len }
+            try list::reserve{ list = &rows.sums, extra = keys.len + 1 }
+            try list::reserve{ list = &rows.counts, extra = keys.len + 1 }
+            let old_hs = list::items{ list = rows.heights }
+            let old_vs = list::items{ list = rows.versions }
+            for key in keys {
+                let from = map::get{ m = places, key }
+                try list::push{ list = &ks, item = key }
+                try list::push{ list = &hs, item = if let f = from { old_hs[f] } else { -1 } }
+                try list::push{ list = &vs, item = if let f = from { old_vs[f] } else { 0 } }
+            }
+        }
+
+        // The trees from the heights, in O(n); and the totals.
+        fn build_trees { mut rows: RowCache } {
+            let hs = list::items{ list = rows.heights }
+            let sums = list::items{ list = rows.sums }
+            let counts = list::items{ list = rows.counts }
+            for &s in sums { s = 0 }
+            for &c in counts { c = 0 }
+            rows.measured = 0
+            rows.measured_count = 0
+            for h at i in hs {
+                let k = i + 1
+                if k >= sums.len { break }
+                if h >= 0 {
+                    sums[k] = sums[k] + @as(i64, h)
+                    counts[k] = counts[k] + 1
+                    rows.measured = rows.measured + @as(i64, h)
+                    rows.measured_count = rows.measured_count + 1
+                }
+                let up = k + (k - (k & (k - 1)))
+                if up < sums.len {
+                    sums[up] = sums[up] + sums[k]
+                    counts[up] = counts[up] + counts[k]
+                }
+            }
+        }
+
+        // The measured heights and how many of the first `n` rows are measured.
+        struct Raw { sum: i64, count: i64 }
+
+        fn sum_raw { rows: RowCache, n: usize } -> Raw {
+            let sums = list::items{ list = rows.sums }
+            let counts = list::items{ list = rows.counts }
+            let mut out = Raw{ sum = 0, count = 0 }
+            let mut k = if n < sums.len { n } else if sums.len > 0 { sums.len - 1 } else { 0 }
+            while k > 0 {
+                out.sum = out.sum + sums[k]
+                out.count = out.count + counts[k]
+                k = k & (k - 1)
+            }
+            return out
+        }
+
+        // A row not measured: the mean of those that are, else the guess; at least a pixel.
+        fn get_estimate { rows: RowCache } -> i64 {
+            let e = if rows.measured_count > 0 { rows.measured / rows.measured_count } else { @as(i64, rows.guess_px) }
+            return if e < 1 { 1 } else if e > @as(i64, MAX_PIXELS) { @as(i64, MAX_PIXELS) } else { e }
+        }
+
+        // The top of row `index` (the bottom of the last when it is the count).
+        fn find_top { rows: RowCache, index: usize } -> i64 {
+            let n = if index < rows.keys.len { index } else { rows.keys.len }
+            let raw = sum_raw{ rows, n }
+            return raw.sum + get_estimate{ rows } * (@as(i64, n) - raw.count)
+        }
+
+        // The row that holds pixel `y` of the list, and how far into it `y` is. Past the end, the
+        // last row; above the top, the first. For a list with rows.
+        struct Spot { row: usize, offset: i64 }
+
+        fn locate { rows: RowCache, y: i64 } -> Spot {
+            let n = rows.keys.len
+            if n == 0 or y <= 0 { return Spot{ row = 0, offset = if y > 0 { y } else { 0 } } }
+            let est = get_estimate{ rows }
+            let sums = list::items{ list = rows.sums }
+            let counts = list::items{ list = rows.counts }
+            let mut step: usize = 1
+            while step * 2 <= n { step = step * 2 }
+            let mut pos: usize = 0
+            let mut left = y
+            while step > 0 {
+                let next = pos + step
+                if next <= n {
+                    let low = @as(i64, next - (next & (next - 1)))
+                    let v = sums[next] + est * (low - counts[next])
+                    if v <= left {
+                        pos = next
+                        left = left - v
+                    }
+                }
+                step = step / 2
+            }
+            if pos >= n { return Spot{ row = n - 1, offset = y - find_top{ rows, index = n - 1 } } }
+            return Spot{ row = pos, offset = left }
+        }
+    }
+}

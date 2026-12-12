@@ -1,0 +1,23 @@
+# The list page (ui/PLAN.md section 12.11), photographed: run with --page List.
+#   kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page List --script ui/samples/gallery/list.txt
+frames 3
+shot ui/out/gallery-List-top.png
+# The megabyte, and twenty notches into it.
+click "Go to the megabyte"
+frames 3
+move 400 400
+wheel -20
+frames 3
+shot ui/out/gallery-List-megabyte.png
+# The end, then rows coming every quarter second: the view stays at the end.
+click "Go to the end"
+click "Add a row every quarter second"
+wait 1.5
+shot ui/out/gallery-List-pinned.png
+# Scrolled up a little: rows still come, the view stays put; a thousand rows above do not move it.
+move 400 400
+wheel 2
+wait 1.5
+click "Add a thousand rows above"
+frames 3
+shot ui/out/gallery-List-unpinned.png

@@ -251,8 +251,9 @@ fn run {
     if opts.wait > 0.0 { d.pause = 100 }
     d.provider = ui_fonts::get_provider{ lib = &lib }
     let lang = pick_lang{ forced, settings = app.settings, system_lang }
-    // Room for a transcript's worth of wrapped text a frame (panels.ctx, SHOWN_BYTES), in any window.
-    let cap = ui::Capacity{ elements = 16384, text = 1048576, cmds = 131072, lines = 65536, .. }
+    // A frame records only what is in view: a transcript is a row list (panels.ctx), whatever its
+    // length, so the frame's buffers are the dock's and the panels' worth.
+    let cap = ui::Capacity{ elements = 16384, .. }
     let mut uis: [10]ui::Ui
     for k in 0..DOCK_UIS { uis[k] = try ui_fonts::make_text_ui{ &lib, &heap, face, icons, lang, cap } }
     let docks = try ui_desk::open_docks{ desk = &d, &sdl, zoom = opts.host.scale, opacity = 0.6, title = tr::window_title{ lang } }

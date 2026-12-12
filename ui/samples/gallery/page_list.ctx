@@ -1,0 +1,181 @@
+// gallery: the list page (plan section 12.11): a row list of a hundred thousand rows of very
+// different heights (one line, a few, hundreds, and one of a megabyte), rows added at the end on a
+// timer and a thousand at a time above the first, the way to the megabyte and to the end, and
+// whether the view is pinned to the end. list.txt walks through it.
+//
+// The rows' heights and the tall rows' line breaks are memory the page keeps, which the program
+// gives it (`give_list_memory`, on its heap); a program that gives none shows a note instead.
+// A row's content follows from its place among the rows (`place`: 0 is the first of the hundred
+// thousand, the rows added above are below 0), which is its key too.
+
+use std::{heap, list}
+
+namespace gallery {
+    const LIST_PAGE_TITLE: []u8 = "List"
+    const LIST_PAGE_LISTED: bool = true
+
+    const LIST_ROWS: i64 = 100000
+    const LIST_HUGE_PLACE: i64 = 50000          // the row of a megabyte
+    const LIST_HUGE_BYTES: usize = 1048576
+    const LIST_KEY_ORIGIN: i64 = 1099511627776  // the key of place 0
+    const LIST_TICK: f32 = 0.25                 // seconds between rows added at the end
+
+    // A tall row's text, made the first time it is shown, and its breaks; `sentence` the hash of
+    // the sentence it was made of (another language makes it again).
+    struct ListText { place: i64, text: list::List(u8, heap::Heap), lines: ui::TextLines, sentence: u64 }
+
+    struct ListMemory {
+        heap: *mut heap::Heap,
+        rows: ui::RowCache,
+        texts: list::List(ListText, heap::Heap),
+        first: i64,                             // the place of the first row
+    }
+
+    struct ListPage { memory: ?ListMemory, appending: bool, next_at: f64, pinned: bool }
+
+    fn make_list_page {} -> ListPage {
+        return ListPage{ memory = null, appending = false, next_at = 0.0, pinned = false }
+    }
+
+    // The memory the page keeps its rows in, on `heap`, which must outlive the page: the hundred
+    // thousand rows' keys and heights, and the tall rows' text and breaks as they are shown.
+    fn give_list_memory { mut page: ListPage, heap: *mut heap::Heap } -> ! {
+        let mut m = ListMemory{
+            heap, rows = ui::make_row_cache{ heap, guess = 40.0, follow = true },
+            texts = list::new(ListText){ realloc = heap::alloc, heap }, first = 0,
+        }
+        m.rows.pinned = false
+        try add_list_rows{ &m, at = 0, first = 0, count = LIST_ROWS }
+        page.memory = m
+    }
+
+    // `count` rows at `at` among the rows, the first of them at place `first`.
+    fn add_list_rows { mut m: ListMemory, at: u32, first: i64, count: i64 } -> ! {
+        let mut keys = list::new(u64){ realloc = heap::alloc, heap = m.heap }
+        defer list::free{ list = &keys }
+        try list::reserve{ list = &keys, extra = @as(usize, count) }
+        for k in 0..count { try list::push{ list = &keys, item = @as(u64, LIST_KEY_ORIGIN + first + k) } }
+        try ui::insert_rows{ rows = &m.rows, at, keys = list::items{ list = keys } }
+    }
+
+    fn show_list_page { mut ui: ui::Ui, mut page: ListPage } {
+        let lang = ui.lang
+        let t = ui.theme
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ id = "rowlist", box = ui::Box{ width = ui::GROW, gap = t.gap, .. }, .. } }
+        ui::add_text{ &ui, text = tr::list_intro{ lang }, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        let mut m = page.memory ifnull {
+            ui::add_text{ &ui, text = tr::list_no_memory{ lang }, style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::end{ &ui, scope = col }
+            return
+        }
+        // The tools: the timer, where the view is and the rows there are; the rows above, the way
+        // to the megabyte and to the end.
+        {
+            let bar = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::center, .. }, .. } }
+            _ = ui::add_checkbox{ &ui, label = tr::list_append{ lang }, value = &page.appending, opts = ui::Opts{ tip = tr::list_append_tip{ lang }, .. } }
+            ui::add_spacer{ &ui }
+            ui::write_fmt{ &ui, text = tr::list_count{ lang, count = @as(i64, ui::count_rows{ rows = m.rows }), _ } }
+            let count = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = count, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+            let state = if page.pinned { tr::list_pinned{ lang } } else { tr::list_unpinned{ lang } }
+            let chip = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{
+                padding = ui::Insets{ left = 8.0, right = 8.0, top = 3.0, bottom = 3.0 }, radius = ui::round{ radius = 4.0 },
+                fill = if page.pinned { ui::get_success_surface{ theme = t } } else { ui::get_warning_surface{ theme = t } }, ..
+            }, .. } }
+            ui::add_text{ &ui, text = state, style = ui::TextStyle{ color = if page.pinned { t.success } else { t.warning }, .. }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = chip }
+            ui::end{ &ui, scope = bar }
+        }
+        {
+            let bar = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+            if ui::add_button{ &ui, label = tr::list_prepend{ lang }, opts = ui::Opts{ icon = ui::lucide::arrow_up_to_line, tip = tr::list_prepend_tip{ lang }, .. } } {
+                add_list_rows{ &m, at = 0, first = m.first - 1000, count = 1000 } iferr {}
+                m.first = m.first - 1000
+            }
+            if ui::add_button{ &ui, label = tr::list_to_huge{ lang }, opts = ui::Opts{ icon = ui::lucide::file_text, .. } } {
+                ui::scroll_to_row{ rows = &m.rows, index = @as(u32, LIST_HUGE_PLACE - m.first) }
+            }
+            if ui::add_button{ &ui, label = tr::list_to_end{ lang }, opts = ui::Opts{ icon = ui::lucide::arrow_down_to_line, enabled = not page.pinned, .. } } { ui::pin_rows{ rows = &m.rows } }
+            ui::end{ &ui, scope = bar }
+        }
+        // A row at the end every quarter second while the box is ticked.
+        let now = ui::get_frame_time{ ui }
+        if page.appending {
+            if now >= page.next_at {
+                let n = @as(i64, ui::count_rows{ rows = m.rows })
+                add_list_rows{ &m, at = @as(u32, n), first = m.first + n, count = 1 } iferr {}
+                page.next_at = now + @as(f64, LIST_TICK)
+            }
+            ui::ask_wake{ &ui, after = @as(f32, page.next_at - now) }
+        }
+        let rows = ui::begin_row_list{ &ui, id = "rows", rows = &m.rows, opts = ui::Opts{ box = ui::Box{
+            height = ui::fix{ size = 420.0 }, fill = t.field, padding = ui::inset{ by = t.padding },
+            border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, ..
+        }, .. } }
+        page.pinned = rows.pinned
+        for i in rows.first..rows.last {
+            let place = m.first + @as(i64, i)
+            let item = ui::begin_list_item{ &ui, rows = m.rows, index = i, version = 0, box = ui::Box{
+                padding = ui::Insets{ top = 4.0, bottom = 6.0, .. }, gap = 2.0,
+                border = ui::color_sides{ color = ui::get_rule_color{ theme = t } }, border_width = ui::Insets{ bottom = t.border_width, .. }, ..
+            } }
+            show_list_row{ &ui, &m, place }
+            ui::end{ &ui, scope = item.scope }
+        }
+        ui::end{ &ui, scope = rows.scope }
+        page.memory = m
+        ui::end{ &ui, scope = col }
+    }
+
+    // A row: its number, then one line, a few, hundreds (every thousandth row from the 500th), or
+    // a megabyte (row 50000).
+    fn show_list_row { mut ui: ui::Ui, mut m: ListMemory, place: i64 } {
+        let lang = ui.lang
+        let t = ui.theme
+        ui::write_fmt{ &ui, text = tr::list_row{ lang, number = place, _ } }
+        let head = ui::take_text{ &ui }
+        ui::add_text{ &ui, text = head, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+        let tall = place % 1000 == 500 or place % 1000 == -500
+        if place == LIST_HUGE_PLACE or tall {
+            let sentence = if tall { tr::list_tall{ lang } } else { tr::list_huge{ lang } }
+            // Hundreds of lines: from 300 to 800 sentences; a megabyte.
+            let bytes = if tall { sentence.len * @as(usize, 300 + (place / 1000 % 6 + 6) % 6 * 100) } else { LIST_HUGE_BYTES }
+            let at = find_list_text{ &m, place, sentence, bytes } ifnull {
+                ui::add_text{ &ui, text = sentence, style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+                return
+            }
+            let mut entry = list::items{ list = m.texts }[at]
+            ui::add_long_text{ &ui, id = "text", text = list::items{ list = entry.text }, style = ui::TextStyle{ .. }, box = ui::Box{ .. }, lines = &entry.lines, version = @as(u32, entry.sentence & 4294967295) }
+            list::items{ list = m.texts }[at] = entry
+            return
+        }
+        let note = if place % 3 == 1 { tr::list_several{ lang } } else { tr::list_short{ lang } }
+        ui::add_text{ &ui, text = note, style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+    }
+
+    // The place in `m.texts` of the tall row at `place`, its text `bytes` long made of `sentence`
+    // (made now when it is not, or when the sentence changed); null out of memory.
+    fn find_list_text { mut m: ListMemory, place: i64, sentence: []u8, bytes: usize } -> ?usize {
+        let hash = ui::hash_bytes{ seed = 14695981039346656037, bytes = sentence }
+        let mut at: ?usize = null
+        for e at k in list::items{ list = m.texts } { if e.place == place { at = k } }
+        if at == null {
+            let entry = ListText{ place, text = list::new(u8){ realloc = heap::alloc, heap = m.heap }, lines = ui::make_text_lines{ heap = m.heap }, sentence = 0 }
+            list::push{ list = &m.texts, item = entry } iferr { return null }
+            at = m.texts.len - 1
+        }
+        let k = at ifnull { return null }
+        let texts = list::items{ list = m.texts }
+        if texts[k].sentence == hash and texts[k].text.len > 0 { return k }
+        let mut text = texts[k].text
+        list::clear{ list = &text }
+        list::reserve{ list = &text, extra = bytes + sentence.len } iferr { return null }
+        while text.len < bytes {
+            for c in sentence { list::push{ list = &text, item = c } iferr { return null } }
+            list::push{ list = &text, item = if text.len % 7 == 0 { '\n' } else { ' ' } } iferr { return null }
+        }
+        texts[k].text = text
+        texts[k].sentence = hash
+        return k
+    }
+}

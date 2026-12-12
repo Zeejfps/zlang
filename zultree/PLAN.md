@@ -364,7 +364,9 @@ Every agent has a mode, and the mode can change between turns:
 - Approval cards with allow once, allow for this agent, and deny.
 - Text can be selected and copied anywhere in the transcript.
 - Stays pinned to the bottom while agents write; stays put if you have scrolled up.
-- Loads the last few turns first, older turns as you scroll up.
+- Loads the last few turns first, older turns as you scroll up. M6 step 9 does this in the
+  window: the transcript's list starts with the last 40 entries and adds 40 older ones above as
+  the view nears its top; the client still receives the whole transcript from the server.
 - "Turn 7 changed 4 files" links to that turn's diff.
 
 ### 6.3 Composer
@@ -410,7 +412,9 @@ Every agent has a mode, and the mode can change between turns:
   is updated.
 - Per-frame buffers stay fixed. Big content (transcripts, diffs) lives in the app. The list only
   draws what is visible, and a single tall item (a long code block) only draws its visible lines.
-- The list keeps a cache of row heights that the app owns. A row that changes only redoes itself.
+- The list keeps a cache of row heights that the app owns, and a long text's line breaks are the
+  app's too. A row that changes only redoes itself: an entry's version tells the list and its
+  text's breaks, and text that only grew is broken again from its last line.
 - The multi-line editor's text can grow, using memory the app gives it.
 
 ---
@@ -553,7 +557,8 @@ One stage each, in this order. Steps 1 to 6 are `ui/PLAN.md` section 12.
 - [x] 7. The desktop app on docked tabs (section 6.1): Threads, thread tabs, Changes and Todos
   (empty), the status bar, the View menu, settings; its text from `strings/`.
 - [x] 8. Waking the window from another thread (`ui/PLAN.md` §12.10).
-- [ ] 9. The list that only draws what is visible, with its height cache and pinned scrolling.
+- [x] 9. The list that only draws what is visible, with its height cache and pinned scrolling
+  (`ui/PLAN.md` §12.11).
 - [ ] 10. Selectable text.
 - [ ] 11. The multi-line editor.
 - [ ] 12. `md/` and markdown display.

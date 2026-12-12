@@ -20,6 +20,11 @@ namespace desk {
     // An unsent message of a thread's composer (kept while the app runs).
     struct Draft { thread: u64, bytes: [4096]u8, len: usize }
 
+    // How a thread's transcript is shown (kept while the app runs; panels.ctx): its rows, the
+    // entries from `from` on (older ones are added above as the view nears the top), each row's
+    // key its entry's index; and each entry's line breaks, by index.
+    struct TranscriptView { thread: u64, rows: ui::RowCache, from: usize, texts: list::List(ui::TextLines, heap::Heap) }
+
     struct App {
         client: client::Client,
         server: []u8,                       // where it connects (HOST:PORT)
@@ -35,6 +40,9 @@ namespace desk {
         path: [1024]u8, path_len: usize,    // Add project's field
         name: [64]u8, name_len: usize,      // Save layout as's field
         drafts: list::List(Draft, heap::Heap),
+        views: list::List(TranscriptView, heap::Heap),
+        tree_cache: ui::RowCache,                   // Threads' tree as a row list (panels.ctx), its rows made each frame
+        tree_rows: list::List(TreeRow, heap::Heap), tree_keys: list::List(u64, heap::Heap), tree_order: list::List(usize, heap::Heap),
         settings: Settings,
         now: u64,                           // the wall clock at the turn, milliseconds since 1970
         adding: bool, saving: bool, configuring: bool, about: bool,     // the dialogs open
@@ -46,7 +54,10 @@ namespace desk {
         return App{
             client, server, heap, layouts, tabs = make_thread_tabs{ heap }, focus = Focus{ .. }, want = 0, raise = null, listings = 0, project = 0,
             filter = [0; 256], filter_len = 0, path = [0; 1024], path_len = 0, name = [0; 64], name_len = 0,
-            drafts = list::new(Draft){ realloc = heap::alloc, heap }, settings, now = 0,
+            drafts = list::new(Draft){ realloc = heap::alloc, heap }, views = list::new(TranscriptView){ realloc = heap::alloc, heap },
+            tree_cache = ui::make_row_cache{ heap, guess = 28.0, follow = false },
+            tree_rows = list::new(TreeRow){ realloc = heap::alloc, heap }, tree_keys = list::new(u64){ realloc = heap::alloc, heap },
+            tree_order = list::new(usize){ realloc = heap::alloc, heap }, settings, now = 0,
             adding = false, saving = false, configuring = false, about = false, dirty = false, quit = false,
         }
     }
@@ -113,7 +124,27 @@ namespace desk {
             }
         }
         if closed { app.dirty = true }
+        drop_unlisted_views{ &app }
         return closed
+    }
+
+    // The transcript views of threads the server no longer lists, freed with their caches.
+    fn drop_unlisted_views { mut app: App } {
+        let mut i: usize = 0
+        while i < app.views.len {
+            let v = list::items{ list = app.views }[i]
+            if find_thread{ client = app.client, id = v.thread } != null {
+                i = i + 1
+                continue
+            }
+            let mut gone = list::items{ list = app.views }[i]
+            ui::free_row_cache{ rows = &gone.rows }
+            for &lines in list::items{ list = gone.texts } { ui::free_text_lines{ &lines } }
+            list::free{ list = &gone.texts }
+            let items = list::items{ list = app.views }
+            items[i] = items[items.len - 1]
+            app.views.len = app.views.len - 1
+        }
     }
 
     // Whether the server lists `thread` (or has sent no list yet).
